@@ -581,6 +581,13 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 			sql: `ALTER TABLE play_purchase_move DROP CONSTRAINT play_purchase_move_pkey`},
 		{name: "uncredited Play purchase reads as credited", version: server.PlayPurchaseMoveSchemaMigrationVersion(),
 			sql: `ALTER TABLE play_purchase_move ALTER COLUMN credited_expiry_time SET DEFAULT now()`},
+		// An account has one last day, and none that a write left out.
+		{name: "missing guest use days", version: server.GuestUseDaySchemaMigrationVersion(),
+			sql: `DROP TABLE guest_use_day`},
+		{name: "guest with two last days", version: server.GuestUseDaySchemaMigrationVersion(),
+			sql: `ALTER TABLE guest_use_day DROP CONSTRAINT guest_use_day_pkey`},
+		{name: "guest use day defaults to today", version: server.GuestUseDaySchemaMigrationVersion(),
+			sql: `ALTER TABLE guest_use_day ALTER COLUMN use_day SET DEFAULT now()`},
 	}
 	// Current-head fault expectations must name a custodian still active at
 	// that head; inherited guards transfer with the published contract.

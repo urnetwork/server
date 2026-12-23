@@ -96,6 +96,11 @@ func RemoveDisconnectedNetworkClients(
 	minClientTime := server.NowUtc().Add(-model.NetworkClientReapAfterDeactivate)
 	minTopLevelAuthTime := server.NowUtc().Add(-model.TopLevelClientIdleExpiration)
 	model.RemoveDisconnectedNetworkClients(clientSession.Ctx, minConnectionTime, minClientTime, minTopLevelAuthTime)
+	// the days that a restore of a lost phone's plan reads. The cleanup above does not
+	// depend on them, so it goes on when they can't be kept
+	server.HandleError(func() {
+		model.KeepGuestUseDays(clientSession.Ctx, server.NowUtc())
+	})
 	return &RemoveDisconnectedNetworkClientsResult{}, nil
 }
 

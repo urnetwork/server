@@ -63,7 +63,7 @@ func testingAuthorizationCode(ctx context.Context, networkId server.Id, userId s
 	})
 }
 
-func testingGuestReach(t testing.TB, ctx context.Context, networkId server.Id, now time.Time) (reach string) {
+func testingGuestReach(t testing.TB, ctx context.Context, networkId server.Id, now time.Time) (reach GuestReach) {
 	t.Helper()
 	server.Tx(ctx, func(tx server.PgTx) {
 		var err error
@@ -87,7 +87,7 @@ func TestUnreachableGuestHasNoWayIn(t *testing.T) {
 		}
 
 		networkId, _, _ := testingCreateUnreachableGuest(ctx, now)
-		connect.AssertEqual(t, testingGuestReach(t, ctx, networkId, now), "")
+		connect.AssertEqual(t, testingGuestReach(t, ctx, networkId, now), GuestReach{})
 
 		type guest struct {
 			networkId server.Id
@@ -186,7 +186,7 @@ func TestUnreachableGuestHasNoWayIn(t *testing.T) {
 		} {
 			networkId, userId, clientId := testingCreateUnreachableGuest(ctx, now)
 			reachable.open(guest{networkId: networkId, userId: userId, clientId: clientId})
-			connect.AssertEqual(t, testingGuestReach(t, ctx, networkId, now), reachable.reach)
+			connect.AssertEqual(t, testingGuestReach(t, ctx, networkId, now).Reason, reachable.reach)
 		}
 
 		// what has ended is no way in
@@ -213,13 +213,108 @@ func TestUnreachableGuestHasNoWayIn(t *testing.T) {
 		redeemTime := now.Add(-time.Minute)
 		testingAuthorizationCode(ctx, networkId, userId, now.Add(time.Minute), &redeemTime)
 		testingAuthorizationCode(ctx, networkId, userId, now.Add(-time.Minute), nil)
-		connect.AssertEqual(t, testingGuestReach(t, ctx, networkId, now), "")
+		connect.AssertEqual(t, testingGuestReach(t, ctx, networkId, now), GuestReach{})
 
 		server.Tx(ctx, func(tx server.PgTx) {
 			_, err := LockUnreachableGuestInTx(ctx, tx, server.NewId(), now)
 			connect.AssertEqual(t, errors.Is(err, ErrPaymentNetworkNotFound), true)
 		}, server.TxReadCommitted, server.OptNoRetry())
 	})
+}
+
+// The phone is lost: it stays signed in for ever, and so does its session, but nobody
+// uses the account. From the 30th day without a use on record a restore may take the
+// plan, and until then the answer names the day. With no day on record, a phone that is
+// still signed in keeps the plan.
+func TestUnreachableGuestLostPhone(t *testing.T) {
+	t.Cleanup(session.Testing_SetSessionCreationEnabled(true))
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		now := server.NowUtc()
+		today := now.Truncate(24 * time.Hour)
+		setUseDay := func(networkId server.Id, daysAgo int) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					`
+						INSERT INTO guest_use_day (network_id, use_day) VALUES ($1, $2::date)
+						ON CONFLICT (network_id) DO UPDATE SET use_day = EXCLUDED.use_day
+					`,
+					networkId, today.AddDate(0, 0, -daysAgo),
+				))
+			})
+		}
+		// the first midnight at UTC+14 that comes 30 days after the used day's end
+		freeDay := func(daysAgo int) *time.Time {
+			day := today.AddDate(0, 0, -daysAgo+32)
+			return &day
+		}
+		check := func(name string, networkId server.Id, reason string, freeDay *time.Time) {
+			t.Helper()
+			reach := testingGuestReach(t, ctx, networkId, now)
+			if reach.Reason != reason || (reach.FreeDay == nil) != (freeDay == nil) || (freeDay != nil && !reach.FreeDay.Equal(*freeDay)) {
+				t.Errorf("%s: reach=%q free day=%v, want %q %v", name, reach.Reason, reach.FreeDay, reason, freeDay)
+			}
+		}
+
+		signedIn := map[string]func(networkId server.Id, userId server.Id, clientId server.Id){
+			"a device is signed in to it": func(networkId server.Id, userId server.Id, clientId server.Id) {
+				server.Tx(ctx, func(tx server.PgTx) {
+					server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client SET active = true, deactivate_time = NULL WHERE client_id = $1`, clientId))
+				})
+			},
+			"it has a live session": func(networkId server.Id, userId server.Id, clientId server.Id) {
+				_, err := session.MintNetworkSession(ctx, session.NewByJwt(networkId, userId, "guest", true, false), "guest")
+				connect.AssertEqual(t, err, nil)
+			},
+		}
+		for reason, signIn := range signedIn {
+			networkId, userId, clientId := testingCreateUnreachableGuest(ctx, now)
+			signIn(networkId, userId, clientId)
+
+			check("no day on record", networkId, reason, nil)
+			setUseDay(networkId, 0)
+			check("used today", networkId, "it was used lately", freeDay(0))
+			setUseDay(networkId, 30)
+			check("used 30 days ago", networkId, "it was used lately", freeDay(30))
+			setUseDay(networkId, 31)
+			check("used 31 days ago", networkId, "", nil)
+
+			// another way in is no matter of time
+			_, err := GenerateSeedphrase(ctx, userId)
+			connect.AssertEqual(t, err, nil)
+			setUseDay(networkId, 3)
+			check("with a sign-in", networkId, "it has a sign-in", nil)
+		}
+
+		// a use that left no other trace keeps an account whose devices are all gone
+		networkId, _, _ := testingCreateUnreachableGuest(ctx, now)
+		setUseDay(networkId, 5)
+		check("used with nothing signed in", networkId, "it was used lately", freeDay(5))
+	})
+}
+
+// The day in the answer is one that has begun nowhere before the restore works: a
+// person at UTC+14 who tries in its first minute is not refused again.
+func TestGuestFreeDayHasBegunNowhereTooEarly(t *testing.T) {
+	day := func(month time.Month, day int) time.Time {
+		return time.Date(2027, month, day, 0, 0, 0, 0, time.UTC)
+	}
+	for _, free := range []struct {
+		freeTime time.Time
+		freeDay  time.Time
+	}{
+		{day(1, 22).Add(-14 * time.Hour), day(1, 22)},
+		{day(1, 22).Add(-14*time.Hour + time.Nanosecond), day(1, 23)},
+		{day(1, 22), day(1, 23)},
+		{day(1, 31).Add(12 * time.Hour), day(2, 2)},
+	} {
+		freeDay := firstDayEverywhere(free.freeTime)
+		connect.AssertEqual(t, freeDay, free.freeDay)
+		begins := freeDay.Add(-14 * time.Hour)
+		connect.AssertEqual(t, begins.Before(free.freeTime), false)
+		connect.AssertEqual(t, begins.Add(-24*time.Hour).Before(free.freeTime), true)
+	}
 }
 
 // A guest gains no way in between the decision and its commit: each writer of one
@@ -289,7 +384,7 @@ func TestUnreachableGuestAndANewSignInTakeTurns(t *testing.T) {
 			server.Tx(ctx, func(tx server.PgTx) {
 				reach, err := LockUnreachableGuestInTx(ctx, tx, networkId, now)
 				connect.AssertEqual(t, err, nil)
-				connect.AssertEqual(t, reach, "")
+				connect.AssertEqual(t, reach, GuestReach{})
 				if !refused(func() {
 					server.Tx(ctx, add, server.TxReadCommitted, server.OptNoRetry(), lockTimeout)
 				}) {

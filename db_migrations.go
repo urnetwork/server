@@ -12563,6 +12563,11 @@ var migrations = []any{
 	// running release reads neither. Apply before deploying the api and the
 	// taskworker that read the table.
 	newSqlMigration(playPurchaseMoveSchemaSql),
+
+	// The day a guest account with a store plan was last used (guest_use_day_schema.go):
+	// one new, empty table. A running release does not read it. Apply before deploying
+	// the taskworker, the api and connect, which use it.
+	newSqlMigration(guestUseDaySchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

@@ -32,14 +32,14 @@ func (self *playMoveFakeStore) NetworkDeleted(networkId server.Id) bool {
 	return self.state.deleted[networkId]
 }
 
-func (self *playMoveFakeStore) GuestReach(networkId server.Id, now time.Time) (string, bool, error) {
+func (self *playMoveFakeStore) GuestReach(networkId server.Id, now time.Time) (model.GuestReach, bool, error) {
 	switch {
 	case !self.state.networks[networkId]:
-		return "", false, nil
+		return model.GuestReach{}, false, nil
 	case self.state.unreachableGuests[networkId]:
-		return "", true, nil
+		return model.GuestReach{}, true, nil
 	}
-	return "it has a sign-in", true, nil
+	return model.GuestReach{Reason: "it has a sign-in"}, true, nil
 }
 
 func (self *playMoveFakeStore) MovedTo(purchaseToken string) *model.StorePurchaseMove {

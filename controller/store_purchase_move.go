@@ -37,11 +37,11 @@ type storePurchaseMoveTx[P storeMovePurchase] interface {
 	NetworkExists(networkId server.Id) bool
 	// NetworkDeleted reports whether the network has a deletion record
 	NetworkDeleted(networkId server.Id) bool
-	// GuestReach says why the network can be reached, "" for a guest nobody can
-	// reach, which it keeps so for the rest of the tx. exists is false when
-	// there is no such network. It locks in the order of an account removal, so
-	// it is never called for a network whose row the tx has locked.
-	GuestReach(networkId server.Id, now time.Time) (reach string, exists bool, err error)
+	// GuestReach is whether the network can be reached. A guest nobody can reach
+	// gets no new way in for the rest of the tx. exists is false when there is no
+	// such network. It locks in the order of an account removal, so it is never
+	// called for a network whose row the tx has locked.
+	GuestReach(networkId server.Id, now time.Time) (reach model.GuestReach, exists bool, err error)
 	// MovedTo is the purchase's move, nil when it never moved
 	MovedTo(moveKey string) *model.StorePurchaseMove
 	// Move records that the purchase, which names fromNetworkId, moved to
@@ -84,6 +84,10 @@ type storePurchaseMoveResult struct {
 	status string
 	// why a report was refused, or what the move did (logged)
 	reason string
+	// the first day on which the account that keeps the purchase counts as gone, when
+	// only its last use keeps it (model.GuestReach). The answer to the person carries
+	// it, and no log does.
+	freeDay *time.Time
 	// this report gave the session network a window of the purchase that another
 	// account held, or the purchase itself
 	moved bool
@@ -103,26 +107,37 @@ func storePurchaseMoveRefused(reason string) storePurchaseMoveResult {
 	return storePurchaseMoveResult{status: VerifyPurchaseStatusWrongNetwork, reason: reason}
 }
 
+// wrongNetworkResult is the answer to a refused restore, with when to try again if the
+// account that keeps the purchase may be one that nobody uses any more.
+func (self *storePurchaseMoveResult) wrongNetworkResult() *VerifyStorePurchaseResult {
+	result := verifyStatusResult(VerifyPurchaseStatusWrongNetwork)
+	if self.freeDay != nil {
+		result.Reason = VerifyPurchaseReasonAccountUsedLately
+		result.RetryDay = self.freeDay.Format(time.DateOnly)
+	}
+	return result
+}
+
 // storeMoveSourceOf reports whether the account networkId is gone, and refusal says
 // why it is not.
 func storeMoveSourceOf[P storeMovePurchase](
 	store storePurchaseMoveTx[P],
 	networkId server.Id,
 	now time.Time,
-) (source storeMoveSource, refusal string, returnErr error) {
+) (source storeMoveSource, refusal model.GuestReach, returnErr error) {
 	reach, exists, err := store.GuestReach(networkId, now)
 	switch {
 	case err != nil:
-		return "", "", err
-	case exists && reach != "":
+		return "", model.GuestReach{}, err
+	case exists && reach.Reason != "":
 		return "", reach, nil
 	case exists:
-		return storeMoveSourceUnreachableGuest, "", nil
+		return storeMoveSourceUnreachableGuest, model.GuestReach{}, nil
 	case !store.NetworkDeleted(networkId):
 		// not found is not deleted: never move a purchase on a guess
-		return "", "it has no deletion record", nil
+		return "", model.GuestReach{Reason: "it has no deletion record"}, nil
 	}
-	return storeMoveSourceDeleted, "", nil
+	return storeMoveSourceDeleted, model.GuestReach{}, nil
 }
 
 // moveGoneOwnerPurchase applies the move rules to a verified purchase that names
@@ -132,10 +147,11 @@ func storeMoveSourceOf[P storeMovePurchase](
 //   - It moves only when the account it names is gone. Either it is deleted: its
 //     network row is gone and the account has a deletion record (deleted_network); a
 //     network that is merely not found was never ours to give away. Or it is a guest
-//     that nobody can reach: no sign-in, no device signed in, no live session and no
-//     use for 30 days on record, judged under locks that keep it so until the move
-//     commits (model/unreachable_guest_model.go). The purchase of any other account
-//     stays its own (wrong_network).
+//     that nobody can reach: no sign-in and no use for 30 days on record, judged under
+//     locks that let no new way in until the move commits
+//     (model/unreachable_guest_model.go). The purchase of any other account stays its
+//     own (wrong_network). When only its last use keeps it there, the answer says from
+//     which day a restore may take it.
 //   - It moves once: the first restore records the move, and a concurrent one from
 //     another account finds it and stays refused. A purchase that moved to an account
 //     that is gone in turn moves again the same way. A guest that is opened again after
@@ -166,13 +182,23 @@ func moveGoneOwnerPurchase[P storeMovePurchase](
 	namedNetworkId := purchase.moveNetworkId()
 	ownPurchase := namedNetworkId == sessionNetworkId
 	var source storeMoveSource
-	refusal := ""
+	refusal := model.GuestReach{}
 	if !ownPurchase {
 		var err error
 		source, refusal, err = storeMoveSourceOf(store, namedNetworkId, now)
 		if err != nil {
 			return storePurchaseMoveResult{err: err}
 		}
+	}
+
+	// The purchase stays with an account that can be reached. A purchase that would not
+	// move from there anyway has no day to come back on.
+	keptBy := func(reason string, reach model.GuestReach) storePurchaseMoveResult {
+		result := storePurchaseMoveRefused(reason + ": " + reach.Reason)
+		if status, _ := purchase.moveRefusal(now); status == "" {
+			result.freeDay = reach.FreeDay
+		}
+		return result
 	}
 
 	// Moves the purchase's window here from the accounts that hold it, and returns
@@ -245,7 +271,7 @@ func moveGoneOwnerPurchase[P storeMovePurchase](
 		return creditHere("the purchase is this account's own")
 	}
 	if !ownPurchase && source == "" {
-		return storePurchaseMoveRefused("the purchase's account keeps it: " + refusal)
+		return keptBy("the purchase's account keeps it", refusal)
 	}
 
 	fromNetworkId := namedNetworkId
@@ -260,7 +286,7 @@ func moveGoneOwnerPurchase[P storeMovePurchase](
 				return storePurchaseMoveResult{err: err}
 			}
 			if holderSource == "" {
-				return storePurchaseMoveRefused("the subscription moved to another account, which keeps it: " + holderRefusal)
+				return keptBy("the subscription moved to another account, which keeps it", holderRefusal)
 			}
 			fromNetworkId = move.ToNetworkId
 			source = holderSource
@@ -288,7 +314,7 @@ func moveGoneOwnerPurchase[P storeMovePurchase](
 		}
 		if creditedSource == "" {
 			// credited to an account that can be reached: never take it from there
-			return storePurchaseMoveRefused("the transaction is credited to another account, which keeps it: " + creditedRefusal)
+			return keptBy("the transaction is credited to another account, which keeps it", creditedRefusal)
 		}
 		holderNetworkIds = append(holderNetworkIds, creditedNetworkId)
 	}
@@ -374,10 +400,10 @@ func (self *storeMoveAccountsDbTx) NetworkDeleted(networkId server.Id) bool {
 	return model.IsNetworkDeletedInTx(self.tx, self.ctx, networkId)
 }
 
-func (self *storeMoveAccountsDbTx) GuestReach(networkId server.Id, now time.Time) (reach string, exists bool, returnErr error) {
+func (self *storeMoveAccountsDbTx) GuestReach(networkId server.Id, now time.Time) (reach model.GuestReach, exists bool, returnErr error) {
 	reach, err := model.LockUnreachableGuestInTx(self.ctx, self.tx, networkId, now)
 	if errors.Is(err, model.ErrPaymentNetworkNotFound) {
-		return "", false, nil
+		return model.GuestReach{}, false, nil
 	}
 	return reach, err == nil, err
 }

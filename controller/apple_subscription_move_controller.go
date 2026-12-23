@@ -212,7 +212,7 @@ func verifyAppleTransactionForAnotherNetwork(
 			sessionNetworkId,
 			result.reason,
 		)
-		return verifyStatusResult(VerifyPurchaseStatusWrongNetwork), nil
+		return result.wrongNetworkResult(), nil
 	}
 	glog.Infof(
 		"[sub]verify apple transaction %s (original %s) of network %s for network %s: %s (%s)\n",

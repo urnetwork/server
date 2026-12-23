@@ -14,6 +14,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -47,7 +48,7 @@ type moveFakeState struct {
 	deleted  map[server.Id]bool
 	// the guests, with why each can be reached, "" for one nobody can reach.
 	// Any other network is no guest
-	guestReach map[server.Id]string
+	guestReach map[server.Id]model.GuestReach
 	moves      map[string]model.StorePurchaseMove
 	// the credit ledger: transaction id -> network
 	ledger map[string]server.Id
@@ -135,17 +136,17 @@ func (self *moveFakeStore) NetworkDeleted(networkId server.Id) bool {
 	return self.env.state.deleted[networkId]
 }
 
-func (self *moveFakeStore) GuestReach(networkId server.Id, now time.Time) (string, bool, error) {
+func (self *moveFakeStore) GuestReach(networkId server.Id, now time.Time) (model.GuestReach, bool, error) {
 	if self.env.reachErr != nil {
-		return "", false, self.env.reachErr
+		return model.GuestReach{}, false, self.env.reachErr
 	}
 	if !self.env.state.networks[networkId] {
-		return "", false, nil
+		return model.GuestReach{}, false, nil
 	}
 	if reach, ok := self.env.state.guestReach[networkId]; ok {
 		return reach, true, nil
 	}
-	return "it is not a guest account", true, nil
+	return model.GuestReach{Reason: "it is not a guest account"}, true, nil
 }
 
 func (self *moveFakeStore) MovedTo(originalTransactionId string) *model.StorePurchaseMove {
@@ -260,7 +261,7 @@ func installMoveFakes(t *testing.T) *moveFakeEnv {
 		state: &moveFakeState{
 			networks:     map[server.Id]bool{},
 			deleted:      map[server.Id]bool{},
-			guestReach:   map[server.Id]string{},
+			guestReach:   map[server.Id]model.GuestReach{},
 			moves:        map[string]model.StorePurchaseMove{},
 			ledger:       map[string]server.Id{},
 			beforeLedger: map[string]bool{},
@@ -324,7 +325,7 @@ func (self *moveFakeEnv) addNetwork() (*session.ClientSession, server.Id) {
 // when reach is empty
 func (self *moveFakeEnv) addGuest(reach string) (*session.ClientSession, server.Id) {
 	clientSession, networkId := self.addNetwork()
-	self.state.guestReach[networkId] = reach
+	self.state.guestReach[networkId] = model.GuestReach{Reason: reach}
 	return clientSession, networkId
 }
 
@@ -703,7 +704,7 @@ func TestAppleRestoreOfReachableGuestStaysRefused(t *testing.T) {
 	claims := moveTestClaims(guestNetworkId, "orig-1", "tx-1", 5*time.Minute)
 	connect.AssertEqual(t, verifyMove(t, claims, clientSession), VerifyPurchaseStatusWrongNetwork)
 
-	env.state.guestReach[guestNetworkId] = ""
+	env.state.guestReach[guestNetworkId] = model.GuestReach{}
 	env.reachErr = errors.New("session store unavailable")
 	_, err := VerifyAppleTransactionClaims(claims, []string{moveTestProductId}, clientSession)
 	connect.AssertEqual(t, errors.Is(err, env.reachErr), true)
@@ -713,6 +714,37 @@ func TestAppleRestoreOfReachableGuestStaysRefused(t *testing.T) {
 	connect.AssertEqual(t, len(env.state.moves), 0)
 	connect.AssertEqual(t, len(env.state.events), 0)
 	connect.AssertEqual(t, len(env.refreshed), 0)
+}
+
+// A plan that only the guest's last use keeps there comes with the day from which a
+// restore takes it, for a person whose phone is lost. No other refusal names a day: not
+// one for another reason, and not one of a purchase that would not move then either.
+func TestAppleRestoreNamesTheDayAGuestIsFree(t *testing.T) {
+	env := installMoveFakes(t)
+	_, guestNetworkId := env.addGuest("")
+	env.creditToNetwork(guestNetworkId, "tx-1")
+	clientSession, _ := env.addNetwork()
+	freeDay := time.Date(2027, 1, 24, 0, 0, 0, 0, time.UTC)
+	answer := func(claims map[string]any) string {
+		result, err := VerifyAppleTransactionClaims(claims, []string{moveTestProductId}, clientSession)
+		connect.AssertEqual(t, err, nil)
+		result.ExpiryTime = nil
+		body, err := json.Marshal(result)
+		connect.AssertEqual(t, err, nil)
+		return string(body)
+	}
+	claims := moveTestClaims(guestNetworkId, "orig-1", "tx-1", 5*time.Minute)
+
+	env.state.guestReach[guestNetworkId] = model.GuestReach{Reason: "it was used lately", FreeDay: &freeDay}
+	connect.AssertEqual(t, answer(claims), `{"status":"wrong_network","reason":"account_used_lately","retry_day":"2027-01-24"}`)
+	ended := moveTestClaims(guestNetworkId, "orig-1", "tx-1", 400*24*time.Hour)
+	connect.AssertEqual(t, answer(ended), `{"status":"wrong_network"}`)
+	env.state.guestReach[guestNetworkId] = model.GuestReach{Reason: "it has a sign-in"}
+	connect.AssertEqual(t, answer(claims), `{"status":"wrong_network"}`)
+	connect.AssertEqual(t, len(env.state.moves), 0)
+
+	env.state.guestReach[guestNetworkId] = model.GuestReach{}
+	connect.AssertEqual(t, answer(claims), `{"status":"credited"}`)
 }
 
 // Apple names the guest in every later renewal, and the guest still exists: the
@@ -753,7 +785,7 @@ func TestAppleRestoreFromTheGuestAfterTheMove(t *testing.T) {
 	claims := moveTestClaims(guestNetworkId, "orig-1", "tx-1", 90*24*time.Hour)
 	connect.AssertEqual(t, verifyMove(t, claims, clientSession), VerifyPurchaseStatusCredited)
 
-	env.state.guestReach[guestNetworkId] = "a device is signed in to it"
+	env.state.guestReach[guestNetworkId] = model.GuestReach{Reason: "a device is signed in to it"}
 	// the period it moved with, and a renewal that no account was credited yet
 	renewal := moveTestClaims(guestNetworkId, "orig-1", "tx-2", time.Hour)
 	connect.AssertEqual(t, verifyMove(t, claims, guestSession), VerifyPurchaseStatusWrongNetwork)
@@ -789,7 +821,7 @@ func TestAppleRestoreMovesAgainFromAnUnreachableGuest(t *testing.T) {
 	connect.AssertEqual(t, verifyMove(t, claims, secondSession), VerifyPurchaseStatusCredited)
 	connect.AssertEqual(t, verifyMove(t, claims, thirdSession), VerifyPurchaseStatusWrongNetwork)
 
-	env.state.guestReach[secondNetworkId] = ""
+	env.state.guestReach[secondNetworkId] = model.GuestReach{}
 	connect.AssertEqual(t, verifyMove(t, claims, thirdSession), VerifyPurchaseStatusCredited)
 	connect.AssertEqual(t, env.state.windows[thirdNetworkId]["tx-1"], true)
 	connect.AssertEqual(t, len(env.state.windows[secondNetworkId]), 0)
@@ -819,7 +851,7 @@ func TestAppleRestoreMovesAWindowCreditedToAnotherGuest(t *testing.T) {
 	connect.AssertEqual(t, len(env.state.moves), 0)
 	connect.AssertEqual(t, env.state.windows[creditedNetworkId]["tx-1"], true)
 
-	env.state.guestReach[creditedNetworkId] = ""
+	env.state.guestReach[creditedNetworkId] = model.GuestReach{}
 	connect.AssertEqual(t, verifyMove(t, claims, clientSession), VerifyPurchaseStatusCredited)
 	connect.AssertEqual(t, env.state.windows[networkId]["tx-1"], true)
 	connect.AssertEqual(t, len(env.state.windows[creditedNetworkId]), 0)
