@@ -37,6 +37,15 @@ var featMoveSkipChoice = regexp.MustCompile(`(?m)^\s+([0-9]+)\) skip: `)
 // The number of the wizard's answer that keeps two repos of one name, the moved one under its device's.
 var featMoveKeepBothChoice = regexp.MustCompile(`(?m)^\s+([0-9]+)\) keep-both: `)
 
+// A repo the wizard says stayed in the store the move left.
+var featMoveStayed = regexp.MustCompile(`(?m)^\s+stays on .*$`)
+
+// The number of the wizard's answer that has this device join a repo's admins and move it.
+var featMoveTakeChoice = regexp.MustCompile(`(?m)^\s+([0-9]+)\) take: `)
+
+// What `ur record attest` says it filed, its entry first.
+var featStatedLine = regexp.MustCompile(`(?m)^stated: reviewed, 1 commits; entry (\S+) of log `)
+
 // Why a move pauses while the store it goes to still deletes what it gave away before, a while after that move.
 const featMoveStillFreeing = "the store still deletes the copy of this repo it gave away earlier"
 
@@ -155,6 +164,44 @@ func moveFeatNative(ctx context.Context, t testing.TB, native *userVariantNative
 			terminal.Finish()
 			return terminal.screen()
 		}
+	}
+}
+
+// moveFeatNative of a store that moves whole, which leaves nothing behind: not a repo another device made, nor the
+// person's own record.
+func moveFeatNativeWhole(ctx context.Context, t testing.TB, native *userVariantNative) string {
+	t.Helper()
+	words := moveFeatNative(ctx, t, native, featMoveTakeChoice)
+	if left := featMoveStayed.FindString(words); left != "" {
+		t.Fatalf("the %s's move left a repo behind: %q in\n%s", native.Name, left, words)
+	}
+	return words
+}
+
+// States on native, as a person at its terminal does, that they reviewed commit, and answers the entry.
+func stateFeatReview(ctx context.Context, t testing.TB, native *userVariantNative, commit string) sidecar.Id {
+	t.Helper()
+	terminal := native.Terminal(ctx, t, "record", "attest", "--statement=reviewed", "--commit="+commit)
+	terminal.Await("[y/N] ")
+	terminal.Answer("yes")
+	words := terminal.Finish()
+	stated := featStatedLine.FindStringSubmatch(words)
+	if stated == nil {
+		t.Fatalf("the %s's statement ended with %q", native.Name, words)
+	}
+	return rec5Id(t, stated[1])
+}
+
+// Waits until the person's record on each device holds every statement.
+func awaitFeatStated(ctx context.Context, t testing.TB, natives []*userVariantNative, stated []sidecar.Id) {
+	t.Helper()
+	for _, native := range natives {
+		awaitPassiveVaultT3(t, ctx, "the "+native.Name+" to read the person's statements in their record", func(ctx context.Context) (bool, error) {
+			lines, err := native.run(ctx, "record", "export", "--log="+sidecar.RecordLogNameVault)
+			return err == nil && !slices.ContainsFunc(stated, func(entryId sidecar.Id) bool {
+				return !strings.Contains(lines, hex.EncodeToString(entryId[:]))
+			}), nil
+		})
 	}
 }
 
@@ -324,7 +371,7 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 
 		// she moves it
 		awaitFeatOffer(ctx, t, nas, "its store's move", "migrations: 1, the newest pending")
-		if words := moveFeatNative(ctx, t, nas); !strings.Contains(words, "done: ") {
+		if words := moveFeatNativeWhole(ctx, t, nas); !strings.Contains(words, "done: ") {
 			t.Fatalf("ur storage migrate ended with %q\n%s", words, nas.recentLog())
 		}
 		nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
@@ -541,7 +588,7 @@ func TestE2eUserHome7IslandsFollowTheNasUp(t *testing.T) {
 			t.Fatal(err)
 		}
 		awaitFeatOffer(ctx, t, nas, "its store's move", "migrations: 1, the newest pending")
-		if words := moveFeatNative(ctx, t, nas); !strings.Contains(words, "done: ") {
+		if words := moveFeatNativeWhole(ctx, t, nas); !strings.Contains(words, "done: ") {
 			t.Fatalf("the NAS's move ended with %q\n%s", words, nas.recentLog())
 		}
 		nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
@@ -813,7 +860,7 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			freesCtx, cancel := context.WithTimeout(ctx, featMoveFreesTimeout)
 			defer cancel()
 			if err := s5WaitEvery(freesCtx, 5*time.Second, func() error {
-				words := moveFeatNative(ctx, t, nas)
+				words := moveFeatNativeWhole(ctx, t, nas)
 				if strings.Contains(words[max(0, strings.LastIndex(words, "paused: ")):], featMoveStillFreeing) {
 					return errors.New(featMoveStillFreeing)
 				}
@@ -859,6 +906,8 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 		restart(sidecar.StorageModeHosted)
 		move("its store's move up", sidecar.StorageModeHosted)
 		hosted := []*sdk.Id{journey.repoId, holds("in the hosted store", sidecar.StorageModeHosted)}
+		// her record, which her laptop makes, goes home with the rest though the NAS moves it
+		stated := []sidecar.Id{stateFeatReview(ctx, t, laptop, clone.head(ctx, t))}
 
 		// the plan ends: the NAS is the network's store again, and the hosted one stays readable until she moves it home
 		endFeatPlan(ctx, t, networkId)
@@ -869,6 +918,7 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 		}
 		move("the hosted store's move home", sidecar.StorageModeNetwork)
 		holds("at home", sidecar.StorageModeNetwork)
+		awaitFeatStated(ctx, t, []*userVariantNative{nas, laptop}, stated)
 		if tip := world.HostedTip(ctx, t); tip != stopped {
 			t.Fatalf("api's log went on from %d to %d after the store went home", stopped, tip)
 		}
@@ -892,6 +942,8 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			t.Fatalf("api's log is at %d after the store came back, and was at %d", again, stopped)
 		}
 		holds("in the hosted store again", sidecar.StorageModeHosted)
+		stated = append(stated, stateFeatReview(ctx, t, nas, clone.head(ctx, t)))
+		awaitFeatStated(ctx, t, []*userVariantNative{nas, laptop}, stated)
 		if tip := world.HostedTip(ctx, t); tip <= again {
 			t.Errorf("the laptop's repo left api's log at %d", tip)
 		}
@@ -962,7 +1014,7 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 			write(from, "Go on before the move to the "+to.Name)
 			write(to, "Go on before the move to the "+to.Name)
 
-			if words := moveFeatNative(ctx, t, to); !strings.Contains(words, "done: ") {
+			if words := moveFeatNativeWhole(ctx, t, to); !strings.Contains(words, "done: ") {
 				t.Fatalf("the store's move to the %s ended with %q\n%s\n%s", to.Name, words, to.recentLog(), from.recentLog())
 			}
 			awaitHolder(to, to)
@@ -986,8 +1038,13 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 				}
 			}
 		}
+		// her record, which the NAS makes, moves with the rest though the laptop moves it, and comes back
+		stated := []sidecar.Id{stateFeatReview(ctx, t, nas, clones[nas].head(ctx, t))}
 		move(nas, laptop)
+		awaitFeatStated(ctx, t, []*userVariantNative{nas, laptop}, stated)
+		stated = append(stated, stateFeatReview(ctx, t, laptop, clones[laptop].head(ctx, t)))
 		move(laptop, nas)
+		awaitFeatStated(ctx, t, []*userVariantNative{nas, laptop}, stated)
 
 		(&home3Store{world: world, run: run, laptop: laptop, repoId: journeys[nas].repoId}).serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)

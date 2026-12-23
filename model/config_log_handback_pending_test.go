@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -233,5 +235,169 @@ func TestConfigLogReleaseStopsTheLogForItsNewStore(t *testing.T) {
 			t.Fatalf("the log handed back to the compute plan answered %v (%v)", pin, err)
 		}
 		refused("the log of a network on a compute plan", test.adopted, test.caller().SidecarId, http.StatusConflict)
+	})
+}
+
+// A store that holds the next create of a log's entry until the test lets it go, as a slow request does.
+type configLogHeldCluster struct {
+	sidecar.BlobCluster
+	stateLock sync.Mutex
+	hold      func()
+}
+
+func (self *configLogHeldCluster) PutIfNoneMatch(ctx context.Context, key string, body []byte, options *sidecar.BlobPutOptions) (string, error) {
+	self.stateLock.Lock()
+	hold := self.hold
+	if strings.HasPrefix(key, "proj/") {
+		self.hold = nil
+	}
+	self.stateLock.Unlock()
+	if hold != nil && strings.HasPrefix(key, "proj/") {
+		hold()
+	}
+	return self.BlobCluster.PutIfNoneMatch(ctx, key, body, options)
+}
+
+// A hosted log of a Community network, whose Owner's device may take it.
+func newConfigLogReleaseTest(t testing.TB) *configLogAdoptRenewalTest {
+	t.Helper()
+	ctx := t.Context()
+	test := newConfigLogAdoptRenewalTest(t, testConfigLogCoreCluster, false)
+	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
+	model.Testing_CreateNetwork(ctx, test.networkId, "release-"+test.networkId.String(), server.NewId())
+	if _, err := model.AdvanceNetworkAclHead(ctx, test.networkId, test.adopted.GetVersion(), test.adopted.GetChain(), false); err != nil {
+		t.Fatal(err)
+	}
+	return test
+}
+
+// Pays for the network of a log api released.
+func payForConfigLogRelease(ctx context.Context, networkId server.Id) {
+	now := server.NowUtc()
+	model.AddTransferBalance(ctx, &model.TransferBalance{
+		NetworkId: networkId, StartTime: now.Add(-time.Minute), EndTime: now.Add(time.Hour),
+		StartBalanceByteCount: model.Gib, BalanceByteCount: model.Gib, Pro: true,
+	})
+}
+
+// An append judged before the log's stop was recorded and sent after it is refused and never lands.
+func TestConfigLogReleaseRefusesAnAppendUnderWay(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		test := newConfigLogReleaseTest(t)
+		release := func(pin *bridge.AuthPin) (*bridge.AuthPin, error) {
+			return test.sequencer.Release(ctx, test.networkId, pin, test.caller().SidecarId)
+		}
+		// another process's, since one sequencer appends and stops under one gate
+		appendSettings := *test.settings
+		stopped := false
+		appendSettings.Barrier = func(ctx context.Context, step string, _ server.Id, _ uint64) error {
+			if step != "put.before" || stopped {
+				return nil
+			}
+			stopped = true
+			if pin, err := release(test.adopted); err != nil || !proto.Equal(pin, test.adopted) {
+				t.Errorf("the release under an append answered %v (%v)", pin, err)
+			}
+			return nil
+		}
+		appending := model.NewConfigLogSequencer(test.destination, &appendSettings, nil)
+		if _, err := appending.AppendTick(ctx, test.networkId, &bridge.ApiTick{}); err == nil {
+			t.Fatal("an append sent after the stop landed past it")
+		} else if status, code := configLogAdoptRefusal(err); status != http.StatusConflict || code != model.ConfigLogCodeLocalStore {
+			t.Fatalf("an append sent after the stop: %v", err)
+		}
+		if tip, err := test.sequencer.Tip(ctx, test.networkId); err != nil || !proto.Equal(tip, test.adopted) {
+			t.Fatalf("api's log ends at %v past its stop at %v: %v", tip, test.adopted, err)
+		}
+	})
+}
+
+// An entry already on its way to the store as the log stops is not lost behind the stop: the release answers only once
+// it has settled, the stop moves to the log's own end, and the store asks for that.
+func TestConfigLogReleaseLeavesNoEntryBehindItsStop(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		test := newConfigLogReleaseTest(t)
+		held := &configLogHeldCluster{BlobCluster: test.destination}
+		test.destination = held
+		test.settings.ReleaseSettleTimeout = 2 * time.Second
+		test.restart()
+		release := func(pin *bridge.AuthPin) (*bridge.AuthPin, error) {
+			return test.sequencer.Release(ctx, test.networkId, pin, test.caller().SidecarId)
+		}
+		// another process's, since one sequencer appends and stops under one gate
+		appendSettings := *test.settings
+		appending := model.NewConfigLogSequencer(held, &appendSettings, nil)
+		admitted, recorded, landed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		held.hold = func() {
+			close(admitted)
+			<-recorded
+		}
+		var landedPin *bridge.AuthPin
+		var landedErr error
+		go func() {
+			defer close(landed)
+			landedPin, landedErr = appending.AppendTick(ctx, test.networkId, &bridge.ApiTick{})
+		}()
+		<-admitted
+		test.settings.Barrier = func(ctx context.Context, step string, _ server.Id, _ uint64) error {
+			if step == "release.recorded" {
+				test.settings.Barrier = nil
+				close(recorded)
+				<-landed
+			}
+			return nil
+		}
+		_, err := release(test.adopted)
+		refused := &model.ConfigLogError{}
+		if landedErr != nil || !errors.As(err, &refused) || refused.Status != http.StatusConflict || !proto.Equal(refused.Tip, landedPin) {
+			t.Fatalf("the release under a landing entry %v (%v) answered %v", landedPin, landedErr, err)
+		}
+		if _, err := appending.AppendTick(ctx, test.networkId, &bridge.ApiTick{}); err == nil {
+			t.Fatal("the log went on past the entry that landed")
+		}
+		if pin, err := release(landedPin); err != nil || !proto.Equal(pin, landedPin) {
+			t.Fatalf("the release at the log's own end answered %v (%v)", pin, err)
+		}
+		payForConfigLogRelease(ctx, test.networkId)
+		if pin, err := test.adopt(&model.ConfigLogAdoption{Pin: landedPin}, test.caller()); err != nil || !proto.Equal(pin, landedPin) {
+			t.Fatalf("the log handed back at its end answered %v (%v)", pin, err)
+		}
+	})
+}
+
+// A stop whose release died before its answer, an entry having landed past it, is asked for again at the log's end; and
+// a hand-back begun and never finished holds no later one up once a store took the log again.
+func TestConfigLogReleaseGoesOnFromAStopCutShort(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		test := newConfigLogReleaseTest(t)
+		pin, err := test.sequencer.AppendTick(ctx, test.networkId, &bridge.ApiTick{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		setHandback := func(statement string, args ...any) {
+			t.Helper()
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, statement, append([]any{test.networkId}, args...)...))
+			})
+		}
+		setHandback(`INSERT INTO network_config_handback (network_id, handback_id, base_version, base_chain) VALUES ($1, $2, $3, $4)`,
+			server.NewId(), int64(test.adopted.GetVersion()), test.adopted.GetChain())
+		if released, err := test.sequencer.Release(ctx, test.networkId, pin, test.caller().SidecarId); err != nil || !proto.Equal(released, pin) {
+			t.Fatalf("the release past a stop cut short answered %v (%v)", released, err)
+		}
+		if head, err := model.GetNetworkAclHead(ctx, test.networkId); err != nil || head == nil || head.Version != pin.GetVersion() {
+			t.Fatalf("the stopped log's head is %+v (%v), not %v", head, err, pin)
+		}
+		setHandback(`UPDATE network_config_handback SET request_sha256 = $2, config_version = 1 WHERE network_id = $1`, make([]byte, 32))
+		if released, err := test.sequencer.Release(ctx, test.networkId, pin, test.caller().SidecarId); err != nil || !proto.Equal(released, pin) {
+			t.Fatalf("the release after a hand-back never finished answered %v (%v)", released, err)
+		}
+		payForConfigLogRelease(ctx, test.networkId)
+		if back, err := test.adopt(&model.ConfigLogAdoption{Pin: pin}, test.caller()); err != nil || !proto.Equal(back, pin) {
+			t.Fatalf("the hand-back after it answered %v (%v)", back, err)
+		}
 	})
 }
