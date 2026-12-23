@@ -933,17 +933,22 @@ func (self *userHome9) liveMail(t testing.TB, phone *bwApp) {
 	if !made.Ok || made.Address == "" || made.EntryId == "" || made.NoVaultEntry {
 		t.Fatalf("the phone's password sheet made no category: %+v", made)
 	}
-	// the sheet draws the login's password and, on a device of the store, keeps it with the address
+	// on a device of the store the sheet draws the login's password and keeps it with the address
 	drawn := userMailBook(t, func() (string, error) {
 		return phone.app.GetMail().Book().GeneratePassword(`{"policy":{"length":24,"classes":["lowercase","uppercase","digits"]}}`)
 	})
-	if len(drawn.Password) != 24 {
+	password := drawn.Password
+	if self.settings.Variant == userVariantIsland {
+		// one Sam types, since the paired phone draws none for a mailbox that is not its own store's
+		requireUserHome9Refused(t, "a password drawn on the paired phone", "MAIL_UNAVAILABLE", drawn.Code, drawn.Message)
+		password = strings.ReplaceAll(sidecar.NewId().String(), "-", "")
+	} else if len(password) != 24 {
 		t.Fatalf("the phone's password sheet drew no password: %s %s", drawn.Code, drawn.Message)
 	}
-	self.privacy.Capture.AddSecret("the category's password", []byte(drawn.Password))
+	self.privacy.Capture.AddSecret("the category's password", []byte(password))
 	saved := userMailBook(t, func() (string, error) {
 		return phone.app.GetMail().Book().PutEntry(userMailJson(t, map[string]any{
-			"entry_id": made.EntryId, "username": made.Address, "password": drawn.Password,
+			"entry_id": made.EntryId, "username": made.Address, "password": password,
 		}))
 	})
 	entry := userMailBook(t, func() (string, error) { return phone.app.GetMail().Book().Entry(made.EntryId) })
@@ -968,7 +973,7 @@ func (self *userHome9) liveMail(t testing.TB, phone *bwApp) {
 		if !saved.Ok {
 			t.Fatalf("the phone's password sheet did not save its login: %+v", saved)
 		}
-		if !entry.Ok || entry.Entry == nil || entry.Entry.Address != made.Address || entry.Entry.Password != drawn.Password {
+		if !entry.Ok || entry.Entry == nil || entry.Entry.Address != made.Address || entry.Entry.Password != password {
 			t.Fatalf("the phone's password sheet has no login for its category: ok %t, %s %s", entry.Ok, entry.Code, entry.Message)
 		}
 		awaitUserMailCategory(self.ctx, t, phone.app, made.Label, 1)

@@ -716,16 +716,23 @@ func TestE2eUserHome9ReceiverMoves(t *testing.T) {
 			home.requireInbox(t, device)
 		}
 		home.closes(t, desktop, laptop)
-		// the desktop's own log, which the laptop's repos came into in the move's order, made and handed over by the laptop
-		statements := []string{"key_register by " + desktop.Name, "indexer_set by " + desktop.Name, "sidecar_admit by " + desktop.Name}
+		// the desktop's own log, which the laptop's repos came into in the move's order: the mail's two, made there by the
+		// laptop, and Sam's vault, merged into the desktop's own, for which the laptop makes itself an admin of it
+		statements, moved := []string{"key_register by " + desktop.Name, "indexer_set by " + desktop.Name, "sidecar_admit by " + desktop.Name}, 0
 		for index := range migration.Repos.Len() {
-			if kind := strings.ToLower(strings.TrimPrefix(migration.Repos.Get(index).Kind, "REPO_KIND_")); kind == "mailcfg" || kind == "mailbox" {
-				statements = append(statements, "repo_create("+kind+") by "+laptop.Name)
+			repo := migration.Repos.Get(index)
+			kind := strings.ToLower(strings.TrimPrefix(repo.Kind, "REPO_KIND_"))
+			switch {
+			case kind == "mailcfg" || kind == "mailbox":
+				statements, moved = append(statements, "repo_create("+kind+") by "+laptop.Name), moved+1
+			case repo.Vault && repo.ClashId != nil:
+				statements = append(statements, "repo_admin by "+laptop.Name)
 			}
+			t.Logf("the move's repo %d is a %s, a vault %t, clashing %t", index, kind, repo.Vault, repo.ClashId != nil)
 		}
-		if len(statements) != 5 {
-			t.Errorf("the move lists other repos than the mail's two: %q", statements)
+		if moved != 2 {
+			t.Errorf("the move lists %d of the mail's two repos", moved)
 		}
-		home.finish(t, []*bwApp{desktop, laptop}, append(statements, "repo_admin by "+laptop.Name))
+		home.finish(t, []*bwApp{desktop, laptop}, statements)
 	})
 }
