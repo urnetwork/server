@@ -16,8 +16,11 @@ package model
 // first binding is generation 1 and creates its identity row; each later one
 // is the newest plus one under that row's identity key; a client binds exactly
 // once, a byte-identical retry excepted, so a copied token cannot bind a key of
-// its own and refresh under it (§5.7). The caller verifies the signatures and
-// that the bearer is the binding's client in the binding's network.
+// its own and refresh under it (§5.7). A team is one network of several people,
+// so a later generation's client must also be the same member's as the client
+// it follows, or tagged as that one is (§5.8, "Whose identity goes on"). The
+// caller verifies the signatures and that the bearer is the binding's client in
+// the binding's network.
 //
 // Nothing here reads or writes either table unless MG1 is linked
 // (server.SidecarMg1Linked).
@@ -81,6 +84,9 @@ const (
 	SidecarBindGenerationConflict SidecarBindOutcome = "generation_conflict"
 	// The client is bound already, with other bytes, under any sidecar_id.
 	SidecarBindClientBound SidecarBindOutcome = "client_bound"
+	// The client is another member's than the one the sidecar is bound to now,
+	// or one of the two is tagged and the other is not.
+	SidecarBindOtherMember SidecarBindOutcome = "other_member"
 )
 
 // The re-registration seam (§5.6, §19.10): after a Postgres restore lost a
@@ -248,6 +254,9 @@ func bindSidecarIdentityInTx(ctx context.Context, tx server.PgTx, record *Sideca
 		if record.Generation != newest+1 {
 			return SidecarBindGenerationConflict, 0
 		}
+		if !sameMemberClientInTx(ctx, tx, record.SidecarId, newest, record.ClientId) {
+			return SidecarBindOtherMember, 0
+		}
 	}
 
 	tag := server.RaisePgResult(tx.Exec(
@@ -280,6 +289,43 @@ func bindSidecarIdentityInTx(ctx context.Context, tx server.PgTx, record *Sideca
 		return SidecarBindGenerationConflict, 0
 	}
 	return SidecarBindAppended, record.Generation
+}
+
+// Whether clientId may follow the client sidecarId's newest generation bound:
+// both untagged and of one member, or both tagged, since a tagged client is the
+// network's and the next admin's key goes on with it. A personal network's
+// owner keeps the user id as member id when the network becomes a team, so the
+// rows compare over that change. The core asks the same of the two tokens before
+// it binds (its identity_member.go), and its answer alone stands where the rows
+// say nothing, which refuses nothing here:
+//   - a client removed or reaped before the re-bind, whose row went with it
+//   - a client of before MG0, which got no row
+//   - an untagged row with no member_id
+func sameMemberClientInTx(ctx context.Context, tx server.PgTx, sidecarId server.Id, newest int64, clientId server.Id) bool {
+	same := true
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT
+				bound.tagged = next.tagged AND
+				(bound.tagged OR COALESCE(bound.member_id = next.member_id, true))
+			FROM sidecar_identity_binding
+			INNER JOIN network_client_owner bound ON bound.client_id = sidecar_identity_binding.client_id
+			INNER JOIN network_client_owner next ON next.client_id = $3
+			WHERE
+				sidecar_identity_binding.sidecar_id = $1 AND
+				sidecar_identity_binding.generation = $2
+		`,
+		sidecarId,
+		newest,
+		clientId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&same))
+		}
+	})
+	return same
 }
 
 // What GET /sidecar/identity answers about one sidecar (§5.15), never its

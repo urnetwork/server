@@ -42,6 +42,7 @@ const (
 	sidecarBindCodeBindingInvalid     = "binding_invalid"
 	sidecarBindCodeGenerationConflict = "generation_conflict"
 	sidecarBindCodeClientBound        = "client_bound"
+	sidecarBindCodeOtherMember        = "other_member"
 )
 
 // A refusal with its route code: RaiseHttpError answers its status with
@@ -123,6 +124,8 @@ func SidecarBind(bind *SidecarBindArgs, clientSession *session.ClientSession) (*
 		return nil, &sidecarIdentityRefusal{status: http.StatusForbidden, message: "The sidecar is revoked.", code: sidecarBindCodeRevoked}
 	case model.SidecarBindClientBound:
 		return nil, &sidecarIdentityRefusal{status: http.StatusConflict, message: "The client is bound already.", code: sidecarBindCodeClientBound}
+	case model.SidecarBindOtherMember:
+		return nil, &sidecarIdentityRefusal{status: http.StatusForbidden, message: "The sidecar belongs to another member of the network.", code: sidecarBindCodeOtherMember}
 	case model.SidecarBindGenerationConflict:
 		return nil, &sidecarIdentityRefusal{status: http.StatusConflict, message: "The binding is not the next generation of its identity.", code: sidecarBindCodeGenerationConflict}
 	}

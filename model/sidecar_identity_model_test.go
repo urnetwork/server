@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"fmt"
 	"testing"
 	"time"
 
@@ -63,6 +64,123 @@ func sidecarIdentityExists(t testing.TB, ctx context.Context, sidecarId server.I
 		server.Raise(conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM sidecar_identity WHERE sidecar_id = $1)`, sidecarId).Scan(&exists))
 	})
 	return exists
+}
+
+// The next generation's client is the same member's as the one bound now, or
+// tagged as that one is. A refusal appends nothing, and the rightful client goes
+// on after it. A row that says nothing refuses nothing.
+func TestBindKeepsTheIdentityWithItsMember(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		now := server.NowUtc()
+		networkId := server.NewId()
+		first, second := server.NewId(), server.NewId()
+		of := func(memberId server.Id) *clientOwnerInsert {
+			userId := server.NewId()
+			return &clientOwnerInsert{ownerUserId: &userId, memberId: &memberId}
+		}
+		tagged := func() *clientOwnerInsert {
+			sponsorUserId := server.NewId()
+			return &clientOwnerInsert{sponsorUserId: &sponsorUserId, tagged: true}
+		}
+		unnamed := func() *clientOwnerInsert {
+			userId := server.NewId()
+			return &clientOwnerInsert{ownerUserId: &userId}
+		}
+		for name, c := range map[string]struct {
+			bound, next *clientOwnerInsert
+			want        SidecarBindOutcome
+		}{
+			"the same member":                    {of(first), of(first), SidecarBindAppended},
+			"another member":                     {of(first), of(second), SidecarBindOtherMember},
+			"another admin's tagged key":         {tagged(), tagged(), SidecarBindAppended},
+			"a member's after a tagged one":      {tagged(), of(first), SidecarBindOtherMember},
+			"a tagged one after a member's":      {of(first), tagged(), SidecarBindOtherMember},
+			"a tagged one after an unnamed row":  {unnamed(), tagged(), SidecarBindOtherMember},
+			"a bound row with no member":         {unnamed(), of(second), SidecarBindAppended},
+			"a new row with no member":           {of(first), unnamed(), SidecarBindAppended},
+			"a bound client with no row":         {nil, of(second), SidecarBindAppended},
+			"a new client with no row":           {of(first), nil, SidecarBindAppended},
+			"neither client has a row, as today": {nil, nil, SidecarBindAppended},
+		} {
+			sidecarId, identityKey := server.NewId(), testSidecarKey(t)
+			bind := func(generation int64, row *clientOwnerInsert) SidecarBindOutcome {
+				record := testSidecarBindingRecord(t, networkId, sidecarId, identityKey, generation)
+				if row != nil {
+					server.Tx(ctx, func(tx server.PgTx) {
+						insertClientOwnerInTx(ctx, tx, record.ClientId, row)
+					})
+				}
+				outcome, _ := BindSidecarIdentity(ctx, record, now)
+				return outcome
+			}
+			if outcome := bind(1, c.bound); outcome != SidecarBindAppended {
+				t.Fatalf("%s: the first binding answered %s", name, outcome)
+			}
+			if outcome := bind(2, c.next); outcome != c.want {
+				t.Fatalf("%s: %s, want %s", name, outcome, c.want)
+			}
+			if c.want == SidecarBindAppended {
+				continue
+			}
+			if count := countSidecarBindings(t, ctx, sidecarId); count != 1 {
+				t.Fatalf("%s: %d bindings after a refusal", name, count)
+			}
+			if outcome := bind(2, c.bound); outcome != SidecarBindAppended {
+				t.Fatalf("%s: the rightful client after a refusal: %s", name, outcome)
+			}
+		}
+	})
+}
+
+// A converted team's first Owner may hold a credential that names no member. The client of a key made with one names the
+// Owner's membership all the same, in its token and its row, since an enrollment is minted on the creator's membership: it
+// goes on with the Owner's own sidecar of before the team, and with no tagged one, the server the same person tagged before
+// the team included.
+func TestBindTakesAConvertedOwnersKeyAsTheOwners(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		_, restore := Testing_InMemoryNetworkNameSearch(ctx)
+		defer restore()
+		network := newTestConvertNetwork(t, ctx, "convert-key-bind")
+		t.Cleanup(server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", network.networkId)))
+		network.convert(t, ctx, testNetworkTeams(server.NowUtc))
+		ownerSession := network.ownerSession(ctx)
+		if ownerSession.ByJwt.MemberId != nil {
+			t.Fatal("the Owner's credential names a member")
+		}
+		bearer, _ := newTeamEnrollAuthKey(t, ownerSession, &CreateAuthKeyArgs{})
+		for name, c := range map[string]struct {
+			boundClientId server.Id
+			want          SidecarBindOutcome
+		}{
+			"the Owner's own sidecar of before the team": {network.sidecarClientId, SidecarBindAppended},
+			"the Owner's tagged server of before it":     {network.taggedClientId, SidecarBindOtherMember},
+		} {
+			sidecarId, identityKey := server.NewId(), testSidecarKey(t)
+			bound := testSidecarBindingRecord(t, network.networkId, sidecarId, identityKey, 1)
+			bound.ClientId = c.boundClientId
+			if outcome, _ := BindSidecarIdentity(ctx, bound, server.NowUtc()); outcome != SidecarBindAppended {
+				t.Fatalf("%s: the first binding answered %s", name, outcome)
+			}
+			args := teamEnrollArgs(t, bearer)
+			result, err := EnrollNetworkClient(ctx, args, "192.0.2.1:1")
+			if err != nil {
+				t.Fatalf("%s: enroll: %v", name, err)
+			}
+			if byJwt := requireTeamEnrollCredential(t, ctx, result); byJwt.UserId != network.userId || byJwt.MemberId == nil || *byJwt.MemberId != network.userId {
+				t.Fatalf("%s: the token names user %s and member %v", name, byJwt.UserId, byJwt.MemberId)
+			}
+			if memberId, tagged := testConvertClientMember(ctx, result.ClientId); tagged || memberId == nil || *memberId != network.userId {
+				t.Fatalf("%s: the row names member %v, tagged %t", name, memberId, tagged)
+			}
+			next := testSidecarBindingRecord(t, network.networkId, sidecarId, identityKey, 2)
+			next.ClientId, next.ClientPublicKey = result.ClientId, args.ClientPublicKey
+			if outcome, _ := BindSidecarIdentity(ctx, next, server.NowUtc()); outcome != c.want {
+				t.Fatalf("%s: %s, want %s", name, outcome, c.want)
+			}
+		}
+	})
 }
 
 // A first binding creates the identity at generation 1, each later one is the

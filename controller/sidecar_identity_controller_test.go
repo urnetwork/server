@@ -124,6 +124,56 @@ func TestSidecarBindAppendsAndRetries(t *testing.T) {
 	})
 }
 
+// A client of another member does not take the next generation, with a code of
+// its own, and one of the same member does.
+func TestSidecarBindRefusesAnotherMember(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		clientSession, _ := newSidecarBindTestClient(t, ctx, "sidecar-bind-member")
+		keys := newSidecarBindTestKeys(t)
+		// the row that says whose a client is, which a client with no mark gets none of
+		ownedBy := func(clientSession *session.ClientSession, memberId server.Id) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					`INSERT INTO network_client_owner (client_id, owner_user_id, member_id) VALUES ($1, $2, $3)`,
+					*clientSession.ByJwt.ClientId, clientSession.ByJwt.UserId, memberId,
+				))
+			})
+		}
+		memberId := server.NewId()
+		ownedBy(clientSession, memberId)
+		if _, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, clientSession, 1)}, clientSession); err != nil {
+			t.Fatal(err)
+		}
+		userSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{
+			NetworkId: clientSession.ByJwt.NetworkId, UserId: clientSession.ByJwt.UserId, NetworkName: clientSession.ByJwt.NetworkName,
+		})
+		nextClient := func() *session.ClientSession {
+			authResult, err := model.AuthNetworkClient(&model.AuthNetworkClientArgs{Description: "synthetic", DeviceSpec: "synthetic"}, userSession)
+			if err != nil || authResult.Error != nil || authResult.ByClientJwt == nil {
+				t.Fatalf("client: %v %+v", err, authResult)
+			}
+			byJwt, err := session.ParseByJwt(ctx, *authResult.ByClientJwt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return session.Testing_CreateClientSession(ctx, byJwt)
+		}
+		other := nextClient()
+		ownedBy(other, server.NewId())
+		_, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, other, 2)}, other)
+		if status, code := sidecarRefusalCode(err); status != 403 || code != "other_member" {
+			t.Fatalf("another member's client: %v", err)
+		}
+		same := nextClient()
+		ownedBy(same, memberId)
+		if result, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, same, 2)}, same); err != nil || result.Generation != 2 {
+			t.Fatalf("the same member's next client: %v %+v", err, result)
+		}
+	})
+}
+
 // The bearer must be the binding's client in its network, and a binding that
 // does not verify is refused, each as binding_invalid with its coded body.
 func TestBindRefusesOtherClient(t *testing.T) {
