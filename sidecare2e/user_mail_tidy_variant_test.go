@@ -650,13 +650,17 @@ func (self *userMail6Home) reportSpam(ctx context.Context, t testing.TB) {
 			t.Fatalf("%s the report switches read %s, not %+v: %v", what, answer, want, err)
 		}
 	}
-	requireReport := func(what string, message *sidecar.MailInboxMessage, noticeSeen bool, network string, provider string) *sidecar.MailSpamReportResult {
+	requireReportOn := func(device *bwApp, what string, message *sidecar.MailInboxMessage, noticeSeen bool, network string, provider string) *sidecar.MailSpamReportResult {
 		t.Helper()
-		answered := self.tapReport(t, self.Receiver, message, noticeSeen)
+		answered := self.tapReport(t, device, message, noticeSeen)
 		if answered.Report == nil || answered.Report.Network != network || answered.Report.Provider != provider {
 			t.Fatalf("%s was answered %s %+v, not %s and %s", what, answered.Code, answered.Report, network, provider)
 		}
 		return answered.Report
+	}
+	requireReport := func(what string, message *sidecar.MailInboxMessage, noticeSeen bool, network string, provider string) *sidecar.MailSpamReportResult {
+		t.Helper()
+		return requireReportOn(self.Receiver, what, message, noticeSeen, network, provider)
 	}
 	prizes, service := self.Domains.Get(t, userMail6Prizes), self.Domains.Get(t, userMail6Lists)
 	taken := len(self.World.dnssec.sender.Mx().Transactions())
@@ -680,12 +684,8 @@ func (self *userMail6Home) reportSpam(ctx context.Context, t testing.TB) {
 	settings.NoticeSeen = true
 	requireSettings("after the notice", settings)
 
-	// a phone that reads its mail through the laptop leaves the report to it
-	if self.run.Variant != userVariantHosted {
-		if refused := self.tapReport(t, self.Handset, message, true); refused.Ok || refused.Code != "MAIL_REPORT_PAIRED" {
-			t.Errorf("a report on a paired phone was answered %+v", refused)
-		}
-	}
+	// and on Sam's phone, which reads the same mailbox
+	requireReportOn(self.Handset, "the phone's report", message, true, sidecar.MailSpamReportStateNotCarried, sidecar.MailSpamReportStateOff)
 
 	if answer, err := inbox.SetSpamReportSettings(`{"to_provider":true}`); err != nil || !strings.Contains(answer, `"ok":true`) {
 		t.Fatalf("turn reports to providers on: %s, %v", answer, err)
