@@ -5,7 +5,7 @@
 //
 // Her calendar stands in for her mail in the three runs, which the enclave's tools hold to one rule: mail needs a
 // network with a policy document, and under one the daemon takes nobody for the management of an enclave's agents, its
-// sponsor included (sshDeviceGrant.authorized, bridgeCompiler.harnessReach). TestE2eUserEnc3Mailbox has the mail.
+// sponsor included (sshDeviceGrant.authorized, bridgeCompiler.harnessReach). TestE2eUserEnc3MailboxKeys has the mail.
 package sidecare2e
 
 import (
@@ -360,10 +360,18 @@ func TestE2eUserEnc3(t *testing.T) {
 	})
 }
 
-// Dana's enclave holds her mailbox as her other devices do, and at its stop the mailbox moves to keys it never holds.
+// A run in Dana's enclave reads her letter. No release starts one: TestE2eUserEnc3MailboxKeys runs all else.
 func TestE2eUserEnc3Mailbox(t *testing.T) {
+	t.Skip("not run: a network with mail has a policy document, and under one no device, the sponsor's own included, may manage an enclave's " +
+		"agents (sshDeviceGrant.authorized takes a requested grant alone, which QD-2083 gives to other members only), so no run in the enclave " +
+		"can be started to read a letter. TestE2eUserEnc3MailboxKeys runs all else")
+}
+
+// Dana's enclave holds her mailbox as her other devices do, and at its stop the mailbox moves to keys it never holds.
+func TestE2eUserEnc3MailboxKeys(t *testing.T) {
 	settings := newUserEncSettings("dana-enc3-mail")
-	closing, reporter := newUserImportPartClose(t, "ENC-3", settings)
+	closing := newCaseClose(t, "ENC-3", nil)
+	settings.ConfigureWorld = closing.join
 	closing.leaveOut(userEncLetterMoney, sidecartest.CaseCheckMoney)
 	settings.Mail = true
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
@@ -409,11 +417,7 @@ func TestE2eUserEnc3Mailbox(t *testing.T) {
 		})
 		userEncShowed(closing, "the enclave", "the letter", shown, map[string]string{"letter": "borage canary"})
 		world.finishClose(ctx, t, closing, room)
-		reporter.checked = true
 	})
-	endUserImportPart(t, "ENC-3", "a network with mail has a policy document, and under one no device, the sponsor's own included, may manage an "+
-		"enclave's agents (sshDeviceGrant.authorized takes a requested grant alone, which QD-2083 gives to other members only), so no run in the "+
-		"enclave can be started to read this letter")
 }
 
 // Has Dana stop an enclave, after which each of repos, which it held, moves to keys it never holds as write, what she

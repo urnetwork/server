@@ -113,46 +113,39 @@ func TestE2eUserEnc3Held(t *testing.T) {
 		}
 
 		// She releases it with her touch at the computer that wrote it. Her phone cannot read the version its card names.
-		// Her yes holds for the network as it stood when she was asked: where one of her devices changed it meanwhile she is
-		// told, the version stays held, and she releases it again.
-		pin := func() uint64 { return desk.core.ConfigFollower().Client().State().Pin().GetVersion() }
-		touches := 0
-		for released := false; !released; {
-			stood := pin()
-			releasing := desk.cli.converseAside(ctx, []userFlAnswer{{question: question, reply: "y"}}, "enclave", "release", name, ref)
-			asked := world.askedAtDesk(ctx, t, releasing)
-			if asked.Render == nil || asked.Refused != "" || !strings.Contains(asked.Render.Text(), first) || !strings.Contains(asked.Render.Text(), path) ||
-				asked.Channel != protocol.ApprovalChannel_APPROVAL_CHANNEL_PRESENCE {
-				t.Fatalf("the desk shows the release as %+v", asked)
-			}
-			card, err := world.awaitCard(ctx, func(item *sdk.SidecarApprovalItem) bool {
-				return item.Action == userEncSendCard && item.ApprovalId.String() == asked.ApprovalId.String()
-			})
-			if err != nil {
-				t.Fatalf("the release on Dana's phone: %v", err)
-			}
-			if strings.Contains(card.Text, "sorrel") {
-				t.Errorf("the phone shows a version it did not read:\n%s", card.Text)
-			}
-			if approved := desk.cli.converse(ctx, []userFlAnswer{{question: "approve it?", reply: "y"}}, "approve", asked.ApprovalId.String()); approved.err != nil || !strings.Contains(approved.output, first) {
-				t.Fatalf("approve the release at the desk: %v\n%s", approved.err, approved.output)
-			}
-			touches += 1
-			ended := world.endedAtDesk(ctx, t, releasing)
-			if told := fmt.Sprint(ended.err, "\n", ended.output); ended.err != nil && strings.Contains(told, "changed before it was released") && pin() != stood && touches < 3 {
-				t.Logf("Dana's network changed from %d to %d while she was asked: %s", stood, pin(), told)
-				if lines := held(); len(lines) != 1 {
-					t.Errorf("after a release that did not happen these are held: %q", lines)
-				}
-				continue
-			}
-			if ended.err != nil || !strings.Contains(ended.output, "Release submitted for enclave") {
-				t.Fatalf("release the version: %v\n%s", ended.err, ended.output)
-			}
-			released = true
+		// A repo her devices make while she decides moves the network's log and says nothing of the release, so her one yes
+		// releases the version.
+		releasing := desk.cli.converseAside(ctx, []userFlAnswer{{question: question, reply: "y"}}, "enclave", "release", name, ref)
+		asked := world.askedAtDesk(ctx, t, releasing)
+		if asked.Render == nil || asked.Refused != "" || !strings.Contains(asked.Render.Text(), first) || !strings.Contains(asked.Render.Text(), path) ||
+			asked.Channel != protocol.ApprovalChannel_APPROVAL_CHANNEL_PRESENCE {
+			t.Fatalf("the desk shows the release as %+v", asked)
 		}
-		if count := touch.AssertCount() - userHumanRegisterTouches; count != touches {
-			t.Errorf("%d releases asked for Dana's touch %d times", touches, count)
+		card, err := world.awaitCard(ctx, func(item *sdk.SidecarApprovalItem) bool {
+			return item.Action == userEncSendCard && item.ApprovalId.String() == asked.ApprovalId.String()
+		})
+		if err != nil {
+			t.Fatalf("the release on Dana's phone: %v", err)
+		}
+		if strings.Contains(card.Text, "sorrel") {
+			t.Errorf("the phone shows a version it did not read:\n%s", card.Text)
+		}
+		config := desk.core.ConfigFollower().Client()
+		stood := config.Pin().GetVersion()
+		if _, err := world.network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := config.WaitFor(ctx, stood+1); err != nil {
+			t.Fatalf("the desk to follow the repo made meanwhile: %v", err)
+		}
+		if approved := desk.cli.converse(ctx, []userFlAnswer{{question: "approve it?", reply: "y"}}, "approve", asked.ApprovalId.String()); approved.err != nil || !strings.Contains(approved.output, first) {
+			t.Fatalf("approve the release at the desk: %v\n%s", approved.err, approved.output)
+		}
+		if ended := world.endedAtDesk(ctx, t, releasing); ended.err != nil || !strings.Contains(ended.output, "Release submitted for enclave") {
+			t.Fatalf("release the version: %v\n%s", ended.err, ended.output)
+		}
+		if count := touch.AssertCount() - userHumanRegisterTouches; count != 1 {
+			t.Errorf("one release asked for Dana's touch %d times", count)
 		}
 		if lines := held(); len(lines) != 0 {
 			t.Errorf("after its release these are held: %q", lines)
