@@ -9,7 +9,9 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -28,6 +30,7 @@ import (
 	"github.com/urnetwork/server/reengagement"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/task"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -37,6 +40,10 @@ const (
 	noticeLinkPath       = "/f/"
 	// The browser's whole life, inside the runner's five minutes for a P0 case.
 	noticeSiteTimeout = 4 * time.Minute
+	// How the shared close names the messages a yes sends, and what a reader sees.
+	noticeCallMessage  = "message for a call"
+	noticeBrowser      = "browser"
+	noticeAnswerScreen = "the answer page"
 )
 
 // What the answer page says in each language the launch mail goes out in, with the words of the invitation that name
@@ -171,6 +178,10 @@ func (self *noticeAnswerPage) read() *noticeAnswerView {
 	self.site.t.Helper()
 	view := &noticeAnswerView{}
 	self.evaluate(noticeReadPage, view)
+	if closing := caseCloseRunning.Load(); closing != nil {
+		shown := slices.Concat([]string{view.Heading, view.Status}, view.Lines, view.Buttons)
+		closing.Screens().Showed(noticeBrowser, noticeAnswerScreen, strings.Join(shown, "\n"))
+	}
 	return view
 }
 
@@ -304,6 +315,10 @@ func TestE2eUserNotice4(t *testing.T) {
 	// The fault: the answer to the first press is lost, the answer to the yes is lost, or Brevo refuses the message.
 	run := qualifyUserReview(t, "NOTICE-4", 3)
 	requireTierSite(t)
+	closing := newCaseClose(t, "NOTICE-4", nil)
+	closing.leaveOut("the readers have no plan and no device: a mail and a page cost them nothing", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the readers act in a browser with no device, so no signed log records them", sidecartest.CaseCheckRecord)
+	closing.settings.Privacy.NoCanaryReason = "the readers write nothing: each presses an answer and a yes, which the campaign keeps"
 	catalog := map[string]*noticeAnswerCopy{}
 	if err := json.Unmarshal(noticeAnswerCatalog, &catalog); err != nil {
 		t.Fatal(err)
@@ -329,7 +344,14 @@ func TestE2eUserNotice4(t *testing.T) {
 	english := catalog["en"]
 
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithCancel(context.Background())
+		// Nobody here has a network of the world's. It lends the case its stores, its services' log and its close.
+		worldSettings := DefaultWorldSettings()
+		worldSettings.NetworkCount = 0
+		worldSettings.Blocks = []string{WorldBlockEvs}
+		closing.join(worldSettings)
+		world := NewWorld(t, worldSettings)
+		defer world.Close()
+		ctx, cancel := world.StepContext(t.Context(), noticeSiteTimeout)
 		defer cancel()
 		campaign := openNoticeCampaign(t, ctx, []string{reengagement.TemplateTeamLaunch, reengagement.TemplateTeamFollow, reengagement.TemplateTeamReply}, locales, nil)
 		site := openNoticeSite(t, ctx)
@@ -512,6 +534,19 @@ func TestE2eUserNotice4(t *testing.T) {
 			t.Errorf("%d messages for support, %d mails and %d refused, want %d, %d and %d", len(supportMails), mailCount, refused, len(locales), launchCount+messageCount, refusedCount)
 		}
 		campaign.brevo.requireNothingStrange(t)
+		// However often a reader asked, one message answers to them, and still does at the close.
+		for _, reader := range slices.Concat(slices.Collect(maps.Values(readers)), []*noticeReader{private}) {
+			closing.Effects().Did(noticeCallMessage, reader.email)
+		}
+		closing.Effects().Read(noticeCallMessage, func(context.Context) ([]string, error) {
+			asked := []string{}
+			for _, mail := range slices.Concat(campaign.brevo.mailsTo(noticeSupportMailbox), campaign.brevo.mailsTo(noticeHumanMailbox)) {
+				replyTo, _ := mail["replyTo"].(map[string]any)
+				asked = append(asked, fmt.Sprint(replyTo["email"]))
+			}
+			return asked, nil
+		})
+		closing.Screens().Says(noticeBrowser, noticeAnswerScreen, english.Bill, english.Saved, english.Support, english.Asked, english.Expired)
 
 		// A yes keeps the answer it stands for and the step it came from, and nothing of the browser it came from.
 		for _, event := range campaign.kept(mira).calls {
@@ -580,6 +615,7 @@ func TestE2eUserNotice4(t *testing.T) {
 				t.Errorf("%s: past their time %d answers, %d yeses and %d messages are kept", reader.email, len(kept.answers), len(kept.calls), len(kept.pendingCalls))
 			}
 		}
+		closing.finish(ctx, t)
 	})
 	run.finish(t)
 }
