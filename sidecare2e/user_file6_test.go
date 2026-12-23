@@ -49,7 +49,8 @@ func openUserFile6Team(ctx context.Context, t testing.TB, world *computeLedgerWo
 	settings := DefaultWorldTeamSettings()
 	settings.Name, settings.OwnerDeviceCount, settings.Tags, settings.OwnerDeviceSettings = "acme", 1, nil, configure
 	settings.Grants = []string{
-		`{"src": ["autogroup:member", "autogroup:untagged"], "dst": ["*"], "allow": ["*"]}`,
+		// no read or write, which would open every general repo to every member
+		`{"src": ["autogroup:member", "autogroup:untagged"], "dst": ["*"], "allow": ["dial", "route", "send"]}`,
 		`{"src": ["autogroup:member"], "dst": ["model:*"], "allow": ["infer"]}`,
 	}
 	settings.SidecarLimits = maps.Clone(settings.SidecarLimits)

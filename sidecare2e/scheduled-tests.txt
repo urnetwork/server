@@ -576,6 +576,14 @@ user stack default sidecare2e TestE2eUserFile4
 user stack default sidecare2e TestE2eUserFile5
 user stack default sidecare2e TestE2eUserFile5PhoneRename
 user stack default sidecare2e TestE2eUserFile5Search
+user stack default sidecare2e TestE2eUserFile6
+user stack default sidecare2e TestE2eUserFile7
+user stack default sidecare2e TestE2eUserFile8
+user stack default sidecare2e TestE2eUserFile9
+user stack default sidecare2e TestE2eUserFile9Enclave
+user stack default sidecare2e TestE2eUserFile9InTheBrowser tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserFile10
+user stack default sidecare2e TestE2eUserFile11
 user stack default sidecare2e TestE2eUserModel10Probe
 user stack default sidecare2e TestE2eUserTool1
 user stack default sidecare2e TestE2eUserTool1ChainSourcesDisagree

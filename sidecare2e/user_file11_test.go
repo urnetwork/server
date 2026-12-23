@@ -8,7 +8,9 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -127,6 +129,9 @@ func TestE2eUserFile11(t *testing.T) {
 		}) {
 			t.Errorf("no entry of the session links the file Dana named: %v", links)
 		}
+		// her words reach the store in the vault's index files as well, in the push beside her record
+		checkUserFile11Companion(ctx, t, reach, agent.Run().Id(), nodes)
+
 		closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
 		phoneSaid := []string{}
 		for _, node := range nodes {
@@ -165,8 +170,66 @@ func checkUserFile11Index(ctx context.Context, t testing.TB, repo *sidecar.EvsRe
 	return zeroTail
 }
 
-// Step 3's last clause and the Also: the turn's words and links reach the store in the vault's index files too, in the
-// run card's companion push, padded as every index file is.
-func TestE2eUserFile11InTheCompanionPush(t *testing.T) {
-	t.Skip("no device writes its vault's index files yet: sidecar's newIndexCompanion (evs_index_companion.go), which folds a run's card and its turns and pushes them beside the record, has no caller outside its unit tests")
+// Step 3's last clause and the Also: the laptop pushes its vault's index files beside its record, and the run's card and
+// the turn hold Dana's words and the file they name there. Of each file evs is told a padded size alone.
+func checkUserFile11Companion(ctx context.Context, t testing.TB, reach *userFileReach, runId sidecar.Id, nodes []*sidecar.SessionReadNode) {
+	t.Helper()
+	if err := reach.desk.record.FlushIndex(ctx); err != nil {
+		t.Fatalf("push the vault's index files: %v", err)
+	}
+	vault := reach.writer.Repo(reach.vaultId)
+	files, err := sidecar.ReadSearchTestEvsCompanionFiles(ctx, vault)
+	if err != nil {
+		t.Fatalf("read the vault's index files: %v", err)
+	}
+	held := bytes.Join(slices.Collect(maps.Values(files)), nil)
+	turn := slices.IndexFunc(nodes, func(node *sidecar.SessionReadNode) bool {
+		return strings.Contains(string(node.Body.GetItem()), userFile11Prompt)
+	})
+	if turn < 0 {
+		t.Fatal("no node of the session holds Dana's words")
+	}
+	nodeId, ok := nodes[turn].NodeId()
+	if !ok {
+		t.Fatal("Dana's words have no node")
+	}
+	run := hex.EncodeToString(runId.Bytes())
+	for what, value := range map[string]string{"the run's card": "run/" + run, "the turn": "turn/" + run + "/" + hex.EncodeToString(nodeId.Bytes()), "Dana's words": userFile11Prompt} {
+		if !bytes.Contains(held, []byte(value)) {
+			t.Errorf("the vault's %d index files hold nothing of %s", len(files), what)
+		}
+	}
+
+	laptop, padded := reach.desk.core.Identity().SidecarId, 0
+	read := &sidecar.EvsStreamRead{RefName: sidecar.EvsIndexRefName}
+	for more := uint64(1); more != 0; {
+		streams, err := vault.ReadStreams(ctx, []*sidecar.EvsStreamRead{read})
+		if err != nil || len(streams) != 1 || streams[0].Behind != 0 || len(streams[0].Versions) == 0 && read.PinVersion == 0 {
+			t.Fatalf("read the pushes of the vault's index: %v", err)
+		}
+		more = streams[0].More
+		for _, version := range streams[0].Versions {
+			read.PinVersion, read.PinChain = version.Version, version.Statement.Chain
+			if signer := version.Statement.Statement.Push.GetSignerSidecarId(); !bytes.Equal(signer, laptop.Bytes()) {
+				t.Errorf("%x pushed index files to Dana's vault, not her laptop", signer)
+			}
+			for _, file := range version.Files {
+				if file.Erased || file.Content == nil {
+					continue
+				}
+				raw, err := sidecar.RecordStreamBytes(file.Content)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if size := file.Entry.GetPaddedSize(); size < uint64(len(raw)) || !sidecar.EvsIsPadme(size) {
+					t.Errorf("evs is told that an index file of the vault is %d bytes, for %d of its own", size, len(raw))
+				}
+				padded++
+			}
+		}
+		streams[0].Close()
+	}
+	if padded == 0 {
+		t.Error("the pushes of the vault's index created no file")
+	}
 }
