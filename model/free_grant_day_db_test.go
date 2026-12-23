@@ -437,3 +437,76 @@ func TestFreeGrantDayLeavesTheTaskReceipt(t *testing.T) {
 		assertFreeGrantDay(t, ctx, networkIds, startTime, 1*Mib)
 	})
 }
+
+// The walk itself rests between its pages, in both passes, until its window
+// ends, and still gives every network the day once. On a fake clock: each page
+// takes 2 s, so with a window of 11 s the third rest is cut to 1 s and the later
+// pages follow at once. Without the rests the list is empty.
+func TestFreeGrantDayRestsBetweenPages(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		networkIds := freeGrantTestNetworks(ctx, 7)
+		startTime, endTime := FreeGrantWindow(server.NowUtc())
+
+		clock := startTime
+		pageCount := 0
+		rests := []time.Duration{}
+		settings := freeGrantTestSettings(3)
+		settings.RestWindow = 11 * time.Second
+		settings.now = func() time.Time {
+			return clock
+		}
+		settings.afterBatch = func(day *FreeGrantDay) {
+			pageCount += 1
+			clock = clock.Add(2 * time.Second)
+		}
+		settings.rest = func(ctx context.Context, rest time.Duration) {
+			rests = append(rests, rest)
+			clock = clock.Add(rest)
+		}
+		day := AddFreeTransferBalanceToAllNetworksWithSettings(ctx, startTime, endTime, 1*Mib, settings)
+
+		connect.AssertEqual(t, day.Complete(), true)
+		assertFreeGrantDay(t, ctx, networkIds, startTime, 1*Mib)
+		// pages of 3, 3 and 1 networks, in two passes
+		connect.AssertEqual(t, pageCount, 6)
+		connect.AssertEqual(t, rests, []time.Duration{2 * time.Second, 2 * time.Second, 1 * time.Second})
+	})
+}
+
+// A worker that is told to stop does not sit out a rest first. The rest here is
+// an hour long; the run ends with its context, and the next run goes on from the
+// committed page.
+func TestFreeGrantRestEndsWithTheRun(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		networkIds := freeGrantTestNetworks(t.Context(), 4)
+		startTime, endTime := FreeGrantWindow(server.NowUtc())
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		clock := startTime
+		settings := freeGrantTestSettings(2)
+		settings.MaxRest = 1 * time.Hour
+		settings.RestWindow = 24 * time.Hour
+		settings.now = func() time.Time {
+			return clock
+		}
+		settings.afterBatch = func(day *FreeGrantDay) {
+			clock = clock.Add(1 * time.Hour)
+			cancel()
+		}
+		func() {
+			// the page after the rest raises the canceled context
+			defer func() {
+				recover()
+			}()
+			AddFreeTransferBalanceToAllNetworksWithSettings(ctx, startTime, endTime, 1*Mib, settings)
+		}()
+		assertFreeGrantDay(t, t.Context(), networkIds[:2], startTime, 1*Mib)
+		connect.AssertEqual(t, GetFreeGrantDay(t.Context(), startTime).Complete(), false)
+
+		day := AddFreeTransferBalanceToAllNetworksWithSettings(t.Context(), startTime, endTime, 1*Mib, freeGrantTestSettings(2))
+		connect.AssertEqual(t, day.Complete(), true)
+		assertFreeGrantDay(t, t.Context(), networkIds, startTime, 1*Mib)
+	})
+}
