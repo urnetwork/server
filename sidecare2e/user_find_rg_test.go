@@ -56,6 +56,17 @@ func runUserFind3(t *testing.T, run *userVariantRun) {
 		away := []string{"-n", "parse_quiet"}
 		world.loseStore(ctx, t, journey.core, func() { journey.core.searchAway(ctx, t, journey.ripgrep(ctx, t, away...), away...) })
 		journey.stopAtLimit(ctx, t)
+		journey.finishSearches(ctx, t, closing)
+		run.Complete()
+	})
+}
+
+func runUserFind3Tools(t *testing.T, run *userVariantRun) {
+	t.Helper()
+	closing := newCaseClose(t, "FIND-3", nil)
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ctx, journey := newUserFind3Journey(t, run)
 		journey.searchGrep(ctx, t)
 		journey.searchRegex(ctx, t)
 		journey.refuseFlags(ctx, t)
@@ -450,8 +461,8 @@ var userFindStopped = regexp.MustCompile(`^\[sidecar\] rg stopped at its 16 MiB 
 // printed and says how much it left.
 func (self *userFind3Journey) stopAtLimit(ctx context.Context, t testing.TB) {
 	t.Helper()
-	// a line of each file that has one, so that what it prints is well within a tool call's own limit
-	args := []string{"-n", "-m", "1", `q[0-9]|00 [h]o`}
+	// a line of every tenth record, past the limit too, so that what it prints is well within a tool call's own limit
+	args := []string{"-n", "-m", "1", `q[0-9]|9 [h]o`}
 	whole := self.ripgrep(ctx, t, args...)
 	text, notices := userFindRgText(self.phone.ask(ctx, t, userFindRg(append(args, self.core.url)...))[0])
 	if len(notices) != 1 {

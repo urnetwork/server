@@ -338,7 +338,7 @@ func (self *userFind4Journey) searchGitIndexed(ctx context.Context, t testing.TB
 		t.Fatalf("the agent's push printed %q", text)
 	}
 	maps.Copy(self.code.files, files)
-	self.awaitGitIndex(ctx, t, self.code, "Sunday")
+	self.awaitGitIndex(ctx, t, self.code)
 	if notices := self.code.searchOn(ctx, t, self.phone, nil, nil, []string{"-n", userFindLaunch}); len(notices) != 0 {
 		t.Fatalf("the phone's search of what git pushed held something back: %q", notices)
 	}
