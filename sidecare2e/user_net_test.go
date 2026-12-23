@@ -310,7 +310,8 @@ func TestE2eUserNet3(t *testing.T) {
 		if _, err := dana.awaitEnd(timeout); err != nil {
 			t.Fatalf("the revoked grant: %v", err)
 		}
-		if err := userNetClosed(ctx, local, timeout); err != nil {
+		// Ben's laptop ends the connection and Dana's its port, each as the revocation reaches it
+		if err := s5Wait(ctx, func() error { return userNetClosed(ctx, local, timeout) }); err != nil {
 			t.Fatalf("after the revocation: %v", err)
 		}
 		database.awaitIdle(ctx, t)
