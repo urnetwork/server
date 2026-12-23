@@ -216,10 +216,13 @@ func TestE2eUserTmpl15(t *testing.T) {
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
 		result := world.evalsResult(ctx, t, installed, 2)
 		const (
-			helps  = "helps: +14 points, 95% interval +6 to +22, more than its rewording's spread of 3"
+			helps = "helps: +14 points, 95% interval +6 to +22, more than its rewording's spread of 3"
+			// INTEGRATION.md's text says 9 points. A rule's first report has no earlier spread to plan from and takes the
+			// widest there is (DESIGN-COMPUTE §41.19), which over 36 tasks in 18 modules is 67
 			costly = "no detectable difference: it may help or hurt by up to 67 points, and it costs 11% more per solved task"
 		)
-		if result.Words != "Eval suite: "+tmpl15Tests+" "+helps+"; "+tmpl15Style+" "+costly || len(result.Reports) != 2 || result.Delivery != nil {
+		if result.Changes == nil || result.Words != "Eval suite: "+tmpl15Tests+" "+helps+"; "+tmpl15Style+" "+costly+"; pull request "+result.Changes.Pull+" is ready for review" ||
+			len(result.Reports) != 2 || result.Delivery != nil {
 			t.Fatalf("Monday came to %+v", result)
 		}
 		for _, report := range result.Reports {

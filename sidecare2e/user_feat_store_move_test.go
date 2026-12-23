@@ -368,6 +368,179 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 	})
 }
 
+// Joins a device that kept an island of its own to the network's hosted store, by `ur storage join` on it and
+// `ur approve device` on the NAS, whose store moved there first.
+func joinFeatHosted(ctx context.Context, t testing.TB, world *userVariantWorld, native *userVariantNative) {
+	t.Helper()
+	joining := native.Terminal(ctx, t, "storage", "join")
+	screen := joining.Await("[y/N] ")
+	named := userVariantApproveLine.FindStringSubmatch(screen)
+	if named == nil || named[1] != native.Binding.SidecarId.String() || !strings.Contains(screen, "hosted storage") ||
+		!strings.Contains(screen, world.Nas.Binding.SidecarId.String()) {
+		t.Fatalf("the %s's join does not name the hosted storage, the NAS and the command to run there: %q", native.Name, screen)
+	}
+	approving, number := world.previewAdmission(ctx, t, named[1])
+	if shown := userVariantNumber(t, screen); shown != number {
+		t.Fatalf("the %s shows %s and the NAS %s", native.Name, shown, number)
+	}
+	approving.Answer("yes")
+	approving.Finish()
+	joining.Answer("yes")
+	if words := joining.Finish(); !strings.Contains(words, "uses the network's hosted storage") {
+		t.Fatalf("the %s's join ended with %q\n%s", native.Name, words, native.recentLog())
+	}
+	native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+}
+
+// HOME-7's "Move the NAS store, then the phone's island". Sam's NAS holds the network's store, and her laptop and phone
+// each keep a repo of their own. On her compute plan the NAS's store moves up first and its log is the hosted one. The
+// laptop and the phone then join that log, each once she compared the number the NAS shows for it, and only then does
+// what they kept move, a merge under its own id with its history and the grant she had made. Until she moves it, it
+// opens where it was, and afterwards all three go on in the hosted store.
+func TestE2eUserHome7IslandsFollowTheNasUp(t *testing.T) {
+	run := newUserVariantRun(t, "HOME-7", userHome7StoreToHosted)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("requires stock git")
+	}
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
+		settings := home3Settings()
+		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+			t.Helper()
+			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, func(settings *sidecar.SidecarSettings) {
+				// an app asks for its plan every 15 minutes, and the case for it as the plan starts
+				settings.Storage.Device.LimitsRefreshInterval = time.Second
+			})
+			if err != nil {
+				t.Fatalf("open the app: %v", err)
+			}
+			hearCaseApp(t, app)
+			return app
+		}
+		world := newUserVariantBase(t, settings)
+		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
+		defer cancel()
+		world.SignUp(ctx, t)
+		openHome3Islands(ctx, t, world)
+		laptop, app := world.Laptop, world.Phone.app
+		tools := userStore1Tools(t, world.binary)
+		journeyOn := func(native *userVariantNative) (*userStore1Journey, *userStore1Clone, func(line string)) {
+			t.Helper()
+			journey := &userStore1Journey{world: world, run: run, git: git, tools: tools, author: "Sam", holder: native}
+			journey.repoId = journey.makeRepo(ctx, t, native, privacy.Capture.CanaryText("the "+native.Name+"'s repo name"))
+			clone, text := journey.clone(ctx, t, native), ""
+			write := func(line string) {
+				t.Helper()
+				text += privacy.Capture.CanaryText(line+" on the "+native.Name) + "\n"
+				clone.commit(ctx, t, "notes.txt", text, line)
+				clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+			}
+			write("Start the notes")
+			return journey, clone, write
+		}
+		kept, keptClone, writeKept := journeyOn(laptop)
+		phoneRepoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
+			app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("the phone's repo name"), false, callback)
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		world.Grant(ctx, t, phoneRepoId, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+		notes := &home3Store{world: world, run: run, laptop: laptop, repoId: phoneRepoId}
+		notes.save(ctx, t, "note.txt", privacy.Capture.CanaryText("the phone's first note")+"\n")
+		second := privacy.Capture.CanaryText("the phone's second note") + "\n"
+		notes.save(ctx, t, "note.txt", second)
+		world.OpenNas(ctx, t)
+		nas := world.Nas
+		_, _, writeNas := journeyOn(nas)
+
+		// the plan starts, and the NAS's store moves up
+		if err := sidecart3.GrantComputePlan(ctx, world.Network.NetworkId, settings.PlanDuration); err != nil {
+			t.Fatal(err)
+		}
+		for _, native := range []*userVariantNative{nas, laptop} {
+			native.Stop()
+			native.Start(ctx, t)
+			native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		}
+		if err := s5Wait(ctx, func() error {
+			if mode := app.Core().StorageMode(); mode != sidecar.StorageModeHosted {
+				return fmt.Errorf("the phone's plan keeps new content on %s", mode)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		awaitFeatOffer(ctx, t, nas, "its store's move", "migrations: 1, the newest pending")
+		if words := moveFeatNative(ctx, t, nas); !strings.Contains(words, "done: ") {
+			t.Fatalf("the NAS's move ended with %q\n%s", words, nas.recentLog())
+		}
+		nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		moved := world.HostedTip(ctx, t)
+		if moved == 0 {
+			t.Fatal("api holds no log after the NAS's move")
+		}
+		// what the others kept opens where it was
+		writeKept("Go on at home")
+		notes.awaitOpen(ctx, t, app, "note.txt", second)
+
+		// the laptop joins and moves over in a terminal, its daemon started again in between where the seed says so
+		joinFeatHosted(ctx, t, world, laptop)
+		if run.Chaos {
+			laptop.Stop()
+			laptop.Start(ctx, t)
+			laptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+			run.AddFaults(1)
+		}
+		awaitFeatOffer(ctx, t, laptop, "what it kept", "migrations: 1, the newest pending")
+		if words := moveFeatNative(ctx, t, laptop); !strings.Contains(words, "done: 1 repos") {
+			t.Fatalf("the laptop's move ended with %q\n%s", words, laptop.recentLog())
+		}
+		writeKept("Go on in the hosted store")
+		fresh := kept.clone(ctx, t, laptop)
+		if have, want := fresh.head(ctx, t), keptClone.head(ctx, t); have != want {
+			t.Errorf("a new clone of the laptop's repo from the hosted store is at %s, not %s", have, want)
+		}
+		if have, want := fresh.run(ctx, t, "rev-list", "--count", "HEAD"), keptClone.run(ctx, t, "rev-list", "--count", "HEAD"); have != want {
+			t.Errorf("a new clone of the laptop's repo holds %s commits, not %s", have, want)
+		}
+
+		// the phone does in its app
+		joinUserVariantApp(ctx, t, world.Phone, nas.Binding.SidecarId, func(sidecarId string) (string, func()) {
+			approving, number := world.previewAdmission(ctx, t, sidecarId)
+			return number, func() {
+				approving.Answer("yes")
+				approving.Finish()
+			}
+		})
+		if migration := moveFeatApp(ctx, t, app, "phone"); !featMoved(migration, phoneRepoId) {
+			t.Errorf("the phone's move ended as %+v", migration)
+		}
+		notes.awaitOpen(ctx, t, app, "note.txt", second)
+		if file := notes.awaitRead(ctx, t, laptop, "note.txt", second); file.Version != 2 {
+			t.Errorf("the phone's note moved at version %d", file.Version)
+		}
+		third := privacy.Capture.CanaryText("the phone's third note") + "\n"
+		notes.save(ctx, t, "note.txt", third)
+		notes.awaitRead(ctx, t, laptop, "note.txt", third)
+
+		// one log names all three repos, and the NAS goes on in its own
+		writeNas("Go on in the hosted store")
+		state := app.Core().ConfigFollower().Client().VerifiedState()
+		for device, repoId := range map[string]*sdk.Id{"phone": phoneRepoId, "laptop": kept.repoId} {
+			if state.Repo(sidecar.Id(repoId.Bytes())) == nil {
+				t.Errorf("the hosted log does not name the %s's repo", device)
+			}
+		}
+		if tip := world.HostedTip(ctx, t); tip <= moved {
+			t.Errorf("the islands' moves left api's log at %d", tip)
+		}
+		privacy.Check(ctx, t)
+		run.Complete()
+	})
+}
+
 // Removes what a stopped native keeps of the network's log for whichever store, so its next start reads the whole log
 // again from the store it uses, held to its anchor alone.
 func forgetFeatLog(t testing.TB, native *userVariantNative) {

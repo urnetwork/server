@@ -63,8 +63,8 @@ func openHstr16Room(t testing.TB, world *userToolWorld, desk *userToolDesk, prof
 	if err != nil {
 		t.Fatal(err)
 	}
-	// a mentor reads its worker's own question between the markers, which taints nobody
-	desk.model = &userToolModel{ScriptedModel: model, runs: desk.model.runs, own: []string{"worker"}}
+	// a mentor reads its worker's own question, its answer and what its checks said between the markers, which taints nobody
+	desk.model = &userToolModel{ScriptedModel: model, runs: desk.model.runs, own: []string{"worker", "check", "answer"}}
 	if err := desk.core.SetInferLocalEngine(desk.model); err != nil {
 		t.Fatal(err)
 	}
@@ -112,45 +112,15 @@ func (self *hstr16Room) startWith(ctx context.Context, model string, spec *sidec
 	return agent
 }
 
-// Reads agent's calls from index from until its run settles with stop, which is another end than its last answer.
+// Reads agent's own events from index from until its run settles with stop, whatever another agent does beside it.
 func (self *hstr16Room) settles(ctx context.Context, agent *hstr16Agent, from int, stop string) *userToolTurn {
 	self.t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, userToolTurnTimeout)
-	defer cancel()
-	turn, id := &userToolTurn{calls: map[string]*userToolCall{}, next: from}, agent.Id().String()
-	for {
-		event := self.events.await(ctx, self.t, agent.Name()+" to settle", &turn.next, func(event *sidecar.HarnessEvent) bool { return event.Agent == id })
-		switch event.Type {
-		case sidecar.HarnessEventToolExecutionEnd:
-			var callId string
-			var shown struct {
-				Content []*sidecar.HarnessPiBlock
-			}
-			call := &userToolCall{}
-			if !event.Decode("toolCallId", &callId) || !event.Decode("isError", &call.failed) || !event.Decode("result", &shown) {
-				self.t.Fatal("the app showed a tool result it could not read")
-			}
-			for _, block := range shown.Content {
-				if block != nil && block.Type() == sidecar.HarnessPiBlockText {
-					call.text += block.Text()
-				}
-			}
-			turn.calls[callId] = call
-			turn.order = append(turn.order, callId)
-		case sidecar.HarnessEventCallParked:
-			turn.parked = append(turn.parked, self.parkedCall(event))
-		case sidecar.HarnessEventAgentSettled:
-			event.Decode("stopReason", &turn.stop)
-			event.Decode("errorMessage", &turn.detail)
-			if turn.stop != stop {
-				self.t.Fatalf("%s settled with %q (%s) after %v, want %q", agent.Name(), turn.stop, turn.detail, turn.order, stop)
-			}
-			if err := agent.WaitForIdle(ctx); err != nil {
-				self.t.Fatal(err)
-			}
-			return turn
-		}
+	id := agent.Id().String()
+	turn := self.readTurn(ctx, agent, from, stop, func(event *sidecar.HarnessEvent) bool { return event.Agent == id || event.Agent == "" })
+	if err := agent.WaitForIdle(ctx); err != nil {
+		self.t.Fatal(err)
 	}
+	return turn
 }
 
 // The typed tool whose card the app shows for the call id of ur, read from event from on. A typed call shows its own.
@@ -228,7 +198,7 @@ func (self *hstr16Agent) script(text string, turns ...*hstr16Turn) {
 func (self *hstr16Agent) runs(ctx context.Context, text string, turns ...*hstr16Turn) *userToolTurn {
 	self.room.t.Helper()
 	self.script(text, turns...)
-	return self.room.prompt(ctx, self, text)
+	return self.room.settles(ctx, self, self.room.send(ctx, self, text), sidecar.HarnessStopEnded)
 }
 
 // The last request the agent's model answered.

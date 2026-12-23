@@ -719,10 +719,9 @@ func (self *userRecordApprovalWake) drainRecordHint(ctx context.Context, t testi
 			t.Fatal("the landed request has no verified record stream")
 		}
 		stream := streams[index]
-		version := stream.Pushes[len(stream.Pushes)-1].Version
-		hintId, hintVersion := self.awaitHint(ctx, t, vault, "the preceding record-stream hint", func(changed *protocol.EvsHeadChanged) bool {
-			return bytes.Equal(changed.GetRefId(), stream.RefId.Bytes()) && changed.GetVersion() == version
-		})
+		push := stream.Pushes[len(stream.Pushes)-1]
+		hintId, hintVersion := self.awaitTimedHint(ctx, t, vault, "the preceding record-stream hint",
+			userWakeHintTells(stream.RefId, push.Version, time.UnixMilli(push.TimeMillis)))
 		settled := self.awaitSettlement(ctx, t, hintId, hintVersion)
 		if !settled.Acked {
 			t.Fatal("the preceding record-stream wake stayed in the queue")
@@ -735,14 +734,19 @@ func (self *userRecordApprovalWake) drainRecordHint(ctx context.Context, t testi
 	})
 }
 
-// Finds a new phone-targeted hint by its originating EVS change.
-func (self *userRecordApprovalWake) awaitHint(ctx context.Context, t testing.TB, vault sidecar.Id, description string,
-	match func(*protocol.EvsHeadChanged) bool) (string, uint64) {
-	t.Helper()
-	return self.awaitTimedHint(ctx, t, vault, description, func(_ time.Time, changed *protocol.EvsHeadChanged) bool { return match(changed) })
+// Whether a hint tells the phone of the commit that took refId to version at the time given. evs sends a repo's hints a
+// tenth of a second apart as one, the newest commit's, so a commit right after it may stand for it: any news of the repo
+// from after it has the phone read it.
+func userWakeHintTells(refId sidecar.Id, version uint64, at time.Time) func(time.Time, *protocol.EvsHeadChanged) bool {
+	return func(entered time.Time, changed *protocol.EvsHeadChanged) bool {
+		if bytes.Equal(changed.GetRefId(), refId.Bytes()) {
+			return version <= changed.GetVersion()
+		}
+		return entered.After(at)
+	}
 }
 
-// The same, by when the hint entered the client's stream too.
+// Finds a new phone-targeted hint by the change it tells of and when it entered the client's stream.
 func (self *userRecordApprovalWake) awaitTimedHint(ctx context.Context, t testing.TB, vault sidecar.Id, description string,
 	match func(time.Time, *protocol.EvsHeadChanged) bool) (string, uint64) {
 	t.Helper()
@@ -818,13 +822,11 @@ func (self *userRecordApprovalWake) awaitSettlement(ctx context.Context, t testi
 	}
 }
 
-// Requires the exact notice's queue entry to reach the vendor with a bodyless payload.
+// Requires the queue entry of the hint that tells of the notice to reach the vendor with a bodyless payload.
 func (self *userRecordApprovalWake) wait(ctx context.Context, t testing.TB, vault sidecar.Id, notice *sidecar.EvsFileInfo) {
 	t.Helper()
-	hintId, version := self.awaitHint(ctx, t, vault, "the targeted hint for Dana's approval notice", func(changed *protocol.EvsHeadChanged) bool {
-		return bytes.Equal(changed.GetPushId(), notice.PushId.Bytes()) && bytes.Equal(changed.GetRefId(), notice.RefId.Bytes()) &&
-			changed.GetVersion() == notice.CommitVersion
-	})
+	hintId, version := self.awaitTimedHint(ctx, t, vault, "the targeted hint for Dana's approval notice",
+		userWakeHintTells(notice.RefId, notice.CommitVersion, notice.Time))
 	settled := self.awaitSettlement(ctx, t, hintId, version)
 	if !settled.Acked || settled.Result != pushservice.WakeSettledSent {
 		t.Fatalf("the sender settled the approval's actual wake as %s", settled.Result)

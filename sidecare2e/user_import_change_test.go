@@ -782,8 +782,19 @@ func userImportRows(ctx context.Context, t testing.TB, device string, app *sdk.S
 		t.Fatalf("%s's programs don't list %s", device, name)
 	}
 	rows := []string{program.Name}
+	refused := 0
+	defer func() {
+		if refused != 0 {
+			t.Logf("%s's list of harnesses was refused %d times while its session with the daemon moved", device, refused)
+		}
+	}()
 	awaitPassiveVaultT3(t, ctx, device+" to list the import among its harnesses", func(context.Context) (bool, error) {
 		raw, err := app.RemoteHarnesses().List()
+		// a list belongs to the session it was asked in: where a status of the daemon's came in meanwhile, the app reads again
+		if errors.Is(err, sidecar.ErrMemberTeamScopeRefused) {
+			refused++
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}

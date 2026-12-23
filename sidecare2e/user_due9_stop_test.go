@@ -8,6 +8,8 @@ package sidecare2e
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -139,8 +141,13 @@ func due9StopsAtDeadline(ctx context.Context, t testing.TB, desk *due6Desk, prom
 			desk.phone.approval(ctx, t, parked.ApprovalId)
 			child = run.child(ctx, t, "songs")
 			childAnswer.reached(ctx, t, "the child that picks the songs")
-			if run.file(t, "songs.json") == "" {
-				t.Fatal("the child wrote no songs in its parent's folder")
+			// a later item's child writes in a copy of the last checkpoint that is its own (35.7), whatever its launch asked for
+			copies := slices.DeleteFunc(desk.folders(t), func(folder string) bool {
+				_, err := os.Stat(filepath.Join(folder, "songs.json"))
+				return err != nil
+			})
+			if len(copies) != 1 || copies[0] == run.workspace {
+				t.Fatalf("the child wrote its songs in %q; its parent works in %q", copies, run.workspace)
 			}
 		}, text: "The stalls and the menu are ready."},
 		{at: 25 * time.Minute, sees: []string{"Draw the map"}, calls: due6Calls(due6Write(t, "map", "map.json", `{"map":"square"}`))},
@@ -178,14 +185,22 @@ func due9StopsAtDeadline(ctx context.Context, t testing.TB, desk *due6Desk, prom
 		stages := []string{}
 		for i, result := range card.Results {
 			stages = append(stages, result.Stage)
-			if i >= len(reviews) || (result.Review == "") != (reviews[i] == "") || !strings.Contains(result.Review, reviews[i]) {
+			if i == len(reviews) {
+				// the songs, put aside at the stop with the files their child left
+				if result.Checks == "passed" || result.Review != "" || result.Checkpoint == "" {
+					t.Errorf("the %s's card shows the songs as %+v", name, result)
+				}
+				continue
+			}
+			if i > len(reviews) || (result.Review == "") != (reviews[i] == "") || !strings.Contains(result.Review, reviews[i]) {
 				t.Errorf("the %s's card holds the review %q of result %d", name, result.Review, i+1)
+				continue
 			}
 			if result.Checks != "passed" || !strings.Contains(result.Detail, "files parse") || result.Checkpoint == "" {
 				t.Errorf("the %s's card names no check of %+v", name, result)
 			}
 		}
-		if !slices.Equal(stages, []string{"delivered", "kept", "kept"}) {
+		if !slices.Equal(stages, []string{"delivered", "kept", "kept", "tried, not kept"}) {
 			t.Errorf("the %s's card shows the results %v", name, stages)
 		}
 	}
@@ -204,18 +219,21 @@ func due9StopsAtDeadline(ctx context.Context, t testing.TB, desk *due6Desk, prom
 	record := run.recorded(ctx, t)
 	record.wantBounds(t, "market", due6Bound{Due: 60 * time.Minute, Source: sidecar.HarnessDeadlinePerson}, due6Bound{Due: 60 * time.Minute, Source: sidecar.HarnessDeadlinePerson, Stopped: true})
 	record.wantSteers(t, due6FirstSteer, due6LaterSteer, due6FinalizeSteer, due6WrapSteer)
-	last := record.checkpoints[record.results[len(record.results)-1].Checkpoint]
+	if len(record.results) != len(reviews)+1 {
+		t.Fatalf("the record holds the results %+v", record.results)
+	}
+	last := record.checkpoints[record.results[len(reviews)-1].Checkpoint]
 	if string(last["menu.json"]) != run.file(t, "menu.json") || string(last["map.json"]) != run.file(t, "map.json") || last["songs.json"] != nil {
 		t.Errorf("the last checkpoint holds %d files that are not the delivery", len(last))
 	}
-	tried := 0
-	for _, files := range child.recorded(ctx, t).checkpoints {
+	tried := []string{}
+	for checkpoint, files := range record.checkpoints {
 		if string(files["songs.json"]) == `{"songs":["waltz"]}` {
-			tried++
+			tried = append(tried, checkpoint)
 		}
 	}
-	if tried != 1 {
-		t.Errorf("the record keeps %d branches of the songs that were tried", tried)
+	if !slices.Equal(tried, []string{record.results[len(reviews)].Checkpoint}) {
+		t.Errorf("the record keeps the branches %q of the songs that were tried, want %+v", tried, record.results[len(reviews)])
 	}
 	// the third item is too long for the thread's one line, which then counts it
 	desk.leftThread(ctx, t, []string{"3 left for later", "Plan these next, in order: Place the signs; Pick the songs; and 1 more on the run"})
