@@ -7,6 +7,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -335,6 +336,19 @@ func TestE2eUserStart4ClosesWhatThePhoneHadOpen(t *testing.T) {
 			t.Fatalf("the phone lists the network's sockets: HTTP %d, %v", status, err)
 		}
 
+		// the socket's name under each K_sock a device's listeners take, newest first (DESIGN 9.4)
+		namePaths := func(device *sdk.Sidecar) ([][]byte, error) {
+			ring := device.Core().SocketKeyRing()
+			if ring == nil {
+				return nil, errors.New("the device holds no socket key")
+			}
+			return ring.RegisterTokenPaths(userStart4AppSocket, time.Now().UnixMilli())
+		}
+		oldPaths, err := namePaths(tablet)
+		if err != nil || len(oldPaths) != 1 {
+			t.Fatalf("the tablet holds %d socket keys before the removal: %v", len(oldPaths), err)
+		}
+
 		removing := laptop.Terminal(ctx, t, "devices", "revoke", phoneId)
 		removing.Await("Revoke it? [y/N] ")
 		removing.Answer("yes")
@@ -366,8 +380,20 @@ func TestE2eUserStart4ClosesWhatThePhoneHadOpen(t *testing.T) {
 			output, err := laptop.run(closeCtx, "socket", "listeners", userStart4AppSocket)
 			return !strings.Contains(output, phoneId), fmt.Errorf("ur socket listeners: %w\n%s", err, output)
 		})
+		// the removal rotated K_sock: the tablet reads the new key from the config the laptop signed and keeps the old
+		// one beside it, so it goes on reaching the laptop, and the phone never holds the new one
+		newPaths := [][]byte{}
+		userRevokeWait(ctx, t, "the tablet to hold the new socket key beside the old one", func() (bool, error) {
+			paths, err := namePaths(tablet)
+			newPaths = paths
+			return err == nil && len(paths) == 2 && !bytes.Equal(paths[0], oldPaths[0]) && bytes.Equal(paths[1], oldPaths[0]),
+				fmt.Errorf("the tablet holds %d socket keys: %w", len(paths), err)
+		})
 		if err := exchangeUserStart2(tablet.GetSockets(), "still hers"); err != nil {
 			t.Errorf("the tablet lost the laptop with the phone: %v", err)
+		}
+		if paths, err := namePaths(stolen); err == nil && slices.ContainsFunc(paths, func(path []byte) bool { return bytes.Equal(path, newPaths[0]) }) {
+			t.Error("the removed phone holds the socket key made for its removal")
 		}
 		world.awaitOut(ctx, t)
 
