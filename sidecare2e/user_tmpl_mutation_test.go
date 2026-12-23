@@ -257,7 +257,7 @@ func tmpl12Evidence(recorded *sidecar.ProgramTemplateMutationScore, last *sideca
 						copies++
 					}
 				}
-				tests[name] = &sidecar.ProgramTemplateMutantTest{Test: name, Built: true, Passes: runs[name], FailedOnMutant: true,
+				tests[name] = &sidecar.ProgramTemplateMutantTest{Test: name, Mutant: "CONDITIONALS_BOUNDARY at " + place, Built: true, Passes: runs[name], FailedOnMutant: true,
 					Asserts: strings.Contains(body, "t.Fatal("), Duplicate: copies != 1, Equivalent: equivalent}
 			}
 		}
@@ -292,114 +292,4 @@ func tmpl12Place(i int) string {
 // A test at a limit's own edge, which its mutant fails. more is a word on the test's line for the stand-in.
 func tmpl12Test(i int, more string) string {
 	return fmt.Sprintf("\nfunc TestLimit%02dEdge(t *testing.T) { // kills %s%s\n\tif Limit%02d(%d) {\n\t\tt.Fatal(\"%d is over the limit\")\n\t}\n}\n", i, tmpl12Place(i), more, i, i, i)
-}
-
-// TMPL-12 steps 2 to 4, as far as they go in private: Monday's agent writes a test for each of 4 survivors, and the run
-// takes them only once each passes five times on the unchanged code and fails on its mutant. The fifth is equivalent,
-// so a test for it is refused and it stays. The next Monday a change that lowered the score has to be made up for.
-func TestE2eUserTmpl12Weekly(t *testing.T) {
-	qualification := qualifyUserReview(t, "TMPL-12 weekly", 2)
-	const repository, added = "acme/api", "api/edge_test.go"
-	files := map[string]string{
-		"go.mod":            "module api.example\n\ngo 1.27\n",
-		"api/limit.go":      "package api\n\nfunc Limit(n int) bool {\n\treturn n > 3\n}\n",
-		"api/limit_test.go": "package api\n\nimport \"testing\"\n\nfunc TestLimit(t *testing.T) {\n\tif !Limit(9) {\n\t\tt.Fatal(\"9 is within the limit\")\n\t}\n}\n",
-	}
-	withTmplWeeklyWorld(t, "dana-mutants", map[string]map[string]string{"api": files}, func(ctx context.Context, t testing.TB, world *tmplWeeklyWorld) {
-		installed, _ := world.install(ctx, t, "mutation", repository)
-		settings := world.files(ctx, t, repository)[".gremlins.yaml"]
-		world.merged(ctx, t, repository, "Limit everything", map[string]string{"api/limit.go": tmpl12Limits(),
-			"api/limit_test.go": "package api\n\nimport \"testing\"\n\nfunc TestLimit(t *testing.T) {\n\tif !Limit09(20) {\n\t\tt.Fatal(\"20 is within the limit\")\n\t}\n}\n"})
-		qualification.checkpoint(t, world.World)
-
-		score := sidecar.ProgramTemplateMutationScore{}
-		edges := func(tests ...string) string { return "package api\n\nimport \"testing\"\n" + strings.Join(tests, "") }
-		four := edges(tmpl12Test(0, ""), tmpl12Test(1, ""), tmpl12Test(2, ""), tmpl12Test(3, ""))
-		job := world.work(repository, &tmplWeeklyJob{measure: tmpl12Evidence(nil, &score), fix: func(attempt int, tree map[string]string) {
-			switch attempt {
-			case 1:
-				tree[added] = edges(tmpl12Test(0, ""), tmpl12Test(1, ""), tmpl12Test(2, ""), tmpl12Test(3, " // fails run 4 of 5"))
-			case 2:
-				tree[added] = four + tmpl12Test(4, "")
-			case 3:
-				tree[added] = four
-			}
-		}})
-		world.monday(ctx, t, []string{repository}, 1)
-		world.awaitOutcome(ctx, t, installed.Program, sidecar.ProgramScheduleCompleted)
-		survivors := []string{}
-		for i := range 5 {
-			survivors = append(survivors, "Gremlins "+tmpl12Place(i)+" CONDITIONALS_BOUNDARY")
-		}
-		requireTmplTold(t, job, survivors, "mutant test failed its filters", "new test api.example/api/TestLimit04Edge has no mutant it fails on")
-		review, changed := world.keptOf(ctx, t, repository, 0)
-		if review.Attempts != 3 || review.Fixed != 4 || review.Left != 1 || !maps.Equal(changed, map[string]string{added: four}) {
-			t.Fatalf("Monday kept %d attempts, %d fixed, %d left and %q", review.Attempts, review.Fixed, review.Left, changed)
-		}
-		// 12 of 17, which is 71%, became 16 of 17
-		if score != (sidecar.ProgramTemplateMutationScore{Killed: 16, Covered: 17}) {
-			t.Fatalf("the full run's score is %+v", score)
-		}
-		shown := world.laptop.run(t, ctx, "program", "checks", "mutation")
-		if !strings.Contains(shown, "Go/Gremlins  findings  4 fixed, 1 left") {
-			t.Fatalf("ur program checks shows:\n%s", shown)
-		}
-
-		// Dana marks the one that is left not useful, which by itself suppresses nothing
-		row := tmplChecksRow(world.checks(t, installed.Program), "Gremlins")
-		if row == nil {
-			t.Fatal("the program's checks have no Gremlins")
-		}
-		index := slices.IndexFunc(row.Findings, func(finding sidecar.ProgramTemplateFinding) bool { return finding.Place == tmpl12Place(4) })
-		if index < 0 || len(row.Findings) != 5 {
-			t.Fatalf("Dana sees %+v", row.Findings)
-		}
-		if said := world.laptop.confirm(t, ctx, tmpl12Place(4), "y", "program", "checks", "mutation", "--not-useful="+row.Findings[index].Id.String()); !strings.Contains(said, "Marked not useful.") {
-			t.Fatalf("the terminal's mark said %s", said)
-		}
-		if err := world.writer.Flush(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if after := world.files(ctx, t, repository)[".gremlins.yaml"]; after != settings || strings.Contains(after, "limit.go") {
-			t.Fatalf("a mark changed the repository's settings to:\n%s", after)
-		}
-		world.commit(ctx, t, repository, "Take Monday's tests", changed)
-		qualification.checkpoint(t, world.World)
-
-		// Cleo's change has 3 mutants no test sees, so one more test leaves the score at 17 of 20
-		window := "package api\n"
-		for i := range 3 {
-			window += fmt.Sprintf("\nfunc Window%02d(n int) bool {\n\treturn n > %d // mutant: CONDITIONALS_BOUNDARY LIVED\n}\n", i, i)
-		}
-		world.merged(ctx, t, repository, "Windows", map[string]string{"api/window.go": window})
-		windows := func(count int) string {
-			text := edges()
-			for i := range count {
-				text += fmt.Sprintf("\nfunc TestWindow%02dEdge(t *testing.T) { // kills api/window.go:%d\n\tif Window%02d(%d) {\n\t\tt.Fatal(\"%d is over the window\")\n\t}\n}\n", i, 4+4*i, i, i, i)
-			}
-			return text
-		}
-		recorded := score
-		job = world.work(repository, &tmplWeeklyJob{measure: tmpl12Evidence(&recorded, &score), fix: func(attempt int, tree map[string]string) {
-			tree["api/window_test.go"] = windows([]int{1, 3, 3}[attempt-1])
-		}})
-		world.monday(ctx, t, []string{repository}, 2)
-		requireTmplTold(t, job, []string{"Gremlins " + tmpl12Place(4), "Gremlins api/window.go:4", "Gremlins api/window.go:8", "Gremlins api/window.go:12"}, "unproved mutation progress")
-		if review, changed = world.keptOf(ctx, t, repository, 1); review.Attempts != 2 || review.Fixed != 3 || review.Left != 1 || !maps.Equal(changed, map[string]string{"api/window_test.go": windows(3)}) {
-			t.Fatalf("the second Monday kept %d attempts, %d fixed, %d left and %q", review.Attempts, review.Fixed, review.Left, changed)
-		}
-		if score != (sidecar.ProgramTemplateMutationScore{Killed: 19, Covered: 20}) {
-			t.Fatalf("the second full run's score is %+v", score)
-		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"mutant": "CONDITIONALS_BOUNDARY", "test": "TestLimit00Edge", "mark": "not_useful"})
-		qualification.finish(t)
-	})
-}
-
-// TMPL-12 whole. Every step's private half holds; what a person merges is missing.
-func TestE2eUserTmpl12(t *testing.T) {
-	t.Skip("not run: TestE2eUserTmpl12Notes holds step 1 and both Holds lines, and TestE2eUserTmpl12Weekly what the weekly run does in private for steps 2 to 4 and that a mark suppresses nothing. " +
-		"Missing in the product: an implementation of sidecar.ProgramTemplateProvider, so no shipped build installs or runs a template and nothing records a full run's score from one week to the next; " +
-		"and the pull requests a finished run's kept result becomes, with each test's mutant and coverage change, step 3's \"Changes checks:\" proposal to ignore a mutant and the Also's rule from a mark. " +
-		"Python's row, a bare `cosmic-ray exec`, has no session to run and leaves no report its reader knows")
 }

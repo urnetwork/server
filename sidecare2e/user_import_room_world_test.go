@@ -91,6 +91,9 @@ type userImportRoomWorldSettings struct {
 	Shares bool
 	// Answers a person's enclave provision source in place of their own, which imports nothing then. Nil for their own.
 	Source func(*userImportRoomSource) sidecar.EnclaveProvisionSource
+	// The host of the repositories that templates are installed on, which the enclave world's desk reads beside its
+	// rooms' provider (user_tmpl_run_test.go). Nil for none.
+	Templates *templateHost
 	// Adjusts the broker's enclave settings before it starts.
 	Broker func(*computeservice.EnclaveOrchestratorSettings)
 	// Opens the person as a member of a team (userToolWorldSettings.Person).
