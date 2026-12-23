@@ -255,7 +255,7 @@ func (self *prog2Sam) listen(ctx context.Context, t testing.TB) func() {
 // Wakes the desktop, which takes up its schedules as the daemon does at its start.
 func (self *prog2Sam) wake(t testing.TB) {
 	t.Helper()
-	remove, err := self.terminal.daemon.HostLocalProgramSchedules(self.core.Identity().NetworkId)
+	remove, err := self.terminal.daemon.HostReportedProgramSchedulesForTest(self.core.Identity().NetworkId, self.ended)
 	if err != nil {
 		t.Fatal(err)
 	}
