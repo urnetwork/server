@@ -49,7 +49,7 @@ func runUserFind3SparseWorktree(t *testing.T, run *userVariantRun) {
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "its agent's work", "fn parse_one() {}")
 		closing.Screens().Says(userVariantLaptop, "ur rg", "fn parse_one() {}")
-		world.finish(ctx, t, closing, &userFindClose{statements: userFindStatements(run, "tree")})
+		world.finish(ctx, t, closing, &userFindClose{statements: world.statements("tree")})
 		run.Complete()
 	})
 }
