@@ -167,8 +167,8 @@ func (self *tmplHostedWorld) evalsResult(ctx context.Context, t testing.TB, inst
 // AGENTS.md on them, three arms and three runs of each: the test command helps, and "write clean code" moves nothing
 // but the cost, so one pull request proposes to remove it, with the report, for her to merge.
 func TestE2eUserTmpl15(t *testing.T) {
-	defer watchTmplHeap(t, "harnessAgent")()
-	qualification := qualifyUserReview(t, "TMPL-15", 3)
+	defer watchTmplHeap(t, "templateEval", "harnessAgent")()
+	qualification := qualifyUserReview(t, "TMPL-15", 2)
 	closing := closeTmpl(t, "TMPL-15", nil)
 	withTmplHostedClose(t, closing, "dana-evals-run", map[string]map[string]string{"web": tmpl15Files()}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		// hundreds of runs are more than the writes a world without taskworker's loops allots evs
@@ -216,10 +216,13 @@ func TestE2eUserTmpl15(t *testing.T) {
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
 		result := world.evalsResult(ctx, t, installed, 2)
 		const (
-			helps  = "helps: +14 points, 95% interval +6 to +22, more than its rewording's spread of 3"
+			helps = "helps: +14 points, 95% interval +6 to +22, more than its rewording's spread of 3"
+			// INTEGRATION.md's text says 9 points. A rule's first report has no earlier spread to plan from and takes the
+			// widest there is (DESIGN-COMPUTE §41.19), which over 36 tasks in 18 modules is 67
 			costly = "no detectable difference: it may help or hurt by up to 67 points, and it costs 11% more per solved task"
 		)
-		if result.Words != "Eval suite: "+tmpl15Tests+" "+helps+"; "+tmpl15Style+" "+costly || len(result.Reports) != 2 || result.Delivery != nil {
+		if result.Changes == nil || result.Words != "Eval suite: "+tmpl15Tests+" "+helps+"; "+tmpl15Style+" "+costly+"; pull request "+result.Changes.Pull+" is ready for review" ||
+			len(result.Reports) != 2 || result.Delivery != nil {
 			t.Fatalf("Monday came to %+v", result)
 		}
 		for _, report := range result.Reports {
@@ -275,6 +278,10 @@ func TestE2eUserTmpl15(t *testing.T) {
 		world.closes(ctx, t, 2*(1+2*324), slices.Concat(tmplApproved, progApproval(tmplChecksRunner)), map[string]string{"the source": tmplChecksCanary, "the repository": tmpl15Repository,
 			"a rule": "Write clean code.", "a rewording": "Keep the code clean.", "a task": tmpl15PartOf(7).title()})
 		qualification.finish(t)
+	}, func(t testing.TB, world *tmplChecksWorld) {
+		// 648 agents have most of the ten minutes such a case may take. They wait on the vault, not for a processor, so
+		// three times the usual number work at once
+		world.life, world.runWait, world.parallel = 9*time.Minute, 8*time.Minute, 24
 	})
 }
 
@@ -282,7 +289,7 @@ func TestE2eUserTmpl15(t *testing.T) {
 // change, and one's test fails with it. However well the rule does on eight, there is no verdict. A week with no change
 // runs nothing, and once Dana edits the rule the next one measures it again, planned from the spread of the first.
 func TestE2eUserTmpl15Weeks(t *testing.T) {
-	qualification := qualifyUserReview(t, "TMPL-15 weeks", 2)
+	qualification := qualifyUserReview(t, "TMPL-15 weeks", 3)
 	closing := closeTmpl(t, "TMPL-15", nil)
 	files := tmpl15Files()
 	files[".ur/evals/plan"] = "rule " + tmpl15Tests + "\n"

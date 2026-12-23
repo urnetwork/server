@@ -45,6 +45,8 @@ func newConfigLogAdoptTest(t testing.TB, source sidecar.BlobCluster, destination
 	test := &configLogAdoptTest{fixture: fixture, destination: destination, networkId: server.Id(fixture.World.NetworkId())}
 	test.settings = model.DefaultConfigLogSettings()
 	test.settings.Clock = fixture.World.Clock()
+	// as the process's own installs (controller.InstallConfigLog)
+	test.settings.AclSpendCheck = sidecar.NewSpendCheck(nil)
 	test.settings.EntryCache = func(context.Context, server.Id, uint64, uint64, []byte) error {
 		test.cacheWrites.Add(1)
 		return nil

@@ -164,6 +164,7 @@ func AcceptAbuseReport(ctx context.Context, report *model.AbuseReport) (result *
 			CaseId:        reportCase.CaseId,
 			Kind:          kind,
 			Target:        abuseIntakeActionTarget(kind, join),
+			UntilTime:     abuseMailHaltUntil(kind, now),
 			ReviewDueTime: reportCase.ReviewDueTime,
 			FlaggerId:     flaggerId,
 		})

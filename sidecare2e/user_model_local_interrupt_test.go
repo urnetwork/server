@@ -18,7 +18,6 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // The bundled engine under a script that streams each answer itself, so a case
@@ -95,17 +94,18 @@ func userModelSmallVolume(t testing.TB, stateDirectory string) func(left int64) 
 func TestE2eUserModel1Interruptions(t *testing.T) {
 	reportUserCase(t, "MODEL-1", "fake-engine")
 	requireUserSdkFixture(t)
+	closing := newUserModelClose(t, "MODEL-1", userModelFree, userModelSaved)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 		defer cancel()
-		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) {
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  compute: {enabled: true, percent: 100}")
 		})
 		defer world.Close()
 		defer space.Close()
 		defer prepareUserBot8MirrorAuth(t, world)()
 		mirror := newUserModelMirror(ctx, t, world)
-		gateUserModelStorage(t, world, mirror, sidecartest.NewPrivacyCapture())
+		gateUserModelStorage(t, world, mirror, closing.currentCapture())
 		network, err := world.AddNetwork(ctx, "sam-local-interrupted", 1, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -189,6 +189,7 @@ func TestE2eUserModel1Interruptions(t *testing.T) {
 		// Asked again with the storage still full it says the same at once.
 		link = mirror.attempt(mirror.index.ChunkCount())
 		ended = userModelPullUntilEnd(t, ctx, phone.Models(), link, mirror.index.ChunkCount())
+		closing.Screens().Showed("phone", "the model's page on a full phone", fmt.Sprintf("%s %+v", ended.State, ended.Error))
 		if calls, _, _ := link.observed(); ended.State != sidecar.InferPullFailed || ended.Error == nil ||
 			ended.Error.Code != string(sidecar.InferDownloadErrorNoSpace) || slices.Max(calls) != 0 {
 			t.Fatalf("the pull on a phone that stayed full: %+v after %v chunk requests", ended, calls)
@@ -203,6 +204,10 @@ func TestE2eUserModel1Interruptions(t *testing.T) {
 
 		workspace := t.TempDir()
 		chat := openUserModelPhoneChatIn(ctx, t, phone, workspace, "sam-interrupted", userLocalModel)
+		closing.hearChat(t, "phone", chat.view)
+		runId := userModelRunId(t, phone.Core(), chat.agent)
+		closing.plant(userModelAsked, notePrompt, crashPrompt)
+		closing.plant("a note", note)
 		entries, err := os.ReadDir(workspace)
 		if err != nil || len(entries) != 1 || !entries[0].IsDir() {
 			t.Fatalf("the chat did not open one workspace: %v", err)
@@ -249,6 +254,10 @@ func TestE2eUserModel1Interruptions(t *testing.T) {
 			t.Fatalf("the local chat sent %d remote inference requests", mirror.inferenceRequests.Load())
 		}
 		checkUserModelSpend(t, phone)
+		requireUserModelRuns(ctx, t, phone.Core(), runId)
+		closing.Screens().Says("phone", "the model's page on a full phone", string(sidecar.InferDownloadErrorNoSpace))
+		closing.Screens().Says("phone", userModelChatView, "It says: "+note, string(sidecar.InferErrorEngineFailed), "The small hall.")
+		closing.finish(ctx, t)
 	})
 }
 

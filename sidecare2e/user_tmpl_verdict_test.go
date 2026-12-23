@@ -133,7 +133,8 @@ func TestE2eUserTmpl3(t *testing.T) {
 			if err := world.roomRecord.Flush(step); err != nil && churnLoadTransient(err) == "" {
 				return false, err
 			}
-			return slices.ContainsFunc(world.pending(t), func(text string) bool { return strings.Contains(text, ask) }), nil
+			texts, _ := world.pendingNow()
+			return slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(text, ask) }), nil
 		})
 		world.answer(ctx, t, world.waiting(ctx, t, ask), sdk.SidecarDecisionApprove)
 		if outcome, words := world.installEnd(ctx, t, guardrails.Schedule, 4); outcome != sidecar.ProgramScheduleCompleted {

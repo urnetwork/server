@@ -62,8 +62,8 @@ func runUserFind1(t *testing.T, run *userVariantRun) {
 		journey.withholdUntrusted(ctx, t, session)
 		journey.searchUnindexed(ctx, t, session)
 
-		world.desk.model.check(t)
-		world.phone.model.check(t)
+		world.desk.checkModel(t)
+		world.phone.checkModel(t)
 		if run.Variant == userVariantStore {
 			if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
 				t.Fatalf("a Community network's search went to the hosted services: %+v", calls)
@@ -71,7 +71,7 @@ func runUserFind1(t *testing.T, run *userVariantRun) {
 		}
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "an opened hit", "The harbor master counts boats", "The fee for the harbors rises in May")
-		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.docs, journey.code}, statements: userFindStatements(run, "docs", "code")})
+		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.docs, journey.code}, statements: world.statements("docs", "code")})
 		run.Complete()
 	})
 }
@@ -273,11 +273,11 @@ func (self *userFind1Journey) searchBlind(ctx context.Context, t testing.TB) {
 	}
 	count := func() int { return len(calls()) }
 	for {
-		awaitUserFindStill(ctx, t, count)
+		awaitUserFindStill(ctx, t, userFindStill, count)
 		expired := self.expiredCount
 		first, second := trace("harbor master"), trace("tide")
 		asked := count()
-		if awaitUserFindStill(ctx, t, count); count() != asked || self.expiredCount != expired {
+		if awaitUserFindStill(ctx, t, userFindStill, count); count() != asked || self.expiredCount != expired {
 			// work that went on past the pair ran beside it, or moved what it searched
 			continue
 		}
@@ -450,8 +450,42 @@ func (self *userFind1Journey) eraseWhileOpen(ctx context.Context, t testing.TB, 
 	if stale := awaitUserFindPage(ctx, t, pages, 1); !stale.done || stale.hits.Len() != 0 || stale.progress.Code != sdk.SidecarSearchCodeExpired {
 		t.Fatalf("the search open across the erasure went on: %+v with %d hits", stale.progress, stale.hits.Len())
 	}
-	if listed := titles(); !slices.Equal(listed, []string{userFindNoteText}) {
-		t.Fatalf("after the erasure the phone's search shows %q", listed)
+	// The erasure ends the vault's index too, until a device that writes it lands the next. Meanwhile the note may be
+	// missing, never the claim shown, and the phone knows that its search leaves the vault out.
+	vault := sidecar.Id(vaultId.Bytes())
+	silent := 0
+	if err := waitUserFind(ctx, t, func() error {
+		listed, progress := []string{}, (*sdk.SidecarSearchProgress)(nil)
+		func() {
+			pages, handle := startUserFindSearch(ctx, search, &sdk.SidecarSearchQuery{Text: userFindTask, Remote: sdk.SidecarSearchRemoteOff})
+			defer handle.Cancel()
+			page := awaitUserFindPage(ctx, t, pages, userFindPageSize)
+			progress = page.progress
+			for index := range page.hits.Len() {
+				listed = append(listed, page.hits.Get(index).Title)
+			}
+		}()
+		if slices.Contains(listed, userFindClaimText) {
+			t.Fatalf("after the erasure the phone's search shows %q", listed)
+		}
+		if slices.Equal(listed, []string{userFindNoteText}) {
+			return nil
+		}
+		status, err := self.phone.core.GetSearchStatus(&vault)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if progress.Code == "" && progress.Waiting == "" && progress.Uncovered == 0 && len(status.Excluded) == 0 {
+			// the next index may have come between the search and the status, but not twice
+			if silent += 1; silent == 2 {
+				t.Fatalf("after the erasure the phone's search shows %q and says nothing is missing: %+v, %+v", listed, progress, status)
+			}
+		} else {
+			silent = 0
+		}
+		return fmt.Errorf("it shows %q, %d changes uncovered (%q %q), %d of the vault's logs left out", listed, progress.Uncovered, progress.Code, progress.Waiting, len(status.Excluded))
+	}); err != nil {
+		t.Fatalf("the note after the erasure: %v", err)
 	}
 }
 
@@ -459,6 +493,8 @@ func (self *userFind1Journey) eraseWhileOpen(ctx context.Context, t testing.TB, 
 // after the run's taint.
 func (self *userFind1Journey) withholdUntrusted(ctx context.Context, t testing.TB, session *mcpclient.ClientSession) {
 	t.Helper()
+	// the app's own index of the repo, which its Harness searches at the end
+	self.docs.awaitWord(ctx, t, self.desk, "harbor")
 	written, err := self.desk.core.EvsClient().Repo(self.docs.id).Write(ctx, &sidecar.EvsWriteArgs{
 		Path: userFindImportPath, Content: strings.NewReader(userFindImportText), Size: int64(len(userFindImportText)), Tainted: true,
 	})
@@ -525,12 +561,9 @@ func (self *userFind1Journey) withholdUntrusted(ctx context.Context, t testing.T
 }
 
 // Dana turns a repo's index off at her terminal. A search leaves the repo out and says so; one that names it scans what
-// the device holds of it.
+// the device holds of the ref's newest version, which the push that turned the index off moved.
 func (self *userFind1Journey) searchUnindexed(ctx context.Context, t testing.TB, session *mcpclient.ClientSession) {
 	t.Helper()
-	if output, err := self.Laptop.run(ctx, "rg", "-l", "HarborMaster", self.code.url); err != nil {
-		t.Fatalf("read the code on the laptop: %v\n%s", err, output)
-	}
 	answerUserFind(ctx, t, self.Laptop, "evs", "index", self.code.id.String(), "off").Finish()
 	excluded := func(coverage []*sidecar.SearchToolCoverage) bool {
 		return slices.ContainsFunc(coverage, func(row *sidecar.SearchToolCoverage) bool {
@@ -549,6 +582,9 @@ func (self *userFind1Journey) searchUnindexed(ctx context.Context, t testing.TB,
 		return nil
 	}); err != nil {
 		t.Fatalf("a search of the network after the index went off: %v", err)
+	}
+	if output, err := self.Laptop.run(ctx, "rg", "-l", "HarborMaster", self.code.url); err != nil {
+		t.Fatalf("read the code on the laptop: %v\n%s", err, output)
 	}
 	var named sidecar.SearchToolResult
 	readUserRecordMcp(ctx, t, session, "search", map[string]any{"query": "harbormaster", "repos": []string{self.code.id.String()}}, &named)

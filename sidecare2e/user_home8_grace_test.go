@@ -89,6 +89,9 @@ func TestE2eUserHome8(t *testing.T) {
 			}
 		}
 
+		// api takes no entry of a fallen network's log, so nothing a device writes on its own starts a deleted one again
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
+
 		// 1. How each plan ends. Sam cancels in the App Store, Dana's card fails and its billing grace runs out, and
 		// nothing says why Acme's and Lee's ended. Ben and Kim go on paying.
 		store := openUserHome8Store(t, world)
@@ -188,6 +191,7 @@ func TestE2eUserHome8(t *testing.T) {
 		journey.pass(ctx)
 		journey.requireNoGrace(ctx, dana)
 		journey.requireKept(ctx, dana, kim)
+		journey.requireStaysDeleted(ctx, sam, ben, lee, acme)
 		journey.requireWarnings(ctx)
 
 		// 9. Both write to the hosted store again.
@@ -648,6 +652,16 @@ func (self *userHome8Journey) requireDeleted(ctx context.Context, networks ...*u
 	}
 	// what the last stage takes of a log it takes at once
 	self.jobs.run(ctx)
+}
+
+// No hosted log stands for a network whose copy went, however long its devices ran on since.
+func (self *userHome8Journey) requireStaysDeleted(ctx context.Context, networks ...*userHome8Network) {
+	self.t.Helper()
+	for _, network := range networks {
+		if head, err := model.GetNetworkAclHead(ctx, network.NetworkId); err != nil || head != nil {
+			self.t.Fatalf("%s's hosted log stands again after its deletion, at %+v: %v", network.Name, head, err)
+		}
+	}
 }
 
 // The network takes a compute plan, which keeps its hosted store. The plan starts on real time, and runs long enough to

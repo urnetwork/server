@@ -226,6 +226,7 @@ func TestE2eUserTier8(t *testing.T) {
 		userFindAdmitPhone(ctx, t, sam.Owner(), phone.app)
 		world.awaitApiProjection(ctx, sam.Owner())
 		danaLaptop, miaTablet, anaLaptop := world.openLaptop(ctx, dana.Owner()), world.openLaptop(ctx, mia.Owner()), world.openLaptop(ctx, anasDevice)
+		note := world.closing.tierNote(ctx, t, team.WorldNetwork)
 		world.leaveFixturePlan(ctx, dana, sam, mia)
 
 		bearerOf := func(network *WorldNetwork) string {
@@ -520,13 +521,14 @@ func TestE2eUserTier8(t *testing.T) {
 			markets []string
 		}{
 			{instant: miaEnd.Add(-time.Minute), markets: []string{model.SubscriptionMarketComputeTier, model.SubscriptionMarketMonero}},
-			{instant: playMonth(last).Add(-time.Minute), markets: []string{model.SubscriptionMarketComputeTier}},
+			// past her year, in the 30 days a term paid by hand can still be renewed in
+			{instant: playMonth(last).Add(-time.Minute), markets: []string{model.SubscriptionMarketComputeTier, model.SubscriptionMarketMonero}},
 		} {
 			held := look(mia, expected.instant)
 			if held.tier != model.NetworkTierPro || !held.keeps(caps.limits, true) {
 				t.Fatalf("at %s Mia has %+v, want Pro's %+v", expected.instant, held, caps)
 			}
-			if expected.instant.Before(miaEnd) && !slices.Equal(held.markets, expected.markets) {
+			if !slices.Equal(held.markets, expected.markets) {
 				t.Fatalf("at %s Mia's Pro is paid for by %v, want %v", expected.instant, held.markets, expected.markets)
 			}
 		}
@@ -559,6 +561,15 @@ func TestE2eUserTier8(t *testing.T) {
 		requireGrants("Mia's network", mia.Owner(), sidecar.ComputeMarketGooglePlay, pro.grantNanoUsd, last)
 		requireGrants("acme", anasDevice, sidecar.ComputeMarketStripe, mini.grantNanoUsd, 2)
 		checkUserPayPrivacy(t, world.World, nil)
+		word, err := phone.app.Compute().Tiers()
+		if err != nil {
+			t.Fatal(err)
+		}
+		world.showed("Sam's phone", "the plan sheet", word, `"network_plan":"community"`)
+		// a team has its directory from the start
+		acme := tierSoloNetwork(team.WorldNetwork, note)
+		acme.statements = append([]string{"repo_create(directory) by laptop"}, acme.statements...)
+		world.closing.expect(tierDeskBuyer(dana), tierDeskPhoneBuyer(sam, phone), tierDeskBuyer(mia), acme)
 	})
 }
 

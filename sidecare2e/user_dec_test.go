@@ -145,10 +145,7 @@ func TestE2eUserDec6(t *testing.T) {
 		userFindAdmitPhone(ctx, t, desktop, phone.app)
 		phoneCore := phone.app.Core()
 		desktopId, phoneId := core.Identity().SidecarId, phoneCore.Identity().SidecarId
-		vaultId, err := createWorldMemberVault(ctx, network)
-		if err != nil {
-			t.Fatal(err)
-		}
+		vaultId := awaitWorldMemberVault(ctx, t, desktop.Follower(), desktop.MemberId)
 		awaitWorldRepoKeys(t, ctx, world, network, vaultId)
 		record := prepareUserBotFileRecord(ctx, t, core)
 		if _, err := phoneCore.ConfigFollower().Client().WaitFor(ctx, desktop.Follower().Client().Pin().GetVersion()); err != nil {
@@ -311,7 +308,7 @@ func TestE2eUserDec6(t *testing.T) {
 			draws:       map[string]int64{sidecar.QuotaMeterEvs: 1},
 			// each device's agent has a repo of its own, and Dana's first agent one more that lists them (DESIGN-COMPUTE §20.4)
 			statements: []string{
-				"sidecar_admit by desktop", "repo_create(vault) by desktop",
+				"sidecar_admit by desktop", "repo_create(vault) by phone",
 				"repo_create(agents) by desktop", "repo_create(agent) by desktop", "repo_create(agent) by phone",
 			},
 		})

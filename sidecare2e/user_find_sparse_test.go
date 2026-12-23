@@ -44,12 +44,12 @@ func runUserFind3SparseWorktree(t *testing.T, run *userVariantRun) {
 		journey.searchTerminal(ctx, t)
 		journey.searchPhone(ctx, t)
 
-		world.desk.model.check(t)
-		world.phone.model.check(t)
+		world.desk.checkModel(t)
+		world.phone.checkModel(t)
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "its agent's work", "fn parse_one() {}")
 		closing.Screens().Says(userVariantLaptop, "ur rg", "fn parse_one() {}")
-		world.finish(ctx, t, closing, &userFindClose{statements: userFindStatements(run, "tree")})
+		world.finish(ctx, t, closing, &userFindClose{statements: world.statements("tree")})
 		run.Complete()
 	})
 }
@@ -127,20 +127,22 @@ func (self *userFind3SparseJourney) searchTerminal(ctx context.Context, t testin
 	whole := self.tree.checkout(ctx, t)
 	check := func(want []string, args ...string) {
 		t.Helper()
-		command := self.Laptop.command(ctx, slices.Concat([]string{"rg"}, args, []string{dir})...)
+		// a terminal's search is of the folder it stands in
+		command := self.Laptop.command(ctx, slices.Concat([]string{"rg"}, args, []string{"."})...)
+		command.Dir = dir
 		var output, said bytes.Buffer
 		command.Stdout, command.Stderr = &output, &said
 		err := command.Run()
 		var exit *exec.ExitError
 		if err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 1 && output.Len() == 0) || said.Len() != 0 {
-			t.Fatalf("ur rg %q over the sparse clone: %v (%s)", args, err, said.String())
+			t.Fatalf("ur rg %q over the sparse clone: %v (%s) %s", args, err, said.String(), output.String())
 		}
 		printed := output.String()
 		showUserFind(userVariantLaptop, "ur rg", printed)
 		if err != nil {
 			printed += userFindNoMatch
 		}
-		if wanted := userFindRipgrep(ctx, t, whole, dir, args...); printed != wanted {
+		if wanted := strings.ReplaceAll(userFindRipgrep(ctx, t, whole, dir, args...), dir, "."); printed != wanted {
 			t.Fatalf("ur rg %q over the sparse clone printed\n%s\nripgrep over the whole checkout printed\n%s", args, printed, wanted)
 		}
 		if held := self.held(t, dir); !slices.Equal(held, want) {
@@ -151,9 +153,9 @@ func (self *userFind3SparseJourney) searchTerminal(ctx context.Context, t testin
 	if held := self.held(t, dir); !slices.Equal(held, docs) {
 		t.Fatalf("the sparse clone holds %q, wanted %q", held, docs)
 	}
-	check(docs, "-n", "parse_", "-g", "docs/**")
-	// an ignore file decides what is searched, so the search brings it
+	// an ignore file decides what is searched, so the search brings it: ripgrep enters every directory whatever the glob
 	ignored := append(slices.Clone(docs), "src/.ignore")
+	check(ignored, "-n", "parse_", "-g", "docs/**")
 	check(ignored, "--files")
 	rust := append(slices.Clone(ignored), userFindSparseCode, "src/rs/two.rs")
 	check(rust, "-n", userFindFnPattern, "-g", "*.rs")

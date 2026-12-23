@@ -12,6 +12,7 @@ package sidecare2e
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -190,7 +191,7 @@ func (self *userWeb2World) checkStranger(ctx context.Context, t testing.TB, site
 // What the issuer told the front of Vic, checked against the issuer's own public keys as the front does.
 func (self *userWeb2World) checkIdToken(ctx context.Context, t testing.TB, site *userWeb2Site, visitor *userWeb2Visitor, login *url.URL, tokens *mergeTlsTokens) {
 	t.Helper()
-	claims := verifyUserWebIssuerToken(t, ctx, visitor.client, self.issuer, site.origin, login.Query().Get("nonce"), oauth.EdgeTokenResponse{IdToken: tokens.IdToken})
+	claims := verifyUserWebIssuerToken(t, ctx, visitor.client, self.issuer, site.origin, login.Query().Get("nonce"), oauth.EdgeTokenResponse{IdToken: tokens.IdToken, ExpiresIn: tokens.ExpiresIn})
 	account := visitor.account
 	userId := claims.Subject
 	if self.audience == sidecar.TlsPublishAudienceMembers {
@@ -489,8 +490,8 @@ func TestE2eUserWeb2Visitors(t *testing.T) {
 }
 
 // Dana changes who enters a site while it serves (QD-1867). What she asked holds for the publish, the rules and the
-// phone it was asked of: a policy that lets nobody publish, a second grant for the name, a publish that ended
-// meanwhile and an approver of an older release each leave the site as it was.
+// phone it was asked of: a second grant for the name and an approver of an older release leave the site as it was, and
+// one that ended meanwhile, with her rules or by her, does not come back.
 func TestE2eUserWeb2LiveChange(t *testing.T) {
 	runUserWeb2(t, func(ctx context.Context, t testing.TB, world *userWeb2World) {
 		hosted := world.run.Variant == userVariantHosted
@@ -512,7 +513,14 @@ func TestE2eUserWeb2LiveChange(t *testing.T) {
 			}
 		}
 		serves("at first")
-		before := world.shown(ctx, t, site.host, func(endpoint *sidecar.TlsSignInEndpoint) bool { return endpoint.Published && endpoint.ExpiresMs != 0 })
+		// the app lists what it last heard of the name, so a publish anew is one whose end is another
+		publishedAnew := func(last *sidecar.TlsSignInEndpoint) *sidecar.TlsSignInEndpoint {
+			t.Helper()
+			return world.shown(ctx, t, site.host, func(endpoint *sidecar.TlsSignInEndpoint) bool {
+				return endpoint.Published && endpoint.ExpiresMs != 0 && (last == nil || endpoint.ExpiresMs != last.ExpiresMs)
+			})
+		}
+		first := publishedAnew(nil)
 
 		// asked, and then the rules change
 		stale := world.asks(ctx, t, site.host, world.audience, "ask")
@@ -533,42 +541,71 @@ func TestE2eUserWeb2LiveChange(t *testing.T) {
 			}
 			serves(when)
 		}
+		// the site is gone, and Dana's yes to the change she was asked for of it brings nothing back
+		ended := func(when string) {
+			t.Helper()
+			if err := s5Wait(ctx, func() error {
+				if _, err := page.send(ctx, "/", nil, false); err == nil {
+					return fmt.Errorf("%s the member still reads the site", when)
+				}
+				if listeners := world.listeners(ctx, t, 443, site.host); len(listeners) != 0 {
+					return fmt.Errorf("%s the name has listeners: %v", when, listeners)
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("%v\n%s", err, world.Laptop.recentLogs())
+			}
+		}
+		saysYes := func(when string) {
+			t.Helper()
+			if _, err := world.dana.decide(ctx, "phone", world.Phone.app, &casePersonCard{
+				Kind: sdk.SidecarApprovalKindRequest, Action: "publish", Reads: []string{"host: " + site.host, userWeb1Audience(t, world.audience), "predecessor_grant_id: "},
+			}, sdk.SidecarDecisionApprove); err != nil {
+				t.Logf("%s the phone says of a yes to a change of it: %v", when, err)
+			}
+			if listeners := world.listeners(ctx, t, 443, site.host); len(listeners) != 0 {
+				t.Fatalf("%s a yes to a change of it brought it back: %v", when, listeners)
+			}
+		}
+		// a publish ends with the rule it was approved under (§8, FS-14), and the rule's return is no new yes
 		saves(strings.Replace(policy, requests, strings.Replace(requests, `"dns:*", "sock:tls/*"`, `"dns:elsewhere", "sock:tls/443/elsewhere"`, 1), 1))
-		refused("once her rules let nobody ask for the name")
+		ended("once her rules let nobody publish the name")
+		saves(policy)
+		saysYes("once her rules had ended the publish")
+		// the member is still signed in at the name, for 12 h from her first visit (§13.7)
+		site = world.publishAt(ctx, t, service, address, userWeb2Host, sidecar.TlsPublishAudienceMembers)
+		page = member.page(ctx, t, site)
+		serves("under her rules again")
+		before := publishedAnew(first)
 		if hosted {
 			// a paying network's rules may publish a name themselves, beside the publish she approved
 			saves(strings.Replace(policy, `{ "grants": [`, `{ "grants": [ `+mergeTlsRule(site.host, sidecar.TlsPublishAudienceMembers)+`,`, 1))
 			refused("while her rules publish the name too")
+			saves(policy)
 		}
-		saves(policy)
-		if again := world.asks(ctx, t, site.host, world.audience, "ask"); hosted {
+		again := world.asks(ctx, t, site.host, world.audience, "ask")
+		if hosted {
 			world.checkOlderApprover(ctx, t, again)
-			stale = again
 		}
+		if again == stale {
+			t.Fatal("the yes to an ended publish changes the one after it")
+		}
+		stale = again
 
 		// she ends the publish, and only then says yes to the change of it
 		world.unpublish(ctx, t, site.userWeb1Site)
-		if _, err := page.send(ctx, "/", nil, false); err == nil {
-			t.Fatal("the member still reads a site Dana ended")
-		}
-		if _, err := world.dana.decide(ctx, "phone", world.Phone.app, &casePersonCard{
-			Kind: sdk.SidecarApprovalKindRequest, Action: "publish", Reads: []string{"host: " + site.host, userWeb1Audience(t, world.audience), "predecessor_grant_id: "},
-		}, sdk.SidecarDecisionApprove); err != nil {
-			t.Logf("the phone says of a yes to an ended publish: %v", err)
-		}
-		if listeners := world.listeners(ctx, t, 443, site.host); len(listeners) != 0 {
-			t.Fatalf("a yes to an ended publish brought it back: %v", listeners)
-		}
+		ended("once Dana ended it")
+		saysYes("once Dana ended it")
+		// the member is still signed in at the name, for 12 h from her first visit (§13.7)
 		site = world.publishAt(ctx, t, service, address, userWeb2Host, sidecar.TlsPublishAudienceMembers)
-		member.enters(ctx, t, site, "/")
 		page = member.page(ctx, t, site)
 		serves("published again")
 		fresh := world.asks(ctx, t, site.host, world.audience, "ask")
 		if fresh == stale {
 			t.Fatal("the yes to an ended publish changes the one after it")
 		}
-		published := world.shown(ctx, t, site.host, func(endpoint *sidecar.TlsSignInEndpoint) bool { return endpoint.Published && endpoint.ExpiresMs != 0 })
-		if published.ExpiresMs == before.ExpiresMs || published.Audience != sidecar.TlsPublishAudienceMembers || published.VisitorPays != "off" {
+		published := publishedAnew(before)
+		if published.Audience != sidecar.TlsPublishAudienceMembers || published.VisitorPays != "off" {
 			t.Fatalf("the site published again is shown as %+v", published)
 		}
 		listenId := world.listenId(ctx, t, site.host)
@@ -621,6 +658,9 @@ func TestE2eUserWeb2LiveChange(t *testing.T) {
 		browser.enters(ctx, t, site, "/admin")
 		guest := browser.page(ctx, t, site)
 		guest.reads(ctx, t, "/admin", "required", "none", true)
+		guest.leaves(t)
+		// Vic paid for his one page while the site asked him to, and Dana for the rest
+		world.settle(ctx, t, vic)
 	})
 }
 
@@ -753,7 +793,7 @@ func TestE2eUserWeb2ChargesEnd(t *testing.T) {
 func (self *userWeb2World) ends(ctx context.Context, t testing.TB, site *userWeb2Site, paying *userWeb2Visitor) {
 	t.Helper()
 	self.asks(ctx, t, site.host, self.audience, "off")
-	self.allows(ctx, t, site.host, self.audience, "visitor_pays: 1 (off)")
+	self.allows(ctx, t, site.host, self.audience, "visitor_pays: 0 (off)")
 	const bind = "tlsedge.charge_bind.commit"
 	barriers := self.World.T3().Net().Barriers()
 	visited := make(chan error, 1)
@@ -777,6 +817,8 @@ func (self *userWeb2World) ends(ctx context.Context, t testing.TB, site *userWeb
 	}
 	lost := self.Ingress.AddFault(userVariantFault{Method: http.MethodPost, PathPrefix: "/oauth/endpoint-charges-end"})
 	answer := self.settles(ctx, t, site.host, self.audience, "off")
+	// her yes was spent, whatever ur.io answers
+	self.closing.published(self.Laptop.Name)
 	if paying != nil {
 		if err := barriers.Release(bind); err != nil {
 			t.Fatal(err)

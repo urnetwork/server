@@ -129,7 +129,11 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 		}
 		sidecar.UseInferReleaseManifestForTest(t, manifest.Manifest())
 		self := &userToolWorld{public: newUserPublicNet(t, settings.Public), closing: closing}
-		configure := []func(*WorldSettings){self.public.configureWorld, func(world *WorldSettings) { configureComputeLedgerWorld(world, "") }}
+		configure := []func(*WorldSettings){self.public.configureWorld, func(world *WorldSettings) {
+			configureComputeLedgerWorld(world, "")
+			// what evs has yet to purge as it stops, over a minute's wait, is nothing a case here reads
+			world.EvsPurgeDrainTimeout = time.Second
+		}}
 		computerCount, phoneComponents := settings.ComputerCount, settings.PhoneComponents
 		if settings.Mail {
 			computerCount = max(2, computerCount)
@@ -229,7 +233,7 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 		}
 		self.desk = openUserToolDesk(ctx, t, base, computer, executable, methods...)
 		if closing != nil {
-			closing.begin(t, self, settings.Mail)
+			closing.begin(ctx, t, self, settings.Mail)
 		}
 		run(ctx, t, self)
 		self.desk.model.check(t)

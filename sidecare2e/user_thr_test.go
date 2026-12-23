@@ -989,7 +989,7 @@ func thr5Leftovers(ctx context.Context, t testing.TB, desk *due6Desk) {
 	if len(left) != 4 {
 		t.Errorf("the stop filed %d threads, not 4", len(left))
 	}
-	if later.Title != "3 left for later" || !strings.Contains(later.Next, "Draw the map; Place the signs; Pick the songs") || strings.ReplaceAll(later.Branch, "-", "") != "ur/"+runHex+"/tried/1" {
+	if later.Title != "3 left for later" || !strings.Contains(later.Next, "Draw the map; Place the signs; Pick the songs") || later.Branch != "ur/"+runHex+"/tried/1" {
 		t.Errorf("the later list is filed as %+v", later)
 	}
 	results := run.card(t).Results

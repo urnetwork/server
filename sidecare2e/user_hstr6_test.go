@@ -139,6 +139,13 @@ func userHstr6Syntax(t testing.TB) string {
 	return list[0].Msg
 }
 
+// The one-step plan a strong agent writes before its first edit.
+func (self *userHstr6Desk) plan(t testing.TB) *computetest.ScriptedToolCall {
+	t.Helper()
+	return userBot9Call(t, "plan", sidecar.AgentToolWorkPlan, map[string]any{"goal": "The tests pass", "done": "go test passes", "first_pass": []string{"work"}, "deadline": "in an hour",
+		"steps": []map[string]any{{"id": "work", "title": "Mend what the tests name", "makes": []string{"sum.go"}, "state": string(sidecar.AgentWorkDoing)}}})
+}
+
 // Opens an agent of Dana's in her enclave, under the run's budget.
 func (self *userHstr6Desk) open(ctx context.Context, t testing.TB, name, model string) *userParAgent {
 	t.Helper()
@@ -235,10 +242,7 @@ func (self *userHstr6Desk) testGuided(ctx context.Context, t testing.TB) {
 	loose := userBot12Does(userBot9Call(t, "loose", "bash", map[string]any{"command": userHstr6Loose}))
 	loose.Stall = refused
 	self.script(t,
-		userBot11Prompted(agent, userHstr6Prompt, userBot12Does(userBot9Call(t, "plan", sidecar.AgentToolWorkPlan, map[string]any{
-			"goal": "The tests pass", "done": "go test passes", "first_pass": []string{"work"}, "deadline": "in an hour",
-			"steps": []map[string]any{{"id": "work", "title": "Mend what the tests name", "makes": []string{"sum.go"}, "state": string(sidecar.AgentWorkDoing)}},
-		}))),
+		userBot11Prompted(agent, userHstr6Prompt, userBot12Does(self.plan(t))),
 		userBot11After(agent, "plan", userBot12Does(userHstr6Edit(t, "break", userHstr6Start, userHstr6Open))),
 		userBot11After(agent, "break", loose),
 		userBot11After(agent, "loose", userBot12Does(userHstr6Edit(t, "wrong", userHstr6Start, userHstr6Wrong))),
@@ -301,6 +305,76 @@ func (self *userHstr6Desk) testGateOn(ctx context.Context, t testing.TB) {
 		t.Fatalf("with parse gates on, the weak run's broken edit answered %q, failed %t", edit.text, edit.failed)
 	}
 	self.wantLine(t, "after the gated run", userHstr6Right)
+	agent.finish(t)
+}
+
+// Holds: whatever the switches say, a run whose tests never pass is checked once at each answer, hears of each attempt's
+// failure once in it, and makes three attempts. The policy turns what it can of the model's checks and retries against
+// their strength's default. Then the run asks Dana, who leaves it there. opening is what the first answer calls before
+// its edit.
+func (self *userHstr6Desk) testNeverPasses(ctx context.Context, t testing.TB, name, model string, settings *sidecar.HarnessModelSettings, opening ...*computetest.ScriptedToolCall) {
+	t.Helper()
+	const attempts = 3
+	self.measure(ctx, t, model, func(row *sidecar.ComputePolicyModel) { row.HarnessSettings = settings })
+	prompt := "Make the tests pass, " + name + "."
+	agent := self.open(ctx, t, name, model)
+	turns, held := []*computetest.ScriptedTurn{}, userHstr6Start
+	for attempt := 1; attempt <= attempts; attempt++ {
+		id, next := fmt.Sprintf("try-%d", attempt), fmt.Sprintf("return -%d", attempt)
+		edit := userHstr6Edit(t, id, held, next)
+		held = next
+		if attempt == 1 {
+			turns = append(turns, userBot11Prompted(agent, prompt, userBot12Does(append(slices.Clone(opening), edit)...)))
+		} else {
+			turns = append(turns, agent.told(fmt.Sprintf("Attempt %d.", attempt), userBot12Does(edit)))
+		}
+		turns = append(turns, userBot11After(agent, id, userBot12Said(fmt.Sprintf("Try %d is in.", attempt))),
+			agent.told("Check failed. Repair", userBot12Said(fmt.Sprintf("I left try %d as it is.", attempt))))
+	}
+	self.script(t, turns...)
+	tests, from := self.ran(userBot10Test), agent.prompt(t, prompt)
+	offer := agent.awaitOffer(t, from, "TestSum")
+	if !strings.Contains(offer.Title, sidecar.HarnessStopCheckFailed) {
+		t.Fatalf("after its last attempt %s asks %q", name, offer.Title)
+	}
+	agent.respond(t, offer, map[string]any{"cancelled": true})
+	events := agent.settledFor(t, from, sidecar.HarnessStopCheckFailed)
+	if check := userBot10End(t, events, from); check.Result != "failed" || !strings.Contains(check.Detail, userHstr6Failure) {
+		t.Fatalf("%s ended with the check %+v", name, check)
+	}
+	if ran := self.ran(userBot10Test) - tests; ran != 2*attempts {
+		t.Fatalf("%s's work was tested %d times for %d answers", name, ran, 2*attempts)
+	}
+	calls := self.calls(agent.Run().Id(), model)
+	if len(calls) != len(turns) {
+		t.Fatalf("%s asked its model %d times, want %d", name, len(calls), len(turns))
+	}
+	fresh := settings.FreshRetries == sidecar.HarnessSwitchOn
+	for attempt := 1; attempt <= attempts; attempt++ {
+		first, repair := calls[3*(attempt-1)], calls[3*(attempt-1)+2]
+		// the failure an attempt began with, its own and, in one context, those of the attempts before it
+		want := min(attempt, 2)
+		if !fresh {
+			want = 2*attempt - 1
+		}
+		if told := userParHeard(repair, "Check failed. Repair"); len(told) != want {
+			t.Fatalf("in attempt %d %s was told of a failed check %d times, want %d", attempt, name, len(told), want)
+		}
+		if attempt != 1 && userBot9HasCall(first, fmt.Sprintf("try-%d", attempt-1)) == fresh {
+			t.Fatalf("attempt %d of %s, with fresh retries %t, holds the call of the one before: %t", attempt, name, fresh, !fresh)
+		}
+	}
+	var spent uint64
+	for _, event := range events[from:] {
+		if shown := event.TurnMeter(); shown != nil {
+			spent = shown.RunNanoUsd
+		}
+	}
+	if spent == 0 || userHstr6Budget < spent {
+		t.Fatalf("%s spent %d nano-USD of its budget of %d", name, spent, uint64(userHstr6Budget))
+	}
+	checkUserHstrSigned(ctx, t, self.userBot11Desk, self.desk.build, agent, map[string]int{model: len(calls)})
+	self.wantLine(t, "after "+name, held)
 	agent.finish(t)
 }
 

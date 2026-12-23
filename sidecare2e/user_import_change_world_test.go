@@ -1,8 +1,9 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// What IMP-11 to IMP-14 add to the world of user_import_room_world_test.go: a setup that reaches the hosts its review
-// allowed, the source an update compares with, a room's next incarnation and the end of its snapshot; and beside the
-// rooms, upstream's next commits and the featured list of each test release.
+// What IMP-11 to IMP-14 add to the world of user_import_room_world_test.go: a running import's way to the internet,
+// upstream's next commits, the featured list of each test release, its daily scan and the policy that pulls a skill; and
+// for the cases over that world's own rooms, a setup that reaches the hosts its review allowed, the source an update
+// compares with, a room's next incarnation and the end of its snapshot.
 package sidecare2e
 
 import (
@@ -32,6 +33,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -113,9 +115,9 @@ func (self *userImportRoomGuest) openProxy(ctx context.Context, network *sidecar
 }
 
 // An import's way to the internet while it runs, which an enclave has beside sidecar's tools: a proxy that opens TLS and
-// keeps what passes, over the exits of the room's own device. It takes the mode the enclave's sponsor holds for it, and
-// with none a connection meets nobody. An enclave's own daemon opens its default egress as a tun (cli/enclave_egress_tun.go),
-// which no room of this world runs, so what this proxy lets out is no evidence of that.
+// keeps what passes, over the exits of the room's own device. A connection goes out only while the daemon's egress plan has
+// the machine's default route open (installUserImportEgress). The route is the fixture's: the tun behind the shipped one
+// (cli/enclave_egress_tun.go) needs a machine of its own.
 type userImportRoomWay struct {
 	room    *userImportRoom
 	proxy   *sidecartest.InterceptingProxy
@@ -169,7 +171,7 @@ func (self *userImportRoomWorld) openWay(ctx context.Context, t testing.TB, room
 			if err != nil {
 				return
 			}
-			if mode, err := self.egressOf(ctx, room); err != nil || mode == string(sidecar.EnclaveEgressNone) {
+			if !room.routed() {
 				conn.Close()
 				continue
 			}
@@ -380,6 +382,60 @@ func (self *userImportRoomWorld) personOf(device *sidecart3.T3Device) *userImpor
 		}
 	}
 	return self
+}
+
+// Signs the person's desktop app in and opens it on her network at the desk's daemon, as the installed one finds it. Her
+// harnesses and her approvals' settings are her network's: an app nobody signed in on shows neither. The desk's own list
+// then holds her enclaves as well, over the overlay's dial that ur daemon's bridge gives it.
+func (self *userImportRoomWorld) signInDesk(ctx context.Context, t testing.TB) {
+	t.Helper()
+	desk := self.desk
+	for _, method := range []*sidecar.DaemonMethod{sidecar.DaemonSidecarEnrollmentMethod(), sidecar.DaemonSafetyApprovalSettingsMethod()} {
+		if err := desk.daemon.RegisterMethod(method); err != nil {
+			t.Fatalf("answer %s at the desk: %v", method.Name, err)
+		}
+	}
+	desk.core.UseEnclaveSshDialForTest(t, self.roomDial(desk.core))
+	index := slices.IndexFunc(desk.cli.env, func(entry string) bool { return strings.HasPrefix(entry, "XDG_RUNTIME_DIR=") })
+	_, directory, _ := strings.Cut(desk.cli.env[index], "=")
+	// the installed app looks for the daemon of the default instance
+	if err := os.Symlink(desk.cli.instance+".sock", filepath.Join(directory, "ur", sdk.DefaultSidecarSettings().Instance+".sock")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", directory)
+	api := self.space.GetApi()
+	previous := api.GetByJwt()
+	defer api.SetByJwt(previous)
+	api.SetByJwt(session.NewByJwt(self.network.NetworkId, self.network.OwnerUserId, self.network.Name, false, false).Testing_Sign())
+	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "a laptop", DeviceSpec: "synthetic laptop"})
+	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {
+		t.Fatalf("sign the desk's app in: %+v, %v", signedIn, err)
+	}
+	api.SetByJwt(signedIn.ByClientJwt)
+	app := api.OpenDesktopSidecar(nil)
+	if app == nil {
+		t.Fatalf("the signed-in app does not open the desk's daemon, whose device is %+v and enrolled as %+v", desk.core.Status(), desk.core.Enrollment())
+	}
+	t.Cleanup(app.Close)
+	desk.app.Close()
+	desk.show(app)
+}
+
+// The overlay's dial from a device of the person's to an enclave of hers: its room's SSH server, once it serves one.
+func (self *userImportRoomWorld) roomDial(core *sidecar.Sidecar) sidecar.SshDeviceDial {
+	return func(ctx context.Context, networkId sidecar.Id, sidecarId sidecar.Id) (net.Conn, error) {
+		room := self.enclaves.rooms.of(sidecarId)
+		if room == nil || networkId != core.Identity().NetworkId {
+			return nil, errors.New("no such room on this overlay")
+		}
+		room.stateLock.Lock()
+		address := room.sshAddress
+		room.stateLock.Unlock()
+		if address == "" {
+			return nil, errors.New("the room serves no ssh yet")
+		}
+		return (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	}
 }
 
 // Adds a person with a network, a desk, a phone and credits of their own, whose imports run at the same provider. Close
@@ -732,6 +788,19 @@ func (self *userImportRoom) keepPack(request *sidecar.ProgramImportSetup) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.pack = request
+}
+
+// Fails unless Dana's vault holds nothing of the import whose enclave room was, once its machine is gone.
+func (self *userImportRoomWorld) requireErased(ctx context.Context, t testing.TB, room *userImportRoom) {
+	t.Helper()
+	awaitUserImportGone(ctx, t, room)
+	archives, err := self.productArchives(ctx, room.at().EnclaveId.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(archives) != 0 {
+		t.Fatalf("the vault still holds %q of the enclave that ended", slices.Sorted(maps.Keys(archives)))
+	}
 }
 
 // Every file under the room's folders whose bytes hold one of values, for what must not enter a container.

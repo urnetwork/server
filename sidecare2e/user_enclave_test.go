@@ -249,7 +249,7 @@ func (self *userEnc5Machine) finish(ctx context.Context, t testing.TB) {
 // Every machine starts with its invite and nothing of Sam's sign-in, and no rule lets anything in.
 func (self *userEnc5Sam) requireClosedMachines(t testing.TB, machines []*userEnc5Machine) {
 	t.Helper()
-	tokens := self.gcp.IssuedTokens()
+	secrets := self.cloudSecrets()
 	for _, machine := range machines {
 		text := ""
 		if machine.cloud == sidecar.CloudGcp {
@@ -264,9 +264,9 @@ func (self *userEnc5Sam) requireClosedMachines(t testing.TB, machines []*userEnc
 		if text == "" {
 			t.Errorf("the machine on %s has no startup data to check", machine.cloud)
 		}
-		for i, token := range tokens {
-			if strings.Contains(text, token) {
-				t.Errorf("the startup data on %s holds Google token %d", machine.cloud, i)
+		for name, secret := range secrets {
+			if strings.Contains(text, secret) {
+				t.Errorf("the startup data on %s holds %s", machine.cloud, name)
 			}
 		}
 	}

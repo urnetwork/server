@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,6 +61,10 @@ type site5Team struct {
 	repoId sidecar.Id
 	notes  string
 	dropId sidecar.Id
+	// Ben's own network, open beside the team, with his computer there and the browser as a device of it
+	home         *sidecart3.T3Network
+	homeComputer *sidecart3.T3Device
+	homePage     sidecar.Id
 }
 
 // What the page shows of the team's people and rules.
@@ -280,14 +285,23 @@ func TestE2eUserSite5(t *testing.T) {
 			{"repo_create(directory)", "by ana's computer"}, {"member_admit", "by ana's computer"}, {"admin_set", "by ana's computer"},
 			{"sidecar_admit", "by ana's computer"}, {"member_admit", "by ana's computer"}, {"sidecar_admit", "by ana's computer"},
 			{"sidecar_admit", "by ana's computer"}, {"repo_create", "by ana's computer"}, {"repo_grant", "by ana's computer"},
-			{"repo_grant", "by ana's computer"}, {"sidecar_admit", "by ben's phone"}, {"evs_share", "by cleo's phone"},
-			{"evs_share", "by cleo's phone"}, {"sidecar_admit", "by ben's browser"}, {"sidecar_admit", "by cleo's phone"},
+			{"repo_grant", "by ana's computer"}, {"sidecar_admit", "by ben's phone"}, {"owner_confirm", "by ben's phone"},
+			{"evs_share", "by cleo's phone"}, {"evs_share", "by cleo's phone"}, {"sidecar_admit", "by ben's browser"},
+			{"owner_confirm", "by ben's browser"}, {"sidecar_admit", "by cleo's phone"}, {"owner_confirm", "by cleo's phone"},
 			{"sidecar_revoke", "by ana's phone"}, {"sidecar_revoke", "by cleo's browser"},
 		} {
 			statements.Holds(signed[0], signed[1])
 		}
+		own := holdSiteNetwork(closing, team.home, team.homeComputer.Follower().Client(), map[sidecar.Id]string{
+			team.homeComputer.Sidecar().Identity().SidecarId: "ben's computer", team.homePage: benSettings.Name,
+		})
+		for _, signed := range []string{"sidecar_admit", "owner_confirm"} {
+			own.Holds(signed, "by ben's computer")
+		}
 		network := team.T3Network
-		ledger := closing.transferLedger(network)
+		ledger := closing.transferLedger(network, team.home)
+		ledger.DrawsAtMost(sidecar.QuotaMeterEvs+" "+team.home.Name, team.home.Name, siteQuietByteCount)
+		ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+team.home.Name, team.home.Name, closing.settings.RelayMostByteCount)
 		ledger.DrawsAtLeast(sidecar.QuotaMeterEvs+" "+network.Name, network.Name, int64(len(team.notes)))
 		ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+network.Name, network.Name, closing.settings.RelayMostByteCount)
 		closing.finish(ctx, t)
@@ -822,6 +836,7 @@ func (self *site5Team) openPersonal(ctx context.Context, t testing.TB, page *sit
 	signInSite5(ctx, t, page, self.ben, sidecar.Id(network.NetworkId))
 	page.Enroll(ctx, t, tab)
 	home := approveSite5(ctx, t, page, tab, devices[0], sidecar.BrowserAdmissionMemberPage)
+	self.home, self.homeComputer, self.homePage = network, devices[0], home
 	check := func(ctx context.Context, t testing.TB) {
 		t.Helper()
 		view := &site5ConfigView{}
@@ -871,8 +886,13 @@ func (self *site5Team) revoke(ctx context.Context, t testing.TB, browser sidecar
 func (self *site5Team) requireRevoked(ctx context.Context, t testing.TB, page *sitePage, archive *site5Archive, held []string) {
 	t.Helper()
 	// revoked once Ana's word on it verified here, or unenrolled where api's refusal of the removed browser came first
-	// (D-SDK-14)
-	page.AwaitAdmission(ctx, t, "team", "revoked", "unenrolled")
+	// (D-SDK-14). A claim of a revocation that did not verify leaves it unenrolled too, with no such refusal
+	if admission := page.AwaitAdmission(ctx, t, "team", "revoked", "unenrolled"); admission.State == "unenrolled" &&
+		!slices.ContainsFunc(self.world.Ingress.Calls(page.settings.Name, "api", "/auth/refresh"), func(call userVariantCall) bool {
+			return call.Status == http.StatusUnauthorized
+		}) {
+		t.Errorf("the removed browser is unenrolled, and api never refused it\n%s", page.diagnosis())
+	}
 	for operation, fields := range map[string]map[string]any{
 		"config_view":               nil,
 		"directory_view":            nil,

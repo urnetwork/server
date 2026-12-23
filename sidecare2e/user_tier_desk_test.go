@@ -51,6 +51,9 @@ type tierDesk struct {
 	// The processor's clock, which the case moves beside the ledger's.
 	stripeClock   *sidecartest.FakeClock
 	qualification *tierDeskRun
+	// The case's shared close, nil for a part of a case, which leaves it to the
+	// case's own test.
+	closing *caseClose
 }
 
 // Runs one TIER case on the money world inside the Stripe fixture's private
@@ -65,10 +68,17 @@ func runTierDesk(t *testing.T, caseId string, configure func(*WorldSettings), ru
 func runTierDeskAs(t *testing.T, qualification *tierDeskRun, configure func(*WorldSettings), run func(context.Context, *tierDesk)) {
 	t.Helper()
 	requireUserSdkFixture(t)
+	var closing *caseClose
+	if !qualification.part {
+		closing = newTierWholeClose(t, qualification.caseId, true)
+	}
 	var space *sdk.NetworkSpace
 	clock := sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Second))
 	child, parent := runComputeLedgerStripeWithClock(t, nil, func(t testing.TB) *computeLedgerWorld {
 		world, opened := newUserSdkWorld(t, func(settings *WorldSettings) {
+			if closing != nil {
+				closing.join(settings)
+			}
 			configureComputeLedgerWorld(settings, "")
 			if configure != nil {
 				configure(settings)
@@ -84,10 +94,13 @@ func runTierDeskAs(t *testing.T, qualification *tierDeskRun, configure func(*Wor
 	}, clock, func(ctx context.Context, fixture *computeLedgerStripeFixture) {
 		ctx, cancel := context.WithTimeout(ctx, tierDeskCaseTimeMax)
 		defer cancel()
-		world := &tierDesk{computeLedgerStripeFixture: fixture, space: space, stripeClock: clock, qualification: qualification}
+		world := &tierDesk{computeLedgerStripeFixture: fixture, space: space, stripeClock: clock, qualification: qualification, closing: closing}
 		world.advance(0)
 		world.seedSeller(ctx, map[string]int64{"cpu-1": tierDeskSellerHourNanoUsd})
 		run(ctx, world)
+		if closing != nil {
+			closing.finish(ctx, world.t)
+		}
 		qualification.completed = true
 	})
 	qualification.report(t, child, parent)
@@ -136,6 +149,9 @@ func (self *tierDesk) seedSeller(ctx context.Context, shapeHours map[string]int6
 func (self *tierDesk) leaveFixturePlan(ctx context.Context, networks ...*WorldNetwork) {
 	t := self.t
 	t.Helper()
+	if self.closing != nil && !self.closing.LeftOut(sidecartest.CaseCheckMoney) {
+		self.closing.leaveOut("the fixture plan's data goes with it, so the transfer ledger has no whole account here, and the case counts every lot, grant and charge in the step that makes it", sidecartest.CaseCheckMoney)
+	}
 	for _, network := range networks {
 		networkId := network.NetworkId
 		server.Tx(ctx, func(tx server.PgTx) {
@@ -349,37 +365,91 @@ func (self *tierDesk) nextDay() {
 	self.advance(now.Truncate(24 * time.Hour).Add(25 * time.Hour).Sub(now))
 }
 
-// Requires that the services hold none of forbidden, and no wallet a payment
-// carried into the API but in that payment's own request.
-func (self *tierDesk) requireWalletsUnkept(carried []string, forbidden ...string) {
+// device showed text as what, which says every part of parts.
+func (self *tierDesk) showed(device string, what string, text string, parts ...string) {
+	screens := self.closing.Screens()
+	screens.Showed(device, what, text)
+	screens.Says(device, what, parts...)
+}
+
+// The close's network of one device that only bought something, which its signed
+// log does not record.
+func tierDeskBuyer(network *WorldNetwork) *caseNetwork {
+	return &caseNetwork{
+		network: network.T3Network, client: network.Owner().Follower().Client(), deviceNames: tierDeviceNames(network.Owner(), nil),
+		unwritten: "its one device buys plans and credits, which no signed log records",
+	}
+}
+
+// The same with a phone its laptop admitted.
+func tierDeskPhoneBuyer(network *WorldNetwork, phone *userSdkPhone) *caseNetwork {
+	return &caseNetwork{
+		network: network.T3Network, client: network.Owner().Follower().Client(),
+		deviceNames: tierDeviceNames(network.Owner(), map[string]*sidecar.Sidecar{"phone": phone.app.Core()}),
+		statements:  []string{"sidecar_admit by laptop"},
+	}
+}
+
+// The case causes minCount to maxCount lines or alarms of kind that match
+// pattern, for reason. The close takes every other for a surprise.
+func (self *tierDesk) causes(reason string, kind sidecartest.CaseSurpriseKind, pattern string, minCount int, maxCount int) {
+	self.t.Helper()
+	if err := self.closing.Surprises().Expect(reason, kind, pattern, minCount, maxCount); err != nil {
+		self.t.Fatal(err)
+	}
+}
+
+// Has the close find each wallet a payment carried into the API nowhere but in
+// the API's requests, and none of forbidden anywhere: in no other service, no
+// store and no log, down to the lines written as the world stops. receipts of
+// the API's answers name the wallet that paid, back to its own payer, and with
+// none no answer may.
+func (self *tierDesk) requireWalletsUnkept(carried []string, receipts int, forbidden ...string) {
 	t := self.t
 	t.Helper()
-	const wallet = "a payer's wallet"
-	capture := self.T3().Net().Capture()
-	for _, sender := range carried {
-		capture.Forbid(wallet, []byte(sender))
+	const wallet = "a payer's wallet "
+	capture := self.closing.currentCapture()
+	for index, sender := range carried {
+		capture.AddSecret(wallet+strconv.Itoa(index+1), []byte(sender))
 	}
 	for index, text := range forbidden {
 		capture.Forbid("private text "+strconv.Itoa(index+1), []byte(text))
 	}
-	stores, err := sidecart3.CaptureStores(self.T3().Net(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	seen := 0
-	for _, finding := range capture.Scan() {
-		if finding.Needle == wallet && finding.Class == sidecartest.PrivacyClassHandler {
-			seen++
-			continue
+	named := func(sources ...string) (map[string]bool, int) {
+		wallets, count := map[string]bool{}, 0
+		for _, source := range sources {
+			for _, body := range capture.Bodies(sidecartest.PrivacyClassHandler, source) {
+				item := &sidecartest.PrivacyItem{Class: sidecartest.PrivacyClassHandler, Name: source, Body: body}
+				held := false
+				for _, finding := range capture.ScanItems([]*sidecartest.PrivacyItem{item}).Findings {
+					if strings.HasPrefix(finding.Needle, wallet) {
+						wallets[finding.Needle], held = true, true
+					}
+				}
+				if held {
+					count++
+				}
+			}
 		}
-		t.Errorf("the services hold %s in %s as %s: %s", finding.Needle, finding.Class, finding.Form, finding.Source)
+		return wallets, count
 	}
 	// The payments came through the capture, so a wallet kept would be found.
-	if len(carried) != 0 && seen == 0 {
-		t.Fatal("the capture saw no payment that carried a wallet")
+	seen, _ := named("api request head", "api request body")
+	for index := range carried {
+		if !seen[wallet+strconv.Itoa(index+1)] {
+			t.Fatalf("the capture saw no payment from wallet %d of %d", index+1, len(carried))
+		}
 	}
-	if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
-		t.Fatalf("the scan read %d objects, %d Redis keys and %d rows: %v", objects, keys, rows, stores.Errors())
+	allowed := []string{"api request "}
+	if _, answers := named("api response body"); answers != receipts {
+		t.Fatalf("%d of the API's answers name a wallet, want %d receipts", answers, receipts)
+	} else if receipts != 0 {
+		allowed = append(allowed, "api response body")
+	}
+	for _, source := range allowed {
+		if err := capture.ExpectCredential(wallet, sidecartest.PrivacyClassHandler, source); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

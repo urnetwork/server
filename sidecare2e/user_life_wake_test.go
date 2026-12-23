@@ -559,10 +559,8 @@ func (self *userLifeWakePhone) openWithApp(ctx context.Context, t testing.TB, op
 
 func (self *userLifeWakePhone) wait(ctx context.Context, t testing.TB, repoId sidecar.Id, file *sidecar.EvsFileInfo, before int) {
 	t.Helper()
-	id, version := self.awaitHint(ctx, t, repoId, "the sleeping phone's exact signed EVS hint", func(changed *protocol.EvsHeadChanged) bool {
-		return bytes.Equal(changed.GetPushId(), file.PushId.Bytes()) && bytes.Equal(changed.GetRefId(), file.RefId.Bytes()) &&
-			changed.GetVersion() == file.CommitVersion
-	})
+	id, version := self.awaitTimedHint(ctx, t, repoId, "the sleeping phone's hint of the signed commit",
+		userWakeHintTells(file.RefId, file.CommitVersion, file.Time))
 	settled := self.awaitSettlement(ctx, t, id, version)
 	if !settled.Acked || settled.Result != pushservice.WakeSettledSent || settled.Platform != self.platform {
 		t.Fatalf("the actual %s queue entry settled as %+v", self.platform, settled)

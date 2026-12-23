@@ -469,6 +469,8 @@ func TestE2eUserNotice9(t *testing.T) {
 			t.Fatalf("close the spare phone's app: %v", err)
 		}
 		signUp := openNotice9Fill(ctx, t, "the spare phone's sign-up", spare, spare.keyStore, notice9Window)
+		// what it says of the mail is in the network's log, which an app just opened reads first
+		world.standApp(ctx, t, spare)
 		book = signUp.book(ctx, t)
 		choices := askNotice9(t, "the spare phone's addresses", book.FillCategories, map[string]any{"max": 4})
 		if !choices.Ok || choices.Categories == nil || choices.Categories.Ready || choices.Categories.Receiver != "" || len(choices.Categories.Addresses) != 0 {

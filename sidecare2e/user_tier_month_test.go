@@ -319,8 +319,10 @@ func TestE2eUserTier9(t *testing.T) {
 		if want := "incarnation 2, stopped, reason balance"; err != nil || !strings.Contains(text, want) {
 			t.Fatalf("ur enclave show printed no %q: %v\n%s", want, err, text)
 		}
+		world.showed("laptop", "ur enclave show", text, name, "stopped, reason balance")
 		world.checkCharge(payment, topUp, 0)
 		checkUserPayPrivacy(t, world.World, direct.serviceLog, name, directFixturePrompt, directFixtureAnswer)
+		home.expect()
 	})
 }
 
@@ -392,6 +394,7 @@ func TestE2eUserTier9EarlyEnds(t *testing.T) {
 		if err != nil || !strings.Contains(output, "removed enclave "+first.Ref.EnclaveId.String()) {
 			t.Fatalf("ur enclave rm: %v\n%s", err, output)
 		}
+		world.showed("laptop", "ur enclave rm", output, "removed enclave "+first.Ref.EnclaveId.String())
 		home.settle(ctx)
 		credit -= price(20 * day)
 		if home.month(first.Ref.EnclaveId) != nil {
@@ -404,6 +407,7 @@ func TestE2eUserTier9EarlyEnds(t *testing.T) {
 		}
 		world.checkCharge(payment, topUp, 0)
 		checkUserPayPrivacy(t, world.World, nil, "build-room", "train-room", "scratch-room")
+		home.expect()
 	})
 }
 
@@ -645,6 +649,7 @@ func TestE2eUserTier10(t *testing.T) {
 		if want := name + "'s next month needs $4.32."; err != nil || !strings.Contains(text, want) {
 			t.Fatalf("ur compute status printed no %q: %v\n%s", want, err, text)
 		}
+		world.showed("laptop", "ur compute status", text, name+"'s next month needs $4.32.")
 		word, err := home.laptop.compute.Upsell(`{"action":"enclave","reason":"balance","can_buy_credits":true}`)
 		if sheet := tierDeskDecode[sidecar.ComputeUpsell](t, "the app's sheet behind it", word, err); sheet.Sheet == "" || sheet.Plan == "" {
 			t.Fatalf("the prompt has no sheet behind it: %+v", sheet)
@@ -747,5 +752,6 @@ func TestE2eUserTier10(t *testing.T) {
 			}
 		}
 		checkUserPayPrivacy(t, world.World, home.direct.serviceLog, name, "task-room")
+		home.expect()
 	})
 }

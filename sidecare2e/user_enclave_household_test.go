@@ -160,7 +160,7 @@ func TestE2eUserEnc3(t *testing.T) {
 		builder := phone.launch(ctx, t, "builder")
 		think(userToolPlanned(t,
 			parDeskCalls(&computetest.ScriptedMatch{UserText: build}, parDeskCall(t, "install", "bash", map[string]any{
-				"command": fmt.Sprintf("apt-get install -y %s; id -u; ln -s %q planted; UR_RUN_ID=%s env", userEncPackage, kept, phone.run(t, secretary).Id())})),
+				"command": fmt.Sprintf("apt-get install -y %s; ln -s %q planted; UR_RUN_ID=%s env", userEncPackage, kept, phone.run(t, secretary).Id())})),
 			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "install"}, parDeskCall(t, "planted", "read", map[string]any{"path": "planted"})),
 			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "planted"}, parDeskCall(t, "peek", sidecar.CalendarToolList, week)),
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "peek"}, built),
@@ -168,8 +168,11 @@ func TestE2eUserEnc3(t *testing.T) {
 		phone.tell(t, builder, build)
 		turn = world.decided(ctx, t, phone, builder, userEncSendCard, crosses(builder), sdk.SidecarDecisionDeny)
 		installed := readUserEncShell(t, turn, "install")
-		if installed.ExitCode == nil || *installed.ExitCode != 0 || !strings.Contains(installed.Stdout, "Setting up "+userEncPackage+"\n0\n") {
+		if installed.ExitCode == nil || *installed.ExitCode != 0 || !strings.Contains(installed.Stdout, "Setting up "+userEncPackage+"\n") {
 			t.Errorf("the build answered %+v", installed)
+		}
+		if users := userEncUsers(room, "apt-get install"); !slices.Equal(users, []string{"0"}) {
+			t.Errorf("the build entered the container as the users %q, not as root", users)
 		}
 		if planted := turn.call(t, "planted"); strings.Contains(planted.text, "borage canary") {
 			t.Errorf("a link planted in the container led out of it: %s", planted.text)

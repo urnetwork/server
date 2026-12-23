@@ -7,12 +7,18 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/urnetwork/sidecar"
 )
@@ -56,8 +62,8 @@ func runUserFind4(t *testing.T, run *userVariantRun) {
 		journey.erase(ctx, t)
 		journey.searchUnindexed(ctx, t)
 
-		world.desk.model.check(t)
-		world.phone.model.check(t)
+		world.desk.checkModel(t)
+		world.phone.checkModel(t)
 		if run.Variant == userVariantStore {
 			if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
 				t.Fatalf("a Community network's repo went to the hosted services: %+v", calls)
@@ -69,7 +75,7 @@ func runUserFind4(t *testing.T, run *userVariantRun) {
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "its agent's work", userFindLaunch)
 		closing.Screens().Says(userFindDeskName, "its agent's work", userFindLaunch)
-		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.docs}, statements: userFindStatements(run, "docs", "code")})
+		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.docs}, statements: world.statements("docs", "code")})
 		run.Complete()
 	})
 }
@@ -85,6 +91,8 @@ type userFind4Journey struct {
 	rolloutVersion uint64
 	// stock git's clone on the laptop
 	clone *userStore1Clone
+	// Claude Code on the laptop, as `ur install` set it up
+	claude *home1Harness
 }
 
 // A guide that none of the searches' words is in, so the index rules it out.
@@ -145,7 +153,7 @@ func (self *userFind4Journey) changeFiles(ctx context.Context, t testing.TB) {
 	rollout, launch := []string{"-n", userFindRollout}, []string{"-n", userFindLaunch}
 
 	self.change(ctx, t, docs, []*userFindCall{docs.writeCall(userFindPlanPath, plan(userFindRollout))}, func(shown []*userToolCall) {
-		docs.wrote(t, shown[0], userFindPlanPath, plan(userFindRollout))
+		docs.wrote(ctx, t, shown[0], userFindPlanPath, plan(userFindRollout))
 		self.rolloutVersion = docs.versions[userFindPlanPath]
 	}, []string{plan(userFindRollout)}, rollout)
 
@@ -153,13 +161,13 @@ func (self *userFind4Journey) changeFiles(ctx context.Context, t testing.TB) {
 	// with the push above indexed there the next one is not yet.
 	docs.awaitIndexed(ctx, t, self.phone)
 	self.change(ctx, t, docs, []*userFindCall{docs.writeCall(userFindPlanPath, plan(userFindLaunch))}, func(shown []*userToolCall) {
-		docs.wrote(t, shown[0], userFindPlanPath, plan(userFindLaunch))
+		docs.wrote(ctx, t, shown[0], userFindPlanPath, plan(userFindLaunch))
 	}, []string{plan(userFindLaunch)}, launch, rollout)
 	self.searchChanged(ctx, t)
 
 	self.change(ctx, t, docs, []*userFindCall{docs.writeCall(userFindLaunchPath, plan(userFindLaunch)), docs.deleteCall(userFindPlanPath), docs.deleteCall(userFindOldPath)},
 		func(shown []*userToolCall) {
-			docs.wrote(t, shown[0], userFindLaunchPath, plan(userFindLaunch))
+			docs.wrote(ctx, t, shown[0], userFindLaunchPath, plan(userFindLaunch))
 			docs.removed(userFindPlanPath)
 			docs.removed(userFindOldPath)
 		}, []string{plan(userFindLaunch)}, launch, rollout, []string{"--files"})
@@ -288,19 +296,26 @@ func (self *userFind4Journey) changeWhileAway(ctx context.Context, t testing.TB)
 		older[repo] = userFindRipgrep(ctx, t, repo.checkout(ctx, t), repo.url, search...)
 	}
 
+	self.claude = installHome1Harness(ctx, t, self.Laptop)
+
 	self.Ingress.SetOffline(userVariantPhone, true)
 	moved := code.files[userFindCodePath] + "The next " + userFindLaunch + " is in May.\n"
 	self.clone.commit(ctx, t, userFindCodePath, moved, "Add the next window")
 	self.clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 	code.files[userFindCodePath] = moved
-	self.startHarness(ctx, t)
-	session, end := openUserBot3LaptopMcp(ctx, t, self.Laptop.s5NativeUr)
+	session, end := self.startClaude(ctx, t)
 	defer end()
 	today := "The " + userFindLaunch + " moved to noon.\n"
-	var written struct{ Version uint64 }
+	var written struct {
+		Status  string
+		Version uint64
+	}
 	readUserRecordMcp(ctx, t, session, sidecar.HarnessToolEvsWrite, map[string]any{
 		"repo": docs.id.String(), "path": userFindTodayPath, "content": today, "base_version": docs.versions[userFindTodayPath],
 	}, &written)
+	if written.Status != "written" || written.Version == 0 {
+		t.Fatalf("Claude Code's evs_write on the laptop answered %+v", written)
+	}
 	docs.took(userVariantLaptop, userFindTodayPath, today, written.Version)
 
 	for _, repo := range []*userFindRepo{docs, code} {
@@ -317,15 +332,34 @@ func (self *userFind4Journey) changeWhileAway(ctx context.Context, t testing.TB)
 	self.checkTerminal(ctx, t, docs, search)
 }
 
-// Dana starts Claude Code on the laptop, whose hook tells her sidecar of a session that has read nothing yet. The MCP
-// session of a harness with no hook reads tainted, and every search would withhold what it writes (DESIGN §16.6).
-func (self *userFind4Journey) startHarness(ctx context.Context, t testing.TB) {
+// Dana starts Claude Code on the laptop, as `ur install` set it up: its hook tells her sidecar of a session that has read
+// nothing yet, and its MCP server is the installed one. A harness with no hook, or one nobody installed, acts in a run
+// that reads tainted, and every search would withhold what it writes (DESIGN §16.6).
+func (self *userFind4Journey) startClaude(ctx context.Context, t testing.TB) (*mcpclient.ClientSession, func()) {
 	t.Helper()
-	hook := self.Laptop.command(ctx, "hook", "claude", "--required")
-	hook.Stdin = strings.NewReader(fmt.Sprintf(`{"session_id":"find4","cwd":%q,"hook_event_name":"SessionStart","source":"startup"}`, t.TempDir()))
-	if output, err := hook.CombinedOutput(); err != nil {
-		t.Fatalf("the hook of Claude Code's start: %v (%s)", err, output)
+	data, err := os.ReadFile(filepath.Join(self.claude.home, ".claude.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	var installed struct {
+		McpServers map[string]struct {
+			Command string
+			Args    []string
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(data, &installed); err != nil || installed.McpServers["ur"].Command != self.Laptop.binary {
+		t.Fatalf("the installed MCP server is not the laptop's ur: %v\n%s", err, data)
+	}
+	folder := t.TempDir()
+	self.claude.hook(ctx, t, folder, "SessionStart", map[string]any{"source": "startup", "model": "recorded-model"})
+	self.claude.hook(ctx, t, folder, "UserPromptSubmit", map[string]any{"prompt": "Write down that the launch window moved."})
+	command := self.Laptop.command(ctx, installed.McpServers["ur"].Args...)
+	command.Dir = folder
+	session, err := mcpclient.NewClient(&mcpclient.Implementation{Name: "claude", Version: "1"}, nil).Connect(ctx, &mcpclient.CommandTransport{Command: command}, nil)
+	if err != nil {
+		t.Fatalf("open the laptop's installed MCP server: %v", err)
+	}
+	return session, func() { session.Close() }
 }
 
 // `ur rg` in the laptop's terminal prints what ripgrep does over the repo's head.
@@ -404,23 +438,28 @@ func (self *userFind4Journey) erase(ctx context.Context, t testing.TB) {
 	t.Helper()
 	docs := self.docs
 	repo := self.phone.core.EvsClient().Repo(docs.id)
-	keys, err := repo.SlotKeysOf(ctx, nil, []string{userFindPlanPath, userFindOldPath})
-	if err != nil || len(keys) == 0 {
-		t.Fatalf("name the keys of the plan's old versions: %d, %v", len(keys), err)
-	}
-	args := &sidecar.EvsEraseArgs{ErasureId: sidecar.NewId(), Keys: keys, Note: []byte("Dana's old plan")}
-	if _, err := repo.Erase(ctx, args); err != nil {
-		t.Fatalf("erase the plan's old versions: %v", err)
-	}
-	args.Complete, args.Completion = true, true
-	if _, err := repo.Erase(ctx, args); err != nil {
-		t.Fatalf("complete the erasure: %v", err)
+	// each file is gone since the plan was renamed, and its kept versions go now as the app erases them
+	for _, path := range []string{userFindPlanPath, userFindOldPath} {
+		var preview *sidecar.EvsFileErasePreview
+		var err error
+		self.withDryRuns(ctx, t, func() { preview, err = repo.PreviewFileErase(ctx, &sidecar.EvsFileErasePreviewArgs{Path: path}) })
+		if err != nil || !preview.Removed || preview.Route != sidecar.EvsFileEraseHistory || preview.VersionCount == 0 {
+			t.Fatalf("preview the erasure of %s: %+v, %v", path, preview, err)
+		}
+		var erased *sidecar.EvsFileErased
+		self.withDryRuns(ctx, t, func() {
+			erased, err = repo.EraseFile(ctx, &sidecar.EvsFileEraseArgs{PreviewId: preview.PreviewId, ConfirmPath: path, ConfirmWord: sidecar.EvsFileEraseConfirmWord})
+		})
+		// the store serves none of the versions from now on, and deletes their segments a day later
+		if err != nil || erased.State != sidecar.SidecarErasureRewriting {
+			t.Fatalf("erase %s: %+v, %v", path, erased, err)
+		}
 	}
 	docs.erased = true
 	for _, agent := range []*userFindAgent{self.phone, self.desk} {
 		if err := waitUserFind(ctx, t, func() error {
 			_, err := agent.core.EvsClient().Repo(docs.id).ReadVersion(ctx, &sidecar.EvsReadArgs{Path: userFindPlanPath, Version: self.rolloutVersion}, io.Discard)
-			if !errors.Is(err, sidecar.ErrEvsErased) {
+			if !errors.Is(err, sidecar.ErrEvsDropped) {
 				return fmt.Errorf("it answers %v", err)
 			}
 			return nil
@@ -434,6 +473,31 @@ func (self *userFind4Journey) erase(ctx context.Context, t testing.TB) {
 		if found := docs.searched(t, agent.ask(ctx, t, older)[0]); len(found.paths) != 0 {
 			t.Fatalf("the %s's search of its whole index still finds %q", agent.name, found.paths)
 		}
+	}
+}
+
+// Runs act while the store answers the dry runs it files for the docs repo: taskworker's job for the hosted store, and
+// the NAS's own.
+func (self *userFind4Journey) withDryRuns(ctx context.Context, t testing.TB, act func()) {
+	t.Helper()
+	if self.Nas != nil {
+		act()
+		return
+	}
+	worker, err := newEvsConcurrencyWorker(self.World)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.close()
+	done, finished := make(chan struct{}), make(chan error, 1)
+	go func() {
+		_, err := worker.runDryRuns(ctx, self.docs.id, 50*time.Millisecond, done)
+		finished <- err
+	}()
+	act()
+	close(done)
+	if err := <-finished; err != nil {
+		t.Fatalf("run the dry runs: %v", err)
 	}
 }
 

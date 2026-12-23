@@ -321,6 +321,8 @@ func TestE2eUserDec4(t *testing.T) {
 			t.Fatal(err)
 		}
 		laptop := team.Owner.Devices()[0]
+		// the team's configuration is saved more than once on the way
+		hearUserNetLog(ctx, t, closing, laptop.Follower().Client())
 		enableMail := func(device *sidecart3.T3Device, receive bool) *sidecar.MailClient {
 			t.Helper()
 			if _, err := world.InstallDeviceGate(ctx, device, sidecar.SidecarActionAliasCreate); err != nil {
@@ -364,6 +366,7 @@ func TestE2eUserDec4(t *testing.T) {
 		}
 		benLaptop := ben.Devices()[0]
 		enableMail(benLaptop, false)
+		hearUserNetLog(ctx, t, closing, laptop.Follower().Client())
 		// the phone answers its own request, so it asks for her face or fingerprint
 		face := newUserHumanAuthenticator(t)
 		phone := openUserSdkPhoneWithApp(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
@@ -376,6 +379,7 @@ func TestE2eUserDec4(t *testing.T) {
 		(&userHumanWorld{phone: phone, owner: laptop, person: face}).registerPresence(ctx, t)
 		ana := newCasePerson(closing, "ana", nil)
 
+		hearUserNetLog(ctx, t, closing, laptop.Follower().Client())
 		// 1. She names her inbox and quiets it on the phone, and the laptop has it. The laptop's change comes back.
 		const inboxName = "Workshop desk, second floor"
 		answer, err := phone.app.GetMail().Book().SetInboxSettings(`{"address":"` + address + `","display_name":"` + inboxName + `","in_all_inboxes":false,"notify":false}`)
@@ -443,6 +447,7 @@ func TestE2eUserDec4(t *testing.T) {
 		}
 		qualification.checkpoint(t, world)
 
+		hearUserNetLog(ctx, t, closing, laptop.Follower().Client())
 		// 2. Each list's fields as its sender signed them, or did not. None of these taps leaves the phone.
 		exit := openUserDecExit(t, phone.app)
 		const listHost = "https://example.com"

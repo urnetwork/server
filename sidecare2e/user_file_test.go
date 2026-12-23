@@ -1124,6 +1124,12 @@ func checkUserFile4Order(ctx context.Context, t testing.TB, reach *userFileReach
 	if !slices.Contains(found, notes.url(named)) || !slices.Contains(found, notes.url(userFile4Path)) || found[0] != notes.url(both) {
 		t.Errorf("a find of budget notes gave %v, want first the one found by name and by history", found)
 	}
+	// "last week" keeps what was said that week: the board's notes, read today, answer by their name alone
+	narrowed := findUserFiles(t, desk.app, map[string]any{"query": "budget notes last week"})
+	then, today := userFoundFile(narrowed, notes.url(userFile4Path)), userFoundFile(narrowed, notes.url(both))
+	if then == nil || !strings.Contains(then.Why, userFile4Session) || today == nil || strings.Contains(today.Why, reader.Name()) {
+		t.Errorf("a find of last week's budget notes gave %+v and, for the notes read today, %+v", then, today)
+	}
 }
 
 // Also: what a run that read a stranger's page said of a file is withheld until the find asks for it, which taints the
@@ -1501,8 +1507,6 @@ func TestE2eUserFile5Search(t *testing.T) {
 		}
 		search.book(ctx, world.network.NetworkId, 1)
 		world.closing.registered(userToolLaptop)
-		world.closing.causes(sidecartest.CaseSurpriseError, "the world gives the signer no refill account, so its hourly refill has none to draw on",
-			`compute_search_float's pass failed`, 1, 1)
 		installUserFilePolicy(ctx, t, search, world.phone.app.Core())
 		search.closes(ctx, world, map[string]string{"what she asked": prompt, "the query": userTool1Query})
 	})

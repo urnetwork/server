@@ -360,7 +360,7 @@ func (self *himp7Suite) report(t testing.TB, program sidecar.Id, ref *sidecar.Pr
 
 // See TestE2eUserHimp7.
 func testHimp7(t *testing.T) {
-	defer watchTmplHeap(t, "harnessAgent")()
+	defer watchTmplHeap(t, "")()
 	const count = 36
 	qualification := qualifyUserReview(t, "HIMP-7", 3)
 	withHimp7Suite(t, "dana-himp-drafts", count, func(ctx context.Context, t testing.TB, world *himp7Suite, closing *caseClose) {
@@ -409,15 +409,19 @@ func testHimp7(t *testing.T) {
 		}
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
 		result := world.evalsResult(ctx, t, installed, 2)
-		// the ordinary arms: the rule helps against none
-		if result.Words != "Eval suite: "+himp7File+" helps: +17 points, 95% interval +17 to +17, more than its rewording's spread of 1" || len(result.Reports) != 1 || len(result.Notes) != 0 {
+		if result.Changes == nil || len(result.Reports) != 1 {
 			t.Fatalf("Monday came to %+v", result)
+		}
+		// the ordinary arms: the rule helps against none
+		if result.Words != "Eval suite: "+himp7File+" helps: +17 points, 95% interval +17 to +17, more than its rewording's spread of 1; pull request "+result.Changes.Pull+" is ready for review" ||
+			len(result.Notes) != 0 {
+			t.Errorf("Monday came to %+v", result)
 		}
 
 		// Step 2. the drafting model read the rule's runs of 9 tasks, and both drafts ran on the other 27 alone
 		drawn := world.checkSessions(t, count)
 		if left := world.model.Remaining(); left != 0 || world.agents != 9*count+6*(count-len(drawn)) {
-			t.Fatalf("%d of the turns of %d agents were never asked for", left, world.agents)
+			t.Errorf("%d of the turns of %d agents were never asked for", left, world.agents)
 		}
 		world.checkRooms(t)
 		world.checkTainted(ctx, t, installed.Program)

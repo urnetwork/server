@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -344,6 +345,7 @@ func TestE2eUserSite6Community(t *testing.T) {
 		}
 
 		// he closes the page, whose last word ends its device. A later page is another device, which waits for its own yes
+		closed := sam.pageClients(ctx, t)
 		sam.page.Close(ctx, t, "burner", false)
 		sam.requireClosed(ctx, t)
 		sam.start(ctx, t, "again")
@@ -352,9 +354,16 @@ func TestE2eUserSite6Community(t *testing.T) {
 			t.Errorf("a new page is the device of the last one: %+v", second)
 		}
 		sam.requireShut(ctx, t, "again")
+		closed = append(closed, sam.pageClients(ctx, t)...)
 		sam.page.Close(ctx, t, "again", false)
 		sam.requireClosed(ctx, t)
 		sam.requireNothingShown(ctx, t, 2)
+		// the NAS may still open a session with a page that has just closed, and the case's end turns it off meanwhile
+		if err := closing.Surprises().Expect("the NAS is turned off while it opens a session with a page that has closed", sidecartest.CaseSurpriseError,
+			`\] \[tls\]`+regexp.QuoteMeta(nas.keeper.app.Core().Identity().ClientId.String())+` client c=false (`+strings.Join(closed, "|")+
+				`) completeHandshake failed: context canceled$`, 0, len(closed)); err != nil {
+			t.Fatal(err)
+		}
 		if files, err := os.ReadDir(filepath.Join(sam.page.work, "files")); err == nil && len(files) != 0 {
 			t.Errorf("the browser keeps %d stores of burners", len(files))
 		}
@@ -945,6 +954,25 @@ func (self *site6Sam) requireMailboxAlone(ctx context.Context, t testing.TB, tab
 func (self *site6Sam) usable(ctx context.Context, t testing.TB) []string {
 	t.Helper()
 	return self.page.usable(ctx, t, self.world.NetworkId())
+}
+
+// The clients of the pages that are open now, one at least.
+func (self *site6Sam) pageClients(ctx context.Context, t testing.TB) []string {
+	t.Helper()
+	active, err := worldNetworkActiveClientIds(ctx, server.Id(self.world.NetworkId()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients := []string{}
+	for clientId := range active {
+		if !self.before[clientId] {
+			clients = append(clients, clientId.String())
+		}
+	}
+	if len(clients) == 0 {
+		t.Fatal("the services know no device of the open page")
+	}
+	return clients
 }
 
 // The page's last word reached the services, which know its device no more.

@@ -12,6 +12,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -293,22 +295,95 @@ func (self *userTeam6Terminals) grants(ctx context.Context, watch *userTeam6Gran
 	return granted, nil
 }
 
-// Ana turns her project's runs off and on again, takes her computer out of the directory and takes back the name of her repo.
-// Ben finds neither any more.
-func (self *userTeam6Terminals) optOut(ctx context.Context, t testing.TB) {
+// Ana starts Claude Code in folder, whose hook tells her sidecar of the session. A required hook fails where the daemon
+// did not take it.
+func (self *userTeam6Terminals) startSession(ctx context.Context, t testing.TB, folder string, sessionId string) {
 	t.Helper()
-	project := "--project=" + t.TempDir()
-	// a project starts at auto: less is announced at once, and more only on her yes
-	self.shows(ctx, t, self.anaTerminal, []string{": off ("}, "runs", "off", project)
-	self.shows(ctx, t, self.anaTerminal, []string{": off ("}, "runs", project)
-	words := self.confirm(ctx, t, self.anaTerminal, "Announce this project's runs in the team directory under auto, wider than its off now?", "runs", "auto", project)
-	if !strings.Contains(words, ": auto (") {
+	hook := self.anaTerminal.command(ctx, "hook", "claude", "--required")
+	// as a harness runs its hooks: in the session's folder, which names the project
+	hook.Dir = folder
+	hook.Stdin = strings.NewReader(fmt.Sprintf(`{"session_id":%q,"cwd":%q,"hook_event_name":"SessionStart","source":"startup"}`, sessionId, folder))
+	if output, err := hook.CombinedOutput(); err != nil {
+		t.Fatalf("Ana starts %s: %v\n%s", sessionId, err, output)
+	}
+}
+
+// Ben's directory lists a run of Ana's for each of shown's projects, and none for hidden's.
+func (self *userTeam6Terminals) runsOf(ctx context.Context, t testing.TB, shown []string, hidden []string) {
+	t.Helper()
+	self.until(ctx, t, fmt.Sprintf("Ben's directory to list Ana's runs in %q and none in %q", shown, hidden), func() error {
+		words := self.benTerminal.Terminal(ctx, t, "directory", "ls", "--kind=run", "--active").Finish()
+		for _, project := range shown {
+			if !strings.Contains(words, project) {
+				return fmt.Errorf("it does not list %s:\n%s", project, words)
+			}
+		}
+		for _, project := range hidden {
+			if strings.Contains(words, project) {
+				return fmt.Errorf("it lists %s:\n%s", project, words)
+			}
+		}
+		return nil
+	})
+}
+
+// Each session of Ana's is announced until she opts out: for one project at her terminal, which takes its running session
+// back at once, then for every project on her other computer, which her terminal then follows. A project she turns on
+// again is announced alone.
+func (self *userTeam6Terminals) optOutRuns(ctx context.Context, t testing.TB) {
+	t.Helper()
+	const tides, moorings, ferries = "tide-notes", "mooring-notes", "ferry-notes"
+	root := t.TempDir()
+	folder := func(project string) string { return filepath.Join(root, project) }
+	for _, project := range []string{tides, moorings, ferries} {
+		if err := os.Mkdir(folder(project), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runs := func(wants string, project string, value ...string) {
+		t.Helper()
+		words := self.shows(ctx, t, self.anaTerminal, []string{wants}, slices.Concat([]string{"runs"}, value, []string{"--project=" + folder(project)})...)
+		if strings.Contains(words, "only this computer keeps the value") {
+			t.Errorf("Ana's other computers keep announcing %s:\n%s", project, words)
+		}
+	}
+	self.startSession(ctx, t, folder(tides), "tides-1")
+	self.runsOf(ctx, t, []string{tides}, nil)
+
+	// less is announced at once
+	runs(": off (", tides, "off")
+	self.runsOf(ctx, t, nil, []string{tides})
+	// the next session there starts before one elsewhere, whose announcement therefore comes after any of its own
+	self.startSession(ctx, t, folder(tides), "tides-2")
+	self.startSession(ctx, t, folder(moorings), "moorings-1")
+	self.runsOf(ctx, t, []string{moorings}, []string{tides})
+
+	_, directory := userDayTeamRecord(ctx, t, self.ana)
+	if err := directory.SetRuns(ctx, "", sidecar.DirectoryRunClaimsOff); err != nil {
+		t.Fatalf("Ana opts out on her other computer: %v", err)
+	}
+	runs(": off ("+sidecar.SidecarClaimsSourceMember+")", ferries)
+
+	// more only on her yes, for this project alone
+	words := self.confirm(ctx, t, self.anaTerminal, "Announce this project's runs in the team directory under auto, wider than its off now?",
+		"runs", "auto", "--project="+folder(tides))
+	if !strings.Contains(words, ": auto (") || strings.Contains(words, "only this computer keeps the value") {
 		t.Errorf("Ana's ur directory runs auto: %s", words)
 	}
+	self.startSession(ctx, t, folder(ferries), "ferries-1")
+	self.startSession(ctx, t, folder(tides), "tides-3")
+	self.runsOf(ctx, t, []string{tides}, []string{ferries})
+}
+
+// Ana opts out of announcing her runs, takes her computer out of the directory and takes back the name of her repo. Ben
+// finds none of them any more.
+func (self *userTeam6Terminals) optOut(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.optOutRuns(ctx, t)
 
 	self.shows(ctx, t, self.anaTerminal, []string{"worker item: off"}, "worker", "off")
 	repo := "repo " + self.repoId.String()
-	words = self.confirm(ctx, t, self.anaTerminal, "Revoke "+repo+"'s announcement, so the directory stops naming it and its copies are erased?",
+	words := self.confirm(ctx, t, self.anaTerminal, "Revoke "+repo+"'s announcement, so the directory stops naming it and its copies are erased?",
 		"revoke", self.repoId.String())
 	if !strings.Contains(words, repo+": private marker version") {
 		t.Errorf("Ana's ur directory revoke: %s", words)
