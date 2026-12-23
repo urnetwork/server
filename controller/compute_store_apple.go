@@ -331,12 +331,17 @@ func computeAppleBoundNetworkId(ctx context.Context, originalTransactionId strin
 // Binds transaction's subscription or consumable to networkId where nothing bound it, and answers the network it is
 // bound to: the first report's.
 func computeAppleBind(ctx context.Context, transaction *computeAppleTransaction, networkId server.Id) (*server.Id, error) {
+	return appleBindTransaction(ctx, transaction.originalTransactionId, transaction.transactionId, networkId, computeAppleBindingOffer)
+}
+
+// computeAppleBind of a transaction by its ids, under the offer's name.
+func appleBindTransaction(ctx context.Context, originalTransactionId string, transactionId string, networkId server.Id, offer string) (*server.Id, error) {
 	var bound *server.Id
 	var returnErr error
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
-			model.BindAppleOfferCodeTransactionInTx(tx, ctx, transaction.originalTransactionId, transaction.transactionId, networkId, computeAppleBindingOffer)
-			if boundNetworkId, ok := model.GetAppleOfferCodeBindingNetworkIdInTx(tx, ctx, transaction.originalTransactionId); ok {
+			model.BindAppleOfferCodeTransactionInTx(tx, ctx, originalTransactionId, transactionId, networkId, offer)
+			if boundNetworkId, ok := model.GetAppleOfferCodeBindingNetworkIdInTx(tx, ctx, originalTransactionId); ok {
 				bound = &boundNetworkId
 			}
 		})

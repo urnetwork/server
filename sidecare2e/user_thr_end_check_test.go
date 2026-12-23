@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -94,13 +95,16 @@ func TestE2eUserThr13(t *testing.T) {
 	strong, strongName := dueNamedModel("thr-strong", &sidecar.HarnessModelSettings{MeasuredOn: measuredOn})
 	weak, weakName := dueNamedModel("thr-weak", nil)
 	weak.HarnessStrength, weak.Measured, weak.MeasuredOn = sidecar.HarnessStrengthWeak, true, measuredOn
-	withDueDesk(t, &dueOptions{Models: []*sidecar.InferManifestModel{strong, weak}, StepWait: 90 * time.Second}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	closing := newCaseClose(t, "THR-13", nil)
+	closing.leaveOut("the case reads what each agent filed, and by which call, from the laptop's threads as each run ends", sidecartest.CaseCheckRecord)
+	withDueDesk(t, &dueOptions{Models: []*sidecar.InferManifestModel{strong, weak}, StepWait: 90 * time.Second, Close: closing}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.clock.advanceTo(t, desk.start)
 		thr13Strong(ctx, t, desk, strongName)
 		thr13Weak(ctx, t, desk, weakName)
 		thr13Unreadable(ctx, t, desk, strongName)
 		desk.interruptStore(t)
 		thr13Child(ctx, t, desk, strongName, weakName)
+		desk.closesThr(ctx, t, closing, map[string]string{"a branch": "client-timeout"})
 	})
 }
 

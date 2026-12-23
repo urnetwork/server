@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -792,6 +793,19 @@ func TestE2eUserBw2ReceiverRestart(t *testing.T) {
 		}
 		userBw2RequireNeutral(t, bw, from, replies[0])
 
+		// The laptop draws new provide keys at each start, so it refuses the contract that a service's client still
+		// holds for the run before, and ends that one sequence. The client opens another, as the retry below shows.
+		receiver := regexp.QuoteMeta(bw.Receiver.app.Core().Identity().ClientId.String())
+		for _, end := range []string{
+			`exit contract verification failed \(Service\)$`,
+			`ack could not register contracts = Contract verification failed\.$`,
+			`exit could not receive ack = Contract verification failed\.$`,
+		} {
+			if err := bw.closing.Surprises().Expect("the restarted laptop refuses a contract made for its last run",
+				sidecartest.CaseSurpriseError, `\] \[r\]`+receiver+`<-`+caseRedisId+` s\([0-9a-f-]+\) `+end, 0, 4); err != nil {
+				t.Fatal(err)
+			}
+		}
 		bw.Receiver.Stop(ctx, t)
 		if err := open.Abandon(); err == nil {
 			t.Error("the session outlived the laptop's app")

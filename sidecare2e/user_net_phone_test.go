@@ -62,6 +62,8 @@ type net1PhonePath struct {
 	device  *sdk.DeviceLocal
 	tun     *connect.Tun
 	workers sync.WaitGroup
+	// takes the component down, once
+	close func()
 }
 
 // Starts the VPN component and gives it to the phone's app, which sets its forwarding up from the verified network.
@@ -90,7 +92,7 @@ func startNet1PhonePath(ctx context.Context, t testing.TB, world *userVariantWor
 			self.device.SendPacketsNoCopy(packets[:n])
 		}
 	})
-	userVariantCleanup(t, func() {
+	self.close = sync.OnceFunc(func() {
 		stop()
 		if err := tun.Close(); err != nil {
 			t.Errorf("close the phone's stack: %v", err)
@@ -98,6 +100,7 @@ func startNet1PhonePath(ctx context.Context, t testing.TB, world *userVariantWor
 		self.workers.Wait()
 		self.device.Close()
 	})
+	userVariantCleanup(t, self.close)
 	world.Phone.app.SetForwardingDevice(self.device)
 	return self
 }
@@ -196,7 +199,7 @@ func net1Zone(ctx context.Context, t testing.TB, phone *userSdkPhone) string {
 func exposeNet1(ctx context.Context, t testing.TB, server *userVariantNative, served *net1Server) netip.Addr {
 	t.Helper()
 	address := netip.Addr{}
-	for _, port := range []struct{ overlay, local int }{{overlay: 80, local: served.webPort}, {overlay: 22, local: served.sshPort}} {
+	for _, port := range []struct{ overlay, local int }{{overlay: 80, local: served.webPort}, {overlay: net1LoginPort, local: served.sshPort}} {
 		words, err := server.run(ctx, "bridge", "expose", fmt.Sprintf(":%d=127.0.0.1:%d", port.overlay, port.local))
 		if err != nil {
 			t.Fatalf("serve port %d: %v %q\n%s", port.overlay, err, words, server.recentLogs())
@@ -262,6 +265,7 @@ func TestE2eUserNet1Phone(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("the phone opens the server's page: %v\n%s", err, server.recentLogs())
 		}
+		showUserNet(closing, userVariantPhone, "the server's page", served.page, served.page)
 
 		// Also: the phone leaves its network in the middle of a download and joins another.
 		if err := served.downloadAcross(ctx, path.tun.DialContext, page+"/download", func() {
@@ -270,12 +274,12 @@ func TestE2eUserNet1Phone(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("a download across the phone's change of network: %v\n%s", err, server.recentLogs())
 		}
-		// What the server does not serve stays closed to her own phone.
-		closedCtx, cancelClosed := context.WithTimeout(ctx, defaultUserNetSettings().DialTimeout)
-		defer cancelClosed()
-		if conn, err := path.tun.DialContext(closedCtx, "tcp4", net.JoinHostPort(address.String(), strconv.Itoa(served.webPort))); err == nil {
-			conn.Close()
-			t.Error("the server's loopback port answers the phone")
+		// With no policy her phone reaches the server's other programs too, which the network says of itself (owner
+		// decision 120). What a policy closes is NET-2's.
+		otherCtx, cancelOther := context.WithTimeout(ctx, defaultUserNetSettings().DialTimeout)
+		defer cancelOther()
+		if body, err := served.get(otherCtx, path.tun.DialContext, "http://"+net.JoinHostPort(address.String(), strconv.Itoa(served.webPort))+"/"); err != nil || string(body) != served.page {
+			t.Errorf("with no policy the phone opens a port the server did not map: %v, %d bytes", err, len(body))
 		}
 		if fault != nil {
 			acted := fault.Stop()
@@ -284,19 +288,22 @@ func TestE2eUserNet1Phone(t *testing.T) {
 			}
 			run.AddFaults(acted)
 		}
-		closeNet1Pair(ctx, t, world, closing, "server", server)
+		path.close()
+		closeNet1Pair(ctx, t, world, closing, []string{"delegation by phone"}, server)
 	})
 	run.Complete()
 }
 
-// Ends a case whose one computer claimed an address and serves two ports.
-func closeNet1Pair(ctx context.Context, t testing.TB, world *userVariantWorld, closing *caseClose, name string, server *userVariantNative, more ...*userVariantNative) {
+// Ends a case whose server claimed an address and serves two ports, and whose devices then filed statements.
+func closeNet1Pair(ctx context.Context, t testing.TB, world *userVariantWorld, closing *caseClose, statements []string, server *userVariantNative, more ...*userVariantNative) {
 	t.Helper()
+	name := server.Name
 	network := &caseNetwork{
 		network: world.Network, client: world.Phone.app.Core().ConfigFollower().Client(),
 		deviceNames: map[sidecar.Id]string{
 			server.Binding.SidecarId: name, world.Phone.app.Core().Identity().SidecarId: "phone",
 		},
+		reached: true, vaultOwnTime: true,
 	}
 	admits := 2
 	for _, native := range more {
@@ -306,6 +313,7 @@ func closeNet1Pair(ctx context.Context, t testing.TB, world *userVariantWorld, c
 	owner := "desktop"
 	if world.Owner != nil {
 		network.deviceNames[world.Owner.Sidecar().Identity().SidecarId] = owner
+		network.draws = map[string]int64{sidecar.QuotaMeterEvs: 1}
 	} else {
 		owner, network.community = "nas", true
 		network.deviceNames[world.Nas.Binding.SidecarId] = owner
@@ -315,6 +323,7 @@ func closeNet1Pair(ctx context.Context, t testing.TB, world *userVariantWorld, c
 		network.statements = append(network.statements, "sidecar_admit by "+owner)
 	}
 	network.statements = append(network.statements, "bridge_address by "+name, "bridge_map by "+name, "bridge_map by "+name)
+	network.statements = append(network.statements, statements...)
 	closing.expect(network)
 	closing.finish(ctx, t)
 }
@@ -385,7 +394,7 @@ func TestE2eUserNet1Tun(t *testing.T) {
 			t.Fatalf("a program on the laptop opens the server's page: %v\n%s", err, laptop.recentLogs())
 		}
 		holdNet1Names(ctx, t, dial, net1Zone(ctx, t, world.Phone), address)
-		if err := served.awaitLogin(ctx, net.JoinHostPort(address.String(), "22"), world.World.T3().Net().Capture().CanaryText("net1 tun login")); err != nil {
+		if err := served.awaitLogin(ctx, net.JoinHostPort(address.String(), strconv.Itoa(net1LoginPort)), world.World.T3().Net().Capture().CanaryText("net1 tun login")); err != nil {
 			t.Fatalf("log in to the server: %v\n%s", err, laptop.recentLogs())
 		}
 		if route := ip("route", "get", "100.127.255.7"); !strings.Contains(route, other) {
@@ -397,7 +406,7 @@ func TestE2eUserNet1Tun(t *testing.T) {
 		if route := ip("route", "get", address.String()); !strings.Contains(route, other) {
 			t.Errorf("after ur tun down the block's route is %q, not the other VPN's", route)
 		}
-		closeNet1Pair(ctx, t, world, closing, "server", server, laptop)
+		closeNet1Pair(ctx, t, world, closing, nil, server, laptop)
 	})
 	run.Complete()
 }

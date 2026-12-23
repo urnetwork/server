@@ -182,6 +182,9 @@ func newBwWorld(t testing.TB, settings *bwHomeSettings) *userVariantWorld {
 func (self *bwHome) openApp(ctx context.Context, t testing.TB, name string, hostClass string, receives bool) *bwApp {
 	t.Helper()
 	device := &bwApp{Name: name, home: self, receives: receives, ungate: func() {}}
+	if self.Receiver == nil && self.settings.Variant == userVariantStore {
+		self.hearAppsLog(t)
+	}
 	if receives && self.settings.Variant == userVariantStore {
 		device.disk = newBwStoreDisk(t)
 	}
@@ -190,6 +193,10 @@ func (self *bwHome) openApp(ctx context.Context, t testing.TB, name string, host
 		phone.presence = newUserHumanAuthenticator(t)
 		return device.openCore(t, phone)
 	}, sdk.SidecarComponentEvs, sdk.SidecarComponentSockets, sdk.SidecarComponentMail)
+	if closing := caseCloseRunning.Load(); closing != nil {
+		// once the app has closed below
+		userVariantCleanup(t, func() { closing.readHeldStores("the "+name, device.settings.StateDir) })
+	}
 	userVariantCleanup(t, func() {
 		device.ungate()
 		device.close(t)
@@ -225,6 +232,11 @@ func (self *bwApp) openCore(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 func (self *bwApp) adjustCore(settings *sidecar.SidecarSettings) {
 	if self.disk != nil {
 		settings.Connect.StorageFs = self.disk
+	}
+	if self.home.settings.Variant == userVariantStore {
+		// a block set is a versionless file, which is of storage format 2, and a store on a device of Dana's takes none
+		// until she turns it on
+		settings.Storage.Format2 = true
 	}
 	if self.home.settings.AdjustCore != nil {
 		self.home.settings.AdjustCore(self.Name, settings)
@@ -947,18 +959,7 @@ func (self *bwCase) close(ctx context.Context, t testing.TB) {
 	} else {
 		statements = append(statements, "indexer_set by laptop")
 	}
-	statements = append(statements, "key_register by laptop", "repo_create(mailcfg) by laptop")
-	// the laptop makes her vault and her mailbox side by side, so either may come first in the log
-	mailRepos := []string{"repo_create(vault) by laptop", "repo_create(mailbox) by laptop"}
-	for _, create := range self.Receiver.repoCreates(t) {
-		if create.Kind == protocol.RepoKind_REPO_KIND_MAILBOX {
-			slices.Reverse(mailRepos)
-		}
-		if create.Kind == protocol.RepoKind_REPO_KIND_MAILBOX || create.Kind == protocol.RepoKind_REPO_KIND_VAULT {
-			break
-		}
-	}
-	statements = append(statements, mailRepos...)
+	statements = append(statements, "key_register by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop")
 	if self.Handset != nil {
 		deviceNames[self.Handset.sidecarId] = "phone"
 		admits := "laptop"

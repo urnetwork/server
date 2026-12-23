@@ -10,6 +10,8 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"os/exec"
 	"runtime/pprof"
 	"strings"
@@ -20,6 +22,8 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // One MAIL case on Community.
@@ -191,6 +195,9 @@ func (self *userMailStore) wrapKeeper(t testing.TB) {
 	self.home.laptop, self.home.mail = sidecart3.NewT3AppDevice(self.Network, userVariantNas, self.core, core), mail
 }
 
+// How often Sam previews his policy again while the NAS opens its store as the network's.
+const userMailReopenInterval = 20 * time.Millisecond
+
 // Saves Sam's policy on the NAS: what a Community network's first one allows, and that his devices take and send mail.
 func (self *userMailStore) saveMailPolicy(ctx context.Context, t testing.TB, core *sidecar.Sidecar, mailGrants []string) {
 	t.Helper()
@@ -200,11 +207,22 @@ func (self *userMailStore) saveMailPolicy(ctx context.Context, t testing.TB, cor
 		t.Fatal("the starting policy has another shape")
 	}
 	policy := []byte(strings.Replace(implicit, grants, grants+strings.Join(mailGrants, ", ")+",", 1))
-	plan, err := core.PlanAclPolicy(ctx, policy)
-	if err != nil {
-		t.Fatalf("preview Sam's policy: %v", err)
-	}
-	pin, err := core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
+	pin, err := saveWorldBase(ctx, self.World.Settings().RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		plan, err := core.PlanAclPolicy(ctx, policy)
+		// the NAS, just made the network's store, closes its island's service and opens the network's over the same files
+		for errors.Is(err, sidecar.ErrStorageServiceClosed) {
+			select {
+			case <-ctx.Done():
+				return nil, fmt.Errorf("preview: %w", errors.Join(err, ctx.Err()))
+			case <-time.After(userMailReopenInterval):
+			}
+			plan, err = core.PlanAclPolicy(ctx, policy)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("preview: %w", err)
+		}
+		return core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
+	})
 	if err != nil {
 		t.Fatalf("save Sam's policy: %v", err)
 	}
@@ -322,6 +340,10 @@ func waitUserMail1Out(ctx context.Context, t testing.TB, closing *caseClose, sto
 	sending.SenderAddress, sending.SenderHelo = sender.Source(worldSenderAligned), sender.settings.MtaHost
 	sending.DeliveryTimeout = time.Minute
 
+	if err := closing.Surprises().Expect("the NAS, started again, may hear a service a moment before it provides its modes; it refuses that contract, says so, and takes it once it does",
+		sidecartest.CaseSurpriseError, `Contract verification failed|exit contract verification failed \(Service\)`, 0, 12); err != nil {
+		t.Fatal(err)
+	}
 	store.stopKeeper(ctx, t)
 	if err := home.world.DeliverMail(ctx, delivery, &sending); !offlineMailStartTlsRefused(err) {
 		t.Fatalf("with the NAS off the sender's session ended with %v, not at STARTTLS", err)
@@ -348,6 +370,8 @@ func waitUserMail1Out(ctx context.Context, t testing.TB, closing *caseClose, sto
 	for _, move := range userMailMoves() {
 		moveUserMailRow(ctx, t, inbox, home.mail, row, move, home.settings)
 	}
+	// the last move put the late message in the trash, where it still lies once
+	closing.Effects().Read(userMail1ListEffect, userMailHeld(home.mail))
 }
 
 // MAIL-2 on Community: Sam's sign-up with his category, his vault and his codes in the NAS's store.

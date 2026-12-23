@@ -39,6 +39,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
+	"github.com/urnetwork/sidecar/mxedgeservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 
@@ -112,7 +113,7 @@ func runMaildnsSet(t *testing.T, caseId string, settings *maildnsSetSettings, se
 	closing.leaveOut("the platform writes its own records, which no device signs", sidecartest.CaseCheckRecord)
 	closing.leaveOut("the case holds the app and ur to the states api answers, at each step", sidecartest.CaseCheckScreen)
 	if !settings.Certs {
-		closing.leaveOut("no mail is on and nobody writes anything of their own: every record of the case is public", sidecartest.CaseCheckPrivacy)
+		closing.settings.Privacy.NoCanaryReason = "no mail is on and nobody writes anything of their own: every record of the case is public"
 	}
 	if expect != nil {
 		if err := expect(closing); err != nil {
@@ -145,7 +146,10 @@ func (self *maildnsSet) configureWorld(settings *WorldSettings) {
 	if self.store() {
 		settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
 	}
-	adjust, address := settings.AdjustDns, settings.Hosts.SmtpAddress
+	hosts := settings.Hosts
+	hosts.DnsRoot = maildnsSetRoot + "."
+	hosts.TlsEdgeRoot, hosts.MxRouteRoot, hosts.MxPlatformRoot, hosts.SmtpRoot = maildnsSetRoot, maildnsSetRoot, maildnsSetRoot, maildnsSetRoot
+	adjust, address := settings.AdjustDns, hosts.SmtpAddress
 	settings.AdjustDns = func(dnsSettings *dnsservice.DnsSettings) {
 		adjust(dnsSettings)
 		dnsSettings.SendingAddresses = []dnsservice.DnsSendingAddress{{Address: address, Name: maildnsSetHelo}}
@@ -156,6 +160,9 @@ func (self *maildnsSet) configureWorld(settings *WorldSettings) {
 		}}
 	}
 }
+
+// The root of the people's names. It is as long as ur.network, so an answer here is as many bytes as production's.
+const maildnsSetRoot = "ur.example"
 
 // the name the platform's sending address greets with
 const maildnsSetHelo = "o1.out.reports.example."
@@ -190,8 +197,37 @@ func (self *maildnsSet) open(t testing.TB) {
 }
 
 func (self *maildnsSet) close(t testing.TB) {
+	if t.Failed() {
+		self.logMailSessions(t)
+	}
 	for _, network := range slices.Backward(self.networks) {
 		network.maildnsManaged.close(t)
+	}
+}
+
+// Logs how each session at a mail host of the case's networks ended, once mxedge has written the last of them.
+func (self *maildnsSet) logMailSessions(t testing.TB) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	settings := mxedgeservice.DefaultMxEdgeSettings()
+	select {
+	case <-ctx.Done():
+	case <-time.After(settings.RecordFlushInterval + settings.StoreTimeout):
+	}
+	for _, network := range self.networks {
+		sessions := []string{}
+		maildnsManagedTx(ctx, t, "read the mail sessions", func(tx server.PgTx) {
+			rows, err := tx.Query(ctx, `SELECT start_time, result FROM mail_connection_record WHERE network_id = $1 ORDER BY start_time`, network.networkId)
+			server.WithPgResult(rows, err, func() {
+				for rows.Next() {
+					var start time.Time
+					var result string
+					server.Raise(rows.Scan(&start, &result))
+					sessions = append(sessions, start.Format("15:04:05.000")+" "+result)
+				}
+			})
+		})
+		t.Logf("%s's mail sessions: %s", network.name, strings.Join(sessions, ", "))
 	}
 }
 
@@ -207,6 +243,9 @@ func (self *maildnsSet) rootDomain() string {
 // Lets duration pass for every network of the case, and for the resolvers.
 func (self *maildnsSet) elapse(ctx context.Context, t testing.TB, duration time.Duration) {
 	t.Helper()
+	if duration <= 0 {
+		return
+	}
 	for _, network := range self.networks {
 		network.elapse(ctx, t, duration)
 	}
@@ -466,6 +505,10 @@ func (self *maildnsSet) wantSmall(ctx context.Context, t testing.TB, want maildn
 			question := new(dns.Msg)
 			question.SetQuestion(dns.Fqdn(owner), rrtype)
 			answer, err := maildnsSetExchange(ctx, dial, "udp", glue[server][0], question)
+			if err == nil {
+				// its length as it came, its owner's name written once
+				answer.Compress = true
+			}
 			if err != nil || answer.Truncated || dns.MinMsgSize < answer.Len() || len(answer.Ns) != 0 ||
 				!slices.Equal(maildnsSetValues(answer, owner, rrtype), slices.Sorted(slices.Values(want[key]))) {
 				t.Errorf("%s answers %s without EDNS as %v: %v", server, key, answer, err)
@@ -489,6 +532,8 @@ type maildnsSetNetwork struct {
 	cli    *userGatewayCli
 	// the network paid, so its zone publishes a policy once its mail is on
 	verified bool
+	// what it is on without a compute plan
+	tier model.NetworkTier
 	// <label>.<root>, as a mail domain, and the label's DNS name
 	domain string
 	apex   string
@@ -506,8 +551,25 @@ type maildnsSetNetworkArgs struct {
 	// the network paid once, and is on Pro by it
 	Verified bool
 	Pro      bool
+	// the network never paid: where the variant gives it a plan, credits pay for that
+	OnCredits bool
 	// the grants of its document beside the smoke world's
 	Grants []string
+}
+
+// Has credits pay for the plan that the hosted variant's world gives a network, which so has never paid for anything.
+func maildnsSetPutOnCredits(ctx context.Context, networkId server.Id) (returnErr error) {
+	server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET paid = false WHERE network_id = $1`, networkId))
+		})
+		if model.UpdateNetworkVerified(ctx, networkId) {
+			returnErr = fmt.Errorf("network %s, which never paid, reads verified", networkId)
+		}
+	}, func(err error) {
+		returnErr = fmt.Errorf("a plan on credits: %w", err)
+	})
+	return
 }
 
 // Opens name's network, on Pro in the hosted world and on Community in the other: a laptop whose mail runs and is off,
@@ -533,7 +595,13 @@ func (self *maildnsSet) addNetwork(ctx context.Context, t testing.TB, name strin
 	})
 	check(err)
 	opened := self.newNetwork(name, network, args.Verified || args.Pro)
+	if args.Pro {
+		opened.tier = model.NetworkTierPro
+	}
 	check(worldAgeNetwork(ctx, network.NetworkId, mail.SenderNetworkAge))
+	if args.OnCredits && !self.store() {
+		check(maildnsSetPutOnCredits(ctx, network.NetworkId))
+	}
 	if args.Verified || args.Pro {
 		check(world.VerifyNetwork(ctx, network, args.Pro, nil))
 	}
@@ -562,7 +630,7 @@ func (self *maildnsSet) newNetwork(name string, network *WorldNetwork, verified 
 			settings: self.settings.maildnsManagedSettings, world: self.world, hosts: self.hosts, networkId: network.NetworkId,
 			domainOwners: map[string]string{}, today: maildnsManagedUtcDay(), keepsPolicyId: true,
 		},
-		set: self, name: name, network: network, laptop: network.Owner(), verified: verified,
+		set: self, name: name, network: network, laptop: network.Owner(), verified: verified, tier: model.NetworkTierFree,
 	}
 }
 
@@ -607,6 +675,8 @@ func (self *maildnsSetNetwork) startLaptop(ctx context.Context, t testing.TB, re
 	// before StartMail, which keeps the settings the first call gave: a sender's lookups ask the world's DNS too
 	mailSettings, err := world.deviceMailSettings(name, receive, mail)
 	check(err)
+	// the receiver finds a new key of the device's at its next look, ten minutes apart in production
+	mailSettings.Receive.Receiver.KeyCheckInterval = mail.ReceiverRetryInterval
 	anchors, err := world.dnssec.Anchors()
 	check(err)
 	party := world.dnssec.As(name)
@@ -701,15 +771,17 @@ func (self *maildnsSetNetwork) openApps(ctx context.Context, t testing.TB) {
 	// a person's phone joins the hosted store that the network's content is still in
 	joins := self.set.store() && self.team == nil
 	if joins {
-		if err := worldNameHostedStore(ctx, self.networkId, true); err != nil {
+		if err := worldNameHostedStoreOver(ctx, self.networkId, true, self.tier); err != nil {
 			t.Fatal(err)
 		}
+		// api may have read where the network stores for its laptop a moment ago, and would tell the phone the same
+		model.Testing_ExpireNetworkStorageHosting(self.networkId)
 	}
 	self.phone = self.openPerson(ctx, t, self.name, self.root, self.laptop)
 	// closed with the managed world's people
 	self.ana = self.phone
 	if joins {
-		if err := worldNameHostedStore(ctx, self.networkId, false); err != nil {
+		if err := worldNameHostedStoreOver(ctx, self.networkId, false, self.tier); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -982,7 +1054,8 @@ func (self *maildnsSet) outage(ctx context.Context, t testing.TB, want maildnsSe
 }
 
 // The network claims its own name as an alias, and its laptop orders the certificate that names it, as ur daemon does at
-// its next pass. It answers the alias's mail domain once the alias answers in DNS, which that certificate lets it.
+// its next pass. It answers the alias's mail domain once the alias answers in DNS, which that certificate lets it, and
+// the taskworker's mail route job has passed.
 func (self *maildnsSetNetwork) claimAlias(ctx context.Context, t testing.TB, publisher *dnsCertsPublisher) (domain string) {
 	t.Helper()
 	settings := self.set.settings.Mail.Mail
@@ -1026,6 +1099,7 @@ func (self *maildnsSetNetwork) claimAlias(ctx context.Context, t testing.TB, pub
 		}
 		answer, queryErr := self.set.world.DnsQuery(ctx, domain, dns.TypeMX, nil)
 		if queryErr == nil && len(maildnsSetValues(answer, domain, dns.TypeMX)) != 0 {
+			projectUserTeam9MailRoutes(ctx, t, nil)
 			return domain
 		}
 		pause("the alias "+domain+" never answered", fmt.Sprintf("%v, %v", err, queryErr))
@@ -1104,6 +1178,7 @@ func (self *maildnsSetNetwork) receiveScope(ctx context.Context, t testing.TB, s
 	for {
 		status := receiver.Status()
 		if status.Serving {
+			projectUserTeam9MailRoutes(ctx, t, nil)
 			return maildnsSetTlsa(sidecar.MailScopeHost(scope)+"."+self.apex, status.SpkiSha256)
 		}
 		select {
@@ -1410,7 +1485,13 @@ func (self *maildnsSetNetwork) turnOff(ctx context.Context, t testing.TB) {
 	ctx, cancel := context.WithTimeout(ctx, settings.Timeout)
 	defer cancel()
 	for {
-		served, err := self.set.servedKey(ctx, self.domain)
+		// The mail host refuses at once when no receiver is registered. One that left without a word is registered a
+		// little longer, and there the refusal comes later than a check waits for it.
+		served, err := func() ([]byte, error) {
+			ctx, cancel := context.WithTimeout(ctx, model.DefaultMailDnsSettings().CheckTimeout)
+			defer cancel()
+			return self.set.servedKey(ctx, self.domain)
+		}()
 		var refused *net.OpError
 		if errors.As(err, &refused) && refused.Op == "remote error" {
 			return

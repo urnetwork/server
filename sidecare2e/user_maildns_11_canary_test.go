@@ -74,9 +74,12 @@ func openMaildns11Canary(ctx context.Context, t testing.TB, fix *maildnsFix) *ma
 		Socket: filepath.Join(folder, "s"), NetworkDomain: network.domain, BurnerDomain: burnerDomain,
 		Gmail: "mx.gmail.example", Outlook: "mx.outlook.example", Yahoo: "mx.yahoo.example",
 	}
+	// Gmail, Outlook and Yahoo verify every signature that signs From, as RFC 6376 section 6.1.1 asks. A message carries
+	// two, and the one that outlives a masked report leaves Subject to the other.
+	receiver := fix.hosts.NewReceiver(sidecartest.DmarcRfc9989, func(settings *sidecartest.DmarcReceiverSettings) { settings.AnySignedFields = true })
 	return &maildns11Canary{
 		fix: fix, network: network, burner: burner.Address, settings: settings, signal: monitor.NewDnsCanarySignal(),
-		receiver: fix.hosts.NewReceiver(sidecartest.DmarcRfc9989, nil), mailboxes: map[string]string{}, fields: map[string]string{},
+		receiver: receiver, mailboxes: map[string]string{}, fields: map[string]string{},
 	}
 }
 

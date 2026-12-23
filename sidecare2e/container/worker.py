@@ -29,9 +29,12 @@ CONTAINER = Path(__file__).resolve().parent
 SERVER = CONTAINER.parents[1]
 sys.path.insert(0, str(CONTAINER.parent))
 import run as runner  # noqa: E402  the plan is run.py's own, on both sides of the container
+from suite_source import SuiteSource  # noqa: E402
 
 
 HOST_TABLES = CONTAINER.parent / "testdata"
+DEFAULT_HOST_TABLE = "store5"
+HOST_TABLE_WORDS = "requires binaries built with a host table"  # what a test says that was built without one
 PLATFORM = {"GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0"}
 PAGE_PLATFORM = {"GOOS": "js", "GOARCH": "wasm", "CGO_ENABLED": "0"}
 GO_FLAGS = "-mod=readonly -trimpath"
@@ -130,6 +133,17 @@ def read_needs(path=CONTAINER / "needs.tsv"):
             raise ValueError(f"invalid need at row {number}")
         needs.setdefault(name, []).append((need, value, tags))
     return needs
+
+
+def with_default_host_tables(needs, plan, qualified):
+    """needs, with the store worlds' host table for every planned test whose source asks for one and whose row names none.
+    The hosted form of a case with variants is a world of its own, which takes the stock table."""
+    elsewhere = {name for name, variant in qualified if variant != "hosted"}
+    suite, given = SuiteSource(), {}
+    for name in sorted({name for phase in plan if "command" in phase for name in phase["required"]} & elsewhere):
+        if all(need != "host-table" for need, _, _ in needs.get(name, [])) and HOST_TABLE_WORDS in suite.reach(name):
+            given[name] = [*needs.get(name, []), ("host-table", DEFAULT_HOST_TABLE, "")]
+    return {**needs, **given}
 
 
 def build_site(folder, site):
@@ -737,7 +751,7 @@ def main(settings):
     folder = Path(tempfile.mkdtemp(prefix=f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{settings.mode}-", dir=root))
     say(f"{settings.mode} logs in {folder}")
     image = output(["docker", "image", "inspect", "--format", "{{.Id}}", settings.image]).strip()
-    needs = read_needs()
+    needs = with_default_host_tables(read_needs(), plan, qualified)
     paths.update(served_checkouts(plan, needs))
     tips = {name: revision(path) for name, path in sorted(paths.items())}
     build_folder = settings.binaries or root / "binaries"
