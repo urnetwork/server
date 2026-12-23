@@ -5,7 +5,7 @@
 // a list's mail or spam, that only its protection keeps it from her cards; and beside each stands a sender like it with
 // no protection, which shows. The days pass for her devices' mail alone (moveBw13Mail).
 //
-// The contacts are what an app hands the wizard (MailClient.SetContactAddresses). No app reads the phone's own contacts
+// The contacts are what an app hands the wizard (GetMail.SetContactAddresses). No app reads the phone's own contacts
 // yet, so the case hands them over itself.
 
 package sidecare2e
@@ -18,7 +18,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +36,12 @@ const (
 	userBw13CardCount = 3
 )
 
+// Another sender she needs, by a list of its own, and what each message of it is about.
+type bwErrand struct {
+	list  *bwList
+	about string
+}
+
 // Dana's mail in BW-13: who writes to her, and where.
 type userBw13Inbox struct {
 	bw        *bwCase
@@ -45,6 +50,7 @@ type userBw13Inbox struct {
 	receipts  *bwDomain
 	codes     *bwList
 	colleague *bwDomain
+	errands   []*bwErrand
 	category  *bwList
 	group     *bwList
 	tides     *bwList
@@ -66,6 +72,12 @@ func newUserBw13Inbox(t testing.TB, bw *bwCase) *userBw13Inbox {
 		category: newBwList(domain("reader.example"), "Reader weekly", "weekly"), group: newBwList(domain("reader.example"), "Family recipes", "recipes"),
 		tides: newBwList(domain("harbor.example"), "Harbor tide tables", "tides"), choir: newBwList(domain("choir.example"), "Letters from Vera", "vera"),
 		imitator: domain("collect.example"), prizes: domain("prizes.example"),
+		errands: []*bwErrand{
+			{list: newBwList(domain("errands.example"), "Corner grocer", "orders"), about: "Order #40%d%d confirmed"},
+			{list: newBwList(domain("errands.example"), "Town water", "bills"), about: "The water bill is ready, meter %d, reading %d"},
+			{list: newBwList(domain("errands.example"), "Bridge couriers", "parcels"), about: "Parcel %d-%d is out for delivery"},
+			{list: newBwList(domain("errands.example"), "Lockhouse", "alerts"), about: "New login to your account from screen %d-%d"},
+		},
 	}
 }
 
@@ -102,6 +114,11 @@ func (self *userBw13Inbox) deliver(ctx context.Context, t testing.TB, month int,
 		letter(self.receipts, "receipts", "Kettle shop", fmt.Sprintf("Your receipt %d for month %d", index+1, month), "One kettle, paid.")
 		code := add(newBw13Issue(self.codes, to, fmt.Sprintf("Opening Lantern on another screen, %d of month %d", index+1, month)))
 		code.Message.Body = fmt.Sprintf("Your Lantern code is %d%d8241.", month+3, index+4)
+	}
+	for _, errand := range self.errands {
+		for index := range userBw13CardCount {
+			add(newBw13Issue(errand.list, to, fmt.Sprintf(errand.about, month, index+1)))
+		}
 	}
 	for index := range colleagueCount {
 		subject := fmt.Sprintf("Planning note %d of month %d", index+1, month)
@@ -193,7 +210,7 @@ func (self *userBw13Inbox) review(ctx context.Context, t testing.TB, when string
 		t.Errorf("%s the wizard shows, with %d left\n%s\nnot\n%s", when, batch.Left, strings.Join(shown, "\n"), strings.Join(want, "\n"))
 	}
 	for key := range cards {
-		for _, protected := range []*bwDomain{self.statement.Domain, self.receipts, self.codes.Domain, self.colleague} {
+		for _, protected := range []*bwDomain{self.statement.Domain, self.receipts, self.codes.Domain, self.colleague, self.errands[0].list.Domain} {
 			if key == "domain:"+protected.Name {
 				t.Errorf("%s the wizard offers a protected sender's whole domain, %s", when, key)
 			}
@@ -204,6 +221,21 @@ func (self *userBw13Inbox) review(ctx context.Context, t testing.TB, when string
 		phone.Done(ctx, t)
 	}
 	return cards
+}
+
+// Has the device's app hand the wizard the addresses in its contacts, none once she no longer lets it read them.
+func (self *bwApp) takeBw13Contacts(ctx context.Context, t testing.TB, contacts []string) {
+	t.Helper()
+	addresses := sdk.NewStringList()
+	for _, contact := range contacts {
+		addresses.Add(contact)
+	}
+	result := bwAnswer(ctx, t, "hand the "+self.Name+"'s contacts to the wizard", func(callback connect.ApiCallback[*sdk.SidecarResult]) {
+		self.app.GetMail().SetContactAddresses(addresses, callback)
+	})
+	if result == nil || !result.Ok {
+		t.Fatalf("the %s's wizard did not take the contacts: %+v", self.Name, result)
+	}
 }
 
 // Dana writes to address from the device, and says yes to that one message there.
@@ -311,7 +343,7 @@ func TestE2eUserBw13(t *testing.T) {
 	var clock *sidecartest.CaseClock
 	runBwCase(t, "BW-13", func(settings *bwHomeSettings) {
 		// her laptop sends her answer to Robin
-		bw9Sends(settings, &atomic.Bool{}).ready.Store(true)
+		bw9Sends(settings).ready.Store(true)
 		clock = moveBw13Mail(settings, 200*24*time.Hour)
 		// two months of mail, near a hundred messages, which both her devices file
 		settings.Timeout, settings.Mail.Timeout = 9*time.Minute, 4*time.Minute
@@ -331,7 +363,7 @@ func TestE2eUserBw13(t *testing.T) {
 		// She lets the app read her contacts, and Vera is one.
 		contacts := []string{"Vera@Choir.Example", "someone.else@elsewhere.example"}
 		screens.Showed("phone", "contacts", strings.ToLower(strings.Join(contacts, "\n")))
-		phone.Mail(ctx, t).SetContactAddresses(contacts)
+		phone.takeBw13Contacts(ctx, t, contacts)
 
 		spam, own := inbox.deliver(ctx, t, 1, userBw13ColleagueCount)
 		inbox.receive(ctx, t, 1, spam, own)
@@ -370,9 +402,9 @@ func TestE2eUserBw13(t *testing.T) {
 		// Without her contacts every other rule still protects: of everybody, only Vera's list is offered now.
 		withVera := append(inbox.keys(), "list:"+inbox.choir.Id)
 		slices.Sort(withVera)
-		phone.Mail(ctx, t).SetContactAddresses(nil)
+		phone.takeBw13Contacts(ctx, t, nil)
 		inbox.review(ctx, t, "without her contacts", withVera)
-		phone.Mail(ctx, t).SetContactAddresses(contacts)
+		phone.takeBw13Contacts(ctx, t, contacts)
 
 		// The rest of the sixty days: the second month's mail, and what the wizard makes of it when the first month's is
 		// out of its window of sixty days, and with it all that Dana ever wrote to Robin.
@@ -389,5 +421,85 @@ func TestE2eUserBw13(t *testing.T) {
 		if secrets := phone.Repos(t, protocol.RepoKind_REPO_KIND_SECRET); len(secrets) != 0 {
 			t.Errorf("three months of Later made %d block sets", len(secrets))
 		}
-	}, "savings.example", "shop.example", "lantern.example", "office.example", "reader.example", "harbor.example", "choir.example", "collect.example", "prizes.example")
+	}, "savings.example", "shop.example", "lantern.example", "office.example", "reader.example", "harbor.example", "choir.example", "collect.example", "prizes.example", "errands.example")
+}
+
+// The network's members: Ana writes to Dana three times from her own laptop, and Dana's filter files all of it as spam,
+// as it does three messages of a stranger's. The wizard offers the stranger alone, on both of its ways in. A Community
+// network has one member.
+func TestE2eUserBw13Members(t *testing.T) {
+	if bw6OnStore() {
+		t.Skip("a Community network has one member")
+	}
+	runBwOffice(t, "BW-13", defaultBwOfficeSettings(1, false, "prizes.example"), func(ctx context.Context, t testing.TB, office *bwOffice) {
+		dana, ana := office.Dana, office.Others[0]
+		stranger := office.Domains.Get(t, "prizes.example")
+		office.closing.Plant(office.World.T3().Net().Capture(), "stranger", stranger.Address("draw"))
+		subjects := []string{}
+		for index := range userBw13CardCount {
+			fromAna := fmt.Sprintf("Studio rota, week %d", index+1)
+			sent, err := ana.Mail.Send(ctx, &sidecar.MailSendArgs{From: ana.Address, To: []string{dana.Address}, Subject: fromAna, Text: "Please check your days."})
+			if err != nil || sent == nil || !slices.Equal(sent.Delivered(), []string{dana.Address}) {
+				t.Fatalf("Ana writes to Dana: %v (%+v)", err, sent)
+			}
+			prize := &bwMessage{
+				From: fmt.Sprintf("%q <%s>", "Lucky draw", stranger.Address("draw")), To: dana.Address,
+				Subject: fmt.Sprintf("You were picked, draw %d", index+1), Body: "Claim it today.", Signer: stranger,
+			}
+			office.RequireSend(ctx, t, stranger.Address("draw"), prize, []*bwInbox{dana}, []string{"250 "}, "250 ")
+			office.AwaitHeld(ctx, t, fromAna, dana)
+			office.AwaitHeld(ctx, t, prize.Subject, dana)
+			subjects = append(subjects, fromAna, prize.Subject)
+		}
+		page, err := dana.Mail.ListSelected(ctx, &sidecar.MailInboxSelect{Inboxes: true}, &sidecar.MailListArgs{Folder: sidecar.MailFolderInbox})
+		if err != nil {
+			t.Fatal(err)
+		}
+		refs, members := []sidecar.MailMessageRef{}, 0
+		for _, message := range page.Messages {
+			if !slices.Contains(subjects, message.Subject) {
+				continue
+			}
+			ref, err := sidecar.ParseMailMessageRef(message.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			refs = append(refs, ref)
+			if message.Trust == string(sidecar.MailTrustMember) {
+				members++
+			}
+		}
+		if len(refs) != 2*userBw13CardCount || members != userBw13CardCount {
+			t.Fatalf("Dana's inbox lists %d of the messages, %d of them a member's", len(refs), members)
+		}
+		if _, err := dana.Mail.SetMessageFlags(ctx, refs, &sidecar.MailInboxFlags{Verdict: sidecar.MailInboxVerdictSpam}); err != nil {
+			t.Fatalf("Dana's filter files them as spam: %v", err)
+		}
+		awaitBw(ctx, t, office.mail.Timeout, "the wizard to offer the stranger", func() error {
+			count, err := dana.Mail.BlockPreviewCount(ctx)
+			if err == nil && count == 0 {
+				err = errors.New("it offers nobody")
+			}
+			return err
+		})
+		want := "address:" + stranger.Address("draw")
+		for _, open := range []func(ctx context.Context) (*sidecar.MailBlockBatch, error){dana.Mail.GetSpamBlockBatch, dana.Mail.GetBlockBatch} {
+			batch, err := open(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(batch.Cards) != 1 || batch.Cards[0].Key != want || batch.Cards[0].Kind != "spam" {
+				t.Errorf("the wizard offers %d senders, not %s alone: %+v", len(batch.Cards), want, batch.Cards)
+			}
+			for _, card := range batch.Cards {
+				office.ShowCard(dana, card)
+				if err := dana.Mail.DecideBlock(ctx, card.Key, "later"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := dana.Mail.FinishBlockBatch(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 }

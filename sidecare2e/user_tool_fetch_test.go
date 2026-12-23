@@ -104,10 +104,19 @@ func userTool2Fetch(t testing.TB, match *computetest.ScriptedMatch, id string, u
 	}}
 }
 
+// The tool world, whose phone holds the signed policy, without which it shows none of its approval settings.
+func runUserToolFetchWorld(t *testing.T, settings *userToolWorldSettings, run func(ctx context.Context, t testing.TB, world *userToolWorld)) {
+	t.Helper()
+	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
+		installThrPolicy(t, world.phone.app.Core())
+		run(ctx, t, world)
+	})
+}
+
 func runUserTool2(t *testing.T, qualification *userToolQualification) {
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.Close = "dana-observatory", "TOOL-2"
-	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
+	runUserToolFetchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		const credit = 1_000_000
 		addUserTool2Sites(world.public)
 		networkId := world.network.NetworkId
@@ -448,7 +457,7 @@ func TestE2eUserTool2TenPagesATurn(t *testing.T) {
 		device.Fetch = sidecar.DefaultFetchSettings()
 		device.Fetch.DeviceFetchSecondMaxCount = 100
 	}
-	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
+	runUserToolFetchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		exhibit := func(index int) string { return fmt.Sprintf("/exhibits/%d", index) }
 		var links strings.Builder
 		for index := 1; index <= exhibitCount; index += 1 {
@@ -531,7 +540,7 @@ func TestE2eUserTool2RefusesPrivateAddresses(t *testing.T) {
 		device.Fetch = sidecar.DefaultFetchSettings()
 		device.Fetch.DeviceFetchSecondMaxCount = 100
 	}
-	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
+	runUserToolFetchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		const host, turning = "door.example", "turning.example"
 		public := world.public
 		publicAddr, privateAddr := netip.MustParseAddr("203.0.113.63"), netip.MustParseAddr("10.0.0.30")
@@ -659,7 +668,7 @@ func TestE2eUserTool2HostilePages(t *testing.T) {
 	qualification := qualifyUserReview(t, "TOOL-2 hostile pages", 2)
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.Close = "dana-hostile", "TOOL-2"
-	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
+	runUserToolFetchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		const host = "hostile.example"
 		public := world.public
 		coded := func(kind, coding string) *computetest.FakeWebPage {

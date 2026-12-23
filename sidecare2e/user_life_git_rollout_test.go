@@ -119,10 +119,11 @@ func runLifeGitHelperRollout(t *testing.T, restartHosts bool) {
 	if err != nil {
 		t.Skip("requires stock Git")
 	}
+	closing := newCaseClose(t, "LIFE-6", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 		defer cancel()
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		origin := newUserStoreEvsOrigin(t, world)
@@ -147,6 +148,11 @@ func runLifeGitHelperRollout(t *testing.T, restartHosts bool) {
 		writerBin, readerBin := t.TempDir(), t.TempDir()
 		installLifeGitHelper(t, writerBin, older)
 		installLifeGitHelper(t, readerBin, newer)
+		deviceNames := map[sidecar.Id]string{
+			network.Clients[0].Sidecar().Identity().SidecarId: "laptop", network.Clients[1].Sidecar().Identity().SidecarId: "desktop",
+			phone.app.Core().Identity().SidecarId: "phone",
+		}
+		statements := []string{"sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create by phone", "repo_grant by laptop"}
 		writer := newUserStoreGitDevice(ctx, t, network.Clients[0], git, writerBin)
 		reader := newUserStoreGitDevice(ctx, t, network.Clients[1], git, readerBin)
 		url := "ur://" + writer.label + "/id:" + repo.String()
@@ -224,6 +230,8 @@ func runLifeGitHelperRollout(t *testing.T, restartHosts bool) {
 			if freshEvs == nil {
 				t.Fatal("the newly admitted SDK device has no authorized EVS client")
 			}
+			deviceNames[freshCore.Identity().SidecarId] = "new phone"
+			statements = append(statements, "sidecar_admit by laptop")
 			latest.awaitReadable(ctx, t, freshEvs.Repo(repoId))
 			for _, phase := range phases {
 				reader.git("merge-base", "--is-ancestor", phase.commit, latest.commit)
@@ -237,6 +245,18 @@ func runLifeGitHelperRollout(t *testing.T, restartHosts bool) {
 				t.Errorf("the SDK lost or changed %s after rollback", phase.path)
 			}
 		}
+		ownerEvs, err := network.Owner().EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := []*caseRepoFile{}
+		for _, phase := range phases {
+			files = append(files, &caseRepoFile{repo: ownerEvs.Repo(repoId), path: phase.path,
+				versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(phase.body)}}})
+			lifePlant(world, "phone", phase.path, phase.body)
+		}
+		closing.expect(&caseNetwork{network: network.T3Network, client: network.Owner().Follower().Client(), deviceNames: deviceNames, files: files, statements: statements})
+		closing.finish(ctx, t)
 	})
 }
 

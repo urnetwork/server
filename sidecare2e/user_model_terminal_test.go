@@ -72,6 +72,7 @@ func TestE2eUserModel2(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	closing := newUserModelClose(t, "MODEL-2", "the case reads Dana's ledger account untouched by her local answers (checkUserModelTerminalAccount)", userModelSaved)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		mirror, traffic := newUserModelTerminalMirror(ctx, t, world)
@@ -127,6 +128,9 @@ func TestE2eUserModel2(t *testing.T) {
 		if err != nil || !bytes.Contains(output, []byte(userLocalModel+" is on this device")) {
 			t.Fatalf("pull the desktop model and engine: %v\n%s", err, output)
 		}
+		closing.ran("laptop", "models pull "+userLocalModel, output)
+		closing.plant(userModelAsked, userModelTerminalRead)
+		closing.plant("a workspace note", userModelTerminalNote)
 		if mirror.indexes.Load() != 1 || traffic.chunks.Load() != int64(mirror.index.ChunkCount()) || traffic.libraries.Load() != 1 || mirror.credentials.Load() != 0 {
 			t.Fatalf("the verified model pull read %d indexes, %d chunks, %d libraries, and attached credentials %d times",
 				mirror.indexes.Load(), traffic.chunks.Load(), traffic.libraries.Load(), mirror.credentials.Load())
@@ -140,7 +144,10 @@ func TestE2eUserModel2(t *testing.T) {
 		harness, appEvents, app, closeReadView, toolAgent := openUserModelTerminalHarness(t, ctx, terminal, running, userModelTerminalAgent)
 		if output := harness(userModelTerminalRead); !strings.Contains(output, userModelTerminalAnswer) || !strings.Contains(output, userModelTerminalNote) {
 			t.Fatalf("the terminal did not show the model's workspace answer: %s", output)
+		} else {
+			closing.ran("laptop", "harness "+userModelTerminalRead, []byte(output))
 		}
+		readRunId := toolAgent.Run().Id()
 		awaitUserModelTerminalEvents(t, ctx, appEvents, userModelTerminalAnswer, true, false)
 		closeReadView()
 		cutEvsAt(userModel2AfterTool, toolAgent)
@@ -148,6 +155,8 @@ func TestE2eUserModel2(t *testing.T) {
 		recovery, recoveryEvents, _, closeRecoveryView, _ := openUserModelTerminalHarness(t, ctx, terminal, running, "dana-terminal-recovery")
 		if output := recovery(userModelTerminalRetry); !strings.Contains(output, userModelTerminalRetry) || !strings.Contains(output, "retrying, attempt 1 of 1") {
 			t.Fatalf("the terminal did not show the recovered answer: %s", output)
+		} else {
+			closing.ran("laptop", "harness", []byte(output))
 		}
 		awaitUserModelTerminalEvents(t, ctx, recoveryEvents, userModelTerminalRetry, false, true)
 		closeRecoveryView()
@@ -175,6 +184,7 @@ func TestE2eUserModel2(t *testing.T) {
 		if err == nil || !bytes.Contains(output, []byte("engine_failed")) || !bytes.Contains(output, []byte("is not the file its SHA-256 names")) || bytes.Contains(output, []byte("echo:")) {
 			t.Fatalf("the desktop helper did not reject the changed library before generating: %v\n%s", err, output)
 		}
+		closing.ran("laptop", "infer --model="+userLocalModel, output)
 		if asked := traffic.brokerRequests(); len(asked) != 0 || traffic.chunks.Load() != int64(mirror.index.ChunkCount()) || mirror.inferenceRequests.Load() != 0 {
 			t.Fatalf("the changed helper's library triggered remote inference or another model download: %v", asked)
 		}
@@ -214,6 +224,10 @@ func TestE2eUserModel2(t *testing.T) {
 		if qualification != nil {
 			qualification.finish(t, world.World)
 		}
+		requireUserModelRuns(ctx, t, running, readRunId)
+		closing.Screens().Says("laptop", userModelTerminalView, userLocalModel+" is on this device", userModelTerminalAnswer, "retrying, attempt 1 of 1")
+		closing.Screens().Says("laptop", userModelTerminalView, "engine_failed", "is not the file its SHA-256 names")
+		closing.finish(ctx, t)
 	})
 }
 

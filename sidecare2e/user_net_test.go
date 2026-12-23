@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -360,6 +361,9 @@ func net2Card(office *userVariantNative, prefixes ...string) *casePersonCard {
 	return card
 }
 
+// The rule id that ends a row of the listing.
+var net2RuleId = regexp.MustCompile(`^[0-9a-f]+`)
+
 var net2ExposedLine = regexp.MustCompile(`exposed    ([0-9./, ]+), rule ([0-9a-f]+)`)
 
 // NET-2, stack leg: an office's network opens to Cleo at home once Ana says so on her phone, and to nobody before. What
@@ -408,11 +412,13 @@ func TestE2eUserNet2(t *testing.T) {
 			}
 		}
 
-		// 1. office1 asks. Until Ana answers no device routes its network. The services lose the answer to one of its
-		// filings, which it files again.
+		// 1. office1 asks. Until Ana answers no device routes its network. Under faults its first filing meets a config
+		// service that is away for that one call.
 		var fault *userVariantFaultRun
+		faulted := false
 		if run.Chaos {
-			fault = world.Ingress.AddFault(userVariantFault{Device: office1.Name, Service: "api", Method: "POST", PathPrefix: "/network/config/delta", Count: 1})
+			fault = world.Ingress.AddFault(userVariantFault{Device: office1.Name, Service: "api", Method: "POST",
+				PathPrefix: "/network/config/delta", Status: http.StatusServiceUnavailable, Count: 1})
 		}
 		expose := func(office *userVariantNative, prefix string, options ...string) string {
 			t.Helper()
@@ -423,7 +429,25 @@ func TestE2eUserNet2(t *testing.T) {
 			}
 			ana.approve(ctx, t, "phone", ana.Phone.app, net2Card(office, prefix))
 			closing.Screens().Says("phone", "approval", net2Card(office, prefix).Reads...)
-			words := asking.Finish()
+			words, err := asking.End()
+			if fault != nil && office == office1 && 0 < fault.Acted() && !faulted {
+				// the command says its filing is signed and goes again, and office1's daemon files it by itself: nobody asks,
+				// approves or runs anything more
+				faulted = true
+				if err == nil || !strings.Contains(words, "their post goes again") {
+					t.Fatalf("%s's exposure while the config service was away: %v %q", office.Name, err, words)
+				}
+				listing := awaitUserNetListing(ctx, t, home, []string{route(prefix, office, "active")})
+				_, after, _ := strings.Cut(listing, route(prefix, office, "active"))
+				ruleId := net2RuleId.FindString(after)
+				if ruleId == "" {
+					t.Fatalf("%s's route names no rule: %q", office.Name, listing)
+				}
+				return ruleId
+			}
+			if err != nil {
+				t.Fatalf("%s's exposure: %v %q\n%s", office.Name, err, words, office.recentLogs())
+			}
 			exposed := net2ExposedLine.FindStringSubmatch(words)
 			if exposed == nil || exposed[1] != prefix || !strings.Contains(words, "ur bridge close "+exposed[2]+" withdraws it") {
 				t.Fatalf("%s's exposure: %q\n%s", office.Name, words, office.recentLogs())
@@ -433,7 +457,7 @@ func TestE2eUserNet2(t *testing.T) {
 		first := expose(office1, lan, site)
 		if fault != nil {
 			acted := fault.Stop()
-			if acted == 0 {
+			if !faulted {
 				t.Fatal("no filing of office1's met the fault")
 			}
 			run.AddFaults(acted)
@@ -571,6 +595,13 @@ func TestE2eUserNet4(t *testing.T) {
 		acme.nameDevices(ctx, t, laptop, build)
 		globex.nameDevices(ctx, t, hals, lost)
 		initech.nameDevices(ctx, t, peters)
+		// Also: the policy a Team starts with lets no other network be granted anything, so an invite no activation could
+		// follow is refused with the reason, before there is a code to pass on.
+		const invites, accepts = "Invite one other network to reach ", "Accept this invite?"
+		if words, err := net4Yes(ctx, t, laptop, invites, "bridge", "invite", "build=192.0.2.10/32,tcp:443"); err == nil || net4InviteLines.MatchString(words) ||
+			!strings.Contains(words, "no requests rule from network:* or another network to these devices") {
+			t.Fatalf("invite another network under a policy that shares nothing: %v %q\n%s", err, words, laptop.recentLogs())
+		}
 		// a Team shares nothing until its policy says who may grant it: here the policy of a network without one, whose last
 		// word on network:* a Team's starting document leaves out
 		acme.savePolicy(ctx, t, userNetPolicy(t, false, []string{`{ "src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"] }`}), laptop, build)
@@ -597,7 +628,6 @@ func TestE2eUserNet4(t *testing.T) {
 			}
 			fault = world.Ingress.AddFault(disturbed)
 		}
-		const invites, accepts = "Invite one other network to reach ", "Accept this invite?"
 		target := "build=" + address[1] + "/32,tcp:443"
 		words, err := net4Yes(ctx, t, laptop, invites, "bridge", "invite", target)
 		invited := net4InviteLines.FindStringSubmatch(words)

@@ -154,6 +154,10 @@ func runUserToolSearchWorld(t *testing.T, settings *userToolWorldSettings,
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		// the phone holds the signed policy too, without which it shows none of its approval settings
 		search.install(ctx, world.phone.app.Core())
+		if world.closing != nil {
+			world.closing.causes(sidecartest.CaseSurpriseError, "the world gives the signer no refill account, so its hourly refill has none to draw on",
+				`compute_search_float's pass failed`, 1, 1)
+		}
 		run(ctx, t, world, search)
 	})
 }
@@ -797,7 +801,15 @@ func openUserToolSearchFile(core *sidecar.Sidecar, name string, raw []byte) (con
 	if !found {
 		return nil, true, errors.New("sealed for another network")
 	}
-	store, err := core.LocalStore().Directory("", string(raw[classAt:classAt+int(raw[classAt-1])]))
+	if path == "keychain.ur" {
+		// the network's keys alone, which no store opens
+		return nil, false, nil
+	}
+	local := core.LocalStore()
+	if scratch, found := strings.CutPrefix(path, ".scratch/"); found {
+		local, path = sidecar.ScratchStoreForTest(local), scratch
+	}
+	store, err := local.Directory("", string(raw[classAt:classAt+int(raw[classAt-1])]))
 	if err != nil {
 		return nil, true, err
 	}

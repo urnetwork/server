@@ -48,7 +48,7 @@ func withTmplPaidWorld(t *testing.T, closing *caseClose, name string, repositori
 }
 
 // The same where the seller has the models of prices. Dana's agents work with the one named tmplPaidModelName.
-func withTmplSellerWorld(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, prices map[string]uint64, body func(context.Context, testing.TB, *tmplHostedWorld)) {
+func withTmplSellerWorld(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, prices map[string]uint64, body func(context.Context, testing.TB, *tmplHostedWorld), options ...func(t testing.TB, world *tmplChecksWorld)) {
 	t.Helper()
 	runTmplChecksClosed(t, closing, name, repositories, true, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		ledger := world.paid.ledger
@@ -60,10 +60,10 @@ func withTmplSellerWorld(t *testing.T, closing *caseClose, name string, reposito
 			t.Fatalf("pick the paid model: %v", err)
 		}
 		runTmplHosted(ctx, t, world, name, repositories, nil, body)
-	}, func(t testing.TB, world *tmplChecksWorld) {
+	}, append([]func(t testing.TB, world *tmplChecksWorld){func(t testing.TB, world *tmplChecksWorld) {
 		world.link = newTmplDeliveryLink(t)
 		world.paid = &tmplPaidModel{prices: prices, seller: &parTeeModels{clock: sidecar.RealClock{}, model: world.model}}
-	})
+	}}, options...)...)
 }
 
 // Adds the broker's block to a world that is about to be made.

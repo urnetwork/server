@@ -118,7 +118,9 @@ func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture
 	}
 	joinUserTeam1InTheApp(ctx, t, world.World, closing, team, ana, cleo, mail)
 	defer func() { cleo.close() }()
-	refuseUserTeam1Link(ctx, t, world.World, closing, cleo, mail[cleo.Email].Link, "the link used again", "The invite is not valid.")
+	// The link used twice (§7.5): Cleo's own page hears of the same membership again, and Eli has no use of it.
+	reopenUserTeam1Link(ctx, t, world.World, closing, team, cleo, mail[cleo.Email].Link)
+	refuseUserTeam1Link(ctx, t, world.World, closing, eli, mail[cleo.Email].Link, "the link used again", "The invite is not valid.")
 
 	qualification.checkpoint(t, world.World)
 
@@ -126,12 +128,15 @@ func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture
 	admins := map[string]*sdk.Sidecar{"Ana's phone": ana.phone.app, "Ben's phone": ben.phone.app}
 	requireUserDecSeats(ctx, t, admins, userDecSeatsAsBilled(true, userPay6IncludedSeats))
 	for device, app := range admins {
-		shown, err := app.Team().State()
-		if err != nil {
-			t.Fatalf("%s's Team screen: %v", device, err)
-		}
+		// the screen leaves out what the server alone says until it has read it again after each entry of the team's log
+		shown, seats := "", fmt.Sprintf(`"seats":{"paid":%d,"used":%d}`, userPay6IncludedSeats, userPay6IncludedSeats)
+		awaitUserDecTeam(ctx, t, app, device+"'s seats", func(*userDecTeam) bool {
+			var err error
+			shown, err = app.Team().State()
+			return err == nil && strings.Contains(shown, seats)
+		})
 		closing.Screens().Showed(device, "seats", shown)
-		closing.Screens().Says(device, "seats", fmt.Sprintf(`"seats":{"paid":%d,"used":%d}`, userPay6IncludedSeats, userPay6IncludedSeats))
+		closing.Screens().Says(device, "seats", seats)
 	}
 	billUserTeam1Seats(ctx, t, world, storeClock, team, userPay6IncludedSeats, userPay6MonthlyCents)
 
@@ -272,30 +277,17 @@ func userTeam1PhoneConfig(ctx context.Context, t testing.TB, person *userTeam1Ap
 	return config
 }
 
-// The invitation the app gives Ana to send, with her phone's half of the link, in the invitee's mail.
+// The link the app gives Ana to send, whose half after the # her phone made, in the invitee's mail.
 func inviteUserTeam1InTheApp(ctx context.Context, t testing.TB, closing *caseClose, team *WorldTeam, ana, invitee *userTeam1AppPerson,
 	role string, bridgeRole bridge.MemberRole, mail userTeam1Mail,
 ) {
 	t.Helper()
 	answer, err := ana.phone.app.Team().Invite(`{"email":"` + invitee.Email + `","role":"` + role + `"}`)
 	invited := userDecTeamAct(t, "the invitation of "+invitee.Name, answer, err)
-	if !invited.Ok || invited.Invite == "" {
+	if !invited.Ok || invited.Link == "" {
 		t.Fatalf("the app's invitation of %s answered code %q: %s", invitee.Name, invited.Code, invited.Message)
 	}
-	core := ana.phone.app.Core()
-	identity := core.Identity()
-	anchor, err := core.Anchor()
-	if err != nil {
-		t.Fatal(err)
-	}
-	fragment, err := sidecar.NewMemberInviteFragment(anchor.GenesisSha256, ana.config.Pin(), identity.SidecarId, identity.IdentityPublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	link, err := sidecar.FormatMemberInvite(invited.Invite, fragment)
-	if err != nil {
-		t.Fatal(err)
-	}
+	link := invited.Link
 	invite, err := sidecar.ParseMemberInvite(link, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -347,6 +339,18 @@ func refuseUserTeam1Link(ctx context.Context, t testing.TB, world *World, closin
 	closing.Screens().Showed(device, "the invitation", link)
 	closing.Screens().Showed(device, what, refused.Message)
 	closing.Screens().Says(device, what, message)
+}
+
+// A member opens the link they joined by again: their app answers the membership it made, and changes nothing.
+func reopenUserTeam1Link(ctx context.Context, t testing.TB, world *World, closing *caseClose, team *WorldTeam, person *userTeam1AppPerson, link string) {
+	t.Helper()
+	phone, closePhone := signInUserTeam1Phone(ctx, t, world, person.PersonalRoot)
+	defer closePhone()
+	again := acceptUserTeam1Link(t, phone, link)
+	if !again.Ok || again.NetworkId != team.NetworkId || sidecar.Id(again.MemberId) != person.member.MemberId {
+		t.Errorf("%s opens the link again: ok %t, %q, member %s, want %s", person.Name, again.Ok, again.Message, again.MemberId, person.member.MemberId)
+	}
+	closing.Screens().Showed(person.Name+"'s phone", "the invitation", link)
 }
 
 // The invitee's own phone: the link, the sign-in to the team it answers, then the device, which Ana's phone admits.

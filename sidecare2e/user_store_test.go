@@ -81,7 +81,7 @@ func TestE2eUserStore1(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 		defer cancel()
-		world, space := newUserSdkWorld(t, func(settings *WorldSettings) { settings.CaseClose = closing })
+		world, space := newUserSdkWorld(t, closing.join, userStoreSetUpInSeconds)
 		defer world.Close()
 		defer space.Close()
 		if stock != nil {
@@ -134,7 +134,8 @@ func TestE2eUserStore1(t *testing.T) {
 		closing.Screens().Says("phone", "repo", repoName)
 		for _, device := range network.Clients {
 			awaitPassiveVaultT3(t, ctx, "the repo's name on "+device.Name, func(context.Context) (bool, error) {
-				return device.Sidecar().StandingRepoNames()[coreRepoId] == repoName, nil
+				names, _ := device.Sidecar().StandingRepoNames()
+				return names[coreRepoId] == repoName, nil
 			})
 		}
 		url := "ur://" + laptop.label + "/" + repoName
@@ -749,6 +750,13 @@ func userStoreNetwork(ctx context.Context, t testing.TB, world *World, devices i
 	return network
 }
 
+// A hosted network's config takes one base a minute (§20.4's config_bases_per_min). A case stands Dana's network seconds
+// before she names her repo, which writes a base as standing it did, so its world takes them that close together.
+func userStoreSetUpInSeconds(settings *WorldSettings) {
+	settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+	settings.ProSidecarLimits["config_bases_per_min"] = 6000
+}
+
 // The app creates the repo and its owner shares write access with Dana's devices.
 func userStoreCreateRepo(ctx context.Context, t testing.TB, network *WorldNetwork, evs *sdk.SidecarEvs, name string) *sdk.Id {
 	t.Helper()
@@ -1295,24 +1303,7 @@ func openUserStoreGitDevice(ctx context.Context, t testing.TB, device *sidecart3
 // The same in a world that gives its networks no label, whose repos an address names by the network's id: label is then "".
 func openUserStoreGitDeviceNamed(ctx context.Context, t testing.TB, device *sidecart3.T3Device, gitBinary, binDir, state, label string) *userStoreGitDevice {
 	t.Helper()
-	client, err := device.EvsClient()
-	if err != nil {
-		t.Fatal(err)
-	}
-	runner, err := sidecar.NewEvsGitRunner(ctx, gitBinary, state, sidecar.DefaultEvsSettings(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mounts, err := sidecar.NewEvsMounts(client, state, runner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mounts.SetOwnClients(device.Sidecar().ClientIds)
 	const instance = "store"
-	environment := []string{"UR_INSTANCE=" + instance, "XDG_RUNTIME_DIR=" + state}
-	if err := mounts.SetHookCommand([]string{filepath.Join(binDir, "ur"), "git-hook"}, environment); err != nil {
-		t.Fatal(err)
-	}
 	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
 		Instance: instance, StateDirectory: state, SocketPath: filepath.Join(state, "ur", instance+".sock"),
 		Home: state, Local: sidecar.DefaultSidecarSettings().LocalSettings, Version: sidecar.Version, LabelRoot: userStoreLabelRoot,
@@ -1333,7 +1324,32 @@ func openUserStoreGitDeviceNamed(ctx context.Context, t testing.TB, device *side
 			t.Errorf("stop the Git daemon: %v", runErr)
 		}
 	})
-	if err := daemon.AddSidecar(client.NetworkId(), device.Sidecar()); err != nil {
+	if err := daemon.AddSidecar(device.Sidecar().Identity().NetworkId, device.Sidecar()); err != nil {
+		t.Fatal(err)
+	}
+	git := serveUserStoreGit(ctx, t, device, daemon, gitBinary, binDir, state, []string{"UR_INSTANCE=" + instance, "XDG_RUNTIME_DIR=" + state})
+	git.daemonDone, git.label = done, label
+	return git
+}
+
+// The device's git over a daemon that has its Sidecar, whose commands find the daemon by environment.
+func serveUserStoreGit(ctx context.Context, t testing.TB, device *sidecart3.T3Device, daemon *sidecar.Daemon, gitBinary, binDir, state string,
+	environment []string) *userStoreGitDevice {
+	t.Helper()
+	client, err := device.EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, err := sidecar.NewEvsGitRunner(ctx, gitBinary, state, sidecar.DefaultEvsSettings(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mounts, err := sidecar.NewEvsMounts(client, state, runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mounts.SetOwnClients(device.Sidecar().ClientIds)
+	if err := mounts.SetHookCommand([]string{filepath.Join(binDir, "ur"), "git-hook"}, environment); err != nil {
 		t.Fatal(err)
 	}
 	if err := daemon.RegisterMode(sidecar.DaemonModeGit, sidecar.NewDaemonGitMode(daemon, client.ServeGit)); err != nil {
@@ -1345,7 +1361,7 @@ func openUserStoreGitDeviceNamed(ctx context.Context, t testing.TB, device *side
 		t.Fatal(err)
 	}
 	return &userStoreGitDevice{
-		t: t, ctx: ctx, gitBinary: gitBinary, evs: client, daemon: daemon, daemonDone: done, label: label,
+		t: t, ctx: ctx, gitBinary: gitBinary, evs: client, daemon: daemon,
 		cloneDir:       filepath.Join(state, "clone"),
 		committerEmail: sidecar.SidecarCommitterEmail(device.Sidecar().Identity().ClientId),
 		environment: append(environment, "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),

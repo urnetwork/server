@@ -341,6 +341,8 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 		t.Errorf("Ana's sidecar can read no repo at all, so its list shows nothing")
 	}
 	team.closing.Screens().Showed("ana's laptop", "repos", strings.Join(readable, "\n"))
+	// what is every member's: the Team's directory
+	team.closing.Screens().Says("ana's laptop", "repos", protocol.RepoKind_REPO_KIND_DIRECTORY.String())
 	anaEvs, err := anaLaptop.EvsClient()
 	if err != nil {
 		t.Fatal(err)

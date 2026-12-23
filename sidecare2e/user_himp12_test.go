@@ -2,9 +2,9 @@
 
 // HIMP-12: an enclave runs the ur Harness and no other, over the world of user_enclave_world_test.go. PiG is only the
 // source of the goldens this file reads (sidecar/testdata/harness, DESIGN-COMPUTE D-HIMP-7), and none of it runs. The
-// device's link opens with `ur harness rpc --manage` and reaches the agents that are open there. A new session over the
-// link, §7.10's `ur harness rpc --new`, is served at a device's own terminal alone (TestE2eUserBot5DeskSession): the SSH
-// end takes --manage and --session (sidecar/ssh_device_attach.go).
+// device's link opens with `ur harness rpc --manage`, over which the person's terminal starts an agent there, as their
+// app does, and reaches those that are open (QD-2088). `ur harness rpc --new` serves a device's own terminal alone
+// (TestE2eUserBot5DeskSession).
 package sidecare2e
 
 import (
@@ -387,13 +387,34 @@ func TestE2eUserHimp12(t *testing.T) {
 			t.Fatal(err)
 		}
 		phone := world.manage(ctx, t, room, name)
-		agents := map[string]string{}
-		for _, agent := range []string{"builder", "linter", "writer"} {
+
+		// 2. Nothing runs in the enclave yet, so Dana's own terminal starts her first agent there, on a model of the
+		// enclave's own, and leaves it open.
+		started := desk.cli.converse(ctx, []userFlAnswer{
+			{question: "Attach to an existing agent on enclave", reply: "y"},
+			{question: "No agent is open there. Name one to start", until: "or press Enter to leave: ", reply: "builder"},
+			{question: `Model "` + userImportRoomModelName + `"`, until: "Enter the model to start it on: ", reply: userImportRoomModelName},
+			{question: `Start agent "builder" on model "` + userImportRoomModelName + `" at enclave:` + name + "?", until: "or press Enter to leave: ", reply: "Do what Dana asks of you."},
+			{question: "Attached to remote agent ", until: "Type /help for commands.", reply: "/quit"},
+		}, "harness", "--enclave="+name, "--json")
+		if started.err != nil {
+			t.Fatalf("start an agent in %s from the terminal: %v\n%s", name, started.err, started.output)
+		}
+		_, builder, _ := strings.Cut(started.output, "Attached to remote agent ")
+		builder, _, _ = strings.Cut(builder, ".")
+		if id, err := sidecar.ParseId(builder); err != nil || phone.run(t, id.String()).Tainted() {
+			t.Fatalf("the terminal attached to %q: %v", builder, err)
+		}
+		phone.read[builder] = 0
+		phone.follow(ctx, t)
+		world.awaitEnclaveAgent(ctx, t, client, room, "builder")
+		agents := map[string]string{"builder": builder}
+		for _, agent := range []string{"linter", "writer"} {
 			agents[agent] = phone.launch(ctx, t, agent)
 			world.awaitEnclaveAgent(ctx, t, client, room, agent)
 		}
 
-		// 2. Dana's own terminal attaches to the enclave, whose Harness answers and runs her agent.
+		// The terminal attaches again, and the enclave's Harness answers and runs the agent it left open.
 		if err := phone.model.Script(append(
 			userEncPlannedCalls(t, &computetest.ScriptedMatch{AfterUserText: ask}, "Name the machine", parDeskCall(t, "where", "bash", map[string]any{"command": "quincewhere"})),
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "where"}, answer),

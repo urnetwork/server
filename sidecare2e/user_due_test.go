@@ -23,14 +23,13 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 // DUE-1. A time in the request is the run's deadline, kept from her request to the stop.
 func TestE2eUserDue1(t *testing.T) {
-	withDueStack(t, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueStack(t, "DUE-1", func(t testing.TB, ctx context.Context, stack *dueStack) {
 		agent, closeAgent := stack.openPhoneAgent(ctx, t, "dana-login", dueWorker, "read", "write", "work_plan")
 		defer closeAgent()
 		stack.clock.advanceTo(t, stack.start)
@@ -162,16 +161,19 @@ func TestE2eUserDue1(t *testing.T) {
 			dueBound{Due: due, Source: sidecar.HarnessDeadlinePerson, Stopped: true})
 		// Stop now delivers what works, and names what is missing
 		dueWantPartial(t, view, writer, []string{"Test an empty password", "Note the fix"}, map[string]string{dueLoginPath: dueLoginFixed})
+		stack.says(t, due26Phone, due26RunView, word)
+		stack.says(t, due26Phone, dueCardView, "first pass in about 6 min · due 3:20 pm", "due 3:35 pm")
 	})
 }
 
 // DUE-1, also. A wall time is Dana's own, though her phone's process has no zone to read it in, and a model in a
 // weak harness gets the same deadline and meter line.
 func TestE2eUserDue1LocalTime(t *testing.T) {
-	withDueOptions(t, &dueOptions{ProcessZone: time.UTC}, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueOptions(t, closeDueCase(t, "DUE-1", &dueOptions{ProcessZone: time.UTC}), func(t testing.TB, ctx context.Context, stack *dueStack) {
 		// 2 pm there, so 5 pm is still ahead
 		name, zone := dueZoneAtHour(t, stack.clock.Now(), 14)
 		stack.space.GetApi().SetMailLocale(name, nil)
+		word := stack.privacy.word("Dana's request")
 		for _, each := range []struct {
 			name, model, prompt string
 			due                 func(requested time.Time) time.Time
@@ -186,7 +188,7 @@ func TestE2eUserDue1LocalTime(t *testing.T) {
 			agent, closeAgent := stack.openPhoneAgent(ctx, t, each.name, each.model, "read", "write", "work_plan")
 			script := stack.script(each.model)
 			first := script.turn(t, "", dueCall(t, "plan", "work_plan", dueLoginPlan("as asked")))
-			if err := agent.view.Prompt(agent.id, each.prompt); err != nil {
+			if err := agent.view.Prompt(agent.id, each.prompt+" "+word); err != nil {
 				t.Fatal(err)
 			}
 			script.request(ctx, t, first)
@@ -218,13 +220,15 @@ func TestE2eUserDue1LocalTime(t *testing.T) {
 				dueBound{Due: due, Source: sidecar.HarnessDeadlinePerson, Stopped: true})
 			closeAgent()
 		}
+		stack.says(t, due26Phone, due26RunView, word)
 	})
 }
 
 // DUE-1, also. `ur harness deadline` shows the run's clock in a terminal and changes it there, at Dana's word.
 func TestE2eUserDue1Terminal(t *testing.T) {
+	options := closeDueCase(t, "DUE-1", &dueOptions{})
 	executable := dueTerminal(t)
-	withDueStack(t, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		desktop, closeDesktop := stack.desktop(ctx, t, executable)
 		defer closeDesktop()
 		const name = "dana-terminal"
@@ -232,8 +236,9 @@ func TestE2eUserDue1Terminal(t *testing.T) {
 		defer closeAgent()
 		stack.clock.advanceTo(t, stack.start)
 		script := stack.script(dueWorker)
+		word := stack.privacy.word("Dana's request")
 		first := script.turn(t, "", dueCall(t, "plan", "work_plan", dueLoginPlan("3:20 pm")))
-		if err := agent.view.Prompt(agent.id, "Fix the login bug in 20 minutes."); err != nil {
+		if err := agent.view.Prompt(agent.id, "Fix the login bug in 20 minutes. "+word); err != nil {
 			t.Fatal(err)
 		}
 		script.request(ctx, t, first)
@@ -288,14 +293,17 @@ func TestE2eUserDue1Terminal(t *testing.T) {
 		dueWantBounds(t, view, stack.laptop.Sidecar().Identity().SidecarId, dueBound{Due: asked, Source: sidecar.HarnessDeadlinePerson},
 			dueBound{Due: extended, Source: sidecar.HarnessDeadlinePerson}, dueBound{Due: later, Source: sidecar.HarnessDeadlinePerson},
 			dueBound{Source: sidecar.HarnessDeadlineNone}, dueBound{Source: sidecar.HarnessDeadlinePerson, Stopped: true})
+		stack.says(t, due26Laptop, due26RunView, word)
+		stack.says(t, due26Laptop, due26TerminalView, "due 3:45 pm", "No deadline")
 	})
 }
 
 // DUE-1, also. The run is on Dana's laptop and she is away from it: her phone shows its clock, and what she taps there
 // is her own word on the laptop.
 func TestE2eUserDue1Phone(t *testing.T) {
+	options := closeDueCase(t, "DUE-1", &dueOptions{})
 	executable := dueTerminal(t)
-	withDueStack(t, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		desktop, closeDesktop := stack.desktop(ctx, t, executable)
 		defer closeDesktop()
 		const name = "dana-away"
@@ -303,8 +311,9 @@ func TestE2eUserDue1Phone(t *testing.T) {
 		defer closeAgent()
 		stack.clock.advanceTo(t, stack.start)
 		script := stack.script(dueWorker)
+		word := stack.privacy.word("Dana's request")
 		first := script.turn(t, "", dueCall(t, "plan", "work_plan", dueLoginPlan("3:20 pm")))
-		if err := agent.view.Prompt(agent.id, "Fix the login bug in 20 minutes."); err != nil {
+		if err := agent.view.Prompt(agent.id, "Fix the login bug in 20 minutes. "+word); err != nil {
 			t.Fatal(err)
 		}
 		script.request(ctx, t, first)
@@ -317,6 +326,7 @@ func TestE2eUserDue1Phone(t *testing.T) {
 		phone := (&due6Desk{core: stack.laptop.Sidecar(), view: agent.view}).reachFrom(ctx, t, stack.device)
 		shown := &dueEvents{changed: make(chan struct{})}
 		subscription := phone.view.AddListener(shown)
+		stack.keeps(due26Phone, due26RunView, shown.shown)
 		defer func() {
 			if received, _, err := shown.read(); t.Failed() {
 				t.Logf("what the phone was shown, %v:\n%s", err, dueTrail(received))
@@ -325,7 +335,9 @@ func TestE2eUserDue1Phone(t *testing.T) {
 		}()
 		phone.open(ctx, t, run)
 		connected := func() { dueConnected(ctx, t, phone, run) }
-		if card := phone.card(t, run); !card.Clock.Due.Equal(asked) || !strings.Contains(card.Clock.CardLine(card.At), "first pass in about 9 min · due 3:20 pm") {
+		card := phone.card(t, run)
+		stack.keepsText(due26Phone, dueCardView, strings.Join(card.Lines(), "\n"))
+		if !card.Clock.Due.Equal(asked) || !strings.Contains(card.Clock.CardLine(card.At), "first pass in about 9 min · due 3:20 pm") {
 			t.Fatalf("the phone's card reads %q", card.Clock.CardLine(card.At))
 		}
 
@@ -373,6 +385,11 @@ func TestE2eUserDue1Phone(t *testing.T) {
 		dueWantBounds(t, view, stack.laptop.Sidecar().Identity().SidecarId, dueBound{Due: asked, Source: sidecar.HarnessDeadlinePerson},
 			dueBound{Due: extended, Source: sidecar.HarnessDeadlinePerson}, dueBound{Due: later, Source: sidecar.HarnessDeadlinePerson},
 			dueBound{Due: later, Source: sidecar.HarnessDeadlinePerson, Stopped: true})
+		stack.says(t, due26Laptop, due26RunView, word)
+		stack.says(t, due26Laptop, dueCardView, "due 3:35 pm")
+		// the phone came to the run after the request, and shows each change of its clock
+		stack.says(t, due26Phone, dueCardView, "first pass in about 9 min · due 3:20 pm")
+		stack.says(t, due26Phone, due26RunView, string(sidecar.HarnessEventDeadline), name)
 	})
 }
 
@@ -421,7 +438,7 @@ const (
 // DUE-2. With no time named, the agent proposes twice its corrected estimate before it writes. Sam changes it and
 // removes it, and a scheduled run no one attends gets the same within the cap.
 func TestE2eUserDue2(t *testing.T) {
-	withDueStack(t, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueStack(t, "DUE-2", func(t testing.TB, ctx context.Context, stack *dueStack) {
 		stack.clock.advanceTo(t, stack.at(10))
 		agent, closeAgent := stack.openPhoneAgent(ctx, t, "sam-notes", dueMeasured, "read", "write", "work_plan")
 		defer closeAgent()
@@ -504,13 +521,15 @@ func TestE2eUserDue2(t *testing.T) {
 		defer closeNight()
 		night.run(ctx, t, "nightly-notes", dueMeasured, 12, 30*time.Minute)
 		night.run(ctx, t, "nightly-archive", dueMeasured, 144, 4*time.Hour)
+		stack.says(t, due26Phone, due26RunView, word)
+		stack.says(t, due26Phone, dueCardView, "first pass in about 15 min · due 3:40 pm", "No deadline")
 	})
 }
 
 // DUE-2, also. A lower cap in Settings › Agents holds the next unattended run, and a model in a weak harness
 // proposes the same way.
 func TestE2eUserDue2Cap(t *testing.T) {
-	withDueStack(t, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueStack(t, "DUE-2", func(t testing.TB, ctx context.Context, stack *dueStack) {
 		lowered := dueChangeDefaults(t, stack.phone, func(defaults *sidecar.HarnessDeadlineDefaults) { defaults.ProposalCapMinutes = 60 })
 		awaitPassiveVaultT3(t, ctx, "the lower cap on Sam's laptop", func(ctx context.Context) (bool, error) {
 			current, err := stack.laptop.Sidecar().HarnessInstructions(ctx)
@@ -525,8 +544,9 @@ func TestE2eUserDue2Cap(t *testing.T) {
 		agent, closeAgent := stack.openPhoneAgent(ctx, t, "sam-weak", dueWeak, "read", "write", "work_plan")
 		defer closeAgent()
 		script := stack.script(dueWeak)
+		word := stack.privacy.word("Sam's request")
 		first := script.turn(t, "", dueCall(t, "plan", "work_plan", dueNotesPlan(12)))
-		if err := agent.view.Prompt(agent.id, "Sort my notes into folders."); err != nil {
+		if err := agent.view.Prompt(agent.id, "Sort my notes into folders. "+word); err != nil {
 			t.Fatal(err)
 		}
 		script.request(ctx, t, first)
@@ -546,6 +566,7 @@ func TestE2eUserDue2Cap(t *testing.T) {
 		if err := agent.agent.WaitForIdle(ctx); err != nil {
 			t.Fatal(err)
 		}
+		stack.says(t, due26Phone, due26RunView, word)
 	})
 }
 
@@ -587,15 +608,15 @@ func (self *dueAgent) child(ctx context.Context, t testing.TB, name string) stri
 
 // DUE-3. No later step takes the first pass's place. One beside it runs only in the room the first pass leaves.
 func TestE2eUserDue3(t *testing.T) {
-	executable := dueTerminal(t)
-	options := &dueOptions{Harness: func(settings *sidecar.HarnessSettings) {
+	options := closeDueCase(t, "DUE-3", &dueOptions{Harness: func(settings *sidecar.HarnessSettings) {
 		// the agent and one child fill the laptop, so a third must wait for room
 		settings.AgentConcurrentCount = 2
 		// its cores are otherwise idle, and an answer here comes as fast as the test gives it: DUE-30 holds the engine's own
 		// speed to its limit
 		settings.SetHostMeterForTest(dueIdleHost{})
 		settings.Hosts.EngineSlowdown = 1000
-	}}
+	}})
+	executable := dueTerminal(t)
 	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		desktop, closeDesktop := stack.desktop(ctx, t, executable)
 		defer closeDesktop()
@@ -734,22 +755,24 @@ func TestE2eUserDue3(t *testing.T) {
 		agent.workspaceHolds(t, dueSessionPath, dueSessionText)
 		view := stack.recorded(ctx, t, stack.laptopRecord, stack.phoneRecord, agent.agent)
 		dueWantPasses(t, view, stack.laptop.Sidecar().Identity().SidecarId, "delivered", "kept")
+		stack.says(t, due26Laptop, due26RunView, word)
 	})
 }
 
 // DUE-3, also. A weak model keeps its own order until the first pass is past due, unless the bench turned the refusal
 // on for it, and a plan that marks no pass is all first pass.
 func TestE2eUserDue3Weak(t *testing.T) {
-	withDueStack(t, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueStack(t, "DUE-3", func(t testing.TB, ctx context.Context, stack *dueStack) {
 		stack.clock.advanceTo(t, stack.start)
 		plan := dueOrderPlan("in 40 minutes")
+		word := stack.privacy.word("Dana's request")
 
 		// opens an agent whose first answer is plan and whose next one asks for changed
 		begin := func(name, model string, plan, changed duePlan) (*dueAgent, func(), *dueScript, *dueTurn) {
 			agent, closeAgent := stack.openPhoneAgent(ctx, t, name, model, "read", "write", "work_plan")
 			script := stack.script(model)
 			first := script.turn(t, "", dueCall(t, name+"-plan", "work_plan", plan))
-			if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes."); err != nil {
+			if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes. "+word); err != nil {
 				t.Fatal(err)
 			}
 			script.request(ctx, t, first)
@@ -845,19 +868,20 @@ func TestE2eUserDue3Weak(t *testing.T) {
 		}
 		stop(agent, last)
 		closeAgent()
+		stack.says(t, due26Phone, due26RunView, word)
 	})
 }
 
 // DUE-3, also. A weak model's later step, taken before its first pass, runs only in idle capacity: another first pass that
 // waits for room gets the core once the answer under way ends. A step of its own first pass gives its core to nobody.
 func TestE2eUserDue3Idle(t *testing.T) {
-	executable := dueTerminal(t)
-	options := &dueOptions{Harness: func(settings *sidecar.HarnessSettings) {
+	options := closeDueCase(t, "DUE-3", &dueOptions{Harness: func(settings *sidecar.HarnessSettings) {
 		// one agent fills the laptop, whose cores and engine are otherwise idle, as in DUE-3
 		settings.AgentConcurrentCount = 1
 		settings.SetHostMeterForTest(dueIdleHost{})
 		settings.Hosts.EngineSlowdown = 1000
-	}}
+	}})
+	executable := dueTerminal(t)
 	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		desktop, closeDesktop := stack.desktop(ctx, t, executable)
 		defer closeDesktop()
@@ -895,7 +919,8 @@ func TestE2eUserDue3Idle(t *testing.T) {
 		// the weak model takes step 4 first and its first pass is still to start
 		plan := dueOrderPlan("in 40 minutes").with(map[string]string{"1": "todo", "4": "doing"})
 		first := script.turn(t, "", dueCall(t, "plan", "work_plan", plan))
-		if err := weak.view.Prompt(weak.id, "Fix the login bug in 40 minutes."); err != nil {
+		word := stack.privacy.word("Dana's request")
+		if err := weak.view.Prompt(weak.id, "Fix the login bug in 40 minutes. "+word); err != nil {
 			t.Fatal(err)
 		}
 		script.request(ctx, t, first)
@@ -959,6 +984,7 @@ func TestE2eUserDue3Idle(t *testing.T) {
 		weak.workspaceHolds(t, dueDocsPath, dueDocsText)
 		view := stack.recorded(ctx, t, stack.laptopRecord, stack.phoneRecord, weak.agent)
 		dueWantPasses(t, view, stack.laptop.Sidecar().Identity().SidecarId, "delivered", "kept")
+		stack.says(t, due26Laptop, due26RunView, word)
 	})
 }
 
@@ -1004,8 +1030,9 @@ func (self *dueAgent) firstPasses(t testing.TB) int {
 // DUE-4. The first pass is delivered as soon as its checks pass, read by the mentor, told to her phone once, and only
 // then does the first later item come. A first pass whose checks fail is none of these.
 func TestE2eUserDue4(t *testing.T) {
+	options := closeDueCase(t, "DUE-4", &dueOptions{Wake: true})
 	executable := dueTerminal(t)
-	withDueOptions(t, &dueOptions{Wake: true}, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		desktop, closeDesktop := stack.desktop(ctx, t, executable)
 		defer closeDesktop()
 		phone, closePhone := stack.sleepPhone(ctx, t)
@@ -1157,6 +1184,8 @@ func TestE2eUserDue4(t *testing.T) {
 
 		stack.failedFirstPass(ctx, t, desktop, plan)
 		phone.wantSummons(ctx, t)
+		stack.says(t, due26Laptop, due26RunView, word)
+		stack.says(t, due26Laptop, dueCardView, "First pass ready")
 	})
 }
 
@@ -1231,14 +1260,16 @@ func (self *dueStack) failedFirstPass(ctx context.Context, t testing.TB, desktop
 // DUE-4, also. A mentor that never answers holds nothing up: the first pass is delivered on its checks alone and its
 // card says so. With the notice off in Settings the card still shows and the phone sleeps on, until it is on again.
 func TestE2eUserDue4Alone(t *testing.T) {
+	options := closeDueCase(t, "DUE-4", &dueOptions{Wake: true})
 	executable := dueTerminal(t)
-	withDueOptions(t, &dueOptions{Wake: true}, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		desktop, closeDesktop := stack.desktop(ctx, t, executable)
 		defer closeDesktop()
 		phone, closePhone := stack.sleepPhone(ctx, t)
 		defer closePhone()
 		stack.clock.advanceTo(t, stack.start)
 		script, mentor := stack.script(dueWorker), stack.script(dueMentor)
+		word := stack.privacy.word("Dana's request")
 
 		// runs the login fix to its delivery and end, and returns the result the card shows
 		var runs []sidecar.HarnessAgent
@@ -1252,7 +1283,7 @@ func TestE2eUserDue4Alone(t *testing.T) {
 			plan := dueDeliveryPlan("Fix the login bug")
 			plan.Deadline, plan.Later, plan.Steps = "in 40 minutes", nil, plan.Steps[:3]
 			first := script.turn(t, "", dueCall(t, name+"-plan", "work_plan", plan))
-			if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes."); err != nil {
+			if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes. "+word); err != nil {
 				t.Fatal(err)
 			}
 			script.request(ctx, t, first)
@@ -1306,18 +1337,21 @@ func TestE2eUserDue4Alone(t *testing.T) {
 		for _, run := range runs {
 			dueWantPasses(t, stack.recorded(ctx, t, stack.laptopRecord, stack.phoneRecord, run), stack.laptop.Sidecar().Identity().SidecarId, "delivered")
 		}
+		stack.says(t, due26Laptop, due26RunView, word)
+		stack.says(t, due26Laptop, dueCardView, "First pass ready")
 	})
 }
 
 // DUE-4, also. A later item that changes the first pass's own work brings the mentor back for the final delivery, but
 // only while the run's cap has a consult left.
 func TestE2eUserDue4FinalReview(t *testing.T) {
-	options := &dueOptions{Harness: func(settings *sidecar.HarnessSettings) { settings.MentorConsultCount = 2 }}
+	options := closeDueCase(t, "DUE-4", &dueOptions{Harness: func(settings *sidecar.HarnessSettings) { settings.MentorConsultCount = 2 }})
 	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		agent, closeAgent := stack.openPhoneChoice(ctx, t, &dueChoice{Name: "dana-final", Model: dueWorker, Mentor: dueMentor, Tools: []string{"read", "write", "work_plan"}})
 		defer closeAgent()
 		stack.clock.advanceTo(t, stack.start)
 		script, mentor := stack.script(dueWorker), stack.script(dueMentor)
+		word := stack.privacy.word("Dana's request")
 		plan := duePlan{Goal: "Fix the login bug", Done: "The right password signs in.", FirstPass: []string{"fix"}, Deadline: "in 40 minutes", Estimate: 9,
 			Later: []dueLater{{Text: "Name the arguments", Why: "Easier to read.", Kind: "do"}, {Text: "Shorten the comment", Why: "Easier to read.", Kind: "do"}},
 			Steps: []dueStep{
@@ -1326,7 +1360,7 @@ func TestE2eUserDue4FinalReview(t *testing.T) {
 				{Id: "comment", Title: "Shorten the comment", State: "todo", Pass: "later", Estimate: 3, Makes: []string{dueLoginPath}},
 			}}
 		first := script.turn(t, "", dueCall(t, "plan", "work_plan", plan))
-		if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes."); err != nil {
+		if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes. "+word); err != nil {
 			t.Fatal(err)
 		}
 		script.request(ctx, t, first)
@@ -1378,6 +1412,7 @@ func TestE2eUserDue4FinalReview(t *testing.T) {
 		if !strings.Contains(results[0].Review, opinion) || !strings.Contains(results[1].Review, again) || results[2].Review != "" {
 			t.Fatalf("the run's deliveries carry the reviews %q, %q and %q", results[0].Review, results[1].Review, results[2].Review)
 		}
+		stack.says(t, due26Phone, due26RunView, word)
 	})
 }
 
@@ -1403,7 +1438,8 @@ func dueBuildPlan() duePlan {
 func (self *dueAgent) beginBuild(ctx context.Context, t testing.TB, script *dueScript, plan duePlan) *dueTurn {
 	t.Helper()
 	first := script.turn(t, "", dueCall(t, "plan", "work_plan", plan))
-	if err := self.view.Prompt(self.id, "Fix the login bug in 40 minutes."); err != nil {
+	self.word = self.stack.privacy.word("Dana's request")
+	if err := self.view.Prompt(self.id, "Fix the login bug in 40 minutes. "+self.word); err != nil {
 		t.Fatal(err)
 	}
 	script.request(ctx, t, first)
@@ -1480,8 +1516,9 @@ func (self *dueAgent) drag(t testing.TB, step, before string) error {
 // DUE-5. Each later item starts from the last checkpoint and stays only if the enclave's own tests still pass. One that
 // breaks them is put back, and the delivery is always the last state that passed.
 func TestE2eUserDue5(t *testing.T) {
+	options := closeDueCase(t, "DUE-5", &dueOptions{Build: true})
 	executable := dueTerminal(t)
-	withDueOptions(t, &dueOptions{Build: true}, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		machine, closeMachine := stack.daemonOf(ctx, t, executable, stack.build.Sidecar())
 		defer closeMachine()
 		const name = "build-login"
@@ -1571,6 +1608,7 @@ func TestE2eUserDue5(t *testing.T) {
 		if left, err := filepath.Glob(filepath.Join(filepath.Dir(stack.container.Workspace()), "tmp", "*")); err != nil || len(left) != 0 {
 			t.Fatalf("the later items left %q behind: %v", left, err)
 		}
+		stack.says(t, dueBuild1, due26RunView, agent.word)
 	})
 }
 
@@ -1578,8 +1616,9 @@ func TestE2eUserDue5(t *testing.T) {
 // touches, and offered on a branch of its own where they pass without reaching one. An item still open at the deadline
 // is put back.
 func TestE2eUserDue5Offered(t *testing.T) {
+	options := closeDueCase(t, "DUE-5", &dueOptions{Build: true})
 	executable := dueTerminal(t)
-	withDueOptions(t, &dueOptions{Build: true}, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		machine, closeMachine := stack.daemonOf(ctx, t, executable, stack.build.Sidecar())
 		defer closeMachine()
 		agent, closeAgent := machine.openChoice(ctx, t, &dueChoice{Name: "build-names", Model: dueWorker, Tools: []string{"bash", "work_plan"}, Test: dueBuildUnittest})
@@ -1626,6 +1665,7 @@ func TestE2eUserDue5Offered(t *testing.T) {
 			t.Fatalf("the run ended in %s with %d later items kept", clock.Phase, clock.LaterKept)
 		}
 		stack.container.wantTree(ctx, t, first.Branch, map[string]string{dueBuildLogin: dueBuildFixed})
+		stack.says(t, dueBuild1, due26RunView, agent.word)
 	})
 }
 
@@ -1633,11 +1673,12 @@ func TestE2eUserDue5Offered(t *testing.T) {
 // the plan view, also once the first pass is ready. The item in hand keeps its place, and the agent's next report in its
 // own order undoes nothing of hers.
 func TestE2eUserDue5Ranked(t *testing.T) {
-	withDueStack(t, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueStack(t, "DUE-5", func(t testing.TB, ctx context.Context, stack *dueStack) {
 		agent, closeAgent := stack.openPhoneChoice(ctx, t, &dueChoice{Name: "dana-ranked", Model: dueWorker, Mentor: dueMentor, Tools: []string{"read", "write", "work_plan"}})
 		defer closeAgent()
 		stack.clock.advanceTo(t, stack.start)
 		script, mentor := stack.script(dueWorker), stack.script(dueMentor)
+		word := stack.privacy.word("Dana's request")
 		titles := map[string]string{"signing": "Document signing in", "errors": "List the errors", "tests": "Explain the tests"}
 		page := func(id string) string { return "docs/" + id + ".md" }
 		text := func(id string) string { return "# " + titles[id] + "\n\nWritten for new people.\n" }
@@ -1659,7 +1700,7 @@ func TestE2eUserDue5Ranked(t *testing.T) {
 			return plan
 		}
 		first := script.turn(t, "", dueCall(t, "plan", "work_plan", plan("signing", "errors", "tests")))
-		if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes."); err != nil {
+		if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes. "+word); err != nil {
 			t.Fatal(err)
 		}
 		script.request(ctx, t, first)
@@ -1736,6 +1777,7 @@ func TestE2eUserDue5Ranked(t *testing.T) {
 		for id := range titles {
 			agent.workspaceHolds(t, page(id), text(id))
 		}
+		stack.says(t, due26Phone, due26RunView, word)
 	})
 }
 
@@ -3116,10 +3158,7 @@ func (self *dueCapacityTurn) split() []*dueCapacityTurn {
 // drives of a small cluster.
 func (self *dueHostWorld) fundWrites(ctx context.Context, t testing.TB) {
 	t.Helper()
-	const driveCount = 16
-	allotment := evsservice.DefaultBudgetLoopSettings()
-	allotment.Budget.DriveByteCount *= driveCount
-	(&dueStack{world: self.world}).fundWritesOf(ctx, t, allotment)
+	(&dueStack{world: self.world}).fundClusterWrites(ctx, t)
 }
 
 // DUE-18, steps 1 to 4. Dana gives an agent on build1, her 32-core enclave, 200
@@ -4122,7 +4161,10 @@ func dueLoginPlan(deadline string) duePlan {
 
 // An agent Dana opened in an app of hers, with its private workspace.
 type dueAgent struct {
-	stack     *dueStack
+	stack  *dueStack
+	device string
+	// a private word of the request, where the agent's own steps make it (beginBuild)
+	word      string
 	view      *sdk.SidecarHarness
 	id        string
 	agent     sidecar.HarnessAgent
@@ -4158,6 +4200,15 @@ func (self *dueEvents) read() ([]*sidecar.HarnessEvent, <-chan struct{}, error) 
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return slices.Clone(self.received), self.changed, self.failure
+}
+
+// What the app showed of it all.
+func (self *dueEvents) shown() string {
+	received, _, err := self.read()
+	if err != nil {
+		return err.Error()
+	}
+	return dueShownLines(received)
 }
 
 // What Dana chooses for an agent she opens.
@@ -4211,7 +4262,7 @@ func (self *dueStack) openAgent(ctx context.Context, t testing.TB, view *sdk.Sid
 	if err != nil {
 		t.Fatal(err)
 	}
-	opened := &dueAgent{stack: self, view: view, id: id, agent: userBotFileAgent(t, core, id)}
+	opened := &dueAgent{stack: self, device: self.deviceName(core), view: view, id: id, agent: userBotFileAgent(t, core, id)}
 	opened.workspace = checkUserBotFileWorkspace(t, parent, true)
 	for path, text := range map[string]string{dueLoginPath: dueLoginBroken, dueNotePath: "# Changes\n"} {
 		file := filepath.Join(opened.workspace, path)
@@ -4224,6 +4275,7 @@ func (self *dueStack) openAgent(ctx context.Context, t testing.TB, view *sdk.Sid
 	}
 	opened.events = &dueEvents{changed: make(chan struct{})}
 	subscription := view.AddListener(opened.events)
+	self.keeps(opened.device, due26RunView, opened.events.shown)
 	return opened, func() {
 		received, _, err := opened.events.read()
 		if t.Failed() {
@@ -4336,6 +4388,7 @@ func (self *dueAgent) card(t testing.TB) sidecar.HarnessRunCard {
 	if err := json.Unmarshal([]byte(raw), &card); err != nil {
 		t.Fatal(err)
 	}
+	self.stack.keepsText(self.device, dueCardView, strings.Join(card.Lines(), "\n"))
 	return card
 }
 

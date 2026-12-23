@@ -423,6 +423,11 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		if err := json.Unmarshal(userBot5PageValue(t, raw), same); err != nil {
 			t.Fatal(err)
 		}
+		// a relayed event names the device it came from, which the laptop's own leave out
+		if same.Enclave != self.target {
+			t.Fatalf("the page has event %d as %q's, not the laptop's", same.Seq, same.Enclave)
+		}
+		same.Enclave = ""
 		heard = append(heard, same)
 	}
 	assertUserBot5Replay(t, said, heard)
@@ -447,9 +452,16 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		t.Fatalf("the page does not reach the laptop again: %s\n%s", self.page.diagnosis(), laptop.recentLogs())
 	}
 	self.scope = map[string]any{"harness": self.target, "view": managed.View}
-	launch := map[string]any{"name": userBot5PageLookout, "model": computetest.ScriptedModelDefaultName, "tools": []string{"read", "page_reads_all"}}
+	launch := map[string]any{"name": userBot5PageLookout, "model": computetest.ScriptedModelDefaultName, "instructions": "Look after the hall.",
+		"tools": []string{"read", "page_reads_all"}}
 	if refused := self.page.Remote(ctx, t, "chat", "launch", self.scope, launch); refused != nil {
 		t.Error("the laptop opened an agent with a tool only the page names")
+	}
+	// the page hears only a refusal, and the laptop's log says it was the agent's own
+	if err := self.page.await(ctx, func() bool {
+		return strings.Contains(laptop.recentLogs(), "an agent launched from another device did not start: ")
+	}); err != nil {
+		t.Errorf("the laptop refused the page's agent for another reason: %v\n%s", err, laptop.recentLogs())
 	}
 	launch["tools"] = []string{"read"}
 	if err := desk.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: userBot5PageLook}, Text: []string{userBot5PageLooked}}); err != nil {
@@ -512,7 +524,7 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	plantUserBotWords(closing, map[string][]string{
 		"a prompt": {userBot5Prompt, userBot5Steer, userBot5Follow}, "an answer": {"Reviewing the saved note."},
 	})
-	self.finish(ctx, t, "repo_create by phone", "repo_grant by phone", "bridge_address by laptop", "sidecar_admit by laptop", "key_register by browser",
+	self.finish(ctx, t, "repo_create by phone", "repo_grant by phone", "bridge_address by laptop", "sidecar_admit by laptop", "owner_confirm by laptop", "key_register by browser",
 		"key_register by laptop", "key_register by browser", "repo_create(agents) by laptop", "repo_create(agent) by laptop",
 		"repo_create(agent) by laptop", "sidecar_revoke by laptop")
 }

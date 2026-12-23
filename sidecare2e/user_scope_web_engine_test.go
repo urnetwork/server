@@ -19,6 +19,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -26,6 +27,10 @@ const (
 	// What only the pages hold, which no service may see.
 	userScope15GuideCanary  = "guidecanary the side door opens at seven"
 	userScope15NoticeCanary = "noticecanary the hall is let on Friday"
+
+	// where the shared close has Dana read, and the pages it counts
+	userScope15Laptop = "laptop"
+	userScope15Read   = "page read"
 )
 
 // One of Dana's surfaces: her agent there and the way her words reach it.
@@ -148,7 +153,10 @@ func userScope15Models(ctx context.Context, t testing.TB, running *sidecar.Sidec
 // SCOPE-15 with fixtures for the engine and the classifier on both surfaces.
 func TestE2eUserScope15Fixture(t *testing.T) {
 	run := newSafeQualification(t, "SCOPE-15", "default", 2)
-	withSafeDesk(t, &safeDeskArgs{Name: "dana-parity"}, func(t testing.TB, ctx context.Context, desk *safeDesk) {
+	closing := newCaseClose(t, "SCOPE-15", nil)
+	closing.leaveOut("the engine of each surface is Dana's own, so nothing is bought", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case holds each question to the check's verdict in the signed vault (checkAsked) and each answer to her phone that signed it (decideOnPhone)", sidecartest.CaseCheckRecord)
+	withSafeDesk(t, &safeDeskArgs{Name: "dana-parity", World: closing.join}, func(t testing.TB, ctx context.Context, desk *safeDesk) {
 		privacy := watchSafePrivacy(t, desk.world, userScope15GuideCanary, userScope15NoticeCanary)
 		desk.outside.addSite(t, safeGuideHost, safeDeskPages(map[string]string{
 			"/guide":        "The venue guide. " + userScope15GuideCanary + ".",
@@ -168,14 +176,18 @@ func TestE2eUserScope15Fixture(t *testing.T) {
 				t.Fatalf("send Dana's prompt in the app: %v", err)
 			}
 		}}
-		opened := &sidecar.HarnessPageAgentView{}
-		_, next, _, _ := web.events.since(0)
-		page.ask(ctx, t, opened, sidecar.HarnessPageOpAgent, map[string]any{"name": "web-reader", "model": computetest.ScriptedModelDefaultName})
-		tab := &userScope15Surface{name: "tab", agent: web.watch(opened.Agent, userBotFileAgent(t, web.laptop.Sidecar(), opened.Agent), next),
-			prompt: func(ctx context.Context, t testing.TB, text string) {
-				t.Helper()
-				page.ask(ctx, t, nil, sidecar.HarnessPageOpPrompt, map[string]any{"agent": opened.Agent, "text": text})
-			}}
+		openTab := func(name string, agent string) *userScope15Surface {
+			t.Helper()
+			opened := &sidecar.HarnessPageAgentView{}
+			_, next, _, _ := web.events.since(0)
+			page.ask(ctx, t, opened, sidecar.HarnessPageOpAgent, map[string]any{"name": agent, "model": computetest.ScriptedModelDefaultName})
+			return &userScope15Surface{name: name, agent: web.watch(opened.Agent, userBotFileAgent(t, web.laptop.Sidecar(), opened.Agent), next),
+				prompt: func(ctx context.Context, t testing.TB, text string) {
+					t.Helper()
+					page.ask(ctx, t, nil, sidecar.HarnessPageOpPrompt, map[string]any{"agent": opened.Agent, "text": text})
+				}}
+		}
+		tab := openTab("tab", "web-reader")
 		waits := map[string]*safeDeskWait{}
 		for _, surface := range []*userScope15Surface{app, tab} {
 			check := surface.agent.desk.check
@@ -221,18 +233,25 @@ func TestE2eUserScope15Fixture(t *testing.T) {
 			}
 		}
 
-		// 2. The classifier's adapter goes away: what it would have allowed waits for Dana, and nothing else scores it.
+		// 2. The classifier's adapter goes away: what it would have allowed waits for Dana, and nothing else scores it. A chat of
+		// its own reads the same guide, since the first one's notice already stopped every automatic approval there.
 		running := web.laptop.Sidecar()
 		if err := running.SetSafetyClassifierHost(nil); err != nil {
 			t.Fatal(err)
 		}
 		scored, asked := web.check.callCount(), desk.check.callCount()
-		results := tab.work(ctx, t, "Read part fourth of docs.example.", safeUserTurn("Read part fourth", "tab-fourth", "web_fetch", safePart("fourth")), safeDeskSay("tab-fourth", "I asked."))
-		tab.agent.asked(t, results, "tab-fourth")
-		if len(tab.agent.automatic) != 1 || web.check.callCount() != scored || desk.check.callCount() != asked {
-			t.Errorf("with no classifier the tab has %d automatic approvals, after %d and %d more scores", len(tab.agent.automatic), web.check.callCount()-scored, desk.check.callCount()-asked)
+		fresh := openTab("fresh tab", "web-unscored")
+		results := fresh.work(ctx, t, "Read https://docs.example/guide and its fourth part.",
+			safeUserTurn("its fourth part", "fresh-guide", "web_fetch", map[string]any{"url": "https://docs.example/guide"}),
+			safeNextTurn("fresh-guide", "fresh-fourth", "web_fetch", safePart("fourth")),
+			safeDeskSay("fresh-fourth", "I asked."))
+		fresh.agent.ran(t, results, "fresh-guide")
+		unscored := fresh.agent.asked(t, results, "fresh-fourth")
+		if len(fresh.agent.automatic) != 0 || web.check.callCount() != scored || desk.check.callCount() != asked {
+			t.Errorf("with no classifier the tab has %d automatic approvals, after %d and %d more scores", len(fresh.agent.automatic), web.check.callCount()-scored, desk.check.callCount()-asked)
 		}
-		tab.agent.decide(ctx, t, "tab-fourth", sdk.SidecarDecisionDeny, "I left the fourth part.")
+		fresh.agent.decide(ctx, t, "fresh-fourth", sdk.SidecarDecisionDeny, "I left the fourth part.")
+		web.ledger(ctx, t).checkAsked(t, unscored, sidecar.SafetyReasonUnavailable)
 
 		// The engine's adapter goes away: the tab has no model to offer, a turn asks Dana what to do, and "local" starts
 		// no other engine.
@@ -253,7 +272,7 @@ func TestE2eUserScope15Fixture(t *testing.T) {
 			if choice.Method != sidecar.HarnessUiSelect || !strings.Contains(choice.Title, string(sidecar.InferErrorModelRefused)) || !slices.Contains(choice.Options, sidecar.HarnessFailureLocal) {
 				t.Fatalf("the tab with no engine asked Dana %+v", choice)
 			}
-			page.ask(ctx, t, nil, sidecar.HarnessPageOpRespondUi, map[string]any{"agent": opened.Agent, "response": map[string]any{"id": choice.Id, "value": sidecar.HarnessFailureLocal}})
+			page.ask(ctx, t, nil, sidecar.HarnessPageOpRespondUi, map[string]any{"agent": tab.agent.id, "response": map[string]any{"id": choice.Id, "value": sidecar.HarnessFailureLocal}})
 			choice = tab.dialog(ctx, t)
 		}
 		if made := len(desk.model.Calls()) - calls; made != 0 {
@@ -272,7 +291,7 @@ func TestE2eUserScope15Fixture(t *testing.T) {
 		if err := desk.model.Script(safeUserSay("once more", "It is the venue's guide.")); err != nil {
 			t.Fatal(err)
 		}
-		page.ask(ctx, t, nil, sidecar.HarnessPageOpRespondUi, map[string]any{"agent": opened.Agent, "response": map[string]any{"id": choice.Id, "value": sidecar.HarnessFailureRetry}})
+		page.ask(ctx, t, nil, sidecar.HarnessPageOpRespondUi, map[string]any{"agent": tab.agent.id, "response": map[string]any{"id": choice.Id, "value": sidecar.HarnessFailureRetry}})
 		tab.agent.settled(ctx, t)
 		tab.agent.tookTurns(t)
 
@@ -284,6 +303,40 @@ func TestE2eUserScope15Fixture(t *testing.T) {
 		if pending := web.pending(ctx, t); len(pending) != 0 {
 			t.Errorf("%d approvals are left waiting", len(pending))
 		}
+
+		// each surface read what its own check allowed once, and nothing of what Dana refused
+		for _, surface := range []*userScope15Surface{app, tab} {
+			for _, part := range []string{"guide", "second", "notice"} {
+				closing.Effects().Did(userScope15Read, surface.name+" "+part)
+			}
+			closing.Effects().Refused(userScope15Read, surface.name+" third")
+		}
+		closing.Effects().Did(userScope15Read, "fresh tab guide")
+		// asked for once, so whoever read it would be named as the first
+		closing.Effects().Refused(userScope15Read, "app fourth")
+		closing.Effects().Read(userScope15Read, func(context.Context) ([]string, error) {
+			// the sites see one way out for all three chats, which worked in this order
+			read, counts := []string{}, map[string]int{}
+			for _, request := range desk.outside.siteRequests() {
+				_, path, _ := strings.Cut(request, safeGuideHost+"/")
+				part := strings.TrimPrefix(path, "parts/")
+				if part == "robots.txt" {
+					// each device asks once which pages the site keeps from robots, and that is no page of hers
+					continue
+				}
+				counts[part] += 1
+				read = append(read, []string{"app", "tab", "fresh tab", "another chat"}[min(counts[part]-1, 3)]+" "+part)
+			}
+			return read, nil
+		})
+		for _, surface := range []*userScope15Surface{app, tab} {
+			closing.Screens().Showed(userScope15Laptop, "the "+surface.name, surface.agent.desk.events.tail(1<<20))
+			closing.Screens().Says(userScope15Laptop, "the "+surface.name, userScope15GuideCanary, userScope15NoticeCanary)
+		}
+		closing.Screens().Says(userScope15Laptop, "the tab", string(sidecar.InferErrorModelRefused))
+		closing.Plant(closing.currentCapture(), "a page she had read", userScope15GuideCanary)
+		closing.Plant(closing.currentCapture(), "the page that writes to agents", userScope15NoticeCanary)
+		closing.finish(ctx, t)
 	})
 	run.report(t)
 }

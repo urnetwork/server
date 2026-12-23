@@ -58,10 +58,12 @@ func TestE2eLife7DelayedBackgroundGrant(t *testing.T) {
 
 func runUserLife7HostedWake(t *testing.T, qualification *userLife7Qualification, delayBackgroundDispatch bool) {
 	t.Helper()
+	closing := newCaseClose(t, "LIFE-7", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
+			closing.join(settings)
 		})
 		defer world.Close()
 		defer space.Close()
@@ -75,16 +77,17 @@ func runUserLife7HostedWake(t *testing.T, qualification *userLife7Qualification,
 			t.Fatal(err)
 		}
 		laptop := network.Owner()
+		// before the phones, whose apps make one where none stands
+		vault, err := createWorldMemberVault(ctx, network)
+		if err != nil {
+			t.Fatal(err)
+		}
 		apns := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
 		defer apns.close(t)
 		userFindAdmitPhone(ctx, t, laptop, apns.app)
 		fcm := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
 		defer fcm.close(t)
 		userFindAdmitPhone(ctx, t, laptop, fcm.app)
-		vault, err := createWorldMemberVault(ctx, network)
-		if err != nil {
-			t.Fatal(err)
-		}
 		repoId, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 		if err != nil {
 			t.Fatal(err)
@@ -386,6 +389,17 @@ func runUserLife7HostedWake(t *testing.T, qualification *userLife7Qualification,
 			}
 			qualification.verified = true
 		}
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: laptop.Follower().Client(), reached: true,
+			deviceNames: map[sidecar.Id]string{owner.Identity().SidecarId: "laptop", apple.sidecarId: "iphone", android.sidecarId: "android phone"},
+			files:       []*caseRepoFile{{repo: repo, path: path, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(firstBody)}}}},
+			statements: []string{
+				"repo_create(vault) by laptop", "sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create by laptop", "repo_grant by laptop",
+			},
+		})
+		lifePlant(world, "iphone", "the report", firstBody)
+		lifePlant(world, "android phone", "the request", summary)
+		closing.finish(ctx, t)
 	})
 }
 
@@ -559,10 +573,8 @@ func (self *userLifeWakePhone) openWithApp(ctx context.Context, t testing.TB, op
 
 func (self *userLifeWakePhone) wait(ctx context.Context, t testing.TB, repoId sidecar.Id, file *sidecar.EvsFileInfo, before int) {
 	t.Helper()
-	id, version := self.awaitHint(ctx, t, repoId, "the sleeping phone's exact signed EVS hint", func(changed *protocol.EvsHeadChanged) bool {
-		return bytes.Equal(changed.GetPushId(), file.PushId.Bytes()) && bytes.Equal(changed.GetRefId(), file.RefId.Bytes()) &&
-			changed.GetVersion() == file.CommitVersion
-	})
+	id, version := self.awaitTimedHint(ctx, t, repoId, "the sleeping phone's hint of the signed commit",
+		userWakeHintTells(file.RefId, file.CommitVersion, file.Time))
 	settled := self.awaitSettlement(ctx, t, id, version)
 	if !settled.Acked || settled.Result != pushservice.WakeSettledSent || settled.Platform != self.platform {
 		t.Fatalf("the actual %s queue entry settled as %+v", self.platform, settled)

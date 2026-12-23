@@ -48,6 +48,8 @@ func TestE2eUserModel5(t *testing.T) {
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
+	closing := newUserModelClose(t, "MODEL-5", "the case reads that no remote call was authorized, signed or sent (requireUserPolicyUnsent)",
+		"the case reads each saved rule and limit back on every device and terminal of the network (checkListed, assertUserModelSettings)")
 	executable := buildUserGatewayUr(t)
 	const localPrompt = "Check Cleo's local model while the remote catalog is restricted."
 	const localAnswer = "Cleo's local answer stayed on the device."
@@ -120,10 +122,11 @@ func TestE2eUserModel5(t *testing.T) {
 		surfaces.checkListed(t, ctx, listed)
 		surfaces.checkRefused(t, ctx, userPolicyTee, userPolicyAllowText)
 		surfaces.checkRunner(t, ctx, userPolicyTee)
-		if output, err := cli.command(ctx, cli.executable, "models").CombinedOutput(); err != nil ||
-			!bytes.Contains(output, []byte("no remote model:")) || !bytes.Contains(output, []byte(userPolicyLocal)) {
+		output, err := cli.command(ctx, cli.executable, "models").CombinedOutput()
+		if err != nil || !bytes.Contains(output, []byte("no remote model:")) || !bytes.Contains(output, []byte(userPolicyLocal)) {
 			t.Fatalf("Cleo's terminal did not explain the empty remote list: %q, %v", output, err)
 		}
+		closing.ran("cleo's laptop", "models", output)
 		// Her limits are her own: Ana picks from what the network allows.
 		userPolicyAvailable(t, ctx, surfaces.anaCli, userPolicyLocal, userPolicyTee)
 		if err := agent.SetModel(directFixtureModel); !errors.Is(err, sidecar.ErrInferModelUnavailable) || !strings.Contains(err.Error(), userPolicyFloorText) {
@@ -137,10 +140,13 @@ func TestE2eUserModel5(t *testing.T) {
 			t.Fatalf("Cleo's ordinary child-agent launch: %v", err)
 		}
 		requireDirectInferError(t, refused.Err, sidecar.InferErrorModelRefused, string(sidecar.ComputeModelRuleFloor))
-		if output, err := runUserCliWithoutTty(cli.command(ctx, cli.executable, "infer", "--model="+userPolicyLocal, localPrompt)); err != nil ||
-			strings.TrimSpace(string(output)) != localAnswer || len(local.Calls()) != 1 {
+		output, err = runUserCliWithoutTty(cli.command(ctx, cli.executable, "infer", "--model="+userPolicyLocal, localPrompt))
+		if err != nil || strings.TrimSpace(string(output)) != localAnswer || len(local.Calls()) != 1 {
 			t.Fatalf("the local model under both restrictions: %q, %v", output, err)
 		}
+		closing.ran("cleo's laptop", "infer --model="+userPolicyLocal+" "+localPrompt, output)
+		closing.plant(userModelAsked, localPrompt)
+		closing.plant(userModelTold, localAnswer)
 
 		// Lowering the floor alone keeps the provider restriction and Cleo's key.
 		surfaces.push(t, ctx, sidecar.ComputeLabelNone, []string{"chutes"}, "dial")
@@ -187,6 +193,15 @@ func TestE2eUserModel5(t *testing.T) {
 		if qualification != nil {
 			qualification.completed = true
 		}
+		output, err = runUserCliWithoutTty(cli.command(ctx, cli.executable, "infer", "--model="+userPolicyOtherDirect, localPrompt))
+		if err == nil {
+			t.Fatalf("a model outside Cleo's own list answered: %q", output)
+		}
+		closing.ran("cleo's laptop", "infer --model="+userPolicyOtherDirect+" "+localPrompt, output)
+		requireUserPolicyUnsent(t, world, 0)
+		closing.Screens().Says("cleo's laptop", userModelTerminalView, "no remote model:", localAnswer)
+		closing.Screens().Says("cleo's laptop", userModelTerminalView, string(sidecar.InferErrorModelRefused), userPolicyAllowText)
+		closing.finish(ctx, t)
 	})
 }
 

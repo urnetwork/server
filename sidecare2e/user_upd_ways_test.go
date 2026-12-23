@@ -129,6 +129,55 @@ func (self *upd5Computer) requireOwnWrites(ctx context.Context, t testing.TB, on
 	}
 }
 
+// Changes one byte of the package ur checked as the person, as root is about to copy it, and says so on the channel.
+func upd5ChangeBeforeCopy(on *userOffComputer) <-chan error {
+	changed := make(chan error, 1)
+	on.OnExec(1, func(exec *computer.Exec) bool {
+		return exec.Path == "/usr/bin/sudo" && slices.Contains(exec.Argv, "0644")
+	}, func(exec *computer.Exec) computer.Action {
+		cached := exec.Argv[len(exec.Argv)-2]
+		data, err := on.ReadFile(cached)
+		if err == nil {
+			data[len(data)/2] ^= 1
+			err = on.WriteFile(cached, data, 0o600)
+		}
+		changed <- err
+		return computer.Action{}
+	})
+	return changed
+}
+
+// Holds that a package changed after its first check never reaches the manager: root's copy of it is checked again, and
+// goes, with nothing of the package changed.
+func (self *upd5Computer) refuseChanged(ctx context.Context, t testing.TB, on *userOffComputer, installed map[string]string, want []string) {
+	t.Helper()
+	steps, changed := len(on.RootSteps()), upd5ChangeBeforeCopy(on)
+	screen := on.At(ctx, t, 1, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"})
+	select {
+	case err := <-changed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatalf("%s: root copied no package:\n%s", on.Name, screen)
+	}
+	const words = "(the copy in root's folder, so something changed it after the first check)"
+	updSays(t, on.Name+"'s changed package", screen, words)
+	updSaysNot(t, on.Name+"'s changed package", screen, "ur is "+updRelease3+" now")
+	userDocShowed(on, updScreen+", a changed package", screen, words)
+	// every step the preview named but the manager's
+	if ran := on.RootSteps()[steps:]; !slices.Equal(ran, slices.Delete(slices.Clone(want), 2, 3)) {
+		t.Errorf("%s: sudo ran %q on a package that failed its second check", on.Name, ran)
+	}
+	if left, err := os.ReadDir(on.Host(upd5Cache)); err != nil || len(left) != 0 {
+		t.Errorf("%s: %s holds %v after a refused package: %v", on.Name, upd5Cache, left, err)
+	}
+	if changes := userOffChanges(installed, userOffFiles(t, on, "/usr", nil)); len(changes) != 0 {
+		t.Errorf("%s: a refused package changed %q", on.Name, changes)
+	}
+	self.Installed(ctx, t, on, updRelease2)
+}
+
 // Lets time pass on a computer until check has its answer, waking what waits there at each look.
 func updPass(ctx context.Context, t testing.TB, on *userOffComputer, passes time.Duration, check func() error) {
 	t.Helper()
@@ -149,7 +198,8 @@ func updPass(ctx context.Context, t testing.TB, on *userOffComputer, passes time
 }
 
 // UPD-5. On a computer whose package manager installed ur, ur update shows the manager's command, runs it after one yes,
-// and writes nothing the package owns itself. The way back is the manager's too, and another vendor's ur is left alone.
+// and writes nothing the package owns itself. A package changed since its first check never reaches the manager, the way
+// back is the manager's too, and another vendor's ur is left alone.
 func TestE2eUserUpd5(t *testing.T) {
 	run := newUserVariantRun(t, "UPD-5", "default")
 	closing := newCaseClose(t, "UPD-5", nil)
@@ -176,19 +226,22 @@ func TestE2eUserUpd5(t *testing.T) {
 			updJoin(ctx, tb, world, on)
 			test.Installed(ctx, tb, on, updRelease2)
 			kit.promote(t, next)
-			asked, steps, writes := len(kit.Site.Requests()), len(on.RootSteps()), len(on.Writes())
-			installed, owned, daemon := userOffFiles(tb, on, "/usr", nil), test.Owned(ctx, tb, on), updService(on, "", "pid")
-
-			// 1. the preview, with the command as it will run
-			screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"})
-			tb.Logf("%s: ur update:\n%s", on.Name, screen)
+			asked, installed, owned, daemon := len(kit.Site.Requests()), userOffFiles(tb, on, "/usr", nil), test.Owned(ctx, tb, on), updService(on, "", "pid")
 			name := computetest.FakeReleaseArtifactName(updRelease3, test.form, "linux", runtime.GOARCH)
 			copied := upd5Cache + "/" + name
+			want := []string{"install -d -m 0755 " + upd5Cache, "install -m 0644 " + on.Home() + "/.cache/ur/update/" + name + " " + copied, test.command + copied, "rm -f " + copied}
+
+			// a package changed between its first check and root's copy
+			test.refuseChanged(ctx, tb, on, installed, want)
+
+			// 1. the preview, with the command as it will run
+			steps, writes := len(on.RootSteps()), len(on.Writes())
+			screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"})
+			tb.Logf("%s: ur update:\n%s", on.Name, screen)
 			preview := updPreviewOf(tb, screen, updRelease2, updRelease3)
 			updSays(tb, on.Name+"'s preview", preview.Text, "a "+test.kind+" package (ur)", "signed by both release keys", name, "    sudo "+test.command+copied+"\n")
 			updSays(tb, on.Name+"'s end", screen, "ur is "+updRelease3+" now, through "+test.kind+".")
 			userDocShowed(on, updScreen, screen, "ur is "+updRelease3+" now, through "+test.kind+".")
-			want := []string{"install -d -m 0755 " + upd5Cache, "install -m 0644 " + on.Home() + "/.cache/ur/update/" + name + " " + copied, test.command + copied, "rm -f " + copied}
 			if ran := on.RootSteps()[steps:]; !slices.Equal(ran, want) || !slices.Equal(preview.Steps, want) {
 				tb.Errorf("%s: sudo ran %q, and the preview named %q, want %q", on.Name, ran, preview.Steps, want)
 			}

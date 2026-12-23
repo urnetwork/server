@@ -24,10 +24,27 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/harnesswaits"
 )
 
+// The shared close of a test of PAR-1 to PAR-5 at the desk (INTEGRATION.md 10.3), made before anything else of it. record
+// and screen say where the test reads those two itself.
+func newUserParCaseClose(t *testing.T, name, record, screen string) *userParDeskClose {
+	t.Helper()
+	return newUserParDeskClose(t, name, "default", &userParDeskReads{
+		Once:   "the model's script holds each turn to one request, a turn left over fails the desk (withUserParDesk), and the case reads each file by its version",
+		Money:  "the models run on the person's own machines and the world has no broker, so nothing can be charged",
+		Record: record,
+		Screen: screen,
+	})
+}
+
+// Where a test of PAR-1 to PAR-5 reads the signed record.
+const userParRunOpened = "another device of the person's opens the signed run and rebuilds each call of it (userParMachine.record)"
+
 // Cleo's agent parks what needs her, goes on with the rest, and hears of each decision once.
 func TestE2eUserPar1(t *testing.T) {
 	const model = "parking"
-	args := &userParDeskArgs{Who: "cleo", Roomy: true, Team: true, Calendar: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)}}
+	closing := newUserParCaseClose(t, "PAR-1", userParRunOpened,
+		"each step reads what waits on Cleo on her phone and what came of it in the app")
+	args := &userParDeskArgs{Close: closing, Who: "cleo", Roomy: true, Team: true, Calendar: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)}}
 	withUserParDesk(t, "PAR-1", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		site := &userParSite{ctx: ctx, desk: desk, pathTexts: map[string]string{
 			"docs/setup.md": desk.canary("Setup: install the tools") + "\n",
@@ -50,10 +67,12 @@ func TestE2eUserPar1(t *testing.T) {
 // Dana's agent asks her and goes on with what her answer won't change, and she answers from either of her devices.
 func TestE2eUserPar2(t *testing.T) {
 	const strong, patient, weak = "asking", "asking-patient", "asking-weak"
+	closing := newUserParCaseClose(t, "PAR-2", userParRunOpened,
+		"each step reads the question, its answer and what the agent decided on the phone, in the app and in the terminal")
 	// the setting the bench would give a model that needs its answer in the call
 	waits := userParDeskModel(patient, sidecar.HarnessStrengthStrong)
 	waits.HarnessSettings = &sidecar.HarnessModelSettings{AskAndContinue: sidecar.HarnessSwitchOff, MeasuredOn: "2026-12-14"}
-	args := &userParDeskArgs{Who: "dana", Roomy: true, Calendar: true, Models: []*sidecar.InferManifestModel{
+	args := &userParDeskArgs{Close: closing, Who: "dana", Roomy: true, Calendar: true, Models: []*sidecar.InferManifestModel{
 		userParDeskModel(strong, sidecar.HarnessStrengthStrong), waits, userParDeskModel(weak, sidecar.HarnessStrengthWeak),
 	}}
 	withUserParDesk(t, "PAR-2", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
@@ -82,22 +101,25 @@ func TestE2eUserPar2(t *testing.T) {
 	})
 }
 
-// Dana's laptop gives a question 45 minutes, and then the recommended choice stands.
+// Dana's program gives a question 45 minutes, and then the recommended choice stands.
 func TestE2eUserPar2Timeout(t *testing.T) {
 	const model = "asking"
-	args := &userParDeskArgs{Who: "dana", Roomy: true, Calendar: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)},
-		Device: func(settings *sidecar.SidecarSettings) { settings.Harness.QuestionTimeout = userParQuestionTimeout }}
+	closing := newUserParCaseClose(t, "PAR-2", userParRunOpened,
+		"the case reads the question and the choice that stood for it in the app")
+	args := &userParDeskArgs{Close: closing, Who: "dana", Roomy: true, Calendar: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)}}
 	withUserParDesk(t, "PAR-2", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		testUserParQuestionTimeout(ctx, t, desk, userParDeskModelName(model))
-		desk.outage(ctx, t, desk.repo(ctx, t, map[string]string{"notes.md": desk.canary("the notes") + "\n"}), "notes.md")
+		desk.outage(ctx, t, desk.repo(ctx, t, map[string]string{"notes.md": "2.4 is out\n"}), "notes.md")
 	})
 }
 
 // Dana's agent runs a response's calls at once, but for the calls that touch the same thing.
 func TestE2eUserPar3(t *testing.T) {
 	const model = "keys"
+	closing := newUserParCaseClose(t, "PAR-3", userParRunOpened,
+		"the case reads the order the app shows each call begin and end in")
 	container := newUserParContainer(t)
-	args := &userParDeskArgs{Who: "dana", Roomy: true, Build: container, Models: []*sidecar.InferManifestModel{
+	args := &userParDeskArgs{Close: closing, Who: "dana", Roomy: true, Build: container, Models: []*sidecar.InferManifestModel{
 		userParDeskModel(model, sidecar.HarnessStrengthStrong),
 	}, Device: func(settings *sidecar.SidecarSettings) {
 		// the release's switch for the support skill, whose tool names no keys
@@ -111,14 +133,17 @@ func TestE2eUserPar3(t *testing.T) {
 
 // Sam's agent reads before its answer ends, in the harness each strength of model gets.
 func TestE2eUserPar4(t *testing.T) {
+	closing := newUserParCaseClose(t, "PAR-4", userParRunOpened,
+		"the case reads the order the app shows each read, write and answer in")
 	strengthNames := map[sidecar.HarnessStrength]string{
 		sidecar.HarnessStrengthStrong: "notes-strong",
 		sidecar.HarnessStrengthWeak:   "notes-weak",
 	}
-	args := &userParDeskArgs{Who: "sam", Roomy: true, Models: []*sidecar.InferManifestModel{
+	args := &userParDeskArgs{Close: closing, Who: "sam", Roomy: true, Models: []*sidecar.InferManifestModel{
 		userParDeskModel(strengthNames[sidecar.HarnessStrengthStrong], sidecar.HarnessStrengthStrong),
 		userParDeskModel(strengthNames[sidecar.HarnessStrengthWeak], sidecar.HarnessStrengthWeak),
 	}}
+	closing.settings.Privacy.UnshownKindReasons["the seeds as first listed"] = "each agent writes over that file before it or anyone else reads it"
 	withUserParDesk(t, "PAR-4", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		pathTexts := map[string]string{
 			"a.md": desk.canary("Monday, the old plan for the garden") + "\n",
@@ -140,8 +165,10 @@ func TestE2eUserPar4(t *testing.T) {
 // Dana's agent in build1 goes on while its slow commands run, and hears of each when it ends.
 func TestE2eUserPar5(t *testing.T) {
 	const model = "jobs"
+	closing := newUserParCaseClose(t, "PAR-5", userParRunOpened,
+		"each step reads the jobs, their output and their ends in the app")
 	container := newUserParContainer(t)
-	args := &userParDeskArgs{Who: "dana", Roomy: true, Build: container,
+	args := &userParDeskArgs{Close: closing, Who: "dana", Roomy: true, Build: container,
 		Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)},
 		Device: func(settings *sidecar.SidecarSettings) {
 			settings.Harness.JobForegroundLimit = userParForegroundLimit

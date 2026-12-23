@@ -141,7 +141,7 @@ func TestE2eUserTool4Enclave(t *testing.T) {
 		room := openUserTool4Enclave(ctx, t, world, services)
 		roomId := room.core.Identity().SidecarId
 		world.closing.sealed(userToolPhone)
-		world.closing.listed(userToolLaptop)
+		world.closing.registered(userToolLaptop)
 		world.closing.admitted(room.core, "enclave")
 		checkUserTool4View(t, services.awaitConnection(ctx, room.core, "google", nil), "google", map[string]bool{"notes": true})
 		services.shareSealed(ctx, desk, room.core, repoId)
@@ -245,6 +245,8 @@ func TestE2eUserTool4Enclave(t *testing.T) {
 		userFindAdmitPhone(ctx, t, desk.device, tablet.app)
 		services.install(ctx, tablet.app.Core())
 		tabletId := tablet.app.Core().Identity().SidecarId
+		// the enclave made the repos of its three agents, as a device of Dana's does (DESIGN-COMPUTE 16.6)
+		world.closing.registered("enclave", "enclave", "enclave")
 		world.closing.admitted(tablet.app.Core(), "tablet")
 		services.awaitConnection(ctx, tablet.app.Core(), "google", nil)
 		services.shareSealed(ctx, desk, tablet.app.Core(), repoId)

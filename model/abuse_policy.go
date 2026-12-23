@@ -329,6 +329,33 @@ func AbuseMachineAction(signal AbuseSignal) AbuseActionKind {
 	return AbuseActionKindNone
 }
 
+// What is left to take of the rung that one target's cases climbed to, and whether they climbed one that stands. A page
+// is one strike while what was taken for it stands: a list shows it again on every poll, and once its case is reviewed
+// or old the next poll opens another. A label kill names the label and not the host that was reported, so only the
+// page's own cases tell its repeat from a new host's report. The one thing a repeat may still take is the halt a label
+// kill goes with, where recording it failed.
+func AbuseTargetRungLeft(caseIds []server.Id, history []AbuseHistoryAction, now time.Time) (kinds []AbuseActionKind, climbed bool) {
+	labelKilled, halted := false, false
+	for _, action := range history {
+		if !slices.Contains(caseIds, action.CaseId) {
+			continue
+		}
+		switch action.Kind {
+		case AbuseActionKindHostKill, AbuseActionKindHostSuspend, AbuseActionKindNetworkSuspend:
+			climbed = climbed || action.stands(now)
+		case AbuseActionKindLabelKill:
+			labelKilled = labelKilled || action.stands(now)
+		case AbuseActionKindMailHalt:
+			// also one that has ended: a halt is taken once
+			halted = true
+		}
+	}
+	if labelKilled && !halted {
+		return []AbuseActionKind{AbuseActionKindMailHalt}, true
+	}
+	return nil, climbed || labelKilled
+}
+
 // Walks §21.4 for one network: what follows, given what is recorded. history holds the
 // network's actions, without the one being decided, so a phishing network with one
 // strike recorded answers the 2nd rung. The ladders say what is due and not who may

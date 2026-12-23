@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -22,7 +23,11 @@ func TestE2eUserThr1Enclave(t *testing.T) {
 	qualification := readUserToolQualification(t, "THR-1")
 	closing := newCaseClose(t, "THR-1", nil)
 	settings := defaultUserImportRoomWorldSettings()
-	settings.ConfigureWorld = closing.join
+	settings.ConfigureWorld = func(world *WorldSettings) {
+		// what evs has yet to purge as it stops, over a minute's wait, is nothing this case reads
+		world.EvsPurgeDrainTimeout = time.Second
+		closing.join(world)
+	}
 	settings.Name, settings.Measured = "dana-thr1", newUserTeeEnclaves(t)
 	settings.Egress = string(sidecar.EnclaveEgressNone)
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {

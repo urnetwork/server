@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -49,7 +50,7 @@ func TestE2eUserTeam8HostedAudit(t *testing.T) {
 func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted bool, qualification *userTeamQualification) {
 	t.Helper()
 	var closing *caseClose
-	if verifySignedReadback && !recoverHosted {
+	if verifySignedReadback {
 		closing = newCaseClose(t, "TEAM-8", nil)
 		closing.leaveOut("the case changes a team's authority and moves no metered file", sidecartest.CaseCheckMoney)
 		closing.leaveOut("the case reads the signed checkpoint and the network's own log", sidecartest.CaseCheckRecord)
@@ -239,14 +240,15 @@ func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted b
 			}
 			userTeam8CheckAuditPages(ctx, t, api, team.NetworkId, gil.Root, audit.Events)
 		}
-		if qualification != nil {
-			qualification.checkpoint(t, world)
-			checkpoint.verify(ctx, t)
-		}
+		// the recovery is of the vault host's first run, so chaos comes after it
 		if recoverHosted {
 			userTeam8RecoverHostedAudit(ctx, t, world, gilDevice, checkpoint, func() {
 				userTeam8CheckAuditPages(ctx, t, api, team.NetworkId, gil.Root, audit.Events, secrets...)
 			})
+		}
+		if qualification != nil {
+			qualification.checkpoint(t, world)
+			checkpoint.verify(ctx, t)
 		}
 		checkTeamAuditChainRejections(t, team.NetworkId, audit.Events)
 		checkTeamAuditWebhook(t, ctx, team.NetworkId, webhookId, signingKey, sinkUrl, audit.Events, func() {
@@ -269,7 +271,9 @@ func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted b
 			}
 		})
 		if closing != nil {
-			for _, event := range []*model.NetworkAdminEventResult{key, revoke} {
+			// Each of the four devices enrolled with a one-use key its own person made, so those are audited too.
+			enrolled := userTeam8EnrollmentKeys(t, audit.Events, key, map[server.Id]int{team.Owner.UserId: 1, ben.UserId: 2, gil.UserId: 1})
+			for _, event := range append([]*model.NetworkAdminEventResult{key, revoke}, enrolled...) {
 				closing.Effects().Did(userTeam8HostedEffect, fmt.Sprintf("%s %s", event.Action, event.TargetId))
 			}
 			closing.Effects().Read(userTeam8HostedEffect, func(context.Context) ([]string, error) {
@@ -292,6 +296,28 @@ func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted b
 			qualification.finish(t)
 		}
 	})
+}
+
+// The keys the case's devices enrolled with, beside made, the one Ben made by hand: exactly as many by each person as
+// they enrolled devices.
+func userTeam8EnrollmentKeys(t testing.TB, events []*model.NetworkAdminEventResult, made *model.NetworkAdminEventResult, devices map[server.Id]int) []*model.NetworkAdminEventResult {
+	t.Helper()
+	keys := []*model.NetworkAdminEventResult{}
+	counts := map[server.Id]int{}
+	for _, event := range events {
+		if event.Action != made.Action || event == made {
+			continue
+		}
+		if event.ActorId == nil || event.ActorKind != model.AdminEventActorUser || event.TargetId == nil {
+			t.Fatal("an enrollment key's event names no person or no key")
+		}
+		counts[*event.ActorId] += 1
+		keys = append(keys, event)
+	}
+	if !maps.Equal(counts, devices) {
+		t.Fatalf("the people made %v enrollment keys, want %v", counts, devices)
+	}
+	return keys
 }
 
 // Opens an ordinary signed team session for the verified fixture membership and mirrored role.

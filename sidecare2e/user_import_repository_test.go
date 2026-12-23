@@ -141,9 +141,17 @@ func (self *userImportRoomWorld) publishRepository(ctx context.Context, t testin
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(state) })
-	repository := &userImportRepository{id: id, url: "ur://" + self.desk.core.Identity().NetworkId.String() + "/id:" + id.String(),
-		// this world gives no network a label, so the address names the network by its id
-		userStoreGitDevice: openUserStoreGitDeviceNamed(ctx, t, self.desk.device, gitBinary, programs, state, "")}
+	// this world gives no network a label, so the address names the network by its id
+	repository := &userImportRepository{id: id, url: "ur://" + self.desk.core.Identity().NetworkId.String() + "/id:" + id.String()}
+	if self.settings.Product {
+		// the desk's own daemon keeps the enclaves of a device that launches them, and no second one may
+		environment := slices.DeleteFunc(slices.Clone(self.desk.cli.env), func(entry string) bool {
+			return !strings.HasPrefix(entry, "UR_INSTANCE=") && !strings.HasPrefix(entry, "XDG_RUNTIME_DIR=")
+		})
+		repository.userStoreGitDevice = serveUserStoreGit(ctx, t, self.desk.device, self.desk.daemon, gitBinary, programs, state, environment)
+	} else {
+		repository.userStoreGitDevice = openUserStoreGitDeviceNamed(ctx, t, self.desk.device, gitBinary, programs, state, "")
+	}
 	repository.run("clone", "--quiet", repository.url, repository.cloneDir)
 	repository.mount(id, "Dana")
 	repository.git("remote", "add", "acme", self.git.CloneUrl(userImportRepositoryName))
@@ -208,6 +216,8 @@ func (self *userImportRoomWorld) disconnectHost(ctx context.Context, t testing.T
 type userImportWork struct {
 	topic, file, content string
 	message              []string
+	// The harness runs the work up to its commit as one command, where each command of its own costs a payment check.
+	oneCommand bool
 }
 
 func (self *userImportWork) branch() string { return userImportBranches + self.topic }
@@ -234,13 +244,18 @@ func (self *userImportRoom) commits(ctx context.Context, t testing.TB, repositor
 		commit = append(commit, "-m", quote(paragraph))
 	}
 	branch := work.branch()
-	for _, step := range []string{
+	steps := []string{
 		"test -d api || ur git clone " + repository.url + " api",
 		"cd api && ur git switch main",
 		"cd api && ur git switch -c " + branch,
 		"cd api && printf '%s' " + quote(work.content) + " >" + work.file + " && ur git add " + work.file,
 		"cd api && " + strings.Join(commit, " "),
-	} {
+	}
+	if work.oneCommand {
+		// each step in a shell of its own, so that each begins in the workspace
+		steps = []string{"(" + strings.Join(steps, ") && (") + ")"}
+	}
+	for _, step := range steps {
 		if reply, err := self.turn(ctx, &userFlHarnessCall{Op: "shell", Text: step}); err != nil || reply.ExitCode != 0 {
 			t.Fatalf("the import's harness runs %s: %+v, %v\n%s", step, reply, err, self.world.logged(self, "[harness]"))
 		}
@@ -447,7 +462,10 @@ func TestE2eUserImp9Repository(t *testing.T) {
 			t.Fatalf("the host was pushed to before Dana decided: %+v", pushes[0])
 		}
 
-		// 3. her one yes on the phone opens the draft, from her desk
+		// 3. the import stops before she comes to the card, as it does with nothing to do: her one yes on the phone still
+		// opens the draft, from her desk, and starts nothing
+		world.expectRoomEnds(closing, room)
+		world.mustPress(t, computetest.FakePackStack, "stop")
 		pull := world.opensPull(ctx, t, card, limits)
 		tip := repository.tip(limits.branch())
 		if !pull.Draft || !pull.Open || pull.Author != world.settings.Name || pull.Title != limits.message[0] || !strings.Contains(pull.Body, limits.message[1]) ||
@@ -463,6 +481,15 @@ func TestE2eUserImp9Repository(t *testing.T) {
 		}
 		opened := world.awaitBranchLeft(ctx, t, limits.branch(), "pull request")
 		closing.Screens().Showed("phone", "the pull request in Left open", opened.Title)
+
+		// and the import's own page lists it, the import still stopped
+		shown := world.desk.mustRun(ctx, "import", "show", computetest.FakePackStack)
+		for _, line := range []string{computetest.FakePackStack + "  stopped  ", fmt.Sprintf("\n%s  open  pull request #%d  %s\n", limits.branch(), pull.Number, opened.Fetch)} {
+			if !strings.Contains(shown, line) {
+				t.Errorf("ur import show lacks %q:\n%s", line, shown)
+			}
+		}
+		closing.Screens().Showed("laptop", "ur import show", shown)
 	})
 }
 
@@ -506,6 +533,13 @@ func TestE2eUserImp9Undecided(t *testing.T) {
 			t.Fatalf("Get the branch shows %q, and the import was told:\n%s", left.Fetch, said)
 		}
 		closing.Screens().Showed("phone", "Get the branch", left.Fetch)
+		shown := world.desk.mustRun(ctx, "import", "show", computetest.FakePackStack)
+		for _, branch := range []string{sorting.branch() + "  open  git fetch ", paging.branch() + "  open  " + left.Fetch} {
+			if !strings.Contains(shown, "\n"+branch) {
+				t.Errorf("ur import show lacks %q:\n%s", branch, shown)
+			}
+		}
+		closing.Screens().Showed("laptop", "ur import show", shown)
 		repository.git(strings.Fields(left.Fetch)[1:]...)
 		if got := repository.git("show", "FETCH_HEAD:"+paging.file); got != strings.TrimSpace(paging.content) {
 			t.Errorf("Dana's clone got %q", got)

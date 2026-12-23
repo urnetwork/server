@@ -64,6 +64,7 @@ type userDecTeamAnswer struct {
 	Code        string `json:"code"`
 	Message     string `json:"message"`
 	Invite      string `json:"invite"`
+	Link        string `json:"link"`
 	AuthKeyId   string `json:"auth_key_id"`
 	AuthKey     string `json:"auth_key"`
 	NameUnsaved string `json:"name_unsaved"`

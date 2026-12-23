@@ -500,10 +500,14 @@ func (self *userToolWorld) approveEvents(ctx context.Context, item *sdk.SidecarA
 	if err := self.phoneRecord.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	decision, err := self.desk.record.Approvals().Decision(ctx, request.ApprovalId())
-	if err != nil {
-		t.Fatalf("read the phone's decision at the desk: %v", err)
-	}
+	var decision *sidecar.StoredApprovalDecision
+	awaitPassiveVaultT3(t, ctx, "the phone's decision at the desk", func(step context.Context) (bool, error) {
+		var err error
+		if decision, err = self.desk.record.Approvals().Decision(step, request.ApprovalId()); errors.Is(err, sidecar.ErrRecordApprovalPending) {
+			return false, nil
+		}
+		return err == nil, err
+	})
 	signed := []int64{}
 	for _, index := range decision.Decision.GetSelected() {
 		signed = append(signed, int64(index))
