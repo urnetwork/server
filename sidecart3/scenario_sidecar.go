@@ -41,6 +41,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -412,6 +413,7 @@ func (self *T3Api) Call(ctx context.Context, method string, path string, authori
 type t3SidecarHost struct {
 	store    sidecar.SidecarStore
 	keyStore sidecar.SidecarKeyStore
+	owner    *T3Sidecar
 }
 
 func (self *t3SidecarHost) Store() sidecar.SidecarStore {
@@ -424,6 +426,16 @@ func (self *t3SidecarHost) KeyStore() sidecar.SidecarKeyStore {
 
 func (self *t3SidecarHost) TokenSource() sidecar.SidecarTokenSource {
 	return nil
+}
+
+// See sidecar.HumanInputProvider. None until SetHumanInputs gives it a queue.
+func (self *t3SidecarHost) HumanInputFor(owner *sidecar.Sidecar) *sidecar.HumanInput {
+	return self.owner.humanInputs.Load().HumanInputFor(owner)
+}
+
+// See sidecar.DaemonHumanInputHost.
+func (self *t3SidecarHost) DaemonHumanInputs() *sidecar.DaemonHumanInputs {
+	return self.owner.humanInputs.Load()
 }
 
 // None (sidecar.SidecarHostCredentialScanner), so the build machine's own app state never decides a run.
@@ -620,6 +632,8 @@ type T3Sidecar struct {
 	backend   sidecar.SidecarStoreBackend
 	keyStore  sidecar.SidecarKeyStore
 	closeOnce sync.Once
+	// where its runs ask the person for private input, nil for a device with no dialog
+	humanInputs atomic.Pointer[sidecar.DaemonHumanInputs]
 
 	stateLock sync.Mutex
 	running   *sidecar.Sidecar
@@ -704,7 +718,7 @@ func (self *T3Sidecar) start(networkId *sidecar.Id) (*sidecar.Sidecar, *sidecar.
 		cancel()
 		return nil, nil, nil, err
 	}
-	running, err := sidecar.NewSidecar(runCtx, &t3SidecarHost{store: instance.Store(networkId), keyStore: self.keyStore}, nil, self.Settings)
+	running, err := sidecar.NewSidecar(runCtx, &t3SidecarHost{store: instance.Store(networkId), keyStore: self.keyStore, owner: self}, nil, self.Settings)
 	if err != nil {
 		instance.Close()
 		cancel()
@@ -715,6 +729,13 @@ func (self *T3Sidecar) start(networkId *sidecar.Id) (*sidecar.Sidecar, *sidecar.
 		running.AddEventCallback(func(event sidecar.SidecarEvent) { eventTee(self.Name, event) })
 	}
 	return running, instance, cancel, nil
+}
+
+// Has the sidecar's runs ask for private input through inputs from now on, as ur daemon's host does: a daemon that serves
+// sidecar.DaemonHumanInputMethods for it then shows the requests in ur harness. Without it no device of the tier has a
+// dialog, and a call with a stand-in is refused.
+func (self *T3Sidecar) SetHumanInputs(inputs *sidecar.DaemonHumanInputs) {
+	self.humanInputs.Store(inputs)
 }
 
 // The running Sidecar.
