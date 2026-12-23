@@ -474,12 +474,14 @@ func (self *rec7World) checkNoKeyRecorded(ctx context.Context, t testing.TB) {
 	}
 }
 
-// The run of a session that is still open, once the phone reads all of it so far.
+// The run of a session that is still open, once the phone reads what its VM has sent. The use of a yes leaves at once with
+// all before it, and what follows waits for a full batch or DepositInterval (RECORD.md section 5.3), so the last call, which
+// used one, may still be on the VM.
 func (self *rec7World) awaitOpenRun(ctx context.Context, t testing.TB, vm *rec7Vm) *inst1Run {
 	t.Helper()
 	waitCtx, cancel := context.WithTimeout(ctx, self.Settings.ArriveTimeout)
 	defer cancel()
-	calls := slices.Sorted(slices.Values(vm.window.calls))
+	calls := vm.window.calls
 	var found *inst1Run
 	if err := s5Wait(waitCtx, func() error {
 		runs, err := self.runs(waitCtx)
@@ -491,9 +493,9 @@ func (self *rec7World) awaitOpenRun(ctx context.Context, t testing.TB, vm *rec7V
 			return fmt.Errorf("the session has %d runs", len(runs))
 		}
 		found = runs[0]
-		if told := slices.Sorted(slices.Values(slices.Concat(found.Tools, found.Observed))); !slices.Equal(told, calls) ||
+		if told := slices.Concat(found.Tools, found.Observed); !slices.Equal(told, calls) && !slices.Equal(told, calls[:len(calls)-1]) ||
 			!slices.Equal(found.Harness, []string{"claude"}) || !slices.Equal(found.Prompts, vm.window.prompts) {
-			return fmt.Errorf("the phone reads %+v, not the calls %v", found, calls)
+			return fmt.Errorf("the phone reads %d of the %d calls: %+v", len(told), len(calls), found)
 		}
 		return nil
 	}); err != nil {
@@ -684,14 +686,17 @@ func TestE2eUserRec7(t *testing.T) {
 			t.Errorf("the port Dana gave until %s ended at %s: %v", short.ends, ended, err)
 		}
 		world.checkShut(ctx, t, short, "after the grant's end")
-		if err := conn.ask(preview, "still here"); err != nil {
-			t.Errorf("the hour's port ended with the other's: %v", err)
-		}
+		// the hour's grant and forward stand. The laptop tells the connections of one computer apart by no grant
+		// (DESIGN-DETAILS 12.2.2), so the end of one it admits by resets them all: the preview is reached anew, and nobody is asked
+		awaitUserNetReach(ctx, t, preview, hour.address(), "still here", world.limits.DialTimeout)
 		if _, conns := notes.Conns(); conns != 0 {
 			t.Errorf("Dana's notes took %d connections nobody allowed", conns)
 		}
-		if receipt := awaitUserNetReceipt(ctx, t, world.Phone, world.VaultId, second.Binding.SidecarId, short.grantId); receipt.GetStreamCount() == 0 || receipt.GetByteCount() == 0 {
-			t.Errorf("the receipt of the session's reach counts %d connections and %d bytes", receipt.GetStreamCount(), receipt.GetByteCount())
+		// a receipt counts the connections: each is decided before its first byte, and no byte of it after (bridge_reach.go)
+		for _, port := range []*rec7Port{hour, short} {
+			if receipt := awaitUserNetReceipt(ctx, t, world.Phone, world.VaultId, second.Binding.SidecarId, port.grantId); receipt.GetStreamCount() == 0 {
+				t.Errorf("the receipt of the session's reach to port %d counts no connection: %+v", port.service.Port(), receipt)
+			}
 		}
 
 		// Also: the VM is killed without a goodbye. What it recorded stays, and its client goes with its lease.
@@ -702,10 +707,11 @@ func TestE2eUserRec7(t *testing.T) {
 		world.Ingress.SetOffline(second.Name, true)
 		second.kill(t)
 		world.reap(ctx, t, before, first, second)
-		if again := world.awaitOpenRun(ctx, t, second); len(again.Covered) != 0 || !slices.Equal(again.Events, left.Events) {
+		again := world.awaitOpenRun(ctx, t, second)
+		if len(again.Covered) != 0 || len(again.Events) < len(left.Events) || !slices.Equal(again.Events[:len(left.Events)], left.Events) {
 			t.Errorf("the killed VM's run is %+v, not %+v as it left it", again, left)
 		}
-		world.sessions = append(world.sessions, left)
+		world.sessions = append(world.sessions, again)
 		world.checkNoKeyRecorded(ctx, t)
 	})
 }
