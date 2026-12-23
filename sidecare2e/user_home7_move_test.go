@@ -1,0 +1,192 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+// HOME-7's move of a NAS's store to the hosted one, stopped, refunded and cut off on its way.
+
+package sidecare2e
+
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sidecar"
+
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecart3"
+)
+
+// HOME-7's move. Sam's NAS holds the network's store, and Pro from the App Store offers no move of it. His compute plan
+// does. He stops `ur storage migrate` at its question, and everything stays at the NAS with the move still waiting. He
+// starts it again, the App Store refunds his Pro under it, and the NAS goes off once the hosted service has its log.
+// Back on, it says where the move stands and finishes it. The hosted store then goes on with the NAS's own log: the
+// laptop admitted at home works on in it, a new desktop is refused the repo, and opens it once the NAS admits it.
+func TestE2eUserHome7Move(t *testing.T) {
+	run := newUserVariantRun(t, "HOME-7", userHome7StoreToHosted)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("requires stock git")
+	}
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
+		settings := DefaultUserVariantSettings(userVariantStore)
+		settings.Phone = false
+		world := newUserVariantBase(t, settings)
+		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
+		defer cancel()
+		world.SignUp(ctx, t)
+		world.OpenDevices(ctx, t)
+		nas, laptop := world.Nas, world.Laptop
+		networkId := server.Id(world.NetworkId())
+		journey := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Sam", holder: nas}
+		journey.repoId = journey.makeRepo(ctx, t, nas, privacy.Capture.CanaryText("the NAS's repo name"))
+		clone := journey.clone(ctx, t, nas)
+		text := privacy.Capture.CanaryText("the NAS's file") + "\n"
+		write := func(line string) {
+			t.Helper()
+			text += line + "\n"
+			clone.commit(ctx, t, "notes.txt", text, line)
+			clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+		}
+		write("Start the notes")
+		// a device hears of a new plan as it starts
+		restart := func() {
+			t.Helper()
+			for _, native := range []*userVariantNative{nas, laptop} {
+				native.Stop()
+				native.Start(ctx, t)
+				native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+			}
+		}
+		status := func(ctx context.Context) string {
+			words, err := nas.run(ctx, "storage", "status")
+			if err != nil {
+				t.Fatalf("ur storage status on the NAS: %v\n%s", err, words)
+			}
+			return words
+		}
+		// everything is at the NAS, for the laptop too, and api holds nothing of it
+		atHome := func(when string) {
+			t.Helper()
+			write("Go on " + when)
+			if have, want := journey.clone(ctx, t, laptop).head(ctx, t), clone.head(ctx, t); have != want {
+				t.Fatalf("%s the laptop's clone from the NAS is at %s, not %s", when, have, want)
+			}
+			if tip := world.HostedTip(ctx, t); tip != 0 {
+				t.Fatalf("%s api holds a log to %d that nobody moved", when, tip)
+			}
+			if held := userHome7HostedByteCount(ctx, t, world); held != 0 {
+				t.Fatalf("%s the hosted store holds %d bytes that nobody moved", when, held)
+			}
+		}
+
+		// 1. Pro alone offers nothing.
+		store := openUserHome8Store(t, world.World)
+		buyer := &userHome8Network{WorldNetwork: &WorldNetwork{T3Network: world.Network}}
+		store.subscribe(ctx, buyer)
+		restart()
+		if words := status(ctx); strings.Contains(words, "the newest") {
+			t.Fatalf("on Pro the NAS offers a move:\n%s", words)
+		}
+		atHome("on Pro")
+
+		// 2. The compute plan does, and the first question answered no moves nothing.
+		if err := sidecart3.GrantComputePlan(ctx, networkId, settings.PlanDuration); err != nil {
+			t.Fatal(err)
+		}
+		restart()
+		awaitOffer := func(when string) {
+			t.Helper()
+			awaitPassiveVaultT3(t, ctx, "the NAS to offer its store's move "+when, func(ctx context.Context) (bool, error) {
+				return strings.Contains(status(ctx), "migrations: 1, the newest pending"), nil
+			})
+		}
+		awaitOffer("on the compute plan")
+		declined := nas.Terminal(ctx, t, "storage", "migrate")
+		if question := declined.Await("[y/N] "); !strings.Contains(question, "hosted") {
+			t.Fatalf("ur storage migrate does not say where the store goes: %q", question)
+		}
+		declined.Answer("no")
+		if words, err := declined.End(); strings.Contains(words, "done: ") {
+			t.Fatalf("the move went on without Sam: %v\n%s", err, words)
+		}
+		awaitOffer("once it was declined")
+		atHome("after the question")
+
+		// 3. The move under a refund of his Pro, which leaves the compute plan's hosting as it is, and an outage.
+		moving := nas.Terminal(ctx, t, "storage", "migrate")
+		moving.Await("[y/N] ")
+		if err := store.apple.Refund(buyer.purchase.TransactionId); err != nil {
+			t.Fatal(err)
+		}
+		store.notify(ctx, "REFUND")
+		if plan := model.GetNetworkStoragePlan(ctx, networkId); !plan.Hosted {
+			t.Fatalf("the refund of Pro ended the compute plan: %+v", plan)
+		}
+		moving.Answer("yes")
+		awaitPassiveVaultT3(t, ctx, "the hosted service to take the NAS's log", func(ctx context.Context) (bool, error) {
+			// the wizard may ask once more about what it found
+			if shown := moving.screen()[moving.seen:]; strings.HasSuffix(shown, "[y/N] ") {
+				moving.seen += len(shown)
+				moving.Answer("yes")
+			}
+			return 0 < world.HostedTip(ctx, t), nil
+		})
+		nas.Stop()
+		cutOff, _ := moving.End()
+		nas.Start(ctx, t)
+		if run.Chaos {
+			// and once more as it comes back
+			nas.Stop()
+			nas.Start(ctx, t)
+			run.AddFaults(1)
+		}
+		awaitPassiveVaultWithinT3(t, ctx, 3*time.Minute, "the NAS to finish the move it was cut off in", func(ctx context.Context) (bool, error) {
+			words := status(ctx)
+			if strings.Contains(words, "the newest done") {
+				return true, nil
+			}
+			if !strings.Contains(words, "the newest ") {
+				return false, fmt.Errorf("the NAS lost the move it was cut off in:\n%s\n%s", words, cutOff)
+			}
+			if strings.Contains(words, "the newest paused") || strings.Contains(words, "the newest pending") {
+				moveFeatNative(ctx, t, nas)
+			}
+			return false, nil
+		})
+
+		// 4. The hosted store goes on with the NAS's own log.
+		nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		laptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		if held := userHome7HostedByteCount(ctx, t, world); held == 0 {
+			t.Fatal("the hosted store holds nothing of the moved store")
+		}
+		write("Go on in the hosted store")
+		opens := func(native *userVariantNative) {
+			t.Helper()
+			fresh := journey.clone(ctx, t, native)
+			if have, want := fresh.head(ctx, t), clone.head(ctx, t); have != want {
+				t.Fatalf("the %s's clone from the hosted store is at %s, not %s", native.Name, have, want)
+			}
+			if have, want := fresh.run(ctx, t, "rev-list", "--count", "HEAD"), clone.run(ctx, t, "rev-list", "--count", "HEAD"); have != want {
+				t.Fatalf("the %s's clone from the hosted store holds %s commits, not %s", native.Name, have, want)
+			}
+		}
+		opens(laptop)
+		desktop := world.openNative(ctx, t, "desktop")
+		stranger := &userStore1Clone{journey: journey, native: desktop, userStartReturnGit: journey.gitIn(desktop, t.TempDir())}
+		if printed, err := stranger.try(ctx, "clone", "--quiet", "ur://"+world.NetworkId().String()+"/id:"+journey.repoId.String(), "notes"); err == nil {
+			t.Fatalf("a device nobody admitted cloned the repo: %s", printed)
+		}
+		admitting, _ := world.previewAdmission(ctx, t, desktop.Binding.SidecarId.String())
+		admitting.Answer("yes")
+		admitting.Finish()
+		desktop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		opens(desktop)
+		privacy.Check(ctx, t)
+		run.Complete()
+	})
+}

@@ -457,16 +457,6 @@ func requireUserHome6Whole(t testing.TB, dir string, directory string, networkId
 	}
 }
 
-// HOME-6's second step on both variants: with the NAS and every device gone, a new laptop with the 12 words reads the
-// disk in, and each kept-both copy is named for the export's date.
-func TestE2eUserHome6Restore(t *testing.T) {
-	t.Skip("an export cannot be read in yet: sidecar/daemon_storage_migrate.go and sdk/sidecar_storage.go check it whole and then " +
-		"refuse with \"importing it as a migration source is not built yet\"; StorageImportOffer.RestoreInto (sidecar/storage_import.go) " +
-		"has no caller in the product, and MergeInto answers ErrStorageMigrationIncomplete, so no kept-both copy is made. Recovering a " +
-		"Community network whose every device is gone from an export and the 12 words has only unexported parts " +
-		"(sidecar/island_recovery_authority.go, sidecar/island_recovery_detached_checkpoint.go) and no command or screen")
-}
-
 // HOME-6's third Also: Sam's phone exports the store his NAS holds, to a disk of the phone's. The disk fills up, the NAS
 // goes off, and once both are back the phone goes on where it stopped. The export is whole on both devices.
 func TestE2eUserHome6ThroughTheHolder(t *testing.T) {
