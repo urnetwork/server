@@ -330,6 +330,8 @@ func (self *userImportRoomWorld) pullCard(ctx context.Context, t testing.TB, rep
 // Approves work's card on the phone and answers the pull request the desk then opens at the host by itself.
 func (self *userImportRoomWorld) opensPull(ctx context.Context, t testing.TB, card *sdk.SidecarApprovalItem, work *userImportWork) *computetest.FakeGitPull {
 	t.Helper()
+	deskId := self.desk.device.Sidecar().Identity().SidecarId
+	asked, answered := self.evsRequests.of(deskId), time.Now()
 	self.answerCard(ctx, t, card, sdk.SidecarDecisionApprove)
 	var pull *computetest.FakeGitPull
 	defer func() {
@@ -337,7 +339,7 @@ func (self *userImportRoomWorld) opensPull(ctx context.Context, t testing.TB, ca
 			t.Logf("the desk said of its imports:\n%s", self.deskLogged("[programs]"))
 		}
 	}()
-	// the desk asks for the import's standing before each step of it, some 2,500 reads of her store in all
+	// the desk proves the import by her store right before each thing it does (DESIGN-COMPUTE §43.12)
 	awaitPassiveVaultWithinT3(t, ctx, 150*time.Second, "the draft pull request of "+work.branch()+" to open", func(context.Context) (bool, error) {
 		pulls, err := self.git.Pulls(userImportRepositoryName)
 		for _, opened := range pulls {
@@ -347,6 +349,12 @@ func (self *userImportRoomWorld) opensPull(ctx context.Context, t testing.TB, ca
 		}
 		return pull != nil, err
 	})
+	// each request is a round trip of her line, so their count is what the delivery takes on a real one
+	count := self.evsRequests.of(deskId) - asked
+	t.Logf("the draft of %s opened %s after the yes, and the desk asked the store %d times", work.branch(), time.Since(answered).Round(time.Millisecond), count)
+	if self.settings.DeliveryRequestMaxCount < count {
+		t.Errorf("the desk asked the store %d times for one delivery, more than %d", count, self.settings.DeliveryRequestMaxCount)
+	}
 	return pull
 }
 
@@ -440,7 +448,7 @@ func runUserImportRepositoryWorld(t *testing.T, approvalTimeout time.Duration, r
 // IMP-9: the repository Dana names reaches the import through the git pipe, its work comes back on branches of its own
 // in her store alone, and one yes on her phone is all that opens a pull request, from her desk and with her connection.
 func TestE2eUserImp9(t *testing.T) {
-	// the desk asks for the import's standing before each step of a delivery, which has to end inside the card's limit
+	// the delivery has to end inside the card's limit
 	runUserImportRepositoryWorld(t, 3*time.Minute, func(ctx context.Context, t testing.TB, world *userImportRepositoryWorld) {
 		closing, repository, room, main := world.closing, world.repository, world.room, world.main
 

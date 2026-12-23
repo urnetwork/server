@@ -65,6 +65,9 @@ type userImportRoomWorldSettings struct {
 	ConfigureWorld func(*WorldSettings)
 	// How long a request of the desk's waits for its decision; zero for a release's.
 	ApprovalTimeout time.Duration
+	// The most requests the desk may make of its store from a person's yes to a pull request until the host has opened it,
+	// whatever else the desk does meanwhile.
+	DeliveryRequestMaxCount int
 	// Turns on the person's mail.
 	Mail bool
 	// Grants their policy has from its first save, beside the mail's.
@@ -194,7 +197,7 @@ type userImportRoomWorld struct {
 
 func defaultUserImportRoomWorldSettings() *userImportRoomWorldSettings {
 	return &userImportRoomWorldSettings{Name: "dana", Packs: []string{computetest.FakePackStack}, Timeout: 6 * time.Minute,
-		GetTimeout: 3 * time.Minute}
+		GetTimeout: 3 * time.Minute, DeliveryRequestMaxCount: 600}
 }
 
 // Runs a case in its world.
