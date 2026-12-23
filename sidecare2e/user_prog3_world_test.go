@@ -263,11 +263,7 @@ func (self *prog3World) openDevices(ctx context.Context, t testing.TB, directory
 	if self.repoId, err = sidecar.IdFromBytes(notesId.Bytes()); err != nil {
 		t.Fatal(err)
 	}
-	vault, err := laptop.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true})
-	if err != nil {
-		t.Fatalf("make Dana's vault: %v", err)
-	}
-	self.vault = vault.RepoId()
+	self.vault = awaitWorldMemberVault(ctx, t, laptop.ConfigFollower(), memberId)
 	agents, err := laptop.AgentsClient()
 	if err != nil {
 		t.Fatal(err)
@@ -581,10 +577,6 @@ func (self *prog3World) sleepTablet(ctx context.Context, t testing.TB) *userLife
 // on a lock screen, and nothing else was ever sent to it.
 func (self *prog3World) checkWake(ctx context.Context, t testing.TB, tablet *userLifeWakePhone, approvalId sidecar.Id) {
 	t.Helper()
-	// the laptop's record writes what it owes on its next pass, which nothing here has to wait for
-	if _, err := self.writer.ApprovalNotices().Pass(ctx); err != nil {
-		t.Fatalf("tell Dana's devices of the approval: %v", err)
-	}
 	notice := readUserRecordApprovalNotice(ctx, t, self.laptopCore().EvsClient().Repo(self.vault), approvalId)
 	hintId, version := tablet.awaitHint(ctx, t, self.vault, "the hint of the migration's approval for the tablet", func(changed *protocol.EvsHeadChanged) bool {
 		return bytes.Equal(changed.GetPushId(), notice.PushId.Bytes()) && changed.GetVersion() == notice.CommitVersion
