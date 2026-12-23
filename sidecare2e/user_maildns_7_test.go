@@ -209,6 +209,10 @@ func TestE2eUserMaildns7(t *testing.T) {
 			if pages := fix.hosts.Pager().Notifications(); len(pages) != 1 || pages[0].Page.Class != "mail-dns-repair-breaker" {
 				t.Errorf("after pass %d the rota has the pages %+v", pass+1, pages)
 			}
+			// the first person takes the page, so nobody calls the second, and the next pass pages nobody again
+			for _, key := range fix.hosts.Pager().OpenKeys() {
+				fix.hosts.Pager().Acknowledge(key)
+			}
 		}
 		if got := maildns7Versions(ctx, t, sam.zone.Root); !maildns7SameVersions(got, versions, 0) {
 			t.Errorf("the blocked pass wrote zones: %v, and before %v", got, versions)
@@ -220,11 +224,8 @@ func TestE2eUserMaildns7(t *testing.T) {
 			maildns7CheckEvents(ctx, t, other.networkId, 0, repaired)
 		}
 
-		// 4. The rota takes the page, finds the fault and releases that record for the networks it counted, never for
-		// fewer. The next pass repairs the sixty zones, each from its own state, and the page closes.
-		for _, key := range fix.hosts.Pager().OpenKeys() {
-			fix.hosts.Pager().Acknowledge(key)
-		}
+		// 4. The rota finds the fault and releases that record for the networks it counted, never for fewer. The next pass
+		// repairs the sixty zones, each from its own state, and the page closes.
 		settings := model.DefaultMailDnsSettings()
 		released := fix.lastCheck.Add(time.Minute)
 		if count, err := model.ReleaseMailDnsRepairs(ctx, sam.zone.Root, maildns7Record, maildns7Networks-1, released, settings); err == nil {
