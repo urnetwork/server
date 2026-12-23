@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -359,6 +360,152 @@ func TestComputeEnclaveShippedSource(t *testing.T) {
 				}
 			}
 		}
+	})
+}
+
+// A launch cut off (DESIGN-COMPUTE §11.7), with the shipped source against the real broker. A device that leaves once the
+// broker took its report leaves an enclave that runs and is charged, which it stops at its next chance. One that leaves
+// while the guest joins leaves an admitted guest whose room fails, which the next start revokes before it admits its
+// own. A lost answer costs neither a room, a try nor an approval, and a removal cut off after its delete is asked for
+// again.
+func TestComputeEnclaveShippedCutOff(t *testing.T) {
+	const joiningTimeout = 20 * time.Second
+	runComputeEnclaveTest(t, func(settings *computeservice.EnclaveOrchestratorSettings) {
+		settings.Enclave.JoiningTimeout = joiningTimeout
+	}, func(ctx context.Context, world *computeEnclaveWorld) {
+		t := world.t
+		world.runPriceJob(ctx)
+		laptop := world.addShippedSponsor(ctx, "enclave-cut")
+		person := newEnclaveSourceApprover(ctx, laptop)
+		defer person.close()
+		world.publishRoomImage()
+		if err := laptop.policy.Fetcher.Fetch(ctx); err != nil {
+			t.Fatal(err)
+		}
+		par15RegisterSsh(t, ctx, laptop.device.Sidecar())
+		laptop.installRoomDial()
+		laptop.openShipped()
+		laptop.acknowledge(ctx)
+		spec := laptop.newSpec("cut-bench")
+
+		// leaves launches spec and closes the laptop once the broker served the given one of its two provision requests
+		leaves := func(spec sidecar.EnclaveLaunchSpec, incarnation uint64, last int, step int) sidecar.EnclaveLifecycleTarget {
+			t.Helper()
+			launchCtx, leave := context.WithCancel(ctx)
+			defer leave()
+			provisions := 0
+			lose := func(request *http.Request, serve func()) bool {
+				if !strings.HasSuffix(request.URL.Path, "/provision") {
+					return false
+				}
+				provisions += 1
+				if provisions != last {
+					return false
+				}
+				serve()
+				leave()
+				return true
+			}
+			world.lose.Store(&lose)
+			defer world.lose.Store(nil)
+			review, err := laptop.launch(launchCtx, spec)
+			if err == nil || review == nil || review.Incarnation != incarnation {
+				t.Fatalf("the launch of incarnation %d its laptop left: %+v, %v", incarnation, review, err)
+			}
+			saved := laptop.saved(ctx, review.EnclaveId, incarnation)
+			if saved == nil || saved.Step != step || saved.SidecarId == nil {
+				t.Fatalf("incarnation %d after its laptop left: %+v", incarnation, saved)
+			}
+			return sidecar.EnclaveLifecycleTarget{EnclaveId: review.EnclaveId, Incarnation: incarnation, SidecarId: *saved.SidecarId}
+		}
+
+		// past the report: the enclave runs, and its settings do not say so yet
+		first := leaves(spec, 1, 2, sidecar.EnclaveStepJoined)
+		laptop.awaitState(ctx, first.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_RUNNING)
+		laptop.change(ctx, first, false)
+		if saved := laptop.saved(ctx, first.EnclaveId, 1); saved == nil || saved.Step != sidecar.EnclaveStepRunning {
+			t.Fatalf("the enclave that ran unsaved, once it was stopped: %+v", saved)
+		}
+		laptop.awaitState(ctx, first.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
+
+		// past the bundle: the guest joins, nobody reports it ready, and its room fails at its timeout
+		again := sidecar.EnclaveLaunchSpec{Name: spec.Name, StartId: first.EnclaveId}
+		second := leaves(again, 2, 1, sidecar.EnclaveStepAdmitted)
+		laptop.awaitState(ctx, second.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_FAILED)
+		laptop.awaitDestroyed(ctx, second)
+		if row := laptop.row(ctx, second.SidecarId); row == nil || row.GetRevokedAt() != 0 {
+			t.Fatalf("the failed room's guest before the next start: %+v", row)
+		}
+
+		// each of the next start's requests loses one answer
+		var lostLock sync.Mutex
+		lost := map[string]int{}
+		lose := func(request *http.Request, serve func()) bool {
+			kind := request.Method + " " + request.URL.Path[strings.LastIndex(request.URL.Path, "/")+1:]
+			switch kind {
+			case "POST start", "GET evidence", "POST provision":
+			default:
+				return false
+			}
+			lostLock.Lock()
+			lost[kind] += 1
+			count := lost[kind]
+			lostLock.Unlock()
+			// the broker gives a room's one evidence answer once, so its ask is lost on the way there
+			if kind == "GET evidence" {
+				return count == 1
+			}
+			// the bundle's answer, and then the report's
+			if count != 1 && (kind != "POST provision" || count != 2) {
+				return false
+			}
+			serve()
+			return true
+		}
+		world.lose.Store(&lose)
+		third := laptop.mustLaunch(ctx, again)
+		world.lose.Store(nil)
+		if third.Incarnation != 3 || lost["POST start"] != 2 || lost["GET evidence"] < 2 || lost["POST provision"] != 2 {
+			t.Fatalf("the start that lost answers: %+v after %v", third, lost)
+		}
+		if rooms := world.rooms.all(); len(rooms) != 3 {
+			t.Fatalf("three starts made %d rooms", len(rooms))
+		}
+		revoked, admitted := laptop.row(ctx, second.SidecarId).GetRevokedAt(), laptop.row(ctx, third.SidecarId).GetAdmittedAt()
+		if revoked == 0 || admitted <= revoked {
+			t.Fatalf("the failed room's guest was revoked at %d and the next admitted at %d", revoked, admitted)
+		}
+		create := sidecar.SidecarActionEnclaveCreate
+		person.require(t, create, create, create)
+
+		// the broker deletes the room, and the laptop never hears of it
+		remove := func(request *http.Request, serve func()) bool {
+			if request.Method != http.MethodDelete {
+				return false
+			}
+			serve()
+			return true
+		}
+		world.lose.Store(&remove)
+		review, err := laptop.lifecycle.ReviewChange(ctx, third.EnclaveId, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := laptop.lifecycle.ConfirmChange(ctx, *review, sidecar.SidecarActConfirmed); !errors.Is(err, sidecar.ErrEnclaveRemovalPending) {
+			t.Fatalf("a removal whose delete was never answered: %v", err)
+		}
+		world.lose.Store(nil)
+		if saved := laptop.saved(ctx, third.EnclaveId, 3); saved == nil {
+			t.Fatal("the unfinished removal left no settings to ask for it again by")
+		}
+		laptop.change(ctx, third, true)
+		if saved := laptop.saved(ctx, third.EnclaveId, 3); saved != nil {
+			t.Fatalf("the removed enclave's settings: %+v", saved)
+		}
+		if record := world.record(ctx, laptop.networkId(), third); record == nil || !record.VmGone || record.RemovedTime.IsZero() {
+			t.Fatalf("the removed enclave at the broker: %+v", record)
+		}
+		person.require(t, create, create, create, sidecar.SidecarActionEnclaveDelete, sidecar.SidecarActionEnclaveDelete)
 	})
 }
 
