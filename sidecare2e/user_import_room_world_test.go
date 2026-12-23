@@ -80,6 +80,8 @@ type userImportRoomWorldSettings struct {
 	Egress string
 	// The rooms of imports are the product's own (user_import_product_world_test.go), in place of this world's.
 	Product bool
+	// Drives such a room's harness in place of the stand-in, as the product's (*Sidecar).ProgramImportDriver does.
+	ProductDriver func(*userImportRoom) sidecar.ProgramImportDriver
 	// The signed policy says what a room's image holds for imports and the catalog lists its machine, so a device with a
 	// release's own launch source offers imports too, as the phone's app then does.
 	Shipped bool

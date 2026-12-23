@@ -435,6 +435,10 @@ func (self *userImportRoom) hostProduct(ctx context.Context, binding *sidecar.En
 	if err := self.prepareProduct(target, sidecar.DefaultEnclaveContainerSettings().SetupResolverAddress); err != nil {
 		return nil, err
 	}
+	var driver sidecar.ProgramImportDriver = &userImportProductDriver{room: self}
+	if self.world.settings.ProductDriver != nil {
+		driver = self.world.settings.ProductDriver(self)
+	}
 	hosted, err := core.HostProgramImportRoom(ctx, sidecar.ProgramImportRoomArgs{
 		Settings: sidecar.DefaultProgramImportRoomSettings(), EnclaveId: target.EnclaveId, Incarnation: target.Incarnation,
 		LayerPath: self.root, ScratchPath: filepath.Join(self.product.base, "scratch"), ResolverAddress: self.containerSettings().SetupResolverAddress,
@@ -456,7 +460,7 @@ func (self *userImportRoom) hostProduct(ctx context.Context, binding *sidecar.En
 			service, err := self.serve(ctx, binding, address, read)
 			return self.container, service, err
 		},
-		Driver: &userImportProductDriver{room: self}, Writes: self.product.writes, Log: self.room.guest.Settings.Log,
+		Driver: driver, Writes: self.product.writes, Log: self.room.guest.Settings.Log,
 		Egress: func() sidecar.EnclaveEgressMode { return sidecar.EnclaveEgressMode(file.Egress) },
 	})
 	if err != nil {
