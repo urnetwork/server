@@ -211,7 +211,7 @@ func (self *userFind1Journey) searchEverything(ctx context.Context, t testing.TB
 			folders = append(folders, folder)
 		}
 	}
-	if slices.Sort(folders); !slices.Equal(folders, []string{sidecar.MailFolderInbox, sidecar.MailFolderSent}) {
+	if slices.Sort(folders); !slices.Equal(folders, []string{sidecar.MailFolderWordInbox, sidecar.MailFolderWordSent}) {
 		t.Fatalf("the message to herself was opened from %q, wanted the one that came and the copy she sent", folders)
 	}
 }
@@ -235,7 +235,7 @@ func (self *userFind1Journey) open(ctx context.Context, t testing.TB, item *user
 		t.Fatalf("the hit %q is at %q, no message's path", item.name, item.hit.Path)
 	}
 	inbox := self.phone.app.GetMail().Inbox()
-	for _, folder := range []string{sidecar.MailFolderInbox, sidecar.MailFolderSent} {
+	for _, folder := range []string{sidecar.MailFolderWordInbox, sidecar.MailFolderWordSent} {
 		answer, err := inbox.List(fmt.Sprintf(`{"folder":%q,"limit":10}`, folder))
 		page := readUserDecInbox(t, "the phone's list of "+folder, answer, err)
 		if !page.Ok {
