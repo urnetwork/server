@@ -474,9 +474,16 @@ func TestE2eUserImp5(t *testing.T) {
 		world.talks(ctx, t, closing, fourth)
 		world.mustPress(t, skills.Name, "stop")
 		stopped(fourth)
-		nextDay := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 1)
-		if err := world.press(t, skills.Name, "wake"); err == nil || !strings.Contains(err.Error(), "daily start limit reached, retry at "+nextDay.Format("2006-01-02T")) {
-			t.Errorf("the start past the day's limit was refused with %v, the next day starting %v", err, nextDay)
+		// the broker's day ends at its own midnight, which step 1's meter brought nearer to her computer's clock
+		nextDay := world.compute.clock.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 1)
+		early := time.Until(world.compute.clock.Now())
+		err = world.press(t, skills.Name, "wake")
+		if err == nil {
+			t.Fatal("an import started past the day's limit")
+		}
+		_, said, _ := strings.Cut(err.Error(), "daily start limit reached, retry at ")
+		if again, parseErr := time.Parse(time.RFC3339, said); parseErr != nil || 2*time.Second < again.Sub(nextDay.Add(-early)).Abs() {
+			t.Errorf("the start past the day's limit was refused with %v, the broker's next day starting %v, %v ahead of her clock", err, nextDay, early)
 		}
 		if page := world.installed(t, skills.Name); page.Phase != "stopped" {
 			t.Errorf("a start past the day's limit left the page %s, %+v", page.Phase, page.Live)
