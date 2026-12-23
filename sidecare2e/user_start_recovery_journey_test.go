@@ -223,7 +223,8 @@ func runUserStart5Hosted(t *testing.T, run *userVariantRun) {
 			deviceNames[id] = name
 		}
 		closing.expect(&caseNetwork{
-			network: network.T3Network, client: core.ConfigFollower().Client(), deviceNames: deviceNames,
+			// the mail edge's stream reached the mail receiver
+			network: network.T3Network, client: core.ConfigFollower().Client(), deviceNames: deviceNames, reached: true,
 			draws: map[string]int64{sidecar.QuotaMeterMx: int64(len(subject + body))},
 			files: []*caseRepoFile{{repo: core.EvsClient().Repo(data.repoId), path: userRecoveryPath,
 				versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(userRecoveryFile)}}}},
