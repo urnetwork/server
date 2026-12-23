@@ -1,7 +1,8 @@
 // The reliability drain stores the latency split's shares for the treated half
-// of a final block, once, and every reliability sum reads them: a re-drain
-// keeps the stored shares, and the running aggregate gives each treated row its
-// share and each control row 1/k.
+// of a final block, or for every subnet of a block from the date in the code on,
+// once, and every reliability sum reads them: a re-drain keeps the stored shares,
+// and the running aggregate gives each row with a share that share and each
+// control row 1/k.
 package model
 
 import (
@@ -46,6 +47,13 @@ func TestReliabilityDrainStoresTheLatencySplitOnceAndTheSumsReadIt(t *testing.T)
 		}
 
 		blockNumber := reliabilityBlockNumber(server.NowUtc()) - 3
+		// the date for every subnet lies between two blocks of the present, so
+		// the test doesn't depend on when it runs
+		everySubnetFrom := subnetLatencySplitEverySubnetFrom
+		t.Cleanup(func() {
+			subnetLatencySplitEverySubnetFrom = everySubnetFrom
+		})
+		subnetLatencySplitEverySubnetFrom = reliabilityBlockTime(blockNumber + 1)
 		networkId := server.NewId()
 		treated := make([]byte, 32)
 		treated[0] = 0x81
@@ -72,7 +80,7 @@ func TestReliabilityDrainStoresTheLatencySplitOnceAndTheSumsReadIt(t *testing.T)
 		}
 		upsertClientReliabilityStatsBlock(ctx, blockNumber, fields)
 
-		readShares := func() map[server.Id]*int64 {
+		readShares := func(blockNumber int64) map[server.Id]*int64 {
 			shares := map[server.Id]*int64{}
 			server.Db(ctx, func(conn server.PgConn) {
 				result, err := conn.Query(ctx, `SELECT client_id, latency_share_ppb FROM client_reliability WHERE block_number = $1 AND client_id = ANY($2)`, blockNumber, clientIds)
@@ -87,7 +95,7 @@ func TestReliabilityDrainStoresTheLatencySplitOnceAndTheSumsReadIt(t *testing.T)
 			})
 			return shares
 		}
-		shares := readShares()
+		shares := readShares(blockNumber)
 		if len(shares) != 5 {
 			t.Fatalf("rows %d, want 5", len(shares))
 		}
@@ -107,7 +115,7 @@ func TestReliabilityDrainStoresTheLatencySplitOnceAndTheSumsReadIt(t *testing.T)
 		urlLatencies[clientIds[2]] = 90
 		resetSnapshot()
 		upsertClientReliabilityStatsBlock(ctx, blockNumber, fields)
-		shares = readShares()
+		shares = readShares(blockNumber)
 		for i := range stored {
 			if *shares[clientIds[i]] != stored[i] {
 				t.Fatalf("a re-drain changed a stored share: %d to %d", stored[i], *shares[clientIds[i]])
@@ -137,6 +145,25 @@ func TestReliabilityDrainStoresTheLatencySplitOnceAndTheSumsReadIt(t *testing.T)
 		for _, clientId := range clientIds[3:] {
 			if math.Abs(rels[clientId]-0.5) > 1e-12 {
 				t.Fatalf("control rel %f, want 1/k = 0.5", rels[clientId])
+			}
+		}
+
+		// the first block at the date stores the shares of both subnets
+		upsertClientReliabilityStatsBlock(ctx, blockNumber+1, fields)
+		shares = readShares(blockNumber + 1)
+		if len(shares) != 5 {
+			t.Fatalf("rows at the date %d, want 5", len(shares))
+		}
+		for _, subnetClientIds := range [][]server.Id{clientIds[:3], clientIds[3:]} {
+			total := int64(0)
+			for _, clientId := range subnetClientIds {
+				if shares[clientId] == nil {
+					t.Fatalf("a row stored no share at the date for every subnet")
+				}
+				total += *shares[clientId]
+			}
+			if total != subnetLatencyShareScale {
+				t.Fatalf("a subnet's shares at the date sum to %d, want %d", total, subnetLatencyShareScale)
 			}
 		}
 	})
