@@ -301,7 +301,11 @@ func (self *userFindRepo) searchAway(ctx context.Context, t testing.TB, older st
 func openUserFindAgent(ctx context.Context, t testing.TB, name string, device string, app *sdk.Sidecar, mobile bool) *userFindAgent {
 	t.Helper()
 	prepareUserBotFileRecord(ctx, t, app.Core())
-	self := &userFindAgent{userToolStation: newUserToolStation(t, app.Core()), name: name, device: device}
+	// a window that holds all a case's searches show: an agent out of room asks its model to sum up what it read, and
+	// no script answers that
+	model := computetest.ScriptedManifestModel(computetest.ScriptedModelDefault)
+	model.ContextWindow = 1024 * 1024
+	self := &userFindAgent{userToolStation: newUserToolStation(t, app.Core(), model), name: name, device: device}
 	view, err := app.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":%t}`, t.TempDir(), mobile))
 	if err != nil {
 		t.Fatal(err)

@@ -27,7 +27,7 @@ const (
 	userFindSparsePrefix = "docs"
 	userFindSparseGuide  = "docs/guide.md"
 	userFindSparseCode   = "src/rs/one.rs"
-	// a file an ignore file of the part left out keeps from every search
+	// a file an ignore file of the part left out keeps from every search but one whose glob names it
 	userFindSparseSkipped = "src/skipped.rs"
 )
 
@@ -157,7 +157,8 @@ func (self *userFind3SparseJourney) searchTerminal(ctx context.Context, t testin
 	ignored := append(slices.Clone(docs), "src/.ignore")
 	check(ignored, "-n", "parse_", "-g", "docs/**")
 	check(ignored, "--files")
-	rust := append(slices.Clone(ignored), userFindSparseCode, "src/rs/two.rs")
+	// a glob that takes a file in goes before any ignore file
+	rust := append(slices.Clone(ignored), userFindSparseCode, "src/rs/two.rs", userFindSparseSkipped)
 	check(rust, "-n", userFindFnPattern, "-g", "*.rs")
 	check(rust, "-n", "no such word anywhere", "-t", "rust")
 	every := append(slices.Clone(rust), "src/go/main.go", "vendor/dep.go")
