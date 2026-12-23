@@ -245,7 +245,10 @@ func TestE2eUserTeam3(t *testing.T) {
 		serverTag := userTeam3Tag(t, team, tagState, benAdminId, "server")
 		profile := userTeam3IssueKey(ctx, t, world, ben.Root, managedTag, 2, false)
 		serverKey := userTeam3IssueKey(ctx, t, world, ben.Root, serverTag, 1, false)
-		// Ben's phone makes the pre-approved key, whose Delegation it signs once it has read the tag's policy
+		// Ben's phone makes the pre-approved key, whose Delegation it signs once it has read the tag's policy. His sign-in is
+		// what the Team routes take
+		space.GetApi().SetByJwt(strings.TrimPrefix(ben.Root, "Bearer "))
+		benPhone.app.Team().SetApi(space.GetApi())
 		if _, err := benConfig.WaitFor(ctx, foldPin.GetVersion()); err != nil {
 			t.Fatalf("Ben's phone did not apply the tag policy: %v", err)
 		}
