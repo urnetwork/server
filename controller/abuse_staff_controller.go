@@ -722,7 +722,7 @@ func init() {
 			if args.ActionId != nil {
 				actionId = *args.ActionId
 			}
-			var untilTime *time.Time
+			untilTime := abuseMailHaltUntil(kind, abuseStaffDeps.now())
 			if 0 < args.UntilTimeMs {
 				until := time.UnixMilli(args.UntilTimeMs).UTC()
 				untilTime = &until
