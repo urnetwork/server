@@ -80,7 +80,7 @@ func TestE2eUserMerge16(t *testing.T) {
 	qualification := newUserVariantRun(t, "MERGE-16", "default")
 	mate := &merge16Mate{}
 	settings := newUserEncSettings("merge16")
-	settings.Timeout, settings.Person = 9*time.Minute, mate.open
+	settings.Timeout, settings.Person, settings.SignsAgents = 9*time.Minute, mate.open, true
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
 			name    = "studio"
