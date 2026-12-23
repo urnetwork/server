@@ -20,6 +20,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -626,6 +627,8 @@ func (self *userSite3) goOnOnPhone(ctx context.Context, t testing.TB, runId side
 	}
 	continued := self.phone.take(t, spec)
 	defer continued.Close()
+	told := &siteAgentEvents{}
+	defer continued.Subscribe(told.hear)()
 	self.phone.prompt(ctx, t, continued, userSite3Later)
 	// what the phone shows of the chat it went on with
 	if entries, err = readUserToolSession(ctx, self.phone.record.SessionReader(), self.vaultId, continued.Run().Id()); err != nil {
@@ -639,7 +642,7 @@ func (self *userSite3) goOnOnPhone(ctx context.Context, t testing.TB, runId side
 	self.closing.Screens().Says(userVariantPhone, "the chat", userSite3Settled)
 	calls := self.phone.model.Calls()
 	if len(calls) != 1 || calls[0].Err != nil {
-		t.Fatalf("the phone's model took %d calls; the chat there:\n%s", len(calls), toldMessages(entries))
+		t.Fatalf("the phone's model took %d calls; what its bot told the app:\n%s", len(calls), told.report())
 	}
 	request, err := json.Marshal(calls[0].Request)
 	if err != nil {
@@ -655,14 +658,30 @@ func (self *userSite3) goOnOnPhone(ctx context.Context, t testing.TB, runId side
 	}
 }
 
-// The messages of entries, one line each with how it ended, for the report of a chat that went wrong.
-func toldMessages(entries []*userToolEntry) string {
-	lines := []string{}
-	for _, entry := range entries {
-		lines = append(lines, fmt.Sprintf("  %s, stopped %q, error %.600s: %.300s",
-			entry.message.Role(), entry.message.StopReason(), entry.message.Field("errorMessage"), entry.message.Text()))
+// What an agent told its app, for the report of a chat that went wrong: every event but the pieces of an answer.
+type siteAgentEvents struct {
+	stateLock sync.Mutex
+	lines     []string
+}
+
+func (self *siteAgentEvents) hear(event *sidecar.HarnessEvent) {
+	if event.Type == sidecar.HarnessEventMessageUpdate {
+		return
 	}
-	return strings.Join(lines, "\n")
+	told, err := event.Json()
+	line := fmt.Sprintf("  %.1200s", told)
+	if err != nil {
+		line = fmt.Sprintf("  %s that does not read: %v", event.Type, err)
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.lines = append(self.lines, line)
+}
+
+func (self *siteAgentEvents) report() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return strings.Join(self.lines, "\n")
 }
 
 // The page closes while the bot still answers. The bot's work ends with it, and the page opened again shows the chat as
