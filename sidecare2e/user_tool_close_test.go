@@ -69,7 +69,10 @@ func (self *userToolClose) begin(world *userToolWorld, mail bool) {
 		self.signed("repo_create(mailcfg) by "+userToolLaptop, "repo_create(mailbox) by "+userToolLaptop)
 	}
 	self.signed("sidecar_admit by " + userToolLaptop)
-	state := world.network.Owner().Follower().Client().State()
+	state, err := world.network.Owner().Follower().Client().State().Acl()
+	if err != nil {
+		self.t.Fatalf("read the network's repos: %v", err)
+	}
 	if slices.ContainsFunc(state.RepoIds(), func(repoId sidecar.Id) bool {
 		repo := state.Repo(repoId)
 		return repo.GetKind() == protocol.RepoKind_REPO_KIND_VAULT && repo.GetDeletion() != nil
