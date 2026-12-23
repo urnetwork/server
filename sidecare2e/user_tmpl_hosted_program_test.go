@@ -33,7 +33,7 @@ func TestE2eUserTmpl7(t *testing.T) {
 		"Cargo.toml": "[package]\nname = \"engine\"\n", "Cargo.lock": "version = 4\n",
 		"src/lib.rs": "// " + tmplChecksCanary + "\npub fn double(value: u32) -> u32 {\n    value * 2\n}\n\n#[test]\nfn doubles() {}\n",
 	}}
-	withTmplHostedWorld(t, closing, "dana-hosted-pins", repositories, tmplHostedQuiet, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	withTmplHostedClose(t, closing, "dana-hosted-pins", repositories, tmplHostedQuiet, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		preview := world.preview(t, "guardrails", web)
 		index := slices.IndexFunc(preview.Checks, func(check sidecar.ProgramTemplateCheck) bool { return check.Tool == "Biome" })
 		if index < 0 {
@@ -110,7 +110,7 @@ func TestE2eUserTmpl10(t *testing.T) {
 	for _, row := range guarded {
 		repositories[row.name] = row.files
 	}
-	withTmplHostedWorld(t, closing, "dana-hosted-guard", repositories, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	withTmplHostedClose(t, closing, "dana-hosted-guard", repositories, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		for i, row := range guarded {
 			if i == len(guarded)/2 {
 				qualification.checkpoint(t, world.World)
@@ -144,7 +144,7 @@ func TestE2eUserTmpl17(t *testing.T) {
 	closing := closeTmpl(t, "TMPL-17", nil)
 	api := tmplInstallGo(0)
 	api["api/client.go"] = "package api\n\nimport \"net/http\"\n\nfunc Ping() {\n\tresponse, _ := http.Get(\"https://api.example\")\n\t_ = response\n}\n"
-	withTmplHostedWorld(t, closing, "dana-hosted-update", map[string]map[string]string{"api": api, "web": tmplInstallGo(0)}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	withTmplHostedClose(t, closing, "dana-hosted-update", map[string]map[string]string{"api": api, "web": tmplInstallGo(0)}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		installed := world.installs(ctx, t, world.preview(t, "guardrails", tmplInstallApi))
 		hers := world.installs(ctx, t, world.preview(t, "guardrails", web))
 		dana := world.programs(t)
@@ -249,7 +249,7 @@ func TestE2eUserTmpl18(t *testing.T) {
 	const web = "acme/web"
 	qualification := qualifyUserReview(t, "TMPL-18", 2)
 	closing := closeTmpl(t, "TMPL-18", nil)
-	withTmplHostedWorld(t, closing, "dana-hosted-share", map[string]map[string]string{"api": tmplInstallGo(0), "web": tmplInstallGo(0)}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	withTmplHostedClose(t, closing, "dana-hosted-share", map[string]map[string]string{"api": tmplInstallGo(0), "web": tmplInstallGo(0)}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		installed := world.installs(ctx, t, world.preview(t, "guardrails", tmplInstallApi))
 		dana := world.programs(t)
 		dana.laptop.serve(t, sidecar.ProgramExportDaemonMethods(dana.laptop.daemon))

@@ -20,7 +20,7 @@ import (
 func TestE2eUserTmpl1(t *testing.T) {
 	variant := newUserVariantRun(t, "TMPL-1", userVariantHosted)
 	closing := closeTmpl(t, "TMPL-1", nil)
-	withTmplHostedWorld(t, closing, "dana-hosted-preview", tmplInstallPreviews(), nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	withTmplHostedClose(t, closing, "dana-hosted-preview", tmplInstallPreviews(), nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		for surface, programs := range map[string]*sdk.SidecarPrograms{"the desktop app": world.laptop.app.Programs(), "the phone": world.phone.app.Programs()} {
 			raw, err := programs.Templates()
 			if err != nil {
@@ -54,7 +54,7 @@ func TestE2eUserTmpl2(t *testing.T) {
 	generated := tmplInstallGo(0)
 	generated[tmplHostedMarker] = "a generator reads this\n"
 	repositories := map[string]map[string]string{"api": tmplInstallOld(), "jobs": generated, "edge": tmplInstallGo(0)}
-	withTmplHostedWorld(t, closing, "dana-hosted-install", repositories, tmplHostedArtifact, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	withTmplHostedClose(t, closing, "dana-hosted-install", repositories, tmplHostedArtifact, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		programs, before := world.laptop.app.Programs(), world.installCounts(ctx, t)
 		preview := world.preview(t, "guardrails", tmplInstallApi)
 		request, card := world.ask(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: tmplInstallApi}, preview)

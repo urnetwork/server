@@ -31,9 +31,14 @@ type tmplHostedWorld struct {
 const tmplHostedUnshown = "it stays in build1 and on the git host, and her devices show the files' names and how many findings there are"
 
 // Runs body over acme's repositories once Dana has connected the git host and all three of her devices hold the
-// connection, in a world that joins closing. The release pins every tool, whose bytes artifact makes. Nil is the
-// checks' own stand-in tools.
-func withTmplHostedWorld(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, artifact func(tool, version string) []byte, body func(context.Context, testing.TB, *tmplHostedWorld)) {
+// connection. The release pins every tool, whose bytes artifact makes. Nil is the checks' own stand-in tools.
+func withTmplHostedWorld(t *testing.T, name string, repositories map[string]map[string]string, artifact func(tool, version string) []byte, body func(context.Context, testing.TB, *tmplHostedWorld)) {
+	t.Helper()
+	withTmplHostedClose(t, nil, name, repositories, artifact, body)
+}
+
+// The same in a world that joins closing, the case's shared close, which body ends in closes. Nil is none.
+func withTmplHostedClose(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, artifact func(tool, version string) []byte, body func(context.Context, testing.TB, *tmplHostedWorld)) {
 	t.Helper()
 	runTmplChecksClosed(t, closing, name, repositories, true, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		self := &tmplHostedWorld{tmplDeliveryWorld: &tmplDeliveryWorld{tmplChecksWorld: world, shown: map[string]bool{}}, own: newTmplOwnWorld(t, world, name)}
@@ -148,7 +153,9 @@ func (self *tmplHostedWorld) installPull(t testing.TB, repository string, instal
 	if len(pulls) != 1 || strconv.Itoa(pulls[0].Number) != installed.Pull {
 		t.Fatalf("the install on %s opened %d pull requests from %s, and its record names %q", repository, len(pulls), installed.Branch, installed.Pull)
 	}
-	self.closing.Effects().Did(tmplDelivery, repository+": "+pulls[0].Title)
+	if self.closing != nil {
+		self.closing.Effects().Did(tmplDelivery, repository+": "+pulls[0].Title)
+	}
 	return pulls[0]
 }
 
