@@ -7,7 +7,6 @@ package sidecare2e
 import (
 	"context"
 	"fmt"
-	"slices"
 	"testing"
 	"time"
 
@@ -117,18 +116,24 @@ func TestE2eUserBot2ChildLoop(t *testing.T) {
 		}
 		const sent = "message of the loop"
 		effects := closing.Effects()
-		numbered := func(name string, count int) []string {
-			messages := []string{}
+		// as each side's model numbers what it sends
+		for name, count := range map[string]int{userBot2LoopLead: userBot3TalkWakes, userBot2LoopChild: userBot3TalkWakes + 1} {
 			for number := range count {
-				messages = append(messages, fmt.Sprintf("%s %d", name, number+1))
+				effects.Did(sent, fmt.Sprintf("%s: What about the %dth?", name, number+1))
 			}
-			return messages
 		}
-		for _, message := range slices.Concat(numbered(userBot2LoopLead, userBot3TalkWakes), numbered(userBot2LoopChild, userBot3TalkWakes+1)) {
-			effects.Did(sent, message)
-		}
-		effects.Read(sent, func(context.Context) ([]string, error) {
-			return slices.Concat(numbered(userBot2LoopLead, pair.lead.sentCount()), numbered(userBot2LoopChild, pair.child.sentCount())), nil
+		effects.Read(sent, func(ctx context.Context) ([]string, error) {
+			inbox, err := client.PersonInbox(ctx, &sidecar.AgentPersonInboxArgs{Thread: waiting[0].Message.Thread.String()})
+			if err != nil {
+				return nil, err
+			}
+			said := []string{}
+			for _, thread := range inbox.Threads {
+				for _, message := range thread.Messages {
+					said = append(said, message.From+": "+message.Body)
+				}
+			}
+			return said, nil
 		})
 		showUserBotAgents(closing, "desktop", "what the lead heard", pair.lead.texts(), userBot2LoopChild)
 		plantUserBotWords(closing, map[string][]string{"an agent's name": {userBot2LoopChild}})
