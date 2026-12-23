@@ -627,7 +627,7 @@ var routeAccessByRoute = map[string]routeAccess{
 // goes beside, to learn that api answers: refused, each of a sidecar's requests was one more refusal on the count that
 // watches for a sidecar's token where it has no business (HOME-10).
 var credentialUnreadRoutes = map[string]bool{
-	"GET /hello": true,
+	"GET /hello":                                  true,
 	"GET /compute/models/([^/]+)/index":           true,
 	"HEAD /compute/models/([^/]+)/index":          true,
 	"GET /compute/models/([^/]+)/chunks/([^/]+)":  true,
