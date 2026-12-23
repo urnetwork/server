@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	tmplHeapMaxByteCount = 4 << 30
+	tmplHeapMaxByteCount = 6 << 30
 	tmplHeapInterval     = time.Second
 	// The largest holders' stacks, and the goroutines that stand at one place.
 	tmplHeapLineCount = 160
