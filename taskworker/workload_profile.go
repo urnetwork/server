@@ -225,6 +225,7 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		{target: task.NewTaskTarget(work.UpdateReliabilities), schedule: func(clientSession *session.ClientSession, tx server.PgTx) {
 			work.ScheduleUpdateReliabilities(clientSession, tx, server.NowUtc().Add(-1*time.Hour))
 		}},
+		{target: task.NewTaskTarget(work.UpdateNetworkReliabilities), schedule: work.ScheduleUpdateNetworkReliabilities},
 		{target: task.NewTaskTarget(work.SweepVerifyTrails), schedule: work.ScheduleSweepVerifyTrails},
 		{target: task.NewTaskTarget(work.RollupVerifyProviderStats), schedule: work.ScheduleRollupVerifyProviderStats},
 		{target: task.NewTaskTarget(work.RemoveOldVerifyProviderStats), schedule: work.ScheduleRemoveOldVerifyProviderStats},

@@ -1079,26 +1079,6 @@ func ClientReliabilityRollupSynced(ctx context.Context, now time.Time) (synced b
 	return
 }
 
-// ReliabilityRunningRecomputeBlocks is how many blocks the running window may
-// advance by rolling before the sums are re-anchored by a full recompute. The
-// rolling add-on-entry / subtract-on-exit cancels exactly except for float
-// associativity AND except when a block's degraded classification shifts after
-// it entered the window (the classification depends on a reference median that
-// evolves).
-//
-// Re-anchor every four hours. UpdateReliabilities runs every 30 minutes, so a
-// 20-minute threshold forced a full scan on every cycle. On 2026-08-30 that
-// repeatedly scanned the 3.16B-row client_reliability history; the 7-day
-// statement has a modest median but an observed 12,392-second tail, and one
-// attempt hit its exact 7,200-second task deadline. The task now checkpoints
-// each lookback in its own transaction, so a slow later lookback cannot roll
-// back completed earlier work. Optional cadence re-anchors are also deferred
-// while a long VACUUM, concurrent index build, or logical backup occupies the
-// maintenance path. Missing state, a degraded-classification schema change,
-// and a backward window still re-anchor immediately because there is no
-// correct rolling alternative.
-var ReliabilityRunningRecomputeBlocks = int64(4 * time.Hour / ReliabilityBlockDuration)
-
 // Version 1 classifies each block against its own immutable trailing
 // neighborhood. Version 0 running sums were built with a median that depended
 // on the caller's whole moving lookback: when that median adapted after a
@@ -1116,11 +1096,11 @@ const reliabilityDegradedClassificationVersion = 2
 // half-hour cycle reconsider the anchor.
 const reliabilityRunningMaintenanceDeferralAfter = 5 * time.Minute
 
-// The UpdateReliabilities evaluator has a two-hour MaxTime, but that client-side
+// The reliability tasks have a MaxTime of two and four hours, but that client-side
 // context disappears during an abrupt host loss. PostgreSQL can continue a
 // compute-heavy statement without reading the dead socket, retain its
 // transaction, and block the replacement task after the five-minute lease is
-// reclaimed. Keep the same ceiling inside each checkpoint transaction so the
+// reclaimed. Keep a two-hour ceiling inside each checkpoint transaction so the
 // server eventually cancels and rolls back an orphan even when no worker
 // remains to send a cancel request. SET LOCAL keeps unrelated maintenance and
 // later pooled sessions unchanged.
@@ -1151,10 +1131,13 @@ func boundReliabilityTransactionInTx(ctx context.Context, tx server.PgCanExec) {
 	server.SetTransactionTimeoutInTx(ctx, tx, reliabilityRunningCheckpointStatementTimeout)
 }
 
-// reliabilityRunningLookback pairs a lookback_index with its window width.
+// A running window: its lookback_index, its width, and the blocks it advances by
+// rolling before a pass outside maintenance re-anchors it
+// (ClientReliabilitySettings). A non-positive count never re-anchors for age.
 type reliabilityRunningLookback struct {
-	lookbackIndex int
-	lookback      time.Duration
+	lookbackIndex      int
+	lookback           time.Duration
+	reanchorBlockCount int64
 }
 
 // reliabilityRunningLookbacks is the unified list of running windows maintained
@@ -1163,15 +1146,28 @@ type reliabilityRunningLookback struct {
 // networkWindowLookbackIndex). One client_reliability_running_window row is
 // kept per entry.
 func reliabilityRunningLookbacks() []reliabilityRunningLookback {
-	lookbacks := clientReliabilityRunningLookbacks()
-	return append(lookbacks, reliabilityRunningLookback{lookbackIndex: networkWindowLookbackIndex, lookback: NetworkWindowLookback})
+	return append(clientReliabilityRunningLookbacks(), networkReliabilityRunningLookback())
+}
+
+// The seven-day network window alone.
+func networkReliabilityRunningLookback() reliabilityRunningLookback {
+	return reliabilityRunningLookback{
+		lookbackIndex:      networkWindowLookbackIndex,
+		lookback:           NetworkWindowLookback,
+		reanchorBlockCount: int64(DefaultClientReliabilitySettings().NetworkReanchorInterval / ReliabilityBlockDuration),
+	}
 }
 
 // Client admission and ranking depend only on these windows, not the seven-day network score.
 func clientReliabilityRunningLookbacks() []reliabilityRunningLookback {
+	reanchorBlockCount := int64(DefaultClientReliabilitySettings().ClientReanchorInterval / ReliabilityBlockDuration)
 	lookbacks := make([]reliabilityRunningLookback, 0, len(ClientLookbacks)+1)
 	for lookbackIndex, lookback := range ClientLookbacks {
-		lookbacks = append(lookbacks, reliabilityRunningLookback{lookbackIndex: lookbackIndex, lookback: lookback})
+		lookbacks = append(lookbacks, reliabilityRunningLookback{
+			lookbackIndex:      lookbackIndex,
+			lookback:           lookback,
+			reanchorBlockCount: reanchorBlockCount,
+		})
 	}
 	return lookbacks
 }
@@ -1198,6 +1194,7 @@ func reliabilityRunningNeedsRecompute(
 	prev reliabilityRunningWindow,
 	newMin int64,
 	newMax int64,
+	reanchorBlockCount int64,
 	periodicReanchorAllowed bool,
 ) (recompute bool, deferred bool) {
 	// Bootstrap, a classification-generation transition (version or token),
@@ -1219,7 +1216,7 @@ func reliabilityRunningNeedsRecompute(
 	if prev.maxBlockNumber <= newMin {
 		return true, false
 	}
-	if ReliabilityRunningRecomputeBlocks <= newMax-prev.lastRecomputeBlock {
+	if 0 < reanchorBlockCount && reanchorBlockCount <= newMax-prev.lastRecomputeBlock {
 		if periodicReanchorAllowed {
 			return true, false
 		}
@@ -1279,6 +1276,9 @@ func reliabilityRunningReanchorAllowedForMaintenance(establishedVacuum bool, ind
 // Migrations 603 and 740 install the required legacy-writer invalidation
 // triggers. Migration/audit owners verify them; lookbacks read only the durable
 // versions and write tokens those triggers maintain in the caller's snapshot.
+// Locks the marker, as the staged step's apply does: a step planned from it adds
+// blocks to the stored sums, so a second writer that read the marker before the
+// first one's commit would add them again.
 func readReliabilityRunningWindow(ctx context.Context, tx server.PgTx, lookbackIndex int) (w reliabilityRunningWindow) {
 	result, err := tx.Query(
 		ctx,
@@ -1293,6 +1293,7 @@ func readReliabilityRunningWindow(ctx context.Context, tx server.PgTx, lookbackI
 			observation_write_token IS NOT NULL
 		FROM client_reliability_running_window
 		WHERE lookback_index = $1
+		FOR UPDATE
 		`,
 		lookbackIndex,
 	)
@@ -1470,6 +1471,7 @@ func newReliabilityRunningStep(
 		prev,
 		newMin,
 		newMax,
+		lb.reanchorBlockCount,
 		periodicReanchorAllowed,
 	)
 	step.reliabilityRunningShape = newReliabilityRunningShape(lb)
@@ -1681,9 +1683,7 @@ func UpdateClientReliabilityScoresCheckpointed(ctx context.Context, maxTime time
 
 // Keep the long network checkpoint durable without repeating unrelated client maintenance.
 func UpdateNetworkReliabilityRunningCheckpointed(ctx context.Context, maxTime time.Time) {
-	updateClientReliabilityRunningCheckpointed(ctx, maxTime, []reliabilityRunningLookback{
-		{lookbackIndex: networkWindowLookbackIndex, lookback: NetworkWindowLookback},
-	}, nil)
+	updateClientReliabilityRunningCheckpointed(ctx, maxTime, []reliabilityRunningLookback{networkReliabilityRunningLookback()}, nil)
 }
 
 // this should run regulalry to keep the client scores up to date. A lookback
@@ -2327,9 +2327,7 @@ func UpdateNetworkReliabilityWindowScoresInTx(tx server.PgTx, ctx context.Contex
 	// advance the running per-(client, network-window) sums, then aggregate the
 	// per-(network, country) window score below from the running table joined to
 	// the query-time location. Replaces the per-run 7-day full-window re-scan.
-	shift := updateClientReliabilityRunningInTx(tx, ctx, maxTime, []reliabilityRunningLookback{
-		{lookbackIndex: networkWindowLookbackIndex, lookback: NetworkWindowLookback},
-	})
+	shift := updateClientReliabilityRunningInTx(tx, ctx, maxTime, []reliabilityRunningLookback{networkReliabilityRunningLookback()})
 
 	minBlockNumber := minTime.UTC().UnixMilli()/int64(ReliabilityBlockDuration/time.Millisecond) - shift
 	maxBlockNumber := (maxTime.UTC().UnixMilli()/int64(ReliabilityBlockDuration/time.Millisecond) + 1) - shift

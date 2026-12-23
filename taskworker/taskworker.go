@@ -273,6 +273,7 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleSyncInitialProductUpdates(clientSession, tx)
 		work.ScheduleUpdateClientLocations(clientSession, tx)
 		work.ScheduleUpdateReliabilities(clientSession, tx, server.NowUtc().Add(-1*time.Hour))
+		work.ScheduleUpdateNetworkReliabilities(clientSession, tx)
 		work.ScheduleCleanupExpiredPaymentIntents(clientSession, tx)
 		work.ScheduleSweepVerifyTrails(clientSession, tx)
 		work.ScheduleRollupVerifyProviderStats(clientSession, tx)
@@ -975,6 +976,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.UpdateReliabilities,
 			work.UpdateReliabilitiesPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.UpdateNetworkReliabilities,
+			work.UpdateNetworkReliabilitiesPost,
 		),
 		task.NewTaskTargetWithPost(
 			work.CleanupExpiredPaymentIntents,
