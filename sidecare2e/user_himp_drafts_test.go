@@ -402,13 +402,16 @@ func testHimp7(t *testing.T) {
 		before, pushes := world.files(ctx, t, himp7Repository), len(world.git.Pushes())
 		world.raise(ctx, t, count, " a run, from $10.00", "about $24.10. Smallest detectable effect: 67 points. $8.99 of it is up to two drafts")
 
-		// Step 4. what helps waits for her tap, and until then nothing left build1
+		// Step 4. what helps waits for her tap, and until then nothing left build1. The wait outlasts the case's five minutes,
+		// which the close holds it to, so that a slow host shows every step beside that
+		world.runWait = 7 * time.Minute
 		shown := world.parked(ctx, t, "Open pull request: Eval suite: 1 change to a rule in "+himp7Repository)
 		if len(world.git.Pushes()) != pushes || !maps.Equal(world.files(ctx, t, himp7Repository), before) {
 			t.Fatal("the program pushed or changed the repository before Dana's tap")
 		}
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
 		result := world.evalsResult(ctx, t, installed, 2)
+		t.Logf("486 runs of agents took %s", time.Duration(result.Millis)*time.Millisecond)
 		if result.Changes == nil || len(result.Reports) != 1 {
 			t.Fatalf("Monday came to %+v", result)
 		}
