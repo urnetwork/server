@@ -126,14 +126,24 @@ func (self *pageIsland) enroll(ctx context.Context, t testing.TB, tab string, st
 	return admission
 }
 
+// What tab's storage screen shows.
 func (self *pageIsland) storage(ctx context.Context, t testing.TB, tab string) *pageIslandStorage {
+	t.Helper()
+	view := self.storageNow(ctx, t, tab)
+	if view == nil {
+		t.Fatalf("%s shows no storage\n%s", tab, self.page.diagnosis())
+	}
+	return view
+}
+
+// The same, nil while the page has none to show, as when a join replaces the store it reads.
+func (self *pageIsland) storageNow(ctx context.Context, t testing.TB, tab string) *pageIslandStorage {
 	t.Helper()
 	view := struct {
 		View *pageIslandStorage `json:"view"`
 	}{}
-	self.page.Do(ctx, t, tab, "app_storage", nil, &view)
-	if view.View == nil {
-		t.Fatalf("%s shows no storage", tab)
+	if reply := self.page.Request(ctx, t, tab, "app_storage", nil); reply.Ok {
+		reply.into(t, &view)
 	}
 	return view.View
 }
@@ -449,8 +459,8 @@ func TestE2eUserSite3Community(t *testing.T) {
 		self.enroll(ctx, t, "first", "admitted")
 		var alone *pageIslandStorage
 		if err := page.await(ctx, func() bool {
-			alone = self.storage(ctx, t, "first")
-			return alone.Join != nil && len(alone.Join.Numbers) != 0
+			alone = self.storageNow(ctx, t, "first")
+			return alone != nil && alone.Join != nil && len(alone.Join.Numbers) != 0
 		}); err != nil {
 			t.Fatalf("ur.io finds no store of Sam's network: %v %+v\n%s\n%s", err, alone, page.diagnosis(), world.Nas.recentLogs())
 		}
@@ -475,10 +485,10 @@ func TestE2eUserSite3Community(t *testing.T) {
 		page.AwaitAdmission(ctx, t, "first", "admitted")
 		var joined *pageIslandStorage
 		if err := page.await(ctx, func() bool {
-			joined = self.storage(ctx, t, "first")
-			return joined.Mode == string(sidecar.StorageModeNetwork) && joined.Reachable
+			joined = self.storageNow(ctx, t, "first")
+			return joined != nil && joined.Mode == string(sidecar.StorageModeNetwork) && joined.Reachable
 		}); err != nil || joined.Local || joined.Join == nil || joined.Join.Stage != string(sidecar.StorageJoinJoined) || len(joined.Join.Numbers) != 0 {
-			t.Fatalf("the joined browser's storage reads %+v: %v", joined, err)
+			t.Fatalf("the joined browser's storage reads %+v: %v\n%s", joined, err, page.diagnosis())
 		}
 
 		// its chat is the store's, where the laptop reads it, and stands with the browser gone
