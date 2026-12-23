@@ -331,6 +331,7 @@ type cache15Case struct {
 func runUserCache15(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readCacheStackRun(t, "CACHE-15")
+	closing := stock.close(t)
 	executable := buildUserGatewayUr(t)
 	container := &cache13Container{directory: makeCache13Workspace(t), home: t.TempDir()}
 	settings := defaultCacheStackSettings()
@@ -363,8 +364,13 @@ func runUserCache15(t *testing.T) {
 		}()
 		callers, records := world.addDana(ctx, "dana-cache-pauses", 2)
 		fixture := newCache15Case(ctx, world, stock, model, executable, callers, records)
+		phone := fixture.onPhone(ctx, callers[1], records[1])
+		for device, view := range map[string]*sdk.SidecarHarness{cache21DeskLaptop: fixture.view, cacheStackPhone: phone.view} {
+			listener := view.AddListener(&cacheStackScreen{device: device})
+			defer listener.Close()
+		}
 		fixture.checkTee(ctx)
-		fixture.onPhone(ctx, callers[1], records[1]).checkApprovals(ctx, callers[0], records[0])
+		phone.checkApprovals(ctx, callers[0], records[0])
 		fixture.checkBuilds(ctx)
 		fixture.checkGaps(ctx)
 		networkId := fixture.dana.device.Sidecar().Identity().NetworkId
@@ -372,10 +378,28 @@ func runUserCache15(t *testing.T) {
 		world.settles.await(world.t, ctx, len(calls))
 		world.book(ctx, networkId, world.callCount())
 		world.heldDirect(ctx, fixture.dana, 0)
-		world.checkDirectLog(map[string]string{"her standing instructions": "Dana's rehearsal handbook", "a prompt": "Note scene", "the running order": "Scene two opens in the north hall"})
+		checkCacheStackMoney(world.t, ctx, world.client(fixture.dana.device), settings, world.usages())
+		// a renewal says nothing of a run, so only the calls that do are in the record, on whichever device made them
+		said := world.callCount()
+		for _, call := range calls {
+			if call.MaxTokens == 1 {
+				said--
+			}
+		}
+		if err := records[0].Flush(ctx); err != nil {
+			world.t.Fatalf("publish the laptop's record: %v", err)
+		}
+		showCacheStackRecord(world.t, ctx, records[1], records[0], said)
+		showCacheStackRecord(world.t, ctx, records[0], records[1], said)
+		needles := map[string]string{"her standing instructions": "Dana's rehearsal handbook", "a prompt": "Note scene", "the running order": "Scene two opens in the north hall"}
+		world.checkDirectLog(needles)
+		plantUserCache(closing, closing.currentCapture(), needles, nil)
+		closing.Screens().Says(cache21DeskLaptop, cache21DeskView, "The programme is ready.", "I have thought about it.")
+		closing.Screens().Says(cacheStackPhone, cache21DeskView, "The running order is published.")
+		closing.Screens().Says(cacheStackOther, cacheStackRecorded, needles["a prompt"], needles["the running order"])
 		stock.completed = true
+		closing.finish(ctx, world.t)
 	})
-	stock.report(t)
 }
 
 func newCache15Case(ctx context.Context, world *cacheStackWorld, stock *cacheStackRun, model *cache15Model, executable string,
