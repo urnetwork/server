@@ -476,6 +476,7 @@ func captureUserRecordEvs(t testing.TB, world *World, privacy, authorization *si
 // The scripted harness uses the actual installed command lines from its two user files.
 type userRecordHarness struct {
 	cli            *userGatewayCli
+	server         *mcp.McpServer
 	project        string
 	runs           *sidecar.RunStore
 	settingsPath   string
@@ -569,7 +570,7 @@ func newUserRecordHarnessOn(ctx context.Context, t testing.TB, executable, proje
 	encodedToken := hex.EncodeToString(token[:])
 	telemetry := httptest.NewServer(mcp.NewIngestTelemetry(ingest, []byte(encodedToken)).Handler())
 	t.Cleanup(telemetry.Close)
-	return &userRecordHarness{cli: cli, project: project, runs: runs, telemetry: telemetry, telemetryToken: encodedToken,
+	return &userRecordHarness{cli: cli, server: server, project: project, runs: runs, telemetry: telemetry, telemetryToken: encodedToken,
 		settingsPath: filepath.Join(home, ".claude", "settings.json"), mcpPath: filepath.Join(home, ".claude.json")}
 }
 
