@@ -582,6 +582,8 @@ type attach16Selected struct {
 	routed bool
 	// why Dana's own setting is refused now, and what to do about it; empty where it decides
 	overridden, next string
+	// a rule of the network's holds the room, which its device's own row does not lift, so not even direct is offered
+	barred bool
 }
 
 // Dana, the network and the room's device each hold another rule for the room's egress. The device's comes first, then
@@ -594,10 +596,10 @@ func attach16Egress(ctx context.Context, t testing.TB, world *userEncWorld, clos
 	exit := func(id sidecar.Id) string { return "sidecar:" + hex.EncodeToString(id.Bytes()) }
 	exits, none, auto := bridge.BridgeEgressMode_BRIDGE_EGRESS_MODE_EXITS, bridge.BridgeEgressMode_BRIDGE_EGRESS_MODE_NONE, bridge.BridgeEgressMode_BRIDGE_EGRESS_MODE_AUTO
 	own := &attach16Selected{mode: sidecar.EnclaveEgressExits, exit: exit(kitchen), bridge: exits, routed: true}
-	network := &attach16Selected{mode: sidecar.EnclaveEgressNone, bridge: none,
-		overridden: "the network's egress rule for all its enclaves overrides this enclave's own", next: "ask a network admin to remove that rule first"}
+	networkRule, networkNext := "the network's egress rule for all its enclaves overrides this enclave's own", "ask a network admin to remove that rule first"
+	network := &attach16Selected{mode: sidecar.EnclaveEgressNone, bridge: none, overridden: networkRule, next: networkNext, barred: true}
 	device := &attach16Selected{mode: sidecar.EnclaveEgressExits, exit: exit(office), bridge: exits, routed: true,
-		overridden: "an egress rule for this enclave's device overrides the enclave's own", next: "ask who set it, or a network admin, to remove that rule first"}
+		overridden: "an egress rule for this enclave's device overrides the enclave's own", next: "ask who set it, or a network admin, to remove that rule first", barred: true}
 
 	world.source.nameExit(attach16DanaExit, kitchen)
 	_, set := world.approved(ctx, t, userEncEgressCard, sdk.SidecarDecisionApprove, "Change egress from auto to "+attach16DanaExit,
@@ -618,10 +620,10 @@ func attach16Egress(ctx context.Context, t testing.TB, world *userEncWorld, clos
 	}
 	for index, step := range steps {
 		step.act()
-		review := attach16Reviewed(ctx, t, world, step.name, target, step.want)
+		state := attach16DeskReads(ctx, t, world, step.name, target, step.want, networkRule)
 		attach16GuestReads(ctx, t, step.name, room, step.want)
-		if err := edge.plan.Apply(ctx, &sidecar.EnclaveEgressState{Mode: review.BridgeMode, Exit: review.BridgeExit}); err != nil {
-			t.Fatalf("with %s the room applies %s: %v", step.name, review.BridgeMode, err)
+		if err := edge.plan.Apply(ctx, state); err != nil {
+			t.Fatalf("with %s the room applies %s: %v", step.name, state.Mode, err)
 		}
 		if routed, open := edge.passes(t); routed != step.want.routed || open {
 			t.Errorf("with %s the room's default route is the overlay's %t and its host open %t", step.name, routed, open)
@@ -629,13 +631,20 @@ func attach16Egress(ctx context.Context, t testing.TB, world *userEncWorld, clos
 
 		// her terminal names the egress in force before it changes anything
 		screen := fmt.Sprintf("the room's egress, step %d", index+1)
-		shown := desk.cli.converse(ctx, []userFlAnswer{{question: fmt.Sprintf("Change egress from %s to direct", step.want.mode), reply: "n"}},
-			"enclave", "egress", attach16Room, "direct")
-		if shown.err != nil {
-			t.Errorf("with %s the terminal shows no %s: %v\n%s", step.name, step.want.mode, shown.err, shown.output)
+		answers := []userFlAnswer{{question: fmt.Sprintf("Change egress from %s to direct", step.want.mode), reply: "n"}}
+		if step.want.barred {
+			answers = nil
+		}
+		shown := desk.cli.converse(ctx, answers, "enclave", "egress", attach16Room, "direct")
+		if (shown.err != nil) != step.want.barred {
+			t.Errorf("with %s the terminal answers direct beside %s with %v\n%s", step.name, step.want.mode, shown.err, shown.output)
 		}
 		closing.Screens().Showed(attach16Desk, screen, shown.output)
-		closing.Screens().Says(attach16Desk, screen, "Change egress from "+string(step.want.mode)+" to direct", "egress unchanged")
+		if step.want.barred {
+			closing.Screens().SaysError(attach16Desk, screen, networkRule, networkNext)
+		} else {
+			closing.Screens().Says(attach16Desk, screen, "Change egress from "+string(step.want.mode)+" to direct", "egress unchanged")
+		}
 		if step.want.overridden != "" {
 			refused := desk.cli.converse(ctx, nil, "enclave", "egress", attach16Room, attach16DanaExit)
 			if refused.err == nil {
@@ -663,23 +672,33 @@ func attach16Egress(ctx context.Context, t testing.TB, world *userEncWorld, clos
 	})
 }
 
-// Waits until Dana's desk reads the wanted rule, and answers its review.
-func attach16Reviewed(ctx context.Context, t testing.TB, world *userEncWorld, name string, target sidecar.EnclaveLifecycleTarget, want *attach16Selected) *sidecar.EnclaveEgressReview {
+// Waits until Dana's desk reads the wanted rule, and answers the egress in force. The desk offers direct beside it only
+// where no rule of the network's holds the room, and says barrier where one does.
+func attach16DeskReads(ctx context.Context, t testing.TB, world *userEncWorld, name string, target sidecar.EnclaveLifecycleTarget, want *attach16Selected, barrier string) *sidecar.EnclaveEgressState {
 	t.Helper()
+	var state *sidecar.EnclaveEgressState
+	awaitPassiveVaultT3(t, ctx, fmt.Sprintf("the desk to read %s, %s %s", name, want.mode, want.exit), func(step context.Context) (bool, error) {
+		current, _, err := world.source.egress.Current(step, target.EnclaveId)
+		if err != nil {
+			return false, err
+		}
+		state = current
+		return state.Mode == want.mode && state.Exit == want.exit, step.Err()
+	})
 	choices, err := world.desk.core.EnclaveEgressChoices()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var review *sidecar.EnclaveEgressReview
-	awaitPassiveVaultT3(t, ctx, fmt.Sprintf("the desk to read %s, %s %s", name, want.mode, want.exit), func(step context.Context) (bool, error) {
-		planned, err := choices.Plan(step, target.EnclaveId, string(sidecar.EnclaveEgressDirect))
-		if err != nil {
-			return false, err
+	review, err := choices.Plan(ctx, target.EnclaveId, string(sidecar.EnclaveEgressDirect))
+	switch {
+	case want.barred:
+		if !errors.Is(err, sidecar.ErrEnclaveEgressRefused) || !strings.Contains(err.Error(), barrier) {
+			t.Errorf("with %s the desk offers direct: %+v, %v", name, review, err)
 		}
-		review = planned
-		return review.Current == want.mode && review.BridgeMode == want.mode && review.BridgeExit == want.exit, step.Err()
-	})
-	return review
+	case err != nil || review.Current != want.mode || review.BridgeMode != want.mode || review.BridgeExit != want.exit:
+		t.Errorf("with %s the desk reviews %+v, %v", name, review, err)
+	}
+	return state
 }
 
 // Waits until the room's own device reads the wanted mode from the signed rules it follows.
