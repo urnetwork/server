@@ -145,16 +145,40 @@ func TestMailEnableRoutesTheNetworkWithinOneProjection(t *testing.T) {
 }
 
 // POST /mail/enable's MTA-STS step (MAIL-M8-08; §15.5, §12.7): the enable's
-// own transaction writes _mta-sts with the id of exactly the text a receiver's
-// sidecar.MailMtaStsHandler serves for the label's mta-sts host, so a sender
-// that fetches the policy holds the version the record names.
-func TestMailEnablePublishesTheReceiversMtaStsPolicyId(t *testing.T) {
+// own transaction writes _mta-sts with the policy's UTC change time as its id,
+// for the label whose policy a receiver's sidecar.MailMtaStsHandler serves.
+// Enabling again changes no policy, so a sender keeps the one it holds.
+func TestMailEnablePublishesTheMtaStsPolicysChangeTime(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		networkId, apex := testDnsNetwork(t, ctx, root)
-		if _, err := EnableMail(ctx, networkId, root); err != nil {
-			t.Fatal(err)
+		publishedByEnable := func() string {
+			if _, err := EnableMail(ctx, networkId, root); err != nil {
+				t.Fatal(err)
+			}
+			published := []string{}
+			server.Db(ctx, func(conn server.PgConn) {
+				for _, row := range getDnsZoneRowsInTx(ctx, conn, root, networkId) {
+					if row.set.Owner == "_mta-sts."+dns.CanonicalName(apex) && row.set.Type == dns.TypeTXT {
+						published = append(published, row.set.Rdata...)
+					}
+				}
+			})
+			if len(published) != 1 {
+				t.Fatalf("_mta-sts holds %v, want one record", published)
+			}
+			return published[0]
+		}
+		before := server.NowUtc().Truncate(time.Second)
+		published := publishedByEnable()
+		after := server.NowUtc()
+		change, err := time.Parse(`"v=STSv1; id=20060102150405"`, published)
+		if err != nil || change.Before(before) || after.Before(change) {
+			t.Errorf("_mta-sts holds %s, want the time of a change from %s to %s: %v", published, before, after, err)
+		}
+		if again := publishedByEnable(); again != published {
+			t.Errorf("enabling again moved _mta-sts from %s to %s", published, again)
 		}
 		zone := strings.TrimSuffix(apex, ".")
 		handler := sidecar.NewMailMtaStsHandler(func() []string { return []string{zone} }, nil)
@@ -163,18 +187,6 @@ func TestMailEnablePublishesTheReceiversMtaStsPolicyId(t *testing.T) {
 		handler.ServeHTTP(recorder, request)
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("the receivers' handler answered %d", recorder.Code)
-		}
-		want := `"v=STSv1; id=` + sidecar.MtaStsPolicyId(recorder.Body.String(), nil) + `"`
-		published := []string{}
-		server.Db(ctx, func(conn server.PgConn) {
-			for _, row := range getDnsZoneRowsInTx(ctx, conn, root, networkId) {
-				if row.set.Owner == "_mta-sts."+dns.CanonicalName(apex) && row.set.Type == dns.TypeTXT {
-					published = append(published, row.set.Rdata...)
-				}
-			}
-		})
-		if len(published) != 1 || published[0] != want {
-			t.Errorf("_mta-sts holds %v, want %s", published, want)
 		}
 	})
 }

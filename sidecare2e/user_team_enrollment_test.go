@@ -564,14 +564,22 @@ func userTeam3PreApprovedKeyInTheApp(t testing.TB, app *sdk.Sidecar, tag sidecar
 // Reads on another device that device let itself in under the key's Delegation, with the key's tag and nothing else.
 func userTeam3ObserveSelfAdmission(ctx context.Context, t testing.TB, observer *sidecar.ConfigClient, device *sidecart3.T3Sidecar, delegationId []byte, tag sidecar.Id) {
 	t.Helper()
-	sidecarId := device.Sidecar().Identity().SidecarId
+	core := device.Sidecar()
+	sidecarId := core.Identity().SidecarId
 	var row *bridge.SidecarRow
-	userRecoveryWait(ctx, t, device.Name+"'s own admission", func() (bool, error) {
+	userRecoveryWait(ctx, t, device.Name+"'s own admission in Ana's log", func() (bool, error) {
 		if err := observer.CatchUp(ctx); err != nil {
 			return false, err
 		}
 		row = observer.State().SidecarRow(sidecarId)
-		return row != nil && row.GetAdmittedAt() != 0 && device.Sidecar().Admitted(), nil
+		return row != nil && row.GetAdmittedAt() != 0, nil
+	})
+	// the device follows the log once its files are asked for, as the others do when they enroll
+	if replica, err := core.OpenMemberReplica(ctx); err != nil || replica == nil {
+		t.Fatalf("%s opens no files: %v", device.Name, err)
+	}
+	userRecoveryWait(ctx, t, device.Name+" to find itself admitted", func() (bool, error) {
+		return core.Admitted(), nil
 	})
 	if row.GetRevokedAt() != 0 || !bytes.Equal(row.GetDelegationId(), delegationId) ||
 		len(row.GetTagIds()) != 1 || !bytes.Equal(row.GetTagIds()[0], tag.Bytes()) || len(row.GetMemberId()) != 0 {
