@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bytes"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -59,6 +60,11 @@ func TestFreeGrantKindIsNamedOnlyWhereListed(t *testing.T) {
 		source, err := os.ReadFile(path)
 		if err != nil {
 			return err
+		}
+		// each form of the pattern holds one of these plain words, which are
+		// found much faster
+		if !bytes.Contains(source, []byte("GrantKindFree")) && !bytes.Contains(source, []byte("'free'")) && !bytes.Contains(source, []byte(`"free"`)) {
+			return nil
 		}
 		if !named.Match(source) {
 			return nil

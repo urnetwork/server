@@ -6,6 +6,7 @@
 package model
 
 import (
+	"bytes"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -25,6 +26,18 @@ var revokingStatementPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?is)\bdelete\s+from\s+network_client\b`),
 	regexp.MustCompile(`(?is)\bdelete\s+from\s+network(\s|$)`),
 	regexp.MustCompile(`(?is)\bupdate\s+network_user\b.*\bset\b.*\bcredential_change_time\s*=`),
+}
+
+// Whether source holds the plain words of any of the patterns. They are found
+// much faster than source is parsed and matched. A new pattern needs its words
+// here.
+func mayHoldRevokingStatement(source []byte) bool {
+	source = bytes.ToLower(source)
+	holds := func(word string) bool {
+		return bytes.Contains(source, []byte(word))
+	}
+	return holds("network_client") || holds("credential_change_time") ||
+		holds("delete") && holds("from") && holds("network")
 }
 
 // file:function (or file:const) -> the record writes it must call, or the
@@ -91,8 +104,15 @@ func TestEveryRevokingStatementWritesTheRevocationRecord(t *testing.T) {
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") || strings.HasPrefix(entry.Name(), "db_migrations") {
 			return nil
 		}
+		source, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if !mayHoldRevokingStatement(source) {
+			return nil
+		}
 		fileSet := token.NewFileSet()
-		file, err := parser.ParseFile(fileSet, path, nil, parser.SkipObjectResolution)
+		file, err := parser.ParseFile(fileSet, path, source, parser.SkipObjectResolution)
 		if err != nil {
 			return err
 		}

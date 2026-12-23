@@ -3,6 +3,7 @@
 package model
 
 import (
+	"bytes"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -51,6 +52,10 @@ func TestEveryApiKeyWriteOwesTheSecurityNotice(t *testing.T) {
 		source, err := os.ReadFile(path)
 		if err != nil {
 			return err
+		}
+		// the plain word is found much faster than the pattern that holds it
+		if !bytes.Contains(bytes.ToLower(source), []byte("account_api_key")) {
+			return nil
 		}
 		if count := len(write.FindAllIndex(source, -1)); 0 < count {
 			relativePath, err := filepath.Rel(root, path)
