@@ -113,10 +113,18 @@ func (self *userFind1Journey) search(ctx context.Context, t testing.TB, query *s
 func (self *userFind1Journey) shown(ctx context.Context, t testing.TB, query string, pageSize int32) []*userFindShown {
 	t.Helper()
 	shown := []*userFindShown{}
+	seen := map[string]bool{}
 	for _, hit := range self.search(ctx, t, &sdk.SidecarSearchQuery{Text: query, PageSize: pageSize, Remote: sdk.SidecarSearchRemoteOff}) {
-		switch {
-		case hit.RepoId == nil:
+		if hit.RepoId == nil {
 			t.Fatalf("a hit for %q names no repo", query)
+		}
+		// two copies of one message have a path each, so one listed twice is no copy
+		document := hit.RepoId.String() + ":" + hit.Path
+		if seen[document] {
+			t.Fatalf("the search for %q shows %q (%q) twice", query, hit.Path, hit.Title)
+		}
+		seen[document] = true
+		switch {
 		case hit.RepoId.String() == self.docs.id.String() || hit.RepoId.String() == self.code.id.String():
 			shown = append(shown, &userFindShown{name: hit.Path, hit: hit})
 		case strings.HasPrefix(hit.Path, "m/"):
@@ -126,10 +134,11 @@ func (self *userFind1Journey) shown(ctx context.Context, t testing.TB, query str
 	return shown
 }
 
-// The oracle: every file and message with each word of query in its name or text.
+// The oracle: every file and message with each word of query in its name or text. A message Dana sends herself stands in
+// her mailbox twice, as the copy she sent and as the one that came.
 func (self *userFind1Journey) scan(query string) []string {
 	names := []string{}
-	for _, held := range []map[string]string{self.docs.files, self.code.files, self.mail} {
+	for _, held := range []map[string]string{self.docs.files, self.code.files, self.mail, self.mail} {
 		for name, text := range held {
 			if !slices.ContainsFunc(strings.Fields(strings.ToLower(query)), func(word string) bool {
 				return !strings.Contains(strings.ToLower(name+"\n"+text), word)
@@ -196,13 +205,19 @@ func (self *userFind1Journey) searchEverything(ctx context.Context, t testing.TB
 			t.Fatalf("the typo's hit %q is %s for %q", item.name, item.hit.State, item.hit.Correction)
 		}
 	}
+	folders := []string{}
 	for _, item := range self.shown(ctx, t, "harbo", 50) {
-		self.open(ctx, t, item)
+		if folder := self.open(ctx, t, item); folder != "" {
+			folders = append(folders, folder)
+		}
+	}
+	if slices.Sort(folders); !slices.Equal(folders, []string{sidecar.MailFolderWordInbox, sidecar.MailFolderWordSent}) {
+		t.Fatalf("the message to herself was opened from %q, wanted the one that came and the copy she sent", folders)
 	}
 }
 
-// Dana opens a hit on her phone and reads what was written.
-func (self *userFind1Journey) open(ctx context.Context, t testing.TB, item *userFindShown) {
+// Dana opens a hit on her phone and reads what was written. The folder a message is in, "" for a file.
+func (self *userFind1Journey) open(ctx context.Context, t testing.TB, item *userFindShown) string {
 	t.Helper()
 	for _, repo := range []*userFindRepo{self.docs, self.code} {
 		if item.hit.RepoId.String() == repo.id.String() {
@@ -211,30 +226,35 @@ func (self *userFind1Journey) open(ctx context.Context, t testing.TB, item *user
 			} else {
 				showUserFind(userVariantPhone, "an opened hit", string(file.Data))
 			}
-			return
+			return ""
 		}
+	}
+	// m/<yyyymm>/<shard>/<message id>, which the mail list names <yyyymm>/<message id>
+	parts := strings.Split(item.hit.Path, "/")
+	if len(parts) != 4 {
+		t.Fatalf("the hit %q is at %q, no message's path", item.name, item.hit.Path)
 	}
 	inbox := self.phone.app.GetMail().Inbox()
-	answer, err := inbox.List(`{"folder":"inbox","limit":10}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := &userDecInbox{}
-	if err := json.Unmarshal([]byte(answer), page); err != nil || !page.Ok {
-		t.Fatalf("the phone's inbox answered %q: %v", answer, err)
-	}
-	for _, message := range page.Messages {
-		if message.Subject != item.name {
-			continue
+	for _, folder := range []string{sidecar.MailFolderWordInbox, sidecar.MailFolderWordSent} {
+		answer, err := inbox.List(fmt.Sprintf(`{"folder":%q,"limit":10}`, folder))
+		page := readUserDecInbox(t, "the phone's list of "+folder, answer, err)
+		if !page.Ok {
+			t.Fatalf("the phone's list of %s answered %q", folder, answer)
 		}
-		if read, err := inbox.Read(message.Id); err != nil || !strings.Contains(read, strings.TrimSpace(self.mail[item.name])) {
-			t.Fatalf("the phone opened the message %q as %q: %v", item.name, read, err)
-		} else {
+		for _, message := range page.Messages {
+			if message.Id != parts[1]+"/"+parts[3] {
+				continue
+			}
+			read, err := inbox.Read(message.Id)
+			if err != nil || message.Subject != item.name || !strings.Contains(read, strings.TrimSpace(self.mail[item.name])) {
+				t.Fatalf("the phone opened the message %q, %q in %s, as %q: %v", item.name, message.Subject, folder, read, err)
+			}
 			showUserFind(userVariantPhone, "an opened hit", read)
+			return folder
 		}
-		return
 	}
-	t.Fatalf("the phone's inbox does not hold %q", item.name)
+	t.Fatalf("neither the phone's inbox nor its sent mail holds %q at %q", item.name, item.hit.Path)
+	return ""
 }
 
 // Two searches with different words over one state ask the store the same, which is nothing about either. The apps' own

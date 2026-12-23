@@ -24,13 +24,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -50,53 +50,33 @@ const userFindAskedBarrier = "search.remote.asked"
 // How ur rg ends a search with no match, after ripgrep's own empty output.
 const userFindNoMatch = "exit 1 (no match)\n"
 
-// The contents the devices of this process opened, in order, and the repos they asked an indexer about. Safe for
-// concurrent use.
+// The contents the devices of this process opened, in order, and the repos they asked an indexer about, by the barriers
+// the world's own driver saw them pass. Safe for concurrent use.
 type userFindOpened struct {
-	stateLock sync.Mutex
-	keys      []string
-	asked     []string
+	barriers *sidecartest.BarrierDriver
 }
 
-// Watches every device of this process until the test ends.
-func watchUserFindOpened(t testing.TB) *userFindOpened {
-	t.Helper()
-	self := &userFindOpened{}
-	sidecar.SetTestHooks(&sidecar.TestHooks{Barrier: func(name string, key string) {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		switch name {
-		case userFindOpenedBarrier:
-			self.keys = append(self.keys, key)
-		case userFindAskedBarrier:
-			self.asked = append(self.asked, key)
+func (self *userFindOpened) keysAt(barrier string) []string {
+	keys := []string{}
+	for _, event := range self.barriers.Trace() {
+		if event.Kind == sidecartest.BarrierPassed && event.Name == barrier {
+			keys = append(keys, event.Key)
 		}
-	}})
-	t.Cleanup(func() { sidecar.SetTestHooks(nil) })
-	return self
+	}
+	return keys
 }
 
 // The first repo of each request to an indexer so far.
-func (self *userFindOpened) askedOf() []string {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return slices.Clone(self.asked)
-}
+func (self *userFindOpened) askedOf() []string { return self.keysAt(userFindAskedBarrier) }
 
 // Where the contents opened from now on begin.
-func (self *userFindOpened) mark() int {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return len(self.keys)
-}
+func (self *userFindOpened) mark() int { return len(self.keysAt(userFindOpenedBarrier)) }
 
 // Whether core's device opened content since mark.
 func (self *userFindOpened) has(core *sidecar.Sidecar, mark int, content string) bool {
 	header := fmt.Sprintf("blob %d\x00", len(content))
 	oid := sha1.Sum([]byte(header + content))
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return slices.Contains(self.keys[mark:], core.Identity().SidecarId.String()+":"+hex.EncodeToString(oid[:]))
+	return slices.Contains(self.keysAt(userFindOpenedBarrier)[mark:], core.Identity().SidecarId.String()+":"+hex.EncodeToString(oid[:]))
 }
 
 // Dana's devices for a case where an agent on each searches.
@@ -173,7 +153,7 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 	if _, err := exec.LookPath("rg"); err != nil {
 		t.Skip("requires ripgrep, the oracle of every rg call")
 	}
-	self := &userFindWorld{run: run, privacy: newUserVariantPrivacy(t), opened: watchUserFindOpened(t), git: git}
+	self := &userFindWorld{run: run, privacy: newUserVariantPrivacy(t), git: git}
 	sidecar.UseInferReleaseManifestForTest(t, newUserBotFileModel(t, nil).Manifest())
 	name := settings.Variant
 	if name == "" {
@@ -187,6 +167,7 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 	} else {
 		self.userVariantWorld = newUserVariantWorld(t, variant)
 	}
+	self.opened = &userFindOpened{barriers: self.World.T3().Net().Barriers()}
 	ctx, cancel := self.World.StepContext(t.Context(), settings.Timeout)
 	t.Cleanup(cancel)
 	version, err := exec.CommandContext(ctx, "rg", "--version").Output()
