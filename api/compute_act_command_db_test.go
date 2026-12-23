@@ -144,7 +144,8 @@ func TestComputeActsByTheOwnersAdminToken(t *testing.T) {
 			invoice, invoiceErr := sidecar.ComputeInvoiceCommand(id, sidecar.ComputeInvoiceAssets()[0], 5)
 			refund, refundErr := sidecar.ComputeRefundCommand(id, lotId)
 			redeem, opening, redeemErr := sidecar.ComputeRedeemCommand(id, code, rand.Reader)
-			for _, err := range []error{creditsErr, tierErr, invoiceErr, refundErr, redeemErr} {
+			accept, acceptErr := sidecar.ComputeAcceptTermsCommand(id, 3)
+			for _, err := range []error{creditsErr, tierErr, invoiceErr, refundErr, redeemErr, acceptErr} {
 				if err != nil {
 					tb.Fatal(err)
 				}
@@ -155,6 +156,7 @@ func TestComputeActsByTheOwnersAdminToken(t *testing.T) {
 				{command: invoice, run: `/compute/credits/crypto {"asset":"` + sidecar.ComputeInvoiceAssets()[0] + `","quantity":5}`},
 				{command: refund, run: `/compute/refund {"lot_id":"` + lotId.String() + `"}`},
 				{command: redeem, opening: opening, run: `/compute/promo/redeem {"code":"` + code + `"}`},
+				{command: accept, run: `/compute/terms {"clause":"web_search","version":3}`},
 			}
 		}
 

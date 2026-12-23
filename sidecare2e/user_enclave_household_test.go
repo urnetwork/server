@@ -230,13 +230,35 @@ func TestE2eUserEnc3(t *testing.T) {
 			t.Fatalf("continue the run in the enclave: %v\n%s", moved.err, moved.output)
 		}
 		there := runs[1]
+		// the phone opens the enclave again, and so shows the run another device started there
+		if err := phone.view.Manage(phone.harness); err != nil {
+			t.Fatalf("open the enclave again on the phone: %v", err)
+		}
 		phone.read[there] = 0
 		phone.follow(ctx, t)
-		think(parDeskText(&computetest.ScriptedMatch{UserText: recall}, "By two fingers."))
+		think(parDeskText(&computetest.ScriptedMatch{UserText: recall}, "By two fingers."), userEncReviewed(recall))
 		if turn := phone.ask(ctx, t, there, recall); turn.answer != "By two fingers." || !strings.Contains(phone.promptOf("tansy canary"), "two fingers") {
 			t.Errorf("the run continued in the enclave answered %q", turn.answer)
 		}
-		back := desk.cli.converse(ctx, []userFlAnswer{{question: "Start a new run here", reply: "y"}}, "harness", "continue", runs[2])
+		// The enclave holds the run while its agent is open, idle or not (QD-2094). So her desk names the holder, and she
+		// takes the run on from its last turn, a fork.
+		held := desk.cli.converse(ctx, nil, "harness", "continue", runs[2])
+		if want := "is live: device:" + target.SidecarId.String() + " holds it; fork it with --at"; held.err == nil || !strings.Contains(held.output, want) {
+			t.Errorf("the desk continued a run the enclave holds: %v\n%s", held.err, held.output)
+		}
+		theirs, err := sidecar.ParseId(runs[2])
+		if err != nil {
+			t.Fatal(err)
+		}
+		continues, err := desk.core.SessionContinue()
+		if err != nil {
+			t.Fatal(err)
+		}
+		last, err := continues.Plan(ctx, &sidecar.SessionContinueSpec{RunId: theirs})
+		if err != nil {
+			t.Fatalf("read the enclave's run at the desk: %v", err)
+		}
+		back := desk.cli.converse(ctx, []userFlAnswer{{question: "Start a new run here", reply: "y"}}, "harness", "continue", runs[2], "--at="+last.NodeId.String())
 		home := regexp.MustCompile(`agent (\S+) \(([0-9a-f-]+)\) runs ([0-9a-f-]+), continuing`).FindStringSubmatch(back.output)
 		if back.err != nil || home == nil {
 			t.Fatalf("continue the enclave's run at the desk: %v\n%s", back.err, back.output)
@@ -265,7 +287,6 @@ func TestE2eUserEnc3(t *testing.T) {
 			t.Error("the enclave holds no key of Dana's calendar link")
 		}
 		world.unmeasure(ctx, t, room)
-		admitted := time.Now()
 		world.requireStopTakesKeys(ctx, t, name, room, map[string]sidecar.Id{"vault": world.vaultId, "agents repo": me.AgentsRepoId}, func() {
 			const next, noted = "Note that the fitting is done.", "Noted."
 			desk.script(parDeskText(&computetest.ScriptedMatch{UserText: next}, noted))
@@ -274,6 +295,20 @@ func TestE2eUserEnc3(t *testing.T) {
 			}
 		})
 		stopped := time.Now()
+		// the enclave's hold on the run ends with it, and then her desk may simply go on
+		unread := ""
+		awaitPassiveVaultWithinT3(t, ctx, sidecar.DefaultHarnessSettings().SessionClaimDuration+30*time.Second, "the stopped enclave's run to be free", func(step context.Context) (bool, error) {
+			plan, err := continues.Plan(step, &sidecar.SessionContinueSpec{RunId: theirs})
+			if told := fmt.Sprint(err); err != nil && told != unread {
+				unread = told
+				t.Logf("the desk cannot read the stopped enclave's run yet: %s", told)
+			}
+			return err == nil && !plan.Live && plan.LiveUnknown == "", nil
+		})
+		free := desk.cli.converse(ctx, []userFlAnswer{{question: "Start a new run here", reply: "n"}}, "harness", "continue", runs[2])
+		if free.err != nil || !strings.Contains(free.output, "nothing was started") {
+			t.Errorf("continue the stopped enclave's run at the desk: %v\n%s", free.err, free.output)
+		}
 		offered := func(app *sdk.Sidecar) []string {
 			t.Helper()
 			shown, err := app.Calendar().LinksToReplace(fmt.Sprintf(`{"revoked_sidecar_id":%q,"revoked_at_ms":%d}`, target.SidecarId, stopped.UnixMilli()))
@@ -292,7 +327,7 @@ func TestE2eUserEnc3(t *testing.T) {
 		}
 
 		// Then she learns it was broken into, and says so. Both devices list what it could use and she must replace.
-		world.revokeCompromised(ctx, t, target.SidecarId, admitted.Add(-time.Hour))
+		userEncRevokeCompromised(ctx, t, desk, target.SidecarId)
 		for device, core := range map[string]*sidecar.Sidecar{"phone": world.phone.app.Core(), "desktop": desk.core} {
 			awaitPassiveVaultT3(t, ctx, "the "+device+" to read the compromise", func(step context.Context) (bool, error) {
 				row := core.ConfigFollower().Client().State().SidecarRow(target.SidecarId)

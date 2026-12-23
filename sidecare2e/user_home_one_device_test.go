@@ -27,8 +27,7 @@ const (
 	home1AgendaPath = "agenda.txt"
 	home1SessionId  = "home-1-session"
 	// where the seed may take the laptop down once more
-	home1CutCount = 3
-	home1Sender   = "rosa@sender.example"
+	home1CutCount = 2
 )
 
 // The answer of one sdk call that carries more than a result, or what it was refused with.
@@ -107,30 +106,9 @@ func homeNames(text string, id sidecar.Id) bool {
 	return strings.Contains(text, id.String()) || strings.Contains(text, sidecar.EvsKeyId(id))
 }
 
-// One of Sam's messages as her agent's mail tools show it.
-type homeMessage struct {
-	Id      string `json:"id"`
-	Repo    string `json:"repo"`
-	Subject string `json:"subject"`
-}
-
-// Her inbox through `ur mcp`.
-func listHomeMail(ctx context.Context, t testing.TB, native *userVariantNative) []*homeMessage {
-	t.Helper()
-	var page struct {
-		Messages   []*homeMessage `json:"messages"`
-		Unreadable int            `json:"unreadable"`
-	}
-	callHomeMcp(ctx, t, native, "mail_list", map[string]any{}, &page)
-	if page.Unreadable != 0 {
-		t.Fatalf("%d messages on the %s do not open", page.Unreadable, native.Name)
-	}
-	return page.Messages
-}
-
-// Turns mail on at the computer's terminal, and answers what a mail sender finds once the world serves the network's
-// mail records.
-func turnOnHomeMail(ctx context.Context, t testing.TB, world *userVariantWorld, native *userVariantNative) *WorldMailDns {
+// Turns mail on at the computer's terminal. Its `ur` takes mail from the internet once its new key has been out for ten
+// minutes (DESIGN.md 15.5), which is past a case's five: TestE2eUserHome1ReceivesMail has the message.
+func turnOnHomeMail(ctx context.Context, t testing.TB, native *userVariantNative) {
 	t.Helper()
 	terminal := native.Terminal(ctx, t, "mail", "enable")
 	terminal.Await("Turn mail on for your network?")
@@ -139,39 +117,10 @@ func turnOnHomeMail(ctx context.Context, t testing.TB, world *userVariantWorld, 
 	if words := terminal.Finish(); !strings.Contains(words, "mail is on for the network") {
 		t.Fatalf("ur mail enable does not say mail is on: %q", words)
 	}
-	status, receiving := "", false
-	defer func() {
-		if !receiving {
-			logUserStartSelectionHang(t, native.s5NativeUr)
-		}
-	}()
-	userRecoveryWait(ctx, t, "the "+native.Name+" to receive mail", func() (bool, error) {
+	userRecoveryWait(ctx, t, "the "+native.Name+" to say that mail is on", func() (bool, error) {
 		shown, err := native.run(ctx, "mail", "status")
-		if status = shown; err != nil {
-			return false, err
-		}
-		return strings.Contains(shown, "mail:       on") && strings.Contains(shown, "receiver:   receiving"), fmt.Errorf("ur mail status shows %q", status)
+		return err == nil && strings.Contains(shown, "mail:       on") && strings.Contains(shown, "receiver:   starting"), fmt.Errorf("ur mail status shows %q, %w", shown, err)
 	})
-	receiving = true
-	domain := inst7Label(ctx, t, world) + "." + strings.TrimSuffix(world.World.HostsSettings().DnsRoot, ".")
-	records, err := world.World.AwaitMailDns(ctx, domain, nil, nil)
-	if err != nil {
-		t.Fatalf("the network's mail records: %v\n%s", err, status)
-	}
-	return records
-}
-
-// A message from the internet to the network's own address, delivered once its receiver took it.
-func deliverHomeMail(ctx context.Context, t testing.TB, world *userVariantWorld, records *WorldMailDns, receiver *userVariantNative, subject string, body string) {
-	t.Helper()
-	to := "admin@" + records.Domain
-	if err := world.World.AwaitMailDelivery(ctx, &WorldMailDelivery{
-		Dns: records, From: home1Sender, To: []string{to},
-		Message: worldMailMessageBytes(home1Sender, to, subject, sidecar.NewId().String()+"@sender.example", body),
-	}, nil); err != nil {
-		status, statusErr := receiver.run(ctx, "mail", "status")
-		t.Fatalf("Rosa's message was not taken: %v\n%s %v\n%s", err, status, statusErr, receiver.recentLog())
-	}
 }
 
 // Claude Code on Sam's laptop, its recording turned on by `ur install`. Its hooks run as the installed config names
@@ -279,12 +228,8 @@ type home1Laptop struct {
 	*userStore1Journey
 	run     *userVariantRun
 	desktop *sdk.Sidecar
-	records *WorldMailDns
-	// the repo's branch, a file of it, what her agent wrote through its tools, what she asked her harness, and Rosa's
-	// message
-	head, body, agenda, prompt, subject, letter string
-	// the repo that holds her mailbox, known once a message is in it
-	mailbox sidecar.Id
+	// the repo's branch, a file of it, what her agent wrote through its tools and what she asked her harness
+	head, body, agenda, prompt string
 }
 
 // With chaos, the laptop loses its network and its daemon once, where the seed picks.
@@ -315,10 +260,11 @@ func (self *home1Laptop) restart(ctx context.Context, t testing.TB) {
 	laptop.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
 }
 
-// What Sam's record holds of what she typed to a harness, as record_query shows it.
-func (self *home1Laptop) record(ctx context.Context, t testing.TB) string {
+// What Sam's record holds of her harness sessions, as record_query shows it, and what of it are the prompts she typed. A
+// session's first prompt is its title too.
+func (self *home1Laptop) record(ctx context.Context, t testing.TB) (string, string) {
 	t.Helper()
-	shown, cursor := "", ""
+	shown, prompts, cursor := "", "", ""
 	for {
 		var page struct {
 			Rows []struct {
@@ -338,11 +284,23 @@ func (self *home1Laptop) record(ctx context.Context, t testing.TB) string {
 				t.Fatal(err)
 			}
 			shown += string(body) + "\n"
+			typed, err := json.Marshal(row.Body["prompts"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			prompts += string(typed) + "\n"
 		}
 		if cursor = page.NextCursor; cursor == "" {
-			return shown
+			return shown, prompts
 		}
 	}
+}
+
+// How many times the record holds what Sam asked her harness, as a prompt she typed.
+func (self *home1Laptop) askedCount(ctx context.Context, t testing.TB) int {
+	t.Helper()
+	_, prompts := self.record(ctx, t)
+	return strings.Count(prompts, self.prompt)
 }
 
 // Opens everything on the laptop, from its terminal, its agent's tools and its app.
@@ -365,24 +323,8 @@ func (self *home1Laptop) opens(ctx context.Context, t testing.TB, when string) {
 	if !strings.Contains(file.Content, strings.TrimSpace(self.agenda)) {
 		t.Errorf("%s the agent reads the agenda as %q", when, file.Content)
 	}
-	if count := strings.Count(self.record(ctx, t), self.prompt); count != 1 {
+	if count := self.askedCount(ctx, t); count != 1 {
 		t.Errorf("%s the record holds what Sam asked %d times", when, count)
-	}
-	messages := listHomeMail(ctx, t, laptop)
-	if len(messages) != 1 || !strings.Contains(messages[0].Subject, self.subject) {
-		t.Fatalf("%s the inbox shows %+v", when, messages)
-	}
-	mailbox, err := sidecar.ParseId(messages[0].Repo)
-	if err != nil {
-		t.Fatalf("%s the message names no repo: %v", when, err)
-	}
-	self.mailbox = mailbox
-	var letter struct {
-		Text string `json:"text"`
-	}
-	callHomeMcp(ctx, t, laptop, "mail_read", map[string]any{"id": messages[0].Id}, &letter)
-	if !strings.Contains(letter.Text, self.letter) {
-		t.Errorf("%s Rosa's message reads %q", when, letter.Text)
 	}
 	self.storage(ctx, t, when)
 
@@ -395,17 +337,6 @@ func (self *home1Laptop) opens(ctx context.Context, t testing.TB, when string) {
 		status.QueuedCount != 0 || status.MigrationPending || status.PairedCount != 0 {
 		t.Errorf("%s the app's storage screen reads %+v", when, status)
 	}
-	inbox := self.desktop.GetMail().Inbox()
-	userRecoveryWait(ctx, t, when+" Rosa's message in the app", func() (bool, error) {
-		listed, err := inbox.List(`{"folder":"all","limit":50}`)
-		page := readUserDecInbox(t, "the desktop app's inbox", listed, err)
-		index := slices.IndexFunc(page.Messages, func(message *sidecar.MailInboxMessage) bool { return message.Subject == self.subject })
-		if index < 0 {
-			return false, fmt.Errorf("the app's inbox shows %s", listed)
-		}
-		opened, err := inbox.Read(page.Messages[index].Id)
-		return err == nil && strings.Contains(opened, self.letter), err
-	})
 }
 
 // What Sam's terminal says of her storage: on this device, its size and the disk's room, and no quota.
@@ -485,16 +416,12 @@ func TestE2eUserHome1(t *testing.T) {
 		work.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 		sam.head = work.head(ctx, t)
 		userRecoveryWait(ctx, t, "the session in Sam's record", func() (bool, error) {
-			shown := sam.record(ctx, t)
-			return strings.Contains(shown, sam.prompt), fmt.Errorf("it holds %q", shown)
+			shown, prompts := sam.record(ctx, t)
+			return strings.Contains(prompts, sam.prompt), fmt.Errorf("it holds %q", shown)
 		})
 		sam.cut(ctx, t, 1)
 
-		// mail from the internet
-		sam.records = turnOnHomeMail(ctx, t, world, laptop)
-		sam.subject, sam.letter = privacy.Capture.CanaryText("a message's subject"), privacy.Capture.CanaryText("a message's text")
-		deliverHomeMail(ctx, t, world, sam.records, laptop, sam.subject, sam.letter)
-		sam.cut(ctx, t, 2)
+		turnOnHomeMail(ctx, t, laptop)
 		sam.opens(ctx, t, "with the network")
 
 		// the cable comes out, and the laptop starts again without it
@@ -517,7 +444,7 @@ func TestE2eUserHome1(t *testing.T) {
 		privacy.Check(ctx, t)
 
 		sam.arrangeClose(ctx, t, closing, map[string]string{
-			"committed file": sam.body, "commit message": message, "agent's file": sam.agenda, "request": sam.prompt, "message": sam.letter,
+			"committed file": sam.body, "commit message": message, "agent's file": sam.agenda, "request": sam.prompt,
 		}, offline)
 		closing.finish(ctx, t)
 		run.Complete()
@@ -533,7 +460,6 @@ func (self *home1Laptop) arrangeClose(ctx context.Context, t testing.TB, closing
 	for kind, text := range words {
 		closing.Plant(capture, kind, text)
 	}
-	closing.Plant(capture, "message subject", self.subject)
 	effects, screens := closing.Effects(), closing.Screens()
 	clone := self.clone(ctx, t, laptop)
 	for _, subject := range []string{words["commit message"], "Add the agenda", "Keep the plan"} {
@@ -543,21 +469,9 @@ func (self *home1Laptop) arrangeClose(ctx context.Context, t testing.TB, closing
 		output, err := clone.try(ctx, "log", "--all", "--format=%s")
 		return strings.Split(strings.TrimSpace(output), "\n"), err
 	})
-	effects.Did("message", self.subject)
-	effects.Read("message", func(ctx context.Context) ([]string, error) {
-		subjects := []string{}
-		for _, message := range listHomeMail(ctx, t, laptop) {
-			if strings.Contains(message.Subject, self.subject) {
-				subjects = append(subjects, self.subject)
-			} else {
-				subjects = append(subjects, message.Subject)
-			}
-		}
-		return subjects, nil
-	})
 	effects.Did("recorded request", "Sam's")
 	effects.Read("recorded request", func(ctx context.Context) ([]string, error) {
-		return slices.Repeat([]string{"Sam's"}, strings.Count(self.record(ctx, t), self.prompt)), nil
+		return slices.Repeat([]string{"Sam's"}, self.askedCount(ctx, t)), nil
 	})
 	screens.Showed(laptop.Name, "storage with the cable out", storage)
 	screens.Says(laptop.Name, "storage with the cable out", "On this device", " free")
@@ -572,27 +486,16 @@ func (self *home1Laptop) arrangeClose(ctx context.Context, t testing.TB, closing
 		return notes + agenda, err
 	})
 	screens.Says(laptop.Name, "notes", self.body, self.agenda)
-	screens.Reads(laptop.Name, "inbox", func(ctx context.Context) (string, error) {
-		shown := []string{}
-		for _, message := range listHomeMail(ctx, t, laptop) {
-			var letter struct {
-				Text string `json:"text"`
-			}
-			callHomeMcp(ctx, t, laptop, "mail_read", map[string]any{"id": message.Id}, &letter)
-			shown = append(shown, message.Subject, letter.Text)
-		}
-		return strings.Join(shown, "\n"), nil
+	screens.Reads(laptop.Name, "record", func(ctx context.Context) (string, error) {
+		shown, _ := self.record(ctx, t)
+		return shown, nil
 	})
-	screens.Says(laptop.Name, "inbox", self.subject, self.letter)
-	screens.Reads(laptop.Name, "record", func(ctx context.Context) (string, error) { return self.record(ctx, t), nil })
 	screens.Says(laptop.Name, "record", self.prompt)
 	closing.leaveOut("the island's log is on the laptop's `ur` alone, which verified it, and the case reads the harness session back through record_query itself",
 		sidecartest.CaseCheckRecord)
-	closing.keepsItsOwnStore(world.Network, []sidecar.Id{laptop.Binding.SidecarId}, sidecar.Id(self.repoId.Bytes()), self.mailbox)
+	closing.keepsItsOwnStore(world.Network, []sidecar.Id{laptop.Binding.SidecarId}, sidecar.Id(self.repoId.Bytes()))
 	ledger := closing.transferLedger(world.Network)
 	ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+world.Network.Name, world.Network.Name)
-	// Rosa's message came through the mail edges, which meter every network
-	ledger.DrawsAtLeast(sidecar.QuotaMeterMx+" "+world.Network.Name, world.Network.Name, int64(len(self.letter)))
 }
 
 // HOME-1's "A phone and a browser of the same account each hold an island of their own", its phone: Sam's phone and her

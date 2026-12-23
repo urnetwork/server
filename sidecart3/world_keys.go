@@ -276,6 +276,11 @@ func (self *t3WorldKeys) groupClient() (*sidecar.GkmGroupClient, error) {
 			upkeep.Refresh()
 		}
 	}
+	groupArgs.CheckReaderKey = func() {
+		if upkeep := upkeep(); upkeep != nil {
+			upkeep.CheckReaderKey()
+		}
+	}
 	groupArgs.ReaderRepoIds = self.readerRepoIds
 	group, err = sidecar.NewGkmGroupClient(groupArgs)
 	if err != nil {

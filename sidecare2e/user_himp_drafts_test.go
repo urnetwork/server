@@ -361,7 +361,7 @@ func (self *himp7Suite) report(t testing.TB, program sidecar.Id, ref *sidecar.Pr
 
 // See TestE2eUserHimp7.
 func testHimp7(t *testing.T) {
-	defer watchTmplHeap(t, "harnessAgent")()
+	defer watchTmplHeap(t, "templateEval", "harnessAgent", "privacyMatcher", "CaseClose", "foldRun", "Folder")()
 	const count = 36
 	qualification := qualifyUserReview(t, "HIMP-7", 3)
 	withHimp7Suite(t, "dana-himp-drafts", count, func(ctx context.Context, t testing.TB, world *himp7Suite, closing *caseClose) {
@@ -514,8 +514,9 @@ func testHimp7(t *testing.T) {
 		qualification.finish(t)
 	}, func(t testing.TB, world *tmplChecksWorld) {
 		// a busy host takes the 486 agents past the case's five minutes, which its close fails it for, and shows its other
-		// steps none the less
-		world.life, world.runWait = 18*time.Minute, 15*time.Minute
+		// steps none the less. The agents wait on the vault, not for a processor, and each batch for its last agent, so an
+		// arm's 108 work in two batches
+		world.life, world.runWait, world.parallel = 18*time.Minute, 15*time.Minute, 54
 	})
 }
 

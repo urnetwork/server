@@ -495,7 +495,7 @@ func (self *userFindAgent) ask(ctx context.Context, t testing.TB, calls ...*user
 	for index, call := range calls {
 		result := turn.call(t, ids[index])
 		if result.failed && !call.mayFail {
-			t.Fatalf("%s on the %s failed: %s", call.name, self.name, result.text)
+			t.Fatalf("%s %.300v on the %s failed: %s", call.name, call.args, self.name, result.text)
 		}
 		showUserFind(self.device, "its agent's work", result.text)
 		shown = append(shown, result)
@@ -936,6 +936,24 @@ func waitUserFind(ctx context.Context, t testing.TB, check func() error) error {
 func (self *userFindRepo) awaitIndexed(ctx context.Context, t testing.TB, agent *userFindAgent) {
 	t.Helper()
 	self.awaitWord(ctx, t, agent, userFindGuideWord)
+}
+
+// Waits until the index of a repo's one git push stands. It follows the push at once, in a push of its own to a ref beside
+// the branch.
+func (self *userFindWorld) awaitGitIndex(ctx context.Context, t testing.TB, repo *userFindRepo) {
+	t.Helper()
+	if err := waitUserFind(ctx, t, func() error {
+		listing, err := self.desk.core.EvsClient().Repo(repo.id).ListRefs(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if len(listing.Refs) != 2 {
+			return fmt.Errorf("the repo lists %d refs, wanted the branch and the index", len(listing.Refs))
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("wait for the index of what git pushed: %v", err)
+	}
 }
 
 // Waits until the device's index covers the head and finds word, which files of the repo hold. An rg there first tells

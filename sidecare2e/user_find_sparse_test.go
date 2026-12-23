@@ -1,9 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
 // FIND-3's sparse worktree: Dana clones only the docs of a repo at her laptop's terminal and on her phone's agent, and
-// `ur rg` searches the clone as if the whole checkout were there. It fetches the files its search has to read and leaves
-// the rest where they are. Nothing writes the index of a ref that git pushes to yet, so every unfetched path the
-// search's globs and ignore files leave in is a candidate here.
+// `ur rg` searches the clone as if the whole checkout were there. It fetches the candidates alone: the unfetched paths
+// that its globs and ignore files leave in and the repo's index cannot rule out. The rest stay where they are.
 
 package sidecare2e
 
@@ -27,6 +26,8 @@ const (
 	userFindSparsePrefix = "docs"
 	userFindSparseGuide  = "docs/guide.md"
 	userFindSparseCode   = "src/rs/one.rs"
+	// a file that holds none of the words the searches with a word look for: the index rules it out of each
+	userFindSparseRuledOut = "src/rs/two.rs"
 	// a file an ignore file of the part left out keeps from every search but one whose glob names it
 	userFindSparseSkipped = "src/skipped.rs"
 )
@@ -48,8 +49,9 @@ func runUserFind3SparseWorktree(t *testing.T, run *userVariantRun) {
 		world.phone.checkModel(t)
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "its agent's work", "fn parse_one() {}")
+		closing.Screens().Says(userFindDeskName, "its agent's work", "main -> main")
 		closing.Screens().Says(userVariantLaptop, "ur rg", "fn parse_one() {}")
-		world.finish(ctx, t, closing, &userFindClose{statements: world.statements("tree")})
+		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.tree}, statements: world.statements("tree")})
 		run.Complete()
 	})
 }
@@ -64,14 +66,14 @@ type userFind3SparseJourney struct {
 func (self *userFind3SparseJourney) push(ctx context.Context, t testing.TB) {
 	t.Helper()
 	files := map[string]string{
-		userFindSparseGuide:   "Ask " + self.privacy.Canary("guide") + " how fn parse_guide works.\n",
-		"docs/notes.md":       "Nothing to parse here.\n",
-		userFindSparseCode:    "fn parse_one() {}\n",
-		"src/rs/two.rs":       "fn unit_two() {}\n",
-		"src/go/main.go":      "package main\n\nfunc parse_go() {}\n",
-		"src/.ignore":         "skipped.rs\n",
-		userFindSparseSkipped: "fn parse_skipped() {}\n",
-		"vendor/dep.go":       "package dep\n\nfunc parse_vendored() {}\n",
+		userFindSparseGuide:    "Ask " + self.privacy.Canary("guide") + " how fn parse_guide works.\n",
+		"docs/notes.md":        "Nothing to parse here.\n",
+		userFindSparseCode:     "fn parse_one() {}\n",
+		userFindSparseRuledOut: "fn unit_two() {}\n",
+		"src/go/main.go":       "package main\n\nfunc parse_go() {}\n",
+		"src/.ignore":          "skipped.rs\n",
+		userFindSparseSkipped:  "fn parse_skipped() {}\n",
+		"vendor/dep.go":        "package dep\n\nfunc parse_vendored() {}\n",
 	}
 	paths := slices.Sorted(maps.Keys(files))
 	calls := []*userFindCall{userFindGit("init", self.tree.remote)}
@@ -83,7 +85,9 @@ func (self *userFind3SparseJourney) push(ctx context.Context, t testing.TB) {
 	if text := shown[len(shown)-1].text; !strings.Contains(text, "main -> main") {
 		t.Fatalf("the agent's push printed %q", text)
 	}
-	self.tree.files = files
+	for _, path := range paths {
+		self.tree.took(userFindDeskName, path, files[path], 1)
+	}
 }
 
 // Those of the repo's files that the clone at dir holds the content of, checked out or not: ur git keeps each blob as
@@ -123,6 +127,7 @@ func (self *userFind3SparseJourney) searchTerminal(ctx context.Context, t testin
 		}
 		return string(output)
 	}
+	self.awaitGitIndex(ctx, t, self.tree)
 	ur("git", "clone", "--sparse", userFindSparsePrefix, self.tree.remote, dir)
 	whole := self.tree.checkout(ctx, t)
 	check := func(want []string, args ...string) {
@@ -158,7 +163,7 @@ func (self *userFind3SparseJourney) searchTerminal(ctx context.Context, t testin
 	check(ignored, "-n", "parse_", "-g", "docs/**")
 	check(ignored, "--files")
 	// a glob that takes a file in goes before any ignore file
-	rust := append(slices.Clone(ignored), userFindSparseCode, "src/rs/two.rs", userFindSparseSkipped)
+	rust := append(slices.Clone(ignored), userFindSparseCode, userFindSparseSkipped)
 	check(rust, "-n", userFindFnPattern, "-g", "*.rs")
 	check(rust, "-n", "no such word anywhere", "-t", "rust")
 	every := append(slices.Clone(rust), "src/go/main.go", "vendor/dep.go")
@@ -180,6 +185,9 @@ func (self *userFind3SparseJourney) searchTerminal(ctx context.Context, t testin
 	writeUserFindFile(t, dir, userFindSparseGuide, edited)
 	writeUserFindFile(t, whole, userFindSparseGuide, edited)
 	check(every, "-n", userFindFnPattern)
+	every = append(every, userFindSparseRuledOut)
+	slices.Sort(every)
+	check(every, "-n", "unit_two")
 }
 
 // The phone's agent clones the docs alone and searches its clone with rg.

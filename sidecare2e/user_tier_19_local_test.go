@@ -157,6 +157,8 @@ func TestE2eUserTier19Local(t *testing.T) {
 
 		// What his money does takes his own sign-in, since api knows none of his devices.
 		checkTier19OwnersMoney(ctx, t, world, env, stripe)
+		// PAY-2's clause, on a Pro network that keeps its own log
+		checkUserPay2OwnersTerms(ctx, t, world)
 
 		// Each device was admitted once, the write is one version, his log holds what his devices signed and no more, his
 		// balance paid for no transfer, and URnetwork's stores hold no object, log, repo or key of his.

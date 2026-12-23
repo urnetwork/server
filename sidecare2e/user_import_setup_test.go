@@ -251,8 +251,9 @@ func TestE2eUserImp4Phases(t *testing.T) {
 		if ran := world.ran(t, stack.Name, "setup"); ran != 0 {
 			t.Errorf("the changed tree's setup ran %d times", ran)
 		}
-		if names := world.importNames(ctx, t); slices.Contains(names, "stack-link") {
-			t.Errorf("the failed Get is listed: %q", names)
+		// its approval was spent, so it has a page of its own that says where it failed, with nothing to talk to
+		if failed := world.installed(t, "stack-link"); failed.Phase != "failed" || failed.Live == nil || failed.Live.SetupStep != "source" || failed.Live.Talk {
+			t.Errorf("the failed Get's page reads %s: %+v", failed.Phase, failed.Live)
 		}
 		for _, made := range world.everyRoom() {
 			if made != room && made != hooked && made.room.state() != "deleted" {
@@ -396,12 +397,13 @@ func TestE2eUserImp5Wake(t *testing.T) {
 		if third != second && third.current() != nil {
 			t.Error("a harness started from another snapshot")
 		}
-		// the page and the terminal say why, with Retry, however often they are read
+		// the page and the terminal say why, with Retry and, as the snapshot is what failed, Set up again beside it (§43.9),
+		// however often they are read
 		const says = "The snapshot could not be verified."
 		for range 2 {
 			page := world.installed(t, pack.Name)
 			if page.Phase != "failed" || page.Live == nil || page.Live.SetupStep != "snapshot" || page.Live.Log != says || page.Live.Talk ||
-				len(page.Live.Actions) != 1 || page.Live.Actions[0].Action != "retry" {
+				len(page.Live.Actions) != 2 || page.Live.Actions[0].Action != "retry" || page.Live.Actions[1].Action != "setup" {
 				t.Fatalf("after a refused snapshot the import's page reads %s, %+v", page.Phase, page.Live)
 			}
 		}

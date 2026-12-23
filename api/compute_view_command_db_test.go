@@ -26,8 +26,8 @@ import (
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 )
 
-// On Community, and on a Pro network whose log is on its own devices, the owner's admin token reads the spend, the charges
-// and a statement, each one command, and its replay gets the first answer again, spending no second use. The token is
+// On Community, and on a Pro network whose log is on its own devices, the owner's admin token reads the spend, the charges,
+// a statement and the compute terms, each one command, and its replay gets the first answer again, spending no second use. The token is
 // refused, spending nothing, for a command that names another network, a person who does not own the network, a token
 // short of the all scope, and a network on a compute plan, whose devices read the views themselves; and for a body its
 // consent would not have shown.
@@ -117,10 +117,11 @@ func TestComputeViewsReadByTheCommunityOwnersAdminToken(t *testing.T) {
 			spend, spendErr := sidecar.ComputeSpendCommand(sidecar.Id(id), sidecar.ComputeSpendByModel)
 			charges, chargesErr := sidecar.ComputeChargesCommand(sidecar.Id(id), "")
 			statement, statementErr := sidecar.ComputeStatementCommand(sidecar.Id(id), now.Format("2006-01"))
-			if spendErr != nil || chargesErr != nil || statementErr != nil {
-				t.Fatal(spendErr, chargesErr, statementErr)
+			terms, termsErr := sidecar.ComputeTermsCommand(sidecar.Id(id))
+			if spendErr != nil || chargesErr != nil || statementErr != nil || termsErr != nil {
+				t.Fatal(spendErr, chargesErr, statementErr, termsErr)
 			}
-			return []*sidecar.AdminCommand{spend, charges, statement}
+			return []*sidecar.AdminCommand{spend, charges, statement, terms}
 		}
 		reads := commandsOf(networkId)
 		for i, command := range append(reads, commandsOf(localId)...) {

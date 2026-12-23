@@ -15,6 +15,7 @@ import (
 	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/model"
 )
 
@@ -327,6 +328,29 @@ func TestComputeUsdcRequestPruneOnT3(t *testing.T) {
 		}
 		if rows := remaining(); len(rows) != 2 || !rows[open] || !rows[unreflected] {
 			t3.t.Fatalf("after the second cutoff the rows %v remain", rows)
+		}
+
+		// the daily job's step (compute_reconcile): every batch of the rows past the ledger's ChargeRetention, a row a
+		// statement, and none a day before
+		more := []operator.Id{sidecar.NewId(), sidecar.NewId(), sidecar.NewId()}
+		for _, requestId := range more {
+			if err := model.ComputeUsdcReserve(t3.env, t3.ctx, account, requestId, 1, now,
+				func(model.ComputeUsdcAccountState) error { return nil }); err != nil {
+				t3.t.Fatal(err)
+			}
+			if err := model.ComputeUsdcRelease(t3.env, t3.ctx, account, requestId, now); err != nil {
+				t3.t.Fatal(err)
+			}
+		}
+		settings := model.DefaultComputeLedgerSettings()
+		settings.RecoverBatchRowCount = 1
+		for _, c := range []struct {
+			at   time.Time
+			want int64
+		}{{now.Add(settings.ChargeRetention - 24*time.Hour), 0}, {now.Add(settings.ChargeRetention + time.Second), 3}} {
+			if deleted, err := controller.ComputeUsdcRequestsPrune(t3.env, t3.ctx, settings, c.at); deleted != c.want || err != nil {
+				t3.t.Fatalf("the daily prune at %s deleted %d, %v, want %d", c.at, deleted, err, c.want)
+			}
 		}
 		if held := t3.queryInt(`SELECT held_units FROM compute_usdc_account`); held != 8 {
 			t3.t.Fatalf("account holds %d units after the prunes", held)

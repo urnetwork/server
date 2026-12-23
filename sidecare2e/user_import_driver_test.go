@@ -492,7 +492,8 @@ func TestE2eUserImp7Driven(t *testing.T) {
 			!maps.Equal(page.Live.Commands, userImportStackCommands) {
 			t.Fatalf("the page of %s offers %s", stack, userBot4Json(t, page.Live))
 		}
-		talking := &userBot5Device{app: world.desk.app, core: desk, view: userBot4PhoneView(t, world.desk.app), id: desk.Identity().SidecarId, changed: make(chan struct{})}
+		talking := &userBot5Device{app: world.desk.app, core: desk, view: userBot4PhoneView(t, world.desk.app), id: desk.Identity().SidecarId,
+			harness: phone.harness, changed: make(chan struct{})}
 		heard := talking.view.AddListener(talking)
 		t.Cleanup(heard.Close)
 		talk := talking.view
