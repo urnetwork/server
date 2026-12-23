@@ -46,11 +46,13 @@ Two differences from `go test` remain. The binaries are built with `-vet=off` an
 
 Each shard is sent only the binaries its own phases use.
 
+DUE-27 and DUE-28 run a repository's own Go tests with the release in `UR_E2E_GO_ROOT`, another of those inputs, which `testdata/due27/build.sh` makes from this host's own release.
+
 SITE-3's desktop is the `ur` of `UR_SITE3_UR`, another of those inputs, whose local model the case scripts. `testdata/native_model/build.sh` builds it.
 
 A phase tagged `sidecar_page_console` imports the SDK's nested `sdk/js` module, which the server's `go.mod` does not require. The driver builds it with `-modfile` and a copy of `go.mod` that adds the module and what only it requires.
 
-SITE-7 reads ur.io twice, before and after its number is measured, from the folder `UR_SITE7_SITE`, which `testdata/site7/stage.sh` builds with no download and `--inputs` hands over. SITE-5 and SITE-6 open the page of SITE-1's `UR_E2E_PAGE`.
+SITE-7 reads ur.io twice, before and after its number is measured, from the folder `UR_SITE7_SITE`, which `testdata/site7/stage.sh` builds with no download and `--inputs` hands over. SITE-5, SITE-6, HUMAN-10's and IMP-1's journeys at ur.io open the page of SITE-1's `UR_E2E_PAGE`.
 
 `--unoptimized` builds the largest packages without optimization. It takes a quarter of the time on a shared development machine and makes the tests slower, so leave it off when a time or memory bound is what you are checking. `campaign.json` records the flags.
 

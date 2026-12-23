@@ -267,7 +267,9 @@ func (self *programWorld) awaitTool(ctx context.Context, t testing.TB, callId st
 	var id string
 	var isError bool
 	if !event.Decode("toolCallId", &id) || !event.Decode("isError", &isError) || id != callId || isError != failed {
-		t.Fatalf("tool %s ended with error %v, want %s with %v", id, isError, callId, failed)
+		var answer json.RawMessage
+		event.Decode("result", &answer)
+		t.Fatalf("tool %s ended with error %v, want %s with %v: %s", id, isError, callId, failed, answer)
 	}
 }
 
