@@ -113,7 +113,7 @@ func TestComputeEnclaveCapCountsWhatStandsBesideIt(t *testing.T) {
 		first, second := server.NewId(), server.NewId()
 		line := func(own server.Id, beside ...sidecar.Id) []*model.ComputeBudgetLine {
 			day := computeT3DayLine(own, model.ComputeBudgetTagged, computeT3Usd(5))
-			day.BesideIds = beside
+			day.Beside = &model.ComputeBudgetBeside{SubjectIds: beside}
 			return []*model.ComputeBudgetLine{day}
 		}
 		want := func(label string, got *model.ComputeHoldResult, outcome model.ComputeHoldOutcome) {
