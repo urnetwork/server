@@ -195,6 +195,7 @@ func TestMigrationCurrentSuffixContractsEmitInVersionOrder(t *testing.T) {
 		feedbackTriageMigrationContracts(),
 		mailPolicyMigrationContracts(),
 		mailObservationMigrationContracts(),
+		servicesInquiryMigrationContracts(),
 	))
 	linked = slices.DeleteFunc(linked, func(contract snMainnetMigrationContract) bool {
 		return contract.artifact.requiredVersion <= registered
