@@ -138,6 +138,12 @@ func (self *userImportRoomWorld) requireGone(ctx context.Context, t testing.TB, 
 	if room.kept() {
 		t.Fatal("the removed import's snapshot still stands")
 	}
+	if room.product != nil {
+		// the product's rooms keep it in her vault
+		if archives, err := self.productArchives(ctx, target.EnclaveId.String()); err != nil || len(archives) != 0 {
+			t.Fatalf("Dana's vault still holds %d archives of the removed import: %v", len(archives), err)
+		}
+	}
 	record := self.enclaves.record(ctx, self.desk.core.Identity().NetworkId, target)
 	if record != nil && !record.VmGone {
 		t.Fatalf("the broker still holds a machine for the removed import: %+v", record)
