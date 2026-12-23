@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// TEE-12: the places sidecar never pays for work in, by a seller's own word, and the seller's written commitment to keep
-// its hosts out of them.
+// TEE-12: the places sidecar never pays for work in, by a seller's own word or a custodian's evidence, and the seller's
+// written commitment to keep its hosts out of them.
 package sidecare2e
 
 import (
@@ -10,15 +10,18 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
+	"github.com/urnetwork/sidecar/sidecartest/fault"
 	"github.com/urnetwork/sidecar/work"
 )
 
@@ -124,7 +127,8 @@ func (self *userTeePerson) requireExcluded(ctx context.Context, running *userTee
 }
 
 // The seller as the broker's hourly read finds it: what it serves now, its own word for where, at the price URnetwork
-// pays. No build reads a catalog from Chutes yet, so the read is the one part of the hour a stand-in answers.
+// pays. Chutes' own catalog read refuses every answer until its format is known, so the read is the one part of the hour
+// a stand-in answers.
 type userTeeListedSeller struct {
 	computeservice.ComputeProviderBase
 	models func() []*computeservice.ComputeProviderModel
@@ -370,9 +374,36 @@ func TestE2eUserTee12(t *testing.T) {
 	})
 }
 
-// TEE-12's step 3: a named custodian in a country of concern.
+// TEE-12's step 3: a named custodian in a country of concern. The one custodian a device reads evidence of is Google Cloud
+// in the person's own project (DESIGN-COMPUTE §11.3), so it is her enclave there that is refused, by the rule and with
+// evidence as sound as that of the one admitted elsewhere. No inference seller's custodian can be read yet.
 func TestE2eUserTee12Custodian(t *testing.T) {
-	t.Skip("not run: no device takes custody evidence. AttestVerifier's custody verifier is nil in every build (DESIGN-COMPUTE §19 holds " +
-		"attest-m15-02, ctest-m15-01 and infer-m15-02), so no custodian and no place it is in is ever read, and none can be refused for it. " +
-		"The refusal itself, inferTeeCustody.refusal, is held by sidecar's TestTeePlacementExcludedPlace")
+	const checkpointCount = 2
+	qualification := readUserTeeQualification(t, "TEE-12")
+	restartAt := -1
+	if qualification != nil {
+		if qualification.chaos {
+			seed, err := strconv.ParseUint(qualification.seed, 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restartAt = int(seed % checkpointCount)
+			qualification.faults = 1
+		}
+		qualification.completed = true
+	}
+	// last of the cleanups, so that what the shared close finds withholds it
+	t.Cleanup(func() { qualification.report(t) })
+	closing := newCaseClose(t, "TEE-12", nil)
+	closing.leaveOut("the schedule reads the refusal and the admitted machine's card and list themselves (fault.Tee12CustodianPlace)", sidecartest.CaseCheckScreen)
+	closing.leaveOut("the schedule holds the cloud to delete only what she asked for or her device refused (FI-2/cloud-enclave-unknown)", sidecartest.CaseCheckOnce)
+	closing.leaveOut("no step makes a paid call: a cloud bills its own account, and the refused machine is deleted", sidecartest.CaseCheckMoney)
+	closing.leaveOut("no step reads her record: TestE2eUserTee12 reads it", sidecartest.CaseCheckRecord)
+	closing.leaveOut("a schedule's Net has no World to scan: TestE2eUserTee6OwnCloudRow scans one in which she makes an enclave in her own cloud",
+		sidecartest.CaseCheckPrivacy, sidecartest.CaseCheckMetadata)
+	closing.TurnOn(sidecartest.CaseCheckSurprises, sidecartest.CaseCheckLeftovers, sidecartest.CaseCheckBounds, sidecartest.CaseCheckReplay)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		sidecart3.Run(t, func(net *fault.Net) *fault.Schedule { return fault.Tee12CustodianPlace(net, restartAt) }, nil)
+		closing.CheckWorld(t.Context())
+	})
 }
