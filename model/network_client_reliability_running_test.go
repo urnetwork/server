@@ -175,6 +175,10 @@ func TestReliabilityRunningRecomputeCadence(t *testing.T) {
 		degradedClassificationVersion:           reliabilityDegradedClassificationVersion,
 		degradedClassificationWriteTokenPresent: true,
 	}
+	// seven days wide, so a day's step still overlaps it
+	networkBase := base
+	networkBase.maxBlockNumber = networkBase.minBlockNumber + int64(7*24*time.Hour/ReliabilityBlockDuration)
+	networkBase.lastRecomputeBlock = networkBase.maxBlockNumber
 	legacyClassification := base
 	legacyClassification.degradedClassificationVersion = 0
 	missingWriterToken := base
@@ -198,10 +202,10 @@ func TestReliabilityRunningRecomputeCadence(t *testing.T) {
 		{name: "just below client cadence rolls", prev: base, newMin: 1000 + clientBlockCount - 1, newMax: 2000 + clientBlockCount - 1, reanchorBlockCount: clientBlockCount, periodicReanchorAllowed: true},
 		{name: "client cadence boundary reanchors when quiet", prev: base, newMin: 1000 + clientBlockCount, newMax: 2000 + clientBlockCount, reanchorBlockCount: clientBlockCount, periodicReanchorAllowed: true, recompute: true},
 		{name: "client cadence boundary defers during maintenance", prev: base, newMin: 1000 + clientBlockCount, newMax: 2000 + clientBlockCount, reanchorBlockCount: clientBlockCount, deferred: true},
-		{name: "the network window rolls past the client cadence", prev: base, newMin: 1000 + clientBlockCount, newMax: 2000 + clientBlockCount, reanchorBlockCount: networkBlockCount, periodicReanchorAllowed: true},
-		{name: "just below network cadence rolls", prev: base, newMin: 1000 + networkBlockCount - 1, newMax: 2000 + networkBlockCount - 1, reanchorBlockCount: networkBlockCount, periodicReanchorAllowed: true},
-		{name: "network cadence boundary reanchors when quiet", prev: base, newMin: 1000 + networkBlockCount, newMax: 2000 + networkBlockCount, reanchorBlockCount: networkBlockCount, periodicReanchorAllowed: true, recompute: true},
-		{name: "no cadence never reanchors for age", prev: base, newMin: 1000 + networkBlockCount, newMax: 2000 + networkBlockCount, periodicReanchorAllowed: true},
+		{name: "the network window rolls past the client cadence", prev: networkBase, newMin: networkBase.minBlockNumber + clientBlockCount, newMax: networkBase.maxBlockNumber + clientBlockCount, reanchorBlockCount: networkBlockCount, periodicReanchorAllowed: true},
+		{name: "just below network cadence rolls", prev: networkBase, newMin: networkBase.minBlockNumber + networkBlockCount - 1, newMax: networkBase.maxBlockNumber + networkBlockCount - 1, reanchorBlockCount: networkBlockCount, periodicReanchorAllowed: true},
+		{name: "network cadence boundary reanchors when quiet", prev: networkBase, newMin: networkBase.minBlockNumber + networkBlockCount, newMax: networkBase.maxBlockNumber + networkBlockCount, reanchorBlockCount: networkBlockCount, periodicReanchorAllowed: true, recompute: true},
+		{name: "no cadence never reanchors for age", prev: networkBase, newMin: networkBase.minBlockNumber + networkBlockCount, newMax: networkBase.maxBlockNumber + networkBlockCount, periodicReanchorAllowed: true},
 		{name: "backward max ignores maintenance", prev: base, newMin: 999, newMax: 1999, recompute: true},
 	}
 	for _, test := range tests {
