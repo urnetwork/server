@@ -6,8 +6,8 @@
 // through a proxy that tunnels to the hosts Sidecar publishes and refuses any other. The vendor leaves a one-use auth key
 // in the file the commit names, and the committed SessionStart hook does the rest.
 //
-// A tagged device cannot admit itself with a pre-approved key yet (ErrSidecarEnrollBundle), so Dana's first device signs
-// each VM's admission. A VM ends with its vendor: the stock daemon says no goodbye, and the service reaps its client.
+// No app makes a pre-approved key yet (sdk/sidecar_team_actions.go), so Dana's first device signs each VM's admission. A VM
+// ends with its vendor: the stock daemon says no goodbye, and the service reaps its client.
 
 package sidecare2e
 
@@ -98,7 +98,7 @@ func runRec7(t *testing.T, run func(ctx context.Context, t testing.TB, world *re
 		home := &computetest.FakeHomeArgs{Path: []string{"/usr/bin", "/bin"}, Harnesses: []*computetest.FakeHomeHarness{
 			{Name: "claude", Form: computetest.FakeHomeNative, Version: "2.1.40", Configured: true},
 		}}
-		world := &rec7World{rec6World: &rec6World{inst1World: newInst1World(t.Context(), t, qualification, closing, home, binary),
+		world := &rec7World{rec6World: &rec6World{inst1World: newInst1World(t.Context(), t, qualification, closing, home, binary, rec6Phone),
 			settings: defaultRec6Settings(), harness: rec6Harnesses(), dana: newCasePerson(closing, "dana", nil)}, limits: defaultRec7Settings()}
 		world.devices, world.writers = map[sidecar.Id]string{}, map[sidecar.Id]bool{}
 		ctx, cancel := world.World.StepContext(t.Context(), world.limits.CaseTimeout)
