@@ -4,8 +4,8 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2504,9 +2504,15 @@ func (self *dueHostWorld) checkRecord(ctx context.Context, t testing.TB, reader 
 	}
 	var text strings.Builder
 	for i, call := range calls {
-		digest, err := sidecar.SessionRequestSha256Of(call.Request)
-		if err != nil || digest != rebuilt[i].RequestSha256 {
-			t.Fatalf("signed call %d is not the request the model was sent (%v): %s", i+1, err, dueRequestDifference(digest, call.Request, rebuilt, i))
+		// The signed digest names a large part by its reference. The rebuilt
+		// request has each such part put back and checked, as the model read it.
+		sent, sentErr := json.Marshal(call.Request)
+		signed, signedErr := json.Marshal(rebuilt[i].Request)
+		if err := errors.Join(sentErr, signedErr); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(sent, signed) {
+			t.Fatalf("signed call %d is not the request the model was sent: %s", i+1, dueFirstDifference(sent, signed))
 		}
 		if view.Calls[i].Body.GetReportedMicroUsd() != 0 {
 			t.Fatalf("local call %d was charged", i+1)
@@ -2524,23 +2530,14 @@ func (self *dueHostWorld) checkRecord(ctx context.Context, t testing.TB, reader 
 	}
 }
 
-// How a request the model was sent differs from the signed one at index: which
-// signed call holds it instead, or the first place where the two part.
-func dueRequestDifference(digest [sha256.Size]byte, sent *sidecar.InferRequest, rebuilt []*sidecar.SessionRebuilt, index int) string {
-	if other := slices.IndexFunc(rebuilt, func(call *sidecar.SessionRebuilt) bool { return call.RequestSha256 == digest }); 0 <= other {
-		return fmt.Sprintf("it is signed call %d", other+1)
-	}
-	sentText, sentErr := json.Marshal(sent)
-	signedText, signedErr := json.Marshal(rebuilt[index].Request)
-	if err := errors.Join(sentErr, signedErr); err != nil {
-		return err.Error()
-	}
+// Where the request the model was sent and the signed one first part.
+func dueFirstDifference(sent, signed []byte) string {
 	at := 0
-	for at < min(len(sentText), len(signedText)) && sentText[at] == signedText[at] {
+	for at < min(len(sent), len(signed)) && sent[at] == signed[at] {
 		at += 1
 	}
 	around := func(text []byte) []byte { return text[max(at-100, 0):min(at+300, len(text))] }
-	return fmt.Sprintf("no signed call holds it; from byte %d, sent %q, signed %q", at, around(sentText), around(signedText))
+	return fmt.Sprintf("from byte %d, sent %q, signed %q", at, around(sent), around(signed))
 }
 
 // An overrun away from the critical path: the fit holds, so nothing is cut
