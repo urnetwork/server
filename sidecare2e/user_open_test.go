@@ -2072,7 +2072,7 @@ func TestE2eUserOpen10(t *testing.T) {
 		phoneCore := stack.phone.app.Core()
 		notes.awaitReader(ctx, t, stack, "phone", phoneCore)
 		address := notes.address(open6Path)
-		record := &open10Record{stack: stack, notes: notes, seen: map[sidecar.Id]bool{}}
+		record := &open10Record{stack: stack, notes: notes, seen: map[sidecar.Id]bool{}, copies: map[open10Place]int{}}
 		lines := &open10Lines{lines: map[string][]string{}}
 		// nothing the phone keeps for itself holds the file in the clear, a copy for the sheet included
 		stack.privacy.AddDirectory(sidecartest.PrivacyClassStore, stack.phone.settings.StateDir)
@@ -2258,7 +2258,7 @@ func TestE2eUserOpen10(t *testing.T) {
 		laptop.awaitWork(ctx, t, stack, 0)
 		stack.closeAgents()
 		private := []string{"Three desks for the new studio.", "Two rooms on the north side.", strings.TrimSpace(open10LogLine)}
-		record.end(ctx, t, private...)
+		record.end(ctx, t, place, private...)
 		place.Screens().Says(open6Phone, open6EditorShown, "Three desks for the new studio.")
 		place.Screens().Says(open6Laptop, open6TerminalShown, "Export to ["+offered+"] ", "Replace "+offered+"? [y/N] ")
 		place.private(t, private...)
