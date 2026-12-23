@@ -37,6 +37,9 @@ const (
 	userMail7LargePushCount = 667
 	// how many drives' writes the evs block is allotted
 	userMail7LargeDriveCount = 100
+	// what a relay may carry for each message where a home store has no direct path: its entry, record and key slot on
+	// the way there, and the same with their proofs on the way back
+	userMail7LargeRelayByteCount = 16 * 1024
 )
 
 // The numbered old message, oldest first from 1.
@@ -146,6 +149,8 @@ func runUserMail7LargeMailbox(t *testing.T) {
 	t.Helper()
 	run := newUserVariantRun(t, "MAIL-7", userVariantHosted, userVariantStore)
 	closing := newCaseClose(t, "MAIL-7", nil)
+	// the mailbox itself goes to the store and comes back
+	closing.settings.RelayMostByteCount = userMail7LargeCount * userMail7LargeRelayByteCount
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		home := openUserMail7Home(t, run, closing, privacy)
