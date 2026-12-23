@@ -13,7 +13,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -1213,7 +1212,7 @@ func (self *userTeam4Flows) requireNoReturn(ctx context.Context, t testing.TB, d
 	}
 }
 
-// Fay signs the first half of suspending Ben's laptop and is then removed from the admins by two of the others. Ana's
+// Fay signs the first half of suspending Ben's laptop and is then removed from the admins by Ana and Ben. Ana's
 // signature on what Fay left does not complete it: Fay's no longer counts. Nor can Fay's phone save rules.
 func (self *userTeam4Narrow) checkLeftSignature(ctx context.Context, t testing.TB) {
 	t.Helper()
@@ -1221,32 +1220,36 @@ func (self *userTeam4Narrow) checkLeftSignature(ctx context.Context, t testing.T
 	suspendId := sidecar.NewId()
 	_, leftId := proposeUserTeam4Authority(ctx, t, self.team, self.fayPhone, bridge.SignedType_SIGNED_SUSPEND, &bridge.Suspend{Subject: laptopId.Bytes(), SuspendId: suspendId.Bytes()})
 
-	set := self.adminSet(self.ben, self.gus)
-	nonce := make([]byte, 16)
-	if _, err := rand.Read(nonce); err != nil {
+	// Ana's device proposes it, and Ben reads it and signs on his laptop
+	proposed, err := self.ana.Sidecar().ChangeMemberRole(ctx, &sidecar.MemberRoleArgs{
+		MemberId: self.fay.MemberId, Role: bridge.MemberRole_MEMBER_ROLE_MEMBER, Origin: sidecar.SidecarActConfirmed,
+	})
+	if err != nil || proposed.Entry != nil || len(proposed.ProposalId) == 0 || proposed.Plan.Signatures != 2 {
+		t.Fatalf("Ana proposes the admins without Fay: %+v, %v", proposed, err)
+	}
+	if role := self.ana.Follower().Client().State().Member(self.fay.MemberId).GetRole(); role != bridge.MemberRole_MEMBER_ROLE_ADMIN {
+		t.Fatalf("Ana's signature alone made Fay %s", role)
+	}
+	proposalId := hex.EncodeToString(proposed.ProposalId)
+	userRecoveryWait(ctx, t, "Ana's proposal on Ben's laptop", func() (bool, error) {
+		return strings.Contains(self.benLaptop.Terminal(ctx, t, "approve").Finish(), proposalId), nil
+	})
+	approving := self.benLaptop.Terminal(ctx, t, "approve", proposalId)
+	approving.Await("[y/N] ")
+	approving.Answer("yes")
+	words := approving.Finish()
+	if !strings.Contains(words, fmt.Sprintf("member %s from admin to member", self.fay.MemberId)) ||
+		!strings.Contains(words, "signed so far by "+self.team.Owner.MemberId.String()+": 1 of the 2 it takes") ||
+		!strings.Contains(words, "proposal "+proposalId+": approved at entry ") {
+		t.Fatalf("ur approve of Ana's proposal: %q", words)
+	}
+	self.closing.Screens().Showed("ben's laptop", "ur approve", words)
+	self.closing.Screens().Says("ben's laptop", "ur approve", self.fay.MemberId.String())
+	if err := self.ana.Follower().Client().CatchUp(ctx); err != nil {
 		t.Fatal(err)
 	}
-	set.Header = &bridge.StatementHeader{NetworkId: sidecar.Id(self.team.NetworkId).Bytes(), At: self.ana.Follower().Client().Pin(), Nonce: nonce,
-		NotAfterMs: time.Now().Add(time.Minute).UnixMilli()}
-	statement, err := proto.MarshalOptions{Deterministic: true}.Marshal(set)
-	if err != nil {
+	if err := self.team.Sync(ctx, self.ana.Follower().Client().Pin().GetVersion()); err != nil {
 		t.Fatal(err)
-	}
-	if _, err := self.team.FileStatement(ctx, self.ana, bridge.SignedType_SIGNED_AUTHORITY_PROPOSAL,
-		&protocol.AuthorityProposal{StatementType: uint32(bridge.SignedType_SIGNED_ADMIN_SET), Statement: statement}); err != nil {
-		t.Fatalf("Ana proposes the admins without Fay: %v", err)
-	}
-	removal := [][]byte{}
-	for _, proposalId := range self.ana.Follower().Client().State().OpenProposalIds() {
-		if !bytes.Equal(proposalId, leftId) {
-			removal = append(removal, proposalId)
-		}
-	}
-	if len(removal) != 1 {
-		t.Fatalf("%d proposals stand beside Fay's, want Ana's", len(removal))
-	}
-	if _, err := self.team.FileStatement(ctx, self.gusPhone, bridge.SignedType_SIGNED_AUTHORITY_COSIGN, &protocol.AuthorityCosign{ProposalId: removal[0]}); err != nil {
-		t.Fatalf("Gus signs the admins without Fay: %v", err)
 	}
 	state := self.ana.Follower().Client().State()
 	if k, n := state.Threshold(); k != 2 || n != 3 || state.Member(self.fay.MemberId).GetRole() != bridge.MemberRole_MEMBER_ROLE_MEMBER {
@@ -1280,6 +1283,27 @@ func (self *userTeam4Narrow) checkLeftSignature(ctx context.Context, t testing.T
 		t.Fatalf("Fay's refused save moved the log from %d to %d", before, now)
 	}
 	self.closing.Effects().Refused(userTeam4SavedEffect, "fay opens it again")
+
+	// A role outside the admin set takes one admin's signature. Ben gives it to Fay at his laptop.
+	making := self.benLaptop.Terminal(ctx, t, "admin", "members", "role", self.fay.MemberId.String(), "auditor")
+	making.Await("[y/N] ")
+	making.Answer("yes")
+	made := making.Finish()
+	if !strings.Contains(made, fmt.Sprintf("change member %s from member to auditor", self.fay.MemberId)) ||
+		!strings.Contains(made, fmt.Sprintf("member %s is auditor, at entry ", self.fay.MemberId)) {
+		t.Fatalf("ur admin members role: %q", made)
+	}
+	self.closing.Screens().Showed("ben's laptop", "ur admin members role", made)
+	self.closing.Screens().Says("ben's laptop", "ur admin members role", self.fay.MemberId.String())
+	if err := self.team.AwaitServerRole(ctx, self.fay, model.NetworkMemberRoleAuditor); err != nil {
+		t.Fatal(err)
+	}
+	if err := self.ana.Follower().Client().CatchUp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if role := self.ana.Follower().Client().State().Member(self.fay.MemberId).GetRole(); role != bridge.MemberRole_MEMBER_ROLE_AUDITOR {
+		t.Fatalf("the log holds Fay as %s", role)
+	}
 }
 
 // `ur acl log` on Ben's laptop names who signed each change, and the network's log holds each of them once.

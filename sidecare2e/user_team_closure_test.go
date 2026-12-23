@@ -245,23 +245,18 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualifi
 		if err := offline.Sidecar().CloseAndWait(ctx); err != nil {
 			t.Fatalf("take Ben's second device offline through the handoff: %v", err)
 		}
-		// The current Owner signs the co-Owner promotion. After it applies,
-		// Ben signs the change that drops Ana from the authority set.
-		promoted, err := team.FileStatement(ctx, anaDevice, bridge.SignedType_SIGNED_ADMIN_SET, &protocol.AdminSet{
-			Owners: [][]byte{ana.MemberId.Bytes(), ben.MemberId.Bytes()}, Threshold: 1,
-		})
+		// Ana makes Ben an Owner beside her. He then makes her a member again.
+		promoted, err := team.ChangeRole(ctx, anaDevice, ben, bridge.MemberRole_MEMBER_ROLE_OWNER)
 		if err != nil {
-			t.Fatalf("Ana could not file Ben's signed Owner promotion: %v", err)
+			t.Fatalf("Ana could not make Ben an Owner: %v", err)
 		}
 		if err := team.AwaitServerRole(ctx, ben, model.NetworkMemberRoleOwner); err != nil {
 			t.Fatal(err)
 		}
 		ben.Root = userTeam9NetworkSwitch(ctx, t, api, team, ben)
-		soleOwner, err := team.FileStatement(ctx, benDevice, bridge.SignedType_SIGNED_ADMIN_SET, &protocol.AdminSet{
-			Owners: [][]byte{ben.MemberId.Bytes()}, Threshold: 1,
-		})
+		soleOwner, err := team.ChangeRole(ctx, benDevice, ana, bridge.MemberRole_MEMBER_ROLE_MEMBER)
 		if err != nil {
-			t.Fatalf("Ben could not file the new sole Owner set: %v", err)
+			t.Fatalf("Ben could not take Ana's Owner role: %v", err)
 		}
 		if err := team.AwaitServerRole(ctx, ana, model.NetworkMemberRoleMember); err != nil {
 			t.Fatal(err)

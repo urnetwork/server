@@ -282,13 +282,11 @@ func (self *userTeam8People) signedBy(what, action string, sidecarId sidecar.Id,
 func (self *userTeam8People) changeRoles(ctx context.Context, t testing.TB, sink *sidecartest.AuditWebhookSink) server.Id {
 	t.Helper()
 	anaId := self.ana.Sidecar().Identity().SidecarId
-	if _, err := self.team.SetAdmins(ctx, self.ana, []*WorldTeamMember{self.ben}); err != nil {
+	if _, err := self.team.ChangeRole(ctx, self.ana, self.ben, bridge.MemberRole_MEMBER_ROLE_ADMIN); err != nil {
 		t.Fatalf("make Ben an Admin: %v", err)
 	}
 	self.did(ctx, t, self.signedBy("Ana makes Ben an Admin", "config.admin_set", anaId, self.team.NetworkId))
-	if _, err := self.team.FileStatement(ctx, self.ana, bridge.SignedType_SIGNED_MEMBER_ADMIT, &protocol.MemberAdmit{
-		MemberId: self.gil.MemberId.Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_AUDITOR,
-	}); err != nil {
+	if _, err := self.team.ChangeRole(ctx, self.ana, self.gil, bridge.MemberRole_MEMBER_ROLE_AUDITOR); err != nil {
 		t.Fatalf("make Gil an Auditor: %v", err)
 	}
 	self.did(ctx, t, self.signedBy("Ana makes Gil an Auditor", "config.member_admit", anaId, self.team.NetworkId))
