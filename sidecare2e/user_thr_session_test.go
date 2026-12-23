@@ -163,6 +163,11 @@ func (self *thrSessions) start(ctx context.Context, t testing.TB, repository str
 		self.host = host
 	}
 	session := &thrSession{desk: self.desk, id: "claude-in-" + filepath.Base(repository), repository: repository, fullName: fullName, pulls: pulls}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the session in %s last did %q", repository, session.take())
+		}
+	})
 	self.stateLock.Lock()
 	self.open[repository] = session
 	pid := 500 + len(self.open)

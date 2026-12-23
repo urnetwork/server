@@ -497,7 +497,7 @@ func (self *thr12Home) restore(ctx context.Context, t testing.TB) {
 	rows := thrWorkRows(thrWorkReview(t, desk.app), false)
 	for _, id := range []string{worktree, stash, branch} {
 		if row := rows[id]; row == nil || row.State != "open" || row.ClosedMillis != 0 {
-			t.Errorf("after its restore the thread reads %+v", row)
+			t.Errorf("after its restore the thread %s reads %+v of\n%s", id, row, thrLeftText(thrWorkReview(t, desk.app)))
 		}
 	}
 }

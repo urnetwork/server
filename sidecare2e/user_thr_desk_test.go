@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -280,7 +281,7 @@ func awaitThrLeft(ctx context.Context, t testing.TB, app *sdk.Sidecar, what stri
 	var review *sidecar.ThreadReview
 	defer func() {
 		if t.Failed() && review != nil {
-			t.Logf("the review when %s was waited for:\n%s", what, thrLeftText(review))
+			t.Logf("the review when %s was waited for:\n%s\nand what ran then:\n%s", what, thrLeftText(review), thrRunning())
 		}
 	}()
 	awaitPassiveVaultT3(t, ctx, what, func(context.Context) (bool, error) {
@@ -288,6 +289,38 @@ func awaitThrLeft(ctx context.Context, t testing.TB, app *sdk.Sidecar, what stri
 		return holds(review), nil
 	})
 	return review
+}
+
+// What the process has under way in the vault, a Finish, a git command or an answer of the world's: the stacks of a wait
+// that did not end. Equal ones are shown once.
+func thrRunning() string {
+	buffer := make([]byte, 64<<20)
+	buffer = buffer[:runtime.Stack(buffer, true)]
+	counts := map[string]int{}
+	stacks := []string{}
+	for _, stack := range strings.Split(string(buffer), "\n\n") {
+		head, body, _ := strings.Cut(stack, "\n")
+		if !slices.ContainsFunc([]string{"(*RecordReader)", "(*recordReadLog)", "(*evsHttp)", "(*threadDecision)", "(*FakeGitClient)", "serveServiceRequest", "(*t3Service"},
+			func(name string) bool { return strings.Contains(body, name) }) {
+			continue
+		}
+		calls := []string{head[strings.Index(head, "[")+1:]}
+		for _, line := range strings.Split(body, "\n") {
+			// the call without its arguments, which differ from one stack to the next
+			if !strings.HasPrefix(line, "\t") && len(calls) < 24 {
+				calls = append(calls, "  "+line[:max(strings.LastIndex(line, "("), 0)])
+			}
+		}
+		text := strings.Join(calls, "\n")
+		if counts[text] == 0 {
+			stacks = append(stacks, text)
+		}
+		counts[text]++
+	}
+	for i, text := range stacks {
+		stacks[i] = fmt.Sprintf("%d x %s", counts[text], text)
+	}
+	return strings.Join(stacks, "\n")
 }
 
 // A review as text, for a failure to show.
