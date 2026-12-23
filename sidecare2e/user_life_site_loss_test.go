@@ -463,7 +463,7 @@ type life5Garden struct {
 	screens *sidecartest.CaseScreens
 }
 
-func openLife5Garden(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace) *life5Garden {
+func openLife5Garden(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, closing *caseClose) *life5Garden {
 	t.Helper()
 	network, err := world.T3().AddNetwork(ctx, "garden")
 	if err != nil {
@@ -473,6 +473,8 @@ func openLife5Garden(ctx context.Context, t testing.TB, world *World, space *sdk
 		t.Fatalf("the garden is on %s, not on Community", tier)
 	}
 	phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs, sdk.SidecarComponentSockets)
+	// the store on the phone is looked through once the phone has closed
+	t.Cleanup(func() { closing.readHeldStores("the garden's phone", phone.settings.StateDir) })
 	t.Cleanup(func() { phone.close(t) })
 	core := phone.app.Core()
 	if _, err := core.ConfigFollower().WaitStanding(ctx); err != nil {
@@ -720,7 +722,7 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 		photos := atticDevice.write(ctx, t, atticRepoId, "photos/index.txt", "1998: the house by the lake.\n")
 		atticDevice.mirror(ctx, t, atticRepoId, atticConfigRepoId)
 		grace := startLife5Grace(ctx, t, attic)
-		garden := openLife5Garden(ctx, t, world, space)
+		garden := openLife5Garden(ctx, t, world, space, closing)
 		for _, device := range []*life5Device{laptop, desktop, stolen, ben, atticDevice} {
 			device.screens = closing.Screens()
 		}
@@ -826,6 +828,10 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 		if result, err := ben.reseed(ctx, t, site); err != nil || !result.LogWaiting {
 			t.Fatalf("Ben's device sends its log: %+v, %v", result, err)
 		}
+		unlisten := laptop.Follower().Client().AddEntryCallback(func(entry *sidecar.SidecarAuthorityEntry) {
+			t.Logf("the log goes on at %d with an entry of kind %d, type %#x", entry.Pin.GetVersion(), entry.Kind, entry.Signed.GetType())
+		})
+		defer unlisten()
 		result := laptop.reseedWhole(ctx, t, site)
 		if tip := result.Log.Tip; tip.GetVersion() != before.GetVersion() || !bytes.Equal(tip.GetChain(), before.GetChain()) {
 			t.Fatalf("the log came back at %d, not at the position and digest before the loss, %d", tip.GetVersion(), before.GetVersion())
