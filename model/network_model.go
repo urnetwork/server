@@ -434,6 +434,7 @@ func NetworkCreate(
 	clientSession *session.ClientSession,
 ) (*NetworkCreateResult, error) {
 	result, err := networkCreateWithSeedphraseSettings(networkCreate, clientSession, networkCreateSeedphraseSettingsOrDefault())
+	noteNetworkSignup(&networkCreate, result, err)
 	if err == nil && result != nil && result.Error == nil && result.Network != nil {
 		noteExtenderSignupOf(clientSession, extenderSignupCreated)
 	}
