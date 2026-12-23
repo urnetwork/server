@@ -736,7 +736,7 @@ func TestE2eUserDue13Quick(t *testing.T) {
 	index := &due11Child{name: "atlas-index", model: indexModel, path: "index.md", text: "# The archive\n", estimate: 20}
 	check := &due11Child{name: due13Check, model: checkModel, path: "checks/parts.md", text: "Every part names its legend.\n", estimate: 5}
 	meter := newDue13Meter()
-	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, indexServed, checkServed}, Configure: meter.install}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	withDueDesk(t, closeDueCase(t, "DUE-13", &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, indexServed, checkServed}, Configure: meter.install}), func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.knows(ctx, t, leadModel, indexModel, checkModel)
 		heard := desk.hearAll(t)
 		meter.watch(func() bool { return heard.jobRuns("index") })
@@ -830,6 +830,7 @@ func TestE2eUserDue13Quick(t *testing.T) {
 		finished.stall.Release()
 		desk.idle(ctx, t, lead)
 		desk.workspaceHolds(t, index.path, index.text)
+		desk.says(t, due26Laptop, due26RunView, "The archive is indexed and its parts are checked.")
 	})
 }
 
