@@ -375,7 +375,7 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Phone = false
 		world := newUserVariantBase(t, settings)
-		ctx, cancel := world.World.StepContext(t.Context(), 14*time.Minute)
+		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
 		world.OpenDevices(ctx, t)
@@ -491,7 +491,7 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Phone = false
 		world := newUserVariantBase(t, settings)
-		ctx, cancel := world.World.StepContext(t.Context(), 11*time.Minute)
+		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
 		world.OpenDevices(ctx, t)
