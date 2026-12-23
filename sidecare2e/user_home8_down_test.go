@@ -258,7 +258,13 @@ func TestE2eUserHome8TeamOnCredits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if _, err := team.Grant(ctx, team.Owner.Devices()[0], repoId, ben.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_READER); err != nil {
+			t.Fatal(err)
+		}
 		awaitWorldRepoKeys(t, ctx, world.World, team.WorldNetwork, repoId)
+		if _, err := worldKeysAwaitGeneration(ctx, ben.Devices()[0], repoId, 1, defaultWorldKeysSettings()); err != nil {
+			t.Fatalf("Ben's device receives the shared repo's key: %v", err)
+		}
 		library := world.write(ctx, ana.laptop, repoId, "library", 1, 8)
 		noteText := closing.currentCapture().CanaryText("library note")
 		requireUserHomeDowngradeWrite(ctx, t, userHomeDowngradeRepo(t, ana.laptop, repoId), "note.txt", noteText)
