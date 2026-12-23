@@ -833,11 +833,26 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 		if result.Resumed.GetVersion() != before.GetVersion()+1 {
 			t.Fatalf("the log goes on at %d, want %d", result.Resumed.GetVersion(), before.GetVersion()+1)
 		}
-		if err := team.Sync(ctx, result.Resumed.GetVersion()); err != nil {
+		// The others need the new groups' keys from Sam's laptop first. An ask that reaches gkm before it has read the
+		// log that just came back is lost, and goes again a minute later (LateAskInterval).
+		func() {
+			followCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+			defer cancel()
 			for _, device := range []*life5Device{laptop, desktop, ben} {
 				client := device.Follower().Client()
-				t.Logf("%s follows the log at %d: %v", device.Name, client.Pin().GetVersion(), client.FollowError())
+				if _, err := client.WaitFor(followCtx, result.Resumed.GetVersion()); err != nil {
+					t.Fatalf("%s follows the log that came back at %d: %v, %v", device.Name, client.Pin().GetVersion(), err, client.FollowError())
+				}
 			}
+			keySettings := defaultWorldKeysSettings()
+			keySettings.GenerationTimeout = 3 * time.Minute
+			for _, device := range []*life5Device{laptop, desktop, ben} {
+				if _, err := worldKeysAwaitGeneration(followCtx, device.T3Device, planRepoId, 3, keySettings); err != nil {
+					t.Fatalf("%s's key of the plan's new group: %v", device.Name, err)
+				}
+			}
+		}()
+		if err := team.Sync(ctx, result.Resumed.GetVersion()); err != nil {
 			t.Fatal(err)
 		}
 		if err := laptop.newToken(ctx, site, "sockets"); err != nil {
