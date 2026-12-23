@@ -334,7 +334,8 @@ func TestE2eUserImp5Wake(t *testing.T) {
 			}
 			target := room.at()
 			world.sponsor.awaitState(ctx, target.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
-			if page := world.installed(t, pack.Name); page.Phase != "stopped" || page.Live == nil || page.Live.Talk || len(page.Live.Actions) != 0 {
+			if page := world.installed(t, pack.Name); page.Phase != "stopped" || page.Live == nil || page.Live.Talk ||
+				len(page.Live.Actions) != 1 || page.Live.Actions[0].Action != "wake" {
 				t.Errorf("the stopped import's page reads %s, %+v", page.Phase, page.Live)
 			}
 			if state := room.room.state(); state != "deleted" {
