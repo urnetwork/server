@@ -41,7 +41,7 @@ type networkSignupResult string
 const (
 	// the account was made
 	networkSignupAllowed networkSignupResult = "allowed"
-	// a rate limit refused it, whichever one
+	// one of the sign-up rate limits refused it
 	networkSignupLimited networkSignupResult = "limited"
 )
 
@@ -54,7 +54,7 @@ var networkSignupsCounter = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Namespace: "urnetwork",
 		Name:      "signups_total",
-		Help:      "Sign-ups by kind (seedphrase, wallet, email, phone, google, apple, microsoft, x) and result: allowed, the account was made (an email or phone account before its address is confirmed), or limited, a rate limit refused it. A sign-up refused for anything else is not counted.",
+		Help:      "Sign-ups by kind (seedphrase, wallet, email, phone, google, apple, microsoft, x) and result: allowed, the account was made (an email or phone account before its address is confirmed), or limited, one of the sign-up rate limits refused it. A sign-up refused for anything else is not counted.",
 	},
 	[]string{"kind", "result"},
 )
@@ -70,9 +70,12 @@ func init() {
 	prometheus.MustRegister(networkSignupsCounter)
 }
 
-// Counts what NetworkCreate answered a sign-up. Not counted: a refusal that is
-// no rate limit's, such as a mistake in the form or a name that is taken, and
-// a failure.
+// Counts what NetworkCreate answered a sign-up. Limited is every refusal by
+// the auth attempt, address, source network and extender budgets, which all
+// return a rateLimitError. Not counted: any other refusal, such as a mistake in
+// the form or a name that is taken, a failure, and a paid agent sign-up over
+// the paid sign-ups' daily budget, which has a refusal and a counter of its own
+// (controller/agent_signup.go).
 func noteNetworkSignup(networkCreate *NetworkCreateArgs, createResult *NetworkCreateResult, err error) {
 	var result networkSignupResult
 	var limited *rateLimitError
