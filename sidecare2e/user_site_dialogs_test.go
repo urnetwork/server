@@ -383,37 +383,41 @@ func signSiteNotes(t testing.TB, services *userToolServices, edit func(text *sid
 	return signed
 }
 
-// Waits until the phone has sealed the connection's token to the page, which asks for it once it is admitted. Each does
-// so every few minutes: the page's test build every two seconds (testbuild/model_js.go), and the phone at once here.
+// Waits until the phone has sealed the connection's token to the page.
 func (self *userSite3) sealToPage(ctx context.Context, t testing.TB, repoId sidecar.Id) {
 	t.Helper()
-	core := self.Phone.app.Core()
-	keeper, err := core.DeviceSealKeeper()
+	store, err := self.Phone.app.Core().ConnectionStore()
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := core.ConnectionStore()
-	if err != nil {
-		t.Fatal(err)
-	}
-	awaitPassiveVaultT3(t, ctx, "the token of Sam's notes sealed to the page", func(step context.Context) (bool, error) {
-		if _, err := keeper.SyncRepo(step, repoId); err != nil {
-			if churnLoadTransient(err) != "" {
-				return false, nil
-			}
-			return false, err
-		}
+	self.awaitSealedToPage(ctx, t, "the token of Sam's notes", repoId, func(step context.Context) (bool, error) {
 		entries, err := store.List(step)
-		if err != nil {
-			if churnLoadTransient(err) != "" {
-				return false, nil
-			}
-			return false, err
-		}
 		index := slices.IndexFunc(entries, func(entry *sidecar.ConnectionEntry) bool { return entry.RepoId == repoId })
 		return 0 <= index && slices.ContainsFunc(entries[index].Connection.Tokens, func(token *sidecar.ConnectionTokenEntry) bool {
 			return slices.Contains(token.RefreshToken.Holders(), self.pageId)
-		}), nil
+		}), err
+	})
+}
+
+// Waits until the phone has sealed the secret in repoId to the page, which asks for it once it is admitted, as held
+// reads the record. Each does so every few minutes: the page's test build every two seconds (testbuild/model_js.go),
+// and the phone at once here.
+func (self *userSite3) awaitSealedToPage(ctx context.Context, t testing.TB, what string, repoId sidecar.Id, held func(step context.Context) (bool, error)) {
+	t.Helper()
+	keeper, err := self.Phone.app.Core().DeviceSealKeeper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitPassiveVaultT3(t, ctx, what+" sealed to the page", func(step context.Context) (bool, error) {
+		_, err := keeper.SyncRepo(step, repoId)
+		sealed := false
+		if err == nil {
+			sealed, err = held(step)
+		}
+		if err != nil && churnLoadTransient(err) != "" {
+			return false, nil
+		}
+		return sealed, err
 	})
 }
 
