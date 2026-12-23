@@ -377,6 +377,7 @@ func openUserFile6Sam(ctx context.Context, t testing.TB, reach *userFileReach, a
 	device := network.Owner()
 	reach.public.awaitPolicy(ctx, device.Sidecar())
 	self := &userFile6Sam{userFileReach: reach, desk: openUserToolDesk(ctx, t, reach.World, device, reach.desk.cli.executable, userFileReachMethods(device)...)}
+	self.desk.model.own = reach.desk.model.own
 	for _, methods := range [][]*sidecar.DaemonMethod{sidecar.ProgramDaemonMethods(self.desk.daemon), sidecar.ProgramImportDaemonMethods(self.desk.daemon)} {
 		for _, method := range methods {
 			if err := self.desk.daemon.RegisterMethod(method); err != nil {
