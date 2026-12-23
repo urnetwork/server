@@ -97,6 +97,10 @@ type userImportRoomWorldSettings struct {
 	SignsAgents bool
 	// The models the release lists; nil for the scripted one of the shared fixture (userToolWorldSettings.Models).
 	Models []*sidecar.InferManifestModel
+	// Whether the rooms' containers run the image's own workers, which read and write the files in there for the daemon: a
+	// run's end check, the person's Finish, Drop and Restore, and the agents' ur git (user_thr16_enclave_test.go). Off,
+	// a room has no worker, and its Harness reads none of its agents' repositories.
+	Workers bool
 	// Lets the rooms' containers take a command with a person's private values (user_import_room_private_test.go).
 	Private bool
 	// What signs for the person's presence on their phone; nil for a phone with no such check.

@@ -34,6 +34,8 @@ const (
 	userImportRoomInstance = "import"
 	// The name this test binary runs under as the image's `ur install` and `ur gateway token`.
 	userImportRoomUrName = "ur-room"
+	// The command it answers as a worker of the container's, before the container's root and the worker's own arguments.
+	userImportRoomWorker = "worker"
 )
 
 // Names the file in which the image's `ur gateway token` notes, for each token it gives, the time and when it ends.
@@ -62,8 +64,12 @@ func init() {
 	os.Exit(0)
 }
 
-// `ur install <harness> --gateway` and `ur gateway token`, as sidecar/cli/cmd_gateway_enclave.go runs them.
+// `ur install <harness> --gateway` and `ur gateway token`, as sidecar/cli/cmd_gateway_enclave.go runs them, and the
+// container's workers.
 func runUserImportRoomUr(ctx context.Context, args []string) error {
+	if 2 < len(args) && args[0] == userImportRoomWorker {
+		return sidecar.ServeEnclaveContainerWorkerForTest(ctx, args[1], args[2:], os.Stdin, os.Stdout)
+	}
 	instance := os.Getenv("UR_INSTANCE")
 	socketPath, err := sidecar.DaemonSocketPath(instance)
 	if err != nil {
@@ -164,6 +170,8 @@ type userImportRoomSystem struct {
 	guest string
 	// The commands of root sessions, under the container's lock.
 	outside []string
+	// See userImportRoomWorldSettings.Workers.
+	workers bool
 	// The commands with a person's private values, under the container's lock (user_import_room_private_test.go).
 	private []*userImportRoomPrivate
 }
@@ -223,6 +231,10 @@ func (self *userImportRoomSystem) Run(_ context.Context, command *sidecar.Enclav
 		if name, found := strings.CutPrefix(argument, "--wdns="); found {
 			dir = filepath.Join(self.root, name)
 		}
+	}
+	if self.workers && sidecar.EnclaveContainerWorkerArgForTest(argv[1:]) {
+		// the image's read-only ur, whose worker this binary runs over the folder that is the container's root
+		return self.start(command, filepath.Join(self.bin, userImportRoomUrName), append([]string{userImportRoomUrName, userImportRoomWorker, self.root}, argv[1:]...), self.root)
 	}
 	found, err := userImportRoomProgram(argv[0], command.Env)
 	if sidecar.GitContainerWorkerCommandForTest(argv) {
@@ -384,7 +396,7 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 	if err != nil {
 		return nil, err
 	}
-	self.system = &userImportRoomSystem{userParContainer: &userParContainer{root: self.root, bin: self.path("bin")}, guest: guest}
+	self.system = &userImportRoomSystem{userParContainer: &userParContainer{root: self.root, bin: self.path("bin")}, guest: guest, workers: self.world.settings.Workers}
 	containerSettings := sidecar.DefaultEnclaveContainerSettings()
 	// no user namespace here: the container's root is the runner's own user
 	containerSettings.Agents.UidBase, containerSettings.Agents.UidCount = uint32(os.Getuid()), 1
