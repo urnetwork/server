@@ -457,13 +457,13 @@ func TestE2eUserHuman10Enclave(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-10")
 	t.Cleanup(func() { stock.report(t) })
 	runUserHumanRoom(t, "dana-human10", func(ctx context.Context, t testing.TB, dana *userHumanRoom) {
-		const command = "release ⟦ask:password:Registry⟧ ⟦ask:token:Push token⟧ ⟦ask:code:One-time code⟧ ⟦ask:text:Release name⟧"
+		const command = "ship-image ⟦ask:password:Registry⟧ ⟦ask:token:Push token⟧ ⟦ask:code:One-time code⟧ ⟦ask:text:Release name⟧"
 		privacy, typed := dana.dana.privacy, map[string]string{}
 		for label, kind := range map[string]string{"Registry": "password", "Push token": "token", "One-time code": "code", "Release name": "text"} {
 			typed[label] = privacy.CanaryText("typed " + kind)
 			userHumanSeek(t, privacy, label, typed[label])
 		}
-		dana.program(t, "release", userHumanRelease)
+		dana.program(t, "ship-image", userHumanRelease)
 		// Dana answers tool's dialog, each field by its label.
 		submit := func(tool string, before int) {
 			t.Helper()
@@ -488,7 +488,7 @@ func TestE2eUserHuman10Enclave(t *testing.T) {
 			if marked := strings.Count(answer, userHumanRoomMarker); marked < len(userHumanLogForms)*len(typed) {
 				t.Errorf("%s answered with %d markers, want one for each of %d values in %d forms:\n%s", tool, marked, len(typed), len(userHumanLogForms), answer)
 			}
-			dana.requireRan(t, before, "release /dev/fd/3 /dev/fd/4 /dev/fd/5 /dev/fd/6", typed["Registry"])
+			dana.requireRan(t, before, "ship-image /dev/fd/3 /dev/fd/4 /dev/fd/5 /dev/fd/6", typed["Registry"])
 			privacy.Add(sidecartest.PrivacyClassMcp, "what "+tool+" answered", []byte(answer))
 		}
 

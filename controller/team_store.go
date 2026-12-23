@@ -201,6 +201,10 @@ func (self *TeamStore) AppleNotification(ctx context.Context, notification Apple
 	if err != nil {
 		return false, err
 	}
+	if transaction.familyShared {
+		// a family member's copy names no account, and neither buys a Team nor ends the buyer's
+		return false, nil
+	}
 	networkId := &transaction.networkId
 	if transaction.unboundAccountToken {
 		if networkId, err = computeAppleBoundNetworkId(ctx, transaction.originalTransactionId); err != nil {
@@ -218,7 +222,7 @@ func (self *TeamStore) AppleNotification(ctx context.Context, notification Apple
 	if ends {
 		return false, self.end(ctx, *networkId, model.SubscriptionMarketApple, transaction.transactionId, notification.NotificationType)
 	}
-	if transaction.familyShared || appleSandboxCreditRefused(transaction, *networkId) {
+	if appleSandboxCreditRefused(transaction, *networkId) {
 		return false, nil
 	}
 	period := teamApplePeriod(transaction, *networkId)

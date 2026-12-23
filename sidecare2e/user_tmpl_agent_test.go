@@ -26,11 +26,11 @@ const (
 	tmplAgentRepair = `s/^\tos\.Remove(\(.*\))$/\tif err := os.Remove(\1); err != nil {\n\t\treturn\n\t}/`
 )
 
-// Runs body as withTmplHostedWorld does, with these local models and every language's tools released.
-func withTmplAgentWorld(t *testing.T, name string, repositories map[string]map[string]string, models []*sidecar.InferManifestModel, body func(context.Context, testing.TB, *tmplHostedWorld)) {
+// Runs body as withTmplHostedClose does, with these local models and every language's tools released.
+func withTmplAgentWorld(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, models []*sidecar.InferManifestModel, body func(context.Context, testing.TB, *tmplHostedWorld)) {
 	t.Helper()
-	runTmplChecksWorld(t, name, repositories, true, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
-		runTmplHosted(ctx, t, world, name, nil, body)
+	runTmplChecksClosed(t, closing, name, repositories, true, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+		runTmplHosted(ctx, t, world, name, repositories, nil, body)
 	}, func(t testing.TB, world *tmplChecksWorld) {
 		world.link = newTmplDeliveryLink(t)
 		if models == nil {
@@ -70,8 +70,9 @@ func tmplAgentTold(call *computetest.ScriptedCall) string {
 // says so, changes nothing and is among her open threads.
 func TestE2eUserTmpl8(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-8", 2)
+	closing := closeTmpl(t, "TMPL-8", nil)
 	const pipeline = "acme/pipeline"
-	withTmplAgentWorld(t, "dana-agent-run", map[string]map[string]string{"api": tmplInstallGo(1), "pipeline": tmplChecksPipeline()}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	withTmplAgentWorld(t, closing, "dana-agent-run", map[string]map[string]string{"api": tmplInstallGo(1), "pipeline": tmplChecksPipeline()}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		preview := world.preview(t, "guardrails", tmplInstallApi)
 		installed := world.installs(ctx, t, preview)
 		if installed.Findings != 1 {
@@ -128,6 +129,7 @@ func TestE2eUserTmpl8(t *testing.T) {
 		result := world.result(ctx, t, installed, 2)
 		delivery := requireTmplDelivery(t, "Monday", result, sidecar.ProgramTemplateDeliveryReady, "")
 		pulls := world.pulls(t, tmplInstallApi, "ur/guardrails/2")
+		closing.Effects().Did(tmplDelivery, tmplInstallApi+": Guardrails: 1 fix")
 		if result.Attempts != 2 || result.Fixed != 1 || len(pulls) != 1 || pulls[0].HeadCommit != delivery.Head {
 			t.Fatalf("Monday came to %+v with %d pull requests", result, len(pulls))
 		}
@@ -154,7 +156,10 @@ func TestE2eUserTmpl8(t *testing.T) {
 		if len(world.git.Pushes()) != pushes || len(world.model.Calls()) != asked {
 			t.Fatalf("a run without uv pushed %d branches and made %d calls", len(world.git.Pushes())-pushes, len(world.model.Calls())-asked)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplInstallCanary, "finding": "is not checked", "words": "The error of os.Remove is handled.", "reason": "isn't installed in"})
+		closing.Effects().Refused(tmplDelivery, pipeline+": Install Guardrails 1.0")
+		world.unshown("the source", "a finding", "the agent's words")
+		world.closes(ctx, t, before+len(calls), slices.Concat(tmplApproved, progApproval(tmplChecksRunner), tmplApproved),
+			map[string]string{"the source": tmplInstallCanary, "the repository": tmplInstallApi, "a finding": "is not checked", "the agent's words": "The error of os.Remove is handled."})
 		qualification.finish(t)
 	})
 }
@@ -166,7 +171,7 @@ func runUserReviewTemplate(t *testing.T, qualification *userReviewQualification)
 	t.Helper()
 	worker, judge := computetest.ScriptedManifestModel("writer"), computetest.ScriptedManifestModel("grader")
 	worker.Family, judge.Family = "synthetic-writer", "synthetic-grader"
-	withTmplAgentWorld(t, "dana-reviewed", map[string]map[string]string{"api": tmplInstallGo(21)}, []*sidecar.InferManifestModel{worker, judge}, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	withTmplAgentWorld(t, nil, "dana-reviewed", map[string]map[string]string{"api": tmplInstallGo(21)}, []*sidecar.InferManifestModel{worker, judge}, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		preview := world.preview(t, "guardrails", tmplInstallApi)
 		reviewer := sidecar.ProgramStandingReviewer{}
 		for _, named := range preview.Reviewers {

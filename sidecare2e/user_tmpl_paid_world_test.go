@@ -32,14 +32,10 @@ type tmplPaidModel struct {
 	catalog *protocol.InferCatalogAnswer
 }
 
-// Runs body as withTmplHostedWorld does, where Dana's agents work with the paid model she picked.
-func withTmplPaidWorld(t *testing.T, name string, repositories map[string]map[string]string, body func(context.Context, testing.TB, *tmplHostedWorld)) {
+// Runs body as withTmplHostedClose does, where Dana's agents work with the paid model she picked.
+func withTmplPaidWorld(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, body func(context.Context, testing.TB, *tmplHostedWorld)) {
 	t.Helper()
-	runTmplChecksWorldOn(t, func() *WorldSettings {
-		settings := DefaultWorldSettings()
-		configureComputeLedgerWorld(settings, "")
-		return settings
-	}, name, repositories, true, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+	runTmplChecksClosed(t, closing, name, repositories, true, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		ledger := world.paid.ledger
 		if rebuilt, err := computeledger.ComputeRebuild(ledger.env, ctx, ledger.settings, sidecar.Id(world.network.NetworkId), ledger.inferenceBudgets); err != nil || !rebuilt {
 			t.Fatalf("create the network's budget projection: %t, %v", rebuilt, err)
@@ -48,14 +44,30 @@ func withTmplPaidWorld(t *testing.T, name string, repositories map[string]map[st
 		if _, err := world.laptop.core.InferSetModels(ctx, &sidecar.InferModelsChange{Default: &pick}); err != nil {
 			t.Fatalf("pick the paid model: %v", err)
 		}
-		runTmplHosted(ctx, t, world, name, nil, body)
+		runTmplHosted(ctx, t, world, name, repositories, nil, body)
 	}, func(t testing.TB, world *tmplChecksWorld) {
 		world.link = newTmplDeliveryLink(t)
-		world.paid = &tmplPaidModel{ledger: attachComputeLedgerWorld(t, world.World), seller: &parTeeModels{clock: sidecar.RealClock{}, model: world.model}}
-		if err := world.Start(worldBlockComputeLedger); err != nil {
-			t.Fatal(err)
-		}
+		world.paid = &tmplPaidModel{seller: &parTeeModels{clock: sidecar.RealClock{}, model: world.model}}
 	})
+}
+
+// Adds the broker's block to a world that is about to be made.
+func (self *tmplPaidModel) prepare(settings *WorldSettings) {
+	if self != nil {
+		configureComputeLedgerWorld(settings, "")
+	}
+}
+
+// Starts the broker of the world just made.
+func (self *tmplPaidModel) attach(t testing.TB, world *tmplChecksWorld) {
+	t.Helper()
+	if self == nil {
+		return
+	}
+	self.ledger = attachComputeLedgerWorld(t, world.World)
+	if err := world.Start(worldBlockComputeLedger); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Points a device at the world's broker.

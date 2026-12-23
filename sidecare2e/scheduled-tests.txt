@@ -941,7 +941,10 @@ user stack default sidecare2e TestE2eUserSafe2
 user stack default sidecare2e TestE2eUserSafe4BenchLabels
 user stack default sidecare2e TestE2eUserScrub2
 user stack default sidecare2e TestE2eUserScrub4
+user stack default sidecare2e TestE2eUserScrub4Devices
+user stack default sidecare2e TestE2eUserScrub4Reasoning
 user stack default sidecare2e TestE2eUserScrub5
+user stack default sidecare2e TestE2eUserScrub5Devices
 user stack default sidecare2e TestE2eUserScrub6
 user stack default sidecare2e TestE2eUserScrub7
 user stack default sidecare2e TestE2eUserScrub8
@@ -1051,6 +1054,20 @@ user stack default sidecare2e TestE2eUserHstr12
 user stack default sidecare2e TestE2eUserHstr13
 user stack default sidecare2e TestE2eUserHstr14
 user stack default sidecare2e TestE2eUserHstr15
+user stack hosted sidecare2e TestE2eUserBw1 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw1 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw1TwoDevices tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw1TwoDevices tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw2 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw2 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw2ReceiverRestart tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw2ReceiverRestart tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw2FiveThousand tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw2FiveThousand tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw3 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw3 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw4 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw5 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw6 tags=sidecar_native_s5
@@ -1159,6 +1176,7 @@ user stack default sidecare2e TestE2eUserHstr4 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr5 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserNotice9 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserNotice8
+user stack default sidecare2e TestE2eUserScrub12Devices
 user stack default sidecare2e TestE2eUserScrub15 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScrub15Reasoning
 user stack default sidecare2e TestE2eUserScrub15Program

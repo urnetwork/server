@@ -323,6 +323,16 @@ func (self *userVariantIngress) CutAfter(device string, byteCount int64) <-chan 
 	return cut.done
 }
 
+// How many bytes device may still send before its cut, 0 with none to come.
+func (self *userVariantIngress) untilCut(device string) int64 {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if cut := self.cuts[device]; cut != nil {
+		return cut.left
+	}
+	return 0
+}
+
 // What a device's proxy sends to the front, counted against its cut.
 type userVariantUpload struct {
 	ingress  *userVariantIngress

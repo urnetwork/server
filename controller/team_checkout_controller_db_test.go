@@ -244,8 +244,8 @@ func TestTeamCheckoutCreatesAnAnchoredSession(t *testing.T) {
 		}
 		forms := env.postedCheckoutForms()
 		form := forms[len(forms)-1]
-		connect.AssertEqual(t, form.Get("line_items[2][price]") != "", true)
-		connect.AssertEqual(t, form.Has("line_items[3][price]"), false)
+		connect.AssertEqual(t, form.Get("line_items[1][price]"), testTeamPriceTransfer)
+		connect.AssertEqual(t, form.Has("line_items[2][price]"), false)
 		for name, values := range form {
 			if slices.Contains(values, testTeamPriceStorage) {
 				t.Errorf("the checkout sells storage in %s", name)

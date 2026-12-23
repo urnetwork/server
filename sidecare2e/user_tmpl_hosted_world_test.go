@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,25 +23,39 @@ type tmplHostedWorld struct {
 	*tmplDeliveryWorld
 	// The tools' host and the release that pins them there.
 	own *tmplOwnWorld
+	// acme's repositories, by their whole names.
+	repositories []string
 }
 
+// Why no device of Dana's shows her source: what the checks read of it stays in build1.
+const tmplHostedUnshown = "it stays in build1 and on the git host, and her devices show the files' names and how many findings there are"
+
 // Runs body over acme's repositories once Dana has connected the git host and all three of her devices hold the
-// connection. The release pins every Go tool, whose bytes artifact makes. Nil is the checks' own stand-in tools.
+// connection. The release pins every tool, whose bytes artifact makes. Nil is the checks' own stand-in tools.
 func withTmplHostedWorld(t *testing.T, name string, repositories map[string]map[string]string, artifact func(tool, version string) []byte, body func(context.Context, testing.TB, *tmplHostedWorld)) {
 	t.Helper()
-	runTmplChecksWorld(t, name, repositories, true, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
-		runTmplHosted(ctx, t, world, name, artifact, body)
+	withTmplHostedClose(t, nil, name, repositories, artifact, body)
+}
+
+// The same in a world that joins closing, the case's shared close, which body ends in closes. Nil is none.
+func withTmplHostedClose(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, artifact func(tool, version string) []byte, body func(context.Context, testing.TB, *tmplHostedWorld)) {
+	t.Helper()
+	runTmplChecksClosed(t, closing, name, repositories, true, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+		runTmplHosted(ctx, t, world, name, repositories, artifact, body)
 	}, func(t testing.TB, world *tmplChecksWorld) {
 		world.link = newTmplDeliveryLink(t)
 	})
 }
 
 // Connects the git host in an open world, releases the tools and runs body.
-func runTmplHosted(ctx context.Context, t testing.TB, world *tmplChecksWorld, name string, artifact func(tool, version string) []byte, body func(context.Context, testing.TB, *tmplHostedWorld)) {
+func runTmplHosted(ctx context.Context, t testing.TB, world *tmplChecksWorld, name string, repositories map[string]map[string]string, artifact func(tool, version string) []byte, body func(context.Context, testing.TB, *tmplHostedWorld)) {
 	t.Helper()
 	self := &tmplHostedWorld{tmplDeliveryWorld: &tmplDeliveryWorld{tmplChecksWorld: world, shown: map[string]bool{}}, own: newTmplOwnWorld(t, world, name)}
 	if artifact != nil {
 		self.own.artifact = artifact
+	}
+	for _, repository := range slices.Sorted(maps.Keys(repositories)) {
+		self.repositories = append(self.repositories, "acme/"+repository)
 	}
 	// Dana's repositories are of every language
 	self.own.language = ""
@@ -129,11 +144,11 @@ func (self *tmplHostedWorld) installs(ctx context.Context, t testing.TB, preview
 // host.
 func (self *tmplHostedWorld) programs(t testing.TB) *tmplWorld {
 	t.Helper()
-	return &tmplWorld{World: self.World, person: "Dana", network: self.network, vault: self.vault, model: self.model, calendar: self.calendar, host: newTemplateHost(t, tmplModel, nil),
+	return &tmplWorld{World: self.World, person: "Dana", closing: self.closing, network: self.network, vault: self.vault, model: self.model, calendar: self.calendar, host: newTemplateHost(t, tmplModel, nil),
 		laptop: self.laptop, phone: self.phone, phoneId: self.phone.core.Identity().SidecarId, writer: self.writer, answers: self.answers, gate: self.gate}
 }
 
-// The one pull request an install opened, by the number its record holds.
+// The one pull request an install opened, by the number its record holds, which the close then expects once.
 func (self *tmplHostedWorld) installPull(t testing.TB, repository string, installed *sidecar.ProgramTemplateResult) *computetest.FakeGitPull {
 	t.Helper()
 	pulls, err := self.git.Pulls(repository)
@@ -144,7 +159,48 @@ func (self *tmplHostedWorld) installPull(t testing.TB, repository string, instal
 	if len(pulls) != 1 || strconv.Itoa(pulls[0].Number) != installed.Pull {
 		t.Fatalf("the install on %s opened %d pull requests from %s, and its record names %q", repository, len(pulls), installed.Branch, installed.Pull)
 	}
+	if self.closing != nil {
+		self.closing.Effects().Did(tmplDelivery, repository+": "+pulls[0].Title)
+	}
 	return pulls[0]
+}
+
+// Says of these kinds of text why none of Dana's devices shows them.
+func (self *tmplHostedWorld) unshown(kinds ...string) {
+	for _, kind := range kinds {
+		self.closing.settings.Privacy.UnshownKindReasons[kind] = tmplHostedUnshown
+	}
+}
+
+// The case's last step, while Dana's devices are open. calls is how often its script asked a model, approvals is what
+// her vault holds of them, oldest first, and private is the text of the case by its kind.
+func (self *tmplHostedWorld) closes(ctx context.Context, t testing.TB, calls int, approvals []tmplEntry, private map[string]string) {
+	t.Helper()
+	if asked, left := len(self.model.Calls()), self.model.Remaining(); asked != calls || left != 0 {
+		t.Fatalf("the model was asked %d times, want %d, with %d scripted turns left", asked, calls, left)
+	}
+	// only a program's own branches: a colleague's change is no effect of the case
+	self.closing.Effects().Read(tmplDelivery, func(context.Context) ([]string, error) {
+		titles := []string{}
+		for _, repository := range self.repositories {
+			pulls, err := self.git.Pulls(repository)
+			if err != nil {
+				return nil, err
+			}
+			for _, pull := range pulls {
+				if strings.HasPrefix(pull.Head, "ur/") {
+					titles = append(titles, repository+": "+pull.Title)
+				}
+			}
+		}
+		return titles, nil
+	})
+	names := map[sidecar.Id]string{self.laptop.core.Identity().SidecarId: tmplLaptop, self.phone.core.Identity().SidecarId: tmplPhone, self.room.Sidecar().Identity().SidecarId: tmplChecksRunner}
+	tmplRecord(self.closing, "Dana's vault", self.vault, names, approvals, self.writer, self.answers, self.roomRecord)
+	for kind, text := range private {
+		self.closing.Plant(self.closing.currentCapture(), kind, text)
+	}
+	self.closing.finish(ctx, t)
 }
 
 // What each request that waits on Dana's phone says.
@@ -177,7 +233,9 @@ func (self *tmplHostedWorld) parked(ctx context.Context, t testing.TB, line stri
 		}
 		return slices.ContainsFunc(self.pending(t), func(text string) bool { return strings.Contains(text, line) }), nil
 	})
-	return self.waiting(ctx, t, line)
+	shown := self.waiting(ctx, t, line)
+	self.shows(tmplPhone, "the card of "+shown.ApprovalId.String(), shown.Text, line)
+	return shown
 }
 
 // A tool that also writes a file beside its own copy of the checkout, where the repository holds tmplHostedMarker: a
