@@ -539,8 +539,8 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 		}
 		// one message to the shop and to Sam himself: it cannot be split, so it does not go
 		both := home.draft("Sam's note to both", shop, home.Address)
-		if result := home.press(t, desktop, both); result.Ok {
-			t.Errorf("a message for somebody inside too went with the store away: %+v", result)
+		if result := home.press(t, desktop, both); result.Ok || result.Code == "" {
+			t.Errorf("a message for somebody inside too, with the store away: %+v", result)
 		}
 		if entries := waiting(); len(entries) != 0 {
 			t.Errorf("a refused message left %d changes waiting", len(entries))
