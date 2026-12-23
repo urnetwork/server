@@ -286,7 +286,7 @@ func TestE2eUserBot6(t *testing.T) {
 		userBot6AtTheLaptop(t, ctx, desk, claude, gate)
 		userBot6Ends(t, ctx, desk, claude)
 		schedule.at(ctx, t, world.World, userBot6AfterClosing, reread)
-		userBot6Preview(t, ctx, desk, closeChannel)
+		last := userBot6Preview(t, ctx, desk, closeChannel)
 
 		desk.checkOrigins(t, ctx)
 		requireUserFlBrokerIdle(t, world)
@@ -301,6 +301,8 @@ func TestE2eUserBot6(t *testing.T) {
 		if asleep.err == nil || !strings.Contains(asleep.output, "no open matching session of Claude Code") {
 			t.Errorf("the phone sent a task to a sleeping laptop: %v\n%s", asleep.err, asleep.output)
 		}
+		// awake again, Dana leaves Claude Code
+		last.close(t)
 		closing.finish(ctx, t)
 		schedule.finish(t)
 	})
@@ -664,7 +666,7 @@ func userBot6Ends(t testing.TB, ctx context.Context, desk *userBot6Desk, claude 
 
 // Also: Claude Code's channels preview takes a task while the session is idle.
 // Once the preview breaks, the same session takes the next one at its turn's end.
-func userBot6Preview(t testing.TB, ctx context.Context, desk *userBot6Desk, closeChannel func()) {
+func userBot6Preview(t testing.TB, ctx context.Context, desk *userBot6Desk, closeChannel func()) *userFlSession {
 	t.Helper()
 	claude := desk.laptop.open(t, ctx, userFlClaude, userBot6Channel, "claude", userBot6ChannelFlag, userBot6ChannelServer)
 	desk.phone.awaitOffers(t, ctx, userBot6Channel)
@@ -685,4 +687,5 @@ func userBot6Preview(t testing.TB, ctx context.Context, desk *userBot6Desk, clos
 	if transcript := claude.transcript(t); strings.Count(transcript, "count the tests") != 1 || strings.Count(transcript, "list the tests") != 1 {
 		t.Error("the session did not take each task once")
 	}
+	return claude
 }
