@@ -1041,13 +1041,17 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 			if err := proto.Unmarshal(entry.GetBody(), signed); err != nil {
 				return nil, fmt.Errorf("entry %d's statement: %w", each.N, err)
 			}
-			signerId, err := sidecar.IdFromBytes(signed.GetSignerId())
-			if err != nil {
-				return nil, fmt.Errorf("entry %d's signer: %w", each.N, err)
-			}
-			signerName := signerNames[signerId]
-			if signerName == "" {
-				signerName = signerId.String()
+			// a pre-approved auth key's Delegation signs by its own 32-byte id, no sidecar's
+			delegated := len(signed.GetSignerId()) == sha256.Size
+			signerId, signerName := sidecar.Id{}, caseDelegationSigner
+			if !delegated {
+				var err error
+				if signerId, err = sidecar.IdFromBytes(signed.GetSignerId()); err != nil {
+					return nil, fmt.Errorf("entry %d's signer: %w", each.N, err)
+				}
+				if signerName = signerNames[signerId]; signerName == "" {
+					signerName = signerId.String()
+				}
 			}
 			recoveryKeySha256 := recoveryKeySha256s[signerId]
 			if recoveryKeySha256 != nil {
@@ -1095,6 +1099,14 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 					if recoveryKeySha256 != nil {
 						return bridge.VerifyRecoverySigned(signed, purpose, signedType, recoveryKeySha256)
 					}
+					if delegated {
+						// the statement carries the key, whose hash the Delegation's row holds
+						row, keySha256 := state.Delegation(signed.GetSignerId()), bridge.SigningKeyHash(signed.GetPublicKey())
+						if row == nil || !bytes.Equal(row.GetPubkeySha256(), keySha256[:]) {
+							return fmt.Errorf("entry %d is signed by no Delegation the state holds", entry.GetN())
+						}
+						return bridge.VerifySigned(signed, purpose, signedType, bridge.SignedKeyAlgSigning, signed.GetPublicKey())
+					}
 					publicKey := state.IdentityKey(signerId)
 					if len(publicKey) == 0 {
 						return fmt.Errorf("entry %d is signed by %s, whom the state admits no key of", entry.GetN(), signerId)
@@ -1112,6 +1124,9 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 
 // The signer a record entry names where a member's recovery key signed it (§7.9's Recovery).
 const caseRecoverySigner = "a recovery code"
+
+// The signer a record entry names where a pre-approved auth key's Delegation signed it (§7.9's scoped row).
+const caseDelegationSigner = "a pre-approved key"
 
 // The purpose a statement of the authorization log is signed for, by its type (§6.11).
 func caseStatementPurpose(signed *bridge.Signed) (string, error) {

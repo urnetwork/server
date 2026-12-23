@@ -228,6 +228,8 @@ user stack hosted sidecare2e TestE2eUserStart3 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStart3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart3ReapsASilentRunner
 user stack hosted sidecare2e TestE2eUserStart3RefusesAKeyWhoseMakerLostTheRole
+user stack hosted sidecare2e TestE2eUserStart3PreApprovedKeyAdmitsItsDevice tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStart3PreApprovedKeyAdmitsItsDevice tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec5ExporterRevoked tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec5TaggedDeposit tags=sidecar_native_s5
