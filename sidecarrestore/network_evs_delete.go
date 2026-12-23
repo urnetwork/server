@@ -662,9 +662,9 @@ func repoNamesAnotherNetwork(object *protocol.EvsRepoObject, networkId server.Id
 // Whether a shredding repo is stopped at the shred's step 4: a hold covers it as the shred reads holds (a repo/ naming
 // no network reads as held), and its slot/ keys, which step 2 deletes first, are gone. A hold read that fails is the
 // caller's error.
-func (self *downgradeGraceDeleteRun) heldAtStep4(read *EvsRepoRead, repoId sidecar.Id) (bool, error) {
+func repoHeldAtStep4(ctx context.Context, holds *sidecar.HoldSet, read *EvsRepoRead, repoId sidecar.Id) (bool, error) {
 	if namedId, err := sidecar.IdFromBytes(read.Object.GetNetworkId()); err == nil {
-		cover, err := self.holds.Covering(self.ctx, namedId, repoId)
+		cover, err := holds.Covering(ctx, namedId, repoId)
 		if err != nil {
 			return false, err
 		}
@@ -672,7 +672,7 @@ func (self *downgradeGraceDeleteRun) heldAtStep4(read *EvsRepoRead, repoId sidec
 			return false, nil
 		}
 	}
-	infos, _, err := read.Cluster.List(self.ctx, fmt.Sprintf(repoSlotKeyPrefixFormat, sidecar.EvsKeyId(repoId)), "", 1)
+	infos, _, err := read.Cluster.List(ctx, fmt.Sprintf(repoSlotKeyPrefixFormat, sidecar.EvsKeyId(repoId)), "", 1)
 	if err != nil {
 		return false, err
 	}
@@ -690,7 +690,7 @@ func (self *downgradeGraceDeleteRun) repoState(networkId server.Id, repoId sidec
 	case protocol.EvsRepoState_EVS_REPO_SHREDDED, protocol.EvsRepoState_EVS_REPO_MOVED:
 		return downgradeGraceRepoNone, nil
 	case protocol.EvsRepoState_EVS_REPO_SHREDDING:
-		held, err := self.heldAtStep4(read, repoId)
+		held, err := repoHeldAtStep4(self.ctx, self.holds, read, repoId)
 		if err != nil {
 			return 0, err
 		}
@@ -1124,10 +1124,14 @@ func (self *downgradeGraceDeleteRun) objects() error {
 	return nil
 }
 
-// When to look again under cover: its end, or HoldRecheckInterval on, whichever comes first; a nil cover, which no read
-// gave, at the interval.
 func (self *downgradeGraceDeleteRun) lookAgainAt(cover *sidecar.HoldCover) time.Time {
-	recheck := self.now.Add(self.settings.HoldRecheckInterval)
+	return holdLookAgainAt(cover, self.now, self.settings.HoldRecheckInterval)
+}
+
+// When to look again under cover: its end, or recheckInterval after now, whichever comes first; a nil cover, which no
+// read gave, at the interval.
+func holdLookAgainAt(cover *sidecar.HoldCover, now time.Time, recheckInterval time.Duration) time.Time {
+	recheck := now.Add(recheckInterval)
 	if cover == nil {
 		return recheck
 	}
