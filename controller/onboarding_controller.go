@@ -478,11 +478,27 @@ func DecoratePlan(result *SubscriptionBalanceResult, storefrontCountry string, c
 	offer := ensureOnboardingOfferAppleCode(clientSession, model.GetOnboardingOffer(clientSession.Ctx, networkId), now)
 	result.OnboardingOffer = onboardingOfferResult(offer, tier.Tier, now)
 	result.WinbackOffer = winbackPlanOfferResult(model.GetActiveWinbackOffer(clientSession.Ctx, networkId, now), tier.Tier, now)
-	result.Experiments = planExperimentAssignments(networkId, now)
+	result.Experiments = planAnswerExperiments(clientSession.ClientInfo, networkId, now)
 	// the apps' in-app re-engagement (the sdk's ReengageInApp) reads these
 	result.ReengageHighlights = model.Reengagement().AppHighlights()
 	// the crypto methods ride on the plan response every app already reads
 	decorateCryptoPay(result, clientSession)
+}
+
+// planAnswerNoExperimentDeviceTypes are the apps (session.ClientInfo.DeviceType)
+// that take no part in the app tests yet: they don't use the experiments
+// field, so their plan response leaves it out. An app version that uses it is
+// let back in here by its ClientInfo.AppVersion.
+var planAnswerNoExperimentDeviceTypes = []string{"windows", "linux"}
+
+// planAnswerExperiments is the plan response's experiments field for the app
+// that asks, nil (the field is absent) for an app that does not use it. An
+// event is still stamped with the network's assignment (ClientEventsSend).
+func planAnswerExperiments(clientInfo session.ClientInfo, networkId server.Id, now time.Time) map[string]*model.ExperimentAssignment {
+	if slices.Contains(planAnswerNoExperimentDeviceTypes, clientInfo.DeviceType) {
+		return nil
+	}
+	return planExperimentAssignments(networkId, now)
 }
 
 // planExperimentAssignments is the network's variant per surface: every
