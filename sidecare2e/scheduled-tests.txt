@@ -934,6 +934,10 @@ user stack default sidecare2e TestE2eUserHuman4Service
 user stack default sidecare2e TestE2eUserHuman1UndeclaredField
 user stack default sidecare2e TestE2eUserHuman4SecretsAdd
 user stack default sidecare2e TestE2eUserHuman5NoEnclave tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserHuman1
+user stack default sidecare2e TestE2eUserHuman2
+user stack default sidecare2e TestE2eUserHuman3
+user stack default sidecare2e TestE2eUserHuman4
 user stack default sidecare2e TestE2eUserHuman5
 user stack default sidecare2e TestE2eUserHuman5EnclaveExec
 user stack default sidecare2e TestE2eUserHuman6OwnShell
@@ -944,6 +948,7 @@ user stack default sidecare2e TestE2eUserHuman8
 user stack default sidecare2e TestE2eUserHuman9Unattended
 user stack default sidecare2e TestE2eUserHuman9Schedule
 user stack default sidecare2e TestE2eUserHuman10Service
+user stack default sidecare2e TestE2eUserHuman10Enclave
 user stack default sidecare2e TestE2eUserHuman10Page tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserImp1Page tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserSafe2Page tags=sidecar_native_s5
