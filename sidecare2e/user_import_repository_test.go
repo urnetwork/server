@@ -354,7 +354,7 @@ func (self *userImportRoomWorld) opensPull(ctx context.Context, t testing.TB, ca
 	// each request is a round trip of her line, so their count is what the delivery takes on a real one
 	count := self.evsRequests.of(deskId) - asked
 	t.Logf("the draft of %s opened %s after the yes, and the desk asked the store %d times", work.branch(), time.Since(answered).Round(time.Millisecond), count)
-	if self.settings.DeliveryRequestMaxCount < count {
+	if bound := self.settings.DeliveryRequestMaxCount; bound != 0 && bound < count {
 		t.Errorf("the desk asked the store %d times for one delivery, more than %d", count, self.settings.DeliveryRequestMaxCount)
 	}
 	return pull
@@ -423,6 +423,7 @@ func runUserImportRepositoryWorld(t *testing.T, approvalTimeout time.Duration, r
 	qualification := readUserToolQualification(t, "IMP-9")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.HostsRepository, settings.ApprovalTimeout, settings.Timeout = true, approvalTimeout, 7*time.Minute
+	settings.DeliveryRequestMaxCount = 300
 	closing := newCaseClose(t, "IMP-9", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, rooms *userImportRoomWorld) {
