@@ -5,11 +5,13 @@ import (
 	"iter"
 	"math"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/urnetwork/glog"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/geo"
 	"github.com/urnetwork/server/geo/solve"
@@ -304,6 +306,7 @@ func checkCountries(
 			defer func() {
 				if r := recover(); r != nil {
 					panicOnce.Do(func() {
+						glog.Infof("[derive]country check failed: %s\n", server.ErrorJson(r, debug.Stack()))
 						panicValue = r
 					})
 				}
@@ -592,21 +595,25 @@ func judgeCountry(
 // and counts one more run; any other starts over, and so does every provider
 // after a gap of more than MaxRunGap.
 //
-// When many providers newly disagree, the run confirms nothing new and keeps
-// what was confirmed, and the new verdicts are held: each stays held, whatever
-// its country becomes, until it has stood for HeldConfirmTimeout. The last run
-// tells who is new after a gap too, since what stops the job for hours can
-// also change many round trips. Without a last run nobody counts as new.
-// `held` tells whether any verdict is. Pure.
+// When many providers newly disagree, or change their country, in one run, it
+// confirms nothing new and keeps what was confirmed, and those verdicts are
+// held: each stays held, whatever its country becomes, until it has stood for
+// HeldConfirmTimeout. The last run tells who is new after a gap too, since
+// what stops the job for hours can also change many round trips. Without a
+// last run nobody counts as new. `held` tells whether any verdict is.
+//
+// `record` is what the next run takes as the last one's: the verdicts, and the
+// held ones of providers that do not disagree in this run, for as long as a
+// held verdict waits, so that one that comes back is held still. Pure.
 func continueCountryVerdicts(
 	check *deriveCountryCheck,
 	previousRunTime time.Time,
-	previousVerdicts []*model.DeriveCountryVerdict,
+	previousRecord []*model.DeriveCountryVerdict,
 	runTime time.Time,
 	settings *DeriveCountryCheckSettings,
-) (verdicts []*model.DeriveCountryVerdict, held bool) {
+) (verdicts []*model.DeriveCountryVerdict, record []*model.DeriveCountryVerdict, held bool) {
 	clientIdPreviousVerdicts := map[server.Id]*model.DeriveCountryVerdict{}
-	for _, verdict := range previousVerdicts {
+	for _, verdict := range previousRecord {
 		clientIdPreviousVerdicts[verdict.ClientId] = verdict
 	}
 	inARow := runTime.Sub(previousRunTime) <= settings.MaxRunGap
@@ -623,6 +630,7 @@ func continueCountryVerdicts(
 			Measured:  disagreement.measuredCountryCode,
 			FirstTime: runTime.UTC(),
 			Runs:      1,
+			LastTime:  runTime.UTC(),
 		}
 		verdicts = append(verdicts, verdict)
 		previous, ok := clientIdPreviousVerdicts[key.id]
@@ -630,8 +638,11 @@ func continueCountryVerdicts(
 			newVerdicts = append(newVerdicts, verdict)
 			continue
 		}
+		delete(clientIdPreviousVerdicts, key.id)
 		verdict.Held = previous.Held
-		if inARow && previous.Listed == verdict.Listed && previous.Measured == verdict.Measured {
+		if previous.Listed != verdict.Listed || previous.Measured != verdict.Measured {
+			newVerdicts = append(newVerdicts, verdict)
+		} else if inARow && previous.LastTime.Equal(previousRunTime) {
 			verdict.FirstTime = previous.FirstTime
 			verdict.Runs = previous.Runs + 1
 			verdict.Confirmed = previous.Confirmed
@@ -641,20 +652,30 @@ func continueCountryVerdicts(
 		for _, verdict := range newVerdicts {
 			verdict.Held = true
 		}
-		return verdicts, true
-	}
-	for _, verdict := range verdicts {
-		confirmTimeout := settings.ConfirmTimeout
-		if verdict.Held {
-			confirmTimeout = settings.HeldConfirmTimeout
+	} else {
+		for _, verdict := range verdicts {
+			confirmTimeout := settings.ConfirmTimeout
+			if verdict.Held {
+				confirmTimeout = settings.HeldConfirmTimeout
+			}
+			if settings.ConfirmRuns <= verdict.Runs && confirmTimeout <= runTime.Sub(verdict.FirstTime) {
+				verdict.Confirmed = true
+				verdict.Held = false
+			}
 		}
-		if settings.ConfirmRuns <= verdict.Runs && confirmTimeout <= runTime.Sub(verdict.FirstTime) {
-			verdict.Confirmed = true
-			verdict.Held = false
-		}
-		held = held || verdict.Held
 	}
-	return verdicts, held
+
+	record = slices.Clone(verdicts)
+	for _, previous := range previousRecord {
+		// those left did not disagree in this run
+		if _, ok := clientIdPreviousVerdicts[previous.ClientId]; ok && previous.Held && runTime.Sub(previous.LastTime) < settings.HeldConfirmTimeout {
+			record = append(record, previous)
+		}
+	}
+	held = slices.ContainsFunc(verdicts, func(verdict *model.DeriveCountryVerdict) bool {
+		return verdict.Held
+	})
+	return verdicts, record, held
 }
 
 // The disagreements by listed and measured country, most first, at most

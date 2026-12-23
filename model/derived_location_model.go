@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -715,6 +716,8 @@ type DeriveCountryVerdict struct {
 	Confirmed bool      `json:"confirmed"`
 	// it came with many others at once, and waits days to be confirmed
 	Held bool `json:"held,omitempty"`
+	// the last run that found the provider to disagree
+	LastTime time.Time `json:"last_time"`
 }
 
 // The last derivation's country verdicts, kept whole under one key, which
@@ -747,18 +750,18 @@ func SetDeriveCountryVerdicts(ctx context.Context, runTime time.Time, verdicts [
 }
 
 // The country verdicts of the last run that stored any, and its time; ok is
-// false when none are stored or they cannot be read, which starts every
-// verdict over.
+// false when none are stored, which starts every verdict over. Raises when
+// they cannot be read: taken for none, they would be replaced by verdicts that
+// are no longer held.
 func GetDeriveCountryVerdicts(ctx context.Context) (runTime time.Time, verdicts []*DeriveCountryVerdict, ok bool) {
 	server.Redis(ctx, func(client server.RedisClient) {
 		value, err := client.Get(ctx, DeriveCountryVerdictsRedisKey).Result()
-		if err != nil {
+		if errors.Is(err, redis.Nil) {
 			return
 		}
+		server.Raise(err)
 		stored := &deriveCountryVerdicts{}
-		if json.Unmarshal([]byte(value), stored) != nil {
-			return
-		}
+		server.Raise(json.Unmarshal([]byte(value), stored))
 		runTime, verdicts, ok = stored.RunTime, stored.Verdicts, true
 	})
 	return

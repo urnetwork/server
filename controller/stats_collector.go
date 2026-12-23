@@ -59,7 +59,7 @@ package controller
 //	urnetwork_stats_derive_country_check_providers   pinged providers by what their pings say about the country they are listed in {verdict} (redis, written by the derivation)
 //	urnetwork_stats_derive_country_check_disagreements  of those, the ones that disagree {listed, measured} (redis, written by the derivation)
 //	urnetwork_stats_derive_country_check_extenders   extenders the check tried, by whether others prove their place {state} (redis, written by the derivation)
-//	urnetwork_stats_derive_country_check_held        1 when so many providers newly disagreed that the run confirmed nothing (redis, written by the derivation)
+//	urnetwork_stats_derive_country_check_held        1 while verdicts wait for days because too many came at once (redis, written by the derivation)
 //
 // the extender restart gauges are internal (connect/EXTENDER.md G3) and are
 // read only by grafana/dashboards/extenders.json:

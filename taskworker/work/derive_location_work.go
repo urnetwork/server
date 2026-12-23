@@ -634,10 +634,10 @@ func deriveLocations(
 	server.HandleError(func() {
 		cells := deriveCountryCells(places.Cities(), jobSettings.CountryCheck.CellDegrees)
 		check := checkCountries(inputs.terms, inputs.nodeKeys, geneses, cells, jobSettings.CountryCheck)
-		previousRunTime, previousVerdicts, _ := model.GetDeriveCountryVerdicts(ctx)
-		countryVerdicts, countryCheckHeld = continueCountryVerdicts(check, previousRunTime, previousVerdicts, now, jobSettings.CountryCheck)
-		countryCheck = check
-		model.SetDeriveCountryVerdicts(ctx, now, countryVerdicts)
+		previousRunTime, previousRecord, _ := model.GetDeriveCountryVerdicts(ctx)
+		verdicts, record, held := continueCountryVerdicts(check, previousRunTime, previousRecord, now, jobSettings.CountryCheck)
+		model.SetDeriveCountryVerdicts(ctx, now, record)
+		countryCheck, countryVerdicts, countryCheckHeld = check, verdicts, held
 		glog.Infof(
 			"[derive]country check, counted only: %d providers tested, %d measured, %d agree, %d unexplained, %d disagree, held %t; %d of %d extenders proven\n",
 			check.tested,
