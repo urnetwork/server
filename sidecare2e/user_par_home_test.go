@@ -17,7 +17,6 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
 )
 
 // Opens Sam's NAS, laptop and phone, runs PAR-11 on them and checks that no
@@ -30,31 +29,31 @@ func runUserPar11Home(t *testing.T, closing *parWaitCase) {
 		home := newUserVariantWorld(t, settings)
 		ctx, cancel := home.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
+		phone := home.Phone.app.Core()
+		// Sam lets the phone approve, which has it make his vault: another app of his that opened first could make one of
+		// its own beside it
+		home.AllowPhoneApprovals(ctx, t)
+		vaultId := awaitWorldMemberVault(ctx, t, phone.ConfigFollower(), home.Network.MemberId())
 		// the laptop is enrolled and joined by its own app, and then runs apart
 		settings.OpenApp = func(t testing.TB, laptop *userSdkPhone) *sdk.Sidecar {
 			laptop.settings.HostClass = sdk.SidecarHostClassDesktop
 			return openUserSdkApp(t, laptop)
 		}
 		laptop := home.AddPhone(ctx, t)
-		phone := home.Phone.app.Core()
-		memberId := home.Network.MemberId()
-		repo, err := phone.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true})
-		if err != nil {
-			t.Fatalf("make Sam's vault on the NAS: %v", err)
-		}
-		vaultId := repo.RepoId()
 		var key *sidecar.EvsRepoKey
 		awaitPassiveVaultT3(t, ctx, "the vault's key on the phone", func(context.Context) (bool, error) {
 			key = phone.GkmHeldKey(vaultId, 1)
 			return key != nil, nil
 		})
 		core := laptop.app.Core()
-		// the vault is newer than the laptop's join, so the policy that names it is still on its way there
+		// the laptop has only just joined, so the policy that names the vault may still be on its way there
 		awaitPassiveVaultT3(t, ctx, "the policy that names the vault on the laptop", func(ctx context.Context) (bool, error) {
 			_, err := core.EvsClient().Repo(vaultId).RefIdOf(ctx, sidecar.RecordStreamRefName(core.Identity().SidecarId))
 			return !errors.Is(err, sidecar.ErrGkmNoRepo), nil
 		})
 		userBot4AwaitVaultGeneration(ctx, t, core, core.Identity().SidecarId, vaultId, key)
+
+		closing.keepsItsOwnStore(home.Network, []sidecar.Id{home.Nas.Binding.SidecarId, core.Identity().SidecarId, phone.Identity().SidecarId}, vaultId)
 
 		rig := newUserPar11Rig(ctx, t, home.World, laptop, home.Phone, vaultId)
 		// a device looks for a holder it did not find again after half a minute and then a minute (§9.9)
