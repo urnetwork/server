@@ -47,6 +47,9 @@ const (
 	userTeepStatus = "ur status"
 )
 
+// What NVIDIA finds missing of a GPU that is not in its production mode, by its claims' names.
+var userTeepGpuUnmeasured = []string{"measres", "x-nvidia-gpu-vbios-rim-fetched", "x-nvidia-gpu-vbios-rim-measurements-available"}
+
 // Count plain machines whose ids start with prefix, for a second model's.
 func userTeepMachines(prefix string, count int) []*computetest.FakeTeeInstanceArgs {
 	machines := userTeeMachines(count)
@@ -109,6 +112,7 @@ func (self *userTeePerson) openPhone(ctx context.Context) *userTeePerson {
 		t.Fatalf("open the app on %s: %v", phone.name, err)
 	}
 	t.Cleanup(phone.app.Close)
+	hearCaseApp(t, phone.app)
 	if phone.view, err = phone.app.NewHarness("{}"); err != nil {
 		t.Fatalf("open the Harness on %s: %v", phone.name, err)
 	}
@@ -220,6 +224,8 @@ type userTeepMachine struct {
 	cpu     computetest.FakeTeeFault
 	wrapper computetest.FakeInstanceFault
 	gpu     computetest.FakeGpuFault
+	// The claims NVIDIA's answer does not hold true, sorted; none where its GPUs have no fault.
+	claims []string
 	// The checks her device's refusal names; none for a machine that passes, or that is never one to check.
 	checks []string
 }
@@ -267,6 +273,86 @@ func (self *userTeeWorld) requireTeepPresented(machines ...*userTeepMachine) {
 		if machine.cpu != "" && service.FaultCount(string(machine.cpu)) == 0 || machine.wrapper != "" && service.FaultCount(string(machine.wrapper)) == 0 ||
 			machine.gpu != "" && service.GpuFaultCount(machine.gpu) == 0 {
 			self.t.Fatalf("no device was shown what is wrong with %s", machine.id)
+		}
+	}
+}
+
+// Since judged verdicts were counted, NVIDIA was asked about machine's GPUs, and only where it has any, and each time
+// found exactly what is wrong with them.
+func (self *userTeeWorld) requireTeepJudged(machine *userTeepMachine, judged int) {
+	self.t.Helper()
+	verdicts := self.seller.evidence.NrasCalls()[judged:]
+	if (0 < len(verdicts)) != (0 < machine.gpus) {
+		self.t.Fatalf("%s: NVIDIA was asked %d times of %d GPUs", machine.id, len(verdicts), machine.gpus)
+	}
+	for _, verdict := range verdicts {
+		if verdict.Err != nil || verdict.Passed || verdict.GpuCount != machine.gpus || !slices.Equal(verdict.Failed, machine.claims) {
+			self.t.Fatalf("%s: NVIDIA read %d GPUs, passed %t and found %q, %v, wanted %q", machine.id, verdict.GpuCount, verdict.Passed, verdict.Failed, verdict.Err, machine.claims)
+		}
+	}
+}
+
+// Her device's own reading of NVIDIA's verdicts, through her tunnel and under the policy she holds: it takes a sound
+// GPU's, and refuses one with confidential computing off, one in DevTools mode and one under another root, each for that.
+// Every machine with GPUs is refused under the one check gpu in any build, since no seller's quote covers its GPUs'
+// reports (QD-2142), so a refused call alone does not say that the fault was seen.
+func (self *userTeePerson) requireTeepGpusRead(ctx context.Context) {
+	world := self.world
+	t := world.t
+	t.Helper()
+	tunnel, err := self.running.AttestTunnel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := sidecar.NewAttestNrasClient(&sidecar.AttestNrasClientArgs{Dialer: tunnel, Settings: world.seller.evidence.AttestSettings(), Clock: world.seller.clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate, err := self.running.ComputePolicyGate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := gate.PolicyCurrent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profiles := policy.Provider(world.seller.service.Slug()).Profiles
+	single := slices.IndexFunc(profiles, func(profile *sidecar.ComputePolicyProfile) bool { return profile.GpuCount == 1 })
+	if single < 0 {
+		t.Fatal("the policy she holds pins no machine with one GPU")
+	}
+	for _, state := range []struct {
+		name    string
+		gpu     computetest.FakeGpuFault
+		verdict computetest.FakeNrasFault
+		// Why the verdict is refused; empty for one that is taken.
+		refusal string
+	}{
+		{name: "sound"},
+		{name: "cc-off", gpu: computetest.FakeGpuFaultCcOff, refusal: "overall result is not true"},
+		{name: "devtools", gpu: computetest.FakeGpuFaultDevTools, refusal: "overall result is not true"},
+		{name: "other-root", verdict: computetest.FakeNrasFaultRoot, refusal: "no root the policy pins for NRAS"},
+	} {
+		gpu := "read-" + state.name
+		nonce := sha256.Sum256([]byte(gpu))
+		args := &computetest.FakeGpuEvidenceArgs{Gpus: []string{gpu}, Nonce: nonce[:]}
+		if state.gpu != "" {
+			args.Faults = map[string][]computetest.FakeGpuFault{gpu: {state.gpu}}
+		}
+		evidence, err := world.seller.evidence.GpuEvidence(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state.verdict != "" {
+			if err := world.seller.evidence.ScriptNras(state.verdict); err != nil {
+				t.Fatal(err)
+			}
+		}
+		claims, err := reader.VerifyGpusForTest(ctx, &sidecar.AttestGpuVerifyTestArgs{
+			Evidence: evidence, Nonce: nonce[:], Policy: policy, Profile: profiles[single], Now: world.seller.clock.Now(),
+		})
+		if state.refusal == "" && (err != nil || len(claims) != 1) || state.refusal != "" && (err == nil || !strings.Contains(err.Error(), state.refusal)) {
+			t.Fatalf("her device reads NVIDIA's verdict on a GPU that is %s as %d claims, %v; wanted it refused for %q", state.name, len(claims), err, state.refusal)
 		}
 	}
 }

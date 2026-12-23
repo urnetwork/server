@@ -367,11 +367,18 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /network/team-delete":          {path: "/network/team-delete", body: map[string]any{"network_id": self.networkId, "network_name": self.networkName, "member_id": server.NewId()}},
 		"GET /network/members":               {path: "/network/members"},
 		"POST /network/team-checkout":        {path: "/network/team-checkout", body: map[string]any{}},
+		"GET /network/team-seats":            {path: "/network/team-seats"},
+		"POST /network/team-seat-quote":      {path: "/network/team-seat-quote", body: map[string]any{"seats": 1}},
+		"POST /network/team-seat-approve":    {path: "/network/team-seat-approve", body: map[string]any{"order_id": server.NewId()}},
+		"POST /network/team-seat-remove":     {path: "/network/team-seat-remove", body: map[string]any{"seats": 1, "renews": 1}},
+		"POST /network/team-seat-checkout":   {path: "/network/team-seat-checkout", body: map[string]any{"seats": 1}},
 		// AN-12's reads: the person's networks, a team's IdP, SCIM, domains and seats
 		"GET /account/networks":      {path: "/account/networks"},
 		"GET /network/team-settings": {path: "/network/team-settings"},
 		// an issue, which would retire the team's SCIM bearer (QD-828)
-		"POST /network/scim-token":    {path: "/network/scim-token", body: map[string]any{}},
+		"POST /network/scim-token": {path: "/network/scim-token", body: map[string]any{}},
+		// the end of the team's rule that only its IdP signs in
+		"POST /network/sso-required":  {path: "/network/sso-required", body: map[string]any{"required": false}},
 		"POST /network/idp":           {path: "/network/idp", body: map[string]any{"issuer": "https://attacker.example", "client_id": "attacker", "client_auth": "client_secret", "client_secret": "attacker"}},
 		"POST /network/domain-add":    {path: "/network/domain-add", body: map[string]any{"domain": "attacker.example"}},
 		"POST /network/domain-verify": {path: "/network/domain-verify", body: map[string]any{"domain": "attacker.example"}},

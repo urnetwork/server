@@ -86,6 +86,10 @@ type tmplChecksHost struct {
 	dir    string
 	// Where the CI runner finds the released tools.
 	ci string
+	// The product's own provider serves the devices, and nothing here does.
+	own bool
+	// The connection a run's branch leaves by. Nil is none, and its work stays here.
+	link *tmplDeliveryLink
 
 	stateLock sync.Mutex
 	model     string
@@ -99,6 +103,10 @@ type tmplChecksHost struct {
 	// Reads of one commit, by repository and commit.
 	trees    map[string]map[string]string
 	receipts map[sidecar.Id]*sidecar.ProgramTemplateResult
+	// The runs of the schedules that were installs, with why each stopped one did, and a channel that is closed and
+	// replaced whenever one ends.
+	installs map[sidecar.Id]string
+	received chan struct{}
 	parked   []*sidecar.ProgramTemplateDelivery
 	commands []*tmplChecksCommand
 	runs     []*tmplChecksRun
@@ -115,6 +123,9 @@ type tmplChecksHost struct {
 	// What the worker measures of a finished attempt, and the tests of it that fail on the base. Nil measures nothing.
 	finish  func(ctx context.Context, run *tmplChecksChecker, base, candidate map[string]string) (sidecar.ProgramTemplateFinishEvidence, error)
 	witness func(ctx context.Context, run *tmplChecksChecker, base, candidate map[string]string) (map[string]bool, error)
+	// The reviewer's word on finished work, and all it was shown, under stateLock. Nil passes everything.
+	judge  func(work *sidecar.ProgramTemplateReviewWork) sidecar.HarnessReviewVerdict
+	judged []*sidecar.ProgramTemplateReviewWork
 	// The enclave's last evaluation of a rule. Nil is none.
 	report func(sidecar.ProgramTemplateReadScope) *sidecar.ProgramTemplateReportEvidence
 	// What the drafts of a rule cost with a drafting model. Nil offers no drafts.
@@ -128,7 +139,7 @@ func newTmplChecksHost(t testing.TB, git *computetest.FakeGitHost, person *compu
 	t.Helper()
 	self := &tmplChecksHost{t: t, git: git, person: person, dir: t.TempDir(), model: tmplChecksModel,
 		pins: map[string]sidecar.ProgramSha256{}, registry: map[string][]byte{}, missing: map[string]bool{}, leaves: map[string]map[string]string{}, fixers: map[[2]string]tmplChecksFix{}, trees: map[string]map[string]string{},
-		receipts: map[sidecar.Id]*sidecar.ProgramTemplateResult{}, wake: make(chan struct{})}
+		receipts: map[sidecar.Id]*sidecar.ProgramTemplateResult{}, received: make(chan struct{}), installs: map[sidecar.Id]string{}, wake: make(chan struct{})}
 	return self
 }
 
@@ -183,6 +194,7 @@ func (self *tmplChecksHost) offer(ctx context.Context, owner sidecar.ProgramTemp
 	offer := &sidecar.ProgramTemplateOffer{Owner: owner, Repository: repository, Task: task, RunnerId: self.runner, Runner: tmplChecksRunner,
 		Base: head, Files: files, Model: self.model, Cell: self.cell, Zone: "UTC", CreatePriceNanoUsd: 24_000_000, Hosted: true, Actions: true,
 		ToolPins: maps.Clone(self.pins)}
+	self.link.offer(offer)
 	raw, err := json.Marshal(offer)
 	if err != nil {
 		return nil, err
@@ -293,7 +305,8 @@ func (self *tmplChecksHost) equip(dir string) {
 type tmplChecksProvider struct {
 	// The device launches no enclave here.
 	sidecar.EnclaveProvisionSource
-	host *tmplChecksHost
+	host   *tmplChecksHost
+	device sidecar.Id
 }
 
 func (self *tmplChecksProvider) TemplateOffer(ctx context.Context, owner sidecar.ProgramTemplateOwner, repository, task string) (*sidecar.ProgramTemplateOffer, error) {
@@ -312,11 +325,18 @@ func (self *tmplChecksProvider) TemplateInstalled(ctx context.Context, owner sid
 	return nil, sidecar.ErrProgramTemplateUnavailable
 }
 
+// The enclave does an install once its approval stands. Every other device waits for that one's end.
 func (self *tmplChecksProvider) OpenTemplateInstall(ctx context.Context, checkout sidecar.ProgramTemplateCheckout) (sidecar.ProgramTemplateInstaller, error) {
+	if self.device != checkout.Scope.RunnerId {
+		return &tmplChecksInstallView{tmplChecksInstaller: &tmplChecksInstaller{tmplChecksGuest: &tmplChecksGuest{host: self.host, target: checkout, phase: "install"}}}, ctx.Err()
+	}
 	guest, err := self.host.open(ctx, checkout, "install")
 	if err != nil {
 		return nil, err
 	}
+	self.host.stateLock.Lock()
+	defer self.host.stateLock.Unlock()
+	self.host.installs[templateFirstRun(checkout.InstallEntryId)] = ""
 	return &tmplChecksInstaller{tmplChecksGuest: guest}, nil
 }
 
@@ -325,7 +345,7 @@ func (self *tmplChecksProvider) OpenTemplateRun(ctx context.Context, checkout si
 	if err != nil {
 		return nil, err
 	}
-	return &tmplChecksChecker{tmplChecksGuest: guest, limit: 1_000_000_000, turns: 40, findings: map[string][]tmplChecksPlace{}}, nil
+	return self.host.link.checker(&tmplChecksChecker{tmplChecksGuest: guest, limit: 1_000_000_000, turns: 40, findings: map[string][]tmplChecksPlace{}}), nil
 }
 
 // The private checks of the program's last run, for the member who holds its current version.
@@ -526,6 +546,48 @@ func (self *tmplChecksInstaller) Receipt(ctx context.Context) (*sidecar.ProgramT
 	return nil, ctx.Err()
 }
 
+// See tmplChecksProvider.OpenTemplateInstall. It has no checkout.
+type tmplChecksInstallView struct {
+	*tmplChecksInstaller
+}
+
+// See sidecar.ProgramTemplateInstaller. An install that stopped answers why, as the product's own view of one does.
+func (self *tmplChecksInstallView) Receipt(ctx context.Context) (*sidecar.ProgramTemplateResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, tmplChecksRunWait)
+	defer cancel()
+	for {
+		self.host.stateLock.Lock()
+		received, stopped := self.host.received, self.host.installs[templateFirstRun(self.target.InstallEntryId)]
+		self.host.stateLock.Unlock()
+		if receipt, err := self.tmplChecksInstaller.Receipt(ctx); err != nil || receipt != nil {
+			return receipt, err
+		}
+		if stopped != "" {
+			return nil, fmt.Errorf("%w: %s", sidecar.ErrProgramTemplateInstallStopped, stopped)
+		}
+		select {
+		case <-received:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%s left no receipt of the install on %s: %w", tmplChecksRunner, self.target.Scope.Repository, ctx.Err())
+		}
+	}
+}
+
+// Whether a schedule's ended run was an install, whose end the other devices then hear of.
+func (self *tmplChecksHost) installed(result *sidecar.ProgramScheduleResult, err error) bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if _, ok := self.installs[result.RunId]; !ok {
+		return false
+	}
+	if result.Outcome != sidecar.ProgramScheduleCompleted {
+		self.installs[result.RunId] = fmt.Sprintf("%s: %v", result.Outcome, err)
+	}
+	close(self.received)
+	self.received = make(chan struct{})
+	return true
+}
+
 func (self *tmplChecksInstaller) Prepare(ctx context.Context, files map[string]string) error {
 	self.planned = maps.Clone(files)
 	return ctx.Err()
@@ -553,6 +615,10 @@ func (self *tmplChecksInstaller) Commit(ctx context.Context, target sidecar.Prog
 		self.host.stateLock.Lock()
 		defer self.host.stateLock.Unlock()
 		self.host.parked = append(self.host.parked, delivery)
+	} else if link := self.host.link; link != nil && target.Scope.Repository == link.unhosted {
+		self.host.stateLock.Lock()
+		defer self.host.stateLock.Unlock()
+		link.installs = append(link.installs, delivery)
 	} else {
 		if err := self.host.push(ctx, target.Scope.Repository, target.Scope.Base, delivery); err != nil {
 			return err
@@ -562,6 +628,8 @@ func (self *tmplChecksInstaller) Commit(ctx context.Context, target sidecar.Prog
 	}
 	result := delivery.Result
 	self.host.receipts[target.InstallEntryId] = &result
+	close(self.host.received)
+	self.host.received = make(chan struct{})
 	return nil
 }
 
@@ -754,6 +822,32 @@ func (self *tmplChecksChecker) FinishEvidence(ctx context.Context, base, candida
 		return self.host.finish(ctx, self, base, candidate)
 	}
 	return sidecar.ProgramTemplateFinishEvidence{}, ctx.Err()
+}
+
+// The model of a stand-in's reviewer.
+const tmplChecksReviewer = "synthetic-reviewer"
+
+// A reviewer's verdict: reason is why it fails, and an empty one passes.
+func tmplChecksVerdict(reason string) sidecar.HarnessReviewVerdict {
+	const criterion = "The change does what its findings ask"
+	verdict := sidecar.HarnessReviewVerdict{Pass: reason == "", Severity: "none", Criteria: []string{criterion}, Reasons: []sidecar.HarnessReviewReason{}}
+	if reason != "" {
+		verdict.Severity = "major"
+		verdict.Reasons = append(verdict.Reasons, sidecar.HarnessReviewReason{Criterion: criterion, Finding: reason, Evidence: "the diff"})
+	}
+	return verdict
+}
+
+// See sidecar.ProgramTemplateWorkReviewer. The runner decides when it is asked and what a fail means.
+func (self *tmplChecksChecker) ReviewWork(ctx context.Context, work *sidecar.ProgramTemplateReviewWork) (*sidecar.HarnessReview, error) {
+	self.host.stateLock.Lock()
+	defer self.host.stateLock.Unlock()
+	self.host.judged = append(self.host.judged, work)
+	verdict := tmplChecksVerdict("")
+	if self.host.judge != nil {
+		verdict = self.host.judge(work)
+	}
+	return &sidecar.HarnessReview{Model: tmplChecksReviewer, Verdict: verdict}, ctx.Err()
 }
 
 func (self *tmplChecksChecker) Retain(ctx context.Context, target sidecar.ProgramTemplateCheckout, review *sidecar.ProgramTemplateRunReview) error {

@@ -29,6 +29,7 @@ import (
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"google.golang.org/protobuf/proto"
 )
@@ -45,7 +46,9 @@ func TestE2eUserDay2(t *testing.T) {
 	}
 	var completed bool
 	var recoveredBlock string
-	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newUserDayTeamDemoWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	closing := newTierWholeClose(t, "DAY-2", true)
+	newWorld := func(t testing.TB) *computeLedgerWorld { return newUserDayTeamClosedWorld(t, closing) }
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		settings := DefaultWorldTeamSettings()
 		settings.Name = "acme-week"
 		settings.OwnerDeviceCount = 2
@@ -84,6 +87,9 @@ func TestE2eUserDay2(t *testing.T) {
 		anaVault := makeUserDayTeamVault(ctx, t, ana, team.Owner.MemberId)
 		edVault := makeUserDayTeamVault(ctx, t, edDevice, ed.MemberId)
 		deeVault := makeUserDayTeamVault(ctx, t, deeDevice, dee.MemberId)
+		for vault, device := range map[sidecar.Id]*sidecart3.T3Device{anaVault: ana, edVault: edDevice, deeVault: deeDevice} {
+			writeUserDayTeamCanary(ctx, t, closing, device, vault)
+		}
 		anaRecord, anaDirectory := userDayTeamRecord(ctx, t, ana)
 		edRecord, edDirectory := userDayTeamRecord(ctx, t, edDevice)
 		deeRecord, deeDirectory := userDayTeamRecord(ctx, t, deeDevice)
@@ -151,6 +157,7 @@ func TestE2eUserDay2(t *testing.T) {
 		}
 		partner := openUserDayTeamShare(ctx, t, world.World, team, ana, deeCommit)
 		defer partner.closeDemo()
+		partner.requireNothingElse(ctx, t, project.RepoId(), bundlePath, team.DirectoryId())
 		if err := anaRecord.Flush(ctx); err != nil {
 			t.Fatalf("publish Ana's demo approval record before Ed's next deposit: %v", err)
 		}
@@ -178,12 +185,17 @@ func TestE2eUserDay2(t *testing.T) {
 		edCall := settleUserDayTeamAgent(ctx, t, world, edDevice, edAgent, inferenceAmount)
 		search := settleUserPaySearch(ctx, world, deeDevice, searchAmount)
 		world.book(ctx, sidecar.Id(team.NetworkId), 3)
+		room := startUserDayTeamRoom(ctx, t, world, team, ed, edDevice, edVault, project, benDirectory, git, bundlePath, edCommit)
+		if _, err := world.client(edDevice).Balance(ctx); err != nil {
+			t.Fatalf("Ed does not read the Team's balance while he is a member: %v", err)
+		}
 		oldKey, err := ana.Gkm.CurrentRepoKey(ctx, project.RepoId())
 		if err != nil || oldKey == nil {
 			t.Fatalf("open Acme's last project key before Ed leaves: %v", err)
 		}
 		// The directory alone is unavailable during removal. The same Team's
 		// sequencer and EVS workspace remain up.
+		team.Retire(room.machine)
 		removed := removeUserDayTeamMember(ctx, t, world.World, team, ana, ed, benDirectory)
 		userTeam1DeadNetworkCredential(t, ctx, world.World, ed.Root)
 		const fridayPath, fridayBody = "reports/friday.txt", "Acme's post-removal summary."
@@ -210,6 +222,11 @@ func TestE2eUserDay2(t *testing.T) {
 			t.Fatalf("Ben's directory still exposes Ed's former active run after signed removal: %v", err)
 		}
 
+		room.requireGone(ctx, t, ana, benDirectory, fridayPath)
+		requireUserDayTeamLeaverIdle(ctx, t, world, project.RepoId(), edDevice, edDirectory, edRecord, benDirectory, edAgent, deeDevice)
+		roomCharge := room.rooms.closeFirstSlot(ctx, room.running, userPayRoomSeconds*time.Second)
+		world.book(ctx, sidecar.Id(team.NetworkId), 1)
+
 		cleo.Role = bridge.MemberRole_MEMBER_ROLE_AUDITOR
 		pin, err := team.AdmitMember(ctx, benDevice, cleo)
 		if err != nil {
@@ -225,22 +242,35 @@ func TestE2eUserDay2(t *testing.T) {
 		assertUserHomeUpgradeFile(ctx, t, ci.repo, userDayTeamCiReportPath, ci.body, ci.write, ci.runnerId)
 		edCharge := userDayTeamAgentCharge{call: edCall, member: ed.MemberId, agent: edAgent}
 		deeCharge := userDayTeamAgentCharge{call: deeCall, member: dee.MemberId, agent: deeAgent}
-		reconcileUserDayTeamSpend(ctx, t, ownerSpend, lot, edCharge, deeCharge, search, inferenceAmount, searchAmount)
+		reconcileUserDayTeamSpend(ctx, t, ownerSpend, lot, edCharge, deeCharge, search, roomCharge, inferenceAmount, searchAmount)
 		world.awaitApiProjection(ctx, cleoDevice)
-		reconcileUserDayTeamSpend(ctx, t, world.client(cleoDevice), lot, edCharge, deeCharge, search, inferenceAmount, searchAmount)
+		reconcileUserDayTeamSpend(ctx, t, world.client(cleoDevice), lot, edCharge, deeCharge, search, roomCharge, inferenceAmount, searchAmount)
+		readUserDayTeamSpendInApp(ctx, t, cleoDevice, world.client(cleoDevice))
 		readUserPaySpend(ctx, t, world.client(deeDevice), map[sidecar.Id]userPayCharge{
 			deeCall: {kind: sidecar.ComputeChargeKindInference, member: dee.MemberId, amount: inferenceAmount,
 				units: sidecar.ComputeUnits{InputTokens: 100, OutputTokens: 20}},
 			search: {kind: sidecar.ComputeChargeKindWebSearch, member: dee.MemberId, amount: searchAmount,
 				units: sidecar.ComputeUnits{Searches: 1}},
 		})
-		t.Log("The tagged runner's signed CI pass survived Ed's removal. Cleo reconciled the Team's three charges and Dee read only her two.")
+		t.Log("The tagged runner's signed CI pass survived Ed's removal. Cleo reconciled the Team's four charges and Dee read only her two.")
 		closeUserDayTeamShare(ctx, t, partner)
 		verifyUserDayTeamAdminEdit(ctx, t, team, ana, benDevice, cleoDevice, ben.MemberId)
 		if block := qualification.extraBlock(); block != "" {
 			checkUserDay2Availability(ctx, t, world.World, block, deeDevice, deeProject, fridayPath, fridayBody, fridayWrite, anaSidecarId)
 			recoveredBlock = block
 		}
+		closing.expect(&caseNetwork{network: team.T3Network, client: ana.Follower().Client(), deviceNames: map[sidecar.Id]string{
+			anaSidecarId: "Ana's desk", team.Owner.Devices()[1].Sidecar().Identity().SidecarId: "Ana's phone",
+			benDevice.Sidecar().Identity().SidecarId: "Ben's desk", cleoDevice.Sidecar().Identity().SidecarId: "Cleo's desk",
+			deeDevice.Sidecar().Identity().SidecarId: "Dee's desk", edSidecarId: "Ed's desk",
+			room.machine.Sidecar().Identity().SidecarId: "Ed's enclave", ci.runnerId: "the CI runner",
+		}, files: []*caseRepoFile{
+			{repo: project, path: fridayPath, versions: []*caseFileWrite{{deviceName: "Ana's desk", byteCount: len(fridayBody)}}},
+			{repo: ci.repo, path: userDayTeamCiReportPath, versions: []*caseFileWrite{{deviceName: "the CI runner", byteCount: len(ci.body)}}},
+		}})
+		closing.leaveOut("the auditor reads the week's commits and approvals, and the admins' policy edits, from their own signed logs in the steps above",
+			sidecartest.CaseCheckRecord)
+		closing.finish(ctx, t)
 		completed = true
 	})
 	finishUserDay2Qualification(t, qualification, childOutput, ranChild, completed, recoveredBlock)
@@ -630,13 +660,14 @@ type userDayTeamAgentCharge struct {
 
 // The same settled operations must remain visible after one member is removed.
 func reconcileUserDayTeamSpend(ctx context.Context, t *testing.T, viewer *sidecar.ComputeClient, lot *sidecar.ComputeLotRow,
-	ed, dee userDayTeamAgentCharge, search sidecar.Id, inferenceAmount, searchAmount int64) {
+	ed, dee userDayTeamAgentCharge, search, room sidecar.Id, inferenceAmount, searchAmount int64) {
 	t.Helper()
 	units := sidecar.ComputeUnits{InputTokens: 100, OutputTokens: 20}
 	rows := readUserPaySpend(ctx, t, viewer, map[sidecar.Id]userPayCharge{
 		ed.call:  {kind: sidecar.ComputeChargeKindInference, member: ed.member, amount: inferenceAmount, units: units},
 		dee.call: {kind: sidecar.ComputeChargeKindInference, member: dee.member, amount: inferenceAmount, units: units},
 		search:   {kind: sidecar.ComputeChargeKindWebSearch, member: dee.member, amount: searchAmount, units: sidecar.ComputeUnits{Searches: 1}},
+		room:     {kind: sidecar.ComputeChargeKindEnclaveRun, member: ed.member, amount: userPay1RoomDebit, units: sidecar.ComputeUnits{Seconds: userPayRoomSeconds}},
 	})
 	byCall := map[sidecar.Id]userDayTeamAgent{ed.call: ed.agent, dee.call: dee.agent}
 	for _, view := range rows {
@@ -677,8 +708,8 @@ func reconcileUserDayTeamSpend(ctx context.Context, t *testing.T, viewer *sideca
 		t.Fatal("the agent view omitted one of the recorded runs")
 	}
 	balance, err := viewer.Balance(ctx)
-	if err != nil || balance == nil || balance.BalanceNanoUsd != lot.AmountNanoUsd-2*inferenceAmount-searchAmount || balance.HeldNanoUsd != 0 {
-		t.Fatalf("the three booked charges did not reconcile to the captured purchase: %v", err)
+	if err != nil || balance == nil || balance.BalanceNanoUsd != lot.AmountNanoUsd-2*inferenceAmount-searchAmount-userPay1RoomDebit || balance.HeldNanoUsd != 0 {
+		t.Fatalf("the four booked charges did not reconcile to the captured purchase: %v", err)
 	}
 }
 
@@ -802,6 +833,10 @@ func readUserDayTeamAudit(ctx context.Context, t testing.TB, world *computeLedge
 }
 
 type userDayTeamShare struct {
+	share     *itBridgeShare
+	target    *itBridgeTarget
+	alias     netip.AddrPort
+	guest     *sidecart3.T3Device
 	publisher *sidecar.BridgeFiler
 	recipient *sidecar.BridgeFiler
 	id        sidecar.Id
@@ -936,7 +971,7 @@ func openUserDayTeamShare(ctx context.Context, t testing.TB, world *World, team 
 	}
 	readUserDayTeamDemo(ctx, t, share, demo, demoBody)
 	handedOff = true
-	return userDayTeamShare{publisher: x.owner.filer, recipient: y.owner.filer, id: invite.ShareId, grant: grant, approval: approval, closeDemo: closeDemo}
+	return userDayTeamShare{share: share, target: demo, alias: share.addressOf(share.targets[0]), guest: globex.Owner(), publisher: x.owner.filer, recipient: y.owner.filer, id: invite.ShareId, grant: grant, approval: approval, closeDemo: closeDemo}
 }
 
 func closeUserDayTeamShare(ctx context.Context, t testing.TB, share userDayTeamShare) {
@@ -950,4 +985,5 @@ func closeUserDayTeamShare(ctx context.Context, t testing.TB, share userDayTeamS
 	if err != nil || released != 1 {
 		t.Fatalf("the partner did not release the one demo alias: released=%d, %v", released, err)
 	}
+	share.requireEnded(ctx, t)
 }

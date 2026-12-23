@@ -139,7 +139,12 @@ func turnOnHomeMail(ctx context.Context, t testing.TB, world *userVariantWorld, 
 	if words := terminal.Finish(); !strings.Contains(words, "mail is on for the network") {
 		t.Fatalf("ur mail enable does not say mail is on: %q", words)
 	}
-	status := ""
+	status, receiving := "", false
+	defer func() {
+		if !receiving {
+			logUserStartSelectionHang(t, native.s5NativeUr)
+		}
+	}()
 	userRecoveryWait(ctx, t, "the "+native.Name+" to receive mail", func() (bool, error) {
 		shown, err := native.run(ctx, "mail", "status")
 		if status = shown; err != nil {
@@ -147,6 +152,7 @@ func turnOnHomeMail(ctx context.Context, t testing.TB, world *userVariantWorld, 
 		}
 		return strings.Contains(shown, "mail:       on") && strings.Contains(shown, "receiver:   receiving"), fmt.Errorf("ur mail status shows %q", status)
 	})
+	receiving = true
 	domain := inst7Label(ctx, t, world) + "." + strings.TrimSuffix(world.World.HostsSettings().DnsRoot, ".")
 	records, err := world.World.AwaitMailDns(ctx, domain, nil, nil)
 	if err != nil {
@@ -583,7 +589,10 @@ func (self *home1Laptop) arrangeClose(ctx context.Context, t testing.TB, closing
 	closing.leaveOut("the island's log is on the laptop's `ur` alone, which verified it, and the case reads the harness session back through record_query itself",
 		sidecartest.CaseCheckRecord)
 	closing.keepsItsOwnStore(world.Network, []sidecar.Id{laptop.Binding.SidecarId}, sidecar.Id(self.repoId.Bytes()), self.mailbox)
-	closing.transferLedger(world.Network).MovesNothing(sidecar.QuotaMeterEvs+" "+world.Network.Name, world.Network.Name)
+	ledger := closing.transferLedger(world.Network)
+	ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+world.Network.Name, world.Network.Name)
+	// Rosa's message came through the mail edges, which meter every network
+	ledger.DrawsAtLeast(sidecar.QuotaMeterMx+" "+world.Network.Name, world.Network.Name, int64(len(self.letter)))
 }
 
 // HOME-1's "A phone and a browser of the same account each hold an island of their own", its phone: Sam's phone and her
@@ -702,9 +711,4 @@ func TestE2eUserHome1EachDeviceItsOwnIsland(t *testing.T) {
 		closing.finish(ctx, t)
 		run.Complete()
 	})
-}
-
-// HOME-1's browser that holds an island of its own.
-func TestE2eUserHome1BrowserIsland(t *testing.T) {
-	t.Skip("a browser holds no Community island yet: the page's Worker becomes a member device with a store of its own in M13a (DESIGN.md §18, D-SDK-36), and the page's sdk has no Storage() until then")
 }

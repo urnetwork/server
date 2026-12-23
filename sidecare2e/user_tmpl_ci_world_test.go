@@ -28,9 +28,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -45,7 +43,7 @@ const (
 )
 
 // The names the checks call their tools by.
-var tmplCiPrograms = []string{"uv", "cargo", "gremlins", "go", "deadcode", "knip", "vitest", "stryker", "gradle"}
+var tmplCiPrograms = []string{"uv", "cargo", "gremlins", "go", "deadcode", "knip", "vitest", "stryker", "gradle", "staticcheck", "golangci-lint", "date"}
 
 // The tools the deployment holds, at the versions whose licences and checksums it verified. A release that names
 // another can't be installed from here.
@@ -54,6 +52,7 @@ var tmplCiInventory = []string{
 	"Gremlins@0.8.0", "StrykerJS@10.1.1", "Cosmic Ray@8.9.0", "cargo-mutants@27.1.0", "PIT@1.30.2",
 	"rapid@1.3.0", "fast-check@4.11.0", "Hypothesis@6.170.35", "proptest@1.12.0", "Kotest@6.2.7",
 	"deadcode@0.53.0", "go fix@1.27.5", "knip@6.54.0", "vulture@2.16", "cargo-shear@1.14.1",
+	"go fuzz@1.27.5", "Atheris@3.1.0", "staticcheck@2026.2.2", "unparam@2.15.0", "go mod tidy@1.27.5",
 }
 
 // Where a tool leaves its report, for those that print none.
@@ -88,36 +87,12 @@ func runTmplCi(t *testing.T, name string, private map[string]string, body func(c
 		world := newTmplCiWorld(ctx, enclaves, directory)
 		qualification.checkpoint(enclaves.t, enclaves.World)
 		body(ctx, enclaves.t, world)
-		tmplCiSpentAuthKeys(enclaves.t, enclaves.World)
+		requireCaseAuthKeys(ctx, enclaves.t, enclaves.World.T3().Net().Capture())
 		checkUserReviewPrivate(enclaves.t, enclaves.World, private)
 		qualification.finish(enclaves.t)
 	})
 	if !ran && !t.Failed() {
 		qualification.ranInChild()
-	}
-}
-
-// Lets the closing scan pass the auth key an incarnation enrolled by where api keeps the answer of the admin token's use
-// that minted it, so that a retry gets the same one (DESIGN §7.8): in that one table, and only once the key admits
-// nobody, its use spent or its time over.
-func tmplCiSpentAuthKeys(t testing.TB, world *World) {
-	t.Helper()
-	for _, kind := range []string{"auth_key", "enclave_auth_key"} {
-		if err := world.T3().Net().Capture().ExpectCredential(kind, sidecartest.PrivacyClassPostgres, "postgres admin_token_use"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	kept, live := 0, 0
-	server.Db(t.Context(), func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(t.Context(), `
-			SELECT count(*), count(*) FILTER (WHERE auth_key.use_count < auth_key.max_uses AND $1 < auth_key.expire_time)
-			FROM admin_token_use
-			INNER JOIN network_auth_key AS auth_key
-				ON auth_key.auth_key_id::text = convert_from(admin_token_use.result, 'UTF8')::json->>'auth_key_id'
-		`, server.NowUtc()).Scan(&kept, &live))
-	})
-	if kept == 0 || live != 0 {
-		t.Errorf("api keeps the answers of %d auth keys, %d of which still admit a device", kept, live)
 	}
 }
 
@@ -158,6 +133,10 @@ func newTmplCiWorld(ctx context.Context, enclaves *computeEnclaveWorld, director
 		t.Fatalf("a CI runner has Node.js: %v", err)
 	}
 	if err := os.Symlink(node, filepath.Join(tools, "node")); err != nil {
+		t.Fatal(err)
+	}
+	// what a template's own script runs in
+	if err := os.Symlink("/bin/sh", filepath.Join(tools, "sh")); err != nil {
 		t.Fatal(err)
 	}
 	self.path = tools + ":/usr/local/bin:/usr/bin:/bin"

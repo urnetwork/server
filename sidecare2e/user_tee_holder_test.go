@@ -27,6 +27,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/sidecartest/fault"
 )
@@ -132,8 +133,8 @@ func TestE2eUserTee3(t *testing.T) {
 	})
 }
 
-// She chats on a model with no TEE too, on her phone, once she took what its provider can see: the message's badge is
-// that label alone and the call's record names nobody. The call is charged once, beside what the seller's cost her.
+// She chats on a model with no TEE too, on her phone, once she read there what its provider can see and took it: the
+// message's badge is that label alone and the call's record names nobody. The call is charged once, beside what the seller's cost her.
 func checkUserTeeNoHolder(ctx context.Context, world *userTeeWorld, dana *userTeePerson) {
 	t := world.t
 	t.Helper()
@@ -146,6 +147,12 @@ func checkUserTeeNoHolder(ctx context.Context, world *userTeeWorld, dana *userTe
 		t.Fatal(err)
 	}
 	phone := dana.openPhone(ctx)
+	encoded, err := phone.app.Disclosures()
+	list := userReviewJson[sidecar.ComputeDisclosureList](t, encoded, err)
+	index := slices.IndexFunc(list.Disclosures, func(view *sidecar.ComputeDisclosureView) bool { return view.Id == directFixtureDisclosure })
+	if index < 0 || !list.Disclosures[index].Asks || list.Disclosures[index].Covered || list.Disclosures[index].Summary == "" {
+		t.Fatalf("her phone does not ask before the first call with no TEE: %s", encoded)
+	}
 	if err := phone.app.AckDisclosure(directFixtureDisclosure); err != nil {
 		t.Fatal(err)
 	}
@@ -451,8 +458,18 @@ func TestE2eUserTee3OwnCloudEnclave(t *testing.T) {
 		}
 		qualification.completed = true
 	}
+	// last of the cleanups, so that what the shared close finds withholds it
+	t.Cleanup(func() { qualification.report(t) })
+	closing := newCaseClose(t, "TEE-3", nil)
+	closing.leaveOut("the schedule reads the sheet, the card and the list themselves (fault.Tee3OwnCloudHolder)", sidecartest.CaseCheckScreen)
+	closing.leaveOut("the schedule holds the cloud to delete only what she asked for or her device refused (FI-2/cloud-enclave-unknown)", sidecartest.CaseCheckOnce)
+	closing.leaveOut("no step makes a paid call: a cloud bills its own account", sidecartest.CaseCheckMoney)
+	closing.leaveOut("no step reads her record: TestE2eUserTee3 reads each holder her record keeps", sidecartest.CaseCheckRecord)
+	closing.leaveOut("a schedule's Net has no World to scan: TestE2eUserTee6OwnCloudRow scans one in which she makes an enclave in her own cloud",
+		sidecartest.CaseCheckPrivacy, sidecartest.CaseCheckMetadata)
+	closing.TurnOn(sidecartest.CaseCheckSurprises, sidecartest.CaseCheckLeftovers, sidecartest.CaseCheckBounds, sidecartest.CaseCheckReplay)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		sidecart3.Run(t, func(net *fault.Net) *fault.Schedule { return fault.Tee3OwnCloudHolder(net, restartAt) }, nil)
+		closing.CheckWorld(t.Context())
 	})
-	qualification.report(t)
 }

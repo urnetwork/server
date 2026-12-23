@@ -2277,7 +2277,9 @@ func (self *dueHostWorld) checkPrivacy(t testing.TB, authorization *sidecartest.
 // and her phone, and never moves the deadline. She does, by two hours.
 func TestE2eUserDue16(t *testing.T) {
 	qualification := readDueCapacityQualification(t, "DUE-16")
+	closing := newDueCaseClose(t, "DUE-16")
 	settings := defaultDueHostWorldSettings("dana-due16")
+	settings.Closing = closing
 	settings.Configure = func(_ string, settings *sidecar.SidecarSettings) {
 		// The ten hours pass in seconds, and this test looks at no host. Reports
 		// five seconds apart would reach Dana's screens by the thousand at once.
@@ -2285,13 +2287,6 @@ func TestE2eUserDue16(t *testing.T) {
 		settings.Harness.Hosts.MaximumAge = 2 * settings.Harness.Hosts.SampleInterval
 	}
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
-		authorization := sidecartest.NewPrivacyCapture()
-		captureUserRecordEvs(t, world.world, world.privacy, authorization)
-		private := func(name string) string {
-			text := world.privacy.CanaryText(name)
-			authorization.Forbid(name, []byte(text))
-			return text
-		}
 		laptop := world.hosts["laptop"]
 		desk := laptop.openDesk(ctx, t, "due16")
 		app := newDueHostView(t, "laptop", desk.app)
@@ -2310,7 +2305,7 @@ func TestE2eUserDue16(t *testing.T) {
 				t.Errorf("close Dana's agent: %v", err)
 			}
 		}()
-		plan := &dueCapacityPlan{Goal: "Ship sign-in " + private("DUE-16 plan goal"), Done: "Every page of the sign-in parses", Deadline: "10 hours",
+		plan := &dueCapacityPlan{Goal: "Ship sign-in " + world.private("DUE-16 plan goal"), Done: "Every page of the sign-in parses", Deadline: "10 hours",
 			FirstPass: []string{"base", "form", "session", "signout", "account", "oauth"},
 			Steps: []dueCapacityStep{
 				{Id: "base", Title: "Page skeleton", Skeleton: true, Estimate: 30},
@@ -2326,7 +2321,7 @@ func TestE2eUserDue16(t *testing.T) {
 				plan.Steps[i].After = []string{plan.Steps[i-1].Id}
 			}
 		}
-		source := private("DUE-16 source")
+		source := world.private("DUE-16 source")
 		write := func(minute int, id string) *dueCapacityTurn {
 			return &dueCapacityTurn{minute: minute, name: "write", args: fmt.Sprintf(`{"path":"%s.json","content":"{\"page\":\"%s\"}\n"}`, id, source)}
 		}
@@ -2376,7 +2371,7 @@ func TestE2eUserDue16(t *testing.T) {
 		plan.state("done", "signout")
 		add(report(550), &dueCapacityTurn{minute: 551, text: "The sign-in works with passwords."})
 
-		prompt := "Build the sign-in in 10 hours. " + private("DUE-16 prompt")
+		prompt := "Build the sign-in in 10 hours. " + world.private("DUE-16 prompt")
 		scriptDueCapacityTurns(t, laptop.model, "due16", prompt, turns)
 		phone.attach(ctx, t, laptop, agent)
 		if err := app.view.Prompt(agentId, prompt); err != nil {
@@ -2485,7 +2480,11 @@ func TestE2eUserDue16(t *testing.T) {
 		}
 		world.checkRecord(ctx, t, phone.record, laptop, agent, calls, oauthWhy, accountWhy, "The forecast is 40 min behind.")
 		checkDue16OffCriticalPath(ctx, t, world, app)
-		world.checkPrivacy(t, authorization)
+		app.says(t, closing, prompt, "OAuth login", oauthWhy, "Account page", accountWhy, "The sign-in works with passwords.")
+		phone.says(t, closing, prompt, "OAuth login", oauthWhy, "Account page", accountWhy, "The sign-in works with passwords.")
+		closing.Screens().Showed("laptop", "ur harness deadline", terminal)
+		closing.Screens().Says("laptop", "ur harness deadline", want...)
+		world.finish(ctx, t)
 		qualification.completed = true
 	})
 }
@@ -2704,7 +2703,10 @@ func (self *dueHostWorld) checkHostStatusPlace(ctx context.Context, t testing.TB
 func TestE2eUserDue17(t *testing.T) {
 	const gib = int64(1) << 30
 	qualification := readDueCapacityQualification(t, "DUE-17")
+	closing := newDueCaseClose(t, "DUE-17")
 	settings := defaultDueHostWorldSettings("dana-due17")
+	settings.Closing = closing
+	settings.Timeout = 9 * time.Minute
 	settings.Agents = true
 	// Every tool fits the model, those that launch and await helpers among them.
 	settings.ContextWindow = 1 << 20
@@ -2722,13 +2724,6 @@ func TestE2eUserDue17(t *testing.T) {
 		// A report is due within the interval. The clock moves in ticks, and a
 		// read over a link takes a moment of real time.
 		const late = time.Second
-		authorization := sidecartest.NewPrivacyCapture()
-		captureUserRecordEvs(t, world.world, world.privacy, authorization)
-		private := func(name string) string {
-			text := world.privacy.CanaryText(name)
-			authorization.Forbid(name, []byte(text))
-			return text
-		}
 		// Each machine's model and free memory are words and figures no other
 		// value repeats, so a capture that holds one of them holds a report.
 		// A host takes work only above its margin of free memory, a tenth of
@@ -2739,10 +2734,8 @@ func TestE2eUserDue17(t *testing.T) {
 		loads := map[*dueHostDevice]float64{laptop: .4, desktop: .2, build1: .1}
 		startLoads := maps.Clone(loads)
 		for i, host := range all {
-			model, available := private("DUE-17 "+host.name+" CPU"), host.host.reading().Available-int64(987_654_321+i*1_010_101)
-			for _, capture := range []*sidecartest.PrivacyCapture{world.privacy, authorization} {
-				capture.Forbid("DUE-17 "+host.name+" free memory", []byte(strconv.FormatInt(available, 10)))
-			}
+			model, available := world.private("DUE-17 "+host.name+" CPU"), host.host.reading().Available-int64(987_654_321+i*1_010_101)
+			world.privacy.Forbid("DUE-17 "+host.name+" free memory", []byte(strconv.FormatInt(available, 10)))
 			host.host.set(func(sample *sidecar.HarnessHostSample) {
 				sample.Model, sample.Available, sample.Load = model, available, loads[host]
 			})
@@ -2816,7 +2809,7 @@ func TestE2eUserDue17(t *testing.T) {
 		wait := &dueCapacityTurn{name: sidecar.HarnessToolAgentWait, args: fmt.Sprintf(`{"agent":%q}`, where[build1]+"/build-notes")}
 		end := &dueCapacityTurn{text: "Every note is read."}
 		turns := []*dueCapacityTurn{planned, launches, again, wait, end}
-		prompt := "Survey the notes on all three machines. " + private("DUE-17 prompt")
+		prompt := "Survey the notes on all three machines. " + world.private("DUE-17 prompt")
 		scriptDueCapacityTurns(t, laptop.model, "due17", prompt, turns)
 
 		// Step 1: with work on all three, the run holds each one's whole report.
@@ -2933,7 +2926,7 @@ func TestE2eUserDue17(t *testing.T) {
 
 		// Step 4: the run ends, and with it the reports of every host. Each
 		// status then in the vault is newer than its machine's last work.
-		closing := world.clock.Now()
+		ending := world.clock.Now()
 		buildNotes.Release()
 		wait.release()
 		end.await(ctx, t, "build1's answer")
@@ -2947,7 +2940,7 @@ func TestE2eUserDue17(t *testing.T) {
 		app.await(ctx, t, sidecar.HarnessEventAgentSettled, 1)
 		ended := world.clock.Now()
 		for _, host := range []*dueHostDevice{laptop, build1} {
-			if status := world.awaitHostStatus(ctx, t, laptop, host, closing); status.Load != loads[host] {
+			if status := world.awaitHostStatus(ctx, t, laptop, host, ending); status.Load != loads[host] {
 				t.Errorf("the vault holds load %v for the %s at its run's end", status.Load, host.name)
 			}
 		}
@@ -3017,7 +3010,10 @@ func TestE2eUserDue17(t *testing.T) {
 			}
 		}
 		world.checkRecord(ctx, t, build1.record, laptop, agent, calls, "Every note is read.")
-		world.checkPrivacy(t, authorization)
+		app.says(t, closing, prompt, "Every note is read.")
+		closing.Screens().Showed("laptop", "ur harness deadline", terminal)
+		closing.Screens().Says("laptop", "ur harness deadline", lines...)
+		world.finish(ctx, t)
 		qualification.completed = true
 	})
 }
@@ -3124,12 +3120,17 @@ func TestE2eUserDue18(t *testing.T) {
 	const gib = int64(1) << 30
 	const cores, shardCount, targetCount, helperCount = 32, 200, 64, 500
 	qualification := readDueCapacityQualification(t, "DUE-18")
+	closing := newDueCaseClose(t, "DUE-18")
 	shell := newDueHostShell(t, "link", "tests", "build", "suite", "tools")
 	shell.lateBegins, shell.quiet = true, time.Minute
 	build := defaultDueHostSettings("build1")
 	build.Physical, build.Logical = cores, cores
 	build.Memory, build.Available = 256*gib, 240*gib
 	settings := defaultDueHostWorldSettings("dana-due18")
+	settings.Closing = closing
+	// The close holds the case to a P0 test's five minutes. One that takes longer still ends, with the time of each part
+	// in its log.
+	settings.Timeout = 9 * time.Minute
 	settings.Hosts = append(settings.Hosts, build)
 	settings.ContextWindow = 1 << 20
 	settings.Configure = func(host string, settings *sidecar.SidecarSettings) {
@@ -3140,17 +3141,14 @@ func TestE2eUserDue18(t *testing.T) {
 		}
 	}
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
+		// each helper's device reads its paths again after hundreds of pushes, and is answered all of them again
+		world.privacy.HoldChunks()
+		worldStart := time.Now()
+		logTime := func(step string) { t.Logf("%s by %s", step, time.Since(worldStart).Round(time.Second)) }
 		world.fundWrites(ctx, t)
-		authorization := sidecartest.NewPrivacyCapture()
-		captureUserRecordEvs(t, world.world, world.privacy, authorization)
-		private := func(name string) string {
-			text := world.privacy.CanaryText(name)
-			authorization.Forbid(name, []byte(text))
-			return text
-		}
 		laptop, build1 := world.hosts["laptop"], world.hosts["build1"]
 		shard := func(i int) string { return fmt.Sprintf("shard-%03d", i) }
-		output := private("DUE-18 test output")
+		output := world.private("DUE-18 test output")
 		shell.file(t, "link/Makefile", "link:\n\t@../bin/work link link\n", 0o644)
 		for i := range shardCount + 5 {
 			shell.file(t, fmt.Sprintf("shards/%03d/Makefile", i), fmt.Sprintf("test:\n\t@../../bin/work tests %s\n\t@echo '%s ok'\n", shard(i), output), 0o644)
@@ -3215,7 +3213,7 @@ func TestE2eUserDue18(t *testing.T) {
 		starts := launches.split()
 		turns := slices.Concat([]*dueCapacityTurn{planned, measured, measuredWait, tight, tightWait}, shards,
 			[]*dueCapacityTurn{shardsWait, builds, buildsWait}, starts, []*dueCapacityTurn{helpersWait, end})
-		prompt := "Run the checkout suite. " + private("DUE-18 prompt")
+		prompt := "Run the checkout suite. " + world.private("DUE-18 prompt")
 		scriptDueCapacityTurns(t, build1.model, "due18", prompt, turns)
 		var held []*computetest.ScriptedStall
 		for _, helper := range helpers {
@@ -3405,6 +3403,7 @@ func TestE2eUserDue18(t *testing.T) {
 			turn.release()
 		}
 		helpersWait.await(ctx, t, "the wait for its helpers")
+		logTime("all 500 helpers launched")
 		helpersWait.release()
 		working := func(count int) []int {
 			t.Helper()
@@ -3439,16 +3438,21 @@ func TestE2eUserDue18(t *testing.T) {
 		if err := agent.WaitForIdle(ctx); err != nil {
 			t.Fatal(err)
 		}
+		logTime("the agent idle")
 		calls := slices.DeleteFunc(build1.model.Calls(), func(call *computetest.ScriptedCall) bool { return *call.Request.RunId != agent.Run().Id() })
 		if len(calls) != len(turns) {
 			t.Fatalf("Dana's agent made %d model calls, want %d", len(calls), len(turns))
 		}
 		world.checkRecord(ctx, t, laptop.record, build1, agent, calls, "Every shard passed.")
+		logTime("the record read")
 		checkDue18Shells(ctx, t, laptop, build1, app)
 		if build1.model.Remaining() != 0 {
 			t.Fatalf("%d of build1's scripted answers were never asked for", build1.model.Remaining())
 		}
-		world.checkPrivacy(t, authorization)
+		logTime("the shells checked")
+		app.says(t, closing, prompt, "Every shard passed.", "There is no shell here.")
+		world.finish(ctx, t)
+		logTime("the world scanned")
 		qualification.completed = true
 	})
 }
@@ -3493,6 +3497,9 @@ func dueScoutStep(id string, estimate int) dueCapacityStep {
 		AnswerSchema: json.RawMessage(`{"type":"boolean"}`)}}
 }
 
+// What every scout plan is for, and its agent's last words.
+const dueScoutGoal = "Every page is complete"
+
 // What the helper of a scout step is asked.
 func dueScoutPrompt(id string) string { return "Say whether page " + id + " is complete." }
 
@@ -3531,11 +3538,11 @@ func (self *dueHostView) openScoutsAsked(ctx context.Context, t testing.TB, host
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := &dueCapacityPlan{Goal: "Every page is complete", Done: "Each page was read", FirstPass: []string{"The pages are read"}, Deadline: "2 hours", Steps: steps}
+	plan := &dueCapacityPlan{Goal: dueScoutGoal, Done: "Each page was read", FirstPass: []string{"The pages are read"}, Deadline: "2 hours", Steps: steps}
 	scouts := &dueScouts{id: agentId, agent: host.agent(t, agentId), helpers: map[*dueHostDevice]map[string]*computetest.ScriptedStall{}}
 	scouts.plan = &dueCapacityTurn{name: sidecar.AgentToolWorkPlan, args: plan.json(t)}
 	scouts.started = &dueCapacityTurn{name: "write", args: `{"path":"pages.json","content":"{}\n"}`}
-	scouts.end = &dueCapacityTurn{text: "Every page is complete."}
+	scouts.end = &dueCapacityTurn{text: dueScoutGoal + "."}
 	scriptDueCapacityTurns(t, host.model, name, prompt, []*dueCapacityTurn{scouts.plan, scouts.started})
 	// The answers come back as messages of the run, after the write's result.
 	scouts.end.stall = computetest.NewScriptedStall(0)
@@ -3562,6 +3569,12 @@ func (self *dueHostView) openScoutsAsked(ctx context.Context, t testing.TB, host
 	}
 	scouts.plan.await(ctx, t, "its plan")
 	return scouts
+}
+
+// What host's model was asked for this agent, in order.
+func (self *dueScouts) calls(host *dueHostDevice) []*computetest.ScriptedCall {
+	run := self.agent.Run().Id()
+	return slices.DeleteFunc(host.model.Calls(), func(call *computetest.ScriptedCall) bool { return *call.Request.RunId != run })
 }
 
 // Wait until some host's model has the step, and return that host.
@@ -3648,7 +3661,9 @@ func (self *dueHostView) openSessions(ctx context.Context, t testing.TB, hosts .
 // not built is in TestE2eUserDue19Shards and TestE2eUserDue19Proposal.
 func TestE2eUserDue19(t *testing.T) {
 	qualification := readDueCapacityQualification(t, "DUE-19")
+	closing := newDueCaseClose(t, "DUE-19")
 	settings := defaultDueHostWorldSettings("dana-due19")
+	settings.Closing = closing
 	settings.Agents = true
 	// Only an agent that holds the tool to launch helpers has its plan's steps started.
 	settings.ContextWindow = 1 << 20
@@ -3659,12 +3674,11 @@ func TestE2eUserDue19(t *testing.T) {
 	build2.Speed = 2
 	settings.Hosts = []*dueHostSettings{build1, build2, defaultDueHostSettings("laptop"), defaultDueHostSettings("desktop")}
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
-		authorization := sidecartest.NewPrivacyCapture()
-		captureUserRecordEvs(t, world.world, world.privacy, authorization)
 		build1, build2 := world.hosts["build1"], world.hosts["build2"]
 		for _, host := range world.hosts {
 			world.links.join(t, host.device.Sidecar())
 		}
+		closing.Plant(world.privacy, "DUE-19 plan goal", dueScoutGoal)
 		desk := build1.openDesk(ctx, t, "due19")
 		desk.skipReview(ctx, t)
 		app := newDueHostView(t, "build1", desk.app)
@@ -3739,7 +3753,11 @@ func TestE2eUserDue19(t *testing.T) {
 				t.Errorf("the %s was given %d calls", name, len(calls))
 			}
 		}
-		world.checkPrivacy(t, authorization)
+		for _, scouts := range []*dueScouts{first, second, third} {
+			world.checkRecord(ctx, t, world.hosts["laptop"].record, build1, scouts.agent, scouts.calls(build1), scouts.end.text)
+		}
+		app.says(t, closing, first.end.text, first.id, second.id, third.id)
+		world.finish(ctx, t)
 		qualification.completed = true
 	})
 }
@@ -3776,7 +3794,9 @@ func dueScheduleBounds(critical, work, cores int) (int, int) {
 func TestE2eUserDue20(t *testing.T) {
 	const cores, shardCount, shardMinutes, modelMinutes = 16, 48, 20, 30
 	qualification := readDueCapacityQualification(t, "DUE-20")
+	closing := newDueCaseClose(t, "DUE-20")
 	settings := defaultDueHostWorldSettings("dana-due20")
+	settings.Closing = closing
 	settings.Agents = true
 	// Only an agent that holds the tool to launch helpers has its plan's steps started.
 	settings.ContextWindow = 1 << 20
@@ -3787,13 +3807,12 @@ func TestE2eUserDue20(t *testing.T) {
 		settings.Hosts = append(settings.Hosts, host)
 	}
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
-		authorization := sidecartest.NewPrivacyCapture()
-		captureUserRecordEvs(t, world.world, world.privacy, authorization)
 		build1, build2, build3 := world.hosts["build1"], world.hosts["build2"], world.hosts["build3"]
 		all := []*dueHostDevice{build1, build2, build3}
 		for _, host := range all {
 			world.links.join(t, host.device.Sidecar())
 		}
+		closing.Plant(world.privacy, "DUE-20 plan goal", dueScoutGoal)
 		desk := build1.openDesk(ctx, t, "due20")
 		desk.skipReview(ctx, t)
 		app := newDueHostView(t, "build1", desk.app)
@@ -3963,7 +3982,11 @@ func TestE2eUserDue20(t *testing.T) {
 		later.started.await(ctx, t, "the second agent's next turn")
 		scouts.finish(ctx, t, app, build1)
 		later.finish(ctx, t, app, build1)
-		world.checkPrivacy(t, authorization)
+		for _, scouts := range []*dueScouts{scouts, later} {
+			world.checkRecord(ctx, t, build2.record, build1, scouts.agent, scouts.calls(build1), scouts.end.text)
+		}
+		app.says(t, closing, scouts.end.text, scouts.id, later.id)
+		world.finish(ctx, t)
 		qualification.completed = true
 	})
 }

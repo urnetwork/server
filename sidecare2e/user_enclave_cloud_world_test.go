@@ -43,8 +43,10 @@ const (
 	userEnc5ProjectNumber = "210987654321"
 	userEnc5OauthClient   = "sam-app.apps.gcp.example"
 	userEnc5Template      = "https://templates.example/ur-cloud/v1/cloud_aws_stack.json"
-	userEnc5GcpRegion     = "us-central1"
-	userEnc5AwsRegion     = "us-east-2"
+	// the release's template of a further device's own stack on AWS
+	userEnc5DeviceTemplate = "https://templates.example/ur-cloud/v1/cloud_aws_device.json"
+	userEnc5GcpRegion      = "us-central1"
+	userEnc5AwsRegion      = "us-east-2"
 )
 
 // The release's AWS list prices the fixture publishes, in nano-USD an hour.
@@ -96,9 +98,13 @@ type userEnc5Sam struct {
 	world   *World
 	space   *sdk.NetworkSpace
 	network *WorldNetwork
+	// his own vault, which keeps his stacks and his enclaves' settings
+	vaultId sidecar.Id
 	gcp     *sidecartest.FakeGcp
 	aws     *sidecartest.FakeAws
 	clock   *userEnc5Clock
+	// the network is a Community one whose content is still in the hosted store (AddNetworkBeforeMove)
+	before bool
 	// the scheduled run, whose chaos adds an outage; nil for none
 	stock *userParStock
 
@@ -118,18 +124,25 @@ type userEnc5Adjust func(name string, settings *sidecar.SidecarSettings)
 // one whose content is still in the hosted store (AddNetworkBeforeMove).
 func newUserEnc5Sam(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, name string, before bool, adjust userEnc5Adjust) *userEnc5Sam {
 	t.Helper()
+	return newUserEnc5SamWith(ctx, t, world, space, name, 1, before, adjust)
+}
+
+// As newUserEnc5Sam, with that many computers of his, his laptop the first.
+func newUserEnc5SamWith(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, name string, computerCount int, before bool, adjust userEnc5Adjust) *userEnc5Sam {
+	t.Helper()
 	sam := &userEnc5Sam{
-		world: world, space: space, clock: &userEnc5Clock{}, creates: map[string]*userEnc5Create{},
+		world: world, space: space, clock: &userEnc5Clock{}, before: before, creates: map[string]*userEnc5Create{},
 		gcp: sidecartest.NewFakeGcp(&sidecartest.FakeGcpArgs{
 			Project: userEnc5Project, ProjectNumber: userEnc5ProjectNumber, OauthClientId: userEnc5OauthClient, Clock: sidecar.RealClock{},
 		}),
 		aws: sidecartest.NewFakeAws(time.Now, userEnc5Template),
 	}
+	sam.aws.SetDeviceTemplateUrl(userEnc5DeviceTemplate)
 	add := world.AddNetwork
 	if before {
 		add = world.AddNetworkBeforeMove
 	}
-	network, err := add(ctx, name, 1, func(name string, settings *sidecar.SidecarSettings) {
+	network, err := add(ctx, name, computerCount, func(name string, settings *sidecar.SidecarSettings) {
 		sam.configure(settings)
 		if adjust != nil {
 			adjust(name, settings)
@@ -139,11 +152,10 @@ func newUserEnc5Sam(ctx context.Context, t testing.TB, world *World, space *sdk.
 		t.Fatal(err)
 	}
 	sam.network = network
-	vaultId, err := createWorldMemberVault(ctx, network)
-	if err != nil {
+	if sam.vaultId, err = createWorldMemberVault(ctx, network); err != nil {
 		t.Fatal(err)
 	}
-	awaitWorldRepoKeys(t, ctx, world, network, vaultId)
+	awaitWorldRepoKeys(t, ctx, world, network, sam.vaultId)
 	return sam
 }
 
@@ -162,6 +174,8 @@ func (self *userEnc5Sam) configure(settings *sidecar.SidecarSettings) {
 	cloud.Clouds[sidecar.CloudGcp].EndpointUrls = self.gcp.EndpointUrls()
 	cloud.Clouds[sidecar.CloudAws].EndpointUrls = self.aws.EndpointUrls()
 	cloud.Aws.TemplateUrl = userEnc5Template
+	cloud.Aws.DeviceTemplateUrl = userEnc5DeviceTemplate
+	cloud.Aws.StopPollInterval = 200 * time.Millisecond
 	cloud.Aws.PriceTable = sidecar.CloudPriceTable{
 		Date: "2026-12-01",
 		VmNanoUsdPerHour: map[string]map[string]int64{userEnc5AwsRegion: {
@@ -282,13 +296,19 @@ func (self *userEnc5Device) reopen(ctx context.Context, t testing.TB, held func(
 // Sam's laptop, the network owner's device, its daemon serving the cloud methods as ur's does.
 func (self *userEnc5Sam) openLaptop(ctx context.Context, t testing.TB) *userEnc5Device {
 	t.Helper()
+	return self.openComputer(ctx, t, self.network.Owner(), "laptop")
+}
+
+// The computer device is, its daemon and the app on it, called name.
+func (self *userEnc5Sam) openComputer(ctx context.Context, t testing.TB, computer *sidecart3.T3Device, name string) *userEnc5Device {
+	t.Helper()
 	directory, err := os.MkdirTemp("", "enc5-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(directory) })
-	const instance = "sam-laptop"
-	core := self.network.Owner().Sidecar()
+	instance := "sam-" + name
+	core := computer.Sidecar()
 	socket := filepath.Join(directory, sidecar.DaemonAppGroupSocketName(instance))
 	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
 		Instance: instance, StateDirectory: directory, Version: sidecar.Version, SocketPath: socket,
@@ -302,7 +322,7 @@ func (self *userEnc5Sam) openLaptop(ctx context.Context, t testing.TB) *userEnc5
 	t.Cleanup(func() {
 		daemon.Close()
 		if err := <-done; err != nil {
-			t.Errorf("close the laptop's daemon: %v", err)
+			t.Errorf("close the %s's daemon: %v", name, err)
 		}
 	})
 	if err := daemon.AddSidecar(core.Identity().NetworkId, core); err != nil {
@@ -326,7 +346,7 @@ func (self *userEnc5Sam) openLaptop(ctx context.Context, t testing.TB) *userEnc5
 	}
 	t.Cleanup(app.Close)
 	device := &userEnc5Device{
-		sam: self, name: "laptop", app: app, core: core, socket: socket, browser: &userEnc5Browser{sam: self},
+		sam: self, name: name, app: app, core: core, socket: socket, browser: &userEnc5Browser{sam: self},
 		approvals: sdk.NewSidecarApprovalsForTest(t, core),
 	}
 	app.SetConnectHost(device.browser)
@@ -650,8 +670,8 @@ type userEnc5Browser struct {
 	before func()
 }
 
-// The name of the stack a console page is about.
-var userEnc5StackName = regexp.MustCompile(`ur-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+// The name of the stack a console page is about: a machine's, or one device's own beside it.
+var userEnc5StackName = regexp.MustCompile(`ur-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(-[0-9a-f]{16})?`)
 
 // Runs one page. Google's redirect goes to the device's own loopback, and AWS's link comes back as the answer.
 func (self *userEnc5Browser) Open(requestJson string) (string, error) {
@@ -821,10 +841,21 @@ func (self *userEnc5Sam) boot(ctx context.Context, t testing.TB, cloud string, s
 		t.Fatal(err)
 	}
 	t.Cleanup(device.Close)
+	if self.before {
+		// a VM joins the store that a plan names, as the network's first device did (AddNetworkBeforeMove)
+		if err := worldNameHostedStore(ctx, self.network.NetworkId, true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := device.EnrollOnline(ctx, credential); err != nil {
 		t.Fatalf("the VM's enrollment with its invite: %v", err)
 	}
 	userEnc5Follow(ctx, t, device)
+	if self.before {
+		if err := worldNameHostedStore(ctx, self.network.NetworkId, false); err != nil {
+			t.Fatal(err)
+		}
+	}
 	identity := device.Sidecar().Identity()
 	safety, err := device.Sidecar().SafetyNumber()
 	if identity == nil || err != nil || safety == "" {

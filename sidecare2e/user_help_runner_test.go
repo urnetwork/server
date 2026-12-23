@@ -25,9 +25,12 @@ func TestE2eUserHelp1Runner(t *testing.T) {
 		agentName  = "ci-review"
 		runnerText = "The nightly build of the panel failed at its last step."
 	)
-	requireUserSdkFixture(t)
 	run := newSafeQualification(t, "HELP-1", "default", 1)
+	t.Cleanup(func() { run.report(t) })
+	closing := newSafeClose(t, "HELP-1", safeCloseWatched, "nobody buys anything: the runner's model is scripted")
+	requireUserSdkFixture(t)
 	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
+		privacy := watchSafePrivacy(t, world.World, runnerText, userHelpPersonText, userHelpReply)
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{
 			Models: []*sidecar.InferManifestModel{computetest.ScriptedManifestModel(computetest.ScriptedModelDefault)},
 		})
@@ -37,7 +40,7 @@ func TestE2eUserHelp1Runner(t *testing.T) {
 		manifest := model.Manifest()
 		manifest.Support = true
 		sidecar.UseInferReleaseManifestForTest(t, manifest)
-		support := openWorldSupport(ctx, t, world.World, help1Host)
+		support := openWorldSupport(ctx, t, world.World, help1RunnerHost)
 		sidecar.UseSupportServiceClientForTest(t, support.HttpClient())
 
 		settings := DefaultWorldTeamSettings()
@@ -85,7 +88,7 @@ func TestE2eUserHelp1Runner(t *testing.T) {
 			t.Fatal(err)
 		}
 		policy := release.NewPolicy(1)
-		help1Policy(t, policy, 1, help1Provider)
+		help1Policy(t, policy, help1RunnerHost, 1, help1Provider)
 		signed, err := release.Sign(policy, computetest.FakePolicySignerPolicy)
 		if err != nil {
 			t.Fatal(err)
@@ -220,6 +223,7 @@ func TestE2eUserHelp1Runner(t *testing.T) {
 		if err := support.Party().Check(); err != nil {
 			t.Fatal(err)
 		}
+		privacy.check(t)
+		closing.finish(ctx, t)
 	})
-	run.report(t)
 }

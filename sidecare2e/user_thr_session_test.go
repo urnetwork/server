@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -75,6 +76,12 @@ type thrSession struct {
 // laptop up to take a session. It opens none.
 func newThrSessions(ctx context.Context, t testing.TB, desk *thrDesk) *thrSessions {
 	t.Helper()
+	t.Cleanup(func() {
+		if t.Failed() {
+			desk.logLaptop(t)
+		}
+	})
+	desk.nameDevices(ctx, thr4Laptop, thr4Phone)
 	laptop, phone := desk.desk.core, desk.phone.app.Core()
 	policies, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Seed: t.Name(), Clock: sidecar.RealClock{}})
 	if err != nil {
@@ -94,6 +101,10 @@ func newThrSessions(ctx context.Context, t testing.TB, desk *thrDesk) *thrSessio
 		if err := sidecar.InstallComputePolicyForTest(core, device.Store, device.Gate); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// the app takes her yes only to a text it has shown her
+	if notice := safetyRouteView(t, desk.phone.app, thrSessionTerms); !notice.Asks || notice.Summary == "" {
+		t.Fatalf("the phone's notice for Claude Code: %+v", notice)
 	}
 	if err := desk.phone.app.AckDisclosure(thrSessionTerms); err != nil {
 		t.Fatalf("accept what Claude Code reads on the phone: %v", err)
@@ -120,7 +131,20 @@ func newThrSessions(ctx context.Context, t testing.TB, desk *thrDesk) *thrSessio
 		t.Fatal(err)
 	}
 	awaitWorldRepoKeys(t, ctx, desk.World, desk.network, registration.InboxRepoId)
-	return &thrSessions{desk: desk, laptop: desk.desk.device.Name, open: map[string]*thrSession{}}
+	// the person's own agent and Claude Code
+	desk.closing.registered(userToolLaptop, userToolLaptop)
+	return &thrSessions{desk: desk, laptop: thr4Laptop, open: map[string]*thrSession{}}
+}
+
+// Shows what the laptop logged of its threads and approvals. A Finish goes on after the call that confirmed it, so what
+// ended it early is said there alone.
+func (self *thrDesk) logLaptop(t testing.TB) {
+	t.Helper()
+	for _, line := range self.World.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+self.desk.device.Name) {
+		if text := string(line); strings.HasPrefix(text, "[harness]") || strings.HasPrefix(text, "[approval]") {
+			t.Logf("the laptop logged %s", text)
+		}
+	}
 }
 
 // Dana starts Claude Code in a repository and leaves it at its prompt. pulls says whether its host takes pull requests.
@@ -141,6 +165,11 @@ func (self *thrSessions) start(ctx context.Context, t testing.TB, repository str
 		self.host = host
 	}
 	session := &thrSession{desk: self.desk, id: "claude-in-" + filepath.Base(repository), repository: repository, fullName: fullName, pulls: pulls}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the session in %s last did %q", repository, session.take())
+		}
+	})
 	self.stateLock.Lock()
 	self.open[repository] = session
 	pid := 500 + len(self.open)

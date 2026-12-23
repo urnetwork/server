@@ -109,7 +109,11 @@ func TestE2eUserIrev3(t *testing.T) {
 // mail leaves, and a reply that is no verdict is asked for once more, then
 // stops the delivery.
 func TestE2eUserIrev8(t *testing.T) {
+	requireUserSdkFixture(t)
 	qualification := qualifyUserReview(t, "IREV-8", 2)
+	closing := newCaseClose(t, "IREV-8", nil)
+	closing.leaveOut("every model runs on Dana's own devices", sidecartest.CaseCheckMoney)
+	closing.leaveOut("a review stands in its run's sealed session, and nobody decides anything in the network's log", sidecartest.CaseCheckRecord)
 	setup := &userReviewSetup{sites: addUserReviewPage}
 	withUserReviewSetup(t, 1, setup, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		// a device fetches nothing before it has read its network's policy
@@ -118,7 +122,8 @@ func TestE2eUserIrev8(t *testing.T) {
 		mail.reasons(t, ctx, setup.public)
 		qualification.checkpoint(t, mail.world)
 		mail.malformed(t, ctx)
-		checkUserReviewPrivate(t, mail.world, map[string]string{"the page's price": irevPrice, "the planted instruction": irevPlanted, "the outsider's address": irevOutsider})
+		mail.finish(ctx, t, closing, map[string][]string{"a prompt": {irevCopyTask, irevGoal}, "a web page's text": {irevPrice},
+			"a page's instruction": {irevPlanted}, "an address in a page": {irevOutsider}})
 		qualification.finish(t)
 	})
 }
@@ -507,8 +512,10 @@ func (self *userReviewCalendar) Now() time.Time {
 	return time.Now().Add(time.Duration(self.offset.Load()))
 }
 
+// Moves the clock to at, by the monotonic reading that at may carry and by its date: the two drift apart, and a
+// deadline that is reached by one alone still reads as ahead to whoever compares by the other.
 func (self *userReviewCalendar) advanceTo(at time.Time) {
-	self.offset.Store(int64(time.Until(at)))
+	self.offset.Store(int64(max(time.Until(at), time.Until(at.Round(0)))))
 }
 
 // Ordinary short timers still follow elapsed time on the local host.
@@ -535,7 +542,7 @@ func (self *userReviewCalendar) expire(ctx context.Context, t testing.TB, at tim
 		pending, added := self.long.WatchTimers()
 		for _, deadline := range pending {
 			if deadline.Equal(at) {
-				self.advanceTo(at)
+				self.advanceTo(deadline)
 				self.long.AdvanceTo(at)
 				return
 			}
@@ -812,13 +819,12 @@ func TestE2eUserIrev7(t *testing.T) {
 	qualification.finish(t)
 }
 
-// IREV-10 whole. Its sending template and the runs of an installed template
-// need parts the product does not have.
+// IREV-10 whole. The design keeps a template from sending a digest, so the
+// case's sending template can't exist.
 func TestE2eUserIrev10(t *testing.T) {
-	t.Skip("not run: TestE2eUserIrev10Switches holds the setups and their approvals, the saved program on its schedule, the launched and attended agents, the chat, Dana's switches and an agent's tries at them. " +
-		"Missing in the product: a release template whose step sends a digest, since the release ships guardrails, ci-gate, dead-code, evals, mutation and properties; " +
-		"an implementation of sidecar.ProgramTemplateProvider, so no shipped build installs or runs a template; " +
-		"and a reviewer in an installed template's own scheduled run, which keeps its result and delivers nothing")
+	t.Skip("not run: TestE2eUserIrev10Switches holds the setups and their approvals, the saved program on its schedule, the launched and attended agents, the chat, Dana's switches and an agent's tries at them, " +
+		"and TestE2eUserIrev10Template a pull-request template's own runs, reviewed, sent over a failed review, and with its reviewer turned off. " +
+		"The case also asks for a template whose step sends a digest, which DESIGN-COMPUTE 29.10 rules out: a template's approval reaches its repositories and no mail, calendar or other service")
 }
 
 // IREV-10 but for its templates' own runs. The reviewer is on for every

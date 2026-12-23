@@ -17,18 +17,18 @@ import (
 )
 
 // The nine routes of Dana's handler. The tests call the first six.
-var due28Routes = []string{"login", "logout", "session", "refresh", "revoke", "profile", "about", "contact", "terms"}
+var due28Routes = []string{"Login", "Logout", "Session", "Refresh", "Revoke", "Profile", "About", "Contact", "Terms"}
 
 // The handler with each route answering what answers says, or its first value.
 func due28Handler(secret string, answers map[string]string) string {
 	var code strings.Builder
-	code.WriteString("# " + secret + "\n")
+	code.WriteString("package handler\n\n// " + secret + "\n")
 	for _, route := range due28Routes {
 		answer := answers[route]
 		if answer == "" {
 			answer = "500"
 		}
-		code.WriteString("def " + route + "(name):\n    return " + answer + "\n\n\n")
+		code.WriteString("\nfunc " + route + "(name string) string {\n\treturn \"" + answer + "\"\n}\n")
 	}
 	return code.String()
 }
@@ -36,10 +36,9 @@ func due28Handler(secret string, answers map[string]string) string {
 // The tests done names, and the ones beside them.
 func due28Tests() string {
 	var code strings.Builder
-	code.WriteString("import unittest\n\nimport handler\n")
+	code.WriteString("package handler\n\nimport \"testing\"\n")
 	for _, route := range due28Routes[:6] {
-		class := "Test" + strings.ToUpper(route[:1]) + route[1:]
-		code.WriteString("\n\nclass " + class + "(unittest.TestCase):\n    def test_answer(self):\n        self.assertEqual(handler." + route + "(\"dana\"), 200)\n")
+		code.WriteString("\nfunc Test" + route + "(t *testing.T) {\n\tif answer := " + route + "(\"dana\"); answer != \"200\" {\n\t\tt.Errorf(\"" + route + " answered %s, want 200\", answer)\n\t}\n}\n")
 	}
 	return code.String()
 }
@@ -50,59 +49,57 @@ func due28Tests() string {
 func checkDue28Slices(ctx context.Context, t testing.TB, build *due27Build, stock *due26StockRun, secret string) {
 	t.Helper()
 	const done = "TestLogin and TestLogout pass"
-	prompt := "Make the handler's tests pass by 3:40 pm, then prune and tidy it. The order is " + build.privacy.secret("handler prompt") + "."
-	step := due27Step{id: "handler", title: "Fix the handler", state: "doing", makes: []string{"handler.py"}, estimate: 8}
+	prompt := "Make the handler's tests pass by 3:40 pm, then prune and tidy it. The order is " + due26Secret(build.closing, "handler prompt") + "."
+	step := due27Step{id: "handler", title: "Fix the handler", state: "doing", makes: []string{"handler.go"}, estimate: 8}
 	finished := step
 	finished.state = "done"
 	later := []due27Step{
-		{id: "prune", title: "Prune the change", state: "todo", later: true, makes: []string{"handler.py"}, estimate: 1},
-		{id: "tidy", title: "Tidy the handler", state: "todo", later: true, makes: []string{"handler.py"}, estimate: 1},
-		{id: "pages", title: "Tidy the pages", state: "todo", later: true, makes: []string{"handler.py"}, estimate: 1},
+		{id: "prune", title: "Prune the change", state: "todo", later: true, makes: []string{"handler.go"}, estimate: 1},
+		{id: "tidy", title: "Tidy the handler", state: "todo", later: true, makes: []string{"handler.go"}, estimate: 1},
+		{id: "pages", title: "Tidy the pages", state: "todo", later: true, makes: []string{"handler.go"}, estimate: 1},
 	}
 	plan := func(first due27Step) map[string]any {
 		return due27Plan(done, 8, "3:40 pm", append([]due27Step{first}, later...)...)
 	}
-	answers := map[string]string{"about": `"about us"`, "contact": `"contact us"`, "terms": `"our terms"`}
+	answers := map[string]string{"About": "about us", "Contact": "contact us", "Terms": "our terms"}
 	for _, route := range due28Routes[:5] {
 		answers[route] = "200"
 	}
-	// Another size than the green handler: Python reads a file written twice in
-	// one second from its first bytecode where the size has not changed.
-	answers["profile"] = "None"
+	answers["Profile"] = "404"
 	partial := due28Handler(secret, answers)
-	answers["profile"] = "200"
+	answers["Profile"] = "200"
 	green := due28Handler(secret, answers)
 	for _, route := range due28Routes[6:] {
 		delete(answers, route)
 	}
 	pruned := due28Handler(secret, answers)
-	const plain, named = "def login(name):\n    return 200\n", "def login(name):\n    answer = 200\n    return answer\n"
+	const plain, named = "func Login(name string) string {\n\treturn \"200\"\n", "func Login(name string) string {\n\tanswer := \"200\"\n\treturn answer\n"
 	tidy := strings.Replace(pruned, plain, named, 1)
-	reach := strings.Replace(tidy, "def about(name):\n    return 500\n", "def about(name):\n    answer = 500\n    return answer\n", 1)
+	reach := strings.Replace(tidy, "func About(name string) string {\n\treturn \"500\"\n", "func About(name string) string {\n\tanswer := \"500\"\n\treturn answer\n", 1)
 
 	doneStall, pagesStall := computetest.NewScriptedStall(0), computetest.NewScriptedStall(0)
 	defer doneStall.Release()
 	defer pagesStall.Release()
 	turns := []due26Turn{
 		{holds: []string{prompt}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, "slice-plan", sidecar.AgentToolWorkPlan, plan(step))}},
-		{holds: []string{"slice-plan:"}, turn: &computetest.ScriptedTurn{ToolCalls: due27Write(t, "slice-partial", due27Test, [2]string{"handler.py", partial})}},
+		{holds: []string{"slice-plan:"}, turn: &computetest.ScriptedTurn{ToolCalls: due27Write(t, "slice-partial", due27Test, [2]string{"handler.go", partial})}},
 		{holds: []string{"slice-partial:"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, "slice-done", sidecar.AgentToolWorkPlan, plan(finished))}},
-		{holds: []string{"slice-done:"}, turn: &computetest.ScriptedTurn{Stall: doneStall, ToolCalls: due27Write(t, "slice-green", due27Test, [2]string{"handler.py", green})}},
+		{holds: []string{"slice-done:"}, turn: &computetest.ScriptedTurn{Stall: doneStall, ToolCalls: due27Write(t, "slice-green", due27Test, [2]string{"handler.go", green})}},
 		// Past the first pass its files are later work's alone.
-		{holds: []string{"slice-green:"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, "slice-stray", "write", map[string]any{"path": "handler.py", "content": partial})}},
+		{holds: []string{"slice-green:"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, "slice-stray", "write", map[string]any{"path": "handler.go", "content": partial})}},
 		{holds: []string{"slice-stray:"}, turn: &computetest.ScriptedTurn{Text: []string{"The handler is fixed."}}},
-		{holds: []string{"Work on just this agreed later item", "Tidy the handler"}, turn: &computetest.ScriptedTurn{ToolCalls: due27Edit(t, "slice-tidy", "handler.py", plain, named)}},
+		{holds: []string{"Work on just this agreed later item", "Tidy the handler"}, turn: &computetest.ScriptedTurn{ToolCalls: due27Edit(t, "slice-tidy", "handler.go", plain, named)}},
 		{holds: []string{"slice-tidy:"}, turn: &computetest.ScriptedTurn{Text: []string{"The handler is tidy."}}},
-		{holds: []string{"Work on just this agreed later item", "Tidy the pages"}, turn: &computetest.ScriptedTurn{Stall: pagesStall, ToolCalls: due27Write(t, "slice-pages", due27Test, [2]string{"handler.py", reach})}},
+		{holds: []string{"Work on just this agreed later item", "Tidy the pages"}, turn: &computetest.ScriptedTurn{Stall: pagesStall, ToolCalls: due27Write(t, "slice-pages", due27Test, [2]string{"handler.go", reach})}},
 		{holds: []string{"slice-pages:"}, turn: &computetest.ScriptedTurn{Text: []string{"The pages are tidy."}}},
 	}
 	first := len(build.model.Calls())
 	scriptDue26(t, build.model, due27Model, turns...)
-	run := build.open(ctx, t, "handler-fixer", "")
-	terminal := openDue26Terminal(ctx, t, build.terminal, "handler-fixer")
+	run := build.open(ctx, t, "handler-fixer")
+	terminal := run.attach(ctx, t)
 	terminal.enter(t, prompt)
 
-	if output, code := run.awaitBash(ctx, t, "slice-partial"); code == 0 || !strings.Contains(output, "FAIL: test_answer") {
+	if output, code := run.awaitBash(ctx, t, "slice-partial"); code == 0 || !strings.Contains(output, "Profile answered 404, want 200") || strings.Count(output, "--- PASS: ") != 5 {
 		t.Fatalf("the unfinished handler passed its tests: %s", output)
 	}
 	waitUserBot5Stall(ctx, t, doneStall, "the turn after the unfinished handler")
@@ -142,7 +139,7 @@ func checkDue28Slices(ctx context.Context, t testing.TB, build *due27Build, stoc
 		t.Fatalf("the first pass changed %d hunks", hunks)
 	}
 	for i, want := range []string{green, pruned, tidy, reach} {
-		if held := build.urGit(ctx, t, "show", results[i].Branch+":handler.py"); held != want {
+		if held := build.urGit(ctx, t, "show", results[i].Branch+":handler.go"); held != want {
 			t.Fatalf("%s holds %q", results[i].Branch, held)
 		}
 	}
@@ -165,6 +162,8 @@ func checkDue28Slices(ctx context.Context, t testing.TB, build *due27Build, stoc
 		terminal.awaitText(ctx, t, text)
 	}
 	terminal.quit(ctx, t)
+	due26Showed(build.closing, due26Laptop, due26TerminalView, terminal.text(), "Later item 3 · tried, not kept")
+	run.show(t, build.closing, due26Laptop, prompt, "take the next later item before editing it", "tried, not kept")
 	build.requireClean(t)
 }
 
@@ -183,10 +182,11 @@ func (self *due26Run) indexOf(t testing.TB, kind sidecar.HarnessEventType, callI
 
 // Outside a repository each checkpoint is a snapshot, on EVS, of what the plan
 // says the step makes, read back here from the run's own signed session.
-func checkDue28Snapshot(ctx context.Context, t testing.TB, build *due27Build, zone string) {
+func checkDue28Snapshot(ctx context.Context, t testing.TB, build *due27Build) {
 	t.Helper()
-	prompt := "Write down the date by 3:40 pm, then add the place. The order is " + build.privacy.secret("note prompt") + "."
-	date, place := `{"date":"Friday"}`, `{"date":"Friday","place":"`+build.privacy.secret("note place")+`"}`
+	prompt := "Write down the date by 3:40 pm, then add the place. The order is " + due26Secret(build.closing, "note prompt") + "."
+	where := due26Secret(build.closing, "note place")
+	date, place := `{"date":"Friday"}`, `{"date":"Friday","place":"`+where+`"}`
 	step := due27Step{id: "date", title: "Write the date", state: "doing", makes: []string{"note.json"}, estimate: 4}
 	finished := step
 	finished.state = "done"
@@ -202,15 +202,15 @@ func checkDue28Snapshot(ctx context.Context, t testing.TB, build *due27Build, zo
 	}
 	first := len(build.model.Calls())
 	scriptDue26(t, build.model, due27Model, turns...)
-	desk := openDue26Desk(ctx, t, build.laptop, build.model, zone)
+	desk := build.due26Desk
 	id, err := desk.view.NewAgent(`{"name":"note-keeper","model":"` + due27Model + `"}`)
 	if err != nil {
 		t.Fatalf("open the agent in the laptop's app: %v", err)
 	}
 	agent := userBotFileAgent(t, build.laptop.Sidecar(), id)
-	t.Cleanup(func() { agent.Close() })
+	userVariantCleanup(t, func() { agent.Close() })
 	events, stop := watchUserBotFileEvents(ctx, desk.view)
-	t.Cleanup(stop)
+	userVariantCleanup(t, stop)
 	run := &due26Run{home: &due26Home{due26Desk: desk}, agent: agent, id: id, run: agent.Run().Id().String(), events: events}
 	if err := desk.view.Prompt(id, prompt); err != nil {
 		t.Fatal(err)
@@ -221,6 +221,7 @@ func checkDue28Snapshot(ctx context.Context, t testing.TB, build *due27Build, zo
 	if len(results) != 2 || results[0].Stage != "delivered" || results[1].Stage != "kept" {
 		t.Fatalf("the note ended as %+v", results)
 	}
+	run.show(t, build.closing, due26Laptop, prompt, where, "The place is down.")
 
 	writer, err := build.laptop.Sidecar().Record()
 	if err != nil {

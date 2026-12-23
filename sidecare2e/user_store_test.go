@@ -722,10 +722,13 @@ func (self *userStore2StockRun) report(t *testing.T) {
 }
 
 // Dana already has a paid network at the start of both scenarios.
-func userStoreNetwork(ctx context.Context, t testing.TB, world *World, devices int) *WorldNetwork {
+func userStoreNetwork(ctx context.Context, t testing.TB, world *World, devices int, adjust ...func(*sidecar.SidecarSettings)) *WorldNetwork {
 	t.Helper()
 	network, err := world.AddNetwork(ctx, "dana", devices, func(_ string, settings *sidecar.SidecarSettings) {
 		settings.UserRoot = userStoreLabelRoot
+		for _, change := range adjust {
+			change(settings)
+		}
 	})
 	if err != nil {
 		t.Fatalf("open Dana's existing network: %v", err)
@@ -1343,7 +1346,12 @@ func openUserStoreGitDeviceNamed(ctx context.Context, t testing.TB, device *side
 // Fetch the existing network's label from the real API into the device's table.
 func userStoreDeviceLabel(ctx context.Context, t testing.TB, device *sidecart3.T3Device) string {
 	t.Helper()
-	running := device.Sidecar()
+	return userStoreCoreLabel(ctx, t, device.Sidecar())
+}
+
+// The same for the core of an app.
+func userStoreCoreLabel(ctx context.Context, t testing.TB, running *sidecar.Sidecar) string {
+	t.Helper()
 	remove, err := running.AddComponent(running.NewNetworkLabelRefreshComponent(&sidecar.NetworkLabelRefreshSettings{
 		RetryInterval: time.Second, RetryMaxInterval: 2 * time.Second,
 	}))

@@ -114,6 +114,8 @@ type HostClusters interface {
 type HostDeps struct {
 	// No enclave routes are installed without the independent C3
 	// authorities and explicitly enabled provider in the engine.
+	// nil: RunHost's from the environment's compute_enclaves.yml where Policy is
+	// given (NewEnclaveInstallation), which is none by default.
 	Enclaves *computeservice.ComputeEnclaveInstallation
 	// The newest verified policy, the deployment's provider transport and the selected
 	// account bindings. Without them the TEE routes cannot reserve or dispatch.
@@ -454,6 +456,15 @@ func newBlockEngine(ctx context.Context, settings *HostSettings, deps *HostDeps)
 		closers = append(closers, closeAuthState)
 		hostDeps.AuthState = authState
 	}
+	if hostDeps.Enclaves == nil && hostDeps.Policy != nil {
+		// the enclaves this environment's configuration sells, none by default (enclave_installation.go). A file that
+		// does not check closes no other route
+		installation, err := NewEnclaveInstallation(&EnclaveInstallationArgs{Policy: hostDeps.Policy, Env: hostDeps.Env, Clock: hostDeps.Clock})
+		if err != nil {
+			glog.Errorf("[compute]no enclave is offered: %v\n", err)
+		}
+		hostDeps.Enclaves = installation
+	}
 	if hostDeps.AdmissionsRedis == nil {
 		if admissions, persistence, closeAdmissions := openAdmissionsRedis(); admissions != nil {
 			closers = append(closers, closeAdmissions)
@@ -539,7 +550,8 @@ func NewHostAuthState(ctx context.Context, host *sidecar.ServiceHost, computeSet
 // not run, and a paid network whose log api has not adopted has no entry 0 at proj/, so its load fails and its callers
 // are answered 503 until the adoption lands. Each load reads the billing tier at the source.
 func hostLocalStore(ctx context.Context, networkId sidecar.Id) (local bool, returnErr error) {
-	if !model.GetNetworkLogLocalSettings().CommunityLocal {
+	settings := model.GetNetworkLogLocalSettings()
+	if !settings.CommunityLocal && !settings.Unknown {
 		return false, nil
 	}
 	var tier model.NetworkTier
@@ -547,6 +559,9 @@ func hostLocalStore(ctx context.Context, networkId sidecar.Id) (local bool, retu
 		tier = model.ReadNetworkTier(ctx, server.Id(networkId), nil)
 	}); r != nil {
 		return false, errors.New("the network's tier did not read")
+	}
+	if tier == model.NetworkTierFree && settings.Unknown {
+		return false, model.ErrNetworkLogLocalUnknown
 	}
 	return tier == model.NetworkTierFree, nil
 }

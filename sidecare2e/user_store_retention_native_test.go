@@ -470,6 +470,8 @@ func (self *userStore4Laptops) arrangeClose(ctx context.Context, t testing.TB) {
 			self.phone.app.Core().Identity().SidecarId: "phone",
 		},
 		statements: []string{
+			// Cleo joins, which makes the directory, and her first device; then the two laptops
+			"repo_create(directory) by " + userStore1Owner, "member_admit by " + userStore1Owner, "sidecar_admit by " + userStore1Owner,
 			"sidecar_admit by " + userStore1Owner, "sidecar_admit by cleo's first device", "repo_create by " + userStore1Owner, "repo_grant by " + userStore1Owner,
 			"repo_grant by " + userStore1Owner, "sidecar_admit by " + userStore1Owner, "repo_admin by " + userStore1Owner, "repo_admin by " + userStore1Owner,
 		},
@@ -569,7 +571,8 @@ func TestE2eUserStore4Erasure(t *testing.T) {
 				refused = refusal
 				return content == nil, fmt.Errorf("the laptop opens %d bytes", len(content))
 			})
-			t.Logf("what an agent hears of the erased version %d: %s", version.written.PathVersion, refused)
+			closing.Screens().Showed(laptop.Name, "erased version", refused)
+			closing.Screens().Says(laptop.Name, "erased version", "erased")
 			callback, reply := connect.NewBlockingApiCallback[*sdk.SidecarBytes](ctx)
 			evs.ReadVersion(repoId, secretPath, int64(version.written.PathVersion), callback)
 			if file := userStoreAwait(ctx, t, "open the erased version in the app", reply); file == nil || file.Ok || file.Code != "EVS_ERASED" {
@@ -597,6 +600,7 @@ func TestE2eUserStore4Erasure(t *testing.T) {
 			t.Errorf("ur evs log of the erased file: %v\n%s", err, log)
 		}
 		screens.Showed(laptop.Name, "erased file's history", log)
+		screens.Says(laptop.Name, "erased file's history", phoneId.String())
 		screens.Reads("phone", "kept file", func(ctx context.Context) (string, error) {
 			var content strings.Builder
 			_, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: keptPath, Fresh: true}, &content)

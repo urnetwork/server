@@ -49,25 +49,27 @@ var userHelpReplies = []string{
 }
 
 // HELP-1. Sam writes to support from his phone, through an outage. His agents and his other harness report too: the clean
-// one with a log and nobody asked, the others once he said yes on his phone. A person answers each of them without a
-// model and marks one fixed. Nothing private goes: not from a log, not in an agent's message, not in what wakes his
-// devices.
+// one with a log and nobody asked, one with a file once he read it at the laptop that holds it, the others once he said
+// yes on his phone. A person answers each of them without a model and marks one fixed. Then he turns automatic reports on,
+// and a failure of sidecar's own sends its code. Nothing private goes: not from a log, not in an agent's message, not in
+// what wakes his devices.
 //
 // Messages and replies carry no signature of their own (DESIGN-COMPUTE §28.10, CO-46), so what ties one to its sender is
-// the approval, the signed vault entry of the exact bytes and the token, which this holds. Automatic reports wait for a
-// grant no build has (support_report.go): an agent's is refused, and Sam sends one himself.
+// the approval, the signed vault entry of the exact bytes and the token, which this holds.
 func TestE2eUserHelp1(t *testing.T) {
 	const (
 		offlineText = "The panel still stops, and I write this on the train."
 		notesText   = "The panel's list of notes stays empty."
 		enclaveText = "The same build fails in the enclave, at the same step."
+		outputText  = "The compiler's output is worth a second look."
 		fixedText   = "The build is repaired in the next release."
 		fixedIn     = "1.4.0"
 	)
 	run := newSafeQualification(t, "HELP-1", "default", 1)
+	t.Cleanup(func() { run.report(t) })
 	withHelp1Desk(t, &help1DeskArgs{Name: "sam-help", StepTimeout: 8 * time.Minute}, func(t testing.TB, ctx context.Context, desk *help1Desk) {
 		privacy := watchSafePrivacy(t, desk.world, slices.Concat(help1Corpus, []string{help1Token(), userHelpPersonText, offlineText, notesText,
-			enclaveText, userHelpBuildText, userHelpMcpText, userHelpReply, fixedText})...)
+			enclaveText, outputText, userHelpBuildText, userHelpMcpText, userHelpReply, fixedText})...)
 		phone, laptop, support := desk.phone.app, desk.laptop.Sidecar(), desk.support
 		enclave := desk.openEnclave(ctx, t, map[string]string{"build.sh": "echo 'the panel failed at its last step'\nexit 3\n"})
 
@@ -125,7 +127,7 @@ func TestE2eUserHelp1(t *testing.T) {
 			build.Body.Sender.Agent != "builder" || build.Body.Sender.Where != "this device" || build.Body.Bundle == nil || report.Manifest == nil {
 			t.Fatalf("the workspace holds the agent's report as %+v", build)
 		}
-		shipped := help1Bundle(t, "the log the workspace was sent", desk.attachment(ctx, t, buildRef, 0))
+		shipped := help1Bundle(t, "the log the workspace was sent", desk.attachment(ctx, t, buildRef, 0), "daemon.started")
 		for _, event := range before.Events {
 			if !slices.ContainsFunc(shipped.Events, func(sent *sidecar.SupportLogBundleEvent) bool {
 				return sent.T == event.T && sent.Component == event.Component && sent.Code == event.Code
@@ -156,13 +158,22 @@ func TestE2eUserHelp1(t *testing.T) {
 			t.Fatal("a message with a secret reached the workspace")
 		}
 
-		// a file asks Sam, whose phone does not hold its bytes and so offers him only to refuse it
+		// a file asks Sam, whose laptop alone holds it: he reads it whole at the terminal there and says yes by his touch.
+		// The next one he refuses on his phone, which offers him nothing else.
+		desk.touchLaptop(ctx, t)
 		results = builder.work(ctx, t, "Send support the compiler's output.",
 			safeUserTurn("the compiler's output", "b-write", "write", map[string]any{"path": "output.txt", "content": userHelpFile}),
 			safeNextTurn("b-write", "b-file", "support_send", map[string]any{"text": userHelpFileText, "files": []string{"output.txt"}}),
 			safeDeskSay("b-file", "I asked for the file."))
-		file := help1SentOf(t, results["b-file"].Text)
-		desk.decide(ctx, t, desk.laptopPlace(), file, userHelpFileText, sdk.SidecarDecisionDeny)
+		file := desk.approveFile(ctx, t, help1SentOf(t, results["b-file"].Text), userHelpFileText, "output.txt", userHelpFile)
+		if file.Body.Sender.Agent != "builder" || file.Body.Files[0].Name != "output.txt" {
+			t.Fatalf("the workspace holds the agent's file as %+v from %+v", file.Body.Files[0], file.Body.Sender)
+		}
+		results = builder.work(ctx, t, "Send support that output once more.",
+			safeUserTurn("that output once more", "b-again", "support_send", map[string]any{"text": outputText, "files": []string{"output.txt"}}),
+			safeDeskSay("b-again", "I asked for the file again."))
+		refusedFile := help1SentOf(t, results["b-again"].Text)
+		desk.decide(ctx, t, desk.laptopPlace(), refusedFile, outputText, sdk.SidecarDecisionDeny)
 
 		// a run that read Sam's vault asks him
 		reader := desk.agent(t, "reader")
@@ -204,13 +215,14 @@ func TestE2eUserHelp1(t *testing.T) {
 			}
 			released[message.agent] = sent
 		}
-		help1Bundle(t, "the enclave's log", desk.attachment(ctx, t, failed.ClientRef, 0))
-		if released[help1HarnessAgent].Entry != samEntry || support.AttemptCount(file.ClientRef) != 0 || len(support.Messages()) != held+3 {
-			t.Fatalf("the workspace holds %d messages, with %d tries of the one Sam refused", len(support.Messages()), support.AttemptCount(file.ClientRef))
+		// no ur daemon runs in the enclave: its log begins with what its sidecar took of the network's config
+		help1Bundle(t, "the enclave's log", desk.attachment(ctx, t, failed.ClientRef, 0), "config.base_applied")
+		if released[help1HarnessAgent].Entry != samEntry || support.AttemptCount(refusedFile.ClientRef) != 0 || len(support.Messages()) != held+4 {
+			t.Fatalf("the workspace holds %d messages, with %d tries of the one Sam refused", len(support.Messages()), support.AttemptCount(refusedFile.ClientRef))
 		}
 		desk.checkReport(ctx, t, run, row, released[help1HarnessAgent])
 
-		// a person answers each, by hand; the phone, the enclave's agent and a terminal hear of it without a word of it
+		// a person answers each, by hand; the phone, the agents and a terminal hear of it without a word of it
 		notified := make(chan string, 64)
 		listening, err := phone.Support().AddNotificationListener(help1Listener(func(line string) { notified <- line }))
 		if err != nil {
@@ -219,6 +231,10 @@ func TestE2eUserHelp1(t *testing.T) {
 		defer listening.Close()
 		watched := desk.watchTerminal(ctx, t)
 		buildEntry, notesEntry, enclaveEntry := build.Entry, released["reader"].Entry, released[safeEnclaveAgent].Entry
+		if err := desk.model.Script(safeUserTurn("support item "+notesEntry+": ", "r-list", "support_list", map[string]any{}),
+			safeDeskSay("r-list", "Support answered.")); err != nil {
+			t.Fatal(err)
+		}
 		seqs := map[string]uint32{}
 		for _, entry := range []string{samEntry, notesEntry, enclaveEntry} {
 			answer, err := desk.human.Reply(ctx, entry, userHelpReply)
@@ -227,6 +243,11 @@ func TestE2eUserHelp1(t *testing.T) {
 			}
 			seqs[entry] = uint32(answer.Seq)
 			desk.awaitHint(ctx, t, phone.Core().Identity().ClientId, entry, seqs[entry])
+		}
+		results = reader.settled(ctx, t)
+		reader.tookTurns(t)
+		if stubs := reader.ran(t, results, "r-list").Text; !strings.Contains(stubs, notesEntry) || strings.Contains(stubs, buildEntry) || strings.Contains(stubs, userHelpReply) {
+			t.Fatalf("the agent whose notes these were lists %q once support answered", stubs)
 		}
 		var notices []*sidecar.AgentDelivery
 		help1Await(ctx, t, "support's notice in the enclave agent's inbox", func() (bool, error) {
@@ -320,6 +341,7 @@ func TestE2eUserHelp1(t *testing.T) {
 			samEntry: {"you: " + userHelpPersonText, "you: " + offlineText, help1HarnessAgent + ": " + userHelpMcpText, "reply of support: " + userHelpReply},
 			buildEntry: {"builder: " + userHelpBuildText, "reply of support: " + userHelpReply, "reply of support: " + fixedText,
 				"reply of support: " + userHelpReplies[0]},
+			file.Entry:   {"builder: " + userHelpFileText},
 			notesEntry:   {"reader: " + notesText, "reply of support: " + userHelpReply},
 			enclaveEntry: {safeEnclaveAgent + ": " + enclaveText, "reply of support: " + userHelpReply},
 		}
@@ -340,15 +362,7 @@ func TestE2eUserHelp1(t *testing.T) {
 		}
 
 		desk.checkTerminal(ctx, t, buildEntry, notesEntry)
-		// a failure's code goes when Sam sends it, never by an agent
-		client, err := laptop.Support()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := client.Report(ctx, &sidecar.SupportReportArgs{Surface: sidecar.SupportSurfaceHarness, Sender: &sidecar.SupportSender{AgentName: "builder"},
-			Code: "daemon.started"}); sidecar.SupportRefusalOf(err) != sidecar.SupportRefusalGrantRequired {
-			t.Fatalf("an agent's automatic report came to %v", err)
-		}
+		desk.checkAutomatic(ctx, t, "builder", enclave.device.Sidecar())
 
 		// Sam turns agents off on his phone, and none of them writes to support again, wherever it runs
 		if err := phone.Support().SetSettings(`{"agents":false,"agent_logs":false}`); err != nil {
@@ -393,7 +407,6 @@ func TestE2eUserHelp1(t *testing.T) {
 		}
 		privacy.check(t)
 	})
-	run.report(t)
 }
 
 func awaitUserHelp(t testing.TB, ctx context.Context, phase string, ready func() bool) {

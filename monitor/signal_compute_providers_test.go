@@ -73,6 +73,21 @@ func TestComputeProviderSharesPageAtTheirLines(t *testing.T) {
 	}
 }
 
+// A provider with a listed model short of instances pages while there is one, and one with none does not (§4.3's E7).
+func TestComputeModelInstancesPage(t *testing.T) {
+	findings := computeTestFindings(computeFamilyJudge(computeProvidersFamily(), computeTestSettings("providers"), []*sidecarStorageSample{
+		computeTestLive(),
+		computeTestSample("compute-model-instances-low", "value", 1, map[string]string{"provider": "provider-a"}),
+		computeTestSample("compute-model-instances-low", "value", 0, map[string]string{"provider": "provider-b"}),
+	}), "compute-model-instances-low")
+	if short, ok := findings["provider-a"]; !ok || short.healthy || short.unobservable || !strings.Contains(short.action, "names the model") {
+		t.Fatalf("a model short of instances: %+v", short)
+	}
+	if whole, ok := findings["provider-b"]; !ok || !whole.healthy {
+		t.Fatalf("a provider with every model served: %+v", whole)
+	}
+}
+
 // An operator alarm or an unreadable wallet check must page the compute rota.
 func TestComputeChainStopPages(t *testing.T) {
 	settings := computeTestSettings("providers")

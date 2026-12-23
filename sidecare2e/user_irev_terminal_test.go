@@ -163,6 +163,11 @@ func newUserReviewTerminal(t testing.TB, ctx context.Context, directory, instanc
 // The requests `ur approve` lists and answers for core. The fixture has no
 // presence key, so a device's own request is refused here.
 func userReviewApprovalMethods(core *sidecar.Sidecar) []*sidecar.DaemonMethod {
+	return userPresenceApprovalMethods(core, func() sidecar.SidecarPresenceCheck { return nil })
+}
+
+// The same, with a device's own request asked of the presence check that stands when the person answers.
+func userPresenceApprovalMethods(core *sidecar.Sidecar, presence func() sidecar.SidecarPresenceCheck) []*sidecar.DaemonMethod {
 	return sidecar.DaemonApprovalRequestMethods(&sidecar.DaemonApprovalRequests{
 		Pending: func(ctx context.Context) ([]*sidecar.SidecarRequestItem, error) {
 			approver, err := core.ApprovalApprover()
@@ -176,7 +181,7 @@ func userReviewApprovalMethods(core *sidecar.Sidecar) []*sidecar.DaemonMethod {
 			if err != nil {
 				return err
 			}
-			return approver.Decide(ctx, approvalId, decision, sidecar.SidecarActConfirmed, nil)
+			return approver.Decide(ctx, approvalId, decision, sidecar.SidecarActConfirmed, presence())
 		},
 		Cancel: func(ctx context.Context, approvalId sidecar.Id) error {
 			approver, err := core.ApprovalApprover()
@@ -184,6 +189,16 @@ func userReviewApprovalMethods(core *sidecar.Sidecar) []*sidecar.DaemonMethod {
 				return err
 			}
 			return approver.Cancel(ctx, approvalId, sidecar.SidecarActConfirmed)
+		},
+		File: func(ctx context.Context, approvalId sidecar.Id, index int) (*sidecar.SupportFileShown, error) {
+			approver, err := core.ApprovalApprover()
+			if err != nil {
+				return nil, err
+			}
+			return approver.File(ctx, approvalId, index)
+		},
+		UnderHarness: func(ctx context.Context, call *sidecar.DaemonCall) bool {
+			return call.Hello == nil || call.Hello.PeerPid <= 0 || core.HarnessAncestor(ctx, int(call.Hello.PeerPid))
 		},
 	})
 }

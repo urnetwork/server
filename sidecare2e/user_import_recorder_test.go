@@ -92,6 +92,18 @@ func userImportRoutes(t testing.TB, log []string) map[string]map[string]bool {
 	return routes
 }
 
+// How many pushes evs took for a repository.
+func userImportPushes(log []string, repoId sidecar.Id) int {
+	count, push := 0, "/evs/v1/repos/"+sidecar.EvsKeyId(repoId)+"/push"
+	for _, line := range log {
+		// "evs POST /evs/v1/repos/<id>/push 512"
+		if fields := strings.Fields(line); len(fields) == 4 && fields[0] == WorldBlockEvs && fields[2] == push {
+			count++
+		}
+	}
+	return count
+}
+
 // Everything Dana's phone reads in the signed history of a run.
 func (self *userImportRoomWorld) historyText(ctx context.Context, t testing.TB, runId sidecar.Id) string {
 	t.Helper()
@@ -128,7 +140,7 @@ func TestE2eUserImp20(t *testing.T) {
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Packs = []string{computetest.FakePackStack, computetest.FakePackDocs, computetest.FakePackInfra}
 	settings.ProviderHourNanoUsd, settings.ChargeInterval = 30_000_000_000, time.Second
-	settings.ConfigureWorld = closing.join
+	settings.ConfigureWorld, settings.RemoteModel = closing.join, true
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, dana *userImportRoomWorld) {
 		const stack, source, plain, stopped = computetest.FakePackStack, "stackpack/stackpack", "build1", "build2"
 		const docs, infra = computetest.FakePackDocs, computetest.FakePackInfra
@@ -152,8 +164,17 @@ func TestE2eUserImp20(t *testing.T) {
 		dana.release(t, "0.4.2-1", &computetest.FakeFeaturedSkill{Pack: dana.pack(t, docs), Commit: strings.TrimPrefix(docsPin, docs+"@")},
 			&computetest.FakeFeaturedSkill{Pack: dana.pack(t, infra), Commit: strings.TrimPrefix(infraPin, infra+"@")})
 		features("with the release", docsPin, infraPin)
+		// which no device reports: its panel's skills are in no request
+		closing.Plant(capture, "skill a panel lists", infra)
+		panel, err := dana.phone.app.Programs().Featured("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		closing.Screens().Showed("phone", "Featured skills", panel)
+		closing.Screens().Says("phone", "Featured skills", infra)
 
 		// 1. Get and setup, and a conversation in words of its own
+		dana.readsNotice(t, directFixtureDisclosure)
 		dana.public.addSite(computetest.FakePackAddedHost, netip.MustParseAddr("203.0.113.140"), map[string]*computetest.FakeWebPage{"/diff-reader.tgz": {Body: []byte("the diff reader")}})
 		first := dana.head(ctx, t, source)
 		closing.Plant(capture, "import's source", source)
@@ -172,10 +193,15 @@ func TestE2eUserImp20(t *testing.T) {
 		closing.Screens().Says("laptop", "ur import show", stack, source, first)
 		talks := func(room *userImportRoom, typed string, answer string) sidecar.Id {
 			t.Helper()
-			room.model.says(answer)
+			room.answers(answer)
+			before := userImportPushes(capture.RequestLog(""), dana.vaultId)
 			runId := dana.says(ctx, t, room, typed)
 			for _, text := range []string{typed, answer} {
 				dana.requireHistory(ctx, t, runId, text)
+			}
+			// the store took it as pushes to her vault, which the scan at the end reads as anything else a server was sent
+			if after := userImportPushes(capture.RequestLog(""), dana.vaultId); after <= before {
+				t.Errorf("the recorder holds %d pushes to Dana's vault after a conversation, and %d before it", after, before)
 			}
 			closing.Screens().Showed("phone", "the import's history", dana.historyText(ctx, t, runId))
 			closing.Screens().Says("phone", "the import's history", typed, answer)
@@ -183,7 +209,9 @@ func TestE2eUserImp20(t *testing.T) {
 		}
 		talks(room, "/ship "+capture.CanaryText("command Dana typed"), "Left before the release: "+capture.CanaryText("import's answer"))
 
-		// its running time is charged as any enclave's, by the second and the provider's price
+		// its gateway's call is metered as one that Dana's own enclave makes for an agent of its own, its running time as
+		// any enclave's, by the second and the provider's price
+		own := other.asksModel(ctx, t)
 		meter := newUserImportMeter(t, dana)
 		running, otherRunning := meter.window(ctx, t, room.at()), meter.window(ctx, t, other.at())
 		at := running.RunningFrom.Truncate(time.Second).Add(5 * time.Second)
@@ -191,8 +219,10 @@ func TestE2eUserImp20(t *testing.T) {
 			at = later
 		}
 		meter.run(ctx, t, at)
-		meter.requireBills(ctx, t, &userImportBill{enclaveId: room.at().EnclaveId, name: stack, seconds: userImportSeconds(running, at)},
-			&userImportBill{enclaveId: other.at().EnclaveId, name: plain, seconds: userImportSeconds(otherRunning, at)})
+		meter.requireBills(ctx, t, &userImportBill{enclaveId: room.at().EnclaveId, name: stack, seconds: userImportSeconds(running, at),
+			calls: 1, sidecarId: room.at().SidecarId, agentId: room.billingAgentId()},
+			&userImportBill{enclaveId: other.at().EnclaveId, name: plain, seconds: userImportSeconds(otherRunning, at),
+				calls: 1, sidecarId: other.at().SidecarId, agentId: own})
 
 		// 3. a delisting comes with the signed policy to every device alike, and no device says which skills it has
 		dana.delist(t, sidecar.ProgramFeaturedDelisting{Name: docs, Commits: []string{strings.TrimPrefix(docsPin, docs+"@")}, Code: "security",
@@ -302,6 +332,5 @@ func TestE2eUserImp20(t *testing.T) {
 		dana.finishClose(ctx, t, closing, slices.Collect(maps.Values(rooms))...)
 		reporter.checked = true
 	})
-	endUserImportPart(t, "IMP-20", "programImportRepository, which pushes an import's branch and opens its pull request, has no implementation, so step 1 opens none; "+
-		"and the broker refuses an agents' enclave its model calls (computeservice/engine.go), so no gateway call of an import is there to compare with another enclave's")
+	endUserImportPart(t, "IMP-20", "step 1's pull request, whose repository Dana's desk answers for (sidecar/program_import_repository.go), is not driven here")
 }

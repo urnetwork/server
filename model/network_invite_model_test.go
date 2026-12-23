@@ -143,6 +143,51 @@ func TestMemberInviteCreateAndAccept(t *testing.T) {
 	})
 }
 
+// A person whose first IdP sign-in left them pending joins by the invite an admin device issues to their email (§7.6):
+// the same membership, no longer pending, with its reauthentication deadline kept, which then signs in. The invite is
+// spent, and a member who is in already is still refused.
+func TestMemberInviteAdmitsAPendingMember(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newInviteFixture(t)
+		_, inviteeUserId, inviteeEmail, invitee := testTeamPersonalNetwork(t, self.ctx, "invitee")
+		idp := &NetworkIdp{IdpId: server.NewId(), NetworkId: self.teamNetworkId, Issuer: "https://idp.example", ClientId: "c", ClientAuth: NetworkIdpClientAuthClientSecret}
+		settings := DefaultNetworkIdpSettings()
+		login, err := func() (login *NetworkSsoLogin, err error) {
+			server.Tx(self.ctx, func(tx server.PgTx) {
+				login, err = ResolveNetworkSsoLoginInTx(self.ctx, tx, idp, &NetworkOidcIdentity{Sub: "employee-7", Email: inviteeEmail, EmailVerified: true}, &inviteeUserId, self.now, settings)
+			})
+			return
+		}()
+		if err != nil || !login.Pending {
+			t.Fatalf("the first IdP sign-in: %v %+v", err, login)
+		}
+
+		created := self.invite(t, inviteeEmail, NetworkMemberRoleAuditor)
+		accepted, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: created.InviteBearer}, invitee)
+		if err != nil || accepted.Error != nil {
+			t.Fatalf("the pending person's accept: %v %+v", err, accepted)
+		}
+		connect.AssertEqual(t, *accepted.MemberId, login.MemberId)
+		connect.AssertEqual(t, accepted.InvitedRole, NetworkMemberRoleAuditor)
+		member := GetNetworkMemberOfUser(self.ctx, self.teamNetworkId, inviteeUserId)
+		if member == nil || member.Pending || member.MemberId != login.MemberId || member.Role != NetworkMemberRoleMember {
+			t.Fatalf("the admitted membership: %+v", member)
+		}
+		if member.ReauthDeadline == nil || !member.ReauthDeadline.After(self.now) || ResolveNetworkSignIn(self.ctx, inviteeUserId, self.teamNetworkId, self.now) == nil {
+			t.Fatalf("the admitted member does not sign in within its window: %+v", member.ReauthDeadline)
+		}
+		found, _, _, _ := self.inviteRow(t, *created.InviteId)
+		connect.AssertEqual(t, found, false)
+
+		second := self.invite(t, inviteeEmail, NetworkMemberRoleMember)
+		again, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: second.InviteBearer}, invitee)
+		if err != nil || again.Error == nil || again.Error.Message != networkInviteAlreadyMemberMessage ||
+			again.NetworkId == nil || *again.NetworkId != self.teamNetworkId || again.MemberId != nil {
+			t.Fatalf("a member who is in already: %v %+v", err, again)
+		}
+	})
+}
+
 // The refusals: who may invite, the tier, the invite's fields; and at the accept, another email's person, a client
 // token, an expired invite, a wrong secret, a malformed bearer and a person already a member. A refusal at the accept
 // leaves the invite unspent but for the expired one, which is gone.

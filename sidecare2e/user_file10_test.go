@@ -121,6 +121,7 @@ func TestE2eUserFile10(t *testing.T) {
 	}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
 		reach.useModels(t, models)
 		closing, targets := reach.closing, harnessbench.DefaultFindSettings()
+		reach.keepHistory(t)
 		closing.Plant(closing.currentCapture(), "a prompt", userFile10History[3].asked)
 		closing.Plant(closing.currentCapture(), "a file's name", userFile10History[15].path)
 
@@ -209,12 +210,13 @@ func seedUserFile10(ctx context.Context, t testing.TB, reach *userFileReach, har
 			t.Fatalf("fill the harbour repo: %v", err)
 		}
 	}
-	writer := desk.startAgent(ctx, &sidecar.HarnessAgentSpec{Name: "dana-writes", Model: userParDeskModelName(userFile10Weak), Tools: []string{sidecar.HarnessToolEvsWrite}})
+	// a weak agent writes to a repo by ur, as its harness offers it no tool of evs's
+	writer := desk.startAgent(ctx, &sidecar.HarnessAgentSpec{Name: "dana-writes", Model: userParDeskModelName(userFile10Weak)})
 	for index, file := range userFile10History {
 		id := fmt.Sprintf("seed-%d", index)
 		desk.script(
-			userFileStep(&computetest.ScriptedMatch{AfterUserText: file.asked}, userToolScriptedCall(t, id, sidecar.HarnessToolEvsWrite,
-				map[string]any{"repo": harbour.id.String(), "path": file.path, "content": userFile10Text, "message": "Save the page"})),
+			userFileStep(&computetest.ScriptedMatch{AfterUserText: file.asked}, userToolScriptedCall(t, id, "ur",
+				map[string]any{"command": "ur evs write " + harbour.url(file.path), "stdin": userFile10Text})),
 			userFileSays(&computetest.ScriptedMatch{AfterToolCallId: id}, "It is written."),
 		)
 		if saved := desk.prompt(ctx, writer, file.asked).call(t, id); saved.failed {
@@ -256,15 +258,17 @@ func newUserFile10Model(ctx context.Context, t testing.TB, reach *userFileReach,
 		t.Fatalf("the app's catalog lists no %s: %s", name, raw)
 	}
 	printed := reach.desk.mustRun(ctx, "models", "show", name)
-	strength := harnessbench.StrengthStrong
+	// A strong agent has the tools the tasks use. Without thread_file it isn't asked to account for what it leaves
+	// uncommitted in its folder, which is no task of the bench's.
+	strength, spec := harnessbench.StrengthStrong, &sidecar.HarnessAgentSpec{Name: "bench-" + model, Model: name, Tools: []string{sidecar.AgentToolWorkPlan, "find", "write", "git"}}
 	if listing.Entries[at].HarnessStrength == sidecar.HarnessStrengthWeak {
-		strength = harnessbench.StrengthWeak
+		strength, spec.Tools = harnessbench.StrengthWeak, nil
 	}
 	if !strings.Contains(printed, name) {
 		t.Errorf("ur models show %s prints\n%s", name, printed)
 	}
 	return &userFile10Model{name: name, strength: strength,
-		agent: reach.desk.startAgent(ctx, &sidecar.HarnessAgentSpec{Name: "bench-" + model, Model: name}),
+		agent: reach.desk.startAgent(ctx, spec),
 		pins: harnessbench.Provenance{Serving: harnessbench.ServingPin{Provider: "local"}, HarnessVersion: "file10-" + cmp.Or(strings.TrimSpace(sidecar.Version), "build"),
 			Model: name, ModelVersion: model + "-r1", FixtureVersion: "find-tasks-r1", Milestone: harnessbench.MilestoneM11, Billing: harnessbench.BillingLocal}}
 }
@@ -524,8 +528,8 @@ func newUserFile10Cross(ctx context.Context, t testing.TB, reach *userFileReach,
 	t.Helper()
 	reach.desk.app.SetFileHost(userFile10Picker{})
 	return &userFile10Cross{reach: reach, harbour: harbour, notes: &open6Notes{repo: harbour.repo, url: harbour.remote}, files: &open6Files{device: "laptop", app: reach.desk.app},
-		agent: reach.desk.startAgent(ctx, &sidecar.HarnessAgentSpec{Name: "dana-crosses", Model: userParDeskModelName(userFile10Weak),
-			Tools: []string{sidecar.HarnessToolEvsRead, sidecar.HarnessToolEvsWrite}}),
+		agent: reach.desk.startAgent(ctx, &sidecar.HarnessAgentSpec{Name: "dana-crosses", Model: userParDeskModelName(userFile10Strong),
+			Tools: []string{sidecar.AgentToolWorkPlan, sidecar.HarnessToolEvsRead, sidecar.HarnessToolEvsWrite}}),
 		tally: &sidecar.RunFileCounts{}}
 }
 
@@ -614,14 +618,15 @@ func (self *userFile10Cross) cross(ctx context.Context, t testing.TB, name strin
 			read, readVersion = text, signed.Version
 		case userFile10Writes:
 			id := fmt.Sprintf("cross-write-%d", index)
-			calls := []*computetest.ScriptedToolCall{agentWrite(id, read, readVersion)}
+			prompt := fmt.Sprintf("Moor berth %02d.", index)
+			calls := []*computetest.ScriptedToolCall{userParPlan(t, "plan-"+id, prompt), agentWrite(id, read, readVersion)}
 			now, signed := self.notes.head(ctx, t, path)
 			stale := signed.Version != readVersion
 			if stale {
 				// refused, it reads what stands and puts its own line there
 				calls = append(calls, agentRead(id+"-again"), agentWrite(id+"-anew", now, signed.Version))
 			}
-			turn := askUserFileSteps(ctx, t, self.reach, self.agent, fmt.Sprintf("Moor berth %02d.", index), calls...)
+			turn := askUserFileSteps(ctx, t, self.reach, self.agent, prompt, calls...)
 			if wrote := turn.call(t, id); wrote.failed != stale {
 				t.Errorf("in %q the agent's write on version %d of %d answered %q", name, readVersion, signed.Version, wrote.text)
 			}

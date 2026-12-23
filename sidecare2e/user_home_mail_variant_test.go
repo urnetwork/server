@@ -179,24 +179,45 @@ func (self *userHome9) open(t testing.TB, name string, hostClass string, receive
 	return device
 }
 
+// What Sam's account answers the app, over the app's own session of it: a device's session does not administer it.
+func userHome9Account[R any](t testing.TB, home *userHome9, what string, call func(api *sdk.Api, callback connect.ApiCallback[R])) R {
+	t.Helper()
+	api := home.Space.GetApi()
+	previous := api.GetByJwt()
+	api.SetByJwt(home.Credential)
+	defer api.SetByJwt(previous)
+	return userHomeAnswer(home.ctx, t, what, func(callback connect.ApiCallback[R]) { call(api, callback) })
+}
+
+// The devices of Sam's account.
+func (self *userHome9) clients(t testing.TB) []*sdk.NetworkClientInfo {
+	t.Helper()
+	answer := userHome9Account(t, self, "the account's devices", func(api *sdk.Api, callback connect.ApiCallback[*sdk.NetworkClientsResult]) {
+		api.GetNetworkClients(callback)
+	})
+	if answer == nil || answer.Clients == nil {
+		t.Fatal("Sam's account lists no devices")
+	}
+	clients := []*sdk.NetworkClientInfo{}
+	for i := range answer.Clients.Len() {
+		clients = append(clients, answer.Clients.Get(i))
+	}
+	return clients
+}
+
 // Gives the device its name in Sam's account, where he reads it on every other one.
 func (self *userHome9) name(t testing.TB, device *bwApp) {
 	t.Helper()
-	api, clientId := device.device.GetApi(), device.device.GetClientId()
-	clients := userHomeAnswer(self.ctx, t, "the account's devices", func(callback connect.ApiCallback[*sdk.NetworkClientsResult]) { api.GetNetworkClients(callback) })
-	var deviceId *sdk.Id
-	if clients != nil && clients.Clients != nil {
-		for i := range clients.Clients.Len() {
-			if client := clients.Clients.Get(i); client.ClientId != nil && client.ClientId.String() == clientId.String() {
-				deviceId = client.DeviceId
-			}
-		}
-	}
-	if deviceId == nil {
+	clientId := device.device.GetClientId().String()
+	clients := self.clients(t)
+	at := slices.IndexFunc(clients, func(client *sdk.NetworkClientInfo) bool {
+		return client.ClientId != nil && client.ClientId.String() == clientId
+	})
+	if at < 0 || clients[at].DeviceId == nil {
 		t.Fatalf("Sam's account does not list the %s", device.Name)
 	}
-	named := userHomeAnswer(self.ctx, t, "name the "+device.Name, func(callback connect.ApiCallback[*sdk.DeviceSetNameResult]) {
-		api.DeviceSetName(&sdk.DeviceSetNameArgs{DeviceId: deviceId, DeviceName: device.Name}, callback)
+	named := userHome9Account(t, self, "name the "+device.Name, func(api *sdk.Api, callback connect.ApiCallback[*sdk.DeviceSetNameResult]) {
+		api.DeviceSetName(&sdk.DeviceSetNameArgs{DeviceId: clients[at].DeviceId, DeviceName: device.Name}, callback)
 	})
 	if named != nil && named.Error != nil {
 		t.Fatalf("name the %s: %s", device.Name, named.Error.Message)
@@ -204,21 +225,14 @@ func (self *userHome9) name(t testing.TB, device *bwApp) {
 }
 
 // What an app calls the device a sidecar runs on, which it asks of Sam's account since his islands never tell it.
-func (self *userHome9) nameOf(t testing.TB, on *bwApp, sidecarId string) string {
+func (self *userHome9) nameOf(t testing.TB, sidecarId string) string {
 	t.Helper()
-	clients := userHomeAnswer(self.ctx, t, "the account's devices", func(callback connect.ApiCallback[*sdk.NetworkClientsResult]) {
-		on.device.GetApi().GetNetworkClients(callback)
-	})
-	if clients == nil || clients.Clients == nil {
-		t.Fatalf("the %s reads no devices of Sam's account", on.Name)
-	}
-	for i := range clients.Clients.Len() {
-		client := clients.Clients.Get(i)
+	for _, client := range self.clients(t) {
 		if client.SidecarIds == nil {
 			continue
 		}
-		for j := range client.SidecarIds.Len() {
-			if client.SidecarIds.Get(j).String() == sidecarId {
+		for i := range client.SidecarIds.Len() {
+			if client.SidecarIds.Get(i).String() == sidecarId {
 				return client.DeviceName
 			}
 		}
@@ -424,6 +438,8 @@ func (self *userHome9) openRosa(t testing.TB) {
 	ctx, smoke := self.ctx, defaultWorldSmokeMailSettings()
 	network, err := self.World.AddNetworkBeforeMove(ctx, "rosa", 1, func(_ string, device *sidecar.SidecarSettings) { userHome9Prove(device) })
 	check(err)
+	// Rosa pays for a plan of her own, so evs holds her store for the whole case
+	check(worldNameHostedStore(ctx, network.NetworkId, true))
 	rosa := &userHome9Friend{home: self, network: network}
 	laptop := network.Owner()
 	check(worldAgeNetwork(ctx, network.NetworkId, smoke.SenderNetworkAge))
@@ -570,13 +586,13 @@ func (self *userHome9) place(t testing.TB, device *bwApp) *userHome9Place {
 }
 
 // The place's line as the screen reads, with the receiver's name where the core knows only its device.
-func (self *userHome9) placeWords(t testing.TB, device *bwApp, place *userHome9Place) string {
+func (self *userHome9) placeWords(t testing.TB, place *userHome9Place) string {
 	t.Helper()
 	const unnamed = "another of your devices"
 	if place.ReceiverId == "" || !strings.Contains(place.Copy, unnamed) {
 		return place.Copy
 	}
-	return strings.Replace(place.Copy, unnamed, self.nameOf(t, device, place.ReceiverId), 1)
+	return strings.Replace(place.Copy, unnamed, self.nameOf(t, place.ReceiverId), 1)
 }
 
 // Waits until the device's app shows a message, and answers its row.
@@ -786,13 +802,13 @@ func (self *userHome9) awaitPlace(t testing.TB, device *bwApp, mode string, onli
 		// a screen that shows the inbox asks for it, which is how the device meets a receiver that went away
 		device.app.GetMail().Inbox().List(userHome9Inbox)
 		place = self.place(t, device)
-		if shown := self.placeWords(t, device, place); place.Mode != mode || place.ReceiverOnline != online || !strings.Contains(shown, words) {
+		if shown := self.placeWords(t, place); place.Mode != mode || place.ReceiverOnline != online || !strings.Contains(shown, words) {
 			return fmt.Errorf("it says %q: %+v", shown, *place)
 		}
 		return nil
 	})
 	if words != "" {
-		self.closing.Screens().Showed(device.Name, "Burner's top line", self.placeWords(t, device, place))
+		self.closing.Screens().Showed(device.Name, "Burner's top line", self.placeWords(t, place))
 		self.closing.Screens().Says(device.Name, "Burner's top line", words)
 	}
 	return place

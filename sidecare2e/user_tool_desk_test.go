@@ -42,6 +42,11 @@ type userToolDesk struct {
 	gate   *sidecar.ApprovalGate
 	daemon *sidecar.Daemon
 	cli    *userGatewayCli
+	// For the shared close of a case in the TOOL world: what a command printed, what the phone showed of a request, and
+	// each request the person decided there. Nil where the case makes none.
+	printed func(text string)
+	carded  func(text string)
+	decided func(approvalId sidecar.Id)
 }
 
 // Where agents run for a person: a device's stock Harness over a scripted
@@ -233,6 +238,9 @@ const userToolOwnSummary = sidecar.HarnessUntrustedBegin + " (from agent context
 type userToolModel struct {
 	*computetest.ScriptedModel
 	runs *sidecar.RunStore
+	// What the case has the Harness quote of its own untainted runs, by the label between the markers: a plan it grades, or
+	// the memory a run left. Quoting it taints no run.
+	own []string
 
 	stateLock sync.Mutex
 	untainted []string
@@ -240,14 +248,17 @@ type userToolModel struct {
 
 // See sidecar.InferLocalEngine.
 func (self *userToolModel) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
-	if early := self.readsEarly(call); early != "" {
-		func() {
-			self.stateLock.Lock()
-			defer self.stateLock.Unlock()
-			self.untainted = append(self.untainted, early)
-		}()
-	}
+	self.noteEarly(call)
 	return self.ScriptedModel.Generate(ctx, call, emit)
+}
+
+// Keeps for check what call reads that its run's file does not say.
+func (self *userToolModel) noteEarly(call *sidecar.InferCall) {
+	if early := self.readsEarly(call); early != "" {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.untainted = append(self.untainted, early)
+	}
 }
 
 // What call reads that its run's file does not say, empty for nothing.
@@ -260,7 +271,11 @@ func (self *userToolModel) readsEarly(call *sidecar.InferCall) string {
 			continue
 		}
 		// an agent's summary of its own finished turns stands between the markers too, and brings nothing from outside
-		_, fenced, found := strings.Cut(strings.ReplaceAll(message.Text(), userToolOwnSummary, ""), sidecar.HarnessUntrustedBegin)
+		text := strings.ReplaceAll(message.Text(), userToolOwnSummary, "")
+		for _, label := range self.own {
+			text = strings.ReplaceAll(text, sidecar.HarnessUntrustedBegin+" (from "+label+")\n", "")
+		}
+		_, fenced, found := strings.Cut(text, sidecar.HarnessUntrustedBegin)
 		if !found {
 			continue
 		}
@@ -352,7 +367,9 @@ func userToolPlanned(t testing.TB, turns ...*computetest.ScriptedTurn) []*comput
 	t.Helper()
 	first := turns[0]
 	id := "plan-" + first.ToolCalls[0].Id
-	plan := &computetest.ScriptedTurn{Match: first.Match, ToolCalls: []*computetest.ScriptedToolCall{userParPlan(t, id, first.Match.UserText)}}
+	goal := []rune(first.Match.UserText)
+	goal = goal[:min(len(goal), sidecar.DefaultAgentWorkSettings().TitleCharCount)]
+	plan := &computetest.ScriptedTurn{Match: first.Match, ToolCalls: []*computetest.ScriptedToolCall{userParPlan(t, id, string(goal))}}
 	first.Match = &computetest.ScriptedMatch{ToolCallId: id, ToolResultText: "Work plan updated."}
 	return append([]*computetest.ScriptedTurn{plan}, turns...)
 }
@@ -382,6 +399,10 @@ func (self *userToolDesk) run(ctx context.Context, args ...string) (string, stri
 	var output, errorOutput bytes.Buffer
 	command.Stdout, command.Stderr = &output, &errorOutput
 	err := command.Run()
+	if self.printed != nil {
+		// a terminal shows what was typed, too
+		self.printed("$ ur " + strings.Join(args, " ") + "\n" + output.String() + errorOutput.String())
+	}
 	return output.String(), errorOutput.String(), err
 }
 
@@ -515,6 +536,9 @@ func (self *userToolDesk) openOnPhone(ctx context.Context, phone *sdk.Sidecar, p
 		self.t.Fatalf("publish the desk's request: %v", err)
 	}
 	shown := awaitUserRecordApprovalItem(ctx, self.t, phone.GetApprovals(), approvalId)
+	if self.carded != nil {
+		self.carded(shown.Text)
+	}
 	pending, err := phoneRecord.Approvals().Pending(ctx)
 	if err != nil {
 		self.t.Fatal(err)
@@ -539,6 +563,9 @@ func (self *userToolDesk) decideOnPhone(ctx context.Context, agent sidecar.Harne
 	from := self.events.count()
 	approveUserRecordAction(ctx, self.t, phone.GetApprovals(), phoneRecord, self.record, self.gate, parked.ApprovalId, verdict,
 		phone.Core().Identity().SidecarId, request)
+	if self.decided != nil {
+		self.decided(parked.ApprovalId)
+	}
 	turn := self.awaitTurn(ctx, agent, from)
 	if len(turn.ended) != 1 || turn.ended[0].Id != parked.Id {
 		self.t.Fatalf("the decided call did not end once: %+v", turn.ended)

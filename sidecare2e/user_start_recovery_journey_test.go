@@ -301,7 +301,8 @@ func TestE2eUserStart5Thief(t *testing.T) {
 			window, held := config.State().RecoveryWindow(stolen.StatementId)
 			return held && window.ClosedAt != 0, nil
 		})
-		if listed, err := laptop.run(ctx, "approve"); err != nil || strings.Contains(listed, thiefId.String()) {
+		// his phone still asks to join, as any phone that signs in does, and has no answer
+		if listed, err := laptop.run(ctx, "approve"); err != nil || strings.Contains(listed, shown.approvalId) {
 			t.Errorf("the laptop still lists the vetoed recovery: %v %q", err, listed)
 		}
 
@@ -410,6 +411,10 @@ func TestE2eUserStart5ForkedLog(t *testing.T) {
 		expectUserStart5Alarms(t, closing, "Dana's laptop, which lies in a drawer", 1, 1)
 		if err := closing.Surprises().Expect("the phone was shown two histories of one network", sidecartest.CaseSurpriseAlarm,
 			"^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", 0, 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := closing.Surprises().Expect("the phone logs which entry of the other history it refused", sidecartest.CaseSurpriseError,
+			regexp.QuoteMeta("[config]"+network.NetworkId.String())+" run refused at \\d+: a second A_n at a position this log holds$", 0, 2); err != nil {
 			t.Fatal(err)
 		}
 

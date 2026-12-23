@@ -291,37 +291,20 @@ func tmplModels(t testing.TB, strength sidecar.HarnessStrength) *computetest.Scr
 	return model
 }
 
-// TMPL-16: a template measured before it ships.
-func TestE2eUserTmpl16(t *testing.T) {
-	t.Skip("TMPL-16 waits on a provider for step 3's preview: " + tmplChecksNoProvider + ". TestE2eUserTmpl16Bench holds steps 1 and 2, the gallery and the report, and that preview on a repository host of its own")
-}
-
-// TMPL-17: an update as a diff, by the person's act.
-func TestE2eUserTmpl17(t *testing.T) {
-	t.Skip("TMPL-17 waits on a provider: " + tmplChecksNoProvider + ". TestE2eUserTmpl17Update holds every step on a repository host of its own")
-}
-
-// TMPL-18: a template as an ordinary program.
-func TestE2eUserTmpl18(t *testing.T) {
-	t.Skip("TMPL-18 waits on a provider for the install it starts from and the console's preview: " + tmplChecksNoProvider + "; and on a way for a person to edit a program's instructions, which no app or command has. TestE2eUserTmpl18Program holds every step on a repository host of its own, with that edit saved in the program store")
-}
-
-// TMPL-19: templates run where a shell is.
-func TestE2eUserTmpl19(t *testing.T) {
-	t.Skip("TMPL-19 waits on a provider: " + tmplChecksNoProvider + "; on step 2, a person's Run of an installed template (QD-2149), where `ur program run` and the app's Run answer ErrProgramTemplateUnavailable in sidecar.ProgramRun.start; and on the open thread of a repository whose host the policy doesn't define. TestE2eUserTmpl19Enclave holds the rest on a repository host of its own")
-}
-
 // TMPL-16 with the bench's fixtures and the repository host the test's own. The bench runs a repairing and a hiding
 // model on the template tasks, a do-nothing agent and each oracle, and measures Guardrails and its line. Dana's gallery
 // and previews then show only what it measured.
 func TestE2eUserTmpl16Bench(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-16 bench", 3)
+	closing := closeTmpl(t, "TMPL-16", nil)
 	requireUserSdkFixture(t)
 	directory := userReviewRuntimeDirectory(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		// the bench's cells name the weak harness, so its agents run in it, and need no plan before their first command
 		model := tmplModels(t, sidecar.HarnessStrengthWeak)
-		world := NewWorld(t, DefaultWorldSettings())
+		settings := DefaultWorldSettings()
+		closing.join(settings)
+		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
 		defer cancel()
@@ -350,8 +333,9 @@ func TestE2eUserTmpl16Bench(t *testing.T) {
 			t.Fatal(err)
 		}
 		// a session's claim is the device's own signed write, so the build machine needs its writer as much as the laptop
+		writers := []*sidecar.SidecarRecord{}
 		for _, device := range network.Clients {
-			userProgramWriter(ctx, t, device)
+			writers = append(writers, userProgramWriter(ctx, t, device))
 		}
 		userProgramHarness(t, laptop, model)
 		if err := build.SetInferLocalEngine(model); err != nil {
@@ -437,6 +421,7 @@ func TestE2eUserTmpl16Bench(t *testing.T) {
 		host := newTemplateHost(t, tmpl16Fixer, map[string]*templateRepository{"acme/api": {base: "1f0c", hosted: true, actions: true, files: map[string]string{
 			"go.mod": "module api.example\n\ngo 1.27\n", "main.go": "", "AGENTS.md": "Write short commits.\n"}}})
 		installTemplateHost(t, ctx, laptop, host)
+		dana := &tmplWorld{World: world, person: "Dana", closing: closing, laptop: runner.laptop, host: host}
 		for _, shown := range *userReviewJson[[]sidecar.ProgramTemplateRow](t, tmpl16Templates(t, runner.laptop), nil) {
 			models := []string{}
 			for _, tests := range shown.Tests {
@@ -472,8 +457,7 @@ func TestE2eUserTmpl16Bench(t *testing.T) {
 			cell := want.cell
 			cell.Template, cell.Manifest = "", ""
 			host.serve(want.model, cell)
-			raw, err := runner.laptop.app.Programs().Preview(`{"template":"guardrails","repository":"acme/api"}`)
-			preview := userReviewJson[sidecar.ProgramTemplatePreview](t, raw, err)
+			preview := dana.preview(t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: "acme/api"})
 			if (preview.Tests != nil) != want.tests || (preview.Line != nil) != want.line || (preview.Instructions == whole) != want.instructions ||
 				!strings.HasPrefix(preview.Instructions, "Goal\n"+goal) {
 				t.Fatalf("the preview with %s (%s): tests %+v, line %+v, instructions %q", want.model, cell.Strength, preview.Tests, preview.Line, preview.Instructions)
@@ -482,7 +466,7 @@ func TestE2eUserTmpl16Bench(t *testing.T) {
 			if (file != nil) != want.line || want.line && (file.Action != "merge" || file.After != "Write short commits.\n"+tmpl16Line+"\n") {
 				t.Fatalf("the preview with %s changes AGENTS.md: %+v", want.model, file)
 			}
-			text := runner.laptop.run(t, ctx, "program", "new", "--template=guardrails", "--repo=acme/api", "--dry-run")
+			text := dana.prints(ctx, t, []string{"Guardrails 1.0", "acme/api"}, "program", "new", "--template=guardrails", "--repo=acme/api", "--dry-run")
 			if strings.Contains(text, tmpl16Line) != want.line || strings.Contains(text, "In our tests") != want.tests || want.line && !strings.Contains(text, preview.Line.Summary) {
 				t.Fatalf("the terminal's preview with %s:\n%s", want.model, text)
 			}
@@ -490,11 +474,20 @@ func TestE2eUserTmpl16Bench(t *testing.T) {
 		if text := runner.laptop.run(t, ctx, "program", "templates"); strings.Contains(text, "In our tests") {
 			t.Fatalf("the shipped terminal, whose release has no measurement, shows figures:\n%s", text)
 		}
-		checkUserReviewPrivate(t, world, map[string]string{"the repository": "acme/api", "a line of its AGENTS.md": "Write short commits.", "an agent's command": "bin/thread flaky"})
 		qualification.checkpoint(t, world)
 		if model.Remaining() != 0 {
 			t.Fatal("a scripted turn was never asked for")
 		}
+		// a preview prepares no pull request and asks for no approval, and what the bench's agents did stays on the build machine
+		dana.deliversNever("acme/api", "Install Guardrails 1.0")
+		closing.Effects().Read(tmplDelivery, func(context.Context) ([]string, error) { return host.titles(), nil })
+		tmplRecord(closing, "Dana's vault", vault, nil, nil, writers...)
+		const events = "the app's view of the bench"
+		dana.shows("build machine", events, runner.build.shown(), "It is filed as flaky.")
+		for kind, text := range map[string]string{"the repository": "acme/api", "a line of its AGENTS.md": "Write short commits.", "an agent's command": "bin/thread flaky"} {
+			closing.Plant(closing.currentCapture(), kind, text)
+		}
+		closing.finish(ctx, t)
 		qualification.finish(t)
 	})
 }
@@ -522,67 +515,68 @@ const (
 // more line in its instructions. It answers the version it moved from and to.
 func tmpl17Release(t testing.TB) (release fs.FS, before, after string) {
 	t.Helper()
-	release = newTemplateRelease(t, func(archives map[string]*templateArchive) {
-		guardrails := archives["guardrails"]
-		for _, check := range guardrails.checks(t) {
-			if check.Tool == "golangci-lint" {
-				before = check.Version
-			}
-		}
-		major, minor, ok := strings.Cut(before, ".")
-		if !ok {
-			t.Fatalf("golangci-lint is pinned at %q", before)
-		}
-		number, patch, _ := strings.Cut(minor, ".")
-		next, err := strconv.Atoi(number)
-		if err != nil {
-			t.Fatal(err)
-		}
-		after = fmt.Sprintf("%s.%d.%s", major, next+1, patch)
-		template := guardrails.template()
-		template["version"] = "1.1"
-		for _, row := range template["checks"].([]any) {
-			if check := row.(map[string]any); check["version"] == before {
-				check["version"] = after
-			}
-		}
-		replace := func(name, old, new string) {
-			text := string(guardrails.files[name])
-			if !strings.Contains(text, old) {
-				t.Fatalf("Guardrails' %s has no %q", name, old)
-			}
-			guardrails.files[name] = []byte(strings.ReplaceAll(text, old, new))
-		}
-		done := template["done"].(string)
-		template["done"] = done + " " + tmpl17Done
-		replace("agents/fixer.md", done, done+" "+tmpl17Done)
-		replace("install/.golangci.yml", "    - depguard\n", "    - depguard\n    - "+tmpl17Rule+"\n")
-		replace("install/.ur/guardrails/pins.json", before, after)
-	})
+	release = newTemplateRelease(t, func(archives map[string]*templateArchive) { before, after = tmpl17Edit(t, archives) })
 	return release, before, after
+}
+
+// See tmpl17Release.
+func tmpl17Edit(t testing.TB, archives map[string]*templateArchive) (before, after string) {
+	t.Helper()
+	guardrails := archives["guardrails"]
+	for _, check := range guardrails.checks(t) {
+		if check.Tool == "golangci-lint" {
+			before = check.Version
+		}
+	}
+	major, minor, ok := strings.Cut(before, ".")
+	if !ok {
+		t.Fatalf("golangci-lint is pinned at %q", before)
+	}
+	number, patch, _ := strings.Cut(minor, ".")
+	next, err := strconv.Atoi(number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after = fmt.Sprintf("%s.%d.%s", major, next+1, patch)
+	template := guardrails.template()
+	template["version"] = "1.1"
+	for _, row := range template["checks"].([]any) {
+		if check := row.(map[string]any); check["version"] == before {
+			check["version"] = after
+		}
+	}
+	replace := func(name, old, new string) {
+		text := string(guardrails.files[name])
+		if !strings.Contains(text, old) {
+			t.Fatalf("Guardrails' %s has no %q", name, old)
+		}
+		guardrails.files[name] = []byte(strings.ReplaceAll(text, old, new))
+	}
+	done := template["done"].(string)
+	template["done"] = done + " " + tmpl17Done
+	replace("agents/fixer.md", done, done+" "+tmpl17Done)
+	replace("install/.golangci.yml", "    - depguard\n", "    - depguard\n    - "+tmpl17Rule+"\n")
+	replace("install/.ur/guardrails/pins.json", before, after)
+	return before, after
 }
 
 // TMPL-17 on the test's own repository host. Dana's Guardrails 1.0 keeps running once a release ships 1.1 alone, and
 // moves by her own Update: one approval on her phone, before which the next run waits, then a pull request of the
-// checks' own files. The copy she changed gets a proposal that holds her words, and nothing of it moves.
+// checks' own files, which this host prepares and leaves parked for a yes of its own (TestE2eUserTmpl17 opens it).
+// The copy she changed gets a proposal that holds her words, and nothing of it moves.
 func TestE2eUserTmpl17Update(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-17 update", 3)
+	closing := closeTmpl(t, "TMPL-17", nil)
 	repository := func() *templateRepository {
 		return &templateRepository{base: "1f0c", hosted: true, actions: true, files: map[string]string{"go.mod": "module api.example\n\ngo 1.27\n", "main.go": "", "client.go": ""}}
 	}
-	withTmplWorld(t, "dana-update", sidecart3.T3WorldStoreHosted, map[string]*templateRepository{"acme/api": repository(), "acme/web": repository()}, func(ctx context.Context, t testing.TB, world *tmplWorld) {
+	withTmplWorld(t, closing, "Dana", sidecart3.T3WorldStoreHosted, map[string]*templateRepository{"acme/api": repository(), "acme/web": repository()}, func(ctx context.Context, t testing.TB, world *tmplWorld) {
 		world.addRoom(ctx, t)
 		api, web := world.install(ctx, t, "guardrails", "acme/api"), world.install(ctx, t, "guardrails", "acme/web")
 		installed := world.version(ctx, t, api.Program)
-		store, err := world.laptop.core.ProgramStore()
-		if err != nil {
-			t.Fatal(err)
-		}
-		hers := world.version(ctx, t, web.Program)
-		hers.Program.Agents[0].Spec.Instructions += tmpl17Hers
-		changed, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: hers.Program, Replaces: &hers.EntryId, Source: sidecar.RecordSourceApprover, Confirmed: true})
-		if err != nil {
-			t.Fatalf("change the instructions of acme/web's Guardrails: %v", err)
+		changed := tmplEdits(t, world.laptop, web.Program, tmpl17Hers)
+		if !changed.Reapprove {
+			t.Fatalf("the app does not say that acme/web's schedule waits for her: %+v", changed)
 		}
 		if err := world.writer.Flush(ctx); err != nil {
 			t.Fatal(err)
@@ -614,6 +608,8 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 		if update := world.page(t, api.Program).TemplateUpdate; update == nil || update.InstalledVersion != "1.0" || update.Version != "1.1" || update.Proposal || update.Repository != "acme/api" {
 			t.Fatalf("the program's page offers %+v", update)
 		}
+		world.prints(ctx, t, []string{"Update to guardrails 1.1 for acme/api\n"}, "program", "show", api.Program.String())
+		world.prints(ctx, t, []string{"Proposal to guardrails 1.1 for acme/web\n"}, "program", "show", web.Program.String())
 
 		// the app and the terminal show one diff, and showing it files nothing
 		request := &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: "acme/api", Update: true}
@@ -630,16 +626,11 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 		if dry.PreviewSha256 != preview.PreviewSha256 || !reflect.DeepEqual(dry.Changes, preview.Changes) {
 			t.Fatal("the terminal's dry run is of another update than the app's preview")
 		}
-		text := world.laptop.run(t, ctx, "program", "update", "guardrails", "--repo=acme/api", "--dry-run")
 		shown := []string{"Update from 1.0", "+     - " + tmpl17Rule, `+   "golangci-lint": "` + after + `"`, `+     "version": "` + after + `"`}
 		for _, change := range preview.Changes {
 			shown = append(shown, change.Action+"  "+change.Path+"\n"+strings.Join(change.DiffLines(), "\n")+"\n")
 		}
-		for _, part := range shown {
-			if !strings.Contains(text, part) {
-				t.Fatalf("the terminal's dry run lacks %q:\n%s", part, text)
-			}
-		}
+		world.prints(ctx, t, shown, "program", "update", "guardrails", "--repo=acme/api", "--dry-run")
 		if waiting := world.waiting(ctx, t); len(waiting) != 0 || world.version(ctx, t, api.Program).EntryId != installed.EntryId || len(world.host.delivered("acme/api")) != 1 {
 			t.Fatalf("a preview filed something: %v", waiting)
 		}
@@ -653,10 +644,12 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 			t.Fatalf("the update of the copy she changed: a proposal %t, can install %t, %+v", proposal.Proposal, proposal.CanInstall, proposal.Changes)
 		}
 		mine.PreviewSha256 = proposal.PreviewSha256
-		if answer, err := world.laptop.app.Programs().Install(tmplRequest(t, mine)); err == nil {
+		answer, err := world.laptop.app.Programs().Install(tmplRequest(t, mine))
+		if err == nil {
 			t.Fatalf("a proposal was installed over her changes: %s", answer)
 		}
-		if held := world.version(ctx, t, web.Program); held.EntryId != changed.EntryId || !strings.HasSuffix(held.Program.Agents[0].Spec.Instructions, tmpl17Hers) || len(world.host.delivered("acme/web")) != 1 {
+		world.deliversNever("acme/web", "Changes checks: Guardrails 1.1")
+		if held := world.version(ctx, t, web.Program); held.EntryId != changed.Version || !strings.HasSuffix(held.Program.Agents[0].Spec.Instructions, tmpl17Hers) || len(world.host.delivered("acme/web")) != 1 {
 			t.Fatal("the proposal moved her program")
 		}
 		qualification.checkpoint(t, world.World)
@@ -679,9 +672,10 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 			t.Fatalf("a run started before the update's approval: golangci-lint ran at %v", versions)
 		}
 
-		// approved, the first run moves the checks in a pull request of their own, with no fix
+		// approved, the first run prepares the checks' pull request, with no fix, and leaves it waiting (Parked)
 		world.approve(ctx, t, approvalId, "acme/api", "Guardrails")
 		result, delivery := world.finish(ctx, t, &filed, "acme/api")
+		world.delivers("acme/api", "Changes checks: Guardrails 1.1")
 		if result.Program != api.Program || result.Schedule != api.Schedule || delivery.Title != "Changes checks: Guardrails 1.1" || delivery.Branch != "ur/guardrails/update" || !result.Parked || delivery.Draft {
 			t.Fatalf("the approved update delivered %q on %s: %+v", delivery.Title, delivery.Branch, result)
 		}
@@ -703,18 +697,20 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 		if versions := world.host.scheduled("acme/web", "golangci-lint"); len(versions) != 0 || len(world.host.delivered("acme/web")) != 1 {
 			t.Fatalf("the copy she changed ran under the approval of the one she installed: golangci-lint at %v", versions)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"the repository": "acme/api", "her words": strings.TrimSpace(tmpl17Hers), "the rule": tmpl17Rule, "the finding": "response body must be closed"})
 		qualification.checkpoint(t, world.World)
+		const finding = "what a check found"
+		closing.settings.Privacy.UnshownKindReasons[finding] = "the enclave's check says it, and the person's devices show how many there are"
+		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, 3), map[string]string{"the repository": "acme/api", "her words": strings.TrimSpace(tmpl17Hers), "the rule": tmpl17Rule, finding: "response body must be closed"})
 		qualification.finish(t)
 	})
 }
 
-// TMPL-19 on the test's own repository host, without step 2's run. Sam, on Community with no enclave, sees where
-// Guardrails runs and what one costs, and can't install it yet. Dana's runs start in build1 alone; a run its weekend off
-// held back starts on its return inside the catch-up window, and one it missed by more is skipped.
-func TestE2eUserTmpl19Enclave(t *testing.T) {
-	qualification := qualifyUserReview(t, "TMPL-19 enclave", 3)
-	withTmplWorld(t, "sam-community", sidecart3.T3WorldStoreLocal, map[string]*templateRepository{
+// TMPL-19's step 1 on the test's own repository host. Sam, on Community with no enclave, sees where Guardrails runs and
+// what one costs, and can't install it yet.
+func TestE2eUserTmpl19Community(t *testing.T) {
+	qualification := qualifyUserReview(t, "TMPL-19 community", 1)
+	closing := closeTmpl(t, "TMPL-19", nil)
+	withTmplWorld(t, closing, "Sam", sidecart3.T3WorldStoreLocal, map[string]*templateRepository{
 		"acme/shop": {base: "2a1b", hosted: true, files: map[string]string{"go.mod": "module shop.example\n\ngo 1.27\n", "main.go": ""}},
 	}, func(ctx context.Context, t testing.TB, world *tmplWorld) {
 		request := &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: "acme/shop"}
@@ -722,43 +718,49 @@ func TestE2eUserTmpl19Enclave(t *testing.T) {
 		if preview.RunnerId != (sidecar.Id{}) || preview.CreatePriceNanoUsd != world.host.hourNanoUsd || preview.CanInstall || preview.Actions {
 			t.Fatalf("Sam's preview: runner %q, %d nano-USD an hour, can install %t, CI %t", preview.Runner, preview.CreatePriceNanoUsd, preview.CanInstall, preview.Actions)
 		}
-		text := world.laptop.run(t, ctx, "program", "new", "--template=guardrails", "--repo=acme/shop")
-		for _, line := range []string{"Runs in your agents' enclave, and you don't have one yet. Create remote harness, $", " an hour.\n", "No CI. Checks run in the enclave only.\n"} {
-			if !strings.Contains(text, line) {
-				t.Fatalf("Sam's terminal lacks %q:\n%s", line, text)
-			}
-		}
+		world.prints(ctx, t, []string{"Runs in your agents' enclave, and you don't have one yet. Create remote harness, $", " an hour.\n", "No CI. Checks run in the enclave only.\n"},
+			"program", "new", "--template=guardrails", "--repo=acme/shop")
 		request.PreviewSha256 = preview.PreviewSha256
-		if answer, err := world.laptop.app.Programs().Install(tmplRequest(t, request)); err == nil {
+		answer, err := world.laptop.app.Programs().Install(tmplRequest(t, request))
+		if err == nil {
 			t.Fatalf("Guardrails was installed with no enclave: %s", answer)
 		}
+		world.deliversNever("acme/shop", "Install Guardrails 1.0")
 		world.pushed(ctx, t)
 		if programs := tmplPrograms(ctx, t, world.laptop.core); len(programs) != 0 || len(world.waiting(ctx, t)) != 0 || len(world.host.delivered("acme/shop")) != 0 {
 			t.Fatalf("Sam's refused install left %d programs", len(programs))
 		}
-		world.nothingLocal(ctx, t)
+		world.nothingLocal(ctx, t, 0)
 		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, 0, nil, map[string]string{"the repository": "acme/shop"})
+		qualification.finish(t)
 	})
-	withTmplWorld(t, "dana-build", sidecart3.T3WorldStoreHosted, map[string]*templateRepository{
+}
+
+// TMPL-19 on the test's own repository host, without step 2's run. Dana's runs start in build1 alone; a run its weekend
+// off held back starts on its return inside the catch-up window, and one it missed by more is skipped.
+func TestE2eUserTmpl19Enclave(t *testing.T) {
+	qualification := qualifyUserReview(t, "TMPL-19 enclave", 2)
+	closing := closeTmpl(t, "TMPL-19", nil)
+	withTmplWorld(t, closing, "Dana", sidecart3.T3WorldStoreHosted, map[string]*templateRepository{
 		"acme/api":   {base: "1f0c", hosted: true, actions: true, files: map[string]string{"go.mod": "module api.example\n\ngo 1.27\n", "main.go": ""}},
 		"acme/notes": {base: "3c2d", files: map[string]string{"go.mod": "module notes.example\n\ngo 1.27\n", "main.go": ""}},
 	}, func(ctx context.Context, t testing.TB, world *tmplWorld) {
 		world.addRoom(ctx, t)
 		installed := world.install(ctx, t, "guardrails", "acme/api")
-		if text := world.laptop.run(t, ctx, "program", "new", "--template=guardrails", "--repo=acme/notes", "--dry-run"); !strings.Contains(text, "Branches stay in EVS. No pull requests.") {
-			t.Fatalf("the preview of a repository on no defined host:\n%s", text)
-		}
+		world.prints(ctx, t, []string{"Branches stay in EVS. No pull requests."}, "program", "new", "--template=guardrails", "--repo=acme/notes", "--dry-run")
 		request := &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: "acme/notes"}
 		filed, approvalId := world.file(t, request, world.preview(t, request))
 		world.approve(ctx, t, approvalId, "acme/notes")
 		if result, delivery := world.finish(ctx, t, &filed, "acme/notes"); result.Draft || result.Parked || delivery.Draft || delivery.Branch != "ur/guardrails/install" {
 			t.Fatalf("a repository on no defined host got a pull request: %+v", result)
 		}
+		world.delivers("acme/notes", "Install Guardrails 1.0")
 		// whatever the terminal answers to Run, the laptop itself starts nothing
 		if output, err := runUserCliWithoutTty(world.laptop.terminal.command(ctx, world.laptop.terminal.executable, "program", "run", installed.Program.String())); err != nil {
 			t.Logf("ur program run: %s", output)
 		}
-		world.nothingLocal(ctx, t)
+		world.nothingLocal(ctx, t, 0)
 		qualification.checkpoint(t, world.World)
 
 		trigger, err := sidecar.ParseProgramTrigger(tmpl17Trigger, "UTC", nil)
@@ -766,8 +768,15 @@ func TestE2eUserTmpl19Enclave(t *testing.T) {
 			t.Fatal(err)
 		}
 		monday, _ := trigger.Next(world.calendar.Now())
-		world.roomOffUntil(ctx, t, monday.Add(2*time.Hour))
+		world.roomOffUntil(ctx, t, monday.Add(2*time.Hour), func() {
+			waits, _ := world.readPage(t, installed.Program)
+			if row := waits.Schedule; row == nil || row.Paused || row.LastOutcome != "" || !row.NextRun.Equal(monday) || len(world.host.runDevices()) != 0 {
+				t.Fatalf("with build1 off, Monday's run shows as %+v", row)
+			}
+		})
+		// each repository's Guardrails missed the same Monday
 		world.awaitRuns(ctx, t, "acme/api", 1)
+		world.awaitRuns(ctx, t, "acme/notes", 1)
 		world.awaitSchedule(ctx, t, installed.Program, "Monday's run after build1's return", func(row *sidecar.ProgramListSchedule) bool {
 			return row.LastOutcome == sidecar.ProgramScheduleCompleted
 		})
@@ -776,16 +785,19 @@ func TestE2eUserTmpl19Enclave(t *testing.T) {
 			t.Fatalf("build1 came back to %+v", runs)
 		}
 		late, _ := trigger.Next(world.calendar.Now())
-		world.roomOffUntil(ctx, t, late.Add(sidecar.DefaultProgramSettings().CatchUpMax+time.Hour))
+		world.roomOffUntil(ctx, t, late.Add(sidecar.DefaultProgramSettings().CatchUpMax+time.Hour), func() {})
 		world.awaitSchedule(ctx, t, installed.Program, "the run past its window to be skipped", func(row *sidecar.ProgramListSchedule) bool {
 			return row.LastOutcome == sidecar.ProgramScheduleSkippedLate
 		})
 		if runs, _ := world.host.ran("acme/api", "golangci-lint"); len(runs) != 1 {
 			t.Fatalf("a run past its window started: %+v", runs)
 		}
-		world.nothingLocal(ctx, t)
-		checkUserReviewPrivate(t, world.World, map[string]string{"the repository": "acme/api", "the repository on no defined host": "acme/notes", "a line of its source": "module notes.example"})
+		world.nothingLocal(ctx, t, 2)
+		world.page(t, installed.Program, sidecar.ProgramScheduleSkippedLate, tmpl17Trigger)
 		qualification.checkpoint(t, world.World)
+		const source = "a line of its source"
+		closing.settings.Privacy.UnshownKindReasons[source] = "a preview shows the files it changes, and go.mod is not one"
+		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, 2), map[string]string{"the repository": "acme/api", "the repository on no defined host": "acme/notes", source: "module notes.example"})
 		qualification.finish(t)
 	})
 }

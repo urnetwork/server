@@ -43,6 +43,10 @@ const (
 	merge15MonthBudget = 10_000_000
 )
 
+// Who the covered digest also mails, outside Dana's network. Mail to its members alone is no outward act, so it asks no
+// decision and leaves none.
+const merge15Outsider = "stage.door@playhouse.example"
+
 // The programs world with Ben's computer beside it.
 type merge15Desk struct {
 	*programWorld
@@ -61,6 +65,8 @@ type merge15Digest struct {
 	action   []byte
 	schedule sidecar.Id
 	entry    sidecar.Id
+	// where it may send
+	recipients []string
 	// its run waits here before its first word
 	started *computetest.ScriptedStall
 }
@@ -80,6 +86,7 @@ func (self *merge15Digest) call() string {
 func (self *merge15Desk) digest(ctx context.Context, t testing.TB, name string, recipients []string, calls ...*computetest.ScriptedToolCall) *merge15Digest {
 	t.Helper()
 	digest := &merge15Digest{name: name, model: "local-" + name + "-off", started: computetest.NewScriptedStall(0)}
+	digest.recipients = slices.Sorted(slices.Values(recipients))
 	digest.program, digest.version = self.saveFor(ctx, t, digest.model, name, []string{"mail_send"}, "Send today's "+name+" digest.")
 	if len(calls) == 0 {
 		calls = []*computetest.ScriptedToolCall{self.send(t, digest.call(), self.mailbox.Address, digest.subject(), "Rehearsal starts at seven.")}
@@ -176,6 +183,22 @@ func (self *merge15Desk) entries(ctx context.Context, t testing.TB, kind sidecar
 	})
 }
 
+// What Dana's vault says approval was used for.
+func (self *merge15Desk) uses(ctx context.Context, t testing.TB, approval sidecar.Id) []*protocol.ApprovalUseBody {
+	t.Helper()
+	uses := []*protocol.ApprovalUseBody{}
+	for _, entry := range self.entries(ctx, t, sidecar.RecordKindApprovalUse) {
+		use := &protocol.ApprovalUseBody{}
+		if err := proto.Unmarshal(entry.Body, use); err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Equal(use.GetApprovalId(), approval.Bytes()) {
+			uses = append(uses, use)
+		}
+	}
+	return uses
+}
+
 // The schedule was filed as the one effect of Dana's answer: its version names the action she approved, and the use of
 // her answer keeps the key that action derives.
 func (self *merge15Desk) checkEffect(ctx context.Context, t testing.TB, digest *merge15Digest) {
@@ -196,22 +219,14 @@ func (self *merge15Desk) checkEffect(ctx context.Context, t testing.TB, digest *
 			t.Fatalf("%s's schedule entry %s does not name the action Dana approved", digest.name, entry.EntryId)
 		}
 	}
-	uses := 0
-	for _, entry := range self.entries(ctx, t, sidecar.RecordKindApprovalUse) {
-		use := &protocol.ApprovalUseBody{}
-		if err := proto.Unmarshal(entry.Body, use); err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(use.GetApprovalId(), digest.approval.Bytes()) {
-			continue
-		}
-		uses += 1
+	uses := self.uses(ctx, t, digest.approval)
+	for _, use := range uses {
 		if use.GetState() != merge15UseDone || !bytes.Equal(use.GetEffectKey(), effectKey[:]) || !bytes.Equal(use.GetPayloadSha256(), payload[:]) {
 			t.Fatalf("the use of Dana's answer for %s is %+v", digest.name, use)
 		}
 	}
-	if versions != 1 || uses != 1 {
-		t.Fatalf("Dana's answer for %s made %d first versions and %d uses", digest.name, versions, uses)
+	if versions != 1 || len(uses) != 1 {
+		t.Fatalf("Dana's answer for %s made %d first versions and %d uses", digest.name, versions, len(uses))
 	}
 }
 
@@ -259,8 +274,11 @@ func (self *merge15Desk) checkBasis(ctx context.Context, t testing.TB, digest *m
 			request = stored
 		}
 	}
-	if request == nil || !decision.Binds(request) || !slices.Equal(request.Action.Action.GetRecipients(), []string{self.mailbox.Address}) {
-		t.Fatalf("the decision for %s binds no request to mail %s", digest.name, self.mailbox.Address)
+	if request == nil || !decision.Binds(request) || !slices.Equal(slices.Sorted(slices.Values(request.Action.Action.GetRecipients())), digest.recipients) {
+		t.Fatalf("the decision for %s binds no request to mail %q", digest.name, digest.recipients)
+	}
+	if uses := self.uses(ctx, t, request.ApprovalId()); len(uses) != 1 || uses[0].GetState() != merge15UseDone {
+		t.Fatalf("the decision for %s was used as %+v", digest.name, uses)
 	}
 	roots := 0
 	for _, entry := range self.entries(ctx, t, sidecar.RecordKindSessionEntry) {
@@ -349,25 +367,24 @@ func (self *merge15Desk) checkSigners(ctx context.Context, t testing.TB, digest 
 	}
 }
 
-// One write of a DNS record through api under a decision, as the desktop sends it.
-func (self *merge15Desk) writeRecord(ctx context.Context, t testing.TB, action *sidecar.StoredCanonicalAction, approvalId sidecar.Id, decision []byte) (int, string) {
+// One call of the hosted DNS service's records routes, as the desktop makes it on its own token.
+func (self *merge15Desk) callDns(ctx context.Context, t testing.TB, method string, path string, body []byte, effectKey []byte) (int, string) {
 	t.Helper()
-	fields, api := action.Action, self.world.T3().Api()
-	encoded, err := json.Marshal(&sidecar.DnsRecordsRequest{
-		Upserts:  []sidecar.DnsRecordUpsert{{Name: fields.GetDnsName(), Type: fields.GetDnsType(), Ttl: fields.GetDnsTtl(), Values: []string{fields.GetDnsValue()}}},
-		Approval: &sidecar.DnsRecordsApproval{Decisions: [][]byte{decision}, Action: action.Bytes},
-	})
+	api := self.world.T3().Api()
+	origin := api.ServiceOrigin("dns")
+	token, err := self.core.ServiceToken(ctx, origin, nil)
+	if err != nil {
+		t.Fatalf("the desktop's token for the DNS service: %v", err)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, origin+path, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, api.Settings().ApiOrigin+sidecar.DnsRecordsPath, bytes.NewReader(encoded))
-	if err != nil {
-		t.Fatal(err)
+	request.Header.Set("Authorization", "Bearer "+token)
+	if 0 < len(effectKey) {
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set(sidecar.DnsIdempotencyKeyHeader, base64.RawURLEncoding.EncodeToString(effectKey))
 	}
-	effectKey := sidecar.ApprovalEffectKey(approvalId, action.ActionId(approvalId))
-	request.Header.Set("Authorization", self.mailbox.Reader.Bearer())
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set(sidecar.DnsIdempotencyKeyHeader, base64.RawURLEncoding.EncodeToString(effectKey[:]))
 	response, err := api.Transport().RoundTrip(request)
 	if err != nil {
 		t.Fatal(err)
@@ -380,18 +397,33 @@ func (self *merge15Desk) writeRecord(ctx context.Context, t testing.TB, action *
 	return response.StatusCode, string(answer)
 }
 
-// The version of the Team's zone, as api answers the desktop.
+// One write of a DNS record under a decision, as the desktop sends it.
+func (self *merge15Desk) writeRecord(ctx context.Context, t testing.TB, action *sidecar.StoredCanonicalAction, approvalId sidecar.Id, decision []byte) (int, string) {
+	t.Helper()
+	fields := action.Action
+	encoded, err := json.Marshal(&sidecar.DnsRecordsRequest{
+		Upserts:  []sidecar.DnsRecordUpsert{{Name: fields.GetDnsName(), Type: fields.GetDnsType(), Ttl: fields.GetDnsTtl(), Values: []string{fields.GetDnsValue()}}},
+		Approval: &sidecar.DnsRecordsApproval{Decisions: [][]byte{decision}, Action: action.Bytes},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	effectKey := sidecar.ApprovalEffectKey(approvalId, action.ActionId(approvalId))
+	return self.callDns(ctx, t, http.MethodPost, sidecar.DnsRecordsPath, encoded, effectKey[:])
+}
+
+// The version of the Team's zone, as the DNS service answers the desktop.
 func (self *merge15Desk) zone(ctx context.Context, t testing.TB) *sidecar.DnsZone {
 	t.Helper()
-	status, answer, err := self.world.T3().Api().Call(ctx, http.MethodGet, sidecar.DnsZonePath, self.mailbox.Reader.Bearer(), nil)
+	status, answer := self.callDns(ctx, t, http.MethodGet, sidecar.DnsZonePath, nil, nil)
 	zone := &sidecar.DnsZone{}
-	if err != nil || status != http.StatusOK || json.Unmarshal(answer, zone) != nil || zone.Apex() == "" {
-		t.Fatalf("read the Team's zone: %d %s, %v", status, answer, err)
+	if status != http.StatusOK || json.Unmarshal([]byte(answer), zone) != nil || zone.Label == "" {
+		t.Fatalf("read the Team's zone: %d %s", status, answer)
 	}
 	return zone
 }
 
-// api's own gate takes no standing approval, even one the runner signed for Dana on her real schedule. The same record
+// The hosted gate takes no standing approval, even one the runner signed for Dana on her real schedule. The same record
 // goes in on her phone's yes.
 func (self *merge15Desk) checkServerGate(ctx context.Context, t testing.TB, digest *merge15Digest) {
 	t.Helper()
@@ -408,13 +440,13 @@ func (self *merge15Desk) checkServerGate(ctx context.Context, t testing.TB, dige
 		return self.writeRecord(ctx, t, action, approvalId, self.forge(t, digest, action, request, sha256.Sum256(action.Bytes), channel, signer, dana))
 	}
 	if status, answer := write(sidecar.ApprovalChannelStanding, self.core); status != http.StatusForbidden || !strings.Contains(answer, "a schedule decision is local to its runner") {
-		t.Fatalf("api answered a standing approval with %d %s", status, answer)
+		t.Fatalf("the DNS service answered a standing approval with %d %s", status, answer)
 	}
 	if after := self.zone(ctx, t); after.Version != before.Version {
 		t.Fatalf("a refused write moved the zone from version %d to %d", before.Version, after.Version)
 	}
 	if status, answer := write(protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE, self.app.Core()); status != http.StatusOK {
-		t.Fatalf("api refused Dana's own yes with %d %s", status, answer)
+		t.Fatalf("the DNS service refused Dana's own yes with %d %s", status, answer)
 	}
 	if after := self.zone(ctx, t); after.Version <= before.Version {
 		t.Fatalf("Dana's yes left the zone at version %d", after.Version)
@@ -523,8 +555,8 @@ func TestE2eUserMerge15(t *testing.T) {
 		// 1. Dana reads and approves each digest. The covered one sends inside its approval on the runner's signed word.
 		qualification.checkpoint(t, world.world)
 		outside := fmt.Sprintf("%s, again", covered)
-		inside := desk.digest(ctx, t, covered, []string{approved},
-			desk.send(t, "inside", approved, "Digest "+covered, "Rehearsal starts at seven."),
+		inside := desk.digest(ctx, t, covered, []string{approved, merge15Outsider},
+			desk.sendTo(t, "inside", []string{approved, merge15Outsider}, "Digest "+covered, "Rehearsal starts at seven."),
 			desk.send(t, "outside", other, outside, "Rehearsal starts at seven."))
 		digests := []*merge15Digest{inside}
 		defer func() {
@@ -545,14 +577,15 @@ func TestE2eUserMerge15(t *testing.T) {
 			desk.checkEffect(ctx, t, digest)
 		}
 		inside.started.Release()
+		desk.awaitTool(ctx, t, "inside", false)
 		parked := desk.awaitParked(ctx, t, "outside")
 		desk.awaitSettled(ctx, t, sidecar.HarnessStopEnded)
 		desk.requirePaused(ctx, t, parked, other)
 		desk.awaitDelivered(ctx, t, approved, inside.subject())
 		desk.checkBasis(ctx, t, inside)
 
-		// 2. Every other signer, member, scope, budget, schedule, manifest and evidence pauses the send, and api never
-		// takes the standing approval.
+		// 2. Every other signer, member, scope, budget, schedule, manifest and evidence pauses the send, and the DNS
+		// service never takes the standing approval.
 		qualification.checkpoint(t, world.world)
 		desk.checkSigners(ctx, t, inside, parked)
 		desk.checkServerGate(ctx, t, inside)

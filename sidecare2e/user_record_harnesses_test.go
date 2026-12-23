@@ -697,6 +697,7 @@ func TestE2eUserRec6(t *testing.T) {
 		if err := os.Rename(update, laptop.binary); err != nil {
 			t.Fatal(err)
 		}
+		laptop.profile.version = inst1Version(ctx, t, laptop.binary)
 		laptop.Start(ctx, t)
 		laptop.AwaitConfig(ctx, t, world.config)
 		if output, _, _ := laptop.Script(ctx, t, "--version"); !strings.Contains(output, computetest.FakeReleaseBinaryVersion(world.settings.Update)) {

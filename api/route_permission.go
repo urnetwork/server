@@ -82,9 +82,10 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /test/balance-restore": model.RolePermissionOwner,
 
 	// the Owner's: deletion and the network's sessions
-	"POST /network/team-delete": model.RolePermissionOwner,
-	"POST /network/idp":         model.RolePermissionOwner,
-	"POST /network/scim-token":  model.RolePermissionOwner,
+	"POST /network/team-delete":  model.RolePermissionOwner,
+	"POST /network/idp":          model.RolePermissionOwner,
+	"POST /network/scim-token":   model.RolePermissionOwner,
+	"POST /network/sso-required": model.RolePermissionOwner,
 	// Only the Owner may request an Embed pack and accept its terms.
 	"POST /network/embed/request": model.RolePermissionOwner,
 	"POST /network/embed/accept":  model.RolePermissionOwner,
@@ -119,6 +120,10 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"GET /network/scim-changes":   model.RolePermissionMembers,
 	// how people come into the team: its IdP, SCIM, domains and seats (AN-12)
 	"GET /network/team-settings": model.RolePermissionMembers,
+
+	// the seats, read by the roles that manage members and by those that pay: the gate asks the least, and
+	// model.GetTeamSeatCaller either of the two
+	"GET /network/team-seats": model.RolePermissionSelf,
 
 	// the network's own settings
 	"POST /account/change-name":               model.RolePermissionAdmin,
@@ -202,6 +207,10 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /subscription/stripe/payment-sheet": model.RolePermissionBilling,
 	"POST /stripe/customer-portal":            model.RolePermissionBilling,
 	"POST /network/team-checkout":             model.RolePermissionBilling,
+	"POST /network/team-seat-quote":           model.RolePermissionBilling,
+	"POST /network/team-seat-approve":         model.RolePermissionBilling,
+	"POST /network/team-seat-remove":          model.RolePermissionBilling,
+	"POST /network/team-seat-checkout":        model.RolePermissionBilling,
 	"GET /subscription/details":               model.RolePermissionBilling,
 	"POST /subscription/cancel":               model.RolePermissionBilling,
 	"POST /subscription/resume":               model.RolePermissionBilling,

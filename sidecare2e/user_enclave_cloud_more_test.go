@@ -1,7 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // ENC-5's further cases, over the same clouds and devices as user_enclave_test.go: the app killed at each step of a
-// create, a first image slow to boot, the invite a VM starts with, and a machine that holds the network's store.
+// create, a first image slow to boot on each cloud, a further device's sign-in on AWS, the invite a VM starts with, and a
+// machine that holds the network's store.
 
 package sidecare2e
 
@@ -14,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +24,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // The route a member's device asks for a cloud VM's invite on.
@@ -209,19 +212,203 @@ func TestE2eUserEnc5SlowBoot(t *testing.T) {
 	})
 }
 
-// AWS keeps the VM's invite in its stack's template, which only the console changes.
+// What the app did to a VM on AWS among calls, in order.
+func userEnc5AwsActs(calls []*sidecartest.FakeAwsCall) []string {
+	acts := []string{}
+	for _, call := range calls {
+		switch call.Action {
+		case "StopInstances", "ModifyInstanceAttribute", "StartInstances", "TerminateInstances":
+			acts = append(acts, call.Action)
+		}
+	}
+	return acts
+}
+
+// The slow image on AWS, which changes what a VM starts with only while it is stopped. The wizard stops the VM once,
+// writes the new invite and starts it again, by the key the phone keeps: Sam is asked for nothing, his console makes no
+// second stack, and the VM joins by the new invite.
 func TestE2eUserEnc5SlowBootAws(t *testing.T) {
-	t.Skip("not run: a lapsed invite on AWS is not replaced; the wizard's AWS adapter is no CloudInviteReplacer and answers CLOUD_ENROLL (sidecar/cloud_aws.go, question storage-plan-cloud-restarts)")
+	runUserEnc5(t, "TestE2eUserEnc5SlowBootAws", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock) {
+		sam := newUserEnc5Sam(ctx, t, world, space, "sam-slow-aws", false, nil)
+		sam.stock = stock
+		// EC2 answers stopping before it answers stopped
+		sam.aws.SetStopReads(2)
+		phone := sam.openPhone(ctx, t, nil)
+		defer func() { phone.phone.close(t) }()
+		sam.outage(ctx, t, phone)
+		create := phone.create(ctx, t, phone.plan(ctx, t, userEnc5Spec(sidecar.CloudAws)).PlanId)
+		stackId := userEnc5Id(t, create.stack)
+		lapsed := sam.awaitStartup(ctx, t, sidecar.CloudAws, stackId, "")
+		for create.steps[len(create.steps)-1] != sidecar.CloudStepBoot {
+			create.next(ctx, t)
+		}
+		opened, asked := phone.browser.count(), len(sam.aws.Calls())
+		sam.clock.Skip(16 * time.Minute)
+		invite := sam.awaitStartup(ctx, t, sidecar.CloudAws, stackId, lapsed)
+		userEnc5Await(ctx, t, "AWS runs the VM again", func() bool {
+			state, _, _, ok := sam.aws.Vm(stackId)
+			return ok && state == "running"
+		})
+		vm := sam.boot(ctx, t, sidecar.CloudAws, create.stack, invite)
+		phone.approve(ctx, t, vm)
+		if resource := create.running(ctx, t); resource.SidecarId.String() != vm.id.String() {
+			t.Errorf("the slow machine is not the one that joined: %+v", resource)
+		}
+		if acts := userEnc5AwsActs(sam.aws.Calls()[asked:]); !slices.Equal(acts, []string{"StopInstances", "ModifyInstanceAttribute", "StartInstances"}) {
+			t.Errorf("the new invite took %v on AWS", acts)
+		}
+		if phone.browser.count() != opened || sam.pagesApproved(t, []*userEnc5Device{phone}) != 1 {
+			t.Error("the new invite asked for Sam's console again")
+		}
+		sam.requirePrivate(t, phone)
+	})
 }
 
-// A second device's sign-in to an AWS machine.
+// "Sign in here" on AWS. The phone made the machine. A computer signs in to it with a key of its own: Sam approves a
+// small stack that trusts that one computer, and the machine, what it started with and the phone's access stay as they
+// were. The phone is lost and removed, its access at AWS goes with it, and the computer reads the machine and deletes it.
+// A computer whose release names no such template is refused before the browser opens.
 func TestE2eUserEnc5SignInHereAws(t *testing.T) {
-	t.Skip("not run: a second device cannot sign in to an AWS machine; EndSignIn opens a session with this device's own trust anchor, which nothing adds to the stack (sidecar/cloud_aws.go newSession, DESIGN-COMPUTE.md section 11.3)")
+	runUserEnc5(t, "TestE2eUserEnc5SignInHereAws", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock) {
+		const name = "sam-second-aws"
+		sam := newUserEnc5SamWith(ctx, t, world, space, name, 2, false, func(computer string, settings *sidecar.SidecarSettings) {
+			if computer == name+"-1" {
+				settings.Cloud.Aws.DeviceTemplateUrl = sidecar.DefaultCloudAwsSettings().DeviceTemplateUrl
+			}
+		})
+		sam.stock = stock
+		laptop := sam.openLaptop(ctx, t)
+		tower := sam.openComputer(ctx, t, sam.network.Clients[1], "tower")
+		phone := sam.openPhone(ctx, t, nil)
+		defer func() { phone.phone.close(t) }()
+		machine := sam.begin(ctx, t, phone, sidecar.CloudAws)
+		machine.vm = sam.boot(ctx, t, sidecar.CloudAws, machine.stack, "")
+		phone.approve(ctx, t, machine.vm)
+		machine.finish(ctx, t)
+		sam.outage(ctx, t, laptop, tower, phone)
+
+		signIn := func(setup *sdk.SidecarCloudSetup, callback sdk.SidecarResultCallback) {
+			setup.SignInTo(machine.stack, callback)
+		}
+		// the record reaches both computers, and neither holds a key for the machine
+		for _, computer := range []*userEnc5Device{laptop, tower} {
+			var resource *sdk.SidecarCloudResource
+			var err error
+			userEnc5Await(ctx, t, "Sam's "+computer.name+" reads the machine's record", func() bool {
+				resource, err = computer.resource(ctx, t, machine.stack)
+				return userEnc5Code(err) != sidecar.CloudCodeUnknownStack
+			})
+			if userEnc5Code(err) != sidecar.CloudCodeSignIn && (resource == nil || resource.Code != sidecar.CloudCodeSignIn) {
+				t.Errorf("Sam's %s read a machine it has no key for: %+v, %v", computer.name, resource, err)
+			}
+		}
+		before, asked := sam.aws.TrustAnchors(machine.id), len(sam.aws.Calls())
+		startup := sam.startup(sidecar.CloudAws, machine.id)
+		if len(before) != 1 {
+			t.Fatalf("AWS trusts %d devices for a machine one phone made", len(before))
+		}
+		tower.refused(ctx, t, "sign in with no device template", sidecar.CloudCodeNotOffered, signIn)
+		if tower.browser.count() != 0 || len(sam.aws.Calls()) != asked {
+			t.Error("the refused sign-in opened the browser or reached AWS")
+		}
+
+		laptop.do(ctx, t, "sign in here", signIn)
+		machine.readers = append(machine.readers, laptop)
+		if resource := machine.awaitState(ctx, t, laptop, "running"); resource.SidecarId == nil || resource.SidecarId.String() != machine.vm.id.String() {
+			t.Errorf("the laptop reads another machine after its sign-in: %+v", resource)
+		}
+		trusted := sam.aws.TrustAnchors(machine.id)
+		if len(trusted) != 2 || !slices.Contains(trusted, before[0]) {
+			t.Errorf("AWS trusts %v after the laptop's sign-in, and %v before", trusted, before)
+		}
+		// signing in once more opens the laptop's own stack, and makes no second one
+		laptop.do(ctx, t, "sign in here again", signIn)
+		if again := sam.aws.TrustAnchors(machine.id); !slices.Equal(again, trusted) {
+			t.Errorf("AWS trusts %v after a second sign-in, want %v", again, trusted)
+		}
+		if acts := userEnc5AwsActs(sam.aws.Calls()[asked:]); len(acts) != 0 || sam.startup(sidecar.CloudAws, machine.id) != startup {
+			t.Errorf("the laptop's sign-in changed the machine: %v", acts)
+		}
+		phone.requireState(ctx, t, machine.stack, "running")
+
+		laptop.revoke(ctx, t, phone.core.Identity().SidecarId)
+		userEnc5Await(ctx, t, "AWS trusts the laptop alone", func() bool {
+			left := sam.aws.TrustAnchors(machine.id)
+			return len(left) == 1 && left[0] != before[0]
+		})
+		if resource := laptop.requireState(ctx, t, machine.stack, "running"); resource.SidecarId.String() != machine.vm.id.String() {
+			t.Errorf("the laptop lost the machine as the phone was removed: %+v", resource)
+		}
+		machine.delete(ctx, t, laptop)
+		sam.requirePrivate(t, phone, laptop, tower)
+	})
 }
 
-// Google Cloud's price before Create.
+// Google Cloud's price before Create: what its Billing Catalog, which each device reads with Sam's own sign-in there, says
+// the machine and its disk cost, by the month. With no sign-in there is none and Google is not asked; while the catalog
+// has no price for the disk there is none either, rather than a part of one. The machine Sam then makes shows it.
 func TestE2eUserEnc5GooglePrice(t *testing.T) {
-	t.Skip("not run: a Google Cloud plan has no price; choosing the plan's SKUs from the billing catalog is not built (sidecar/cloud_gcp.go, Plan)")
+	runUserEnc5(t, "TestE2eUserEnc5GooglePrice", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock) {
+		sam := newUserEnc5Sam(ctx, t, world, space, "sam-price", false, nil)
+		sam.stock = stock
+		laptop := sam.openLaptop(ctx, t)
+		phone := sam.openPhone(ctx, t, nil)
+		defer func() { phone.phone.close(t) }()
+		requireNoPrice := func(device *userEnc5Device, when string) {
+			t.Helper()
+			if plan := device.plan(ctx, t, userEnc5Spec(sidecar.CloudGcp)); plan.MonthlyMicros != 0 || plan.ShapeMicros != 0 || plan.DiskMicros != 0 ||
+				plan.Currency != "" || plan.PricedMillis != 0 || plan.MachineType != "n2d-standard-2" {
+				t.Errorf("Sam's %s plans a Google Cloud machine %s as %+v", device.name, when, plan)
+			}
+		}
+		skus := sidecartest.FakeGcpEnclaveSkus("n2d", userEnc5GcpRegion)
+		disk := len(skus) - 1
+
+		// the laptop signs in while Google lists no price for the disk
+		sam.gcp.SetCatalogPages(sidecartest.FakeGcpCatalogPages(skus[:disk]))
+		for _, device := range []*userEnc5Device{phone, laptop} {
+			requireNoPrice(device, "with no sign-in")
+		}
+		if calls := sam.gcp.Calls(); len(calls) != 0 {
+			t.Fatalf("a plan with no sign-in asked Google: %+v", calls)
+		}
+		laptop.signInGoogle(ctx, t)
+		requireNoPrice(laptop, "without the disk's price")
+
+		sam.gcp.SetCatalogPages(sidecartest.FakeGcpCatalogPages(skus))
+		phone.signInGoogle(ctx, t)
+		sam.outage(ctx, t, phone, laptop)
+		var picked *sdk.SidecarCloudPlan
+		for _, size := range []struct {
+			shape     string
+			machine   string
+			vcpuCount int64
+		}{
+			{shape: "cpu-4", machine: "n2d-standard-4", vcpuCount: 4},
+			{shape: "cpu-2", machine: "n2d-standard-2", vcpuCount: 2},
+		} {
+			spec := userEnc5Spec(sidecar.CloudGcp)
+			spec.Size = size.shape
+			picked = phone.plan(ctx, t, spec)
+			// a vCPU and its four GiB of memory; a plain machine pays no confidential fee
+			shape := size.vcpuCount * (sidecartest.FakeGcpCoreNanoUsd + 4*sidecartest.FakeGcpRamNanoUsd) * 730 / 1000
+			storage := sidecartest.FakeGcpDiskNanoUsd * (picked.Spec.DiskByteCount >> 30) * 730 / 1000
+			if picked.MachineType != size.machine || picked.Currency != "USD" || picked.ShapeMicros != shape || picked.DiskMicros != storage ||
+				picked.MonthlyMicros != shape+storage || storage == 0 || picked.PricedMillis == 0 {
+				t.Errorf("Google Cloud's price of a %s machine: %+v, want %d and %d micro-USD a month", size.shape, picked, shape, storage)
+			}
+		}
+		if made := sam.gcp.Resources(); len(made) != 0 {
+			t.Fatalf("pricing a machine made %v", made)
+		}
+
+		create := phone.create(ctx, t, picked.PlanId)
+		phone.approve(ctx, t, sam.boot(ctx, t, sidecar.CloudGcp, create.stack, ""))
+		if resource := create.running(ctx, t); resource.MonthlyMicros != picked.MonthlyMicros {
+			t.Errorf("the machine Sam made at %d micro-USD a month shows %d", picked.MonthlyMicros, resource.MonthlyMicros)
+		}
+		sam.requirePrivate(t, phone, laptop)
+	})
 }
 
 // A device's request for the invite a cloud VM starts with: its token, and a proof its key signed for that one request.
@@ -281,6 +468,8 @@ func (self *userEnc5Sam) keyCount(ctx context.Context) int {
 // else, one client enrolls with it and waits for its admission, and a create Sam never confirmed asks for none.
 func TestE2eUserEnc5Invite(t *testing.T) {
 	runUserEnc5(t, "TestE2eUserEnc5Invite", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock) {
+		// api ends a removed device's reach as it applies the removal from the log
+		defer worldRunConfigLogEffects(ctx)()
 		sam := newUserEnc5Sam(ctx, t, world, space, "sam-invite", false, nil)
 		sam.stock = stock
 		laptop := sam.openLaptop(ctx, t)
@@ -380,8 +569,16 @@ func TestE2eUserEnc5Invite(t *testing.T) {
 		crossed.token = sam.signAsk(t, owner.Sidecar()).token
 		status, answer = sam.sendAsk(ctx, t, crossed, `{"duration_seconds":300}`)
 		refused("Sam's token under Tara's proof", status, answer)
+		removed := vms[0].Sidecar().Identity()
 		stale := sam.signAsk(t, vms[0].Sidecar())
-		laptop.revoke(ctx, t, vms[0].Sidecar().Identity().SidecarId)
+		laptop.revoke(ctx, t, removed.SidecarId)
+		userEnc5Await(ctx, t, "api applies the device's removal", func() bool {
+			active, err := worldNetworkActiveClientIds(ctx, sam.network.NetworkId)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return !active[server.Id(removed.ClientId)]
+		})
 		status, answer = sam.sendAsk(ctx, t, stale, `{"duration_seconds":300}`)
 		refused("a removed device's request", status, answer)
 

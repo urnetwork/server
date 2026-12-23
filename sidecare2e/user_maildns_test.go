@@ -10,7 +10,9 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base32"
 	"encoding/base64"
 	"errors"
 	"log/slog"
@@ -63,12 +65,8 @@ func TestE2eUserMaildns1(t *testing.T) {
 				t.Errorf("%s: the draw of %s's label took %d writes, not one: %+v", what, network.name, len(rows), rows)
 				return
 			}
-			wrote := maildnsSetRecords{}
-			for _, record := range rows[0].Upserts {
-				wrote[record.Owner+" "+dns.TypeToString[record.Type]] = record.Rdata
-			}
-			if want := maildnsSetOff(network.apex, network.reports); !wrote.equal(want) {
-				t.Errorf("%s: the draw of %s's label wrote %v, not %v", what, network.name, wrote, want)
+			if want := maildnsSetOff(network.apex, network.reports); !maildnsSetRowWrites(rows[0], want) {
+				t.Errorf("%s: the draw of %s's label wrote %+v, not %v", what, network.name, rows[0].Upserts, want)
 			}
 		}
 		wantDraw("Dana's laptop reads its label", dana, drawn)
@@ -192,11 +190,7 @@ func TestE2eUserMaildns2(t *testing.T) {
 
 		// 2. A letter is there before the check comes. Once the writes' window has passed, the check reads the set, the
 		// policy and the key as a sender does, and touches no mail.
-		alias, err := dana.mail.CreateAlias(ctx, &sidecar.MailAliasCreateArgs{LocalPart: "dana"})
-		if err != nil || alias == nil || !alias.Known {
-			t.Fatalf("Dana has no address: %+v, %v", alias, err)
-		}
-		dana.receive(ctx, t, alias.Address, dana.route(ctx, t, dana.domain), "Your receipt")
+		dana.openAddress(ctx, t)
 		letters := dana.inbox(ctx, t)
 		set.wantPolicy(ctx, t, dana.domain)
 		keys := dana.laptop.Sidecar().MailReceiverKeys()
@@ -330,7 +324,7 @@ func TestE2eUserMaildns3(t *testing.T) {
 		// fails at both receivers.
 		drawn := set.serial(ctx, t)
 		receiving, receivingDomain := sam.burner(ctx, t, "https://newsletter.example/")
-		sam.receive(ctx, t, receiving.Address, sam.route(ctx, t, receivingDomain), "This month's letter")
+		sam.receive(ctx, t, receiving.Address, sam.route(ctx, t, receivingDomain))
 		set.elapse(ctx, t, settings.Window)
 		set.check(ctx, t, "the check with a burner that only receives", sam)
 		sam.wantScreen(ctx, t, "the check with a burner that only receives", sam.domain, "hidden", maildnsSetOk(on))
@@ -349,23 +343,24 @@ func TestE2eUserMaildns3(t *testing.T) {
 		replying, replyingDomain := sam.burner(ctx, t, "https://notebook-shop.example/account")
 		replyingApex := replyingDomain + "."
 		route := sam.route(ctx, t, replyingDomain)
-		sam.receive(ctx, t, replying.Address, route, "Your order")
+		order := sam.receive(ctx, t, replying.Address, route)
 		if rows := set.journal(ctx, t, drawn, sam.apex); len(rows) != 0 {
 			t.Errorf("a burner changed the zone before its first reply: %+v", rows)
 		}
-		support, orderId := shop.Address("support"), "Your.order@"+shop.Domain()
+		support, subject, answer := shop.Address("support"), "Re: "+order.Subject, set.closing.currentCapture().CanaryText("reply body")
 		sent, err := sam.mail.Reply(ctx, &sidecar.MailReplyArgs{
-			From: replying.Address, To: []string{support}, Subject: "Re: Your order", Text: "Thank you.", InReplyTo: orderId,
+			From: replying.Address, To: []string{support}, Subject: subject, Text: answer, InReplyTo: order.MessageId,
 		})
 		if err != nil || sent == nil || len(sent.Recipients) != 1 {
 			t.Fatalf("Sam's reply: %+v, %v", sent, err)
 		}
 		awaitBurnerSendResult(ctx, t, set.world, sam.laptop, sam.mail, sent.SendId, shop.Domain(), mail)
+		set.closing.Screens().Showed("sam's laptop", "the reply", answer)
 		transactions := shop.Mx().Transactions()
 		if len(transactions) != 1 {
 			t.Fatalf("the shop took %d messages of Sam's one reply", len(transactions))
 		}
-		_, selector := checkBurnerWireReply(ctx, t, set.world, transactions[0], replying.Address, support, alias.Address, route, "Re: Your order", "Thank you.", orderId)
+		_, selector := checkBurnerWireReply(ctx, t, set.world, transactions[0], replying.Address, support, alias.Address, route, subject, answer, order.MessageId)
 		selectorKey := selector + "._domainkey." + replyingApex + " TXT"
 		copied := maildnsSetRecords{}
 		for _, rrtype := range []uint16{dns.TypeMX, dns.TypeTXT, dns.TypeA, dns.TypeAAAA} {
@@ -378,8 +373,20 @@ func TestE2eUserMaildns3(t *testing.T) {
 			t.Errorf("the reply's selector answers %q", published)
 		}
 		own := copied.with(maildnsSetRecords{selectorKey: published})
-		if rows := set.journal(ctx, t, drawn, sam.apex); len(rows) != 1 || len(rows[0].Deletes) != 0 || !maildnsSetRowWrites(rows[0], own) {
-			t.Errorf("the first reply wrote %+v, not one row of %v", rows, own)
+		// The zone holds the copy as a mark at the burner's names, which the edges answer with the wildcard's records.
+		wrote := set.journal(ctx, t, drawn, sam.apex)
+		if len(wrote) != 1 {
+			t.Fatalf("the first reply took %d writes, not one: %+v", len(wrote), wrote)
+		}
+		marks := []string{}
+		for _, record := range wrote[0].Upserts {
+			if record.Kind == dnsservice.DnsRecordKindCopy {
+				marks = append(marks, record.Owner)
+			}
+		}
+		if len(wrote[0].Deletes) != 0 || !maildnsSetRowWrites(wrote[0], maildnsSetRecords{selectorKey: published}) || len(wrote[0].Upserts) != 1+len(marks) ||
+			!slices.Contains(marks, replyingApex) || slices.ContainsFunc(marks, func(owner string) bool { return !dns.IsSubDomain(replyingApex, owner) }) {
+			t.Errorf("the first reply wrote %+v, not the selector and the copy at %s", wrote[0], replyingApex)
 		}
 		set.wantServed(ctx, t, "a burner that replies", own)
 		set.wantSmall(ctx, t, own)
@@ -416,8 +423,8 @@ func TestE2eUserMaildns3(t *testing.T) {
 		}
 		burned := set.serial(ctx, t)
 		sam.expireSelector(ctx, t, selector, replyingDomain)
-		if rows := set.journal(ctx, t, burned, sam.apex); len(rows) != 1 || len(rows[0].Upserts) != 0 || len(rows[0].Deletes) != len(own) {
-			t.Errorf("the selector's end wrote %+v, not one row without %v", rows, own)
+		if rows := set.journal(ctx, t, burned, sam.apex); len(rows) != 1 || len(rows[0].Upserts) != 0 || len(rows[0].Deletes) != len(wrote[0].Upserts) {
+			t.Errorf("the selector's end wrote %+v, not one row without %+v", rows, wrote[0].Upserts)
 		}
 		checkBurnerDnsRecords(ctx, t, set.root(), sam.network, replyingDomain, false)
 		set.elapse(ctx, t, settings.DailyCheck)
@@ -453,6 +460,7 @@ func TestE2eUserMaildns4(t *testing.T) {
 		publisher := sam.certify(ctx, t)
 		sam.openApps(ctx, t)
 		on := sam.enable(ctx, t)
+		sam.openAddress(ctx, t)
 		alias := sam.claimAlias(ctx, t, publisher)
 		aliasApex := alias + "."
 		policy := on["_mta-sts."+sam.apex+" TXT"]
@@ -553,11 +561,14 @@ func TestE2eUserMaildns4ScopeRemoved(t *testing.T) {
 	t.Skip("nothing removes a Team scope: its retirement has no format, and no head may drop a scope its base holds (DESIGN-DEFER.md, Retiring a Team scope; owner decision 678)")
 }
 
-// Whether row writes exactly want's records.
+// Whether want's records are all that row writes with a value. A row's records without one name what an edge answers
+// itself, its own addresses above all.
 func maildnsSetRowWrites(row *dnsservice.DnsJournalRow, want maildnsSetRecords) bool {
 	wrote := maildnsSetRecords{}
 	for _, record := range row.Upserts {
-		wrote[record.Owner+" "+dns.TypeToString[record.Type]] = record.Rdata
+		if len(record.Rdata) != 0 {
+			wrote[record.Owner+" "+dns.TypeToString[record.Type]] = record.Rdata
+		}
 	}
 	return wrote.equal(want)
 }
@@ -586,10 +597,16 @@ func (self *maildnsSetNetwork) publishSelector(ctx context.Context, t testing.TB
 	return key, record
 }
 
+// A selector as a device draws one, 16 bytes in base32, and the same one for name each time.
+func maildnsSetSelector(name string) string {
+	drawn := sha256.Sum256([]byte("selector of " + name))
+	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(drawn[:16]))
+}
+
 // message signed with a selector that the network's laptop publishes at the network's own domain.
 func (self *maildnsSetNetwork) sign(ctx context.Context, t testing.TB, message []byte) []byte {
 	t.Helper()
-	text := strings.Repeat("k", sidecar.SmtpDkimSelectorLength)
+	text := maildnsSetSelector("kim")
 	key, _ := self.publishSelector(ctx, t, text)
 	domain, err := moxdns.ParseDomain(self.domain)
 	if err != nil {
@@ -812,6 +829,7 @@ func TestE2eUserMaildns5(t *testing.T) {
 		dana.certify(ctx, t)
 		dana.openApps(ctx, t)
 		on := dana.enable(ctx, t)
+		dana.openAddress(ctx, t)
 		set.elapse(ctx, t, settings.Window)
 		if alarms := set.check(ctx, t, "Dana's check with mail on", dana); len(alarms) != 0 {
 			t.Errorf("Dana's check with mail on raised %+v", alarms)
@@ -983,6 +1001,7 @@ func TestE2eUserMaildns6(t *testing.T) {
 		sam.certify(ctx, t)
 		sam.openApps(ctx, t)
 		on := sam.enable(ctx, t)
+		sam.openAddress(ctx, t)
 		set.elapse(ctx, t, settings.Window)
 		tls := "_smtp._tls." + sam.apex
 		tlsKey := tls + " TXT"
@@ -1030,7 +1049,7 @@ func TestE2eUserMaildns6(t *testing.T) {
 
 		// 2. ns2 stays a serial behind while a new selector of Sam's is written, and answers as before it: the selector
 		// settles for the zone's negative TTL. Then ns2 fails every question for five hours, which is no fault of a record.
-		selector := strings.Repeat("s", sidecar.SmtpDkimSelectorLength)
+		selector := maildnsSetSelector("sam")
 		owner, ns2 := selector+"._domainkey."+sam.apex, internet.Relay("ns2")
 		question := new(dns.Msg)
 		question.SetQuestion(owner, dns.TypeTXT)

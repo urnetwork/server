@@ -116,8 +116,10 @@ func TestE2eUserMaildns9(t *testing.T) {
 		before := len(shop.Mx().Transactions())
 		const subject = "The blue kettle, once more"
 		sendId := maildns9Reply(ctx, t, fix, phone, gate, burner.Address, subject)
+		// a name server that has not loaded the row answers the zone's wildcard, as both do before the laptop's post
 		late := fix.hosts.Internet().Relay("ns2").AddFault(sidecartest.FakeDnsFault{
-			Kind: sidecartest.FakeDnsFaultDropRecords, From: sam.laptop.Name, Name: burnt.Owner,
+			Kind: sidecartest.FakeDnsFaultForge, From: sam.laptop.Name, Name: burnt.Owner, Type: dns.TypeTXT,
+			Records: []dns.RR{&dns.TXT{Hdr: dns.RR_Header{Name: burnt.Owner, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 300}, Txt: []string{maildnsFixWildcardTxt}}},
 		})
 		hold.release()
 		userRecoveryWait(ctx, t, "the burner's key in the zone again", func() (bool, error) {
@@ -169,7 +171,7 @@ func TestE2eUserMaildns9(t *testing.T) {
 		})
 		before = len(shop.Mx().Transactions())
 		const heldSubject = "The rehearsal moves to Friday"
-		held, err := sam.client.Send(ctx, &sidecar.MailSendArgs{From: sam.address, To: []string{shop.Address("support")}, Subject: heldSubject, Text: "Friday at six."})
+		held, err := sam.client.Send(ctx, &sidecar.MailSendArgs{From: sam.address, To: []string{shop.Address("support")}, Subject: heldSubject, Text: sam.writes("Friday at six.")})
 		if err != nil {
 			t.Fatalf("queue a message under the planted key: %v", err)
 		}

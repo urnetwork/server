@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -50,6 +51,8 @@ type teamStripeTestEnv struct {
 	afterCheckoutList        func()
 	afterSubscriptionRead    func(string)
 	loseNextCheckoutResponse bool
+	// a Team's further seats (team_seat_controller_db_test.go)
+	seats *fakeStripeTeamSeats
 
 	testServer *httptest.Server
 }
@@ -113,6 +116,12 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 			uiMode = StripeUiModeHosted
 		}
 		expiresAt, _ := strconv.ParseInt(form.Get("expires_at"), 10, 64)
+		metadata := map[string]string{stripeMetadataTeam: form.Get("metadata[team]")}
+		for name := range form {
+			if key, ok := strings.CutPrefix(name, "metadata["); ok {
+				metadata[strings.TrimSuffix(key, "]")] = form.Get(name)
+			}
+		}
 		s := map[string]any{
 			"id":                     sessionId,
 			"object":                 "checkout.session",
@@ -122,7 +131,7 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 			"status":                 "open",
 			"client_reference_id":    form.Get("client_reference_id"),
 			"redirect_on_completion": form.Get("redirect_on_completion"),
-			"metadata":               map[string]string{stripeMetadataTeam: form.Get("metadata[team]")},
+			"metadata":               metadata,
 			"expires_at":             expiresAt,
 			"created":                teamCheckoutNow().Unix(),
 			"url":                    "https://checkout.stripe.example/c/" + sessionId,
@@ -160,6 +169,18 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 			after()
 		}
 		writeJson(w, http.StatusOK, map[string]any{"object": "list", "data": data, "has_more": false})
+	})
+	mux.HandleFunc("POST /v1/checkout/sessions/{sessionId}/expire", func(w http.ResponseWriter, r *http.Request) {
+		env.stateLock.Lock()
+		defer env.stateLock.Unlock()
+		for _, s := range env.checkouts {
+			if s["id"] == r.PathValue("sessionId") && s["status"] == "open" {
+				s["status"] = "expired"
+				writeJson(w, http.StatusOK, s)
+				return
+			}
+		}
+		notFound(w)
 	})
 	mux.HandleFunc("GET /v1/checkout/sessions/{sessionId}", func(w http.ResponseWriter, r *http.Request) {
 		env.stateLock.Lock()
@@ -259,6 +280,7 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 		}
 		writeJson(w, http.StatusOK, map[string]any{"object": "list", "data": data, "has_more": false})
 	})
+	env.seats = newFakeStripeTeamSeats(env, mux, writeJson)
 	env.testServer = httptest.NewServer(mux)
 
 	previousBaseUrl := stripeApiBaseUrl
@@ -311,13 +333,10 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 		"recurring":           map[string]any{"interval": "month", "interval_count": 1, "usage_type": "licensed"},
 	})
 	env.setPrice(testTeamPriceSeats, map[string]any{
-		"billing_scheme": "tiered",
-		"tiers_mode":     "graduated",
-		"tiers": []any{
-			map[string]any{"up_to": 5, "unit_amount": 0, "unit_amount_decimal": "0"},
-			map[string]any{"up_to": nil, "unit_amount": 2000, "unit_amount_decimal": "2000"},
-		},
-		"recurring": map[string]any{"interval": "month", "interval_count": 1, "usage_type": "metered", "meter": "mtr_synthetic_seats"},
+		"billing_scheme":      "per_unit",
+		"unit_amount":         testTeamSeatCents,
+		"unit_amount_decimal": strconv.Itoa(testTeamSeatCents),
+		"recurring":           map[string]any{"interval": "month", "interval_count": 1, "usage_type": "licensed"},
 	})
 	env.setPrice(testTeamPriceTransfer, map[string]any{
 		"billing_scheme":      "per_unit",

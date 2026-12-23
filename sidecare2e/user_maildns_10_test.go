@@ -33,6 +33,9 @@ const (
 	maildns10Keep   = 45 * time.Second
 	// How long the restore step waits for each name server's diff. The world has one edge behind both, which posts one.
 	maildns10DiffWait = 5 * time.Second
+	// The part of a token's life after which the laptop refreshes it where it was off past its refresh: none to speak of,
+	// since the settings refuse none.
+	maildns10Due = 1e-9
 	// The site Dana's burner is for.
 	maildns10Site = "https://kiln.example"
 )
@@ -76,7 +79,7 @@ func TestE2eUserMaildns10(t *testing.T) {
 			}
 			looked := dana.looks(story.lost[0].Owner)
 			var err error
-			held, err = dana.client.Send(ctx, &sidecar.MailSendArgs{From: dana.address, To: []string{shop.Address("support")}, Subject: heldSubject, Text: "Come and see."})
+			held, err = dana.client.Send(ctx, &sidecar.MailSendArgs{From: dana.address, To: []string{shop.Address("support")}, Subject: heldSubject, Text: dana.writes("Come and see.")})
 			if err != nil {
 				t.Fatalf("queue a message during the restore: %v", err)
 			}
@@ -135,7 +138,6 @@ func TestE2eUserMaildns10LaptopOff(t *testing.T) {
 	closing.leaveOut("the shop's MX counts each message in the step that sends it", sidecartest.CaseCheckOnce)
 	closing.leaveOut("mail to the shop moves no money", sidecartest.CaseCheckMoney)
 	closing.leaveOut("a selector's post is in no device's record", sidecartest.CaseCheckRecord)
-	closing.leaveOut("no person reads a screen while the laptop starts", sidecartest.CaseCheckScreen)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		database := newLife5Database(t)
 		defer database.close()
@@ -163,7 +165,7 @@ func TestE2eUserMaildns10LaptopOff(t *testing.T) {
 			story.keepSelectors()
 			// due at once: the laptop was off past its token's refresh
 			refresh := dana.laptop.Settings.TokenRefreshSettings
-			refresh.RefreshWindowStart, refresh.RefreshWindowEnd = 0, 0
+			refresh.RefreshWindowStart, refresh.RefreshWindowEnd = maildns10Due, maildns10Due
 			progress := story.restore(ctx, t, func() {
 				// the dump's age: it was taken before the laptop bound this client and served its host key
 				for statement, args := range map[string][]any{
@@ -176,7 +178,7 @@ func TestE2eUserMaildns10LaptopOff(t *testing.T) {
 					}
 				}
 			}, nil)
-			story.requireListed(ctx, t, progress, tlsaOwner)
+			story.requireListed(ctx, t, progress, dns.CanonicalName(tlsaOwner)+" TLSA")
 			story.requireLost(ctx, t)
 			fix.world.T3().Api().SetApiHook(calls.hook)
 		})
@@ -261,9 +263,11 @@ func (self *maildns10) dumpAndRotate(ctx context.Context, t testing.TB) {
 		sender.DkimRotateTimeout, sender.DkimRetiredKeepTimeout = maildns10Rotate, maildns10Keep
 	})
 	posted := maildnsFixRead[time.Time](ctx, t, `SELECT max(publish_time) FROM smtp_dkim_key WHERE network_id = $1`, self.dana.network.NetworkId)
-	userRecoveryWait(ctx, t, "the end of the first selectors' time", func() (bool, error) {
-		return maildns10Rotate < time.Since(posted), nil
-	})
+	select {
+	case <-time.After(time.Until(posted.Add(maildns10Rotate + time.Second))): // the laptop dates its selectors by the answer to their post
+	case <-ctx.Done():
+		t.Fatalf("waiting for the end of the first selectors' time: %v", ctx.Err())
+	}
 	self.fix.judge(ctx, t, self.receiver, self.dana.send(ctx, t, "Which glaze did you use"), "the message under the new selector")
 	self.fix.judge(ctx, t, self.receiver, self.dana.reply(ctx, t, self.burner, "The green vase, still"), "the reply under the new selector")
 	self.lost = self.selectors(ctx, t)
@@ -335,19 +339,22 @@ func (self *maildns10RestoreStore) ListRestoreChanges(ctx context.Context, root 
 	return listing, err
 }
 
-// The restore named, in Dana's network, both selectors it lost and the owners in also, and told her admins once.
+// The restore named, in Dana's network, both selectors it lost and the records in also, and told her admins once.
 func (self *maildns10) requireListed(ctx context.Context, t testing.TB, progress *dnsservice.DnsRestoreProgress, also ...string) {
 	t.Helper()
 	danaId := self.dana.network.NetworkId
 	listed := []string{}
 	for _, entry := range progress.Listing.Entries {
 		if entry.NetworkId != nil && server.Id(*entry.NetworkId) == danaId {
-			listed = append(listed, dns.CanonicalName(entry.Owner))
+			listed = append(listed, dns.CanonicalName(entry.Owner)+" "+dns.TypeToString[entry.Type])
 		}
 	}
-	want := []string{}
-	for _, owner := range append([]string{self.lost[0].Owner, self.lost[1].Owner}, also...) {
-		want = append(want, dns.CanonicalName(owner))
+	// a selector's post writes its key and, at the same name, the row that keeps the zone's wildcard answering the other
+	// types there (QD-1190), and the restore lost both
+	want := also
+	for _, lost := range self.lost {
+		owner := dns.CanonicalName(lost.Owner)
+		want = append(want, owner+" TXT", owner+" "+dns.TypeToString[dnsservice.DnsCopyType])
 	}
 	slices.Sort(listed)
 	slices.Sort(want)

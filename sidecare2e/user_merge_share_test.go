@@ -7,6 +7,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base32"
@@ -15,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -121,10 +123,12 @@ func newMerge14Team(ctx context.Context, t testing.TB, stack *dnsCertsStack, dev
 	if err := team.AdmitMemberDevices(ctx, dana, invite, desktops); err != nil {
 		t.Fatal(err)
 	}
-	// a policy to check the label against, then the scope, which every reader takes from the next base
-	if _, err := team.SaveAclPolicy(ctx, admin, `{"evidenceDefault":["device"]}`); err != nil {
+	// a policy with no grant, which the label is checked against, then the scope, which every reader takes from the next
+	// base
+	if _, err := team.SaveAclPolicy(ctx, admin, `{"evidenceDefault":["device"],"grants":[]}`); err != nil {
 		t.Fatal(err)
 	}
+	requireMerge14ScopeAsked(ctx, t, world, admin)
 	if scope, err := admin.Sidecar().SaveTeamScope(ctx, &sidecar.TeamScopeBinding{Label: merge14Scope, MemberId: dana.MemberId}, sidecar.SidecarActConfirmed); err != nil ||
 		scope.Label != merge14Scope || scope.MemberId != dana.MemberId {
 		t.Fatalf("give Dana her scope: %+v, %v", scope, err)
@@ -138,6 +142,28 @@ func newMerge14Team(ctx context.Context, t testing.TB, stack *dnsCertsStack, dev
 		}
 	}
 	return &merge14Team{WorldTeam: team, dana: dana, gate: gate}
+}
+
+// A member may share, but a device with neither a scope nor a publish grant gets no certificate for it, and certs says
+// what an admin gives them (§13.9).
+func requireMerge14ScopeAsked(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := s5Wait(ctx, func() error {
+		token, err := device.Sidecar().ServiceToken(ctx, device.Settings.Tls.CertsResource, nil)
+		if err != nil {
+			return err
+		}
+		status, answer, err := world.T3().Api().Call(ctx, http.MethodPost, "/tls/cert-order", "Bearer "+token, &sidecar.TlsCertOrderArgs{})
+		if err != nil || status != http.StatusForbidden || !bytes.Contains(answer, []byte("an admin declares a scope for the member, or grants this device a published host")) {
+			// certs reads the Team's newest policy a moment after it is saved
+			return fmt.Errorf("an order by a member with neither a scope nor a grant answered %d %s, %v", status, answer, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The Team's admin sets programs.share, and Dana's desktops and phone take it.
@@ -215,6 +241,27 @@ func (self *merge14Team) checkLeases(ctx context.Context, t testing.TB, host str
 		}) {
 			t.Fatalf("%s holds no lease of its own without an end", desktop.device.Name)
 		}
+	}
+}
+
+// The Team has no live name at all, and a visitor of name is told that nothing listens there.
+func (self *merge14Team) checkUnserved(ctx context.Context, t testing.TB, world *World, name string, spki []byte, request []byte, settings *WorldTlsSettings) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, settings.Timeout)
+	defer cancel()
+	// the edge reads the scope's label a moment after the Team has it
+	if err := dnsCertsRetry(ctx, settings.RetryInterval, func() error {
+		_, err := world.VisitTls(ctx, name, spki, request, settings)
+		var remote *net.OpError
+		if !errors.As(err, &remote) || remote.Op != "remote error" || remote.Err.Error() != "tls: internal error" {
+			return fmt.Errorf("a visit to %s, which nothing serves: %w", name, cmp.Or(err, errors.New("it was served")))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if names, err := model.NewSocketStore(nil, nil).LiveTlsNames(ctx, connect.Id(self.NetworkId)); err != nil || len(names) != 0 {
+		t.Fatalf("the Team's live names are %v, %v, want none", names, err)
 	}
 }
 
@@ -420,7 +467,8 @@ func TestE2eUserMerge14(t *testing.T) {
 		host := merge14Host(team.dana.MemberId) + "." + merge14Scope
 		name := host + "." + zone
 
-		// the scope's wildcard answers for the name of a verified Team that lets its members share, and nothing serves it
+		// the scope's wildcard answers for the name of a verified Team that lets its members share, and nothing serves it: the
+		// edge finds no listener there, where a name the policy closes to the public is refused as unknown (§13.5)
 		if _, err := world.AwaitDnsAnswer(ctx, dns.Fqdn(name), dns.TypeA, func(answer *dns.Msg) bool {
 			addresses := dnsCertsAnswerAddresses(answer, dns.Fqdn(name), dns.TypeA)
 			return len(addresses) != 0 && slices.Equal(addresses, dnsCertsLbAddresses(world, dns.TypeA))
@@ -428,7 +476,7 @@ func TestE2eUserMerge14(t *testing.T) {
 			t.Fatal(err)
 		}
 		request := []byte("fixture visitor")
-		awaitQuotaDowngradeTlsRefusal(t, ctx, world, name, first.spkiSha256, request, tlsSettings)
+		team.checkUnserved(ctx, t, world, name, first.spkiSha256, request, tlsSettings)
 		always := func(time.Time) bool { return true }
 		merge14Refused(ctx, t, tlsSettings, "an ordinary listener at the share's host", func(ctx context.Context) (*sidecar.SocketListener, error) {
 			return core.Listen(ctx, "tls/443/"+host, &sidecar.SocketListenSettings{AppMode: "http"})
@@ -439,6 +487,7 @@ func TestE2eUserMerge14(t *testing.T) {
 		merge14Refused(ctx, t, tlsSettings, "Dana's share host outside her scope", func(ctx context.Context) (*sidecar.SocketListener, error) {
 			return core.ListenProgramSharePublish(ctx, merge14Host(team.dana.MemberId), &sidecar.SocketListenSettings{AppMode: "http"}, always)
 		})
+		team.checkUnserved(ctx, t, world, name, first.spkiSha256, request, tlsSettings)
 
 		program, review := shares.share(ctx, t)
 		if shares.origin != "https://"+name || shares.host() != host {
@@ -541,7 +590,7 @@ func TestE2eUserMerge14(t *testing.T) {
 			t.Fatalf("a share reviewed before off: %v", err)
 		}
 		shares.awaitWithdrawn(ctx, t)
-		awaitQuotaDowngradeTlsRefusal(t, ctx, world, name, first.spkiSha256, request, tlsSettings)
+		team.checkUnserved(ctx, t, world, name, first.spkiSha256, request, tlsSettings)
 		merge14Refused(ctx, t, tlsSettings, "a desktop that serves its share under off", func(ctx context.Context) (*sidecar.SocketListener, error) {
 			return core.ListenProgramSharePublish(ctx, host, &sidecar.SocketListenSettings{AppMode: "http"}, always)
 		})

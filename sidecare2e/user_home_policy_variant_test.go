@@ -41,6 +41,8 @@ type userHome10Grants struct {
 	Reads []sidecar.Id
 	// a port of the devices it may reach by address, which its VPN component enforces
 	Reach []sidecar.Id
+	// Sam's own devices that keep islands of their own: a rule for them holds reach alone, or it gives them nothing
+	Paired []sidecar.Id
 }
 
 // Sam's policy, with the tests he writes in it: what the guest may do, and what it may not.
@@ -54,6 +56,9 @@ func userHome10Document(t testing.TB, own []sidecar.Id, guestId sidecar.Id, gran
 	rows := []map[string][]string{
 		{"src": sams, "dst": {"*"}, "allow": {"dial", "listen", "route", "read", "write", "admin", "deposit", "send"}},
 		{"src": sams, "dst": {"evs:*"}, "allow": {"write", "admin"}},
+	}
+	for _, id := range grants.Paired {
+		rows = append(rows, map[string][]string{"src": {"sidecar:" + id.String()}, "dst": {"*"}, "allow": {"dial"}})
 	}
 	accept, deny := []string{}, []string{"sock:" + userHome10Cellar + "#listen"}
 	for _, name := range []string{userHome10Workshop, userHome10Garden} {
@@ -173,6 +178,8 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Configure = append(settings.Configure, closing.join)
 		world := newUserVariantBase(t, settings)
+		// where the guest's VPN component keeps its place in the network's policy, as in an app's own storage
+		sdk.SetSpaceStorageForTest(t, world.Space, t.TempDir())
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
@@ -180,6 +187,7 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 		world.AllowPhoneApprovals(ctx, t)
 		settings.PhoneDevice = userHomeForwardDevice
 		guest := world.AddPhone(ctx, t)
+		guest.app.SetForwardingDevice(guest.device)
 		settings.PhoneDevice = nil
 		tablet := world.AddPhone(ctx, t)
 		sam, nasId, laptopId := world.Phone, world.Nas.Binding.SidecarId, world.Laptop.Binding.SidecarId
@@ -250,10 +258,19 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 
 		// a modified client ignores its own copy of the policy: the holder still judges each request
 		evs := guest.app.Core().CurrentStore().Evs()
-		refs, push := evs.Url+"/evs/v1/repos/"+repoId.String()+"/refs", evs.Url+"/evs/v1/repos/"+repoId.String()+"/push"
+		repoUrl := evs.Url + "/evs/v1/repos/" + sidecar.EvsKeyId(coreRepoId)
+		refs, push := repoUrl+"/refs", repoUrl+"/push"
 		requireUserHome10Raw(ctx, t, "a reader's list", evs.Transport, refs, http.MethodGet, http.StatusOK)
 		requireUserHome10Raw(ctx, t, "a reader's push", evs.Transport, push, http.MethodPost, http.StatusForbidden)
-		// and no device of Sam's takes it for a service it may not be, though the server lists it
+		// and no device of Sam's takes it for a service it may not be, though the server lists it. Its own app would not
+		// even ask
+		if refused, err := guest.app.GetSockets().Listen(userHome10Cellar, 0); err == nil {
+			refused.Close()
+			t.Error("the guest's app offers a service its own copy of the policy refuses")
+		} else if !errors.Is(err, sidecar.ErrSocketDenied) {
+			t.Errorf("the guest's app offers no service: %v", err)
+		}
+		guest.app.Core().IgnoreOwnPolicyForTest(t, true)
 		impostor, err := guest.app.GetSockets().Listen(userHome10Cellar, 0)
 		if err != nil {
 			t.Fatalf("the modified client could not list its service: %v", err)
@@ -272,6 +289,7 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 		if err := impostor.Close(); err != nil {
 			t.Errorf("close the guest's service: %v", err)
 		}
+		guest.app.Core().IgnoreOwnPolicyForTest(t, false)
 
 		// narrowed again while connected: the NAS cuts its stream and refuses the next, the laptop's stays as it was
 		narrow = &userHome10Grants{Dials: []string{userHome10Garden}, Reach: []sidecar.Id{laptopId}}
@@ -286,7 +304,10 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 			closing.Screens().Showed("guest phone", "refused dial", err.Error())
 			closing.Screens().Says("guest phone", "refused dial", sidecar.ErrSocketDenied.Error())
 		}
+		// a modified client asks anyway, and the NAS refuses it
+		guest.app.Core().IgnoreOwnPolicyForTest(t, true)
 		pinned, err := guest.app.Core().DialPinned(ctx, userHome10Workshop, nasId, nil)
+		guest.app.Core().IgnoreOwnPolicyForTest(t, false)
 		if pinned != nil {
 			stream = pinned
 		} else {
@@ -448,13 +469,17 @@ func runUserHome10Island(t *testing.T, run *userVariantRun) {
 
 		island := pairUserHome(ctx, t, laptop, guest)
 		pairUserHome(ctx, t, laptop, tablet)
+		document := func(grants *userHome10Grants) []byte {
+			grants.Paired = []sidecar.Id{tabletId}
+			return userHome10Document(t, []sidecar.Id{laptopId}, guestId, grants)
+		}
 		save := func(grants *userHome10Grants) {
-			laptop.AwaitConfig(ctx, t, world.savePolicy(ctx, t, userHome10Document(t, []sidecar.Id{laptopId, tabletId}, guestId, grants)))
+			laptop.AwaitConfig(ctx, t, world.savePolicy(ctx, t, document(grants)))
 		}
 
 		// what the laptop tells the guest it may reach follows the laptop's policy
 		narrow := &userHome10Grants{Dials: []string{userHome10Workshop, userHome10Garden}}
-		tested := requireUserHome10Tests(ctx, t, laptop, userHome10Document(t, []sidecar.Id{laptopId, tabletId}, guestId, narrow))
+		tested := requireUserHome10Tests(ctx, t, laptop, document(narrow))
 		closing.Screens().Showed("laptop", "policy tests", tested)
 		closing.Screens().Says("laptop", "policy tests", "2 tests, ", "checks passed")
 		save(narrow)
@@ -472,10 +497,11 @@ func runUserHome10Island(t *testing.T, run *userVariantRun) {
 
 		// a pairing is for reach alone: the laptop's store refuses a modified client each of its routes
 		transport := userHome10IslandTransport(t, guest.app.Core(), island)
+		repoKey := sidecar.EvsKeyId(sidecar.Id(repoId.Bytes()))
 		for _, request := range []struct{ what, method, path string }{
-			{what: "a paired phone's list of files", method: http.MethodGet, path: "/evs/v1/repos/" + repoId.String() + "/refs"},
-			{what: "a paired phone's push", method: http.MethodPost, path: "/evs/v1/repos/" + repoId.String() + "/push"},
-			{what: "a paired phone's ask for keys", method: http.MethodGet, path: "/gkm/v1/groups/" + repoId.String()},
+			{what: "a paired phone's list of files", method: http.MethodGet, path: "/evs/v1/repos/" + repoKey + "/refs"},
+			{what: "a paired phone's push", method: http.MethodPost, path: "/evs/v1/repos/" + repoKey + "/push"},
+			{what: "a paired phone's ask for keys", method: http.MethodGet, path: "/gkm/v1/groups/" + repoKey},
 			{what: "a paired phone's read of the policy's log", method: http.MethodGet, path: "/network/config/projection"},
 		} {
 			requireUserHome10Raw(ctx, t, request.what, transport, sidecar.StorageServiceUrl+request.path, request.method, http.StatusForbidden)

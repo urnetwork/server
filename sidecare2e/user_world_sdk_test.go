@@ -28,8 +28,12 @@ type userSdkPhone struct {
 // through the SDK API and let the app enroll its own child through the regular SDK path.
 func openUserSdkPhone(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, networkId, ownerUserId server.Id, components ...string) *userSdkPhone {
 	t.Helper()
-	root := session.NewByJwt(networkId, ownerUserId, "dana", false, false).Testing_Sign()
-	return openUserSdkPhoneWithRoot(ctx, t, space, root, components...)
+	return openUserSdkPhoneWithRoot(ctx, t, space, userSdkOwnerRoot(networkId, ownerUserId), components...)
+}
+
+// The credential the owner of a network signs a phone in with.
+func userSdkOwnerRoot(networkId, ownerUserId server.Id) string {
+	return session.NewByJwt(networkId, ownerUserId, "dana", false, false).Testing_Sign()
 }
 
 func openUserSdkPhoneWithRoot(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string, components ...string) *userSdkPhone {
@@ -119,6 +123,8 @@ func newUserSdkPhoneOn(ctx context.Context, t testing.TB, space *sdk.NetworkSpac
 		}
 	}()
 	phone.app = openApp(t, phone)
+	// whatever openApp opened it with
+	hearCaseApp(t, phone.app)
 	s12SdkResult(ctx, t, "unlock", func(callback sdk.SidecarResultCallback) { phone.app.Unlock("", callback) })
 	awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateUnenrolled, "")
 	if phone.app.GetSidecarId() != nil {
@@ -150,6 +156,18 @@ func openUserSdkApp(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 	}
 	hearCaseApp(t, app)
 	return app
+}
+
+// Opens an app that is a phone, a tablet or a desktop to its connected services, though it runs on this system.
+func openUserSdkAppOn(platform sidecar.DeviceSealPlatform) func(testing.TB, *userSdkPhone) *sdk.Sidecar {
+	return func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+		t.Helper()
+		app := openUserSdkApp(t, phone)
+		if err := app.Core().InstallDevicePlatformForTest(platform); err != nil {
+			t.Fatal(err)
+		}
+		return app
+	}
 }
 
 type userSdkEventListener func(*sdk.SidecarEvent)

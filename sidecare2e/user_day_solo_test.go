@@ -1,9 +1,9 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // DAY-1's hosted development journey joins a signed Git checkout, the phone's
-// file search, a recorded Codex gateway turn, and an approved restore. The
-// desktop opens those same signed results and writes the digest. The Codex
-// client, its local engine, and the invocation of the digest are fixture inputs.
+// file search, Codex's paid turns and web search through the gateway, and an
+// approved restore. The desktop opens those same signed results and, in the whole
+// day, publishes and mails the app and files the digest as a scheduled program.
 package sidecare2e
 
 import (
@@ -13,8 +13,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,11 +24,8 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
-	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/controller"
-	"github.com/urnetwork/server/core"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -40,19 +35,17 @@ import (
 )
 
 const (
-	userDayAppPath      = "refresh.sh"
-	userDayReleasePath  = "release.txt"
-	userDayGuidePath    = "refresh-guide.txt"
-	userDayDigestPath   = "day-digest.json"
-	userDayGuideTerm    = "waterclock"
-	userDayOldPeriod    = "1"
-	userDayInputTokens  = 19
-	userDayOutputTokens = 31
+	userDayAppPath     = "refresh.sh"
+	userDayReleasePath = "release.txt"
+	userDayGuidePath   = "refresh-guide.txt"
+	userDayDigestPath  = "day-digest.json"
+	userDayGuideTerm   = "waterclock"
+	userDayOldPeriod   = "1"
 )
 
 // Dana's phone, laptop and desktop use the same hosted account and evidence.
 func TestE2eUserDay1HostedDevelopment(t *testing.T) {
-	runUserDay1HostedDevelopment(t, false, nil)
+	runUserDay1HostedDevelopment(t, false, nil, nil)
 }
 
 // The private release continues on another enrolled device after the push.
@@ -61,19 +54,19 @@ func TestE2eUserDay1(t *testing.T) {
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
 	}
-	runUserDay1HostedDevelopment(t, true, stock)
+	runUserDay1HostedDevelopment(t, true, stock, newCaseClose(t, "DAY-1", nil))
 }
 
-// Keeps the original development workflow as the control for the release.
-func runUserDay1HostedDevelopment(t *testing.T, release bool, stock *userDay1Qualification) {
+// Keeps the original development workflow as the control for the release, which ends in the close.
+func runUserDay1HostedDevelopment(t *testing.T, release bool, stock *userDay1Qualification, closing *caseClose) {
 	t.Helper()
 	requireUserSdkFixture(t)
-	const binaryEnv = "UR_DAY1_CLI"
-	executable := os.Getenv(binaryEnv)
-	if executable == "" {
-		t.Skip("set " + binaryEnv + " to the private fixture's installed ur executable")
+	built := os.Getenv(nativePublicTlsBinaryEnv)
+	if built == "" {
+		t.Skip("set " + nativePublicTlsBinaryEnv + " to the private fixture's installed ur executable")
 	}
-	lifeGitHelperDigest(t, executable)
+	lifeGitHelperDigest(t, built)
+	executable := installUserDayCli(t, built)
 	gitBinary, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("requires stock Git")
@@ -89,13 +82,18 @@ func runUserDay1HostedDevelopment(t *testing.T, release bool, stock *userDay1Qua
 
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		startedAt := time.Now()
+		var nightModel *computetest.ScriptedModel
+		if release {
+			nightModel = newUserDay1NightModel(t)
+		}
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
-			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  compute: {enabled: true, percent: 100}")
 			if release {
+				closing.join(settings)
 				// The publish front's issuer client uses the Go system root pool.
 				t.Setenv("SSL_CERT_FILE", os.Getenv(connect.ExtraRootCAFileEnv))
 				configureUserDay1Release(settings)
 			}
+			configureComputeLedgerWorld(settings, "")
 		})
 		defer world.Close()
 		defer space.Close()
@@ -105,7 +103,7 @@ func runUserDay1HostedDevelopment(t *testing.T, release bool, stock *userDay1Qua
 		}
 		ctx, cancel := world.StepContext(t.Context(), timeout)
 		defer cancel()
-		defer installUserDaySpendView(t, world)()
+		compute := startUserDay1Compute(ctx, t, world, purchase)
 		origin := newUserStoreEvsOrigin(t, world)
 		storage := world.T3().Net().Capture()
 		private := func(name string) string {
@@ -125,10 +123,10 @@ func runUserDay1HostedDevelopment(t *testing.T, release bool, stock *userDay1Qua
 		var stack *dnsCertsStack
 		if release {
 			stack = startDnsCertsOnWorld(t, defaultDnsCertsSettings(), world)
-			team = newUserDay1ReleaseTeam(ctx, t, stack)
+			team = newUserDay1ReleaseTeam(ctx, t, stack, compute)
 			network = team.WorldNetwork
 		} else {
-			network = userStoreNetwork(ctx, t, world, 2)
+			network = newUserDay1Network(ctx, t, compute)
 		}
 		laptop, desktop := network.Clients[0], network.Clients[1]
 		var phone *userSdkPhone
@@ -138,8 +136,9 @@ func runUserDay1HostedDevelopment(t *testing.T, release bool, stock *userDay1Qua
 			phone = openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
 		}
 		defer phone.close(t)
+		hearCaseApp(t, phone.app)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
-		(&computeLedgerWorld{World: world}).awaitApiProjection(ctx, laptop)
+		compute.direct.awaitApiProjection(ctx, laptop)
 		checkUserModelSpend(t, phone.app)
 		phoneEvs := phone.app.GetEvs()
 		codeId := userStoreCreateRepo(ctx, t, network, phoneEvs, "Refresh client")
@@ -148,10 +147,8 @@ func runUserDay1HostedDevelopment(t *testing.T, release bool, stock *userDay1Qua
 		userStoreCatchUp(ctx, t, phone)
 		awaitWorldRepoKeys(t, ctx, world, network, codeRepoId)
 		awaitWorldRepoKeys(t, ctx, world, network, guideRepoId)
-		vaultId, writer, desktopRecord := gatewaySessionRecords(t, ctx, world, network)
-		if err := writer.PrepareDirectWrites(ctx); err != nil {
-			t.Fatalf("prepare the laptop's signed records: %v", err)
-		}
+		vaultId := compute.openDesk(ctx, t, executable, network)
+		writer, desktopRecord := compute.desk.writer, compute.desk.reader
 		phoneCore := phone.app.Core()
 		if _, err := phoneCore.ConfigFollower().Client().WaitFor(ctx, laptop.Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatalf("verify the vault registration on the phone: %v", err)
@@ -186,9 +183,8 @@ func runUserDay1HostedDevelopment(t *testing.T, release bool, stock *userDay1Qua
 		}
 		prompt := fmt.Sprintf("Change the checked-out refresh client at commit %s using my signed guide version %d.\n%s", base, signedGuide.Version, signedGuide.Data)
 		wantPatch := userDayPatch{Path: userDayAppPath, Content: userDayApp(period, appCanary), DraftNote: "Draft note for the review"}
-		modelReply := runUserDayGateway(ctx, t, executable, laptop, prompt, wantPatch)
-		checkUserGatewayRecord(t, ctx, vaultId, writer, desktopRecord, modelReply.runId, modelReply.responseId,
-			prompt, modelReply.text, userDayInputTokens, userDayOutputTokens)
+		modelReply := compute.runCodex(ctx, t, prompt, wantPatch)
+		compute.reconcile(ctx, t, phone.app, modelReply, prompt)
 		if modelReply.patch != wantPatch {
 			t.Fatal("the recorded gateway answer did not carry the reviewed patch")
 		}
@@ -233,8 +229,7 @@ func runUserDay1HostedDevelopment(t *testing.T, release bool, stock *userDay1Qua
 		if release {
 			releaseMember, releaseReader = enrollUserDay1ReleaseReader(ctx, t, world, team, desktop)
 			closeReview()
-			network.Retire(laptop)
-			laptop.Close()
+			compute.loseLaptop(t, network, laptop)
 			t.Log("Dana's laptop stopped after the acknowledged push")
 		}
 
@@ -251,32 +246,26 @@ func runUserDay1HostedDevelopment(t *testing.T, release bool, stock *userDay1Qua
 			t.Fatal("the phone did not open the file from the acknowledged laptop push")
 		}
 		stock.recover(ctx, t, world, userDay1AfterPush, phone, codeRepoId, opened)
-		checkUserModelSpend(t, phone.app)
+		compute.checkPhoneSpend(ctx, t, phone.app, userDayFunding-userDaySpent)
 		readDigest := func() userDayDigest {
 			return readUserDayDigest(ctx, t, desktopRecord, vaultId, signerId, modelReply, review.runId, previewId, approvalId, commit, pushAck.version)
 		}
 		desktopId := desktop.Sidecar().Identity().SidecarId
-		writeDigest := func(digest userDayDigest) *sidecar.EvsWriteResult {
-			return writeUserDayDigest(ctx, t, desktopGit.evs.Repo(guideRepoId), desktopId, phoneEvs, guideId, digest)
-		}
 		if release {
-			published := completeUserDay1Release(ctx, t, stack, team, desktop, releaseMember, releaseReader, desktopGit, phone.app,
+			published, gate := completeUserDay1Release(ctx, t, stack, team, desktop, releaseMember, releaseReader, desktopGit, phone.app,
 				phoneRecord, vaultId, commit, period, private("the mailed release"))
 			stock.recover(ctx, t, world, userDay1AfterReleaseMail, phone, codeRepoId, opened)
-			credit := buyUserDay1Credit(ctx, t, world, network.NetworkId, desktop, phone.app, purchase)
-			phoneRepos := phoneCore.EvsClient()
-			if phoneRepos == nil {
-				t.Fatal("the independent SDK phone has no EVS reader for the scheduled digest")
-			}
-			fileUserDay1NightDigest(ctx, t, phoneRepos.Repo(guideRepoId), desktopId, func() *sidecar.EvsWriteResult {
-				digest := readDigest()
-				digest.Release, digest.Credit = published, credit
-				return writeDigest(digest)
-			})
+			credit := buyUserDay1Credit(ctx, t, compute, network.NetworkId, desktop, phone.app, purchase)
+			digest := readDigest()
+			digest.Release, digest.Credit = published, credit
+			night, closeNight := openUserDay1Night(ctx, t, desktop, desktopGit.daemon, gate, nightModel, phone, vaultId, guideRepoId)
+			night.runDigest(ctx, t, modelReply, digest)
+			closeNight()
 			stock.recover(ctx, t, world, userDay1AfterDigest, phone, codeRepoId, opened)
 		} else {
-			writeDigest(readDigest())
+			writeUserDayDigest(ctx, t, desktopGit.evs.Repo(guideRepoId), desktopId, phoneEvs, guideId, readDigest())
 		}
+		compute.checkServiceLog(t, prompt)
 		t.Log("the desktop verified Dana's Git revision and the sealed work before filing the digest")
 
 		stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
@@ -324,35 +313,37 @@ func runUserDay1HostedDevelopment(t *testing.T, release bool, stock *userDay1Qua
 		}
 		t.Logf("the hosted privacy scan read %d objects, %d Redis keys and %d Postgres rows", objects, keys, rows)
 		stock.finish(t, world)
+		if release {
+			closeUserDay1(ctx, t, closing, network, phone, desktopGit, desktopGit.evs.Repo(guideRepoId), map[sidecar.Id]string{signerId: "laptop", desktopId: "desktop"},
+				commit, len(guide)+len(firstApp)+len(approvedRelease))
+		}
 	})
 }
 
-// The SDK's normal spend view reads the hosted account authorization routes.
-func installUserDaySpendView(t testing.TB, world *World) func() {
+// Holds the close to what the day did once: the reviewed commit on the remote, one version of the guide and one of the
+// digest, the bytes the files drew and the spend the phone still shows.
+func closeUserDay1(ctx context.Context, t testing.TB, closing *caseClose, network *WorldNetwork, phone *userSdkPhone, checkout *userStoreGitDevice,
+	guide *sidecar.EvsRepo, deviceNames map[sidecar.Id]string, commit string, writtenByteCount int) {
 	t.Helper()
-	env, err := core.NewEnv(world.T3().Host(), &core.Grants{Db: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	previous := operator.GlobalEnv()
-	operator.SetGlobalEnv(env)
-	apiHost := *world.T3().Host()
-	for _, part := range controller.ApiRoutesInstallParts(&apiHost, &controller.ApiRoutesInstallDeps{
-		Clusters: func(context.Context) (sidecar.BlobStore, func(), error) {
-			return world.clusters(), func() {}, nil
-		},
-	}) {
-		if part.Name == controller.InstallPartApiAuthorization {
-			remove := part.Install(world.T3().Context())
-			return func() {
-				remove()
-				operator.SetGlobalEnv(previous)
-			}
-		}
-	}
-	operator.SetGlobalEnv(previous)
-	t.Fatal("the hosted compute API has no authorization installation")
-	return nil
+	effects := closing.Effects()
+	effects.Did("ref on the remote", "refs/heads/main at "+commit)
+	effects.Read("ref on the remote", func(context.Context) ([]string, error) {
+		return caseGitRefs(checkout.command("-C", checkout.cloneDir, "ls-remote", "--refs", "origin"))
+	})
+	effects.Did("file version", caseFileVersion(userDayGuidePath, 1, "laptop"))
+	effects.Did("file version", caseFileVersion(userDayDigestPath, 1, "desktop"))
+	effects.Read("file version", func(ctx context.Context) ([]string, error) {
+		return caseFileVersions(ctx, guide, deviceNames, userDayGuidePath, userDayDigestPath)
+	})
+	closing.transferLedger(network.T3Network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+network.Name, network.Name, int64(writtenByteCount))
+	screens := closing.Screens()
+	screens.Reads("phone", "the day's spend", func(context.Context) (string, error) {
+		return phone.app.Compute().Spend(`{"by":"agent"}`)
+	})
+	screens.Says("phone", "the day's spend", strconv.FormatInt(userDaySpent, 10), string(sidecar.ComputeChargeKindWebSearch.Service()))
+	closing.leaveOut("the desktop reads the day's signed steps from Dana's record as it writes the digest, each with its signer and in order",
+		sidecartest.CaseCheckRecord)
+	closing.finish(ctx, t)
 }
 
 // Parses the same repo identifier the phone obtained at creation.
@@ -363,6 +354,19 @@ func userDayRepoId(t testing.TB, repo *sdk.Id) sidecar.Id {
 		t.Fatal(err)
 	}
 	return id
+}
+
+// Dana's network of a laptop and a desktop, on a plan that keeps the hosted store.
+func newUserDay1Network(ctx context.Context, t testing.TB, compute *userDay1Compute) *WorldNetwork {
+	t.Helper()
+	network, err := compute.direct.AddNetwork(ctx, "dana", 2, compute.deviceSettings)
+	if err != nil {
+		t.Fatalf("open Dana's network: %v", err)
+	}
+	if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
+		t.Fatalf("prepare Dana's hosted plan: %v", err)
+	}
+	return network
 }
 
 // The sample program reports the hosted client's configured refresh period.
@@ -462,114 +466,13 @@ type userDayPatch struct {
 	DraftNote string `json:"draft_note"`
 }
 
-// A completed response and its own signed gateway run.
+// Codex's completed patch, the response that asked for its search before it, and the one signed run both are in.
 type userDayModelReply struct {
-	runId      sidecar.Id
-	responseId string
-	text       string
-	patch      userDayPatch
-}
-
-// Installs and actually uses the Codex gateway credentials and Responses API.
-func runUserDayGateway(ctx context.Context, t testing.TB, executable string, laptop *sidecart3.T3Device, prompt string, patch userDayPatch) userDayModelReply {
-	t.Helper()
-	const modelName = computetest.ScriptedModelDefaultName
-	answer, err := json.Marshal(patch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Turns: []*computetest.ScriptedTurn{{
-		Match: &computetest.ScriptedMatch{Model: modelName, UserText: prompt}, Text: []string{string(answer)},
-		Usage: &sidecar.InferUsage{InputTokens: userDayInputTokens, OutputTokens: userDayOutputTokens},
-	}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	router, err := model.Router(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	running := laptop.Sidecar()
-	cli := newUserGatewayCli(t, ctx, executable, running, router)
-	cli.confirm(t, ctx, "set the models key?", "models", "set", "--harness=codex", "--tier=model", modelName)
-	cli.confirm(t, ctx, "write these changes", "install-harness", "codex", "--gateway")
-	profile := readUserGatewayProfile(t, filepath.Join(cli.home, ".codex", "ur.config.toml"))
-	status := cli.status(t, ctx)
-	if !status.Listener.Serving || len(status.Grants.Grants) != 1 {
-		t.Fatal("Dana's installed Codex grant did not serve")
-	}
-	view := status.Grants.Grants[0]
-	networkId := running.Identity().NetworkId
-	wantUrl := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(status.Listener.Port)) + "/v1"
-	if view.Grant == nil || view.NetworkId != networkId || view.Grant.Harness != "codex" || profile.baseUrl != wantUrl ||
-		profile.model != modelName || profile.wireApi != "responses" || profile.command != executable ||
-		!slices.Equal(profile.args, []string{"gateway", "token", "--harness", "codex", "--network", networkId.String(), "--instance", cli.instance}) {
-		t.Fatal("the installed profile did not name Dana's local grant and credential command")
-	}
-	token, err := cli.command(ctx, profile.command, profile.args...).Output()
-	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(token)), sidecar.GatewayTokenPrefix) {
-		t.Fatalf("obtain the actual installed gateway credential: %v", err)
-	}
-	request := &gatewaySessionRequest{
-		url: profile.baseUrl + "/responses", token: strings.TrimSpace(string(token)), session: "dana-refresh-work", key: "dana-refresh-fix",
-		body: fmt.Sprintf(`{"model":%q,"store":false,"stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":%q}]}]}`, profile.model, prompt),
-	}
-	client := &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	defer client.CloseIdleConnections()
-	response := request.send(ctx, client, nil)
-	if response.err != nil || response.status != http.StatusOK {
-		t.Fatalf("run the installed response stream: HTTP %d, %v", response.status, response.err)
-	}
-	result := readUserDayResponse(t, response.body)
-	calls := model.Calls()
-	if len(calls) != 1 || model.Remaining() != 0 || calls[0].Err != nil || calls[0].Request.RunId == nil ||
-		calls[0].Request.Binding == nil || calls[0].Request.Binding.GrantId != view.Grant.GrantId {
-		t.Fatal("the model did not receive exactly one turn under the installed grant")
-	}
-	result.runId = *calls[0].Request.RunId
-	return result
-}
-
-// Takes the patch only from the gateway's completed response item.
-func readUserDayResponse(t testing.TB, body []byte) userDayModelReply {
-	t.Helper()
-	for _, line := range bytes.Split(body, []byte("\n")) {
-		data, found := bytes.CutPrefix(line, []byte("data: "))
-		if !found {
-			continue
-		}
-		var event struct {
-			Type     string `json:"type"`
-			Response struct {
-				Id     string `json:"id"`
-				Output []struct {
-					Role    string `json:"role"`
-					Content []struct {
-						Type string `json:"type"`
-						Text string `json:"text"`
-					} `json:"content"`
-				} `json:"output"`
-			} `json:"response"`
-		}
-		if err := json.Unmarshal(data, &event); err != nil {
-			t.Fatalf("read the gateway stream's JSON event: %v", err)
-		}
-		if event.Type != "response.completed" {
-			continue
-		}
-		output := event.Response.Output
-		if event.Response.Id == "" || len(output) != 1 || output[0].Role != "assistant" ||
-			len(output[0].Content) != 1 || output[0].Content[0].Type != "output_text" {
-			t.Fatal("the gateway did not complete a single reviewed patch reply")
-		}
-		result := userDayModelReply{responseId: event.Response.Id, text: output[0].Content[0].Text}
-		if err := json.Unmarshal([]byte(result.text), &result.patch); err != nil {
-			t.Fatalf("decode the patch delivered through the gateway: %v", err)
-		}
-		return result
-	}
-	t.Fatal("the gateway stream did not complete")
-	return userDayModelReply{}
+	runId            sidecar.Id
+	searchResponseId string
+	responseId       string
+	text             string
+	patch            userDayPatch
 }
 
 // Binds the review to this checkout and records the gateway reply it acts on.
@@ -680,13 +583,14 @@ func approveUserDayRestore(ctx context.Context, t testing.TB, world *World, lapt
 	return preview.PreviewId, approvalId
 }
 
-// The nightly digest input carries the IDs of the verified work and its costs.
+// The digest carries the ids of the verified work and what it cost.
 type userDayDigest struct {
 	GitCommit      string                 `json:"git_commit"`
 	EvsRefVersion  int64                  `json:"evs_ref_version"`
 	GatewayReply   string                 `json:"gateway_reply"`
 	ModelCallEntry string                 `json:"model_call_entry"`
-	LocalMicroUsd  uint64                 `json:"local_micro_usd"`
+	ModelMicroUsd  uint64                 `json:"model_micro_usd"`
+	SpentNanoUsd   int64                  `json:"spent_nano_usd"`
 	RestoreEntry   string                 `json:"restore_entry"`
 	PhoneApproval  string                 `json:"phone_approval"`
 	GitPushEntry   string                 `json:"git_push_entry"`
@@ -726,12 +630,14 @@ func readUserDayDigest(ctx context.Context, t testing.TB, reader *sidecar.Record
 				continue
 			}
 			body := &protocol.ModelCallBody{}
-			if err := proto.Unmarshal(entry.Body, body); err != nil || body.GetRequestId() != modelReply.responseId ||
-				body.GetRoute() != "local" || body.GetReportedMicroUsd() != 0 {
-				t.Fatalf("the sealed model call did not reconcile with the local reply: %v", err)
+			if err := proto.Unmarshal(entry.Body, body); err != nil || body.GetRoute() != "direct" || int64(body.GetReportedMicroUsd())*1000 != userGateTurnCharge {
+				t.Fatalf("the sealed model call did not reconcile with its charge: %v", err)
 			}
-			digest.GatewayReply, digest.ModelCallEntry, digest.LocalMicroUsd = body.GetRequestId(), entry.EntryId.String(), body.GetReportedMicroUsd()
+			digest.ModelMicroUsd += body.GetReportedMicroUsd()
 			modelCount++
+			if body.GetRequestId() == modelReply.responseId {
+				digest.GatewayReply, digest.ModelCallEntry = body.GetRequestId(), entry.EntryId.String()
+			}
 		case sidecar.RecordKindRestore:
 			if runId != reviewRunId {
 				continue
@@ -784,14 +690,15 @@ func readUserDayDigest(ctx context.Context, t testing.TB, reader *sidecar.Record
 			pushCount++
 		}
 	}
-	if modelCount != 1 || restoreCount != 1 || commitCount != 1 || pushCount != 1 {
-		t.Fatalf("desktop verified %d model calls, %d restores, %d commits and %d pushes, want one each", modelCount, restoreCount, commitCount, pushCount)
+	if modelCount != userDayTurnCount || digest.GatewayReply == "" || restoreCount != 1 || commitCount != 1 || pushCount != 1 {
+		t.Fatalf("desktop verified %d model calls, %d restores, %d commits and %d pushes, want %d and one each", modelCount, restoreCount, commitCount, pushCount, userDayTurnCount)
 	}
+	digest.SpentNanoUsd = userDaySpent
 	return digest
 }
 
-// The test triggers this digest action. Its output is an ordinary signed EVS
-// file which the other enrolled app can open at the exact write's version.
+// Files the digest from the desktop where the journey ends without a night. It
+// is an ordinary signed EVS file, which the phone opens at the write's version.
 func writeUserDayDigest(ctx context.Context, t testing.TB, repo *sidecar.EvsRepo, desktopId sidecar.Id, evs *sdk.SidecarEvs, repoId *sdk.Id, digest userDayDigest) *sidecar.EvsWriteResult {
 	t.Helper()
 	body, err := json.Marshal(digest)

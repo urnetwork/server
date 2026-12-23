@@ -22,6 +22,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,6 +31,7 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
 )
 
 // The private SDK fixture maps api, auth, evs, gkm, sockets and dns under s12.localhost
@@ -44,6 +47,13 @@ func requireUserSdkFixture(t *testing.T) {
 // The SDK reaches the world's real API and service handlers through the fixture's TLS ingress.
 func newUserSdkWorld(t testing.TB, configure ...func(*WorldSettings)) (*World, *sdk.NetworkSpace) {
 	t.Helper()
+	return newUserSdkWorldAt(t, 0, configure...)
+}
+
+// newUserSdkWorld with its ingress at port, 0 for any free one. At 443 the world's domain names no port, as a service's
+// does: a policy's support line gives a host alone, which the token exchange has to find under the domain.
+func newUserSdkWorldAt(t testing.TB, port int, configure ...func(*WorldSettings)) (*World, *sdk.NetworkSpace) {
+	t.Helper()
 	const host = "s12.localhost"
 	allowed := map[string]bool{
 		"api." + host: true, "auth." + host: true, "evs." + host: true,
@@ -55,7 +65,11 @@ func newUserSdkWorld(t testing.TB, configure ...func(*WorldSettings)) (*World, *
 	var api http.RoundTripper
 	ingress := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name, _, err := net.SplitHostPort(r.Host)
-		if err != nil || !allowed[name] {
+		if err != nil {
+			// https's own port, which a request leaves out
+			name = r.Host
+		}
+		if !allowed[name] {
 			http.NotFound(w, r)
 			return
 		}
@@ -82,6 +96,15 @@ func newUserSdkWorld(t testing.TB, configure ...func(*WorldSettings)) (*World, *
 	}))
 	t.Cleanup(ingress.Close)
 	domain := fmt.Sprintf("%s:%d", host, ingress.Listener.Addr().(*net.TCPAddr).Port)
+	if port != 0 {
+		listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err != nil {
+			t.Fatalf("serve the world at port %d: %v", port, err)
+		}
+		ingress.Listener.Close()
+		ingress.Listener = listener
+		domain = strings.TrimSuffix(net.JoinHostPort(host, strconv.Itoa(port)), ":443")
+	}
 	authority, authorityKey := userSdkWorldAuthority(t)
 	certificate, root := signS12SdkCertificate(t, allowed, authority, authorityKey)
 	t.Setenv(connect.ExtraRootCAFileEnv, root)
@@ -215,6 +238,19 @@ func userSdkWorldAuthority(t testing.TB) (*x509.Certificate, *ecdsa.PrivateKey) 
 func awaitPassiveVaultT3(t testing.TB, parent context.Context, what string, check func(context.Context) (bool, error)) {
 	t.Helper()
 	awaitPassiveVaultWithinT3(t, parent, 30*time.Second, what, check)
+}
+
+// Waits until follower's device reads the vault a member's phone makes by itself once it may decide their requests
+// (RecordApprovals.AskVault), so that what a case signs next stands after it in the network's log.
+func awaitWorldMemberVault(ctx context.Context, t testing.TB, follower *sidecar.SidecarConfigFollower, memberId sidecar.Id) sidecar.Id {
+	t.Helper()
+	vaultId := sidecar.Id{}
+	awaitPassiveVaultT3(t, ctx, "the vault the member's phone makes", func(context.Context) (bool, error) {
+		var ok bool
+		vaultId, ok = sidecar.NewRecordAuthView(follower.Client().State()).Vault(memberId)
+		return ok, nil
+	})
+	return vaultId
 }
 
 // The same wait for work whose own size needs longer.

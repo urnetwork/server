@@ -1,23 +1,27 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// TIER-20's world: a stand-in for Chutes that lists the design's 16 private
-// models of 2026-12-16, Cathedral's own adapter with its guide's rooms, the
-// signed policy that admits them, and compute_provider_prices run each hour of
-// a test clock by the taskworker's registration. The catalog's store, the
-// registry, the API and the device are the real ones.
+// TIER-20's world: the release's own Chutes adapter over a stand-in for its two
+// public addresses, which list the design's 16 private models of 2026-12-16 and
+// count their instances, Cathedral's own adapter with its guide's rooms, the
+// signed policy that admits them on a stand-in for ur.io's serving path, and
+// compute_provider_prices run each hour of a test clock by the taskworker's
+// registration. The api and the taskworker follow the policy and build the job
+// as they do in production. The catalog's store, the registry, the API and the
+// device are the real ones.
 package sidecare2e
 
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -61,8 +65,15 @@ type tierPriceModel struct {
 	blended   int64
 	output    int64
 	community bool
-	// The model part of its canonical name, which the policy pins.
+	// The model part of its canonical name, which the policy pins its chute under.
 	part string
+}
+
+// The chute_id of a listed model, which the signed policy, the catalog and the
+// list know it by: a UUID that says nothing of its name.
+func tierChuteId(id string) string {
+	sum := sha256.Sum256([]byte("tier-chute:" + id))
+	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
 }
 
 // Kimi K3's raised output, in cents. Its cost is then 125.00 and the list asked 114.00.
@@ -110,10 +121,11 @@ func tierTokens(count int64) string {
 	return fmt.Sprintf("%dK", count/tierKib)
 }
 
-// Chutes' stand-in: its public model list, which the hourly read asks for.
+// Chutes' stand-in: its public model list and its count of each chute's
+// instances, which the hourly read asks for without a key. No capture of the
+// live answers names the chute, the prices or the count, so those names are the
+// test's own (tierChutesSettings).
 type tierPriceSeller struct {
-	computeservice.ComputeProviderBase
-
 	stateLock sync.Mutex
 	models    []*tierPriceModel
 	down      bool
@@ -143,25 +155,58 @@ func (self *tierPriceSeller) droppedCount() int {
 	return self.dropped
 }
 
-func (self *tierPriceSeller) Catalog(ctx context.Context) (*computeservice.ComputeProviderCatalog, error) {
+// Chutes' adapter as a release builds it, given the names this stand-in answers in.
+func tierChutesSettings() *computeservice.ComputeChutesProviderSettings {
+	settings := computeservice.DefaultComputeChutesProviderSettings()
+	settings.Tee.InvocationIdHeader = "X-Tier-Invocation-Id"
+	settings.Catalog.Names = computeservice.ComputeChutesCatalogNames{
+		ChuteId: "tier_chute", InputPrice: "tier_price.input", OutputPrice: "tier_price.output", CachedInputPrice: "tier_price.cached",
+		Chutes: ".", CountChuteId: "tier_chute", InstanceCount: "tier_active",
+	}
+	return settings
+}
+
+// Answers the two addresses, and drops a read of the list while the seller is down.
+func (self *tierPriceSeller) RoundTrip(request *http.Request) (*http.Response, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if self.down {
-		self.dropped++
-		return nil, errors.New("the seller's connection dropped")
+	if request.Method != http.MethodGet || request.Header.Get("Authorization") != "" {
+		return nil, fmt.Errorf("the hourly read sent %s with a key: %t", request.Method, request.Header.Get("Authorization") != "")
 	}
-	// A dollar-priced list: the seller's gamma is worth one dollar.
-	catalog := &computeservice.ComputeProviderCatalog{Provider: self.ProviderId, GammaNanoUsd: computeLedgerCredit}
-	for _, listed := range self.models {
-		catalog.Models = append(catalog.Models, &computeservice.ComputeProviderModel{
-			ModelId: listed.id, Label: sidecar.ComputeLabelAp, ServingCodeUnmeasured: true, Tools: true,
-			Efforts: []sidecar.InferEffort{sidecar.InferEffortOff}, Modalities: []sidecar.InferModality{sidecar.InferModalityText},
-			ContextWindow: listed.context, MaxOutput: listed.maxOutput,
-			InputNanoGammaPerMillion: tierPriceCost(listed.input), CachedInputNanoGammaPerMillion: tierPriceCost(listed.cached),
-			OutputNanoGammaPerMillion: tierPriceCost(listed.output),
-		})
+	addresses := computeservice.DefaultComputeChutesCatalogSettings()
+	var answer any
+	switch request.URL.String() {
+	case addresses.ModelsUrl:
+		if self.down {
+			self.dropped++
+			return nil, errors.New("the seller's connection dropped")
+		}
+		// A standard model, whose provider reads the prompt, is on Chutes' list
+		// and never on URnetwork's.
+		models := []map[string]any{{"id": "Qwen/Qwen3-32B", "confidential_compute": false, "context_length": 40 * tierKib}}
+		for _, listed := range self.models {
+			dollars := func(listedCents int64) json.Number { return json.Number(tierCredits(tierPriceCost(listedCents))) }
+			models = append(models, map[string]any{
+				"id": listed.id, "confidential_compute": true, "tier_chute": tierChuteId(listed.id),
+				"context_length": listed.context, "max_output_length": listed.maxOutput, "supported_features": []string{"tools"},
+				"tier_price": map[string]any{"input": dollars(listed.input), "output": dollars(listed.output), "cached": dollars(listed.cached)},
+			})
+		}
+		answer = map[string]any{"object": "list", "data": models}
+	case addresses.InstancesUrl:
+		counts := []map[string]any{}
+		for _, listed := range self.models {
+			counts = append(counts, map[string]any{"tier_chute": tierChuteId(listed.id), "tier_active": 2})
+		}
+		answer = counts
+	default:
+		return nil, fmt.Errorf("the hourly read asked %s", request.URL.Host)
 	}
-	return catalog, nil
+	body, err := json.Marshal(answer)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body)), Request: request}, nil
 }
 
 // The price list's world and its hourly job.
@@ -170,24 +215,22 @@ type tierPriceWorld struct {
 	seller   *tierPriceSeller
 	jobClock *sidecartest.FakeClock
 	fake     *computetest.FakeComputePolicy
-	policy   atomic.Pointer[sidecar.ComputePolicy]
-	job      *computeservice.ComputeProviderPricesJob
+	// The serving path the api and the taskworker read the signed policy and its tickets from.
+	host *computetest.FakeTicketHost
 }
 
 func newTierPriceWorld(t testing.TB, ctx context.Context, ledger *computeLedgerWorld) *tierPriceWorld {
 	t.Helper()
 	self := &tierPriceWorld{
 		computeLedgerWorld: ledger,
-		seller: &tierPriceSeller{
-			ComputeProviderBase: computeservice.ComputeProviderBase{ProviderId: computeservice.ComputeProviderIdChutes}, models: tierPriceTable(),
-		},
-		jobClock: sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Second)),
+		seller:             &tierPriceSeller{models: tierPriceTable()},
+		jobClock:           sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Second)),
 	}
 	ids := []*sidecar.InferProviderModel{}
 	for _, listed := range self.seller.models {
 		ids = append(ids, &sidecar.InferProviderModel{Id: listed.id, Label: sidecar.ComputeLabelAp})
 	}
-	names, err := sidecar.InferNormalizeModelId(string(self.seller.ProviderId), ids, sidecar.DefaultInferSettings())
+	names, err := sidecar.InferNormalizeModelId(string(computeservice.ComputeProviderIdChutes), ids, sidecar.DefaultInferSettings())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,25 +242,14 @@ func newTierPriceWorld(t testing.TB, ctx context.Context, ledger *computeLedgerW
 	if self.fake, err = computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Clock: self.jobClock, Seed: t.Name()}); err != nil {
 		t.Fatal(err)
 	}
-	self.signPolicy(1, nil)
+	self.host = self.fake.NewTicketHost()
+	self.publishPolicy(1, nil)
 
 	settings := computeservice.DefaultComputeProviderSettings()
 	settings.Environment = server.RequireEnv()
-	sellers := []computeservice.ComputeProviderId{self.seller.ProviderId, computeservice.ComputeProviderIdCathedral}
+	sellers := []computeservice.ComputeProviderId{computeservice.ComputeProviderIdChutes, computeservice.ComputeProviderIdCathedral}
 	for _, seller := range sellers {
 		settings.ProviderEnvironments[seller] = []string{settings.Environment}
-	}
-	args := &computeservice.ComputeProviderRegistryArgs{Settings: settings, Db: self.env.Db, Policy: self.policy.Load, Clock: self.jobClock}
-	if err := computeservice.SetComputeProviderRegistryTestAdapters(args, map[computeservice.ComputeProviderId]computeservice.ComputeProviderConstructor{
-		self.seller.ProviderId: func(*computeservice.ComputeProviderArgs) (computeservice.ComputeProvider, error) {
-			return self.seller, nil
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	registry, err := computeservice.NewComputeProviderRegistry(args)
-	if err != nil {
-		t.Fatal(err)
 	}
 	db, err := self.env.Db()
 	if err != nil {
@@ -234,15 +266,32 @@ func newTierPriceWorld(t testing.TB, ctx context.Context, ledger *computeLedgerW
 			t.Fatalf("gate %s: %v", seller, err)
 		}
 	}
-	if self.job, err = computeservice.NewComputeProviderPricesJob(&computeservice.ComputeProviderPricesJobArgs{
-		Registry: registry, Db: db, Policy: self.policy.Load, TeeEligibility: self.eligible, Clock: self.jobClock,
-	}); err != nil {
+	t.Cleanup(controller.Testing_UseComputeTierProviders(t, sellers...))
+	run, err := controller.NewComputeProviderPricesRun(&controller.ComputeProviderPricesArgs{
+		Env: self.env, Clock: self.jobClock,
+		Registry: func(args *computeservice.ComputeProviderRegistryArgs) error {
+			args.Settings.Chutes = tierChutesSettings()
+			args.HttpClient = &http.Client{Transport: self.seller}
+			return nil
+		},
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(work.InstallComputeProviderPrices(self.job.Run))
-	// The API filters the list by the policy and sellers its deployment holds.
-	t.Cleanup(controller.InstallComputeTierPolicy(&controller.ComputeTierPolicy{Policy: self.policy.Load, TeeEligibility: self.eligible}))
-	t.Cleanup(controller.Testing_UseComputeTierProviders(t, sellers...))
+	// An hour before the policy is confirmed writes no list.
+	if err := run(ctx); !errors.Is(err, sidecar.ErrComputePolicyUnconfirmed) {
+		t.Fatalf("compute_provider_prices ran with no confirmed policy: %v", err)
+	}
+	t.Cleanup(work.InstallComputeProviderPrices(run))
+	follower, err := self.fake.FollowerSettings(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(controller.InstallComputePolicy(ctx, &controller.ComputePolicyArgs{
+		Settings: follower, Sources: []sidecar.ComputePolicySource{self.host}, Clock: self.jobClock,
+		Open: func(context.Context) bool { return true }, TeeEligibility: self.eligible,
+	}))
+	self.awaitPolicy(ctx, 1)
 	return self
 }
 
@@ -251,32 +300,51 @@ func (self *tierPriceWorld) eligible(_ context.Context, policy *sidecar.ComputeP
 	return policy.NotAfter()
 }
 
-// Signs the policy's next version, which pins the seller's models, says which
-// are community builds and carries what the bench measured of a model's cache.
-func (self *tierPriceWorld) signPolicy(version uint64, measured map[string][]sidecar.InferBenchCache) {
+// Waits until the processes hold version, moving the clock to their next read
+// of the serving path where they hold an earlier one.
+func (self *tierPriceWorld) awaitPolicy(ctx context.Context, version uint64) {
+	t := self.t
+	t.Helper()
+	for {
+		// The follower waits on the clock again only once its pass is done.
+		if err := self.jobClock.AwaitTimers(ctx, 1); err != nil {
+			t.Fatalf("no process follows the policy: %v", err)
+		}
+		policy := controller.InstalledComputePolicy()
+		if policy != nil && policy.Version == version {
+			return
+		}
+		if policy == nil || version < policy.Version {
+			t.Fatalf("the processes hold the policy %+v, wanted version %d", policy, version)
+		}
+		self.jobClock.AdvanceTo(self.jobClock.PendingTimers()[0])
+	}
+}
+
+// Signs the policy's next version and publishes it with a ticket that names it
+// from now on. It pins the seller's models, says which are community builds and
+// carries what the bench measured of a model's cache.
+func (self *tierPriceWorld) publishPolicy(version uint64, measured map[string][]sidecar.InferBenchCache) {
 	t := self.t
 	t.Helper()
 	policy := self.fake.NewPolicy(version)
-	provider := policy.Provider(string(self.seller.ProviderId))
+	provider := policy.Provider(string(computeservice.ComputeProviderIdChutes))
 	provider.Models = []*sidecar.ComputePolicyModel{}
 	for _, listed := range self.seller.models {
 		provider.Models = append(provider.Models, &sidecar.ComputePolicyModel{
-			Model: listed.part, ProviderModelId: listed.id, CommunityBuild: listed.community, BenchCache: measured[listed.id],
+			Model: listed.part, ProviderModelId: tierChuteId(listed.id), CommunityBuild: listed.community, BenchCache: measured[listed.id],
 		})
 	}
 	signed, err := self.fake.Sign(policy, computetest.FakePolicySignerPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := self.fake.Verifier(false)
+	batch, err := self.fake.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: version, Revocation: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	verified, err := verifier.Verify(signed.Document, signed.Signature, self.jobClock.Now())
-	if err != nil {
-		t.Fatalf("verify policy version %d: %v", version, err)
-	}
-	self.policy.Store(verified)
+	self.host.Publish(signed)
+	self.host.Sit(batch)
 }
 
 // Runs the hour's compute_provider_prices as the taskworker dispatches it.
@@ -299,7 +367,7 @@ type tierPriceReading struct {
 }
 
 func (self *tierPriceReading) model(id string) *computemodel.ComputePriceListModel {
-	index := slices.IndexFunc(self.list.Models, func(row *computemodel.ComputePriceListModel) bool { return row.ProviderModelId == id })
+	index := slices.IndexFunc(self.list.Models, func(row *computemodel.ComputePriceListModel) bool { return row.ProviderModelId == tierChuteId(id) })
 	if index < 0 {
 		return nil
 	}
@@ -390,7 +458,7 @@ func (self *tierPriceReading) requireModels(t testing.TB, phase string, want []*
 		if !bench {
 			cacheUse, source = 9_000, "projected"
 		}
-		if row.ProviderModelId != listed.id || row.Model != listed.part || row.ContextWindow != listed.context || row.MaxOutput != listed.maxOutput ||
+		if row.ProviderModelId != tierChuteId(listed.id) || row.Model != listed.part || row.ContextWindow != listed.context || row.MaxOutput != listed.maxOutput ||
 			row.InputNanoUsd != listed.input*tierCent || row.CachedNanoUsd != listed.cached*tierCent || row.BlendedInputNanoUsd != listed.blended*tierCent ||
 			row.OutputNanoUsd != listed.output*tierCent || row.CommunityBuild != listed.community || row.CacheUseBasisPoints != cacheUse || row.CacheUseMeasured != bench {
 			t.Fatalf("%s: row %d is %+v, want %+v with a cache use of %d %s", phase, i, *row, *listed, cacheUse, source)

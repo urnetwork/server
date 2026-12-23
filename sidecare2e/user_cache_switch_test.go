@@ -102,7 +102,11 @@ func TestE2eUserCache24(t *testing.T) {
 		if _, changed, err := agent.ChangeModelForPrice(ctx, cheaper.name("off"), under); err != nil || changed {
 			t.Fatalf("a saving over %d tokens, under the write, changed the model: %v", under, err)
 		}
+		// Unasked, the run goes on where it is: the cheaper model is offered, and nothing weighs it for the run.
 		prompt(costly, "When did it hold?", "All week.", []string{})
+		if row := desk.picker().Entry(cheaper.name("off")); row == nil || row.Disabled != "" || desk.model(agent) != costly.name("off") {
+			t.Fatalf("the run left its model for %s unasked, or the cheaper model is not offered", desk.model(agent))
+		}
 		if cost, err = agent.ModelSwitchCost(ctx, cheaper.name("off")); err != nil {
 			t.Fatal(err)
 		}

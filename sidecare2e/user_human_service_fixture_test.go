@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -448,14 +449,14 @@ func runUserHumanWorld(t *testing.T, provider bool, adjust func(*sidecar.Sidecar
 		world, space := newUserSdkWorld(t, configure...)
 		defer world.Close()
 		defer space.Close()
-		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
+		ctx, cancel := world.StepContext(t.Context(), 7*time.Minute)
 		defer cancel()
 		dana := &userHumanWorld{world: world, space: space, privacy: world.T3().Net().Capture(), person: newUserHumanAuthenticator(t)}
 		if provider {
 			dana.openCompute(ctx, t)
 		}
 		captureUserRecordEvs(t, world, dana.privacy, sidecartest.NewPrivacyCapture())
-		dana.network = userStoreNetwork(ctx, t, world, 1)
+		dana.network = userStoreNetwork(ctx, t, world, 1, holdUserHumanClaims)
 		dana.owner = dana.network.Owner()
 		root := dana.phoneRoot()
 		dana.phone = openUserSdkPhoneWithApp(ctx, t, space, root, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
@@ -488,6 +489,41 @@ func runUserHumanWorld(t *testing.T, provider bool, adjust func(*sidecar.Sidecar
 		run(ctx, t, dana)
 		dana.checkPrivate(ctx, t)
 	})
+}
+
+// Names Dana's devices in her network's configuration, and waits until both read it. A base api refuses for its rate
+// is saved again over the head the first try pushed, so the edit replaces a device's name: one that added it again
+// would name the device twice, and no device reads a name from such a table.
+func (self *userHumanWorld) nameDevices(ctx context.Context, t testing.TB, names map[sidecar.Id]string) {
+	t.Helper()
+	config := self.owner.Follower().Client()
+	pin, err := saveWorldBase(ctx, DefaultWorldSettings().RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		return config.ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+			table, err := head.Names()
+			if err != nil {
+				return nil, err
+			}
+			table.Names = slices.DeleteFunc(table.Names, func(row *protocol.ConfigName) bool {
+				sidecarId, err := sidecar.IdFromBytes(row.GetSidecarId())
+				return err == nil && names[sidecarId] != ""
+			})
+			for _, sidecarId := range slices.SortedFunc(maps.Keys(names), sidecar.Id.Cmp) {
+				table.Names = append(table.Names, &protocol.ConfigName{SidecarId: sidecarId.Bytes(), Name: names[sidecarId]})
+			}
+			encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(table)
+			if err != nil {
+				return nil, err
+			}
+			return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
+		})
+	})
+	if err != nil {
+		t.Fatalf("name Dana's devices %v: %v", names, err)
+	}
+	if _, err := config.WaitFor(ctx, pin.GetVersion()); err != nil {
+		t.Fatalf("the laptop did not verify the devices' names: %v", err)
+	}
+	self.catchUp(ctx, t)
 }
 
 // The phone's parent credential, as Dana's sign-in on it would leave.
@@ -882,16 +918,7 @@ func (self *userHumanWorld) newAgent(ctx context.Context, t testing.TB, name str
 		self.openHarness(t)
 	}
 	opened := &userHumanAgent{model: self.model, before: len(self.model.Calls()), view: self.harness, changed: make(chan struct{}, 1)}
-	goal, planId := turns[0].Match.UserText, fmt.Sprintf("plan-%d", len(self.agents))
-	arguments, err := json.Marshal(map[string]any{
-		"goal": goal, "done": "Dana has her answer", "first_pass": []string{goal}, "deadline": "during this run",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan := userHumanToolTurn(turns[0].Match, planId, sidecar.AgentToolWorkPlan, string(arguments))
-	turns[0].Match = &computetest.ScriptedMatch{ToolCallId: planId, ToolResultText: "Work plan updated."}
-	if err := self.model.Script(append([]*computetest.ScriptedTurn{plan}, turns...)...); err != nil {
+	if err := self.model.Script(userHumanPlanned(t, fmt.Sprintf("plan-%d", len(self.agents)), turns)...); err != nil {
 		t.Fatal(err)
 	}
 	names, err := json.Marshal(append([]string{sidecar.AgentToolWorkPlan}, tools...))
@@ -903,20 +930,38 @@ func (self *userHumanWorld) newAgent(ctx context.Context, t testing.TB, name str
 		t.Fatalf("open Dana's agent: %v", err)
 	}
 	opened.agent = userBotFileAgent(t, self.phone.app.Core(), opened.agentId)
-	subscription := self.harness.AddListener(userBotFileListener(func(line string) {
-		func() {
-			opened.stateLock.Lock()
-			defer opened.stateLock.Unlock()
-			opened.lines = append(opened.lines, line)
-		}()
-		select {
-		case opened.changed <- struct{}{}:
-		default:
-		}
-	}))
+	subscription := self.harness.AddListener(userBotFileListener(opened.hear))
 	t.Cleanup(subscription.Close)
 	self.agents = append(self.agents, opened)
 	return opened
+}
+
+// The turns of an agent asked by the words the first one matches, after the plan every agent writes first.
+func userHumanPlanned(t testing.TB, planId string, turns []*computetest.ScriptedTurn) []*computetest.ScriptedTurn {
+	t.Helper()
+	goal := turns[0].Match.UserText
+	arguments, err := json.Marshal(map[string]any{
+		"goal": goal, "done": "Dana has her answer", "first_pass": []string{goal}, "deadline": "during this run",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := userHumanToolTurn(turns[0].Match, planId, sidecar.AgentToolWorkPlan, string(arguments))
+	turns[0].Match = &computetest.ScriptedMatch{ToolCallId: planId, ToolResultText: "Work plan updated."}
+	return append([]*computetest.ScriptedTurn{plan}, turns...)
+}
+
+// One event its view received.
+func (self *userHumanAgent) hear(line string) {
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.lines = append(self.lines, line)
+	}()
+	select {
+	case self.changed <- struct{}{}:
+	default:
+	}
 }
 
 // The calls this agent's model took once it had written its plan, in order.
@@ -965,6 +1010,34 @@ func (self *userHumanAgent) humanInputs(t testing.TB, callId string) []*sidecar.
 		}
 	}
 	return inputs
+}
+
+// Neither the human_input events the app was told nor their entries in recorded, the run's text as recorded gives it,
+// say private, a field's label or where its value goes (DESIGN-COMPUTE 37.17). Read as they were sent and kept, since
+// decoding one would drop a field it should not have.
+func (self *userHumanAgent) requireUnsaid(t testing.TB, recorded string, private ...string) {
+	t.Helper()
+	for source, lines := range map[string][]string{"event": self.events(), "record entry": strings.Split(recorded, "\n")} {
+		count := 0
+		for _, line := range lines {
+			kind := struct {
+				Type       string `json:"type"`
+				CustomType string `json:"customType"`
+			}{}
+			if json.Unmarshal([]byte(line), &kind) != nil || !slices.Contains([]string{kind.Type, kind.CustomType}, string(sidecar.HarnessEventHumanInput)) {
+				continue
+			}
+			count += 1
+			for _, text := range private {
+				if strings.Contains(line, text) {
+					t.Fatalf("a stand-in's %s says %q: %s", source, text, line)
+				}
+			}
+		}
+		if count == 0 {
+			t.Fatalf("no stand-in's %s was found to read", source)
+		}
+	}
 }
 
 // The app was told that callId waits for one private value, and then that it ended in state: filled as filled, or

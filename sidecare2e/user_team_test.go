@@ -50,6 +50,8 @@ const (
 	userTeam5BeforePhoneEdit  = "before Cleo's signed edit"
 	userTeam5AfterTabletJoin  = "after Cleo's tablet joined"
 	userTeam5AfterTeamRemoval = "after Cleo's signed team removal"
+	// the effect the close holds to one version for each write that landed
+	userTeam5VersionEffect = "file version"
 )
 
 type userTeam5Qualification struct {
@@ -99,8 +101,14 @@ func newUserTeam5Qualification(t *testing.T) *userTeam5Qualification {
 // Shares the tested hosted setup and primary write across both TEAM-5 selectors.
 func runUserTeam5HostedRepo(t *testing.T, collaborate bool, qualification *userTeam5Qualification) {
 	requireUserSdkFixture(t)
+	var closing *caseClose
+	if collaborate {
+		closing = newCaseClose(t, "TEAM-5", nil)
+		closing.leaveOut("the case moves no metered file", sidecartest.CaseCheckMoney)
+		closing.leaveOut("the case checks each signed statement as it lands", sidecartest.CaseCheckRecord)
+	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		if qualification != nil {
@@ -140,7 +148,8 @@ func runUserTeam5HostedRepo(t *testing.T, collaborate bool, qualification *userT
 			t.Fatal(err)
 		}
 		const path = "reports/notes.txt"
-		initial := strings.Repeat("Initial notes for the team's fixture report.\n", 2048)
+		const notesLine = "Initial notes for the team's fixture report."
+		initial := strings.Repeat(notesLine+"\n", 2048)
 		second := initial[:1024] + "2" + initial[1025:]
 		cleoEdit := second[:2048] + "3" + second[2049:]
 		afterRevoke := cleoEdit[:4096] + "4" + cleoEdit[4097:]
@@ -271,6 +280,26 @@ func runUserTeam5HostedRepo(t *testing.T, collaborate bool, qualification *userT
 			readers.reassignAgentSponsor(ctx, t, world, team, ana, repoId, member.MemberId, removed)
 			qualification.checkEvsAvailability(ctx, t, world, userTeam5AfterTeamRemoval, "Ben's device",
 				readers.ben.Sidecar(), readers.benRepo, latestVersion)
+		}
+		if closing != nil {
+			closing.Plant(world.T3().Net().Capture(), "a line of the report", notesLine)
+			closing.Screens().Showed("cleo's phone", "the report", second)
+			closing.Screens().Says("cleo's phone", "the report", notesLine)
+			for _, landed := range []*sidecar.EvsWriteResult{first, secondAck, previous, latest} {
+				closing.Effects().Did(userTeam5VersionEffect, landed.PushId.String())
+			}
+			closing.Effects().Read(userTeam5VersionEffect, func(readCtx context.Context) ([]string, error) {
+				history, err := repo.History(readCtx, &sidecar.EvsReadArgs{Path: path, Fresh: true})
+				if err != nil {
+					return nil, err
+				}
+				pushIds := []string{}
+				for _, version := range history.Versions {
+					pushIds = append(pushIds, version.PushId.String())
+				}
+				return pushIds, nil
+			})
+			closing.finish(ctx, t)
 		}
 		if qualification != nil {
 			qualification.completed = true

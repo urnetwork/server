@@ -98,8 +98,16 @@ func TestE2eUserMaildns7(t *testing.T) {
 		records := fix.screen(ctx, t, "phone", phone.app)
 		section := maildnsFixDomain(t, records, sam.domain)
 		repairs := maildnsFixRepairs(section, wildcard, "TXT")
-		if records.ShowPrompt || section.Prompt != "hidden" || len(repairs) != 1 || section.History.Len() != 1 {
-			t.Errorf("after the repair Sam's phone shows prompt %q and %d of %d changes for %s", section.Prompt, len(repairs), section.History.Len(), wildcard)
+		// the check that found the record gone, and its repair, are all that has happened to his records
+		happened := []string{}
+		for index := range section.History.Len() {
+			change := section.History.Get(index)
+			happened = append(happened, change.Action+" "+change.Type+" "+change.Owner)
+		}
+		slices.Sort(happened)
+		if records.ShowPrompt || section.Prompt != "hidden" || len(repairs) != 1 ||
+			!slices.Equal(happened, []string{"check.missing TXT " + dns.Fqdn(wildcard), "repair TXT " + dns.Fqdn(wildcard)}) {
+			t.Errorf("after the repair Sam's phone shows prompt %q and the changes %q", section.Prompt, happened)
 		} else if at := time.UnixMilli(repairs[0].Time); at.Before(repaired.Add(-time.Second)) || at.After(time.Now()) {
 			t.Errorf("the repair is dated %v, not between %v and now", at, repaired)
 		}
@@ -345,7 +353,7 @@ func maildns7Versions(ctx context.Context, t testing.TB, root string) map[server
 	versions := map[server.Id]uint64{}
 	server.HandleError(func() {
 		server.Db(ctx, func(conn server.PgConn) {
-			result, err := conn.Query(ctx, `SELECT network_id, version FROM network_dns_zone WHERE root = $1`, strings.TrimSuffix(root, "."))
+			result, err := conn.Query(ctx, `SELECT network_id, version FROM network_dns_zone WHERE root = $1`, dns.Fqdn(root))
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
 					var networkId server.Id

@@ -294,6 +294,49 @@ func mailDnsPublicSets(interfaces []server.ServicesMailInterface) mailDnsAddress
 	}
 }
 
+// The address families of the platform's routers.
+type mailDnsRouterFamilies struct {
+	ipv4 bool
+	ipv6 bool
+}
+
+// Read the inventory once for a job. One that is missing or names no router
+// says nothing about either family, so both are expected.
+func (self *MailDnsJob) routerFamilies() *mailDnsRouterFamilies {
+	if self.families != nil {
+		return self.families
+	}
+	found := &mailDnsRouterFamilies{}
+	if self.Interfaces != nil {
+		for _, entry := range self.Interfaces(dnsZoneSettings().Probe.SmtpPort) {
+			found.ipv4 = found.ipv4 || entry.Router && entry.Ipv4.IsValid()
+			found.ipv6 = found.ipv6 || entry.Router && entry.Ipv6.IsValid()
+		}
+	}
+	if !found.ipv4 && !found.ipv6 {
+		found = &mailDnsRouterFamilies{ipv4: true, ipv6: true}
+	}
+	self.families = found
+	return found
+}
+
+// The edges answer a mail host's address rows from the routers alone (§12.6).
+// With no router of a family there is no such record to look for, and its
+// absence is neither the edges' fault nor the network's. A row the zone lacks
+// is still repaired, so that a first router of the family needs no write.
+func (self *MailDnsJob) unrouted(target *mailDnsTarget) bool {
+	if target.Kind == "custom" || target.Private || target.Want != "" || target.repairKind != "" {
+		return false
+	}
+	switch target.Type {
+	case "A":
+		return !self.routerFamilies().ipv4
+	case "AAAA":
+		return !self.routerFamilies().ipv6
+	}
+	return false
+}
+
 // A verified domain and the inputs that must still agree when a check returns.
 type mailDnsScope struct {
 	domain     string

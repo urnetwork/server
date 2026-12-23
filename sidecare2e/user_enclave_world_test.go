@@ -4,9 +4,10 @@
 // with `ur enclave` answered at the desk by the methods ur daemon registers (sidecar/cli/cmd_enclave_*.go, which is a
 // main package), and the desk's own egress acts.
 //
-// Three seams have an interface and no implementation in a release: the provision source with its egress host, the
-// broker's enclave authority, and the report of whether an enclave took untrusted input while offline. This world fills
-// them, so a case over it is no evidence of them.
+// Two seams have an interface and no implementation in a release: the provision source with its egress host, and the
+// report of whether an enclave took untrusted input while offline. This world fills them, and the broker's enclave
+// authority where a case does not install the deployment's own (installDeployment), so a case over it is no evidence of
+// what it fills.
 package sidecare2e
 
 import (
@@ -30,6 +31,8 @@ import (
 type userEncSource struct {
 	*userImportRoomSource
 	egress *sidecar.EnclaveEgress
+	// Take the egress acts' lookups off the desk's gate, which reserves no use of an act without one.
+	unregister []func()
 
 	stateLock sync.Mutex
 	// The network's exits by the names Dana gives them.
@@ -38,6 +41,8 @@ type userEncSource struct {
 	tookTainted bool
 	// How many mailboxes the network's indexer is quoted for, zero while none is offered.
 	mailboxCount int
+	// The shape of the indexer's room, empty for the rooms' own.
+	indexerShape string
 }
 
 var _ sidecar.EnclaveEgressHost = (*userEncSource)(nil)
@@ -60,7 +65,8 @@ func newUserEncSource(source *userImportRoomSource) (*userEncSource, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &userEncSource{userImportRoomSource: source, egress: egress, exits: map[string]sidecar.Id{}}, nil
+	return &userEncSource{userImportRoomSource: source, egress: egress, exits: map[string]sidecar.Id{},
+		unregister: []func(){filer.Register(), egress.Register()}}, nil
 }
 
 func (self *userEncSource) DeviceEgress() *sidecar.EnclaveEgress { return self.egress }
@@ -95,16 +101,27 @@ func (self *userEncSource) offerIndexer(mailboxCount int) {
 	self.mailboxCount = mailboxCount
 }
 
+// As offerIndexer, in a room of another shape than the agents' enclaves have here, at their price.
+func (self *userEncSource) offerIndexerIn(shape string, mailboxCount int) {
+	self.offerIndexer(mailboxCount)
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.indexerShape = shape
+}
+
 // See sidecar.EnclaveIndexerQuoteHost: the month and its reserve at the shape's price, which the balance covers.
 func (self *userEncSource) QuoteIndexer(ctx context.Context, _ sidecar.Id, reserveMonth bool) (sidecar.EnclaveIndexerQuote, error) {
 	self.stateLock.Lock()
-	mailboxCount := self.mailboxCount
+	mailboxCount, shape := self.mailboxCount, self.indexerShape
 	self.stateLock.Unlock()
 	if mailboxCount == 0 {
 		return sidecar.EnclaveIndexerQuote{}, sidecar.ErrEnclaveIndexerUnavailable
 	}
+	if shape == "" {
+		shape = self.enclaveSponsor.world.cathedral.Templates[0].ShapeId
+	}
 	hour := self.enclaveSponsor.world.hourNanoUsd()
-	quote := sidecar.EnclaveIndexerQuote{Tier: "team", Provider: sidecar.EnclaveProviderCathedral, Shape: self.enclaveSponsor.world.cathedral.Templates[0].ShapeId,
+	quote := sidecar.EnclaveIndexerQuote{Tier: "team", Provider: sidecar.EnclaveProviderCathedral, Shape: shape,
 		MailboxCount: mailboxCount, MonthlyNanoUsd: 730 * uint64(hour), HourNanoUsd: hour, ReserveOptOut: !reserveMonth, ReserveFunded: true, PinnedHost: true,
 		Disclosure: enclaveWorldDisclosure}
 	if reserveMonth {
@@ -135,6 +152,14 @@ func newUserEncSettings(name string) *userImportRoomWorldSettings {
 	return settings
 }
 
+// The shared fixture's model with a window that holds every tool of an enclave. An agent of a 32k window that names no
+// tools gets the small set, which has no bash (DESIGN-COMPUTE §7.4).
+func userEncWideModels() []*sidecar.InferManifestModel {
+	model := computetest.ScriptedManifestModel(computetest.ScriptedModelDefault)
+	model.ContextWindow = 256 * 1024
+	return []*sidecar.InferManifestModel{model}
+}
+
 // Runs a case over Dana's enclaves.
 func runUserEncWorld(t *testing.T, settings *userImportRoomWorldSettings, run func(ctx context.Context, t testing.TB, world *userEncWorld)) {
 	t.Helper()
@@ -145,6 +170,12 @@ func runUserEncWorld(t *testing.T, settings *userImportRoomWorldSettings, run fu
 			t.Fatalf("the desk's enclave egress: %v", err)
 		}
 		sources[source.device.Sidecar()] = made
+		for _, unregister := range made.unregister {
+			t.Cleanup(unregister)
+		}
+		if settings.Templates != nil {
+			return &userEncTemplateSource{EnclaveEgressHost: made, templateProvider: &templateProvider{EnclaveProvisionSource: made, host: settings.Templates, device: source.device.Sidecar().Identity().SidecarId}}
+		}
 		return made
 	}
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
@@ -418,6 +449,29 @@ func (self *userEncWorld) file(ctx context.Context, t testing.TB, name string) *
 	return read.File
 }
 
+// Why a case whose few letters draw on the mail meter alone leaves the money check out of its close.
+const userEncLetterMoney = "a few letters of a few hundred bytes are all the case moves; TIER-3 and MAIL-4 hold mail's draw to its ledger"
+
+// Keeps what one of Dana's devices showed as what, for the close. Each of private, by its kind, stands there and is for
+// her devices alone.
+func userEncShowed(closing *caseClose, device, what, shown string, private map[string]string) {
+	capture := closing.currentCapture()
+	closing.Screens().Showed(device, what, shown)
+	for kind, text := range private {
+		closing.Plant(capture, kind, text)
+		closing.Screens().Says(device, what, text)
+	}
+}
+
+// The room of an incarnation that served no agent, under the target it was made for.
+func (self *userEncWorld) madeRoom(made *enclaveRoom, target sidecar.EnclaveLifecycleTarget) *userImportRoom {
+	room := self.roomOf(made)
+	room.stateLock.Lock()
+	defer room.stateLock.Unlock()
+	room.target = target
+	return room
+}
+
 // The person's own cards of their enclaves, as their app lists them.
 func userEncCards(t testing.TB, app *sdk.Sidecar) map[string]*sidecar.EnclaveSummary {
 	t.Helper()
@@ -544,9 +598,9 @@ func (self *userEncEdge) passes(t testing.TB) (routed bool, open bool) {
 	return self.routed, slices.Contains(chains["output"], "accept")
 }
 
-// Has the desk and the phone reach the enclave over a relay that carries each link, as the overlay would. The desk's
-// SSH and the phone's management take evidence that Cathedral's rooms cannot give (sidecar/ssh_enclave_evidence.go
-// refuses them), so the room first moves to a measured machine of the reference provider's.
+// Has the desk and the phone reach the enclave over a relay that carries each link, as the overlay would. A case that
+// wants the session bound to evidence first moves the room to a measured machine of the reference provider's: one of
+// Cathedral's gives none, and its session rests on the room's host key alone (SCOPE-4).
 func (self *userEncWorld) reach(ctx context.Context, t testing.TB, room *userImportRoom, core *sidecar.Sidecar) *userTeeRelay {
 	t.Helper()
 	relay := &userTeeRelay{ctx: ctx, binding: room.binding, phoneId: core.Identity().SidecarId, enclave: room.room.guest.Sidecar().Identity().SidecarId}
@@ -821,7 +875,11 @@ func (self *userEncPhone) check(t testing.TB) {
 	}
 	for index, call := range self.model.Calls() {
 		if call.Err != nil {
-			t.Errorf("model call %d in the enclave: %v", index+1, call.Err)
+			asked := ""
+			if messages := call.Request.Messages; len(messages) != 0 {
+				asked = messages[len(messages)-1].Text()
+			}
+			t.Errorf("model call %d in the enclave: %v, asked %.500q", index+1, call.Err, asked)
 		}
 	}
 }

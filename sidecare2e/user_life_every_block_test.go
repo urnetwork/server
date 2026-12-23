@@ -44,6 +44,9 @@ type life6Work struct {
 	step func(ctx context.Context, index int) error
 
 	stateLock sync.Mutex
+	// when the newest try began, and whether it still runs
+	begunAt time.Time
+	trying  bool
 	// how many pieces were taken, and when the newest one that was had started
 	taken   int
 	takenAt time.Time
@@ -58,6 +61,11 @@ func (self *life6Work) run(ctx context.Context) {
 	defer tick.Stop()
 	for index := 0; ctx.Err() == nil; {
 		startedAt := time.Now()
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.begunAt, self.trying = startedAt, true
+		}()
 		err := self.step(ctx, index)
 		if ctx.Err() != nil {
 			return
@@ -65,6 +73,7 @@ func (self *life6Work) run(ctx context.Context) {
 		func() {
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
+			self.trying = false
 			if err == nil {
 				index += 1
 				self.taken, self.takenAt = self.taken+1, startedAt
@@ -86,11 +95,18 @@ func (self *life6Work) run(ctx context.Context) {
 	}
 }
 
-// How many tries the work has ended, whichever way, and when the newest piece that was taken had started.
-func (self *life6Work) progress() (tries int, takenAt time.Time) {
+// When the newest piece that was taken had begun.
+func (self *life6Work) newestTaken() time.Time {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	return self.taken + self.failed, self.takenAt
+	return self.takenAt
+}
+
+// Whether a try runs now or began after at.
+func (self *life6Work) triedSince(at time.Time) bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.trying || self.begunAt.After(at)
 }
 
 // The published page: its name, the key its visitor pins and what it answers.
@@ -273,15 +289,22 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 			t.Fatal(err)
 		}
 		mailSettings := *smoke.Mail.Mail
-		mailSettings.DeliveryTimeout = 10 * time.Second
+		// a sender waits minutes for the word on its message, which stands only once evs has it (RFC 5321 4.5.3.2.6)
+		mailSettings.DeliveryTimeout = time.Minute
 		mailSubject := func(index int) string { return fmt.Sprintf("Order %03d", index) }
 		mailed := 0
+		// how often a session ended between a message's last byte and the word on it, so that its sender sent it again
+		// and the mailbox may rightly hold both (§15.5)
+		cuts := map[int]int{}
 		deliver := func(ctx context.Context, index int) error {
 			message := worldMailMessageBytes(smoke.Mail.Sender, mailbox.Address, mailSubject(index), fmt.Sprintf("order-%03d@sender.example", index), smoke.Mail.Body)
 			err := world.DeliverMail(ctx, &WorldMailDelivery{Dns: mailDns, From: smoke.Mail.Sender, To: []string{mailbox.Address}, Message: message}, &mailSettings)
 			if err == nil {
 				mailed = index + 1
 				return nil
+			}
+			if mailCutAfterData(err) {
+				cuts[index] += 1
 			}
 			// a sender gives a message back to its writer on a permanent refusal
 			if reply := (&textproto.Error{}); errors.As(err, &reply) && 500 <= reply.Code {
@@ -376,7 +399,7 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 			defer cancel()
 			if err := s5Wait(phaseCtx, func() error {
 				for _, work := range works {
-					if _, takenAt := work.progress(); !takenAt.After(from) {
+					if !work.newestTaken().After(from) {
 						return fmt.Errorf("%s did not go on", work.name)
 					}
 				}
@@ -388,10 +411,6 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 		goesOn("before the update", time.Now())
 		for _, block := range world.blocks {
 			name := block.Name()
-			tries := make([]int, len(works))
-			for index, work := range works {
-				tries[index], _ = work.progress()
-			}
 			runs := block.RunCount()
 			if err := world.Stop(name); err != nil {
 				t.Fatalf("stop %s for its update: %v", name, err)
@@ -399,10 +418,12 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 			if name == WorldBlockEvs {
 				evs.run = newRelease
 			}
-			// everybody meets the network without it
+			// Everybody meets the network without it. A device's push waits for its service by itself, one begun as it
+			// stopped too, so what counts is a try that is still open or began since, not one that ended.
+			down := time.Now()
 			awaitPassiveVaultT3(t, ctx, "each person's work to be tried while "+name+" is updated", func(context.Context) (bool, error) {
-				for index, work := range works {
-					if now, _ := work.progress(); now < tries[index]+2 {
+				for _, work := range works {
+					if !work.triedSince(down) {
 						return false, nil
 					}
 				}
@@ -433,13 +454,19 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 			if err != nil || content.String() != pushText(index) || info.PushId != result.PushId || info.Version != result.PathVersion {
 				t.Errorf("%s reads %s as %q at %+v after the update, not as push %s: %v", reader.Name, pushPath(index), content.String(), info, result.PushId, err)
 			}
+			closing.Screens().Showed(reader.Name, pushPath(index), content.String())
 		}
 		if len(pushed) == 0 || mailed == 0 {
 			t.Fatalf("%d pushes and %d messages were taken", len(pushed), mailed)
 		}
-		if _, err := world.AwaitMailMessage(ctx, mailbox.Reader, mailbox.Mail, mailSubject(mailed-1), nil, smoke.Mail.Mail); err != nil {
+		newest, err := world.AwaitMailMessage(ctx, mailbox.Reader, mailbox.Mail, mailSubject(mailed-1), nil, smoke.Mail.Mail)
+		if err != nil {
 			t.Fatal(err)
 		}
+		if text := strings.TrimSpace(newest.Read.Text); text != strings.TrimSpace(smoke.Mail.Body) {
+			t.Errorf("the office reads its newest message as %q", text)
+		}
+		closing.Screens().Showed(mailbox.Reader.Name, "mail", newest.Read.Text)
 		listed := map[string]int{}
 		var after *sidecar.MailListCursor
 		for {
@@ -455,8 +482,8 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 			}
 		}
 		for index := range mailed {
-			if count := listed[mailSubject(index)]; count != 1 {
-				t.Errorf("%q was taken once and the mailbox holds it %d times", mailSubject(index), count)
+			if count := listed[mailSubject(index)]; count < 1 || 1+cuts[index] < count {
+				t.Errorf("%q was taken once, after %d sessions cut before their answer, and the mailbox holds it %d times", mailSubject(index), cuts[index], count)
 			}
 		}
 

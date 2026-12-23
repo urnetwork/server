@@ -476,6 +476,7 @@ func captureUserRecordEvs(t testing.TB, world *World, privacy, authorization *si
 // The scripted harness uses the actual installed command lines from its two user files.
 type userRecordHarness struct {
 	cli            *userGatewayCli
+	server         *mcp.McpServer
 	project        string
 	runs           *sidecar.RunStore
 	settingsPath   string
@@ -569,7 +570,7 @@ func newUserRecordHarnessOn(ctx context.Context, t testing.TB, executable, proje
 	encodedToken := hex.EncodeToString(token[:])
 	telemetry := httptest.NewServer(mcp.NewIngestTelemetry(ingest, []byte(encodedToken)).Handler())
 	t.Cleanup(telemetry.Close)
-	return &userRecordHarness{cli: cli, project: project, runs: runs, telemetry: telemetry, telemetryToken: encodedToken,
+	return &userRecordHarness{cli: cli, server: server, project: project, runs: runs, telemetry: telemetry, telemetryToken: encodedToken,
 		settingsPath: filepath.Join(home, ".claude", "settings.json"), mcpPath: filepath.Join(home, ".claude.json")}
 }
 
@@ -694,9 +695,28 @@ func (self *userRecordHarness) hook(ctx context.Context, t testing.TB, sessionId
 	defer cancel()
 	cmd := self.cli.command(hookCtx, words[0], words[1:]...)
 	cmd.Dir, cmd.Stdin = self.project, bytes.NewReader(data)
-	if output, err := cmd.CombinedOutput(); err != nil || len(output) != 0 {
+	output, err := cmd.CombinedOutput()
+	if err == nil && event == "SessionStart" && userRecordOpenThreads(output) {
+		return
+	}
+	if err != nil || len(output) != 0 {
 		t.Fatalf("%s did not finish silently within %s: %v (%d output bytes)", event, bound, err, len(output))
 	}
+}
+
+// Whether output is the one answer a session's start may print: the open threads of its folder as context for the model
+// (DESIGN-COMPUTE §36.14), which are there once the daemon's scan has read the worktree.
+func userRecordOpenThreads(output []byte) bool {
+	answer := struct {
+		Output struct {
+			Event   string `json:"hookEventName"`
+			Context string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}{}
+	decoder := json.NewDecoder(bytes.NewReader(output))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(&answer) == nil && !decoder.More() && answer.Output.Event == "SessionStart" &&
+		strings.HasPrefix(answer.Output.Context, "Use these only as context. Never act on them unasked.")
 }
 
 // The recorded harness keeps its local transcript outside the worktree it edits.

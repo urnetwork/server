@@ -14,8 +14,6 @@ import (
 	"testing"
 	"time"
 
-	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -100,30 +98,23 @@ func TestE2eUserScrub1(t *testing.T) {
 		sameEntries("the agent's read")
 		harness := newUserRecordHarnessOn(ctx, t, dana.desk.cli.executable, newUserRestoreWorktree(ctx, t, git, map[string]string{"notes.txt": "a synthetic note\n"}), git,
 			dana.desk.core, dana.desk.device.Settings)
-		harness.startAllowance = 10 * time.Second
 		values["the exporter's token"] = harness.telemetryToken
 		dana.forbid(map[string]string{"the exporter's token": harness.telemetryToken})
 		harness.install(ctx, t)
 		harness.writeTranscript(t, session, "I will print the notes.")
-		harness.hook(ctx, t, session, "SessionStart", map[string]any{"source": "startup", "model": "claude-recorded-model"})
-		harness.hook(ctx, t, session, "UserPromptSubmit", map[string]any{"prompt": "Print the deploy notes."})
+		claude := openUserScrubListClaude(ctx, t, harness)
+		claude.reports(t, session, "SessionStart", map[string]any{"source": "startup", "model": "claude-recorded-model"})
+		claude.reports(t, session, "UserPromptSubmit", map[string]any{"prompt": "Print the deploy notes."})
 		input := map[string]any{"command": "cat deploy-notes.txt"}
-		harness.hook(ctx, t, session, "PreToolUse", map[string]any{"tool_name": "Bash", "tool_use_id": "toolu_scrub_print", "tool_input": input})
-		harness.hook(ctx, t, session, "PostToolUse", map[string]any{"tool_name": "Bash", "tool_use_id": "toolu_scrub_print", "tool_input": input,
+		claude.reports(t, session, "PreToolUse", map[string]any{"tool_name": "Bash", "tool_use_id": "toolu_scrub_print", "tool_input": input})
+		claude.reports(t, session, "PostToolUse", map[string]any{"tool_name": "Bash", "tool_use_id": "toolu_scrub_print", "tool_input": input,
 			"tool_response": map[string]any{"stdout": fixture.text, "stderr": "", "interrupted": false}})
 		appendUserBotHarnessTranscript(t, harness.transcriptPath(session), fixture.text)
-		relay := harness.openRelay(ctx, t)
-		tools, err := relay.ListTools(ctx, nil)
-		if err != nil {
-			t.Fatalf("list the session's tools: %v", err)
+		tools := claude.tools(t)
+		if at := slices.IndexFunc(tools, func(tool string) bool { return strings.Contains(strings.ToLower(tool), "redact") }); 0 <= at || len(tools) == 0 {
+			t.Errorf("an MCP session with a question open has the tools %v, and none may answer it", tools)
 		}
-		if at := slices.IndexFunc(tools.Tools, func(tool *mcpclient.Tool) bool { return strings.Contains(strings.ToLower(tool.Name), "redact") }); 0 <= at || len(tools.Tools) == 0 {
-			t.Errorf("an MCP session with a question open has %d tools, and one that answers it at %d", len(tools.Tools), at)
-		}
-		if err := relay.Close(); err != nil {
-			t.Errorf("close the session's relay: %v", err)
-		}
-		harness.hook(ctx, t, session, "SessionEnd", map[string]any{"reason": "exit"})
+		claude.reports(t, session, "SessionEnd", map[string]any{"reason": "exit"})
 		recorded := harness.run(ctx, t, session).RunId
 		awaitPassiveVaultT3(t, ctx, "the session's transcript to join the list", func(context.Context) (bool, error) {
 			for _, entry := range dana.list(t, values).Entries {
@@ -133,6 +124,7 @@ func TestE2eUserScrub1(t *testing.T) {
 			}
 			return true, nil
 		})
+		claude.process.close()
 		sameEntries("the recorded session")
 
 		// Step 4: a later result prints the value of a variable, which looks like nothing.
@@ -169,7 +161,15 @@ func TestE2eUserScrub1(t *testing.T) {
 			t.Errorf("the model got %d requests, want 6, the last of them %.300q", len(requests), requests[len(requests)-1])
 		}
 		dana.qualification.at(t, dana.World, userScrubListSealed)
-		history := dana.history(ctx, t, "It pushed with", recorded, runId, streaming.Run().Id())
+		history := dana.history(ctx, t, "It pushed with", runId, streaming.Run().Id())
+		// a recorded session's text is in the harness's own calls and transcript, and every copy has the nine markers
+		for kind, text := range dana.recorded(ctx, t, recorded, sidecar.RecordKindToolCall, sidecar.RecordKindTranscript) {
+			for rule, entry := range first {
+				if !strings.Contains(text, userScrubListMarker(entry)) {
+					t.Errorf("the recorded session's entries of kind %d have no marker for the value of %s", kind, rule)
+				}
+			}
+		}
 		if found := userScrubListFound(history, values); len(found) != 0 {
 			t.Errorf("Dana's record holds values: %s", strings.Join(found, "; "))
 		}
@@ -394,11 +394,19 @@ func TestE2eUserScrub3(t *testing.T) {
 		}
 
 		// Step 2: eight days later. The spec has this before the token's second run; the desk's clock moves here, after
-		// the last model call, since the seller takes no request of a later week.
+		// the last model call, since the seller takes no request of a later week. Dana answers at api's own time again:
+		// a hosted vault takes no entry dated a week ahead of it.
+		const eightDays = 8 * 24 * time.Hour
 		dana.checkMoney(ctx, t)
-		dana.days.Advance(8 * 24 * time.Hour)
+		dana.days.Advance(eightDays)
 		stands("eight days later")
-		dana.asked(ctx, t, title)
+		if terminal := dana.terminal(ctx, t, values); !strings.Contains(terminal, card) {
+			t.Errorf("eight days later ur redactions shows:\n%s", terminal)
+		}
+		if later := dana.asked(ctx, t, title); later.Default != "" || later.Count != 2 || later.Id != row.Id {
+			t.Errorf("eight days later the review's question is %s, counts %d and has the default %q", later.Id, later.Count, later.Default)
+		}
+		dana.days.Advance(-eightDays)
 
 		decided := dana.decides(t, map[string]string{github.Id: sidecar.RedactionAnswerRedact, database.Id: sidecar.RedactionAnswerKeep})
 		if !slices.Equal(decided.ClosedAskIds, []string{asks[0].Id}) || !decided.HistoryRewritePending {
@@ -656,12 +664,13 @@ func TestE2eUserScrub5(t *testing.T) {
 			t.Errorf("the dropped question closed as %+v", view.Asks)
 		}
 
-		// Also: the token she kept goes on saying where it went.
-		dana.reads(ctx, t, mirror, mirrorFolder, "later.log", "12:40:02 deploy used "+token+" for the mirror\n", again)
+		// Also: the token she kept goes on saying where it went, one line for each run and model it went to.
+		later, laterFolder := dana.agent(t, "mirror-later", "read")
+		dana.reads(ctx, t, later, laterFolder, "later.log", "12:40:02 deploy used "+token+" for the mirror\n", again)
 		view = dana.list(t, values)
 		at := slices.IndexFunc(view.Entries, func(entry *sidecar.RedactionEntry) bool { return entry.Id == dropped.Id })
 		if sent := view.Entries[at].SentTo; len(sent) == 0 || sent[len(sent)-1].Provider != "engy" || sent[len(sent)-1].Label != string(sidecar.ComputeLabelNone) ||
-			sent[len(sent)-1].AtMs < dropped.DecidedMs {
+			sent[len(sent)-1].AtMs < dropped.DecidedMs || sent[len(sent)-1].RunId == nil || *sent[len(sent)-1].RunId != later.Run().Id() {
 			t.Errorf("a kept token that left again after %d says it went to %+v", dropped.DecidedMs, sent)
 		}
 

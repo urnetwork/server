@@ -29,8 +29,10 @@ import (
 // overwrote and a repo he deleted each leave the count on their own clock, and the hour after returns their credits.
 func TestE2eUserTier26(t *testing.T) {
 	requireUserSdkFixture(t)
-	closing := newTierWholeClose(t, "TIER-26", false)
 	qualification := readTierQualification(t, "TIER-26", "default", 1)
+	// after the close, whose findings withhold it
+	t.Cleanup(func() { qualification.finish(t) })
+	closing := newTierWholeClose(t, "TIER-26", false)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 		defer cancel()
@@ -77,7 +79,7 @@ func TestE2eUserTier26(t *testing.T) {
 			return body
 		}
 		keptPath, modelPath := world.path(tierReserveStored, "library"), world.path(tierReserveStored, "cache")
-		var kept, model []byte
+		var kept, replacedModel, model []byte
 		added(repo.RepoId(), func() { kept = upload(repo, tierReserveStored, keptPath, 40, "") })
 		type retainedBytes struct {
 			what     string
@@ -91,7 +93,9 @@ func TestE2eUserTier26(t *testing.T) {
 			gone, uncounted time.Duration
 		}
 		replaced := &retainedBytes{what: "the overwritten version", repoId: repo.RepoId(), goneBy: 2 * time.Hour,
-			segments: added(repo.RepoId(), func() { upload(repo, tierReserveDeleted, modelPath, 20, sidecar.EvsVersioningOff) })}
+			segments: added(repo.RepoId(), func() {
+				replacedModel = upload(repo, tierReserveDeleted, modelPath, 20, sidecar.EvsVersioningOff)
+			})}
 		deleted := &retainedBytes{what: "the deleted repo", repoId: archive.RepoId(), staysTo: 7 * 24 * time.Hour, goneBy: 8*24*time.Hour + time.Hour,
 			segments: added(archive.RepoId(), func() { upload(archive, tierReserveDeleted, world.path(tierReserveDeleted, "archive"), 30, "") })}
 		lost := &retainedBytes{what: "the unadopted upload", repoId: repo.RepoId(), staysTo: 49 * time.Hour, goneBy: 75 * time.Hour, acted: world.clock.Now()}
@@ -225,17 +229,18 @@ func TestE2eUserTier26(t *testing.T) {
 			network: network.T3Network, client: laptop.Follower().Client(),
 			deviceNames: tierReserveDevices(map[string]*sidecar.Sidecar{"Sam's laptop": laptop.Sidecar(), "Sam's phone": phone.app.Core()}),
 			files: []*caseRepoFile{
-				tierReserveFile(repo, keptPath, "Sam's laptop", kept), tierReserveFile(repo, modelPath, "Sam's laptop", model),
+				tierReserveFile(repo, keptPath, "Sam's laptop", len(kept)),
+				// the version he replaced stands in the path's history, its content gone (DESIGN owner decision 161)
+				tierReserveFile(repo, modelPath, "Sam's laptop", len(replacedModel), len(model)),
 			},
-			// what he uploaded and no longer has: the model's first version, the archive and the upload no push adopted
-			draws: map[string]int64{sidecar.QuotaMeterEvs: (20 + 30 + 10) * tierReserveGb},
+			// what he uploaded that no file of his holds: the archive and the upload no push adopted
+			draws: map[string]int64{sidecar.QuotaMeterEvs: (30 + 10) * tierReserveGb},
 			statements: []string{
 				"sidecar_admit by Sam's laptop", "repo_create by Sam's laptop", "repo_create by Sam's laptop", "repo_delete by Sam's laptop",
 			},
 		})
 		closing.finish(ctx, t)
 	})
-	qualification.finish(t)
 }
 
 // TIER-27. Dana's 30 GB go through on 2 credits, but her agents spend them before the hour sets the retention aside:
@@ -449,7 +454,7 @@ func TestE2eUserTier27(t *testing.T) {
 			network: network.T3Network, client: device.Follower().Client(),
 			deviceNames: tierReserveDevices(map[string]*sidecar.Sidecar{"Dana's laptop": device.Sidecar(), "Dana's phone": phone.app.Core()}),
 			files: []*caseRepoFile{
-				tierReserveFile(folder, notesPath, "Dana's laptop", notes), tierReserveFile(folder, photosPath, "Dana's laptop", photos),
+				tierReserveFile(folder, notesPath, "Dana's laptop", len(notes)), tierReserveFile(folder, photosPath, "Dana's laptop", len(photos)),
 			},
 			// the two films git pushed
 			draws: map[string]int64{sidecar.QuotaMeterEvs: int64(len(film) + len(sequel))},
@@ -474,8 +479,10 @@ func TestE2eUserTier27Wizard(t *testing.T) {
 // Cleo's upload she sees Ask your admin, and the Owner and the Billing admin are asked.
 func TestE2eUserTier28(t *testing.T) {
 	requireUserSdkFixture(t)
-	closing := newTierWholeClose(t, "TIER-28", false)
 	qualification := readTierQualification(t, "TIER-28", "default", 1)
+	// after the close, whose findings withhold it
+	t.Cleanup(func() { qualification.finish(t) })
+	closing := newTierWholeClose(t, "TIER-28", false)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 		defer cancel()
@@ -531,7 +538,7 @@ func TestE2eUserTier28(t *testing.T) {
 				t.Fatalf("%s uploads 50 GB: %+v, %v", device.Name, written, err)
 			}
 			reports[path] = body
-			reportFiles = append(reportFiles, tierReserveFile(repo, path, memberNames[device.Name], body))
+			reportFiles = append(reportFiles, tierReserveFile(repo, path, memberNames[device.Name], len(body)))
 		}
 		stored := world.awaitStored(ctx, team.NetworkId)
 		hour := world.nextHour(ctx, team.NetworkId)
@@ -644,16 +651,17 @@ func TestE2eUserTier28(t *testing.T) {
 		})
 		closing.finish(ctx, t)
 	})
-	qualification.finish(t)
 }
 
 // TIER-29. Dana holds 120 GB and mail-indexer's month: her phone and her terminal show both reserves and why, and a
 // 40 GB copy says once what it sets aside before anything leaves her laptop, where a 10 GB copy says nothing.
 func TestE2eUserTier29(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := readTierQualification(t, "TIER-29", "default", 1)
+	// after the close, whose findings withhold it
+	t.Cleanup(func() { qualification.finish(t) })
 	closing := newTierWholeClose(t, "TIER-29", false)
 	git := requireTierReserveGit(t)
-	qualification := readTierQualification(t, "TIER-29", "default", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 		defer cancel()
@@ -785,5 +793,4 @@ func TestE2eUserTier29(t *testing.T) {
 		})
 		closing.finish(ctx, t)
 	})
-	qualification.finish(t)
 }

@@ -336,7 +336,9 @@ func TestCredentialMintingRoutesAreAdminRoutes(t *testing.T) {
 		"POST /network/remove-clients": routeAccessNetwork,
 		"POST /network/auth-keys":      routeAccessNetwork,
 		// a team's SCIM bearer, with which its IdP denies members (§7.6; QD-828)
-		"POST /network/scim-token":         routeAccessNetwork,
+		"POST /network/scim-token": routeAccessNetwork,
+		// whether a team signs in only through its IdP (§7.6)
+		"POST /network/sso-required":       routeAccessNetwork,
 		"POST /auth/code-create":           routeAccessNetwork,
 		"POST /auth/add-auth":              routeAccessNetwork,
 		"POST /auth/remove-auth":           routeAccessNetwork,
@@ -642,25 +644,29 @@ func TestForwardOnlyTokenRoutes(t *testing.T) {
 // §21.16's routes take their classes (ABUSE-M5-11, ABUSE-M5-12), checked
 // through their gates with the handler stubbed: the report route is Public and
 // reads no credential; the cases and appeal routes refuse every client token,
-// the appeal one never taking one at all; status serves a client token and the
-// network's own credential, and is the one /abuse/ route a sidecar's
-// strict_exp token reaches, the rest refusing it; the staff route is Public,
+// the appeal one never taking one at all; status and a person's mail report
+// serve a client token and the network's own credential at this gate, and are
+// the two /abuse/ routes a sidecar's strict_exp token reaches, the rest
+// refusing it; the staff route is Public,
 // its own bearer checked by its handler alone.
 func TestAbuseRoutesTakeTheirClasses(t *testing.T) {
 	want := map[string]routeAccess{
-		"POST /abuse/report": routeAccessPublic,
-		"GET /abuse/cases":   routeAccessNetwork,
-		"POST /abuse/appeal": routeAccessNetwork,
-		"GET /abuse/status":  routeAccessClient,
-		"POST /abuse/action": routeAccessPublic,
+		"POST /abuse/report":      routeAccessPublic,
+		"POST /abuse/mail-report": routeAccessClient,
+		"GET /abuse/cases":        routeAccessNetwork,
+		"POST /abuse/appeal":      routeAccessNetwork,
+		"GET /abuse/status":       routeAccessClient,
+		"POST /abuse/action":      routeAccessPublic,
 	}
 	for key, access := range want {
 		if routeAccessByRoute[key] != access {
 			t.Fatalf("%s is class %d, want %d", key, routeAccessByRoute[key], access)
 		}
 	}
-	if !strictExpRoutes["GET /abuse/status"] || forwardOnlyRoutes["GET /abuse/status"] {
-		t.Fatal("GET /abuse/status is off the strict_exp allowlist, or on the forwarding one")
+	for _, key := range []string{"GET /abuse/status", "POST /abuse/mail-report"} {
+		if !strictExpRoutes[key] || forwardOnlyRoutes[key] {
+			t.Fatalf("%s is off the strict_exp allowlist, or on the forwarding one", key)
+		}
 	}
 	if routePermissionFor("GET /abuse/cases") != model.RolePermissionRead || routePermissionFor("POST /abuse/appeal") != model.RolePermissionAdmin {
 		t.Fatal("the abuse routes ask the wrong permissions of a member's role")
@@ -686,7 +692,7 @@ func TestAbuseRoutesTakeTheirClasses(t *testing.T) {
 	for key := range want {
 		w, reached := serveStubbed(byKey(key), "Bearer "+strict.strictToken, nil)
 		switch key {
-		case "GET /abuse/status":
+		case "GET /abuse/status", "POST /abuse/mail-report":
 			if !reached || w.Code != http.StatusOK {
 				t.Errorf("%s: a strict_exp token got %d, handler ran = %t; want the handler", key, w.Code, reached)
 			}

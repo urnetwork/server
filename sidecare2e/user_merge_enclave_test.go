@@ -30,8 +30,8 @@ type merge16Mate struct {
 	path   string
 }
 
-// Opens the Team with Dana's desk as its Owner's and Ben as a member. The Team saves no policy document: under one the
-// daemon takes nobody for the management of an enclave's agents (user_enclave_household_test.go).
+// Opens the Team with Dana's desk as its Owner's and Ben as a member, and saves the rule that lets a member create an
+// enclave.
 func (self *merge16Mate) open(ctx context.Context, t testing.TB, world *computeLedgerWorld, configure func(string, *sidecar.SidecarSettings)) (*WorldNetwork, string) {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
@@ -43,6 +43,13 @@ func (self *merge16Mate) open(ctx context.Context, t testing.TB, world *computeL
 		world.FailProgress(t, "create the Team", err, nil)
 	}
 	owner := team.Owner.Devices()[0]
+	pin, err := team.SaveAclPolicy(ctx, owner, teamEnclavesPolicy(t, owner.Follower().Client().State()))
+	if err != nil {
+		t.Fatalf("let the Team's members create enclaves: %v", err)
+	}
+	if _, err := owner.Follower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+		t.Fatal(err)
+	}
 	_, self.laptop = enrollUserTeam4Member(ctx, t, world.World, team, owner, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER)
 	world.awaitApiProjection(ctx, owner)
 	return &WorldNetwork{T3Network: team.T3Network, Clients: []*sidecart3.T3Device{owner}}, strings.TrimPrefix(team.Owner.Root, "Bearer ")
@@ -73,7 +80,7 @@ func TestE2eUserMerge16(t *testing.T) {
 	qualification := newUserVariantRun(t, "MERGE-16", "default")
 	mate := &merge16Mate{}
 	settings := newUserEncSettings("merge16")
-	settings.Measured, settings.Timeout, settings.Person = newUserTeeEnclaves(t), 9*time.Minute, mate.open
+	settings.Timeout, settings.Person, settings.SignsAgents = 9*time.Minute, mate.open, true
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
 			name    = "studio"
@@ -110,22 +117,44 @@ func TestE2eUserMerge16(t *testing.T) {
 		}
 		world.requireSignsNothing(ctx, t, guest)
 		world.openEdge(ctx, t, room)
-		world.measure(ctx, t, room)
-		phone := world.manage(ctx, t, room, name)
-		reader := phone.launch(ctx, t, "reader")
+		// A Team has a policy document, and under one no device manages an enclave's agents (sshDeviceGrant.authorized), so
+		// these are the enclave's own. One asks who works on what and one reads the files, as a file read in an enclave that
+		// reaches out always leaves its run untrusted.
+		agent := func(name, tool string) *attachAgent {
+			t.Helper()
+			return startAttachAgent(ctx, t, guest, room.model.ScriptedModel, sidecar.HarnessProfileEnclave, name, tool)
+		}
+		readers := map[string]*attachAgent{sidecar.AgentToolList: agent("reader", sidecar.AgentToolList), sidecar.HarnessToolEvsRead: agent("files", sidecar.HarnessToolEvsRead)}
+		inside, err := guest.Harness()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ends := make(chan *sidecar.HarnessEvent, 64)
+		defer inside.Subscribe(func(event *sidecar.HarnessEvent) {
+			if event.Type == sidecar.HarnessEventToolExecutionEnd {
+				select {
+				case ends <- event:
+				case <-ctx.Done():
+				}
+			}
+		})()
 		looks := 0
 		look := func(tool string, args map[string]any) *userToolCall {
 			t.Helper()
 			looks += 1
 			id := fmt.Sprintf("look-%d", looks)
-			ask := "See what is said of the work, take " + id + "."
-			if err := phone.model.Script(
-				parDeskCalls(&computetest.ScriptedMatch{UserText: ask}, parDeskCall(t, id, tool, args)),
-				parDeskText(&computetest.ScriptedMatch{ToolCallId: id}, "That is all."),
-			); err != nil {
-				t.Fatal(err)
+			answers := readers[tool].work(ctx, t, "See what is said of the work, take "+id+".", parDeskCall(t, id, tool, args))
+			read := &userToolCall{name: tool, text: answers[id]}
+			for ended := ""; ended != id; {
+				select {
+				case event := <-ends:
+					event.Decode("toolCallId", &ended)
+					event.Decode("isError", &read.failed)
+				case <-ctx.Done():
+					t.Fatalf("the enclave's %s never ended: %v", tool, ctx.Err())
+				}
 			}
-			return phone.ask(ctx, t, reader, ask).call(t, id)
+			return read
 		}
 		scribe := desk.newAgent(ctx, "scribe", sidecar.AgentToolWorkPlan, sidecar.CalendarToolList, sidecar.AgentToolSummary)
 		path := sidecar.AgentSummaryPath(sidecar.AgentName(scribe.Name()))
@@ -164,7 +193,7 @@ func TestE2eUserMerge16(t *testing.T) {
 				t.Errorf("the enclave's %s reads Dana's summary as %s", tool, read.text)
 			}
 		}
-		if phone.run(t, reader).Tainted() {
+		if readers[sidecar.AgentToolList].agent.Run().Tainted() {
 			t.Error("Dana's own summary tainted the enclave's run")
 		}
 
@@ -243,17 +272,21 @@ func TestE2eUserMerge16(t *testing.T) {
 			return userEncReleasedThere(step, room, agentsRepoId, path)
 		})
 		userEncRestartVaults(t, world.World, qualification)
+		later := agent("later", sidecar.AgentToolList)
+		if later.agent.Run().Tainted() {
+			t.Error("an agent that has read nothing starts untrusted")
+		}
+		readers[sidecar.AgentToolList] = later
 		for _, tool := range views {
 			if read := look(tool, argumentsOf(tool, include)); read.failed || !strings.Contains(read.text, "lovage canary") {
 				t.Errorf("the enclave's %s reads the released summary as %s", tool, read.text)
 			}
 		}
-		if !phone.run(t, reader).Tainted() {
+		if !later.agent.Run().Tainted() {
 			t.Error("the released words of a tainted run left the enclave's run untainted")
 		}
 
 		requireNoMerge16Switch(t, world.phone.app)
-		phone.check(t)
 		world.requirePrivate(t, map[string]string{"MERGE-16 invitation": "hyssop canary", "MERGE-16 clean summary": "sorrel canary",
 			"MERGE-16 tainted summary": "lovage canary", "MERGE-16 other member's summary": "borage canary"})
 		qualification.Complete()

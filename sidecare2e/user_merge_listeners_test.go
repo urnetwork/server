@@ -82,7 +82,7 @@ func TestE2eUserMerge17(t *testing.T) {
 			t.Errorf("ur listeners hide <port>: %s", output)
 		}
 		merge17Await(ctx, t, desktop, "one hidden port", "", merge17SitePort)
-		if view := merge17Discovery(ctx, t, laptop); view.HiddenDevice || !slices.Equal(view.Hides, []string{fmt.Sprintf("%d", merge17NotesPort)}) {
+		if view := merge17Discovery(ctx, t, laptop); view.HiddenDevice || !slices.Equal(view.Hides, []string{fmt.Sprintf("tcp/%d", merge17NotesPort)}) {
 			t.Errorf("one hidden port hid more: device %t, %v", view.HiddenDevice, view.Hides)
 		}
 		qualification.checkpoint(t, world.world)
@@ -212,7 +212,11 @@ func newMerge17Computer(ctx context.Context, t testing.TB, peer *itBridgeDevice,
 	if err != nil {
 		t.Fatalf("%s's listeners: %v", name, err)
 	}
+	// a viewer asks a host that publishes nothing, as a hidden device's, again after an hour
+	settings := sidecar.DefaultBridgeDiscoverySettings()
+	settings.NotServingRetryInterval = time.Second
 	discovery, remove := attachItBridgeDiscovery(t, peer, &sidecar.BridgeDiscoveryArgs{
+		Settings:     settings,
 		HostLabel:    func() string { return name },
 		Listed:       func() []*sidecar.BridgeDiscoveryListedEntry { return listeners.ListedSet().DiscoveryEntries() },
 		HidesChanged: listeners.HideSetChanged,
@@ -334,7 +338,10 @@ func merge17Discovery(ctx context.Context, t testing.TB, computer *merge17Comput
 // list withheld as withheld says.
 func merge17Await(ctx context.Context, t testing.TB, desktop *merge17Computer, step string, withheld string, ports ...uint16) {
 	t.Helper()
-	if err := s5Wait(ctx, func() error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	var seen error
+	check := func() error {
 		list, err := merge17Json[sidecar.ListenersAppList](ctx, desktop, "listeners", "--json", "--device="+merge17Laptop)
 		if err != nil {
 			return err
@@ -367,8 +374,16 @@ func merge17Await(ctx context.Context, t testing.TB, desktop *merge17Computer, s
 			return fmt.Errorf("the desktop discovers %v", found)
 		}
 		return nil
+	}
+	if err := s5Wait(ctx, func() error {
+		err := check()
+		if ctx.Err() == nil {
+			// a command the end of the wait stopped says nothing of the views
+			seen = err
+		}
+		return err
 	}); err != nil {
-		t.Fatalf("%s, want ports %v in both of the desktop's views: %v", step, ports, err)
+		t.Fatalf("%s, want ports %v in both of the desktop's views: %v: %v", step, ports, err, seen)
 	}
 }
 

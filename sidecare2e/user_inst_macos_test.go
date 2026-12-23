@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -45,11 +46,12 @@ rm /tmp/ur.tar.gz`
 	userOffMacSign = `cd "$1" && find . -type f -exec sha256sum {} + | LC_ALL=C sort -k 2`
 )
 
-// The release with a Mac's bundle whose ur takes a Mac's folders and a LaunchAgent.
+// The release with a Mac's bundle whose ur takes a Mac's folders and a LaunchAgent, and has the extension's id, so that
+// it writes the manifests of Chromium's browsers.
 func userOffMacRelease(t *testing.T, kit *releaseKit) *computetest.FakeRelease {
 	t.Helper()
 	return kit.promote(t, kit.release(t, releaseKitFirst, func(args *computetest.FakeReleaseArgs) {
-		program, err := kit.Ur.Program(&computetest.FakeReleaseUrArgs{Version: args.Version, Pair: args.Pair, Goos: "darwin"})
+		program, err := kit.Ur.Program(&computetest.FakeReleaseUrArgs{Version: args.Version, Pair: args.Pair, Goos: "darwin", ChromeIds: []string{userDocExtension}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -117,6 +119,7 @@ func (self *userOffComputer) MacAsked(t testing.TB, from int) []string {
 // where the receipt lists one of ur's.
 func TestE2eUserInst15(t *testing.T) {
 	run := newUserVariantRun(t, "INST-15", "default")
+	newCaseClose(t, "INST-15", nil)
 	kit := newReleaseKit(t, 115)
 	release := userOffMacRelease(t, kit)
 	e2eTestEnv().Run(t, func(tb testing.TB) {
@@ -126,6 +129,7 @@ func TestE2eUserInst15(t *testing.T) {
 		defer cancel()
 		world.SignUp(ctx, tb)
 		world.OpenDevices(ctx, tb)
+		world.WriteNote(ctx, tb, privacy)
 		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
 
 		folder := userOffMacLib + "/" + release.Version
@@ -171,15 +175,20 @@ func TestE2eUserInst15(t *testing.T) {
 			}
 			support := on.Home() + "/Library/Application Support"
 			launcher := on.State() + "/native-host/ur-native-host"
-			manifests := []string{}
-			for _, browser := range []string{"/Google/Chrome", "/BraveSoftware/Brave-Browser", "/Mozilla"} {
-				manifests = append(manifests, on.PutManifest(tb, support+browser+"/NativeMessagingHosts", launcher))
+			// ur's own, and Firefox's, which ur writes none for yet
+			manifests := []string{on.PutManifest(tb, support+"/Mozilla/NativeMessagingHosts", launcher)}
+			for _, browser := range []string{"/Google/Chrome", "/Chromium", "/Microsoft Edge", "/BraveSoftware/Brave-Browser"} {
+				name := support + browser + "/NativeMessagingHosts/network.ur.ur.json"
+				if data, err := on.ReadFile(name); err != nil || !strings.Contains(string(data), `"`+launcher+`"`) {
+					tb.Fatalf("%s: ur install-daemon wrote no manifest at %s: %v\n%s", on.Name, name, err, data)
+				}
+				manifests = append(manifests, name)
 			}
-			other := on.PutManifest(tb, support+"/Chromium/NativeMessagingHosts", "/opt/other/native-host/ur-native-host")
+			other := on.PutManifest(tb, support+"/Vivaldi/NativeMessagingHosts", "/opt/other/native-host/ur-native-host")
 			on.AwaitListed(ctx, tb, true)
 			started, steps := len(on.Execs()), len(on.RootSteps())
 
-			screen := on.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, userOffAnswer{userOffRemoveQuestion, "y"}, userOffAnswer{userOffDataQuestion, ""})
+			screen := on.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, userOffAnswer{Asked: userOffRemoveQuestion, Typed: "y"}, userOffAnswer{Asked: userOffDataQuestion, Typed: ""})
 			asked := on.MacAsked(tb, started)
 			tb.Logf("%s:\n%s\nasked: %q", on.Name, screen, asked)
 			plan, rest, _ := strings.Cut(screen, userOffRemoveQuestion)
@@ -218,7 +227,7 @@ func TestE2eUserInst15(t *testing.T) {
 			requireUserOffOwn(tb, on, userOffClaudeFiles...)
 			_, gone, _ := strings.Cut(rest, "\nRemoved:\n")
 			gone, kept, _ := strings.Cut(gone, "\nKept:\n")
-			for _, words := range test.gone {
+			for _, words := range slices.Concat(test.gone, manifests) {
 				if !slices.Contains(strings.Split(gone, "\n"), "  "+words) {
 					tb.Errorf("%s: the summary does not say %q went:\n%s", on.Name, words, rest)
 				}
@@ -227,7 +236,8 @@ func TestE2eUserInst15(t *testing.T) {
 				tb.Errorf("%s: the summary does not name the data kept:\n%s", on.Name, rest)
 			}
 			on.AwaitListed(ctx, tb, false)
-			on.RequireLive(tb)
+			on.AwaitShown(ctx, tb, sdk.SidecarDeviceLive)
+			on.Showed("uninstall.sh", screen, test.plan, on.State()+" (")
 			if tb.Failed() {
 				tb.FailNow()
 			}
@@ -235,7 +245,7 @@ func TestE2eUserInst15(t *testing.T) {
 
 		requireUserOffMacUnverified(ctx, tb, world)
 		requireUserOffMacChanged(ctx, tb, world)
-		privacy.Check(ctx, tb)
+		world.Finish(ctx, tb, privacy)
 		run.Complete()
 	})
 }
@@ -259,6 +269,7 @@ func requireUserOffMacUnverified(ctx context.Context, t testing.TB, world *userO
 		if changes := userOffChanges(before, userOffTree(t, on)); len(changes) != 0 || len(on.RootSteps()) != steps || len(on.UrRan(started)) != 0 {
 			t.Errorf("%s: a bundle nobody can vouch for was run or changed: %q", on.Name, changes)
 		}
+		on.Showed("uninstall.sh", screen, "Its URnetwork signature did not verify.")
 	}
 }
 
@@ -284,7 +295,7 @@ func requireUserOffMacChanged(ctx context.Context, t testing.TB, world *userOffW
 		}
 	}
 	steps := len(on.RootSteps())
-	screen := on.At(ctx, t, 0, []string{"/bin/sh", "-c", userOffUninstall}, userOffAnswer{userOffRemoveQuestion, "y"})
+	screen := on.At(ctx, t, 0, []string{"/bin/sh", "-c", userOffUninstall}, userOffAnswer{Asked: userOffRemoveQuestion, Typed: "y"})
 	t.Logf("%s:\n%s", on.Name, screen)
 	for _, words := range []string{"(installed by the .pkg " + userOffMacProduct + ")", "Remove " + notice + ".", remote + " is not URnetwork's: left alone."} {
 		if !strings.Contains(screen, words) {
@@ -301,4 +312,5 @@ func requireUserOffMacChanged(ctx context.Context, t testing.TB, world *userOffW
 	if on.Exists(userOffMacLib) || on.Exists(receipt) {
 		t.Errorf("%s: ur's folder or its receipt is still there", on.Name)
 	}
+	on.Showed("uninstall.sh", screen, remote+" is not URnetwork's: left alone.")
 }

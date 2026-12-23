@@ -4,9 +4,8 @@
 // enclave in her own cloud. What the hosted stores hold of each thread is a sealed entry with its writer, a padded size and
 // a time, the Team's Admin lists nothing of it, and the folders her laptop reads are the ones she added herself.
 //
-// Not here: the enclave's end check does not read the repository in its agents' container (harness_thread_check.go goes by
-// the workspace's folder on the device, and a container's has none), so its run files its work with thread_file, and what an
-// enclave's own scan finds is TestE2eUserThr16EnclaveScan's.
+// The enclave here files its own work with thread_file. What its end check finds in its agents' container, and what Dana does
+// with that from her laptop, is TestE2eUserThr16EnclaveScan's (user_thr16_enclave_test.go).
 package sidecare2e
 
 import (
@@ -34,7 +33,7 @@ import (
 const (
 	thr16Refused  = "choose one folder below the disk root, other than the home folder"
 	thr16Person   = "no harness process among its ancestors"
-	thr16Terminal = "nothing changed: this needs a terminal"
+	thr16Terminal = "this needs a terminal"
 	thr16Asks     = "Watch this folder for open work?"
 )
 
@@ -86,7 +85,7 @@ func openThr16Work(ctx context.Context, t testing.TB, desk *dueDesk, team *thr16
 	self := &thr16Work{desk: desk, team: team, host: openThrFolderHost(t, "dana"), name: "invoices-" + word("the repository's name"),
 		branch: "vat-" + word("the branch's name"), file: "settings-" + word("the file's path") + ".env", secret: word("the secret in the uncommitted file"),
 		cloudBranch: "totals-" + word("the enclave's branch"), cloudTitle: "Totals by month " + word("the enclave's title"),
-		cloudQuestion: "Should the old totals go, " + word("the enclave's question") + "?",
+		cloudQuestion: "Should I drop the old totals, " + word("the enclave's question") + "?",
 		laptopId:      desk.laptop.Sidecar().Identity().SidecarId, cloudId: desk.build.Sidecar().Identity().SidecarId}
 	if err := self.host.AddRepository(ctx, &computetest.FakeGitRepositoryArgs{Owner: "dana", Name: self.name, Private: true,
 		Files: map[string]string{"README.md": "Invoices, one a line.\n"}}); err != nil {
@@ -116,16 +115,22 @@ func (self *thr16Work) entries(ctx context.Context, t testing.TB, runId sidecar.
 			t.Fatalf("land the run's record: %v", err)
 		}
 	}
-	reader := desk.phoneRecord.Reader()
-	if err := reader.Sync(ctx, desk.vaultId); err != nil {
+	return thr16Entries(ctx, t, desk.phoneRecord, desk.vaultId, runId, self.secret)
+}
+
+// The threads a run filed, as the device of record reads them in Dana's vault. No entry there may hold secret.
+func thr16Entries(ctx context.Context, t testing.TB, record *sidecar.SidecarRecord, vaultId sidecar.Id, runId sidecar.Id, secret string) []*thr16Entry {
+	t.Helper()
+	reader := record.Reader()
+	if err := reader.Sync(ctx, vaultId); err != nil {
 		t.Fatalf("read Dana's vault on her phone: %v", err)
 	}
-	if _, err := reader.FetchBodies(ctx, desk.vaultId, nil); err != nil {
+	if _, err := reader.FetchBodies(ctx, vaultId, nil); err != nil {
 		t.Fatalf("open the vault on Dana's phone: %v", err)
 	}
 	threads := []*thr16Entry{}
-	for _, entry := range reader.Entries(desk.vaultId) {
-		if bytes.Contains(entry.Body, []byte(self.secret)) {
+	for _, entry := range reader.Entries(vaultId) {
+		if bytes.Contains(entry.Body, []byte(secret)) {
 			t.Errorf("an entry of kind %s holds what the uncommitted file holds", entry.Header.Kind())
 		}
 		if entry.Header.Kind() != sidecar.RecordKindThread {
@@ -146,10 +151,15 @@ func (self *thr16Work) entries(ctx context.Context, t testing.TB, runId sidecar.
 // Even what a member's key opens of that file has the thread sealed under a key of its own.
 func (self *thr16Work) wantSealed(ctx context.Context, t testing.TB, what string, entry *sidecar.RecordReadEntry, writer sidecar.Id) {
 	t.Helper()
+	thr16WantSealed(ctx, t, self.desk.laptop.Sidecar().EvsClient().Repo(self.desk.vaultId), self.words(), what, entry, writer)
+}
+
+// See wantSealed. words are what the file of the entry may not show.
+func thr16WantSealed(ctx context.Context, t testing.TB, vault *sidecar.EvsRepo, words []string, what string, entry *sidecar.RecordReadEntry, writer sidecar.Id) {
+	t.Helper()
 	if !bytes.Equal(entry.Header.Header.GetWriterSidecarId(), writer.Bytes()) || len(entry.Copies) == 0 {
 		t.Fatalf("%s was not written by its own device: %+v", what, entry.Header.Header)
 	}
-	vault := self.desk.laptop.Sidecar().EvsClient().Repo(self.desk.vaultId)
 	read := &sidecar.EvsStreamRead{RefName: sidecar.RecordStreamRefName(writer)}
 	for {
 		streams, err := vault.ReadStreams(ctx, []*sidecar.EvsStreamRead{read})
@@ -162,7 +172,7 @@ func (self *thr16Work) wantSealed(ctx context.Context, t testing.TB, what string
 			read.PinVersion, read.PinChain = version.Version, version.Statement.Chain
 			if version.Version == entry.Copies[0].Version {
 				held = true
-				self.wantFile(t, what, version, entry, writer)
+				thr16WantFile(t, words, what, version, entry, writer)
 			}
 		}
 		more, behind := stream.More, stream.Behind
@@ -176,8 +186,8 @@ func (self *thr16Work) wantSealed(ctx context.Context, t testing.TB, what string
 	}
 }
 
-// See wantSealed.
-func (self *thr16Work) wantFile(t testing.TB, what string, version *sidecar.EvsStreamVersion, entry *sidecar.RecordReadEntry, writer sidecar.Id) {
+// See thr16WantSealed.
+func thr16WantFile(t testing.TB, words []string, what string, version *sidecar.EvsStreamVersion, entry *sidecar.RecordReadEntry, writer sidecar.Id) {
 	t.Helper()
 	push := version.Statement.Statement.Push
 	if !bytes.Equal(push.GetSignerSidecarId(), writer.Bytes()) || push.GetTimeMs() == 0 {
@@ -205,7 +215,7 @@ func (self *thr16Work) wantFile(t testing.TB, what string, version *sidecar.EvsS
 		if len(stored.GetSealedBody()) == 0 {
 			t.Errorf("%s has no sealed body", what)
 		}
-		for _, word := range self.words() {
+		for _, word := range words {
 			if bytes.Contains(file.EntryBytes, []byte(word)) || bytes.Contains(raw, []byte(word)) {
 				t.Errorf("the file of %s shows %q", what, word)
 			}
@@ -262,7 +272,7 @@ func (self *thr16Work) run(ctx context.Context, t testing.TB, model string, outs
 	if where := changes.body.GetWhere(); where.GetRepository() != self.checkout.dir || !slices.Equal(where.GetPaths(), []string{self.file}) || where.GetCount() != 1 {
 		t.Errorf("the thread of the uncommitted file is at %+v", where)
 	}
-	if !changes.body.GetFound() || !strings.Contains(changes.body.GetTitle(), self.name) {
+	if !changes.body.GetFound() || changes.body.GetTitle() != "main: 1 file not committed" || changes.body.GetWhere().GetBranch() != "main" {
 		t.Errorf("the thread of the uncommitted file reads %+v", changes.body)
 	}
 	for what, thread := range filed {
@@ -283,6 +293,11 @@ func (self *thr16Work) enclaveRun(ctx context.Context, t testing.TB, model strin
 		t.Fatal(err)
 	}
 	harness.SetHost(userBotFileWorkspace(t.TempDir()))
+	// her repository's tests pass, so the run's own checks have nothing to send its agent back for
+	if err := os.WriteFile(filepath.Join(desk.container.Workspace(), dueBuildLogin), []byte(dueBuildFixed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	desk.container.git(ctx, t, "commit", "--quiet", "--all", "--message", "Compare the passwords the right way round")
 	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "totals", Model: model, Tools: []string{"bash", sidecar.HarnessToolThreadFile}})
 	if err != nil {
 		t.Fatalf("open an agent in Dana's enclave: %v", err)
@@ -626,10 +641,4 @@ func TestE2eUserThr16(t *testing.T) {
 		work.folders(ctx, t, outside)
 		work.wantAdminBlind(ctx, t)
 	})
-}
-
-// Step 3 for work no agent filed: an enclave's end check reads its agents' own repository, as a laptop's does.
-func TestE2eUserThr16EnclaveScan(t *testing.T) {
-	t.Skip("not built: the end check scans the folders of the agent's workspace on the device (harness_thread_check.go, threadsGather), and an enclave's " +
-		"workspace is its agents' container, whose repository it never opens; nor do Finish and Drop work on a repository in there")
 }

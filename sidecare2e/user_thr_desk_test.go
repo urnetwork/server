@@ -10,22 +10,33 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/creack/pty"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-const thrDay = 24 * time.Hour
+const (
+	thrDay = 24 * time.Hour
+	// How long the desk's claim on a run lasts. A desk that is awake renews it every half minute, which a jump of its
+	// clock leaves no time for, so it outlasts every week a case lets pass.
+	thrClaim = 40 * thrDay
+)
 
 type thrDesk struct {
 	*userToolWorld
@@ -43,16 +54,33 @@ type thrDesk struct {
 // Runs a case at login's desk, with the git host's other people beside them.
 func runThrDesk(t *testing.T, caseId string, login string, others []string, run func(ctx context.Context, t testing.TB, desk *thrDesk)) {
 	t.Helper()
-	clock := newDueClock()
 	settings := defaultUserToolWorldSettings()
-	settings.Name, settings.Case, settings.Timeout = login+"-left-open", caseId, 9*time.Minute
+	settings.Case = caseId
+	runThrDeskWith(t, settings, login, others, run)
+}
+
+// As runThrDesk, for a case that ends with the shared close of INTEGRATION.md 10.3, which closes readies.
+func runThrCase(t *testing.T, caseId string, login string, others []string, run func(ctx context.Context, t testing.TB, desk *thrDesk)) {
+	t.Helper()
+	settings := defaultUserToolWorldSettings()
+	settings.Case, settings.Close = caseId, caseId
+	runThrDeskWith(t, settings, login, others, run)
+}
+
+func runThrDeskWith(t *testing.T, settings *userToolWorldSettings, login string, others []string, run func(ctx context.Context, t testing.TB, desk *thrDesk)) {
+	t.Helper()
+	clock := newDueClock()
+	settings.Name, settings.Timeout = login+"-left-open", 9*time.Minute
 	settings.DeskMethods = func(*sidecart3.T3Device) []*sidecar.DaemonMethod { return sidecar.DaemonConnectionMethods() }
-	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) { device.Harness.SetClockForTest(clock) }
+	// the case's days pass on the phone too
+	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) { moveThrHarness(device, clock) }
+	settings.OpenPhone = openThrPhone(clock)
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		folder, err := filepath.EvalSymlinks(t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
+		watchThrEvs(t, world.World)
 		desk := &thrDesk{userToolWorld: world, t: t, login: login, clock: clock, folder: filepath.Join(folder, "src")}
 		if err := os.Mkdir(desk.folder, 0o700); err != nil {
 			t.Fatal(err)
@@ -62,6 +90,58 @@ func runThrDesk(t *testing.T, caseId string, login string, others []string, run 
 		installThrPolicy(t, world.desk.core, world.phone.app.Core())
 		run(ctx, t, desk)
 	})
+}
+
+// Puts a device's Harness on the case's clock. A run's claim outlives the days a case moves it by.
+func moveThrHarness(device *sidecar.SidecarSettings, clock *dueClock) {
+	if device.Harness == nil {
+		device.Harness = sidecar.DefaultHarnessSettings()
+	}
+	device.Harness.SetClockForTest(clock)
+	device.Harness.SessionClaimDuration, device.Harness.SessionClaimMaxDuration = thrClaim, thrClaim
+	device.Harness.SessionClaimRenewAfter = thrClaim / 2
+}
+
+// Opens a phone's app with its Harness on the case's clock.
+func openThrPhone(clock *dueClock) func(testing.TB, *userSdkPhone) *sdk.Sidecar {
+	return func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+		t.Helper()
+		app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings,
+			func(settings *sidecar.SidecarSettings) { moveThrHarness(settings, clock) })
+		if err != nil {
+			t.Fatalf("open the phone's app: %v", err)
+		}
+		hearCaseApp(t, app)
+		return app
+	}
+}
+
+// How long evs may take over one short read of a desk's before the desk shows what is under way. A read of it takes
+// milliseconds, and a device gives one up after 55 seconds.
+const thrEvsReadWait = 20 * time.Second
+
+// Shows what is under way when evs has not ended the answer to a device's refs or log page in time, while the read still
+// waits: by the time the device gives up, nothing says where it stood.
+func watchThrEvs(t testing.TB, world *World) {
+	t.Helper()
+	block := world.Block(WorldBlockEvs)
+	lb, api := &worldLb{block: block}, world.T3().Api()
+	if err := api.ServeService(block.service, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.ServeService(block.service, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && (strings.HasSuffix(r.URL.Path, "/refs") || strings.HasSuffix(r.URL.Path, "/log")) {
+			timer := time.AfterFunc(thrEvsReadWait, func() {
+				if t.Context().Err() == nil {
+					t.Logf("evs has not ended its answer to a device's %s after %s:\n%s", path.Base(r.URL.Path), thrEvsReadWait, thrRunning())
+				}
+			})
+			defer timer.Stop()
+		}
+		lb.ServeHTTP(w, r)
+	})); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Gives the person's devices a signed compute policy, as their fetch of it does: ur connect shows the disclosure of a
@@ -83,6 +163,71 @@ func installThrPolicy(t testing.TB, cores ...*sidecar.Sidecar) {
 		}
 		if err := sidecar.InstallComputePolicyForTest(core, device.Store, device.Gate); err != nil {
 			t.Fatalf("give a device the signed policy: %v", err)
+		}
+	}
+}
+
+// Readies the shared close: what the person wrote, by what it is, which one of their devices showed; the host's own
+// tokens, which none may show; each thread once on both devices; and nothing charged or approved for them. The laptop
+// signed the repo of its connection to the host first, and one for each of its agents.
+func (self *thrDesk) closes(ctx context.Context, t testing.TB, agentCount int, written map[string]string) {
+	t.Helper()
+	closing := self.closing
+	rows := func(review *sidecar.ThreadReview) []string {
+		rows := []string{}
+		for _, group := range review.Groups {
+			for _, row := range group.Rows {
+				rows = append(rows, row.Id+" "+row.State+" "+row.Title)
+			}
+		}
+		slices.Sort(rows)
+		return rows
+	}
+	kept := rows(thrLeftOf(t, self.desk.app))
+	awaitThrLeft(ctx, t, self.phone.app, "what the laptop lists", func(review *sidecar.ThreadReview) bool { return slices.Equal(rows(review), kept) })
+	closing.once("thread", func() []string { return rows(thrLeftOf(t, self.phone.app)) }, kept...)
+	for device, app := range map[string]*sdk.Sidecar{userToolLaptop: self.desk.app, userToolPhone: self.phone.app} {
+		listed, err := app.Threads().List()
+		if err != nil {
+			t.Fatalf("read the open threads on the %s: %v", device, err)
+		}
+		closing.shows(device, "open threads", listed)
+	}
+	closing.plant(written)
+	for kind, value := range self.host.secrets() {
+		closing.plantUnshown(kind, value, "ur keeps the host's tokens and shows them to nobody")
+	}
+	closing.sealed(userToolLaptop)
+	for range agentCount {
+		closing.registered(userToolLaptop)
+	}
+	closing.costsNothing(0, "the agent's own model")
+	closing.asksThePerson(t)
+}
+
+// The person names their laptop and their phone, in the config both follow.
+func (self *thrDesk) nameDevices(ctx context.Context, laptop string, phone string) {
+	self.t.Helper()
+	device, app := self.desk.device, self.phone.app.Core()
+	encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(&protocol.ConfigNameTable{Names: []*protocol.ConfigName{
+		{SidecarId: device.Sidecar().Identity().SidecarId.Bytes(), Name: laptop},
+		{SidecarId: app.Identity().SidecarId.Bytes(), Name: phone},
+	}})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	// opening the world saved the config too, and a network's saves are a minute apart
+	pin, err := saveWorldBase(ctx, self.World.settings.RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		return device.Follower().Client().ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+			return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
+		})
+	})
+	if err != nil {
+		self.t.Fatalf("name the devices: %v", err)
+	}
+	for _, follower := range []*sidecar.SidecarConfigFollower{device.Follower(), app.ConfigFollower()} {
+		if _, err := follower.Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+			self.t.Fatalf("follow the devices' names: %v", err)
 		}
 	}
 }
@@ -189,7 +334,7 @@ func awaitThrLeft(ctx context.Context, t testing.TB, app *sdk.Sidecar, what stri
 	var review *sidecar.ThreadReview
 	defer func() {
 		if t.Failed() && review != nil {
-			t.Logf("the review when %s was waited for:\n%s", what, thrLeftText(review))
+			t.Logf("the review when %s was waited for:\n%s\nand what ran then:\n%s", what, thrLeftText(review), thrRunning())
 		}
 	}()
 	awaitPassiveVaultT3(t, ctx, what, func(context.Context) (bool, error) {
@@ -197,6 +342,39 @@ func awaitThrLeft(ctx context.Context, t testing.TB, app *sdk.Sidecar, what stri
 		return holds(review), nil
 	})
 	return review
+}
+
+// What the process has under way in the vault, a Finish, a git command or an answer of the world's: the stacks of a wait
+// that did not end. Equal ones are shown once.
+func thrRunning() string {
+	buffer := make([]byte, 64<<20)
+	buffer = buffer[:runtime.Stack(buffer, true)]
+	counts := map[string]int{}
+	stacks := []string{}
+	for _, stack := range strings.Split(string(buffer), "\n\n") {
+		head, body, _ := strings.Cut(stack, "\n")
+		if !slices.ContainsFunc([]string{"(*RecordReader)", "(*recordReadLog)", "(*evsHttp)", "(*threadDecision)", "(*FakeGitClient)", "serveServiceRequest", "(*t3Service", "evsservice.",
+			"evshost.", "http.(*persistConn)", "http.(*conn).serve"},
+			func(name string) bool { return strings.Contains(body, name) }) {
+			continue
+		}
+		calls := []string{head[strings.Index(head, "[")+1:]}
+		for _, line := range strings.Split(body, "\n") {
+			// the call without its arguments, which differ from one stack to the next
+			if !strings.HasPrefix(line, "\t") && len(calls) < 24 {
+				calls = append(calls, "  "+line[:max(strings.LastIndex(line, "("), 0)])
+			}
+		}
+		text := strings.Join(calls, "\n")
+		if counts[text] == 0 {
+			stacks = append(stacks, text)
+		}
+		counts[text]++
+	}
+	for i, text := range stacks {
+		stacks[i] = fmt.Sprintf("%d x %s", counts[text], text)
+	}
+	return strings.Join(stacks, "\n")
 }
 
 // A review as text, for a failure to show.

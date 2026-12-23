@@ -41,6 +41,10 @@ const (
 	team6Path     = "rehearsal/checklist.txt"
 	team6Body     = "Glasswing rehearsal checklist: test the timer and bring the spare cable.\n"
 	team6Socket   = "rehearsal/notes"
+	// why Ben asks to read
+	team6Reason = "Review the rehearsal checklist."
+	// the effect the close holds to one decision for each request
+	team6DecisionEffect = "access decision"
 )
 
 // Ana's signed run is discoverable without exposing the private repo name or
@@ -48,15 +52,24 @@ const (
 func TestE2eUserTeam6(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := userTeam6HostedQualificationFor(t)
+	closing := newCaseClose(t, "TEAM-6", nil)
+	closing.leaveOut("the case asks for and grants access, and moves no metered file", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case reads each request, decision and grant where it is signed", sidecartest.CaseCheckRecord)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 		defer cancel()
-		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) {
 			settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
 		})
 		defer world.Close()
 		defer space.Close()
+		capture := world.T3().Net().Capture()
+		const nameKind = "a private repo's name"
+		closing.settings.Privacy.UnshownKindReasons[nameKind] = "Ana announces the repo as private, so nobody's device may show its name"
+		for kind, text := range map[string]string{nameKind: team6RepoName, "a private file": team6Body, "a request's reason": team6Reason} {
+			closing.Plant(capture, kind, text)
+		}
 
 		settings := DefaultWorldTeamSettings()
 		settings.Name = "harbor-rehearsal"
@@ -125,7 +138,7 @@ func TestE2eUserTeam6(t *testing.T) {
 
 		anaRecord, anaDirectory := userDayTeamRecord(ctx, t, ana)
 		benRecord, benDirectory := userDayTeamRecord(ctx, t, ben)
-		benPhoneRecord, benPhoneDirectory, benConfig := bindUserTeam6Phone(ctx, t, benPhone.app)
+		benPhoneDirectory, benConfig := openUserTeam6Phone(ctx, t, benPhone.app)
 		benSdkDirectory := benPhone.app.GetDirectory()
 		benId := ben.Sidecar().Identity().SidecarId
 		benPhoneId := benCore.Identity().SidecarId
@@ -209,12 +222,6 @@ func TestE2eUserTeam6(t *testing.T) {
 		runId := checkUserTeam6Mcp(ctx, t, ben, announcementId, repoId, team.DirectoryId(), agent)
 
 		api := world.T3().Api()
-		benBearer := "Bearer " + api.ClientToken(benCore.Identity().ClientId)
-		if benCore.BindDirectoryRequests(&sidecar.DirectoryRequestsBinding{
-			Limits: userTeam6Limits(api, benBearer), Land: benPhoneRecord.Flush,
-		}) == nil {
-			t.Fatal("Ben's SDK signed request component did not bind")
-		}
 		if ben.Sidecar().BindDirectoryRequests(&sidecar.DirectoryRequestsBinding{
 			Limits: userTeam6Limits(api, ben.Bearer()), Land: benRecord.Flush,
 		}) == nil {
@@ -222,7 +229,7 @@ func TestE2eUserTeam6(t *testing.T) {
 		}
 		filed, err := benDirectory.Request(ctx, &sidecar.DirectoryRequestAsk{
 			Target: &protocol.RequestTarget{RepoId: repoId.Bytes()}, Role: uint32(protocol.RepoGrantRole_REPO_GRANT_ROLE_READER),
-			Reason: "Review the rehearsal checklist.", FiledBy: sidecar.DirectoryFiledByAgent, RunId: &runId,
+			Reason: team6Reason, FiledBy: sidecar.DirectoryFiledByAgent, RunId: &runId,
 		})
 		if !errors.Is(err, sidecar.ErrDirectoryRequestUnendorsed) || filed != nil {
 			t.Fatalf("Ben's unendorsed agent request did not stop at the endorsement gate: %v", err)
@@ -232,7 +239,7 @@ func TestE2eUserTeam6(t *testing.T) {
 		wake := startUserTeam6Wake(ctx, t, world, adminPhone, team.DirectoryId(), repoId)
 		wake.sleep(ctx, t)
 		before := len(wake.vendor.Submissions())
-		request := requestUserTeam6Repo(ctx, t, benSdkDirectory, phoneRun, "reader", "Review the rehearsal checklist.")
+		request := requestUserTeam6Repo(ctx, t, benSdkDirectory, phoneRun, "reader", team6Reason)
 		pending := readUserTeam6Request(ctx, t, benPhoneDirectory, request, sidecar.DirectoryRequestPending)
 		if pending.RequesterSidecarId != benPhoneId || pending.RunId != nil || pending.Request.GetFiledBy() != uint32(sidecar.DirectoryFiledByPerson) ||
 			!bytes.Equal(pending.Request.GetAnnouncementId(), phoneRun.AnnouncementId.Bytes()) ||
@@ -250,22 +257,10 @@ func TestE2eUserTeam6(t *testing.T) {
 		if _, err := adminCore.ConfigFollower().WaitStanding(ctx); err != nil {
 			t.Fatalf("the reopened admin phone did not restore its verified authority: %v", err)
 		}
-		adminRecord, adminDirectory, adminConfig := bindUserTeam6Phone(ctx, t, adminPhone.app)
+		adminDirectory, adminConfig := openUserTeam6Phone(ctx, t, adminPhone.app)
 		reopened := readUserTeam6Notice(ctx, t, adminCore.EvsClient(), team.DirectoryId(), pending, benPhoneId)
 		if reopened.PushId != notice.PushId || reopened.RefId != notice.RefId || reopened.CommitVersion != notice.CommitVersion {
 			t.Fatal("the reopened admin phone did not verify the same signed notice that caused its wake")
-		}
-		// Connect the reopened phone's signer to the ordinary hosted config
-		// route for the person's confirmed repo approval.
-		adminBearer := "Bearer " + api.ClientToken(adminCore.Identity().ClientId)
-		authority := &userTeam6Authority{
-			api: api, bearer: adminBearer, core: adminCore, config: adminConfig,
-			repoId: repoId, subject: benMember.MemberId,
-		}
-		if adminCore.BindDirectoryRequests(&sidecar.DirectoryRequestsBinding{
-			Limits: userTeam6Limits(api, adminBearer), Land: adminRecord.Flush, Statements: authority,
-		}) == nil {
-			t.Fatal("the reopened admin phone's signed approval component did not bind")
 		}
 		if err := adminDirectory.Sync(ctx); err != nil {
 			t.Fatal(err)
@@ -280,6 +275,12 @@ func TestE2eUserTeam6(t *testing.T) {
 		}
 		laptopLog := watchUserTeam6Grant(t, ben.Follower().Client())
 		phoneLog := watchUserTeam6Grant(t, benConfig)
+		shownRequest, err := json.Marshal(offered.AccessRequest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closing.Screens().Showed("the admin's phone", "Ben's request", string(shownRequest))
+		closing.Screens().Says("the admin's phone", "Ben's request", team6Reason, `"access":"reader"`)
 		s12SdkResult(ctx, t, "approve Ben's private repo read on the phone", func(callback sdk.SidecarResultCallback) {
 			approvals.Decide(offered.ApprovalId, sdk.SidecarDecisionApprove, callback)
 		})
@@ -316,6 +317,8 @@ func TestE2eUserTeam6(t *testing.T) {
 			phoneFile.CommitVersion != int64(written.Version) {
 			t.Fatal("Ben's independently enrolled phone did not read Ana's signed file")
 		}
+		closing.Screens().Showed("ben's phone", "the rehearsal file", string(phoneFile.Data))
+		closing.Screens().Says("ben's phone", "the rehearsal file", team6Body)
 		checkUserTeam6Search(ctx, t, benPhone.app, repoId, sdkRepoId, file, phoneFile)
 		t.Log("Both of Ben's devices verified the phone-approved reader grant, and SDK Find returned Ana's file")
 		listener := openUserTeam6Worker(ctx, t, world, team, owner, ana, ben, anaRecord, anaDirectory, benDirectory)
@@ -425,6 +428,26 @@ func TestE2eUserTeam6(t *testing.T) {
 			t.Fatalf("the cached worker remained visible after Ana's signed removal: %v", err)
 		}
 		t.Log("Ana's live socket delivered its scoped response, and her signed removal immediately masked the cached worker")
+
+		for _, id := range []sidecar.Id{request, second} {
+			closing.Effects().Did(team6DecisionEffect, id.String())
+		}
+		closing.Effects().Read(team6DecisionEffect, func(readCtx context.Context) ([]string, error) {
+			views, err := benPhoneDirectory.GetRequests(readCtx, &sidecar.DirectoryRequestFilter{
+				Mine: true, States: []sidecar.DirectoryRequestState{sidecar.DirectoryRequestApproved, sidecar.DirectoryRequestDenied},
+			})
+			if err != nil {
+				return nil, err
+			}
+			ids := []string{}
+			for _, view := range views {
+				for range view.Decisions {
+					ids = append(ids, view.RequestId.String())
+				}
+			}
+			return ids, nil
+		})
+		closing.finish(ctx, t)
 		if qualification != nil {
 			qualification.complete(t, world)
 		}
@@ -458,29 +481,36 @@ func joinUserTeam6Member(ctx context.Context, t testing.TB, world *World, team *
 	return member, devices[0]
 }
 
-// Uses the app's verified member replica for its signed directory reads and writes.
-func bindUserTeam6Phone(ctx context.Context, t testing.TB, app *sdk.Sidecar) (*sidecar.SidecarRecord, *sidecar.DirectoryClient, *sidecar.ConfigClient) {
+// Waits until the app's own core hosts the team's directory over its member replica, as it does by itself once its
+// verified log names one.
+func openUserTeam6Phone(ctx context.Context, t testing.TB, app *sdk.Sidecar) (*sidecar.DirectoryClient, *sidecar.ConfigClient) {
 	t.Helper()
 	core := app.Core()
 	config := core.ConfigFollower().Client()
 	if err := config.CatchUp(ctx); err != nil {
 		t.Fatal(err)
 	}
-	replica := core.MemberReplica()
-	if replica == nil || replica.Evs() == nil {
-		t.Fatal("the consented phone has no verified member replica")
-	}
-	record, err := core.Record()
+	var directory *sidecar.DirectoryClient
+	awaitPassiveVaultT3(t, ctx, "the app's own team directory", func(wait context.Context) (bool, error) {
+		directory = core.Directory()
+		if directory == nil {
+			return false, nil
+		}
+		err := directory.Sync(wait)
+		return err == nil, err
+	})
+	return directory, config
+}
+
+// openUserTeam6Phone with the phone's own record, for the cases that bind the request component themselves.
+func bindUserTeam6Phone(ctx context.Context, t testing.TB, app *sdk.Sidecar) (*sidecar.SidecarRecord, *sidecar.DirectoryClient, *sidecar.ConfigClient) {
+	t.Helper()
+	directory, config := openUserTeam6Phone(ctx, t, app)
+	record, err := app.Core().Record()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := record.BindMemberReplica(config, replica.Evs()); err != nil {
-		t.Fatalf("bind the phone's signed record to its own replica: %v", err)
-	}
-	if err := record.PrepareDirectWrites(ctx); err != nil {
-		t.Fatalf("prepare the phone's direct signed writes: %v", err)
-	}
-	return record, bindUserTeam1Directory(t, core, replica.Evs(), config), config
+	return record, directory, config
 }
 
 // Converts the same opaque repo or announcement ID across the SDK boundary.
@@ -1475,7 +1505,7 @@ func startUserTeam6Wake(ctx context.Context, t testing.TB, world *World, phone *
 	t.Helper()
 	host := world.T3().Host()
 	identity := phone.app.Core().Identity()
-	vendor := sidecartest.NewFakeWakeVendor(pushservice.WakePlatformApns, host.ClockOrReal())
+	vendor := newCaseWakeVendor(world, pushservice.WakePlatformApns)
 	wake := &userLifeWakePhone{
 		userRecordApprovalWake: &userRecordApprovalWake{
 			redis: host.Redis, clientId: connect.Id(identity.ClientId), vendor: vendor,

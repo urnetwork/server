@@ -8,8 +8,10 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"os/exec"
+	"runtime/pprof"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // One MAIL case on Community.
@@ -137,10 +140,33 @@ func (self *userMailStore) openHome(ctx context.Context, t testing.TB) {
 	if _, err := self.World.InstallDeviceGate(ctx, home.laptop, self.setting.home.passes()...); err != nil {
 		t.Fatal(err)
 	}
+	defer func() {
+		if t.Failed() {
+			t.Logf("while Sam's NAS did not take his mail, its mail waited in:\n%s", userMailStacks())
+		}
+	}()
 	if _, err := self.World.EnableMail(ctx, home.laptop, home.mail, home.settings); err != nil {
 		t.Fatal(err)
 	}
 	home.makeAddress(ctx, t, self.setting.home)
+}
+
+// Where the mail and the store calls of this process wait, equal stacks counted once, for a failed case's log.
+func userMailStacks() string {
+	var profile bytes.Buffer
+	if err := pprof.Lookup("goroutine").WriteTo(&profile, 1); err != nil {
+		return err.Error()
+	}
+	stacks := []string{}
+	for _, stack := range strings.Split(profile.String(), "\n\n") {
+		for _, part := range []string{"sidecar.(*MailClient)", "sidecar.(*EvsRepo)", "sidecar.(*listenersPublisher)", "sidecar.(*Sidecar).storageJoin"} {
+			if strings.Contains(stack, part) {
+				stacks = append(stacks, stack)
+				break
+			}
+		}
+	}
+	return strings.Join(stacks, "\n\n")
 }
 
 // Makes a member's vault on the first device of a network, which core is, and waits until it can write there.
@@ -297,6 +323,10 @@ func waitUserMail1Out(ctx context.Context, t testing.TB, closing *caseClose, sto
 	sending.SenderAddress, sending.SenderHelo = sender.Source(worldSenderAligned), sender.settings.MtaHost
 	sending.DeliveryTimeout = time.Minute
 
+	if err := closing.Surprises().Expect("the NAS, started again, may hear a service a moment before it provides its modes; it refuses that contract, says so, and takes it once it does",
+		sidecartest.CaseSurpriseError, `Contract verification failed|exit contract verification failed \(Service\)`, 0, 12); err != nil {
+		t.Fatal(err)
+	}
 	store.stopKeeper(ctx, t)
 	if err := home.world.DeliverMail(ctx, delivery, &sending); !offlineMailStartTlsRefused(err) {
 		t.Fatalf("with the NAS off the sender's session ended with %v, not at STARTTLS", err)

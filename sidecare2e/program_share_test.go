@@ -37,6 +37,7 @@ import (
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -71,7 +72,7 @@ type programShareWorld struct {
 }
 
 // Runs body on a share world of its own, whose desktops know one model.
-func withProgramShareWorld(t *testing.T, body func(testing.TB, context.Context, *World, *programShareWorld)) {
+func withProgramShareWorld(t *testing.T, body func(testing.TB, context.Context, *World, *programShareWorld), configure ...func(*WorldSettings)) {
 	t.Helper()
 	withProgramShareWorldOn(t, func(t testing.TB) {
 		t.Helper()
@@ -80,7 +81,24 @@ func withProgramShareWorld(t *testing.T, body func(testing.TB, context.Context, 
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-	}, body)
+	}, body, configure...)
+}
+
+// Adds what api is asked, but for the headers that hold a caller's own credential, and what it answers to capture.
+func captureProgramShareApi(capture *sidecartest.PrivacyCapture) func(*WorldSettings) {
+	return func(settings *WorldSettings) {
+		if settings.T3 == nil {
+			settings.T3 = sidecart3.DefaultT3WorldSettings()
+		}
+		if settings.T3.Sidecar == nil {
+			settings.T3.Sidecar = sidecart3.DefaultT3SidecarSettings()
+		}
+		settings.T3.Sidecar.ApiTee = func(request *http.Request, body []byte, status int, answer []byte) {
+			capture.Add(sidecartest.PrivacyClassHandler, "api request line", []byte(request.Method+" "+request.URL.RequestURI()))
+			capture.Add(sidecartest.PrivacyClassHandler, "api request body", body)
+			capture.Add(sidecartest.PrivacyClassHandler, "api response body", answer)
+		}
+	}
 }
 
 // The same world with the release manifest models installs. A device reads the manifest once, as its router starts, so
@@ -201,60 +219,73 @@ func (self *programShareWorld) startDesktops(ctx context.Context, t testing.TB, 
 	gates := []*sidecar.ApprovalGate{}
 	publishers := []*dnsCertsPublisher{}
 	for _, device := range network.Clients {
-		core := device.Sidecar()
 		gate, err := world.InstallApprovalGate(ctx, device)
 		if err != nil {
 			t.Fatal(err)
 		}
 		gates = append(gates, gate)
-		if err := world.StartSockets(ctx, device); err != nil {
-			t.Fatal(err)
-		}
-		if err := world.AwaitSockets(ctx, device, self.stack.settings.Tls); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := core.AddComponent(core.NewNetworkLabelRefreshComponent(nil)); err != nil {
-			t.Fatal(err)
-		}
-		labels, err := core.NetworkLabels()
-		if err != nil {
-			t.Fatal(err)
-		}
-		labelCtx, cancel := context.WithTimeout(ctx, self.stack.settings.Tls.Timeout)
-		err = dnsCertsRetry(labelCtx, self.stack.settings.Tls.RetryInterval, func() error {
-			if !slices.ContainsFunc(labels.Networks(), func(row sidecar.NetworkLabelRow) bool {
-				return row.NetworkId == sidecar.Id(network.NetworkId) && row.Root == userStoreLabelRoot && row.Label != ""
-			}) {
-				return errors.New("api has not named the network's label")
-			}
-			return nil
-		})
-		cancel()
-		if err != nil {
-			t.Fatalf("%s: %v", device.Name, err)
-		}
-		args, err := core.TlsForegroundComponentArgs()
-		if err != nil {
-			t.Fatal(err)
-		}
-		component, err := sidecar.NewTlsComponent(world.T3().Context(), args)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := core.AddComponent(component); err != nil {
-			component.Close()
-			t.Fatal(err)
-		}
-		spki, err := worldTlsKeySpkiSha256(device)
-		if err != nil {
-			t.Fatal(err)
-		}
-		self.desktops = append(self.desktops, &programShareDesktop{device: device, spkiSha256: spki})
-		publishers = append(publishers, &dnsCertsPublisher{Network: &dnsCertsNetwork{WorldNetwork: network}, Device: device, Component: component, SidecarId: core.Identity().SidecarId})
+		publishers = append(publishers, self.startDesktop(ctx, t, world, network, device))
 	}
 	if bytes.Equal(self.desktops[0].spkiSha256, self.desktops[1].spkiSha256) {
 		t.Fatal("the two desktops share one TLS key")
 	}
+	self.orderCertificates(ctx, t, world, network, publishers)
+	return gates
+}
+
+// Starts one device's part of that, its gate installed: its sockets, the network's label and its tls component.
+func (self *programShareWorld) startDesktop(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, device *sidecart3.T3Device) *dnsCertsPublisher {
+	t.Helper()
+	core := device.Sidecar()
+	if err := world.StartSockets(ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	if err := world.AwaitSockets(ctx, device, self.stack.settings.Tls); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core.AddComponent(core.NewNetworkLabelRefreshComponent(nil)); err != nil {
+		t.Fatal(err)
+	}
+	labels, err := core.NetworkLabels()
+	if err != nil {
+		t.Fatal(err)
+	}
+	labelCtx, cancel := context.WithTimeout(ctx, self.stack.settings.Tls.Timeout)
+	err = dnsCertsRetry(labelCtx, self.stack.settings.Tls.RetryInterval, func() error {
+		if !slices.ContainsFunc(labels.Networks(), func(row sidecar.NetworkLabelRow) bool {
+			return row.NetworkId == sidecar.Id(network.NetworkId) && row.Root == userStoreLabelRoot && row.Label != ""
+		}) {
+			return errors.New("api has not named the network's label")
+		}
+		return nil
+	})
+	cancel()
+	if err != nil {
+		t.Fatalf("%s: %v", device.Name, err)
+	}
+	args, err := core.TlsForegroundComponentArgs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	component, err := sidecar.NewTlsComponent(world.T3().Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core.AddComponent(component); err != nil {
+		component.Close()
+		t.Fatal(err)
+	}
+	spki, err := worldTlsKeySpkiSha256(device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.desktops = append(self.desktops, &programShareDesktop{device: device, spkiSha256: spki})
+	return &dnsCertsPublisher{Network: &dnsCertsNetwork{WorldNetwork: network}, Device: device, Component: component, SidecarId: core.Identity().SidecarId}
+}
+
+// Orders the certificate each publisher of network serves with, on its own key.
+func (self *programShareWorld) orderCertificates(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, publishers []*dnsCertsPublisher) {
+	t.Helper()
 	if err := world.T3().SyncGates(ctx, network.NetworkId, network.Owner().Follower().Client().Pin().GetVersion()); err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +316,6 @@ func (self *programShareWorld) startDesktops(ctx context.Context, t testing.TB, 
 			t.Fatalf("%s's certificate: %v\n%s", publisher.Device.Name, err, self.stack.DescribeCerts())
 		}
 	}
-	return gates
 }
 
 // Saves the program on the first desktop and shares it: the person's review there, and their approval on the phone.
@@ -675,16 +705,21 @@ func programShareOutsider(ctx context.Context, t testing.TB, world *World, membe
 // Anyone with the link reads the description, from either of the member's desktops; the graph and the file ask a
 // sign-in, and an account of another network, with one, sees them and downloads exactly the bytes the person approved,
 // from either desktop while the other is off; and a share revoked on the desktop that did not make it answers 404 on
-// both at the next request, after which neither serves the host.
+// both at the next request, after which neither serves the host. A second share opens on the desktop that made it at once.
 func TestProgramShareServedFromEitherOfTwoDesktops(t *testing.T) {
+	requests := sidecartest.NewPrivacyCapture()
 	withProgramShareWorld(t, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
 		first, second := shares.desktops[0], shares.desktops[1]
 		program, review := shares.share(ctx, t)
 		// the share id is the link's only secret, and no server learns what the page says
 		capture := world.T3().Net().Capture()
-		capture.Forbid("the share id", []byte(review.ShareId))
-		capture.Forbid("the program's instructions", []byte(programShareInstructions))
-		capture.Forbid("the share's description", []byte(programShareDescription))
+		forbid := func(name string, text string) {
+			capture.Forbid(name, []byte(text))
+			requests.Forbid(name, []byte(text))
+		}
+		forbid("the share id", review.ShareId)
+		forbid("the program's instructions", programShareInstructions)
+		forbid("the share's description", programShareDescription)
 		shares.serve(ctx, t, world, first)
 		shares.serve(ctx, t, world, second)
 
@@ -755,5 +790,37 @@ func TestProgramShareServedFromEitherOfTwoDesktops(t *testing.T) {
 			}
 		}
 		shares.awaitWithdrawn(ctx, t)
-	})
+
+		// A share made while its desktop serves opens on the pass the share itself asks for: the next interval's is an
+		// hour away, and the other desktop learns of it there alone.
+		_, again := shares.share(ctx, t)
+		forbid("the second share's id", again.ShareId)
+		waitCtx, stopWait := context.WithTimeout(ctx, shares.stack.settings.Tls.Timeout)
+		defer stopWait()
+		if err := dnsCertsRetry(waitCtx, shares.stack.settings.Tls.RetryInterval, func() error {
+			if hosts := first.server.Hosts(); !slices.Equal(hosts, []string{shares.host()}) {
+				return fmt.Errorf("%d hosts after the second share", len(hosts))
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		anonymous.reconnect()
+		if desktop := shares.checkPublic(ctx, t, anonymous); desktop != first {
+			t.Fatalf("%s answered for a share it has not read", desktop.device.Name)
+		}
+
+		// The servers carried every visit: what api was asked and answered, and what any of them keeps, holds none of it.
+		if requests.ItemCount(sidecartest.PrivacyClassHandler) == 0 {
+			t.Fatal("the capture heard no request to api")
+		}
+		for _, finding := range requests.Scan() {
+			t.Errorf("%s appeared in %s as %s", finding.Needle, finding.Source, finding.Form)
+		}
+		stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prog1Private(t, capture, stores)
+	}, captureProgramShareApi(requests))
 }

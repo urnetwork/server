@@ -71,7 +71,8 @@ func himp9Mend(t testing.TB, id string) *computetest.ScriptedToolCall {
 func himp9Breaks(t testing.TB, agent *userParAgent, name, prompt string, before []*computetest.ScriptedTurn, path, text string) []*computetest.ScriptedTurn {
 	t.Helper()
 	planId, writeId := name+"-plan", name+"-broken"
-	turns := []*computetest.ScriptedTurn{userBot12Plan(t, &computetest.ScriptedMatch{Model: agent.model, AfterUserText: prompt}, planId, prompt)}
+	// a goal has at most 120 characters, and a prompt here can have more
+	turns := []*computetest.ScriptedTurn{userBot12Plan(t, &computetest.ScriptedMatch{Model: agent.model, AfterUserText: prompt}, planId, "Total the "+name+".")}
 	last := planId
 	for _, turn := range before {
 		turns = append(turns, agent.after(last, turn))
@@ -92,7 +93,7 @@ func himp9Notes(t testing.TB, call *computetest.ScriptedCall) string {
 		return ""
 	}
 	text, _, _ = strings.Cut(text, sidecar.HarnessUntrustedEnd)
-	return text
+	return strings.TrimSpace(text)
 }
 
 // The kinds of the entries a memory holds, counted.
@@ -193,7 +194,12 @@ func (self *himp9Dana) testNever(ctx context.Context, t testing.TB) sidecar.Id {
 	before := userBot12Memory(t, self.desk.laptop.view)
 	agent := self.open(ctx, t, "dana-ladders", userBot12Cheap, nil)
 	broken := func(attempt int) string { return fmt.Sprintf(`{"ladders": [%d`, attempt) }
-	turns := []*computetest.ScriptedTurn{userBot12Plan(t, &computetest.ScriptedMatch{Model: agent.model, AfterUserText: prompt}, "ladders-plan", prompt)}
+	// its plan names the file, so that three writes of it are no drift from the plan
+	turns := []*computetest.ScriptedTurn{{Match: &computetest.ScriptedMatch{Model: agent.model, AfterUserText: prompt},
+		ToolCalls: []*computetest.ScriptedToolCall{userBot9Call(t, "ladders-plan", sidecar.AgentToolWorkPlan, map[string]any{
+			"goal": prompt, "done": "Dana has the list", "first_pass": []string{"work"}, "deadline": "in an hour",
+			"steps": []map[string]any{{"id": "work", "title": "Write it", "state": sidecar.AgentWorkDoing, "makes": []string{path}}},
+		})}}}
 	for attempt := 1; attempt <= attempts; attempt++ {
 		id := fmt.Sprintf("ladders-%d", attempt)
 		write := userBot12Does(himp9Write(t, id, path, broken(attempt)))
@@ -236,7 +242,7 @@ func (self *himp9Dana) testAgain(ctx context.Context, t testing.TB, first *userB
 		agent.after("pears-mend", userBot12Said("The import path is mended.")))...)
 	run := self.ask(t, agent, prompt, himp9Checked)
 	agent.finish(t)
-	want := strings.Join([]string{first.prompt, failure, himp9Lesson, "Passing check: " + himp9Checked + " (seen once)"}, " ") + "\n"
+	want := strings.Join([]string{first.prompt, failure, himp9Lesson, "Passing check: " + himp9Checked + " (seen once)"}, " ")
 	if notes := himp9Notes(t, script.request(t, 3)); notes != want {
 		t.Errorf("with the same failure the model got the notes %q, want %q", notes, want)
 	}

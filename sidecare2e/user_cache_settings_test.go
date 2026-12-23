@@ -59,8 +59,6 @@ type cache16World struct {
 	// what CACHE-15's agents are answered, once their runs repeat
 	model     *cache15Model
 	repeating atomic.Bool
-	// where those agents' commands run
-	container *cache13Container
 	// how many calls the runs read so far made
 	readCount int
 }
@@ -96,9 +94,6 @@ func (self *cache16World) extend(t testing.TB, clock *directFixtureClock) *direc
 		// a copy, since her devices start from the same settings
 		harness := *settings.Harness
 		settings.Harness = &harness
-		if err := harness.SetContainerForTest(self.container); err != nil {
-			t.Error(err)
-		}
 		settings.Harness.AskAndContinue = false
 		// An open run renews its session's lease every 30 seconds of the harness's clock, which the case moves by minutes
 		// at a time: the lease outlasts the case instead of lapsing in one move, as it would on a device left asleep.
@@ -414,9 +409,10 @@ func (self *cache16World) repeatOff(ctx context.Context, seed uint64) {
 	self.repeating.Store(true)
 	turnOffCacheReviews(t, self.view)
 	fixture := &cache15Case{t: t, world: self.cacheStackWorld, stock: &cacheStackRun{name: "CACHE-16", seed: seed}, clock: self.harnessClock, model: self.model,
-		dana: self.dana, record: self.record, gate: self.gate, harness: self.harness, view: self.view, off: true}
+		dana: self.dana, record: self.record, gate: self.gate, harness: self.harness, view: self.view, commands: true, off: true}
 	fixture.checkBuilds(ctx)
-	fixture.checkApprovals(ctx, self.phone, self.phoneRecord)
+	// her phone reads the switch she turned on her laptop
+	fixture.onPhone(ctx, self.phone, self.phoneRecord).checkApprovals(ctx, self.dana, self.record)
 	fixture.checkGaps(ctx)
 	calls := self.provider.Calls()[before:]
 	for index, call := range calls {
@@ -585,15 +581,25 @@ func TestE2eUserCache16(t *testing.T) {
 	settings.HarnessClock, settings.PolicyLifetime = true, 48*time.Hour
 	settings.Priors = []sidecar.ComputePolicyCachePrior{{TaskType: cache16Task, Observations: 10, WaitReturns: 9}}
 	e2eTestEnv().Run(t, func(t testing.TB) {
+		// where the commands of CACHE-15's agents run
+		container := &cache13Container{directory: makeCache13Workspace(t), home: t.TempDir()}
+		settings.Laptop = func(device *sidecar.SidecarSettings) {
+			if err := device.Harness.SetContainerForTest(container); err != nil {
+				t.Error(err)
+			}
+		}
 		ledgerWorld := newComputeLedgerWorld(t)
 		defer ledgerWorld.Close()
 		ctx, cancel := ledgerWorld.StepContext(t.Context(), settings.StepTimeout)
 		defer cancel()
 		clock := &directFixtureClock{}
-		world := &cache16World{container: &cache13Container{directory: makeCache13Workspace(t), home: t.TempDir()},
-			model: &cache15Model{t: t, slow: make(chan *computetest.ScriptedStall, 1)}, screen: &cacheTeeScreen{settled: make(chan struct{}, 64)}, cacheStackWorld: &cacheStackWorld{
+		world := &cache16World{
+			model:  &cache15Model{t: t, slow: make(chan *computetest.ScriptedStall, 1)},
+			screen: &cacheTeeScreen{settled: make(chan struct{}, 64)},
+			cacheStackWorld: &cacheStackWorld{
 				settings: settings, settles: &cacheStackSettles{count: sidecar.NewMonitorValue(0)}, harnessClock: newCacheStackClock(clock),
-			}}
+			},
+		}
 		world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledgerWorld, clock, world.extend(t, clock))
 		world.enroll(ctx, executable)
 

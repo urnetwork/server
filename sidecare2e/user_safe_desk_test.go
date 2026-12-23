@@ -77,6 +77,8 @@ func DefaultSafeDeskSettings() *SafeDeskSettings {
 type safeDeskArgs struct {
 	// The case whose shared close ends the desk's test (newSafeClose), empty for none.
 	Case string
+	// Why that close leaves the privacy scan out, for a test that watches the desk itself; empty for safeCloseSameDesk.
+	Privacy string
 	// The network's name.
 	Name string
 	// Runs once every device has its policy, nil for nothing.
@@ -101,6 +103,8 @@ type safeDeskArgs struct {
 	Mail bool
 	// The release manifest's changes, nil for none.
 	Manifest func(manifest *sidecar.InferManifest)
+	// The port the world's services stand at, 0 for any free one (newUserSdkWorldAt).
+	Port int
 	// Runs once the world stands and before a device of Dana's does, nil for nothing.
 	Opened func(ctx context.Context, t testing.TB, world *World)
 	// The changes to one of her computers' settings by its name, nil for none.
@@ -184,7 +188,7 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 	t.Helper()
 	var closing *caseClose
 	if args.Case != "" {
-		closing = newSafeClose(t, args.Case, safeCloseSameDesk, safeCloseUnbought)
+		closing = newSafeClose(t, args.Case, cmp.Or(args.Privacy, safeCloseSameDesk), safeCloseUnbought)
 	}
 	requireUserSdkFixture(t)
 	executable := safeDeskUr(t)
@@ -210,7 +214,7 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 			args.Manifest(manifest)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, manifest)
-		world, space := newUserSdkWorld(t, func(worldSettings *WorldSettings) {
+		world, space := newUserSdkWorldAt(t, args.Port, func(worldSettings *WorldSettings) {
 			worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockDns}
 			if args.Mail {
 				worldSettings.Blocks = append(worldSettings.Blocks, WorldBlockMxedge, WorldBlockDnsedge)
@@ -516,7 +520,7 @@ func safeDeskDaemon(ctx context.Context, t testing.TB, executable string, runnin
 	}
 	for _, method := range slices.Concat(
 		daemon.HarnessMethods(), sidecar.DaemonApprovalsAppMethods(), sidecar.DaemonApprovalsMethods(daemon),
-		sidecar.DaemonComputeDisclosureMethods(nil), safeDeskApproveMethods(running), safeDeskContinueMethods(running),
+		sidecar.DaemonComputeDisclosureMethods(nil), safeDeskApproveMethods(daemon, running), safeDeskContinueMethods(running),
 		[]*sidecar.DaemonMethod{safeDeskStatusMethod(running), sidecar.DaemonSidecarEnrollmentMethod(), sidecar.DaemonSafetyApprovalSettingsMethod(), sidecar.DaemonSafetyApprovalHistoryMethod(),
 			sidecar.DaemonSafetyApprovalModeMethod(), sidecar.DaemonEventsMethod(daemon.Events())},
 		more,
@@ -549,9 +553,11 @@ func safeDeskStatusMethod(running *sidecar.Sidecar) *sidecar.DaemonMethod {
 	}}
 }
 
-// The methods ur approve calls, over running's own approver, as ur daemon registers them.
-func safeDeskApproveMethods(running *sidecar.Sidecar) []*sidecar.DaemonMethod {
-	return append(userReviewApprovalMethods(running), sidecar.DaemonApprovalListMethod(running.PendingApprovals))
+// The methods ur approve calls, over running's own approver, as ur daemon registers them: its own requests take the
+// touch of the authenticator daemon holds, and with none they are refused.
+func safeDeskApproveMethods(daemon *sidecar.Daemon, running *sidecar.Sidecar) []*sidecar.DaemonMethod {
+	return append(userPresenceApprovalMethods(running, func() sidecar.SidecarPresenceCheck { return daemon.PresencePrompt(running) }),
+		sidecar.DaemonApprovalListMethod(running.PendingApprovals))
 }
 
 // The methods the app's Continue and ur harness continue call, over running's own history, as ur daemon registers them
