@@ -435,34 +435,27 @@ func (self *WorldTeam) awaitTeamRepos(ctx context.Context, device *sidecart3.T3D
 
 // The network's one repo of kind, once client's verified config names it and evs holds it active.
 func worldAwaitTeamRepo(ctx context.Context, world *World, client *sidecar.ConfigClient, kind protocol.RepoKind, pollInterval time.Duration) (sidecar.Id, error) {
+	// the device that files it follows its own statement, so its state moves by itself; asking its client to wait for a
+	// position nobody filed yet would be a proof that api holds one back
 	for {
-		state := client.State()
-		ids, err := worldTeamReposOf(state, kind)
+		ids, err := worldTeamReposOf(client.State(), kind)
 		if err != nil {
 			return sidecar.Id{}, err
 		}
 		if 1 < len(ids) {
 			return sidecar.Id{}, fmt.Errorf("the log holds %d of them", len(ids))
 		}
+		waiting := fmt.Errorf("none is filed at position %d", client.State().Pin().GetVersion())
 		if len(ids) == 1 {
-			break
-		}
-		if _, err := client.WaitFor(ctx, state.Pin().GetVersion()+1); err != nil {
-			return sidecar.Id{}, fmt.Errorf("none is filed at position %d: %w", state.Pin().GetVersion(), err)
-		}
-	}
-	ids, err := worldTeamReposOf(client.State(), kind)
-	if err != nil {
-		return sidecar.Id{}, err
-	}
-	for {
-		repoState, err := worldEvsRepoState(ctx, world, ids[0])
-		if err == nil && repoState == protocol.EvsRepoState_EVS_REPO_ACTIVE {
-			return ids[0], nil
+			repoState, err := worldEvsRepoState(ctx, world, ids[0])
+			if err == nil && repoState == protocol.EvsRepoState_EVS_REPO_ACTIVE {
+				return ids[0], nil
+			}
+			waiting = fmt.Errorf("it is filed and %s at evs (%v)", repoState, err)
 		}
 		select {
 		case <-ctx.Done():
-			return sidecar.Id{}, fmt.Errorf("it is filed and %s at evs (%v): %w", repoState, err, ctx.Err())
+			return sidecar.Id{}, fmt.Errorf("%w: %w", waiting, ctx.Err())
 		case <-time.After(pollInterval):
 		}
 	}

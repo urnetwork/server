@@ -30,8 +30,10 @@ const (
 	// what a failed review says, which the next attempt reads as data
 	irevFinding = "The note names the wrong version."
 	// the program's work that needs no answer from Dana
-	irevOtherWork = "next.json"
-	irevPlanCall  = "plan"
+	irevOtherWork  = "next.json"
+	irevPlanCall   = "plan"
+	irevChildEnded = "Child ended without an answer"
+	irevLeadHeard  = "The release waits for Dana's answer."
 	// how the run and its card name a delivery that failed
 	irevFailed = "Didn't pass review"
 )
@@ -517,6 +519,8 @@ func (self *userReviewMailbox) script(t testing.TB, release *userReviewRelease, 
 		if err := self.model.Script(plan); err != nil {
 			t.Fatal(err)
 		}
+		// the agent that started the run hears that it ended with its send held, and answers that (D-PAR-6)
+		turns = append(turns, turn(&computetest.ScriptedMatch{Model: irevWorker, AfterUserText: irevChildEnded}, irevLeadHeard))
 	}
 	for _, turn := range turns {
 		turn.Usage = &sidecar.InferUsage{InputTokens: 120, OutputTokens: 19}
@@ -927,6 +931,12 @@ func (self *userReviewDesk) unscheduled(ctx context.Context, t testing.TB, relea
 	self.judge(ctx, t, release, delivery, events, stall, left.start)
 	left.parked = delivery.parked
 	userProgramIdle(ctx, t, left.child)
+	// told as the run ended, before the run was idle
+	userProgramIdle(ctx, t, lead)
+	calls := self.model.Calls()
+	if told := calls[len(calls)-1].Request.Messages; !strings.Contains(told[len(told)-1].Text(), fmt.Sprintf("%q", release.name)) {
+		t.Fatalf("the agent that started %s was told %q", release.name, told[len(told)-1].Text())
+	}
 	if self.model.Remaining() != 0 {
 		t.Fatalf("the failed run left %d turns unread", self.model.Remaining())
 	}

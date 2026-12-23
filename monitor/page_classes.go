@@ -251,6 +251,12 @@ var pageClasses = []pageClass{
 		action:         computeProviderUncreditedAction,
 	},
 	{
+		class:          "compute-direct-settle-unread",
+		row:            "a direct provider compute_direct_settle cannot ask about its calls",
+		firstMilestone: "M12",
+		action:         computeDirectSettleUnreadAction,
+	},
+	{
 		class:          "compute-policy-expiring",
 		row:            "the compute policy within 14 days of its not_after",
 		firstMilestone: "M12",

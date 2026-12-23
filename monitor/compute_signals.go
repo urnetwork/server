@@ -469,8 +469,9 @@ func computeShareText(name string, part float64, whole float64) string {
 // §33's metric names, urnetwork_compute_*, as the compute block, taskworker's compute jobs and searchsigner publish
 // them, each label an opaque id or a closed set. TestComputeMetricNamesAreDocumented holds each to SIGNALS.md §33.
 const (
-	// a job's alarm, by kind (rollup_day, rollup_total, gamma_unknown_spend, search_payer_transfer,
-	// search_nonce_unknown, search_sanctions_record, search_base_disagree, search_row_retained)
+	// a job's alarm, by kind (rollup_day, rollup_total, gamma_unknown_spend, direct_settle_unread,
+	// search_payer_transfer, search_nonce_unknown, search_sanctions_record, search_base_disagree,
+	// search_row_retained)
 	computeMetricAlarms = "urnetwork_compute_alarms_total"
 	// A closed UTC day's fleet cache alarm by catalog model.
 	computeMetricCacheDay = "urnetwork_compute_cache_day_page"

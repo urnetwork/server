@@ -54,6 +54,19 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(4, worker.shard_count(plan, "smoke"))
         self.assertEqual(1, worker.shard_count(plan, "full"))
 
+    def test_a_kernel_setting_has_a_shard_of_its_own(self):
+        strict = phase("TestStrict", sysctl="net.ipv4.conf.all.rp_filter=1")
+        plan = [phase("TestA"), strict, phase("TestB"), phase("TestC")]
+        self.assertEqual(2, worker.shard_count(plan, "nightly"))
+        for count in (2, 3):
+            shards = [worker.runner.shard_plan(plan, (index, count)) for index in range(1, count + 1)]
+            self.assertEqual([strict], shards[-1])
+            self.assertEqual(["TestA", "TestB", "TestC"], sorted(row["required"][0] for shard in shards[:-1] for row in shard))
+            self.assertEqual(["--sysctl", "net.ipv4.conf.all.rp_filter=1"], worker.sysctls(shards[-1]))
+            self.assertEqual([], worker.sysctls(shards[0]))
+        self.assertEqual([strict], worker.runner.shard_plan([strict], (1, 1)))
+        self.assertEqual([], worker.sysctls(plan))
+
     def test_a_phase_its_shard_never_reached_is_a_failure(self):
         plan = [phase("TestE2eUserStart2", case="START-2", leg="stack", variant="hosted", seed="7", chaos=False),
                 phase("TestE2eUserStore1", case="STORE-1", leg="stack", variant="hosted", seed="7", chaos=False)]

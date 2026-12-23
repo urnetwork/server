@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computemodel "github.com/urnetwork/sidecar/model"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/urnetwork/server/core"
 	"github.com/urnetwork/server/sidecarhost"
+	"github.com/urnetwork/server/taskworker"
 )
 
 // The broker's settle route through the caller's own authenticated client, which exists only once its router does.
@@ -259,9 +261,51 @@ func (self *directComputeWorld) budgetCount(ctx context.Context, networkId sidec
 	return read("c:"), read("r:")
 }
 
-// The minute job over the broker's stores, provider and public keys, on a taskworker whose clock has already reached the
-// end of the provider's window. Calls just made are then due, and it meets their devices' own settlements.
-func (self *directComputeWorld) settleJobAhead(ahead time.Duration) *computeservice.ComputeDirectSettleJob {
+// compute_gamma.yml as this deployment's operator writes it: each direct provider paid in gamma under the hotkey the
+// broker signs its calls with. A seller that shares engy's hotkey has no entry, since the file refuses a shared one.
+func (self *directComputeWorld) settleTreasuryConfig() (*computeservice.GammaTreasuryConfig, error) {
+	var mintColdkey computeservice.GammaAccountId
+	copy(mintColdkey[:], "the fixture's compute mint coldkey")
+	file := fmt.Appendf(nil, "mint_coldkey: %s\nproviders:\n", mintColdkey.Ss58())
+	entry := func(id computeservice.ComputeProviderId, provider *computetest.FakeInferenceProvider, key *computetest.FakeBtauthSigner) {
+		file = fmt.Appendf(file, "  %s:\n    method: gamma\n    netuid: 53\n    service_hotkey: %s\n    api_key_hotkey: %s\n    floor_usd: 1\n", id, provider.ReceiverHotkey(), key.Hotkey())
+	}
+	entry(computeservice.ComputeProviderIdEngy, self.provider, self.signer.key)
+	for _, seller := range self.sellers {
+		if _, known := computeservice.ComputeProviderKindOf(seller.id); known && seller.key != nil {
+			entry(seller.id, seller.provider, seller.key)
+		}
+	}
+	return computeservice.ParseGammaTreasuryConfig(file, nil)
+}
+
+// compute_direct_settle's run as taskworker installs it, over env, the policy and the provider hosts the broker reaches,
+// its lookups signed by signer, nil for a process that was given none.
+func (self *directComputeWorld) settleRun(env operator.Env, signer computeservice.ComputeHotkeySigner, log sidecar.Logger) *taskworker.ComputeDirectSettleRun {
+	return taskworker.NewComputeDirectSettleRun(&taskworker.ComputeDirectSettleArgs{
+		Env: func() operator.Env { return env }, Config: self.settleTreasuryConfig, Providers: self.settings.Providers,
+		Policy: self.brokerPolicy, Signer: signer, HttpClient: self.providerHttpClient(),
+		Ledger: self.ledger, Settings: self.settings.Broker, Log: log,
+		Registry: func(args *computeservice.ComputeProviderRegistryArgs) (computeservice.ComputeDirectSettleProviders, error) {
+			if self.extension.adapters != nil {
+				return self.engine.Providers(), nil
+			}
+			// The provider refuses a lookup signed off its own clock, which a case leaves behind the job's.
+			args.Clock = self.clock
+			return computeservice.NewComputeProviderRegistry(args)
+		},
+	})
+}
+
+// The minute job as taskworker installs it, on a process whose clock has already reached the end of the provider's
+// window. Calls just made are then due, and it meets their devices' own settlements.
+func (self *directComputeWorld) settleJobAhead(ahead time.Duration) *taskworker.ComputeDirectSettleRun {
+	self.t.Helper()
+	return self.settleRun(self.taskworkerEnv(ahead), self.signer, nil)
+}
+
+// A taskworker's Env over the world's stores, its clock ahead of the world's.
+func (self *directComputeWorld) taskworkerEnv(ahead time.Duration) operator.Env {
 	self.t.Helper()
 	host := sidecarhost.NewServiceHost(self.t3.Context(), &sidecarhost.ServiceHostOptions{
 		Postgres: true, Blobs: self.clusters(), Clock: self.computeLedgerWorld.clock.WithOffset(ahead), ServiceTokens: self.t3.ServiceTokens(),
@@ -270,13 +314,7 @@ func (self *directComputeWorld) settleJobAhead(ahead time.Duration) *computeserv
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	job, err := computeservice.NewComputeDirectSettleJob(&computeservice.ComputeDirectSettleJobArgs{
-		Env: env, Providers: self.engine.Providers(), Hotkeys: self.signer, Ledger: self.ledger, Settings: self.settings.Broker,
-	})
-	if err != nil {
-		self.t.Fatal(err)
-	}
-	return job
+	return env
 }
 
 // Scripts count turns that all stop at their own barrier after the first delta.
