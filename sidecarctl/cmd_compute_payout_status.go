@@ -114,10 +114,19 @@ func readServerComputePayoutStatus(ctx context.Context, envName string, now time
 	if err != nil {
 		return nil, err
 	}
-	return readComputePayoutStatus(ctx, env, now, paymentLimit, config, settings)
+	return readComputePayoutStatus(ctx, env, computeTreasuryEnclaveRates(), now, paymentLimit, config, settings)
 }
 
-func readComputePayoutStatus(ctx context.Context, env operator.Env, now time.Time, paymentLimit int,
+// What the running enclaves cost at each provider, for the forecast the balance check's page uses too (§10.4). Nil where
+// this binary links no enclaves' rows, which reads nothing.
+func computeTreasuryEnclaveRates() computeservice.ComputeTreasuryEnclaveRates {
+	if !server.SidecarMgC3Linked() {
+		return nil
+	}
+	return computeservice.EnclaveProviderRates{}
+}
+
+func readComputePayoutStatus(ctx context.Context, env operator.Env, rates computeservice.ComputeTreasuryEnclaveRates, now time.Time, paymentLimit int,
 	config *computeservice.GammaTreasuryConfig, settings *computeservice.GammaTreasurySettings) (*computePayoutStatus, error) {
 	// An extra row tells the operator that more payments exist. The model orders the entire history before limiting it.
 	payments, err := model.ComputePaymentsSince(env, ctx, time.Time{}, paymentLimit+1)
@@ -128,7 +137,7 @@ func readComputePayoutStatus(ctx context.Context, env operator.Env, now time.Tim
 	if err != nil {
 		return nil, fmt.Errorf("read last compute provider balances: %w", err)
 	}
-	forecasts, err := computeservice.ComputeTreasuryForecasts(env, ctx, config, nil, now, settings)
+	forecasts, err := computeservice.ComputeTreasuryForecasts(env, ctx, config, rates, now, settings)
 	if err != nil {
 		return nil, fmt.Errorf("read compute provider forecasts: %w", err)
 	}
