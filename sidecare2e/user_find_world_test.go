@@ -322,8 +322,9 @@ func openUserFindAgent(ctx context.Context, t testing.TB, name string, device st
 	t.Helper()
 	prepareUserBotFileRecord(ctx, t, app.Core())
 	self := &userFindAgent{userToolStation: newUserToolStation(t, app.Core(), userFindModel()), name: name, device: device}
-	// an agent whose turns leave its plan's step behind is reminded of the step it wrote itself
-	self.model.own = []string{"the plan"}
+	// an agent whose turns leave its plan's step behind is reminded of the step it wrote itself, and a turn that wrote a
+	// file leaves a memory, which a later prompt of like words begins with; a tainted run leaves neither
+	self.model.own = []string{"the plan", "memory"}
 	view, err := app.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":%t}`, t.TempDir(), mobile))
 	if err != nil {
 		t.Fatal(err)
