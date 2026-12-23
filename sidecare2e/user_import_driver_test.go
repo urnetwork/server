@@ -492,7 +492,10 @@ func TestE2eUserImp7Driven(t *testing.T) {
 			!maps.Equal(page.Live.Commands, userImportStackCommands) {
 			t.Fatalf("the page of %s offers %s", stack, userBot4Json(t, page.Live))
 		}
-		talk := userBot4PhoneView(t, world.desk.app)
+		talking := &userBot5Device{app: world.desk.app, core: desk, view: userBot4PhoneView(t, world.desk.app), id: desk.Identity().SidecarId, changed: make(chan struct{})}
+		heard := talking.view.AddListener(talking)
+		t.Cleanup(heard.Close)
+		talk := talking.view
 		if opened, err := talk.TalkPack(userBot4Json(t, map[string]any{"input": stack, "session": page.Live.TalkSession, "review": page.Live.TalkReview})); err != nil || opened != agentId {
 			t.Fatalf("Talk on the page of %s opened %q: %v, relayed %s", stack, opened, err, deskRelay.told())
 		}
@@ -502,6 +505,12 @@ func TestE2eUserImp7Driven(t *testing.T) {
 				userBot4Json(t, page.Live), userBot4Json(t, world.pageOf(t, stack).Live), userBot4Json(t, listed), listErr, deskRelay.told())
 		}
 		settled(3)
+		// the Talk she typed in shows the import work on it and answer
+		talking.await(ctx, t, "the import's answer in the page's Talk", func(events []*sidecar.HarnessEvent, _ []string) bool {
+			return slices.ContainsFunc(events, func(event *sidecar.HarnessEvent) bool {
+				return event.Type == sidecar.HarnessEventMessageEnd && strings.Contains(userBot4Json(t, event), userImportDrivenEnded)
+			})
+		})
 		shown = phone.messagesText(t)
 		for _, text := range []string{userImportDrivenTyped, userImportDrivenTold, userImportDrivenPaged, userImportDrivenEnded} {
 			if strings.Count(shown, text) != 1 {
