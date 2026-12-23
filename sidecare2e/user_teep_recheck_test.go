@@ -193,9 +193,3 @@ func runUserTeep8(t *testing.T) {
 		world.requirePrivate(map[string]string{"TEEP-8 prompt": "Juniper canary", "TEEP-8 answer": "Maple canary"})
 	})
 }
-
-// TEEP-8's Also: a recheck that finds fewer than two machines of a model.
-const userTeepFewInstancesWait = "not run: nothing counts a model's machines at a recheck. The rota judges E7 and records the result " +
-	"(sidecarctl compute provider gate, computeservice.ComputeProviderStore.RecordGate), which pages nobody and names no model: " +
-	"ComputeProviderGateAny is read only by the store and that command, the alarm kinds of computeservice have none for it, and " +
-	"protocol.InferCatalogModel has no field for why a listed model is unavailable, so a failed check takes the whole provider's models out instead"

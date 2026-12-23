@@ -186,3 +186,12 @@ func (self *notice11Home) deliverText(ctx context.Context, t testing.TB, local s
 func notice11UnitCount(text string) int {
 	return len(utf16.Encode([]rune(text)))
 }
+
+// Waits until device holds the key of a repo it was just let into: the grant arrives first, and until the key does the
+// device can open nothing there.
+func awaitNoticeRepoKey(ctx context.Context, t testing.TB, who string, device *sidecar.Sidecar, repoId sidecar.Id) {
+	t.Helper()
+	awaitPassiveVaultT3(t, ctx, "the folder's key on the "+who, func(context.Context) (bool, error) {
+		return device.GkmHeldKey(repoId, 1) != nil, nil
+	})
+}

@@ -119,8 +119,15 @@ func TestE2eUserTmpl10(t *testing.T) {
 				return world.installs(ctx, t, preview)
 			})
 		}
-		if len(world.git.Pushes()) != len(guarded) || len(world.model.Calls()) != 0 {
-			t.Fatalf("six first runs made %d pushes and %d model calls", len(world.git.Pushes()), len(world.model.Calls()))
+		// one push of build1's for each repository, beside the change that Cleo proposed there
+		installs := map[string]int{}
+		for _, push := range world.git.Pushes() {
+			if push.Ref == "refs/heads/ur/guardrails/install" {
+				installs[push.Repository]++
+			}
+		}
+		if len(installs) != len(guarded) || len(world.git.Pushes()) != 2*len(guarded) || len(world.model.Calls()) != 0 {
+			t.Fatalf("six first runs made the pushes %v of %d, and %d model calls", installs, len(world.git.Pushes()), len(world.model.Calls()))
 		}
 		qualification.checkpoint(t, world.World)
 		closing.settings.Privacy.UnshownKindReasons["the source"], closing.settings.Privacy.UnshownKindReasons["a finding"] = tmplHostedUnshown, tmplHostedUnshown
@@ -202,23 +209,21 @@ func TestE2eUserTmpl17(t *testing.T) {
 		fetched := len(world.own.web.Requests())
 		world.calendar.expire(ctx, t, due)
 		dana.awaitSchedule(ctx, t, installed.Program, "the schedule still to wait past its due time", waits)
+		world.reports.awaitRefused(ctx, t, installed.Schedule)
 		if len(world.own.web.Requests()) != fetched || len(world.git.Pushes()) != counts.writes-len(world.git.Writes()) {
 			t.Fatal("a run started before the update's approval")
 		}
 
 		// approved, the update's own pull request asks her on her phone and holds no fix
+		world.reports.forget()
 		world.allow(ctx, t, card)
 		shown := world.parked(ctx, t, "Open pull request: Changes checks: Guardrails 1.1 in "+tmplInstallApi)
 		// it names each file it changes, as every parked change does (§41.29), and the diff she read before her Update showed the rule
 		touches := []string{".golangci.yml", ".ur/guardrails/manifest.json", ".ur/guardrails/pins.json", preview.Baseline}
 		slices.Sort(touches)
-		named, err := json.Marshal(touches)
-		if err != nil {
-			t.Fatal(err)
-		}
-		requireTmplInstallSays(t, "the update on the phone", shown.Text, string(named))
+		requireTmplInstallSays(t, "the update on the phone", shown.Text, "| 4 files:\n    |   "+strings.Join(touches, "\n    |   "))
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
-		moved := world.installed(ctx, t, filed, "guardrails", tmplInstallApi, "ur/guardrails/update", 2)
+		moved := world.installed(ctx, t, filed, "guardrails", tmplInstallApi, "ur/guardrails/update", 1)
 		pull := world.installPull(t, tmplInstallApi, moved)
 		main, files := world.files(ctx, t, tmplInstallApi), map[string]string{}
 		if files, err = world.git.Files(ctx, tmplInstallApi, pull.HeadCommit); err != nil {
@@ -263,7 +268,7 @@ func TestE2eUserTmpl18(t *testing.T) {
 		dana := world.programs(t)
 		dana.laptop.serve(t, sidecar.ProgramExportDaemonMethods(dana.laptop.daemon))
 		program := dana.version(ctx, t, installed.Program).Program
-		tmpl18Export(t, dana, program)
+		tmpl18Export(t, dana, program, world.shipped)
 		path := filepath.Join(t.TempDir(), "guardrails.agentx")
 		tmpl18ExportFile(t, dana.laptop, program.Id, path)
 		data, err := os.ReadFile(path)
@@ -278,15 +283,12 @@ func TestE2eUserTmpl18(t *testing.T) {
 		}
 		qualification.checkpoint(t, world.World)
 
-		head, err := world.git.Head(ctx, web, "main")
-		if err != nil {
-			t.Fatal(err)
-		}
-		world.preview(t, "guardrails", web)
+		// her ur is the shipped one, whose templates hold no pins yet, so its console takes no preview of this world's
+		// release. TestE2eUserTmpl18Program holds the gallery's keys, its question and its y
+		tmpl18OtherConsole(ctx, t, dana)
 		pushes := len(world.git.Pushes())
-		approvalId := tmpl18Console(ctx, t, dana, head)
-		shown := world.card(ctx, t, approvalId, web, "Guardrails")
-		s12SdkResult(ctx, t, "turn the console's request down", func(callback sdk.SidecarResultCallback) {
+		_, shown := world.ask(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: web}, world.preview(t, "guardrails", web))
+		s12SdkResult(ctx, t, "turn the request down", func(callback sdk.SidecarResultCallback) {
 			world.phone.app.GetApprovals().Decide(shown.ApprovalId, sdk.SidecarDecisionDeny, callback)
 		})
 		tmpl18Agent(ctx, t, dana)

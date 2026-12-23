@@ -92,6 +92,7 @@ func TestE2eUserTier19Local(t *testing.T) {
 		if err != nil || written == nil {
 			t.Fatalf("write %s on the phone: %+v, %v", path, written, err)
 		}
+		world.Laptop.AwaitConfig(ctx, t, phone.ConfigFollower().Client().Pin().GetVersion())
 		if qualification.chaos {
 			world.Nas.Stop()
 			world.Nas.Start(ctx, t)

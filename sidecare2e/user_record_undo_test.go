@@ -308,9 +308,9 @@ func (self *userRec3) undoEdits(ctx context.Context, t testing.TB) string {
 	asked, undo := "Tidy up the season's files. "+self.canary("season prompt"), "Put it all back as it was before you started. "+self.canary("undo prompt")
 	session := self.laptop.open(ctx, t, userFlClaude, sessionId, self.folder)
 	session.prompt(t, asked)
-	now := map[string]string{}
+	now, words := map[string]string{}, self.canary("agent edit")
 	for _, path := range edited {
-		now[path] = "The agent's " + path + ". " + self.canary("agent edit") + "\n"
+		now[path] = "The agent's " + path + ". " + words + "\n"
 		if path == userRec3Dirty {
 			// the record's copy of this one is redacted, so nothing can be put back from there
 			now[path] = "The agent moved the token " + userRecSecret + "\n"
@@ -401,6 +401,13 @@ func (self *userRec3) undoEdits(ctx context.Context, t testing.TB) string {
 	self.shellFiles(t, true)
 	self.checkSpent(ctx, t, session, approvalId, "device")
 	self.holds(t, "after the command's paths went back", self.folder, after)
+	self.closing.Screens().Says("phone", "approval", append([]string{seen.PreviewId}, shell...)...)
+	// Dana opens the agent's version of the file she moved, which no restore touched
+	opened, err := os.ReadFile(filepath.Join(self.folder, userRec3Aside))
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.laptop.showed("file", string(opened), now[userRec3Moved])
 	self.tidy(t, self.folder)
 	self.before = after
 	session.finish(t)
@@ -497,6 +504,7 @@ func (self *userRec3) undoTainted(ctx context.Context, t testing.TB) string {
 	self.checkSpent(ctx, t, session, approvalId, "device")
 	self.before[kept] = now[kept]
 	self.holds(t, "after Dana approved one of them", self.folder, self.before)
+	self.closing.Screens().Says("phone", "approval", both.PreviewId, one.PreviewId)
 	self.tidy(t, self.folder)
 	session.finish(t)
 	session.show(t, self.closing, asked, text)

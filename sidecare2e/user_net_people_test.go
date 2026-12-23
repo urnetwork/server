@@ -163,24 +163,13 @@ func (self *userNetTeam) person(ctx context.Context, t testing.TB, name string, 
 		t.Fatalf("%s's phone did not verify the Team: %v", name, err)
 	}
 	allowUserSdkPresence(ctx, t, person.Phone, member.MemberId)
-	person.VaultId = openUserNetVault(ctx, t, name, person.Phone, member.MemberId)
+	// their app makes their own record, now that it may decide what is asked there
+	person.VaultId = awaitWorldMemberVault(ctx, t, person.Phone.app.Core().ConfigFollower(), member.MemberId)
 	if _, err := self.team.Grant(ctx, self.desk(), self.recordId, member.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
 		t.Fatalf("let %s ask in the Team's record: %v", name, err)
 	}
-	self.statements = append(self.statements, "key_register by "+name+"'s phone", "repo_create(vault) by "+name+"'s phone", "repo_grant by desk")
+	self.statements = append(self.statements, "key_register by "+name+"'s phone", "repo_grant by desk")
 	return person
-}
-
-// Makes the person's own record from their phone, which signs it by their hand.
-func openUserNetVault(ctx context.Context, t testing.TB, name string, phone *userSdkPhone, memberId sidecar.Id) sidecar.Id {
-	t.Helper()
-	vault, err := phone.app.Core().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
-		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true,
-	})
-	if err != nil {
-		t.Fatalf("make %s's vault: %v", name, err)
-	}
-	return vault.RepoId()
 }
 
 // The Owner admits a device of member's on the desk.

@@ -25,6 +25,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
+	"github.com/urnetwork/server/grafana"
 	"github.com/urnetwork/server/monitor"
 	"github.com/urnetwork/server/monitort3"
 	"github.com/urnetwork/server/sidecart3"
@@ -195,38 +196,41 @@ func (self *userOvrReading) panels(t testing.TB) map[int][]*sidecartest.Promtool
 	return want
 }
 
-// The dashboard's panels show each reading over the series. Without the pinned promtool the files it would check are
-// logged, and answers false. None holds any of forbidden.
-func (self *userOvrWorld) checkPanels(ctx context.Context, series []*sidecartest.PromtoolSeries, readings []*userOvrReading, forbidden []string) bool {
-	t := self.t
+// The inference dashboard over what a collector scraped of a case, looked at more than once.
+type userOvrPanels struct {
+	series    []*sidecartest.PromtoolSeries
+	readings  []*userOvrReading
+	forbidden []string
+}
+
+func (self *userOvrPanels) dashboard(t testing.TB) *monitort3.T3Dashboard {
 	t.Helper()
 	dashboard, err := monitort3.NewT3Dashboard("inference.json", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	evaluated := monitort3.DefaultT3DashboardSettings().Promtool != ""
-	for _, reading := range readings {
-		want := reading.panels(t)
-		file, err := dashboard.TestFile(series, time.Minute, reading.at, want)
+	return dashboard
+}
+
+// The dashboard has nine panels over the five counters, and neither they nor the series they read hold anything
+// forbidden.
+func (self *userOvrPanels) check(t testing.TB) {
+	t.Helper()
+	dashboard := self.dashboard(t)
+	for _, reading := range self.readings {
+		file, err := dashboard.TestFile(self.series, time.Minute, reading.at, reading.panels(t))
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, form := range forbidden {
+		for _, form := range self.forbidden {
 			if strings.Contains(string(file), form) {
 				t.Errorf("the panels or their series hold %q", form)
 			}
 		}
-		if !evaluated {
-			t.Logf("the panels after %s, for promtool test rules: %s", reading.at, file)
-			continue
-		}
-		if err := dashboard.Check(ctx, series, time.Minute, reading.at, want); err != nil {
-			t.Errorf("the panels after %s: %v", reading.at, err)
-		}
 	}
 	read := map[string]bool{}
 	for _, panel := range dashboard.Panels() {
-		for _, form := range forbidden {
+		for _, form := range self.forbidden {
 			if strings.Contains(panel.Title+panel.Legend+panel.Expr, form) {
 				t.Errorf("panel %d holds %q", panel.Id, form)
 			}
@@ -242,7 +246,32 @@ func (self *userOvrWorld) checkPanels(ctx context.Context, series []*sidecartest
 	if names := slices.Sorted(maps.Keys(read)); !slices.Equal(names, counters) || len(dashboard.Panels()) != 9 {
 		t.Errorf("the dashboard's %d panels read %q, want nine over the five counters %q", len(dashboard.Panels()), names, counters)
 	}
-	return evaluated
+}
+
+// The pinned promtool works out what each panel shows at each look. Without it the files it would check are logged, and
+// the test is not run.
+func (self *userOvrPanels) evaluate(t testing.TB) {
+	t.Helper()
+	dashboard := self.dashboard(t)
+	evaluated := monitort3.DefaultT3DashboardSettings().Promtool != ""
+	for _, reading := range self.readings {
+		want := reading.panels(t)
+		if !evaluated {
+			file, err := dashboard.TestFile(self.series, time.Minute, reading.at, want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("the panels after %s, for promtool test rules: %s", reading.at, file)
+			continue
+		}
+		if err := dashboard.Check(t.Context(), self.series, time.Minute, reading.at, want); err != nil {
+			t.Errorf("the panels after %s: %v", reading.at, err)
+		}
+	}
+	if !evaluated {
+		t.Skip("not run: step 3 alone, the nine panels evaluated by promtool. " + monitort3.T3PromtoolVariable +
+			" names no pinned promtool 3.5.0 for Linux in the test image. The files it would check are in this log.")
+	}
 }
 
 // The person's app lists the direct charges the rows hold of their network, and what ran past.
@@ -374,6 +403,31 @@ func (self *userOvrWatch) says(ctx context.Context, count int, parts ...string) 
 	defer cancel()
 	if err := self.slack.Party().Await(wait, func() bool { return count < len(self.slack.Matching(parts...)) }); err != nil {
 		t.Fatalf("the monitor never said %q: %v", parts, err)
+	}
+}
+
+// The deployed monitor runs the overruns' signal once, every five minutes, at the page tier, and URnetwork's dashboard of
+// these counters carries no alert of its own: whatever Grafana's rules and contact points are, overruns add nothing.
+func userOvrMonitorDeployed(t testing.TB) {
+	t.Helper()
+	signals := slices.DeleteFunc(monitor.NewSignals(), func(signal monitor.Signal) bool { return signal.Key() != "inference-overruns" })
+	if len(signals) != 1 || signals[0].Number() != "2.33" || signals[0].Cadence() != 5*time.Minute {
+		t.Errorf("the monitor runs %d signals of overruns, want one numbered 2.33 every five minutes: %+v", len(signals), signals)
+	}
+	encoded, err := grafana.DefaultDashboard("inference.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dashboard := struct {
+		Panels []map[string]json.RawMessage `json:"panels"`
+	}{}
+	if err := json.Unmarshal(encoded, &dashboard); err != nil || len(dashboard.Panels) == 0 {
+		t.Fatalf("read the inference dashboard's %d panels: %v", len(dashboard.Panels), err)
+	}
+	for _, panel := range dashboard.Panels {
+		if alert, ok := panel["alert"]; ok {
+			t.Errorf("a panel of the inference dashboard raises an alert in Grafana: %s", alert)
+		}
 	}
 }
 

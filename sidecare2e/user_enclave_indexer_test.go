@@ -425,13 +425,46 @@ func (self *userEnc4Phone) readers(repoId sidecar.Id) []sidecar.Id {
 	return readers
 }
 
-// Searches Cleo's older mail from the phone while the indexer catches up, until it answers with the letter.
-func (self *userEnc4Phone) finds(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, mailbox sidecar.Id, word string, letter *userEnc4Letter) {
+// Turns search on the studio's indexers on, on Cleo's phone. The room is no device of hers, so her search first names it
+// and asks it nothing; she allows it, as the notice's button does, which answers for every room Ana sponsors.
+func (self *userEnc4Phone) allowsSearch(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, mailbox sidecar.Id, word string, letter *userEnc4Letter) {
 	t.Helper()
 	search := self.app.GetSearch()
 	search.SetForeground(true)
 	search.SetConditions(true, false, false)
-	s12SdkResult(ctx, t, "let Cleo's phone ask her indexer", func(callback sdk.SidecarResultCallback) { search.SetRemote(sdk.SidecarSearchRemoteOwn, callback) })
+	s12SdkResult(ctx, t, "let Cleo's phone ask the studio's indexers", func(callback sdk.SidecarResultCallback) { search.SetRemote(sdk.SidecarSearchRemoteOn, callback) })
+	self.searches(ctx, t, guest, word, "name the indexer it would ask", func(hits []sidecar.SearchHit, progress sidecar.SearchProgress) bool {
+		return progress.Remote == sidecar.SearchRemoteStateNotice && !userEnc4Found(hits, mailbox, letter)
+	})
+	sponsorId, known := self.core.ConfigFollower().Client().State().Sponsor(guest.Identity().SidecarId)
+	if !known {
+		t.Fatal("Cleo's phone names nobody who answers for the indexer")
+	}
+	memberId, err := sdk.IdFromBytes(sponsorId.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s12SdkResult(ctx, t, "allow the studio's indexer", func(callback sdk.SidecarResultCallback) { search.AcknowledgeIndexer(memberId, true, callback) })
+}
+
+// Searches Cleo's older mail from the phone while the indexer catches up, until it answers with the letter.
+func (self *userEnc4Phone) finds(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, mailbox sidecar.Id, word string, letter *userEnc4Letter) {
+	t.Helper()
+	self.searches(ctx, t, guest, word, "answer from the indexer", func(hits []sidecar.SearchHit, progress sidecar.SearchProgress) bool {
+		return progress.Remote == sidecar.SearchRemoteStateAnswered && userEnc4Found(hits, mailbox, letter)
+	})
+}
+
+// Whether an indexer answered with the letter of the mailbox.
+func userEnc4Found(hits []sidecar.SearchHit, mailbox sidecar.Id, letter *userEnc4Letter) bool {
+	return slices.ContainsFunc(hits, func(hit sidecar.SearchHit) bool {
+		return hit.Repo == mailbox && hit.By != "" && tierSearchSubject(hit) == letter.subject
+	})
+}
+
+// Searches from the phone, the indexer syncing beside it, until the search names the indexer and is as wanted.
+func (self *userEnc4Phone) searches(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, word string, does string, wanted func(hits []sidecar.SearchHit, progress sidecar.SearchProgress) bool) {
+	t.Helper()
 	client, err := self.core.Mail()
 	if err != nil {
 		t.Fatal(err)
@@ -439,7 +472,7 @@ func (self *userEnc4Phone) finds(ctx context.Context, t testing.TB, guest *sidec
 	guest.SetSearchConditions(true, true, false)
 	guest.SetSearchForeground(true)
 	last := ""
-	step, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	step, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	for {
 		window, done := context.WithTimeout(step, 10*time.Second)
@@ -447,15 +480,12 @@ func (self *userEnc4Phone) finds(ctx context.Context, t testing.TB, guest *sidec
 		hits, progress, err := searchUserEnc4(window, client, word)
 		done()
 		last = fmt.Sprintf("%d hits, %+v, %v, the indexer's sync %v", len(hits), progress, err, synced)
-		if err == nil && progress.Remote == sidecar.SearchRemoteStateAnswered && progress.RemoteBy != nil && *progress.RemoteBy == guest.Identity().SidecarId &&
-			slices.ContainsFunc(hits, func(hit sidecar.SearchHit) bool {
-				return hit.Repo == mailbox && hit.By != "" && tierSearchSubject(hit) == letter.subject
-			}) {
+		if err == nil && progress.RemoteBy != nil && *progress.RemoteBy == guest.Identity().SidecarId && wanted(hits, progress) {
 			return
 		}
 		select {
 		case <-step.Done():
-			t.Errorf("the indexer never answered Cleo's search for %q: %s", word, last)
+			t.Errorf("Cleo's search for %q did not %s: %s", word, does, last)
 			return
 		case <-time.After(time.Second):
 		}
@@ -637,6 +667,7 @@ func TestE2eUserEnc4(t *testing.T) {
 		if readers := phone.readers(bensMail); len(readers) != 0 {
 			t.Errorf("Ben's mailbox is shared with %v", readers)
 		}
+		phone.allowsSearch(ctx, t, guest, cleosMail, "marjoram", archived)
 		phone.finds(ctx, t, guest, cleosMail, "marjoram", archived)
 		refuseUserEnc4Mail(ctx, t, guest.EvsClient(), bensMail, private.stored, false)
 

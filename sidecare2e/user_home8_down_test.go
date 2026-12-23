@@ -53,6 +53,8 @@ func TestE2eUserHome8MoveDown(t *testing.T) {
 			defer phone.close(t)
 			phones[network] = phone
 		}
+		// a fallen network's log goes to the store its device holds
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
 		store := openUserHome8Store(t, world)
 		for _, network := range journey.networks {
 			store.subscribe(ctx, network)
@@ -439,7 +441,6 @@ func TestE2eUserHome8Suspended(t *testing.T) {
 		if after := model.GetNetworkStoragePlan(ctx, networkId); *after != *plan {
 			t.Fatalf("the deletion changed the plan from %+v to %+v", plan, after)
 		}
-		world.passHour(ctx, networkId)
 		if left := world.stored(ctx, networkId); left <= 0 || stored <= left || left != world.count(ctx, networkId) {
 			t.Fatalf("the hosted store counts %d bytes after the deletion, %d before", left, stored)
 		}

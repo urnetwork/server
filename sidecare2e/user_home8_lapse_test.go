@@ -131,6 +131,13 @@ func TestE2eUserHome8Mail(t *testing.T) {
 				t.Fatal(err)
 			}
 			mailCheckMailbox(ctx, t, world, mailbox.mail, mail.ledger, entries, map[string]int64{}, map[string]int64{})
+			for _, entry := range entries {
+				read, err := mailReadEntry(ctx, mailbox.mail.ReaderMail, entry)
+				if err != nil {
+					t.Fatalf("%s's reader opens a letter: %v", mailbox.Name, err)
+				}
+				closing.Screens().Showed(mailbox.Name+"'s reader", "mail", read.Read.Entry.GetSubject()+"\n"+read.Read.Text)
+			}
 		}
 		closing.finish(ctx, t)
 		run.Complete()

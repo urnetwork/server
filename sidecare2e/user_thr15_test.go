@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,7 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -35,6 +38,8 @@ type thr15Program struct {
 	role  *dueRole
 	// the branch it is meant to write, the one its first run writes, and the file it adds there
 	branch, writes, file string
+	// what its agent may use
+	tools []string
 }
 
 // Dana's repository of the case and her own git beside it.
@@ -87,8 +92,8 @@ func newThr15Program(ctx context.Context, t testing.TB, desk *dueDesk, name, mod
 	t.Helper()
 	self := &thr15Program{desk: desk, name: name, model: model, role: desk.role(model), file: name + ".md", branch: name + "-" + desk.privacy.word("the branch of "+name)}
 	self.writes = self.branch
-	self.id = desk.saveProgram(ctx, t, model, &sidecar.Program{Name: name, Description: "Keep the nightly notes on a branch.", Deadline: 30 * time.Minute},
-		append([]string{sidecar.AgentToolWorkPlan, "write", sidecar.HarnessToolGit}, tools...)...)
+	self.tools = slices.Sorted(slices.Values(append(tools, sidecar.AgentToolWorkPlan, "write", sidecar.HarnessToolGit)))
+	self.id = desk.saveProgram(ctx, t, model, &sidecar.Program{Name: name, Description: "Keep the nightly notes on a branch.", Deadline: 30 * time.Minute}, self.tools...)
 	return self
 }
 
@@ -99,7 +104,7 @@ func (self *thr15Program) scheduleToFinish(ctx context.Context, t testing.TB, re
 	identity := self.desk.laptop.Sidecar().Identity()
 	draft, err := json.Marshal(&sidecar.ProgramPageScheduleRequest{
 		Trigger: trigger, Zone: time.Local.String(), Runner: identity.SidecarId.String(), RunnerName: "Dana's desktop",
-		Tools: []string{sidecar.HarnessToolGit, sidecar.AgentToolWorkPlan, "write"}, RunBudgetNanoUsd: 1_000_000, MonthBudgetNanoUsd: 100_000_000,
+		Tools: self.tools, RunBudgetNanoUsd: 1_000_000, MonthBudgetNanoUsd: 100_000_000,
 		Scope: &sidecar.ProgramStandingScope{FinishThreads: []sidecar.ProgramStandingFinish{{Repository: repo.remote, Destination: repo.remote, Branch: self.branch,
 			Target: string(sidecar.EvsMainRefName), Remote: "origin", Practice: sidecar.ThreadFinishMerge}}},
 	})
@@ -271,6 +276,80 @@ func (self *thr15Program) change(ctx context.Context, t testing.TB) {
 	}
 }
 
+// Opens a pull request of Dana's on her git host, which her laptop is connected to, and returns its repository.
+func openThr15Pull(ctx context.Context, t testing.TB, desk *dueDesk) (*thrFolderHost, string) {
+	t.Helper()
+	host, name := openThrFolderHost(t, "dana"), "notes-"+desk.privacy.word("the name of the repository on the git host")
+	if err := host.AddRepository(ctx, &computetest.FakeGitRepositoryArgs{Owner: "dana", Name: name, Private: true, Files: map[string]string{"README.md": "The printed notes.\n"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := host.Commit(ctx, &computetest.FakeGitCommitArgs{Repository: "dana/" + name, Branch: "nightly-notes", Author: "dana", Message: "Add the notes",
+		Files: map[string]string{"notes.md": "Notes to print.\n"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := host.OpenPull(ctx, &computetest.FakeGitPullArgs{Repository: "dana/" + name, Author: "dana", Title: "Add the notes", Head: "nightly-notes"}); err != nil {
+		t.Fatal(err)
+	}
+	host.connect(ctx, t, desk.dueStack)
+	return host, "dana/" + name
+}
+
+// What a call of the agent's answered, from the tool's own result: a plan done in the same turn has the next request start
+// afresh, without it.
+func thr15Told(ctx context.Context, t testing.TB, heard *dueDeskEvents, agent sidecar.HarnessAgent, callId string) string {
+	t.Helper()
+	told := heard.await(ctx, t, "the answer to "+agent.Name()+"'s "+callId, func(event *sidecar.HarnessEvent) bool {
+		var id string
+		return event.Type == sidecar.HarnessEventToolExecutionEnd && event.Agent == agent.Id().String() && event.Decode("toolCallId", &id) && id == callId
+	})
+	var result struct {
+		Content []*sidecar.HarnessPiBlock `json:"content"`
+	}
+	if !told.Decode("result", &result) || len(result.Content) != 1 {
+		t.Fatalf("%s's %s answered %d blocks", agent.Name(), callId, len(result.Content))
+	}
+	return result.Content[0].Text()
+}
+
+// Has the night's run merge the pull request on the git host, which the program's approval doesn't name: the call waits
+// for Dana as any action outside the scope does, and her no leaves the pull request open.
+func (self *thr15Program) wantMergePaused(ctx context.Context, t testing.TB, at time.Time, known map[sidecar.Id]bool, host *thrFolderHost, repository string) {
+	t.Helper()
+	path := "/api/v3/repos/" + repository + "/pulls/1/merge"
+	heard := self.desk.hearAll(t)
+	_, _, agent := self.run(ctx, t, at, known, "The pull request waits for you.", dueCall(t, "merge", "service_call",
+		map[string]any{"connection": thrFolderConnection, "method": http.MethodPut, "path": path, "body": map[string]any{"merge_method": "merge"}}))
+	if answer := thr15Told(ctx, t, heard, agent, "merge"); !strings.Contains(answer, programParkedAnswer) {
+		t.Errorf("the merge outside the approval was answered %q", answer)
+	}
+	parked := heard.await(ctx, t, "the held merge of "+self.name, func(event *sidecar.HarnessEvent) bool {
+		return event.Type == sidecar.HarnessEventCallParked && event.Agent == agent.Id().String()
+	}).ParkedCall()
+	if parked == nil || parked.CallId != "merge" || parked.Row != "K-86" || parked.ApprovalId == (sidecar.Id{}) {
+		t.Fatalf("the merge outside the approval waits as %+v", parked)
+	}
+	told := self.role.turn(t, "It stays open.")
+	if shown := self.desk.decide(ctx, t, parked.ApprovalId.String(), sdk.SidecarDecisionDeny); !strings.Contains(shown.Text, path) {
+		t.Errorf("Dana's phone shows the merge as %q", shown.Text)
+	}
+	resumed := heard.await(ctx, t, "the end of the held merge", func(event *sidecar.HarnessEvent) bool {
+		return event.Type == sidecar.HarnessEventCallResumed && event.Agent == agent.Id().String()
+	}).ParkedCall()
+	if resumed == nil || resumed.Id != parked.Id || resumed.Outcome != sidecar.HarnessParkedDenied {
+		t.Fatalf("Dana's no left the merge %+v", resumed)
+	}
+	self.role.request(ctx, t, told)
+	told.stall.Release()
+	self.desk.idle(ctx, t, agent)
+	pull, err := host.Pull(repository, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if writes := host.Writes(); len(writes) != 0 || pull.Merged {
+		t.Errorf("the git host took %d writes, and has the pull request as %+v", len(writes), pull)
+	}
+}
+
 // A question of Dana's own, which an agent she talked to in the evening left her.
 func thr15Question(ctx context.Context, t testing.TB, desk *dueDesk, model string) string {
 	t.Helper()
@@ -288,19 +367,21 @@ func thr15Question(ctx context.Context, t testing.TB, desk *dueDesk, model strin
 	return question
 }
 
-// Four of Dana's programs run at night: one that may finish its own branch, one she then changes, one whose commits land
-// on another branch, and one that may finish nothing.
+// Five of Dana's programs run at night: one that may finish its own branch, one she then changes, one whose commits land
+// on another branch, one that may finish nothing, and one that would merge what its approval doesn't name.
 func TestE2eUserThr15(t *testing.T) {
 	served, models := []*sidecar.InferManifestModel{}, []string{}
-	for _, name := range []string{"thr15-finishes", "thr15-changed", "thr15-strays", "thr15-asks", "thr15-evening"} {
+	for _, name := range []string{"thr15-finishes", "thr15-changed", "thr15-strays", "thr15-asks", "thr15-evening", "thr15-prints"} {
 		manifest, model := dueNamedModel(name, nil)
 		served, models = append(served, manifest), append(models, model)
 	}
 	evening := served[4]
 	evening.HarnessStrength, evening.Measured, evening.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-12-14"
+	closing := newCaseClose(t, "THR-15", nil)
+	closing.leaveOut("the case reads who filed each thread, and its state and revision, on both devices as each night ends", sidecartest.CaseCheckRecord)
 	// her git remote names her network by its label
 	labels := func(settings *sidecar.SidecarSettings) { settings.UserRoot = userStoreLabelRoot }
-	withDueDesk(t, &dueOptions{Hour: 1, Models: served, StepWait: 90 * time.Second, Configure: labels}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	withDueDesk(t, &dueOptions{Hour: 1, Models: served, StepWait: 90 * time.Second, Configure: labels, Close: closing}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		var err error
 		if desk.gate, err = desk.world.InstallApprovalGate(ctx, desk.laptop); err != nil {
 			t.Fatal(err)
@@ -308,6 +389,7 @@ func TestE2eUserThr15(t *testing.T) {
 		desk.clock.advanceTo(t, desk.start)
 		desk.hostPrograms(ctx, t)
 		night := func(day, minute int) time.Time { return desk.at(float64(day*24*60 + 60 + minute)) }
+		host, printed := openThr15Pull(ctx, t, desk)
 		question := thr15Question(ctx, t, desk, models[4])
 		repo := openThr15Repo(ctx, t, desk)
 		start := repo.tip("main")
@@ -323,6 +405,8 @@ func TestE2eUserThr15(t *testing.T) {
 		strays.writes = "links-" + desk.privacy.word("the branch the links program should not write")
 		asks := newThr15Program(ctx, t, desk, "nightly-ideas", models[3], sidecar.HarnessToolAskPerson)
 		asks.schedule(ctx, t, "daily 02:30")
+		prints := newThr15Program(ctx, t, desk, "nightly-print", models[5], "service_call")
+		prints.scheduleToFinish(ctx, t, repo, "once "+night(0, 40).In(time.Local).Format("2006-01-02 15:04"))
 
 		// 1: the run's check confirms the branch it pushed and files it to Dana, under the program
 		known := map[sidecar.Id]bool{}
@@ -354,19 +438,10 @@ func TestE2eUserThr15(t *testing.T) {
 			"options": []map[string]any{{"label": "Newest", "description": "The newest first."}, {"label": "Oldest", "description": "The oldest first."}}}}})
 		heard := desk.hearAll(t)
 		_, ending, asker := asks.run(ctx, t, night(0, 30), known, "Tonight's ideas are on their branch.\n\nShould I keep the old ones too?", asks.notes(t, repo, ask)...)
-		// its plan was done in the same turn, so the next request starts afresh: the tool's own result says what it was told
-		told := heard.await(ctx, t, "the answer to "+asks.name, func(event *sidecar.HarnessEvent) bool {
-			var id string
-			return event.Type == sidecar.HarnessEventToolExecutionEnd && event.Agent == asker.Id().String() && event.Decode("toolCallId", &id) && id == "ask"
-		})
-		var decided struct {
-			Content []*sidecar.HarnessPiBlock `json:"content"`
-		}
-		answer := sidecar.HarnessQuestionResolution{}
-		if !told.Decode("result", &decided) || len(decided.Content) != 1 || json.Unmarshal([]byte(decided.Content[0].Text()), &answer) != nil ||
-			answer.Source != sidecar.HarnessQuestionUnattended || len(answer.Answers) != 1 || !slices.Equal(answer.Answers[0].Choices, []int{0}) {
-			raw, _ := json.Marshal(decided)
-			t.Errorf("the question of a scheduled run was answered %s", raw)
+		told, answer := thr15Told(ctx, t, heard, asker, "ask"), sidecar.HarnessQuestionResolution{}
+		if err := json.Unmarshal([]byte(told), &answer); err != nil || answer.Source != sidecar.HarnessQuestionUnattended ||
+			len(answer.Answers) != 1 || !slices.Equal(answer.Answers[0].Choices, []int{0}) {
+			t.Errorf("the question of a scheduled run was answered %s", told)
 		}
 		ended := heard.await(ctx, t, "the end of "+asks.name, func(event *sidecar.HarnessEvent) bool {
 			return event.Type == sidecar.HarnessEventAgentEnd && event.Agent == asker.Id().String()
@@ -376,6 +451,8 @@ func TestE2eUserThr15(t *testing.T) {
 			t.Errorf("the run's result lists the decisions %+v", decisions)
 		}
 		idea := asks.wantOpen(ctx, t, repo, thr15Review)
+		// a program that may finish its own branch merges nothing else
+		prints.wantMergePaused(ctx, t, night(0, 40), known, host, printed)
 		// nor does any of the agents have a way to finish or drop a thread
 		for _, tool := range ending.Tools {
 			if strings.Contains(tool.Name, "thread") && tool.Name != sidecar.HarnessToolThreadsList && tool.Name != sidecar.HarnessToolThreadFile {
@@ -429,6 +506,7 @@ func TestE2eUserThr15(t *testing.T) {
 		if row := finishes.listed(t); row.Schedule.Paused || row.LastRun == nil {
 			t.Errorf("the finishing program is listed as %+v with %+v", row, row.Schedule)
 		}
+
 		if repo.tip("main") != main {
 			t.Error("a branch was merged that no approval covers")
 		}
@@ -442,5 +520,6 @@ func TestE2eUserThr15(t *testing.T) {
 		if waits.Title != question || waits.State != "open" || last.Questions != 1 || last.Work != 3 {
 			t.Errorf("Dana's question is %+v, beside %d questions and %d pieces of work", waits, last.Questions, last.Work)
 		}
+		desk.closesThr(ctx, t, closing, map[string]string{"a branch": asks.branch, "a question": question})
 	})
 }

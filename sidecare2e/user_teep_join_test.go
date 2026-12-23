@@ -843,37 +843,26 @@ func TestE2eUserTeep11Fallback(t *testing.T) {
 	})
 }
 
-// What the beacon's evidence still lacks (step 5).
-const userTeepBeaconWait = "not run: no broker serves evidence under a beacon's nonce. computeservice/broker_beacon.go keeps it per instance and " +
-	"two-minute window, but no engine builds it and no policy may turn it on (BeaconEnabled is false, QD-1831), so past the rate a device has only " +
-	"its own reads. TestE2eUserTeep11Evidence drives the rate itself, the admissions held through it and the refusal with its retry time"
-
 // TEEP-11's step 5: the broker's beacon evidence past the endpoint's rate.
 func TestE2eUserTeep11Beacon(t *testing.T) {
-	t.Skip(userTeepBeaconWait)
+	runUserTeep11Beacon(t)
 }
 
 // TEEP-11's first Also without Chutes' written confirmation: a spend it never credits leaves its calls refused for
-// capacity once the balance runs out, and no USDC moves. DESIGN-COMPUTE 10.9 has the provider leave the catalog where that
-// stands unresolved for 48 hours and names nobody to do it. No job counts the 48 hours and nothing pages at their end, so
-// this test records the failed gate itself, as an operator may: it shows what that record does, not that the leave comes
-// by itself. The models return once a spend is credited and the gate passes again.
+// capacity once the balance runs out, and no USDC moves. Once that has stood for 48 hours the broker's hourly check takes
+// Chutes out of the catalog (DESIGN-COMPUTE 10.9), and an operator resumes it when a spend is credited again.
 func TestE2eUserTeep11Unpaid(t *testing.T) {
 	const prompt, answer = "Juniper canary: when does the harbor open?", "Maple canary: at seven."
 	const unresolved = 48 * time.Hour
-	treasury := &userTeepTreasury{behind: unresolved}
+	// what is left passes in one step, within her laptop's claim on its run
+	const left = 30 * time.Minute
+	treasury := &userTeepTreasury{behind: unresolved - left}
 	runUserTeeCaseOf(t, "TEEP-11", treasury.args(t, answer, "Credited at last."), func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
 		plantUserTeepWords(prompt, answer)
 		ptest := world.addBeside(userTeePublishedText(t, userTeeDisclosure))
 		rota := newUserTeepRota(world)
 		gate, _ := computeservice.ComputeProviderGateOf(computeservice.ComputeProviderIdChutes)
-		record := func(passed bool, evidence string, want computeservice.ComputeProviderStatus) {
-			t.Helper()
-			if row := rota.record(ctx, &computeservice.ComputeProviderGateResult{Gate: gate, Passed: passed, Evidence: evidence}); row.Status != want {
-				t.Fatalf("%q left Chutes at status %v", evidence, row.Status)
-			}
-		}
 		clock := sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Millisecond))
 		world.installPrices(clock, map[string]string{userTeeModelId: userTeeRegion})
 		// Lists Chutes' model as a build would, then runs the hour: whether it is still listed.
@@ -883,7 +872,11 @@ func TestE2eUserTeep11Unpaid(t *testing.T) {
 			return slices.Contains(world.hourlyPrices(ctx), userTeeSlug+"-"+userTeeModelPart)
 		}
 		spend := treasury.requireTopup(ctx, 7*userTeepGammaFloor*userTeepDollar)
-		record(true, "E5: spend "+spend.Reference+" was credited", computeservice.ComputeProviderStatusGated)
+		if row := rota.record(ctx, &computeservice.ComputeProviderGateResult{
+			Gate: gate, Passed: true, Evidence: "E5: spend " + spend.Reference + " was credited",
+		}); row.Status != computeservice.ComputeProviderStatusGated {
+			t.Fatalf("the passed gate left Chutes at status %v", row.Status)
+		}
 		if !hour() {
 			t.Fatal("the hour does not list Chutes' model once its gate passed")
 		}
@@ -912,16 +905,34 @@ func TestE2eUserTeep11Unpaid(t *testing.T) {
 		world.reached("the empty account")
 		world.cutAt(ctx, 0, 1, dana)
 
-		// The recorded payments show the spend uncredited for 48 hours. Nothing in the product acts on it: the test fails the
-		// gate in an operator's place.
+		// The spend has stood uncredited for 48 hours: the broker's next check takes Chutes out, and names it.
+		treasury.pass(left)
 		payments, err := computemodel.ComputePaymentsSince(world.env, ctx, time.Unix(0, 0), 100)
 		if err != nil || len(payments) != 2 || payments[0].PaymentId != lost.PaymentId || payments[0].Credited() || !payments[1].Credited() ||
 			world.clock.Now().Sub(payments[0].PaidTime) < unresolved {
 			t.Fatalf("the recorded payments do not open with the spend uncredited for %s: %+v, %v", unresolved, payments, err)
 		}
-		record(false, "spend "+lost.Reference+" is unresolved after 48 hours", computeservice.ComputeProviderStatusOut)
+		treasury.restartAndRead(ctx, true, dana)
+		db, err := world.env.Db()
+		if err != nil {
+			t.Fatal(err)
+		}
+		providers := computeservice.NewComputeProviderStore(db, world.settings.Providers)
+		rows, err := providers.Providers(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		chutes := slices.IndexFunc(rows, func(row *computeservice.ComputeProviderRow) bool {
+			return row.Id == computeservice.ComputeProviderIdChutes
+		})
+		if chutes < 0 || rows[chutes].Status != computeservice.ComputeProviderStatusSuspended {
+			t.Fatalf("Chutes stands at %+v with its spend uncredited for %s", rows, unresolved)
+		}
+		if last := rows[chutes].History[len(rows[chutes].History)-1]; last.Kind != computeservice.ComputeProviderHistorySuspend || !strings.Contains(last.Note, lost.PaymentId.String()) {
+			t.Fatalf("Chutes left for %+v, wanted the payment %s", last, lost.PaymentId)
+		}
 		if hour() {
-			t.Fatal("the hour lists Chutes' model after its gate failed")
+			t.Fatal("the hour lists Chutes' model with its spend unresolved")
 		}
 		dana.awaitEntry(ctx, userTeeModel, "gone", func(entry *sidecar.InferModelsEntry) bool { return entry == nil })
 		dana.requireOtherAlone(ctx)
@@ -930,15 +941,19 @@ func TestE2eUserTeep11Unpaid(t *testing.T) {
 		treasury.requireGammaAlone(ctx)
 		world.reached("the models' leave")
 
-		// Chutes credits spends again: the operator writes the lost one off and pays once more, and the gate passes.
+		// Chutes credits spends again: the operator writes the lost one off, pays once more and resumes it.
 		treasury.chain.Disarm(computetest.FakeGammaFaultUncredited)
 		if marked, err := computemodel.ComputePaymentCredit(world.env, ctx, lost.PaymentId, 0, treasury.clock.Now()); err != nil || !marked {
 			t.Fatalf("record what became of the spend: %t, %v", marked, err)
 		}
 		treasury.raise(ctx)
-		record(true, "E5: a new spend was credited", computeservice.ComputeProviderStatusGated)
+		if row, err := providers.Resume(ctx, computeservice.ComputeProviderIdChutes, &computeservice.ComputeProviderStatusChange{
+			By: "operator-one", Reason: "a new spend was credited",
+		}, world.clock.Now()); err != nil || row.Status != computeservice.ComputeProviderStatusGated {
+			t.Fatalf("resume Chutes: %+v, %v", row, err)
+		}
 		if !hour() {
-			t.Fatal("the hour does not list Chutes' model once its gate passed again")
+			t.Fatal("the hour does not list Chutes' model once it was resumed")
 		}
 		treasury.restartAndRead(ctx, false, dana)
 		dana.awaitEntry(ctx, userTeeModel, "back", userTeepOffered)

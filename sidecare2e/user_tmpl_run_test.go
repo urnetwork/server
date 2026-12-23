@@ -127,6 +127,19 @@ func TestE2eUserTmpl19(t *testing.T) {
 		if len(delivered) != 1 {
 			t.Fatalf("%d installs were delivered", len(delivered))
 		}
+		// she merges once the first run ended, which proves its checkout again after it delivered
+		awaitPassiveVaultT3(t, ctx, name+" to end its first run", func(step context.Context) (bool, error) {
+			words, _ := hosted.reported(sidecar.Id{})
+			if strings.Contains(words, ": "+sidecar.ProgramScheduleStopped+" due ") {
+				return false, fmt.Errorf("it ended as %s", words)
+			}
+			return strings.Contains(words, ": "+sidecar.ProgramScheduleCompleted+" due "), step.Err()
+		})
+		if record, err := guest.Record(); err != nil {
+			t.Fatal(err)
+		} else if err := record.Flush(ctx); err != nil {
+			t.Fatalf("send how %s's first run ended: %v", name, err)
+		}
 		host.merge(delivered[0])
 		if devices := host.runDevices(); len(devices) != 0 {
 			t.Fatalf("the install opened %d runs", len(devices))
@@ -202,7 +215,8 @@ func TestE2eUserTmpl19(t *testing.T) {
 		}
 		qualification.checkpoint(t, world.World)
 		userEncShowed(closing, "laptop", "ur program new", asked, map[string]string{"the repository": repository})
-		userEncShowed(closing, "laptop", "ur program run", started.output, map[string]string{"the enclave's name": name})
+		// the scan for what no service may hold takes eight bytes or more, and the name alone has six
+		userEncShowed(closing, "laptop", "ur program run", started.output, map[string]string{"the enclave's name": "enclave " + name})
 		world.finishClose(ctx, t, closing, room)
 		qualification.finish(t)
 	})

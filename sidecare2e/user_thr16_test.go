@@ -27,6 +27,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -628,7 +629,11 @@ func TestE2eUserThr16(t *testing.T) {
 	}
 	laptop, enclave := named("thr16-laptop"), named("thr16-enclave")
 	team := &thr16Team{}
-	withDueDesk(t, &dueOptions{Models: models, Build: true, StepWait: 90 * time.Second, Network: team.open}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	closing := newCaseClose(t, "THR-16", nil)
+	closing.leaveOut("the case reads each thread's record entry, its kind and what is sealed in it, as its run ends", sidecartest.CaseCheckRecord)
+	closing.settings.Privacy.UnshownKindReasons["the repository Dana never adds"] = "no scan reads outside the folders she added"
+	closing.settings.Privacy.UnshownKindReasons["the secret in the uncommitted file"] = "a thread holds a file's path and never its contents"
+	withDueDesk(t, &dueOptions{Models: models, Build: true, StepWait: 90 * time.Second, Network: team.open, Close: closing}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.clock.advanceTo(t, desk.start)
 		// her daemon and her shell have one home
 		t.Setenv("HOME", desk.terminal.home)
@@ -640,5 +645,6 @@ func TestE2eUserThr16(t *testing.T) {
 		work.enclaveRun(ctx, t, enclave)
 		work.folders(ctx, t, outside)
 		work.wantAdminBlind(ctx, t)
+		desk.closesThr(ctx, t, closing, map[string]string{"a repository's name": work.name})
 	})
 }

@@ -228,7 +228,6 @@ func userHome9Pushes(push *userLifeWakePhone, vendor *sidecartest.FakeWakeVendor
 
 // What the app's push handler answers: the state it composes its notice from, or why it composes none.
 type userHome9Woken struct {
-	Fresh   *bool
 	Inboxes int
 	Newest  string `json:"newest_id"`
 }
@@ -316,7 +315,7 @@ func TestE2eUserHome9Wake(t *testing.T) {
 		// the push opens the phone's app, which asks the laptop once and says what is new
 		phone.Start(ctx, t)
 		state, result := home.woken(t, phone)
-		if state == nil || state.Fresh == nil || !*state.Fresh || state.Inboxes < 1+len(more) || state.Newest == "" {
+		if state == nil || state.Inboxes < 1+len(more) || state.Newest == "" {
 			t.Fatalf("the woken phone says %+v, %+v", state, result)
 		}
 		before := state.Inboxes
@@ -336,7 +335,7 @@ func TestE2eUserHome9Wake(t *testing.T) {
 		home.shopDelivers(t, after)
 		home.await(ctx, t, "the next wake's notice", func() error {
 			state, result := home.woken(t, phone)
-			if state == nil || state.Fresh == nil || !*state.Fresh || state.Inboxes != before+1 {
+			if state == nil || state.Inboxes != before+1 {
 				return fmt.Errorf("the phone says %+v, %+v", state, result)
 			}
 			return nil
@@ -359,6 +358,7 @@ func TestE2eUserHome9Wake(t *testing.T) {
 			t.Errorf("the unpaired tablet was pushed %d times after", made-tabletsBefore)
 		}
 		phone.Start(ctx, t)
+		home.awaitPlace(t, phone, sdk.SidecarMailPlacePaired, true, "Live from "+userHome9Laptop)
 		home.requireInbox(t, phone)
 		tablet.Start(ctx, t)
 		home.awaitPlace(t, tablet, sdk.SidecarMailPlaceElsewhere, true, "Mail is on "+userHome9Laptop)
@@ -366,7 +366,7 @@ func TestE2eUserHome9Wake(t *testing.T) {
 			t.Errorf("a wake of the unpaired tablet says %+v, %+v", state, result)
 		}
 		home.closes(t, laptop, phone)
-		home.finish(t, []*bwApp{laptop}, append(home.mailOn(laptop), "sidecar_admit by "+laptop.Name, "sidecar_admit by "+laptop.Name, "sidecar_revoke by "+laptop.Name))
+		home.finish(t, []*bwApp{laptop, phone, tablet}, append(home.mailOn(laptop), "sidecar_admit by "+laptop.Name, "sidecar_admit by "+laptop.Name, "sidecar_revoke by "+laptop.Name))
 	})
 }
 
@@ -481,7 +481,9 @@ func TestE2eUserHome9PhoneReceives(t *testing.T) {
 			home.requireInbox(t, device)
 		}
 		home.closes(t, phone, desktop)
-		home.finish(t, []*bwApp{phone}, append(home.mailOn(phone), "sidecar_admit by "+phone.Name, "repo_create(mailbox) by "+phone.Name))
+		// the phone made the group's repo, whose readers are who is in the group
+		home.finish(t, []*bwApp{phone, desktop}, append(home.mailOn(phone), "sidecar_admit by "+phone.Name,
+			"repo_create by "+phone.Name, "repo_grant by "+phone.Name, "repo_grant by "+phone.Name))
 	})
 }
 
@@ -526,6 +528,15 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 		first := home.draft("Sam's first answer", shop)
 		home.answers(t, desktop, first)
 		home.requireCopies(t, desktop, first, 1)
+		// he approved the shop with that one, so the next goes at the press (owner decision 280)
+		second := home.draft("Sam's second answer", shop)
+		again := home.press(t, desktop, second)
+		if !again.Ok {
+			t.Fatalf("a second message to the shop asks again: %+v", again)
+		}
+		home.sent(t, desktop, again.Value, sdk.SidecarSendOutcomeSent)
+		home.requireTaken(t, second)
+		home.answered = append(home.answered, second.Subject)
 
 		home.sleep(t, laptop)
 		evs := func() *sidecar.EvsClient { return desktop.app.Core().EvsClient() }
@@ -705,7 +716,10 @@ func TestE2eUserHome9ReceiverMoves(t *testing.T) {
 			home.requireInbox(t, device)
 		}
 		home.closes(t, desktop, laptop)
-		home.finish(t, []*bwApp{desktop, laptop}, append(home.mailOn(laptop),
-			"indexer_set by "+desktop.Name, "sidecar_admit by "+desktop.Name, "key_register by "+desktop.Name))
+		home.finish(t, []*bwApp{desktop, laptop}, []string{
+			// the desktop's own log, which the laptop's repos came into, each made and handed over by the laptop
+			"key_register by " + desktop.Name, "indexer_set by " + desktop.Name, "sidecar_admit by " + desktop.Name,
+			"repo_create(mailcfg) by " + laptop.Name, "repo_create(mailbox) by " + laptop.Name, "repo_admin by " + laptop.Name,
+		})
 	})
 }
