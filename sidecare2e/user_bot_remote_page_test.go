@@ -369,7 +369,7 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		t.Fatalf("the card offers %v", card.Decisions)
 	}
 	decided := self.page.Call(ctx, t, "chat", "decideApproval", map[string]any{
-		"approvalId": card.Id, "decision": userSite3Approved, "confirmation": card.Confirmation, "selected": []uint32{},
+		"approvalId": card.Id, "decision": userSite3Approved, "confirmation": card.Confirmation,
 	})
 	if !decided.Ok {
 		t.Fatalf("the page's yes was refused: %s\n%s", decided.raw, self.page.diagnosis())
