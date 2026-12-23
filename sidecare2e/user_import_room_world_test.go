@@ -78,6 +78,8 @@ type userImportRoomWorldSettings struct {
 	Commands bool
 	// The egress of a room the person launches for their own agents, empty for the launch's default.
 	Egress string
+	// The rooms of imports are the product's own (user_import_product_world_test.go), in place of this world's.
+	Product bool
 	// Answers a person's enclave provision source in place of their own, which imports nothing then. Nil for their own.
 	Source func(*userImportRoomSource) sidecar.EnclaveProvisionSource
 	// Adjusts the broker's enclave settings before it starts.
@@ -143,6 +145,9 @@ type userImportRoomWorld struct {
 	whileAsked func() error
 	// The verified policy of Dana's desk, her phone and then each further computer.
 	policies []*computetest.FakePolicyDevice
+	// What each device launches from and each import's folder, where the rooms are the product's.
+	provisions     map[*sidecar.Sidecar]*userImportProvision
+	productFolders map[sidecar.Id]string
 	// The world a second person was added to, whose rooms and host they share, and those added to this one.
 	host   *userImportRoomWorld
 	people []*userImportRoomWorld
@@ -238,6 +243,9 @@ func logToolFailures(t testing.TB) {
 
 func (self *userImportRoomWorld) configureComputer(_ string, device *sidecar.SidecarSettings) {
 	device.Enclave.ReadinessPollInterval = 200 * time.Millisecond
+	if self.settings.Product {
+		device.Enclave.Client.Provision = self.provision
+	}
 	if self.settings.SignsAgents {
 		device.AgentSubkeys.SignRecordEntries = true
 	}
@@ -434,6 +442,10 @@ func (self userImportRoomTransport) RoundTrip(request *http.Request) (*http.Resp
 }
 
 func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *enclaveWorldExtension {
+	var install func(*sidecar.Sidecar, sidecar.EnclaveProvisionSource, *sidecar.EnclaveLifecycle) (func(), error)
+	if self.settings.Product {
+		install = self.holdProvision
+	}
 	return &enclaveWorldExtension{
 		policyHeld: true,
 		client:     world.apiClient,
@@ -469,9 +481,23 @@ func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *encla
 		},
 		startHarness: func(ctx context.Context, room *enclaveRoom, binding *sidecar.EnclaveSshBinding, address netip.Addr,
 			read func(context.Context) (*sidecar.EnclaveDaemonSponsorSettings, error)) (*sidecar.EnclaveDaemonService, error) {
-			return self.roomOf(room).serve(ctx, binding, address, read)
+			made := self.roomOf(room)
+			if made.product != nil {
+				settings, err := read(ctx)
+				if err != nil {
+					return nil, err
+				}
+				if sidecar.ProgramImportEnclaveSettings(settings.Enclave) {
+					return made.hostProduct(ctx, binding, address, settings.Enclave, read)
+				}
+				made.product.writes.Release()
+			}
+			return made.serve(ctx, binding, address, read)
 		},
-		takeOverCards: func(ctx context.Context, _ *enclaveRoom, binding *sidecar.EnclaveSshBinding) error {
+		takeOverCards: func(ctx context.Context, room *enclaveRoom, binding *sidecar.EnclaveSshBinding) error {
+			if made := self.roomOf(room); made.product != nil && made.product.hosted {
+				return binding.TakeOverImportCards(ctx)
+			}
 			return binding.TakeOverCards(ctx)
 		},
 		startIndexer: self.settings.StartIndexer,
@@ -481,8 +507,12 @@ func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *encla
 			if self.settings.Source != nil {
 				return self.settings.Source(source)
 			}
+			if self.settings.Product {
+				return &userImportProductSource{userImportRoomSource: source}
+			}
 			return sidecar.NewProgramImportSourceForTest(world.t, source, person)
 		},
+		install: install,
 	}
 }
 

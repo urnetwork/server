@@ -39,6 +39,8 @@ type userImportRoom struct {
 	root   string
 	env    []string
 	system *userImportRoomSystem
+	// The room of the product's that this one hosts, nil where it is this world's own.
+	product *userImportProductRoom
 	// Set before served closes.
 	container *sidecar.EnclaveContainer
 	binding   *sidecar.EnclaveSshBinding
@@ -72,6 +74,9 @@ func (self *userImportRoom) configure(settings *sidecar.SidecarSettings) error {
 	settings.Attest.FetchBaseUrls = nil
 	if err := settings.Harness.ReserveEnclaveProfile(); err != nil {
 		return err
+	}
+	if self.world.settings.Product {
+		return self.reserveProduct(settings)
 	}
 	if self.world.ownRooms() {
 		return nil
@@ -397,13 +402,19 @@ func (self *userImportRoom) start(ctx context.Context) error {
 // import shows as working until the call has its answer. A subagent's call holds it at work after the harness goes on.
 func (self *userImportRoom) turn(ctx context.Context, call *userFlHarnessCall) (*userFlHarnessReply, error) {
 	session := self.current()
+	var check func(context.Context) error
 	self.stateLock.Lock()
-	payments := self.payments
+	if self.payments != nil {
+		check = self.payments.Check
+	}
 	self.stateLock.Unlock()
-	if session == nil || payments == nil {
+	if self.product != nil {
+		check = self.productCheck()
+	}
+	if session == nil || check == nil {
 		return nil, errors.New("the import does not run")
 	}
-	if err := payments.Check(ctx); err != nil {
+	if err := check(ctx); err != nil {
 		return nil, fmt.Errorf("the turn's payment: %w", err)
 	}
 	self.work(1)

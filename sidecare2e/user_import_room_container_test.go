@@ -164,12 +164,20 @@ type userImportRoomSystem struct {
 	guest string
 	// The commands of root sessions, under the container's lock.
 	outside []string
+	// The import's room whose container this is, where the product hosts it: its commands name the container's own
+	// paths. Setup is its setup's container, which has no socket.
+	room  *userImportRoom
+	setup bool
 }
 
 var _ sidecar.EnclaveContainerSystem = (*userImportRoomSystem)(nil)
 
 func (self *userImportRoomSystem) Listen(_ int, network string, address string) (net.Listener, error) {
 	return net.Listen(network, address)
+}
+
+func (self *userImportRoomSystem) ListenPacket(_ int, network string, address string) (net.PacketConn, error) {
+	return net.ListenPacket(network, address)
 }
 
 // The container has the runner's own pid namespace, so a pid in it is the same outside.
@@ -216,6 +224,12 @@ func (self *userImportRoomSystem) Run(_ context.Context, command *sidecar.Enclav
 		return nil, fmt.Errorf("the room got no program: %v", command.Argv)
 	}
 	entered, argv := command.Argv[2:program+2], command.Argv[program+3:]
+	if self.room != nil {
+		inside := *command
+		argv, inside.Env = self.room.enter(argv, command.Env)
+		command = &inside
+		self.room.entered(argv, command.Env, self.setup)
+	}
 	dir := self.root
 	for _, argument := range entered {
 		if name, found := strings.CutPrefix(argument, "--wdns="); found {
@@ -327,7 +341,34 @@ func (self *userImportRoom) prepare(executable string) error {
 }
 
 // A file of the container's, outside it.
-func (self *userImportRoom) path(name string) string { return filepath.Join(self.root, name) }
+func (self *userImportRoom) path(name string) string {
+	if self.product != nil && self.product.hosted {
+		return self.product.path(self.root, name)
+	}
+	return filepath.Join(self.root, name)
+}
+
+// The container stand-in over this room's root. Guest is the enclave's own directory beside it.
+func (self *userImportRoom) newSystem(guest string) *userImportRoomSystem {
+	system := &userImportRoomSystem{userParContainer: &userParContainer{root: self.root, bin: self.path("bin")}, guest: guest}
+	if self.product != nil && self.product.hosted {
+		system.room = self
+	}
+	return system
+}
+
+// A release's container, over this room's paths and the runner's one user.
+func (self *userImportRoom) containerSettings() *sidecar.EnclaveContainerSettings {
+	settings := sidecar.DefaultEnclaveContainerSettings()
+	// no user namespace here: the container's root is the runner's own user
+	settings.Agents.UidBase, settings.Agents.UidCount = uint32(os.Getuid()), 1
+	settings.ExecSearchPath = self.path("bin") + ":/usr/local/bin:/usr/bin:/bin"
+	socketSettings := *settings.Socket
+	socketSettings.Path = self.path("run/ur/" + userImportRoomInstance + ".sock")
+	socketSettings.MountPath = filepath.Join(filepath.Dir(socketSettings.MountPath), userImportRoomInstance+".sock")
+	settings.Socket = &socketSettings
+	return settings
+}
 
 // Runs one command in the container and answers all it printed.
 func (self *userImportRoom) exec(ctx context.Context, env map[string]string, argv ...string) (string, error) {
@@ -377,15 +418,8 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 	if err != nil {
 		return nil, err
 	}
-	self.system = &userImportRoomSystem{userParContainer: &userParContainer{root: self.root, bin: self.path("bin")}, guest: guest}
-	containerSettings := sidecar.DefaultEnclaveContainerSettings()
-	// no user namespace here: the container's root is the runner's own user
-	containerSettings.Agents.UidBase, containerSettings.Agents.UidCount = uint32(os.Getuid()), 1
-	containerSettings.ExecSearchPath = self.path("bin") + ":/usr/local/bin:/usr/bin:/bin"
-	socketSettings := *containerSettings.Socket
-	socketSettings.Path = self.path("run/ur/" + userImportRoomInstance + ".sock")
-	socketSettings.MountPath = filepath.Join(filepath.Dir(socketSettings.MountPath), userImportRoomInstance+".sock")
-	containerSettings.Socket = &socketSettings
+	self.system = self.newSystem(guest)
+	containerSettings := self.containerSettings()
 	container, err := sidecar.NewEnclaveContainer(&sidecar.EnclaveContainerArgs{
 		Settings: containerSettings, Role: sidecar.EnclaveContainerRoleAgents, System: self.system, Firewall: self.system,
 	})
