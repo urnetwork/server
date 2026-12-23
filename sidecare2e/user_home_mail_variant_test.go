@@ -14,10 +14,12 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -104,6 +106,8 @@ func userHome9Prove(core *sidecar.SidecarSettings) {
 	sender := core.Connect.SmtpSender
 	sender.OutboxPollInterval, sender.DkimAnswerRetryInterval = time.Second, time.Second
 	sender.RetryFirstTimeout, sender.RetryMaxTimeout = time.Second, 5*time.Second
+	// a day's units are counted for tries half an hour apart, so tries seconds apart take as many more
+	sender.RetryUnitsPerMessagePerDay = 60
 }
 
 // Opens the world and Sam's account in it. None of his devices is open yet.
@@ -297,6 +301,7 @@ func (self *userHome9) join(t testing.TB, device *bwApp) {
 		t.Fatalf("the %s follows Sam's policy: %v", device.Name, err)
 	}
 	self.AllowPhoneApprovals(self.ctx, t)
+	device.asks = true
 	device.takeActs(self.ctx, t)
 	device.Mail(self.ctx, t)
 }
@@ -504,7 +509,12 @@ func (self *userHome9Friend) awaitOutcome(t testing.TB, sendId sidecar.Id, outco
 			return err
 		}
 		if len(result.Domains) != 1 || result.Domains[0].Outcome != outcome {
-			return fmt.Errorf("it is %+v", result.Domains)
+			said := []string{}
+			for _, domain := range result.Domains {
+				said = append(said, fmt.Sprintf("%v, reply %d, held %v, day limit %+v, written %s", domain.Outcome, domain.ReplyCode,
+					domain.RetryAfter, domain.DayLimit, domain.UpdateTime.Format(time.TimeOnly)))
+			}
+			return fmt.Errorf("it is %q", said)
 		}
 		return nil
 	})
@@ -630,8 +640,17 @@ func (self *userHome9) row(t testing.TB, device *bwApp, request string, subject 
 	return row
 }
 
-// The first page of an inbox, as the app asks for it.
-const userHome9Inbox = `{"folder":"inbox","limit":50}`
+// The first page of an inbox and of what Sam sent, as the app asks for it.
+const (
+	userHome9Inbox = `{"folder":"inbox","limit":50}`
+	userHome9Sent  = `{"folder":"sent","limit":50}`
+)
+
+// Sam opens a message of his own in the device's Sent and reads it.
+func (self *userHome9) readsSent(t testing.TB, device *bwApp, draft *sdk.SidecarDraft) {
+	t.Helper()
+	self.readsIn(t, device, userHome9Sent, &userHome9Letter{Subject: draft.Subject, Body: draft.Body})
+}
 
 // Sam opens a message on the device and reads it, which the close compares with what was written.
 func (self *userHome9) reads(t testing.TB, device *bwApp, letter *userHome9Letter) *sidecar.MailInboxRead {
@@ -706,6 +725,39 @@ func (self *userHome9) draft(what string, to ...string) *sdk.SidecarDraft {
 		recipients.Add(address)
 	}
 	return &sdk.SidecarDraft{From: self.Address, To: recipients, Subject: self.privacy.Capture.CanaryText(what + "'s subject"), Body: self.privacy.Canary(what)}
+}
+
+// A letter Sam is about to write to one address.
+func (self *userHome9) draftOf(letter *userHome9Letter) *sdk.SidecarDraft {
+	recipients := sdk.NewStringList()
+	recipients.Add(letter.To)
+	return &sdk.SidecarDraft{From: self.Address, To: recipients, Subject: letter.Subject, Body: letter.Body}
+}
+
+// States the endings a laptop that falls asleep leaves at the transport, there and at the devices it was in touch with:
+// what either was sending the other gets no contract, and a session one of them had begun ends within a minute.
+func (self *userHome9) expectSleep(t testing.TB, asleep *bwApp, others ...*bwApp) {
+	t.Helper()
+	clientId := func(device *bwApp) string { return regexp.QuoteMeta(device.app.Core().Identity().ClientId.String()) }
+	ids := []string{}
+	for _, other := range others {
+		ids = append(ids, clientId(other))
+	}
+	sleeper, rest := clientId(asleep), "("+strings.Join(ids, "|")+")"
+	for _, way := range [][2]string{{sleeper, rest}, {rest, sleeper}} {
+		for _, end := range [][2]string{
+			{"a device had something to send across a laptop's sleep",
+				`\] \[s\]` + way[0] + `->\[\]\.\.\.` + way[1] + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
+			{"a device had begun a session as the laptop fell asleep",
+				`\] \[tls\]` + way[0] + ` client c=false ` + way[1] + ` completeHandshake failed: tls handshake timeout after 1m0s$`},
+			{"a device was beginning a session again as its app closed",
+				`\] \[tls\]` + way[0] + ` client c=false ` + way[1] + ` completeHandshake failed: context canceled$`},
+		} {
+			if err := self.closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, 2*len(others)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 }
 
 // One press of Send, whatever the app answers.
@@ -895,7 +947,9 @@ func (self *userHome9) requireElsewhere(t testing.TB, device *bwApp) {
 	requireUserHome9Refused(t, "the "+device.Name+"'s search", code, found.Code, found.Message)
 	made := userMailBook(t, func() (string, error) { return book.CreateCategory(`{"site":"https://kettles.example"}`) })
 	requireUserHome9Refused(t, "a category on the "+device.Name, code, made.Code, made.Message)
-	sent := self.press(t, device, self.draft("an answer from nowhere", self.World.dnssec.sender.Address("orders")))
+	const unsent = "an answer from nowhere"
+	self.closing.settings.Privacy.UnshownKindReasons[unsent] = "a device that has none of Sam's mail refuses the message he typed there, and keeps nothing of it to show"
+	sent := self.press(t, device, self.draft(unsent, self.World.dnssec.sender.Address("orders")))
 	requireUserHome9Refused(t, "a message from the "+device.Name, code, sent.Code, sent.Message)
 	// nor does it take the mail over: the network has one receiver, and the mail is on it
 	enabled := sidecarMailResult(self.ctx, t, device.app.GetMail().EnableNetworkMail)
@@ -926,33 +980,63 @@ func (self *userHome9) liveMail(t testing.TB, phone *bwApp) {
 	self.finds(t, phone, first, false)
 	self.answers(t, phone, self.draft("Sam's answer", self.World.dnssec.sender.Address("orders")))
 
-	made := userMailBook(t, func() (string, error) {
+	create := func() (string, error) {
 		return phone.app.GetMail().Book().CreateCategory(`{"site":"https://kettles.example"}`)
-	})
+	}
+	var made *userMailBookAnswer
+	if phone.asks {
+		made = approveUserMailBook(self.ctx, t, self.sam, phone.Name, phone.app, "kettles", create)
+	} else {
+		made = userMailBook(t, create)
+	}
 	if !made.Ok || made.Address == "" || made.EntryId == "" || made.NoVaultEntry {
 		t.Fatalf("the phone's password sheet made no category: %+v", made)
 	}
-	// the sheet draws the login's password and keeps it with the address
+	// on a device of the store the sheet draws the login's password and keeps it with the address
 	drawn := userMailBook(t, func() (string, error) {
 		return phone.app.GetMail().Book().GeneratePassword(`{"policy":{"length":24,"classes":["lowercase","uppercase","digits"]}}`)
 	})
-	if len(drawn.Password) != 24 {
+	password := drawn.Password
+	if self.settings.Variant == userVariantIsland {
+		// one Sam types, since the paired phone draws none for a mailbox that is not its own store's
+		requireUserHome9Refused(t, "a password drawn on the paired phone", "MAIL_UNAVAILABLE", drawn.Code, drawn.Message)
+		password = strings.ReplaceAll(sidecar.NewId().String(), "-", "")
+	} else if len(password) != 24 {
 		t.Fatalf("the phone's password sheet drew no password: %s %s", drawn.Code, drawn.Message)
 	}
-	self.privacy.Capture.AddSecret("the category's password", []byte(drawn.Password))
+	self.privacy.Capture.AddSecret("the category's password", []byte(password))
 	saved := userMailBook(t, func() (string, error) {
 		return phone.app.GetMail().Book().PutEntry(userMailJson(t, map[string]any{
-			"entry_id": made.EntryId, "username": made.Address, "password": drawn.Password,
+			"entry_id": made.EntryId, "username": made.Address, "password": password,
 		}))
 	})
-	if !saved.Ok {
-		t.Fatalf("the phone's password sheet did not save its login: %+v", saved)
-	}
 	entry := userMailBook(t, func() (string, error) { return phone.app.GetMail().Book().Entry(made.EntryId) })
-	if !entry.Ok || entry.Entry == nil || entry.Entry.Address != made.Address || entry.Entry.Password != drawn.Password {
-		t.Fatalf("the phone's password sheet has no login for its category: ok %t, %s %s", entry.Ok, entry.Code, entry.Message)
+	if self.settings.Variant == userVariantIsland {
+		// a paired phone reaches Sam's devices and holds no key of theirs, so his logins stay on the laptop (D-ACL-29):
+		// the category's stands there with the address, and the phone shows the category without it
+		const notConsented = "MAIL_NOT_CONSENTED"
+		requireUserHome9Refused(t, "a login saved on the paired phone", notConsented, saved.Code, saved.Message)
+		requireUserHome9Refused(t, "a login read on the paired phone", notConsented, entry.Code, entry.Message)
+		self.await(self.ctx, t, "the category on the paired phone", func() error {
+			state, categories := userMailBook(t, phone.app.GetMail().Book().State), []*userMailCategory{}
+			if err := json.Unmarshal(state.Categories, &categories); err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(categories, func(category *userMailCategory) bool { return category.Label == made.Label }) {
+				return fmt.Errorf("it shows %d categories and not that one: %+v", len(categories), state.Unavailable)
+			}
+			return nil
+		})
+		awaitUserMailCategory(self.ctx, t, self.Receiver.app, made.Label, 1)
+	} else {
+		if !saved.Ok {
+			t.Fatalf("the phone's password sheet did not save its login: %+v", saved)
+		}
+		if !entry.Ok || entry.Entry == nil || entry.Entry.Address != made.Address || entry.Entry.Password != password {
+			t.Fatalf("the phone's password sheet has no login for its category: ok %t, %s %s", entry.Ok, entry.Code, entry.Message)
+		}
+		awaitUserMailCategory(self.ctx, t, phone.app, made.Label, 1)
 	}
-	awaitUserMailCategory(self.ctx, t, phone.app, made.Label, 1)
 	self.route(t, made.Address)
 	receipt := self.shopWrites(t, "the kettle's receipt", made.Address)
 	self.shopDelivers(t, receipt)
@@ -1010,8 +1094,7 @@ func (self *userHome9Friend) network9() *caseNetwork {
 		network: self.network.T3Network, client: laptop.Follower().Client(),
 		deviceNames: map[sidecar.Id]string{laptop.Sidecar().Identity().SidecarId: "Rosa's laptop"},
 		statements: []string{
-			"key_register by Rosa's laptop", "repo_create(mailcfg) by Rosa's laptop",
-			"repo_create(mailbox) by Rosa's laptop",
+			"repo_create(mailcfg) by Rosa's laptop", "repo_create(mailbox) by Rosa's laptop",
 		},
 		// her notes, and her own copies of them
 		draws: map[string]int64{sidecar.QuotaMeterSmtp: 1, sidecar.QuotaMeterEvs: 1},
@@ -1112,6 +1195,7 @@ func runUserHome9Island(t *testing.T, run *userVariantRun) {
 		kept := home.letters[0]
 
 		// the laptop sleeps
+		home.expectSleep(t, laptop, phone)
 		home.sleep(t, laptop)
 		if place := home.awaitPlace(t, phone, sdk.SidecarMailPlacePaired, false, userHome9Laptop+" is offline"); place.OfflineSinceMillis == 0 {
 			t.Error("the phone does not say since when the laptop is away")
@@ -1156,8 +1240,9 @@ func runUserHome9Island(t *testing.T, run *userVariantRun) {
 		home.requireInbox(t, laptop)
 
 		home.closes(t, laptop, phone)
+		// the phone answered the shop while it was paired, and has signed nothing since the store took it in
 		home.finish(t, []*bwApp{laptop, phone}, append(home.mailOn(laptop),
-			"sidecar_admit by "+laptop.Name, "indexer_set by "+laptop.Name, "sidecar_admit by "+laptop.Name, "key_register by "+phone.Name))
+			"sidecar_admit by "+laptop.Name, "indexer_set by "+laptop.Name, "sidecar_admit by "+laptop.Name))
 	})
 }
 
@@ -1187,9 +1272,8 @@ func runUserHome9Store(t *testing.T, run *userVariantRun) {
 		// yet its delivery: a deposit in his mailbox, which waits for the holder
 		note := home.letter("a note from the desktop", home.Address)
 		home.keep(note)
-		noteDraft := home.draft("", home.Address)
-		noteDraft.Subject, noteDraft.Body = note.Subject, note.Body
-		noted := home.pressAsleep(t, desktop, noteDraft, laptop)
+		home.expectSleep(t, laptop, phone, desktop)
+		noted := home.pressAsleep(t, desktop, home.draftOf(note), laptop)
 		if !noted.Ok {
 			t.Fatalf("the desktop's note as the store fell asleep: %+v", noted)
 		}

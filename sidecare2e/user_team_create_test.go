@@ -218,9 +218,12 @@ func runUserTeam1HostedInvitations(t *testing.T, adminReturn bool) {
 			t.Fatal("Ben and Cleo's phones share a device identity")
 		}
 
-		userTeam1InviteRefusal(t, ctx, world, cleoPerson, cleoInvite, "The invite is not valid.")
-		if acceptRequests.Load() != 6 {
-			t.Fatal("the API did not receive the expected six bearer-only requests")
+		// The link used twice (§7.5): Cleo's own sign-in, run again, hears of the same membership, and a spent link
+		// admits nobody else.
+		userTeam1InviteAgain(t, ctx, world, cleoPerson, cleoInvite, cleo)
+		userTeam1InviteRefusal(t, ctx, world, expiredPerson, cleoInvite, "The invite is not valid.")
+		if acceptRequests.Load() != 7 {
+			t.Fatal("the API did not receive the expected seven bearer-only requests")
 		}
 		requireUserTeam1Roles(ctx, t, world, team, ben, cleo, cleoConfig.State(), model.NetworkMemberRoleMember, bridge.MemberRole_MEMBER_ROLE_MEMBER)
 		if seats := model.CountTeamSeats(ctx, team.NetworkId, server.NowUtc()); seats != 3 {
@@ -568,6 +571,21 @@ func userTeam1InviteRefusal(t testing.TB, ctx context.Context, world *World, per
 	if err := json.Unmarshal(answer, &result); err != nil || result.Error == nil || result.Error.Message != message ||
 		result.MemberId != nil || result.NetworkId != nil {
 		t.Fatalf("the invitation did not return its expected %q refusal", message)
+	}
+}
+
+// The person who spent invite accepts it again and is answered the membership it made, with nothing to wait for.
+func userTeam1InviteAgain(t testing.TB, ctx context.Context, world *World, person *WorldPerson, invite *WorldTeamInvite, member *WorldTeamMember) {
+	t.Helper()
+	status, answer, err := world.T3().Api().Call(ctx, http.MethodPost, "/network/member-invite-accept", person.PersonalRoot,
+		&model.AcceptNetworkMemberInviteArgs{InviteBearer: invite.invite.Bearer()})
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("the invitation accept route returned HTTP %d: %v", status, err)
+	}
+	var result model.AcceptNetworkMemberInviteResult
+	if err := json.Unmarshal(answer, &result); err != nil || result.Error != nil || result.MemberId == nil ||
+		sidecar.Id(*result.MemberId) != member.MemberId || result.WaitingForSeat {
+		t.Fatalf("%s's spent invitation did not answer the membership it made: %s", person.Name, answer)
 	}
 }
 

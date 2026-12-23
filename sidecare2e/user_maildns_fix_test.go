@@ -106,6 +106,7 @@ func newMaildnsFixWorld(t testing.TB, run *userVariantRun, closing *caseClose, a
 				Prefix: netip.PrefixFrom(settings.LbAddress, 24).Masked().String(),
 			}}
 		}
+		maildnsProductionRoot(settings.Hosts)
 		settings.Hosts.DnsNsGlue = map[string][]string{"ns1": {"192.0.2.53", "2001:db8::53"}, "ns2": {"198.51.100.53", "2001:db8:1::53"}}
 		settings.SmtpFixtureVerifier = func(context.Context) sidecar.SmtpProofVerifier {
 			return sidecartest.NewFakeSmtpProofVerifier(&sidecartest.FakeSmtpProofScript{HoldAfterClientRecords: 3, MailForwardedAtClientRecord: 5})

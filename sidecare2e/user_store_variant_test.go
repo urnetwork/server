@@ -3,6 +3,7 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -66,13 +67,13 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 		defer cancel()
 		journey := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary),
 			author: privacy.Capture.CanaryText("commit author"), fileName: privacy.Capture.CanaryText("file name") + ".txt"}
-		laptop, desktop, fileName := world.Laptop, world.Laptop, journey.fileName
+		laptop, desktop, fileName, repoName := world.Laptop, world.Laptop, journey.fileName, privacy.Capture.CanaryText("repo name")
 		var changes userStoreRepoChanges
 		var hints *userStoreHintLog
 		if withPhone {
 			desktop = world.AddNative(ctx, t, userStore1Desktop)
 			journey.repoId, err = sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
-				world.Phone.app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("repo name"), false, callback)
+				world.Phone.app.GetEvs().CreateRepo("general", repoName, false, callback)
 			}))
 			if err != nil {
 				t.Fatal(err)
@@ -94,10 +95,11 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 			defer listen.Close()
 		} else {
 			journey.holder, journey.desktop = laptop, laptop
-			journey.repoId = journey.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("repo name"))
+			journey.repoId = journey.makeRepo(ctx, t, laptop, repoName)
 		}
 		journey.awaitRepo(ctx, t, laptop)
 		journey.awaitRepo(ctx, t, desktop)
+		journey.nameRepo(ctx, t, closing, repoName)
 		first, second := journey.clone(ctx, t, laptop), journey.clone(ctx, t, desktop)
 
 		// the first push, and the notice that shows the phone's subscription stands
@@ -314,6 +316,8 @@ type userStore1Journey struct {
 	// the first pushed file
 	fileName string
 	repoId   *sdk.Id
+	// the repo's name in the network's config, which its clones' addresses then have; empty for the repo's id
+	repoName string
 	// the device that holds the store, none on hosted, whose store is evs
 	holder *userVariantNative
 	// the other device with a clone, the laptop itself on an island
@@ -385,6 +389,38 @@ func (self *userStore1Journey) makeFolder(ctx context.Context, t testing.TB, nat
 	return clone, repoId, words
 }
 
+// Dana names the repo, in her phone's app or at her island's terminal, and each device that will clone it by that name
+// says it back.
+func (self *userStore1Journey) nameRepo(ctx context.Context, t testing.TB, closing *caseClose, name string) {
+	t.Helper()
+	laptop := self.world.Laptop
+	if self.world.Phone != nil {
+		evs := self.world.Phone.app.GetEvs()
+		userVariantResult(ctx, t, "name the repo", func(callback sdk.SidecarResultCallback) {
+			evs.SetRepoName(self.repoId, name, callback)
+		})
+		if shown := evs.RepoName(self.repoId); shown != name {
+			t.Fatalf("the phone shows the repo as %q", shown)
+		}
+	} else {
+		naming := laptop.Terminal(ctx, t, "evs", "name", self.repoId.String(), name)
+		naming.Await("[y/N] ")
+		naming.Answer("yes")
+		naming.Finish()
+	}
+	for _, native := range []*userVariantNative{laptop, self.desktop} {
+		listed := ""
+		userRecoveryWait(ctx, t, "the repo's name on "+native.Name, func() (bool, error) {
+			output, err := native.run(ctx, "evs", "name", self.repoId.String())
+			listed = output
+			return err == nil && strings.TrimSpace(output) == self.repoId.String()+"  "+name, fmt.Errorf("%w: %s", err, output)
+		})
+		closing.Screens().Showed(native.Name, "repo's name", listed)
+		closing.Screens().Says(native.Name, "repo's name", name)
+	}
+	self.repoName = name
+}
+
 // Waits until a device knows of the repo made a moment ago on another, as it does by the time a person turns to it.
 func (self *userStore1Journey) awaitRepo(ctx context.Context, t testing.TB, native *userVariantNative) {
 	t.Helper()
@@ -402,11 +438,11 @@ func (self *userStore1Journey) gitIn(native *userVariantNative, dir string) *use
 		env: append(append([]string(nil), native.env...), "PATH="+self.tools+string(os.PathListSeparator)+os.Getenv("PATH"))}
 }
 
-// `git clone ur://…` on a device, then `ur mount add` for its committer.
+// `git clone ur://…` on a device, by the repo's name where it has one, then `ur mount add` for its committer.
 func (self *userStore1Journey) clone(ctx context.Context, t testing.TB, native *userVariantNative) *userStore1Clone {
 	t.Helper()
 	parent := t.TempDir()
-	url := "ur://" + self.world.NetworkId().String() + "/id:" + self.repoId.String()
+	url := "ur://" + self.world.NetworkId().String() + "/" + cmp.Or(self.repoName, "id:"+self.repoId.String())
 	self.gitIn(native, parent).run(ctx, t, "clone", "--quiet", url, "notes")
 	clone := &userStore1Clone{journey: self, native: native, userStartReturnGit: self.gitIn(native, filepath.Join(parent, "notes"))}
 	if output, err := native.run(ctx, "mount", "add", clone.dir, "--repo="+self.repoId.String()); err != nil {
@@ -421,6 +457,16 @@ func (self *userStore1Journey) clone(ctx context.Context, t testing.TB, native *
 func (self *userStore1Clone) head(ctx context.Context, t testing.TB) string {
 	t.Helper()
 	return self.run(ctx, t, "rev-parse", "HEAD")
+}
+
+// A git command that must go through. Where it does not, the daemons' logs say why, which git's words to a person do not.
+func (self *userStore1Clone) run(ctx context.Context, t testing.TB, args ...string) string {
+	t.Helper()
+	output, err := self.try(ctx, args...)
+	if err != nil {
+		t.Fatalf("git %s on the %s: %v (%s)\n%s", strings.Join(args, " "), self.native.Name, err, output, self.native.recentLogs())
+	}
+	return strings.TrimSpace(output)
 }
 
 // A git command a person sees fail.
@@ -526,7 +572,7 @@ func (self *userStore1Journey) pushWithoutTheRight(ctx context.Context, t testin
 	}
 	self.world.Grant(ctx, t, repoId, self.world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_READER)
 	reference := *self
-	reference.repoId = repoId
+	reference.repoId, reference.repoName = repoId, ""
 	reference.awaitRepo(ctx, t, self.world.Laptop)
 	clone := reference.clone(ctx, t, self.world.Laptop)
 	clone.commit(ctx, t, "reference.txt", "written by a reader\n", "Write as a reader")

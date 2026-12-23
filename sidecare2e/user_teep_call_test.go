@@ -893,7 +893,8 @@ func runUserTeep5(t *testing.T) {
 
 // TEEP-5's Also, where the gate and the canary refuse such a seller.
 func TestE2eUserTeep5Canary(t *testing.T) {
-	t.Skip("not run: E3 of G-PROV-chutes and the canary are not built (QD-1638), so nothing but her own device's refusal " +
+	t.Skip("not run: the hourly provider canary is deferred (DESIGN-COMPUTE D-BAL-11, §19's prov-m12-04) and an operator records " +
+		"E3 of G-PROV-chutes by hand, so nothing but her own device's refusal " +
 		"(TestE2eUserTeep5) sees that an answer sealed no usage. Neither is an answer stopped partway: with whole answers alone " +
 		"(QD-1832) she stops a call before any of its answer has come")
 }

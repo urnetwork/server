@@ -247,9 +247,9 @@ func checkUserFile8Listing(ctx context.Context, t testing.TB, reach *userFileRea
 	if strings.Count(want, "\n") != len(paths)-1 {
 		t.Fatalf("ripgrep lists\n%s", want)
 	}
-	before := reach.evsAnswered()
+	before := reach.evsAnswered(app)
 	output, beside, err := reach.desk.run(ctx, "rg", "--files", "-g", "*.md", app.remote)
-	listed := reach.evsAnswered() - before
+	listed := reach.evsAnswered(app) - before
 	// what a tainted run wrote is withheld here as in every listing, and one line after ripgrep's own counts it (§32.4)
 	got, notices := userFindRgText(&userToolCall{text: output})
 	if err != nil || beside != "" || got != want ||
@@ -262,9 +262,9 @@ func checkUserFile8Listing(ctx context.Context, t testing.TB, reach *userFileRea
 	reach.closing.Screens().Showed("laptop", "ur rg --files", output+beside)
 	reach.closing.Screens().Says("laptop", "ur rg --files", notices...)
 	// the control: a search of the text does read the files, from the same store
-	before = reach.evsAnswered()
+	before = reach.evsAnswered(app)
 	output, beside, err = reach.desk.run(ctx, "rg", "-l", userFile8AtlasMarker, app.remote)
-	if read := reach.evsAnswered() - before; err != nil || strings.TrimSpace(output) != app.url("guides/atlas.md") || read < atlasByteCount/2 {
+	if read := reach.evsAnswered(app) - before; err != nil || strings.TrimSpace(output) != app.url("guides/atlas.md") || read < atlasByteCount/2 {
 		t.Errorf("ur rg of the atlas printed %q and %q after %d bytes of evs: %v", output, beside, read, err)
 	}
 }

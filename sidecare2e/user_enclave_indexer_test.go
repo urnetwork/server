@@ -41,6 +41,8 @@ const (
 	userEnc4Sender = "notices@enc4-sender.example"
 	// How long the guests of this case wait before they receive for a team, whose members' devices read a day.
 	userEnc4ReceptionDelay = 45 * time.Second
+	// A window of the indexer's that takes longer than this one of a few letters does says where it stands.
+	userEnc4SlowWindow = 10 * time.Second
 )
 
 // One member of the studio with their own computer and address.
@@ -444,33 +446,83 @@ func (self *userEnc4Phone) allowsSearch(ctx context.Context, t testing.TB, guest
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitUserEnc4Index(ctx, t, guest, mailbox, word, letter)
+	awaitUserEnc4Index(ctx, t, guest, mailbox)
 	s12SdkResult(ctx, t, "allow the studio's indexer", func(callback sdk.SidecarResultCallback) { search.AcknowledgeIndexer(memberId, true, callback) })
 }
 
-// Waits until the indexer's own index holds the letter: one asked for a mailbox it does not hold yet refuses it, and the
-// phone then asks it for that one no more for ten minutes (RemoteRefusedTimeout).
-func awaitUserEnc4Index(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, mailbox sidecar.Id, word string, letter *userEnc4Letter) {
+// Prints where the windows and rounds of the devices' indexes and the leases of these stand, which log nothing while
+// they wait.
+func tellUserEnc4Rounds(t testing.TB) {
 	t.Helper()
-	client, err := guest.Mail()
+	tellUserEncStacks(t, "SearchSync).runRef", "subscribeOnceKeyed", "RunSearchBackgroundSync")
+}
+
+// Prints what a round of the mailbox's index answers now, as `ur search sync` on the indexer would: none synced and none
+// failed means the indexer follows no index of it.
+func tellUserEnc4Round(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, mailbox sidecar.Id) {
+	t.Helper()
+	params, err := json.Marshal(&sidecar.DaemonSearchSyncParams{Repo: mailbox.String()})
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	for _, method := range sidecar.DaemonSearchSyncMethods() {
+		reply, err := method.Handler(ctx, &sidecar.DaemonCall{Sidecar: guest, Params: params})
+		answer, _ := json.Marshal(reply)
+		t.Logf("a round of the mailbox's index answers %s, %v", answer, err)
+	}
+}
+
+// Waits until the indexer holds the index of a mailbox it was let into: one asked before that refuses the mailbox, and
+// the phone then asks it for that one no more for ten minutes (RemoteRefusedTimeout). The indexer searches a member's
+// mailbox for her devices alone, so its own searches name none.
+func awaitUserEnc4Index(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, mailbox sidecar.Id) {
+	t.Helper()
+	cache, err := guest.SearchCache()
 	if err != nil {
 		t.Fatal(err)
 	}
 	guest.SetSearchConditions(true, true, false)
 	guest.SetSearchForeground(true)
-	last := ""
-	defer func() { t.Logf("the indexer's index last found %s", last) }()
-	awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, "the letter in the indexer's index", func(step context.Context) (bool, error) {
+	rounds, windows, first, last, told := 0, 0, "", "", sync.Once{}
+	defer func() {
+		t.Logf("the indexer's index after %d windows: at first %s; at last %s", windows, first, last)
+		if !t.Failed() {
+			return
+		}
+		status, statusErr := guest.GetSearchStatus(&mailbox)
+		t.Logf("the indexer says of the mailbox %+v, %v, and holds its first key: %t", status, statusErr, guest.GkmHeldKey(mailbox, 1) != nil)
+		tellUserEnc4Rounds(t)
+		looked, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		tellUserEnc4Round(looked, t, guest, mailbox)
+		refs, refsErr := guest.EvsClient().Repo(mailbox).ListRefs(looked, &sidecar.EvsListRefsArgs{})
+		t.Logf("the indexer lists the mailbox's refs as %+v, %v", refs, refsErr)
+		if acl, err := guest.ConfigFollower().Client().State().Acl(); err != nil {
+			t.Logf("the indexer's rules: %v", err)
+		} else {
+			access := acl.EvsAccess(sidecar.AclSidecarSubject(guest.Identity().SidecarId), mailbox, sidecar.AclTokenAudienceEvs, time.Now())
+			t.Logf("the indexer's rules let it at the mailbox as %+v; its row is %+v", access, acl.Repo(mailbox))
+		}
+	}()
+	awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, "the indexer to hold the index of the mailbox", func(step context.Context) (bool, error) {
 		window, cancel := context.WithTimeout(step, 20*time.Second)
 		defer cancel()
+		began := time.Now()
+		slow := time.AfterFunc(userEnc4SlowWindow, func() { told.Do(func() { tellUserEnc4Rounds(t) }) })
 		synced := guest.RunSearchBackgroundSync(window)
-		hits, progress, err := searchUserEnc4(window, client, word)
-		status, statusErr := guest.GetSearchStatus(&mailbox)
-		last = fmt.Sprintf("%d hits, %+v, %v, synced %v, status %+v, %v", len(hits), progress, err, synced, status, statusErr)
-		held := slices.ContainsFunc(hits, func(hit sidecar.SearchHit) bool {
-			return hit.Repo == mailbox && tierSearchSubject(hit) == letter.subject
-		})
-		return held && status != nil && status.IndexOn && status.AllMissingByteCount == 0, nil
+		slow.Stop()
+		held, err := cache.HeldRepoIds()
+		last = fmt.Sprintf("it holds %d repos, %v, after a sync that ended with %v in %s", len(held), err, synced, time.Since(began))
+		if windows += 1; windows == 1 {
+			first = last
+		}
+		if synced != nil || err != nil || !slices.Contains(held, mailbox) {
+			return false, nil
+		}
+		// the round that first held it may have been cut before it took the index in, so one more ends after
+		rounds += 1
+		return 1 < rounds, nil
 	})
 }
 
@@ -734,7 +786,7 @@ func TestE2eUserEnc4(t *testing.T) {
 		later := &userEnc4Letter{subject: "The second rehearsal", body: "The savory canary: bring the green folder."}
 		studio.send(ctx, t, guest, cleo, later)
 		cleoReads(later, "savory canary")
-		awaitUserEnc4Index(ctx, t, guest, cleosMail, "marjoram", archived)
+		awaitUserEnc4Index(ctx, t, guest, cleosMail)
 		phone.finds(ctx, t, guest, cleosMail, "marjoram", archived)
 
 		// At another provider her agreement no longer stands, and she is asked again after reading of that one.

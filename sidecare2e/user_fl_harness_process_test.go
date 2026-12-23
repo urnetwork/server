@@ -237,13 +237,23 @@ func runUserFlHarness(ctx context.Context, binary, sessionId string, args []stri
 
 // Starts the servers beside ur's as the session begins. One that doesn't answer
 // is a failed server in the vendor's list, and the session goes on without it.
+// A server of an import's names the container's own paths, which the runner has
+// under the container's root.
 func (self *userFlHarness) startServers(ctx context.Context) {
+	outside := func(text string) string { return text }
+	if root := os.Getenv(userImportRootEnv); root != "" {
+		outside = func(text string) string { return userImportOutside(root, text) }
+	}
 	for _, name := range slices.Sorted(maps.Keys(self.servers)) {
 		server := self.servers[name]
-		command := exec.CommandContext(ctx, server.Command, server.Args...)
+		args := []string{}
+		for _, arg := range server.Args {
+			args = append(args, outside(arg))
+		}
+		command := exec.CommandContext(ctx, outside(server.Command), args...)
 		command.Dir, command.Env, command.Stderr = self.project, os.Environ(), os.Stderr
 		for key, value := range server.Env {
-			command.Env = append(command.Env, key+"="+value)
+			command.Env = append(command.Env, key+"="+outside(value))
 		}
 		connecting, cancel := context.WithTimeout(ctx, userFlServerTimeout)
 		client := userFlHarnessClients[self.binary]

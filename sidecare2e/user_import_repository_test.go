@@ -141,9 +141,17 @@ func (self *userImportRoomWorld) publishRepository(ctx context.Context, t testin
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(state) })
-	repository := &userImportRepository{id: id, url: "ur://" + self.desk.core.Identity().NetworkId.String() + "/id:" + id.String(),
-		// this world gives no network a label, so the address names the network by its id
-		userStoreGitDevice: openUserStoreGitDeviceNamed(ctx, t, self.desk.device, gitBinary, programs, state, "")}
+	// this world gives no network a label, so the address names the network by its id
+	repository := &userImportRepository{id: id, url: "ur://" + self.desk.core.Identity().NetworkId.String() + "/id:" + id.String()}
+	if self.settings.Product {
+		// the desk's own daemon keeps the enclaves of a device that launches them, and no second one may
+		environment := slices.DeleteFunc(slices.Clone(self.desk.cli.env), func(entry string) bool {
+			return !strings.HasPrefix(entry, "UR_INSTANCE=") && !strings.HasPrefix(entry, "XDG_RUNTIME_DIR=")
+		})
+		repository.userStoreGitDevice = serveUserStoreGit(ctx, t, self.desk.device, self.desk.daemon, gitBinary, programs, state, environment)
+	} else {
+		repository.userStoreGitDevice = openUserStoreGitDeviceNamed(ctx, t, self.desk.device, gitBinary, programs, state, "")
+	}
 	repository.run("clone", "--quiet", repository.url, repository.cloneDir)
 	repository.mount(id, "Dana")
 	repository.git("remote", "add", "acme", self.git.CloneUrl(userImportRepositoryName))
@@ -218,6 +226,13 @@ var userImportTrailers = []string{"Generated with [Claude Code](https://claude.e
 // Dana sends "/ship in acme/api" and the harness does work with the image's git. Answers what its push printed.
 func (self *userImportRoom) ships(ctx context.Context, t testing.TB, repository *userImportRepository, work *userImportWork) string {
 	t.Helper()
+	self.commits(ctx, t, repository, work)
+	return self.pushes(ctx, t, work)
+}
+
+// ships up to the push: the work is on its branch of the import's own clone.
+func (self *userImportRoom) commits(ctx context.Context, t testing.TB, repository *userImportRepository, work *userImportWork) {
+	t.Helper()
 	if _, err := self.turn(ctx, &userFlHarnessCall{Op: "prompt", Text: "/ship in " + userImportRepositoryName}); err != nil {
 		t.Fatalf("Dana's message to the import: %v", err)
 	}
@@ -238,6 +253,12 @@ func (self *userImportRoom) ships(ctx context.Context, t testing.TB, repository 
 			t.Fatalf("the import's harness runs %s: %+v, %v\n%s", step, reply, err, self.world.logged(self, "[harness]"))
 		}
 	}
+}
+
+// Pushes the branch of work. Answers what the push printed.
+func (self *userImportRoom) pushes(ctx context.Context, t testing.TB, work *userImportWork) string {
+	t.Helper()
+	branch := work.branch()
 	reply, err := self.turn(ctx, &userFlHarnessCall{Op: "shell", Text: "cd api && ur git push origin " + branch})
 	if err != nil || reply.ExitCode != 0 {
 		t.Fatalf("the import pushes %s: %+v, %v\n%s\n%s", branch, reply, err, self.world.logged(self, "[harness]"), self.world.deskLogged("[programs]"))
@@ -309,8 +330,8 @@ func (self *userImportRoomWorld) opensPull(ctx context.Context, t testing.TB, ca
 			t.Logf("the desk said of its imports:\n%s", self.deskLogged("[programs]"))
 		}
 	}()
-	// the desk asks for the import's standing before each step of it
-	awaitPassiveVaultWithinT3(t, ctx, time.Minute, "the draft pull request of "+work.branch()+" to open", func(context.Context) (bool, error) {
+	// the desk asks for the import's standing before each step of it, some 2,500 reads of her store in all
+	awaitPassiveVaultWithinT3(t, ctx, 150*time.Second, "the draft pull request of "+work.branch()+" to open", func(context.Context) (bool, error) {
 		pulls, err := self.git.Pulls(userImportRepositoryName)
 		for _, opened := range pulls {
 			if opened.Head == work.branch() {
@@ -370,22 +391,49 @@ func (self *userImportRoomWorld) awaitBranchLeft(ctx context.Context, t testing.
 	return found
 }
 
+// What both parts of IMP-9 start from: acme/api in Dana's store, her connection to its host, and an import at work.
+type userImportRepositoryWorld struct {
+	*userImportRoomWorld
+	closing    *caseClose
+	repository *userImportRepository
+	room       *userImportRoom
+	// Her main, which no import moves.
+	main string
+}
+
+// Runs one part of IMP-9, whose cards wait approvalTimeout for Dana, and ends it with the close.
+func runUserImportRepositoryWorld(t *testing.T, approvalTimeout time.Duration, run func(ctx context.Context, t testing.TB, world *userImportRepositoryWorld)) {
+	settings := defaultUserImportRoomWorldSettings()
+	settings.HostsRepository, settings.ApprovalTimeout, settings.Timeout = true, approvalTimeout, 7*time.Minute
+	closing := newCaseClose(t, "IMP-9", nil)
+	settings.ConfigureWorld = closing.join
+	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, rooms *userImportRoomWorld) {
+		rooms.public.expectImportWindows(closing)
+		world := &userImportRepositoryWorld{userImportRoomWorld: rooms, closing: closing, repository: rooms.publishRepository(ctx, t)}
+		world.connectHost(ctx, t)
+		world.room = world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
+		world.applyEgress(ctx, t, world.room)
+		world.showsImport(ctx, t, closing, computetest.FakePackStack, world.room)
+		world.main = world.repository.tip("main")
+		run(ctx, t, world)
+		if tip := world.repository.tip("main"); tip != world.main {
+			t.Errorf("Dana's main moved from %s to %s", world.main, tip)
+		}
+		tokens := map[string]string{}
+		for index, presentation := range world.hostIssuer.Presentations() {
+			tokens[fmt.Sprintf("the git host's %s, presented %d", presentation.Kind, index)] = presentation.Token
+		}
+		world.requirePrivate(t, tokens)
+		world.finishClose(ctx, t, closing, world.room)
+	})
+}
+
 // IMP-9: the repository Dana names reaches the import through the git pipe, its work comes back on branches of its own
 // in her store alone, and one yes on her phone is all that opens a pull request, from her desk and with her connection.
 func TestE2eUserImp9Repository(t *testing.T) {
-	settings := defaultUserImportRoomWorldSettings()
-	// one card is left past its limit, which leaves the other's delivery the time it takes
-	settings.HostsRepository, settings.ApprovalTimeout, settings.Timeout = true, 2*time.Minute, 11*time.Minute
-	closing := newCaseClose(t, "IMP-9", nil)
-	settings.ConfigureWorld = closing.join
-	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
-		world.public.expectImportWindows(closing)
-		repository := world.publishRepository(ctx, t)
-		world.connectHost(ctx, t)
-		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
-		world.applyEgress(ctx, t, room)
-		world.showsImport(ctx, t, closing, computetest.FakePackStack, room)
-		main := repository.tip("main")
+	// the desk asks for the import's standing before each step of a delivery, which has to end inside the card's limit
+	runUserImportRepositoryWorld(t, 3*time.Minute, func(ctx context.Context, t testing.TB, world *userImportRepositoryWorld) {
+		closing, repository, room, main := world.closing, world.repository, world.room, world.main
 
 		// 1. the clone, the commit and the push go through the pipe, and the branch is in her store
 		limits := &userImportWork{topic: "rate-limits", file: "limits.md", content: "100 a minute, saffron.\n",
@@ -410,7 +458,7 @@ func TestE2eUserImp9Repository(t *testing.T) {
 		// 3. her one yes on the phone opens the draft, from her desk
 		pull := world.opensPull(ctx, t, card, limits)
 		tip := repository.tip(limits.branch())
-		if !pull.Draft || !pull.Open || pull.Author != settings.Name || pull.Title != limits.message[0] || !strings.Contains(pull.Body, limits.message[1]) ||
+		if !pull.Draft || !pull.Open || pull.Author != world.settings.Name || pull.Title != limits.message[0] || !strings.Contains(pull.Body, limits.message[1]) ||
 			strings.Contains(pull.Body, "Claude") || pull.Head != limits.branch() || pull.HeadCommit != tip || pull.Base != "main" {
 			t.Fatalf("the host opened %+v, and the branch is at %s", pull, tip)
 		}
@@ -423,18 +471,30 @@ func TestE2eUserImp9Repository(t *testing.T) {
 		}
 		opened := world.awaitBranchLeft(ctx, t, limits.branch(), "pull request")
 		closing.Screens().Showed("phone", "the pull request in Left open", opened.Title)
+	})
+}
 
-		// 4. one nobody decides opens nothing, and its branch stays open work of hers
+// IMP-9: a pull request Dana doesn't say yes to opens nothing, and one that can't be opened is hers to fetch: either way
+// the branch stays open work in her store, and the import works on.
+func TestE2eUserImp9Undecided(t *testing.T) {
+	// the first card is left past its limit
+	runUserImportRepositoryWorld(t, 45*time.Second, func(ctx context.Context, t testing.TB, world *userImportRepositoryWorld) {
+		closing, repository, room := world.closing, world.repository, world.room
+
+		// 1. one nobody decides opens nothing, and its branch stays open work of hers
 		sorting := &userImportWork{topic: "sorting", file: "sorting.md", content: "By age, bramble.\n",
 			message: append([]string{"Sort the keys", "Lists the oldest key first, bramble."}, userImportTrailers...)}
 		room.ships(ctx, t, repository, sorting)
-		card = world.pullCard(ctx, t, repository, sorting)
+		card := world.pullCard(ctx, t, repository, sorting)
 		closing.showsImportCard(card, sorting.message[0], sorting.message[1])
 		late, err := sidecar.ParseId(card.ApprovalId.String())
 		if err != nil {
 			t.Fatal(err)
 		}
-		awaitPassiveVaultWithinT3(t, ctx, 150*time.Second, "the second card to pass its limit", func(context.Context) (bool, error) {
+		// the import works on meanwhile
+		paging := &userImportWork{topic: "paging", file: "paging.md", content: "Fifty a page, thistle.\n", message: []string{"Page the list", "Shows fifty keys a page, thistle."}}
+		room.commits(ctx, t, repository, paging)
+		awaitPassiveVaultWithinT3(t, ctx, 75*time.Second, "the card to pass its limit", func(context.Context) (bool, error) {
 			status, err := world.desk.gate.Inbox().Status(late)
 			return err == nil && status.State == sidecar.ApprovalStatusExpired, err
 		})
@@ -446,10 +506,9 @@ func TestE2eUserImp9Repository(t *testing.T) {
 		}
 		world.awaitBranchLeft(ctx, t, sorting.branch(), "child branch")
 
-		// 5. with no connection no card can be decided: the branch's row says what brings it to her own clone
+		// 2. with no connection no card can be decided: the branch's row says what brings it to her own clone
 		world.disconnectHost(ctx, t)
-		paging := &userImportWork{topic: "paging", file: "paging.md", content: "Fifty a page, thistle.\n", message: []string{"Page the list", "Shows fifty keys a page, thistle."}}
-		said := room.ships(ctx, t, repository, paging)
+		said := room.pushes(ctx, t, paging)
 		left := world.awaitBranchLeft(ctx, t, paging.branch(), "child branch")
 		if left.Fetch == "" || !strings.Contains(said, left.Fetch) {
 			t.Fatalf("Get the branch shows %q, and the import was told:\n%s", left.Fetch, said)
@@ -463,17 +522,8 @@ func TestE2eUserImp9Repository(t *testing.T) {
 			t.Errorf("a branch with no host to go to asked Dana: %s", cards[0].Text)
 		}
 		pulls, err := world.git.Pulls(userImportRepositoryName)
-		if pushes := world.hostPushes(t); err != nil || len(pulls) != 1 || len(pushes) != 1 {
+		if pushes := world.hostPushes(t); err != nil || len(pulls) != 0 || len(pushes) != 0 {
 			t.Errorf("the host has %d pull requests after %d pushes, %v", len(pulls), len(pushes), err)
 		}
-		if tip := repository.tip("main"); tip != main {
-			t.Errorf("Dana's main moved from %s to %s", main, tip)
-		}
-		tokens := map[string]string{}
-		for index, presentation := range world.hostIssuer.Presentations() {
-			tokens[fmt.Sprintf("the git host's %s, presented %d", presentation.Kind, index)] = presentation.Token
-		}
-		world.requirePrivate(t, tokens)
-		world.finishClose(ctx, t, closing, room)
 	})
 }

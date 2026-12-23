@@ -417,6 +417,31 @@ func testUserHstr10Limits(ctx context.Context, t testing.TB, desk *userParDesk) 
 	if err != nil || strings.Contains(string(shown), secret) || !strings.Contains(string(shown), "Problem: the label service refuses [REDACTED:") {
 		t.Fatalf("ur threads does not show the marker: %v", err)
 	}
-	desk.laptop.record(ctx, t, agent.Run().Id(), agent.model)
+	// Dana's other device opens the signed run, which holds each call and the marker where the token stood
+	userBot4Flush(ctx, t, desk.laptop.writer)
+	view, err := desk.reader.SessionReader().Open(ctx, desk.vaultId, agent.Run().Id())
+	if err != nil {
+		t.Fatalf("open the signed run: %v", err)
+	}
+	made := 0
+	for _, call := range desk.model.Calls() {
+		if call.Request.RunId != nil && *call.Request.RunId == agent.Run().Id() {
+			made++
+		}
+	}
+	if made == 0 || len(view.Calls) != made {
+		t.Errorf("the signed run holds %d calls, and its model was asked %d times", len(view.Calls), made)
+	}
+	var signed strings.Builder
+	for _, node := range view.Nodes {
+		if node.Body != nil {
+			signed.Write(node.Body.GetItem())
+		}
+	}
+	const refuses = "the label service refuses "
+	if held := signed.String(); strings.Contains(held, secret) || !strings.Contains(held, refuses+"[REDACTED:") {
+		_, after, found := strings.Cut(held, refuses)
+		t.Errorf("the signed run holds the token %t, and its report %t, which goes on %.60q", strings.Contains(held, secret), found, after)
+	}
 	agent.finish(t)
 }

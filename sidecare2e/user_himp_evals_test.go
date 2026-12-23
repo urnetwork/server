@@ -75,13 +75,20 @@ func (self *himp7Dana) quote(model string) (sidecar.ProgramTemplateDraftQuote, e
 		ExtraNanoUsd: uint64(preview.AdditionalRuns)*self.runNanoUsd.Load() + uint64(preview.DraftSessions)*himp7SessionNanoUsd}, nil
 }
 
-// The drafts' setting on the suite's page in Dana's app.
+// The drafts' setting on the suite's page in Dana's app, which offers it once no run of the suite is under way.
 func (self *himp7Dana) setting(t testing.TB) *sidecar.ProgramTemplateDraftSettings {
 	t.Helper()
-	raw, err := self.laptop.app.Programs().Show(self.program.String())
-	page := userReviewJson[sidecar.ProgramPage](t, raw, err)
+	page := &sidecar.ProgramPage{}
+	awaitPassiveVaultWithinT3(t, t.Context(), tmplChecksRunWait, "the suite's last run to end in Dana's app", func(context.Context) (bool, error) {
+		raw, err := self.laptop.app.Programs().Show(self.program.String())
+		page = userReviewJson[sidecar.ProgramPage](t, raw, err)
+		if page.Schedule == nil {
+			return false, fmt.Errorf("the eval suite's page has no schedule: %s", raw)
+		}
+		return page.Schedule.LastOutcome != sidecar.ProgramScheduleRunning, nil
+	})
 	if page.TemplateDrafts == nil || page.TemplateDrafts.Repository != himp7Repository {
-		t.Fatalf("the eval suite's page has no setting for drafts: %s", raw)
+		t.Fatalf("the eval suite's page has no setting for drafts after a run that ended %s", page.Schedule.LastOutcome)
 	}
 	return page.TemplateDrafts
 }
@@ -99,6 +106,15 @@ func (self *himp7Dana) review(t testing.TB, model string) (*sidecar.ProgramTempl
 // pull request and starts no run.
 func (self *himp7Dana) choose(ctx context.Context, t testing.TB, model string, words ...string) *sidecar.ProgramTemplatePreview {
 	t.Helper()
+	// her phone first reads what each agent of the suite's last run left in the vault
+	awaitPassiveVaultWithinT3(t, ctx, tmplChecksRunWait, "Dana's phone to read what the suite's runs left", func(step context.Context) (bool, error) {
+		if err := self.answers.Reader().Sync(step, self.vault); err != nil && churnLoadTransient(err) == "" {
+			return false, err
+		} else if err != nil {
+			return false, nil
+		}
+		return true, nil
+	})
 	asked, raw, err := self.review(t, model)
 	preview := userReviewJson[sidecar.ProgramTemplatePreview](t, raw, err)
 	if !preview.CanInstall || !preview.DraftChange || len(preview.Files) != 0 || preview.Repository != himp7Repository || (preview.Drafts != nil) != (model != "") {

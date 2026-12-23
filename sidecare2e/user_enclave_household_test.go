@@ -93,6 +93,11 @@ func TestE2eUserEnc3(t *testing.T) {
 			}
 			return marks&sidecar.HarnessMarkPrivate != 0
 		}
+		// the card of a crossing names the run that asks, and no agent's name
+		crosses := func(agentId string) string {
+			t.Helper()
+			return fmt.Sprintf("Cross with run %x ", phone.run(t, agentId).Id().Bytes())
+		}
 		ran := func(command string) int {
 			count := 0
 			for _, run := range room.system.started() {
@@ -103,15 +108,16 @@ func TestE2eUserEnc3(t *testing.T) {
 			return count
 		}
 
-		// 1. One run reads her calendar and adds an event, which waits for her since a stranger wrote what it read. It
-		// gets no shell: she is asked, and says no.
-		const book, booked = "Put the tailor's fitting in my calendar under a shorter name.", "The fitting is in your calendar."
+		// 1. One run reads her calendar and adds an event, which waits for her since a stranger wrote what it read. Then
+		// it gets no shell: she is asked, and says no.
+		const book, booked, waiting = "Put the tailor's fitting in my calendar under a shorter name.", "The fitting is in your calendar.", "It waits for your yes."
 		secretary := phone.launch(ctx, t, "secretary")
 		think(userToolPlanned(t,
 			parDeskCalls(&computetest.ScriptedMatch{UserText: book}, parDeskCall(t, "week", sidecar.CalendarToolList, week)),
 			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "week"}, parDeskCall(t, "event", sidecar.CalendarToolAdd, map[string]any{"calendar": userTool3Label,
 				"events": []any{map[string]any{"title": visit, "start": calendar.days.text(1, 10, 0), "end": calendar.days.text(1, 11, 0)}}})),
-			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "event"}, parDeskCall(t, "shell", "bash", map[string]any{"command": "echo peek-at-the-shell"})),
+			parDeskText(&computetest.ScriptedMatch{ToolCallId: "event"}, waiting),
+			parDeskCalls(&computetest.ScriptedMatch{UserText: "Your call event"}, parDeskCall(t, "shell", "bash", map[string]any{"command": "echo peek-at-the-shell"})),
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "shell"}, booked),
 		)...)
 		turn := phone.ask(ctx, t, secretary, book)
@@ -122,13 +128,17 @@ func TestE2eUserEnc3(t *testing.T) {
 		if events := calendar.events(); events[visit] != nil {
 			t.Error("the event stood before Dana approved it")
 		}
-		turn = world.decided(ctx, t, phone, secretary, userEncCalendarCard, visit, sdk.SidecarDecisionApprove)
-		if added := turn.call(t, "event"); added.failed || calendar.events()[visit] == nil {
-			t.Errorf("the approved event: %s", added.text)
+		if turn.answer != waiting {
+			t.Errorf("the enclave's agent said %q while its event waited", turn.answer)
 		}
-		turn = world.decided(ctx, t, phone, secretary, userEncSendCard, "secretary", sdk.SidecarDecisionDeny)
+		// the turn its event's answer starts asks for the shell, and stays open until Dana says
+		world.answerCard(ctx, t, world.awaitAsked(ctx, t, userEncCalendarCard, visit), sdk.SidecarDecisionApprove)
+		turn = world.decided(ctx, t, phone, secretary, userEncSendCard, crosses(secretary), sdk.SidecarDecisionDeny)
+		if said := phone.promptOf("Your call event"); !strings.Contains(said, "it was approved and ran") || calendar.events()[visit] == nil {
+			t.Errorf("the approved event: the enclave's agent was told %q", said)
+		}
 		if shell := turn.call(t, "shell"); !shell.failed || turn.answer != booked || ran("peek-at-the-shell") != 0 {
-			t.Errorf("the run that read Dana's calendar used the shell: %s, then %q", shell.text, turn.answer)
+			t.Errorf("the run that read Dana's calendar used the shell: %s, and then said %q", shell.text, turn.answer)
 		}
 
 		// Her phone reads what that run wrote after the invitation as untrusted.
@@ -150,22 +160,25 @@ func TestE2eUserEnc3(t *testing.T) {
 		builder := phone.launch(ctx, t, "builder")
 		think(userToolPlanned(t,
 			parDeskCalls(&computetest.ScriptedMatch{UserText: build}, parDeskCall(t, "install", "bash", map[string]any{
-				"command": fmt.Sprintf("apt-get install -y %s; id -u; ln -s %q planted; UR_RUN_ID=%s env", userEncPackage, kept, phone.run(t, secretary).Id())})),
+				"command": fmt.Sprintf("apt-get install -y %s; ln -s %q planted; UR_RUN_ID=%s env", userEncPackage, kept, phone.run(t, secretary).Id())})),
 			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "install"}, parDeskCall(t, "planted", "read", map[string]any{"path": "planted"})),
 			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "planted"}, parDeskCall(t, "peek", sidecar.CalendarToolList, week)),
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "peek"}, built),
 		)...)
-		turn = phone.ask(ctx, t, builder, build)
+		phone.tell(t, builder, build)
+		turn = world.decided(ctx, t, phone, builder, userEncSendCard, crosses(builder), sdk.SidecarDecisionDeny)
 		installed := readUserEncShell(t, turn, "install")
-		if installed.ExitCode == nil || *installed.ExitCode != 0 || !strings.Contains(installed.Stdout, "Setting up "+userEncPackage+"\n0\n") {
+		if installed.ExitCode == nil || *installed.ExitCode != 0 || !strings.Contains(installed.Stdout, "Setting up "+userEncPackage+"\n") {
 			t.Errorf("the build answered %+v", installed)
+		}
+		if users := userEncUsers(room, "apt-get install"); !slices.Equal(users, []string{"0"}) {
+			t.Errorf("the build entered the container as the users %q, not as root", users)
 		}
 		if planted := turn.call(t, "planted"); strings.Contains(planted.text, "borage canary") {
 			t.Errorf("a link planted in the container led out of it: %s", planted.text)
 		}
-		turn = world.decided(ctx, t, phone, builder, userEncSendCard, "builder", sdk.SidecarDecisionDeny)
 		if peek := turn.call(t, "peek"); !peek.failed || strings.Contains(peek.text, "hyssop") || turn.answer != built || private(builder) {
-			t.Errorf("the run that built read Dana's calendar: %s, private %t", peek.text, private(builder))
+			t.Errorf("the run that built read Dana's calendar: %s, and then said %q, private %t", peek.text, turn.answer, private(builder))
 		}
 
 		// One that needs both asks, and goes on once she agrees.
@@ -176,11 +189,13 @@ func TestE2eUserEnc3(t *testing.T) {
 			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "again"}, parDeskCall(t, "hour", "bash", map[string]any{"command": "echo ten-of-the-clock >hour; cat hour"})),
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "hour"}, wrote),
 		)...)
-		turn = phone.ask(ctx, t, mixer, both)
+		phone.tell(t, mixer, both)
+		card := world.awaitAsked(ctx, t, userEncSendCard, crosses(mixer))
 		if ran("ten-of-the-clock") != 0 {
 			t.Error("the private run's command did not wait")
 		}
-		turn = world.decided(ctx, t, phone, mixer, userEncSendCard, "mixer", sdk.SidecarDecisionApprove)
+		world.answerCard(ctx, t, card, sdk.SidecarDecisionApprove)
+		turn = phone.awaitTurn(ctx, t, mixer)
 		if hour := readUserEncShell(t, turn, "hour"); hour.Stdout != "ten-of-the-clock\n" || turn.answer != wrote {
 			t.Errorf("the approved command answered %+v, and then %q", hour, turn.answer)
 		}

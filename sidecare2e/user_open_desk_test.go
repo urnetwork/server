@@ -28,9 +28,15 @@ import (
 )
 
 // withUserParDesk for a case that opens files: both computers keep the repos' signed names, and the laptop's daemon
-// answers the file editor, as an installed ur's does.
+// answers the file editor, as an installed ur's does. The case ends with the shared close.
 func withUserOpenDesk(t *testing.T, name string, args *userParDeskArgs, run func(ctx context.Context, t testing.TB, desk *userParDesk)) {
 	t.Helper()
+	args.Close = newUserParDeskClose(t, name, "default", &userParDeskReads{
+		Once:   "each save makes one version, which the case reads by its number, bytes and signer, and the record holds each open and save of Dana's once",
+		Money:  "the model runs on Dana's own machines, the world has no broker, and no step buys or spends",
+		Record: "Dana's other computer opens her signed record and reads each open and save with its writer (filesOfPerson), and each version's signer (userParDesk.read)",
+		Screen: "each step reads the card, the editor's text and the line about a save where the app or the terminal shows them",
+	})
 	withUserParDesk(t, name, args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		for _, core := range []*sidecar.Sidecar{desk.laptop.core, desk.witness.Sidecar()} {
 			awaitUserOpenNames(ctx, t, core)
@@ -144,6 +150,7 @@ func (self *userOpenPhone) start(ctx context.Context, t testing.TB, name, model 
 // Closes the session from the phone's app.
 func (self *userOpenPhone) end(t testing.TB, agent *userParAgent) {
 	t.Helper()
+	self.desk.showedRun(t, open6Phone, agent)
 	if err := self.view.Close(agent.id); err != nil {
 		t.Fatalf("close %s on the phone: %v", agent.Name(), err)
 	}
@@ -152,6 +159,8 @@ func (self *userOpenPhone) end(t testing.TB, agent *userParAgent) {
 
 // The file screen of one app: ur's own cards and editor.
 type userOpenScreen struct {
+	// The name of the device it is on, for the case's shared close.
+	on       string
 	view     *sdk.FileEditorViewController
 	settings *userParDeskSettings
 	changed  *connect.Monitor
@@ -180,6 +189,21 @@ func (self *userOpenShown) String() string {
 		self.Cards, fmt.Sprintf("%+v", self.Revision), fmt.Sprintf("%+v", self.Conflict), self.Text, self.Busy, self.Failed, self.Dirty, self.Editable)
 }
 
+// Keeps what the screen on device shows for the case's shared close.
+func (self *userOpenShown) keep(device string) {
+	if self.Cards != nil {
+		for _, card := range self.Cards.Cards {
+			open6Showed(device, open6CardShown, card.Path, card.ReadOnly, card.Preview)
+		}
+	}
+	if self.Revision != nil {
+		open6ShowedEditor(device, self.Revision, self.Text)
+	}
+	if self.Conflict != nil {
+		open6ShowedEditor(device, self.Conflict, self.Conflict.Text)
+	}
+}
+
 // The member the apps' own guard verified as they opened.
 type userOpenMember struct{}
 
@@ -203,25 +227,25 @@ func (self userOpenPicker) Export(string) (string, error) { return self.refuse("
 // The phone's file screen.
 func (self *userOpenPhone) screen(t testing.TB) *userOpenScreen {
 	t.Helper()
-	return newUserOpenScreen(t, self.desk.settings, self.phone.device, self.phone.app)
+	return newUserOpenScreen(t, open6Phone, self.desk.settings, self.phone.device, self.phone.app)
 }
 
 // The file screen of the laptop's app, over the daemon.
 func (self *userParDesk) screen(ctx context.Context, t testing.TB) *userOpenScreen {
 	t.Helper()
 	if self.team != nil {
-		return newUserOpenScreen(t, self.settings, self.team.phone.device, self.laptop.app)
+		return newUserOpenScreen(t, open6Laptop, self.settings, self.team.phone.device, self.laptop.app)
 	}
 	root := session.NewByJwt(self.network.NetworkId, self.network.OwnerUserId, "dana", false, false).Testing_Sign()
 	device := signInUserSdkDevice(ctx, t, self.space, root)
-	screen := newUserOpenScreen(t, self.settings, device, self.laptop.app)
+	screen := newUserOpenScreen(t, open6Laptop, self.settings, device, self.laptop.app)
 	screen.device = device
 	return screen
 }
 
-func newUserOpenScreen(t testing.TB, settings *userParDeskSettings, device *sdk.DeviceLocal, app *sdk.Sidecar) *userOpenScreen {
+func newUserOpenScreen(t testing.TB, on string, settings *userParDeskSettings, device *sdk.DeviceLocal, app *sdk.Sidecar) *userOpenScreen {
 	t.Helper()
-	screen := &userOpenScreen{view: device.OpenFileEditorViewController(), settings: settings, changed: connect.NewMonitor()}
+	screen := &userOpenScreen{on: on, view: device.OpenFileEditorViewController(), settings: settings, changed: connect.NewMonitor()}
 	if !app.Files().AttachEditorWithHost(screen.view, userOpenMember{}, userOpenPicker{t: t}) {
 		t.Fatal("the app could not attach its file screen")
 	}
@@ -254,6 +278,7 @@ func (self *userOpenScreen) tried(ctx context.Context, t testing.TB, what string
 			t.Fatalf("read the file screen: %v", err)
 		}
 		if !shown.Busy {
+			shown.keep(self.on)
 			return shown
 		}
 		select {

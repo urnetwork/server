@@ -25,6 +25,7 @@ import (
 	"github.com/urnetwork/sidecar/computeservice"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/searchsigner"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -193,7 +194,11 @@ func userTool1Card(t testing.TB, call *userToolCall) *sidecar.WebSearchDetails {
 func runUserTool1(t *testing.T, qualification *userToolQualification) {
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.Close = "dana-lanterns", "TOOL-1"
-	settings.ConfigureWorld = func(world *WorldSettings) { world.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000 }
+	disks := &userToolSearchDisks{backends: map[string]sidecar.SidecarStoreBackend{}}
+	settings.ConfigureWorld = func(world *WorldSettings) {
+		world.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+		world.T3.Sidecar.StoreBackendForDevice = disks.open
+	}
 	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
 		desk, parallel := world.desk, search.parallel
 		computer := world.network.Owner()
@@ -394,12 +399,16 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 			result.Failed != 0 || 2 < result.Unverified || result.Truncated {
 			t.Errorf("the desk's own check of its charges: %+v, %v", result, err)
 		}
+		disks.requireNoResult(t, world, runId, userTool1Excerpt, "Evening on the harbor", userTool1Site)
 		search.closes(ctx, world, map[string]string{
 			"the objective": userTool1Objective, "the query": userTool1Query, "a result": userTool1Excerpt, "a result's site": userTool1Site,
 			"the prompt": "Search for the lanterns again",
 		})
 		world.closing.registered(userToolLaptop, userToolLaptop)
 		world.closing.causesAlarm(searchsigner.SearchSignerAlarmSanctionsRecord, "the last payee stands on the published list")
+		// the signer and the broker each say so once
+		world.closing.causes(sidecartest.CaseSurpriseError, "the last payee stands on the published list",
+			`search_sanctions_record: the screen refused a payee its lists name|a web search sanctions record \(payee_refused\) was kept for review`, 2, 2)
 		world.closing.terminalSays(userTool1Excerpt, sidecar.WebSearchCodeRateLimited, sidecar.WebSearchCodeSearchOff)
 		qualification.hold()
 	})

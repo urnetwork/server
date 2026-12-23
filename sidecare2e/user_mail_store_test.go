@@ -255,7 +255,8 @@ func awaitUserMailStorage(ctx context.Context, t testing.TB, app *sdk.Sidecar, m
 	t.Helper()
 	core := app.Core()
 	awaitPassiveVaultT3(t, ctx, "the app's storage to be "+string(mode), func(context.Context) (bool, error) {
-		return core.StorageMode() == mode, nil
+		// an app that has just opened follows its configuration a moment after it is online
+		return core.StorageMode() == mode && core.ConfigFollower() != nil, nil
 	})
 	if _, err := core.ConfigFollower().WaitStanding(ctx); err != nil {
 		t.Fatalf("the app's verified configuration did not stand: %v", err)

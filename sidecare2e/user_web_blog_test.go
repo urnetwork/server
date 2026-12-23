@@ -52,6 +52,8 @@ func runUserWeb3Hosted(t *testing.T, verifyRejoin bool, qualification *userWeb3Q
 	settings.ArticlesPerWriter = 2
 	worldSettings := DefaultWorldSettings()
 	worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockDns, WorldBlockDnsedge, WorldBlockTlsedge}
+	closing := newCaseClose(t, "WEB-3", defaultPebbleCaseCloseSettings("WEB-3"))
+	worldSettings.CaseClose = closing
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
@@ -190,7 +192,9 @@ func runUserWeb3Hosted(t *testing.T, verifyRejoin bool, qualification *userWeb3Q
 		}
 		visitWeb3Publishers(ctx, t, blog, clientTls, coldArticle.id, coldBody.Bytes(), bloggerSourceCache, publisherCount-1)
 		t.Log("Fresh sessions reached both publishers through the restarted edge and read the complete article.")
+		carriedByteCount := int64(visitorCount * len(editedBody))
 		if !verifyRejoin {
+			finishUserWeb3Blog(ctx, t, closing, blog, firstBody.Bytes(), nil, carriedByteCount)
 			return
 		}
 
@@ -313,6 +317,8 @@ func runUserWeb3Hosted(t *testing.T, verifyRejoin bool, qualification *userWeb3Q
 		peer.Close()
 		t.Logf("%s rejoined under a fresh lease and served signed revision %d. All %d visitors and the held peer stream read that revision.", publisher.device.Name, write.Version, len(blog.readers))
 		qualification.recoverAt(ctx, t, 1, "signed_publisher_return", publishers, clientTls, article, latestBody.Bytes())
+		// the write while the server was away went past the editor's own count
+		finishUserWeb3Blog(ctx, t, closing, blog, firstBody.Bytes(), map[*bloggerArticle]int{article: 1}, carriedByteCount)
 		if qualification != nil {
 			qualification.completed = true
 		}

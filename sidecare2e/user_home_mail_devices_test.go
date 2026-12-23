@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -290,7 +291,24 @@ func TestE2eUserHome9Wake(t *testing.T) {
 		home.reads(t, phone, live)
 		home.reads(t, tablet, live)
 
-		// both are closed, and the next letter wakes each. Nothing had woken them before
+		// both are closed, and the next letter wakes each. Nothing had woken them before. What the laptop was still sending
+		// a closed app ends within a minute, and so does what an app opened again finds the laptop in the middle of
+		clientId := func(device *bwApp) string {
+			return regexp.QuoteMeta(device.app.Core().Identity().ClientId.String())
+		}
+		apps := "(" + clientId(phone) + "|" + clientId(tablet) + ")"
+		for _, end := range [][2]string{
+			{"the laptop had something to send an app Sam had closed",
+				`\] \[s\]` + clientId(laptop) + `->\[\]\.\.\.` + apps + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
+			{"the laptop began a session with an app as Sam closed it",
+				`\] \[tls\]` + clientId(laptop) + ` client c=false ` + apps + ` completeHandshake failed: tls handshake timeout after 1m0s$`},
+			{"an app Sam opened again came into the middle of what the laptop was sending",
+				`\] \[r\]` + apps + `<-` + clientId(laptop) + ` s\([0-9a-f-]+\) exit gap timeout expected=0 `},
+		} {
+			if err := closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, 4); err != nil {
+				t.Fatal(err)
+			}
+		}
 		phone.Stop(ctx, t)
 		tablet.Stop(ctx, t)
 		first := home.shopWrites(t, "the first letter", home.Address)
@@ -360,6 +378,9 @@ func TestE2eUserHome9Wake(t *testing.T) {
 		phone.Start(ctx, t)
 		home.awaitPlace(t, phone, sdk.SidecarMailPlacePaired, true, "Live from "+userHome9Laptop)
 		home.requireInbox(t, phone)
+		for _, letter := range append(append([]*userHome9Letter{first}, more...), after, last) {
+			home.reads(t, phone, letter)
+		}
 		tablet.Start(ctx, t)
 		home.awaitPlace(t, tablet, sdk.SidecarMailPlaceElsewhere, true, "Mail is on "+userHome9Laptop)
 		if state, result := home.woken(t, tablet); state != nil || result.Code != "MAIL_ON_RECEIVER" {
@@ -537,7 +558,12 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 		home.sent(t, desktop, again.Value, sdk.SidecarSendOutcomeSent)
 		home.requireTaken(t, second)
 		home.answered = append(home.answered, second.Subject)
+		// he looks at what he sent, so the desktop has the mailbox as the laptop leaves it, and the next message waits in
+		// the segment the laptop is about to change
+		home.requireCopies(t, desktop, second, 1)
+		home.readsSent(t, desktop, second)
 
+		home.expectSleep(t, laptop, desktop)
 		home.sleep(t, laptop)
 		evs := func() *sidecar.EvsClient { return desktop.app.Core().EvsClient() }
 		waiting := func() []*sidecar.EvsQueueEntry {
@@ -576,6 +602,7 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 			t.Fatalf("a message no prover has taken: %+v, %v", queued, err)
 		}
 		home.requireCopies(t, desktop, late, 1)
+		home.readsSent(t, desktop, late)
 		home.requireCopies(t, desktop, first, 1)
 		home.row(t, desktop, userHome9Inbox, letter.Subject)
 
@@ -626,12 +653,14 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 		home.requireTaken(t, late)
 		home.answered = append(home.answered, late.Subject)
 		for _, device := range []*bwApp{laptop, desktop} {
-			home.requireCopies(t, device, late, 1)
-			home.requireCopies(t, device, first, 1)
+			// his inbox first, which an app that has just started shows once its mail is there
 			if row := home.row(t, device, userHome9Inbox, letter.Subject); !row.Flagged {
 				t.Errorf("the flag Sam set on the laptop is gone on the %s", device.Name)
 			}
+			home.requireCopies(t, device, late, 1)
+			home.requireCopies(t, device, first, 1)
 		}
+		home.readsSent(t, laptop, late)
 		if count := envelopes(); count > 1 {
 			t.Errorf("the store has %d envelopes of one message", count)
 		}
@@ -651,6 +680,7 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 		for _, device := range []*bwApp{laptop, desktop} {
 			home.requireInbox(t, device)
 			home.requireCopies(t, device, both, 1)
+			home.readsSent(t, device, both)
 		}
 		home.closes(t, laptop, desktop)
 		home.finish(t, []*bwApp{laptop, desktop}, home.storeLog(laptop, desktop))
@@ -716,16 +746,23 @@ func TestE2eUserHome9ReceiverMoves(t *testing.T) {
 			home.requireInbox(t, device)
 		}
 		home.closes(t, desktop, laptop)
-		// the desktop's own log, which the laptop's repos came into in the move's order, made and handed over by the laptop
-		statements := []string{"key_register by " + desktop.Name, "indexer_set by " + desktop.Name, "sidecar_admit by " + desktop.Name}
+		// the desktop's own log, which the laptop's repos came into in the move's order: the mail's two, made there by the
+		// laptop, and Sam's vault, merged into the desktop's own, for which the laptop makes itself an admin of it
+		statements, moved := []string{"key_register by " + desktop.Name, "indexer_set by " + desktop.Name, "sidecar_admit by " + desktop.Name}, 0
 		for index := range migration.Repos.Len() {
-			if kind := strings.ToLower(strings.TrimPrefix(migration.Repos.Get(index).Kind, "REPO_KIND_")); kind == "mailcfg" || kind == "mailbox" {
-				statements = append(statements, "repo_create("+kind+") by "+laptop.Name)
+			repo := migration.Repos.Get(index)
+			kind := strings.ToLower(strings.TrimPrefix(repo.Kind, "REPO_KIND_"))
+			switch {
+			case kind == "mailcfg" || kind == "mailbox":
+				statements, moved = append(statements, "repo_create("+kind+") by "+laptop.Name), moved+1
+			case repo.Vault && repo.ClashId != nil:
+				statements = append(statements, "repo_admin by "+laptop.Name)
 			}
+			t.Logf("the move's repo %d is a %s, a vault %t, clashing %t", index, kind, repo.Vault, repo.ClashId != nil)
 		}
-		if len(statements) != 5 {
-			t.Errorf("the move lists other repos than the mail's two: %q", statements)
+		if moved != 2 {
+			t.Errorf("the move lists %d of the mail's two repos", moved)
 		}
-		home.finish(t, []*bwApp{desktop, laptop}, append(statements, "repo_admin by "+laptop.Name))
+		home.finish(t, []*bwApp{desktop, laptop}, statements)
 	})
 }

@@ -50,6 +50,11 @@ func TestE2eUserDec13(t *testing.T) {
 			`\{kind=compute_chain_stop_delivery\} rose by [0-9]+$`, 1, 1); err != nil {
 			t.Fatal(err)
 		}
+		// so does a pull of the signer's reports, whose ten seconds may or may not end while the link is down
+		if err := closing.Surprises().Expect("the case takes the link down over which the broker pulls the signer's reports every ten seconds", sidecartest.CaseSurpriseAlarm,
+			`\{kind=search_report_pull\} rose by [0-9]+$`, 0, 1); err != nil {
+			t.Fatal(err)
+		}
 		for _, text := range append(userPay7Query().Queries, userPay7Query().Objective) {
 			closing.Plant(closing.currentCapture(), query, text)
 		}

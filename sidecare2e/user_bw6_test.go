@@ -14,11 +14,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -261,6 +263,34 @@ func bw6StoredNames(ctx context.Context, t testing.TB, device *bwApp, mailboxId 
 	return names
 }
 
+// What a device's verified policy says of the audit block and of who reads repo by it, for a failure that turns on it.
+func bw6AuditOf(device *sidecart3.T3Device, repo sidecar.Id) string {
+	state := device.Follower().VerifiedState()
+	acl, err := state.Acl()
+	if err != nil {
+		return fmt.Sprintf("%s has no policy (%v)", device.Name, err)
+	}
+	block := acl.Rows().GetAudit()
+	return fmt.Sprintf("at %d %s holds the audit block %v with an opt-in of %d bytes, which lets %v read", state.Pin().GetVersion(), device.Name,
+		&protocol.AclAudit{ReaderAtoms: block.GetReaderAtoms(), RepoKinds: block.GetRepoKinds(), RepoIds: block.GetRepoIds()},
+		len(block.GetAuditOptIn()), acl.AuditReaders(repo, time.Now()))
+}
+
+// A device's evs client, with its component on the device's Sidecar. One with gkm's keys lists it as it makes the client.
+func bw6EvsOf(t testing.TB, device *sidecart3.T3Device) *sidecar.EvsClient {
+	t.Helper()
+	client, err := device.EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if device.Sidecar().EvsClient() == nil {
+		if _, err := device.Sidecar().AddComponent(sidecar.NewEvsComponent(client)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return client
+}
+
 // What the Team's others may read of it: the designated indexer the set alone, by Dana's share; Ana, a member, nothing;
 // an audit reader admitted to the kind the file and not what is in it; and MCP nothing of bw/, on Dana's own device.
 func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6Indexer, last *sidecar.MailBlockPublicationForTest, file *sidecar.MailBlockFileForTest, blocked []string) {
@@ -311,6 +341,8 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 		t.Errorf("Ana's sidecar can read no repo at all, so its list shows nothing")
 	}
 	team.closing.Screens().Showed("ana's laptop", "repos", strings.Join(readable, "\n"))
+	// what is every member's: the Team's directory
+	team.closing.Screens().Says("ana's laptop", "repos", protocol.RepoKind_REPO_KIND_DIRECTORY.String())
 	anaEvs, err := anaLaptop.EvsClient()
 	if err != nil {
 		t.Fatal(err)
@@ -322,17 +354,13 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 	}
 
 	// The audit reader is let into the kind, and the file has no entry for it.
-	auditEvs, err := audit.EvsClient()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := audit.Sidecar().AddComponent(sidecar.NewEvsComponent(auditEvs)); err != nil {
-		t.Fatal(err)
-	}
+	auditEvs := bw6EvsOf(t, audit)
+	// what it reads of another member's leaves a receipt, in the record a daemon binds as it starts to follow the network
+	userDay4Record(ctx, t, audit, false)
 	var read *sidecar.MailBlockFileForTest
 	team.await(ctx, t, "the audit reader to read the block set's file", func() error {
 		if !worldEvsAccess(audit, last.Repo).Rights.Has(sidecar.AclEvsRead) {
-			return errors.New("the policy gives it no read")
+			return fmt.Errorf("the policy gives it no read: %s; %s", bw6AuditOf(audit, last.Repo), bw6AuditOf(team.Owner, last.Repo))
 		}
 		var err error
 		if read, err = sidecar.ReadMailBlockFileForTest(ctx, audit.Sidecar(), last.Repo); err == nil && read == nil {
@@ -367,13 +395,7 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 
 	// An agent on Dana's first device, through MCP.
 	first := team.Owner
-	firstEvs, err := first.EvsClient()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := first.Sidecar().AddComponent(sidecar.NewEvsComponent(firstEvs)); err != nil {
-		t.Fatal(err)
-	}
+	bw6EvsOf(t, first)
 	record := ""
 	for _, stored := range phone.Records(ctx, t) {
 		record = stored.Path

@@ -11,7 +11,6 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
 )
 
 // One of Dana's apps on Community, an island of its own.
@@ -107,13 +106,8 @@ func runUserNet6Island(t *testing.T, run *userVariantRun) {
 				return admitted, fmt.Errorf("it takes format 2: %t, known: %t", admitted, known)
 			})
 		}
-		// what Dana acknowledges on the desktop is a file of her vault there
-		memberId := world.Network.MemberId()
-		if _, err := desktop.app.Core().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
-			Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true,
-		}); err != nil {
-			t.Fatalf("create Dana's vault on the desktop: %v", err)
-		}
+		// what Dana acknowledges on the desktop is a file of her vault there, which the app makes by itself
+		awaitWorldMemberVault(ctx, t, desktop.app.Core().ConfigFollower(), world.Network.MemberId())
 		for _, island := range []*net6Island{phone, desktop} {
 			island.app.SetDisclosureLocale("en")
 			island.app.SetForwardingDevice(island.device)

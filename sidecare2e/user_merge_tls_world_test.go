@@ -403,6 +403,7 @@ type mergeTlsIssuer struct {
 type mergeTlsTokens struct {
 	IdToken     string `json:"id_token"`
 	ChargeGrant string `json:"charge_grant"`
+	ExpiresIn   int    `json:"expires_in"`
 }
 
 // See sidecart3.T3ApiHook: keeps each token answer, and changes the one a case forges.

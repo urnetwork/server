@@ -769,10 +769,15 @@ func TestE2eUserTmpl19Enclave(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// the install is the program's first run, and the last one its page has until Monday's
+		const firstRun = "Guardrails: installed"
+		world.awaitSchedule(ctx, t, installed.Program, "the install's own end", func(row *sidecar.ProgramListSchedule) bool {
+			return row.LastOutcome == sidecar.ProgramScheduleCompleted && row.LastResult != nil && row.LastResult.Words == firstRun
+		})
 		monday, _ := trigger.Next(world.calendar.Now())
 		world.roomOffUntil(ctx, t, monday.Add(2*time.Hour), func() {
 			waits, _ := world.readPage(t, installed.Program)
-			if row := waits.Schedule; row == nil || row.Paused || row.LastOutcome != "" || !row.NextRun.Equal(monday) || len(world.host.runDevices()) != 0 {
+			if row := waits.Schedule; row == nil || row.Paused || row.LastResult == nil || row.LastResult.Words != firstRun || !row.NextRun.Equal(monday) || len(world.host.runDevices()) != 0 {
 				t.Fatalf("with build1 off, Monday's run shows as %+v", row)
 			}
 		})
@@ -780,7 +785,7 @@ func TestE2eUserTmpl19Enclave(t *testing.T) {
 		world.awaitRuns(ctx, t, "acme/api", 1)
 		world.awaitRuns(ctx, t, "acme/notes", 1)
 		world.awaitSchedule(ctx, t, installed.Program, "Monday's run after build1's return", func(row *sidecar.ProgramListSchedule) bool {
-			return row.LastOutcome == sidecar.ProgramScheduleCompleted
+			return row.LastOutcome == sidecar.ProgramScheduleCompleted && row.LastResult != nil && row.LastResult.Words != firstRun
 		})
 		runs, _ := world.host.ran("acme/api", "golangci-lint")
 		if len(runs) != 1 || runs[0].RunnerId != world.room.device.Sidecar().Identity().SidecarId {

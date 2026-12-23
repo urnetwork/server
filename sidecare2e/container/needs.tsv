@@ -4,12 +4,17 @@
 # js-program: VARIABLE=package. The case runs that main package, built for a page with these tags, in Node by its path.
 # module-test: the case runs this package's tests through `go test`, from the binary built with these tags.
 # release-ur: the `ur` a test stamps into a release of its own, with testdata/<value>/api_hosts_v1.json; UR_E2E_RELEASE_UR.
+# model-ur: the `ur` of a desktop whose local model the case scripts (testdata/native_model/build.sh), with
+#   testdata/<value>/api_hosts_v1.json; UR_SITE3_UR.
 # test-binary: VARIABLE=package. The case runs that package's own test binary, built with these tags, by its path.
 # site: the case opens this web site, a folder beside the server checkout, in the worker's browser.
 # source: a Go file, as <repository>/<path>, that the case reads. Every other tracked file but Go code is there already.
 # variable: NAME=value, for a setting of the worker's own programs or stores.
+# lan-address: an IPv4 address beyond loopback that the worker's machine has, which UR_E2E_LAN_ADDRESS names to the case.
+# tun: /dev/net/tun, with the right to make a tunnel device in the worker's own network, for a case that runs `ur tun`.
 TestE2eUserStore3	host-table	store5
 TestE2eUserStore3Drops	host-table	store5
+TestE2eUserStore3Page	host-table	store5
 TestE2eUserStore5	host-table	store5
 TestE2eUserUpd1	release-ur	store5
 TestE2eUserUpd1	host-table	store5
@@ -25,10 +30,13 @@ TestE2eUserSite1	release-ur	store5
 TestE2eUserSite1	host-table	store5
 TestE2eSitePageBecomesADevice	host-table	store5
 TestE2eSitePageFiles	host-table	store5
+TestE2eUserOpen10Site	host-table	store5
 TestE2eUserFile9InTheBrowser	host-table	store5
+TestE2eUserOpen1Site	host-table	store5
 TestE2eUserSite3	host-table	store5
 TestE2eUserThr8Page	host-table	store5
 TestE2eUserSite3Desktop	host-table	store5
+TestE2eUserSite3Desktop	model-ur	store5
 TestE2eUserSite4	host-table	store5
 TestE2eUserModel2	test-binary	UR_MODEL2_ENGINE=sidecar
 TestE2eUserWeb1	host-table	store5
@@ -76,6 +84,7 @@ TestE2eUserStore1Native	host-table	store5
 TestE2eUserStore1OtherHead	host-table	store5
 TestE2eUserStore2	host-table	store5
 TestE2eUserStore2Folder	host-table	store5
+TestE2eUserStore2Folder	lan-address	192.0.2.7
 TestE2eUserStore4Laptops	host-table	store5
 TestE2eUserStore4Erasure	host-table	store5
 TestE2eFileEraseAtATerminal	host-table	store5
@@ -116,6 +125,8 @@ TestE2eUserInst17	host-table	store5
 TestE2eUserTier19Local	host-table	store5
 TestE2eUserBot4Terminal	host-table	web1-browser
 TestE2eUserBot5Terminal	host-table	web1-browser
+TestE2eUserBot5Page	host-table	store5
+TestE2eUserBot5Page	model-ur	store5
 TestE2eUserModel9	host-table	store5
 TestE2eUserInst21	host-table	store5
 TestE2eUserInst21	release-ur	store5
@@ -220,10 +231,14 @@ TestE2eUserRec4	host-table	store5
 TestE2eUserNet6	host-table	store5
 TestE2eUserNet7	host-table	store5
 TestE2eUserNet7Tun	host-table	store5
+TestE2eUserNet7Tun	tun	/dev/net/tun
+TestE2eUserNet7TunStrict	host-table	store5
+TestE2eUserNet7TunStrict	tun	/dev/net/tun
 TestE2eUserNet1	host-table	store5
 TestE2eUserProg3	host-table	store5
 TestE2eUserNet1Phone	host-table	store5
 TestE2eUserNet1Tun	host-table	store5
+TestE2eUserNet1Tun	tun	/dev/net/tun
 TestE2eUserNet2	host-table	store5
 TestE2eUserNet3	host-table	store5
 TestE2eUserNet4	host-table	store5
@@ -237,6 +252,7 @@ TestE2eUserMail8	host-table	store5
 TestE2eUserMail7WrongPasswords	host-table	store5
 TestE2eUserMail7LargeMailbox	host-table	store5
 TestE2eUserMail7Lan	host-table	store5
+TestE2eUserMail7Lan	lan-address	192.0.2.7
 TestE2eUserRec5	host-table	store5
 TestE2eUserRec5ExporterRevoked	host-table	store5
 TestE2eUserRec5TaggedDeposit	host-table	store5
@@ -307,3 +323,4 @@ TestE2eUserDec5Review	host-table	store5
 TestE2eUserPar11	host-table	store5
 TestE2eUserHome2PairedService	host-table	store5
 TestE2eUserHome2PairedAgent	host-table	store5
+TestE2eUserHome2PairedAgent	model-ur	store5

@@ -12,7 +12,8 @@
 //	screen = self.page.Files(ctx, t, "chat", "choose", screen.Cards.Cards[0].Path)
 //
 // Each of the cases' steps on ur.io is one method, which needs none of the others: finds (FILE-9, step 2), edits (OPEN-1,
-// step 4), shares (OPEN-10, step 3, and its Also) and savesLarge (STORE-3's memory of the browser's Worker).
+// step 4), keepsBoth (Take theirs, 39.16), shares (OPEN-10, step 3, and its Also) and savesLarge (STORE-3's memory of
+// the browser's Worker).
 //
 // The run needs UR_E2E_PAGE as testdata/page/testbuild/build.sh fills it (container/README.md).
 
@@ -487,6 +488,52 @@ func (self *sitePageFiles) edits(ctx context.Context, t testing.TB) {
 	page.Files(ctx, t, "chat", "back")
 }
 
+// Take theirs opens the other version and keeps her text as a draft, which nothing she types or saves next in the same
+// editor writes over. She finds it on the note's card and drops it.
+func (self *sitePageFiles) keepsBoth(ctx context.Context, t testing.TB) {
+	t.Helper()
+	page, address := self.page, self.notes.url+"/"+sitePageFilesNote
+	held, info := self.read(ctx, t, self.notes, sitePageFilesNote)
+	mine := strings.Replace(page.OpenFile(ctx, t, "chat", address, "").Text, "Fix the gate", "Fix the north gate", 1)
+	page.Files(ctx, t, "chat", "edit", mine, 0)
+	theirs := strings.Replace(held, "Fix the gate", "Paint the gate", 1)
+	version := writeUserOpen(ctx, t, self.Phone.app.Core(), self.notes.id, sitePageFilesNote, theirs, info.Version)
+	if asked := page.Files(ctx, t, "chat", "save"); asked.Conflict == nil {
+		t.Fatalf("over the phone's change Save answered %s", asked)
+	}
+	took := page.Files(ctx, t, "chat", "save", "theirs")
+	if took.Conflict != nil || took.Dirty || took.Text != strings.ReplaceAll(theirs, "\r\n", "\n") {
+		t.Fatalf("Take theirs answered %s", took)
+	}
+	next := strings.Replace(took.Text, "Buy oats", "Buy rye", 1)
+	page.Files(ctx, t, "chat", "edit", next, 0)
+	page.Files(ctx, t, "chat", "save")
+	wanted := strings.ReplaceAll(next, "\n", "\r\n")
+	if body, info := self.read(ctx, t, self.notes, sitePageFilesNote); body != wanted || info.Version != version+1 {
+		t.Fatalf("after Take theirs and one more edit the store holds %q at %d", body, info.Version)
+	}
+	self.texts[sitePageFilesNote] = wanted
+	page.Files(ctx, t, "chat", "back")
+	drafts := func() []string {
+		t.Helper()
+		shown := page.Files(ctx, t, "chat", "show", address)
+		if shown.Cards == nil || len(shown.Cards.Cards) != 1 {
+			t.Fatalf("the note's card is %s", shown)
+		}
+		return shown.Cards.Cards[0].DraftIds
+	}
+	if left := drafts(); len(left) != 1 {
+		t.Fatalf("Take theirs left her %d drafts, want her own text as one", len(left))
+	}
+	if kept := page.Files(ctx, t, "chat", "choose", address); kept.Text != mine || !kept.Dirty {
+		t.Fatalf("the draft Take theirs kept is %s", kept)
+	}
+	page.Files(ctx, t, "chat", "back", true)
+	if left := drafts(); len(left) != 0 {
+		t.Errorf("the draft she dropped is still on the card: %q", left)
+	}
+}
+
 // What leaves ur.io by her own act: Share opens the browser's sheet where it has one and downloads otherwise, a sheet
 // she closes sends nothing, and a file too large to edit leaves the same way. The record says what the browser did.
 func (self *sitePageFiles) shares(ctx context.Context, t testing.TB) {
@@ -555,6 +602,7 @@ func TestE2eSitePageFiles(t *testing.T) {
 		page, address := self.page, self.notes.url+"/"+sitePageFilesNote
 		self.finds(ctx, t)
 		self.edits(ctx, t)
+		self.keepsBoth(ctx, t)
 		self.shares(ctx, t)
 		self.savesLarge(ctx, t)
 

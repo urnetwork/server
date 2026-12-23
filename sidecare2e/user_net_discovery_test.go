@@ -55,6 +55,7 @@ func TestE2eUserNet5(t *testing.T) {
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
+	closing := newCaseClose(t, "NET-5", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		var upstreamQueries atomic.Int64
 		settings := DefaultItBridgeSettings()
@@ -83,6 +84,7 @@ func TestE2eUserNet5(t *testing.T) {
 		// Each bridge fixture follower must open the sealed filing and verify the owner's approval.
 		settings.World.T3.FollowerBridgeBodyJudge = true
 		settings.World.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+		closing.join(settings.World)
 
 		world := NewItBridgeWorld(t, settings)
 		defer world.world.Close()
@@ -91,6 +93,11 @@ func TestE2eUserNet5(t *testing.T) {
 		defer cancel()
 
 		host, viewer, outside := world.hosts[0], world.clients[0], world.clients[1]
+		// The owner's device reads the log to the end. It is heard between the saves, before it lets the old entries go.
+		reader := world.owner.t3.Follower().Client()
+		hearUserNetLog(ctx, t, closing, reader)
+		// What the phone calls itself goes from A to B alone, and through no service of URnetwork's in the clear.
+		closing.Plant(world.world.T3().Net().Capture(), "the phone's name", "FixturePhone")
 		resolver := net1AddressAt(world.block, 53)
 		lanAddress := netip.MustParseAddr("192.0.2.22")
 		lanPrefix := netip.PrefixFrom(lanAddress, 32)
@@ -111,6 +118,7 @@ func TestE2eUserNet5(t *testing.T) {
 		}); err != nil {
 			world.FailProgress(t, "name the discovery host", err, nil)
 		}
+		hearUserNetLog(ctx, t, closing, reader)
 
 		// Keep this unrelated port's named row when removing broad access.
 		retainedPort := uint16(1)
@@ -140,6 +148,7 @@ func TestE2eUserNet5(t *testing.T) {
 			if err := world.AwaitAdopted(ctx, world.tip()); err != nil {
 				world.FailProgress(t, "adopt scoped phone reach", err, nil)
 			}
+			hearUserNetLog(ctx, t, closing, reader)
 		}
 		savePolicy()
 
@@ -308,6 +317,7 @@ func TestE2eUserNet5(t *testing.T) {
 			!strings.Contains(listed, fmt.Sprintf("           FixturePhone %s %s\n", userNet5Service, firstEndpoint)) {
 			t.Fatalf("ur bridge devices on B lists no phone:\n%s", listed)
 		}
+		showUserNet(closing, "B", "ur bridge devices", listed, "FixturePhone "+userNet5Service, firstEndpoint.String())
 		firstPorts := runUserNet5Session(t, ctx, host, viewer, lanPrefix, control, firstEndpoint, "first")
 		if qualification != nil {
 			t.Log("NET-5 verified the first negotiated TCP and QUIC sessions")
@@ -427,6 +437,20 @@ func TestE2eUserNet5(t *testing.T) {
 		}
 		if qualification != nil {
 			t.Log("NET-5 verified the host-loss withdrawal, outside exclusion and zero upstream queries")
+		}
+		closing.expect(&caseNetwork{
+			network: world.network.T3Network, client: reader, reached: true,
+			deviceNames: map[sidecar.Id]string{
+				world.owner.SidecarId(): "the owner", host.SidecarId(): "A", viewer.SidecarId(): "B", outside.SidecarId(): "C",
+			},
+			// A files the address it shares under with its first share, and shares under the same one again
+			statements: []string{
+				"sidecar_admit by the owner", "sidecar_admit by the owner", "sidecar_admit by the owner",
+				"bridge_address by A", "bridge_route by A", "bridge_withdraw by A", "bridge_route by A",
+			},
+		})
+		closing.finish(ctx, t)
+		if qualification != nil {
 			qualification.completed = true
 		}
 	})

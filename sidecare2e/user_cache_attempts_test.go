@@ -50,6 +50,8 @@ const (
 	cache13Slack = 8 * time.Second
 	// The longest one step may take. A step that stands still is told while the world around it still runs.
 	cache13StepTimeout = 100 * time.Second
+	// how long Dana's laptop holds a run it has claimed, past every step of the case's clock
+	cache13Claim = time.Hour
 )
 
 // The agents' container over one folder of this machine, which is its /workspace: the test's user can mount nothing, so
@@ -519,6 +521,9 @@ func cache13WorldSettings(t testing.TB, base *directFixtureClock, clock *cacheSt
 		if err := device.Harness.SetContainerForTest(container); err != nil {
 			t.Fatal(err)
 		}
+		// the clock passes a renewal's whole time limit in one step, and a run whose claim is not renewed ends at once (QD-2094)
+		device.Harness.SessionClaimDuration, device.Harness.SessionClaimMaxDuration = cache13Claim, cache13Claim
+		device.Harness.SessionClaimRenewAfter = cache13Claim / 2
 		// the 60,000-token head is her standing instructions, which the config file holds
 		device.ModelsKey.InstructionsMaxByteCount, device.ModelsKey.ConfigMaxByteCount = 1<<20, 2<<20
 	}}

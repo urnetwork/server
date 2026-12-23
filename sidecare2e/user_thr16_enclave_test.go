@@ -37,7 +37,11 @@ func TestE2eUserThr16EnclaveScan(t *testing.T) {
 	qualification := readUserToolQualification(t, "THR-16")
 	closing := newCaseClose(t, "THR-16", nil)
 	settings := defaultUserImportRoomWorldSettings()
-	settings.ConfigureWorld = closing.join
+	settings.ConfigureWorld = func(world *WorldSettings) {
+		// what evs has yet to purge as it stops, over a minute's wait, is nothing this case reads
+		world.EvsPurgeDrainTimeout = time.Second
+		closing.join(world)
+	}
 	settings.Name, settings.Measured, settings.Timeout = "dana-thr16", newUserTeeEnclaves(t), 8*time.Minute
 	settings.Egress, settings.Workers = string(sidecar.EnclaveEgressNone), true
 	sidecar.UseEnclaveGitToolForTest(t)

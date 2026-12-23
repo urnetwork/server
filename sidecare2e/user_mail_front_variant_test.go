@@ -230,6 +230,7 @@ func (self *userMail8Team) turnStrictOn(ctx context.Context, t testing.TB) {
 			return nil
 		})
 	}
+	self.hear(ctx, t, self.Ana)
 	self.requireNoSplice(ctx, t, "handshake failure")
 }
 
@@ -625,6 +626,12 @@ func (self *userMail8Team) start(ctx context.Context, t testing.TB, receiver *us
 	if err := receiver.Device.Restart(ctx); err != nil {
 		t.Fatalf("start %s again: %v", receiver.Name, err)
 	}
+	// the new run has no sockets of its own yet
+	func() {
+		self.World.socketsLock.Lock()
+		defer self.World.socketsLock.Unlock()
+		delete(self.World.socketsStarted, receiver.Device)
+	}()
 	self.receive(ctx, t, receiver)
 	if !slices.Equal(receiver.SpkiSha256, before) {
 		t.Errorf("%s came back with another key", receiver.Name)

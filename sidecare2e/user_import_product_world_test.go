@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -33,6 +34,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/urnetwork/sidecar"
@@ -275,9 +277,30 @@ func (self *userImportRoomWorld) provision(device *sidecar.Sidecar) (sidecar.Enc
 	return held.source, held.controls, nil
 }
 
+// What a stop answers while the broker answers none.
+var errUserImportUnanswered = errors.New("the broker did not answer")
+
 // Keeps what provision answers for a device.
 func (self *userImportRoomWorld) holdProvision(device *sidecar.Sidecar, source sidecar.EnclaveProvisionSource, controls *sidecar.EnclaveLifecycle) (func(), error) {
 	self = self.root()
+	// each stop is recorded before the broker is asked for it, so this stands for a broker that does not answer
+	controls.RecordStop = func(ctx context.Context, target sidecar.EnclaveLifecycleTarget, reason sidecar.EnclaveStopRecord) error {
+		if self.stopsUnanswered.Load() {
+			return errUserImportUnanswered
+		}
+		recorder, err := device.EnclaveRecorder(controls.Store)
+		if err != nil {
+			return err
+		}
+		return recorder.Stop(ctx, target, reason)
+	}
+	retire := controls.Retire
+	controls.Retire = func(ctx context.Context, target sidecar.EnclaveLifecycleTarget, effectKey []byte) error {
+		if retiring := self.retiring.Load(); retiring != nil {
+			(*retiring)()
+		}
+		return retire(ctx, target, effectKey)
+	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	if self.provisions == nil {
@@ -289,6 +312,47 @@ func (self *userImportRoomWorld) holdProvision(device *sidecar.Sidecar, source s
 		defer self.stateLock.Unlock()
 		delete(self.provisions, device)
 	}, nil
+}
+
+// The folder of her computer's own store that holds what it keeps of its imports' enclaves, or of their receipts.
+func (self *userImportRoomWorld) importStore(t testing.TB, name string) sidecar.SidecarStore {
+	t.Helper()
+	store, err := self.desk.core.LocalStore().Directory(name, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+// What her computer keeps of an import's enclave, as its record's fields.
+func (self *userImportRoomWorld) roomRecord(t testing.TB, enclave string) map[string]json.RawMessage {
+	t.Helper()
+	file, err := self.importStore(t, "program-import-rooms").Open(enclave)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(file)
+	return *decodeUserImport[map[string]json.RawMessage](t, "the record of an import's enclave", string(raw), err)
+}
+
+func (self *userImportRoomWorld) keepRoomRecord(t testing.TB, enclave string, record map[string]json.RawMessage) {
+	t.Helper()
+	raw, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := self.importStore(t, "program-import-rooms").Create(enclave)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := file.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Commit(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The person's launch source, which says what a signed policy's room image pin says.
@@ -318,6 +382,8 @@ type userImportProductRoom struct {
 	// environment.
 	exposed []string
 	start   *sidecar.ProgramImportDriverStart
+	// What the daemon's egress plan set of the machine, nil before it did.
+	edge *par15RoomEdge
 	// Whether one of the person's devices has the session open.
 	attached bool
 }
@@ -428,6 +494,8 @@ func (self *userImportProductRoom) path(root string, name string) string {
 func (self *userImportRoom) hostProduct(ctx context.Context, binding *sidecar.EnclaveSshBinding, address netip.Addr, file *sidecar.EnclaveSettingsFile,
 	read func(context.Context) (*sidecar.EnclaveDaemonSponsorSettings, error)) (*sidecar.EnclaveDaemonService, error) {
 	core := self.room.guest.Sidecar()
+	// a failed setup's room can be gone before the case asks whose sessions were its
+	self.noteClient()
 	target := sidecar.EnclaveLifecycleTarget{EnclaveId: file.EnclaveId, SidecarId: core.Identity().SidecarId}
 	for _, incarnation := range file.Incarnations {
 		target.Incarnation = max(target.Incarnation, incarnation.Incarnation)
@@ -435,10 +503,16 @@ func (self *userImportRoom) hostProduct(ctx context.Context, binding *sidecar.En
 	if err := self.prepareProduct(target, sidecar.DefaultEnclaveContainerSettings().SetupResolverAddress); err != nil {
 		return nil, err
 	}
-	egress, removeEgress, err := installUserImportEgress(ctx, core, sidecar.EnclaveEgressMode(file.Egress))
+	edge := &par15RoomEdge{}
+	egress, removeEgress, err := installUserImportEgressOn(ctx, core, edge, sidecar.EnclaveEgressMode(file.Egress))
 	if err != nil {
 		return nil, fmt.Errorf("put the import's room on its egress: %w", err)
 	}
+	func() {
+		self.product.stateLock.Lock()
+		defer self.product.stateLock.Unlock()
+		self.product.edge = edge
+	}()
 	var driver sidecar.ProgramImportDriver = &userImportProductDriver{room: self}
 	if self.world.settings.ProductDriver != nil {
 		driver = self.world.settings.ProductDriver(self)
@@ -489,7 +563,11 @@ func (self *userImportRoom) hostProduct(ctx context.Context, binding *sidecar.En
 // Applies the egress mode the room was launched with by the daemon's own plan, over the routes and packet filter of a
 // machine that has none, before the room serves.
 func installUserImportEgress(ctx context.Context, core *sidecar.Sidecar, mode sidecar.EnclaveEgressMode) (*sidecar.EnclaveEgressPlan, func(), error) {
-	edge := &par15RoomEdge{}
+	return installUserImportEgressOn(ctx, core, &par15RoomEdge{}, mode)
+}
+
+// As installUserImportEgress, over the caller's edge, which then says what the plan set.
+func installUserImportEgressOn(ctx context.Context, core *sidecar.Sidecar, edge *par15RoomEdge, mode sidecar.EnclaveEgressMode) (*sidecar.EnclaveEgressPlan, func(), error) {
 	firewall := sidecar.NewEnclaveHostFirewall(&sidecar.EnclaveHostFirewallArgs{System: edge})
 	if err := firewall.Install(ctx, &sidecar.EnclaveFirewallPlan{TunInterface: "ur-ur", Mode: sidecar.EnclaveEgressNone}); err != nil {
 		return nil, nil, err
@@ -503,6 +581,19 @@ func installUserImportEgress(ctx context.Context, core *sidecar.Sidecar, mode si
 	}
 	remove, err := core.InstallWebFetchEnclaveEgress(plan)
 	return plan, remove, err
+}
+
+// Whether the daemon's plan has the machine's default route open, as it left the edge.
+func (self *userImportRoom) routed() bool {
+	self.product.stateLock.Lock()
+	edge := self.product.edge
+	self.product.stateLock.Unlock()
+	if edge == nil {
+		return false
+	}
+	edge.stateLock.Lock()
+	defer edge.stateLock.Unlock()
+	return edge.routed
 }
 
 // A command of the daemon's as the container of this room runs it: its container paths mapped into the root, and what the
@@ -531,9 +622,14 @@ func (self *userImportRoom) outside(text string) string {
 	if strings.HasPrefix(text, self.product.base+"/") {
 		return text
 	}
+	return userImportOutside(self.root, text)
+}
+
+// The same for a program that knows the container's root alone.
+func userImportOutside(root string, text string) string {
 	for _, folder := range userImportContainerFolders {
 		if text == folder || strings.HasPrefix(text, folder+"/") {
-			return filepath.Join(self.root, text)
+			return filepath.Join(root, text)
 		}
 	}
 	return text

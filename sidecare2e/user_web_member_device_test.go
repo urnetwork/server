@@ -129,7 +129,8 @@ func newUserWeb1DeviceApp(t testing.TB, ctx context.Context, device *sidecar.Sid
 			closeApp()
 		}
 	}()
-	for _, method := range sidecar.DaemonTlsEdgeLoginMethods() {
+	// what the device tells its person reaches the app as `ur` sends it
+	for _, method := range append(sidecar.DaemonTlsEdgeLoginMethods(), sidecar.DaemonEventsMethod(daemon.Events())) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
@@ -141,6 +142,7 @@ func newUserWeb1DeviceApp(t testing.TB, ctx context.Context, device *sidecar.Sid
 	if err := daemon.AddSidecar(identity.NetworkId, device); err != nil {
 		t.Fatal(err)
 	}
+	daemon.Events().Attach(device)
 	settings := sdk.DefaultSidecarSettings()
 	settings.Instance = instance
 	settings.DaemonSocketDir = directory

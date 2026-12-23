@@ -6,6 +6,7 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,8 +38,15 @@ const tmplChecksRunnerLife = 60 * 24 * time.Hour
 // hundreds of reads that take turns on one runner, so six schedules due at the same minute take minutes together.
 const tmplChecksRunWait = 5 * time.Minute
 
+// How long a case's world stands.
+const tmplChecksLife = 8 * time.Minute
+
 type tmplChecksWorld struct {
 	*World
+	// tmplChecksLife and tmplChecksRunWait, where a case's runs take longer; 0 for neither.
+	life, runWait time.Duration
+	// How many of an evaluation's agents work at once, 0 for the product's own.
+	parallel        int
 	network         *WorldNetwork
 	vault           sidecar.Id
 	model           *computetest.ScriptedModel
@@ -226,7 +234,7 @@ func runTmplChecksClosed(t *testing.T, closing *caseClose, name string, reposito
 		}
 		world := NewWorld(t, settings)
 		defer world.Close()
-		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
+		ctx, cancel := world.StepContext(t.Context(), cmp.Or(self.life, tmplChecksLife))
 		defer cancel()
 		self.World = world
 		self.paid.attach(t, self)
@@ -268,6 +276,9 @@ func (self *tmplChecksWorld) configure(_ string, settings *sidecar.SidecarSettin
 	settings.Program.SetScheduleClockForTest(self.calendar)
 	// a run's claim is renewed every half minute, which a week's jump leaves no time for
 	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = tmplChecksRunnerLife, tmplChecksRunnerLife
+	if self.parallel != 0 {
+		settings.Program.TemplateEval.ParallelCount = self.parallel
+	}
 	self.link.configure(settings)
 	self.paid.configure(settings)
 }
@@ -505,7 +516,8 @@ func (self *tmplChecksWorld) ask(ctx context.Context, t testing.TB, asked *sidec
 		t.Fatalf("the install of %s did not wait for Dana: %+v", asked.Template, waiting)
 	}
 	self.asked[[2]string{asked.Repository, asked.Template}] = waiting
-	return request, self.card(ctx, t, approvalId, asked.Repository, preview.Name)
+	// a change of an installed suite's drafts names its program alone, and its preview the repository
+	return request, self.card(ctx, t, approvalId, preview.Repository, preview.Name)
 }
 
 // The approval as Dana's phone shows it, a schedule that names the repository and the program.

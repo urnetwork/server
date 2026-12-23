@@ -89,6 +89,7 @@ func openNotice11Home(ctx context.Context, t testing.TB, world *World, space *sd
 			}
 		}
 	}
+	go self.keepLog(ctx)
 	self.laptopGate, err = world.InstallDeviceGate(ctx, self.laptop, settings.LaptopApproves...)
 	if err != nil {
 		t.Fatalf("the laptop's gate: %v", err)
@@ -194,4 +195,21 @@ func awaitNoticeRepoKey(ctx context.Context, t testing.TB, who string, device *s
 	awaitPassiveVaultT3(t, ctx, "the folder's key on the "+who, func(context.Context) (bool, error) {
 		return device.GkmHeldKey(repoId, 1) != nil, nil
 	})
+}
+
+// Keeps the laptop's log for the close, entry by entry until ctx ends. Its writer saves the settings again by itself
+// some time after a change, and the laptop lets go of the older entries as the second such save lands, so how many the
+// close could still read would depend on how long the case took.
+func (self *notice11Home) keepLog(ctx context.Context) {
+	closing, client := self.world.settings.CaseClose, self.laptop.Follower().Client()
+	if closing == nil {
+		return
+	}
+	for ctx.Err() == nil {
+		// the close reads the log once more itself, and says there what it could not read
+		closing.hearLog(ctx, client)
+		if _, err := client.WaitForPin(ctx, client.Pin().GetVersion()+1); err != nil {
+			return
+		}
+	}
 }

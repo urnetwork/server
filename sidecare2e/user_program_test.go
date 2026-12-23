@@ -1125,8 +1125,14 @@ func TestE2eUserProg2(t *testing.T) {
 			t.Fatalf("the changed digest made %d model calls past its pause limit", made-calls)
 		}
 		sam.scheduleAtTerminal(ctx, t, digest, prog2SavingsZone)
-		// the mornings after that one went by while the change still waited, and count as missed once he approves
-		sam.comesTo(ctx, t, digest, sidecar.ProgramScheduleSkippedLate, moved)
+		// The mornings at home that went by while the change waited passed with that one, and his approval starts later ones
+		// alone. His record signs it by the real clock, though, months behind the schedules' own, so New York's seven o'clock
+		// of that day counts as missed too where home's came before it. Home is where it is evening as the case runs.
+		approved := sidecar.ProgramSchedulePausedTimeout
+		if prog2Morning(sam.home, sam.clock.Now().Add(-24*time.Hour), 0).Before(before) {
+			approved = sidecar.ProgramScheduleSkippedLate
+		}
+		sam.comesTo(ctx, t, digest, approved, moved)
 		if night := moved.Sub(before); night != 23*time.Hour && night != 25*time.Hour {
 			t.Fatalf("the clocks moved, and the mornings are %s apart", night)
 		}
@@ -1146,6 +1152,10 @@ func TestE2eUserProg2(t *testing.T) {
 
 		// he removes the desktop on his phone, which starts nothing more and shows on the phone as waiting for him
 		calls = len(sam.engine.Calls())
+		if err := closing.Surprises().Expect("the setting Sam chose at the desktop ends with it, and his phone says so (DESIGN-COMPUTE 16.6, QD-1392)",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventRecordAlarm)+" "+string(sidecar.SidecarRecordAlarmPathRule)+"$", 1, 1); err != nil {
+			t.Fatal(err)
+		}
 		revoked := userLifeRevokePhone(ctx, t, sam.app, sam.core.Identity().SidecarId)
 		if _, err := sam.core.ConfigFollower().Client().WaitFor(ctx, revoked); err != nil {
 			t.Fatalf("the desktop did not follow its own removal: %v", err)
@@ -1163,6 +1173,13 @@ func TestE2eUserProg2(t *testing.T) {
 			t.Fatalf("Sam's phone shows the removed desktop's schedule as %+v", row)
 		}
 		sayUserReview(prog2Phone, "the digest's page", raw, `"waits_on":"approval"`)
+		config, err := sam.app.Core().MemberHarnessConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read, err := config.Read(ctx); err != nil || read.Source != sidecar.MemberHarnessConfigSourceMissing || len(read.PassedOver) != 1 {
+			t.Fatalf("Sam's phone still takes the setting the removed desktop wrote: %+v, %v", read, err)
+		}
 		if made := len(sam.engine.Calls()); made != calls || sam.engine.Remaining() != 0 {
 			t.Fatalf("the removed desktop made %d model calls, with %d scripted turns left", made-calls, sam.engine.Remaining())
 		}

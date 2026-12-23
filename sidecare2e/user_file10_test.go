@@ -119,7 +119,11 @@ func TestE2eUserFile10(t *testing.T) {
 			}
 		},
 	}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
+		// evs answers a device that follows Dana's vault with its whole signed history, again after each entry
+		reach.closing.currentCapture().HoldChunks()
 		reach.useModels(t, models)
+		// a run this long is reminded of its next step, in the words of its own plan
+		reach.desk.model.own = append(reach.desk.model.own, "the plan")
 		closing, targets := reach.closing, harnessbench.DefaultFindSettings()
 		reach.keepHistory(t)
 		closing.Plant(closing.currentCapture(), "a prompt", userFile10History[3].asked)
@@ -659,14 +663,14 @@ func (self *userFile10Cross) cross(ctx context.Context, t testing.TB, name strin
 				}
 				state = self.save(t, opened, text, choice).State
 			}
+			if index == 0 {
+				// she takes a copy of what she saved once, which Coverage counts too
+				if _, err := self.files.app.Files().Export(opened.SessionId, "export"); err != nil {
+					t.Fatalf("export %s: %v", path, err)
+				}
+				self.tally.Exports++
+			}
 		}
-	}
-	if index == 0 {
-		// she takes a copy out once, which Coverage counts too
-		if _, err := self.files.app.Files().Export(opened.SessionId, "export"); err != nil {
-			t.Fatalf("export %s: %v", path, err)
-		}
-		self.tally.Exports++
 	}
 	self.files.leave(t, opened.SessionId)
 

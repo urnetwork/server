@@ -4,8 +4,8 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2504,9 +2504,15 @@ func (self *dueHostWorld) checkRecord(ctx context.Context, t testing.TB, reader 
 	}
 	var text strings.Builder
 	for i, call := range calls {
-		digest, err := sidecar.SessionRequestSha256Of(call.Request)
-		if err != nil || digest != rebuilt[i].RequestSha256 {
-			t.Fatalf("signed call %d is not the request the model was sent (%v): %s", i+1, err, dueRequestDifference(digest, call.Request, rebuilt, i))
+		// The signed digest names a large part by its reference. The rebuilt
+		// request has each such part put back and checked, as the model read it.
+		sent, sentErr := json.Marshal(call.Request)
+		signed, signedErr := json.Marshal(rebuilt[i].Request)
+		if err := errors.Join(sentErr, signedErr); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(sent, signed) {
+			t.Fatalf("signed call %d is not the request the model was sent: %s", i+1, dueFirstDifference(sent, signed))
 		}
 		if view.Calls[i].Body.GetReportedMicroUsd() != 0 {
 			t.Fatalf("local call %d was charged", i+1)
@@ -2524,23 +2530,14 @@ func (self *dueHostWorld) checkRecord(ctx context.Context, t testing.TB, reader 
 	}
 }
 
-// How a request the model was sent differs from the signed one at index: which
-// signed call holds it instead, or the first place where the two part.
-func dueRequestDifference(digest [sha256.Size]byte, sent *sidecar.InferRequest, rebuilt []*sidecar.SessionRebuilt, index int) string {
-	if other := slices.IndexFunc(rebuilt, func(call *sidecar.SessionRebuilt) bool { return call.RequestSha256 == digest }); 0 <= other {
-		return fmt.Sprintf("it is signed call %d", other+1)
-	}
-	sentText, sentErr := json.Marshal(sent)
-	signedText, signedErr := json.Marshal(rebuilt[index].Request)
-	if err := errors.Join(sentErr, signedErr); err != nil {
-		return err.Error()
-	}
+// Where the request the model was sent and the signed one first part.
+func dueFirstDifference(sent, signed []byte) string {
 	at := 0
-	for at < min(len(sentText), len(signedText)) && sentText[at] == signedText[at] {
+	for at < min(len(sent), len(signed)) && sent[at] == signed[at] {
 		at += 1
 	}
 	around := func(text []byte) []byte { return text[max(at-100, 0):min(at+300, len(text))] }
-	return fmt.Sprintf("no signed call holds it; from byte %d, sent %q, signed %q", at, around(sentText), around(signedText))
+	return fmt.Sprintf("from byte %d, sent %q, signed %q", at, around(sent), around(signed))
 }
 
 // An overrun away from the critical path: the fit holds, so nothing is cut
@@ -2909,11 +2906,11 @@ func TestE2eUserDue17(t *testing.T) {
 				t.Errorf("the %s was not read again after its first status", host.name)
 			}
 		}
-		// Go to the last of the next writes and no further. A write has one
-		// sample interval, which a jump past it would take away.
-		nextWrite := slices.MaxFunc(slices.Collect(maps.Values(kept)), time.Time.Compare).Add(sidecar.DefaultHarnessSettings().Hosts.WriteInterval)
-		world.clock.AdvanceTo(nextWrite)
-		for _, host := range all {
+		// Go to each host's next write and no further, the earliest first. A
+		// write has one sample interval, which a jump past it would take away.
+		byWrite := slices.SortedFunc(slices.Values(all), func(a, b *dueHostDevice) int { return kept[a].Compare(kept[b]) })
+		for _, host := range byWrite {
+			world.clock.AdvanceTo(kept[host].Add(sidecar.DefaultHarnessSettings().Hosts.WriteInterval))
 			status := world.awaitHostStatus(ctx, t, laptop, host, kept[host].Add(time.Nanosecond))
 			if since := status.At.Sub(kept[host]); since < sidecar.DefaultHarnessSettings().Hosts.WriteInterval || status.Load != loads[host] {
 				t.Errorf("the %s's status followed after %s at load %v", host.name, since, status.Load)
@@ -3830,9 +3827,10 @@ func TestE2eUserDue19(t *testing.T) {
 		private.plan.release()
 		app.awaitHostWaits(ctx, t, build1, "CPU", heldWaits, 2)
 		heldFrom := world.clock.Now()
-		app.awaitHosts(ctx, t, private.agent.Run().Id(), "build1 full past the wait for it", func(_ *dueHostDevice, sample *sidecar.HarnessHostSample) bool {
-			return sample.At.After(heldFrom.Add(hold))
-		}, build1)
+		app.awaitWhere(ctx, t, "build1 full past the wait for it", func(event *sidecar.HarnessEvent) bool {
+			sample := dueHostSample(event.Hosts(), build1)
+			return sample != nil && sample.Load == .95 && sample.At.After(heldFrom.Add(hold))
+		}, 1)
 		load(build1, .1)
 		at(private, "private", build1)
 		private.finish(ctx, t, app, build1)

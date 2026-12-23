@@ -69,6 +69,7 @@ func TestE2eUserStart4(t *testing.T) {
 		allowUserSdkPresence(ctx, t, world.stolen, memberId)
 		if community {
 			expectUserStartGone(t, closing, "the phone that was removed", world.identity.ClientId.String())
+			expectUserStartGone(t, closing, "the tablet, which is offline for a while in the same place", tablet.Core().Identity().ClientId.String())
 		}
 
 		// what the phone holds before it is taken: her notes, her address, her laptop, a wake token and her say on new devices
