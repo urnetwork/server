@@ -302,9 +302,10 @@ func openUserToolTablet(ctx context.Context, t testing.TB, world *userToolWorld)
 	return openUserSdkPhone(ctx, t, space, world.network.NetworkId, world.network.OwnerUserId, sdk.SidecarComponentEvs)
 }
 
-// The agent's request on the phone, answered by a sign-in there. A first
-// sign-in whose redirect names another issuer connects nothing. It answers the
-// codes no device may redeem.
+// The agent's request on the phone, answered by a sign-in there. Before it,
+// one whose redirect names another issuer, one whose redirect brings another
+// state and one whose ID token carries another nonce each connect nothing. It
+// answers the codes no device may redeem.
 func connectUserTool4ByCard(ctx context.Context, t testing.TB, world *userToolWorld, services *userToolServices, phone *userToolStation, browser *userToolBrowser) map[string]bool {
 	t.Helper()
 	const ask = "Which colour did I note for the shutters?"
@@ -334,14 +335,36 @@ func connectUserTool4ByCard(ctx context.Context, t testing.TB, world *userToolWo
 	}
 
 	const request = `{"service":"google","features":["notes"]}`
+	refused := map[string]bool{}
 	mixed := services.browser(&computetest.FakeOauthConsent{User: "dana", Iss: services.employer.Issuer()})
-	if ended := services.connectInApp(ctx, phone.app, mixed, request, "connect:google"); ended.Connection != nil || ended.Refusal == nil ||
-		ended.Refusal.Code != sidecar.DaemonConnectionCodeRedirect {
-		t.Fatalf("a redirect that named another issuer ended as %+v", ended)
-	}
-	refused := map[string]bool{mixed.redirects[0].Code: true}
-	if presented := services.google.Presentations(); len(presented) != 0 {
-		t.Fatalf("a mixed-up code was redeemed: %d presentations", len(presented))
+	forged := services.browser(&computetest.FakeOauthConsent{User: "dana"})
+	forged.state = "another-sign-in"
+	injected := services.browser(&computetest.FakeOauthConsent{User: "dana", IdTokenClaims: map[string]any{"nonce": "another-sign-in"}})
+	disclosure := "connect:google"
+	for _, attempt := range []struct {
+		what     string
+		browser  *userToolBrowser
+		redeemed int
+	}{
+		{what: "a redirect that names another issuer", browser: mixed},
+		{what: "a redirect with another state", browser: forged},
+		// its nonce shows only once the code is redeemed
+		{what: "an ID token with another nonce", browser: injected, redeemed: 1},
+	} {
+		ended := services.connectInApp(ctx, phone.app, attempt.browser, request, disclosure)
+		disclosure = ""
+		if ended.Connection != nil || ended.Refusal == nil || ended.Refusal.Code != sidecar.DaemonConnectionCodeRedirect {
+			t.Fatalf("%s ended as %s", attempt.what, ended)
+		}
+		if presented := services.google.Presentations(); len(presented) != attempt.redeemed {
+			t.Fatalf("%s: %d codes and tokens were presented, want %d", attempt.what, len(presented), attempt.redeemed)
+		}
+		if views, err := phone.core.ConnectionViews(ctx); err != nil || len(views) != 0 {
+			t.Fatalf("%s left %d connections: %v", attempt.what, len(views), err)
+		}
+		if attempt.redeemed == 0 {
+			refused[attempt.browser.redirects[0].Code] = true
+		}
 	}
 	ended := services.connectInApp(ctx, phone.app, browser, request, "")
 	if ended.Refusal != nil || ended.Connection == nil || ended.Connection.Label != "google" || ended.Connection.Account != "dana@oauth.example" {

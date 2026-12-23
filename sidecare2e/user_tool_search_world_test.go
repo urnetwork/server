@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"math/big"
 	"net"
@@ -36,6 +37,8 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -679,6 +682,83 @@ func (self *userToolSearch) closes(ctx context.Context, world *userToolWorld, va
 		ledger.Moves(userToolChargeCause(sidecar.ComputeChargeKindWebSearch, requestId), world.network.Name, -userToolSearchPrice)
 	}
 	closing.asksThePerson(t)
+}
+
+// What the network's own computers keep on their disks.
+type userToolSearchDisks struct {
+	stateLock sync.Mutex
+	backends  map[string]sidecar.SidecarStoreBackend
+}
+
+func (self *userToolSearchDisks) open(name string) (sidecar.SidecarStoreBackend, error) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.backends[name] = sidecar.NewSidecarMemoryBackend()
+	return self.backends[name], nil
+}
+
+// Holds that no file of the computers, of the desk's app and of the phone holds any of a search's results, where the desk's
+// own file of the run that read them reads as it was written.
+func (self *userToolSearchDisks) requireNoResult(t testing.TB, world *userToolWorld, runId sidecar.Id, results ...string) {
+	t.Helper()
+	files := map[string][]byte{}
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		for name, backend := range self.backends {
+			entries, err := backend.List("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range entries {
+				reader, err := backend.Open(entry.Name)
+				if errors.Is(err, sidecar.ErrSidecarStoreAbsent) {
+					// the device took it away since the list
+					continue
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				content, err := io.ReadAll(reader)
+				if err := errors.Join(err, reader.Close()); err != nil {
+					t.Fatal(err)
+				}
+				files[name+": "+entry.Name] = content
+			}
+		}
+	}()
+	if !slices.ContainsFunc(slices.Collect(maps.Values(files)), func(content []byte) bool { return bytes.Contains(content, []byte(runId.String())) }) {
+		t.Fatalf("none of the computers' %d files reads as the run's", len(files))
+	}
+	for name, root := range map[string]string{"the desk's folder": filepath.Dir(world.desk.cli.home), "the phone": world.phone.settings.StateDir} {
+		count := len(files)
+		if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if err != nil || !entry.Type().IsRegular() {
+				return err
+			}
+			content, err := os.ReadFile(path)
+			if err == nil {
+				files[name+": "+strings.TrimPrefix(path, root)] = content
+			}
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s keeps %d files", name, len(files)-count)
+	}
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		for _, result := range results {
+			if bytes.Contains(files[name], []byte(result)) {
+				t.Errorf("a search's result %q is kept in %s", result, name)
+			}
+		}
+	}
 }
 
 // The searches the broker gave an authorization, each once however often it was asked for or paid again.

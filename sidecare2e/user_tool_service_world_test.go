@@ -361,6 +361,8 @@ type userToolBrowser struct {
 	stateLock sync.Mutex
 	consent   *computetest.FakeOauthConsent
 	redirects []*computetest.FakeOauthRedirect
+	// somebody else's state, which the browser brings back in place of the sign-in's own
+	state string
 	// a phone's or a tablet's, whose system hands a sign-in's redirect to the app that opened the page
 	handheld bool
 	// the pages a replacement sent the person to first, where they removed the app
@@ -388,6 +390,16 @@ func (self *userToolBrowser) visit(ctx context.Context, address string) (*comput
 		}
 		if redirect.Url == "" {
 			return redirect, nil, fmt.Errorf("the issuer showed a page: %d %s", redirect.PageStatus, redirect.PageError)
+		}
+		if self.state != "" {
+			back, err := url.Parse(redirect.Url)
+			if err != nil {
+				return nil, nil, err
+			}
+			query := back.Query()
+			query.Set("state", self.state)
+			back.RawQuery, redirect.State = query.Encode(), self.state
+			redirect.Url = back.String()
 		}
 		func() {
 			self.stateLock.Lock()
