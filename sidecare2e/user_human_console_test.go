@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -376,7 +377,7 @@ func TestE2eUserHuman7Console(t *testing.T) {
 }
 
 // Keeps a program of one agent that is told task, and has the laptop's daemon run it once, a minute or two from now.
-// Dana approves the schedule on her phone.
+// Dana approves the schedule on her phone, and with it that its runs may post to her registry.
 func (self *userHumanDesk) schedule(ctx context.Context, t testing.TB, name, task string) {
 	t.Helper()
 	if _, err := self.dana.world.InstallApprovalGate(ctx, self.dana.owner); err != nil {
@@ -408,6 +409,8 @@ func (self *userHumanDesk) schedule(ctx context.Context, t testing.TB, name, tas
 	draft, err := json.Marshal(&sidecar.ProgramPageScheduleRequest{
 		Trigger: "once " + time.Now().UTC().Add(2*time.Minute).Format("2006-01-02 15:04"), Zone: "UTC",
 		Runner: self.core.Identity().SidecarId.String(), RunnerName: userHumanLaptopName, Tools: tools,
+		// a write outside this waits for an approval of its own first, before the call may ask for its private input
+		Scope:            &sidecar.ProgramStandingScope{Connections: []*sidecar.ProgramStandingConnection{{Label: userHumanConnection, Methods: []string{http.MethodPost}}}},
 		RunBudgetNanoUsd: 1_000_000_000, MonthBudgetNanoUsd: 10_000_000_000,
 	})
 	if err != nil {

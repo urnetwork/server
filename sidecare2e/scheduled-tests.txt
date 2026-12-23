@@ -950,6 +950,7 @@ user stack default sidecare2e TestE2eUserHuman9Unattended
 user stack default sidecare2e TestE2eUserHuman9Schedule
 user stack default sidecare2e TestE2eUserHuman10Service
 user stack default sidecare2e TestE2eUserHuman10Enclave
+user stack default sidecare2e TestE2eUserHuman10AttachedRecord
 user stack default sidecare2e TestE2eUserHuman10Page tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserImp1Page tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserSafe2Page tags=sidecar_native_s5
