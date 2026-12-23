@@ -753,7 +753,7 @@ func (self *userToolSearchDisks) requireNoResult(t testing.TB, world *userToolWo
 	opened := 0
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		owner, _, _ := strings.Cut(name, ": ")
-		core := map[string]*sidecar.Sidecar{world.desk.device.Name: world.desk.core, phoneName: world.phone.core}[owner]
+		core := map[string]*sidecar.Sidecar{world.desk.device.Name: world.desk.core, phoneName: world.phone.app.Core()}[owner]
 		content, sealed, err := openUserToolSearchFile(core, name, files[name])
 		if err != nil {
 			t.Errorf("read what %s keeps: %v", name, err)
