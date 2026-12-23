@@ -444,8 +444,10 @@ func checkSite7Links(t *testing.T, what string, visit *site7Visit) {
 // for a pair with a mentor, projected until the bench has measured one, and its boxes lead to the docs. What its install
 // box copies sets a computer up.
 func TestE2eUserSite7(t *testing.T) {
+	run := newUserVariantRun(t, "SITE-7", "node", "headless")
 	site := site1Input(t, "UR_SITE7_SITE")
 	requireLoopbackOnly(t, "SITE-7")
+	closing := newCaseClose(t, "SITE-7", nil)
 	projections, results := site7Publications(t)
 	_, projected := site7Report(t, projections)
 	report, measured := site7Report(t, results)
@@ -467,7 +469,7 @@ func TestE2eUserSite7(t *testing.T) {
 	requireSite7Ledger(t, "ledger-projected.json", before, projections)
 	requireSite7Ledger(t, "ledger-measured.json", writeSite7Ledger(t, site, before, results), results)
 
-	runSite7(t, func(ctx context.Context, tb testing.TB, world *userOffWorld, variant string) {
+	runSite7(t, run, closing, func(ctx context.Context, tb testing.TB, world *userOffWorld, variant string) {
 		copied := ""
 		for index, state := range []struct {
 			what, folder, title, note string
@@ -518,17 +520,30 @@ func TestE2eUserSite7(t *testing.T) {
 			tb.Errorf("what the box copies does not end with Claude Code set up:\n%s", rest)
 		}
 		laptop.AwaitStorage(ctx, tb, sidecar.StorageModeHosted)
+
+		// what the page said, and the one computer it set up
+		screens := closing.Screens()
+		screens.Showed("the visitor's browser", "ur.io/cli", copied)
+		screens.Says("the visitor's browser", "ur.io/cli", site7Commands)
+		record := holdSiteNetwork(closing, world.Network, world.Owner.Follower().Client(), map[sidecar.Id]string{
+			world.Owner.Sidecar().Identity().SidecarId: "first device", world.Phone.app.Core().Identity().SidecarId: "phone", laptop.Binding.SidecarId: laptop.Name,
+		})
+		record.Holds("sidecar_admit", "by first device")
+		record.Holds("sidecar_admit", "by phone")
+		holdSiteLedger(closing, world.Network)
 	})
 }
 
 // Stands the hosted world up with Dana signed up on her phone, a release on ur.io, and every host of the table in reach.
 // The variant is the visitor's browser.
-func runSite7(t *testing.T, visit func(ctx context.Context, t testing.TB, world *userOffWorld, variant string)) {
+func runSite7(t *testing.T, run *userVariantRun, closing *caseClose, visit func(ctx context.Context, t testing.TB, world *userOffWorld, variant string)) {
 	t.Helper()
-	run := newUserVariantRun(t, "SITE-7", "node", "headless")
 	kit := newReleaseKit(t, 151)
 	release := kit.promote(t, kit.release(t, releaseKitFirst, nil))
-	e2eTestEnv().Run(t, func(tb testing.TB) {
+	e2eTestEnv().Run(t, func(outer testing.TB) {
+		// the world closes before the stores go, since the close reads the ledger then
+		tb := &inst1Scope{TB: outer}
+		defer tb.close()
 		privacy := newUserVariantPrivacy(tb)
 		world := newUserOffWorld(t, tb, kit, release, DefaultUserVariantSettings(userVariantHosted))
 		list, err := sidecar.SidecarHostListV1()
@@ -548,6 +563,7 @@ func runSite7(t *testing.T, visit func(ctx context.Context, t testing.TB, world 
 			tb.FailNow()
 		}
 		privacy.Check(ctx, tb)
-		run.Complete()
+		closing.finish(ctx, tb)
 	})
+	run.Complete()
 }
