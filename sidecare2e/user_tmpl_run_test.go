@@ -50,6 +50,10 @@ func TestE2eUserTmpl19(t *testing.T) {
 				t.Fatalf("answer %s at the desk: %v", method.Name, err)
 			}
 		}
+		// the daemon's follower runs the desk's record, which carries an approved schedule to its enclave
+		if _, err := desk.core.AddComponent(sidecar.NewRecordComponent(desk.record)); err != nil {
+			t.Fatalf("run the desk's record: %v", err)
+		}
 		room, _ := world.create(ctx, t, name, false, "--egress=auto")
 		world.expectRoomEnds(closing, room)
 		world.openEdge(ctx, t, room)
@@ -72,8 +76,11 @@ func TestE2eUserTmpl19(t *testing.T) {
 		t.Cleanup(stop)
 		defer func() {
 			if t.Failed() {
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+				defer cancel()
 				words, _ := hosted.reported(sidecar.Id{})
-				t.Logf("%s's schedules reported:\n%s", name, words)
+				t.Logf("%s's schedules reported:\n%s\nand it reads\n%s", name, words, guest.DescribeEnclaveProgramsForTest(ctx))
+				t.Logf("the desk's record is sent with %v, and it reads\n%s", desk.record.Flush(ctx), desk.core.DescribeEnclaveProgramsForTest(ctx))
 			}
 		}()
 
