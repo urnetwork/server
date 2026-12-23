@@ -34,7 +34,9 @@ import (
 )
 
 var (
-	errComputeDirectNoPolicy = errors.New("this process holds no verified compute policy")
+	// The job waits on this one without paging, as compute_provider_prices does: a worker that restarts follows no policy
+	// yet.
+	errComputeDirectNoPolicy = fmt.Errorf("this process holds no verified compute policy: %w", sidecar.ErrComputePolicyUnconfirmed)
 	errComputeDirectNoLine   = errors.New("the compute policy pins no direct line for it")
 	errComputeDirectNoHotkey = errors.New("compute_gamma.yml gives it no api_key_hotkey")
 	errComputeDirectNoSigner = errors.New("this process was given no signer for its K_P, which signs each usage lookup")

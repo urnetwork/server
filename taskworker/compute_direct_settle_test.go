@@ -101,8 +101,8 @@ func TestComputeDirectSettleIsInstalledInTaskworker(t *testing.T) {
 	}
 }
 
-// A provider the policy pins and this release does not enable here, and one paid in gamma that has no direct line, are
-// no fault: their runs end quietly.
+// A provider the policy pins and this release does not enable here, one paid in gamma that has no direct line, and a
+// worker that follows no policy yet, are no fault while no call is due: their runs end quietly.
 func TestComputeDirectSettleIsQuietForAProviderItDoesNotServe(t *testing.T) {
 	engy := []computeservice.ComputeProviderId{computeservice.ComputeProviderIdEngy}
 	for name, args := range map[string]func(env *testDirectSettleEnv) *ComputeDirectSettleArgs{
@@ -111,6 +111,11 @@ func TestComputeDirectSettleIsQuietForAProviderItDoesNotServe(t *testing.T) {
 		},
 		"no direct line": func(env *testDirectSettleEnv) *ComputeDirectSettleArgs {
 			return testDirectSettleArgs(t, env, testDirectSettleEngyGamma(), engy)
+		},
+		"no policy yet": func(env *testDirectSettleEnv) *ComputeDirectSettleArgs {
+			args := testDirectSettleArgs(t, env, testDirectSettleEngyGamma(), engy)
+			args.Policy = func() *sidecar.ComputePolicy { return nil }
+			return args
 		},
 	} {
 		env := newTestDirectSettleEnv(t)
