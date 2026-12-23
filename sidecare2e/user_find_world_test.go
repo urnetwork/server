@@ -938,18 +938,17 @@ func (self *userFindRepo) awaitIndexed(ctx context.Context, t testing.TB, agent 
 	self.awaitWord(ctx, t, agent, userFindGuideWord)
 }
 
-// Waits until `ur search` on the laptop finds word, which a file that git pushed holds, by the repo's index: that follows
-// each git push at once, in a push of its own.
-func (self *userFindWorld) awaitGitIndex(ctx context.Context, t testing.TB, repo *userFindRepo, word string) {
+// Waits until the index of a repo's one git push stands. It follows the push at once, in a push of its own to a ref beside
+// the branch.
+func (self *userFindWorld) awaitGitIndex(ctx context.Context, t testing.TB, repo *userFindRepo) {
 	t.Helper()
 	if err := waitUserFind(ctx, t, func() error {
-		output, err := self.Laptop.command(ctx, "search", word, "--repo="+repo.id.String(), "--format=json").Output()
-		found := &sidecar.SearchToolResult{}
-		if err == nil {
-			err = json.Unmarshal(output, found)
+		listing, err := self.desk.core.EvsClient().Repo(repo.id).ListRefs(ctx, nil)
+		if err != nil {
+			return err
 		}
-		if err != nil || !slices.ContainsFunc(found.Hits, func(hit *sidecar.SearchToolHit) bool { return hit.Source == "index" }) {
-			return fmt.Errorf("ur search printed %.2000s: %v", output, err)
+		if len(listing.Refs) != 2 {
+			return fmt.Errorf("the repo lists %d refs, wanted the branch and the index", len(listing.Refs))
 		}
 		return nil
 	}); err != nil {

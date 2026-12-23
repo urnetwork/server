@@ -124,7 +124,7 @@ func (self *userFind3SparseJourney) searchTerminal(ctx context.Context, t testin
 		}
 		return string(output)
 	}
-	self.awaitGitIndex(ctx, t, self.tree, "parse_one")
+	self.awaitGitIndex(ctx, t, self.tree)
 	ur("git", "clone", "--sparse", userFindSparsePrefix, self.tree.remote, dir)
 	whole := self.tree.checkout(ctx, t)
 	check := func(want []string, args ...string) {
