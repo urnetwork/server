@@ -229,7 +229,9 @@ type SubscriptionBalanceResult struct {
 	// program's W1, winback_offer_controller.go). Omitted when there is none,
 	// or it expired or was redeemed, and from an older server.
 	WinbackOffer *WinbackOfferResult `json:"winback_offer,omitempty"`
-	// Experiments is the caller's variant per experiment surface.
+	// Experiments is the caller's variant per experiment surface. Absent when
+	// no experiment runs, and for an app that does not use it
+	// (planAnswerNoExperimentDeviceTypes).
 	Experiments map[string]*model.ExperimentAssignment `json:"experiments,omitempty"`
 	// ReengageHighlights are the dated "what changed" items, one entry per
 	// platform each reached (reengagement.yml `highlights`), from which the
