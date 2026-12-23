@@ -574,7 +574,7 @@ func (self *userStore1Journey) pushAcrossCut(ctx context.Context, t testing.TB, 
 		t.Fatal(err)
 	}
 	clone.commit(ctx, t, "large.bin", string(body), "Add a large file")
-	cut := self.world.Ingress.CutAfter(device, userStore1CutFileByteCount/2)
+	before, cut := self.world.Ingress.sentSoFar(), self.world.Ingress.CutAfter(device, userStore1CutFileByteCount/2)
 	type pushEnd struct {
 		output string
 		err    error
@@ -587,7 +587,7 @@ func (self *userStore1Journey) pushAcrossCut(ctx context.Context, t testing.TB, 
 	select {
 	case <-cut:
 	case end := <-pushed:
-		t.Fatalf("the push ended before its network did, %d bytes short of the cut: %v\n%s", self.world.Ingress.untilCut(device), end.err, end.output)
+		t.Fatalf("the push ended before its network did: %v\n%s\nthe devices had sent %v and then %v\n%s", end.err, end.output, before, self.world.Ingress.sentSoFar(), self.desktop.recentLogs())
 	case <-ctx.Done():
 		t.Fatalf("the push sent less than half its file: %v", ctx.Err())
 	}
