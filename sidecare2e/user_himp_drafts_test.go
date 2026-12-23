@@ -121,6 +121,8 @@ func withHimp7Suite(t *testing.T, name string, count int, body func(context.Cont
 		}
 		self := &himp7Suite{tmplHostedWorld: world, address: fmt.Sprintf("(%q, %s)", proxy.Hostname(), proxy.Port())}
 		world.paid.watch = self.watch
+		// hundreds of runs are more than the writes a world without taskworker's loops allots evs
+		(&dueStack{world: world.World}).fundWrites(ctx, t)
 		body(ctx, t, self, closing)
 	})
 }
