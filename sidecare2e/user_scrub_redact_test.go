@@ -532,6 +532,8 @@ func TestE2eUserScrub13(t *testing.T) {
 		// 1. a run on the new release says in its Coverage which rules read it
 		after := userRedactReads(ctx, t, desktop, "after", model, "after.txt", "the panels are quiet\n")
 		after.finish(t)
+		// the next rescan reads this run too, once it opens there
+		runs = append(runs, after)
 		userBot4Flush(ctx, t, desktop.writer)
 		versions := []uint32{}
 		for _, entry := range userRedactEntries(ctx, t, laptop.writer.Reader(), desk.vaultId) {
