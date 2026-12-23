@@ -470,10 +470,10 @@ func (self *mailDnsReader) judgeMailDnsAnswer(q MailDnsQuestion, reply *dns.Msg,
 			answer.Reason = "nonminimal_answer"
 			return answer
 		}
-		// The domain's own name and a burner's may answer over TCP: a burner's key is right however long the word the
-		// platform drew for it, and its owner can shorten neither.
+		// Only the domain's own TXT set, which holds its owner's records too, may be longer than an answer without EDNS. A
+		// selector may not, a burner's included: no label is drawn that is too long for one.
 		limit := limits.DnsUdpMaxBytes
-		if q.Private || q.Owner == dns.Fqdn(q.Domain) {
+		if q.Owner == dns.Fqdn(q.Domain) {
 			limit = max(limit, int(limits.DnsEdnsMaxBytes))
 		}
 		if q.Type == "TXT" && limit < mailDnsWireLen(reply) {
