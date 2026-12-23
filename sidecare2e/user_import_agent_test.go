@@ -164,6 +164,8 @@ func TestE2eUserImp6(t *testing.T) {
 // as any call of a gateway grant's is.
 func (self *userImportRoomWorld) requireMetered(ctx context.Context, t testing.TB, room *userImportRoom, calls int) {
 	t.Helper()
+	// the ledger's next pass books what the calls settled
+	self.bookNetworks(ctx, self.desk.core.Identity().NetworkId)
 	metered, enclave := 0, room.room.guest.Sidecar().Identity().SidecarId
 	for _, charge := range self.chargesByOperation(ctx, self.desk.device) {
 		if charge.Kind == sidecar.ComputeChargeKindInference && charge.SidecarId == enclave {
