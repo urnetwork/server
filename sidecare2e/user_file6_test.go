@@ -32,6 +32,7 @@ const (
 	userFile6Rows    = "name,pay\nsynthetic person,1\n"
 	userFile6Work    = "Read the pay sheet of March."
 	userFile6Mention = "Check " + userFile6Name + " against the budget of the heron team."
+	userFile6Fits    = "It fits the budget."
 	userFile6Closed  = "a file you can't open"
 )
 
@@ -252,7 +253,7 @@ func startUserFile6Program(ctx context.Context, t testing.TB, reach *userFileRea
 	desk.script(
 		userFileStep(&computetest.ScriptedMatch{UserText: userFile6Work}, userToolScriptedCall(t, "sheet", sidecar.HarnessToolEvsRead, map[string]any{"repo": hr.id.String(), "path": userFile6Name})),
 		userFileSays(&computetest.ScriptedMatch{ToolCallId: "sheet", ToolResultText: "synthetic person"}, "I read the sheet."),
-		userFileSays(&computetest.ScriptedMatch{UserText: userFile6Mention}, "It fits the budget."),
+		userFileSays(&computetest.ScriptedMatch{UserText: userFile6Mention}, userFile6Fits),
 	)
 	inputs, err := json.Marshal(map[string]string{"work": userFile6Work})
 	if err != nil {
@@ -271,9 +272,15 @@ func startUserFile6Program(ctx context.Context, t testing.TB, reach *userFileRea
 	if opened, err := desk.view.NewAgent(`{"name":"` + agent.Name() + `"}`); err != nil || opened != agent.Id().String() {
 		t.Fatalf("Dana's app did not open her program's run: %v", err)
 	}
+	from := desk.events.count()
 	desk.prompt(ctx, agent, userFile6Mention)
+	// the app opened the run as its first turn ended, whose settling it may show after her prompt is sent
+	desk.events.await(ctx, t, "the answer to Dana's mention", &from, func(event *sidecar.HarnessEvent) bool {
+		message := event.Message()
+		return event.Type == sidecar.HarnessEventMessageEnd && message != nil && message.Text() == userFile6Fits
+	})
 	reach.closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
-	reach.closing.Screens().Says("laptop", "the app's view of the runs", "It fits the budget.")
+	reach.closing.Screens().Says("laptop", "the app's view of the runs", userFile6Fits)
 	if err := desk.record.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
