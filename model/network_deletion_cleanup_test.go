@@ -750,6 +750,10 @@ var deletedNetworkKeptTables = map[string]string{
 	// a census's objects, kept until well past publication and a finalized
 	// root's coverage (ctf_model.go RemoveCtfCensusObjectsBefore)
 	"ctf_census_object": deletedNetworkKeepRetention,
+	// one row a day: how far the daily free grant is. Its cursor is a network's
+	// id while the day is walked, and zero once a pass is over
+	// (free_grant_day_model.go)
+	"transfer_balance_grant_progress": deletedNetworkKeepRetention,
 
 	"network_extender":                  deletedNetworkKeepExtenderStub,
 	"network_extender_measurement":      deletedNetworkKeepWithdrawnMeasurement,
