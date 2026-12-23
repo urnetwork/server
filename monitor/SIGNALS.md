@@ -52715,7 +52715,8 @@ Classes:
   `compute_provider` row has no gate, or taskworker was given no signer for its
   K_P. The job's log names the provider and which. Nobody is charged meanwhile.
   A call whose receipt is lost keeps its hold until its day ends, then gets it
-  back. Give what is missing, or take the provider out of the policy.
+  back. Give what is missing, or take the provider out of the policy. A worker
+  that has not confirmed its policy yet fails its run without this page.
 - `compute-reconcile-gap` **PAGE**: a reconciliation gap over 1%.
 - `compute-dispute-rate` **PAGE**: disputes from at least 3 networks past
   0.5% of a provider's requests in a day.
