@@ -391,11 +391,16 @@ func (self *userTeam4Narrow) document(t testing.TB, rules *userTeam4Rules) strin
 		grants = append(grants, map[string]any{"id": "contractors-publish-" + name, "src": contractors, "dst": []string{"dns:" + name, "sock:tls/443/" + name},
 			"allow": []string{"publish", "listen"}, "audience": "public", "app_mode": "raw", "expires": self.expires.UTC().Format(time.RFC3339)})
 	}
-	encoded, err := json.MarshalIndent(map[string]any{
+	document := map[string]any{
 		"groups": map[string]any{"group:" + userTeam4Contractors: []string{self.cleo.Email}, "group:operators": []string{self.fay.Email}},
 		"grants": grants,
 		"tests":  self.tests(rules),
-	}, "", "  ")
+	}
+	if rules.open {
+		// a forward is asked under a requests rule, though the ports in grants pass it with nobody to decide
+		document["requests"] = []map[string]any{{"id": "contractors-forward", "src": contractors, "dst": host, "allow": []string{"dial"}, "approver": []string{"autogroup:admin"}}}
+	}
+	encoded, err := json.MarshalIndent(document, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
