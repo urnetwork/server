@@ -19,7 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 	"google.golang.org/protobuf/proto"
 
@@ -28,7 +27,6 @@ import (
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
-	sidecarmcp "github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/pushservice"
@@ -66,7 +64,7 @@ func TestE2eUserTeam6(t *testing.T) {
 		defer space.Close()
 		capture := world.T3().Net().Capture()
 		const nameKind = "a private repo's name"
-		closing.settings.Privacy.UnshownKindReasons[nameKind] = "Ana announces the repo as private, so nobody's device may show its name"
+		closing.settings.Privacy.UnshownKindReasons[nameKind] = "Ana announces the repo as private, and only the harness reads the name she announces later, to see it go when she takes it back"
 		for kind, text := range map[string]string{nameKind: team6RepoName, "a private file": team6Body, "a request's reason": team6Reason} {
 			closing.Plant(capture, kind, text)
 		}
@@ -410,6 +408,7 @@ func TestE2eUserTeam6(t *testing.T) {
 
 		optOutUserTeam6Runs(ctx, t, anaEvs, team.DirectoryId(), beforeCards, anaRecord, anaDirectory, benDirectory,
 			ben.Follower().Client(), anaId, anaMember.MemberId, announcementId)
+		claimUserTeam6OptedOut(ctx, t, ana, anaRecord, benDirectory, agent, anaMember.MemberId)
 		revokeUserTeam6Repo(ctx, t, anaRecord, anaDirectory, benDirectory, repoId)
 
 		workerFilter := &sidecar.DirectoryFilter{Kind: sidecar.DirectoryAnnouncementKindWorker, MemberId: &anaMember.MemberId, ActiveOnly: true}
@@ -627,7 +626,7 @@ func checkUserTeam6Mcp(ctx context.Context, t testing.TB, ben *sidecart3.T3Devic
 	return runId
 }
 
-// Stops relay discovery when its delivery guard refuses a result.
+// Finds Ana's run by both tools, each as identifiers alone: no prose, and nothing of the private repo but its id.
 func checkUserTeam6RelayDiscovery(ctx context.Context, t testing.TB, session *mcpclient.ClientSession, announcement, repo, directory sidecar.Id,
 	agent userDayTeamAgent) {
 	t.Helper()
@@ -639,10 +638,7 @@ func checkUserTeam6RelayDiscovery(ctx context.Context, t testing.TB, session *mc
 			Announcements []*sidecar.DirectoryStub
 		}
 		reply, err := session.CallTool(ctx, &mcpclient.CallToolParams{Name: "directory_list", Arguments: arguments})
-		wire, refused := readUserTeam6RelayResult(t, "directory_list", reply, err, &result)
-		if refused {
-			return
-		}
+		wire := decodeUserRecordApproval(t, reply, err, &result)
 		index := slices.IndexFunc(result.Announcements, func(item *sidecar.DirectoryStub) bool {
 			return item != nil && item.AnnouncementId == announcement.String()
 		})
@@ -660,10 +656,7 @@ func checkUserTeam6RelayDiscovery(ctx context.Context, t testing.TB, session *mc
 	reply, err := session.CallTool(ctx, &mcpclient.CallToolParams{Name: "search_agents", Arguments: map[string]any{
 		"task": team6Task, "repos": []string{directory.String()}, "wait_ms": 5000,
 	}})
-	wire, refused := readUserTeam6RelayResult(t, "search_agents", reply, err, &groups)
-	if refused {
-		return
-	}
+	wire := decodeUserRecordApproval(t, reply, err, &groups)
 	found := slices.ContainsFunc(groups.Groups, func(group *sidecar.SearchToolGroup) bool {
 		return group != nil && group.Active && group.AgentLabel == agent.name &&
 			slices.ContainsFunc(group.Runs, func(run *sidecar.SearchToolRun) bool {
@@ -673,25 +666,6 @@ func checkUserTeam6RelayDiscovery(ctx context.Context, t testing.TB, session *mc
 	if !found || groups.Tainted || bytes.Contains(wire, []byte(team6Task)) || bytes.Contains(wire, []byte(team6RepoName)) {
 		t.Fatal("Ben's MCP task search did not return Ana's active agent as a prose-free result")
 	}
-}
-
-// Reads a successful result or verifies the delivery refusal's status alone.
-func readUserTeam6RelayResult(t testing.TB, method string, reply *mcpclient.CallToolResult, err error, result any) ([]byte, bool) {
-	t.Helper()
-	if err == nil {
-		return decodeUserRecordApproval(t, reply, nil, result), false
-	}
-	var refusal *jsonrpc.Error
-	if !errors.As(err, &refusal) || refusal.Code != sidecarmcp.McpCodeResultRefused {
-		t.Fatalf("MCP %s did not return a result or the typed delivery refusal", method)
-	}
-	var data map[string]json.RawMessage
-	if reply != nil || refusal.Message != "the result holds a credential or a token, so it is not returned" ||
-		json.Unmarshal(refusal.Data, &data) != nil || len(data) != 1 || string(data["retryable"]) != "false" {
-		t.Fatalf("MCP %s returned more than the non-retryable delivery refusal", method)
-	}
-	t.Logf("MCP %s returned the typed delivery refusal without result content", method)
-	return nil, true
 }
 
 // Uses an admin's signed named-socket rule for the actual worker and dialer.
@@ -1559,10 +1533,8 @@ func optOutUserTeam6Runs(ctx context.Context, t testing.TB, evs *sidecar.EvsClie
 		t.Fatalf("Ben did not see Ana's active worker before her opt-out: %v", err)
 	}
 	worker := workers[0]
-	// The live withdrawal precedes any attempt to persist the future claims default.
-	if err := publisher.SetRuns(wait, "", sidecar.DirectoryRunClaimsOff); err != nil &&
-		!errors.Is(err, sidecar.ErrDirectoryRunsConfigUnavailable) {
-		t.Fatalf("withdraw Ana's active runs: %v", err)
+	if err := publisher.SetRuns(wait, "", sidecar.DirectoryRunClaimsOff); err != nil {
+		t.Fatalf("Ana opts out of announcing her runs: %v", err)
 	}
 	if err := record.Flush(wait); err != nil {
 		t.Fatalf("flush Ana's opt-out: %v", err)
@@ -1627,6 +1599,32 @@ func optOutUserTeam6Runs(ctx context.Context, t testing.TB, evs *sidecar.EvsClie
 		return true, nil
 	})
 	t.Logf("Ben verified Ana's signed replacement card at sequence %d and her opted-out run disappeared", card.GetSeq())
+}
+
+// The agent whose run Ana took back claims its next work. The claim is refused, and nothing of it reaches Ben.
+func claimUserTeam6OptedOut(ctx context.Context, t testing.TB, ana *sidecart3.T3Device, record *sidecar.SidecarRecord,
+	reader *sidecar.DirectoryClient, agent userDayTeamAgent, memberId sidecar.Id) {
+	t.Helper()
+	projection, err := ana.Sidecar().RecordProjection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := projection.Append(ctx, &sidecar.RecordAppendArgs{
+		Kind: sidecar.RecordKindClaim, RunId: &agent.runId, Targets: []string{"demo.txt"}, Text: team6Task,
+	})
+	if !errors.Is(err, sidecar.ErrDirectoryRunUnknown) || claim != nil {
+		t.Fatalf("a claim after the opt-out: %+v, %v", claim, err)
+	}
+	if err := record.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	active, err := reader.List(&sidecar.DirectoryFilter{Kind: sidecar.DirectoryAnnouncementKindRun, MemberId: &memberId, ActiveOnly: true})
+	if err != nil || len(active) != 0 {
+		t.Fatalf("Ben sees %d runs of Ana's after her agent's next claim: %v", len(active), err)
+	}
 }
 
 // Verifies that revoking an observed repo name replaces its live view with a marker.
