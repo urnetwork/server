@@ -478,7 +478,9 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 		server.Raise(err)
 		setInvitedRoleInTx(ctx, tx, invite.networkId, member.MemberId, invite.role)
 		setMemberInviteInTx(ctx, tx, invite.networkId, byJwt.UserId, inviteId)
-		if !seated {
+		if seated {
+			endTeamSeatWaitInTx(ctx, tx, member.MemberId)
+		} else {
 			addTeamSeatWaitInTx(ctx, tx, invite.networkId, member.MemberId, true, networkInviterInTx(ctx, tx, inviteId), now)
 		}
 		// spent: one membership per invite
