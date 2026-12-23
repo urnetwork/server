@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -428,6 +429,13 @@ func TestE2eUserTeam6(t *testing.T) {
 		}
 		t.Log("Ana's live socket delivered its scoped response, and her signed removal immediately masked the cached worker")
 
+		clientOf := func(device *sidecart3.T3Device) string {
+			return regexp.QuoteMeta(device.Sidecar().Identity().ClientId.String())
+		}
+		if err := closing.Surprises().Expect("Ben's laptop was opening a session with the device Ana was removed with as the case ended", sidecartest.CaseSurpriseError,
+			`^\[tls\]`+clientOf(ben)+` client c=false `+clientOf(ana)+` completeHandshake failed: context canceled$`, 0, 1); err != nil {
+			t.Fatal(err)
+		}
 		for _, id := range []sidecar.Id{request, second} {
 			closing.Effects().Did(team6DecisionEffect, id.String())
 		}
