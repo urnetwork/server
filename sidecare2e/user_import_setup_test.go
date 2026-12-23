@@ -1,8 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // The parts of IMP-1, IMP-3, IMP-4 and IMP-5 from Dana's yes on: the approval, the setup's phases, the export, and an
-// import that stops and wakes. They run over the rooms of user_import_room_world_test.go, which stand in for the import
-// provider no product code supplies yet, so none of them qualifies its case: the whole cases below name what is missing.
+// import that stops and wakes. They run over the rooms of user_import_room_world_test.go, which stand in for the
+// product's own, so none of them qualifies its case. IMP-4 and IMP-5 themselves are in user_import_product_test.go.
 // The reviews before a Get are in user_import_test.go.
 package sidecare2e
 
@@ -47,18 +47,6 @@ func TestE2eUserImp1(t *testing.T) {
 func TestE2eUserImp3(t *testing.T) {
 	t.Skip("not run: TestE2eUserImp3Reference holds steps 2 and 3 and the receiver's review; TestE2eUserImp3Export holds step 4, Sam's own Get over stand-in rooms and that nothing trusts it; " +
 		"TestE2eUserImp3Share holds step 1's page, with the summary Dana types there, and Sam's sign-in, of a stored import. " + userImportProviderMissing + ", so no import that Dana got herself can be shared")
-}
-
-// IMP-4: setup in four phases.
-func TestE2eUserImp4(t *testing.T) {
-	t.Skip("not run: TestE2eUserImp4Phases holds what the owner's device does of steps 1 to 6 over stand-in rooms. " + userImportProviderMissing +
-		": the setup's container with no socket and its network of the setup hosts alone, the container's own egress after Install, the snapshot at imports/<id>/snapshot.tar.zst in the vault, and the log of each phase on the import's page, which keeps not even the hosts that Get's own answer names")
-}
-
-// IMP-5: an import stops when idle, costs nothing stopped, and wakes on the person's message.
-func TestE2eUserImp5(t *testing.T) {
-	t.Skip("not run: over stand-in rooms TestE2eUserImp5Wake holds the stop from the page, the wake by Dana's message and step 6's refusal with Retry, TestE2eUserImp5RunWakes step 3, and TestE2eUserImp5Limits steps 4 and 5 but the offer. " + userImportProviderMissing +
-		"; any caller of ProgramImportSession (sidecar/program_import_session.go), whose idle timer is step 1; step 4's offer to stop the oldest idle import; and step 6's Set up again, which no page has")
 }
 
 // Gets a featured skill from Dana's laptop: nothing is made while her phone is asked or once she declines, one card
