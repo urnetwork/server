@@ -497,7 +497,9 @@ func TestE2eUserImp7Driven(t *testing.T) {
 			t.Fatalf("Talk on the page of %s opened %q: %v, relayed %s", stack, opened, err, deskRelay.told())
 		}
 		if err := talk.Prompt(agentId, userImportDrivenPaged); err != nil {
-			t.Fatal(err)
+			listed, listErr := desk.RemoteHarnessList(ctx)
+			t.Fatalf("a prompt from the page of %s: %v; the page was %s and is %s; the desk lists %s %v; relayed %s", stack, err,
+				userBot4Json(t, page.Live), userBot4Json(t, world.pageOf(t, stack).Live), userBot4Json(t, listed), listErr, deskRelay.told())
 		}
 		settled(3)
 		shown = phone.messagesText(t)
