@@ -799,6 +799,10 @@ func TestE2eUserOpen4(t *testing.T) {
 			t.Fatalf("start ur again: %v", err)
 		}
 		core := desk.laptop.device.Sidecar()
+		// a device that starts again has no way to its files until it opens one
+		if _, err := desk.laptop.device.EvsClient(); err != nil {
+			t.Fatalf("reach the files after the start: %v", err)
+		}
 		awaitUserOpenNames(ctx, t, core)
 		if err := core.BindSearchWrites(core.EvsClient()); err != nil {
 			t.Fatalf("keep the repos' names after the start: %v", err)

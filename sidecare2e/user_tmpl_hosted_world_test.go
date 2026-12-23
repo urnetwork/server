@@ -7,12 +7,15 @@ package sidecare2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -23,6 +26,8 @@ type tmplHostedWorld struct {
 	*tmplDeliveryWorld
 	// The tools' host and the release that pins them there.
 	own *tmplOwnWorld
+	// That release, which every device of the world ships.
+	shipped fs.FS
 	// acme's repositories, by their whole names.
 	repositories []string
 }
@@ -72,7 +77,8 @@ func runTmplHosted(ctx context.Context, t testing.TB, world *tmplChecksWorld, na
 		t.Fatal(err)
 	}
 	shipped := len(sidecar.ProgramTemplates())
-	defer sidecar.SetProgramTemplateReleaseForTest(self.own.release(t, nil), nil)()
+	self.shipped = self.own.release(t, nil)
+	defer sidecar.SetProgramTemplateReleaseForTest(self.shipped, nil)()
 	if released := len(sidecar.ProgramTemplates()); released != shipped {
 		t.Fatalf("with its tools pinned, the release still reads %d of its %d templates", released, shipped)
 	}
@@ -112,11 +118,15 @@ func (self *tmplHostedWorld) pick(ctx context.Context, t testing.TB) {
 func (self *tmplHostedWorld) installed(ctx context.Context, t testing.TB, request, template, repository, branch string, count int) *sidecar.ProgramTemplateResult {
 	t.Helper()
 	asked := self.asked[[2]string{repository, template}]
+	defer self.explains(ctx, t)
 	awaitPassiveVaultWithinT3(t, ctx, tmplChecksRunWait, "the first run of "+template+" on "+repository, func(context.Context) (bool, error) {
 		ended := 0
 		self.reports.stateLock.Lock()
 		defer self.reports.stateLock.Unlock()
 		for _, notice := range self.reports.notices {
+			if notice.ScheduleId == asked.Schedule && notice.Result.Outcome == "" && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused) {
+				return false, fmt.Errorf("%s refused it before it began: %w", tmplChecksRunner, notice.Err)
+			}
 			if notice.ScheduleId != asked.Schedule || notice.Result.Outcome == "" {
 				continue
 			}
@@ -138,6 +148,38 @@ func (self *tmplHostedWorld) installed(ctx context.Context, t testing.TB, reques
 		t.Fatalf("the first run of %s on %s reads as %+v", template, repository, result)
 	}
 	return result
+}
+
+// Says in a failed case what build1 reported and what stands against a start of each schedule it hosts, since no surface
+// of Dana's shows it.
+func (self *tmplHostedWorld) explains(ctx context.Context, t testing.TB) {
+	t.Helper()
+	if !t.Failed() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+	defer cancel()
+	words, _ := self.reports.words()
+	t.Logf("%s reported:\n%s\n%s\nit asked the tools' host %d times and pushed %d times", tmplChecksRunner, words, self.room.Sidecar().DescribeEnclaveProgramsForTest(ctx), len(self.own.web.Requests()), len(self.git.Pushes()))
+	if self.model == nil {
+		return
+	}
+	calls, refused := self.model.Calls(), 0
+	for number, call := range calls {
+		if call.Err == nil || 3 <= refused {
+			continue
+		}
+		refused++
+		last := []string{}
+		if call.Request != nil {
+			for _, message := range call.Request.Messages[max(len(call.Request.Messages)-3, 0):] {
+				text := message.Text()
+				last = append(last, fmt.Sprintf("%s %s: %s", message.Role, message.ToolCallId, text[max(len(text)-600, 0):]))
+			}
+		}
+		t.Logf("the model did not answer call %d, to %s: %v\n%s", number+1, call.Name, call.Err, strings.Join(last, "\n"))
+	}
+	t.Logf("the model took %d calls, with %d turns left", len(calls), self.model.Remaining())
 }
 
 // Installs a template from Dana's preview on: her approval, build1's first run, and its pull request, which Dana merges
@@ -242,6 +284,7 @@ func (self *tmplHostedWorld) pending(t testing.TB) []string {
 // The request with line that build1's first run leaves on the phone, after its checks.
 func (self *tmplHostedWorld) parked(ctx context.Context, t testing.TB, line string) *sdk.SidecarApprovalItem {
 	t.Helper()
+	defer self.explains(ctx, t)
 	awaitPassiveVaultWithinT3(t, ctx, tmplChecksRunWait, "the first run to ask "+line, func(step context.Context) (bool, error) {
 		if err := self.roomRecord.Flush(step); err != nil && churnLoadTransient(err) == "" {
 			return false, err

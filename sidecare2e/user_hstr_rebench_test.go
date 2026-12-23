@@ -169,6 +169,7 @@ type hstr19Dana struct {
 	// what the stores hold of her runs, and the words of her notes they may not
 	privacy *sidecartest.PrivacyCapture
 	canary  string
+	closing *caseClose
 	runs    int
 }
 
@@ -290,6 +291,7 @@ func (self *hstr19Dana) shows(ctx context.Context, t testing.TB, model string, a
 	if err != nil {
 		t.Fatalf("ur models show %s: %v: %s", model, err, output)
 	}
+	self.closing.Screens().Showed("laptop", "ur models show", string(output))
 	lines, day := []string{}, "not yet measured"
 	if measuredOn != "" {
 		day = "measured " + measuredOn
@@ -327,6 +329,7 @@ func (self *hstr19Dana) counts(ctx context.Context, t testing.TB, name string, a
 	if reason, message := events.settled(t); reason != sidecar.HarnessStopEnded {
 		t.Fatalf("Dana's run on %s ended as %q: %s", name, reason, message)
 	}
+	self.closing.parRunShown(t, "laptop", fmt.Sprintf("run %d, on %s", self.runs, name), events.seen, self.canary, hstr19Answer)
 	calls := self.served.Calls()[before:]
 	if len(calls) == 0 {
 		t.Fatalf("Dana's run on %s asked its model nothing", name)
@@ -378,7 +381,7 @@ func runHstr19Laptop(t *testing.T, run func(context.Context, *directComputeWorld
 }
 
 // The policies of four releases reach Dana's laptop. Answers with the catalogs the last two left there.
-func runHstr19Releases(t *testing.T, stock *parDeskStock, version, successorVersion, birchVersion string, measured *hstr19Releases) (previous, current []map[string]bool) {
+func runHstr19Releases(t *testing.T, stock *parDeskStock, closing *caseClose, version, successorVersion, birchVersion string, measured *hstr19Releases) (previous, current []map[string]bool) {
 	t.Helper()
 	executable := parDeskExecutable(t)
 	weak := hstr19Arm{strength: harnessbench.StrengthWeak}
@@ -390,7 +393,7 @@ func runHstr19Releases(t *testing.T, stock *parDeskStock, version, successorVers
 	runHstr19Laptop(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		installBotHiringTee(t, ctx, world)
-		dana := &hstr19Dana{world: world}
+		dana := &hstr19Dana{world: world, closing: closing}
 		signed := dana.begin(t, row(hstr19Maple, version, weak), row(hstr19Birch, birchVersion, birch))
 		parPublishTeeModels(t, ctx, world, map[string]int64{hstr19Maple: 1_000_000_000, hstr19Birch: 1_000_000_000})
 		model, err := computetest.NewScriptedModel(nil)
@@ -489,6 +492,7 @@ func runHstr19Releases(t *testing.T, stock *parDeskStock, version, successorVers
 		if left := model.Remaining(); left != 0 {
 			t.Errorf("%d scripted answers were never asked for", left)
 		}
+		closing.finish(ctx, t)
 	})
 	return previous, current
 }
@@ -544,6 +548,8 @@ func TestE2eUserHstr19(t *testing.T) {
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
 	}
+	closing := openParClose(t, "HSTR-19", "the case is about which switches a policy sets, and the close holds the compute accounts to their own lots and charges",
+		"its runs are the Harness's ordinary ones, whose signed record HSTR-16 reads back")
 	version, successorVersion, birchVersion := sidecar.NewId().String(), sidecar.NewId().String(), sidecar.NewId().String()
 	published, served := hstr19Pins(hstr19Maple, version, "r1", "fp8"), hstr19Pins(hstr19Maple, version, "r1", "int4")
 	prompted, paying := hstr19Pins(hstr19Maple, version, "r2", "int4"), hstr19Pins(hstr19Maple, version, "r4", "int4")
@@ -606,7 +612,7 @@ func TestE2eUserHstr19(t *testing.T) {
 		t.Fatalf("the bench proposes %+v, %+v, %+v, %+v and %+v", measured.served.arm, measured.prompted.arm, measured.successor.arm, measured.paying.arm, measured.undecided.arm)
 	}
 
-	previous, current := runHstr19Releases(t, stock, version, successorVersion, birchVersion, measured)
+	previous, current := runHstr19Releases(t, stock, closing, version, successorVersion, birchVersion, measured)
 	if t.Failed() {
 		t.FailNow()
 	}

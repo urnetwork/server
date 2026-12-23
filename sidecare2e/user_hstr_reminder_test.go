@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -59,6 +60,26 @@ type hstr12Agent struct {
 	worked time.Duration
 	// what the test does while the next request is held, once
 	during func()
+}
+
+// Has the laptop's daemon answer ur agents ls, as every daemon does.
+func (self *hstr12Desk) listAgents(t testing.TB) {
+	t.Helper()
+	underHarness := func(ctx context.Context, call *sidecar.DaemonCall) bool {
+		return call.Sidecar == nil || call.Hello == nil || call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
+	}
+	for _, method := range sidecar.DaemonAgentsMethods(&sidecar.DaemonAgentsBackends{UnderHarness: underHarness,
+		TaintAncestors: func(ctx context.Context, call *sidecar.DaemonCall) error {
+			if underHarness(ctx, call) {
+				return errors.New("the list is Dana's to read, and an agent asked for it")
+			}
+			return nil
+		},
+	}) {
+		if err := self.daemon.RegisterMethod(method); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // Opens an agent on model with the shop's notes in its folder.
@@ -149,9 +170,12 @@ func hstr12Heard(request *sidecar.InferRequest, words string) int {
 // HSTR-12. A strong agent is reminded of its summary and writes it. A weak one is never asked for a summary, a plan or a
 // batch: the Harness writes its summaries, and one the weak agent writes by itself is kept.
 func TestE2eUserHstr12(t *testing.T) {
+	closing := newCaseClose(t, "HSTR-12", nil)
+	closing.leaveOut("the case holds each request to its scripted answer, one for one, and each summary to its version and its writer", sidecartest.CaseCheckOnce)
+	closing.leaveOut("the case reads each agent's summaries from the signed record: their versions, their writers and that each is trusted", sidecartest.CaseCheckRecord)
 	checkHstr12External(t)
 	statusClock, refused := newDueClock(), &dueStatusRefusals{}
-	options := &dueOptions{Configure: func(core *sidecar.SidecarSettings) {
+	options := &dueOptions{Close: closing, Configure: func(core *sidecar.SidecarSettings) {
 		// the desk's own copy counts work in real time
 		skill := *core.Skill
 		core.Skill = &skill
@@ -160,8 +184,10 @@ func TestE2eUserHstr12(t *testing.T) {
 	withDueDesk(t, options, func(t testing.TB, ctx context.Context, opened *dueDesk) {
 		opened.refusals = refused
 		desk := &hstr12Desk{dueDesk: opened, status: statusClock}
+		desk.listAgents(t)
 		runHstr12Strong(t, ctx, desk)
-		runHstr12Weak(t, ctx, desk)
+		runHstr12Weak(t, ctx, desk, closing)
+		closing.transferLedger(desk.network.T3Network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+desk.network.Name, desk.network.Name, 1)
 	})
 }
 
@@ -225,12 +251,12 @@ func runHstr12Strong(t testing.TB, ctx context.Context, desk *hstr12Desk) {
 
 // 2 and 3. The weak agent works the same way and hears nothing of it. At minute 15 the Harness writes its summary, and
 // again after as long; the one it writes by itself with ur stays the newest.
-func runHstr12Weak(t testing.TB, ctx context.Context, desk *hstr12Desk) {
+func runHstr12Weak(t testing.TB, ctx context.Context, desk *hstr12Desk, closing *caseClose) {
 	agent := desk.start(t, "stockroom", dueWeak)
 	for _, path := range []string{"till.md", "shelf.md", "door.md"} {
 		agent.answers(t, "", dueCall(t, "read-"+path, "read", map[string]string{"path": path}))
 	}
-	const own = "Counted the boxes, and the order is ready to send."
+	own := "Counted the boxes for " + desk.privacy.word("the shop's customer") + ", and the order is ready to send."
 	agent.answers(t, "", dueWrite(t, "order", hstr12Order, "Ten boxes.\n"))
 	agent.answers(t, "", dueCall(t, "read-post", "read", map[string]string{"path": "post.md"}))
 	agent.answers(t, "", dueCall(t, "read-stock", "read", map[string]string{"path": "stock.md"}))
@@ -264,6 +290,9 @@ func runHstr12Weak(t testing.TB, ctx context.Context, desk *hstr12Desk) {
 	if kept := agent.awaitSummary(ctx, t, sidecar.AgentSummarySourceAgent, first.Version, own); strings.TrimSpace(kept.Summary.Text) != own {
 		t.Errorf("the weak agent's own summary is kept as\n%s", kept.Summary.Text)
 	}
+	// Dana reads it at her terminal as she reads any agent's
+	closing.Screens().Showed("laptop", "ur agents ls", desk.ur(ctx, t, "agents", "ls"))
+	closing.Screens().Says("laptop", "ur agents ls", own)
 	if agent.worked != 40*time.Minute {
 		t.Errorf("the weak agent worked %s", agent.worked)
 	}

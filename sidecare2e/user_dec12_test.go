@@ -17,6 +17,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -26,9 +27,13 @@ const userDec12GrokWarning = "Codex will use your Grok plan through URnetwork. x
 // which the gateway opens for ChatGPT and for no one else as Codex changes to Grok and back.
 func TestE2eUserDec12(t *testing.T) {
 	reportUserCase(t, "DEC-12", "default")
+	closing := newCaseClose(t, "DEC-12", nil)
+	closing.leaveOut("the case counts every request each company took, one for each turn (sent)", sidecartest.CaseCheckOnce)
+	closing.leaveOut("a plan's call is no charge, which the case reads at the provider, at the broker and in the ledger (checkLedger)", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the phone reads each call whole in the signed record, with its context, its answer and its private item (requireRecorded)", sidecartest.CaseCheckRecord)
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
-	runUserGatePlanCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		companies := newUserReviewCompanies(t, world)
 		companies.install(t, world, false)
@@ -57,7 +62,7 @@ func TestE2eUserDec12(t *testing.T) {
 			codexes[desk] = startUserGateHarness(t, ctx, desk.cli, "codex", "codex", "--profile", "ur")
 		}
 		codex := codexes[laptop]
-		session := &userDec12Session{t: t, codex: codex}
+		session := &userDec12Session{t: t, codex: codex, closing: closing}
 		sent := func(chat, grok int) {
 			t.Helper()
 			if gotChat, gotGrok := len(userPlanCalls(t, companies.chat)), len(userPlanCalls(t, companies.grok)); gotChat != chat || gotGrok != grok {
@@ -97,9 +102,11 @@ func TestE2eUserDec12(t *testing.T) {
 		}
 		// the phone reads the switch and has none to turn, even with the warning read
 		for _, on := range []bool{false, true} {
-			if warning := phoneApp.Plans().GatewayWarning(sidecar.PlanIdChatGpt, "codex"); warning != userGatePlanWarning {
+			warning := phoneApp.Plans().GatewayWarning(sidecar.PlanIdChatGpt, "codex")
+			if warning != userGatePlanWarning {
 				t.Fatalf("the phone's warning reads %q", warning)
 			}
+			sayUserReview("phone", "the switch's warning", warning, "encrypted copy of these calls in your own vault")
 			if err := phoneApp.Plans().SetGateway(sidecar.PlanIdChatGpt, "codex", on); err == nil {
 				t.Fatalf("the phone set the laptop's switch to %t", on)
 			}
@@ -171,7 +178,9 @@ func TestE2eUserDec12(t *testing.T) {
 		}
 		for name, screen := range screens {
 			requireUserDec12Hidden(t, name, screen, turns)
+			closing.Screens().Showed("laptop", name, screen)
 		}
+		closing.Screens().Says("laptop", "the run's tree", first.prompt, fourth.answer)
 		for _, turn := range turns {
 			if tree := screens["the run's tree"]; !strings.Contains(tree, turn.prompt) || !strings.Contains(tree, turn.answer) {
 				t.Errorf("the run's tree lacks %q or its answer:\n%s", turn.prompt, tree)
@@ -194,7 +203,8 @@ func TestE2eUserDec12(t *testing.T) {
 		}
 		plans := &userPlanWorld{directComputeWorld: world, companies: companies}
 		plans.checkSecrets(t, append(plans.tokens(), secrets...))
-	})
+		closing.finish(ctx, t)
+	}, closing.join)
 }
 
 // One of Codex's turns: what was asked and answered, and what the company's model reasoned in private.
@@ -209,8 +219,9 @@ type userDec12Turn struct {
 
 // Codex's one session on the laptop, whose whole history each request carries, as its own does.
 type userDec12Session struct {
-	t     testing.TB
-	codex *userGateHarness
+	t       testing.TB
+	codex   *userGateHarness
+	closing *caseClose
 	// the first prompt, then every item since
 	prompt string
 	items  []any
@@ -222,6 +233,13 @@ func (self *userDec12Session) turn(api *computetest.FakePlanApi, model, name str
 	self.t.Helper()
 	turn := &userDec12Turn{model: model, prompt: "Question " + name + ": what do the fixture notes say?", answer: "Answer " + name + ": they name two boxes.",
 		opaque: "opaque-" + name + "-" + sidecar.NewId().String(), summary: "Private summary " + name + "."}
+	const reasoned = "what a company's model reasoned"
+	self.closing.settings.Privacy.UnshownKindReasons[reasoned] = "it goes back to its own company alone, and the case holds every screen to showing none of it"
+	for kind, texts := range map[string][]string{"a question": {turn.prompt}, "an answer": {turn.answer}, reasoned: {turn.opaque, turn.summary}} {
+		for _, text := range texts {
+			self.closing.Plant(self.closing.currentCapture(), kind, text)
+		}
+	}
 	if err := api.Script(computetest.FakePlanTurn{Model: "judge", Reasoning: turn.summary, EncryptedReasoning: turn.opaque, TextDeltas: []string{turn.answer[:9], turn.answer[9:]},
 		Usage: computetest.FakeInferenceUsage{InputTokens: 120, OutputTokens: 30, ReasoningTokens: 12}}); err != nil {
 		self.t.Fatal(err)

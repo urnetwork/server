@@ -37,6 +37,9 @@ import (
 // The barrier each file content a device opens passes, its key <sidecar id>:<git blob id>.
 const userFindOpenedBarrier = "evs.reconstruct.opened"
 
+// How many hits one page of an app's search shows.
+const userFindPageSize = 50
+
 // The barrier each search request passes before it goes to an indexer, its key the first repo it names.
 const userFindAskedBarrier = "search.remote.asked"
 
@@ -188,16 +191,10 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 	t.Logf("the oracle is %s", self.oracle)
 
 	deskPhone := self.AddPhone(ctx, t)
-	memberId := self.Network.MemberId()
-	vault, err := self.Phone.app.Core().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
-		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true,
-	})
-	if err != nil {
-		t.Fatalf("make Dana's vault: %v", err)
-	}
-	self.vaultId = vault.RepoId()
+	owner := self.Phone.app.Core()
+	self.vaultId = openUserFindVault(ctx, t, owner, owner.EvsClient(), owner.ConfigFollower().Client(), self.Network.MemberId())
 	for _, app := range []*sdk.Sidecar{deskPhone.app, self.Phone.app} {
-		self.awaitKey(ctx, t, app.Core(), vault.RepoId())
+		self.awaitKey(ctx, t, app.Core(), self.vaultId)
 		// Dana has the app open, on Wi-Fi and power
 		app.GetSearch().SetConditions(true, true, false)
 		app.GetSearch().SetForeground(true)
@@ -710,34 +707,38 @@ func (self *userFindRepo) awaitIndexed(ctx context.Context, t testing.TB, agent 
 func (self *userFindRepo) awaitWord(ctx context.Context, t testing.TB, agent *userFindAgent, word string) {
 	t.Helper()
 	agent.ask(ctx, t, userFindRg("--files", "-g", "README*", self.url))
+	// the last answer before the wait's own end cut one off
+	var shown error
 	if err := s5Wait(ctx, func() error {
 		paths, uncovered, err := self.appSearch(ctx, agent, word)
-		if err != nil {
-			return err
+		status := agent.app.GetSearch().GetStatus(self.sdkId)
+		if err == nil && status != nil && status.IndexOn && status.Uncovered == 0 && uncovered == 0 && len(paths) != 0 {
+			return nil
 		}
-		if status := agent.app.GetSearch().GetStatus(self.sdkId); status == nil || !status.IndexOn || status.Uncovered != 0 || uncovered != 0 || len(paths) == 0 {
-			return fmt.Errorf("its index shows %+v and %d files", status, len(paths))
+		err = fmt.Errorf("its index shows %+v, the search %d files and %d changes uncovered: %v", status, len(paths), uncovered, err)
+		if ctx.Err() == nil {
+			shown = err
 		}
-		return nil
+		return err
 	}); err != nil {
-		t.Fatalf("wait for the %s's index: %v", agent.name, err)
+		t.Fatalf("wait for the %s's index: %v; before its end: %v", agent.name, err, shown)
 	}
 }
 
-// One search of the repo in the agent's app: the paths it shows, and the recent changes it says it cannot see yet.
+// One search of the repo in the agent's app: the paths its first page shows, and the recent changes it says it cannot see yet.
 func (self *userFindRepo) appSearch(ctx context.Context, agent *userFindAgent, query string) ([]string, int, error) {
 	repoIds := sdk.NewIdList()
 	repoIds.Add(self.sdkId)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	pages, handle := startUserFindSearch(ctx, agent.app.GetSearch(), &sdk.SidecarSearchQuery{Text: query, RepoIds: repoIds, Remote: sdk.SidecarSearchRemoteOff})
+	pages, handle := startUserFindSearch(ctx, agent.app.GetSearch(), &sdk.SidecarSearchQuery{Text: query, RepoIds: repoIds, PageSize: userFindPageSize, Remote: sdk.SidecarSearchRemoteOff})
 	defer handle.Cancel()
 	paths := []string{}
 	for {
 		select {
 		case page := <-pages:
-			// a page not done yet is shown again as it fills
-			if !page.done {
+			// A page is shown again as it fills. A full one stays as it is until Dana asks for more.
+			if !page.done && page.hits.Len() < userFindPageSize && page.progress.Waiting == "" {
 				continue
 			}
 			for index := range page.hits.Len() {

@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -293,6 +292,7 @@ func due23PlanArgs(t testing.TB, goal string) string {
 // the host and what it lacks.
 func TestE2eUserDue23(t *testing.T) {
 	qualification := readDueCapacityQualification(t, "DUE-23")
+	closing := newDueCaseClose(t, "DUE-23")
 	gitBinary, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("requires stock git")
@@ -317,6 +317,7 @@ func TestE2eUserDue23(t *testing.T) {
 	// Something else on build1 holds the rest until the journey gives it back.
 	build.Available = 14 * due23Gib
 	settings := defaultDueHostWorldSettings("dana-due23")
+	settings.Closing = closing
 	settings.Hosts = append(settings.Hosts, build, depot, defaultDueHostSettings("studio"))
 	settings.ContextWindow = 1 << 18
 	settings.Configure = func(host string, settings *sidecar.SidecarSettings) {
@@ -327,13 +328,7 @@ func TestE2eUserDue23(t *testing.T) {
 		}
 	}
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
-		authorization := sidecartest.NewPrivacyCapture()
-		captureUserRecordEvs(t, world.world, world.privacy, authorization)
-		private := func(name string) string {
-			text := world.privacy.CanaryText(name)
-			authorization.Forbid(name, []byte(text))
-			return text
-		}
+		private := world.private
 		self := &due23Case{world: world, laptop: world.hosts["laptop"], build1: world.hosts["build1"], depot: world.hosts["depot"], shell: shell,
 			available: build.Available, free: depot.Free, kept: map[string]bool{}, names: map[*dueHostDevice]string{}}
 		shell.file(t, "bin/hungry", due23Worker, 0o755)
@@ -375,7 +370,8 @@ func TestE2eUserDue23(t *testing.T) {
 		if state, _, err := shell.state(); err != nil || len(state.running()) != 0 {
 			t.Fatalf("commands left on build1: %+v, %v", state.running(), err)
 		}
-		world.checkPrivacy(t, authorization)
+		self.app.says(t, closing, "The integration tests passed.", "The three pages are written.")
+		world.finish(ctx, t)
 		qualification.completed = true
 	})
 }
@@ -691,7 +687,8 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 		studio.mount(repoId, "Dana")
 		data := make([]byte, size)
 		rand.NewChaCha8([32]byte{23}).Read(data)
-		for path, content := range map[string][]byte{"README.md": []byte(private("DUE-23 " + name)), "assets.bin": data} {
+		readme := private("DUE-23 " + name)
+		for path, content := range map[string][]byte{"README.md": []byte(readme), "assets.bin": data} {
 			if err := os.WriteFile(filepath.Join(studio.cloneDir, path), content, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -699,6 +696,8 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 		studio.git("add", "-A")
 		studio.git("commit", "--quiet", "-m", "Start the "+name)
 		studio.git("push", "origin", "HEAD:refs/heads/main")
+		self.world.settings.Closing.Screens().Showed("studio", name, studio.git("show", "HEAD:README.md"))
+		self.world.settings.Closing.Screens().Says("studio", name, readme)
 		return remote
 	}
 	remote := seed("site", 10*due23Mib-128<<10)

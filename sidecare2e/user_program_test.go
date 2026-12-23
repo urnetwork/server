@@ -1119,7 +1119,13 @@ func TestE2eUserProg2(t *testing.T) {
 		moved := prog2SavingsMorning(t, savings, sam.clock.Now())
 		before := time.Date(moved.Year(), moved.Month(), moved.Day()-1, 7, 0, 0, 0, savings)
 		sam.clock.advanceTo(t, before.Add(7*time.Hour))
+		// the morning that waited for his approval all this time passed its pause limit, and starts no more
+		sam.givesUp(ctx, t, digest)
+		if made := len(sam.engine.Calls()); made != calls {
+			t.Fatalf("the changed digest made %d model calls past its pause limit", made-calls)
+		}
 		sam.scheduleAtTerminal(ctx, t, digest, prog2SavingsZone)
+		// the mornings after that one went by while the change still waited, and count as missed once he approves
 		sam.comesTo(ctx, t, digest, sidecar.ProgramScheduleSkippedLate, moved)
 		if night := moved.Sub(before); night != 23*time.Hour && night != 25*time.Hour {
 			t.Fatalf("the clocks moved, and the mornings are %s apart", night)
@@ -1140,7 +1146,14 @@ func TestE2eUserProg2(t *testing.T) {
 
 		// he removes the desktop on his phone, which starts nothing more and shows on the phone as waiting for him
 		calls = len(sam.engine.Calls())
-		userLifeRevokePhone(ctx, t, sam.app, sam.core.Identity().SidecarId)
+		revoked := userLifeRevokePhone(ctx, t, sam.app, sam.core.Identity().SidecarId)
+		if _, err := sam.core.ConfigFollower().Client().WaitFor(ctx, revoked); err != nil {
+			t.Fatalf("the desktop did not follow its own removal: %v", err)
+		}
+		// the hint that says so, as the desktop's connection hands it on
+		if verified, err := sam.core.VerifyRevocationClaim(ctx); err != nil || !verified {
+			t.Fatalf("the desktop did not verify its own removal: %v", err)
+		}
 		awaitPassiveVaultT3(t, ctx, "the removed desktop to stop", func(context.Context) (bool, error) {
 			return sam.core.Status().State == sidecar.SidecarStateRevoked, nil
 		})

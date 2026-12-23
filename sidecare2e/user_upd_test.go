@@ -7,6 +7,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -90,9 +92,10 @@ func TestE2eUserUpd1(t *testing.T) {
 		hint := "ur " + updRelease3 + " is out · ur update"
 		updConsole(ctx, tb, on, hint)
 		updSaysNot(tb, "the console, opened again", updConsole(ctx, tb, on, "Ctrl-D leave"), hint)
-		// a run of the console's stays open when its window closes; it ends with its daemon
-		updRestart(ctx, tb, on)
-		updUnlock(ctx, tb, on)
+		// the console's session stays open when its window closes, through a restart of the daemon too, so she closes it
+		updCloseSession(ctx, tb, on)
+		// its agent has a repo of its own, in a network where no agent worked before
+		world.statements = append(world.statements, "repo_create(agents) by "+on.Name, "repo_create(agent) by "+on.Name)
 		updAs(ctx, tb, on, "sam", 0, "ur", "install-daemon")
 
 		// 4, first half. a Claude Code session calls ur's tools
@@ -452,7 +455,7 @@ func TestE2eUserUpd3(t *testing.T) {
 		}
 		kit.promote(t, fresh)
 		updSays(tb, "the check of the fresh statement", on.Do(ctx, tb, 0, "ur", "update", "--check"), "ur "+updRelease5+" is the newest")
-		at("with the clock right", 0, nil, []string{"expired on", "This computer's clock"})
+		at("with the clock right", 0, []string{"version:    " + updRelease5 + "\n"}, []string{"expired on", "This computer's clock"})
 		// the statement holds three days more, so by this clock alone it would be expired
 		at("5 days ahead", 5*day+10*time.Minute, []string{ahead}, []string{"expired on"})
 		at("before the signing", -58*day-10*time.Minute, []string{behind(58) + unsigned}, []string{"expired on"})
@@ -622,6 +625,23 @@ func updConsole(ctx context.Context, t testing.TB, on *userOffComputer, words st
 		t.Fatal(err)
 	}
 	return on.Finish(ctx, t, terminal, 0)
+}
+
+// Closes the one session Dana's consoles opened and came back to: an open one keeps the daemon from its idle minute.
+func updCloseSession(ctx context.Context, t testing.TB, on *userOffComputer) {
+	t.Helper()
+	list := &sidecar.AgentList{}
+	if words := on.Do(ctx, t, 0, "ur", "agents", "ls", "--json"); json.Unmarshal([]byte(words), list) != nil {
+		t.Fatalf("ur agents ls says %s", words)
+	}
+	agents := slices.DeleteFunc(list.Agents, func(agent *sidecar.AgentListEntry) bool { return agent.Person })
+	if len(agents) != 1 {
+		t.Fatalf("the consoles opened %d sessions, want one", len(agents))
+	}
+	terminal := on.Open(ctx, t, "ur", "harness", "--plain", "--agent="+agents[0].Name)
+	on.Expect(ctx, t, terminal, "Type to prompt")
+	on.Type(t, terminal, "/close")
+	on.Finish(ctx, t, terminal, 0)
 }
 
 // The files on Dana's computer that name ur for something else to start: Claude Code's and the daemon's unit. Each names

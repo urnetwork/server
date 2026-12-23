@@ -53,6 +53,7 @@ const (
 	sidecarAbuseFlaggerAttributionMigrationId = "sidecar_abuse_flagger_attribution"
 	sidecarInviteJoinMigrationId              = "sidecar_invite_join"
 	sidecarTeamSeatMigrationId                = "sidecar_team_seat"
+	sidecarMemberInviteMigrationId            = "sidecar_member_invite"
 )
 
 // RegisteredMigrationCount counts the release migrations, including promoted
@@ -88,6 +89,7 @@ var (
 	sidecarAbuseFlaggerAttributionLinked = sidecarGroupLinked(sidecarAbuseFlaggerAttributionMigrationId)
 	sidecarInviteJoinLinked              = sidecarGroupLinked(sidecarInviteJoinMigrationId)
 	sidecarTeamSeatLinked                = sidecarGroupLinked(sidecarTeamSeatMigrationId)
+	sidecarMemberInviteLinked            = sidecarGroupLinked(sidecarMemberInviteMigrationId)
 )
 
 // Whether this binary links MG0, §7's P0: network_client_owner, and the altered
@@ -261,7 +263,8 @@ func sidecarPendingAllowed(env string, testBinary bool) bool {
 	return testBinary || env == "local" || env == "canary"
 }
 
-// Whether a device's identity row can hold the invite it joined a team by, beside MG6's invitations (§7.5).
+// Whether a device's identity row can hold the invite it joined a team by, beside MG6's invitations and the invite its
+// member accepted (§7.5).
 func SidecarInviteJoinLinked() bool {
-	return SidecarMg6Linked() && sidecarInviteJoinLinked()
+	return SidecarMg6Linked() && sidecarInviteJoinLinked() && sidecarMemberInviteLinked()
 }

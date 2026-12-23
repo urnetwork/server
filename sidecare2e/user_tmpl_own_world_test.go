@@ -58,7 +58,11 @@ func newTmplOwnWorld(t testing.TB, world *tmplChecksWorld, name string) *tmplOwn
 	}); err != nil {
 		t.Fatalf("put the tools' host outside the enclave: %v", err)
 	}
-	// build1 is an enclave, whose fetches leave by the mode it was launched with and by no other way
+	// build1 is an enclave, whose fetches leave by the mode it was launched with and by no other way. Its launch left its
+	// settings in Dana's vault, where an enclave with a way out reads whose models it works with.
+	saveUserEnclave(t, t.Context(), world.laptop.core, world.room.Sidecar().Identity().SidecarId, &sidecar.EnclaveSettingsFile{
+		EnclaveId: world.enclaveId, Name: tmplChecksRunner, Role: "agents", Provider: sidecar.EnclaveProviderReference, Egress: string(sidecar.EnclaveEgressDirect),
+	})
 	_, remove, err := installUserImportEgress(t.Context(), world.room.Sidecar(), sidecar.EnclaveEgressDirect)
 	if err != nil {
 		t.Fatalf("apply the enclave's egress mode: %v", err)
@@ -186,6 +190,10 @@ func (self *tmplOwnWorld) release(t testing.TB, edit func(map[string]*templateAr
 					}
 					artifact = &sidecar.ProgramTemplateTool{Platform: "linux/amd64", Url: "https://" + tmplOwnTools + "/" + key,
 						Sha256: fmt.Sprintf("%x", sha256.Sum256(body)), Format: sidecar.ProgramTemplateToolFile, Commands: map[string]string{command: ""}}
+					if command == self.lacks {
+						// the tool's own program alone, which its check runs by the command the image would bring
+						artifact.Commands = map[string]string{program.Tool: ""}
+					}
 					served[key] = artifact
 				}
 				tool := *artifact

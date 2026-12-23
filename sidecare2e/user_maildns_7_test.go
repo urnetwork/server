@@ -5,6 +5,7 @@ package sidecare2e
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -36,6 +37,7 @@ func TestE2eUserMaildns7(t *testing.T) {
 	run := newUserVariantRun(t, "MAILDNS-7", "hosted", "store")
 	closing := newCaseClose(t, "MAILDNS-7", nil)
 	requireUserSdkFixture(t)
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything of their own: every record the case breaks and repairs is public"
 	closing.leaveOut("the case counts each zone's writes and events in the step that makes them", sidecartest.CaseCheckOnce)
 	closing.leaveOut("a repair moves no money", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the platform repairs its own records, which no device signs", sidecartest.CaseCheckRecord)
@@ -207,6 +209,10 @@ func TestE2eUserMaildns7(t *testing.T) {
 			if pages := fix.hosts.Pager().Notifications(); len(pages) != 1 || pages[0].Page.Class != "mail-dns-repair-breaker" {
 				t.Errorf("after pass %d the rota has the pages %+v", pass+1, pages)
 			}
+			// the first person takes the page, so nobody calls the second, and the next pass pages nobody again
+			for _, key := range fix.hosts.Pager().OpenKeys() {
+				fix.hosts.Pager().Acknowledge(key)
+			}
 		}
 		if got := maildns7Versions(ctx, t, sam.zone.Root); !maildns7SameVersions(got, versions, 0) {
 			t.Errorf("the blocked pass wrote zones: %v, and before %v", got, versions)
@@ -218,11 +224,8 @@ func TestE2eUserMaildns7(t *testing.T) {
 			maildns7CheckEvents(ctx, t, other.networkId, 0, repaired)
 		}
 
-		// 4. The rota takes the page, finds the fault and releases that record for the networks it counted, never for
-		// fewer. The next pass repairs the sixty zones, each from its own state, and the page closes.
-		for _, key := range fix.hosts.Pager().OpenKeys() {
-			fix.hosts.Pager().Acknowledge(key)
-		}
+		// 4. The rota finds the fault and releases that record for the networks it counted, never for fewer. The next pass
+		// repairs the sixty zones, each from its own state, and the page closes.
 		settings := model.DefaultMailDnsSettings()
 		released := fix.lastCheck.Add(time.Minute)
 		if count, err := model.ReleaseMailDnsRepairs(ctx, sam.zone.Root, maildns7Record, maildns7Networks-1, released, settings); err == nil {
@@ -369,20 +372,29 @@ func maildns7Versions(ctx context.Context, t testing.TB, root string) map[server
 	return versions
 }
 
-// Whether got is before with the zones of written up by writes, and no other moved.
+// Whether each zone of written was written writes times since before, and no other zone of the root was. A zone's version
+// is the root's serial at its last write (dns_root.serial), which every write in the root moves by one: so the zones
+// written end above the serial that before ends at, the last of them by as many as there were writes, and no two alike.
 func maildns7SameVersions(got map[server.Id]uint64, before map[server.Id]uint64, writes uint64, written ...server.Id) bool {
 	if len(got) != len(before) {
 		return false
 	}
-	for networkId, version := range before {
-		if slices.Contains(written, networkId) {
-			version += writes
+	last := func(versions map[server.Id]uint64) uint64 { return slices.Max(slices.Collect(maps.Values(versions))) }
+	serial := last(before)
+	seen := map[uint64]bool{}
+	for networkId, version := range got {
+		if !slices.Contains(written, networkId) {
+			if version != before[networkId] {
+				return false
+			}
+			continue
 		}
-		if got[networkId] != version {
+		if version <= serial || seen[version] {
 			return false
 		}
+		seen[version] = true
 	}
-	return true
+	return len(seen) == len(written) && last(got) == serial+writes*uint64(len(written))
 }
 
 // networkId has count repairs in its admin log, all since began, each by the platform and for one record, which the event

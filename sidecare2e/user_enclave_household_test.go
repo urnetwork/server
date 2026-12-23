@@ -75,7 +75,8 @@ func TestE2eUserEnc3(t *testing.T) {
 		}
 		world.requireSignsNothing(ctx, t, guest)
 		world.openEdge(ctx, t, room)
-		calendar.awaitLink(ctx, guest, userTool3Label)
+		link := calendar.awaitLink(ctx, guest, userTool3Label)
+		world.shareLink(ctx, t, guest, link.RepoId)
 		world.measure(ctx, t, room)
 		phone := world.manage(ctx, t, room, name)
 		think := func(turns ...*computetest.ScriptedTurn) {

@@ -88,11 +88,17 @@ func (self *userPlanWorld) addEnclaveAt(t testing.TB, ctx context.Context, team 
 // Lists an enclave in its sponsor's vault, as a launch does once its incarnation, sidecarId, runs.
 func saveUserPlanEnclave(t testing.TB, ctx context.Context, sponsor *userPlanDevice, sidecarId sidecar.Id, file *sidecar.EnclaveSettingsFile) {
 	t.Helper()
+	saveUserEnclave(t, ctx, sponsor.Sidecar(), sidecarId, file)
+}
+
+// See saveUserPlanEnclave: the same from any device of the sponsor's.
+func saveUserEnclave(t testing.TB, ctx context.Context, sponsor *sidecar.Sidecar, sidecarId sidecar.Id, file *sidecar.EnclaveSettingsFile) {
+	t.Helper()
 	role := protocol.EnclaveRole_ENCLAVE_ROLE_AGENTS
 	if file.Role == "indexer" {
 		role = protocol.EnclaveRole_ENCLAVE_ROLE_INDEXER
 	}
-	identity := sponsor.Sidecar().Identity()
+	identity := sponsor.Identity()
 	bootstrap, err := sidecar.NewEnclaveBootstrap(&sidecar.EnclaveBootstrapArgs{
 		EnclaveId: file.EnclaveId, Incarnation: 1, NetworkId: identity.NetworkId, SidecarId: identity.SidecarId,
 		Role: role, ImageVersion: userPlanEnclaveImage,
@@ -101,7 +107,7 @@ func saveUserPlanEnclave(t testing.TB, ctx context.Context, sponsor *userPlanDev
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := sponsor.Sidecar().EnclaveSettingsStore()
+	store, err := sponsor.EnclaveSettingsStore()
 	if err != nil {
 		t.Fatal(err)
 	}

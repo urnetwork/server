@@ -57,6 +57,12 @@ func bw7Block(ctx context.Context, t testing.TB, bw *bwCase, name string) (strin
 	if want := "address:" + name + "@" + bw7Domain; key != want {
 		t.Errorf("the block of %s has the key %s", name, key)
 	}
+	bw.closing.Plant(bw.World.T3().Net().Capture(), "sender "+name, name+"@"+bw7Domain)
+	if entry := bwEntries(t, bw.Handset.History(ctx, t))[key]; entry == nil || entry.State != "blocked" {
+		t.Errorf("the history of %s reads %+v", name, entry)
+	} else {
+		bw.closing.Screens().Showed("phone", "history", entry.Card.Name+" "+entry.Card.Key)
+	}
 	return key, readBw5Publication(ctx, t, bw.Handset.Mail(ctx, t)).Version
 }
 
@@ -128,6 +134,7 @@ func bw7CheckFiled(ctx context.Context, t testing.TB, bw *bwCase, delivery *bwDe
 			t.Errorf("%q took the %s's count of new mail from %d to %d", message.Subject, device.Name, unread[device.Name], count)
 		}
 		bw.closing.Screens().Showed(device.Name, bw7TrashFolder, message.Subject+"\n"+sidecar.MailLabelBlocked)
+		bw.closing.Screens().Says(device.Name, bw7TrashFolder, delivery.Message.Subject+"\n"+sidecar.MailLabelBlocked)
 	}
 }
 

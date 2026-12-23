@@ -423,6 +423,16 @@ func (self *userStore1Clone) head(ctx context.Context, t testing.TB) string {
 	return self.run(ctx, t, "rev-parse", "HEAD")
 }
 
+// A git command that must go through. Where it does not, the daemons' logs say why, which git's words to a person do not.
+func (self *userStore1Clone) run(ctx context.Context, t testing.TB, args ...string) string {
+	t.Helper()
+	output, err := self.try(ctx, args...)
+	if err != nil {
+		t.Fatalf("git %s on the %s: %v (%s)\n%s", strings.Join(args, " "), self.native.Name, err, output, self.native.recentLogs())
+	}
+	return strings.TrimSpace(output)
+}
+
 // A git command a person sees fail.
 func (self *userStore1Clone) try(ctx context.Context, args ...string) (string, error) {
 	command := exec.CommandContext(ctx, self.binary, args...)
@@ -543,8 +553,9 @@ func (self *userStore1Journey) pushWithoutTheRight(ctx context.Context, t testin
 	closing.Effects().Refused("commit", "Write as a reader")
 }
 
-// A push while the store is away. From another device git says it did not land, or that its outcome is pending, and once
-// the store is back the same push lands. On an island the push is made on the store's own device, whose `ur` starts the
+// A push while the store is away. On hosted git says it did not land, and once evs is back the same push lands. From
+// another device than the one that holds the store git may take it, and then `ur storage status` says that it waits for
+// the store (DESIGN 11.11), which has it once it is back. On an island the push is made on the store's own device, whose `ur` starts the
 // daemon again by itself (§5.9), so it lands at once.
 func (self *userStore1Journey) pushAcrossRestart(ctx context.Context, t testing.TB, clone *userStore1Clone) {
 	t.Helper()
@@ -558,8 +569,14 @@ func (self *userStore1Journey) pushAcrossRestart(ctx context.Context, t testing.
 		if !self.holder.EndSpawned(ctx, t) {
 			t.Fatal("a push landed with no daemon on the device")
 		}
-	} else if err == nil && !strings.Contains(output, "pending") {
-		t.Fatalf("git took a push with no store to land in:\n%s", output)
+	} else if err == nil {
+		if self.holder == nil {
+			t.Fatalf("git took a push with no evs to land in:\n%s", output)
+		}
+		// it names the store's device by its id, as nobody has named it here
+		if words, err := clone.native.run(ctx, "storage", "status"); err != nil || !strings.Contains(words, "1 change waiting for "+self.holder.Binding.SidecarId.String()) {
+			t.Fatalf("git took a push with the store away, and the device does not say that it waits: %v\n%s\n%s", err, words, output)
+		}
 	}
 	restore()
 	self.landAgain(ctx, t, clone)

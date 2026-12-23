@@ -47,10 +47,26 @@ type sitePageRelease struct {
 	Signature  []byte                                      `json:"signature"`
 	Featured   []byte                                      `json:"featured"`
 	Identities map[string]computetest.FakeFeaturedIdentity `json:"identities"`
+	Manifest   *sidecar.InferManifest                      `json:"manifest"`
 }
 
-func newSitePageRelease(policies *computetest.FakeComputePolicy, signed *computetest.FakeSignedPolicy, featured *computetest.FakeFeaturedRelease) *sitePageRelease {
-	release := &sitePageRelease{Key: policies.Keys().Release.PublicKey().Marshal(), Policy: signed.Document, Signature: signed.Signature}
+// The window of the page's model in a release of its own. An agent gets the profile's whole set of tools only where a
+// quarter of its model's window holds them (DESIGN-COMPUTE 7.4), and neither service_call nor the calendar's tools are in
+// the small set that a bot on the script's usual 32k-token model gets.
+const sitePageWideWindow = 256 * 1024
+
+// The page's model as a release lists it, with that window.
+func newSitePageWideManifest(model *computetest.ScriptedModel) *sidecar.InferManifest {
+	manifest := model.Manifest()
+	for _, listed := range manifest.Models {
+		listed.ContextWindow = sitePageWideWindow
+	}
+	return manifest
+}
+
+func newSitePageRelease(model *computetest.ScriptedModel, policies *computetest.FakeComputePolicy, signed *computetest.FakeSignedPolicy, featured *computetest.FakeFeaturedRelease) *sitePageRelease {
+	release := &sitePageRelease{Key: policies.Keys().Release.PublicKey().Marshal(), Policy: signed.Document, Signature: signed.Signature,
+		Manifest: newSitePageWideManifest(model)}
 	if featured != nil {
 		release.Featured, release.Identities = featured.Json, featured.Identities
 	}
@@ -172,10 +188,10 @@ func TestE2eUserHuman10Page(t *testing.T) {
 }
 
 func runUserHuman10Page(t testing.TB, run *userVariantRun, closing *caseClose) {
-	self, ctx, pageSettings := openUserSite3(t, run, closing)
+	self, ctx, pageSettings := openUserSite3(t, run, closing, admitSiteDialogPage)
 	app, core := self.Phone.app, self.Phone.app.Core()
 	services, repoId := self.connectNotes(ctx, t)
-	pageSettings.Release, pageSettings.Draws = newSitePageRelease(services.policies, services.signed, nil), true
+	pageSettings.Release, pageSettings.Draws = newSitePageRelease(self.browser, services.policies, services.signed, nil), true
 	self.openPage(ctx, t, pageSettings)
 	page, notes := self.page, services.microsoftNotes
 	self.sealToPage(ctx, t, repoId)
@@ -194,7 +210,7 @@ func runUserHuman10Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	if err := self.browser.Script(append(userToolPlanned(t,
 		write("keep", &computetest.ScriptedMatch{UserText: siteDialogAsk}, siteDialogTitle),
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: "keep"}, Text: []string{siteDialogWaits}}),
-		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call keep"}, Text: []string{siteDialogKept}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Your call keep"}, Text: []string{siteDialogKept}},
 	)...); err != nil {
 		t.Fatal(err)
 	}
@@ -242,11 +258,13 @@ func runUserHuman10Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		t.Fatalf("Sam's notes took %d writes, and not the one with his code", len(taken))
 	}
 
-	// Sam cancels the next one, which fails that call alone.
-	if err := self.browser.Script(write("gate", &computetest.ScriptedMatch{UserText: siteDialogAskAgain}, "Gate"),
-		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: "gate"}, Text: []string{siteDialogWaits}},
-		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call gate"}, Text: []string{siteDialogLeft}},
-	); err != nil {
+	// Sam cancels the next one, which fails that call alone. It is a prompt of its own, so the bot says what it understood
+	// before it writes, as it did for the first.
+	if err := self.browser.Script(append(userToolPlanned(t,
+		write("gate", &computetest.ScriptedMatch{UserText: siteDialogAskAgain}, "Gate"),
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: "gate"}, Text: []string{siteDialogWaits}}),
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Your call gate"}, Text: []string{siteDialogLeft}},
+	)...); err != nil {
 		t.Fatal(err)
 	}
 	page.Prompt(ctx, t, "chat", bot, siteDialogAskAgain)
@@ -378,6 +396,12 @@ func (self *userSite3) sealToPage(ctx context.Context, t testing.TB, repoId side
 	})
 }
 
+// Has the page hear what Sam's other devices write as they write it, as where an environment names ur.io's key origin: the
+// token his phone seals to it, and the text he accepts on the phone while the page's dialog is open.
+func admitSiteDialogPage(settings *userVariantSettings) {
+	settings.Configure = append(settings.Configure, admitSitePageOrigin)
+}
+
 // Waits until the bot on chat asks Sam to read version of the text about his notes. The dialog names the text and carries
 // none of it.
 func (self *userSite3) awaitTextAsked(ctx context.Context, t testing.TB, bot *sitePageAgent, version uint32) *sidecar.HarnessUiRequest {
@@ -390,8 +414,7 @@ func (self *userSite3) awaitTextAsked(ctx context.Context, t testing.TB, bot *si
 		}
 		return asked != nil
 	}); err != nil {
-		t.Fatalf("the bot at ur.io asks Sam for nothing: %v\nit was last told %.6000s\nand said %.3000s\n%s", err, self.lastTold(t), page.Said("chat", bot),
-			page.diagnosis())
+		t.Fatalf("the bot at ur.io asks Sam for nothing: %v\nit said %.3000s\n%s", err, page.Said("chat", bot), page.diagnosis())
 	}
 	if asked.Method != sidecar.HarnessUiDisclosure || asked.DisclosureId != siteDialogDisclosure || asked.DisclosureVersion != version || asked.Title != "" || asked.Message != "" {
 		t.Fatalf("the bot at ur.io asks %+v", asked)
@@ -560,7 +583,7 @@ func runUserImp1Page(t testing.TB, run *userVariantRun, closing *caseClose, feat
 	if err := sidecar.InstallComputePolicyForTest(core, device.Store, device.Gate); err != nil {
 		t.Fatal(err)
 	}
-	pageSettings.Release = newSitePageRelease(policies, signed, featured)
+	pageSettings.Release = newSitePageRelease(self.browser, policies, signed, featured)
 	self.openPage(ctx, t, pageSettings)
 
 	page := self.page

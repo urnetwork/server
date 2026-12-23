@@ -23,6 +23,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -247,7 +248,7 @@ func (self *userImportRoom) ships(ctx context.Context, t testing.TB, repository 
 // The lines of a part's name in the desk's own log.
 func (self *userImportRoomWorld) deskLogged(part string) string {
 	lines := []string{}
-	for _, body := range self.T3().Net().Capture().Bodies("log", "sidecar "+self.desk.device.Name) {
+	for _, body := range self.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+self.desk.device.Name) {
 		if line := strings.TrimSpace(string(body)); strings.Contains(line, part) {
 			lines = append(lines, line)
 		}
@@ -308,7 +309,8 @@ func (self *userImportRoomWorld) opensPull(ctx context.Context, t testing.TB, ca
 			t.Logf("the desk said of its imports:\n%s", self.deskLogged("[programs]"))
 		}
 	}()
-	awaitPassiveVaultT3(t, ctx, "the draft pull request of "+work.branch()+" to open", func(context.Context) (bool, error) {
+	// the desk asks for the import's standing before each step of it
+	awaitPassiveVaultWithinT3(t, ctx, time.Minute, "the draft pull request of "+work.branch()+" to open", func(context.Context) (bool, error) {
 		pulls, err := self.git.Pulls(userImportRepositoryName)
 		for _, opened := range pulls {
 			if opened.Head == work.branch() {
@@ -347,8 +349,15 @@ func (self *userImportRoomWorld) hostPushes(t testing.TB) []*computetest.FakeGit
 func (self *userImportRoomWorld) awaitBranchLeft(ctx context.Context, t testing.TB, branch string, what string) *sidecar.ThreadReviewRow {
 	t.Helper()
 	var found *sidecar.ThreadReviewRow
+	defer func() {
+		if found == nil {
+			t.Logf("the desk said of its imports:\n%s", self.deskLogged("[programs]"))
+		}
+	}()
 	awaitThrLeft(ctx, t, self.phone.app, "the phone to list "+branch+" as "+what, func(review *sidecar.ThreadReview) bool {
 		found = nil
+		// the desk's record goes out only as the case sends it, as in awaitCard; one it adds to meanwhile, at the next look
+		self.desk.record.Flush(ctx)
 		for _, group := range review.Groups {
 			for _, row := range group.Rows {
 				if row.Branch == branch && row.What == what {
@@ -365,8 +374,8 @@ func (self *userImportRoomWorld) awaitBranchLeft(ctx context.Context, t testing.
 // in her store alone, and one yes on her phone is all that opens a pull request, from her desk and with her connection.
 func TestE2eUserImp9Repository(t *testing.T) {
 	settings := defaultUserImportRoomWorldSettings()
-	// one card is left past its limit
-	settings.HostsRepository, settings.ApprovalTimeout, settings.Timeout = true, time.Minute, 8*time.Minute
+	// one card is left past its limit, which leaves the other's delivery the time it takes
+	settings.HostsRepository, settings.ApprovalTimeout, settings.Timeout = true, 2*time.Minute, 11*time.Minute
 	closing := newCaseClose(t, "IMP-9", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
@@ -425,7 +434,7 @@ func TestE2eUserImp9Repository(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		awaitPassiveVaultWithinT3(t, ctx, 90*time.Second, "the second card to pass its limit", func(context.Context) (bool, error) {
+		awaitPassiveVaultWithinT3(t, ctx, 150*time.Second, "the second card to pass its limit", func(context.Context) (bool, error) {
 			status, err := world.desk.gate.Inbox().Status(late)
 			return err == nil && status.State == sidecar.ApprovalStatusExpired, err
 		})
