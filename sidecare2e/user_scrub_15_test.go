@@ -387,7 +387,11 @@ func TestE2eUserScrub15(t *testing.T) {
 		}
 		outageUserScrub15(ctx, t, world, record, vaultId, run)
 		// the laptop rewrites each place, and the desk confirms it
-		done := fmt.Sprintf("Redacted from %d places on 2 devices.", len(signed))
+		places := fmt.Sprintf("%d places", len(signed))
+		if len(signed) == 1 {
+			places = "1 place"
+		}
+		done := "Redacted from " + places + " on 2 devices."
 		scrub.awaitListed(ctx, t, entryId, "github-pat", "  redact by ", done)
 		forms.checkReplaced(ctx, t, "the desk", record, vaultId, signed, userScrub15Marker+entryId[:8]+"]")
 
