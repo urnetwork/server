@@ -268,12 +268,12 @@ func (self *userFind4Journey) awaitSearched(ctx context.Context, t testing.TB, a
 	}
 }
 
-// Step 4: the laptop's agent commits and pushes with its bundled git. No index covers the push yet, and the phone's
-// next search reads the file.
+// Step 4: the laptop's agent commits and pushes with its bundled git. The phone's next search reads the file, whether an
+// index covers the push by then or none does.
 func (self *userFind4Journey) changeGit(ctx context.Context, t testing.TB) {
 	t.Helper()
 	code, file := self.code, userBot1CloneDir+"/"+userFindCodePath
-	first, second := "The gate opens on Monday.\n", "The gate opens on Monday.\nIts "+userFindLaunch+" is an hour.\n"
+	first, second := "The gate opens on Monday.\nAsk for its "+userFindLaunch+".\n", "The gate opens on Monday.\nIts "+userFindLaunch+" is an hour.\n"
 	commit := func(content string, before ...*userFindCall) []*userFindCall {
 		calls := []*userFindCall{{name: "write", writes: true, args: map[string]any{"path": file, "content": content}}}
 		calls = append(calls, before...)

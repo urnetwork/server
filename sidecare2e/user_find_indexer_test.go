@@ -483,7 +483,12 @@ func (self *userFind2Journey) loseIndexers(ctx context.Context, t testing.TB) {
 		t.Fatalf("with no indexer the phone's own download shows %s", alone)
 	}
 	for name, hit := range alone.hits {
-		if hit.By != "" || hit.State != sdk.SidecarSearchHitConfirmed {
+		// the phone holds the text of the file Dana opened, and a mail's subject alone
+		state := sdk.SidecarSearchHitConfirmed
+		if name == userFindWinterPath {
+			state = sdk.SidecarSearchHitVerified
+		}
+		if hit.By != "" || hit.State != state {
 			t.Fatalf("the phone's own search shows %q as %+v", name, hit)
 		}
 	}
@@ -772,7 +777,7 @@ func runUserFind2Lies(t *testing.T, run *userVariantRun) {
 		// a lie: the match is left out of an answer that says every file was checked
 		indexer.lie(userFindLieHide)
 		kept := look(sdk.SidecarSearchScopeAll, userFindWord)
-		if hit := kept.hits[userFindGatePath]; hit == nil || hit.State != sdk.SidecarSearchHitConfirmed || hit.By != "" {
+		if hit := kept.hits[userFindGatePath]; hit == nil || hit.State != sdk.SidecarSearchHitVerified || hit.By != "" {
 			t.Fatalf("the hit the indexer hid is %+v of %s", hit, kept)
 		}
 		named(sidecar.SidecarSearchAlarmOmission)
