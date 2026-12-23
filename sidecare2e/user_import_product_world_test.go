@@ -34,6 +34,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/urnetwork/sidecar"
