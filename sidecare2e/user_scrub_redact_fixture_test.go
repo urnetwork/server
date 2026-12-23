@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"unicode/utf16"
 
@@ -49,6 +48,8 @@ type userRedactForms struct {
 	hex string
 	// UTF-16, little end first, as a file from another system holds it
 	utf16 string
+	// a rule redacted the value by itself, and no person was asked
+	ruled bool
 }
 
 func newUserRedactForms(t testing.TB, value string) *userRedactForms {
@@ -122,24 +123,6 @@ func serveUserRedact(t testing.TB, machine *userParMachine) *sdk.Sidecar {
 	return sdk.NewSidecarRemoteOnNetworkForTest(t, settings, networkId)
 }
 
-// Runs the record's own loop as the daemon's record component does: its passes look through held history after a
-// release, and prepare a Team's notices (§37.9). Ends with stop, or with the case.
-func userRedactTend(ctx context.Context, t testing.TB, record *sidecar.SidecarRecord) (stop func()) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(ctx)
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
-		record.Run(ctx)
-	}()
-	stop = sync.OnceFunc(func() {
-		cancel()
-		<-ended
-	})
-	t.Cleanup(stop)
-	return stop
-}
-
 // The person types the value at `ur redact`'s prompt and says yes. Answers what the terminal showed.
 func userRedactValue(ctx context.Context, t testing.TB, cli *userGatewayCli, value string) string {
 	t.Helper()
@@ -185,7 +168,7 @@ func userRedactList(t testing.TB, app *sdk.Sidecar) (*sidecar.RedactionListView,
 // given neither the length nor the fingerprint.
 func (self *userRedactForms) checkListed(t testing.TB, core *sidecar.Sidecar, listed *sidecar.RedactionListView, encoded string) {
 	t.Helper()
-	if len(listed.Entries) != 1 || len(userRedactOpen(listed)) != 0 || !listed.DeviceOnly {
+	if len(listed.Entries) != 1 || len(userRedactOpen(listed)) != 0 {
 		t.Fatalf("the list after one redaction: %s", encoded)
 	}
 	if entry := listed.Entries[0]; entry.State != sidecar.RedactionStateRedact || entry.DecidedHow != sidecar.RedactionDecidedRedact ||

@@ -158,6 +158,10 @@ func (self *userRedactForms) held(ctx context.Context, t testing.TB, record *sid
 func (self *userRedactForms) checkReplaced(ctx context.Context, t testing.TB, where string, record *sidecar.SidecarRecord, vaultId sidecar.Id,
 	signed map[sidecar.Id][]byte, marker string, files ...string) {
 	t.Helper()
+	source := sidecar.RecordSourceApprover
+	if self.ruled {
+		source = sidecar.RecordSourceObserved
+	}
 	erased, found := map[sidecar.Id]bool{}, 0
 	for _, entry := range userRedactEntries(ctx, t, record.Reader(), vaultId) {
 		if held := self.in(string(entry.Opened)); len(held) != 0 {
@@ -187,7 +191,7 @@ func (self *userRedactForms) checkReplaced(ctx context.Context, t testing.TB, wh
 		if !bytes.Equal(entry.SignedBytes, before) {
 			t.Errorf("a rewritten %s on %s has another header than its writer signed", entry.Kind(), where)
 		}
-		if entry.State != sidecar.RecordEntryRedacted || entry.Redacted == nil || entry.Redacted.Source != sidecar.RecordSourceApprover {
+		if entry.State != sidecar.RecordEntryRedacted || entry.Redacted == nil || entry.Redacted.Source != source {
 			t.Errorf("a %s that held the value reads %s on %s, by %+v", entry.Kind(), entry.State, where, entry.Redacted)
 			continue
 		}
@@ -690,7 +694,7 @@ func TestE2eUserScrub5Devices(t *testing.T) {
 // terminals before its console opened. Dana redacts it on her phone: it leaves both consoles and their own scrollback,
 // the desktop's app and the phone draw the run again, and nothing clears a terminal's history. A console that was closed
 // meanwhile never paints it. TestE2eUserScrub12Laptop holds what the terminal says of the places ur cannot reach.
-func TestE2eUserScrub12Devices(t *testing.T) {
+func TestE2eUserScrub12(t *testing.T) {
 	const name = "closing"
 	args := &userParDeskArgs{Who: "dana", Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)}, Device: userRedactSharing}
 	withUserParDesk(t, "SCRUB-12", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
