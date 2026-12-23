@@ -153,6 +153,10 @@ func (self *bw6Team) addIndexer(ctx context.Context, t testing.TB, name string) 
 	if _, err := self.World.InstallApprovalGate(ctx, device); err != nil {
 		t.Fatal(err)
 	}
+	// it looks for the Team's addresses as its mail starts, and next only after its long CheckInterval
+	if _, err := worldKeysAwaitGeneration(ctx, device, self.mailConfigRepo(t), 1, defaultWorldKeysSettings()); err != nil {
+		t.Fatalf("%s cannot read the Team's addresses: %v", name, err)
+	}
 	if indexer.mail, err = self.World.StartMail(ctx, device, true, self.indexerMail); err != nil {
 		t.Fatalf("start %s's mail: %v", name, err)
 	}
@@ -161,6 +165,22 @@ func (self *bw6Team) addIndexer(ctx context.Context, t testing.TB, name string) 
 	}
 	self.indexers = append(self.indexers, indexer)
 	return indexer
+}
+
+// The repo of the Team's mail settings, its members' addresses among them.
+func (self *bw6Team) mailConfigRepo(t testing.TB) sidecar.Id {
+	t.Helper()
+	acl, err := self.Owner.Follower().VerifiedState().Acl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, repoId := range acl.RepoIds() {
+		if acl.Repo(repoId).GetKind() == protocol.RepoKind_REPO_KIND_MAILCFG {
+			return repoId
+		}
+	}
+	t.Fatal("the Team has no repo of mail settings")
+	return sidecar.Id{}
 }
 
 // A sidecar of tag's, which is nobody's own device. adjust, where set, changes its settings before it starts.
