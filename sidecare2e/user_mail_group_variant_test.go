@@ -222,7 +222,8 @@ func (self *userMail5Team) openTeam(ctx context.Context, t testing.TB, receiverC
 	self.named(self.Laptop.Binding.SidecarId, "Ana's laptop")
 	self.signed("Ana's computer", "sidecar_admit")
 	enableUserMailOnLaptop(ctx, t, self.Laptop)
-	self.signed("Ana's laptop", "repo_create(mailcfg)", "repo_create(vault)", "repo_create(mailbox)")
+	// the shared close knows the vault a member's app makes by itself, wherever it lands
+	self.signed("Ana's laptop", "repo_create(mailcfg)", "repo_create(mailbox)")
 
 	// her phone comes once her vault stands, where the laptop's requests to her are kept
 	self.openPhone(ctx, t, self.Ana)
@@ -341,7 +342,7 @@ func (self *userMail5Team) join(ctx context.Context, t testing.TB, name string) 
 	person.Phone.takeActs(ctx, t)
 	person.Phone.Mail(ctx, t)
 	person.Address = makeUserStart1Address(ctx, t, person.Phone.app, name)
-	self.signed(person.Name+"'s phone", "repo_create(vault)", "repo_create(mailbox)")
+	self.signed(person.Name+"'s phone", "repo_create(mailbox)")
 	return person
 }
 
