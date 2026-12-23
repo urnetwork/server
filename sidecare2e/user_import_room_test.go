@@ -178,6 +178,27 @@ func (self *userImportRoomGuest) Install(ctx context.Context, request *sidecar.P
 	if _, err := self.room.exec(ctx, request.Environment, request.Command...); err != nil {
 		return err
 	}
+	// the product's own placing, as its rooms do it once `ur install` has run
+	target := func(name string) string {
+		if name == "managed-settings.json" {
+			return self.room.path("etc/claude-code/" + name)
+		}
+		return self.room.path("home/" + name)
+	}
+	hooks := &sidecar.ProgramImportHookPlacing{Harness: request.Command[2], Home: "/home/agent", Workspace: request.Workspace, Items: request.Items,
+		Pack: func(name string) ([]byte, error) { return os.ReadFile(self.room.path("work/pack/" + name)) },
+		Read: func(name string) ([]byte, error) {
+			data, err := os.ReadFile(target(name))
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil, nil
+			}
+			return data, err
+		},
+		Write: func(name string, data []byte) error { return writeUserImportRoomFile(target(name), data, 0o600) },
+	}
+	if err := hooks.Place(); err != nil {
+		return err
+	}
 	self.room.stateLock.Lock()
 	defer self.room.stateLock.Unlock()
 	self.room.install, self.room.trust = request, maps.Clone(request.Trust)
@@ -230,7 +251,7 @@ func (self *userImportRoom) place(item sidecar.ProgramImportItem, items []sideca
 		}
 		return os.CopyFS(self.path(claude+"plugins/"+name), os.DirFS(source))
 	case "hooks":
-		// its entries are in the managed settings the trust carries
+		// placed beside sidecar's own once `ur install` has run
 		return nil
 	case "server":
 		return self.placeServer(item)
