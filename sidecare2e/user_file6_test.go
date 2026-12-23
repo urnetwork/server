@@ -116,6 +116,21 @@ func (self *userFile6Team) letIn(ctx context.Context, t testing.TB, repoId sidec
 	}
 }
 
+// Waits until network's devices hold the key the team's owner writes the repo with now. One that lost the repo and got
+// it back still holds the key from before, which opens nothing saved while it was out.
+func (self *userFile6Team) awaitNewestKey(ctx context.Context, t testing.TB, network *WorldNetwork, repoId sidecar.Id) {
+	t.Helper()
+	newest, err := self.owner.Gkm.CurrentRepoKey(ctx, repoId)
+	if err != nil {
+		t.Fatalf("the key the team's owner writes the repo with: %v", err)
+	}
+	for _, device := range network.Clients {
+		if _, err := worldKeysAwaitGeneration(ctx, device, repoId, newest.Generation(), defaultWorldKeysSettings()); err != nil {
+			t.Fatalf("a repo Dana reads again: %v", err)
+		}
+	}
+}
+
 // A link shows its file to its reader alone, whoever holds the words it stands on.
 func TestE2eUserFile6(t *testing.T) {
 	var acme *userFile6Team
@@ -204,7 +219,7 @@ func TestE2eUserFile6(t *testing.T) {
 			t.Errorf("Dana's laptop knows %v of the repo she can't read", userFoundPaths(kept))
 		}
 		acme.letIn(ctx, t, hr.id, acme.dana, true, desk.core, reach.phone.app.Core())
-		awaitWorldRepoKeys(t, ctx, reach.World, reach.network, hr.id)
+		acme.awaitNewestKey(ctx, t, reach.network, hr.id)
 		if card := userFileCard(t, reach, tap); card.Path != salaries || card.ReadOnly == userFile6Closed {
 			t.Errorf("Dana reads the repo again, and her mention shows %+v", card)
 		}
@@ -257,6 +272,8 @@ func startUserFile6Program(ctx context.Context, t testing.TB, reach *userFileRea
 		t.Fatalf("Dana's app did not open her program's run: %v", err)
 	}
 	desk.prompt(ctx, agent, userFile6Mention)
+	reach.closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
+	reach.closing.Screens().Says("laptop", "the app's view of the runs", "It fits the budget.")
 	if err := desk.record.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}

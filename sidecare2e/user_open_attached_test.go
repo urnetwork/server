@@ -285,6 +285,9 @@ func open7DraftTitle(path string) string {
 	return string(title)
 }
 
+// What a finished session leaves of its repository: the notes that differ from what Dana last committed.
+const open7Uncommitted = "main: 1 file not committed"
+
 // OPEN-7, step 4: Dana has the notes open in place in her own editor when her Claude Code session writes them. Nothing
 // can hold that write, so her daemon keeps it, and offers it once her editor closes over it.
 func TestE2eUserOpen7Attached(t *testing.T) {
@@ -332,7 +335,7 @@ func TestE2eUserOpen7Attached(t *testing.T) {
 		claude.session.finish(t)
 
 		laptop.decide(t, sidecar.ThreadDrop, draft.Id)
-		laptop.awaitWork(ctx, t, stack, 0)
+		open6LeftAs(t, laptop.awaitWork(ctx, t, stack, 1), open7Uncommitted)
 		claude.session.close(t)
 		place.private(t, "Three desks for the new studio.", "Four desks for the new studio.")
 		place.privateUnshown(t, "Three rooms on the north side.", "the session wrote it, and Dana kept that version as a draft she did not open")
@@ -385,10 +388,12 @@ func TestE2eUserOpen8Attached(t *testing.T) {
 			t.Errorf("the session was told of one save twice: %q", again)
 		}
 
-		// 5: its run is restored, and her save stays
+		// 5: its run is restored, and her save stays: a change of another's where the folder's scan saw it by then, else one
+		// made since
 		preview := claude.restore(t, map[string]any{"run_id": runId.String(), "dry_run": true})
 		if preview.Status != "preview" || len(preview.Diff) != 1 || preview.Diff[0].Path != open8PlanPath || preview.Diff[0].To.Kind != "absent" ||
-			len(preview.Conflicts) != 1 || preview.Conflicts[0].Path != open6Path || preview.Conflicts[0].Reason != mcp.RestoreReasonForeign {
+			len(preview.Conflicts) != 1 || preview.Conflicts[0].Path != open6Path ||
+			!slices.Contains([]string{mcp.RestoreReasonForeign, mcp.RestoreReasonChangedSince}, preview.Conflicts[0].Reason) {
 			t.Errorf("the restore of the session's run would change %+v", preview)
 		}
 		applied := claude.restore(t, map[string]any{"run_id": runId.String(), "dry_run": false, "preview_id": preview.PreviewId})
@@ -400,7 +405,7 @@ func TestE2eUserOpen8Attached(t *testing.T) {
 			t.Errorf("the restore left the session's own file: %v", err)
 		}
 		claude.session.finish(t)
-		laptop.awaitWork(ctx, t, stack, 0)
+		open6LeftAs(t, laptop.awaitWork(ctx, t, stack, 1), open7Uncommitted)
 		claude.session.close(t)
 
 		place.private(t, "Three desks for the new studio.", "Four desks for the new studio.", "Three rooms on the north side.")

@@ -333,15 +333,21 @@ func (self *rec6World) tainted(run *inst1Run) (bool, error) {
 }
 
 // The one run of an ended session once the phone reads it whole: its harness, its prompts and each call once. A session
-// that found its configuration changed is tainted by it and says so; any other is not.
+// that found its configuration changed is tainted by it and says so. One that started with the folder's open threads as
+// context is tainted by that text, with no gap (DESIGN-COMPUTE §36.14). Any other is not.
 func (self *rec6World) AwaitWindow(ctx context.Context, t testing.TB, window *rec6Window, changed bool) *inst1Run {
 	t.Helper()
 	waitCtx, cancel := context.WithTimeout(ctx, self.Settings.ArriveTimeout)
 	defer cancel()
 	gaps := slices.Clone(window.harness.gaps)
+	if len(window.calls) == 0 {
+		// a session with no call has none without an id
+		gaps = slices.DeleteFunc(gaps, func(gap string) bool { return gap == sidecar.RecordCoverageGapNoToolId })
+	}
 	if changed {
 		gaps = append(gaps, inst1GapConfigChanged)
 	}
+	taints := changed || len(window.opened.Printed) != 0
 	slices.Sort(gaps)
 	calls := slices.Sorted(slices.Values(window.calls))
 	var found *inst1Run
@@ -370,8 +376,8 @@ func (self *rec6World) AwaitWindow(ctx context.Context, t testing.TB, window *re
 		}
 		if window.harness.wire.end == nil && len(found.Covered) == 0 {
 			// no hook tells ur the session ended, so its coverage waits for the run to fall idle
-			if tainted != changed {
-				return fmt.Errorf("the run is tainted %t, not %t: %+v", tainted, changed, found)
+			if tainted != taints {
+				return fmt.Errorf("the run is tainted %t, not %t: %+v", tainted, taints, found)
 			}
 			return nil
 		}
@@ -379,8 +385,8 @@ func (self *rec6World) AwaitWindow(ctx context.Context, t testing.TB, window *re
 			!slices.Equal(slices.Sorted(slices.Values(found.Gaps)), gaps) {
 			return fmt.Errorf("the phone reads the coverage of %+v, not the gaps %v", found, gaps)
 		}
-		if changed && !tainted || !changed && len(gaps) == 0 && tainted {
-			return fmt.Errorf("the run is tainted %t with the gaps %v", tainted, gaps)
+		if taints && !tainted || !taints && len(gaps) == 0 && tainted {
+			return fmt.Errorf("the run is tainted %t with the gaps %v and the context %q", tainted, gaps, window.opened.Printed)
 		}
 		return nil
 	}); err != nil {
@@ -717,7 +723,7 @@ func TestE2eUserRec6(t *testing.T) {
 		count := strconv.Itoa(len(world.skills))
 		for _, line := range []string{
 			"skills:     claude in your own files, " + strconv.Itoa(len(world.skills)-1) + " installed (",
-			", changed (" + rec6EditedSkill + ")",
+			", differs from this release (" + rec6EditedSkill + ")",
 			"skills:     codex in your own files, " + count + " installed (",
 			"skills:     grok in your own files, " + count + " installed (",
 			"skills:     agy in your own files at ~/.agents/skills, " + count + " installed (",

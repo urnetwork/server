@@ -256,7 +256,12 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 		}
 		benPhone := openUserSdkPhoneWithApp(ctx, t, space, strings.TrimPrefix(benMember.Root, "Bearer "), func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings,
-				func(core *sidecar.SidecarSettings) { core.Clock = bensClock })
+				func(core *sidecar.SidecarSettings) {
+					core.Clock = bensClock
+					// it asks every device of acme's, and again soon: only the sdk's apps answer here
+					protocol := core.ProtocolSettings
+					protocol.HeadCheckInterval, protocol.HeadCheckRoundPeerCount, protocol.HeadCheckRoundOtherMemberCount = 10*time.Second, 8, 8
+				})
 			if err != nil {
 				t.Fatalf("open Ben's app: %v", err)
 			}
@@ -310,12 +315,20 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 		evsservice.SwitchGateOffForTest(true)
 		defer evsservice.SwitchGateOffForTest(false)
 		lostId := tablet.Sidecar().Identity().SidecarId
-		if _, err := team.RevokeDevice(ctx, ana, tablet, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST); err != nil {
+		removed, err := team.RevokeDevice(ctx, ana, tablet, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST)
+		if err != nil {
 			t.Fatalf("remove Ana's tablet: %v", err)
 		}
-		key, err := worldKeysAwaitGeneration(ctx, ana, repoId, oldKey.Generation()+1, defaultWorldKeysSettings())
+		if _, err := ana.Follower().Client().WaitFor(ctx, removed.GetVersion()); err != nil {
+			t.Fatalf("Ana's laptop does not hold the removal: %v", err)
+		}
+		key, err := ana.Gkm.RotateRepo(ctx, repoId)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("Ana's laptop makes no new key: %v", err)
+		}
+		if key.Generation() != oldKey.Generation()+1 || key.Cause() != sidecar.GkmCauseRemove || key.Auth().GetVersion() < removed.GetVersion() {
+			t.Fatalf("Ana's laptop makes key %d for cause %d at %d, not one that leaves the tablet out at %d",
+				key.Generation(), key.Cause(), key.Auth().GetVersion(), removed.GetVersion())
 		}
 		if err := core.ConfigFollower().Client().CatchUp(ctx); err != nil {
 			t.Fatalf("Ben's phone asks api for the rest of the log: %v", err)

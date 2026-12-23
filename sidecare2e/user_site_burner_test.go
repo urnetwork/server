@@ -386,8 +386,8 @@ func TestE2eUserSite6Community(t *testing.T) {
 	})
 }
 
-// Opens Sam's Community network: the NAS that holds its store and takes its mail, then his phone and his laptop on that
-// store. The NAS runs the desktop app (user_mail_store_test.go says why no stock one takes mail here), the laptop `ur`.
+// Opens Sam's Community network: the NAS that holds its store, in storage format 2 by his choice, and takes its mail,
+// then his phone and his laptop on that store. The NAS runs the desktop app (user_mail_store_test.go says why no stock one takes mail here), the laptop `ur`.
 func (self *site6Sam) openCommunity(ctx context.Context, t testing.TB) *userMailStore {
 	t.Helper()
 	world := self.world
@@ -400,6 +400,10 @@ func (self *site6Sam) openCommunity(ctx context.Context, t testing.TB) *userMail
 		t.Fatal("Sam has no mailbox")
 	}
 	self.home, self.mail, self.mailbox = nas.home.laptop, nas.home.mail, mailbox
+	// mail is indexed in storage format 2 alone, which a held store takes once its holder says so, and a page that only
+	// reads the mailbox finds nothing without an index (DESIGN 11.14, 18.8)
+	turnOnUserIslandFormat2(ctx, t, nas.keeper.app, false, false)
+	awaitUserFormat2(ctx, t, "Sam's NAS", nas.keeper.app.Core())
 
 	world.Settings.OpenApp = nil
 	phone := world.NewPhone(ctx, t)
@@ -730,7 +734,14 @@ func (self *site6Sam) state(ctx context.Context, t testing.TB) *sidecar.ConfigSt
 	} else {
 		config = self.world.Phone.app.Core().ConfigFollower().Client()
 	}
-	if err := config.CatchUp(ctx); err != nil {
+	// a holder that has just started again is offline to the phone until the phone's next dial
+	if err := s5Wait(ctx, func() error {
+		err := config.CatchUp(ctx)
+		if _, away := sidecar.EvsHolderOfflineOf(err); err != nil && !away {
+			t.Fatal(err)
+		}
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	return config.State()

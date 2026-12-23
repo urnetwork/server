@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -60,6 +61,7 @@ func openUserFindMeteredApp(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 
 func runUserFind2(t *testing.T, run *userVariantRun) {
 	t.Helper()
+	closing := newCaseClose(t, "FIND-2", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultUserFindSettings()
@@ -90,6 +92,11 @@ func runUserFind2(t *testing.T, run *userVariantRun) {
 			}
 		}
 		world.privacy.Check(ctx, t)
+		closing.Screens().Says(userVariantPhone, "an opened hit", userFindOldTitle)
+		closing.Screens().Says(userFindSamDevice, "an opened hit", userFindOldTitle)
+		world.finish(ctx, t, closing, &userFindClose{
+			repos: []*userFindRepo{journey.farm}, natives: slices.Collect(maps.Values(journey.indexers)), statements: userFindStatements(run, "farm"),
+		})
 		run.Complete()
 	})
 }
@@ -167,8 +174,8 @@ func (self *userFind2Journey) fillArchive(ctx context.Context, t testing.TB) {
 	recentText := "Orchard rows planted in spring.\n"
 	old, recent := writeUserFindArchive(ctx, t, self.desk.core, evs, self.farm.id, self.oldText, recentText)
 	self.old = old
-	self.farm.files[userFindWinterPath], self.farm.versions[userFindWinterPath] = self.oldText, old.Version
-	self.farm.files[userFindSpringPath], self.farm.versions[userFindSpringPath] = recentText, recent.Version
+	self.farm.took(userFindDeskName, userFindWinterPath, self.oldText, old.Version)
+	self.farm.took(userFindDeskName, userFindSpringPath, recentText, recent.Version)
 
 	at := time.Now().UTC().Truncate(time.Second).Add(-userFindOldAge)
 	message := "From: Orchard supply <bills@supply.example>\r\nTo: Dana <" + address + ">\r\nSubject: " + userFindOldSubject + "\r\nDate: " + at.Format(time.RFC1123Z) +
@@ -180,7 +187,7 @@ func (self *userFind2Journey) fillArchive(ctx context.Context, t testing.TB) {
 	}
 
 	userVariantResult(ctx, t, "sync the phone's recent index", func(callback sdk.SidecarResultCallback) { search.RunBackgroundSync(20_000, callback) })
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		for _, repoId := range []*sdk.Id{self.farm.sdkId, mailboxId} {
 			if status := search.GetStatus(repoId); status == nil || !status.IndexOn || status.AllCachedByteCount != 0 || status.AllMissingByteCount == 0 {
 				return fmt.Errorf("its index of %s shows %+v", repoId, status)
@@ -206,7 +213,7 @@ func (self *userFind2Journey) designateIndexers(ctx context.Context, t testing.T
 		self.indexers[native.Binding.SidecarId.String()] = native
 	}
 	for id, native := range self.indexers {
-		if err := s5Wait(ctx, func() error {
+		if err := waitUserFind(ctx, t, func() error {
 			words, err := native.run(ctx, "indexer", "ls")
 			if err != nil {
 				return err
@@ -235,7 +242,7 @@ func (self *userFind2Journey) designateIndexers(ctx context.Context, t testing.T
 		}
 	}
 	search := self.phone.app.GetSearch()
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		listed := search.GetIndexers()
 		for index := range listed.Len() {
 			indexer := listed.Get(index)
@@ -349,6 +356,14 @@ func (self *userFind2Journey) checkAnswered(t testing.TB, what string, found *us
 // Step 1: Dana types, and nothing leaves her phone. She taps Search older mail, and an indexer answers.
 func (self *userFind2Journey) searchOlder(ctx context.Context, t testing.TB) {
 	t.Helper()
+	// an index's round the archive's own push asked for is no part of typing
+	awaitUserFindStill(ctx, t, func() int {
+		total := 0
+		for _, count := range self.evsRequests() {
+			total += count
+		}
+		return total
+	})
 	before := self.evsRequests()
 	for length := 3; length <= len(userFindWord); length += 1 {
 		typed := searchUserFindRemote(ctx, t, self.phone.app, &sdk.SidecarSearchQuery{
@@ -380,6 +395,8 @@ func (self *userFind2Journey) searchOlder(ctx context.Context, t testing.TB) {
 	}
 	if file := userFindRead(ctx, t, self.phone.app.GetEvs(), hit.RepoId, hit.Path, hit.Version); string(file.Data) != self.oldText {
 		t.Fatalf("the phone opened the older file as %q", file.Data)
+	} else {
+		showUserFind(userVariantPhone, "an opened hit", string(file.Data))
 	}
 
 	// the one that answered is killed, and the other answers
@@ -425,6 +442,8 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	settings.Name, settings.OwnerDeviceCount, settings.Tags = "acme", 1, nil
 	settings.SidecarLimits["config_bases_per_min"] = 6000
 	settings.OwnerDeviceSettings = func(_ string, settings *sidecar.SidecarSettings) { settings.Search.RemoteServe = true }
+	// with a directory Sam's note goes there, not in his vault
+	settings.LateDirectory = true
 	team, err := self.World.AddTeamNetwork(ctx, settings)
 	if err != nil {
 		t.Fatalf("open acme: %v", err)
@@ -471,7 +490,7 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		if admitted, known := evs.Format2Gate(); !admitted || !known {
 			return fmt.Errorf("acme's store was not seen to take format 2, which an index needs: admitted %t, known %t", admitted, known)
 		}
@@ -484,17 +503,13 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 
 	// Sam's vault in acme holds a note with the word too
 	core := phone.app.Core()
-	vault, err := core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &sam.MemberId, Confirmed: true})
-	if err != nil {
-		t.Fatalf("make Sam's vault in acme: %v", err)
-	}
-	self.awaitKey(ctx, t, core, vault.RepoId())
+	vaultRepoId := openUserFindVault(ctx, t, core, core.EvsClient(), core.ConfigFollower().Client(), sam.MemberId)
 	record := prepareUserBotFileRecord(ctx, t, core)
 	refs, err := record.Writer().Append(&sidecar.RecordDraft{
 		Kind: sidecar.RecordKindNote, Source: sidecar.RecordSourceAgent, NoSession: true,
 		Body: &protocol.CoordinationBody{Text: "Ask about the orchard lease"},
 	})
-	if err != nil || len(refs) != 1 || refs[0] == nil || refs[0].LogId != vault.RepoId() || refs[0].Spooled {
+	if err != nil || len(refs) != 1 || refs[0] == nil || refs[0].LogId != vaultRepoId || refs[0].Spooled {
 		t.Fatalf("file Sam's note in his vault: %v", err)
 	}
 	if err := record.Land(ctx, refs); err != nil {
@@ -520,7 +535,7 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	vaultId, err := sdk.IdFromBytes(vault.RepoId().Bytes())
+	vaultId, err := sdk.IdFromBytes(vaultRepoId.Bytes())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -531,7 +546,7 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	}
 	userFindRead(ctx, t, phone.app.GetEvs(), repoId, userFindSpringPath, 0)
 	asked := len(self.opened.askedOf())
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		status := search.GetStatus(repoId)
 		if status == nil || !status.IndexOn || status.AllCachedByteCount != 0 || status.AllMissingByteCount == 0 {
 			return fmt.Errorf("its index shows %+v", status)
@@ -563,6 +578,8 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 		}
 		if file := userFindRead(ctx, t, phone.app.GetEvs(), repoId, hit.Path, hit.Version); string(file.Data) != oldText {
 			t.Fatalf("Sam's phone opened the older file as %q", file.Data)
+		} else {
+			showUserFind(userFindSamDevice, "an opened hit", string(file.Data))
 		}
 	}
 	allowed := self.opened.askedOf()[asked:]
@@ -572,7 +589,7 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	if private := more(vaultId); private.progress.Remote == sdk.SidecarSearchRemoteStateAnswered || private.progress.RemoteBy != nil {
 		t.Fatalf("a search of Sam's vault shows %s", private)
 	}
-	if slices.Contains(self.opened.askedOf(), vault.RepoId().String()) {
+	if slices.Contains(self.opened.askedOf(), vaultRepoId.String()) {
 		t.Fatal("Sam's vault was asked of acme's indexer")
 	}
 }
@@ -589,6 +606,7 @@ func designateUserFindIndexer(ctx context.Context, t testing.TB, core *sidecar.S
 // Also: an indexer that holds the text of the files answers for it, then lies. Its answers are the case's.
 func runUserFind2Lies(t *testing.T, run *userVariantRun) {
 	t.Helper()
+	closing := newCaseClose(t, "FIND-2", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, world := newUserFindWorld(t, run, DefaultUserFindSettings())
@@ -626,7 +644,7 @@ func runUserFind2Lies(t *testing.T, run *userVariantRun) {
 
 		// honest: the match is verified by the device that holds its text, and the false one goes
 		var found *userFindRemote
-		if err := s5Wait(ctx, func() error {
+		if err := waitUserFind(ctx, t, func() error {
 			if found = look(sdk.SidecarSearchScopeAll, userFindWord); found.progress.Remote != sdk.SidecarSearchRemoteStateAnswered {
 				return fmt.Errorf("it shows %s", found)
 			}
@@ -643,6 +661,8 @@ func runUserFind2Lies(t *testing.T, run *userVariantRun) {
 		// she opens it: the text holds the word, so nobody is named, now or before the lies below
 		if file := userFindRead(ctx, t, world.phone.app.GetEvs(), farm.sdkId, userFindGatePath, 0); string(file.Data) != farm.files[userFindGatePath] {
 			t.Fatalf("the match opens as %q", file.Data)
+		} else {
+			showUserFind(userVariantPhone, "an opened hit", string(file.Data))
 		}
 		select {
 		case event := <-alarms:
@@ -687,6 +707,8 @@ func runUserFind2Lies(t *testing.T, run *userVariantRun) {
 		named(sidecar.SidecarSearchAlarmMismatch)
 		indexer.checkSizes(t)
 		world.privacy.Check(ctx, t)
+		closing.Screens().Says(userVariantPhone, "an opened hit", "The orchard gate sticks")
+		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{farm}, statements: userFindStatements(run, "farm")})
 		run.Complete()
 	})
 }

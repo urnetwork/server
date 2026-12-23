@@ -19,6 +19,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -261,6 +262,21 @@ func bw6StoredNames(ctx context.Context, t testing.TB, device *bwApp, mailboxId 
 	return names
 }
 
+// A device's evs client, with its component on the device's Sidecar. One with gkm's keys lists it as it makes the client.
+func bw6EvsOf(t testing.TB, device *sidecart3.T3Device) *sidecar.EvsClient {
+	t.Helper()
+	client, err := device.EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if device.Sidecar().EvsClient() == nil {
+		if _, err := device.Sidecar().AddComponent(sidecar.NewEvsComponent(client)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return client
+}
+
 // What the Team's others may read of it: the designated indexer the set alone, by Dana's share; Ana, a member, nothing;
 // an audit reader admitted to the kind the file and not what is in it; and MCP nothing of bw/, on Dana's own device.
 func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6Indexer, last *sidecar.MailBlockPublicationForTest, file *sidecar.MailBlockFileForTest, blocked []string) {
@@ -322,13 +338,7 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 	}
 
 	// The audit reader is let into the kind, and the file has no entry for it.
-	auditEvs, err := audit.EvsClient()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := audit.Sidecar().AddComponent(sidecar.NewEvsComponent(auditEvs)); err != nil {
-		t.Fatal(err)
-	}
+	auditEvs := bw6EvsOf(t, audit)
 	var read *sidecar.MailBlockFileForTest
 	team.await(ctx, t, "the audit reader to read the block set's file", func() error {
 		if !worldEvsAccess(audit, last.Repo).Rights.Has(sidecar.AclEvsRead) {
@@ -367,13 +377,7 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 
 	// An agent on Dana's first device, through MCP.
 	first := team.Owner
-	firstEvs, err := first.EvsClient()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := first.Sidecar().AddComponent(sidecar.NewEvsComponent(firstEvs)); err != nil {
-		t.Fatal(err)
-	}
+	bw6EvsOf(t, first)
 	record := ""
 	for _, stored := range phone.Records(ctx, t) {
 		record = stored.Path

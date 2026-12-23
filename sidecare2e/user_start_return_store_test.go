@@ -16,6 +16,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"google.golang.org/protobuf/proto"
@@ -210,7 +211,13 @@ func runUserStart6Store(t *testing.T, run *userVariantRun, kit *releaseKit, old 
 		home.quiet(ctx, tb, "after the laptop closed")
 
 		// 1. while it is closed a tablet joins and leaves, the notes' key turns twice, the policy changes, a new feature is on
-		oldTabletId := world.AddPhone(ctx, tb).app.Core().Identity().SidecarId
+		oldTablet := world.AddPhone(ctx, tb).app.Core().Identity()
+		oldTabletId := oldTablet.SidecarId
+		// once it is out no contract is signed for it, which the NAS and the phone may find with something left to send it
+		if err := closing.Surprises().Expect("there was still something to send the tablet that left", sidecartest.CaseSurpriseError,
+			`\[s\]`+caseRedisId+`->\[\]\.\.\.`+oldTablet.ClientId.String()+` s\([0-9a-f-]+\) exit could not create contract\.$`, 0, 2); err != nil {
+			tb.Fatal(err)
+		}
 		away := map[string]string{"meeting-1.txt": "Notes of the first meeting Cleo missed\n", "meeting-2.txt": "Notes of the second meeting Cleo missed\n"}
 		first := home.rotateAndWrite(ctx, tb, "meeting-1.txt", away["meeting-1.txt"])
 		home.revoke(ctx, tb, oldTabletId)

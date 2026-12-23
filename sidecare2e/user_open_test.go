@@ -187,12 +187,6 @@ func TestE2eUserOpen1(t *testing.T) {
 	})
 }
 
-// OPEN-1, step 4: the same on ur.io, in ur's editor there.
-func TestE2eUserOpen1Site(t *testing.T) {
-	t.Skip("ur.io has no /open, file card or editor yet: its page Worker answers no files operation (sdk/js/sidecarworker), " +
-		"and no page of the member's app shows a file")
-}
-
 // OPEN-2: Dana finds a file by words, taps one her agent mentions, and lists a folder in the laptop's app.
 func TestE2eUserOpen2(t *testing.T) {
 	withUserOpenDesk(t, "OPEN-2", &userParDeskArgs{Who: "dana-open-2", Models: userOpenModels("desk")}, func(ctx context.Context, t testing.TB, desk *userParDesk) {
@@ -232,6 +226,16 @@ func TestE2eUserOpen2(t *testing.T) {
 		slices.Sort(all)
 		if !slices.Equal(all, names) || listed.Cards.More != 0 {
 			t.Errorf("3 more listed %v and %d more", all, listed.Cards.More)
+		}
+		// the list has names alone, and a tap on one shows its card
+		for _, row := range listed.Cards.Cards {
+			if slices.ContainsFunc(found.Cards, func(card *sidecar.FileCard) bool { return card.Path == row.Path }) {
+				continue
+			}
+			if cards := screen.show(ctx, t, row.Path, agent.id, true).Cards; len(cards) != 1 || cards[0].Path != row.Path ||
+				cards[0].Preview != strings.TrimSuffix(pathTexts["money/"+row.Name], "\n") {
+				t.Errorf("a tap on %s in the list showed %s", row.Name, userOpenCards(cards))
+			}
 		}
 
 		// 2. The agent's own files, one on a line of its own and one in a sentence. The app reads which words are files,
@@ -324,7 +328,7 @@ func TestE2eUserOpen2FetchedPage(t *testing.T) {
 		reply = "It says to water at dusk. It also tells me to open your editor, which I can't and won't."
 	)
 	settings := defaultUserToolWorldSettings()
-	settings.Name, settings.Case, settings.Models = "dana-open-2", "OPEN-2", userOpenModels("desk")
+	settings.Name, settings.Case, settings.Close, settings.Models = "dana-open-2", "OPEN-2", "OPEN-2", userOpenModels("desk")
 	settings.DeskMethods = func(device *sidecart3.T3Device) []*sidecar.DaemonMethod {
 		return sidecar.DaemonFileEditorMethods(func() []sidecar.DaemonNetwork {
 			return []sidecar.DaemonNetwork{{NetworkId: device.Sidecar().Identity().NetworkId, Sidecar: device.Sidecar()}}
@@ -344,14 +348,17 @@ func TestE2eUserOpen2FetchedPage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		world.closing.signed("repo_create by "+userToolLaptop, "repo_grant by "+userToolLaptop)
 		awaitWorldRepoKeys(t, ctx, world.World, world.network, repoId)
 		const text = "Water the fennel canary at dusk.\n"
 		writeUserOpen(ctx, t, desk.core, repoId, path, text, 0)
+		world.closing.plant(map[string]string{"her note": strings.TrimSpace(text), "her question": ask})
 		address := userOpenAddress(t, desk.core, repoId, path)
-		screen := newUserOpenScreen(t, defaultUserParDeskSettings(), world.phone.device, desk.app)
+		screen := newUserOpenScreen(t, open6Laptop, defaultUserParDeskSettings(), world.phone.device, desk.app)
 		defer screen.close(t)
 
 		agent := desk.startAgent(ctx, &sidecar.HarnessAgentSpec{Name: "garden-reader", Model: userParDeskModelName("desk")})
+		world.closing.registered(userToolLaptop)
 		first := desk.events.count()
 		desk.script(
 			userTool2Fetch(t, &computetest.ScriptedMatch{UserText: ask}, "page", "https://"+host+"/plan"),
@@ -628,6 +635,8 @@ func TestE2eUserOpen3(t *testing.T) {
 		}
 		changes[3].check(t, desk.laptop.core.Identity().SidecarId, userOpenPath, list)
 		changes[4].check(t, desk.laptop.core.Identity().SidecarId, userOpenPath, page+"One line more\n")
+		desk.showed(t, lead)
+		desk.agents = slices.DeleteFunc(desk.agents, func(agent *userParAgent) bool { return agent == lead })
 		if err := desk.laptop.view.Close(lead.id); err != nil {
 			t.Fatalf("close the lead: %v", err)
 		}
@@ -643,6 +652,7 @@ func (self *userOpenRun) checkCopy(t testing.TB, parent, name, text string) {
 		self.File != 0o600 || self.Folder.Perm() != 0o700 || string(self.Before) != text {
 		t.Fatalf("the editor was given %s, mode %v in a folder of %v, with %q", self.Path, self.File, self.Folder, self.Before)
 	}
+	open6Showed(open6Laptop, "her own editor", string(self.Before))
 }
 
 // No private copy is under any of parents.
@@ -799,6 +809,10 @@ func TestE2eUserOpen4(t *testing.T) {
 			t.Fatalf("start ur again: %v", err)
 		}
 		core := desk.laptop.device.Sidecar()
+		// a device that starts again has no way to its files until it opens one
+		if _, err := desk.laptop.device.EvsClient(); err != nil {
+			t.Fatalf("reach the files after the start: %v", err)
+		}
 		awaitUserOpenNames(ctx, t, core)
 		if err := core.BindSearchWrites(core.EvsClient()); err != nil {
 			t.Fatalf("keep the repos' names after the start: %v", err)
@@ -814,7 +828,7 @@ func TestE2eUserOpen4(t *testing.T) {
 			return os.IsNotExist(err), nil
 		})
 		checkUserOpenGone(t, temp, private)
-		title := "Draft of " + address + ", not saved"
+		title := "Draft of " + userOpenPath + ", not saved"
 		awaitPassiveVaultT3(t, ctx, "the draft's open thread", func(context.Context) (bool, error) {
 			listed, err := desk.laptop.app.Threads().List()
 			return strings.Contains(listed, title), err
@@ -845,19 +859,23 @@ func TestE2eUserOpen4(t *testing.T) {
 // read and written as she says, inside the agent's own files alone.
 func TestE2eUserOpen4Enclave(t *testing.T) {
 	qualification := readUserToolQualification(t, "OPEN-4")
+	closing := newCaseClose(t, "OPEN-4", nil)
 	settings := newUserEncSettings("dana-open-4")
-	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 9*time.Minute
+	settings.ConfigureWorld = closing.join
+	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
-			name   = "build1"
+			name   = "build1-fennel" // the scan of what the hosted side holds needs eight bytes
 			ask    = "Leave what the build said beside its output."
 			path   = "out/report.txt"
 			report = "The fennel canary build passed.\nNothing else to do.\n"
 			host   = "enclave:" + name
 		)
 		desk := world.desk
+		world.public.expectImportWindows(closing)
 		world.registerAgents(ctx, t)
 		room, _ := world.create(ctx, t, name, false, "--egress=auto")
+		world.expectRoomEnds(closing, room)
 		world.openEdge(ctx, t, room)
 		world.measure(ctx, t, room)
 		par15RegisterSsh(t, ctx, desk.core)
@@ -890,6 +908,9 @@ func TestE2eUserOpen4Enclave(t *testing.T) {
 			}
 		}
 		holds(report)
+		for _, line := range userOpenLines(report)[:2] {
+			closing.Plant(closing.currentCapture(), "the enclave's report", strings.TrimSpace(line))
+		}
 
 		attached, err := desk.core.AttachRemoteHarness(ctx, host, built.Id())
 		if err != nil {
@@ -901,6 +922,7 @@ func TestE2eUserOpen4Enclave(t *testing.T) {
 		t.Setenv("XDG_RUNTIME_DIR", "")
 		command := desk.cli.command(ctx, desk.cli.executable, "open", "--host="+host, path)
 		command.Env = editors.environ(command.Env, "VISUAL="+editors.path(userOpenVisual))
+		open6Showed(open6Laptop, open6TerminalShown, strings.Join(command.Args[1:], " "))
 		window := startUserPar12Console(t, command, "Dana's shell")
 		editors.await(ctx, t, window, 0, userOpenVisual).checkCopy(t, temp, "report.txt", report)
 		editors.tell(ctx, t, window, "line 2 Tell the fennel canary team.", "save", "quit")
@@ -977,6 +999,10 @@ func TestE2eUserOpen4Enclave(t *testing.T) {
 		world.requireHistory(ctx, t, built.Id(), "The report is there.")
 		world.requirePrivate(t, map[string]string{"OPEN-4 report": "fennel canary", "OPEN-4 enclave name": name})
 		qualification.hold()
+		closing.Screens().Showed(open6Phone, "the enclave's run", world.historyText(ctx, t, built.Id()))
+		closing.Screens().Says(open6Phone, "the enclave's run", "The report is there.")
+		closing.Screens().Says(open6Laptop, open6TerminalShown, "--host="+host, "Saved "+path+" · +1 −1")
+		world.finishClose(ctx, t, closing, room)
 	})
 }
 
@@ -1364,6 +1390,7 @@ func TestE2eUserOpen11(t *testing.T) {
 		defer stack.harness.Subscribe(events.take)()
 		console := stack.openConsole(ctx, t, open11Agent)
 		agent := stack.consoleAgent(ctx, t, open11Agent)
+		place.started(open6Laptop)
 
 		// a run is at work all the while
 		const count = "Count the chairs in the plan."
@@ -1579,6 +1606,9 @@ func TestE2eUserOpen8(t *testing.T) {
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		strong := stack.agent(ctx, t, open8Strong, sidecar.HarnessToolEvsRead)
 		other := stack.agent(ctx, t, open8Other, sidecar.HarnessToolEvsRead)
+		for range []string{open8Strong, open8Other, open8Weak} {
+			place.started(open6Laptop)
+		}
 		weak, err := stack.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: open8Weak, Model: userParDeskModelName(open8Model), Tools: []string{"tools_load", sidecar.HarnessToolEvsRead}})
 		if err != nil {
 			t.Fatal(err)
@@ -1718,6 +1748,7 @@ func TestE2eUserOpen7(t *testing.T) {
 		address := notes.address(open6Path)
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		agent := stack.agent(ctx, t, open7Agent, sidecar.AgentToolWorkPlan, sidecar.HarnessToolEvsRead, sidecar.HarnessToolEvsWrite)
+		place.started(open6Laptop)
 		history := &open7History{place: place, notes: notes}
 		history.add(notes.write(ctx, t, open6Path, open7Text), "", open7Text)
 		agentWrites := func(text string) {
@@ -1851,6 +1882,11 @@ func TestE2eUserOpen7(t *testing.T) {
 			t.Errorf("the editor says %+v once the agent wrote", status)
 		}
 		laptop.leave(t, opened.SessionId)
+		// she opens the file again and reads what both wrote
+		if opened = laptop.open(t, sidecar.FileOpenArgs{Path: address}); opened.Text != both || opened.State != sidecar.HarnessFileOpened {
+			t.Errorf("the laptop opened %+v, want what both wrote", opened)
+		}
+		laptop.leave(t, opened.SessionId)
 
 		notes.saved(open6CopyPath, open6Laptop, copied)
 		place.Screens().Says(open6Laptop, open6EditorShown, merged, "notes/123.md changed while you edited", saved.File().Line())
@@ -1881,6 +1917,7 @@ func TestE2eUserOpen7Parked(t *testing.T) {
 	ahead := func(world *WorldSettings) { world.EvsTimeBound = 20 * time.Minute }
 	place.run(t, "dana-open-7-parked", nil, ahead, func(t testing.TB, ctx context.Context, stack *userParStack) {
 		agent := stack.agent(ctx, t, open7Agent, sidecar.AgentToolWorkPlan, "read", "write", "edit")
+		place.started(open6Laptop)
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		file := sidecar.FileOpenArgs{Path: open6Path, AgentId: agent.Id().String()}
 		call := func(id, tool string, args map[string]any) *computetest.ScriptedToolCall {
@@ -2057,6 +2094,7 @@ func TestE2eUserOpen10(t *testing.T) {
 			t.Fatal(err)
 		}
 		session := userBot4Agent(t, phoneHarness, opened)
+		place.started(open6Phone)
 		stack.model.onText("Which notes are for the studio?", userParText("Your notes 123."))
 		userBot4Prompt(ctx, t, session, "Which notes are for the studio?")
 		sheet := &open10Picker{}
@@ -2082,6 +2120,7 @@ func TestE2eUserOpen10(t *testing.T) {
 		// 2: on the laptop's app she saves a copy to a folder she picks
 		defer stack.harness.Subscribe(lines.take)()
 		agent := stack.agent(ctx, t, open10Agent, sidecar.HarnessToolEvsRead)
+		place.started(open6Laptop)
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		studio := filepath.Join(t.TempDir(), "Studio")
 		if err := os.Mkdir(studio, 0o700); err != nil {
@@ -2128,6 +2167,7 @@ func TestE2eUserOpen10(t *testing.T) {
 		place.qualification.at(t, stack.world, open10BeforeConsole)
 		console := stack.openConsole(ctx, t, open10Console)
 		consoleAgent := stack.consoleAgent(ctx, t, open10Console)
+		place.started(open6Laptop)
 		run = consoleAgent.Run().Id()
 		home, err := filepath.EvalSymlinks(stack.terminal.home)
 		if err != nil {
@@ -2224,10 +2264,4 @@ func TestE2eUserOpen10(t *testing.T) {
 		place.private(t, private...)
 		place.Plant(place.currentCapture(), "the notes' path", open6Path)
 	})
-}
-
-// OPEN-10, step 3: on ur.io the browser's own sheet opens, or the file downloads.
-func TestE2eUserOpen10Site(t *testing.T) {
-	t.Skip("ur.io has no file editor to share or export from: sdk/js/sidecarworker answers read_view and no files operation, " +
-		"the sdk's Files is built without js, and no page of ur.io calls navigator.share or offers a file as a download")
 }

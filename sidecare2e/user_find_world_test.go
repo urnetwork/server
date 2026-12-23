@@ -24,18 +24,25 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 // The barrier each file content a device opens passes, its key <sidecar id>:<git blob id>.
 const userFindOpenedBarrier = "evs.reconstruct.opened"
+
+// The longest a FIND case waits for one thing: longer than two rounds of an index, whose pushes a minute apart land in
+// one, and short enough that the case ends by itself.
+const userFindWaitTimeout = 150 * time.Second
+
+// How many hits one page of an app's search shows.
+const userFindPageSize = 50
 
 // The barrier each search request passes before it goes to an indexer, its key the first repo it names.
 const userFindAskedBarrier = "search.remote.asked"
@@ -43,53 +50,33 @@ const userFindAskedBarrier = "search.remote.asked"
 // How ur rg ends a search with no match, after ripgrep's own empty output.
 const userFindNoMatch = "exit 1 (no match)\n"
 
-// The contents the devices of this process opened, in order, and the repos they asked an indexer about. Safe for
-// concurrent use.
+// The contents the devices of this process opened, in order, and the repos they asked an indexer about, by the barriers
+// the world's own driver saw them pass. Safe for concurrent use.
 type userFindOpened struct {
-	stateLock sync.Mutex
-	keys      []string
-	asked     []string
+	barriers *sidecartest.BarrierDriver
 }
 
-// Watches every device of this process until the test ends.
-func watchUserFindOpened(t testing.TB) *userFindOpened {
-	t.Helper()
-	self := &userFindOpened{}
-	sidecar.SetTestHooks(&sidecar.TestHooks{Barrier: func(name string, key string) {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		switch name {
-		case userFindOpenedBarrier:
-			self.keys = append(self.keys, key)
-		case userFindAskedBarrier:
-			self.asked = append(self.asked, key)
+func (self *userFindOpened) keysAt(barrier string) []string {
+	keys := []string{}
+	for _, event := range self.barriers.Trace() {
+		if event.Kind == sidecartest.BarrierPassed && event.Name == barrier {
+			keys = append(keys, event.Key)
 		}
-	}})
-	t.Cleanup(func() { sidecar.SetTestHooks(nil) })
-	return self
+	}
+	return keys
 }
 
 // The first repo of each request to an indexer so far.
-func (self *userFindOpened) askedOf() []string {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return slices.Clone(self.asked)
-}
+func (self *userFindOpened) askedOf() []string { return self.keysAt(userFindAskedBarrier) }
 
 // Where the contents opened from now on begin.
-func (self *userFindOpened) mark() int {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return len(self.keys)
-}
+func (self *userFindOpened) mark() int { return len(self.keysAt(userFindOpenedBarrier)) }
 
 // Whether core's device opened content since mark.
 func (self *userFindOpened) has(core *sidecar.Sidecar, mark int, content string) bool {
 	header := fmt.Sprintf("blob %d\x00", len(content))
 	oid := sha1.Sum([]byte(header + content))
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return slices.Contains(self.keys[mark:], core.Identity().SidecarId.String()+":"+hex.EncodeToString(oid[:]))
+	return slices.Contains(self.keysAt(userFindOpenedBarrier)[mark:], core.Identity().SidecarId.String()+":"+hex.EncodeToString(oid[:]))
 }
 
 // Dana's devices for a case where an agent on each searches.
@@ -111,8 +98,10 @@ type userFindWorld struct {
 // One agent in one of Dana's apps, whose every prompt is a script of tool calls.
 type userFindAgent struct {
 	*userToolStation
-	name  string
-	agent sidecar.HarnessAgent
+	name string
+	// what the case's close calls the app the agent runs in
+	device string
+	agent  sidecar.HarnessAgent
 	// the prompts Dana sent it
 	promptCount int
 }
@@ -151,7 +140,7 @@ type userFindSettings struct {
 }
 
 func DefaultUserFindSettings() *userFindSettings {
-	return &userFindSettings{Timeout: 9 * time.Minute}
+	return &userFindSettings{Timeout: 6 * time.Minute}
 }
 
 // Opens the variant's world with an agent on the laptop and one on the phone.
@@ -164,7 +153,7 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 	if _, err := exec.LookPath("rg"); err != nil {
 		t.Skip("requires ripgrep, the oracle of every rg call")
 	}
-	self := &userFindWorld{run: run, privacy: newUserVariantPrivacy(t), opened: watchUserFindOpened(t), git: git}
+	self := &userFindWorld{run: run, privacy: newUserVariantPrivacy(t), git: git}
 	sidecar.UseInferReleaseManifestForTest(t, newUserBotFileModel(t, nil).Manifest())
 	name := settings.Variant
 	if name == "" {
@@ -178,6 +167,7 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 	} else {
 		self.userVariantWorld = newUserVariantWorld(t, variant)
 	}
+	self.opened = &userFindOpened{barriers: self.World.T3().Net().Barriers()}
 	ctx, cancel := self.World.StepContext(t.Context(), settings.Timeout)
 	t.Cleanup(cancel)
 	version, err := exec.CommandContext(ctx, "rg", "--version").Output()
@@ -188,22 +178,16 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 	t.Logf("the oracle is %s", self.oracle)
 
 	deskPhone := self.AddPhone(ctx, t)
-	memberId := self.Network.MemberId()
-	vault, err := self.Phone.app.Core().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
-		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true,
-	})
-	if err != nil {
-		t.Fatalf("make Dana's vault: %v", err)
-	}
-	self.vaultId = vault.RepoId()
+	owner := self.Phone.app.Core()
+	self.vaultId = openUserFindVault(ctx, t, owner, owner.EvsClient(), owner.ConfigFollower().Client(), self.Network.MemberId())
 	for _, app := range []*sdk.Sidecar{deskPhone.app, self.Phone.app} {
-		self.awaitKey(ctx, t, app.Core(), vault.RepoId())
+		self.awaitKey(ctx, t, app.Core(), self.vaultId)
 		// Dana has the app open, on Wi-Fi and power
 		app.GetSearch().SetConditions(true, true, false)
 		app.GetSearch().SetForeground(true)
 	}
-	self.desk = openUserFindAgent(ctx, t, "laptop", deskPhone.app, false)
-	self.phone = openUserFindAgent(ctx, t, "phone", self.Phone.app, true)
+	self.desk = openUserFindAgent(ctx, t, "laptop", userFindDeskName, deskPhone.app, false)
+	self.phone = openUserFindAgent(ctx, t, "phone", userVariantPhone, self.Phone.app, true)
 	return ctx, self
 }
 
@@ -232,7 +216,7 @@ func (self *userFindWorld) loseStore(ctx context.Context, t testing.TB, repo *us
 		before := cut()
 		self.Ingress.SetOffline(userVariantPhone, true)
 		check()
-		if err := s5Wait(ctx, func() error {
+		if err := waitUserFind(ctx, t, func() error {
 			if cut() == before {
 				return errors.New("no app has asked for anything")
 			}
@@ -250,7 +234,7 @@ func (self *userFindWorld) loseStore(ctx context.Context, t testing.TB, repo *us
 func (self *userFindWorld) awaitOnline(ctx context.Context, t testing.TB, repo *userFindRepo) {
 	t.Helper()
 	for _, agent := range []*userFindAgent{self.phone, self.desk} {
-		if err := s5Wait(ctx, func() error {
+		if err := waitUserFind(ctx, t, func() error {
 			_, err := agent.core.EvsClient().Repo(repo.id).List(ctx, &sidecar.EvsReadArgs{Fresh: true, NoWait: true})
 			return err
 		}); err != nil {
@@ -283,11 +267,11 @@ func (self *userFindRepo) searchAway(ctx context.Context, t testing.TB, older st
 	}
 }
 
-// Opens an agent in app, on a phone where mobile is set.
-func openUserFindAgent(ctx context.Context, t testing.TB, name string, app *sdk.Sidecar, mobile bool) *userFindAgent {
+// Opens an agent in app, on a phone where mobile is set. device is what the case's close calls the app.
+func openUserFindAgent(ctx context.Context, t testing.TB, name string, device string, app *sdk.Sidecar, mobile bool) *userFindAgent {
 	t.Helper()
 	prepareUserBotFileRecord(ctx, t, app.Core())
-	self := &userFindAgent{userToolStation: newUserToolStation(t, app.Core()), name: name}
+	self := &userFindAgent{userToolStation: newUserToolStation(t, app.Core()), name: name, device: device}
 	view, err := app.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":%t}`, t.TempDir(), mobile))
 	if err != nil {
 		t.Fatal(err)
@@ -312,7 +296,7 @@ func answerUserFind(ctx context.Context, t testing.TB, native *userVariantNative
 // network's settings and keys, so its person types the command again.
 func enableUserFindMail(ctx context.Context, t testing.TB, native *userVariantNative) {
 	t.Helper()
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		words, err := answerUserFind(ctx, t, native, "mail", "enable").End()
 		if err != nil && !strings.Contains(words, "nothing to work on yet") {
 			t.Fatalf("ur mail enable on the %s: %v\n%s", native.Name, err, words)
@@ -326,7 +310,7 @@ func enableUserFindMail(ctx context.Context, t testing.TB, native *userVariantNa
 // Waits until core's device can open repoId.
 func (self *userFindWorld) awaitKey(ctx context.Context, t testing.TB, core *sidecar.Sidecar, repoId sidecar.Id) {
 	t.Helper()
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		_, err := core.EvsClient().Repo(repoId).RefIdOf(ctx, sidecar.RecordStreamRefName(core.Identity().SidecarId))
 		return err
 	}); err != nil {
@@ -374,6 +358,7 @@ func (self *userFindAgent) ask(ctx context.Context, t testing.TB, calls ...*user
 		if result.failed && !call.mayFail {
 			t.Fatalf("%s on the %s failed: %s", call.name, self.name, result.text)
 		}
+		showUserFind(self.device, "its agent's work", result.text)
 		shown = append(shown, result)
 	}
 	return shown
@@ -478,6 +463,8 @@ type userFindRepo struct {
 	remote   string
 	files    map[string]string
 	versions map[string]uint64
+	// every version the case wrote of each path, oldest first, a removal among them
+	written map[string][]*caseFileWrite
 	// An erased version cannot be exported, so the checkout is the case's own files from then on.
 	erased bool
 }
@@ -485,6 +472,9 @@ type userFindRepo struct {
 // Dana makes a repo on her phone, and waits until each of her apps can open it.
 func (self *userFindWorld) makeRepo(ctx context.Context, t testing.TB, name string) *userFindRepo {
 	t.Helper()
+	if closing := caseCloseRunning.Load(); closing != nil {
+		closing.settings.Privacy.UnshownKindReasons[name+" repo"] = "every view the apps bind names a repo by its id, none by the name given at its making"
+	}
 	sdkId, err := sdk.ParseId(userVariantResult(ctx, t, "create the repo "+name, func(callback sdk.SidecarResultCallback) {
 		self.Phone.app.GetEvs().CreateRepo("general", self.privacy.Canary(name+" repo"), false, callback)
 	}))
@@ -492,7 +482,7 @@ func (self *userFindWorld) makeRepo(ctx context.Context, t testing.TB, name stri
 		t.Fatal(err)
 	}
 	self.Grant(ctx, t, sdkId, self.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
-	repo := &userFindRepo{world: self, id: sidecar.Id(sdkId.Bytes()), sdkId: sdkId, files: map[string]string{}, versions: map[string]uint64{}}
+	repo := &userFindRepo{world: self, id: sidecar.Id(sdkId.Bytes()), sdkId: sdkId, files: map[string]string{}, versions: map[string]uint64{}, written: map[string][]*caseFileWrite{}}
 	repo.remote = "ur://" + self.NetworkId().String() + "/id:" + repo.id.String()
 	for _, core := range []*sidecar.Sidecar{self.desk.core, self.phone.core} {
 		self.awaitKey(ctx, t, core, repo.id)
@@ -514,7 +504,13 @@ func (self *userFindRepo) write(ctx context.Context, t testing.TB, path string, 
 	if err != nil || written.Queued != nil {
 		t.Fatalf("write %s from the laptop: %v", path, err)
 	}
-	self.files[path], self.versions[path] = content, written.PathVersion
+	self.took(userFindDeskName, path, content, written.PathVersion)
+}
+
+// Takes a version that device wrote of path.
+func (self *userFindRepo) took(device string, path string, content string, version uint64) {
+	self.files[path], self.versions[path] = content, version
+	self.written[path] = append(self.written[path], &caseFileWrite{deviceName: device, byteCount: len(content)})
 }
 
 // The agent's evs_write of content to path, on the version the repo holds.
@@ -542,12 +538,13 @@ func (self *userFindRepo) wrote(t testing.TB, call *userToolCall, path string, c
 	if err := json.Unmarshal([]byte(call.text), &written); err != nil || written.Data.Status != "written" || written.Data.Version == 0 {
 		t.Fatalf("evs_write of %s answered %q: %v", path, call.text, err)
 	}
-	self.files[path], self.versions[path] = content, written.Data.Version
+	self.took(userFindDeskName, path, content, written.Data.Version)
 }
 
 func (self *userFindRepo) removed(path string) {
 	delete(self.files, path)
 	delete(self.versions, path)
+	self.written[path] = append(self.written[path], &caseFileWrite{deviceName: userFindDeskName})
 }
 
 // The repo's head as stock git checks it out: the laptop exports the signed repo, and the checkout must hold the files
@@ -699,6 +696,23 @@ func (self *userFindRepo) searched(t testing.TB, call *userToolCall) *userFindSe
 	return searched
 }
 
+// Waits until check answers nil, at most userFindWaitTimeout, and logs each new reason it gives, so that a case that
+// runs out of time says what it waited for.
+func waitUserFind(ctx context.Context, t testing.TB, check func() error) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, userFindWaitTimeout)
+	defer cancel()
+	said := ""
+	return s5Wait(ctx, func() error {
+		err := check()
+		if err != nil && err.Error() != said {
+			said = err.Error()
+			t.Logf("still waiting: %.600s", said)
+		}
+		return err
+	})
+}
+
 // Waits until the agent's device holds the repo's index through every push it knows of, by the status its app shows.
 func (self *userFindRepo) awaitIndexed(ctx context.Context, t testing.TB, agent *userFindAgent) {
 	t.Helper()
@@ -710,34 +724,32 @@ func (self *userFindRepo) awaitIndexed(ctx context.Context, t testing.TB, agent 
 func (self *userFindRepo) awaitWord(ctx context.Context, t testing.TB, agent *userFindAgent, word string) {
 	t.Helper()
 	agent.ask(ctx, t, userFindRg("--files", "-g", "README*", self.url))
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		paths, uncovered, err := self.appSearch(ctx, agent, word)
-		if err != nil {
-			return err
+		status := agent.app.GetSearch().GetStatus(self.sdkId)
+		if err == nil && status != nil && status.IndexOn && status.Uncovered == 0 && uncovered == 0 && len(paths) != 0 {
+			return nil
 		}
-		if status := agent.app.GetSearch().GetStatus(self.sdkId); status == nil || !status.IndexOn || status.Uncovered != 0 || uncovered != 0 || len(paths) == 0 {
-			return fmt.Errorf("its index shows %+v and %d files", status, len(paths))
-		}
-		return nil
+		return fmt.Errorf("its index shows %+v, the search %d files and %d changes uncovered: %v", status, len(paths), uncovered, err)
 	}); err != nil {
 		t.Fatalf("wait for the %s's index: %v", agent.name, err)
 	}
 }
 
-// One search of the repo in the agent's app: the paths it shows, and the recent changes it says it cannot see yet.
+// One search of the repo in the agent's app: the paths its first page shows, and the recent changes it says it cannot see yet.
 func (self *userFindRepo) appSearch(ctx context.Context, agent *userFindAgent, query string) ([]string, int, error) {
 	repoIds := sdk.NewIdList()
 	repoIds.Add(self.sdkId)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	pages, handle := startUserFindSearch(ctx, agent.app.GetSearch(), &sdk.SidecarSearchQuery{Text: query, RepoIds: repoIds, Remote: sdk.SidecarSearchRemoteOff})
+	pages, handle := startUserFindSearch(ctx, agent.app.GetSearch(), &sdk.SidecarSearchQuery{Text: query, RepoIds: repoIds, PageSize: userFindPageSize, Remote: sdk.SidecarSearchRemoteOff})
 	defer handle.Cancel()
 	paths := []string{}
 	for {
 		select {
 		case page := <-pages:
-			// a page not done yet is shown again as it fills
-			if !page.done {
+			// A page is shown again as it fills. A full one stays as it is until Dana asks for more.
+			if !page.done && page.hits.Len() < userFindPageSize && page.progress.Waiting == "" {
 				continue
 			}
 			for index := range page.hits.Len() {

@@ -309,9 +309,11 @@ func TestE2eUserSite3(t *testing.T) {
 
 func runUserSite3Hosted(t testing.TB, run *userVariantRun, closing *caseClose) {
 	self, ctx, pageSettings := openUserSite3(t, run, closing)
+	pageSettings.Release = &sitePageRelease{Manifest: newSitePageWideManifest(self.browser)}
 	// Sam's calendar, whose link the phone saves.
 	self.calendar = self.openCalendar(ctx, t, self.public)
 	self.openPage(ctx, t, pageSettings)
+	self.sealCalendarToPage(ctx, t)
 	undisturb := disturbSite(t, run, self.userVariantWorld, pageSettings.Name, "evs")
 	met := self.meet(ctx, t)
 	undisturb()
@@ -323,7 +325,7 @@ func runUserSite3Hosted(t testing.TB, run *userVariantRun, closing *caseClose) {
 	closing.Plant(capture, "what Sam asked", userSite3Ask)
 	closing.Plant(capture, "a meeting", userSite3Meeting)
 	capture.Forbid("the calendar's password", []byte(userCalendarPassword))
-	self.finish(ctx, t, "sidecar_admit by laptop", "key_register by browser", "repo_create(agents) by browser", "repo_create(agent) by browser",
+	self.finish(ctx, t, "sidecar_admit by laptop", "owner_confirm by laptop", "key_register by browser", "repo_create(agents) by browser", "repo_create(agent) by browser",
 		"repo_create(agent) by phone", "sidecar_revoke by laptop")
 }
 
@@ -431,6 +433,26 @@ func (self *userSite3) openPage(ctx context.Context, t testing.TB, settings *sit
 		return row != nil && bytes.Equal(row.GetMemberId(), self.Network.MemberId().Bytes()), nil
 	})
 	self.page.EnrollPresence(ctx, t, "chat")
+}
+
+// Waits until the phone has sealed the password of Sam's calendar to the page. Until then the page's bot is told that
+// the calendar is linked and cannot be read there yet.
+func (self *userSite3) sealCalendarToPage(ctx context.Context, t testing.TB) {
+	t.Helper()
+	links, err := self.Phone.app.Core().CalendarLinkStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := links.List(ctx)
+	saved := sidecar.CalendarLinkByLabel(entries, userTool3Label)
+	if err != nil || saved == nil {
+		t.Fatalf("the phone lists %d calendars without the one it saved: %v", len(entries), err)
+	}
+	self.awaitSealedToPage(ctx, t, "the password of Sam's calendar", saved.RepoId, func(step context.Context) (bool, error) {
+		entries, err := links.List(step)
+		entry := sidecar.CalendarLinkByLabel(entries, userTool3Label)
+		return entry != nil && slices.Contains(entry.Link.Secret.Holders(), self.pageId), err
+	})
 }
 
 // Sam's chat on the page up to the meeting on the calendar, written once.
@@ -611,8 +633,9 @@ func (self *userSite3) closeMidRun(ctx context.Context, t testing.TB) {
 		t.Fatalf("the page opened again as %+v", again)
 	}
 	page.AwaitAdmission(ctx, t, "again", "admitted")
+	// the closed page let go of nothing: its claim on the run lapses first (DESIGN-COMPUTE 7.10)
 	var reopened *sitePageAgent
-	if err := page.await(ctx, func() bool {
+	if err := page.awaitWithin(ctx, sidecar.DefaultHarnessSettings().SessionClaimDuration+page.settings.StateTimeout, func() bool {
 		view := struct {
 			Harness []*sitePageAgent `json:"harness"`
 		}{}

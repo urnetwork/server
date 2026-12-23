@@ -153,6 +153,12 @@ func runUserPar11(ctx context.Context, t testing.TB, rig *userPar11Rig, closing 
 	t.Helper()
 	qualification := closing.qualification
 	running := startUserPar11Laptop(ctx, t, rig.input)
+	defer func() {
+		// what the laptop tried again and why
+		if t.Failed() {
+			running.explain(t)
+		}
+	}()
 	tools := []string{sidecar.AgentToolWorkPlan, "write"}
 	agentId, runId := running.newAgent(t, "dana-field-guide", tools)
 	if err := running.view.Prompt(agentId, userPar11FirstTask.prompt); err != nil {

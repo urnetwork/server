@@ -322,8 +322,8 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, func(settings *sidecar.SidecarSettings) {
-				// the phone tells two uses of a file apart by the hour, which the case cannot wait for
-				settings.Evs.CacheAccessGranularity = time.Millisecond
+				// the phone tells two uses of a file apart by the hour, which the case cannot wait for; a second is the least
+				settings.Evs.CacheAccessGranularity = time.Second
 			})
 			if err != nil {
 				t.Fatalf("open the phone's app: %v", err)
@@ -425,6 +425,13 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 			{repoId: travel, name: "map.bin"}, {repoId: travel, name: "itinerary.txt"}, {repoId: photos, name: "old.bin"},
 			{repoId: photos, name: "last.bin"}, {repoId: photos, name: "kept.bin"},
 		} {
+			// uses of one second are of one age to the cache, which may let either go first
+			now := time.Now()
+			select {
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-time.After(now.Truncate(time.Second).Add(time.Second).Sub(now)):
+			}
 			file := userFindRead(ctx, t, app.GetEvs(), used.repoId, used.name, 0)
 			if used.name == "itinerary.txt" {
 				closing.Screens().Showed("phone", used.name, string(file.Data))
@@ -435,7 +442,7 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 		if err != nil || settled.Count != 0 || settled.Refused != 3 || settled.Conflicts != 0 {
 			t.Fatalf("before the NAS goes off the phone's queue is %+v, %v", settled, err)
 		}
-		store := &par15Store{world: world, run: run, repoId: photos}
+		store := &par15Store{world: world, run: run, repoId: photos, refusedBefore: settled.Refused}
 		store.away(ctx, t)
 		waiting := userHome5Content(run.Seed, "waiting")
 		if result := journey.save(ctx, t, photos, "waiting.bin", waiting); !result.Ok || result.Value != "queued" {

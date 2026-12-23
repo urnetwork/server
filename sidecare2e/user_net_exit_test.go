@@ -16,6 +16,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -102,9 +103,10 @@ func (self *net7Resolver) Askers() []netip.Addr {
 
 // The site's address as device resolves it, asked again when a datagram is lost, as a stub resolver does. Each question
 // that arrives comes from exitIp.
-func (self *net7Resolver) resolve(t testing.TB, ctx context.Context, device *itBridgeDevice, exitIp netip.Addr) {
+func (self *net7Resolver) resolve(t testing.TB, ctx context.Context, device *itBridgeDevice, exitIp netip.Addr) string {
 	t.Helper()
 	before := len(self.Askers())
+	shown := ""
 	awaitPassiveVaultT3(t, ctx, device.name+" to resolve a public name through its exit", func(ctx context.Context) (bool, error) {
 		reply, err := net1Lookup(ctx, device, net7ResolverAddress, net7SiteName, dns.TypeA)
 		if err != nil {
@@ -117,12 +119,14 @@ func (self *net7Resolver) resolve(t testing.TB, ctx context.Context, device *itB
 		if !ok || !answer.A.Equal(net.IP(net7SiteAddress.AsSlice())) {
 			return false, fmt.Errorf("the public resolver's answer: %s", reply)
 		}
+		shown = answer.String()
 		return true, nil
 	})
 	askers := self.Askers()[before:]
 	if len(askers) == 0 || slices.ContainsFunc(askers, func(asker netip.Addr) bool { return asker != exitIp }) {
 		t.Fatalf("the resolver was asked from %v, not from the exit at %s", askers, exitIp)
 	}
+	return shown
 }
 
 // Device resolves nothing, and its question reaches no resolver.
@@ -192,6 +196,7 @@ func net7Roam(t testing.TB, ctx context.Context, wire *itBridgeWire, meanwhile f
 // address, IPv6 is refused by the bridge, and when the exit is gone nothing of either leaves by another way, though a
 // second exit stands beside it.
 func net7OwnedExit(t *testing.T, run *userVariantRun) {
+	closing := newCaseClose(t, "NET-7", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultItBridgeSettings()
 		settings.Seed = 7
@@ -210,6 +215,7 @@ func net7OwnedExit(t *testing.T, run *userVariantRun) {
 		settings.World.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.World.T3.FollowerBridgeBodyJudge = true
 		settings.World.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+		closing.join(settings.World)
 		world := NewItBridgeWorld(t, settings)
 		// Join the hosted world and its workers before TestEnv drops their stores.
 		defer world.world.Close()
@@ -219,6 +225,10 @@ func net7OwnedExit(t *testing.T, run *userVariantRun) {
 		defer cancel()
 
 		laptop, agent, exit, spare := world.clients[0], world.clients[1], world.hosts[0], world.hosts[1]
+		reader := world.owner.t3.Follower().Client()
+		hearUserNetLog(ctx, t, closing, reader)
+		// What a device looks up is between it, its exit and the resolver the exit asks.
+		closing.Plant(world.world.T3().Net().Capture(), "the site's name", strings.TrimSuffix(net7SiteName, "."))
 		defer world.owner.filer.Register()()
 		defer exit.filer.Register()()
 		defer spare.filer.Register()()
@@ -266,6 +276,7 @@ func net7OwnedExit(t *testing.T, run *userVariantRun) {
 		if err := world.awaitDocument(ctx); err != nil {
 			world.FailProgress(t, "adopt the egress-only route grants", err, nil)
 		}
+		hearUserNetLog(ctx, t, closing, reader)
 
 		for _, host := range []*itBridgeDevice{exit, spare} {
 			exposed := net7File(t, world, host, world.owner, func(origin *sidecar.BridgeFileOrigin) (*sidecar.BridgeFiling, error) {
@@ -371,7 +382,7 @@ func net7OwnedExit(t *testing.T, run *userVariantRun) {
 		if arrivals := service.Arrivals()[beforeArrivals:]; len(arrivals) != 2 || arrivals[0].Peer != arrivals[1].Peer || arrivals[1].Peer.Addr().Unmap() != exitIp {
 			t.Fatalf("the roaming laptop's connection did not stay the exit's: %+v", arrivals)
 		}
-		resolver.resolve(t, ctx, laptop, exitIp)
+		showUserNet(closing, "the laptop", "a lookup", resolver.resolve(t, ctx, laptop, exitIp), net7SiteName, net7SiteAddress.String())
 		requireNoLeak("after the laptop roamed")
 
 		// The exit stops and returns.
@@ -420,6 +431,20 @@ func net7OwnedExit(t *testing.T, run *userVariantRun) {
 			run.AddFaults(1)
 		}
 		t.Log("the site saw the required exit before and after it was gone, and nothing left another way")
+		closing.expect(&caseNetwork{
+			network: world.network.T3Network, client: reader, reached: true,
+			deviceNames: map[sidecar.Id]string{
+				world.owner.SidecarId(): "the admin's device", laptop.SidecarId(): "the laptop", agent.SidecarId(): "the agent",
+				exit.SidecarId(): "the exit", spare.SidecarId(): "the spare exit",
+			},
+			statements: []string{
+				"sidecar_admit by the admin's device", "sidecar_admit by the admin's device", "sidecar_admit by the admin's device",
+				"sidecar_admit by the admin's device", "bridge_address by the exit", "bridge_address by the spare exit",
+				"bridge_route by the exit", "bridge_route by the spare exit",
+				"bridge_egress by the admin's device", "bridge_egress by the admin's device", "bridge_egress by the admin's device",
+			},
+		})
+		closing.finish(ctx, t)
 	})
 }
 

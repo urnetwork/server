@@ -28,7 +28,7 @@ const (
 	open6TerminalShown = "terminal"
 )
 
-// A save of Dana's as her record holds it, by its file.
+// A save of Dana's as her record holds it, by its file and its place among her saves of that file.
 const open6SaveEffect = "a save of Dana's in her record"
 
 // open6Case is one of the cases with its qualification and its close.
@@ -75,6 +75,9 @@ func (self *open6Case) signed(statements ...string) {
 	self.statements = append(self.statements, statements...)
 }
 
+// An agent of Dana's is open on device, which makes its own repo.
+func (self *open6Case) started(device string) { self.signed("repo_create(agent) by " + device) }
+
 // One more device of Dana's, which her laptop admitted.
 func (self *open6Case) admitted(core *sidecar.Sidecar, device string) {
 	self.deviceNames[core.Identity().SidecarId] = device
@@ -118,31 +121,35 @@ func (self *open6Case) privateUnshown(t testing.TB, text, reason string) {
 
 func open6PrivateKind(text string) string { return fmt.Sprintf("Dana's %.40q", text) }
 
+func open6SaveKey(path string, index int) string { return fmt.Sprintf("%s, save %d", path, index+1) }
+
 // The case's last step.
 func (self *open6Case) end(ctx context.Context, t testing.TB) {
 	t.Helper()
 	stack := self.stack
 	for _, path := range slices.Sorted(maps.Keys(self.saves)) {
 		stack.personChanges(ctx, t, path, self.saves[path])
-		for range self.saves[path] {
-			self.Effects().Did(open6SaveEffect, path)
+		for index := range self.saves[path] {
+			self.Effects().Did(open6SaveEffect, open6SaveKey(path, index))
 		}
 	}
 	self.Effects().Read(open6SaveEffect, func(ctx context.Context) ([]string, error) {
 		changes, err := stack.everyPersonChange(ctx, t)
-		paths := []string{}
+		keys, pathCounts := []string{}, map[string]int{}
 		for _, change := range changes {
-			paths = append(paths, change.path.GetPath())
+			path := change.path.GetPath()
+			keys = append(keys, open6SaveKey(path, pathCounts[path]))
+			pathCounts[path] += 1
 		}
-		return paths, err
+		return keys, err
 	})
 	self.expect(&caseNetwork{
 		network: stack.team.T3Network, client: stack.laptop.Follower().Client(), deviceNames: self.deviceNames, files: self.files,
 		// her record is written on every case, whatever files it has in a repo
 		draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 		statements: append([]string{
-			"repo_create(directory) by laptop", "sidecar_admit by laptop", "repo_create(agents) by laptop", "repo_create(agent) by laptop",
-			"repo_create(vault) by laptop", "repo_create by laptop", "repo_grant by laptop",
+			"repo_create(directory) by laptop", "repo_create(vault) by laptop", "sidecar_admit by laptop", "repo_create(agents) by laptop",
+			"repo_create(agent) by laptop", "repo_create by laptop", "repo_grant by laptop",
 		}, self.statements...),
 	})
 	self.finish(ctx, t)
