@@ -985,7 +985,7 @@ func (self *ProxyDeviceManager) checkCaller(proxyId server.Id, addr netip.Addr) 
 // Retains the request's deadline through cold configuration reads and preserves
 // raised database cancellation as an error, never an authorization refusal.
 func (self *ProxyDeviceManager) checkCallerWithContext(ctx context.Context, proxyId server.Id, addr netip.Addr) error {
-	return server.HandleError1(func() error {
+	return server.HandleRequestError1(ctx, func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -1032,7 +1032,7 @@ func (self *ProxyDeviceManager) checkCallerWithContext(ctx context.Context, prox
 // A denial for want of hosted proxies in the plan says so
 // (errHostedProxyProRequired).
 func (self *ProxyDeviceManager) checkFeature(ctx context.Context, proxyId server.Id, feature string) error {
-	return server.HandleError1(func() error {
+	return server.HandleRequestError1(ctx, func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
