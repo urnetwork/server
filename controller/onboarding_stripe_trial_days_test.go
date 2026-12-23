@@ -37,6 +37,10 @@ func TestStripePricesStateTheYearlyTrial(t *testing.T) {
 	if want := fmt.Sprintf(`"yearly_trial_days":%d`, StripeSubscriptionTrialDays); !strings.Contains(string(b), want) {
 		t.Fatalf("prices json %s has no %s", b, want)
 	}
+	// what lets an app offer the year without the trial
+	if want := `"yearly_skip_trial":true`; !strings.Contains(string(b), want) {
+		t.Fatalf("prices json %s has no %s", b, want)
+	}
 
 	// the rest of the answer is the tier's, as before
 	if result.Tier != model.PriceTierStandard ||

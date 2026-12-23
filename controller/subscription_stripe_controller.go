@@ -2870,6 +2870,9 @@ type StripeCreateCheckoutSessionArgs struct {
 	// Empty means the embedded flow redirects to the configured return_url, and hosted
 	// behaves as always.
 	RedirectOnCompletion string `json:"redirect_on_completion,omitempty"`
+	// starts the yearly plan without its free trial: see
+	// StripePaymentSheetArgs.SkipTrial
+	SkipTrial bool `json:"skip_trial,omitempty"`
 }
 
 type StripeCreateCheckoutSessionError struct {
@@ -3098,7 +3101,15 @@ func stripePurchaseTrial(ctx context.Context, networkId server.Id, plan string) 
 	return trialDays, false
 }
 
-func stripePurchaseTrialDays(ctx context.Context, networkId server.Id, plan string) int {
+// stripePurchaseTrialDays is the trial a purchase starts with. With skipTrial the
+// customer asked to pay at once (owner, 2026-12-23), and it is a purchase without a
+// trial in every way: the first charge is taken now, and any way to pay that Stripe
+// offers will do, since only a trial needs a card. It uses up no trial: only one that
+// started counts (model.NetworkHadFreeTrial).
+func stripePurchaseTrialDays(ctx context.Context, networkId server.Id, plan string, skipTrial bool) int {
+	if skipTrial {
+		return 0
+	}
 	trialDays, _ := stripePurchaseTrial(ctx, networkId, plan)
 	return trialDays
 }
@@ -3164,7 +3175,7 @@ func StripeCreateCheckoutSession(
 	// (subscription_stripe_purchase_limit.go)
 	trialDays := 0
 	if args.ItemId == StripeItemProYearly {
-		trialDays = stripePurchaseTrialDays(clientSession.Ctx, networkId, model.PlanYearly)
+		trialDays = stripePurchaseTrialDays(clientSession.Ctx, networkId, model.PlanYearly, args.SkipTrial)
 	}
 	purchaseStart := newStripePurchaseStart(clientSession, stripePurchaseEntryCheckout, &networkId, 0 < trialDays)
 	if refusal := purchaseStart.holdRefusal(clientSession.Ctx); refusal != nil {
@@ -3232,8 +3243,8 @@ func StripeCreateCheckoutSession(
 			params.SubscriptionData.Metadata[key] = value
 		}
 		// only the yearly plan starts with the free trial, for a network with no
-		// paid days left (the web app, windows and linux sell Pro through these
-		// sessions)
+		// paid days left that did not ask to pay at once (the web app, windows and
+		// linux sell Pro through these sessions)
 		if 0 < trialDays {
 			params.SubscriptionData.TrialPeriodDays = stripe.Int64(int64(trialDays))
 			params.WalletOptions = stripeTrialWalletOptions()

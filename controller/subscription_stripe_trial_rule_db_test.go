@@ -62,7 +62,7 @@ func TestStripeCardStartsOneFreeTrialAndASecondAccountIsAsked(t *testing.T) {
 			connect.AssertEqual(t, fake.metadata("sub_rulefirst")[stripeMetadataPaymentSheet], stripePaymentSheetAttached)
 
 			second := newStripeCardCheckDbNetwork(t, ctx, "trialrulesecond")
-			connect.AssertEqual(t, stripePurchaseTrialDays(ctx, second.networkId, model.PlanYearly), StripeSubscriptionTrialDays)
+			connect.AssertEqual(t, stripePurchaseTrialDays(ctx, second.networkId, model.PlanYearly, false), StripeSubscriptionTrialDays)
 			addStripeTrialRuleSheet(fake, second, "rulesecond", fingerprint)
 			// a webhook sees the card before the app reports it
 			deliverStripeCardCheckEvent(t, ctx, "setup_intent.succeeded", stripeCardCheckSetupIntent(second.customerId, "pm_rulesecond"))
@@ -78,7 +78,7 @@ func TestStripeCardStartsOneFreeTrialAndASecondAccountIsAsked(t *testing.T) {
 			connect.AssertEqual(t, len(charged), 0)
 			// an app that doesn't know the question is told to try again: its next
 			// purchase is the plan without the free days
-			connect.AssertEqual(t, stripePurchaseTrialDays(ctx, second.networkId, model.PlanYearly), 0)
+			connect.AssertEqual(t, stripePurchaseTrialDays(ctx, second.networkId, model.PlanYearly, false), 0)
 
 			for range 2 {
 				answered, err := StripeTrialAnswer(&StripeTrialAnswerArgs{
@@ -172,7 +172,7 @@ func TestStripeTrialAnswerNoLeavesTheFreePlan(t *testing.T) {
 		_, detached, _ := fake.writes()
 		connect.AssertEqual(t, detached, []string{"pm_ruleno"})
 		connect.AssertEqual(t, model.IsProNetworkFresh(ctx, network.networkId), false)
-		connect.AssertEqual(t, stripePurchaseTrialDays(ctx, network.networkId, model.PlanYearly), StripeSubscriptionTrialDays)
+		connect.AssertEqual(t, stripePurchaseTrialDays(ctx, network.networkId, model.PlanYearly, false), StripeSubscriptionTrialDays)
 		result, err := VerifyStripeCheckout(&VerifyStripeCheckoutArgs{SubscriptionId: "sub_ruleno"}, network.clientSession)
 		requireVerifyStatus(t, "after the no", result, err, VerifyPurchaseStatusInvalid)
 		if result.TrialQuestion != nil {

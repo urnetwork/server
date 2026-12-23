@@ -256,6 +256,10 @@ type StripePricesResult struct {
 	YearlyTrialDays int `json:"yearly_trial_days"`
 	// the network had its free trial, at any store: each account gets one
 	YearlyTrialUsed bool `json:"yearly_trial_used"`
+	// Checkout and the payment sheet take skip_trial. An app offers to pay at once
+	// only where this is true: a server from before the field starts the trial
+	// whatever is asked of it.
+	YearlySkipTrial bool `json:"yearly_skip_trial"`
 	// the welcome-offer coupon, when the caller's offer is redeemable
 	OnboardingCouponId string           `json:"onboarding_coupon_id,omitempty"`
 	OfferEligible      bool             `json:"offer_eligible"`
@@ -275,6 +279,7 @@ func stripePricesResult(tier *model.ProPriceTier, yearlyPriceId string, monthlyP
 		MonthlyUsd:      tier.MonthlyUsd,
 		PublishableKey:  publishableKey,
 		YearlyTrialDays: stripePlanTrialDays(model.PlanYearly),
+		YearlySkipTrial: true,
 	}
 }
 
@@ -312,6 +317,10 @@ type StripePaymentSheetArgs struct {
 	StorefrontCountry string `json:"storefront_country,omitempty"`
 	// the Stripe API version the mobile SDK requires for its ephemeral key
 	StripeVersion string `json:"stripe_version,omitempty"`
+	// starts the yearly plan without its free trial: the first year is charged at
+	// once, with any way to pay that Stripe offers, and the account keeps its trial
+	// for later. The monthly plan has none, so this changes nothing there.
+	SkipTrial bool `json:"skip_trial,omitempty"`
 }
 
 type StripePaymentSheetResult struct {
@@ -363,7 +372,7 @@ func StripePaymentSheet(
 	}
 	networkId := clientSession.ByJwt.NetworkId
 	// the yearly plan's trial, the number the prices answer promised
-	trialDays := stripePurchaseTrialDays(clientSession.Ctx, networkId, plan)
+	trialDays := stripePurchaseTrialDays(clientSession.Ctx, networkId, plan, args.SkipTrial)
 	// each sheet is a new card check: a network or address that a burst of
 	// declined cards held starts none, and it spends the purchase start's
 	// budgets with the Checkout sessions, one with a free trial the trial's
