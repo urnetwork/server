@@ -261,7 +261,12 @@ func TestTeamSeatApprovalsThatFail(t *testing.T) {
 		busy, err := QuoteTeamSeats(&QuoteTeamSeatsArgs{Seats: 1}, self.payer)
 		connect.AssertEqual(t, err, nil)
 		requireTeamSeatError(t, busy.Error, TeamSeatErrorCodeBusy)
-		now = now.Add(DefaultTeamSeatControllerSettings().PendingTimeout)
+		// asked again so late that its write could outlast the order, it is not sent
+		settings := DefaultTeamSeatControllerSettings()
+		now = now.Add(settings.PendingTimeout - settings.StripeTimeout)
+		requireTeamSeatError(t, self.approve(t, self.owner, *unsent.OrderId).Error, PurchaseErrorCodeStartFailed)
+		connect.AssertEqual(t, self.env.seats.quantity(self.subscriptionId), int64(2))
+		now = now.Add(settings.StripeTimeout)
 		next := self.quote(t, self.payer, 1)
 		requireTeamSeatError(t, self.approve(t, self.owner, *unsent.OrderId).Error, PurchaseErrorCodeCardDeclined)
 		connect.AssertEqual(t, self.approve(t, self.payer, *next.OrderId).Paid, true)

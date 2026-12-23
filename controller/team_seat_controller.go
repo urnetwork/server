@@ -50,8 +50,8 @@ import (
 type TeamSeatControllerSettings struct {
 	// Bounds one request's Stripe reads and its one write.
 	StripeTimeout time.Duration
-	// How long an order whose answer was lost stays pending before Stripe's quantity decides it: 2 minutes, past
-	// StripeTimeout, so no write of it is still under way.
+	// How long an order whose answer was lost stays pending before Stripe's quantity decides it: 2 minutes. No write of
+	// it begins in the last StripeTimeout of them, so none is still under way then.
 	PendingTimeout time.Duration
 	Seats          *model.TeamSeatSettings
 }
@@ -467,6 +467,9 @@ func ApproveTeamSeats(args *ApproveTeamSeatsArgs, clientSession *session.ClientS
 		model.DeclineTeamSeatOrder(clientSession.Ctx, order, teamSeatNow())
 		model.RecordTeamSeatReading(clientSession.Ctx, reading, teamSeatNow())
 		return refuse(changed)
+	case !teamSeatNow().Before(order.UpdateTime.Add(settings.PendingTimeout - settings.StripeTimeout)):
+		// a write begun now could reach Stripe after its quantity decided the order, and charge for one that is over
+		return refuse(unknown)
 	}
 	sub, err = teamSeatSetQuantity(ctx, order, reading.ItemId)
 	if err != nil {
