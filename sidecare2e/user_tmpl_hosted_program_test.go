@@ -278,7 +278,7 @@ func TestE2eUserTmpl18(t *testing.T) {
 		sam := tmpl18Sam(ctx, t, world.World, world.model, userReviewRuntimeDirectory(t))
 		sam.closing = closing
 		tmpl18Copy(ctx, t, sam, path, fmt.Sprintf("%x", sha256.Sum256(data)), program)
-		if row := dana.page(t, program.Id).Program; row.TemplateOrigin != tmpl18Unchanged {
+		if row := dana.page(t, program.Id, tmpl18Unchanged).Program; row.TemplateOrigin != tmpl18Unchanged {
 			t.Fatalf("Sam's edit changed Dana's program to %q", row.TemplateOrigin)
 		}
 		qualification.checkpoint(t, world.World)
