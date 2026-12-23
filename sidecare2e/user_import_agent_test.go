@@ -347,7 +347,8 @@ func TestE2eUserImp8(t *testing.T) {
 		}
 		runId := driven.Agent().Run
 		world.awaitImportAgent(ctx, t, laptop, room, computetest.FakePackStack)
-		world.asksImport(ctx, t, "planner", &sidecar.AgentSendToolArgs{To: computetest.FakePackStack, Subject: "Pages", Body: userImportDrivenAsked})
+		sent := world.asksImport(ctx, t, "planner", &sidecar.AgentSendToolArgs{To: computetest.FakePackStack, Subject: "Pages", Body: userImportDrivenAsked})
+		room.noticesChange(t, sent.Repo)
 		world.requireHistory(ctx, t, runId, userImportDrivenReply)
 		if pending := world.importCards(); len(pending) != 0 {
 			t.Errorf("the import's answer in its own conversation left %d cards", len(pending))
@@ -359,9 +360,14 @@ func TestE2eUserImp8(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("the import's harness did not end")
 		}
-		if kept := room.drivenKept(t); len(kept.Messages) != 1 || kept.Messages[0] == userImportDrivenAsked || !strings.Contains(kept.Messages[0], userImportDrivenAsked) ||
-			!strings.HasPrefix(kept.Messages[0], sidecar.HarnessUntrustedBegin) {
-			t.Errorf("the import's harness was sent %q", kept.Messages)
+		kept := room.drivenKept(t)
+		if len(kept.Messages) != 1 || strings.Count(kept.Messages[0], userImportDrivenAsked) != 1 {
+			t.Fatalf("the import's harness was sent %q", kept.Messages)
+		}
+		before, after, _ := strings.Cut(kept.Messages[0], userImportDrivenAsked)
+		if !strings.Contains(before, sidecar.HarnessUntrustedBegin) || strings.Contains(before, sidecar.HarnessUntrustedEnd) ||
+			!strings.Contains(after, sidecar.HarnessUntrustedEnd) {
+			t.Errorf("the planner's question reached the import's harness outside the markers of untrusted data: %q", kept.Messages[0])
 		}
 		closing.Plant(closing.currentCapture(), "a question to the import", userImportDrivenAsked)
 		closing.Plant(closing.currentCapture(), "the import's answer", userImportDrivenReply)
@@ -387,6 +393,17 @@ func (self *userImportRoomWorld) awaitImportAgent(ctx context.Context, t testing
 		}
 		return false, nil
 	})
+}
+
+// Tells the room's device that a repo it follows changed, as its push feed does after a gap: this world runs no push
+// service, so no device of it hears of a change by itself. What the device reads then, and does, is its own.
+func (self *userImportRoom) noticesChange(t testing.TB, repo string) {
+	t.Helper()
+	repoId, err := sidecar.ParseId(repo)
+	if err != nil {
+		t.Fatalf("the repo %q a message went to: %v", repo, err)
+	}
+	self.room.guest.Sidecar().EvsClient().ReceiveResync(repoId, 0)
 }
 
 // How many agents Dana's agents repo has, as her desk reads it.
