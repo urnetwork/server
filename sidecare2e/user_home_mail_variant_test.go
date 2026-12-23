@@ -105,6 +105,8 @@ func userHome9Prove(core *sidecar.SidecarSettings) {
 	sender := core.Connect.SmtpSender
 	sender.OutboxPollInterval, sender.DkimAnswerRetryInterval = time.Second, time.Second
 	sender.RetryFirstTimeout, sender.RetryMaxTimeout = time.Second, 5*time.Second
+	// a day's units are counted for tries half an hour apart, so tries seconds apart take as many more
+	sender.RetryUnitsPerMessagePerDay = 60
 }
 
 // Opens the world and Sam's account in it. None of his devices is open yet.
@@ -506,7 +508,12 @@ func (self *userHome9Friend) awaitOutcome(t testing.TB, sendId sidecar.Id, outco
 			return err
 		}
 		if len(result.Domains) != 1 || result.Domains[0].Outcome != outcome {
-			return fmt.Errorf("it is %+v", result.Domains)
+			said := []string{}
+			for _, domain := range result.Domains {
+				said = append(said, fmt.Sprintf("%v, reply %d, held %v, day limit %+v, written %s", domain.Outcome, domain.ReplyCode,
+					domain.RetryAfter, domain.DayLimit, domain.UpdateTime.Format(time.TimeOnly)))
+			}
+			return fmt.Errorf("it is %q", said)
 		}
 		return nil
 	})
