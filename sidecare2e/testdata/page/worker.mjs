@@ -15,6 +15,17 @@ for (const level of ["log", "info", "warn", "error", "debug"]) {
   console[level] = (...words) => parentPort.postMessage({host: "console", text: words.map(String).join(" ")});
 }
 
+// The Go build's linear memory, which never shrinks, so its size is the most the Worker ever took.
+let linear = null;
+for (const name of ["instantiate", "instantiateStreaming"]) {
+  const start = WebAssembly[name];
+  WebAssembly[name] = async (...args) => {
+    const started = await start.apply(WebAssembly, args);
+    linear = (started.instance ?? started).exports.mem;
+    return started;
+  };
+}
+
 // Requests to the host, answered by id.
 let asked = 0;
 const waiting = new Map();
@@ -31,6 +42,7 @@ if (test) {
   globalThis.sidecarPageTest = {
     roots: test.roots,
     device: JSON.stringify(test.device),
+    names: test.names,
     ask(request, answered) {
       modelCallCount += 1;
       modelCalls.set(modelCallCount, answered);
@@ -127,6 +139,8 @@ parentPort.on("message", (message) => {
   if (message.host === "answer") {
     waiting.get(message.id)?.(message);
     waiting.delete(message.id);
+  } else if (message.host === "memory") {
+    parentPort.postMessage({host: "memory", id: message.id, byteCount: linear?.buffer.byteLength ?? 0});
   } else if (message.host === "model") {
     modelCalls.get(message.call)?.(message.line);
   } else {

@@ -1141,7 +1141,9 @@ func TestE2eUserEnc6DiskElsewhere(t *testing.T) {
 
 // A real machine on each cloud.
 func TestE2eUserEnc6Live(t *testing.T) {
-	t.Skip("not run: needs Google Cloud and AWS accounts and published ur-enclave images. Google Cloud's SEV-SNP guests are refused even " +
-		"then: VerifyCloudEnclaveEvidence, which reads a Shielded VM's quote beside the report, has no caller outside its tests " +
-		"(sidecar/cloud_release.go), and no default Google Cloud shape names a TDX machine (sidecar/cloud_settings.go)")
+	t.Skip("not run: needs Google Cloud and AWS accounts, published ur-enclave images and a release that signs what they measure to on " +
+		"Google's n2d and c3 machines (enclave-measurements.json, format 2; sidecar/cloud_release_measurements.go), which no release does. " +
+		"Until then no build names a source of a release's files (CloudEnclaveSettings.Release), and Google Cloud's SEV-SNP machines hold no " +
+		"enclave, and no default Google Cloud shape names a TDX machine (sidecar/cloud_settings.go). TestE2eUserTee10MilanCustodian and " +
+		"TestE2eUserScope4GoogleSnp make one on fake clouds")
 }
