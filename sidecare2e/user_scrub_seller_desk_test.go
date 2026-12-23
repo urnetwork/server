@@ -221,16 +221,10 @@ func (self *scrubDesk) shareList(t testing.TB) {
 	}
 }
 
-// Waits until both of Dana's computers have the redaction of entryId and hold no history without it. Her phone keeps no
-// record of its own here, and may be waited for.
+// Waits until the redaction of entryId is done: every device of Dana's holds it, and none a place without its marker.
 func (self *scrubDesk) awaitRewritten(ctx context.Context, t testing.TB, entryId string) {
 	t.Helper()
-	computers := []sidecar.Id{self.laptop.Sidecar().Identity().SidecarId, self.spare.Sidecar().Identity().SidecarId}
-	awaitUserRedactProgress(ctx, t, self.desktop, "both computers", entryId, func(progress *sidecar.RedactionProgress) bool {
-		return progress.LeftCount == 0 && (progress.Done || len(progress.WaitingFor) != 0 && !slices.ContainsFunc(progress.WaitingFor, func(holder sidecar.RedactionHolder) bool {
-			return slices.Contains(computers, holder.SidecarId)
-		}))
-	})
+	awaitUserRedactProgress(ctx, t, self.desktop, "each of Dana's devices", entryId, func(progress *sidecar.RedactionProgress) bool { return progress.Done })
 }
 
 // Starts an agent on model from the desktop app.
