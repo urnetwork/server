@@ -1054,12 +1054,13 @@ func runUserMail5Community(t *testing.T, bw *bwCase) {
 			prepareUserBotFileRecord(ctx, t, device.app.Core())
 		}
 		request := map[string]any{"local_part": household, "display_name": "Household", "member_ids": []string{member.MemberId.String()}}
-		if refused := phone.act(t, "making a group", bw.Handset.app.GetMail().Book().CreateGroup, request); refused.Ok || refused.Code != "MAIL_REFUSED" {
-			t.Errorf("a device that holds no store made a group: %+v", refused)
-		}
 		made := laptop.act(t, "making a group", bw.Receiver.app.GetMail().Book().CreateGroup, request)
 		if !made.Ok || made.RepoId == (sidecar.Id{}) || !slices.Equal(made.Added, []sidecar.Id{member.MemberId}) {
 			t.Fatalf("the laptop made the group as %+v", made)
+		}
+		// both devices are on Dana's store, where a name is given once
+		if taken := phone.act(t, "making the group again", bw.Handset.app.GetMail().Book().CreateGroup, request); taken.Ok || taken.Code != "MAIL_TAKEN" {
+			t.Errorf("the phone made the laptop's group again: %+v", taken)
 		}
 		bw.statements = append(bw.statements, "repo_create by laptop", "repo_grant by laptop", "repo_grant by laptop")
 		_, domain, _ := strings.Cut(bw.Address, "@")
@@ -1127,7 +1128,7 @@ func runUserMail5Community(t *testing.T, bw *bwCase) {
 		awaitUserMail5Reply(ctx, t, bw.World, bw.Dns, bw.settings, custom.Address, false)
 		requireUserMail5AdminReserved(t, phone)
 
-		// admin@ comes to Dana's own mailbox once she makes it on the laptop, which takes the network's mail
+		// admin@ comes to Dana's own mailbox once she makes it
 		adminAddress := "admin@" + domain
 		makeAdmin := func(person *userMail5Person) *userMail5Answer {
 			t.Helper()
@@ -1136,9 +1137,6 @@ func runUserMail5Community(t *testing.T, bw *bwCase) {
 			}, map[string]any{})
 		}
 		laptop.requireAdminInbox(ctx, t, adminAddress, sidecar.MailAdminInboxAbsent, false)
-		if refused := makeAdmin(phone); refused.Ok || refused.Code != "MAIL_REFUSED" {
-			t.Errorf("a device that holds no store made admin@: %+v", refused)
-		}
 		awaitUserMail5Reply(ctx, t, bw.World, bw.Dns, bw.settings, adminAddress, false)
 		if taken := makeAdmin(laptop); !taken.Ok || taken.Address != adminAddress {
 			t.Fatalf("the laptop made admin@ as %+v", taken)

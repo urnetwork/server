@@ -44,7 +44,8 @@ func userMail7LargeBody(number int) string {
 }
 
 // Puts the old months in Dana's mailbox as ingest leaves mail, each month's messages first and its list after them, so
-// no list names a message that is not there. extra is said by message 1 beside its own body.
+// no list names a message that is not there. extra is said by message 1 beside its own body. One push follows another,
+// as one device's ingest pushes: evs merges a push onto a ref that moved under it ten times as slowly.
 func (self *userMail7Home) fillMailbox(ctx context.Context, t testing.TB, repoId sidecar.Id, extra string) {
 	t.Helper()
 	repo := self.Phone.app.Core().EvsClient().Repo(repoId)
@@ -87,24 +88,8 @@ func (self *userMail7Home) fillMailbox(ctx context.Context, t testing.TB, repoId
 		}
 		return nil
 	}
-	months := make(chan int, userMail7LargeMonthCount)
 	for monthIndex := range userMail7LargeMonthCount {
-		months <- monthIndex
-	}
-	close(months)
-	problems := make(chan error, userMail7LargeMonthCount)
-	var filling sync.WaitGroup
-	for range 5 {
-		filling.Go(func() {
-			for monthIndex := range months {
-				problems <- fill(monthIndex)
-			}
-		})
-	}
-	filling.Wait()
-	close(problems)
-	for err := range problems {
-		if err != nil {
+		if err := fill(monthIndex); err != nil {
 			t.Fatalf("fill Dana's mailbox: %v", err)
 		}
 	}
