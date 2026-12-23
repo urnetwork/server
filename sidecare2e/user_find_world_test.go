@@ -37,6 +37,9 @@ import (
 // The barrier each file content a device opens passes, its key <sidecar id>:<git blob id>.
 const userFindOpenedBarrier = "evs.reconstruct.opened"
 
+// How many hits one page of an app's search shows.
+const userFindPageSize = 50
+
 // The barrier each search request passes before it goes to an indexer, its key the first repo it names.
 const userFindAskedBarrier = "search.remote.asked"
 
@@ -722,20 +725,20 @@ func (self *userFindRepo) awaitWord(ctx context.Context, t testing.TB, agent *us
 	}
 }
 
-// One search of the repo in the agent's app: the paths it shows, and the recent changes it says it cannot see yet.
+// One search of the repo in the agent's app: the paths its first page shows, and the recent changes it says it cannot see yet.
 func (self *userFindRepo) appSearch(ctx context.Context, agent *userFindAgent, query string) ([]string, int, error) {
 	repoIds := sdk.NewIdList()
 	repoIds.Add(self.sdkId)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	pages, handle := startUserFindSearch(ctx, agent.app.GetSearch(), &sdk.SidecarSearchQuery{Text: query, RepoIds: repoIds, Remote: sdk.SidecarSearchRemoteOff})
+	pages, handle := startUserFindSearch(ctx, agent.app.GetSearch(), &sdk.SidecarSearchQuery{Text: query, RepoIds: repoIds, PageSize: userFindPageSize, Remote: sdk.SidecarSearchRemoteOff})
 	defer handle.Cancel()
 	paths := []string{}
 	for {
 		select {
 		case page := <-pages:
-			// a page not done yet is shown again as it fills
-			if !page.done {
+			// A page is shown again as it fills. A full one stays as it is until Dana asks for more.
+			if !page.done && page.hits.Len() < userFindPageSize && page.progress.Waiting == "" {
 				continue
 			}
 			for index := range page.hits.Len() {
