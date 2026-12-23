@@ -516,9 +516,6 @@ func TestE2eUserTee13(t *testing.T) {
 		world.public.expectImportWindows(closing)
 		// at her desk she reads who runs the room before she launches her first
 		world.readsNotice(t, userImportRoomProviderText)
-		// her desk has run agents before: an enclave's agent files its card in her agents repo, which only an untagged
-		// device of hers can make (AgentsClient.ensureAgentsRepo)
-		world.registerAgents(ctx, t)
 		room := world.launchAgents(ctx, t, name)
 		settings.Measured.measure(ctx, t, world, room)
 		core := room.room.guest.Sidecar()
