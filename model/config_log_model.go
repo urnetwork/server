@@ -696,7 +696,7 @@ func (self *ConfigLogSequencer) coreHooks() *sidecar.ConfigSequencerHooks {
 		},
 		CheckStatement: func(ctx context.Context, networkId sidecar.Id, state *sidecar.ConfigState, signed []byte, verdict sidecar.ConfigVerdict, timeMs int64) error {
 			if sidecar.AclStatementNeedsTeamTier(signed) && !self.teamTier(ctx, server.Id(networkId)) {
-				return fmt.Errorf("%w: the directory is the team tier's", sidecar.ErrConfigRule)
+				return fmt.Errorf("%w: the directory and the team record are the team tier's", sidecar.ErrConfigRule)
 			}
 			if self.settings.AdmissionCap != nil {
 				if err := self.settings.AdmissionCap(ctx, server.Id(networkId), state, signed, verdict, timeMs); err != nil {

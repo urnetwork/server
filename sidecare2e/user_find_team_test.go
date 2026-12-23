@@ -61,7 +61,7 @@ func runUserFind1Team(t *testing.T, run *userVariantRun) {
 			danaNote: writeUserFindVaultNote(ctx, t, dana.Devices()[0], dana.MemberId, "The harbor wall is mine, says "+privacy.Canary("own note")),
 			benNote:  writeUserFindVaultNote(ctx, t, ben.Devices()[0], ben.MemberId, "The harbor wall is Ben's, says "+privacy.Canary("shared note")),
 		}
-		if err := team.fileDirectory(ctx, ana); err != nil {
+		if err := team.awaitTeamRepos(ctx, ana); err != nil {
 			t.Fatal(err)
 		}
 		phone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(dana.Root, "Bearer "), sdk.SidecarComponentEvs)

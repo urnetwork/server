@@ -1,0 +1,172 @@
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+package sidecare2e
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
+)
+
+// TEAM-1's directory and team record, which Ana's laptop files with nobody asked once she has made the team (§7.5, §8.8;
+// owner decision 303). The laptop stops between the two: the directory stands, no record does, and its next start files the
+// record alone. She then deletes the record, which a Team may to decline it, and neither her laptop's next start nor Ben's
+// desk, an Admin's that finds the team without one, files another.
+func TestE2eUserTeam1FilesItsRepos(t *testing.T) {
+	qualification := qualifyUserTeam(t, "TEAM-1", 1, "")
+	closing := newCaseClose(t, "TEAM-1", nil)
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: the case makes the team's two repos and deletes one"
+	closing.leaveOut("the case moves no file", sidecartest.CaseCheckMoney)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+			settings.NetworkCount = 0
+			settings.CaseClose = closing
+			settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+		})
+		defer world.Close()
+		defer space.Close()
+		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
+		defer cancel()
+
+		settings := DefaultWorldTeamSettings()
+		settings.Name, settings.OwnerDeviceCount, settings.Tags = "files-its-repos", 1, nil
+		settings.SidecarLimits["config_bases_per_min"] = 6000
+		// the laptop runs no evs before the case says so
+		settings.LateDirectory = true
+		team, err := world.AddTeamNetwork(ctx, settings)
+		if err != nil {
+			t.Fatalf("make Ana's team: %v", err)
+		}
+		ana := team.Owner.Devices()[0]
+		requireUserTeam1Repos(t, "a team whose laptop runs no evs yet", ana, 0, 0)
+
+		stopUserTeam1BetweenRepos(ctx, t, world, ana)
+		requireUserTeam1Repos(t, "after a stop between the two", ana, 1, 0)
+		first, err := worldTeamReposOf(ana.Follower().Client().State(), protocol.RepoKind_REPO_KIND_DIRECTORY)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := team.awaitTeamRepos(ctx, ana); err != nil {
+			t.Fatalf("the laptop's next start: %v", err)
+		}
+		requireUserTeam1Repos(t, "after the next start", ana, 1, 1)
+		if team.DirectoryId() != first[0] {
+			t.Fatalf("the directory is %s, and %s before the stop", team.DirectoryId(), first[0])
+		}
+		qualification.checkpoint(t, world)
+
+		record, err := team.RecordRepo(ana)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := record.Delete(ctx, false); err != nil {
+			t.Fatalf("Ana deletes the team record: %v", err)
+		}
+		if state, err := worldEvsRepoState(ctx, world, team.RecordId()); err != nil || state != protocol.EvsRepoState_EVS_REPO_DELETED {
+			t.Fatalf("the deleted team record is %s at evs: %v", state, err)
+		}
+		if err := ana.Restart(ctx); err != nil {
+			t.Fatalf("restart Ana's laptop: %v", err)
+		}
+		if _, err := ana.EvsClient(); err != nil {
+			t.Fatal(err)
+		}
+		ben, invite := userTeam3Admin(ctx, t, world, team, ana)
+		defer invite.invite.Erase()
+		desk := userTeamIdpAdmitDevice(t, ctx, team, ben, invite)
+		if _, err := desk.EvsClient(); err != nil {
+			t.Fatal(err)
+		}
+		if !desk.Follower().Client().State().IsConfigWriter(desk.Sidecar().Identity().SidecarId) {
+			t.Fatal("Ben's desk may not file for the team")
+		}
+		// a repo Ben makes: his desk and the laptop have looked at the config again by the time both hold it
+		if _, err := team.CreateRepo(ctx, desk, protocol.RepoKind_REPO_KIND_GENERAL); err != nil {
+			t.Fatalf("Ben makes a repo: %v", err)
+		}
+		if err := team.Sync(ctx, desk.Follower().Client().Pin().GetVersion()); err != nil {
+			t.Fatal(err)
+		}
+		for _, device := range []*sidecart3.T3Device{ana, desk} {
+			requireUserTeam1Repos(t, "after the deletion, by "+device.Name, device, 1, 1)
+			if repo := userTeam1LiveRecord(t, device); repo != nil {
+				t.Fatalf("%s sees a live team record %x after its deletion", device.Name, repo.GetRepoId())
+			}
+		}
+
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: ana.Follower().Client(), deviceNames: map[sidecar.Id]string{
+				ana.Sidecar().Identity().SidecarId: "Ana's laptop", desk.Sidecar().Identity().SidecarId: "Ben's desk",
+			},
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			// the team record is stated by the directory's line, and a second one would be one too many
+			statements: []string{
+				"repo_create(directory) by Ana's laptop", "repo_delete by Ana's laptop", "member_admit by Ana's laptop",
+				"admin_set by Ana's laptop", "sidecar_admit by Ana's laptop", "repo_create by Ben's desk",
+			},
+		})
+		closing.finish(ctx, t)
+		qualification.finish(t)
+	})
+}
+
+// Starts evs on the laptop, and restarts it once it has made the directory and is about to file the team record.
+func stopUserTeam1BetweenRepos(ctx context.Context, t testing.TB, world *World, laptop *sidecart3.T3Device) {
+	t.Helper()
+	barriers := world.T3().Net().Barriers()
+	site := sidecartest.BarrierSite("team_record.file.before", laptop.Sidecar().Identity().SidecarId.String())
+	if err := barriers.Arm(site, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := laptop.EvsClient(); err != nil {
+		t.Fatal(err)
+	}
+	if err := barriers.AwaitHeld(ctx, site, ""); err != nil {
+		t.Fatalf("the laptop never came to the team record: %v", err)
+	}
+	restarted := laptop.Restart(ctx)
+	// what the stopped laptop was about to do goes on without it, and files nothing
+	if err := barriers.Release(site); err != nil {
+		t.Fatal(err)
+	}
+	if restarted != nil {
+		t.Fatalf("restart the laptop: %v", restarted)
+	}
+}
+
+// Holds the config, as device verified it, to so many directories and team records, deleted ones included.
+func requireUserTeam1Repos(t testing.TB, when string, device *sidecart3.T3Device, directoryCount int, recordCount int) {
+	t.Helper()
+	for kind, count := range map[protocol.RepoKind]int{
+		protocol.RepoKind_REPO_KIND_DIRECTORY: directoryCount, protocol.RepoKind_REPO_KIND_TEAM_RECORD: recordCount,
+	} {
+		ids, err := worldTeamReposOf(device.Follower().Client().State(), kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ids) != count {
+			t.Fatalf("%s: the log holds %d of %s, want %d", when, len(ids), kind, count)
+		}
+	}
+}
+
+// The live team record in the config device verified, nil for none.
+func userTeam1LiveRecord(t testing.TB, device *sidecart3.T3Device) *protocol.AclRepo {
+	t.Helper()
+	acl, err := device.Follower().Client().State().Acl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, repo := range acl.Rows().GetRepos() {
+		deletion := repo.GetDeletion()
+		if repo.GetKind() == protocol.RepoKind_REPO_KIND_TEAM_RECORD && (deletion == nil || deletion.GetDeletedAt() == 0 || deletion.GetRestoredAt() != 0) {
+			return repo
+		}
+	}
+	return nil
+}
