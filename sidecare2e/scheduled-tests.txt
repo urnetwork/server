@@ -328,6 +328,8 @@ user stack default sidecare2e TestE2eUserEnc4IncarnationMail
 user stack hosted sidecare2e TestE2eUserStart4 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStart4 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStart4ClosesWhatThePhoneHadOpen tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart4EndsWhatTheDesktopServed tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStart4EndsWhatTheDesktopServed tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart4RemovesTheGeneration
 user stack hosted sidecare2e TestE2eUserStart4ReplacesWhatThePhoneHeld
 user stack hosted sidecare2e TestE2eUserStart4AdminsPhoneNeedsSigners

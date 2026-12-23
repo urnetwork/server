@@ -368,7 +368,7 @@ func worldDeviceZone(ctx context.Context, device *sidecart3.T3Device) (*sidecar.
 // POST /smtp/dkim-keys as the device's SidecarApi sends it, through T3Api on the device's token.
 type worldDkimPublisher struct {
 	world  *World
-	device *sidecart3.T3Device
+	device interface{ Bearer() string }
 }
 
 var _ sidecar.SmtpDkimPublisher = (*worldDkimPublisher)(nil)
