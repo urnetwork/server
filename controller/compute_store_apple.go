@@ -491,7 +491,7 @@ func (self *ComputeAppleStore) reportPlan(ctx context.Context, transaction *comp
 		return fmt.Errorf("compute apple: the plan's report: %w", err)
 	}
 	if answer.Concurrent {
-		glog.Infof("[compute]apple: an App Store compute subscription of %s renews beside its other monthly plan\n", networkId)
+		glog.Infof("[compute]apple: an App Store compute subscription of %s stands beside another plan of it, the network's: %v\n", networkId, answer.Recorded)
 	}
 	return nil
 }

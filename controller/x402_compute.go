@@ -156,14 +156,8 @@ func x402ComputePurchaseSku(ctx context.Context, networkId server.Id, quantity i
 		return nil, &X402PaymentError{Status: http.StatusBadGateway, Message: "x402 compute credits could not be checked"}
 	}
 	if !limits.Allowed {
-		if limits.Code() == CryptoComputeErrorCodeBalanceCap {
-			return nil, &X402PaymentError{Status: http.StatusForbidden, Reason: CryptoComputeErrorCodeBalanceCap, Message: fmt.Sprintf(
-				"This would take the network's compute balance past $%d.", deps.Ledger.BalanceCapNanoUsd/sidecarmodel.ComputeCreditNanoUsd,
-			)}
-		}
-		return nil, &X402PaymentError{Status: http.StatusForbidden, Reason: CryptoComputeErrorCodeDailyLimit, Message: fmt.Sprintf(
-			"This would pass the network's compute purchases for today, $%d a UTC day.", deps.Ledger.DailyLoadNanoUsd/sidecarmodel.ComputeCreditNanoUsd,
-		)}
+		code, message, _ := cryptoComputeLimitRefusal(deps.Ledger, limits)
+		return nil, &X402PaymentError{Status: http.StatusForbidden, Reason: code, Message: message}
 	}
 	sku := x402ComputeSkuForConfig(c, quantity)
 	if sku == nil {

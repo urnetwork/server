@@ -61,11 +61,16 @@ var (
 	computeT3Refunds     = &computeT3RefundFake{refunded: map[operator.Id]*controller.ComputeStripeLotRefund{}}
 )
 
-// A network for refunds, its fakes registered.
-func newComputeT3Refunding(t3 *computeT3) *computeT3Renewing {
+// The host refunds through computeT3Refunds, for every test of this binary.
+func registerComputeT3Refunds() {
 	computeT3RefundsOnce.Do(func() {
 		controller.RegisterComputeStripeRefunds(computeT3Refunds)
 	})
+}
+
+// A network for refunds, its fakes registered.
+func newComputeT3Refunding(t3 *computeT3) *computeT3Renewing {
+	registerComputeT3Refunds()
 	return newComputeT3Renewing(t3, computeT3Midday(time.Now().UTC()))
 }
 

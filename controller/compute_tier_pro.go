@@ -12,9 +12,14 @@
 //	                     hourly sweep. Once by the period's transaction id (the App Store's transaction id, Play's order
 //	                     id, Stripe's invoice id): a report and a notification of one period, or a replayed webhook,
 //	                     grant Pro once. The Pro cache is refreshed after the commit.
-//	ComputeTierEndPro    a refund, revocation or voided order of a tier's period ends that period's Pro, as Pro's
-//	                     own end paths do (model.EndReconciledEntitlementForTransactions): a network still paying
-//	                     for Pro another way keeps it.
+//	ComputeTierExtendPro a tier's period made longer by its next bill moved past the paid days of another plan
+//	                     (compute_plan_stores.go): one more row from the period's paid end to the bill's new time, its
+//	                     transaction id the period's with that time after it, at no revenue, since nothing was charged
+//	                     for it. Once however often asked.
+//	ComputeTierEndPro    a refund, revocation or voided order of a tier's period ends that period's Pro, and what it
+//	                     was made longer by, as Pro's own end paths do
+//	                     (model.EndReconciledEntitlementForTransactions): a network still paying for Pro another way
+//	                     keeps it.
 //
 // Overlapping periods keep the chain's boundaries, and a second market never splits a cycle (PRO-GRANT-CYCLE.md), so
 // a Pro subscription in another store keeps renewing there beside the tier, and a gamma or crypto Pro term runs to its
@@ -34,6 +39,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/urnetwork/glog"
@@ -169,6 +176,119 @@ func ComputeTierGrantPro(ctx context.Context, settings *ComputeTierProSettings, 
 	return granted, nil
 }
 
+// What a period made longer adds to its transaction id, before the time in Unix seconds it lasts until.
+const computeTierProMoved = "/moved/"
+
+// Makes the Pro of the last paid period of purchaseToken's subscription last until end (see the file header): extended
+// is true where this call wrote it, false where it lasts as long already, no period of the subscription wrote Pro (a
+// Team network's), or the network is gone.
+func ComputeTierExtendPro(ctx context.Context, settings *ComputeTierProSettings, networkId server.Id, tier sidecar.ComputeTier, purchaseToken string, end time.Time) (extended bool, returnErr error) {
+	if settings == nil {
+		settings = DefaultComputeTierProSettings()
+	}
+	if networkId == (server.Id{}) || tier.String() == "" || purchaseToken == "" || end.IsZero() {
+		return false, errComputeTierProArgs
+	}
+	paidEndTime := end.UTC()
+	server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			extended = false
+			if err := model.LockPaymentNetworkInTx(tx, ctx, networkId); err != nil {
+				returnErr = err
+				return
+			}
+			// a period that ended before its time was refunded: what it was made longer by would outlive it
+			transactionId := ""
+			var startTime time.Time
+			result, err := tx.Query(
+				ctx,
+				`
+					SELECT transaction_id, paid_end_time FROM subscription_renewal
+					WHERE network_id = $1 AND subscription_type = $2 AND market = $3 AND purchase_token = $4 AND
+						paid_end_time IS NOT NULL AND paid_end_time <= end_time
+					ORDER BY paid_end_time DESC
+					LIMIT 1
+				`,
+				networkId,
+				model.SubscriptionTypeSupporter,
+				model.SubscriptionMarketComputeTier,
+				purchaseToken,
+			)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					server.Raise(result.Scan(&transactionId, &startTime))
+				}
+			})
+			startTime = startTime.UTC()
+			if transactionId == "" || !startTime.Before(paidEndTime) || computeTierProTeamInTx(ctx, tx, networkId) {
+				return
+			}
+			transactionId, _, _ = strings.Cut(transactionId, computeTierProMoved)
+			endTime := paidEndTime.Add(settings.StoreGrace)
+			server.Raise(model.AddSubscriptionRenewalInTx(tx, ctx, &model.SubscriptionRenewal{
+				NetworkId:          networkId,
+				SubscriptionType:   model.SubscriptionTypeSupporter,
+				StartTime:          startTime,
+				EndTime:            endTime,
+				PurchaseToken:      purchaseToken,
+				SubscriptionMarket: model.SubscriptionMarketComputeTier,
+				TransactionId:      fmt.Sprintf("%s%s%d", transactionId, computeTierProMoved, paidEndTime.Unix()),
+				PaidEndTime:        &paidEndTime,
+			}))
+			model.AddTransferBalanceInTx(ctx, tx, &model.TransferBalance{
+				NetworkId:             networkId,
+				StartTime:             startTime,
+				EndTime:               endTime,
+				StartBalanceByteCount: SupporterPeriodTransferBalance,
+				BalanceByteCount:      SupporterPeriodTransferBalance,
+				Pro:                   true,
+				PurchaseToken:         purchaseToken,
+			})
+			model.GrantProCycleInTx(tx, ctx, networkId)
+			extended = true
+		}, server.TxReadCommitted)
+	}, func(err error) {
+		returnErr = err
+	})
+	if errors.Is(returnErr, model.ErrPaymentNetworkNotFound) {
+		return false, nil
+	}
+	if returnErr != nil {
+		return false, fmt.Errorf("compute tier pro: %w", returnErr)
+	}
+	if extended {
+		model.UpdateProNetwork(ctx, networkId)
+		glog.Infof("[compute]%s's %s period lasts until %s, moved past another plan's\n", networkId, tier.Name(), paidEndTime.Format(time.RFC3339))
+	}
+	return extended, nil
+}
+
+// The transaction ids of transactionIds and of what their periods were made longer by.
+func computeTierProTransactions(ctx context.Context, transactionIds []string) []string {
+	all := slices.Clone(transactionIds)
+	server.Db(ctx, func(conn server.PgConn) {
+		for _, transactionId := range transactionIds {
+			if transactionId == "" {
+				continue
+			}
+			result, err := conn.Query(
+				ctx,
+				`SELECT transaction_id FROM subscription_renewal WHERE market = $1 AND starts_with(transaction_id, $2)`,
+				model.SubscriptionMarketComputeTier,
+				transactionId+computeTierProMoved,
+			)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					moved := ""
+					server.Raise(result.Scan(&moved))
+					all = append(all, moved)
+				}
+			})
+		}
+	})
+	return all
+}
+
 // Whether networkId's plan is a Team's in tx: on the Team tier, or with a live Team subscription whose period's
 // balance is not written yet. Only a binary that links MG6 has Teams.
 func computeTierProTeamInTx(ctx context.Context, tx server.PgTx, networkId server.Id) bool {
@@ -178,11 +298,13 @@ func computeTierProTeamInTx(ctx context.Context, tx server.PgTx, networkId serve
 	return model.ReadNetworkTier(ctx, networkId, tx) == model.NetworkTierTeam || model.GetLiveTeamSubscriptionWithQuery(ctx, tx, networkId) != nil
 }
 
-// Ends the Pro of a tier's refunded, revoked or voided periods by their transaction ids (see the file header): the
-// networks whose Pro it ended, their caches refreshed.
+// Ends the Pro of a tier's refunded, revoked or voided periods by their transaction ids, and what they were made longer
+// by (see the file header): the networks whose Pro it ended, their caches refreshed.
 func ComputeTierEndPro(ctx context.Context, transactionIds ...string) (endedNetworkIds []server.Id, returnErr error) {
 	server.HandleError(func() {
-		endedNetworkIds = model.EndReconciledEntitlementForTransactions(ctx, model.SubscriptionMarketComputeTier, transactionIds, server.NowUtc())
+		endedNetworkIds = model.EndReconciledEntitlementForTransactions(
+			ctx, model.SubscriptionMarketComputeTier, computeTierProTransactions(ctx, transactionIds), server.NowUtc(),
+		)
 	}, func(err error) {
 		returnErr = fmt.Errorf("compute tier pro: the end of %v: %w", transactionIds, err)
 	})

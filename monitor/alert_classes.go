@@ -63,6 +63,7 @@ var alertClassKinds = map[string]alertClassKind{
 	"compute-op-stale":                pageAlertClass,
 	"compute-cache-day":               pageAlertClass,
 	"compute-rollup-mismatch":         pageAlertClass,
+	"compute-other-plan":              pageAlertClass,
 	"inference-overrun":               incidentAlertClass,
 	"inference-overrun-surge":         incidentAlertClass,
 	"compute-ledger-unobservable":     visibilityAlertClass,

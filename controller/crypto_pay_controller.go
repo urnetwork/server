@@ -188,6 +188,8 @@ type CryptoPaymentRequoteArgs struct {
 type CryptoPaymentError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// compute credits past a limit of the network: the largest quantity an invoice sells it now, 0 for none (absent)
+	MaxQuantity int64 `json:"max_quantity,omitempty"`
 }
 
 // CryptoPaymentStatusResult is an invoice's status (§2.5).

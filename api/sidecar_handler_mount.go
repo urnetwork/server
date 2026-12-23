@@ -162,6 +162,9 @@ var computeApiMemberRole = func(ctx context.Context, networkId server.Id, member
 // A network credential without a membership gets its tier, Team status and payer together. Tests replace it.
 var computeApiNetworkBilling = model.ReadComputeNetworkBilling
 
+// Whether the session's person has no sign-in to come back with, which no purchase is made for. Tests replace it.
+var computeApiBuyerIsGuest = controller.ComputeBuyerIsGuest
+
 // Whether networkId is Community's as the compute routes and the compute block's broker judge it (D-CACL-9; owner
 // decision 816): only while model's Community switch is on (NetworkLogLocalSettings.CommunityLocal), and then for a
 // network whose tier is free, a downgrade's grace included, so Pro and Team keep their rules. Tests replace it.
@@ -295,9 +298,15 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 			self.writeRefusal(w, refusal)
 			return
 		}
-		if path == "/compute/tiers" && caller.Credential != handler.ComputeApiCredentialAgent {
+		if (path == "/compute/tiers" || path == "/compute/request") && caller.Credential != handler.ComputeApiCredentialAgent {
+			// the plans sheet of ur.io reads and asks with the person's own login
 			caller.WebSignedIn = caller.Credential == handler.ComputeApiCredentialNetwork && !clientSession.ApiKeyAuthenticated && clientSession.ByJwt.ApiKeyId == nil && caller.Role != bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED
+		}
+		if path == "/compute/tiers" && caller.Credential != handler.ComputeApiCredentialAgent {
 			caller.Team = computeApiNetworkBilling(clientSession.Ctx, caller.NetworkId).Team
+		}
+		if (path == "/compute/checkout" || path == "/compute/paygo") && method == http.MethodPost && caller.MayBuy() {
+			caller.Guest = computeApiBuyerIsGuest(clientSession)
 		}
 		if path == "/compute/credits/crypto" {
 			computeApiBindInvoice(clientSession, caller)

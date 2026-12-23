@@ -269,6 +269,12 @@ var pageClasses = []pageClass{
 		action:         "compute_rollup_day's alarm names the day; take no partition by hand, and file the difference with the rows that show it",
 	},
 	{
+		class:          "compute-other-plan",
+		row:            "another compute plan's renewal, or the new plan's next bill, that its store has not changed in eight tries",
+		firstMilestone: "M12",
+		action:         "compute_other_plan's rows of 8 tries and more name the network, the store and the days owed; do it in the store's console before it bills, and refund a month billed twice",
+	},
+	{
 		class:          "compute-search-lapses",
 		row:            "lapsed search authorizations above 5% for 10 minutes",
 		firstMilestone: "M13",

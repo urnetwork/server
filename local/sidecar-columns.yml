@@ -1369,6 +1369,26 @@ tables:
       stripe_sub: compute-6
       threshold_nano_usd: compute-6
       update_time: compute-6
+  # a network's compute subscriptions beside its plan, in the stores that sold them (DESIGN-COMPUTE §48.6)
+  compute_other_plan:
+    group: MG-C1
+    columns:
+      create_time: compute-6
+      market: compute-6
+      market_ref: compute-6
+      move_from: compute-6
+      move_to: compute-6
+      network_id: compute-6
+      next_try_time: compute-6
+      passed_end: compute-6
+      period_end: compute-6
+      period_start: compute-6
+      refunded: compute-6
+      renews: compute-6
+      stop: compute-6
+      tier: compute-6
+      try_count: compute-6
+      update_time: compute-6
   # QD-1948 keeps the setup and invoice evidence private to the payer's ledger.
   compute_paygo_setup:
     group: MG-C1

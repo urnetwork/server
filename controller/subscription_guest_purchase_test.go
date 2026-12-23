@@ -163,3 +163,14 @@ func TestGuestPurchaseAllowedWithSignIn(t *testing.T) {
 		t.Fatalf("checkout error marshals as %s", b)
 	}
 }
+
+// The compute routes read the same guard: a refreshed guest has no sign-in,
+// whatever its token claims.
+func TestComputeBuyerIsGuest(t *testing.T) {
+	if !ComputeBuyerIsGuest(guestPurchaseTestSession(t, false, false)) {
+		t.Fatal("a person with no sign-in may open a compute checkout")
+	}
+	if ComputeBuyerIsGuest(guestPurchaseTestSession(t, true, false)) {
+		t.Fatal("a person with a sign-in is refused a compute checkout")
+	}
+}

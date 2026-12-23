@@ -15,7 +15,10 @@ package controller
 //     and the MCP fetch tool): an agent paying with the caller's network;
 //   - the buy-data pages' purchases for a network named by the buyer (POST
 //     /pay/data/checkout, /pay/data/solana-intent, /pay/data/crypto-intent):
-//     the named network may be a guest network whatever the buyer's session.
+//     the named network may be a guest network whatever the buyer's session;
+//   - the compute plans, credits and pay as you go through Stripe Checkout (POST
+//     /compute/checkout and /compute/paygo): the api's mount reads the guard
+//     (ComputeBuyerIsGuest) and the route answers the same code.
 //
 // A data pack bought as a code is not refused: the code is redeemed into a
 // network the buyer chooses later. A store-verified purchase and every webhook
@@ -49,6 +52,12 @@ func refuseGuestDestination(ctx context.Context, networkId server.Id) bool {
 		glog.Infof("[sub]refused a purchase for guest network %s\n", networkId)
 	}
 	return true
+}
+
+// Whether the person who opens a compute checkout has no sign-in, which the
+// compute routes refuse with PurchaseErrorCodeGuestSignInRequired.
+func ComputeBuyerIsGuest(clientSession *session.ClientSession) bool {
+	return refuseGuestPurchase(clientSession)
 }
 
 // The guest refusal of an x402 payment, for every entry that settles one,

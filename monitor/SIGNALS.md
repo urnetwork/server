@@ -52681,6 +52681,9 @@ Classes:
 - `compute-cache-day` **PAGE** per model when the daily share of input served from cache falls below 80% or drops at least ten percentage points below its prior seven-day median. The rollup reads fleet sums only. Check the model's latest bench report and template probe, then provider routing and cache lifetime.
 - `compute-rollup-mismatch` **PAGE**: `compute_rollup_day`'s alarm
   (`rollup_day`, `rollup_total`) within the alarm window.
+- `compute-other-plan` **PAGE**: a store that has not turned another compute
+  plan's renewal off, or moved the new plan's next bill past its paid days, in
+  eight tries (`other_plan`; DESIGN-COMPUTE §48.6) within the alarm window.
 - `compute-ledger-unobservable` (visibility).
 
 ### 33.2 Compute providers

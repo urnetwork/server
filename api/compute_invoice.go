@@ -7,6 +7,7 @@ import (
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/handler"
+	"github.com/urnetwork/sidecar/model"
 )
 
 // The existing invoice controller applies the guest, sales and billing limits.
@@ -29,7 +30,11 @@ func computeApiBindInvoice(client *session.ClientSession, caller *handler.Comput
 			return nil, &handler.ComputeApiRefusal{Status: http.StatusServiceUnavailable, Code: handler.ComputeApiRefusalUnavailable}
 		}
 		if result.Error != nil {
-			return nil, &handler.ComputeApiRefusal{Status: http.StatusBadRequest, Code: result.Error.Code}
+			// past a limit, the most that works now is told with it
+			return nil, &handler.ComputeApiRefusal{
+				Status: http.StatusBadRequest, Code: result.Error.Code,
+				MaxNanoUsd: result.Error.MaxQuantity * model.DefaultComputeLedgerSettings().CreditStepNanoUsd,
+			}
 		}
 		if result.Asset != asset || result.ItemId != controller.CryptoItemComputeCredits || result.Quantity != quantity ||
 			result.ExpiresAt == nil || result.ExpiresAt.IsZero() || result.Network == "" || result.NetworkWarning == "" ||

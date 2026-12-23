@@ -20,6 +20,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
@@ -330,6 +331,16 @@ func TestComputeApiRoutesServeTheNetworkCredential(t *testing.T) {
 			t.Errorf("no credential: %d %s", w.Code, w.Body.String())
 		} else if code, _, _ := testComputeApiRefusalOf(t, w); code != computeApiRefusalUnauthenticated {
 			t.Errorf("no credential: %s", code)
+		}
+		// a person with no sign-in is asked to add one before Stripe is, and one with a sign-in is not
+		for _, guest := range []bool{true, false} {
+			setComputeApiRead(t, &computeApiBuyerIsGuest, func(*session.ClientSession) bool { return guest })
+			for _, body := range []string{`{"credits":25}`, `{"tier":1}`} {
+				w := serve(http.MethodPost, "/compute/checkout", self.root(), body)
+				if code, _, _ := testComputeApiRefusalOf(t, w); (code == controller.PurchaseErrorCodeGuestSignInRequired) != guest || w.Code == http.StatusOK {
+					t.Errorf("a checkout of %s, guest %t: %d %s", body, guest, w.Code, w.Body.String())
+				}
+			}
 		}
 		long := `{"lot_id":"` + strings.Repeat("a", handler.DefaultComputeApiSettings().BodyMaxByteCount) + `"}`
 		if w := serve(http.MethodPost, "/compute/refund", self.root(), long); w.Code != http.StatusBadRequest {

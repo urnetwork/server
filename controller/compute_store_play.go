@@ -20,7 +20,8 @@ package controller
 //	                   paused, expired, revoked), reported to auto-renew by its purchase token as subscriptionsv2 answers
 //	                   it (sidecar/controller's ComputeMonthlyStoreReport): its plan, whether Play bills it again and the
 //	                   token it replaced, so GET api/compute/auto-renew shows it and a deletion cancels it
-//	                   (compute_store_close.go)
+//	                   (compute_store_close.go); beside a plan another store bills, one of the two is moved past the
+//	                   other's paid days (compute_plan_stores.go)
 //
 // A subscription is credited by each period's order id, never its purchase token, which renewals share: a key on the
 // token would credit a subscription once ever. A replacement (its linkedPurchaseToken), an upgrade Play prorates,
@@ -146,6 +147,8 @@ const (
 type computePlaySubscription struct {
 	PlaySubscription
 	TestPurchase *struct{} `json:"testPurchase,omitempty"`
+	// Its version as read, which a change made of it names (compute_plan_stores.go).
+	Etag string `json:"etag,omitempty"`
 }
 
 // The RTDN message beside a subscription's and a voided purchase's
@@ -487,9 +490,8 @@ func (self *ComputePlayStore) reportPlan(ctx context.Context, networkId server.I
 	if err != nil {
 		return fmt.Errorf("compute play: the plan's report: %w", err)
 	}
-	if answer.Concurrent && !answer.Recorded {
-		// a closure cannot cancel it: Play refunds and revokes its next renewal once the network is gone
-		glog.Infof("[compute]play: a Play compute subscription of %s renews beside its other monthly plan, unrecorded\n", networkId)
+	if answer.Concurrent {
+		glog.Infof("[compute]play: a Play compute subscription of %s stands beside another plan of it, the network's: %v\n", networkId, answer.Recorded)
 	}
 	return nil
 }

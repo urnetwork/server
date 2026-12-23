@@ -101,6 +101,7 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "network_tls_account", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
 	{table: "compute_terms", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
 	{table: "compute_auto_renew", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
+	{table: "compute_other_plan", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
 	{table: "compute_abuse_hold", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
 	{table: "compute_overrun_question", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
 	{table: "compute_direct_mismatch", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
@@ -221,8 +222,8 @@ var deletedNetworkHeldTables = map[string]bool{
 // The tables whose rows of a deleted network QD-1621's steps delete, as a live hold copies them first
 // (copyHeldNetworkRowsBeforeRemovalInTx takes them with main's at the deletion's start; DESIGN §21.9: a held network's
 // deletion copies the in-scope rows it deletes, server rows covered at the network whatever the hold's scope). Every
-// column of each but compute_auto_renew's store_ref (sidecarmodel.ComputeDeleteNetworkTables): none holds a
-// credential, and an ACME account's key is never the server's (cert-1).
+// column of each but compute_auto_renew's store_ref and compute_other_plan's market_ref
+// (sidecarmodel.ComputeDeleteNetworkTables): none holds a credential, and an ACME account's key is never the server's (cert-1).
 func deletedNetworkSidecarHoldTables() []*holdDeletionTable {
 	tables := []*holdDeletionTable{
 		{

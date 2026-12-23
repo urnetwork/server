@@ -161,7 +161,7 @@ func TestDeletedNetworkSidecarTablesAreNamedOnce(t *testing.T) {
 var (
 	deletedNetworkOwedGoneTables = []string{
 		"network_dns_custom_host", "network_tls_account", "mail_dns_check", "smtp_dmarc_source",
-		"compute_terms", "compute_auto_renew", "compute_abuse_hold", "compute_overrun_question", "compute_direct_mismatch",
+		"compute_terms", "compute_auto_renew", "compute_other_plan", "compute_abuse_hold", "compute_overrun_question", "compute_direct_mismatch",
 	}
 	deletedNetworkOwedKeptTables = []string{"compute_account", "compute_charge_total", "compute_charge_pruned",
 		// entry 23's (DESIGN-SECOND-PASS.md §48.17), owed until the closure cancels their subscriptions
@@ -232,6 +232,17 @@ func addDeletedNetworkComputeRows(t testing.TB, ctx context.Context, networkId s
 				"synthetic-store-ref",
 			))
 		}
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO compute_other_plan (network_id, market, market_ref, tier, period_start, period_end, refunded, renews, stop, try_count, create_time, update_time)
+				VALUES ($1, $2, 'synthetic-other-store-ref', $3, now(), now(), false, false, $4, 0, now(), now())
+			`,
+			networkId,
+			int16(sidecarmodel.ComputeMarketGooglePlay),
+			int16(sidecarmodel.ComputeTierLevelMini),
+			int16(sidecarmodel.ComputeOtherPlanStopDone),
+		))
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`INSERT INTO compute_abuse_hold (network_id, reason, hold_staff_id, hold_time, version) VALUES ($1, $2, $3, now(), 1)`,
@@ -476,6 +487,9 @@ func TestDeletedNetworkOwedRowsCopiedUnderAHold(t *testing.T) {
 		if slices.Contains(tableColumns["compute_auto_renew"], "store_ref") {
 			t.Error("the hold kept a store plan's reference")
 		}
+		if slices.Contains(tableColumns["compute_other_plan"], "market_ref") {
+			t.Error("the hold kept another plan's reference")
+		}
 		hosts := []string{}
 		hostIndex := slices.Index(tableColumns["network_dns_custom_host"], "host")
 		for _, values := range tableRows["network_dns_custom_host"] {
@@ -577,7 +591,7 @@ func TestDeletedNetworkSidecarHoldTablesNameEveryColumn(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		left := map[string][]string{"compute_auto_renew": {"store_ref"}}
+		left := map[string][]string{"compute_auto_renew": {"store_ref"}, "compute_other_plan": {"market_ref"}}
 		holdTables := deletedNetworkSidecarHoldTables()
 		named := []string{}
 		for _, table := range holdTables {

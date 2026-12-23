@@ -51,6 +51,7 @@ type testComputeRenewFake struct {
 	staleSubscriptions  []any
 	subscriptionObjects map[string]map[string]any
 	updates             map[string][]url.Values
+	updateKeys          []string
 	cancelled           []string
 	cancelForms         []url.Values
 	detached            []string
@@ -173,7 +174,21 @@ func newTestComputeRenewFake(t testing.TB) *testComputeRenewFake {
 			return
 		}
 		fake.updates[id] = append(fake.updates[id], values)
-		object["metadata"] = metadataOf(values)
+		fake.updateKeys = append(fake.updateKeys, r.Header.Get("Idempotency-Key"))
+		if metadata := metadataOf(values); 0 < len(metadata) {
+			object["metadata"] = metadata
+		}
+		if values.Get("cancel_at_period_end") == "true" {
+			object["cancel_at_period_end"] = true
+		}
+		// a trial is a period of its own, from now until its end
+		if trialEnd := values.Get("trial_end"); trialEnd != "" {
+			object["status"] = "trialing"
+			if items, ok := object["items"].(map[string]any); ok {
+				item := items["data"].([]any)[0].(map[string]any)
+				item["current_period_start"], item["current_period_end"] = server.NowUtc().Unix(), json.Number(trialEnd)
+			}
+		}
 		writeJson(w, http.StatusOK, object)
 	})
 	mux.HandleFunc("GET /v1/subscriptions/{subscriptionId}", func(w http.ResponseWriter, r *http.Request) {
@@ -402,6 +417,18 @@ func TestComputeTierCheckoutOpensASubscription(t *testing.T) {
 		if len(fake.sessionForms) != 1 {
 			tb.Fatalf("a change in place opened %d sessions", len(fake.sessionForms)-1)
 		}
+		// its next bill moved past another plan's days: Stripe prorates nothing then, so an upgrade is a new plan
+		fake.stateLock.Lock()
+		fake.subscriptionObjects["sub_synthetic_tier"]["status"] = "trialing"
+		updateCount := len(fake.updates["sub_synthetic_tier"])
+		fake.stateLock.Unlock()
+		answer, err = instance.TierCheckout(context.Background(), &sidecarcontroller.ComputeStripeTierRequest{
+			NetworkId: networkId, MemberId: payerId, Tier: sidecar.ComputeTierPro, ProductId: pro.ProductId, PriceNanoUsd: pro.PriceNanoUsd,
+			ReplacesSubscriptionId: "sub_synthetic_tier",
+		})
+		if err != nil || answer.Changed || answer.Session == nil || len(fake.sessionForms) != 2 || len(fake.updates["sub_synthetic_tier"]) != updateCount {
+			tb.Fatalf("an upgrade while its bill is moved: %+v %v", answer, err)
+		}
 	})
 }
 
@@ -495,10 +522,22 @@ func TestComputeRenewalEventsCreditOnceAndReachNoProHandler(t *testing.T) {
 		})
 		deliver(invoice)
 		deliver(invoice)
+		// the invoice of nothing of a bill moved past another plan's days sells no month
+		deliver(testComputeRenewEvent("invoice.paid", map[string]any{
+			"id": "in_synthetic_moved", "object": "invoice", "status": "paid", "subtotal": 0, "amount_due": 0, "amount_paid": 0,
+			"currency": "usd", "billing_reason": "subscription_update",
+			"lines": map[string]any{"object": "list", "data": []any{map[string]any{
+				"amount": 0, "period": map[string]any{"start": periodStart.Unix(), "end": periodEnd.AddDate(0, 0, 9).Unix()},
+			}}},
+			"parent": map[string]any{"type": "subscription_details", "subscription_details": map[string]any{"metadata": metadata, "subscription": "sub_synthetic_plan"}},
+		}))
 		proGrant := testComputeTierGrantNanoUsd(sidecar.ComputeTierPro, testComputeCpu1HourNanoUsd)
 		month, err := instance.lotOf(ctx, "pi_synthetic_invoice")
 		if err != nil || month == nil || month.Kind != model.ComputeLotKindSubscription || month.AmountNanoUsd != proGrant {
 			tb.Fatalf("the month's lot: %+v %v, want %d", month, err, proGrant)
+		}
+		if moved, err := instance.lotOf(ctx, "in_synthetic_moved"); err != nil || moved != nil {
+			tb.Fatalf("an invoice of nothing credited %+v, %v", moved, err)
 		}
 		renewals := computeTierProTestRenewals(tb, ctx, networkId, servermodel.SubscriptionMarketComputeTier)
 		if len(renewals) != 1 || renewals[0].transactionId != "in_synthetic_plan" || renewals[0].purchaseToken != "sub_synthetic_plan" ||

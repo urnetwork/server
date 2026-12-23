@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/urnetwork/connect"
+	sidecarcontroller "github.com/urnetwork/sidecar/controller"
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
@@ -45,6 +46,33 @@ func TestCryptoComputeTierNames(t *testing.T) {
 	}
 	for _, names := range [][2]string{{"", CryptoItemComputeCredits}, {model.SolanaPlanYearly, ""}, {"", StripeItemData1Tib}} {
 		connect.AssertEqual(t, cryptoNamesComputeTier(names[0], names[1]), false)
+	}
+}
+
+// A purchase past a limit is told the limit and the most that works now, on the steps and at most what an invoice buys;
+// with no room, the limit alone.
+func TestCryptoComputeLimitRefusalOffersWhatWorksNow(t *testing.T) {
+	ledger := sidecarmodel.DefaultComputeLedgerSettings()
+	usd := sidecarmodel.ComputeCreditNanoUsd
+	for name, c := range map[string]struct {
+		reason   sidecarcontroller.ComputeLimitReason
+		room     int64
+		code     string
+		offer    string
+		quantity int64
+	}{
+		"a day's room":    {sidecarcontroller.ComputeLimitDailyLoad, 43 * usd, CryptoComputeErrorCodeDailyLimit, "$40 works now", 8},
+		"past an invoice": {sidecarcontroller.ComputeLimitDailyLoad, 400 * usd, CryptoComputeErrorCodeDailyLimit, "$100 works now", 20},
+		"a full day":      {sidecarcontroller.ComputeLimitDailyLoad, 0, CryptoComputeErrorCodeDailyLimit, "", 0},
+		"the cap's room":  {sidecarcontroller.ComputeLimitBalanceCap, 5 * usd, CryptoComputeErrorCodeBalanceCap, "$5 works now", 1},
+		"under one step":  {sidecarcontroller.ComputeLimitBalanceCap, 4 * usd, CryptoComputeErrorCodeBalanceCap, "", 0},
+	} {
+		code, message, quantity := cryptoComputeLimitRefusal(ledger, &sidecarcontroller.ComputePurchaseAnswer{
+			Breaches: []*sidecarcontroller.ComputeLimitBreach{{Reason: c.reason, RoomNanoUsd: c.room}},
+		})
+		if code != c.code || quantity != c.quantity || strings.Contains(message, "works now") != (c.offer != "") || !strings.Contains(message, c.offer) {
+			t.Errorf("%s: %s %q %d", name, code, message, quantity)
+		}
 	}
 }
 

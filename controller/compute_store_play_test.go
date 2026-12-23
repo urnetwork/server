@@ -35,7 +35,7 @@ import (
 const testComputePlayPackage = "network.ur.example"
 
 // A fake Android Publisher API for compute: one-time products and their consumes, subscriptions and their
-// acknowledgements, and order refunds.
+// acknowledgements, cancels and deferrals, and order refunds.
 type testComputePlayFake struct {
 	stateLock     sync.Mutex
 	products      map[string]map[string]any
@@ -43,13 +43,19 @@ type testComputePlayFake struct {
 	consumes      []string
 	acknowledges  []string
 	refunds       []string
+	// the bodies of the cancels and deferrals, by token
+	cancels map[string][]map[string]any
+	defers  map[string][]map[string]any
 	// called at each consume with its token, before the fake marks it consumed
 	onConsume func(token string)
 	server    *httptest.Server
 }
 
 func newTestComputePlayFake(t testing.TB) *testComputePlayFake {
-	fake := &testComputePlayFake{products: map[string]map[string]any{}, subscriptions: map[string]map[string]any{}}
+	fake := &testComputePlayFake{
+		products: map[string]map[string]any{}, subscriptions: map[string]map[string]any{},
+		cancels: map[string][]map[string]any{}, defers: map[string][]map[string]any{},
+	}
 	writeJson := func(w http.ResponseWriter, status int, object any) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
@@ -96,6 +102,40 @@ func newTestComputePlayFake(t testing.TB) *testComputePlayFake {
 			return
 		}
 		writeJson(w, http.StatusOK, sub)
+	})
+	mux.HandleFunc("POST "+prefix+"purchases/subscriptionsv2/tokens/{tokenAction}", func(w http.ResponseWriter, r *http.Request) {
+		body := map[string]any{}
+		json.NewDecoder(r.Body).Decode(&body)
+		fake.stateLock.Lock()
+		defer fake.stateLock.Unlock()
+		token, action, _ := strings.Cut(r.PathValue("tokenAction"), ":")
+		sub, ok := fake.subscriptions[token]
+		if !ok {
+			writeJson(w, http.StatusNotFound, map[string]any{"error": "not found"})
+			return
+		}
+		item := sub["lineItems"].([]any)[0].(map[string]any)
+		switch action {
+		case "cancel":
+			fake.cancels[token] = append(fake.cancels[token], body)
+			sub["subscriptionState"] = "SUBSCRIPTION_STATE_CANCELED"
+			item["autoRenewingPlan"] = map[string]any{"autoRenewEnabled": false}
+			writeJson(w, http.StatusOK, map[string]any{})
+		case "defer":
+			fake.defers[token] = append(fake.defers[token], body)
+			deferral, _ := body["deferralContext"].(map[string]any)
+			wait, err := time.ParseDuration(fmt.Sprint(deferral["deferDuration"]))
+			expiry, expiryErr := time.Parse(time.RFC3339, fmt.Sprint(item["expiryTime"]))
+			if err != nil || expiryErr != nil || wait < 24*time.Hour || deferral["etag"] != sub["etag"] {
+				writeJson(w, http.StatusBadRequest, map[string]any{"error": "bad request"})
+				return
+			}
+			item["expiryTime"] = expiry.Add(wait).Format(time.RFC3339)
+			sub["etag"] = fmt.Sprintf("etag_%d", len(fake.defers[token]))
+			writeJson(w, http.StatusOK, map[string]any{"itemExpiryTimeDetails": []any{map[string]any{"productId": item["productId"], "expiryTime": item["expiryTime"]}}})
+		default:
+			writeJson(w, http.StatusNotFound, map[string]any{"error": "not found"})
+		}
 	})
 	mux.HandleFunc("POST "+prefix+"purchases/subscriptions/{subscriptionId}/tokens/{tokenAction}", func(w http.ResponseWriter, r *http.Request) {
 		fake.stateLock.Lock()

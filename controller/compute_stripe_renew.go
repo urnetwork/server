@@ -16,7 +16,9 @@ package controller
 //	                    compute_renewal=tier, so each of its invoices names them; or, where the network's tier is on
 //	                    Stripe already, that subscription's item moved to the new tier's price in place: an upgrade
 //	                    invoiced at once with Stripe's proration, a downgrade from the next renewal (D-BAL-8), the
-//	                    metadata naming the tier it replaced and when
+//	                    metadata naming the tier it replaced and when. While its next bill is moved past another plan's
+//	                    paid days (compute_plan_stores.go) an upgrade is a new session instead: Stripe prorates nothing
+//	                    in those days, and the new plan is moved past them in its turn
 //	CancelSubscription  the plan's subscription cancelled at once, so no invoice follows; one gone is no error
 //	DetachCard          a saved card detached from its customer; one detached already is no error
 //
@@ -34,7 +36,8 @@ package controller
 //	                                       tier's grant less the old tier's unused part (ComputeTierPlanChange), and
 //	                                       the invoice's period recorded in compute_tier; then the period's Pro through
 //	                                       Pro's cycle chain (ComputeTierGrantPro); a closed account's refunded and its
-//	                                       tier cancelled
+//	                                       tier cancelled. One of nothing, for the days a plan's next bill was moved by
+//	                                       (compute_plan_stores.go), acknowledged: it sold no month
 //	invoice.payment_failed of a plan       the billing contacts told and the tier in its retry
 //	                                       (ComputeMonthlyPaymentFailed); Stripe's billing retry follows
 //	invoice.voided, .marked_uncollectible  acknowledged, so Pro's dunning never reads a compute invoice
@@ -217,6 +220,11 @@ func (self *ComputeServerStripe) TierCheckout(ctx context.Context, request *side
 	if pro != nil {
 		return self.updateTier(ctx, client, config, request, pro, priceCents, computeStripeFromPro, true)
 	}
+	return self.tierSession(ctx, client, config, request, priceCents)
+}
+
+// Opens a Checkout session that subscribes request's network to its tier (see the file header).
+func (self *ComputeServerStripe) tierSession(ctx context.Context, client *stripe.Client, config *ComputeStripeConfig, request *sidecarcontroller.ComputeStripeTierRequest, priceCents int64) (*sidecarcontroller.ComputeStripeTierAnswer, error) {
 	customerId, err := self.customer(ctx, client, request.NetworkId, request.MemberId)
 	if err != nil {
 		return nil, err
@@ -337,7 +345,11 @@ func (self *ComputeServerStripe) tierChange(ctx context.Context, client *stripe.
 	if !ok || from == product.Tier {
 		return nil, fmt.Errorf("compute stripe: %s holds %s already, or a tier no longer sold", request.ReplacesSubscriptionId, from.Name())
 	}
-	return self.updateTier(ctx, client, config, request, subscription, priceCents, from.String(), fromProduct.GroupLevel < product.GroupLevel)
+	upgrade := fromProduct.GroupLevel < product.GroupLevel
+	if upgrade && subscription.Status == stripe.SubscriptionStatusTrialing {
+		return self.tierSession(ctx, client, config, request, priceCents)
+	}
+	return self.updateTier(ctx, client, config, request, subscription, priceCents, from.String(), upgrade)
 }
 
 // The first compute month starts now when moving from Pro. Stripe credits the unused
@@ -459,7 +471,8 @@ func (self ComputeServerPayers) MayBuy(env operator.Env, ctx context.Context, ne
 
 var installComputeAutoRenewOnce sync.Once
 
-// Registers the process's Stripe for auto-renew and its payer check with sidecar/controller, once a process, with the
+// Registers the process's Stripe for auto-renew, its payer check and the stores the other plans' work calls
+// (compute_plan_stores.go) with sidecar/controller, once a process, with the
 // ledger's keys the job hashes payers with: for the api's compute routes and webhook, and taskworker's
 // compute_auto_renew. A second call does nothing.
 func InstallComputeAutoRenew() {
@@ -467,6 +480,7 @@ func InstallComputeAutoRenew() {
 		InstallComputeLedgerSecrets()
 		sidecarcontroller.RegisterComputeTierEnclavePrice(computeServerTierEnclavePrice{})
 		sidecarcontroller.RegisterComputeStripeRenew(computeStripeProcess())
+		sidecarcontroller.RegisterComputePlanStores(NewComputeServerPlanStores(nil, nil, nil))
 		sidecarcontroller.RegisterComputePaygoStripe(computeStripeProcess())
 		sidecarcontroller.RegisterComputeAutoRenewPayers(ComputeServerPayers{})
 	})
@@ -549,6 +563,20 @@ type computeStripeInvoiceObject struct {
 			Subscription json.RawMessage   `json:"subscription"`
 		} `json:"subscription_details"`
 	} `json:"parent"`
+}
+
+// Whether the invoice sells nothing: no line of it has an amount, as where a plan's next bill was moved. One that unused
+// time paid for sells a month all the same.
+func (self *computeStripeInvoiceObject) free() bool {
+	if self.Lines == nil || self.Subtotal != 0 || (self.AmountPaid != nil && *self.AmountPaid != 0) {
+		return false
+	}
+	for _, line := range self.Lines.Data {
+		if line != nil && line.Amount != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // The renewals' events (see the file header), which compute's branch asks before its own: handled false where the
@@ -774,6 +802,9 @@ func computeStripeInvoicePeriod(invoice *computeStripeInvoiceObject) (time.Time,
 // invoice.paid of a tier (see the file header).
 func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *computeStripeInvoiceObject, subscriptionId string) error {
 	env := self.deps.Env()
+	if invoice.free() {
+		return nil
+	}
 	renewal, err := computeStripeRenewalOf(self.deps.Ledger, invoice.Parent.SubscriptionDetails.Metadata, computeStripeRenewTier)
 	periodStart, periodEnd, periodPrice := computeStripeInvoicePeriod(invoice)
 	if err != nil || invoice.Id == "" || invoice.Currency != computeStripeCurrency || periodPrice <= 0 {

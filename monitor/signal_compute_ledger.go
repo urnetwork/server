@@ -8,6 +8,8 @@ package monitor
 //   - compute-op-stale: an operation row open past 24 hours, or settled and unbooked past 60 s;
 //   - compute-rollup-mismatch: compute_rollup_day's alarm, a day's rollup differing from its charges or a network's
 //     totals from its day rows and pruned sums;
+//   - compute-other-plan: a store that has not turned another plan's renewal off, or moved the new plan's next bill,
+//     in eight tries (§48.6);
 //   - compute-cache-day: a model below the cache floor or down ten points from its previous week.
 //
 // Its liveness is the settlement lag's gauge, which the broker publishes while it runs.
@@ -61,6 +63,12 @@ func computeLedgerFamily() *computeFamily {
 				[]string{"rollup_day", "rollup_total"},
 				"a day's spend rollup differs from its charges, or a network's totals from its day rows and pruned sums",
 				"compute_rollup_day's alarm names the day and network; take no partition by hand, and file the difference with the rows that show it",
+			),
+			computeAlarmRule(
+				"compute-other-plan",
+				[]string{"other_plan"},
+				"a store has not ended another compute plan's renewal, or moved the new plan's next bill past its paid days, in eight tries",
+				"compute_other_plan's rows of 8 tries and more name the network, the store and the days owed; end the renewal or move the bill in the store's own console before it bills, and refund a month billed twice",
 			),
 			{
 				class:   "compute-cache-day",

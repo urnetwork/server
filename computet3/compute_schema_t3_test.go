@@ -24,6 +24,8 @@ var computeT3LedgerIndexes = []string{
 	"compute_op_search_start", "compute_direct_mismatch_network",
 	// one storage retention reserve a network (DESIGN-SECOND-PASS.md §48.17)
 	"compute_reserve_storage",
+	// the plans bought where another store billed one (DESIGN-COMPUTE §48.6)
+	"compute_other_plan_due", "compute_other_plan_ref",
 }
 
 // The steps that add a column to a table an earlier step made, each with its table and column (BAL-M12-12's state_time,

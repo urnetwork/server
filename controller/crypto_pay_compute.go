@@ -89,6 +89,24 @@ func cryptoComputeQuantityRefusal(ledger *sidecarmodel.ComputeLedgerSettings) *C
 	))
 }
 
+// A purchase limits refuse, on an invoice or over x402: its code, the limit in words with the most that works now
+// ("Paying is always easy": the limit is said and what works is offered), and that as a quantity of steps, 0 for none.
+func cryptoComputeLimitRefusal(ledger *sidecarmodel.ComputeLedgerSettings, limits *sidecarcontroller.ComputePurchaseAnswer) (code string, message string, maxQuantity int64) {
+	code = CryptoComputeErrorCodeDailyLimit
+	message = fmt.Sprintf("This would pass the network's compute purchases for today, $%d a UTC day.", ledger.DailyLoadNanoUsd/sidecarmodel.ComputeCreditNanoUsd)
+	if limits.Code() == CryptoComputeErrorCodeBalanceCap {
+		code = CryptoComputeErrorCodeBalanceCap
+		message = fmt.Sprintf("This would take the network's compute balance past $%d.", ledger.BalanceCapNanoUsd/sidecarmodel.ComputeCreditNanoUsd)
+	}
+	if 0 < ledger.CreditStepNanoUsd {
+		maxQuantity = min(limits.MaxSoldNanoUsd(ledger)/ledger.CreditStepNanoUsd, ledger.CryptoStepMaxCount)
+	}
+	if maxQuantity < ledger.CryptoStepMinCount {
+		return code, message, 0
+	}
+	return code, fmt.Sprintf("%s $%d works now.", message, maxQuantity*ledger.CreditStepNanoUsd/sidecarmodel.ComputeCreditNanoUsd), maxQuantity
+}
+
 // What quantity of the ledger's steps costs, in nano-USD, and whether the rail sells it: 1 to 20 steps of $5.
 func cryptoComputeAmountNanoUsd(ledger *sidecarmodel.ComputeLedgerSettings, quantity int64) (int64, bool) {
 	if quantity < ledger.CryptoStepMinCount || ledger.CryptoStepMaxCount < quantity || quantity <= 0 || ledger.CreditStepNanoUsd <= 0 {
@@ -129,14 +147,10 @@ func cryptoComputeIntentRequest(
 		return nil, cryptoIntentError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
 	}
 	if !limits.Allowed {
-		if limits.Code() == CryptoComputeErrorCodeBalanceCap {
-			return nil, cryptoIntentError(CryptoComputeErrorCodeBalanceCap, fmt.Sprintf(
-				"This would take the network's compute balance past $%d.", deps.Ledger.BalanceCapNanoUsd/sidecarmodel.ComputeCreditNanoUsd,
-			))
-		}
-		return nil, cryptoIntentError(CryptoComputeErrorCodeDailyLimit, fmt.Sprintf(
-			"This would pass the network's compute purchases for today, $%d a UTC day.", deps.Ledger.DailyLoadNanoUsd/sidecarmodel.ComputeCreditNanoUsd,
-		))
+		code, message, maxQuantity := cryptoComputeLimitRefusal(deps.Ledger, limits)
+		refusal := cryptoIntentError(code, message)
+		refusal.Error.MaxQuantity = maxQuantity
+		return nil, refusal
 	}
 	return &cryptoIntentRequest{
 		asset:      asset,

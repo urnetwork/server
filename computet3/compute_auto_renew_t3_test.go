@@ -427,10 +427,9 @@ func TestTurningOffCancelsOnlyUnsentCharges(t *testing.T) {
 }
 
 // A store's compute subscription is the network's monthly plan as its store reports it (§9.5, §9.8): GET auto-renew
-// shows its store and plan; the person changes it in the store, not here; a Stripe plan subscribing over it is
-// cancelled at once, so no network holds two; a Play subscription over an App Store one takes the row and its
-// replacement moves it along its chain, the replaced token's end changing nothing; it turns off when it stops
-// renewing; and a closed account records nothing.
+// shows its store and plan; the person changes it in the store, not here; a Play replacement moves the plan along its
+// chain, the replaced token's end changing nothing; it turns off when it stops renewing; and a closed account records
+// nothing and cancels a Stripe plan. A plan bought in another store is compute_other_plan_t3_test.go's.
 func TestStoreSubscriptionIsTheNetworksPlan(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -453,13 +452,13 @@ func TestStoreSubscriptionIsTheNetworksPlan(t *testing.T) {
 			}
 			return *ref
 		}
-		original := "2000000000000001"
-		if answer := renewing.storeReport(model.ComputeMarketAppStore, original, "", sidecar.ComputeTierPro, true); !answer.Recorded || answer.Concurrent || answer.Closed {
-			t.Fatalf("an App Store plan: %+v", answer)
+		tokenA, tokenB := "token-t3-a-"+renewing.networkId.String(), "token-t3-b-"+renewing.networkId.String()
+		if answer := renewing.storeReport(model.ComputeMarketGooglePlay, tokenA, "", sidecar.ComputeTierPro, true); !answer.Recorded || answer.Concurrent || answer.Closed {
+			t.Fatalf("a Play plan: %+v", answer)
 		}
-		if state := renewing.state(); !state.Monthly.On || state.Monthly.Market != model.ComputeMarketAppStore || state.Monthly.Credits != 15 ||
-			state.Monthly.PayerMemberId != nil || storeRef() != original {
-			t.Fatalf("the App Store plan shown: %+v", state.Monthly)
+		if state := renewing.state(); !state.Monthly.On || state.Monthly.Market != model.ComputeMarketGooglePlay || state.Monthly.Credits != 15 ||
+			state.Monthly.PayerMemberId != nil || storeRef() != tokenA {
+			t.Fatalf("the Play plan shown: %+v", state.Monthly)
 		}
 		changed, err := controller.ComputeSetAutoRenew(renewing.env, t3.ctx, renewing.settings, &controller.ComputeAutoRenewChange{
 			NetworkId: renewing.networkId, MemberId: &renewing.payerId, Mode: model.ComputeAutoRenewModeMonthly, On: false,
@@ -467,24 +466,10 @@ func TestStoreSubscriptionIsTheNetworksPlan(t *testing.T) {
 		if err != nil || changed.Refusal != controller.ComputeAutoRenewRefusalStoreSubscription {
 			t.Fatalf("turning a store's plan off here: %+v %v", changed, err)
 		}
-		over := "sub_t3_over_store_" + renewing.networkId.String()
-		if err := controller.ComputeMonthlySubscribed(renewing.env, t3.ctx, renewing.settings, &controller.ComputeMonthlySubscription{
-			NetworkId: renewing.networkId, PayerMemberId: renewing.payerId, Tier: sidecar.ComputeTierMini,
-			StripeCustomerId: "cus_t3_" + renewing.payerId.String(), StripeSubscriptionId: over,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if state := renewing.state(); !computeT3Renew.wasCancelled(over) || state.Monthly.Market != model.ComputeMarketAppStore || storeRef() != original {
-			t.Fatalf("a Stripe plan over the store's: cancelled %v, %+v", computeT3Renew.wasCancelled(over), state.Monthly)
-		}
-		tokenA, tokenB := "token-t3-a-"+renewing.networkId.String(), "token-t3-b-"+renewing.networkId.String()
-		if answer := renewing.storeReport(model.ComputeMarketGooglePlay, tokenA, "", sidecar.ComputeTierMini, true); !answer.Recorded || !answer.Concurrent {
-			t.Fatalf("Play's over the App Store's: %+v", answer)
-		}
 		if answer := renewing.storeReport(model.ComputeMarketGooglePlay, tokenB, tokenA, sidecar.ComputeTierUltra, true); !answer.Recorded || answer.Concurrent {
 			t.Fatalf("a Play replacement: %+v", answer)
 		}
-		if answer := renewing.storeReport(model.ComputeMarketGooglePlay, tokenA, "", sidecar.ComputeTierMini, false); answer.Recorded {
+		if answer := renewing.storeReport(model.ComputeMarketGooglePlay, tokenA, "", sidecar.ComputeTierMini, false); answer.Recorded || answer.Concurrent {
 			t.Fatalf("the replaced token's end: %+v", answer)
 		}
 		if state := renewing.state(); !state.Monthly.On || state.Monthly.Market != model.ComputeMarketGooglePlay || state.Monthly.Credits != 70 || state.Monthly.Tier != sidecar.ComputeTierUltra || storeRef() != tokenB {
