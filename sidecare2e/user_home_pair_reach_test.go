@@ -35,7 +35,8 @@ const (
 	home2Steered = "Three days then, with Rosa from Friday."
 	// how long a dial that must fail is given
 	home2ClosedDial = 5 * time.Second
-	// how long what a pairing opens or ends may take to reach the other device, whose reach is asked every 30 s
+	// how long what a pairing opens or ends may take to reach the phone's VPN component and the other device: the phone
+	// hands the paired set as it pairs, and again some seconds later while the laptop has not filed the pairing yet
 	home2ReachNotice = 2 * time.Minute
 )
 
