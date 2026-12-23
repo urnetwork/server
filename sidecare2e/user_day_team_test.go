@@ -185,7 +185,7 @@ func TestE2eUserDay2(t *testing.T) {
 		edCall := settleUserDayTeamAgent(ctx, t, world, edDevice, edAgent, inferenceAmount)
 		search := settleUserPaySearch(ctx, world, deeDevice, searchAmount)
 		world.book(ctx, sidecar.Id(team.NetworkId), 3)
-		room := startUserDayTeamRoom(ctx, t, world, team, ed, edDevice, edVault, project, benDirectory, git, bundlePath, edCommit)
+		room := startUserDayTeamRoom(ctx, t, world, team, ed, edDevice, edVault, project, benDevice, benDirectory, git, bundlePath, edCommit)
 		if _, err := world.client(edDevice).Balance(ctx); err != nil {
 			t.Fatalf("Ed does not read the Team's balance while he is a member: %v", err)
 		}

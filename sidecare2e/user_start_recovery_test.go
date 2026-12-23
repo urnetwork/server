@@ -484,7 +484,10 @@ func awaitUserRecoveryJoining(ctx context.Context, t testing.TB, core *sidecar.S
 			return false, nil
 		}
 		status := follower.Status()
-		return status.State == sidecar.SidecarConfigFollowerCatchingUp && strings.Contains(status.Reason, "joining: the log applied rows-only"), nil
+		if status.State == sidecar.SidecarConfigFollowerCatchingUp && strings.Contains(status.Reason, "joining: the log applied rows-only") {
+			return true, nil
+		}
+		return false, fmt.Errorf("the follower is %s (%s)", status.State, status.Reason)
 	})
 }
 
