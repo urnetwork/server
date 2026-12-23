@@ -598,6 +598,10 @@ type ExchangeSettings struct {
 	beforeExchangeConnectionRunForTest func(*ExchangeConnection)
 	// Nil in production. Tests count the ping timer arms of exchange writers.
 	afterPingTimerArmForTest func()
+	// Nil in production. A test whose ExchangeBufferSize is 0 takes the
+	// messages of an unreliable lane here, ahead of the transport's queue, and
+	// owns each from then on.
+	receiveUnreliableForTest func(*ResidentTransport, []byte) pooledMessageSendResult
 	// Nil and empty in production. Tests give the edge inventory a synthetic
 	// services.yml and the process host it matches, instead of the vault's
 	// and WARP_HOST.
@@ -4778,6 +4782,10 @@ func (self *ResidentTransport) sendReceivedMessage(
 		return pooledMessageSendDone
 	}
 	defer self.sendAdmission.done()
+	if receiveForTest := self.exchange.settings.receiveUnreliableForTest; receiveForTest != nil &&
+		reliability == connect.CarrierReliabilityUnreliable {
+		return receiveForTest(self, message)
+	}
 	return sendPooledReceive(
 		ctxDone,
 		self.Done(),
