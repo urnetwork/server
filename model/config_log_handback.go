@@ -28,8 +28,11 @@ type configLogHandback struct {
 	adopted       *bridge.AuthPin
 }
 
+// Whether hand-backs are kept: while Community's local rules hold, and while this process does not know whether they do,
+// since a hosted log that waits for a hand-back it did not need only waits, and one that reopens without it forks.
 func configLogHandbackEnabled() bool {
-	return server.SidecarMg2Linked() && GetNetworkLogLocalSettings().CommunityLocal
+	settings := GetNetworkLogLocalSettings()
+	return server.SidecarMg2Linked() && (settings.CommunityLocal || settings.Unknown)
 }
 
 // Records the existing hosted head in the transaction that clears the financial grace. An unfinished hand-back
