@@ -444,7 +444,34 @@ func (self *userEnc4Phone) allowsSearch(ctx context.Context, t testing.TB, guest
 	if err != nil {
 		t.Fatal(err)
 	}
+	awaitUserEnc4Index(ctx, t, guest, mailbox, word, letter)
 	s12SdkResult(ctx, t, "allow the studio's indexer", func(callback sdk.SidecarResultCallback) { search.AcknowledgeIndexer(memberId, true, callback) })
+}
+
+// Waits until the indexer's own index holds the letter: one asked for a mailbox it does not hold yet refuses it, and the
+// phone then asks it for that one no more for ten minutes (RemoteRefusedTimeout).
+func awaitUserEnc4Index(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, mailbox sidecar.Id, word string, letter *userEnc4Letter) {
+	t.Helper()
+	client, err := guest.Mail()
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest.SetSearchConditions(true, true, false)
+	guest.SetSearchForeground(true)
+	last := ""
+	defer func() { t.Logf("the indexer's index last found %s", last) }()
+	awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, "the letter in the indexer's index", func(step context.Context) (bool, error) {
+		window, cancel := context.WithTimeout(step, 20*time.Second)
+		defer cancel()
+		synced := guest.RunSearchBackgroundSync(window)
+		hits, progress, err := searchUserEnc4(window, client, word)
+		status, statusErr := guest.GetSearchStatus(&mailbox)
+		last = fmt.Sprintf("%d hits, %+v, %v, synced %v, status %+v, %v", len(hits), progress, err, synced, status, statusErr)
+		held := slices.ContainsFunc(hits, func(hit sidecar.SearchHit) bool {
+			return hit.Repo == mailbox && tierSearchSubject(hit) == letter.subject
+		})
+		return held && status != nil && status.IndexOn && status.AllMissingByteCount == 0, nil
+	})
 }
 
 // Searches Cleo's older mail from the phone while the indexer catches up, until it answers with the letter.
@@ -707,6 +734,7 @@ func TestE2eUserEnc4(t *testing.T) {
 		later := &userEnc4Letter{subject: "The second rehearsal", body: "The savory canary: bring the green folder."}
 		studio.send(ctx, t, guest, cleo, later)
 		cleoReads(later, "savory canary")
+		awaitUserEnc4Index(ctx, t, guest, cleosMail, "marjoram", archived)
 		phone.finds(ctx, t, guest, cleosMail, "marjoram", archived)
 
 		// At another provider her agreement no longer stands, and she is asked again after reading of that one.
