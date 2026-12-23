@@ -212,6 +212,9 @@ TestE2eUserBw8	host-table	store5
 TestE2eUserBw8BadServers	host-table	store5
 TestE2eUserLife6FormatTurnOn	host-table	store5
 TestE2eUserRec1	host-table	store5
+TestE2eUserRec2	host-table	store5
+TestE2eUserRec3	host-table	store5
+TestE2eUserRec4	host-table	store5
 TestE2eUserNet6	host-table	store5
 TestE2eUserNet7	host-table	store5
 TestE2eUserNet7Tun	host-table	store5
