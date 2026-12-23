@@ -342,7 +342,7 @@ func (self *TeamStore) playPeriod(ctx context.Context, purchaseToken string, rep
 		return verifyStatusResult(VerifyPurchaseStatusWrongNetwork), nil
 	}
 	startTime, endTime, err := teamPlayPeriod(sub, months)
-	if err != nil {
+	if errors.Is(err, errComputePlayAccountId) {
 		return nil, err
 	}
 	period := &model.TeamStorePeriod{
@@ -359,6 +359,11 @@ func (self *TeamStore) playPeriod(ctx context.Context, purchaseToken string, rep
 		return verifyStatusResult(VerifyPurchaseStatusPending), err
 	}
 	result, err := self.report(ctx, period)
+	if err != nil {
+		// a lookup that failed says nothing of the purchase: an invalid answer would have the app finish it, and Google
+		// refund it, unacknowledged
+		return nil, err
+	}
 	if err != nil || result.Status != VerifyPurchaseStatusCredited && result.Status != VerifyPurchaseStatusAlreadyCredited {
 		return result, err
 	}
