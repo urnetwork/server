@@ -1,7 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// An import's Claude Code driven headless by its enclave's own Harness (DESIGN-COMPUTE 43.11). The program is the
-// stand-in of sidecartest/importharness, a process of the room's container: this test binary under another name.
+// An import's Claude Code driven headless by its enclave's own Harness (DESIGN-COMPUTE 43.11), which the product's own
+// room starts. The program is the stand-in of sidecartest/importharness, a process of the room's container: this test
+// binary under another name.
 
 package sidecare2e
 
@@ -64,8 +65,10 @@ func init() {
 	if filepath.Base(os.Args[0]) != userImportDrivenName {
 		return
 	}
-	program := &importharness.Program{Name: importharness.Claude,
-		Commands: []*importharness.Command{{Name: "office-hours", About: "Asks about what you're building."}}, Script: userImportDrivenScript}
+	program := &importharness.Program{Name: importharness.Claude, Script: userImportDrivenScript}
+	for _, name := range slices.Sorted(maps.Keys(userImportStackCommands)) {
+		program.Commands = append(program.Commands, &importharness.Command{Name: strings.TrimPrefix(name, "/"), About: userImportStackCommands[name]})
+	}
 	code := program.Run(context.Background(), append([]string{importharness.Claude}, os.Args[1:]...), os.Stdin, os.Stdout)
 	kept, err := json.Marshal(&userImportDrivenKept{Argv: program.Argv(), Messages: program.Messages(), Decisions: program.Decisions()})
 	if err == nil {
@@ -180,11 +183,6 @@ func (self *userImportRoom) drive(ctx context.Context, t testing.TB, name string
 		}
 	})
 	t.Cleanup(driven.Close)
-	// the room's provider observes the agent that runs now, as the product's own room does once its driver answered
-	agent := driven.Agent()
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.agentId, self.runId, self.revision = agent.Id, agent.Run, sidecar.NewId()
 	return driven
 }
 
@@ -329,21 +327,11 @@ func (self *userImportRoom) drivenKept(t testing.TB) *userImportDrivenKept {
 // permission prompts reach her, a permission is for that one act alone, and a prompt she leaves is denied at its limit.
 // Her terminal and the import's page on her laptop then open the same conversation, which goes on on her phone.
 func TestE2eUserImp7Driven(t *testing.T) {
-	runUserImp7(t, "dana-imp7d", false)
-}
-
-// The same over the product's own rooms, which start the import's harness by the product's own driver.
-func TestE2eUserImp7Rooms(t *testing.T) {
-	runUserImp7(t, "dana-imp7r", true)
-}
-
-func runUserImp7(t *testing.T, name string, product bool) {
 	qualification := readUserToolQualification(t, "IMP-7")
-	settings := newUserEncSettings(name)
+	settings := newUserEncSettings("dana-imp7d")
+	// the rooms are the product's own, which start the import's harness by the product's own driver
 	drivers := &userImportDrivenDrivers{}
-	if product {
-		settings.Product, settings.ProductDriver = true, drivers.of
-	}
+	settings.Product, settings.ProductDriver = true, drivers.of
 	closing := newCaseClose(t, "IMP-7", nil)
 	// her network allows automatic approvals and she has turned them on
 	settings.Auto = true
@@ -363,23 +351,15 @@ func runUserImp7(t *testing.T, name string, product bool) {
 		classifier.installCheck(ctx, t)
 		classifier.acknowledge(ctx, t, safeDeskAutoNotice)
 		world.readsNotice(t, par15RoomDisclosure)
-		if !product {
-			world.applyEgress(ctx, t, room)
-		}
 		core, app := room.room.guest.Sidecar(), world.phone.app
 		relay := &userTeeRelay{ctx: ctx, binding: room.binding, phoneId: app.Core().Identity().SidecarId, enclave: core.Identity().SidecarId}
 		app.Core().UseEnclaveSshDialForTest(t, relay.dial)
 
 		// 1. the import is an agent of its own name in the enclave Dana's phone lists by that name
-		var driven sidecar.ProgramImportDriven
-		if product {
-			driven = drivers.driven(t, room)
-		} else {
-			driven = room.drive(ctx, t, stack)
-		}
+		driven := drivers.driven(t, room)
 		agent := driven.Agent()
-		if about := driven.Commands()["/office-hours"]; about != "Asks about what you're building." {
-			t.Errorf("the import lists /office-hours as %q", about)
+		if listed := driven.Commands(); !maps.Equal(listed, userImportStackCommands) {
+			t.Errorf("the import lists the commands %q", listed)
 		}
 		phone := newUserBot5Device(ctx, t, app, sidecar.Id{})
 		listed := userBot4Decode[sidecar.RemoteHarnessList](t, func() (string, error) { return phone.view.Harnesses(`{}`) })
