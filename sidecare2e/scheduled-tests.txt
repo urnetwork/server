@@ -1049,6 +1049,20 @@ user stack default sidecare2e TestE2eUserHstr12
 user stack default sidecare2e TestE2eUserHstr13
 user stack default sidecare2e TestE2eUserHstr14
 user stack default sidecare2e TestE2eUserHstr15
+user stack hosted sidecare2e TestE2eUserBw1 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw1 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw1TwoDevices tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw1TwoDevices tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw2 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw2 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw2ReceiverRestart tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw2ReceiverRestart tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw2FiveThousand tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw2FiveThousand tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw3 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw3 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw4 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw5 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw6 tags=sidecar_native_s5
