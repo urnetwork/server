@@ -1071,7 +1071,7 @@ user stack default sidecare2e TestE2eUserThr5
 user stack default sidecare2e TestE2eUserThr6
 user stack default sidecare2e TestE2eUserThr7
 user stack default sidecare2e TestE2eUserThr8
-user stack node sidecare2e TestE2eUserThr8Page tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserThr8Page tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserThr9
 user stack default sidecare2e TestE2eUserThr14
 user stack default sidecare2e TestE2eUserThr15

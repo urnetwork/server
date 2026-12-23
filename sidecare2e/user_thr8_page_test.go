@@ -65,7 +65,7 @@ func thr8PageRowsOf(review *sidecar.ThreadReview) []string {
 }
 
 func TestE2eUserThr8Page(t *testing.T) {
-	run := newUserVariantRun(t, "THR-8", "node")
+	run := newUserVariantRun(t, "THR-8", "default")
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "THR-8", nil)
 	closing.leaveOut("the model is of the phone it answers on, which costs nothing, and nothing here is bought", sidecartest.CaseCheckMoney)
