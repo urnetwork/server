@@ -447,6 +447,15 @@ user stack hosted sidecare2e TestE2eUserMaildns10 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserMaildns10LaptopOff tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserMaildns11 tags=sidecar_testhooks
 user stack store sidecare2e TestE2eUserMaildns11 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMaildns12
+user stack hosted sidecare2e TestE2eUserMaildns12RefusedNs
+user stack hosted sidecare2e TestE2eUserMaildns13
+user stack hosted sidecare2e TestE2eUserMaildns14
+user stack hosted sidecare2e TestE2eUserMaildns15
+user stack hosted sidecare2e TestE2eUserMaildns16
+user stack hosted sidecare2e TestE2eUserMaildns16Dropped
+user stack hosted sidecare2e TestE2eUserMaildns17
+user stack store sidecare2e TestE2eUserMaildns17
 user stack hosted sidecare2e TestE2eUserMaildns18
 user stack store sidecare2e TestE2eUserMaildns18 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMaildns19
