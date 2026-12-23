@@ -133,6 +133,7 @@ func userOverrunView(t testing.TB, ctx context.Context, client *sidecar.ComputeC
 // nobody answers for is released in its time.
 func TestE2eUserModel3Overruns(t *testing.T) {
 	reportUserCase(t, "MODEL-3", "default")
+	closing := newUserModelClose(t, "MODEL-3", userModelReconcile, "a question in the terminal opens no chat, and the case reads each charge on its call (Charges, userOverrunView)")
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -186,8 +187,11 @@ func TestE2eUserModel3Overruns(t *testing.T) {
 				t.Fatalf("Dana's balance is %+v, %v, want %d charged and %d held", balance, err, spent, held)
 			}
 		}
+		closing.plant(userModelAsked, userDirectPrompt)
 		infer := func() ([]byte, error) {
-			return runUserCliWithoutTty(cli.command(ctx, cli.executable, "infer", "--model="+directFixtureModel, userDirectPrompt))
+			output, err := runUserCliWithoutTty(cli.command(ctx, cli.executable, "infer", "--model="+directFixtureModel, userDirectPrompt))
+			closing.ran("laptop", "infer --model="+directFixtureModel+" "+userDirectPrompt, output)
+			return output, err
 		}
 
 		// Another model within the reservation is charged and recorded, and asks nothing.
@@ -264,6 +268,7 @@ func TestE2eUserModel3Overruns(t *testing.T) {
 				t.Fatalf("overrun %d changed the other direct provider: %+v", attempt, saygm)
 			}
 			output, err := cli.command(ctx, cli.executable, "compute", "providers").CombinedOutput()
+			closing.ran("laptop", "compute providers", output)
 			for _, line := range []string{
 				"Keep using Engy? Choose keep or stop.", "past the reservation", "past device budget (daily)",
 				"served engy-" + directFixtureOther + ", declared engy-" + directFixtureModelPart,
@@ -373,5 +378,9 @@ func TestE2eUserModel3Overruns(t *testing.T) {
 			t.Fatalf("Dana's charges add to %d, want %d", total, spent)
 		}
 		balance(0)
+		closing.expectMismatches(t, 3)
+		closing.Screens().Says("laptop", userModelTerminalView, "model_refused:", "receipt", "past the reservation")
+		closing.Screens().SaysError("laptop", userModelTerminalView, "engy is paused for your network", "Choose keep or stop.")
+		closing.finish(ctx, t)
 	})
 }

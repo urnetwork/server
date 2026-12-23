@@ -53,6 +53,12 @@ func (self *userModelClose) plant(kind string, texts ...string) {
 	}
 }
 
+// What device showed as the provider's text is the signed policy's own, each part of its first version.
+func (self *userModelClose) saysFirstText(device string) {
+	self.Screens().Says(device, "the provider's text", "Synthetic test text for "+directFixtureDisclosure+", version 1.",
+		"What "+directFixtureDisclosure+"'s test text says could be exposed, version 1.", "What "+directFixtureDisclosure+"'s test text says stays private, version 1.")
+}
+
 // Every line view's app draws from here on is something device showed.
 func (self *userModelClose) hearChat(t testing.TB, device string, view *sdk.SidecarHarness) {
 	t.Helper()
