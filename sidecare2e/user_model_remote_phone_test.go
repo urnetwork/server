@@ -25,6 +25,7 @@ import (
 // network can pay and never how much it holds.
 func TestE2eUserModel3Phone(t *testing.T) {
 	reportUserCase(t, "MODEL-3", "default")
+	closing := newUserModelClose(t, "MODEL-3", userModelReconcile, userModelSaved)
 	runUserModelPhoneCase(t, func(ctx context.Context, world *directComputeWorld, space *sdk.NetworkSpace) {
 		t := world.t
 		phone := openUserModelPhone(ctx, t, world, space, "dana-remote-phone")
@@ -43,6 +44,10 @@ func TestE2eUserModel3Phone(t *testing.T) {
 		balance(0)
 
 		chat := phone.chat(ctx, t, "dana-remote-chat", directFixtureModel)
+		closing.hearChat(t, "phone", chat.view)
+		runId := userModelRunId(t, phone.core, chat.agent)
+		closing.plant(userModelAsked, userDirectPrompt, userDirectStopPrompt, userDirectRetryPrompt)
+		closing.plant(userModelTold, directFixtureAnswer)
 		prompt := func(text string) {
 			t.Helper()
 			if err := chat.view.Prompt(chat.agent, text); err != nil {
@@ -237,5 +242,12 @@ func TestE2eUserModel3Phone(t *testing.T) {
 			t.Fatal("the stopped provider saw another call")
 		}
 		balance(0)
+		requireUserModelRuns(ctx, t, phone.core, runId)
+		closing.expectMismatches(t, 1)
+		closing.Screens().Showed("phone", "the provider's text", strings.Join(append(append([]string{view.Summary}, view.Exposed...), view.Private...), "\n"))
+		closing.saysFirstText("phone")
+		closing.Screens().SaysError("phone", userModelChatView, string(sidecar.InferErrorDisclosureRequired), sidecar.HarnessFailureRetry)
+		closing.Screens().Says("phone", userModelChatView, directFixtureAnswer, string(sidecar.InferErrorModelRefused), "your network stopped using engy")
+		closing.finish(ctx, t)
 	})
 }
