@@ -497,7 +497,31 @@ type userScope2Route struct {
 	saw func(text string) bool
 }
 
-const userScope2EveryAllowed = "after Dana let models read sign-in mail"
+const (
+	userScope2EveryAllowed = "after Dana let models read sign-in mail"
+	// The remote agent's model holds the mail tool and its skill in a quarter of this window.
+	userScope2RemoteWindow = 16_000
+	// A tenth of the fixture's price, so a full window stays below the charge the seller's exposure allows.
+	userScope2RemoteMicroUsdPerMillion = 100_000
+)
+
+// Gives the direct seller's model a window that an agent with a tool fits.
+func configureUserScope2Seller(extension *directComputeExtension) {
+	extension.provider = func(args *computetest.FakeInferenceProviderArgs) {
+		for _, model := range args.Models {
+			if model.ModelId == directFixtureModelPart {
+				model.ContextWindow = userScope2RemoteWindow
+				model.InputMicroUsdPerMillion, model.OutputMicroUsdPerMillion = userScope2RemoteMicroUsdPerMillion, userScope2RemoteMicroUsdPerMillion
+			}
+		}
+	}
+	extension.catalog = func(row *protocol.InferCatalogModel) {
+		if row.Model == directFixtureModelPart {
+			row.ContextWindow, row.Tools = userScope2RemoteWindow, true
+			row.InputNanoUsdPerMillion, row.OutputNanoUsdPerMillion = userScope2RemoteMicroUsdPerMillion*1000, userScope2RemoteMicroUsdPerMillion*1000
+		}
+	}
+}
 
 // The routes that leave the desk read the same letter by the same two rules.
 // Each model's own side is asked what it received.
@@ -507,7 +531,7 @@ func TestE2eUserScope2EveryModel(t *testing.T) {
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
 	texts := userFlHarnessDisclosures(t)
-	runUserFlWorld(t, closing, texts, configureUserFlGatewayWorld, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
+	runUserFlWorldWith(t, closing, texts, configureUserFlGatewayWorld, configureUserScope2Seller, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
 		// each route reads letters of its own, so its model's side names it
 		codes := map[string]string{"claude": "618204", "codex": "274915", "gateway": "530871", "tee": "946302", "remote": "185647"}
 		desk := openUserScopeDesk(ctx, t, world, closing, executable, codes)

@@ -922,6 +922,8 @@ func TestE2eUserHstr3(t *testing.T) {
 		timed := userHstr3Rereads(t, "short-read", "", 1)
 		short.script.then(timed...)
 		short.script.then(&userBot7Step{after: last(timed), text: "The notes are tidy."})
+		// the Harness may name the agent its own plan's next step, between the markers (35.4); nothing of it is from outside
+		sam.desk.model.own = []string{"the plan"}
 		meters = sam.limited(ctx, t, short, tidy(short, " within 30 minutes"), sidecar.HarnessStopEnded, "")
 		if text, clock := meters[0].Text(), meters[0].Clock; !strings.HasPrefix(text, "[sidecar] turn 1 of 40 | ") || clock == nil || clock.Window != 30 ||
 			!strings.Contains(text, fmt.Sprintf(" | %d of 30 min · first pass", clock.Used)) {
@@ -1108,6 +1110,12 @@ func (self *userHstrDana) checkEfforts(ctx context.Context, t testing.TB, run *u
 	defer func() {
 		if !read {
 			t.Logf("the phone read the calls %q of %s; it holds %v, and the laptop %v", kept, run.name, self.held(ctx, self.phoneRecord, run), self.held(ctx, self.desk.record, run))
+			// a device's log goes to the privacy capture alone, so why the laptop dropped a call shows only here
+			for _, line := range self.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+self.desk.device.Name) {
+				if bytes.Contains(line, []byte("did not record")) {
+					t.Logf("the laptop logged %.300s", line)
+				}
+			}
 		}
 	}()
 	awaitPassiveVaultT3(t, ctx, "both calls of "+run.name+" in the person's record", func(ctx context.Context) (bool, error) {
@@ -1482,6 +1490,10 @@ func TestE2eUserHstr7Later(t *testing.T) {
 func TestE2eUserHstr8(t *testing.T) {
 	const gib = int64(1) << 30
 	qualification := readDueCapacityQualification(t, "HSTR-8")
+	// the bench needs nothing of Dana's devices, so it reports even where her runs fail
+	report := measureUserHstr8Helpers(t)
+	t.Logf("optional-helper tasks: with helpers %+v", report.Optional)
+	t.Logf("optional-helper tasks: with one agent %+v", report.Alone)
 	shell := userHstr8Shell(t)
 	build := defaultDueHostSettings("build1")
 	build.Physical, build.Logical = userHstr8Cores, userHstr8Cores
@@ -1534,9 +1546,6 @@ func TestE2eUserHstr8(t *testing.T) {
 		}
 		world.checkPrivacy(t, authorization)
 	})
-	report := measureUserHstr8Helpers(t)
-	t.Logf("optional-helper tasks: with helpers %+v", report.Optional)
-	t.Logf("optional-helper tasks: with one agent %+v", report.Alone)
 	qualification.completed = true
 }
 

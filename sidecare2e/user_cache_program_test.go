@@ -52,19 +52,22 @@ type cache14Head struct {
 	opening []*cache11Content
 }
 
-// Reads the notes, then answers with the digest.
-func cache14Respond(repoId func() sidecar.Id) func(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
+// Reads the notes, then answers with the digest. A request it has no answer for fails the test by its last message.
+func cache14Respond(t testing.TB, repoId func() sidecar.Id) func(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
 	return func(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
 		body := &cache11MessagesBody{}
 		if json.Unmarshal(call.Body, body) != nil || len(body.Messages) == 0 {
+			t.Errorf("the model was sent no message: %.900q", call.Body)
 			return nil
 		}
-		last := []*cache11Content{}
-		if json.Unmarshal(body.Messages[len(body.Messages)-1].Content, &last) != nil {
+		last, message := []*cache11Content{}, body.Messages[len(body.Messages)-1].Content
+		if json.Unmarshal(message, &last) != nil || len(last) == 0 {
+			t.Errorf("the model has no answer for %.900q", message)
 			return nil
 		}
 		if slices.ContainsFunc(last, func(block *cache11Content) bool { return block.Type == "tool_result" }) {
 			if !strings.Contains(string(last[0].Content), "Bring the blue score") {
+				t.Errorf("the model has no answer for %.900q", message)
 				return nil
 			}
 			return &computetest.FakeInferenceTurn{Deltas: []string{cache14Digest}, Usage: &computetest.FakeInferenceUsage{OutputTokens: 16}}
@@ -88,7 +91,7 @@ func runUserCache14(t *testing.T) {
 	settings.BurstCap = 30 * time.Minute
 	settings.PolicyLifetime = 7 * 24 * time.Hour
 	var notes sidecar.Id
-	runCacheStackCase(t, settings, cache14Respond(func() sidecar.Id { return notes }), func(ctx context.Context, world *cacheStackWorld) {
+	runCacheStackCase(t, settings, cache14Respond(t, func() sidecar.Id { return notes }), func(ctx context.Context, world *cacheStackWorld) {
 		t := world.t
 		callers, records := world.addDana(ctx, "dana-daily-digest", 1)
 		dana := callers[0]
@@ -109,12 +112,18 @@ func runUserCache14(t *testing.T) {
 		}
 		harness.SetHost(userBotFileWorkspace(t.TempDir()))
 		cli := newUserGatewayCli(t, ctx, executable, running, dana.Router)
-		for _, method := range slices.Concat(sidecar.ProgramDaemonMethods(cli.daemon), sidecar.ProgramImportDaemonMethods(cli.daemon)) {
+		for _, method := range slices.Concat(sidecar.ProgramDaemonMethods(cli.daemon), sidecar.ProgramImportDaemonMethods(cli.daemon), cli.daemon.HarnessMethods()) {
 			if err := cli.daemon.RegisterMethod(method); err != nil {
 				t.Fatal(err)
 			}
 		}
 		app := openCacheStackApp(t, ctx, cli, running)
+		view, err := app.NewHarness("{}")
+		if err != nil {
+			t.Fatalf("open the agents in Dana's app: %v", err)
+		}
+		// no file may choose who reviews its agents' work, so Dana does
+		turnOffCacheReviews(t, view)
 
 		programs, err := running.ProgramStore()
 		if err != nil {
@@ -224,7 +233,7 @@ func writeCache14File(t testing.TB, path string) {
 	t.Helper()
 	spec, err := json.Marshal(map[string]any{
 		"model": cacheStackMarkedModel, "profile": sidecar.HarnessProfileLocal, "tools": []string{sidecar.HarnessToolEvsRead}, "budget": nil,
-		"role": "Writes the digest", "task": sidecar.PickerChat, "reviewer": sidecar.HarnessReviewer{On: false, Model: "auto"},
+		"role": "Writes the digest", "task": sidecar.PickerChat,
 	})
 	if err != nil {
 		t.Fatal(err)

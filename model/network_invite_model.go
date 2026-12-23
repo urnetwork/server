@@ -460,7 +460,10 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 			// the admission it waits for (§7.6)
 			member, err = admitPendingNetworkMemberInTx(ctx, tx, invite.networkId, byJwt.UserId, email, seated), nil
 			if member == nil {
-				answer = &AcceptNetworkMemberInviteResult{Error: &AcceptNetworkMemberInviteError{Message: networkInviteAlreadyMemberMessage}}
+				// the invite stays unspent. Its Team is named, so ur login's page
+				// signs the member's next device in to it (§7.5's invite block)
+				networkId := invite.networkId
+				answer = &AcceptNetworkMemberInviteResult{NetworkId: &networkId, Error: &AcceptNetworkMemberInviteError{Message: networkInviteAlreadyMemberMessage}}
 				return
 			}
 		}
