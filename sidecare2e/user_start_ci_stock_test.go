@@ -49,8 +49,9 @@ const (
 	// The policy lets tag:ci listen under ci/ and nowhere else.
 	userStart3Socket      = "ci/build"
 	userStart3OtherSocket = "studio/build"
-	// Ana's own socket, which her policy opens to no job.
+	// Ana's own socket, which her policy opens to no job, and the one it lets every job reach.
 	userStart3AnasSocket = "studio/notes"
+	userStart3LogSocket  = "log/build"
 	// What the third machine's provider signs its certificates as.
 	userStart3InterceptorName = "synthetic CI provider"
 )
@@ -89,6 +90,7 @@ func TestE2eUserStart3(t *testing.T) {
 		t.Skip("requires stock git")
 	}
 	closing := newCaseClose(t, "START-3", nil)
+	expectUserStartCutSessions(t, closing, "a job that ends closes its device, and a session a device was still opening with it logs so")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(run.Variant)
@@ -144,6 +146,7 @@ func TestE2eUserStart3(t *testing.T) {
 		keyPath := world.writeKey(t, first, key)
 		complaints := world.refuseEnvironmentKey(ctx, t, first, keyPath)
 		world.enroll(ctx, t, first, keyPath, key)
+		expectUserStartGone(t, closing, "the first job, which ended", first.Binding.ClientId.String())
 		row := world.awaitPreApproved(ctx, t, first)
 		if delegation := phone.Core().ConfigFollower().Client().State().Delegation(delegationId); delegation == nil || delegation.GetAdmissions() != 1 ||
 			!bytes.Equal(row.GetDelegationId(), delegationId) || row.GetNotAfter() != delegation.GetNotAfter() {
@@ -192,6 +195,7 @@ func TestE2eUserStart3(t *testing.T) {
 		// The second job's provider lets HTTPS through and no WebSocket.
 		second := world.openRunner(t, "second job", world.startHttpsOnlyProxy(t, world.Ingress.proxyFor(t, "second job")))
 		world.enroll(ctx, t, second, world.writeKey(t, second, secondKey), secondKey)
+		expectUserStartGone(t, closing, "the second job, which has no stream", second.Binding.ClientId.String())
 		status, err := second.run(ctx, "status")
 		if err != nil || !strings.Contains(status, "rung 3, HTTPS only: evs, records and the long-poll; no streams, sockets or mail send") {
 			t.Errorf("ur status does not say what HTTPS alone leaves out: %v\n%s", err, status)
@@ -213,7 +217,7 @@ func TestE2eUserStart3(t *testing.T) {
 			again := world.build(ctx, t, journey, second, "second.txt", input, result, privacy.Capture.CanaryText("second message"))
 			world.awaitResult(ctx, t, journey.repoId, "second.txt", again, second)
 			files = append(files, &caseRepoFile{repo: evs, path: "second.txt", versions: []*caseFileWrite{{deviceName: "second job", byteCount: len(again)}}})
-			if without, err = world.refused(ctx, second, "socket", "dial", userStart3Socket); err == nil {
+			if without, err = world.refused(ctx, second, "socket", "dial", userStart3LogSocket); err == nil {
 				t.Errorf("a job without a stream dialed a socket:\n%s", without)
 			}
 		}
@@ -293,7 +297,8 @@ func (self *userStart3World) allowCi(ctx context.Context, t testing.TB) {
 		t.Fatal("the starting policy has another shape")
 	}
 	policy := []byte(strings.Replace(implicit, grants, `{ "tagOwners": { "tag:ci": ["autogroup:admin"] }, "grants": [
-    { "src": ["tag:ci"], "dst": ["sock:ci/*"], "allow": ["listen"] },`, 1))
+    { "src": ["tag:ci"], "dst": ["sock:ci/*"], "allow": ["listen"] },
+    { "src": ["tag:ci"], "dst": ["sock:log/*"], "allow": ["dial"] },`, 1))
 	version := self.savePolicy(ctx, t, policy)
 	self.Laptop.AwaitConfig(ctx, t, version)
 	core := self.Phone.app.Core()
@@ -604,7 +609,7 @@ func (self *userStart3World) serve(ctx context.Context, t testing.TB, runner *us
 	}
 }
 
-// Ana's own service answers her phone and refuses the job.
+// Ana's own service answers her phone and refuses the job, which reaches the one her policy lets it.
 func (self *userStart3World) checkReach(ctx context.Context, t testing.TB, runner *userVariantNative) {
 	t.Helper()
 	userRecoveryWait(ctx, t, "the laptop's listener", func() (bool, error) {
@@ -617,6 +622,17 @@ func (self *userStart3World) checkReach(ctx context.Context, t testing.TB, runne
 			return false, err
 		}
 		return true, stream.Close()
+	})
+	userRecoveryWait(ctx, t, "the laptop's listener for the jobs' log", func() (bool, error) {
+		_, err := self.Laptop.run(ctx, "socket", "listen", userStart3LogSocket, startUserStart2Echo(t))
+		return err == nil, err
+	})
+	userRecoveryWait(ctx, t, "a stream from the "+runner.Name+" to the laptop", func() (bool, error) {
+		output, err := self.refused(ctx, runner, "socket", "dial", userStart3LogSocket)
+		if err != nil {
+			return false, fmt.Errorf("%w: %s", err, output)
+		}
+		return true, nil
 	})
 	if output, err := self.refused(ctx, runner, "socket", "dial", userStart3AnasSocket); err == nil || !strings.Contains(output, "denied") {
 		t.Errorf("the %s reaches a socket its tag may not: %v %s", runner.Name, err, output)
