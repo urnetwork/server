@@ -540,8 +540,8 @@ func TestE2eUserGate1LongSession(t *testing.T) {
 }
 
 // Dana's daemon restarts for an update while Codex's call runs: the call ends first and is answered whole, a new one
-// waits for the daemon to return, and nothing is asked, charged or recorded twice. With chaos evs takes an entry of
-// the call the restart waits for, or of the one after it, and its answer is lost.
+// waits for the daemon to return, and nothing is asked, charged or recorded twice. With chaos evs takes a push of the
+// record and its answer is lost: the first since the call the restart waits for began, or since the daemon stopped.
 func TestE2eUserGate1PlannedRestart(t *testing.T) {
 	run := newUserVariantRun(t, "GATE-1", "recorded")
 	closing := newCaseClose(t, "GATE-1", nil)
@@ -584,7 +584,6 @@ func TestE2eUserGate1PlannedRestart(t *testing.T) {
 		day.directCount++
 		<-stopped
 		desk.stopDaemon()
-		before()
 		after := run.Disturb(t, world.World, 1, 2, userLostPush(1, desk.laptop.vaultId))
 		desk.startDaemon()
 		if again := desk.gatewayAddress(); again != address {
@@ -595,6 +594,8 @@ func TestE2eUserGate1PlannedRestart(t *testing.T) {
 		day.directCount++
 		desk.awaitProviderCalls(day.directCount)
 		day.checkRecord(t)
+		// what a call left to record is pushed after its answer, and may still wait as its daemon stops
+		before()
 		after()
 		desk.finish(closing, nil, userGateCutPrompt, later, "The second half.")
 		run.Complete()
