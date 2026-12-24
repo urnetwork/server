@@ -103,6 +103,14 @@ func runUserFind2(t *testing.T, run *userVariantRun) {
 		} else {
 			statements = append(statements, "sidecar_admit by "+userStore1Owner)
 		}
+		gone := []string{}
+		for _, indexer := range journey.indexers {
+			gone = append(gone, regexp.QuoteMeta(indexer.Binding.ClientId.String()))
+		}
+		if err := closing.Surprises().Expect("both indexers are killed, each perhaps as another of Dana's devices opens a session to it",
+			sidecartest.CaseSurpriseError, `\[tls\]\S+ client c=false (`+strings.Join(gone, "|")+`) completeHandshake failed: context canceled$`, 0, 2*len(gone)); err != nil {
+			t.Fatal(err)
+		}
 		world.finish(ctx, t, closing, &userFindClose{
 			repos: []*userFindRepo{journey.farm}, natives: slices.Collect(maps.Values(journey.indexers)), reached: true,
 			others:     []*caseNetwork{journey.acme},
