@@ -84,8 +84,8 @@ func TestE2eUserModel1SecondPhone(t *testing.T) {
 		requireUserPolicyUnsent(t, world, 0)
 		world.paidLot(ctx, phone.core.Identity().NetworkId, directFixtureFunding)
 		world.provider.Script(directFixtureTurn())
-		// a chaos run loses the broker's answer to the paid call's authorization or its settlement
-		charged := stock.Disturb(t, world.World, 0, 1, userLostBrokerAnswer(1+int(stock.Seed%2), "/v1/infer/"))
+		// a chaos run disturbs the paid call's authorization or its settlement
+		charged := stock.Disturb(t, world.World, 0, 1, stock.directCallFault())
 		chat.respond(t, offer, `{"value":"`+sidecar.HarnessFailureRetry+`"}`)
 		for {
 			message := chat.await(ctx, t, sidecar.HarnessEventMessageEnd)

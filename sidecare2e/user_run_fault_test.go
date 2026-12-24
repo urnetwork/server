@@ -100,3 +100,21 @@ func userLostBrokerAnswer(nth int, path string) sidecart3.T3ApiFault {
 func userLostCatalog() sidecart3.T3ApiFault {
 	return sidecart3.T3ApiFault{Service: worldBlockComputeLedger, PathPrefix: "/v1/catalog", Count: 1}
 }
+
+// The lb answers the next authorization of a direct call with a 503 and the broker never sees it, so its device asks
+// again.
+func userRefusedAuthorization() sidecart3.T3ApiFault {
+	return sidecart3.T3ApiFault{
+		Service: worldBlockComputeLedger, Method: http.MethodPost, PathPrefix: "/v1/infer/authorize", Status: http.StatusServiceUnavailable, Count: 1,
+	}
+}
+
+// What a chaos run puts on a direct call where the case counts the broker's signatures, one for each call: on an odd
+// seed the answer to its settlement is lost, and it must be charged once, on an even one its authorization is refused
+// before the broker sees it. An authorization whose answer is lost is signed twice.
+func (self *userVariantRun) directCallFault() sidecart3.T3ApiFault {
+	if self.Seed%2 == 1 {
+		return userLostBrokerAnswer(1, "/v1/infer/settle")
+	}
+	return userRefusedAuthorization()
+}

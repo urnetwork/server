@@ -101,7 +101,7 @@ func runUserOvrSam(t *testing.T, name string, run func(ctx context.Context, sam 
 		sam.laptop.acknowledge(ctx)
 		sam.phone = world.openPhone("Sam", world.attachDirectCore(ctx, cores[1], opened[1]))
 		sam.woken = userOvrClientWakes(ctx, t, home.Nas.Binding.ClientId, cores[0].Identity().ClientId, cores[1].Identity().ClientId)
-		disturbed := stock.Disturb(t, home.World, 0, 1, userOvrLostAnswer(stock))
+		disturbed := stock.Disturb(t, home.World, 0, 1, stock.directCallFault())
 		run(ctx, sam)
 		disturbed()
 		stock.Complete()

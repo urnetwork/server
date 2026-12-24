@@ -233,8 +233,8 @@ func TestE2eUserModel4PastTheHold(t *testing.T) {
 			}
 		}
 		chat := dana.chat(ctx, "dana-draft-past")
-		// a chaos run loses the broker's answer to one of the requests that prepare and authorize the two calls
-		authorized := stock.Disturb(t, world.World, 0, 1, userLostBrokerAnswer(1+int(stock.Seed%4), "/v1/infer/"))
+		// a chaos run loses the broker's answer to one of the requests that prepare the two calls
+		authorized := stock.Disturb(t, world.World, 0, 1, userLostBrokerAnswer(1+int(stock.Seed%2), "/v1/infer/"))
 		if err := chat.view.Prompt(chat.agent, userModel4Prompt); err != nil {
 			t.Fatal(err)
 		}

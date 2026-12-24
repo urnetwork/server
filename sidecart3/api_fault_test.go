@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -83,5 +84,53 @@ func TestAFaultMeetsTheRequestsItNames(t *testing.T) {
 		if _, err := api.AddFault(wrong); err == nil {
 			t.Fatalf("a fault that cannot act was taken: %+v", wrong)
 		}
+	}
+}
+
+// A service behind a front of its own meets the same faults: the front's status in its place, or its connection ended
+// once it has served.
+func TestAFaultMeetsAServicesOwnFront(t *testing.T) {
+	served := make(chan string, 8)
+	api := &T3Api{settings: DefaultT3SidecarSettings(), serviceHostHandlers: map[string]http.Handler{}}
+	handler, err := api.WithFaults("evs", http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		served <- request.URL.Path
+		fmt.Fprint(writer, "served")
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	front := httptest.NewServer(handler)
+	defer front.Close()
+	send := func() (int, error) {
+		response, err := front.Client().Post(front.URL+"/push/1", "text/plain", strings.NewReader("body"))
+		if err != nil {
+			return 0, err
+		}
+		defer response.Body.Close()
+		return response.StatusCode, nil
+	}
+	for _, fault := range []T3ApiFault{{Service: "evs", PathPrefix: "/push", Status: http.StatusServiceUnavailable, Count: 1}, {Service: "evs", PathPrefix: "/push", Count: 1}} {
+		run, err := api.AddFault(fault)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, err := send()
+		if fault.Status != 0 && (err != nil || status != fault.Status || len(served) != 0) {
+			t.Fatalf("the front answered %d, %v, and the service served %d requests, want its %d alone", status, err, len(served), fault.Status)
+		}
+		if fault.Status == 0 {
+			if err == nil {
+				t.Fatalf("an answer that was lost came back as %d", status)
+			}
+			connect.AssertEqual(t, <-served, "/push/1")
+		}
+		if status, err := send(); err != nil || status != http.StatusOK {
+			t.Fatalf("the request after the fault: %d %v", status, err)
+		}
+		<-served
+		connect.AssertEqual(t, run.Stop(), 1)
+	}
+	if _, err := api.WithFaults("nowhere", http.NotFoundHandler()); err == nil {
+		t.Fatal("a front of no service was taken")
 	}
 }
