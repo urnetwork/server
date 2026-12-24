@@ -172,13 +172,17 @@ func RefreshEgressDestinationsPost(
 // cleanly.
 type egressCandidateCheck func(ctx context.Context, candidate egresshealth.Destination, profile egresshealth.RequestProfile, attempts int, meanInterval time.Duration) error
 
+// One connection of a candidate check, as http.DefaultTransport bounds it.
+const egressCandidateDialTimeout = 30 * time.Second
+
 // Loads a candidate the way the prober loads it -- the module's own
 // browser-shaped, retried fetch (egresshealth.Check) -- but from this host,
 // with no provider in the path. A site that fails from a datacenter host with
 // a clean route will fail through every tunnel too, and promoting it would
-// only burn a probation. The client refuses redirects and speaks HTTP/1.1, as
-// the provider tunnel's client does, so a 3xx contract and a bot manager see
-// the same request they will see through a provider.
+// only burn a probation. It connects only to addresses a site may have
+// (egressDirectAddressAllowed). The client refuses redirects and speaks
+// HTTP/1.1, as the provider tunnel's client does, so a 3xx contract and a bot
+// manager see the same request they will see through a provider.
 func checkEgressCandidateFromHost(
 	ctx context.Context,
 	candidate egresshealth.Destination,
@@ -187,6 +191,7 @@ func checkEgressCandidateFromHost(
 	meanInterval time.Duration,
 ) error {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = newEgressDirectDialer(egressCandidateDialTimeout).DialContext
 	transport.ForceAttemptHTTP2 = false
 	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 	transport.DisableKeepAlives = true

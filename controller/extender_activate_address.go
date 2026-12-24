@@ -23,9 +23,19 @@ const extenderActivateAddressRefusal = "an extender is activated from a public a
 // without a deploy.
 const extenderActivateHostsTimeout = 5 * time.Minute
 
+// The production rule's one instance, so its read of the operator's hosts is
+// shared.
+var outsideAddresses = newExtenderActivateAddresses()
+
 // Whether an extender may be activated from addr. A test whose extenders are on
 // loopback replaces it (Testing_SetExtenderActivateAddresses).
-var extenderActivateAddressAllowed = newExtenderActivateAddresses().allowed
+var extenderActivateAddressAllowed = outsideAddresses.allowed
+
+// Whether addr is a public address that is none of this operator's own: the
+// rule of an extender's address, for the other checks a host makes itself.
+func IsOutsideAddress(addr netip.Addr) bool {
+	return outsideAddresses.allowed(addr)
+}
 
 // Testing_SetExtenderActivateAddresses replaces the addresses an extender may be
 // activated from, for a test whose extenders are on loopback or on
