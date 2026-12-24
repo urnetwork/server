@@ -261,7 +261,7 @@ func TestE2eUserPay2MockCampaignRefundProvenance(t *testing.T) {
 		closing.expectWallets(ctx, t, &payWallet{
 			network: team.WorldNetwork, credited: purchasedAmount + promotionAmount, givenBack: paidRemaining, files: []*caseRepoFile{note},
 			kindSpent:  map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: paidSpend + promotionSpend},
-			statements: []string{"repo_create(directory)", "sidecar_admit", "repo_create", "repo_grant", "sidecar_admit"},
+			statements: []string{"sidecar_admit", "repo_create(directory)", "repo_create", "repo_grant", "sidecar_admit"},
 		})
 		closing.finish(ctx, t)
 	})

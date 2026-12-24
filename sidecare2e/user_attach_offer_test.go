@@ -33,7 +33,7 @@ func closeAttachRuns(closing *caseClose, members ...*userFlMember) {
 		runs := []string{}
 		for _, member := range members {
 			for _, record := range member.records[1:] {
-				if err := flushAttachRecord(ctx, record); err != nil {
+				if err := flushCaseRecord(ctx, record); err != nil {
 					return nil, fmt.Errorf("upload a laptop's record: %w", err)
 				}
 			}
@@ -293,7 +293,7 @@ func TestE2eUserAttach5(t *testing.T) {
 			return attachOffersSay(t, text) == attachOffersSay(t, strings.Replace(held, `"idle":false`, `"idle":true`, 1))
 		})
 
-		if err := flushAttachRecord(ctx, bob.records[2]); err != nil {
+		if err := flushCaseRecord(ctx, bob.records[2]); err != nil {
 			t.Fatal(err)
 		}
 		bob.checkOrigins(t, ctx, chosen.Id, ordered.Id)

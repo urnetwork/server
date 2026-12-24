@@ -51,6 +51,9 @@ var featStatedLine = regexp.MustCompile(`(?m)^stated: reviewed, 1 commits; entry
 // Why a move pauses while the store it goes to still deletes what it gave away before, a while after that move.
 const featMoveStillFreeing = "the store still deletes the copy of this repo it gave away earlier"
 
+// What `ur storage migrate` has the person do about a move that stopped, as one does while the store's holder is away.
+const featMoveRunAgain = "run ur storage migrate again to resume it"
+
 // How long a device's own store takes to delete what it gave away, 20 s after its move, a restart in between.
 const featMoveFreesTimeout = 90 * time.Second
 
@@ -100,6 +103,11 @@ func moveFeatAppNamed(ctx context.Context, t testing.TB, app *sdk.Sidecar, devic
 		if migration.State == "paused" && migration.NeedsReview && !migration.Reviewed && !migration.Running {
 			// the wizard shows what the move found it will carry, and the person goes on
 			start("go on with")
+			return false, nil
+		}
+		if migration.State == "paused" && !migration.Running && strings.Contains(migration.Message, sidecar.EvsHolderOfflineCode) {
+			// the wizard says that the store's holder is away, and the person resumes the move (DESIGN-UI ST10)
+			userVariantResult(ctx, t, "resume the "+device+"'s move", func(callback sdk.SidecarResultCallback) { acts.Resume(migration.MigrationId, callback) })
 			return false, nil
 		}
 		if migration.State != "clash" || migration.Running {
@@ -166,6 +174,8 @@ func moveFeatNative(ctx context.Context, t testing.TB, native *userVariantNative
 				logFeatMoveStacks(t, native)
 			} else if err != nil && strings.Contains(words, featMoveStillFreeing) {
 				return terminal.screen()
+			} else if err != nil && strings.Contains(words, sidecar.EvsHolderOfflineCode) && strings.Contains(words, featMoveRunAgain) {
+				return moveFeatNative(ctx, t, native, prefer...)
 			}
 			terminal.Finish()
 			return terminal.screen()
@@ -268,7 +278,10 @@ func logFeatMoveStacks(t testing.TB, native *userVariantNative) {
 	}
 	kept, _ := os.ReadFile(native.profile.log)
 	for _, stack := range strings.Split(string(kept), "\n\n") {
-		if strings.HasPrefix(stack, "goroutine ") && (strings.Contains(stack, "storageMigrationRun") || strings.Contains(stack, "evsservice")) {
+		if strings.HasPrefix(stack, "goroutine ") && slices.ContainsFunc([]string{
+			// the run, the job around it, which may wait once the run has ended, and the calls that ask after either
+			"storageMigrationRun", "StorageMigrationJobs", "StorageMigrationEngine", "StorageChanged", "reconcile", "daemonStorage", "takeQueueLeft", "evsservice",
+		}, func(name string) bool { return strings.Contains(stack, name) }) {
 			t.Logf("%s", stack)
 		}
 	}

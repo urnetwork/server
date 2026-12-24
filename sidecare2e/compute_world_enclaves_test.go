@@ -1537,7 +1537,7 @@ func (self *enclaveSponsor) Decide(ctx context.Context, canonical []byte) (*brid
 	if err := self.device.Sidecar().Authorize(ctx, action, nil); !errors.As(err, &pending) {
 		return nil, fmt.Errorf("the request did not wait for the other device: %w", err)
 	}
-	if err := flushAttachRecord(ctx, self.record); err != nil {
+	if err := flushCaseRecord(ctx, self.record); err != nil {
 		return nil, err
 	}
 	approvals, err := self.approver.Sidecar().ApprovalApprover()
@@ -1557,7 +1557,7 @@ func (self *enclaveSponsor) Decide(ctx context.Context, canonical []byte) (*brid
 	if err := approvals.Decide(ctx, pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err != nil {
 		return nil, fmt.Errorf("approve on the other device: %w", err)
 	}
-	if err := flushAttachRecord(ctx, self.approves); err != nil {
+	if err := flushCaseRecord(ctx, self.approves); err != nil {
 		return nil, err
 	}
 	if err := self.gate.Inbox().Poll(ctx); err != nil {

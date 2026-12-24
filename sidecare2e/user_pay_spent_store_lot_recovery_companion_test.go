@@ -263,7 +263,7 @@ func checkPay2SignedSpentStoreLotRecovery(ctx context.Context, world *computeLed
 	closing.expectWallets(ctx, t, &payWallet{
 		network: team.WorldNetwork, credited: promoAmount + recoveredAmount, files: []*caseRepoFile{note},
 		kindSpent:  map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: spent},
-		statements: []string{"repo_create(directory)", "sidecar_admit", "repo_create", "repo_grant"},
+		statements: []string{"sidecar_admit", "repo_create(directory)", "repo_create", "repo_grant"},
 		says:       []string{"state      " + string(sidecar.ComputeAccountStateActive)},
 	})
 }

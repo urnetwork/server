@@ -211,6 +211,7 @@ func TestE2eUserTmpl15(t *testing.T) {
 		if len(world.git.Pushes()) != pushes {
 			t.Fatal("the program pushed before Dana's tap")
 		}
+		qualification.checkpoint(t, world.World)
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
 		result := world.evalsResult(ctx, t, installed, 2)
 		const (
@@ -269,7 +270,6 @@ func TestE2eUserTmpl15(t *testing.T) {
 				t.Fatalf("the program pushed %s", push.Ref)
 			}
 		}
-		qualification.checkpoint(t, world.World)
 		closing.Effects().Did(tmplDelivery, tmpl15Repository+": Eval suite: 1 change to a rule")
 		world.unshown("the source", "a rule", "a rewording", "a task")
 		// for each rule a rewording, and two calls of each of its 324 agents
@@ -335,6 +335,7 @@ func TestE2eUserTmpl15Weeks(t *testing.T) {
 		edited := strings.Replace(tmpl15TestsRule, "before you finish a change", "before you end any change", 1)
 		world.commit(ctx, t, tmpl15Repository, "Say when the tests run", map[string]string{"AGENTS.md": "# acme/web\n\n" + edited + tmpl15StyleRule})
 		script(edited, tmpl15TestsReworded)
+		qualification.checkpoint(t, world.World)
 		world.evalsMonday(ctx, t)
 		again := world.evalsResult(ctx, t, installed, 4)
 		if again.Words != "Eval suite: "+tmpl15Tests+" no detectable difference: it may help or hurt by up to 25 points" || len(again.Reports) != 1 || again.Changes != nil ||
@@ -344,7 +345,6 @@ func TestE2eUserTmpl15Weeks(t *testing.T) {
 		if pulls := world.pulls(t, tmpl15Repository, "ur/evals/rules-"); len(pulls) != 0 {
 			t.Fatalf("no verdict proposes %+v", pulls)
 		}
-		qualification.checkpoint(t, world.World)
 		closing.Effects().Refused(tmplDelivery, tmpl15Repository+": Eval suite: 1 change to a rule")
 		world.unshown("the source", "a rule", "a task")
 		// twice a rewording, and two calls of each of 72 agents
@@ -396,6 +396,7 @@ func TestE2eUserTmpl15Raise(t *testing.T) {
 		alone, ruled := slices.Repeat([]int{1}, 8), slices.Repeat([]int{2, 1}, 4)
 		world.scriptRule(t, tmpl15Tests, tmpl15TestsRule, tmpl15TestsReworded, []tmpl15Arm{{passes: alone, input: tmpl15InputTokens},
 			{rule: tmpl15TestsRule, passes: ruled, input: tmpl15InputTokens}, {rule: tmpl15TestsReworded + "\n", passes: ruled, input: tmpl15InputTokens}})
+		qualification.checkpoint(t, world.World)
 		asked(sdk.SidecarDecisionApprove)
 		result := world.evalsResult(ctx, t, installed, 3)
 		if result.Words != "Eval suite: "+tmpl15Tests+" no detectable difference: too few tasks to tell" || len(result.Reports) != 1 || result.Reports[0].Model != tmplPaidModelPick || world.model.Remaining() != 0 {
@@ -405,7 +406,6 @@ func TestE2eUserTmpl15Raise(t *testing.T) {
 		if waiting := world.pending(t); slices.ContainsFunc(waiting, func(text string) bool { return strings.Contains(text, plan) }) {
 			t.Fatalf("the phone still asks %q", waiting)
 		}
-		qualification.checkpoint(t, world.World)
 		closing.Effects().Refused(tmplDelivery, tmpl15Repository+": Eval suite: 1 change to a rule")
 		world.unshown("the source", "a task")
 		asks := progApproval(tmplChecksRunner)
