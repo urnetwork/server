@@ -54,7 +54,7 @@ full stack - sidecare2e TestComputeWorldStartsTheComputeBlock TestComputeBudgetR
 full stack - sidecare2e TestComputePurchaseCreditsOnce TestComputeRefundRules TestComputePromoRedemptionRules TestComputePromoConcurrentRedemption
 full stack - sidecare2e TestComputeSpendViewMatchesCharges TestComputeOperationRowWritesPerCall TestComputePrivacyOnTheLocalStack
 full stack - sidecare2e TestComputeLedgerConcurrencyWithRedisLoss TestComputeBrokerBurstAcrossRedisLoss
-full stack - sidecare2e TestE2eGatewayConcurrentSessions TestE2eAgentsConcurrentThread
+full stack - sidecare2e TestE2eGatewayConcurrentSessions TestE2eGatewaySignedSessionsAcrossRestart TestE2eAgentsConcurrentThread
 full stack - sidecare2e TestE2eHarnessRunToolsReachBothHarnesses TestE2eHarnessRunWaitsForItsOwnApproval tags=sidecar_testhooks
 full stack - sidecare2e TestSidecarVerifiesAPeerWhoseKeyCameLate tags=sidecar_testhooks
 
@@ -79,7 +79,7 @@ full stack - sidecare2e TestComputeEnclaveCallsAreItsSponsorsSpend TestComputeEn
 full stack - sidecare2e TestComputeEnclaveCallsAreItsSponsorsSpend TestComputeEnclaveDeploymentInstallation TestComputeEnclaveLifecycle TestComputeEnclaveResumedByAnotherDevice TestComputeEnclaveRetriesAsNewIncarnations TestComputeEnclaveShippedEgress TestComputeEnclaveShippedSource tags=sidecar_testhooks
 full stack - sidecare2e TestComputeSearchEndToEnd TestComputeSearchRetryGetsTheSameAuthorization TestComputeSearchRowsGoneAt72Hours TestComputeSearchConcurrency TestComputeSearchLostMapsAroundMidnight TestComputeSearchSanctionsPaths TestComputeSearchTwoAttemptsOneMinute tags=sidecar_testhooks
 full stack - sidecare2e TestE2eComputeSearchBookingAfterBrokerRestart TestE2eSearchAuthorizationThroughComputeHost TestE2eSearchCursorExpiresAfterPassiveVaultErase TestE2eSdkSearchMoreThroughDesignatedMember tags=sidecar_testhooks
-full stack - sidecare2e TestE2eComputeLedgerAfterRedisProcessRestart TestE2eSdkSearchMorePeerLoss tags=sidecar_testhooks
+full stack - sidecare2e TestE2eComputeLedgerAfterRedisProcessRestart TestComputeLedgerColdProjection TestE2eSdkSearchMorePeerLoss tags=sidecar_testhooks
 
 # Programs: archives, imports, schedules and shares.
 full stack - sidecare2e TestProgramExportedRunOpensInPi TestProgramHostileArchivesAreRefusedUnwritten TestProgramImportAsksUntilTrusted tags=sidecar_testhooks
@@ -106,6 +106,7 @@ user stack default sidecare2e TestE2eUserDay4
 user stack default sidecare2e TestE2eUserDay4EveryBlock
 user stack default sidecare2e TestE2eUserDay2
 user stack default sidecare2e TestE2eUserDay3 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserDay3PrivateMailAndNasRecovery
 user stack hosted sidecare2e TestE2eUserFind2Archive
 user stack store sidecare2e TestE2eUserHome3SignedDiskHolder
 user stack hosted sidecare2e TestE2eUserTeam4
@@ -139,6 +140,7 @@ user stack store sidecare2e TestE2eUserFind4Unindexed tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore1
 user stack hosted sidecare2e TestE2eUserStore1Native tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore1OtherHead tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStore1ConcurrentClones tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStore1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserStore1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBot1
@@ -161,6 +163,7 @@ user stack hosted sidecare2e TestE2eUserStart2SelfAdmitOffNeedsAnAdmin
 user stack store sidecare2e TestE2eUserStart2 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStart2RefusesASwappedKey tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail4
+user stack hosted sidecare2e TestE2eUserMail4SendAcrossEdgeRestart
 user stack hosted sidecare2e TestE2eUserWeb1 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserWeb1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb1Interruptions tags=sidecar_native_s5
@@ -302,6 +305,7 @@ user stack hosted sidecare2e TestE2eUserBot11Limits
 user stack hosted sidecare2e TestE2eUserLife4
 user stack hosted sidecare2e TestE2eUserLife4TeamDeletion
 user stack hosted sidecare2e TestE2eUserLife4HostedDataGone
+user stack hosted sidecare2e TestE2eUserLife4HostedColdReturnAfterDelete
 user stack hosted sidecare2e TestE2eUserLife4EnclavesEnd
 user stack store sidecare2e TestE2eUserLife4 tags=sidecar_native_s5
 user stack fake-provider sidecare2e TestE2eUserEnc1
@@ -568,6 +572,8 @@ user stack hosted sidecare2e TestE2eUserRec7 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserProg2Disclosure
 user stack hosted sidecare2e TestE2eUserProg3 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserProg3 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserProg3HostedAgentStatus
+user stack hosted sidecare2e TestE2eUserProg3HostedApprovalStatus
 user stack hosted sidecare2e TestE2eUserNet4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet4Traffic
 user stack hosted sidecare2e TestE2eUserStore4
