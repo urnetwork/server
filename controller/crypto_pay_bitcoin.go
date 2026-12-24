@@ -143,7 +143,7 @@ type bitcoinWallet struct {
 	network string
 	// the blocks a first scan reads back from the tip
 	reorgWindow uint64
-	rpc         *cryptoRpcClient
+	rpc         cryptoRpcCaller
 
 	stateLock sync.Mutex
 	// the scan's view of the tip, read once
@@ -168,8 +168,12 @@ func newBitcoinWallet(settings *cryptoWalletSettings, assetConfig *CryptoPayAsse
 		cryptoCoinbaseAddresses: newCryptoCoinbaseAddresses(model.CryptoAssetBtc, settings, cryptoBitcoinAddressCanonical),
 		network:                 assetConfig.Network,
 		reorgWindow:             uint64(max(1, assetConfig.ReorgWindowBlocks)),
-		rpc:                     newCryptoRpcClient(settings.ChainRpcUrl, "", "", cryptoRpcAuthNone, "2.0", cryptoRpcSettingsFunc()),
-		read:                    map[string]*bitcoinReadBlock{},
+		// a read answered with 429 is sent again (crypto_rpc_pace.go)
+		rpc: newPacedCryptoRpc(
+			newCryptoRpcClient(settings.ChainRpcUrl, "", "", cryptoRpcAuthNone, "2.0", cryptoRpcSettingsFunc()),
+			newCryptoRpcPace(cryptoScanRpcPaceSettingsFunc()),
+		),
+		read: map[string]*bitcoinReadBlock{},
 	}
 }
 

@@ -47,7 +47,8 @@ package controller
 // first on the next run. A panic is that transaction's error event
 // (paymentReconcileRun.isolatePurchase), and the store's other legs go on. A
 // read that failed transiently is sent once more first
-// (paymentReconcileLegRpc), the retry one of the leg's calls.
+// (paymentReconcileLegRpc), the retry one of the leg's calls. The reads are
+// paced (crypto_rpc_pace.go).
 
 import (
 	"context"
@@ -221,7 +222,7 @@ func reconcileSolanaReceivers(run *paymentReconcileRun) {
 		callCount += 1
 		return true
 	}
-	rpc := newPaymentReconcileLegRpc(run, store, solanaChainRpcFor(rpcUrl), retrySpend)
+	rpc := run.solanaLegRpc(store, rpcUrl, retrySpend)
 	fail := func(evidence string, err error) {
 		run.record(store, model.PaymentReconcileActionError, nil, evidence, map[string]any{
 			"error": err.Error(),
