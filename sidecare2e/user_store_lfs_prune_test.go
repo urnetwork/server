@@ -143,6 +143,8 @@ type userStore3Prune struct {
 	// the clock and the window of the app that prunes
 	clock  *userStore3PruneClock
 	window time.Duration
+	// where that app keeps the repo's branches, from one start to the next
+	mountDir string
 	// the laptop's folder
 	onLaptop *userStore1Clone
 	// the large files' contents by their part in the case
@@ -400,12 +402,14 @@ var userStore3PruneLine = regexp.MustCompile(`removed (\d+) of (\d+) objects \((
 func (self *userStore3Prune) mountOnPhone(ctx context.Context, t testing.TB) {
 	t.Helper()
 	core := self.world.Phone.app.Core()
-	state := t.TempDir()
-	runner, err := sidecar.NewEvsGitRunner(ctx, self.git, state, sidecar.DefaultEvsSettings(), nil)
+	if self.mountDir == "" {
+		self.mountDir = t.TempDir()
+	}
+	runner, err := sidecar.NewEvsGitRunner(ctx, self.git, self.mountDir, sidecar.DefaultEvsSettings(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	mounts, err := sidecar.NewEvsMounts(core.EvsClient(), state, runner)
+	mounts, err := sidecar.NewEvsMounts(core.EvsClient(), self.mountDir, runner)
 	if err != nil {
 		t.Fatal(err)
 	}
