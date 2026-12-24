@@ -388,7 +388,7 @@ func TestDowngradeGraceSignalRegisteredAndClassified(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, section, ok := strings.Cut(string(catalogBytes), "\n### 34.1 ")
+	_, section, ok := strings.Cut(string(catalogBytes), "\n### 35.1 ")
 	if !ok {
 		t.Fatal("SIGNALS.md has no §35.1")
 	}
