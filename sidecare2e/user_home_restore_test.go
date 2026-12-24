@@ -411,8 +411,9 @@ func exportUserHomeBackup(t testing.TB, media string, contents []string, signedH
 		if err := worldVerifyNetwork(ctx, network.NetworkId, false, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
 			t.Fatalf("prepare the private EVS staging service: %v", err)
 		}
-		if tier := model.NetworkTierOfFresh(ctx, network.NetworkId); tier != model.NetworkTierFree {
-			t.Fatalf("Sam's network changed tier while preparing its local export: %s", tier)
+		// the history is written in the hosted store, which since entry 23 only a plan keeps
+		if plan := model.GetNetworkStoragePlan(ctx, network.NetworkId); !plan.Hosted {
+			t.Fatalf("Sam's laptop needs the hosted store to write its history, got %+v", plan)
 		}
 	}
 	laptop, phone, nas := network.Clients[0], network.Clients[1], network.Clients[2]
