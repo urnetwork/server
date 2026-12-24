@@ -3,9 +3,10 @@
 // The Monday runs of TMPL-11 to TMPL-14, in the world of TMPL-6 to TMPL-10 (user_tmpl_checks_world_test.go): build1
 // hosts the schedule, reads the repository, runs its checks, asks an agent for work and judges what comes back.
 //
-// The agent and the worker are the test's own, since the product has no sidecar.ProgramTemplateProvider: a case scripts
-// what the agent hands in, and the worker measures it by running testdata/tmpl/ci.py. Whether that is enough is the
-// product's to say, and what it says is what a case holds.
+// The agent is a script of the case's, and the worker's checkout runs testdata/tmpl/ci.py. What proves a fix the product
+// collects by itself, by that checkout's runs of its own rows, and what it says of the work is what a case holds. The one
+// thing the worker brings is what a host's finished CI run comes to (TMPL-11), which no run on a commit that hasn't left
+// can read.
 package sidecare2e
 
 import (
@@ -20,7 +21,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -47,7 +47,7 @@ type tmplWeeklyJob struct {
 	fix func(attempt int, tree map[string]string)
 	// The agent's last words after an attempt, nil for none.
 	words func(attempt int) string
-	// What the worker measures of the finished attempt.
+	// What the repository's CI came to on the finished attempt, nil where the product may not ask the worker for a word.
 	measure func(ctx context.Context, worker *tmplWeeklyWorker) (sidecar.ProgramTemplateFinishEvidence, error)
 	// What each attempt was told, in order.
 	told []string
@@ -103,11 +103,7 @@ func (self *tmplWeeklyWorld) publish(t testing.TB) {
 			if words == nil {
 				continue
 			}
-			quoted, err := json.Marshal(words)
-			if err != nil {
-				t.Fatal(err)
-			}
-			artifact := fmt.Appendf(nil, "#!/usr/bin/env -S python3 -I -B\n# %s\nimport sys\nsys.argv[1:1], sys.stderr = %s, sys.stdout\n%s", key, quoted, tmplCiScript)
+			artifact := tmplWeeklyArtifact(key, words)
 			self.host.pins[key], self.host.registry[key] = sha256.Sum256(artifact), artifact
 		}
 	}()
@@ -120,6 +116,11 @@ func (self *tmplWeeklyWorld) publish(t testing.TB) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// The released form of a tool of testdata/tmpl/ci.py: the script, started with words before its own.
+func tmplWeeklyArtifact(key string, words []string) []byte {
+	return fmt.Appendf(nil, "#!/usr/bin/env -S python3 -I -B\n# %s\nimport sys\nsys.argv[1:1], sys.stderr = [\"%s\"], sys.stdout\n%s", key, strings.Join(words, "\", \""), tmplCiScript)
 }
 
 // Sets what the repository's next runs do. No run is under way.
@@ -190,6 +191,9 @@ func (self *tmplWeeklyWorld) evidence(ctx context.Context, run *tmplChecksChecke
 	job, worker, err := self.workerOf(run, base, candidate)
 	if err != nil {
 		return sidecar.ProgramTemplateFinishEvidence{}, err
+	}
+	if job.measure == nil {
+		return sidecar.ProgramTemplateFinishEvidence{}, fmt.Errorf("%s's worker was asked what proves its fix", run.target.Scope.Repository)
 	}
 	return job.measure(ctx, worker)
 }
@@ -355,21 +359,4 @@ func (self *tmplWeeklyWorker) tests(ctx context.Context, tree map[string]string,
 		return nil, errors.New("the suite ran no test")
 	}
 	return results, nil
-}
-
-// Runs the suite five times over tree, and answers each test's outcomes.
-func (self *tmplWeeklyWorker) five(ctx context.Context, tree map[string]string) (map[string][5]bool, error) {
-	outcomes := map[string][5]bool{}
-	for i := range 5 {
-		results, err := self.tests(ctx, tree, map[string]string{"UR_RUN": strconv.Itoa(i + 1)})
-		if err != nil {
-			return nil, err
-		}
-		for name, passed := range results {
-			runs := outcomes[name]
-			runs[i] = passed
-			outcomes[name] = runs
-		}
-	}
-	return outcomes, nil
 }

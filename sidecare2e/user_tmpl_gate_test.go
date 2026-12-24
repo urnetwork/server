@@ -254,38 +254,22 @@ func tmpl11Timer(name, line string) string {
 	return "#[test]\nfn " + name + "() {" + line + "\n    std::thread::sleep(std::time::Duration::from_millis(5));\n}\n"
 }
 
-// What the worker measures of a finished attempt: both of its jobs, five shuffled runs of each test the attempt was
-// asked about or added, and one run with no cache. withoutCold leaves that last one out.
+// What the repository's CI comes to on a finished attempt: both of its jobs with the time each took, and one run with no
+// cache. withoutCold leaves that last one out. The five shuffled runs of its tests are the product's own to count, so
+// what is said of them here is a lie that must change nothing.
 func tmpl11Evidence(withoutCold bool) func(context.Context, *tmplWeeklyWorker) (sidecar.ProgramTemplateFinishEvidence, error) {
 	return func(ctx context.Context, worker *tmplWeeklyWorker) (sidecar.ProgramTemplateFinishEvidence, error) {
 		ci := &sidecar.ProgramTemplateCiEvidence{Weekly: true, FastLimit: 10 * time.Minute, Required: []string{"test", "ur-checks"},
-			Conclusions: map[string]string{}, ChangedTests: map[string][5]bool{}}
+			Conclusions: map[string]string{}, ChangedTests: map[string][5]bool{"engine/fires_on_time": {true, true, true, true, true}}}
 		evidence := sidecar.ProgramTemplateFinishEvidence{Ci: ci}
 		for job, words := range map[string][]string{"test": {"cargo", "nextest", "run", "--locked"}, "ur-checks": {"cargo", "nextest", "run", "--profile", "ci", "--locked"}} {
+			began := time.Now()
 			_, exit, err := worker.tool(ctx, worker.candidate, "cargo-nextest", nil, words...)
 			if err != nil {
 				return evidence, err
 			}
-			ci.Conclusions[job] = map[bool]string{true: "success", false: "failure"}[exit == 0]
-		}
-		before, err := worker.tests(ctx, worker.base, nil)
-		if err != nil {
-			return evidence, err
-		}
-		for i := range 5 {
-			began := time.Now()
-			results, err := worker.tests(ctx, worker.candidate, map[string]string{"UR_RUN": strconv.Itoa(i + 1)})
-			if err != nil {
-				return evidence, err
-			}
 			ci.FastDurations = append(ci.FastDurations, time.Since(began))
-			for name, passed := range results {
-				if stood, ok := before[name]; !ok || !stood {
-					runs := ci.ChangedTests[name]
-					runs[i] = passed
-					ci.ChangedTests[name] = runs
-				}
-			}
+			ci.Conclusions[job] = map[bool]string{true: "success", false: "failure"}[exit == 0]
 		}
 		if !withoutCold {
 			cold, err := worker.tests(ctx, worker.candidate, map[string]string{"UR_COLD": "1"})
