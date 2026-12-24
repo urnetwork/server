@@ -29,12 +29,24 @@ func scrubbingMains() map[string]mainScrubInstall {
 		"cli/competitionprepare":         {call: "ScrubCommandStderr"},
 		"cli/competitionqualify":         {call: "ScrubCommandStderr"},
 		"cli/competitionworker":          {call: "ScrubCommandLogs"},
+		"cli/compute":                    {call: "ScrubCommandLogs"},
 		"cli/connect":                    {call: "ScrubCommandLogs"},
+		"cli/dns":                        {call: "ScrubCommandLogs"},
+		"cli/dnssigner":                  {call: "ScrubCommandLogs"},
+		"cli/evs":                        {call: "ScrubCommandLogs"},
+		"cli/gkm":                        {call: "ScrubCommandLogs"},
 		"cli/gossip":                     {call: "ScrubCommandLogs"},
 		"cli/mcp":                        {call: "ScrubCommandLogs"},
 		"cli/monitor":                    {},
+		"cli/mxedge":                     {call: "ScrubCommandLogs"},
 		"cli/proxy":                      {call: "ScrubCommandLogs"},
+		"cli/searchsigner":               {call: "ScrubCommandLogs"},
+		"cli/smtpedge":                   {call: "ScrubCommandLogs"},
+		"cli/sockets":                    {call: "ScrubCommandLogs"},
 		"cli/taskworker":                 {call: "ScrubCommandLogs"},
+		"cli/tlsedge":                    {call: "ScrubCommandLogs"},
+		"feedbackhost":                   {call: "ScrubCommandLogs"},
+		"local/testdns":                  {call: "ScrubCommandLogs"},
 		"qualityprobe/cmd/egress-prober": {call: "ScrubCommandLogs"},
 		// the one statement before points os.Stderr back at descriptor 2,
 		// which the sdk's init points at stdout
@@ -68,6 +80,7 @@ func unscrubbedMains() map[string]string {
 		"connect/sim-latency/launch/retained-archive":           mainReasonOperator,
 		"connect/sim-latency/old/cmd/baseline-samples":          mainReasonOperator,
 		"local/sn25golive":                                      mainReasonOperator,
+		"sidecarctl":                                            mainReasonOperator,
 		"cli/competitioncontainment":                            mainReasonFixed,
 		"cli/competitionmanagementcache":                        mainReasonFixed,
 		"cli/competitionnativequalify":                          mainReasonFixed,
@@ -84,8 +97,19 @@ func unscrubbedMains() map[string]string {
 		"cli/pgoprofile":                                        mainReasonBuild,
 		"connect/connectgen":                                    mainReasonBuild,
 		"onboarding/gencountry":                                 mainReasonBuild,
+		"cli/smtpedge/filecap/cmd":                              mainReasonBuild,
 		"connect/perfvar/flightgate":                            mainReasonHarness,
 		"proxy/cmd/acceptance-main":                             mainReasonHarness,
+		"cli/escrowbench":                                       mainReasonHarness,
+		"cli/filecluster-bench":                                 mainReasonHarness,
+		"cli/filecluster-suite":                                 mainReasonHarness,
+		"local/file-cluster-t3/t3tool":                          mainReasonHarness,
+		"local/fs55":                                            mainReasonHarness,
+		"local/sidecar-gate":                                    mainReasonHarness,
+		"local/sidecar-migrations":                              mainReasonHarness,
+		"local/sidecar-soak":                                    mainReasonHarness,
+		"local/sidecar-stack/pebble":                            mainReasonHarness,
+		"local/sidecar-stack/smtpsink":                          mainReasonHarness,
 	}
 }
 
@@ -227,11 +251,27 @@ func checkMainScrubInstall(t *testing.T, dir string, decl *ast.FuncDecl, install
 	}
 }
 
-// cli/monitor's main is only os.Exit(runMonitorProcess(..., server.ScrubProcessLogs)),
+// Whether a statement only gives a variable the value of another name: it calls
+// nothing, so nothing can log in it.
+func assignsNameToName(statement ast.Stmt) bool {
+	assign, ok := statement.(*ast.AssignStmt)
+	if !ok || assign.Tok != token.ASSIGN || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+		return false
+	}
+	_, toName := assign.Lhs[0].(*ast.Ident)
+	_, fromName := assign.Rhs[0].(*ast.Ident)
+	return toName && fromName
+}
+
+// cli/monitor's main is only os.Exit(runMonitorProcess(..., server.SuperviseProcessLogs)),
+// after at most the choice of the function that sets the process's environment,
 // and runMonitorProcess's first statement calls the scrubber it is passed.
 func checkMonitorScrubInstall(t *testing.T, dir string, files []*ast.File, mainDecls []*ast.FuncDecl) {
 	for _, decl := range mainDecls {
 		statements := decl.Body.List
+		if 1 < len(statements) && assignsNameToName(statements[0]) {
+			statements = statements[1:]
+		}
 		passes := false
 		if len(statements) == 1 {
 			if expr, ok := statements[0].(*ast.ExprStmt); ok {

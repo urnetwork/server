@@ -63,8 +63,9 @@ const edgeRoleModelPath = "github.com/urnetwork/server/model"
 type edgeRoleBlock struct {
 	// The warp service, which names the role, its file and its vault file.
 	service string
-	// The block's own Go files, relative to server: what its process names of model is read from them.
-	files []string
+	// The block's own Go files, relative to server: what its process names of model is read from them. They are
+	// listed when a test asks: other tests run this program outside the repository, where the folders are not.
+	files func() []string
 	// Each model name the files name, and the roots it brings the process to: a function's or a value's name,
 	// Type.Method, or new:Constructor, whose built types' methods all run. A name with no root reaches no SQL.
 	names map[string][]string
@@ -78,7 +79,9 @@ type edgeRoleBlock struct {
 // tlsedge (server/cli/tlsedge and server/tlsedgehost): its store alone.
 var edgeRoleTlsedge = &edgeRoleBlock{
 	service: "tlsedge",
-	files:   append(edgeRoleGoFiles("cli/tlsedge"), edgeRoleGoFiles("tlsedgehost")...),
+	files: func() []string {
+		return append(edgeRoleGoFiles("cli/tlsedge"), edgeRoleGoFiles("tlsedgehost")...)
+	},
 	names: map[string][]string{
 		"NewTlsEdgeStore": {"new:NewTlsEdgeStore"},
 	},
@@ -103,7 +106,9 @@ var edgeRoleTlsedge = &edgeRoleBlock{
 // report_intake.go builds the abuse sink there.
 var edgeRoleMxedge = &edgeRoleBlock{
 	service: "mxedge",
-	files:   append([]string{"cli/mxedge/main.go"}, edgeRoleGoFiles("mxedgehost")...),
+	files: func() []string {
+		return append([]string{"cli/mxedge/main.go"}, edgeRoleGoFiles("mxedgehost")...)
+	},
 	names: map[string][]string{
 		"NewMxEdgeStore":     {"new:NewMxEdgeStore"},
 		"NewMxDirectMxStore": {"new:NewMxDirectMxStore"},
@@ -132,7 +137,9 @@ var edgeRoleMxedge = &edgeRoleBlock{
 // bounces), so it is no root here, and the test holds that the role refuses it.
 var edgeRoleSmtpedge = &edgeRoleBlock{
 	service: "smtpedge",
-	files:   append(edgeRoleGoFiles("cli/smtpedge"), edgeRoleGoFiles("smtpedgehost")...),
+	files: func() []string {
+		return append(edgeRoleGoFiles("cli/smtpedge"), edgeRoleGoFiles("smtpedgehost")...)
+	},
 	names: map[string][]string{
 		"NewSmtpEdgeStore": {
 			"NewSmtpEdgeStore",
@@ -604,7 +611,7 @@ func (self *edgeRoleReach) sqlDeclarations() []string {
 // something of model the block does not account for, or a root model does not declare.
 func reachEdgeRoleBlock(t testing.TB, block *edgeRoleBlock) *edgeRoleReach {
 	t.Helper()
-	names := edgeRoleModelNames(t, block.files)
+	names := edgeRoleModelNames(t, block.files())
 	expected := []string{}
 	for name := range block.names {
 		expected = append(expected, name)
