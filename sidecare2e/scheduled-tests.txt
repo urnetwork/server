@@ -182,6 +182,7 @@ user stack default sidecare2e TestE2eUserPay1 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserPay1Renewal
 user stack default sidecare2e TestE2eUserPay1Used
 user stack default sidecare2e TestE2eUserPay2
+user stack default sidecare2e TestE2eUserPay2App tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserPay2MockCampaign
 user stack default sidecare2e TestE2eUserPay2MockCampaignSdkCli tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserPay2MockCampaignRefundProvenance
