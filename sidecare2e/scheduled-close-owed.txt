@@ -58,16 +58,11 @@ TestE2eUserTeam3
 TestE2eUserTeam4
 TestE2eUserTier19Wizard
 TestE2eUserTier27Wizard
-TestE2eUserTmpl10Guardrails
 TestE2eUserTmpl12
-TestE2eUserTmpl12Own
 TestE2eUserTmpl13
-TestE2eUserTmpl13Own
 TestE2eUserTmpl14
 TestE2eUserTmpl15Report
-TestE2eUserTmpl2Install
 TestE2eUserTmpl4Refusals
-TestE2eUserTmpl5Agent
 TestE2eUserTmpl5Limit
 TestE2eUserWeb1CtAlarm
 TestE2eUserWeb2MemberRemoval
