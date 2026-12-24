@@ -77,7 +77,6 @@ func TestE2eUserHome3SignedDiskHolder(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
-		settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}
 		settings.KeyResyncInterval = time.Second
@@ -92,15 +91,17 @@ func TestE2eUserHome3SignedDiskHolder(t *testing.T) {
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
 
-		network, err := world.AddNetworkBeforeMove(ctx, "sam-home-signed-holder", 3, nil)
+		network, err := world.AddNetwork(ctx, "sam-home-signed-holder", 3, nil)
 		if err != nil {
 			world.FailProgress(t, "admit Sam's laptop, phone and NAS", err, nil)
 		}
 		if err := worldVerifyNetwork(ctx, network.NetworkId, false, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
 			t.Fatalf("prepare the private EVS authoring fixture: %v", err)
 		}
-		if tier := model.NetworkTierOfFresh(ctx, network.NetworkId); tier != model.NetworkTierFree {
-			t.Fatalf("Sam's private store scenario needs a Community network, got %s", tier)
+		// The history is authored in the hosted store, which since entry 23 only a plan keeps, and the NAS holds a copy of
+		// it. TestE2eUserHome3 walks the case on Community, where the NAS holds the one store.
+		if plan := model.GetNetworkStoragePlan(ctx, network.NetworkId); !plan.Hosted {
+			t.Fatalf("Sam's laptop needs the hosted store to write its history, got %+v", plan)
 		}
 		laptop, phone, nas := network.Clients[0], network.Clients[1], network.Clients[2]
 		material := configureUserHomeStore(ctx, t, world, network, laptop, phone, nas)
