@@ -1,6 +1,6 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// MODEL-2 through a native CLI and the actual model mirror, process client,
+// MODEL-2 through a native CLI and the actual model routes, process client,
 // daemon methods and recorders. The confined subprocess scripts its answers.
 package sidecare2e
 
