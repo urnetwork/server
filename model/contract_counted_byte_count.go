@@ -2,8 +2,10 @@
 // receiver's close, at most the contract's size. The daily transfer rollup, the
 // public clock's backfill and its live increments, the hourly provider rollup
 // and the provider statistics all use this one rule. A contract its receiver
-// never closed counts nothing. Billing and payouts keep their own rule
-// (contractCompletedUsage, contractSettlementReportAmounts).
+// never closed counts nothing, with one exception: a deadline close that bills
+// the sender's report alone adds that report to the live clock, also at most the
+// contract's size (deadlineReportAmounts). Billing and payouts keep their own
+// rule (contractCompletedUsage, contractSettlementReportAmounts).
 //
 // A day's or an hour's row keeps what it was written with.
 //

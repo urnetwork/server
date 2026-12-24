@@ -212,36 +212,32 @@ func TestLiveClockCountsAContractAtMostItsSize(t *testing.T) {
 }
 
 // A contract that only its sender closed is billed by the sender's report at its
-// deadline and counts nothing in the clock, as in its backfill and the day.
-func TestDeadlineCloseWithoutAReceiversCloseCountsNothing(t *testing.T) {
+// deadline, and the live clock counts that report, at most the contract's size.
+func TestDeadlineCloseCountsALoneSendersReportAtMostItsSize(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		f := newNetEscrowOrderingTestFixture(t, ctx)
-		contractId := createRedisAdmissionTest(ctx, f, 100).ContractId
-		server.Raise(CloseContract(ctx, contractId, f.sourceId, 60, false))
-		// any clock before the deadline's close
 		live := func() (byteCount ByteCount) {
 			server.Redis(ctx, func(r server.RedisClient) {
-				server.Raise(r.IncrBy(ctx, clockTransferByteCountRedisKey, 0).Err())
-				value, err := r.Get(ctx, clockTransferByteCountRedisKey).Int64()
+				value, err := r.IncrBy(ctx, clockTransferByteCountRedisKey, 0).Result()
 				server.Raise(err)
 				byteCount = value
 			})
 			return
 		}
-		before := live()
-
-		result, err := ReconcileContractAtDeadline(ctx, contractId, server.NowUtc())
-		if err != nil || result.Outcome != ContractOutcomeSettled || result.Requested != 60 || result.Charged != 60 {
-			t.Fatalf("the deadline's close is %+v (%v), want 60 bytes billed", result, err)
-		}
-		if after := live(); after != before {
-			t.Fatalf("the clock counts %d bytes of a contract its receiver never closed", after-before)
-		}
-		if got := clockContractTransferByteCount(ctx, contractId); got != 0 {
-			t.Fatalf("the backfill counts %d bytes of a contract its receiver never closed", got)
+		for _, sample := range []struct{ reported, want ByteCount }{{reported: 60, want: 60}, {reported: 250, want: 100}} {
+			contractId := createRedisAdmissionTest(ctx, f, 100).ContractId
+			server.Raise(CloseContract(ctx, contractId, f.sourceId, sample.reported, false))
+			before := live()
+			result, err := ReconcileContractAtDeadline(ctx, contractId, server.NowUtc())
+			if err != nil || result.Outcome != ContractOutcomeSettled || result.Charged != sample.want {
+				t.Fatalf("the deadline's close of %d reported bytes is %+v (%v), want %d billed", sample.reported, result, err, sample.want)
+			}
+			if after := live(); after-before != sample.want {
+				t.Fatalf("the clock counts %d of %d reported bytes, want %d", after-before, sample.reported, sample.want)
+			}
 		}
 	})
 }

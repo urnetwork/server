@@ -421,8 +421,8 @@ func reconcileContractAtDeadlineWithOwnershipInTx(ctx context.Context, tx server
 
 // Match ordinary averaging and one-sided expiry billing. Invalid reports grant
 // no authority; adjudication never invents its missing selected side. clock is
-// the receiver's close, which the totals count (contract_counted_byte_count.go):
-// 0 without one, whichever side is billed, since this close writes none.
+// the receiver's report, or the sender's when it is billed alone; its caller
+// counts at most the contract's size (contract_counted_byte_count.go).
 func deadlineReportAmounts(reports []contractSettlementReport, outcome ContractOutcome, adjustments *[]string) (used, clock ByteCount) {
 	counts := map[ContractParty]ByteCount{}
 	for _, report := range reports {
@@ -447,7 +447,7 @@ func deadlineReportAmounts(reports []contractSettlementReport, outcome ContractO
 		case sourceOk && destinationOk:
 			used, _ = meanContractByteCount(source, destination)
 		case sourceOk:
-			used = source
+			used, clock = source, source
 		case destinationOk:
 			used = destination
 		}

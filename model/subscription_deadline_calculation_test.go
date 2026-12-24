@@ -20,7 +20,7 @@ func TestDeadlineReportAmountsReconcileOriginalEvidence(t *testing.T) {
 		clock   ByteCount
 	}{
 		{name: "absent"},
-		{name: "one checkpoint", reports: []contractSettlementReport{{party: ContractPartySource, byteCount: 17, checkpoint: true}}, used: 17},
+		{name: "one checkpoint", reports: []contractSettlementReport{{party: ContractPartySource, byteCount: 17, checkpoint: true}}, used: 17, clock: 17},
 		{name: "one final", reports: []contractSettlementReport{{party: ContractPartyDestination, byteCount: 19}}, used: 19, clock: 19},
 		{name: "unequal originals", reports: []contractSettlementReport{{party: ContractPartySource, byteCount: 17}, {party: ContractPartyDestination, byteCount: 20}}, used: 18, clock: 20},
 		{name: "bad peer", reports: []contractSettlementReport{{party: ContractPartySource, byteCount: -1}, {party: ContractPartyDestination, byteCount: 20}}, used: 20, clock: 20},
@@ -35,9 +35,9 @@ func TestDeadlineReportAmountsReconcileOriginalEvidence(t *testing.T) {
 		if used != sample.used || !slices.Equal(original, sample.reports) {
 			t.Fatal("reconciliation changed evidence or billed unsupported bytes", sample.name, used, sample.used)
 		}
-		// the clock counts the receiver's close only, as its backfill does
+		// the receiver's report, or the sender's when it is billed alone
 		if clock != sample.clock {
-			t.Fatal("the clock does not count the receiver's close", sample.name, clock, sample.clock)
+			t.Fatal("the clock counts another report", sample.name, clock, sample.clock)
 		}
 	}
 }
