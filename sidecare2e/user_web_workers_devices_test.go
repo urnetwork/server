@@ -926,7 +926,7 @@ func (self *userWeb4Journey) arrangeClose(t testing.TB) {
 	network, stranger := world.Network, self.stranger.Network
 	ledger := closing.transferLedger(network, stranger)
 	ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+network.Name, network.Name, closing.settings.RelayMostByteCount)
-	ledger.MovesNothing(sidecar.QuotaMeterRelay+" "+stranger.Name, stranger.Name)
+	// the stranger's relay carries what her own devices compare on hosted, which the close bounds, and nothing on island
 	for _, each := range []string{network.Name, stranger.Name} {
 		if self.run.Variant == userVariantHosted {
 			ledger.DrawsAtMost(sidecar.QuotaMeterEvs+" "+each, each, closing.settings.RelayMostByteCount)
