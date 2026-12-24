@@ -269,7 +269,7 @@ func TestMigrationsSignalStagingWinnerExecutesAutomaticGuard(t *testing.T) {
 			guardCases = append(guardCases, guardCase{name: name + "/" + fault})
 		}
 	}
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	server.Db(ctx, func(conn server.PgConn) {
@@ -351,7 +351,7 @@ func TestMigrationsSignalStagingWinnerExecutesAutomaticGuard(t *testing.T) {
 				row[102] = fmt.Sprint(admitted)
 				return []Row{row}, nil
 			}}
-			alerts, err := NewMigrationsSignal().Run(ctx, syntheticSettings(source))
+			alerts, err := newPublishedMigrationsSignal().Run(ctx, syntheticSettings(source))
 			if err != nil {
 				t.Fatalf("%s: %v", test.name, err)
 			}

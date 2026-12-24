@@ -27,8 +27,41 @@ type snMainnetMigrationAlertObservation struct {
 	want   string
 }
 
+// The database as a release migrates it, in either build. Past the registered
+// migrations the signal calls no failed predicate drift, since a pending
+// build's tail has no reviewed contracts (newPublishedMigrationsSignal), so on
+// a database with that tail no fault reaches its owner.
+type publishedMigrationTestEnv struct {
+	*server.TestEnv
+}
+
+// TestEnv's own partition switches (URNETWORK_TEST_*_PARTITIONS) act where it
+// applies the migrations itself: here in a release's build alone.
+func (self *publishedMigrationTestEnv) Run(t *testing.T, callback func(t testing.TB)) {
+	if !self.ApplyDbMigrations || server.RegisteredMigrationCount() == server.MigrationCount() {
+		self.TestEnv.Run(t, callback)
+		return
+	}
+	environment := *self.TestEnv
+	environment.ApplyDbMigrations = false
+	environment.Run(t, func(t testing.TB) {
+		applyPublishedMigrations(t.Context())
+		callback(t)
+	})
+}
+
+// Every registered migration and none of a pending build's tail.
+func applyPublishedMigrations(ctx context.Context) {
+	server.ApplyDbMigrationsUpTo(ctx, server.RegisteredMigrationCount())
+}
+
 // A schema qualification retains its first failure without a development rerun.
-func snMainnetMigrationTestEnv() *server.TestEnv {
+func snMainnetMigrationTestEnv() *publishedMigrationTestEnv {
+	return &publishedMigrationTestEnv{TestEnv: linkedMigrationTestEnv()}
+}
+
+// Every migration this binary links, for a test of a pending group's tables.
+func linkedMigrationTestEnv() *server.TestEnv {
 	environment := server.DefaultTestEnv()
 	environment.RerunCount = 0
 	return environment
@@ -317,7 +350,7 @@ func TestMigrationsMainnetOriginalCatalogAcrossPublishedPrefixes(t *testing.T) {
 	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(t testing.TB) {
 		ctx, cancel := snMainnetMigrationFixtureContext(t)
 		defer cancel()
-		for version := 769; version <= server.MigrationCount(); version++ {
+		for version := 769; version <= server.RegisteredMigrationCount(); version++ {
 			server.ApplyDbMigrationsUpTo(ctx, version)
 			row, drift := migrationPingDatabaseCheck(t, ctx)
 			if drift != "" {

@@ -149,18 +149,18 @@ func TestMigrationFp2CatalogGuardsOnMigratedDatabase(t *testing.T) {
 					}
 					owner = successor.requiredVersion
 				}
-				row := syntheticMigrationArtifactRow(server.MigrationCount())
+				row := syntheticMigrationArtifactRow(server.RegisteredMigrationCount())
 				for index, matched := range matches {
 					row[index+133] = fmt.Sprint(matched)
 				}
 				row[successor.rowColumn] = fmt.Sprint(successorMatches)
 				source := &syntheticSource{postgresFn: func(emitted string) ([]Row, error) {
 					if strings.Contains(emitted, "FROM migration_catalog") {
-						return syntheticMigrationCatalogRows(server.MigrationCount()), nil
+						return syntheticMigrationCatalogRows(server.RegisteredMigrationCount()), nil
 					}
 					return []Row{row}, nil
 				}}
-				alerts, err := NewMigrationsSignal().Run(ctx, syntheticSettings(source))
+				alerts, err := newPublishedMigrationsSignal().Run(ctx, syntheticSettings(source))
 				if err != nil {
 					t.Fatal(err)
 				}
