@@ -28,7 +28,7 @@ TestE2eUserUpd3	release-ur	store5
 TestE2eUserUpd3	host-table	store5
 TestE2eUserUpd4	release-ur	store5
 TestE2eUserUpd4	host-table	store5
-TestE2eUserSite2	module-test	sidecar/sidecartest/computetest
+TestE2eUserSite2Download	module-test	sidecar/sidecartest/computetest
 TestE2eSitePageHarnessCarrier	module-test	sidecar/sidecartest/computetest	sidecar_testhooks
 TestE2eUserSite1	release-ur	store5
 TestE2eUserSite1	host-table	store5

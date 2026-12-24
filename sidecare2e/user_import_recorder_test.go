@@ -115,17 +115,6 @@ func (self *userImportRoomWorld) historyText(ctx context.Context, t testing.TB, 
 	return sessionRunText(view)
 }
 
-// The test as its close's reporter. The close drops what it found where the case was skipped, and a case that ends with
-// endUserImportPart has run the steps the close judges: once the close has read the world, a finding fails it.
-type userImportPartReporter struct {
-	*testing.T
-	checked bool
-}
-
-func (self *userImportPartReporter) Skipped() bool {
-	return !self.checked && self.T.Skipped()
-}
-
 // IMP-20: through the whole life of an import, URnetwork's servers see an enclave like any other and sealed writes. What it
 // was made from, what Dana types to it and what it answers reach no request, answer, store, log or metric of theirs.
 func TestE2eUserImp20(t *testing.T) {

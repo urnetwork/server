@@ -26,6 +26,7 @@ func checkSite2Node(t *testing.T) {
 		"TestPageClassifierWaitsForPassingBench",
 	}
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
+	variant := os.Getenv("SIDECAR_E2E_VARIANT")
 	mode, modeSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
 	if !legSet && !modeSet {
 		runSiteNode(t, false, names...)
@@ -33,7 +34,7 @@ func checkSite2Node(t *testing.T) {
 	}
 	seedText := os.Getenv("SIDECAR_E2E_SEED")
 	seed, err := strconv.ParseUint(seedText, 10, 64)
-	if leg != "stack" || (mode != "0" && mode != "1") || err != nil || strconv.FormatUint(seed, 10) != seedText {
+	if leg != "stack" || variant != "node" || (mode != "0" && mode != "1") || err != nil || strconv.FormatUint(seed, 10) != seedText {
 		t.Fatal("SITE-2 scheduling requires the Node stack variant, a canonical decimal seed, and an explicit chaos mode")
 	}
 	chaos := mode == "1"
@@ -45,7 +46,7 @@ func checkSite2Node(t *testing.T) {
 	if chaos {
 		faults = checkSite2NodeOutage(t, seed, seedText, output)
 	}
-	t.Logf("SITE-2's model download passed with seed %s and %d faults", seedText, faults)
+	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":"SITE-2","leg":"stack","variant":"node","seed":%q,"chaos":%t,"faults":%d}`, seedText, chaos, faults)
 }
 
 // Only the exact Node child can report the fixture's interrupted transfer.
