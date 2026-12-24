@@ -52860,7 +52860,7 @@ Classes:
 - `compute-search-sanctions-unrecorded` **PAGE**
   (`search_sanctions_record_write`, `search_out_of_band_unknown`): a sanctions
   record was not written, or an authorization settled outside the facilitator
-  whose lost ticket names no network. Keep the broker's and searchsigner's logs
+  whose ticket, lost at the broker or at the signer, names no network. Keep the broker's and searchsigner's logs
   of that hour and tell counsel. A record that was not written suspends nobody:
   repair Postgres, and suspend the network's searches once the logs name it.
 - `compute-search-report-conflict` **PAGE** (`search_report_conflict`,
@@ -52869,9 +52869,8 @@ Classes:
   day's kind-6 charges with the signer's day totals and refund what has no
   settlement.
 - `compute-search-signer-store` **PAGE** (`search_signer_store`): the signer's
-  database or Redis did not take what a count or a stop depends on. A stop held
-  in memory ends with the process, so do not restart `searchsigner` before its
-  store answers.
+  database did not take a stop. A stop held in memory ends with the process, so
+  do not restart `searchsigner` before its store answers.
 - `compute-search-signer-policy` **PAGE** (`search_signer_policy`): the policy's
   search line does not read, or names another payer or key than the signer
   holds, which signs nothing under it. Publish a policy that names them, or
@@ -52881,9 +52880,10 @@ Classes:
   where the next window would come too late; `compute-search-float-low` pages
   under one day of searches.
 - `compute-search-not-returned` **WARN** (`search_claim_drop`, `search_release`,
-  `search_rate_refund`): a refused search's claim, hold or place in the rate was
-  not given back at once. Each ends by itself: the claim at its ttl, the hold
-  through `compute_search_tickets`, the rate with its day.
+  `search_rate_refund`, `search_signer_ticket`): a refused search's claim, hold or
+  place in the rate, or a refused or answered one's ticket at the signer, was not
+  given back at once. Each ends by itself: the claim and the ticket at their ttl,
+  the hold through `compute_search_tickets`, the rate with its day.
 - `compute-search-report-pull` **WARN** (`search_report_pull`): the broker could
   not pull or answer the signer's reports, and asks again every 10 seconds. A
   hold left open by it pages as `compute-op-stale`.

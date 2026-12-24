@@ -18,7 +18,7 @@ package monitor
 //   - compute-search-admissions-persistent: the admissions' Redis keeps what it holds, and every search is refused;
 //   - compute-search-sanctions-unrecorded: a sanctions record not written, or with no network to keep it with;
 //   - compute-search-report-conflict: the ledger and the signer disagree on a search, so a charge may have no settlement;
-//   - compute-search-signer-store, compute-search-signer-policy: the signer's store lost a count or a stop, or the
+//   - compute-search-signer-store, compute-search-signer-policy: the signer's store did not take a stop, or the
 //     policy names another payer or key;
 //   - compute-search-float-refill, compute-search-not-returned, compute-search-report-pull,
 //     compute-search-outcomes-lost: warnings, not pages: each mends itself or is asked again, and its lasting form pages
@@ -43,7 +43,7 @@ const (
 	computeSearchAdmissionsPersistentAction = "That instance may link a network to a search and must keep nothing. Turn off its save and appendonly settings, delete the files it wrote and restart the brokers, each of which refuses every search until it starts again."
 	computeSearchSanctionsUnrecordedAction  = "Keep the broker's and searchsigner's logs of that hour and tell counsel, as for compute-search-sanctions-record. A record that was not written suspends nobody: repair Postgres, and suspend the network's searches once the logs name it."
 	computeSearchReportConflictAction       = "A network may have been charged for a search that never settled. Compare the day's kind-6 charges with the signer's day totals and refund what has no settlement. Read both logs for the step that differed."
-	computeSearchSignerStoreAction          = "A stop held in memory alone ends with the process, so do not restart searchsigner before its store answers. Repair its database or Redis, then check that a standing stop is written."
+	computeSearchSignerStoreAction          = "A stop held in memory alone ends with the process, so do not restart searchsigner before its store answers. Repair its database, then check that the standing stop is written."
 	computeSearchSignerPolicyAction         = "searchsigner signs nothing under it, so every web search is refused. Compare the newest policy's search line with the signer's payer and public key, and publish a policy that names them, or restore the key it names."
 )
 
@@ -143,7 +143,7 @@ func computeSearchFamily() *computeFamily {
 				computeSearchReportConflictAction,
 			),
 			computeAlarmRule("compute-search-signer-store", []string{"search_signer_store"},
-				"searchsigner's own database or Redis did not take what a count or a stop depends on",
+				"searchsigner's own database did not take a stop, which holds in memory alone",
 				computeSearchSignerStoreAction,
 			),
 			computeAlarmRule("compute-search-signer-policy", []string{"search_signer_policy"},
@@ -154,9 +154,9 @@ func computeSearchFamily() *computeFamily {
 				"the funder refused or failed a refill of the payer's float",
 				"this window is not asked again: read the funder's answer in searchsigner's log and refill by hand where the next window would come too late; compute-search-float-low pages under one day of searches",
 			),
-			computeAlarmWarnRule("compute-search-not-returned", []string{"search_claim_drop", "search_release", "search_rate_refund"},
-				"a refused web search's claim, hold or place in the rate was not given back at once",
-				"each ends by itself: a claim at its ttl, a hold through compute_search_tickets an hour past its window, a rate with its day; check the broker's Redis and Postgres where it goes on",
+			computeAlarmWarnRule("compute-search-not-returned", []string{"search_claim_drop", "search_release", "search_rate_refund", "search_signer_ticket"},
+				"a refused or answered web search's claim, hold, place in the rate or signer's ticket was not given back at once",
+				"each ends by itself: a claim and the signer's ticket at its ttl, a hold through compute_search_tickets an hour past its window, a rate with its day; check the broker's Redis and Postgres, and searchsigner's Redis, where it goes on",
 			),
 			computeAlarmWarnRule("compute-search-report-pull", []string{"search_report_pull"},
 				"the broker could not pull or answer the search signer's reports",
