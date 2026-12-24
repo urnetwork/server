@@ -149,6 +149,7 @@ func checkUserGateLimitedUse(t testing.TB, desk *userGateDesk, harnesses map[str
 		Size: int64(len(userGateCalendarNote)), LimitedUse: true}); err != nil {
 		t.Fatal(err)
 	}
+	desk.files = append(desk.files, &caseRepoFile{repo: repo, path: path, versions: []*caseFileWrite{{"laptop", len(userGateCalendarNote)}}})
 	run := desk.recordedRun(sessions[1].answers[0].id)
 	runs, err := laptop.Runs()
 	if err != nil {
