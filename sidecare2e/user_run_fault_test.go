@@ -95,3 +95,8 @@ func userLostConfigDelta() sidecart3.T3ApiFault {
 func userLostBrokerAnswer(nth int, path string) sidecart3.T3ApiFault {
 	return sidecart3.T3ApiFault{Service: worldBlockComputeLedger, Method: http.MethodPost, PathPrefix: path, Nth: nth, Count: 1}
 }
+
+// Loses the broker's answer to one device's next reading of the model catalog, which it has to ask for again.
+func userLostCatalog() sidecart3.T3ApiFault {
+	return sidecart3.T3ApiFault{Service: worldBlockComputeLedger, PathPrefix: "/v1/catalog", Count: 1}
+}

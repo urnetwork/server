@@ -72,7 +72,8 @@ func TestE2eUserMerge3(t *testing.T) {
 		}
 	}
 	// In a chaos run the host's process ends at one of two points and starts again, and the person opens the window
-	// again: the exception covers the same block, and what the new process decides is all the case reads.
+	// again and sends more words: the exception covers the same block, and what the new process decides is all the case
+	// reads.
 	restarts := func(point uint64) {
 		t.Helper()
 		if !stock.Picks(point, 2) {
@@ -88,6 +89,7 @@ func TestE2eUserMerge3(t *testing.T) {
 		host = startHost()
 		world.Follow()
 		window, upstreamPort = world.OpenWindow("configured", subject, host, nil), host.Upstream.TcpPort()
+		deliver(capture.CanaryText("words to the host that started again"))
 		stock.AddFaults(1)
 	}
 	restarts(0)

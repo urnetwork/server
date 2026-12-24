@@ -180,6 +180,14 @@ func (self *userBot5Link) close() {
 // nothing and uses the reference up, and a fresh one confirmed is filed.
 func registerUserBot5Key(ctx context.Context, t testing.TB, core *sidecar.Sidecar, call func(operation string, body any) (*sidecar.HarnessRemoteKeyPreview, error)) {
 	t.Helper()
+	if err := confirmUserBot5Key(ctx, t, core, call); err != nil {
+		t.Fatalf("confirm the review of the device's SSH key: %v", err)
+	}
+}
+
+// registerUserBot5Key's review, answering what the owner is told when she confirms it.
+func confirmUserBot5Key(ctx context.Context, t testing.TB, core *sidecar.Sidecar, call func(operation string, body any) (*sidecar.HarnessRemoteKeyPreview, error)) (told error) {
+	t.Helper()
 	identity := core.Identity()
 	// a device that has heard of a newer config than it has verified reviews no key
 	syncUserBot5(ctx, t, core)
@@ -195,10 +203,11 @@ func registerUserBot5Key(ctx context.Context, t testing.TB, core *sidecar.Sideca
 				state.Pin().GetVersion(), state.AuthFeatureOn(sidecar.AuthFeatureEnclaves), preview, err)
 		}
 		confirmation := &sidecar.HarnessRemoteKeyConfirmation{Reference: preview.Reference, Confirmed: confirmed}
-		if _, err := call("register_key", confirmation); (err == nil) != confirmed {
-			t.Fatalf("answer the review of the device's SSH key with %t: %v", confirmed, err)
-		}
+		_, told = call("register_key", confirmation)
 		if !confirmed {
+			if told == nil {
+				t.Fatal("declining the review of the device's SSH key filed it")
+			}
 			if _, err := call("register_key", &sidecar.HarnessRemoteKeyConfirmation{Reference: preview.Reference, Confirmed: true}); err == nil {
 				t.Fatal("a declined SSH key review was confirmed afterwards")
 			}
@@ -207,14 +216,21 @@ func registerUserBot5Key(ctx context.Context, t testing.TB, core *sidecar.Sideca
 	if err := ctx.Err(); err != nil {
 		t.Fatal(err)
 	}
+	return told
 }
 
 // A device whose person sits at its terminal: the daemon's control, as `ur harness` reaches it.
 func registerUserBot5DaemonKey(ctx context.Context, t testing.TB, core *sidecar.Sidecar) {
 	t.Helper()
+	call, closeControl := userBot5DaemonControl(ctx, core)
+	defer closeControl()
+	registerUserBot5Key(ctx, t, core, call)
+}
+
+// The daemon's control as registerUserBot5Key calls it, until closeControl.
+func userBot5DaemonControl(ctx context.Context, core *sidecar.Sidecar) (call func(operation string, body any) (*sidecar.HarnessRemoteKeyPreview, error), closeControl func()) {
 	control := core.NewHarnessRemoteControl(ctx)
-	defer control.Close()
-	registerUserBot5Key(ctx, t, core, func(operation string, body any) (*sidecar.HarnessRemoteKeyPreview, error) {
+	return func(operation string, body any) (*sidecar.HarnessRemoteKeyPreview, error) {
 		params := &sidecar.HarnessRemoteParams{Network: core.Identity().NetworkId.String(), Operation: operation}
 		if body != nil {
 			raw, err := json.Marshal(body)
@@ -228,7 +244,7 @@ func registerUserBot5DaemonKey(ctx context.Context, t testing.TB, core *sidecar.
 			return nil, err
 		}
 		return reply.Key, nil
-	})
+	}, func() { control.Close() }
 }
 
 // One of Dana's other devices: its app, its management view and what the view has shown.

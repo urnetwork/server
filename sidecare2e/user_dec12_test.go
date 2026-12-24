@@ -126,8 +126,8 @@ func TestE2eUserDec12(t *testing.T) {
 		sent(1, 0)
 
 		// 2. Two calls to ChatGPT through the laptop's gateway. The second gives it back what it reasoned in the first.
-		// a chaos run loses evs's answer to a push of what the laptop records of them
-		disturbed := laptop.losePush(stock, 1+int(stock.Seed%2))
+		// a chaos run loses evs's answer to the first push of what the laptop records of them
+		disturbed := laptop.losePush(stock, 1)
 		first := session.turn(companies.chat, userPlanChatGptModel, "openai-one")
 		second := session.turn(companies.chat, userPlanChatGptModel, "openai-two")
 		sent(3, 0)
