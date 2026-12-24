@@ -506,12 +506,18 @@ func (self *userWeb1World) checkReceipts(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// a Team's machine files its receipts in the Team's record alone (RECORD.md 6.3), which its Owner reads
-	logId := self.vaultId
+	// a Team's machine files its receipts in the Team's record alone (RECORD.md 6.3): it deposits them there, and the
+	// first device, which administers that record, takes them in (5.4), as its daemon would
+	logId, ingest := self.vaultId, func() error { return nil }
 	if self.team != nil {
 		logId = self.team.RecordId()
+		first, _ := userDayTeamRecord(ctx, t, self.Owner)
+		ingest = func() error { return first.Ingester().Ingest(ctx, logId) }
 	}
 	if err := s5Wait(ctx, func() error {
+		if err := ingest(); err != nil {
+			return err
+		}
 		if err := record.Reader().Sync(ctx, logId); err != nil {
 			return err
 		}
