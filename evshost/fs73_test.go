@@ -88,6 +88,7 @@ func TestFs73OnT3(t *testing.T) {
 			evsgit.Fs73ImportUploadsFirst(tb, world)
 			evsgit.Fs73PrunedHistory(tb, world)
 			evsgit.Fs73PruneLosesToATouch(tb, world, fs73T3Hold(net))
+			evsgit.Fs73OfflineWorkOutlivesThePrune(tb, world)
 			evsgit.Fs73OwnedRefHoldsWhenPrunedMeanwhile(tb, world, fs73T3Hold(net))
 			evsgit.Fs73PruneRefusesWithARefMissing(tb, world)
 			evsgit.Fs73WindowBelowSevenReadsAsSeven(tb, world)

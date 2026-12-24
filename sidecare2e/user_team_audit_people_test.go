@@ -508,7 +508,9 @@ func (self *userTeam8People) changeWhatIsSigned(ctx context.Context, t testing.T
 // Ben revokes the laptop he lost at his terminal, which takes no other member's device: ur admin removes a member.
 func (self *userTeam8People) revokeSpare(ctx context.Context, t testing.TB) {
 	t.Helper()
-	spareId := self.benSpare.Sidecar().Identity().SidecarId
+	spare := self.benSpare.Sidecar().Identity()
+	spareId := spare.SidecarId
+	expectUserStartGone(t, self.closing, "Ben's lost laptop", spare.ClientId.String())
 	self.team.Retire(self.benSpare)
 	revoking := self.benTerminal.Terminal(ctx, t, "devices", "revoke", spareId.String())
 	revoking.Await("Revoke it?")

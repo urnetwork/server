@@ -263,7 +263,7 @@ func (self *userOvrWorld) openPhone(name string, caller *directComputeCaller) *u
 		t.Fatalf("install %s's phone's broker client: %v", name, err)
 	}
 	core := caller.core
-	screen := &userOvrScreen{t: t, name: name + "'s phone", compute: sdk.NewSidecarComputeForTest(t, core), heard: make(chan string, 64)}
+	screen := &userOvrScreen{t: t, name: name + "'s phone", compute: sdk.NewSidecarComputeForTest(t, core), heard: make(chan string, 64), hearTimeout: self.settings.HearTimeout}
 	t.Cleanup(core.AddEventCallback(func(event sidecar.SidecarEvent) {
 		if event.Kind == sidecar.SidecarEventComputeOverrun {
 			select {

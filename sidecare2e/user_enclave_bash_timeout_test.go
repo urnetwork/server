@@ -31,7 +31,7 @@ var errUserEnc2FixtureDeadline = errors.New("the fixture command reached its dea
 
 // Exercises the fixture's clock, cancellation, and output through the native
 // Harness's model and tool paths. The synthetic commands own no OS processes.
-func TestE2eUserEnc2BashTimeoutFixture(t *testing.T) {
+func TestE2eEnc2BashTimeoutFixture(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	net := sidecartest.NewNet(ctx, nil)

@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from run import SEED_LIMIT, SUITE_GROUP_TESTS, USER_TESTS, WALL_MINUTES, WITHOUT_FAULTS, campaign_plan, package_plan, phase_minutes, run_package, shard_plan
+from run import SCHEDULED_TESTS, SEED_LIMIT, SUITE_GROUP_TESTS, USER_TESTS, WALL_MINUTES, WITHOUT_FAULTS, campaign_plan, package_plan, phase_minutes, run_package, shard_plan
 from run import source_revisions, source_tips
 from run import test_selection as select_tests
 from run import planned_test, user_inventory, user_plan, verify_events
@@ -257,6 +257,18 @@ class UserQualificationTest(unittest.TestCase):
                         names.update(re.findall(r"^func (Test\w+)\(", source, re.M))
             missing += [f"{package} {name}" for name in phase["required"] if name not in held[(package, frozenset(tags))]]
         self.assertEqual([], missing)
+
+    def test_every_test_is_planned_or_says_why_not(self):
+        """A test in no plan runs in no campaign, so nobody learns when it breaks: 137 were so once. One that cannot run
+        has a line `# Not scheduled: <test>, for <reason>.` in scheduled-tests.txt."""
+        users = user_inventory(USER_TESTS)
+        selection, qualified = select_tests("full", users)
+        scheduled = {name for name, _ in qualified}.union(*(names for (package, _), names in selection.items() if package == "sidecare2e"))
+        written = {name for path in USER_TESTS.parent.glob("*_test.go")
+                   for name in re.findall(r"^func (TestE2e\w+)\(\w+ \*testing\.T\)", path.read_text(encoding="utf-8"), re.M)}
+        excepted = set(re.findall(r"^# Not scheduled: (\w+), for \S.*\.$", SCHEDULED_TESTS.read_text(encoding="utf-8"), re.M))
+        self.assertEqual([], sorted(written - scheduled - excepted - users.keys()))
+        self.assertEqual([], sorted(excepted & scheduled | excepted - written))
 
     def test_every_smoke_case_has_its_row(self):
         """Merges lost FIND-1's hosted row once, and the smoke then only said `not run`."""

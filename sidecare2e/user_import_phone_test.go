@@ -191,7 +191,7 @@ func TestE2eUserImp1(t *testing.T) {
 		phone := world.phone.app
 
 		// 1 and 2: the featured skills with the price this phone would pay, and stackpack's page. What else a page says is
-		// TestE2eUserImp1Featured's
+		// TestE2eImp1Featured's
 		answer, err := phone.Programs().Featured("")
 		listed := []string{}
 		for _, card := range *decodeUserImport[[]sidecar.ProgramImportCard](t, "the phone's featured skills", answer, err) {

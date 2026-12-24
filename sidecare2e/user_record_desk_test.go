@@ -120,7 +120,7 @@ func (self *userRecDesk) openLaptop(ctx context.Context, t testing.TB, name stri
 	userVariantCleanup(t, func() {
 		laptop.stopDaemons(t)
 		<-daemon.done
-		self.closing.readHeldStores("the "+name, laptop.dir)
+		self.closing.readHeldStores("the "+name, laptop.state)
 	})
 	if err := daemon.waitReady(ctx); err != nil {
 		t.Fatalf("the %s's daemon did not start: %v\n%s", name, err, laptop.recentLog())

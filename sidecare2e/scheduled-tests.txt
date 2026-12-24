@@ -1,6 +1,7 @@
 # Cadence, leg, variant, Server package path, and exact top-level Go test names.
 # Full includes every nightly entry and adds the reviewed longer scenarios below.
 # A sidecare2e row whose tests need the test hooks ends with tags=sidecar_testhooks.
+# A TestE2e function that no row names has a line `# Not scheduled: <test>, for <reason>.`, which test_run.py holds it to.
 # Qualified user variants use cadence user, leg stack, the named variant, and package sidecare2e.
 nightly stack - sidecare2e TestE2eEveryHostRunsInOneProcessAndStopsClean
 nightly stack - sidecare2e TestE2eWorldSmokeUnderTheContractGate
@@ -9,7 +10,7 @@ nightly stack - sidecare2e TestE2eOutsidePartiesTeam TestE2eOutsidePartiesSuppor
 nightly stack - sidecare2e TestE2eWorldGitHost
 nightly stack - sidecare2e TestE2eWorldGitHostConnection tags=sidecar_testhooks
 nightly stack - sidecare2e TestE2eControlPlaneConcurrencyQuota
-nightly stack - sidecare2e TestE2eCaseCloseFindsEachPlantedFault TestE2eCaseCloseWitnessMostIsThePairs TestE2eCaseCloseNamesTheServiceARequestWasFor TestE2eCaseComputerSleepsAndWakes TestE2eCaseIngressAnswersWhileARequestIsStillSent
+nightly stack - sidecare2e TestE2eCaseCloseFindsEachPlantedFault TestE2eCaseCloseWitnessMostIsThePairs TestE2eCaseCloseSaysWhichHeadsAnAlarmHolds TestE2eCaseCloseNamesTheServiceARequestWasFor TestE2eCaseComputerSleepsAndWakes TestE2eCaseIngressAnswersWhileARequestIsStillSent
 nightly stack - sidecare2e TestE2eCaseCloseFindsWhatLeaksOverARelay tags=sidecar_testhooks
 nightly stack - sidecare2e TestE2eCaseDeviceSleepsWakesAndMoves TestE2eCasePersonDecidesOnTheirPhone TestE2eCasePersonAnswersAtATerminal tags=sidecar_testhooks
 nightly stack - sidecare2e TestE2eCaseClockRunsTheDevices TestE2eCaseClockSendsTheGraceNoticesOnTheirDays
@@ -102,6 +103,17 @@ full stack - sidecare2e TestE2eCaseAuthKeysAreHeldWithNoSharedClose
 full stack - sidecare2e TestE2eSiteVaultHoldsWhatAFillNeeds TestSiteInheritedHeaders TestSitePageModelManifest TestUserOpenEditor tags=sidecar_testhooks
 full stack - sidecare2e TestUserVariantMailWorldGivesAnAddress TestUserVariantRecoveryWorldMovesTheHostedLogAlone TestUserVariantWorldKeepsContentWhereTheVariantSays tags=sidecar_testhooks
 
+# What the planned cases leave to a test of its own, once a campaign: the site's page and its local model, imports, disclosures,
+# approvals, a TEE model's calls and the hosted bridge.
+full stack - sidecare2e TestE2eSitePageBecomesADevice TestE2eSitePageFiles tags=sidecar_testhooks
+full stack - sidecare2e TestE2eSite2EnginePolicy TestE2eSite2SharesEngineAcrossTabs TestE2eSite2ModelEvictionKeepsPageWorkerState TestE2eSite2RestartsEngineAfterGpuLoss tags=sidecar_testhooks
+full stack - sidecare2e TestE2eImportRoomWorld TestE2eImp1Featured TestE2eImp1Get TestE2eImp3Reference TestE2eImp3Share TestE2eImp4Phases TestE2eImp5Wake TestE2eImp5Limits TestE2eImp5RunWakes tags=sidecar_testhooks
+full stack - sidecare2e TestE2eSafe1ExplicitApproval TestE2eSafe1FetchWithRecordedVerdict TestE2eSafe2NoticeReadback TestE2eSafe2DisclosureChangedIndicator TestE2eSafe2SettingsDisclosureInventory tags=sidecar_testhooks
+full stack - sidecare2e TestE2eSafe2CustomConnectorDisclosure TestE2eSafe2PublicConnectorDisclosures TestE2eSafe2ModelAndListenerDisclosures TestE2eSafe2SupportNetworkDisclosure TestE2eSafe2TerminalStaleConnectorConsent tags=sidecar_testhooks
+full stack - sidecare2e TestE2eEnc1FakeProviderApprovalBoundary TestE2eEnc2BashTimeoutFixture TestE2eEnc5SdkSerialApprovalBoundary tags=sidecar_testhooks
+full stack - sidecare2e TestE2eModel4NativeTeeRecordReadiness TestE2eModel4ScriptedTeeSelection TestE2eModel4StockNativeRefusal tags=sidecar_testhooks
+full stack - sidecare2e TestE2eNet6HostedSamePort TestE2eNet6HostedSignedRecovery TestE2eWeb4HostedApprovedListenExpires TestE2eWeb6HostedApprovedDeleteRetry tags=sidecar_testhooks
+
 user stack default sidecare2e TestE2eUserDay4
 user stack default sidecare2e TestE2eUserDay4EveryBlock
 user stack default sidecare2e TestE2eUserDay2
@@ -173,6 +185,7 @@ user stack store sidecare2e TestE2eUserWeb1SecondListener tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb1CtAlarm tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserWeb1CtAlarm tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserWeb1Unverified tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWeb1Chromium tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam1
 user stack hosted sidecare2e TestE2eUserTeam5
 user stack hosted sidecare2e TestE2eUserTeam5AppAndTerminal tags=sidecar_native_s5
@@ -230,6 +243,7 @@ user stack store sidecare2e TestE2eUserRec1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserRec1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec1HostedModelCalls
 user stack hosted sidecare2e TestE2eUserRec1HostedRecorded
+user stack hosted sidecare2e TestE2eUserRec1Quits tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec2 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserRec2 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserRec2 tags=sidecar_native_s5
@@ -320,6 +334,7 @@ user stack fake-clouds sidecare2e TestE2eUserEnc5Invite
 user stack fake-clouds sidecare2e TestE2eUserEnc5Store
 user stack fake-clouds sidecare2e TestE2eUserEnc5GooglePrice
 user stack fake-clouds sidecare2e TestE2eUserEnc5Member
+# Not scheduled: TestE2eUserEnc5Live, for it needs a Google Cloud and an AWS account, URnetwork's OAuth client at Google and published indexer images and templates.
 user stack fake-clouds sidecare2e TestE2eUserEnc6
 user stack fake-clouds sidecare2e TestE2eUserEnc6Refused
 user stack fake-clouds sidecare2e TestE2eUserEnc6Store
@@ -327,6 +342,9 @@ user stack fake-clouds sidecare2e TestE2eUserEnc6Launch
 user stack fake-clouds sidecare2e TestE2eUserEnc6Rules
 user stack fake-clouds sidecare2e TestE2eUserEnc6ImageUpdate
 user stack fake-clouds sidecare2e TestE2eUserEnc6DiskElsewhere
+# Not scheduled: TestE2eUserEnc6Live, for it needs Google Cloud and AWS accounts, published enclave images and a release that signs what they measure to.
+# Not scheduled: TestE2eUserEnc6DiskRead, for dm-crypt needs a block device, root and the ur_enclave build, which the test container has not.
+# Not scheduled: TestE2eUserEnc6StoreDisk, for dm-crypt needs a block device, root and the ur_enclave build, which the test container has not. TestE2eUserEnc6Store holds the rest.
 user stack default sidecare2e TestE2eUserEnc7
 user stack default sidecare2e TestE2eUserEnc7Alone
 user stack fake-provider sidecare2e TestE2eUserEnc1ProviderLifecycle
@@ -449,6 +467,8 @@ user stack island sidecare2e TestE2eUserHome5MailWaitsWhileFull tags=sidecar_nat
 user stack hosted sidecare2e TestE2eUserHome5HostedMailQuotaCustody
 user stack store-to-hosted sidecare2e TestE2eUserHome7 tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7Move tags=sidecar_native_s5
+user stack store-to-hosted sidecare2e TestE2eUserHome7ReserveFails tags=sidecar_native_s5
+user stack store-to-hosted sidecare2e TestE2eUserHome7TeamMovesUp tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7HeldStoreMovesUp tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7MovesDownAndUpAgain tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7IslandsFollowTheNasUp tags=sidecar_native_s5
@@ -522,6 +542,7 @@ user stack node sidecare2e TestE2eUserSite1 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite3 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite3Desktop tags=sidecar_native_s5
 user stack fixture sidecare2e TestE2eUserSite4 tags=sidecar_native_s5
+# Not scheduled: TestE2eUserSite4Fill, for URnetwork's extension has no fill, and ur native-host relays no vault method to it (DESIGN.md 18.8, D-SDK-30).
 user stack node sidecare2e TestE2eUserSite5 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite6 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite6Community tags=sidecar_native_s5
@@ -868,13 +889,19 @@ user stack default sidecare2e TestE2eUserImp17
 user stack default sidecare2e TestE2eUserImp17Review
 user stack default sidecare2e TestE2eUserTee1
 user stack default sidecare2e TestE2eUserTee2
+# Not scheduled: TestE2eUserTee2NamedCustodians, for no device names a custodian yet: the custody verifier is held (DESIGN-COMPUTE.md 19, attest-m15-02).
 user stack default sidecare2e TestE2eUserTee2ThreeMachines
 user stack default sidecare2e TestE2eUserTee3
 user stack default sidecare2e TestE2eUserTee3CreateSheet
 user stack default sidecare2e TestE2eUserTee3OwnCloudEnclave
 user stack default sidecare2e TestE2eUserTee4
+# Not scheduled: TestE2eUserTee4CustodyEvidence, for no device accepts custody evidence yet: the custody verifier is held (DESIGN-COMPUTE.md 19, attest-m15-02).
 user stack default sidecare2e TestE2eUserTee5
+# Not scheduled: TestE2eUserTee5AnyVerifiedSeller, for nothing starts a run at another verified seller (DESIGN-COMPUTE.md 19, infer-m15-02).
 user stack default sidecare2e TestE2eUserTee11
+# Not scheduled: TestE2eUserTee11VbiosFloor, for no machine with GPUs passes in any build (QD-2142). TestE2eUserTee11 holds the uncovered machines.
+# Not scheduled: TestE2eUserTee11GpuBehindTwoHosts, for no machine with GPUs passes in any build (QD-2142).
+# Not scheduled: TestE2eUserTee11Ppcie, for no machine with GPUs passes in any build (QD-2142), and nothing measures a machine's topology.
 user stack default sidecare2e TestE2eUserTee12
 user stack default sidecare2e TestE2eUserTee12Custodian
 user stack default sidecare2e TestE2eUserTee13
@@ -929,15 +956,24 @@ user stack default sidecare2e TestE2eUserDec9
 user stack default sidecare2e TestE2eUserDec10
 user stack default sidecare2e TestE2eUserDec10Island
 user stack default sidecare2e TestE2eUserDec10Browser tags=sidecar_native_s5
+# Not scheduled: TestE2eUserDec10BrowserPolicy, for ur.io's page cannot fetch a newer policy, and which origin serves it one is for the owner to decide (DESIGN-COMPUTE.md 5.4).
 user stack default sidecare2e TestE2eUserDec11
 user stack default sidecare2e TestE2eUserTee6
+# Not scheduled: TestE2eUserTee6AnonymousCreate, for nothing creates an enclave at Hippius: the broker takes Cathedral's provider alone (CO-143, CO-145).
+# Not scheduled: TestE2eUserTee6EvidenceElsewhere, for no enclave is created at an attested provider (CO-143, CO-145).
+# Not scheduled: TestE2eUserTee6MemberGrant, for no indexer runs on an anonymous holder's machine (CO-143, CO-145).
+# Not scheduled: TestE2eUserTee6Weights, for no build has a GPU enclave or takes a weights file (CO-143, CO-145).
 user stack default sidecare2e TestE2eUserTee6CloudRegions
 user stack default sidecare2e TestE2eUserTee6OwnCloudRow
 user stack default sidecare2e TestE2eUserTee6CustodianRow
 user stack default sidecare2e TestE2eUserTee7
+# Not scheduled: TestE2eUserTee7CheapestSeller, for nothing starts a run at another verified seller or reads a seller's own price (QD-2130, QD-1836).
 user stack default sidecare2e TestE2eUserTee8
+# Not scheduled: TestE2eUserTee8SellerPrice, for no build reads a seller's own price (QD-2130).
 user stack default sidecare2e TestE2eUserTee9
+# Not scheduled: TestE2eUserTee9CheapestBy, for nothing can offer Cheapest by without a second seller and a reader of its prices (QD-2179, QD-2181).
 user stack default sidecare2e TestE2eUserTee10
+# Not scheduled: TestE2eUserTee10InferenceSmt, for a device reads a TEE seller's evidence of type tdx alone, so no seller's SEV-SNP machine can be called.
 user stack default sidecare2e TestE2eUserTee10OwnCloudEnclave
 user stack default sidecare2e TestE2eUserTee10MilanCustodian
 user stack default sidecare2e TestE2eUserTmpl11
@@ -1175,7 +1211,7 @@ user stack hosted sidecare2e TestE2eUserSafe3
 user stack default sidecare2e TestE2eUserSafe1
 user stack default sidecare2e TestE2eUserSafe4
 user stack default sidecare2e TestE2eUserOvr1 TestE2eUserOvr1Midnight
-user stack hosted sidecare2e TestE2eUserTeam1InTheApp TestE2eUserTeam2MovesDeeAndCutsOffEd TestE2eUserTeam3EnclaveJoinsUnderBen TestE2eUserTeam1FilesItsRepos
+user stack hosted sidecare2e TestE2eUserTeam1InTheApp TestE2eUserTeam2MovesDeeAndCutsOffEd TestE2eUserTeam3EnclaveJoinsUnderBen TestE2eUserTeam1FilesItsRepos TestE2eUserTeam1TwoDevicesFileAtOnce
 user stack hosted sidecare2e TestE2eUserTeam3EveryWayInWaitsForBen tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam1DesktopJoins tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam4NarrowsAContractor tags=sidecar_native_s5
@@ -1235,6 +1271,7 @@ user stack hosted sidecare2e TestE2eUserBw2ReceiverRestart tags=sidecar_native_s
 user stack store sidecare2e TestE2eUserBw2ReceiverRestart tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw2FiveThousand tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw2FiveThousand tags=sidecar_native_s5
+# Not scheduled: TestE2eUserBw2Live, for it needs Gmail and Outlook accounts and a network that takes mail from the internet on port 25.
 user stack hosted sidecare2e TestE2eUserBw3 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw4 tags=sidecar_native_s5
@@ -1375,6 +1412,7 @@ user stack hosted sidecare2e TestE2eUserBw10 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw10 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw11 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw11 tags=sidecar_native_s5
+# Not scheduled: TestE2eUserBw11Model, for no model can be chosen for spam yet (DESIGN.md 15.9, Q-UI-42).
 user stack hosted sidecare2e TestE2eUserBw12 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw12 tags=sidecar_native_s5
 

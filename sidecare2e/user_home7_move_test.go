@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -25,6 +26,7 @@ import (
 // laptop admitted at home works on in it, a new desktop is refused the repo, and opens it once the NAS admits it.
 func TestE2eUserHome7Move(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-7", userHome7StoreToHosted)
+	closing := newCaseClose(t, "HOME-7", nil)
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("requires stock git")
@@ -33,6 +35,11 @@ func TestE2eUserHome7Move(t *testing.T) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Phone = false
+		settings.Configure = append(settings.Configure, closing.join)
+		if err := closing.Surprises().Expect("a device that has just started refuses the end of a handshake its last run began", sidecartest.CaseSurpriseError,
+			`\[tls\]\S+ (server|client) c=(true|false) \S+ completeHandshake failed: local error: tls: bad record MAC$`, 0, 4); err != nil {
+			t.Fatal(err)
+		}
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
@@ -43,10 +50,11 @@ func TestE2eUserHome7Move(t *testing.T) {
 		journey := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Sam", holder: nas}
 		journey.repoId = journey.makeRepo(ctx, t, nas, privacy.Capture.CanaryText("the NAS's repo name"))
 		clone := journey.clone(ctx, t, nas)
-		text := privacy.Capture.CanaryText("the NAS's file") + "\n"
+		text, notes := privacy.Capture.CanaryText("the NAS's file")+"\n", &caseRepoFile{path: "notes.txt"}
 		write := func(line string) {
 			t.Helper()
 			text += line + "\n"
+			notes.versions = append(notes.versions, &caseFileWrite{deviceName: "nas", byteCount: len(text)})
 			clone.commit(ctx, t, "notes.txt", text, line)
 			clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 		}
@@ -193,7 +201,25 @@ func TestE2eUserHome7Move(t *testing.T) {
 		admitting.Finish()
 		desktop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 		opens(desktop)
+		// her phone joins the hosted store last, and its app opens what the NAS wrote at home and since
+		phone := world.NewPhone(ctx, t)
+		enrollUserSdkPhone(ctx, t, phone)
+		approving, _ := world.previewAdmission(ctx, t, phone.app.Core().Identity().SidecarId.String())
+		approving.Answer("yes")
+		approving.Finish()
+		awaitHome7Hosted(ctx, t, phone.app)
+		(&home3Store{world: world, run: run, laptop: laptop, repoId: journey.repoId}).shows(ctx, t, closing, "phone", phone.app, notes.path, text)
 		privacy.Check(ctx, t)
+		core := phone.app.Core()
+		notes.repo = core.EvsClient().Repo(sidecar.Id(journey.repoId.Bytes()))
+		closing.expect(&caseNetwork{
+			network: world.Network, client: core.ConfigFollower().Client(), reached: true, files: []*caseRepoFile{notes},
+			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "repo_create by nas", "sidecar_admit by nas", "sidecar_admit by nas"},
+			deviceNames: map[sidecar.Id]string{
+				nas.Binding.SidecarId: "nas", laptop.Binding.SidecarId: "laptop", desktop.Binding.SidecarId: "desktop", core.Identity().SidecarId: "phone",
+			},
+		})
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }

@@ -48,8 +48,7 @@ TestE2eUserWeb1	host-table	store5
 TestE2eUserWeb1Interruptions	host-table	store5
 TestE2eUserWeb1SecondListener	host-table	store5
 TestE2eUserWeb1Unverified	host-table	store5
-TestE2eUserWeb1HostedAudienceChange	host-table	web1-browser
-TestE2eUserWeb1Chromium	host-table	web1-browser
+TestE2eUserWeb1Chromium	host-table	store5
 TestE2eUserWeb2	host-table	store5
 TestE2eUserWeb2Visitors	host-table	store5
 TestE2eUserWeb2LiveChange	host-table	store5
@@ -235,6 +234,7 @@ TestE2eUserBw8	host-table	store5
 TestE2eUserBw8BadServers	host-table	store5
 TestE2eUserLife6FormatTurnOn	host-table	store5
 TestE2eUserRec1	host-table	store5
+TestE2eUserRec1Quits	host-table	store5
 TestE2eUserRec2	host-table	store5
 TestE2eUserRec3	host-table	store5
 TestE2eUserRec4	host-table	store5

@@ -24,6 +24,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // The names Sam's devices listen on, and the one the guest claims with no right to.
@@ -170,6 +171,22 @@ func requireUserHome10Passed(t testing.TB, world *userVariantWorld) {
 	}
 }
 
+// Accounts for what the devices that stay were still sending to the one Sam removes, or opening with it: no contract is
+// signed for it any more, so each ends the two sequences it may have had there, its session's and its streams', and says so.
+func expectUserHome10Unanswered(t testing.TB, closing *caseClose, removed sidecar.Id, senders map[string]sidecar.Id) {
+	t.Helper()
+	for name, sender := range senders {
+		for _, end := range [][2]string{
+			{"was still opening a session with", `\[tls\]` + sender.String() + ` client c=false ` + removed.String() + ` completeHandshake failed: tls handshake timeout after 1m0s$`},
+			{"still had something to send", `\[s\]` + sender.String() + `->\[\]\.\.\.` + removed.String() + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
+		} {
+			if err := closing.Surprises().Expect(name+" "+end[0]+" the tablet that Sam removed", sidecartest.CaseSurpriseError, end[1], 0, 2); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 // Sam's network keeps its store on his NAS. He narrows a guest's phone, narrows it again while the guest is connected,
 // takes the rest away while the phone sleeps, and removes a lost tablet. Every refusal is a device's.
 func runUserHome10Store(t *testing.T, run *userVariantRun) {
@@ -198,6 +215,7 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 		tablet := world.AddPhone(ctx, t)
 		sam, nasId, laptopId := world.Phone, world.Nas.Binding.SidecarId, world.Laptop.Binding.SidecarId
 		samId, guestId, tabletId := sam.app.Core().Identity().SidecarId, guest.app.Core().Identity().SidecarId, tablet.app.Core().Identity().SidecarId
+		guestClientId := guest.app.Core().Identity().ClientId
 		own := []sidecar.Id{nasId, laptopId, samId, tabletId}
 
 		// a service on the NAS and one on the laptop, and a plan the guest may read
@@ -362,8 +380,12 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 		bearer := "Bearer " + api.ClientToken(tablet.app.Core().Identity().ClientId)
 		requireUserLife4Identity(ctx, t, api, tabletId, bearer, true)
 		tabletEvs := tablet.app.Core().CurrentStore().Evs()
-		// the NAS was answering the tablet's reads, for which no contract is signed any more
-		expectLife4UnansweredSessions(t, closing, "Sam's removed tablet", tablet.app.Core().Identity().ClientId)
+		expectUserHome10Unanswered(t, closing, tablet.app.Core().Identity().ClientId, map[string]sidecar.Id{
+			"the NAS":           world.Nas.Binding.ClientId,
+			"the laptop":        world.Laptop.Binding.ClientId,
+			"Sam's phone":       sam.app.Core().Identity().ClientId,
+			"the guest's phone": guestClientId,
+		})
 		removeUserHomeDevice(ctx, t, sam.app, tabletId)
 		requireUserLife4Identity(ctx, t, api, tabletId, bearer, false)
 		requireUserHome10Cut(t, "the removed tablet's stream to the NAS", tabletWorkshop)

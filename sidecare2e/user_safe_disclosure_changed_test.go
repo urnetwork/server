@@ -16,7 +16,7 @@ import (
 )
 
 // This SAFE-2 companion exercises disclosure settings on two enrolled devices of one member.
-func TestE2eUserSafe2DisclosureChangedIndicator(t *testing.T) {
+func TestE2eSafe2DisclosureChangedIndicator(t *testing.T) {
 	requireUserSdkFixture(t)
 	runSafetyDisclosureWorld(t, checkSafetyDisclosureChangedIndicator)
 }

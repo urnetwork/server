@@ -65,6 +65,7 @@ It reads the checkouts beside this one, writes nothing into them and downloads n
 |---|---|---|---|
 | `page` | `UR_E2E_PAGE` | the page of sidecar.ur.io with its Worker, as a release builds it and with the cases' own authorities and model (`testdata/page/testbuild/build.sh`) | `mmm`, `sdk`, `sidecar` |
 | `inst20`, `site1` | `UR_INST20_SITE`, `UR_SITE1_SITE` | ur.io's guides and CLI page, and for SITE-1 the landing page and Apple's sign-in window too (`testdata/inst20/stage.sh`) | `mmm`, `sdk` |
+| `web1` | `UR_WEB1_CHROMIUM_STAGE` | ur.io's sign-in page alone, for the world's issuer (`testdata/web1-browser/stage.sh`) | `mmm`, `sdk` |
 | `site7` | `UR_SITE7_SITE` | ur.io before and after the CLI's number is measured (`testdata/site7/stage.sh`) | `mmm`, `sdk` |
 | `fl10` | `UR_FL10_SITE` | ur.io's Bot and security pages, twice (`testdata/fl10/stage.sh`) | `mmm`, `sdk`, `sidecar` |
 | `frontend` | `UR_SITE1_FRONTEND_ROOT` | the site checkout with every built page and text, and the `localizations` checkout beside it (`testdata/frontend/stage.sh`) | `mmm`, `sdk`, `sidecar`, `localizations` |
