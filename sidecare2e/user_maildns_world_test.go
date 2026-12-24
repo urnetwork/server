@@ -368,8 +368,9 @@ func maildnsSetKey(key string) (owner string, rrtype uint16) {
 	return owner, dns.StringToType[name]
 }
 
+// text as one TXT record, in strings of at most 255 bytes as an answer writes a long key.
 func maildnsSetTxt(text string) []string {
-	return []string{`"` + text + `"`}
+	return []string{maildnsFixTxt(text)}
 }
 
 // Waits until the dns edge serves every record of want, then holds every name server's address and both resolvers to
