@@ -210,10 +210,15 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 			}
 		}
 
-		// Dana reads the warning on her phone and says that the tablet is hers.
+		// Dana holds the warning on her phone against the number the tablet shows, and says that the tablet is hers.
+		number, err := core.SafetyNumber()
+		if err != nil || number == "" {
+			t.Fatalf("the tablet's safety number: %q, %v", number, err)
+		}
 		newCasePerson(closing, "dana", nil).approve(ctx, t, "dana's phone", world.phone.app, &casePersonCard{
-			Kind: sdk.SidecarApprovalKindAdmissionAlarm, Reads: []string{tabletId.String()},
+			Kind: sdk.SidecarApprovalKindAdmissionAlarm, Reads: []string{tabletId.String(), number},
 		})
+		closing.Screens().Says("dana's phone", "approval", number)
 		for name, machine := range machines {
 			awaitPassiveVaultT3(t, ctx, "Dana's consent at her "+name, func(context.Context) (bool, error) { return consented(machine.core), nil })
 			if met, err := tablet.signIn(ctx, machine.dial, machine.core.Identity().SidecarId, "agent"); !met || err != nil {
