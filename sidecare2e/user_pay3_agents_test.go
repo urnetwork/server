@@ -28,6 +28,7 @@ import (
 func TestE2eUserPay3Agents(t *testing.T) {
 	const localAnswer, localGatewayAnswer = "The second shelf holds four boxes.", "The local model reads the same notes."
 	const secondShelf, localNotes = "Count the second shelf.", "Read the notes on this laptop."
+	closing := newPayBudgetClose(t, "PAY-3")
 	var model *computetest.ScriptedModel
 	prepare := func(t testing.TB) {
 		var err error
@@ -220,6 +221,13 @@ func TestE2eUserPay3Agents(t *testing.T) {
 		}
 		checkUserPayPrivacy(t, devices.World, devices.serviceLog, "Count the first shelf.", firstAnswer, "Read the notes", editorAnswer,
 			secondShelf, localAnswer, localNotes, localGatewayAnswer, nightlyAnswer)
+		// the worker books the four settled calls
+		devices.computeLedgerWorld.book(ctx, devices.networkId, 4)
+		closing.plantPayWords("Count the first shelf.", firstAnswer, "Read the notes", editorAnswer, secondShelf, localAnswer, localNotes,
+			localGatewayAnswer, nightlyAnswer)
+		closing.finishPayWallet(ctx, t, devices.laptop.network, funding+topUp, map[computemodel.ComputeChargeKind]int64{
+			computemodel.ComputeChargeKindInference: 4 * userPay4AgentReserve,
+		}, "repo_create(agents)", "repo_create(agent)", "repo_create(agent)")
 	})
 }
 

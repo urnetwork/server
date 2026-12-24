@@ -143,10 +143,11 @@ func TestE2eUserHome4Page(t *testing.T) {
 		page.Do(ctx, t, "planned", "app_storage_migrate", start, nil)
 		page.Close(ctx, t, "planned", true)
 		awaitHome4NasMove(ctx, t, nas, 2*time.Minute, "the NAS's store to be moved", func(state *sidecar.DaemonStorageState) bool {
-			if state.Migration == string(sidecar.SidecarMigrationPaused) {
+			// nothing here is hers to answer or to go on with, so a move that stops for either stands until this step's limit
+			if state.Migration == string(sidecar.SidecarMigrationPaused) || state.Migration == string(sidecar.SidecarMigrationClashed) {
 				wizard.read(ctx, t)
 				wizard.log(t)
-				t.Fatalf("the move stopped with nobody pausing it:\n%s", nas.recentLog())
+				t.Fatalf("the move stopped as %q with nobody pausing it and nothing to ask:\n%s", state.Migration, nas.recentLog())
 			}
 			return state.Migration == string(sidecar.SidecarMigrationDone)
 		})
@@ -182,6 +183,13 @@ func TestE2eUserHome4Page(t *testing.T) {
 			shown, err := onLaptop()
 			return err == nil && strings.Contains(shown, self.said), fmt.Errorf("ur harness show: %w: %s", err, shown)
 		})
+		// and then the browser says that none of her words are in it alone
+		if err := page.await(ctx, func() bool {
+			screen := self.storageNow(ctx, t, "again")
+			return screen != nil && screen.Queued == 0
+		}); err != nil {
+			t.Errorf("with the chat on the laptop ur.io says that %+v waits in the browser: %v", self.storageNow(ctx, t, "again"), err)
+		}
 		capture := world.World.T3().Net().Capture()
 		closing.Plant(capture, "question", self.asked)
 		closing.Plant(capture, "answer", self.said)

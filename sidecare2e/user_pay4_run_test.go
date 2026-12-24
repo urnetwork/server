@@ -45,6 +45,14 @@ type userPay4Devices struct {
 	approval      *computeBudgetApproval
 }
 
+// Restarts the broker and waits until it knows the laptop again: a direct call asks a broker that has not read the
+// network's config yet only three times in as many seconds.
+func (self *userPay4Devices) restartBroker(ctx context.Context) {
+	self.t.Helper()
+	self.directComputeWorld.restartBroker(ctx)
+	self.awaitCaller(ctx, self.laptop.device)
+}
+
 func runUserPay4Devices(t *testing.T, checkpoints int, prepare func(t testing.TB), body func(ctx context.Context, run *userPayRun, devices *userPay4Devices)) {
 	t.Helper()
 	runUserPayDevices(t, "PAY-4", checkpoints, 200*computeLedgerCredit, prepare, body)
@@ -70,6 +78,7 @@ func runUserPayLedger(t *testing.T, name string, checkpoints int, prepare func(t
 		if err != nil {
 			t.Fatalf("isolated %s test: %v\n%s", name, err, output)
 		}
+		reportCaseCloseChild(t, output)
 		run.qualify(t, output, true)
 		return
 	}
@@ -348,6 +357,7 @@ func requireUserPay4Raise(t testing.TB, stored *sidecar.StoredCanonicalAction, a
 // Dana's agent spends its $5 in the middle of a task. Its run says which budget ran out and offers the raise, Dana's
 // yes on the phone stores it once, and the same run goes on.
 func TestE2eUserPay4Run(t *testing.T) {
+	closing := newPayBudgetClose(t, "PAY-4")
 	runUserPay4Devices(t, 2, nil, func(ctx context.Context, run *userPayRun, devices *userPay4Devices) {
 		t := devices.t
 		core := devices.laptop.device.Sidecar()
@@ -458,6 +468,10 @@ func TestE2eUserPay4Run(t *testing.T) {
 			t.Fatalf("the balance after the run: %+v, %v", balance, err)
 		}
 		checkUserPayPrivacy(t, devices.World, devices.serviceLog, "Count the first shelf.", firstAnswer, "Count the second shelf.", secondAnswer)
+		// the worker books what the settled calls cost
+		devices.computeLedgerWorld.book(ctx, devices.networkId, 3)
+		closing.plantPayWords("Count the first shelf.", firstAnswer, "Count the second shelf.", secondAnswer)
+		closing.finishPayWallet(ctx, t, devices.laptop.network, 200*computeLedgerCredit, map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: spent}, "repo_create(agents)", "repo_create(agent)")
 	})
 }
 
@@ -488,6 +502,7 @@ func awaitUserPay4End(t testing.TB, ctx context.Context, events <-chan *sidecar.
 // Twelve calls at once from three agents: no cap is passed, each refusal is the right one, and what is refused after
 // the charges names the member's day.
 func TestE2eUserPay4Parallel(t *testing.T) {
+	closing := newPayBudgetClose(t, "PAY-4")
 	runUserPay4Devices(t, 2, nil, func(ctx context.Context, run *userPayRun, devices *userPay4Devices) {
 		t := devices.t
 		identity := devices.laptop.device.Sidecar().Identity()
@@ -611,6 +626,9 @@ func TestE2eUserPay4Parallel(t *testing.T) {
 		if served := len(devices.provider.Calls()); served != memberRoom {
 			t.Fatal("a call passed the member's and the device's spent day")
 		}
+		// the worker books what the settled calls cost
+		devices.computeLedgerWorld.book(ctx, devices.networkId, 4)
+		closing.finishPayWallet(ctx, t, devices.laptop.network, 200*computeLedgerCredit, map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: memberRoom * userPay4AgentReserve})
 	})
 }
 
@@ -638,6 +656,7 @@ func requireUserPay4Charged(ctx context.Context, devices *userPay4Devices, subje
 // Dana's agent asks before midnight UTC and she says yes after it: the raise lifts the day it is taken in, the day
 // before keeps its cap, and asking again adds nothing.
 func TestE2eUserPay4Midnight(t *testing.T) {
+	closing := newPayBudgetClose(t, "PAY-4")
 	runUserPay4Devices(t, 2, nil, func(ctx context.Context, run *userPayRun, devices *userPay4Devices) {
 		t := devices.t
 		devices.computeLedgerWorld.redis.followsClock.Store(true)
@@ -685,12 +704,17 @@ func TestE2eUserPay4Midnight(t *testing.T) {
 		devices.requireRefusedBy(ctx, agentId, 6*computeLedgerCredit, computemodel.ComputeBudgetAgent)
 		devices.spend(ctx, agentId, 5*computeLedgerCredit)
 		checkUserPayPrivacy(t, devices.World, nil, "Finish tonight")
+		// the worker books what the settled calls cost
+		devices.computeLedgerWorld.book(ctx, devices.networkId, 4)
+		closing.plantPayWords("Finish tonight's inventory")
+		closing.finishPayWallet(ctx, t, devices.laptop.network, 200*computeLedgerCredit, map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: 20 * computeLedgerCredit})
 	})
 }
 
 // Dana's Bot reads its budget, asks for more and waits for her. What she refuses changes nothing, no agent can say yes
 // for her, and a child it launches spends the Bot's own run.
 func TestE2eUserPay4Bot(t *testing.T) {
+	closing := newPayBudgetClose(t, "PAY-4")
 	var model *computetest.ScriptedModel
 	prepare := func(t testing.TB) {
 		var err error
@@ -835,6 +859,11 @@ func TestE2eUserPay4Bot(t *testing.T) {
 		}
 		checkUserPayPrivacy(t, devices.World, devices.serviceLog, "How much may you spend?", "Finish the inventory", "Hire a counter.",
 			"Count the first shelf.", "Count the second shelf.", "Nine boxes.")
+		// the worker books what the settled calls cost
+		devices.computeLedgerWorld.book(ctx, devices.networkId, 1)
+		closing.plantPayWords("How much may you spend?", "Finish the inventory", "Hire a counter.", "Count the first shelf.",
+			"Count the second shelf.", "Nine boxes.")
+		closing.finishPayWallet(ctx, t, devices.laptop.network, 200*computeLedgerCredit, map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: userPay4AgentCharge}, "repo_create(agents)", "repo_create(agent)")
 	})
 }
 

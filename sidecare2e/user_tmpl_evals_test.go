@@ -90,9 +90,10 @@ func tmpl15Points(value float64) int {
 // requests give no verdict. An altered report shows nothing.
 func TestE2eUserTmpl15Report(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-15 report", 3)
+	closing := closeTmpl(t, "TMPL-15", nil)
 	files := tmplChecksWeb()
 	files["AGENTS.md"] = "# acme/web\n\n" + tmpl15Command + "\n" + tmpl15Clean + "\n"
-	withTmplChecksWorld(t, "dana-evals", map[string]map[string]string{"web": files}, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+	runTmplChecksClosed(t, closing, "dana-evals", map[string]map[string]string{"web": files}, false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		const repository = "acme/web"
 		installed, _ := world.install(ctx, t, "evals", repository)
 		report := func() (*sidecar.ProgramTemplateReportView, error) {
@@ -100,6 +101,7 @@ func TestE2eUserTmpl15Report(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
+			world.shows(tmplLaptop, "the rule's report", raw)
 			return userReviewJson[sidecar.ProgramTemplateReportView](t, raw, nil), nil
 		}
 		if view, err := report(); err == nil {
@@ -240,6 +242,7 @@ func TestE2eUserTmpl15Report(t *testing.T) {
 		// whose tests passed without its change, and one whose tests fail with it
 		none, all := make([]int, 11), slices.Repeat([]int{3}, 11)
 		worker = &tmpl15Worker{passes: map[string][]int{"": none, tmpl15Command: all, rewording: all}, tokens: map[string]int64{"": 100, tmpl15Command: 100, rewording: 100}}
+		qualification.checkpoint(t, world.World)
 		view = show(func(scope sidecar.ProgramTemplateReadScope) (*sidecar.ProgramTemplateReportEvidence, error) {
 			evaluation := tmpl15Evaluation(scope, tmpl15Command, rewording, 11)
 			evaluation.Examples[2].Merged, evaluation.Examples[5].FailedBefore, evaluation.Examples[8].PassedAfter = false, false, false
@@ -254,8 +257,7 @@ func TestE2eUserTmpl15Report(t *testing.T) {
 		if text := world.files(ctx, t, repository)["AGENTS.md"]; text != files["AGENTS.md"] || !strings.Contains(text, tmpl15Clean) {
 			t.Fatalf("AGENTS.md became %q", text)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "rule": tmpl15Command, "rewording": rewording, "module": "src/module-1", "verdict": "costs more for nothing"})
-		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, 0, tmplApproved, map[string]string{"source": tmplChecksCanary, "rule": tmpl15Command, "rewording": rewording, "module": "src/module-1", "verdict": "costs more for nothing"})
 		qualification.finish(t)
 	})
 }

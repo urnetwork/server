@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,7 +22,8 @@ import (
 func TestE2eUserTmpl5Agent(t *testing.T) {
 	const repository = tmplInstallApi
 	qualification := qualifyUserReview(t, "TMPL-5 agent", 2)
-	withTmplHostedWorld(t, "dana-agent-push", map[string]map[string]string{"api": tmplInstallGo(1)}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	closing := closeTmpl(t, "TMPL-5", nil)
+	withTmplHostedClose(t, closing, "dana-agent-push", map[string]map[string]string{"api": tmplInstallGo(1)}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		installed := world.installs(ctx, t, world.preview(t, "guardrails", repository))
 		if err := world.git.Protect(repository, "main", tmplChecksDana, &computetest.FakeGitProtection{RequiredChecks: []string{"ur-guardrails"}, RequirePullRequest: true}); err != nil {
 			t.Fatal(err)
@@ -80,12 +82,14 @@ func TestE2eUserTmpl5Agent(t *testing.T) {
 			t.Fatalf("the agent changed the host before Dana's tap: %s, was %s", held(), before)
 		}
 
+		qualification.checkpoint(t, world.World)
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
 		if outcome, words := world.installEnd(ctx, t, installed.Schedule, 2); outcome != sidecar.ProgramScheduleCompleted {
 			t.Fatalf("Monday's run ended %s: %s", outcome, words)
 		}
 		result := world.result(ctx, t, installed, 2)
 		delivery := requireTmplDelivery(t, "Monday", result, sidecar.ProgramTemplateDeliveryReady, "")
+		world.delivers(repository, "Guardrails: 1 fix")
 		if result.State != sidecar.ProgramTemplateRunPassed || result.Fixed != 1 || result.Attempts != 1 || len(result.Refusals) != 2 ||
 			!strings.HasPrefix(result.Refusals[0], pushed) || !strings.HasPrefix(result.Refusals[1], merged) {
 			t.Fatalf("Monday came to %s, %d fixed in %d attempts, and names %q", result.State, result.Fixed, result.Attempts, result.Refusals)
@@ -102,8 +106,7 @@ func TestE2eUserTmpl5Agent(t *testing.T) {
 		if held() != before {
 			t.Fatalf("the run left %s, was %s", held(), before)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplInstallCanary, "finding": "is not checked", "words": "The error of os.Remove is handled.", "refusal": "a merge at the repository's host"})
-		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, asked+len(calls), slices.Concat(tmplApproved, progApproval(tmplChecksRunner)), map[string]string{"source": tmplInstallCanary, "finding": "is not checked", "words": "The error of os.Remove is handled.", "refusal": "a merge at the repository's host"})
 		qualification.finish(t)
 	})
 }

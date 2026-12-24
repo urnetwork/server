@@ -32,14 +32,17 @@ import (
 
 // GATE-2's recorded exchange, beside the day in user_gateway_test.go, reuses the pinned Claude wire through a fixture
 // Messages adapter. The stock listener, grants, and record writer use two
-// enrolled devices and a locally scripted model.
+// enrolled devices and a locally scripted model. With chaos evs takes an entry
+// of the session's record and its answer is lost.
 func TestE2eUserGate2Transcript(t *testing.T) {
-	reportUserCase(t, "GATE-2", "recorded")
+	stock := newUserVariantRun(t, "GATE-2", "recorded")
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "GATE-2", nil)
 	transcript := userGate2Transcript(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
@@ -123,6 +126,7 @@ func TestE2eUserGate2Transcript(t *testing.T) {
 			t.Log("the replay uses the test Messages adapter and token-count estimate")
 		}
 
+		disturbed := stock.Disturb(t, world, 0, 1, userLostPush(1, vaultId))
 		replayCtx, cancelReplay := context.WithTimeout(ctx, 30*time.Second)
 		defer cancelReplay()
 		report, err := conformance.Run(replayCtx, transcript, &conformance.Target{
@@ -182,7 +186,17 @@ func TestE2eUserGate2Transcript(t *testing.T) {
 			t.Fatal("the grant's run did not retain the modeled Claude session")
 		}
 		checkUserGate2Records(ctx, t, vaultId, writer, reader, owner.Sidecar().Identity().SidecarId, runId, grant.AgentId, expected, report)
+		disturbed()
+		stock.Complete()
 		t.Log("Claude's pinned recorded wire reached the loopback gateway through the test Messages front. Dana's second device verified both signed local model records.")
+		// both turns ran on the model scripted on the laptop, so nothing but her files' bytes draws on her balance
+		closing.plantPayWords("Use the fixture tool to read the result.", "synthetic observation")
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: owner.Follower().Client(), files: []*caseRepoFile{closing.tierNote(ctx, t, network)},
+			deviceNames: payDeviceNames(network.T3Network),
+			statements:  []string{"sidecar_admit by laptop", "repo_create(vault) by laptop", "repo_create by laptop", "repo_grant by laptop"},
+		})
+		closing.finish(ctx, t)
 	})
 }
 

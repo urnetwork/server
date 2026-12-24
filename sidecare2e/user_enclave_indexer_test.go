@@ -225,7 +225,7 @@ func (self *userEnc4Studio) admitReceiver(ctx context.Context, t testing.TB, ind
 func (self *userEnc4Studio) closeLaptops(t testing.TB, closing *caseClose, phone *sidecar.Sidecar) {
 	t.Helper()
 	askers := []string{regexp.QuoteMeta(phone.Identity().ClientId.String())}
-	for _, clientId := range self.world.edgeClientIds(t, "mxedge", e2eMxEdgeSettings(self.world.HostsSettings()).MxEdge.Clients) {
+	for _, clientId := range self.world.edgeClientIds("mxedge", e2eMxEdgeSettings(self.world.HostsSettings()).MxEdge.Clients) {
 		askers = append(askers, regexp.QuoteMeta(clientId.String()))
 	}
 	off := []string{}
@@ -256,12 +256,11 @@ func openUserEnc4Phone(ctx context.Context, t testing.TB, world *userEncWorld, s
 	phone.core = phone.app.Core()
 	userFindAdmitPhone(ctx, t, cleo.laptop, phone.app)
 	// her choice lives in her vault
-	vault, err := cleo.laptop.Sidecar().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT,
-		OwnerMemberId: &cleo.member.MemberId, Confirmed: true})
+	vaultId, err := createDeviceMemberVault(ctx, cleo.laptop.Sidecar(), cleo.member.MemberId)
 	if err != nil {
 		t.Fatalf("create Cleo's vault: %v", err)
 	}
-	if _, err := worldKeysAwaitGeneration(ctx, cleo.laptop, vault.RepoId(), 1, defaultWorldKeysSettings()); err != nil {
+	if _, err := worldKeysAwaitGeneration(ctx, cleo.laptop, vaultId, 1, defaultWorldKeysSettings()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := phone.core.ConfigFollower().Client().WaitFor(ctx, cleo.laptop.Follower().Client().Pin().GetVersion()); err != nil {
@@ -371,19 +370,17 @@ func requireUserEnc4AppNotice(t testing.TB, whose string, app *sdk.Sidecar, targ
 	}
 }
 
-// Cleo turns her mail on in the app as well, which makes the phone an admin of her mailbox. Only an admin ends a grant
-// (QD-1972), and a device that joins once mail is on files its RepoAdmin nowhere else, though DESIGN 15.7 has every
-// consented device file it once seated.
+// Cleo's phone joined once her mail was on, and is an admin of her mailbox with nothing turned on there: each consented
+// device files that itself once it is seated (DESIGN 15.7). Only an admin ends a grant (QD-1972).
 func (self *userEnc4Phone) administers(ctx context.Context, t testing.TB, mailbox sidecar.Id) {
 	t.Helper()
-	s12SdkResult(ctx, t, "turn Cleo's mail on in her phone's app", self.app.GetMail().EnableNetworkMail)
 	phoneId := self.core.Identity().SidecarId
-	state := self.core.ConfigFollower().Client().State()
-	if !slices.ContainsFunc(state.Repo(mailbox).GetAdmins(), func(admin *protocol.AclRepoAdminRow) bool {
-		return bytes.Equal(admin.GetSidecarId(), phoneId.Bytes()) && sidecar.AclRepoAdminStands(admin)
-	}) {
-		t.Fatal("Cleo's phone turned mail on and is no admin of her mailbox")
-	}
+	awaitPassiveVaultT3(t, ctx, "Cleo's phone to be an admin of her mailbox", func(context.Context) (bool, error) {
+		state := self.core.ConfigFollower().Client().State()
+		return slices.ContainsFunc(state.Repo(mailbox).GetAdmins(), func(admin *protocol.AclRepoAdminRow) bool {
+			return bytes.Equal(admin.GetSidecarId(), phoneId.Bytes()) && sidecar.AclRepoAdminStands(admin)
+		}), nil
+	})
 }
 
 // What the app shows before Cleo grants or withdraws. A sheet opened over one of other terms is refused once.
@@ -659,7 +656,7 @@ func TestE2eUserEnc4(t *testing.T) {
 // letter from her phone, and Ben does not. It starts again as another machine while her phone is away, which reads
 // nothing until the phone is back and has checked it, by itself. Once she withdraws it reads nothing new.
 func TestE2eUserEnc4Indexer(t *testing.T) {
-	qualification := readUserToolQualification(t, "ENC-4")
+	qualification := newUserVariantRun(t, "ENC-4", "default")
 	settings := newUserEncSettings("studio")
 	closing := newCaseClose(t, "ENC-4", nil)
 	closing.leaveOut(userEncLetterMoney, sidecartest.CaseCheckMoney)
@@ -808,6 +805,7 @@ func TestE2eUserEnc4Indexer(t *testing.T) {
 		}
 		studio.send(ctx, t, guest, ben, &userEnc4Letter{subject: "The workshop key", body: "The lovage canary, again: the key is with the porter."})
 		cleoReads(arrived, "chervil canary")
+		userEncRestartVaults(t, world.World, qualification)
 
 		// It reads no mailbox it was not given. Cleo's phone checks it and gives it hers, and it finds her old letter.
 		cleosMail, bensMail := cleo.alias.MailboxRepoId, ben.alias.MailboxRepoId
@@ -914,6 +912,6 @@ func TestE2eUserEnc4Indexer(t *testing.T) {
 		// Ben's laptop, which read his letter as it came, is off
 		closing.currentCapture().Forbid("Ben's letters", []byte("lovage canary"))
 		world.finishClose(ctx, t, closing, made...)
-		qualification.hold()
+		qualification.Complete()
 	})
 }

@@ -8,6 +8,7 @@ package sidecare2e
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -25,8 +27,9 @@ import (
 // two entries, which the phone holds. A first look says nothing, since what answers may only be behind. A minute on, still
 // served the older log, the phone alarms, naming what it holds and what it was shown, and stays where it is: Ben reads and
 // writes the plan as before, and no second alarm comes. When the log is whole again the phone follows what Ana does next.
+// With chaos the answer to Ben's change is lost, or the phone's first look at the whole log fails.
 func TestE2eUserLife5RolledBackLog(t *testing.T) {
-	reportUserCase(t, "LIFE-5", userVariantHosted)
+	run := newUserVariantRun(t, "LIFE-5", userVariantHosted)
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "LIFE-5", nil)
 	bensClock := newCaseWorldClock(t, closing).Skewed("ben's phone", 0)
@@ -175,9 +178,11 @@ func TestE2eUserLife5RolledBackLog(t *testing.T) {
 		if pin := follower.Pin(); !proto.Equal(pin, held) {
 			t.Fatalf("Ben's phone stands at %d, not at the %d it holds", pin.GetVersion(), held.GetVersion())
 		}
+		over := run.Disturb(t, world, 0, 2, userLostPush(1, repoId))
 		if result := writeUserStart4Plan(ctx, t, benPhone.app, sdkRepo, after); !result.Ok {
 			t.Fatalf("Ben's change while the log is older: %s %s", result.Code, result.Message)
 		}
+		over()
 		reads(after)
 		bensClock.SetSkew(2 * confirm)
 		if err := follower.CatchUp(ctx); err != nil {
@@ -186,9 +191,12 @@ func TestE2eUserLife5RolledBackLog(t *testing.T) {
 		quiet("a second time")
 
 		// the log is whole again
+		over = run.Disturb(t, world, 1, 2, sidecart3.T3ApiFault{Method: http.MethodGet, PathPrefix: "/network/config/projection", Status: run.faultStatus(),
+			Count: 1, Match: userAskedBy(core.Identity().ClientId)})
 		withholder.release()
 		share()
 		current()
+		over()
 		quiet("of a log that is whole again")
 
 		closing.Plant(capture, "plan", before)
@@ -210,5 +218,6 @@ func TestE2eUserLife5RolledBackLog(t *testing.T) {
 			},
 		})
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }

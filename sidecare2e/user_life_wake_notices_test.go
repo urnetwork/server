@@ -147,6 +147,17 @@ func (self *life7Phone) awaitWake(ctx context.Context, t testing.TB, what string
 	})
 	queued := userLifeRetirementQueueRow(ctx, t, self.userLifeWakePhone, hintId, class, version)
 	settled := queued.awaitSettlement(ctx, t, self.userLifeWakePhone, self.name)
+	if settled.Acked && settled.Result == pushservice.WakeSettledCoalesced && settled.Platform == self.platform {
+		// one wake a client a window (DESIGN 19.4): another notice of this phone's came within this one's window and was
+		// sent after this one was written, so its message is the one that wakes the phone for both
+		wakes := self.vendor.Submissions()[self.before:]
+		if len(wakes) == 0 {
+			t.Fatalf("%s's wake for %s joined another's, and no message was sent", self.name, what)
+		}
+		joined := wakes[len(wakes)-1]
+		t.Logf("%s was woken for %s by the message of class %s at %d, sent in the same window", self.name, what, joined.Payload.TopicClass, joined.Payload.Version)
+		return
+	}
 	if !settled.Acked || settled.Result != pushservice.WakeSettledSent || settled.Platform != self.platform {
 		t.Fatalf("%s's wake for %s settled as %+v", self.name, what, settled)
 	}
@@ -426,9 +437,10 @@ func (self *life7Help) wake(ctx context.Context, t testing.TB, phone *life7Phone
 	return <-raised
 }
 
-// LIFE-7's mail, directory request, recovery and support reply.
+// LIFE-7's mail, directory request, recovery and support reply. With chaos the first request the iPhone makes when one of
+// them opens its app fails.
 func TestE2eUserLife7EachNotice(t *testing.T) {
-	reportUserCase(t, "LIFE-7", "default")
+	run := newUserVariantRun(t, "LIFE-7", "default")
 	closing := newCaseClose(t, "LIFE-7", nil)
 	closing.leaveOut("the case counts each notice where it can repeat: at the phone's vendor, on its stream and on its screen", sidecartest.CaseCheckOnce)
 	closing.leaveOut("the case charges nothing: a wake, a card and a word to support cost their network no byte of its own", sidecartest.CaseCheckMoney)
@@ -549,6 +561,13 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 		sender := startLife7Sender(ctx, t, world, nil, phones...)
 		defer sender.Close()
 		sam := newCasePerson(closing, "sam", nil)
+		fails := func(notice uint64, phone *life7Phone, service string) (over func()) {
+			t.Helper()
+			if phone != iphone {
+				return func() {}
+			}
+			return run.Disturb(t, world, notice, 4, sidecart3.T3ApiFault{Service: service, Status: run.faultStatus(), Count: 1, Match: userAskedBy(sidecar.Id(phone.clientId))})
+		}
 
 		// 1. Mail from outside. Sam swiped the app away on the Android phone, so its vendor's message finds nobody there.
 		for _, phone := range phones {
@@ -560,8 +579,10 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 		isMailbox := func(hint *protocol.PushHint) bool { return hint.GetTopic() == sidecar.PushTopicEvs(mailboxId) }
 		for _, phone := range phones {
 			phone.awaitWake(ctx, t, "the mail", sdk.SidecarWakeClassEvs, isMailbox)
+			over := fails(0, phone, WorldBlockEvs)
 			phone.reopen(ctx, t)
 			phone.showMail(ctx, t, closing, alias.Address)
+			over()
 		}
 
 		// 2. Ben asks to read the repo. Each phone shows Sam the one request; the answer on one clears the other's.
@@ -574,6 +595,7 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 		directories := []*sidecar.DirectoryClient{}
 		for index, phone := range phones {
 			phone.awaitWake(ctx, t, "Ben's request", sdk.SidecarWakeClassEvs, isDirectory)
+			over := fails(1, phone, WorldBlockEvs)
 			phone.reopen(ctx, t)
 			directory := phone.bindDirectory(ctx, t, world, repoId, benMember.MemberId)
 			directories = append(directories, directory)
@@ -587,6 +609,7 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 			if count := phone.cards(t, sdk.SidecarApprovalKindAccessRequest); count != 1 {
 				t.Fatalf("%s shows Ben's one request %d times", phone.name, count)
 			}
+			over()
 			if index == 0 {
 				continue
 			}
@@ -629,10 +652,12 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 		proposedAt := laptop.Follower().Client().Pin().GetVersion()
 		for index, phone := range phones {
 			phone.awaitWake(ctx, t, "the recovery", sidecar.PushTopicTeam, func(hint *protocol.PushHint) bool { return proposedAt <= hint.GetVersion() })
+			over := fails(2, phone, "")
 			phone.reopen(ctx, t)
 			if err := phone.phone.app.Core().ConfigFollower().Client().CatchUp(ctx); err != nil {
 				t.Fatal(err)
 			}
+			over()
 			if index == 0 {
 				veto := sam.decline(ctx, t, phone.name, phone.phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRecoveryWindow, Reads: []string{challengerId}})
 				if hex.EncodeToString(veto.ProposalId) != hex.EncodeToString(recovery.StatementId) {
@@ -657,7 +682,9 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 				named := &protocol.SupportHint{}
 				return proto.Unmarshal(hint.GetHint(), named) == nil && named.GetEntry() == entry
 			})
+			over := fails(3, phone, "")
 			phone.reopen(ctx, t)
+			over()
 			_, notified := help.open(ctx, t, phone)
 			// the opened app's own read and this one race for the reply; the app is told of it once
 			help.wake(ctx, t, phone)
@@ -694,6 +721,7 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 		capture := world.T3().Net().Capture()
 		closing.Plant(capture, "mail", life7MailBody)
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 

@@ -69,14 +69,16 @@ func newUserModel9Local(t *testing.T) *computetest.ScriptedModel {
 func TestE2eUserModel9(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "MODEL-9", 3, "hosted", "store")
+	closing := newUserModelClose(t, "MODEL-9", "the case reads what each paid call was charged in the step that makes it, and that a refused one reached no provider", "the case reads each answered call's signed entry in the person's vault, by model and way out (requireRecorded)")
 	executable, local := buildUserGatewayUr(t), newUserModel9Local(t)
 	if qualification != nil && qualification.variant == "store" {
-		runUserModel9Store(t, executable, local, qualification)
+		runUserModel9Store(t, executable, local, qualification, closing)
 		return
 	}
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
+		plans.closing = closing
 		plans.widenModel9(t, ctx)
 		team := plans.newTeam(t, ctx, "exit-team")
 		dana := plans.enroll(t, ctx, team, "dana-exits", 3, local)
@@ -93,7 +95,7 @@ func TestE2eUserModel9(t *testing.T) {
 				}
 			},
 		})
-	})
+	}, closing.join)
 }
 
 // The whole of MODEL-9 on one store.
@@ -242,6 +244,8 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	if output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "infer", "--model="+directFixtureModel, "By this laptop?")); err == nil ||
 		!strings.Contains(string(output), "does not allow the selected exit") {
 		t.Fatalf("a choice the team does not allow: %v\n%s", err, output)
+	} else {
+		terminal.shows([]string{"infer", "By this laptop?"}, string(output))
 	}
 	if now := chat.sent(t); now != sent {
 		t.Fatalf("%d requests left by a way the team does not allow", now-sent)
@@ -252,6 +256,7 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	chat.requireRecorded(t, ctx, place.vault)
 	plans.checkUnnamed(t)
 	plans.checkTokens(t, userPlanRecord(t, ctx, laptop, place.vault))
+	plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {"Connect your chatgpt plan?", userModel9Local}, {phone.Name, userModelChatView}: {userModel7Answer, directFixtureAnswer}})
 	qualification.complete()
 }
 
@@ -262,10 +267,12 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 func TestE2eUserModel9Page(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "MODEL-9", 1, "hosted")
+	closing := newUserModelClose(t, "MODEL-9", userModelPlanPays, "a question in a terminal opens no chat, and the case reads what the company received from each device")
 	executable := buildUserGatewayUr(t)
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
+		plans.closing = closing
 		dana := plans.enrollAlone(t, ctx, "dana-web", 2, nil)
 		laptop, browser := dana.devices[0], dana.devices[1]
 		terminal, chat := laptop.terminal(t, ctx, executable), plans.companies.chat
@@ -320,18 +327,22 @@ func TestE2eUserModel9Page(t *testing.T) {
 		}
 		plans.checkUnnamed(t)
 		plans.checkTokens(t, map[string][]byte{"what ur.io was told": page.told.Bytes()})
+		closing.plant(userModelTold, userModel7Answer)
+		plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {"Connect your chatgpt plan?", userModel7Answer, "auto:ca"}})
 		qualification.complete()
-	})
+	}, closing.join)
 }
 
 // One laptop holds two of Dana's networks. Each keeps its own choice.
 func TestE2eUserModel9TwoNetworks(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "MODEL-9", 1, "hosted")
+	closing := newUserModelClose(t, "MODEL-9", "each network's one call is its own, and the case reads which provider account and which way out took it", "a question in a terminal opens no chat, and the case reads which way each call left")
 	executable := buildUserGatewayUr(t)
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
+		plans.closing = closing
 		devices := []*userPlanDevice{}
 		for _, name := range []string{"dana-studio", "dana-family"} {
 			device := plans.enrollAlone(t, ctx, name, 1, nil).devices[0]
@@ -341,7 +352,8 @@ func TestE2eUserModel9TwoNetworks(t *testing.T) {
 		}
 		// One laptop has one address of its own.
 		devices[1].leaf.device = devices[0].leaf.device
-		terminal := newUserModel9Terminal(t, ctx, executable, devices...)
+		const laptop = "laptop"
+		terminal := plans.heard(laptop, newUserModel9Terminal(t, ctx, executable, devices...))
 		if output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "infer", "--model="+directFixtureModel, "Which network?")); err == nil {
 			t.Fatalf("a call that names neither network went out: %s", output)
 		}
@@ -366,6 +378,11 @@ func TestE2eUserModel9TwoNetworks(t *testing.T) {
 			requireUserModel9Source(t, device.Name+"'s call", source().source, routes[i].exits(device))
 		}
 		plans.checkSecrets(t, nil)
+		closing.plant(userModelTold, directFixtureAnswer)
+		// each network's own device showed the provider's text and took the acknowledgment of it
+		read := []string{"Synthetic test text for " + directFixtureDisclosure + ", version 1.", "acknowledged " + directFixtureDisclosure + " version 1"}
+		plans.finishClose(ctx, t, map[[2]string][]string{{laptop, userModelTerminalView}: {directFixtureAnswer, "auto:ca"},
+			{devices[0].Name, userModelTerminalView}: read, {devices[1].Name, userModelTerminalView}: read})
 		qualification.complete()
-	})
+	}, closing.join)
 }

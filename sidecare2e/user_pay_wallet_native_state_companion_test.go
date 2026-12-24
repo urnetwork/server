@@ -34,6 +34,7 @@ const nativePay3Facts = "floor=0 held_only_no_attempt=true state_path=active,low
 // lifecycle, grace witness, broker restart, or canonical PAY-3 qualification.
 func TestE2eUserPay3NativeWallet(t *testing.T) {
 	run := readUserPayRun(t, "PAY-3", 1)
+	closing := newPayStripeClose(t, "PAY-3")
 	binary, clientSettings, domain := userPayNativeHosts(t, "the native wallet fixture")
 	complete := false
 	child, parent := runComputeLedgerStripeTestWithWorld(t, nil, func(t testing.TB) *computeLedgerWorld {
@@ -42,6 +43,7 @@ func TestE2eUserPay3NativeWallet(t *testing.T) {
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		configureComputeLedgerWorld(settings, domain)
 		settings.T3.Sidecar.AuthOrigin = clientSettings.AuthUrl
+		settings.CaseClose = closing
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		if err := world.Start(worldBlockComputeLedger); err != nil {
 			world.Close()
@@ -49,7 +51,7 @@ func TestE2eUserPay3NativeWallet(t *testing.T) {
 		}
 		return world
 	}, func(ctx context.Context, world *computeLedgerStripeFixture) {
-		checkPay3NativeNoEnclaveWallet(ctx, world, run, binary, clientSettings)
+		checkPay3NativeNoEnclaveWallet(ctx, world, run, closing, binary, clientSettings)
 		complete = true
 	})
 	if !parent {
@@ -76,7 +78,7 @@ func TestE2eUserPay3NativeWallet(t *testing.T) {
 	run.qualify(t, child, true)
 }
 
-func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStripeFixture, run *userPayRun, binary string, clientSettings *sidecar.SidecarSettings) {
+func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStripeFixture, run *userPayRun, closing *caseClose, binary string, clientSettings *sidecar.SidecarSettings) {
 	t := world.t
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
@@ -316,6 +318,16 @@ func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStr
 		}
 		delete(want, charge.ChargeId)
 	}
+	note := closing.tierNote(ctx, t, team.WorldNetwork)
+	closing.expectWallets(ctx, t, &payWallet{
+		network: team.WorldNetwork, credited: initial + recovery*computeLedgerCredit,
+		kindSpent:  map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: initial},
+		files:      []*caseRepoFile{note},
+		statements: []string{"repo_create(directory)", "sidecar_admit", "repo_create", "repo_grant"},
+		others:     map[sidecar.Id]string{binding.SidecarId: "terminal"},
+		status:     func(ctx context.Context) (string, error) { return native.run(ctx, "compute", "status") },
+	})
+	closing.finish(ctx, t)
 }
 
 // Complete the owner's attended purchase on a card requiring authentication.

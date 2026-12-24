@@ -8,23 +8,26 @@ package sidecare2e
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // Dana's phone and laptop agree about her network's log as soon as the laptop is added, and again each time the laptop's
-// app opens, with the intervals the apps ship with.
+// app opens, with the intervals the apps ship with. With chaos api refuses what the laptop asks first of the log at one of
+// those starts.
 func TestE2eUserStart4DevicesAgreeAtEachStart(t *testing.T) {
-	reportUserCase(t, "START-4", userVariantHosted)
+	run := newUserVariantRun(t, "START-4", userVariantHosted)
 	requireUserSdkFixture(t)
-	runUserStart4Agree(t, newCaseClose(t, "START-4", nil), nil)
+	runUserStart4Agree(t, run, newCaseClose(t, "START-4", nil), nil)
 }
 
 // The case, held to its close by closing. leak nil leaves the relay to the devices' own comparisons.
-func runUserStart4Agree(t *testing.T, closing *caseClose, leak func(ctx context.Context, t testing.TB, laptop *userSdkPhone, phone *userSdkPhone)) {
+func runUserStart4Agree(t *testing.T, run *userVariantRun, closing *caseClose, leak func(ctx context.Context, t testing.TB, laptop *userSdkPhone, phone *userSdkPhone)) {
 	const laptopStartCount = 3
 	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: Dana opens an app on each of her devices"
 	closing.leaveOut("the case has no effect but the two admissions, which the log's record holds once each", sidecartest.CaseCheckOnce)
@@ -66,16 +69,19 @@ func runUserStart4Agree(t *testing.T, closing *caseClose, leak func(ctx context.
 		laptop := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId)
 		defer func() { laptop.close(t) }()
 		userFindAdmitPhone(ctx, t, desktop, laptop.app)
-		laptopId := laptop.app.Core().Identity().SidecarId
+		laptopId, laptopClientId := laptop.app.Core().Identity().SidecarId, laptop.app.Core().Identity().ClientId
 		agree(laptop, "as the laptop is added", since)
 		for start := range laptopStartCount {
 			if err := laptop.app.CloseAndWait(ctx); err != nil {
 				t.Fatalf("close the laptop's app: %v", err)
 			}
+			over := run.Disturb(t, world, uint64(start), laptopStartCount, sidecart3.T3ApiFault{Method: http.MethodGet, PathPrefix: "/network/config/projection",
+				Status: http.StatusServiceUnavailable, Count: 1, Match: userAskedBy(laptopClientId)})
 			since = time.Now()
 			laptop.app = openUserSdkApp(t, laptop)
 			userBot4AwaitReopened(ctx, t, laptop.app, laptopId)
 			agree(laptop, fmt.Sprintf("as its app opens again (%d)", start+1), since)
+			over()
 		}
 		if leak != nil {
 			leak(ctx, t, laptop, phone)
@@ -90,5 +96,6 @@ func runUserStart4Agree(t *testing.T, closing *caseClose, leak func(ctx context.
 			statements: []string{"sidecar_admit by desktop", "sidecar_admit by desktop"},
 		})
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }

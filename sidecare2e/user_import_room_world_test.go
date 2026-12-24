@@ -964,7 +964,7 @@ func (self *userImportRoomWorld) decideOnPhone(ctx context.Context, id sidecar.I
 	case <-ctx.Done():
 		return fmt.Errorf("the phone's decision did not complete: %w", ctx.Err())
 	}
-	if err := self.phoneRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.phoneRecord); err != nil {
 		return err
 	}
 	return self.desk.gate.Inbox().Poll(ctx)
@@ -975,7 +975,7 @@ func (self *userImportRoomWorld) awaitCard(ctx context.Context, match func(*sdk.
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if err := self.desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 			return nil, err
 		}
 		if items := self.phone.app.GetApprovals().GetPending(); items != nil {

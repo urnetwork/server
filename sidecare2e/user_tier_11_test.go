@@ -42,17 +42,21 @@ func tier11ShortThenLong(start time.Time, end time.Time) bool {
 type tier11Person struct {
 	*tierApp
 	world          *computeLedgerStripeFixture
+	network        *WorldNetwork
 	networkId      sidecar.Id
 	subscriptionId string
+	// what their model calls cost
+	spent int64
 }
 
 func newTier11Person(ctx context.Context, world *computeLedgerStripeFixture, name string) *tier11Person {
 	world.t.Helper()
-	device := world.buyer(ctx, name).Owner()
+	network := world.buyer(ctx, name)
+	device := network.Owner()
 	networkId := device.Sidecar().Identity().NetworkId
 	world.endFixturePlan(ctx, networkId)
 	computeledger.RegisterComputeSpendableService(name, computeLedgerStripeBuyer{networkId: networkId})
-	return &tier11Person{tierApp: openTierApp(ctx, world.t, device, nil), world: world, networkId: networkId}
+	return &tier11Person{tierApp: openTierApp(ctx, world.t, device, nil), world: world, network: network, networkId: networkId}
 }
 
 // The plan's period as the app shows it.
@@ -95,12 +99,14 @@ func (self *tier11Person) month(enclaveId sidecar.Id) *sidecar.ComputeReserve {
 // Dana, with no mail enclave, has her whole grant as credit. The grant follows the cheapest cpu-1.
 func TestE2eUserTier11(t *testing.T) {
 	run := readTierRun(t, "TIER-11")
+	closing := newPayStripeClose(t, "TIER-11")
 	start := time.Now().UTC().Truncate(time.Second)
 	stripeClock := sidecartest.NewFakeClock(start)
 	childOutput, ranChild := runComputeLedgerStripeWithClock(t, nil, func(t testing.TB) *computeLedgerWorld {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		configureComputeLedgerWorld(settings, "")
+		settings.CaseClose = closing
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		if err := world.Start(worldBlockComputeLedger); err != nil {
 			world.Close()
@@ -108,13 +114,13 @@ func TestE2eUserTier11(t *testing.T) {
 		}
 		return world
 	}, stripeClock, func(ctx context.Context, world *computeLedgerStripeFixture) {
-		runTier11(ctx, world, run, stripeClock)
+		runTier11(ctx, world, run, stripeClock, closing)
 		run.completed = true
 	})
 	run.reportChild(t, childOutput, ranChild)
 }
 
-func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tierRun, stripeClock *sidecartest.FakeClock) {
+func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tierRun, stripeClock *sidecartest.FakeClock, closing *caseClose) {
 	t := world.t
 	t.Helper()
 	defer controller.Testing_UseComputeTierProviders(t, computeservice.ComputeProviderIdCathedral)()
@@ -250,6 +256,34 @@ func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tier
 	if balance := dana.balance(); balance.AvailableNanoUsd != (months+1)*grant+raised || len(balance.Reserves) != 0 {
 		t.Fatalf("Dana has %d available after the raised grant, want %d", balance.AvailableNanoUsd, (months+1)*grant+raised)
 	}
+
+	// Sam's mail enclave stops at the end of an interval, which gives back what its month has left. It cost its price
+	// for as long as it ran.
+	runEnclave(world.clock.Now().Truncate(world.settings.EnclaveInterval).Add(world.settings.EnclaveInterval))
+	if stopped, err := rooms.rooms.Stop(ctx, indexer.Ref); err != nil || stopped == nil || !stopped.VmGone {
+		t.Fatalf("stop the mail enclave: %+v, %v", stopped, err)
+	}
+	for range 2 {
+		rooms.meter(ctx)
+		if _, err := computeledger.ComputeBook(world.env, ctx, world.settings, computemodel.ComputeOpShard(world.settings, sam.networkId)); err != nil {
+			t.Fatalf("book the mail enclave's last interval: %v", err)
+		}
+	}
+	window, err := rooms.store.ReadRunWindow(ctx, indexer.Ref)
+	if err != nil || window == nil || window.RunningFrom.IsZero() || window.RunningUntil.IsZero() {
+		t.Fatalf("the mail enclave's committed window: %+v, %v", window, err)
+	}
+	// a month's price and running time are rounded alike
+	ran, err := computeledger.ComputeEnclaveReserveAmount(tier11Hour, window.RunningFrom, window.RunningUntil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closing.expectWallets(ctx, t,
+		paySoloWallet(sam.network, closing.tierNote(ctx, t, sam.network), (months+2)*grant, 0, map[computemodel.ComputeChargeKind]int64{
+			computemodel.ComputeChargeKindInference: sam.spent, computemodel.ComputeChargeKindEnclaveRun: ran,
+		}),
+		paySoloWallet(dana.network, closing.tierNote(ctx, t, dana.network), (months+1)*grant+raised, 0, nil))
+	closing.finish(ctx, t)
 }
 
 // What the balance page says a person has at a time their enclave's meter has just been booked.
@@ -294,6 +328,7 @@ func (self *tier11Person) spend(ctx context.Context, amount int64) {
 	self.t.Helper()
 	before := self.balance().AvailableNanoUsd
 	self.world.settleInference(ctx, self.device, amount)
+	self.spent += amount
 	if _, err := computeledger.ComputeBook(self.world.env, ctx, self.world.settings, computemodel.ComputeOpShard(self.world.settings, self.networkId)); err != nil {
 		self.t.Fatalf("book the spend: %v", err)
 	}

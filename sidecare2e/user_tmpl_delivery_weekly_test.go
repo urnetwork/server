@@ -56,6 +56,7 @@ func (self *tmplDeliveryWorld) body(t testing.TB, repository string, delivery *s
 // 17, is recorded as it rises, and a change that lowers it has to be made up for the next Monday.
 func TestE2eUserTmpl12(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-12", 2)
+	closing := closeTmpl(t, "TMPL-12", nil)
 	const (
 		repository, added = "acme/api", "api/edge_test.go"
 		ignored, record   = ".ur/mutation/ignored.json", ".ur/mutation/score.json"
@@ -67,7 +68,7 @@ func TestE2eUserTmpl12(t *testing.T) {
 		"api/limit.go":      "package api\n\nfunc Limit(n int) bool {\n\treturn n > 3\n}\n",
 		"api/limit_test.go": "package api\n\nimport \"testing\"\n\nfunc TestLimit(t *testing.T) {\n\tif !Limit(9) {\n\t\tt.Fatal(\"9 is within the limit\")\n\t}\n}\n",
 	}
-	withTmplWeeklyDeliveryWorld(t, "dana-mutants", map[string]map[string]string{"api": files}, func(ctx context.Context, t testing.TB, world *tmplDeliveryWorld, weekly *tmplWeeklyWorld) {
+	withTmplWeeklyDeliveryWorld(t, closing, "dana-mutants", map[string]map[string]string{"api": files}, func(ctx context.Context, t testing.TB, world *tmplDeliveryWorld, weekly *tmplWeeklyWorld) {
 		installed, _ := world.install(ctx, t, "mutation", repository)
 		settings := world.files(ctx, t, repository)[".gremlins.yaml"]
 		weekly.merged(ctx, t, repository, "Limit everything", map[string]string{"api/limit.go": tmpl12Limits(),
@@ -94,7 +95,9 @@ func TestE2eUserTmpl12(t *testing.T) {
 		}
 		requireTmplTold(t, job, survivors, "mutant test failed its filters: api.example/api/TestLimit03Edge didn't pass five runs on the unchanged code", "new test api.example/api/TestLimit04Edge has no mutant it fails on")
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Mutation testing, 4 fixes in "+repository), sdk.SidecarDecisionApprove)
+		world.delivers(repository, "Mutation testing: 4 fixes")
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: "+proposal+" in "+repository), sdk.SidecarDecisionApprove)
+		world.delivers(repository, proposal)
 		run := world.result(ctx, t, installed, 1)
 		fixes := requireTmplDelivery(t, "Monday", run, sidecar.ProgramTemplateDeliveryReady, "")
 		// 12 of 17, which is 71%, became 16 of 17
@@ -171,7 +174,9 @@ func TestE2eUserTmpl12(t *testing.T) {
 		if len(job.told) != 2 || strings.Contains(job.told[0], tmpl12Place(4)) || !strings.Contains(job.told[1], "is below the recorded 16 of 17 (94%)") {
 			t.Fatalf("the second Monday's attempts were told %q", job.told)
 		}
+		qualification.checkpoint(t, world.World)
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Mutation testing, 3 fixes in "+repository), sdk.SidecarDecisionApprove)
+		world.delivers(repository, "Mutation testing: 3 fixes")
 		run = world.result(ctx, t, installed, 2)
 		fixes = requireTmplDelivery(t, "the second Monday", run, sidecar.ProgramTemplateDeliveryReady, "")
 		if run.Fixed != 3 || run.Score == nil || run.Score.Killed != 19 || run.Changes != nil {
@@ -180,8 +185,7 @@ func TestE2eUserTmpl12(t *testing.T) {
 		if changed = world.delivered(ctx, t, repository, fixes); changed["api/window_test.go"] != windows(3) || changed[record] == "" || len(changed) != 2 {
 			t.Fatalf("the second Monday's fixes change %q", changed)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"mutant": "CONDITIONALS_BOUNDARY", "test": "TestLimit00Edge", "mark": "not_useful", "reason": reason})
-		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, 0, slices.Concat(tmplApproved, progApproval(tmplChecksRunner), progApproval(tmplChecksRunner), progApproval(tmplChecksRunner)), map[string]string{"mutant": "CONDITIONALS_BOUNDARY", "test": "TestLimit00Edge", "mark": "not_useful", "reason": reason})
 		qualification.finish(t)
 	})
 }
@@ -192,11 +196,12 @@ func TestE2eUserTmpl12(t *testing.T) {
 // there is no fix, and it waits on Dana in a thread with its hits. The quiet target's result says how long it ran.
 func TestE2eUserTmpl13(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-13", 2)
+	closing := closeTmpl(t, "TMPL-13", nil)
 	const pipeline, api = "acme/pipeline", "acme/api"
 	target := func(name string) string {
 		return "\nfunc " + name + "(f *testing.F) {\n\tf.Add([]byte{7})\n\tf.Fuzz(func(t *testing.T, body []byte) { Parse(body) })\n}\n"
 	}
-	withTmplWeeklyDeliveryWorld(t, "dana-properties", map[string]map[string]string{
+	withTmplWeeklyDeliveryWorld(t, closing, "dana-properties", map[string]map[string]string{
 		"pipeline": {"pyproject.toml": "[project]\nname = \"pipeline\"\nversion = \"1\"\n", "uv.lock": "version = 1\n", "pipeline/encode.py": tmpl13Encode,
 			tmpl13File: "from pipeline.encode import decode, encode\n\n\ndef test_two():\n    assert decode(encode([\"a\", \"b\"])) == [\"a\", \"b\"]\n"},
 		"api": {"go.mod": "module api.example\n\ngo 1.27\n", "api/parser.go": "package api\n\nfunc Parse(body []byte) byte {\n\tif len(body) == 0 {\n\t\treturn 0\n\t}\n\treturn body[0]\n}\n",
@@ -227,7 +232,9 @@ func TestE2eUserTmpl13(t *testing.T) {
 		world.monday(ctx, t, 2)
 		requireTmplTold(t, job, []string{"pipeline/encode.py: encode and decode (a round trip)"}, "invalid property or missing regression: tests.test_encode/test_round_trip: it discarded 50 of 100 inputs, and fewer than one in ten may be",
 			"invalid property or missing regression: tests.test_encode/test_round_trip: it keeps no input that failed")
+		qualification.checkpoint(t, world.World)
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Property tests and fuzzing, 1 fix in "+pipeline), sdk.SidecarDecisionApprove)
+		world.delivers(pipeline, "Property tests and fuzzing: 1 fix")
 		run := world.result(ctx, t, installed[pipeline], 1)
 		fix := requireTmplDelivery(t, "the encoder's Monday", run, sidecar.ProgramTemplateDeliveryReady, "")
 		if changed := world.delivered(ctx, t, pipeline, fix); !maps.Equal(changed, map[string]string{"pipeline/encode.py": tmpl13Fixed, tmpl13File: fixed}) {
@@ -265,8 +272,7 @@ func TestE2eUserTmpl13(t *testing.T) {
 				}
 			}
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": "from pipeline.encode import", "target": "FuzzParser", "property": "test_round_trip"})
-		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, 0, slices.Concat(tmplApproved, tmplApproved, progApproval(tmplChecksRunner)), map[string]string{"source": "from pipeline.encode import", "target": "FuzzParser", "property": "test_round_trip"})
 		qualification.finish(t)
 	})
 }
@@ -277,6 +283,7 @@ func TestE2eUserTmpl13(t *testing.T) {
 // whatever its agent did and Dana answers.
 func TestE2eUserTmpl14(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-14", 3)
+	closing := closeTmpl(t, "TMPL-14", nil)
 	const (
 		web, api = "acme/web", "acme/api"
 		version  = "export const cartVersion = 3\n"
@@ -287,7 +294,7 @@ func TestE2eUserTmpl14(t *testing.T) {
 		used     = "deadcode finds no use of traceHook, but a linker directive enters it. Is it still used?"
 	)
 	rewritten := strings.NewReplacer("\t\"io/ioutil\"\n", "", "ioutil.ReadAll(", "io.ReadAll(").Replace(read)
-	withTmplWeeklyDeliveryWorld(t, "dana-sweep", map[string]map[string]string{
+	withTmplWeeklyDeliveryWorld(t, closing, "dana-sweep", map[string]map[string]string{
 		"web": {"package.json": "{\"name\":\"web\",\"private\":true}\n", "flags.json": "{\n  \"legacy-cart\": true,\n  \"new-total\": true\n}\n", "src/version.ts": version,
 			"src/flags.ts": "export const legacyCart = true // behind the flag legacy-cart\nexport const total = 1\n",
 			"src/cart.ts":  "import { total } from './flags'\nconsole.log(total)\n", "src/cart.test.ts": "import './cart'\ntest('adds up', () => {})\n"},
@@ -331,14 +338,18 @@ func TestE2eUserTmpl14(t *testing.T) {
 		if strings.Contains(job.told[0], "cartVersion") || strings.Contains(hooks.told[0], "traceHook") {
 			t.Fatalf("the agents were given what nothing outside the code speaks for:\n%s\n%s", job.told[0], hooks.told[0])
 		}
-		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Dead-code sweep, 1 fix in "+web), sdk.SidecarDecisionApprove)
-		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Dead-code sweep, 2 fixes in "+api), sdk.SidecarDecisionApprove)
+		// both wait on her phone before she answers either
+		sweep, legacyCalls := world.waiting(ctx, t, "Open pull request: Dead-code sweep, 1 fix in "+web), world.waiting(ctx, t, "Open pull request: Dead-code sweep, 2 fixes in "+api)
+		world.answer(ctx, t, sweep, sdk.SidecarDecisionApprove)
+		world.delivers(web, "Dead-code sweep: 1 fix")
 		run := world.result(ctx, t, installed[web], 1)
 		fix := requireTmplDelivery(t, "the web's Monday", run, sidecar.ProgramTemplateDeliveryReady, "")
 		if changed := world.delivered(ctx, t, web, fix); run.Fixed != 1 || run.Left != 1 || !maps.Equal(changed, map[string]string{"src/flags.ts": "export const total = 1\n"}) {
 			t.Fatalf("the web's sweep fixed %d, left %d and changes %q", run.Fixed, run.Left, changed)
 		}
 		requireTmplInstallSays(t, "the web's pull request", world.body(t, web, fix), "outside signal: `the flag legacy-cart was removed on ", " in "+removal[:12]+"`")
+		world.answer(ctx, t, legacyCalls, sdk.SidecarDecisionApprove)
+		world.delivers(api, "Dead-code sweep: 2 fixes")
 		swept := world.result(ctx, t, installed[api], 1)
 		calls := requireTmplDelivery(t, "the API's Monday", swept, sidecar.ProgramTemplateDeliveryReady, "")
 		if changed := world.delivered(ctx, t, api, calls); swept.Fixed != 2 || swept.Left != 1 || !maps.Equal(changed, map[string]string{"read.go": rewritten, "legacy.go": ""}) {
@@ -357,7 +368,9 @@ func TestE2eUserTmpl14(t *testing.T) {
 		hooks = weekly.work(api, &tmplWeeklyJob{fix: func(_ int, tree map[string]string) { delete(tree, "hook.go") }})
 		world.monday(ctx, t, 4)
 		requireTmplTold(t, job, []string{"cartVersion", "its owner said so"})
+		qualification.checkpoint(t, world.World)
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Dead-code sweep, 1 fix in "+web), sdk.SidecarDecisionApprove)
+		world.delivers(web, "Dead-code sweep: 1 fix")
 		fix = requireTmplDelivery(t, "the web's second Monday", world.result(ctx, t, installed[web], 2), sidecar.ProgramTemplateDeliveryReady, "")
 		if changed := world.delivered(ctx, t, web, fix); !maps.Equal(changed, map[string]string{"src/version.ts": ""}) {
 			t.Fatalf("the second sweep changes %q", changed)
@@ -366,8 +379,9 @@ func TestE2eUserTmpl14(t *testing.T) {
 		if swept = world.result(ctx, t, installed[api], 2); swept.Delivery != nil || swept.Fixed != 0 || swept.Left != 1 || len(hooks.told) != 0 || world.files(ctx, t, api)["hook.go"] != hook {
 			t.Fatalf("a function the linker enters came to %+v", swept)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"export": "legacyCart", "function": "traceHook", "flag": "legacy-cart", "question": remove})
-		qualification.checkpoint(t, world.World)
+		asks := progApproval(tmplChecksRunner)
+		world.unshown("export")
+		world.closes(ctx, t, 0, slices.Concat(tmplApproved, tmplApproved, asks, asks, asks), map[string]string{"export": "legacyCart", "function": "traceHook", "flag": "legacy-cart", "question": remove})
 		qualification.finish(t)
 	})
 }
@@ -384,7 +398,8 @@ func TestE2eUserTmpl14Engine(t *testing.T) {
 	)
 	proposed := strings.Replace(public, "pub fn", "#[deprecated = \"use the ledger's total\"]\npub fn", 1) + rest
 	qualification := qualifyUserReview(t, "TMPL-14 engine", 2)
-	withTmplWeeklyDeliveryWorld(t, "dana-sweep-api", map[string]map[string]string{"engine": {
+	closing := closeTmpl(t, "TMPL-14", nil)
+	withTmplWeeklyDeliveryWorld(t, closing, "dana-sweep-api", map[string]map[string]string{"engine": {
 		"Cargo.toml": "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2024\"\n", "Cargo.lock": "version = 4\n", "src/lib.rs": helper + public + rest,
 	}}, func(ctx context.Context, t testing.TB, world *tmplDeliveryWorld, weekly *tmplWeeklyWorld) {
 		installed, _ := world.install(ctx, t, "dead-code", repository)
@@ -404,15 +419,16 @@ func TestE2eUserTmpl14Engine(t *testing.T) {
 		if strings.Contains(job.told[0], "old_total") {
 			t.Fatalf("the agent was given a function others can import:\n%s", job.told[0])
 		}
+		qualification.checkpoint(t, world.World)
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Dead-code sweep, 1 fix in "+repository), sdk.SidecarDecisionApprove)
+		world.delivers(repository, "Dead-code sweep: 1 fix")
 		run := world.result(ctx, t, installed, 1)
 		delivery := requireTmplDelivery(t, "the engine's Monday", run, sidecar.ProgramTemplateDeliveryReady, "")
 		if changed := world.delivered(ctx, t, repository, delivery); run.Fixed != 1 || run.Left != 0 || run.Attempts != 2 || !maps.Equal(changed, map[string]string{"src/lib.rs": proposed}) {
 			t.Fatalf("the sweep fixed %d, left %d in %d attempts and changes %q", run.Fixed, run.Left, run.Attempts, changed)
 		}
 		requireTmplInstallSays(t, "the pull request", world.body(t, repository, delivery), "outside signal: `it is marked deprecated and has no callers`")
-		checkUserReviewPrivate(t, world.World, map[string]string{"function": "old_total", "helper": "round_old", "signal": "marked deprecated and has no callers"})
-		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, 0, slices.Concat(tmplApproved, progApproval(tmplChecksRunner)), map[string]string{"function": "old_total", "helper": "round_old", "signal": "marked deprecated and has no callers"})
 		qualification.finish(t)
 	})
 }

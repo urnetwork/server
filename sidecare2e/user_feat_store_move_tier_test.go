@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"math/rand/v2"
 	"os/exec"
 	"strings"
@@ -34,6 +35,9 @@ const (
 // The most repos one of these worlds' hosted stores holds.
 const featMoveRepoMaxCount = 100
 
+// What the session Dana keeps weighs, which no compression makes smaller.
+const featTierSessionByteCount = 8 << 20
+
 // Dana's network on a compute plan with its store hosted, its laptop a stock `ur` device with one repo, and the
 // ledger that charges for it.
 type featTierWorld struct {
@@ -44,6 +48,8 @@ type featTierWorld struct {
 	text    string
 	// The ledger's GB is the case's from its first hour on.
 	scaled bool
+	// what every hour so far cost
+	spent int64
 }
 
 // The ledger that charges for what the world's networks keep in the hosted store, by the count evs makes of it.
@@ -73,7 +79,7 @@ func newFeatTierWorld(ctx context.Context, t testing.TB, world *userVariantWorld
 	self.journey.repoId = self.journey.makeRepo(ctx, t, world.Laptop, privacy.Capture.CanaryText("the archive's name"))
 	self.clone = self.journey.clone(ctx, t, world.Laptop)
 	// text no compression makes smaller
-	source, content := rand.NewChaCha8([32]byte{76}), make([]byte, 8<<20)
+	source, content := rand.NewChaCha8([32]byte{76}), make([]byte, featTierSessionByteCount)
 	if _, err := source.Read(content); err != nil {
 		t.Fatal(err)
 	}
@@ -205,6 +211,7 @@ func (self *featTierWorld) hour(ctx context.Context, t testing.TB) (bytes int64,
 	self.tier.hour(ctx)
 	self.tier.bookNetworks(ctx, sidecar.Id(networkId))
 	after, _, _ := self.tier.charged(ctx, networkId)
+	self.spent += after - before
 	return bytes, after - before
 }
 
@@ -278,6 +285,59 @@ func configureFeatTierLedger(usage *sidecart3.EvsUsageRecorder) func(*WorldSetti
 	}
 }
 
+// Holds the close to what the wizard leaves: each commit once, in the order Dana made them and none that was refused,
+// at the one head the laptop's own store serves, her credits less what the hosted store's hours cost, and her notes.
+func (self *featTierWorld) arrangeClose(ctx context.Context, t testing.TB, closing *caseClose, creditNanoUsd int64, commits ...string) {
+	t.Helper()
+	laptop, network := self.Laptop, self.Network
+	fresh := self.journey.clone(ctx, t, laptop)
+	effects := closing.Effects()
+	for index, subject := range commits {
+		effects.Did("commit", fmt.Sprintf("%d %s", index+1, subject))
+	}
+	effects.Read("commit", func(ctx context.Context) ([]string, error) {
+		output, err := fresh.try(ctx, "log", "--reverse", "--format=%s")
+		made := []string{}
+		for subject := range strings.Lines(output) {
+			made = append(made, fmt.Sprintf("%d %s", len(made)+1, strings.TrimSpace(subject)))
+		}
+		return made, err
+	})
+	effects.Did("ref", "refs/heads/main at "+self.clone.head(ctx, t))
+	effects.Read("ref", func(ctx context.Context) ([]string, error) {
+		output, err := fresh.try(ctx, "ls-remote", "--refs", "origin")
+		refs := []string{}
+		for line := range strings.Lines(output) {
+			if commit, ref, found := strings.Cut(strings.TrimSpace(line), "\t"); found {
+				refs = append(refs, ref+" at "+commit)
+			}
+		}
+		return refs, err
+	})
+	ledger := closing.computeLedger(network)
+	ledger.Moves("credits "+network.Name, network.Name, creditNanoUsd)
+	ledger.Moves(computemodel.ComputeChargeKindStorage.String()+" "+network.Name, network.Name, -self.spent)
+	screens := closing.Screens()
+	screens.Reads(laptop.Name, "notes", func(ctx context.Context) (string, error) { return fresh.try(ctx, "show", "HEAD:notes.txt") })
+	screens.Says(laptop.Name, "notes", self.text)
+	screens.Reads(laptop.Name, "ur compute status", func(ctx context.Context) (string, error) { return laptop.run(ctx, "compute", "status") })
+	// what stays hosted keeps its month's price set aside, and the balance is what is left beside it
+	balance := creditNanoUsd - self.spent
+	if reserve := self.tier.reserve(ctx, network.NetworkId); reserve != nil {
+		balance -= reserve.AmountNanoUsd
+	}
+	screens.Says(laptop.Name, "ur compute status", "balance    "+sidecar.ComputeMoneyText(balance),
+		// her log is on her laptop now, so api takes a purchase from her own sign-in alone
+		"buy        open to this network's owner, who signs in for it")
+	// while the store was hosted, evs took at least the session that no compression made smaller
+	closing.expect(&caseNetwork{
+		network: network, gone: "the wizard took her files home, and only the laptop's `ur` reads its store",
+		draws: map[string]int64{sidecar.QuotaMeterEvs: featTierSessionByteCount},
+	})
+	closing.leaveOut("the store and its log ended on the laptop's `ur` alone, which verified them, and HOME-7's moves home are read from a second device",
+		sidecartest.CaseCheckRecord)
+}
+
 // Runs scenario over a network with creditNanoUsd bought and its files stored.
 func runFeatTierWizard(t *testing.T, name string, creditNanoUsd int64, scenario func(ctx context.Context, t testing.TB, world *featTierWorld)) {
 	run := newUserVariantRun(t, name, "default")
@@ -285,14 +345,18 @@ func runFeatTierWizard(t *testing.T, name string, creditNanoUsd int64, scenario 
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	closing := newCaseClose(t, name, nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		userVariantCleanup(t, model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
 		usage := sidecart3.NewEvsUsageRecorder(nil)
-		world := newUserVariantBase(t, featTierSettings(usage))
+		settings := featTierSettings(usage)
+		settings.Configure = append(settings.Configure, closing.join)
+		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
-		scenario(ctx, t, newFeatTierWorld(ctx, t, world, usage, run, git, privacy, creditNanoUsd))
+		wizard := newFeatTierWorld(ctx, t, world, usage, run, git, privacy, creditNanoUsd)
+		scenario(ctx, t, wizard)
 		if run.Chaos {
 			world.Laptop.Stop()
 			world.Laptop.Start(ctx, t)
@@ -300,6 +364,8 @@ func runFeatTierWizard(t *testing.T, name string, creditNanoUsd int64, scenario 
 			run.AddFaults(1)
 		}
 		privacy.Check(ctx, t)
+		wizard.arrangeClose(ctx, t, closing, creditNanoUsd, "Keep the session", "Go on with the notes", "Go on with the notes")
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }

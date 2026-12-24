@@ -19,6 +19,7 @@ import (
 // on her phone, one approval lifts that agent's day alone, and the laptop still knows it after its daemon restarts.
 func TestE2eUserPay4Laptop(t *testing.T) {
 	run := readUserPayRun(t, "PAY-4", 3)
+	closing := newCaseClose(t, "PAY-4", nil)
 	binary, clientSettings, domain := userPayNativeHosts(t, "PAY-4's laptop")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserPayDoorsWorld(clientSettings, domain)(t)
@@ -135,6 +136,17 @@ func TestE2eUserPay4Laptop(t *testing.T) {
 		laptop.restart(ctx)
 		requireUserPay4Budgets(ctx, laptop, want)
 		requireComputeBudgetRaiseCount(ctx, t, world.env, networkId, 1)
+
+		// Nobody bought or spent anything: the raise lifts a limit alone.
+		note := closing.tierNote(ctx, t, team.WorldNetwork)
+		// the phone is the Team's first device
+		note.versions[0].deviceName = "phone"
+		closing.expectWallets(ctx, t, &payWallet{
+			network: team.WorldNetwork, files: []*caseRepoFile{note}, statements: []string{"repo_create(directory) by phone", "sidecar_admit by phone", "repo_create by phone", "repo_grant by phone"},
+			others: map[sidecar.Id]string{phone.Identity().SidecarId: "phone", laptop.deviceId(): "terminal"},
+			status: func(ctx context.Context) (string, error) { return laptop.compute(ctx, "status"), nil },
+		})
+		closing.finish(ctx, t)
 	})
 	run.qualify(t, nil, false)
 }

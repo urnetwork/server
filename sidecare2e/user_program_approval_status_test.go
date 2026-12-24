@@ -21,9 +21,10 @@ import (
 )
 
 // The same verified phone observes Working, Waiting for its exact approval,
-// and Idle for both a declined and an approved attempt at a real shared edit.
+// and Idle for both a declined and an approved attempt at a real shared edit. With chaos evs's answer is lost once: to the
+// first word of the declined approval in the vault, or to the approved edit.
 func TestE2eUserProg3HostedApprovalStatus(t *testing.T) {
-	reportUserCase(t, "PROG-3", userVariantHosted)
+	run := newUserVariantRun(t, "PROG-3", userVariantHosted)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const sharedPath = "AGENTS.md"
@@ -160,8 +161,9 @@ func TestE2eUserProg3HostedApprovalStatus(t *testing.T) {
 			return signed.Version
 		}
 
-		for _, decision := range []string{sdk.SidecarDecisionDeny, sdk.SidecarDecisionApprove} {
+		for index, decision := range []string{sdk.SidecarDecisionDeny, sdk.SidecarDecisionApprove} {
 			func() {
+				over := run.Disturb(t, world, uint64(index), 2, userLostPush(1, []sidecar.Id{vaultId, sharedRepo.RepoId()}[index]))
 				agentName := "migration-approval-" + decision
 				prompt := "Update the shared migration checklist for the " + decision + " attempt."
 				stall := computetest.NewScriptedStall(0)
@@ -264,11 +266,13 @@ func TestE2eUserProg3HostedApprovalStatus(t *testing.T) {
 				} else {
 					checkFile(after, seed.PathVersion+1)
 				}
+				over()
 			}()
 		}
 		if model.Remaining() != 0 || len(model.Calls()) != 6 {
 			t.Fatal("the native Harness did not consume both gated tool outcomes")
 		}
+		run.Complete()
 	})
 }
 

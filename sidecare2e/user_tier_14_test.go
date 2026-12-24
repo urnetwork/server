@@ -140,6 +140,7 @@ func tier14Request(t *testing.T, harness string, file string, model string) []by
 // bought or spent.
 func TestE2eUserTier14Open(t *testing.T) {
 	run := readTierRun(t, "TIER-14")
+	closing := newCaseClose(t, "TIER-14", nil)
 	executable := buildUserGatewayUr(t)
 	requests := map[string][]byte{
 		conformance.HarnessCodex:      tier14Request(t, conformance.HarnessCodex, "02-quota.json", directFixtureModel),
@@ -149,6 +150,8 @@ func TestE2eUserTier14Open(t *testing.T) {
 		t := world.t
 		dana := world.addCallersWithFunding(ctx, "dana-tier-14", 1, 0)[0]
 		networkId := dana.device.Sidecar().Identity().NetworkId
+		// while a plan still stores for her
+		note := closing.tierNote(ctx, t, dana.network)
 		world.endFixturePlan(ctx, networkId)
 		if err := dana.InstallOnDevice(); err != nil {
 			t.Fatal(err)
@@ -229,6 +232,9 @@ func TestE2eUserTier14Open(t *testing.T) {
 		if findings := world.serviceLog.Scan(); len(findings) != 0 {
 			t.Fatalf("a refused call leaked %v", findings)
 		}
+		closing.plantPayWords("Summarize the README.", "Read the fixture notes.")
+		closing.expectWallets(ctx, t, paySoloWallet(dana.network, note, 0, 0, nil))
+		closing.finish(ctx, t)
 		run.completed = true
 	})
 	run.report(t)

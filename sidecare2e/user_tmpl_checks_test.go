@@ -56,7 +56,8 @@ func tmplChecksConclusions(jobs map[string]*computetest.FakeGitCiJobRun) map[str
 // her host does a red one keep a change from merging. Mutation testing notes until the team writes the line that makes it hold.
 func TestE2eUserTmpl6Notes(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-6 notes", 3)
-	withTmplChecksWorld(t, "dana-gate", map[string]map[string]string{"web": tmplChecksWeb()}, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+	closing := closeTmpl(t, "TMPL-6", nil)
+	runTmplChecksClosed(t, closing, "dana-gate", map[string]map[string]string{"web": tmplChecksWeb()}, false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		const repository = "acme/web"
 		guardrails, _ := world.install(ctx, t, "guardrails", repository)
 		world.install(ctx, t, "ci-gate", repository)
@@ -150,6 +151,7 @@ func TestE2eUserTmpl6Notes(t *testing.T) {
 			return tree, nil
 		}
 		pushes, pulls := len(world.git.Pushes()), tmplChecksPulls(t, world, repository)
+		qualification.checkpoint(t, world.World)
 		world.runDue(ctx, t, tmplChecksTrigger, 3)
 		world.awaitOutcome(ctx, t, guardrails.Program, sidecar.ProgramScheduleCompleted)
 		if after := tmplChecksPulls(t, world, repository); len(world.git.Pushes()) != pushes || !slices.Equal(after, pulls) || !slices.Equal(requires(), []string{"ur-gate"}) {
@@ -159,8 +161,8 @@ func TestE2eUserTmpl6Notes(t *testing.T) {
 		if !strings.Contains(shown, "TypeScript and JavaScript/Biome/biome-check  findings  2 fixed, 0 left") {
 			t.Fatalf("ur program checks shows:\n%s", shown)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "repository": repository, "finding": "Unexpected any. Specify", "setting": hold})
-		qualification.checkpoint(t, world.World)
+		world.unshown("setting")
+		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, 3), map[string]string{"source": tmplChecksCanary, "repository": repository, "finding": "Unexpected any. Specify", "setting": hold})
 		qualification.finish(t)
 	})
 }
@@ -192,11 +194,12 @@ func tmplChecksKeys(checks []sidecar.ProgramTemplateCheck) map[string]bool {
 // lockfile's ends the install and a scheduled run before it does anything, and nothing is pushed. No tool calls home.
 func TestE2eUserTmpl7Pins(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-7 pins", 2)
+	closing := closeTmpl(t, "TMPL-7", nil)
 	repositories := map[string]map[string]string{"web": tmplChecksWeb(), "engine": {
 		"Cargo.toml": "[package]\nname = \"engine\"\n", "Cargo.lock": "version = 4\n",
 		"src/lib.rs": "// " + tmplChecksCanary + "\npub fn double(value: u32) -> u32 {\n    value * 2\n}\n\n#[test]\nfn doubles() {}\n",
 	}}
-	withTmplChecksWorld(t, "dana-pins", repositories, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+	runTmplChecksClosed(t, closing, "dana-pins", repositories, false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		preview := world.preview(t, "guardrails", "acme/web")
 		index := slices.IndexFunc(preview.Checks, func(check sidecar.ProgramTemplateCheck) bool { return check.Tool == "Biome" })
 		if index < 0 {
@@ -260,6 +263,7 @@ func TestE2eUserTmpl7Pins(t *testing.T) {
 
 		// the eval suite's Vitest starts with the template's env file; the proxy sees nobody but the git host
 		guarded := len(world.host.ran("acme/web", "install"))
+		qualification.checkpoint(t, world.World)
 		_, evals := world.install(ctx, t, "evals", "acme/web")
 		env := map[string]string{}
 		for line := range strings.Lines(world.files(ctx, t, "acme/web")[".ur/evals/env"]) {
@@ -288,8 +292,9 @@ func TestE2eUserTmpl7Pins(t *testing.T) {
 		if strangers := world.host.strangers(); len(strangers) != 2 || !strings.HasPrefix(strangers[0], "telemetry.biome.example") || !strings.HasPrefix(strangers[1], "telemetry.vite.example") {
 			t.Fatalf("with no switches the proxy saw %v", strangers)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "repository": "acme/engine", "finding": "Unexpected any. Specify", "command": "cargo clippy --locked"})
-		qualification.checkpoint(t, world.World)
+		world.unshown("finding")
+		closing.settings.Privacy.UnshownKindReasons["command"] = "a check's command stands in the template's CI job, on the git host"
+		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, 4), map[string]string{"source": tmplChecksCanary, "repository": "acme/engine", "finding": "Unexpected any. Specify", "command": "cargo clippy --locked"})
 		qualification.finish(t)
 	})
 }
@@ -309,7 +314,8 @@ func tmplChecksPipeline() map[string]string {
 // failed attempt, three at most, with what is left of its budget. Without uv nothing is attempted, and the run says why it stopped.
 func TestE2eUserTmpl8Attempts(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-8 attempts", 3)
-	withTmplChecksWorld(t, "dana-agent", map[string]map[string]string{"pipeline": tmplChecksPipeline(), "lab": tmplChecksPipeline()}, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+	closing := closeTmpl(t, "TMPL-8", nil)
+	runTmplChecksClosed(t, closing, "dana-agent", map[string]map[string]string{"pipeline": tmplChecksPipeline(), "lab": tmplChecksPipeline()}, false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		const repository, file = "acme/pipeline", "encode/queue.py"
 		result, preview := world.install(ctx, t, "guardrails", repository)
 		if result.Findings != 1 {
@@ -426,10 +432,11 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 			t.Fatal("a run with no uv pushed something")
 		}
 		without(false)
+		qualification.checkpoint(t, world.World)
 		request, gate = world.again(ctx, t, "ci-gate", repository)
 		world.finish(ctx, t, request, gate)
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "repository": repository, "finding": "is assigned to but never used", "reason": "isn't installed in"})
-		qualification.checkpoint(t, world.World)
+		world.unshown("finding")
+		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, 3), map[string]string{"source": tmplChecksCanary, "repository": repository, "finding": "is assigned to but never used", "reason": "isn't installed in"})
 		qualification.finish(t)
 	})
 }
@@ -475,9 +482,10 @@ func tmplChecksCritic(first, count int) string {
 // the terminal starts it again.
 func TestE2eUserTmpl9Marks(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-9 marks", 3)
+	closing := closeTmpl(t, "TMPL-9", nil)
 	files := map[string]string{"go.mod": "module acme.example/api\n\ngo 1.27\n", "gates.go": tmplChecksCritic(1, 20), ".golangci.yml": tmplChecksGolangci,
 		"api_test.go": "package api\n\nimport \"testing\"\n\nfunc TestGates(t *testing.T) {}\n"}
-	withTmplChecksWorld(t, "dana-marks", map[string]map[string]string{"api": files}, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+	runTmplChecksClosed(t, closing, "dana-marks", map[string]map[string]string{"api": files}, false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		const repository, rule = "acme/api", "Go/golangci-lint/gocritic"
 		result, _ := world.install(ctx, t, "guardrails", repository)
 		// the agent simplifies whatever its failure names, and Dana takes the private result to main herself
@@ -581,6 +589,7 @@ func TestE2eUserTmpl9Marks(t *testing.T) {
 		if _, critic := row(); !critic.Health.Paused {
 			t.Fatal("the refused resume took effect")
 		}
+		qualification.checkpoint(t, world.World)
 		if said := world.laptop.confirm(t, ctx, "Start "+rule+" again? Its marks stay.", "y", "program", "checks", "guardrails", "--resume=gocritic"); !strings.Contains(said, rule+" runs again.") {
 			t.Fatalf("the resume said %s", said)
 		}
@@ -596,8 +605,7 @@ func TestE2eUserTmpl9Marks(t *testing.T) {
 		if _, critic := row(); critic.Health.Reported != 25 || critic.Health.NotUseful != 3 {
 			t.Fatalf("after four runs: %+v", critic.Health)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"finding": "boolExprSimplify", "rule": rule, "mark": "not_useful", "file": "gates.go"})
-		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, 0, tmplApproved, map[string]string{"finding": "boolExprSimplify", "rule": rule, "mark": "not_useful", "file": "gates.go"})
 		qualification.finish(t)
 	})
 }
@@ -780,12 +788,13 @@ func guardTmplRepository(ctx context.Context, t testing.TB, world *tmplChecksWor
 // only what a change adds, an export nothing uses among it. The record never grows and can't be removed.
 func TestE2eUserTmpl10Guardrails(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-10 guardrails", 2)
+	closing := closeTmpl(t, "TMPL-10", nil)
 	guarded := tmplChecksGuardedRepositories()
 	repositories := map[string]map[string]string{}
 	for _, row := range guarded {
 		repositories[row.name] = row.files
 	}
-	withTmplChecksWorld(t, "dana-guard", repositories, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+	runTmplChecksClosed(t, closing, "dana-guard", repositories, false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		const baseline = ".ur/guardrails/baseline.json"
 		programs := map[string]sidecar.Id{}
 		for i, row := range guarded {
@@ -843,6 +852,7 @@ func TestE2eUserTmpl10Guardrails(t *testing.T) {
 			return tree, nil
 		}
 		pushes := len(world.git.Pushes())
+		qualification.checkpoint(t, world.World)
 		world.runDue(ctx, t, tmplChecksTrigger, len(guarded))
 		for _, row := range guarded {
 			world.awaitOutcome(ctx, t, programs["acme/"+row.name], sidecar.ProgramScheduleCompleted)
@@ -872,9 +882,13 @@ func TestE2eUserTmpl10Guardrails(t *testing.T) {
 			if !slices.ContainsFunc(world.host.ran(repository, "run"), func(command *tmplChecksCommand) bool { return command.Check.Whole && command.Check.Tool == row.suite }) {
 				t.Fatalf("the run on %s never ran %s", repository, row.suite)
 			}
+			// the page of each program names what its run was sent back for
+			if last := world.checks(t, programs[repository]).Last; last == nil || last.Attempts != 2 || !strings.Contains(strings.Join(last.Refusals, "\n"), "Refused: your change") {
+				t.Fatalf("the laptop shows the run on %s as %+v", repository, last)
+			}
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "repository": "acme/engine", "finding": "This expression contains a magic number", "refusal": "Refused: your change"})
-		qualification.checkpoint(t, world.World)
+		world.unshown("finding")
+		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, len(guarded)), map[string]string{"source": tmplChecksCanary, "repository": "acme/engine", "finding": "This expression contains a magic number", "refusal": "Refused: your change"})
 		qualification.finish(t)
 	})
 }

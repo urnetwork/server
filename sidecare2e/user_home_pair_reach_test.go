@@ -253,7 +253,7 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 		}
 
 		agentId := ""
-		awaitHome2Reach(ctx, t, islands, "the paired phone reaches the laptop's bot", func(ctx context.Context) error {
+		reached := func(context.Context) error {
 			entry := listed()
 			if entry == nil {
 				return errors.New("its list does not name the laptop")
@@ -264,8 +264,16 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 			}
 			agentId = entry.Agents[at].Id.String()
 			return nil
-		})
+		}
+		awaitHome2Reach(ctx, t, islands, "the paired phone reaches the laptop's bot", reached)
 		device.manage(ctx, t, agentId)
+		if run.Chaos {
+			// the phone loses its network and gets it back while Sam has the bot open there
+			world.Ingress.SetOffline(userVariantPhone, true)
+			world.Ingress.SetOffline(userVariantPhone, false)
+			awaitHome2Reach(ctx, t, islands, "the phone reaches the laptop's bot after its network came back", reached)
+			run.AddFaults(1)
+		}
 		if err := view.Steer(agentId, home2Steer); err != nil {
 			t.Fatalf("steer the laptop's bot from the phone: %v\n%s", err, laptop.recentLogs())
 		}

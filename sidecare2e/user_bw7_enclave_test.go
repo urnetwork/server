@@ -31,7 +31,7 @@ func TestE2eUserBw7Enclave(t *testing.T) {
 		t.Skip("a Community network's enclave holds its store, and is its one receiver by that and not by a designation")
 	}
 	const name, blocked, welcome = "studio-mail", "ada", "noor"
-	qualification := readUserToolQualification(t, "BW-7", userVariantHosted)
+	qualification := newUserVariantRun(t, "BW-7", userVariantHosted)
 	settings := newUserEncSettings("studio")
 	closing := newCaseClose(t, "BW-7", nil)
 	closing.leaveOut(userEncLetterMoney, sidecartest.CaseCheckMoney)
@@ -152,6 +152,8 @@ func TestE2eUserBw7Enclave(t *testing.T) {
 			t.Errorf("the enclave answered mail of %s %q", blocked, answer.Reply)
 		}
 
+		userEncRestartVaults(t, world.World, qualification)
+
 		// Also: it runs again as another incarnation, with a disk of its own.
 		if stopped := desk.cli.converse(ctx, []userFlAnswer{{question: "Stop " + name, reply: "y"}}, "enclave", "stop", name); stopped.err != nil {
 			t.Fatalf("stop the indexer: %v\n%s", stopped.err, stopped.output)
@@ -182,7 +184,7 @@ func TestE2eUserBw7Enclave(t *testing.T) {
 
 		userEncShowed(closing, "Cleo's phone", "history", card, map[string]string{"blocked sender": card})
 		world.finishClose(ctx, t, closing, made...)
-		qualification.hold()
+		qualification.Complete()
 	})
 }
 
@@ -201,13 +203,11 @@ func openBw7StudioHome(ctx context.Context, t testing.TB, world *userEncWorld, s
 	home.Handset = home.openApp(ctx, t, "phone", sdk.SidecarHostClassIos, false)
 	home.Phone = home.Handset.userSdkPhone
 	userFindAdmitPhone(ctx, t, cleo.laptop, home.Handset.app)
-	vault, err := cleo.laptop.Sidecar().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
-		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &cleo.member.MemberId, Confirmed: true,
-	})
+	vaultId, err := createDeviceMemberVault(ctx, cleo.laptop.Sidecar(), cleo.member.MemberId)
 	if err != nil {
 		t.Fatalf("create Cleo's vault: %v", err)
 	}
-	if _, err := worldKeysAwaitGeneration(ctx, cleo.laptop, vault.RepoId(), 1, defaultWorldKeysSettings()); err != nil {
+	if _, err := worldKeysAwaitGeneration(ctx, cleo.laptop, vaultId, 1, defaultWorldKeysSettings()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := home.Handset.app.Core().ConfigFollower().Client().WaitFor(ctx, cleo.laptop.Follower().Client().Pin().GetVersion()); err != nil {

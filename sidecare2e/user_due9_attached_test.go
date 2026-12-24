@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,8 +19,8 @@ import (
 )
 
 // Opens Dana's laptop with a Claude session at rest on it, and sidecar's own
-// Harness, whose runs alone go by the case's clock.
-func withDue9AttachedDesk(t *testing.T, run func(testing.TB, context.Context, *due6Desk, *userPar12Runs, *userPar12Session)) {
+// Harness, whose runs alone go by the case's clock. The desk ends the case with closing.
+func withDue9AttachedDesk(t *testing.T, closing *caseClose, run func(testing.TB, context.Context, *due6Desk, *userPar12Runs, *userPar12Session)) {
 	t.Helper()
 	settings := defaultDue6Settings(due6Model("due-strong", sidecar.HarnessStrengthStrong, nil))
 	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: settings.Models})
@@ -50,6 +51,7 @@ func withDue9AttachedDesk(t *testing.T, run func(testing.TB, context.Context, *d
 		desk.harness.SetHost(userBotFileWorkspace(desk.folder))
 		desk.startDaemon(ctx, t, par.cli.executable)
 		claude, closeClaude := par.open(ctx, t, 73, &userPar12Harness{binary: "claude", client: "claude-code", version: "2.1.334", project: "notes"})
+		closeClaude = sync.OnceFunc(closeClaude)
 		defer closeClaude()
 		// the turn she had it do is over
 		claude.show(ctx, t, true)
@@ -57,6 +59,12 @@ func withDue9AttachedDesk(t *testing.T, run func(testing.TB, context.Context, *d
 		if left := model.Remaining(); left != 0 {
 			t.Errorf("the case left %d of its scripted answers unused", left)
 		}
+		closeClaude()
+		// the phone's list holds both tasks as the person last sees them
+		userAttach8Shows(t, par, closing, "the session's tasks", "withdrawn", "The soup has its price.")
+		closing.Screens().Says(thrCloseLaptop, dueCardView, "first pass and 0 of 2 later items · 2 left for later")
+		closing.Plant(closing.currentCapture(), "a task's answer", "The soup has its price.")
+		closing.finish(ctx, t)
 	})
 }
 

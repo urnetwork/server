@@ -121,7 +121,8 @@ func (self *userHumanWorld) endCase(ctx context.Context, t testing.TB) {
 	statements := slices.Concat([]string{"sidecar_admit by laptop"}, lostVaultStatements(ctx, t, client, laptop.MemberId, names),
 		[]string{"key_register by phone", "repo_create(secret) by laptop"}, self.statements)
 	// the epoch file holds its key's public half on purpose, to seal new records while the phone is locked
-	if err := closing.currentCapture().ExpectCredential("spool_public_key", sidecartest.PrivacyClassStore, "/ingest/spool-epoch/"); err != nil {
+	epochs := fmt.Sprintf("%s net/%s/ingest/spool-epoch/", self.phone.settings.StateDir, self.network.NetworkId)
+	if err := closing.currentCapture().ExpectCredential("spool_public_key", sidecartest.PrivacyClassStore, epochs); err != nil {
 		t.Fatal(err)
 	}
 	closing.expect(&caseNetwork{

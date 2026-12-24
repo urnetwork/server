@@ -19,12 +19,14 @@ import (
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
+	computemodel "github.com/urnetwork/sidecar/model"
 )
 
 // A tagged runner and a scoped Team OAuth client cannot use the Owner's code.
 // The Owner's second device reads both lots and both charges after a refund.
 func TestE2eUserPay2MockCampaignRefundProvenance(t *testing.T) {
 	run := readUserPayRun(t, "PAY-2", 1)
+	closing := newPayStripeClose(t, "PAY-2")
 	requireLoopbackOnly(t, "the campaign and refund fixture")
 	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
@@ -37,6 +39,7 @@ func TestE2eUserPay2MockCampaignRefundProvenance(t *testing.T) {
 		if err != nil {
 			t.Fatalf("enroll the billing Team: %v", err)
 		}
+		note := closing.tierNote(ctx, t, team.WorldNetwork)
 		device, readerDevice := team.Owner.Devices()[0], team.Owner.Devices()[1]
 		if device.Sidecar().Identity().SidecarId == readerDevice.Sidecar().Identity().SidecarId {
 			t.Fatal("the billing reader needs a separate enrolled device")
@@ -255,6 +258,12 @@ func TestE2eUserPay2MockCampaignRefundProvenance(t *testing.T) {
 			}
 			delete(chargeIdAmounts, charge.ChargeId)
 		}
+		closing.expectWallets(ctx, t, &payWallet{
+			network: team.WorldNetwork, credited: purchasedAmount + promotionAmount, givenBack: paidRemaining, files: []*caseRepoFile{note},
+			kindSpent:  map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: paidSpend + promotionSpend},
+			statements: []string{"sidecar_admit", "repo_create(directory)", "repo_create", "repo_grant", "sidecar_admit"},
+		})
+		closing.finish(ctx, t)
 	})
 	run.qualify(t, childOutput, ranChild)
 }

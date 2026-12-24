@@ -168,7 +168,7 @@ func thr1StaysOpen(ctx context.Context, t testing.TB, desk *due6Desk, question s
 	}
 	laptop.await(ctx, t, desk, "the open question", waits)
 	phone.await(ctx, t, desk, "the open question", waits)
-	if shown := desk.thrUr(ctx, t, "", "threads"); !strings.Contains(shown, question) {
+	if shown := desk.ur(ctx, t, "", "threads"); !strings.Contains(shown, question) {
 		t.Errorf("ur threads lists no %q in\n%s", question, shown)
 	}
 
@@ -525,7 +525,7 @@ func thr2FalseFiling(ctx context.Context, t testing.TB, desk *due6Desk, sam *thr
 	row := thr2Row(ctx, t, desk, sam, run, 1, flourish)
 	run.await(ctx, t, sidecar.HarnessEventAgentSettled, 1)
 	calls, since := len(desk.model.Calls()), desk.clock.Now()
-	if shown := desk.thrUr(ctx, t, "yes", "threads", "drop", row.Id, "--not-a-question"); !strings.Contains(shown, "not a question") {
+	if shown := desk.ur(ctx, t, "yes", "threads", "drop", row.Id, "--not-a-question"); !strings.Contains(shown, "not a question") {
 		t.Errorf("ur threads drop shows\n%s", shown)
 	}
 	sam.await(ctx, t, desk, "the false question dropped", func(review *sidecar.ThreadReview) bool {
@@ -644,7 +644,7 @@ func (self *due6Run) thr3Left(ctx context.Context, t testing.TB, turn int) []*si
 func thr3Checked(ctx context.Context, t testing.TB, desk *due6Desk, dana *thrReviewer, flake string) {
 	t.Helper()
 	mentor := due6ModelName("thr-mentor")
-	if shown := desk.thrUr(ctx, t, "y", "harness", "mentor", mentor, "--agent=flake"); !strings.Contains(shown, "Send the run transcript to") {
+	if shown := desk.ur(ctx, t, "y", "harness", "mentor", mentor, "--agent=flake"); !strings.Contains(shown, "Send the run transcript to") {
 		t.Fatalf("ur harness mentor shows\n%s", shown)
 	}
 	run := desk.agent(t, "flake", due6ModelName("thr-strong"))
@@ -907,7 +907,7 @@ func TestE2eUserThr5(t *testing.T) {
 		desk.clock.moveTo(desk.start)
 		// the independent reviewer a launched agent has unless its person says otherwise is IREV's to test, and its call
 		// would take the answer scripted for the agent that launched it
-		if shown := desk.thrUr(ctx, t, "y", "harness", "reviewer", "none"); !strings.Contains(shown, "Turn off independent review for unattended runs?") {
+		if shown := desk.ur(ctx, t, "y", "harness", "reviewer", "none"); !strings.Contains(shown, "Turn off independent review for unattended runs?") {
 			t.Fatalf("ur harness reviewer none asked\n%s", shown)
 		}
 		if chosen, err := desk.core.HarnessReviewers(ctx); err != nil || chosen.Default.On {
@@ -1028,7 +1028,7 @@ func thr5Leftovers(ctx context.Context, t testing.TB, desk *due6Desk) {
 		return laptop.await(ctx, t, desk, what, holds), phone.await(ctx, t, desk, what, holds)
 	}
 	shows("what the stop left")
-	shown := desk.thrUr(ctx, t, "", "threads")
+	shown := desk.ur(ctx, t, "", "threads")
 	for _, title := range open {
 		if !strings.Contains(shown, title) {
 			t.Errorf("ur threads lists no %q in\n%s", title, shown)

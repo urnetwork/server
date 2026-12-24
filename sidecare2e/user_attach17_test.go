@@ -48,8 +48,7 @@ const (
 
 // See the file's comment.
 func TestE2eUserAttach17(t *testing.T) {
-	run := readUserCacheQualification(t, "ATTACH-17")
-	t.Cleanup(func() { run.report(t) })
+	run := newUserVariantRun(t, "ATTACH-17", "default")
 	page := os.Getenv("UR_ATTACH17_VERIFIER")
 	if page == "" {
 		t.Skip("not run: requires a program built for a page, sidecar/sidecartest/cmd/attestverify as js/wasm, in UR_ATTACH17_VERIFIER")
@@ -64,7 +63,7 @@ func TestE2eUserAttach17(t *testing.T) {
 	bench.readsDamaged(ctx, t)
 	// 2.
 	attach17Modules(t)
-	if run != nil && run.chaos {
+	if run.Chaos {
 		// the page is closed before its verifier answers, and opened again
 		stopped := bench.pageCommand(ctx, t, page, bench.collateral.all())
 		if err := stopped.Start(); err != nil {
@@ -74,12 +73,12 @@ func TestE2eUserAttach17(t *testing.T) {
 			t.Fatal(err)
 		}
 		stopped.Wait()
-		run.faults++
+		run.AddFaults(1)
 	}
 	bench.readsInAPage(ctx, t, page)
 	// 3.
 	attach17Sizes(t)
-	run.finish()
+	run.Complete()
 }
 
 // One report as a device reads it, and what the native verifier answered.

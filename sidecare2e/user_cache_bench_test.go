@@ -41,8 +41,8 @@ const (
 // that run used prices her second.
 func TestE2eUserCache5(t *testing.T) {
 	requireUserSdkFixture(t)
-	run := readUserCacheQualification(t, "CACHE-5")
-	t.Cleanup(func() { run.report(t) })
+	run := newUserVariantRun(t, "CACHE-5", "default")
+	closing := newCaseClose(t, "CACHE-5", nil)
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -160,6 +160,7 @@ func TestE2eUserCache5(t *testing.T) {
 		// she saves a program and runs it on that seller. The run and its program have no history, so its record says what
 		// it should cost at the bench's rate for code
 		program := dana.save(t, ctx, listed.TaskPlacement)
+		seller.busy(run, 2)
 		placed, observed := dana.runProgram(t, ctx, program)
 		userCache5RequirePlacement(t, "Dana's first run", placed, sidecar.InferPlacementFromBench, rates[userPolicyTee], &sidecar.InferUsage{
 			InputTokens: userCache5TaskInput, OutputTokens: userCache5TaskOutput})
@@ -177,19 +178,34 @@ func TestE2eUserCache5(t *testing.T) {
 		if second.TaskPlacement != userCache5OtherModel {
 			t.Fatalf("a code task is cheapest on %q, want %s at her first run's share", second.TaskPlacement, userCache5OtherModel)
 		}
-		run.finish()
+		seller.requireAskedAgain(t, run)
+		// neither seller takes credits: the bench's runs and Dana's cost their networks nothing here. Each of the bench's runs
+		// is an agent of its own, and Dana's two are her one program's
+		wallets := []*payWallet{}
+		for _, person := range []struct {
+			device     *userCache5Device
+			agentCount int
+		}{{bench, bench.runs}, {dana, 1}} {
+			wallet := paySoloWallet(person.device.network, closing.tierNote(ctx, t, person.device.network), directFixtureFunding, 0, nil)
+			wallet.statements = slices.Concat([]string{"repo_create(agents)"}, slices.Repeat([]string{"repo_create(agent)"}, person.agentCount), wallet.statements)
+			wallets = append(wallets, wallet)
+		}
+		closing.expectWallets(ctx, t, wallets...)
+		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 
 // A device whose Harness runs on the two sellers.
 type userCache5Device struct {
-	seller *userCacheSeller
-	caller *directComputeCaller
-	core   *sidecar.Sidecar
-	host   *sidecar.Harness
-	app    *sdk.Sidecar
-	view   *sdk.SidecarHarness
-	record *sidecar.SidecarRecord
+	network *WorldNetwork
+	seller  *userCacheSeller
+	caller  *directComputeCaller
+	core    *sidecar.Sidecar
+	host    *sidecar.Harness
+	app     *sdk.Sidecar
+	view    *sdk.SidecarHarness
+	record  *sidecar.SidecarRecord
 	// its member's vault
 	vaultId sidecar.Id
 	runs    int
@@ -213,7 +229,7 @@ func newUserCache5Device(t testing.TB, ctx context.Context, world *directCompute
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &userCache5Device{seller: seller, caller: network.callers[0], core: core, host: harness, app: app, view: view, record: network.records[0], vaultId: network.vaultId}
+	return &userCache5Device{network: network.WorldNetwork, seller: seller, caller: network.callers[0], core: core, host: harness, app: app, view: view, record: network.records[0], vaultId: network.vaultId}
 }
 
 // The program methods ur daemon serves the app, over running's own programs and runs.

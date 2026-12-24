@@ -14,6 +14,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
+	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/work"
@@ -24,6 +25,7 @@ import (
 // synthetic running rate supplies the floor for the real suspension worker.
 func TestE2eUserPay3TeamNotices(t *testing.T) {
 	run := readUserPayRun(t, "PAY-3", 1)
+	closing := newPayStripeClose(t, "PAY-3")
 	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		mailbox := &pay3BillingMailbox{}
@@ -58,6 +60,7 @@ func TestE2eUserPay3TeamNotices(t *testing.T) {
 		if err != nil {
 			t.Fatalf("enroll the Team: %v", err)
 		}
+		note := closing.tierNote(ctx, t, team.WorldNetwork)
 		firstMember := addUserPay6Member(ctx, t, team, "pay3-notice-first-member", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
 		secondMember := addUserPay6Member(ctx, t, team, "pay3-notice-second-member", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
 		billing := addUserPay6Member(ctx, t, team, "pay3-notice-billing", bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN, 1)
@@ -255,6 +258,14 @@ func TestE2eUserPay3TeamNotices(t *testing.T) {
 		world.checkCharge(intentId, recoveryBalance, 0)
 		observeTransition(sidecar.ComputeAccountStateActive, recoveryBalance)
 		requireEmptyMail()
+		closing.expectWallets(ctx, t, &payWallet{
+			network: team.WorldNetwork, credited: initialBalance + recoveryBalance, files: []*caseRepoFile{note},
+			kindSpent: map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: initialBalance},
+			statements: []string{"repo_create(directory)", "repo_create", "repo_grant", "member_admit", "sidecar_admit", "member_admit", "sidecar_admit",
+				"member_admit", "sidecar_admit"},
+			says: []string{"state      " + string(sidecar.ComputeAccountStateActive)},
+		})
+		closing.finish(ctx, t)
 	})
 	run.qualify(t, childOutput, ranChild)
 	t.Log("the devices of the Owner, Billing Admin and two ordinary members observed each wallet transition once. The Owner and Billing Admin each received one email per billing notice")

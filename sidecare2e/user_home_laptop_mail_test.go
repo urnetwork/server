@@ -31,6 +31,8 @@ func TestE2eUserHome1ReceivesMail(t *testing.T) {
 		laptop := home.open(t, userHome9Laptop, sdk.SidecarHostClassDesktop, true)
 		home.receiveOn(t, laptop)
 		home.route(t, home.Address)
+		// with chaos the edge her laptop listens on starts again before the letter comes
+		restartBwEdge(t, run, home.World)
 		letter := home.shopWrites(t, "the letter", home.Address)
 		home.shopDelivers(t, letter)
 		home.reads(t, laptop, letter)
@@ -38,7 +40,6 @@ func TestE2eUserHome1ReceivesMail(t *testing.T) {
 		home.sleep(t, laptop)
 		home.reads(t, laptop, letter)
 		home.wake(t, laptop)
-		restartBwEdge(t, run, home.World)
 		home.requireInbox(t, laptop)
 		closing.keepsItsOwnStore(home.Network, []sidecar.Id{laptop.sidecarId}, home.row(t, laptop, userHome9Inbox, letter.Subject).RepoId)
 		if status := homeStorageStatus(ctx, t, laptop.app); status.Mode != string(sidecar.StorageModeIsland) || !status.HolderThis || status.CapByteCount != 0 || status.StoreByteCount <= 0 {
@@ -72,10 +73,11 @@ func TestE2eUserHome2ReadsLaptopMail(t *testing.T) {
 		home.pair(t, phone, laptop)
 		home.awaitPlace(t, phone, sdk.SidecarMailPlacePaired, true, "Live from "+userHome9Laptop)
 		home.reads(t, phone, first)
+		// with chaos the edge the laptop listens on starts again while they are paired
+		restartBwEdge(t, run, home.World)
 		second := home.shopWrites(t, "the second letter", home.Address)
 		home.shopDelivers(t, second)
 		home.reads(t, phone, second)
-		restartBwEdge(t, run, home.World)
 		home.requireInbox(t, phone)
 
 		laptopId, err := sdk.ParseId(laptop.sidecarId.String())

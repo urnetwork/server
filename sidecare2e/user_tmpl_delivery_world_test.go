@@ -252,7 +252,13 @@ type tmplDeliveryWorld struct {
 // Runs body over acme's repositories once Dana has connected the git host and build1 holds the connection.
 func withTmplDeliveryWorld(t *testing.T, name string, repositories map[string]map[string]string, body func(context.Context, testing.TB, *tmplDeliveryWorld), options ...func(*tmplDeliveryLink)) {
 	t.Helper()
-	runTmplChecksWorld(t, name, repositories, false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+	withTmplDeliveryClose(t, nil, name, repositories, body, options...)
+}
+
+// The same in a world that joins closing, the case's shared close, which body ends in closes. Nil is none.
+func withTmplDeliveryClose(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, body func(context.Context, testing.TB, *tmplDeliveryWorld), options ...func(*tmplDeliveryLink)) {
+	t.Helper()
+	runTmplChecksClosed(t, closing, name, repositories, false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		self := &tmplDeliveryWorld{tmplChecksWorld: world, shown: map[string]bool{}}
 		self.connect(ctx, t)
 		var err error
@@ -340,6 +346,7 @@ func (self *tmplDeliveryWorld) waiting(ctx context.Context, t testing.TB, line s
 		return found != nil, nil
 	})
 	self.shown[found.ApprovalId.String()] = true
+	self.shows(tmplPhone, "what waits as "+found.ApprovalId.String(), found.Text, line)
 	return found
 }
 
@@ -391,6 +398,13 @@ func (self *tmplDeliveryWorld) result(ctx context.Context, t testing.TB, install
 		}
 		return shown == want, nil
 	})
+	if self.closing != nil {
+		said := result.State
+		if result.Delivery != nil {
+			said = result.Delivery.Branch
+		}
+		self.closing.Screens().Says("Dana's "+tmplLaptop, tmplChecksPage, said)
+	}
 	return result
 }
 
@@ -437,6 +451,7 @@ func (self *tmplChecksWorld) thread(ctx context.Context, t testing.TB, kind, tit
 		}
 		return found != nil, nil
 	})
+	self.shows(tmplLaptop, "her threads", shown, title)
 	return found
 }
 

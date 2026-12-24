@@ -302,6 +302,7 @@ func tmpl11Evidence(withoutCold bool) func(context.Context, *tmplWeeklyWorker) (
 // no cache. Nothing is pushed.
 func TestE2eUserTmpl11Weekly(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-11 weekly", 2)
+	closing := closeTmpl(t, "TMPL-11", nil)
 	const repository = "acme/engine"
 	files := map[string]string{
 		".github/workflows/ci.yml": strings.ReplaceAll(tmpl11Engine, "checkout@v4", "checkout@11bd71901bbe5b1630ceea73d27597364c9af683"),
@@ -310,7 +311,7 @@ func TestE2eUserTmpl11Weekly(t *testing.T) {
 		"Cargo.lock":               "version = 4\n",
 		"src/lib.rs":               "#[test]\nfn parses() {\n    assert_eq!(1 + 1, 2);\n}\n",
 	}
-	withTmplWeeklyWorld(t, "dana-gate-weekly", map[string]map[string]string{"engine": files}, func(ctx context.Context, t testing.TB, world *tmplWeeklyWorld) {
+	withTmplWeeklyWorld(t, closing, "dana-gate-weekly", map[string]map[string]string{"engine": files}, func(ctx context.Context, t testing.TB, world *tmplWeeklyWorld) {
 		installed, _ := world.install(ctx, t, "ci-gate", repository)
 		world.merged(ctx, t, repository, "Fire on time", map[string]string{"src/timer.rs": tmpl11Timer("fires_on_time", " // fails its first 1 tries")})
 		qualification.checkpoint(t, world.World)
@@ -325,6 +326,7 @@ func TestE2eUserTmpl11Weekly(t *testing.T) {
 				tree["src/timer.rs"] = tmpl11Timer("fires_on_time", "")
 			}
 		}})
+		qualification.checkpoint(t, world.World)
 		world.monday(ctx, t, []string{repository}, 1)
 		world.awaitOutcome(ctx, t, installed.Program, sidecar.ProgramScheduleCompleted)
 		requireTmplTold(t, job, []string{"cargo-nextest engine/fires_on_time"},
@@ -339,7 +341,6 @@ func TestE2eUserTmpl11Weekly(t *testing.T) {
 		}
 		// Dana takes the timer's fix to main herself
 		world.commit(ctx, t, repository, "Take Monday's timer", changed)
-		qualification.checkpoint(t, world.World)
 
 		// next week's flaky test: a version that needs a warm cache, and one nobody ran without a cache, are not done
 		world.merged(ctx, t, repository, "Tick", map[string]string{"src/clock.rs": tmpl11Timer("ticks", " // fails its first 2 tries")})
@@ -353,7 +354,7 @@ func TestE2eUserTmpl11Weekly(t *testing.T) {
 		if review, changed = world.keptOf(ctx, t, repository, 1); review.Attempts != 3 || review.Fixed != 1 || !maps.Equal(changed, map[string]string{"src/clock.rs": tmpl11Timer("ticks", "")}) {
 			t.Fatalf("the second Monday kept %d attempts, %d fixed and %q", review.Attempts, review.Fixed, changed)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"test": "fires_on_time", "repository": repository})
+		world.closes(ctx, t, 0, tmplApproved, map[string]string{"test": "fires_on_time", "repository": repository})
 		qualification.finish(t)
 	})
 }

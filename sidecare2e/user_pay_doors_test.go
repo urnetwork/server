@@ -66,6 +66,7 @@ func newUserPayDoorsWorld(clientSettings *sidecar.SidecarSettings, domain string
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		configureComputeLedgerWorld(settings, domain)
 		settings.T3.Sidecar.AuthOrigin = clientSettings.AuthUrl
+		settings.CaseClose = caseCloseRunning.Load()
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		if err := world.Start(worldBlockComputeLedger); err != nil {
 			world.Close()
@@ -138,6 +139,8 @@ func newUserPayDoors(ctx context.Context, world *computeLedgerStripeFixture, bin
 	}
 	return self
 }
+
+func (self *userPayDoors) deviceId() sidecar.Id { return self.binding.SidecarId }
 
 func (self *userPayDoors) close() {
 	for _, close := range slices.Backward(self.closes) {

@@ -135,6 +135,8 @@ func (self *T3SidecarSettings) clockFor(device *sidecar.SidecarSettings) sidecar
 
 // Server's api in process, for a scenario's T3 sidecars and its own calls. Safe for concurrent use.
 type T3Api struct {
+	// ends with its world
+	ctx      context.Context
 	settings *T3SidecarSettings
 	handler  http.Handler
 	capture  *sidecartest.PrivacyCapture
@@ -159,12 +161,14 @@ type T3Api struct {
 // hold a request, lose it before api sees it, or lose api's answer after api acted, as a dying api host does.
 type T3ApiHook func(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error)
 
-// Server's api over api's and oauth's routes, its credentials handed to net's capture. settings nil takes the defaults.
+// Server's api over api's and oauth's routes until ctx ends, its credentials handed to net's capture. settings nil takes
+// the defaults.
 func NewT3Api(ctx context.Context, net *sidecartest.Net, settings *T3SidecarSettings) *T3Api {
 	if settings == nil {
 		settings = DefaultT3SidecarSettings()
 	}
 	return &T3Api{
+		ctx:                 ctx,
 		settings:            settings,
 		handler:             router.NewRouter(ctx, api.Routes()),
 		capture:             net.Capture(),
@@ -346,8 +350,13 @@ func (self *t3ApiTransport) RoundTrip(request *http.Request) (*http.Response, er
 	return self.serve(request)
 }
 
-// Hands request to its service, or to api.
+// Hands request to its service, or to api. Once the world closed it is refused, as a stopped api's port refuses it: a client
+// still ends its contracts then, for some seconds after its own close, and api would answer from the stores the next test
+// opens.
 func (self *t3ApiTransport) serve(request *http.Request) (*http.Response, error) {
+	if self.api.ctx.Err() != nil {
+		return nil, fmt.Errorf("%s %s: the api closed with its world", request.Method, request.URL.Path)
+	}
 	settings := self.api.settings
 	if handler := self.api.serviceHandler(request); handler != nil {
 		if bearer, ok := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer "); ok {

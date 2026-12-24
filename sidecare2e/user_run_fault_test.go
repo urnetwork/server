@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
 
 // The one fault a chaos run adds to its case, on its seed: requests of the case's world that a service refuses or whose
 // answer is lost, or a block that is down while a person acts. Each counts only once it was seen to act.
