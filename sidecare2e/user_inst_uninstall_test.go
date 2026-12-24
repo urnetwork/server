@@ -297,6 +297,9 @@ var (
 		`^(gone|changed|new) net/[0-9a-f-]+/evs/epoch(/[0-9a-f-]+){0,2}(/(job|run|part(/[0-9]+)?))?$|` +
 		`^(gone|changed|new) net/[0-9a-f-]+/evs/subscriptions(/[0-9a-f-]+)?$`)
 	// ur uninstall retires its records of the harnesses it left.
+	// What a daemon removes of its own as it works: its bridge's older entries, and a spool it has sent. The identity,
+	// the keys, the configuration and what Dana keeps never go, whichever program removes them.
+	userOffDaemonDrops   = regexp.MustCompile(`^(bridge/[0-9a-f-]+/entries-[0-9]+|net/[0-9a-f-]+/ingest/spool-epoch(/[0-9a-f-]+)*)$`)
 	userOffRetiredChange = regexp.MustCompile(`^gone harness/(edits/|skills/)?claude\.json$`)
 )
 
@@ -317,15 +320,19 @@ func lookUserOffState(t testing.TB, on *userOffComputer) *userOffStateLook {
 
 // The changes of <state> that the kernel saw the daemons make since the look: what another device changes in the
 // network's configuration reaches a computer whenever it does, and its daemon then writes its copy, its keys and its
-// bridge's entries, whatever command runs beside it. A change that no daemon was seen to make stays a fault.
+// bridge's entries, whatever command runs beside it. A change that no daemon was seen to make stays a fault, and so does
+// a file a daemon removed, but for userOffDaemonDrops.
 func (self *userOffStateLook) daemonsWrote(on *userOffComputer) *regexp.Regexp {
-	names := []string{}
+	written, dropped := []string{}, []string{}
 	for _, write := range on.Writes()[self.writeCount:] {
 		if name, inside := strings.CutPrefix(write.Path, on.State()+"/"); inside && self.daemons[write.Pid] && !write.Refused {
-			names = append(names, regexp.QuoteMeta(name))
+			written = append(written, regexp.QuoteMeta(name))
+			if userOffDaemonDrops.MatchString(name) {
+				dropped = append(dropped, regexp.QuoteMeta(name))
+			}
 		}
 	}
-	return regexp.MustCompile(`^(gone|changed|new) (` + strings.Join(names, "|") + `)$`)
+	return regexp.MustCompile(`^(changed|new) (` + strings.Join(written, "|") + `)$|^gone (` + strings.Join(dropped, "|") + `)$`)
 }
 
 // Holds that <state> is as it was but for what its daemons wrote and changes one of allowed names: its identity, keys,

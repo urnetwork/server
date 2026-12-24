@@ -56,7 +56,7 @@ func TestE2eUserRec1(t *testing.T) {
 // that capture is released), and with evs cut at each point a chaos run draws. Dana's phone verifies the initial run,
 // its recall and its later closures.
 func TestE2eUserRec1HostedModelCalls(t *testing.T) {
-	stock := readUserRecordStockRun(t)
+	stock := readUserRecordStockRun(t, userRecordAfterOriginal, userRecordAfterRecall, userRecordAfterFork)
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
 	}
@@ -66,7 +66,12 @@ func TestE2eUserRec1HostedModelCalls(t *testing.T) {
 // Dana approves the installation, works through the configured hooks while
 // EVS is down, and opens the resulting evidence in her phone's vault.
 func TestE2eUserRec1HostedRecorded(t *testing.T) {
-	testUserRecordHosted(t, false, nil)
+	// without the verified lifecycle the case writes no recall note and reads no closed fork
+	stock := readUserRecordStockRun(t, userRecordAfterOriginal)
+	if stock != nil {
+		t.Cleanup(func() { stock.report(t) })
+	}
+	testUserRecordHosted(t, false, stock)
 }
 
 // Runs the recorded lifecycle and optionally verifies its complete signed trace.
@@ -314,7 +319,9 @@ type userRecordStockRun struct {
 	completed   bool
 }
 
-func readUserRecordStockRun(t testing.TB) *userRecordStockRun {
+// The scheduled run, whose seed picks one of the checkpoints that the case reaches for a chaos run; nil for a run outside
+// the schedule.
+func readUserRecordStockRun(t testing.TB, checkpoints ...userRecordCheckpoint) *userRecordStockRun {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
 	mode, modeSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
@@ -329,7 +336,6 @@ func readUserRecordStockRun(t testing.TB) *userRecordStockRun {
 	}
 	stock := &userRecordStockRun{seed: seedText}
 	if mode == "1" {
-		checkpoints := [...]userRecordCheckpoint{userRecordAfterOriginal, userRecordAfterRecall, userRecordAfterFork}
 		stock.checkpoint = checkpoints[seed%uint64(len(checkpoints))]
 	}
 	return stock

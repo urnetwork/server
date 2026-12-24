@@ -33,7 +33,7 @@ nightly stack - feedback TestFakeSupportAnswersAsTheService
 nightly stack - computet3 TestOutsidePartiesWatchDirectOverruns
 
 # The slower run exercises the ordinary scenario families from the integration handoff.
-full stack - sidecare2e TestE2eWorldSmoke TestE2eWorldRealKeys TestE2eWorldRestartsEveryBlockOnItsStores TestE2eWorldMail TestE2eWorldTeamNetwork TestE2eWorldAllotsItsWrites TestE2eWorldTurnsAQuietReposKey
+full stack - sidecare2e TestE2eWorldSmoke TestE2eWorldRealKeys TestE2eWorldRestartsEveryBlockOnItsStores TestE2eWorldMail TestE2eWorldTeamNetwork TestE2eWorldAllotsItsWrites TestE2eWorldTurnsAQuietReposKey TestE2eTurnedNamesAreNoFilesVersion
 full stack - sidecare2e TestE2eEvsHostAnswersItsStatusOnAnOsPort TestE2eGkmHostAnswersItsStatusOnAnOsPort TestE2eSocketsHostAnswersItsStatusOnAnOsPort
 full stack - sidecare2e TestE2eTlsedgeHostAnswersItsStatusOnAnOsPort TestE2eSmtpedgeHostAnswersItsStatusOnAnOsPort TestE2eMxedgeRouterHostAnswersItsStatusOnAnOsPort
 full stack - sidecare2e TestE2eMxedgePlatformHostAnswersItsStatusOnAnOsPort TestE2eDnsApiAndEdgeHostsAnswerTheirStatusOnOsPorts TestE2eMcpHostAnswersItsStatusOnAnOsPort
@@ -62,7 +62,12 @@ full stack - sidecare2e TestSidecarVerifiesAPeerWhoseKeyCameLate tags=sidecar_te
 # The suite's own fixtures: seeds, readiness, privacy scopes, the ingress and the case clock.
 full stack - sidecare2e TestE2eSitePageHarnessCarrier
 full stack - sidecare2e TestWorldBurstSeedOverride TestWorldTierIndexerFixture TestTeeLatePlacementClaims TestTeePluralForms
-full stack - sidecare2e TestUserVariantIngressBoundsItsLog TestUserVariantIngressCutsADeviceWhileItSends TestUserVariantIngressFaultsCountWhereTheyActed TestUserVariantIngressNamesTheDeviceOfEachCall TestUserVariantIngressRefusesAnotherOrigin TestUserVariantIngressTakesOneDeviceOffline tags=sidecar_testhooks
+# Not scheduled: TestUserModelEngineFixture, for it is the model engine that a test starts as a process of its own.
+# Not scheduled: TestUserDec8HarnessProcess, for it is the Harness that TestE2eUserDec8 starts as a process of its own.
+# Not scheduled: TestUserPay2AgentProcess, for it is the agent that TestE2eUserPay2 starts as a process of its own.
+# Not scheduled: TestLogin, for it is a line of the repository that TestE2eUserDue27 makes, and no test.
+# Not scheduled: TestLogout, for it is a line of the repository that TestE2eUserDue27 makes, and no test.
+full stack - sidecare2e TestUserVariantIngressBoundsItsLog TestUserVariantIngressCutsADeviceWhileItSends TestUserVariantIngressFaultsCountWhereTheyActed TestUserVariantIngressHoldsACallNobodyAnswers TestUserVariantIngressNamesTheDeviceOfEachCall TestUserVariantIngressRefusesAnotherOrigin TestUserVariantIngressTakesOneDeviceOffline tags=sidecar_testhooks
 full stack - sidecare2e TestStore5NativeSeedRefusesAnEmptyOrMismatchedSignedHistory TestStore5NativeSeedRefusesOtherAvailabilityAndProcessErrors TestStore5NativeSeedRespectsCancelledCaseContext TestStore5NativeSeedWaitsForOnlyTheObservedKeyAvailability tags=sidecar_testhooks
 full stack - sidecare2e TestDueClockKeepsWallAndMonotonicTogether TestUserDay3MxPrivacyScope TestUserLife2TlsFleetPrivacyScope TestUserStoreWriteGateDistinctWriters tags=sidecar_testhooks
 
@@ -75,8 +80,8 @@ full stack - sidecare2e TestComputeDirectConcurrencyWithARestart TestComputeDire
 full stack - sidecare2e TestComputeTeeCallEndToEnd TestComputeTeeChutesPaidInGamma TestComputeTeeAttestationFailureRefuses TestComputeCacheSaltPerMember TestComputeTierPolicyListsPinnedPrivateModels tags=sidecar_testhooks
 full stack - sidecare2e TestComputeTeeFixtureResultRecordedByHarnessAndGateway TestComputeTeeTaggedDeviceKeepsSeparateCacheSalt
 full stack - sidecare2e TestComputeEnclaveConcurrency TestComputeEnclaveHostEgressChargedOnceAfterProjectionLoss TestComputeEnclaveIntervalChargedOnce TestComputeEnclaveStateTimeouts TestComputeEnclaveSuspensionAndTopUp
-full stack - sidecare2e TestComputeEnclaveCallsAreItsSponsorsSpend TestComputeEnclaveDeploymentInstallation TestComputeEnclaveLifecycle TestComputeEnclaveResumedByAnotherDevice TestComputeEnclaveRetriesAsNewIncarnations TestComputeEnclaveShippedIndexer TestComputeEnclaveShippedSource tags=sidecar_testhooks
-full stack - sidecare2e TestComputeEnclaveCallsAreItsSponsorsSpend TestComputeEnclaveDeploymentInstallation TestComputeEnclaveLifecycle TestComputeEnclaveResumedByAnotherDevice TestComputeEnclaveRetriesAsNewIncarnations TestComputeEnclaveShippedEgress TestComputeEnclaveShippedSource tags=sidecar_testhooks
+full stack - sidecare2e TestComputeEnclaveCallsAreItsSponsorsSpend TestComputeEnclaveDeploymentInstallation TestComputeEnclaveLifecycle TestComputeEnclaveResumedByAnotherDevice TestComputeEnclaveRetriesAsNewIncarnations tags=sidecar_testhooks
+full stack - sidecare2e TestComputeEnclaveShippedCutOff TestComputeEnclaveShippedEgress TestComputeEnclaveShippedIndexer TestComputeEnclaveShippedSource tags=sidecar_testhooks
 full stack - sidecare2e TestComputeSearchEndToEnd TestComputeSearchRetryGetsTheSameAuthorization TestComputeSearchRowsGoneAt72Hours TestComputeSearchConcurrency TestComputeSearchLostMapsAroundMidnight TestComputeSearchSanctionsPaths TestComputeSearchTwoAttemptsOneMinute tags=sidecar_testhooks
 full stack - sidecare2e TestE2eComputeSearchBookingAfterBrokerRestart TestE2eSearchAuthorizationThroughComputeHost TestE2eSearchCursorExpiresAfterPassiveVaultErase TestE2eSdkSearchMoreThroughDesignatedMember tags=sidecar_testhooks
 full stack - sidecare2e TestE2eComputeLedgerAfterRedisProcessRestart TestComputeLedgerColdProjection TestE2eSdkSearchMorePeerLoss tags=sidecar_testhooks
@@ -539,6 +544,8 @@ user stack hosted sidecare2e TestE2eUserMaildns23
 user stack hosted sidecare2e TestE2eUserLife1
 user stack hosted sidecare2e TestE2eUserLife3
 user stack node sidecare2e TestE2eUserSite1 tags=sidecar_native_s5
+# Not scheduled: TestE2eUserSite2, for ur.io's page runs no model of its own yet (DESIGN-COMPUTE.md 6.5, CO-47, CO-49).
+user stack node sidecare2e TestE2eUserSite2Download
 user stack node sidecare2e TestE2eUserSite3 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite3Desktop tags=sidecar_native_s5
 user stack fixture sidecare2e TestE2eUserSite4 tags=sidecar_native_s5
@@ -607,6 +614,7 @@ user stack hosted sidecare2e TestE2eUserNet4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet4Traffic
 user stack hosted sidecare2e TestE2eUserStore4
 user stack hosted sidecare2e TestE2eUserStore4Laptops tags=sidecar_native_s5
+# Not scheduled: TestE2eUserStore4 on store, for TestE2eUserStore4Erasure is the whole case there.
 user stack store sidecare2e TestE2eUserStore4Erasure tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserPay4
 user stack default sidecare2e TestE2eUserPay4Bot
@@ -734,9 +742,11 @@ user stack default sidecare2e TestE2eUserTier3
 user stack default sidecare2e TestE2eUserTier4
 user stack default sidecare2e TestE2eUserTier5
 user stack default sidecare2e TestE2eUserTier11
+# Not scheduled: TestE2eUserTier12, for its bounds are an optimized build's: TestE2eTier12 above runs the same workload, and e2e run --optimized this one.
 user stack default sidecare2e TestE2eUserTier12Setup
 user stack default sidecare2e TestE2eUserTier13
-# Not scheduled: TestE2eUserTier14Closed, for no push or wake carries compute_needed to a closed app; the design has to add one first (DESIGN.md 18.7).
+user stack default sidecare2e TestE2eUserTier14Open
+# Not scheduled: TestE2eUserTier14, for no push or wake carries compute_needed to a closed app; the design has to add one first (DESIGN.md 18.7).
 user stack default sidecare2e TestE2eUserTier15
 user stack default sidecare2e TestE2eUserCache7
 user stack default sidecare2e TestE2eUserCache7Messages
@@ -869,6 +879,8 @@ user stack default sidecare2e TestE2eUserImp3
 user stack default sidecare2e TestE2eUserImp4
 user stack default sidecare2e TestE2eUserImp5
 user stack default sidecare2e TestE2eUserImp5StartsAgain
+# Not scheduled: TestE2eUserImp6, for no release has a gateway installer for Grok Build, GitHub Copilot CLI or Antigravity.
+user stack default sidecare2e TestE2eUserImp6Gateway
 user stack default sidecare2e TestE2eUserImp7
 user stack default sidecare2e TestE2eUserImp7Driven
 user stack default sidecare2e TestE2eUserImp9
@@ -889,13 +901,13 @@ user stack default sidecare2e TestE2eUserImp17
 user stack default sidecare2e TestE2eUserImp17Review
 user stack default sidecare2e TestE2eUserTee1
 user stack default sidecare2e TestE2eUserTee2
-# Not scheduled: TestE2eUserTee2NamedCustodians, for no device names a custodian yet: the custody verifier is held (DESIGN-COMPUTE.md 19, attest-m15-02).
+# Not scheduled: TestE2eUserTee2NamedCustodians, for no device names the custodian of a seller's machine yet: the custody verifier is held (DESIGN-COMPUTE.md 19, attest-m15-02).
 user stack default sidecare2e TestE2eUserTee2ThreeMachines
 user stack default sidecare2e TestE2eUserTee3
 user stack default sidecare2e TestE2eUserTee3CreateSheet
 user stack default sidecare2e TestE2eUserTee3OwnCloudEnclave
 user stack default sidecare2e TestE2eUserTee4
-# Not scheduled: TestE2eUserTee4CustodyEvidence, for no device accepts custody evidence yet: the custody verifier is held (DESIGN-COMPUTE.md 19, attest-m15-02).
+# Not scheduled: TestE2eUserTee4CustodyEvidence, for no device accepts custody evidence for a seller's machine yet: the custody verifier is held (DESIGN-COMPUTE.md 19, attest-m15-02).
 user stack default sidecare2e TestE2eUserTee5
 # Not scheduled: TestE2eUserTee5AnyVerifiedSeller, for nothing starts a run at another verified seller (DESIGN-COMPUTE.md 19, infer-m15-02).
 user stack default sidecare2e TestE2eUserTee11
@@ -924,11 +936,14 @@ user stack default sidecare2e TestE2eUserImp22
 user stack default sidecare2e TestE2eUserImp23
 user stack default sidecare2e TestE2eUserImp23Panel
 user stack default sidecare2e TestE2eUserImp23Signature
-# The parts of TMPL-6 to TMPL-10 that the product does. The cases themselves skip, and a skipped test qualifies nothing.
+user stack default sidecare2e TestE2eUserTmpl4
+user stack default sidecare2e TestE2eUserTmpl5
+user stack default sidecare2e TestE2eUserTmpl6
 user stack default sidecare2e TestE2eUserTmpl6Notes
 user stack default sidecare2e TestE2eUserTmpl7Pins
 user stack default sidecare2e TestE2eUserTmpl8
 user stack default sidecare2e TestE2eUserTmpl8Attempts
+user stack default sidecare2e TestE2eUserTmpl9
 user stack default sidecare2e TestE2eUserTmpl9Marks
 user stack default sidecare2e TestE2eUserTmpl10Guardrails
 user stack default sidecare2e TestE2eUserTmpl7Refused
@@ -1021,6 +1036,7 @@ user stack store sidecare2e TestE2eUserInst26 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserInst26 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst27 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst23Gateway
+# Not scheduled: TestE2eUserInst19, for the worker has no PowerShell and no stand-ins for what uninstall.ps1 calls.
 user stack node sidecare2e TestE2eUserInst20
 user stack headless sidecare2e TestE2eUserInst20
 
@@ -1149,10 +1165,12 @@ user stack default sidecare2e TestE2eUserScrub6
 user stack default sidecare2e TestE2eUserScrub7
 user stack default sidecare2e TestE2eUserScrub8
 user stack default sidecare2e TestE2eUserScrub9
+# Not scheduled: TestE2eUserScrub10, for ur.io has no run view that redacts yet (DESIGN-COMPUTE.md 37.11 and 37.12).
 user stack default sidecare2e TestE2eUserScrub10Phone tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub11 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub12Laptop tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub13 tags=sidecar_testhooks
+# Not scheduled: TestE2eUserScrub14, for the design has no route yet for a flag to a Team's admins (DESIGN-COMPUTE.md 37.9, QD-2051).
 user stack default sidecare2e TestE2eUserScrub14Lists tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHuman1Service
 user stack default sidecare2e TestE2eUserHuman2Service
@@ -1168,13 +1186,17 @@ user stack default sidecare2e TestE2eUserHuman3
 user stack default sidecare2e TestE2eUserHuman4
 user stack default sidecare2e TestE2eUserHuman5
 user stack default sidecare2e TestE2eUserHuman5EnclaveExec
+# Not scheduled: TestE2eUserHuman6, for a stand-in's dialog does not follow the person to another device yet (QD-2000).
 user stack default sidecare2e TestE2eUserHuman6OwnShell
 user stack default sidecare2e TestE2eUserHuman6UrBash
+# Not scheduled: TestE2eUserHuman7, for a stand-in's dialog does not follow the person to another device yet (QD-2000).
 user stack default sidecare2e TestE2eUserHuman7Presence
 user stack default sidecare2e TestE2eUserHuman7Console
 user stack default sidecare2e TestE2eUserHuman8
+# Not scheduled: TestE2eUserHuman9, for an enclave's run cannot ask on the person's phone for a stand-in yet (QD-2000).
 user stack default sidecare2e TestE2eUserHuman9Unattended
 user stack default sidecare2e TestE2eUserHuman9Schedule
+# Not scheduled: TestE2eUserHuman10, for an enclave's bash has no dialog yet (QD-2000) and the bench no log audit and no lures.
 user stack default sidecare2e TestE2eUserHuman10Service
 user stack default sidecare2e TestE2eUserHuman10Enclave
 user stack default sidecare2e TestE2eUserHuman10AttachedRecord
@@ -1225,9 +1247,21 @@ user stack default sidecare2e TestE2eUserScope5 TestE2eUserScope5Desktops
 user stack default sidecare2e TestE2eUserScope5ContainerMap
 user stack default sidecare2e TestE2eUserHimp11
 user stack default sidecare2e TestE2eUserHimp12
+# Not scheduled: TestE2eUserHimp13, for the trial is closed until the owner provides Harness2's release (QD-1941).
+full stack - sidecare2e TestE2eHimp13ShipsNothingOfHarness2 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHimp14
 user stack default sidecare2e TestE2eUserHimp14Budget
 user stack default sidecare2e TestE2eUserHimp14Shell
+# Not scheduled: TestE2eUserGplan1, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
+# Not scheduled: TestE2eUserGplan2, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
+# Not scheduled: TestE2eUserGplan3, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
+# Not scheduled: TestE2eUserGplan4, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
+# Not scheduled: TestE2eUserGplan5, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
+# Not scheduled: TestE2eUserGplan6, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
+# Not scheduled: TestE2eUserGplan7, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
+# Not scheduled: TestE2eUserGplan8, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
+# Not scheduled: TestE2eUserGplan9, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
+# Not scheduled: TestE2eUserGplan10, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
 user stack default sidecare2e TestE2eUserGplan1Disclosure
 user stack default sidecare2e TestE2eUserGplan2Gateway
 user stack default sidecare2e TestE2eUserGplan7Egress

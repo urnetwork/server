@@ -63,7 +63,8 @@ func checkHimp13Surface(t *testing.T) {
 	}
 }
 
-func TestE2eUserHimp13(t *testing.T) {
+// What holds while the trial is closed. It calls no service, so a fault would have nothing to cut.
+func TestE2eHimp13ShipsNothingOfHarness2(t *testing.T) {
 	checkHimp13Surface(t)
 	source := himp12Source(t)
 	read := 0
@@ -104,11 +105,11 @@ func TestE2eUserHimp13(t *testing.T) {
 			}
 		}
 	}
-	if t.Failed() {
-		return
-	}
+}
+
+func TestE2eUserHimp13(t *testing.T) {
 	t.Skip("not run: the trial stays closed until the owner provides Harness2's release at commit 6868817 with its provenance, " +
 		"license and notice files (QD-1941); it is not in the repository or its caches, and no test may download it. The " +
 		"adapter of its five methods stands as a fixture on made-up tasks alone, sidecar's " +
-		"TestSearchComparisonUsesOnlyCheckedFixtureCandidates")
+		"TestSearchComparisonUsesOnlyCheckedFixtureCandidates. TestE2eHimp13ShipsNothingOfHarness2 has what holds until then")
 }

@@ -115,21 +115,10 @@ func (self *userImportRoomWorld) historyText(ctx context.Context, t testing.TB, 
 	return sessionRunText(view)
 }
 
-// The test as its close's reporter. The close drops what it found where the case was skipped, and a case that ends with
-// endUserImportPart has run the steps the close judges: once the close has read the world, a finding fails it.
-type userImportPartReporter struct {
-	*testing.T
-	checked bool
-}
-
-func (self *userImportPartReporter) Skipped() bool {
-	return !self.checked && self.T.Skipped()
-}
-
 // IMP-20: through the whole life of an import, URnetwork's servers see an enclave like any other and sealed writes. What it
 // was made from, what Dana types to it and what it answers reach no request, answer, store, log or metric of theirs.
 func TestE2eUserImp20(t *testing.T) {
-	reportUserCase(t, "IMP-20", "default")
+	stock := newUserVariantRun(t, "IMP-20", "default")
 	closing := newCaseClose(t, "IMP-20", nil)
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Packs = []string{computetest.FakePackStack, computetest.FakePackDocs, computetest.FakePackInfra}
@@ -205,7 +194,11 @@ func TestE2eUserImp20(t *testing.T) {
 			closing.Screens().Says("phone", "the import's history", typed, answer)
 			return runId
 		}
+		// a chaos run loses evs's answer to one push of the conversation, which goes again as sealed as it was
+		disturbed := stock.Disturb(t, dana.compute.World, 0, 1, userLostPush(1+int(stock.Seed%2), dana.vaultId))
 		talks(room, "/ship "+capture.CanaryText("command Dana typed"), "Left before the release: "+capture.CanaryText("import's answer"))
+
+		disturbed()
 
 		// its gateway's call is metered as one that Dana's own enclave makes for an agent of its own, its running time as
 		// any enclave's, by the second and the provider's price
@@ -331,13 +324,14 @@ func TestE2eUserImp20(t *testing.T) {
 		// 2. and the scan: none of the planted words is in anything a server took, answered, kept, logged or counted
 		dana.finishClose(ctx, t, closing, slices.Collect(maps.Values(rooms))...)
 	})
+	stock.Complete()
 }
 
 // IMP-20's step 1, the pull request: an import works in a repository of Dana's, whose store takes its branch sealed, and
 // her desk opens the draft on her yes. Her git host reads what it says, through her own connection, and no server of
 // URnetwork's does. It is a world of its own, since the push and the delivery take the time the other steps have.
 func TestE2eUserImp20PullRequest(t *testing.T) {
-	reportUserCase(t, "IMP-20", "default")
+	stock := newUserVariantRun(t, "IMP-20", "default")
 	closing := newCaseClose(t, "IMP-20", nil)
 	settings := defaultUserImportRoomWorldSettings()
 	settings.ConfigureWorld, settings.Product, settings.HostsRepository = closing.join, true, true
@@ -359,7 +353,10 @@ func TestE2eUserImp20PullRequest(t *testing.T) {
 			message: []string{"Add rate limits", "Keeps each key to 100 requests a minute, saffron."}}
 		pushed := func() int { return userImportPushes(capture.RequestLog(""), repository.id) }
 		before := pushed()
+		// a chaos run loses evs's answer to the import's push of its branch
+		disturbed := stock.Disturb(t, dana.compute.World, 0, 1, userLostPush(1, repository.id))
 		room.ships(ctx, t, repository, work)
+		disturbed()
 		if after := pushed(); after <= before {
 			t.Errorf("the recorder holds %d pushes to Dana's repository after the import's, and %d before it", after, before)
 		}
@@ -391,4 +388,5 @@ func TestE2eUserImp20PullRequest(t *testing.T) {
 		dana.requirePrivate(t, tokens)
 		dana.finishClose(ctx, t, closing, room)
 	})
+	stock.Complete()
 }

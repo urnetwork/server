@@ -33,7 +33,7 @@ func TestE2eUserBw7Enclave(t *testing.T) {
 	const name, blocked, welcome = "studio-mail", "ada", "noor"
 	qualification := readUserToolQualification(t, "BW-7", userVariantHosted)
 	settings := newUserEncSettings("studio")
-	closing, reporter := newUserImportPartClose(t, "BW-7", settings)
+	closing := newCaseClose(t, "BW-7", nil)
 	closing.leaveOut(userEncLetterMoney, sidecartest.CaseCheckMoney)
 	settings.Timeout, settings.Shape = 9*time.Minute, "cpu-1"
 	settings.ConfigureWorld = func(world *WorldSettings) {
@@ -131,7 +131,7 @@ func TestE2eUserBw7Enclave(t *testing.T) {
 		createBw7Enclave(t, world, name, settings.Shape)
 		target, room := running(1)
 		guest := room.guest.Sidecar()
-		studio.closeLaptops(t, closing)
+		studio.closeLaptops(t, closing, phone.app.Core())
 		studio.send(ctx, t, guest, cleo, &userEnc4Letter{subject: "The dress rehearsal", body: "It moves to Thursday at seven."})
 		if coverage := phone.app.GetMail().GetReceiverCoverage(); coverage != sdk.SidecarReceiverCoverageIndexer {
 			t.Errorf("with the enclave receiving Cleo's phone reads her coverage as %q", coverage)
@@ -182,7 +182,6 @@ func TestE2eUserBw7Enclave(t *testing.T) {
 
 		userEncShowed(closing, "Cleo's phone", "history", card, map[string]string{"blocked sender": card})
 		world.finishClose(ctx, t, closing, made...)
-		reporter.checked = true
 		qualification.hold()
 	})
 }

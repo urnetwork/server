@@ -37,12 +37,16 @@ const merge2StepTimeout = 30 * time.Second
 
 // See the file's comment.
 func TestE2eUserMerge2(t *testing.T) {
-	reportUserCase(t, "MERGE-2", "default")
+	stock := newUserVariantRun(t, "MERGE-2", "default")
 	finish := closeMerge1(t, "MERGE-2")
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	peer := newMerge2Peer(ctx, t)
 	defer peer.receiver.Close()
+	// a chaos run loses one of the receiver's first three answers on its way, which the receiver has to send again
+	if stock.Chaos {
+		peer.loses = 1 + int(stock.Seed%3)
+	}
 	// ids are ordered by their time, so the attempts are in the order made
 	older := peer.attempt(t)
 	current := peer.attempt(t)
@@ -110,7 +114,9 @@ func TestE2eUserMerge2(t *testing.T) {
 	peer.send(ctx, t, peer.control(connectprotocol.EncryptedControlType_EncryptedControlIdentityProof, peer.prove(t, older), older.epochId))
 	peer.awaitAnswer(ctx, t, older.epochId, connectprotocol.EncryptedControlType_EncryptedControlIdentityProof)
 	peer.awaitLive(ctx, t, older)
+	stock.AddFaults(peer.lostCount)
 	finish()
+	stock.Complete()
 }
 
 // One attempt of the peer at the session.
@@ -187,6 +193,12 @@ type merge2Peer struct {
 	settles        int
 	seen           map[string]bool
 	controls       []*connectprotocol.EncryptedControl
+
+	// which of the receiver's answers is lost, counted from 1, 0 for none
+	loses     int
+	lostCount int
+	// the one lost, until it comes again: the peer takes nothing that the receiver sent after it before then
+	lost *connectprotocol.Pack
 }
 
 // A receiver that knows the peer's ClientKey, with the two routes between them in the test's hands.
@@ -355,7 +367,7 @@ func (self *merge2Peer) take(t testing.TB, wire []byte) {
 		t.Fatal(err)
 	}
 	pack := frame.GetPack()
-	if pack == nil || self.seen[string(pack.MessageId)] {
+	if pack == nil || self.seen[string(pack.MessageId)] || self.losePack(pack) {
 		return
 	}
 	self.seen[string(pack.MessageId)] = true
@@ -369,6 +381,29 @@ func (self *merge2Peer) take(t testing.TB, wire []byte) {
 		}
 		self.controls = append(self.controls, control)
 	}
+}
+
+// Whether pack does not reach the peer: it is the one lost on its way, or came before that one was sent again.
+func (self *merge2Peer) losePack(pack *connectprotocol.Pack) bool {
+	if self.lost != nil {
+		if !bytes.Equal(pack.MessageId, self.lost.MessageId) {
+			return bytes.Equal(pack.SequenceId, self.lost.SequenceId) && self.lost.SequenceNumber < pack.SequenceNumber
+		}
+		self.lost = nil
+		self.lostCount++
+		return false
+	}
+	if self.loses == 0 || !slices.ContainsFunc(pack.Frames, func(frame *connectprotocol.Frame) bool {
+		return frame.MessageType == connectprotocol.MessageType_TransferEncryptedControl
+	}) {
+		return false
+	}
+	self.loses--
+	if 0 < self.loses {
+		return false
+	}
+	self.lost = pack
+	return true
 }
 
 // The receiver's controls of epochIds, in order.

@@ -29,7 +29,7 @@ const userEnc5StepTimeout = 90 * time.Second
 // Sam builds, runs and deletes an indexer in each of his clouds from each of his devices.
 func TestE2eUserEnc5(t *testing.T) {
 	requireUserSdkFixture(t)
-	stock := readUserParStockOn(t, "TestE2eUserEnc5", "fake-clouds")
+	stock := readUserParStockOn(t, "ENC-5", "fake-clouds")
 	defer stock.report(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t)

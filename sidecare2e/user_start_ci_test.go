@@ -40,13 +40,17 @@ import (
 
 // A CI runner spends its token-file key, sees only its tagged repo, and closes its ephemeral lease.
 func TestE2eUserStart3HostedTaggedRunner(t *testing.T) {
-	runUserStart3TaggedRunner(t, false, nil)
+	qualification := readUserStart3Qualification(t, userStart3BeforeClose, userStart3AfterClose)
+	if qualification != nil {
+		t.Cleanup(func() { qualification.report(t) })
+	}
+	runUserStart3TaggedRunner(t, false, qualification)
 }
 
 // A second runner uses the Team's OAuth client and leaves a signed output.
 // Its hosted lease expires through the ordinary unattended-worker reap.
 func TestE2eUserStart3ReapsASilentRunner(t *testing.T) {
-	qualification := readUserStart3Qualification(t)
+	qualification := readUserStart3Qualification(t, userStart3BeforeClose, userStart3AfterClose, userStart3AfterReap)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
@@ -311,7 +315,8 @@ type userStart3Qualification struct {
 	completed  bool
 }
 
-func readUserStart3Qualification(t testing.TB) *userStart3Qualification {
+// The scheduled run, whose seed picks one of the checkpoints that the case reaches; nil for a run outside the schedule.
+func readUserStart3Qualification(t testing.TB, checkpoints ...string) *userStart3Qualification {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
 	variant, variantSet := os.LookupEnv("SIDECAR_E2E_VARIANT")
@@ -325,7 +330,6 @@ func readUserStart3Qualification(t testing.TB) *userStart3Qualification {
 		err != nil || strconv.FormatUint(seed, 10) != seedText {
 		t.Fatal("START-3 scheduled runs require the hosted stack, an explicit chaos mode and a decimal seed")
 	}
-	checkpoints := [...]string{userStart3BeforeClose, userStart3AfterClose, userStart3AfterReap}
 	return &userStart3Qualification{seed: seedText, checkpoint: checkpoints[seed%uint64(len(checkpoints))], chaos: chaos == "1"}
 }
 

@@ -889,6 +889,6 @@ func (self *userTeeRuns) requireShares(fast string, count int, boardCount int) {
 
 // TEE-2's holders: no pair on two machines of one named custodian.
 func TestE2eUserTee2NamedCustodians(t *testing.T) {
-	t.Skip("not run: no device names a custodian yet. AttestVerifier's custody verifier is nil in every build (DESIGN-COMPUTE §19 holds attest-m15-02, " +
+	t.Skip("not run: no device names the custodian of a seller's machine yet, only of a person's own cloud enclave (TEE-12). AttestVerifier's custody verifier is nil in every build (DESIGN-COMPUTE §19 holds attest-m15-02, " +
 		"ctest-m15-01 and infer-m15-02), so every machine's holder is anonymous and no pair can be refused for sharing one")
 }

@@ -1843,7 +1843,7 @@ func TestE2eUserDue6(t *testing.T) {
 // deadline says how long it is overdue, and one with no deadline says only the
 // time it used.
 func TestE2eUserDue6Behind(t *testing.T) {
-	reportUserCase(t, "DUE-6", "default")
+	stock := newUserVariantRun(t, "DUE-6", "default")
 	settings := defaultDue6Settings(due6Model("due-strong", sidecar.HarnessStrengthStrong, nil))
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
 		run := desk.agent(t, "behind", due6ModelName("due-strong"))
@@ -1851,6 +1851,7 @@ func TestE2eUserDue6Behind(t *testing.T) {
 		for _, part := range []string{"rooms", "menu", "music", "seating", "lights"} {
 			plan.first(part, "Plan the "+part, 2)
 		}
+		disturbed := desk.losePush(t, stock)
 		run.play(ctx, t, "Plan the garden party in 30 minutes.", []*due6Turn{
 			{at: 10 * time.Second, calls: due6Calls(plan.call(t, "plan", "rooms=doing"))},
 			{at: 12 * time.Minute, clock: "0 of 30 min · first pass", calls: due6Calls(
@@ -1877,12 +1878,14 @@ func TestE2eUserDue6Behind(t *testing.T) {
 			{clock: "35 min", text: "The party is planned."},
 		})
 		record := run.recorded(ctx, t)
+		disturbed()
 		record.wantBounds(t, "behind", due6Bound{Due: 30 * time.Minute, Source: sidecar.HarnessDeadlinePerson}, due6Bound{Source: sidecar.HarnessDeadlineNone})
 		if stages := record.stages(); !slices.Equal(stages, []string{"partial", "delivered"}) {
 			t.Fatalf("the record holds the deliveries %v", stages)
 		}
 		run.close(t)
 	})
+	stock.Complete()
 }
 
 // DUE-7. A strong harness steers an agent back from work outside its open
@@ -1997,7 +2000,7 @@ func TestE2eUserDue9(t *testing.T) {
 // own size, the strong harness says to wrap up at 80% with the first pass open,
 // and an item cut by the deadline is tried and not kept.
 func TestE2eUserDue9Windows(t *testing.T) {
-	reportUserCase(t, "DUE-9", "default")
+	stock := newUserVariantRun(t, "DUE-9", "default")
 	settings := defaultDue6Settings(
 		due6Model("due-strong", sidecar.HarnessStrengthStrong, nil),
 		due6Model("due-weak", sidecar.HarnessStrengthWeak, nil),
@@ -2005,20 +2008,26 @@ func TestE2eUserDue9Windows(t *testing.T) {
 		// final checks the bench measured at 12 minutes
 		due6Model("due-checks", sidecar.HarnessStrengthStrong, &sidecar.HarnessModelSettings{DeadlineDeliveryMs: (12 * time.Minute).Milliseconds()}))
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
+		disturbed := desk.losePush(t, stock)
 		due9Windows(ctx, t, desk)
 		due9Reminds(ctx, t, desk)
 		due9DropsUnfinished(ctx, t, desk)
+		disturbed()
 	})
+	stock.Complete()
 }
 
 // DUE-9, its hold on an open session. Two later items went to the session Dana
 // has open in Claude. At the deadline the session is told to stop the one it
 // works on, and the one that waits there never starts.
 func TestE2eUserDue9Attached(t *testing.T) {
-	reportUserCase(t, "DUE-9", "default")
+	stock := newUserVariantRun(t, "DUE-9", "default")
 	withDue9AttachedDesk(t, func(t testing.TB, ctx context.Context, desk *due6Desk, dana *userPar12Runs, claude *userPar12Session) {
+		disturbed := desk.losePush(t, stock)
 		due9StopsAttached(ctx, t, desk, dana, claude)
+		disturbed()
 	})
+	stock.Complete()
 }
 
 // DUE-10. At 3:40 the first pass isn't done. Known work that fits goes on for
@@ -2039,14 +2048,17 @@ func TestE2eUserDue10(t *testing.T) {
 // DUE-10, its Also. Dana's Stop ends the run with what works, and a first-pass
 // call held for her runs on her yes after the grace, alone.
 func TestE2eUserDue10Person(t *testing.T) {
-	reportUserCase(t, "DUE-10", "default")
+	stock := newUserVariantRun(t, "DUE-10", "default")
 	settings := defaultDue6Settings(due6Model("due-strong", sidecar.HarnessStrengthStrong, nil))
 	settings.Phone, settings.Approvals = true, true
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
 		prompt := "Plan the house party for " + desk.privacy.word("the host's name") + " in 40 minutes."
+		disturbed := desk.losePush(t, stock)
 		due10StopsOnTap(ctx, t, desk, prompt)
 		due10RunsHeldCall(ctx, t, desk, prompt)
+		disturbed()
 	})
+	stock.Complete()
 }
 
 // What the runner asked for, and what the test did about it.

@@ -302,19 +302,19 @@ func runUserEnc6(t *testing.T, name string, schedule func(net *fault.Net, app fa
 // Sam makes an indexer enclave on Google Cloud's TDX and an agents' enclave on AWS's SEV-SNP. Each says what it is
 // before he creates it, on the card he approves and once his device checked it, and not in between.
 func TestE2eUserEnc6(t *testing.T) {
-	runUserEnc6(t, "TestE2eUserEnc6", fault.Fs145AppLabels)
+	runUserEnc6(t, "ENC-6", fault.Fs145AppLabels)
 }
 
 // Seven machines that are not what they say. Sam's app names the check that refused each, his device deletes the machine
 // and admits nothing, and the sound ones run on.
 func TestE2eUserEnc6Refused(t *testing.T) {
-	runUserEnc6(t, "TestE2eUserEnc6Refused", fault.Fs145AppRefusals)
+	runUserEnc6(t, "ENC-6 refused", fault.Fs145AppRefusals)
 }
 
 // Sam's network's store is on an enclave. He stops and deletes one after the store moved home, and the other only with
 // "delete the store too". Each act of his ends the machine's device first.
 func TestE2eUserEnc6Store(t *testing.T) {
-	runUserEnc6(t, "TestE2eUserEnc6Store", fault.Fs145AppStore)
+	runUserEnc6(t, "ENC-6 store", fault.Fs145AppStore)
 }
 
 // Sam moves his enclaves on Google Cloud to a newer image. A second machine boots it beside the first, which runs on with
@@ -322,7 +322,7 @@ func TestE2eUserEnc6Store(t *testing.T) {
 // on his phone, another measurement and an enclave that holds the store each leave the first as it ran, and AWS's says
 // that it is not offered.
 func TestE2eUserEnc6ImageUpdate(t *testing.T) {
-	runUserEnc6(t, "TestE2eUserEnc6ImageUpdate", fault.Fs145AppUpdate)
+	runUserEnc6(t, "ENC-6 image update", fault.Fs145AppUpdate)
 }
 
 // The metadata service of a cloud's machine: what the machine's record at the fake cloud holds, by method and url.
@@ -621,7 +621,7 @@ func userEnc6BootRefused(ctx context.Context, t testing.TB, what string, metadat
 // metadata service and nothing else, no broker among them. A value missing, given twice, out of its form or of a name it
 // does not know refuses the whole boot.
 func TestE2eUserEnc6Launch(t *testing.T) {
-	stock := readUserParStockOn(t, "TestE2eUserEnc6Launch", "fake-clouds")
+	stock := readUserParStockOn(t, "ENC-6 launch", "fake-clouds")
 	defer stock.report(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
@@ -745,7 +745,7 @@ func userEnc6AwsRefusals(ctx context.Context, t testing.TB, sound *userEnc6Metad
 // machine at a time, so Sam's own cannot have it beside the enclave's. Once he took it off by hand and gave it to his
 // own, an image update makes nothing and stops nothing, and says what to do; and it goes on once the disk is free.
 func TestE2eUserEnc6DiskElsewhere(t *testing.T) {
-	stock := readUserParStockOn(t, "TestE2eUserEnc6DiskElsewhere", "fake-clouds")
+	stock := readUserParStockOn(t, "ENC-6 disk elsewhere", "fake-clouds")
 	defer stock.report(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
@@ -1024,7 +1024,7 @@ func (self *userEnc6Rules) sshKey(label string, memberId sidecar.Id) *protocol.K
 // its tag's claim, the indexer's designation and an ssh key are taken or refused by one rule everywhere: what api lands
 // each service reads as api does, and what api refuses every reader refuses by the same name and no service ever sees.
 func TestE2eUserEnc6Rules(t *testing.T) {
-	stock := readUserParStockOn(t, "TestE2eUserEnc6Rules", "fake-clouds")
+	stock := readUserParStockOn(t, "ENC-6 rules", "fake-clouds")
 	defer stock.report(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()

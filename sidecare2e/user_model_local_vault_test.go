@@ -22,7 +22,7 @@ import (
 // new chat needs its claim in the vault first (QD-1759, QD-2094), so none
 // starts offline, and the app says so.
 func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
-	reportUserCase(t, "MODEL-1", "fake-engine")
+	stock := newUserVariantRun(t, "MODEL-1", "fake-engine")
 	requireUserSdkFixture(t)
 	closing := newUserModelClose(t, "MODEL-1", userModelFree, userModelRebuilt)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -58,7 +58,10 @@ func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 		}
 		phone.SetLocalInferenceHost(host)
 		available := mirror.index.ChunkCount()
+		// a chaos run refuses the phone one chunk, or loses the vault's answer to the offline turn's first push
+		pulled := stock.Disturb(t, world, 0, 2, mirror.refusedChunk(1+int(stock.Seed%3)))
 		pull := userModelPull(t, ctx, phone.Models(), mirror.attempt(available), available, false)
+		pulled()
 		if pull.State != sidecar.InferPullDone {
 			t.Fatal("the SDK did not install the verified local model")
 		}
@@ -129,6 +132,7 @@ func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 		t.Log("the open chat read its note and answered with the phone offline")
 
 		mirror.offline.Store(false)
+		landed := stock.Disturb(t, world, 1, 2, userLostPush(1, vaultId))
 		turn(host.second, "I can still answer.", false)
 		if host.loads.Load() != 1 || host.calls.Load() != 3 || mirror.inferenceRequests.Load() != 0 {
 			t.Fatalf("the chat made %d model loads, %d engine calls and %d remote requests", host.loads.Load(), host.calls.Load(), mirror.inferenceRequests.Load())
@@ -148,6 +152,7 @@ func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 		if err := record.Flush(ctx); err != nil {
 			t.Fatalf("land the offline turn in the member's vault: %v", err)
 		}
+		landed()
 		verifyUserModelVault(ctx, t, world, network, vaultId, runId, phone.Core().Identity().SidecarId, host, nil)
 
 		if err := view.Close(agentId); err != nil {
@@ -165,5 +170,6 @@ func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 		mirror.offline.Store(false)
 		closing.Screens().Says("phone", userModelChatView, "I read the workspace note.", "I can still answer.")
 		closing.finish(ctx, t)
+		stock.Complete()
 	})
 }

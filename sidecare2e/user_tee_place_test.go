@@ -286,7 +286,7 @@ func checkUserTeeAgentWrites(ctx context.Context, world *userTeeWorld, dana *use
 
 // TEE-4, steps 1 and 2, step 3's German custodian and the revoked signer.
 func TestE2eUserTee4CustodyEvidence(t *testing.T) {
-	t.Skip("not run: no device accepts custody evidence yet. AttestVerifier's custody verifier is nil in every build (DESIGN-COMPUTE §19 holds " +
+	t.Skip("not run: no device accepts custody evidence for a seller's machine yet, only for a person's own cloud enclave (TEE-12). AttestVerifier's custody verifier is nil in every build (DESIGN-COMPUTE §19 holds " +
 		"attest-m15-02, ctest-m15-01 and infer-m15-02 for CO-145, CA-181 and QD-1697), so every holder reads anonymous, and the broker refuses every " +
 		"placement under a residency (computeservice/broker_residency.go)")
 }

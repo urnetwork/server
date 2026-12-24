@@ -252,7 +252,7 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := closing.Surprises().Expect("once Ben's phone holds the removal, the plan has been overdue for the key without the tablet for days by its clock",
-			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventEvsAlarm)+"$", 0, 1); err != nil {
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventEvsAlarm)+caseAlarmEnd, 0, 1); err != nil {
 			t.Fatal(err)
 		}
 		expectUserStartGone(t, closing, "Ana's tablet, which was removed", tablet.Sidecar().Identity().ClientId.String())

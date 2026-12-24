@@ -48,7 +48,11 @@ func TestE2eUserRec4HostedDirect(t *testing.T) {
 
 // Retains the hosted recorder case with the named-route refusal and local Git alias.
 func TestE2eUserRec4HostedRecorded(t *testing.T) {
-	testUserRecordGitJourney(t, false, nil)
+	qualification := readUserRec4Qualification(t)
+	if qualification != nil {
+		t.Cleanup(func() { qualification.report(t) })
+	}
+	testUserRecordGitJourney(t, false, qualification)
 }
 
 const userRecordFileGitPrompt = "Could you commit that handout with Git?"

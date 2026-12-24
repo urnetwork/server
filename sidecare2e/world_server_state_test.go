@@ -72,6 +72,12 @@ func worldNameHostedStore(ctx context.Context, networkId server.Id, named bool) 
 // See worldNameHostedStore: for a network that is on tier without the compute plan.
 func worldNameHostedStoreOver(ctx context.Context, networkId server.Id, named bool, tier model.NetworkTier) (returnErr error) {
 	reference := "fixture-join-" + networkId.String()
+	if !named {
+		// the plan's balance stays while the journal holds debits of it, which the taskworker applies within the minute
+		if err := worldFlushServiceDebits(ctx); err != nil {
+			return fmt.Errorf("apply the debits of the hosted store's balance: %w", err)
+		}
+	}
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			if !named {

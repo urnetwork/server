@@ -392,14 +392,11 @@ const site2Missing = "not run: ur.io's page runs no model of its own. The produc
 // fixture asks. The headless parts drive a browser through pages of the test's own (testdata/pagecompute), which prove
 // what the browser does and nothing of ur.io's, so each has its own test and none counts for the case.
 func TestE2eUserSite2(t *testing.T) {
-	switch os.Getenv("SIDECAR_E2E_VARIANT") {
-	case "", "node":
-		checkSite2Node(t)
-	case "headless":
-	default:
-		t.Fatal("SITE-2 runs on node and headless")
-	}
 	t.Skip(site2Missing)
+}
+
+func TestE2eUserSite2Download(t *testing.T) {
+	checkSite2Node(t)
 }
 
 // The policy the fixture's engine page is held to in a real browser.
