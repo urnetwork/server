@@ -63,6 +63,14 @@ func TestFreeTrialStarted(t *testing.T) {
 	playUnknown.PaidEndTime = nil
 	reconciled := stripeTrial()
 	reconciled.ReconcileCredited = true
+	// the rest of a plan that moved here from an account that is gone records no
+	// revenue, and is as short as a trial when the period was nearly over
+	appleMoved := appleTrialTestRow(networkId, start)
+	appleMoved.PriceMilliunits, appleMoved.NetRevenue = trialTestPrice(4_990), 0
+	appleTrialMoved := appleTrialTestRow(networkId, start)
+	appleTrialMoved.NetRevenue = 0
+	playMoved := playTrial()
+	playMoved.NetRevenue = 0
 
 	for name, entry := range map[string]struct {
 		rows []*TrialRenewalRow
@@ -82,6 +90,9 @@ func TestFreeTrialStarted(t *testing.T) {
 		"an App Store trial that was revoked":  {[]*TrialRenewalRow{appleCut}, false},
 		"a Play window that may have been cut": {[]*TrialRenewalRow{playUnknown}, false},
 		"a payment sheet that was left":        {[]*TrialRenewalRow{reconciled}, false},
+		"the rest of a moved App Store month":  {[]*TrialRenewalRow{appleMoved}, false},
+		"the rest of a moved App Store trial":  {[]*TrialRenewalRow{appleTrialMoved}, false},
+		"the rest of a moved Play period":      {[]*TrialRenewalRow{playMoved}, false},
 	} {
 		if got := freeTrialStarted(entry.rows); got != entry.want {
 			t.Errorf("%s: a free trial started = %t, want %t", name, got, entry.want)
