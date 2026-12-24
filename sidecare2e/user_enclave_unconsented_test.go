@@ -1,8 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// ENC-3: a device an Admin admitted in a member's name reaches neither the agents of the member's enclave nor a terminal
-// there until the member consents to it (DESIGN 8.5, DESIGN-COMPUTE 7.10 and 12.5). Over the world of
-// user_enclave_world_test.go, its person the Owner of a Team.
+// ENC-3: a device an Admin admitted in a member's name reaches neither the agents of the member's enclave and of her desk
+// nor a terminal in the enclave until the member consents to it (DESIGN 8.5, DESIGN-COMPUTE 7.10 and 12.5). Over the
+// world of user_enclave_world_test.go, its person the Owner of a Team.
 package sidecare2e
 
 import (
@@ -30,7 +30,6 @@ import (
 // A tablet of Ben's that he admits as one of Dana's.
 type userEncTablet struct {
 	device  *sidecart3.T3Device
-	enclave sidecar.Id
 	relay   *userTeeRelay
 	control *sidecar.HarnessRemoteControl
 	// The key a changed client on the tablet registers for itself and calls with.
@@ -57,16 +56,15 @@ func (self *userEncTablet) registerKey(ctx context.Context, t testing.TB, team *
 	return pin.GetVersion()
 }
 
-// Signs in to the enclave with that key, by a client that asks nothing of the tablet's own configuration. Answers
-// whether the enclave showed its host key, so whether it was the enclave that judged the caller.
-func (self *userEncTablet) signIn(ctx context.Context, t testing.TB, login string) (met bool, err error) {
-	t.Helper()
-	conn, err := self.relay.dial(ctx, sidecar.Id{}, self.enclave)
+// Signs in to a machine of Dana's with that key, by a client that asks nothing of the tablet's own configuration.
+// Answers whether the machine showed its host key, so whether it was the one that judged the caller.
+func (self *userEncTablet) signIn(ctx context.Context, dial sidecar.SshDeviceDial, targetId sidecar.Id, login string) (met bool, err error) {
+	conn, err := dial(ctx, self.device.Sidecar().Identity().NetworkId, targetId)
 	if err != nil {
 		return false, err
 	}
 	defer conn.Close()
-	client, channels, requests, err := ssh.NewClientConn(conn, "enclave", &ssh.ClientConfig{
+	client, channels, requests, err := ssh.NewClientConn(conn, targetId.String(), &ssh.ClientConfig{
 		User: login, Auth: []ssh.AuthMethod{ssh.PublicKeys(self.signer)}, HostKeyCallback: func(string, net.Addr, ssh.PublicKey) error {
 			met = true
 			return nil
@@ -125,8 +123,8 @@ func (self *userEncTablet) shell(ctx context.Context, t testing.TB, name, typed 
 	return output.String()
 }
 
-// See INTEGRATION.md, ENC-3. Without a policy document the implicit rule stands, which lets a member's own devices into
-// their enclaves.
+// See INTEGRATION.md, ENC-3. The Team's policy lets a member's own devices into their enclave, and the rule every
+// network has lets them attach to each other.
 func TestE2eUserEnc3Unconsented(t *testing.T) {
 	qualification := newUserVariantRun(t, "ENC-3", "default")
 	closing := newCaseClose(t, "ENC-3", nil)
@@ -144,6 +142,10 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 		guest := room.room.guest.Sidecar()
 		startAttachAgent(ctx, t, guest, room.model.ScriptedModel, sidecar.HarnessProfileEnclave, agentName)
 
+		// her desk serves her own devices beside it
+		par15RegisterSsh(t, ctx, world.desk.core)
+		desk := newUserBot5Link(ctx, t, world.desk.core)
+
 		// Ben, an Admin, admits his own tablet as one of Dana's. Each of her devices warns her of it.
 		if err := closing.Surprises().Expect("Dana's desk and phone warn of a device under her name that none of hers signed (DESIGN.md 5.6)",
 			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventAdmissionAlarm)+`\b`, 2, 2); err != nil {
@@ -153,7 +155,7 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tablet := &userEncTablet{device: enrolled[0], enclave: room.at().SidecarId}
+		tablet := &userEncTablet{device: enrolled[0]}
 		if err := team.admitBy(ctx, mate.laptop, tablet.device, dana, 0); err != nil {
 			t.Fatal(err)
 		}
@@ -165,14 +167,18 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 		tablet.relay = world.reach(ctx, t, room, core)
 		tablet.control = core.NewHarnessRemoteControl(ctx)
 		defer tablet.control.Close()
-		consents := func() bool {
+		consented := func(at *sidecar.Sidecar) bool {
 			t.Helper()
-			acl, err := guest.ConfigFollower().Client().State().Acl()
+			acl, err := at.ConfigFollower().Client().State().Acl()
 			if err != nil {
 				t.Fatal(err)
 			}
 			return acl.Consented(tabletId)
 		}
+		machines := map[string]struct {
+			core *sidecar.Sidecar
+			dial sidecar.SshDeviceDial
+		}{"enclave": {guest, tablet.relay.dial}, "desk": {world.desk.core, desk.dial(tabletId)}}
 
 		// Its own ur says what it waits for, before it asks anything of the enclave.
 		const list, manage, terminal = "the list of her agents", "her enclave's agents", "a terminal in her enclave"
@@ -207,17 +213,20 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 			t.Errorf("the tablet called the enclave %d times before Dana consented", count)
 		}
 
-		// A changed client asks the enclave itself, which refuses it at the sign-in.
+		// A changed client asks her machines themselves, which refuse it at the sign-in.
 		version := tablet.registerKey(ctx, t, team, dana)
-		if _, err := guest.ConfigFollower().Client().WaitFor(ctx, version); err != nil {
-			t.Fatal(err)
-		}
-		if consents() {
-			t.Fatal("the enclave reads the tablet as consented to")
-		}
-		for _, login := range []string{"agent", "root"} {
-			if met, err := tablet.signIn(ctx, t, login); !met || err == nil || !strings.Contains(err.Error(), "unable to authenticate") {
-				t.Errorf("the tablet signs in to Dana's enclave as %s: %v, met it %t", login, err, met)
+		for name, machine := range machines {
+			if _, err := machine.core.ConfigFollower().Client().WaitFor(ctx, version); err != nil {
+				t.Fatal(err)
+			}
+			if consented(machine.core) {
+				t.Fatalf("Dana's %s reads the tablet as consented to", name)
+			}
+			for _, login := range []string{"agent", "root"} {
+				met, err := tablet.signIn(ctx, machine.dial, machine.core.Identity().SidecarId, login)
+				if !met || err == nil || !strings.Contains(err.Error(), "unable to authenticate") {
+					t.Errorf("the tablet signs in to Dana's %s as %s: %v, met it %t", name, login, err, met)
+				}
 			}
 		}
 
@@ -225,13 +234,13 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 		newCasePerson(closing, "dana", nil).approve(ctx, t, "dana's phone", world.phone.app, &casePersonCard{
 			Kind: sdk.SidecarApprovalKindAdmissionAlarm, Reads: []string{tabletId.String()},
 		})
-		awaitPassiveVaultT3(t, ctx, "Dana's consent at the enclave", func(context.Context) (bool, error) { return consents(), nil })
-		if _, err := core.ConfigFollower().Client().WaitFor(ctx, guest.ConfigFollower().Client().Pin().GetVersion()); err != nil {
-			t.Fatal(err)
+		for name, machine := range machines {
+			awaitPassiveVaultT3(t, ctx, "Dana's consent at her "+name, func(context.Context) (bool, error) { return consented(machine.core), nil })
+			if met, err := tablet.signIn(ctx, machine.dial, machine.core.Identity().SidecarId, "agent"); !met || err != nil {
+				t.Errorf("the tablet Dana consented to signs in to her %s: %v, met it %t", name, err, met)
+			}
 		}
-		if met, err := tablet.signIn(ctx, t, "agent"); !met || err != nil {
-			t.Errorf("the tablet Dana consented to signs in to her enclave: %v, met it %t", err, met)
-		}
+		awaitPassiveVaultT3(t, ctx, "Dana's consent at the tablet", func(context.Context) (bool, error) { return consented(core), nil })
 
 		// The same tablet now does what it was refused, by its own key.
 		par15RegisterSsh(t, ctx, core)
