@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -26,9 +27,10 @@ const (
 	userStore3RefuseMost = 60 * time.Second
 )
 
-// STORE-3's prune where something changes after it has read everything and before it removes the first file: Dana's
-// computer's clock jumps, she locks the repo's versions, and her first device suspends the one that prunes. Each time
-// nothing is removed, the status says why, and the day stays open: with the reason gone the same day's prune runs.
+// STORE-3's prune where something changes after it has read everything and before it removes the first file: Dana locks
+// the repo's versions, her first device suspends the one that prunes, and that one's clock jumps ahead. Each time nothing
+// is removed, the status says why, and the day stays open: with the reason gone the prune comes to its removal again,
+// and with the clock set right and the app started again the same day's prune runs.
 func TestE2eUserStore3LfsPruneRefuses(t *testing.T) {
 	run := newUserVariantRun(t, "STORE-3", userVariantHosted)
 	runUserStore3Prune(t, run, userStore3RefuseWindow, func(ctx context.Context, t testing.TB, journey *userStore3Prune) {
@@ -95,24 +97,9 @@ func (self *userStore3Prune) refuseEachReason(ctx context.Context, t testing.TB)
 			t.Fatalf("%s: the store holds %d objects, and held %d", what, len(after), len(before))
 		}
 	}
-	// a statement the platform answers, which tells the app the platform's time
-	hearTheTime := func() {
-		t.Helper()
-		world.Grant(ctx, t, self.repoId, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
-	}
-
 	hold()
 	end := self.bind(ctx, t)
-	defer end()
-	awaitHeld("a prune on a right clock")
-	self.clock.offset.Store(int64(userStore3RefuseClockAhead))
-	hearTheTime()
-	refused("the clock 6 minutes ahead", sidecar.ErrEvsLfsPruneClock)
-
-	hold()
-	self.clock.offset.Store(0)
-	hearTheTime()
-	awaitHeld("the clock set right")
+	awaitHeld("nothing in the way")
 	lock := func(lock protocol.RepoVersioningLock) {
 		t.Helper()
 		world.FileStatement(ctx, t, bridge.SignedType_SIGNED_REPO_VERSIONING, &protocol.RepoVersioning{RepoId: self.repoId.Bytes(), Lock: lock})
@@ -140,15 +127,42 @@ func (self *userStore3Prune) refuseEachReason(ctx context.Context, t testing.TB)
 	}
 	refused("the device suspended", sidecar.ErrEvsLfsPruneNoWriter)
 
+	hold()
 	if _, err := world.Network.FileStatement(ctx, world.Owner, bridge.SignedType_SIGNED_UNSUSPEND, &bridge.Unsuspend{Subject: phoneId.Bytes(), SuspendId: suspendId}); err != nil {
 		t.Fatalf("lift the suspension: %v", err)
 	}
-	self.said = awaitLine("nothing in the way", func(line string) bool {
+	awaitHeld("the suspension lifted")
+	self.clock.offset.Store(int64(userStore3RefuseClockAhead))
+	// a statement the platform answers, which tells the app the platform's time
+	world.Grant(ctx, t, self.repoId, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+	refused("the clock 6 minutes ahead", sidecar.ErrEvsLfsPruneClock)
+
+	end()
+	self.clock.offset.Store(0)
+	self.reopenPhone(ctx, t)
+	self.mountOnPhone(ctx, t)
+	defer self.bind(ctx, t)()
+	self.said = awaitLine("the clock set right", func(line string) bool {
 		return userStore3PruneLine.MatchString(line) && !strings.Contains(line, "refused")
 	})
 	if counts := userStore3PruneLine.FindStringSubmatch(self.said); counts[1] != "3" || counts[2] != "4" || counts[4] != "1" {
 		t.Errorf("the prune of three files in four says %q", self.said)
 	}
+}
+
+// Dana quits the app and opens it again.
+func (self *userStore3Prune) reopenPhone(ctx context.Context, t testing.TB) {
+	t.Helper()
+	phone := self.world.Phone
+	if err := phone.app.CloseAndWait(ctx); err != nil {
+		t.Fatalf("quit the app: %v", err)
+	}
+	phone.app = nil
+	phone.app = self.world.Settings.OpenApp(t, phone)
+	userVariantResult(ctx, t, "unlock the app opened again", func(callback sdk.SidecarResultCallback) { phone.app.Unlock("", callback) })
+	awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
+	self.world.StandPhone(ctx, t)
+	awaitUserFormat2(ctx, t, "the reopened app", phone.app.Core())
 }
 
 // What the shared close reads of the case: the laptop's two pushes, and what each device signed.
@@ -185,8 +199,8 @@ func (self *userStore3Prune) arrangeRefuseClose(ctx context.Context, t testing.T
 		},
 		statements: []string{
 			"sidecar_admit by " + first, "sidecar_admit by " + first, "sidecar_admit by " + first,
-			"repo_create by phone", "repo_grant by phone", "repo_admin by phone", "repo_grant by phone", "repo_grant by phone",
-			"repo_versioning by phone", "repo_versioning by phone", "suspend by " + first, "unsuspend by " + first,
+			"repo_create by phone", "repo_grant by phone", "repo_admin by phone", "repo_versioning by phone", "repo_versioning by phone",
+			"suspend by " + first, "unsuspend by " + first, "repo_grant by phone",
 		},
 	})
 }
