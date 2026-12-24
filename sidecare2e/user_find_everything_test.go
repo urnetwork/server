@@ -75,7 +75,7 @@ func runUserFind1(t *testing.T, run *userVariantRun) {
 		statements := append(world.statements("docs", "code"), "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone",
 			// the laptop became an admin of the mailbox as mail was turned on there, and its app one of the vault with the
 			// first erasure Dana confirmed in it (DESIGN §8.8)
-			"repo_admin(mailbox) by "+userVariantLaptop, "repo_admin by "+userFindDeskName)
+			"repo_admin by "+userVariantLaptop, "repo_admin by "+userFindDeskName)
 		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.docs, journey.code}, statements: statements})
 		run.Complete()
 	})

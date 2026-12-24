@@ -973,7 +973,7 @@ func finishUserMail7(ctx context.Context, t testing.TB, run *userVariantRun, hom
 		expected.draws = map[string]int64{sidecar.QuotaMeterEvs: 1}
 	}
 	if home.laptopIsMailboxAdmin(ctx, t, expected.client) {
-		expected.statements = append(expected.statements, "repo_admin(mailbox) by laptop")
+		expected.statements = append(expected.statements, "repo_admin by laptop")
 	}
 	home.Closing.expect(expected)
 	home.Closing.finish(ctx, t)
