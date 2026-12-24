@@ -282,6 +282,37 @@ func featMoved(migration *sdk.SidecarMigration, repoId *sdk.Id) bool {
 	return false
 }
 
+// What one device wrote of a file, a version each, as the shared close reads it.
+func featVersions(deviceName string, texts ...string) []*caseFileWrite {
+	versions := []*caseFileWrite{}
+	for _, text := range texts {
+		versions = append(versions, &caseFileWrite{deviceName: deviceName, byteCount: len(text)})
+	}
+	return versions
+}
+
+// Admits a phone to a network whose store moved up and opens path in its app, whose reading the shared close goes by.
+func closeFeatPhone(ctx context.Context, t testing.TB, world *userVariantWorld, run *userVariantRun, closing *caseClose, repoId *sdk.Id, path string, text string) *sidecar.Sidecar {
+	t.Helper()
+	phone := world.NewPhone(ctx, t)
+	enrollUserSdkPhone(ctx, t, phone)
+	approving, _ := world.previewAdmission(ctx, t, phone.app.Core().Identity().SidecarId.String())
+	approving.Answer("yes")
+	approving.Finish()
+	awaitHome7Hosted(ctx, t, phone.app)
+	(&home3Store{world: world, run: run, laptop: world.Laptop, repoId: repoId}).shows(ctx, t, closing, "phone", phone.app, path, text)
+	return phone.app.Core()
+}
+
+// The network of a case whose store ended hosted, by the phone's own reading of it. Its devices reached the NAS's store over
+// their sockets before it moved.
+func featHostedNetwork(world *userVariantWorld, core *sidecar.Sidecar, files []*caseRepoFile, statements ...string) *caseNetwork {
+	return &caseNetwork{
+		network: world.Network, client: core.ConfigFollower().Client(), reached: true, files: files, statements: statements,
+		deviceNames: map[sidecar.Id]string{world.Nas.Binding.SidecarId: "nas", world.Laptop.Binding.SidecarId: "laptop", core.Identity().SidecarId: "phone"},
+	}
+}
+
 // HOME-3's "each show the bar and move over". Sam's laptop and phone each kept a repo before her NAS held the network's
 // store. She moves the phone's in the app and the laptop's with `ur storage migrate`. Each ends in the NAS's store
 // under its own id with its history, the grant she had made comes with the phone's repo, both devices go on working in
@@ -292,9 +323,12 @@ func TestE2eUserHome3IslandsMoveIn(t *testing.T) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	closing := newCaseClose(t, "HOME-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
-		world := newUserVariantBase(t, home3Settings())
+		settings := home3Settings()
+		settings.Configure = append(settings.Configure, closing.join)
+		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
@@ -364,6 +398,7 @@ func TestE2eUserHome3IslandsMoveIn(t *testing.T) {
 		third := privacy.Capture.CanaryText("the phone's third note") + "\n"
 		store.save(ctx, t, "note.txt", third)
 		store.awaitRead(ctx, t, laptop, "note.txt", third)
+		store.shows(ctx, t, closing, "phone", app, "note.txt", third)
 		state := app.Core().ConfigFollower().Client().VerifiedState()
 		for device, repoId := range map[string]*sdk.Id{"phone": phoneRepoId, "laptop": journey.repoId} {
 			if state.Repo(sidecar.Id(repoId.Bytes())) == nil {
@@ -372,6 +407,12 @@ func TestE2eUserHome3IslandsMoveIn(t *testing.T) {
 		}
 		store.serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)
+		core := store.core()
+		closing.expect(store.caseNetwork([]*caseRepoFile{
+			{repo: core.EvsClient().Repo(sidecar.Id(journey.repoId.Bytes())), path: "notes.txt", versions: featVersions("laptop", laptopText, laptopText+"and more\n")},
+			{repo: core.EvsClient().Repo(sidecar.Id(phoneRepoId.Bytes())), path: "note.txt", versions: featVersions("phone", first, second, third)},
+		}, "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_create by laptop"))
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
@@ -386,10 +427,12 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	closing := newCaseClose(t, "HOME-7", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Phone = false
+		settings.Configure = append(settings.Configure, closing.join)
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
@@ -453,7 +496,8 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 		own := &userStore1Journey{world: world, run: run, git: git, tools: journey.tools, author: "Sam", holder: nas}
 		own.repoId = own.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("the laptop's repo name"))
 		first := own.clone(ctx, t, laptop)
-		first.commit(ctx, t, "list.txt", privacy.Capture.CanaryText("the laptop's file")+"\n", "Start a list")
+		list := privacy.Capture.CanaryText("the laptop's file") + "\n"
+		first.commit(ctx, t, "list.txt", list, "Start a list")
 		first.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 		if tip := world.HostedTip(ctx, t); tip <= moved {
 			t.Errorf("the laptop's repo left api's log at %d", tip)
@@ -471,7 +515,14 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 			cancel()
 			awaitFeatFollowed(ctx, t, journey, native, clone.head(ctx, t))
 		}
+		// her phone joins the hosted store last, and its app opens what the NAS wrote at home and since
+		core := closeFeatPhone(ctx, t, world, run, closing, journey.repoId, "notes.txt", text+"and more\nand more\n")
 		privacy.Check(ctx, t)
+		closing.expect(featHostedNetwork(world, core, []*caseRepoFile{
+			{repo: core.EvsClient().Repo(sidecar.Id(journey.repoId.Bytes())), path: "notes.txt", versions: featVersions("nas", text, text+"and more\n", text+"and more\nand more\n")},
+			{repo: core.EvsClient().Repo(sidecar.Id(own.repoId.Bytes())), path: "list.txt", versions: featVersions("laptop", list)},
+		}, "indexer_set by nas", "sidecar_admit by nas", "repo_create by nas", "repo_create by laptop", "sidecar_admit by nas"))
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
@@ -567,9 +618,11 @@ func TestE2eUserHome7IslandsFollowTheNasUp(t *testing.T) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	closing := newCaseClose(t, "HOME-7", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := home3Settings()
+		settings.Configure = append(settings.Configure, closing.join)
 		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, func(settings *sidecar.SidecarSettings) {
@@ -589,14 +642,17 @@ func TestE2eUserHome7IslandsFollowTheNasUp(t *testing.T) {
 		openHome3Islands(ctx, t, world)
 		laptop, app := world.Laptop, world.Phone.app
 		tools := userStore1Tools(t, world.binary)
+		gitFiles := map[string]*caseRepoFile{}
 		journeyOn := func(native *userVariantNative) (*userStore1Journey, *userStore1Clone, func(line string)) {
 			t.Helper()
 			journey := &userStore1Journey{world: world, run: run, git: git, tools: tools, author: "Sam", holder: native}
 			journey.repoId = journey.makeRepo(ctx, t, native, privacy.Capture.CanaryText("the "+native.Name+"'s repo name"))
-			clone, text := journey.clone(ctx, t, native), ""
+			clone, text, file := journey.clone(ctx, t, native), "", &caseRepoFile{path: "notes.txt"}
+			gitFiles[native.Name] = file
 			write := func(line string) {
 				t.Helper()
 				text += privacy.Capture.CanaryText(line+" on the "+native.Name) + "\n"
+				file.versions = append(file.versions, featVersions(native.Name, text)...)
 				clone.commit(ctx, t, "notes.txt", text, line)
 				clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 			}
@@ -612,12 +668,13 @@ func TestE2eUserHome7IslandsFollowTheNasUp(t *testing.T) {
 		}
 		world.Grant(ctx, t, phoneRepoId, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 		notes := &home3Store{world: world, run: run, laptop: laptop, repoId: phoneRepoId}
-		notes.save(ctx, t, "note.txt", privacy.Capture.CanaryText("the phone's first note")+"\n")
+		first := privacy.Capture.CanaryText("the phone's first note") + "\n"
+		notes.save(ctx, t, "note.txt", first)
 		second := privacy.Capture.CanaryText("the phone's second note") + "\n"
 		notes.save(ctx, t, "note.txt", second)
 		world.OpenNas(ctx, t)
 		nas := world.Nas
-		_, _, writeNas := journeyOn(nas)
+		own, _, writeNas := journeyOn(nas)
 
 		// the plan starts, and the NAS's store moves up
 		if err := sidecart3.GrantComputePlan(ctx, world.Network.NetworkId, settings.PlanDuration); err != nil {
@@ -682,6 +739,7 @@ func TestE2eUserHome7IslandsFollowTheNasUp(t *testing.T) {
 		third := privacy.Capture.CanaryText("the phone's third note") + "\n"
 		notes.save(ctx, t, "note.txt", third)
 		notes.awaitRead(ctx, t, laptop, "note.txt", third)
+		notes.shows(ctx, t, closing, "phone", app, "note.txt", third)
 
 		// one log names all three repos, and the NAS goes on in its own
 		writeNas("Go on in the hosted store")
@@ -695,6 +753,13 @@ func TestE2eUserHome7IslandsFollowTheNasUp(t *testing.T) {
 			t.Errorf("the islands' moves left api's log at %d", tip)
 		}
 		privacy.Check(ctx, t)
+		core := app.Core()
+		gitFiles["laptop"].repo, gitFiles["nas"].repo = core.EvsClient().Repo(sidecar.Id(kept.repoId.Bytes())), core.EvsClient().Repo(sidecar.Id(own.repoId.Bytes()))
+		closing.expect(featHostedNetwork(world, core, []*caseRepoFile{
+			gitFiles["laptop"], gitFiles["nas"],
+			{repo: core.EvsClient().Repo(sidecar.Id(phoneRepoId.Bytes())), path: "note.txt", versions: featVersions("phone", first, second, third)},
+		}, "indexer_set by nas", "repo_create by nas", "sidecar_admit by nas", "repo_create by laptop", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone"))
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
@@ -869,10 +934,12 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	closing := newCaseClose(t, "HOME-7", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Phone = false
+		settings.Configure = append(settings.Configure, closing.join)
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
@@ -884,9 +951,11 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 		journey.repoId = journey.makeRepo(ctx, t, nas, privacy.Capture.CanaryText("the NAS's repo name"))
 		clone := journey.clone(ctx, t, nas)
 		text := privacy.Capture.CanaryText("the NAS's file") + "\n"
+		notes, lists := &caseRepoFile{path: "notes.txt"}, map[sidecar.Id]*caseRepoFile{}
 		write := func(line string) {
 			t.Helper()
 			text += line + "\n"
+			notes.versions = append(notes.versions, featVersions("nas", text)...)
 			clone.commit(ctx, t, "notes.txt", text, line)
 			clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 		}
@@ -944,7 +1013,9 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			own := &userStore1Journey{world: world, run: run, git: git, tools: journey.tools, author: "Sam", holder: nas}
 			own.repoId = own.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("the laptop's repo "+where))
 			first := own.clone(ctx, t, laptop)
-			first.commit(ctx, t, "list.txt", privacy.Capture.CanaryText("the laptop's file "+where)+"\n", "Start a list")
+			list := privacy.Capture.CanaryText("the laptop's file "+where) + "\n"
+			lists[sidecar.Id(own.repoId.Bytes())] = &caseRepoFile{path: "list.txt", versions: featVersions("laptop", list)}
+			first.commit(ctx, t, "list.txt", list, "Start a list")
 			first.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 			return own.repoId
 		}
@@ -1004,7 +1075,18 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 		if tip := world.HostedTip(ctx, t); tip <= again {
 			t.Errorf("the laptop's repo left api's log at %d", tip)
 		}
+		// her phone joins the hosted store last, and its app opens what the NAS wrote in either store
+		core := closeFeatPhone(ctx, t, world, run, closing, journey.repoId, notes.path, text)
 		privacy.Check(ctx, t)
+		notes.repo = core.EvsClient().Repo(sidecar.Id(journey.repoId.Bytes()))
+		files := []*caseRepoFile{notes}
+		for repoId, list := range lists {
+			list.repo = core.EvsClient().Repo(repoId)
+			files = append(files, list)
+		}
+		closing.expect(featHostedNetwork(world, core, files, "indexer_set by nas", "sidecar_admit by nas", "repo_create by nas",
+			"repo_create(vault) by laptop", "repo_create by laptop", "repo_create by laptop", "repo_create by laptop", "sidecar_admit by nas"))
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
@@ -1019,10 +1101,11 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	closing := newCaseClose(t, "HOME-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
-		settings.Phone = false
+		settings.Configure = append(settings.Configure, closing.join)
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
@@ -1031,17 +1114,18 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 		nas, laptop := world.Nas, world.Laptop
 		journeys := map[*userVariantNative]*userStore1Journey{}
 		clones := map[*userVariantNative]*userStore1Clone{}
-		texts := map[*userVariantNative]string{}
+		texts, files := map[*userVariantNative]string{}, map[*userVariantNative]*caseRepoFile{}
 		write := func(native *userVariantNative, line string) {
 			t.Helper()
 			texts[native] += privacy.Capture.CanaryText(line+" on the "+native.Name) + "\n"
+			files[native].versions = append(files[native].versions, featVersions(native.Name, texts[native])...)
 			clones[native].commit(ctx, t, "notes.txt", texts[native], line)
 			clones[native].run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 		}
 		for _, native := range []*userVariantNative{nas, laptop} {
 			journey := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Sam", holder: nas}
 			journey.repoId = journey.makeRepo(ctx, t, native, privacy.Capture.CanaryText("the "+native.Name+"'s repo name"))
-			journeys[native], clones[native] = journey, journey.clone(ctx, t, native)
+			journeys[native], clones[native], files[native] = journey, journey.clone(ctx, t, native), &caseRepoFile{path: "notes.txt"}
 			write(native, "Start the notes")
 			write(native, "Add to the notes")
 		}
@@ -1103,8 +1187,17 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 		move(laptop, nas)
 		awaitFeatStated(ctx, t, []*userVariantNative{nas, laptop}, stated)
 
-		(&home3Store{world: world, run: run, laptop: laptop, repoId: journeys[nas].repoId}).serversHoldNothing(ctx, t)
+		// her phone, which nobody touched, went with the store both times
+		store := &home3Store{world: world, run: run, laptop: laptop, repoId: journeys[nas].repoId}
+		store.shows(ctx, t, closing, "phone", world.Phone.app, "notes.txt", texts[nas])
+		store.serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)
+		for native, file := range files {
+			file.repo = store.core().EvsClient().Repo(sidecar.Id(journeys[native].repoId.Bytes()))
+		}
+		closing.expect(store.caseNetwork([]*caseRepoFile{files[nas], files[laptop]}, "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas",
+			"repo_create by nas", "repo_create by laptop", "repo_create(vault) by nas", "indexer_set by laptop", "indexer_set by nas"))
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
@@ -1120,9 +1213,12 @@ func TestE2eUserHome4ReposOfOneName(t *testing.T) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	closing := newCaseClose(t, "HOME-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
-		world := newUserVariantBase(t, home3Settings())
+		settings := home3Settings()
+		settings.Configure = append(settings.Configure, closing.join)
+		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
@@ -1132,12 +1228,14 @@ func TestE2eUserHome4ReposOfOneName(t *testing.T) {
 
 		notes, photos := privacy.Capture.CanaryText("the notes' name"), privacy.Capture.CanaryText("the photos' name")
 		journeys := map[*userVariantNative]*userStore1Journey{}
-		clones := map[*userVariantNative]*userStore1Clone{}
+		clones, files := map[*userVariantNative]*userStore1Clone{}, map[*userVariantNative]*caseRepoFile{}
 		for _, native := range []*userVariantNative{laptop, nas} {
 			journey := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Sam", holder: nas}
 			journey.repoId = journey.makeRepo(ctx, t, native, notes)
 			journeys[native], clones[native] = journey, journey.clone(ctx, t, native)
-			clones[native].commit(ctx, t, "notes.txt", privacy.Capture.CanaryText("the "+native.Name+"'s notes")+"\n", "Start the notes")
+			text := privacy.Capture.CanaryText("the "+native.Name+"'s notes") + "\n"
+			files[native] = &caseRepoFile{path: "notes.txt", versions: featVersions(native.Name, text)}
+			clones[native].commit(ctx, t, "notes.txt", text, "Start the notes")
 			clones[native].run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 			naming := native.Terminal(ctx, t, "evs", "name", journey.repoId.String(), notes)
 			naming.Await("[y/N] ")
@@ -1207,7 +1305,7 @@ func TestE2eUserHome4ReposOfOneName(t *testing.T) {
 			t.Errorf("the phone's move ended as %+v", migration)
 		}
 		for path, text := range map[string]string{"phone.txt": phoneText, "store.txt": storeText} {
-			store.awaitOpen(ctx, t, app, path, text)
+			store.shows(ctx, t, closing, "phone", app, path, text)
 		}
 		state := app.Core().ConfigFollower().Client().VerifiedState()
 		for what, repoId := range map[string]sidecar.Id{"repo": sidecar.Id(island.repoId.Bytes()), "vault": islandVaultId} {
@@ -1246,6 +1344,12 @@ func TestE2eUserHome4ReposOfOneName(t *testing.T) {
 		})
 		store.serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)
+		for native, file := range files {
+			file.repo = store.core().EvsClient().Repo(sidecar.Id(journeys[native].repoId.Bytes()))
+		}
+		closing.expect(store.caseNetwork(append(store.caseFiles("phone", map[string]string{"phone.txt": phoneText, "store.txt": storeText}), files[nas], files[laptop]),
+			"repo_create by nas", "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_create by laptop"))
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }

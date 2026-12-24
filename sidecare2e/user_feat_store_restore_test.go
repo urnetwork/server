@@ -61,6 +61,7 @@ type featLostPhone struct {
 	name string
 	// the repo it held, the note last saved there, and the store
 	notes  *home3Store
+	first  string
 	second string
 	held   sidecar.StorageStoreRef
 	// the export's disk, its files as the export left them, and the days it may be dated by
@@ -74,11 +75,11 @@ func loseFeatPhone(ctx context.Context, t testing.TB, world *userVariantWorld, r
 	t.Helper()
 	app := world.Phone.app
 	loss := &featLostPhone{
-		name: privacy.Capture.CanaryText("the notes' name"), second: privacy.Capture.CanaryText("the lost phone's second note") + "\n",
+		name: privacy.Capture.CanaryText("the notes' name"), first: privacy.Capture.CanaryText("the lost phone's first note") + "\n", second: privacy.Capture.CanaryText("the lost phone's second note") + "\n",
 		disk: t.TempDir(), exportedOn: []time.Time{time.Now().UTC()},
 	}
 	loss.notes = newFeatNotes(ctx, t, world, run, app, loss.name)
-	saveFeatNote(ctx, t, app, loss.notes, privacy.Capture.CanaryText("the lost phone's first note")+"\n")
+	saveFeatNote(ctx, t, app, loss.notes, loss.first)
 	saveFeatNote(ctx, t, app, loss.notes, loss.second)
 	_, loss.held = app.Core().StorageStoreRefs()
 	if loss.held.Mode != sidecar.StorageModeIsland || len(loss.held.GenesisSha256) != sha256.Size {
@@ -92,6 +93,23 @@ func loseFeatPhone(ctx context.Context, t testing.TB, world *userVariantWorld, r
 		t.Fatalf("lose the phone: %v", err)
 	}
 	return loss
+}
+
+// The notes as the shared close reads them from core, with what the new phone wrote on in them.
+func (self *featLostPhone) caseFile(core *sidecar.Sidecar, since ...string) *caseRepoFile {
+	return &caseRepoFile{
+		repo: core.EvsClient().Repo(sidecar.Id(self.notes.repoId.Bytes())), path: "note.txt",
+		versions: append(featVersions("phone", self.first, self.second), featVersions("new phone", since...)...),
+	}
+}
+
+// States what a phone whose clock goes over a recovery's window says of it, which the shared close would take for a fault.
+func expectFeatWindow(t testing.TB, closing *caseClose) {
+	t.Helper()
+	if err := closing.Surprises().Expect("the new phone waits 72 hours for its recovery, of which no other device confirms its log for more than 24 (§6.4)",
+		sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", 1, 1); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The names the export's copy may go by once both repos of the name stand.
@@ -136,11 +154,14 @@ const featRestoreStep = 90 * time.Second
 // date, and all of it is there when the app next opens.
 func TestE2eUserHome6ExportComesBack(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-6", userVariantIsland)
+	closing := newCaseClose(t, "HOME-6", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
-		clock := newCaseWorldClock(t, nil)
+		clock := newCaseWorldClock(t, closing)
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.OpenApp = openFeatLogClockApp(clock)
+		settings.Configure = append(settings.Configure, closing.join)
+		expectFeatWindow(t, closing)
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
@@ -245,7 +266,7 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 		if !bytes.Equal(inUse(), held.GenesisSha256) {
 			t.Errorf("the app opened again on another store: %+v", fresh.app.Core().StorageStatus())
 		}
-		notes.awaitOpen(ctx, t, fresh.app, "note.txt", third)
+		notes.shows(ctx, t, closing, "new phone", fresh.app, "note.txt", third)
 		meanwhile.awaitOpen(ctx, t, fresh.app, "note.txt", since)
 
 		// the export stayed as it was, sealed, and api holds nothing of either store
@@ -255,6 +276,15 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 		}
 		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, disk)
 		privacy.Check(ctx, t)
+		core := fresh.app.Core()
+		closing.expect(&caseNetwork{
+			network: world.Network, client: core.ConfigFollower().Client(), community: true,
+			deviceNames: map[sidecar.Id]string{*loss.held.HolderId: "phone", core.Identity().SidecarId: "new phone"},
+			files: []*caseRepoFile{loss.caseFile(core, third),
+				{repo: core.EvsClient().Repo(sidecar.Id(meanwhile.repoId.Bytes())), path: "note.txt", versions: featVersions("new phone", since)}},
+			statements: []string{"recovery_bind by phone", "repo_create by phone", "authority_proposal by " + caseRecoverySigner, "repo_create by new phone"},
+		})
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
@@ -266,11 +296,14 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 // export. The NAS holds them from then on.
 func TestE2eUserHome6ExportIntoTheStore(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-6", userVariantStore)
+	closing := newCaseClose(t, "HOME-6", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
-		clock := newCaseWorldClock(t, nil)
+		clock := newCaseWorldClock(t, closing)
 		settings := home3Settings()
 		settings.OpenApp = openFeatLogClockApp(clock)
+		settings.Configure = append(settings.Configure, closing.join)
+		expectFeatWindow(t, closing)
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
@@ -381,7 +414,7 @@ func TestE2eUserHome6ExportIntoTheStore(t *testing.T) {
 		})
 		reopen()
 		expect("opened again", "")
-		loss.notes.awaitOpen(ctx, t, fresh.app, "note.txt", third)
+		loss.notes.shows(ctx, t, closing, "new phone", fresh.app, "note.txt", third)
 		meanwhile.awaitOpen(ctx, t, fresh.app, "note.txt", since)
 
 		loss.expectExportKept(t)
@@ -390,6 +423,17 @@ func TestE2eUserHome6ExportIntoTheStore(t *testing.T) {
 		}
 		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, loss.disk)
 		privacy.Check(ctx, t)
+		core := fresh.app.Core()
+		closing.expect(&caseNetwork{
+			network: world.Network, client: core.ConfigFollower().Client(), community: true,
+			deviceNames: map[sidecar.Id]string{
+				*loss.held.HolderId: "phone", world.Nas.Binding.SidecarId: "nas", core.Identity().SidecarId: "new phone",
+			},
+			files: []*caseRepoFile{loss.caseFile(core, third),
+				{repo: core.EvsClient().Repo(sidecar.Id(meanwhile.repoId.Bytes())), path: "note.txt", versions: featVersions("new phone", since)}},
+			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "repo_create by new phone", "repo_create by phone"},
+		})
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }

@@ -77,10 +77,12 @@ func TestE2eUserHome1OfflineDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal("the private HOME-1 fixture requires stock Git")
 	}
+	closing := newCaseClose(t, "HOME-1", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			// a network on Community, which keeps its store at home
 			settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
+			closing.join(settings)
 		})
 		defer world.Close()
 		defer space.Close()
@@ -131,6 +133,8 @@ func TestE2eUserHome1OfflineDisk(t *testing.T) {
 		runId := saveUserHome1Run(ctx, t, core.LocalStore(), prompt)
 		capture.Forbid("home1 run identity", runId.Bytes())
 		markUserHome1Ciphertext(t, capture, laptop.settings.StateDir, identity.NetworkId, notes, mailBody)
+		// the shared close, here while the laptop runs: what follows reaches its disk alone, with every service stopped
+		closeUserHome1Disk(ctx, t, closing, network, identity, store, map[string]string{"notes": strings.TrimSpace(notes), "mail": mailBody})
 
 		closeLaptop()
 		space.Close()
@@ -287,6 +291,39 @@ func (self *userHome1PlatformKeyStore) DeleteSecret(name string) int32 {
 		return sdk.SidecarKeyStoreLocked
 	}
 	return self.s12SdkKeyStore.DeleteSecret(name)
+}
+
+// What the shared close reads of a laptop that keeps files on its own disk alone: each of them once, its words on that laptop,
+// and nothing of its network on a server. No device of the network was ever admitted to a log.
+func closeUserHome1Disk(ctx context.Context, t testing.TB, closing *caseClose, network *sidecart3.T3Network, identity *sidecar.SidecarIdentity,
+	store sidecar.SidecarStore, words map[string]string,
+) {
+	t.Helper()
+	const device = "laptop"
+	effects, screens := closing.Effects(), closing.Screens()
+	for _, path := range []string{userHome1Notes, userHome1Bundle, userHome1Message} {
+		effects.Did("file on the laptop", path)
+	}
+	effects.Read("file on the laptop", func(context.Context) ([]string, error) {
+		paths := []string{}
+		entries, err := store.List("")
+		for _, entry := range entries {
+			paths = append(paths, entry.Name)
+		}
+		return paths, err
+	})
+	for kind, text := range words {
+		closing.Plant(closing.currentCapture(), kind, text)
+	}
+	for kind, path := range map[string]string{"notes": userHome1Notes, "mail": userHome1Message} {
+		screens.Showed(device, kind, string(readUserHome1File(t, store, path)))
+		screens.Says(device, kind, words[kind])
+	}
+	closing.leaveOut("the laptop keeps its files on its own disk and no log of its network was ever begun", sidecartest.CaseCheckRecord)
+	closing.keepsItsOwnStore(network, []sidecar.Id{identity.SidecarId})
+	ledger := closing.transferLedger(network)
+	ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+network.Name, network.Name)
+	closing.finish(ctx, t)
 }
 
 // Enrolls a single real desktop client on an empty OS-backed profile using the private SDK ingress.
