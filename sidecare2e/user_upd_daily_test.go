@@ -34,6 +34,8 @@ const (
 	upd8DayCount = 30
 	// How long before a drawn minute time stops passing at once, so a check before its minute is seen.
 	upd8Lead = time.Second
+	// How far the clock a daemon waits by and the computer's own may be apart, within that lead.
+	upd8ClockSkew = 100 * time.Millisecond
 	// How near a check may be while the case does something else.
 	upd8Room = 10 * time.Minute
 	// Of thirty minutes drawn from a day's 1440 this many differ, but once in a hundred thousand runs.
@@ -173,7 +175,8 @@ func upd8Through(ctx context.Context, t testing.TB, on *userOffComputer, clock *
 		clock.moved(on)
 		var state *updState
 		updPass(ctx, t, on, 0, func() error {
-			if state = updStateOf(t, on, person.name); state.CheckedAt.Before(due) || !state.NextCheckAt.After(due) {
+			// the daemon waits by a clock that only goes forward and notes the check by the computer's own, milliseconds apart
+			if state = updStateOf(t, on, person.name); state.CheckedAt.Before(due.Add(-upd8ClockSkew)) || !state.NextCheckAt.After(due) {
 				return fmt.Errorf("%s's check, due at %s, has not run: the last was at %s", person, due, state.CheckedAt)
 			}
 			return nil
@@ -329,7 +332,7 @@ func TestE2eUserUpd8(t *testing.T) {
 			}
 			at := clock.at(request.At)
 			days[person][at.Format(time.DateOnly)] += 1
-			if began <= index && !slices.ContainsFunc(person.due, func(due time.Time) bool { return !at.Before(due) && at.Before(due.Add(time.Minute)) }) {
+			if began <= index && !slices.ContainsFunc(person.due, func(due time.Time) bool { return !at.Before(due.Add(-upd8ClockSkew)) && at.Before(due.Add(time.Minute)) }) {
 				tb.Errorf("%s's daemon read latest.json at %s, which is no minute it drew", person, at)
 			}
 		}
