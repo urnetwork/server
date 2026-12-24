@@ -307,6 +307,13 @@ class UserQualificationTest(unittest.TestCase):
         self.assertEqual([], silent)
         self.assertEqual([], longer)
 
+    def test_only_a_case_that_calls_no_service_reports_no_fault(self):
+        """The weekly pass refuses a case that met no fault, and these two reporters always say 0. LIFE-5's loss past an
+        erasure came in with one after every other case had a fault of its own."""
+        users, suite = user_inventory(USER_TESTS), SuiteSource()
+        self.assertEqual([], [name for name in sorted({name for name, _ in select_tests("full", users)[1]} - WITHOUT_FAULTS)
+                              if re.search(r"\breportUser(Case|Gate)\(t", suite.reach(name))])
+
     def test_a_failure_names_the_error_that_go_marked(self):
         lines = (("    user_pay_test.go:70: the refund arrived\n", {}),
                  ("    user_pay_test.go:80: the case's own process: exit status 1\n", {"OutputType": "error"}),

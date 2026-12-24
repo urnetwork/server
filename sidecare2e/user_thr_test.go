@@ -60,22 +60,23 @@ func thr1NoThread(t testing.TB, desk *due6Desk, name, question string) {
 // her phone, and the run goes on with the answer. A question the agent takes back files none, one she drops stays as
 // the agent said it would.
 func TestE2eUserThr1(t *testing.T) {
-	qualification := readDue6Qualification(t, "THR-1")
-	// after the close, whose findings fail the case
-	t.Cleanup(func() { qualification.report(t) })
+	run := newUserVariantRun(t, "THR-1", "default")
 	settings := defaultDue6Settings(due6Model("thr-strong", sidecar.HarnessStrengthStrong, nil))
 	settings.Phone, settings.Calendar, settings.Close = true, 7*24*time.Hour, newThrClose(t, "THR-1")
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
 		desk.clock.moveTo(desk.start)
 		product := desk.privacy.word("the name of the product")
 		// before any screen of hers follows the laptop's runs
+		disturbed := desk.losePush(t, run)
 		thr1Unattended(ctx, t, desk, "Which branch of "+product+" tonight?")
+		disturbed()
 		thr1StaysOpen(ctx, t, desk, "Which release branch of "+product+" should I fix?")
 		thr1Withdrawn(ctx, t, desk, "Which branch of "+product+" is still open?")
 		thr1Dropped(ctx, t, desk, "Which branch of "+product+" gets the notes?")
 		answered, dropped := "Which release branch of "+product+" should I fix?", "Which branch of "+product+" gets the notes?"
 		desk.endThr(ctx, t, map[string][]string{thrCloseLaptop: {"1 questions · 0 unmerged", answered}, thrClosePhone: {answered, thr1Newer, dropped}})
 	})
+	run.Complete()
 }
 
 // The Also: a run no one attends takes the recommended choice and says so, and leaves no thread.
@@ -323,9 +324,7 @@ func thr2Open(title string) func(*sidecar.ThreadReview) bool {
 // thread, his next message or his answer closes it, a question of someone else's files none, and one that was no
 // question he drops as that.
 func TestE2eUserThr2(t *testing.T) {
-	qualification := readDue6Qualification(t, "THR-2")
-	// after the close, whose findings fail the case
-	t.Cleanup(func() { qualification.report(t) })
+	run := newUserVariantRun(t, "THR-2", "default")
 	settings := defaultDue6Settings(
 		due6Model("thr-strong", sidecar.HarnessStrengthStrong, nil),
 		due6Model("thr-weak", sidecar.HarnessStrengthWeak, nil))
@@ -334,13 +333,16 @@ func TestE2eUserThr2(t *testing.T) {
 		desk.clock.moveTo(desk.start)
 		sam := desk.reviewer()
 		fixed := "The cache of " + desk.privacy.word("Sam's repository") + " no longer drops an entry."
+		disturbed := desk.losePush(t, run)
 		thr2Strong(ctx, t, desk, sam, fixed)
+		disturbed()
 		thr2Weak(ctx, t, desk, sam, fixed)
 		thr2NotPutToSam(ctx, t, desk, sam)
 		thr2LaterItem(ctx, t, desk, sam)
 		thr2FalseFiling(ctx, t, desk, sam)
 		desk.endThr(ctx, t, map[string][]string{thrCloseLaptop: {thr2Offer, "Shall we say that is a good day's work?"}})
 	})
+	run.Complete()
 }
 
 // The question as the review shows it, found by the check.
@@ -600,9 +602,7 @@ func thr3Works(t testing.TB, desk *due6Desk, run *due6Run) {
 // THR-3. Dana's prompt holds two questions and a request. A mark of answered is the agent's claim: the mentor checks
 // it against the result, and what no one answered stays open until its answer comes.
 func TestE2eUserThr3(t *testing.T) {
-	qualification := readDue6Qualification(t, "THR-3")
-	// after the close, whose findings fail the case
-	t.Cleanup(func() { qualification.report(t) })
+	run := newUserVariantRun(t, "THR-3", "default")
 	settings := defaultDue6Settings(
 		due6Model("thr-strong", sidecar.HarnessStrengthStrong, nil),
 		due6Model("thr-mentor", sidecar.HarnessStrengthStrong, nil),
@@ -613,11 +613,14 @@ func TestE2eUserThr3(t *testing.T) {
 		desk.clock.moveTo(desk.start)
 		dana := desk.reviewer()
 		flake := "The two writers of " + desk.privacy.word("Dana's repository") + " race on the first read."
+		disturbed := desk.losePush(t, run)
 		thr3Checked(ctx, t, desk, dana, flake)
+		disturbed()
 		thr3Alone(ctx, t, desk, dana, flake)
 		thr3Weak(ctx, t, desk, dana, flake)
 		desk.endThr(ctx, t, map[string][]string{thrCloseLaptop: {"1 questions", thr3Retry}})
 	})
+	run.Complete()
 }
 
 // The run's asks as its result marks them.
@@ -897,9 +900,7 @@ func thr5One(t testing.TB, left []*sidecar.HarnessThreadView, what string) *side
 // THR-5. A run stops at its deadline with a later list, a parked push, a long job, a writer child and unsaved edits.
 // Each is one open thread that Dana can go on with, and closing one closes no other.
 func TestE2eUserThr5(t *testing.T) {
-	qualification := readDue6Qualification(t, "THR-5")
-	// after the close, whose findings fail the case
-	t.Cleanup(func() { qualification.report(t) })
+	run := newUserVariantRun(t, "THR-5", "default")
 	settings := defaultDue6Settings(due6Model("thr-strong", sidecar.HarnessStrengthStrong, nil), due6Model("thr-child", sidecar.HarnessStrengthWeak, nil))
 	settings.Phone, settings.Approvals, settings.Close = true, true, newThrClose(t, "THR-5")
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
@@ -912,12 +913,15 @@ func TestE2eUserThr5(t *testing.T) {
 		if chosen, err := desk.core.HarnessReviewers(ctx); err != nil || chosen.Default.On {
 			t.Fatalf("independent review stayed on: %+v, %v", chosen, err)
 		}
+		disturbed := desk.losePush(t, run)
 		thr5Leftovers(ctx, t, desk)
+		disturbed()
 		thr5Withdrawn(ctx, t, desk)
 		thr5Nothing(ctx, t, desk)
 		desk.endThr(ctx, t, map[string][]string{thrCloseLaptop: {thr5Parked, thr5Job, "Commit the new hours", "Work saved on ur/"},
 			thrClosePhone: {thr5Parked, thr5Job, "Commit the new hours", "Work saved on ur/"}})
 	})
+	run.Complete()
 }
 
 // Steps 1 to 4: what the stop files, the job that ends after it, the approval from the review, and the workspace that

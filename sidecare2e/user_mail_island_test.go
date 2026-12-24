@@ -273,6 +273,7 @@ func TestE2eUserMail2Paired(t *testing.T) {
 		sam := newCasePerson(closing, "sam", nil)
 		book, inbox := phone.GetMail().Book(), phone.GetMail().Inbox()
 
+		const onReceiver, notConsented, holderOffline = sidecar.MailOnReceiverCode, "MAIL_NOT_CONSENTED", sidecar.EvsHolderOfflineCode
 		// No login of the NAS's fills on the phone, and nothing of it is in what the phone answers.
 		withholds := func(when string, codes ...string) {
 			t.Helper()
@@ -292,9 +293,18 @@ func TestE2eUserMail2Paired(t *testing.T) {
 					t.Errorf("%s the phone's %s answered %s", when, name, text)
 				}
 			}
-			candidate := sidecarMailResult(ctx, t, phone.Storage().GetMailStoreReceiver)
-			if candidate.Ok || candidate.Value != "" {
-				t.Errorf("%s the phone is offered a store: %+v", when, candidate)
+			// the pair of the mailbox's own member is told which device takes the mail and the room it has, and nothing of
+			// what it holds (D-ACL-29); without the pairing, or an answer of the NAS, nothing is offered
+			offered := sidecarMailResult(ctx, t, phone.Storage().GetMailStoreReceiver)
+			if !slices.Contains(codes, notConsented) {
+				if offered.Ok || offered.Value != "" {
+					t.Errorf("%s the phone is offered a store: %+v", when, offered)
+				}
+				return
+			}
+			candidate := &sidecar.MailStoreCandidate{}
+			if err := json.Unmarshal([]byte(offered.Value), candidate); !offered.Ok || err != nil || candidate.SidecarId != nas.Core().Identity().SidecarId || candidate.FreeBytes <= 0 {
+				t.Errorf("%s the phone is offered as the store %+v, not the NAS with its free space: %v", when, offered, err)
 			}
 		}
 		// Tapping for a new category answers code and makes none, on either device.
@@ -316,7 +326,6 @@ func TestE2eUserMail2Paired(t *testing.T) {
 			}
 		}
 
-		const onReceiver, notConsented, holderOffline = sidecar.MailOnReceiverCode, "MAIL_NOT_CONSENTED", sidecar.EvsHolderOfflineCode
 		// the phone knows of the NAS's receiver once the sockets list shows it
 		userRecoveryWait(ctx, t, "the phone's word that the mail is on the NAS", func() (bool, error) {
 			answer := userMailInbox(t, func() (string, error) { return inbox.List(`{"folder":"inbox"}`) })

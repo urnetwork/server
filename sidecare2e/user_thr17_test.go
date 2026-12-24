@@ -1195,6 +1195,10 @@ func TestE2eUserThr17Attached(t *testing.T) {
 					} else if scenario != harnessbench.ThreadSeveralAsks && style == thr17Leaves {
 						session.want = 1
 					}
+					if len(sessions) == 1+len(harnessbench.ThreadScenarios()) {
+						// with this session under way, after a whole round of them
+						desk.interruptStore(t)
+					}
 					harness.says(t, session.id, left.last)
 					session.runId = harness.run(ctx, t, session.id).RunId
 					report("Stop", map[string]any{"stop_hook_active": false})

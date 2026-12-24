@@ -170,7 +170,7 @@ func TestE2eUserLife4HostedColdReturnAfterDelete(t *testing.T) {
 		if _, available := world.Block(WorldBlockEvs).Status(); !available {
 			t.Fatal("the private EVS service must be running for the phone's return")
 		}
-		over := run.Disturb(t, world, 0, 1, sidecart3.T3ApiFault{Method: http.MethodGet, PathPrefix: "/auth/refresh", Status: run.faultStatus(), Count: 1})
+		over := run.Disturb(t, world, 0, 1, sidecart3.T3ApiFault{Method: http.MethodGet, PathPrefix: "/auth/refresh", Status: run.faultStatus(1), Count: 1})
 		patience := 25 * time.Second
 		if run.Chaos {
 			// the phone asks again once its next dial is refused, which connect holds for up to a minute

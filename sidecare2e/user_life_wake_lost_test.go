@@ -209,7 +209,7 @@ func TestE2eUserLife7TwoNetworks(t *testing.T) {
 			network.phone.wantReport(ctx, t, network.repoId, files[network], pushservice.WakeSettledSent, 1)
 		}
 		for index, network := range networks {
-			over := run.Disturb(t, world, uint64(index), uint64(len(networks)), sidecart3.T3ApiFault{Service: WorldBlockEvs, Status: run.faultStatus(), Count: 1,
+			over := run.Disturb(t, world, uint64(index), uint64(len(networks)), sidecart3.T3ApiFault{Service: WorldBlockEvs, Status: run.faultStatus(uint64(len(networks))), Count: 1,
 				Match: userAskedBy(sidecar.Id(network.phone.clientId))})
 			network.phone.reopen(ctx, t)
 			network.shows(ctx, t, network.phone, bodies[network], files[network])

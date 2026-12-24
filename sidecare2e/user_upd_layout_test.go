@@ -181,6 +181,7 @@ func TestE2eUserUpd11(t *testing.T) {
 
 		for i, release := range releases[1:] {
 			kit.promote(t, release)
+			updLosesFile(ctx, tb, world, on, uint64(i), uint64(len(releases)-1), updReads(release.Version)...)
 			screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(releases[i].Version, release.Version), Typed: "y"})
 			updSays(tb, "ur update", screen, "ur is "+release.Version+" now. "+releases[i].Version+" is kept")
 			userDocShowed(on, "ur update to "+release.Version, screen, "ur is "+release.Version+" now.")
@@ -294,6 +295,7 @@ func TestE2eUserUpd12(t *testing.T) {
 		updInstall(ctx, tb, on, computer.SudoFree)
 		on.Do(ctx, tb, 0, "ur", "install-daemon")
 		kit.promote(t, next)
+		updLosesFile(ctx, tb, world, on, 0, 1, updReads(updRelease3)...)
 		updSays(tb, "ur update", on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"}), "ur is "+updRelease3+" now.")
 		// a ur started by its folder, after the link has moved on, knows no other path of its own
 		former := updFolder + updRelease2 + "/ur"

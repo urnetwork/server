@@ -9,10 +9,11 @@ import (
 	"github.com/urnetwork/sidecar"
 )
 
-// How this run's fault ends a request: on an odd seed the lb answers 503 in the service's place, on an even one the
-// service serves it and its answer is lost.
-func (self *userVariantRun) faultStatus() int {
-	if self.Seed%2 == 1 {
+// How this run's fault ends a request at the point the seed picked of count (Picks): the lb answers 503 in the service's
+// place, or the service serves it and its answer is lost. The seed picks it apart from the point, so that seeds bring
+// both at every point.
+func (self *userVariantRun) faultStatus(count uint64) int {
+	if self.Seed/count%2 == 1 {
 		return http.StatusServiceUnavailable
 	}
 	return 0

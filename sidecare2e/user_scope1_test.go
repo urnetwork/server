@@ -581,7 +581,7 @@ func (self *userScope1) removeFresh(ctx context.Context) {
 		}
 	}
 	for name, core := range map[string]*sidecar.Sidecar{"the owner's computer": team.owner.Sidecar(), "Ben's phone": benPhone.app.Core()} {
-		if views, err := core.ConnectionViews(ctx); err != nil || len(views) != 0 {
+		if views, err := sidecar.SettledConnectionRead(ctx, core, core.ConnectionViews); err != nil || len(views) != 0 {
 			t.Errorf("%s lists %d connections after the removal: %v", name, len(views), err)
 		}
 		replace, err := core.ConnectionReplace()
@@ -812,13 +812,14 @@ func (self *userScope1) refused(ctx context.Context, station *userToolStation, a
 	}
 }
 
-// Waits until none of Dana's devices lists the connections or a calendar link of them.
+// Waits until none of Dana's devices lists the connections or a calendar link of them, each read as an app reads it:
+// again where the network's state moved under it, as the disconnection itself moves it.
 func (self *userScope1) awaitGone(ctx context.Context, labels ...string) {
 	self.t.Helper()
 	for name, core := range map[string]*sidecar.Sidecar{"desk": self.world.desk.core, "phone": self.phone.core, "tablet": self.tablet.core} {
 		awaitPassiveVaultT3(self.t, ctx, "the "+name+" to let go of "+strings.Join(labels, " and "), func(step context.Context) (bool, error) {
-			views, viewsErr := core.ConnectionViews(step)
-			links, linksErr := core.CalendarLinks(step)
+			views, viewsErr := sidecar.SettledConnectionRead(step, core, core.ConnectionViews)
+			links, linksErr := sidecar.SettledConnectionRead(step, core, core.CalendarLinks)
 			if err := errors.Join(viewsErr, linksErr); err != nil {
 				if churnLoadTransient(err) != "" {
 					return false, nil
@@ -839,7 +840,7 @@ func (self *userScope1) awaitOffers(ctx context.Context, lost sidecar.Id, labels
 		self.t.Fatal(err)
 	}
 	awaitPassiveVaultT3(self.t, ctx, "the tablet to offer "+strings.Join(labels, " and ")+" to replace", func(step context.Context) (bool, error) {
-		offers, err := replace.Offers(step)
+		offers, err := sidecar.SettledConnectionRead(step, self.tablet.core, replace.Offers)
 		if err != nil {
 			return false, err
 		}

@@ -178,7 +178,8 @@ func TestE2eUserModel7Island(t *testing.T) {
 		}
 		plans.checkUnnamed(t)
 		plans.checkTokens(t)
-		plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {"Connect your chatgpt plan?", "Disconnected chatgpt."}})
+		plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {"Connect your chatgpt plan?", "Disconnected chatgpt."},
+			{phone.Name, userModelTerminalView}: {"Connect your chatgpt plan?"}})
 		qualification.complete()
 	})
 }

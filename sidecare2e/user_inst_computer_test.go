@@ -52,6 +52,8 @@ type userOffWorld struct {
 	*userVariantWorld
 	kit     *releaseKit
 	release *computetest.FakeRelease
+	// The scheduled run, which counts the fault a chaos run adds.
+	run *userVariantRun
 	// The test's own, which the kit and its computers close with.
 	t *testing.T
 	// The case's close, nil where the case makes none, and Dana as that hears her.

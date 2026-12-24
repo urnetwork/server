@@ -514,12 +514,15 @@ func TestE2eUserSite7(t *testing.T) {
 		laptop := world.layOutInst8Computer(tb, "laptop")
 		terminal := laptop.Open(ctx, tb, "sh", "-c", copied)
 		laptop.Expect(ctx, tb, terminal, inst8Intro+inst8StepOne)
+		// one call of the new device to the vault host is refused, or its answer lost, while ur sets the computer up
+		disturbed := run.DisturbDevice(tb, world.userVariantWorld, 0, 1, userVariantFault{Device: laptop.Name, Service: "evs"})
 		laptop.browserSignIn(ctx, tb, terminal)
 		laptop.Expect(ctx, tb, terminal, inst8StepTwo)
 		if _, _, rest := laptop.approveChecklist(ctx, tb, terminal); !strings.Contains(rest, "claude set up, sealed ") {
 			tb.Errorf("what the box copies does not end with Claude Code set up:\n%s", rest)
 		}
 		laptop.AwaitStorage(ctx, tb, sidecar.StorageModeHosted)
+		disturbed()
 
 		// what the page said, and the one computer it set up
 		screens := closing.Screens()
