@@ -281,6 +281,54 @@ func TestSsoRequiredKeepsTheLastVerifiedDomain(t *testing.T) {
 	})
 }
 
+// Owners and Admins hear that the rule is about to end as soon as it rests on failing domains alone, not only at a
+// first failed check: when the last domain still found is removed, and when the rule is set on failing ones. A failing
+// domain removed from others that fail tells nobody again.
+func TestSsoRequiredTellsWhenOnlyFailingDomainsAreLeft(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		domains := newTestDomains()
+		networkId, ownerSession, idpId := newTestVerifiedDomain(t, ctx, domains, "team.example")
+		testSsoRequiredLink(ctx, idpId, ownerSession.ByJwt.UserId)
+		for _, domain := range []string{"second.example", "third.example"} {
+			testSsoRequiredDomain(ctx, networkId, domain, domains.nowTime().Add(-9*24*time.Hour))
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					`UPDATE network_domain SET fail_time = $3 WHERE network_id = $1 AND domain = $2`,
+					networkId,
+					domain,
+					domains.nowTime().Add(-5*24*time.Hour),
+				))
+			})
+		}
+		teams := testScimTokenTeams()
+		want := []string{}
+		set := func(required bool, noticed ...string) {
+			t.Helper()
+			if result, err := teams.setSsoRequired(&NetworkSsoRequiredArgs{Required: required}, ownerSession); err != nil || result.Error != nil || !result.Changed {
+				t.Fatalf("set the rule to %t: %v %+v", required, err, result)
+			}
+			want = append(want, noticed...)
+			connect.AssertEqual(t, testSsoRequiredNotices(t, ctx, networkId), want)
+		}
+		remove := func(domain string, noticed ...string) {
+			t.Helper()
+			if removed, err := domains.remove(&NetworkDomainArgs{Domain: domain}, ownerSession); err != nil || !removed.Removed {
+				t.Fatalf("remove %s: %v %+v", domain, err, removed)
+			}
+			want = append(want, noticed...)
+			connect.AssertEqual(t, testSsoRequiredNotices(t, ctx, networkId), want)
+		}
+
+		set(true, SecurityNetworkAuthoritySsoRequired)
+		remove("team.example", SecurityNetworkAuthoritySsoDomainFailing)
+		remove("second.example")
+		set(false, SecurityNetworkAuthoritySsoOptional)
+		set(true, SecurityNetworkAuthoritySsoRequired, SecurityNetworkAuthoritySsoDomainFailing)
+	})
+}
+
 // The record of a team's one domain is deleted while the team requires its IdP. Owners hear of it at the first failed
 // check, once; at the drop the rule ends with it, by the system, and the converted Owner, whose last IdP sign-in is 8
 // days old, signs in with its password again. Until the repair the team refused every sign-in from then on, for good.
