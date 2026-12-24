@@ -323,6 +323,20 @@ func (self *World) edgeClientSourceAtSlot(block string, clientCount int, slot in
 	}, nil
 }
 
+// The ids of an edge block's clients at slot 0, which api derives from where each runs.
+func (self *World) edgeClientIds(t testing.TB, block string, clientCount int) []server.Id {
+	t.Helper()
+	environment, err := server.Env()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientIds := []server.Id{}
+	for index := range clientCount {
+		clientIds = append(clientIds, server.DeriveEdgeClientId(environment, self.settings.EdgeHost, block, 0, index))
+	}
+	return clientIds
+}
+
 // How an edge block's dialer sends its Finds to sockets: at sockets' origin through the world's lb, on the first of
 // its clients' sockets tokens.
 func (self *World) socketFindArgs(source *server.PlatformClientSource) *sidecar.SocketFindHttpArgs {
