@@ -82,8 +82,10 @@ func runUserWeb2Hosted(t *testing.T, qualification *userWeb2Qualification) {
 		t.Fatal("the fixture issuer must have a synthetic HTTPS name")
 	}
 
+	closing := newCaseClose(t, "WEB-2", defaultPebbleCaseCloseSettings("WEB-2"))
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		worldSettings := DefaultWorldSettings()
+		closing.join(worldSettings)
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockTlsedge}
 		worldSettings.Hosts.DnsRoot = nativeSettings.UserRoot + "."
 		worldSettings.Hosts.TlsEdgeRoot = nativeSettings.UserRoot
@@ -168,10 +170,8 @@ func runUserWeb2Hosted(t *testing.T, qualification *userWeb2Qualification) {
 		var adminRequests, keyRequests atomic.Int64
 		var expected atomic.Pointer[userWebRoomVisitor]
 		extraRecovery := qualification != nil && qualification.chaos
-		roomContent := ""
-		if extraRecovery {
-			roomContent = "Dana's synthetic private room " + network.NetworkId.String()
-		}
+		roomContent := "Dana's synthetic private room " + network.NetworkId.String()
+		closing.Plant(world.T3().Net().Capture(), "a private room", roomContent)
 		originHandler := func(allowRoom, allowLanding bool) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				privateContent := ""
@@ -353,6 +353,7 @@ func runUserWeb2Hosted(t *testing.T, qualification *userWeb2Qualification) {
 			if !seen.SawAuthorization || seen.PublicHeadersPreserved {
 				t.Fatal("the room did not receive the front's visitor credential alone")
 			}
+			showUserNet(closing, visitor.Name+"'s browser", "Dana's room", string(body), roomContent)
 			return body
 		}
 		vicBrowser := openVisitor(vic, vicSession)
@@ -465,6 +466,19 @@ func runUserWeb2Hosted(t *testing.T, qualification *userWeb2Qualification) {
 		if qualification != nil {
 			qualification.completed = true
 		}
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: witness, reached: true,
+			deviceNames: map[sidecar.Id]string{
+				owner.Sidecar().Identity().SidecarId: "Dana's laptop", binding.SidecarId: "Dana's server", identity.SidecarId: "Cleo's laptop",
+			},
+			// a record's streams are on evs, and what the two read of the room crossed the edge
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1, sidecar.QuotaMeterTls: wantRequests * int64(len(roomContent))},
+			statements: []string{
+				"repo_create(directory) by Dana's laptop", "member_admit by Dana's laptop", "member_admit by Dana's laptop",
+				"sidecar_admit by Dana's laptop", "sidecar_admit by Dana's laptop", "member_revoke by Dana's laptop",
+			},
+		})
+		closing.finish(ctx, t)
 	})
 }
 

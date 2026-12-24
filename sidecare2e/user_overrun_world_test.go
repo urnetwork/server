@@ -79,6 +79,8 @@ type userOvrSettings struct {
 	OwnKeys bool
 	// Ends the case in the shared close (10.3), which the case tells of its networks last of all (userOvrWorld.end).
 	Close bool
+	// What a chaos run of a case without a direct call puts on it. The rest take directCallFault.
+	Fault func(stock *userVariantRun) sidecart3.T3ApiFault
 }
 
 // 10.3's five minutes, and a balance no case of one agent empties.
@@ -221,7 +223,11 @@ func runUserOvr(t *testing.T, name string, settings *userOvrSettings, run func(c
 			world.payer = newUserPay7Payer(ctx, world.directComputeWorld)
 			world.takePolicy(ctx)
 		}
-		disturbed := stock.Disturb(t, ledger.World, 0, 1, stock.directCallFault())
+		fault := stock.directCallFault()
+		if settings.Fault != nil {
+			fault = settings.Fault(stock)
+		}
+		disturbed := stock.Disturb(t, ledger.World, 0, 1, fault)
 		run(ctx, world)
 		disturbed()
 		stock.Complete()

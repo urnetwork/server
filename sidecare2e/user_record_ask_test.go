@@ -39,6 +39,8 @@ const (
 	// What mail_send answers where no approval of the send can be spent any more, and where a crash hid its outcome.
 	userRec2Refused   = "no approval of this could be spent"
 	userRec2Uncertain = "whether the mail went is not known yet"
+	// ApprovalUseBody.state of a use whose outcome is not known.
+	userRec2UseUncertain = 3
 )
 
 // The one body a push may have: that something changed, and the version of what.
@@ -900,7 +902,14 @@ func (self *userRec2) closeApprovals(t testing.TB, used map[string]bool) {
 		ids := []string{}
 		for _, line := range self.export(ctx, t, self.laptop) {
 			// the phone's own use of one, as it registers its key, is no act of the agent's
-			if line.Kind == sidecar.RecordKindApprovalUse.String() && line.text("approval_id") != "" && plain(line.Writer) == plain(self.laptop.Binding.SidecarId.String()) {
+			if line.Kind != sidecar.RecordKindApprovalUse.String() || line.text("approval_id") == "" || plain(line.Writer) != plain(self.laptop.Binding.SidecarId.String()) {
+				continue
+			}
+			// a daemon that died before the outcome of a use cannot tell it once it is back: that use is in the record as
+			// uncertain too, until the agent asks again and it is done (DESIGN.md 16.6)
+			state, _ := line.Fields["state"].(float64)
+			t.Logf("use %v of approval %s is recorded with state %v", line.Fields["use_index"], line.text("approval_id"), state)
+			if state != userRec2UseUncertain {
 				ids = append(ids, plain(line.text("approval_id")))
 			}
 		}

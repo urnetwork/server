@@ -175,11 +175,11 @@ func TestE2eUserTmpl8(t *testing.T) {
 // IREV-10 on a template that opens pull requests. Each approval names its reviewer, on, and the run's work is reviewed
 // before Dana is asked to open it. Once she turns the reviewer off on its card, which takes a yes of its own, the next
 // run's work goes out unreviewed and the card says "off".
-func runUserReviewTemplate(t *testing.T, qualification *userReviewQualification) {
+func runUserReviewTemplate(t *testing.T, closing *caseClose, qualification *userReviewQualification) {
 	t.Helper()
 	worker, judge := computetest.ScriptedManifestModel("writer"), computetest.ScriptedManifestModel("grader")
 	worker.Family, judge.Family = "synthetic-writer", "synthetic-grader"
-	withTmplAgentWorld(t, nil, "dana-reviewed", map[string]map[string]string{"api": tmplInstallGo(21)}, "", []*sidecar.InferManifestModel{worker, judge}, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	withTmplAgentWorld(t, closing, "dana-reviewed", map[string]map[string]string{"api": tmplInstallGo(21)}, "", []*sidecar.InferManifestModel{worker, judge}, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		preview := world.preview(t, "guardrails", tmplInstallApi)
 		reviewer := sidecar.ProgramStandingReviewer{}
 		for _, named := range preview.Reviewers {
@@ -199,8 +199,9 @@ func runUserReviewTemplate(t *testing.T, qualification *userReviewQualification)
 		}
 
 		// one Monday's run: the worker's two calls, at most one check, and Dana's tap
-		monday := func(run int, line, command string, reviewed bool) {
+		monday := func(run int, fixes, command string, reviewed bool) {
 			t.Helper()
+			line := "Open pull request: Guardrails, " + fixes + " in " + tmplInstallApi
 			before, want := len(world.model.Calls()), []string{preview.Model, preview.Model}
 			turns := tmplAgentAttempt(t, tmplAgentFirst, "repair", command, "Each dropped error is handled.")
 			if reviewed {
@@ -223,14 +224,16 @@ func runUserReviewTemplate(t *testing.T, qualification *userReviewQualification)
 				t.Fatalf("run %d ended %s: %s", run, outcome, words)
 			}
 			delivery := requireTmplDelivery(t, line, world.result(ctx, t, installed, run), sidecar.ProgramTemplateDeliveryReady, "")
+			world.delivers(tmplInstallApi, "Guardrails: "+fixes)
 			world.merge(ctx, t, tmplInstallApi, tmplDeliveryNumber(t, delivery), tmplChecksDana)
 		}
 		// the first run takes twenty findings, from the first one's line on
-		monday(2, "Open pull request: Guardrails, 20 fixes in "+tmplInstallApi, "sed -i '42,61"+tmplAgentRepair+"' api/user.go", true)
+		monday(2, "20 fixes", "sed -i '42,61"+tmplAgentRepair+"' api/user.go", true)
 		qualification.checkpoint(t, world.World)
 
 		// her switch is a new version of the program, which asks for a yes of its own
-		world.laptop.choose(t, "", installed.Program.String(), "none")
+		off := world.laptop.choose(t, "", installed.Program.String(), "none")
+		world.shows(tmplLaptop, "the reviewer's sheet", off.Summary, "Turn off independent review for ")
 		if err := world.writer.Flush(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -257,9 +260,13 @@ func runUserReviewTemplate(t *testing.T, qualification *userReviewQualification)
 		if held := world.programReviewer(ctx, t, installed.Program); held == nil || held.On {
 			t.Fatalf("the template is reviewed by %+v once she turned it off", held)
 		}
-		monday(3, "Open pull request: Guardrails, 1 fix in "+tmplInstallApi, "sed -i '"+tmplAgentRepair+"' api/user.go", false)
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplInstallCanary, "finding": "is not checked", "words": "Each dropped error is handled."})
+		monday(3, "1 fix", "sed -i '"+tmplAgentRepair+"' api/user.go", false)
 		qualification.checkpoint(t, world.World)
+		world.unshown("the source", "a finding", "the agent's words")
+		// the install, the first Monday's work, the reviewer's switch and the second Monday's work
+		world.closes(ctx, t, 5, slices.Concat(tmplApproved, progApproval(tmplChecksRunner), tmplApproved, progApproval(tmplChecksRunner)),
+			map[string]string{"the source": tmplInstallCanary, "the repository": tmplInstallApi, "a finding": "is not checked", "the agent's words": "Each dropped error is handled."})
+		qualification.finish(t)
 	})
 }
 

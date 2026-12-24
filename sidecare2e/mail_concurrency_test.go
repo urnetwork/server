@@ -102,6 +102,8 @@ import (
 type mailConcurrencySettings struct {
 	// changes each device's settings before it opens; nil leaves them as the world makes them
 	SidecarSettings func(name string, settings *sidecar.SidecarSettings)
+	// configures the World before it is made; nil leaves it as it is
+	World func(settings *WorldSettings)
 	// M, the networks, and the sidecars of each: its owner, which reads the mailbox, its prover host, more senders,
 	// and its receiver, the last.
 	NetworkCount      int
@@ -223,6 +225,9 @@ func newMailWorld(t testing.TB, settings *mailConcurrencySettings) *World {
 	hostsSettings := defaultE2eHostsSettings()
 	hostsSettings.CaseTimeout = settings.CaseTimeout
 	worldSettings.Hosts = hostsSettings
+	if settings.World != nil {
+		settings.World(worldSettings)
+	}
 	return NewWorld(t, worldSettings)
 }
 

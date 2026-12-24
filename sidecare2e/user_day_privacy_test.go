@@ -367,11 +367,11 @@ func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
 			Match: userAskedBy(fresh.Identity().ClientId)}
 		over := run.Disturb(t, world, 0, 2, signs)
 		pending, err := recoverWords()
-		if run.Picks(0, 2) && err != nil {
-			// api did not say that it holds his entry, so Sam gives his words again
+		if run.Picks(0, 2) && (err != nil || pending.ActivatesAfter.IsZero()) {
+			// the phone says that his admission is filed and not yet landed, so Sam gives his words again
 			userRecoveryWait(ctx, t, "Sam's entry in api's log", func() (bool, error) {
 				pending, err = recoverWords()
-				return err == nil, err
+				return err == nil && !pending.ActivatesAfter.IsZero(), err
 			})
 		}
 		if err != nil || pending == nil || pending.Phase != sidecar.SidecarRecoveryPending || pending.MemberId != network.MemberId() ||
