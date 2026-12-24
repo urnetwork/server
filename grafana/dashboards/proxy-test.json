@@ -1,7 +1,7 @@
 {
   "uid": "urnetwork-proxy-test",
   "title": "urnetwork / proxy test",
-  "description": "The proxy test runner on planetoid (tests repo, tests/proxy-test) measures hosted proxies on main the way a customer sees them. As the Pro test account it creates a hosted proxy in a country, requests cloudflare.com/cdn-cgi/trace through it, opens a random well-known site through it in a fresh headless Chrome, and removes it, over every available country in a shuffled round-robin. setup is the create call to the first successful request through the proxy; connect is Chrome's navigation start to the page's first byte; load is navigation start to loadEventEnd. The runner writes /var/lib/proxy-test/metrics/proxy-test.prom, and Fluent Bit ships it with env=\"main\", host=\"planetoid\" and job=\"node\". Percentiles come from the runner's in-memory windows (1 h for all countries, 24 h per country), which start empty after a restart. Counters are read with increase(), which absorbs restarts, and every query deduplicates with max, so a duplicate scrape or a second host never double-counts. The providers section shows the provider count of every country in the public provider-locations list, which the runner reads every minute apart from its test schedule (urnetwork_proxy_test_country_providers, urnetwork_proxy_test_providers and urnetwork_proxy_test_providers_last_success_timestamp_seconds). The lanes section reads the runner's count windows: the last 100 setups of each lane (round_robin, the Chrome runs over every country; us_probe, a probe-only US lane every 3-4 minutes), per country and by the proxy's host and block, with ready timeouts counted as their wait, so the US p90 rests on 100 setups and failures raise it.",
+  "description": "The proxy test runner (tests repo, tests/proxy-test; on planetoid until 2026-12-24, on another machine since) measures hosted proxies on main the way a customer sees them. As the Pro test account it creates a hosted proxy in a country, requests cloudflare.com/cdn-cgi/trace through it, opens a random well-known site through it in a fresh headless Chrome, and removes it, over every available country in a shuffled round-robin. setup is the create call to the first successful request through the proxy; connect is Chrome's navigation start to the page's first byte; load is navigation start to loadEventEnd. Since December 24, 2026, a run counts only if cloudflare.com/cdn-cgi/trace, requested without a proxy just before and just after it, answered at normal speed. Otherwise the test machine or its connection was slow, and the run is left out. Its metrics file is copied to planetoid every 10 seconds, whose Fluent Bit ships it with env=\"main\", host=\"planetoid\" and job=\"node\"; site names the runner's place, and values without a site are from planetoid itself. Percentiles come from the runner's in-memory windows (1 h for all countries, 24 h per country), which start empty after a restart. Counters are read with increase(), which absorbs restarts, and every query deduplicates with max, so a duplicate scrape or a second host never double-counts. The providers section shows the provider count of every country in the public provider-locations list, which the runner reads every minute apart from its test schedule (urnetwork_proxy_test_country_providers, urnetwork_proxy_test_providers and urnetwork_proxy_test_providers_last_success_timestamp_seconds). The lanes section reads the runner's count windows: the last 100 setups of each lane (round_robin, the Chrome runs over every country; us_probe, a probe-only US lane about once a minute), per country and by the proxy's host and block, with ready timeouts counted as their wait, so the US p90 rests on 100 setups and failures raise it.",
   "tags": [
     "urnetwork",
     "proxy",
@@ -80,7 +80,7 @@
       "id": 2,
       "type": "stat",
       "title": "runner up",
-      "description": "UP while the runner's last write says urnetwork_proxy_test_up 1 and its heartbeat is at most 120 s old. DOWN: the last write was the clean-exit up 0, so the unit was stopped. STALE: the file still says up 1 but the heartbeat is older than 120 s; the process died or hung without its final write, and Fluent Bit keeps re-sending the last file. NO SIGNAL: nothing reached Mimir in the last 5 minutes, so planetoid, Fluent Bit or the textfile link is down.",
+      "description": "UP while the runner's last write says urnetwork_proxy_test_up 1 and its heartbeat is at most 120 s old. DOWN: the last write was the clean-exit up 0, so the runner was stopped. STALE: the file still says up 1 but the heartbeat is older than 120 s; the process died or hung without its final write, or the copy to planetoid stopped, and Fluent Bit keeps re-sending the last file. NO SIGNAL: nothing reached Mimir in the last 5 minutes, so planetoid, its Fluent Bit or the textfile link is down.",
       "gridPos": {
         "h": 4,
         "w": 4,
@@ -1123,7 +1123,7 @@
       "id": 40,
       "type": "stat",
       "title": "US probe setup p90, last 100",
-      "description": "Nearest-rank p90 of setup over the last 100 US probe setups (urnetwork_proxy_test_all_setup_window_seconds, lane us_probe), the US probe lane: a hosted proxy pinned to the US every 3-4 minutes, probed until ready and removed, without a browser. A ready_timeout enters at its wait, at least the 60 s ready timeout, so failures raise the p90 instead of leaving it. Blank while the window holds fewer than 50 setups. Orange from 15 s, red from 30 s.",
+      "description": "Nearest-rank p90 of setup over the last 100 US probe setups (urnetwork_proxy_test_all_setup_window_seconds, lane us_probe), the US probe lane: a hosted proxy pinned to the US about once a minute, probed until ready and removed, without a browser. A ready_timeout enters at its wait, at least the 60 s ready timeout, so failures raise the p90 instead of leaving it. Blank while the window holds fewer than 50 setups. Orange from 15 s, red from 30 s.",
       "gridPos": {
         "h": 4,
         "w": 3,
@@ -1380,7 +1380,7 @@
       "id": 44,
       "type": "timeseries",
       "title": "setup p50 and p90 by lane, last 100 setups (ready timeouts counted)",
-      "description": "Nearest-rank p50 and p90 over each lane's last 100 setups (urnetwork_proxy_test_all_setup_window_seconds). round_robin: the Chrome runs over every country in turn; us_probe: the probe-only US lane every 3-4 minutes. A ready_timeout counts as its wait, at least 60 s. A lane is hidden while its window holds fewer than 50 setups.",
+      "description": "Nearest-rank p50 and p90 over each lane's last 100 setups (urnetwork_proxy_test_all_setup_window_seconds). round_robin: the Chrome runs over every country in turn; us_probe: the probe-only US lane about once a minute. A ready_timeout counts as its wait, at least 60 s. A lane is hidden while its window holds fewer than 50 setups.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -1504,7 +1504,7 @@
       "id": 46,
       "type": "table",
       "title": "setup by lane and country, last 100 setups (selected countries)",
-      "description": "One row per lane and country: the nearest-rank p50, p90 and max over the country's last 100 setups in the lane (urnetwork_proxy_test_setup_window_seconds), how many setups that is, how many of them timed out (a timeout counts as its wait, at least 60 s), and how far back the window reaches. A round-robin country gets about 17 runs a day, so its window reaches back days; the US probe lane fills its window in about 6 hours. Sorted by p90, slowest first.",
+      "description": "One row per lane and country: the nearest-rank p50, p90 and max over the country's last 100 setups in the lane (urnetwork_proxy_test_setup_window_seconds), how many setups that is, how many of them timed out (a timeout counts as its wait, at least 60 s), and how far back the window reaches. A round-robin country gets about 10 runs a day, so its window reaches back days; the US probe lane fills its window in about 2 hours. Sorted by p90, slowest first.",
       "gridPos": {
         "h": 10,
         "w": 24,
