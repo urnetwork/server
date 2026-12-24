@@ -495,11 +495,12 @@ func TestDefaultNetworkCreateSourceLimitSettings(t *testing.T) {
 		LongLimit:        50,
 		AsnWindow:        time.Hour,
 
-		// an extender's own number, and ten times that. It is not the fan-out
-		// of the limits on connections and sign-ins, which stays 20
+		// an extender's own number, at least the network's ordinary limits, and
+		// ten times the number. It is not the fan-out of the limits on
+		// connections and sign-ins, which stays 20
 		ExtenderAddressLimit: 20,
 		ExtenderShortLimit:   20,
-		ExtenderLongLimit:    20,
+		ExtenderLongLimit:    50,
 		ExtenderOwnerLimit:   200,
 	}
 	if *settings != want {
@@ -511,6 +512,22 @@ func TestDefaultNetworkCreateSourceLimitSettings(t *testing.T) {
 	settings.ShortLimit = 1
 	if DefaultNetworkCreateSourceLimitSettings().ShortLimit != want.ShortLimit {
 		t.Fatal("the default settings share an instance")
+	}
+}
+
+// Whatever number an operator sets for an extender's address, one extender may
+// use all of it, and the extenders of one network have no less together than its
+// other addresses. A limit that follows the number alone falls below the ordinary
+// one, and being an extender costs the network sign-ups.
+func TestNetworkCreateExtendersOfOneRangeNeverHaveLessThanItsOthers(t *testing.T) {
+	for number := 1; number <= server.MaxExtenderAccountDailyLimit; number += 1 {
+		settings := networkCreateSourceLimitSettings(number)
+		if settings.ExtenderAddressLimit != number || settings.ExtenderOwnerLimit != 10*number {
+			t.Fatalf("%d a day: an address has %d and an owner %d", number, settings.ExtenderAddressLimit, settings.ExtenderOwnerLimit)
+		}
+		if settings.ExtenderShortLimit < max(number, settings.ShortLimit) || settings.ExtenderLongLimit < max(number, settings.LongLimit) {
+			t.Fatalf("%d a day: the extenders of a network have %d and %d together, its others %d and %d", number, settings.ExtenderShortLimit, settings.ExtenderLongLimit, settings.ShortLimit, settings.LongLimit)
+		}
 	}
 }
 

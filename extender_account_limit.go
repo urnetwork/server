@@ -12,8 +12,8 @@ import (
 // extender's address may create more accounts a day than another address. The
 // number is not the fan-out of the other limits (extender_limit_fan_out.go): a
 // connection ends and an account stays, so each can change without the other.
-// The model derives the limits of an address range's and of an owner's
-// extenders together from it (model.DefaultNetworkCreateSourceLimitSettings).
+// The model derives the limits that the extenders of one address range share, and
+// those of one owner, from it (model.DefaultNetworkCreateSourceLimitSettings).
 //
 // The operator sets it beside the fan-out, in the config resource
 // `extender.yml`:

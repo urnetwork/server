@@ -91,9 +91,10 @@ type NetworkCreateSourceLimitSettings struct {
 	ExtenderAddressLimit int
 	// Admitted sign-ups the known extenders in one source network may make
 	// together in one short window and in one long one, counted apart from the
-	// network's others. Both are ExtenderAddressLimit. So one extender may use
-	// all of its own limit, within an hour too, and many in one network make no
-	// more than one does. Non-positive disables.
+	// network's others. Each is ExtenderAddressLimit, so that one extender may
+	// use all of its own limit, within an hour too, and at least the network's
+	// ordinary limit, so that being an extender never costs a network sign-ups.
+	// Non-positive disables.
 	ExtenderShortLimit int
 	ExtenderLongLimit  int
 	// Admitted sign-ups past NetworkCreateDailyLimit that the known extenders
@@ -105,19 +106,26 @@ type NetworkCreateSourceLimitSettings struct {
 
 // The production budgets. Each call returns a new instance.
 func DefaultNetworkCreateSourceLimitSettings() *NetworkCreateSourceLimitSettings {
-	extenderLimit := server.ExtenderAccountDailyLimit()
+	return networkCreateSourceLimitSettings(server.ExtenderAccountDailyLimit())
+}
+
+// The production budgets where a known extender's address may make extenderLimit
+// sign-ups a day.
+func networkCreateSourceLimitSettings(extenderLimit int) *NetworkCreateSourceLimitSettings {
+	const shortLimit = 20
+	const longLimit = 50
 	return &NetworkCreateSourceLimitSettings{
 		Ipv4PrefixLength: 24,
 		Ipv6PrefixLength: 48,
 		ShortWindow:      time.Hour,
-		ShortLimit:       20,
+		ShortLimit:       shortLimit,
 		LongWindow:       24 * time.Hour,
-		LongLimit:        50,
+		LongLimit:        longLimit,
 		AsnWindow:        time.Hour,
 
 		ExtenderAddressLimit: extenderLimit,
-		ExtenderShortLimit:   extenderLimit,
-		ExtenderLongLimit:    extenderLimit,
+		ExtenderShortLimit:   max(extenderLimit, shortLimit),
+		ExtenderLongLimit:    max(extenderLimit, longLimit),
 		ExtenderOwnerLimit:   10 * extenderLimit,
 	}
 }
