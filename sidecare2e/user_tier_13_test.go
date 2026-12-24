@@ -125,14 +125,15 @@ func (self *tier13Person) computeHints(ctx context.Context) int {
 // not buy asks, the request reaches the Owner and the Billing admin, and either's purchase answers it for everyone.
 func TestE2eUserTier13(t *testing.T) {
 	run := readTierRun(t, "TIER-13")
+	closing := newPayStripeClose(t, "TIER-13")
 	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, stripe *computeLedgerStripeFixture) {
-		runTier13(ctx, stripe, run)
+		runTier13(ctx, stripe, run, closing)
 		run.completed = true
 	})
 	run.reportChild(t, childOutput, ranChild)
 }
 
-func runTier13(ctx context.Context, stripe *computeLedgerStripeFixture, run *tierRun) {
+func runTier13(ctx context.Context, stripe *computeLedgerStripeFixture, run *tierRun, closing *caseClose) {
 	t := stripe.t
 	t.Helper()
 	world := newDirectComputeWorld(t, ctx, stripe.computeLedgerWorld)
@@ -298,7 +299,23 @@ func runTier13(ctx context.Context, stripe *computeLedgerStripeFixture, run *tie
 	if answer := callDirect(ctx, agents[cleo], request); answer.err != nil || answer.text != directFixtureAnswer {
 		t.Fatalf("Cleo's call after the purchase: %+v", answer)
 	}
-	world.checkDirectPrivacy(tier13Prompt, world.keptDirectCall(agents[cleo], 2))
+	last := world.keptDirectCall(agents[cleo], 2)
+	world.checkDirectPrivacy(tier13Prompt, last)
+
+	// one balance paid for both members' calls, the refused ones left no charge, and the Team's log holds who came in
+	world.settleReceipt(ctx, last)
+	world.checkDirectSettlement(ctx, agents[cleo], last, directFixtureCharge, 0, 1)
+	spent += directFixtureCharge
+	closing.plantPayWords(tier13Prompt, directFixtureAnswer)
+	note := closing.tierNote(ctx, t, team.WorldNetwork)
+	closing.expectWallets(ctx, t, &payWallet{
+		network: team.WorldNetwork, credited: tier13Funding + pro.GrantNanoUsd,
+		kindSpent: map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: spent},
+		files:     []*caseRepoFile{note},
+		statements: []string{"repo_create(directory)", "member_admit", "sidecar_admit", "member_admit", "sidecar_admit", "member_admit", "sidecar_admit",
+			"admin_set", "repo_create", "repo_grant"},
+	})
+	closing.finish(ctx, t)
 }
 
 // Leaves the network with the world's own budgets.

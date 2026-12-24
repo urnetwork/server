@@ -44,6 +44,8 @@ type featTierWorld struct {
 	text    string
 	// The ledger's GB is the case's from its first hour on.
 	scaled bool
+	// what every hour so far cost
+	spent int64
 }
 
 // The ledger that charges for what the world's networks keep in the hosted store, by the count evs makes of it.
@@ -205,6 +207,7 @@ func (self *featTierWorld) hour(ctx context.Context, t testing.TB) (bytes int64,
 	self.tier.hour(ctx)
 	self.tier.bookNetworks(ctx, sidecar.Id(networkId))
 	after, _, _ := self.tier.charged(ctx, networkId)
+	self.spent += after - before
 	return bytes, after - before
 }
 
@@ -278,6 +281,47 @@ func configureFeatTierLedger(usage *sidecart3.EvsUsageRecorder) func(*WorldSetti
 	}
 }
 
+// Holds the close to what the wizard leaves: each commit once, in the order Dana made them and none that was refused,
+// at the one head the laptop's own store serves, her credits less what the hosted store's hours cost, and her notes.
+func (self *featTierWorld) arrangeClose(ctx context.Context, t testing.TB, closing *caseClose, creditNanoUsd int64, commits ...string) {
+	t.Helper()
+	laptop, network := self.Laptop, self.Network
+	fresh := self.journey.clone(ctx, t, laptop)
+	effects := closing.Effects()
+	for index, subject := range commits {
+		effects.Did("commit", fmt.Sprintf("%d %s", index+1, subject))
+	}
+	effects.Read("commit", func(ctx context.Context) ([]string, error) {
+		output, err := fresh.try(ctx, "log", "--reverse", "--format=%s")
+		made := []string{}
+		for subject := range strings.Lines(output) {
+			made = append(made, fmt.Sprintf("%d %s", len(made)+1, strings.TrimSpace(subject)))
+		}
+		return made, err
+	})
+	effects.Did("ref", "refs/heads/main at "+self.clone.head(ctx, t))
+	effects.Read("ref", func(ctx context.Context) ([]string, error) {
+		output, err := fresh.try(ctx, "ls-remote", "--refs", "origin")
+		refs := []string{}
+		for line := range strings.Lines(output) {
+			if commit, ref, found := strings.Cut(strings.TrimSpace(line), "\t"); found {
+				refs = append(refs, ref+" at "+commit)
+			}
+		}
+		return refs, err
+	})
+	ledger := closing.computeLedger(network.T3Network)
+	ledger.Moves("credits "+network.Name, network.Name, creditNanoUsd)
+	ledger.Moves(computemodel.ComputeChargeKindStorage.String()+" "+network.Name, network.Name, -self.spent)
+	screens := closing.Screens()
+	screens.Reads(laptop.Name, "notes", func(ctx context.Context) (string, error) { return fresh.try(ctx, "show", "HEAD:notes.txt") })
+	screens.Says(laptop.Name, "notes", self.text)
+	screens.Reads(laptop.Name, "ur compute status", func(ctx context.Context) (string, error) { return laptop.run(ctx, "compute", "status") })
+	screens.Says(laptop.Name, "ur compute status", "balance    "+sidecar.ComputeMoneyText(creditNanoUsd-self.spent))
+	closing.leaveOut("the store and its log ended on the laptop's `ur` alone, which verified them, and HOME-7's moves home are read from a second device",
+		sidecartest.CaseCheckRecord)
+}
+
 // Runs scenario over a network with creditNanoUsd bought and its files stored.
 func runFeatTierWizard(t *testing.T, name string, creditNanoUsd int64, scenario func(ctx context.Context, t testing.TB, world *featTierWorld)) {
 	run := newUserVariantRun(t, name, "default")
@@ -285,14 +329,18 @@ func runFeatTierWizard(t *testing.T, name string, creditNanoUsd int64, scenario 
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	closing := newCaseClose(t, name, nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		userVariantCleanup(t, model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
 		usage := sidecart3.NewEvsUsageRecorder(nil)
-		world := newUserVariantBase(t, featTierSettings(usage))
+		settings := featTierSettings(usage)
+		settings.Configure = append(settings.Configure, closing.join)
+		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
-		scenario(ctx, t, newFeatTierWorld(ctx, t, world, usage, run, git, privacy, creditNanoUsd))
+		wizard := newFeatTierWorld(ctx, t, world, usage, run, git, privacy, creditNanoUsd)
+		scenario(ctx, t, wizard)
 		if run.Chaos {
 			world.Laptop.Stop()
 			world.Laptop.Start(ctx, t)
@@ -300,6 +348,8 @@ func runFeatTierWizard(t *testing.T, name string, creditNanoUsd int64, scenario 
 			run.AddFaults(1)
 		}
 		privacy.Check(ctx, t)
+		wizard.arrangeClose(ctx, t, closing, creditNanoUsd, "Keep the session", "Go on with the notes", "Go on with the notes")
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
