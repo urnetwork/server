@@ -87,15 +87,31 @@ func TestE2eUserGplan7Egress(t *testing.T) {
 		laptop, phone, server := dana.devices[0], dana.devices[1], dana.devices[2]
 		ana := team.Owner.Devices()[0]
 		plans.addEnclave(t, ctx, team, dana, userGplanRoom)
+		save := func(egress sidecar.AclComputeModelEgress) error {
+			_, err := team.SaveAclPolicy(ctx, ana, plans.exitPolicy(t, egress, server, laptop, phone))
+			return err
+		}
 		limit := func(egress sidecar.AclComputeModelEgress) {
 			t.Helper()
-			if _, err := team.SaveAclPolicy(ctx, ana, plans.exitPolicy(t, egress, server, laptop, phone)); err != nil {
+			if err := save(egress); err != nil {
 				t.Fatalf("Ana's saved policy: %v", err)
 			}
 		}
 		// a chaos run loses api's answer to Ana's first rule, or evs's to Dana's choice, each of which stands once
 		ruled := stock.Disturb(t, world.World, 0, 2, userLostConfigBase())
-		limit(sidecar.AclComputeModelEgressAny)
+		if stock.Picks(0, 2) {
+			saved := len(sidecar.AclLog(ana.Follower().Client().State()))
+			if err := save(sidecar.AclComputeModelEgressAny); err == nil {
+				t.Fatal("Ana's save, whose answer was lost, was told as done")
+			}
+			// she is told that no answer came and saves again, which finds her rule in force
+			limit(sidecar.AclComputeModelEgressAny)
+			if entries := len(sidecar.AclLog(ana.Follower().Client().State())); entries != saved+1 {
+				t.Fatalf("Ana's one rule is %d entries of the policy's log", entries-saved)
+			}
+		} else {
+			limit(sidecar.AclComputeModelEgressAny)
+		}
 		ruled()
 		terminal, app := laptop.terminal(t, ctx, executable), phone.app(t, ctx)
 		hearCaseApp(t, app)
