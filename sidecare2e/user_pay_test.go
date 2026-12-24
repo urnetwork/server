@@ -311,6 +311,11 @@ func TestE2eUserPay1(t *testing.T) {
 		checkStatementNames(userPay1AfterStatement)
 		checkUserPayChargeback(ctx, world, danaDevice, dana, intentId, stripeLot, balance.BalanceNanoUsd-packAmount)
 		checkStatementNames(userPay1AfterChargeback)
+		// she pays in the App Store for the account she closed, which only Apple can give back: support hears of it once
+		if err := closing.Surprises().Expect("a store charged for an account that is closed, which support takes up with the store",
+			sidecartest.CaseSurpriseError, `store purchase \d+ is paid and no live network can be credited \(destination_deleted\); recorded for support`, 1, 1); err != nil {
+			t.Fatal(err)
+		}
 		checkUserPayClosedPurchase(ctx, world, team, dana, productId)
 		if before, after := userPayTransferLots(beforeTeamTransfer), userPayTransferLots(model.GetTransferBalanceSummary(ctx, team.NetworkId)); !maps.Equal(before, after) {
 			t.Fatalf("Team transfer balances changed from %v to %v", before, after)
