@@ -69,10 +69,5 @@ TestE2eUserTmpl2Install
 TestE2eUserTmpl4Refusals
 TestE2eUserTmpl5Agent
 TestE2eUserTmpl5Limit
-TestE2eUserTmpl6Notes
-TestE2eUserTmpl7Pins
-TestE2eUserTmpl7Refused
-TestE2eUserTmpl8Attempts
-TestE2eUserTmpl9Update
 TestE2eUserWeb1CtAlarm
 TestE2eUserWeb2MemberRemoval
