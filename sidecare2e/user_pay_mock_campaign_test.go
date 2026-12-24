@@ -176,8 +176,8 @@ func TestE2eUserPay2MockCampaign(t *testing.T) {
 		// a code is worth money until its last day, so beside the request that spends it the services keep its keyed hash alone
 		capture := closing.currentCapture()
 		for _, code := range codes {
-			capture.Secret("promo_code", []byte(code))
-			capture.Secret("promo_code", []byte(strings.ToLower(code)))
+			capture.AddSecret("promo_code", []byte(code))
+			capture.AddSecret("promo_code", []byte(strings.ToLower(code)))
 		}
 		if err := capture.ExpectCredential("promo_code", sidecartest.PrivacyClassHandler, "api request body"); err != nil {
 			t.Fatal(err)
