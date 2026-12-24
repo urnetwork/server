@@ -11,6 +11,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -69,6 +71,7 @@ func TestComputeActsByTheOwnersAdminToken(t *testing.T) {
 		runsLock := sync.Mutex{}
 		runs := []string{}
 		refuse := false
+		var failure error
 		monthNanoUsd := int64(29_990_000_000)
 		setComputeApiRead(t, &computeApiServeRoute, func(ctx context.Context, route *handler.ComputeApiRoute, caller *handler.ComputeApiCaller, body []byte) *handler.ComputeApiAnswer {
 			runsLock.Lock()
@@ -83,6 +86,9 @@ func TestComputeActsByTheOwnersAdminToken(t *testing.T) {
 				tb.Errorf("%s ran for %+v", route.Path, caller)
 			}
 			runs = append(runs, route.Path+" "+string(body))
+			if failure != nil {
+				return &handler.ComputeApiAnswer{Status: http.StatusInternalServerError, Body: []byte(`{"code":"internal","retry_after_ms":0}`), Err: failure}
+			}
 			if refuse {
 				return &handler.ComputeApiAnswer{Status: http.StatusConflict, Body: []byte(`{"code":"daily_limit","retry_after_ms":0}`)}
 			}
@@ -195,7 +201,17 @@ func TestComputeActsByTheOwnersAdminToken(t *testing.T) {
 			tb.Errorf("a refused act: %d %s, %d uses", answer.Code, answer.Body.String(), useCount()-spent)
 		}
 		refuse = false
-		if answer := serve(bought.command, token, ""); answer.Code != http.StatusOK || len(runs) != ran+2 || useCount() != spent+1 {
+
+		// nor does one that failed, whose reason is in api's log and not in its answer
+		logged := []string{}
+		setComputeApiRead(t, &computeApiFailureLog, func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
+		failure = errors.New("a synthetic ledger failure")
+		if answer := serve(bought.command, token, ""); answer.Code != http.StatusInternalServerError || strings.Contains(answer.Body.String(), "ledger") ||
+			useCount() != spent || len(logged) != 1 || !strings.Contains(logged[0], failure.Error()) {
+			tb.Errorf("a failed act: %d %s, %d uses, logged %q", answer.Code, answer.Body.String(), useCount()-spent, logged)
+		}
+		failure = nil
+		if answer := serve(bought.command, token, ""); answer.Code != http.StatusOK || len(runs) != ran+3 || useCount() != spent+1 {
 			tb.Errorf("the act after its refusal: %d %s, %d runs", answer.Code, answer.Body.String(), len(runs)-ran)
 		}
 
