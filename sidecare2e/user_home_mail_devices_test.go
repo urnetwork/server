@@ -301,7 +301,7 @@ func TestE2eUserHome9Wake(t *testing.T) {
 			{"the laptop had something to send an app Sam had closed",
 				`\] \[s\]` + clientId(laptop) + `->\[\]\.\.\.` + apps + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
 			{"the laptop began a session with an app as Sam closed it",
-				`\] \[tls\]` + clientId(laptop) + ` client c=false ` + apps + ` completeHandshake failed: tls handshake timeout after 1m0s$`},
+				`\] \[tls\]` + clientId(laptop) + ` client c=false ` + apps + caseHandshakeUnanswered},
 			{"an app Sam opened again came into the middle of what the laptop was sending",
 				`\] \[r\]` + apps + `<-` + clientId(laptop) + ` s\([0-9a-f-]+\) exit gap timeout expected=0 `},
 		} {

@@ -557,7 +557,7 @@ func (self *userStore5Swarm) expectNasRestart(t testing.TB) {
 		{"the NAS that has just started refuses the end of a handshake its last run began",
 			`\[tls\]` + nas + ` (server|client) c=(true|false) ` + caseRedisId + ` completeHandshake failed: local error: tls: bad record MAC$`},
 		{"a device waits its minute for the run of the NAS that ended",
-			`\[tls\]` + caseRedisId + ` server c=false ` + nas + ` completeHandshake failed: tls handshake timeout after 1m0s$`},
+			`\[tls\]` + caseRedisId + ` server c=false ` + nas + caseHandshakeUnanswered},
 	} {
 		if err := self.closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, deviceCount); err != nil {
 			t.Fatal(err)

@@ -534,8 +534,9 @@ func (self *userWeb5Journey) getsAcrossCuts(ctx context.Context, t testing.TB, l
 var userWeb5DaemonErrors = regexp.MustCompile(`(?m)^(?:E |panic: |fatal error: ).*$`)
 
 // Accounts for what the laptop may still have to send Cleo's machine when it is out of reach: no contract is signed for
-// it within connect's 30 s, and the session it began for it ends unanswered after a minute. Whether it had something to
-// send is a race with the cut, so each may be missing. Its log says nothing of the kind before the first outage.
+// it within connect's 30 s, and the session it began for it ends unanswered after a minute, or with the case. Whether it
+// had something to send is a race with the cut, so each may be missing. Its log says nothing of the kind before the
+// first outage.
 func (self *userWeb5Journey) expectUnreached(t testing.TB, outageCount int) {
 	t.Helper()
 	laptop := self.world.Laptop
@@ -551,7 +552,7 @@ func (self *userWeb5Journey) expectUnreached(t testing.TB, outageCount int) {
 		{"the laptop had something to send Cleo's machine while it was out of reach",
 			`^E \[s\]` + laptopId + `->\[\]\.\.\.` + cleoId + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
 		{"the laptop began a session with Cleo's machine while it was out of reach",
-			`^E \[tls\]` + laptopId + ` client c=false ` + cleoId + ` completeHandshake failed: tls handshake timeout after 1m0s$`},
+			`^E \[tls\]` + laptopId + ` client c=false ` + cleoId + caseHandshakeUnanswered},
 	} {
 		if err := self.closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, outageCount); err != nil {
 			t.Fatal(err)

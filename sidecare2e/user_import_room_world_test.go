@@ -901,7 +901,7 @@ func (self *userImportRoomWorld) expectUnanswered(t testing.TB, closing *caseClo
 		return
 	}
 	if err := closing.Surprises().Expect("a device asked an enclave that had ended for a session", sidecartest.CaseSurpriseError,
-		`^\[tls\]`+caseRedisId+` client c=false (`+strings.Join(gone, "|")+`) completeHandshake failed: tls handshake timeout after 1m0s$`,
+		`^\[tls\]`+caseRedisId+` client c=false (`+strings.Join(gone, "|")+`)`+caseHandshakeUnanswered,
 		0, 2*len(gone)*(1+len(self.people))); err != nil {
 		t.Fatal(err)
 	}
