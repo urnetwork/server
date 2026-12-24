@@ -221,7 +221,7 @@ func TestE2eUserInst20(t *testing.T) {
 	if box := visit.Pages["/cli"].Box; box == nil || !slices.Equal(box.Commands, []string{"curl -fsSL https://ur.io/app/install.sh | sh ur setup"}) || strings.Contains(strings.ToLower(box.Text), "uninstall") {
 		t.Fatalf("the CLI page's install box shows %+v", box)
 	}
-	runInst20Commands(t, kit, newest, guide.Commands)
+	runInst20Commands(t, run, kit, newest, guide.Commands)
 
 	// Also: a visitor of any locale gets the same page, and no command of it changes.
 	if len(visit.Locales) != len(inst20Locales) {
@@ -286,7 +286,7 @@ var inst20Switch = regexp.MustCompile(`\[switch\]\$(\w+)`)
 // Every command the guide shows is one the scripts and ur take. The shell's are run, in the guide's order, on a computer
 // that has the newest release, and the last removes it; PowerShell's switches are held against the script's own list,
 // since there is no PowerShell to run them here.
-func runInst20Commands(t *testing.T, kit *releaseKit, release *computetest.FakeRelease, commands []string) {
+func runInst20Commands(t *testing.T, run *userVariantRun, kit *releaseKit, release *computetest.FakeRelease, commands []string) {
 	t.Helper()
 	on := kit.computer(t, computetest.FakeInstallByScript, nil)
 	bare := releaseKitInstalled(t, on)
@@ -372,6 +372,25 @@ func runInst20Commands(t *testing.T, kit *releaseKit, release *computetest.FakeR
 				t.Fatalf("ur uninstall-daemon takes no --purge:\n%s", said)
 			}
 			kept(command)
+			if run.Chaos {
+				// the script's download ends early, which removes nothing, and the visitor runs the line again
+				script := release.Files["uninstall.sh"]
+				cut, err := kit.Site.AddFault(&computetest.FakeFileFault{Kind: computetest.FakeFileCut, Address: computetest.FakeReleaseScriptUrl + "/uninstall.sh",
+					At: int64(len(script)) * int64(1+run.Seed%3) / 4, Count: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				result, err := on.Run(t.Context(), &computer.Command{Argv: []string{"/bin/sh", "-c", command}, Env: on.UrEnviron()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("with uninstall.sh cut the shell ends with %d:\n%s%s", result.Exit, result.Stdout, result.Stderr)
+				kept("a cut " + command)
+				if acted := cut.Acted(); acted != 1 {
+					t.Fatalf("uninstall.sh was cut %d times, want once", acted)
+				}
+				run.AddFaults(1)
+			}
 			if said := answer(command, "y"); !strings.Contains(said, "Removed the selected URnetwork installation.") {
 				t.Fatalf("%s:\n%s", command, said)
 			}
