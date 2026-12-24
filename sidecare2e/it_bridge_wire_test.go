@@ -539,6 +539,10 @@ func (self *itBridgeSink) SetFork(fork bool) error {
 	return self.bridge.SetFork(fork)
 }
 
+func (self *itBridgeSink) DropState(from uint64) error {
+	return self.bridge.DropState(from)
+}
+
 func (self *itBridgeSink) Decision() sidecar.BridgeSinkDecision {
 	decision := self.bridge.Decision()
 	sinkDecision := sidecar.BridgeSinkDecision{Pin: decision.Pin, Fork: decision.Fork}
