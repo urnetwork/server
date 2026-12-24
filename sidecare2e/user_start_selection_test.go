@@ -1149,8 +1149,9 @@ func callUserStartSelectionMcp(ctx context.Context, native *s5NativeUr, cwd stri
 }
 
 // The longest an agent waits for the dry run of a drop. It writes its repo's drop table twice as unfunded background work,
-// and on a cluster where other processes have such work too, each write waits for the shares of up to three accounting
-// intervals of 5 s (DESIGN 11.13), 30 s in all; four times that leaves room for a loaded host.
+// which gets no share before it asks for one: its process reports the demand, the budget's loop allots it and the process
+// takes it, up to three accounting intervals of 5 s (DESIGN 11.13) and 30 s in all; four times that leaves room for a loaded
+// host.
 const userDropPreviewWait = 2 * time.Minute
 
 // Reads a complete stock tool reply and optionally returns its envelope's trust label alongside its data.
