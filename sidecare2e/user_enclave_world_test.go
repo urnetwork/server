@@ -773,9 +773,51 @@ func (self *userEncWorld) decided(ctx context.Context, t testing.TB, phone *user
 	return phone.awaitLongTurn(ctx, t, agentId, userEncAnswerTimeout)
 }
 
-// How long a turn that Dana's answer starts may take to end or to ask her again: an enclave's gate asks the approval log
-// for her answers this often, and then the turn runs.
-var userEncAnswerTimeout = sidecar.DefaultSidecarSettings().Mcp.ApprovalPollInterval + userBot5ViewTimeout
+// How long a turn that Dana's answer starts may take to end or to ask her again. An enclave's gate hears her answer as the
+// approval log hints of it, so no poll of that log is in it.
+const userEncAnswerTimeout = userBot5ViewTimeout
+
+// How long Dana's answer on her phone takes at most to reach the enclave whose call waits for it.
+const userEncHearTimeout = 5 * time.Second
+
+// As decided, in an enclave that polls no approval log within the case, so that only the log's hint brings Dana's answer:
+// fails where it took longer than userEncHearTimeout from her tap to the enclave's own record of it.
+func (self *userEncWorld) decidedByHint(ctx context.Context, t testing.TB, room *userImportRoom, phone *userEncPhone, agentId string, action string, what string, verdict string) *userToolTurn {
+	t.Helper()
+	gate, err := room.room.guest.Sidecar().ApprovalGate()
+	if err != nil {
+		t.Fatalf("the enclave's gate: %v", err)
+	}
+	heardTimes := make(chan time.Time, 1)
+	remove := gate.Inbox().AddUpdateCallback(func(sidecar.Id) {
+		select {
+		case heardTimes <- time.Now():
+		default:
+		}
+	})
+	defer remove()
+	defer func() {
+		if t.Failed() {
+			phone.logLast(t, agentId)
+		}
+	}()
+	card := self.awaitAsked(ctx, t, action, what)
+	answeredTime := time.Now()
+	self.answerCard(ctx, t, card, verdict)
+	step, cancel := context.WithTimeout(ctx, userEncAnswerTimeout)
+	defer cancel()
+	select {
+	case heardTime := <-heardTimes:
+		took := heardTime.Sub(answeredTime)
+		t.Logf("the enclave heard Dana's answer about %s after %s", what, took)
+		if userEncHearTimeout < took {
+			t.Errorf("the enclave heard Dana's answer about %s only after %s", what, took)
+		}
+	case <-step.Done():
+		t.Fatalf("the enclave never heard Dana's answer about %s", what)
+	}
+	return phone.awaitLongTurn(ctx, t, agentId, userEncAnswerTimeout)
+}
 
 // Waits for the phone's card of a call that waits for Dana, and answers each card once. what is on the card.
 func (self *userEncWorld) awaitAsked(ctx context.Context, t testing.TB, action string, what string) *sdk.SidecarApprovalItem {
