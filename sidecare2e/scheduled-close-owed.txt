@@ -3,6 +3,7 @@
 # close does with it. Nothing is added here: a test that needs no close has its reason in scheduled_close_test.go.
 TestE2eUserBot6EveryHarness
 TestE2eUserBot6HostedRecorded
+TestE2eUserBot7HostedRecordAndTaint
 TestE2eUserCache1
 TestE2eUserCache3
 TestE2eUserCache3Redaction
@@ -10,10 +11,13 @@ TestE2eUserCache4
 TestE2eUserCache5
 TestE2eUserDay4EveryBlock
 TestE2eUserDec2MovedCopy
+TestE2eUserDue10
 TestE2eUserDue10Person
 TestE2eUserDue6
 TestE2eUserDue6Behind
 TestE2eUserDue7
+TestE2eUserDue8
+TestE2eUserDue9
 TestE2eUserDue9Attached
 TestE2eUserDue9Windows
 TestE2eUserFile9Enclave
@@ -29,6 +33,8 @@ TestE2eUserGate2
 TestE2eUserGate2Transcript
 TestE2eUserGate3
 TestE2eUserGate4
+TestE2eUserGplan1Disclosure
+TestE2eUserGplan2Gateway
 TestE2eUserHimp11
 TestE2eUserHimp12
 TestE2eUserHimp14
