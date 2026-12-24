@@ -31,7 +31,9 @@ type computeT3RenewFake struct {
 	detached  []string
 	cancelled []string
 	tiers     []*controller.ComputeStripeTierRequest
-	intents   int
+	// what a network's changes of tier in place come to, a change where none is set
+	changes map[operator.Id]func(ctx context.Context) *controller.ComputeStripeTierAnswer
+	intents int
 }
 
 func (self *computeT3RenewFake) CardFingerprint(ctx context.Context, paymentMethodId string) (string, error) {
@@ -60,6 +62,9 @@ func (self *computeT3RenewFake) TierCheckout(ctx context.Context, request *contr
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.tiers = append(self.tiers, request)
+	if change := self.changes[request.NetworkId]; change != nil && request.ReplacesSubscriptionId != "" {
+		return change(ctx), nil
+	}
 	if request.ReplacesSubscriptionId != "" {
 		return &controller.ComputeStripeTierAnswer{Changed: true}, nil
 	}
@@ -88,6 +93,13 @@ func (self *computeT3RenewFake) DetachCard(ctx context.Context, paymentMethodId 
 	defer self.stateLock.Unlock()
 	self.detached = append(self.detached, paymentMethodId)
 	return nil
+}
+
+// Sets what networkId's changes of tier in place come to.
+func (self *computeT3RenewFake) onChange(networkId operator.Id, change func(ctx context.Context) *controller.ComputeStripeTierAnswer) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.changes[networkId] = change
 }
 
 // Plans networkId's next top-ups' outcomes.
@@ -183,6 +195,7 @@ var (
 	computeT3Renew     = &computeT3RenewFake{
 		plans: map[operator.Id][]controller.ComputeOffSessionOutcome{}, keys: map[string]*controller.ComputeOffSessionAnswer{},
 		charges: map[operator.Id][]*controller.ComputeOffSessionCharge{},
+		changes: map[operator.Id]func(ctx context.Context) *controller.ComputeStripeTierAnswer{},
 	}
 	computeT3PayerCheck = &computeT3Payers{refused: map[operator.Id]bool{}}
 	computeT3Notifier   = &computeT3Notices{notices: map[operator.Id][]*controller.ComputeNotice{}, hints: map[operator.Id]int{}}
@@ -375,6 +388,57 @@ func TestMonthlyGrantCreditedOnceAndCarriedOver(t *testing.T) {
 		if renewing.settled() != computeT3Usd(10+2*19.38) {
 			t.Fatalf("the balance after two months: %d", renewing.settled())
 		}
+	})
+}
+
+// A change of tier in place is recorded whatever becomes of the request that asked for it: a phone that hangs up while
+// Stripe makes the change leaves the plan renewing as the new tier, not the old one, which it can then go back to
+// (D-BAL-8, §48.6).
+func TestTierChangeOutlivesItsRequest(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		renewing := newComputeT3Renewing(t3, computeT3Midday(time.Now().UTC()))
+		_, checkout := newComputeT3Checkout(t3)
+		computeT3SpendableSale.open(renewing.networkId)
+		if err := controller.ComputeMonthlySubscribed(renewing.env, t3.ctx, renewing.settings, &controller.ComputeMonthlySubscription{
+			NetworkId: renewing.networkId, PayerMemberId: renewing.payerId, Tier: sidecar.ComputeTierPro,
+			StripeCustomerId: "cus_t3_" + renewing.payerId.String(), StripeSubscriptionId: "sub_t3_change_" + renewing.networkId.String(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		move := func(ctx context.Context, tier sidecar.ComputeTier) *controller.ComputeCheckoutAnswer {
+			t.Helper()
+			answer, err := controller.ComputeCheckout(renewing.env, ctx, renewing.settings, computeT3Secrets{}, checkout, &controller.ComputeCheckoutRequest{
+				NetworkId: renewing.networkId, MemberId: renewing.payerId, Tier: tier,
+			})
+			if err != nil {
+				t.Fatalf("the change to %s: %v", tier.Name(), err)
+			}
+			return answer
+		}
+		renewsAs := func(want sidecar.ComputeTier) {
+			t.Helper()
+			if state := renewing.state().Monthly; !state.On || state.Tier != want {
+				t.Fatalf("the plan: %+v, want %s", state, want.Name())
+			}
+		}
+		request, hangUp := context.WithCancel(t3.ctx)
+		defer hangUp()
+		computeT3Renew.onChange(renewing.networkId, func(ctx context.Context) *controller.ComputeStripeTierAnswer {
+			hangUp()
+			if _, bounded := ctx.Deadline(); ctx.Err() != nil || !bounded {
+				t.Errorf("the change at Stripe ends with its request, or is unbounded: %v", ctx.Err())
+			}
+			return &controller.ComputeStripeTierAnswer{Changed: true}
+		})
+		if answer := move(request, sidecar.ComputeTierUltra); !answer.Changed || answer.Refusal != "" {
+			t.Fatalf("the change of a request that ended: %+v", answer)
+		}
+		renewsAs(sidecar.ComputeTierUltra)
+		if answer := move(t3.ctx, sidecar.ComputeTierPro); !answer.Changed || answer.Refusal != "" {
+			t.Fatalf("back again: %+v", answer)
+		}
+		renewsAs(sidecar.ComputeTierPro)
 	})
 }
 

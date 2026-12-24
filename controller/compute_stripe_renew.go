@@ -16,7 +16,8 @@ package controller
 //	                    compute_renewal=tier, so each of its invoices names them; or, where the network's tier is on
 //	                    Stripe already, that subscription's item moved to the new tier's price in place: an upgrade
 //	                    invoiced at once with Stripe's proration, a downgrade from the next renewal (D-BAL-8), the
-//	                    metadata naming the tier it replaced and when
+//	                    metadata naming the tier it replaced and when; one the subscription
+//	                    holds already, its answer lost, is changed with no further call
 //	CancelSubscription  the plan's subscription cancelled at once, so no invoice follows; one gone is no error
 //	DetachCard          a saved card detached from its customer; one detached already is no error
 //
@@ -39,8 +40,9 @@ package controller
 //	                                       (ComputeMonthlyPaymentFailed); Stripe's billing retry follows
 //	invoice.voided, .marked_uncollectible  acknowledged, so Pro's dunning never reads a compute invoice
 //	customer.subscription.updated of a tier
-//	                                       whether it renews, as Stripe holds it now (tierUpdated): one set to cancel at
-//	                                       its period's end keeps its tier until then, and brings no next grant. One
+//	                                       whether it renews and as which tier, as Stripe holds it now (tierUpdated): one
+//	                                       set to cancel at its period's end keeps its tier until then, and brings no next
+//	                                       grant; a change of tier whose own record was lost is recorded here. One
 //	                                       delivered before the tier is recorded finds nothing to say it on, so the
 //	                                       completion and the paid invoice, which record it, read the same at their end
 //	customer.subscription.deleted          monthly off and the tier ended (ComputeMonthlyEnded)
@@ -344,9 +346,13 @@ func (self *ComputeServerStripe) tierChange(ctx context.Context, client *stripe.
 	if !ok {
 		return nil, fmt.Errorf("compute stripe: %s names no tier", request.ReplacesSubscriptionId)
 	}
+	if from == product.Tier {
+		// changed before, its answer or its record lost: the caller records it now
+		return &sidecarcontroller.ComputeStripeTierAnswer{Changed: true}, nil
+	}
 	fromProduct, ok := self.tierProduct(from)
-	if !ok || from == product.Tier {
-		return nil, fmt.Errorf("compute stripe: %s holds %s already, or a tier no longer sold", request.ReplacesSubscriptionId, from.Name())
+	if !ok {
+		return nil, fmt.Errorf("compute stripe: %s holds %s, a tier no longer sold", request.ReplacesSubscriptionId, from.Name())
 	}
 	return self.updateTier(ctx, client, config, request, subscription, priceCents, from.String(), fromProduct.GroupLevel < product.GroupLevel)
 }
@@ -646,16 +652,17 @@ func computeStripeTierState(subscription *stripe.Subscription) sidecarmodel.Comp
 	return sidecarmodel.ComputeTierStateActive
 }
 
-// customer.subscription.updated of a tier, and the end of each event that records one (see the file header). Events come
-// late, in any order and several at once, so what it records is the subscription read now, never the event's copy, and
-// it reads again once it has recorded: a change made since its first read may have been recorded meanwhile by its own
-// event, and must not stay overwritten with what came before it.
+// customer.subscription.updated of a tier, and the end of each event that records one (see the file header): whether the
+// subscription renews and the tier its metadata names, which a change of tier writes with it. Events come late, in any
+// order and several at once, so what it records is the subscription read now, never the event's copy, and it reads
+// again once it has recorded: a change made since its first read may have been recorded meanwhile by its own event, and
+// must not stay overwritten with what came before it.
 func (self *ComputeServerStripe) tierUpdated(ctx context.Context, subscriptionId string) error {
 	client, err := self.client()
 	if err != nil {
 		return err
 	}
-	recorded := sidecarmodel.ComputeTierState(0)
+	recorded, recordedTier := sidecarmodel.ComputeTierState(0), sidecar.ComputeTier(0)
 	for {
 		subscription, err := client.V1Subscriptions.Retrieve(ctx, subscriptionId, nil)
 		if computeStripeGone(err) {
@@ -665,13 +672,14 @@ func (self *ComputeServerStripe) tierUpdated(ctx context.Context, subscriptionId
 			return fmt.Errorf("compute stripe: the tier's subscription %s: %w", subscriptionId, err)
 		}
 		state := computeStripeTierState(subscription)
-		if state == 0 || state == recorded {
+		tier, _ := sidecar.ParseComputeTier(subscription.Metadata[computeStripeMetadataTier])
+		if state == 0 || (state == recorded && tier == recordedTier) {
 			return nil
 		}
-		if err := sidecarcontroller.ComputeMonthlyStateChanged(self.deps.Env(), ctx, self.deps.Ledger, subscriptionId, state); err != nil {
+		if err := sidecarcontroller.ComputeMonthlyStateChanged(self.deps.Env(), ctx, self.deps.Ledger, subscriptionId, state, tier); err != nil {
 			return err
 		}
-		recorded = state
+		recorded, recordedTier = state, tier
 	}
 }
 
