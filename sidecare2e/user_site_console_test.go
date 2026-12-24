@@ -160,7 +160,7 @@ func TestE2eUserSite5(t *testing.T) {
 		team.requireDrops(ctx, t, console)
 		notesShown := team.requireNotes(ctx, t, console)
 		archive := team.shareArchive(ctx, t, benPage, team.ben.phone.Sidecar().Identity().SidecarId)
-		if receipts, err := readSite5Receipts(ctx, team.cleo.phone.Follower().Client(), archive, benPage); err != nil || len(receipts) != 0 {
+		if receipts, _, err := readSite5Receipts(ctx, team.cleo.phone.Follower().Client(), archive, benPage); err != nil || len(receipts) != 0 {
 			t.Fatalf("Cleo holds receipts before Ben opened her record: %d %v", len(receipts), err)
 		}
 		team.requireArchive(ctx, t, console, archive)
@@ -850,7 +850,7 @@ func (self *site5Team) requireArchive(ctx context.Context, t testing.TB, page *s
 	t.Fatalf("the page's record of Cleo's lacks her entry: %s", last.raw)
 }
 
-// Cleo reads the receipts reader left for her record, once all stand: for each of its files one, and one for its body's key.
+// Cleo reads the receipts reader left for her record, once they name all that showing it reads.
 func (self *site5Team) awaitReceipts(ctx context.Context, t testing.TB, archive *site5Archive, reader sidecar.Id) map[sidecar.EvsToken]userSite5Receipt {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
@@ -858,8 +858,9 @@ func (self *site5Team) awaitReceipts(ctx context.Context, t testing.TB, archive 
 	var receipts map[sidecar.EvsToken]userSite5Receipt
 	var last error
 	if err := s5Wait(ctx, func() (err error) {
-		if receipts, err = readSite5Receipts(ctx, self.cleo.phone.Follower().Client(), archive, reader); err == nil && len(receipts) != 2*len(archive.files) {
-			err = fmt.Errorf("%d receipts stand", len(receipts))
+		unnamed := 0
+		if receipts, unnamed, err = readSite5Receipts(ctx, self.cleo.phone.Follower().Client(), archive, reader); err == nil && unnamed != 0 {
+			err = fmt.Errorf("%d receipts stand and leave %d objects she read out", len(receipts), unnamed)
 		}
 		if ctx.Err() == nil {
 			last = err
@@ -1228,17 +1229,23 @@ type site5Archive struct {
 }
 
 // Reads the receipts reader left in Cleo's vault through her own store client, and checks each deposit, its signature and
-// what it says was read. At most one receipt names each file and one its body's key.
-func readSite5Receipts(ctx context.Context, config *sidecar.ConfigClient, archive *site5Archive, reader sidecar.Id) (map[sidecar.EvsToken]userSite5Receipt, error) {
+// what it says was read: files of her stream or keys of their bodies, each named once. A read's receipt names all that it
+// read, so files read together share one. Answers how many objects no receipt names yet of what showing her entry reads:
+// her stream's files and the key of the entry's own body.
+func readSite5Receipts(ctx context.Context, config *sidecar.ConfigClient, archive *site5Archive, reader sidecar.Id) (receipts map[sidecar.EvsToken]userSite5Receipt, unnamed int, err error) {
 	if err := config.CatchUp(ctx); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	state, share := config.State(), archive.shares[reader]
 	key := state.IdentityKey(reader)
 	maxBytes := sidecar.DefaultSidecarSettings().Record.DepositByteCount
-	receipts := map[sidecar.EvsToken]userSite5Receipt{}
-	fileReads, keyReads := make([]bool, len(archive.files)), make([]bool, len(archive.files))
-	err := archive.vault.ReadDeposits(ctx, reader, 0, func(deposit *sidecar.EvsDeposit, body io.Reader) error {
+	receipts = map[sidecar.EvsToken]userSite5Receipt{}
+	fileObjects, keySlots, named := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, file := range archive.files {
+		maps.Copy(fileObjects, file.objects)
+		keySlots[string(file.bodyKeySlot.Bytes())] = true
+	}
+	err = archive.vault.ReadDeposits(ctx, reader, 0, func(deposit *sidecar.EvsDeposit, body io.Reader) error {
 		if deposit.SignerSidecarId != reader || deposit.AuthPin.GetVersion() < share.GetVersion() ||
 			!state.OnChain(deposit.AuthPin) || deposit.Size == 0 || uint64(maxBytes) < deposit.Size {
 			return errors.New("receipt deposit did not authenticate the reader under Cleo's share")
@@ -1279,29 +1286,32 @@ func readSite5Receipts(ctx context.Context, config *sidecar.ConfigClient, archiv
 			return errors.New("receipt did not describe an ordinary read")
 		}
 		ids := read.GetObjectIds()
-		if index := slices.IndexFunc(archive.files, func(file *userSite5File) bool {
-			return len(ids) == 1 && bytes.Equal(ids[0], file.bodyKeySlot.Bytes())
-		}); 0 <= index {
-			if keyReads[index] {
-				return errors.New("the record body key slot received a duplicate receipt")
+		// files read together share a receipt, and so do the keys of their bodies, but never a file with a key
+		wanted := fileObjects
+		if len(ids) != 0 && keySlots[string(ids[0])] {
+			wanted = keySlots
+		}
+		if len(ids) == 0 {
+			return errors.New("receipt named no object")
+		}
+		for _, id := range ids {
+			if !wanted[string(id)] {
+				return fmt.Errorf("receipt named %x beside or in place of the %d objects of Cleo's %d signed EVS files", id, len(wanted), len(archive.files))
 			}
-			keyReads[index] = true
-		} else {
-			seen := map[string]bool{}
-			for _, id := range ids {
-				seen[string(id)] = true
+			if named[string(id)] {
+				return fmt.Errorf("object %x received a duplicate receipt", id)
 			}
-			index := slices.IndexFunc(archive.files, func(file *userSite5File) bool { return maps.Equal(seen, file.objects) })
-			if index < 0 || len(seen) != len(ids) {
-				return errors.New("receipt object IDs differed from Cleo's signed EVS files")
-			}
-			if fileReads[index] {
-				return errors.New("the signed EVS file received a duplicate receipt")
-			}
-			fileReads[index] = true
+			named[string(id)] = true
 		}
 		receipts[deposit.EntryId] = userSite5Receipt{pushId: deposit.PushId, leaf: header.LeafHash()}
 		return nil
 	})
-	return receipts, err
+	needed := maps.Clone(fileObjects)
+	needed[string(archive.files[0].bodyKeySlot.Bytes())] = true
+	for id := range needed {
+		if !named[id] {
+			unnamed++
+		}
+	}
+	return receipts, unnamed, err
 }
