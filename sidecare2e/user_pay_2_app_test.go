@@ -24,7 +24,7 @@ import (
 	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/handler"
 	computemodel "github.com/urnetwork/sidecar/model"
-	"github.com/urnetwork/sidecar/operator"
+	operator "github.com/urnetwork/operator-core"
 )
 
 // The code api refuses the money call read made, "" where it answered: in the answer of a view and a redemption, in the
