@@ -27,23 +27,6 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// Ends a case whose steps above passed and that has more the product cannot do yet.
-func endUserImportPart(t *testing.T, caseId string, missing string) {
-	t.Helper()
-	if !t.Failed() && !t.Skipped() {
-		t.Skip(caseId + " is not complete: " + missing + ". What this test checks passed above.")
-	}
-}
-
-// The close of a case that ends with endUserImportPart, joined to the world of settings: the first thing its test makes.
-func newUserImportPartClose(t *testing.T, caseId string, settings *userImportRoomWorldSettings) (*caseClose, *userImportPartReporter) {
-	t.Helper()
-	reporter := &userImportPartReporter{T: t}
-	closing := newCaseCloseFor(t, reporter, caseId, nil)
-	settings.ConfigureWorld = closing.join
-	return closing, reporter
-}
-
 // Keeps a card of an import's as Dana's phone showed it. The words on it, which the import wrote, are for her devices
 // alone.
 func (self *caseClose) showsImportCard(card *sdk.SidecarApprovalItem, texts ...string) {
@@ -57,9 +40,11 @@ func (self *caseClose) showsImportCard(card *sdk.SidecarApprovalItem, texts ...s
 // IMP-6: an import runs on Claude Code or Codex over its container's loopback gateway alone, its review says which model
 // at what price and labels Claude Code on it, and a harness that joins in a later release is refused by name with
 // nothing made.
-func TestE2eUserImp6(t *testing.T) {
+func TestE2eUserImp6Gateway(t *testing.T) {
+	qualification := readUserToolQualification(t, "IMP-6")
 	settings := defaultUserImportRoomWorldSettings()
-	closing, reporter := newUserImportPartClose(t, "IMP-6", settings)
+	closing := newCaseClose(t, "IMP-6", nil)
+	settings.ConfigureWorld = closing.join
 	settings.Packs, settings.Plan, settings.RemoteModel = []string{computetest.FakePackDocs}, true, true
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		world.public.expectImportWindows(closing)
@@ -79,6 +64,17 @@ func TestE2eUserImp6(t *testing.T) {
 				front: []string{`wire_api = "responses"`, `"http://127.0.0.1:`}},
 			{harness: "claude", name: "docs-claude", settings: mcp.ClaudeGatewaySettingsPath, front: []string{`"ANTHROPIC_BASE_URL": "http://127.0.0.1:`}},
 		} {
+			// the broker away and back between the two harnesses: the second review has the same price from it
+			if len(made) == 1 {
+				qualification.interrupt(func() {
+					if err := world.compute.Restart(worldBlockComputeLedger); err != nil {
+						t.Fatal(err)
+					}
+					world.compute.awaitBroker(ctx)
+					world.compute.awaitCaller(ctx, world.desk.device)
+				})
+			}
+
 			// 1 and 2: the review has the model, its price as the broker lists it, and Claude Code's label alone
 			flags := []string{"--harness", run.harness, "--name", run.name}
 			review := &sidecar.ProgramPackReview{}
@@ -154,10 +150,14 @@ func TestE2eUserImp6(t *testing.T) {
 			t.Fatal("a refused harness left an approval waiting")
 		}
 		world.finishClose(ctx, t, closing, made...)
-		reporter.checked = true
+		qualification.hold()
 	})
-	endUserImportPart(t, "IMP-6", "no release has a gateway installer or a conformance run for Grok Build, GitHub Copilot CLI or Antigravity "+
-		"(mcp.PlanHarnessInstall takes claude and codex alone), so step 4 and the Also have nothing to run")
+}
+
+// IMP-6's step 4 and its Also import into the harnesses of a later release.
+func TestE2eUserImp6(t *testing.T) {
+	t.Skip("not run: no release has a gateway installer or a conformance run for Grok Build, GitHub Copilot CLI or Antigravity " +
+		"(mcp.PlanHarnessInstall takes claude and codex alone). TestE2eUserImp6Gateway has Codex, Claude Code and the refusals by name")
 }
 
 // Fails unless Dana was charged for exactly this many model calls of the import's enclave, each on the import's own budget

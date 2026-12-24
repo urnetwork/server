@@ -138,7 +138,7 @@ func tier14Request(t *testing.T, harness string, file string, model string) []by
 // Dana has no plan and no balance. Codex and Claude Code each ask the gateway for a remote model, and each is told how
 // to fix it in its own words. Dana's app learns of it, opens the plan sheet with Compute Pro chosen, and nothing is
 // bought or spent.
-func TestE2eUserTier14(t *testing.T) {
+func TestE2eUserTier14Open(t *testing.T) {
 	run := readTierRun(t, "TIER-14")
 	executable := buildUserGatewayUr(t)
 	requests := map[string][]byte{
@@ -231,7 +231,7 @@ func TestE2eUserTier14(t *testing.T) {
 		}
 		run.completed = true
 	})
-	run.reportWithout(t, "TestE2eUserTier14Closed")
+	run.report(t)
 }
 
 type tier14Answer struct {
@@ -286,10 +286,10 @@ func (self *computeLedgerWorld) endFixturePlan(ctx context.Context, networkId si
 
 // The rest of the case: with the app closed the person's phone shows a notification, and the app opens on the plan
 // sheet. Nothing in the product carries it yet, so there is nothing to drive.
-func TestE2eUserTier14Closed(t *testing.T) {
+func TestE2eUserTier14(t *testing.T) {
 	t.Skip("not run: compute_needed never leaves the device that made the call. ComputeClient.Needed emits it to the apps " +
 		"connected to that device at that moment, the event stream starts a new reader at its newest event, and neither " +
 		"server's push nor sdk/sidecar_push.go has a kind for it, so a closed app gets no notification and an app that " +
 		"opens later has no sheet to open on (DESIGN-COMPUTE §48.15). A phone's wakes carry mail, team, evs, core and " +
-		"support alone (DESIGN §18.7), so a wake for compute is for the design to add first")
+		"support alone (DESIGN §18.7), so a wake for compute is for the design to add first. TestE2eUserTier14Open has the open app")
 }

@@ -33,7 +33,7 @@ func TestE2eUserBw7Enclave(t *testing.T) {
 	const name, blocked, welcome = "studio-mail", "ada", "noor"
 	qualification := readUserToolQualification(t, "BW-7", userVariantHosted)
 	settings := newUserEncSettings("studio")
-	closing, reporter := newUserImportPartClose(t, "BW-7", settings)
+	closing := newCaseClose(t, "BW-7", nil)
 	closing.leaveOut(userEncLetterMoney, sidecartest.CaseCheckMoney)
 	settings.Timeout, settings.Shape = 9*time.Minute, "cpu-1"
 	settings.ConfigureWorld = func(world *WorldSettings) {
@@ -182,7 +182,6 @@ func TestE2eUserBw7Enclave(t *testing.T) {
 
 		userEncShowed(closing, "Cleo's phone", "history", card, map[string]string{"blocked sender": card})
 		world.finishClose(ctx, t, closing, made...)
-		reporter.checked = true
 		qualification.hold()
 	})
 }
