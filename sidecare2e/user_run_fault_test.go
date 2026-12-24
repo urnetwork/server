@@ -90,6 +90,13 @@ func userLostConfigDelta() sidecart3.T3ApiFault {
 	return sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/delta", Count: 1}
 }
 
+// Loses gkm's answer to one device's registration of the key it reads by, which it must make again for the one key.
+func userLostReaderKey() sidecart3.T3ApiFault {
+	return sidecart3.T3ApiFault{Service: WorldBlockGkm, Method: http.MethodPost, PathPrefix: "/gkm/reader-key", Count: 1, Match: func(request *http.Request) bool {
+		return request.URL.Path == "/gkm/reader-key"
+	}}
+}
+
 // Loses the broker's answer to the nth request from now below path that it served, which its device must make again
 // under the same operation and be charged for once.
 func userLostBrokerAnswer(nth int, path string) sidecart3.T3ApiFault {
