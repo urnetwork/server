@@ -220,9 +220,14 @@ func (self *userEnc4Studio) admitReceiver(ctx context.Context, t testing.TB, ind
 }
 
 // Closes the computers of everyone but Ana. They take the studio's mail beside the enclave, so the mail edge may be at a
-// first handshake with one, and a member's phone asks them as it wakes: nobody answers either any more.
-func (self *userEnc4Studio) closeLaptops(t testing.TB, closing *caseClose) {
+// first handshake with one, and phone, a member's, asks them as it wakes: nobody answers either any more. Nobody else
+// asks for them.
+func (self *userEnc4Studio) closeLaptops(t testing.TB, closing *caseClose, phone *sidecar.Sidecar) {
 	t.Helper()
+	askers := []string{regexp.QuoteMeta(phone.Identity().ClientId.String())}
+	for _, clientId := range self.world.edgeClientIds(t, "mxedge", e2eMxEdgeSettings(self.world.HostsSettings()).MxEdge.Clients) {
+		askers = append(askers, regexp.QuoteMeta(clientId.String()))
+	}
 	off := []string{}
 	for _, device := range []*sidecart3.T3Device{self.owner, self.cleo.laptop, self.ben.laptop} {
 		off = append(off, regexp.QuoteMeta(device.Sidecar().Identity().ClientId.String()))
@@ -230,7 +235,7 @@ func (self *userEnc4Studio) closeLaptops(t testing.TB, closing *caseClose) {
 		device.Close()
 	}
 	if err := closing.Surprises().Expect("the mail edge or a phone asked a computer that is off for a session", sidecartest.CaseSurpriseError,
-		`\] \[tls\]`+caseRedisId+` client c=false (`+strings.Join(off, "|")+`)`+caseHandshakeUnanswered, 0, 2*len(off)); err != nil {
+		`\] \[tls\](`+strings.Join(askers, "|")+`) client c=false (`+strings.Join(off, "|")+`)`+caseHandshakeUnanswered, 0, 2*len(off)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -794,7 +799,7 @@ func TestE2eUserEnc4Indexer(t *testing.T) {
 		}
 
 		// Every computer of the members' is off. After the wait the enclave alone takes the studio's mail.
-		studio.closeLaptops(t, closing)
+		studio.closeLaptops(t, closing, phone.core)
 		arrived := &userEnc4Letter{subject: "The dress rehearsal", body: "The chervil canary: it moves to Thursday at seven."}
 		studio.send(ctx, t, guest, cleo, arrived)
 		designation, known := desk.core.ConfigFollower().Client().State().EnclaveIndexer(time.Now().UnixMilli(), userEnc4ReceptionDelay, nil)
