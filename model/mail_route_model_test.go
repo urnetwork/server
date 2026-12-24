@@ -145,9 +145,9 @@ func TestMailEnableRoutesTheNetworkWithinOneProjection(t *testing.T) {
 }
 
 // POST /mail/enable's MTA-STS step (MAIL-M8-08; §15.5, §12.7): the enable's
-// own transaction writes _mta-sts with the id of exactly the text a receiver's
-// sidecar.MailMtaStsHandler serves for the label's mta-sts host, so a sender
-// that fetches the policy holds the version the record names.
+// own transaction writes _mta-sts with the time of the zone's last change of
+// policy as its id, while a receiver's sidecar.MailMtaStsHandler serves the
+// policy for the label's mta-sts host.
 func TestMailEnablePublishesTheReceiversMtaStsPolicyId(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -164,7 +164,8 @@ func TestMailEnablePublishesTheReceiversMtaStsPolicyId(t *testing.T) {
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("the receivers' handler answered %d", recorder.Code)
 		}
-		want := `"v=STSv1; id=` + sidecar.MtaStsPolicyId(recorder.Body.String(), nil) + `"`
+		// the id is the time of the zone's last change of policy (mailPolicyZone reads it so), never one of the text
+		want := `"v=STSv1; id=` + testMailDnsPolicyId(t, ctx, root, apex) + `"`
 		published := []string{}
 		server.Db(ctx, func(conn server.PgConn) {
 			for _, row := range getDnsZoneRowsInTx(ctx, conn, root, networkId) {

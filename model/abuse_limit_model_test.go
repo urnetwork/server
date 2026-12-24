@@ -141,6 +141,8 @@ func TestAbuseClosureGrowthOpensOneCaseAndNoAction(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		testAbuseLimitSetup(t)
+		limited := Testing_SetCommunityStorageLimited(true)
+		defer func() { limited() }()
 		limit := int64(8 * 1024 * 1024)
 		network := func(name string) server.Id {
 			networkId := server.NewId()
@@ -182,6 +184,17 @@ func TestAbuseClosureGrowthOpensOneCaseAndNoAction(t *testing.T) {
 		}
 		if count, _ := testAbuseClosureGrowthCases(t, ctx, growing); count != 1 {
 			t.Fatalf("%d cases after the second pass", count)
+		}
+
+		// without a limit no network is past it, whatever it holds
+		noLimit := network("nolimit-")
+		testAbuseQuotaState(t, ctx, noLimit, limit+1024, true)
+		limited()
+		if result := RunAbuseClosureGrowth(ctx, now, settings); result.OpenedCount != 0 || result.FailedCount != 0 {
+			t.Fatalf("without a limit: %+v", result)
+		}
+		if count, _ := testAbuseClosureGrowthCases(t, ctx, noLimit); count != 0 {
+			t.Fatalf("a case for a network without a limit")
 		}
 	})
 }

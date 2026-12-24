@@ -154,6 +154,7 @@ var abuseSchemaColumnWords = map[string]string{
 	"abuse_action.applied_time":  "actions",
 	"abuse_action.mailed_time":   "actions",
 	"abuse_action.create_time":   "actions",
+	"abuse_action.flagger_id":    "the trusted flagger's id abuse.yml lists",
 
 	"abuse_appeal.appeal_id":       "appeals",
 	"abuse_appeal.case_id":         "appeals",
