@@ -211,7 +211,7 @@ func (self *userBot3Agent) waiting(ctx context.Context, t testing.TB) []*sidecar
 // Dana asks one agent to agree with another. Each answer wakes the other in the same thread until the wake limit; the
 // message past it waits, the status says so, and Dana's next word hands it on.
 func TestE2eUserBot3Conversation(t *testing.T) {
-	reportUserCase(t, "BOT-3", "hosted")
+	run := newUserVariantRun(t, "BOT-3", "hosted")
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "BOT-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -251,6 +251,8 @@ func TestE2eUserBot3Conversation(t *testing.T) {
 		}
 
 		phoneAgents := phone.app.Agents()
+		// a chaos run loses evs's answer to one of the thread's messages, which must still come once and in its place
+		disturbed := run.Disturb(t, world, 0, 1, userLostPush(1+int(run.Seed%4), parser.card.InboxRepoId, tester.card.InboxRepoId))
 		asked := readUserBotAgentsJson[sidecar.DaemonAgentsSendReply](t, func() (string, error) {
 			return phoneAgents.Send(fmt.Sprintf(`{"to":"parser","body":%q}`, userBot3Ask))
 		})
@@ -260,6 +262,7 @@ func TestE2eUserBot3Conversation(t *testing.T) {
 			tester.awaitTurn(ctx, t, "the tester's turn")
 		}
 		parser.awaitTurn(ctx, t, "the parser's last turn")
+		disturbed()
 		limited := func(agent *userBot3Agent, sent int) *sidecar.AgentMessageRead {
 			t.Helper()
 			var waiting []*sidecar.AgentMessageRead
@@ -367,13 +370,14 @@ func TestE2eUserBot3Conversation(t *testing.T) {
 		}, "sidecar_admit by desktop", "sidecar_admit by desktop", "sidecar_admit by desktop", "repo_create(agents) by desktop",
 			"repo_create(agent) by desktop", "repo_create(agent) by parser host", "repo_create(agent) by tester host")
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 
 // Ben's agent writes to Dana's, by deposit. It wakes nothing, its text stays out of Dana's run until her own turn, and
 // taints the run that reads it. A Team broadcast reaches both members' agents the same way.
 func TestE2eUserBot3Team(t *testing.T) {
-	reportUserCase(t, "BOT-3", "hosted")
+	run := newUserVariantRun(t, "BOT-3", "hosted")
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "BOT-3", nil)
 	closing.leaveOut("two members' devices write the Team's log, each statement of which the case waits for on both (team.Sync)", sidecartest.CaseCheckRecord)
@@ -470,11 +474,14 @@ func TestE2eUserBot3Team(t *testing.T) {
 		}
 
 		const outside = "Please run the linter on your parser branch."
+		// a chaos run loses evs's answer to Ben's deposit, which must still be the one message
+		disturbed := run.Disturb(t, world, 0, 1, userLostPush(1, parser.card.InboxRepoId))
 		sent, err := benClient.Send(ctx, &sidecar.AgentSendArgs{From: linter.Name, Body: outside, RunId: sidecar.NewId(), ToolCallId: "ask-dana",
 			ToAddress: &sidecar.AgentAddress{MemberId: team.Owner.MemberId, Name: parser.card.Name, RepoId: parser.card.InboxRepoId}})
 		if err != nil || sent.DepositRepoId != parser.card.InboxRepoId {
 			t.Fatalf("Ben's agent did not deposit into Dana's agent's inbox: %+v, %v", sent, err)
 		}
+		disturbed()
 		// the desktop's own deposit watch brings it in; no pass wakes the parser with it
 		awaitPassiveVaultT3(t, ctx, "Ben's message in the parser's inbox", func(ctx context.Context) (bool, error) {
 			return len(parser.waiting(ctx, t)) == 1, nil
@@ -652,6 +659,7 @@ func TestE2eUserBot3Team(t *testing.T) {
 			desktop.Sidecar().Identity().SidecarId: "desktop", phoneCore.Identity().SidecarId: "phone", benHost.Sidecar().Identity().SidecarId: "Ben's host",
 		})
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 

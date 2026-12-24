@@ -27,7 +27,7 @@ const (
 // device's words run on the desktop, in the one session, and both devices show both turns in the same order. The joined
 // phone prompts and nothing more, and its view ends with the desktop's hold.
 func TestE2eUserBot4Shared(t *testing.T) {
-	reportUserCase(t, "BOT-4", "hosted")
+	run := newUserVariantRun(t, "BOT-4", "hosted")
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "BOT-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -104,6 +104,8 @@ func TestE2eUserBot4Shared(t *testing.T) {
 		}
 		device.awaitState(ctx, t, sidecar.HarnessAttachAttached)
 
+		// a chaos run loses evs's answer to a push of what the two devices' turns leave in the vault
+		disturbed := run.Disturb(t, world, 0, 1, userLostPush(1, vaultId))
 		if err := device.view.Prompt(agentId, bot4SharedPhonePrompt); err != nil {
 			t.Fatalf("prompt the shared conversation from the phone: %v", err)
 		}
@@ -117,6 +119,7 @@ func TestE2eUserBot4Shared(t *testing.T) {
 		}
 		calls := userBot4ModelCalls(t, "the shared conversation", model, 3)
 		userBot4Flush(ctx, t, record)
+		disturbed()
 		if len(calls) != 3 || agent.Run().Tainted() {
 			t.Fatalf("the desktop ran %d turns, tainted %t: Dana's own phone is no outside source", len(calls), agent.Run().Tainted())
 		}
@@ -187,6 +190,7 @@ func TestE2eUserBot4Shared(t *testing.T) {
 			map[sidecar.Id]string{desktopId: "desktop", phoneId: "phone"}, "sidecar_admit by desktop",
 			"repo_create(agents) by desktop", "repo_create(agent) by desktop", "key_register by desktop", "key_register by phone")
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 

@@ -37,7 +37,7 @@ func (self *userBot2Pair) Generate(ctx context.Context, call *sidecar.InferCall,
 // The lead launches a child that asks it about a date. Each answer wakes the other until the wake limit, where the
 // child's next message waits in the lead's inbox, both are idle, and the lead's status says why.
 func TestE2eUserBot2ChildLoop(t *testing.T) {
-	reportUserCase(t, "BOT-2", "default")
+	run := newUserVariantRun(t, "BOT-2", "default")
 	closing := newCaseClose(t, "BOT-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBotFileModel(t, nil)
@@ -86,6 +86,12 @@ func TestE2eUserBot2ChildLoop(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer lead.Close()
+		// a chaos run loses evs's answer to one of the loop's messages to the lead, which must still come once
+		leadCard, err := client.Card(ctx, userBot2LoopLead)
+		if err != nil {
+			t.Fatal(err)
+		}
+		disturbed := run.Disturb(t, world, 0, 1, userLostPush(1+int(run.Seed%userBot3TalkWakes), leadCard.Card.AgentRepo))
 		child, err := harness.Launch(ctx, lead.Id(), &sidecar.HarnessLaunchSpec{
 			Name: userBot2LoopChild, Model: computetest.ScriptedModelDefaultName, Instructions: userBot3Ask, Tools: tools,
 		})
@@ -100,6 +106,7 @@ func TestE2eUserBot2ChildLoop(t *testing.T) {
 			waiting, err = client.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: userBot2LoopLead})
 			return len(waiting) == 1 && pair.child.sentCount() == userBot3TalkWakes+1 && !lead.Running() && !child.Running(), err
 		})
+		disturbed()
 		if waiting[0].Message.Seq != 2*userBot3TalkWakes+1 || waiting[0].Trust.Class != sidecar.AgentMessageTrustMemberRun ||
 			pair.lead.sentCount() != userBot3TalkWakes {
 			t.Fatalf("the loop stopped at message %d of trust %s, the lead having sent %d", waiting[0].Message.Seq, waiting[0].Trust.Class, pair.lead.sentCount())
@@ -142,5 +149,6 @@ func TestE2eUserBot2ChildLoop(t *testing.T) {
 			"repo_create(agents) by desktop", "repo_create(agent) by desktop", "repo_create(vault) by desktop", "repo_create(agent) by desktop",
 			"repo_create(agent) by desktop")
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
