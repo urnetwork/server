@@ -484,6 +484,12 @@ func (self *userVariantWorld) StandPhone(ctx context.Context, t testing.TB) {
 
 func (self *userVariantWorld) standApp(ctx context.Context, t testing.TB, phone *userSdkPhone) {
 	t.Helper()
+	self.standAppOn(ctx, t, phone, self.mode())
+}
+
+// Waits until the app the phone runs now has verified its configuration on a store of mode want.
+func (self *userVariantWorld) standAppOn(ctx context.Context, t testing.TB, phone *userSdkPhone, want sidecar.StorageMode) {
+	t.Helper()
 	core := phone.app.Core()
 	// an app just opened has no follower until its replica starts
 	var follower *sidecar.SidecarConfigFollower
@@ -498,7 +504,7 @@ func (self *userVariantWorld) standApp(ctx context.Context, t testing.TB, phone 
 	if _, err := follower.WaitStanding(ctx); err != nil {
 		t.Fatalf("the phone's verified configuration did not stand: %v", err)
 	}
-	if want := self.mode(); core.StorageMode() != want {
+	if core.StorageMode() != want {
 		t.Fatalf("the phone's storage is %s, not %s", core.StorageMode(), want)
 	}
 }
