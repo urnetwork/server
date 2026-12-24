@@ -87,7 +87,7 @@ func TestE2eUserStore3LfsPrune(t *testing.T) {
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
 		journey := &userStore3Prune{closing: closing, files: map[string]*userStore3PruneFile{}, userStore1Journey: &userStore1Journey{
-			world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), holder: world.Nas, author: "Dana", fileName: "takes.raw",
+			world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), holder: world.Nas, author: "Dana Fieldrecordist", fileName: "takes.raw",
 		}}
 		journey.desktop = world.AddNative(ctx, t, userStore1Desktop)
 		if world.Nas != nil {
@@ -125,6 +125,8 @@ type userStore3Prune struct {
 	stash string
 	// when the last file whose age counts was stored
 	storedAt time.Time
+	// what Dana's app said of the prune, last
+	said string
 	// evs away for a moment, nil without chaos
 	outage *userVariantFaultRun
 }
@@ -364,6 +366,7 @@ func (self *userStore3Prune) prune(ctx context.Context, t testing.TB) {
 		}
 	}
 	prunedBy := time.Now()
+	self.said = said
 	t.Logf("STORE-3 %s", said)
 	if counts := userStore3PruneLine.FindStringSubmatch(said); counts[1] != "1" || counts[2] != "7" || counts[4] != "6" || counts[5] != "0" ||
 		!strings.Contains(said, self.repoId.String()) || strings.Contains(said, ".raw") || strings.Contains(said, "refused") {
@@ -493,11 +496,16 @@ func (self *userStore3Prune) arrangePruneClose(ctx context.Context, t testing.TB
 		output, err := self.onLaptop.try(ctx, "log", "origin/main", "--format=%s")
 		return strings.Split(strings.TrimSpace(output), "\n"), err
 	})
+	// the commits' words and their author are the person's, on her own computers and on no server
+	capture := world.World.T3().Net().Capture()
+	words := []string{self.author, "Use a recording again", "Take the recording out again"}
+	for _, word := range words {
+		closing.Plant(capture, "commit", word)
+	}
 	screens := closing.Screens()
-	screens.Reads("phone", "git-lfs prune", func(context.Context) (string, error) {
-		lines, err := core.LfsPruneStatusLines()
-		return strings.Join(lines, "\n"), err
-	})
+	screens.Showed(laptop.Name, "log", self.onLaptop.run(ctx, t, "log", "--format=%an%n%s", "origin/main"))
+	screens.Says(laptop.Name, "log", words...)
+	screens.Showed("phone", "git-lfs prune", self.said)
 	screens.Says("phone", "git-lfs prune", "removed 1 of 7 objects")
 	deviceNames := map[sidecar.Id]string{
 		laptop.Binding.SidecarId: laptop.Name, desktop.Binding.SidecarId: desktop.Name, core.Identity().SidecarId: "phone",
