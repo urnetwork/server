@@ -1,4 +1,4 @@
-// Check both private columns using catalog evidence, without reading
+// Check the private columns using catalog evidence, without reading
 // any network's deadline, balance or room identity.
 package monitor
 
@@ -13,5 +13,12 @@ func computeEnclaveBalanceMigrationContracts() []snMainnetMigrationContract {
 			snMainnetMigrationColumns("compute_enclave",
 				snMainnetMigrationColumn{name: "balance_stop_time", kind: "timestamp with time zone"},
 				snMainnetMigrationColumn{name: "balance_restart", kind: "boolean", notNull: true, defaultExpression: "false"})),
+		migrationCurrentSuffix(server.ComputeEnclaveTermsMigrationVersion(), "enclave charge terms and chip",
+			snMainnetMigrationColumns("compute_enclave",
+				snMainnetMigrationColumn{name: "member_id", kind: "uuid"},
+				snMainnetMigrationColumn{name: "catalog_version", kind: "bigint"},
+				snMainnetMigrationColumn{name: "price_read", kind: "bigint"},
+				snMainnetMigrationColumn{name: "cost_per_hour_nano_usd", kind: "bigint"},
+				snMainnetMigrationColumn{name: "chip_id", kind: "text"})),
 	}
 }

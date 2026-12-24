@@ -198,6 +198,56 @@ func TestAnInviteCommandAcceptsNothingElse(t *testing.T) {
 	})
 }
 
+// Every paid seat taken: the command joins the person, who waits, and gives no key, whether it runs once or again. Once
+// a seat is there, another command gives the key, for the same membership.
+func TestAnInviteCommandGivesNoKeyWhileWaitingForASeat(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newInviteFixture(t)
+		_, _, inviteeEmail, invitee := testTeamPersonalNetwork(t, self.ctx, "invitee")
+		// the Owner holds the one seat
+		testPutTeamSeats(self.ctx, self.teamNetworkId, 1, self.now.Add(-time.Hour), self.now.Add(30*24*time.Hour))
+		created := self.invite(t, inviteeEmail, NetworkMemberRoleMember)
+		accept := func(clientSession *session.ClientSession) *AcceptNetworkMemberInviteResult {
+			t.Helper()
+			result, err := self.invites.accept(testInviteCommand(created), clientSession)
+			if err != nil || result.Error != nil {
+				t.Fatalf("the command: %v %+v", err, result.Error)
+			}
+			return result
+		}
+		first := testInviteCommandSession(invitee, self.now)
+		joined := accept(first)
+		connect.AssertEqual(t, joined.WaitingForSeat, true)
+		for _, command := range []*session.ClientSession{first, testInviteCommandSession(invitee, self.now)} {
+			again := accept(command)
+			connect.AssertEqual(t, again.WaitingForSeat, true)
+			connect.AssertEqual(t, again.AuthKey, "")
+			connect.AssertEqual(t, *again.MemberId, *joined.MemberId)
+			connect.AssertEqual(t, testInviteUseCount(t, self, command), 1)
+		}
+		connect.AssertEqual(t, joined.AuthKey, "")
+		connect.AssertEqual(t, testTeamCount(self.ctx, `SELECT COUNT(*) FROM network_auth_key WHERE network_id = $1`, self.teamNetworkId), 0)
+		connect.AssertEqual(t, testMessageCount(self.ctx, self.teamNetworkId, TeamSeatWaitTemplateName), 1)
+		// the person's own sign-in is told the same
+		signedIn, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: created.InviteBearer}, invitee)
+		if err != nil || signedIn.Error != nil || !signedIn.WaitingForSeat {
+			t.Fatalf("the signed-in accept again: %v %+v", err, signedIn.Error)
+		}
+
+		testPutTeamSeats(self.ctx, self.teamNetworkId, 2, self.now.Add(-time.Hour), self.now.Add(30*24*time.Hour))
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			connect.AssertEqual(t, len(AdmitWaitingTeamMembersInTx(self.ctx, tx, self.teamNetworkId, self.now)), 1)
+		})
+		seated := accept(testInviteCommandSession(invitee, self.now))
+		connect.AssertEqual(t, seated.WaitingForSeat, false)
+		connect.AssertEqual(t, *seated.MemberId, *joined.MemberId)
+		if seated.AuthKey == "" {
+			t.Fatal("no key for a member who has a seat")
+		}
+		connect.AssertEqual(t, testTeamCount(self.ctx, `SELECT COUNT(*) FROM network_member WHERE network_id = $1`, self.teamNetworkId), 2)
+	})
+}
+
 // A person removed from the team gets nothing for the invite they once accepted, whose row goes with them.
 func TestARemovedPersonsInviteGivesNothing(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {

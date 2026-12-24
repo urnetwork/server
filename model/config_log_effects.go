@@ -561,7 +561,8 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 // Mirrors the roles the log set into network_member (TEAM-M6-03): a member
 // whose row a team holds takes the log's role, and one a sign-in through the
 // IdP made pending is pending no longer, since an admin's device let them in
-// (§7.6); a member the server holds no row for, such as a personal network's
+// (§7.6), unless they wait for a paid seat, which alone ends that wait (§20.9,
+// team_seat_model.go); a member the server holds no row for, such as a personal network's
 // owner, has nothing to mirror. A role that may approve no application ends
 // those the member approved while it might, as the end of the membership does:
 // an API key is held to the role at each request, an application's access
@@ -590,8 +591,15 @@ func mirrorConfigMemberRolesInTx(ctx context.Context, tx server.PgTx, networkId 
 			ctx,
 			`
 				UPDATE network_member
-				SET role = $3, pending = false
-				WHERE network_id = $1 AND member_id = $2 AND (role <> $3 OR pending)
+				SET
+					role = $3,
+					invited_role = NULL,
+					pending = (seat_wait_time IS NOT NULL),
+					seat_wait_pending = false
+				WHERE
+					network_id = $1 AND
+					member_id = $2 AND
+					(role <> $3 OR invited_role IS NOT NULL OR seat_wait_pending OR pending AND seat_wait_time IS NULL)
 				RETURNING user_id
 			`,
 			networkId,

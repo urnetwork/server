@@ -1,6 +1,11 @@
 // The suspension variant of the hosted store deletion job (QD-1898).
 // Every pass starts from the account, never from a carried task date. A
 // completed suspension no longer scans or charges for removed content.
+//
+// While no person's app can bring a hosted store home (NetworkLogLocalSettings.MoveHome;
+// network_log_hosted.go) no suspension is due, however old: the hosted copy is the only
+// one, so it stays, read-only (network_storage_charge_model.go; owner decision 1203).
+// Once it can, sidecar's ledger settings count the days (StorageMoveHomeTime).
 package model
 
 import (
@@ -34,10 +39,14 @@ func StorageSuspensionDeletionId(networkId server.Id, stateTime time.Time) sidec
 	return id
 }
 
-// Load only an outstanding credit-funded suspension with a verified deadline.
+// Load only an outstanding credit-funded suspension with a verified deadline,
+// nil for every network while no hosted store can be brought home.
 // Lock the account, quota and head in the completion transaction. A top-up
 // before the day or a new suspension makes a previous run ineligible.
 func storageSuspensionDueInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time, settings *sidecarmodel.ComputeLedgerSettings, finish bool) (*DowngradeGraceDue, error) {
+	if !GetNetworkLogLocalSettings().MoveHome {
+		return nil, nil
+	}
 	lock := ""
 	headOf := getNetworkAclHeadInTx
 	if finish {
@@ -104,6 +113,9 @@ func ListStorageSuspensions(ctx context.Context, now time.Time, after *server.Id
 	}
 	if limit <= 0 || settings == nil || settings.StorageSuspendDeleteAfter <= 0 {
 		return nil, nil, errors.New("storage suspension: invalid due scan settings")
+	}
+	if !GetNetworkLogLocalSettings().MoveHome {
+		return nil, nil, nil
 	}
 	networkIds := []server.Id{}
 	if r := server.HandleError(func() {

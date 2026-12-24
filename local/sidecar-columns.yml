@@ -1464,6 +1464,9 @@ tables:
       balance_stop_time: compute-4
       bootstrap_sha256: compute-4
       catalog_out: compute-4
+      catalog_version: compute-4
+      chip_id: compute-4
+      cost_per_hour_nano_usd: compute-4
       create_time: compute-4
       effect_key: compute-4
       egress_mode: compute-4
@@ -1472,8 +1475,10 @@ tables:
       label: compute-4
       last_seen_time: compute-4
       lease_fence: compute-4
+      member_id: compute-4
       network_id: compute-4
       price_per_hour_nano_usd: compute-4
+      price_read: compute-4
       provider: compute-4
       provider_vm_id: compute-4
       removed_time: compute-4

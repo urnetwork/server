@@ -163,6 +163,15 @@ func TestEmailTemplatesRender(t *testing.T) {
 		{&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{Kind: model.NetworkDowngradeGraceKindLapse, LeadDays: 1, HostedByteCount: 1, DeletionTime: server.NowUtc().Add(24 * time.Hour), FromTier: "pro"}}, false},
 		{&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{Kind: model.NetworkDowngradeGraceKindChosen, LeadDays: 7, HostedByteCount: int64(512 * model.Mib), DeletionTime: server.NowUtc().Add(7 * 24 * time.Hour), FromTier: "pro"}}, false},
 		{&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{Kind: model.NetworkDowngradeGraceKindChosen, LeadDays: 1, HostedByteCount: int64(512 * model.Mib), DeletionTime: server.NowUtc().Add(24 * time.Hour), FromTier: "pro"}}, false},
+		// §20.9's mails of a Team's seats and plan (team_notice.go)
+		{&TeamSeatWaitTemplate{TeamSeatWait: model.TeamSeatWait{NetworkName: "acme", Address: "jo@example.com"}}, false},
+		{&TeamSeatWaitTemplate{TeamSeatWait: model.TeamSeatWait{NetworkName: "acme"}}, false},
+		{&TeamSeatReadyTemplate{TeamSeatReady: model.TeamSeatReady{NetworkName: "acme"}}, false},
+		{&TeamStoreRenewalTemplate{TeamStoreRenewal: model.TeamStoreRenewal{NetworkName: "acme", Market: model.SubscriptionMarketApple, EndTime: server.NowUtc().Add(24 * time.Hour)}}, false},
+		{&TeamStoreRenewalTemplate{TeamStoreRenewal: model.TeamStoreRenewal{NetworkName: "acme", Market: model.SubscriptionMarketGoogle, EndTime: server.NowUtc().Add(24 * time.Hour)}}, false},
+		{&TeamPlanEndedTemplate{TeamPlanEnded: model.TeamPlanEnded{NetworkName: "acme", EndTime: server.NowUtc(), StorageEndTime: &paymentFailedNextAttempt}}, false},
+		{&TeamPlanEndedTemplate{TeamPlanEnded: model.TeamPlanEnded{NetworkName: "acme", EndTime: server.NowUtc(), StorageOnCredits: true}}, false},
+		{&TeamPlanEndedTemplate{TeamPlanEnded: model.TeamPlanEnded{NetworkName: "acme", EndTime: server.NowUtc()}}, false},
 		// the service reminders (service_reminders_controller.go)
 		{&ProEndingTemplate{TermEndTime: server.NowUtc().Add(-16 * 24 * time.Hour), EndTime: server.NowUtc().Add(14 * 24 * time.Hour), Asset: model.SubscriptionMarketMonero}, true},
 		{&ProEndingTemplate{TermEndTime: server.NowUtc().Add(-28 * 24 * time.Hour), EndTime: server.NowUtc().Add(2 * 24 * time.Hour), Asset: model.SubscriptionMarketSolana}, true},

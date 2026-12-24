@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // PAY-6 follows the personal App Store plan and the shipped monthly Team
-// Stripe plan. The Team meter counts active people with signed membership.
+// Stripe plan, whose seats are bought up front and bound who can join.
 // The standing-name grace and renewal exercise stays in
 // TestE2eQuotaDowngradeAndRenewal, which owns the DNS and TLS stack.
 
@@ -37,22 +37,24 @@ import (
 )
 
 const (
-	userPay6BasePrice     = "price_fixture_team_base"
+	userPay6SeatsPrice    = "price_fixture_team_seats"
 	userPay6SeatPrice     = "price_fixture_team_seat"
 	userPay6StripeSession = "cs_fixture_team"
 	userPay6Subscription  = "sub_fixture_team"
 	userPay6FirstInvoice  = "in_fixture_team_first"
 	userPay6IncludedSeats = 3
+	userPay6BoughtSeats   = 5
 	userPay6MonthlyCents  = 1000
 	userPay6FreeStorage   = 1024 * 1024
 	userPay6ProStorage    = 2 * userPay6FreeStorage
 	userPay6FreeDevices   = 2
 	userPay6ProDevices    = 3
+	userPay6SeatsStage    = "five bought seats, one person waits, a freed seat lets them in"
 )
 
 // Sam crosses the live device and EVS limits after a signed purchase, then
-// loses the paid allowances on refund. Ana buys the configured Team price
-// and grows from three to five metered members before removing one.
+// loses the paid allowances on refund. Ana buys a Team of five seats, fills
+// them, has a sixth person wait and gives them the seat of one she removes.
 func TestE2eUserPay6(t *testing.T) {
 	requireUserHomeDowngradePrivateNetwork(t)
 	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
@@ -72,16 +74,16 @@ func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, co
 	teamSettings.SidecarLimits["config_bases_per_min"] = 6000
 	defer worldInstallTeamLimits(teamSettings.SidecarLimits)()
 	defer model.Testing_SetTeamPrices(model.Testing_TeamPrices{
-		BaseUsd: userPay6MonthlyCents / 100, SeatUsd: userPay6MonthlyCents / 100, IncludedSeats: userPay6IncludedSeats,
+		BaseUsd: userPay6MonthlyCents / 100, SeatUsd: userPay6MonthlyCents / 100, IncludedSeats: userPay6IncludedSeats, SeatQuotas: []string{"data"},
 	})()
 	world.t.Log("PAY-6 Sam reaches the Community caps and buys Pro through the signed App Store route")
 	checkUserPay6PersonalTier(ctx, world, companion)
 	world.t.Log("PAY-6 Ana buys the monthly Team plan through the private Stripe Checkout")
 	team := buyUserPay6Team(ctx, world, teamSettings)
 	companion.stage("stripe invoice replay")
-	world.t.Log("PAY-6 the production Team seat meter follows active membership")
+	world.t.Log("PAY-6 the bought seats bound who can join")
 	checkUserPay6TeamSeats(ctx, world.t, team)
-	companion.stage("UTC meter 3/5/4, then zero recent seats")
+	companion.stage(userPay6SeatsStage)
 }
 
 // Sam's two existing devices share access. The next enrollment and EVS write
@@ -301,13 +303,13 @@ func buyUserPay6Team(ctx context.Context, world *computeLedgerStripeFixture, set
 	return team
 }
 
-// The two admins independently invite the next two people. Their signed
-// admissions are applied in ledger order, and the UTC meter sees both once.
+// The Owner, an Admin and a Member hold three of the five seats, an Auditor none, and a Member with no device one.
+// The two admins then invite two people at the same moment, for whom one seat is left.
 func checkUserPay6TeamSeats(ctx context.Context, t testing.TB, team *WorldTeam) {
 	t.Helper()
 	defer worldRunConfigLogEffects(team.world.T3().Context())()
 	ana := team.Owner.Devices()[0]
-	requireUserPay6Seats(ctx, t, team, server.NowUtc(), 1)
+	requireUserPay6Seats(ctx, t, team, 1, 0)
 	ben := addUserPay6Member(ctx, t, team, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
 	if _, err := team.SetAdmins(ctx, ana, []*WorldTeamMember{ben}); err != nil {
 		t.Fatal(err)
@@ -316,7 +318,7 @@ func checkUserPay6TeamSeats(ctx context.Context, t testing.TB, team *WorldTeam) 
 		t.Fatal(err)
 	}
 	cleo := addUserPay6Member(ctx, t, team, "cleo", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
-	requireUserPay6Seats(ctx, t, team, server.NowUtc(), userPay6IncludedSeats)
+	requireUserPay6Seats(ctx, t, team, 3, 0)
 	auditor := addUserPay6Member(ctx, t, team, "auditor", bridge.MemberRole_MEMBER_ROLE_AUDITOR, 1)
 	inactive := addUserPay6Member(ctx, t, team, "inactive", bridge.MemberRole_MEMBER_ROLE_MEMBER, 0)
 	state := ana.Follower().VerifiedState()
@@ -324,70 +326,78 @@ func checkUserPay6TeamSeats(ctx context.Context, t testing.TB, team *WorldTeam) 
 		state.Member(inactive.MemberId).GetRole() != bridge.MemberRole_MEMBER_ROLE_MEMBER {
 		t.Fatal("the Owner's signed membership state did not carry the Auditor and inactive Member roles")
 	}
-	// Invite acceptance starts a server row at Member. The seat meter sees
-	// the Auditor after the signed MemberAdmit reaches the server's mirror.
 	if err := team.AwaitServerRole(ctx, auditor, model.NetworkMemberRoleAuditor); err != nil {
-		t.Fatalf("mirror the signed Auditor role before metering (%v)", err)
+		t.Fatalf("mirror the signed Auditor role (%v)", err)
 	}
 	now := server.NowUtc()
 	requireUserPay6RecentClients(ctx, t, team.NetworkId, now, map[*WorldTeamMember]int64{
 		team.Owner: 2, ben: 1, cleo: 1, auditor: 1, inactive: 0,
 	})
-	requireUserPay6Seats(ctx, t, team, now, userPay6IncludedSeats)
-	t.Log("PAY-6 three seats cover the active Owner, Admin and Member after the Auditor role reaches billing")
+	requireUserPay6Seats(ctx, t, team, 4, 0)
+	t.Log("PAY-6 four seats are taken: the Auditor takes none, and a Member with no device does")
 	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	requireUserPay6SeatMeter(ctx, t, team.NetworkId, day, userPay6IncludedSeats)
+	requireUserPay6NoSeatMeter(ctx, t, team.NetworkId, day)
 
-	people := make([]*WorldPerson, 2)
-	for i, name := range []string{"dee", "eli"} {
-		person, err := team.world.NewPerson(ctx, name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		people[i] = person
-	}
-	type invitationAnswer struct {
-		person *WorldPerson
+	type joinAnswer struct {
+		member *WorldTeamMember
 		invite *WorldTeamInvite
 		err    error
 	}
 	start := make(chan struct{})
-	invited := make(chan invitationAnswer, len(people))
-	for i, admin := range []*WorldTeamMember{team.Owner, ben} {
+	joins := make(chan joinAnswer, 2)
+	for name, admin := range map[string]*WorldTeamMember{"dee": team.Owner, "eli": ben} {
+		person, err := team.world.NewPerson(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
 		go func() {
 			<-start
-			person := people[i]
 			invite, err := team.Invite(ctx, admin, admin.Devices()[0], person.Email, bridge.MemberRole_MEMBER_ROLE_MEMBER)
-			invited <- invitationAnswer{person: person, invite: invite, err: err}
+			if err != nil {
+				joins <- joinAnswer{err: err}
+				return
+			}
+			member, err := team.Accept(ctx, person, invite)
+			joins <- joinAnswer{member: member, invite: invite, err: err}
 		}()
 	}
 	close(start)
-	var last *WorldTeamMember
-	for range people {
+	var seated, waiting *joinAnswer
+	for range 2 {
 		select {
-		case answer := <-invited:
-			if answer.err != nil {
-				t.Fatal(answer.err)
+		case join := <-joins:
+			if join.err != nil {
+				t.Fatal(join.err)
 			}
-			member := enrollUserPay6Member(ctx, t, team, answer.person, answer.invite, 1)
-			if member.Name == "eli" {
-				last = member
+			held := &seated
+			if model.GetNetworkMember(ctx, server.Id(join.member.MemberId)).Pending {
+				held = &waiting
 			}
+			if *held != nil {
+				t.Fatal("two people joined for the last seat, and not one of them waits")
+			}
+			*held = &join
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
 	}
-	requireUserPay6Seats(ctx, t, team, server.NowUtc(), 5)
-	requireUserPay6SeatMeter(ctx, t, team.NetworkId, day.AddDate(0, 0, 1), 5)
-	if last == nil {
-		t.Fatal("the fifth active membership is missing")
+	requireUserPay6Seats(ctx, t, team, userPay6BoughtSeats, 1)
+	admitUserPay6Member(ctx, t, team, seated.member, seated.invite, 1)
+	if devices, err := team.EnrollMemberDevices(ctx, waiting.member, 1, ""); err == nil || len(devices) != 0 {
+		t.Fatal("a person who waits for a seat enrolled a device")
 	}
-	if _, err := team.RemoveMember(ctx, team.Owner, ana, last); err != nil {
+	t.Log("PAY-6 the sixth person waits and has no access")
+
+	if _, err := team.RemoveMember(ctx, team.Owner, ana, inactive); err != nil {
 		t.Fatal(err)
 	}
-	requireUserPay6Seats(ctx, t, team, server.NowUtc(), 4)
-	requireUserPay6SeatMeter(ctx, t, team.NetworkId, day.AddDate(0, 0, 2), 4)
-	requireUserPay6Seats(ctx, t, team, server.NowUtc().Add(model.DefaultTeamUsageSettings().SeatActiveWindow+time.Hour), 0)
+	jobSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
+	if result, err := controller.RefreshTeamSeats(&controller.RefreshTeamSeatsArgs{}, jobSession); err != nil || result.AdmittedCount != 1 {
+		t.Fatalf("the freed seat went to nobody (%+v, %v)", result, err)
+	}
+	requireUserPay6Seats(ctx, t, team, userPay6BoughtSeats, 0)
+	admitUserPay6Member(ctx, t, team, waiting.member, waiting.invite, 1)
+	t.Log("PAY-6 the person who waited has the freed seat and a device")
 }
 
 // Creates and accepts a signed role invitation from the Team Owner's device.
@@ -411,13 +421,18 @@ func enrollUserPay6Member(ctx context.Context, t testing.TB, team *WorldTeam, pe
 	if err != nil {
 		t.Fatal(err)
 	}
+	admitUserPay6Member(ctx, t, team, member, invite, deviceCount)
+	return member
+}
+
+func admitUserPay6Member(ctx context.Context, t testing.TB, team *WorldTeam, member *WorldTeamMember, invite *WorldTeamInvite, deviceCount int) {
+	t.Helper()
 	if _, err := team.AdmitMember(ctx, team.Owner.Devices()[0], member); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := team.AddMemberDevices(ctx, member, invite, deviceCount); err != nil {
 		t.Fatal(err)
 	}
-	return member
 }
 
 // Witnesses each fixture person's recent clients independently of their role
@@ -448,38 +463,36 @@ func requireUserPay6RecentClients(ctx context.Context, t testing.TB, networkId s
 	}
 }
 
-// Counts the actual distinct billable members at the supplied instant.
-func requireUserPay6Seats(ctx context.Context, t testing.TB, team *WorldTeam, at time.Time, want int64) {
+// The Team's five paid seats, how many are taken, and how many people wait.
+func requireUserPay6Seats(ctx context.Context, t testing.TB, team *WorldTeam, used int64, waiting int64) {
 	t.Helper()
-	if got := model.CountTeamSeats(ctx, team.NetworkId, at); got != want {
+	want := model.TeamSeats{Paid: userPay6BoughtSeats, Used: used, Waiting: waiting}
+	if got := model.GetTeamSeats(ctx, team.NetworkId, server.NowUtc()); *got != want {
 		roles, err := worldNetworkMemberRoles(ctx, team.NetworkId)
 		if err != nil {
-			t.Fatalf("the active seat meter counted %d people, want %d (read mirrored roles: %v)", got, want, err)
+			t.Fatalf("the Team's seats are %+v, want %+v (read mirrored roles: %v)", *got, want, err)
 		}
 		memberRoles := map[string]string{}
 		for _, member := range team.Members() {
 			memberRoles[member.Name] = roles[server.Id(member.MemberId)]
 		}
-		t.Fatalf("the active seat meter counted %d people, want %d (mirrored fixture roles %v)", got, want, memberRoles)
+		t.Fatalf("the Team's seats are %+v, want %+v (mirrored fixture roles %v)", *got, want, memberRoles)
 	}
 }
 
-// Runs and retries the real daily usage rollup at that day's simulated close.
-func requireUserPay6SeatMeter(ctx context.Context, t testing.TB, networkId server.Id, day time.Time, want int64) {
+// Runs and retries the real daily usage rollup at that day's simulated close: seats bought up front are reported to
+// no meter.
+func requireUserPay6NoSeatMeter(ctx context.Context, t testing.TB, networkId server.Id, day time.Time) {
 	t.Helper()
 	for range 2 {
 		if _, err := model.RollupTeamServiceUsage(ctx, day, nil, 100, day.AddDate(0, 0, 1).Add(time.Minute)); err != nil {
-			t.Fatalf("roll up Team seats for %s (%v)", day.Format(time.DateOnly), err)
+			t.Fatalf("roll up the Team's usage for %s (%v)", day.Format(time.DateOnly), err)
 		}
 	}
-	var seats []int64
 	for _, report := range model.GetStripeMeterReports(ctx, networkId, day) {
-		if report.Meter == model.TeamMeterSeats && report.UsageDay.Equal(day) {
-			seats = append(seats, report.Value)
+		if report.Meter == model.TeamMeterSeats {
+			t.Fatalf("the Stripe seat meter for %s has %d", day.Format(time.DateOnly), report.Value)
 		}
-	}
-	if len(seats) != 1 || seats[0] != want {
-		t.Fatalf("the Stripe seat meter for %s read %v, want one report of %d", day.Format(time.DateOnly), seats, want)
 	}
 }
 
@@ -499,9 +512,9 @@ checkout:
   success_url: https://billing.example/complete
   cancel_url: https://billing.example/cancel
 team_prices:
-  base: %s
-  seats: %s
-`, userPay6BasePrice, userPay6SeatPrice))()
+  seats_month: %s
+  seat_month: %s
+`, userPay6SeatsPrice, userPay6SeatPrice))()
 	checkout := make(chan url.Values, 1)
 	invoices := make(chan map[string]any, 1)
 	private := startUserPay6TeamStripe(world, networkId, checkout, invoices)
@@ -517,7 +530,7 @@ team_prices:
 	}
 	defer restoreOrigin()
 	started := server.NowUtc().Truncate(time.Second)
-	status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/network/team-checkout", root, &controller.TeamCheckoutArgs{})
+	status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/network/team-checkout", root, &controller.TeamCheckoutArgs{Seats: userPay6BoughtSeats})
 	result := &controller.TeamCheckoutResult{}
 	if err != nil || status != http.StatusOK || json.Unmarshal(body, result) != nil || result.Error != nil || result.UiMode != "hosted" ||
 		result.SessionId != userPay6StripeSession || result.CheckoutUrl != "https://checkout.stripe.example/c/"+userPay6StripeSession {
@@ -538,14 +551,15 @@ team_prices:
 	customerId := form.Get("customer")
 	if err != nil || !anchor.After(started) || anchor.Hour() != 0 || customerId == "" || form.Get("mode") != "subscription" ||
 		form.Get("client_reference_id") != networkId.String() || form.Get("subscription_data[metadata][team]") != "1" ||
-		form.Get("subscription_data[metadata][network_id]") != networkId.String() || form.Get("line_items[0][price]") != userPay6BasePrice ||
-		form.Get("line_items[0][quantity]") != "1" || form.Get("line_items[1][price]") != userPay6SeatPrice || form.Has("line_items[1][quantity]") ||
-		form.Has("line_items[2][price]") {
-		t.Fatal("Stripe Checkout did not buy one Team base with a metered seat tier and the correct network identity")
+		form.Get("subscription_data[metadata][network_id]") != networkId.String() || form.Get("line_items[0][price]") != userPay6SeatsPrice ||
+		form.Get("line_items[0][quantity]") != "1" || form.Get("line_items[1][price]") != userPay6SeatPrice ||
+		form.Get("line_items[1][quantity]") != strconv.Itoa(userPay6BoughtSeats-userPay6IncludedSeats) || form.Has("line_items[2][price]") {
+		t.Fatal("Stripe Checkout did not buy the first three seats together, two more and the correct network identity")
 	}
-	// The external invoice bills the checkout's short initial period once.
-	// An ordinary renewal can later include the graduated seat usage.
-	firstCents := max(1, int(userPay6MonthlyCents*anchor.Sub(started)/anchor.AddDate(0, 1, 0).Sub(anchor)))
+	// The external invoice bills the checkout's short initial period once:
+	// the first seats' price and one for each further seat.
+	const monthlyCents = userPay6MonthlyCents * (1 + userPay6BoughtSeats - userPay6IncludedSeats)
+	firstCents := max(1, int(monthlyCents*anchor.Sub(started)/anchor.AddDate(0, 1, 0).Sub(anchor)))
 	invoices <- userPay6Invoice(networkId, customerId, started, anchor, firstCents)
 	event := map[string]any{
 		"id": "evt_fixture_team_first", "type": "invoice.paid", "created": started.Unix(),
@@ -612,7 +626,8 @@ func requireUserPay6TeamInvoiceCredit(ctx context.Context, t testing.TB, network
 	if grant == nil {
 		t.Fatal("the Team invoice left no active transfer grant")
 	}
-	data := model.Pro().TierFor(model.NetworkTierTeam).Data
+	// each bought seat adds Pro's month of data
+	data := model.Pro().Pro.Data * userPay6BoughtSeats
 	grantEnd := anchor.Add(model.ProGrantGrace)
 	if !grant.Pro || grant.StartBalanceByteCount != data || grant.NetRevenue != 0 ||
 		!grant.StartTime.Equal(start) || !grant.EndTime.Equal(grantEnd) {
@@ -633,8 +648,8 @@ func requireUserPay6TeamInvoiceCredit(ctx context.Context, t testing.TB, network
 			WHERE network_id = $1 AND subscription_type = $2 AND market = $3 AND transaction_id = $4`,
 			networkId, model.SubscriptionTypeTeam, model.SubscriptionMarketStripe, userPay6FirstInvoice).Scan(&renewalCount, &booked))
 	})
-	// A cent is 10 million of the ledger's units. Team keeps 70% of the
-	// single base line after the same fees used for a paid subscription.
+	// A cent is 10 million of the ledger's units. Team keeps 70% of what
+	// the seats cost after the same fees used for a paid subscription.
 	wantRevenue := model.NanoCents(grossCents) * 7_000_000
 	if renewalCount != 1 || booked != wantRevenue || subsidy != wantRevenue {
 		t.Fatalf("the Team invoice recorded %d renewal rows, billed net %d and grant subsidy %d, want one renewal and %d in each revenue field",
@@ -659,22 +674,13 @@ func startUserPay6TeamStripe(world *computeLedgerStripeFixture, networkId server
 			write(w, map[string]any{"object": "list", "data": []any{}, "has_more": false})
 		})
 	}
-	for _, priceId := range []string{userPay6BasePrice, userPay6SeatPrice} {
+	for _, priceId := range []string{userPay6SeatsPrice, userPay6SeatPrice} {
 		mux.HandleFunc("GET /v1/prices/"+priceId, func(w http.ResponseWriter, _ *http.Request) {
-			price := map[string]any{"id": priceId, "object": "price", "active": true, "currency": "usd"}
-			recurring := map[string]any{"interval": "month", "interval_count": 1, "usage_type": "licensed"}
-			if priceId == userPay6BasePrice {
-				price["billing_scheme"] = "per_unit"
-				price["unit_amount_decimal"] = strconv.Itoa(userPay6MonthlyCents)
-			} else {
-				recurring["usage_type"], recurring["meter"] = "metered", "mtr_fixture_team_seats"
-				price["billing_scheme"], price["tiers_mode"] = "tiered", "graduated"
-				price["tiers"] = []map[string]any{
-					{"up_to": userPay6IncludedSeats, "unit_amount_decimal": "0"},
-					{"up_to": nil, "unit_amount_decimal": strconv.Itoa(userPay6MonthlyCents)},
-				}
+			price := map[string]any{
+				"id": priceId, "object": "price", "active": true, "currency": "usd", "billing_scheme": "per_unit",
+				"unit_amount_decimal": strconv.Itoa(userPay6MonthlyCents),
+				"recurring":           map[string]any{"interval": "month", "interval_count": 1, "usage_type": "licensed"},
 			}
-			price["recurring"] = recurring
 			write(w, price)
 		})
 	}
@@ -707,14 +713,27 @@ func startUserPay6TeamStripe(world *computeLedgerStripeFixture, networkId server
 		write(w, map[string]any{
 			"id": userPay6Subscription, "object": "subscription", "status": "active",
 			"metadata": map[string]string{"network_id": networkId.String(), "team": "1"},
+			"items": map[string]any{"object": "list", "data": []map[string]any{
+				{"id": "si_fixture_team_seats", "quantity": 1, "price": map[string]string{"id": userPay6SeatsPrice}},
+				{"id": "si_fixture_team_seat", "quantity": userPay6BoughtSeats - userPay6IncludedSeats, "price": map[string]string{"id": userPay6SeatPrice}},
+			}},
 		})
 	})
 	return httptest.NewServer(mux)
 }
 
-// Supplies the provider's expanded short initial invoice, with a single base
-// line for all included members. The event uses this fixture charge amount.
+// Supplies the provider's expanded short initial invoice, with a line for the
+// first seats and one for the further. The event uses this fixture charge amount.
 func userPay6Invoice(networkId server.Id, customerId string, start, end time.Time, cents int) map[string]any {
+	const furtherSeats = userPay6BoughtSeats - userPay6IncludedSeats
+	furtherCents := cents * furtherSeats / (1 + furtherSeats)
+	line := func(id string, priceId string, quantity int, amount int) map[string]any {
+		return map[string]any{
+			"id": id, "type": "subscription", "subscription": userPay6Subscription, "amount": amount, "quantity": quantity,
+			"currency": "usd", "price": map[string]string{"id": priceId},
+			"period": map[string]int64{"start": start.Unix(), "end": end.Unix()},
+		}
+	}
 	return map[string]any{
 		"id": userPay6FirstInvoice, "object": "invoice", "status": "paid", "billing_reason": "subscription_create",
 		"paid": true, "currency": "usd", "amount_paid": cents, "total": cents, "created": start.Unix(),
@@ -723,10 +742,9 @@ func userPay6Invoice(networkId server.Id, customerId string, start, end time.Tim
 			"id": userPay6Subscription, "object": "subscription", "status": "active", "customer": customerId,
 			"metadata": map[string]string{"network_id": networkId.String(), "team": "1"},
 		},
-		"lines": map[string]any{"object": "list", "data": []map[string]any{{
-			"id": "il_fixture_team_base", "type": "subscription", "subscription": userPay6Subscription, "amount": cents,
-			"currency": "usd", "price": map[string]string{"id": userPay6BasePrice},
-			"period": map[string]int64{"start": start.Unix(), "end": end.Unix()},
-		}}},
+		"lines": map[string]any{"object": "list", "data": []map[string]any{
+			line("il_fixture_team_seats", userPay6SeatsPrice, 1, cents-furtherCents),
+			line("il_fixture_team_seat", userPay6SeatPrice, furtherSeats, furtherCents),
+		}},
 	}
 }

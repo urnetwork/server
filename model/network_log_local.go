@@ -17,7 +17,8 @@ package model
 //
 // Two settings, both off by default (QD-702). CommunityLocal is the rule, for networks api holds no log of: until the
 // Community storage service lands on devices (storage-community-api, T33, and the device tracks) every network's log
-// stays api's. MoveHome is the move of a log api holds. StartNetworkOwnStorageRule turns the first on.
+// stays api's. MoveHome is the move of a log api holds. The first is turned on for good by sidecar.yml's own_storage
+// (network_log_rule_follow.go); nothing turns the second on yet.
 
 import (
 	"context"
@@ -40,7 +41,9 @@ type NetworkLogLocalSettings struct {
 	// Off, every network's log is api's, as before owner decision 816.
 	CommunityLocal bool
 	// Whether a person's own app can move a log api holds home (network_log_hosted.go). Off, every such log stays, and
-	// no downgrade's grace starts, stands or comes due, since it would end in deleting what the person cannot take.
+	// no downgrade's grace starts, stands or comes due, since it would end in deleting what the person cannot take, nor
+	// does a suspension's deletion (network_storage_suspension.go). Whoever turns it on sets StorageMoveHomeTime in
+	// sidecar's ledger settings with it: a suspension's days count from there.
 	MoveHome bool
 }
 
