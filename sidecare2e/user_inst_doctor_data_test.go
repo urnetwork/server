@@ -80,6 +80,8 @@ func TestE2eUserInst26(t *testing.T) {
 			}
 		}
 
+		laptop.DoctorWithoutHost(ctx, t, world.run)
+
 		// 1. The harness entry fails with its fix, and the data is named with its command, which is no failure.
 		healthy := userDocHarnessFiles(t, laptop)
 		laptop.Edit(t, ".claude.json", `"command": "`+userDocUr+`"`, `"command": "`+laptop.Home()+`/bin/my-ur"`)

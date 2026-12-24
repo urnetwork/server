@@ -70,11 +70,14 @@ func TestE2eUserStart4EndsWhatTheDesktopServed(t *testing.T) {
 		if shown := removing.Await("Revoke it? [y/N] "); !strings.Contains(shown, desktopId+" as lost") {
 			t.Fatalf("the laptop does not show which device goes: %q", shown)
 		}
+		// api takes the removal and its answer is lost, so the laptop finds its own entry in the log
+		disturbed := run.Disturb(t, world.World, 0, 1, userLostConfigDelta())
 		removing.Answer("yes")
 		words := removing.Finish()
 		if !strings.Contains(words, "device "+desktopId+" revoked at entry ") {
 			t.Fatalf("the laptop answers Dana's yes with %q", words)
 		}
+		disturbed()
 		closing.statements = append(closing.statements, "sidecar_revoke by "+laptop.Name)
 		closing.Screens().Showed(laptop.Name, "removal", words)
 		closing.Screens().Says(laptop.Name, "removal", desktopId)

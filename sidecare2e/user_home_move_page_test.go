@@ -183,6 +183,13 @@ func TestE2eUserHome4Page(t *testing.T) {
 			shown, err := onLaptop()
 			return err == nil && strings.Contains(shown, self.said), fmt.Errorf("ur harness show: %w: %s", err, shown)
 		})
+		// and then the browser says that none of her words are in it alone
+		if err := page.await(ctx, func() bool {
+			screen := self.storageNow(ctx, t, "again")
+			return screen != nil && screen.Queued == 0
+		}); err != nil {
+			t.Errorf("with the chat on the laptop ur.io says that %+v waits in the browser: %v", self.storageNow(ctx, t, "again"), err)
+		}
 		capture := world.World.T3().Net().Capture()
 		closing.Plant(capture, "question", self.asked)
 		closing.Plant(capture, "answer", self.said)

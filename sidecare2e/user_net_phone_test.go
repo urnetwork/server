@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -387,6 +388,8 @@ func TestE2eUserNet1Tun(t *testing.T) {
 		ip("addr", "add", "100.127.255.1/10", "dev", other)
 		ip("link", "set", other, "up")
 
+		// one call of the laptop's is refused, or its answer lost, while it brings the tunnel up and opens the first page
+		disturbed := run.DisturbDevice(t, world, 0, 1, userVariantFault{Device: laptop.Name, Method: http.MethodPost})
 		words, err := laptop.run(ctx, "tun")
 		if err != nil || !strings.Contains(words, "carries network ") {
 			t.Fatalf("ur tun: %v %q\n%s", err, words, laptop.recentLogs())
@@ -395,6 +398,7 @@ func TestE2eUserNet1Tun(t *testing.T) {
 		if err := s5Wait(ctx, func() error { return served.open(ctx, address.String(), defaultUserNetSettings().DialTimeout) }); err != nil {
 			t.Fatalf("a program on the laptop opens the server's page: %v\n%s", err, laptop.recentLogs())
 		}
+		disturbed()
 		showUserNet(closing, laptop.Name, "the server's page", served.page, served.page)
 		holdNet1Names(ctx, t, dial, net1Zone(ctx, t, world.Phone), address)
 		word := world.World.T3().Net().Capture().CanaryText("net1 tun login")

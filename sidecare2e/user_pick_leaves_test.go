@@ -197,11 +197,12 @@ func (self *userPick14Ingress) since(t testing.TB) []userPick14Request {
 	return requests
 }
 
-// Waits until no service was asked anything for longer than a device takes to read a repo again once it leased it, the
-// last request that a device's start owes by itself. What is asked after that, a person's act asked for.
+// Waits until no service was asked anything for longer than what a device's start owes by itself may take: it reads a repo
+// again once it leased it, and any other holder of a repo's key answers its ask for the key after a random wait, even
+// where a quicker one delivered it. What is asked after that, a person's act asked for.
 func (self *userPick14Ingress) settle(t testing.TB, ctx context.Context) {
 	t.Helper()
-	quiet, begun := sidecar.DefaultEvsSettings().SubscribeRereadDelay+2*time.Second, time.Now()
+	quiet, begun := max(sidecar.DefaultEvsSettings().SubscribeRereadDelay, sidecar.DefaultGkmSettings().LateDeliverJitter)+2*time.Second, time.Now()
 	asked := begun
 	lately := []string{}
 	userRecoveryWait(ctx, t, "the devices to ask nothing more", func() (bool, error) {

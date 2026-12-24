@@ -384,6 +384,16 @@ img { image-rendering: pixelated; }
 	return webServer
 }
 
+// The connect handler over exchange. It reads the environment's tls.yml only
+// while it is constructed, and this stack serves no name over tls, so an
+// environment without the file gets an empty one.
+func newFetchTestConnectHandler(ctx context.Context, exchange *connectserver.Exchange, settings *connectserver.ConnectHandlerSettings) *connectserver.ConnectHandler {
+	if _, err := server.Config.SimpleResource("tls.yml"); err != nil {
+		defer server.Config.PushSimpleResource("tls.yml", []byte("allowed_hosts: []\n"))()
+	}
+	return connectserver.NewConnectHandler(ctx, server.NewId(), exchange, settings)
+}
+
 // Wires up the full local environment and returns the stack. It must be called
 // inside DefaultTestEnv().Run (db + redis + migrations ready).
 func setupFetchTestStack(t testing.TB) *fetchTestStack {
@@ -434,7 +444,7 @@ func setupFetchTestStackWithOptions(t testing.TB, options *fetchTestStackOptions
 		// production h3 and dns ports; a running local environment owns them.
 		connectHandlerSettings.ListenH3Port = 0
 		connectHandlerSettings.ListenDnsPort = 0
-		connectHandler := connectserver.NewConnectHandler(ctx, server.NewId(), exchange, connectHandlerSettings)
+		connectHandler := newFetchTestConnectHandler(ctx, exchange, connectHandlerSettings)
 		stack.lifecycle.handler = connectHandler
 
 		connectRoutes := []*router.Route{

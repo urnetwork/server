@@ -147,6 +147,17 @@ func (self *life7Phone) awaitWake(ctx context.Context, t testing.TB, what string
 	})
 	queued := userLifeRetirementQueueRow(ctx, t, self.userLifeWakePhone, hintId, class, version)
 	settled := queued.awaitSettlement(ctx, t, self.userLifeWakePhone, self.name)
+	if settled.Acked && settled.Result == pushservice.WakeSettledCoalesced && settled.Platform == self.platform {
+		// one wake a client a window (DESIGN 19.4): another notice of this phone's came within this one's window and was
+		// sent after this one was written, so its message is the one that wakes the phone for both
+		wakes := self.vendor.Submissions()[self.before:]
+		if len(wakes) == 0 {
+			t.Fatalf("%s's wake for %s joined another's, and no message was sent", self.name, what)
+		}
+		joined := wakes[len(wakes)-1]
+		t.Logf("%s was woken for %s by the message of class %s at %d, sent in the same window", self.name, what, joined.Payload.TopicClass, joined.Payload.Version)
+		return
+	}
 	if !settled.Acked || settled.Result != pushservice.WakeSettledSent || settled.Platform != self.platform {
 		t.Fatalf("%s's wake for %s settled as %+v", self.name, what, settled)
 	}

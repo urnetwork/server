@@ -94,6 +94,10 @@ type ComputeStripeSettings struct {
 	// How long a Checkout session stays open unpaid: 1 hour. Stripe takes 30 minutes to 24 hours. A reading: §9.5
 	// names no figure.
 	CheckoutExpireTime time.Duration
+	// How long a repeat of a tier's change is the same change to Stripe, under one idempotency key: 10 minutes, past the
+	// longest one change may run (ComputeLedgerSettings.TierChangeTimeout) and short of the day Stripe keeps a key. After
+	// it, what the subscription holds says whether the change was made. A reading: no section names a figure.
+	TierChangeRepeatTime time.Duration
 	// The most customers one search of a network and member reads: 10. More than one is a duplicate an operator
 	// merges; the first is the answer.
 	CustomerSearchMaxCount int64
@@ -107,6 +111,7 @@ func DefaultComputeStripeSettings() *ComputeStripeSettings {
 		ApiUrl:                 stripe.APIURL,
 		RequestTimeout:         30 * time.Second,
 		CheckoutExpireTime:     1 * time.Hour,
+		TierChangeRepeatTime:   10 * time.Minute,
 		CustomerSearchMaxCount: 10,
 		RefundListMaxCount:     100,
 	}

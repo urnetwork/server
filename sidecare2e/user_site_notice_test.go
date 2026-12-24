@@ -57,11 +57,14 @@ func runUserSafe2Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	pageSettings.Release = newSitePageRelease(self.browser, services.policies, services.signed, nil)
 	self.openPage(ctx, t, pageSettings)
 	page := self.page
+	// the page's next read of the token's vault is refused, or its answer lost
+	disturbed := run.DisturbDevice(t, self.userVariantWorld, 0, 1, userVariantFault{Device: pageSettings.Name, Service: "evs"})
 	self.sealToPage(ctx, t, repoId)
 	bot := page.NewAgent(ctx, t, "chat", "sam-reads")
 
 	self.askForNotes(ctx, t, bot, "first", siteNoticeLater, siteWaitingTurns("first", siteNoticeLeft)...)
 	asked := self.awaitTextAsked(ctx, t, bot, 2)
+	disturbed()
 	if item := self.sameText(ctx, t); item.Covered || !item.Changed || item.Acknowledged != 1 || item.Summary != siteDialogRevised {
 		t.Fatalf("before Sam answers, the page shows %+v", item.ComputeDisclosureView)
 	}

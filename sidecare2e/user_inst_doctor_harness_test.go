@@ -273,6 +273,7 @@ func TestE2eUserInst22(t *testing.T) {
 		record := world.Record(ctx, t, on)
 		address := world.Push(ctx, t, on, privacy.Canary("a file of the repo")+"\n")
 		healthy, seals := userDocHarnessFiles(t, on), userDocSeals(t, on)
+		on.DoctorWithoutHost(ctx, t, world.run)
 		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 0))
 
 		on.InstallFromOld(ctx, t, "codex")
@@ -395,6 +396,7 @@ func TestE2eUserInst22Team(t *testing.T) {
 				"member_admit by acme's first device", "sidecar_admit by Ben's phone",
 			}})
 		on.Do(ctx, t, 0, "ur", "install", "--yes", "codex")
+		on.DoctorWithoutHost(ctx, t, world.run)
 		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 0))
 		hooks := on.Home() + "/.codex/hooks.json"
 		if data, err := on.ReadFile(hooks); err != nil || strings.Contains(string(data), mcp.HarnessHookRequiredFlag) {
@@ -459,6 +461,7 @@ func TestE2eUserInst25(t *testing.T) {
 			t.Fatal(err)
 		}
 		healthy := userDocHarnessFiles(t, on)
+		on.DoctorWithoutHost(ctx, t, world.run)
 		on.InstallFromOld(ctx, t, "codex")
 		const note = "· gemini is found and not set up. Run ur install gemini."
 

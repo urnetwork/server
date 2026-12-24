@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -51,7 +52,7 @@ func TestE2eUserRec1Quits(t *testing.T) {
 			t.Fatalf("the laptop runs the daemons %v while her phone reads what it sent", pids)
 		}
 
-		for _, waits := range []struct {
+		for index, waits := range []struct {
 			name string
 			how  string
 			// breaks what the daemon sends to, and answers what mends it and whether the daemon has met it
@@ -103,6 +104,8 @@ func TestE2eUserRec1Quits(t *testing.T) {
 			}
 			desk.quit(t, waits.how)
 			mend()
+			// and the first push of what waited is refused, or its answer lost
+			disturbed := run.DisturbDevice(t, desk.userVariantWorld, uint64(index), 3, userVariantFault{Device: laptop.Name, Service: "evs", Method: http.MethodPost})
 			desk.awaitRun(ctx, t, laptop, sessionId, func(run *userRecRun) error {
 				if !slices.Equal(run.prompts(), []string{asked}) {
 					return fmt.Errorf("the laptop's record has the prompts %q", run.prompts())
@@ -110,6 +113,7 @@ func TestE2eUserRec1Quits(t *testing.T) {
 				return userRecClosed(run)
 			})
 			desk.awaitPhoneRun(ctx, t, sessionId, userRecPhoneHolds([]string{asked}, nil))
+			disturbed()
 		}
 
 		lines := desk.export(ctx, t, laptop)

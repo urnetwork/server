@@ -154,7 +154,8 @@ func TestE2eUserSite5(t *testing.T) {
 		benPage := approveSite5(ctx, t, console, "team", team.ben.phone, sidecar.BrowserAdmissionMemberPage)
 		team.requireDevice(ctx, t, benPage, team.ben, team.ben.phone.Sidecar().Identity().SidecarId, 0)
 
-		// he reads the team there
+		// he reads the team there, though one call of his browser to the vault host is refused, or its answer lost
+		disturbed := run.DisturbDevice(t, world, 0, 1, userVariantFault{Device: benSettings.Name, Service: "evs"})
 		team.requireConfig(ctx, t, console, benPage, false)
 		team.requireDirectory(ctx, t, console)
 		team.requireDrops(ctx, t, console)
@@ -165,6 +166,7 @@ func TestE2eUserSite5(t *testing.T) {
 		}
 		team.requireArchive(ctx, t, console, archive)
 		opened := team.awaitReceipts(ctx, t, archive, benPage)
+		disturbed()
 		// opening it again reads the browser's own copy or the store's and writes no other receipt
 		team.requireArchive(ctx, t, console, archive)
 		if again := team.awaitReceipts(ctx, t, archive, benPage); !maps.Equal(opened, again) {

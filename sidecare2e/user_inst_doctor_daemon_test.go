@@ -187,6 +187,7 @@ func TestE2eUserInst23(t *testing.T) {
 		}
 		world.Enroll(ctx, t, on, "codex")
 		record := world.Record(ctx, t, on)
+		on.DoctorWithoutHost(ctx, t, world.run)
 		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 0))
 		// what ur install-daemon and ur install wrote, which the fixes have to write again
 		templates := func() map[string]string {

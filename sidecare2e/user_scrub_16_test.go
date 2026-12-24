@@ -516,7 +516,9 @@ func TestE2eUserScrub16(t *testing.T) {
 	}}
 	withUserParDesk(t, "SCRUB-16", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		dana := newUserScrub16Dana(ctx, t, desk)
+		disturbed := desk.losePush(t)
 		dana.testThread(ctx, t)
+		disturbed()
 		dana.checkBefore(t, dana.look(ctx, t))
 		dana.testMemory(ctx, t)
 		dana.testRedacted(ctx, t)

@@ -111,6 +111,8 @@ func runUserThr8Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	awaitThrLeft(ctx, t, app, "five threads of today", func(review *sidecar.ThreadReview) bool {
 		return review.Questions == 2 && review.Work == 3 && !review.Amber
 	})
+	// the page's next read of her vault is refused, or its answer lost
+	disturbed := run.DisturbDevice(t, self.userVariantWorld, 0, 1, userVariantFault{Device: pageSettings.Name, Service: "evs"})
 	clock.advanceTo(t, now.Add(time.Since(now)))
 
 	// a week later the page shows the same threads, and counts down as Dana drops the questions; the branches are in a
@@ -130,6 +132,7 @@ func runUserThr8Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		thrDropInApp(t, app, row.Id)
 		self.wantPageLeft(ctx, t, left, 3, true)
 	}
+	disturbed()
 
 	capture := closing.currentCapture()
 	closing.Plant(capture, "a question", "the plum bunting")

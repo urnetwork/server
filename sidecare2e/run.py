@@ -30,7 +30,7 @@ NOT_QUALIFIED = "stack variant has not qualified for the schedule"
 SYSCTLS = {"TestE2eUserNet7TunStrict": "net.ipv4.conf.all.rp_filter=1"}
 # These read the release's texts, or the module files and binaries it is built from, and call no service, so faults would
 # have nothing to cut: `full` runs them once, without.
-WITHOUT_FAULTS = frozenset(("TestE2eUserTee14", "TestE2eUserPick2Strings", "TestE2eUserMerge4"))
+WITHOUT_FAULTS = frozenset(("TestE2eUserTee14", "TestE2eUserPick2Strings", "TestE2eUserMerge4", "TestE2eUserTeep10AppStrings"))
 # The walls sidecar-e2e.sh puts around one shard.
 WALL_MINUTES = {"smoke": 60, "nightly": 90, "full": 240}
 # These call no service either: they run the release's own tests and generators over a copy of its source (CACHE-2,

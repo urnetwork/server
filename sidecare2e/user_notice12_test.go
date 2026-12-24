@@ -634,6 +634,7 @@ func TestE2eUserNotice12(t *testing.T) {
 		gate, ungate := gateUserDecPhone(ctx, t, home.phone.app.Core())
 		endGate := sync.OnceFunc(ungate)
 		defer endGate()
+		asked := run.Disturb(t, world, 0, 1, userLostPush(1+int(run.Seed%2)))
 		outbox.press(plans, false)
 		if answer := outbox.awaitAnswer(ctx, t, plans); plans.stage != notice12Waiting {
 			t.Fatalf("the older app's Send answered %+v", answer)
@@ -646,6 +647,7 @@ func TestE2eUserNotice12(t *testing.T) {
 			t.Errorf("the tablet says a yes sends a message that it does not send: %s", card.Text)
 		}
 		dana.awaitYes(ctx, t, firstRequest)
+		asked()
 		firstId, err := sidecar.ParseId(firstRequest)
 		if err != nil {
 			t.Fatal(err)

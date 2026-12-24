@@ -138,7 +138,7 @@ func TestE2eUserInst15(t *testing.T) {
 			credential = "rm -f /usr/local/bin/git-credential-ur"
 			command    = "rm -f /usr/local/bin/ur"
 		)
-		for _, test := range []struct {
+		for i, test := range []struct {
 			name    string
 			receipt string
 			plan    string
@@ -186,6 +186,7 @@ func TestE2eUserInst15(t *testing.T) {
 			}
 			other := on.PutManifest(tb, support+"/Vivaldi/NativeMessagingHosts", "/opt/other/native-host/ur-native-host")
 			on.AwaitListed(ctx, tb, true)
+			on.CutUninstall(ctx, tb, run, uint64(i), 2)
 			started, steps := len(on.Execs()), len(on.RootSteps())
 
 			screen := on.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, userOffAnswer{Asked: userOffRemoveQuestion, Typed: "y"}, userOffAnswer{Asked: userOffDataQuestion, Typed: ""})

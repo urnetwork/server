@@ -361,6 +361,7 @@ func TestE2eUserNotice11(t *testing.T) {
 
 		// 2. A message in each of the other folders, so an empty folder is not read as a right one.
 		const archivedSubject, spamSubject, noteSubject = "The spring programme", "A synthetic prize", "A note to myself"
+		filed := run.Disturb(t, world, 0, 1, userLostPush(1+int(run.Seed%3), home.mailboxId))
 		archived := home.deliverText(ctx, t, "programme", archivedSubject, "Six evenings from March.")
 		spam := home.deliverText(ctx, t, "prize", spamSubject, "Synthetic words of a prize.")
 		for id, change := range map[string]string{archived.Id: `"archive":true`, spam.Id: `"verdict":"spam"`} {
@@ -369,6 +370,7 @@ func TestE2eUserNotice11(t *testing.T) {
 				t.Fatalf("the phone did not file a message by %s: %s %s", change, flagged.Code, flagged.Message)
 			}
 		}
+		filed()
 		if sent, err := home.laptopMail.Send(ctx, &sidecar.MailSendArgs{
 			From: home.address, To: []string{home.address}, Subject: noteSubject, Text: "Bring the season card.",
 		}); err != nil || !sent.SentCopy {
