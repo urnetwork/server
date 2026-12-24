@@ -842,6 +842,11 @@ func (self *site6Sam) requireGrant(ctx context.Context, t testing.TB, shown stri
 		if repoId == self.mailbox {
 			want |= sidecar.AclEvsRead
 		}
+		// two of Sam's devices that make his vault at once leave one: the other is deleted, empty, by the device that made
+		// it (sidecar record_vault.go), and nothing of a deleted repo is open to anyone
+		if deletion := acl.Repo(repoId).GetDeletion(); deletion.GetDeletedAt() != 0 && deletion.GetRestoredAt() == 0 {
+			want = 0
+		}
 		if access := acl.EvsAccess(sidecar.AclSidecarSubject(burner), repoId, sidecar.AclTokenAudienceEvs, time.Now()); access.Rights != want {
 			t.Errorf("the page holds %b on %s of kind %s, want %b", access.Rights, repoId, acl.Repo(repoId).GetKind(), want)
 		}
