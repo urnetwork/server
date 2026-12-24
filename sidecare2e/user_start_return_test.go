@@ -226,9 +226,10 @@ func runUserStartReturn(t *testing.T, verifyPeerEdits bool, stock *userStart6Qua
 			t.Fatal("the local Git endpoint did not keep the queued commit")
 		}
 		native.close()
-		listing, err := repo.ListRefs(ctx, nil)
-		if err != nil || len(listing.Refs) != 1 || listing.Refs[0].GetVersion() != 1 {
-			t.Fatalf("the queued edit appeared in the hosted repo while Cleo was away: %v", err)
+		// the laptop's index of its first push follows in a push of its own, which it made before it left or did not
+		away, awayPushCount, err := readUserStartReturnRefs(ctx, repo)
+		if err != nil || len(away) != 1 || away["main"] != 1 {
+			t.Fatalf("the hosted repo's refs while Cleo was away are %v, wanted main's first push alone, without the queued edit: %v", away, err)
 		}
 		t.Log("stock Git kept the owned ref on the laptop, and EVS still held only the original signed push")
 
@@ -308,9 +309,10 @@ func runUserStartReturn(t *testing.T, verifyPeerEdits bool, stock *userStart6Qua
 		if err != nil || len(history.Versions) != 1 || history.Versions[0].PushId != read.PushId {
 			t.Fatalf("the owned draft did not have one signed publication after another unlock: %v", err)
 		}
-		after, err := repo.ListRefs(ctx, nil)
-		if err != nil || after == nil || after.PushSequence != listing.PushSequence+uint64(len(peerNotes))+1 {
-			t.Fatalf("the hosted repo did not hold exactly the peer writes and one queued publication: %v", err)
+		after, afterPushCount, err := readUserStartReturnRefs(ctx, repo)
+		if err != nil || afterPushCount != awayPushCount+uint64(len(peerNotes))+1 {
+			t.Fatalf("the hosted repo took %d pushes, then %d, and holds %v, not exactly the peer writes and one queued publication: %v",
+				awayPushCount, afterPushCount, after, err)
 		}
 		if _, err := restarted.run(ctx, "evs", "log", repoId.String(), "--ref="+string(ownedRef), draftPath); err != nil {
 			t.Fatalf("the same laptop cannot read the draft after its keychain rotation: %v", err)
@@ -357,7 +359,7 @@ func runUserStartReturn(t *testing.T, verifyPeerEdits bool, stock *userStart6Qua
 			written += len(fmt.Sprintf("Cleo's meeting note from her other device, part %d\n", index+1))
 		}
 		closing.expect(&caseNetwork{
-			network: team.T3Network, client: owner.Follower().Client(),
+			network: team.T3Network, client: owner.Follower().Client(), reached: true,
 			deviceNames: map[sidecar.Id]string{
 				owner.Sidecar().Identity().SidecarId: "Ana's laptop", binding.SidecarId: "Cleo's laptop",
 				otherDevices[0].Sidecar().Identity().SidecarId: "Cleo's other device",
@@ -626,6 +628,36 @@ func userStartReturnBareDir(t testing.TB, output string) string {
 	}
 	t.Fatal("the native mount did not report a bare repo")
 	return ""
+}
+
+// The versions of a hosted repo's refs by name, a ref no case names by its id, and how many pushes the repo took: both
+// without the index of what the repo holds, which a device adds behind the pushes it is of.
+func readUserStartReturnRefs(ctx context.Context, repo *sidecar.EvsRepo) (map[string]uint64, uint64, error) {
+	listing, err := repo.ListRefs(ctx, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	names, err := userStart6RefNames(ctx, repo)
+	if err != nil {
+		return nil, 0, err
+	}
+	refs, pushCount := map[string]uint64{}, listing.PushSequence
+	for _, ref := range listing.Refs {
+		refId, err := sidecar.IdFromBytes(ref.GetRefId())
+		if err != nil {
+			return nil, 0, err
+		}
+		name := names[refId]
+		switch name {
+		case string(sidecar.EvsIndexRefName):
+			pushCount -= ref.GetVersion()
+			continue
+		case "":
+			name = refId.String()
+		}
+		refs[name] = ref.GetVersion()
+	}
+	return refs, pushCount, nil
 }
 
 // Opens the signed file independently through the owner's hosted EVS client.

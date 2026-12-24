@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"os"
@@ -476,16 +477,34 @@ func handoffUserDayTeamRun(ctx context.Context, t testing.TB, device *sidecart3.
 	}
 }
 
-// A directory reader verifies the requested version and state from the named signer.
+// A directory reader verifies the requested version and state from the named signer. evs writes a push's head to its
+// cache off the reply path (DESIGN 11.9's cache row, evsservice/push_commit.go's step 8), so a sync in the milliseconds
+// after another device's push can still be served the head before it: the reader syncs on, as its schedule does, while
+// it holds an older version, and any other answer is final.
 func readUserDayTeamRun(ctx context.Context, t testing.TB, directory *sidecar.DirectoryClient,
 	announcementId, signerId sidecar.Id, version uint64, display sidecar.DirectoryItemDisplay) *sidecar.DirectoryItem {
 	t.Helper()
-	if err := directory.Sync(ctx); err != nil {
-		t.Fatal(err)
-	}
-	item, err := directory.Get(announcementId, &signerId)
-	if err != nil || item == nil {
-		t.Fatalf("the reader found no signed announcement, wanted version %d as %s: %v", version, display, err)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var item *sidecar.DirectoryItem
+	if err := s5Wait(ctx, func() error {
+		if err := directory.Sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		item, err = directory.Get(announcementId, &signerId)
+		if errors.Is(err, sidecar.ErrDirectoryItemNone) {
+			return err
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item.SignerSidecarId == signerId && item.Announcement.GetVersion() < version {
+			return fmt.Errorf("the reader verified the announcement at version %d as %s", item.Announcement.GetVersion(), item.Display)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("no signed announcement at version %d as %s reached the reader: %v", version, display, err)
 	}
 	if item.SignerSidecarId != signerId || item.Announcement.GetVersion() != version || item.Display != display {
 		t.Fatalf("the reader verified the announcement of %s at version %d as %s, wanted %s's version %d as %s", item.SignerSidecarId,

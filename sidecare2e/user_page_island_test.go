@@ -554,10 +554,6 @@ func TestE2eUserSite3Community(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		self, ctx := openPageIsland(t, closing, userVariantStore, false)
 		page, world := self.page, self.world
-		if err := closing.Surprises().Expect("revoking the browser ends its sessions, and one that a device of hers was still opening with it logs so",
-			sidecartest.CaseSurpriseError, `\[tls\]\S+ (client|server) c=(true|false) \S+ completeHandshake failed: context canceled$`, 0, 4); err != nil {
-			t.Fatal(err)
-		}
 
 		self.enroll(ctx, t, "first", "admitted")
 		self.joinStore(ctx, t, "first")

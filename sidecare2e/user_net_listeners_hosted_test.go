@@ -307,7 +307,7 @@ func TestE2eUserNet6(t *testing.T) {
 			},
 			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 			statements: []string{
-				"sidecar_admit by Dana's laptop", "sidecar_admit by Dana's laptop", "repo_create(directory) by Dana's laptop",
+				"repo_create(directory) by Dana's laptop", "sidecar_admit by Dana's laptop", "sidecar_admit by Dana's laptop",
 				"member_admit by Dana's laptop", "sidecar_admit by Dana's laptop", "repo_create(vault) by Dana's laptop",
 				"bridge_address by Dana's laptop", "bridge_address by Dana's desktop",
 			},

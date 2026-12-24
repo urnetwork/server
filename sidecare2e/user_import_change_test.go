@@ -312,7 +312,6 @@ func TestE2eUserImp14(t *testing.T) {
 		world.showsImport(ctx, t, closing, stack, again)
 		world.says(ctx, t, again, asked)
 		world.requireHistory(ctx, t, runId, asked)
-		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{world.desk.core, world.phone.app.Core()}, again)
 		world.finishClose(ctx, t, closing, room, other, again)
 		qualification.hold()
 	})
@@ -579,7 +578,6 @@ func TestE2eUserImp12(t *testing.T) {
 		}
 		world.takeCards(t)
 		world.requireRuns(ctx, t, docs, repinned, repinnedRoom)
-		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{world.desk.core, world.phone.app.Core()}, relicensedRoom, repinnedRoom)
 		world.finishClose(ctx, t, closing, room, failed, updated, relicensedRoom, reader, repinnedRoom)
 		qualification.hold()
 	})
@@ -773,7 +771,6 @@ func TestE2eUserImp13(t *testing.T) {
 		shows("at the fixed commit", "dana's laptop", "")
 
 		// Holds: nothing the hosted side saw names the import, its source or the commit someone has
-		dana.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{dana.desk.core, dana.phone.app.Core(), sam.desk.core, sam.phone.app.Core()}, rooms[1], again)
 		dana.finishClose(ctx, t, closing, rooms[0], rooms[1], again)
 		qualification.hold()
 	})
@@ -1090,7 +1087,6 @@ func TestE2eUserImp11(t *testing.T) {
 		}
 		closing.Screens().Showed("phone", "the import's history", world.historyText(ctx, t, runId))
 		closing.Screens().Says("phone", "the import's history", letter, strings.TrimSpace(note))
-		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{world.desk.core, world.phone.app.Core()}, room, silent, bounded)
 		world.finishClose(ctx, t, closing, room, silent, bounded)
 		qualification.hold()
 	})

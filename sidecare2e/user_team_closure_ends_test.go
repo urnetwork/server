@@ -9,7 +9,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -144,14 +143,6 @@ func TestE2eUserTeam9EnclavesEnd(t *testing.T) {
 			capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api response body"),
 			capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api request body"),
 		); err != nil {
-			t.Fatal(err)
-		}
-		clients := []string{}
-		for _, device := range team.Owner.Devices() {
-			clients = append(clients, regexp.QuoteMeta(device.Sidecar().Identity().ClientId.String()))
-		}
-		if err := closing.Surprises().Expect("a device of the Team was opening a session with an enclave that ended as the case did", sidecartest.CaseSurpriseError,
-			`^\[tls\](`+strings.Join(clients, "|")+`) client c=false `+caseRedisId+` completeHandshake failed: context canceled$`, 0, 2*len(clients)); err != nil {
 			t.Fatal(err)
 		}
 		closing.finish(ctx, t)

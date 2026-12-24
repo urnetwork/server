@@ -534,8 +534,9 @@ var (
 	net4GrantLine   = regexp.MustCompile(`activated  share ([0-9a-f-]{36}) for network ([0-9a-f-]{36}), under grant ([0-9a-f]+)`)
 )
 
-// Waits until the Team's signed configuration holds the share's signer of a later generation than after.
-func (self *userNetTeam) shareSigner(ctx context.Context, t testing.TB, shareId string, after uint64) *sidecar.BridgeShareSignerFile {
+// Waits until the Team's signed configuration holds the share's signer of a later generation than after, which holder
+// writes: the laptop that accepted the share.
+func (self *userNetTeam) shareSigner(ctx context.Context, t testing.TB, holder *userVariantNative, shareId string, after uint64) *sidecar.BridgeShareSignerFile {
 	t.Helper()
 	id, err := sidecar.ParseId(shareId)
 	if err != nil {
@@ -558,7 +559,7 @@ func (self *userNetTeam) shareSigner(ctx context.Context, t testing.TB, shareId 
 		}
 		return nil
 	}); err != nil {
-		t.Fatal(err)
+		t.Fatalf("the %s renewed no signer of the share: %v\n%s", holder.Name, err, holder.recentLogs())
 	}
 	return signer
 }
@@ -683,11 +684,11 @@ func TestE2eUserNet4(t *testing.T) {
 		// 2. Hal loses his other laptop and removes it on his phone. The next save of Globex's configuration, which drops
 		// its name, takes a new key, and his laptop certifies a fresh signer of the share under it, so the lost one's copy
 		// ends with the key.
-		first := globex.shareSigner(ctx, t, shareId, 0)
+		first := globex.shareSigner(ctx, t, hals, shareId, 0)
 		expectUserNetUnsent(t, closing, "the lost laptop once revoked", lost)
 		revokeUserNetDevice(ctx, t, hal, lost.Binding.SidecarId)
 		globex.nameDevices(ctx, t, hals)
-		if renewed := globex.shareSigner(ctx, t, shareId, first.Generation); bytes.Equal(renewed.CertSigned, first.CertSigned) {
+		if renewed := globex.shareSigner(ctx, t, hals, shareId, first.Generation); bytes.Equal(renewed.CertSigned, first.CertSigned) {
 			t.Error("the share kept the signer that the lost laptop holds")
 		}
 

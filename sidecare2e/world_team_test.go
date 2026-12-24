@@ -97,6 +97,10 @@ type WorldTeamSettings struct {
 	// runs evs, whose component files both: a team whose logs do not exist yet keeps recording, each member in their own
 	// vault (RECORD.md's D-RECORD-4).
 	LateDirectory bool
+
+	// The Owner's first device files both of the team's repos before the others are admitted, for a case that states the
+	// log's order while its devices' evs components run from their start.
+	ReposFirst bool
 	// Makes the team of the person's own network, on the team tier: a case whose person does both in the app. nil posts
 	// team-create and grants the tier (World.createTeam).
 	Create func(ctx context.Context, person *WorldPerson, networkName string) (*model.CreateNetworkTeamResult, error)
@@ -350,11 +354,6 @@ func (self *World) AddTeamNetwork(ctx context.Context, settings *WorldTeamSettin
 	if err := network.Bootstrap(ctx, clients[0]); err != nil {
 		return nil, err
 	}
-	if 1 < len(clients) {
-		if err := network.Admit(ctx, clients[1:]); err != nil {
-			return nil, err
-		}
-	}
 	owner.devices = slices.Clone(clients)
 	team := &WorldTeam{
 		WorldNetwork: &WorldNetwork{T3Network: network, Clients: clients},
@@ -364,6 +363,16 @@ func (self *World) AddTeamNetwork(ctx context.Context, settings *WorldTeamSettin
 		networkName:  created.NetworkName,
 		members:      []*WorldTeamMember{owner},
 		tagIds:       map[string]sidecar.Id{},
+	}
+	if settings.ReposFirst {
+		if err := team.awaitTeamRepos(ctx, clients[0]); err != nil {
+			return nil, err
+		}
+	}
+	if 1 < len(clients) {
+		if err := network.Admit(ctx, clients[1:]); err != nil {
+			return nil, err
+		}
 	}
 	kept := func() bool {
 		self.stateLock.Lock()
@@ -382,7 +391,7 @@ func (self *World) AddTeamNetwork(ctx context.Context, settings *WorldTeamSettin
 			return nil, fmt.Errorf("%s's first ACL document: %w", settings.Name, err)
 		}
 	}
-	if !settings.LateDirectory {
+	if !settings.LateDirectory && !settings.ReposFirst {
 		if err := team.awaitTeamRepos(ctx, clients[0]); err != nil {
 			return nil, err
 		}

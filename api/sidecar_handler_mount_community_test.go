@@ -124,11 +124,11 @@ func TestComputeApiCallerCommunity(t *testing.T) {
 		caller.MayBuy() || caller.SeesNetwork() || stateReads != 0 {
 		t.Fatalf("a Community sidecar's token: %+v, %+v, %d state reads", caller, refusal, stateReads)
 	}
-	// a client bound to no sidecar is refused as before
+	// a client bound to no sidecar is refused, and told that the owner's sign-in is taken
 	other := network.Client(server.NewId(), server.NewId())
 	other.SetStrictExp(true)
 	if caller, refusal := callerOf(other, nil); caller != nil || refusal == nil || refusal.status != http.StatusForbidden ||
-		refusal.code != handler.ComputeApiRefusalCredentialRefused {
+		refusal.code != handler.ComputeApiRefusalCredentialRefused || !refusal.ownerSignIn {
 		t.Fatalf("an unbound client on Community: %+v, %+v", caller, refusal)
 	}
 	// an owner that does not read names no member, which a route needing a payer refuses
@@ -190,10 +190,13 @@ func TestComputeApiCallerLocalLog(t *testing.T) {
 		!caller.LocalLog || caller.Community || caller.MemberId != nil || caller.Role != bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED || caller.Consented || caller.MayBuy() {
 		t.Fatalf("a local Pro network's device: %+v, %+v", caller, refusal)
 	}
-	if caller, refusal := callerOf(server.NewId()); caller != nil || refusal == nil || refusal.status != http.StatusForbidden {
+	if caller, refusal := callerOf(server.NewId()); caller != nil || refusal == nil || refusal.status != http.StatusForbidden || !refusal.ownerSignIn {
 		t.Fatalf("a client bound to no sidecar of a local Pro network: %+v, %+v", caller, refusal)
 	}
 	local = false
+	if caller, refusal := callerOf(server.NewId()); caller != nil || refusal == nil || refusal.status != http.StatusForbidden || refusal.ownerSignIn {
+		t.Fatalf("a client bound to no sidecar of a hosted network: %+v, %+v", caller, refusal)
+	}
 	if caller, refusal := callerOf(clientId); caller != nil || refusal == nil || refusal.status != http.StatusServiceUnavailable {
 		t.Fatalf("a hosted Pro network's device with no state yet: %+v, %+v", caller, refusal)
 	}

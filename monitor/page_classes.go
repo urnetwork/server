@@ -281,6 +281,12 @@ var pageClasses = []pageClass{
 		action:         computeDirectMismatchFlagAction,
 	},
 	{
+		class:          "compute-direct-settlement-key",
+		row:            "the broker's settlement key unreadable, every direct call refused",
+		firstMilestone: "M12",
+		action:         computeDirectSettlementKeyAction,
+	},
+	{
 		class:          "compute-policy-expiring",
 		row:            "the compute policy within 14 days of its not_after",
 		firstMilestone: "M12",
@@ -309,6 +315,18 @@ var pageClasses = []pageClass{
 		row:            "a day's spend rollup differing from its charges, or a network's totals from its day rows and pruned sums",
 		firstMilestone: "M12",
 		action:         "compute_rollup_day's alarm names the day; take no partition by hand, and file the difference with the rows that show it",
+	},
+	{
+		class:          "compute-suspend-missed",
+		row:            "a network's suspension or resumption its enclaves did not take",
+		firstMilestone: "M14",
+		action:         computeSuspendMissedAction,
+	},
+	{
+		class:          "compute-notice-unowed",
+		row:            "a billing notice owed in a process that sends none",
+		firstMilestone: "M12",
+		action:         computeNoticeUnowedAction,
 	},
 	{
 		class:          "compute-search-lapses",
@@ -365,6 +383,18 @@ var pageClasses = []pageClass{
 		action:         "compare the provider's usage with the devices'; a provider over-reporting leaves the catalog by the policy's next line",
 	},
 	{
+		class:          "compute-dispute-day",
+		row:            "a provider's disputes past the page's line by the ledger's own count of the UTC day",
+		firstMilestone: "M12",
+		action:         computeDisputeDayAction,
+	},
+	{
+		class:          "compute-provider-balance-unpaged",
+		row:            "a provider's low balance the broker could not record",
+		firstMilestone: "M12",
+		action:         computeProviderBalanceUnpagedAction,
+	},
+	{
 		class:          "compute-canary-gap",
 		row:            "a compute canary gap over 2%",
 		firstMilestone: "M12",
@@ -400,6 +430,36 @@ var pageClasses = []pageClass{
 		row:            "a web search row past 72 hours",
 		firstMilestone: "M13",
 		action:         "compute_search_purge's last run: no per-search row may outlive 72 hours",
+	},
+	{
+		class:          "compute-search-admissions-persistent",
+		row:            "the search admissions' Redis keeping what it holds on disk",
+		firstMilestone: "M13",
+		action:         computeSearchAdmissionsPersistentAction,
+	},
+	{
+		class:          "compute-search-sanctions-unrecorded",
+		row:            "a sanctions record that was not written, or has no network to be kept with",
+		firstMilestone: "M13",
+		action:         computeSearchSanctionsUnrecordedAction,
+	},
+	{
+		class:          "compute-search-report-conflict",
+		row:            "a search the ledger and the signer disagree on",
+		firstMilestone: "M13",
+		action:         computeSearchReportConflictAction,
+	},
+	{
+		class:          "compute-search-signer-store",
+		row:            "searchsigner's store not answering where a count or a stop depends on it",
+		firstMilestone: "M13",
+		action:         computeSearchSignerStoreAction,
+	},
+	{
+		class:          "compute-search-signer-policy",
+		row:            "a compute policy whose search line searchsigner cannot sign under",
+		firstMilestone: "M13",
+		action:         computeSearchSignerPolicyAction,
 	},
 	{
 		class:          "compute-search-unattributed",

@@ -121,7 +121,7 @@ NEED_VALUES = {
     "test-binary": r"[A-Z][A-Z0-9_]*=[a-z][a-z0-9_/-]*",
     "release-ur": r"[a-z0-9-]+",
     "model-ur": r"[a-z0-9-]+",
-    "source": r"[a-z][a-z0-9_/.-]*",
+    "source": r"[a-z][a-z0-9_/.-]*(\*\.go)?",
     "site": r"[a-z][a-z0-9_/.-]*",
     "variable": r"[A-Z][A-Z0-9_]*=.+",
     "lan-address": r"[0-9]{1,3}(\.[0-9]{1,3}){3}",
@@ -470,9 +470,12 @@ class Build:
                 continue
             if need == "source":
                 repository, checkout, path = self.sibling(value)
-                if not (checkout / path).is_file():
+                files = [path] if (checkout / path).is_file() else []
+                if path.endswith("*.go"):
+                    files = [file for file in listed_files(checkout, f":(glob){path}") if not file.endswith("_test.go")]
+                if not files:
                     raise ValueError(f"{name} reads {value}, which is not in the checkout")
-                self.sources.add(value)
+                self.sources.update(f"{repository}/{file}" for file in files)
                 continue
             variable, _, target = value.rpartition("=")
             repository, _, target_path = self.sibling(target)

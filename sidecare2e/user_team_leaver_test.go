@@ -544,8 +544,6 @@ func (self *userTeam2Leaver) expectEdGone(t testing.TB, ed *userTeam2Ed) {
 		pattern string
 	}{
 		{"Ed's laptop is refused and has no signature that says why", sidecartest.CaseSurpriseAlarm, "^" + string(sidecar.SidecarEventRefused) + "$"},
-		{"Ana's laptop drops what it was opening to Ed's as his removal reaches it", sidecartest.CaseSurpriseError,
-			`^\[tls\]` + self.ana.Sidecar().Identity().ClientId.String() + ` client c=false ` + clientId + ` completeHandshake failed: context canceled$`},
 	} {
 		if err := self.closing.Surprises().Expect(surprise.reason, surprise.kind, surprise.pattern, 0, 2); err != nil {
 			t.Fatal(err)

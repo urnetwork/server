@@ -102,6 +102,74 @@ func (self *userStart6Sent) requireNothing(t testing.TB, when string) {
 	}
 }
 
+// How far each ref of the notes had come, by its id.
+type userStart6Refs map[sidecar.Id]uint64
+
+// The refs of the notes as repo's device lists them from their store.
+func userStart6RefsOf(ctx context.Context, repo *sidecar.EvsRepo) (userStart6Refs, error) {
+	listing, err := repo.ListRefs(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	refs := userStart6Refs{}
+	for _, ref := range listing.Refs {
+		refId, err := sidecar.IdFromBytes(ref.GetRefId())
+		if err != nil {
+			return nil, err
+		}
+		refs[refId] = ref.GetVersion()
+	}
+	return refs, nil
+}
+
+// The names of the refs a case knows by name, by their ids: git's main, the others' ref of files, the index of what the
+// notes hold, and names.
+func userStart6RefNames(ctx context.Context, repo *sidecar.EvsRepo, names ...string) (map[sidecar.Id]string, error) {
+	refIdNames := map[sidecar.Id]string{}
+	for _, name := range append([]string{"main", userStart6AwayRef, string(sidecar.EvsIndexRefName)}, names...) {
+		refId, err := repo.RefIdOf(ctx, []byte(name))
+		if err != nil {
+			return nil, fmt.Errorf("the id of the ref %s: %w", name, err)
+		}
+		refIdNames[refId] = name
+	}
+	return refIdNames, nil
+}
+
+// The pushes signer made to the notes past the versions of since, each as its ref, its version, what it is and what it
+// was sealed at.
+func userStart6PushesBy(ctx context.Context, repo *sidecar.EvsRepo, signer sidecar.Id, refs userStart6Refs, since userStart6Refs, names ...string) ([]string, error) {
+	refIdNames, err := userStart6RefNames(ctx, repo, names...)
+	if err != nil {
+		return nil, err
+	}
+	pushes := []string{}
+	for refId, version := range refs {
+		if version <= since[refId] {
+			continue
+		}
+		walked, err := repo.Client().Verifier().Walk(ctx, repo.RepoId(), refId, 0, sidecar.EvsChainStart(repo.RepoId(), refId), version)
+		if err != nil {
+			return nil, fmt.Errorf("the log of ref %s: %w", refId, err)
+		}
+		for _, each := range walked {
+			push := each.Statement.Push
+			if each.Version <= since[refId] || !bytes.Equal(push.GetSignerSidecarId(), signer.Bytes()) {
+				continue
+			}
+			name := refIdNames[refId]
+			if name == "" {
+				name = refId.String()
+			}
+			pushes = append(pushes, fmt.Sprintf("%s at %d: flags %d, %d changes, sealed with generation %d at the log's entry %d, at %s",
+				name, each.Version, push.GetFlags(), len(push.GetChanges()), push.GetGeneration(), push.GetAuth().GetVersion(),
+				time.UnixMilli(push.GetTimeMs()).UTC().Format("15:04:05.000")))
+		}
+	}
+	slices.Sort(pushes)
+	return pushes, nil
+}
+
 // The generations of the keys the laptop's pushes to a ref were sealed with, oldest first.
 func (self *userStart6Sent) generations(refId sidecar.Id) []uint64 {
 	self.stateLock.Lock()
@@ -558,8 +626,19 @@ func TestE2eUserStart6(t *testing.T) {
 		}
 		on.unit(ctx, tb, "stop")
 		tunnel.Stop()
-		if listing, err := team.repo.ListRefs(ctx, nil); err != nil || len(listing.Refs) != 1 {
-			tb.Fatalf("the draft reached the team before the laptop closed: %+v, %v", listing, err)
+		// the team has what the laptop sent before: main, and the index of it, which any device that may write makes
+		refs, err := userStart6RefsOf(ctx, team.repo)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		names, err := userStart6RefNames(ctx, team.repo, string(draftRef))
+		if err != nil {
+			tb.Fatal(err)
+		}
+		for refId, version := range refs {
+			if name := names[refId]; name != string(sidecar.EvsIndexRefName) && (name != "main" || version != 1) {
+				tb.Fatalf("the draft reached the team before the laptop closed: the ref %s %q is at version %d", refId, name, version)
+			}
 		}
 
 		// 1. the month: Dora joins, Eli leaves, the notes' key turns twice, the policy changes, a new feature is on

@@ -502,8 +502,8 @@ func runUserStart7Removed(ctx context.Context, t testing.TB, closing *caseClose,
 		}
 		return ""
 	}
-	// the laptop's client at acme went with it, so no token of its own reads the removal in the log: acme refuses it
-	const removed = "unenrolled (refused)"
+	// the laptop's client at acme went with it, so acme refuses it, and then shows it the signed statement that removed it
+	const removed = "revoked (signed)"
 	screen := ""
 	if err := s5Wait(wait, func() error {
 		networks, err := readUserStartSelectionNetworks(wait, restarted)

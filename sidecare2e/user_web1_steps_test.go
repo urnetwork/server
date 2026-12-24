@@ -506,19 +506,32 @@ func (self *userWeb1World) checkReceipts(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// a Team's machine files its receipts in the Team's record alone (RECORD.md 6.3): it deposits them there, at once as
+	// Dana quits its daemon and else within 5 minutes (5.3), and the first device, which administers that record, takes
+	// them in (5.4), as its daemon would
+	logId, ingest := self.vaultId, func() error { return nil }
+	if self.team != nil {
+		logId = self.team.RecordId()
+		self.Laptop.Stop()
+		first, _ := userDayTeamRecord(ctx, t, self.Owner)
+		ingest = func() error { return errors.Join(first.Ingester().Ingest(ctx, logId), first.Flush(ctx)) }
+	}
 	if err := s5Wait(ctx, func() error {
-		if err := record.Reader().Sync(ctx, self.vaultId); err != nil {
+		if err := ingest(); err != nil {
+			return err
+		}
+		if err := record.Reader().Sync(ctx, logId); err != nil {
 			return err
 		}
 		reaches := func(entry *sidecar.RecordReadEntry) bool { return entry.Kind() == sidecar.RecordKindReach }
-		if _, err := record.Reader().FetchBodies(ctx, self.vaultId, reaches); err != nil {
+		if _, err := record.Reader().FetchBodies(ctx, logId, reaches); err != nil {
 			return err
 		}
 		// one publish's receipts share its grant, and are written at its end; what a connection carried past that end
 		// comes in a receipt of its own, which counts no stream again
 		grants, names := []string{}, map[string]string{}
 		peers := map[string]map[string]*protocol.ReachReceipt{}
-		for _, entry := range record.Reader().Entries(self.vaultId) {
+		for _, entry := range record.Reader().Entries(logId) {
 			if !reaches(entry) {
 				continue
 			}

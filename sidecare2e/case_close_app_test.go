@@ -4,7 +4,6 @@ package sidecare2e
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/urnetwork/sdk"
@@ -30,7 +29,14 @@ func hearCaseApp(t testing.TB, app *sdk.Sidecar) {
 	subscription := app.AddEventListener(userSdkEventListener(func(event *sdk.SidecarEvent) {
 		surprises.Listen(name, true)
 		if closing.alarms(sidecar.SidecarEventKind(event.Kind)) {
-			surprises.Alarm(name, event.Kind, strings.TrimSpace(event.Reason+" "+event.HeadAlarm+event.RecordAlarm))
+			repoId, peerId := "", ""
+			if event.RepoId != nil {
+				repoId = event.RepoId.String()
+			}
+			if event.SidecarId != nil {
+				peerId = event.SidecarId.String()
+			}
+			surprises.Alarm(name, event.Kind, caseAlarmWords(event.Reason+" "+event.HeadAlarm+event.RecordAlarm, repoId, peerId, [2][]byte{event.FirstEvidence, event.SecondEvidence}))
 		}
 	}))
 	// read once the listener is there, so whatever changes after this read is raised to it

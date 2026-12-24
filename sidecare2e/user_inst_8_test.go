@@ -10,6 +10,7 @@ import (
 	"context"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -133,6 +134,10 @@ func (self *userOffComputer) approveChecklist(ctx context.Context, t testing.TB,
 	return checklist, preview, rest
 }
 
+// The identity an edit's record keeps of each skill folder ur made: where it lies on this disk and when it was made there,
+// which no two computers share.
+var inst8FolderIdentity = regexp.MustCompile(`("(?:inode|birth_unix_nano)":)[1-9][0-9]*`)
+
 // Every file Claude Code and ur's record of it keep on a computer, the harness's own sessions aside: its mode and its
 // content, the device's own ids taken out.
 func inst8HarnessFiles(t testing.TB, on *userOffComputer) map[string]string {
@@ -154,7 +159,7 @@ func inst8HarnessFiles(t testing.TB, on *userOffComputer) map[string]string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		files[name] = mode + "\n" + own.Replace(string(data))
+		files[name] = mode + "\n" + inst8FolderIdentity.ReplaceAllString(own.Replace(string(data)), "$1<this computer's>")
 	}
 	return files
 }

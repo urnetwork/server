@@ -209,12 +209,22 @@ func TestComputePageClassesHaveTheirRules(t *testing.T) {
 			}
 		}
 	}
-	if len(ruleClasses) != 36 {
-		t.Errorf("the families report %d classes, want 36 including the chain stop, the cache alarm, a model's few instances, an uncredited payment, a direct provider the settlement job cannot ask and the broker's six direct alarms after §44.11 replaced the daily absorbed-charge rule", len(ruleClasses))
+	if len(ruleClasses) != 53 {
+		t.Errorf("the families report %d classes, want 53: a new rule needs its row here, in SIGNALS.md §33 and in alert_classes.go", len(ruleClasses))
 	}
 	slices.Sort(warnClasses)
-	if !slices.Equal(warnClasses, []string{"compute-direct-mismatch", "compute-direct-substitution"}) {
-		t.Errorf("the rules that warn and page nobody are %v, want a direct call's mismatch and substitution alone", warnClasses)
+	if want := []string{
+		"compute-abuse-hold-unprojected",
+		"compute-broker-route-fault",
+		"compute-direct-mismatch",
+		"compute-direct-substitution",
+		"compute-purchase-review",
+		"compute-search-float-refill",
+		"compute-search-not-returned",
+		"compute-search-outcomes-lost",
+		"compute-search-report-pull",
+	}; !slices.Equal(warnClasses, want) {
+		t.Errorf("the rules that warn and page nobody are %v, want %v", warnClasses, want)
 	}
 	for _, row := range pageClasses {
 		if strings.HasPrefix(row.class, "compute-") && !ruleClasses[row.class] {

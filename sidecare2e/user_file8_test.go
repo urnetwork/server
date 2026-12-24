@@ -250,11 +250,12 @@ func checkUserFile8Listing(ctx context.Context, t testing.TB, reach *userFileRea
 	before := reach.evsAnswered(app)
 	output, beside, err := reach.desk.run(ctx, "rg", "--files", "-g", "*.md", app.remote)
 	listed := reach.evsAnswered(app) - before
-	// what a tainted run wrote is withheld here as in every listing, and one line after ripgrep's own counts it (§32.4)
-	got, notices := userFindRgText(&userToolCall{text: output})
-	if err != nil || beside != "" || got != want ||
+	// what a tainted run wrote is withheld here as in every listing, and one line on stderr, beside ripgrep's own
+	// output, counts it (§32.4)
+	said, notices := userFindRgText(&userToolCall{text: beside})
+	if err != nil || said != "" || output != want ||
 		!slices.Equal(notices, []string{"[sidecar] 1 files from untrusted writers matched and are withheld; --ur-untrusted=include shows them, after tainting this run."}) {
-		t.Errorf("ur rg --files printed\n%s\nand %q, %q: %v, want\n%s", got, notices, beside, err, want)
+		t.Errorf("ur rg --files printed\n%s\nand %q, %q: %v, want\n%s", output, notices, said, err, want)
 	}
 	if atlasByteCount/4 < listed {
 		t.Errorf("listing the files had evs answer %d bytes, where the atlas alone holds %d", listed, atlasByteCount)
