@@ -5,7 +5,7 @@ broker signs under URnetwork's hotkey at that provider, K_P (sidecar's
 `DESIGN-COMPUTE.md` §6.6 and §10.5). engy and SayGM are the two this build knows. No
 environment has one switched on, and the default settings enable none. This page is
 what an operator puts in place first, in which order, and how to see that it holds.
-The last section is two release steps of the same kind for the page on ur.io.
+The last section is two release steps of the same kind for the web page.
 
 Nothing here is a secret. Every `<...>` is a value to fill in: hotkeys and coldkeys
 are public on chain, and seeds, keys and bearers go into the vault files alone,
@@ -165,7 +165,7 @@ stay until then too.
   let the day's calls settle, and move the balance first, since it stands under the
   old key. Then change both files and deploy compute.
 
-## The page on ur.io: two release steps
+## The web page: two release steps
 
 Both are closed by default and are opened for each environment by itself. Do the first
 before the second.
@@ -186,8 +186,8 @@ loopback host. Any other is dropped and logged. connect reads the list at its st
 so it takes effect with connect's next roll. Check it with two WebSocket requests: one
 with that `Origin` is upgraded, and one with another `Origin` is answered 403.
 
-**`member_device_origins` in the key origin's `allowed-origins.json`** (mmm,
-`sidecar.ur.io/`), beside `origins` in the environment's entry. It lets the page open as
+**`member_device_origins` in the key origin's `allowed-origins.json`** (in mmm, beside
+its `stage.mjs`), next to `origins` in the environment's entry. It lets the page open as
 a full device of the member. Without it a released page opens read-only and has no
 files.
 

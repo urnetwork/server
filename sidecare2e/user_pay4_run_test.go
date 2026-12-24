@@ -45,6 +45,14 @@ type userPay4Devices struct {
 	approval      *computeBudgetApproval
 }
 
+// Restarts the broker and waits until it knows the laptop again: a direct call asks a broker that has not read the
+// network's config yet only three times in as many seconds.
+func (self *userPay4Devices) restartBroker(ctx context.Context) {
+	self.t.Helper()
+	self.directComputeWorld.restartBroker(ctx)
+	self.awaitCaller(ctx, self.laptop.device)
+}
+
 func runUserPay4Devices(t *testing.T, checkpoints int, prepare func(t testing.TB), body func(ctx context.Context, run *userPayRun, devices *userPay4Devices)) {
 	t.Helper()
 	runUserPayDevices(t, "PAY-4", checkpoints, 200*computeLedgerCredit, prepare, body)
@@ -597,11 +605,7 @@ func TestE2eUserPay4Parallel(t *testing.T) {
 				t.Fatalf("a parallel call did not settle in full: %+v", got)
 			}
 		}
-		run.at(1, func() {
-			devices.restartBroker(ctx)
-			// a direct call asks a broker that has not read the network's config yet only three times in as many seconds
-			devices.awaitCaller(ctx, devices.laptop.device)
-		})
+		run.at(1, func() { devices.restartBroker(ctx) })
 		devices.heldDirect(ctx, devices.laptop, 0)
 		for agentId, count := range admitted {
 			requireUserPay4Charged(ctx, devices, agentId, computemodel.ComputeBudgetAgent, int64(count)*userPay4AgentReserve)
