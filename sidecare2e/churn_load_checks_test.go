@@ -330,7 +330,7 @@ func (self *churnLoadCase) checkAclSaves(ctx context.Context, phase string) {
 
 // Every network's shared repo verified on a live device, or on every live device at the end: every acknowledged commit
 // once in its path's history at what its writer was answered, its content read back, main's versions each one
-// acknowledged commit (evsConcurrencyCase.verifyDevice); and no ref version acknowledged twice.
+// acknowledged commit or a turn of its names (evsConcurrencyCase.verifyDevice); and no ref version acknowledged twice.
 func (self *churnLoadCase) checkEvs(ctx context.Context, phase string, everyDevice bool) {
 	t, settings := self.t, self.settings
 	for _, network := range self.evsNetworks() {
