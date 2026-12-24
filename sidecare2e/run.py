@@ -33,6 +33,9 @@ SYSCTLS = {"TestE2eUserNet7TunStrict": "net.ipv4.conf.all.rp_filter=1"}
 WITHOUT_FAULTS = frozenset(("TestE2eUserTee14", "TestE2eUserPick2Strings", "TestE2eUserMerge4", "TestE2eUserScope13"))
 # The walls sidecar-e2e.sh puts around one shard.
 WALL_MINUTES = {"smoke": 60, "nightly": 90, "full": 240}
+# These call no service either: they run the release's own tests and generators over a copy of its source (CACHE-2,
+# SCOPE-13), or open its built pages as a visitor (FL-10).
+WITHOUT_FAULTS |= {"TestE2eUserCache2", "TestE2eUserScope13", "TestE2eUserFl10"}
 # The suite's own tests run in groups, so that one that hangs costs no other group its result, each test within the time
 # INTEGRATION.md 10.3 gives one.
 SUITE_GROUP_TESTS = 6
