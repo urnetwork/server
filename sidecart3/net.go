@@ -159,7 +159,8 @@ func LayoutSettings(t testing.TB) *Settings {
 	return settings
 }
 
-// Whether each NetSettings this package made turns the store clock on, so cases and clauses use their catalog flag.
+// Whether each NetSettings this package made turns the store clock on, so cases and clauses use their catalog flag. One is
+// let go as its test ends, since its hooks hold the test and the world the test closed.
 var netSettingsStoreClocks sync.Map
 
 // Each open T3 Net's Redis wrapper, so a scenario finds the keys the sidecar wrote.
@@ -197,6 +198,7 @@ func NetSettings(t testing.TB, settings *Settings) *sidecartest.NetSettings {
 	netSettings.ConfigLogApi = ConfigLogApi()
 	netSettings.ConfigLogSettings = ConfigLogSuiteSettings()
 	netSettingsStoreClocks.Store(&netSettings, settings.StoreClock != nil)
+	t.Cleanup(func() { netSettingsStoreClocks.Delete(&netSettings) })
 	return &netSettings
 }
 
