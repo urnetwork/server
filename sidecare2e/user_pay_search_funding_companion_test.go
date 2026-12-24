@@ -249,6 +249,6 @@ func checkPay2SignedFundingBoundary(ctx context.Context, world *computeLedgerStr
 	closing.expectWallets(ctx, t, &payWallet{
 		network: team.WorldNetwork, credited: promoValue + paidValue, givenBack: refundValue, files: []*caseRepoFile{note},
 		kindSpent:  map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindWebSearch: searchValue},
-		statements: []string{"repo_create(directory)", "sidecar_admit", "repo_create", "repo_grant"},
+		statements: []string{"sidecar_admit", "repo_create(directory)", "repo_create", "repo_grant"},
 	})
 }

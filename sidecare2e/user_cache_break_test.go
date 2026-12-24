@@ -141,7 +141,7 @@ func TestE2eUserCache3(t *testing.T) {
 			"the second summary": userCache3Clip(second), "the merged summary": userCache3Clip(merged)})
 		agent.Close()
 		closing.plantPayWords(userCache3Clip(first), userCache3Clip(second), userCache3Clip(merged))
-		closing.finishPayWallet(ctx, t, dana.WorldNetwork, directFixtureFunding, nil)
+		closing.finishPayWallet(ctx, t, dana.WorldNetwork, directFixtureFunding, nil, "repo_create(agents)", "repo_create(agent)")
 		run.Complete()
 	})
 }
@@ -488,7 +488,7 @@ func TestE2eUserCache3Redaction(t *testing.T) {
 		userCacheRequirePrivate(t, world, map[string]string{"the pasted token": token})
 		agent.Close()
 		closing.plantPayWords(token)
-		closing.finishPayWallet(ctx, t, dana.WorldNetwork, directFixtureFunding, nil)
+		closing.finishPayWallet(ctx, t, dana.WorldNetwork, directFixtureFunding, nil, "repo_create(agents)", "repo_create(agent)")
 		run.Complete()
 	})
 }

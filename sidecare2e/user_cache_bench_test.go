@@ -179,10 +179,16 @@ func TestE2eUserCache5(t *testing.T) {
 			t.Fatalf("a code task is cheapest on %q, want %s at her first run's share", second.TaskPlacement, userCache5OtherModel)
 		}
 		seller.requireAskedAgain(t, run)
-		// neither seller takes credits: the bench's runs and Dana's cost their networks nothing here
+		// neither seller takes credits: the bench's runs and Dana's cost their networks nothing here. Each of the bench's runs
+		// is an agent of its own, and Dana's two are her one program's
 		wallets := []*payWallet{}
-		for _, device := range []*userCache5Device{bench, dana} {
-			wallets = append(wallets, paySoloWallet(device.network, closing.tierNote(ctx, t, device.network), directFixtureFunding, 0, nil))
+		for _, person := range []struct {
+			device     *userCache5Device
+			agentCount int
+		}{{bench, bench.runs}, {dana, 1}} {
+			wallet := paySoloWallet(person.device.network, closing.tierNote(ctx, t, person.device.network), directFixtureFunding, 0, nil)
+			wallet.statements = slices.Concat([]string{"repo_create(agents)"}, slices.Repeat([]string{"repo_create(agent)"}, person.agentCount), wallet.statements)
+			wallets = append(wallets, wallet)
 		}
 		closing.expectWallets(ctx, t, wallets...)
 		closing.finish(ctx, t)

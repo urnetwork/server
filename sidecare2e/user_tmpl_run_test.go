@@ -171,6 +171,7 @@ func TestE2eUserTmpl19(t *testing.T) {
 			t.Fatalf("what starts nothing opened %d runs", len(devices))
 		}
 
+		qualification.checkpoint(t, world.World)
 		// her yes
 		started := asks("y")
 		if started.err != nil || !strings.Contains(started.output, "Started template Guardrails on enclave "+name+", run ") {
@@ -214,7 +215,6 @@ func TestE2eUserTmpl19(t *testing.T) {
 		if agents := harness.Agents(); len(agents) != 0 || len(kept) != 0 {
 			t.Fatalf("Dana's desk has %d agents and %d runs of its own", len(agents), len(kept))
 		}
-		qualification.checkpoint(t, world.World)
 		userEncShowed(closing, "laptop", "ur program new", asked, map[string]string{"the repository": repository})
 		// the scan for what no service may hold takes eight bytes or more, and the name alone has six
 		userEncShowed(closing, "laptop", "ur program run", started.output, map[string]string{"the enclave's name": "enclave " + name})
