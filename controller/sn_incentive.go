@@ -212,10 +212,12 @@ func snReadIncentive(ctx context.Context, cfg *StConfig, source snNativeSource, 
 		return &SnIncentiveReadResult{Result: SnIncentiveReadUnchanged, SubnetEpochIndex: index}, nil
 	}
 
-	// the UIDs bound fleets name now or from the next epoch
+	// the UIDs bound fleets name now or from a later epoch
 	identityUids := []uint16{}
 	if summary := model.GetStEpochSummaryCache(ctx, deploymentKey); summary != nil {
-		identityUids = model.SnFleetBindingUids(model.GetSnFleetBindingVersions(ctx, deploymentKey), summary.Epoch, summary.Epoch+1)
+		versions := model.GetSnFleetBindingVersions(ctx, deploymentKey)
+		epochs := append([]uint64{summary.Epoch, summary.Epoch + 1}, model.SnFleetBindingStarts(versions, summary.Epoch)...)
+		identityUids = model.SnFleetBindingUids(versions, epochs...)
 	}
 	if !slices.Contains(identityUids, snIncentiveDefaultReferenceUid) {
 		identityUids = append(identityUids, snIncentiveDefaultReferenceUid)

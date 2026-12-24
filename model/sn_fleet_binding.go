@@ -715,6 +715,19 @@ func SnClaimedFleetsAt(versions []*SnFleetBindingVersion, epoch uint64, holders 
 	return claimed
 }
 
+// The epochs after epoch at which a binding version on record starts, ascending.
+// The contract takes any later start, so it can be far off.
+func SnFleetBindingStarts(versions []*SnFleetBindingVersion, epoch uint64) []uint64 {
+	starts := []uint64{}
+	for _, version := range versions {
+		if epoch < version.ValidFromEpoch && version.activeAt(version.ValidFromEpoch) {
+			starts = append(starts, version.ValidFromEpoch)
+		}
+	}
+	slices.Sort(starts)
+	return slices.Compact(starts)
+}
+
 // The client ids of every binding version, for the network_client join.
 func SnFleetBindingClientIds(versions []*SnFleetBindingVersion) []server.Id {
 	clientIds := []server.Id{}

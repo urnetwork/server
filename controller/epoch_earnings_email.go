@@ -307,6 +307,9 @@ func stEpochEarningsTemplates(ctx context.Context, deploymentKey model.StDeploym
 		if bound := snHeadBoundState(ctx, networkId, currentEpoch); bound.bound {
 			template.Top200Bound = true
 			template.Top200Uid = bound.uid
+		} else if bound.claimed() {
+			// claimed from a later epoch: nothing to claim, and none held yet
+			template.Top200Eligible = false
 		}
 		templates[networkId] = template
 	}

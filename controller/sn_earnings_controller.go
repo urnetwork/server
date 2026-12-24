@@ -690,6 +690,10 @@ type SnHeadError struct {
 // board has no snapshot to say. `ClaimPrompt` is the board's claim prompt
 // (measurable, inside the cutoff, not claimed yet), the one the Earnings
 // tile shows "Claim your spot" on.
+//
+// `BoundFromEpoch` is the first epoch of a binding on record that hasn't
+// started, while none counts yet. The network has registered already, and a
+// registration isn't refunded, so it is neither prompted nor eligible.
 type SnHeadResult struct {
 	Eligible            bool         `json:"eligible"`
 	Score               float64      `json:"score"`
@@ -701,6 +705,7 @@ type SnHeadResult struct {
 	NotMeasurableReason string       `json:"not_measurable_reason"`
 	ClaimPrompt         bool         `json:"claim_prompt"`
 	Bound               bool         `json:"bound"`
+	BoundFromEpoch      uint64       `json:"bound_from_epoch,omitempty"`
 	Hotkey              string       `json:"hotkey,omitempty"`
 	Uid                 uint64       `json:"uid"`
 	Rank                int          `json:"rank"`
@@ -836,13 +841,22 @@ type snHeadBound struct {
 	bound  bool
 	hotkey [32]byte
 	uid    uint64
+	// the first epoch of a binding on record that hasn't started, 0 without
+	// one and while the network is bound
+	fromEpoch uint64
+}
+
+// Whether the network claimed a spot, now or from a later epoch.
+func (self snHeadBound) claimed() bool {
+	return self.bound || self.fromEpoch != 0
 }
 
 // snHeadBoundState is the first claimed fleet, by UID as on the board, that a
 // client of the network is a member of at the epoch, from the census of fleet
-// bindings. The read starts at the bindings, so the number of the network's
-// clients doesn't matter. A fleet whose UID the metagraph census has not read
-// yet counts, as on the claim card (snFleetAutoUidLost).
+// bindings; without one, the first later epoch it is a member of one at. The
+// read starts at the bindings, so the number of the network's clients doesn't
+// matter. A fleet whose UID the metagraph census has not read yet counts, as
+// on the claim card (snFleetAutoUidLost).
 func snHeadBoundState(ctx context.Context, networkId server.Id, epoch uint64) snHeadBound {
 	cfg := stConfig()
 	if cfg == nil || cfg.DeploymentKey() == "" {
@@ -853,10 +867,21 @@ func snHeadBoundState(ctx context.Context, networkId server.Id, epoch uint64) sn
 	if len(versions) == 0 {
 		return snHeadBound{}
 	}
-	claimed := model.SnClaimedFleetsAt(versions, epoch, snFleetAutoHoldersFn(ctx, deploymentKey), nil)
-	for _, fleet := range claimed.Fleets {
-		if fleet.UidHeld != model.SnUidHeldNo {
-			return snHeadBound{bound: true, hotkey: fleet.Key.Hotkey, uid: uint64(fleet.Key.Uid)}
+	holders := snFleetAutoHoldersFn(ctx, deploymentKey)
+	fleetAt := func(epoch uint64) *model.SnClaimedFleet {
+		for _, fleet := range model.SnClaimedFleetsAt(versions, epoch, holders, nil).Fleets {
+			if fleet.UidHeld != model.SnUidHeldNo {
+				return fleet
+			}
+		}
+		return nil
+	}
+	if fleet := fleetAt(epoch); fleet != nil {
+		return snHeadBound{bound: true, hotkey: fleet.Key.Hotkey, uid: uint64(fleet.Key.Uid)}
+	}
+	for _, start := range model.SnFleetBindingStarts(versions, epoch) {
+		if fleetAt(start) != nil {
+			return snHeadBound{fromEpoch: start}
 		}
 	}
 	return snHeadBound{}
@@ -919,11 +944,18 @@ func SnHead(clientSession *session.ClientSession) (*SnHeadResult, error) {
 	if !bound.bound {
 		bound = snHeadBoundState(ctx, networkId, result.Epoch)
 	}
+	if bound.claimed() {
+		// the board's snapshot can be older than the binding
+		result.ClaimPrompt = false
+	}
 	if bound.bound {
 		result.Bound = true
 		result.Hotkey = snHotkeySs58(bound.hotkey)
 		result.Uid = bound.uid
 		result.Rank = result.RankEstimate
+	} else if bound.claimed() {
+		result.BoundFromEpoch = bound.fromEpoch
+		result.Eligible = false
 	}
 	return result, nil
 }

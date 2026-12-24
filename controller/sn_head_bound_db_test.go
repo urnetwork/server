@@ -63,6 +63,10 @@ func (self *snHeadBindingFixture) clients(networkId server.Id, count int) (clien
 // bind makes the client the one member of a fleet on the UID, valid through
 // the epochs [from, to].
 func (self *snHeadBindingFixture) bind(t testing.TB, clientId server.Id, uid uint16, from uint64, to uint64) (hotkey [32]byte) {
+	return self.bindGeneration(t, clientId, uid, 1, from, to)
+}
+
+func (self *snHeadBindingFixture) bindGeneration(t testing.TB, clientId server.Id, uid uint16, generation uint64, from uint64, to uint64) (hotkey [32]byte) {
 	hotkey = [32]byte{0xb1, byte(uid)}
 	fleetId := [32]byte{0xf1, byte(uid)}
 	data, err := json.Marshal(model.StFleetBoundEventData{
@@ -70,7 +74,7 @@ func (self *snHeadBindingFixture) bind(t testing.TB, clientId server.Id, uid uin
 		FleetId:        "0x" + hex.EncodeToString(fleetId[:]),
 		Hotkey:         "0x" + hex.EncodeToString(hotkey[:]),
 		Uid:            fmt.Sprintf("%d", uid),
-		Generation:     "1",
+		Generation:     fmt.Sprintf("%d", generation),
 		ValidFromEpoch: fmt.Sprintf("%d", from),
 		ValidToEpoch:   fmt.Sprintf("%d", to),
 	})
@@ -127,6 +131,9 @@ func TestSnHeadFindsTheBindingOfAnyClientDb(t *testing.T) {
 			if !head.Bound || head.Uid != uint64(c.uid) || head.Hotkey != snHotkeySs58(c.hotkey) || head.Rank != i+1 {
 				t.Errorf("%d clients: bound = %v, uid = %d, rank = %d, want UID %d at rank %d", c.clientCount, head.Bound, head.Uid, head.Rank, c.uid, i+1)
 			}
+			if head.ClaimPrompt {
+				t.Errorf("%d clients: a bound network is prompted to claim", c.clientCount)
+			}
 		}
 	})
 }
@@ -138,18 +145,21 @@ func TestSnHeadBoundFollowsTheCensusDb(t *testing.T) {
 		ctx := context.Background()
 		fixture := newSnHeadBindingFixture(t, ctx)
 		cases := []struct {
-			name   string
-			uid    uint16
-			from   uint64
-			to     uint64
-			holder [32]byte
-			bound  bool
+			name      string
+			uid       uint16
+			from      uint64
+			to        uint64
+			holder    [32]byte
+			bound     bool
+			fromEpoch uint64
 		}{
 			{name: "active, holder not read", uid: 50, from: snTopDbEpoch, to: snTopDbEpoch, bound: true},
 			{name: "active, holder read", uid: 51, from: snTopDbEpoch - 1, to: snTopDbEpoch + 1, holder: [32]byte{0xb1, 51}, bound: true},
 			{name: "UID lost", uid: 52, from: snTopDbEpoch, to: snTopDbEpoch, holder: [32]byte{0xcc}},
 			{name: "ended", uid: 53, from: snTopDbEpoch - 2, to: snTopDbEpoch - 1},
-			{name: "from the next epoch", uid: 54, from: snTopDbEpoch + 1, to: snTopDbEpoch + 2},
+			{name: "from the next epoch", uid: 54, from: snTopDbEpoch + 1, to: snTopDbEpoch + 2, fromEpoch: snTopDbEpoch + 1},
+			{name: "from a far epoch", uid: 55, from: snTopDbEpoch + 9_000, to: snTopDbEpoch + 9_001, fromEpoch: snTopDbEpoch + 9_000},
+			{name: "from the next epoch, UID lost", uid: 56, from: snTopDbEpoch + 1, to: snTopDbEpoch + 2, holder: [32]byte{0xcc}},
 		}
 		for _, c := range cases {
 			networkId, _ := fixture.network(t, "c")
@@ -157,14 +167,133 @@ func TestSnHeadBoundFollowsTheCensusDb(t *testing.T) {
 			if c.holder != ([32]byte{}) {
 				fixture.holders.Holders[c.uid] = model.SnUidHolder{Hotkey: c.holder}
 			}
-			if bound := snHeadBoundState(ctx, networkId, snTopDbEpoch); bound.bound != c.bound || (c.bound && bound.uid != uint64(c.uid)) {
-				t.Errorf("%s: %+v, want bound = %v", c.name, bound, c.bound)
+			if bound := snHeadBoundState(ctx, networkId, snTopDbEpoch); bound.bound != c.bound || (c.bound && bound.uid != uint64(c.uid)) || bound.fromEpoch != c.fromEpoch {
+				t.Errorf("%s: %+v, want bound = %v from epoch %d", c.name, bound, c.bound, c.fromEpoch)
 			}
+		}
+		// a renewal signed early follows the binding that counts now
+		renewedId, _ := fixture.network(t, "r")
+		renewed := fixture.clients(renewedId, 1)
+		fixture.bind(t, renewed, 57, snTopDbEpoch, snTopDbEpoch+1)
+		fixture.bindGeneration(t, renewed, 57, 2, snTopDbEpoch+2, snTopDbEpoch+3)
+		if bound := snHeadBoundState(ctx, renewedId, snTopDbEpoch); !bound.bound || bound.uid != 57 || bound.fromEpoch != 0 {
+			t.Errorf("renewed early: %+v, want bound to UID 57", bound)
 		}
 		otherId, _ := fixture.network(t, "o")
 		fixture.clients(otherId, 1)
 		if bound := snHeadBoundState(ctx, otherId, snTopDbEpoch); bound.bound {
 			t.Errorf("a network with no binding is bound: %+v", bound)
+		}
+	})
+}
+
+// A binding starts with the next epoch at the soonest, and until then nothing
+// counted it: the network had paid for its registration, and every answer
+// still told it to claim, which is a second one. Any later start ends the
+// prompt everywhere, and so does a binding newer than the board's snapshot.
+// The answers are read as a client reads them.
+func TestSnBindingOnRecordEndsTheClaimPromptDb(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		fixture := newSnHeadBindingFixture(t, ctx)
+		cases := []struct {
+			name      string
+			uid       uint16
+			from      uint64
+			holder    [32]byte
+			bound     bool
+			fromEpoch uint64
+			prompted  bool
+			networkId server.Id
+			session   *session.ClientSession
+		}{
+			{name: "no binding", prompted: true},
+			{name: "bound since the snapshot", uid: 61, from: snTopDbEpoch, bound: true},
+			// also a binding that counts already, while the epoch the server knows is one behind
+			{name: "from the next epoch", uid: 62, from: snTopDbEpoch + 1, fromEpoch: snTopDbEpoch + 1},
+			{name: "from a far epoch", uid: 63, from: snTopDbEpoch + 9_000, fromEpoch: snTopDbEpoch + 9_000},
+			{name: "from the next epoch, UID lost", uid: 64, from: snTopDbEpoch + 1, holder: [32]byte{0xcc}, prompted: true},
+		}
+		rows := []*model.SnTopNetworkProjection{}
+		leaves := []*model.StPayoutLeaf{}
+		for i := range cases {
+			c := &cases[i]
+			c.networkId, c.session = fixture.network(t, "p")
+			clientId := fixture.clients(c.networkId, 1)
+			if c.from != 0 {
+				fixture.bind(t, clientId, c.uid, c.from, c.from+4)
+			}
+			if c.holder != ([32]byte{}) {
+				fixture.holders.Holders[c.uid] = model.SnUidHolder{Hotkey: c.holder}
+			}
+			rows = append(rows, &model.SnTopNetworkProjection{NetworkId: c.networkId, Position: i + 1, ProjectedScore: float64(10 - i), Label: model.SnTopLabelEstimate, Measurable: true, VerifyEligible: true, ClaimPrompt: true})
+			leaves = append(leaves, &model.StPayoutLeaf{Epoch: snTopDbEpoch, NoId: fixture.cfg.NoId, NetworkId: c.networkId, Coldkey: ledgerV2Coldkey(byte(i + 1)), ShareBps: 100, LeafIndex: i})
+		}
+		snHeadDbBoard(t, ctx, rows)
+		key := fixture.cfg.DeploymentKey()
+		model.SetStPayoutLeaves(ctx, key, snTopDbEpoch, fixture.cfg.NoId, leaves)
+		templates := stEpochEarningsTemplates(ctx, key, snTopDbEpoch, &model.StEpoch{Epoch: snTopDbEpoch, Status: model.StEpochStatusFinalized})
+
+		fields := func(value any, err error, path ...string) map[string]any {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+			valueJson, err := json.Marshal(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer := map[string]any{}
+			if err := json.Unmarshal(valueJson, &answer); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range path {
+				answer, _ = answer[name].(map[string]any)
+			}
+			return answer
+		}
+		for i, c := range cases {
+			head, err := SnHead(c.session)
+			answers := map[string]map[string]any{"/sn/head": fields(head, err)}
+			board, err := GetSnTop(&SnTopArgs{}, c.session)
+			answers["/sn/top me"] = fields(board, err, "me")
+			answers["/sn/top row"] = fields(board.Rows[i], nil)
+			me, err := GetSnTopMe(c.session)
+			answers["/sn/top/me"] = fields(me, err, "me", "row")
+			for name, answer := range answers {
+				if answer["claim_prompt"] != c.prompted {
+					t.Errorf("%s: %s claim_prompt = %v, want %v", c.name, name, answer["claim_prompt"], c.prompted)
+				}
+				if fromEpoch, _ := answer["bound_from_epoch"].(float64); uint64(fromEpoch) != c.fromEpoch {
+					t.Errorf("%s: %s bound_from_epoch = %v, want %d", c.name, name, answer["bound_from_epoch"], c.fromEpoch)
+				}
+			}
+			// a bound network qualifies too; one that waits for its epoch isn't invited
+			if answer := answers["/sn/head"]; answer["bound"] != c.bound || answer["eligible"] != (c.fromEpoch == 0) {
+				t.Errorf("%s: /sn/head bound = %v, eligible = %v, want %v, %v", c.name, answer["bound"], answer["eligible"], c.bound, c.fromEpoch == 0)
+			}
+			if prompted := snFleetAutoClaimPromptFn(ctx, c.networkId); prompted != c.prompted {
+				t.Errorf("%s: the claim is prompted = %v, want %v", c.name, prompted, c.prompted)
+			}
+			text := ""
+			if c.prompted {
+				text = "Top 200 · you qualify"
+			} else if c.bound {
+				text = fmt.Sprintf("Top 200 · UID %d · rank #%d", c.uid, i+1)
+			}
+			if template := templates[c.networkId]; template == nil || template.Top200Text() != text {
+				t.Errorf("%s: email %+v, want the Top 200 line %q", c.name, template, text)
+			}
+		}
+		// the public board shows nobody else's binding
+		board, err := GetSnTop(&SnTopArgs{}, cases[0].session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, row := range board.Rows {
+			if answer := fields(row, nil); answer["bound_from_epoch"] != nil {
+				t.Errorf("%s: another network reads bound_from_epoch = %v", cases[i].name, answer["bound_from_epoch"])
+			}
 		}
 	})
 }
