@@ -89,9 +89,10 @@ func userTeam4StockQualification(t *testing.T) *userTeam4Qualification {
 func userTeam4HostedSockets(t *testing.T, qualification *userTeam4Qualification) {
 	t.Helper()
 	requireLoopbackOnly(t, "the hosted authority fixture")
+	closing := newCaseClose(t, "TEAM-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
-		settings.NetworkCount = 0
+		settings.NetworkCount, settings.CaseClose = 0, closing
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
@@ -179,8 +180,8 @@ func userTeam4HostedSockets(t *testing.T, qualification *userTeam4Qualification)
 		if fayTicket == cleoTicket {
 			t.Fatal("the two invited clients used the same admission ticket")
 		}
-		fayFlow.exchange(t, "Fay before the proposal")
-		cleoFlow.exchange(t, "Cleo before the proposal")
+		fayFlow.converse(t, closing, userTeam4Fay, "Fay before the proposal")
+		cleoFlow.converse(t, closing, userTeam4Cleo, "Cleo before the proposal")
 		t.Logf("Fay and Cleo exchanged their first build notes on distinct verified tickets at or above policy position %d", pin.GetVersion())
 
 		fayId := fay.Sidecar().Identity().SidecarId
@@ -202,8 +203,8 @@ func userTeam4HostedSockets(t *testing.T, qualification *userTeam4Qualification)
 		}
 		userTeam4CheckStanding(t, first, fayId, false, ana, fay, cleo)
 		checkUserTeam4Socket(t, ana, fay, buildName, true)
-		fayFlow.exchange(t, "Fay with one signature")
-		cleoFlow.exchange(t, "Cleo with one signature")
+		fayFlow.converse(t, closing, userTeam4Fay, "Fay with one signature")
+		cleoFlow.converse(t, closing, userTeam4Cleo, "Cleo with one signature")
 
 		const adoptionBound = 5 * time.Second
 		start := time.Now()
@@ -223,7 +224,7 @@ func userTeam4HostedSockets(t *testing.T, qualification *userTeam4Qualification)
 			t.Fatalf("both ends observed the counted suspension after %s, want at most %s", revokeElapsed, adoptionBound)
 		}
 		t.Logf("both ends observed the counted suspension by %s, at position %d", revokeElapsed, denial.GetVersion())
-		cleoFlow.exchange(t, "Cleo after the completing signature")
+		cleoFlow.converse(t, closing, userTeam4Cleo, "Cleo after the completing signature")
 		checkUserTeam4Socket(t, ana, fay, buildName, false)
 		checkUserTeam4Socket(t, ana, cleo, buildName, true)
 		denyUserTeam4Socket(ctx, t, fay, buildName)
@@ -249,13 +250,13 @@ func userTeam4HostedSockets(t *testing.T, qualification *userTeam4Qualification)
 		if !bytes.Equal(restoredGrantId, grantId) || restoredTicket == fayTicket || restoredTicket == cleoTicket {
 			t.Fatal("Fay's restored socket did not use a fresh ticket for the original build rule")
 		}
-		fayReturn.exchange(t, "Fay after the suspension lifts")
+		fayReturn.converse(t, closing, userTeam4Fay, "Fay after the suspension lifts")
 		if elapsed := time.Since(grantStart); adoptionBound < elapsed {
 			t.Fatalf("Fay could use the restored grant after %s, want at most %s", elapsed, adoptionBound)
 		} else {
 			t.Logf("Fay used the restored grant in %s, at position %d", elapsed, grant.GetVersion())
 		}
-		cleoFlow.exchange(t, "Cleo after Fay reconnects")
+		cleoFlow.converse(t, closing, userTeam4Cleo, "Cleo after Fay reconnects")
 		if qualification != nil {
 			// Consecutive seeds use the owner's, an admin's and a member's normal reads.
 			readers := [...]*sidecart3.T3Device{ana, ben, cleo}
@@ -263,6 +264,30 @@ func userTeam4HostedSockets(t *testing.T, qualification *userTeam4Qualification)
 			qualification.verifiedCuts = checkUserTeam4ConfigAvailability(ctx, t, world, reader, grant, policy, qualification.chaos)
 		}
 		checkUserTeam4HostedLog(ctx, t, team, before, grant, ben, ana, grantId, buildName, restrictedName)
+		// what each of them read of the other's words on the build socket
+		screens := closing.Screens()
+		screens.Says(userTeam1Ana, userTeam4Socket, "Fay before the proposal", "Fay after the suspension lifts", "Cleo after Fay reconnects")
+		screens.Says(userTeam4Fay, userTeam4Socket, "Fay with one signature", "Fay after the suspension lifts")
+		screens.Says(userTeam4Cleo, userTeam4Socket, "Cleo after the completing signature", "Cleo after Fay reconnects")
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: ana.Follower().Client(),
+			deviceNames: map[sidecar.Id]string{
+				ana.Sidecar().Identity().SidecarId: userTeam1Ana, ben.Sidecar().Identity().SidecarId: "Ben's laptop",
+				fayId: userTeam4Fay, cleo.Sidecar().Identity().SidecarId: userTeam4Cleo,
+			},
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1}, reached: true,
+			statements: []string{
+				"repo_create(directory) by Ana's laptop",
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+				"admin_set by Ana's laptop",
+				// Ben proposes to suspend Fay and to lift it, and Ana signs both
+				"authority_proposal by Ben's laptop", "authority_cosign by Ana's laptop",
+				"authority_proposal by Ben's laptop", "authority_cosign by Ana's laptop",
+			},
+		})
+		closing.finish(ctx, t)
 		if qualification != nil {
 			qualification.completed = true
 		}
@@ -730,6 +755,22 @@ func (self *userTeam4SocketFlow) exchange(t testing.TB, challenge string) {
 			t.Fatalf("the socket's %q challenge returned %q: %v", challenge, received, err)
 		}
 	}
+}
+
+// TEAM-4's devices beside Ana's, and what each of the four reads of the others' words, as its close names them.
+const (
+	userTeam4Fay    = "Fay's laptop"
+	userTeam4Cleo   = "Cleo's laptop"
+	userTeam4Socket = "the build socket"
+)
+
+// As exchange, for TEAM-4's close: device and Ana's laptop each read what the other wrote, and no service holds it.
+func (self *userTeam4SocketFlow) converse(t testing.TB, closing *caseClose, device string, challenge string) {
+	t.Helper()
+	self.exchange(t, challenge)
+	closing.Plant(closing.currentCapture(), "words on a socket", challenge)
+	closing.Screens().Showed(userTeam1Ana, userTeam4Socket, challenge)
+	closing.Screens().Showed(device, userTeam4Socket, challenge)
 }
 
 // Waits for the real revocation reset on both ends within one absolute deadline.

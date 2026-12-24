@@ -81,15 +81,20 @@ func newUserTeam3Qualification(t *testing.T) *userTeam3Qualification {
 	return qualification
 }
 
+// The phone Ben answers on, as TEAM-3's close names it.
+const userTeam3BenPhone = "Ben's phone"
+
 // Ben's admissions join a member phone, two managed laptops, a server and a
 // guest enrolled under his membership. A pre-approved key lets a server in by itself, until its creator loses the
 // keys permission: its next use is refused, while the devices admitted before stay.
 func TestE2eUserTeam3(t *testing.T) {
 	qualification := newUserTeam3Qualification(t)
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "TEAM-3", nil)
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: Ben lets devices in, and the case holds what his keys' list shows of a key itself"
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
-			settings.NetworkCount = 0
+			settings.NetworkCount, settings.CaseClose = 0, closing
 		})
 		defer world.Close()
 		defer space.Close()
@@ -297,10 +302,12 @@ func TestE2eUserTeam3(t *testing.T) {
 		}
 		userTeam3ObserveSelfAdmission(ctx, t, observer, selfAdmitted, delegationId, serverTag)
 		userTeam3AssertKeyView(ctx, t, world, ben, preApproved, 1, true)
+		// the device that asked while Ben's phone was away
+		var late *sidecart3.T3Sidecar
 		if qualification != nil && qualification.chaos {
 			witnesses := [...]*sidecart3.T3Sidecar{phone, laptops[0], guest}
 			witness := witnesses[qualification.seed%uint64(len(witnesses))]
-			qualification.verifyApproverRestart(ctx, t, world, team, ben, benAdmin, benPhone, observer, enrollAnchor, witness)
+			late = qualification.verifyApproverRestart(ctx, t, world, team, ben, benAdmin, benPhone, observer, enrollAnchor, witness)
 		}
 		if _, err := team.ChangeRole(ctx, ana, ben, bridge.MemberRole_MEMBER_ROLE_MEMBER); err != nil {
 			t.Fatalf("remove Ben's Admin role: %v", err)
@@ -320,6 +327,31 @@ func TestE2eUserTeam3(t *testing.T) {
 			}
 		}
 		userTeam3Addresses(ctx, t, ana, phone, serverDevice, laptops[0], laptops[1], guest, selfAdmitted)
+		names := map[sidecar.Id]string{
+			ana.Sidecar().Identity().SidecarId: userTeam1Ana, benAdminId: "Ben's laptop", phoneIdentity.SidecarId: userTeam3BenPhone,
+		}
+		for _, device := range append([]*sidecart3.T3Sidecar{phone, serverDevice, guest, selfAdmitted}, laptops...) {
+			names[device.Sidecar().Identity().SidecarId] = device.Name
+		}
+		statements := []string{
+			"repo_create(directory) by Ana's laptop",
+			"member_admit by Ana's laptop", "admin_set by Ana's laptop", "sidecar_admit by Ana's laptop",
+			"sidecar_admit by Ana's laptop", "owner_confirm by Ben's laptop",
+			// the phone he scanned and his guest's
+			"sidecar_admit by Ben's phone", "sidecar_admit by Ben's phone",
+			// the pre-approved key's, then the server and the two laptops
+			"delegation by Ben's phone", "sidecar_admit by Ben's laptop", "sidecar_admit by Ben's laptop", "sidecar_admit by Ben's laptop",
+			"sidecar_admit by " + caseDelegationSigner,
+		}
+		if late != nil {
+			names[late.Sidecar().Identity().SidecarId] = late.Name
+			statements = append(statements, "sidecar_admit by Ben's laptop")
+		}
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: observer, deviceNames: names, draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			statements: append(statements, "admin_set by Ana's laptop"),
+		})
+		closing.finish(ctx, t)
 		if qualification != nil {
 			if world.Block(WorldBlockEvs).RunCount() != 1 || world.Block(WorldBlockGkm).RunCount() != 1 {
 				t.Fatal("TEAM-3 unexpectedly restarted a shared hosted block")
@@ -334,7 +366,7 @@ func TestE2eUserTeam3(t *testing.T) {
 func (self *userTeam3Qualification) verifyApproverRestart(ctx context.Context, t testing.TB, world *World, team *WorldTeam,
 	ben *WorldTeamMember, backup *sidecart3.T3Device, primary *userSdkPhone, observer *sidecar.ConfigClient,
 	anchor *sidecar.SidecarEnrollAnchor, witness *sidecart3.T3Sidecar,
-) {
+) *sidecart3.T3Sidecar {
 	t.Helper()
 	witnessId := witness.Sidecar().Identity().SidecarId
 	witnessRow := observer.State().SidecarRow(witnessId)
@@ -433,6 +465,7 @@ func (self *userTeam3Qualification) verifyApproverRestart(ctx context.Context, t
 	userTeam3AssertKeyView(ctx, t, world, ben, key, 1, false)
 	self.verifiedCuts++
 	t.Logf("TEAM-3 approver recovery verified with stable admission for %s", witness.Name)
+	return device
 }
 
 // Confirms the saved tag's actual owner expansion on Ben's verified follower.
@@ -609,6 +642,9 @@ func userTeam3AdmissionItem(t testing.TB, core *sidecar.Sidecar, approvals *sdk.
 				if item.Kind != sdk.SidecarApprovalKindAdmission || item.SidecarId == nil || item.SidecarId.String() != identity.SidecarId.String() || item.SafetyNumber != number {
 					t.Fatalf("the SDK did not show %s's matching safety number", device.Name)
 				}
+				screens := caseCloseRunning.Load().Screens()
+				screens.Showed(userTeam3BenPhone, "the card of "+device.Name, item.Text+"\n"+item.SafetyNumber)
+				screens.Says(userTeam3BenPhone, "the card of "+device.Name, number)
 				return item
 			}
 		}

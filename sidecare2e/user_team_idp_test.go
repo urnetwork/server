@@ -99,10 +99,15 @@ func newUserTeam2StockRun(t *testing.T) *userTeam2StockRun {
 	return run
 }
 
+// Ed's device, as TEAM-2's close names it.
+const userTeam2EdLaptop = "Ed's laptop"
+
 func runUserTeam2HostedIdpLifecycle(t *testing.T, stock *userTeam2StockRun) {
 	t.Setenv("WARP_DOMAIN", userTeamIdpDomain)
+	closing := newCaseClose(t, "TEAM-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
+		settings.CaseClose = closing
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.Domain = userTeamIdpDomain
@@ -277,6 +282,9 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, stock *userTeam2StockRun) {
 		if _, err := edRepo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &read); err != nil || read.String() != body {
 			t.Fatalf("Ed's authorized device could not read the team handbook: %v", err)
 		}
+		closing.Plant(world.T3().Net().Capture(), "a team's file", body)
+		closing.Screens().Showed(userTeam2EdLaptop, "an opened file", read.String())
+		closing.Screens().Says(userTeam2EdLaptop, "an opened file", body)
 
 		// Ana designates her device in the real signed config head. The normal
 		// SCIM signer then consumes the route's removal queue.
@@ -347,6 +355,18 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, stock *userTeam2StockRun) {
 		}
 		t.Log("Verified the IdP subject, signed admission and role, SCIM denial and signed removal, bearer rotation, and reauthentication cutoff.")
 		stock.checkEvs(ctx, t, world, userTeam2ScimRotation, audit, auditorRepo)
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: log,
+			deviceNames: map[sidecar.Id]string{
+				ana.Sidecar().Identity().SidecarId: userTeam1Ana, rileyDevice.Sidecar().Identity().SidecarId: "Riley's laptop", edIdentity.SidecarId: userTeam2EdLaptop,
+			},
+			files: []*caseRepoFile{{repo: repo, path: path, versions: []*caseFileWrite{{deviceName: userTeam1Ana, byteCount: len(body)}}}},
+			statements: []string{
+				"repo_create(directory) by Ana's laptop",
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+			},
+		})
+		closing.finish(ctx, t)
 		if stock != nil {
 			if world.Block(WorldBlockEvs).RunCount() != 1+stock.cuts || world.Block(WorldBlockGkm).RunCount() != 1 {
 				t.Fatal("the hosted block run counts do not match the verified EVS outage count")

@@ -99,10 +99,6 @@ TestE2eUserPay6Sends
 TestE2eUserProg3HostedApprovalStatus
 TestE2eUserRec3HostedInterruptions
 TestE2eUserStore3FormatOff
-TestE2eUserTeam1
-TestE2eUserTeam2
-TestE2eUserTeam3
-TestE2eUserTeam4
 TestE2eUserTier11
 TestE2eUserTier13
 TestE2eUserTier14Open
