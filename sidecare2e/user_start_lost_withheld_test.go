@@ -24,6 +24,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/protocol"
@@ -189,10 +190,11 @@ func (self *userStart4Withholder) cut(answer map[string]json.RawMessage, tip *us
 // that from Ben's phone, which meets no other device of acme's. A hint that slips through makes the phone say at once that
 // something is kept from it. A day after the last device that agreed with it, it alarms again and still writes, under the
 // key the tablet has. After three days it writes nothing more, and evs hears nothing of what he tries. Once the server
-// tells it and Ana's phone agrees, Ben writes again, under the key the tablet never had.
+// tells it and Ana's phone agrees, Ben writes again, under the key the tablet never had. With chaos the answer to the
+// tablet's removal is lost, or the one to Ben's last change.
 func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 	const day = 24 * time.Hour
-	reportUserCase(t, "START-4", userVariantHosted)
+	run := newUserVariantRun(t, "START-4", userVariantHosted)
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "START-4", nil)
 	bensClock := newCaseWorldClock(t, closing).Skewed("ben's phone", 0)
@@ -318,10 +320,13 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 		evsservice.SwitchGateOffForTest(true)
 		defer evsservice.SwitchGateOffForTest(false)
 		lostId := tablet.Sidecar().Identity().SidecarId
+		over := run.Disturb(t, world, 0, 2, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/delta", Count: 1,
+			Match: userAskedBy(ana.Sidecar().Identity().ClientId)})
 		removed, err := team.RevokeDevice(ctx, ana, tablet, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST)
 		if err != nil {
 			t.Fatalf("remove Ana's tablet: %v", err)
 		}
+		over()
 		if _, err := ana.Follower().Client().WaitFor(ctx, removed.GetVersion()); err != nil {
 			t.Fatalf("Ana's laptop does not hold the removal: %v", err)
 		}
@@ -398,9 +403,11 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 			at := core.Status().WitnessedAt
 			return witnessed.Add(3 * day).Before(at), fmt.Errorf("last agreed at %s, before the days at %s", at, witnessed)
 		})
+		over = run.Disturb(t, world, 1, 2, userLostPush(1, repoId))
 		if result := writeUserStart4Plan(ctx, t, benPhone.app, sdkRepo, after); !result.Ok {
 			t.Fatalf("Ben's phone still does not write: %s %s", result.Code, result.Message)
 		}
+		over()
 		if core.GkmHeldKey(repoId, key.Generation()) == nil {
 			t.Fatal("Ben's phone wrote without the key that leaves the tablet out")
 		}
@@ -433,6 +440,7 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 			},
 		})
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 
