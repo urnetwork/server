@@ -282,15 +282,6 @@ func featMoved(migration *sdk.SidecarMigration, repoId *sdk.Id) bool {
 	return false
 }
 
-// What one device wrote of a file, a version each, as the shared close reads it.
-func featVersions(deviceName string, texts ...string) []*caseFileWrite {
-	versions := []*caseFileWrite{}
-	for _, text := range texts {
-		versions = append(versions, &caseFileWrite{deviceName: deviceName, byteCount: len(text)})
-	}
-	return versions
-}
-
 // Admits a phone to a network whose store moved up and opens path in its app, whose reading the shared close goes by.
 func closeFeatPhone(ctx context.Context, t testing.TB, world *userVariantWorld, run *userVariantRun, closing *caseClose, repoId *sdk.Id, path string, text string) *sidecar.Sidecar {
 	t.Helper()

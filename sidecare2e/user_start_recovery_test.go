@@ -26,13 +26,6 @@ import (
 // The log of openUserMailInbox's network: its second device, then the zone's and the mailbox's repos.
 var userRecoveryMailStatements = []string{"sidecar_admit by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop"}
 
-// The code the person wrote down, which no server may learn. They type it with no echo, so no device shows it.
-func (self *caseClose) plantRecoveryCode(words []string) {
-	const kind = "recovery code"
-	self.settings.Privacy.UnshownKindReasons[kind] = "the person types it from paper, and the terminal does not echo it"
-	self.Plant(self.currentCapture(), kind, strings.Join(words, " "))
-}
-
 // Holds the inbox openMail reads to one message of each of subjects.
 func (self *caseClose) inboxMessages(openMail func() (*sidecar.MailClient, error), subjects ...string) {
 	for _, subject := range subjects {
