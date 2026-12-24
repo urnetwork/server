@@ -12,7 +12,9 @@ import (
 	"time"
 
 	clientconnect "github.com/urnetwork/connect"
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/connect/perfvardevice"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -257,8 +259,39 @@ func serveManyNamesPageFiles(listener net.Listener, serverTls *tls.Config) {
 // TestMemoryTargetConcurrentReclaimsGiveWayOnce, and the sdk's
 // TestDeviceLocalFlowOpenerLeavesDnsQuestionsToTheUpgradeMux.
 func TestFullTunH1Sdk32PagesAroundAPageWithManyNames(t *testing.T) {
+	runManyNamesPages(t, nil)
+}
+
+// The same pages with the device in a process of its own (perfvardevice) that
+// has the iOS packet tunnel's Go limit and memory policy, as an iPhone has it.
+// Beside what every page is held to, no page finds the process over its memory
+// limit, where the device drops new names and connections until its memory is
+// back under it. How near a page comes to that limit, and how often the process
+// collects its garbage for it, is in the log.
+func TestFullTunH1Sdk32PagesInADeviceProcessWithIosMemory(t *testing.T) {
+	runManyNamesPages(t, &sdkDeviceProcessConfig{Config: perfvardevice.Config{TransportMode: sdk.TransportModeH1, IosMemory: true}})
+}
+
+// The device's process without a limit: against the pages with the device in
+// the test's process, what the sockets between the two processes add.
+func TestFullTunH1Sdk32PagesInADeviceProcessWithoutAMemoryLimit(t *testing.T) {
+	runManyNamesPages(t, &sdkDeviceProcessConfig{Config: perfvardevice.Config{TransportMode: sdk.TransportModeH1}})
+}
+
+// As TestFullTunH1Sdk32PagesInADeviceProcessWithIosMemory, with the transports
+// most phones have: the device chooses its carrier.
+func TestFullTunAutoSdk32PagesInADeviceProcessWithIosMemory(t *testing.T) {
+	runManyNamesPages(t, &sdkDeviceProcessConfig{Config: perfvardevice.Config{TransportMode: sdk.TransportModeAuto, IosMemory: true}})
+}
+
+// Opens the pages one after the other, on a device in this process or, with a
+// configuration, in one of its own.
+func runManyNamesPages(t *testing.T, processConfig *sdkDeviceProcessConfig) {
 	if testing.Short() {
 		t.Skip("full native page fixture requires TestEnv services")
+	}
+	if processConfig != nil {
+		processConfig.program = buildSdkDeviceProgram(t)
 	}
 	pages := []manyNamesPage{
 		{label: "ordinary", nameCount: 8},
@@ -281,7 +314,7 @@ func TestFullTunH1Sdk32PagesAroundAPageWithManyNames(t *testing.T) {
 	providerProfile.Reverse = providerProfile.Forward
 	environment := &server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}
 	environment.Run(t, func(t testing.TB) {
-		fixture, err := newSyntheticFastNativeFixture(t, 32*1024*1024, profile, providerProfile)
+		fixture, err := newSyntheticFastNativeFixtureWithDeviceProcess(t, 32*1024*1024, profile, providerProfile, t.Cleanup, processConfig)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -318,7 +351,22 @@ func TestFullTunH1Sdk32PagesAroundAPageWithManyNames(t *testing.T) {
 				t.Errorf("page %d (%s): %v", pageIndex, page.label, err)
 				continue
 			}
-			usage := fixture.device.MemoryUsed()
+			var rootUsedByteCount, rootBudgetByteCount int64
+			if fixture.device != nil {
+				usage := fixture.device.MemoryUsed()
+				rootUsedByteCount, rootBudgetByteCount = usage.TransferRootUsedByteCount, usage.TransferRootBudgetByteCount
+			} else {
+				report, err := fixture.deviceProcess.report()
+				if err != nil {
+					t.Fatalf("page %d (%s): %v", pageIndex, page.label, err)
+				}
+				rootUsedByteCount, rootBudgetByteCount = report.RootUsedByteCount, report.RootBudgetByteCount
+				t.Logf("page %2d %-11s the device's process: heap and stacks %.1f MiB at most, Go total %.1f MiB at most, %d collections, %d packets refused",
+					pageIndex, page.label, sdkDeviceProcessMib(report.HighestByteCount), sdkDeviceProcessMib(report.HighestGoTotalByteCount), report.CollectionCount, report.RefusedPacketCount)
+				if 0 < len(report.MemoryDropLines) {
+					t.Errorf("page %d (%s): the device dropped new names and connections for its memory: %q", pageIndex, page.label, report.MemoryDropLines)
+				}
+			}
 			for typeIndex, times := range result.questionTimes {
 				if 0 < len(times) {
 					t.Logf("page %2d %-11s type %d: min %d median %d max %d ms", pageIndex, page.label, typeIndex, times[0].Milliseconds(), times[len(times)/2].Milliseconds(), times[len(times)-1].Milliseconds())
@@ -328,7 +376,7 @@ func TestFullTunH1Sdk32PagesAroundAPageWithManyNames(t *testing.T) {
 				pageIndex, page.label, result.firstByte.Milliseconds(), result.lookup.Milliseconds(), result.connect.Milliseconds(), result.secure.Milliseconds(), result.request.Milliseconds(),
 				len(result.nameTimes), result.nameTimes[len(result.nameTimes)/2].Milliseconds(), result.nameTimes[len(result.nameTimes)*9/10].Milliseconds(), result.nameTimes[len(result.nameTimes)-1].Milliseconds(),
 				result.askedAgainCount, result.unansweredCount, result.unfetchedCount, result.loaded.Milliseconds(),
-				usage.TransferRootUsedByteCount/1024, usage.TransferRootBudgetByteCount/1024)
+				rootUsedByteCount/1024, rootBudgetByteCount/1024)
 			slowestNameTime := result.nameTimes[len(result.nameTimes)-1]
 			if 0 < result.unansweredCount || 0 < result.unfetchedCount {
 				t.Errorf("page %d (%s): %d questions had no answer and %d files did not come", pageIndex, page.label, result.unansweredCount, result.unfetchedCount)

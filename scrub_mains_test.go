@@ -85,6 +85,7 @@ func unscrubbedMains() map[string]string {
 		"connect/connectgen":                                    mainReasonBuild,
 		"onboarding/gencountry":                                 mainReasonBuild,
 		"connect/perfvar/flightgate":                            mainReasonHarness,
+		"connect/perfvardevice/program":                         mainReasonHarness,
 		"proxy/cmd/acceptance-main":                             mainReasonHarness,
 	}
 }
