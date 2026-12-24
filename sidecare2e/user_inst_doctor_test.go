@@ -67,6 +67,7 @@ func runUserDoc(t *testing.T, test *userDocCase) {
 		privacy := newUserVariantPrivacy(tb)
 		world := &userDocWorld{userOffWorld: newUserOffWorld(t, tb, kit, release, DefaultUserVariantSettings(variant)),
 			closing: closing, privacy: privacy, names: map[sidecar.Id]string{}}
+		world.run = run
 		list, err := sidecar.SidecarHostListV1()
 		if err != nil {
 			tb.Fatal(err)
@@ -316,6 +317,7 @@ func TestE2eUserInst21(t *testing.T) {
 			on.Do(ctx, t, 0, ur, "--version")
 		}
 		on.At(ctx, t, 0, []string{"sudo", "apt-get", "remove", "ur"}, userOffAnswer{"[Y/n] ", "y"})
+		on.DoctorWithoutHost(ctx, t, world.run)
 		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 0))
 		on.AwaitListed(ctx, t, true)
 		on.RequireLive(t)
