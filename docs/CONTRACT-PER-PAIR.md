@@ -149,6 +149,48 @@ LTE), but it loses no time. Over poor LTE, a 4×32 KiB transfer under the hold s
 transfer resends than without it (about 200 against 140 over 16 rounds) with the same median
 time (§7).
 
+### 2.3 Tried and not taken: sending before a new lane has its contract
+
+A data lane that opens after the hold sends nothing until it has its own contract, a round trip
+to the platform. Lane zero has a contract all that time. On 2026-12-24 four forms were built in
+which lane zero carries a new lane's first messages. All were measured against connect 15ae3fb65
+in its simulated client-provider pair, with the same seeds. None was taken, because each made
+something else later:
+
+| Lane zero carries | What it gained | Why it was not taken |
+|---|---|---|
+| all that a flow sends, until its first pause | 8 to 128 KiB on a kept connection, sent as TCP does, without loss: no row later | 8 requests of 1 KiB sent as an upload of 512 KiB starts after a pause: median +80 % and slowest tenth +38 % on poor LTE, +133 % and +126 % on the very poor link |
+| up to 16 KiB of a flow at once | first 8 KiB after a pause: -24 to -91 % | 40 KiB on a kept connection after a pause: +99 % (540 to 1077 ms) |
+| up to 8 KiB of a flow at once | the same | the same 40 KiB: +45 % (540 to 782 ms) |
+| only a TCP connection's SYN | requests on new connections: median 61 ms and slowest tenth 82 ms sooner in the middle one of 48 rows | many new connections at once on a path with loss, below |
+
+The 40 KiB were sent over a path of 300 ms with a contract after 50 ms, from a source that sends
+like TCP.
+
+With the last form all SYNs share lane zero. A lost one holds those behind it until it is sent
+again; on their own lanes they are spread over up to eight. Two rows of new connections failed
+(300 ms path, contract after 50 ms, 64 seeds, time until each request arrives, main then new):
+
+| Row | Median | Slowest tenth | Mean |
+|---|---|---|---|
+| 32 connections at once, 3 % loss | 839 to 1056 ms (+26 %) | 1434 to 1383 ms (-4 %) | 1013 to 1022 ms (+1 %) |
+| 8 connections at once, 1 % loss | 817 to 765 ms (-6 %) | 820 to 1054 ms (+29 %) | 906 to 850 ms (-6 %) |
+
+The first was the same in both halves of the seeds; the second failed in one half only.
+
+**What a later attempt has to pass:** both rows above, the 8 requests beside the upload, and the
+40 KiB on a kept connection. Beyond the figures, tests of the SYN form showed what it has to keep:
+
+- **The order of a connection's packets.** A repeated SYN and a reset follow the SYN on the lane
+  that carried it, and what comes back is delivered in the order it was sent.
+- **The first request waits for the lane's contract, wherever the SYN went.** An answer to the
+  SYN alone does not make the connection ready: with two exits to choose from and one contract
+  0.5 s late, the median first request came after 572 ms instead of 297 ms on main, and after
+  237 ms when the answer counted only once the lane had its contract.
+- **Other flows on the same lane.** A kept connection does not wait for another one's SYN.
+- **A lane zero that is still in use.** After minutes of silence the receiver may have to ask for
+  lane zero's contract again, and a SYN there can then arrive later than on its own lane.
+
 ## 3. Billing, escrow and closes stay identical
 
 - **One contract, one sender sequence, one receiver sequence**, as before. A contract never
