@@ -10,7 +10,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
-	"fmt"
 	"net"
 	"slices"
 	"strings"
@@ -83,10 +82,10 @@ func (self *userEncTablet) signIn(ctx context.Context, dial sidecar.SshDeviceDia
 }
 
 // Asks the tablet's ur, as its person's screen does.
-func (self *userEncTablet) ask(ctx context.Context, t testing.TB, operation, harness, view string, body any) (*sidecar.HarnessRemoteReply, error) {
+func (self *userEncTablet) ask(ctx context.Context, t testing.TB, operation, harness string, body any) (*sidecar.HarnessRemoteReply, error) {
 	t.Helper()
 	params := &sidecar.HarnessRemoteParams{
-		Network: self.device.Sidecar().Identity().NetworkId.String(), Operation: operation, Harness: harness, View: view,
+		Network: self.device.Sidecar().Identity().NetworkId.String(), Operation: operation, Harness: harness,
 	}
 	if body != nil {
 		var err error
@@ -95,32 +94,6 @@ func (self *userEncTablet) ask(ctx context.Context, t testing.TB, operation, har
 		}
 	}
 	return self.control.Call(ctx, params)
-}
-
-// Opens a terminal in the enclave and answers what it wrote until its shell ended.
-func (self *userEncTablet) shell(ctx context.Context, t testing.TB, name, typed string) string {
-	t.Helper()
-	shown, err := self.ask(ctx, t, "ssh_preview", "", "", map[string]any{"host": name, "user": "agent", "cols": 100, "rows": 40})
-	if err != nil || shown.SshReview == nil {
-		t.Fatalf("review a terminal in %s: %+v, %v", name, shown, err)
-	}
-	opened, err := self.ask(ctx, t, "ssh_open", "", "", &sidecar.HarnessRemoteKeyConfirmation{Reference: shown.SshReview.Reference, Confirmed: true})
-	if err != nil {
-		t.Fatalf("open a terminal in %s: %v", name, err)
-	}
-	if _, err := self.ask(ctx, t, "ssh_write", "", opened.View, map[string][]byte{"data": []byte(typed)}); err != nil {
-		t.Fatalf("type in the terminal: %v", err)
-	}
-	output := strings.Builder{}
-	awaitPassiveVaultT3(t, ctx, "the terminal's shell to end", func(step context.Context) (bool, error) {
-		read, err := self.ask(step, t, "ssh_read", "", opened.View, nil)
-		if err != nil || read.SshEvent == nil {
-			return false, err
-		}
-		output.Write(read.SshEvent.Data)
-		return read.SshEvent.Exit != nil, nil
-	})
-	return output.String()
 }
 
 // See INTEGRATION.md, ENC-3. The Team's policy lets a member's own devices into their enclave, and the rule every
@@ -136,19 +109,22 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 		const name, agentName = "saffron-bench", "builder"
 		world.public.expectImportWindows(closing)
 		team, dana := mate.team, world.network.MemberId()
-		room, _ := world.create(ctx, t, name, false)
+		client := world.registerAgents(ctx, t)
+		room, _ := world.create(ctx, t, name, false, "--egress=auto")
 		world.expectRoomEnds(closing, room)
+		world.openEdge(ctx, t, room)
 		world.requireHostKey(ctx, t, room)
 		guest := room.room.guest.Sidecar()
 		startAttachAgent(ctx, t, guest, room.model.ScriptedModel, sidecar.HarnessProfileEnclave, agentName)
+		world.awaitEnclaveAgent(ctx, t, client, room, agentName)
 
 		// her desk serves her own devices beside it
 		par15RegisterSsh(t, ctx, world.desk.core)
 		desk := newUserBot5Link(ctx, t, world.desk.core)
 
 		// Ben, an Admin, admits his own tablet as one of Dana's. Each of her devices warns her of it.
-		if err := closing.Surprises().Expect("Dana's desk and phone warn of a device under her name that none of hers signed (DESIGN.md 5.6)",
-			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventAdmissionAlarm)+`\b`, 2, 2); err != nil {
+		if err := closing.Surprises().Expect("Dana's desk and phone warn, and any other device of hers, of a device under her name that none of hers signed (DESIGN.md 5.6)",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventAdmissionAlarm)+`\b`, 2, 4); err != nil {
 			t.Fatal(err)
 		}
 		enrolled, err := team.EnrollMemberDevices(ctx, mate.ben, 1, "ben-tablet")
@@ -188,15 +164,15 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 				return err
 			},
 			manage: func() error {
-				_, err := tablet.ask(ctx, t, "manage", "enclave:"+name, "", struct{}{})
+				_, err := tablet.ask(ctx, t, "manage", "enclave:"+name, struct{}{})
 				return err
 			},
 			"her desk's agents": func() error {
-				_, err := tablet.ask(ctx, t, "manage", "device:"+world.desk.core.Identity().SidecarId.String(), "", struct{}{})
+				_, err := tablet.ask(ctx, t, "manage", "device:"+world.desk.core.Identity().SidecarId.String(), struct{}{})
 				return err
 			},
 			terminal: func() error {
-				_, err := tablet.ask(ctx, t, "ssh_preview", "", "", map[string]any{"host": name, "user": "agent", "cols": 100, "rows": 40})
+				_, err := tablet.ask(ctx, t, "ssh_preview", "", map[string]any{"host": name, "user": "agent", "cols": 100, "rows": 40})
 				return err
 			},
 		}
@@ -242,24 +218,22 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 		}
 		awaitPassiveVaultT3(t, ctx, "Dana's consent at the tablet", func(context.Context) (bool, error) { return consented(core), nil })
 
-		// The same tablet now does what it was refused, by its own key.
+		// The same tablet, its ur open and its own key registered, now does what it was refused.
+		tower := openUserToolDesk(ctx, t, world.World, tablet.device, world.desk.cli.executable)
+		openUserEncCommands(t, tower)
 		par15RegisterSsh(t, ctx, core)
-		listed, err := core.RemoteHarnessSnapshot(ctx, name, true)
-		shows := func(agents []sidecar.HarnessManageAgent) bool {
-			return slices.ContainsFunc(agents, func(agent sidecar.HarnessManageAgent) bool { return agent.Name == agentName })
+		if listed := tower.mustRun(ctx, "harness", "ls", "--enclave="+name, "--live"); !strings.Contains(listed, agentName) {
+			t.Errorf("the tablet lists Dana's enclave as\n%s\nrelayed %s", listed, tablet.relay.told())
 		}
-		if err != nil || !slices.ContainsFunc(listed.Harnesses, func(row *sidecar.RemoteHarnessListEntry) bool { return row.Live && shows(row.Agents) }) {
-			t.Errorf("the tablet lists Dana's enclave as %+v, %v, relayed %s", listed, err, tablet.relay.told())
-		}
-		managed, err := tablet.ask(ctx, t, "manage", "enclave:"+name, "", struct{}{})
-		if err != nil || !shows(managed.Agents) {
+		managed, err := tablet.ask(ctx, t, "manage", "enclave:"+name, struct{}{})
+		if err != nil || !slices.ContainsFunc(managed.Agents, func(agent sidecar.HarnessManageAgent) bool { return agent.Name == agentName }) {
 			t.Fatalf("the tablet manages Dana's enclave: %+v, %v, relayed %s", managed, err, tablet.relay.told())
 		}
-		output := tablet.shell(ctx, t, name, "echo orchid-$((40+2))\nexit\n")
-		if !strings.Contains(output, "orchid-42") {
-			t.Errorf("the tablet's terminal in Dana's enclave wrote %q", output)
+		command := tower.cli.converse(ctx, []userFlAnswer{userScope4Connect()}, "ssh", name, "echo orchid-$((40+2))")
+		if command.err != nil || !strings.Contains(command.output, "orchid-42") {
+			t.Errorf("the tablet's command in Dana's enclave: %v\n%s", command.err, command.output)
 		}
-		userEncShowed(closing, "tablet", "ur ssh", fmt.Sprintf("%s: %s", name, output), map[string]string{"enclave's name": name})
+		userEncShowed(closing, "tablet", "ur ssh", command.output, map[string]string{"enclave's name": name})
 		world.finishClose(ctx, t, closing, room)
 		qualification.Complete()
 	})

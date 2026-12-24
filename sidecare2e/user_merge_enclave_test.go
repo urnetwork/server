@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -66,6 +67,9 @@ func (self *merge16Mate) open(ctx context.Context, t testing.TB, world *computeL
 	if self.adminOf != "" {
 		if _, err := team.SetAdmins(ctx, owner, []*WorldTeamMember{self.ben}); err != nil {
 			t.Fatalf("make Ben an Admin: %v", err)
+		}
+		if err := team.AwaitServerRole(ctx, self.ben, model.NetworkMemberRoleAdmin); err != nil {
+			t.Fatal(err)
 		}
 	}
 	world.awaitApiProjection(ctx, owner)
