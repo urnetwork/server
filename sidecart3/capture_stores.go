@@ -28,6 +28,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"iter"
@@ -200,7 +201,8 @@ func CaptureStoreRows(ctx context.Context, capture *sidecartest.PrivacyCapture, 
 	return report, nil
 }
 
-// Every object of every cluster, each an item that streams its key, metadata and body.
+// Every object of every cluster, each an item that streams its key, metadata and body. One gone since the listing is its
+// key alone, as a Redis key gone since the SCAN is.
 func captureObjects(ctx context.Context, blobs sidecar.BlobStore, settings *CaptureStoresSettings, report *CaptureStoresReport) []*sidecartest.PrivacyItem {
 	items := []*sidecartest.PrivacyItem{}
 	clusters := []sidecar.BlobCluster{}
@@ -246,6 +248,12 @@ func captureObjectItem(ctx context.Context, cluster sidecar.BlobCluster, key str
 		Name:  "object " + cluster.ClusterId() + " " + key,
 		Open: func() (io.ReadCloser, error) {
 			object, err := cluster.Get(ctx, key)
+			if errors.Is(err, sidecar.ErrBlobNotFound) {
+				if _, headErr := cluster.Head(ctx, key); errors.Is(headErr, sidecar.ErrBlobNotFound) {
+					// a block deleted it since the listing, as an index page a newer one replaces
+					return io.NopCloser(strings.NewReader(key)), nil
+				}
+			}
 			if err != nil {
 				report.failed(fmt.Errorf("reading %s on %s: %w", key, cluster.ClusterId(), err))
 				// the key alone, which is data too
