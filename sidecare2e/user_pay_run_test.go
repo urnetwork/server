@@ -61,8 +61,16 @@ func (self *userPayRun) at(checkpoint int, fault func()) {
 // Stops the named block and starts it again on the same stores, as a deploy does.
 func (self *computeLedgerWorld) restartBlock(name string) {
 	self.t.Helper()
+	block := self.Block(name)
+	if block == nil {
+		self.t.Fatalf("the world runs no %s to restart", name)
+	}
+	runs := block.RunCount()
 	if err := self.Restart(name); err != nil {
 		self.t.Fatalf("restart %s: %v", name, err)
+	}
+	if block.RunCount() != runs+1 {
+		self.t.Fatalf("%s runs for the %d. time after its restart, not the %d.", name, block.RunCount(), runs+1)
 	}
 }
 

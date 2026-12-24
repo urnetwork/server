@@ -182,6 +182,53 @@ func TestMemberRemoveDeniesAtOnce(t *testing.T) {
 	})
 }
 
+// A team that requires its IdP keeps the one Owner who has signed in through it, against its own leave and another
+// Owner's removal; an Owner who never did is removed, and the other too once a second one has signed in there.
+func TestMemberRemoveKeepsTheLastOwnerThroughTheRequiredIdp(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newMemberRemoveFixture(t, "remove-idp")
+		linked := self.members[model.NetworkMemberRoleOwner]
+		unlinked, second := self.addMember(t, model.NetworkMemberRoleOwner), self.addMember(t, model.NetworkMemberRoleOwner)
+		idpId := server.NewId()
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				self.ctx,
+				`INSERT INTO network_idp (idp_id, network_id, issuer, client_id, client_auth) VALUES ($1, $2, $3, $4, $5)`,
+				idpId, self.teamNetworkId, "https://idp.example", "synthetic-client", model.NetworkIdpClientAuthPrivateKeyJwt,
+			))
+			server.Raise(model.LinkIdpIdentityInTx(self.ctx, tx, idpId, "synthetic-linked-subject", linked.UserId))
+			server.RaisePgResult(tx.Exec(self.ctx, `UPDATE network_team SET sso_required = true WHERE network_id = $1`, self.teamNetworkId))
+		})
+		secondMemberId := second.MemberId
+		secondSession := session.Testing_CreateClientSession(self.ctx, &session.ByJwt{
+			NetworkId: self.teamNetworkId, UserId: second.UserId, NetworkName: "remove-idp", MemberId: &secondMemberId,
+		})
+		remove := func(memberId server.Id, clientSession *session.ClientSession, want string) {
+			t.Helper()
+			answer, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: memberId}, clientSession)
+			if err != nil {
+				t.Fatal(err)
+			}
+			message := ""
+			if answer.Error != nil {
+				message = answer.Error.Message
+			}
+			if message != want || (model.GetNetworkMember(self.ctx, memberId) != nil) != (want != "") {
+				t.Fatalf("the removal answered %q, want %q", message, want)
+			}
+		}
+
+		remove(linked.MemberId, self.sessions[model.NetworkMemberRoleOwner], networkMemberRemoveLastIdpMessage)
+		remove(linked.MemberId, secondSession, networkMemberRemoveLastIdpMessage)
+		remove(unlinked.MemberId, secondSession, "")
+		if err := model.LinkIdpIdentity(self.ctx, idpId, "synthetic-second-subject", second.UserId); err != nil {
+			t.Fatal(err)
+		}
+		remove(linked.MemberId, secondSession, "")
+		remove(second.MemberId, secondSession, networkMemberRemoveLastOwnerMessage)
+	})
+}
+
 // An AdminSet member is removed only by an Owner, its answer naming k of n; the team's last Owner never.
 func TestMemberRemoveOfTheAdminSet(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {

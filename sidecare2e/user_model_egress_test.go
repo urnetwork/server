@@ -95,7 +95,7 @@ func TestE2eUserModel9(t *testing.T) {
 				}
 			},
 		})
-	})
+	}, closing.join)
 }
 
 // The whole of MODEL-9 on one store.
@@ -330,7 +330,7 @@ func TestE2eUserModel9Page(t *testing.T) {
 		closing.plant(userModelTold, userModel7Answer)
 		plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {"Connect your chatgpt plan?", userModel7Answer, "auto:ca"}})
 		qualification.complete()
-	})
+	}, closing.join)
 }
 
 // One laptop holds two of Dana's networks. Each keeps its own choice.
@@ -381,5 +381,5 @@ func TestE2eUserModel9TwoNetworks(t *testing.T) {
 		closing.plant(userModelTold, directFixtureAnswer)
 		plans.finishClose(ctx, t, map[[2]string][]string{{laptop, userModelTerminalView}: {directFixtureAnswer, "auto:ca"}})
 		qualification.complete()
-	})
+	}, closing.join)
 }

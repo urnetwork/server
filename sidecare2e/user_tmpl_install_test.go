@@ -504,6 +504,7 @@ func TestE2eUserTmpl2Install(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ur program new filed nothing: %s", output)
 		}
+		qualification.checkpoint(t, world.World)
 		world.allow(ctx, t, world.card(ctx, t, approvalId, jobs, "Guardrails"))
 		requireTmplInstallSays(t, "ur program new", world.laptop.confirm(t, ctx, question, "y", command...), "First run waiting for review. Nothing pushed.")
 
@@ -524,7 +525,6 @@ func TestE2eUserTmpl2Install(t *testing.T) {
 		}
 
 		refuseTmplInstallAgent(ctx, t, world, jobs)
-		qualification.checkpoint(t, world.World)
 		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, 3), map[string]string{"source": tmplInstallCanary, "repository": tmplInstallApi, "finding": "is not checked", "branch": "ur/guardrails/install"})
 		qualification.finish(t)
 	})
@@ -638,8 +638,8 @@ func TestE2eUserTmpl4Refusals(t *testing.T) {
 			}
 			agents[name] = world.installAgent(repositories[i], "guardrails", runs...)
 		}
-		qualification.checkpoint(t, world.World)
 		for week := range 2 {
+			qualification.checkpoint(t, world.World)
 			world.installMonday(ctx, t, repositories, (week+1)*len(names))
 			for i, name := range names {
 				attempts := guarded[name].weeks[week]
@@ -658,7 +658,6 @@ func TestE2eUserTmpl4Refusals(t *testing.T) {
 				}
 			}
 		}
-		qualification.checkpoint(t, world.World)
 		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, len(names)), map[string]string{"source": tmplInstallCanary, "repository": "acme/pipeline", "refusal": "your change adds", "test": "test_order_FAILS"})
 		qualification.finish(t)
 	})
@@ -695,8 +694,8 @@ func TestE2eUserTmpl5Limit(t *testing.T) {
 				tree["internal/store/notes.go"] = "package store\n" + strings.Repeat("\n// A line nobody asked for.\n", 200)
 			}, repair(20),
 		})
-		qualification.checkpoint(t, world.World)
 		for week, reason := range []string{"fix between one and twenty findings", "refused: more than 400 changed lines"} {
+			qualification.checkpoint(t, world.World)
 			world.installMonday(ctx, t, []string{tmplInstallApi}, week+1)
 			review := world.installKept(ctx, t, fmt.Sprintf("run %d", week+1), guardrails.Schedule, week+1)
 			told := agent.last(t, 2)
@@ -715,7 +714,6 @@ func TestE2eUserTmpl5Limit(t *testing.T) {
 		}
 		world.awaitOutcome(ctx, t, guardrails.Program, sidecar.ProgramScheduleCompleted)
 		requireTmplInstallSays(t, "ur program checks", world.laptop.run(t, ctx, "program", "checks", "guardrails"), "Go/golangci-lint/errcheck  findings  20 fixed, 40 left")
-		qualification.checkpoint(t, world.World)
 		world.closes(ctx, t, 0, tmplApproved, map[string]string{"source": tmplInstallCanary, "repository": tmplInstallApi, "finding": "is not checked", "file": "internal/store/part0.go"})
 		qualification.finish(t)
 	})

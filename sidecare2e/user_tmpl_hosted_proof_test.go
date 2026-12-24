@@ -31,8 +31,8 @@ func tmplHostedWrites(name, text string) string {
 }
 
 // Runs the repository's Monday over the agent's two attempts, the first of which the run refuses with the words refused,
-// and answers what the second one delivered after Dana's tap.
-func (self *tmplHostedWorld) proves(ctx context.Context, t testing.TB, installed *sidecar.ProgramTemplateResult, repository, line string, commands [2]string, refused string) (*sidecar.ProgramTemplateRunResult, *sidecar.ProgramTemplateRunDelivery) {
+// and answers what the second one delivered after Dana's tap. beforeYes runs while her phone holds the question.
+func (self *tmplHostedWorld) proves(ctx context.Context, t testing.TB, installed *sidecar.ProgramTemplateResult, repository, line string, commands [2]string, refused string, beforeYes func()) (*sidecar.ProgramTemplateRunResult, *sidecar.ProgramTemplateRunDelivery) {
 	t.Helper()
 	asked := len(self.model.Calls())
 	turns := tmplAgentAttempt(t, tmplAgentFirst, "first", commands[0], "The first try is in.")
@@ -50,6 +50,7 @@ func (self *tmplHostedWorld) proves(ctx context.Context, t testing.TB, installed
 	if told := tmplAgentTold(calls[2]); !strings.Contains(told, refused) {
 		t.Fatalf("the second attempt was not told %q:\n%s", refused, told)
 	}
+	beforeYes()
 	self.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
 	if outcome, words := self.installEnd(ctx, t, installed.Schedule, 2); outcome != sidecar.ProgramScheduleCompleted {
 		t.Fatalf("Monday's run ended %s: %s", outcome, words)
@@ -82,7 +83,8 @@ func TestE2eUserTmpl12Own(t *testing.T) {
 		blind := "\nfunc TestLimit01Edge(t *testing.T) {\n\tif Limit01(0) {\n\t\tt.Fatal(\"0 is over the limit\")\n\t}\n}\n"
 		edges := head + tmpl12Test(0, "") + tmpl12Test(1, "")
 		run, fixes := world.proves(ctx, t, installed, repository, "Open pull request: Mutation testing, 2 fixes in "+repository,
-			[2]string{tmplHostedWrites(added, head+tmpl12Test(0, "")+blind), tmplHostedWrites(added, edges)}, "new test api.example/api/TestLimit01Edge has no mutant it fails on")
+			[2]string{tmplHostedWrites(added, head+tmpl12Test(0, "")+blind), tmplHostedWrites(added, edges)}, "new test api.example/api/TestLimit01Edge has no mutant it fails on",
+			func() { qualification.checkpoint(t, world.World) })
 		if run.Fixed != 2 || run.Left != 0 || run.Score == nil || run.Score.Killed != 2 || run.Score.Covered != 2 {
 			t.Fatalf("Monday came to %+v with the score %+v", run, run.Score)
 		}
@@ -94,7 +96,6 @@ func TestE2eUserTmpl12Own(t *testing.T) {
 		for i, name := range []string{"TestLimit00Edge", "TestLimit01Edge"} {
 			requireTmplInstallSays(t, "the tests' pull request", world.body(t, repository, fixes), name+": passes 5 runs on the unchanged code and fails on CONDITIONALS_BOUNDARY at "+tmpl12Place(i))
 		}
-		qualification.checkpoint(t, world.World)
 		world.closes(ctx, t, 5, slices.Concat(tmplApproved, progApproval(tmplChecksRunner)), map[string]string{"source": "func Limit01(n int) bool", "test": "TestLimit01Edge", "words": "The second try is in."})
 		qualification.finish(t)
 	})
@@ -118,13 +119,12 @@ func TestE2eUserTmpl13Own(t *testing.T) {
 		run, fix := world.proves(ctx, t, installed, repository, "Open pull request: Property tests and fuzzing, 1 fix in "+repository, [2]string{
 			tmplHostedWrites(tmpl13File, tmpl13Property("", "words and \",\" not in \"\".join(words)")+old),
 			tmplHostedWrites(tmpl13File, fixed) + tmplHostedWrites("pipeline/encode.py", tmpl13Fixed),
-		}, "invalid property or missing regression: tests.test_encode/test_round_trip: it discarded 50 of 100 inputs, and fewer than one in ten may be")
+		}, "invalid property or missing regression: tests.test_encode/test_round_trip: it discarded 50 of 100 inputs, and fewer than one in ten may be", func() { qualification.checkpoint(t, world.World) })
 		world.delivers(repository, "Property tests and fuzzing: 1 fix")
 		if changed := world.delivered(ctx, t, repository, fix); !maps.Equal(changed, map[string]string{"pipeline/encode.py": tmpl13Fixed, tmpl13File: fixed}) {
 			t.Fatalf("the property's pull request changes %q in %+v", changed, run)
 		}
 		requireTmplInstallSays(t, "the property's pull request", world.body(t, repository, fix), "test_round_trip", "- `pipeline/encode.py`")
-		qualification.checkpoint(t, world.World)
 		world.closes(ctx, t, 5, slices.Concat(tmplApproved, progApproval(tmplChecksRunner)), map[string]string{"source": "from pipeline.encode import", "property": "test_round_trip", "words": "The second try is in."})
 		qualification.finish(t)
 	})
