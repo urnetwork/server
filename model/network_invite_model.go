@@ -16,14 +16,27 @@ package model
 //	         invite with none. New invites owe the network authority notice and
 //	         an admin event
 //	accept   POST /network/member-invite-accept {invite_bearer}, the invitee's
-//	         network credential, never a client's, an API key or an admin
-//	         token: one of the person's verified emails is the invite's, the
-//	         invite is unexpired, and the person holds no membership of the
-//	         team. The membership starts as member: roles are signed in the
-//	         config repo and mirrored from it, never set from a request
-//	         (TEAM-M6-03), so the invite's role is answered for the device that
-//	         admits the person's first device, which signs it. The invite is
-//	         spent in the same transaction, and owes an admin event
+//	         network credential, never a client's or an API key: one of the
+//	         person's verified emails is the invite's, the invite is unexpired,
+//	         and the person holds no membership of the team. The membership
+//	         starts as member: roles are signed in the config repo and mirrored
+//	         from it, never set from a request (TEAM-M6-03), so the invite's
+//	         role is answered for the device that admits the person's first
+//	         device, which signs it. The invite is spent in the same
+//	         transaction, and owes an admin event
+//	         `ur login --invite` accepts with a one-command admin token that the
+//	         person consented to for this one invite: {invite_id,
+//	         bearer_sha256}, which the consent page shows, and the bearer in the
+//	         X-UR-Invite-Bearer header, which nothing here logs. Its answer adds
+//	         an auth key the person's own device enrolls with: untagged, one use,
+//	         five minutes. A replay of the token answers without the key
+//	again    a spent invite stays, without its email, until its own end. The
+//	         person who accepted it is answered the same membership while it
+//	         lives, with another key for another token, AcceptKeyLimit keys an
+//	         invite; anyone else, and a person removed since, finds no invite
+//	wait     where every seat the team pays for is taken the person joins and
+//	         waits (team_seat_model.go): waiting_for_seat, and no key. The same
+//	         command run again gives one once they have a seat
 //	switch   POST /auth/network-switch {network_id} (network_invite_controller.go)
 //
 // A refusal never repeats the bearer or the invite's email. A device's join is
@@ -35,11 +48,13 @@ package model
 // Nothing here reads or writes network_invite unless the binary links MG6.
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base32"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,11 +72,19 @@ type NetworkInviteSettings struct {
 	// The longest an invite lives, in days: 30 (§7.5's expire_days <= 30). An
 	// invite lives at least one day.
 	MaxExpireDays int
+	// The auth keys one invite gives the person who accepted it with ur-cli: a
+	// key lives five minutes and enrolls one device, so a lost answer or a slow
+	// enrollment asks again.
+	AcceptKeyLimit int
+	// How long such a key lives, ur-cli's longest (oauth's MaxAuthKeyDuration).
+	AcceptKeyLifetime time.Duration
 }
 
 func DefaultNetworkInviteSettings() *NetworkInviteSettings {
 	return &NetworkInviteSettings{
-		MaxExpireDays: 30,
+		MaxExpireDays:     30,
+		AcceptKeyLimit:    5,
+		AcceptKeyLifetime: 5 * time.Minute,
 	}
 }
 
@@ -74,6 +97,9 @@ const (
 )
 
 var networkInviteEncoding = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
+
+// The header `ur login --invite` sends the bearer in, on the accept alone.
+const NetworkInviteBearerHeader = "X-UR-Invite-Bearer"
 
 // The admin event words of invitations.
 const (
@@ -88,6 +114,7 @@ const networkInviteAdminScope = "all"
 // Refusals, fixed text that names neither the bearer nor the email.
 const (
 	networkInviteRefusedMessage       = "Only the team's Owners and Admins may invite members."
+	networkInviteOtherNetworkMessage  = "You are signed in to another network than the one this invite is for."
 	networkInviteEmailMessage         = "The invite needs an email address."
 	networkInviteRoleMessage          = "The invite needs one of the seven member roles."
 	networkInviteInvalidMessage       = "The invite is not valid."
@@ -95,12 +122,33 @@ const (
 	networkInviteOtherEmailMessage    = "The invite is for another email address."
 	networkInviteAlreadyMemberMessage = "You are already a member of this team."
 	networkInviteCredentialMessage    = "An invite is accepted with a person's own sign-in."
+	networkInviteCommandMessage       = "The command names one invite and the SHA-256 of its bearer."
+	networkInviteKeysUsedMessage      = "This invite has given all the keys it may. Ask for a new invite."
 )
 
 func init() {
 	// a one-command admin token reaches the route, and its use is spent in the
 	// invite's transaction (session.RegisterAdminCommandRoute)
 	session.RegisterAdminCommandRoute(http.MethodPost, "/network/member-invite")
+	session.RegisterAdminCommandRouteWithBodyCheck(http.MethodPost, "/network/member-invite-accept", checkNetworkInviteAcceptCommand)
+}
+
+// The body a person consents to for `ur login --invite`: the invite and its
+// bearer's hash and nothing else, so no bearer reaches the browser or the page.
+func checkNetworkInviteAcceptCommand(body []byte) error {
+	command := &struct {
+		InviteId     *server.Id `json:"invite_id"`
+		BearerSha256 string     `json:"bearer_sha256"`
+	}{}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(command); err != nil || command.InviteId == nil {
+		return errors.New(networkInviteCommandMessage)
+	}
+	if hash, err := hex.DecodeString(command.BearerSha256); err != nil || len(hash) != sha256.Size || hex.EncodeToString(hash) != command.BearerSha256 {
+		return errors.New(networkInviteCommandMessage)
+	}
+	return nil
 }
 
 // What invitations depend on apart from the database, so tests can replace it.
@@ -160,6 +208,9 @@ type CreateNetworkMemberInviteArgs struct {
 	Role NetworkMemberRole `json:"role"`
 	// 1 to the settings' MaxExpireDays
 	ExpireDays int `json:"expire_days"`
+	// the team the caller means, refused where the credential is another
+	// network's; nil asks nothing
+	NetworkId *server.Id `json:"network_id,omitempty"`
 }
 
 type CreateNetworkMemberInviteError struct {
@@ -211,6 +262,9 @@ func (self *networkInvites) create(args *CreateNetworkMemberInviteArgs, clientSe
 	}
 	refuse := func(message string) (*CreateNetworkMemberInviteResult, error) {
 		return &CreateNetworkMemberInviteResult{Error: &CreateNetworkMemberInviteError{Message: message}}, nil
+	}
+	if args.NetworkId != nil && *args.NetworkId != byJwt.NetworkId {
+		return refuse(networkInviteOtherNetworkMessage)
 	}
 	email, ok := normalizeNetworkInviteEmail(args.Email)
 	if !ok {
@@ -270,9 +324,10 @@ func (self *networkInvites) create(args *CreateNetworkMemberInviteArgs, clientSe
 					token_sha256,
 					email,
 					role,
-					expire_time
+					expire_time,
+					inviter_member_id
 				)
-				VALUES ($1, $2, $3, $4, $5, $6)
+				VALUES ($1, $2, $3, $4, $5, $6, $7)
 			`,
 			inviteId,
 			byJwt.NetworkId,
@@ -280,6 +335,7 @@ func (self *networkInvites) create(args *CreateNetworkMemberInviteArgs, clientSe
 			email,
 			string(args.Role),
 			expireTime,
+			*byJwt.MemberId,
 		))
 		event := NewSessionAdminEvent(clientSession, AdminEventActionMemberInviteCreate, AdminEventTargetMemberInvite, &inviteId)
 		AddAdminEventInTx(ctx, tx, event)
@@ -334,13 +390,47 @@ func networkInviterInTx(ctx context.Context, tx server.PgTx, byJwt *session.ByJw
 
 type AcceptNetworkMemberInviteArgs struct {
 	// ur-invite-<invite_id>-<secret>, never its #fragment
-	InviteBearer string `json:"invite_bearer"`
+	InviteBearer string `json:"invite_bearer,omitempty"`
+	// an admin token's command names the invite and the bearer's SHA-256, in
+	// lowercase hex, in place of the bearer
+	InviteId     *server.Id `json:"invite_id,omitempty"`
+	BearerSha256 string     `json:"bearer_sha256,omitempty"`
+	// the bearer of an admin token's command, from its header alone
+	HeaderBearer string `json:"-"`
+}
+
+// Never a bearer.
+func (self *AcceptNetworkMemberInviteArgs) String() string {
+	return "AcceptNetworkMemberInviteArgs{}"
+}
+
+// As String, for %#v.
+func (self *AcceptNetworkMemberInviteArgs) GoString() string {
+	return self.String()
+}
+
+// The bearer of the invite the caller accepts: the body's, or for an admin
+// token the header's, which must be the one the consented command names. False
+// for none.
+func (self *AcceptNetworkMemberInviteArgs) bearer(adminCommand *session.AdminCommandUse) (string, bool) {
+	if adminCommand == nil {
+		return self.InviteBearer, true
+	}
+	bearerSha256 := sha256.Sum256([]byte(self.HeaderBearer))
+	inviteId, secret, ok := parseNetworkInviteBearer(self.HeaderBearer)
+	clear(secret)
+	if !ok || self.InviteBearer != "" || self.InviteId == nil || *self.InviteId != inviteId ||
+		subtle.ConstantTimeCompare([]byte(self.BearerSha256), []byte(hex.EncodeToString(bearerSha256[:]))) != 1 {
+		return "", false
+	}
+	return self.HeaderBearer, true
 }
 
 type AcceptNetworkMemberInviteError struct {
 	Message string `json:"message"`
 }
 
+// Prints without the key.
 type AcceptNetworkMemberInviteResult struct {
 	NetworkId *server.Id `json:"network_id,omitempty"`
 	MemberId  *server.Id `json:"member_id,omitempty"`
@@ -348,9 +438,23 @@ type AcceptNetworkMemberInviteResult struct {
 	// first device signs; the membership holds member until the config repo
 	// gives it
 	InvitedRole NetworkMemberRole `json:"invited_role,omitempty"`
-	// every paid seat was taken: the member has no access until one is added or becomes free
-	WaitingForSeat bool                            `json:"waiting_for_seat,omitempty"`
-	Error          *AcceptNetworkMemberInviteError `json:"error,omitempty"`
+	// every paid seat is taken: the member has no access, and gets no key, until one is added or
+	// becomes free
+	WaitingForSeat bool `json:"waiting_for_seat,omitempty"`
+	// the key the person's own device enrolls with, which the first answer to an
+	// admin token alone holds
+	AuthKey string                          `json:"auth_key,omitempty"`
+	Error   *AcceptNetworkMemberInviteError `json:"error,omitempty"`
+}
+
+// Never the key.
+func (self *AcceptNetworkMemberInviteResult) String() string {
+	return "AcceptNetworkMemberInviteResult{}"
+}
+
+// As String, for %#v.
+func (self *AcceptNetworkMemberInviteResult) GoString() string {
+	return self.String()
 }
 
 // POST /network/member-invite-accept (see the file header).
@@ -365,6 +469,11 @@ type networkInviteRow struct {
 	email       string
 	role        NetworkMemberRole
 	expireTime  time.Time
+	// the person who accepted it and the membership that gave, nil while unspent
+	acceptUserId   *server.Id
+	acceptMemberId *server.Id
+	// the keys it gave
+	acceptKeyCount int
 }
 
 func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSession *session.ClientSession) (*AcceptNetworkMemberInviteResult, error) {
@@ -373,112 +482,241 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 	}
 	ctx := clientSession.Ctx
 	byJwt := clientSession.ByJwt
-	if byJwt == nil || byJwt.ClientId != nil || clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity {
+	adminCommand := clientSession.AdminCommand
+	if byJwt == nil || byJwt.ClientId != nil || clientSession.ApiKeyAuthenticated || (clientSession.UnsignedIdentity && adminCommand == nil) {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkInviteCredentialMessage)
 	}
-	refuse := func(message string) (*AcceptNetworkMemberInviteResult, error) {
-		return &AcceptNetworkMemberInviteResult{Error: &AcceptNetworkMemberInviteError{Message: message}}, nil
+	if adminCommand != nil {
+		if !server.SidecarMg1Linked() {
+			return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, authKeysUnavailableMessage)
+		}
+		if !slices.Contains(adminCommand.Scopes, networkInviteAdminScope) {
+			return nil, fmt.Errorf("%d %s", http.StatusForbidden, "The admin token does not carry the all scope.")
+		}
 	}
-	inviteId, secret, ok := parseNetworkInviteBearer(args.InviteBearer)
+	refusal := func(message string) *AcceptNetworkMemberInviteResult {
+		return &AcceptNetworkMemberInviteResult{Error: &AcceptNetworkMemberInviteError{Message: message}}
+	}
+	bearer, ok := args.bearer(adminCommand)
 	if !ok {
-		return refuse(networkInviteInvalidMessage)
+		return refusal(networkInviteInvalidMessage), nil
+	}
+	inviteId, secret, ok := parseNetworkInviteBearer(bearer)
+	if !ok {
+		return refusal(networkInviteInvalidMessage), nil
 	}
 	secretSha256 := sha256.Sum256(secret)
 	clear(secret)
-	now := self.now().UTC()
+	now := self.now().UTC().Truncate(time.Microsecond)
+	keySecret := make([]byte, authKeySecretByteCount)
+	if _, err := rand.Read(keySecret); err != nil {
+		return nil, err
+	}
+	defer clear(keySecret)
 
 	var answer *AcceptNetworkMemberInviteResult
 	var answerErr error
 	server.Tx(ctx, func(tx server.PgTx) {
 		answer, answerErr = nil, nil
-		var invite *networkInviteRow
-		result, err := tx.Query(
-			ctx,
-			`
-				SELECT network_id, token_sha256, email, role, expire_time
-				FROM network_invite
-				WHERE invite_id = $1
-				FOR UPDATE
-			`,
-			inviteId,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				invite = &networkInviteRow{}
-				var role string
-				server.Raise(result.Scan(&invite.networkId, &invite.tokenSha256, &invite.email, &role, &invite.expireTime))
-				invite.role = NetworkMemberRole(role)
-			}
-		})
+		invite := networkInviteForUpdateInTx(ctx, tx, inviteId)
 		if invite == nil || subtle.ConstantTimeCompare(invite.tokenSha256, secretSha256[:]) != 1 {
-			answer = &AcceptNetworkMemberInviteResult{Error: &AcceptNetworkMemberInviteError{Message: networkInviteInvalidMessage}}
+			answer = refusal(networkInviteInvalidMessage)
 			return
 		}
 		if !now.Before(invite.expireTime) {
 			// an expired invite is gone for good
 			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_invite WHERE invite_id = $1`, inviteId))
-			answer = &AcceptNetworkMemberInviteResult{Error: &AcceptNetworkMemberInviteError{Message: networkInviteExpiredMessage}}
+			answer = refusal(networkInviteExpiredMessage)
 			return
 		}
-		if !lockNetworkJoinInTx(ctx, tx, invite.networkId, byJwt.UserId) || !networkInviteEmailOfUserInTx(ctx, tx, byJwt.UserId, invite.email) {
-			answer = &AcceptNetworkMemberInviteResult{Error: &AcceptNetworkMemberInviteError{Message: networkInviteOtherEmailMessage}}
+		standing := lockNetworkJoinInTx(ctx, tx, invite.networkId, byJwt.UserId)
+		spent, waiting := invite.acceptUserId != nil, false
+		if spent {
+			// the same person's again, while the membership it gave stands or waits for its seat
+			live := false
+			if standing && *invite.acceptUserId == byJwt.UserId && invite.acceptMemberId != nil {
+				live, waiting = invitedMemberStateInTx(ctx, tx, invite.networkId, *invite.acceptMemberId, byJwt.UserId)
+			}
+			if !live && !waiting {
+				answer = refusal(networkInviteInvalidMessage)
+				return
+			}
+		} else if !standing || !networkInviteEmailOfUserInTx(ctx, tx, byJwt.UserId, invite.email) {
+			answer = refusal(networkInviteOtherEmailMessage)
 			return
 		}
 		if err := requireTeamTierOf(self.tierOf(ctx, invite.networkId)); err != nil {
 			answerErr = err
 			return
 		}
-		team := GetNetworkTeamInTx(ctx, tx, invite.networkId)
-		if team == nil {
-			answer = &AcceptNetworkMemberInviteResult{Error: &AcceptNetworkMemberInviteError{Message: networkInviteInvalidMessage}}
+		if GetNetworkTeamInTx(ctx, tx, invite.networkId) == nil {
+			answer = refusal(networkInviteInvalidMessage)
 			return
 		}
-		email := invite.email
-		member, waiting, err := addJoiningTeamMemberInTx(ctx, tx, &AddNetworkMemberArgs{
-			NetworkId: invite.networkId,
-			UserId:    byJwt.UserId,
-			Email:     &email,
-			Role:      NetworkMemberRoleMember,
-		}, invite.role, now)
-		if errors.Is(err, ErrNetworkMemberExists) {
-			answer = &AcceptNetworkMemberInviteResult{Error: &AcceptNetworkMemberInviteError{Message: networkInviteAlreadyMemberMessage}}
+		if !spent {
+			memberId, waits, joined := joinNetworkByInviteInTx(ctx, tx, inviteId, invite, byJwt.UserId, now)
+			if !joined {
+				answer = refusal(networkInviteAlreadyMemberMessage)
+				return
+			}
+			invite.acceptMemberId, waiting = &memberId, waits
+		}
+		networkId, memberId := invite.networkId, *invite.acceptMemberId
+		answer = &AcceptNetworkMemberInviteResult{NetworkId: &networkId, MemberId: &memberId, InvitedRole: invite.role, WaitingForSeat: waiting}
+		if adminCommand == nil {
 			return
 		}
+
+		storedResult, first, err := ClaimAdminTokenUseInTx(ctx, tx, adminCommand, now)
 		server.Raise(err)
-		// spent: one membership per invite
-		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_invite WHERE invite_id = $1`, inviteId))
-
-		memberId := member.MemberId
-		actorId := byJwt.UserId
-		event := &AdminEvent{
-			NetworkId:  invite.networkId,
-			ActorKind:  AdminEventActorUser,
-			ActorId:    &actorId,
-			Action:     AdminEventActionMemberAdd,
-			TargetKind: AdminEventTargetMember,
-			TargetId:   &memberId,
-			Result:     AdminEventResultOk,
+		if !first {
+			// a replay of the token: the first use's answer, which holds no key
+			replayed := &AcceptNetworkMemberInviteResult{}
+			server.Raise(json.Unmarshal(storedResult, replayed))
+			answer = replayed
+			return
 		}
-		if requestId, ok := session.RequestIdFromContext(ctx); ok {
-			event.RequestId = &requestId
-		}
-		AddAdminEventInTx(ctx, tx, event)
-
-		networkId := invite.networkId
 		if waiting {
-			addTeamSeatWaitNoticeInTx(ctx, tx, networkId, memberId, invite.email, now)
+			// no key: a device would enroll in a team its person can't use yet
+			server.Raise(StoreAdminTokenUseAnswerInTx(ctx, tx, adminCommand, answer))
+			return
 		}
-		answer = &AcceptNetworkMemberInviteResult{
-			NetworkId:      &networkId,
-			MemberId:       &memberId,
-			InvitedRole:    invite.role,
-			WaitingForSeat: waiting,
+		if self.settings.AcceptKeyLimit <= invite.acceptKeyCount {
+			answer = refusal(networkInviteKeysUsedMessage)
+			server.Raise(StoreAdminTokenUseAnswerInTx(ctx, tx, adminCommand, answer))
+			return
 		}
+		server.Raise(StoreAdminTokenUseAnswerInTx(ctx, tx, adminCommand, answer))
+		authKey := &NetworkAuthKey{
+			AuthKeyId:     server.NewId(),
+			NetworkId:     networkId,
+			CreatorUserId: byJwt.UserId,
+			TagIds:        [][]byte{},
+			CreateTime:    now,
+			ExpireTime:    now.Add(self.settings.AcceptKeyLifetime),
+			MaxUses:       1,
+		}
+		insertNetworkAuthKeyInTx(ctx, tx, authKey, keySecret,
+			networkInviteAcceptEvent(ctx, networkId, byJwt.UserId, AdminEventActionAuthKeyCreate, AdminEventTargetAuthKey, authKey.AuthKeyId))
+		server.RaisePgResult(tx.Exec(ctx, `UPDATE network_invite SET accept_key_count = accept_key_count + 1 WHERE invite_id = $1`, inviteId))
+		answer.AuthKey = authKeyBearer(authKey.AuthKeyId, keySecret)
 	})
 	if answerErr != nil {
 		return nil, answerErr
 	}
 	return answer, nil
+}
+
+// The invite, its row held to the end of tx; nil for none.
+func networkInviteForUpdateInTx(ctx context.Context, tx server.PgTx, inviteId server.Id) (invite *networkInviteRow) {
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT network_id, token_sha256, email, role, expire_time, accept_user_id, accept_member_id, accept_key_count
+			FROM network_invite
+			WHERE invite_id = $1
+			FOR UPDATE
+		`,
+		inviteId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			invite = &networkInviteRow{}
+			var role string
+			server.Raise(result.Scan(&invite.networkId, &invite.tokenSha256, &invite.email, &role, &invite.expireTime,
+				&invite.acceptUserId, &invite.acceptMemberId, &invite.acceptKeyCount))
+			invite.role = NetworkMemberRole(role)
+		}
+	})
+	return
+}
+
+// Whether the membership an invite gave its person stands, and whether it still
+// waits for a seat, read under a share lock as authKeyCreatorMemberLiveInTx's.
+func invitedMemberStateInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id, userId server.Id) (live bool, waiting bool) {
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT NOT pending, seat_wait_time IS NOT NULL
+			FROM network_member
+			WHERE network_id = $1 AND member_id = $2 AND user_id = $3
+			FOR SHARE
+		`,
+		networkId,
+		memberId,
+		userId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&live, &waiting))
+		}
+	})
+	return
+}
+
+// Makes the invited user a member, waiting where every paid seat is taken, and
+// spends the invite, which keeps who accepted it and no longer their email;
+// joined is false for a user who already holds a membership of the team.
+func joinNetworkByInviteInTx(ctx context.Context, tx server.PgTx, inviteId server.Id, invite *networkInviteRow, userId server.Id, now time.Time) (memberId server.Id, waiting bool, joined bool) {
+	email := invite.email
+	member, waiting, err := addJoiningTeamMemberInTx(ctx, tx, &AddNetworkMemberArgs{
+		NetworkId: invite.networkId,
+		UserId:    userId,
+		Email:     &email,
+		Role:      NetworkMemberRoleMember,
+	}, invite.role, now)
+	if errors.Is(err, ErrNetworkMemberExists) {
+		return server.Id{}, false, false
+	}
+	server.Raise(err)
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE network_invite
+			SET email = '', accept_user_id = $2, accept_member_id = $3, accept_time = $4
+			WHERE invite_id = $1
+		`,
+		inviteId,
+		userId,
+		member.MemberId,
+		now,
+	))
+	AddAdminEventInTx(ctx, tx, networkInviteAcceptEvent(ctx, invite.networkId, userId, AdminEventActionMemberAdd, AdminEventTargetMember, member.MemberId))
+	if waiting {
+		addTeamSeatWaitNoticeInTx(ctx, tx, invite.networkId, member.MemberId, email, now)
+	}
+	return member.MemberId, waiting, true
+}
+
+// An event of the team the user joins, which is not the network their
+// credential names.
+func networkInviteAcceptEvent(ctx context.Context, networkId server.Id, userId server.Id, action string, targetKind string, targetId server.Id) *AdminEvent {
+	event := &AdminEvent{
+		NetworkId:  networkId,
+		ActorKind:  AdminEventActorUser,
+		ActorId:    &userId,
+		Action:     action,
+		TargetKind: targetKind,
+		TargetId:   &targetId,
+		Result:     AdminEventResultOk,
+	}
+	if requestId, ok := session.RequestIdFromContext(ctx); ok {
+		event.RequestId = &requestId
+	}
+	return event
+}
+
+// Deletes the invites that ended by now, spent or not, everywhere: an email
+// nobody accepted under goes with its invite. A no-op without MG6.
+func RemoveExpiredNetworkInvites(ctx context.Context, now time.Time) (removedCount int64) {
+	if !server.SidecarMg6Linked() {
+		return 0
+	}
+	server.MaintenanceTx(ctx, func(tx server.PgTx) {
+		tag := server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_invite WHERE expire_time <= $1`, now.UTC()))
+		removedCount = tag.RowsAffected()
+	})
+	return
 }
 
 // Whether one of the user's verified sign-in emails is email, already

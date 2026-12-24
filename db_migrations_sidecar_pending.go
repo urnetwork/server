@@ -1671,8 +1671,8 @@ func sidecarMg6TeamMigrations() []any {
 		`),
 
 		// §7.5's invitations: only the token's SHA-256 is stored, never the token
-		// or the link's fragment. A row goes when accepted or expired, at most
-		// 30 days on
+		// or the link's fragment. A row goes when its invite ends, at most 30 days
+		// on; one that was accepted loses its email then
 		newSqlMigration(`
 			CREATE TABLE network_invite (
 				invite_id uuid NOT NULL,
@@ -1828,6 +1828,18 @@ func sidecarMg6TeamMigrations() []any {
 		`),
 		newSqlMigration(`
 			CREATE INDEX network_invite_join_create_time ON network_invite_join (create_time, sidecar_id)
+		`),
+
+		// an invite's maker, whose own devices read its joins, and what its
+		// acceptance gave: the person, the membership and the keys, so the same
+		// person can ask again after a lost answer
+		newSqlMigration(`
+			ALTER TABLE network_invite
+				ADD COLUMN inviter_member_id uuid NULL,
+				ADD COLUMN accept_user_id uuid NULL,
+				ADD COLUMN accept_member_id uuid NULL,
+				ADD COLUMN accept_time timestamp NULL,
+				ADD COLUMN accept_key_count integer NOT NULL DEFAULT 0
 		`),
 	}
 }

@@ -159,6 +159,9 @@ type GetSidecarIdentityResult struct {
 	Binding []byte `json:"binding"`
 	// By sidecar_id: a page of bindings, newest first, at most 64.
 	Bindings [][]byte `json:"bindings,omitempty"`
+	// By sidecar_id, to a client of the identity's own network: every client bound to it is inactive or gone. The holder
+	// of a store of the network's own, whose log api doesn't write, ends an ephemeral admission by it (D-TEAM-34).
+	ClientsGone bool `json:"clients_gone,omitempty"`
 }
 
 // GET /sidecar/identity/<sidecar_id> and GET /sidecar/identity?client_id=<id>.
@@ -210,6 +213,7 @@ func GetSidecarIdentity(lookup *GetSidecarIdentityArgs, clientSession *session.C
 	}
 	if lookup.SidecarId != nil {
 		result.Bindings = view.Bindings
+		result.ClientsGone = view.ClientsGone
 	}
 	return result, nil
 }

@@ -323,6 +323,67 @@ func TestWhoMayInviteReadsTheJoins(t *testing.T) {
 	})
 }
 
+// A person's own device, `ur`'s daemon's above all, reads the joins for the invites that person made, while their role
+// may invite and the device stands. It reads no join for another admin's invite or for one the server doesn't have.
+func TestADeviceReadsTheJoinsOfItsOwnInvites(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newInviteJoinFixture(t)
+		_, adminUserId, _, _ := testTeamPersonalNetwork(t, self.ctx, "join-admin")
+		admin, adminPerson := joinTestTeamMember(t, self.ctx, self.teamNetworkId, adminUserId, NetworkMemberRoleAdmin)
+		computer := self.device(t, admin, adminPerson)
+		invite := func(caller *session.ClientSession) server.Id {
+			t.Helper()
+			created, err := self.invites.create(&CreateNetworkMemberInviteArgs{Email: "synthetic@example.com", Role: NetworkMemberRoleMember, ExpireDays: 7}, caller)
+			if err != nil || created.Error != nil {
+				t.Fatalf("the invite: %v %+v", err, created)
+			}
+			return *created.InviteId
+		}
+		joinFor := func(inviteId server.Id) server.Id {
+			t.Helper()
+			device := self.device(t, self.phone.member, self.phone.person)
+			args := &NetworkMemberInviteJoinArgs{InviteId: inviteId, SidecarId: device.sidecarId, Mac: testInviteJoinMac(7)}
+			if _, err := self.joins.post(args, device.client); err != nil {
+				t.Fatalf("the join: %v", err)
+			}
+			return device.sidecarId
+		}
+		own := joinFor(invite(adminPerson))
+		joinFor(invite(self.owner))
+		joinFor(server.NewId())
+
+		result, err := self.joins.get(&GetNetworkMemberInviteJoinsArgs{}, computer.client)
+		if err != nil || len(result.UnverifiedJoins) != 1 || result.UnverifiedJoins[0].SidecarId != own {
+			t.Fatalf("the admin's computer: %v %+v", err, result)
+		}
+		if result, err := self.joins.get(&GetNetworkMemberInviteJoinsArgs{}, adminPerson); err != nil || len(result.UnverifiedJoins) != 3 {
+			t.Errorf("the admin, signed in: %v %+v", err, result)
+		}
+		requireRefused := func(name string, device *inviteJoinDevice) {
+			t.Helper()
+			_, err := self.joins.get(&GetNetworkMemberInviteJoinsArgs{}, device.client)
+			requireInviteJoinStatus(t, name, err, "403")
+		}
+		requireRefused("a member's device", self.phone)
+
+		setRole := func(role NetworkMemberRole) {
+			server.Tx(self.ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(self.ctx, `UPDATE network_member SET role = $2 WHERE member_id = $1`, admin.MemberId, string(role)))
+			})
+		}
+		setRole(NetworkMemberRoleItAdmin)
+		requireRefused("the computer of a person who may no longer invite", computer)
+		setRole(NetworkMemberRoleAdmin)
+		if _, err := self.joins.get(&GetNetworkMemberInviteJoinsArgs{}, computer.client); err != nil {
+			t.Errorf("the same computer once they may again: %v", err)
+		}
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			server.Raise(removeConfigSidecarInTx(self.ctx, tx, self.teamNetworkId, computer.sidecarId, sidecar.RevocationReasonRemoved, self.now))
+		})
+		requireRefused("a computer the log removed", computer)
+	})
+}
+
 // A page holds ReadLimit joins in sidecar_id order and says when others follow.
 func TestJoinsAreReadAPageAtATime(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {

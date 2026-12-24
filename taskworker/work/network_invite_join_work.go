@@ -13,8 +13,9 @@ import (
 
 // The hourly sweep of the joins invited devices sent (§7.5): one nobody
 // admitted, refused or removed in 30 days goes. Reads leave such a join out
-// already (model.NetworkInviteJoinSettings.MaxAge); this deletes the row. It is
-// not scheduled in a binary that does not link MG6.
+// already (model.NetworkInviteJoinSettings.MaxAge); this deletes the row, and
+// each invite past its end with the email it holds. It is not scheduled in a
+// binary that does not link MG6.
 
 type RemoveExpiredNetworkInviteJoinsArgs struct {
 }
@@ -60,9 +61,13 @@ func RemoveExpiredNetworkInviteJoins(
 	removeExpiredNetworkInviteJoins *RemoveExpiredNetworkInviteJoinsArgs,
 	clientSession *session.ClientSession,
 ) (*RemoveExpiredNetworkInviteJoinsResult, error) {
-	minCreateTime := server.NowUtc().Add(-model.DefaultNetworkInviteJoinSettings().MaxAge)
+	now := server.NowUtc()
+	minCreateTime := now.Add(-model.DefaultNetworkInviteJoinSettings().MaxAge)
 	if removedCount := model.RemoveExpiredNetworkInviteJoins(clientSession.Ctx, minCreateTime); 0 < removedCount {
 		glog.Infof("[team]removed %d joins past their 30 days\n", removedCount)
+	}
+	if removedCount := model.RemoveExpiredNetworkInvites(clientSession.Ctx, now); 0 < removedCount {
+		glog.Infof("[team]removed %d invites past their end\n", removedCount)
 	}
 	return &RemoveExpiredNetworkInviteJoinsResult{}, nil
 }

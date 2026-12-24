@@ -410,7 +410,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/member-invite":                   routeAccessNetwork, // invites a person to a team (§7.5), Owners and Admins by the role gate
 	"POST /network/member-invite-accept":            routeAccessNetwork, // a person joins a team from an invite with its own sign-in (§7.5)
 	"POST /network/member-invite-join":              routeAccessClient,  // the caller's own device's proof of its invite, for its own bound sidecar (§7.5)
-	"GET /network/member-invite-joins":              routeAccessNetwork, // the proofs of the devices that ask to join a team, unverified (§7.5), Owners and Admins by the role gate
+	"GET /network/member-invite-joins":              routeAccessClient,  // the proofs of the devices that ask to join a team, unverified (§7.5), Owners and Admins by the role gate; a device reads those of its own member's invites (the model)
 	"POST /auth/network-switch":                     routeAccessNetwork, // a person's credential for another network it signs in to (§7.5)
 	"GET /account/networks":                         routeAccessNetwork, // the networks a person signs in to, for its switcher (AN-12), its own sign-in only
 	"GET /network/team-settings":                    routeAccessNetwork, // a team's IdP, SCIM, domains and seats (AN-12), Owners and Admins by the role gate
@@ -464,6 +464,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /sidecar/hint":                            routeAccessClient,   // a sidecar's client hints sidecars of its own network, each checked by the controller (§6.8; D-PROTO-24)
 	"POST /sidecar/close":                           routeAccessPublic,   // an ephemeral client's close capability, its own credential (§18.8)
 	"POST /mail/enable":                             routeAccessClient,   // turns mail on for the bearer's network (§15.15)
+	"POST /mail/disable":                            routeAccessNetwork,  // the owner or a Team admin turns the network's mail off (§15.15), a person's act by the model
 	"GET /mail/status":                              routeAccessClient,   // the bearer's network's mail status (§15.15)
 	"POST /mail/direct-mx":                          routeAccessNetwork,  // a Team admin names its direct MX (§15.15), the Admin role by the model
 	"DELETE /mail/direct-mx":                        routeAccessNetwork,  // a Team admin takes its direct MX back (§15.15)
@@ -648,8 +649,8 @@ var lagGuestRoutes = map[string]bool{
 // (/sidecar/*, /network/config/*, /network/enroll, /network/bridge/share/*,
 // /acl/*, POST /approval/cancel, /tls/*, /mail/*, /smtp/*, /socket/*, /dns/*,
 // GET /abuse/status), and TestSidecarTokenRoutes fails a route under those paths
-// that is not here. The route's own class still applies, so /smtp/appeal and
-// /mail/direct-mx stay refused.
+// that is not here. The route's own class still applies, so /smtp/appeal,
+// /mail/disable and /mail/direct-mx stay refused.
 //
 // POST /oauth/token is not here. §7.4 admits a sidecar there for its exchange
 // alone (§7.8), and the exchange takes the client token in its form as the
@@ -692,6 +693,8 @@ var strictExpRoutes = map[string]bool{
 	"POST /network/enroll": true,
 	// §7.5's proof of an invited person's first device, for the bearer's own bound sidecar (the model)
 	"POST /network/member-invite-join": true,
+	// and `ur`'s daemon reads the proofs for the invites its member made (the model)
+	"GET /network/member-invite-joins": true,
 	// §8.9's ack (ACL-M2-12)
 	"POST /acl/ack": true,
 	// §8.11's invites (ACL-M6-03)
