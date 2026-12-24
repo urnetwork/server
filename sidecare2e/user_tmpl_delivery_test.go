@@ -370,6 +370,7 @@ func TestE2eUserTmpl6(t *testing.T) {
 		if protection, err := world.git.Protection(repository, "main"); err != nil || protection != nil {
 			t.Fatalf("a run set main's rules to %+v: %v", protection, err)
 		}
+		closing.settings.Privacy.UnshownKindReasons["red"] = "a CI job's log stays on the git host, and her devices show that the job failed"
 		world.closes(ctx, t, 0, slices.Concat(tmplApproved, progApproval(tmplChecksRunner), progApproval(tmplChecksRunner), progApproval(tmplChecksRunner)), map[string]string{"source": tmplInstallCanary, "repository": repository, "finding": "is not checked", "red": "FAIL: TestStore"})
 		qualification.finish(t)
 	}, func(link *tmplDeliveryLink) { link.ciWait = 20 * time.Second })

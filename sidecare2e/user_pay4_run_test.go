@@ -597,7 +597,11 @@ func TestE2eUserPay4Parallel(t *testing.T) {
 				t.Fatalf("a parallel call did not settle in full: %+v", got)
 			}
 		}
-		run.at(1, func() { devices.restartBroker(ctx) })
+		run.at(1, func() {
+			devices.restartBroker(ctx)
+			// a direct call asks a broker that has not read the network's config yet only three times in as many seconds
+			devices.awaitCaller(ctx, devices.laptop.device)
+		})
 		devices.heldDirect(ctx, devices.laptop, 0)
 		for agentId, count := range admitted {
 			requireUserPay4Charged(ctx, devices, agentId, computemodel.ComputeBudgetAgent, int64(count)*userPay4AgentReserve)

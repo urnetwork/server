@@ -53,7 +53,9 @@ type tmplChecksWorld struct {
 	calendar *userReviewCalendar
 	git      *computetest.FakeGitHost
 	// acme's repositories, by their whole names.
-	repositories    []string
+	repositories []string
+	// The pull requests the case had opened, by repository and title, in their order.
+	titles          []string
 	cleo            *computetest.FakeGitClient
 	host            *tmplChecksHost
 	laptop, phone   *userReviewTerminal
