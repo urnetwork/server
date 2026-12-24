@@ -53,11 +53,19 @@ type userHome9Settings struct {
 	// The internet and another network write to Sam.
 	Senders bool
 	Timeout time.Duration
+	// How soon a device whose person waits for his inbox has the store back once the laptop that holds it woke: the 30 s
+	// its tries come to at most, and a dial.
+	BackTimeout time.Duration
 }
 
 // Both of Sam's computers prove, and nobody outside writes.
 func defaultUserHome9Settings(variant string) *userHome9Settings {
-	return &userHome9Settings{Variant: variant, Proves: []string{userHome9Laptop, userHome9Desktop}, Timeout: 9 * time.Minute}
+	return &userHome9Settings{
+		Variant:     variant,
+		Proves:      []string{userHome9Laptop, userHome9Desktop},
+		Timeout:     9 * time.Minute,
+		BackTimeout: 40 * time.Second,
+	}
 }
 
 // Sam's home with its case around it.
@@ -70,6 +78,8 @@ type userHome9 struct {
 	sam     *casePerson
 	links   map[string]*sidecartest.CaseLink
 	hosts   *WorldDnsHosts
+	// userHome9Settings.BackTimeout
+	backTimeout time.Duration
 	// the shop's server, on a clock of its own
 	mta   *sidecartest.RetryingMta
 	clock *sidecartest.FakeClock
@@ -113,7 +123,10 @@ func userHome9Prove(core *sidecar.SidecarSettings) {
 // Opens the world and Sam's account in it. None of his devices is open yet.
 func newUserHome9(t testing.TB, run *userVariantRun, closing *caseClose, settings *userHome9Settings) *userHome9 {
 	t.Helper()
-	self := &userHome9{run: run, closing: closing, privacy: newUserVariantPrivacy(t), sam: newCasePerson(closing, "sam", nil), links: map[string]*sidecartest.CaseLink{}}
+	self := &userHome9{
+		run: run, closing: closing, privacy: newUserVariantPrivacy(t), sam: newCasePerson(closing, "sam", nil),
+		links: map[string]*sidecartest.CaseLink{}, backTimeout: settings.BackTimeout,
+	}
 	home := defaultBwHomeSettings(settings.Variant)
 	home.LocalPart, home.WithoutPhone, home.Timeout = "sam", true, settings.Timeout
 	home.Blocks = append(slices.Clone(home.Blocks), WorldBlockSmtpedge)
@@ -909,6 +922,25 @@ func (self *userHome9) wake(t testing.TB, device *bwApp) {
 	}
 }
 
+// Requires that a device whose person waits for his inbox has the store back soon after the laptop that holds it woke.
+func (self *userHome9) requireBackSoon(t testing.TB, device *bwApp) {
+	t.Helper()
+	woke := time.Now()
+	self.await(self.ctx, t, "the "+device.Name+" to reach the store of the laptop that woke", func() error {
+		// the person's screen asks for the inbox, which is what brings the tries closer together
+		answer, err := device.app.GetMail().Inbox().List(userHome9Inbox)
+		if state := device.app.Core().StorageStatus(); !state.HolderReachable {
+			return fmt.Errorf("the holder is away: %+v, the inbox %.200s %v", state, answer, err)
+		}
+		return nil
+	})
+	took := time.Since(woke)
+	t.Logf("the %s had the store back %s after the laptop woke", device.Name, took)
+	if self.backTimeout <= took {
+		t.Errorf("the %s, whose person waited for his inbox, had the store back only %s after the laptop woke, not within %s", device.Name, took, self.backTimeout)
+	}
+}
+
 // Every subject the device's inbox shows, a subject twice for a message that stands twice.
 func (self *userHome9) requireInbox(t testing.TB, device *bwApp) {
 	t.Helper()
@@ -1312,6 +1344,7 @@ func runUserHome9Store(t *testing.T, run *userVariantRun) {
 		home.rosa.requireWaits(t, lateNoteId)
 
 		home.wake(t, laptop)
+		home.requireBackSoon(t, phone)
 		home.shopDelivers(t, late)
 		home.rosa.awaitOutcome(t, lateNoteId, sidecar.SmtpOutcomeSent)
 		for _, letter := range []*userHome9Letter{late, lateNote, note} {

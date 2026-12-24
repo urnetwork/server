@@ -126,7 +126,7 @@ func userOverrunView(t testing.TB, ctx context.Context, client *sidecar.ComputeC
 // alone. A failing usage lookup holds a call without charging it, and a call
 // nobody answers for is released in its time.
 func TestE2eUserModel3Overruns(t *testing.T) {
-	reportUserCase(t, "MODEL-3", "default")
+	stock := newUserVariantRun(t, "MODEL-3", "default")
 	closing := newUserModelClose(t, "MODEL-3", userModelReconcile, "a question in the terminal opens no chat, and the case reads each charge on its call (Charges, userOverrunView)")
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
@@ -207,6 +207,8 @@ func TestE2eUserModel3Overruns(t *testing.T) {
 			t.Fatalf("the mismatch was recorded %d times", count)
 		}
 
+		// a chaos run loses the broker's answer to an authorization or a settlement of the two calls past the budget
+		charged := stock.Disturb(t, world.World, 0, 1, userLostBrokerAnswer(1+int(stock.Seed%4), "/v1/infer/"))
 		for attempt := 1; attempt <= 2; attempt += 1 {
 			budget(userOverrunLeft)
 			turn := directFixtureTurn()
@@ -273,6 +275,7 @@ func TestE2eUserModel3Overruns(t *testing.T) {
 			}
 			world.checkDirectPrivacy(userDirectPrompt, call)
 		}
+		charged()
 
 		// Unanswered twice: this provider's direct calls stop, and only its own.
 		budget(userOverrunRoom)
@@ -376,5 +379,6 @@ func TestE2eUserModel3Overruns(t *testing.T) {
 		closing.Screens().Says("laptop", userModelTerminalView, "model_refused:", "receipt", "past the reservation")
 		closing.Screens().SaysError("laptop", userModelTerminalView, "engy is paused for your network", "Choose keep or stop.")
 		closing.finish(ctx, t)
+		stock.Complete()
 	})
 }

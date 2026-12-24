@@ -50,6 +50,49 @@ type userHomeStoreMaterial struct {
 	phoneKey  *sidecar.EvsRepoKey
 }
 
+// The shared close of a case whose laptop wrote contents, a version each, to the repo configureUserHomeStore made: a phone,
+// or a tablet where one was admitted since, reads the last of them from the hosted store. more are the statements after the
+// fixture's own.
+func closeUserHomeFixture(ctx context.Context, t testing.TB, closing *caseClose, world *World, network *WorldNetwork, tablet *sidecart3.T3Device,
+	repoId sidecar.Id, contents []string, more ...string,
+) {
+	t.Helper()
+	names := map[sidecar.Id]string{}
+	for i, name := range []string{"laptop", "phone", "nas"} {
+		names[network.Clients[i].Sidecar().Identity().SidecarId] = name
+	}
+	reader := network.Clients[1]
+	if tablet != nil {
+		reader = tablet
+		names[tablet.Sidecar().Identity().SidecarId] = "tablet"
+	}
+	readerName := names[reader.Sidecar().Identity().SidecarId]
+	client, err := reader.EvsClient()
+	if err != nil {
+		t.Fatalf("open the %s's hosted store: %v", readerName, err)
+	}
+	repo, file := client.Repo(repoId), &caseRepoFile{path: userHomeBackupSignedPath, versions: featVersions("laptop", contents...)}
+	file.repo = repo
+	body := &strings.Builder{}
+	args := &sidecar.EvsReadArgs{Path: file.path, Version: uint64(len(contents)), Fresh: true}
+	if err := s5Wait(ctx, func() error {
+		body.Reset()
+		_, err := repo.ReadVersion(ctx, args, body)
+		return err
+	}); err != nil {
+		t.Fatalf("read the notebook on the %s: %v", readerName, err)
+	}
+	line, _, _ := strings.Cut(contents[len(contents)-1], "\n")
+	closing.Plant(closing.currentCapture(), "the notebook", line)
+	closing.Screens().Showed(readerName, "the notebook", body.String())
+	closing.Screens().Says(readerName, "the notebook", line)
+	closing.expect(&caseNetwork{
+		network: network.T3Network, client: reader.Follower().Client(), reached: true, deviceNames: names, files: []*caseRepoFile{file},
+		statements: append([]string{"sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create by laptop", "repo_grant by laptop", "repo_grant by laptop"}, more...),
+	})
+	closing.finish(ctx, t)
+}
+
 // Commits the normal signed socket grants and the data repo's separate rights.
 // Both data devices compare the NAS's safety number from their verified config.
 func configureUserHomeStore(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, laptop *sidecart3.T3Device, phone *sidecart3.T3Device, nas *sidecart3.T3Device) *userHomeStoreMaterial {

@@ -106,7 +106,7 @@ func userBot4CliRunLine(t testing.TB, output string, runId sidecar.Id) string {
 // While the desk has it open the laptop may not continue it, nor afterwards on a model the laptop does not have. What
 // Dana erases there is gone from the desk too.
 func TestE2eUserBot4Terminal(t *testing.T) {
-	reportUserCase(t, "BOT-4", "hosted")
+	run := newUserVariantRun(t, "BOT-4", "hosted")
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	if binary == "" {
 		t.Skip("set " + nativePublicTlsBinaryEnv + " to the private fixture's ur binary")
@@ -160,8 +160,11 @@ func TestE2eUserBot4Terminal(t *testing.T) {
 		awaitUserBot4CliRefusal(ctx, t, laptop, "run "+runId.String()+" is live: device:"+desk.Identity().SidecarId.String()+" holds it",
 			"harness", "continue", runId.String())
 		agent.Close()
+		// a chaos run loses evs's answer to what the laptop's erasure writes to the vault
+		disturbed := run.Disturb(t, world, 0, 1, userLostPush(1, vaultId))
 		userBot4CliActs(ctx, t, laptop, record, vaultId, runId, &userBot4CliRun{model: bot4DeskModel,
 			prompts: []string{bot4CliPrompt, bot4SecondPrompt}, kept: []string{bot4Phrase, bot4CliAnswer, bot4SecondAnswer}, hidden: []string{bot4CliAddress}})
+		disturbed()
 		const listed = "conversation in the laptop's list"
 		closing.Effects().Did(listed, runId.String())
 		closing.Effects().Read(listed, func(ctx context.Context) ([]string, error) {
@@ -189,6 +192,7 @@ func TestE2eUserBot4Terminal(t *testing.T) {
 			// the laptop's own admin row of the vault, for its erasure (RECORD.md 8)
 			"repo_admin by laptop")
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 

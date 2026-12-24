@@ -41,11 +41,15 @@ import (
 
 	"github.com/creack/pty"
 
+	operator "github.com/urnetwork/operator-core"
+
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/core"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -165,6 +169,23 @@ type userVariantWorld struct {
 	mailbox *userStart1SignupMailbox
 }
 
+// Gives the world's api the process Env its own main sets before it serves (core.SetProcessEnv), which the compute routes
+// read a network's balance through. A world with a compute ledger sets one of its own in place of it.
+func serveUserVariantApiEnv(t testing.TB, world *World) {
+	t.Helper()
+	if operator.GlobalEnv() != nil {
+		return
+	}
+	env, err := core.NewProcessEnv("api", sidecarhost.NewServiceHost(world.t3.Context(), &sidecarhost.ServiceHostOptions{
+		Postgres: true, Blobs: world.clusters(), ServiceTokens: world.t3.ServiceTokens(),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	operator.SetGlobalEnv(env)
+	world.closes = append(world.closes, func() { operator.SetGlobalEnv(nil) })
+}
+
 // The world of settings.Variant with every device open and using its store.
 func newUserVariantWorld(t testing.TB, settings *userVariantSettings) *userVariantWorld {
 	t.Helper()
@@ -235,6 +256,7 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 	}
 	world := NewWorld(t, worldSettings)
 	userVariantCleanup(t, world.Close)
+	serveUserVariantApiEnv(t, world)
 	if err := ingress.serve(world.T3().Api().Transport(), world.T3().Exchange().PlatformUrl()); err != nil {
 		t.Fatal(err)
 	}

@@ -474,7 +474,7 @@ func publishUserPolicyCatalog(t testing.TB, ctx context.Context, world *directCo
 // refused with the catalog as the reason, nothing is sent or held, every
 // listing drops the name, and the same chat goes on with the local model.
 func TestE2eUserModel5ProviderLeaves(t *testing.T) {
-	reportUserCase(t, "MODEL-5", "default")
+	stock := newUserVariantRun(t, "MODEL-5", "default")
 	closing := newUserModelClose(t, "MODEL-5", "the case holds Cleo's balance to her one remote answer", userModelSaved)
 	executable := buildUserGatewayUr(t)
 	const firstPrompt = "Ask the remote model for Cleo's first answer."
@@ -522,10 +522,13 @@ func TestE2eUserModel5ProviderLeaves(t *testing.T) {
 		if err := agent.SetModel(directFixtureModel); err != nil {
 			t.Fatal(err)
 		}
+		// a chaos run loses the broker's answer to the one remote call's authorization or its settlement
+		charged := stock.Disturb(t, world.World, 0, 1, userLostBrokerAnswer(1+int(stock.Seed%2), "/v1/infer/"))
 		world.provider.Script(directFixtureTurn())
 		promptUserDirectHarness(t, ctx, agent, firstPrompt)
 		awaitUserDirectEvent(t, ctx, events, sidecar.HarnessEventAgentSettled)
 		checkUserDirectCharge(t, ctx, world, caller, world.keptDirectCall(caller, 1))
+		charged()
 
 		// The broker still takes the version before the newest, so a routine
 		// version comes first and the one without Engy second.
@@ -573,5 +576,6 @@ func TestE2eUserModel5ProviderLeaves(t *testing.T) {
 		closing.Screens().Says("laptop", userModelChatView, directFixtureAnswer, localAnswer)
 		closing.Screens().SaysError("laptop", userModelChatView, string(sidecar.InferErrorModelRefused), sidecar.HarnessFailureLocal)
 		closing.finish(ctx, t)
+		stock.Complete()
 	})
 }

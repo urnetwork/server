@@ -48,8 +48,10 @@ func TestE2eUserHome4SignedHistoryMove(t *testing.T) {
 func runUserHomeMove(t *testing.T, stock *userHome4StockRun) {
 	t.Helper()
 	requireLoopbackOnly(t, "the private move fixture")
+	closing := newCaseClose(t, "HOME-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
+		closing.join(settings)
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}
@@ -273,6 +275,7 @@ func runUserHomeMove(t *testing.T, stock *userHome4StockRun) {
 			requireUserHomeStoreContent(t, key, selected.object, received, selected.content)
 		}
 		t.Log("the NAS kept one exact copy of every selected segment, the laptop verified each with its own keys, and the skipped source segment remained")
+		closeUserHomeFixture(ctx, t, closing, world, network, nil, material.repoId, []string{firstBody, secondBody})
 		if stock != nil {
 			stock.completed = true
 		}
