@@ -64,8 +64,9 @@ var (
 	ErrDeletedNetworkStorageDeps = errors.New("network.deleted_storage deps invalid")
 )
 
-// sidecar.yml paused the run before a repo's write: the write was not made.
-var errDeletedNetworkStoragePaused = errors.New("a reseed or a restore hold is on")
+// The run stopped before a repo's write, which was not made: sidecar.yml paused it, or the network is on record as
+// deleted no longer.
+var errDeletedNetworkStoragePaused = errors.New("a reseed or a restore hold is on, or the network is back")
 
 // The job's tunables.
 type DeletedNetworkStorageJobSettings struct {
@@ -271,7 +272,7 @@ func (self *deletedNetworkStorageRun) repos() error {
 		state, err := self.shred(repoId, deletionId)
 		switch {
 		case errors.Is(err, errDeletedNetworkStoragePaused):
-			// repos moved before the switch shred on; the rest wait for the next look
+			// repos moved before it shred on; the rest wait for the next look, which reads the rows first
 			return self.again(self.now.Add(self.settings.PausedRecheckInterval))
 		case self.ctx.Err() != nil:
 			return self.ctx.Err()
@@ -333,8 +334,16 @@ func (self *deletedNetworkStorageRun) shred(repoId sidecar.Id, deletionId sideca
 		PriceTable: self.priceTable,
 		RetryCount: self.settings.RepoTransitionRetryCount,
 		BeforeWrite: func(ctx context.Context, read *EvsRepoRead) error {
-			// read again before each write, so a switch made mid-run stops the run here
+			// both read again before each write, so a switch or a restore mid-run stops the run here: the core's step
+			// rests on the network being gone
 			if self.paused() {
+				return errDeletedNetworkStoragePaused
+			}
+			records, err := model.GetDeletedNetworkRecords(ctx, []server.Id{networkId})
+			if err != nil {
+				return err
+			}
+			if !records[0].Deleted() {
 				return errDeletedNetworkStoragePaused
 			}
 			return nil

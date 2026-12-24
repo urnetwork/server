@@ -536,7 +536,7 @@ func TestDeletedAccountsKeysGoWhileHoldsDoNotRead(t *testing.T) {
 
 // A network whose row is there keeps everything, whatever a request says, as one a restore brought back does; so does
 // one that is missing with no record of a deletion. A restore hold stops the job before it judges anything, and between
-// two repos.
+// two repos, as does a restore that takes the deletion's record back.
 func TestDeletedNetworkStorageJobStopsForWhatIsNotDeleted(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newTestDeletedWorld(t, t.Context())
@@ -582,6 +582,28 @@ func TestDeletedNetworkStorageJobStopsForWhatIsNotDeleted(t *testing.T) {
 		states := account.states()
 		slices.Sort(states)
 		connect.AssertEqual(t, states, []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_SHREDDING})
+
+		// a restore that takes the deletion's record back after the run read it: nothing more moves
+		record := func(from server.Id, to server.Id) {
+			server.Tx(self.ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(self.ctx, `UPDATE deleted_network SET network_id = $2 WHERE network_id = $1`, from, to))
+			})
+		}
+		elsewhere := server.NewId()
+		looks = 0
+		self.pausedNow = func() bool {
+			looks += 1
+			if looks == 2 {
+				record(account.networkId, elsewhere)
+			}
+			return false
+		}
+		connect.AssertEqual(t, RunDeletedNetworkStorageJob(self.ctx, self.storageDeps(), sidecars.Request(self.clock.Now(), 0).Args), nil)
+		connect.AssertEqual(t, looks, 2)
+		states = account.states()
+		slices.Sort(states)
+		connect.AssertEqual(t, states, []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_SHREDDING})
+		record(elsewhere, account.networkId)
 
 		// and once it is lifted the rest goes
 		self.pausedNow = nil
