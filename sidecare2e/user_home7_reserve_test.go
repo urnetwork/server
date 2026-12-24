@@ -165,6 +165,10 @@ func TestE2eUserHome7ReserveFails(t *testing.T) {
 		})
 
 		// it is all in the hosted store, with the NAS off
+		// his app hears of the plan as he opens it again. One that hears of it in the middle of the move takes the hosted
+		// store at the NAS's first moved answer, and lists the NAS's move no more, which DESIGN-UI's ST1 and ST12 have it do
+		reopenHomePhone(ctx, t, world, sidecar.StorageModeHosted)
+		app = world.Phone.app
 		awaitHome7Hosted(ctx, t, app)
 		nas.Stop()
 		for store, texts := range files {
@@ -174,7 +178,10 @@ func TestE2eUserHome7ReserveFails(t *testing.T) {
 			store.awaitExport(ctx, t, laptop, texts)
 		}
 		privacy.Check(ctx, t)
-		expected := photos.caseNetwork(append(notes.caseFiles("phone", notesFiles), photos.caseFiles("phone", photosFiles)...))
+		// the NAS may move his notes and photos as they are, and joins the admins of the vault his phone made him
+		expected := photos.caseNetwork(append(notes.caseFiles("phone", notesFiles), photos.caseFiles("phone", photosFiles)...),
+			"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone",
+			"repo_create by phone", "repo_grant by phone", "repo_admin by nas")
 		expected.community, expected.reached = false, true
 		closing.expect(expected)
 		closing.finish(ctx, t)
@@ -255,6 +262,7 @@ func TestE2eUserHome7TeamMovesUp(t *testing.T) {
 		if held := userHome7HostedByteCount(ctx, t, world); held == 0 {
 			t.Error("the Team's hosted storage holds nothing of the moved store")
 		}
+		reopenHomePhone(ctx, t, world, sidecar.StorageModeHosted)
 		awaitHome7Hosted(ctx, t, phone.app)
 		nas.Stop()
 		for path, text := range files {
@@ -262,7 +270,8 @@ func TestE2eUserHome7TeamMovesUp(t *testing.T) {
 		}
 		notes.awaitExport(ctx, t, laptop, files)
 		privacy.Check(ctx, t)
-		expected := notes.caseNetwork(notes.caseFiles("phone", files))
+		expected := notes.caseNetwork(notes.caseFiles("phone", files), "indexer_set by nas", "sidecar_admit by nas",
+			"sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_admin by nas")
 		expected.community, expected.reached = false, true
 		closing.expect(expected)
 		closing.finish(ctx, t)
@@ -281,7 +290,9 @@ func awaitHome7Hosted(ctx context.Context, t testing.TB, app *sdk.Sidecar) {
 	}()
 	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone to use the hosted store", func(context.Context) (bool, error) {
 		status = homeStorageStatus(ctx, t, app)
-		return status.Mode == string(sidecar.StorageModeHosted) && !status.MigrationPending, nil
+		// the plan alone makes the mode hosted, with the content still at home
+		_, inUse := app.Core().StorageStoreRefs()
+		return inUse.Mode == sidecar.StorageModeHosted && status.Mode == string(sidecar.StorageModeHosted) && !status.MigrationPending, nil
 	})
 }
 
