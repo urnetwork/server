@@ -134,6 +134,10 @@ func moveFeatNative(ctx context.Context, t testing.TB, native *userVariantNative
 	terminal := native.Terminal(ctx, t, "storage", "migrate")
 	for {
 		shown := terminal.screen()[terminal.seen:]
+		if strings.Contains(shown, "Try it again from where it stopped?") {
+			// a person could go on from here, but no move of these tests may fail on its way
+			t.Fatalf("the %s's move failed on its way: %q\n%s", native.Name, shown, native.recentLogs())
+		}
 		switch {
 		case strings.HasSuffix(shown, "[y/N] "):
 			terminal.seen += len(shown)
