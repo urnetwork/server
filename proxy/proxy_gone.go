@@ -16,9 +16,12 @@ import (
 // or its client is no longer active (session.ErrByJwtInactive: the hosted
 // session mint found no active client row; session.ErrClientNotFound: no row
 // at all). A client can be removed without its proxy's configuration, which
-// then outlives it, so the caller check still admits the proxy id and only the
+// then outlives it, so the caller check first admits the proxy id and only the
 // device's construction finds the proxy gone. Nothing reactivates a client, so
-// a retry with the same signed proxy id gets the same answer.
+// a retry with the same signed proxy id gets the same answer. The manager keeps
+// the verdict for ProxyLockCacheTtl (holdCreation), and until then the caller
+// check refuses the id, a SOCKS sign-in included, and nothing is built or read
+// for it.
 //
 // The proxy listeners answer a gone proxy as one that never existed: an HTTP
 // request at once, with the unknown proxy's refusal, and a SOCKS dial with the

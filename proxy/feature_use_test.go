@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/netip"
 	"slices"
 	"sync"
@@ -77,7 +78,7 @@ func TestSocksSignInNotesSocksUseWhateverThePlanAnswers(t *testing.T) {
 	manager := newHttpConnectTestManager(t)
 	// an admitted sign-in starts the proxy's device; this test builds none
 	manager.proxyDeviceBuilder = func(server.Id) (*ProxyDevice, error) {
-		return nil, errProxyDeviceNotFound
+		return nil, errors.New("no device in this test")
 	}
 	notes := &testFeatureUseNotes{}
 	manager.featureUseNoter = notes.note
