@@ -129,6 +129,8 @@ type directComputeWorld struct {
 
 // What a case adds to the direct world before its broker starts. A nil member adds nothing.
 type directComputeExtension struct {
+	// Edits the settings of a world that is opened for the extension (runExtendedSafetyDisclosureWorld), before it opens.
+	world func(*WorldSettings)
 	// Edits the direct provider before it starts: its models, APIs, caches and answers. balanceMicroUsd is the spending
 	// hotkey's balance there, 0 for the fixture's own.
 	provider        func(*computetest.FakeInferenceProviderArgs)

@@ -57,6 +57,12 @@ func userAttachClock(core *sidecar.SidecarSettings, clock *parClock) {
 	core.Harness.SessionClaimRenewAfter, core.Harness.SessionClaimTimeout = userAttachClaim/2, userAttachClaim/2
 }
 
+// Has api date its answers, as every http server does. The case's clock moves by more than a DPoP proof may be off, and
+// only an answer's Date tells a device so: without one api refuses each of its proofs for good (§7.4, QD-757).
+func userAttachAnswers(world *WorldSettings) {
+	world.T3.Sidecar.DateAnswers = true
+}
+
 // Runs one case at the desk, and its shared close after it.
 func withUserAttachDesk(t *testing.T, settings *userAttachDeskSettings, run func(context.Context, testing.TB, *userAttachDesk)) {
 	t.Helper()
@@ -71,7 +77,7 @@ func withUserAttachDesk(t *testing.T, settings *userAttachDeskSettings, run func
 			Binary: userFlClaude, Version: userFlHarnessClients[userFlClaude].Version, Path: path})
 	}
 	texts := userFlHarnessDisclosures(t)
-	runUserFlWorld(t, closing, texts, nil, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
+	runUserFlWorld(t, closing, texts, userAttachAnswers, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
 		clock := newParClock()
 		team := newUserFlTeam(t, ctx, world, executable)
 		team.configure = func(_ string, core *sidecar.SidecarSettings) {
