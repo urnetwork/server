@@ -1838,7 +1838,7 @@ func TestE2eUserDue6(t *testing.T) {
 			run.close(t)
 		}
 		disturbed()
-		desk.endDue(map[[2]string][]string{{thrCloseLaptop, thrCloseRuns}: {"the guest of honor", "Plan the garden party for "}})
+		desk.endDue(map[[2]string][]string{{thrCloseLaptop, thrCloseRuns}: {prompt}})
 	})
 	stock.Complete()
 }
@@ -1857,7 +1857,8 @@ func TestE2eUserDue6Behind(t *testing.T) {
 			plan.first(part, "Plan the "+part, 2)
 		}
 		disturbed := desk.losePush(t, stock)
-		run.play(ctx, t, "Plan the garden party in 30 minutes.", []*due6Turn{
+		prompt := "Plan the garden party for " + desk.privacy.word("the guest of honor") + " in 30 minutes."
+		run.play(ctx, t, prompt, []*due6Turn{
 			{at: 10 * time.Second, calls: due6Calls(plan.call(t, "plan", "rooms=doing"))},
 			{at: 12 * time.Minute, clock: "0 of 30 min · first pass", calls: due6Calls(
 				due6Write(t, "rooms", "rooms.json", `{"rooms":1}`),
@@ -1889,7 +1890,7 @@ func TestE2eUserDue6Behind(t *testing.T) {
 			t.Fatalf("the record holds the deliveries %v", stages)
 		}
 		run.close(t)
-		desk.endDue(map[[2]string][]string{{thrCloseLaptop, thrCloseTerminal}: {"Overdue 4 min", "No deadline"}, {thrCloseLaptop, thrCloseRuns}: {"The party is planned."}})
+		desk.endDue(map[[2]string][]string{{thrCloseLaptop, thrCloseTerminal}: {"Overdue 4 min", "No deadline"}, {thrCloseLaptop, thrCloseRuns}: {prompt, "The party is planned."}})
 	})
 	stock.Complete()
 }
@@ -1963,7 +1964,7 @@ func TestE2eUserDue7(t *testing.T) {
 			run.agent.Close()
 		}
 		disturbed()
-		desk.endDue(map[[2]string][]string{{thrCloseLaptop, thrCloseTerminal}: {"First pass ready · "}, {thrCloseLaptop, dueCardView}: {"Restyle the docs"}})
+		desk.endDue(map[[2]string][]string{{thrCloseLaptop, thrCloseTerminal}: {"First pass ready · "}, {thrCloseLaptop, dueCardView}: {"First pass ready · later 1 of 1", "Fix the footer"}})
 	})
 	stock.Complete()
 }
