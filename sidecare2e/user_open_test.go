@@ -491,6 +491,7 @@ func TestE2eUserOpen3(t *testing.T) {
 		desk.script(t,
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: userParDeskModelName("hand"), AfterUserText: brief}, Text: []string{added}, Stall: adding},
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: `"result":{"answer":"` + added + `"}`}, Text: []string{verdict}})
+		disturbed := desk.losePush(t)
 		working := lead.prompt(t, hire)
 		lead.awaitStall(ctx, t, comparing)
 		lead.awaitStall(ctx, t, adding)
@@ -544,6 +545,7 @@ func TestE2eUserOpen3(t *testing.T) {
 			aide.after("look", userBot12Said(found)))
 		before := len(editors.all(t))
 		linked, _ := desk.filesOfPerson(ctx, t, desk.laptop.writer)
+		disturbed()
 		from = aide.prompt(t, look)
 		if looked := userParCallOf(t, aide.settled(t, from), from, "look"); looked.failed || !strings.Contains(looked.text, jot) {
 			t.Errorf("the agent's own ur open answered %.300q, failed %t", looked.text, looked.failed)
