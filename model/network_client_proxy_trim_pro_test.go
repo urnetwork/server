@@ -295,7 +295,7 @@ func TestNetworkProxyTrimKeepReason(t *testing.T) {
 // id order; a skipped network is not bound), so free networks plan and commit
 // as before. Each added option, and another bound, changes the digest.
 func TestNetworkProxyTrimDigestWithoutTheProOptionsIsUnchanged(t *testing.T) {
-	networkId, err := server.ParseId("019c6280-38a0-9123-374f-a630b59efa36")
+	networkId, err := server.ParseId("019c0000-0000-0000-0000-000000000001")
 	connect.AssertEqual(t, err, nil)
 	skippedNetworkId, err := server.ParseId("01969f18-0000-0000-0000-000000000001")
 	connect.AssertEqual(t, err, nil)

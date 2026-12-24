@@ -99,11 +99,11 @@ func TestCryptoCreditUsdcDryRunProcessIsReadOnly(t *testing.T) {
 	}
 }
 
-// The plan of support inbox 8228's case, with synthetic ids.
+// The plan of support inbox 8228's case, with made-up values.
 func testCryptoCreditUsdcPlan(state string) *controller.CryptoUsdcCreditPlan {
 	networkId := server.NewId()
-	quotedAt := time.Date(2026, 11, 7, 5, 27, 20, 0, time.UTC)
-	sentAt := time.Date(2026, 11, 7, 5, 59, 29, 0, time.UTC)
+	quotedAt := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
+	sentAt := time.Date(2026, 11, 2, 10, 30, 0, 0, time.UTC)
 	plan := &controller.CryptoUsdcCreditPlan{
 		Time:      time.Date(2026, 11, 9, 20, 0, 0, 0, time.UTC),
 		IntentId:  server.NewId(),
@@ -117,7 +117,7 @@ func testCryptoCreditUsdcPlan(state string) *controller.CryptoUsdcCreditPlan {
 			Item:              model.SolanaPlanYearly,
 			Tier:              "regional",
 			PriceUsdNanoCents: model.UsdToNanoCents(4),
-			AmountAtomic:      4_005_505,
+			AmountAtomic:      4_001_234,
 			QuotedAt:          quotedAt,
 			ExpiresAt:         quotedAt.Add(time.Hour),
 			CreateTime:        quotedAt,
@@ -126,7 +126,7 @@ func testCryptoCreditUsdcPlan(state string) *controller.CryptoUsdcCreditPlan {
 		Payment: &controller.CryptoUsdcCreditPayment{
 			Signature:       "5SyntheticSignature",
 			Reason:          model.SolanaUnfulfilledReasonNoIntent,
-			AmountAtomic:    4_093_109,
+			AmountAtomic:    4_056_789,
 			TransactionTime: &sentAt,
 			RecordTime:      sentAt.Add(2 * time.Second),
 			TiedNetworkIds:  []server.Id{},
@@ -136,7 +136,7 @@ func testCryptoCreditUsdcPlan(state string) *controller.CryptoUsdcCreditPlan {
 	plan.Invoice.IntentId = plan.IntentId
 	if state != controller.CryptoUsdcCreditStateRefused {
 		plan.UsdNanoCents = model.UsdToNanoCents(4)
-		plan.OverQuoteAtomic = 87_604
+		plan.OverQuoteAtomic = 55_555
 		plan.Digest = strings.Repeat("ab", 32)
 	}
 	return plan
@@ -189,10 +189,10 @@ func TestRunCryptoCreditUsdcOutput(t *testing.T) {
 		"crypto credit-usdc: dry run (read only) at 2026-11-09T20:00:00Z\n",
 		"invoice " + plan.IntentId.String() + ": usdc_solana yearly, tier \"regional\", delivery account\n",
 		"  linked to network " + plan.Invoice.NetworkId.String() + "\n",
-		"  price $4.00; quote 4.005505 usdc, quoted 2026-11-07T05:27:20Z, expires 2026-11-07T06:27:20Z\n",
-		"payment 5SyntheticSignature: 4.093109 usdc, recorded no_intent\n",
-		"  sent 2026-11-07T05:59:29Z (on-chain time)\n",
-		"  0.087604 usdc over the quote\n",
+		"  price $4.00; quote 4.001234 usdc, quoted 2026-11-02T10:00:00Z, expires 2026-11-02T11:00:00Z\n",
+		"payment 5SyntheticSignature: 4.056789 usdc, recorded no_intent\n",
+		"  sent 2026-11-02T10:30:00Z (on-chain time)\n",
+		"  0.055555 usdc over the quote\n",
 		"credit $4.00: on time: the price\n",
 		"  the unfulfilled record is resolved (removed) in the credit's transaction\n",
 		"state credit\n",
@@ -212,7 +212,7 @@ func TestRunCryptoCreditUsdcOutput(t *testing.T) {
 	late.Payment.TransactionTime = nil
 	_, stdout, _, _, _ = run(false, late, nil, late.IntentId.String(), late.Signature, true)
 	if !strings.Contains(stdout, "credit $4.00: late, sent after the quote expired: what arrived, capped at the price\n") ||
-		!strings.Contains(stdout, "  sent by 2026-11-07T05:59:31Z (no on-chain time; recorded then)\n") {
+		!strings.Contains(stdout, "  sent by 2026-11-02T10:30:02Z (no on-chain time; recorded then)\n") {
 		t.Fatal("late", stdout)
 	}
 
@@ -228,7 +228,7 @@ func TestRunCryptoCreditUsdcOutput(t *testing.T) {
 
 	// a refusal
 	refused := testCryptoCreditUsdcPlan(controller.CryptoUsdcCreditStateRefused)
-	refused.Refusals = []string{"the payment of 3.9 USDC is under the quote of 4.005505 USDC: synthetic"}
+	refused.Refusals = []string{"the payment of 3.9 USDC is under the quote of 4.001234 USDC: synthetic"}
 	exit, stdout, stderr, _, waits = run(false, refused, nil, refused.IntentId.String(), refused.Signature, true)
 	if exit != 1 || waits != 0 || !strings.Contains(stdout, "state refused\n  refused: the payment of 3.9 USDC is under the quote") ||
 		strings.Contains(stdout, "to credit exactly") || strings.Contains(stdout, "digest ") || strings.Contains(stdout, "credit $") ||
@@ -240,7 +240,7 @@ func TestRunCryptoCreditUsdcOutput(t *testing.T) {
 	credited := testCryptoCreditUsdcPlan(controller.CryptoUsdcCreditStateCredited)
 	exit, stdout, stderr, _, waits = run(true, credited, nil, credited.IntentId.String(), credited.Signature, true)
 	auditLine := "audit crypto_credit_usdc intent_id=" + credited.IntentId.String() + " tx=5SyntheticSignature network_id=" +
-		credited.Invoice.NetworkId.String() + " received_atomic=4093109 quote_atomic=4005505 usd_nano_cents=4000000000 late=false digest=" +
+		credited.Invoice.NetworkId.String() + " received_atomic=4056789 quote_atomic=4001234 usd_nano_cents=4000000000 late=false digest=" +
 		credited.Digest + "\n"
 	if exit != 0 || stderr != "" || waits != 1 || !strings.HasSuffix(stdout, auditLine) ||
 		!strings.Contains(stdout, "crypto credit-usdc: commit at") || !strings.Contains(stdout, "state credited\n") ||
@@ -277,7 +277,7 @@ func TestCryptoCreditUsdcCommandCreditsTheInvoice(t *testing.T) {
 		networkId := server.NewId()
 		model.Testing_CreateNetwork(ctx, networkId, "synthetic-credit-usdc", server.NewId())
 
-		// a year quoted 40.005505 USDC an hour ago, expiring now
+		// a year quoted 40.001234 USDC an hour ago, expiring now
 		reference := "SyntheticCreditUsdcReference" + server.NewId().String()
 		quotedAt := server.NowUtc().Add(-time.Hour).Truncate(time.Second)
 		tokenHash := sha256.Sum256([]byte("synthetic-status-token"))
@@ -299,22 +299,22 @@ func TestCryptoCreditUsdcCommandCreditsTheInvoice(t *testing.T) {
 			ExpiresAt:                quotedAt.Add(time.Hour),
 			CreateTime:               quotedAt,
 		}
-		if err := model.CreateLinkedSolanaCryptoPaymentIntent(ctx, intent, 40, func() int64 { return 5505 }); err != nil {
+		if err := model.CreateLinkedSolanaCryptoPaymentIntent(ctx, intent, 40, func() int64 { return 1234 }); err != nil {
 			t.Fatal(err)
 		}
-		if intent.AmountAtomic != 40_005_505 {
+		if intent.AmountAtomic != 40_001_234 {
 			t.Fatal("quote", intent.AmountAtomic)
 		}
 
-		// the exchange sent the quote and its fee, without the reference, 32
-		// minutes into the quote; the webhook recorded it unfulfilled
+		// the exchange sent the quote and its fee, without the reference, half
+		// an hour into the quote; the webhook recorded it unfulfilled
 		signature := "SyntheticCreditUsdcSignature" + server.NewId().String()
-		sentAt := quotedAt.Add(32 * time.Minute)
-		note := "memo-less: no intent was quoted 40.093109 USDC"
+		sentAt := quotedAt.Add(30 * time.Minute)
+		note := "memo-less: no intent was quoted 40.056789 USDC"
 		if err := model.RecordUnfulfilledSolanaPayment(ctx, &model.UnfulfilledSolanaPayment{
 			TxSignature:     signature,
 			Reason:          model.SolanaUnfulfilledReasonNoIntent,
-			TokenAmountUsd:  40.093109,
+			TokenAmountUsd:  40.056789,
 			TransactionTime: &sentAt,
 			MatchNote:       &note,
 		}); err != nil {
@@ -355,7 +355,7 @@ func TestCryptoCreditUsdcCommandCreditsTheInvoice(t *testing.T) {
 		}
 		noEmail(stdout.String())
 		t.Logf("dry run:\n%s", stdout.String())
-		if !strings.Contains(stdout.String(), "credit $40.00: on time: the price\n") || !strings.Contains(stdout.String(), "  0.087604 usdc over the quote\n") {
+		if !strings.Contains(stdout.String(), "credit $40.00: on time: the price\n") || !strings.Contains(stdout.String(), "  0.055555 usdc over the quote\n") {
 			t.Fatal("dry run plan", stdout.String())
 		}
 		match := regexp.MustCompile(`(?m)^to credit exactly this: bringyourctl crypto credit-usdc --intent=\S+ --tx=\S+ --commit --expect=([0-9a-f]{64})$`).FindStringSubmatch(stdout.String())

@@ -31,10 +31,10 @@ func testingGoogleClaims() gojwt.MapClaims {
 	return gojwt.MapClaims{
 		"iss":            "https://accounts.google.com",
 		"aud":            "338638865390-cg4m0t700mq9073smhn9do81mr640ig1.apps.googleusercontent.com",
-		"sub":            "112929765236355348953",
-		"email":          "xcolwell@gmail.com",
+		"sub":            "100000000000000000001",
+		"email":          "sample.person@example.com",
 		"email_verified": true,
-		"name":           "Brien Colwell",
+		"name":           "Sample Person",
 		"iat":            time.Now().Add(-time.Hour).Unix(),
 		"exp":            time.Now().Add(time.Hour).Unix(),
 	}
@@ -44,8 +44,8 @@ func testingAppleClaims() gojwt.MapClaims {
 	return gojwt.MapClaims{
 		"iss":            "https://appleid.apple.com",
 		"aud":            "com.bringyour.network",
-		"sub":            "000452.afe9f7e27713494cb914a9fd8f812718.1847",
-		"email":          "xcolwell@gmail.com",
+		"sub":            "000001.00000000000000000000000000000001.0001",
+		"email":          "sample.person@example.com",
 		"email_verified": "true",
 		"iat":            time.Now().Add(-time.Hour).Unix(),
 		"exp":            time.Now().Add(time.Hour).Unix(),
@@ -121,8 +121,8 @@ func TestParseGoogleJwt(t *testing.T) {
 	// valid token with the configured audience
 	googleJwt, err := parseGoogleJwtWithKeys(sign(testingGoogleClaims()), keys, []string{clientId})
 	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, googleJwt.UserAuth, "xcolwell@gmail.com")
-	connect.AssertEqual(t, googleJwt.UserName, "Brien Colwell")
+	connect.AssertEqual(t, googleJwt.UserAuth, "sample.person@example.com")
+	connect.AssertEqual(t, googleJwt.UserName, "Sample Person")
 
 	// `name` is optional in google id tokens (it is only present with the
 	// profile scope and when the account has a display name). A token
@@ -131,7 +131,7 @@ func TestParseGoogleJwt(t *testing.T) {
 	delete(claims, "name")
 	googleJwt, err = parseGoogleJwtWithKeys(sign(claims), keys, []string{clientId})
 	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, googleJwt.UserAuth, "xcolwell@gmail.com")
+	connect.AssertEqual(t, googleJwt.UserAuth, "sample.person@example.com")
 	connect.AssertEqual(t, googleJwt.UserName, "")
 
 	// the stored token re-read path accepts the same nameless token
@@ -139,7 +139,7 @@ func TestParseGoogleJwt(t *testing.T) {
 	delete(claims, "name")
 	googleJwt, err = ParseGoogleJwtUnverified(sign(claims))
 	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, googleJwt.UserAuth, "xcolwell@gmail.com")
+	connect.AssertEqual(t, googleJwt.UserAuth, "sample.person@example.com")
 	connect.AssertEqual(t, googleJwt.UserName, "")
 
 	// a present but non-string name is ignored, not fatal
@@ -248,7 +248,7 @@ func TestParseAppleJwt(t *testing.T) {
 	// apple emits email_verified as the string "true"
 	appleJwt, err := parseAppleJwtWithKeys(sign(testingAppleClaims()), keys, []string{clientId})
 	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, appleJwt.UserAuth, "xcolwell@gmail.com")
+	connect.AssertEqual(t, appleJwt.UserAuth, "sample.person@example.com")
 
 	// bool email_verified also accepted
 	claims := testingAppleClaims()
