@@ -36,6 +36,7 @@ import (
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"google.golang.org/protobuf/proto"
 )
@@ -610,6 +611,10 @@ func TestE2eUserGate2(t *testing.T) {
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		search := startUserGateSearch(t, ctx, world)
+		if err := closing.Surprises().Expect("the world gives the signer no refill account, so its hourly refill has none to draw on",
+			sidecartest.CaseSurpriseError, `compute_search_float's pass failed`, 1, 1); err != nil {
+			t.Fatal(err)
+		}
 		publishUserGateCatalog(t, ctx, world, search.list)
 		desk := newUserGateDesk(t, ctx, world, executable, "dana-claude", nil)
 		search.install(desk)
