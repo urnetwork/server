@@ -173,7 +173,11 @@ func runWithDependencies(
 	if options.LoopbackPprof {
 		// up before readiness, so a stuck start can be profiled, and closed
 		// last, after the drain
-		pprofListener, err := loopbackpprof.NewFromEnv(loopbackpprof.Connect, loopbackpprof.DefaultSettings(), prometheus.DefaultRegisterer)
+		pprofSettings := loopbackpprof.DefaultSettings()
+		pprofSettings.StartTimerCensus = func() (func() string, error) {
+			return startTimerCensusReport(&settings.TimerCensus)
+		}
+		pprofListener, err := loopbackpprof.NewFromEnv(loopbackpprof.Connect, pprofSettings, prometheus.DefaultRegisterer)
 		if err != nil {
 			// Optional diagnostics must not gate serving.
 			glog.Errorf("[connect]loopback pprof unavailable (%s); continuing primary startup\n", err)
