@@ -474,6 +474,11 @@ func TestE2eUserEnc2(t *testing.T) {
 		if _, err := room.room.guest.Sidecar().ConfigFollower().Client().WaitFor(ctx, desk.core.ConfigFollower().Client().Pin().GetVersion()); err != nil {
 			t.Fatalf("the enclave reads its new egress: %v", err)
 		}
+		target := room.at()
+		awaitPassiveVaultT3(t, ctx, "the enclave's egress to name its exit, and none until then", func(step context.Context) (bool, error) {
+			current, _, err := world.source.egress.Current(step, target.EnclaveId)
+			return err == nil && current.Mode == sidecar.EnclaveEgressExits, step.Err()
+		})
 		if applied := world.applyEgress(ctx, t, room, edge.plan); applied.Mode != sidecar.EnclaveEgressExits {
 			t.Fatalf("the enclave applied %+v", applied)
 		}
