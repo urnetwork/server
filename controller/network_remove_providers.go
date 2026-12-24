@@ -39,11 +39,16 @@ const networkRemoveAppleRenewingMessage = "Your subscription is billed through t
 const networkRemoveStoreRenewalChangedMessage = "Your subscription changed while your account was being deleted. Please try again."
 const networkRemoveGammaChargeInFlightMessage = "A Gamma payment for your account is still being processed, so your account was not deleted. Please try again in a few minutes."
 const networkRemoveLastTeamOwnerMessage = "You are the last Owner of a team. Make another member Owner, or delete the team, then delete your account."
-const networkRemoveLastIdpOwnerMessage = "You are the only Owner of a team who has signed in through the IdP it requires. Have another Owner sign in through it, stop requiring it, or delete the team, then delete your account."
+const networkRemoveLastIdpOwnerMessage = "You are the only Owner of the team \"%s\" who has signed in through the IdP it requires. Have another Owner sign in through it, stop requiring it, or delete the team, then delete your account."
 const networkRemoveComputeFailedMessage = "Could not close your compute balance. Please try again."
 
-// The code of the last Owner's refusal, beside its message and its team.
+// The code of the last Owner's refusal, beside its message and its team. The
+// one Owner who has signed in through the IdP a team requires has a code of
+// their own: an app adds to last_team_owner that another member must become an
+// Owner, which alone does not help them, and shows any other code's message
+// alone, so that message names the team.
 const networkRemoveLastTeamOwnerCode = "last_team_owner"
+const networkRemoveLastIdpOwnerCode = "last_team_idp_owner"
 
 // networkRemoveSteps are the checks, store steps and storage step of an
 // account deletion. NetworkRemove runs them in this order: the last Owner
@@ -188,7 +193,8 @@ func networkRemoveLastTeamOwnerError(team *model.LastOwnerTeam) *NetworkRemoveRe
 	result.Error.Code = networkRemoveLastTeamOwnerCode
 	if team != nil {
 		if team.ThroughIdp {
-			result.Error.Message = networkRemoveLastIdpOwnerMessage
+			result.Error.Message = fmt.Sprintf(networkRemoveLastIdpOwnerMessage, team.NetworkName)
+			result.Error.Code = networkRemoveLastIdpOwnerCode
 		}
 		teamNetworkId := team.NetworkId
 		result.Error.TeamNetworkId = &teamNetworkId

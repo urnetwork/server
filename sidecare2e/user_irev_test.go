@@ -78,6 +78,7 @@ func TestE2eUserIrev1(t *testing.T) {
 		qualification.checkpoint(t, repository.world)
 		repository.remembers(t, ctx)
 		repository.revises(t, ctx)
+		repository.helped(t, ctx)
 		repository.finish(ctx, t, closing)
 		qualification.finish(t)
 	})
