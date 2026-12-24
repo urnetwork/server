@@ -75,10 +75,12 @@ package model
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/glog"
@@ -524,7 +526,8 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 		if userId != nil {
 			endNetworkMemberAuthKeysInTx(ctx, tx, networkId, *userId, entryEvent, at)
 			endNetworkMemberApiKeysInTx(ctx, tx, networkId, *userId, entryEvent, at)
-			endNetworkMemberApplicationsInTx(ctx, tx, networkId, *userId, at)
+			// by this clock and not the entry's, which its signer's device sets: a later approval outlives the end
+			endNetworkMemberApplicationsInTx(ctx, tx, networkId, *userId, server.NowUtc())
 			endNetworkMemberChargeGrantsInTx(ctx, tx, networkId, *userId, memberId)
 		}
 	}
@@ -555,7 +558,10 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 
 // Mirrors the roles the log set into network_member (TEAM-M6-03): a member
 // whose row a team holds takes the log's role; a member the server holds no row
-// for, such as a personal network's owner, has nothing to mirror.
+// for, such as a personal network's owner, has nothing to mirror. A role that may
+// approve no application ends those the member approved while it might, as the end
+// of the membership does: an API key is held to the role at each request, an
+// application's access token only to its end. Nothing else writes a role.
 func mirrorConfigMemberRolesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberRoles map[server.Id]bridge.MemberRole) error {
 	if len(memberRoles) == 0 || !server.SidecarMg6Linked() {
 		return nil
@@ -574,18 +580,27 @@ func mirrorConfigMemberRolesInTx(ctx context.Context, tx server.PgTx, networkId 
 			// opens on it
 			continue
 		}
-		if _, err := tx.Exec(
+		var userId server.Id
+		err := tx.QueryRow(
 			ctx,
 			`
 				UPDATE network_member
 				SET role = $3
 				WHERE network_id = $1 AND member_id = $2 AND role <> $3
+				RETURNING user_id
 			`,
 			networkId,
 			memberId,
 			string(role),
-		); err != nil {
+		).Scan(&userId)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
 			return err
+		}
+		if !role.Permits(RolePermissionKeys) {
+			endNetworkMemberApplicationsInTx(ctx, tx, networkId, userId, server.NowUtc())
 		}
 	}
 	return nil

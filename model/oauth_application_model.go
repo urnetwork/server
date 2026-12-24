@@ -10,12 +10,13 @@ package model
 //	         reads its row. So an end is rows first, which stop every renewal, and then a mark in Redis, which stops the
 //	         tokens already issued
 //	ended    by its approver, or by a team's Owner or Admin, one application at a time (oauth/application.go), and by
-//	         the end of the approver's membership, every one (DenyNetworkMemberInTx and the config log's MemberRevoke)
+//	         the end of the approver's membership, or of a role that may approve one, every one (DenyNetworkMemberInTx, and
+//	         the config log's MemberRevoke and its change of a role)
 //	mark     {oauth_end_<network_id>_<user_id>} for every application of the person in the network, and the same with
 //	         _<sha256 of the client id> for one: the second of the end, as Unix time. A token issued in that second or
 //	         before it is refused, and one issued after a new approval is taken, since an approval takes a person
 //	         longer than the second. The mark goes only forwards, and lives a little longer than the longest token
-//	stands   the second line, for a path that forgets the end, a role that was lost or a network that was deleted: an
+//	stands   the second line, for a path that forgets the end or a network that was deleted: an
 //	         approval, a code's exchange and a renewal each ask, in their own transaction, whether the approver may
 //	         still approve an application for the network (OauthApproverStandsInTx)
 //
