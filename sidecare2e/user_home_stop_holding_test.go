@@ -78,8 +78,13 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		world.SignUp(ctx, t)
 		world.OpenDevices(ctx, t)
 		nas, laptop := world.Nas, world.Laptop
-		world.NameDevice(ctx, t, laptop.Binding.SidecarId, "laptop")
-		laptop.AwaitConfig(ctx, t, world.NameDevice(ctx, t, nas.Binding.SidecarId, "nas"))
+		// she named her devices on her phone, or never did
+		keeperName, laptopName := "this device", "A device with no name"
+		if !hosted {
+			keeperName, laptopName = "nas", "laptop"
+			world.NameDevice(ctx, t, laptop.Binding.SidecarId, laptopName)
+			laptop.AwaitConfig(ctx, t, world.NameDevice(ctx, t, nas.Binding.SidecarId, keeperName))
+		}
 		journey := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Sam", holder: nas}
 		journey.repoId = journey.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("the laptop's repo name"))
 		clone, text := journey.clone(ctx, t, laptop), ""
@@ -181,10 +186,10 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		// the review, in the words `ur storage migrate` starts with
 		review := nas.Terminal(ctx, t, "storage", "migrate")
 		shown := review.Await("[y/N] ")
-		said := []string{"laptop keeps its own storage again", "starts from the changes it holds waiting", "until both sides compare the numbers and pair again",
-			"Everything stored so far stays readable on nas"}
+		said := []string{laptopName + " keeps its own storage again", "starts from the changes it holds waiting", "until both sides compare the numbers and pair again",
+			"Everything stored so far stays readable on " + keeperName}
 		if hosted {
-			said = append(said, "stays on nas and becomes that device's own: nothing moves")
+			said = append(said, "stays on "+keeperName+" and becomes that device's own: nothing moves")
 		} else {
 			said = append(said, "moves from laptop to nas and becomes that device's own", "The old store stays until nas has checked every object")
 		}
