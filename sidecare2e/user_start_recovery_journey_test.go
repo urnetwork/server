@@ -77,7 +77,13 @@ func runUserStart5Hosted(t *testing.T, run *userVariantRun) {
 		if !ready {
 			t.Fatal("Dana's account has no password to sign in with")
 		}
-		awaitMailAppPage(t, ctx, mailbox.Mail, DefaultWorldMailSettings(), sidecar.MailFolderInbox, subject, false, false)
+		delivered := awaitMailAppPage(t, ctx, mailbox.Mail, DefaultWorldMailSettings(), sidecar.MailFolderInbox, subject, false, false).Entry
+		deliveredId, err := sidecar.IdFromBytes(delivered.GetId())
+		if err != nil {
+			t.Fatal(err)
+		}
+		letter := captureUserStart5SignedFile(ctx, t, mailbox.Reader.Sidecar(), mailbox.MailboxId,
+			sidecar.MailMessagePath(sidecar.MailYearMonthOf(delivered.GetTime()), deliveredId))
 		laptop := network.Owner()
 		data := seedUserRecoveryData(ctx, t, network)
 		file := captureUserStart5SignedFile(ctx, t, laptop.Sidecar(), data.repoId, userRecoveryPath)
@@ -98,6 +104,8 @@ func runUserStart5Hosted(t *testing.T, run *userVariantRun) {
 		closing.plantRecoveryCode([]string{string(words)})
 		key := userStart5SubmittedKeyHash(t, words)
 		assertUserStart5BindingCoverage(ctx, t, oldPhone.app.Core(), network.MemberId(), key)
+		stranger := refuseUserStart5OnAnotherAccount(ctx, t, world, capture, traffic, sequencer, oldSpace, network, words)
+		closing.Effects().Refused("admission to "+stranger.Name, "Dana's code on another account")
 
 		// every old device goes
 		lost := map[sidecar.Id]string{
@@ -135,8 +143,13 @@ func runUserStart5Hosted(t *testing.T, run *userVariantRun) {
 		awaitUserRecoveryJoining(ctx, t, core)
 		assertUserRecoveryHeld(t, core)
 
-		// a mistyped word stops in the app
+		// the phone is not Dana's yet, so it makes no code for her
 		before := userStart5EntryTip(ctx, t, sequencer, network)
+		if refused := readUserStart5AppBinding(ctx, t, phone.app); refused.returnedCode || refused.ok || !refused.held {
+			t.Fatalf("a phone nobody admitted made a recovery code (answered=%t, ok=%t, code=%t)", refused.answered, refused.ok, refused.returnedCode)
+		}
+
+		// a mistyped word stops in the app
 		asked := traffic.snapshot()
 		mistyped := makeUserStart5ChecksumInput(t)
 		refused := submitUserStart5RecoveryInput(ctx, t, capture, phone.app, mistyped)
@@ -195,9 +208,10 @@ func runUserStart5Hosted(t *testing.T, run *userVariantRun) {
 			t.Fatal("the vault's note is not the one her laptop signed")
 		}
 		message := readUserStart5Message(t, phone.app, awaitUserDecMessage(ctx, t, phone.app, "inbox", subject).Id)
-		if message.Subject != subject || strings.TrimSpace(message.Text) != body {
+		if message.Subject != subject || strings.TrimSpace(message.Text) != body || message.Trust != sidecar.MailTrustUntrusted {
 			t.Fatal("the mailbox's message is not the one that was delivered")
 		}
+		letter.readBack(ctx, t, core)
 		closing.Plant(capture, "message subject", subject)
 		closing.Plant(capture, "message body", body)
 		closing.Screens().Showed("recovered phone", "message", message.Subject+"\n"+message.Text)
@@ -232,10 +246,48 @@ func runUserStart5Hosted(t *testing.T, run *userVariantRun) {
 				"sidecar_admit by laptop", "recovery_bind by old phone", "authority_proposal by " + caseRecoverySigner,
 				"sidecar_revoke by recovered phone", "sidecar_revoke by recovered phone", "sidecar_revoke by recovered phone",
 			}),
+		}, &caseNetwork{
+			network: stranger.T3Network, client: stranger.Owner().Follower().Client(),
+			deviceNames: map[sidecar.Id]string{stranger.Owner().Sidecar().Identity().SidecarId: "another person's laptop"},
+			// its first device pushes the network's first configuration, and Dana's code, refused there, writes nothing
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1}, unwritten: "Dana's code is refused on another person's account before any statement",
 		})
 		closing.finish(ctx, t)
 		run.Complete()
 	})
+}
+
+// Dana's words on a phone that is signed in to another person's account: there they are nobody's code. They reach neither
+// the recovery wraps nor the log of either network, and Dana's own phone stays signed in. The answer is that person's network.
+func refuseUserStart5OnAnotherAccount(ctx context.Context, t testing.TB, world *World, capture *sidecartest.PrivacyCapture, traffic *userStart5RecoveryTraffic,
+	sequencer *model.ConfigLogSequencer, danaSpace *sdk.NetworkSpace, dana *WorldNetwork, words []byte) *WorldNetwork {
+	t.Helper()
+	stranger := newUserRecoveryNetwork(ctx, t, world, "another-person")
+	login, ready := userStart5FixturePasswordLogin(ctx, stranger)
+	if !ready {
+		t.Fatal("the other person's account has no password to sign in with")
+	}
+	space := newUserStart5EntryPhoneSpace(t, world)
+	defer space.Close()
+	requireUserStart5FreshPhoneSpace(t, space, danaSpace)
+	phone := openUserStart5EntryPasswordPhone(ctx, t, space, stranger, login, sdk.SidecarComponentEvs)
+	defer phone.close(t)
+	awaitUserRecoveryJoining(ctx, t, phone.app.Core())
+	asked := traffic.snapshot()
+	danaTip, strangerTip := userStart5EntryTip(ctx, t, sequencer, dana), userStart5EntryTip(ctx, t, sequencer, stranger)
+	if wrong := submitUserStart5RecoveryInput(ctx, t, capture, phone.app, words); wrong.Ok || wrong.Phase != "" ||
+		wrong.Code != sdk.SidecarCodeRecoveryCodeNotCurrent || wrong.MemberId != nil || len(wrong.StatementId) != 0 {
+		t.Fatalf("Dana's words on another person's account answer %+v", wrong)
+	}
+	assertUserRecoveryHeld(t, phone.app.Core())
+	if traffic.snapshot() != asked || !proto.Equal(danaTip, userStart5EntryTip(ctx, t, sequencer, dana)) ||
+		!proto.Equal(strangerTip, userStart5EntryTip(ctx, t, sequencer, stranger)) {
+		t.Fatal("Dana's words on another person's account reached a server")
+	}
+	if danaSpace.GetApi().GetByJwt() == "" {
+		t.Fatal("the other person's sign-in ended Dana's")
+	}
+	return stranger
 }
 
 // On a chaos run a service the case is about to read from goes away and comes back, which is one fault.
