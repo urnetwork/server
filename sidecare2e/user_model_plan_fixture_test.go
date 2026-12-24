@@ -1217,7 +1217,8 @@ func (self *userPlanQualification) at(t testing.TB, ctx context.Context, world *
 	}
 	world.store.stop(t)
 	var body bytes.Buffer
-	_, err = evs.Repo(vault).ReadHead(ctx, &sidecar.EvsReadArgs{Path: sidecar.MemberHarnessConfigPath, Fresh: true, MaxByteCount: 1024 * 1024}, &body)
+	// a read that does not ask otherwise waits for a holder that is away, for as long as its context stands (§11.11)
+	_, err = evs.Repo(vault).ReadHead(ctx, &sidecar.EvsReadArgs{Path: sidecar.MemberHarnessConfigPath, Fresh: true, NoWait: true, MaxByteCount: 1024 * 1024}, &body)
 	if readsOn := world.store.readsOn(); (err == nil) != readsOn || (body.Len() != 0) != readsOn {
 		t.Fatalf("a read answered %d bytes with storage away: %v", body.Len(), err)
 	}
