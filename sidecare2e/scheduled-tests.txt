@@ -1,6 +1,7 @@
 # Cadence, leg, variant, Server package path, and exact top-level Go test names.
 # Full includes every nightly entry and adds the reviewed longer scenarios below.
 # A sidecare2e row whose tests need the test hooks ends with tags=sidecar_testhooks.
+# A TestE2e function that no row names has a line `# Not scheduled: <test>, for <reason>.`, which test_run.py holds it to.
 # Qualified user variants use cadence user, leg stack, the named variant, and package sidecare2e.
 nightly stack - sidecare2e TestE2eEveryHostRunsInOneProcessAndStopsClean
 nightly stack - sidecare2e TestE2eWorldSmokeUnderTheContractGate
