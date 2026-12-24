@@ -41,8 +41,5 @@ TestE2eUserTeam1
 TestE2eUserTeam2
 TestE2eUserTeam3
 TestE2eUserTeam4
-TestE2eUserTmpl15Report
-TestE2eUserTmpl4Refusals
-TestE2eUserTmpl5Limit
 TestE2eUserWeb1CtAlarm
 TestE2eUserWeb2MemberRemoval
