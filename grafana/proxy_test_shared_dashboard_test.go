@@ -319,7 +319,7 @@ func TestProxyTestSharedDashboardDescriptionsReadForAnOutsideViewer(t *testing.T
 	shared := readProxyTestDocumentJson(t, proxyTestSharedDashboardName)
 	for _, panel := range proxyTestDocumentPanels(shared) {
 		description, _ := panel["description"].(string)
-		if panel["type"] != "row" && description == "" {
+		if panel["type"] != "row" && panel["type"] != "text" && description == "" {
 			t.Errorf("panel %v (%v) has no description", panel["id"], panel["title"])
 		}
 	}
@@ -391,6 +391,40 @@ func TestProxyTestSharedDashboardLeavesOutInternalOnlyPanels(t *testing.T) {
 	for _, panel := range proxyTestDocumentPanels(readProxyTestDocumentJson(t, proxyTestSharedDashboardName)) {
 		if id := int(panel["id"].(float64)); internalOnly[id] {
 			t.Errorf("the shared copy has internal-only panel %d (%v)", id, panel["title"])
+		}
+	}
+}
+
+// The measuring place changed on 2026-12-24, and the panels draw the series
+// before and after it as one line. Both dashboards open with a line that says
+// so, in the owner's words, above everything else.
+func TestProxyTestDashboardsSayThatTheMeasuringPlaceChanged(t *testing.T) {
+	const line = "Since December 24, 2026, these measurements come from a different place, with a different internet connection. Values before and after that day aren't directly comparable."
+	for _, name := range []string{proxyTestDashboardName, proxyTestSharedDashboardName} {
+		document := readProxyTestDocumentJson(t, name)
+		panels, _ := document["panels"].([]any)
+		if len(panels) == 0 {
+			t.Fatalf("%s has no panels", name)
+		}
+		first, _ := panels[0].(map[string]any)
+		options, _ := first["options"].(map[string]any)
+		if first["type"] != "text" || options["content"] != line {
+			t.Errorf("%s opens with a %v panel that says %v", name, first["type"], options["content"])
+		}
+		top := func(panel map[string]any) float64 {
+			position, _ := panel["gridPos"].(map[string]any)
+			y, _ := position["y"].(float64)
+			return y
+		}
+		height, _ := first["gridPos"].(map[string]any)["h"].(float64)
+		if top(first) != 0 || height <= 0 {
+			t.Errorf("%s: the line is at y %v with height %v", name, top(first), height)
+		}
+		for _, item := range panels[1:] {
+			panel, _ := item.(map[string]any)
+			if top(panel) < height {
+				t.Errorf("%s: panel %v at y %v covers the line", name, panel["title"], top(panel))
+			}
 		}
 	}
 }

@@ -23,6 +23,22 @@
   },
   "panels": [
     {
+      "id": 52,
+      "type": "text",
+      "title": "",
+      "transparent": true,
+      "gridPos": {
+        "h": 2,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "Since December 24, 2026, these measurements come from a different place, with a different internet connection. Values before and after that day aren't directly comparable."
+      }
+    },
+    {
       "id": 1,
       "type": "row",
       "title": "runner health",
@@ -31,7 +47,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 0
+        "y": 2
       },
       "panels": []
     },
@@ -44,7 +60,7 @@
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 1
+        "y": 3
       },
       "datasource": {
         "type": "prometheus",
@@ -134,7 +150,7 @@
         "h": 4,
         "w": 4,
         "x": 4,
-        "y": 1
+        "y": 3
       },
       "datasource": {
         "type": "prometheus",
@@ -203,7 +219,7 @@
         "h": 4,
         "w": 6,
         "x": 8,
-        "y": 1
+        "y": 3
       },
       "datasource": {
         "type": "prometheus",
@@ -256,7 +272,7 @@
         "h": 4,
         "w": 5,
         "x": 14,
-        "y": 1
+        "y": 3
       },
       "datasource": {
         "type": "prometheus",
@@ -321,7 +337,7 @@
         "h": 4,
         "w": 5,
         "x": 19,
-        "y": 1
+        "y": 3
       },
       "datasource": {
         "type": "prometheus",
@@ -386,7 +402,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 5
+        "y": 7
       },
       "panels": []
     },
@@ -399,7 +415,7 @@
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 6
+        "y": 8
       },
       "datasource": {
         "type": "prometheus",
@@ -468,7 +484,7 @@
         "h": 4,
         "w": 4,
         "x": 4,
-        "y": 6
+        "y": 8
       },
       "datasource": {
         "type": "prometheus",
@@ -537,7 +553,7 @@
         "h": 4,
         "w": 4,
         "x": 8,
-        "y": 6
+        "y": 8
       },
       "datasource": {
         "type": "prometheus",
@@ -606,7 +622,7 @@
         "h": 4,
         "w": 4,
         "x": 12,
-        "y": 6
+        "y": 8
       },
       "datasource": {
         "type": "prometheus",
@@ -675,7 +691,7 @@
         "h": 4,
         "w": 4,
         "x": 16,
-        "y": 6
+        "y": 8
       },
       "datasource": {
         "type": "prometheus",
@@ -746,7 +762,7 @@
         "h": 4,
         "w": 4,
         "x": 20,
-        "y": 6
+        "y": 8
       },
       "datasource": {
         "type": "prometheus",
@@ -817,7 +833,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 10
+        "y": 12
       },
       "panels": []
     },
@@ -830,7 +846,7 @@
         "h": 4,
         "w": 3,
         "x": 0,
-        "y": 11
+        "y": 13
       },
       "datasource": {
         "type": "prometheus",
@@ -899,7 +915,7 @@
         "h": 4,
         "w": 3,
         "x": 3,
-        "y": 11
+        "y": 13
       },
       "datasource": {
         "type": "prometheus",
@@ -959,7 +975,7 @@
         "h": 4,
         "w": 3,
         "x": 6,
-        "y": 11
+        "y": 13
       },
       "datasource": {
         "type": "prometheus",
@@ -1027,7 +1043,7 @@
         "h": 4,
         "w": 3,
         "x": 9,
-        "y": 11
+        "y": 13
       },
       "datasource": {
         "type": "prometheus",
@@ -1087,7 +1103,7 @@
         "h": 4,
         "w": 3,
         "x": 12,
-        "y": 11
+        "y": 13
       },
       "datasource": {
         "type": "prometheus",
@@ -1156,7 +1172,7 @@
         "h": 4,
         "w": 3,
         "x": 15,
-        "y": 11
+        "y": 13
       },
       "datasource": {
         "type": "prometheus",
@@ -1216,7 +1232,7 @@
         "h": 4,
         "w": 3,
         "x": 18,
-        "y": 11
+        "y": 13
       },
       "datasource": {
         "type": "prometheus",
@@ -1284,7 +1300,7 @@
         "h": 4,
         "w": 3,
         "x": 21,
-        "y": 11
+        "y": 13
       },
       "datasource": {
         "type": "prometheus",
@@ -1344,7 +1360,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 15
+        "y": 17
       },
       "datasource": {
         "type": "prometheus",
@@ -1406,7 +1422,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 15
+        "y": 17
       },
       "datasource": {
         "type": "prometheus",
@@ -1468,7 +1484,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 23
+        "y": 25
       },
       "datasource": {
         "type": "prometheus",
@@ -1719,7 +1735,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 52
+        "y": 54
       },
       "panels": []
     },
@@ -1732,7 +1748,7 @@
         "h": 4,
         "w": 8,
         "x": 0,
-        "y": 53
+        "y": 55
       },
       "datasource": {
         "type": "prometheus",
@@ -1797,7 +1813,7 @@
         "h": 4,
         "w": 8,
         "x": 8,
-        "y": 53
+        "y": 55
       },
       "datasource": {
         "type": "prometheus",
@@ -1861,7 +1877,7 @@
         "h": 4,
         "w": 8,
         "x": 16,
-        "y": 53
+        "y": 55
       },
       "datasource": {
         "type": "prometheus",
@@ -1932,7 +1948,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 57
+        "y": 59
       },
       "panels": []
     },
@@ -1945,7 +1961,7 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 58
+        "y": 60
       },
       "datasource": {
         "type": "prometheus",
@@ -2010,7 +2026,7 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 62
+        "y": 64
       },
       "datasource": {
         "type": "prometheus",
@@ -2079,7 +2095,7 @@
         "h": 8,
         "w": 18,
         "x": 6,
-        "y": 58
+        "y": 60
       },
       "datasource": {
         "type": "prometheus",
@@ -2144,7 +2160,7 @@
         "h": 20,
         "w": 24,
         "x": 0,
-        "y": 66
+        "y": 68
       },
       "datasource": {
         "type": "prometheus",
@@ -2381,7 +2397,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 86
+        "y": 88
       },
       "panels": []
     },
@@ -2394,7 +2410,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 87
+        "y": 89
       },
       "datasource": {
         "type": "prometheus",
@@ -2456,7 +2472,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 87
+        "y": 89
       },
       "datasource": {
         "type": "prometheus",
@@ -2610,7 +2626,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 95
+        "y": 97
       },
       "datasource": {
         "type": "prometheus",
@@ -2674,7 +2690,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 95
+        "y": 97
       },
       "datasource": {
         "type": "prometheus",
@@ -2746,7 +2762,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 103
+        "y": 105
       },
       "panels": []
     },
@@ -2759,7 +2775,7 @@
         "h": 12,
         "w": 24,
         "x": 0,
-        "y": 104
+        "y": 106
       },
       "datasource": {
         "type": "prometheus",
@@ -3385,7 +3401,7 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 116
+        "y": 118
       },
       "datasource": {
         "type": "prometheus",
@@ -3460,7 +3476,7 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 116
+        "y": 118
       },
       "datasource": {
         "type": "prometheus",
@@ -3536,7 +3552,7 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 126
+        "y": 128
       },
       "datasource": {
         "type": "prometheus",
@@ -3611,7 +3627,7 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 126
+        "y": 128
       },
       "datasource": {
         "type": "prometheus",
@@ -3687,7 +3703,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 136
+        "y": 138
       },
       "datasource": {
         "type": "prometheus",
