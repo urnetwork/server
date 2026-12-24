@@ -44,22 +44,18 @@ const (
 	userDayOldPeriod   = "1"
 )
 
-// Dana's phone, laptop and desktop use the same hosted account and evidence.
-func TestE2eUserDay1HostedDevelopment(t *testing.T) {
-	runUserDay1HostedDevelopment(t, false, nil, nil)
-}
-
 // The private release continues on another enrolled device after the push.
 func TestE2eUserDay1(t *testing.T) {
 	stock := readUserDay1Qualification(t)
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
 	}
-	runUserDay1HostedDevelopment(t, true, stock, newCaseClose(t, "DAY-1", defaultPebbleCaseCloseSettings("DAY-1")))
+	runUserDay1HostedDevelopment(t, stock, newCaseClose(t, "DAY-1", defaultPebbleCaseCloseSettings("DAY-1")))
 }
 
-// Keeps the original development workflow as the control for the release, which ends in the close.
-func runUserDay1HostedDevelopment(t *testing.T, release bool, stock *userDay1Qualification, closing *caseClose) {
+// Dana's phone, laptop and desktop use one hosted account and evidence. The release continues on another enrolled device
+// after the push.
+func runUserDay1HostedDevelopment(t *testing.T, stock *userDay1Qualification, closing *caseClose) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	built := os.Getenv(nativePublicTlsBinaryEnv)
@@ -74,35 +70,22 @@ func runUserDay1HostedDevelopment(t *testing.T, release bool, stock *userDay1Qua
 	}
 	binDir := t.TempDir()
 	installLifeGitHelper(t, binDir, executable)
-	var purchase *computeLedgerStripeFixture
-	if release {
-		var closePurchase func()
-		purchase, closePurchase = startUserDay1CreditFixture(t)
-		defer closePurchase()
-	}
+	purchase, closePurchase := startUserDay1CreditFixture(t)
+	defer closePurchase()
 
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		startedAt := time.Now()
-		var nightModel *computetest.ScriptedModel
-		if release {
-			nightModel = newUserDay1NightModel(t)
-		}
+		nightModel := newUserDay1NightModel(t)
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
-			if release {
-				closing.join(settings)
-				// The publish front's issuer client uses the Go system root pool.
-				t.Setenv("SSL_CERT_FILE", os.Getenv(connect.ExtraRootCAFileEnv))
-				configureUserDay1Release(settings)
-			}
+			closing.join(settings)
+			// The publish front's issuer client uses the Go system root pool.
+			t.Setenv("SSL_CERT_FILE", os.Getenv(connect.ExtraRootCAFileEnv))
+			configureUserDay1Release(settings)
 			configureComputeLedgerWorld(settings, "")
 		})
 		defer world.Close()
 		defer space.Close()
-		timeout := 5 * time.Minute
-		if release {
-			timeout = 8 * time.Minute
-		}
-		ctx, cancel := world.StepContext(t.Context(), timeout)
+		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		compute := startUserDay1Compute(ctx, t, world, purchase)
 		origin := newUserStoreEvsOrigin(t, world)
@@ -119,23 +102,11 @@ func runUserDay1HostedDevelopment(t *testing.T, release bool, stock *userDay1Qua
 		approvedRelease := "Dana's reviewed release note. " + private("Dana's release note") + "\n"
 		firstApp := userDayApp(userDayOldPeriod, appCanary)
 
-		var network *WorldNetwork
-		var team *WorldTeam
-		var stack *dnsCertsStack
-		if release {
-			stack = startDnsCertsOnWorld(t, defaultDnsCertsSettings(), world)
-			team = newUserDay1ReleaseTeam(ctx, t, stack, compute)
-			network = team.WorldNetwork
-		} else {
-			network = newUserDay1Network(ctx, t, compute)
-		}
+		stack := startDnsCertsOnWorld(t, defaultDnsCertsSettings(), world)
+		team := newUserDay1ReleaseTeam(ctx, t, stack, compute)
+		network := team.WorldNetwork
 		laptop, desktop := network.Clients[0], network.Clients[1]
-		var phone *userSdkPhone
-		if release {
-			phone = openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
-		} else {
-			phone = openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
-		}
+		phone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
 		defer phone.close(t)
 		hearCaseApp(t, phone.app)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
@@ -225,14 +196,10 @@ func runUserDay1HostedDevelopment(t *testing.T, release bool, stock *userDay1Qua
 		}
 		checkout.daemon.Close()
 		t.Log("the phone approved the restore, and the laptop pushed the reviewed fix to the original Git repo")
-		var releaseMember *WorldTeamMember
-		var releaseReader *sidecart3.T3Device
-		if release {
-			releaseMember, releaseReader = enrollUserDay1ReleaseReader(ctx, t, world, team, desktop)
-			closeReview()
-			compute.loseLaptop(t, network, laptop)
-			t.Log("Dana's laptop stopped after the acknowledged push")
-		}
+		releaseMember, releaseReader := enrollUserDay1ReleaseReader(ctx, t, world, team, desktop)
+		closeReview()
+		compute.loseLaptop(t, network, laptop)
+		t.Log("Dana's laptop stopped after the acknowledged push")
 
 		desktopGit := newUserStoreGitDevice(ctx, t, desktop, gitBinary, binDir)
 		desktopGit.run("clone", "--quiet", "ur://"+desktopGit.label+"/id:"+codeRepoId.String(), desktopGit.cloneDir)
@@ -252,29 +219,25 @@ func runUserDay1HostedDevelopment(t *testing.T, release bool, stock *userDay1Qua
 			return readUserDayDigest(ctx, t, desktopRecord, vaultId, signerId, modelReply, review.runId, previewId, approvalId, commit, pushAck.version)
 		}
 		desktopId := desktop.Sidecar().Identity().SidecarId
-		if release {
-			screens := closing.Screens()
-			screens.Showed("phone", "the reviewed file", string(opened.Data))
-			screens.Showed("phone", "the signed guide", string(signedGuide.Data))
-			note, err := os.ReadFile(filepath.Join(desktopGit.cloneDir, userDayReleasePath))
-			if err != nil {
-				t.Fatal(err)
-			}
-			screens.Showed("desktop", "the release note", string(note))
-			screens.Says("desktop", "the release note", "Dana's reviewed release note.")
-			published, gate := completeUserDay1Release(ctx, t, stack, team, desktop, releaseMember, releaseReader, desktopGit, phone.app,
-				phoneRecord, vaultId, commit, period, private("the mailed release"), screens)
-			stock.recover(ctx, t, world, userDay1AfterReleaseMail, phone, codeRepoId, opened)
-			credit := buyUserDay1Credit(ctx, t, compute, network.NetworkId, desktop, phone.app, purchase)
-			digest := readDigest()
-			digest.Release, digest.Credit = published, credit
-			night, closeNight := openUserDay1Night(ctx, t, desktop, desktopGit.daemon, gate, nightModel, phone, vaultId, guideRepoId)
-			night.runDigest(ctx, t, modelReply, digest)
-			closeNight()
-			stock.recover(ctx, t, world, userDay1AfterDigest, phone, codeRepoId, opened)
-		} else {
-			writeUserDayDigest(ctx, t, desktopGit.evs.Repo(guideRepoId), desktopId, phoneEvs, guideId, readDigest())
+		screens := closing.Screens()
+		screens.Showed("phone", "the reviewed file", string(opened.Data))
+		screens.Showed("phone", "the signed guide", string(signedGuide.Data))
+		note, err := os.ReadFile(filepath.Join(desktopGit.cloneDir, userDayReleasePath))
+		if err != nil {
+			t.Fatal(err)
 		}
+		screens.Showed("desktop", "the release note", string(note))
+		screens.Says("desktop", "the release note", "Dana's reviewed release note.")
+		published, gate := completeUserDay1Release(ctx, t, stack, team, desktop, releaseMember, releaseReader, desktopGit, phone.app,
+			phoneRecord, vaultId, commit, period, private("the mailed release"), screens)
+		stock.recover(ctx, t, world, userDay1AfterReleaseMail, phone, codeRepoId, opened)
+		credit := buyUserDay1Credit(ctx, t, compute, network.NetworkId, desktop, phone.app, purchase)
+		digest := readDigest()
+		digest.Release, digest.Credit = published, credit
+		night, closeNight := openUserDay1Night(ctx, t, desktop, desktopGit.daemon, gate, nightModel, phone, vaultId, guideRepoId)
+		night.runDigest(ctx, t, modelReply, digest)
+		closeNight()
+		stock.recover(ctx, t, world, userDay1AfterDigest, phone, codeRepoId, opened)
 		compute.checkServiceLog(t, prompt)
 		t.Log("the desktop verified Dana's Git revision and the sealed work before filing the digest")
 
@@ -291,39 +254,35 @@ func runUserDay1HostedDevelopment(t *testing.T, release bool, stock *userDay1Qua
 		for _, finding := range storage.Scan() {
 			t.Error(life2PrivacyFindingText(finding))
 		}
-		if release {
-			// the shared close lets the TLS edge's daily key stand in its own Redis rows (tls-2), so those are read by name
-			const utcDay = 24 * time.Hour
-			fleetRowCount, scannedAt := 0, time.Now().UTC()
-			server.Redis(ctx, func(redis server.RedisClient) {
-				for day := startedAt.UTC().Truncate(utcDay); !day.After(scannedAt); day = day.Add(utcDay) {
-					key := tlsedgeservice.TlsVisitorFleetKeyName(day)
-					length, lengthErr := redis.StrLen(ctx, key).Result()
-					if lengthErr == nil && length == 0 {
-						continue
-					}
-					ttl, ttlErr := redis.PTTL(ctx, key).Result()
-					if lengthErr != nil || ttlErr != nil || length != 32 || ttl <= 0 || 25*time.Hour < ttl {
-						t.Fatal("the documented TLS fleet Redis row must hold exactly 32 bytes and expire within 25 hours")
-					}
-					fleetRowCount++
+		// the shared close lets the TLS edge's daily key stand in its own Redis rows (tls-2), so those are read by name
+		const utcDay = 24 * time.Hour
+		fleetRowCount, scannedAt := 0, time.Now().UTC()
+		server.Redis(ctx, func(redis server.RedisClient) {
+			for day := startedAt.UTC().Truncate(utcDay); !day.After(scannedAt); day = day.Add(utcDay) {
+				key := tlsedgeservice.TlsVisitorFleetKeyName(day)
+				length, lengthErr := redis.StrLen(ctx, key).Result()
+				if lengthErr == nil && length == 0 {
+					continue
 				}
-			})
-			if fleetRowCount == 0 {
-				t.Fatal("the TLS edge's documented daily Redis row is not there")
+				ttl, ttlErr := redis.PTTL(ctx, key).Result()
+				if lengthErr != nil || ttlErr != nil || length != 32 || ttl <= 0 || 25*time.Hour < ttl {
+					t.Fatal("the documented TLS fleet Redis row must hold exactly 32 bytes and expire within 25 hours")
+				}
+				fleetRowCount++
 			}
-			t.Logf("the TLS edge keeps %d documented daily Redis rows with bounded expiry", fleetRowCount)
+		})
+		if fleetRowCount == 0 {
+			t.Fatal("the TLS edge's documented daily Redis row is not there")
 		}
+		t.Logf("the TLS edge keeps %d documented daily Redis rows with bounded expiry", fleetRowCount)
 		objects, keys, rows := stores.Counts()
 		if failures := stores.Errors(); objects == 0 || keys == 0 || rows == 0 || len(failures) != 0 {
 			t.Fatalf("the hosted storage scan read %d objects, %d Redis keys and %d Postgres rows with %d read errors", objects, keys, rows, len(failures))
 		}
 		t.Logf("the hosted privacy scan read %d objects, %d Redis keys and %d Postgres rows", objects, keys, rows)
 		stock.finish(t, world)
-		if release {
-			closeUserDay1(ctx, t, closing, network, phone, desktopGit, desktopGit.evs.Repo(guideRepoId), map[sidecar.Id]string{signerId: "laptop", desktopId: "desktop"},
-				commit, len(guide)+len(firstApp)+len(approvedRelease))
-		}
+		closeUserDay1(ctx, t, closing, network, phone, desktopGit, desktopGit.evs.Repo(guideRepoId), map[sidecar.Id]string{signerId: "laptop", desktopId: "desktop"},
+			commit, len(guide)+len(firstApp)+len(approvedRelease))
 	})
 }
 
@@ -368,19 +327,6 @@ func userDayRepoId(t testing.TB, repo *sdk.Id) sidecar.Id {
 		t.Fatal(err)
 	}
 	return id
-}
-
-// Dana's network of a laptop and a desktop, on a plan that keeps the hosted store.
-func newUserDay1Network(ctx context.Context, t testing.TB, compute *userDay1Compute) *WorldNetwork {
-	t.Helper()
-	network, err := compute.direct.AddNetwork(ctx, "dana", 2, compute.deviceSettings)
-	if err != nil {
-		t.Fatalf("open Dana's network: %v", err)
-	}
-	if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
-		t.Fatalf("prepare Dana's hosted plan: %v", err)
-	}
-	return network
 }
 
 // The sample program reports the hosted client's configured refresh period.
@@ -709,24 +655,4 @@ func readUserDayDigest(ctx context.Context, t testing.TB, reader *sidecar.Record
 	}
 	digest.SpentNanoUsd = userDaySpent
 	return digest
-}
-
-// Files the digest from the desktop where the journey ends without a night. It
-// is an ordinary signed EVS file, which the phone opens at the write's version.
-func writeUserDayDigest(ctx context.Context, t testing.TB, repo *sidecar.EvsRepo, desktopId sidecar.Id, evs *sdk.SidecarEvs, repoId *sdk.Id, digest userDayDigest) *sidecar.EvsWriteResult {
-	t.Helper()
-	body, err := json.Marshal(digest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wrote, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: userDayDigestPath, Content: bytes.NewReader(body), Size: int64(len(body))})
-	if err != nil || wrote == nil || wrote.PathVersion == 0 {
-		t.Fatalf("file the verified digest on the desktop: %v", err)
-	}
-	file := userFindRead(ctx, t, evs, repoId, userDayDigestPath, int64(wrote.PathVersion))
-	if file.SignerSidecarId == nil || file.SignerSidecarId.String() != desktopId.String() || file.CommitVersion != int64(wrote.Version) ||
-		!bytes.Equal(file.Data, body) {
-		t.Fatal("the phone did not verify the desktop's exact signed digest")
-	}
-	return wrote
 }
