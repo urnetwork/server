@@ -585,10 +585,10 @@ func TestE2eUserGate1PlannedRestart(t *testing.T) {
 }
 
 // Dana installs Claude Code on the gateway, works a day in it with tools, subagents, an image, a pause and a search,
-// and uninstalls.
+// and uninstalls. With chaos evs takes an entry of the session's record and its answer is lost, in the tools' part of the
+// day, at the search or after the long prompt.
 func TestE2eUserGate2(t *testing.T) {
-	started := time.Now()
-	t.Cleanup(func() { reportUserGate(t, "GATE-2", "recorded", started) })
+	run := newUserVariantRun(t, "GATE-2", "recorded")
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -623,13 +623,23 @@ func TestE2eUserGate2(t *testing.T) {
 		day.startSession(t)
 		day.answer(t, claude.call(early.order(t)), early.prompt)
 
+		losses := []func(){}
+		loses := func(point uint64) {
+			losses = append(losses, run.Disturb(t, world.World, point, 3, userLostPush(1, desk.laptop.vaultId)))
+		}
+		loses(0)
 		day.work(ctx, t)
 		day.unknownNames(t)
+		loses(1)
 		day.searchWeb(ctx, t)
 		day.refuseTool(t)
+		loses(2)
 		day.overflow(t)
 		day.checkStatus(t)
 		day.checkRecord(ctx, t)
+		for _, over := range losses {
+			over()
+		}
 
 		claude.close()
 		desk.cli.confirm(t, ctx, "take the gateway's settings out", "uninstall", "claude", "--gateway")
@@ -641,14 +651,15 @@ func TestE2eUserGate2(t *testing.T) {
 		}
 		desk.checkPrivacy(map[string]string{"Dana's prompt": userGateClaudePrompt, "Dana's file": userGateToolOutput,
 			"a search's objective": userGateSearchObjective, "a search's query": userGateSearchQuery})
+		run.Complete()
 	})
 }
 
 // Many sessions send the same words at once. Each call is its own: its answer, its charge and its record, across a cut
-// stream, a restart of the broker and of the daemon, a revoked grant, a lapsed hour and a limited-use mark.
+// stream, a restart of the broker and of the daemon, a revoked grant, a lapsed hour and a limited-use mark. With chaos evs
+// takes an entry of one of three rounds of calls and its answer is lost.
 func TestE2eUserGate3(t *testing.T) {
-	started := time.Now()
-	t.Cleanup(func() { reportUserGate(t, "GATE-3", "default", started) })
+	run := newUserVariantRun(t, "GATE-3", "default")
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -773,6 +784,11 @@ func TestE2eUserGate3(t *testing.T) {
 		outside := userGateOutsideCall(t, ctx, opencode.baseUrl, runnerKey, userGateChatOrder(t, directFixtureModel, "From outside the runner."))
 		outside.refused(t, http.StatusForbidden, "not_the_harness")
 
+		losses := []func(){}
+		loses := func(point uint64) {
+			losses = append(losses, run.Disturb(t, world.World, point, 3, userLostPush(1, desk.laptop.vaultId)))
+		}
+		loses(0)
 		burst.release()
 		burstCut.release()
 		for _, session := range sessions {
@@ -792,6 +808,7 @@ func TestE2eUserGate3(t *testing.T) {
 			running = append(running, waits[session.name])
 		}
 		again.awaitTaken(ctx, running...)
+		loses(1)
 		stopped := desk.drainDaemon(harnesses["codex two"])
 		again.release()
 		for _, session := range live {
@@ -807,6 +824,7 @@ func TestE2eUserGate3(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
+		loses(2)
 		after := newUserGateBurst(t, desk, userGateNextPrompt, len(live))
 		after.release()
 		for _, session := range live {
@@ -840,15 +858,18 @@ func TestE2eUserGate3(t *testing.T) {
 		desk.awaitProviderCalls(callCount)
 
 		checkUserGateSessions(t, desk, sessions, callCount)
+		for _, over := range losses {
+			over()
+		}
 		desk.checkPrivacy(map[string]string{"a session's prompt": userGateBurstPrompt, "a session's next prompt": userGateNextPrompt, "Dana's calendar": userGateCalendarNote})
+		run.Complete()
 	})
 }
 
 // Dana's Codex cannot see or call her ChatGPT plan until she turns it on for Codex on this laptop, and Claude Code and
-// her phone never can.
+// her phone never can. With chaos evs takes the entry of one of the plan's calls and its answer is lost.
 func TestE2eUserGate4(t *testing.T) {
-	started := time.Now()
-	t.Cleanup(func() { reportUserGate(t, "GATE-4", "default", started) })
+	run := newUserVariantRun(t, "GATE-4", "default")
 	executable := buildUserGatewayUr(t)
 	runUserGatePlanCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -947,6 +968,11 @@ func TestE2eUserGate4(t *testing.T) {
 			}
 			responses = append(responses, response.id)
 		}
+		losses := []func(){}
+		loses := func(point uint64) {
+			losses = append(losses, run.Disturb(t, world.World, point, 3, userLostPush(1, desk.laptop.vaultId)))
+		}
+		loses(0)
 		script(answer(nil))
 		answered(codex.call(ask("With the switch on.")))
 		sent(1)
@@ -979,6 +1005,7 @@ func TestE2eUserGate4(t *testing.T) {
 			t.Fatal("turning the plan off ended a call under way")
 		}
 		closed(codex, ask("After the switch went off."))
+		loses(1)
 		first.Release()
 		second.Release()
 		answered(one.reply())
@@ -987,6 +1014,7 @@ func TestE2eUserGate4(t *testing.T) {
 
 		// on again in the terminal, which shows the whole warning before it asks
 		confirmUserGatePlan(t, desk, sidecar.PlanIdChatGpt, "on", "Turn on access on this device?", userGatePlanWarning)
+		loses(2)
 		script(answer(nil))
 		answered(sendUserGatePasted(t, ctx, desk, token, ask("The pasted token alone.")))
 		sent(4)
@@ -1013,6 +1041,9 @@ func TestE2eUserGate4(t *testing.T) {
 			}
 			runs[string(call.entry.Header.Header.GetRunId())] = true
 		}
+		for _, over := range losses {
+			over()
+		}
 		if len(runs) != 1 || len(responses) != 4 {
 			t.Fatalf("Codex's %d plan calls are recorded in %d runs", len(responses), len(runs))
 		}
@@ -1021,6 +1052,7 @@ func TestE2eUserGate4(t *testing.T) {
 		}
 		desk.checkLedger(0, 0)
 		desk.checkPrivacy(map[string]string{"a plan's prompt": "With the switch on.", "a plan's answer": userGatePlanAnswer})
+		run.Complete()
 	})
 }
 

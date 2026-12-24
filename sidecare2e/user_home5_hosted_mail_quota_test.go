@@ -22,9 +22,10 @@ import (
 )
 
 // TestE2eUserHome5HostedMailQuotaCustody follows sender custody across the
-// recipient network's hosted EVS storage quota and actual storage reclamation.
+// recipient network's hosted EVS storage quota and actual storage reclamation. With chaos evs takes the delayed message
+// and its answer to the receiver is lost.
 func TestE2eUserHome5HostedMailQuotaCustody(t *testing.T) {
-	reportUserCase(t, "HOME-5", "hosted")
+	run := newUserVariantRun(t, "HOME-5", userVariantHosted)
 	requireUserHomeDowngradePrivateNetwork(t)
 	settings := defaultMailConcurrencySettings()
 	settings.NetworkCount, settings.ClientsPerNetwork = 2, 3
@@ -159,6 +160,11 @@ func TestE2eUserHome5HostedMailQuotaCustody(t *testing.T) {
 		}
 		t.Logf("Send %s retained effect %x in the sender's signed outbox and was deferred for %s. The recipient still held only its earlier acknowledged mail.", send.SendId, send.EffectKey, deferred.RetryAfter)
 
+		mailboxId, ok := worldMemberMailboxId(target.Receiver)
+		if !ok {
+			t.Fatal("the recipient has no mailbox")
+		}
+		over := run.Disturb(t, world, 0, 1, userLostPush(1, mailboxId))
 		shredHome5HostedFill(ctx, t, world, fillRepo)
 		remaining, err := nightly.storedByteCount(ctx, target.NetworkId)
 		if err != nil || remaining <= 0 || remaining >= limit || fullStored-remaining < int64(len(fill)) {
@@ -181,6 +187,7 @@ func TestE2eUserHome5HostedMailQuotaCustody(t *testing.T) {
 			t.Fatal("the sent outcome did not advance the deferred record")
 		}
 		awaitHome5HostedMailbox(ctx, t, target.ReaderMail, 2, settings.Mail)
+		over()
 		select {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
@@ -205,6 +212,7 @@ func TestE2eUserHome5HostedMailQuotaCustody(t *testing.T) {
 			t.Fatalf("expected a quota refusal before acknowledgement and one acknowledgement per send: refused %d, retry acknowledgements %d, earlier acknowledgements %d; retry transcript: %s", refused, acknowledged, seeded, from.DescribeSend(send.SendId))
 		}
 		t.Logf("The scheduled retry acknowledged send %s after %d quota refusals. The reader recovered both original DKIM-verified bodies exactly once.", send.SendId, refused)
+		run.Complete()
 	})
 }
 

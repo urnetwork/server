@@ -130,9 +130,10 @@ func checkLife6Notes(ctx context.Context, t testing.TB, phone *userSdkPhone, rep
 
 // Dana turns the format on from her phone once every service can read it, while her laptop writes. Until then her
 // network says which side isn't ready. The laptop and the tablet hold where they are, say so, and lose nothing, and go on
-// once they're updated.
+// once they're updated. With chaos evs takes the push that turns it on and its answer is
+// lost.
 func TestE2eUserLife6FormatTurnOn(t *testing.T) {
-	reportUserCase(t, "LIFE-6", "two-versions")
+	run := newUserVariantRun(t, "LIFE-6", "two-versions")
 	older := os.Getenv(life6BeforeFormatEnv)
 	if older == "" {
 		t.Skip("requires an ur from before the format via " + life6BeforeFormatEnv)
@@ -259,6 +260,11 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 				}
 			}
 		}()
+		configRepoId, err := sidecar.IdFromBytes(config.State().Genesis().GetConfigRepoId())
+		if err != nil {
+			t.Fatal(err)
+		}
+		over := run.Disturb(t, world.World, 0, 1, userLostPush(1, configRepoId))
 		feature, turnOnErr := phone.app.TurnOnAuthFeature(life6Format)
 		onAt := config.Pin().GetVersion()
 		heldCtx, heldCancel := context.WithTimeout(ctx, 90*time.Second)
@@ -274,6 +280,7 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 		})
 		close(stop)
 		raced := <-wrote
+		over()
 		if turnOnErr != nil || feature == nil || !feature.On {
 			t.Fatalf("turn the format on once every service is ready: %+v, %v", feature, turnOnErr)
 		}
@@ -371,6 +378,7 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 			},
 		})
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 

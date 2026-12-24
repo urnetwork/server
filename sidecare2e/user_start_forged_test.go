@@ -35,9 +35,10 @@ type userStart2BadKey struct {
 // gkm serves four reader keys as the laptop's: one from each forger, then two the laptop truly signed, past its end and
 // good for longer than seven days. Her phone and her desktop seal nothing to any of them, and once gkm is honest the
 // laptop has each key it missed. Last api puts an admission no device of hers signed whole into the log: the devices it
-// lies to refuse it and stop.
+// lies to refuse it and stop. With chaos the first key a device seals to the laptop after one of the four is refused or its
+// answer lost.
 func TestE2eUserStart2RefusesForgedKeys(t *testing.T) {
-	reportUserCase(t, "START-2", userVariantHosted)
+	run := newUserVariantRun(t, "START-2", userVariantHosted)
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "START-2", nil)
 	closing.leaveOut("nobody looks at a screen: the devices refuse what the services forge on their own", sidecartest.CaseCheckScreen)
@@ -106,7 +107,7 @@ func TestE2eUserStart2RefusesForgedKeys(t *testing.T) {
 		bads = append(bads,
 			signUserStart2ReaderKey(t, laptop, "a key past its end", now.Add(-time.Hour)),
 			signUserStart2ReaderKey(t, laptop, "a key good for eight days", now.Add(sidecar.GkmReaderKeyLifetime+24*time.Hour)))
-		for _, bad := range bads {
+		for i, bad := range bads {
 			before, err := phone.Gkm.CurrentRepoKey(ctx, repoId)
 			if err != nil {
 				t.Fatal(err)
@@ -127,10 +128,13 @@ func TestE2eUserStart2RefusesForgedKeys(t *testing.T) {
 				t.Fatalf("the laptop has generation %d while gkm serves %s", held.Generation(), bad.name)
 			}
 			// gkm is honest again, and the laptop has what it missed
+			over := run.Disturb(t, world, uint64(i), uint64(len(bads)), sidecart3.T3ApiFault{Service: WorldBlockGkm, Method: http.MethodPost, Status: run.faultStatus(),
+				Count: 1, Match: func(request *http.Request) bool { return strings.Contains(request.URL.Path, "/wraps/") }})
 			front.serve(nil)
 			if _, err := worldKeysAwaitGeneration(ctx, laptop, repoId, rotated.Generation(), defaultWorldKeysSettings()); err != nil {
 				t.Fatalf("after gkm served %s: %v", bad.name, err)
 			}
+			over()
 			write(bad.name)
 			if sealedCount.Load() != 0 || wrapCount.Load() == 0 {
 				t.Fatalf("%d of %d wraps are sealed to %s", sealedCount.Load(), wrapCount.Load(), bad.name)
@@ -178,6 +182,7 @@ func TestE2eUserStart2RefusesForgedKeys(t *testing.T) {
 			statements: []string{"sidecar_admit by phone", "sidecar_admit by phone", "repo_create by phone", "repo_grant by phone"},
 		})
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 
@@ -207,9 +212,9 @@ func signUserStart2ReaderKey(t testing.TB, device *sidecart3.T3Device, name stri
 }
 
 // Ana's team has self_admit off, so Ben's own device cannot let his new laptop in: the request comes up on Ana's phone
-// with the laptop's number, and her signature admits it.
+// with the laptop's number, and her signature admits it. With chaos api refuses that signature once, or its answer is lost.
 func TestE2eUserStart2SelfAdmitOffNeedsAnAdmin(t *testing.T) {
-	reportUserCase(t, "START-2", userVariantHosted)
+	run := newUserVariantRun(t, "START-2", userVariantHosted)
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "START-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -309,9 +314,17 @@ func TestE2eUserStart2SelfAdmitOffNeedsAnAdmin(t *testing.T) {
 			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventAdmissionAlarm)+`\b`, 1, 1); err != nil {
 			t.Fatal(err)
 		}
+		over := run.Disturb(t, world, 0, 1, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/delta", Status: run.faultStatus(),
+			Count: 1, Match: userAskedBy(phone.app.Core().Identity().ClientId)})
 		newCasePerson(closing, "ana", nil).approve(ctx, t, "ana's phone", phone.app, &casePersonCard{
 			Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number, identity.SidecarId.String()},
 		})
+		if run.Chaos {
+			// api refused the statement once, so her phone sends the same one again
+			awaitPassiveVaultWithinT3(t, ctx, time.Minute, "Ana's kept approval in the log", func(ctx context.Context) (bool, error) {
+				return config.State().SidecarRow(identity.SidecarId) != nil, config.CatchUp(ctx)
+			})
+		}
 		if err := config.CatchUp(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -320,6 +333,7 @@ func TestE2eUserStart2SelfAdmitOffNeedsAnAdmin(t *testing.T) {
 			!bytes.Equal(row.GetAdmissionSigners()[0], phoneId.Bytes()) {
 			t.Fatal("Ben's laptop is not in acme by Ana's one signature")
 		}
+		over()
 		if err := team.Follow(ctx, enrolled); err != nil {
 			t.Fatalf("Ben's laptop follows acme: %v", err)
 		}
@@ -349,5 +363,6 @@ func TestE2eUserStart2SelfAdmitOffNeedsAnAdmin(t *testing.T) {
 			},
 		})
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }

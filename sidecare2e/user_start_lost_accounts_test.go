@@ -20,8 +20,9 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// With chaos evs takes one of the two replaced connections and its answer is lost.
 func TestE2eUserStart4ReplacesWhatThePhoneHeld(t *testing.T) {
-	reportUserCase(t, "START-4", userVariantHosted)
+	run := newUserVariantRun(t, "START-4", userVariantHosted)
 	closing := newCaseClose(t, "START-4", nil)
 	closing.leaveOut("the case buys and sends nothing", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the connections and the calendar's link are Dana's own sealed records, which the case reads on both devices she kept, and TestE2eUserStart4 checks the log around a removal", sidecartest.CaseCheckRecord)
@@ -85,7 +86,8 @@ func TestE2eUserStart4ReplacesWhatThePhoneHeld(t *testing.T) {
 		// each service in turn: the new sign-in ends the grant whose token the phone held. Google ends it when asked;
 		// Microsoft ends no single token, so the app sends her to its page to remove the app first (DESIGN 25.3)
 		left := []string{"google", "microsoft"}
-		for _, label := range slices.Clone(left) {
+		for i, label := range slices.Clone(left) {
+			over := run.Disturb(t, world.World, uint64(i), 2, userLostPush(1, views[label].RepoId))
 			replaced := services.signInApp(ctx, app, browser, func(connections *sdk.SidecarConnections, listener sdk.SidecarConnectListener) error {
 				return connections.Replace(label, listener)
 			})
@@ -98,6 +100,7 @@ func TestE2eUserStart4ReplacesWhatThePhoneHeld(t *testing.T) {
 			if sentTo := browser.removedAt; (label == "google" && len(sentTo) != 0) || (label == "microsoft" && !slices.Equal(sentTo, []string{userStart4MicrosoftPage})) {
 				t.Errorf("replacing %s sent Dana to %q first", label, sentTo)
 			}
+			over()
 			left = left[1:]
 			requireUserStart4Connections(ctx, t, closing, app, lost, views, left...)
 		}
@@ -134,6 +137,7 @@ func TestE2eUserStart4ReplacesWhatThePhoneHeld(t *testing.T) {
 			return keys, nil
 		})
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 
