@@ -210,8 +210,8 @@ func (self *userPlanChat) refused(t testing.TB, ctx context.Context, text string
 	}
 }
 
-// The newest run of agent on device as its signed record holds it, read at the writer's last push to vault.
-func userModel10Observe(t testing.TB, ctx context.Context, device *userPlanDevice, vault sidecar.Id, agent string) *record.Observation {
+// The run of a chat's agent on device.
+func userModel10Run(t testing.TB, device *userPlanDevice, agent string) sidecar.Id {
 	t.Helper()
 	harness, err := device.Sidecar().Harness()
 	if err != nil {
@@ -222,6 +222,13 @@ func userModel10Observe(t testing.TB, ctx context.Context, device *userPlanDevic
 	if index < 0 {
 		t.Fatalf("%s holds no agent %s", device.Name, agent)
 	}
+	return agents[index].Run().Id()
+}
+
+// The newest run of agent on device as its signed record holds it, read at the writer's last push to vault.
+func userModel10Observe(t testing.TB, ctx context.Context, device *userPlanDevice, vault sidecar.Id, agent string) *record.Observation {
+	t.Helper()
+	runId := userModel10Run(t, device, agent)
 	source, err := device.Sidecar().Record()
 	if err != nil {
 		t.Fatal(err)
@@ -246,7 +253,7 @@ func userModel10Observe(t testing.TB, ctx context.Context, device *userPlanDevic
 		if !found {
 			break
 		}
-		observed, err := record.ReadAtCut(ctx, source, record.WriterCut{LogId: vault, RunId: agents[index].Run().Id(), WriterSidecarId: writer, StreamRefId: stream.RefId,
+		observed, err := record.ReadAtCut(ctx, source, record.WriterCut{LogId: vault, RunId: runId, WriterSidecarId: writer, StreamRefId: stream.RefId,
 			Last: record.EntryRef{EntryId: last.EntryId, Seq: last.Header.Header.GetSeq(), Version: push.Version, Leaf: last.Leaf}})
 		if err != nil {
 			t.Fatal(err)

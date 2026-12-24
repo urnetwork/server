@@ -775,7 +775,9 @@ func TestE2eUserPay4Bot(t *testing.T) {
 				t.Fatalf("the Bot's raise did not wait for Dana:\n%s", text)
 			}
 			requireComputeBudgetRaiseCount(ctx, t, devices.env, devices.networkId, 0)
-			run.at(0, func() { devices.restartBroker(ctx) })
+			if decision == sidecar.SidecarDecisionApprove {
+				run.at(0, func() { devices.restartBroker(ctx) })
+			}
 			return bot.told(ctx, "[sidecar] Your call "+callId, func() {
 				select {
 				case approvalId := <-pending:
