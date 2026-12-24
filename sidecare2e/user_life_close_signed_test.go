@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -127,8 +128,8 @@ func (qualification *userLife4Qualification) read(ctx context.Context, t testing
 	readCtx, cancel = context.WithTimeout(ctx, 20*time.Second)
 	after, err := repo.ReadVersion(readCtx, args, &received)
 	cancel()
-	// Once Sam is gone, Ana's device turns the Team's path epoch, at once or as soon as evs is back: a push that moves the
-	// ref's head and is no revision of the file.
+	// Once Sam is gone, one of Ana's devices turns the Team's names, at once or as soon as evs is back: a push that moves
+	// the ref's head and is no revision of the file (requireUserLife4NamesTurned).
 	if err != nil || after == nil || after.RefId != before.RefId || after.Version != before.Version ||
 		after.CommitVersion != before.CommitVersion || after.PushId != before.PushId || after.SignerSidecarId != before.SignerSidecarId ||
 		after.ClientId != before.ClientId || after.HeadVersion < before.HeadVersion || after.GitOid != before.GitOid || received.String() != content {
@@ -144,12 +145,36 @@ func (qualification *userLife4Qualification) read(ctx context.Context, t testing
 	recovered, pinned, err := pins.Pin(repo.RepoId(), after.RefId)
 	// the reader's pin only rose, by pushes it verified one by one
 	if err != nil || !pinned || recovered == nil || recovered.Version < after.HeadVersion || recovered.Loss != nil ||
-		!recovered.VerifiedSince.Equal(original.VerifiedSince) || recovered.Version == original.Version && recovered.Chain != original.Chain {
+		!recovered.VerifiedSince.Equal(original.VerifiedSince) {
 		t.Fatalf("LIFE-4 %s did not recover the original signed Team head: %v", checkpoint, err)
 	}
+	requireUserLife4NamesTurned(ctx, t, world, checkpoint, repo.RepoId(), after.RefId, original, recovered)
 	qualification.faults++
 	qualification.verified = true
 	t.Logf("LIFE-4 %s recovered the same signed Team revision %d at ref version %d", checkpoint, after.Version, after.HeadVersion)
+}
+
+// The Team's ref went from the head before the outage to the one after it by nothing but the one push that turns its names
+// once Sam has left, and by nothing at all while he is there: the store lost, repeated and made up no push of it.
+func requireUserLife4NamesTurned(ctx context.Context, t testing.TB, world *World, checkpoint string, repoId, refId sidecar.Id,
+	before, after *sidecar.EvsPin,
+) {
+	t.Helper()
+	pushes, err := readEvsRefPushes(ctx, world, repoId, refId)
+	if err != nil {
+		t.Fatalf("LIFE-4 %s read the Team ref's pushes from the store: %v", checkpoint, err)
+	}
+	if uint64(len(pushes)) < after.Version || pushes[before.Version-1].chain != before.Chain || pushes[after.Version-1].chain != after.Chain {
+		t.Fatalf("LIFE-4 %s the store's %d pushes are not the ones the reader verified through %d and %d", checkpoint, len(pushes), before.Version, after.Version)
+	}
+	most := 1
+	if checkpoint == life4BeforeTeamDeparture {
+		most = 0
+	}
+	added := pushes[before.Version:]
+	if most < len(added) || slices.ContainsFunc(added, func(push *evsRefPush) bool { return !push.turnsNames }) {
+		t.Fatalf("LIFE-4 %s the outage added %d pushes to the Team's ref, want at most %d, each one that turns its names", checkpoint, len(added), most)
+	}
 }
 
 func (qualification *userLife4Qualification) report(t *testing.T) {

@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"io"
 	"runtime"
 	"slices"
 	"strings"
@@ -329,26 +328,21 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 			t.Errorf("the export while the names move does not check whole: %s", words)
 		}
 		release()
+		// the store's own answer, by an export made since: a device's status may show for minutes what evs's head cache
+		// held of this version before the last names went over
 		settling, settled := context.WithTimeout(ctx, featRestoreStep)
 		defer settled()
 		if err := s5Wait(settling, func() error {
-			// a status is of the head read last, and nothing else reads one here
-			if _, err := fresh.app.Core().EvsClient().Repo(notesId).ReadHead(settling, &sidecar.EvsReadArgs{Path: "note.txt", Fresh: true}, io.Discard); err != nil {
-				return err
+			later := t.TempDir()
+			if words, done := exportUserHome6InApp(ctx, t, fresh.app, later); !done {
+				return fmt.Errorf("the export after it: %s", words)
 			}
-			now, err := status(settling)
-			if err != nil {
-				return err
-			}
-			if len(now.Sources) != 0 || now.Current < 2 {
-				return fmt.Errorf("they stand at %+v", now)
+			if places := exportedHead(later).GetPathEpoch(); len(places.GetSources()) != 0 || places.GetCurrent() < 2 {
+				return fmt.Errorf("they stand at %v", places)
 			}
 			return nil
 		}); err != nil {
-			later := t.TempDir()
-			words, _ := exportUserHome6InApp(ctx, t, fresh.app, later)
-			t.Fatalf("the notes' names don't stand in one place again: %v\nan export says %s and holds %v\n%s", err, words,
-				exportedHead(later).GetPathEpoch(), userVariantStacks("evsservice.(*copyRun)", "evsservice.RunPathEpochCopy"))
+			t.Fatalf("the notes' names don't stand in one place again: %v\n%s", err, userVariantStacks("evsservice.(*copyRun)", "evsservice.RunPathEpochCopy"))
 		}
 		reopen()
 		if !bytes.Equal(inUse(), held.GenesisSha256) {

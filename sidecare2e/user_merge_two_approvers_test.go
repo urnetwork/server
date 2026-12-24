@@ -4,7 +4,9 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,12 +19,16 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 )
 
+// What makeUserDayTeamVault writes in a vault.
+const merge8PairNote = "Private fixture work notes."
+
 // MERGE-8, where the Team's rule asks for two people. Cleo may not read the Team's record, as a member's devices do not
 // unless someone lets them, so Dana's desktop activates what both approved, whichever of the two answers last, and
 // Cleo's laptop hears of it from the network's log.
 func TestE2eUserMerge8TwoApprovers(t *testing.T) {
 	runMergeTls(t, "MERGE-8 two approvers", 2, nil, func(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
 		team, dana := world.team(ctx, t, "dana-pair", mergeTlsRequestsOf(t, "autogroup:member", 2, "cafe", "till"))
+		world.closing.Plant(world.T3().Net().Capture(), "the note in each private vault", merge8PairNote)
 		cleo, devices := joinMergeTeam(ctx, t, team, "cleo", 2, world.configure)
 		desk := newMerge8PairDesk(ctx, t, world, team, dana, cleo, devices)
 		world.checkpoint(t)
@@ -53,9 +59,7 @@ func newMerge8PairDesk(ctx context.Context, t testing.TB, world *mergeTlsWorld, 
 		if _, err := worldKeysAwaitGeneration(ctx, device, logId, 1, defaultWorldKeysSettings()); err != nil {
 			t.Fatalf("%s reads its log: %v", device.Name, err)
 		}
-		if _, err := device.Sidecar().AddComponent(sidecar.NewRecordComponent(record)); err != nil {
-			t.Fatalf("run %s's record: %v", device.Name, err)
-		}
+		sidecar.AttachRecordForTest(t, device.Follower(), record)
 		return record
 	}
 	approver := func(name string, device *sidecart3.T3Device, logId sidecar.Id) *merge8Approver {
@@ -70,6 +74,17 @@ func newMerge8PairDesk(ctx context.Context, t testing.TB, world *mergeTlsWorld, 
 	self := &merge8Desk{world: world, dana: dana, record: open(devices[0], vaultId)}
 	self.laptop = world.publisher(ctx, t, team.WorldNetwork, devices[0])
 	self.member, self.admin = approver("Cleo's phone", devices[1], vaultId), approver("Dana's desktop", dana.device, recordId)
+	// what Cleo's laptop keeps in her vault, her phone reads there, and no server does
+	phone, err := devices[1].EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var note bytes.Buffer
+	if _, err := phone.Repo(vaultId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: userDayTeamPrivatePath, Fresh: true}, &note); err != nil {
+		t.Fatalf("Cleo's phone reads her note: %v", err)
+	}
+	world.closing.Screens().Showed(self.member.name, "her note", note.String())
+	world.closing.Screens().Says(self.member.name, "her note", merge8PairNote)
 	for _, device := range devices {
 		if slices.Contains(device.Follower().VerifiedState().RepoReaders(recordId), device.Sidecar().Identity().SidecarId) {
 			t.Fatalf("%s reads the Team's record", device.Name)
@@ -87,8 +102,12 @@ func (self *merge8Desk) publishBoth(ctx context.Context, t testing.TB, host stri
 		Target: strings.TrimPrefix(service.server.URL, "http://"), ExpiresAt: time.Now().UTC().Add(time.Hour).Truncate(time.Millisecond),
 	}
 	id := self.ask(ctx, t, settings)
-	self.shown(ctx, t, self.member, id)
-	self.shown(ctx, t, self.admin, id)
+	screens := self.world.closing.Screens()
+	for _, who := range []*merge8Approver{self.member, self.admin} {
+		self.shown(ctx, t, who, id)
+		screens.Showed(who.name, "the request for "+host, awaitUserRecordApprovalItem(ctx, t, who.approvals, id).Text)
+		screens.Says(who.name, "the request for "+host, "host: "+host)
+	}
 	self.requireUnpublished(ctx, t, "before anyone answered", host)
 	self.answer(ctx, t, first, id, host)
 	if again := self.ask(ctx, t, settings); again != id {
@@ -96,20 +115,19 @@ func (self *merge8Desk) publishBoth(ctx context.Context, t testing.TB, host stri
 	}
 	self.requireUnpublished(ctx, t, "on the word of "+first.name+" alone", host)
 	self.answer(ctx, t, last, id, host)
+	heard := errors.New("the laptop has not looked yet")
 	self.await(ctx, t, "Cleo's laptop hears that both approved "+host, func(ctx context.Context) error {
 		// the hint a daemon gets as the log moves, which this world's followers do not
-		if err := self.laptop.device.Follower().Client().CatchUp(ctx); err != nil {
-			return err
-		}
 		inbox := self.laptop.gate.Inbox()
-		if err := inbox.Poll(ctx); err != nil {
-			return err
+		if err := errors.Join(self.laptop.device.Follower().Client().CatchUp(ctx), inbox.Poll(ctx)); err != nil {
+			return errors.Join(err, heard)
 		}
 		status, err := inbox.Status(id)
 		if err == nil && status.State != sidecar.ApprovalStatusApproved {
 			published := self.laptop.device.Follower().AclEngine().State().PublishedNames(time.Now())
 			err = fmt.Errorf("the request is %s, and the network's rules let %d names be published", status.State, len(published))
 		}
+		heard = err
 		return err
 	})
 	result, err := self.laptop.publishTls(ctx, settings)
@@ -130,10 +148,13 @@ func (self *merge8Desk) expectPair() {
 		kind, signer string
 		count        int
 	}{
-		{kind: "sidecar_admit", signer: self.admin.name, count: 2}, {kind: "sidecar_admit", signer: "Cleo's laptop", count: 1},
-		{kind: "member_admit", signer: self.admin.name, count: 1}, {kind: "repo_grant", signer: self.admin.name, count: 1},
-		{kind: "repo_create(directory)", signer: self.admin.name, count: 1}, {kind: "repo_create(team_record)", signer: self.admin.name, count: 1},
-		{kind: "repo_create(vault)", signer: self.admin.name, count: 1}, {kind: "repo_create(vault)", signer: "Cleo's laptop", count: 1},
+		// Dana's second device, then the Team's directory and its record
+		{kind: "sidecar_admit", signer: self.admin.name, count: 1}, {kind: "repo_create(directory)", signer: self.admin.name, count: 1},
+		{kind: "repo_create(team_record)", signer: self.admin.name, count: 1},
+		{kind: "member_admit", signer: self.admin.name, count: 1},
+		{kind: "sidecar_admit", signer: self.admin.name, count: 1}, {kind: "sidecar_admit", signer: "Cleo's laptop", count: 1},
+		{kind: "repo_grant", signer: self.admin.name, count: 1}, {kind: "repo_create(vault)", signer: self.admin.name, count: 1},
+		{kind: "repo_create(vault)", signer: "Cleo's laptop", count: 1},
 		{kind: "grant_activate", signer: self.admin.name, count: 2},
 	} {
 		for range entry.count {
