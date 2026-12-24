@@ -134,6 +134,7 @@ func (self *tmplHostedWorld) installed(ctx context.Context, t testing.TB, reques
 	if result.Program != asked.Program || result.Schedule != asked.Schedule || result.Pending != "" || result.Running || result.Branch != branch {
 		t.Fatalf("the first run of %s on %s reads as %+v", template, repository, result)
 	}
+	self.shows(tmplLaptop, "the first run of "+template+" on "+repository, raw, branch)
 	return result
 }
 
