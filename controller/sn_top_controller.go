@@ -227,6 +227,8 @@ type SnTopFleet struct {
 
 // SnTopRow is one network's row. It never carries the network id, and the
 // name only for a network that turned on points_leaderboard_public (Q12).
+// BoundFromEpoch is only in the caller's own row: the first epoch of a binding
+// on record that hasn't started, while none counts yet.
 type SnTopRow struct {
 	Position       int          `json:"position"`
 	Name           string       `json:"name"`
@@ -242,6 +244,7 @@ type SnTopRow struct {
 	Measurable     bool         `json:"measurable"`
 	VerifyEligible bool         `json:"verify_eligible"`
 	ClaimPrompt    bool         `json:"claim_prompt"`
+	BoundFromEpoch uint64       `json:"bound_from_epoch,omitempty"`
 	IsMe           bool         `json:"is_me"`
 	Fleets         []SnTopFleet `json:"fleets"`
 }
@@ -465,6 +468,16 @@ func snTopRowFromModel(row *model.SnTopNetworkRow, fleets []*model.SnTopFleetRow
 	return out
 }
 
+// snTopRowWithBinding ends the claim prompt of the caller's own row while a
+// binding is on record: the snapshot can be older than the binding, and counts
+// none that starts later.
+func snTopRowWithBinding(ctx context.Context, networkId server.Id, row *SnTopRow) {
+	if bound := snHeadBoundState(ctx, networkId, snCurrentEpoch(ctx)); bound.claimed() {
+		row.ClaimPrompt = false
+		row.BoundFromEpoch = bound.fromEpoch
+	}
+}
+
 func snTopCallerNetworkId(clientSession *session.ClientSession) *server.Id {
 	if clientSession == nil || clientSession.ByJwt == nil {
 		return nil
@@ -548,12 +561,19 @@ func GetSnTop(args *SnTopArgs, clientSession *session.ClientSession) (*SnTopResu
 		networkIds = append(networkIds, meRow.NetworkId)
 	}
 	fleets := model.GetSnTopFleets(ctx, snapshot.SnapshotId, networkIds)
-	for _, row := range rows {
-		result.Rows = append(result.Rows, snTopRowFromModel(row, fleets[row.NetworkId], callerNetworkId))
-	}
 	if meRow != nil {
 		me := snTopRowFromModel(meRow, fleets[meRow.NetworkId], callerNetworkId)
+		if !meRow.Claimed {
+			snTopRowWithBinding(ctx, meRow.NetworkId, &me)
+		}
 		result.Me = &me
+	}
+	for _, row := range rows {
+		if result.Me != nil && row.NetworkId == meRow.NetworkId {
+			result.Rows = append(result.Rows, *result.Me)
+			continue
+		}
+		result.Rows = append(result.Rows, snTopRowFromModel(row, fleets[row.NetworkId], callerNetworkId))
 	}
 	if hasNext && 0 < len(rows) {
 		next := encodeSnTopCursor(snTopCursor{
@@ -612,6 +632,9 @@ func GetSnTopMe(clientSession *session.ClientSession) (*SnTopMeResult, error) {
 	} else {
 		settings := model.GetNetworkPointsLeaderboardSettings(ctx, networkId)
 		me.Row.Tag = settings.EmojiTag
+	}
+	if row == nil || !row.Claimed {
+		snTopRowWithBinding(ctx, networkId, &me.Row)
 	}
 
 	since := now.AddDate(0, 0, -(snTopHistoryDays - 1))
