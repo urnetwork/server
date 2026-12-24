@@ -29,7 +29,7 @@ type tier12Price struct {
 // network's indexer with it, and its count of members and groups is sidecar's
 // TestEnclaveIndexerQuoteCountsTheMailboxes.
 func TestE2eUserTier12Setup(t *testing.T) {
-	runTierDeskAs(t, readTierDeskRun(t, "TIER-12", "default", 0), nil, func(ctx context.Context, world *tierDesk) {
+	runTierDeskAs(t, readTierDeskRun(t, "TIER-12", "default", 1), nil, func(ctx context.Context, world *tierDesk) {
 		t := world.t
 		defer controller.Testing_UseComputeTierProviders(t, computeservice.ComputeProviderIdCathedral)()
 		world.priceTierShapes(ctx, map[string]int64{"cpu-1": tier11SellerHour, "cpu-2s": 2 * tier11SellerHour})
@@ -72,8 +72,13 @@ func TestE2eUserTier12Setup(t *testing.T) {
 
 		// she sets it up from the terminal, which chooses the room itself, and approves it on her phone
 		reserve := sidecar.EnclavePriceText(uint64(large.reserve))
+		// with chaos evs's answer to the launch's first record in the network's settings is lost, and one room is made still
+		run := &userVariantRun{Case: "TIER-12", Chaos: world.qualification.chaos}
+		disturbed := run.Disturb(t, world.World, 0, 1, userLostPush(1))
 		room := home.launch(ctx, "Reserve "+reserve+" for 30 days. Stopping returns the unused balance.",
 			"create", name, "--role=indexer", "--provider="+sidecar.EnclaveProviderCathedral)
+		disturbed()
+		world.qualification.faults += run.faults
 		if card := home.host.card(t, 1); !strings.Contains(card, "and reserves "+reserve+" for 30 days") {
 			t.Fatalf("the approval card does not reserve %s:\n%s", reserve, card)
 		}
