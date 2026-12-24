@@ -9,6 +9,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -19,6 +20,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
@@ -120,6 +123,9 @@ func TestE2eUserTee3(t *testing.T) {
 		if sellerCount != 2 {
 			t.Fatalf("the record holds %d of the seller's calls, wanted 2", sellerCount)
 		}
+
+		// Step 3's machine in her record: what her laptop writes of one is what her other device reads.
+		checkUserTeeOwnCloudRecord(ctx, t, dana)
 
 		// Step 4, and the next version's: the text says what it must and asks nothing on either device.
 		checkUserTeeDisclosure(ctx, world, dana, agent)
@@ -436,6 +442,82 @@ func TestE2eUserTee3CreateSheet(t *testing.T) {
 		}
 		world.requireLedger(ctx, directFixtureFunding, dana)
 	})
+}
+
+// Has her laptop write what its cloud wizard does of an agents' enclave in her own project, by the recorder the wizard
+// takes: that it runs, with who holds the machine, and that she stopped it. Her other device reads both from her vault.
+// The cloud, its machine and the evidence are the schedule's (TestE2eUserTee3OwnCloudEnclave).
+func checkUserTeeOwnCloudRecord(ctx context.Context, t testing.TB, dana *userTeePerson) {
+	t.Helper()
+	laptop, enclaveId, sidecarId := dana.running, sidecar.NewId(), sidecar.NewId()
+	payloadRoot := sha256.Sum256([]byte("a fixture's payload root"))
+	bootstrap, err := proto.MarshalOptions{Deterministic: true}.Marshal(&protocol.EnclaveBootstrap{
+		EnclaveId: enclaveId.Bytes(), Incarnation: 1, NetworkId: laptop.Identity().NetworkId.Bytes(), SidecarId: laptop.Identity().SidecarId.Bytes(),
+		Role: protocol.EnclaveRole_ENCLAVE_ROLE_AGENTS, ImageVersion: "fixture", PayloadRootSha256: payloadRoot[:],
+		Cloud: sidecar.CloudGcp,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attestation := &protocol.AttestationResult{Provider: sidecar.CloudGcp, Label: string(sidecar.ComputeLabelAp), Custodian: "Google Cloud"}
+	attested, err := proto.MarshalOptions{Deterministic: true}.Marshal(attestation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := laptop.EnclaveSettingsStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := store.Read(ctx, enclaveId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Write(ctx, read, &sidecar.EnclaveSettingsFile{
+		Version: 1, EnclaveId: enclaveId, Name: "harbor-cloud", Shape: "cpu-4", Role: "agents", Provider: sidecar.CloudGcp, Label: attestation.Label,
+		Egress: string(sidecar.EnclaveEgressAuto), Incarnations: []*sidecar.EnclaveProvisionState{{
+			Incarnation: 1, Step: sidecar.EnclaveStepRunning, Tries: 1, Bootstrap: bootstrap, Attestation: attested, SidecarId: &sidecarId,
+			StepMs: time.Now().UnixMilli(),
+		}},
+	}); err != nil {
+		t.Fatalf("write the settings of her enclave: %v", err)
+	}
+	recorder, err := laptop.EnclaveRecorder(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := sidecar.EnclaveLifecycleTarget{EnclaveId: enclaveId, Incarnation: 1, SidecarId: sidecarId}
+	if err := recorder.Running(ctx, target, sidecar.EnclaveReadiness{HarnessServing: true, CardsTakenOver: true}); err != nil {
+		t.Fatalf("record that her enclave runs: %v", err)
+	}
+	if err := recorder.Stop(ctx, target, sidecar.EnclaveStopRecord{Cause: sidecar.EnclaveStopPerson}); err != nil {
+		t.Fatalf("record that she stopped it: %v", err)
+	}
+	if err := dana.writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := dana.reader.Sync(ctx, dana.vaultId); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := dana.reader.EntriesOfKinds(dana.vaultId, 0, sidecar.RecordKindEnclave)
+	bodies := []*protocol.EnclaveEntryBody{}
+	for _, entry := range entries {
+		body := &protocol.EnclaveEntryBody{}
+		if entry.State != sidecar.RecordEntryLive || entry.BodyInvalid || entry.BodyGeneric || !bytes.Equal(entry.Header.Header.GetWriterSidecarId(), laptop.Identity().SidecarId.Bytes()) {
+			t.Fatalf("her other device reads an enclave entry as %s: %+v", entry.State, entry.Header.Header)
+		}
+		if err := proto.Unmarshal(entry.Body, body); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(body.GetEnclaveId(), enclaveId.Bytes()) || !bytes.Equal(body.GetSidecarId(), sidecarId.Bytes()) || body.GetIncarnation() != 1 ||
+			body.GetProvider() != sidecar.CloudGcp || body.GetRole() != uint32(protocol.EnclaveRole_ENCLAVE_ROLE_AGENTS) {
+			t.Fatalf("her other device reads another enclave: %v", body)
+		}
+		bodies = append(bodies, body)
+	}
+	if len(bodies) != 2 || !proto.Equal(bodies[0].GetAttestation(), attestation) || bodies[0].GetCause() != 0 ||
+		bodies[1].GetAttestation() != nil || bodies[1].GetCause() == 0 || bodies[0].GetEvent() == bodies[1].GetEvent() {
+		t.Fatalf("her other device reads %v, want that her enclave runs and that she stopped it", bodies)
+	}
 }
 
 // TEE-3, step 3's card: an agents' enclave she makes in her own Google Cloud project names Google Cloud as its
