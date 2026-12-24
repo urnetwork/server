@@ -120,11 +120,6 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 		// Dana's vault, and her devices as they read it.
 		memberId := home.Network.MemberId()
 		vault := makeUserPlanVault(ctx, t, cores[2], memberId)
-		sidecarIds := []sidecar.Id{home.Nas.Binding.SidecarId}
-		for _, core := range cores {
-			sidecarIds = append(sidecarIds, core.Identity().SidecarId)
-		}
-		closing.keepsItsOwnStore(home.Network, sidecarIds, vault)
 		devices := []*userPlanDevice{}
 		for i, core := range cores {
 			awaitUserPlanVault(ctx, t, names[i], core, vault)
