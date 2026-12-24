@@ -325,9 +325,6 @@ var probeExtenderTcpAddress = func(
 	serverName string,
 	destinationHost string,
 ) error {
-	if err := checkExtenderProbeAddress(target); err != nil {
-		return err
-	}
 	// the dial, with the camouflage key the extender's records carry, is the
 	// controller's, so it is proved against an in-process extender in both
 	// phases (phase 14b)
@@ -341,9 +338,6 @@ var probeExtenderWebRtcAddress = func(
 	target *model.NetworkExtenderProbeTarget,
 	destinationHost string,
 ) error {
-	if err := checkExtenderProbeAddress(target); err != nil {
-		return err
-	}
 	return controller.ProbeExtenderWebRtcUptime(ctx, target, destinationHost)
 }
 
@@ -499,8 +493,9 @@ type ExtenderProbeResult struct {
 	// (ExtenderProbeSettings)
 	WebRtcOnlyProbed  int `json:"webrtc_only_probed,omitempty"`
 	WebRtcConcurrency int `json:"webrtc_concurrency,omitempty"`
-	// the addresses, active and for their return, the pass's probe window
-	// ended before it probed; the next pass probes them
+	// the addresses, active and for their return, the pass left to the next one:
+	// its probe window ended before it probed them, or this host's own addresses
+	// couldn't be read (extender_probe_address.go)
 	Unprobed int `json:"unprobed,omitempty"`
 }
 
@@ -777,6 +772,10 @@ func (self *extenderProbePass) probe(
 	}
 	unprobedActiveCount := 0
 	unprobedWebRtcCount := 0
+	// the addresses left out because this host's own couldn't be read, and the
+	// last such read's error
+	unknownCount := 0
+	var unknownErr error
 
 	probeItemFunc := func(item probeItem) {
 		if probeCtx.Err() != nil {
@@ -795,6 +794,16 @@ func (self *extenderProbePass) probe(
 			}
 			return
 		}
+		allowed, err := extenderProbeAddressAllowed(item.target.Ip)
+		if err != nil {
+			// this host's own failure, which says nothing of the extender
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.result.Unprobed += 1
+			unknownCount += 1
+			unknownErr = err
+			return
+		}
 		serverName, err := self.config.ProbeServerName()
 		if err != nil {
 			glog.Errorf("[extenderprobe]no probe name: %s\n", err)
@@ -809,7 +818,10 @@ func (self *extenderProbePass) probe(
 		// TEMPORARY (ExtenderProbeFailureDiagnostics): the same dial, watched,
 		// and how a failure failed, at most once an hour for each address
 		addressCtx, probeSocket := withExtenderProbeSocket(addressCtx)
-		probeErr := probeExtenderAddress(addressCtx, item.target, serverName, self.destinationHost)
+		probeErr := errExtenderProbeAddress
+		if allowed {
+			probeErr = probeExtenderAddress(addressCtx, item.target, serverName, self.destinationHost)
+		}
 		if probeErr != nil && self.ctx.Err() != nil {
 			// the pass ended under the probe, which says nothing of the extender
 			return
@@ -876,11 +888,18 @@ func (self *extenderProbePass) probe(
 	})
 	pools.Wait()
 
-	if 0 < self.result.Unprobed {
+	if 0 < unknownCount {
+		glog.Errorf(
+			"[extenderprobe]this host's own addresses could not be read, so %d addresses are left to the next pass. err = %s\n",
+			unknownCount,
+			unknownErr,
+		)
+	}
+	if windowUnprobedCount := self.result.Unprobed - unknownCount; 0 < windowUnprobedCount {
 		glog.Warningf(
 			"[extenderprobe]the probe window of %s ended with %d addresses unprobed, %d of them active and %d on webrtc alone: the next pass probes them\n",
 			probeWindow,
-			self.result.Unprobed,
+			windowUnprobedCount,
 			unprobedActiveCount,
 			unprobedWebRtcCount,
 		)

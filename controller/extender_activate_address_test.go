@@ -102,9 +102,20 @@ func TestExtenderActivateAddresses(t *testing.T) {
 	addresses.ownNetworkAddr = func(netip.Addr) (bool, error) {
 		return false, errors.New("no interfaces")
 	}
-	if addresses.allowed(netip.MustParseAddr(testExtenderActivateAllowedIps[0])) {
-		t.Error("an address is allowed while this host's own are unknown")
+	for _, ip := range testExtenderActivateAllowedIps {
+		addr := netip.MustParseAddr(ip)
+		if addresses.allowed(addr) {
+			t.Errorf("%s is allowed while this host's own are unknown", ip)
+		}
+		// which is told apart from a refusal
+		if _, err := addresses.check(addr); err == nil {
+			t.Errorf("%s is refused while this host's own are unknown, want an error", ip)
+		}
 	}
+	// a private address is refused whatever this host's own are
+	allowed, err := addresses.check(netip.MustParseAddr("10.0.0.7"))
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, allowed, false)
 }
 
 // One read of the hosts is reused until it expires, and a read that fails keeps

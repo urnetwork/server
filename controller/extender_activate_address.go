@@ -37,6 +37,33 @@ func IsOutsideAddress(addr netip.Addr) bool {
 	return outsideAddresses.allowed(addr)
 }
 
+// IsOutsideAddress for a check whose refusal counts against the address. An
+// error means that this host's own addresses couldn't be read, which says
+// nothing about addr.
+func CheckOutsideAddress(addr netip.Addr) (outside bool, err error) {
+	return outsideAddresses.check(addr)
+}
+
+// Testing_SetOutsideAddressReads replaces what IsOutsideAddress and
+// CheckOutsideAddress read: whether an address is this host's own or its site's,
+// the operator's hosts, and the clock their reads expire by. Call it while no
+// check runs, and call the restore when the test ends.
+func Testing_SetOutsideAddressReads(
+	ownNetworkAddr func(addr netip.Addr) (bool, error),
+	loadInventory func() (*server.ServicesLbInventory, error),
+	now func() time.Time,
+) (restore func()) {
+	previousAddresses := outsideAddresses
+	outsideAddresses = &extenderActivateAddresses{
+		ownNetworkAddr: ownNetworkAddr,
+		loadInventory:  loadInventory,
+		now:            now,
+	}
+	return func() {
+		outsideAddresses = previousAddresses
+	}
+}
+
 // Testing_SetExtenderActivateAddresses replaces the addresses an extender may be
 // activated from, for a test whose extenders are on loopback or on
 // documentation addresses. Call it while no activation runs, and call the
@@ -71,16 +98,24 @@ func newExtenderActivateAddresses() *extenderActivateAddresses {
 	}
 }
 
+// Whether addr is allowed, and not while that can't be told.
 func (self *extenderActivateAddresses) allowed(addr netip.Addr) bool {
+	allowed, err := self.check(addr)
+	return err == nil && allowed
+}
+
+// Whether addr is allowed. An error means that nothing is known of this host's
+// own addresses, so addr may be one of them.
+func (self *extenderActivateAddresses) check(addr netip.Addr) (bool, error) {
 	addr = addr.Unmap()
 	if !server.IsPublicAddr(addr) || server.IsDocumentationAddr(addr) {
-		return false
+		return false, nil
 	}
-	// an error means that nothing is known of this host's addresses
-	if own, err := self.ownNetworkAddr(addr); err != nil || own {
-		return false
+	own, err := self.ownNetworkAddr(addr)
+	if err != nil {
+		return false, err
 	}
-	return !self.hosts().IsHostAddr(addr)
+	return !own && !self.hosts().IsHostAddr(addr), nil
 }
 
 // The operator's hosts, read again once the last read expired. An operator that
