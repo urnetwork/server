@@ -238,6 +238,7 @@ user stack default sidecare2e TestE2eUserPay3WalletMailContinuity
 user stack hosted sidecare2e TestE2eUserLife5
 user stack hosted sidecare2e TestE2eUserLife5RolledBackLog
 user stack hosted sidecare2e TestE2eUserLife5SiteLoss
+user stack hosted sidecare2e TestE2eUserLife5SiteLossPastAnErasure tags=sidecar_native_s5
 user stack fake-engine sidecare2e TestE2eUserModel1
 user stack fake-engine sidecare2e TestE2eUserModel1ExistingVaultOffline
 user stack fake-engine sidecare2e TestE2eUserModel1Interruptions
