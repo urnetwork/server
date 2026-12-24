@@ -1235,9 +1235,9 @@ func (self *userTeam4Narrow) checkLeftSignature(ctx context.Context, t testing.T
 		return strings.Contains(self.benLaptop.Terminal(ctx, t, "approve").Finish(), proposalId), nil
 	})
 	approving := self.benLaptop.Terminal(ctx, t, "approve", proposalId)
-	approving.Await("[y/N] ")
+	words := approving.Await("[y/N] ")
 	approving.Answer("yes")
-	words := approving.Finish()
+	words += approving.Finish()
 	if !strings.Contains(words, fmt.Sprintf("member %s from admin to member", self.fay.MemberId)) ||
 		!strings.Contains(words, "signed so far by "+self.team.Owner.MemberId.String()+": 1 of the 2 it takes") ||
 		!strings.Contains(words, "proposal "+proposalId+": approved at entry ") {
@@ -1286,9 +1286,9 @@ func (self *userTeam4Narrow) checkLeftSignature(ctx context.Context, t testing.T
 
 	// A role outside the admin set takes one admin's signature. Ben gives it to Fay at his laptop.
 	making := self.benLaptop.Terminal(ctx, t, "admin", "members", "role", self.fay.MemberId.String(), "auditor")
-	making.Await("[y/N] ")
+	made := making.Await("[y/N] ")
 	making.Answer("yes")
-	made := making.Finish()
+	made += making.Finish()
 	if !strings.Contains(made, fmt.Sprintf("change member %s from member to auditor", self.fay.MemberId)) ||
 		!strings.Contains(made, fmt.Sprintf("member %s is auditor, at entry ", self.fay.MemberId)) {
 		t.Fatalf("ur admin members role: %q", made)
