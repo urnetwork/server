@@ -225,7 +225,7 @@ func (self *userEnc4Studio) admitReceiver(ctx context.Context, t testing.TB, ind
 func (self *userEnc4Studio) closeLaptops(t testing.TB, closing *caseClose, phone *sidecar.Sidecar) {
 	t.Helper()
 	askers := []string{regexp.QuoteMeta(phone.Identity().ClientId.String())}
-	for _, clientId := range self.world.edgeClientIds(t, "mxedge", e2eMxEdgeSettings(self.world.HostsSettings()).MxEdge.Clients) {
+	for _, clientId := range self.world.edgeClientIds("mxedge", e2eMxEdgeSettings(self.world.HostsSettings()).MxEdge.Clients) {
 		askers = append(askers, regexp.QuoteMeta(clientId.String()))
 	}
 	off := []string{}

@@ -324,16 +324,11 @@ func (self *World) edgeClientSourceAtSlot(block string, clientCount int, slot in
 	}, nil
 }
 
-// The ids of an edge block's clients at slot 0, which api derives from where each runs.
-func (self *World) edgeClientIds(t testing.TB, block string, clientCount int) []server.Id {
-	t.Helper()
-	environment, err := server.Env()
-	if err != nil {
-		t.Fatal(err)
-	}
+// The ids of an edge block's clients at slot 0, which api derives from where each runs, under the world's environment.
+func (self *World) edgeClientIds(block string, clientCount int) []server.Id {
 	clientIds := []server.Id{}
 	for index := range clientCount {
-		clientIds = append(clientIds, server.DeriveEdgeClientId(environment, self.settings.EdgeHost, block, 0, index))
+		clientIds = append(clientIds, server.DeriveEdgeClientId(self.settings.EdgeEnvironment, self.settings.EdgeHost, block, 0, index))
 	}
 	return clientIds
 }
