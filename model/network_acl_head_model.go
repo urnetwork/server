@@ -254,26 +254,28 @@ func NetworkAclLogFrozenInGrace(ctx context.Context, networkId server.Id) (froze
 	return frozen, nil
 }
 
-// The gates' tier fact beside api's local_store marker (sidecar.AclGateApiSource.CommunityTier;
+// The gates' own fact beside api's local_store marker (sidecar.AclGateApiSource.CommunityTier;
 // storage-community-gates, D-ACL-26, §8.9), as a gate host that holds Postgres reads
-// it, connect's and dns's: whether NetworkTierOf (§20.5), its caches first, reads
-// the network's tier as Community. So a Community network's load ends as a local
-// store, and a marker for a network on another tier fails the load as before. A
-// read that fails answers an error, which fails the load too, the closed direction.
+// it, connect's and dns's: whether the network keeps its own storage
+// (NetworkKeepsOwnStorage, its caches first), as Community does and Pro without a
+// compute plan (§11.13.1). So such a network's load ends as a local store, and a
+// marker for a hosted network fails the load as before. A read that fails answers an
+// error, which fails the load too, the closed direction.
 func AclGateCommunityTier(ctx context.Context, networkId server.Id) (community bool, returnErr error) {
 	if r := server.HandleError(func() {
-		community = NetworkTierOf(ctx, networkId) == NetworkTierFree
+		community = NetworkKeepsOwnStorage(ctx, networkId)
 	}); r != nil {
-		return false, fmt.Errorf("the network's tier did not read: %v", r)
+		return false, fmt.Errorf("where the network's storage is did not read: %v", r)
 	}
 	return community, nil
 }
 
-// AclGateCommunityTier as a gate host with no Postgres reads the tier, sockets',
-// and smtpedge's beside its gate facts: quota's limits for the network, whose Tier
-// names it as api's internal limits route answers it (§20.5's QuotaLimits.Tier,
-// "free" for Community). No quota, a read that fails or limits that name no tier
-// answer an error, which fails the load.
+// AclGateCommunityTier as a gate host with no Postgres reads it, sockets', and
+// smtpedge's beside its gate facts: from quota's limits for the network, as api's
+// internal limits route answers them, by the rule the network's own devices read them
+// by (sidecar.QuotaLimitsKeepOwnStorage; §20.5). No quota, a read that fails, and
+// limits that name no tier or one this build does not know answer an error, which
+// fails the load.
 func AclGateCommunityTierOfQuota(ctx context.Context, quota sidecar.Quota, networkId server.Id) (community bool, returnErr error) {
 	if quota == nil {
 		return false, errors.New("no quota reads the network's tier")
@@ -285,7 +287,11 @@ func AclGateCommunityTierOfQuota(ctx context.Context, quota sidecar.Quota, netwo
 	if limits == nil || limits.Tier == "" {
 		return false, errors.New("the network's limits name no tier")
 	}
-	return limits.Tier == string(NetworkTierFree), nil
+	own, known := sidecar.QuotaLimitsKeepOwnStorage(limits)
+	if !known {
+		return false, fmt.Errorf("the network's limits name a tier this build does not know: %q", limits.Tier)
+	}
+	return own, nil
 }
 
 // A page of the networks with a head, every network with a config repo, in id

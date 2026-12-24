@@ -4,6 +4,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"time"
 
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 
@@ -69,6 +70,42 @@ func Testing_SetNetworkStoragePlanRules(on bool) func() {
 		networkStoragePlanRulesOn = prev
 		networkDowngradeGraceSnapshotLocal.clear()
 	}
+}
+
+// Puts the network on the compute plan of level in state, its period begun at startTime, as a checkout and its renewals
+// keep compute_tier. Its Pro is the caller's to add, as each paid period adds it. Nothing in a binary that does not
+// link the compute ledger, which has no such plan and keeps Pro hosted. For tests.
+func Testing_SetNetworkComputePlan(
+	ctx context.Context,
+	networkId server.Id,
+	level sidecarmodel.ComputeTierLevel,
+	state sidecarmodel.ComputeTierState,
+	startTime time.Time,
+) {
+	if !server.SidecarMgC1Linked() {
+		return
+	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO compute_tier (network_id, tier, market, market_ref, period_start, period_end, state, update_time)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+				ON CONFLICT (network_id) DO UPDATE
+				SET tier = EXCLUDED.tier, period_start = EXCLUDED.period_start, period_end = EXCLUDED.period_end,
+					state = EXCLUDED.state, update_time = EXCLUDED.update_time
+			`,
+			networkId,
+			int16(level),
+			int16(sidecarmodel.ComputeMarketStripe),
+			"sub_test_"+networkId.String(),
+			startTime.UTC(),
+			startTime.UTC().AddDate(0, 1, 0),
+			int16(state),
+			server.NowUtc(),
+		))
+	})
+	networkDowngradeGraceSnapshotLocal.forget(networkId)
 }
 
 // Whether entry 23's rules hold in this binary: it links both network_quota_state and the compute ledger.
@@ -181,6 +218,66 @@ func networkStorageOnCreditsInTx(ctx context.Context, tx server.PgTx, networkId 
 func networkStorageHostedInTx(ctx context.Context, tx server.PgTx, networkId server.Id) bool {
 	_, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId)
 	return networkStorageHostedOf(tierEntitlement.tier, loadNetworkStorageHostingWithQuery(ctx, tx, networkId))
+}
+
+// Whether a network of tier with hosting keeps its own storage: its current store and its log are on its own devices,
+// where owner decision 816's rules hold (DESIGN.md §11.13.1). It is the server's one answer to that question, asked by
+// the log's routes (NetworkLogLocal), the gates (AclGateCommunityTier), the compute caller
+// (ReadComputeNetworkBilling) and the broker, and none of them compares a tier: Pro keeps its own storage as Community
+// does, and a compute plan's network, whose tier reads pro too, does not.
+//
+// storageRow is the network's own `storage` row, nil without one. On Pro it stands in the QuotaLimits its devices read
+// where their store is by (sidecar.QuotaLimitsKeepOwnStorage), so it decides here too: any quota but 0 keeps the
+// hosted store.
+func networkKeepsOwnStorageOf(tier NetworkTier, hosting *networkStorageHosting, storageRow *int64) bool {
+	if tier == NetworkTierPro && hosting != nil && storageRow != nil {
+		return *storageRow == 0
+	}
+	return !networkStorageHostedOf(tier, hosting)
+}
+
+// The network's own row for `storage`, nil without one, from this process's snapshot of the rows.
+func networkStorageRowOf(ctx context.Context, tx server.PgTx, networkId server.Id) *int64 {
+	if limit, ok := networkSidecarLimitSnapshotLocal.keyValues(ctx, tx, networkId)[quotaStorageLimitKey]; ok {
+		return &limit
+	}
+	return nil
+}
+
+// Whether the network keeps its own storage (networkKeepsOwnStorageOf), its tier and hosting from the caches first:
+// what a gate host reads beside api's own answer.
+func NetworkKeepsOwnStorage(ctx context.Context, networkId server.Id) bool {
+	return networkKeepsOwnStorageOf(
+		NetworkTierOf(ctx, networkId),
+		networkStorageHostingOf(ctx, networkId),
+		networkStorageRowOf(ctx, nil, networkId),
+	)
+}
+
+// NetworkKeepsOwnStorage from the source of truth, refreshing the tier's caches (NetworkTierOfFresh): what decides
+// whether api takes an append to the network's log.
+func NetworkKeepsOwnStorageFresh(ctx context.Context, networkId server.Id) bool {
+	return networkKeepsOwnStorageOf(
+		NetworkTierOfFresh(ctx, networkId),
+		loadNetworkStorageHosting(ctx, networkId),
+		networkStorageRowOf(ctx, nil, networkId),
+	)
+}
+
+// NetworkKeepsOwnStorage from the source of truth, touching no cache: through tx, beside what else the caller reads
+// of the network in it, or in one snapshot of its own where tx is nil.
+func ReadNetworkKeepsOwnStorage(ctx context.Context, networkId server.Id, tx server.PgTx) (own bool) {
+	if tx == nil {
+		server.Tx(ctx, func(tx server.PgTx) {
+			own = ReadNetworkKeepsOwnStorage(ctx, networkId, tx)
+		}, server.TxRepeatableRead)
+		return
+	}
+	return networkKeepsOwnStorageOf(
+		ReadNetworkTier(ctx, networkId, tx),
+		loadNetworkStorageHostingWithQuery(ctx, tx, networkId),
+		networkStorageRowOf(ctx, tx, networkId),
+	)
 }
 
 // The `storage` limit QuotaLimits answers a network of tier with hosting that has no row for the key (§48.11): none

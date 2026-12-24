@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
@@ -87,7 +88,7 @@ func TestConfigLogLocalStoreAndAdopt(t *testing.T) {
 			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_acl_head WHERE network_id = $1`, networkId))
 		})
 
-		// upgraded: the sidecar enrolled while Community, so base 1 waits for the adoption
+		// upgraded to a compute plan: the sidecar enrolled while Community, so base 1 waits for the adoption
 		now := server.NowUtc()
 		model.AddTransferBalance(ctx, &model.TransferBalance{
 			NetworkId:             networkId,
@@ -97,6 +98,7 @@ func TestConfigLogLocalStoreAndAdopt(t *testing.T) {
 			BalanceByteCount:      1024,
 			Pro:                   true,
 		})
+		model.Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now)
 		model.UpdateProNetwork(ctx, networkId)
 		_, err = NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: signedHeader, Rows: rows, Genesis: signedGenesis, ConfigPushes: configPushes}, clientSession)
 		requireLocalStore("an upgraded network's base 1 before its adoption", err)
