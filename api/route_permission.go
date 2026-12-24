@@ -79,8 +79,10 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /oauth/application-revoke": model.RolePermissionAccount,
 	// a BR5 visitors-pay Off cutover's last step, after the publishing device's
 	// approved re-file is current: every role that may enroll its own devices
-	// may end the charges at an endpoint one of them published, which only
-	// moves the endpoint's bytes back to the network's own lease (QD-1868)
+	// may end the charges at an endpoint one of them published (QD-1868). That
+	// moves the visitors' bytes to the network's own balance, so the handler
+	// refuses it while the endpoint still asks visitors to pay
+	// (oauth/charge_grant.go's endpointChargesEndRefusal)
 	"POST /oauth/endpoint-charges-end": model.RolePermissionOwnDevices,
 	// a test environment's drain of the network's balance, the Owner's
 	"POST /test/balance-drain":   model.RolePermissionOwner,

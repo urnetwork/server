@@ -182,7 +182,8 @@ var (
 type EdgeLoginSource interface {
 	// The network an edge origin's host names and the published host under it,
 	// <host> of <host>.<net>.<root> for a root this server serves; ok false for
-	// a host under no such root, which is then no edge origin.
+	// a host under no such root, which is then no edge origin. ErrEdgeOriginRefused is a name no one signs in at; the
+	// network and host stand beside it where one still holds the name, a retiring alias.
 	ResolveOrigin(ctx context.Context, originHost string) (networkId server.Id, host string, ok bool, err error)
 	// The endpoint the network's newest verified projection publishes, now,
 	// at host on port, tls/<port>/<host>, where its grant's audience signs
