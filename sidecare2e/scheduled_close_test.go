@@ -30,8 +30,34 @@ type closeSourceSettings struct {
 	Owed string
 }
 
+// The scheduled user tests with no network of their own, by what each runs.
+var closeReasons = func() map[string]string {
+	const (
+		texts    = "it reads the words of the release's own files, and runs nothing"
+		builder  = "it runs the release's builder of the public list of skills over a stand-in for the Git hosts, and nobody's network takes part"
+		site     = "it opens the site's built pages and the release's files, which are public"
+		checkout = "it runs the release's own tools over copies of the source"
+	)
+	return map[string]string{
+		"TestE2eUserAttach17":         "a page's verifier and a device's read the same recorded quotes, and no service is asked",
+		"TestE2eUserAttach4":          site,
+		"TestE2eUserCache2":           checkout,
+		"TestE2eUserFl10":             site,
+		"TestE2eUserImp15Release":     builder,
+		"TestE2eUserImp16Release":     builder,
+		"TestE2eUserImp23":            builder,
+		"TestE2eUserImp23Signature":   builder,
+		"TestE2eUserInst20":           site,
+		"TestE2eUserPick2Strings":     texts,
+		"TestE2eUserScope13":          checkout,
+		"TestE2eUserSite2Download":    "it runs the page's download under Node against a stand-in for the host of its public files",
+		"TestE2eUserTee14":            texts,
+		"TestE2eUserTeep10AppStrings": texts,
+	}
+}()
+
 func defaultCloseSourceSettings() *closeSourceSettings {
-	return &closeSourceSettings{Receipt: defaultReceiptSourceSettings(), Makes: "newCaseCloseFor", Networks: []string{"NewWorld", "sidecart3.NewNet", "sidecart3.Run"}, Reasons: map[string]string{}, Owed: "scheduled-close-owed.txt"}
+	return &closeSourceSettings{Receipt: defaultReceiptSourceSettings(), Makes: "newCaseCloseFor", Networks: []string{"NewWorld", "sidecart3.NewNet", "sidecart3.Run"}, Reasons: closeReasons, Owed: "scheduled-close-owed.txt"}
 }
 
 // One place where a unit names another, and the conditions of the ifs that place stands in.

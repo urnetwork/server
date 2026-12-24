@@ -1,3 +1,5 @@
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+
 // What every version of a ref is, read from its log in the store: each push's signed statement, whose window entry names
 // it and whose hashes chain from the ref's start to its head.
 //
