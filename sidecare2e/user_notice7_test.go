@@ -294,8 +294,8 @@ func (self *notice7World) changeEmail(ctx context.Context, t testing.TB, bearer 
 	return confirmed.OtherSessionsSignedOut
 }
 
-// Resets the password with the code sent to email.
-func (self *notice7World) resetPassword(ctx context.Context, t testing.TB, email string, password string) {
+// The code to reset a password with, sent to email.
+func (self *notice7World) resetCode(ctx context.Context, t testing.TB, email string) string {
 	t.Helper()
 	var reset controller.AuthPasswordResetResult
 	site1LoginCall(t, ctx, self.api, http.MethodPost, "/auth/password-reset", "",
@@ -303,21 +303,51 @@ func (self *notice7World) resetPassword(ctx context.Context, t testing.TB, email
 	if reset.Error != nil {
 		t.Fatalf("no reset code for %s: %+v", email, reset.Error)
 	}
+	return self.mailbox.code(t, email)
+}
+
+// Resets the password with the code sent to email.
+func (self *notice7World) resetPassword(ctx context.Context, t testing.TB, email string, password string) {
+	t.Helper()
+	code := self.resetCode(ctx, t, email)
 	var set controller.AuthPasswordSetResult
 	site1LoginCall(t, ctx, self.api, http.MethodPost, "/auth/password-set", "",
-		&model.AuthPasswordSetArgs{ResetCode: self.mailbox.code(t, email), Password: password}, &set)
+		&model.AuthPasswordSetArgs{ResetCode: code, Password: password}, &set)
 	if set.Error != nil {
 		t.Fatalf("the password of %s was not reset: %+v", email, set.Error)
 	}
+}
+
+// The same reset at the next point of the case. Where a chaos run loses the answer to the new password, the code that set it
+// sets nothing more: the case goes on with one change, one notice and one mail.
+func (self *notice7World) resetPasswordOnce(ctx context.Context, t testing.TB, qualification *userReviewQualification, email string, password string) {
+	t.Helper()
+	code := ""
+	status, body, lost := qualification.loseAnswer(t, self.World, "/auth/password-set", func() (int, []byte, error) {
+		if code == "" {
+			code = self.resetCode(ctx, t, email)
+		}
+		return self.api.Call(ctx, http.MethodPost, "/auth/password-set", "", &model.AuthPasswordSetArgs{ResetCode: code, Password: password})
+	})
+	if !lost {
+		self.resetPassword(ctx, t, email, password)
+		return
+	}
+	if status != http.StatusBadRequest {
+		t.Errorf("the code that had set %s's password was taken again: HTTP %d %s", email, status, body)
+	}
+}
+
+// What an Owner confirms to delete the Team.
+func (self *notice7Team) deletion(member *WorldTeamMember) *model.DeleteNetworkTeamArgs {
+	return &model.DeleteNetworkTeamArgs{NetworkId: self.NetworkId, NetworkName: self.networkName, MemberId: server.Id(member.MemberId)}
 }
 
 // Asks for the Team's deletion as member confirms it on their screen.
 func (self *notice7World) deleteTeam(ctx context.Context, t testing.TB, team *notice7Team, member *WorldTeamMember) (int, *controller.NetworkRemoveResult) {
 	t.Helper()
 	defer serveNoticeStripe(t, team.NetworkId)()
-	status, body, err := self.api.Call(ctx, http.MethodPost, "/network/team-delete", member.Root, &model.DeleteNetworkTeamArgs{
-		NetworkId: team.NetworkId, NetworkName: team.networkName, MemberId: server.Id(member.MemberId),
-	})
+	status, body, err := self.api.Call(ctx, http.MethodPost, "/network/team-delete", member.Root, team.deletion(member))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -578,7 +608,7 @@ func TestE2eUserNotice7(t *testing.T) {
 		world.requireSessions(ctx, t, fmt.Sprintf("after Ana's new address, whose answer says that her other sessions ended: %t", ended), !ended, anaOther)
 		requireBystanders("after Ana's new address")
 
-		world.resetPassword(ctx, t, cleoNew, cleoPassword)
+		world.resetPasswordOnce(ctx, t, qualification, cleoNew, cleoPassword)
 		requireNotices("Cleo's new password", notice(model.AuthPasswordSetTemplateName, cleoNew, cleo.PersonalNetworkId))
 		world.requireSessions(ctx, t, "after Cleo's new password", false, map[string]string{"Cleo at home": cleoHome, "Cleo in the Team": cleoTeam})
 		world.requireSessions(ctx, t, "after Cleo's new password", true, map[string]string{"Ana in the Team": anaTeam})
@@ -615,7 +645,6 @@ func TestE2eUserNotice7(t *testing.T) {
 			t.Errorf("Ana's new sign-in is for network %s, membership %v", signedIn.NetworkId, signedIn.MemberId)
 		}
 		t.Log("Each change was told to that person's own addresses, and each new password ended that person's sessions in every network and nobody else's.")
-		qualification.checkpoint(t, world.World)
 
 		// 2. Each way another person's act ends the first Owner's membership, each in a Team of its own.
 		for i, removal := range newNotice7Removals() {
@@ -673,14 +702,24 @@ func TestE2eUserNotice7(t *testing.T) {
 		}
 		// a member who has a network keeps it and is given none
 		dovNetworks := notice7Networks(ctx, dov.UserId)
-		if err := team.DenyMember(ctx, ben, dov); err != nil {
+		if status, body, lost := qualification.loseAnswer(t, world.World, "/network/member-remove", func() (int, []byte, error) {
+			return world.api.Call(ctx, http.MethodPost, "/network/member-remove", ben.Root, &controller.RemoveNetworkMemberArgs{MemberId: server.Id(dov.MemberId)})
+		}); lost {
+			// Ben asks again and hears that nobody is left to remove
+			again := &controller.RemoveNetworkMemberResult{}
+			if status != http.StatusOK || json.Unmarshal(body, again) != nil || again.Error == nil || again.Error.Message != model.ErrNetworkMemberNotFound.Error() {
+				t.Errorf("Dov's removal asked again answered HTTP %d %s", status, body)
+			}
+			if model.GetNetworkMember(ctx, server.Id(dov.MemberId)) != nil {
+				t.Error("the removal whose answer was lost left Dov's membership in place")
+			}
+		} else if err := team.DenyMember(ctx, ben, dov); err != nil {
 			t.Fatal(err)
 		}
 		if after := notice7Networks(ctx, dov.UserId); len(after) != 1 || !maps.Equal(after, dovNetworks) {
 			t.Errorf("Dov's removal moved his own networks from %v to %v", dovNetworks, after)
 		}
 		t.Log("Each removal of a first Owner gave her one empty network, in the removal's transaction, where every sign-in lands. Ben and Dov kept their own.")
-		qualification.checkpoint(t, world.World)
 
 		// 3. Cleo is no Owner: she cannot delete the Team, and her own account goes without it.
 		roles := team.roles(ctx, t)
@@ -731,7 +770,11 @@ func TestE2eUserNotice7(t *testing.T) {
 
 		// He takes the other way it names: the Team first, by its own confirmation, then his account.
 		ben.Root = others["Ben's session in the Team"]
-		if status, result := world.deleteTeam(ctx, t, team, ben); status != http.StatusOK || result.Error != nil || !model.IsNetworkDeleted(ctx, team.NetworkId) {
+		if qualification.losesDeletion(ctx, t, world.World, team.NetworkId, ben.Root, "/network/team-delete", team.deletion(ben)) {
+			if !model.IsNetworkDeleted(ctx, team.NetworkId) {
+				t.Fatal("the Team outlived the deletion whose answer was lost")
+			}
+		} else if status, result := world.deleteTeam(ctx, t, team, ben); status != http.StatusOK || result.Error != nil || !model.IsNetworkDeleted(ctx, team.NetworkId) {
 			t.Fatalf("the Owner's deletion of the Team answered HTTP %d, %+v", status, result.Error)
 		}
 		if model.GetNetworkUser(ctx, ben.UserId) == nil || len(notice7Networks(ctx, ben.UserId)) != 1 {
@@ -745,7 +788,6 @@ func TestE2eUserNotice7(t *testing.T) {
 			t.Errorf("Uri's account changed from %q to %q", before["Uri"], after)
 		}
 		t.Log("Members' own deletions kept the Team. The last Owner was told what to do first, and only an Owner deleted it.")
-		qualification.checkpoint(t, world.World)
 		closing.finish(ctx, t)
 		qualification.finish(t)
 	})
