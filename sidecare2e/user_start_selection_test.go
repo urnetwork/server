@@ -277,6 +277,10 @@ func runUserStartSelection(t *testing.T, end userStart7End, qualification *userS
 		t.Log("Cleo's native daemon has two independently admitted network identities")
 		personalSide.binding, workSide.binding = personalBinding, workBinding
 		requireUserStart7Apart(t, personalSide, workSide)
+		// at each start the laptop asks its peers for the heads they hold (DESIGN 6.4), and one may still have its answer to
+		// send once she has left acme or the daemon has ended
+		expectUserStartGone(t, closing, "the laptop in acme's network", workBinding.ClientId.String())
+		expectUserStartGone(t, closing, "the laptop in her own network", personalBinding.ClientId.String())
 
 		// The bare project has no default. Both labelled projects select only
 		// their own repo and file, including the version and signing device.
