@@ -145,8 +145,9 @@ func userHumanUnderHarness(running *sidecar.Sidecar) func(context.Context, *side
 func TestE2eUserHuman4SecretsAdd(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-4")
 	t.Cleanup(func() { stock.report(t) })
+	closing := newCaseClose(t, "HUMAN-4", nil)
 	executable := buildUserGatewayUr(t)
-	runUserHuman(t, "HUMAN-4", func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
+	runUserHuman(t, closing, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
 		const name = "deploy registry"
 		password := dana.typed("typed registry password")
 		cli := newUserHumanCli(ctx, t, executable, dana)
@@ -185,7 +186,9 @@ func TestE2eUserHuman4SecretsAdd(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ur secrets add: %v\n%s", err, strings.ReplaceAll(shown, password, "[typed value]"))
 		}
-		dana.privacy.Add(sidecartest.PrivacyClassMcp, "Dana's terminal", []byte(shown))
+		dana.showsTerminal("ur secrets add", shown, userHumanConnection, "https://"+userHumanRegistryHost+":443")
+		// the secret she saved, whose value the network's devices share sealed
+		dana.statements = append(dana.statements, "repo_create(secret) by laptop")
 		origin := "https://" + userHumanRegistryHost + ":443"
 		if strings.Contains(shown, password) || !strings.Contains(shown, "1. \""+userHumanConnection+"\"") || !strings.Contains(shown, origin) {
 			t.Fatalf("ur secrets add showed the value, or not where it goes:\n%s", strings.ReplaceAll(shown, password, "[typed value]"))
@@ -230,6 +233,8 @@ func TestE2eUserHuman4SecretsAdd(t *testing.T) {
 		dana.registry.requireTaken(t, userHumanTaken{host: userHumanRegistryHost, value: password})
 		dana.captureAgent(t, agent)
 		dana.sent("/v1/push", 1)
+		// the key of her redactions, which the saved secret is the first of: her phone makes it
+		dana.statements = append(dana.statements, "repo_create(secret) by phone")
 		stock.pass()
 	})
 }

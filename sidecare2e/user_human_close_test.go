@@ -15,6 +15,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -22,9 +23,10 @@ const (
 	userHumanUnshown = "it is typed into a private dialog, which says what it is for: each screen has its stand-in, and the case looks for the value on all of them"
 	// The request a service took from a call of an agent's.
 	userHumanSentEffect = "request the service took"
-	// How a stand-in begins, wherever a run is shown.
-	userHumanStandIn = "⟦ask:"
 )
+
+// How a stand-in begins, wherever a run is shown: a value the person is asked for, and one she saved.
+var userHumanStandIns = []string{"⟦ask:", "⟦secret:"}
 
 // A value Dana types and no screen, store, log or model may hold.
 func (self *userHumanWorld) typed(kind string) string {
@@ -36,6 +38,39 @@ func (self *userHumanWorld) typed(kind string) string {
 func (self *userHumanWorld) sent(path string, count int) {
 	for index := range count {
 		self.closing.Effects().Did(userHumanSentEffect, fmt.Sprintf("%s %d", path, index+1))
+	}
+}
+
+// States that her registry never took a request for path: Dana declined the call, or was never asked about it.
+func (self *userHumanWorld) neverSent(path string) {
+	self.closing.Effects().Refused(userHumanSentEffect, path+" 1")
+}
+
+// Leaves out what is sent once: the case calls no service of Dana's, for reason.
+func (self *userHumanWorld) sendsNothing(reason string) {
+	self.closing.leaveOut(reason, sidecartest.CaseCheckOnce)
+}
+
+// States the repos an agent of this name keeps on its device: the device's list of agents, with its first agent, and the
+// agent's own, once for its name.
+func (self *userHumanWorld) keepsAgent(device, name string) {
+	list, own := "repo_create(agents) by "+device, "repo_create(agent) by "+device
+	if self.agentNames == nil {
+		self.agentNames = map[string]bool{}
+		self.statements = append(self.statements, list)
+	}
+	if !self.agentNames[device+"/"+name] {
+		self.agentNames[device+"/"+name] = true
+		self.statements = append(self.statements, own)
+	}
+}
+
+// Keeps all a terminal of Dana's was sent, as her laptop showed it and for the close's scan.
+func (self *userHumanWorld) showsTerminal(what, sent string, says ...string) {
+	self.privacy.Add(sidecartest.PrivacyClassMcp, what, []byte(sent))
+	self.closing.Screens().Showed("laptop", what, sent)
+	if len(says) != 0 {
+		self.closing.Screens().Says("laptop", what, says...)
 	}
 }
 
@@ -73,15 +108,25 @@ func (self *userHumanWorld) endCase(ctx context.Context, t testing.TB) {
 		shown := strings.Join(agent.events(), "\n")
 		closing.Screens().Showed("phone", "the agent's run", shown)
 		// an agent that asks for nothing private has no stand-in to show
-		if strings.Contains(shown, userHumanStandIn) {
-			closing.Screens().Says("phone", "the agent's run", userHumanStandIn)
+		for _, standIn := range userHumanStandIns {
+			if strings.Contains(shown, standIn) {
+				closing.Screens().Says("phone", "the agent's run", standIn)
+			}
 		}
 	}
 	closing.Effects().Read(userHumanSentEffect, func(context.Context) ([]string, error) { return self.registry.sent(), nil })
 	names := map[sidecar.Id]string{laptop.Sidecar().Identity().SidecarId: "laptop", self.phoneId: "phone"}
+	client := laptop.Follower().Client()
+	// the phone's admission, the vault, her presence key and the registry's sealed connection come before any agent
+	statements := slices.Concat([]string{"sidecar_admit by laptop"}, lostVaultStatements(ctx, t, client, laptop.MemberId, names),
+		[]string{"key_register by phone", "repo_create(secret) by laptop"}, self.statements)
+	// the epoch file holds its key's public half on purpose, to seal new records while the phone is locked
+	if err := closing.currentCapture().ExpectCredential("spool_public_key", sidecartest.PrivacyClassStore, "/ingest/spool-epoch/"); err != nil {
+		t.Fatal(err)
+	}
 	closing.expect(&caseNetwork{
-		network: self.network.T3Network, client: laptop.Follower().Client(), deviceNames: names,
-		draws: map[string]int64{sidecar.QuotaMeterEvs: 1}, statements: slices.Concat(userHumanStatements, self.statements),
+		network: self.network.T3Network, client: client, deviceNames: names,
+		draws: map[string]int64{sidecar.QuotaMeterEvs: 1}, statements: statements,
 	})
 	closing.finish(ctx, t)
 }
@@ -98,6 +143,3 @@ func (self *userHumanRoom) endCase(ctx context.Context, t testing.TB) {
 	self.closing.Screens().Says("phone", "a private dialog", userHumanRoomName)
 	self.finishClose(ctx, t, self.closing, self.room)
 }
-
-// What every such case's network signs before its agents start: her phone's admission, her vault, her presence key.
-var userHumanStatements = []string{}

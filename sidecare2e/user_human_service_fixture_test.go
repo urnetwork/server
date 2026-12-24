@@ -413,29 +413,32 @@ type userHumanWorld struct {
 	workspace string
 	closed    bool
 	closing   *caseClose
-	// the phone's sidecar, which its app forgets as it closes, and what the case itself signs beside userHumanStatements
+	// the phone's sidecar, which its app forgets as it closes, and what the case's agents and Dana's own acts sign
 	phoneId    sidecar.Id
 	statements []string
+	// the agents opened, by "<device>/<name>"
+	agentNames map[string]bool
 	// how often the phone asked for Dana's presence while she set it up
 	enrolledAsks int
 }
 
-// Runs one case in its own world, scanned at the end for every value the person typed, which ends in the shared close.
-func runUserHuman(t *testing.T, caseId string, run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
+// Runs one case in its own world, scanned at the end for every value the person typed, which ends in closing. Make the close
+// before anything else of the case, a built ur among it: whatever is made later must be gone by the end.
+func runUserHuman(t *testing.T, closing *caseClose, run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
 	t.Helper()
-	runUserHumanWith(t, caseId, func(*sidecar.SidecarSettings) {}, run)
+	runUserHumanWith(t, closing, func(*sidecar.SidecarSettings) {}, run)
 }
 
 // Runs one case whose phone opens over core settings adjust changed, as its clock.
-func runUserHumanWith(t *testing.T, caseId string, adjust func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
+func runUserHumanWith(t *testing.T, closing *caseClose, adjust func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
 	t.Helper()
-	runUserHumanWorld(t, caseId, false, adjust, func(*sidecar.SidecarSettings) {}, run)
+	runUserHumanWorld(t, closing, false, adjust, func(*sidecar.SidecarSettings) {}, run)
 }
 
 // Runs one case whose laptop and phone both open over core settings adjust changed.
-func runUserHumanDevices(t *testing.T, caseId string, adjust func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
+func runUserHumanDevices(t *testing.T, closing *caseClose, adjust func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
 	t.Helper()
-	runUserHumanWorld(t, caseId, false, adjust, adjust, run)
+	runUserHumanWorld(t, closing, false, adjust, adjust, run)
 }
 
 // Holds an open session's claim past the outage a chaos run adds. A claim is renewed at the store every 30 s, and one
@@ -453,15 +456,14 @@ func holdUserHumanClaims(settings *sidecar.SidecarSettings) {
 }
 
 // Runs one case whose agents use a model a provider runs, which Dana's network lists through its compute service.
-func runUserHumanProvider(t *testing.T, caseId string, run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
+func runUserHumanProvider(t *testing.T, closing *caseClose, run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
 	t.Helper()
-	runUserHumanWorld(t, caseId, true, func(*sidecar.SidecarSettings) {}, func(*sidecar.SidecarSettings) {}, run)
+	runUserHumanWorld(t, closing, true, func(*sidecar.SidecarSettings) {}, func(*sidecar.SidecarSettings) {}, run)
 }
 
-func runUserHumanWorld(t *testing.T, caseId string, provider bool, adjust, laptop func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
+func runUserHumanWorld(t *testing.T, closing *caseClose, provider bool, adjust, laptop func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
 	t.Helper()
 	requireUserSdkFixture(t)
-	closing := newCaseClose(t, caseId, nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		empty, err := computetest.NewScriptedModel(nil)
 		if err != nil {
@@ -962,6 +964,7 @@ func (self *userHumanWorld) newAgent(ctx context.Context, t testing.TB, name str
 	subscription := self.harness.AddListener(userBotFileListener(opened.hear))
 	t.Cleanup(subscription.Close)
 	self.agents = append(self.agents, opened)
+	self.keepsAgent("phone", name)
 	return opened
 }
 
@@ -1183,10 +1186,6 @@ func (self *userHumanWorld) leavePrivate(ctx context.Context, t testing.TB) {
 	self.closePhone(t)
 	self.privacy.Add(sidecartest.PrivacyClassLog, "laptop log", []byte(strings.Join(self.world.SidecarLogLines(self.owner.Name), "\n")))
 	self.privacy.AddDirectory(sidecartest.PrivacyClassStore, self.phone.settings.StateDir)
-	// the epoch file holds its key's public half on purpose, to seal new records while the phone is locked
-	if err := self.privacy.ExpectCredential("spool_public_key", sidecartest.PrivacyClassStore, "/ingest/spool-epoch/"); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // The run of agent as ur harness show prints it on Dana's laptop: every node's item, and the stand-ins its record keeps.
@@ -1226,8 +1225,10 @@ func (self *userHumanWorld) recorded(ctx context.Context, t testing.TB, agent *u
 	}
 	self.privacy.Add(sidecartest.PrivacyClassMcp, "the run as the laptop shows it", []byte(scanned))
 	self.closing.Screens().Showed("laptop", "ur harness show", text)
-	if 0 < len(inputs) {
-		self.closing.Screens().Says("laptop", "ur harness show", userHumanStandIn)
+	for _, standIn := range userHumanStandIns {
+		if strings.Contains(text, standIn) {
+			self.closing.Screens().Says("laptop", "ur harness show", standIn)
+		}
 	}
 	return text, inputs
 }

@@ -789,6 +789,7 @@ func TestE2eUserEnc7Alone(t *testing.T) {
 			}
 		}
 		agent.finish(t)
+		sam.desk.outage(ctx, t, sam.repoId, "sum.go")
 
 		sam.reset(t)
 		strong := build.openSpec(ctx, t, &sidecar.HarnessAgentSpec{Name: "sam-strong", Model: userBot11Strong, Budget: budget()})

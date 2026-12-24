@@ -42,7 +42,7 @@ func TestE2eUserScrub10Phone(t *testing.T) {
 	stock := readUserHumanStock(t, "SCRUB-10")
 	t.Cleanup(func() { stock.report(t) })
 	const doorPath, againPath = "/studio/door", "/studio/door/again"
-	runUserHumanDevices(t, "SCRUB-10", userRedactSharing, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
+	runUserHumanDevices(t, newCaseClose(t, "SCRUB-10", nil), userRedactSharing, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
 		forms := newUserRedactForms(t, dana.typed("the studio's API key"))
 		page := func(title string) string {
 			return `<!doctype html><html lang="en"><head><title>` + title + `</title></head><body><main><h1>` + title + `</h1>
@@ -146,6 +146,9 @@ Tell the front desk before you change the hours, and keep this page beside the t
 			}
 		}
 
+		// the key her devices share her redactions by, from the first one on
+		dana.statements = append(dana.statements, "repo_create(secret) by phone")
+
 		// a later result with the key: the model and the app get the marker
 		later := read("again", "Read the page again", againPath)
 		forms.checkMasked(t, "the later result the model read", userHumanLastMessage(t, later.awaitCalls(ctx, t, 2)[1]))
@@ -154,6 +157,8 @@ Tell the front desk before you change the hours, and keep this page beside the t
 		}
 		forms.checkMasked(t, "the later run on the phone's screen", strings.Join(later.events(), "\n"))
 		dana.captureAgent(t, later)
+		dana.closing.Screens().Says("phone", "the agent's run", userRedactMarker)
+		dana.sendsNothing("the agents read two pages of a site and send nothing, and each step counts what the pages left")
 		if stock != nil {
 			stock.pass()
 		}
