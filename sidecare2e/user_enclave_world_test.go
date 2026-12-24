@@ -161,6 +161,8 @@ type userEncWorld struct {
 	sources map[*sidecar.Sidecar]*userEncSource
 	// The cards of the enclave's agents that were answered.
 	answered map[string]bool
+	// What the push service did for each client, where recordPublishers keeps it.
+	publishers *userEncPublishers
 }
 
 func newUserEncSettings(name string) *userImportRoomWorldSettings {
@@ -845,6 +847,47 @@ func (self *userEncWorld) answerHeard(ctx context.Context, t testing.TB, room *u
 	}
 }
 
+// The last userEncPublisherSteps steps of each client's publisher, by the client's id: a read of its hints, a reset, and
+// what its client acknowledged. Safe for concurrent use.
+type userEncPublishers struct {
+	stateLock sync.Mutex
+	steps     map[string][]string
+}
+
+const userEncPublisherSteps = 40
+
+// Keeps what each client's publisher does until the test ends, for tellHints. A publisher logs none of it.
+func (self *userEncWorld) recordPublishers(t testing.TB) {
+	t.Helper()
+	const prefix = "pushservice.publisher."
+	publishers := &userEncPublishers{steps: map[string][]string{}}
+	self.publishers = publishers
+	remove, err := sidecartest.InstallTestHooks(nil, func(name string, key string) {
+		step, isPublisher := strings.CutPrefix(name, prefix)
+		if !isPublisher || !strings.HasSuffix(step, ".before") {
+			return
+		}
+		publishers.stateLock.Lock()
+		defer publishers.stateLock.Unlock()
+		steps := append(publishers.steps[key], time.Now().Format("05.000 ")+strings.TrimSuffix(step, ".before"))
+		publishers.steps[key] = steps[max(0, len(steps)-userEncPublisherSteps):]
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(remove)
+}
+
+// The steps kept for one client.
+func (self *userEncPublishers) of(clientId string) []string {
+	if self == nil {
+		return nil
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.steps[clientId])
+}
+
 // Prints how far the hint of Dana's answer came: the vault's topic as the push service last wrote it for the enclave, the
 // newest hint in the enclave's stream, and the one its client acknowledged.
 func (self *userEncWorld) tellHints(ctx context.Context, t testing.TB, room *userImportRoom) {
@@ -858,6 +901,9 @@ func (self *userEncWorld) tellHints(ctx context.Context, t testing.TB, room *use
 		value, held, err := redis.Get(ctx, key)
 		t.Logf("the enclave's %s holds %q, %t (%v)", key, value, held, err)
 	}
+	t.Logf("the enclave's publisher did %q", self.publishers.of(clientId.String()))
+	phoneId := connect.Id(self.phone.app.Core().Identity().ClientId)
+	t.Logf("the phone's did %q", self.publishers.of(phoneId.String()))
 }
 
 // Waits for the phone's card of a call that waits for Dana, and answers each card once. what is on the card.

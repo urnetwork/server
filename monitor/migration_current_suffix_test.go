@@ -5,6 +5,7 @@ package monitor
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,11 +23,33 @@ func migrationCurrentSuffixTestContract(t testing.TB, version int) snMainnetMigr
 	return snMainnetMigrationContract{}
 }
 
+// Every published head, and of the tail a pending build links the heads around
+// each contract the monitor pins there, and the last. Each head costs a whole
+// census, and nothing else in the tail is pinned.
+func migrationCurrentSuffixHeadsForTest() []int {
+	registered, linked := server.RegisteredMigrationCount(), server.MigrationCount()
+	heads := []int{linked}
+	for head := 793; head <= registered; head++ {
+		heads = append(heads, head)
+	}
+	for _, contract := range migrationCurrentSuffixContracts() {
+		for _, version := range []int{contract.artifact.requiredVersion, contract.artifact.removedVersion} {
+			for head := version - 2; head <= version; head++ {
+				if registered < head {
+					heads = append(heads, head)
+				}
+			}
+		}
+	}
+	slices.Sort(heads)
+	return slices.Compact(heads)
+}
+
 func TestMigrationsCurrentSuffixExactSchemaPrefixes(t *testing.T) {
 	(&server.TestEnv{ApplyDbMigrations: false, RerunCount: 0}).Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		poolRoleSuperuser := migrationPoolRoleSuperuserForTest(t, ctx)
-		for head := 793; head <= server.MigrationCount(); head++ {
+		for _, head := range migrationCurrentSuffixHeadsForTest() {
 			server.ApplyDbMigrationsUpTo(ctx, head)
 			row, drift := migrationPingDatabaseCheck(t, ctx)
 			if drift != "" {

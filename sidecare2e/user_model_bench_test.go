@@ -311,9 +311,11 @@ func TestE2eUserModel10(t *testing.T) {
 		turn.OnAccept = func(_ string, body []byte) { taught <- string(body) }
 		world.provider.Script(turn)
 		runs := bench.runs
-		if err := newUserPlanChat(t, ctx, app, laptop, "bench-chat", "engy-"+userModel10Weak+"-off").exchange(ctx, "Count the jars.", directFixtureAnswer); err != nil {
+		chat := newUserPlanChat(t, ctx, app, laptop, "bench-chat", "engy-"+userModel10Weak+"-off")
+		if err := chat.exchange(ctx, "Count the jars.", directFixtureAnswer); err != nil {
 			t.Fatal(err)
 		}
+		requireUserModelRuns(ctx, t, laptop.Sidecar(), userModel10Run(t, laptop, chat.id))
 		if body := <-taught; strings.Count(body, userModel10Workflow) != 1 || strings.Contains(body, "apply_patch") {
 			t.Fatalf("the weak model's request does not carry the shipped pack alone: %s", body)
 		}

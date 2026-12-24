@@ -292,7 +292,8 @@ type NetworkRemoveResultError struct {
 	// what the refusal asks of the caller, for a client to act on; omitted by
 	// the refusals that carry only their message, which answer as they did
 	Code string `json:"code,omitempty"`
-	// with last_team_owner, the team the caller is the last Owner of
+	// with last_team_owner and last_team_idp_owner, the team the caller is the
+	// last Owner of, or the last who can sign in through its IdP
 	TeamNetworkId   *server.Id `json:"team_network_id,omitempty"`
 	TeamNetworkName string     `json:"team_network_name,omitempty"`
 }

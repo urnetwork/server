@@ -56,7 +56,7 @@ func testFeedbackSchemaFault(t *testing.T, artifact migrationArtifact, fault str
 	t.Helper()
 	head := server.MigrationCount()
 	known := migrationCatalogAuthorityHead(migrationCurrentSuffixContracts())
-	snMainnetMigrationTestEnv().Run(t, func(tb testing.TB) {
+	linkedMigrationTestEnv().Run(t, func(tb testing.TB) {
 		snMainnetMigrationFaultTx(tb, func(ctx context.Context, tx server.PgTx) {
 			for failures, want := range []string{"t", "f"} {
 				if failures == 1 {
