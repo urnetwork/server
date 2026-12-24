@@ -886,7 +886,7 @@ func TestE2eUserGate3(t *testing.T) {
 			over()
 		}
 		desk.checkPrivacy(map[string]string{"a session's prompt": userGateBurstPrompt, "a session's next prompt": userGateNextPrompt, "Dana's calendar": userGateCalendarNote})
-		// beside her note stands the calendar that an earlier agent copied out
+		// the calendar's words have a repo of their own
 		desk.finish(closing, []string{"repo_create"}, userGateBurstPrompt, userGateNextPrompt, userGateCalendarNote)
 		run.Complete()
 	})
@@ -1079,7 +1079,7 @@ func TestE2eUserGate4(t *testing.T) {
 		}
 		desk.checkLedger(0, 0)
 		desk.checkPrivacy(map[string]string{"a plan's prompt": "With the switch on.", "a plan's answer": userGatePlanAnswer})
-		// each of her two plans' logins stands in a repo of its own
+		// the logins of her two plans stand each in a secret repo
 		desk.finish(closing, []string{"repo_create(secret)", "repo_create(secret)"}, "With the switch on.", userGatePlanAnswer)
 		run.Complete()
 	})
