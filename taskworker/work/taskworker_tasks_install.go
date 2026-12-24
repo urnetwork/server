@@ -10,6 +10,8 @@ package work
 //	                 and grant activations this process runs (controller.AbuseInstallParts; ABUSE-M5-06, ABUSE-M5-07,
 //	                 QD-726, QD-1070). api's route set names the same parts, so a process that runs both installs
 //	                 them once.
+//	own storage      the rule that a new network whose plan keeps its own storage keeps its log itself, which api's
+//	                 route set names as well (controller.OwnStorageRuleInstallPart)
 //	breakers         §21.5's outside measures: <root> and the sending addresses from smtpedge.yml, Postmaster Tools
 //	                 and SNDS from their vault files, and the listing over this host's copy of the feed mirror; each
 //	                 missing one stays unknown and holds the breakers (InstallMailBreakerSources; QD-1069)
@@ -44,6 +46,7 @@ func TaskworkerTasksInstallParts(args *TaskworkerTasksInstallArgs) []controller.
 	}
 	feedDirectory := args.FeedDirectory
 	return slices.Concat(controller.AbuseInstallParts(), []controller.ProcessInstallPart{
+		controller.OwnStorageRuleInstallPart(),
 		{Name: InstallPartMailBreakerSources, Install: func(context.Context) func() {
 			return InstallMailBreakerSources(&MailBreakerSourcesArgs{FeedDirectory: feedDirectory})
 		}},

@@ -29,6 +29,7 @@ import (
 //	  acl_contract_gate: {enabled: false}
 //	  certs: {enabled: false}
 //	  dnsedge: {enabled: false}
+//	  own_storage: {enabled: false}
 //	  reseed: false
 //	  place_new: meta-1
 //	  drained: []
@@ -66,6 +67,15 @@ import (
 // UDP 53, only when it reads on as a block starts; a block reads it at start
 // alone, so a change reaches a block at its next start. It is the server's own,
 // never listed to a client.
+// own_storage is the rule that a new network whose plan keeps its own storage
+// (Community, and Pro without a compute plan) keeps its authorization log and
+// its storage on its own devices (owner decisions 816 and 1188). Unlike every
+// other key it goes one way: the first process that reads it on starts the rule
+// in the database, every process follows that row, and turning the key off
+// again changes nothing, since logs written since are on people's own devices
+// (model/network_log_rule_follow.go). So it is turned on only once the apps that
+// keep a network's storage are out. A network our servers hold storage of keeps
+// it there. It is the server's own, never listed to a client.
 // evs's blocks is QD-639's (question quota-m2-10-evs-block-count), which §19.4's
 // evs row carries (owner decision 500): how many evs blocks serve the env,
 // set by the operator with services.yml's evs block count, as tlsedge.yml's
@@ -113,6 +123,16 @@ const SidecarSwitchDnsedge = "dnsedge"
 // unreadable on a first read running none.
 func (self *SidecarConfig) Dnsedge() bool {
 	return self.Switch(SidecarSwitchDnsedge)
+}
+
+// The rule that a new network whose plan keeps its own storage keeps its log
+// itself, which model.FollowNetworkOwnStorageRule starts for good.
+const SidecarSwitchOwnStorage = "own_storage"
+
+// Whether the file asks for that rule: off, absent or unreadable on a first
+// read asking for nothing. Whether it holds is the database's to say.
+func (self *SidecarConfig) OwnStorage() bool {
+	return self.Switch(SidecarSwitchOwnStorage)
 }
 
 // Settings of the reader.
@@ -178,6 +198,7 @@ type sidecarConfigYaml struct {
 		AclContractGate   *sidecarSwitchYaml `yaml:"acl_contract_gate"`
 		Certs             *sidecarSwitchYaml `yaml:"certs"`
 		Dnsedge           *sidecarSwitchYaml `yaml:"dnsedge"`
+		OwnStorage        *sidecarSwitchYaml `yaml:"own_storage"`
 		DowngradeGrace    *sidecarModeYaml   `yaml:"downgrade_grace"`
 		Reseed            bool               `yaml:"reseed"`
 		RestoreHold       bool               `yaml:"restore_hold"`
@@ -338,6 +359,7 @@ func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 		SidecarSwitchAclContractGate: y.Sidecar.AclContractGate,
 		SidecarSwitchCerts:           y.Sidecar.Certs,
 		SidecarSwitchDnsedge:         y.Sidecar.Dnsedge,
+		SidecarSwitchOwnStorage:      y.Sidecar.OwnStorage,
 	} {
 		config.switches[name] = value != nil && value.Enabled
 	}
