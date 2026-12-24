@@ -18,16 +18,23 @@ import (
 // Start a real first interval through the granted primary and the fixture's
 // hosted room, and confirm the role-specific readiness before charging.
 func (self *computeT3Enclave) launchWalletRoom(indexer bool, reserve bool) computeservice.EnclaveIncarnation {
-	t3 := self.t3
-	t3.t.Helper()
+	self.t3.t.Helper()
 	request := self.launch()
-	ref := computeT3EnclaveRef(request)
 	if indexer {
 		request.Role = protocol.EnclaveRole_ENCLAVE_ROLE_INDEXER
-		request.Spec = self.launchSpec(ref, request.SidecarId, request.Role)
+		request.Spec = self.launchSpec(computeT3EnclaveRef(request), request.SidecarId, request.Role)
 	}
 	request.ReserveMonth = &reserve
 	self.approveLaunch(request)
+	return self.launchWalletRequest(request)
+}
+
+// See launchWalletRoom, for a request already approved.
+func (self *computeT3Enclave) launchWalletRequest(request *computeservice.EnclaveLaunchRequest) computeservice.EnclaveIncarnation {
+	t3 := self.t3
+	t3.t.Helper()
+	ref := computeT3EnclaveRef(request)
+	indexer := request.Role == protocol.EnclaveRole_ENCLAVE_ROLE_INDEXER
 	created, err := self.orchestrator.Create(t3.ctx, request)
 	if err != nil || created == nil || created.State != protocol.EnclaveState_ENCLAVE_STATE_CREATING {
 		t3.t.Fatalf("wallet launch: %v", err)
