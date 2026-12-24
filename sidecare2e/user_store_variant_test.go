@@ -31,6 +31,8 @@ const (
 	userStore1CloneCount = 8
 	// the file whose push loses its network half way
 	userStore1CutFileByteCount = 6 << 20
+	// how many answers in a row the network cuts in their middle as the other device reads that file
+	userStore1CutAnswerCount = 2
 	// how long a push may take to reach the other device's app
 	userStore1HintLimit = 2 * time.Second
 	// how many pushes at least the hint is held to: the ones before the clones' and each clone's own
@@ -171,7 +173,14 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 		// the store's device restarts around a push, then the network goes away in the middle of another
 		journey.pushAcrossRestart(ctx, t, second)
 		if withPhone {
+			var cut <-chan struct{}
+			if onHosted {
+				cut = world.Ingress.CutAnswers(laptop.Name, "evs", userStore1CutFileByteCount/8, userStore1CutAnswerCount)
+			}
 			journey.pushAcrossCut(ctx, t, second, userStore1Desktop)
+			if onHosted {
+				journey.pullAcrossCuts(ctx, t, first, second, cut)
+			}
 		} else {
 			// one device that holds its own store needs no network at all
 			world.Ingress.SetOffline(userVariantLaptop, true)
@@ -651,6 +660,32 @@ func (self *userStore1Journey) pushAcrossCut(ctx context.Context, t testing.TB, 
 	// it resumes by itself, or git says it did not land
 	<-pushed
 	self.landAgain(ctx, t, clone)
+}
+
+// The pull of the large file by the other device, whose network cuts the store's answers in their middle: the one command
+// brings the whole file, and Dana does nothing about the network.
+func (self *userStore1Journey) pullAcrossCuts(ctx context.Context, t testing.TB, puller *userStore1Clone, pusher *userStore1Clone, cut <-chan struct{}) {
+	t.Helper()
+	puller.run(ctx, t, "pull", "--ff-only", "origin", "main")
+	select {
+	case <-cut:
+	default:
+		t.Fatalf("no %d answers were cut as the file came: %v", userStore1CutAnswerCount, self.world.recentCalls(puller.native.Name))
+	}
+	cutCount := 0
+	for _, call := range self.world.Ingress.Calls(puller.native.Name, "evs", "") {
+		if call.Fault == "cut" {
+			cutCount += 1
+			t.Logf("the network cut the answer to %s %s", call.Method, call.Path)
+		}
+	}
+	if cutCount != userStore1CutAnswerCount {
+		t.Errorf("%d answers were cut, want %d", cutCount, userStore1CutAnswerCount)
+	}
+	got, want := puller.run(ctx, t, "hash-object", "large.bin"), pusher.run(ctx, t, "rev-parse", "HEAD:large.bin")
+	if got != want || puller.head(ctx, t) != pusher.head(ctx, t) {
+		t.Errorf("the pulled file is %s, want %s", got, want)
+	}
 }
 
 // What Dana does once her devices are back: the same push again, which lands or says nothing is left to push. Git takes
