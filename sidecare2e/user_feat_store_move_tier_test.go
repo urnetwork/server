@@ -327,8 +327,9 @@ func (self *featTierWorld) arrangeClose(ctx context.Context, t testing.TB, closi
 		balance -= reserve.AmountNanoUsd
 	}
 	screens.Says(laptop.Name, "ur compute status", "balance    "+sidecar.ComputeMoneyText(balance),
-		// her log is on her laptop now, so api takes a purchase from her own sign-in alone
-		"buy        open to this network's owner, who signs in for it")
+		// her log is on her laptop now, so api can't tell the laptop for hers, and ur doesn't take her for somebody else for
+		// that. This world sells no credits, which is what it says
+		"buy        closed: credits go on sale once")
 	// while the store was hosted, evs took at least the session that no compression made smaller
 	closing.expect(&caseNetwork{
 		network: network, gone: "the wizard took her files home, and only the laptop's `ur` reads its store",
