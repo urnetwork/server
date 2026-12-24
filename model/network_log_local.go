@@ -40,7 +40,9 @@ type NetworkLogLocalSettings struct {
 	// Off, every network's log is api's, as before owner decision 816.
 	CommunityLocal bool
 	// Whether a person's own app can move a log api holds home (network_log_hosted.go). Off, every such log stays, and
-	// no downgrade's grace starts, stands or comes due, since it would end in deleting what the person cannot take.
+	// no downgrade's grace starts, stands or comes due, since it would end in deleting what the person cannot take, nor
+	// does a suspension's deletion (network_storage_suspension.go). Whoever turns it on sets StorageMoveHomeTime in
+	// sidecar's ledger settings with it: a suspension's days count from there.
 	MoveHome bool
 }
 
