@@ -4,6 +4,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -18,13 +19,16 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 )
 
+// What makeUserDayTeamVault writes in a vault.
+const merge8PairNote = "Private fixture work notes."
+
 // MERGE-8, where the Team's rule asks for two people. Cleo may not read the Team's record, as a member's devices do not
 // unless someone lets them, so Dana's desktop activates what both approved, whichever of the two answers last, and
 // Cleo's laptop hears of it from the network's log.
 func TestE2eUserMerge8TwoApprovers(t *testing.T) {
 	runMergeTls(t, "MERGE-8 two approvers", 2, nil, func(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
 		team, dana := world.team(ctx, t, "dana-pair", mergeTlsRequestsOf(t, "autogroup:member", 2, "cafe", "till"))
-		world.closing.Plant(world.T3().Net().Capture(), "the note in each private vault", "Private fixture work notes.")
+		world.closing.Plant(world.T3().Net().Capture(), "the note in each private vault", merge8PairNote)
 		cleo, devices := joinMergeTeam(ctx, t, team, "cleo", 2, world.configure)
 		desk := newMerge8PairDesk(ctx, t, world, team, dana, cleo, devices)
 		world.checkpoint(t)
@@ -70,6 +74,17 @@ func newMerge8PairDesk(ctx context.Context, t testing.TB, world *mergeTlsWorld, 
 	self := &merge8Desk{world: world, dana: dana, record: open(devices[0], vaultId)}
 	self.laptop = world.publisher(ctx, t, team.WorldNetwork, devices[0])
 	self.member, self.admin = approver("Cleo's phone", devices[1], vaultId), approver("Dana's desktop", dana.device, recordId)
+	// what Cleo's laptop keeps in her vault, her phone reads there, and no server does
+	phone, err := devices[1].EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var note bytes.Buffer
+	if _, err := phone.Repo(vaultId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: userDayTeamPrivatePath, Fresh: true}, &note); err != nil {
+		t.Fatalf("Cleo's phone reads her note: %v", err)
+	}
+	world.closing.Screens().Showed(self.member.name, "her note", note.String())
+	world.closing.Screens().Says(self.member.name, "her note", merge8PairNote)
 	for _, device := range devices {
 		if slices.Contains(device.Follower().VerifiedState().RepoReaders(recordId), device.Sidecar().Identity().SidecarId) {
 			t.Fatalf("%s reads the Team's record", device.Name)
