@@ -491,10 +491,12 @@ func (self *userTeam8People) changeWhatIsSigned(ctx context.Context, t testing.T
 	if err := self.ana.Follower().Client().CatchUp(ctx); err != nil {
 		t.Fatal(err)
 	}
-	version := self.ana.Follower().Client().Pin().GetVersion()
-	if version <= rules.version {
-		t.Fatalf("the settings landed at %d, not after the rules at %d", version, rules.version)
+	// the newest head Ana's own log keeps: a statement of another device may have landed after it
+	heads := sidecar.AclLog(self.ana.Follower().Client().State())
+	if len(heads) == 0 || heads[len(heads)-1].N <= rules.version {
+		t.Fatalf("the settings landed in none of %d heads after the rules at %d", len(heads), rules.version)
 	}
+	version := heads[len(heads)-1].N
 	self.benTerminal.AwaitConfig(ctx, t, version)
 	status, err := self.benTerminal.run(ctx, "status")
 	if err != nil {
