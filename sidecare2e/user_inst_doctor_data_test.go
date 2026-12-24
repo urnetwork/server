@@ -15,10 +15,13 @@ import (
 
 // What of <state> a fix of ur doctor's may differ in: the harness's own seal and its record of the skills, which are the
 // fix, and what the daemon writes while it runs: how far it has read a repo's log among it, since ur doctor asks it for
-// the sessions of the person's record. The case holds the repo with the person's own file to no change at all.
+// the sessions of the person's record, and that it leases a repo's changes, which it does for the person's record once a
+// computer that just joined a store holds its key (RecordEvsStreams.leaseRepo). requireUserDocWrote holds, by each write
+// of each process, that ur doctor itself wrote none of these. The case holds the repo with the person's own file to no
+// change at all.
 var userDocStateChange = regexp.MustCompile(`^changed harness/([a-z]+/)?claude\.json$|^(gone|changed|new) support-log/[0-9-]+\.seg$|` +
 	`^(changed|new) net/[0-9a-f-]+/subprotocol/push-versions$|^(gone|changed|new) bridge/[0-9a-f-]+(-network-[0-9a-f]+)?/(posture|state-[0-9]+)$|` +
-	`^(changed|new) net/[0-9a-f-]+/(evs/pins|record/read)/[0-9a-f-]+$`)
+	`^(changed|new) net/[0-9a-f-]+/(evs/(pins|subscriptions)|record/read)/[0-9a-f-]+$`)
 
 // The notes of a report that leave data to a command of its own.
 func userDocData(screen string) []string {

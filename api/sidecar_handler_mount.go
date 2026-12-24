@@ -196,6 +196,10 @@ type computeApiMountRefusal struct {
 	status     int
 	code       string
 	retryAfter time.Duration
+	// The network's log is on its own devices, and the routes that need its owner take the owner's own sign-in (D-CACL-9):
+	// told to a client of the network bound to no sidecar, such as an app's own, which cannot read the plan sheet's word
+	// of it.
+	ownerSignIn bool
 }
 
 // The mounted routes over one settings.
@@ -389,7 +393,13 @@ func (self *computeApiMount) callerOf(clientSession *session.ClientSession) (*ha
 	}
 	sidecarId, bound := computeApiClientSidecar(ctx, networkId, *byJwt.ClientId)
 	if !bound {
-		return nil, &computeApiMountRefusal{status: http.StatusForbidden, code: handler.ComputeApiRefusalCredentialRefused}
+		refusal := &computeApiMountRefusal{status: http.StatusForbidden, code: handler.ComputeApiRefusalCredentialRefused}
+		if refusal.ownerSignIn = computeApiNetworkCommunity(ctx, networkId); !refusal.ownerSignIn {
+			if _, loaded := computeApiVerifiedState(networkId); !loaded {
+				refusal.ownerSignIn = computeApiNetworkLogLocal(ctx, networkId)
+			}
+		}
+		return nil, refusal
 	}
 	if computeApiNetworkCommunity(ctx, networkId) {
 		// Only the active binding is known here. Policy checks run locally on Community.
@@ -466,7 +476,11 @@ func (self *computeApiMount) writeRefusal(w http.ResponseWriter, refusal *comput
 	if 0 < refusal.retryAfter {
 		retryAfterMs = refusal.retryAfter.Milliseconds()
 	}
-	body, _ := json.Marshal(map[string]any{"code": refusal.code, "retry_after_ms": retryAfterMs})
+	fields := map[string]any{"code": refusal.code, "retry_after_ms": retryAfterMs}
+	if refusal.ownerSignIn {
+		fields["owner_sign_in"] = true
+	}
+	body, _ := json.Marshal(fields)
 	self.writeAnswer(w, &handler.ComputeApiAnswer{Status: refusal.status, Body: body})
 }
 

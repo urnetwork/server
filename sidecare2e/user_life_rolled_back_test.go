@@ -78,7 +78,6 @@ func TestE2eUserLife5RolledBackLog(t *testing.T) {
 			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+`\b`, 1, 1); err != nil {
 			t.Fatal(err)
 		}
-		expectUserStartCutSessions(t, closing, "Ben's phone asks each of acme's devices, and one it was still asking as the case ended logs so")
 		alarms := make(chan *sdk.SidecarEvent, 16)
 		benPhone := openUserSdkPhoneWithApp(ctx, t, space, strings.TrimPrefix(benMember.Root, "Bearer "), func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings,

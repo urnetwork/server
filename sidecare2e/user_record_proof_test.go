@@ -100,15 +100,22 @@ func runRec5(t *testing.T, run func(ctx context.Context, t testing.TB, world *re
 	qualification.Complete()
 }
 
-// The network's team record, which its first device files with the directory once the network is on the team tier (§7.5),
+// Ben's network made a team, and its team record, which its first device files with the directory once it reads the team
+// tier (§7.5),
 // administered by Ben's laptop too, its verifiable log turned on there. The auditor gets the log's published key.
 func (self *rec5World) openTeamRecord(ctx context.Context, t testing.TB) {
 	t.Helper()
 	team := DefaultWorldTeamSettings()
 	t.Cleanup(worldInstallTeamData(team.GrantDataByteCount))
-	if err := worldGrantTeamTier(ctx, self.Network.NetworkId, team.GrantPeriod); err != nil {
-		t.Fatalf("put the network on the team tier: %v", err)
+	// Ben makes his network a team, which keeps its id, its devices and his membership (§7.5; owner decision 831)
+	created, err := self.World.createTeam(ctx, &WorldPerson{PersonalRoot: "Bearer " + self.Credential}, worldTeamNetworkName("ben"), team.GrantPeriod)
+	if err != nil {
+		t.Fatalf("make Ben's network a team: %v", err)
 	}
+	if *created.NetworkId != self.Network.NetworkId || created.ByJwt == "" {
+		t.Fatalf("the conversion of Ben's network answered %s", created)
+	}
+	self.Credential = created.ByJwt
 	wait, cancel := context.WithTimeout(ctx, team.RepoFilingTimeout)
 	defer cancel()
 	// a device asks for its network's plan when it starts, and then each 15 minutes

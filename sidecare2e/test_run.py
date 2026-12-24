@@ -1,5 +1,7 @@
 import json
+import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -125,6 +127,23 @@ class UserQualificationTest(unittest.TestCase):
                 "SIDECAR_E2E_CHAOS": "0" if phase["required"][0] in WITHOUT_FAULTS else "1",
             }, phase["environment"])
 
+    def test_a_case_ends_at_its_bound_before_go_test_ends_it(self):
+        users = user_inventory(USER_TESTS)
+        variants = {(test.name, variant): () for test in users.values() for variant in test.stack}
+        options = SimpleNamespace(mode="nightly", leg="stack", test=["NET-4", "FIND-1"], variant="hosted")
+        for phase in user_plan(options, "go", "example.test", users, variants, 42):
+            bound = 5 if planned_test(users, phase["required"][0]).priority == "P0" else 10
+            self.assertEqual(bound, phase["minutes"])
+            command = phase["command"]
+            self.assertEqual(f"{bound + 2}m", command[command.index("-timeout") + 1])
+        for seconds, said in ((299.9, []), (301.2, [f"{self.name} took 301 seconds, past its bound of 5 minutes"])):
+            events = [self.event("start"), self.event("run", Test=self.name),
+                      self.event("pass", Test=self.name, Elapsed=seconds), self.event("pass", Elapsed=seconds + 9)]
+            with self.subTest(seconds=seconds), tempfile.TemporaryDirectory() as directory:
+                log = Path(directory) / "events.jsonl"
+                log.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
+                self.assertEqual(said, verify_events(log, self.package, [self.name], bound_minutes=5)[2])
+
     def test_tagged_user_qualifier_affects_only_its_variant(self):
         users = user_inventory(USER_TESTS)
         baseline = "sidecar_pending,sidecar_e2e,sidecar_localstack,sidecar_testhooks,sidecar_native_s5"
@@ -175,6 +194,13 @@ class UserQualificationTest(unittest.TestCase):
                 smoke = [phase["required"][0] for phase in user_plan(options, "go", "example.test", users, qualified, 42)]
                 self.assertIn("TestE2eUserBot1", smoke)
                 self.assertNotIn("TestE2eUserBot1LostPhone", smoke)
+                # its own world may be a variant its case is not planned on, but no variant that no case knows
+                schedule.write_text("user stack island sidecare2e TestE2eUserStore3FormatOff\n", encoding="utf-8")
+                self.assertEqual({("TestE2eUserStore3FormatOff", "island"): ()}, select_tests("smoke", users)[1])
+                for row in ("island sidecare2e TestE2eUserStore3", "iland sidecare2e TestE2eUserStore3FormatOff"):
+                    schedule.write_text(f"user stack {row}\n", encoding="utf-8")
+                    with self.subTest(row=row), self.assertRaises(ValueError):
+                        select_tests("smoke", users)
                 for name in ("TestE2eUserBot1lostphone", "TestE2eUserBot1_LostPhone", "TestE2eUserUnplanned1"):
                     schedule.write_text(f"user stack hosted sidecare2e {name}\n", encoding="utf-8")
                     with self.subTest(name=name), self.assertRaises(ValueError):
@@ -309,6 +335,30 @@ class UserQualificationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             run_package(Path(directory), phase, tips)
             self.assertEqual(tips + " 42\n", (Path(directory) / "tips.jsonl").read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(sys.platform == "linux", "only Linux gives a process its descendants' orphans")
+    def test_a_phase_leaves_nothing_running_for_the_next(self):
+        # the runner in a process of its own, since what it adopts and ends is all below it. The phase dies as a test
+        # binary does at its timeout: at once, with a daemon in a session of its own that has a child too
+        daemon = "import subprocess, sys; subprocess.run([sys.executable, '-c', 'import time; time.sleep(600)', 'below'])"
+        dies = ("import os, subprocess, sys; subprocess.Popen([sys.executable, '-c', {!r}, 'daemon'], start_new_session=True); "
+                "os._exit(2)").format(daemon)
+        runner = """
+import json, sys, tempfile
+from pathlib import Path
+from run import adopt_orphans, processes_below, run_package
+import os
+adopt_orphans()
+with tempfile.TemporaryDirectory() as directory:
+    outcomes = [run_package(Path(directory), {"log_prefix": "phase", "package": "p", "required": [], "command": [sys.executable, "-c", code]}, "")
+                for code in (sys.argv[1], "pass")]
+print(json.dumps([[outcome.get("left_running") for outcome in outcomes], processes_below(os.getpid())]))
+"""
+        ended = subprocess.run([sys.executable, "-c", runner, dies], check=True, stdout=subprocess.PIPE, text=True, timeout=60,
+                               cwd=Path(__file__).parent, env={**os.environ, "PYTHONPATH": str(Path(__file__).parent)})
+        (left, after), running = json.loads(ended.stdout)
+        self.assertTrue(left and all(command.endswith((" daemon", " below")) for command in left), left)
+        self.assertEqual((None, {}), (after, running))
 
     def test_an_exact_repeat_is_one_row_and_a_contradiction_is_refused(self):
         users = user_inventory(USER_TESTS)

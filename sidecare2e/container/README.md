@@ -30,7 +30,7 @@ Each campaign writes one folder under the log directory:
 | `shard-NN/runs/` | the runner's own folder: `plan.json`, `results.jsonl`, `runner.log`, and each phase's JSON and stderr |
 | `shard-NN/worker.log`, `worker.txt`, `stores/` | the container's output, what it left running, its memory peak, and the stores' logs |
 
-The exit status is 0 when every shard's runner exited 0 and every phase that counts passed. A phase that its shard never reached, because the shard met its wall or was stopped, is `no result` and fails the campaign. An unqualified variant is `not run`, as in the runner.
+The exit status is 0 when every shard's runner exited 0 and every phase that counts passed. A phase that its shard never reached, because the shard met its wall or was stopped, is `no result` and fails the campaign. An unqualified variant is `not run`, as in the runner. Once a phase has ended, the runner ends every process it left running and names it in the phase's `left_running`: a test binary that meets its timeout runs no cleanup, and its `ur` daemons would write their files beside the cases after it.
 
 A container is named `sidecar-test-e2e-<campaign>-<shard>` and labelled `sidecar-e2e-worker=<campaign>`. The driver removes it once it has copied `/receipts` out. Stop a campaign with SIGTERM or Ctrl-C: each shard gets a minute to write its receipts. If the driver itself was killed, its containers still end at their walls, and `docker ps -a --filter label=sidecar-e2e-worker` lists what to copy and remove.
 
