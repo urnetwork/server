@@ -323,6 +323,8 @@ func TestE2eUserEnc1(t *testing.T) {
 		}
 		night := world.ownRoom(ctx, t, second, world.running(ctx, t, second))
 		world.expectRoomEnds(closing, night)
+		// her bill below shows its time, and a machine that ran for no whole second is charged nothing
+		world.enclaves.awaitTwoSecondsRun(ctx, world.sponsor, night.at())
 		desk.script(userToolPlanned(t,
 			parDeskCalls(&computetest.ScriptedMatch{UserText: clear}, parDeskCall(t, "delete", "enclave_delete", map[string]any{"name": second})),
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "delete"}, "That waits for you too."),
