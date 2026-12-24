@@ -480,9 +480,10 @@ func (self *userGateDay) checkRecord(t testing.TB) [3]*sidecar.RecordReadEntry {
 	return self.desk.recordedEntries(last)
 }
 
-// Codex's whole session of 30 MiB reaches a local model in one request and stands in the record, whole.
+// Codex's whole session of 30 MiB reaches a local model in one request and stands in the record, whole. With chaos
+// evs takes a push of it and its answer is lost.
 func TestE2eUserGate1LongSession(t *testing.T) {
-	reportUserCase(t, "GATE-1", "recorded")
+	run := newUserVariantRun(t, "GATE-1", "recorded")
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -505,6 +506,7 @@ func TestE2eUserGate1LongSession(t *testing.T) {
 		if err := os.WriteFile(path, []byte(request.body(t)), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		disturbed := run.Disturb(t, world.World, 0, 1, userLostPush(1, desk.laptop.vaultId))
 		response := codex.call(&userGateHarnessOrder{Path: "/v1/responses", BodyFile: path}).response(t)
 		calls := desk.local.Calls()
 		// Codex's instructions, the notes, the answer to them and the question
@@ -517,6 +519,7 @@ func TestE2eUserGate1LongSession(t *testing.T) {
 		if !strings.Contains(recorded, prompt) || !strings.Contains(recorded, strings.ReplaceAll(history.String(), "\n", `\n`)) {
 			t.Fatalf("the long session's record holds %d bytes and not the whole session", len(recorded))
 		}
+		disturbed()
 		past := &userGateResponse{model: userGateLocalModel, prompt: prompt, history: history.String() + strings.Repeat("x", 2<<20)}
 		if err := os.WriteFile(path, []byte(past.body(t)), 0o600); err != nil {
 			t.Fatal(err)
@@ -527,13 +530,15 @@ func TestE2eUserGate1LongSession(t *testing.T) {
 		if len(desk.local.Calls()) != 1 {
 			t.Fatal("a session past the gateway's bound reached the model")
 		}
+		run.Complete()
 	})
 }
 
 // Dana's daemon restarts for an update while Codex's call runs: the call ends first and is answered whole, a new one
-// waits for the daemon to return, and nothing is asked, charged or recorded twice.
+// waits for the daemon to return, and nothing is asked, charged or recorded twice. With chaos evs takes an entry of
+// the call the restart waits for, or of the one after it, and its answer is lost.
 func TestE2eUserGate1PlannedRestart(t *testing.T) {
-	reportUserCase(t, "GATE-1", "recorded")
+	run := newUserVariantRun(t, "GATE-1", "recorded")
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -552,6 +557,7 @@ func TestE2eUserGate1PlannedRestart(t *testing.T) {
 		order := func(prompt string) *userGateHarnessOrder {
 			return &userGateHarnessOrder{Path: "/v1/responses", Body: (&userGateResponse{model: directFixtureModel, prompt: prompt}).body(t)}
 		}
+		before := run.Disturb(t, world.World, 0, 2, userLostPush(1, desk.laptop.vaultId))
 		running := codex.start(order(userGateCutPrompt))
 		awaitUserGateStall(t, ctx, stall, running)
 		// new calls are told to come back while the old one still runs
@@ -572,6 +578,8 @@ func TestE2eUserGate1PlannedRestart(t *testing.T) {
 		day.directCount++
 		<-stopped
 		desk.stopDaemon()
+		before()
+		after := run.Disturb(t, world.World, 1, 2, userLostPush(1, desk.laptop.vaultId))
 		desk.startDaemon()
 		if again := desk.gatewayAddress(); again != address {
 			t.Fatalf("the gateway came back at %s, not %s, so Codex's settings no longer reach it", again, address)
@@ -581,6 +589,8 @@ func TestE2eUserGate1PlannedRestart(t *testing.T) {
 		day.directCount++
 		desk.awaitProviderCalls(day.directCount)
 		day.checkRecord(t)
+		after()
+		run.Complete()
 	})
 }
 
@@ -1208,6 +1218,15 @@ type userGatewayCli struct {
 	home       string
 	instance   string
 	env        []string
+	// Hears each command planRun or planConverse ran and what it printed. Nil hears nothing.
+	printed func(typed, output string)
+}
+
+// Tells printed, if there is one, what a command left on the terminal.
+func (self *userGatewayCli) shows(args []string, output string) {
+	if self.printed != nil {
+		self.printed(strings.Join(args, " "), output)
+	}
 }
 
 // Starts the real control socket, gateway and recorder on Dana's enrolled Sidecar.

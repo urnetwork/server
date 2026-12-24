@@ -7,6 +7,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -42,53 +43,6 @@ const (
 	// What the Harness opens its delivery check with, the call that grades a finished task in a conversation of its own.
 	userCacheCheckRequest = "Grade the result."
 )
-
-// The run's settings a runner gave this case, nil outside the runner.
-type userCacheQualification struct {
-	name    string
-	variant string
-	seed    string
-	chaos   bool
-	faults  int
-	done    bool
-}
-
-// Reads what the runner asked for. These cases have one stack variant and no planned outage.
-func readUserCacheQualification(t testing.TB, name string) *userCacheQualification {
-	t.Helper()
-	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
-	variant, variantSet := os.LookupEnv("SIDECAR_E2E_VARIANT")
-	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
-	if !legSet && !variantSet && !chaosSet {
-		return nil
-	}
-	seedText := os.Getenv(worldBurstSeedEnv)
-	seed, err := strconv.ParseUint(seedText, 10, 64)
-	if leg != "stack" || variant != "default" || (chaos != "0" && chaos != "1") || err != nil || strconv.FormatUint(seed, 10) != seedText {
-		t.Fatalf("%s scheduling requires the default stack variant, an explicit chaos mode and a canonical decimal seed", name)
-	}
-	return &userCacheQualification{name: name, variant: variant, seed: seedText, chaos: chaos == "1"}
-}
-
-// Marks the whole journey done, so a case that returned early reports nothing.
-func (self *userCacheQualification) finish() {
-	if self != nil {
-		self.done = true
-	}
-}
-
-// Prints the line the runner reads.
-func (self *userCacheQualification) report(t testing.TB) {
-	t.Helper()
-	if self == nil || t.Failed() || t.Skipped() {
-		return
-	}
-	if !self.done {
-		t.Fatalf("%s did not complete the scheduled journey", self.name)
-	}
-	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":%q,"seed":%q,"chaos":%t,"faults":%d}`,
-		self.name, self.variant, self.seed, self.chaos, self.faults)
-}
 
 // Signs the world's policy again with edit applied, before the broker and the devices read it.
 func signUserCachePolicy(t testing.TB, world *directComputeWorld, edit func(*sidecar.ComputePolicy)) {
@@ -193,6 +147,11 @@ type userCacheSeller struct {
 	// how far each of the next turns' answers moves clock, in order
 	clock       *directFixtureClock
 	answerTimes []time.Duration
+	// how many of the run's turns the instance still takes before it is at capacity for one, 0 for never
+	busyAfter int
+	// the request it had no room for, and whether the next one held the same bytes
+	refused    *userCacheCall
+	askedAgain bool
 }
 
 // A seller whose cache is on the run's clock and keeps an entry for lifetime past its last read.
@@ -241,6 +200,52 @@ func (self *userCacheSeller) takeAnswerTime() {
 		self.clock.Advance(self.answerTimes[0])
 		self.answerTimes = self.answerTimes[1:]
 	}
+}
+
+// Has the instance at capacity once under chaos, for the one of the run's next turns that its seed picks. A person's
+// agent asks again by itself, and must send what it sent before: a retry that moved a byte would pay for the prefix.
+func (self *userCacheSeller) busy(run *userVariantRun, turns uint64) {
+	if !run.Chaos {
+		return
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.busyAfter = 1 + int(run.Seed%turns)
+}
+
+// Whether the instance has no room for read, which its cache then never sees.
+func (self *userCacheSeller) refuses(read *userCacheCall) bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if read.Summary || read.Check {
+		return false
+	}
+	if self.refused != nil && !self.askedAgain {
+		self.askedAgain = read.AgentId == self.refused.AgentId && read.SaltLine == self.refused.SaltLine && bytes.Equal(read.Body, self.refused.Body)
+	}
+	if self.busyAfter == 0 {
+		return false
+	}
+	self.busyAfter -= 1
+	if self.busyAfter != 0 {
+		return false
+	}
+	self.refused = read
+	return true
+}
+
+// Requires the turn that found the instance busy to have come again with the same bytes, and counts the fault.
+func (self *userCacheSeller) requireAskedAgain(t testing.TB, run *userVariantRun) {
+	t.Helper()
+	if !run.Chaos {
+		return
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.refused == nil || !self.askedAgain {
+		t.Fatalf("%s: the instance was at capacity %t, and the turn came again with the same bytes %t", run.Case, self.refused != nil, self.askedAgain)
+	}
+	run.AddFaults(1)
 }
 
 // Adds the answers to the next summary requests.
@@ -347,11 +352,7 @@ func (self *userCachePath) Infer(ctx context.Context, call *sidecar.InferCall, e
 		return err
 	}
 	sidecar.InferObserveCacheBodyForTest(ctx, body)
-	usage, err := self.seller.cache.Observe(computetest.FakePrefixCacheKey{Instance: userCacheInstance}, body)
-	if err != nil {
-		return err
-	}
-	read := &userCacheCall{Model: call.Name, SaltLine: line, Body: body, Usage: usage}
+	read := &userCacheCall{Model: call.Name, SaltLine: line, Body: body}
 	if messages := call.Request.Messages; len(messages) != 0 {
 		asked := messages[len(messages)-1].Text()
 		read.Summary, read.Check = strings.HasPrefix(asked, userCacheSummaryRequest), strings.HasPrefix(asked, userCacheCheckRequest)
@@ -362,6 +363,14 @@ func (self *userCachePath) Infer(ctx context.Context, call *sidecar.InferCall, e
 	if call.Request.AgentId != nil {
 		read.AgentId = *call.Request.AgentId
 	}
+	if self.seller.refuses(read) {
+		return &sidecar.InferError{Code: sidecar.InferErrorCapacity, Model: call.Name, Message: "the fixture instance is at capacity"}
+	}
+	usage, err := self.seller.cache.Observe(computetest.FakePrefixCacheKey{Instance: userCacheInstance}, body)
+	if err != nil {
+		return err
+	}
+	read.Usage = usage
 	self.seller.stateLock.Lock()
 	self.seller.calls = append(self.seller.calls, read)
 	self.seller.stateLock.Unlock()

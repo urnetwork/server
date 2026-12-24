@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"context"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,7 +72,8 @@ func TestE2eUserTmpl12Own(t *testing.T) {
 		"api/limit_test.go": head + "\nfunc TestLimit(t *testing.T) {\n\tif !Limit00(9) {\n\t\tt.Fatal(\"9 is over the limit\")\n\t}\n}\n",
 	}
 	qualification := qualifyUserReview(t, "TMPL-12 own", 2)
-	withTmplHostedWorld(t, "dana-own-mutants", map[string]map[string]string{"api": files}, tmplHostedProver, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	closing := closeTmpl(t, "TMPL-12", nil)
+	withTmplHostedClose(t, closing, "dana-own-mutants", map[string]map[string]string{"api": files}, tmplHostedProver, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		weekly := newTmplWeeklyWorld(t, world.tmplChecksWorld)
 		installed := world.installs(ctx, t, world.preview(t, "mutation", repository))
 		weekly.merged(ctx, t, repository, "Limit more", map[string]string{"api/limit.go": limits})
@@ -85,14 +87,15 @@ func TestE2eUserTmpl12Own(t *testing.T) {
 			t.Fatalf("Monday came to %+v with the score %+v", run, run.Score)
 		}
 		changed := world.delivered(ctx, t, repository, fixes)
+		world.delivers(repository, "Mutation testing: 2 fixes")
 		if changed[record] == "" || changed[added] != edges || len(changed) != 2 {
 			t.Fatalf("the fixes change %q", changed)
 		}
 		for i, name := range []string{"TestLimit00Edge", "TestLimit01Edge"} {
 			requireTmplInstallSays(t, "the tests' pull request", world.body(t, repository, fixes), name+": passes 5 runs on the unchanged code and fails on CONDITIONALS_BOUNDARY at "+tmpl12Place(i))
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": "func Limit01(n int) bool", "test": "TestLimit01Edge", "words": "The second try is in."})
 		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, 5, slices.Concat(tmplApproved, progApproval(tmplChecksRunner)), map[string]string{"source": "func Limit01(n int) bool", "test": "TestLimit01Edge", "words": "The second try is in."})
 		qualification.finish(t)
 	})
 }
@@ -105,7 +108,8 @@ func TestE2eUserTmpl13Own(t *testing.T) {
 	files := map[string]string{"pyproject.toml": "[project]\nname = \"pipeline\"\nversion = \"1\"\n", "uv.lock": "version = 1\n", "pipeline/encode.py": tmpl13Encode,
 		tmpl13File: "from pipeline.encode import decode, encode\n" + old}
 	qualification := qualifyUserReview(t, "TMPL-13 own", 2)
-	withTmplHostedWorld(t, "dana-own-properties", map[string]map[string]string{"pipeline": files}, tmplHostedProver, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	closing := closeTmpl(t, "TMPL-13", nil)
+	withTmplHostedClose(t, closing, "dana-own-properties", map[string]map[string]string{"pipeline": files}, tmplHostedProver, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		newTmplWeeklyWorld(t, world.tmplChecksWorld)
 		installed := world.installs(ctx, t, world.preview(t, "properties", repository))
 		qualification.checkpoint(t, world.World)
@@ -115,12 +119,13 @@ func TestE2eUserTmpl13Own(t *testing.T) {
 			tmplHostedWrites(tmpl13File, tmpl13Property("", "words and \",\" not in \"\".join(words)")+old),
 			tmplHostedWrites(tmpl13File, fixed) + tmplHostedWrites("pipeline/encode.py", tmpl13Fixed),
 		}, "invalid property or missing regression: tests.test_encode/test_round_trip: it discarded 50 of 100 inputs, and fewer than one in ten may be")
+		world.delivers(repository, "Property tests and fuzzing: 1 fix")
 		if changed := world.delivered(ctx, t, repository, fix); !maps.Equal(changed, map[string]string{"pipeline/encode.py": tmpl13Fixed, tmpl13File: fixed}) {
 			t.Fatalf("the property's pull request changes %q in %+v", changed, run)
 		}
 		requireTmplInstallSays(t, "the property's pull request", world.body(t, repository, fix), "test_round_trip", "- `pipeline/encode.py`")
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": "from pipeline.encode import", "property": "test_round_trip", "words": "The second try is in."})
 		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, 5, slices.Concat(tmplApproved, progApproval(tmplChecksRunner)), map[string]string{"source": "from pipeline.encode import", "property": "test_round_trip", "words": "The second try is in."})
 		qualification.finish(t)
 	})
 }

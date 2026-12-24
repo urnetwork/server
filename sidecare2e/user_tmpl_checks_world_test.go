@@ -46,12 +46,14 @@ type tmplChecksWorld struct {
 	// tmplChecksLife and tmplChecksRunWait, where a case's runs take longer; 0 for neither.
 	life, runWait time.Duration
 	// How many of an evaluation's agents work at once, 0 for the product's own.
-	parallel        int
-	network         *WorldNetwork
-	vault           sidecar.Id
-	model           *computetest.ScriptedModel
-	calendar        *userReviewCalendar
-	git             *computetest.FakeGitHost
+	parallel int
+	network  *WorldNetwork
+	vault    sidecar.Id
+	model    *computetest.ScriptedModel
+	calendar *userReviewCalendar
+	git      *computetest.FakeGitHost
+	// acme's repositories, by their whole names.
+	repositories    []string
 	cleo            *computetest.FakeGitClient
 	host            *tmplChecksHost
 	laptop, phone   *userReviewTerminal
@@ -257,6 +259,7 @@ func runTmplChecksClosed(t *testing.T, closing *caseClose, name string, reposito
 		}
 		self.equip(ctx, t, laptop.Sidecar())
 		self.laptop = newUserReviewTerminal(t, ctx, directory, "laptop", laptop.Sidecar())
+		self.laptop.printed = func(typed, output string) { self.shows(tmplLaptop, "ur "+typed, output) }
 		self.phone = newUserReviewTerminal(t, ctx, directory, "phone", phone.Sidecar())
 		for _, method := range sidecar.DaemonApprovalsAppMethods() {
 			if err := self.phone.daemon.RegisterMethod(method); err != nil {
@@ -309,6 +312,7 @@ func (self *tmplChecksWorld) addRepositories(ctx context.Context, t testing.TB, 
 			Collaborators: map[string]computetest.FakeGitRole{tmplChecksCleo: computetest.FakeGitRoleWrite}, Files: repositories[name]}); err != nil {
 			t.Fatal(err)
 		}
+		self.repositories = append(self.repositories, "acme/"+name)
 	}
 	self.cleo = newWorldGitClient(t, self.git, tmplChecksCleo, nil)
 	self.host = newTmplChecksHost(t, self.git, newWorldGitClient(t, self.git, tmplChecksDana, nil))
@@ -614,6 +618,7 @@ func (self *tmplChecksWorld) finish(ctx context.Context, t testing.TB, request s
 	if !pull.Draft || pull.Title != "Install "+preview.Name+" "+preview.Version || pull.Head != result.Branch || !strings.HasPrefix(pull.Head, preview.Prefix) {
 		t.Fatalf("the install of %s opened %+v", template, pull)
 	}
+	self.delivers(repository, pull.Title)
 	for _, run := range self.ci(ctx, t, repository, pull.Head) {
 		if run.Conclusion != computetest.FakeGitCiSuccess {
 			t.Fatalf("the install of %s turned its own CI red: %s", template, tmplChecksCi(run))
@@ -816,6 +821,7 @@ func (self *tmplChecksWorld) awaitOutcome(ctx context.Context, t testing.TB, pro
 func (self *tmplChecksWorld) checks(t testing.TB, program sidecar.Id) *sidecar.ProgramTemplateChecksView {
 	t.Helper()
 	raw, err := self.laptop.app.Programs().TemplateChecks(program.String())
+	self.shows(tmplLaptop, tmplChecksPage, raw)
 	return userReviewJson[sidecar.ProgramTemplateChecksView](t, raw, err)
 }
 

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const userBot6WhileBusy = "while all six sessions are busy"
@@ -38,6 +39,9 @@ var userBot6HarnessNames = map[string]string{"claude": "Claude Code", "codex": "
 func TestE2eUserBot6EveryHarness(t *testing.T) {
 	schedule := readUserBotSchedule(t, "BOT-6", []string{"recorded-harnesses"}, []string{userBot6WhileBusy})
 	t.Cleanup(func() { schedule.report(t) })
+	closing := newCaseClose(t, "BOT-6", nil)
+	closing.leaveOut("the case gives each session one task, and reads in each session's record that it started that one alone", sidecartest.CaseCheckOnce, sidecartest.CaseCheckRecord)
+	closing.leaveOut("each session's own plan pays for its task", sidecartest.CaseCheckMoney)
 	withUserPar12Harnesses(t, "dana-bot-6-every", &directComputeExtension{}, userBot6Harnesses, func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
 		phone := &userFlPhone{app: desk.app, cli: desk.cli}
 		sessions, closers, names := map[string]*userPar12Session{}, []func(){}, []string{}
@@ -53,6 +57,7 @@ func TestE2eUserBot6EveryHarness(t *testing.T) {
 		if listed.err != nil {
 			t.Fatalf("ur models --harness: %v\n%s", listed.err, listed.output)
 		}
+		showUserBotOutput(closing, "phone", "terminal", listed.output, "Claude Code", "website")
 		for _, harness := range userBot6Harnesses {
 			offer := offers[harness.binary]
 			if offer.Harness != userBot6HarnessNames[harness.binary] || offer.Project != harness.project || offer.Name != sessions[harness.binary].model || !offer.Disclosure.Acknowledged {
@@ -141,10 +146,18 @@ func TestE2eUserBot6EveryHarness(t *testing.T) {
 			}
 		}
 
+		answers := []string{}
+		for _, harness := range userBot6Harnesses {
+			answer := "Fixed by " + userBot6HarnessNames[harness.binary] + "."
+			answers = append(answers, answer)
+			closing.Plant(closing.currentCapture(), "a task's answer", answer)
+		}
+		userAttach8Shows(t, desk, closing, "the finished tasks", answers...)
 		for _, closeSession := range closers {
 			closeSession()
 		}
 		phone.awaitOffers(t, ctx)
 		schedule.finish(t)
+		closing.finish(ctx, t)
 	})
 }

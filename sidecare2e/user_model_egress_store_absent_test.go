@@ -9,7 +9,7 @@ import (
 )
 
 // The store variant's NAS is a stock `ur` device (user_variant_absent_test.go).
-func runUserModel9Store(t *testing.T, _ string, _ sidecar.InferLocalEngine, qualification *userPlanQualification) {
+func runUserModel9Store(t *testing.T, _ string, _ sidecar.InferLocalEngine, qualification *userPlanQualification, _ *userModelClose) {
 	t.Helper()
 	t.Fatalf("%s on %s needs a Linux build with tags=sidecar_native_s5", qualification.name, qualification.variant)
 }

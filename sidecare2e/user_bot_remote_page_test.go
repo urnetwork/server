@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -220,7 +221,8 @@ func (self *userBot5Page) sharedFile(ctx context.Context, t testing.TB, repoId s
 
 // Dana's agent runs in `ur harness` on her laptop. At ur.io she finds it, prompts, steers, follows up and stops it, and
 // opens another there. The page's network ends while the agent works, and the page goes on from the last event it had.
-// The change the agent asks for is decided on the page's own card, and no word over the link decides it.
+// The change the agent asks for is decided on the page's own card, and no word over the link decides it. With chaos evs
+// serves the page's yes and its answer is lost.
 func TestE2eUserBot5Page(t *testing.T) {
 	run := newUserVariantRun(t, "BOT-5", "node")
 	binary := os.Getenv(userSite3DeskBinaryEnv)
@@ -370,6 +372,7 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	if !slices.Contains(card.Decisions, userSite3Approved) {
 		t.Fatalf("the card offers %v", card.Decisions)
 	}
+	disturbed := run.DisturbFront(t, self.Ingress, 0, 1, userVariantFault{Device: pageSettings.Name, Service: "evs", Method: http.MethodPost, Count: 1})
 	decided := self.page.Call(ctx, t, "chat", "decideApproval", map[string]any{
 		"approvalId": card.Id, "decision": userSite3Approved, "confirmation": card.Confirmation,
 	})
@@ -384,6 +387,7 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 				return strings.Contains(text, userBot5ToolResult) && strings.Contains(text, `"status":"written"`)
 			})
 	})
+	disturbed()
 	written := self.sharedFile(ctx, t, repoId)
 	if written.info.Version != seed.info.Version+1 || written.body != userBot5After || written.info.SignerSidecarId != laptop.Binding.SidecarId {
 		t.Fatalf("the approved change is version %d by %s: %q", written.info.Version, written.info.SignerSidecarId, written.body)

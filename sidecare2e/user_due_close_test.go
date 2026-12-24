@@ -26,6 +26,7 @@ const (
 	due26TerminalView = "ur in a terminal"
 	due26CardView     = "an approval's card"
 	dueCardView       = "the run's card"
+	dueQuestionView   = "the run's open questions"
 	due27GitView      = "ur git"
 	due29ModelView    = "the app's list of models"
 
@@ -91,6 +92,26 @@ func (self *due26Run) show(t testing.TB, closing *caseClose, device string, part
 		t.Errorf("the app on the %s shows no call's charge for %s", device, self.agent.Name())
 	}
 	due26Showed(closing, device, due26RunView, strings.Join(lines, "\n"), parts...)
+}
+
+// Has a case at the desk of DUE-6 to DUE-10 end in the shared close, made after its qualification and before its world.
+func closeDue6Case(t *testing.T, caseId string, settings *due6Settings) *caseClose {
+	t.Helper()
+	closing := newCaseClose(t, caseId, nil)
+	closing.leaveOut("the case holds each request to its scripted answer, one for one, and no answer is left over (due6Run.play)", sidecartest.CaseCheckOnce)
+	closing.leaveOut("the case reads each run's bounds, reminders and deliveries in its signed record as the run ends (due6Run.recorded)", sidecartest.CaseCheckRecord)
+	settings.Close = closing
+	return closing
+}
+
+// What a case at that desk tells its close last: that evs billed the network for what crossed it, and what the devices
+// must have shown by now, by device and view.
+func (self *due6Desk) endDue(deviceViewParts map[[2]string][]string) {
+	closing := self.settings.Close
+	closing.transferLedger(self.network.T3Network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+self.network.Name, self.network.Name, 1)
+	for deviceView, parts := range deviceViewParts {
+		closing.Screens().Says(deviceView[0], deviceView[1], parts...)
+	}
 }
 
 // Has a case on Dana's stack (withDueOptions) end in the shared close. It is

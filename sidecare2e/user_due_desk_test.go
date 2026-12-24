@@ -600,7 +600,7 @@ const dueRecordedDeadline = "ur_deadline"
 
 // Where the runner asked for faults, evs goes away here and comes back on its
 // stores, with the agents still at work.
-func (self *dueDesk) interruptStore(t testing.TB) {
+func (self *dueStack) interruptStore(t testing.TB) {
 	t.Helper()
 	if self.qualification == nil || !self.qualification.chaos {
 		return
