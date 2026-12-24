@@ -312,6 +312,10 @@ func (self *userHome9) receiveOn(t testing.TB, device *bwApp) {
 	t.Helper()
 	if self.settings.Variant == userVariantStore {
 		device.becomeStore(self.ctx, t)
+		// a mailbox is searched through its index, whose files are of the store's second format, which a store on a device
+		// takes from the time Sam turns it on in that device's storage settings
+		turnOnUserIslandFormat2(self.ctx, t, device.app, false, false)
+		awaitUserFormat2(self.ctx, t, device.Name, device.app.Core())
 	}
 	self.standOwn(t, device)
 	device.enableMail(self.ctx, t)
