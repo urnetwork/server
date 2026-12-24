@@ -610,6 +610,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/sidecar/close", handlers.SidecarClose),
 		// §15.15's mail routes: mail on for a network, and its status; dark until MG7 and a dns root (MAIL-M7-22)
 		router.NewRoute("POST", "/mail/enable", handlers.MailEnable),
+		router.NewRoute("POST", "/mail/disable", handlers.MailDisable),
 		router.NewRoute("GET", "/mail/records", handlers.GetMailRecords),
 		router.NewRoute("POST", "/mail/records/check", handlers.CheckMailRecords),
 		router.NewRoute("POST", "/mail/records/repair", handlers.RepairMailRecords),

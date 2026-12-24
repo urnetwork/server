@@ -395,6 +395,7 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		// the network's direct MX (§15.15) and a recheck of its send halts (§14.8)
 		"POST /mail/direct-mx":            {path: "/mail/direct-mx", body: map[string]any{"receivers": []any{map[string]any{"receiver_sidecar_id": server.NewId(), "address": "192.0.2.1"}}}},
 		"DELETE /mail/direct-mx":          {path: "/mail/direct-mx"},
+		"POST /mail/disable":              {path: "/mail/disable"},
 		"POST /smtp/appeal":               {path: "/smtp/appeal", body: map[string]any{"halt_id": server.NewId()}},
 		"POST /compute/paygo":             {path: "/compute/paygo", body: map[string]any{"on": true}},
 		"GET /auth/email-change":          {path: "/auth/email-change"},

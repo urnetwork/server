@@ -457,6 +457,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /sidecar/hint":                            routeAccessClient,   // a sidecar's client hints sidecars of its own network, each checked by the controller (§6.8; D-PROTO-24)
 	"POST /sidecar/close":                           routeAccessPublic,   // an ephemeral client's close capability, its own credential (§18.8)
 	"POST /mail/enable":                             routeAccessClient,   // turns mail on for the bearer's network (§15.15)
+	"POST /mail/disable":                            routeAccessNetwork,  // the owner or a Team admin turns the network's mail off (§15.15), a person's act by the model
 	"GET /mail/status":                              routeAccessClient,   // the bearer's network's mail status (§15.15)
 	"POST /mail/direct-mx":                          routeAccessNetwork,  // a Team admin names its direct MX (§15.15), the Admin role by the model
 	"DELETE /mail/direct-mx":                        routeAccessNetwork,  // a Team admin takes its direct MX back (§15.15)
@@ -639,8 +640,8 @@ var lagGuestRoutes = map[string]bool{
 // (/sidecar/*, /network/config/*, /network/enroll, /network/bridge/share/*,
 // /acl/*, POST /approval/cancel, /tls/*, /mail/*, /smtp/*, /socket/*, /dns/*,
 // GET /abuse/status), and TestSidecarTokenRoutes fails a route under those paths
-// that is not here. The route's own class still applies, so /smtp/appeal and
-// /mail/direct-mx stay refused.
+// that is not here. The route's own class still applies, so /smtp/appeal,
+// /mail/disable and /mail/direct-mx stay refused.
 //
 // POST /oauth/token is not here. §7.4 admits a sidecar there for its exchange
 // alone (§7.8), and the exchange takes the client token in its form as the

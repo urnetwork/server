@@ -234,6 +234,8 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /abuse/appeal": model.RolePermissionAdmin,
 	// §14.8's appeal of a mail halt: an Owner or an Admin
 	"POST /smtp/appeal": model.RolePermissionAdmin,
+	// §15.15's mail turned off for the whole network: the owner, or a Team's Owner or Admin
+	"POST /mail/disable": model.RolePermissionAdmin,
 	// §15.15's direct MX of a Team, which its model gives an Owner or an Admin
 	"POST /mail/direct-mx":   model.RolePermissionAdmin,
 	"DELETE /mail/direct-mx": model.RolePermissionAdmin,
