@@ -630,14 +630,20 @@ func buyUserPay6Team(ctx context.Context, world *computeLedgerStripeFixture, set
 	if err := network.Bootstrap(ctx, clients[0]); err != nil {
 		t.Fatal(err)
 	}
+	owner.devices = clients[:1]
+	team := &WorldTeam{
+		WorldNetwork: &WorldNetwork{T3Network: network, Clients: clients[:1]}, settings: settings, world: world.World,
+		Owner: owner, networkName: created.NetworkName, members: []*WorldTeamMember{owner},
+	}
+	// her first device files the Team's directory and record by itself, before her other devices' admissions, so the log's
+	// order is the same in every run
+	if err := team.awaitTeamRepos(ctx, clients[0]); err != nil {
+		t.Fatal(err)
+	}
 	if err := network.Admit(ctx, clients[1:]); err != nil {
 		t.Fatal(err)
 	}
-	owner.devices = clients
-	team := &WorldTeam{
-		WorldNetwork: &WorldNetwork{T3Network: network, Clients: clients}, settings: settings, world: world.World,
-		Owner: owner, networkName: created.NetworkName, members: []*WorldTeamMember{owner},
-	}
+	owner.devices, team.Clients = clients, clients
 	requireUserPay6Limits(ctx, t, world.World, team.Owner.Devices()[0], model.NetworkTierTeam,
 		settings.SidecarLimits["sidecar_clients"], userPay6HostedStorage)
 	return team
