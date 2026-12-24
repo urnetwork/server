@@ -621,6 +621,10 @@ func (self *userEncWorld) requireBadEvidenceRefused(ctx context.Context, t testi
 	if err := late.Fetcher.Fetch(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// one policy answers both checks, as on a device
+	if attest, err = measured.evidence.Verifier(late.Gate.PolicyCurrent, nil); err != nil {
+		t.Fatal(err)
+	}
 	lapsing, err := sidecar.NewEnclaveVerifier(&sidecar.EnclaveVerifierArgs{Attest: attest, Policy: late.Gate.PolicyCurrent})
 	if err != nil {
 		t.Fatal(err)
@@ -631,7 +635,11 @@ func (self *userEncWorld) requireBadEvidenceRefused(ctx context.Context, t testi
 	}
 	clock.Advance(15 * 24 * time.Hour)
 	nonce = fresh()
-	refuse("an honest machine once the policy's ticket lapsed", read(lapsing, nonce, answer(honest, nonce)))
+	lapsed := read(lapsing, nonce, answer(honest, nonce))
+	if !errors.Is(lapsed, sidecar.ErrComputePolicyNotCurrent) {
+		t.Errorf("a device whose ticket lapsed answers %v", lapsed)
+	}
+	refuse("an honest machine once the policy's ticket lapsed", lapsed)
 
 	// a guest answers a nonce once
 	nonce = fresh()
