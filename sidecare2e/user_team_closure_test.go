@@ -296,7 +296,7 @@ func userTeam9HostedHandoffAndClose(t *testing.T, qualification *userTeamQualifi
 		}
 		t.Log("Ben's delayed device verified the signed handoff and opened both authors' files. Ana's former device lost hosted reads and socket reach")
 		if qualification != nil {
-			qualification.checkpoint(t, world.World)
+			qualification.checkpoint(t, world.World, WorldBlockEvs)
 		}
 		benBearer, offlineBearer := benDevice.Bearer(), offline.Bearer()
 		head, err := model.GetNetworkAclHead(ctx, team.NetworkId)

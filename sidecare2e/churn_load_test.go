@@ -254,7 +254,7 @@ type churnLoadSettings struct {
 	BetweenRounds func(churn *churnLoadCase, round int)
 	// Configures the World before it is made, nil for as it is.
 	World func(settings *WorldSettings)
-	// The case's last step, while every device is open, nil for none.
+	// The case's last step, once the end's checks have drained the blocks and closed the devices, nil for none.
 	AtEnd func(churn *churnLoadCase)
 	// How long a step refused for now (a block restarting, gkm's wait, a moved head) is tried again, and how often.
 	RetryTimeout  time.Duration

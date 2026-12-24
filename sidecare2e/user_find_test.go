@@ -253,9 +253,9 @@ func TestE2eUserFind1PassiveVault(t *testing.T) {
 		})
 		note := privacy.CanaryText("passive vault note")
 		closing.Plant(world.T3().Net().Capture(), "passive vault note", note)
-		exerciseUserFindVault(ctx, t, world, network, phone, writer, note, false)
+		vault := exerciseUserFindVault(ctx, t, world, network, phone, writer, note, false)
 		loseUserFindEvs(t, world, run, func() {
-			hits := readUserFindResults(ctx, t, search, &sdk.SidecarSearchQuery{Text: "marshland", Remote: sdk.SidecarSearchRemoteOff})
+			hits := readUserFindResults(ctx, t, search, &sdk.SidecarSearchQuery{Text: "marshland", RepoIds: vault, Remote: sdk.SidecarSearchRemoteOff})
 			if len(hits) != 1 || hits[0].Title != "Marshland at the inlet" {
 				t.Fatalf("with evs away the phone shows %d hits, wanted the note that was not erased", len(hits))
 			}
@@ -603,9 +603,10 @@ func (self *userFind1StockRun) checkCorpus(ctx context.Context, t testing.TB, wo
 }
 
 // Holds a page across a signed vault erasure, then opens a fresh search after
-// the phone's record reader observes the erased copy.
+// the phone's record reader observes the erased copy. Returns the vault as a search names it: no index is built of it
+// here, and a search of every repo leaves out one without an index.
 func exerciseUserFindVault(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, phone *sdk.Sidecar,
-	writer *sidecar.EvsClient, noteCanary string, watch bool) {
+	writer *sidecar.EvsClient, noteCanary string, watch bool) *sdk.IdList {
 	t.Helper()
 	owner, member := network.Owner(), network.MemberId()
 	vaultId := openUserFindVault(ctx, t, owner.Sidecar(), writer, owner.Follower().Client(), member)
@@ -749,6 +750,7 @@ func exerciseUserFindVault(ctx context.Context, t testing.TB, world *World, netw
 		t.Fatal("the reopened search returned a different note")
 	}
 	showUserFind1(userFind1Reopened, survivingHit.Title)
+	return repos
 }
 
 // A new search may race an in-flight passive refresh. Reopen only the starting
