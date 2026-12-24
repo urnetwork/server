@@ -183,6 +183,14 @@ func attachComputeLedgerWorld(t testing.TB, world *World) *computeLedgerWorld {
 	return self
 }
 
+// The compute block's settings, its server ended as the other blocks' are: without production's ten seconds in which a
+// peer retires the connections it keeps, which every case would wait at its close.
+func worldComputeHostSettings() *computehost.HostSettings {
+	settings := computehost.DefaultHostSettings()
+	settings.Run = defaultE2eHostsSettings().Run
+	return settings
+}
+
 // Starts each broker run on the same stores with a fresh authorization cache.
 func (self *computeLedgerWorld) runCompute(ctx context.Context, listeners *worldBlockListeners) error {
 	defer listeners.close()
@@ -191,7 +199,7 @@ func (self *computeLedgerWorld) runCompute(ctx context.Context, listeners *world
 		return err
 	}
 	defer closeCache()
-	return computehost.RunHost(ctx, nil, &computehost.HostDeps{
+	return computehost.RunHost(ctx, worldComputeHostSettings(), &computehost.HostDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
 		Clusters:  self.clusters(),
 		Env:       self.env,
