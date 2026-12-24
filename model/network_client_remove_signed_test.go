@@ -50,11 +50,13 @@ func newTestRemoveSignedNetwork(t testing.TB, ctx context.Context, networkId ser
 // A device minted under mintSession, ephemeral or not, and bound to a new sidecar.
 func newTestRemoveSignedDevice(t testing.TB, ctx context.Context, mintSession *session.ClientSession, ephemeral bool) *testRemoveSignedDevice {
 	t.Helper()
-	return bindTestRemoveSignedDevice(t, ctx, mintSession, ephemeral, server.NewId(), nil, 1)
+	return bindTestRemoveSignedDevice(t, ctx, mintSession, ephemeral, server.NewId(), nil, 1, nil)
 }
 
-// Mints a client and binds it as the given generation of the sidecar.
-func bindTestRemoveSignedDevice(t testing.TB, ctx context.Context, mintSession *session.ClientSession, ephemeral bool, sidecarId server.Id, identityKey *bridge.SigningSeamKey, generation int64) *testRemoveSignedDevice {
+// Mints a client and binds it as the given generation of the sidecar. boundAs, nil for the client's own member, is the
+// member its row names while it binds: that puts another member's client on a sidecar as a server of before the rule of one
+// member could (§5.8, "Whose identity goes on"), and such bindings stand.
+func bindTestRemoveSignedDevice(t testing.TB, ctx context.Context, mintSession *session.ClientSession, ephemeral bool, sidecarId server.Id, identityKey *bridge.SigningSeamKey, generation int64, boundAs *server.Id) *testRemoveSignedDevice {
 	t.Helper()
 	result, err := AuthNetworkClient(&AuthNetworkClientArgs{
 		Description:  "device",
@@ -75,8 +77,19 @@ func bindTestRemoveSignedDevice(t testing.TB, ctx context.Context, mintSession *
 	}
 	record := testSidecarBindingRecord(t, mintSession.ByJwt.NetworkId, sidecarId, identityKey.PublicKey(), generation)
 	record.ClientId = *result.ClientId
+	setRowMember := func(memberId *server.Id) {
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client_owner SET member_id = $2 WHERE client_id = $1`, record.ClientId, memberId))
+		})
+	}
+	if boundAs != nil {
+		setRowMember(boundAs)
+	}
 	if outcome, _ := BindSidecarIdentity(ctx, record, server.NowUtc()); outcome != SidecarBindAppended {
 		t.Fatalf("bind: %s", outcome)
+	}
+	if boundAs != nil {
+		setRowMember(mintSession.ByJwt.MemberId)
 	}
 	deviceSession := session.Testing_CreateClientSession(ctx, byJwt)
 	t.Cleanup(deviceSession.Cancel)
@@ -391,7 +404,7 @@ func TestRemoveClientSignedTeamRoles(t *testing.T) {
 		b1 := newTestRemoveSignedDevice(t, ctx, memberBSession, false)
 		b2 := newTestRemoveSignedDevice(t, ctx, memberBSession, false)
 		formerBinding := newTestRemoveSignedDevice(t, ctx, memberASession, false)
-		currentBinding := bindTestRemoveSignedDevice(t, ctx, memberBSession, false, formerBinding.sidecarId, formerBinding.identityKey, 2)
+		currentBinding := bindTestRemoveSignedDevice(t, ctx, memberBSession, false, formerBinding.sidecarId, formerBinding.identityKey, 2, &memberA.MemberId)
 
 		requireRemoveSignedRefused(t, "another member's device", &RemoveNetworkClientArgs{
 			Signed: a1.sidecarRevoke(t, networkId, b1.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED),
@@ -511,7 +524,7 @@ func TestRemoveClientEphemeralReapRevokesTheIdentityOnCommunity(t *testing.T) {
 		}
 		reboundOwner := newNetwork("reap-rebound", false, false)
 		older := newTestRemoveSignedDevice(t, ctx, reboundOwner, true)
-		newer := bindTestRemoveSignedDevice(t, ctx, reboundOwner, true, older.sidecarId, older.identityKey, 2)
+		newer := bindTestRemoveSignedDevice(t, ctx, reboundOwner, true, older.sidecarId, older.identityKey, 2, nil)
 		connect.AssertEqual(t, reap(older), true)
 		clientActive, identityActive := newer.standing(t, ctx)
 		connect.AssertEqual(t, clientActive && identityActive, true)
