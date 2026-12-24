@@ -12,8 +12,11 @@ package model
 // (config_log_effects.go). The server never originates a role.
 //
 // A live Owner is a network_member row whose role is owner and which is not
-// pending, as the member removal's refusal counts them (CountNetworkOwnersInTx):
-// a JIT pending member reaches nothing, so its role administers nothing.
+// pending, as the member removal's refusal reads them (LastNetworkOwnerInTx):
+// a JIT pending member reaches nothing, so its role administers nothing. Where
+// the team signs in only through its IdP (§7.6), the one live Owner who has
+// signed in through it is kept as the last, as that refusal keeps it: whether
+// any other can is not known.
 //
 //	check  GetLastOwnerTeam, read before any store step of POST
 //	       /auth/network-delete, so a refusal leaves every subscription as it
@@ -26,7 +29,7 @@ package model
 // The two paths that refuse to leave a team without an Owner lock the team's
 // rows they read in member_id order: this deletion, across teams in network_id
 // order, and the member removal, whose count locks the team's live Owners before
-// its refusal is decided (CountNetworkOwnersInTx). The role mirror updates an
+// its refusal is decided (LastNetworkOwnerInTx). The role mirror updates an
 // entry's members in member_id order too, and SCIM's deactivation locks the one
 // row it ends. So of two deletions by a team's two Owners the second waits on
 // the first's locks and, once the first commits, finds itself the last Owner and
@@ -51,13 +54,18 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// A team an account deletion would leave with no live Owner.
+// A team an account deletion would leave with no live Owner, or with none who
+// has signed in through the IdP it requires.
 type LastOwnerTeam struct {
 	NetworkId   server.Id
 	NetworkName string
+	// the team holds other live Owners, none of whom has signed in through the
+	// IdP it requires
+	ThroughIdp bool
 }
 
-// The first team, in network_id order, whose only live Owner is the user, read
+// The first team, in network_id order, whose only live Owner is the user, or
+// only one that has signed in through the IdP the team requires, read
 // outside any transaction (the file header's check); nil when there is none or
 // the binary does not link MG6. networkId, the network the deletion removes, is
 // never the answer: a team that goes with the deletion needs no Owner.
@@ -82,7 +90,8 @@ func lockLastOwnerTeamInTx(ctx context.Context, tx server.PgTx, userIds []server
 }
 
 // The first team, in network_id order, where a user of userIds is a live Owner
-// and no other user is, outside networkId. With lock, the users' memberships and
+// and no other user is, or no other has signed in through the IdP the team
+// requires while a user of userIds has, outside networkId. With lock, the users' memberships and
 // the live Owners of their teams are read FOR UPDATE in (network_id, member_id)
 // order, so query must be a transaction that holds them to its end.
 func lastOwnerTeamWithQuery(
@@ -136,8 +145,11 @@ func lastOwnerTeamWithQuery(
 	// a team's live Owners, split into the users' and anyone else's
 	type teamOwners struct {
 		networkName string
+		ssoRequired bool
 		userOwner   bool
+		userLinked  bool
 		otherOwner  bool
+		otherLinked bool
 	}
 	teamNetworkIds := []server.Id{}
 	teamNetworkIdOwners := map[server.Id]*teamOwners{}
@@ -150,9 +162,12 @@ func lastOwnerTeamWithQuery(
 				network.network_name,
 				network_member.user_id,
 				network_member.role,
-				network_member.pending
+				network_member.pending,
+				COALESCE(network_team.sso_required, false),
+				`+networkMemberSsoLinkedSql+`
 			FROM network_member
 			INNER JOIN network ON network.network_id = network_member.network_id
+			LEFT JOIN network_team ON network_team.network_id = network_member.network_id
 			WHERE
 				network_member.network_id <> $3 AND (
 					network_member.user_id = ANY($1) OR (
@@ -176,16 +191,20 @@ func lastOwnerTeamWithQuery(
 			var memberUserId server.Id
 			var role string
 			var pending bool
+			var ssoRequired bool
+			var linked bool
 			server.Raise(result.Scan(
 				&memberNetworkId,
 				&networkName,
 				&memberUserId,
 				&role,
 				&pending,
+				&ssoRequired,
+				&linked,
 			))
 			owners, ok := teamNetworkIdOwners[memberNetworkId]
 			if !ok {
-				owners = &teamOwners{networkName: networkName}
+				owners = &teamOwners{networkName: networkName, ssoRequired: ssoRequired}
 				teamNetworkIdOwners[memberNetworkId] = owners
 				teamNetworkIds = append(teamNetworkIds, memberNetworkId)
 			}
@@ -194,16 +213,22 @@ func lastOwnerTeamWithQuery(
 			}
 			if userIdSet[memberUserId] {
 				owners.userOwner = true
+				owners.userLinked = owners.userLinked || linked
 			} else {
 				owners.otherOwner = true
+				owners.otherLinked = owners.otherLinked || linked
 			}
 		}
 	})
 	for _, teamNetworkId := range teamNetworkIds {
-		if owners := teamNetworkIdOwners[teamNetworkId]; owners.userOwner && !owners.otherOwner {
+		owners := teamNetworkIdOwners[teamNetworkId]
+		last := owners.userOwner && !owners.otherOwner
+		lastThroughIdp := owners.ssoRequired && owners.userLinked && owners.otherOwner && !owners.otherLinked
+		if last || lastThroughIdp {
 			return &LastOwnerTeam{
 				NetworkId:   teamNetworkId,
 				NetworkName: owners.networkName,
+				ThroughIdp:  lastThroughIdp,
 			}
 		}
 	}

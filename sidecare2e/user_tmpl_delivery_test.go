@@ -152,6 +152,7 @@ func TestE2eUserTmpl5(t *testing.T) {
 		// the run after takes the same branch up
 		world.monday(ctx, t, 4)
 		world.requireUnsent(ctx, t, repository, branch)
+		qualification.checkpoint(t, world.World)
 		world.answer(ctx, t, world.waiting(ctx, t, tmplDeliveryOpens), sdk.SidecarDecisionApprove)
 		fourth := requireTmplDelivery(t, "the fourth Monday", world.result(ctx, t, installed, 4), sidecar.ProgramTemplateDeliveryReady, "")
 		pulls = world.pulls(t, repository, "ur/guardrails/")
@@ -175,7 +176,6 @@ func TestE2eUserTmpl5(t *testing.T) {
 				t.Fatalf("the program sent %s %s: %s", call.Method, call.Path, call.Body)
 			}
 		}
-		qualification.checkpoint(t, world.World)
 		world.closes(ctx, t, 0, slices.Concat(tmplApproved, progApproval(tmplChecksRunner), progApproval(tmplChecksRunner), []tmplEntry{{kind: sidecar.RecordKindApproval, by: tmplChecksRunner}}, progApproval(tmplChecksRunner)), map[string]string{"source": tmplInstallCanary, "repository": repository, "finding": "is not checked", "file": "internal/store/part0.go", "title": "Guardrails: 20 fixes"})
 		qualification.finish(t)
 	})
@@ -260,6 +260,7 @@ func TestE2eUserTmpl4(t *testing.T) {
 		// two refusals end a run, are in its record, and nothing leaves
 		world.commit(ctx, t, repository, "Forget more", map[string]string{"api/more.go": "package api\n\nimport \"os\"\n\n" + tmplInstallDrops("More", 1)})
 		pushes, writes := len(world.git.Pushes()), len(world.git.Writes())
+		qualification.checkpoint(t, world.World)
 		world.monday(ctx, t, 3)
 		third := world.result(ctx, t, installed, 3)
 		const refusal = "Refused: your change adds `//nolint:errcheck` at api/more.go:6. Fix the finding, or leave it and say why."
@@ -269,7 +270,6 @@ func TestE2eUserTmpl4(t *testing.T) {
 		if len(world.git.Pushes()) != pushes || len(world.git.Writes()) != writes {
 			t.Fatal("a refused change reached the host")
 		}
-		qualification.checkpoint(t, world.World)
 		world.closes(ctx, t, 0, slices.Concat(tmplApproved, progApproval(tmplChecksRunner), progApproval(tmplChecksRunner)), map[string]string{"source": tmplInstallCanary, "question": question, "reason": reason, "refusal": "your change adds"})
 		qualification.finish(t)
 	})
@@ -363,13 +363,13 @@ func TestE2eUserTmpl6(t *testing.T) {
 		world.ci(ctx, t, repository, pull.Head)
 		world.merge(ctx, t, repository, pull.Number, tmplChecksCleo)
 		world.monday(ctx, t, 3)
+		qualification.checkpoint(t, world.World)
 		world.answer(ctx, t, world.waiting(ctx, t, tmplDeliveryUpdates), sdk.SidecarDecisionApprove)
 		requireTmplDelivery(t, "the mended Monday", world.result(ctx, t, installed, 3), sidecar.ProgramTemplateDeliveryReady, "")
 		row("once CI passes", sidecar.ProgramTemplateCiPassing)
 		if protection, err := world.git.Protection(repository, "main"); err != nil || protection != nil {
 			t.Fatalf("a run set main's rules to %+v: %v", protection, err)
 		}
-		qualification.checkpoint(t, world.World)
 		closing.settings.Privacy.UnshownKindReasons["red"] = "a CI job's log stays on the git host, and her devices show that the job failed"
 		world.closes(ctx, t, 0, slices.Concat(tmplApproved, progApproval(tmplChecksRunner), progApproval(tmplChecksRunner), progApproval(tmplChecksRunner)), map[string]string{"source": tmplInstallCanary, "repository": repository, "finding": "is not checked", "red": "FAIL: TestStore"})
 		qualification.finish(t)
@@ -420,6 +420,7 @@ func TestE2eUserTmpl19Kept(t *testing.T) {
 		merged := world.files(ctx, t, repository)
 		tmplInstallRepair(merged, 20)
 		world.commit(ctx, t, repository, "Merge "+branch, merged)
+		qualification.checkpoint(t, world.World)
 		branch = "ur/guardrails/" + world.monday(ctx, t, 2)
 		again := requireTmplDelivery(t, "the second Monday", world.result(ctx, t, installed, 2), sidecar.ProgramTemplateDeliveryKept, sidecar.ProgramTemplateDeliveryNoHost)
 		if held := world.link.branches(ctx, t, repository); again.Branch != branch || held[branch] != again.Head || len(again.Findings) != 20 {
@@ -431,7 +432,6 @@ func TestE2eUserTmpl19Kept(t *testing.T) {
 		for _, title := range []string{"Install Guardrails 1.0", "Guardrails: 20 fixes"} {
 			world.deliversNever(repository, title)
 		}
-		qualification.checkpoint(t, world.World)
 		world.closes(ctx, t, 0, tmplApproved, map[string]string{"source": tmplInstallCanary, "repository": repository, "finding": "is not checked", "file": "internal/store/part0.go", "title": "Guardrails: 20 fixes"})
 		qualification.finish(t)
 	}, func(link *tmplDeliveryLink) { link.unhosted = repository })

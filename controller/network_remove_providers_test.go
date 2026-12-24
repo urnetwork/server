@@ -291,6 +291,13 @@ func TestNetworkRemoveLastTeamOwnerAnswerShape(t *testing.T) {
 		t.Fatalf("refusal body = %s, want %s", body, want)
 	}
 
+	// where only the IdP keeps the others out, the same code with what helps there
+	throughIdp := networkRemoveLastTeamOwnerError(&model.LastOwnerTeam{NetworkId: teamNetworkId, NetworkName: "synthetic-team", ThroughIdp: true})
+	if throughIdp.Error.Message != networkRemoveLastIdpOwnerMessage || throughIdp.Error.Code != networkRemoveLastTeamOwnerCode ||
+		throughIdp.Error.TeamNetworkId == nil || *throughIdp.Error.TeamNetworkId != teamNetworkId {
+		t.Fatalf("the refusal of the last Owner through the IdP = %+v", throughIdp.Error)
+	}
+
 	for _, message := range []string{
 		networkRemoveStripeFailedMessage,
 		networkRemovePlayFailedMessage,

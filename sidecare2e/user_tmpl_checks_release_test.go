@@ -33,6 +33,7 @@ func TestE2eUserTmpl7Refused(t *testing.T) {
 			t.Fatalf("the release has %v", whole)
 		}
 		request := tmplChecksRequest(t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: "acme/web"})
+		qualification.checkpoint(t, world.World)
 		for _, edit := range []func(check map[string]any){
 			func(check map[string]any) { check["tool"] = "jqwik" },
 			func(check map[string]any) { check["command"] = append(check["command"].([]any), "qlty@1.0") },
@@ -59,7 +60,6 @@ func TestE2eUserTmpl7Refused(t *testing.T) {
 		}
 		world.shows(tmplLaptop, "the app's preview", raw, "acme/web")
 		world.unshown("finding")
-		qualification.checkpoint(t, world.World)
 		world.closes(ctx, t, 0, nil, map[string]string{"source": tmplChecksCanary, "repository": "acme/web", "finding": "noExplicitAny"})
 		qualification.finish(t)
 	})
@@ -119,6 +119,7 @@ func TestE2eUserTmpl9Update(t *testing.T) {
 			}
 		})
 		defer sidecar.SetProgramTemplateReleaseForTest(release, nil)()
+		qualification.checkpoint(t, world.World)
 		moved := world.update(ctx, t, "guardrails", repository)
 		if moved.Program != result.Program {
 			t.Fatalf("the update made another program: %+v", moved)
@@ -126,7 +127,6 @@ func TestE2eUserTmpl9Update(t *testing.T) {
 		if counts := marks(); len(counts) != 1 || counts["staticcheck"] != 1 {
 			t.Fatalf("the marks after golangci-lint changed: %v", counts)
 		}
-		qualification.checkpoint(t, world.World)
 		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, 2), map[string]string{"source": "sleeping for 10 nanoseconds", "repository": repository, "finding": "boolExprSimplify", "mark": "not_useful"})
 		qualification.finish(t)
 	})

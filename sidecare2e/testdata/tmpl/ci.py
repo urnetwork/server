@@ -181,6 +181,9 @@ def pytest(args):
 
 
 def uv():
+    if ARGS == ["sync", "--locked"] and os.path.exists("uv.lock"):
+        # the job installs what the lockfile names before its checks, and only that may fetch
+        sys.exit("error: uv is offline" if os.environ.get("UV_OFFLINE") else 0)
     if ARGS[:2] != ["run", "--locked"] or ARGS[2] != "pytest" or not os.path.exists("uv.lock"):
         sys.exit("error: uv needs its lockfile and a command")
     return pytest(ARGS[3:])

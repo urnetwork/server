@@ -179,7 +179,10 @@ func TestE2eUserSite6(t *testing.T) {
 		sam.requireShut(ctx, t, "burner")
 
 		// his yes opens his mailbox to the page, and nothing else
+		// one of the two admissions Sam gives is taken by api, whose answer to the laptop is lost, and it stands once
+		disturbed := run.Disturb(t, sam.world.World, 0, 2, userLostConfigDelta())
 		sam.admit(ctx, t, "burner", first)
+		disturbed()
 		sam.requireGrant(ctx, t, first.SidecarId)
 		shown := sam.requireLetter(ctx, t, "burner", letter, words)
 		sam.requireSearch(ctx, t, "burner", subject)
@@ -207,7 +210,9 @@ func TestE2eUserSite6(t *testing.T) {
 			t.Errorf("a new page is the device of the last one: %+v", second)
 		}
 		sam.requireShut(ctx, t, "again")
+		disturbed = run.Disturb(t, sam.world.World, 1, 2, userLostConfigDelta())
 		sam.admit(ctx, t, "again", second)
+		disturbed()
 		sam.requireLetter(ctx, t, "again", letter, words)
 		sam.page.Close(ctx, t, "again", true)
 		sam.requireReaped(ctx, t, first.SidecarId, second.SidecarId)

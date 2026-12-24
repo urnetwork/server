@@ -63,6 +63,7 @@ func TestE2eUserTmpl7(t *testing.T) {
 		world.reports.forget()
 		serve(genuine)
 		preview = world.preview(t, "guardrails", web)
+		qualification.checkpoint(t, world.World)
 		again := world.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: web, Again: true}, preview)
 		installed := world.installed(ctx, t, again, "guardrails", web, "ur/guardrails/install", 1)
 		world.merge(ctx, t, web, world.installPull(t, web, installed).Number, tmplChecksDana)
@@ -94,7 +95,6 @@ func TestE2eUserTmpl7(t *testing.T) {
 		if calls := len(world.model.Calls()); calls != 0 {
 			t.Fatalf("the first runs called a model %d times", calls)
 		}
-		qualification.checkpoint(t, world.World)
 		closing.settings.Privacy.UnshownKindReasons["the source"], closing.settings.Privacy.UnshownKindReasons["a finding"] = tmplHostedUnshown, tmplHostedUnshown
 		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, 4), map[string]string{"the source": tmplChecksCanary, "the repository": engine, "a finding": "Unexpected any. Specify"})
 		qualification.finish(t)
@@ -112,7 +112,7 @@ func TestE2eUserTmpl10(t *testing.T) {
 	}
 	withTmplHostedClose(t, closing, "dana-hosted-guard", repositories, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		for i, row := range guarded {
-			if i == len(guarded)/2 {
+			if i == len(guarded)/2 || i == len(guarded)-1 {
 				qualification.checkpoint(t, world.World)
 			}
 			guardTmplRepository(ctx, t, world.tmplChecksWorld, row, func(preview *sidecar.ProgramTemplatePreview) *sidecar.ProgramTemplateResult {
@@ -129,7 +129,6 @@ func TestE2eUserTmpl10(t *testing.T) {
 		if len(installs) != len(guarded) || len(world.git.Pushes()) != 2*len(guarded) || len(world.model.Calls()) != 0 {
 			t.Fatalf("six first runs made the pushes %v of %d, and %d model calls", installs, len(world.git.Pushes()), len(world.model.Calls()))
 		}
-		qualification.checkpoint(t, world.World)
 		closing.settings.Privacy.UnshownKindReasons["the source"], closing.settings.Privacy.UnshownKindReasons["a finding"] = tmplHostedUnshown, tmplHostedUnshown
 		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, len(guarded)), map[string]string{"the source": tmplChecksCanary, "the repository": "acme/engine", "a finding": "This expression contains a magic number"})
 		qualification.finish(t)
@@ -216,6 +215,7 @@ func TestE2eUserTmpl17(t *testing.T) {
 
 		// approved, the update's own pull request asks her on her phone and holds no fix
 		world.reports.forget()
+		qualification.checkpoint(t, world.World)
 		world.allow(ctx, t, card)
 		shown := world.parked(ctx, t, "Open pull request: Changes checks: Guardrails 1.1 in "+tmplInstallApi)
 		// it names each file it changes, as every parked change does (§41.29), and the diff she read before her Update showed the rule
@@ -248,7 +248,6 @@ func TestE2eUserTmpl17(t *testing.T) {
 		if version := dana.version(ctx, t, installed.Program); version.Program.Template.Version != "1.1" || dana.page(t, installed.Program).TemplateUpdate != nil {
 			t.Fatalf("the updated program is at %s", version.Program.Template.Version)
 		}
-		qualification.checkpoint(t, world.World)
 		closing.settings.Privacy.UnshownKindReasons["a finding"] = tmplHostedUnshown
 		world.closes(ctx, t, 0, slices.Concat(tmplApproved, tmplApproved, tmplApproved, progApproval(tmplChecksRunner)),
 			map[string]string{"the repository": tmplInstallApi, "her words": strings.TrimSpace(tmpl17Hers), "a finding": "response body must be closed"})
@@ -291,12 +290,12 @@ func TestE2eUserTmpl18(t *testing.T) {
 		s12SdkResult(ctx, t, "turn the request down", func(callback sdk.SidecarResultCallback) {
 			world.phone.app.GetApprovals().Decide(shown.ApprovalId, sdk.SidecarDecisionDeny, callback)
 		})
+		qualification.checkpoint(t, world.World)
 		tmpl18Agent(ctx, t, dana)
 		if len(world.git.Pushes()) != pushes || len(tmplChecksPulls(t, world.tmplChecksWorld, web)) != 0 {
 			t.Fatalf("a request Dana turned down reached %s", web)
 		}
 		closing.Effects().Refused(tmplDelivery, web+": Install Guardrails 1.0")
-		qualification.checkpoint(t, world.World)
 		const words = "Sam's own words"
 		closing.settings.Privacy.UnshownKindReasons[words] = "a program's page shows whose it is, and the words stand in its signed definition"
 		tmplRecord(closing, "Sam's vault", sam.vault, nil, nil, sam.writer)

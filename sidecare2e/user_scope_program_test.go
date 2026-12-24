@@ -582,7 +582,7 @@ func (self *scope10Desk) store(t testing.TB) *sidecar.ProgramStore {
 // The newest version of each of the person's programs, once what the desk saved is pushed.
 func (self *scope10Desk) versions(ctx context.Context, t testing.TB) []*sidecar.ProgramVersion {
 	t.Helper()
-	if err := flushAttachRecord(ctx, self.writer); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	versions, err := self.store(t).List(ctx)
@@ -595,7 +595,7 @@ func (self *scope10Desk) versions(ctx context.Context, t testing.TB) []*sidecar.
 // The newest version of one program, once what the desk saved is pushed.
 func (self *scope10Desk) version(ctx context.Context, t testing.TB, id sidecar.Id) *sidecar.ProgramVersion {
 	t.Helper()
-	if err := flushAttachRecord(ctx, self.writer); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	version, err := self.store(t).Get(ctx, id)
@@ -608,7 +608,7 @@ func (self *scope10Desk) version(ctx context.Context, t testing.TB, id sidecar.I
 // How many entries of each kind the person's vault holds.
 func (self *scope10Desk) kinds(ctx context.Context, t testing.TB) map[sidecar.RecordKind]int {
 	t.Helper()
-	if err := flushAttachRecord(ctx, self.writer); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.writer.Reader().Sync(ctx, self.vault); err != nil {
@@ -785,7 +785,7 @@ func (self *scope10Desk) share(ctx context.Context, t testing.TB, shares *progra
 	if shared := userReviewJson[sidecar.ProgramShareResult](t, raw, err); shared.State != sidecar.ProgramShareStateShared || shared.Link != review.Link {
 		t.Fatalf("the approved share: %+v", shared)
 	}
-	if err := flushAttachRecord(ctx, self.writer); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	shares.origin, shares.page = "https://"+host, "/"+path
