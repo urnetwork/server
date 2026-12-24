@@ -150,6 +150,9 @@ func TestBlockVerifierHoldsItsTwoKeySetsAndRefusesAThird(t *testing.T) {
 // that lists no set gives a verifier that holds none.
 func TestBlockVerifierDropsASetPastItsNotAfter(t *testing.T) {
 	home := t.TempDir()
+	// the verifier reads this host's clock once it serves, so the sets' ends lie around its start
+	start := time.Now().UTC().Truncate(time.Second)
+	retiringAt := start.Add(24 * time.Hour)
 	kept := writeThrowawayKeySet(t, home, "kept")
 	retiring := writeThrowawayKeySet(t, home, "retiring")
 	// the retired set's directory is gone: a set past its not_after needs none
@@ -157,12 +160,12 @@ func TestBlockVerifierDropsASetPastItsNotAfter(t *testing.T) {
 	retired := hex.EncodeToString(retiredId[:])
 	config, err := smtpedgeservice.LoadSmtpEdgeConfig([]byte(testProofKeysConfig+"proof_key_sets:\n"+
 		"  - {id: "+kept+", directory: smtpproof-keys/kept}\n"+
-		"  - {id: "+retiring+", directory: smtpproof-keys/retiring, not_after: 2026-12-01T00:00:00Z}\n"+
-		"  - {id: "+retired+", directory: smtpproof-keys/removed, not_after: 2026-11-01T00:00:00Z}\n"), 0)
+		"  - {id: "+retiring+", directory: smtpproof-keys/retiring, not_after: "+retiringAt.Format(time.RFC3339)+"}\n"+
+		"  - {id: "+retired+", directory: smtpproof-keys/removed, not_after: "+start.Add(-24*time.Hour).Format(time.RFC3339)+"}\n"), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := NewProofVerifier(config, home, time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC))
+	verifier, err := NewProofVerifier(config, home, start)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +179,7 @@ func TestBlockVerifierDropsASetPastItsNotAfter(t *testing.T) {
 		}
 	}
 	// a block started after the retiring set's not_after holds the kept set alone
-	later, err := NewProofVerifier(config, home, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	later, err := NewProofVerifier(config, home, retiringAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +191,7 @@ func TestBlockVerifierDropsASetPastItsNotAfter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	empty, err := NewProofVerifier(none, home, time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC))
+	empty, err := NewProofVerifier(none, home, start)
 	if err != nil || empty == nil {
 		t.Fatalf("a file with no proof_key_sets: %v", err)
 	}
