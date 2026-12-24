@@ -759,6 +759,12 @@ tables:
       share_id: api-9
       target_table: api-9
       target_table_version: api-9
+  # a sign-in wallet's double key, which its network registered at its sign-up (DESIGN-MCP §51.5)
+  network_user_auth_wallet:
+    group: MG6
+    existing: true
+    columns:
+      double_public_key: api-1
   transfer_balance:
     group: MG6
     existing: true

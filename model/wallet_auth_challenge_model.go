@@ -91,8 +91,13 @@ type WalletAuthChallengeResult struct {
 	ExpiresIn       int64  `json:"expires_in"`
 	MessageTemplate string `json:"message_template"`
 	// the operator the challenge is bound to; empty for an unbound challenge
-	Operator string                          `json:"operator,omitempty"`
-	Error    *WalletAuthChallengeResultError `json:"error,omitempty"`
+	Operator string `json:"operator,omitempty"`
+	// this server registers a wallet's double key and asks for its signature
+	// from then on (wallet_auth_double_key.go). ur signs no agent up without
+	// it: a server that does not know the field would drop the key it is sent
+	// and leave the network on the wallet's signature alone.
+	DoubleKey bool                            `json:"double_key,omitempty"`
+	Error     *WalletAuthChallengeResultError `json:"error,omitempty"`
 }
 
 type WalletAuthChallengeResultError struct {
@@ -293,6 +298,7 @@ func CreateWalletAuthChallenge(
 		ExpiresIn:       int64(WalletAuthChallengeLifetime / time.Second),
 		MessageTemplate: message,
 		Operator:        operator,
+		DoubleKey:       server.SidecarWalletDoubleKeyLinked(),
 	}
 }
 
@@ -333,6 +339,9 @@ type UseWalletAuthChallengeArgs struct {
 	PublicKey  string
 	Message    string
 	Signature  string
+	// WalletAuthArgs' pair, empty for a request that sends none
+	DoublePublicKey string
+	DoubleSignature string
 }
 
 type UseWalletAuthChallengeResult struct {
@@ -344,7 +353,10 @@ type UseWalletAuthChallengeResult struct {
 	// which text) was signed, only that it was not this address over this
 	// message.
 	SignatureMismatch bool
-	Error             *WalletAuthChallengeResultError
+	// the double key whose signature verified beside the wallet's, nil for a
+	// request that sent none. Set only when Valid.
+	DoublePublicKey []byte
+	Error           *WalletAuthChallengeResultError
 }
 
 // The stable `error.code` of a wallet sign-in, network create or add-auth
@@ -457,6 +469,16 @@ func UseWalletAuthChallenge(
 		}, nil
 	}
 
+	// asked only once the wallet's own signature verified, so nobody else
+	// learns from the answer what the wallet's network holds
+	doublePublicKey, err := verifyWalletDoubleSignature(args.PublicKey, args.Message, args.DoublePublicKey, args.DoubleSignature)
+	if err != nil {
+		return &UseWalletAuthChallengeResult{
+			Valid: false,
+			Error: &WalletAuthChallengeResultError{Message: err.Error()},
+		}, nil
+	}
+
 	// a challenge another operator issued, or one naming none once those end,
 	// never signs in here, even if this server holds a challenge of that value
 	if err := checkWalletAuthChallengeOperator(challengeValue, walletAuthOperatorDomain(), now); err != nil {
@@ -471,6 +493,7 @@ func UseWalletAuthChallenge(
 	var createTime time.Time
 	var issuedWalletAddress *string
 	var issuedBlockchain string
+	var doubleKeyErr error
 	server.Tx(ctx, func(tx server.PgTx) {
 		result, dbErr := tx.Query(
 			ctx,
@@ -549,6 +572,10 @@ func UseWalletAuthChallenge(
 			args.PublicKey,
 			blockchain,
 		))
+
+		// the wallet's own signature is not enough where its network
+		// registered a double key. The challenge is spent either way.
+		doubleKeyErr = checkWalletDoubleKeyInTx(ctx, tx, args.PublicKey, doublePublicKey)
 	})
 
 	if err != nil {
@@ -565,7 +592,14 @@ func UseWalletAuthChallenge(
 		}, nil
 	}
 
-	return &UseWalletAuthChallengeResult{Valid: true}, nil
+	if doubleKeyErr != nil {
+		return &UseWalletAuthChallengeResult{
+			Valid: false,
+			Error: &WalletAuthChallengeResultError{Message: doubleKeyErr.Error()},
+		}, nil
+	}
+
+	return &UseWalletAuthChallengeResult{Valid: true, DoublePublicKey: doublePublicKey}, nil
 }
 
 // Removes the wallet challenge attempts made before minTime. An attempt is

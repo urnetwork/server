@@ -54,6 +54,7 @@ const (
 	sidecarInviteJoinMigrationId              = "sidecar_invite_join"
 	sidecarTeamSeatMigrationId                = "sidecar_team_seat"
 	sidecarMemberInviteMigrationId            = "sidecar_member_invite"
+	sidecarWalletDoubleKeyMigrationId         = "sidecar_wallet_double_key"
 )
 
 // RegisteredMigrationCount counts the release migrations, including promoted
@@ -90,6 +91,7 @@ var (
 	sidecarInviteJoinLinked              = sidecarGroupLinked(sidecarInviteJoinMigrationId)
 	sidecarTeamSeatLinked                = sidecarGroupLinked(sidecarTeamSeatMigrationId)
 	sidecarMemberInviteLinked            = sidecarGroupLinked(sidecarMemberInviteMigrationId)
+	sidecarWalletDoubleKeyLinked         = sidecarGroupLinked(sidecarWalletDoubleKeyMigrationId)
 )
 
 // Whether this binary links MG0, §7's P0: network_client_owner, and the altered
@@ -267,4 +269,10 @@ func sidecarPendingAllowed(env string, testBinary bool) bool {
 // member accepted (§7.5).
 func SidecarInviteJoinLinked() bool {
 	return SidecarMg6Linked() && sidecarInviteJoinLinked() && sidecarMemberInviteLinked()
+}
+
+// Whether a sign-in wallet's row can hold the double key its network registered (DESIGN-MCP §51.5). Nothing may read or
+// write the column while it is false, and api then refuses a sign-up that sends one, so none believes it holds one.
+func SidecarWalletDoubleKeyLinked() bool {
+	return sidecarWalletDoubleKeyLinked()
 }

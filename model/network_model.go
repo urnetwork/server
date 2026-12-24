@@ -758,6 +758,10 @@ func networkCreateWithSeedphraseSettings(
 			PublicKey:  networkCreate.WalletAuth.PublicKey,
 			Message:    networkCreate.WalletAuth.Message,
 			Signature:  networkCreate.WalletAuth.Signature,
+			// both signatures are checked before anything is created, and the
+			// wallet's row keeps the double key (wallet_auth_double_key.go)
+			DoublePublicKey: networkCreate.WalletAuth.DoublePublicKey,
+			DoubleSignature: networkCreate.WalletAuth.DoubleSignature,
 		}, clientSession.Ctx)
 		if err != nil {
 			return nil, err
@@ -1009,6 +1013,8 @@ func networkCreateWalletAuth(
 					Blockchain: networkCreate.WalletAuth.Blockchain,
 					Message:    networkCreate.WalletAuth.Message,
 					Signature:  networkCreate.WalletAuth.Signature,
+					// verified above, by validateWalletAuth
+					DoublePublicKey: networkCreate.WalletAuth.DoublePublicKey,
 				},
 				UserId: createdUserId,
 			},

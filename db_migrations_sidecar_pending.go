@@ -59,6 +59,7 @@ func sidecarPendingMigrations() []any {
 		sidecarInviteJoinMigrations(),
 		sidecarTeamSeatMigrations(),
 		sidecarMemberInviteMigrations(),
+		sidecarWalletDoubleKeyMigrations(),
 	)
 }
 
@@ -2683,5 +2684,18 @@ func sidecarMemberInviteMigrations() []any {
 			ALTER TABLE network_member ADD COLUMN invite_id uuid NULL
 		`),
 		newCodeMigration(sidecarMemberInviteMigrationId, func(ctx context.Context) {}),
+	}
+}
+
+// The double key a wallet's network registered at its sign-up (DESIGN-MCP §51.5; CO-148, owner decision 821): 1,984
+// bytes, whose signature api asks for beside the wallet's own at every way in by that wallet. Null for a wallet that
+// registered none, as every row written before the column did.
+func sidecarWalletDoubleKeyMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_user_auth_wallet ADD COLUMN double_public_key bytea NULL
+		`),
+		newCodeMigration(sidecarWalletDoubleKeyMigrationId, func(ctx context.Context) {}),
 	}
 }
