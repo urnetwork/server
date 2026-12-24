@@ -153,17 +153,27 @@ func (self *featLostPhone) expectExportKept(t testing.TB) {
 // Stops the job that gives a repo's names their new tokens before its first name, in the store an app of this process
 // holds, until the answered call lets it go on. reached closes once the job stands there: the repo's head then lists
 // both places its names stand in.
-func holdFeatNamesMove(t testing.TB, repoId sidecar.Id) (reached <-chan struct{}, release func()) {
+func holdFeatNamesMove(t testing.TB, repoId sidecar.Id) (reached <-chan struct{}, release func(), trace func() string) {
 	t.Helper()
 	stands, let := make(chan struct{}), make(chan struct{})
 	stand, letOnce := sync.OnceFunc(func() { close(stands) }), sync.OnceFunc(func() { close(let) })
+	begun, steps := time.Now(), []string{}
+	var stepsLock sync.Mutex
 	sidecar.SetTestHooks(&sidecar.TestHooks{Barrier: func(name string, key string) {
-		if name != evsservice.BarrierEntryReadBefore || !strings.HasPrefix(key, sidecar.EvsKeyId(repoId)+":") {
+		if !strings.HasPrefix(key, sidecar.EvsKeyId(repoId)+":") {
 			return
 		}
 		// a save and a read take the same entries, on goroutines of their own
 		stack := make([]byte, 16<<10)
 		if !strings.Contains(string(stack[:runtime.Stack(stack, false)]), "evsservice.(*copyRun)") {
+			return
+		}
+		func() {
+			stepsLock.Lock()
+			defer stepsLock.Unlock()
+			steps = append(steps, fmt.Sprintf("%dms %s", time.Since(begun).Milliseconds(), name))
+		}()
+		if name != evsservice.BarrierEntryReadBefore {
 			return
 		}
 		stand()
@@ -173,7 +183,11 @@ func holdFeatNamesMove(t testing.TB, repoId sidecar.Id) (reached <-chan struct{}
 		letOnce()
 		sidecar.SetTestHooks(nil)
 	})
-	return stands, letOnce
+	return stands, letOnce, func() string {
+		stepsLock.Lock()
+		defer stepsLock.Unlock()
+		return fmt.Sprintf("%dms now\n%s", time.Since(begun).Milliseconds(), strings.Join(steps, "\n"))
+	}
 }
 
 // Reads a file of repo whole. A read that gives nothing for featReadStep ends, and its error holds where it stood.
@@ -311,7 +325,7 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 		loss.awaitNames(ctx, t, fresh.app, meanwhile)
 		third := privacy.Capture.CanaryText("the note after the loss") + "\n"
 		notesId := sidecar.Id(notes.repoId.Bytes())
-		reached, release := holdFeatNamesMove(t, notesId)
+		reached, release, trace := holdFeatNamesMove(t, notesId)
 		removeUserHomeDevice(ctx, t, fresh.app, *held.HolderId)
 		save(fresh.app, notes, third)
 		status := func(ctx context.Context) (*sidecar.EvsPathEpochStatus, error) {
@@ -362,10 +376,14 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 			}
 			return nil
 		}); err != nil {
+			atEnd := trace()
 			later := t.TempDir()
 			words, _ := exportUserHome6InApp(ctx, t, fresh.app, later)
-			t.Fatalf("the notes' names don't stand in one place again: %v\nan export says %s and holds %v\n%s", err, words,
-				exportedHead(later).GetPathEpoch(), userVariantStacks("evsservice.(*copyRun)", "evsservice.RunPathEpochCopy"))
+			held := exportedHead(later).GetPathEpoch()
+			readErr := featReadOrStacks(ctx, fresh.app.Core().EvsClient().Repo(notesId), &sidecar.EvsReadArgs{Path: "note.txt", Fresh: true})
+			now, statusErr := status(ctx)
+			t.Fatalf("the notes' names don't stand in one place again: %v\nthe job's steps %s\nan export says %s and holds %v\nafter it %+v, %v, %v\nthe job's steps %s", err,
+				atEnd, words, held, now, readErr, statusErr, trace())
 		}
 		reopen()
 		if !bytes.Equal(inUse(), held.GenesisSha256) {
