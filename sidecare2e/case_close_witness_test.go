@@ -58,8 +58,12 @@ func (self *caseNetwork) revocationCount() int {
 }
 
 // States what a relay may have carried between the devices of each hosted network of which the case said nothing itself,
-// once the case has done all it does, and has it read by the pair as the world closes.
+// once the case has done all it does, and has it read by the pair as the world closes. A case that leaves money out has
+// no ledger to state it on.
 func (self *caseClose) stateWitnessed() {
+	if self.LeftOut(sidecartest.CaseCheckMoney) {
+		return
+	}
 	witnessed := func() []*caseWitnessed {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
