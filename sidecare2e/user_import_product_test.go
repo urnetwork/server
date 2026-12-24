@@ -135,8 +135,8 @@ func (self *userImportRoomWorld) requireSnapshot(ctx context.Context, t testing.
 	}
 }
 
-// IMP-4: setup in four phases, each with its log on the import's page. The setup's 20 minutes are held by
-// TestProgramImportSetupFailedPage in sidecar, since no case may take that long.
+// IMP-4: setup in four phases, each with its log on the import's page, in the minutes Dana signs for it. That a setup ends
+// at its minutes, 20 or her own, is held by TestProgramImportSetupPastItsLimit in sidecar, since no case may take that long.
 func TestE2eUserImp4(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-4")
 	settings := defaultUserImportRoomWorldSettings()
@@ -154,10 +154,31 @@ func TestE2eUserImp4(t *testing.T) {
 		}
 		probe, hook, stack := world.pack(t, computetest.FakePackProbe), world.pack(t, computetest.FakePackHook), world.pack(t, computetest.FakePackStack)
 
+		// the setup's minutes are one of the review's values, 20 where she names none and 20 to 60 at most
+		for _, minutes := range []string{"19", "61"} {
+			if output, errorOutput, err := world.desk.run(ctx, "import", probe.Repo, "--dry-run", "--setup-minutes", minutes); err == nil {
+				t.Errorf("a review with a setup of %s minutes:\n%s%s", minutes, output, errorOutput)
+			}
+		}
+		if review := world.review(ctx, t, probe.Repo, "--harness", "claude"); review.Reference.Fields.SetupMinutes != 20 {
+			t.Errorf("the review's setup has %d minutes", review.Reference.Fields.SetupMinutes)
+		}
+		// a setup that needs longer gets it on the review, and she signs it with the other values
+		const setupMinutes = 45
+		slow := []string{"--harness", "claude", "--on", "setup", "--setup-minutes", fmt.Sprint(setupMinutes)}
+		requireUserImportLines(t, world.desk.mustRun(ctx, append([]string{"import", probe.Repo, "--dry-run"}, slow...)...),
+			fmt.Sprintf("Setup at most %d minutes", setupMinutes))
+
 		// 1. the page shows each phase with its log
-		room := world.getWithFault(ctx, t, qualification, probe.Name, probe.Repo, "--harness", "claude", "--on", "setup")
-		world.takeCards(t, userImportAction)
+		room := world.getWithFault(ctx, t, qualification, probe.Name, probe.Repo, slow...)
+		card := world.takeCards(t, userImportAction)[0]
+		if line := fmt.Sprintf("sealed_detail.import.setup_minutes: %d\n", setupMinutes); !strings.Contains(card.Text, line) {
+			t.Errorf("Get's card does not say %q:\n%s", line, card.Text)
+		}
 		page := world.installed(t, probe.Name)
+		if minutes := page.Reference.Fields.SetupMinutes; minutes != setupMinutes {
+			t.Errorf("the import's page has a setup of %d minutes", minutes)
+		}
 		phases, log := userImportSetupLog(page)
 		if page.Phase != "ready" || !slices.Equal(phases, []string{"fetch", "setup", "install", "snapshot"}) {
 			t.Fatalf("the import's page reads %s, with the phases %q:\n%s", page.Phase, phases, log)

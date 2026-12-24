@@ -568,8 +568,14 @@ func TestE2eUserTier10(t *testing.T) {
 			t.Fatalf("a mail enclave's month does not renew: %+v", month)
 		}
 		home.requireAvailable("at setup", 6*computeLedgerCredit-tierMonthNanoUsd)
-		laptop := home.device.Sidecar().Identity().SidecarId.String()
-		output, err := home.confirm(ctx, " Save this keeper setting? [y/N] ", "Next start defaults to reserve 30 days. No machine starts now.",
+		laptop, phone := home.device.Sidecar().Identity().SidecarId.String(), home.phone.Sidecar().Identity().SidecarId.String()
+		// Her phone isn't known to be always on, so it is refused before she is asked, with what would make it the keeper.
+		if text, err := home.laptop.ur(ctx, "enclave", "keeper", name, phone); err == nil || strings.Contains(text, "Save this keeper setting?") ||
+			!strings.Contains(err.Error(), "that device can't keep the enclave. Nothing here shows that the device is always on.") {
+			t.Fatalf("ur enclave keeper took the phone: %v\n%s", err, text)
+		}
+		output, err := home.confirm(ctx, " Save this keeper setting? [y/N] ",
+			"A month costs $4.32. Existing commitment $4.32, unchanged. Next start defaults to reserve 30 days. No machine starts now.",
 			"enclave", "keeper", name, laptop)
 		if err != nil || !strings.Contains(output, "keeper setting saved for enclave "+enclaveId.String()) {
 			t.Fatalf("ur enclave keeper: %v\n%s", err, output)

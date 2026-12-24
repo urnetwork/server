@@ -1043,6 +1043,11 @@ func TestE2eUserHome3TwoClaimants(t *testing.T) {
 			store.plugIn(ctx, t)
 			run.AddFaults(1)
 		}
+		// each time it came back on, a device may still have been at a handshake that its last run began
+		if err := closing.Surprises().Expect("the NAS that has just started refuses the end of a handshake its last run began", sidecartest.CaseSurpriseError,
+			`\[tls\]`+world.Nas.Binding.ClientId.String()+` (server|client) c=(true|false) `+caseRedisId+` completeHandshake failed: local error: tls: bad record MAC$`, 0, 3); err != nil {
+			t.Fatal(err)
+		}
 		store.delivered(ctx, t)
 		store.awaitRead(ctx, t, world.Laptop, home3PhoneList, text)
 		for name, status := range map[string]*sdk.SidecarStorageStatus{
