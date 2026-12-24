@@ -58,7 +58,11 @@ func TestE2eUserRec2HostedRelayCrash(t *testing.T) {
 
 // Dana approves the original draft on her phone and declines the changed draft.
 func TestE2eUserRec2HostedMailApproval(t *testing.T) {
-	testUserRecordApproval(t, false, nil)
+	stock := readUserRecordApprovalStock(t)
+	if stock != nil {
+		t.Cleanup(func() { stock.report(t) })
+	}
+	testUserRecordApproval(t, false, stock)
 }
 
 type userRecordApprovalCheckpoint string

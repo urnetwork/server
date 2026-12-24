@@ -29,10 +29,7 @@ type tier12Price struct {
 // network's indexer with it, and its count of members and groups is sidecar's
 // TestEnclaveIndexerQuoteCountsTheMailboxes.
 func TestE2eUserTier12Setup(t *testing.T) {
-	reportUserCase(t, "TIER-12", "default")
-	qualification := readTierDeskRun(t, "TIER-12", "default", 0)
-	qualification.part = true
-	runTierDeskAs(t, qualification, nil, func(ctx context.Context, world *tierDesk) {
+	runTierDeskAs(t, readTierDeskRun(t, "TIER-12", "default", 0), nil, func(ctx context.Context, world *tierDesk) {
 		t := world.t
 		defer controller.Testing_UseComputeTierProviders(t, computeservice.ComputeProviderIdCathedral)()
 		world.priceTierShapes(ctx, map[string]int64{"cpu-1": tier11SellerHour, "cpu-2s": 2 * tier11SellerHour})

@@ -19,7 +19,7 @@ import (
 // all the same reads nothing of it: each act on it and each sign-in to it, through his app, his daemon or his laptop
 // itself, is refused as a stack nobody made, before a browser opens.
 func TestE2eUserEnc5Member(t *testing.T) {
-	runUserEnc5(t, "TestE2eUserEnc5Member", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock) {
+	runUserEnc5(t, "ENC-5 member", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock) {
 		sam, tara := newUserEnc5Clouds(world, space), newUserEnc5Clouds(world, space)
 		sam.stock, tara.stock = stock, stock
 		settings := DefaultWorldTeamSettings()

@@ -113,7 +113,7 @@ func (self *userParStock) report(t testing.TB) {
 		t.Fatalf("%s completed=%t with %d store outages, want %d", self.name, self.completed, self.cuts, wantCuts)
 	}
 	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":%q,"seed":%q,"chaos":%t,"faults":%d}`,
-		self.name, self.variant, strconv.FormatUint(self.seed, 10), self.chaos, self.cuts)
+		userCaseOf(self.name), self.variant, strconv.FormatUint(self.seed, 10), self.chaos, self.cuts)
 }
 
 // What one case needs of its desk.

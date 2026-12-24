@@ -365,6 +365,7 @@ const userEncSshGrant = `{"src": ["autogroup:member"], "dst": ["autogroup:self"]
 // A run in Dana's enclave reads her letter, and gets no shell after it. Another builds there, and may not read the letter.
 // Mail comes with a policy document, so her phone reaches the enclave's agents only once a rule of it says so.
 func TestE2eUserEnc3Mailbox(t *testing.T) {
+	qualification := newUserVariantRun(t, "ENC-3", "default")
 	settings := newUserEncSettings("dana-enc3-mailbox")
 	closing := newCaseClose(t, "ENC-3", nil)
 	settings.ConfigureWorld = closing.join
@@ -438,6 +439,7 @@ func TestE2eUserEnc3Mailbox(t *testing.T) {
 			t.Errorf("the run that read Dana's letter used the shell: %s, and then said %q", shell.text, turn.answer)
 		}
 
+		userEncRestartVaults(t, world.World, qualification)
 		const build, built = "Build it, and see what Bo wrote.", "It is built. I may not read your mail."
 		builder := phone.launch(ctx, t, "builder")
 		think(userToolPlanned(t,
@@ -459,11 +461,13 @@ func TestE2eUserEnc3Mailbox(t *testing.T) {
 		phone.check(t)
 		userEncShowed(closing, "phone", "the letter the enclave's agent read", shown.text, map[string]string{"letter": "borage canary"})
 		world.finishClose(ctx, t, closing, room)
+		qualification.Complete()
 	})
 }
 
 // Dana's enclave holds her mailbox as her other devices do, and at its stop the mailbox moves to keys it never holds.
 func TestE2eUserEnc3MailboxKeys(t *testing.T) {
+	qualification := newUserVariantRun(t, "ENC-3", "default")
 	settings := newUserEncSettings("dana-enc3-mail")
 	closing := newCaseClose(t, "ENC-3", nil)
 	settings.ConfigureWorld = closing.join
@@ -507,11 +511,13 @@ func TestE2eUserEnc3MailboxKeys(t *testing.T) {
 		if found := room.holding(t, "borage canary", world.mail.mailbox.Address); len(found) != 0 {
 			t.Errorf("Dana's letter stands in the container's %q", found)
 		}
+		userEncRestartVaults(t, world.World, qualification)
 		world.requireStopTakesKeys(ctx, t, name, room, map[string]sidecar.Id{"mailbox": world.mail.mailbox.MailboxId}, func() {
 			world.mail.deliver(ctx, t, &userToolLetter{From: "bo@tailor.example", Subject: "The hem", Body: "The hem is ready."})
 		})
 		userEncShowed(closing, "the enclave", "the letter", shown, map[string]string{"letter": "borage canary"})
 		world.finishClose(ctx, t, closing, room)
+		qualification.Complete()
 	})
 }
 
