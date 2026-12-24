@@ -1066,6 +1066,9 @@ func (self *networkDomains) settle(ctx context.Context, examined *NetworkDomain,
 				now,
 			))
 			if current.FailTime == nil {
+				// the team's row orders this with the removal of the domain still found and with a rule being set:
+				// the later of the two reads what the earlier left, so one of them tells
+				lockNetworkSsoRuleInTx(ctx, tx, current.NetworkId)
 				oweSsoRouteFailingInTx(ctx, tx, current.NetworkId, now)
 			}
 		}

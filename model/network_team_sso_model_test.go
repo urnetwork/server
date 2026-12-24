@@ -329,6 +329,61 @@ func TestSsoRequiredTellsWhenOnlyFailingDomainsAreLeft(t *testing.T) {
 	})
 }
 
+// A domain's first failed check that crosses the removal of the one still found, or the setting of the rule, waits for
+// it: read apart, each would find the other's domain or no rule yet, and nobody would hear that the rule is about to end.
+func TestSsoRequiredTellsWhenAFirstFailedCheckCrossesAChange(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		for _, removal := range []bool{true, false} {
+			ctx := t.Context()
+			domains := newTestDomains()
+			networkId, ownerSession, idpId := newTestVerifiedDomain(t, ctx, domains, "team.example")
+			testSsoRequiredLink(ctx, idpId, ownerSession.ByJwt.UserId)
+			failing, want := "team.example", []string{SecurityNetworkAuthoritySsoRequired, SecurityNetworkAuthoritySsoDomainFailing}
+			if removal {
+				failing = "second.example"
+				testSsoRequiredDomain(ctx, networkId, failing, domains.nowTime())
+				teams := testScimTokenTeams()
+				if result, err := teams.setSsoRequired(&NetworkSsoRequiredArgs{Required: true}, ownerSession); err != nil || result.Error != nil {
+					t.Fatalf("require the IdP: %v %+v", err, result)
+				}
+			}
+			var examined *NetworkDomain
+			server.Db(ctx, func(conn server.PgConn) {
+				examined = getNetworkDomainWithQuery(ctx, conn, networkId, failing, false)
+			})
+			settled := make(chan any, 1)
+			server.Tx(ctx, func(tx server.PgTx) {
+				var holderPid int
+				server.Raise(tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&holderPid))
+				if removal {
+					// as remove does it
+					lockNetworkSsoRuleInTx(ctx, tx, networkId)
+					server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_domain WHERE network_id = $1 AND domain = 'team.example'`, networkId))
+					oweSsoRouteFailingInTx(ctx, tx, networkId, domains.nowTime())
+				} else if result := setNetworkSsoRequiredInTx(ownerSession, tx, true, domains.nowTime()); !result.Changed {
+					t.Errorf("require the IdP: %+v", result)
+				}
+				go func() {
+					settled <- server.HandleError(func() { domains.settle(ctx, examined, domains.nowTime(), false) })
+				}()
+				server.Db(ctx, func(conn server.PgConn) {
+					for waits := false; !waits && len(settled) == 0; {
+						server.Raise(conn.QueryRow(
+							ctx,
+							`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))`,
+							holderPid,
+						).Scan(&waits))
+					}
+				})
+			}, server.TxReadCommitted, server.OptNoRetry())
+			if err := <-settled; err != nil {
+				t.Fatal(err)
+			}
+			connect.AssertEqual(t, testSsoRequiredNotices(t, ctx, networkId), want)
+		}
+	})
+}
+
 // The record of a team's one domain is deleted while the team requires its IdP. Owners hear of it at the first failed
 // check, once; at the drop the rule ends with it, by the system, and the converted Owner, whose last IdP sign-in is 8
 // days old, signs in with its password again. Until the repair the team refused every sign-in from then on, for good.
