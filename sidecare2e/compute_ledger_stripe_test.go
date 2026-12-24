@@ -327,18 +327,24 @@ func (self *computeLedgerStripeFixture) pay(ctx context.Context, buyer *sidecar.
 // Pays the session a Checkout url opens, as its browser page does, and
 // delivers its signed events.
 func (self *computeLedgerStripeFixture) payCheckoutUrl(ctx context.Context, checkoutUrl, cardLabel string) (string, error) {
-	sessionId, ok := strings.CutPrefix(checkoutUrl, self.checkoutUrlBase)
+	return payComputeStripeCheckout(ctx, self.stripe, self.checkoutUrlBase, checkoutUrl, cardLabel)
+}
+
+// Pays the session checkoutUrl opens on stripe, whose page's address starts with checkoutUrlBase, and delivers its
+// signed events.
+func payComputeStripeCheckout(ctx context.Context, stripe *computetest.FakeStripe, checkoutUrlBase, checkoutUrl, cardLabel string) (string, error) {
+	sessionId, ok := strings.CutPrefix(checkoutUrl, checkoutUrlBase)
 	if !ok || sessionId == "" {
 		return "", errors.New("checkout returned no session in the synthetic store")
 	}
-	intentId, err := self.stripe.CompleteCheckout(sessionId, &computetest.FakeStripeCard{Label: cardLabel})
+	intentId, err := stripe.CompleteCheckout(sessionId, &computetest.FakeStripeCard{Label: cardLabel})
 	if err != nil {
 		return "", err
 	}
 	for _, event := range []struct{ kind, objectId string }{
 		{"payment_intent.amount_capturable_updated", intentId}, {"payment_intent.succeeded", intentId}, {"checkout.session.completed", sessionId},
 	} {
-		if err := self.deliverStripeObject(ctx, event.kind, event.objectId); err != nil {
+		if err := deliverComputeStripeObject(ctx, stripe, event.kind, event.objectId); err != nil {
 			return "", err
 		}
 	}
@@ -346,8 +352,13 @@ func (self *computeLedgerStripeFixture) payCheckoutUrl(ctx context.Context, chec
 }
 
 func (self *computeLedgerStripeFixture) deliverStripeObject(ctx context.Context, kind, objectId string) error {
+	return deliverComputeStripeObject(ctx, self.stripe, kind, objectId)
+}
+
+// Delivers stripe's one event of kind about objectId, twice as the processor may.
+func deliverComputeStripeObject(ctx context.Context, stripe *computetest.FakeStripe, kind, objectId string) error {
 	eventId := ""
-	for _, event := range self.stripe.Events().All() {
+	for _, event := range stripe.Events().All() {
 		if event.Type != kind {
 			continue
 		}
@@ -369,7 +380,7 @@ func (self *computeLedgerStripeFixture) deliverStripeObject(ctx context.Context,
 		return fmt.Errorf("the Stripe fake did not emit %s for the requested object", kind)
 	}
 	for range 2 {
-		if status, err := self.stripe.Events().Deliver(ctx, eventId); err != nil || status != http.StatusOK {
+		if status, err := stripe.Events().Deliver(ctx, eventId); err != nil || status != http.StatusOK {
 			return fmt.Errorf("deliver Stripe %s: HTTP %d, %v", kind, status, err)
 		}
 	}
