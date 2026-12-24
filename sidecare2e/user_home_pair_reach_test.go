@@ -269,7 +269,9 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 		device.manage(ctx, t, agentId)
 		if run.Chaos {
 			// the phone loses its network and gets it back while Sam has the bot open there
-			world.Ingress.SetOffline(userVariantPhone, true)
+			if world.Ingress.SetOffline(userVariantPhone, true) == 0 {
+				t.Fatal("the phone had no connection for the cut to end")
+			}
 			world.Ingress.SetOffline(userVariantPhone, false)
 			awaitHome2Reach(ctx, t, islands, "the phone reaches the laptop's bot after its network came back", reached)
 			run.AddFaults(1)
