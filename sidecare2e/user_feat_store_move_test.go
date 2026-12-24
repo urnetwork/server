@@ -266,7 +266,10 @@ func logFeatMoveStacks(t testing.TB, native *userVariantNative) {
 	}
 	kept, _ := os.ReadFile(native.profile.log)
 	for _, stack := range strings.Split(string(kept), "\n\n") {
-		if strings.HasPrefix(stack, "goroutine ") && (strings.Contains(stack, "storageMigrationRun") || strings.Contains(stack, "evsservice")) {
+		if strings.HasPrefix(stack, "goroutine ") && slices.ContainsFunc([]string{
+			// the run, the job around it, which may wait once the run has ended, and the calls that ask after either
+			"storageMigrationRun", "StorageMigrationJobs", "StorageMigrationEngine", "StorageChanged", "reconcile", "daemonStorage", "takeQueueLeft", "evsservice",
+		}, func(name string) bool { return strings.Contains(stack, name) }) {
 			t.Logf("%s", stack)
 		}
 	}
