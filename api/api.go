@@ -609,6 +609,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §6.16's summons of another admitted device of the caller's member, dark until MG1 and the wake switch
 		// (PROTO-M8-02)
 		router.NewRoute("POST", "/sidecar/wake", handlers.SidecarWake),
+		// the caller's own member's devices that wait to be let in, for `ur devices` (decision 1232)
+		router.NewRoute("GET", "/sidecar/waiting", handlers.GetSidecarWaiting),
 		// §6.8's Local stores: a Community store's holder asks for the content-free evs hints of its sleeping
 		// subscribers, dark until MG1 and the wake switch (D-PROTO-24; storage-hints-wake)
 		router.NewRoute("POST", "/sidecar/hint", handlers.SidecarHint),
