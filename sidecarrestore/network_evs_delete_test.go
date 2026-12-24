@@ -71,6 +71,8 @@ func newTestGraceWorld(t testing.TB, ctx context.Context, realShred bool, cluste
 	if err != nil {
 		t.Fatal(err)
 	}
+	// a grace is only for a network whose hosted log the person moved home (model/network_log_hosted.go)
+	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true}))
 	self := &testGraceWorld{t: t, ctx: ctx, clock: clock, faults: faults, host: host, first: first, shredRuns: map[sidecar.Id]int{}}
 	host.Tasks.Register(DowngradeGraceDeleteJobName, func(ctx context.Context, args []byte) error {
 		err := RunDowngradeGraceDeleteJob(ctx, self.deps(), args)

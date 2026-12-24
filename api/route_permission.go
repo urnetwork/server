@@ -123,7 +123,9 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"GET /network/members":        model.RolePermissionMembers,
 	"POST /network/member-invite": model.RolePermissionMembers,
 	"POST /network/member-remove": model.RolePermissionMembers,
-	"GET /network/scim-changes":   model.RolePermissionMembers,
+	// who may invite reads who asks to join
+	"GET /network/member-invite-joins": model.RolePermissionMembers,
+	"GET /network/scim-changes":        model.RolePermissionMembers,
 	// how people come into the team: its IdP, SCIM, domains and seats (AN-12)
 	"GET /network/team-settings": model.RolePermissionMembers,
 	// whether the team pays at other networks' sites: every member reads it, and
@@ -246,6 +248,8 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /abuse/appeal": model.RolePermissionAdmin,
 	// §14.8's appeal of a mail halt: an Owner or an Admin
 	"POST /smtp/appeal": model.RolePermissionAdmin,
+	// §15.15's mail turned off for the whole network: the owner, or a Team's Owner or Admin
+	"POST /mail/disable": model.RolePermissionAdmin,
 	// §15.15's direct MX of a Team, which its model gives an Owner or an Admin
 	"POST /mail/direct-mx":   model.RolePermissionAdmin,
 	"DELETE /mail/direct-mx": model.RolePermissionAdmin,

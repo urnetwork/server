@@ -218,7 +218,9 @@ func TestConfigLogRetentionKeepsASingleBase(t *testing.T) {
 		}
 	}
 	networkId := server.Id(world.NetworkId())
-	result, err := sequencer.RetainNetwork(t.Context(), networkId, world.Clock().Now().Add(400*24*time.Hour), DefaultConfigLogRetentionSettings())
+	retentionSettings := DefaultConfigLogRetentionSettings()
+	retentionSettings.Enabled = true
+	result, err := sequencer.RetainNetwork(t.Context(), networkId, world.Clock().Now().Add(400*24*time.Hour), retentionSettings)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, result.Point, uint64(1))
 	connect.AssertEqual(t, result.DeletedCount, 0)
@@ -226,6 +228,59 @@ func TestConfigLogRetentionKeepsASingleBase(t *testing.T) {
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, len(read.Entries), 4)
 	connect.AssertEqual(t, read.SignedGenesis != nil, true)
+}
+
+// Until retention is enabled a pass deletes nothing, however old the log: the same log, with two bases long past their
+// keep, loses its entries before the retention point once it is.
+func TestConfigLogRetentionIsOffByDefault(t *testing.T) {
+	cluster := testConfigLogFakeCluster(t)
+	world := sidecartest.NewConfigLogSuiteWorld(t.Context(), cluster)
+	settings := DefaultConfigLogSettings()
+	settings.Clock = world.Clock()
+	sequencer := NewConfigLogSequencer(cluster, settings, nil)
+	suite := testConfigLogSuiteSequencer{sequencer: sequencer}
+	if err := world.Start(suite); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := world.PostMemberAdmit(suite); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := world.FoldRows()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := world.PostFold(suite, rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	networkId := server.Id(world.NetworkId())
+	now := world.Clock().Now().Add(400 * 24 * time.Hour)
+	objectCount := func() int {
+		count := 0
+		for _, prefix := range []string{sidecar.ConfigEntryKeyPrefix(world.NetworkId()), configLogRowsKeyPrefix(world.NetworkId())} {
+			infos, more, err := cluster.List(t.Context(), prefix, "", 100)
+			if err != nil || more {
+				t.Fatalf("the store's objects: more %t, %v", more, err)
+			}
+			count += len(infos)
+		}
+		return count
+	}
+	before := objectCount()
+
+	retentionSettings := DefaultConfigLogRetentionSettings()
+	connect.AssertEqual(t, retentionSettings.Enabled, false)
+	result, err := sequencer.RetainNetwork(t.Context(), networkId, now, retentionSettings)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, result.DeletedCount, 0)
+	connect.AssertEqual(t, objectCount(), before)
+
+	retentionSettings.Enabled = true
+	result, err = sequencer.RetainNetwork(t.Context(), networkId, now, retentionSettings)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, 0 < result.DeletedCount, true)
+	connect.AssertEqual(t, objectCount(), before-result.DeletedCount)
 }
 
 // The admission suite's api over server's sequencer on T2's fake cluster: its three appends and the read; it

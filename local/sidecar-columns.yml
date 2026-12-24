@@ -168,6 +168,17 @@ tables:
       handback_id: api-7
       network_id: api-7
       request_sha256: api-7
+  network_log_hosted:
+    group: MG2
+    columns:
+      hosted_time: api-7
+      moved_time: api-7
+      network_id: api-7
+  network_log_rule:
+    group: MG2
+    columns:
+      own_storage_time: api-7
+      rule_id: api-7
   network_acl_ack:
     group: MG2
     columns:
@@ -669,12 +680,26 @@ tables:
   network_invite:
     group: MG6
     columns:
+      accept_key_count: api-3
+      accept_member_id: api-3
+      accept_time: api-3
+      accept_user_id: api-3
       email: api-3
       expire_time: api-3
       invite_id: api-3
+      inviter_member_id: api-3
       network_id: api-3
       role: api-3
       token_sha256: api-3
+  network_invite_join:
+    group: MG6
+    columns:
+      create_time: api-3
+      invite_id: api-3
+      mac: api-3
+      member_id: api-3
+      network_id: api-3
+      sidecar_id: api-3
   network_idp:
     group: MG6
     columns:

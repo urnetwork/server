@@ -412,6 +412,12 @@ func startS5NativeUr(t testing.TB, ctx context.Context, binary string, world *Wo
 // A direct reader can dial the same private TLS ingress as the CLI's CONNECT proxy.
 func startS5NativeUrWithIngress(t testing.TB, ctx context.Context, binary string, world *World, settings *sidecar.SidecarSettings, listener net.Listener, environment ...string) *s5NativeUr {
 	t.Helper()
+	return startS5NativeUrDaemon(t, ctx, binary, world, settings, listener, []string{"--ephemeral"}, environment...)
+}
+
+// The native daemon with ur daemon's options.
+func startS5NativeUrDaemon(t testing.TB, ctx context.Context, binary string, world *World, settings *sidecar.SidecarSettings, listener net.Listener, options []string, environment ...string) *s5NativeUr {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "ur-s5-")
 	if err != nil {
 		t.Fatal(err)
@@ -426,7 +432,7 @@ func startS5NativeUrWithIngress(t testing.TB, ctx context.Context, binary string
 	cli.env = append(cli.env, environment...)
 	daemonCtx, stop := context.WithCancel(ctx)
 	cli.stop = stop
-	daemon := cli.command(daemonCtx, "daemon", "--ephemeral", "--listen=127.0.0.1")
+	daemon := cli.command(daemonCtx, append([]string{"daemon", "--listen=127.0.0.1"}, options...)...)
 	daemon.Cancel = func() error { return daemon.Process.Signal(os.Interrupt) }
 	if err := daemon.Start(); err != nil {
 		stop()
@@ -451,6 +457,12 @@ func enrollS5NativeUr(t testing.TB, ctx context.Context, cli *s5NativeUr, world 
 }
 
 func enrollS5NativeUrAs(t testing.TB, ctx context.Context, cli *s5NativeUr, world *World, network *WorldNetwork, credential string) *sidecar.SidecarIdentityBinding {
+	t.Helper()
+	return connectS5NativeUr(t, ctx, cli, world, network, credential, "--ephemeral")
+}
+
+// Enrolls the native daemon with a one-use key that credential mints, and ur connect's options.
+func connectS5NativeUr(t testing.TB, ctx context.Context, cli *s5NativeUr, world *World, network *WorldNetwork, credential string, options ...string) *sidecar.SidecarIdentityBinding {
 	t.Helper()
 	api := world.T3().Api()
 	status, body, err := api.Call(ctx, http.MethodPost, "/network/auth-keys", credential, &model.CreateAuthKeyArgs{DurationSeconds: 300, MaxUses: 1})
@@ -480,7 +492,7 @@ func enrollS5NativeUrAs(t testing.TB, ctx context.Context, cli *s5NativeUr, worl
 		return response, err
 	})
 	defer api.SetApiHook(nil)
-	if _, err := cli.run(ctx, "connect", "--token-file="+keyFile, "--ephemeral"); err != nil {
+	if _, err := cli.run(ctx, append([]string{"connect", "--token-file=" + keyFile}, options...)...); err != nil {
 		t.Fatal(err)
 	}
 	select {

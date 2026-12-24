@@ -84,3 +84,25 @@ func TestARoleChangesOnlyFromALandedEntry(t *testing.T) {
 	}
 	connect.AssertEqual(t, strings.Join(writers, ","), "config_log_effects.go")
 }
+
+// A person whom the team's IdP signed in waits as a pending member until the log holds them, by whatever role; one the
+// log doesn't hold waits on.
+func TestAPendingMemberTheLogAdmitsWaitsNoLonger(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		teamId, _ := newTestSignInTeam(t, ctx, false)
+		admitted := addTestSignInMember(t, ctx, teamId, server.NewId(), NetworkMemberRoleMember, true)
+		waits := addTestSignInMember(t, ctx, teamId, server.NewId(), NetworkMemberRoleMember, true)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.Raise(mirrorConfigMemberRolesInTx(ctx, tx, teamId, map[server.Id]bridge.MemberRole{
+				admitted.MemberId: bridge.MemberRole_MEMBER_ROLE_MEMBER,
+			}))
+		})
+		if signIn := ResolveNetworkSignIn(ctx, admitted.UserId, teamId, server.NowUtc()); signIn == nil || signIn.MemberId == nil || *signIn.MemberId != admitted.MemberId {
+			t.Errorf("the admitted person's sign-in: %+v", signIn)
+		}
+		if signIn := ResolveNetworkSignIn(ctx, waits.UserId, teamId, server.NowUtc()); signIn != nil {
+			t.Errorf("a person nobody let in signs in: %+v", signIn)
+		}
+	})
+}

@@ -57,6 +57,7 @@ func sidecarPendingMigrations() []any {
 		sidecarMailPolicyMigrations(),
 		sidecarMailObservationMigrations(),
 		sidecarTeamChargesMigrations(),
+		servicesInquiryMigrations(),
 	)
 }
 
@@ -353,6 +354,26 @@ func sidecarMg2Migrations() []any {
 					adopted_version bigint NULL,
 					adopted_chain bytea NULL
 				)
+			`),
+			// Owner decision 1188: the networks whose log api holds, whatever their plan, and when the person moved it
+			// home (model/network_log_hosted.go). NULL is not yet: the log stays, and no grace starts. The row can come
+			// before the network's head, so it references none; it goes with the head, in the same transaction.
+			newSqlMigration(`
+				CREATE TABLE network_log_hosted (
+					network_id uuid PRIMARY KEY,
+					hosted_time timestamp NOT NULL,
+					moved_time timestamp NULL
+				)
+			`),
+			// One row: since when a new network whose plan keeps its own storage keeps its log itself. NULL is not yet.
+			// A network's first base locks it to share and turning the rule on locks it to change, so a log is either
+			// held before the rule or refused after it.
+			newSqlMigration(`
+				CREATE TABLE network_log_rule (
+					rule_id smallint PRIMARY KEY CHECK (rule_id = 1),
+					own_storage_time timestamp NULL
+				);
+				INSERT INTO network_log_rule (rule_id) VALUES (1)
 			`),
 			// the group's marker (SidecarMg2Linked); it changes nothing
 			newCodeMigration(sidecarMg2MigrationId, func(ctx context.Context) {}),
@@ -1650,8 +1671,8 @@ func sidecarMg6TeamMigrations() []any {
 		`),
 
 		// §7.5's invitations: only the token's SHA-256 is stored, never the token
-		// or the link's fragment. A row goes when accepted or expired, at most
-		// 30 days on
+		// or the link's fragment. A row goes when its invite ends, at most 30 days
+		// on; one that was accepted loses its email then
 		newSqlMigration(`
 			CREATE TABLE network_invite (
 				invite_id uuid NOT NULL,
@@ -1784,6 +1805,41 @@ func sidecarMg6TeamMigrations() []any {
 		`),
 		newSqlMigration(`
 			CREATE INDEX network_audit_webhook_next_time ON network_audit_webhook (next_time, webhook_id) WHERE next_time IS NOT NULL
+		`),
+
+		// §7.5's joins: the proof an invited person's first device sends the
+		// device that invited them, one row a device, which the server cannot
+		// check. A row goes when the device is admitted, refused or removed,
+		// with its member or its network, and at most 30 days on
+		newSqlMigration(`
+			CREATE TABLE network_invite_join (
+				sidecar_id uuid NOT NULL,
+				network_id uuid NOT NULL,
+				member_id uuid NOT NULL,
+				invite_id uuid NOT NULL,
+				mac bytea NOT NULL CHECK (octet_length(mac) = 32),
+				create_time timestamp NOT NULL,
+
+				PRIMARY KEY (sidecar_id)
+			)
+		`),
+		newSqlMigration(`
+			CREATE INDEX network_invite_join_network_id ON network_invite_join (network_id, sidecar_id)
+		`),
+		newSqlMigration(`
+			CREATE INDEX network_invite_join_create_time ON network_invite_join (create_time, sidecar_id)
+		`),
+
+		// an invite's maker, whose own devices read its joins, and what its
+		// acceptance gave: the person, the membership and the keys, so the same
+		// person can ask again after a lost answer
+		newSqlMigration(`
+			ALTER TABLE network_invite
+				ADD COLUMN inviter_member_id uuid NULL,
+				ADD COLUMN accept_user_id uuid NULL,
+				ADD COLUMN accept_member_id uuid NULL,
+				ADD COLUMN accept_time timestamp NULL,
+				ADD COLUMN accept_key_count integer NOT NULL DEFAULT 0
 		`),
 	}
 }
@@ -2576,5 +2632,34 @@ func sidecarTeamChargesMigrations() []any {
 				ADD COLUMN visitor_charges_end_time timestamp NULL
 		`),
 		newCodeMigration(sidecarTeamChargesMigrationId, func(ctx context.Context) {}),
+	}
+}
+
+// The Services form's three newer kinds of request (model/services_inquiry_model.go): a team's
+// network, a self-hosted install, and anything else. A table of its own beside services_lead,
+// whose monthly users and budget are required and which the monitor holds to its shipped shape. A
+// column stays NULL where that kind is not asked, or the person left it out. The code holds the
+// kinds, so a later kind needs no migration.
+func servicesInquiryMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			CREATE TABLE services_inquiry (
+				lead_id uuid NOT NULL PRIMARY KEY,
+				create_time timestamp NOT NULL,
+				inquiry_type varchar(32) NOT NULL,
+				name varchar(256) NOT NULL,
+				email varchar(256) NOT NULL,
+				company varchar(256) NOT NULL,
+				team_size text NULL,
+				machine_locations text NULL,
+				online_services text NULL,
+				current_tools text NULL,
+				message text NULL,
+				notify_time timestamp NULL
+			);
+			CREATE INDEX services_inquiry_create_time ON services_inquiry (create_time);
+		`),
+		// the group's marker (ServicesInquiryLinked); it changes nothing
+		newCodeMigration(servicesInquiryMigrationId, func(ctx context.Context) {}),
 	}
 }

@@ -190,10 +190,15 @@ func ReadNetworkTier(ctx context.Context, networkId server.Id, query server.PgCa
 	return entitlement.tier
 }
 
-// Billing facts for a network credential without a membership. Only a personal
-// Community network names a payer. A lapsed Team is both Community and a Team.
+// Billing facts for a network credential without a membership. Community says
+// the network keeps its own storage, its log with it, as Community does and Pro
+// without a compute plan (ReadNetworkKeepsOwnStorage; §11.13.1): only such a
+// personal network names a payer, since api holds no projection to name one. A
+// lapsed Team is both Community and a Team. Tier names the plan, whatever the
+// storage.
 type ComputeNetworkBilling struct {
 	Community bool
+	Tier      NetworkTier
 	Team      bool
 	OwnerId   *server.Id
 }
@@ -203,11 +208,12 @@ type ComputeNetworkBilling struct {
 // the transaction that adds network_team. It must never become a payer.
 func ReadComputeNetworkBilling(ctx context.Context, networkId server.Id) (billing ComputeNetworkBilling) {
 	if !GetNetworkLogLocalSettings().CommunityLocal {
-		return ComputeNetworkBilling{Team: NetworkIsTeam(ctx, networkId)}
+		return ComputeNetworkBilling{Tier: ReadNetworkTier(ctx, networkId, nil), Team: NetworkIsTeam(ctx, networkId)}
 	}
 	server.Tx(ctx, func(tx server.PgTx) {
 		billing = ComputeNetworkBilling{
-			Community: ReadNetworkTier(ctx, networkId, tx) == NetworkTierFree,
+			Community: ReadNetworkKeepsOwnStorage(ctx, networkId, tx),
+			Tier:      ReadNetworkTier(ctx, networkId, tx),
 			Team:      GetNetworkTeamInTx(ctx, tx, networkId) != nil,
 		}
 		if billing.Community && !billing.Team {

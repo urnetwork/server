@@ -52,6 +52,7 @@ const (
 	sidecarMailObservationMigrationId         = "sidecar_mail_dns_observation"
 	sidecarAbuseFlaggerAttributionMigrationId = "sidecar_abuse_flagger_attribution"
 	sidecarTeamChargesMigrationId             = "sidecar_team_charges"
+	servicesInquiryMigrationId                = "services_inquiry"
 )
 
 // RegisteredMigrationCount counts the release migrations, including promoted
@@ -86,6 +87,7 @@ var (
 	sidecarMailObservationLinked         = sidecarGroupLinked(sidecarMailObservationMigrationId)
 	sidecarAbuseFlaggerAttributionLinked = sidecarGroupLinked(sidecarAbuseFlaggerAttributionMigrationId)
 	sidecarTeamChargesLinked             = sidecarGroupLinked(sidecarTeamChargesMigrationId)
+	servicesInquiryLinked                = sidecarGroupLinked(servicesInquiryMigrationId)
 )
 
 // Whether this binary links MG0, §7's P0: network_client_owner, and the altered
@@ -164,6 +166,12 @@ func SidecarMailDnsMigrationVersion() int {
 // Whether this binary links the action-level trusted flagger attribution and its count index.
 func SidecarAbuseFlaggerAttributionLinked() bool {
 	return sidecarAbuseFlaggerAttributionLinked()
+}
+
+// Whether this binary links services_inquiry, the Services form's three newer kinds of request
+// (model/services_inquiry_model.go). They are refused while it is false.
+func ServicesInquiryLinked() bool {
+	return servicesInquiryLinked()
 }
 
 // Whether this binary links MG6: §7's Team tables, §8's network_acl_share, §17's

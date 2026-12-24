@@ -164,6 +164,24 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 	if got := SidecarTeamChargesMigrationVersion(); got != head+offset {
 		t.Fatalf("team charges marker at %d, want %d", got, head+offset)
 	}
+	inquiry := servicesInquiryMigrations()
+	for _, migration := range inquiry {
+		identity, err := migrationIdentity(migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked, err := MigrationIdentity(head + offset)
+		if err != nil || linked != identity {
+			t.Fatalf("migration %d does not match the services inquiry group: %v", head+offset, err)
+		}
+		offset++
+	}
+	if marker, ok := inquiry[len(inquiry)-1].(*CodeMigration); !ok || marker.id != servicesInquiryMigrationId {
+		t.Fatalf("the services inquiry group does not end with its marker %s", servicesInquiryMigrationId)
+	}
+	if got := CodeMigrationVersion(servicesInquiryMigrationId); got != head+offset {
+		t.Fatalf("services inquiry marker at %d, want %d", got, head+offset)
+	}
 	if offset != len(pending) {
 		t.Fatalf("the groups hold %d migrations and the pending tail %d", offset, len(pending))
 	}
@@ -173,7 +191,7 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 		SidecarMgC1Linked, SidecarMgC2Linked, SidecarMgC3Linked,
 		SidecarAbuseFlaggerAttributionLinked,
 		SidecarMailDnsLinked, SidecarMailPolicyLinked, SidecarMailObservationLinked,
-		SidecarMgF1Linked, SidecarTeamChargesLinked,
+		SidecarMgF1Linked, SidecarTeamChargesLinked, ServicesInquiryLinked,
 	} {
 		if !linked() {
 			t.Fatal("a build with the tag does not report every group linked")
@@ -219,6 +237,9 @@ func TestSidecarGroupsAreAdditive(t *testing.T) {
 		t.Error(finding)
 	}
 	for _, finding := range sidecarGroupFindings("MG-F1", sidecarMgF1Migrations()) {
+		t.Error(finding)
+	}
+	for _, finding := range sidecarGroupFindings("services inquiry", servicesInquiryMigrations()) {
 		t.Error(finding)
 	}
 }

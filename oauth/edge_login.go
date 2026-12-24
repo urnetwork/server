@@ -28,6 +28,16 @@ package oauth
 //	           code carries to redemption alongside its local authority. Its
 //	           audience is members. Its ID token carries the membership, with
 //	           no network_name claim for the accounts or invited audiences.
+//	program    a member's program share host (edge_login_programs.go), whose
+//	shares     shares each have an audience of their own: the front asks for
+//	           the audience of the share a visitor opens as ur_audience,
+//	           members or accounts, and the sign-in takes the narrower of it
+//	           and the network's programs.share, members where it asks none.
+//	           The code carries the audience the visitor was admitted under,
+//	           the redemption holds it to the setting then, and the ID token
+//	           names it as ur_audience, which the front compares with the
+//	           share's. The issuer is never told which share it is. A request
+//	           for any other origin that states ur_audience changes nothing
 //	redirect   exactly that origin's /.well-known/ur/callback, so no open
 //	           redirect: no other uri, port, path or query
 //	visitor    signed in on ur.io (a team IdP where a team requires one, with
@@ -203,6 +213,10 @@ type EdgeEndpoint struct {
 	// request states (withStatement), which an endpoint a grant answers never
 	// takes.
 	Local bool
+	// A program share host's (edge_login_programs.go): Audience is the widest
+	// the network's setting allows, and a sign-in takes the narrower of it and
+	// what its front's request asks (withAudience).
+	ProgramShare bool
 }
 
 // The sign-in classes the consent page names (ConsentResult.EdgeAudience).
@@ -300,6 +314,21 @@ func (self *EdgeEndpoint) withStatement(stated string) (*EdgeEndpoint, error) {
 	endpoint := *self
 	endpoint.VisitorPays = visitorPays
 	return &endpoint, nil
+}
+
+// The endpoint as a sign-in reads it, given the audience the front's request
+// asks (ur_audience) or its code was minted under: a program share host's
+// takes accounts only where both that and the network's setting say so, and
+// members for anything else, a request that asks none among them. Any other
+// endpoint's audience is its grant's or its local network's alone, and the
+// request's word is not read.
+func (self *EdgeEndpoint) withAudience(asked string) *EdgeEndpoint {
+	if !self.ProgramShare || asked == EdgeAudienceAccounts {
+		return self
+	}
+	endpoint := *self
+	endpoint.Audience = protocol.AclAudience_ACL_AUDIENCE_MEMBERS
+	return &endpoint
 }
 
 var edgeLoginSource atomic.Pointer[EdgeLoginSource]
@@ -541,7 +570,8 @@ func edgeMemberSignIn(ctx context.Context, networkId server.Id, user *Authorizin
 
 // The visitor the endpoint's audience admits, with the endpoint: the origin's
 // grant live, or a local network's names alone with the visitor_pays its
-// front's request states, its callback exact, PKCE S256, a nonce and scope
+// front's request states, a program share host's under the audience its
+// front's request asks, its callback exact, PKCE S256, a nonce and scope
 // openid.
 func validateEdgeSignIn(ctx context.Context, origin *EdgeOrigin, request *AuthorizationRequest, user *AuthorizingUser) (*EdgeEndpoint, *edgeVisitor, error) {
 	if request.RedirectUri != origin.RedirectUri() {
@@ -558,6 +588,7 @@ func validateEdgeSignIn(ctx context.Context, origin *EdgeOrigin, request *Author
 	if err != nil {
 		return nil, nil, err
 	}
+	endpoint = endpoint.withAudience(request.UrAudience)
 	switch endpoint.audienceClass() {
 	case EdgeAudienceAccounts:
 		visitor, err := edgeAccountSignIn(ctx, user, EdgeAudienceAccounts)
@@ -722,6 +753,9 @@ type EdgeIdTokenClaims struct {
 	// accounts and invited: the client that signed in, absent where the
 	// sign-in held none (tls-signin-plan-client-claim)
 	UrClientId *server.Id `json:"ur_client_id,omitempty"`
+	// a program share host's alone: the audience the visitor signed in under,
+	// members or accounts, which the front compares with the share's
+	UrAudience string `json:"ur_audience,omitempty"`
 	gojwt.RegisteredClaims
 }
 
@@ -746,6 +780,13 @@ func ExchangeEdgeCode(ctx context.Context, args *ExchangeCodeArgs) (*EdgeTokenRe
 	if args.RedirectUri != origin.RedirectUri() {
 		return nil, ErrInvalidRedirect
 	}
+	// A program share host's code is held to the audience it was minted under
+	// and to the network's setting now, whichever is narrower.
+	peeked, found := peekAuthorizationCode(ctx, args.Code)
+	if found {
+		codeAudience, _, _, _ := edgeCodeConsent(peeked.Scopes)
+		endpoint = endpoint.withAudience(codeAudience)
+	}
 	members := endpoint.audienceClass() == EdgeAudienceMembers
 	// A code names the sign-in that authorized it: a membership under members,
 	// an account's network otherwise. Removal or a rejoin between authorization
@@ -754,7 +795,7 @@ func ExchangeEdgeCode(ctx context.Context, args *ExchangeCodeArgs) (*EdgeTokenRe
 	// visitor's ahead of the redemption's credential check
 	// (credentialCurrentInTx), which finds no user behind it; checked again
 	// after, which a removal racing the redemption meets.
-	if peeked, found := peekAuthorizationCode(ctx, args.Code); found {
+	if found {
 		if members && !edgeCodeMembershipCurrent(ctx, peeked.UserId, origin.NetworkId) {
 			return nil, ErrEdgeVisitorRefused
 		}
@@ -804,6 +845,7 @@ func ExchangeEdgeCode(ctx context.Context, args *ExchangeCodeArgs) (*EdgeTokenRe
 	visitor.networkName = networkNameForNetwork(ctx, visitor.networkId)
 	settings := currentEdgeLoginSettings()
 	tokenArgs := edgeIdTokenArgsOf(origin.Origin, visitor, code.Nonce)
+	tokenArgs.ProgramShare = endpoint.ProgramShare
 	if local {
 		// Accounts and invited fronts require this signed claim. The local
 		// authority verifies only membership, so the token carries no such claim.
@@ -936,20 +978,23 @@ func edgeCodeAccountCurrent(ctx context.Context, userId server.Id, networkId ser
 type peekedAuthorizationCode struct {
 	UserId    server.Id
 	NetworkId server.Id
+	Scopes    []string
 }
 
-// The user and network an unexpired code names, read without redeeming it;
-// false for a code that does not exist.
+// The user, network and scopes an unexpired code names, read without
+// redeeming it; false for a code that does not exist.
 func peekAuthorizationCode(ctx context.Context, codeStr string) (peeked *peekedAuthorizationCode, found bool) {
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(ctx, `
-			SELECT user_id, network_id FROM oauth_authorization_code
+			SELECT user_id, network_id, scope FROM oauth_authorization_code
 			WHERE code_hash = $1 AND redeem_time IS NULL AND $2 < expire_time
 		`, tokenHash(codeStr), server.NowUtc())
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
 				peeked = &peekedAuthorizationCode{}
-				server.Raise(result.Scan(&peeked.UserId, &peeked.NetworkId))
+				scope := ""
+				server.Raise(result.Scan(&peeked.UserId, &peeked.NetworkId, &scope))
+				peeked.Scopes = ParseScope(scope)
 				found = true
 			}
 		})
@@ -971,6 +1016,8 @@ type EdgeIdTokenArgs struct {
 	// accounts and invited: the client that signed in, nil for none
 	ClientId *server.Id
 	Nonce    string
+	// a program share host's token, which names Audience as ur_audience
+	ProgramShare bool
 }
 
 // The token's args for a visitor: ur_user_id under members, ur_client_id
@@ -1020,6 +1067,9 @@ func mintEdgeIdToken(args *EdgeIdTokenArgs, now time.Time, settings *EdgeLoginSe
 		claims.UrUserId = args.UserId
 	} else {
 		claims.UrClientId = args.ClientId
+	}
+	if args.ProgramShare {
+		claims.UrAudience = args.Audience
 	}
 	token := gojwt.NewWithClaims(SigningMethodPair, claims)
 	token.Header["kid"] = signingKey.Kid
