@@ -261,7 +261,7 @@ func (self *scope10Desk) exportInApp(ctx context.Context, t testing.TB, id sidec
 	t.Helper()
 	// an island's history waits on its device until the first look at the room its store has
 	userRecoveryWait(ctx, t, "the history of "+self.name+" in its own store", func() (bool, error) {
-		if err := flushAttachRecord(ctx, self.writer); err != nil {
+		if err := flushCaseRecord(ctx, self.writer); err != nil {
 			return false, err
 		}
 		held, err := self.writer.HeldBodies(self.vault)
@@ -354,7 +354,7 @@ func (self *scope10Desk) shares(ctx context.Context, t testing.TB, id sidecar.Id
 	if err != nil {
 		return nil, err
 	}
-	if err := flushAttachRecord(ctx, self.writer); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		return nil, err
 	}
 	return shares.Shares(ctx, id)
