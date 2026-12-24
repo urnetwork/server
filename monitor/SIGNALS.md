@@ -40984,8 +40984,11 @@ routes and all policy rules were gone. Check this explicitly:
 systemctl show -p ExecMainStartTimestamp systemd-networkd.service \
   warp-main-lb-<public-interface>.service
 ip -4 route show table <rttable>; ip -6 route show table <rttable>
-ip -4 rule show; ip -6 rule show
+ip -4 rule show table <rttable>; ip -6 rule show table <rttable>
 ```
+Let `ip` select the rules by the table's number: in its output it prints the
+name that `/etc/iproute2/rt_tables` gives the table, not the number.
+
 If networkd is newer than a still-running transparent LB and that table is
 partial, classify it as routing-state drift, not a proxy/container failure.
 On Crisp, `apt-daily-upgrade.service` invoked post-upgrade service restarts at
