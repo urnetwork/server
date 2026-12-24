@@ -47,8 +47,6 @@ func runUserFind1Team(t *testing.T, run *userVariantRun) {
 		settings.OwnerDeviceCount = 1
 		settings.Tags = nil
 		settings.SidecarLimits["config_bases_per_min"] = 6000
-		// with a directory a member's note goes there, not in their vault
-		settings.LateDirectory = true
 		team, err := world.AddTeamNetwork(ctx, settings)
 		if err != nil {
 			t.Fatalf("create the team: %v", err)
@@ -58,11 +56,8 @@ func runUserFind1Team(t *testing.T, run *userVariantRun) {
 		ben := joinTeamAuditMember(ctx, t, world, team, ana, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
 		journey := &userFind1TeamJourney{
 			world: world, team: team, front: front,
-			danaNote: writeUserFindVaultNote(ctx, t, dana.Devices()[0], dana.MemberId, "The harbor wall is mine, says "+privacy.Canary("own note")),
-			benNote:  writeUserFindVaultNote(ctx, t, ben.Devices()[0], ben.MemberId, "The harbor wall is Ben's, says "+privacy.Canary("shared note")),
-		}
-		if err := team.awaitTeamRepos(ctx, ana); err != nil {
-			t.Fatal(err)
+			danaRun: writeUserFindVaultRun(ctx, t, dana.Devices()[0], dana.MemberId, "The harbor wall is mine, says "+privacy.Canary("own note")),
+			benRun:  writeUserFindVaultRun(ctx, t, ben.Devices()[0], ben.MemberId, "The harbor wall is Ben's, says "+privacy.Canary("shared note")),
 		}
 		phone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(dana.Root, "Bearer "), sdk.SidecarComponentEvs)
 		defer phone.close(t)
@@ -70,8 +65,8 @@ func runUserFind1Team(t *testing.T, run *userVariantRun) {
 		journey.searchParked(ctx, t, ana, dana)
 		journey.consent(ctx, t, dana)
 		loseUserFindEvs(t, world, run, func() {
-			// the phone finds the note in its own copy or says it cannot search, and never that there is none
-			if found, err := journey.search(ctx, journey.danaNote); err == nil && len(found.Hits) != 1 {
+			// the phone finds the run in its own copy or says it cannot search, and never that there is none
+			if found, err := journey.search(ctx, journey.danaRun); err == nil && len(found.Hits) != 1 {
 				t.Fatalf("with evs away the phone shows %d hits: %+v", len(found.Hits), found.Status)
 			}
 		})
@@ -87,20 +82,20 @@ type userFind1TeamJourney struct {
 	front *userFindReceiptFront
 	phone *userSdkPhone
 	// what Dana's laptop filed in her vault, and what Ben's filed in his
-	danaNote *userFindVaultNote
-	benNote  *userFindVaultNote
+	danaRun *userFindVaultRun
+	benRun  *userFindVaultRun
 }
 
-// A note one device filed in its member's vault.
-type userFindVaultNote struct {
+// A run one device recorded in its member's vault, its title the text. A team's notes are its directory's instead.
+type userFindVaultRun struct {
 	vault    *sidecar.EvsRepo
 	writerId sidecar.Id
 	entryId  sidecar.Id
 	text     string
 }
 
-// Files text as a note in the member's new vault.
-func writeUserFindVaultNote(ctx context.Context, t testing.TB, device *sidecart3.T3Device, memberId sidecar.Id, text string) *userFindVaultNote {
+// Records a run titled text in the member's new vault. The team record gets a line of it as well.
+func writeUserFindVaultRun(ctx context.Context, t testing.TB, device *sidecart3.T3Device, memberId sidecar.Id, text string) *userFindVaultRun {
 	t.Helper()
 	evs, err := device.EvsClient()
 	if err != nil {
@@ -128,19 +123,21 @@ func writeUserFindVaultNote(ctx context.Context, t testing.TB, device *sidecart3
 	if err := record.PrepareDirectWrites(ctx); err != nil {
 		t.Fatalf("prepare the record of %s: %v", device.Name, err)
 	}
+	runId := sidecar.NewId()
 	filed, err := record.Writer().Append(&sidecar.RecordDraft{
-		Kind: sidecar.RecordKindNote, Source: sidecar.RecordSourceAgent, NoSession: true, Body: &protocol.CoordinationBody{Text: text},
+		Kind: sidecar.RecordKindContext, Source: sidecar.RecordSourceObserved, RunId: &runId,
+		Body: &protocol.ContextBody{Stage: 1, Harness: "codex", Title: text},
 	})
-	if err != nil || len(filed) != 1 {
-		t.Fatalf("file the note of %s: %d entries, %v", device.Name, len(filed), err)
+	if err != nil || len(filed) == 0 {
+		t.Fatalf("record the run of %s: %d entries, %v", device.Name, len(filed), err)
 	}
 	if filed[0].LogId != vault.RepoId() || filed[0].Spooled {
-		t.Fatalf("the note of %s is not in the vault %s: %+v", device.Name, vault.RepoId(), filed[0])
+		t.Fatalf("the run of %s is not in the vault %s: %+v", device.Name, vault.RepoId(), filed[0])
 	}
 	if err := record.Land(ctx, filed); err != nil {
-		t.Fatalf("land the note of %s: %v", device.Name, err)
+		t.Fatalf("land the run of %s: %v", device.Name, err)
 	}
-	return &userFindVaultNote{vault: vault, writerId: writerId, entryId: filed[0].EntryId, text: text}
+	return &userFindVaultRun{vault: vault, writerId: writerId, entryId: filed[0].EntryId, text: text}
 }
 
 // Waits until the device can open the vault, and the team's directory where its record writes there too.
@@ -178,13 +175,13 @@ func (self *userFind1TeamJourney) excluded() (map[string]string, error) {
 }
 
 // The phone's search of one device's stream in a vault.
-func (self *userFind1TeamJourney) search(ctx context.Context, note *userFindVaultNote) (*sidecar.SearchToolResult, error) {
+func (self *userFind1TeamJourney) search(ctx context.Context, run *userFindVaultRun) (*sidecar.SearchToolResult, error) {
 	tools, err := self.phone.app.Core().SearchTools()
 	if err != nil {
 		return nil, err
 	}
 	return tools.Search(ctx, &sidecar.SearchToolEnv{Session: sidecar.NewId()}, &sidecar.SearchToolArgs{
-		Query: "harbor", Repos: []string{note.vault.RepoId().String()}, Ref: string(sidecar.RecordStreamRefName(note.writerId)),
+		Query: "harbor", Repos: []string{run.vault.RepoId().String()}, Ref: string(sidecar.RecordStreamRefName(run.writerId)),
 	})
 }
 
@@ -216,7 +213,7 @@ func (self *userFind1TeamJourney) searchParked(ctx context.Context, t testing.TB
 	if acl.ConsentedFor(identity.SidecarId, dana.MemberId) {
 		t.Fatal("Ana's admission consented to the phone for Dana")
 	}
-	danaVault, benVault := self.danaNote.vault.RepoId().String(), self.benNote.vault.RepoId().String()
+	danaVault, benVault := self.danaRun.vault.RepoId().String(), self.benRun.vault.RepoId().String()
 	var reasons map[string]string
 	if err := s5Wait(ctx, func() error {
 		var err error
@@ -228,8 +225,8 @@ func (self *userFind1TeamJourney) searchParked(ctx context.Context, t testing.TB
 	if reasons[danaVault] != sidecar.SearchExcludedConsentPending || reasons[benVault] != "" {
 		t.Fatalf("the parked phone leaves out %v, wanted only Dana's vault %s of the two, as %s", reasons, danaVault, sidecar.SearchExcludedConsentPending)
 	}
-	for _, note := range []*userFindVaultNote{self.danaNote, self.benNote} {
-		found, err := self.search(ctx, note)
+	for _, run := range []*userFindVaultRun{self.danaRun, self.benRun} {
+		found, err := self.search(ctx, run)
 		if err != nil {
 			t.Fatalf("search on the parked phone: %v", err)
 		}
@@ -256,12 +253,12 @@ func (self *userFind1TeamJourney) consent(ctx context.Context, t testing.TB, dan
 	if err != nil {
 		t.Fatal(err)
 	}
-	vaultId := self.danaNote.vault.RepoId()
+	vaultId := self.danaRun.vault.RepoId()
 	awaitUserFindKeys(ctx, t, core.EvsClient(), phoneId, state, vaultId, self.team.DirectoryId())
 	var found *sidecar.SearchToolResult
 	if err := s5Wait(ctx, func() error {
 		var err error
-		if found, err = self.search(ctx, self.danaNote); err != nil {
+		if found, err = self.search(ctx, self.danaRun); err != nil {
 			return err
 		}
 		if len(found.Hits) == 0 {
@@ -271,7 +268,7 @@ func (self *userFind1TeamJourney) consent(ctx context.Context, t testing.TB, dan
 	}); err != nil {
 		t.Fatalf("search her own vault on the confirmed phone: %v", err)
 	}
-	if hit := found.Hits[0]; len(found.Hits) != 1 || hit.Fields["title"] != self.danaNote.text || hit.Trust != string(sidecar.SearchTrustOwn) || hit.Stub {
+	if hit := found.Hits[0]; len(found.Hits) != 1 || hit.Fields["title"] != self.danaRun.text || hit.Trust != string(sidecar.SearchTrustOwn) || hit.Stub {
 		t.Fatalf("the confirmed phone shows %d hits, the first %+v", len(found.Hits), found.Hits[0])
 	}
 	if reasons, err := self.excluded(); err != nil || reasons[vaultId.String()] == sidecar.SearchExcludedConsentPending {
@@ -280,12 +277,12 @@ func (self *userFind1TeamJourney) consent(ctx context.Context, t testing.TB, dan
 }
 
 // Ben shares his vault with Dana's phone. While evs takes no receipt from it, her agent reads nothing there. Once it
-// does, the agent reads Ben's note, and Ben's own device finds the phone's signed receipt for each object of it.
+// does, the agent reads Ben's run, and Ben's own device finds the phone's signed receipt for each object of it.
 func (self *userFind1TeamJourney) readShared(ctx context.Context, t testing.TB, ben *WorldTeamMember) {
 	t.Helper()
 	core := self.phone.app.Core()
 	phoneId := core.Identity().SidecarId
-	vaultId := self.benNote.vault.RepoId()
+	vaultId := self.benRun.vault.RepoId()
 	pin, err := self.team.FileStatement(ctx, ben.Devices()[0], bridge.SignedType_SIGNED_EVS_SHARE, &protocol.EvsShare{
 		RepoId: vaultId.Bytes(), Subject: phoneId.Bytes(),
 	})
@@ -296,7 +293,7 @@ func (self *userFind1TeamJourney) readShared(ctx context.Context, t testing.TB, 
 		t.Fatal(err)
 	}
 	if err := s5Wait(ctx, func() error {
-		_, err := core.EvsClient().Repo(vaultId).RefIdOf(ctx, sidecar.RecordStreamRefName(self.benNote.writerId))
+		_, err := core.EvsClient().Repo(vaultId).RefIdOf(ctx, sidecar.RecordStreamRefName(self.benRun.writerId))
 		return err
 	}); err != nil {
 		t.Fatalf("the phone waits for the key of Ben's vault: %v", err)
@@ -306,13 +303,13 @@ func (self *userFind1TeamJourney) readShared(ctx context.Context, t testing.TB, 
 		t.Fatal(err)
 	}
 	self.front.watch(vaultId, phoneId, func() bool {
-		entry, found := record.Reader().Entry(vaultId, self.benNote.entryId)
+		entry, found := record.Reader().Entry(vaultId, self.benRun.entryId)
 		return found && len(entry.Body) != 0
 	})
 	agent := openUserFindAgent(ctx, t, "phone", userVariantPhone, self.phone.app, true)
 	read := func() *userFindRecordRows {
 		t.Helper()
-		call := agent.ask(ctx, t, &userFindCall{name: sidecar.HarnessToolRecordQuery, args: map[string]any{"log": sidecar.EvsKeyId(vaultId), "kind": "note"}})[0]
+		call := agent.ask(ctx, t, &userFindCall{name: sidecar.HarnessToolRecordQuery, args: map[string]any{"log": sidecar.EvsKeyId(vaultId), "kind": "context"}})[0]
 		var answer struct{ Data *userFindRecordRows }
 		if err := json.Unmarshal([]byte(call.text), &answer); err != nil || answer.Data == nil {
 			t.Fatalf("record_query answered %q: %v", call.text, err)
@@ -336,16 +333,16 @@ func (self *userFind1TeamJourney) readShared(ctx context.Context, t testing.TB, 
 	if len(shown.Rows) != 1 || shown.Stale {
 		t.Fatalf("the agent reads %d rows of Ben's vault, stale %t", len(shown.Rows), shown.Stale)
 	}
-	if row := shown.Rows[0]; row.EntryId != sidecar.EvsKeyId(self.benNote.entryId) || row.Stub || row.Body.Text != self.benNote.text {
+	if row := shown.Rows[0]; row.EntryId != sidecar.EvsKeyId(self.benRun.entryId) || row.Stub || row.Body.Title != self.benRun.text {
 		t.Fatalf("the agent reads %+v", row)
 	}
 	if _, taken, early := self.front.counts(); taken == 0 || early != 0 {
-		t.Fatalf("evs took %d receipts, %d of them after the note was already open", taken, early)
+		t.Fatalf("evs took %d receipts, %d of them after the run was already open", taken, early)
 	}
 	receipts := self.readReceipts(ctx, t, ben.Devices()[0], phoneId)
-	for object, name := range self.noteObjects(ctx, t) {
+	for object, name := range self.runObjects(ctx, t) {
 		if receipts[object] != 1 {
-			t.Fatalf("Ben finds %d receipts for %s of his note", receipts[object], name)
+			t.Fatalf("Ben finds %d receipts for %s of his run", receipts[object], name)
 		}
 	}
 
@@ -358,8 +355,8 @@ func (self *userFind1TeamJourney) readShared(ctx context.Context, t testing.TB, 
 		t.Fatalf("the second read left %d more receipts", after-before)
 	}
 
-	// a search shows the note or says that it leaves the vault out: it never misses it in silence
-	found, err := self.search(ctx, self.benNote)
+	// a search shows the run or says that it leaves the vault out: it never misses it in silence
+	found, err := self.search(ctx, self.benRun)
 	if err != nil {
 		t.Fatalf("search Ben's vault on the phone: %v", err)
 	}
@@ -370,7 +367,7 @@ func (self *userFind1TeamJourney) readShared(ctx context.Context, t testing.TB, 
 		t.Fatalf("a search of Ben's vault shows nothing and names nothing it left out, over %d refs", len(found.Coverage))
 	}
 	for _, hit := range found.Hits {
-		if hit.Fields["title"] != self.benNote.text || hit.Trust != string(sidecar.SearchTrustMember) {
+		if hit.Fields["title"] != self.benRun.text || hit.Trust != string(sidecar.SearchTrustMember) {
 			t.Fatalf("a search of Ben's vault shows %+v", hit)
 		}
 	}
@@ -383,15 +380,15 @@ type userFindRecordRows struct {
 	Rows []struct {
 		EntryId string `json:"entry_id"`
 		Stub    bool
-		Body    struct{ Text string }
+		Body    struct{ Title string }
 	}
 	Stale bool
 }
 
-// The stored objects that hold Ben's note, by id, each with what it is.
-func (self *userFind1TeamJourney) noteObjects(ctx context.Context, t testing.TB) map[string]string {
+// The stored objects that hold Ben's run, by id, each with what it is.
+func (self *userFind1TeamJourney) runObjects(ctx context.Context, t testing.TB) map[string]string {
 	t.Helper()
-	streams, err := self.benNote.vault.ReadStreams(ctx, []*sidecar.EvsStreamRead{{RefName: sidecar.RecordStreamRefName(self.benNote.writerId)}})
+	streams, err := self.benRun.vault.ReadStreams(ctx, []*sidecar.EvsStreamRead{{RefName: sidecar.RecordStreamRefName(self.benRun.writerId)}})
 	for _, stream := range streams {
 		defer stream.Close()
 	}
@@ -427,7 +424,7 @@ func (self *userFind1TeamJourney) readReceipts(ctx context.Context, t testing.TB
 	publicKey := config.State().IdentityKey(readerId)
 	byteCount := sidecar.DefaultSidecarSettings().Record.DepositByteCount
 	receipts := map[string]int{}
-	if err := self.benNote.vault.ReadDeposits(ctx, readerId, 0, func(deposit *sidecar.EvsDeposit, body io.Reader) error {
+	if err := self.benRun.vault.ReadDeposits(ctx, readerId, 0, func(deposit *sidecar.EvsDeposit, body io.Reader) error {
 		if deposit.SignerSidecarId != readerId {
 			return fmt.Errorf("a deposit of %s", deposit.SignerSidecarId)
 		}
