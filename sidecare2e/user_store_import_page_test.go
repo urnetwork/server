@@ -3,6 +3,7 @@
 package sidecare2e
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 
@@ -19,7 +20,9 @@ func TestE2eUserStore3Page(t *testing.T) {
 		self, ctx := openSitePageFiles(t, closing.join)
 		self.run, self.closing = run, closing
 		written := len(self.texts[sitePageFilesBig])
+		disturbed := run.DisturbDevice(t, self.userVariantWorld, 0, 1, userVariantFault{Device: self.page.settings.Name, Service: "evs", Method: http.MethodPost})
 		self.savesLarge(ctx, t)
+		disturbed()
 
 		saved := self.texts[sitePageFilesBig]
 		line, _, _ := strings.Cut(saved, "\n")

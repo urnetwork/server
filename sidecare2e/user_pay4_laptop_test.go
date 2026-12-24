@@ -139,8 +139,10 @@ func TestE2eUserPay4Laptop(t *testing.T) {
 
 		// Nobody bought or spent anything: the raise lifts a limit alone.
 		note := closing.tierNote(ctx, t, team.WorldNetwork)
+		// the phone is the Team's first device
+		note.versions[0].deviceName = "phone"
 		closing.expectWallets(ctx, t, &payWallet{
-			network: team.WorldNetwork, files: []*caseRepoFile{note}, statements: []string{"repo_create(directory)", "sidecar_admit", "repo_create", "repo_grant"},
+			network: team.WorldNetwork, files: []*caseRepoFile{note}, statements: []string{"repo_create(directory) by phone", "sidecar_admit by phone", "repo_create by phone", "repo_grant by phone"},
 			others: map[sidecar.Id]string{phone.Identity().SidecarId: "phone", laptop.deviceId(): "terminal"},
 			status: func(ctx context.Context) (string, error) { return laptop.compute(ctx, "status"), nil },
 		})

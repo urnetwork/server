@@ -126,6 +126,7 @@ func TestE2eUserInst27(t *testing.T) {
 			t.Fatal(err)
 		}
 		on.Do(ctx, t, 0, "ur", "install", "--yes", "codex")
+		on.DoctorWithoutHost(ctx, t, world.run)
 		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 0))
 
 		// a sign-in that Dana declines in her browser is a failed step too

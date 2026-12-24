@@ -238,6 +238,9 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 		BaseUsd: userPay6MonthlyCents / 100, SeatUsd: userPay6MonthlyCents / 100, IncludedSeats: userPay6IncludedSeats,
 	})()
 
+	// what a person's plans and their prices are read from
+	world.publishTierCatalog(ctx)
+
 	// 1. Sam's own network: the people picker has nobody to offer, says why, and no invitation leaves it.
 	samNetwork, err := world.AddNetwork(ctx, "sam", 1, nil)
 	if err != nil {

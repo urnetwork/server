@@ -147,6 +147,19 @@ func (self *life7Phone) awaitWake(ctx context.Context, t testing.TB, what string
 	})
 	queued := userLifeRetirementQueueRow(ctx, t, self.userLifeWakePhone, hintId, class, version)
 	settled := queued.awaitSettlement(ctx, t, self.userLifeWakePhone, self.name)
+	if settled.Acked && settled.Result == pushservice.WakeSettledCoalesced && settled.Platform == self.platform {
+		// one wake a client a window (DESIGN 19.4): another notice of this phone's came within this one's window and was
+		// sent after this one was written, so its message is the one that wakes the phone for both. One sent before this
+		// notice stands for nothing: the phone may have read its news by then
+		wakes := self.vendor.Submissions()[self.before:]
+		index := slices.IndexFunc(wakes, func(wake *sidecartest.FakeWakeSubmission) bool { return queued.hintMs <= wake.At.UnixMilli() })
+		if index < 0 {
+			t.Fatalf("%s's wake for %s joined another's, and none of the %d messages since it slept was sent after the notice", self.name, what, len(wakes))
+		}
+		joined := wakes[index]
+		t.Logf("%s was woken for %s by the message of class %s at %d, sent in the same window", self.name, what, joined.Payload.TopicClass, joined.Payload.Version)
+		return
+	}
 	if !settled.Acked || settled.Result != pushservice.WakeSettledSent || settled.Platform != self.platform {
 		t.Fatalf("%s's wake for %s settled as %+v", self.name, what, settled)
 	}
@@ -550,12 +563,13 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 		sender := startLife7Sender(ctx, t, world, nil, phones...)
 		defer sender.Close()
 		sam := newCasePerson(closing, "sam", nil)
+		const noticeCount = 4
 		fails := func(notice uint64, phone *life7Phone, service string) (over func()) {
 			t.Helper()
 			if phone != iphone {
 				return func() {}
 			}
-			return run.Disturb(t, world, notice, 4, sidecart3.T3ApiFault{Service: service, Status: run.faultStatus(), Count: 1, Match: userAskedBy(sidecar.Id(phone.clientId))})
+			return run.Disturb(t, world, notice, noticeCount, sidecart3.T3ApiFault{Service: service, Status: run.faultStatus(noticeCount), Count: 1, Match: userAskedBy(sidecar.Id(phone.clientId))})
 		}
 
 		// 1. Mail from outside. Sam swiped the app away on the Android phone, so its vendor's message finds nobody there.

@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 )
 
 // Asks check until it holds or ctx ends, whose cause and the last answer it then gives.
@@ -26,6 +29,22 @@ func s5WaitEvery(ctx context.Context, every time.Duration, check func() error) e
 		}
 	}
 	return nil
+}
+
+// Uploads record whole. The store answers a push past its write budget 429 with nothing refused, and the device sends
+// it again on its own time, which SidecarRecord.Flush does not wait for; any other refusal is the upload's.
+func flushCaseRecord(ctx context.Context, record *sidecar.SidecarRecord) error {
+	var refused error
+	if err := s5Wait(ctx, func() error {
+		refused = record.Flush(ctx)
+		if code, ok := sidecar.RecordStreamRefusalCode(refused); ok && code == protocol.EvsRefusalCode_EVS_REFUSAL_RESOURCE_EXHAUSTED {
+			return refused
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return refused
 }
 
 // What one device wrote of a file, a version each, as the shared close reads it.

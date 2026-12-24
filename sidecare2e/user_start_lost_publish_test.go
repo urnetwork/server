@@ -67,16 +67,25 @@ func TestE2eUserStart4EndsWhatTheDesktopServed(t *testing.T) {
 		desktopId := desktop.Binding.SidecarId.String()
 		expectUserNetUnsent(t, closing.caseClose, "the desktop once removed", desktop)
 		removing := laptop.Terminal(ctx, t, "devices", "revoke", desktopId)
-		if shown := removing.Await("Revoke it? [y/N] "); !strings.Contains(shown, desktopId+" as lost") {
+		shown := removing.Await("Revoke it? [y/N] ")
+		if !strings.Contains(shown, desktopId+" as lost") {
 			t.Fatalf("the laptop does not show which device goes: %q", shown)
 		}
+		// with chaos api takes the removal and its answer is lost: the laptop says so, and sends the same statements again,
+		// of which the log holds one
+		signed := "device " + desktopId + " revoked at entry "
+		if run.Picks(0, 1) {
+			signed = "the network's answer was lost, so the same statements are sent again until they land"
+		}
+		disturbed := run.Disturb(t, world.World, 0, 1, userLostConfigDelta())
 		removing.Answer("yes")
 		words := removing.Finish()
-		if !strings.Contains(words, "device "+desktopId+" revoked at entry ") {
+		if !strings.Contains(words, signed) {
 			t.Fatalf("the laptop answers Dana's yes with %q", words)
 		}
+		disturbed()
 		closing.statements = append(closing.statements, "sidecar_revoke by "+laptop.Name)
-		closing.Screens().Showed(laptop.Name, "removal", words)
+		closing.Screens().Showed(laptop.Name, "removal", shown+words)
 		closing.Screens().Says(laptop.Name, "removal", desktopId)
 
 		closeCtx, cancel := context.WithTimeout(ctx, userStart4CloseTimeout)

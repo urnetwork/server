@@ -105,7 +105,7 @@ func TestE2eUserPay2MockCampaignSdkCli(t *testing.T) {
 			t.Fatalf("the campaign lot expires at %s, want 30 days", redemption.ExpireTime)
 		}
 		world.checkPromoCredit(ctx, witness, redemption, amount)
-		run.at(0, func() { world.restartBlock(WorldBlockEvs) })
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 
 		// This code is generated on the isolated ledger for this test alone.
 		callCtx, stop := context.WithTimeout(ctx, 30*time.Second)

@@ -367,7 +367,7 @@ func connectUserTool4ByCard(ctx context.Context, t testing.TB, world *userToolWo
 		if presented := services.google.Presentations(); len(presented) != attempt.redeemed {
 			t.Fatalf("%s: %d codes and tokens were presented, want %d", attempt.what, len(presented), attempt.redeemed)
 		}
-		if views, err := phone.core.ConnectionViews(ctx); err != nil || len(views) != 0 {
+		if views, err := sidecar.SettledConnectionRead(ctx, phone.core, phone.core.ConnectionViews); err != nil || len(views) != 0 {
 			t.Fatalf("%s left %d connections: %v", attempt.what, len(views), err)
 		}
 		if attempt.redeemed == 0 {

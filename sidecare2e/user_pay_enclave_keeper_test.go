@@ -270,17 +270,22 @@ func runUserPayEnclaveKeeper(t *testing.T,
 		rooms.meter(ctx)
 		world.book(ctx, network, 2)
 		world.book(ctx, network, 0)
-		var ran time.Duration
+		ran := int64(0)
 		for _, room := range []*computeservice.EnclaveRecord{indexer, running, restarted} {
 			window, err := rooms.store.ReadRunWindow(ctx, room.Ref)
 			if err != nil || window == nil || window.RunningFrom.IsZero() || window.RunningUntil.IsZero() {
 				t.Fatalf("the machine's committed window: %+v, %v", window, err)
 			}
-			ran += window.RunningUntil.Sub(window.RunningFrom)
+			// a month's price and running time are rounded alike
+			cost, err := computeledger.ComputeEnclaveReserveAmount(hourly, window.RunningFrom, window.RunningUntil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ran += cost
 		}
 		closes(ctx, world, buyer, (10+25)*computeLedgerCredit+3*pay3Block, map[computemodel.ComputeChargeKind]int64{
 			computemodel.ComputeChargeKindEnclaveHostEgress: egress, computemodel.ComputeChargeKindInference: paid,
-			computemodel.ComputeChargeKindEnclaveRun: hourly * int64(ran) / int64(time.Hour),
+			computemodel.ComputeChargeKindEnclaveRun: ran,
 		})
 	})
 	run.qualify(t, childOutput, ranChild)

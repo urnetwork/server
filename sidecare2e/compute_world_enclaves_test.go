@@ -92,11 +92,18 @@ func inComputeTlsChild(t *testing.T) bool {
 		t.Fatal(err)
 	}
 	// the child ends by its own deadline, and only a stuck one by this process's
-	command := exec.CommandContext(ctx, executable, "-test.run=^"+t.Name()+"$", "-test.timeout="+(timeout-10*time.Second).String())
+	// verbose, or a child that passes says nothing of its close
+	command := exec.CommandContext(ctx, executable, "-test.run=^"+t.Name()+"$", "-test.v", "-test.timeout="+(timeout-10*time.Second).String())
 	command.Env = append(os.Environ(), computeBudgetChildEnv+"="+strconv.Itoa(os.Getpid()),
 		"BY_LOG_LOGTOSTDERR=false", "BY_LOG_STDERRTHRESHOLD=FATAL")
-	if output, err := command.CombinedOutput(); err != nil {
+	output, err := command.CombinedOutput()
+	if err != nil {
 		t.Fatalf("the test's own process: %v\n%s", err, output)
+	}
+	for line := range strings.Lines(string(output)) {
+		if _, receipt, ok := strings.Cut(line, sidecartest.CaseReceiptMarker+" "); ok {
+			t.Log(sidecartest.CaseReceiptMarker + " " + strings.TrimSpace(receipt))
+		}
 	}
 	return false
 }
@@ -1537,7 +1544,7 @@ func (self *enclaveSponsor) Decide(ctx context.Context, canonical []byte) (*brid
 	if err := self.device.Sidecar().Authorize(ctx, action, nil); !errors.As(err, &pending) {
 		return nil, fmt.Errorf("the request did not wait for the other device: %w", err)
 	}
-	if err := self.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.record); err != nil {
 		return nil, err
 	}
 	approvals, err := self.approver.Sidecar().ApprovalApprover()
@@ -1557,7 +1564,7 @@ func (self *enclaveSponsor) Decide(ctx context.Context, canonical []byte) (*brid
 	if err := approvals.Decide(ctx, pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err != nil {
 		return nil, fmt.Errorf("approve on the other device: %w", err)
 	}
-	if err := self.approves.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.approves); err != nil {
 		return nil, err
 	}
 	if err := self.gate.Inbox().Poll(ctx); err != nil {

@@ -52754,7 +52754,8 @@ Classes:
   `compute_provider` row has no gate, or taskworker has no signer for its
   K_P: the compute block's `compute-gamma-signer.yml` and
   `compute-internal-gate-verify.yml`, and here `UR_COMPUTE_URL` and
-  `internal-gate-taskworker.yml` (§10.5). The job's log names the provider and which. Nobody is charged meanwhile.
+  `internal-gate-taskworker.yml` (§10.5). [What an operator puts in place](../docs/operator/compute-direct-providers.md)
+  before a direct provider is switched on names each one. The job's log names the provider and which. Nobody is charged meanwhile.
   A call whose receipt is lost keeps its hold until its day ends, then gets it
   back. Give what is missing, or take the provider out of the policy. A worker
   that has not confirmed its policy yet fails its run without this page.

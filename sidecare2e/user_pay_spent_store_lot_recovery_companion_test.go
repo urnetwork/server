@@ -70,7 +70,7 @@ func checkPay2SignedSpentStoreLotRecovery(ctx context.Context, world *computeLed
 	const teamName = "pay2-spent-store-lot"
 	settings := DefaultWorldTeamSettings()
 	settings.Name = teamName
-	settings.OwnerDeviceCount = 2
+	settings.OwnerDeviceCount, settings.ReposFirst = 2, true
 	settings.OwnerDeviceSettings = world.configureStripeBuyer
 	settings.Tags = nil
 	settings.SidecarLimits["config_bases_per_min"] = 6000

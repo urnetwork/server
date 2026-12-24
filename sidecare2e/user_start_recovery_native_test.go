@@ -211,8 +211,11 @@ func TestE2eUserStart5Terminal(t *testing.T) {
 			t.Fatalf("a checksum failure changed the authorization tip: %v", err)
 		}
 		submitted := clock.Now()
+		// api takes the proposal and its answer is lost, so ur finds its own proposal rather than file another
+		disturbed := run.Disturb(t, world, 0, 1, userLostConfigDelta())
 		pending, err := enterUserStart5Native(t, ctx, fresh, words)
 		match := userStart5NativeWindow.FindSubmatch(pending)
+		disturbed()
 		if err != nil || match == nil {
 			t.Fatalf("the native daemon did not file a recoverable pending proposal: %v", err)
 		}

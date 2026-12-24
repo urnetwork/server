@@ -257,22 +257,7 @@ func (self *inst1World) Disturb(t testing.TB) func() {
 // Disturb for the calls of the device the front's log names so.
 func (self *inst1World) DisturbDevice(t testing.TB, device string) func() {
 	t.Helper()
-	if !self.Run.Chaos {
-		return func() {}
-	}
-	fault := userVariantFault{Device: device, Service: "evs", Count: 1}
-	if self.Run.Seed%2 == 1 {
-		fault.Status = 503
-	}
-	acting := self.Ingress.AddFault(fault)
-	return func() {
-		t.Helper()
-		acted := acting.Stop()
-		if acted == 0 {
-			t.Fatalf("no call of the %s's met the fault", device)
-		}
-		self.Run.AddFaults(acted)
-	}
+	return self.Run.DisturbDevice(t, self.userVariantWorld, 0, 1, userVariantFault{Device: device, Service: "evs"})
 }
 
 // The case's end: no stand-in ran, the vault holds the sessions the test ran as they arrived and no other run, and the

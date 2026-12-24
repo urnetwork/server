@@ -189,7 +189,7 @@ func TestE2eUserGate2Transcript(t *testing.T) {
 		disturbed()
 		stock.Complete()
 		t.Log("Claude's pinned recorded wire reached the loopback gateway through the test Messages front. Dana's second device verified both signed local model records.")
-		closing.leaveOut("both turns ran on the model scripted on the laptop, and no broker or balance stands in this world", sidecartest.CaseCheckMoney)
+		// both turns ran on the model scripted on the laptop, so nothing but her files' bytes draws on her balance
 		closing.plantPayWords("Use the fixture tool to read the result.", "synthetic observation")
 		closing.expect(&caseNetwork{
 			network: network.T3Network, client: owner.Follower().Client(), files: []*caseRepoFile{closing.tierNote(ctx, t, network)},

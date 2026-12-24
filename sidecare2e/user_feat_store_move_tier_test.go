@@ -35,6 +35,9 @@ const (
 // The most repos one of these worlds' hosted stores holds.
 const featMoveRepoMaxCount = 100
 
+// What the session Dana keeps weighs, which no compression makes smaller.
+const featTierSessionByteCount = 8 << 20
+
 // Dana's network on a compute plan with its store hosted, its laptop a stock `ur` device with one repo, and the
 // ledger that charges for it.
 type featTierWorld struct {
@@ -76,7 +79,7 @@ func newFeatTierWorld(ctx context.Context, t testing.TB, world *userVariantWorld
 	self.journey.repoId = self.journey.makeRepo(ctx, t, world.Laptop, privacy.Capture.CanaryText("the archive's name"))
 	self.clone = self.journey.clone(ctx, t, world.Laptop)
 	// text no compression makes smaller
-	source, content := rand.NewChaCha8([32]byte{76}), make([]byte, 8<<20)
+	source, content := rand.NewChaCha8([32]byte{76}), make([]byte, featTierSessionByteCount)
 	if _, err := source.Read(content); err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +321,19 @@ func (self *featTierWorld) arrangeClose(ctx context.Context, t testing.TB, closi
 	screens.Reads(laptop.Name, "notes", func(ctx context.Context) (string, error) { return fresh.try(ctx, "show", "HEAD:notes.txt") })
 	screens.Says(laptop.Name, "notes", self.text)
 	screens.Reads(laptop.Name, "ur compute status", func(ctx context.Context) (string, error) { return laptop.run(ctx, "compute", "status") })
-	screens.Says(laptop.Name, "ur compute status", "balance    "+sidecar.ComputeMoneyText(creditNanoUsd-self.spent))
+	// what stays hosted keeps its month's price set aside, and the balance is what is left beside it
+	balance := creditNanoUsd - self.spent
+	if reserve := self.tier.reserve(ctx, network.NetworkId); reserve != nil {
+		balance -= reserve.AmountNanoUsd
+	}
+	screens.Says(laptop.Name, "ur compute status", "balance    "+sidecar.ComputeMoneyText(balance),
+		// storage alone opens no sale (Q-BAL-13), and this world has no model, search or enclave to spend credit on
+		"buy        closed: credits go on sale once something your network may use can spend them")
+	// while the store was hosted, evs took at least the session that no compression made smaller
+	closing.expect(&caseNetwork{
+		network: network, gone: "the wizard took her files home, and only the laptop's `ur` reads its store",
+		draws: map[string]int64{sidecar.QuotaMeterEvs: featTierSessionByteCount},
+	})
 	closing.leaveOut("the store and its log ended on the laptop's `ur` alone, which verified them, and HOME-7's moves home are read from a second device",
 		sidecartest.CaseCheckRecord)
 }

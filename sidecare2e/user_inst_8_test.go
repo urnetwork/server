@@ -190,6 +190,7 @@ func runInst8(t *testing.T, act func(ctx context.Context, t testing.TB, world *u
 		defer scope.close()
 		privacy := newUserVariantPrivacy(scope)
 		world := newUserOffWorld(t, scope, kit, release, DefaultUserVariantSettings(userVariantHosted))
+		world.run = qualification
 		ctx, cancel := world.World.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, scope)
@@ -252,6 +253,7 @@ func TestE2eUserInst8(t *testing.T) {
 		awaitWorldMemberVault(ctx, t, world.Owner.Follower(), world.Network.MemberId())
 		record := world.Record(ctx, t, laptop)
 		script := userDocScript(privacy, "what Dana asked Claude Code")
+		disturbed := world.run.DisturbDevice(t, world.userVariantWorld, 0, 1, userVariantFault{Device: laptop.Name, Service: "evs"})
 		laptop.Session(ctx, t, inst1Claude, script)
 		// Holds: from a fresh computer to the first recorded run Dana typed two commands, and then her harness's own.
 		if typed, want := laptop.typed(), []string{"sh -c curl -fsSL " + computetest.FakeReleaseScriptUrl + "/install.sh | sh", "ur setup", inst1Claude}; !slices.Equal(typed, want) {
@@ -260,6 +262,7 @@ func TestE2eUserInst8(t *testing.T) {
 		if run := record.AwaitRun(ctx, t, inst1Claude, script); slices.Contains(run.Gaps, inst1GapConfigChanged) {
 			t.Errorf("the first run reads as one of a changed config: %+v", run)
 		}
+		disturbed()
 
 		// 4. The two commands by themselves, on a second new computer, with the same answers.
 		second, _ := world.newInst8Computer(ctx, t, "second laptop")

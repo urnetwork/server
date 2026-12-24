@@ -131,7 +131,7 @@ func attach13Issuers(ctx context.Context, t testing.TB, world *userToolWorld, se
 	}
 	closing.Effects().Did(attach13Connections, attach13Label)
 	closing.Effects().Read(attach13Connections, func(ctx context.Context) ([]string, error) {
-		views, err := phone.Core().ConnectionViews(ctx)
+		views, err := sidecar.SettledConnectionRead(ctx, phone.Core(), phone.Core().ConnectionViews)
 		if err != nil {
 			return nil, err
 		}

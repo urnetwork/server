@@ -14,6 +14,7 @@ import (
 	computeledger "github.com/urnetwork/sidecar/controller"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // TestE2eUserPay2MockCampaign covers an operator-issued private campaign, a team member's refusal, two codes that race
@@ -30,7 +31,7 @@ func TestE2eUserPay2MockCampaign(t *testing.T) {
 
 		teamSettings := DefaultWorldTeamSettings()
 		teamSettings.Name = "pay2-campaign-buyer"
-		teamSettings.OwnerDeviceCount = 2
+		teamSettings.OwnerDeviceCount, teamSettings.ReposFirst = 2, true
 		teamSettings.SidecarLimits["config_bases_per_min"] = 6000
 		buyer, err := world.AddTeamNetwork(ctx, teamSettings)
 		if err != nil {
@@ -172,8 +173,16 @@ func TestE2eUserPay2MockCampaign(t *testing.T) {
 			*lot.LapsedNanoUsd != remaining || lot.ExpireTime == nil || !lot.ExpireTime.Equal(expiry) {
 			t.Fatalf("statement campaign lot after inference and lapse: %+v", lot)
 		}
-		// a code is worth money until its last day, so the services keep its keyed hash alone
-		checkUserPayPrivacy(t, world.World, nil, codes[0], codes[1], strings.ToLower(codes[0]), strings.ToLower(codes[1]))
+		// a code is worth money until its last day, so beside the request that spends it the services keep its keyed hash alone
+		capture := closing.currentCapture()
+		for _, code := range codes {
+			capture.AddSecret("promo_code", []byte(code))
+			capture.AddSecret("promo_code", []byte(strings.ToLower(code)))
+		}
+		if err := capture.ExpectCredential("promo_code", sidecartest.PrivacyClassHandler, "api request body"); err != nil {
+			t.Fatal(err)
+		}
+		checkUserPayPrivacy(t, world.World, nil)
 		t.Log("the invited team member's redemption was refused before and after the Owner redeemed the same code")
 		t.Log("one private campaign credit survived concurrent redemption, funded inference, and lapsed only its unspent remainder")
 		closing.expectWallets(ctx, t, &payWallet{
@@ -182,6 +191,8 @@ func TestE2eUserPay2MockCampaign(t *testing.T) {
 			statements: []string{"repo_create(directory)", "sidecar_admit", "repo_create", "repo_grant", "member_admit", "sidecar_admit"},
 		}, &payWallet{
 			network: other, unwritten: "the other network's person tries a code that has ended, which no log records",
+			// the vault its first device made
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 		})
 		closing.finish(ctx, t)
 	})

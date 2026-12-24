@@ -45,6 +45,14 @@ type userPay4Devices struct {
 	approval      *computeBudgetApproval
 }
 
+// Restarts the broker and waits until it knows the laptop again: a direct call asks a broker that has not read the
+// network's config yet only three times in as many seconds.
+func (self *userPay4Devices) restartBroker(ctx context.Context) {
+	self.t.Helper()
+	self.directComputeWorld.restartBroker(ctx)
+	self.awaitCaller(ctx, self.laptop.device)
+}
+
 func runUserPay4Devices(t *testing.T, checkpoints int, prepare func(t testing.TB), body func(ctx context.Context, run *userPayRun, devices *userPay4Devices)) {
 	t.Helper()
 	runUserPayDevices(t, "PAY-4", checkpoints, 200*computeLedgerCredit, prepare, body)

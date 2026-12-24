@@ -36,6 +36,7 @@ import (
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"google.golang.org/protobuf/proto"
 )
@@ -539,8 +540,8 @@ func TestE2eUserGate1LongSession(t *testing.T) {
 }
 
 // Dana's daemon restarts for an update while Codex's call runs: the call ends first and is answered whole, a new one
-// waits for the daemon to return, and nothing is asked, charged or recorded twice. With chaos evs takes an entry of
-// the call the restart waits for, or of the one after it, and its answer is lost.
+// waits for the daemon to return, and nothing is asked, charged or recorded twice. With chaos evs takes a push of the
+// record and its answer is lost: the first since the call the restart waits for began, or since the daemon stopped.
 func TestE2eUserGate1PlannedRestart(t *testing.T) {
 	run := newUserVariantRun(t, "GATE-1", "recorded")
 	closing := newCaseClose(t, "GATE-1", nil)
@@ -583,7 +584,6 @@ func TestE2eUserGate1PlannedRestart(t *testing.T) {
 		day.directCount++
 		<-stopped
 		desk.stopDaemon()
-		before()
 		after := run.Disturb(t, world.World, 1, 2, userLostPush(1, desk.laptop.vaultId))
 		desk.startDaemon()
 		if again := desk.gatewayAddress(); again != address {
@@ -594,6 +594,8 @@ func TestE2eUserGate1PlannedRestart(t *testing.T) {
 		day.directCount++
 		desk.awaitProviderCalls(day.directCount)
 		day.checkRecord(t)
+		// what a call left to record is pushed after its answer, and may still wait as its daemon stops
+		before()
 		after()
 		desk.finish(closing, nil, userGateCutPrompt, later, "The second half.")
 		run.Complete()
@@ -610,6 +612,10 @@ func TestE2eUserGate2(t *testing.T) {
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		search := startUserGateSearch(t, ctx, world)
+		if err := closing.Surprises().Expect("the world gives the signer no refill account, so its hourly refill has none to draw on",
+			sidecartest.CaseSurpriseError, `compute_search_float's pass failed`, 1, 1); err != nil {
+			t.Fatal(err)
+		}
 		publishUserGateCatalog(t, ctx, world, search.list)
 		desk := newUserGateDesk(t, ctx, world, executable, "dana-claude", nil)
 		search.install(desk)
@@ -881,7 +887,8 @@ func TestE2eUserGate3(t *testing.T) {
 			over()
 		}
 		desk.checkPrivacy(map[string]string{"a session's prompt": userGateBurstPrompt, "a session's next prompt": userGateNextPrompt, "Dana's calendar": userGateCalendarNote})
-		desk.finish(closing, nil, userGateBurstPrompt, userGateNextPrompt, userGateCalendarNote)
+		// the calendar's words have a repo of their own
+		desk.finish(closing, []string{"repo_create"}, userGateBurstPrompt, userGateNextPrompt, userGateCalendarNote)
 		run.Complete()
 	})
 }
@@ -1073,7 +1080,8 @@ func TestE2eUserGate4(t *testing.T) {
 		}
 		desk.checkLedger(0, 0)
 		desk.checkPrivacy(map[string]string{"a plan's prompt": "With the switch on.", "a plan's answer": userGatePlanAnswer})
-		desk.finish(closing, nil, "With the switch on.", userGatePlanAnswer)
+		// the logins of her two plans stand each in a secret repo
+		desk.finish(closing, []string{"repo_create(secret)", "repo_create(secret)"}, "With the switch on.", userGatePlanAnswer)
 		run.Complete()
 	})
 }

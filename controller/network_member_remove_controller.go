@@ -9,7 +9,8 @@ package controller
 //	         the removal's transaction spends; never a client token or an API
 //	         key. A member of the AdminSet (§7.5's first four roles) is
 //	         removed only by an Owner, since the admin set is the Owner's
-//	         (§7.5's table), and the team keeps at least one Owner
+//	         (§7.5's table), and the team keeps at least one Owner, one who has
+//	         signed in through the IdP where it takes no other sign-in (§7.6)
 //	deny     model.DenyNetworkMemberInTx in one transaction: the membership's
 //	         row, its untagged clients through the deactivation path, every
 //	         auth key the member's user made in the team (QD-1211), each with
@@ -59,6 +60,7 @@ const (
 	networkMemberRemoveRefusedMessage    = "Only the team's Owners and Admins may remove members."
 	networkMemberRemoveAdminSetMessage   = "Only the team's Owners may remove a member of the admin set."
 	networkMemberRemoveLastOwnerMessage  = "The team's last Owner cannot be removed."
+	networkMemberRemoveLastIdpMessage    = "The team signs in only through its IdP, and no other Owner has signed in through it. Have another Owner sign in through it, or stop requiring the IdP, first."
 	networkMemberRemoveScopeMessage      = "The admin token does not carry the all scope."
 	networkMemberRemoveUnavailableReason = "Teams are not available."
 )
@@ -176,8 +178,13 @@ func (self *networkMemberRemovals) remove(args *RemoveNetworkMemberArgs, clientS
 			refuse(model.ErrNetworkMemberNotFound.Error())
 		case target.Role.AdminSet() && !caller.Role.Permits(model.RolePermissionOwner):
 			refuse(networkMemberRemoveAdminSetMessage)
-		case target.Role == model.NetworkMemberRoleOwner && !target.Pending && model.CountNetworkOwnersInTx(ctx, tx, byJwt.NetworkId) <= 1:
-			refuse(networkMemberRemoveLastOwnerMessage)
+		case target.Role == model.NetworkMemberRoleOwner && !target.Pending:
+			switch last, lastThroughIdp := model.LastNetworkOwnerInTx(ctx, tx, byJwt.NetworkId, args.MemberId); {
+			case last:
+				refuse(networkMemberRemoveLastOwnerMessage)
+			case lastThroughIdp:
+				refuse(networkMemberRemoveLastIdpMessage)
+			}
 		}
 		if answer == nil {
 			// the removal's event, which the denial records after its keys'

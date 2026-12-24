@@ -519,9 +519,11 @@ func TestE2eUserNotice13(t *testing.T) {
 		const codeWords, linkWords, walkWords = "Welcome to the harbour desk.", "The harbour desk opened a page for you:", "We meet at the harbour wall"
 		domain := world.dnssec.sender.Domain()
 		padding := strings.Repeat("The desk answers from nine until five on weekdays. ", 12)
+		stored := run.Disturb(t, world, 0, 1, userLostPush(1+int(run.Seed%3), home.mailboxId))
 		home.deliverText(ctx, t, "accounts", codeSubject, codeWords+" "+padding+"\r\nYour sign-in code is "+notice13Code+". It ends in ten minutes.")
 		home.deliverText(ctx, t, "accounts", linkSubject, linkWords+" "+notice13Link+" is yours alone.")
 		home.deliverText(ctx, t, "walks", walkSubject, walkWords+", table "+notice13Number+", at ten.")
+		stored()
 
 		stopIndexer := hostTierIndexer(ctx, t, home.team.WorldNetwork, laptop)
 		defer stopIndexer()

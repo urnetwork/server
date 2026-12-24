@@ -179,7 +179,10 @@ func TestE2eUserSite6(t *testing.T) {
 		sam.requireShut(ctx, t, "burner")
 
 		// his yes opens his mailbox to the page, and nothing else
-		sam.admit(ctx, t, "burner", first)
+		// one of the two admissions Sam gives is taken by api, whose answer to the laptop is lost, and it stands once
+		disturbed := run.Disturb(t, sam.world.World, 0, 2, userLostConfigDelta())
+		sam.admit(ctx, t, "burner", first, run.Picks(0, 2))
+		disturbed()
 		sam.requireGrant(ctx, t, first.SidecarId)
 		shown := sam.requireLetter(ctx, t, "burner", letter, words)
 		sam.requireSearch(ctx, t, "burner", subject)
@@ -207,7 +210,9 @@ func TestE2eUserSite6(t *testing.T) {
 			t.Errorf("a new page is the device of the last one: %+v", second)
 		}
 		sam.requireShut(ctx, t, "again")
-		sam.admit(ctx, t, "again", second)
+		disturbed = run.Disturb(t, sam.world.World, 1, 2, userLostConfigDelta())
+		sam.admit(ctx, t, "again", second, run.Picks(1, 2))
+		disturbed()
 		sam.requireLetter(ctx, t, "again", letter, words)
 		sam.page.Close(ctx, t, "again", true)
 		sam.requireReaped(ctx, t, first.SidecarId, second.SidecarId)
@@ -726,12 +731,17 @@ func (self *site6Sam) approving(ctx context.Context, t testing.TB, shown *site6B
 }
 
 // Sam's yes on the laptop, after which the page shows his mailbox.
-func (self *site6Sam) admit(ctx context.Context, t testing.TB, tab string, shown *site6Burner) {
+// Where api's answer to it is lost, the laptop says that it is signed and goes again, and the page opens all the same.
+func (self *site6Sam) admit(ctx context.Context, t testing.TB, tab string, shown *site6Burner, lost bool) {
 	t.Helper()
 	approving := self.approving(ctx, t, shown)
 	approving.Answer("yes")
-	if said := approving.Finish(); !strings.Contains(said, "approved") {
-		t.Fatalf("the laptop does not say that it approved the page: %q", said)
+	want := "Browser device " + shown.SidecarId + " approved."
+	if lost {
+		want = "signed: the network's answer was lost, so the same statements are sent again until they land"
+	}
+	if said := approving.Finish(); !strings.Contains(said, want) {
+		t.Fatalf("the laptop does not say %q of the page's approval: %q", want, said)
 	}
 	view := self.await(ctx, t, tab, "Sam's mailbox", func(view *site6Burner) bool {
 		return view.State == site6Admitted

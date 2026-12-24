@@ -32,7 +32,7 @@ func TestE2eUserPay2MockCampaignRefundProvenance(t *testing.T) {
 		t := world.t
 		settings := DefaultWorldTeamSettings()
 		settings.Name = "pay2-campaign-refund"
-		settings.OwnerDeviceCount = 2
+		settings.OwnerDeviceCount, settings.ReposFirst = 2, true
 		settings.OwnerDeviceSettings = world.configureStripeBuyer
 		settings.SidecarLimits["config_bases_per_min"] = 6000
 		team, err := world.AddTeamNetwork(ctx, settings)
