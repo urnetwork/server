@@ -79,6 +79,20 @@ func awaitHome2Reach(ctx context.Context, t testing.TB, islands *home2Islands, w
 	}
 }
 
+// With chaos, the phone loses its network and gets it back while Sam uses the laptop from it, and check passes again.
+func (self *home2Islands) cutPhone(ctx context.Context, t testing.TB, run *userVariantRun, what string, check func(ctx context.Context) error) {
+	t.Helper()
+	if !run.Chaos {
+		return
+	}
+	if self.world.Ingress.SetOffline(userVariantPhone, true) == 0 {
+		t.Fatal("the phone had no connection for the cut to end")
+	}
+	self.world.Ingress.SetOffline(userVariantPhone, false)
+	awaitHome2Reach(ctx, t, self, what, check)
+	run.AddFaults(1)
+}
+
 // The phone of the paired two opens a page of the laptop's by the laptop's address, through its VPN component alone, and
 // a service of the laptop's by its name.
 func TestE2eUserHome2PairedService(t *testing.T) {
@@ -146,15 +160,10 @@ func TestE2eUserHome2PairedService(t *testing.T) {
 		closing.Screens().Showed("phone", "the laptop's page", served.page)
 		closing.Screens().Says("phone", "the laptop's page", served.page)
 
-		if run.Chaos {
-			// the phone loses its network and gets it back, and the page opens again on what the laptop signed before
-			world.Ingress.SetOffline(userVariantPhone, true)
-			world.Ingress.SetOffline(userVariantPhone, false)
-			awaitHome2Reach(ctx, t, islands, "the phone opens the page after its network came back", func(ctx context.Context) error {
-				return open(ctx, defaultUserNetSettings().DialTimeout)
-			})
-			run.AddFaults(1)
-		}
+		// the page opens again on what the laptop signed before
+		islands.cutPhone(ctx, t, run, "the phone opens the page after its network came back", func(ctx context.Context) error {
+			return open(ctx, defaultUserNetSettings().DialTimeout)
+		})
 
 		// one unpairing ends both ways in
 		islands.unpair(ctx, t)
@@ -267,15 +276,7 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 		}
 		awaitHome2Reach(ctx, t, islands, "the paired phone reaches the laptop's bot", reached)
 		device.manage(ctx, t, agentId)
-		if run.Chaos {
-			// the phone loses its network and gets it back while Sam has the bot open there
-			if world.Ingress.SetOffline(userVariantPhone, true) == 0 {
-				t.Fatal("the phone had no connection for the cut to end")
-			}
-			world.Ingress.SetOffline(userVariantPhone, false)
-			awaitHome2Reach(ctx, t, islands, "the phone reaches the laptop's bot after its network came back", reached)
-			run.AddFaults(1)
-		}
+		islands.cutPhone(ctx, t, run, "the phone reaches the laptop's bot after its network came back", reached)
 		if err := view.Steer(agentId, home2Steer); err != nil {
 			t.Fatalf("steer the laptop's bot from the phone: %v\n%s", err, laptop.recentLogs())
 		}
