@@ -36,6 +36,7 @@ import (
 // the hosted store still holds what its free plan made there: TestE2eUserDay3 is the month of one made since, whose
 // store is Sam's own NAS.
 func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
+	reportUserCase(t, "DAY-3", "default")
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		// The MX router uses wall time. The recovery clock below only moves

@@ -44,12 +44,6 @@ func TestE2eMailBurnerReplyAndReplacement(t *testing.T) {
 	runMailBurnerReplyAndReplacement(t, mailBurnerLifecycleScenario{})
 }
 
-// MAIL-3's 30-day overlap. The app's category scheduler is represented by a test clock;
-// the reply, replacement, mailbox and burn still use the hosted mail components.
-func TestE2eUserMail3TimedCategoryRotation(t *testing.T) {
-	runMailBurnerReplyAndReplacement(t, mailBurnerLifecycleScenario{timedRotation: true})
-}
-
 // Sam's second enrolled device signs the burner replies and opens their
 // durable outcomes. The same lifecycle exercises the timed receive overlap.
 func TestE2eUserMail3(t *testing.T) {

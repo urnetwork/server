@@ -555,22 +555,6 @@ func requireUserDirectCalls(t testing.TB, world *directComputeWorld, count int) 
 	}
 }
 
-// Retires a call no lookup answered at its day's end through the ledger alone,
-// for a case that runs neither the device's keeper nor compute_direct_settle.
-func retireUserDirectCall(t testing.TB, ctx context.Context, world *directComputeWorld, call *sidecar.InferDirectCall) {
-	t.Helper()
-	expiry := time.Unix(0, call.Nonce).Add(24 * time.Hour)
-	if err := world.retireUnanswered(ctx, call, expiry.Add(-time.Nanosecond)); err != nil {
-		t.Fatal(err)
-	}
-	if hold, err := world.flightHash(ctx, call.Nonce); err != nil || !bytes.Equal(hold, call.BodySha256) {
-		t.Fatalf("the unanswered operation was retired before expiry: %v", err)
-	}
-	if err := world.retireUnanswered(ctx, call, expiry); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // How the person's turn ended.
 func requireUserDirectStop(t testing.TB, settled *sidecar.HarnessEvent, reason string) {
 	t.Helper()

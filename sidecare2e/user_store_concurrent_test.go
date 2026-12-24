@@ -31,6 +31,7 @@ import (
 // Push eight separate branches concurrently. The phone observes every signed
 // update, and the export recovers each acknowledged Git object from the store.
 func TestE2eUserStore1ConcurrentClones(t *testing.T) {
+	reportUserCase(t, "STORE-1", userVariantHosted)
 	closing := newCaseClose(t, "STORE-1", nil)
 	requireUserSdkFixture(t)
 	urBinary := os.Getenv("UR_S5_NATIVE_BINARY")

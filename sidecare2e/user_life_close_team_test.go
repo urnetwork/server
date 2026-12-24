@@ -109,7 +109,7 @@ func TestE2eUserLife4TeamDeletion(t *testing.T) {
 			}
 		}
 		deleted := userTeam9ReadCleanupTask(ctx, t, team.NetworkId, &model.DeletedNetwork{NetworkId: team.NetworkId, UserIds: []server.Id{ownerOfRecord}})
-		checkUserTeam9Retention(ctx, t, deleted, clients, false)
+		checkUserTeam9Retention(ctx, t, deleted, clients)
 
 		if after := merge6Rows(ctx, beaId); !maps.EqualFunc(after, beaBefore, slices.Equal[[]string]) {
 			t.Errorf("the deletion changed Bea's rows from %v to %v", beaBefore, after)

@@ -40,12 +40,6 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
-// Cleo's laptop opens two equally named repos by project and signs out of the
-// employer's network from its project while the personal project stays usable.
-func TestE2eUserStart7HostedNativeNetworkSelection(t *testing.T) {
-	runUserStartSelection(t, userStart7Leaves, nil, nil)
-}
-
 // After the native restart, each network has a separately signed note at the same path.
 func TestE2eUserStart7(t *testing.T) {
 	qualification := readUserStart7Qualification(t)
@@ -59,10 +53,8 @@ func TestE2eUserStart7(t *testing.T) {
 type userStart7End int
 
 const (
-	// Cleo leaves acme on the laptop.
-	userStart7Leaves userStart7End = iota
 	// The whole case: she has mail and a record in both networks, leaves acme, and works on in her own after a restart.
-	userStart7WorksOn
+	userStart7WorksOn userStart7End = iota
 	// Another of her devices removes the laptop from acme while its daemon is stopped.
 	userStart7Removed
 )

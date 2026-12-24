@@ -30,23 +30,17 @@ import (
 
 const userStoreRetentionFormat = "  format2: {enabled: true, percent: 100, purge: observe, drop: on}"
 
-// STORE-4's hosted administrator workflow over the actual EVS block and
-// stores. The isolated maintenance worker advances through the waiting window.
-func TestE2eUserStore4HostedRetention(t *testing.T) {
-	runUserStoreRetention(t, false, nil)
-}
-
 // Verifies the agent's read-only preview before the person signs the drop.
 func TestE2eUserStore4(t *testing.T) {
 	qualification := readUserStore4Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
-	runUserStoreRetention(t, true, qualification)
+	runUserStoreRetention(t, qualification)
 }
 
 // Shares the administrator's retention and erasure workflow across the two selectors.
-func runUserStoreRetention(t *testing.T, withMcpPreview bool, qualification *userStore4Qualification) {
+func runUserStoreRetention(t *testing.T, qualification *userStore4Qualification) {
 	closing := newCaseClose(t, "STORE-4", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -81,14 +75,11 @@ func runUserStoreRetention(t *testing.T, withMcpPreview bool, qualification *use
 		}); err != nil {
 			t.Fatalf("authorize the second repo admin: %v", err)
 		}
-		var mcpPolicyPin *bridge.AuthPin
-		if withMcpPreview {
-			// The implicit policy lets every member administer general repos.
-			// Use the repo's signed admin assignments and writer grant here.
-			mcpPolicyPin, err = world.SaveAclPolicy(ctx, network, owner, `{"grants":[]}`)
-			if err != nil || mcpPolicyPin == nil {
-				t.Fatalf("confirm the fixture's explicit repo policy: %v", err)
-			}
+		// The implicit policy lets every member administer general repos.
+		// Use the repo's signed admin assignments and writer grant here.
+		mcpPolicyPin, err := world.SaveAclPolicy(ctx, network, owner, `{"grants":[]}`)
+		if err != nil || mcpPolicyPin == nil {
+			t.Fatalf("confirm the fixture's explicit repo policy: %v", err)
 		}
 		userStoreCatchUp(ctx, t, admin)
 		userStoreCatchUp(ctx, t, peer)
@@ -134,12 +125,9 @@ func runUserStoreRetention(t *testing.T, withMcpPreview bool, qualification *use
 			userStoreRetentionRead(ctx, t, peerRepo, version, ownerIdentity)
 		}
 
-		var checkMcpPreview func(*sdk.SidecarDropPreview)
-		if withMcpPreview {
-			checkMcpPreview = func(appPreview *sdk.SidecarDropPreview) {
-				checkUserStoreRetentionMcpPreview(ctx, t, worker, clusterId, repoId, mcpPolicyPin,
-					owner, ownerClient, peer.app.Core(), peerClient, appPreview, slices.Concat(archived, retained))
-			}
+		checkMcpPreview := func(appPreview *sdk.SidecarDropPreview) {
+			checkUserStoreRetentionMcpPreview(ctx, t, worker, clusterId, repoId, mcpPolicyPin,
+				owner, ownerClient, peer.app.Core(), peerClient, appPreview, slices.Concat(archived, retained))
 		}
 		preview, cancelPreview := userStoreRetentionPreviews(ctx, t, worker, adminRepo, adminEvs, appId, repoId, retained[0].path, checkMcpPreview)
 		paths := make([]string, 0, len(preview.Lineages))

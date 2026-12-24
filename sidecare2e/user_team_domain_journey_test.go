@@ -31,11 +31,6 @@ const (
 	userTeam7RemoveReason = "remove_delegation"
 )
 
-// TEAM-7's hosted web path, with the supported CNAME custom host mode.
-func TestE2eUserTeam7HostedCustomDomain(t *testing.T) {
-	runUserTeamDomainLifecycle(t, &userTeam7Journey{})
-}
-
 // The whole case. A registrar whose record points elsewhere for some days gets the same claim back. After the seven days
 // a second Team can claim the domain and publish from its own device.
 func TestE2eUserTeam7(t *testing.T) {

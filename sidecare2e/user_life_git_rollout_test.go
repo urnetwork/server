@@ -30,7 +30,7 @@ func TestE2eUserLife6(t *testing.T) {
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
-	runLifeGitHelperRollout(t, true)
+	runLifeGitHelperRollout(t)
 	if qualification == nil {
 		return
 	}
@@ -94,12 +94,7 @@ func (self *life6Qualification) report(t *testing.T) {
 		self.seed, self.chaos, self.faults)
 }
 
-// The original helper-only control also accepts two artifacts of one revision.
-func TestE2eUserLife6HostedGitHelperRollout(t *testing.T) {
-	runLifeGitHelperRollout(t, false)
-}
-
-func runLifeGitHelperRollout(t *testing.T, restartHosts bool) {
+func runLifeGitHelperRollout(t *testing.T) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	older := os.Getenv("UR_LIFE6_OLDER_BINARY")
@@ -112,7 +107,7 @@ func runLifeGitHelperRollout(t *testing.T, restartHosts bool) {
 	if olderDigest == newerDigest {
 		t.Fatal("the rollout requires two different ur artifacts")
 	}
-	if restartHosts && (olderRevision == "" || newerRevision == "" || olderRevision == newerRevision) {
+	if olderRevision == "" || newerRevision == "" || olderRevision == newerRevision {
 		t.Fatal("the hosted rollout requires ur artifacts with two distinct recorded source revisions")
 	}
 	git, err := exec.LookPath("git")
@@ -167,14 +162,12 @@ func runLifeGitHelperRollout(t *testing.T, restartHosts bool) {
 			{writerArtifact: newer, readerArtifact: older, path: "during.txt", body: "data acknowledged after the client upgrade\n"},
 			{writerArtifact: older, readerArtifact: newer, path: "after.txt", body: "data acknowledged after the client rollback\n"},
 		}
-		if restartHosts {
-			phases = []lifeGitRolloutPhase{
-				{writerArtifact: older, readerArtifact: newer, restart: WorldBlockEvs, path: "before.txt", body: "data acknowledged before the EVS restart\n"},
-				{writerArtifact: newer, readerArtifact: newer, restart: WorldBlockGkm, path: "writer-upgraded.txt", body: "data acknowledged before the GKM restart\n"},
-				{writerArtifact: newer, readerArtifact: older, path: "reader-rolled-back.txt", body: "data acknowledged with the older reader\n"},
-				{writerArtifact: older, readerArtifact: older, path: "writer-rolled-back.txt", body: "data acknowledged after the writer rollback\n"},
-				{writerArtifact: older, readerArtifact: newer, path: "reader-upgraded.txt", body: "data acknowledged after the reader upgrade\n"},
-			}
+		phases = []lifeGitRolloutPhase{
+			{writerArtifact: older, readerArtifact: newer, restart: WorldBlockEvs, path: "before.txt", body: "data acknowledged before the EVS restart\n"},
+			{writerArtifact: newer, readerArtifact: newer, restart: WorldBlockGkm, path: "writer-upgraded.txt", body: "data acknowledged before the GKM restart\n"},
+			{writerArtifact: newer, readerArtifact: older, path: "reader-rolled-back.txt", body: "data acknowledged with the older reader\n"},
+			{writerArtifact: older, readerArtifact: older, path: "writer-rolled-back.txt", body: "data acknowledged after the writer rollback\n"},
+			{writerArtifact: older, readerArtifact: newer, path: "reader-upgraded.txt", body: "data acknowledged after the reader upgrade\n"},
 		}
 		for index := range phases {
 			phase := &phases[index]
@@ -215,30 +208,28 @@ func runLifeGitHelperRollout(t *testing.T, restartHosts bool) {
 			}
 			phase.awaitSignedFile(ctx, t, evs, repo, writerId)
 		}
-		if restartHosts {
-			reader.git("fsck", "--strict")
-			latest := &phases[len(phases)-1]
-			freshPhone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
-			defer freshPhone.close(t)
-			userFindAdmitPhone(ctx, t, network.Owner(), freshPhone.app)
-			userStoreCatchUp(ctx, t, freshPhone)
-			freshCore := freshPhone.app.Core()
-			if freshCore.Identity().SidecarId == phone.app.Core().Identity().SidecarId {
-				t.Fatal("the newly admitted SDK device reused the original reader's identity")
-			}
-			freshEvs := freshCore.EvsClient()
-			if freshEvs == nil {
-				t.Fatal("the newly admitted SDK device has no authorized EVS client")
-			}
-			deviceNames[freshCore.Identity().SidecarId] = "new phone"
-			statements = append(statements, "sidecar_admit by laptop")
-			latest.awaitReadable(ctx, t, freshEvs.Repo(repoId))
-			for _, phase := range phases {
-				reader.git("merge-base", "--is-ancestor", phase.commit, latest.commit)
-				phase.awaitSignedFile(ctx, t, freshPhone.app.GetEvs(), repo, writerId)
-			}
-			t.Logf("after helper rollback a newly admitted SDK device verified all %d signed files", len(phases))
+		reader.git("fsck", "--strict")
+		latest := &phases[len(phases)-1]
+		freshPhone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
+		defer freshPhone.close(t)
+		userFindAdmitPhone(ctx, t, network.Owner(), freshPhone.app)
+		userStoreCatchUp(ctx, t, freshPhone)
+		freshCore := freshPhone.app.Core()
+		if freshCore.Identity().SidecarId == phone.app.Core().Identity().SidecarId {
+			t.Fatal("the newly admitted SDK device reused the original reader's identity")
 		}
+		freshEvs := freshCore.EvsClient()
+		if freshEvs == nil {
+			t.Fatal("the newly admitted SDK device has no authorized EVS client")
+		}
+		deviceNames[freshCore.Identity().SidecarId] = "new phone"
+		statements = append(statements, "sidecar_admit by laptop")
+		latest.awaitReadable(ctx, t, freshEvs.Repo(repoId))
+		for _, phase := range phases {
+			reader.git("merge-base", "--is-ancestor", phase.commit, latest.commit)
+			phase.awaitSignedFile(ctx, t, freshPhone.app.GetEvs(), repo, writerId)
+		}
+		t.Logf("after helper rollback a newly admitted SDK device verified all %d signed files", len(phases))
 		for _, phase := range phases {
 			file := userFindRead(ctx, t, evs, repo, phase.path, 0)
 			if !phase.matchesSignedFile(file, writerId) {

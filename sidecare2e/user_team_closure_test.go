@@ -45,24 +45,15 @@ const userTeam9SocketName = "studio/handoff"
 // The successor's returning device signs the retained file. Ben's deletion first names the App Store subscription Ana's
 // network brought along, then ends the Team and queues its cleanup.
 func TestE2eUserTeam9(t *testing.T) {
-	userTeam9HostedHandoffAndClose(t, true, qualifyUserTeam(t, "TEAM-9", 1, computeLedgerStripeChildEnv))
+	userTeam9HostedHandoffAndClose(t, qualifyUserTeam(t, "TEAM-9", 1, computeLedgerStripeChildEnv))
 }
 
-// Last-Owner refusal preserves both accounts, signed handover preserves the
-// Team's data and credit, and closure retires its hosted access and clients.
-func TestE2eUserTeam9HostedHandoffAndClose(t *testing.T) {
-	userTeam9HostedHandoffAndClose(t, false, nil)
-}
-
-func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualification *userTeamQualification) {
+func userTeam9HostedHandoffAndClose(t *testing.T, qualification *userTeamQualification) {
 	t.Helper()
 	requireLoopbackOnly(t, "the Team closure fixture")
 	requireUserSdkFixture(t)
-	var closing *caseClose
-	if verifyContinuity {
-		// nil in the fixture's parent, which has no world
-		closing = newTierWholeClose(t, "TEAM-9", true)
-	}
+	// nil in the fixture's parent, which has no world
+	closing := newTierWholeClose(t, "TEAM-9", true)
 	if closing != nil {
 		closing.leaveOut("the case reads both card lots, their one refund and the closed balance itself", sidecartest.CaseCheckMoney)
 		closing.leaveOut("the case checks each signed statement of the handover where it lands", sidecartest.CaseCheckRecord)
@@ -101,15 +92,13 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualifi
 		defer restoreStripe()
 		var renewing *userTeam9AppStore
 		var ownerSignIn string
-		if verifyContinuity {
-			settings.Create = func(ctx context.Context, person *WorldPerson, networkName string) (*model.CreateNetworkTeamResult, error) {
-				renewing = openUserTeam9AppStore(ctx, t, world, person)
-				created, err := world.createTeam(ctx, person, networkName, settings.GrantPeriod)
-				if err == nil {
-					ownerSignIn = created.ByJwt
-				}
-				return created, err
+		settings.Create = func(ctx context.Context, person *WorldPerson, networkName string) (*model.CreateNetworkTeamResult, error) {
+			renewing = openUserTeam9AppStore(ctx, t, world, person)
+			created, err := world.createTeam(ctx, person, networkName, settings.GrantPeriod)
+			if err == nil {
+				ownerSignIn = created.ByJwt
 			}
+			return created, err
 		}
 		team, err := world.AddTeamNetwork(ctx, settings)
 		if err != nil {
@@ -123,23 +112,19 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualifi
 		anaId := anaDevice.Sidecar().Identity().SidecarId
 		anaBearer := anaDevice.Bearer()
 		api := world.T3().Api()
-		if verifyContinuity {
-			// the Team is the network she was signed in to, so its making renewed her sign-in as its Owner's
-			claims, err := session.ParseByJwt(ctx, ownerSignIn)
-			if err != nil || claims == nil || claims.NetworkId != team.NetworkId || claims.UserId != ana.UserId ||
-				claims.MemberId == nil || sidecar.Id(*claims.MemberId) != ana.MemberId {
-				t.Fatalf("the Team's making did not answer Ana's sign-in as its Owner: %v", err)
-			}
-			ana.Root = "Bearer " + ownerSignIn
+		// the Team is the network she was signed in to, so its making renewed her sign-in as its Owner's
+		claims, err := session.ParseByJwt(ctx, ownerSignIn)
+		if err != nil || claims == nil || claims.NetworkId != team.NetworkId || claims.UserId != ana.UserId ||
+			claims.MemberId == nil || sidecar.Id(*claims.MemberId) != ana.MemberId {
+			t.Fatalf("the Team's making did not answer Ana's sign-in as its Owner: %v", err)
 		}
+		ana.Root = "Bearer " + ownerSignIn
 
 		benPerson, err := world.NewPerson(ctx, "team-handoff-ben")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if verifyContinuity {
-			benPerson.PersonalRoot = userTeam9PersonalSession(ctx, t, benPerson)
-		}
+		benPerson.PersonalRoot = userTeam9PersonalSession(ctx, t, benPerson)
 		invitation, err := team.Invite(ctx, ana, anaDevice, benPerson.Email, bridge.MemberRole_MEMBER_ROLE_MEMBER)
 		if err != nil {
 			t.Fatal(err)
@@ -232,9 +217,7 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualifi
 			model.IsNetworkDeleted(ctx, team.NetworkId) || userLife4Footprint(ctx, t, team.NetworkId, seatTime) != footprint {
 			t.Fatal("the refused deletion changed Ana's account or the Team's seat, transfer or admin state")
 		}
-		if verifyContinuity {
-			userTeam9ReadCleanupTask(ctx, t, team.NetworkId, nil)
-		}
+		userTeam9ReadCleanupTask(ctx, t, team.NetworkId, nil)
 		requireUserLife4Identity(ctx, t, api, anaId, anaBearer, true)
 		readUserTeam9File(ctx, t, benRepo, originalPath, originalBody, original, anaId)
 		world.checkCharge(expiredIntent, amount, 0)
@@ -283,9 +266,7 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualifi
 			state.Member(ana.MemberId) != nil || state.SidecarRow(anaId).GetRevokedAt() != removed.GetVersion() {
 			t.Fatalf("Ben's returning device did not verify the signed handoff and Ana's revocation: %v", err)
 		}
-		if verifyContinuity {
-			userTeam9VerifyOwnership(t, ana.MemberId, ben.MemberId, anaId, promoted, soleOwner, removed, benDevice, offline)
-		}
+		userTeam9VerifyOwnership(t, ana.MemberId, ben.MemberId, anaId, promoted, soleOwner, removed, benDevice, offline)
 		offlineEvs, err := offline.EvsClient()
 		if err != nil {
 			t.Fatal(err)
@@ -301,9 +282,7 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualifi
 			closing.Screens().Showed("ben's second laptop", "the Team's files", originalBody+nextBody)
 			closing.Screens().Says("ben's second laptop", "the Team's files", originalBody, nextBody)
 		}
-		if verifyContinuity {
-			userTeam9VerifyReturningWriter(ctx, t, benRepo, offlineRepo, originalPath, originalBody, original, latest.Version, anaId, offlineId)
-		}
+		userTeam9VerifyReturningWriter(ctx, t, benRepo, offlineRepo, originalPath, originalBody, original, latest.Version, anaId, offlineId)
 		requireUserLife4Identity(ctx, t, api, anaId, anaBearer, false)
 		requireUserLife4ReadRefused(ctx, t, api, anaDevice, repo, nextPath)
 		refuseUserTeam9Socket(ctx, t, anaDevice)
@@ -320,17 +299,15 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualifi
 			qualification.checkpoint(t, world.World)
 		}
 		benBearer, offlineBearer := benDevice.Bearer(), offline.Bearer()
-		if verifyContinuity {
-			head, err := model.GetNetworkAclHead(ctx, team.NetworkId)
-			if err != nil || head == nil || !head.HasDocument || head.Version < removed.GetVersion() {
-				t.Fatalf("the Team did not have a published authorization head before closure: %v", err)
-			}
-			pin := &bridge.AuthPin{Version: head.Version, Chain: head.Chain}
-			for _, device := range []*sidecart3.T3Device{benDevice, offline} {
-				state, err := device.Follower().Client().WaitFor(ctx, head.Version)
-				if err != nil || state == nil || !state.OnChain(pin) {
-					t.Fatalf("%s did not verify the Team's final published head: %v", device.Name, err)
-				}
+		head, err := model.GetNetworkAclHead(ctx, team.NetworkId)
+		if err != nil || head == nil || !head.HasDocument || head.Version < removed.GetVersion() {
+			t.Fatalf("the Team did not have a published authorization head before closure: %v", err)
+		}
+		pin := &bridge.AuthPin{Version: head.Version, Chain: head.Chain}
+		for _, device := range []*sidecart3.T3Device{benDevice, offline} {
+			state, err := device.Follower().Client().WaitFor(ctx, head.Version)
+			if err != nil || state == nil || !state.OnChain(pin) {
+				t.Fatalf("%s did not verify the Team's final published head: %v", device.Name, err)
 			}
 		}
 
@@ -353,14 +330,12 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualifi
 			}
 		}
 		deleted, clients := closeUserTeam9Network(ctx, t, world, space, team, ben, amount)
-		if verifyContinuity {
-			if head, err := model.GetNetworkAclHead(ctx, team.NetworkId); err != nil || head != nil {
-				t.Fatalf("the deleted Team retained its published authorization head: %v", err)
-			}
-			deleted = userTeam9ReadCleanupTask(ctx, t, team.NetworkId, deleted)
-			userTeam9ReadCleanupTask(ctx, t, ana.PersonalNetworkId, nil)
-			userTeam9ReadCleanupTask(ctx, t, ben.PersonalNetworkId, nil)
+		if head, err := model.GetNetworkAclHead(ctx, team.NetworkId); err != nil || head != nil {
+			t.Fatalf("the deleted Team retained its published authorization head: %v", err)
 		}
+		deleted = userTeam9ReadCleanupTask(ctx, t, team.NetworkId, deleted)
+		userTeam9ReadCleanupTask(ctx, t, ana.PersonalNetworkId, nil)
+		userTeam9ReadCleanupTask(ctx, t, ben.PersonalNetworkId, nil)
 		world.checkCharge(expiredIntent, amount, 0)
 		world.checkCharge(eligibleIntent, amount, amount)
 		if count := world.stripe.RequestCount("POST /v1/refunds"); count != 1 {
@@ -370,7 +345,7 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualifi
 		requireUserLife4Identity(ctx, t, api, offlineId, offlineBearer, false)
 		requireUserLife4ReadRefused(ctx, t, api, offline, offlineRepo, nextPath)
 		refuseUserTeam9Socket(ctx, t, offline)
-		checkUserTeam9Retention(ctx, t, deleted, clients, verifyContinuity)
+		checkUserTeam9Retention(ctx, t, deleted, clients)
 		if model.GetNetworkUser(ctx, ana.UserId) == nil || model.GetNetworkUser(ctx, ben.UserId) == nil ||
 			model.IsNetworkDeleted(ctx, ana.PersonalNetworkId) || model.IsNetworkDeleted(ctx, ben.PersonalNetworkId) {
 			t.Fatal("closing the Team also deleted a member's separate personal account")
@@ -823,7 +798,7 @@ func userTeam9ReadCleanupTask(ctx context.Context, t testing.TB, networkId serve
 }
 
 // Executes the shipped relational cleanup before and after the client deadline.
-func checkUserTeam9Retention(ctx context.Context, t testing.TB, deleted *model.DeletedNetwork, clients int64, verifyContinuity bool) {
+func checkUserTeam9Retention(ctx context.Context, t testing.TB, deleted *model.DeletedNetwork, clients int64) {
 	t.Helper()
 	settings := model.DefaultDeletedNetworkCleanupSettings()
 	now := server.NowUtc()
@@ -832,30 +807,26 @@ func checkUserTeam9Retention(ctx context.Context, t testing.TB, deleted *model.D
 		first.NextClientDueTime == nil || first.NextClientDueTime.Before(now) || count != clients || active != 0 {
 		t.Fatalf("the retention pass did not keep only inactive clients until their due time: %+v", first)
 	}
-	if verifyContinuity {
-		due := *first.NextClientDueTime
-		for _, at := range []time.Time{due.Add(-time.Millisecond), due} {
-			waiting := model.RemoveDeletedNetworkData(ctx, deleted, at, settings)
-			if count, active := userLife4ClientCounts(ctx, t, deleted.NetworkId); waiting.NetworkExists || waiting.Complete || waiting.More ||
-				waiting.NextClientDueTime == nil || !waiting.NextClientDueTime.Equal(due) || count != clients || active != 0 {
-				t.Fatalf("the authorized cleanup did not preserve the client rows at deadline offset %s: %+v", at.Sub(due), waiting)
-			}
+	due := *first.NextClientDueTime
+	for _, at := range []time.Time{due.Add(-time.Millisecond), due} {
+		waiting := model.RemoveDeletedNetworkData(ctx, deleted, at, settings)
+		if count, active := userLife4ClientCounts(ctx, t, deleted.NetworkId); waiting.NetworkExists || waiting.Complete || waiting.More ||
+			waiting.NextClientDueTime == nil || !waiting.NextClientDueTime.Equal(due) || count != clients || active != 0 {
+			t.Fatalf("the authorized cleanup did not preserve the client rows at deadline offset %s: %+v", at.Sub(due), waiting)
 		}
-		advanced := model.RemoveDeletedNetworkData(ctx, deleted, due.Add(time.Microsecond), settings)
-		count, active := userLife4ClientCounts(ctx, t, deleted.NetworkId)
-		if advanced.NetworkExists || advanced.More || count >= clients || active != 0 || advanced.Complete != (count == 0) ||
-			(count > 0 && (advanced.NextClientDueTime == nil || !due.Before(*advanced.NextClientDueTime))) {
-			t.Fatalf("the first due clients were not reaped one microsecond after their deadline: %+v", advanced)
-		}
+	}
+	advanced := model.RemoveDeletedNetworkData(ctx, deleted, due.Add(time.Microsecond), settings)
+	count, active := userLife4ClientCounts(ctx, t, deleted.NetworkId)
+	if advanced.NetworkExists || advanced.More || count >= clients || active != 0 || advanced.Complete != (count == 0) ||
+		(count > 0 && (advanced.NextClientDueTime == nil || !due.Before(*advanced.NextClientDueTime))) {
+		t.Fatalf("the first due clients were not reaped one microsecond after their deadline: %+v", advanced)
 	}
 	later := model.RemoveDeletedNetworkData(ctx, deleted, now.Add(settings.ClientReapAfterDeactivate+time.Minute), settings)
 	if count, _ := userLife4ClientCounts(ctx, t, deleted.NetworkId); count != 0 || later.NetworkExists || !model.IsNetworkDeleted(ctx, deleted.NetworkId) {
 		t.Fatalf("the cleanup clock did not reap the Team's inactive clients: %+v", later)
 	}
-	if verifyContinuity {
-		if !later.Complete || later.More || later.NextClientDueTime != nil {
-			t.Fatalf("the authorized cleanup did not complete after the retention deadline: %+v", later)
-		}
-		t.Log("the Team's queued cleanup kept its inactive clients through the deadline and completed afterward")
+	if !later.Complete || later.More || later.NextClientDueTime != nil {
+		t.Fatalf("the authorized cleanup did not complete after the retention deadline: %+v", later)
 	}
+	t.Log("the Team's queued cleanup kept its inactive clients through the deadline and completed afterward")
 }
