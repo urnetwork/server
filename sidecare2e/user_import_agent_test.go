@@ -677,6 +677,10 @@ func TestE2eUserImp7(t *testing.T) {
 
 // The world itself: a Get of the fixture pack reaches a running room whose harness has a tainted run of its own.
 func TestE2eImportRoomWorld(t *testing.T) {
+	// the devices trust the public net by the system roots, which a process reads once
+	if !inComputeTlsChild(t) {
+		return
+	}
 	runUserImportRoomWorld(t, defaultUserImportRoomWorldSettings(), func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
 		reply, err := room.turn(ctx, &userFlHarnessCall{Op: "prompt", Text: "What can you do here?"})

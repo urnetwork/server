@@ -35,6 +35,10 @@ func TestE2eModel4StockNativeRefusal(t *testing.T) {
 	if !filepath.IsAbs(executable) {
 		t.Fatal("the private MODEL-4 stock probe requires absolute UR_START3_CLI")
 	}
+	// the device trusts the private broker by the system roots, which a process reads once
+	if !inComputeTlsChild(t) {
+		return
+	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ingress := newUserModel4StockIngress(t)
 		world := newComputeLedgerWorldOnDomain(t, ingress.domain)
