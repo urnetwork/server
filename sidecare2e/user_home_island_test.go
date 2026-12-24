@@ -78,7 +78,10 @@ func TestE2eUserHome1OfflineDisk(t *testing.T) {
 		t.Fatal("the private HOME-1 fixture requires stock Git")
 	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+			// a network on Community, which keeps its store at home
+			settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
+		})
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
