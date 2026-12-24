@@ -558,7 +558,11 @@ func joinUserVariantApp(ctx context.Context, t testing.TB, phone *userSdkPhone, 
 		t.Fatalf("confirm the store on the phone: %v", err)
 	}
 	if status, err := core.WaitStoreJoin(ctx, func(status *sidecar.StorageJoinStatus) bool { return status.Joined != nil }); err != nil {
-		t.Fatalf("the phone did not join the store: %v (%+v)\n%s", err, status, userVariantStacks("torageJoin", "MemberReplica", "ConfigFollower"))
+		followed := "none"
+		if follower := core.ConfigFollower(); follower != nil {
+			followed = fmt.Sprintf("%+v", follower.Status())
+		}
+		t.Fatalf("the phone did not join the store: %v (%+v)\nits follower: %s\n%s", err, status, followed, userVariantStacks("torageJoin", "MemberReplica", "ConfigFollower", "ConfigClient"))
 	}
 }
 
