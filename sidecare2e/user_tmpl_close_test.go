@@ -8,13 +8,17 @@ package sidecare2e
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -136,25 +140,43 @@ func (self *tmplChecksWorld) closes(ctx context.Context, t testing.TB, calls int
 				}
 			}
 		}
-		return titles, nil
+		return tmplNumbered(titles), nil
 	})
 	roomRecord, err := self.room.Sidecar().Record()
 	if err != nil {
 		t.Fatal(err)
 	}
 	names := map[sidecar.Id]string{self.laptop.core.Identity().SidecarId: tmplLaptop, self.phone.core.Identity().SidecarId: tmplPhone, self.room.Sidecar().Identity().SidecarId: tmplChecksRunner}
-	tmplRecord(self.closing, "Dana's vault", self.vault, names, approvals, self.writer, self.answers, roomRecord)
+	// two pull requests can wait on her phone at once, and which of her answers build1 uses first is its own affair
+	tmplRecordOf(self.closing, "Dana's vault", self.vault, names, approvals, tmplByRequest, self.writer, self.answers, roomRecord)
+	for _, title := range tmplNumbered(self.titles) {
+		self.closing.Effects().Did(tmplDelivery, title)
+	}
 	for kind, text := range private {
+		if kind == "source" {
+			self.unshown(kind)
+		}
 		self.closing.Plant(self.closing.currentCapture(), kind, text)
 	}
 	self.closing.finish(ctx, t)
 }
 
-// The case had this pull request opened on repository, once.
+// The case had this pull request opened on repository, once. A later one of the same title is another.
 func (self *tmplChecksWorld) delivers(repository, title string) {
-	if self.closing != nil {
-		self.closing.Effects().Did(tmplDelivery, repository+": "+title)
+	self.titles = append(self.titles, repository+": "+title)
+}
+
+// Each of titles once: the second of one title says that it is the second.
+func tmplNumbered(titles []string) []string {
+	titleCounts, numbered := map[string]int{}, []string{}
+	for _, title := range titles {
+		titleCounts[title]++
+		if count := titleCounts[title]; 1 < count {
+			title = fmt.Sprintf("%s, number %d", title, count)
+		}
+		numbered = append(numbered, title)
 	}
+	return numbered
 }
 
 // Nothing of this title may ever be opened on repository.
@@ -165,6 +187,12 @@ func (self *tmplChecksWorld) deliversNever(repository, title string) {
 // Holds the approvals of a person's vault to want, oldest first, each signed by the device names calls it by. The first
 // of readers lists them, and each must stand, verified, in what every other device of the person reads of the vault too.
 func tmplRecord(closing *caseClose, name string, vault sidecar.Id, names map[sidecar.Id]string, want []tmplEntry, readers ...*sidecar.SidecarRecord) {
+	tmplRecordOf(closing, name, vault, names, want, nil, readers...)
+}
+
+// See tmplRecord. reorder, which may be nil, puts the entries, oldest first, in the order want has them in.
+func tmplRecordOf(closing *caseClose, name string, vault sidecar.Id, names map[sidecar.Id]string, want []tmplEntry, reorder func([]*sidecar.RecordReadEntry) error,
+	readers ...*sidecar.SidecarRecord) {
 	record := closing.Records().Add(name, func(ctx context.Context) ([]*sidecartest.CaseRecordEntry, error) {
 		for _, reader := range readers {
 			if err := reader.Flush(ctx); err != nil {
@@ -181,6 +209,11 @@ func tmplRecord(closing *caseClose, name string, vault sidecar.Id, names map[sid
 		slices.SortStableFunc(entries, func(a, b *sidecar.RecordReadEntry) int {
 			return cmp.Compare(a.Header.Header.GetTimeMillis(), b.Header.Header.GetTimeMillis())
 		})
+		if reorder != nil {
+			if err := reorder(entries); err != nil {
+				return nil, err
+			}
+		}
 		held := []*sidecartest.CaseRecordEntry{}
 		for _, entry := range entries {
 			writer, err := sidecar.IdFromBytes(entry.Header.Header.GetWriterSidecarId())
@@ -208,4 +241,55 @@ func tmplRecord(closing *caseClose, name string, vault sidecar.Id, names map[sid
 	for _, entry := range want {
 		record.Holds(entry.kind.String(), "by "+entry.by)
 	}
+}
+
+// Puts entries, oldest first, by the request each belongs to: what became of one request follows it, whatever another
+// that waited beside it did meanwhile.
+func tmplByRequest(entries []*sidecar.RecordReadEntry) error {
+	askedAt, entryAt := map[sidecar.Id]int{}, map[*sidecar.RecordReadEntry]int{}
+	for index, entry := range entries {
+		id, err := tmplRequestOf(entry)
+		if err != nil {
+			return fmt.Errorf("the %s at %d names no request: %w", entry.Kind(), index, err)
+		}
+		if entry.Kind() == sidecar.RecordKindApproval {
+			askedAt[id] = index
+		}
+		asked, ok := askedAt[id]
+		if !ok {
+			return fmt.Errorf("the %s at %d comes before its request", entry.Kind(), index)
+		}
+		entryAt[entry] = asked
+	}
+	slices.SortStableFunc(entries, func(a, b *sidecar.RecordReadEntry) int { return cmp.Compare(entryAt[a], entryAt[b]) })
+	return nil
+}
+
+// The request an entry of an approval belongs to.
+func tmplRequestOf(entry *sidecar.RecordReadEntry) (sidecar.Id, error) {
+	switch entry.Kind() {
+	case sidecar.RecordKindApproval:
+		request, err := sidecar.ParseStoredApprovalRequest(entry.Body)
+		if err != nil {
+			return sidecar.Id{}, err
+		}
+		return request.ApprovalId(), nil
+	case sidecar.RecordKindApprovalDecision:
+		decision, err := sidecar.ParseStoredApprovalDecision(entry.Body)
+		if err != nil {
+			return sidecar.Id{}, err
+		}
+		return sidecar.IdFromBytes(decision.Decision.GetApprovalId())
+	case sidecar.RecordKindApprovalCancel:
+		signed, cancel := &bridge.Signed{}, &protocol.ApprovalCancel{}
+		if err := errors.Join(proto.Unmarshal(entry.Body, signed), proto.Unmarshal(signed.GetBody(), cancel)); err != nil {
+			return sidecar.Id{}, err
+		}
+		return sidecar.IdFromBytes(cancel.GetApprovalId())
+	}
+	use := &protocol.ApprovalUseBody{}
+	if err := proto.Unmarshal(entry.Body, use); err != nil {
+		return sidecar.Id{}, err
+	}
+	return sidecar.IdFromBytes(use.GetApprovalId())
 }
