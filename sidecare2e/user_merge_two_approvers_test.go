@@ -24,6 +24,7 @@ import (
 func TestE2eUserMerge8TwoApprovers(t *testing.T) {
 	runMergeTls(t, "MERGE-8 two approvers", 2, nil, func(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
 		team, dana := world.team(ctx, t, "dana-pair", mergeTlsRequestsOf(t, "autogroup:member", 2, "cafe", "till"))
+		world.closing.Plant(world.T3().Net().Capture(), "the note in each private vault", "Private fixture work notes.")
 		cleo, devices := joinMergeTeam(ctx, t, team, "cleo", 2, world.configure)
 		desk := newMerge8PairDesk(ctx, t, world, team, dana, cleo, devices)
 		world.checkpoint(t)
@@ -86,8 +87,12 @@ func (self *merge8Desk) publishBoth(ctx context.Context, t testing.TB, host stri
 		Target: strings.TrimPrefix(service.server.URL, "http://"), ExpiresAt: time.Now().UTC().Add(time.Hour).Truncate(time.Millisecond),
 	}
 	id := self.ask(ctx, t, settings)
-	self.shown(ctx, t, self.member, id)
-	self.shown(ctx, t, self.admin, id)
+	screens := self.world.closing.Screens()
+	for _, who := range []*merge8Approver{self.member, self.admin} {
+		self.shown(ctx, t, who, id)
+		screens.Showed(who.name, "the request for "+host, awaitUserRecordApprovalItem(ctx, t, who.approvals, id).Text)
+		screens.Says(who.name, "the request for "+host, "host: "+host)
+	}
 	self.requireUnpublished(ctx, t, "before anyone answered", host)
 	self.answer(ctx, t, first, id, host)
 	if again := self.ask(ctx, t, settings); again != id {
@@ -128,10 +133,13 @@ func (self *merge8Desk) expectPair() {
 		kind, signer string
 		count        int
 	}{
-		{kind: "sidecar_admit", signer: self.admin.name, count: 2}, {kind: "sidecar_admit", signer: "Cleo's laptop", count: 1},
-		{kind: "member_admit", signer: self.admin.name, count: 1}, {kind: "repo_grant", signer: self.admin.name, count: 1},
-		{kind: "repo_create(directory)", signer: self.admin.name, count: 1}, {kind: "repo_create(team_record)", signer: self.admin.name, count: 1},
-		{kind: "repo_create(vault)", signer: self.admin.name, count: 1}, {kind: "repo_create(vault)", signer: "Cleo's laptop", count: 1},
+		// Dana's second device, then the Team's directory and its record
+		{kind: "sidecar_admit", signer: self.admin.name, count: 1}, {kind: "repo_create(directory)", signer: self.admin.name, count: 1},
+		{kind: "repo_create(team_record)", signer: self.admin.name, count: 1},
+		{kind: "member_admit", signer: self.admin.name, count: 1},
+		{kind: "sidecar_admit", signer: self.admin.name, count: 1}, {kind: "sidecar_admit", signer: "Cleo's laptop", count: 1},
+		{kind: "repo_grant", signer: self.admin.name, count: 1}, {kind: "repo_create(vault)", signer: self.admin.name, count: 1},
+		{kind: "repo_create(vault)", signer: "Cleo's laptop", count: 1},
 		{kind: "grant_activate", signer: self.admin.name, count: 2},
 	} {
 		for range entry.count {
