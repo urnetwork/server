@@ -18,16 +18,30 @@ import (
 
 const guestUseDay = 24 * time.Hour
 
-// How long a process goes by the accounts it read. An account is new to the record on
-// a day that counts as used, so a use that comes before the next read changes nothing.
-const guestUseDayLoadInterval = 5 * time.Minute
+type guestUseDayRecorderSettings struct {
+	// how long a process goes by the accounts it read. 5m: an account is new to the
+	// record on a day that counts as used, so a use that comes before the next read
+	// changes nothing. Non-positive reads them at every use.
+	loadInterval time.Duration
+	// the most accounts whose use a process remembers until its first read is done.
+	// 65536: a few MB at most. Non-positive remembers none.
+	maxWaitingCount int
+	// the time a read or a write may take, beside the request. 5s: the account's next
+	// use tries again. Non-positive lets none through.
+	budget time.Duration
+}
 
-// The accounts whose use a process remembers until its first read is done.
-const guestUseDayWaitingLimit = 1 << 16
-
-const guestUseDayBudget = 5 * time.Second
+func defaultGuestUseDayRecorderSettings() *guestUseDayRecorderSettings {
+	return &guestUseDayRecorderSettings{
+		loadInterval:    5 * time.Minute,
+		maxWaitingCount: 64 * 1024,
+		budget:          5 * time.Second,
+	}
+}
 
 type guestUseDayRecorder struct {
+	settings *guestUseDayRecorderSettings
+
 	load  func(ctx context.Context) (map[server.Id]time.Time, error)
 	write func(ctx context.Context, networkId server.Id, day time.Time) error
 
@@ -45,22 +59,24 @@ type guestUseDayRecorder struct {
 func newGuestUseDayRecorder(
 	load func(ctx context.Context) (map[server.Id]time.Time, error),
 	write func(ctx context.Context, networkId server.Id, day time.Time) error,
+	settings *guestUseDayRecorderSettings,
 ) *guestUseDayRecorder {
 	return &guestUseDayRecorder{
-		load:    load,
-		write:   write,
-		waiting: map[server.Id]time.Time{},
+		settings: settings,
+		load:     load,
+		write:    write,
+		waiting:  map[server.Id]time.Time{},
 	}
 }
 
-var guestUseDayRecords = newGuestUseDayRecorder(loadGuestUseDays, writeGuestUseDay)
+var guestUseDayRecords = newGuestUseDayRecorder(loadGuestUseDays, writeGuestUseDay, defaultGuestUseDayRecorderSettings())
 
 // observe never waits for the database: it is read and written beside the request.
 func (self *guestUseDayRecorder) observe(networkId server.Id, now time.Time) {
 	day := now.UTC().Truncate(guestUseDay)
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if !self.loading && (self.loadTime.IsZero() || guestUseDayLoadInterval <= now.Sub(self.loadTime)) {
+	if !self.loading && (self.loadTime.IsZero() || self.settings.loadInterval <= now.Sub(self.loadTime)) {
 		self.loading = true
 		self.loadTime = now
 		self.run(self.reload, func() {
@@ -70,7 +86,7 @@ func (self *guestUseDayRecorder) observe(networkId server.Id, now time.Time) {
 		})
 	}
 	if self.days == nil {
-		if len(self.waiting) < guestUseDayWaitingLimit {
+		if len(self.waiting) < self.settings.maxWaitingCount {
 			self.waiting[networkId] = day
 		} else {
 			sessionUseDrops.Inc()
@@ -125,7 +141,7 @@ func (self *guestUseDayRecorder) run(work func(ctx context.Context) error, faile
 			failed()
 		}
 		server.HandleError(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), guestUseDayBudget)
+			ctx, cancel := context.WithTimeout(context.Background(), self.settings.budget)
 			defer cancel()
 			if err := work(ctx); err != nil {
 				fail(err)

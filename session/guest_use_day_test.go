@@ -53,6 +53,7 @@ func (self *guestUseDayStore) recorder() *guestUseDayRecorder {
 			self.days[networkId] = day
 			return nil
 		},
+		defaultGuestUseDayRecorderSettings(),
 	)
 }
 
@@ -110,13 +111,13 @@ func TestGuestUseDayNeverHoldsTheUse(t *testing.T) {
 	connect.AssertEqual(t, store.writes, 0)
 
 	// another account's use reads the record again, and the write fails
-	recorder.observe(server.NewId(), now.Add(guestUseDayLoadInterval))
+	recorder.observe(server.NewId(), now.Add(recorder.settings.loadInterval))
 	recorder.pending.Wait()
 	connect.AssertEqual(t, store.loads, 2)
 	connect.AssertEqual(t, store.writes, 1)
 	connect.AssertEqual(t, store.days[networkId].Equal(today), false)
 
-	recorder.observe(networkId, now.Add(guestUseDayLoadInterval+time.Second))
+	recorder.observe(networkId, now.Add(recorder.settings.loadInterval+time.Second))
 	recorder.pending.Wait()
 	connect.AssertEqual(t, store.writes, 2)
 	connect.AssertEqual(t, store.days[networkId].Equal(today), true)

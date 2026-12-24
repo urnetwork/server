@@ -10,6 +10,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/urnetwork/glog"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
@@ -35,15 +37,96 @@ var guestUseDayAccountsSql = `
 		network_user.wallet_address IS NULL AND
 		NOT ` + hasSignInSql("network_user.user_id")
 
+// $1 is now, $2 the markets, $3 the network and $4 the day. The account may have changed
+// since it was read, so the insert checks it again.
+var insertGuestUseDaySql = `
+	INSERT INTO guest_use_day (network_id, use_day)
+	SELECT account.network_id, $4::date
+	FROM (` + guestUseDayAccountsSql + `) account
+	WHERE account.network_id = $3
+	ON CONFLICT (network_id) DO NOTHING
+`
+
+type keepGuestUseDaysSettings struct {
+	// the live sessions of an account, from the session store
+	liveNetworkSessions func(ctx context.Context, networkId server.Id, now time.Time) ([]session.LiveNetworkSession, error)
+	// a run reads no more sessions after this many failed reads, and the next run goes
+	// on. 3: one account's failure holds up no other, and a store that is away costs the
+	// run three of its time limits. Non-positive stops at the first.
+	maxSessionReadFailures int
+}
+
+func defaultKeepGuestUseDaysSettings() *keepGuestUseDaysSettings {
+	return &keepGuestUseDaysSettings{
+		liveNetworkSessions:    session.LiveNetworkSessions,
+		maxSessionReadFailures: 3,
+	}
+}
+
 // KeepGuestUseDays gives each of these accounts a day and removes the day of every
 // other one: its plan ended or moved, it got a sign-in, or it was deleted. A new row
 // starts with the last use that other records show, or with today when something is
 // still signed in to the account, which then counts as used today. An account with an
 // open connection is in use, so its day moves to today.
+//
+// The session store is read between the transactions, so that a slow one holds no
+// connection. An account whose sessions can't be read gets its day in a later run, and
+// until then a restore refuses it while something is signed in to it.
 func KeepGuestUseDays(ctx context.Context, now time.Time) {
+	keepGuestUseDays(ctx, now, defaultKeepGuestUseDaysSettings())
+}
+
+func keepGuestUseDays(ctx context.Context, now time.Time, settings *keepGuestUseDaysSettings) {
+	createTimes := removeAndMoveGuestUseDays(ctx, now)
+
+	liveSessions := map[server.Id]bool{}
+	failures := 0
+	for networkId := range createTimes {
+		sessions, err := settings.liveNetworkSessions(ctx, networkId, now)
+		if err == nil {
+			liveSessions[networkId] = 0 < len(sessions)
+			continue
+		}
+		failures += 1
+		if settings.maxSessionReadFailures <= failures {
+			break
+		}
+	}
+	if 0 < failures {
+		glog.Errorf(
+			"[guest]%d of %d new accounts wait for their day of last use: %d reads of their sessions failed\n",
+			len(createTimes)-len(liveSessions),
+			len(createTimes),
+			failures,
+		)
+	}
+	if len(liveSessions) == 0 {
+		return
+	}
+
+	server.MaintenanceTx(ctx, func(tx server.PgTx) {
+		for networkId, liveSession := range liveSessions {
+			use := readGuestUseRecordsInTx(ctx, tx, networkId, createTimes[networkId])
+			use.liveSession = liveSession
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				insertGuestUseDaySql,
+				now.UTC(),
+				guestUseDayMarkets,
+				networkId,
+				use.firstDay(now),
+			))
+		}
+	}, server.TxReadCommitted)
+}
+
+// removeAndMoveGuestUseDays leaves only the days of accounts that have one, moves the
+// connected ones to today, and returns the accounts without a day with their create
+// times.
+func removeAndMoveGuestUseDays(ctx context.Context, now time.Time) (createTimes map[server.Id]time.Time) {
 	server.MaintenanceTx(ctx, func(tx server.PgTx) {
 		networkIds := []server.Id{}
-		createTimes := map[server.Id]time.Time{}
+		createTimes = map[server.Id]time.Time{}
 		result, err := tx.Query(ctx, guestUseDayAccountsSql, now.UTC(), guestUseDayMarkets)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
@@ -68,19 +151,6 @@ func KeepGuestUseDays(ctx context.Context, now time.Time) {
 				delete(createTimes, networkId)
 			}
 		})
-		for networkId, createTime := range createTimes {
-			use, err := readGuestUseInTx(ctx, tx, networkId, createTime, now)
-			server.Raise(err)
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					INSERT INTO guest_use_day (network_id, use_day) VALUES ($1, $2::date)
-					ON CONFLICT (network_id) DO NOTHING
-				`,
-				networkId,
-				use.firstDay(now),
-			))
-		}
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`
@@ -96,6 +166,7 @@ func KeepGuestUseDays(ctx context.Context, now time.Time) {
 			now.UTC(),
 		))
 	}, server.TxReadCommitted)
+	return createTimes
 }
 
 // What is on record of a guest account's use. $1 is the network.
@@ -127,8 +198,8 @@ type guestUse struct {
 	useDay *time.Time
 }
 
-// readGuestUseInTx returns the session store's error when that cannot be read.
-func readGuestUseInTx(ctx context.Context, tx server.PgTx, networkId server.Id, createTime time.Time, now time.Time) (*guestUse, error) {
+// readGuestUseRecordsInTx reads all but the live sessions, which are not in the database.
+func readGuestUseRecordsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, createTime time.Time) *guestUse {
 	use := &guestUse{createTime: createTime}
 	server.Raise(tx.QueryRow(ctx, guestUseSql, networkId).Scan(
 		&use.deviceActive,
@@ -136,6 +207,12 @@ func readGuestUseInTx(ctx context.Context, tx server.PgTx, networkId server.Id, 
 		&use.authTime,
 		&use.useDay,
 	))
+	return use
+}
+
+// readGuestUseInTx returns the session store's error when that cannot be read.
+func readGuestUseInTx(ctx context.Context, tx server.PgTx, networkId server.Id, createTime time.Time, now time.Time) (*guestUse, error) {
+	use := readGuestUseRecordsInTx(ctx, tx, networkId, createTime)
 	sessions, err := session.LiveNetworkSessions(ctx, networkId, now)
 	if err != nil {
 		return nil, err
