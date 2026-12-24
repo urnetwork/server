@@ -20,6 +20,8 @@ package monitor
 //     lie makes a mismatch as well as a provider does;
 //   - compute-reconcile-gap: compute_reconcile's gap over 1%;
 //   - compute-dispute-rate: disputes from at least 3 networks past 0.5% of a provider's requests in a day;
+//   - compute-dispute-day: the same line by the ledger's own count of the UTC day, which outlives a broker's restart;
+//   - compute-provider-balance-unpaged: a low balance the broker could not record for compute-provider-balance-low;
 //   - compute-canary-gap: compute_canary's gap over 2%;
 //   - compute-margin-low: a provider's realized margin under 5% for a week, business hours;
 //   - compute-direct-worst-case-rise: a direct provider's costliest worst case above its value an hour before;
@@ -62,16 +64,18 @@ func computeProviderGaugeRule(class string, metric string, line func(settings *C
 
 // Keep the operator page and monitor finding on the same procedure (QD-1636 through QD-1638).
 const (
-	computeProviderBalanceAction       = "Check sidecarctl compute payout status. For gamma use sidecarctl compute treasury topup to reach 7 days. Fund a manual account to 14 days and record the payment once with sidecarctl compute payout record. Chutes USDC requires K-112."
-	computeModelInstancesAction        = "compute_provider_prices' log names the model, which stays listed and takes no new work. Ask the provider for more instances of it: the first hourly read that counts 2 lists it again. Record E7 at the provider's next G-PROV-any."
-	computeProviderUncreditedAction    = "The provider is suspended until the payment is settled, which sidecarctl compute payout status lists first. Raise it with the provider, mark it with sidecarctl compute payout record --method=gamma --credited, at 0 dollars where it is written off, then run sidecarctl compute provider resume."
-	computeDirectSettleUnreadAction    = "taskworker's compute_direct_settle log names the provider and what is missing: its api_key_hotkey in compute_gamma.yml, its direct line in the compute policy, its row's gate, or taskworker's signer for its K_P. Nobody is charged meanwhile, and each hold goes back when its call's day ends. Give what is missing, or take the provider out of the policy."
-	computeDirectZeroRetentionAction   = "The broker's log names the provider. A prompt may have been kept against the signed policy. If the provider's own account of the call confirms it, suspend it with sidecarctl compute provider suspend, raise it under its agreement, and resume it only once it answers. A modified client can also cause one alarm, so compare networks first."
-	computeDirectReceiptsAction        = "The broker suspended the provider, which takes no new direct call. Read its log for the day's counts, compare the receipts with the provider's usage records and raise the fault with it. Resume it with sidecarctl compute provider resume once the review explains them."
-	computeDirectReceiptsSuspendAction = "The provider still takes calls, and the broker does not try again that UTC day. Suspend it now with sidecarctl compute provider suspend, then review its receipts as for compute-direct-receipts. The broker's log says why the row was not written."
-	computeDirectMismatchFlagAction    = "A mismatch has no compute_direct_mismatch row, so §9.11's rule does not count it. Read the broker's log for the Postgres fault and repair it. The call's charge row keeps the served model: review the provider's calls of that minute there."
-	computeDirectSettlementKeyAction   = "Every direct call is refused, and none in flight settles from its device, until the compute block reads compute-settlement-tag.yml from its vault: one member, key, the base64 of 32 random bytes. Restore the file, the same key where calls are open: the block reads it again by itself. compute_direct_settle goes on settling meanwhile."
-	computeGammaUnknownSpendAction     = "Confirm the payment stop and signer acknowledgment. Reconcile finalized wallet counts against operator receipts and follow the two-operator clear procedure."
+	computeProviderBalanceAction        = "Check sidecarctl compute payout status. For gamma use sidecarctl compute treasury topup to reach 7 days. Fund a manual account to 14 days and record the payment once with sidecarctl compute payout record. Chutes USDC requires K-112."
+	computeModelInstancesAction         = "compute_provider_prices' log names the model, which stays listed and takes no new work. Ask the provider for more instances of it: the first hourly read that counts 2 lists it again. Record E7 at the provider's next G-PROV-any."
+	computeProviderUncreditedAction     = "The provider is suspended until the payment is settled, which sidecarctl compute payout status lists first. Raise it with the provider, mark it with sidecarctl compute payout record --method=gamma --credited, at 0 dollars where it is written off, then run sidecarctl compute provider resume."
+	computeDirectSettleUnreadAction     = "taskworker's compute_direct_settle log names the provider and what is missing: its api_key_hotkey in compute_gamma.yml, its direct line in the compute policy, its row's gate, or taskworker's signer for its K_P. Nobody is charged meanwhile, and each hold goes back when its call's day ends. Give what is missing, or take the provider out of the policy."
+	computeDirectZeroRetentionAction    = "The broker's log names the provider. A prompt may have been kept against the signed policy. If the provider's own account of the call confirms it, suspend it with sidecarctl compute provider suspend, raise it under its agreement, and resume it only once it answers. A modified client can also cause one alarm, so compare networks first."
+	computeDirectReceiptsAction         = "The broker suspended the provider, which takes no new direct call. Read its log for the day's counts, compare the receipts with the provider's usage records and raise the fault with it. Resume it with sidecarctl compute provider resume once the review explains them."
+	computeDirectReceiptsSuspendAction  = "The provider still takes calls, and the broker does not try again that UTC day. Suspend it now with sidecarctl compute provider suspend, then review its receipts as for compute-direct-receipts. The broker's log says why the row was not written."
+	computeDirectMismatchFlagAction     = "A mismatch has no compute_direct_mismatch row, so §9.11's rule does not count it. Read the broker's log for the Postgres fault and repair it. The call's charge row keeps the served model: review the provider's calls of that minute there."
+	computeDirectSettlementKeyAction    = "Every direct call is refused, and none in flight settles from its device, until the compute block reads compute-settlement-tag.yml from its vault: one member, key, the base64 of 32 random bytes. Restore the file, the same key where calls are open: the block reads it again by itself. compute_direct_settle goes on settling meanwhile."
+	computeDisputeDayAction             = "The broker's log names the provider and the counts, which the ledger keeps across restarts where compute-dispute-rate's gauges start over. Review the charges held in compute_dispute and the canary's results. A provider over-reporting leaves the catalog by the policy's next line."
+	computeProviderBalanceUnpagedAction = "compute-provider-balance-low may stay silent for this provider. The broker's log names it: treat the balance as low, read sidecarctl compute payout status and fund it as for compute-provider-balance-low."
+	computeGammaUnknownSpendAction      = "Confirm the payment stop and signer acknowledgment. Reconcile finalized wallet counts against operator receipts and follow the two-operator clear procedure."
 )
 
 // The providers' family.
@@ -206,6 +210,14 @@ func computeProvidersFamily() *computeFamily {
 				func(settings *ComputeMonitorSettings) float64 { return settings.ReconcileGapShare }, false,
 				"a reconciliation gap passes 1%",
 				"compute_reconcile's report: the provider's bill against our charges and spends; a billing fault is raised with the provider before the next week's transfer",
+			),
+			computeAlarmRule("compute-dispute-day", []string{"dispute_page"},
+				"the ledger's count of a provider's disputes passed the page's line for the UTC day",
+				computeDisputeDayAction,
+			),
+			computeAlarmRule("compute-provider-balance-unpaged", []string{"compute_provider_balance"},
+				"the broker could not record that a provider's balance is low",
+				computeProviderBalanceUnpagedAction,
 			),
 			{
 				class:   "compute-dispute-rate",
