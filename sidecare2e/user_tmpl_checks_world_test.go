@@ -53,7 +53,9 @@ type tmplChecksWorld struct {
 	calendar *userReviewCalendar
 	git      *computetest.FakeGitHost
 	// acme's repositories, by their whole names.
-	repositories    []string
+	repositories []string
+	// The pull requests the case had opened, by repository and title, in their order.
+	titles          []string
 	cleo            *computetest.FakeGitClient
 	host            *tmplChecksHost
 	laptop, phone   *userReviewTerminal
@@ -619,6 +621,7 @@ func (self *tmplChecksWorld) finish(ctx context.Context, t testing.TB, request s
 		t.Fatalf("the install of %s opened %+v", template, pull)
 	}
 	self.delivers(repository, pull.Title)
+	self.shows(tmplLaptop, "the install of "+template+" on "+repository, raw, result.Branch)
 	for _, run := range self.ci(ctx, t, repository, pull.Head) {
 		if run.Conclusion != computetest.FakeGitCiSuccess {
 			t.Fatalf("the install of %s turned its own CI red: %s", template, tmplChecksCi(run))

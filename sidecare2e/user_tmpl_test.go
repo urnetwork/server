@@ -471,10 +471,10 @@ func TestE2eUserTmpl16Bench(t *testing.T) {
 				t.Fatalf("the terminal's preview with %s:\n%s", want.model, text)
 			}
 		}
+		qualification.checkpoint(t, world)
 		if text := runner.laptop.run(t, ctx, "program", "templates"); strings.Contains(text, "In our tests") {
 			t.Fatalf("the shipped terminal, whose release has no measurement, shows figures:\n%s", text)
 		}
-		qualification.checkpoint(t, world)
 		if model.Remaining() != 0 {
 			t.Fatal("a scripted turn was never asked for")
 		}
@@ -674,6 +674,7 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 			t.Fatalf("a run started before the update's approval: golangci-lint ran at %v", versions)
 		}
 
+		qualification.checkpoint(t, world.World)
 		// approved, the first run prepares the checks' pull request, with no fix, and leaves it waiting (Parked)
 		world.approve(ctx, t, approvalId, "acme/api", "Guardrails")
 		result, delivery := world.finish(ctx, t, &filed, "acme/api")
@@ -699,7 +700,6 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 		if versions := world.host.scheduled("acme/web", "golangci-lint"); len(versions) != 0 || len(world.host.delivered("acme/web")) != 1 {
 			t.Fatalf("the copy she changed ran under the approval of the one she installed: golangci-lint at %v", versions)
 		}
-		qualification.checkpoint(t, world.World)
 		const finding = "what a check found"
 		closing.settings.Privacy.UnshownKindReasons[finding] = "the enclave's check says it, and the person's devices show how many there are"
 		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, 3), map[string]string{"the repository": "acme/api", "her words": strings.TrimSpace(tmpl17Hers), "the rule": tmpl17Rule, finding: "response body must be closed"})
@@ -720,6 +720,7 @@ func TestE2eUserTmpl19Community(t *testing.T) {
 		if preview.RunnerId != (sidecar.Id{}) || preview.CreatePriceNanoUsd != world.host.hourNanoUsd || preview.CanInstall || preview.Actions {
 			t.Fatalf("Sam's preview: runner %q, %d nano-USD an hour, can install %t, CI %t", preview.Runner, preview.CreatePriceNanoUsd, preview.CanInstall, preview.Actions)
 		}
+		qualification.checkpoint(t, world.World)
 		world.prints(ctx, t, []string{"Runs in your agents' enclave, and you don't have one yet. Create remote harness, $", " an hour.\n", "No CI. Checks run in the enclave only.\n"},
 			"program", "new", "--template=guardrails", "--repo=acme/shop")
 		request.PreviewSha256 = preview.PreviewSha256
@@ -733,7 +734,6 @@ func TestE2eUserTmpl19Community(t *testing.T) {
 			t.Fatalf("Sam's refused install left %d programs", len(programs))
 		}
 		world.nothingLocal(ctx, t, 0)
-		qualification.checkpoint(t, world.World)
 		world.closes(ctx, t, 0, nil, map[string]string{"the repository": "acme/shop"})
 		qualification.finish(t)
 	})
@@ -792,6 +792,7 @@ func TestE2eUserTmpl19Enclave(t *testing.T) {
 			t.Fatalf("build1 came back to %+v", runs)
 		}
 		late, _ := trigger.Next(world.calendar.Now())
+		qualification.checkpoint(t, world.World)
 		world.roomOffUntil(ctx, t, late.Add(sidecar.DefaultProgramSettings().CatchUpMax+time.Hour), func() {})
 		world.awaitSchedule(ctx, t, installed.Program, "the run past its window to be skipped", func(row *sidecar.ProgramListSchedule) bool {
 			return row.LastOutcome == sidecar.ProgramScheduleSkippedLate
@@ -801,7 +802,6 @@ func TestE2eUserTmpl19Enclave(t *testing.T) {
 		}
 		world.nothingLocal(ctx, t, 2)
 		world.page(t, installed.Program, sidecar.ProgramScheduleSkippedLate, tmpl17Trigger)
-		qualification.checkpoint(t, world.World)
 		const source = "a line of its source"
 		closing.settings.Privacy.UnshownKindReasons[source] = "a preview shows the files it changes, and go.mod is not one"
 		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, 2), map[string]string{"the repository": "acme/api", "the repository on no defined host": "acme/notes", source: "module notes.example"})

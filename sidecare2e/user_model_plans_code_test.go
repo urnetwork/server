@@ -219,7 +219,7 @@ func TestE2eUserModel8(t *testing.T) {
 		})
 		plans.finishClose(ctx, t, map[[2]string][]string{{server.Name, userModelTerminalView}: {"Connected grok.", "The server is well.", userModel8Tier}, {phone.Name, userModelChatView}: {"Forty-two boxes.", "On the phone too."}})
 		qualification.complete()
-	})
+	}, closing.join)
 }
 
 // A code nobody answers keeps nothing. Two devices that sign in at once end with one login. Another account takes the
@@ -374,7 +374,7 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 		plans.checkTokens(t, userPlanRecord(t, ctx, phone, sam.vault))
 		plans.finishClose(ctx, t, map[[2]string][]string{{server.Name, userModelTerminalView}: {sidecar.ErrPlanSigninLapsed.Error(), other}, {phone.Name, userModelChatView}: {"For the record."}})
 		qualification.complete()
-	})
+	}, closing.join)
 }
 
 // Runs ur plan connect grok: the notice, the disclosure and the question, with nothing sent before the last yes, then
