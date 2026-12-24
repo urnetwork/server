@@ -1754,25 +1754,12 @@ func (self *TestEnv) setup() func() {
 
 	reapOrphanedTestPgDbs(ctx)
 
-	Db(ctx, func(conn PgConn) {
-		_, err := conn.Exec(
-			ctx,
-			fmt.Sprintf(
-				`
-					CREATE DATABASE %s
-					WITH
-						OWNER=%s
-						ENCODING=UTF8
-						LC_COLLATE='en_US.UTF-8'
-						LC_CTYPE='en_US.UTF-8'
-						TEMPLATE='template0'
-				`,
-				testPgDbName,
-				pg["user"],
-			),
-		)
-		Raise(err)
-	}, OptReadWrite())
+	pgTemplate := "template0"
+	cloned := self.ApplyDbMigrations && testPgTemplateEnabled()
+	if cloned {
+		pgTemplate = testPgTemplate.migrated(ctx, pg, maintenancePg)
+	}
+	createTestPgDb(ctx, testPgDbName, pg["user"], pgTemplate)
 	dropConfiguration := testPgDbDropConfiguration(safePool.open().Config().ConnConfig)
 
 	testPgDbLease := acquireTestPgDbLease(ctx, testPgDbName)
@@ -1830,6 +1817,9 @@ cluster: %t`,
 
 	if self.ApplyDbMigrations {
 		ApplyDbMigrations(ctx)
+		if cloned {
+			applyTestPgTemplateSettings(ctx)
+		}
 		if testContractPartitions() {
 			Testing_PartitionContracts(ctx)
 		}
