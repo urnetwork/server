@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,11 +26,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/sdk"
-	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
-	"github.com/urnetwork/sidecar/protocol/bridge"
-	"github.com/urnetwork/sidecar/sidecartest"
-
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
@@ -37,6 +33,10 @@ import (
 	"github.com/urnetwork/server/sidecarrestore"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/server/taskworker/work"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // What the site's loss runs with.
@@ -601,9 +601,10 @@ func (self *life5Site) countedBytes(ctx context.Context, t testing.TB, networkId
 }
 
 // Three networks at work live through the loss of the data center: Sam's Team, an old network of Sam's in its grace,
-// and a Community garden. A fourth was closed after the dump, which still names it.
+// and a Community garden. A fourth was closed after the dump, which still names it. With chaos api refuses a request of the
+// re-seed that brings the Team back, or its answer is lost.
 func TestE2eUserLife5SiteLoss(t *testing.T) {
-	reportUserCase(t, "LIFE-5", "hosted")
+	run := newUserVariantRun(t, "LIFE-5", userVariantHosted)
 	closing := newCaseClose(t, "LIFE-5", nil)
 	closing.leaveOut("the case reads each write back at its acknowledged version, and counts the stored bytes around a second re-seed", sidecartest.CaseCheckOnce)
 	closing.leaveOut("debits lost with the dump go unbilled (D-OPS-14), so no ledger of the case equals what its devices did", sidecartest.CaseCheckMoney)
@@ -832,6 +833,15 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 			t.Logf("the log goes on at %d with an entry of kind %d, type %#x", entry.Pin.GetVersion(), entry.Kind, entry.Signed.GetType())
 		})
 		defer unlisten()
+		over := run.Disturb(t, world, 0, 1, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/reseed", Status: run.faultStatus(),
+			Count: 1, Match: userAskedBy(laptop.Sidecar().Identity().ClientId)})
+		if run.Chaos {
+			// the command says that it failed, and he gives it again
+			if result, err := laptop.reseed(ctx, t, site); err == nil {
+				t.Fatalf("studio-0's re-seed was done without api's answer: %+v", result)
+			}
+		}
+		over()
 		result := laptop.reseedWhole(ctx, t, site)
 		if tip := result.Log.Tip; tip.GetVersion() != before.GetVersion() || !bytes.Equal(tip.GetChain(), before.GetChain()) {
 			t.Fatalf("the log came back at %d, not at the position and digest before the loss, %d", tip.GetVersion(), before.GetVersion())
@@ -970,5 +980,6 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 		}
 		closing.keepsItsOwnStore(garden.network, []sidecar.Id{garden.phone.app.Core().Identity().SidecarId}, sidecar.Id(garden.repo.Bytes()))
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
