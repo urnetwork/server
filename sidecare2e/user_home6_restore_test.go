@@ -26,12 +26,14 @@ import (
 // gets.
 func TestE2eUserHome6Restore(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-6", userVariantStore)
+	closing := newCaseClose(t, "HOME-6", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		clock := newCaseWorldClock(t, nil)
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.Laptop = false
 		settings.OpenApp = openFeatLogClockApp(clock)
+		settings.Configure = append(settings.Configure, closing.join)
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
@@ -59,11 +61,15 @@ func TestE2eUserHome6Restore(t *testing.T) {
 		exported := userDecFiles(t, disk)
 
 		// 2. Both devices are gone, and what they kept.
+		phoneId := phone.app.Core().Identity().SidecarId
 		if err := phone.app.CloseAndWait(ctx); err != nil {
 			t.Fatalf("lose the phone: %v", err)
 		}
 		nas.Stop()
-		if err := os.RemoveAll(nas.dir); err != nil {
+		// its disk is out of every device's reach until the close looks at what it held
+		lost := nas.dir + ".lost"
+		userVariantCleanup(t, func() { os.RemoveAll(lost) })
+		if err := os.Rename(nas.dir, lost); err != nil {
 			t.Fatalf("lose the NAS's disk: %v", err)
 		}
 
@@ -179,6 +185,20 @@ func TestE2eUserHome6Restore(t *testing.T) {
 		requireUserHome5Local(ctx, t, world)
 		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, disk)
 		privacy.Check(ctx, t)
+		notes.shows(ctx, t, closing, "new laptop", laptop.app, "note.txt", third)
+		if err := os.Rename(lost, nas.dir); err != nil {
+			t.Fatal(err)
+		}
+		core := laptop.app.Core()
+		closing.expect(&caseNetwork{
+			network: world.Network, client: core.ConfigFollower().Client(), community: true,
+			statements:  []string{"indexer_set by nas", "sidecar_admit by nas", "recovery_bind by phone", "repo_create by phone", "authority_proposal by a recovery code"},
+			deviceNames: map[sidecar.Id]string{nas.Binding.SidecarId: "nas", phoneId: "phone", core.Identity().SidecarId: "new laptop"},
+			files: []*caseRepoFile{{repo: core.EvsClient().Repo(sidecar.Id(notes.repoId.Bytes())), path: "note.txt", versions: []*caseFileWrite{
+				{deviceName: "phone", byteCount: len(first)}, {deviceName: "phone", byteCount: len(second)}, {deviceName: "new laptop", byteCount: len(third)},
+			}}},
+		})
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
