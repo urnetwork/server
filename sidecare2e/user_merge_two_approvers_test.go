@@ -5,6 +5,7 @@ package sidecare2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -53,9 +54,7 @@ func newMerge8PairDesk(ctx context.Context, t testing.TB, world *mergeTlsWorld, 
 		if _, err := worldKeysAwaitGeneration(ctx, device, logId, 1, defaultWorldKeysSettings()); err != nil {
 			t.Fatalf("%s reads its log: %v", device.Name, err)
 		}
-		if _, err := device.Sidecar().AddComponent(sidecar.NewRecordComponent(record)); err != nil {
-			t.Fatalf("run %s's record: %v", device.Name, err)
-		}
+		sidecar.AttachRecordForTest(t, device.Follower(), record)
 		return record
 	}
 	approver := func(name string, device *sidecart3.T3Device, logId sidecar.Id) *merge8Approver {
@@ -96,20 +95,19 @@ func (self *merge8Desk) publishBoth(ctx context.Context, t testing.TB, host stri
 	}
 	self.requireUnpublished(ctx, t, "on the word of "+first.name+" alone", host)
 	self.answer(ctx, t, last, id, host)
+	heard := errors.New("the laptop has not looked yet")
 	self.await(ctx, t, "Cleo's laptop hears that both approved "+host, func(ctx context.Context) error {
 		// the hint a daemon gets as the log moves, which this world's followers do not
-		if err := self.laptop.device.Follower().Client().CatchUp(ctx); err != nil {
-			return err
-		}
 		inbox := self.laptop.gate.Inbox()
-		if err := inbox.Poll(ctx); err != nil {
-			return err
+		if err := errors.Join(self.laptop.device.Follower().Client().CatchUp(ctx), inbox.Poll(ctx)); err != nil {
+			return errors.Join(err, heard)
 		}
 		status, err := inbox.Status(id)
 		if err == nil && status.State != sidecar.ApprovalStatusApproved {
 			published := self.laptop.device.Follower().AclEngine().State().PublishedNames(time.Now())
 			err = fmt.Errorf("the request is %s, and the network's rules let %d names be published", status.State, len(published))
 		}
+		heard = err
 		return err
 	})
 	result, err := self.laptop.publishTls(ctx, settings)
