@@ -331,6 +331,8 @@ func TestE2eUserGplan2Gateway(t *testing.T) {
 		companies.install(t, world, false)
 		publishUserGplanPolicy(t, world, disclosure)
 		publishUserGateCatalog(t, ctx, world)
+		// a chaos run loses the broker's answer to a catalog that names the plan's models, and Codex is still offered none
+		disturbed := stock.Disturb(t, world.World, 0, 1, userLostCatalog())
 		desk := newUserGateDesk(t, ctx, world, executable, "dana-google-codex", nil)
 		laptop := installUserGplanAntigravity(t, desk.cli)
 		phone := desk.phone.device.Sidecar()
@@ -352,9 +354,8 @@ func TestE2eUserGplan2Gateway(t *testing.T) {
 				t.Errorf("Codex's grant holds the plans %v %s", plans, when)
 			}
 		}
-		// a chaos run loses evs's answer to a push of what the desk records of Codex's refused calls
-		disturbed := desk.losePush(stock, 1)
 		closed("before anyone asked for it")
+		disturbed()
 
 		// Dana's terminal refuses each switch without a question, for every harness.
 		terms := sidecar.ErrGooglePlanGateway.Error()
@@ -384,10 +385,6 @@ func TestE2eUserGplan2Gateway(t *testing.T) {
 			}
 		}
 		closed("after each switch was tried")
-		if err := desk.writer.Flush(ctx); err != nil {
-			t.Fatal(err)
-		}
-		disturbed()
 
 		laptop.checkUntouched(t)
 		requireUserDirectCalls(t, world, 0)

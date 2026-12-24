@@ -111,9 +111,16 @@ func TestE2eUserBot5Terminal(t *testing.T) {
 			world.FailProgress(t, "enroll Dana's desk", err, nil)
 		}
 		desk := network.Owner().Sidecar()
-		// a chaos run loses api's answer to the desk's statement of its key, which must stand once
+		// A chaos run loses api's answer to the desk's statement of its key. Dana is told that it is signed and goes again,
+		// and her next review finds the key standing.
+		control, closeControl := userBot5DaemonControl(ctx, desk)
+		defer closeControl()
 		disturbed := run.Disturb(t, world, 0, 1, userLostConfigDelta())
-		registerUserBot5DaemonKey(ctx, t, desk)
+		if told := confirmUserBot5Key(ctx, t, desk, control); run.Chaos && errors.Is(told, sidecar.ErrSidecarActPending) {
+			registerUserBot5Key(ctx, t, desk, control)
+		} else if told != nil {
+			t.Fatalf("confirm the review of the desk's SSH key: %v", told)
+		}
 		disturbed()
 		deskId := desk.Identity().SidecarId
 		laptop, binding := bindUserBot4Laptop(ctx, t, world, client, network, binary)

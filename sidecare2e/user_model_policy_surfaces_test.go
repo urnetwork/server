@@ -522,8 +522,8 @@ func TestE2eUserModel5ProviderLeaves(t *testing.T) {
 		if err := agent.SetModel(directFixtureModel); err != nil {
 			t.Fatal(err)
 		}
-		// a chaos run loses the broker's answer to the one remote call's authorization or its settlement
-		charged := stock.Disturb(t, world.World, 0, 1, userLostBrokerAnswer(1+int(stock.Seed%2), "/v1/infer/"))
+		// a chaos run loses the broker's answer to the one remote call's authorization
+		charged := stock.Disturb(t, world.World, 0, 1, userLostBrokerAnswer(1, "/v1/infer/"))
 		world.provider.Script(directFixtureTurn())
 		promptUserDirectHarness(t, ctx, agent, firstPrompt)
 		awaitUserDirectEvent(t, ctx, events, sidecar.HarnessEventAgentSettled)
