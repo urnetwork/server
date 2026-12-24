@@ -549,7 +549,7 @@ func (self *caseClose) wrapExchange(handler http.Handler) http.Handler {
 			defer self.stateLock.Unlock()
 			self.exchangeReached = true
 		}()
-		capture.WrapExchange(caseExchangeName, handler).ServeHTTP(w, r)
+		capture.WrapExchange(caseExchangeName, handler, self.countStart).ServeHTTP(w, r)
 	})
 }
 
