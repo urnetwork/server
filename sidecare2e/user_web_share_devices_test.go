@@ -514,7 +514,7 @@ func (self *userWeb5Journey) getsAcrossCuts(ctx context.Context, t testing.TB, l
 		}
 		each := <-ended
 		if each.err == nil || !strings.Contains(each.words, userWeb5Stopped) || !strings.Contains(each.words, "ur share get again") {
-			t.Fatalf("cut %d: a get from a laptop that went away ended with %v\n%s", cut, each.err, each.words)
+			t.Fatalf("cut %d: a get from a laptop that went away ended with %v\n%s\n%s", cut, each.err, each.words, self.world.Laptop.recentLog())
 		}
 		part, err := os.Stat(path + ".part")
 		if err != nil {
