@@ -7,6 +7,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"strings"
 	"testing"
@@ -15,11 +16,69 @@ import (
 	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sidecar"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
+	"github.com/urnetwork/sidecar/handler"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
+	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/core"
 	"github.com/urnetwork/server/model"
 )
+
+// An overrun's hint reads the roles of the network's verified state where api holds its log, and only wakes the devices
+// of a network that keeps its own storage, which holds no state at api to read them from: Community's, and Pro's
+// without a compute plan. With Community's rules off every network's roles are read.
+func TestComputeNoticeHintOverrunOnEveryPlan(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		notifier := NewComputeServerNotifier(func() string { return "" })
+		// a cache that holds no network's state: asking it is what fails
+		notifier.projection = sidecar.NewAclGateCache(ctx, nil, sidecartest.NewFakeClock(sidecartest.DefaultClockStart()), nil)
+		defer notifier.projection.Close()
+		start := server.NowUtc().Add(-time.Hour)
+		for _, plan := range []struct {
+			name    string
+			pro     bool
+			compute bool
+			team    bool
+		}{
+			{name: "Community"},
+			{name: "Pro", pro: true},
+			{name: "a compute plan", pro: true, compute: true},
+			{name: "Team", pro: true, team: true},
+		} {
+			networkId := server.NewId()
+			model.Testing_CreateNetwork(ctx, networkId, "overrun-"+networkId.String(), server.NewId())
+			if plan.pro {
+				model.AddTransferBalance(ctx, &model.TransferBalance{
+					NetworkId:             networkId,
+					StartTime:             start,
+					EndTime:               start.AddDate(0, 1, 0),
+					StartBalanceByteCount: 1024,
+					BalanceByteCount:      1024,
+					Pro:                   true,
+				})
+			}
+			if plan.compute {
+				model.Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, start)
+			}
+			if plan.team {
+				server.Tx(ctx, func(tx server.PgTx) {
+					server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET tier = 'team' WHERE network_id = $1`, networkId))
+				})
+			}
+			for _, communityLocal := range []bool{false, true} {
+				restore := model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: communityLocal})
+				err := notifier.HintOverrun(nil, ctx, networkId, nil)
+				restore()
+				readsRoles := !communityLocal || plan.compute || plan.team
+				if readsRoles != errors.Is(err, handler.ErrComputeApiCallerUnknown) || !readsRoles && err != nil {
+					t.Errorf("%s, Community's rules %t: %v", plan.name, communityLocal, err)
+				}
+			}
+		}
+	})
+}
 
 // Each kind's notice renders, with the figures its kind names, a link to ur.io where one is set and words where none
 // is.

@@ -12,6 +12,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +23,57 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 )
+
+// api takes a local log over for a compute plan's network and a Team's alone: a network that keeps its own storage,
+// Community's or Pro's without a compute plan, is answered local_store before its log is read.
+func TestNetworkConfigAdoptOnEveryPlan(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
+		installTestConfigLogSequencer(t, sidecartest.NewFakeClock(sidecartest.DefaultClockStart()))
+		start := server.NowUtc().Add(-time.Hour)
+		for _, plan := range []struct {
+			name    string
+			pro     bool
+			compute bool
+			team    bool
+		}{
+			{name: "Community"},
+			{name: "Pro", pro: true},
+			{name: "a compute plan", pro: true, compute: true},
+			{name: "Team", pro: true, team: true},
+		} {
+			clientSession, _ := newSidecarBindTestClient(t, ctx, "adopt-"+strings.ReplaceAll(server.NewId().String()[24:], "-", ""))
+			networkId := clientSession.ByJwt.NetworkId
+			if plan.pro {
+				model.AddTransferBalance(ctx, &model.TransferBalance{
+					NetworkId:             networkId,
+					StartTime:             start,
+					EndTime:               start.AddDate(0, 1, 0),
+					StartBalanceByteCount: 1024,
+					BalanceByteCount:      1024,
+					Pro:                   true,
+				})
+			}
+			if plan.compute {
+				model.Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, start)
+			}
+			if plan.team {
+				server.Tx(ctx, func(tx server.PgTx) {
+					server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET tier = 'team' WHERE network_id = $1`, networkId))
+				})
+			}
+			// a log nothing can take: where api would take one, it is refused for its own faults
+			_, err := NetworkConfigAdopt(&NetworkConfigAdoptArgs{Genesis: []byte("no genesis"), Entries: [][]byte{[]byte("no entry")}}, clientSession)
+			if err == nil {
+				t.Fatalf("%s: a log of no entries was taken", plan.name)
+			}
+			if _, code := configLogRefusal(err); (code == model.ConfigLogCodeLocalStore) != (!plan.compute && !plan.team) {
+				t.Errorf("%s: %v", plan.name, err)
+			}
+		}
+	})
+}
 
 func TestConfigLogLocalStoreAndAdopt(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {

@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 
@@ -18,7 +19,8 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// Pays through the real model while the hosted copy is on a grace. Paid gates immediately see the old hosted head.
+// Pays for a compute plan through the real model while the hosted copy is on a grace. Paid gates immediately see the
+// old hosted head.
 func payForConfigLogHandback(t testing.TB, test *configLogAdoptRenewalTest) {
 	t.Helper()
 	ctx := t.Context()
@@ -34,6 +36,7 @@ func payForConfigLogHandback(t testing.TB, test *configLogAdoptRenewalTest) {
 			t.Fatal("could not start the grace")
 		}
 	})
+	model.Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now.Add(-time.Minute))
 	model.AddTransferBalance(ctx, &model.TransferBalance{
 		NetworkId:             networkId,
 		StartTime:             now.Add(-time.Minute),
