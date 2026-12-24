@@ -100,6 +100,11 @@ func moveFeatAppNamed(ctx context.Context, t testing.TB, app *sdk.Sidecar, devic
 			start("go on with")
 			return false, nil
 		}
+		if migration.State == "paused" && !migration.Running && strings.Contains(migration.Message, sidecar.EvsHolderOfflineCode) {
+			// the wizard says that the store's holder is away, and the person resumes the move (DESIGN-UI ST10)
+			userVariantResult(ctx, t, "resume the "+device+"'s move", func(callback sdk.SidecarResultCallback) { acts.Resume(migration.MigrationId, callback) })
+			return false, nil
+		}
 		if migration.State != "clash" || migration.Running {
 			return migration.State == "done", nil
 		}
