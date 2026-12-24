@@ -23,6 +23,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -92,6 +93,8 @@ func tmplInstallArchives(program []byte) map[string][2]int {
 func TestE2eUserTmpl1Gallery(t *testing.T) {
 	variant := newUserVariantRun(t, "TMPL-1", userVariantHosted)
 	closing := closeTmpl(t, "TMPL-1", nil)
+	closing.leaveOut("the gallery is only read, and the case counts that reading it changed no program, request or call (countTmplInstall)", sidecartest.CaseCheckOnce)
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: Dana reads a list that every release carries in the open"
 	withUserReviewDevices(t, 1, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		mail.host(ctx, t, func(desk *userReviewDesk) {
 			counts := func() tmplInstallCounts {
@@ -169,7 +172,7 @@ func TestE2eUserTmpl1Gallery(t *testing.T) {
 			}
 			names := map[sidecar.Id]string{desk.terminal.core.Identity().SidecarId: tmplLaptop, desk.app.Core().Identity().SidecarId: tmplPhone}
 			tmplRecord(closing, "Dana's vault", desk.vault, names, nil, desk.writer, desk.answers)
-			mail.finish(ctx, t, closing, nil)
+			closing.finish(ctx, t)
 		})
 	})
 	variant.Complete()
@@ -215,6 +218,7 @@ func checkTmplInstallPlan(t testing.TB, preview *sidecar.ProgramTemplatePreview,
 func TestE2eUserTmpl1Preview(t *testing.T) {
 	variant := newUserVariantRun(t, "TMPL-1", userVariantHosted)
 	closing := closeTmpl(t, "TMPL-1", nil)
+	closing.leaveOut("a plan is only read, and the case counts that reading it changed no program, request, call, write or entry (installCounts)", sidecartest.CaseCheckOnce)
 	runTmplChecksClosed(t, closing, "dana-preview", tmplInstallPreviews(), false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		world.host.installOn(ctx, t, world.phone.core)
 		if err := world.phone.core.SetInferLocalEngine(world.model); err != nil {
@@ -271,6 +275,7 @@ func readTmplInstallPlans(ctx context.Context, t testing.TB, variant *userVarian
 	}
 	shown := world.laptop.run(t, ctx, command...)
 	world.shows(tmplPhone, "the app's preview", raw, tmplInstallApi)
+	world.shows(tmplLaptop, "ur program new --dry-run", shown, tmplInstallApi+" at "+head)
 	requireTmplInstallSays(t, "ur program new --dry-run", shown,
 		"Guardrails 1.0  "+preview.Sha256+"\n"+tmplInstallApi+" at "+head+"\n"+tmplInstallReads, "Go  golangci-lint 2.15.0  GPL-3.0\n", "merge  .golangci.yml\n", "      - gosec\n+     - staticcheck\n+     - nolintlint\n+     - depguard\n",
 		"new  .github/workflows/ur-guardrails.yml\n", "Only new packages may be added to go.sum.\n", "Baselines recorded on the first run in "+tmplInstallBaseline+"\n", "Runs in "+preview.Runner+"\n",
