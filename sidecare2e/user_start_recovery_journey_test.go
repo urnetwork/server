@@ -575,10 +575,8 @@ func TestE2eUserStart5Team(t *testing.T) {
 		expectUserStart5Alarms(t, closing, "a member's device", 0, 3)
 
 		// both lose their laptops, and each starts a recovery on a new phone
-		lost, phones := []string{}, []string{}
 		for _, each := range []*admin{ben, cleo} {
 			for _, device := range each.member.Devices() {
-				lost = append(lost, regexp.QuoteMeta(device.Sidecar().Identity().ClientId.String()))
 				team.Retire(device)
 				device.Close()
 			}
@@ -588,12 +586,6 @@ func TestE2eUserStart5Team(t *testing.T) {
 			deviceNames[each.phone.app.Core().Identity().SidecarId] = each.name + "'s new phone"
 			each.pending = submitUserStart5RecoveryInput(ctx, t, capture, each.phone.app, each.words)
 			each.deadline = requireUserStart5Pending(t, each.pending, each.member.MemberId, clock.Now())
-			phones = append(phones, regexp.QuoteMeta(each.phone.app.Core().Identity().ClientId.String()))
-		}
-		if err := closing.Surprises().Expect("each new phone still calls the lost laptops, which nobody removed, as the case ends", sidecartest.CaseSurpriseError,
-			`\[tls\](`+strings.Join(phones, "|")+`) client c=false (`+strings.Join(lost, "|")+`) completeHandshake failed: context canceled$`,
-			0, len(phones)*len(lost)); err != nil {
-			t.Fatal(err)
 		}
 		standing := func(each *admin) bool {
 			t.Helper()
