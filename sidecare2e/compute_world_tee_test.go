@@ -29,6 +29,8 @@ import (
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
+
+	"github.com/urnetwork/server/computehost"
 )
 
 // What a case may change of the world before it starts.
@@ -120,6 +122,8 @@ type teeComputeWorld struct {
 	seller    *computetest.FakeInferenceProvider
 	payer     *computetest.FakeBtauthSigner
 	treasury  *computeservice.GammaTreasuryConfig
+	// the broker's clock, known before the direct world is, which the hotkey's signer holds a nonce to
+	signerClock *directFixtureClock
 	// the signed policy as the broker verified it, which every broker run reads
 	verified atomic.Pointer[sidecar.ComputePolicy]
 }
@@ -131,7 +135,7 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 	if clock == nil {
 		clock = &directFixtureClock{}
 	}
-	world := &teeComputeWorld{ledgerWorld: ledger, teeSettings: settings}
+	world := &teeComputeWorld{ledgerWorld: ledger, teeSettings: settings, signerClock: clock}
 	nras, err := url.Parse(sidecar.DefaultAttestSettings().NrasUrl)
 	if err != nil {
 		t.Fatal(err)
@@ -303,21 +307,39 @@ providers:
 // The broker's spending hotkeys, Chutes' beside the direct world's.
 type teeWorldHotkeys struct {
 	computeservice.ComputeHotkeySigner
-	payer *computetest.FakeBtauthSigner
+	// The signer the compute block builds from its vault's key file, which holds Chutes' alone here, and treasury.
+	chutes *computeservice.GammaHotkeySigner
+}
+
+func newTeeWorldHotkeys(deps *computeservice.ComputeEngineDeps, payer *computetest.FakeBtauthSigner, treasury *computeservice.GammaTreasuryConfig, clock sidecar.Clock) (*teeWorldHotkeys, error) {
+	chutes, err := computehost.NewGammaSigner(&computehost.GammaSignerArgs{
+		Policy: deps.Policy, NonceMaxSkew: computeservice.DefaultComputeBrokerSettings().DirectNonceMaxSkew, Clock: clock,
+		Config: func() (*computeservice.GammaTreasuryConfig, error) { return treasury, nil },
+		SecretFile: func(name string) ([]byte, error) {
+			if name != computehost.HostGammaSignerFileName {
+				return nil, fmt.Errorf("the signer asked for %s", name)
+			}
+			return fmt.Appendf(nil, "providers:\n  chutes: {scheme: %s, seed: \"0x%x\"}\n", payer.Scheme(), payer.Seed()), nil
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &teeWorldHotkeys{ComputeHotkeySigner: deps.HotkeySigner, chutes: chutes}, nil
 }
 
 func (self *teeWorldHotkeys) Hotkey(provider computeservice.ComputeProviderId) (*computeservice.ComputeHotkey, error) {
 	if provider != computeservice.ComputeProviderIdChutes {
 		return self.ComputeHotkeySigner.Hotkey(provider)
 	}
-	return &computeservice.ComputeHotkey{Ss58: self.payer.Hotkey(), PublicKey: self.payer.PublicKey(), Scheme: self.payer.Scheme()}, nil
+	return self.chutes.Hotkey(provider)
 }
 
 func (self *teeWorldHotkeys) SignBtauth(ctx context.Context, provider computeservice.ComputeProviderId, message []byte) ([]byte, error) {
 	if provider != computeservice.ComputeProviderIdChutes {
 		return self.ComputeHotkeySigner.SignBtauth(ctx, provider, message)
 	}
-	return self.payer.SignMessage(message)
+	return self.chutes.SignBtauth(ctx, provider, message)
 }
 
 // Enables Chutes' adapter, and points the collateral cache at the stand-in vendors.
@@ -466,7 +488,12 @@ func (self *teeComputeWorld) addBrokerDeps(deps *computeservice.ComputeEngineDep
 	account.AccountId, account.UnitId = self.accountId, self.unitId
 	deps.Tee = &computeservice.ComputeTeeInstallation{Account: account, Authority: self.authority, Ledger: self.ledgerWorld.settings}
 	if self.payer != nil {
-		deps.HotkeySigner = &teeWorldHotkeys{ComputeHotkeySigner: deps.HotkeySigner, payer: self.payer}
+		hotkeys, err := newTeeWorldHotkeys(deps, self.payer, self.treasury, self.signerClock)
+		if err != nil {
+			self.ledgerWorld.t.Errorf("the block's signer of Chutes' hotkey: %v", err)
+			return
+		}
+		deps.HotkeySigner = hotkeys
 		// the charges and the providers' ledger, which the block's hourly read of the balance needs
 		deps.GroupLinked = func(group computeservice.ComputeMigrationGroup) bool {
 			return group == computeservice.ComputeMigrationGroupC1 || group == computeservice.ComputeMigrationGroupC2
