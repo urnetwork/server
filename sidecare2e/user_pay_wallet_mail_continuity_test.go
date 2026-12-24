@@ -11,6 +11,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
+	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/work"
 )
@@ -19,10 +20,12 @@ import (
 // compute wallet the registered suspension job takes through grace and suspension.
 func TestE2eUserPay3WalletMailContinuity(t *testing.T) {
 	run := readUserPayRun(t, "PAY-3", 1)
+	closing := newPayStripeClose(t, "PAY-3")
 	requireUserHomeDowngradePrivateNetwork(t)
 	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newPay3WalletMailWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		network := world.addNetwork(ctx, "pay3-mail-continuity", 2, world.configureStripeBuyer)
+		note := closing.tierNote(ctx, t, network)
 		owner, receiver := network.Owner(), network.Clients[1]
 		ownerIdentity, receiverIdentity := owner.Sidecar().Identity(), receiver.Sidecar().Identity()
 		if ownerIdentity == nil || receiverIdentity == nil || ownerIdentity.NetworkId != network.NetworkId ||
@@ -171,6 +174,13 @@ func TestE2eUserPay3WalletMailContinuity(t *testing.T) {
 			!bytes.Equal(again.Entry.Entry.GetId(), baseline.Entry.Entry.GetId()) || again.Read.Text != baseline.Read.Text {
 			t.Fatalf("read the same acknowledged pre-grace message after suspension: %v", err)
 		}
+		closing.expectWallets(ctx, t, &payWallet{
+			network: network, credited: initial, files: []*caseRepoFile{note},
+			kindSpent:  map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: initial},
+			statements: []string{"sidecar_admit", "repo_create", "repo_grant"},
+			says:       []string{"state      " + string(sidecar.ComputeAccountStateSuspended)},
+		})
+		closing.finish(ctx, t)
 	})
 	run.qualify(t, childOutput, ranChild)
 }
@@ -178,6 +188,7 @@ func TestE2eUserPay3WalletMailContinuity(t *testing.T) {
 func newPay3WalletMailWorld(t testing.TB) *computeLedgerWorld {
 	t.Helper()
 	settings := DefaultWorldSettings()
+	caseCloseRunning.Load().join(settings)
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
 	configureComputeLedgerWorld(settings, "")
 	world := attachComputeLedgerWorld(t, NewWorld(t, settings))

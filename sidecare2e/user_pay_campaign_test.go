@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // Follow one campaign lot from the redemption race through real billing.
 // The only paid return goes through the signed fake Stripe event handler.
@@ -26,7 +26,7 @@ const (
 	userPayRoomDebit   = userPayRoomSeconds * userPayRoomHourly / 3600
 )
 
-func runUserPayCampaign(ctx context.Context, run *userPayRun, world *computeLedgerStripeFixture) {
+func runUserPayCampaign(ctx context.Context, run *userPayRun, world *computeLedgerStripeFixture, closing *caseClose) {
 	t := world.t
 	settings := DefaultWorldTeamSettings()
 	settings.Name = "dana-pay-campaign"
@@ -37,6 +37,7 @@ func runUserPayCampaign(ctx context.Context, run *userPayRun, world *computeLedg
 	if err != nil {
 		t.Fatal(err)
 	}
+	note := closing.tierNote(ctx, t, team.WorldNetwork)
 	device, second := team.Owner.Devices()[0], team.Owner.Devices()[1]
 	cleo, err := world.NewPerson(ctx, "cleo-campaign")
 	if err != nil {
@@ -132,6 +133,14 @@ func runUserPayCampaign(ctx context.Context, run *userPayRun, world *computeLedg
 	returnUserPayCredit(ctx, world, owner, reader, intent, lot.LotId, paid, paid-debit)
 	checkUserPayWallet(ctx, world, reader, remainder, remainder)
 	refuseUserPayPromoSearch(ctx, world, device)
+	closing.expectWallets(ctx, t, &payWallet{
+		network: team.WorldNetwork, credited: amount + paid, givenBack: paid - debit, files: []*caseRepoFile{note},
+		kindSpent: map[computemodel.ComputeChargeKind]int64{
+			computemodel.ComputeChargeKindInference: modelDebit, computemodel.ComputeChargeKindEnclaveRun: userPayRoomDebit,
+			computemodel.ComputeChargeKindWebSearch: debit,
+		},
+		statements: []string{"repo_create(directory)", "sidecar_admit", "repo_create", "repo_grant", "member_admit", "sidecar_admit", "sidecar_admit"},
+	})
 }
 
 func checkUserPayWallet(ctx context.Context, world *computeLedgerStripeFixture, reader *sidecar.ComputeClient, balance, promo int64) {

@@ -55,6 +55,7 @@ func TestE2eUserGate1(t *testing.T) {
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
 	}
+	closing := newCaseClose(t, "GATE-1", nil)
 	executable := buildUserGatewayUr(t)
 	settings := defaultTeeComputeWorldSettings()
 	settings.FundingNanoUsd = userGateFunding
@@ -115,6 +116,7 @@ func TestE2eUserGate1(t *testing.T) {
 		}
 		desk.checkPrivacy(map[string]string{"Dana's local prompt": userGateLocalPrompt, "Dana's prompt": userGateDirectPrompt, "Dana's file": userGateToolOutput,
 			"Dana's private question": userGateTeePrompt, "the TEE model's answer": userGateTeeAnswer})
+		desk.finish(closing, nil, userGateLocalPrompt, userGateDirectPrompt, userGateToolOutput, userGateTeePrompt, userGateTeeAnswer)
 		if stock != nil {
 			stock.completed = true
 		}
@@ -484,6 +486,7 @@ func (self *userGateDay) checkRecord(t testing.TB) [3]*sidecar.RecordReadEntry {
 // evs takes a push of it and its answer is lost.
 func TestE2eUserGate1LongSession(t *testing.T) {
 	run := newUserVariantRun(t, "GATE-1", "recorded")
+	closing := newCaseClose(t, "GATE-1", nil)
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -530,6 +533,7 @@ func TestE2eUserGate1LongSession(t *testing.T) {
 		if len(desk.local.Calls()) != 1 {
 			t.Fatal("a session past the gateway's bound reached the model")
 		}
+		desk.finish(closing, nil, prompt, line)
 		run.Complete()
 	})
 }
@@ -539,6 +543,7 @@ func TestE2eUserGate1LongSession(t *testing.T) {
 // the call the restart waits for, or of the one after it, and its answer is lost.
 func TestE2eUserGate1PlannedRestart(t *testing.T) {
 	run := newUserVariantRun(t, "GATE-1", "recorded")
+	closing := newCaseClose(t, "GATE-1", nil)
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -590,6 +595,7 @@ func TestE2eUserGate1PlannedRestart(t *testing.T) {
 		desk.awaitProviderCalls(day.directCount)
 		day.checkRecord(t)
 		after()
+		desk.finish(closing, nil, userGateCutPrompt, later, "The second half.")
 		run.Complete()
 	})
 }
@@ -599,6 +605,7 @@ func TestE2eUserGate1PlannedRestart(t *testing.T) {
 // day, at the search or after the long prompt.
 func TestE2eUserGate2(t *testing.T) {
 	run := newUserVariantRun(t, "GATE-2", "recorded")
+	closing := newCaseClose(t, "GATE-2", nil)
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -661,6 +668,7 @@ func TestE2eUserGate2(t *testing.T) {
 		}
 		desk.checkPrivacy(map[string]string{"Dana's prompt": userGateClaudePrompt, "Dana's file": userGateToolOutput,
 			"a search's objective": userGateSearchObjective, "a search's query": userGateSearchQuery})
+		desk.finish(closing, nil, userGateClaudePrompt, userGateToolOutput, userGateSearchObjective, userGateSearchQuery)
 		run.Complete()
 	})
 }
@@ -670,6 +678,7 @@ func TestE2eUserGate2(t *testing.T) {
 // takes an entry of one of three rounds of calls and its answer is lost.
 func TestE2eUserGate3(t *testing.T) {
 	run := newUserVariantRun(t, "GATE-3", "default")
+	closing := newCaseClose(t, "GATE-3", nil)
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -872,6 +881,7 @@ func TestE2eUserGate3(t *testing.T) {
 			over()
 		}
 		desk.checkPrivacy(map[string]string{"a session's prompt": userGateBurstPrompt, "a session's next prompt": userGateNextPrompt, "Dana's calendar": userGateCalendarNote})
+		desk.finish(closing, nil, userGateBurstPrompt, userGateNextPrompt, userGateCalendarNote)
 		run.Complete()
 	})
 }
@@ -880,6 +890,7 @@ func TestE2eUserGate3(t *testing.T) {
 // her phone never can. With chaos evs takes the entry of one of the plan's calls and its answer is lost.
 func TestE2eUserGate4(t *testing.T) {
 	run := newUserVariantRun(t, "GATE-4", "default")
+	closing := newCaseClose(t, "GATE-4", nil)
 	executable := buildUserGatewayUr(t)
 	runUserGatePlanCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -1062,6 +1073,7 @@ func TestE2eUserGate4(t *testing.T) {
 		}
 		desk.checkLedger(0, 0)
 		desk.checkPrivacy(map[string]string{"a plan's prompt": "With the switch on.", "a plan's answer": userGatePlanAnswer})
+		desk.finish(closing, nil, "With the switch on.", userGatePlanAnswer)
 		run.Complete()
 	})
 }

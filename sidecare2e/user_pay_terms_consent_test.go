@@ -17,6 +17,7 @@ import (
 // mounted API with enrolled devices and a private synthetic publication.
 func TestE2eUserPay2TermsConsent(t *testing.T) {
 	run := readUserPayRun(t, "PAY-2", 1)
+	closing := newCaseClose(t, "PAY-2", nil)
 	requireLoopbackOnly(t, "the PAY-2 consent fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		first := computemodel.ComputeTermsClauseText{
@@ -28,6 +29,7 @@ func TestE2eUserPay2TermsConsent(t *testing.T) {
 
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		closing.join(settings)
 		configureComputeLedgerWorld(settings, "")
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer world.Close()
@@ -42,6 +44,7 @@ func TestE2eUserPay2TermsConsent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("enroll Dana's team: %v", err)
 		}
+		note := closing.tierNote(ctx, t, team.WorldNetwork)
 		dana := team.Owner.Devices()[0]
 		cleo := addUserPay6Member(ctx, t, team, "cleo-pay-terms", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
 		ben := addUserPay6Member(ctx, t, team, "ben-pay-terms", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
@@ -113,6 +116,15 @@ func TestE2eUserPay2TermsConsent(t *testing.T) {
 		requireUserPay2TermsAcceptance(t, "Dana", read("Dana", owner, true, revised), adminReceipt, true)
 		requireUserPay2TermsAcceptance(t, "Cleo", read("Cleo", member, false, revised), adminReceipt, true)
 		t.Log("PAY-2 records Owner and Admin acceptance with version, member and time and refuses the member and tagged runner")
+		// accepting a clause buys nothing and signs nothing in the log
+		closing.expectWallets(ctx, t, &payWallet{
+			network: team.WorldNetwork, files: []*caseRepoFile{note},
+			statements: []string{
+				"repo_create(directory)", "repo_create", "repo_grant", "member_admit", "sidecar_admit", "member_admit", "sidecar_admit",
+				"admin_set", "sidecar_admit",
+			},
+		})
+		closing.finish(ctx, t)
 	})
 	run.qualify(t, nil, false)
 }

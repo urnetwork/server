@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 package sidecare2e
 
@@ -58,6 +58,8 @@ const (
 	userPay1RoomHourly = 7_200_000
 	userPay1RoomMonth  = 720 * userPay1RoomHourly
 	userPay1RoomDebit  = userPayRoomSeconds * userPay1RoomHourly / 3600
+	// what Dana redeems just before the chargeback, which ends it unspent
+	userPay1Promotion = 3 * computeLedgerCredit
 )
 
 const (
@@ -67,7 +69,10 @@ const (
 
 // Compare the ordinary and reserved rooms across a funded restart.
 func TestE2eUserPay3(t *testing.T) {
-	runUserPayEnclaveKeeper(t)
+	closing := newPayStripeClose(t, "PAY-3")
+	runUserPayEnclaveKeeper(t, func(ctx context.Context, world *computeLedgerStripeFixture, buyer *WorldNetwork, credited int64, kindSpent map[computemodel.ComputeChargeKind]int64) {
+		closing.finishPayWallet(ctx, world.t, buyer, credited, kindSpent)
+	})
 }
 
 // The stock front doors PAY-1 is driven through, set where the build has the
@@ -89,6 +94,8 @@ type userPay1Doors interface {
 	// Reads the balance, the spend, the charges and the months' statements in the
 	// app, ur, MCP and the Bot, against dana's own device.
 	checkWhereItWent(ctx context.Context, dana *sidecar.ComputeClient, months []string)
+	// The laptop's own device in the Team.
+	deviceId() sidecar.Id
 	close()
 }
 
@@ -98,6 +105,7 @@ type userPay1Doors interface {
 // again on the laptop's app, terminal, MCP client and Bot.
 func TestE2eUserPay1(t *testing.T) {
 	qualification := readUserPay1Qualification(t)
+	closing := newPayStripeClose(t, "PAY-1")
 	newWorld, stores := newComputeLedgerWorld, computetest.DefaultFakeStoresSettings()
 	var front *userPay1Front
 	if newUserPay1Front != nil {
@@ -312,6 +320,25 @@ func TestE2eUserPay1(t *testing.T) {
 		if qualification != nil {
 			qualification.completed = true
 		}
+
+		// The chargeback took the card's lot with it and let the promotion lapse. Closing the account refunds only what
+		// a card paid, so what the plans and the coin left stays on it, spent by nobody.
+		note := closing.tierNote(ctx, t, team.WorldNetwork)
+		others := map[sidecar.Id]string{cleoId: cleoName}
+		statements := []string{"repo_create(directory)", "member_admit", "sidecar_admit", "repo_create", "repo_grant"}
+		if laptop != nil {
+			others[laptop.deviceId()] = "terminal"
+			statements = append(statements, "sidecar_admit")
+		}
+		closing.expectWallets(ctx, t, &payWallet{
+			network: team.WorldNetwork, credited: coinAmount + 2*storeAmount + userPay1Promotion, givenBack: userPay1Promotion,
+			kindSpent: map[computemodel.ComputeChargeKind]int64{
+				computemodel.ComputeChargeKindInference: danaInference + cleoInference, computemodel.ComputeChargeKindWebSearch: cleoSearch,
+				computemodel.ComputeChargeKindEnclaveRun: userPay1RoomDebit, computemodel.ComputeChargeKindEnclaveHostEgress: danaEgress,
+			},
+			files: []*caseRepoFile{note}, statements: statements, others: others, says: []string{string(sidecar.ComputeAccountStateClosed)},
+		})
+		closing.finish(ctx, t)
 	})
 	qualification.report(t, childOutput, ranChild)
 }
@@ -319,9 +346,11 @@ func TestE2eUserPay1(t *testing.T) {
 // The enrolled Owner spends campaign credit before purchasing and refunding paid credit.
 func TestE2eUserPay2(t *testing.T) {
 	run := readUserPayRun(t, "PAY-2", 1)
+	closing := newPayStripeClose(t, "PAY-2")
 	defer publishUserPaySearchTerms()()
 	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
-		runUserPayCampaign(ctx, run, world)
+		runUserPayCampaign(ctx, run, world, closing)
+		closing.finish(ctx, world.t)
 	})
 	run.qualify(t, childOutput, ranChild)
 }
@@ -541,7 +570,7 @@ func postUserPayStoreReport(ctx context.Context, world *computeLedgerStripeFixtu
 func checkUserPayChargeback(ctx context.Context, world *computeLedgerStripeFixture, device *sidecart3.T3Device, client *sidecar.ComputeClient,
 	intentId string, stripeLot *sidecar.ComputeLotRow, remaining int64) {
 	world.t.Helper()
-	const promoAmount = 3 * computeLedgerCredit
+	const promoAmount = userPay1Promotion
 	promotion := world.promo(ctx, promoAmount)
 	redeemed, err := client.Redeem(ctx, promotion.Code)
 	if err != nil || redeemed == nil || redeemed.CreditNanoUsd != promoAmount {
@@ -665,8 +694,6 @@ func settleUserPaySearch(ctx context.Context, world *computeLedgerStripeFixture,
 	}
 	return opKey
 }
-
-const userPayEgressBytes = 2 * 1024 * 1024
 
 func settleUserPayMidnightEgress(ctx context.Context, world *computeLedgerStripeFixture, device *sidecart3.T3Device, amount int64) sidecar.Id {
 	world.t.Helper()
