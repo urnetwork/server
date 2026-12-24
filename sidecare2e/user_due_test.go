@@ -1952,15 +1952,17 @@ func TestE2eUserDue7(t *testing.T) {
 		}
 		enclave := desk.enclave(t)
 		for _, checks := range []struct {
-			name  string
-			turns []*due6Turn
+			name     string
+			turns    []*due6Turn
+			reminded int
 		}{
-			{name: "checks", turns: due7ChecksTurns(t)},
-			{name: "lint", turns: due7LintTurns(t, false)},
+			{name: "checks", turns: due7ChecksTurns(t), reminded: 1},
+			{name: "lint", turns: due7LintTurns(t, false), reminded: 1},
 			{name: "lint-asked", turns: due7LintTurns(t, true)},
 		} {
 			run := enclave.agent(ctx, t, checks.name, due6ModelName("due-strong"))
 			run.play(ctx, t, "Fix the footer in 30 minutes.", checks.turns)
+			run.recorded(ctx, t).wantAsked(t, checks.name, 30*time.Minute, due6DriftReminder, checks.reminded)
 			run.agent.Close()
 		}
 		disturbed()

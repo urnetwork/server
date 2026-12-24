@@ -321,13 +321,13 @@ func due9Windows(ctx context.Context, t testing.TB, desk *due6Desk) {
 	market := desk.privacy.word("the market's name")
 	for _, item := range []struct {
 		name, model, asked string
-		window             time.Duration
+		due, window        time.Duration
 	}{
-		{name: "short", model: "due-strong", asked: "5 minutes", window: time.Minute},
-		{name: "hour", model: "due-strong", asked: "60 minutes", window: 6 * time.Minute},
-		{name: "long", model: "due-strong", asked: "4 hours", window: 10 * time.Minute},
-		{name: "share", model: "due-share", asked: "30 minutes", window: 6 * time.Minute},
-		{name: "checks", model: "due-checks", asked: "30 minutes", window: 12 * time.Minute},
+		{name: "short", model: "due-strong", asked: "5 minutes", due: 5 * time.Minute, window: time.Minute},
+		{name: "hour", model: "due-strong", asked: "60 minutes", due: time.Hour, window: 6 * time.Minute},
+		{name: "long", model: "due-strong", asked: "4 hours", due: 4 * time.Hour, window: 10 * time.Minute},
+		{name: "share", model: "due-share", asked: "30 minutes", due: 30 * time.Minute, window: 6 * time.Minute},
+		{name: "checks", model: "due-checks", asked: "30 minutes", due: 30 * time.Minute, window: 12 * time.Minute},
 	} {
 		run := desk.agent(t, "window-"+item.name, due6ModelName(item.model))
 		run.play(ctx, t, "Place the stalls for "+market+" in "+item.asked+".", due9SmallTurns(t, item.asked, time.Minute, func() {
@@ -335,6 +335,7 @@ func due9Windows(ctx context.Context, t testing.TB, desk *due6Desk) {
 				t.Errorf("a run of %s on %s wraps up in its last %s, not %s", item.asked, item.model, clock.Due.Sub(clock.WrapAt), item.window)
 			}
 		}))
+		run.recorded(ctx, t).wantAsked(t, run.name, item.due, due6WrapReminder, 0)
 		run.close(t)
 	}
 }
@@ -359,6 +360,7 @@ func due9Reminds(ctx context.Context, t testing.TB, desk *due6Desk) {
 		if model == "due-strong" && strings.Count(strings.Join(news, "\n"), due6WrapReminder) != 1 {
 			t.Error("the strong harness did not say to wrap up once")
 		}
+		run.recorded(ctx, t).wantAsked(t, run.name, time.Hour, due6WrapReminder, map[string]int{"due-strong": 1}[model])
 		run.close(t)
 	}
 }
