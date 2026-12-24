@@ -4,11 +4,6 @@
 TestE2eUserBot6EveryHarness
 TestE2eUserBot6HostedRecorded
 TestE2eUserBot7HostedRecordAndTaint
-TestE2eUserCache1
-TestE2eUserCache3
-TestE2eUserCache3Redaction
-TestE2eUserCache4
-TestE2eUserCache5
 TestE2eUserDay4EveryBlock
 TestE2eUserDec2MovedCopy
 TestE2eUserDue10
@@ -26,8 +21,6 @@ TestE2eUserFind1PassiveVault
 TestE2eUserFind1SignedIndexMoves
 TestE2eUserFind1Team
 TestE2eUserFind2Archive
-TestE2eUserGate3
-TestE2eUserGate4
 TestE2eUserGplan1Disclosure
 TestE2eUserGplan2Gateway
 TestE2eUserHimp11
@@ -77,8 +70,6 @@ TestE2eUserTeam1
 TestE2eUserTeam2
 TestE2eUserTeam3
 TestE2eUserTeam4
-TestE2eUserTier19Wizard
-TestE2eUserTier27Wizard
 TestE2eUserTmpl10Guardrails
 TestE2eUserTmpl11
 TestE2eUserTmpl11Gate
