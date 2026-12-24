@@ -799,7 +799,7 @@ func (self taskCanaryProbe) check(ctx context.Context, env *probeEnv) ([]finding
 			if elapsedSource == "eval-active" {
 				activeSeconds = active.seconds
 			}
-			networkReliability, err = readNetworkReliabilityRun(ctx, env, activeSeconds, atoi(r.str(4)))
+			networkReliability, err = readNetworkReliabilityRun(ctx, env, activeSeconds, overdueSeconds, atoi(r.str(4)))
 			if err != nil {
 				return taskObservationUnavailable(ctx, findings, target, "task-network-reliability", err)
 			}

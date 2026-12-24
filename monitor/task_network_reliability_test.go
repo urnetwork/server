@@ -82,7 +82,9 @@ func TestTaskNetworkReliabilityPlannedRebuildDoesNotWarn(t *testing.T) {
 	for _, test := range []struct {
 		name          string
 		activeSeconds int
-		marker        Row
+		// zero: ten seconds more than the run's length
+		overdueSeconds int
+		marker         Row
 	}{
 		{name: "daily rebuild", activeSeconds: 4500, marker: Row{"1525", "true"}},
 		{name: "due in the block the run began", activeSeconds: 4500, marker: Row{"1515", "true"}},
@@ -90,11 +92,14 @@ func TestTaskNetworkReliabilityPlannedRebuildDoesNotWarn(t *testing.T) {
 		{name: "at the allowance", activeSeconds: 10800, marker: Row{"1630", "true"}},
 		{name: "no heartbeat", marker: Row{"1525", "true"}},
 		{name: "no window yet", activeSeconds: 4500, marker: Row{"0", "false"}},
-		{name: "marker revoked", activeSeconds: 4500, marker: Row{"90", "false"}},
+		{name: "marker revoked", activeSeconds: 4500, marker: Row{"900", "false"}},
+		{name: "rebuilt, scores still computed", activeSeconds: 4500, marker: Row{"75", "true"}},
+		{name: "rebuilt behind a drain ten minutes back, no heartbeat", marker: Row{"86", "true"}},
+		{name: "rebuilt after an hour in the due queue", activeSeconds: 4500, overdueSeconds: 8100, marker: Row{"85", "true"}},
 	} {
 		fixture := &taskNetworkReliabilityFixture{
 			task:           networkReliabilityTask,
-			overdueSeconds: max(4510, test.activeSeconds),
+			overdueSeconds: max(4510, test.activeSeconds, test.overdueSeconds),
 			activeSeconds:  test.activeSeconds,
 			marker:         test.marker,
 		}
@@ -117,6 +122,8 @@ func TestTaskNetworkReliabilityStuckRunStillWarns(t *testing.T) {
 		want          string
 	}{
 		{name: "rolling run", activeSeconds: 4500, marker: Row{"300", "true"}, want: "network_window_rebuild_due=false"},
+		{name: "rebuilt by the run before", activeSeconds: 4500, marker: Row{"106", "true"}, want: "network_window_rebuild_due=false"},
+		{name: "rebuilt, then past its allowance", activeSeconds: 10801, marker: Row{"181", "true"}, want: "network_window_rebuild_due=true"},
 		{name: "came of age during the run", activeSeconds: 4500, marker: Row{"1450", "true"}, want: "network_window_rebuild_due=false"},
 		{name: "rebuild past its allowance", activeSeconds: 10801, marker: Row{"1630", "true"}, want: "network_window_rebuild_due=true"},
 	} {
