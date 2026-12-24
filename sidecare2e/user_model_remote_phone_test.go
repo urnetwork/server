@@ -24,7 +24,7 @@ import (
 // stops the provider for the network. Her laptop's agent learns that the
 // network can pay and never how much it holds.
 func TestE2eUserModel3Phone(t *testing.T) {
-	reportUserCase(t, "MODEL-3", "default")
+	stock := newUserVariantRun(t, "MODEL-3", "default")
 	closing := newUserModelClose(t, "MODEL-3", userModelReconcile, userModelSaved)
 	runUserModelPhoneCase(t, func(ctx context.Context, world *directComputeWorld, space *sdk.NetworkSpace) {
 		t := world.t
@@ -93,6 +93,8 @@ func TestE2eUserModel3Phone(t *testing.T) {
 			t.Fatalf("the phone did not ask again after Not now: %s", again.line)
 		}
 		requireUserDirectCalls(t, world, 0)
+		// a chaos run loses the broker's answer to one of the requests that the first, the stopped and the next answer make
+		charged := stock.Disturb(t, world.World, 0, 1, userLostBrokerAnswer(1+int(stock.Seed%4), "/v1/infer/"))
 		if err := phone.app.AckDisclosure(directFixtureDisclosure); err != nil {
 			t.Fatalf("accept the text in the app: %v", err)
 		}
@@ -134,6 +136,7 @@ func TestE2eUserModel3Phone(t *testing.T) {
 		if err := keeper.AwaitKept(ctx, 0); err != nil {
 			t.Fatal(err)
 		}
+		charged()
 		balance(0)
 
 		// The provider serves its costlier model past what her budget has left.
@@ -249,5 +252,6 @@ func TestE2eUserModel3Phone(t *testing.T) {
 		closing.Screens().SaysError("phone", userModelChatView, string(sidecar.InferErrorDisclosureRequired), sidecar.HarnessFailureRetry)
 		closing.Screens().Says("phone", userModelChatView, directFixtureAnswer, string(sidecar.InferErrorModelRefused), "your network stopped using engy")
 		closing.finish(ctx, t)
+		stock.Complete()
 	})
 }

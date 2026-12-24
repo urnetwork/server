@@ -233,7 +233,7 @@ func withdrawUserModelTeePolicy(t testing.TB, world *directComputeWorld, device 
 // QD-1653 gives each independent run its own salt. The same member's
 // devices have separate keepers, even when given the same run id.
 func TestE2eUserModel4MemberCacheSalt(t *testing.T) {
-	reportUserCase(t, "MODEL-4", "default")
+	stock := newUserVariantRun(t, "MODEL-4", "default")
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "MODEL-4", nil)
 	closing.leaveOut("the case calls no model: it reads what each device would salt a call's cache with", sidecartest.CaseCheckOnce,
@@ -260,7 +260,10 @@ func TestE2eUserModel4MemberCacheSalt(t *testing.T) {
 		}
 		devices := team.Owner.Devices()
 		owner, peer := devices[0], devices[1]
+		// a chaos run loses api's answer to a change that lets Cleo in, and she still gets one device with a keeper of its own
+		enrolled := stock.Disturb(t, world, 0, 1, userLostConfigDelta())
 		other := enrollUserModelTeeCacheMember(t, ctx, team, owner)
+		enrolled()
 		for _, device := range []*sidecart3.T3Device{owner, peer, other} {
 			if _, err := device.EvsClient(); err != nil {
 				t.Fatal(err)
@@ -320,6 +323,7 @@ func TestE2eUserModel4MemberCacheSalt(t *testing.T) {
 			}
 		}
 		closing.finish(ctx, t)
+		stock.Complete()
 	})
 }
 
