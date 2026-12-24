@@ -337,6 +337,8 @@ func testDnsEdgeBaseOne(t testing.TB, world *sidecartest.ConfigLogSuiteWorld, sc
 		HasDocument: true,
 		Atoms:       []*protocol.AclAtom{{Atom: atom, SidecarIds: [][]byte{world.OwnerSidecarId().Bytes()}}},
 		Rules:       rules,
+		// a verified network that shares programs has its * for their pages alone, whatever it publishes
+		ComputeRows: &protocol.AclComputeRows{ProgramsShare: protocol.ProgramsShareMode_PROGRAMS_SHARE_MODE_OFF},
 	})
 	body := marshal(rows)
 	digest := sha256.Sum256(body)
