@@ -191,6 +191,8 @@ func checkEgressCandidateFromHost(
 	meanInterval time.Duration,
 ) error {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// a proxy of the environment would resolve the name itself
+	transport.Proxy = nil
 	transport.DialContext = newEgressDirectDialer(egressCandidateDialTimeout).DialContext
 	transport.ForceAttemptHTTP2 = false
 	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
