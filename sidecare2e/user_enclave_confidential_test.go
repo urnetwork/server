@@ -63,6 +63,8 @@ import (
 type userEnc6App struct {
 	directory string
 	app       *sdk.Sidecar
+	// what it showed, for the case's close
+	notes     *userEnc5Notes
 	closeOnce sync.Once
 }
 
@@ -96,13 +98,14 @@ func (self *userEnc6App) Close() {
 }
 
 // One call's one answer.
-func userEnc6Answer[R any](ctx context.Context, what string, call func(callback connect.ApiCallback[R])) (R, error) {
+func userEnc6Answer[R any](ctx context.Context, app *userEnc6App, what string, call func(callback connect.ApiCallback[R])) (R, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	callback, answers := connect.NewBlockingApiCallback[R](ctx)
 	call(callback)
 	select {
 	case answer := <-answers:
+		app.notes.show("laptop", what, userEnc5Text(answer.Result, answer.Error))
 		return answer.Result, answer.Error
 	case <-ctx.Done():
 		var none R
@@ -121,7 +124,7 @@ func userEnc6Refusal(err error) error {
 
 // See fault.Fs145App.
 func (self *userEnc6App) Plan(ctx context.Context, args *sidecar.CloudPlanArgs) (*fault.Fs145AppPlan, error) {
-	plan, err := userEnc6Answer(ctx, "a plan", func(callback connect.ApiCallback[*sdk.SidecarCloudPlan]) {
+	plan, err := userEnc6Answer(ctx, self, "a plan", func(callback connect.ApiCallback[*sdk.SidecarCloudPlan]) {
 		self.app.CloudSetup().Plan(&sdk.SidecarCloudSpec{
 			Cloud: args.Cloud, Kind: args.Kind, Region: args.Region, Size: args.Shape, DiskByteCount: args.DataDiskGiB << 30,
 		}, callback)
@@ -153,7 +156,7 @@ func (self *userEnc6App) Create(ctx context.Context, plan *fault.Fs145AppPlan) (
 	if err != nil {
 		return nil, err
 	}
-	steps := newUserEnc6Steps()
+	steps := newUserEnc6Steps(self.notes)
 	self.app.CloudSetup().Create(planId, steps)
 	return steps.told, nil
 }
@@ -164,7 +167,7 @@ func (self *userEnc6App) Resume(ctx context.Context, stackId sidecar.Id) (<-chan
 	if err != nil {
 		return nil, err
 	}
-	steps := newUserEnc6Steps()
+	steps := newUserEnc6Steps(self.notes)
 	self.app.CloudSetup().Resume(resourceId, steps)
 	return steps.told, nil
 }
@@ -175,7 +178,7 @@ func (self *userEnc6App) Update(ctx context.Context, stackId sidecar.Id) (<-chan
 	if err != nil {
 		return nil, err
 	}
-	result, err := userEnc6Answer(ctx, "an update", func(callback connect.ApiCallback[*sdk.SidecarResult]) {
+	result, err := userEnc6Answer(ctx, self, "an update", func(callback connect.ApiCallback[*sdk.SidecarResult]) {
 		self.app.CloudSetup().Update(resourceId, callback)
 	})
 	if err := userEnc6Done("an update", result, err); err != nil {
@@ -190,7 +193,7 @@ func (self *userEnc6App) Resource(ctx context.Context, stackId sidecar.Id) (*fau
 	if err != nil {
 		return nil, err
 	}
-	resource, err := userEnc6Answer(ctx, "a machine's card", func(callback connect.ApiCallback[*sdk.SidecarCloudResource]) {
+	resource, err := userEnc6Answer(ctx, self, "a machine's card", func(callback connect.ApiCallback[*sdk.SidecarCloudResource]) {
 		self.app.CloudSetup().Resource(resourceId, callback)
 	})
 	if err != nil {
@@ -208,7 +211,7 @@ func (self *userEnc6App) Stop(ctx context.Context, stackId sidecar.Id) error {
 	if err != nil {
 		return err
 	}
-	result, err := userEnc6Answer(ctx, "a stop", func(callback connect.ApiCallback[*sdk.SidecarResult]) {
+	result, err := userEnc6Answer(ctx, self, "a stop", func(callback connect.ApiCallback[*sdk.SidecarResult]) {
 		self.app.CloudSetup().Stop(resourceId, callback)
 	})
 	return userEnc6Done("a stop", result, err)
@@ -220,7 +223,7 @@ func (self *userEnc6App) Delete(ctx context.Context, stackId sidecar.Id, deleteS
 	if err != nil {
 		return err
 	}
-	result, err := userEnc6Answer(ctx, "a delete", func(callback connect.ApiCallback[*sdk.SidecarResult]) {
+	result, err := userEnc6Answer(ctx, self, "a delete", func(callback connect.ApiCallback[*sdk.SidecarResult]) {
 		self.app.CloudSetup().Delete(resourceId, deleteStore, callback)
 	})
 	return userEnc6Done("a delete", result, err)
@@ -255,15 +258,16 @@ func userEnc6Card(resource *sdk.SidecarCloudResource) *fault.Fs145AppResource {
 
 // What the app tells of one create, to its end.
 type userEnc6Steps struct {
-	told chan *fault.Fs145AppResource
+	told  chan *fault.Fs145AppResource
+	notes *userEnc5Notes
 
 	stateLock sync.Mutex
 	ended     bool
 }
 
 // A create nothing was told of yet, with room for more steps than one has.
-func newUserEnc6Steps() *userEnc6Steps {
-	return &userEnc6Steps{told: make(chan *fault.Fs145AppResource, 1024)}
+func newUserEnc6Steps(notes *userEnc5Notes) *userEnc6Steps {
+	return &userEnc6Steps{told: make(chan *fault.Fs145AppResource, 1024), notes: notes}
 }
 
 // See sdk.SidecarCloudListener: the last is the first that is no longer creating.
@@ -273,6 +277,7 @@ func (self *userEnc6Steps) CloudProgress(resource *sdk.SidecarCloudResource) {
 	if self.ended {
 		return
 	}
+	self.notes.show("laptop", "a machine being made", userEnc5Text(resource, nil))
 	self.told <- userEnc6Card(resource)
 	if resource.State != "creating" {
 		self.ended = true
@@ -280,15 +285,30 @@ func (self *userEnc6Steps) CloudProgress(resource *sdk.SidecarCloudResource) {
 	}
 }
 
-// Runs one of ENC-6's schedules with Sam in the app. Under chaos his device's daemon starts again on the way.
-func runUserEnc6(t *testing.T, name string, schedule func(net *fault.Net, app fault.Fs145App, restart bool) *fault.Schedule) {
+// Runs one of ENC-6's schedules with Sam in the app, and holds what it left to end. Under chaos his device's daemon starts
+// again on the way.
+func runUserEnc6(t *testing.T, name string, schedule func(net *fault.Net, app fault.Fs145App, restart bool) *fault.Schedule, end *userEnc6End) {
 	t.Helper()
 	stock := readUserParStockOn(t, name, "fake-clouds")
-	defer stock.report(t)
+	// last of the cleanups, so that what the shared close finds withholds it
+	t.Cleanup(func() { stock.report(t) })
+	closing := newCaseClose(t, "ENC-6", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		app := &userEnc6App{}
+		app := &userEnc6App{notes: newUserEnc5Notes()}
 		defer app.Close()
-		sidecart3.Run(t, func(net *fault.Net) *fault.Schedule { return schedule(net, app, stock.chaos) }, nil)
+		sidecart3.Run(t, func(net *fault.Net) *fault.Schedule {
+			watchUserEnc6(t, closing, net)
+			steps := schedule(net, &userEnc6ClosingApp{userEnc6App: app, left: func(ctx context.Context, world *sidecartest.CloudWorld, names map[string]sidecar.Id) error {
+				end.close(ctx, t, closing, app.notes, world, names)
+				return nil
+			}}, stock.chaos)
+			// the world has ended, and the stores still stand
+			steps.Steps = append(steps.Steps, &fault.Step{Actor: "setup", Action: func(context.Context, *fault.Net) error {
+				closing.readClosed()
+				return nil
+			}})
+			return steps
+		}, nil)
 		if t.Failed() {
 			return
 		}
@@ -302,19 +322,42 @@ func runUserEnc6(t *testing.T, name string, schedule func(net *fault.Net, app fa
 // Sam makes an indexer enclave on Google Cloud's TDX and an agents' enclave on AWS's SEV-SNP. Each says what it is
 // before he creates it, on the card he approves and once his device checked it, and not in between.
 func TestE2eUserEnc6(t *testing.T) {
-	runUserEnc6(t, "ENC-6", fault.Fs145AppLabels)
+	runUserEnc6(t, "ENC-6", fault.Fs145AppLabels, &userEnc6End{
+		admitted: []string{"indexer 1", "agents 1"}, made: []string{"indexer 1", "agents 1"},
+		statements: []string{"sidecar_admit by desktop", "sidecar_admit by laptop", "indexer_set by laptop", "sidecar_admit by laptop"},
+		says:       map[string][]string{"a plan": {sidecar.CloudCodeNotOffered}, "a machine being made": {`"state":"running"`}, "a machine's card": {`"state":"running"`}},
+	})
 }
 
 // Seven machines that are not what they say. Sam's app names the check that refused each, his device deletes the machine
 // and admits nothing, and the sound ones run on.
 func TestE2eUserEnc6Refused(t *testing.T) {
-	runUserEnc6(t, "ENC-6 refused", fault.Fs145AppRefusals)
+	refused := []string{"aged 1"}
+	for index := range 6 {
+		refused = append(refused, fmt.Sprintf("refused%d 1", index))
+	}
+	runUserEnc6(t, "ENC-6 refused", fault.Fs145AppRefusals, &userEnc6End{
+		admitted: []string{"indexer 1", "agents 1"}, made: append([]string{"indexer 1", "agents 1"}, refused...), deleted: refused,
+		statements: []string{"sidecar_admit by desktop", "sidecar_admit by laptop", "indexer_set by laptop", "sidecar_admit by laptop"},
+		says:       map[string][]string{"a machine being made": {`"state":"running"`, sidecar.CloudCodeEvidence}},
+	})
 }
 
 // Sam's network's store is on an enclave. He stops and deletes one after the store moved home, and the other only with
 // "delete the store too". Each act of his ends the machine's device first.
 func TestE2eUserEnc6Store(t *testing.T) {
-	runUserEnc6(t, "ENC-6 store", fault.Fs145AppStore)
+	runUserEnc6(t, "ENC-6 store", fault.Fs145AppStore, &userEnc6End{
+		admitted: []string{"indexer 1", "second 1"}, made: []string{"indexer 1", "second 1"}, deleted: []string{"indexer 1", "second 1"},
+		statements: []string{
+			"sidecar_admit by desktop", "sidecar_admit by laptop", "indexer_set by laptop",
+			// the desktop takes the store from the indexer, whose device the stop then ends
+			"indexer_set by desktop", "indexer_set by desktop", "indexer_set by desktop", "sidecar_revoke by laptop",
+			// the second indexer takes the first one's place, and is given up with the store on it
+			"sidecar_admit by laptop", "indexer_set by laptop", "indexer_set by laptop", "indexer_set by desktop", "indexer_set by desktop",
+			"sidecar_revoke by laptop",
+		},
+		says: map[string][]string{"a delete": {sidecar.CloudCodeHoldsStore, "holds the network's store", "move it first"}, "a stop": {sidecar.CloudCodeHoldsStore}},
+	})
 }
 
 // Sam moves his enclaves on Google Cloud to a newer image. A second machine boots it beside the first, which runs on with
@@ -322,7 +365,20 @@ func TestE2eUserEnc6Store(t *testing.T) {
 // on his phone, another measurement and an enclave that holds the store each leave the first as it ran, and AWS's says
 // that it is not offered.
 func TestE2eUserEnc6ImageUpdate(t *testing.T) {
-	runUserEnc6(t, "ENC-6 image update", fault.Fs145AppUpdate)
+	runUserEnc6(t, "ENC-6 image update", fault.Fs145AppUpdate, &userEnc6End{
+		admitted: []string{"indexer 1", "indexer 2", "agents 1", "agents 2", "agents on AWS 1"},
+		// the machine whose evidence was refused had the name its successor took, and the schedule saw it end
+		made:    []string{"indexer 1", "indexer 2", "agents 1", "agents 2", "agents on AWS 1"},
+		deleted: []string{"indexer 1", "agents 1"},
+		statements: []string{
+			"sidecar_admit by desktop", "sidecar_admit by laptop", "indexer_set by laptop", "sidecar_admit by laptop", "sidecar_admit by laptop",
+			// each move admits the next incarnation and ends the earlier one; the indexer's designation names the enclave
+			"sidecar_admit by laptop", "sidecar_revoke by laptop", "sidecar_admit by laptop", "sidecar_revoke by laptop",
+			// the store is put on the indexer, which then may not move
+			"indexer_set by desktop",
+		},
+		says: map[string][]string{"an update": {"newest image already", "Google Cloud alone", "move the store first"}, "a machine being made": {sidecar.CloudCodeDenied, sidecar.CloudCodeEvidence}},
+	})
 }
 
 // The metadata service of a cloud's machine: what the machine's record at the fake cloud holds, by method and url.
@@ -622,14 +678,17 @@ func userEnc6BootRefused(ctx context.Context, t testing.TB, what string, metadat
 // does not know refuses the whole boot.
 func TestE2eUserEnc6Launch(t *testing.T) {
 	stock := readUserParStockOn(t, "ENC-6 launch", "fake-clouds")
-	defer stock.report(t)
+	t.Cleanup(func() { stock.report(t) })
+	closing := closeUserEnc6Alone(t, "the case reads what the guest makes of each launch, which no app shows")
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	maker := newUserEnc6Maker(t)
+	closing.Effects().Read(userEnc5MachineEffect, func(context.Context) ([]string, error) { return maker.sam.machinesStanding() })
 	for _, cloud := range []string{sidecar.CloudGcp, sidecar.CloudAws} {
 		for _, kind := range []string{sidecar.CloudKindIndexerEnclave, sidecar.CloudKindAgentsEnclave} {
 			launch := maker.launch(t, cloud, kind)
 			metadata, resources := maker.create(ctx, t, cloud, kind, launch)
+			closing.Effects().Did(userEnc5MachineEffect, userEnc5MachineKey(cloud, resources.StackId))
 			read, asked, err := metadata.boot(ctx)
 			if err != nil {
 				t.Fatalf("%s's %s does not read its launch: %v", cloud, kind, err)
@@ -678,6 +737,7 @@ func TestE2eUserEnc6Launch(t *testing.T) {
 	if _, err := sidecar.NewEnclaveBootstrap(brokered, sidecar.DefaultEnclaveFormatSettings()); !errors.Is(err, sidecar.ErrEnclaveBootstrapInvalid) {
 		t.Errorf("a bundle of the person's cloud took a broker too: %v", err)
 	}
+	closing.finishAlone(ctx)
 	stock.completed = !t.Failed()
 }
 
@@ -746,7 +806,8 @@ func userEnc6AwsRefusals(ctx context.Context, t testing.TB, sound *userEnc6Metad
 // own, an image update makes nothing and stops nothing, and says what to do; and it goes on once the disk is free.
 func TestE2eUserEnc6DiskElsewhere(t *testing.T) {
 	stock := readUserParStockOn(t, "ENC-6 disk elsewhere", "fake-clouds")
-	defer stock.report(t)
+	t.Cleanup(func() { stock.report(t) })
+	closing := closeUserEnc6Alone(t, "the case reads each refusal of the adapter, which TestE2eUserEnc6ImageUpdate reads in the app")
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	maker := newUserEnc6Maker(t)
@@ -829,6 +890,16 @@ func TestE2eUserEnc6DiskElsewhere(t *testing.T) {
 	}
 	stands("after the move", next.Names["instance"], next.Names["instance"], own)
 	refused("Sam's own machine beside the next", google.AttachByHand(ctx, zone, own, disk), "RESOURCE_IN_USE_BY_ANOTHER_RESOURCE")
+	// the refused update made no machine and no disk beside these
+	for _, machine := range []string{"disk:" + disk, "instance:" + first, "instance:" + next.Names["instance"], "instance:" + own} {
+		closing.Effects().Did(userEnc6HeldEffect, machine)
+	}
+	closing.Effects().Read(userEnc6HeldEffect, func(context.Context) ([]string, error) {
+		return slices.DeleteFunc(google.Resources(), func(resource string) bool {
+			return !strings.HasPrefix(resource, "instance:") && !strings.HasPrefix(resource, "disk:")
+		}), nil
+	})
+	closing.finishAlone(ctx)
 	stock.completed = !t.Failed()
 }
 
@@ -849,6 +920,8 @@ type userEnc6Rules struct {
 	devices  []*sidecartest.AdmissionDevice
 	enclaves []sidecar.Id
 	keys     [][]byte
+	// every statement landed, as caseNetwork has them
+	statements []string
 }
 
 // A gate as its service starts it, over the stores api writes.
@@ -967,6 +1040,7 @@ func (self *userEnc6Rules) answers(gate *userEnc6Gate, networkId sidecar.Id, wan
 func (self *userEnc6Rules) land(ctx context.Context, what string, signer *sidecartest.AdmissionDevice, signedType bridge.SignedType, body proto.Message) {
 	self.t.Helper()
 	self.admission.MustLand(self.admission.Sign(signer, signedType, body))
+	self.statements = append(self.statements, strings.ToLower(strings.TrimPrefix(signedType.String(), "SIGNED_"))+" by "+signer.Name)
 	self.agree(ctx, what)
 }
 
@@ -1025,11 +1099,16 @@ func (self *userEnc6Rules) sshKey(label string, memberId sidecar.Id) *protocol.K
 // each service reads as api does, and what api refuses every reader refuses by the same name and no service ever sees.
 func TestE2eUserEnc6Rules(t *testing.T) {
 	stock := readUserParStockOn(t, "ENC-6 rules", "fake-clouds")
-	defer stock.report(t)
+	t.Cleanup(func() { stock.report(t) })
+	closing := newCaseClose(t, "ENC-6", nil)
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything of their own: the case signs admissions, designations and keys"
+	closing.leaveOut("the case has no app: it reads what api answers and what each service's gate holds", sidecartest.CaseCheckScreen)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		net := sidecart3.NewNet(t, nil)
 		defer net.Close()
+		watchUserEnc6(t, closing, net)
+		defer closing.readClosed()
 		tier, err := net.AdmissionTier()
 		if err != nil {
 			t.Fatal(err)
@@ -1041,6 +1120,10 @@ func TestE2eUserEnc6Rules(t *testing.T) {
 		admission := sidecartest.NewAdmissionNet(t, tier)
 		defer admission.Close()
 		rules := &userEnc6Rules{t: t, net: net, admission: admission}
+		// each member's seat and first device, by the owner
+		for range 2 {
+			rules.statements = append(rules.statements, "member_admit by "+admission.Owner().Name, "sidecar_admit by "+admission.Owner().Name)
+		}
 		for _, service := range []string{"evs", "gkm", "mxedge"} {
 			rules.gates = append(rules.gates, rules.openGate(service))
 		}
@@ -1087,6 +1170,12 @@ func TestE2eUserEnc6Rules(t *testing.T) {
 				t.Errorf("%s was revoked at %d by Sam's removal at %d", device.Name, row.GetRevokedAt(), admission.Tip().GetVersion())
 			}
 		}
+		deviceNames := map[sidecar.Id]string{}
+		for _, device := range rules.devices {
+			deviceNames[device.SidecarId] = device.Name
+		}
+		closing.expect(userEnc6Network(admission, deviceNames, rules.statements))
+		closing.finish(ctx, t)
 		stock.completed = !t.Failed()
 	})
 }
