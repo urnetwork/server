@@ -265,12 +265,18 @@ func (self *userTerminal) file(t testing.TB, name string, text string) string {
 // One ur mail command that asks nothing, and what it prints.
 func (self *userTerminal) mail(t testing.TB, ctx context.Context, args ...string) string {
 	t.Helper()
-	command := self.ur.command(ctx, append([]string{"mail"}, args...)...)
+	return self.run(t, ctx, append([]string{"mail"}, args...)...)
+}
+
+// One ur command that asks nothing, and what it prints.
+func (self *userTerminal) run(t testing.TB, ctx context.Context, args ...string) string {
+	t.Helper()
+	command := self.ur.command(ctx, args...)
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	stdout, err := command.Output()
 	if err != nil {
-		t.Fatalf("ur mail %s: %v: %s", strings.Join(args, " "), err, stderr.String())
+		t.Fatalf("ur %s: %v: %s", strings.Join(args, " "), err, stderr.String())
 	}
 	return string(stdout)
 }
