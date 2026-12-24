@@ -508,6 +508,26 @@ func (self *prog3Migration) grows(ctx context.Context, t testing.TB) {
 	world.terminalShows(ctx, t, self.program, "● Working", "[##--------] 3 of 20 steps finished · 8 added")
 }
 
+// With chaos, the NAS that holds Dana's files restarts while the migration waits for her, and her laptop and her phone read
+// from it again.
+func (self *prog3World) restartStore(ctx context.Context, t testing.TB) {
+	t.Helper()
+	if self.run.Variant != userVariantStore || !self.run.Picks(0, 1) {
+		return
+	}
+	self.Nas.Stop()
+	self.Nas.Start(ctx, t)
+	self.Nas.AwaitStorage(ctx, t, self.mode())
+	for _, core := range []*sidecar.Sidecar{self.laptopCore(), self.phoneCore()} {
+		// a read may still go out on a stream the NAS left, which the device gives up once that has been silent
+		awaitPassiveVaultWithinT3(t, ctx, 90*time.Second, "the checklist from the NAS that restarted", func(ctx context.Context) (bool, error) {
+			_, _, err := userProgramRead(ctx, core.EvsClient().Repo(self.repoId), prog3ChecklistPath)
+			return err == nil, nil
+		})
+	}
+	self.run.AddFaults(1)
+}
+
 // The agent has nothing left to do but wait for Dana: the dot turns although its plan still says it works, and her phone
 // leads her to the approval.
 func (self *prog3Migration) waits(ctx context.Context, t testing.TB) {
@@ -565,6 +585,7 @@ func (self *prog3Migration) waits(ctx context.Context, t testing.TB) {
 		t.Errorf("the approval the phone opened names no file: %q", item.Text)
 	}
 	sayUserReview(prog3PhoneName, irevNeedsYou, item.Text, prog3ChecklistPath)
+	world.restartStore(ctx, t)
 	if _, signed, err := userProgramRead(ctx, world.laptopCore().EvsClient().Repo(world.repoId), prog3ChecklistPath); err != nil || signed == nil || signed.Version != world.baseline {
 		t.Fatalf("the checklist changed before Dana approved it: %v", err)
 	}
@@ -583,7 +604,10 @@ func (self *prog3Migration) waits(ctx context.Context, t testing.TB) {
 	}
 	scriptDueCapacityTurns(t, world.model, prog3MigrationName+"-on", prog1Resumed, resumed)
 	// the approved write loses the answer of its first push: the agent finds its own commit, and does not write twice
-	disturbed := world.run.Disturb(t, world.World, 0, 1, userLostPush(1, world.repoId))
+	disturbed := func() {}
+	if world.run.Variant != userVariantStore {
+		disturbed = world.run.Disturb(t, world.World, 0, 1, userLostPush(1, world.repoId))
+	}
 	s12SdkResult(ctx, t, "approve the checklist on the phone", func(callback sdk.SidecarResultCallback) {
 		approvals.Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
 	})

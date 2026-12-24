@@ -114,7 +114,8 @@ func approveUserDayTeamShare(ctx context.Context, t testing.TB, sharing *ItBridg
 		displayed.Render == nil || displayed.Render.ApprovalId != pending.ApprovalId ||
 		displayed.Render.RequesterSidecarId != requesterId || displayed.Render.Kind != sidecar.SidecarActionForward ||
 		displayed.Render.Uses != 1 || !displayed.Render.Whole() || !slices.Contains(displayed.Decisions, sidecar.SidecarDecisionApprove) {
-		t.Fatal("Ana's confirming device did not show the exact approvable demo request")
+		t.Fatalf("Ana's confirming device did not show the exact approvable demo request of %s in the Team record %s: %+v, %+v",
+			requesterId, *logs.TeamRecordId, displayed, displayed.Render)
 	}
 	opened, ok := confirmerRecord.Reader().Entry(displayed.LogId, displayed.EntryId)
 	if !ok || opened.Kind() != sidecar.RecordKindApproval || opened.State != sidecar.RecordEntryLive ||
