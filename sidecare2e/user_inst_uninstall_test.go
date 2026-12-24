@@ -299,7 +299,7 @@ var (
 	// ur uninstall retires its records of the harnesses it left.
 	// What a daemon removes of its own as it works: its bridge's older entries, and a spool it has sent. The identity,
 	// the keys, the configuration and what Dana keeps never go, whichever program removes them.
-	userOffDaemonDrops = regexp.MustCompile(`^(bridge/[0-9a-f-]+/entries-[0-9]+|net/[0-9a-f-]+/ingest/spool-epoch(/[0-9a-f-]+)*)$`)
+	userOffDaemonDrops   = regexp.MustCompile(`^(bridge/[0-9a-f-]+/entries-[0-9]+|net/[0-9a-f-]+/ingest/spool-epoch(/[0-9a-f-]+)*)$`)
 	userOffRetiredChange = regexp.MustCompile(`^gone harness/(edits/|skills/)?claude\.json$`)
 )
 
