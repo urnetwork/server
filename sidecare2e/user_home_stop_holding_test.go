@@ -85,12 +85,12 @@ func askHome4StopHolding(ctx context.Context, t testing.TB, native *userVariantN
 }
 
 // Names native the network's store indexer, as its person does there.
-func takesHome4Store(ctx context.Context, t testing.TB, native *userVariantNative) {
+func takesHome4Store(ctx context.Context, t testing.TB, native *userVariantNative) string {
 	t.Helper()
 	naming := native.Terminal(ctx, t, "indexer", "add", "--store")
 	naming.Await("[y/N] ")
 	naming.Answer("yes")
-	naming.Finish()
+	return naming.Finish()
 }
 
 // Says yes on review, which shows the first question of a move giver gives its store in, and to its second, which comes once
@@ -109,8 +109,9 @@ func halfMovesHome4Store(ctx context.Context, t testing.TB, world *userVariantWo
 }
 
 // Starts the removal asked for on the NAS and gives it up once it is under way: the laptop, which gives its store, is cut
-// off with some of it sent and killed, and she names the NAS the network's store indexer again. What was begun then ends
-// as any move does, with no device let go.
+// off with some of it sent and killed, she pauses it and, with the laptop back, names the NAS the network's store indexer
+// again. The store's log is on its way by then, so her word waits for it, and what was begun ends as any move does, with
+// no device let go.
 func givesUpHome4StopHolding(ctx context.Context, t testing.TB, world *userVariantWorld, finishes func(what string)) {
 	t.Helper()
 	nas, laptop := world.Nas, world.Laptop
@@ -126,6 +127,23 @@ func givesUpHome4StopHolding(ctx context.Context, t testing.TB, world *userVaria
 		open[0][1] == string(sidecar.SidecarMigrationPending) {
 		t.Fatalf("the laptop is gone and the storage's way back to the NAS stands at %q, %v: %q\n%s", open, err, words, nas.recentLog())
 	}
+	stands := func(state sidecar.SidecarMigrationState, what string) {
+		t.Helper()
+		awaitPassiveVaultWithinT3(t, ctx, home3Redial, what, func(ctx context.Context) (bool, error) {
+			open, err := readHome4Moves(ctx, nas)
+			if err != nil || len(open) != 1 {
+				return false, err
+			}
+			if open[0][0] != string(sidecar.SidecarMigrationStoreRemoved) {
+				return false, fmt.Errorf("the storage's way back stands as %q", open)
+			}
+			if open[0][1] == string(sidecar.SidecarMigrationRunning) {
+				_, err = nas.run(ctx, "storage", "migrate", "pause")
+			}
+			return open[0][1] == string(state), err
+		})
+	}
+	stands(sidecar.SidecarMigrationPaused, "the storage's way back to the NAS to pause")
 	reaches := func(reachable bool, what string) {
 		t.Helper()
 		awaitPassiveVaultWithinT3(t, ctx, home3Redial, what, func(ctx context.Context) (bool, error) {
@@ -137,11 +155,10 @@ func givesUpHome4StopHolding(ctx context.Context, t testing.TB, world *userVaria
 	world.Ingress.SetOffline(laptop.Name, false)
 	laptop.Start(ctx, t)
 	reaches(true, "the NAS to reach the laptop again")
-	takesHome4Store(ctx, t, nas)
-	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the NAS to give up keeping the storage for itself", func(ctx context.Context) (bool, error) {
-		open, err := readHome4Moves(ctx, nas)
-		return err == nil && len(open) == 1 && open[0][0] == string(sidecar.SidecarMigrationStoreMoved), err
-	})
+	if words := takesHome4Store(ctx, t, nas); !strings.Contains(words, "sends it again by itself") {
+		t.Fatalf("the storage's log is on its way, and naming the NAS says %q", words)
+	}
+	stands(sidecar.SidecarMigrationPaused, "the storage's way back to the NAS to wait for her")
 	finishes("the move of a removal given up")
 }
 
@@ -249,6 +266,10 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		journey := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Sam", holder: nas}
 		notesName := privacy.Capture.CanaryText("the laptop's repo name")
 		journey.repoId = journey.makeRepo(ctx, t, laptop, notesName)
+		naming := laptop.Terminal(ctx, t, "evs", "name", journey.repoId.String(), notesName)
+		naming.Await("[y/N] ")
+		naming.Answer("yes")
+		naming.Finish()
 		clone, text := journey.clone(ctx, t, laptop), ""
 		// the laptop's last commit that the store has, where a later one could not reach it
 		stored := ""
