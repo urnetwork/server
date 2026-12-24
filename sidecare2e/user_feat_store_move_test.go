@@ -953,7 +953,7 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 		}
 		restart(sidecar.StorageModeHosted)
 		move("its store's move up", sidecar.StorageModeHosted)
-		hosted := []*sdk.Id{journey.repoId, holds("in the hosted store", sidecar.StorageModeHosted)}
+		hosted := []sidecar.Id{sidecar.Id(journey.repoId.Bytes()), sidecar.Id(holds("in the hosted store", sidecar.StorageModeHosted).Bytes())}
 		awaitFeatStated(ctx, t, []*userVariantNative{nas, laptop}, stated)
 
 		// the plan ends: the NAS is the network's store again, and the hosted one stays readable until she moves it home
@@ -970,10 +970,16 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			t.Fatalf("api's log went on from %d to %d after the store went home", stopped, tip)
 		}
 
-		// evs frees what went home, its config repo too, which taskworker's job does
-		freeFeatMovedRepo(ctx, t, world.World, featConfigRepoId(ctx, t, networkId))
-		for _, repoId := range hosted {
-			freeFeatMovedRepo(ctx, t, world.World, sidecar.Id(repoId.Bytes()))
+		// evs frees all that went home, which taskworker's job does: her repos, the config repo and the vault her
+		// statement made
+		moved := featMovedRepoIds(ctx, t, world.World)
+		for _, repoId := range append([]sidecar.Id{featConfigRepoId(ctx, t, networkId)}, hosted...) {
+			if !slices.Contains(moved, repoId) {
+				t.Fatalf("the hosted store does not hold repo %s as moved home", repoId)
+			}
+		}
+		for _, repoId := range moved {
+			freeFeatMovedRepo(ctx, t, world.World, repoId)
 		}
 
 		// the plan comes back: api appends nothing until the NAS hands the log over

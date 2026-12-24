@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"math/rand/v2"
 	"os/exec"
 	"strings"
@@ -29,6 +30,9 @@ const (
 	featTierGbCount   = 100
 	featTierLeftShare = 20
 )
+
+// The most repos one of these worlds' hosted stores holds.
+const featMoveRepoMaxCount = 100
 
 // Dana's network on a compute plan with its store hosted, its laptop a stock `ur` device with one repo, and the
 // ledger that charges for it.
@@ -126,6 +130,52 @@ func freeFeatMovedRepo(ctx context.Context, t testing.TB, world *World, repoId s
 		clock.AdvanceTo(next.RunAt)
 		args = next.Args
 	}
+}
+
+// Every repo the hosted store holds as moved out: the ones a person made, the config repo, and what their devices made
+// for them, as their vault.
+func featMovedRepoIds(ctx context.Context, t testing.TB, world *World) []sidecar.Id {
+	t.Helper()
+	worker, err := newEvsConcurrencyWorker(world)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.close()
+	first, err := worker.host.Blobs.FirstCluster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	places, more, err := first.List(ctx, sidecar.EvsPlaceKeyPrefix, "", featMoveRepoMaxCount)
+	if err != nil || more {
+		t.Fatalf("the hosted store's repos: %d, more %t: %v", len(places), more, err)
+	}
+	repoIds := []sidecar.Id{}
+	for _, info := range places {
+		idBytes, err := hex.DecodeString(strings.TrimPrefix(info.Key, sidecar.EvsPlaceKeyPrefix))
+		if err != nil {
+			t.Fatal(err)
+		}
+		repoId, err := sidecar.IdFromBytes(idBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		place, err := sidecar.ReadEvsRepoPlace(ctx, first, repoId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cluster, err := worker.host.Blobs.Cluster(place.ClusterId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		object, _, err := sidecar.ReadEvsRepoObject(ctx, cluster, repoId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if object.GetState() == protocol.EvsRepoState_EVS_REPO_MOVED {
+			repoIds = append(repoIds, repoId)
+		}
+	}
+	return repoIds
 }
 
 func (self *featTierWorld) write(ctx context.Context, t testing.TB, line string) {
