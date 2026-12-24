@@ -31,7 +31,7 @@ func TestE2eUserPay2MockCampaign(t *testing.T) {
 
 		teamSettings := DefaultWorldTeamSettings()
 		teamSettings.Name = "pay2-campaign-buyer"
-		teamSettings.OwnerDeviceCount = 2
+		teamSettings.OwnerDeviceCount, teamSettings.ReposFirst = 2, true
 		teamSettings.SidecarLimits["config_bases_per_min"] = 6000
 		buyer, err := world.AddTeamNetwork(ctx, teamSettings)
 		if err != nil {
@@ -188,7 +188,7 @@ func TestE2eUserPay2MockCampaign(t *testing.T) {
 		closing.expectWallets(ctx, t, &payWallet{
 			network: buyer.WorldNetwork, credited: amount, givenBack: remaining, files: []*caseRepoFile{note},
 			kindSpent:  map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: spend},
-			statements: []string{"sidecar_admit", "repo_create(directory)", "repo_create", "repo_grant", "member_admit", "sidecar_admit"},
+			statements: []string{"repo_create(directory)", "sidecar_admit", "repo_create", "repo_grant", "member_admit", "sidecar_admit"},
 		}, &payWallet{
 			network: other, unwritten: "the other network's person tries a code that has ended, which no log records",
 			// the vault its first device made

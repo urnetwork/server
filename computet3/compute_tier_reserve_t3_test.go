@@ -376,7 +376,7 @@ func TestMailEnclavesMonthJoinsTheTiersPeriod(t *testing.T) {
 		// set to cancel at its period's end, the tier brings no grant, so the person is told; kept after all, it does
 		changed := func(state model.ComputeTierState) {
 			t.Helper()
-			if err := controller.ComputeMonthlyStateChanged(network.env, t3.ctx, network.settings, network.subscriptionId(), state); err != nil {
+			if err := controller.ComputeMonthlyStateChanged(network.env, t3.ctx, network.settings, network.subscriptionId(), state, 0); err != nil {
 				t.Fatal(err)
 			}
 		}

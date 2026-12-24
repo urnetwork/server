@@ -807,7 +807,7 @@ func (self *userWeb2World) ends(ctx context.Context, t testing.TB, site *userWeb
 		go func() {
 			answer, err := page.send(ctx, "/", nil, true)
 			if err == nil && (answer.Status != http.StatusOK || string(answer.Body) != mergeTlsSecret) {
-				err = errors.New("the site turned away a visitor who was about to pay")
+				err = fmt.Errorf("a visitor who was about to pay is answered %d, to %q: %.200q", answer.Status, answer.Location, answer.Body)
 			}
 			visited <- err
 		}()
@@ -824,7 +824,7 @@ func (self *userWeb2World) ends(ctx context.Context, t testing.TB, site *userWeb
 			t.Fatal(err)
 		}
 		if err := <-visited; err != nil {
-			t.Fatal(err)
+			t.Fatalf("%v\n%s", err, self.Laptop.recentLogs())
 		}
 		request := site.service.only(t, "for a visitor whose payment was on its way")
 		site.knows(t, request, paying, "required", "none")

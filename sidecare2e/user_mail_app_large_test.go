@@ -11,7 +11,9 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"net"
 	"net/netip"
+	"net/smtp"
 	"os"
 	"slices"
 	"strconv"
@@ -315,7 +317,8 @@ func runUserMail7LargeMailbox(t *testing.T) {
 const userMail7LanAddressEnv = "UR_E2E_LAN_ADDRESS"
 
 // MAIL-7's client on the LAN: Dana's laptop also listens on her home network's address, where her other machine's mail
-// app is served TLS alone, on the laptop's own certificate.
+// app is served TLS alone, on the laptop's own certificate, post-quantum. An app that has only X25519 reads and signs in
+// to send, and one of TLS 1.2 is refused, and `ur mail status` names both to her (DESIGN 2.6's Algorithms, D-MAIL-11).
 func runUserMail7Lan(t *testing.T) {
 	t.Helper()
 	lan, err := netip.ParseAddr(os.Getenv(userMail7LanAddressEnv))
@@ -353,30 +356,124 @@ func runUserMail7Lan(t *testing.T) {
 		plain.Close()
 
 		// the certificate is the laptop's own for this address, which the app asks its person about once
-		conn := tls.Client(dialMailApp(t, ctx, address), &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12})
+		conn := tls.Client(dialMailApp(t, ctx, address), &tls.Config{InsecureSkipVerify: true})
 		if err := conn.HandshakeContext(ctx); err != nil {
 			t.Fatalf("TLS on the home network: %v", err)
 		}
 		if err := conn.ConnectionState().PeerCertificates[0].VerifyHostname(lan.String()); err != nil {
 			t.Errorf("the laptop's certificate is not for its address: %v", err)
 		}
-		app := &userMail7App{t: t, name: "Thunderbird", conn: conn, reader: bufio.NewReader(conn), tag: userMail7ThunderbirdTag}
-		if greeting, err := app.read(); err != nil || !strings.HasPrefix(greeting, "* OK ") {
-			t.Fatalf("greeted %q: %v", greeting, err)
+		if state := conn.ConnectionState(); state.Version != tls.VersionTLS13 || state.CurveID != tls.X25519MLKEM768 {
+			t.Errorf("an app that has ML-KEM is served TLS %x on %v", state.Version, state.CurveID)
 		}
-		if status, err := app.signIn(home.Password); err != nil || !strings.HasPrefix(status, "OK") {
-			t.Fatalf("sign in from the home network: %q %v", status, err)
-		}
+		app := home.signInOnLan(t, "Thunderbird", conn)
 		app.choose("INBOX")
 		read := strings.Join(app.do(`UID fetch 1:* (UID BODY.PEEK[])`), "")
 		closing.Screens().Showed("Thunderbird", "message", read)
 		closing.Screens().Says("Thunderbird", "message", body, subject)
+		if told := home.toldApps(ctx, t); len(told) != 0 {
+			t.Errorf("ur mail status tells of an app whose session is post-quantum: %q", told)
+		}
+		sending := netip.AddrPortFrom(lan, netip.MustParseAddrPort(home.Submission).Port()).String()
+		home.checkOlderAppsOnLan(ctx, t, address, sending, subject)
 		home.landed(map[string][]string{"INBOX": {subject}, "Sent": {subject}})
 		if run.Chaos {
 			run.AddFaults(loseUserMail7Store(ctx, t, home, app))
 		}
 		finishUserMail7(ctx, t, run, home)
 	})
+}
+
+// Greets an app on conn, a TLS session on the home network, and signs it in with the credential in force.
+func (self *userMail7Home) signInOnLan(t testing.TB, name string, conn net.Conn) *userMail7App {
+	t.Helper()
+	app := &userMail7App{t: t, name: name, conn: conn, reader: bufio.NewReader(conn), tag: userMail7ThunderbirdTag}
+	if greeting, err := app.read(); err != nil || !strings.HasPrefix(greeting, "* OK ") {
+		t.Fatalf("%s was greeted %q: %v", name, greeting, err)
+	}
+	if status, err := app.signIn(self.Password); err != nil || !strings.HasPrefix(status, "OK") {
+		t.Fatalf("%s signs in from the home network: %q %v", name, status, err)
+	}
+	return app
+}
+
+// The lines of `ur mail status` at the laptop that name a mail app on another computer.
+func (self *userMail7Home) toldApps(ctx context.Context, t testing.TB) []string {
+	t.Helper()
+	output, err := self.Laptop.run(ctx, "mail", "status")
+	if err != nil {
+		t.Fatalf("ur mail status: %v\n%s", err, output)
+	}
+	told := []string{}
+	for line := range strings.Lines(output) {
+		if app, ok := strings.CutPrefix(line, "mail app:"); ok {
+			told = append(told, strings.TrimSpace(app))
+		}
+	}
+	return told
+}
+
+// Two older apps on the home network, at the laptop's IMAP and submission there: one whose TLS has no ML-KEM is served
+// over X25519, one of TLS 1.2 is refused, and `ur mail status` names each, for each service, with what is wrong.
+func (self *userMail7Home) checkOlderAppsOnLan(ctx context.Context, t testing.TB, reading string, sending string, subject string) {
+	t.Helper()
+	dial := func(address string, config *tls.Config) (*tls.Conn, error) {
+		config.InsecureSkipVerify = true
+		conn := tls.Client(dialMailApp(t, ctx, address), config)
+		return conn, conn.HandshakeContext(ctx)
+	}
+	groups := []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384}
+	conn, err := dial(reading, &tls.Config{CurvePreferences: groups})
+	if err != nil {
+		t.Fatalf("an app that has no ML-KEM: %v", err)
+	}
+	if state := conn.ConnectionState(); state.Version != tls.VersionTLS13 || state.CurveID != tls.X25519 {
+		t.Errorf("an app that has no ML-KEM is served TLS %x on %v", state.Version, state.CurveID)
+	}
+	// where the app comes from, as the laptop sees it
+	computer := conn.LocalAddr().(*net.TCPAddr).IP.String()
+	app := self.signInOnLan(t, "the older app", conn)
+	app.choose("INBOX")
+	if read := strings.Join(app.do(`UID fetch 1:* (UID BODY.PEEK[])`), ""); !strings.Contains(read, subject) {
+		t.Errorf("the older app reads %d bytes and no %q", len(read), subject)
+	}
+	if conn, err = dial(sending, &tls.Config{CurvePreferences: groups}); err != nil {
+		t.Fatalf("an app that has no ML-KEM, to send: %v", err)
+	}
+	host := netip.MustParseAddrPort(sending).Addr().String()
+	client, err := smtp.NewClient(conn, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if err := client.Auth(smtp.PlainAuth("", sidecar.MailLocalCredentialUser, self.Password, host)); err != nil {
+		t.Fatalf("the older app signs in to send: %v", err)
+	}
+	if err := client.Quit(); err != nil {
+		t.Errorf("the older app ends its session: %v", err)
+	}
+	for _, address := range []string{reading, sending} {
+		if _, err := dial(address, &tls.Config{MaxVersion: tls.VersionTLS12}); err == nil || !strings.Contains(err.Error(), "protocol version") {
+			t.Errorf("an app of TLS 1.2 at %s: %v", address, err)
+		}
+	}
+	told := self.toldApps(ctx, t)
+	for _, words := range [][]string{
+		{"signs in to read mail (IMAP) without post-quantum protection"},
+		{"signs in to send mail (submission) without post-quantum protection"},
+		{"was refused when it came to read mail (IMAP)", "TLS 1.2 or older", "needs TLS 1.3"},
+		{"was refused when it came to send mail (submission)", "TLS 1.2 or older", "needs TLS 1.3"},
+	} {
+		if !slices.ContainsFunc(told, func(line string) bool {
+			return strings.Contains(line, "the mail app at "+computer+" ") && strings.Contains(line, "Update that app") &&
+				!slices.ContainsFunc(words, func(word string) bool { return !strings.Contains(line, word) })
+		}) {
+			t.Errorf("no line of ur mail status says %q of %s: %q", words, computer, told)
+		}
+	}
+	if len(told) != 4 {
+		t.Errorf("ur mail status tells of %d apps: %q", len(told), told)
+	}
 }
 
 // Starts the device's daemon again on its profile, listening on addresses, and opens its keychain as Start does.

@@ -127,13 +127,24 @@ func (qualification *userLife4Qualification) read(ctx context.Context, t testing
 	readCtx, cancel = context.WithTimeout(ctx, 20*time.Second)
 	after, err := repo.ReadVersion(readCtx, args, &received)
 	cancel()
+	// Once Sam is gone, Ana's device turns the Team's path epoch, at once or as soon as evs is back: a push that moves the
+	// ref's head and is no revision of the file.
 	if err != nil || after == nil || after.RefId != before.RefId || after.Version != before.Version ||
 		after.CommitVersion != before.CommitVersion || after.PushId != before.PushId || after.SignerSidecarId != before.SignerSidecarId ||
-		after.ClientId != before.ClientId || after.HeadVersion != before.HeadVersion || after.GitOid != before.GitOid || received.String() != content {
-		t.Fatalf("LIFE-4 %s did not recover the same signed Team revision: %v", checkpoint, err)
+		after.ClientId != before.ClientId || after.HeadVersion < before.HeadVersion || after.GitOid != before.GitOid || received.String() != content {
+		t.Fatalf("LIFE-4 %s did not recover the same signed Team revision: %+v, not %+v: %v", checkpoint, after, before, err)
+	}
+	received.Reset()
+	readCtx, cancel = context.WithTimeout(ctx, 20*time.Second)
+	newest, err := repo.ReadHead(readCtx, &sidecar.EvsReadArgs{Path: before.Path, RefId: &before.RefId, Fresh: true, MaxByteCount: int64(len(content))}, &received)
+	cancel()
+	if err != nil || newest == nil || newest.Version != before.Version || newest.PushId != before.PushId || received.String() != content {
+		t.Fatalf("LIFE-4 %s the file's newest revision is %+v, not the one before the outage: %v", checkpoint, newest, err)
 	}
 	recovered, pinned, err := pins.Pin(repo.RepoId(), after.RefId)
-	if err != nil || !pinned || recovered == nil || recovered.Version != original.Version || recovered.Chain != original.Chain {
+	// the reader's pin only rose, by pushes it verified one by one
+	if err != nil || !pinned || recovered == nil || recovered.Version < after.HeadVersion || recovered.Loss != nil ||
+		!recovered.VerifiedSince.Equal(original.VerifiedSince) || recovered.Version == original.Version && recovered.Chain != original.Chain {
 		t.Fatalf("LIFE-4 %s did not recover the original signed Team head: %v", checkpoint, err)
 	}
 	qualification.faults++

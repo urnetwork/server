@@ -211,6 +211,7 @@ func TestE2eUserBw7(t *testing.T) {
 			bw7Introduce(ctx, t, bw, "ada", "eli")
 			ada, version := bw7Block(ctx, t, bw, "ada")
 			bw7AwaitLoaded(ctx, t, bw.Handset.MailboxId(t), "the laptop", laptop.Mail(ctx, t), version, []string{ada})
+			bw.Chaos(t)
 			dial := func() *bwMta {
 				mta, err := openBwMta(ctx, bw.World, bw.Dns, bw.settings.Sender.SourceAddresses[0], bw.settings.Sender)
 				if err != nil {
@@ -228,7 +229,6 @@ func TestE2eUserBw7(t *testing.T) {
 			if receivers := readBw5Publication(ctx, t, bw.Handset.Mail(ctx, t)).Receivers; !slices.Equal(receivers, []sidecar.Id{laptop.sidecarId}) {
 				t.Errorf("the set is for %v, not for the store's laptop alone", receivers)
 			}
-			bw.Chaos(t)
 			bw.statements = append(bw.statements, userBwSecretBy(t, bw))
 		}, bw7Domain)
 		return
@@ -254,6 +254,8 @@ func TestE2eUserBw7(t *testing.T) {
 		if shares, want := team.shares(t, secret), team.indexerIds(); !slices.Equal(shares, want) {
 			t.Errorf("the set is shared with %v, not with the receivers %v", shares, want)
 		}
+		// each of them holds the set itself, so an edge that has just started refuses by it as the one before did
+		bw.Chaos(t)
 		for _, indexer := range team.indexers {
 			if answer := bw7Send(ctx, t, team.dial(ctx, t, indexer), bw7Message(bw, t, "ada")); !answer.blocked() {
 				t.Errorf("%s answered mail of ada %q", indexer.Name, answer.Reply)
@@ -311,7 +313,6 @@ func TestE2eUserBw7(t *testing.T) {
 		if coverage := phone.app.GetMail().GetReceiverCoverage(); coverage != sdk.SidecarReceiverCoverageIndexer {
 			t.Errorf("with %s gone Dana's phone reads her receivers' coverage as %q", departing.Name, coverage)
 		}
-		bw.Chaos(t)
 	}, bw7Domain)
 }
 
@@ -446,6 +447,7 @@ func TestE2eUserBw7Receivers(t *testing.T) {
 		if set := enclave.mail.BlockSetForTest(mailboxId); set != nil {
 			t.Errorf("%s holds set %d with every device of Dana's off", enclave.Name, set.Version)
 		}
+		bw.Chaos(t)
 		late := newBw5Delivery(bw.Domains.Get(t, bw7Domain), "ada", "", bw.Address, "Nobody home", "It came while her devices were off.")
 		if answer := bw7Send(ctx, t, team.dial(ctx, t, enclave), late); !answer.taken() {
 			t.Errorf("%s, which has no set, answered %q", enclave.Name, answer.Reply)
@@ -475,6 +477,5 @@ func TestE2eUserBw7Receivers(t *testing.T) {
 			return nil
 		})
 		bw7CheckFiled(ctx, t, bw, late, unread, phone, laptop)
-		bw.Chaos(t)
 	}, bw7Domain)
 }

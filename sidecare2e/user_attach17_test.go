@@ -72,7 +72,9 @@ func TestE2eUserAttach17(t *testing.T) {
 		if err := stopped.Process.Kill(); err != nil {
 			t.Fatal(err)
 		}
-		stopped.Wait()
+		if err := stopped.Wait(); err == nil || stopped.ProcessState.Exited() {
+			t.Fatalf("the page ended by itself before it was closed: %v", err)
+		}
 		run.AddFaults(1)
 	}
 	bench.readsInAPage(ctx, t, page)

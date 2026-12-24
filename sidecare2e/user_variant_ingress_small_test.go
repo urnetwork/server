@@ -202,10 +202,15 @@ func TestUserVariantIngressTakesOneDeviceOffline(t *testing.T) {
 	ingress, _, clients, api := newTestUserVariantIngress(t, DefaultUserVariantIngressSettings())
 	for _, offline := range []string{userVariantPhone, "laptop"} {
 		for _, step := range []struct{ cut, served bool }{{false, true}, {true, false}, {false, true}} {
-			ingress.SetOffline(offline, step.cut)
+			// only a cut ends connections, and each device kept the one it asked on before
+			if closed := ingress.SetOffline(offline, step.cut); (0 < closed) != step.cut {
+				t.Fatalf("%s offline %t ended %d connections", offline, step.cut, closed)
+			}
 			for device, client := range clients {
 				reply, err := client.Get(api + "/still/here")
 				if err == nil {
+					// read to its end, so that the client keeps the connection
+					_, err = io.Copy(io.Discard, reply.Body)
 					reply.Body.Close()
 				}
 				if served := err == nil; served != (step.served || device != offline) {

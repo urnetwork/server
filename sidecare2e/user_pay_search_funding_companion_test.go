@@ -67,7 +67,7 @@ func checkPay2SignedFundingBoundary(ctx context.Context, world *computeLedgerStr
 	defer handler.InstallComputeTermsPublicationForTest(nil, publication)()
 	settings := DefaultWorldTeamSettings()
 	settings.Name = "pay2-search-funding"
-	settings.OwnerDeviceCount = 2
+	settings.OwnerDeviceCount, settings.ReposFirst = 2, true
 	settings.OwnerDeviceSettings = world.configureStripeBuyer
 	settings.SidecarLimits["config_bases_per_min"] = 6000
 	team, err := world.AddTeamNetwork(ctx, settings)
@@ -249,6 +249,6 @@ func checkPay2SignedFundingBoundary(ctx context.Context, world *computeLedgerStr
 	closing.expectWallets(ctx, t, &payWallet{
 		network: team.WorldNetwork, credited: promoValue + paidValue, givenBack: refundValue, files: []*caseRepoFile{note},
 		kindSpent:  map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindWebSearch: searchValue},
-		statements: []string{"sidecar_admit", "repo_create(directory)", "repo_create", "repo_grant"},
+		statements: []string{"repo_create(directory)", "sidecar_admit", "repo_create", "repo_grant"},
 	})
 }

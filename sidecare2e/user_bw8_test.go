@@ -457,8 +457,8 @@ func TestE2eUserBw8(t *testing.T) {
 		set, _ := awaitBw5Set(ctx, t, "the laptop", laptop.Mail(ctx, t), phone.MailboxId(t), publication.Version)
 		checkBw5Set(t, "the laptop's receiver", set, append(cards, ferns.key()), nil)
 		first = lists
-		requireRefused("at the end")
 		bw.Chaos(t)
+		requireRefused("at the end")
 
 		texts := []string{}
 		history := bwEntries(t, phone.History(ctx, t))

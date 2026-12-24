@@ -31,6 +31,7 @@ const (
 	himp7Helps = "run `npm test` before you finish; its fixtures live in `test/fixtures`"
 	// What one run of the worker costs, and one drafting session.
 	himp7RunNanoUsd, himp7SessionNanoUsd = 10_000_000, 50_000_000
+	himp7ReportShown                     = "the eval suite's report"
 )
 
 // Gives Dana's phone the signed policy that every device holds, whose disclosures its approvals show.
@@ -191,6 +192,7 @@ func (self *himp7Dana) report(ctx context.Context, t testing.TB, drafts ...sidec
 	if err != nil {
 		return nil, err
 	}
+	self.shows(tmplLaptop, himp7ReportShown, raw)
 	return userReviewJson[sidecar.ProgramTemplateReportView](t, raw, nil), nil
 }
 
@@ -302,9 +304,10 @@ func (self *himp7Dana) grades(measuredOn []string, more map[string]int, nanoUsd 
 // diff. AGENTS.md stays as it is.
 func TestE2eUserHimp7Report(t *testing.T) {
 	qualification := qualifyUserReview(t, "HIMP-7 report", 2)
+	closing := closeTmpl(t, "HIMP-7", nil)
 	files := tmplChecksWeb()
 	files["AGENTS.md"] = "# acme/web\n\n" + himp7Rule + "\n"
-	withTmplChecksWorld(t, "dana-drafts", map[string]map[string]string{"web": files}, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+	runTmplChecksClosed(t, closing, "dana-drafts", map[string]map[string]string{"web": files}, false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		dana := &himp7Dana{tmplChecksWorld: world}
 		dana.runNanoUsd.Store(himp7RunNanoUsd)
 		for _, example := range tmpl15Evaluation(sidecar.ProgramTemplateReadScope{}, himp7Rule, himp7Rewording, 36).Examples {
@@ -406,6 +409,7 @@ func TestE2eUserHimp7Report(t *testing.T) {
 			t.Fatalf("the report of two drafts is %+v: %v", view, err)
 		}
 		idle, helps := view.Drafts[0], view.Drafts[1]
+		closing.Screens().Says("Dana's "+tmplLaptop, himp7ReportShown, "costs more for nothing", "Drafted from 9 tasks, measured on 27")
 		// a draft with no detectable difference at a higher cost, by its verdict's name in DESIGN-COMPUTE 41.19
 		if idle.Report.Verdict != "costs more for nothing" || idle.Report.Scope != himp7Agents || tmpl15Points(idle.Report.Gain) != 0 || idle.Report.Low >= 0 || idle.Report.High <= 0 ||
 			idle.Report.ProposedRule != "" || idle.Pull != nil || idle.After.NanoUsdPerPass <= idle.Before.NanoUsdPerPass {
@@ -471,7 +475,9 @@ func TestE2eUserHimp7Report(t *testing.T) {
 		if pulls := world.host.opened(); len(pulls) != 1 {
 			t.Errorf("the eval suite opened %d pull requests", len(pulls))
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "rule": himp7Rule, "idle draft": himp7Idle, "helping draft": himp7Helps, "module": "src/module-1", "verdict": "costs more for nothing"})
+		// the install, and the drafting model on and off again
+		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, 3), map[string]string{"source": tmplChecksCanary, "rule": himp7Rule, "idle draft": himp7Idle, "helping draft": himp7Helps,
+			"module": "src/module-1", "verdict": "costs more for nothing"})
 		qualification.finish(t)
 	})
 }
