@@ -8,6 +8,7 @@ package controller
 
 import (
 	"encoding/base64"
+	"errors"
 	"io"
 	"io/fs"
 	"mime"
@@ -264,11 +265,11 @@ func TestOneClickUnsubscribeLinkNamesItsRecipientAndStream(t *testing.T) {
 	if err != nil || stream != EmailUnsubscribeStreamEpochEarnings || tokenNetworkId != networkId {
 		t.Fatalf("token names %q %s (%v), want the epoch earnings stream and the network", stream, tokenNetworkId, err)
 	}
-	keys := [][]byte{emailUnsubscribeTestKey}
-	if !verifyEmailUnsubscribeToken(keys, payload, mac, "reader@synthetic.example") {
+	verifyKey := emailUnsubscribeTestVerifyKey(emailUnsubscribeTestKey)
+	if !verifyEmailUnsubscribeToken(verifyKey, payload, mac, "reader@synthetic.example") {
 		t.Fatal("the token does not verify for its recipient")
 	}
-	if verifyEmailUnsubscribeToken(keys, payload, mac, "someone-else@synthetic.example") {
+	if verifyEmailUnsubscribeToken(verifyKey, payload, mac, "someone-else@synthetic.example") {
 		t.Fatal("the token verifies for another address")
 	}
 }
@@ -366,19 +367,19 @@ func TestUnsubscribableEmailIsNeverSentWithoutItsLink(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		domain string
-		keys   emailUnsubscribeKeys
+		key    emailUnsubscribeSigningKey
 		opts   []any
 	}{
 		{"no network", emailUnsubscribeTestDomain, nil, nil},
-		{"no key", emailUnsubscribeTestDomain, func() [][]byte { return nil }, []any{AccountEmailNetwork(server.NewId())}},
+		{"no key", emailUnsubscribeTestDomain, func() ([]byte, error) { return nil, errors.New("no signing key") }, []any{AccountEmailNetwork(server.NewId())}},
 		{"no domain", "", nil, []any{AccountEmailNetwork(server.NewId())}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Setenv("WARP_DOMAIN", test.domain)
 			endpoint := newAwsEndpoint(t, "text/xml", accountEmailSenderTestSendRawEmailResponse)
 			sender := emailUnsubscribeTestSender(endpoint, &emailUnsubscribeTestGate{allow: true})
-			if test.keys != nil {
-				sender.unsubscribeKeys = test.keys
+			if test.key != nil {
+				sender.unsubscribeSigningKey = test.key
 			}
 			err := sendWithGuard(t, func() error {
 				return sender.SendAccountMessageTemplate("reader@synthetic.example", template, test.opts...)

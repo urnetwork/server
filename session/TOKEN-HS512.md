@@ -60,7 +60,7 @@ A process reads `jwt.yml` at its first use and again on a reread. So after the d
 
 So `jwt.yml` must be on every host before `sign_from`, and every process that checks tokens must run this code (§9); no restart order is needed. Before 2026-10-12, when the keyring did not reread, a verifier started before a key change refused the new tokens until it restarted.
 
-The derived keys (`DerivedKeys`: onboarding, email unsubscribe and SN25 validator class tokens) stay on the classical signing key and do not change when a secret is listed. They are HMAC keys derived from a private key file, so a quantum computer that derives that private key can derive them too. They move to the secret in a later step, before the classical stop removes the key files.
+The keys behind onboarding links, email unsubscribe links and SN25 validator class tokens (`session/derived_key.go`, AUTH.md) stay on the token key file that signs and do not change when a secret is listed. They are HMAC keys derived from a private key file, so a quantum computer that derives that private key can derive them too. Every process already accepts tokens signed with a key derived from a secret that signs or will. Signing moves to the secret in a later release, once every process runs this one, and before the classical stop removes the key files.
 
 ## 5. The silent swap
 
@@ -101,7 +101,7 @@ A response that tells a client to refresh at once is not built: the apps that wo
 - `tls/bringyour.com/bringyour.com.key` resolves to every version of the web certificate's key: the P-256 versions and the older RSA versions. Removing that path removes both.
 - To keep the RSA key verify-only (D1), list its versions by exact path (`tls/<version>/bringyour.com/bringyour.com.key`): a path that names a version holds that version alone. The `kid` label on `key="unnamed", algorithm="RS512"` names which RSA versions still verify tokens, so only those need listing. An RSA key never signs while a secret or an ECDSA key is listed.
 - A removed key verifies until the process restarts, so every verifier (api, connect, proxy, taskworker) restarts after the delivery.
-- What to expect: `signature` rejections rise as the ES256 group signs in again, which the JWT rejection signal (monitor 18.2a) reports. Onboarding and email unsubscribe tokens signed with the P-256 key's derived key (mailed before 2026-12-08, when the token key took over) stop verifying.
+- What to expect: `signature` rejections rise as the ES256 group signs in again, which the JWT rejection signal (monitor 18.2a) reports. Onboarding links signed with the P-256 key's derived key (mailed before 2026-12-08, when the token key took over) stop verifying. No unsubscribe link was: the first was mailed on 2026-12-09.
 
 ## 9. Rollout and undo
 

@@ -4,10 +4,10 @@
 // beside the same client's verified bearer, to the validator rate class.
 //
 // The token is base64url(payload) "." base64url(HMAC-SHA256), keyed by
-// DerivedKeys(validatorClassKeyPurpose), so only a holder of the jwt keys can
-// mint one. It names its client, lives at most ValidatorClassMaximumLifetime,
-// and never past the admission's own expiry, so a validator that loses its
-// permit loses its class within that window.
+// DerivedKeyValidatorClass: the token key that signs, or one that just stopped
+// (derived_key.go). It names its client, lives at most
+// ValidatorClassMaximumLifetime, and never past the admission's own expiry, so a
+// validator that loses its permit loses its class within that window.
 //
 // The front checks a token cheaply before any HMAC: its size and shape, its
 // audience, an expiry inside the lifetime, and the bearer's client id. Only a
@@ -39,13 +39,10 @@ const (
 	// own expiry
 	ValidatorClassMaximumLifetime = 5 * time.Minute
 
-	validatorClassKeyPurpose        = "urnetwork:sn25-validator-class:v1"
 	maximumValidatorClassTokenBytes = 1024
 	validatorClassClockLeeway       = 30 * time.Second
 	// how long a refused token is remembered
 	validatorClassRefusedTimeout = time.Minute
-	// how often the verifier derives its keys again
-	validatorClassKeysTimeout = time.Minute
 )
 
 // The claims of a class token. Hotkey and Activation are lowercase hex.
@@ -67,11 +64,11 @@ func (self ValidatorClassClaims) Expiry() time.Time {
 // Mints a class token for claims with the deployment's current key. The
 // caller sets the expiry within ValidatorClassMaximumLifetime.
 func MintValidatorClass(claims ValidatorClassClaims) (string, error) {
-	keys := DerivedKeys(validatorClassKeyPurpose)
-	if len(keys) == 0 {
-		return "", errors.New("no signing key")
+	key, err := DerivedSigningKey(DerivedKeyValidatorClass)
+	if err != nil {
+		return "", err
 	}
-	return signValidatorClass(keys[0], claims)
+	return signValidatorClass(key, claims)
 }
 
 func signValidatorClass(key []byte, claims ValidatorClassClaims) (string, error) {
@@ -132,19 +129,18 @@ type ValidatorClassVerifierStats struct {
 	Refused uint64
 	// tokens answered from the verified or refused caches
 	Cached uint64
-	// HMAC verifications made, and how many verified
+	// tokens verified against the keys, and how many of them verified
 	Verifications uint64
 	Verified      uint64
 }
 
 // Verifies class tokens for the lb front. Safe for concurrent use.
 type ValidatorClassVerifier struct {
-	// the derived keys, signing key first; DerivedKeys, or a test's
-	derive func() [][]byte
+	// whether a key that may sign class tokens matches (VerifyDerived), or a
+	// test's
+	verifyKey func(matches func(key []byte) bool) bool
 
 	lock     sync.Mutex
-	keys     [][]byte
-	keysTime time.Time
 	verified *validatorClassCache
 	refused  *validatorClassCache
 
@@ -157,14 +153,16 @@ type ValidatorClassVerifier struct {
 // A verifier over the session keyring, holding at most verifiedCapacity
 // verified and refusedCapacity refused tokens.
 func NewValidatorClassVerifier(verifiedCapacity int, refusedCapacity int) *ValidatorClassVerifier {
-	return newValidatorClassVerifier(func() [][]byte { return DerivedKeys(validatorClassKeyPurpose) }, verifiedCapacity, refusedCapacity)
+	return newValidatorClassVerifier(func(matches func(key []byte) bool) bool {
+		return VerifyDerived(DerivedKeyValidatorClass, matches)
+	}, verifiedCapacity, refusedCapacity)
 }
 
-func newValidatorClassVerifier(derive func() [][]byte, verifiedCapacity int, refusedCapacity int) *ValidatorClassVerifier {
+func newValidatorClassVerifier(verifyKey func(matches func(key []byte) bool) bool, verifiedCapacity int, refusedCapacity int) *ValidatorClassVerifier {
 	return &ValidatorClassVerifier{
-		derive:   derive,
-		verified: newValidatorClassCache(verifiedCapacity),
-		refused:  newValidatorClassCache(refusedCapacity),
+		verifyKey: verifyKey,
+		verified:  newValidatorClassCache(verifiedCapacity),
+		refused:   newValidatorClassCache(refusedCapacity),
 	}
 }
 
@@ -185,16 +183,11 @@ func (self *ValidatorClassVerifier) Verify(token string, clientId server.Id, now
 		self.cachedCount.Add(1)
 		return ValidatorClassClaims{}, false
 	}
-	if self.keys == nil || !now.Before(self.keysTime.Add(validatorClassKeysTimeout)) {
-		self.keys, self.keysTime = self.derive(), now
-	}
 	self.verificationCount.Add(1)
-	for _, key := range self.keys {
-		if hmac.Equal(validatorClassMac(key, body), mac) {
-			self.verifiedCount.Add(1)
-			self.verified.put(token, claims.Expiry(), now)
-			return claims, true
-		}
+	if self.verifyKey(func(key []byte) bool { return hmac.Equal(validatorClassMac(key, body), mac) }) {
+		self.verifiedCount.Add(1)
+		self.verified.put(token, claims.Expiry(), now)
+		return claims, true
 	}
 	refusedUntil := now.Add(validatorClassRefusedTimeout)
 	if claims.Expiry().Before(refusedUntil) {
@@ -265,7 +258,7 @@ func (self *validatorClassCache) put(token string, expiry time.Time, now time.Ti
 
 // A verifier that knows key alone, for tests outside this package.
 func Testing_NewValidatorClassVerifier(key []byte) *ValidatorClassVerifier {
-	return newValidatorClassVerifier(func() [][]byte { return [][]byte{key} }, 16, 16)
+	return newValidatorClassVerifier(func(matches func(key []byte) bool) bool { return matches(key) }, 16, 16)
 }
 
 // Signs claims with key, for tests outside this package.

@@ -5,9 +5,7 @@ package onboarding
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
 	"os"
@@ -50,18 +48,6 @@ func writeTokenRotationKey(t testing.TB, vaultRoot string, version string) *ecds
 	return key
 }
 
-// The landing token key a signer holding key derives (session.DerivedKeys).
-func tokenRotationDerivedKey(t testing.TB, key *ecdsa.PrivateKey) []byte {
-	t.Helper()
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mac := hmac.New(sha256.New, der)
-	mac.Write([]byte(TokenKeyPurpose))
-	return mac.Sum(nil)
-}
-
 // A landing-token verifier that read its keys before the vault gained a key
 // version accepts a token a signer holding that version minted.
 func TestParseAcceptsTokenFromKeyVersionAddedAfterFirstUse(t *testing.T) {
@@ -73,13 +59,17 @@ func TestParseAcceptsTokenFromKeyVersionAddedAfterFirstUse(t *testing.T) {
 		}
 
 		// the verifier reads its keys: the vault holds only the first version
-		if len(session.DerivedKeys(TokenKeyPurpose)) != 1 {
-			t.Fatalf("derived keys before the rotation = %d, want 1", len(session.DerivedKeys(TokenKeyPurpose)))
+		firstToken, err := NewToken(newClaims())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Parse(firstToken, now); err != nil {
+			t.Fatalf("token from the only version: %s", err)
 		}
 
 		// the rotation adds a version, and a signer holding it mints a token
 		rotatedKey := writeTokenRotationKey(t, vaultRoot, "2.0.0")
-		token, err := SignToken(tokenRotationDerivedKey(t, rotatedKey), newClaims())
+		token, err := SignToken(session.Testing_DeriveKey(session.DerivedKeyOnboarding, rotatedKey), newClaims())
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -40,11 +40,11 @@ func emailUnsubscribeDbTestNetwork(t testing.TB, label string) (networkId server
 // address.
 func emailUnsubscribeDbTestToken(t testing.TB, stream EmailUnsubscribeStream, networkId server.Id, userAuth string) string {
 	t.Helper()
-	keys := defaultEmailUnsubscribeKeys()
-	if len(keys) == 0 {
-		t.Fatal("the test environment holds no JWT signing key")
+	key, err := defaultEmailUnsubscribeSigningKey()
+	if err != nil {
+		t.Fatalf("the test environment holds no JWT signing key: %s", err)
 	}
-	token, err := signEmailUnsubscribeToken(keys[0], stream, networkId, userAuth)
+	token, err := signEmailUnsubscribeToken(key, stream, networkId, userAuth)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestEmailUnsubscribePostStopsEpochEarningsForItsRecipient(t *testing.T) {
 		forged := base64.RawURLEncoding.EncodeToString(raw)
 		forOtherAddress := emailUnsubscribeDbTestToken(t, EmailUnsubscribeStreamEpochEarnings, networkId, otherUserAuth)
 		for _, refused := range []string{forged, forOtherAddress} {
-			if response := emailUnsubscribePost(ctx, refused, defaultEmailUnsubscribeKeys, now); response.StatusCode != 400 {
+			if response := emailUnsubscribePost(ctx, refused, defaultEmailUnsubscribeVerifyKey, now); response.StatusCode != 400 {
 				t.Fatalf("a refused link answered %d, want 400", response.StatusCode)
 			}
 		}
@@ -145,11 +145,11 @@ func TestEmailUnsubscribePostTurnsProductUpdatesOff(t *testing.T) {
 		now := server.NowUtc()
 
 		forOtherAddress := emailUnsubscribeDbTestToken(t, EmailUnsubscribeStreamProductUpdates, networkId, otherUserAuth)
-		if response := emailUnsubscribePost(ctx, forOtherAddress, defaultEmailUnsubscribeKeys, now); response.StatusCode != 400 {
+		if response := emailUnsubscribePost(ctx, forOtherAddress, defaultEmailUnsubscribeVerifyKey, now); response.StatusCode != 400 {
 			t.Fatalf("a link for another address answered %d, want 400", response.StatusCode)
 		}
 		earnings := emailUnsubscribeDbTestToken(t, EmailUnsubscribeStreamEpochEarnings, networkId, userAuth)
-		if response := emailUnsubscribePost(ctx, earnings, defaultEmailUnsubscribeKeys, now); response.StatusCode != 200 {
+		if response := emailUnsubscribePost(ctx, earnings, defaultEmailUnsubscribeVerifyKey, now); response.StatusCode != 200 {
 			t.Fatalf("the earnings link answered %d", response.StatusCode)
 		}
 		if mail := model.GetNetworkMailState(ctx, networkId); !mail.ProductUpdates {

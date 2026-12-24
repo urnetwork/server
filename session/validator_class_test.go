@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,6 +16,13 @@ func validatorClassTestKey(seed byte) []byte {
 	key := make([]byte, 32)
 	key[0] = seed
 	return key
+}
+
+// A verifier that knows keys alone.
+func newValidatorClassTestVerifier(verifiedCapacity int, refusedCapacity int, keys ...[]byte) *ValidatorClassVerifier {
+	return newValidatorClassVerifier(func(matches func(key []byte) bool) bool {
+		return slices.ContainsFunc(keys, matches)
+	}, verifiedCapacity, refusedCapacity)
 }
 
 func validatorClassTestToken(t *testing.T, key []byte, clientId server.Id, now time.Time, lifetime time.Duration) string {
@@ -30,7 +38,7 @@ func validatorClassTestToken(t *testing.T, key []byte, clientId server.Id, now t
 // A minted token verifies as its own client's class until it expires.
 func TestValidatorClassTokenVerifiesForItsClientUntilExpiry(t *testing.T) {
 	key := validatorClassTestKey(1)
-	verifier := newValidatorClassVerifier(func() [][]byte { return [][]byte{key} }, 16, 16)
+	verifier := newValidatorClassTestVerifier(16, 16, key)
 	now := time.Unix(1_800_000_000, 0)
 	clientId := server.NewId()
 	token := validatorClassTestToken(t, key, clientId, now, 4*time.Minute)
@@ -49,7 +57,7 @@ func TestValidatorClassTokenVerifiesForItsClientUntilExpiry(t *testing.T) {
 		t.Fatal("an expired class token verified")
 	}
 	// a key rotation keeps an older key's token verifying
-	rotated := newValidatorClassVerifier(func() [][]byte { return [][]byte{validatorClassTestKey(2), key} }, 16, 16)
+	rotated := newValidatorClassTestVerifier(16, 16, validatorClassTestKey(2), key)
 	if _, ok := rotated.Verify(token, clientId, now); !ok {
 		t.Fatal("a token of the older key stopped verifying")
 	}
@@ -59,7 +67,7 @@ func TestValidatorClassTokenVerifiesForItsClientUntilExpiry(t *testing.T) {
 // the cheap checks of shape, audience, expiry or client.
 func TestValidatorClassJunkCostsNoVerification(t *testing.T) {
 	key := validatorClassTestKey(1)
-	verifier := newValidatorClassVerifier(func() [][]byte { return [][]byte{key} }, 16, 16)
+	verifier := newValidatorClassTestVerifier(16, 16, key)
 	now := time.Unix(1_800_000_000, 0)
 	clientId := server.NewId()
 	encode := func(claims map[string]any) string {
@@ -96,7 +104,7 @@ func TestValidatorClassJunkCostsNoVerification(t *testing.T) {
 // answered from the refused cache.
 func TestValidatorClassForgeryIsVerifiedOnce(t *testing.T) {
 	key := validatorClassTestKey(1)
-	verifier := newValidatorClassVerifier(func() [][]byte { return [][]byte{key} }, 16, 16)
+	verifier := newValidatorClassTestVerifier(16, 16, key)
 	now := time.Unix(1_800_000_000, 0)
 	clientId := server.NewId()
 	forged := validatorClassTestToken(t, validatorClassTestKey(9), clientId, now, 4*time.Minute)
@@ -113,7 +121,7 @@ func TestValidatorClassForgeryIsVerifiedOnce(t *testing.T) {
 // Neither cache outgrows its capacity, however many distinct tokens arrive.
 func TestValidatorClassCachesAreBounded(t *testing.T) {
 	key := validatorClassTestKey(1)
-	verifier := newValidatorClassVerifier(func() [][]byte { return [][]byte{key} }, 8, 4)
+	verifier := newValidatorClassTestVerifier(8, 4, key)
 	now := time.Unix(1_800_000_000, 0)
 	for i := range 1000 {
 		clientId := server.NewId()

@@ -494,9 +494,9 @@ type AWSMessageSender struct {
 	// nil uses the production send caps, kept in Redis; tests that send texts
 	// without Redis pass caps of their own
 	smsCaps smsSendCaps
-	// nil signs unsubscribe links with the keys derived from the vault's JWT
-	// signing keys; tests pass keys of their own
-	unsubscribeKeys emailUnsubscribeKeys
+	// nil signs unsubscribe links with the key derived from the vault's JWT
+	// signing key; tests pass a key of their own
+	unsubscribeSigningKey emailUnsubscribeSigningKey
 	// nil checks a stream a recipient can stop in the database; tests that
 	// send without a database pass a gate of their own
 	unsubscribeGate emailUnsubscribeGate
@@ -634,7 +634,7 @@ func (self *AWSMessageSender) sendEmailTemplate(emailAddress string, template Te
 			glog.V(1).Infof("[aws]account email %s is not sent: its recipient unsubscribed from %s\n", template.Name(), stream.unsubscribe)
 			return nil
 		}
-		unsubscribeUrl, err = emailUnsubscribeUrl(self.unsubscribeKeysOrDefault(), stream.unsubscribe, *networkId, emailAddress)
+		unsubscribeUrl, err = emailUnsubscribeUrl(self.unsubscribeSigningKeyOrDefault(), stream.unsubscribe, *networkId, emailAddress)
 		if err != nil {
 			return fmt.Errorf("account email %s is not sent without its unsubscribe link: %w", template.Name(), err)
 		}
@@ -844,12 +844,12 @@ type sendAccountEmailUnsubscribe struct {
 	url string
 }
 
-// The keys unsubscribe links are signed with.
-func (self *AWSMessageSender) unsubscribeKeysOrDefault() emailUnsubscribeKeys {
-	if self.unsubscribeKeys != nil {
-		return self.unsubscribeKeys
+// The key unsubscribe links are signed with.
+func (self *AWSMessageSender) unsubscribeSigningKeyOrDefault() emailUnsubscribeSigningKey {
+	if self.unsubscribeSigningKey != nil {
+		return self.unsubscribeSigningKey
 	}
-	return defaultEmailUnsubscribeKeys
+	return defaultEmailUnsubscribeSigningKey
 }
 
 // Whether the stream may still go to the address, read under the database
