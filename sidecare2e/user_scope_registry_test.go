@@ -186,8 +186,7 @@ func userScope13Changed(before map[string]string, after map[string]string) (name
 
 // SCOPE-13.
 func TestE2eUserScope13(t *testing.T) {
-	run := readUserCacheQualification(t, "SCOPE-13")
-	t.Cleanup(func() { run.report(t) })
+	run := newUserVariantRun(t, "SCOPE-13", "default")
 	shipped := newUserScope13Checkout(t, userCache2Module(t))
 	registry := shipped.registry()
 	if registry.Version() != sidecar.SupportLogRegistryVersion {
@@ -290,7 +289,7 @@ func TestE2eUserScope13(t *testing.T) {
 		t.Fatalf("a canary of the calendar's or the connections' reached a ring or a bundle:\n%s", output)
 	}
 	checkUserScope13Ring(t, events)
-	run.finish()
+	run.Complete()
 }
 
 // Drives canaries through the added events into a ring, and holds the ring's files and its bundle to the registry: each
