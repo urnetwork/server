@@ -19,22 +19,23 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-var cryptoUsdcCreditTestQuotedAt = time.Date(2026, 11, 7, 5, 27, 20, 0, time.UTC)
+var cryptoUsdcCreditTestQuotedAt = time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
 
-// The facts of support inbox 8228: a year of regional Pro quoted 4.005505
-// USDC for an hour, and 4.093109 USDC sent without the reference 32 minutes
-// later, recorded no_intent because no intent was quoted that amount.
+// The case of support inbox 8228 with made-up values: a year of regional Pro
+// quoted 4.001234 USDC for an hour, and 4.056789 USDC sent without the reference
+// half an hour later, recorded no_intent because no intent was quoted that
+// amount.
 func cryptoUsdcCreditTestFacts() *cryptoUsdcCreditFacts {
-	networkId := server.RequireParseId("01a1aebf-f4a5-9b31-e011-df52b3850ae7")
+	networkId := server.RequireParseId("01a10000-0000-4000-8000-000000000001")
 	reference := "SyntheticReference1111111111111111111111111"
-	sentAt := cryptoUsdcCreditTestQuotedAt.Add(32*time.Minute + 9*time.Second)
-	note := "memo-less: no intent was quoted 4.093109 USDC"
+	sentAt := cryptoUsdcCreditTestQuotedAt.Add(30 * time.Minute)
+	note := "memo-less: no intent was quoted 4.056789 USDC"
 	sender := "Sender1111111111111111111111111111111111111"
 	return &cryptoUsdcCreditFacts{
-		intentId:  server.RequireParseId("01a1aec3-338d-4e20-5da1-6f179e570654"),
+		intentId:  server.RequireParseId("01a10000-0000-4000-8000-000000000002"),
 		signature: "SyntheticSignature1111111111111111111111111111111111111111111111111111111111111111111",
 		intent: &model.CryptoPaymentIntent{
-			IntentId:                 server.RequireParseId("01a1aec3-338d-4e20-5da1-6f179e570654"),
+			IntentId:                 server.RequireParseId("01a10000-0000-4000-8000-000000000002"),
 			StatusTokenHash:          []byte("synthetic-status-token-hash"),
 			Asset:                    model.CryptoAssetUsdcSolana,
 			Delivery:                 model.CryptoDeliveryAccount,
@@ -46,7 +47,7 @@ func cryptoUsdcCreditTestFacts() *cryptoUsdcCreditFacts {
 			Email:                    "buyer@synthetic.example",
 			Address:                  solanaPaymentRecipient(),
 			SolanaReference:          &reference,
-			AmountAtomic:             4_005_505,
+			AmountAtomic:             4_001_234,
 			RateUsd:                  1,
 			QuotedAt:                 cryptoUsdcCreditTestQuotedAt,
 			ExpiresAt:                cryptoUsdcCreditTestQuotedAt.Add(time.Hour),
@@ -56,14 +57,14 @@ func cryptoUsdcCreditTestFacts() *cryptoUsdcCreditFacts {
 		solanaIntent: &model.SolanaPaymentIntent{
 			PaymentReference:  reference,
 			NetworkId:         networkId,
-			ExpectedAmountUsd: 4.005505,
+			ExpectedAmountUsd: 4.001234,
 			SubscriptionPlan:  model.SolanaPlanYearly,
 			CreatedAt:         cryptoUsdcCreditTestQuotedAt,
 		},
 		payment: &model.UnfulfilledSolanaPayment{
 			TxSignature:         "SyntheticSignature1111111111111111111111111111111111111111111111111111111111111111111",
 			Reason:              model.SolanaUnfulfilledReasonNoIntent,
-			TokenAmountUsd:      4.093109,
+			TokenAmountUsd:      4.056789,
 			ReferenceCandidates: []string{sender, solanaPaymentRecipient()},
 			TransactionTime:     &sentAt,
 			SenderAccount:       &sender,
@@ -84,12 +85,12 @@ func TestCryptoUsdcCreditDecisionCreditsAnOverpaidMemolessPayment(t *testing.T) 
 	connect.AssertEqual(t, len(plan.Refusals), 0)
 	connect.AssertEqual(t, plan.Late, false)
 	connect.AssertEqual(t, plan.UsdNanoCents, model.UsdToNanoCents(4))
-	connect.AssertEqual(t, plan.OverQuoteAtomic, int64(87_604))
+	connect.AssertEqual(t, plan.OverQuoteAtomic, int64(55_555))
 	connect.AssertEqual(t, plan.SentBeforeInvoice, false)
 	connect.AssertEqual(t, regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(plan.Digest), true)
-	connect.AssertEqual(t, plan.Invoice.AmountAtomic, int64(4_005_505))
+	connect.AssertEqual(t, plan.Invoice.AmountAtomic, int64(4_001_234))
 	connect.AssertEqual(t, plan.Invoice.NetworkExists, true)
-	connect.AssertEqual(t, plan.Payment.AmountAtomic, int64(4_093_109))
+	connect.AssertEqual(t, plan.Payment.AmountAtomic, int64(4_056_789))
 	connect.AssertEqual(t, plan.Payment.PaidAt(), *cryptoUsdcCreditTestFacts().payment.TransactionTime)
 	connect.AssertEqual(t, len(plan.Payment.TiedNetworkIds), 0)
 	// the commit credits the invoice the plan read
@@ -101,10 +102,10 @@ func TestCryptoUsdcCreditDecisionCreditsAnOverpaidMemolessPayment(t *testing.T) 
 // on-chain time, or at its record time when the webhook carried none.
 func TestCryptoUsdcCreditUsdIsTheWebhooksRule(t *testing.T) {
 	intent := cryptoUsdcCreditTestFacts().intent
-	usd, late := cryptoUsdcCreditUsd(intent, 4.093109, intent.ExpiresAt)
+	usd, late := cryptoUsdcCreditUsd(intent, 4.056789, intent.ExpiresAt)
 	connect.AssertEqual(t, late, false)
 	connect.AssertEqual(t, usd, intent.PriceUsdNanoCents)
-	usd, late = cryptoUsdcCreditUsd(intent, 4.093109, intent.ExpiresAt.Add(time.Second))
+	usd, late = cryptoUsdcCreditUsd(intent, 4.056789, intent.ExpiresAt.Add(time.Second))
 	connect.AssertEqual(t, late, true)
 	connect.AssertEqual(t, usd, intent.PriceUsdNanoCents)
 	usd, late = cryptoUsdcCreditUsd(intent, 3.5, intent.ExpiresAt.Add(time.Second))
@@ -144,7 +145,7 @@ func TestCryptoUsdcCreditUsdIsTheWebhooksRule(t *testing.T) {
 
 	// exactly the quote is not under it
 	facts = cryptoUsdcCreditTestFacts()
-	facts.payment.TokenAmountUsd = 4.005505
+	facts.payment.TokenAmountUsd = 4.001234
 	plan = cryptoDecideUsdcCredit(facts, cryptoUsdcCreditTestNow)
 	connect.AssertEqual(t, plan.State, CryptoUsdcCreditStateCredit)
 	connect.AssertEqual(t, plan.OverQuoteAtomic, int64(0))
@@ -153,7 +154,7 @@ func TestCryptoUsdcCreditUsdIsTheWebhooksRule(t *testing.T) {
 // Every refusal the owner listed, and the credit's own preconditions: each
 // refuses with its reason and no digest.
 func TestCryptoUsdcCreditDecisionRefusals(t *testing.T) {
-	otherNetworkId := server.RequireParseId("01a1aebf-0000-4000-8000-000000000001")
+	otherNetworkId := server.RequireParseId("01a10000-0000-4000-8000-000000000003")
 	otherSignature := "OtherSignature1111111111111111111111111111111111111111111111111111111111111111111111"
 	cases := []struct {
 		name    string
@@ -171,13 +172,13 @@ func TestCryptoUsdcCreditDecisionRefusals(t *testing.T) {
 			creditedAt := cryptoUsdcCreditTestQuotedAt.Add(time.Minute)
 			facts.intent.CreditedAt = &creditedAt
 			facts.solanaIntent.TxSignature = &otherSignature
-		}, "the invoice is already credited (2026-11-07T05:28:20Z)"},
+		}, "the invoice is already credited (2026-11-02T10:01:00Z)"},
 		{"the invoice is credited by this payment", func(facts *cryptoUsdcCreditFacts) {
 			creditedAt := cryptoUsdcCreditTestQuotedAt.Add(time.Minute)
 			facts.intent.CreditedAt = &creditedAt
 			facts.solanaIntent.TxSignature = &facts.signature
 			facts.signatureCredits.IntentCount = 1
-		}, "already credited (2026-11-07T05:28:20Z), by this payment"},
+		}, "already credited (2026-11-02T10:01:00Z), by this payment"},
 		{"the invoice is void", func(facts *cryptoUsdcCreditFacts) {
 			voidedAt := cryptoUsdcCreditTestQuotedAt.Add(time.Minute)
 			facts.intent.VoidedAt = &voidedAt
@@ -213,16 +214,16 @@ func TestCryptoUsdcCreditDecisionRefusals(t *testing.T) {
 			facts.signatureCredits.BalanceCount = 1
 		}, "the signature is already credited: 1 balances were bought with it"},
 		{"the payment is one micro-USDC under the quote", func(facts *cryptoUsdcCreditFacts) {
-			facts.payment.TokenAmountUsd = 4.005504
-		}, "the payment of 4.005504 USDC is under the quote of 4.005505 USDC"},
+			facts.payment.TokenAmountUsd = 4.001233
+		}, "the payment of 4.001233 USDC is under the quote of 4.001234 USDC"},
 		{"the plain price without the suffix", func(facts *cryptoUsdcCreditFacts) {
 			facts.payment.TokenAmountUsd = 4
-		}, "is under the quote of 4.005505 USDC"},
+		}, "is under the quote of 4.001234 USDC"},
 		{"the record names another network", func(facts *cryptoUsdcCreditFacts) {
 			facts.payment.NetworkId = &otherNetworkId
 		}, "the payment's record ties it to network " + otherNetworkId.String() + ", not the invoice's network"},
 		{"the match note names another network", func(facts *cryptoUsdcCreditFacts) {
-			note := "memo-less: intent SomeReference (network " + strings.ToUpper(otherNetworkId.String()) + ", plan yearly, quoted 4.093109 USDC) was already paid by " + otherSignature
+			note := "memo-less: intent SomeReference (network " + strings.ToUpper(otherNetworkId.String()) + ", plan yearly, quoted 4.056789 USDC) was already paid by " + otherSignature
 			facts.payment.MatchNote = &note
 		}, "the payment's record ties it to network " + otherNetworkId.String() + ", not the invoice's network"},
 		{"a code invoice and a payment tied to a network", func(facts *cryptoUsdcCreditFacts) {
@@ -263,16 +264,16 @@ func TestCryptoUsdcCreditDecisionRefusals(t *testing.T) {
 			facts.networkExists = false
 		},
 		func(facts *cryptoUsdcCreditFacts) {
-			note := "memo-less: intent R (network " + facts.intent.NetworkId.String() + ", plan yearly, quoted 4.093109 USDC): sent at 2026-11-07T06:30:00Z, after the quote expired at 2026-11-07T06:27:20Z"
+			note := "memo-less: intent R (network " + facts.intent.NetworkId.String() + ", plan yearly, quoted 4.056789 USDC): sent at 2026-11-02T11:05:00Z, after the quote expired at 2026-11-02T11:00:00Z"
 			facts.payment.MatchNote = &note
 			facts.payment.NetworkId = facts.intent.NetworkId
 		},
 		func(facts *cryptoUsdcCreditFacts) {
-			note := "memo-less: intent R (network 00000000-0000-0000-0000-000000000000, plan data_1tib, quoted 4.093109 USDC) has no network"
+			note := "memo-less: intent R (network 00000000-0000-0000-0000-000000000000, plan data_1tib, quoted 4.056789 USDC) has no network"
 			facts.payment.MatchNote = &note
 		},
 		func(facts *cryptoUsdcCreditFacts) {
-			note := "memo-less: intent R (network (unlinked), plan yearly, quoted 4.093109 USDC) was already paid by S"
+			note := "memo-less: intent R (network (unlinked), plan yearly, quoted 4.056789 USDC) was already paid by S"
 			facts.payment.MatchNote = &note
 		},
 	} {
@@ -294,26 +295,26 @@ func TestCryptoUsdcCreditDigest(t *testing.T) {
 	lines := facts.digestLines(plan.UsdNanoCents, plan.Late)
 	connect.AssertEqual(t, strings.Join(lines, "\n"), strings.Join([]string{
 		"urnetwork crypto credit-usdc v1",
-		"invoice 01a1aec3-338d-4e20-5da1-6f179e570654",
+		"invoice 01a10000-0000-4000-8000-000000000002",
 		"asset usdc_solana",
 		"delivery account",
-		"network 01a1aebf-f4a5-9b31-e011-df52b3850ae7",
+		"network 01a10000-0000-4000-8000-000000000001",
 		`item "yearly"`,
 		`tier "regional"`,
 		"price_nano_cents 4000000000",
-		"quote_atomic 4005505",
-		"quoted_at 2026-11-07T05:27:20Z",
-		"expires_at 2026-11-07T06:27:20Z",
-		"create_time 2026-11-07T05:27:20Z",
+		"quote_atomic 4001234",
+		"quoted_at 2026-11-02T10:00:00Z",
+		"expires_at 2026-11-02T11:00:00Z",
+		"create_time 2026-11-02T10:00:00Z",
 		`solana_reference "SyntheticReference1111111111111111111111111"`,
 		`payment "SyntheticSignature1111111111111111111111111111111111111111111111111111111111111111111"`,
 		`reason "no_intent"`,
-		"amount_atomic 4093109",
-		"transaction_time 2026-11-07T05:59:29Z",
-		"record_time 2026-11-07T05:59:31Z",
+		"amount_atomic 4056789",
+		"transaction_time 2026-11-02T10:30:00Z",
+		"record_time 2026-11-02T10:30:02Z",
 		"payment_network none",
 		"payment_reference none",
-		`match_note "memo-less: no intent was quoted 4.093109 USDC"`,
+		`match_note "memo-less: no intent was quoted 4.056789 USDC"`,
 		"credit_nano_cents 4000000000 late false",
 	}, "\n"))
 	connect.AssertEqual(t, plan.Digest, cryptoUsdcCreditDigest(lines))
@@ -331,7 +332,7 @@ func TestCryptoUsdcCreditDigest(t *testing.T) {
 		"item":  func(facts *cryptoUsdcCreditFacts) { facts.intent.Item = model.SolanaPlanYearlyOnboarding },
 		"tier":  func(facts *cryptoUsdcCreditFacts) { facts.intent.Tier = "standard" },
 		"price": func(facts *cryptoUsdcCreditFacts) { facts.intent.PriceUsdNanoCents = model.UsdToNanoCents(3.99) },
-		"quote": func(facts *cryptoUsdcCreditFacts) { facts.intent.AmountAtomic = 4_005_506 },
+		"quote": func(facts *cryptoUsdcCreditFacts) { facts.intent.AmountAtomic = 4_001_235 },
 		"quoted_at": func(facts *cryptoUsdcCreditFacts) {
 			facts.intent.QuotedAt = facts.intent.QuotedAt.Add(time.Microsecond)
 		},
@@ -349,7 +350,7 @@ func TestCryptoUsdcCreditDigest(t *testing.T) {
 			facts.signature = "AnotherSignature"
 			facts.payment.TxSignature = facts.signature
 		},
-		"amount": func(facts *cryptoUsdcCreditFacts) { facts.payment.TokenAmountUsd = 4.09311 },
+		"amount": func(facts *cryptoUsdcCreditFacts) { facts.payment.TokenAmountUsd = 4.05679 },
 		"transaction_time": func(facts *cryptoUsdcCreditFacts) {
 			sentAt := facts.payment.TransactionTime.Add(time.Second)
 			facts.payment.TransactionTime = &sentAt
@@ -410,5 +411,5 @@ func TestSolanaMatchNoteNetworkIds(t *testing.T) {
 	note := "memo-less: intent R1 (network " + a.String() + ", plan yearly) and intent R2 (network " + strings.ToUpper(b.String()) +
 		", plan yearly) and again (network " + a.String() + ") and (network 00000000-0000-0000-0000-000000000000) and (network (unlinked))"
 	connect.AssertEqual(t, model.SolanaMatchNoteNetworkIds(note), []server.Id{a, b})
-	connect.AssertEqual(t, model.SolanaMatchNoteNetworkIds("memo-less: no intent was quoted 4.093109 USDC"), []server.Id{})
+	connect.AssertEqual(t, model.SolanaMatchNoteNetworkIds("memo-less: no intent was quoted 4.056789 USDC"), []server.Id{})
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,8 +81,7 @@ func postClientVerdict(
 	return w
 }
 
-// Fails closed. Without a session there is no reporter network, and a verdict
-// with no reporter is a verdict that cannot be counted or capped.
+// Fails closed: without a session there is no reporter network.
 func TestProviderClientVerdictRejectsUnauthenticated(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		exitClientId := server.NewId()
@@ -98,56 +98,6 @@ func TestProviderClientVerdictRejectsUnauthenticated(t *testing.T) {
 		)
 		if len(verdicts) != 0 {
 			t.Fatalf("stored %d verdicts from an unauthenticated request, want 0", len(verdicts))
-		}
-	})
-}
-
-// THE REPORTER IS THE SESSION. Two sessions posting a byte-identical body must
-// store two different reporter networks -- and a body that tries to name its
-// own reporter never gets in at all.
-//
-// The second half is a deviation worth being explicit about: because the args
-// type decodes strictly, a body carrying reporter_network_id is REJECTED with a
-// 400 rather than silently ignored. Either way it can never be honoured, and a
-// loud rejection beats a client that believes it is choosing its own reporter
-// id and is quietly overruled.
-func TestProviderClientVerdictReporterComesFromTheSession(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := context.Background()
-		exitClientId := server.NewId()
-		reporterA := newVerdictReporter(ctx)
-		reporterB := newVerdictReporter(ctx)
-		liar := server.NewId()
-
-		if w := postClientVerdict(t, reporterA, validClientVerdictBody(exitClientId)); w.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
-		}
-		if w := postClientVerdict(t, reporterB, validClientVerdictBody(exitClientId)); w.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
-		}
-
-		// a body naming another network, posted by reporterA
-		lying := validClientVerdictBody(exitClientId)
-		lying["reporter_network_id"] = liar.String()
-		if w := postClientVerdict(t, reporterA, lying); w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400 for a body naming its own reporter_network_id", w.Code)
-		}
-
-		verdicts := model.GetProviderClientVerdictsInWindow(ctx, exitClientId, server.NowUtc())
-		reporters := []server.Id{}
-		for _, verdict := range verdicts {
-			reporters = append(reporters, verdict.ReporterNetworkId)
-		}
-		if len(reporters) != 2 {
-			t.Fatalf("stored %d verdicts, want 2 (the lying body must not have been stored)", len(reporters))
-		}
-		if !slices.Contains(reporters, reporterA.networkId) ||
-			!slices.Contains(reporters, reporterB.networkId) {
-			t.Fatalf("reporters = %v, want exactly the two session networks %s and %s",
-				reporters, reporterA.networkId, reporterB.networkId)
-		}
-		if slices.Contains(reporters, liar) {
-			t.Fatalf("reporters = %v: the body's reporter_network_id was honoured", reporters)
 		}
 	})
 }
@@ -239,7 +189,9 @@ func TestProviderClientVerdictRejectsBadBodies(t *testing.T) {
 	})
 }
 
-func TestProviderClientVerdictStoresValidReport(t *testing.T) {
+// A valid report is answered as before, 200 with an empty result, and stores
+// nothing. A body that names its reporter is refused, as before.
+func TestProviderClientVerdictAcceptsAValidReportWithoutStoringIt(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		exitClientId := server.NewId()
@@ -249,30 +201,18 @@ func TestProviderClientVerdictStoresValidReport(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
 		}
+		if body := strings.TrimSpace(w.Body.String()); body != "{}" {
+			t.Fatalf("body = %q, want an empty result", body)
+		}
 
-		verdicts := model.GetProviderClientVerdictsInWindow(ctx, exitClientId, server.NowUtc())
-		if len(verdicts) != 1 {
-			t.Fatalf("stored %d verdicts, want 1", len(verdicts))
+		named := validClientVerdictBody(exitClientId)
+		named["reporter_network_id"] = server.NewId().String()
+		if w := postClientVerdict(t, reporter, named); w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400 for a body naming its own reporter_network_id", w.Code)
 		}
-		verdict := verdicts[0]
-		if verdict.ReporterNetworkId != reporter.networkId {
-			t.Fatalf(
-				"reporter = %s, want the session network %s",
-				verdict.ReporterNetworkId,
-				reporter.networkId,
-			)
-		}
-		if verdict.Reason != model.ProviderClientVerdictReasonNoReceiveAck {
-			t.Fatalf("reason = %q", verdict.Reason)
-		}
-		if verdict.SendAckCount != 64 || verdict.SendAckBytes != 8192 {
-			t.Fatalf("send acks = %d/%dB", verdict.SendAckCount, verdict.SendAckBytes)
-		}
-		if verdict.ReceiveAckCount != 0 || verdict.ReceiveAckBytes != 0 {
-			t.Fatalf("receive acks = %d/%dB", verdict.ReceiveAckCount, verdict.ReceiveAckBytes)
-		}
-		if verdict.WindowSeconds != 30 {
-			t.Fatalf("window seconds = %d", verdict.WindowSeconds)
+
+		if verdicts := model.GetProviderClientVerdictsInWindow(ctx, exitClientId, server.NowUtc()); len(verdicts) != 0 {
+			t.Fatalf("stored %d verdicts, want none", len(verdicts))
 		}
 	})
 }
@@ -303,14 +243,15 @@ func testing_connectProbeableProvider(
 	})
 }
 
-// End to end: three distinct networks report a provider egress-dead and the
-// prober is offered that provider on its next poll -- and nothing else moves.
+// Reports of three networks leave the provider's next probe where it was.
+// Bringing it forward (model.ReprioritiseProviderEgressProbe) makes the prober
+// be offered that provider on its next poll -- and nothing else moves.
 //
 // The due cutoff here is the ENDPOINT's own arithmetic (providerEgressDueAge),
 // not a hand-picked one. model cannot import that constant, so this is the test
 // that fails if the reprioritise target and the due cutoff ever drift apart,
 // instead of the feature silently doing nothing.
-func TestProviderClientVerdictQuorumMakesTheProviderDue(t *testing.T) {
+func TestReprioritiseProviderEgressProbeMakesTheProviderDue(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		now := server.NowUtc()
@@ -355,27 +296,21 @@ func TestProviderClientVerdictQuorumMakesTheProviderDue(t *testing.T) {
 			)
 		}
 		if slices.Contains(due(), reported) {
-			t.Fatal("the provider was already due before any verdict")
+			t.Fatal("the provider was already due")
 		}
 
-		// two reporters are not a quorum
-		for range 2 {
+		for range model.ProviderClientVerdictQuorum {
 			w := postClientVerdict(t, newVerdictReporter(ctx), validClientVerdictBody(reported))
 			if w.Code != http.StatusOK {
 				t.Fatalf("status = %d: %s", w.Code, w.Body.String())
 			}
 		}
 		if slices.Contains(due(), reported) {
-			t.Fatal("two reporters made the provider due, want three")
+			t.Fatal("reports made the provider due")
 		}
 
-		w := postClientVerdict(t, newVerdictReporter(ctx), validClientVerdictBody(reported))
-		if w.Code != http.StatusOK {
-			t.Fatalf("status = %d: %s", w.Code, w.Body.String())
-		}
-
-		if !slices.Contains(due(), reported) {
-			t.Fatal("a met quorum did not make the provider due for probing")
+		if !model.ReprioritiseProviderEgressProbe(ctx, reported, server.NowUtc()) || !slices.Contains(due(), reported) {
+			t.Fatal("a probe brought forward did not make the provider due")
 		}
 		// the effect is scoped to the reported provider
 		if slices.Contains(due(), quiet) {
@@ -392,8 +327,8 @@ func TestProviderClientVerdictQuorumMakesTheProviderDue(t *testing.T) {
 		}
 
 		// AND NOTHING IN THE SELECTION PATH MOVED. The location still resolves,
-		// with the same location id, country and verdict -- a met quorum
-		// schedules a probe and does not demote, exclude or rescore anything.
+		// with the same location id, country and verdict -- a probe brought
+		// forward does not demote, exclude or rescore anything.
 		// (Nothing in selection reads observed_at at all; the freshness lookup
 		// below is the closest thing to it that exists.)
 		fresh := model.GetFreshProviderEgressLocation(ctx, reported, model.ProviderEgressLocationMaxAge)
@@ -407,18 +342,16 @@ func TestProviderClientVerdictQuorumMakesTheProviderDue(t *testing.T) {
 			t.Fatalf("country code = %q, want us", fresh.CountryCode)
 		}
 		if fresh.Verdict != "verified" {
-			t.Fatalf("verdict = %q, want verified: a client verdict must not touch the probe verdict", fresh.Verdict)
+			t.Fatalf("verdict = %q, want verified: a probe brought forward must not touch the probe verdict", fresh.Verdict)
 		}
 	})
 }
 
-// The quorum brings the next probe forward; it does not override the attempt
-// backoff. A provider the prober tried minutes ago stays deferred, so the most
-// a quorum can buy -- honest or manufactured -- is one probe per provider per
-// ProviderEgressProbeAttemptBackoff. That bound is what keeps the cost of
-// griefing at one probe, and it is why the test above deliberately has no
-// attempt row.
-func TestProviderClientVerdictQuorumDoesNotOverrideTheAttemptBackoff(t *testing.T) {
+// A probe brought forward does not override the attempt backoff. A provider
+// the prober tried minutes ago stays deferred, so the most it can buy is one
+// probe per provider per ProviderEgressProbeAttemptBackoff. It is why the test
+// above deliberately has no attempt row.
+func TestReprioritiseProviderEgressProbeKeepsTheAttemptBackoff(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		now := server.NowUtc()
@@ -447,11 +380,8 @@ func TestProviderClientVerdictQuorumDoesNotOverrideTheAttemptBackoff(t *testing.
 			AttemptAt: now.Add(-5 * time.Minute),
 		})
 
-		for range model.ProviderClientVerdictQuorum {
-			w := postClientVerdict(t, newVerdictReporter(ctx), validClientVerdictBody(clientId))
-			if w.Code != http.StatusOK {
-				t.Fatalf("status = %d: %s", w.Code, w.Body.String())
-			}
+		if !model.ReprioritiseProviderEgressProbe(ctx, clientId, now) {
+			t.Fatal("the probe was not brought forward")
 		}
 
 		due := model.GetProviderEgressLocationDue(
@@ -461,7 +391,7 @@ func TestProviderClientVerdictQuorumDoesNotOverrideTheAttemptBackoff(t *testing.
 			100,
 		)
 		if slices.Contains(due, clientId) {
-			t.Fatal("a met quorum overrode the probe attempt backoff")
+			t.Fatal("a probe brought forward overrode the probe attempt backoff")
 		}
 	})
 }
