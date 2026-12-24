@@ -479,8 +479,8 @@ func (self *userFind4Journey) searchWithoutHolder(ctx context.Context, t testing
 	if text != want || len(notices) != 1 || !strings.HasSuffix(notices[0], ": this device can't reach its store.") {
 		t.Fatalf("with the NAS away the phone's rg printed %q and said %q, wanted %q", text, notices, want)
 	}
-	if found := docs.searched(t, shown[1]); !slices.Contains(found.paths, userFindLaunchPath) {
-		t.Fatalf("with the NAS away the phone's search found %q", found.paths)
+	if found := docs.searched(t, shown[1]); !slices.Contains(found.paths, userFindLaunchPath) || !found.result.Status.StoreAway {
+		t.Fatalf("with the NAS away the phone's search found %q and said %+v", found.paths, found.result.Status)
 	}
 	self.Nas.Start(ctx, t)
 	self.awaitOnline(ctx, t, self.docs)
