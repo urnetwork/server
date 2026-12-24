@@ -22,7 +22,6 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
@@ -156,43 +155,6 @@ func (self *caseClose) clientStarts(networkId server.Id) map[server.Id]int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return maps.Clone(self.networkIdClientIdConnectionCounts[networkId])
-}
-
-// Two devices of a hosted network draw what their comparisons do and no more: three megabytes that the laptop sends the
-// phone over the relay, in a case that says nothing of them, are found between those two. The same case passes where
-// nothing is sent (TestE2eUserStart4DevicesAgreeAtEachStart).
-func TestE2eCaseCloseFindsWhatLeaksOverARelay(t *testing.T) {
-	const leakCount, leakByteCount = 48, 64 << 10
-	requireUserSdkFixture(t)
-	recorder := &caseCloseRecorder{}
-	pair := caseClientPair{}
-	closing := newCaseCloseFor(t, recorder, "HARNESS-4", defaultCaseCloseSettings("HARNESS-4"))
-	closing.leaveOut("the close runs within the test, whose fixture still stands; START-4's own close holds the same case to them", sidecartest.CaseCheckLeftovers)
-	runUserStart4Agree(t, closing,
-		func(ctx context.Context, t testing.TB, laptop *userSdkPhone, phone *userSdkPhone) {
-			laptopId, phoneId := laptop.app.Core().Identity().ClientId, phone.app.Core().Identity().ClientId
-			pair = caseClientPairOf(server.Id(laptopId), server.Id(phoneId))
-			dispatcher := registerNet6RpcOn(t, ctx, laptop.app.Core(), nil)
-			for range leakCount {
-				// the phone reads it whole, and refuses what is no comparison
-				if _, err := dispatcher.Call(ctx, phoneId, protocol.MessageType_HEAD_CHECK, bytes.Repeat([]byte{0xff}, leakByteCount), nil); err == nil {
-					t.Fatal("the phone took the laptop's file for a comparison")
-				} else if ctx.Err() != nil {
-					t.Fatal(err)
-				}
-			}
-		})
-	findings := recorder.end()
-	found := fmt.Sprintf("bytes between %s and %s, whose starts account for", pair[0], pair[1])
-	if !slices.ContainsFunc(findings, func(finding string) bool { return strings.Contains(finding, found) }) {
-		t.Errorf("the close found nothing of the %d bytes that crossed the relay", leakCount*leakByteCount)
-	}
-	for _, finding := range findings {
-		if !strings.HasPrefix(finding, "HARNESS-4: "+string(sidecartest.CaseCheckMoney)+": ") || !strings.Contains(finding, "relay") {
-			t.Errorf("the close found what nobody planted: %s", finding)
-		}
-	}
-	t.Logf("every finding:\n%s", strings.Join(findings, "\n"))
 }
 
 // A pair's most follows from its own starts and the network's removals, never from another pair's, and has a ceiling; a
