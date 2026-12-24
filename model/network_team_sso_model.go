@@ -24,8 +24,8 @@ package model
 // once its sessions end: whoever calls, requiring is refused until that person
 // has signed in through the IdP too. Anybody else has a network of its own to
 // link from. While the rule stands the team's last verified domain is not
-// removed, Owners and Admins hear on the first day its record is missing, and
-// the one Owner who has signed in through the IdP is kept
+// removed, Owners and Admins hear on the first day its record is missing, or
+// when only such domains are left to the rule, and the one Owner who has signed in through the IdP is kept
 // (LastNetworkOwnerInTx, GetLastOwnerTeam).
 //
 // An IdP sign-in bounds a membership by its reauth_deadline, which only the next
@@ -229,6 +229,8 @@ func setNetworkSsoRequiredInTx(clientSession *session.ClientSession, tx server.P
 		Action:     change,
 		Via:        securityNoticeVia(ctx),
 	})
+	// a rule set on failing domains alone ends with them within days
+	oweSsoRouteFailingInTx(ctx, tx, networkId, now)
 	return &NetworkSsoRequiredResult{SsoRequired: required, Changed: true}
 }
 
