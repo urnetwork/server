@@ -702,7 +702,7 @@ func TestE2eUserTier17(t *testing.T) {
 				"Ben's laptop": ben.Devices()[0].Sidecar(), "Cleo's laptop": cleo.Devices()[0].Sidecar(), "Dee's laptop": deeDevices[0].Sidecar(),
 			}),
 			statements: []string{
-				"sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create(directory) by laptop", "repo_create by laptop",
+				"repo_create(directory) by laptop", "sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create by laptop",
 				"repo_grant by laptop", "member_admit by laptop", "sidecar_admit by laptop", "member_admit by laptop",
 				"sidecar_admit by laptop", "member_admit by laptop", "sidecar_admit by laptop",
 			},

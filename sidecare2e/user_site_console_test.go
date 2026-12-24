@@ -809,7 +809,7 @@ func (self *site5Team) shareArchive(ctx context.Context, t testing.TB, readers .
 	if err != nil {
 		t.Fatal(err)
 	}
-	archive := &site5Archive{userSite5Archive: writeUserSite5Archive(ctx, t, self.cleo.phone, evs, self.cleo.MemberId), shares: map[sidecar.Id]*bridge.AuthPin{}}
+	archive := &site5Archive{userSite5Archive: writeUserSite5Archive(ctx, t, self.cleo.phone, evs, self.cleo.MemberId, self.RecordId()), shares: map[sidecar.Id]*bridge.AuthPin{}}
 	for _, reader := range readers {
 		share, err := self.FileStatement(ctx, self.cleo.phone, bridge.SignedType_SIGNED_EVS_SHARE, &protocol.EvsShare{RepoId: archive.vault.RepoId().Bytes(), Subject: reader.Bytes()})
 		if err != nil {
@@ -1068,7 +1068,8 @@ type userSite5Archive struct {
 
 // Cleo commits one normal Record entry. Her authenticated stream read
 // identifies its signed EVS placement before the page receives the share.
-func writeUserSite5Archive(ctx context.Context, t testing.TB, cleo *sidecart3.T3Device, evs *sidecar.EvsClient, memberId sidecar.Id) userSite5Archive {
+func writeUserSite5Archive(ctx context.Context, t testing.TB, cleo *sidecart3.T3Device, evs *sidecar.EvsClient, memberId sidecar.Id,
+	teamRecordId sidecar.Id) userSite5Archive {
 	t.Helper()
 	vault, err := evs.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
 		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true,
@@ -1103,16 +1104,21 @@ func writeUserSite5Archive(ctx context.Context, t testing.TB, cleo *sidecart3.T3
 	if err != nil {
 		t.Fatalf("append Cleo's signed vault context: %v", err)
 	}
-	if len(refs) != 1 {
-		t.Fatalf("Cleo's context produced %d refs, wanted one vault ref", len(refs))
+	// Her vault's own entry, the Team record's line of it, and the copy an author who only deposits there keeps (§16.8).
+	if len(refs) != 3 {
+		t.Fatalf("Cleo's context produced %d refs, wanted her vault's, the Team record's and her copy's", len(refs))
+	}
+	logIds := []sidecar.Id{}
+	for _, ref := range refs {
+		if ref == nil || ref.Spooled {
+			t.Fatal("Cleo's context lacked an immediately signed record ref")
+		}
+		logIds = append(logIds, ref.LogId)
+	}
+	if wanted := []sidecar.Id{vault.RepoId(), teamRecordId, vault.RepoId()}; !slices.Equal(logIds, wanted) {
+		t.Fatalf("Cleo's context routed to %s, wanted %s", logIds, wanted)
 	}
 	ref := refs[0]
-	if ref == nil || ref.Spooled {
-		t.Fatal("Cleo's context lacked an immediately signed record ref")
-	}
-	if ref.LogId != vault.RepoId() {
-		t.Fatalf("Cleo's context routed to %s, wanted vault %s", ref.LogId, vault.RepoId())
-	}
 	if err := record.Land(ctx, refs); err != nil {
 		t.Fatalf("publish Cleo's signed vault context: %v", err)
 	}
@@ -1121,23 +1127,40 @@ func writeUserSite5Archive(ctx context.Context, t testing.TB, cleo *sidecart3.T3
 	for _, stream := range streams {
 		defer stream.Close()
 	}
-	if err != nil || len(streams) != 1 || streams[0].More != 0 || streams[0].Behind != 0 ||
-		len(streams[0].Versions) != 1 || len(streams[0].Versions[0].Files) != 1 {
-		t.Fatalf("read the single signed file in Cleo's vault stream: %v", err)
+	if err != nil || len(streams) != 1 || streams[0].More != 0 || streams[0].Behind != 0 {
+		t.Fatalf("read the signed files in Cleo's vault stream: %v", err)
 	}
-	version := streams[0].Versions[0]
+	// The entry's file, beside the copy's.
+	var version *sidecar.EvsStreamVersion
+	var file *sidecar.EvsStreamFileRead
+	var encoded []byte
+	fileCount := 0
+	for _, each := range streams[0].Versions {
+		for _, held := range each.Files {
+			fileCount += 1
+			if held.Erased || held.Content == nil {
+				t.Fatal("Cleo's signed vault context did not have a readable EVS file")
+			}
+			contents, err := sidecar.RecordStreamBytes(held.Content)
+			if err != nil {
+				t.Fatalf("read Cleo's recorded entry: %v", err)
+			}
+			entry := &protocol.RecordEntry{}
+			if err := proto.Unmarshal(contents, entry); err != nil {
+				t.Fatal(err)
+			}
+			if sidecar.RecordLeafHash(entry.GetHeader().GetBody()) == ref.Leaf {
+				version, file, encoded = each, held, contents
+			}
+		}
+	}
+	if fileCount != 2 || file == nil {
+		t.Fatalf("Cleo's vault stream holds %d signed files, wanted her entry's and her copy's; hers is there: %t", fileCount, file != nil)
+	}
 	push := version.Statement.Statement.Push
 	pushId, err := sidecar.IdFromBytes(push.GetPushId())
 	if err != nil || push.GetGeneration() == 0 || !bytes.Equal(push.GetSignerSidecarId(), cleoId.Bytes()) {
 		t.Fatal("Cleo's verified archive push did not identify its writer and generation")
-	}
-	file := version.Files[0]
-	if file.Erased || file.Content == nil {
-		t.Fatal("Cleo's signed vault context did not have a readable EVS file")
-	}
-	encoded, err := sidecar.RecordStreamBytes(file.Content)
-	if err != nil {
-		t.Fatalf("read Cleo's recorded entry: %v", err)
 	}
 	stored := &protocol.RecordEntry{}
 	if proto.Unmarshal(encoded, stored) != nil ||

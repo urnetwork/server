@@ -133,10 +133,12 @@ func TestE2eUserLife5RolledBackLog(t *testing.T) {
 		// the vault Ben's phone makes by itself stands before the older log's end
 		awaitWorldMemberVault(ctx, t, ana.Follower(), benMember.MemberId)
 		older := current()
-		share()
+		sharedId := share()
 		held := current()
-		if held.GetVersion() != older.GetVersion()+2 {
-			t.Fatalf("Ana's repo and its grant took the log from %d to %d", older.GetVersion(), held.GetVersion())
+		// a config base may stand among them, which a device files on its own time; the close reads each statement
+		if held.GetVersion() < older.GetVersion()+2 || follower.State().Repo(sharedId) == nil {
+			t.Fatalf("Ben's phone holds Ana's repo and its grant after %d at %d: %t", older.GetVersion(), held.GetVersion(),
+				follower.State().Repo(sharedId) != nil)
 		}
 
 		// what answers Ben's phone holds the log as it was before both

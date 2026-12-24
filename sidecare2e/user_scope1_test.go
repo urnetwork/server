@@ -145,6 +145,8 @@ func TestE2eUserScope1(t *testing.T) {
 			openUserSdkAppOn(sidecar.DeviceSealPlatformIos), sdk.SidecarComponentEvs)
 		defer tablet.close(t)
 		userFindAdmitPhone(ctx, t, world.desk.device, tablet.app)
+		// what she acknowledges and connects there is kept in her vault, whose key her desk sends once the tablet stands
+		awaitNoticeRepoKey(ctx, t, "tablet", tablet.app.Core(), world.vaultId)
 		world.public.awaitPolicy(ctx, tablet.app.Core())
 		self := openUserScope1(ctx, t, world, team, tablet.app)
 		self.closeOpens()
