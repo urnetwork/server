@@ -28,9 +28,9 @@ NOT_QUALIFIED = "stack variant has not qualified for the schedule"
 # A test whose container must start with a kernel setting that nothing inside may change. It gets a shard of its own, since
 # the other tests want the usual setting.
 SYSCTLS = {"TestE2eUserNet7TunStrict": "net.ipv4.conf.all.rp_filter=1"}
-# These read the release's texts, or the module files and binaries it is built from, and call no service, so faults would
-# have nothing to cut: `full` runs them once, without.
-WITHOUT_FAULTS = frozenset(("TestE2eUserTee14", "TestE2eUserPick2Strings", "TestE2eUserMerge4"))
+# These read the release's texts and built pages, or the module files and binaries it is built from, and call no service,
+# so faults would have nothing to cut: `full` runs them once, without.
+WITHOUT_FAULTS = frozenset(("TestE2eUserTee14", "TestE2eUserPick2Strings", "TestE2eUserMerge4", "TestE2eUserFl10"))
 # The walls sidecar-e2e.sh puts around one shard.
 WALL_MINUTES = {"smoke": 60, "nightly": 90, "full": 240}
 # The suite's own tests run in groups, so that one that hangs costs no other group its result, each test within the time
