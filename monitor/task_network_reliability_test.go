@@ -86,6 +86,7 @@ func TestTaskNetworkReliabilityPlannedRebuildDoesNotWarn(t *testing.T) {
 	}{
 		{name: "daily rebuild", activeSeconds: 4500, marker: Row{"1525", "true"}},
 		{name: "due in the block the run began", activeSeconds: 4500, marker: Row{"1515", "true"}},
+		{name: "due in the block the run began, just before the next block", activeSeconds: 4559, marker: Row{"1515", "true"}},
 		{name: "at the allowance", activeSeconds: 10800, marker: Row{"1630", "true"}},
 		{name: "no heartbeat", marker: Row{"1525", "true"}},
 		{name: "no window yet", activeSeconds: 4500, marker: Row{"0", "false"}},
@@ -216,6 +217,7 @@ func TestTaskNetworkReliabilityMarkerNative(t *testing.T) {
 
 		model.UpdateNetworkReliabilityRunningCheckpointed(ctx, server.NowUtc())
 		blocks, trusted := read()
+		// the marker is the rebuilt window's end, so its age starts at zero
 		if blocks < 0 || 5 < blocks || !trusted {
 			t.Fatalf("after a rebuild: blocks=%d trusted=%t", blocks, trusted)
 		}

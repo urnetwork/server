@@ -16,10 +16,12 @@ const networkReliabilityTask = "UpdateNetworkReliabilities"
 // Reads the seven-day network window's marker (model.networkWindowLookbackIndex).
 // A missing marker, one of another classification version, or one the database
 // guard revoked is untrusted: the next run rebuilds the window whatever its age.
+// The age is counted as the server does it: a window ends after the current
+// block, so a run that begins in this block compares the next one with the marker.
 var networkReliabilityRebuildQuery = fmt.Sprintf(`
 	/* monitor_network_reliability_rebuild */
 	SELECT
-		coalesce(floor(extract(epoch FROM now())/%d)::bigint - w.last_recompute_block, 0)::bigint,
+		coalesce(floor(extract(epoch FROM now())/%d)::bigint + 1 - w.last_recompute_block, 0)::bigint,
 		coalesce(
 			w.degraded_classification_version = %d AND
 			w.degraded_classification_write_token IS NOT NULL,
