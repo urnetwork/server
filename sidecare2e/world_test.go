@@ -536,7 +536,7 @@ func NewWorld(t testing.TB, settings *WorldSettings) *World {
 		t:              t,
 		settings:       settings,
 		urnetworkEdge:  server.NewId(),
-		caseDeadline:   time.Now().Add(hostsSettings.CaseTimeout),
+		caseDeadline:   hostsSettings.caseDeadline(t),
 		statusClient:   &http.Client{Transport: &http.Transport{DisableKeepAlives: true}},
 		lbTransport:    &http.Transport{DisableCompression: true},
 		reportOutcomes: newWorldReportOutcomes(),

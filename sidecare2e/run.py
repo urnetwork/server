@@ -36,6 +36,9 @@ WALL_MINUTES = {"smoke": 60, "nightly": 90, "full": 240}
 # INTEGRATION.md 10.3 gives one.
 SUITE_GROUP_TESTS = 6
 SUITE_TEST_MINUTES = 10
+# What go test gives a user case past its bound (INTEGRATION.md 10.3, check 9), so that a case that waits for something
+# that never comes ends at its own bound and says what it waited for, where go test's limit only prints goroutines.
+LAST_WORDS_MINUTES = 2
 # Names the manifest of the binaries that answer for `go test` where the worker has no Go toolchain.
 PREBUILT_MANIFEST_ENV = "SIDECAR_E2E_PREBUILT"
 # linux/prctl.h: an orphan below this process gets it for a parent, not the container's first process.
@@ -213,7 +216,7 @@ def unique_json_object(pairs):
     return result
 
 
-def verify_events(log, package, required, qualification=None):
+def verify_events(log, package, required, qualification=None, bound_minutes=None):
     counts = defaultdict(Counter, {None: Counter()})
     for name in required:
         counts[name] = Counter()
@@ -287,6 +290,8 @@ def verify_events(log, package, required, qualification=None):
             if not ordered:
                 problems.append(f"{label} {action} out of order at line {line_number}")
             counts[name][action] += 1
+            if action == "pass" and name == required[0] and bound_minutes and event.get("Elapsed", 0) > 60 * bound_minutes:
+                problems.append(f"{name} took {event['Elapsed']:.0f} seconds, past its bound of {bound_minutes} minutes")
             if action in {"fail", "skip"} and name in last_words:
                 said = [*errors[name][:3], *details[name]] if name in errors else last_words[name]
                 problems.append(f"{name} {'failed' if action == 'fail' else 'skipped'}: {' | '.join(said)}")
@@ -366,7 +371,8 @@ def user_plan(options, go, module, users, qualified, base_seed):
                 if available:
                     prefix = f"user.{test.name}.{variant}.{seed}"
                     tags = ",".join(dict.fromkeys((*USER_BUILD_TAGS, NATIVE_BUILD_TAG, *qualified[qualifier])))
-                    phase.update(package_phase(go, module, "sidecare2e", [test.name], tags, minutes, prefix))
+                    phase.update(package_phase(go, module, "sidecare2e", [test.name], tags, minutes + LAST_WORDS_MINUTES, prefix))
+                    phase["minutes"] = minutes
                     phase["environment"] = {"SIDECAR_E2E_LEG": leg, "SIDECAR_E2E_VARIANT": variant,
                                             "SIDECAR_E2E_SEED": str(seed), "SIDECAR_E2E_CHAOS": "1" if faults else "0"}
                     if test.name in SYSCTLS:
@@ -484,7 +490,8 @@ def run_package(run_dir, phase, tips):
     qualification = None
     if "case" in phase:
         qualification = {key: phase[key] for key in ("case", "leg", "variant", "seed", "chaos")}
-    package_events, tests, problems, observed = verify_events(log, package, phase["required"], qualification)
+    package_events, tests, problems, observed = verify_events(log, package, phase["required"], qualification,
+                                                              phase.get("minutes") if "case" in phase else None)
     if result.returncode:
         problems.append(f"go test exited {result.returncode}")
     status = "fail" if problems else "pass"
