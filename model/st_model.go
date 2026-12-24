@@ -2006,23 +2006,11 @@ func GetStEpochClientReliability(ctx context.Context, startTime time.Time, endTi
 	return reliabilities
 }
 
-// StHeadBinding mirrors one on-chain head-binding registry entry
-// (WHITEPAPER §8.4/§11.4): a provider promoted to the head tier, keyed by its
-// client public key (ckey — the 32-byte Ed25519 key GetClientPublicKey
-// returns, the contract's `clientId`) and bound to a head-tier hotkey/uid.
-// `Active` is false once a HeadUnbound supersedes the bind. `UpdateBlock` is
-// the contract block of the last transition; it guards out-of-order replays.
-type StHeadBinding struct {
-	Ckey        [32]byte
-	Hotkey      [32]byte
-	Uid         uint64
-	Active      bool
-	UpdateBlock uint64
-	UpdateTime  time.Time
-}
-
 // UpsertStHeadBinding records a head-binding transition mirrored from a
-// HeadBound (active) or HeadUnbound (inactive) event. The sync task drives
+// HeadBound (active) or HeadUnbound (inactive) event of the earlier contract
+// with a head registry (WHITEPAPER §8.4/§11.4), keyed by the provider's client
+// public key (ckey, the contract's `clientId`). A network's head binding today
+// is a fleet binding (GetSnFleetBindingVersionsForNetwork). The sync task drives
 // these in block/log order; the update_block guard makes a conservative
 // re-scan idempotent — an older event never regresses a newer state, and a
 // same-block later log (applied last) wins.

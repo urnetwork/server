@@ -175,15 +175,16 @@ var snFleetAutoHoldersFn = func(ctx context.Context, deploymentKey model.StDeplo
 	return nil
 }
 
-// Whether the board prompts a network to claim: the same prompt the apps show. A
-// variable so tests needn't write a whole snapshot.
+// Whether the board prompts a network to claim: the same prompt the apps show, and none
+// once a binding is on record, which the board's snapshot can be older than. A variable so
+// tests needn't write a whole snapshot.
 var snFleetAutoClaimPromptFn = func(ctx context.Context, networkId server.Id) bool {
 	snapshot := snTopLatestSnapshot(ctx)
 	if snapshot == nil {
 		return false
 	}
 	row := model.GetSnTopNetworkRow(ctx, snapshot.SnapshotId, networkId)
-	return row != nil && row.ClaimPrompt
+	return row != nil && row.ClaimPrompt && !snHeadBoundState(ctx, networkId, snCurrentEpoch(ctx)).claimed()
 }
 
 // What a device's fresh prefix and measurement read. A variable so tests can supply

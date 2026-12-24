@@ -13,10 +13,12 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -664,8 +666,6 @@ func AccountEpochs(
 const SnHeadCutoff = 200
 
 const snHeadRankingTtl = 10 * time.Minute
-const snHeadMaxNetworkClients = 256
-const snHeadMaxChainBindingReads = 8
 
 type SnHeadError struct {
 	Message string `json:"message"`
@@ -692,6 +692,13 @@ type SnHeadError struct {
 // board has no snapshot to say. `ClaimPrompt` is the board's claim prompt
 // (measurable, inside the cutoff, not claimed yet), the one the Earnings
 // tile shows "Claim your spot" on.
+//
+// `BoundFromEpoch` is the first epoch of a binding on record that hasn't
+// started, while none counts yet. The network has registered already, and a
+// registration isn't refunded, so it is neither prompted nor eligible.
+//
+// `BindFromEpochs` is the first epochs POST /sn/head/binding takes for a new
+// binding: the next epoch, and the one after each binding of the network.
 type SnHeadResult struct {
 	Eligible            bool         `json:"eligible"`
 	Score               float64      `json:"score"`
@@ -703,6 +710,8 @@ type SnHeadResult struct {
 	NotMeasurableReason string       `json:"not_measurable_reason"`
 	ClaimPrompt         bool         `json:"claim_prompt"`
 	Bound               bool         `json:"bound"`
+	BoundFromEpoch      uint64       `json:"bound_from_epoch,omitempty"`
+	BindFromEpochs      []uint64     `json:"bind_from_epochs,omitempty"`
 	Hotkey              string       `json:"hotkey,omitempty"`
 	Uid                 uint64       `json:"uid"`
 	Rank                int          `json:"rank"`
@@ -718,10 +727,9 @@ type SnHeadResult struct {
 // hash evenly between the networks currently backing it, so a prefix shared
 // by k fleets is worth 1/k to each (split-adjusted breadth).
 type snHeadRanking struct {
-	scores      map[server.Id]float64
-	sorted      []float64 // descending
-	liveClients map[server.Id]map[server.Id]bool
-	computed    time.Time
+	scores   map[server.Id]float64
+	sorted   []float64 // descending
+	computed time.Time
 }
 
 func (self *snHeadRanking) rankOf(score float64) int {
@@ -801,16 +809,11 @@ func snComputeHeadRanking(ctx context.Context) *snHeadRanking {
 func snScoreHeadRanking(hashesByClient map[server.Id][]string, networkByClient map[server.Id]server.Id) *snHeadRanking {
 	claimants := map[string]map[server.Id]bool{}
 	networkHashes := map[server.Id]map[string]bool{}
-	liveClients := map[server.Id]map[server.Id]bool{}
 	for clientId, hashes := range hashesByClient {
 		networkId, ok := networkByClient[clientId]
 		if !ok || len(hashes) == 0 {
 			continue
 		}
-		if liveClients[networkId] == nil {
-			liveClients[networkId] = map[server.Id]bool{}
-		}
-		liveClients[networkId][clientId] = true
 		for _, egressHashHex := range hashes {
 			if claimants[egressHashHex] == nil {
 				claimants[egressHashHex] = map[server.Id]bool{}
@@ -834,10 +837,9 @@ func snScoreHeadRanking(hashesByClient map[server.Id][]string, networkByClient m
 	}
 	sort.Sort(sort.Reverse(sort.Float64Slice(sorted)))
 	return &snHeadRanking{
-		scores:      scores,
-		sorted:      sorted,
-		liveClients: liveClients,
-		computed:    server.NowUtc(),
+		scores:   scores,
+		sorted:   sorted,
+		computed: server.NowUtc(),
 	}
 }
 
@@ -845,59 +847,47 @@ type snHeadBound struct {
 	bound  bool
 	hotkey [32]byte
 	uid    uint64
+	// the first epoch of a binding on record that hasn't started, 0 without
+	// one and while the network is bound
+	fromEpoch uint64
 }
 
-// snHeadBoundState looks for an active head binding on any of the network's
-// clients: first the mirrored `bindHead` registry (one query), then — when
-// allowed — the coordinator's fleet bindings for a few clients, live-egress
-// clients first.
-func snHeadBoundState(ctx context.Context, networkId server.Id, allowChain bool, prefer map[server.Id]bool) snHeadBound {
-	clientIds := model.GetActiveNetworkClientIds(ctx, networkId, snHeadMaxNetworkClients)
-	if len(clientIds) == 0 {
-		return snHeadBound{}
-	}
-	ckeys := model.GetStContributingClientCkeys(ctx, clientIds)
-	ckeyList := make([][32]byte, 0, len(ckeys))
-	for _, ckey := range ckeys {
-		ckeyList = append(ckeyList, ckey)
-	}
+// Whether the network claimed a spot, now or from a later epoch.
+func (self snHeadBound) claimed() bool {
+	return self.bound || self.fromEpoch != 0
+}
+
+// snHeadBoundState is the first claimed fleet, by UID as on the board, that a
+// client of the network is a member of at the epoch, from the census of fleet
+// bindings; without one, the first later epoch it is a member of one at. The
+// read starts at the bindings, so the number of the network's clients doesn't
+// matter. A fleet whose UID the metagraph census has not read yet counts, as
+// on the claim card (snFleetAutoUidLost).
+func snHeadBoundState(ctx context.Context, networkId server.Id, epoch uint64) snHeadBound {
 	cfg := stConfig()
 	if cfg == nil || cfg.DeploymentKey() == "" {
 		return snHeadBound{}
 	}
-	for _, binding := range model.GetActiveStHeadBindingsForCkeys(ctx, cfg.DeploymentKey(), ckeyList) {
-		return snHeadBound{bound: true, hotkey: binding.Hotkey, uid: binding.Uid}
-	}
-	if !allowChain {
+	deploymentKey := cfg.DeploymentKey()
+	versions := model.GetSnFleetBindingVersionsForNetwork(ctx, deploymentKey, networkId)
+	if len(versions) == 0 {
 		return snHeadBound{}
 	}
-	_, client, state := snChainState(ctx)
-	if client == nil || state == nil {
-		return snHeadBound{}
-	}
-	ordered := make([]server.Id, 0, len(clientIds))
-	for _, clientId := range clientIds {
-		if prefer[clientId] {
-			ordered = append(ordered, clientId)
+	holders := snFleetAutoHoldersFn(ctx, deploymentKey)
+	fleetAt := func(epoch uint64) *model.SnClaimedFleet {
+		for _, fleet := range model.SnClaimedFleetsAt(versions, epoch, holders, nil).Fleets {
+			if fleet.UidHeld != model.SnUidHeldNo {
+				return fleet
+			}
 		}
+		return nil
 	}
-	for _, clientId := range clientIds {
-		if !prefer[clientId] {
-			ordered = append(ordered, clientId)
-		}
+	if fleet := fleetAt(epoch); fleet != nil {
+		return snHeadBound{bound: true, hotkey: fleet.Key.Hotkey, uid: uint64(fleet.Key.Uid)}
 	}
-	if snHeadMaxChainBindingReads < len(ordered) {
-		ordered = ordered[:snHeadMaxChainBindingReads]
-	}
-	callCtx, cancel := context.WithTimeout(ctx, snChainCallTimeout)
-	defer cancel()
-	for _, clientId := range ordered {
-		binding, err := client.BindingAt(callCtx, [16]byte(clientId), state.Epoch)
-		if err != nil {
-			break
-		}
-		if binding != nil && binding.Active {
-			return snHeadBound{bound: true, hotkey: binding.Hotkey, uid: uint64(binding.Uid)}
+	for _, start := range model.SnFleetBindingStarts(versions, epoch) {
+		if fleetAt(start) != nil {
+			return snHeadBound{fromEpoch: start}
 		}
 	}
 	return snHeadBound{}
@@ -937,12 +927,12 @@ func SnHead(clientSession *session.ClientSession) (*SnHeadResult, error) {
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
 	result := &SnHeadResult{
-		Cutoff: SnHeadCutoff,
-		Epoch:  snCurrentEpoch(ctx),
-		Source: "server",
+		Cutoff:         SnHeadCutoff,
+		Epoch:          snCurrentEpoch(ctx),
+		BindFromEpochs: snNetworkBindingStarts(ctx, networkId),
+		Source:         "server",
 	}
 	snHeadWithChainSettings(result, stConfig())
-	var prefer map[server.Id]bool
 	bound, fromSnapshot := snTopSafe(func() (snHeadBound, bool) {
 		return snTopHeadFromSnapshot(ctx, networkId, result)
 	})
@@ -956,17 +946,23 @@ func SnHead(clientSession *session.ClientSession) (*SnHeadResult, error) {
 			result.RankEstimate = ranking.rankOf(result.Score)
 			// measurability unknown: in the head, never eligible
 			result.InHead = 0 < result.Score && result.RankEstimate <= SnHeadCutoff
-			prefer = ranking.liveClients[networkId]
 		}
 	}
 	if !bound.bound {
-		bound = snHeadBoundState(ctx, networkId, true, prefer)
+		bound = snHeadBoundState(ctx, networkId, result.Epoch)
+	}
+	if bound.claimed() {
+		// the board's snapshot can be older than the binding
+		result.ClaimPrompt = false
 	}
 	if bound.bound {
 		result.Bound = true
 		result.Hotkey = snHotkeySs58(bound.hotkey)
 		result.Uid = bound.uid
 		result.Rank = result.RankEstimate
+	} else if bound.claimed() {
+		result.BoundFromEpoch = bound.fromEpoch
+		result.Eligible = false
 	}
 	return result, nil
 }
@@ -1106,6 +1102,73 @@ func SnFleetBindingFromJson(b *SnFleetBinding) (protocol.FleetBinding, error) {
 	return binding, binding.Validate()
 }
 
+// snFleetBindingStart is the epoch one client's next binding starts with: the
+// next epoch, or the one after the bindings the client has from there on
+// without a gap.
+func snFleetBindingStart(versions []*model.SnFleetBindingVersion, next uint64) uint64 {
+	versions = slices.SortedFunc(slices.Values(versions), func(a *model.SnFleetBindingVersion, b *model.SnFleetBindingVersion) int {
+		return cmp.Compare(a.ValidFromEpoch, b.ValidFromEpoch)
+	})
+	start := next
+	for _, version := range versions {
+		if !version.Cleaned && version.ValidFromEpoch <= start && start <= version.ValidToEpoch {
+			start = version.ValidToEpoch + 1
+		}
+	}
+	return start
+}
+
+// snFleetBindingStarts is the epochs one client's new binding may start with,
+// ascending: the next, the one after it once the next is too close to reach,
+// and the client's own snFleetBindingStart. The next stays among them while the
+// client has a binding, which may have been revoked a moment ago.
+func snFleetBindingStarts(state *StEpochState, versions []*model.SnFleetBindingVersion) []uint64 {
+	next := state.Epoch + 1
+	starts := []uint64{next, snFleetBindingStart(versions, next)}
+	if state.EpochStartBlock+state.TEpochBlocks < state.HeadBlock+snFleetAutoConfig.BindRunwayBlocks {
+		starts = append(starts, next+1)
+	}
+	slices.Sort(starts)
+	return slices.Compact(starts)
+}
+
+// snNetworkBindingStarts is the snFleetBindingStarts of the network's clients
+// together, nil while the current epoch isn't known.
+func snNetworkBindingStarts(ctx context.Context, networkId server.Id) []uint64 {
+	cfg, state := stConfig(), snFleetAutoEpochFn(ctx)
+	if cfg == nil || cfg.DeploymentKey() == "" || state == nil {
+		return nil
+	}
+	starts := snFleetBindingStarts(state, nil)
+	clientVersions := map[server.Id][]*model.SnFleetBindingVersion{}
+	for _, version := range model.GetSnFleetBindingVersionsForNetwork(ctx, cfg.DeploymentKey(), networkId) {
+		clientVersions[version.ClientId] = append(clientVersions[version.ClientId], version)
+	}
+	for _, versions := range clientVersions {
+		starts = append(starts, snFleetBindingStart(versions, state.Epoch+1))
+	}
+	slices.Sort(starts)
+	return slices.Compact(starts)
+}
+
+// snFleetBindingStartRefusal says why a client's binding can't start with the
+// epoch from, "" when it can. The coordinator takes any epoch after the current
+// one. An epoch number of another count, such as the chain's own, then makes a
+// binding that never counts, and no other can replace it before it is revoked.
+// Without a state the current epoch isn't known, and nothing is refused.
+func snFleetBindingStartRefusal(cfg *StConfig, state *StEpochState, versions []*model.SnFleetBindingVersion, from uint64, now time.Time) string {
+	if state == nil || slices.Contains(snFleetBindingStarts(state, versions), from) {
+		return ""
+	}
+	start := snFleetBindingStart(versions, state.Epoch+1)
+	startBlock := state.EpochStartBlock + (start-state.Epoch)*state.TEpochBlocks
+	startTime := now.Add(time.Duration(startBlock-min(startBlock, state.HeadBlock)) * snFleetAutoBlockTime(cfg))
+	return fmt.Sprintf(
+		"This binding starts with epoch %d. It has to start with epoch %d, which begins around %s UTC. Sign it again with %d as its first epoch.",
+		from, start, startTime.UTC().Format("Jan 2, 2006 15:04"), start,
+	)
+}
+
 // SnHeadBinding verifies and stores a device's consent for a fleet binding
 // and returns the calldata to submit. The server submits nothing on chain.
 func SnHeadBinding(
@@ -1164,6 +1227,10 @@ func SnHeadBinding(
 	}
 	if cfg == nil || cfg.DeploymentKey() == "" || binding.ChainID != cfg.ChainId || common.Address(binding.Coordinator) != cfg.ContractAddress {
 		return fail("Binding chain or coordinator does not match the active subnet deployment.")
+	}
+	versions := model.GetSnFleetBindingVersionsForClients(ctx, cfg.DeploymentKey(), []server.Id{clientId})
+	if refusal := snFleetBindingStartRefusal(cfg, snFleetAutoEpochFn(ctx), versions, binding.ValidFromEpoch, server.NowUtc()); refusal != "" {
+		return fail(refusal)
 	}
 	var hotkeySignature []byte
 	if strings.TrimSpace(args.HotkeySignature) != "" {
