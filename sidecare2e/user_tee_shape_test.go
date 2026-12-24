@@ -363,14 +363,44 @@ func (self userTeeEnclaveQuoter) Quote(_ context.Context, reportData [64]byte) (
 	return &sidecar.EnclaveGuestQuote{Provider: "tdx_guest", Evidence: quote.Evidence}, nil
 }
 
+// Has a device's own fetches of the CPU vendors' collateral reach the vendors' stand-ins. Call it before its first.
+func (self *userTeeEnclaves) reachVendors(t testing.TB, core *sidecar.Sidecar) {
+	t.Helper()
+	if err := core.InstallAttestCollateralEgressForTest(userTeeVendorRoute{net: self.net}, self.net.RootCAs()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Verifies fresh evidence of a measured room at one device, which says why it doesn't hold where an attach only refuses.
+func (self *userTeeEnclaves) verify(ctx context.Context, t testing.TB, device string, core *sidecar.Sidecar, room *userImportRoom, bootstrap []byte) *sidecar.EnclaveVerified {
+	t.Helper()
+	verifier, err := core.EnclaveVerifier()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce, err := verifier.Nonce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := room.room.booted.Evidence(ctx, nonce)
+	if err != nil {
+		t.Fatalf("the enclave's evidence: %v", err)
+	}
+	providerId := string(computeservice.ComputeProviderIdReference)
+	verified, err := verifier.Verify(ctx, &sidecar.EnclaveVerifyArgs{Approved: &protocol.EnclaveFields{Provider: providerId, EnclaveId: room.at().EnclaveId.Bytes()},
+		Provider: providerId, Bootstrap: bootstrap, Nonce: nonce, Answer: answer})
+	if err != nil {
+		t.Fatalf("%s verifies the enclave: %v", device, err)
+	}
+	return verified
+}
+
 // Puts the person's running enclave on one of the provider's machines, and waits until her phone reads it so.
 func (self *userTeeEnclaves) measure(ctx context.Context, t testing.TB, world *userImportRoomWorld, room *userImportRoom) {
 	t.Helper()
 	desk, phone, target := world.desk.core, world.phone.app.Core(), room.at()
 	for _, core := range []*sidecar.Sidecar{desk, phone} {
-		if err := core.InstallAttestCollateralEgressForTest(userTeeVendorRoute{net: self.net}, self.net.RootCAs()); err != nil {
-			t.Fatal(err)
-		}
+		self.reachVendors(t, core)
 	}
 	store, err := desk.EnclaveSettingsStore()
 	if err != nil {
@@ -392,24 +422,8 @@ func (self *userTeeEnclaves) measure(ctx context.Context, t testing.TB, world *u
 		t.Fatal(err)
 	}
 	room.room.booted.UseQuoterForTest(userTeeEnclaveQuoter{machine: machine})
-	verifier, err := desk.EnclaveVerifier()
-	if err != nil {
-		t.Fatal(err)
-	}
-	nonce, err := verifier.Nonce()
-	if err != nil {
-		t.Fatal(err)
-	}
-	answer, err := room.room.booted.Evidence(ctx, nonce)
-	if err != nil {
-		t.Fatalf("the enclave's evidence: %v", err)
-	}
 	providerId := string(computeservice.ComputeProviderIdReference)
-	verified, err := verifier.Verify(ctx, &sidecar.EnclaveVerifyArgs{Approved: &protocol.EnclaveFields{Provider: providerId, EnclaveId: target.EnclaveId.Bytes()},
-		Provider: providerId, Bootstrap: bootstrap, Nonce: nonce, Answer: answer})
-	if err != nil {
-		t.Fatalf("Dana's desk verifies the enclave: %v", err)
-	}
+	verified := self.verify(ctx, t, "Dana's desk", desk, room, bootstrap)
 	result, err := proto.MarshalOptions{Deterministic: true}.Marshal(verified.Result)
 	if err != nil {
 		t.Fatal(err)
