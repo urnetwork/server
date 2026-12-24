@@ -30,10 +30,15 @@ func readHome4Storage(ctx context.Context, native *userVariantNative) (*sidecar.
 	return reply.Storage, nil
 }
 
+// How long a device takes to go on with storage of its own once the network's went back to another: the redial of a
+// holder that was away, then two looks at what became of it, 30 and 60 seconds apart (HolderRetryInterval, doubling),
+// and the new storage's start.
+const home4Leaves = home3Redial + 120*time.Second
+
 // Waits until native stands on an island of its own, which no other device holds.
 func awaitHome4Own(ctx context.Context, t testing.TB, native *userVariantNative) {
 	t.Helper()
-	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the "+native.Name+" to go on with storage of its own", func(ctx context.Context) (bool, error) {
+	awaitPassiveVaultWithinT3(t, ctx, home4Leaves, "the "+native.Name+" to go on with storage of its own", func(ctx context.Context) (bool, error) {
 		state, err := readHome4Storage(ctx, native)
 		return err == nil && state != nil && state.Mode == string(sidecar.StorageModeIsland) && state.HolderId != nil &&
 			*state.HolderId == native.Binding.SidecarId, err
@@ -78,6 +83,11 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		world.SignUp(ctx, t)
 		world.OpenDevices(ctx, t)
 		nas, laptop := world.Nas, world.Laptop
+		defer func() {
+			if t.Failed() {
+				t.Logf("the nas:\n%s\nthe laptop:\n%s", nas.recentLog(), laptop.recentLog())
+			}
+		}()
 		// she named her devices on her phone, or never did
 		keeperName, laptopName := "this device", "A device with no name"
 		if !hosted {
