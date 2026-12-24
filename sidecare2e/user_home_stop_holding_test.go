@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
-	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -404,8 +404,11 @@ func TestE2eUserHome4RemovalGivenUp(t *testing.T) {
 		notes.file.repo = store.repo(store.core())
 		closing.expect(store.caseNetwork(append(photos.caseFiles("phone", photosFiles), notes.file), "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas",
 			"repo_create by laptop", "repo_create by phone", "repo_grant by phone",
-			// each way: the device is named for the store, and holds it. No device is taken off
-			"indexer_set by laptop", "indexer_set by laptop", "indexer_set by nas", "indexer_set by nas"))
+			// the laptop is named for the store, holds it, and joins the admins of the record it did not make
+			"indexer_set by laptop", "indexer_set by laptop", "repo_admin by laptop",
+			// the way back names the NAS itself as it begins, and her own word follows once the log goes on. No device is
+			// taken off
+			"indexer_set by nas", "indexer_set by nas", "repo_admin by nas", "indexer_set by nas"))
 		closing.finish(ctx, t)
 		run.Complete()
 	})
@@ -759,9 +762,10 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		closing.Screens().Says("laptop", "git log", "Start a list")
 		if !hosted {
 			closing.keepsItsOwnStore(world.Network, []sidecar.Id{nas.Binding.SidecarId, laptop.Binding.SidecarId, world.Phone.app.Core().Identity().SidecarId})
-		} else if grace := passLife5Grace(ctx, t, &WorldNetwork{T3Network: world.Network}); !grace.EndTime.After(server.NowUtc()) {
-			// what api and the hosted store still hold of her network is the grace's, which her plan's end began (§20.7)
-			t.Errorf("her plan ended, and the grace that keeps its hosted copies ended with it: %+v", grace)
+		} else if plan := model.GetNetworkStoragePlan(ctx, world.Network.NetworkId); plan.Hosted || !plan.OnCredits {
+			// a compute plan leaves no grace: what api and the hosted store still hold of her network, its log and its
+			// config, stays there on its credits (§20.7; DESIGN-COMPUTE.md §48.11), so they are not held to nothing
+			t.Errorf("after her plan the network's storage plan is %+v", plan)
 		}
 		closing.leaveOut("each device's log is on its own disk alone, and the case reads it through that device's `ur`",
 			sidecartest.CaseCheckOnce, sidecartest.CaseCheckRecord)
