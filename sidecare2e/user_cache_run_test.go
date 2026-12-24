@@ -47,8 +47,8 @@ var userCache1SaltLine = regexp.MustCompile(`\[ur:[0-9a-f]{64}\]`)
 // Every request starts with the one before, and a second device's agent sends the same head.
 func TestE2eUserCache1(t *testing.T) {
 	requireUserSdkFixture(t)
-	run := readUserCacheQualification(t, "CACHE-1")
-	t.Cleanup(func() { run.report(t) })
+	run := newUserVariantRun(t, "CACHE-1", "default")
+	closing := newCaseClose(t, "CACHE-1", nil)
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -100,6 +100,7 @@ func TestE2eUserCache1(t *testing.T) {
 		agent := newUserCacheAgent(t, view, harness, fmt.Sprintf(`{"name":%q,"model":%q,"instructions":%q,"budget":{"run":5}}`, userCache1Agent, userPolicyTee, userCache1Instructions))
 		events := newUserCacheEvents(t, agent)
 		userCache1Workspace(t, workspaces)
+		seller.busy(run, userCache1Turns)
 
 		// turns 1 and 2: Dana asks, and the agent looks and asks for what it shows
 		seller.script(t, userCachePlanned(t, userCacheTool(t, "look", "ls", map[string]any{"path": "."}), "Find why the test fails"),
@@ -169,6 +170,7 @@ func TestE2eUserCache1(t *testing.T) {
 			seller.trace(t, agent.Id())
 			t.Fatalf("the run sent %d requests with %d turns left, want %d and none", len(calls), seller.model.Remaining(), userCache1Turns)
 		}
+		seller.requireAskedAgain(t, run)
 		requests := make([]*userCacheBlocks, len(calls))
 		for i, call := range calls {
 			requests[i] = userCacheBlocksOf(t, call.Body)
@@ -259,7 +261,16 @@ func TestE2eUserCache1(t *testing.T) {
 		if left, err := os.ReadDir(workspaces); err != nil || len(left) != 0 {
 			t.Fatalf("the closed agent left %d workspaces: %v", len(left), err)
 		}
-		run.finish()
+		// her seller takes no credits: the calls to it cost her nothing here, whatever its cache served
+		closing.plantPayWords(userCache1Instructions, userCache1Closing, userCache1OtherTask)
+		note := closing.tierNote(ctx, t, dana.WorldNetwork)
+		wallet := paySoloWallet(dana.WorldNetwork, note, directFixtureFunding, 0, nil)
+		wallet.files = append(wallet.files, &caseRepoFile{repo: shared, path: sharedPath,
+			versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(sharedBefore)}, {deviceName: "laptop", byteCount: len(sharedAfter)}}})
+		wallet.statements = append([]string{"sidecar_admit", "repo_create"}, wallet.statements...)
+		closing.expectWallets(ctx, t, wallet)
+		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 

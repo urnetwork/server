@@ -18,12 +18,14 @@ import (
 // through the desktop SDK and stock CLI on an independently admitted Team device.
 func TestE2eUserPay2MockCampaignSdkCli(t *testing.T) {
 	run := readUserPayRun(t, "PAY-2", 1)
+	closing := newCaseClose(t, "PAY-2", nil)
 	binary, clientSettings, domain := userPayNativeHosts(t, "the native payment fixture")
 
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Hosts.DnsRoot = clientSettings.UserRoot + "."
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		closing.join(settings)
 		configureComputeLedgerWorld(settings, domain)
 		settings.T3.Sidecar.AuthOrigin = clientSettings.AuthUrl
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
@@ -41,6 +43,7 @@ func TestE2eUserPay2MockCampaignSdkCli(t *testing.T) {
 		if err != nil {
 			t.Fatalf("enroll the campaign team: %v", err)
 		}
+		note := closing.tierNote(ctx, t, team.WorldNetwork)
 		owner := team.Owner.Devices()[0]
 		profile := newUserStartSelectionProfile(t, binary, world.World, clientSettings, t.TempDir())
 		native := startUserStartSelectionDaemon(ctx, t, profile)
@@ -129,6 +132,16 @@ func TestE2eUserPay2MockCampaignSdkCli(t *testing.T) {
 		}
 		t.Logf("the admitted Owner redeemed in the SDK, replayed the same code at the stock CLI prompt, and retained one campaign lot %s with %s through %s",
 			lot.LotId, sidecar.ComputeMoneyText(lot.RemainingNanoUsd), lot.ExpireTime.UTC().Format(time.RFC3339))
+		closing.expectWallets(ctx, t, &payWallet{
+			network: team.WorldNetwork, credited: amount, files: []*caseRepoFile{note},
+			statements: []string{"repo_create(directory)", "repo_create", "repo_grant", "sidecar_admit"},
+			others:     map[sidecar.Id]string{binding.SidecarId: "terminal"},
+			status: func(ctx context.Context) (string, error) {
+				said, err := native.command(ctx, "compute", "status").Output()
+				return string(said), err
+			},
+		})
+		closing.finish(ctx, t)
 	})
 	run.qualify(t, nil, false)
 }

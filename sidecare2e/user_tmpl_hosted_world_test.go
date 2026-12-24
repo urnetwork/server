@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,21 +28,11 @@ type tmplHostedWorld struct {
 	own *tmplOwnWorld
 	// That release, which every device of the world ships.
 	shipped fs.FS
-	// acme's repositories, by their whole names.
-	repositories []string
 }
-
-// Why no device of Dana's shows her source: what the checks read of it stays in build1.
-const tmplHostedUnshown = "it stays in build1 and on the git host, and her devices show the files' names and how many findings there are"
 
 // Runs body over acme's repositories once Dana has connected the git host and all three of her devices hold the
-// connection. The release pins every tool, whose bytes artifact makes. Nil is the checks' own stand-in tools.
-func withTmplHostedWorld(t *testing.T, name string, repositories map[string]map[string]string, artifact func(tool, version string) []byte, body func(context.Context, testing.TB, *tmplHostedWorld)) {
-	t.Helper()
-	withTmplHostedClose(t, nil, name, repositories, artifact, body)
-}
-
-// The same in a world that joins closing, the case's shared close, which body ends in closes. Nil is none.
+// connection, in a world that joins closing, the case's shared close, which body ends in closes. The release pins every
+// tool, whose bytes artifact makes. Nil is the checks' own stand-in tools.
 func withTmplHostedClose(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, artifact func(tool, version string) []byte, body func(context.Context, testing.TB, *tmplHostedWorld), options ...func(t testing.TB, world *tmplChecksWorld)) {
 	t.Helper()
 	runTmplChecksClosed(t, closing, name, repositories, true, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
@@ -59,9 +48,6 @@ func runTmplHosted(ctx context.Context, t testing.TB, world *tmplChecksWorld, na
 	self := &tmplHostedWorld{tmplDeliveryWorld: &tmplDeliveryWorld{tmplChecksWorld: world, shown: map[string]bool{}}, own: newTmplOwnWorld(t, world, name)}
 	if artifact != nil {
 		self.own.artifact = artifact
-	}
-	for _, repository := range slices.Sorted(maps.Keys(repositories)) {
-		self.repositories = append(self.repositories, "acme/"+repository)
 	}
 	// Dana's repositories are of every language
 	self.own.language = ""
@@ -228,44 +214,6 @@ func (self *tmplHostedWorld) installPull(t testing.TB, repository string, instal
 		self.closing.Effects().Did(tmplDelivery, repository+": "+pulls[0].Title)
 	}
 	return pulls[0]
-}
-
-// Says of these kinds of text why none of Dana's devices shows them.
-func (self *tmplHostedWorld) unshown(kinds ...string) {
-	for _, kind := range kinds {
-		self.closing.settings.Privacy.UnshownKindReasons[kind] = tmplHostedUnshown
-	}
-}
-
-// The case's last step, while Dana's devices are open. calls is how often its script asked a model, approvals is what
-// her vault holds of them, oldest first, and private is the text of the case by its kind.
-func (self *tmplHostedWorld) closes(ctx context.Context, t testing.TB, calls int, approvals []tmplEntry, private map[string]string) {
-	t.Helper()
-	if asked, left := len(self.model.Calls()), self.model.Remaining(); asked != calls || left != 0 {
-		t.Fatalf("the model was asked %d times, want %d, with %d scripted turns left", asked, calls, left)
-	}
-	// only a program's own branches: a colleague's change is no effect of the case
-	self.closing.Effects().Read(tmplDelivery, func(context.Context) ([]string, error) {
-		titles := []string{}
-		for _, repository := range self.repositories {
-			pulls, err := self.git.Pulls(repository)
-			if err != nil {
-				return nil, err
-			}
-			for _, pull := range pulls {
-				if strings.HasPrefix(pull.Head, "ur/") {
-					titles = append(titles, repository+": "+pull.Title)
-				}
-			}
-		}
-		return titles, nil
-	})
-	names := map[sidecar.Id]string{self.laptop.core.Identity().SidecarId: tmplLaptop, self.phone.core.Identity().SidecarId: tmplPhone, self.room.Sidecar().Identity().SidecarId: tmplChecksRunner}
-	tmplRecord(self.closing, "Dana's vault", self.vault, names, approvals, self.writer, self.answers, self.roomRecord)
-	for kind, text := range private {
-		self.closing.Plant(self.closing.currentCapture(), kind, text)
-	}
-	self.closing.finish(ctx, t)
 }
 
 // What each request that waits on Dana's phone says, once it read what the runs wrote: beside an evaluation's hundreds of

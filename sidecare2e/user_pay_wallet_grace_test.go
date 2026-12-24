@@ -40,12 +40,14 @@ func (self pay3WalletGraceRates) Rates(_ operator.Env, _ context.Context, networ
 // on loopback.
 func TestE2eUserPay3WalletGrace(t *testing.T) {
 	run := readUserPayRun(t, "PAY-3", 1)
+	closing := newPayStripeClose(t, "PAY-3")
 	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		model := newUserBotFileModel(t, nil)
 		// Enrollment builds the device router from the current release manifest.
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		buyer := world.buyer(ctx, "pay3-wallet-grace")
+		note := closing.tierNote(ctx, t, buyer)
 		device := buyer.Owner()
 		createUserPayVault(ctx, world.World, buyer)
 		networkId := device.Sidecar().Identity().NetworkId
@@ -222,6 +224,10 @@ func TestE2eUserPay3WalletGrace(t *testing.T) {
 		checkProjection(computemodel.ComputeAccountStateActive, active)
 		checkAdmitted(sidecar.ComputeAccountStateActive, probe)
 		readWallet(sidecar.ComputeAccountStateActive, recovery, 0)
+		wallet := paySoloWallet(buyer, note, initial+recovery, 0, map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: initial})
+		wallet.says = []string{"state      " + string(sidecar.ComputeAccountStateActive)}
+		closing.expectWallets(ctx, t, wallet)
+		closing.finish(ctx, t)
 	})
 	run.qualify(t, childOutput, ranChild)
 }

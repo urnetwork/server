@@ -28,7 +28,7 @@ func TestE2eCaseCloseFindsWhatLeaksOverARelay(t *testing.T) {
 	pair := caseClientPair{}
 	closing := newCaseCloseFor(t, recorder, "HARNESS-4", defaultCaseCloseSettings("HARNESS-4"))
 	closing.leaveOut("the close runs within the test, whose fixture still stands; START-4's own close holds the same case to them", sidecartest.CaseCheckLeftovers)
-	runUserStart4Agree(t, closing,
+	runUserStart4Agree(t, &userVariantRun{}, closing,
 		func(ctx context.Context, t testing.TB, laptop *userSdkPhone, phone *userSdkPhone) {
 			laptopId, phoneId := laptop.app.Core().Identity().ClientId, phone.app.Core().Identity().ClientId
 			pair = caseClientPairOf(server.Id(laptopId), server.Id(phoneId))

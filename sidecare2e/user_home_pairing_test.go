@@ -39,9 +39,10 @@ import (
 )
 
 // The Owner verifies the daemon's signed binding history and private socket reach
-// across credential replacement and a cold restart of the same Personal profile.
+// across credential replacement and a cold restart of the same Personal profile. With chaos api first fails the request
+// that takes the replaced child away, or the first one of the restarted daemon.
 func TestE2eUserHome2DaemonBinding(t *testing.T) {
-	reportUserCase(t, "HOME-2", "hosted")
+	run := newUserVariantRun(t, "HOME-2", userVariantHosted)
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	if binary == "" {
 		t.Skip("set " + nativePublicTlsBinaryEnv + " to the private fixture's ur binary")
@@ -203,6 +204,7 @@ func TestE2eUserHome2DaemonBinding(t *testing.T) {
 		}
 		home2PairVisit(ctx, t, native, listener, "paired", pairedSocket)
 
+		over := run.Disturb(t, world, 0, 2, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/remove-client", Status: run.faultStatus(), Count: 1})
 		independent, observedReplacement := home2PairReplaceOnDisk(ctx, t, native, world, network, "Bearer "+ownerSession)
 		if independent.SidecarId != sidecar.Id(pairedSidecarId) || independent.Generation != pairedBinding.Generation+1 ||
 			independent.ClientId == sidecar.Id(pairedBinding.ClientId) {
@@ -224,6 +226,7 @@ func TestE2eUserHome2DaemonBinding(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		over()
 		topLevel, err := session.ParseByJwt(ctx, world.T3().Api().ClientToken(independent.ClientId))
 		if err != nil || topLevel.ClientId == nil || topLevel.RootClientId == nil || *topLevel.RootClientId != *topLevel.ClientId ||
 			*topLevel.ClientId != server.Id(independent.ClientId) || topLevel.NetworkId != network.NetworkId ||
@@ -266,6 +269,7 @@ func TestE2eUserHome2DaemonBinding(t *testing.T) {
 			return serve()
 		})
 		defer apiHook.SetApiHook(nil)
+		over = run.Disturb(t, world, 1, 2, sidecart3.T3ApiFault{Status: run.faultStatus(), Count: 1, Match: userAskedBy(independent.ClientId)})
 		restarted := startUserStartSelectionDaemon(ctx, t, profile)
 		defer restarted.close()
 		if err := restarted.waitReady(ctx); err != nil {
@@ -273,6 +277,7 @@ func TestE2eUserHome2DaemonBinding(t *testing.T) {
 		}
 		runUserStartSelectionTerminal(ctx, t, restarted, restarted.dir, "unlock", "pass: ", devicePass)
 		awaitUserStartSelectionNetworks(ctx, t, restarted, independent)
+		over()
 		if err := s5Wait(ctx, func() error { return restarted.status(ctx, pin) }); err != nil {
 			t.Fatal(err)
 		}
@@ -288,6 +293,7 @@ func TestE2eUserHome2DaemonBinding(t *testing.T) {
 			t.Fatalf("the restarted workshop client made %d enrollment or binding requests", count)
 		}
 		t.Log("A fresh process reopened Sam's Personal profile without enrolling. The Owner verified the unchanged signed admission and both binding byte strings.")
+		run.Complete()
 	})
 }
 

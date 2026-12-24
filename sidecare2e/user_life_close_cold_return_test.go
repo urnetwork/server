@@ -35,14 +35,17 @@ const userLife4CloseChildEnv = "UR_LIFE4_ACCOUNT_CLOSE_CHILD"
 const userLife4CloseStripeToken = "sk_test_life4_empty_account"
 
 // A real public account delete denies the old app when it returns during the
-// client retention window. Sam's signed source file has its own portable copy.
+// client retention window. Sam's signed source file has its own portable copy. With chaos the returning app's first
+// refresh of its credential fails before it is refused.
 func TestE2eUserLife4HostedColdReturnAfterDelete(t *testing.T) {
 	requireUserSdkFixture(t)
 	if os.Getenv(userLife4CloseChildEnv) != strconv.Itoa(os.Getppid()) {
-		reportUserCase(t, "LIFE-4", userVariantHosted)
+		run := newUserVariantRun(t, "LIFE-4", userVariantHosted)
 		runUserLife4CloseChild(t)
+		run.ranInChild()
 		return
 	}
+	run, _ := readUserVariantRun(t, "LIFE-4", userVariantHosted)
 	closing := newLife4Close(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		defer server.Vault.PushSimpleResource("stripe.yml", []byte("api:\n  token: "+userLife4CloseStripeToken+"\n"))()
@@ -167,7 +170,14 @@ func TestE2eUserLife4HostedColdReturnAfterDelete(t *testing.T) {
 		if _, available := world.Block(WorldBlockEvs).Status(); !available {
 			t.Fatal("the private EVS service must be running for the phone's return")
 		}
-		reopenUserLife4ClosedAccount(ctx, t, api, phone, oldClaims)
+		over := run.Disturb(t, world, 0, 1, sidecart3.T3ApiFault{Method: http.MethodGet, PathPrefix: "/auth/refresh", Status: run.faultStatus(), Count: 1})
+		patience := 25 * time.Second
+		if run.Chaos {
+			// the phone asks again once its next dial is refused, which connect holds for up to a minute
+			patience += time.Minute + 15*time.Second
+		}
+		reopenUserLife4ClosedAccount(ctx, t, api, phone, oldClaims, patience)
+		over()
 		requireUserLife4Identity(ctx, t, api, oldPhone.SidecarId, "Bearer "+credential, false)
 		requireUserLife4ColdClientRetained(ctx, t, person.PersonalNetworkId, clientId)
 		if retained, active := userLife4ClientCounts(ctx, t, network.NetworkId); retained != before || active != 0 {
@@ -180,6 +190,7 @@ func TestE2eUserLife4HostedColdReturnAfterDelete(t *testing.T) {
 		lifePlant(world, "Sam's phone", "exported file", string(saved))
 		t.Log("the same profile returned and its hosted refresh was refused while its inactive client row was retained. The separately exported copy remained readable")
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 
@@ -263,9 +274,9 @@ func deleteUserLife4ThroughHttp(ctx context.Context, t testing.TB, api *sidecart
 
 // Reopens the same on-disk SDK profile. The observer records the ordinary
 // API decision for this profile and forwards each request unchanged.
-func reopenUserLife4ClosedAccount(ctx context.Context, t testing.TB, api *sidecart3.T3Api, phone *userSdkPhone, old *session.ByJwt) {
+func reopenUserLife4ClosedAccount(ctx context.Context, t testing.TB, api *sidecart3.T3Api, phone *userSdkPhone, old *session.ByJwt, patience time.Duration) {
 	t.Helper()
-	phase, cancel := context.WithTimeout(ctx, 25*time.Second)
+	phase, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
 	refresh := make(chan int, 1)
 	api.SetApiHook(func(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {

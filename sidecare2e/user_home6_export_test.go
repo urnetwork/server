@@ -459,7 +459,8 @@ func requireUserHome6Whole(t testing.TB, dir string, directory string, networkId
 }
 
 // HOME-6's third Also: Sam's phone exports the store his NAS holds, to a disk of the phone's. The disk fills up, the NAS
-// goes off, and once both are back the phone goes on where it stopped. The export is whole on both devices.
+// goes off, and once both are back the phone goes on where it stopped. The export is whole on both devices. With chaos the
+// NAS goes off once more: before the export goes on, before the phone checks it or before the NAS does.
 func TestE2eUserHome6ThroughTheHolder(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-6", userVariantStore)
 	closing := newCaseClose(t, "HOME-6", nil)
@@ -503,6 +504,7 @@ func TestE2eUserHome6ThroughTheHolder(t *testing.T) {
 			t.Error("an export with the NAS off changed what the disk held")
 		}
 		store.back(ctx, t)
+		store.cut(ctx, t, 0)
 		repo := app.Core().EvsClient().Repo(sidecar.Id(journey.repoId.Bytes()))
 		var history *sidecar.EvsHistory
 		journey.awaitReached(ctx, t, "the phone to reach the NAS again", func(ctx context.Context) (err error) {
@@ -518,11 +520,13 @@ func TestE2eUserHome6ThroughTheHolder(t *testing.T) {
 		if after := userHome6Directory(t, disk.dir); after != directory {
 			t.Fatalf("the resumed export went to %s, not on in %s", after, directory)
 		}
+		store.cut(ctx, t, 1)
 		exported := userDecFiles(t, disk.dir)
 		requireUserHome6Whole(t, disk.dir, directory, world.NetworkId(), sidecar.Id(journey.repoId.Bytes()), history.HeadVersion, exported)
 		if words, whole := checkUserHome6InApp(ctx, t, app, disk.dir); !whole {
 			t.Fatalf("the finished export does not check whole on the phone: %s", words)
 		}
+		store.cut(ctx, t, 2)
 		holder := &userHome6Holder{world: world}
 		if words, whole := holder.check(ctx, t, disk.dir); !whole {
 			t.Fatalf("the phone's export does not check whole on the NAS: %s", words)

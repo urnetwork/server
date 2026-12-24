@@ -42,6 +42,25 @@ func (self *userVariantRun) Disturb(t testing.TB, world *World, point, count uin
 	}
 }
 
+// Disturb for a world whose devices reach it through a front of their own, where a fault may pick one device's calls. The
+// front loses the answer of a call it meets, unless the fault names a status.
+func (self *userVariantRun) DisturbFront(t testing.TB, front *userVariantIngress, point, count uint64, fault userVariantFault) (over func()) {
+	t.Helper()
+	if !self.Picks(point, count) {
+		return func() {}
+	}
+	run := front.AddFault(fault)
+	return func() {
+		t.Helper()
+		acted := run.Stop()
+		if acted == 0 {
+			t.Fatalf("%s: no call met the fault at point %d: %+v", self.Case, point, fault)
+		}
+		self.AddFaults(acted)
+		t.Logf("%s: %d calls of %q (%s %s%s) met the fault at point %d", self.Case, acted, fault.Device, fault.Method, fault.Service, fault.PathPrefix, point)
+	}
+}
+
 // Where the run's seed picks this point, takes the world's block down, has a person act while it is, and brings it back.
 // act answers what the person was told, which must be a refusal, and the lb must have refused a request of it.
 func (self *userVariantRun) TakeDown(t testing.TB, world *World, point, count uint64, name string, act func() error) {

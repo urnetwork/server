@@ -36,6 +36,7 @@ func (self *tmplDeliveryWorld) markNotUseful(ctx context.Context, t testing.TB, 
 // She closes that, so it is not proposed again, and starts the check again at her terminal.
 func TestE2eUserTmpl9(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-9", 2)
+	closing := closeTmpl(t, "TMPL-9", nil)
 	const (
 		repository = tmplInstallApi
 		rule       = "Go/golangci-lint/gocritic"
@@ -43,7 +44,7 @@ func TestE2eUserTmpl9(t *testing.T) {
 	)
 	files := map[string]string{"go.mod": "module acme.example/api\n\ngo 1.27\n", "gates.go": tmplChecksCritic(1, 20), ".golangci.yml": tmplChecksGolangci,
 		"api_test.go": "package api\n\nimport \"testing\"\n\nfunc TestGates(t *testing.T) {}\n"}
-	withTmplDeliveryWorld(t, "dana-proposal", map[string]map[string]string{"api": files}, func(ctx context.Context, t testing.TB, world *tmplDeliveryWorld) {
+	withTmplDeliveryClose(t, closing, "dana-proposal", map[string]map[string]string{"api": files}, func(ctx context.Context, t testing.TB, world *tmplDeliveryWorld) {
 		installed, _ := world.install(ctx, t, "guardrails", repository)
 		world.agent(repository, "guardrails", func(_ int, request sidecar.ProgramTemplateFixRequest, tree map[string]string) string {
 			for name, text := range tree {
@@ -64,6 +65,7 @@ func TestE2eUserTmpl9(t *testing.T) {
 		// twenty fixes she merges and marks two of, one she closes
 		world.monday(ctx, t, 1)
 		world.answer(ctx, t, world.waiting(ctx, t, tmplDeliveryOpens), sdk.SidecarDecisionApprove)
+		world.delivers(repository, "Guardrails: 20 fixes")
 		first := requireTmplDelivery(t, "the first Monday", world.result(ctx, t, installed, 1), sidecar.ProgramTemplateDeliveryReady, "")
 		world.merge(ctx, t, repository, tmplDeliveryNumber(t, first), tmplChecksDana)
 		world.markNotUseful(ctx, t, installed, rule, 0)
@@ -74,6 +76,7 @@ func TestE2eUserTmpl9(t *testing.T) {
 		world.commit(ctx, t, repository, "One more gate", map[string]string{"more.go": tmplChecksCritic(21, 1)})
 		world.monday(ctx, t, 2)
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Guardrails, 1 fix in acme/api"), sdk.SidecarDecisionApprove)
+		world.delivers(repository, "Guardrails: 1 fix")
 		run := world.result(ctx, t, installed, 2)
 		second := requireTmplDelivery(t, "the second Monday", run, sidecar.ProgramTemplateDeliveryReady, "")
 		if run.Changes != nil {
@@ -94,6 +97,7 @@ func TestE2eUserTmpl9(t *testing.T) {
 		// neither fixed nor told of, and proposed off
 		world.monday(ctx, t, 3)
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: "+proposal+" in acme/api"), sdk.SidecarDecisionApprove)
+		world.delivers(repository, proposal)
 		run = world.result(ctx, t, installed, 3)
 		if run.Delivery != nil || run.Fixed != 0 || run.Left != 0 || !slices.ContainsFunc(run.Checks, func(check sidecar.ProgramTemplateRunCheck) bool {
 			return check.Name == "gocritic" && check.State == "paused"
@@ -153,12 +157,13 @@ func TestE2eUserTmpl9(t *testing.T) {
 		}
 		world.monday(ctx, t, 5)
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Guardrails, 1 fix in acme/api"), sdk.SidecarDecisionApprove)
+		world.delivers(repository, "Guardrails: 1 fix")
 		run = world.result(ctx, t, installed, 5)
 		if again := requireTmplDelivery(t, "the Monday after the resume", run, sidecar.ProgramTemplateDeliveryReady, ""); len(again.Findings) != 1 || again.Findings[0].Rule != "gocritic" || run.Changes != nil {
 			t.Fatalf("the resumed check delivered %+v and proposed %+v", again, run.Changes)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"finding": "boolExprSimplify", "rule": rule, "mark": "not_useful", "file": "gates.go", "proposal": proposal})
 		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, 0, slices.Concat(tmplApproved, progApproval(tmplChecksRunner), progApproval(tmplChecksRunner), progApproval(tmplChecksRunner), progApproval(tmplChecksRunner)), map[string]string{"finding": "boolExprSimplify", "rule": rule, "mark": "not_useful", "file": "gates.go", "proposal": proposal})
 		qualification.finish(t)
 	})
 }

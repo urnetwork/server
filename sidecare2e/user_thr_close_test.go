@@ -7,9 +7,7 @@ package sidecare2e
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/urnetwork/sdk"
@@ -50,31 +48,9 @@ func thrShowed(device, what, text string, parts ...string) {
 	}
 }
 
-// Runs one ur command as due6Desk.ur does, and keeps what it showed.
-func (self *due6Desk) thrUr(ctx context.Context, t testing.TB, answer string, args ...string) string {
-	t.Helper()
-	shown := self.ur(ctx, t, answer, args...)
-	thrShowed(thrCloseLaptop, thrCloseTerminal, "$ ur "+strings.Join(args, " ")+"\n"+shown)
-	return shown
-}
-
-// Ends a run that filed each of questions and no other. What the desktop app showed of it is kept.
+// Ends a run that filed each of questions and no other.
 func (self *due6Run) closeThr(t testing.TB, questions ...string) {
 	t.Helper()
-	text := &strings.Builder{}
-	func() {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		for _, event := range self.events {
-			data, err := json.Marshal(event)
-			if err != nil {
-				t.Fatal(err)
-			}
-			text.Write(data)
-			text.WriteByte('\n')
-		}
-	}()
-	thrShowed(thrCloseLaptop, thrCloseRuns, text.String())
 	if closing := caseCloseRunning.Load(); closing != nil {
 		for _, question := range questions {
 			closing.Effects().Did(thrCloseQuestion, thrCloseKey(question, self.agent.Run().Id()))

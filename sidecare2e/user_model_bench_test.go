@@ -125,6 +125,7 @@ func (self *userModel10Bench) observe(request harnessbench.CalibrationRequest, p
 func TestE2eUserModel10(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "MODEL-10", 1, "default")
+	closing := newUserModelClose(t, "MODEL-10", "the bench's runs are the case's own figures, and the case reads that Dana's one call went to the weak model with its pack", userModelSaved)
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -257,6 +258,7 @@ func TestE2eUserModel10(t *testing.T) {
 
 		// A person's device verifies it. Its catalog tells a measured strength from a default one.
 		plans := newUserPlanWorld(t, ctx, world)
+		plans.closing = closing
 		dana := plans.enrollAlone(t, ctx, "dana-bench", 1, nil)
 		laptop := dana.devices[0]
 		world.paidLot(ctx, laptop.Sidecar().Identity().NetworkId, directFixtureFunding)
@@ -343,6 +345,7 @@ func TestE2eUserModel10(t *testing.T) {
 		}); err == nil {
 			t.Fatal("the bench took the old serving's rows for the new one")
 		}
+		plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {"harness: weak (measured " + userModel10Day + ")", "harness: strong (not yet measured)"}, {laptop.Name, userModelChatView}: {directFixtureAnswer}})
 		qualification.complete()
 	})
 }

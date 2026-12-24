@@ -31,6 +31,8 @@ const (
 	userModelSaved     = "the case reads each chat's run on its device, whole and without a gap (requireUserModelRuns)"
 	userModelFree      = "the case sells no credit, and reads that the local answers cost nothing (checkUserModelSpend)"
 	userModelReconcile = "the case holds the person's balance to the nano-USD to what the provider charged, after each step"
+	userModelPlanPays  = "every call is the person's own plan's, and the case reads that the broker authorized none"
+	userModelPlanRead  = "the case reads each kind of entry in the person's record and looks in it for every token (userPlanRecord, checkTokens)"
 )
 
 type userModelClose struct {
@@ -143,4 +145,13 @@ func requireUserModelRuns(ctx context.Context, t testing.TB, running *sidecar.Si
 			t.Fatalf("the chat's record on its device: %+v, %v", saved, err)
 		}
 	}
+}
+
+// Ends a case on this world. deviceViewParts is what each device must have shown by now, by device and view.
+func (self *userPlanWorld) finishClose(ctx context.Context, t testing.TB, deviceViewParts map[[2]string][]string) {
+	t.Helper()
+	for deviceView, parts := range deviceViewParts {
+		self.closing.Screens().Says(deviceView[0], deviceView[1], parts...)
+	}
+	self.closing.finish(ctx, t)
 }

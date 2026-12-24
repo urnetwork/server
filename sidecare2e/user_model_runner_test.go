@@ -44,6 +44,7 @@ func TestE2eUserModel6(t *testing.T) {
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
 	}
+	closing := newUserModelClose(t, "MODEL-6", userModelReconcile, "the case reads each acknowledgment in the network's signed config, by its member and device, on the runner (assertUserModelRunnerCard)")
 	requireUserSdkFixture(t)
 	executable := os.Getenv("UR_START3_CLI")
 	if executable == "" {
@@ -73,10 +74,12 @@ func TestE2eUserModel6(t *testing.T) {
 		adminCli := newUserGatewayCli(t, ctx, executable, admin.Sidecar(), adminDevice.Router)
 		adminApp := net6SdkApp(t, ctx, admin.Sidecar(), sidecar.DaemonComputeDisclosureMethods(nil))
 		adminApp.SetDisclosureLocale("en")
+		hearCaseApp(t, adminApp)
 		gateway, client, request := newUserModelRunnerGateway(t, ctx, world, runner, runnerSettings, device.Router)
 		defer gateway.Close()
 		defer client.CloseIdleConnections()
 
+		const runnerDevice, runnerView = "the runner", "what its harness is answered"
 		refuse := func(key string, version uint32, sent int) {
 			t.Helper()
 			request.key = key
@@ -86,6 +89,7 @@ func TestE2eUserModel6(t *testing.T) {
 				!bytes.Contains(reply.body, []byte("ur disclosures ack "+directFixtureDisclosure+" --network")) {
 				t.Fatalf("the runner's missing network acknowledgment: HTTP %d %s, %v", reply.status, reply.body, reply.err)
 			}
+			closing.Screens().Showed(runnerDevice, runnerView, string(reply.body))
 			requireUserDirectCalls(t, world, sent)
 		}
 		refuse("before-network-ack", 2, 0)
@@ -143,6 +147,7 @@ func TestE2eUserModel6(t *testing.T) {
 				!bytes.Contains(reply.body, []byte(directFixtureAnswer)) {
 				t.Fatalf("the authorized tagged runner's gateway answer: HTTP %d %s, %v", reply.status, reply.body, reply.err)
 			}
+			closing.Screens().Showed(runnerDevice, runnerView, string(reply.body))
 			calls, _ := keeps.snapshot()
 			if len(calls) != count {
 				t.Fatalf("the runner retained %d calls, want %d", len(calls), count)
@@ -229,6 +234,9 @@ func TestE2eUserModel6(t *testing.T) {
 		if err != nil || balance.BalanceNanoUsd != directFixtureFunding-3*directFixtureCharge || balance.HeldNanoUsd != 0 {
 			t.Fatalf("the team's balance after exactly three admitted calls: %+v, %v", balance, err)
 		}
+		closing.plant(userModelTold, directFixtureAnswer)
+		closing.Screens().Says(runnerDevice, runnerView, "ur disclosures ack "+directFixtureDisclosure+" --network", directFixtureAnswer)
+		closing.finish(ctx, t)
 		if stock != nil {
 			stock.completed = true
 		}

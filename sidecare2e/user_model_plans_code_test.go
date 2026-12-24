@@ -35,10 +35,12 @@ const (
 func TestE2eUserModel8(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "MODEL-8", 3, "default")
+	closing := newUserModelClose(t, "MODEL-8", userModelPlanPays, userModelPlanRead)
 	executable := buildUserGatewayUr(t)
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
+		plans.closing = closing
 		sam := plans.enrollAlone(t, ctx, "sam-plan", 3, nil)
 		phone, server, browser := sam.devices[0], sam.devices[1], sam.devices[2]
 		terminal, app := server.terminal(t, ctx, executable), phone.app(t, ctx)
@@ -75,6 +77,7 @@ func TestE2eUserModel8(t *testing.T) {
 		}
 		infer := func(question string) (string, error) {
 			output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "infer", "--model="+userPlanGrokModel, question))
+			terminal.shows([]string{"infer", question}, string(output))
 			return strings.TrimSpace(string(output)), err
 		}
 		answer("The server is well.")
@@ -214,6 +217,7 @@ func TestE2eUserModel8(t *testing.T) {
 			"the terminal":        []byte(transcript),
 			"what ur.io was told": page.told.Bytes(),
 		})
+		plans.finishClose(ctx, t, map[[2]string][]string{{server.Name, userModelTerminalView}: {"Connected grok.", "The server is well.", userModel8Tier}, {phone.Name, userModelChatView}: {"Forty-two boxes.", "On the phone too."}})
 		qualification.complete()
 	})
 }
@@ -223,10 +227,12 @@ func TestE2eUserModel8(t *testing.T) {
 func TestE2eUserModel8Accounts(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "MODEL-8", 1, "default")
+	closing := newUserModelClose(t, "MODEL-8", userModelPlanPays, userModelPlanRead)
 	executable := buildUserGatewayUr(t)
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
+		plans.closing = closing
 		sam := plans.enrollAlone(t, ctx, "sam-accounts", 2, nil)
 		phone, server := sam.devices[0], sam.devices[1]
 		terminal, app := server.terminal(t, ctx, executable), phone.app(t, ctx)
@@ -366,6 +372,7 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 		requireUserPlanReferrer(t, plans)
 		runUserPlanAgent(t, ctx, app, phone, grok, userPlanGrokModel)
 		plans.checkTokens(t, userPlanRecord(t, ctx, phone, sam.vault))
+		plans.finishClose(ctx, t, map[[2]string][]string{{server.Name, userModelTerminalView}: {sidecar.ErrPlanSigninLapsed.Error(), other}, {phone.Name, userModelChatView}: {"For the record."}})
 		qualification.complete()
 	})
 }

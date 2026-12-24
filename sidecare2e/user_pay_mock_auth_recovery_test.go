@@ -26,9 +26,11 @@ import (
 // authorize a later charge. Check notices and manual recovery on both devices.
 func TestE2eUserPay3MockAuthenticationRecovery(t *testing.T) {
 	run := readUserPayRun(t, "PAY-3", 1)
+	closing := newPayStripeClose(t, "PAY-3")
 	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		buyer := world.addNetwork(ctx, "pay3-mock-auth-recovery", 2, world.configureStripeBuyer)
+		note := closing.tierNote(ctx, t, buyer)
 		device := buyer.Owner()
 		client := world.client(device)
 		networkId := sidecar.Id(buyer.NetworkId)
@@ -149,6 +151,11 @@ func TestE2eUserPay3MockAuthenticationRecovery(t *testing.T) {
 		for _, watch := range watches {
 			watch.requireNoEvent(t)
 		}
+		wallet := paySoloWallet(buyer, note, 2*pack, 0, map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: spend})
+		wallet.says = []string{"state      " + string(sidecar.ComputeAccountStateActive)}
+		wallet.statements = append([]string{"sidecar_admit"}, wallet.statements...)
+		closing.expectWallets(ctx, t, wallet)
+		closing.finish(ctx, t)
 	})
 	run.qualify(t, childOutput, ranChild)
 	t.Log("two enrolled devices observed one event per wallet state change and one low-balance email across replay")
@@ -158,10 +165,12 @@ func TestE2eUserPay3MockAuthenticationRecovery(t *testing.T) {
 // also reverses just its unpaid block. Chargeback suspension requires review.
 func TestE2eUserPay3MockInvoiceSuspension(t *testing.T) {
 	run := readUserPayRun(t, "PAY-3", 1)
+	closing := newPayStripeClose(t, "PAY-3")
 	clock := sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Second))
 	childOutput, ranChild := runComputeLedgerStripeWithClock(t, nil, newComputeLedgerWorld, clock, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		buyer := world.buyer(ctx, "pay3-mock-invoice")
+		note := closing.tierNote(ctx, t, buyer)
 		device := buyer.Owner()
 		client := world.client(device)
 		networkId := sidecar.Id(buyer.NetworkId)
@@ -230,6 +239,11 @@ func TestE2eUserPay3MockInvoiceSuspension(t *testing.T) {
 			requirePay3Meter(ctx, world, client, "suspended", 1)
 		}
 		world.checkCharge(intent, initial*computeLedgerCredit, 0)
+		// the failed invoice reversed its one block
+		wallet := paySoloWallet(buyer, note, initial*computeLedgerCredit, 0, map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: spend})
+		wallet.says = []string{"state      " + string(sidecar.ComputeAccountStateSuspended)}
+		closing.expectWallets(ctx, t, wallet)
+		closing.finish(ctx, t)
 	})
 	run.qualify(t, childOutput, ranChild)
 }

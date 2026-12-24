@@ -65,7 +65,9 @@ func runUserGatePlanCase(t *testing.T, run func(context.Context, *directComputeW
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+		settings.CaseClose = caseCloseRunning.Load()
 		configureComputeLedgerWorld(settings, "")
+		settings.CaseClose = caseCloseRunning.Load()
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer world.Close()
 		if err := world.Start(worldBlockComputeLedger); err != nil {

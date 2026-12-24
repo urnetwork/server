@@ -50,6 +50,7 @@ func requireUserPaySealedCalls(world *teeComputeWorld, want int) {
 // before the provider, and the top-up serves the one after.
 func TestE2eUserPay3Sealed(t *testing.T) {
 	run := readUserPayRun(t, "PAY-3", 1)
+	closing := newCaseClose(t, "PAY-3", nil)
 	settings := defaultTeeComputeWorldSettings()
 	settings.FundingNanoUsd = computeLedgerCredit
 	runTeeComputeCase(t, settings, func(ctx context.Context, world *teeComputeWorld) {
@@ -103,6 +104,10 @@ func TestE2eUserPay3Sealed(t *testing.T) {
 			t.Fatalf("the balance after the top-up reads %+v, %v", balance, err)
 		}
 		checkUserPayPrivacy(t, world.World, world.serviceLog, userPaySealedPrompt, userPaySealedAnswer)
+		closing.plantPayWords(userPaySealedPrompt, userPaySealedAnswer)
+		closing.finishPayWallet(ctx, t, laptop.network, 6*computeLedgerCredit, map[computemodel.ComputeChargeKind]int64{
+			computemodel.ComputeChargeKindInference: computeLedgerCredit + userPaySealedCharge,
+		})
 	})
 	run.qualify(t, nil, false)
 }
@@ -111,6 +116,7 @@ func TestE2eUserPay3Sealed(t *testing.T) {
 // Dana's yes on the phone serves the first agent again.
 func TestE2eUserPay4Sealed(t *testing.T) {
 	// the approved raise goes to the broker by the device's own client
+	closing := newPayBudgetClose(t, "PAY-4")
 	runUserPayLedger(t, "PAY-4", 1, nil, func(ctx context.Context, run *userPayRun, ledger *computeLedgerWorld) {
 		t := ledger.t
 		world := newTeeComputeWorld(t, ctx, ledger, defaultTeeComputeWorldSettings())
@@ -171,5 +177,9 @@ func TestE2eUserPay4Sealed(t *testing.T) {
 		requireUserPaySealedCalls(world, 2)
 		world.heldDirect(ctx, laptop, 0)
 		checkUserPayPrivacy(t, world.World, world.serviceLog, userPaySealedPrompt, userPaySealedAnswer)
+		closing.plantPayWords(userPaySealedPrompt, userPaySealedAnswer, "Finish the crates")
+		closing.finishPayWallet(ctx, t, laptop.network, defaultTeeComputeWorldSettings().FundingNanoUsd, map[computemodel.ComputeChargeKind]int64{
+			computemodel.ComputeChargeKindInference: 5*computeLedgerCredit + userPaySealedCharge,
+		})
 	})
 }
