@@ -208,7 +208,7 @@ func TestE2eUserModel4(t *testing.T) {
 // The seller bills more than the most the call could take. Dana pays none of
 // it past her hold, however often the broker settles it.
 func TestE2eUserModel4PastTheHold(t *testing.T) {
-	reportUserCase(t, "MODEL-4", "default")
+	stock := newUserVariantRun(t, "MODEL-4", "default")
 	settings := userModel4Settings(3)
 	// An answer past the hold still fits the model's window, so the chat does not compact and ask again.
 	settings.OutputMicroUsdPerMillion = 20 * settings.InputMicroUsdPerMillion
@@ -233,6 +233,8 @@ func TestE2eUserModel4PastTheHold(t *testing.T) {
 			}
 		}
 		chat := dana.chat(ctx, "dana-draft-past")
+		// a chaos run loses the broker's answer to one of the requests that prepare and authorize the two calls
+		authorized := stock.Disturb(t, world.World, 0, 1, userLostBrokerAnswer(1+int(stock.Seed%4), "/v1/infer/"))
 		if err := chat.view.Prompt(chat.agent, userModel4Prompt); err != nil {
 			t.Fatal(err)
 		}
@@ -241,6 +243,7 @@ func TestE2eUserModel4PastTheHold(t *testing.T) {
 		if settled := chat.await(ctx, t, sidecar.HarnessEventAgentSettled); settled.StopReason != sidecar.HarnessStopEnded {
 			t.Fatalf("Dana's turn: %s", settled.line)
 		}
+		authorized()
 		calls, bound := world.chutes.Calls(), world.authority.Bound()
 		if len(calls) != 2 || len(bound) != 2 {
 			t.Fatalf("the seller opened %d calls and the broker bound %d operations, want 2 each", len(calls), len(bound))
@@ -267,6 +270,7 @@ func TestE2eUserModel4PastTheHold(t *testing.T) {
 			}
 		}
 	})
+	stock.Complete()
 }
 
 // Dana at her laptop's terminal and desktop app, with a second device that

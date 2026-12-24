@@ -44,7 +44,7 @@ func closeMerge1(t *testing.T, caseId string) (finish func()) {
 
 // See the file's comment.
 func TestE2eUserMerge1(t *testing.T) {
-	reportUserCase(t, "MERGE-1", "default")
+	stock := newUserVariantRun(t, "MERGE-1", "default")
 	finish := closeMerge1(t, "MERGE-1")
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	defer cancel()
@@ -53,7 +53,8 @@ func TestE2eUserMerge1(t *testing.T) {
 			checkMerge1Lane(ctx, t, mode, peerSourceOnly)
 		}
 	}
-	for _, delivery := range []*merge1Delivery{
+	// a chaos run loses, in one of the first two, the receiver's first answer to the peer's handshake
+	for index, delivery := range []*merge1Delivery{
 		{name: "an unchanged session", expose: true, delivered: true, keyed: true},
 		{name: "a session that is no longer current", expose: true, delivered: true, change: func(manager *connect.EncryptionSessionManager, peerId connect.Id) int {
 			sealed := merge1Sealed(manager, peerId)
@@ -66,7 +67,8 @@ func TestE2eUserMerge1(t *testing.T) {
 		{name: "a client that exposes no key", delivered: true},
 		{name: "a plaintext item", expose: true, delivered: true, plaintext: true},
 	} {
-		checkMerge1Delivery(ctx, t, delivery)
+		delivery.loses = stock.Picks(uint64(index), 2)
+		stock.AddFaults(checkMerge1Delivery(ctx, t, delivery))
 	}
 	if _, hooked := any((*connect.EncryptionSessionManager)(nil)).(merge1SessionHooks); !hooked {
 		t.Skip("the connect of this build has no Testing_WithdrawPeerProof and Testing_RejectPeerKeyHistory, which sc/e2e-base's connect has: " +
@@ -84,6 +86,7 @@ func TestE2eUserMerge1(t *testing.T) {
 		checkMerge1Delivery(ctx, t, delivery)
 	}
 	finish()
+	stock.Complete()
 }
 
 // Whether the manager holds a session with peerId that has sealed.
@@ -355,6 +358,8 @@ type merge1Delivery struct {
 	// whether the frame is delivered, and with the peer's key
 	delivered bool
 	keyed     bool
+	// whether the carrier loses the receiver's first pack, which the receiver has to send again
+	loses bool
 }
 
 // One delivery as the receiver's listener saw it.
@@ -371,8 +376,15 @@ const merge1WaitingByteCount = 4 * 1024
 // Words enough of the frame that waits to know it by on the wire, where a sealed frame shows none of them.
 var merge1WaitingWords = strings.Repeat("w", 32)
 
+// Whether wire is a pack, which its sender sends again until it is acknowledged.
+func merge1IsPack(wire []byte) bool {
+	frame := &connectprotocol.TransferFrame{}
+	return proto.Unmarshal(wire, frame) == nil && frame.GetPack() != nil
+}
+
 // Delivers one waiting frame of an admitted peer after the change delivery makes, and checks what its Peer carries.
-func checkMerge1Delivery(ctx context.Context, t testing.TB, delivery *merge1Delivery) {
+// Answers how many packs the carrier lost on the way.
+func checkMerge1Delivery(ctx context.Context, t testing.TB, delivery *merge1Delivery) (lost int) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -429,13 +441,21 @@ func checkMerge1Delivery(ctx context.Context, t testing.TB, delivery *merge1Deli
 	fromReceiver, toPeer := make(chan []byte), make(chan []byte)
 	// each long frame the carrier passed on, and whether it could read it
 	waiting := make(chan bool, 32)
-	carry := func(from chan []byte, to chan []byte, destinationId connect.Id, passed chan bool) {
+	lostPacks := make(chan struct{}, 1)
+	defer func() { lost = len(lostPacks) }()
+	carry := func(from chan []byte, to chan []byte, destinationId connect.Id, passed chan bool, loses bool) {
 		for {
 			select {
 			case wire := <-from:
 				// what is meant for the platform goes nowhere here
 				if path, err := connect.FilteredTransferPath(wire); err != nil || path.DestinationId != destinationId {
 					connect.MessagePoolReturn(wire)
+					continue
+				}
+				if loses && merge1IsPack(wire) {
+					loses = false
+					connect.MessagePoolReturn(wire)
+					lostPacks <- struct{}{}
 					continue
 				}
 				long, readable := merge1WaitingByteCount <= len(wire), bytes.Contains(wire, []byte(merge1WaitingWords))
@@ -453,8 +473,8 @@ func checkMerge1Delivery(ctx context.Context, t testing.TB, delivery *merge1Deli
 			}
 		}
 	}
-	go carry(fromPeer, toReceiver, receiverId, waiting)
-	go carry(fromReceiver, toPeer, peerId, nil)
+	go carry(fromPeer, toReceiver, receiverId, waiting, false)
+	go carry(fromReceiver, toPeer, peerId, nil, delivery.loses)
 	peer.RouteManager().UpdateTransport(connect.NewSendGatewayTransport(), []connect.Route{fromPeer})
 	peer.RouteManager().UpdateTransport(connect.NewReceiveGatewayTransportWithType(connect.TransportTypeH1), []connect.Route{toPeer})
 	receiver.RouteManager().UpdateTransport(connect.NewSendGatewayTransport(), []connect.Route{fromReceiver})
@@ -564,4 +584,5 @@ func checkMerge1Delivery(ctx context.Context, t testing.TB, delivery *merge1Deli
 	case !delivery.keyed && arrival.key != nil:
 		t.Errorf("%s: the waiting frame still carried the key %x", delivery.name, arrival.key)
 	}
+	return lost
 }

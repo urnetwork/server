@@ -18,7 +18,7 @@ import (
 // credit and a remote model instead. The remote model answers only once Sam
 // has read what the provider sees and the network has credit.
 func TestE2eUserModel1SecondPhone(t *testing.T) {
-	reportUserCase(t, "MODEL-1", "fake-engine")
+	stock := newUserVariantRun(t, "MODEL-1", "fake-engine")
 	closing := newUserModelClose(t, "MODEL-1", userModelReconcile, userModelSaved)
 	runUserModelPhoneCase(t, func(ctx context.Context, world *directComputeWorld, space *sdk.NetworkSpace) {
 		t := world.t
@@ -84,6 +84,8 @@ func TestE2eUserModel1SecondPhone(t *testing.T) {
 		requireUserPolicyUnsent(t, world, 0)
 		world.paidLot(ctx, phone.core.Identity().NetworkId, directFixtureFunding)
 		world.provider.Script(directFixtureTurn())
+		// a chaos run loses the broker's answer to the paid call's authorization or its settlement
+		charged := stock.Disturb(t, world.World, 0, 1, userLostBrokerAnswer(1+int(stock.Seed%2), "/v1/infer/"))
 		chat.respond(t, offer, `{"value":"`+sidecar.HarnessFailureRetry+`"}`)
 		for {
 			message := chat.await(ctx, t, sidecar.HarnessEventMessageEnd)
@@ -102,6 +104,7 @@ func TestE2eUserModel1SecondPhone(t *testing.T) {
 			balance := phone.balance(t)
 			return balance.BalanceNanoUsd == directFixtureFunding-userModelPhoneCharge && balance.HeldNanoUsd == 0, nil
 		})
+		charged()
 		if host.loads.Load() != 0 || host.calls.Load() != 0 {
 			t.Fatal("the small phone loaded a model that does not fit it")
 		}
@@ -111,5 +114,6 @@ func TestE2eUserModel1SecondPhone(t *testing.T) {
 		closing.Screens().SaysError("small phone", userModelChatView, string(sidecar.InferErrorInsufficientQuota), sidecar.HarnessFailureAddCredit)
 		closing.Screens().Says("small phone", userModelChatView, directFixtureAnswer)
 		closing.finish(ctx, t)
+		stock.Complete()
 	})
 }

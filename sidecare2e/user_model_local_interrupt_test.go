@@ -92,7 +92,7 @@ func userModelSmallVolume(t testing.TB, stateDirectory string) func(left int64) 
 // puts the app away halfway through an answer, and the same turn goes on when
 // it is back. The engine crashes, and the turn says so and still answers.
 func TestE2eUserModel1Interruptions(t *testing.T) {
-	reportUserCase(t, "MODEL-1", "fake-engine")
+	stock := newUserVariantRun(t, "MODEL-1", "fake-engine")
 	requireUserSdkFixture(t)
 	closing := newUserModelClose(t, "MODEL-1", userModelFree, userModelSaved)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -117,7 +117,8 @@ func TestE2eUserModel1Interruptions(t *testing.T) {
 		defer device.close(t)
 		phone := device.app
 		userFindAdmitPhone(ctx, t, network.Owner(), phone)
-		if _, err := createWorldMemberVault(ctx, network); err != nil {
+		vaultId, err := createWorldMemberVault(ctx, network)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if err := phone.Core().ConfigFollower().Client().CatchUp(ctx); err != nil {
@@ -196,7 +197,11 @@ func TestE2eUserModel1Interruptions(t *testing.T) {
 		}
 		release()
 		link = mirror.attempt(mirror.index.ChunkCount())
+		// A chaos run adds one more interruption: a chunk refused as the pull goes on, or the vault's answer to a push of
+		// the interrupted chat lost.
+		pulled := stock.Disturb(t, world, 0, 2, mirror.refusedChunk(1+int(stock.Seed%3)))
 		ended = userModelPullUntilEnd(t, ctx, phone.Models(), link, mirror.index.ChunkCount())
+		pulled()
 		if calls, _, altered := link.observed(); ended.State != sidecar.InferPullDone || !slices.Equal(calls, []int{0, 1, 2, 1}) || altered != 1 {
 			t.Fatalf("the pull with room again: %+v after chunk requests %v", ended, calls)
 		}
@@ -215,6 +220,7 @@ func TestE2eUserModel1Interruptions(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(workspace, entries[0].Name(), "note.txt"), []byte(note), 0600); err != nil {
 			t.Fatal(err)
 		}
+		landed := stock.Disturb(t, world, 1, 2, userLostPush(1, vaultId))
 		if err := chat.view.Prompt(chat.agent, notePrompt); err != nil {
 			t.Fatal(err)
 		}
@@ -255,9 +261,11 @@ func TestE2eUserModel1Interruptions(t *testing.T) {
 		}
 		checkUserModelSpend(t, phone)
 		requireUserModelRuns(ctx, t, phone.Core(), runId)
+		landed()
 		closing.Screens().Says("phone", "the model's page on a full phone", string(sidecar.InferDownloadErrorNoSpace))
 		closing.Screens().Says("phone", userModelChatView, "It says: "+note, string(sidecar.InferErrorEngineFailed), "The small hall.")
 		closing.finish(ctx, t)
+		stock.Complete()
 	})
 }
 

@@ -169,7 +169,7 @@ func userBot4ShareOmitted(ctx context.Context, t testing.TB, record *sidecar.Sid
 // the run still answers and other writes land. She erases that run. A hosted store counts erased bytes until it compacts
 // (owner decision 247), so what was held back leaves once her storage grows.
 func TestE2eUserBot4Storage(t *testing.T) {
-	reportUserCase(t, "BOT-4", "hosted")
+	run := newUserVariantRun(t, "BOT-4", "hosted")
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "BOT-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -227,7 +227,9 @@ func TestE2eUserBot4Storage(t *testing.T) {
 			return userBot4Decode[sidecar.SessionSizes](t, func() (string, error) { return view.Runs(`{"by_size":true}`) })
 		}
 
-		// Dana works until the app warns. The first run is the largest
+		// Dana works until the app warns. The first run is the largest. A chaos run loses evs's answer to a push of her
+		// history, whose bytes count once, or below to her erasure
+		filled := run.Disturb(t, world, 0, 2, userLostPush(1, vaultId))
 		random := rand.New(rand.NewPCG(4, 4))
 		largestId := userBot4ShareRun(ctx, t, harness, view, model, random, 0, userBot4ShareLargestCount, userBot4ShareLargestPromptByteCount)
 		index := 1
@@ -237,6 +239,7 @@ func TestE2eUserBot4Storage(t *testing.T) {
 				t.Logf("after %d runs the history's caps were %+v", index, sizes.Caps)
 			}
 		}()
+		filled()
 		if sizes.Caps == nil || sizes.Caps.StorageLimit != userBot4ShareByteCount || sizes.Caps.Warning != "" || sizes.Caps.Capped() {
 			t.Fatalf("one run already fills the history's share: %+v", sizes.Caps)
 		}
@@ -310,9 +313,11 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		for _, item := range plan.Items {
 			entryIds = append(entryIds, item.EntryId)
 		}
+		pruning := run.Disturb(t, world, 1, 2, userLostPush(1, vaultId))
 		pruned := userBot4Decode[sidecar.SessionPruned](t, func() (string, error) {
 			return view.Prune(userBot4Json(t, &sidecar.SessionPruneSpec{LogId: &vaultId, EntryIds: entryIds}))
 		})
+		pruning()
 		slices.SortFunc(entryIds, func(a, b sidecar.Id) int { return a.Cmp(b) })
 		slices.SortFunc(pruned.Erased, func(a, b sidecar.Id) int { return a.Cmp(b) })
 		if !slices.Equal(pruned.Erased, entryIds) || len(pruned.ErasureIds) == 0 {
@@ -412,5 +417,6 @@ func TestE2eUserBot4Storage(t *testing.T) {
 				"repo_create(agents) by phone"}, slices.Repeat([]string{"repo_create(agent) by phone"}, index)),
 		})
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }

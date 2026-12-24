@@ -77,10 +77,11 @@ func TestE2eUserBot2(t *testing.T) {
 // device's own attested path to the TEE seller. The sellers and the page's site are fakes. The case books the direct
 // seller's receipt itself, where the laptop would send it.
 func TestE2eUserBot2HostedHiring(t *testing.T) {
-	reportUserCase(t, "BOT-2", "default")
+	schedule := readUserBotSchedule(t, "BOT-2", []string{"default"}, []string{botHiringAfterCharge, botHiringAfterCombined})
+	t.Cleanup(func() { schedule.report(t) })
 	closing := newCaseClose(t, "BOT-2", nil)
 	closing.leaveOut("TestE2eUserBot2 reads the same runs back from Dana's signed record", sidecartest.CaseCheckRecord)
-	testUserBotHiring(t, false, nil, closing)
+	testUserBotHiring(t, false, schedule, closing)
 }
 
 // BOT-2's journey. verifyRecord also reads its runs back from the signed record; schedule is nil outside one.

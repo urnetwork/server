@@ -25,6 +25,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/handler"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -236,6 +237,12 @@ func (self *userModelMirror) observe(request *http.Request, serve func() (*http.
 	data[0] ^= 1
 	response.Body = io.NopCloser(bytes.NewReader(data))
 	return response, nil
+}
+
+// What a chaos run adds to a pull: api answers the nth request for one of the model's chunks from now with a 503, and the
+// phone asks for that chunk again. The mirror behind it never sees the refused request.
+func (self *userModelMirror) refusedChunk(nth int) sidecart3.T3ApiFault {
+	return sidecart3.T3ApiFault{Method: http.MethodGet, PathPrefix: self.path + "/chunks/", Status: http.StatusServiceUnavailable, Nth: nth, Count: 1}
 }
 
 // Shares the phone's offline switch with both real storage service origins.

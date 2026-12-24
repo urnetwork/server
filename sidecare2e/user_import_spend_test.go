@@ -321,7 +321,7 @@ func (self *userImportRoomWorld) awaitRaise(ctx context.Context, t testing.TB, w
 // IMP-22: an import shows what it will cost before Dana gets it, draws on its own monthly budget by the second it runs,
 // stops there, and goes on once she approves a raise.
 func TestE2eUserImp22(t *testing.T) {
-	reportUserCase(t, "IMP-22", "default")
+	stock := newUserVariantRun(t, "IMP-22", "default")
 	closing := newCaseClose(t, "IMP-22", nil)
 	settings := defaultUserImportRoomWorldSettings()
 	settings.ConfigureWorld, settings.Product, settings.RemoteModel = closing.join, true, true
@@ -382,7 +382,10 @@ func TestE2eUserImp22(t *testing.T) {
 
 		// 2. a turn on the approved model, at the broker with the enclave's own key, and the import's running time so far
 		// draw on its budget, where her spend by enclave shows its time
+		// A chaos run loses the broker's answer to the call's authorization, or below to the raise: each counts once.
+		authorized := stock.Disturb(t, world.compute.World, 0, 2, userLostBrokerAnswer(1, "/v1/infer/authorize"))
 		says(room, asked)
+		authorized()
 		starts := []sidecar.EnclaveLifecycleTarget{target}
 		at := meter.window(ctx, t, otherTarget).RunningFrom.Truncate(time.Second).Add(10 * time.Second)
 		bill := &userImportBill{enclaveId: target.EnclaveId, name: stack, calls: 1, sidecarIds: []sidecar.Id{target.SidecarId}, agentId: room.billingAgentId()}
@@ -449,10 +452,12 @@ func TestE2eUserImp22(t *testing.T) {
 		}
 		request := world.awaitRaise(ctx, t, "to $1.50 a month, from $1.00")
 		atBudget("with the raise undecided", budget)
+		raising := stock.Disturb(t, world.compute.World, 1, 2, userLostBrokerAnswer(1, "/v1/budget/raise"))
 		world.answerCard(ctx, t, request, sdk.SidecarDecisionApprove)
 		if page := world.control(t, stack, "raise", raised); page.Live == nil || page.Live.RaiseOutcome != sidecar.ComputeBudgetRaiseDone {
 			t.Fatalf("the approved raise answered %+v", page.Live)
 		}
+		raising()
 		world.requireSpent(ctx, t, stack, bill.amount(world), raised)
 		// her next message starts it, with nothing more to approve, and is delivered once it is ready
 		if page := world.mustPress(t, stack, "wake"); page.Phase != "ready" || page.Live == nil || !page.Live.Talk {
@@ -490,4 +495,5 @@ func TestE2eUserImp22(t *testing.T) {
 		atBudget("the raised one", raised)
 		world.finishClose(ctx, t, closing, room, other, next)
 	})
+	stock.Complete()
 }

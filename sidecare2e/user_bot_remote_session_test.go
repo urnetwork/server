@@ -12,6 +12,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,6 +36,7 @@ const (
 // One ur harness rpc a person types into: each line is answered before the next, and the session's events come in
 // between.
 type userBot5Typed struct {
+	process  *os.Process
 	terminal *os.File
 	lines    *bufio.Scanner
 	ended    chan error
@@ -68,7 +70,7 @@ func openUserBot5Typed(ctx context.Context, t testing.TB, cli *userGatewayCli, a
 	if err != nil {
 		t.Fatal(err)
 	}
-	typed := &userBot5Typed{terminal: terminal, lines: bufio.NewScanner(stdout), ended: make(chan error, 1)}
+	typed := &userBot5Typed{process: command.Process, terminal: terminal, lines: bufio.NewScanner(stdout), ended: make(chan error, 1)}
 	typed.lines.Buffer(nil, 1024*1024)
 	go func() {
 		err := command.Wait()
@@ -193,6 +195,20 @@ func (self *userBot5Typed) said(t testing.TB) sidecar.Id {
 	return sidecar.Id{}
 }
 
+// Kills ur at the terminal, which says no more to anyone.
+func (self *userBot5Typed) kill(t testing.TB) {
+	t.Helper()
+	if err := self.process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	for self.lines.Scan() {
+	}
+	var ended *exec.ExitError
+	if err := <-self.ended; !errors.As(err, &ended) || ended.ExitCode() != -1 {
+		t.Fatalf("the killed ur harness rpc ended with %v", err)
+	}
+}
+
 // The terminal's end of input ends ur and nothing else.
 func (self *userBot5Typed) end(t testing.TB) {
 	t.Helper()
@@ -210,7 +226,7 @@ func (self *userBot5Typed) end(t testing.TB) {
 // of it that goes its own way, and a new one she never used, which goes with its link. What a script pipes in reaches
 // none of them, nor does a session's name.
 func TestE2eUserBot5DeskSession(t *testing.T) {
-	reportUserCase(t, "BOT-5", "node")
+	run := newUserVariantRun(t, "BOT-5", "node")
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "BOT-5", nil)
 	executable := buildUserGatewayUr(t)
@@ -246,6 +262,17 @@ func TestE2eUserBot5DeskSession(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		// ends a terminal's link; a chaos run kills ur on one of them, which must leave the desk as its end would
+		leave := func(typed *userBot5Typed, link uint64) {
+			t.Helper()
+			if !run.Picks(link, 3) {
+				typed.end(t)
+				return
+			}
+			typed.kill(t)
+			run.AddFaults(1)
+		}
+
 		// a new session, prompted and left
 		first := openUserBot5Typed(ctx, t, cli, "--new")
 		state := sidecar.HarnessManageAgent{}
@@ -257,7 +284,7 @@ func TestE2eUserBot5DeskSession(t *testing.T) {
 		first.prompt(t, state.Id, bot5TypedPrompt)
 		first.messages(ctx, t, record, state.Run, bot5TypedPrompt, bot5TypedAnswer)
 		fork := first.said(t)
-		first.end(t)
+		leave(first, 0)
 
 		// the same one, reached by its id, which kept what was said in it
 		again := openUserBot5Typed(ctx, t, cli, "--session="+state.Run.String())
@@ -296,13 +323,13 @@ func TestE2eUserBot5DeskSession(t *testing.T) {
 		}
 		again.told(t, nil, sidecar.HarnessRpcSwitchSession, map[string]any{"sessionPath": state.Run.String()})
 		again.messages(ctx, t, record, state.Run, bot5TypedPrompt, bot5TypedAnswer, bot5TypedNext, bot5TypedReply)
-		again.end(t)
+		leave(again, 1)
 
 		// one opened and never used goes with its link
 		unused := openUserBot5Typed(ctx, t, cli)
 		opened := sidecar.HarnessManageAgent{}
 		unused.told(t, &opened, sidecar.HarnessRpcGetState, nil)
-		unused.end(t)
+		leave(unused, 2)
 		sessions := func(context.Context) ([]string, error) {
 			runs := []string{}
 			for _, agent := range harness.Agents() {
@@ -344,5 +371,6 @@ func TestE2eUserBot5DeskSession(t *testing.T) {
 		expectUserBotNetwork(closing, network, answered, map[sidecar.Id]string{desk.Identity().SidecarId: "desk"},
 			"repo_create(vault) by desk", "repo_create(agents) by desk", "repo_create(agent) by desk")
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }

@@ -22,7 +22,7 @@ import (
 // reaches her model whole. The machine files the conversation itself, as one somebody broke into can: its own Harness
 // opens no run, whose claim only the vault's own devices can write (DESIGN-COMPUTE QD-2094).
 func TestE2eUserBot4OtherWriter(t *testing.T) {
-	reportUserCase(t, "BOT-4", "hosted")
+	run := newUserVariantRun(t, "BOT-4", "hosted")
 	closing := newCaseClose(t, "BOT-4", nil)
 	closing.leaveOut("the case reads the machine's run and Dana's continuation back from her vault call by call", sidecartest.CaseCheckRecord)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -57,6 +57,8 @@ func TestE2eUserBot4OtherWriter(t *testing.T) {
 		if err := machineRecord.BindMemberReplica(machine.Follower().Client(), machine.Sidecar().EvsClient()); err != nil {
 			t.Fatal(err)
 		}
+		// a chaos run loses evs's answer to what the machine deposits in the vault, or to what the desk writes there next
+		disturbed := run.Disturb(t, world, 0, 1, userLostPush(1+int(run.Seed%2), vaultId))
 		runId, machineId := depositUserBot4Conversation(ctx, t, machine.Sidecar(), machineRecord), machine.Sidecar().Identity().SidecarId
 
 		deskCore := desk.Sidecar()
@@ -111,6 +113,7 @@ func TestE2eUserBot4OtherWriter(t *testing.T) {
 			t.Fatal("Dana's model did not read the conversation she took over")
 		}
 		userBot4Flush(ctx, t, deskRecord)
+		disturbed()
 		closing.Effects().Did("conversation taken over", runId.String())
 		closing.Effects().Read("conversation taken over", func(ctx context.Context) ([]string, error) {
 			view, err := deskRecord.SessionReader().Open(ctx, vaultId, taken.Run().Id())
@@ -130,6 +133,7 @@ func TestE2eUserBot4OtherWriter(t *testing.T) {
 		expectUserBotNetwork(closing, team.WorldNetwork, []string{bot4FirstAnswer, bot4SecondAnswer},
 			map[sidecar.Id]string{deskCore.Identity().SidecarId: "desk", machineId: "CI machine"})
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 

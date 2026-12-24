@@ -1065,6 +1065,18 @@ func (self *userGateDesk) gatewayAddress() string {
 	return net.JoinHostPort("127.0.0.1", strconv.Itoa(status.Listener.Port))
 }
 
+// What a chaos run adds to a case at a desk: evs's answer to the nth push from now to its person's vault is lost, on which
+// her other devices read what the desk recorded. The func it returns ends it.
+func (self *userGateDesk) losePush(stock *userVariantRun, nth int) (over func()) {
+	self.t.Helper()
+	if !stock.Chaos {
+		return func() {}
+	}
+	device := self.laptop.device
+	vaultId := awaitWorldMemberVault(self.ctx, self.t, device.Follower(), device.MemberId)
+	return stock.Disturb(self.t, self.world.World, 0, 1, userLostPush(nth, vaultId))
+}
+
 // Prints the case's qualification once every check of it passed.
 func reportUserGate(t *testing.T, name, variant string, started time.Time) {
 	t.Helper()

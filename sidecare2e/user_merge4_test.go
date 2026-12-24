@@ -42,6 +42,7 @@ const (
 
 // See the file's comment.
 func TestE2eUserMerge4(t *testing.T) {
+	// it calls no service, so a run under chaos has nothing to cut (run.py's WITHOUT_FAULTS)
 	reportUserCase(t, "MERGE-4", "default")
 	finish := closeMerge1(t, "MERGE-4")
 

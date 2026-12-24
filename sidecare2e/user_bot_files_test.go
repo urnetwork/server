@@ -56,8 +56,11 @@ func TestE2eUserBot1(t *testing.T) {
 
 // The same journey through the EVS tools alone, which need no clone.
 func TestE2eUserBot1HostedFiles(t *testing.T) {
-	reportUserCase(t, "BOT-1", userVariantHosted)
-	testUserBotFiles(t, false, nil, newCaseClose(t, "BOT-1", nil))
+	stock := readUserBotFileStockRun(t)
+	if stock != nil {
+		t.Cleanup(func() { stock.report(t) })
+	}
+	testUserBotFiles(t, false, stock, newCaseClose(t, "BOT-1", nil))
 }
 
 // Drives the phone and terminal turns and optionally checks the signed run journal.
