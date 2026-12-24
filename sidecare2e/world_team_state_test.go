@@ -356,6 +356,21 @@ func worldStorageOverLimit(ctx context.Context, networkId server.Id) (refusal *s
 	return
 }
 
+// What the same list holds for a network in a downgrade's grace: the refusal of anything that adds to its hosted store.
+func worldStorageGrace(ctx context.Context, networkId server.Id) (grace *sidecar.QuotaGrace, returnErr error) {
+	server.HandleError(func() {
+		overLimit, err := model.GetQuotaOverLimit(ctx)
+		if err != nil {
+			returnErr = err
+			return
+		}
+		grace = overLimit.GraceNetworks[connect.Id(networkId)]
+	}, func(err error) {
+		returnErr = fmt.Errorf("the over-limit list's graces: %w", err)
+	})
+	return
+}
+
 // §20.7's nightly ReconcileSidecarCounters, every page from the start (taskworker's QUOTA-M2-12 job, which the world
 // does not run): storage_over recomputed from each network's stored count and its limit now, which carries a limit's
 // change to the over-limit list.

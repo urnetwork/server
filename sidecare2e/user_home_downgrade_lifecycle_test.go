@@ -128,6 +128,9 @@ func runUserHome8TeamLapse(t testing.TB) {
 	if refusal, err := worldStorageOverLimit(ctx, team.NetworkId); err != nil || refusal != nil {
 		t.Fatalf("the reopened Team storage is still over limit: %v, %v", refusal, err)
 	}
+	if grace, err := worldStorageGrace(ctx, team.NetworkId); err != nil || grace != nil {
+		t.Fatalf("the renewed Team is still in its lapse's grace: %+v, %v", grace, err)
+	}
 	const content = "Acme may continue writing after its private Team renewal."
 	grown := requireUserHomeDowngradeWrite(ctx, t, writer, growthPath, content)
 	if grown.Version != uint64(len(revisions)+1) {
@@ -259,10 +262,13 @@ func (self *userHome8Hosted) requireQuotaRefusal(ctx context.Context, t testing.
 	if len(before.Head.GetRefused()) != 0 {
 		t.Fatal("the original fixture head already contains a refusal")
 	}
-	quota, err := worldStorageOverLimit(ctx, networkId)
-	if err != nil || quota == nil || quota.LimitKey != "storage" || quota.Limit != 0 || quota.Used < stored ||
-		!quota.Upgrade || quota.RetryAfterMs != 0 {
-		t.Fatalf("the quota service did not restrict the measured hosted bytes at the Community limit: %v, %v", quota, err)
+	grace, err := worldStorageGrace(ctx, networkId)
+	if err != nil || grace == nil || grace.Kind != model.NetworkDowngradeGraceKindLapse || grace.Refusal == nil {
+		t.Fatalf("the quota service holds no lapse's grace for the network: %+v, %v", grace, err)
+	}
+	quota := grace.Refusal
+	if quota.LimitKey != "storage" || quota.Limit != 0 || quota.Used < stored || !quota.Upgrade || quota.RetryAfterMs != 0 {
+		t.Fatalf("the grace refuses the network's hosted growth with %+v, want {storage, 0, at least %d, upgrade}", quota, stored)
 	}
 	const content = "A new file would increase hosted storage."
 	started := server.NowUtc().UnixMilli()
