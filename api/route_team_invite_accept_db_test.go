@@ -25,6 +25,7 @@ import (
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // An invited person's command joins the team over HTTP and is answered an auth key once. Without the header, with
@@ -41,7 +42,16 @@ func TestTeamInviteAcceptRouteTakesTheBearerInItsHeader(t *testing.T) {
 		now := server.NowUtc()
 
 		teamId, personalNetworkId, userId := server.NewId(), server.NewId(), server.NewId()
-		model.Testing_CreateNetwork(ctx, teamId, "team-"+teamId.String(), server.NewId())
+		ownerUserId, ownerMemberId := server.NewId(), server.NewId()
+		model.Testing_CreateNetwork(ctx, teamId, "team-"+teamId.String(), ownerUserId)
+		// the team's log, which has not begun: accept reads it for the invite's maker
+		host := sidecartest.NewFakeHost(ctx, sidecartest.NewFakeClock(sidecartest.DefaultClockStart()), nil, nil, nil)
+		cluster, err := host.Blobs.FirstCluster()
+		if err != nil {
+			t.Fatal(err)
+		}
+		model.SetConfigLogSequencer(model.NewConfigLogSequencer(cluster, nil, nil))
+		defer model.SetConfigLogSequencer(nil)
 		email := model.Testing_CreateNetwork(ctx, personalNetworkId, "invitee-"+userId.String(), userId)
 		inviteId, secret := server.NewId(), make([]byte, 32)
 		if _, err := rand.Read(secret); err != nil {
@@ -50,6 +60,10 @@ func TestTeamInviteAcceptRouteTakesTheBearerInItsHeader(t *testing.T) {
 		secretSha256 := sha256.Sum256(secret)
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_team(network_id) VALUES($1)`, teamId))
+			_, err := model.AddNetworkMemberInTx(ctx, tx, &model.AddNetworkMemberArgs{
+				MemberId: &ownerMemberId, NetworkId: teamId, UserId: ownerUserId, Role: model.NetworkMemberRoleOwner,
+			})
+			server.Raise(err)
 			server.RaisePgResult(tx.Exec(
 				ctx,
 				`
@@ -77,8 +91,8 @@ func TestTeamInviteAcceptRouteTakesTheBearerInItsHeader(t *testing.T) {
 			))
 			server.RaisePgResult(tx.Exec(
 				ctx,
-				`INSERT INTO network_invite (invite_id, network_id, token_sha256, email, role, expire_time) VALUES ($1, $2, $3, $4, $5, $6)`,
-				inviteId, teamId, secretSha256[:], strings.ToLower(email), string(model.NetworkMemberRoleMember), now.Add(24*time.Hour),
+				`INSERT INTO network_invite (invite_id, network_id, token_sha256, email, role, expire_time, inviter_member_id) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+				inviteId, teamId, secretSha256[:], strings.ToLower(email), string(model.NetworkMemberRoleMember), now.Add(24*time.Hour), ownerMemberId,
 			))
 		})
 		defer server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", teamId))()

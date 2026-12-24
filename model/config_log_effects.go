@@ -565,7 +565,8 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 // owner, has nothing to mirror. A role that may approve no application ends
 // those the member approved while it might, as the end of the membership does:
 // an API key is held to the role at each request, an application's access
-// token only to its end. Nothing else writes a role.
+// token only to its end. A role that may invite nobody ends the invites the
+// member made (network_invite_end.go). Nothing else writes a role.
 func mirrorConfigMemberRolesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberRoles map[server.Id]bridge.MemberRole) error {
 	if len(memberRoles) == 0 || !server.SidecarMg6Linked() {
 		return nil
@@ -605,6 +606,11 @@ func mirrorConfigMemberRolesInTx(ctx context.Context, tx server.PgTx, networkId 
 		}
 		if !role.Permits(RolePermissionKeys) {
 			endNetworkMemberApplicationsInTx(ctx, tx, networkId, userId, server.NowUtc())
+		}
+		if !role.Permits(RolePermissionMembers) {
+			if err := endInviterNetworkInvitesInTx(ctx, tx, networkId, memberId); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
