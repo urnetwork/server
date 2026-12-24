@@ -119,7 +119,7 @@ func runUserTeam8HostedAudit(t *testing.T, recoverHosted bool, qualification *us
 				return err == nil && settings != nil && settings.Known && settings.RecordRequired, err
 			})
 		}
-		privateTitle, checkpoint := checkTeamAuditRecord(ctx, t, team, ana, ben, gilDevice)
+		privateTitle, checkpoint := checkTeamAuditRecord(ctx, t, team, ana, ben, gilDevice, true)
 		const kind = "a session's title"
 		closing.settings.Privacy.UnshownKindReasons[kind] = "it is in Ben's own vault, and the case reads what Gil is answered, which must not hold it"
 		closing.Plant(world.T3().Net().Capture(), kind, privateTitle)
@@ -386,7 +386,7 @@ func checkTeamAuditKeyNotice(ctx context.Context, t testing.TB, networkId server
 
 // Writes Ben's private record and its team projection, then reads the
 // projection as Gil and checks the ordinary vault grant still refuses him.
-func checkTeamAuditRecord(ctx context.Context, t testing.TB, team *WorldTeam, ana *sidecart3.T3Device, ben *WorldTeamMember, gil *sidecart3.T3Device) (string, *userTeam8Checkpoint) {
+func checkTeamAuditRecord(ctx context.Context, t testing.TB, team *WorldTeam, ana *sidecart3.T3Device, ben *WorldTeamMember, gil *sidecart3.T3Device, withCheckpoint bool) (string, *userTeam8Checkpoint) {
 	t.Helper()
 	writer := ben.Devices()[0]
 	writerEvs := evsFileModeEvs(t, writer)
@@ -514,7 +514,10 @@ func checkTeamAuditRecord(ctx context.Context, t testing.TB, team *WorldTeam, an
 		bytes.Contains(entry.Body, []byte(privateTitle)) {
 		t.Fatal("the team projection did not contain the permitted context fields alone")
 	}
-	checkpoint := userTeam8CheckCheckpoint(ctx, t, ana.Sidecar().Identity().SidecarId, anaRecord, reader, teamRef)
+	var checkpoint *userTeam8Checkpoint
+	if withCheckpoint {
+		checkpoint = userTeam8CheckCheckpoint(ctx, t, ana.Sidecar().Identity().SidecarId, anaRecord, reader, teamRef)
+	}
 	if err := record.Reader().Sync(ctx, vaultId); err != nil {
 		t.Fatal(err)
 	}
