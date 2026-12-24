@@ -138,6 +138,10 @@ func publicKey(byPrivateKey crypto.PrivateKey) crypto.PublicKey {
 // A client is always tied to a user.
 var ErrByJwtInactive = errors.New("Signed token is no longer active.")
 
+// No client has the id: its row was deleted, some time after the client was
+// removed.
+var ErrClientNotFound = errors.New("Client not found.")
+
 type ByJwt struct {
 	NetworkId    server.Id  `json:"network_id,omitempty"`
 	NetworkName  string     `json:"network_name,omitempty"`
@@ -1378,7 +1382,7 @@ func LoadByJwtFromClientId(ctx context.Context, clientId server.Id) (byJwt *ByJw
 				).Client(deviceId, clientId)
 				byJwt.Principal = principal
 			} else {
-				returnErr = fmt.Errorf("Client not found.")
+				returnErr = ErrClientNotFound
 			}
 		})
 
