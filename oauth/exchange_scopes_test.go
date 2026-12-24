@@ -824,6 +824,8 @@ func TestExchangeInReseedMode(t *testing.T) {
 		fixture := newExchangeFixture(t)
 		defer server.Testing_PushSidecarConfig("sidecar:\n  reseed: true\n")()
 		setExchangeScopeReseedAdmins(t, map[server.Id]server.Id{fixture.sidecarId: fixture.userId})
+		// the fixture's client has no row to read the mark from, and forwards for nobody
+		setExchangeScopeForwarding(t, map[server.Id]*server.Id{})
 		defer SetExchangeScopeSource(NewProjectionExchangeScopeSource(nil, nil))()
 
 		repoAdmin := repoScope(server.NewId(), "admin")

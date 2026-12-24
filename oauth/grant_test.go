@@ -109,6 +109,7 @@ func testAuthorizationRequest(client *Client, scopes []string) *AuthorizationReq
 func TestAuthorizationCodeExchange(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		installTestSignerKeys(t)
 
 		client := createTestClient(t, ctx, ApplicationTypeWeb, []string{testRedirectUri})
 		user := testAuthorizingUser(t, ctx)
@@ -252,6 +253,7 @@ func TestAuthorizationCodeBindsClientAndRedirect(t *testing.T) {
 func TestRefreshRotationAndReuseDetection(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		installTestSignerKeys(t)
 
 		client := createTestClient(t, ctx, ApplicationTypeWeb, []string{testRedirectUri})
 		user := testAuthorizingUser(t, ctx)
@@ -301,6 +303,7 @@ func TestRefreshRotationAndReuseDetection(t *testing.T) {
 func TestRefreshCannotWidenScope(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		installTestSignerKeys(t)
 
 		client := createTestClient(t, ctx, ApplicationTypeWeb, []string{testRedirectUri})
 		user := testAuthorizingUser(t, ctx)
@@ -500,6 +503,7 @@ func TestServerMetadataIsSpecCompliant(t *testing.T) {
 func TestUserinfoAcceptsAResourceToken(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		installTestSignerKeys(t)
 
 		client := createTestClient(t, ctx, ApplicationTypeWeb, []string{testRedirectUri})
 		user := testAuthorizingUser(t, ctx)

@@ -188,7 +188,7 @@ func TestAbuseFlaggerKillCap(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, _, _, err := RecordAbuseActionInTx(ctx, tx, &AbuseActionArgs{ActionId: server.NewId(), CaseId: caseId, Kind: AbuseActionKindHostKill, Target: host}, at, DefaultAbuseSettings()); err != nil {
+				if _, _, _, err := RecordAbuseActionInTx(ctx, tx, &AbuseActionArgs{ActionId: server.NewId(), CaseId: caseId, Kind: AbuseActionKindHostKill, Target: host, FlaggerId: "flagger-a"}, at, DefaultAbuseSettings()); err != nil {
 					t.Fatal(err)
 				}
 			})
