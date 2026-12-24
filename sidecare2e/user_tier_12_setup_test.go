@@ -85,6 +85,7 @@ func TestE2eUserTier12Setup(t *testing.T) {
 			t.Fatalf("the mail enclave's month is %+v, want %d", month, large.reserve)
 		}
 		home.requireAvailable("with cpu-2s's month set aside", allowance-large.reserve)
+		home.expect()
 		t.Logf("cpu-2s's month takes %s more of the plan's %s than cpu-1's", sidecar.ComputeMoneyText(large.reserve-small.reserve), sidecar.ComputeMoneyText(allowance))
 	})
 }

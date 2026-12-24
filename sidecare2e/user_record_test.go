@@ -66,7 +66,8 @@ func TestE2eUserRec1HostedModelCalls(t *testing.T) {
 // Dana approves the installation, works through the configured hooks while
 // EVS is down, and opens the resulting evidence in her phone's vault.
 func TestE2eUserRec1HostedRecorded(t *testing.T) {
-	stock := readUserRecordStockRun(t, userRecordAfterOriginal, userRecordAfterRecall)
+	// without the verified lifecycle the case writes no recall note and reads no closed fork
+	stock := readUserRecordStockRun(t, userRecordAfterOriginal)
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
 	}

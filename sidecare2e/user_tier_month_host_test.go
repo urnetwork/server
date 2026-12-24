@@ -490,9 +490,7 @@ func openTierMonth(ctx context.Context, world *tierDesk, name string) *tierMonth
 		device: network.Owner(), phone: network.Clients[1],
 	}
 	computeledger.RegisterComputeSpendableService(name, computeLedgerStripeBuyer{networkId: self.networkId})
-	if world.closing != nil {
-		self.note = world.closing.tierNote(ctx, t, network)
-	}
+	self.note = world.closing.tierNote(ctx, t, network)
 	controller.InstallComputeAutoRenew()
 	controller.InstallComputeEnclaveWallet()
 	controller.InstallComputeNotices()
