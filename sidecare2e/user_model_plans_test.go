@@ -295,7 +295,8 @@ func TestE2eUserModel7(t *testing.T) {
 		}
 		plans.checkUnnamed(t)
 		plans.checkTokens(t, userPlanRecord(t, ctx, laptop, dana.vault), map[string][]byte{"what ur.io was told": page.told.Bytes()})
-		plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {"Connect your chatgpt plan?", plans.companies.name}, {phone.Name, userModelChatView}: {userModel7Answer, userModel7LocalAnswer}, {lost.Name, userModelChatView}: {userModel7Answer}})
+		plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {"Connect your chatgpt plan?", plans.companies.name}, {phone.Name, userModelChatView}: {userModel7Answer, userModel7LocalAnswer}, {lost.Name, userModelChatView}: {userModel7Answer},
+			{colleague.Name, userModelTerminalView}: {"$ ur plan ls --json\n[]"}})
 		qualification.complete()
 	}, closing.join)
 }
