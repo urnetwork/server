@@ -285,7 +285,8 @@ const (
 //
 // The membership's row is written, not only locked. An end that waited for a lock alone would go on under the snapshot
 // it took before (repeatable read, server.Tx's default) and never see the grant. One that waited for a write fails as a
-// serialization failure, and server.Tx runs it again. An end that got here first has deleted the row. The team's row
+// serialization failure, and server.Tx runs it again. The write changes nothing, and not the role, which only a landed
+// entry's effects write. An end that got here first has deleted the row. The team's row
 // comes after it, and a lock is enough there: a change of the setting reads committed.
 func HoldTlsChargePayerInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id, endpointNetworkId server.Id, consentTime time.Time) TlsChargePayer {
 	if server.SidecarMg6Linked() {
@@ -298,7 +299,7 @@ func HoldTlsChargePayerInTx(ctx context.Context, tx server.PgTx, networkId serve
 		if team {
 			tag := server.RaisePgResult(tx.Exec(
 				ctx,
-				`UPDATE network_member SET role = role WHERE network_id = $1 AND user_id = $2 AND NOT pending`,
+				`UPDATE network_member SET pending = pending WHERE network_id = $1 AND user_id = $2 AND NOT pending`,
 				networkId,
 				userId,
 			))
