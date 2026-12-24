@@ -1085,9 +1085,9 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			files = append(files, list)
 		}
 		closing.expect(featHostedNetwork(world, core, files, "indexer_set by nas", "sidecar_admit by nas", "repo_create by nas",
-			"repo_create(vault) by laptop", "repo_create by laptop", "repo_create by laptop", "repo_create by laptop", "sidecar_admit by nas",
-			// the NAS joins the admins of the laptop's record before the store goes up
-			"repo_admin by nas"))
+			// the NAS joins the admins of the vault that the laptop made her, before the store goes up
+			"repo_create(vault) by laptop", "repo_admin by nas",
+			"repo_create by laptop", "repo_create by laptop", "repo_create by laptop", "sidecar_admit by nas"))
 		closing.finish(ctx, t)
 		run.Complete()
 	})
