@@ -44,9 +44,10 @@ func TestE2eUserTeam1(t *testing.T) {
 func runUserTeam1HostedInvitations(t *testing.T) {
 	stock := newUserTeam1StockRun(t)
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "TEAM-1", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
-			settings.NetworkCount = 0
+			settings.NetworkCount, settings.CaseClose = 0, closing
 		})
 		defer world.Close()
 		defer space.Close()
@@ -265,11 +266,14 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 		if evs == nil {
 			t.Fatal("Cleo's phone has no EVS client")
 		}
+		closing.Plant(world.T3().Net().Capture(), "a team's file", welcome)
 		userTeam1AwaitReadable(ctx, t, cleoReplica.Evs().Repo(repoId), path, ack.PathVersion)
 		opened := userFindRead(ctx, t, evs, discovered, path, int64(ack.PathVersion))
 		if string(opened.Data) != welcome || opened.SignerSidecarId == nil || opened.SignerSidecarId.String() != ana.Sidecar().Identity().SidecarId.String() {
 			t.Fatal("Cleo did not read Ana's signed welcome file from the discovered repo")
 		}
+		closing.Screens().Showed(userTeam1CleoFirst, "an opened file", string(opened.Data))
+		closing.Screens().Says(userTeam1CleoFirst, "an opened file", welcome)
 		stock.checkEvs(ctx, t, world, userTeam1WelcomeRead, cleoReplica.Evs().Repo(repoId), path, welcome, ack, anaCore.Identity().SidecarId)
 		userTeam1PrivateRepos(ctx, t, ana, anaEvs, benPhone, benConfig, cleo, cleoPhone, cleoConfig)
 		oldKey, err := worldKeysAwaitGeneration(ctx, ana, repoId, 1, defaultWorldKeysSettings())
@@ -277,7 +281,7 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		changeUserTeam1RoleInTheApp(ctx, t, nil, team, benApp, cleoApp, "auditor", "member", false, 2, model.NetworkMemberRoleAuditor)
+		changeUserTeam1RoleInTheApp(ctx, t, closing, team, benApp, cleoApp, "auditor", "member", false, 2, model.NetworkMemberRoleAuditor)
 		cleoState := cleoConfig.State()
 		requireUserTeam1Roles(ctx, t, world, team, ben, cleo, cleoState, model.NetworkMemberRoleAuditor, bridge.MemberRole_MEMBER_ROLE_AUDITOR)
 		if seats := model.CountTeamSeats(ctx, team.NetworkId, server.NowUtc()); seats != 2 {
@@ -315,7 +319,7 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 		returnInvite := askUserTeam1Invite(t, benPhone.app, cleoPerson, "member", bridge.MemberRole_MEMBER_ROLE_MEMBER)
 		rememberDelivery(returnInvite)
 		admitReturn = func(number string, _ sidecar.Id) {
-			approveUserTeam1InTheApp(ctx, t, nil, "Ben", benPhone.app, number)
+			approveUserTeam1InTheApp(ctx, t, closing, benApp.Name, benPhone.app, number)
 		}
 		if returnInvite.InviteId == cleoInvite.InviteId {
 			t.Fatal("the returning member did not receive a fresh invitation")
@@ -366,15 +370,44 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 			t.Fatal("the returning phone has no member EVS replica")
 		}
 		userTeam1AwaitReadable(ctx, t, newReplica.Evs().Repo(repoId), latestPath, latest.PathVersion)
-		if read := userFindRead(ctx, t, newPhone.app.GetEvs(), discovered, latestPath, int64(latest.PathVersion)); string(read.Data) != latestBody || read.SignerSidecarId == nil || read.SignerSidecarId.String() != ana.Sidecar().Identity().SidecarId.String() {
+		read := userFindRead(ctx, t, newPhone.app.GetEvs(), discovered, latestPath, int64(latest.PathVersion))
+		if string(read.Data) != latestBody || read.SignerSidecarId == nil || read.SignerSidecarId.String() != ana.Sidecar().Identity().SidecarId.String() {
 			t.Fatal("Cleo's new membership could not read the freshly shared file")
 		}
+		closing.Screens().Showed(userTeam1CleoAgain, "an opened file", string(read.Data))
+		closing.Screens().Says(userTeam1CleoAgain, "an opened file", latestBody)
 		userTeam1DeadNetworkCredential(t, ctx, world, cleo.Root)
 		stock.checkEvs(ctx, t, world, userTeam1ReturnedRead, newReplica.Evs().Repo(repoId), latestPath, latestBody, latest, anaCore.Identity().SidecarId)
 		userTeam1RefusedRead(ctx, t, cleoReplica.Evs().Repo(repoId), latestPath, "Cleo's revoked phone")
 		if acceptRequests.Load() != 8 {
 			t.Fatal("the returning phone did not bring the expected eighth bearer-only accept request")
 		}
+		written := func(path, body string) *caseRepoFile {
+			return &caseRepoFile{repo: repo, path: path, versions: []*caseFileWrite{{deviceName: userTeam1Ana, byteCount: len(body)}}}
+		}
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: anaConfig,
+			deviceNames: map[sidecar.Id]string{
+				anaCore.Identity().SidecarId: userTeam1Ana, benPhone.app.Core().Identity().SidecarId: benApp.Name + "'s phone",
+				oldIdentity.SidecarId: userTeam1CleoFirst, newIdentity.SidecarId: userTeam1CleoAgain,
+			},
+			files: []*caseRepoFile{written(path, welcome), written(rotationPath, rotationBody), written(latestPath, latestBody)},
+			statements: []string{
+				"repo_create(directory) by Ana's laptop",
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+				"admin_set by Ana's laptop",
+				"repo_create by Ana's laptop", "repo_grant by Ana's laptop",
+				// the two repos of her own that nobody else may read
+				"repo_create(vault) by Cleo's first phone", "repo_create(mailbox) by Cleo's first phone",
+				// Ben makes her an Auditor, and Ana removes her
+				"member_admit by ben's phone", "member_revoke by Ana's laptop",
+				// she joins again by Ben's link
+				"member_admit by ben's phone", "sidecar_admit by ben's phone",
+				"repo_grant by Ana's laptop",
+			},
+		})
+		closing.finish(ctx, t)
 		if stock != nil {
 			if world.Block(WorldBlockEvs).RunCount() != 1+stock.cuts || world.Block(WorldBlockGkm).RunCount() != 1 {
 				t.Fatal("the hosted block run counts do not match the verified EVS outage count")
@@ -383,6 +416,13 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 		}
 	})
 }
+
+// TEAM-1's devices, as its close names them.
+const (
+	userTeam1Ana       = "Ana's laptop"
+	userTeam1CleoFirst = "Cleo's first phone"
+	userTeam1CleoAgain = "Cleo's new phone"
+)
 
 const (
 	userTeam1WelcomeRead  = "shared-welcome"

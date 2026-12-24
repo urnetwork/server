@@ -72,8 +72,9 @@ func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 	if err != nil {
 		t.Skip("requires the fixture's local shell")
 	}
+	closing := newCaseClose(t, "REC-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		if stock != nil {
@@ -155,6 +156,12 @@ func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 		const localWorking = "Dana's pre-run working notes " + userRestoreCanary + "\n"
 		const agentWorking = "Agent's new working notes " + userRestoreCanary + "\n"
 		const humanEdit = "Dana revised the shared notes while apply was running.\n"
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "an agent's edit", "Agent's new working notes")
+		for _, line := range []string{"Dana's pre-run working notes", "Dana revised the shared notes"} {
+			closing.Plant(capture, "a file of Dana's own", line)
+		}
+		closing.settings.Privacy.UnshownKindReasons["planted: a file of Dana's own"] = "it stays in her worktree, whose files the case reads"
 		userRestoreWriteFile(t, repo, rec3WorkingPath, localWorking)
 		run, closeRun := restores.openRun(ctx, t, repo, "rehearsal-twelve-edits")
 		defer closeRun()
@@ -262,6 +269,7 @@ func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 					!bytes.Contains(blob.GetContent(), []byte("[REDACTED:")) || bytes.Contains(blob.GetContent(), []byte(userRestoreCanary)) {
 					return false, errors.New("the hosted file record did not retain the expected redaction")
 				}
+				showUserNet(closing, "phone", "the agent's edit", string(blob.GetContent()), "Agent's new working notes", "[REDACTED:")
 				return true, nil
 			}
 			return false, nil
@@ -499,6 +507,26 @@ func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 		if len(entries) != len(expected) {
 			t.Fatalf("Dana's phone read %d signed restores, want %d", len(entries), len(expected))
 		}
+		// each of the three was asked for again, and is in the signed history once
+		const restore = "signed restore"
+		for previewId := range expected {
+			closing.Effects().Did(restore, previewId)
+		}
+		closing.Effects().Read(restore, func(ctx context.Context) ([]string, error) {
+			if err := reader.Sync(ctx, vaultId); err != nil {
+				return nil, err
+			}
+			previewIds := []string{}
+			entries, _ := reader.EntriesOfKinds(vaultId, 0, sidecar.RecordKindRestore)
+			for _, entry := range entries {
+				var body protocol.RestoreBody
+				if err := proto.Unmarshal(entry.Body, &body); err != nil {
+					return nil, err
+				}
+				previewIds = append(previewIds, hex.EncodeToString(body.GetPreviewId()))
+			}
+			return previewIds, nil
+		})
 		for _, entry := range entries {
 			var body protocol.RestoreBody
 			if err := proto.Unmarshal(entry.Body, &body); err != nil {
@@ -545,6 +573,13 @@ func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 			}
 		}
 		t.Log("Dana's independent phone verified the three signed restores, including the two one-use approvals")
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: phoneConfig,
+			deviceNames: map[sidecar.Id]string{writerId: "laptop", phone.app.Core().Identity().SidecarId: "phone"},
+			draws:       map[string]int64{sidecar.QuotaMeterEvs: 1},
+			statements:  []string{"sidecar_admit by laptop"},
+		})
+		closing.finish(ctx, t)
 		if stock != nil {
 			stock.completed = true
 		}
@@ -749,6 +784,7 @@ func approveUserRec3Restore(ctx context.Context, t testing.TB, gate *sidecar.App
 			t.Fatalf("the SDK approval did not show shell path %s", path)
 		}
 	}
+	showUserNet(caseCloseRunning.Load(), "phone", "the restore's card", shown.Text, append([]string{preview.PreviewId}, shellPaths...)...)
 	rows, err := phoneRecord.Approvals().Pending(ctx)
 	if err != nil {
 		t.Fatalf("read the phone's signed pending restore from the vault: %v", err)

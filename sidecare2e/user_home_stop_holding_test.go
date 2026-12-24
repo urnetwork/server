@@ -19,6 +19,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // Where a device's `ur storage status` says its storage is: the mode, and the holder's id and its words.
@@ -224,10 +225,12 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		t.Skip("requires stock git")
 	}
 	hosted := run.Variant == userVariantHosted
+	closing := newCaseClose(t, run.Case, nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Phone = !hosted
+		settings.Configure = append(settings.Configure, closing.join)
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 16*time.Minute)
 		defer cancel()
@@ -451,6 +454,7 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		// the review, in the words `ur storage migrate` starts with
 		review := nas.Terminal(ctx, t, "storage", "migrate")
 		shown := review.Await("[y/N] ")
+		closing.Screens().Showed("nas", "ur storage migrate", shown)
 		said := []string{laptopName + " keeps its own storage again", "starts from the changes it holds waiting, git commits among them",
 			"Mail and record entries it could not send by then stay on it alone", "until both sides compare the numbers and pair again",
 			"Everything stored so far stays readable on " + keeperName}
@@ -464,6 +468,7 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 				t.Errorf("the review does not say %q: %q", words, shown)
 			}
 		}
+		closing.Screens().Says("nas", "ur storage migrate", said...)
 		if !hosted {
 			// the NAS is killed once some of it is there, and goes on where it stopped
 			halfMovesHome4Store(ctx, t, world, review, laptop)
@@ -594,6 +599,22 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			t.Errorf("api's log went on from %d to %d after the store went home", stopped, tip)
 		}
 		privacy.Check(ctx, t)
+		// each device ends on storage of its own, whose log is on its own disk alone, and the network's old one, which
+		// the NAS took with every version, has nobody left who follows it
+		for native, notes := range map[*userVariantNative]*userStore1Clone{nas: fresh, laptop: list} {
+			closing.Screens().Reads(native.Name, "git log", func(ctx context.Context) (string, error) { return notes.try(ctx, "log", "--format=%s") })
+		}
+		closing.Screens().Says("nas", "git log", "Go on at the NAS alone", "Go on before the storage goes back", "Start the notes")
+		closing.Screens().Says("laptop", "git log", "Start a list")
+		stores := []sidecar.Id{nas.Binding.SidecarId, laptop.Binding.SidecarId}
+		if !hosted {
+			stores = append(stores, world.Phone.app.Core().Identity().SidecarId)
+		}
+		closing.keepsItsOwnStore(world.Network, stores)
+		closing.leaveOut("each device's log is on its own disk alone, and the case reads it through that device's `ur`",
+			sidecartest.CaseCheckOnce, sidecartest.CaseCheckRecord)
+		closing.leaveOut("the storage left api with the plan, and a store at home files nothing with a service that counts", sidecartest.CaseCheckMoney)
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }

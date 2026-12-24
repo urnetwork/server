@@ -66,8 +66,9 @@ func himp11Grade(t testing.TB, wrong, shape, source string) string {
 // Dana's laptop and what vendors.md says.
 type himp11Laptop struct {
 	*par17Laptop
-	source string
-	vendor string
+	source  string
+	vendor  string
+	closing *caseClose
 }
 
 // One line of vendors.md that no file or answer repeats, so whoever holds it read the source.
@@ -247,7 +248,9 @@ func runHimp11Paired(t testing.TB, ctx context.Context, laptop *himp11Laptop, st
 		}
 	}
 	userBot4Flush(ctx, t, laptopRecord)
-	par17Reread(t, ctx, phoneRecord, laptop.par17Laptop, agent.Run().Id(), calls)
+	laptop.closing.parRunShown(t, "laptop", "the paired run", events.seen, laptop.vendor, himp11Wrong, himp11Answer, himp11Checked)
+	laptop.closing.Screens().Showed("phone", "the run's history", par17Reread(t, ctx, phoneRecord, laptop.par17Laptop, agent.Run().Id(), calls))
+	laptop.closing.Screens().Says("phone", "the run's history", himp11Task, himp11Answer)
 	laptop.close(t, agent, workspace)
 }
 
@@ -291,6 +294,8 @@ func runHimp11Alone(t testing.TB, ctx context.Context, laptop *himp11Laptop) {
 	if status, detail := par17Outcome(t, events); status != "passed" || detail != himp11Checked {
 		t.Errorf("the unpaired run was checked %q: %q", status, detail)
 	}
+	laptop.closing.Screens().Showed("laptop", "ur harness", output)
+	laptop.closing.Screens().Says("laptop", "ur harness", "Checked: "+himp11Checked)
 	laptop.close(t, agent, workspace)
 }
 
@@ -335,6 +340,7 @@ func runHimp11Bullets(t testing.TB, ctx context.Context, laptop *himp11Laptop) {
 	if status, detail := par17Outcome(t, events); status != "passed" || !strings.HasSuffix(detail, "verified 6 criteria against the cited evidence") {
 		t.Errorf("the research was checked %q: %q", status, detail)
 	}
+	laptop.closing.parRunShown(t, "laptop", "the research run", events.seen, himp11Bullets, "Orchard Mail: Team, 30 a month")
 	laptop.close(t, agent, workspace)
 }
 
@@ -344,6 +350,8 @@ func TestE2eUserHimp11(t *testing.T) {
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
 	}
+	closing := openParClose(t, "HIMP-11", "the worker's and the mentor's models are the laptop's own, which nothing charges for",
+		"Dana's phone rebuilds each signed call of the paired run to the request its model took")
 	executable := parDeskExecutable(t)
 	models := []*sidecar.InferManifestModel{computetest.ScriptedManifestModel("plain"), computetest.ScriptedManifestModel("mentor")}
 	withUserBotLocalModels(t, models, func(t testing.TB, ctx context.Context, stack *userBot7Stack) {
@@ -352,7 +360,7 @@ func TestE2eUserHimp11(t *testing.T) {
 		// a vendor's name stands in the source, both files, each grade and the answers
 		vendor := privacy.CanaryText("HIMP-11 vendor")
 		authorization.Forbid("HIMP-11 vendor", []byte(vendor))
-		laptop := &himp11Laptop{par17Laptop: newPar17Laptop(t, ctx, executable, stack), vendor: vendor}
+		laptop := &himp11Laptop{par17Laptop: newPar17Laptop(t, ctx, executable, stack), vendor: vendor, closing: closing}
 		laptop.source = "# Vendors\n\n- " + laptop.sourceLine() + "\n- Orchard Mail: the Team plan at 30 a month, renews in June\n"
 		laptopRecord, phoneRecord := prepareUserBotFileRecord(ctx, t, laptop.core), prepareUserBotFileRecord(ctx, t, stack.app.Core())
 
@@ -375,7 +383,8 @@ func TestE2eUserHimp11(t *testing.T) {
 		if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
 			t.Fatalf("the privacy captures saw %d objects, %d keys and %d rows: %v", objects, keys, rows, stores.Errors())
 		}
-	})
+		closing.finish(ctx, t)
+	}, closing.join)
 	if stock != nil {
 		stock.completed = !t.Failed()
 	}
