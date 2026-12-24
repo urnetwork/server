@@ -120,12 +120,13 @@ func TestNetworkDeletedStorageCountsFirstAndQueuesOnlyTheCount(t *testing.T) {
 		}
 		for _, want := range []string{
 			"6 hosted logs, 1 of them of accounts that exist",
-			"1 of deleted accounts left out: their deletion is under way",
+			"1 of deleted accounts left out: their deletion is under way, 0 of them did not read",
 			"1 of deleted accounts left out: deleted in the last 72h0m0s",
 			"1 deleted accounts whose log is missing",
 			missingId.String(),
 			"2 of deleted accounts: 0 repos not yet shredded, 0 accounts under a legal hold, 1 that did not read",
 			"1 of accounts with neither a row nor a record of a deletion, which this never queues",
+			"0 repos named by a gone account's log that name no account themselves",
 			"nothing was deleted or queued; --queue=1",
 			deletedId.String(), brokenId.String(), lostId.String(),
 		} {

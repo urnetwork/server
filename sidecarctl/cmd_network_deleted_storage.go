@@ -13,7 +13,9 @@
 //
 // It leaves out, and says how many: accounts whose deletion is under way, a request of the job being in the queue, and
 // those deleted in the last days with none (SurveySettleInterval), so it never starts a second deletion beside one that
-// is just ending. An account whose own job found its log missing is named apart: nobody can say which repos it had.
+// is just ending. An account whose own job found its log missing is named apart: nobody can say which repos it had. So
+// is a repo that a gone account's log names and that itself names no account: nothing deletes it, and its account's
+// request waits in the queue for good, so this line is where somebody learns of it.
 //
 // A log whose network has neither a row nor a record of a deletion is never queued: the account was deleted before
 // deletions were recorded, or its rows were lost in a restore, and the rows cannot tell which. §19.10's restore step
@@ -162,7 +164,7 @@ func runNetworkDeletedStorageWithSettings(ctx context.Context, args []string, se
 // said, and never which: an order may be sealed (owner decision 184), and a hold changes nothing in what is queued.
 func printDeletedNetworkStorageSurvey(out io.Writer, survey *sidecarrestore.DeletedNetworkStorageSurvey, list bool) {
 	fmt.Fprintf(out, "%d hosted logs, %d of them of accounts that exist\n", survey.LogCount, survey.NetworkCount)
-	fmt.Fprintf(out, "%d of deleted accounts left out: their deletion is under way\n", survey.UnderWayCount)
+	fmt.Fprintf(out, "%d of deleted accounts left out: their deletion is under way, %d of them did not read\n", survey.UnderWayCount, survey.UnderWayUnreadCount)
 	fmt.Fprintf(out, "%d of deleted accounts left out: deleted in the last %v, count again later\n", survey.RecentCount, sidecarrestore.DefaultDeletedNetworkStorageJobSettings().SurveySettleInterval)
 	fmt.Fprintf(out, "%d deleted accounts whose log is missing: their repos are unknown and stay\n", len(survey.LogMissing))
 	if list {
@@ -201,6 +203,12 @@ func printDeletedNetworkStorageSurvey(out io.Writer, survey *sidecarrestore.Dele
 				fmt.Fprintf(out, "  did not read: %v", left.Err)
 			}
 			fmt.Fprintf(out, "\n")
+		}
+	}
+	fmt.Fprintf(out, "%d repos named by a gone account's log that name no account themselves: nothing deletes them\n", len(survey.Nameless))
+	if list {
+		for _, repo := range survey.Nameless {
+			fmt.Fprintf(out, "  %s  repo %s  %s\n", repo.NetworkId, sidecar.EvsKeyId(repo.RepoId), repo.State)
 		}
 	}
 }

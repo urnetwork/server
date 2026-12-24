@@ -645,7 +645,9 @@ func TestDeletedNetworkStorageSurveyCountsAndQueuesOnlyWhatIsOnRecord(t *testing
 		connect.AssertEqual(t, []int{survey.LogCount, survey.NetworkCount, survey.RecentCount, survey.UnderWayCount, len(survey.LogMissing), len(survey.Deleted), len(survey.Unrecorded)}, []int{3, 1, 0, 0, 0, 1, 1})
 		connect.AssertEqual(t, survey.Deleted[0].Record.NetworkId, old.networkId)
 		connect.AssertEqual(t, survey.Deleted[0].Record.Source, model.NetworkDeletionSourceAccount)
-		connect.AssertEqual(t, []int{survey.Deleted[0].RepoCount, survey.Deleted[0].LeftCount}, []int{3, 2})
+		// its log names the repo of its base too, which evs never got
+		connect.AssertEqual(t, []int{survey.Deleted[0].RepoCount, survey.Deleted[0].LeftCount}, []int{4, 2})
+		connect.AssertEqual(t, len(survey.Nameless), 0)
 		connect.AssertEqual(t, survey.Deleted[0].Held, false)
 		connect.AssertEqual(t, survey.Deleted[0].Err, nil)
 		connect.AssertEqual(t, survey.Unrecorded[0].Record.NetworkId, lost.networkId)
@@ -827,6 +829,21 @@ func TestDeletedNetworkStorageEndsAnOpenMergeAndLeavesWhatItCannotTell(t *testin
 		request := unnamed.pending(model.DeletedNetworkStorageStageRepos)
 		connect.AssertEqual(t, request != nil && request.RunAt.Equal(self.clock.Now().Add(24*time.Hour)), true)
 		connect.AssertEqual(t, unnamed.pending(model.DeletedNetworkStorageStageLog) == nil, true)
+
+		// its request stays in the queue for good, so the operator's count names the repo, under way or not
+		for _, underWay := range []bool{true, false} {
+			deps := self.storageDeps()
+			if !underWay {
+				deps.Pending = func(ctx context.Context) ([]*sidecar.TaskRequest, error) { return nil, nil }
+				self.clock.Advance(DefaultDeletedNetworkStorageJobSettings().SurveySettleInterval + time.Hour)
+			}
+			survey, err := SurveyDeletedNetworkStorage(self.ctx, deps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			connect.AssertEqual(t, survey.Nameless, []*DeletedNetworkNamelessRepo{{NetworkId: unnamed.networkId, RepoId: unnamed.repoIds[1], State: protocol.EvsRepoState_EVS_REPO_MERGE_ARRIVING}})
+			connect.AssertEqual(t, []int{survey.UnderWayCount, survey.UnderWayUnreadCount}, map[bool][]int{true: {1, 0}, false: {0, 0}}[underWay])
+		}
 
 		short := self.account("short", protocol.EvsRepoState_EVS_REPO_ACTIVE)
 		short.delete()
