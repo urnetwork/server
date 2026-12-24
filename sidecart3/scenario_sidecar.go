@@ -44,6 +44,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/urnetwork/connect"
 
@@ -533,40 +534,51 @@ func (self *t3SidecarPlatform) OpenClient(ctx context.Context, args *sidecar.Sid
 	}, nil
 }
 
-// The capture's logger up to a verbosity, each line also told to tee where it is set.
+// The logger of the Net's capture up to a verbosity, each line also told to the api's LogTee and each error to its
+// ErrorTee, where they are set. It holds both weakly: who still reads a line holds the Net or the world the tees belong
+// to, and a sidecar's instance, which a cleanup of the runtime may hold as the instance leads to the cleanup's own
+// object through this logger, would keep every closed world for the life of the process.
 type t3SidecarLogger struct {
-	capture  sidecar.Logger
+	name     string
+	capture  weak.Pointer[sidecartest.PrivacyCapture]
+	api      weak.Pointer[T3Api]
 	maxLevel int32
-	tee      func(line string)
-	errorTee func(line string)
+}
+
+// The capture's logger, which takes nothing once nobody holds the capture.
+func (self *t3SidecarLogger) captured() sidecar.Logger {
+	if capture := self.capture.Value(); capture != nil {
+		return capture.Logger("sidecar " + self.name)
+	}
+	return sidecar.NewNoopLogger()
 }
 
 func (self *t3SidecarLogger) told(line string) {
-	if self.tee != nil {
-		self.tee(line)
+	if api := self.api.Value(); api != nil && api.settings.LogTee != nil {
+		api.settings.LogTee(self.name, line)
 	}
 }
 
 func (self *t3SidecarLogger) Info(args ...any) {
-	self.capture.Info(args...)
+	self.captured().Info(args...)
 	self.told(fmt.Sprint(args...))
 }
 
 func (self *t3SidecarLogger) Infof(format string, args ...any) {
-	self.capture.Infof(format, args...)
+	self.captured().Infof(format, args...)
 	self.told(fmt.Sprintf(format, args...))
 }
 
 func (self *t3SidecarLogger) Warningf(format string, args ...any) {
-	self.capture.Warningf(format, args...)
+	self.captured().Warningf(format, args...)
 	self.told(fmt.Sprintf(format, args...))
 }
 
 func (self *t3SidecarLogger) Errorf(format string, args ...any) {
-	self.capture.Errorf(format, args...)
+	self.captured().Errorf(format, args...)
 	self.told(fmt.Sprintf(format, args...))
-	if self.errorTee != nil {
-		self.errorTee(fmt.Sprintf(format, args...))
+	if api := self.api.Value(); api != nil && api.settings.ErrorTee != nil {
+		api.settings.ErrorTee(self.name, fmt.Sprintf(format, args...))
 	}
 }
 
@@ -574,10 +586,7 @@ func (self *t3SidecarLogger) V(level int32) sidecar.Verbose {
 	if self.maxLevel < level {
 		return sidecar.NewNoopLogger().V(level)
 	}
-	if self.tee == nil {
-		return self.capture.V(level)
-	}
-	return &t3SidecarVerbose{Verbose: self.capture.V(level), logger: self}
+	return &t3SidecarVerbose{Verbose: self.captured().V(level), logger: self}
 }
 
 // A verbosity of the capture's whose lines are told to the tee too.
@@ -671,13 +680,7 @@ func StartT3Sidecar(ctx context.Context, net *sidecartest.Net, name string, t3Ap
 	settings.SocketsUrl = t3Api.ServiceOrigin("sockets")
 	settings.DnsUrl = t3Api.ServiceOrigin("dns")
 	settings.Clock = t3Settings.clockFor(settings)
-	logger := &t3SidecarLogger{capture: net.Capture().Logger("sidecar " + name), maxLevel: t3Settings.MaxLogLevel}
-	if logTee := t3Settings.LogTee; logTee != nil {
-		logger.tee = func(line string) { logTee(name, line) }
-	}
-	if errorTee := t3Settings.ErrorTee; errorTee != nil {
-		logger.errorTee = func(line string) { errorTee(name, line) }
-	}
+	logger := &t3SidecarLogger{name: name, capture: weak.Make(net.Capture()), api: weak.Make(t3Api), maxLevel: t3Settings.MaxLogLevel}
 	settings.Log = logger
 	settings.KeychainSettings.AutoLockTimeout = 0
 	platform := &t3SidecarPlatform{api: t3Api, exchange: exchange.platform}
