@@ -307,6 +307,7 @@ var sidecarRouteFamilies = []string{
 var sidecarRouteFamilyRefusals = []string{
 	"GET /sidecar/availability",
 	"POST /smtp/appeal",
+	"POST /mail/disable",
 	"POST /mail/direct-mx",
 	"DELETE /mail/direct-mx",
 	"POST /compute/paygo",

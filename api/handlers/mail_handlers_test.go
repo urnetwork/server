@@ -2,8 +2,9 @@
 
 package handlers
 
-// POST /mail/enable and GET /mail/status over the router (mail_handlers.go;
-// MAIL-M7-22, QD-478) on a private database and Redis: a client's bearer turns
+// POST /mail/enable, POST /mail/disable and GET /mail/status over the router
+// (mail_handlers.go; MAIL-M7-22, QD-478; owner decision 1166) on a private
+// database and Redis: a client's bearer turns
 // mail on once and reads its status; a closed mxedge gate and a process with
 // no dns root answer 503 with nothing written; a bearer with no client is
 // refused. The status names the network's strict custom domains (QD-1129),
@@ -32,6 +33,7 @@ func testMailCall(t testing.TB, ctx context.Context, method string, path string,
 	t.Helper()
 	apiRouter := router.NewRouter(ctx, []*router.Route{
 		router.NewRoute("POST", "/mail/enable", MailEnable),
+		router.NewRoute("POST", "/mail/disable", MailDisable),
 		router.NewRoute("GET", "/mail/status", GetMailStatus),
 	})
 	request := httptest.NewRequest(method, path, strings.NewReader(""))
@@ -155,6 +157,62 @@ func TestMailEnableAndStatusRoutes(t *testing.T) {
 		status, body = testMailCall(t, ctx, "GET", "/mail/status", clientBearer)
 		if status != http.StatusOK || body["spent"] != true || body["enabled"] != true {
 			t.Fatalf("status of a spent network: %d %v", status, body)
+		}
+	})
+}
+
+// POST /mail/disable takes the owner's own sign-in alone, whatever the mxedge gate says: a device's token, which may
+// turn mail on, may not turn it off, and turning it off twice answers that nothing changed.
+func TestMailDisableRoute(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		root := fmt.Sprintf("m%s.example.", strings.ReplaceAll(server.NewId().String()[24:], "-", ""))
+		if err := model.EnsureDnsRoot(ctx, root); err != nil {
+			t.Fatal(err)
+		}
+		networkId, userId, deviceId, clientId := server.NewId(), server.NewId(), server.NewId(), server.NewId()
+		model.Testing_CreateNetwork(ctx, networkId, "off-"+strings.ReplaceAll(networkId.String()[24:], "-", ""), userId)
+		model.Testing_CreateDevice(ctx, networkId, deviceId, clientId, "receiver", "mail")
+		byJwt := session.NewByJwt(networkId, userId, "off", false, false)
+		clientBearer := "Bearer " + byJwt.Client(deviceId, clientId).Testing_Sign()
+		ownerBearer := "Bearer " + byJwt.Testing_Sign()
+		strangerBearer := "Bearer " + session.NewByJwt(networkId, server.NewId(), "off", false, false).Testing_Sign()
+
+		restoreRoot := model.Testing_SetDnsUserRoot("")
+		if status, _ := testMailCall(t, ctx, "POST", "/mail/disable", ownerBearer); status != http.StatusServiceUnavailable {
+			t.Errorf("disable with no root answered %d", status)
+		}
+		restoreRoot()
+		defer model.Testing_SetDnsUserRoot(root)()
+		if _, err := model.EnableMail(ctx, networkId, root); err != nil {
+			t.Fatal(err)
+		}
+
+		// the mxedge gate is closed by default, and asked nothing here
+		for name, refused := range map[string]struct {
+			bearer string
+			status int
+		}{
+			"no bearer":        {bearer: "", status: http.StatusUnauthorized},
+			"a device's token": {bearer: clientBearer, status: http.StatusForbidden},
+		} {
+			if status, _ := testMailCall(t, ctx, "POST", "/mail/disable", refused.bearer); status != refused.status {
+				t.Errorf("%s answered %d, want %d", name, status, refused.status)
+			}
+		}
+		if status, _ := testMailCall(t, ctx, "POST", "/mail/disable", strangerBearer); status == http.StatusOK {
+			t.Error("a token of a person who doesn't own the network turned mail off")
+		}
+		if model.GetMailNetwork(ctx, networkId) == nil {
+			t.Fatal("a refused caller turned mail off")
+		}
+		for _, want := range []bool{true, false} {
+			if status, body := testMailCall(t, ctx, "POST", "/mail/disable", ownerBearer); status != http.StatusOK || body["disabled"] != want {
+				t.Fatalf("the owner's disable: %d %v, want %t", status, body, want)
+			}
+		}
+		if status, body := testMailCall(t, ctx, "GET", "/mail/status", clientBearer); status != http.StatusOK || body["enabled"] != false {
+			t.Fatalf("the status a receiver reads: %d %v", status, body)
 		}
 	})
 }
