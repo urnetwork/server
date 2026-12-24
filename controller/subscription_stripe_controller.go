@@ -634,6 +634,7 @@ func stripeHandleCheckoutSessionCompleted(
 	if _, err := stripeFulfillCheckoutSession(checkoutComplete, clientSession); err != nil {
 		return nil, err
 	}
+	stripeCountPaidTrialPayPage(checkoutComplete)
 	return &StripeWebhookResult{}, nil
 }
 

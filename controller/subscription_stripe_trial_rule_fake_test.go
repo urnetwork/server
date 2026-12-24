@@ -146,10 +146,13 @@ func (self *stripeCardCheckFake) addAuthorizationCharge(form url.Values, payment
 	self.addCharge(fingerprint, metadata, approved, server.NowUtc())
 }
 
+const stripeTrialRuleFakeProProduct = "prod_synthetic_pro"
+
 var (
 	stripeTrialRuleFakeSearch = regexp.MustCompile(`^(payment_method_details\.card\.fingerprint|metadata\["network_id"\]):"([A-Za-z0-9-]+)" AND metadata\["purpose"\]:"([a-z_]+)" AND status:"([a-z]+)"$`)
 	stripeTrialRuleFakeStamp  = regexp.MustCompile(`^metadata\['card_check'\]:'([a-z_]+)' AND status:'canceled' AND created>([0-9]+)$`)
 	stripeTrialRuleFakeVoid   = regexp.MustCompile(`^/v1/invoices/([A-Za-z0-9_]+)/void$`)
+	stripeTrialRuleFakeSold   = regexp.MustCompile(`^/v1/checkout/sessions/[A-Za-z0-9_]+/line_items$`)
 )
 
 // Answers the request when it is one of the rule's; false leaves it to the rest of
@@ -235,6 +238,12 @@ func (self *stripeCardCheckFake) serveTrialRule(w http.ResponseWriter, r *http.R
 			return refuse(http.StatusInternalServerError, "synthetic failure")
 		}
 		return answer(page)
+
+	case r.Method == http.MethodGet && stripeTrialRuleFakeSold.MatchString(r.URL.Path):
+		// what the webhook reads of a page: the Pro plan was sold
+		return answer(map[string]any{"object": "list", "has_more": false, "data": []any{
+			map[string]any{"object": "item", "quantity": 1, "price": map[string]any{"object": "price", "product": stripeTrialRuleFakeProProduct}},
+		}})
 
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/subscriptions":
 		if 0 < self.trialRule.planConflicts {
@@ -373,6 +382,13 @@ func (self *stripeCardCheckFake) makePage(form url.Values) (page map[string]any,
 	}
 	self.sessions[id] = page
 	return page, ""
+}
+
+// The page numbered count, from 1, as Stripe's events have it.
+func (self *stripeCardCheckFake) payPage(count int) map[string]any {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return maps.Clone(self.sessions[fmt.Sprintf("cs_page%d", count)])
 }
 
 // What the customer did on the page numbered count, from 1: the payment's intentStatus.

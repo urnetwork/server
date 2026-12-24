@@ -226,6 +226,17 @@ func TestStripeTrialPayPageCreditsThePaidPlanOnce(t *testing.T) {
 		connect.AssertEqual(t, len(forms), 0)
 		connect.AssertEqual(t, charged, []int64{4000})
 		connect.AssertEqual(t, len(fake.payPages()), 2)
+
+		// Stripe's word that the page is complete counts it, and credits nothing more
+		previousSkus := stripeSkusFunc
+		stripeSkusFunc = func() map[string]*Sku {
+			return map[string]*Sku{stripeTrialRuleFakeProProduct: {Supporter: true}}
+		}
+		t.Cleanup(func() { stripeSkusFunc = previousSkus })
+		counts := stripeTrialPayPageCounts()
+		deliverStripeCardCheckEvent(t, ctx, "checkout.session.completed", fake.payPage(2))
+		connect.AssertEqual(t, counts(), map[string]float64{"klarna paid": 1})
+		requireCredits("in_page2", 1)
 	})
 }
 

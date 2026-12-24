@@ -6,11 +6,14 @@ package controller
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/urnetwork/connect"
 
@@ -95,6 +98,85 @@ func (self *stripeTrialPayPageTest) requirePages(t testing.TB, count int) {
 	}
 }
 
+// How the counts of the pages moved since the last call, as "kind result".
+func stripeTrialPayPageCounts() func() map[string]float64 {
+	before := map[string]float64{}
+	read := func() map[string]float64 {
+		moved := map[string]float64{}
+		for _, kind := range stripeTrialPayPageKinds {
+			for _, result := range stripeTrialPayPageResults {
+				name := kind + " " + result
+				count := testutil.ToFloat64(stripeTrialPayPagesTotal.WithLabelValues(kind, result))
+				if count != before[name] {
+					moved[name] = count - before[name]
+				}
+				before[name] = count
+			}
+		}
+		return moved
+	}
+	read()
+	return read
+}
+
+// A page is counted when it is made, not with each yes, and once more when it ends:
+// paid, closed by a no, or left until its question is over. What the trial was refused
+// with is counted by its kind only.
+func TestStripeTrialPayPagesAreCounted(t *testing.T) {
+	ctx := context.Background()
+	counts := stripeTrialPayPageCounts()
+	requireCounts := func(want map[string]float64) {
+		t.Helper()
+		if got := counts(); !maps.Equal(got, want) {
+			t.Fatalf("counted %v, want %v", got, want)
+		}
+	}
+	sweep := func(self *stripeTrialPayPageTest) {
+		t.Helper()
+		over := time.Unix(self.trial(t).sub.CanceledAt, 0).Add(25 * time.Hour)
+		_, err := stripeSweepTrialQuestions(ctx, over, 100)
+		connect.AssertEqual(t, err, nil)
+	}
+	for kind, name := range map[string]string{"klarna": "klarna", "cashapp": "cashapp", "amazon_pay": "amazon_pay", "link": "link", "paypal": "other"} {
+		refused := newStripeTrialPayPageTest(t, kind, nil)
+		for range 2 {
+			refused.requirePage(t, refused.yes(t), "1")
+		}
+		requireCounts(map[string]float64{name + " opened": 1})
+		connect.AssertEqual(t, refused.fake.payPage(1)["metadata"], map[string]any{"refused_trial": "sub_nocard", "refused_method": kind})
+		for range 2 {
+			connect.AssertEqual(t, refused.no(t).Status, StripeTrialAnswerStatusClosed)
+		}
+		sweep(refused)
+		requireCounts(map[string]float64{name + " closed": 1})
+	}
+
+	// a question that opened no page counts nothing
+	unasked := newStripeTrialPayPageTest(t, "klarna", nil)
+	connect.AssertEqual(t, unasked.no(t).Status, StripeTrialAnswerStatusClosed)
+	requireCounts(map[string]float64{})
+
+	left := newStripeTrialPayPageTest(t, "klarna", nil)
+	left.requirePage(t, left.yes(t), "1")
+	requireCounts(map[string]float64{"klarna opened": 1})
+	sweep(left)
+	requireCounts(map[string]float64{"klarna expired": 1})
+	sweep(left)
+	requireCounts(map[string]float64{})
+
+	paid := newStripeTrialPayPageTest(t, "klarna", nil)
+	paid.requirePage(t, paid.yes(t), "1")
+	paid.fake.payOnPage(1, "pm_nocard", "succeeded")
+	metadata := map[string]string{"refused_trial": "sub_nocard", "refused_method": "klarna"}
+	stripeCountPaidTrialPayPage(&StripeEventCheckoutCompleteObject{PaymentStatus: "unpaid", Metadata: metadata})
+	stripeCountPaidTrialPayPage(&StripeEventCheckoutCompleteObject{PaymentStatus: "paid", Metadata: metadata})
+	stripeCountPaidTrialPayPage(&StripeEventCheckoutCompleteObject{PaymentStatus: "paid"})
+	requireCounts(map[string]float64{"klarna opened": 1, "klarna paid": 1})
+	// its question ends later, and the page did not expire
+	sweep(paid)
+	requireCounts(map[string]float64{})
+}
+
 // Klarna, Cash App Pay, Amazon Pay and Link start no trial and still pay. The yes opens one page for the same plan at the same price, however often
 // it is sent, and the plan paid there is the answer: charged once.
 func TestStripeTrialAnswerOpensAPageForWhatIsNoCard(t *testing.T) {
@@ -116,6 +198,7 @@ func TestStripeTrialAnswerOpensAPageForWhatIsNoCard(t *testing.T) {
 			"line_items[0][price]=price_synthetic_yearly",
 			"line_items[0][quantity]=1",
 			"metadata[refused_trial]=sub_nocard",
+			"metadata[refused_method]=" + kind,
 			"subscription_data[billing_mode][type]=classic",
 			"subscription_data[metadata][refused_trial]=sub_nocard",
 			"subscription_data[metadata][network_id]=" + networkId,

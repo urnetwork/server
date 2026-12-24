@@ -24,8 +24,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stripe/stripe-go/v85"
 
 	"github.com/urnetwork/glog"
@@ -33,17 +35,103 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// On a page: the kind of way to pay its trial was refused with, for the count.
+const stripeMetadataRefusedMethod = "refused_method"
+
+const (
+	// a page was made
+	stripeTrialPayPageOpened = "opened"
+	stripeTrialPayPagePaid   = "paid"
+	// the customer said no instead
+	stripeTrialPayPageClosed = "closed"
+	// the question ended, a day after the refusal, and nobody had paid on its page
+	stripeTrialPayPageExpired = "expired"
+)
+
+var stripeTrialPayPageResults = []string{
+	stripeTrialPayPageOpened,
+	stripeTrialPayPagePaid,
+	stripeTrialPayPageClosed,
+	stripeTrialPayPageExpired,
+}
+
+// What the kinds beside these are counted as.
+const stripeTrialPayPageKindOther = "other"
+
+var stripeTrialPayPageKinds = []string{
+	string(stripe.PaymentMethodTypeKlarna),
+	string(stripe.PaymentMethodTypeCashApp),
+	string(stripe.PaymentMethodTypeAmazonPay),
+	string(stripe.PaymentMethodTypeLink),
+	stripeTrialPayPageKindOther,
+}
+
+var stripeTrialPayPagesTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Namespace: "urnetwork",
+	Subsystem: "subscription",
+	Name:      "stripe_trial_pay_pages_total",
+	Help:      "Stripe's pages for a yes to the question after a refused free trial whose way to pay is not a card, by the kind it was refused with (klarna, cashapp, amazon_pay, link, other; the page takes every kind) and result (opened: a page was made; paid: its payment is through, a repeated event of Stripe counts again; closed: the customer said no instead; expired: the question ended a day after the refusal and nobody had paid on its page)",
+}, []string{"kind", "result"})
+
+// Registers the metric, every series from the start so the first of each is an
+// increase.
+func init() {
+	prometheus.MustRegister(stripeTrialPayPagesTotal)
+	for _, kind := range stripeTrialPayPageKinds {
+		for _, result := range stripeTrialPayPageResults {
+			stripeTrialPayPagesTotal.WithLabelValues(kind, result)
+		}
+	}
+}
+
+func stripeCountTrialPayPage(kind string, result string) {
+	if !slices.Contains(stripeTrialPayPageKinds, kind) {
+		kind = stripeTrialPayPageKindOther
+	}
+	stripeTrialPayPagesTotal.WithLabelValues(kind, result).Inc()
+}
+
+// Counts a checkout that Stripe says is complete when it is a question's page and paid.
+func stripeCountPaidTrialPayPage(checkoutComplete *StripeEventCheckoutCompleteObject) {
+	if checkoutComplete.Metadata[stripeMetadataRefusedTrial] != "" && stripeCheckoutSessionPaid(checkoutComplete) {
+		stripeCountTrialPayPage(checkoutComplete.Metadata[stripeMetadataRefusedMethod], stripeTrialPayPagePaid)
+	}
+}
+
 // stripeTrialPayPages are the pages a question opened.
 type stripeTrialPayPages struct {
 	// the one that can still be paid on, nil for none
 	open *stripe.CheckoutSession
 	// how many are paid or expired
 	overCount int
+	// one of them is paid
+	paid bool
 }
 
 // Whether a yes opens a page instead of charging what the trial was refused with.
 func (self *stripeRefusedTrial) paysOnPage() bool {
 	return self.card != nil && !stripeTrialMethodIsCard(self.card)
+}
+
+// The kind of way to pay the trial was refused with.
+func (self *stripeRefusedTrial) payPageKind() string {
+	if self.card.Type == stripe.PaymentMethodTypeCard {
+		// a bank account in Link (stripeTrialMethodIsCard)
+		return string(stripe.PaymentMethodTypeLink)
+	}
+	return string(self.card.Type)
+}
+
+// Counts how the pages of a question ended that has just been closed, when it had one
+// and none was paid. A question that was closed before, as this trial was read, has
+// been counted.
+func (self *stripeRefusedTrial) countUnpaidPayPage(result string) {
+	if self.sub.Metadata[stripeMetadataTrialAnswer] == stripeTrialAnswerClosed {
+		return
+	}
+	if self.paysOnPage() && 0 < self.pages.overCount && !self.pages.paid {
+		stripeCountTrialPayPage(self.payPageKind(), result)
+	}
 }
 
 // readPayPages reads the question's pages. Before the customer's subscriptions are
@@ -61,6 +149,7 @@ func (self *stripeRefusedTrial) readPayPages(ctx context.Context) error {
 			pages.open = page
 		default:
 			pages.overCount += 1
+			pages.paid = pages.paid || page.Status == stripe.CheckoutSessionStatusComplete
 		}
 	}
 	if err := iter.Err(); err != nil {
@@ -100,7 +189,10 @@ func (self *stripeRefusedTrial) openPayPage(ctx context.Context, networkId serve
 			},
 			Metadata: self.planMetadata(),
 		},
-		Metadata: map[string]string{stripeMetadataRefusedTrial: self.sub.ID},
+		Metadata: map[string]string{
+			stripeMetadataRefusedTrial:  self.sub.ID,
+			stripeMetadataRefusedMethod: self.payPageKind(),
+		},
 	}
 	if !stripeCheckoutApplyUiMode(params, StripeUiModeHosted, false, stripeCheckoutUrls()) {
 		return nil, errors.New("the checkout urls are not configured")

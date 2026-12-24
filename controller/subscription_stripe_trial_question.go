@@ -666,6 +666,9 @@ func (self *stripeRefusedTrial) sendToPayPage(purchaseStart *stripePurchaseStart
 		glog.Errorf("[stripe]trial question: no page for the refused trial %s of network %s: %s\n", self.sub.ID, networkId, err)
 		return stripeTrialAnswerStartFailed()
 	}
+	if page.LastResponse == nil || page.LastResponse.Header.Get(stripeIdempotentReplayedHeader) != "true" {
+		stripeCountTrialPayPage(self.payPageKind(), stripeTrialPayPageOpened)
+	}
 	// for a burst of the page's declined cards, and for the network's next purchase,
 	// to find
 	purchaseStart.recordOrigin(ctx, page.ID)
@@ -772,6 +775,8 @@ func (self *stripeRefusedTrial) answerNo(clientSession *session.ClientSession) *
 	if err != nil {
 		// nothing was charged, and the hourly sweep lets the card go
 		glog.Warningf("[stripe]trial question: %s\n", err)
+	} else {
+		self.countUnpaidPayPage(stripeTrialPayPageClosed)
 	}
 	return &StripeTrialAnswerResult{Status: StripeTrialAnswerStatusClosed}
 }
@@ -867,7 +872,9 @@ func stripeSweepTrialQuestions(ctx context.Context, now time.Time, maxCalls int)
 			}
 			trial, err := stripeReadRefusedTrial(ctx, sub.ID, networkId)
 			if err == nil && trial != nil {
-				err = trial.close(ctx)
+				if err = trial.close(ctx); err == nil {
+					trial.countUnpaidPayPage(stripeTrialPayPageExpired)
+				}
 			}
 			if err != nil {
 				glog.Warningf("[stripe]trial question: %s\n", err)
