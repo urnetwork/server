@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/mail"
 	"os"
@@ -271,11 +272,11 @@ func TestE2eUserMail4SendAcrossEdgeRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		showUserNet(closing, userMail4Laptop, "what became of the send", string(shown), shop.Domain(), string(sidecar.SmtpOutcomeSent))
+		showUserNet(closing, userMail4Laptop, "what became of the send", string(shown), shop.Domain(), fmt.Sprintf(`"outcome":%d`, sidecar.SmtpOutcomeSent))
 		// the edge fell before the envelope and Dana sent the draft twice, and the shop took it once
-		const message = "a message at the shop"
-		closing.Effects().Did(message, provedMessageId)
-		closing.Effects().Read(message, func(context.Context) ([]string, error) {
+		const delivery = "a message at the shop"
+		closing.Effects().Did(delivery, provedMessageId)
+		closing.Effects().Read(delivery, func(context.Context) ([]string, error) {
 			ids := []string{}
 			for _, transaction := range mx.Transactions() {
 				taken, err := mail.ReadMessage(bytes.NewReader(transaction.Message))
@@ -291,8 +292,8 @@ func TestE2eUserMail4SendAcrossEdgeRestart(t *testing.T) {
 			deviceNames: map[sidecar.Id]string{
 				owner.Sidecar().Identity().SidecarId: userMail4Laptop, approverDevice.Sidecar().Identity().SidecarId: userMail4Phone,
 			},
-			draws:      map[string]int64{sidecar.QuotaMeterEvs: 1},
-			statements: []string{"sidecar_admit by " + userMail4Laptop},
+			draws:      map[string]int64{sidecar.QuotaMeterEvs: 1, sidecar.QuotaMeterSmtp: int64(len(draft.Text))},
+			statements: []string{"sidecar_admit by " + userMail4Laptop, "repo_create(mailcfg) by " + userMail4Laptop, "repo_create(mailbox) by " + userMail4Laptop},
 		})
 		closing.finish(ctx, t)
 		run.Complete()
@@ -443,7 +444,11 @@ func approveUserMailDraft(ctx context.Context, t testing.TB, device *sidecar.Sid
 				if err := approver.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err != nil {
 					t.Fatal(err)
 				}
-				return request.Render.Preview
+				said := []string{request.Render.Preview}
+				for _, field := range request.Render.Fields {
+					said = append(said, field.Name+": "+field.Value)
+				}
+				return strings.Join(said, "\n")
 			}
 		}
 		select {
