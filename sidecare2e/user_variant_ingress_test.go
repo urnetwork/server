@@ -51,7 +51,7 @@ type userVariantCall struct {
 	ByteCount int64
 	// 0 for a call that got no answer
 	Status int
-	// how the front itself ended it: "origin", "offline", "status", "held" or "lost"
+	// how the front itself ended it: "origin", "offline", "status", "held", "lost" or "cut"
 	Fault string
 }
 
@@ -180,6 +180,7 @@ type userVariantIngress struct {
 	devices   map[string]string
 	offline   map[string]bool
 	cuts      map[string]*userVariantCut
+	answerCut *userVariantAnswerCut
 	// what each device's proxy sent the front since the world opened
 	sentByteCounts map[string]int64
 	calls          []userVariantCall
@@ -336,6 +337,60 @@ func (self *userVariantIngress) CutAfter(device string, byteCount int64) <-chan 
 	defer self.stateLock.Unlock()
 	self.cuts[device] = cut
 	return cut.done
+}
+
+// Answers of a service that lose their connection on the way to their device.
+type userVariantAnswerCut struct {
+	device    string
+	service   string
+	byteCount int64
+	left      int
+	done      chan struct{}
+}
+
+// Ends the connection of the next count answers of service to device that are longer than byteCount, once so much of each
+// went out, so a read under way loses its answer in the middle. The device stays online. Closed once all were cut.
+func (self *userVariantIngress) CutAnswers(device string, service string, byteCount int64, count int) <-chan struct{} {
+	cut := &userVariantAnswerCut{device: device, service: service, byteCount: byteCount, left: count, done: make(chan struct{})}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.answerCut = cut
+	return cut.done
+}
+
+// Copies an answer to its device, and says whether CutAnswers cut it instead.
+func (self *userVariantIngress) copyAnswer(writer http.ResponseWriter, body io.Reader, call *userVariantCall) (cut bool) {
+	self.stateLock.Lock()
+	answerCut := self.answerCut
+	self.stateLock.Unlock()
+	if answerCut != nil && answerCut.device == call.Device && answerCut.service == call.Service {
+		next := make([]byte, 1)
+		if _, err := io.CopyN(writer, body, answerCut.byteCount); err != nil {
+			return false
+		}
+		if _, err := io.ReadFull(body, next); err != nil {
+			return false
+		}
+		cut = func() bool {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			if answerCut.left <= 0 {
+				return false
+			}
+			answerCut.left -= 1
+			if answerCut.left == 0 {
+				close(answerCut.done)
+			}
+			return true
+		}()
+		if cut {
+			_ = http.NewResponseController(writer).Flush()
+			return true
+		}
+		_, _ = writer.Write(next)
+	}
+	_, _ = io.Copy(writer, body)
+	return false
 }
 
 // What each device's proxy has sent the front so far.
@@ -513,7 +568,10 @@ func (self *userVariantIngress) ServeHTTP(writer http.ResponseWriter, request *h
 	}
 	self.addBalancerHeaders(writer, request)
 	writer.WriteHeader(reply.StatusCode)
-	_, _ = io.Copy(writer, reply.Body)
+	if self.copyAnswer(writer, reply.Body, call) {
+		call.Fault = "cut"
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // A CONNECT proxy for device's own process, which tunnels to the front alone and tells it whose connection each is.

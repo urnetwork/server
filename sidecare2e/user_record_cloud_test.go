@@ -418,6 +418,21 @@ func (self *rec7Vm) processes(t testing.TB) []int {
 	return pids
 }
 
+// What the VM's daemon says of its forwards, for the run's reader: how long a connection waited for the laptop, which may
+// hold a grant a moment after the VM does.
+func (self *rec7Vm) tellForwards(t testing.TB) {
+	t.Helper()
+	kept, err := os.ReadFile(self.profile.log)
+	if err != nil {
+		t.Fatalf("the log of %s: %v", self.Name, err)
+	}
+	for line := range strings.Lines(string(kept)) {
+		if _, words, ok := strings.Cut(line, "[bridge]forward "); ok {
+			t.Logf("%s: forward %s", self.Name, strings.TrimSpace(words))
+		}
+	}
+}
+
 // The vendor takes the VM away: every program on it ends at once, and none says anything first.
 func (self *rec7Vm) kill(t testing.TB) {
 	t.Helper()
@@ -713,9 +728,8 @@ func TestE2eUserRec7(t *testing.T) {
 		preview, logs, notes := newUserNetService(t, "dana's preview", "preview"), newUserNetService(t, "dana's logs", "logs"), newUserNetService(t, "dana's notes", "notes")
 		hour := world.ask(ctx, t, second, preview, time.Now().Add(world.limits.PortLife).Truncate(time.Second))
 		world.allow(ctx, t, second, hour)
-		// the VM hears Dana's yes as it lands, which may be before her laptop holds the grant: a connection made in between
-		// is reset, and the session connects again
-		conn := awaitUserNetReach(ctx, t, preview, hour.address(), "hello", world.limits.DialTimeout)
+		// the VM may hear Dana's yes a moment before her laptop holds the grant: the session's first connection waits for it
+		conn := userNetReach(ctx, t, preview, hour.address(), "hello", world.limits.DialTimeout)
 		defer conn.close()
 
 		// its yes is for that port alone: another needs its own, and one Dana declines stays shut
@@ -728,8 +742,9 @@ func TestE2eUserRec7(t *testing.T) {
 		// a grant ends with the connection it carries, minutes here for an hour
 		short := world.ask(ctx, t, second, logs, time.Now().Add(sidecar.DefaultAclEngineSettings().ClockSkew+world.limits.ShortPortLife).Truncate(time.Second))
 		world.allow(ctx, t, second, short)
-		tail := awaitUserNetReach(ctx, t, logs, short.address(), "tail", world.limits.DialTimeout)
+		tail := userNetReach(ctx, t, logs, short.address(), "tail", world.limits.DialTimeout)
 		defer tail.close()
+		second.tellForwards(t)
 		world.checkGrants(ctx, t, second, hour, short)
 		world.checkReadsNothing(ctx, t, second, done.Prompts...)
 		second.checkNoKey(t)
