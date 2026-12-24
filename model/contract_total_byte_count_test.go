@@ -242,6 +242,68 @@ func TestDeadlineCloseCountsALoneSendersReportAtMostItsSize(t *testing.T) {
 	})
 }
 
+// Reports above a contract's size move no more than its size: the ordinary close
+// and the deadline's charge the payer, credit the receiver, keep as usage, meter
+// and weigh for points exactly the size.
+func TestReportsAboveAContractsSizeMoveItsSize(t *testing.T) {
+	const largest = ByteCount(math.MaxInt64)
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		for _, atDeadline := range []bool{false, true} {
+			f := newNetEscrowOrderingTestFixture(t, ctx)
+			contractId := createRedisAdmissionTest(ctx, f, 100).ContractId
+			server.Raise(CloseContract(ctx, contractId, f.destinationId, largest, atDeadline))
+			server.Raise(CloseContract(ctx, contractId, f.sourceId, largest, atDeadline))
+			closeTime := server.NowUtc()
+			if atDeadline {
+				result, err := ReconcileContractAtDeadline(ctx, contractId, closeTime)
+				if err != nil || result.Outcome != ContractOutcomeSettled || result.Requested != largest || result.Charged != 100 {
+					t.Fatalf("the deadline's close is %+v (%v), want 100 bytes charged", result, err)
+				}
+			}
+
+			var spent, debited, credited, usage ByteCount
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(
+					ctx,
+					`
+					SELECT
+						(
+							SELECT start_balance_byte_count - balance_byte_count + COALESCE((
+								SELECT SUM(debit_byte_count) FROM transfer_debit_journal WHERE balance_id = $2 AND NOT applied
+							), 0)::bigint
+							FROM transfer_balance WHERE balance_id = $2
+						),
+						(SELECT COALESCE(SUM(debit_byte_count), 0)::bigint FROM transfer_debit_journal WHERE contract_id = $1),
+						(SELECT COALESCE(SUM(payout_byte_count), 0)::bigint FROM transfer_escrow_sweep WHERE contract_id = $1 AND network_id = $3),
+						(SELECT (provider_usage->>'byte_count')::bigint FROM transfer_contract WHERE contract_id = $1)
+					`,
+					contractId, f.balanceId, f.destinationNetworkId,
+				).Scan(&spent, &debited, &credited, &usage))
+			})
+			if spent != 100 || debited != 100 || credited != 100 || usage != 100 {
+				t.Fatalf("at the deadline %t: the payer spent %d, the contract debits %d, the receiver got %d and %d are kept as usage, want 100 each", atDeadline, spent, debited, credited, usage)
+			}
+
+			traffic, err := readOperatorBlockTraffic(ctx, closeTime.Add(-time.Hour), closeTime.Add(time.Hour), closeTime.Add(-time.Hour))
+			if err != nil || traffic.payees[f.destinationNetworkId] == nil || traffic.payees[f.destinationNetworkId].payoutByteCount != 100 {
+				t.Fatalf("at the deadline %t: the points weigh %+v (%v), want 100 bytes", atDeadline, traffic, err)
+			}
+
+			RollupClientDataUsage(ctx, closeTime.Add(3*ClientDataUsageBlockDuration))
+			var metered ByteCount
+			server.Db(ctx, func(conn server.PgConn) {
+				metered = readClientDataUsage(ctx, conn, f.sourceId, clientDataCapMonthStart(closeTime))
+			})
+			if metered != 100 {
+				t.Fatalf("at the deadline %t: the payer's client is metered %d bytes, want 100", atDeadline, metered)
+			}
+		}
+	})
+}
+
 // The transfer metric adds a report's committed increment only as far as it
 // lies within the contract's size, while the close keeps its own count.
 func TestContractCloseReportAddsAtMostItsContractsSize(t *testing.T) {

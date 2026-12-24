@@ -1005,6 +1005,7 @@ func settleEscrowWithOptionsInTxSequential(ctx context.Context, tx server.PgTx, 
 	if returnErr != nil {
 		return
 	}
+	usedTransferByteCount = contractCountedByteCount(settlementOwner.capacity, usedTransferByteCount)
 	clockTransferByteCount = contractCountedByteCount(settlementOwner.capacity, clockTransferByteCount)
 
 	contractParticipants, originNetworkId, err := contractParticipantsFromOwnerInTx(ctx, tx, contractId, settlementOwner.participants, nil)

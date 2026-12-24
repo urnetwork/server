@@ -4656,6 +4656,9 @@ func settleEscrowWithOptionsInTx(ctx context.Context, tx server.PgTx, contractId
 	if returnErr != nil {
 		return
 	}
+	// The payer reserved the contract's size and pays at most that, as at the
+	// deadline (reconcileContractAtDeadlineInTx).
+	usedTransferByteCount = contractCountedByteCount(settlementOwner.capacity, usedTransferByteCount)
 	clockTransferByteCount = contractCountedByteCount(settlementOwner.capacity, clockTransferByteCount)
 
 	// The participants refuse a contract without an origin before they look

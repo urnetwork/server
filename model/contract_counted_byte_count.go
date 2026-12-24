@@ -4,8 +4,9 @@
 // and the provider statistics all use this one rule. A contract its receiver
 // never closed counts nothing, with one exception: a deadline close that bills
 // the sender's report alone adds that report to the live clock, also at most the
-// contract's size (deadlineReportAmounts). Billing and payouts keep their own
-// rule (contractCompletedUsage, contractSettlementReportAmounts).
+// contract's size (deadlineReportAmounts). Billing and payouts take the mean of
+// both reports (contractSettlementReportAmounts), at most the contract's size
+// too, and usage the smaller report (contractCompletedUsage).
 //
 // A day's or an hour's row keeps what it was written with.
 //

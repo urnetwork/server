@@ -166,8 +166,12 @@ func newForceCloseDisputeFixtureWithReports(t testing.TB, ctx context.Context, h
 	report(sourceId, sourceByteCount, sourceCheckpoint)
 	createTime := time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC)
 	server.Tx(ctx, func(tx server.PgTx) {
+		// Reports beyond the reservation belong to a contract that is larger
+		// than its reservation: only its settlement is refused for the escrow,
+		// one of a covered contract pays at most the contract's size.
 		server.RaisePgResult(tx.Exec(ctx,
-			`UPDATE transfer_contract SET create_time = $2 WHERE contract_id = $1`, contractId, createTime))
+			`UPDATE transfer_contract SET create_time = $2, transfer_byte_count = GREATEST(transfer_byte_count, $3, $4) WHERE contract_id = $1`,
+			contractId, createTime, sourceByteCount, destinationByteCount))
 		// Expiry requires a quiet period after both creation and the latest
 		// real report. Keep the entire synthetic fixture stale, while sibling
 		// contracts created later remain ineligible for this fixed cutoff.

@@ -172,8 +172,9 @@ func testCloseExpiredAccountingRejectionKeepsTaskAndIdleCadence(t *testing.T, qu
 				t.Fatal("synthetic over-grant checkpoint pair failed")
 			}
 			server.Tx(ctx, func(tx server.PgTx) {
-				server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET create_time=$2 WHERE contract_id=$1`,
-					quarantineId, time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC)))
+				// a contract its reservation does not cover
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET create_time=$2, transfer_byte_count=$3 WHERE contract_id=$1`,
+					quarantineId, time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC), 2*fixture.grant))
 				server.RaisePgResult(tx.Exec(ctx, `UPDATE contract_close SET close_time=$2 WHERE contract_id=$1`,
 					quarantineId, time.Date(2020, time.January, 1, 0, 1, 0, 0, time.UTC)))
 			})
