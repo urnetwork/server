@@ -850,19 +850,23 @@ func (self *site5Team) requireArchive(ctx context.Context, t testing.TB, page *s
 	t.Fatalf("the page's record of Cleo's lacks her entry: %s", last.raw)
 }
 
-// Cleo reads the receipts reader left for her record, once both stand: one for the file and one for its body's key.
+// Cleo reads the receipts reader left for her record, once all stand: for each of its files one, and one for its body's key.
 func (self *site5Team) awaitReceipts(ctx context.Context, t testing.TB, archive *site5Archive, reader sidecar.Id) map[sidecar.EvsToken]userSite5Receipt {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	var receipts map[sidecar.EvsToken]userSite5Receipt
+	var last error
 	if err := s5Wait(ctx, func() (err error) {
-		if receipts, err = readSite5Receipts(ctx, self.cleo.phone.Follower().Client(), archive, reader); err == nil && len(receipts) != 2 {
+		if receipts, err = readSite5Receipts(ctx, self.cleo.phone.Follower().Client(), archive, reader); err == nil && len(receipts) != 2*len(archive.files) {
 			err = fmt.Errorf("%d receipts stand", len(receipts))
+		}
+		if ctx.Err() == nil {
+			last = err
 		}
 		return err
 	}); err != nil {
-		t.Fatalf("Cleo reads the receipts of %s: %v", reader, err)
+		t.Fatalf("Cleo reads the receipts of %s: %v, after %v", reader, err, last)
 	}
 	return receipts
 }
@@ -1062,7 +1066,13 @@ type userSite5Archive struct {
 	pushId      sidecar.Id
 	path        string
 	pathVersion uint64
-	fileObjects map[string]bool
+	// Each file of her vault's stream, the entry's first, then her copy of what the Team's record holds of it.
+	files []*userSite5File
+}
+
+// What a reader's receipts of one file name: the file's own objects, and the slot of its body's key.
+type userSite5File struct {
+	objects     map[string]bool
 	bodyKeySlot sidecar.Id
 }
 
@@ -1130,14 +1140,12 @@ func writeUserSite5Archive(ctx context.Context, t testing.TB, cleo *sidecart3.T3
 	if err != nil || len(streams) != 1 || streams[0].More != 0 || streams[0].Behind != 0 {
 		t.Fatalf("read the signed files in Cleo's vault stream: %v", err)
 	}
-	// The entry's file, beside the copy's.
 	var version *sidecar.EvsStreamVersion
 	var file *sidecar.EvsStreamFileRead
 	var encoded []byte
-	fileCount := 0
+	files := []*userSite5File{}
 	for _, each := range streams[0].Versions {
 		for _, held := range each.Files {
-			fileCount += 1
 			if held.Erased || held.Content == nil {
 				t.Fatal("Cleo's signed vault context did not have a readable EVS file")
 			}
@@ -1145,48 +1153,28 @@ func writeUserSite5Archive(ctx context.Context, t testing.TB, cleo *sidecart3.T3
 			if err != nil {
 				t.Fatalf("read Cleo's recorded entry: %v", err)
 			}
-			entry := &protocol.RecordEntry{}
-			if err := proto.Unmarshal(contents, entry); err != nil {
-				t.Fatal(err)
+			stored := &protocol.RecordEntry{}
+			if proto.Unmarshal(contents, stored) != nil ||
+				bridge.VerifySigned(stored.GetHeader(), sidecar.RecordEntryPurpose, bridge.SignedType_SIGNED_RECORD_HEADER,
+					bridge.SignedKeyAlgDouble, cleo.Follower().VerifiedState().IdentityKey(cleoId)) != nil {
+				t.Fatal("the signed EVS placement did not contain a record entry of Cleo's")
 			}
-			if sidecar.RecordLeafHash(entry.GetHeader().GetBody()) == ref.Leaf {
+			read := readUserSite5File(t, each, held, stored)
+			if sidecar.RecordLeafHash(stored.GetHeader().GetBody()) == ref.Leaf {
 				version, file, encoded = each, held, contents
+				files = slices.Insert(files, 0, read)
+			} else {
+				files = append(files, read)
 			}
 		}
 	}
-	if fileCount != 2 || file == nil {
-		t.Fatalf("Cleo's vault stream holds %d signed files, wanted her entry's and her copy's; hers is there: %t", fileCount, file != nil)
+	if len(files) != 2 || file == nil {
+		t.Fatalf("Cleo's vault stream holds %d signed files, wanted her entry's and her copy's; hers is there: %t", len(files), file != nil)
 	}
 	push := version.Statement.Statement.Push
 	pushId, err := sidecar.IdFromBytes(push.GetPushId())
 	if err != nil || push.GetGeneration() == 0 || !bytes.Equal(push.GetSignerSidecarId(), cleoId.Bytes()) {
 		t.Fatal("Cleo's verified archive push did not identify its writer and generation")
-	}
-	stored := &protocol.RecordEntry{}
-	if proto.Unmarshal(encoded, stored) != nil ||
-		bridge.VerifySigned(stored.GetHeader(), sidecar.RecordEntryPurpose, bridge.SignedType_SIGNED_RECORD_HEADER,
-			bridge.SignedKeyAlgDouble, cleo.Follower().VerifiedState().IdentityKey(cleoId)) != nil ||
-		sidecar.RecordLeafHash(stored.GetHeader().GetBody()) != ref.Leaf {
-		t.Fatal("the signed EVS placement did not contain Cleo's exact original record")
-	}
-	fileObjects := map[string]bool{}
-	for _, location := range file.Entry.GetChain() {
-		if id := location.GetId(); len(id) != 0 {
-			fileObjects[string(id)] = true
-		}
-	}
-	for _, id := range file.Entry.GetSlotIds() {
-		fileObjects[string(id)] = true
-	}
-	if len(fileObjects) == 0 {
-		t.Fatal("the signed vault entry had no physical EVS objects to receipt")
-	}
-	bodyKeySlot, err := sidecar.IdFromBytes(stored.GetKeySlotId())
-	if err != nil || bodyKeySlot == (sidecar.Id{}) || fileObjects[string(bodyKeySlot.Bytes())] ||
-		!slices.ContainsFunc(version.Payload.NewObjects, func(object *sidecar.EvsNewObject) bool {
-			return object.Kind == protocol.EvsNewObjectKind_EVS_NEW_OBJECT_SLOT && bytes.Equal(object.Id, bodyKeySlot.Bytes())
-		}) {
-		t.Fatal("the signed archive push did not introduce the record's separate body key slot")
 	}
 	bodyBytes, err := proto.Marshal(body)
 	if err != nil {
@@ -1199,8 +1187,33 @@ func writeUserSite5Archive(ctx context.Context, t testing.TB, cleo *sidecart3.T3
 	return userSite5Archive{
 		vault: vault, entryId: ref.EntryId, runId: runId, bodyBase64: base64.StdEncoding.EncodeToString(bodyBytes),
 		entryBase64: base64.StdEncoding.EncodeToString(encoded), push: push, pushId: pushId,
-		path: path, pathVersion: file.Entry.GetVersion(), fileObjects: fileObjects, bodyKeySlot: bodyKeySlot,
+		path: path, pathVersion: file.Entry.GetVersion(), files: files,
 	}
+}
+
+// The objects a receipt of file names, whose push must bring in its entry's body key in a slot of its own.
+func readUserSite5File(t testing.TB, version *sidecar.EvsStreamVersion, file *sidecar.EvsStreamFileRead, stored *protocol.RecordEntry) *userSite5File {
+	t.Helper()
+	objects := map[string]bool{}
+	for _, location := range file.Entry.GetChain() {
+		if id := location.GetId(); len(id) != 0 {
+			objects[string(id)] = true
+		}
+	}
+	for _, id := range file.Entry.GetSlotIds() {
+		objects[string(id)] = true
+	}
+	if len(objects) == 0 {
+		t.Fatal("the signed vault entry had no physical EVS objects to receipt")
+	}
+	bodyKeySlot, err := sidecar.IdFromBytes(stored.GetKeySlotId())
+	if err != nil || bodyKeySlot == (sidecar.Id{}) || objects[string(bodyKeySlot.Bytes())] ||
+		!slices.ContainsFunc(version.Payload.NewObjects, func(object *sidecar.EvsNewObject) bool {
+			return object.Kind == protocol.EvsNewObjectKind_EVS_NEW_OBJECT_SLOT && bytes.Equal(object.Id, bodyKeySlot.Bytes())
+		}) {
+		t.Fatal("the signed archive push did not introduce the record's separate body key slot")
+	}
+	return &userSite5File{objects: objects, bodyKeySlot: bodyKeySlot}
 }
 
 type userSite5Receipt struct {
@@ -1215,7 +1228,7 @@ type site5Archive struct {
 }
 
 // Reads the receipts reader left in Cleo's vault through her own store client, and checks each deposit, its signature and
-// what it says was read. At most one receipt names the file and one its body's key.
+// what it says was read. At most one receipt names each file and one its body's key.
 func readSite5Receipts(ctx context.Context, config *sidecar.ConfigClient, archive *site5Archive, reader sidecar.Id) (map[sidecar.EvsToken]userSite5Receipt, error) {
 	if err := config.CatchUp(ctx); err != nil {
 		return nil, err
@@ -1224,7 +1237,7 @@ func readSite5Receipts(ctx context.Context, config *sidecar.ConfigClient, archiv
 	key := state.IdentityKey(reader)
 	maxBytes := sidecar.DefaultSidecarSettings().Record.DepositByteCount
 	receipts := map[sidecar.EvsToken]userSite5Receipt{}
-	fileRead, keyRead := false, false
+	fileReads, keyReads := make([]bool, len(archive.files)), make([]bool, len(archive.files))
 	err := archive.vault.ReadDeposits(ctx, reader, 0, func(deposit *sidecar.EvsDeposit, body io.Reader) error {
 		if deposit.SignerSidecarId != reader || deposit.AuthPin.GetVersion() < share.GetVersion() ||
 			!state.OnChain(deposit.AuthPin) || deposit.Size == 0 || uint64(maxBytes) < deposit.Size {
@@ -1266,29 +1279,29 @@ func readSite5Receipts(ctx context.Context, config *sidecar.ConfigClient, archiv
 			return errors.New("receipt did not describe an ordinary read")
 		}
 		ids := read.GetObjectIds()
-		if len(ids) == 1 && bytes.Equal(ids[0], archive.bodyKeySlot.Bytes()) {
-			if keyRead {
+		if index := slices.IndexFunc(archive.files, func(file *userSite5File) bool {
+			return len(ids) == 1 && bytes.Equal(ids[0], file.bodyKeySlot.Bytes())
+		}); 0 <= index {
+			if keyReads[index] {
 				return errors.New("the record body key slot received a duplicate receipt")
 			}
-			keyRead = true
+			keyReads[index] = true
 		} else {
 			seen := map[string]bool{}
 			for _, id := range ids {
 				seen[string(id)] = true
 			}
-			if !maps.Equal(seen, archive.fileObjects) || len(seen) != len(ids) {
-				return errors.New("receipt object IDs differed from Cleo's signed EVS file")
+			index := slices.IndexFunc(archive.files, func(file *userSite5File) bool { return maps.Equal(seen, file.objects) })
+			if index < 0 || len(seen) != len(ids) {
+				return errors.New("receipt object IDs differed from Cleo's signed EVS files")
 			}
-			if fileRead {
+			if fileReads[index] {
 				return errors.New("the signed EVS file received a duplicate receipt")
 			}
-			fileRead = true
+			fileReads[index] = true
 		}
 		receipts[deposit.EntryId] = userSite5Receipt{pushId: deposit.PushId, leaf: header.LeafHash()}
 		return nil
 	})
-	if err == nil && len(receipts) != 0 && fileRead != keyRead && 1 < len(receipts) {
-		err = errors.New("the receipts do not name the file and its body's key")
-	}
 	return receipts, err
 }
