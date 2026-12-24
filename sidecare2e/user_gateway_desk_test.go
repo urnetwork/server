@@ -73,6 +73,8 @@ type userGateDesk struct {
 	// The charges checkLedger booked, and what they cost by kind.
 	bookedCount int
 	kindSpent   map[computemodel.ComputeChargeKind]int64
+	// what the case wrote in Dana's store beside her note
+	files []*caseRepoFile
 	// what the network had bought before the desk opened, userGateFunding where a case names none
 	fundedNanoUsd int64
 	// The bursts scripted so far, which make each answer its own.
@@ -1072,7 +1074,7 @@ func (self *userGateDesk) finish(closing *caseClose, statements []string, words 
 	closing.plantPayWords(words...)
 	note := closing.tierNote(self.ctx, self.t, network)
 	closing.expectWallets(self.ctx, self.t, &payWallet{
-		network: network, credited: cmp.Or(self.fundedNanoUsd, userGateFunding), kindSpent: self.kindSpent, files: []*caseRepoFile{note},
+		network: network, credited: cmp.Or(self.fundedNanoUsd, userGateFunding), kindSpent: self.kindSpent, files: append(slices.Clone(self.files), note),
 		statements: slices.Concat([]string{"sidecar_admit"}, statements, []string{"repo_create", "repo_grant"}),
 		// what Dana's own terminal prints, through the daemon the case ran on
 		status: func(context.Context) (string, error) { return self.ur("compute", "status") },

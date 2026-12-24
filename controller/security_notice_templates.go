@@ -881,6 +881,8 @@ func securityNetworkAuthorityAction(action string) string {
 		return "The network now takes only its sign-in provider's sign-ins"
 	case model.SecurityNetworkAuthoritySsoOptional:
 		return "The network no longer takes only its sign-in provider's sign-ins"
+	case model.SecurityNetworkAuthoritySsoDomainFailing:
+		return "The DNS record that verifies the network's domain is missing. Unless it is put back within days, the domain is dropped and the network no longer takes only its sign-in provider's sign-ins"
 	default:
 		return "The network's authority changed"
 	}

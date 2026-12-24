@@ -82,6 +82,7 @@ func TestE2eUserTmpl5Agent(t *testing.T) {
 			t.Fatalf("the agent changed the host before Dana's tap: %s, was %s", held(), before)
 		}
 
+		qualification.checkpoint(t, world.World)
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
 		if outcome, words := world.installEnd(ctx, t, installed.Schedule, 2); outcome != sidecar.ProgramScheduleCompleted {
 			t.Fatalf("Monday's run ended %s: %s", outcome, words)
@@ -105,7 +106,6 @@ func TestE2eUserTmpl5Agent(t *testing.T) {
 		if held() != before {
 			t.Fatalf("the run left %s, was %s", held(), before)
 		}
-		qualification.checkpoint(t, world.World)
 		world.closes(ctx, t, asked+len(calls), slices.Concat(tmplApproved, progApproval(tmplChecksRunner)), map[string]string{"source": tmplInstallCanary, "finding": "is not checked", "words": "The error of os.Remove is handled.", "refusal": "a merge at the repository's host"})
 		qualification.finish(t)
 	})

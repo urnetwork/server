@@ -78,6 +78,8 @@ type tmplCiWorld struct {
 	closing *caseClose
 	// The repositories Dana installed a template on, in order.
 	installs []string
+	// Runs while an install of hers waits for the phone's answer.
+	asked func()
 }
 
 // Runs the case called name, its id first, in that world, in a process of its own, and ends it in the shared close. No
@@ -97,7 +99,7 @@ func runTmplCi(t *testing.T, name string, private map[string]string, body func(c
 	runComputeEnclaveTest(t, nil, func(ctx context.Context, enclaves *computeEnclaveWorld) {
 		ran = true
 		world := newTmplCiWorld(ctx, enclaves, directory)
-		qualification.checkpoint(enclaves.t, enclaves.World)
+		world.asked = sync.OnceFunc(func() { qualification.checkpoint(enclaves.t, enclaves.World) })
 		body(ctx, enclaves.t, world)
 		world.closes(ctx, private)
 		qualification.finish(enclaves.t)
@@ -277,6 +279,7 @@ func (self *tmplCiWorld) approve(ctx context.Context, id sidecar.Id, shown strin
 	if err := self.laptop.record.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
+	self.asked()
 	awaitPassiveVaultT3(t, ctx, "the standing approval on Dana's phone", func(ctx context.Context) (bool, error) {
 		return strings.Contains(self.pocket.run(t, ctx, "approve"), id.String()), nil
 	})

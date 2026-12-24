@@ -1964,7 +1964,7 @@ func TestE2eUserDue7(t *testing.T) {
 			run.agent.Close()
 		}
 		disturbed()
-		desk.endDue(map[[2]string][]string{{thrCloseLaptop, thrCloseTerminal}: {"First pass ready · "}, {thrCloseLaptop, dueCardView}: {"First pass ready · later 1 of 1", "Fix the footer"}})
+		desk.endDue(map[[2]string][]string{{thrCloseLaptop, thrCloseTerminal}: {"First pass ready · "}, {thrCloseLaptop, dueCardView}: {"First pass ready · later 1 of 1", "Fix the footer", "Restyle the docs · offered"}})
 	})
 	stock.Complete()
 }
