@@ -27,6 +27,9 @@ type migrationsProbe struct {
 	// A nil slice uses the published catalog; a private probe may supply a
 	// conservative source catalog without changing the compiled server head.
 	catalogContracts []snMainnetMigrationContract
+	// Zero is the head this binary links; a private probe of a pending build
+	// may require the registered migrations alone, as a release does.
+	requiredHead int
 }
 
 func (migrationsProbe) id() string             { return "pg/migration-coherence" }
@@ -2270,7 +2273,10 @@ func (self migrationsProbe) check(ctx context.Context, env *probeEnv) (result []
 
 	target := pgTarget(env)
 	dbVersion := atoiRow(rows[0], 0)
-	requiredHead := server.MigrationCount()
+	requiredHead := self.requiredHead
+	if requiredHead == 0 {
+		requiredHead = server.MigrationCount()
+	}
 	contracts := self.catalogContracts
 	if contracts == nil {
 		contracts = migrationCurrentSuffixContracts()

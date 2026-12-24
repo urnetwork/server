@@ -23,7 +23,7 @@ type migrationsCompletionSource struct {
 
 func newMigrationsCompletionSource(t *testing.T) *migrationsCompletionSource {
 	t.Helper()
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	catalog := syntheticMigrationCatalogRows(head)
 	if len(catalog) != head {
 		t.Fatal("completion fixture lacks the complete identity catalog")
@@ -85,7 +85,7 @@ func TestMigrationsParentCompletionLiveCoherentHead(t *testing.T) {
 	for _, scoped := range []bool{false, true} {
 		source := newMigrationsCompletionSource(t)
 		ctx, cancel := context.WithCancel(context.Background())
-		alerts, err := NewMigrationsSignal().Run(ctx, source.settings(scoped))
+		alerts, err := newPublishedMigrationsSignal().Run(ctx, source.settings(scoped))
 		source.requireCompleteReads()
 		if err != nil || len(alerts) != 0 || ctx.Err() != nil {
 			t.Fatal("complete current-head live control did not remain healthy")
@@ -179,12 +179,12 @@ func TestMigrationsParentCompletionPreservesPositiveAndUnknownControls(t *testin
 				wantClass, wantSeverity, wantSustain := "migration-schema-drift", SeverityPage, 1
 				switch kind {
 				case "artifact-fault":
-					source.artifactRows = []Row{syntheticMigrationMissingArtifactRow(t, server.MigrationCount(), "transfer_escrow_balance_contract")}
+					source.artifactRows = []Row{syntheticMigrationMissingArtifactRow(t, server.RegisteredMigrationCount(), "transfer_escrow_balance_contract")}
 				case "identity-fault":
 					source.catalogRows[0][1] = strings.Repeat("0", 64)
 				case "unknown-successor":
-					source.artifactRows = []Row{syntheticMigrationArtifactRow(server.MigrationCount() + 1)}
-					source.catalogRows = migrationFutureSchemaCatalogRows()
+					source.artifactRows = []Row{syntheticMigrationArtifactRow(server.RegisteredMigrationCount() + 1)}
+					source.catalogRows = migrationFutureSchemaCatalogRowsAfter(server.RegisteredMigrationCount())
 					wantClass, wantSeverity, wantSustain = "cannot-observe", SeverityWarn, 2
 				}
 				ctx, cancel := context.WithCancel(context.Background())
@@ -195,7 +195,7 @@ func TestMigrationsParentCompletionPreservesPositiveAndUnknownControls(t *testin
 						return source.catalogRows, nil
 					}
 				}
-				alerts, err := NewMigrationsSignal().Run(ctx, source.settings(scoped))
+				alerts, err := newPublishedMigrationsSignal().Run(ctx, source.settings(scoped))
 				source.requireCompleteReads()
 				if interrupted {
 					if !errors.Is(err, context.Canceled) || len(alerts) != 0 {
@@ -218,7 +218,7 @@ func TestMigrationsParentCompletionPreservesPositiveAndUnknownControls(t *testin
 
 func TestMigrationsParentCompletionInterruptedPositiveHasNoHealthySentinel(t *testing.T) {
 	source := newMigrationsCompletionSource(t)
-	source.artifactRows = []Row{syntheticMigrationMissingArtifactRow(t, server.MigrationCount(), "transfer_escrow_balance_contract")}
+	source.artifactRows = []Row{syntheticMigrationMissingArtifactRow(t, server.RegisteredMigrationCount(), "transfer_escrow_balance_contract")}
 	ctx, cancel := context.WithCancel(context.Background())
 	source.catalogReturn = func(sourceCtx context.Context) ([]Row, error) {
 		cancel()
@@ -229,7 +229,7 @@ func TestMigrationsParentCompletionInterruptedPositiveHasNoHealthySentinel(t *te
 	if err != nil {
 		t.Fatal("interrupted positive fixture could not construct the owning environment")
 	}
-	findings, err := (migrationsProbe{}).check(ctx, env)
+	findings, err := (migrationsProbe{requiredHead: server.RegisteredMigrationCount()}).check(ctx, env)
 	source.requireCompleteReads()
 	if err != nil {
 		t.Fatal("interrupted owning reduction erased its independent drift finding")

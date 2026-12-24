@@ -279,7 +279,7 @@ func snMainnetMigrationForeignKeyCatalogFaults(t testing.TB, ctx context.Context
 // These paths must be wired into the actual signal, including the original
 // positional row protocol, before any standalone predicate can count as done.
 func TestMigrationsMainnetOriginalSignalReportsEachMissingContract(t *testing.T) {
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	if head < 779 {
 		t.Fatalf("mainnet catalog requires the original JSON repair at head779, got %d", head)
 	}
@@ -299,7 +299,7 @@ func TestMigrationsMainnetOriginalSignalReportsEachMissingContract(t *testing.T)
 			}
 			return []Row{row}, nil
 		}}
-		alerts, err := NewMigrationsSignal().Run(t.Context(), syntheticSettings(source))
+		alerts, err := newPublishedMigrationsSignal().Run(t.Context(), syntheticSettings(source))
 		if err != nil {
 			t.Fatal(err)
 		}
