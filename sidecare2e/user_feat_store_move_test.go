@@ -945,14 +945,16 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			return own.repoId
 		}
 		write("Start the notes")
+		// her record, which her laptop makes, goes up and home with the rest though the NAS moves it: the NAS joins the
+		// record's admins as it takes it up, since the hosted log takes no such entry once her plan has ended
+		stated := []sidecar.Id{stateFeatReview(ctx, t, laptop, clone.head(ctx, t))}
 		if err := sidecart3.GrantComputePlan(ctx, networkId, settings.PlanDuration); err != nil {
 			t.Fatal(err)
 		}
 		restart(sidecar.StorageModeHosted)
 		move("its store's move up", sidecar.StorageModeHosted)
 		hosted := []*sdk.Id{journey.repoId, holds("in the hosted store", sidecar.StorageModeHosted)}
-		// her record, which her laptop makes, goes home with the rest though the NAS moves it
-		stated := []sidecar.Id{stateFeatReview(ctx, t, laptop, clone.head(ctx, t))}
+		awaitFeatStated(ctx, t, []*userVariantNative{nas, laptop}, stated)
 
 		// the plan ends: the NAS is the network's store again, and the hosted one stays readable until she moves it home
 		endFeatPlan(ctx, t, networkId)

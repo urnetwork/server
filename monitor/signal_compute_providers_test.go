@@ -130,6 +130,44 @@ func TestComputeDirectSettleUnreadPage(t *testing.T) {
 	}
 }
 
+// Each other direct alarm kind reaches its own rule: a privacy fault, a provider out of the catalog or that should be,
+// and a mismatch nobody kept page. One mismatch or substitution warns, since a modified client can make one.
+func TestComputeDirectAlarmsEachReachTheirRule(t *testing.T) {
+	settings := computeTestSettings("providers")
+	rules := map[string]*computeRule{}
+	for _, rule := range computeProvidersFamily().rules {
+		rules[rule.class] = rule
+	}
+	for _, alarm := range []struct {
+		kind  string
+		class string
+		says  string
+	}{
+		{kind: "direct_zero_retention", class: "compute-direct-zero-retention", says: "compute provider suspend"},
+		{kind: "direct_receipts", class: "compute-direct-receipts", says: "compute provider resume"},
+		{kind: "direct_receipts_suspend", class: "compute-direct-receipts-suspend", says: "compute provider suspend"},
+		{kind: "direct_mismatch_flag", class: "compute-direct-mismatch-flag", says: "compute_direct_mismatch"},
+		{kind: "direct_substitution", class: "compute-direct-substitution"},
+		{kind: "direct_mismatch", class: "compute-direct-mismatch"},
+	} {
+		rule := rules[alarm.class]
+		if rule == nil || !strings.Contains(rule.expressions("main", settings)["alarms"], `kind=~"`+alarm.kind+`"`) {
+			t.Fatalf("no rule of %s reads %s", alarm.class, alarm.kind)
+		}
+		findings := computeFamilyJudge(computeProvidersFamily(), settings, []*sidecarStorageSample{
+			computeTestLive(), computeTestSample(alarm.class, "alarms", 1, nil),
+		})
+		result, ok := computeTestFindings(findings, alarm.class)["compute"]
+		if !ok || result.healthy || result.unobservable || (result.tier == tierPage) != (alarm.says != "") {
+			t.Fatalf("one %s found %+v", alarm.kind, result)
+		}
+		row, pages := pageClassOf(alarm.class)
+		if pages != (alarm.says != "") || pages && (row.action != result.action || !strings.Contains(row.action, alarm.says)) {
+			t.Fatalf("%s pages %t with %+v", alarm.class, pages, row)
+		}
+	}
+}
+
 // A payment uncredited past its time pages, and the page says how its provider comes back.
 func TestComputeProviderUncreditedPage(t *testing.T) {
 	findings := computeFamilyJudge(computeProvidersFamily(), computeTestSettings("providers"), []*sidecarStorageSample{

@@ -574,7 +574,7 @@ func (self *enclaveSponsor) standForKey(ctx context.Context, keys *sidecar.Encla
 
 // The network's indexer from the source an Owner's host ships. Its room follows the mailboxes the signed config names,
 // their own program makes its key while the device only waits for it, and it runs as the network's one indexer, on a
-// device that has registered no SSH key, since an indexer has no login. What it does with mail is TestE2eUserEnc4's.
+// device that has registered no SSH key, since an indexer has no login. What it does with mail is TestE2eUserEnc4Indexer's.
 func TestComputeEnclaveShippedIndexer(t *testing.T) {
 	runComputeEnclaveTest(t, nil, func(ctx context.Context, world *computeEnclaveWorld) {
 		t := world.t

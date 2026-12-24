@@ -190,9 +190,18 @@ type computeRule struct {
 	// judges one target's values: whether the rule fires, the values seen, and false where a value it needs is
 	// absent, which reads unobservable
 	judge func(settings *ComputeMonitorSettings, values map[string]float64) (fires bool, observed string, measured bool)
+	// what the finding is raised as: "" pages, tierWarn does not
+	tier string
 	// the finding's words: what fired, the action §14.7's runbook gives
 	symptom string
 	action  string
+}
+
+func (self *computeRule) findingTier() string {
+	if self.tier == "" {
+		return tierPage
+	}
+	return self.tier
 }
 
 // One family's signal: its liveness metric and its rules.
@@ -362,7 +371,7 @@ func computeFamilyJudge(family *computeFamily, settings *ComputeMonitorSettings,
 			switch {
 			case !measured:
 				findings = append(findings, finding{
-					probeId: family.probeId, tier: tierPage, class: rule.class, target: target,
+					probeId: family.probeId, tier: rule.findingTier(), class: rule.class, target: target,
 					sustain: 1, unobservable: true,
 					symptom:  "the rule's series is absent: " + rule.symptom,
 					observed: observed,
@@ -370,7 +379,7 @@ func computeFamilyJudge(family *computeFamily, settings *ComputeMonitorSettings,
 				})
 			case fires:
 				findings = append(findings, finding{
-					probeId: family.probeId, tier: tierPage, class: rule.class, target: target,
+					probeId: family.probeId, tier: rule.findingTier(), class: rule.class, target: target,
 					sustain:  settings.PageSustain,
 					symptom:  rule.symptom,
 					baseline: "DESIGN-COMPUTE §14.7's page line is not crossed.",
@@ -380,7 +389,7 @@ func computeFamilyJudge(family *computeFamily, settings *ComputeMonitorSettings,
 					playbook: "SIGNALS.md §" + family.number + "; xops' COMPUTE-OPERATIONS.md, the pages",
 				})
 			default:
-				findings = append(findings, healthyFinding(family.probeId, tierPage, rule.class, target))
+				findings = append(findings, healthyFinding(family.probeId, rule.findingTier(), rule.class, target))
 			}
 		}
 	}
@@ -457,6 +466,13 @@ func computeAlarmRule(class string, kinds []string, symptom string, action strin
 	}
 }
 
+// computeAlarmRule for an alarm that is a finding to review and wakes nobody.
+func computeAlarmWarnRule(class string, kinds []string, symptom string, action string) *computeRule {
+	rule := computeAlarmRule(class, kinds, symptom, action)
+	rule.tier = tierWarn
+	return rule
+}
+
 // A share's observed text.
 func computeShareText(name string, part float64, whole float64) string {
 	share := 0.0
@@ -469,8 +485,9 @@ func computeShareText(name string, part float64, whole float64) string {
 // §33's metric names, urnetwork_compute_*, as the compute block, taskworker's compute jobs and searchsigner publish
 // them, each label an opaque id or a closed set. TestComputeMetricNamesAreDocumented holds each to SIGNALS.md §33.
 const (
-	// a job's alarm, by kind (rollup_day, rollup_total, gamma_unknown_spend, direct_settle_unread,
-	// search_payer_transfer, search_nonce_unknown, search_sanctions_record, search_base_disagree,
+	// a job's or the broker's alarm, by kind (rollup_day, rollup_total, gamma_unknown_spend, direct_settle_unread,
+	// direct_zero_retention, direct_receipts, direct_receipts_suspend, direct_mismatch_flag, direct_substitution,
+	// direct_mismatch, search_payer_transfer, search_nonce_unknown, search_sanctions_record, search_base_disagree,
 	// search_row_retained)
 	computeMetricAlarms = "urnetwork_compute_alarms_total"
 	// A closed UTC day's fleet cache alarm by catalog model.

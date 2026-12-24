@@ -257,6 +257,30 @@ var pageClasses = []pageClass{
 		action:         computeDirectSettleUnreadAction,
 	},
 	{
+		class:          "compute-direct-zero-retention",
+		row:            "a direct call whose provider did not show the zero retention the policy requires",
+		firstMilestone: "M12",
+		action:         computeDirectZeroRetentionAction,
+	},
+	{
+		class:          "compute-direct-receipts",
+		row:            "a direct provider out of the catalog for its day's failed receipts",
+		firstMilestone: "M12",
+		action:         computeDirectReceiptsAction,
+	},
+	{
+		class:          "compute-direct-receipts-suspend",
+		row:            "a direct provider whose receipts failed and which the broker could not suspend",
+		firstMilestone: "M12",
+		action:         computeDirectReceiptsSuspendAction,
+	},
+	{
+		class:          "compute-direct-mismatch-flag",
+		row:            "a direct call's model mismatch the ledger did not keep",
+		firstMilestone: "M12",
+		action:         computeDirectMismatchFlagAction,
+	},
+	{
 		class:          "compute-policy-expiring",
 		row:            "the compute policy within 14 days of its not_after",
 		firstMilestone: "M12",

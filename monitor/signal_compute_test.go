@@ -187,22 +187,34 @@ func TestComputeQueriesHoldNoNetworkLabel(t *testing.T) {
 	}
 }
 
-// Every page class a family reports has its row and is a page class, and every compute row a family's rule.
+// Every page class a family reports has its row and is a page class, and every compute row a family's rule. A rule that
+// only warns has neither.
 func TestComputePageClassesHaveTheirRules(t *testing.T) {
-	ruleClasses := map[string]bool{}
+	ruleClasses, warnClasses := map[string]bool{}, []string{}
 	for _, family := range computeTestFamilies() {
 		if alertClassKinds[family.unobservableClass] != visibilityAlertClass {
 			t.Errorf("%s is not a visibility class", family.unobservableClass)
 		}
 		for _, rule := range family.rules {
 			ruleClasses[rule.class] = true
+			if rule.findingTier() != tierPage {
+				warnClasses = append(warnClasses, rule.class)
+				if _, ok := pageClassOf(rule.class); ok || alertClassKinds[rule.class] != incidentAlertClass {
+					t.Errorf("%s warns and is classed as a page", rule.class)
+				}
+				continue
+			}
 			if _, ok := pageClassOf(rule.class); !ok || alertClassKinds[rule.class] != pageAlertClass {
 				t.Errorf("%s has no page row", rule.class)
 			}
 		}
 	}
-	if len(ruleClasses) != 30 {
-		t.Errorf("the families report %d page classes, want 30 including the chain stop, the cache alarm, a model's few instances, an uncredited payment and a direct provider the settlement job cannot ask after §44.11 replaced the daily absorbed-charge rule", len(ruleClasses))
+	if len(ruleClasses) != 36 {
+		t.Errorf("the families report %d classes, want 36 including the chain stop, the cache alarm, a model's few instances, an uncredited payment, a direct provider the settlement job cannot ask and the broker's six direct alarms after §44.11 replaced the daily absorbed-charge rule", len(ruleClasses))
+	}
+	slices.Sort(warnClasses)
+	if !slices.Equal(warnClasses, []string{"compute-direct-mismatch", "compute-direct-substitution"}) {
+		t.Errorf("the rules that warn and page nobody are %v, want a direct call's mismatch and substitution alone", warnClasses)
 	}
 	for _, row := range pageClasses {
 		if strings.HasPrefix(row.class, "compute-") && !ruleClasses[row.class] {

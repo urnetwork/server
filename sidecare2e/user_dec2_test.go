@@ -19,20 +19,22 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 )
 
 // What the app shows on the device's own row before it asks for the confirmation.
 type userDecSignOut struct {
-	SidecarId  string `json:"sidecar_id"`
-	OnlyCopies []struct {
-		RepoId string `json:"repo_id"`
-		Kind   string `json:"kind"`
-	} `json:"only_copies"`
-	Queued    int    `json:"queued"`
-	OfferMove bool   `json:"offer_move"`
-	Review    string `json:"review"`
+	SidecarId  string               `json:"sidecar_id"`
+	OnlyCopies []userDecSignOutRepo `json:"only_copies"`
+	Queued     int                  `json:"queued"`
+	OfferMove  bool                 `json:"offer_move"`
+	Review     string               `json:"review"`
+}
+
+// A repo the row names, whose only copy the device holds.
+type userDecSignOutRepo struct {
+	RepoId string `json:"repo_id"`
+	Kind   string `json:"kind"`
 }
 
 func (self *userDecSignOut) names(repoIds ...string) bool {
@@ -329,6 +331,11 @@ func TestE2eUserDec2MovedCopy(t *testing.T) {
 		world.SignUp(ctx, t)
 		openHome3Islands(ctx, t, world)
 		laptop, phone := world.Laptop, world.Phone
+		defer func() {
+			if t.Failed() {
+				t.Logf("%s", laptop.recentLogs())
+			}
+		}()
 		repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
 			phone.app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("the phone's repo name"), false, callback)
 		}))
@@ -342,11 +349,16 @@ func TestE2eUserDec2MovedCopy(t *testing.T) {
 		second := privacy.Capture.CanaryText("the phone's second note") + "\n"
 		store.save(ctx, t, userDecNotePath, second)
 
-		// the row names the only copy and offers the move, which she takes
-		before := reviewUserDecSignOut(ctx, t, phone.app)
-		if !before.OfferMove || !before.names(repoId.String()) {
-			t.Fatalf("the phone's row says %+v would go with it, not its repo alone", before)
-		}
+		// the row names the only copy and offers the move, which she takes. Her app makes its vault in its own time, and
+		// the row names that too only until the store can say that it holds nothing
+		var before *userDecSignOut
+		awaitPassiveVaultT3(t, ctx, "the phone's row to name its repo alone", func(ctx context.Context) (bool, error) {
+			before = reviewUserDecSignOut(ctx, t, phone.app)
+			if !before.OfferMove || !slices.ContainsFunc(before.OnlyCopies, func(repo userDecSignOutRepo) bool { return repo.RepoId == repoId.String() }) {
+				t.Fatalf("the phone's row says %+v would go with it, not its repo", before)
+			}
+			return before.names(repoId.String()), nil
+		})
 		designateHome3Nas(ctx, t, world)
 		world.JoinNative(ctx, t, laptop)
 		joinHome3Phone(ctx, t, world)
@@ -394,7 +406,9 @@ func TestE2eUserDec2MovedCopy(t *testing.T) {
 			t.Errorf("a change on the laptop answered %q", answer)
 		}
 		// an agent wrote it, so an agent reads it as data
-		store.awaitRead(ctx, t, laptop, userDecNotePath, mcp.McpUntrustedBegin+"\n"+third+"\n"+mcp.McpUntrustedEnd)
+		if file := store.awaitRead(ctx, t, laptop, userDecNotePath, third); !file.fenced {
+			t.Errorf("the agent's own change reads as a person's: %+v", file)
+		}
 		store.serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)
 		qualification.finish(t)
