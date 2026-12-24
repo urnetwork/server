@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -226,7 +227,7 @@ func TestE2eUserProg3HostedApprovalStatus(t *testing.T) {
 				}
 				signedRequest := requireUserProg3ApprovalRequest(ctx, t, phoneRecord, approvalId, agent, sharedRepo.RepoId(),
 					sharedPath, seed.PathVersion, sha256.Sum256([]byte(after)))
-				showUserNet(closing, "phone", "the card of "+agentName, item.Text, sharedPath, agentName)
+				showUserNet(closing, "phone", "the card of "+agentName, item.Text, sharedPath)
 				t.Logf("the phone opened the public SDK approval %s for the same native run and exact one-use shared edit", approvalId)
 				checkFile(before, seed.PathVersion)
 				waitingVersion := checkStatus(agent, sidecar.AgentStateWaiting, "waiting for approval", workingVersion)
@@ -280,14 +281,20 @@ func TestE2eUserProg3HostedApprovalStatus(t *testing.T) {
 			return string(data), err
 		})
 		closing.Screens().Says("phone", sharedPath, "Review the staging checklist.")
+		deviceNames := map[sidecar.Id]string{laptopIdentity.SidecarId: "laptop", phoneIdentity.SidecarId: "phone"}
+		phoneConfig := phoneCore.ConfigFollower().Client()
 		closing.expect(&caseNetwork{
-			network: team.T3Network, client: phoneCore.ConfigFollower().Client(),
-			deviceNames: map[sidecar.Id]string{laptopIdentity.SidecarId: "laptop", phoneIdentity.SidecarId: "phone"},
+			network: team.T3Network, client: phoneConfig, deviceNames: deviceNames,
 			// the declined edit wrote nothing
 			files: []*caseRepoFile{{repo: phoneCore.EvsClient().Repo(sharedRepo.RepoId()), path: sharedPath, versions: []*caseFileWrite{
 				{deviceName: "laptop", byteCount: len(before)}, {deviceName: "laptop", byteCount: len(after)}}}},
-			draws:      map[string]int64{sidecar.QuotaMeterEvs: 1},
-			statements: []string{"sidecar_admit by laptop"},
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			statements: slices.Concat(
+				// the registry's repos and the first agent's, then the vault, which her phone may have filed first
+				[]string{"repo_create(directory) by laptop", "sidecar_admit by laptop", "repo_create(agents) by laptop", "repo_create(agent) by laptop"},
+				lostVaultStatements(ctx, t, phoneConfig, team.MemberId(), deviceNames),
+				// the shared repo, and an agent of each of the two entries
+				[]string{"repo_create by laptop", "repo_grant by laptop", "repo_create(agent) by laptop", "repo_create(agent) by laptop"}),
 		})
 		closing.finish(ctx, t)
 		run.Complete()
