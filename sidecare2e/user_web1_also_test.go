@@ -38,6 +38,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // A member uses the app while the laptop sleeps past its lease and wakes, its certificate renews and the edge host
@@ -579,8 +580,17 @@ func TestE2eUserWeb1CtAlarm(t *testing.T) {
 			t.Fatalf("Dana's app was alarmed again, by %s", event.CtAlarm)
 		default:
 		}
+		if err := closing.Surprises().Expect("the case is of this alarm: a certificate that no device of Dana's ordered", sidecartest.CaseSurpriseAlarm,
+			"^"+string(sidecar.SidecarEventCtAlarm)+`\b`, 1, 1); err != nil {
+			t.Fatal(err)
+		}
+		draws := map[string]int64{}
+		if run.Variant != userVariantStore {
+			// the network's sealed configuration, with her policy, is a repo on evs
+			draws[sidecar.QuotaMeterEvs] = 1
+		}
 		closing.expect(&caseNetwork{
-			network: network.T3Network, client: laptop.Follower().Client(), reached: true, community: run.Variant == userVariantStore,
+			network: network.T3Network, client: laptop.Follower().Client(), reached: true, community: run.Variant == userVariantStore, draws: draws,
 			deviceNames: map[sidecar.Id]string{
 				laptop.Sidecar().Identity().SidecarId: userWeb1Laptop, network.Devices()[1].Sidecar().Identity().SidecarId: "Dana's phone",
 			},
