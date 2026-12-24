@@ -120,10 +120,7 @@ func reconcileUserHomeDowngradeStoredBytes(ctx context.Context, t testing.TB, wo
 
 func applyUserHomeDowngradeQuota(ctx context.Context, t testing.TB, world *World) {
 	t.Helper()
-	pass, err := model.ApplyNetworkDowngrades(ctx, server.NowUtc(), nil)
-	if err != nil || pass.LookedCount == 0 || pass.ErrorCount != 0 {
-		t.Fatalf("apply the production downgrade pass: %+v, %v", pass, err)
-	}
+	runUserHome8QuotaPass(ctx, t, server.NowUtc())
 	if err := world.Restart(WorldBlockEvs); err != nil {
 		t.Fatal(err)
 	}

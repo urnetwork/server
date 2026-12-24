@@ -17,6 +17,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/taskworker/work"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/protocol"
@@ -158,13 +159,15 @@ func installUserHome8PublishedNames(gate *sidecar.AclGateCache, networkId server
 	return func() { model.SetTlsPublishedNamesSource(nil) }
 }
 
-// A timed pass must pick up an over-limit network even after its lapse aged
-// beyond the ordinary candidate lookback.
+// The task worker's two passes over a plan's end, at a time: what the lower tier's quota takes back, and the grace of
+// the hosted copies, whose pass must look at a lapsed network however long ago its plan ended, and at a renewed one.
 func runUserHome8QuotaPass(ctx context.Context, t testing.TB, at time.Time) {
 	t.Helper()
-	result, err := model.ApplyNetworkDowngrades(ctx, at, nil)
-	if err != nil || result.LookedCount == 0 || result.ErrorCount != 0 {
+	if result, err := model.ApplyNetworkDowngrades(ctx, at, nil); err != nil || result.ErrorCount != 0 {
 		t.Fatalf("run the production downgrade pass at %s: %+v, %v", at, result, err)
+	}
+	if result, err := work.DowngradeGracePassAt(ctx, at, &work.DowngradeGracePassArgs{}); err != nil || result.LookedCount == 0 {
+		t.Fatalf("run the production grace pass at %s: %+v, %v", at, result, err)
 	}
 }
 
@@ -263,7 +266,7 @@ func (self *userHome8Hosted) requireQuotaRefusal(ctx context.Context, t testing.
 		t.Fatal("the original fixture head already contains a refusal")
 	}
 	grace, err := worldStorageGrace(ctx, networkId)
-	if err != nil || grace == nil || grace.Kind != model.NetworkDowngradeGraceKindLapse || grace.Refusal == nil {
+	if err != nil || grace == nil || grace.Kind == model.NetworkDowngradeGraceKindChosen || grace.Refusal == nil {
 		t.Fatalf("the quota service holds no lapse's grace for the network: %+v, %v", grace, err)
 	}
 	quota := grace.Refusal
