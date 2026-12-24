@@ -3,6 +3,7 @@ package session
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"errors"
 	"testing"
 	"time"
 
@@ -403,4 +404,56 @@ func TestSsoJwtSubjectOnlyFromVerifiedTokens(t *testing.T) {
 	appleUnverified, err := ParseAppleJwtUnverified(appleSigned)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, appleUnverified.Subject, "")
+}
+
+// An Apple token signs in for an hour after its issue, though it lasts a day: a
+// browser keeps the address one came back in. A stored token is read at any age.
+func TestAppleJwtSignsInForAnHour(t *testing.T) {
+	key := testingSsoKey(t)
+	keys := []any{&key.PublicKey}
+	clientIds := []string{testingAppleClaims()["aud"].(string)}
+	now := time.Now()
+	for _, c := range []struct {
+		name     string
+		issuedAt any
+		expires  time.Time
+		refused  bool
+		tooOld   bool
+	}{
+		{"new", now.Unix(), now.Add(24 * time.Hour), false, false},
+		{"59 minutes old", now.Add(-59 * time.Minute).Unix(), now.Add(23 * time.Hour), false, false},
+		{"61 minutes old", now.Add(-61 * time.Minute).Unix(), now.Add(23 * time.Hour), true, true},
+		{"past Apple's own end", now.Add(-25 * time.Hour).Unix(), now.Add(-time.Hour), true, true},
+		{"no issue time", nil, now.Add(24 * time.Hour), true, false},
+		{"an issue time that is no number", "today", now.Add(24 * time.Hour), true, false},
+		{"a clock 20 seconds ahead", now.Add(20 * time.Second).Unix(), now.Add(24 * time.Hour), false, false},
+		{"issued in five minutes", now.Add(5 * time.Minute).Unix(), now.Add(24 * time.Hour), true, false},
+	} {
+		claims := testingAppleClaims()
+		claims["exp"] = c.expires.Unix()
+		if c.issuedAt == nil {
+			delete(claims, "iat")
+		} else {
+			claims["iat"] = c.issuedAt
+		}
+		signed := testingSsoSignJwt(t, gojwt.SigningMethodRS256, key, claims)
+		parsed, err := parseAppleJwtWithKeys(signed, keys, clientIds)
+		if (err != nil) != c.refused || (parsed == nil) != c.refused || errors.Is(err, ErrAppleTokenTooOld) != c.tooOld {
+			t.Errorf("%s: %v, %v", c.name, parsed, err)
+		}
+		if stored, err := ParseAppleJwtUnverified(signed); err != nil || stored.UserAuth != claims["email"] {
+			t.Errorf("%s: stored, it reads as %v, %v", c.name, stored, err)
+		}
+	}
+
+	// only a token that Apple signed for us is called too old
+	old := testingAppleClaims()
+	old["iat"], old["exp"] = now.Add(-25*time.Hour).Unix(), now.Add(-time.Hour).Unix()
+	if _, err := parseAppleJwtWithKeys(testingSsoSignJwt(t, gojwt.SigningMethodRS256, testingSsoKey(t), old), keys, clientIds); err == nil || errors.Is(err, ErrAppleTokenTooOld) {
+		t.Errorf("another key's old token: %v", err)
+	}
+	old["iat"], old["exp"], old["aud"] = now.Add(-2*time.Hour).Unix(), now.Add(time.Hour).Unix(), "com.other.app"
+	if _, err := parseAppleJwtWithKeys(testingSsoSignJwt(t, gojwt.SigningMethodRS256, key, old), keys, clientIds); err == nil || errors.Is(err, ErrAppleTokenTooOld) {
+		t.Errorf("another app's old token: %v", err)
+	}
 }
