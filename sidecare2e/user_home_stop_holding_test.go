@@ -264,9 +264,9 @@ func givesUpHome4StopHolding(ctx context.Context, t testing.TB, world *userVaria
 // The hosted store keeps nothing of a network whose storage went home: each repo it has a place of stands as moved,
 // her notes, the config repo and the vaults her devices made among them, so evs frees every one, and the night's count, which
 // her credits would pay (§20.7), then finds no byte. A repo left behind by mistake is one that did not move, or its bytes.
-func freesHome4Hosted(ctx context.Context, t testing.TB, world *World, notesId sdk.Id) {
+func freesHome4Hosted(ctx context.Context, t testing.TB, world *userVariantWorld, notesId sdk.Id) {
 	t.Helper()
-	moved, others := featHostedRepoIds(ctx, t, world)
+	moved, others := featHostedRepoIds(ctx, t, world.World)
 	if 0 < len(others) {
 		t.Fatalf("the hosted store still holds %v of a network that went home", others)
 	}
@@ -280,9 +280,9 @@ func freesHome4Hosted(ctx context.Context, t testing.TB, world *World, notesId s
 		}
 	}
 	for _, repoId := range moved {
-		freeFeatMovedRepo(ctx, t, world, repoId)
+		freeFeatMovedRepo(ctx, t, world.World, repoId)
 	}
-	nightly, err := newWorldNightlyCount(world)
+	nightly, err := newWorldNightlyCount(world.World)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -805,7 +805,7 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		closing.finish(ctx, t)
 		if hosted {
 			// last, since it frees what the shared close reads
-			freesHome4Hosted(ctx, t, world.World, *journey.repoId)
+			freesHome4Hosted(ctx, t, world, *journey.repoId)
 		}
 		run.Complete()
 	})
