@@ -525,6 +525,7 @@ func TestE2eUserTmpl2Install(t *testing.T) {
 		}
 
 		refuseTmplInstallAgent(ctx, t, world, jobs)
+		world.unshown("finding")
 		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, 3), map[string]string{"source": tmplInstallCanary, "repository": tmplInstallApi, "finding": "is not checked", "branch": "ur/guardrails/install"})
 		qualification.finish(t)
 	})
@@ -624,10 +625,10 @@ func TestE2eUserTmpl4Refusals(t *testing.T) {
 		repositories = append(repositories, "acme/"+name)
 	}
 	runTmplChecksClosed(t, closing, "dana-refusals", files, false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
-		schedules, agents := map[string]sidecar.Id{}, map[string]*tmplInstallAgent{}
+		schedules, programs, agents := map[string]sidecar.Id{}, map[string]sidecar.Id{}, map[string]*tmplInstallAgent{}
 		for i, name := range names {
 			installed, _ := world.install(ctx, t, "guardrails", repositories[i])
-			schedules[name] = installed.Schedule
+			schedules[name], programs[name] = installed.Schedule, installed.Program
 			runs := [][]tmplInstallFix{}
 			for _, week := range guarded[name].weeks {
 				attempts := []tmplInstallFix{}
@@ -650,6 +651,10 @@ func TestE2eUserTmpl4Refusals(t *testing.T) {
 					if told[1] != attempts[0].refusal {
 						t.Fatalf("%s was sent back with %q, want %q", what, told[1], attempts[0].refusal)
 					}
+					awaitPassiveVaultT3(t, ctx, "the laptop to show why "+what+" stopped", func(context.Context) (bool, error) {
+						last := world.checks(t, programs[name]).Last
+						return last != nil && strings.Contains(strings.Join(last.Refusals, "\n"), attempts[0].refusal), nil
+					})
 					continue
 				}
 				review := world.installKept(ctx, t, what, schedules[name], week+1)
@@ -658,6 +663,7 @@ func TestE2eUserTmpl4Refusals(t *testing.T) {
 				}
 			}
 		}
+		world.unshown("test")
 		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, len(names)), map[string]string{"source": tmplInstallCanary, "repository": "acme/pipeline", "refusal": "your change adds", "test": "test_order_FAILS"})
 		qualification.finish(t)
 	})

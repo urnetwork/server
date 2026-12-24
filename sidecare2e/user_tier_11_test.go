@@ -273,7 +273,11 @@ func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tier
 	if err != nil || window == nil || window.RunningFrom.IsZero() || window.RunningUntil.IsZero() {
 		t.Fatalf("the mail enclave's committed window: %+v, %v", window, err)
 	}
-	ran := tier11Hour * int64(window.RunningUntil.Sub(window.RunningFrom)/time.Second) / int64(time.Hour/time.Second)
+	// a month's price and running time are rounded alike
+	ran, err := computeledger.ComputeEnclaveReserveAmount(tier11Hour, window.RunningFrom, window.RunningUntil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	closing.expectWallets(ctx, t,
 		paySoloWallet(sam.network, closing.tierNote(ctx, t, sam.network), (months+2)*grant, 0, map[computemodel.ComputeChargeKind]int64{
 			computemodel.ComputeChargeKindInference: sam.spent, computemodel.ComputeChargeKindEnclaveRun: ran,
