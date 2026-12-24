@@ -113,9 +113,7 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 		}
 
 		// 2. Her phone's Team screen shows the same role, and puts Eli in it.
-		if listed := role.onPhone(t, phone, ranged); len(listed.People) != 1 {
-			t.Fatalf("the phone lists %d people in the role", len(listed.People))
-		}
+		role.awaitOnPhone(ctx, t, phone, ranged, 1, 0)
 		over = run.Disturb(t, world, 1, 2, userLostConfigBase())
 		version := role.addOnPhone(ctx, t, phone, eli.Email)
 		over()
@@ -130,9 +128,7 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 		if address := role.claim(ctx, t, "fay"); ranged.Contains(address) {
 			t.Fatalf("Fay's laptop, in no role, stands at %s in %s", address, ranged)
 		}
-		if listed := role.onPhone(t, phone, ranged); len(listed.People) != 2 || listed.HeldCount != 2 {
-			t.Fatalf("the phone lists %d people and %d addresses in use", len(listed.People), listed.HeldCount)
-		}
+		role.awaitOnPhone(ctx, t, phone, ranged, 2, 2)
 
 		// 4. The role's people reach the port its rule names, and nothing beside it; Fay reaches neither.
 		for _, name := range []string{"cleo", "eli"} {
@@ -283,22 +279,28 @@ func (self *userTeam3Role) adopted(ctx context.Context, t testing.TB, version ui
 	self.laptop.AwaitConfig(ctx, t, version)
 }
 
-// The role as Ana's phone lists it, in the range her terminal showed.
-func (self *userTeam3Role) onPhone(t testing.TB, phone *userSdkPhone, ranged netip.Prefix) *sidecar.TeamRoleAnswer {
+// Ana's phone lists the role in the range her terminal showed, with its people and the addresses in use, once it has read
+// the log that far.
+func (self *userTeam3Role) awaitOnPhone(ctx context.Context, t testing.TB, phone *userSdkPhone, ranged netip.Prefix, people int, held int) {
 	t.Helper()
-	shown, err := phone.app.Team().OwnRoles()
-	if err != nil {
-		t.Fatal(err)
-	}
-	answer := &struct {
-		Ok    bool                      `json:"ok"`
-		Roles []*sidecar.TeamRoleAnswer `json:"roles"`
-	}{}
-	if err := json.Unmarshal([]byte(shown), answer); err != nil || !answer.Ok || len(answer.Roles) != 1 ||
-		answer.Roles[0].Name != userTeam3RoleName || answer.Roles[0].Range != ranged.String() {
-		t.Fatalf("the phone's roles: %s, %v", shown, err)
-	}
-	return answer.Roles[0]
+	userRecoveryWait(ctx, t, "the role on Ana's phone", func() (bool, error) {
+		shown, err := phone.app.Team().OwnRoles()
+		if err != nil {
+			return false, err
+		}
+		answer := &struct {
+			Ok    bool                      `json:"ok"`
+			Roles []*sidecar.TeamRoleAnswer `json:"roles"`
+		}{}
+		if err := json.Unmarshal([]byte(shown), answer); err != nil {
+			return false, err
+		}
+		if !answer.Ok || len(answer.Roles) != 1 || answer.Roles[0].Name != userTeam3RoleName || answer.Roles[0].Range != ranged.String() ||
+			len(answer.Roles[0].People) != people || answer.Roles[0].HeldCount != held {
+			return false, fmt.Errorf("it shows %s", shown)
+		}
+		return true, nil
+	})
 }
 
 // Ana puts email in the role on her phone's Team screen, which plans the change, shows it and saves it. The answer is
