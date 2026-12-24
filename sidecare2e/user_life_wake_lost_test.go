@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -264,6 +265,25 @@ func TestE2eUserLife7TwoNetworks(t *testing.T) {
 	})
 }
 
+// How long a phone's resident may outlive its connection. Each device compares its log's head with the others' as it
+// opens (DESIGN 6.4), so one may be at a phone that falls asleep: connect sends that on until its acknowledgement or its
+// handshake is a minute late, and what is sent to a client holds its resident.
+const life7ResidentLimit = 2 * time.Minute
+
+// Accounts for the comparisons that another device had begun with one of phones as it fell asleep, whose handshake
+// nobody answers any more.
+func expectLife7Unanswered(t testing.TB, closing *caseClose, phones ...*userLifeWakePhone) {
+	t.Helper()
+	clients := []string{}
+	for _, phone := range phones {
+		clients = append(clients, regexp.QuoteMeta(phone.clientId.String()))
+	}
+	if err := closing.Surprises().Expect("another device began a session with a phone as it fell asleep", sidecartest.CaseSurpriseError,
+		`\[tls\]`+caseRedisId+` client c=false (`+strings.Join(clients, "|")+`)`+caseHandshakeUnanswered, 0, 2*len(phones)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Sam's iPhone runs three hours fast and the Android phone three hours slow, as after a flight with the time set by
 // hand. Each still learns of a report and shows it. What it signs meanwhile evs refuses (§11.8: a statement's time is
 // within ten minutes of evs's), and takes once Sam has set the clock right.
@@ -284,6 +304,7 @@ func TestE2eUserLife7WrongClock(t *testing.T) {
 		network := openLife7Network(ctx, t, world, "sam-clocks", "the iphone", sdk.SidecarPushPlatformApns)
 		iphone, android := network.phone, network.addPhone(ctx, t, world, "the android phone", sdk.SidecarPushPlatformFcm)
 		phones := []*life7Phone{iphone, android}
+		expectLife7Unanswered(t, closing, iphone.userLifeWakePhone, android.userLifeWakePhone)
 		sender := startLife7Sender(ctx, t, world, nil, phones...)
 		defer sender.Close()
 		clock := sidecartest.NewCaseClock(nil, nil)
