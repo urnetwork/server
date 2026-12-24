@@ -153,6 +153,12 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 		}
 		laptop, server, phone := devices[0], devices[1], devices[2]
 		nas.devices, nas.vault = devices, vault
+		// nothing of Dana's network may stand in the cloud's stores: her NAS holds it all
+		sidecarIds := []sidecar.Id{home.Nas.Binding.SidecarId}
+		for _, core := range cores {
+			sidecarIds = append(sidecarIds, core.Identity().SidecarId)
+		}
+		closing.keepsItsOwnStore(home.Network, sidecarIds, vault)
 		runUserModel9(t, ctx, executable, qualification, &userModel9Place{
 			plans: plans, networkId: networkId, vault: vault, laptop: laptop, phone: phone, server: server,
 			// The NAS runs the stock ur daemon, whose store Dana turns format 2 on in at its terminal. Her devices, open all
