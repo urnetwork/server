@@ -36,6 +36,7 @@ import (
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"google.golang.org/protobuf/proto"
 )
@@ -610,6 +611,10 @@ func TestE2eUserGate2(t *testing.T) {
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		search := startUserGateSearch(t, ctx, world)
+		if err := closing.Surprises().Expect("the world gives the signer no refill account, so its hourly refill has none to draw on",
+			sidecartest.CaseSurpriseError, `compute_search_float's pass failed`, 1, 1); err != nil {
+			t.Fatal(err)
+		}
 		publishUserGateCatalog(t, ctx, world, search.list)
 		desk := newUserGateDesk(t, ctx, world, executable, "dana-claude", nil)
 		search.install(desk)
@@ -881,7 +886,8 @@ func TestE2eUserGate3(t *testing.T) {
 			over()
 		}
 		desk.checkPrivacy(map[string]string{"a session's prompt": userGateBurstPrompt, "a session's next prompt": userGateNextPrompt, "Dana's calendar": userGateCalendarNote})
-		desk.finish(closing, nil, userGateBurstPrompt, userGateNextPrompt, userGateCalendarNote)
+		// beside her note stands the calendar that an earlier agent copied out
+		desk.finish(closing, []string{"repo_create"}, userGateBurstPrompt, userGateNextPrompt, userGateCalendarNote)
 		run.Complete()
 	})
 }
@@ -1073,7 +1079,8 @@ func TestE2eUserGate4(t *testing.T) {
 		}
 		desk.checkLedger(0, 0)
 		desk.checkPrivacy(map[string]string{"a plan's prompt": "With the switch on.", "a plan's answer": userGatePlanAnswer})
-		desk.finish(closing, nil, "With the switch on.", userGatePlanAnswer)
+		// each of her two plans' logins stands in a repo of its own
+		desk.finish(closing, []string{"repo_create(secret)", "repo_create(secret)"}, "With the switch on.", userGatePlanAnswer)
 		run.Complete()
 	})
 }

@@ -48,6 +48,8 @@ type payWallet struct {
 	kindSpent map[computemodel.ComputeChargeKind]int64
 	// what its people wrote in its store, the case's private note among it
 	files []*caseRepoFile
+	// what it drew on its transfer balance beside its files, by meter, at least
+	draws map[string]int64
 	// its signed log, a statement that names no device by the laptop, the network's first
 	statements []string
 	// why its log holds nothing beyond its first device, in place of statements
@@ -106,7 +108,7 @@ func (self *caseClose) expectWallets(ctx context.Context, t testing.TB, wallets 
 		deviceNames := payDeviceNames(wallet.network.T3Network)
 		maps.Copy(deviceNames, wallet.others)
 		stores = append(stores, &caseNetwork{
-			network: wallet.network.T3Network, client: laptop.Follower().Client(), files: wallet.files,
+			network: wallet.network.T3Network, client: laptop.Follower().Client(), files: wallet.files, draws: wallet.draws,
 			deviceNames: deviceNames, statements: statements, unwritten: wallet.unwritten,
 		})
 		const status = "ur compute status"

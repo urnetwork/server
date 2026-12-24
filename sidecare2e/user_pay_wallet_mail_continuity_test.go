@@ -176,8 +176,10 @@ func TestE2eUserPay3WalletMailContinuity(t *testing.T) {
 		}
 		closing.expectWallets(ctx, t, &payWallet{
 			network: network, credited: initial, files: []*caseRepoFile{note},
-			kindSpent:  map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: initial},
-			statements: []string{"sidecar_admit", "repo_create", "repo_grant"},
+			kindSpent: map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: initial},
+			// the letters its mailbox took in every state of the wallet
+			draws:      map[string]int64{sidecar.QuotaMeterMx: int64(len(smoke.Mail.Subject))},
+			statements: []string{"sidecar_admit", "repo_create", "repo_grant", "repo_create(mailcfg)", "repo_create(mailbox)"},
 			says:       []string{"state      " + string(sidecar.ComputeAccountStateSuspended)},
 		})
 		closing.finish(ctx, t)

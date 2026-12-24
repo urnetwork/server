@@ -174,6 +174,7 @@ func TestE2eUserTmpl12(t *testing.T) {
 		if len(job.told) != 2 || strings.Contains(job.told[0], tmpl12Place(4)) || !strings.Contains(job.told[1], "is below the recorded 16 of 17 (94%)") {
 			t.Fatalf("the second Monday's attempts were told %q", job.told)
 		}
+		qualification.checkpoint(t, world.World)
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Mutation testing, 3 fixes in "+repository), sdk.SidecarDecisionApprove)
 		world.delivers(repository, "Mutation testing: 3 fixes")
 		run = world.result(ctx, t, installed, 2)
@@ -184,7 +185,6 @@ func TestE2eUserTmpl12(t *testing.T) {
 		if changed = world.delivered(ctx, t, repository, fixes); changed["api/window_test.go"] != windows(3) || changed[record] == "" || len(changed) != 2 {
 			t.Fatalf("the second Monday's fixes change %q", changed)
 		}
-		qualification.checkpoint(t, world.World)
 		world.closes(ctx, t, 0, slices.Concat(tmplApproved, progApproval(tmplChecksRunner), progApproval(tmplChecksRunner), progApproval(tmplChecksRunner)), map[string]string{"mutant": "CONDITIONALS_BOUNDARY", "test": "TestLimit00Edge", "mark": "not_useful", "reason": reason})
 		qualification.finish(t)
 	})
@@ -232,6 +232,7 @@ func TestE2eUserTmpl13(t *testing.T) {
 		world.monday(ctx, t, 2)
 		requireTmplTold(t, job, []string{"pipeline/encode.py: encode and decode (a round trip)"}, "invalid property or missing regression: tests.test_encode/test_round_trip: it discarded 50 of 100 inputs, and fewer than one in ten may be",
 			"invalid property or missing regression: tests.test_encode/test_round_trip: it keeps no input that failed")
+		qualification.checkpoint(t, world.World)
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Property tests and fuzzing, 1 fix in "+pipeline), sdk.SidecarDecisionApprove)
 		world.delivers(pipeline, "Property tests and fuzzing: 1 fix")
 		run := world.result(ctx, t, installed[pipeline], 1)
@@ -271,7 +272,6 @@ func TestE2eUserTmpl13(t *testing.T) {
 				}
 			}
 		}
-		qualification.checkpoint(t, world.World)
 		world.closes(ctx, t, 0, slices.Concat(tmplApproved, tmplApproved, progApproval(tmplChecksRunner)), map[string]string{"source": "from pipeline.encode import", "target": "FuzzParser", "property": "test_round_trip"})
 		qualification.finish(t)
 	})
@@ -368,6 +368,7 @@ func TestE2eUserTmpl14(t *testing.T) {
 		hooks = weekly.work(api, &tmplWeeklyJob{fix: func(_ int, tree map[string]string) { delete(tree, "hook.go") }})
 		world.monday(ctx, t, 4)
 		requireTmplTold(t, job, []string{"cartVersion", "its owner said so"})
+		qualification.checkpoint(t, world.World)
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Dead-code sweep, 1 fix in "+web), sdk.SidecarDecisionApprove)
 		world.delivers(web, "Dead-code sweep: 1 fix")
 		fix = requireTmplDelivery(t, "the web's second Monday", world.result(ctx, t, installed[web], 2), sidecar.ProgramTemplateDeliveryReady, "")
@@ -378,7 +379,6 @@ func TestE2eUserTmpl14(t *testing.T) {
 		if swept = world.result(ctx, t, installed[api], 2); swept.Delivery != nil || swept.Fixed != 0 || swept.Left != 1 || len(hooks.told) != 0 || world.files(ctx, t, api)["hook.go"] != hook {
 			t.Fatalf("a function the linker enters came to %+v", swept)
 		}
-		qualification.checkpoint(t, world.World)
 		asks := progApproval(tmplChecksRunner)
 		world.closes(ctx, t, 0, slices.Concat(tmplApproved, tmplApproved, []tmplEntry{asks[0], asks[0]}, asks[1:], asks[1:], asks), map[string]string{"export": "legacyCart", "function": "traceHook", "flag": "legacy-cart", "question": remove})
 		qualification.finish(t)
@@ -418,6 +418,7 @@ func TestE2eUserTmpl14Engine(t *testing.T) {
 		if strings.Contains(job.told[0], "old_total") {
 			t.Fatalf("the agent was given a function others can import:\n%s", job.told[0])
 		}
+		qualification.checkpoint(t, world.World)
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Dead-code sweep, 1 fix in "+repository), sdk.SidecarDecisionApprove)
 		world.delivers(repository, "Dead-code sweep: 1 fix")
 		run := world.result(ctx, t, installed, 1)
@@ -426,7 +427,6 @@ func TestE2eUserTmpl14Engine(t *testing.T) {
 			t.Fatalf("the sweep fixed %d, left %d in %d attempts and changes %q", run.Fixed, run.Left, run.Attempts, changed)
 		}
 		requireTmplInstallSays(t, "the pull request", world.body(t, repository, delivery), "outside signal: `it is marked deprecated and has no callers`")
-		qualification.checkpoint(t, world.World)
 		world.closes(ctx, t, 0, slices.Concat(tmplApproved, progApproval(tmplChecksRunner)), map[string]string{"function": "old_total", "helper": "round_old", "signal": "marked deprecated and has no callers"})
 		qualification.finish(t)
 	})

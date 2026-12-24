@@ -267,7 +267,8 @@ func TestE2eUserCache1(t *testing.T) {
 		wallet := paySoloWallet(dana.WorldNetwork, note, directFixtureFunding, 0, nil)
 		wallet.files = append(wallet.files, &caseRepoFile{repo: shared, path: sharedPath,
 			versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(sharedBefore)}, {deviceName: "laptop", byteCount: len(sharedAfter)}}})
-		wallet.statements = append([]string{"sidecar_admit", "repo_create"}, wallet.statements...)
+		wallet.statements = slices.Concat([]string{"sidecar_admit", "repo_create", "repo_create(agents)", "repo_create(agent)",
+			"repo_create(agent) by " + desktop.device.Name}, wallet.statements)
 		closing.expectWallets(ctx, t, wallet)
 		closing.finish(ctx, t)
 		run.Complete()

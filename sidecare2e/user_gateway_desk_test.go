@@ -1008,7 +1008,7 @@ func (self *userGateDesk) checkLedger(want int, spentNanoUsd int64) []*sidecar.C
 	self.kindSpent = map[computemodel.ComputeChargeKind]int64{}
 	for _, row := range rows {
 		total += row.AmountNanoUsd
-		index := slices.IndexFunc(computemodel.ComputeChargeKinds(), func(kind computemodel.ComputeChargeKind) bool { return kind.String() == string(row.Kind) })
+		index := slices.IndexFunc(computemodel.ComputeChargeKinds(), func(kind computemodel.ComputeChargeKind) bool { return kind.String() == row.Kind.String() })
 		if index < 0 {
 			self.t.Fatalf("the app shows a charge of an unknown kind: %+v", row)
 		}

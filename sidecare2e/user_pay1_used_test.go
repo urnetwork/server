@@ -155,7 +155,7 @@ func TestE2eUserPay1Used(t *testing.T) {
 		closing.plantPayWords(prompt, answer, userTool1Objective, userTool1Query)
 		closing.finishPayWallet(ctx, t, laptop.network, credits*computeLedgerCredit, map[computemodel.ComputeChargeKind]int64{
 			computemodel.ComputeChargeKindInference: 2 * userPay4AgentCharge, computemodel.ComputeChargeKindWebSearch: userPay7SearchPrice,
-		})
+		}, "repo_create(agents)", "repo_create(agent)")
 	})
 }
 
