@@ -262,6 +262,22 @@ func (self *home3Store) cut(ctx context.Context, t testing.TB, at uint64) {
 	self.run.AddFaults(1)
 }
 
+// Waits until the laptop's changes reached the NAS, or false once they wait at a NAS that says it is full, which takes
+// them when it has room again.
+func (self *home3Store) deliveredOrFull(ctx context.Context, t testing.TB) bool {
+	t.Helper()
+	delivered := false
+	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the laptop's changes to reach the NAS, or the NAS to be full", func(ctx context.Context) (bool, error) {
+		words, err := self.laptop.run(ctx, "storage", "status")
+		if err != nil || !strings.Contains(words, ", online") {
+			return false, nil
+		}
+		delivered = !strings.Contains(words, "queued:")
+		return delivered || strings.Contains(words, "Storage full on "), nil
+	})
+	return delivered
+}
+
 // Waits until neither the phone nor the laptop has a change waiting.
 func (self *home3Store) delivered(ctx context.Context, t testing.TB) {
 	t.Helper()
