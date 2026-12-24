@@ -578,7 +578,8 @@ func TestDefaultDashboardDocumentsAreValid(t *testing.T) {
 
 		seenPanelIds := map[int]string{}
 		for panelIndex, panel := range dashboard.Panels {
-			if panel.Type == "" || panel.Title == "" {
+			// a text panel can be its own words alone
+			if panel.Type == "" || panel.Title == "" && panel.Type != "text" {
 				t.Errorf("%s panel %d must have a type and title", entry.Name(), panelIndex)
 			}
 			if panel.GridPos.X < 0 || panel.GridPos.Y < 0 || panel.GridPos.W <= 0 || panel.GridPos.H <= 0 || 24 < panel.GridPos.X+panel.GridPos.W {
