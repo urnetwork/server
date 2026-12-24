@@ -318,6 +318,7 @@ func due9SmallTurns(t testing.TB, deadline string, at time.Duration, act func())
 // The wrap-up window of a run of each length, and of a model whose bench set its own.
 func due9Windows(ctx context.Context, t testing.TB, desk *due6Desk) {
 	t.Helper()
+	market := desk.privacy.word("the market's name")
 	for _, item := range []struct {
 		name, model, asked string
 		window             time.Duration
@@ -329,7 +330,7 @@ func due9Windows(ctx context.Context, t testing.TB, desk *due6Desk) {
 		{name: "checks", model: "due-checks", asked: "30 minutes", window: 12 * time.Minute},
 	} {
 		run := desk.agent(t, "window-"+item.name, due6ModelName(item.model))
-		run.play(ctx, t, "Place the stalls in "+item.asked+".", due9SmallTurns(t, item.asked, time.Minute, func() {
+		run.play(ctx, t, "Place the stalls for "+market+" in "+item.asked+".", due9SmallTurns(t, item.asked, time.Minute, func() {
 			if clock := run.clock(t); clock.Due.Sub(clock.WrapAt) != item.window {
 				t.Errorf("a run of %s on %s wraps up in its last %s, not %s", item.asked, item.model, clock.Due.Sub(clock.WrapAt), item.window)
 			}

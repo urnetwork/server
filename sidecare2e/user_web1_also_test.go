@@ -94,11 +94,20 @@ func TestE2eUserWeb1Interruptions(t *testing.T) {
 		if err := member.tries(stream, "over the restarted edge"); err == nil {
 			t.Fatal("a stream outlived the edge that carried it")
 		}
-		if world.run.Chaos {
-			world.run.AddFaults(1)
-		}
 		stream.Close()
 		stream = member.reopens(ctx, t, site, app)
+		if world.run.Chaos {
+			// and once more, no sooner than the visitor is back
+			if err := world.World.Restart(WorldBlockTlsedge); err != nil {
+				t.Fatal(err)
+			}
+			if err := member.tries(stream, "over the edge restarted again"); err == nil {
+				t.Fatal("a stream outlived the edge's second restart")
+			}
+			world.run.AddFaults(1)
+			stream.Close()
+			stream = member.reopens(ctx, t, site, app)
+		}
 		app.checkCookies(t)
 		world.unpublish(ctx, t, site)
 	})
@@ -477,9 +486,6 @@ func TestE2eUserWeb1CtAlarm(t *testing.T) {
 		}
 		defer listener.Close()
 
-		if run.Chaos {
-			run.AddFaults(1)
-		}
 		app, closeApp := newUserWeb1DeviceApp(t, ctx, laptop.Sidecar())
 		defer closeApp()
 		// what the laptop itself raised, for the case's failure
@@ -556,6 +562,15 @@ func TestE2eUserWeb1CtAlarm(t *testing.T) {
 			}
 		case <-ctx.Done():
 			t.Fatalf("a certificate no device ordered alarmed nobody: %v; the laptop raised %d alarms and its watch holds %+v", ctx.Err(), raised.Load(), publisher.Component.CtWatchStatus())
+		}
+		if run.Chaos {
+			// the logs go away once more, and what the watch found stands meanwhile
+			log.setDown(true)
+			if status := awaitPass("while the logs are away again", true); len(status.Alarms) != 1 || !bytes.Equal(status.Alarms[0].CertSha256, fingerprint[:]) {
+				t.Fatalf("with the logs away the laptop's watch holds %+v", status.Alarms)
+			}
+			log.setDown(false)
+			run.AddFaults(1)
 		}
 		// it stands until it expires, and is told once
 		for range 2 {

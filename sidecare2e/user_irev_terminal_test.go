@@ -341,12 +341,12 @@ func (self *userReviewTerminal) run(t testing.TB, ctx context.Context, args ...s
 // gives the person's answer.
 func (self *userReviewTerminal) confirm(t testing.TB, ctx context.Context, text string, answer string, args ...string) string {
 	t.Helper()
-	output, err := answerUserCliPrompt(t, self.terminal.command(ctx, self.terminal.executable, args...), text, "[y/N] ", answer, nil)
+	shown, output, err := answerUserCliTerminal(t, self.terminal.command(ctx, self.terminal.executable, args...), text, "[y/N] ", answer, nil)
 	if err != nil {
 		t.Fatalf("ur %s: %v\n%s", strings.Join(args, " "), err, output)
 	}
 	if self.printed != nil {
-		self.printed(strings.Join(args, " "), string(output))
+		self.printed(strings.Join(args, " "), shown+"[y/N] "+answer+"\n"+string(output))
 	}
 	return string(output)
 }

@@ -66,8 +66,12 @@ func networkRemoveText(networkId server.Id, removal *model.RemoveNetworkResult) 
 		return fmt.Sprintf("network %s removed; %d sign-in address(es) queued for removal from Brevo\n", networkId, len(removal.UserAuths)), true
 	case model.RemoveNetworkLastTeamOwner:
 		if team := removal.LastOwnerTeam; team != nil {
+			format := "network %s was not removed: %s: the user is the last Owner of team %s (%s); make another member Owner, or delete the team, first\n"
+			if team.ThroughIdp {
+				format = "network %s was not removed: %s: the user is the only Owner of team %s (%s) who has signed in through the IdP it requires; have another Owner sign in through it, stop requiring it, or delete the team, first\n"
+			}
 			return fmt.Sprintf(
-				"network %s was not removed: %s: the user is the last Owner of team %s (%s); make another member Owner, or delete the team, first\n",
+				format,
 				networkId,
 				removal.Outcome,
 				team.NetworkId,

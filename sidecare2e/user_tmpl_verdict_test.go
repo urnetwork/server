@@ -136,6 +136,7 @@ func TestE2eUserTmpl3(t *testing.T) {
 			texts, _ := world.pendingNow()
 			return slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(text, ask) }), nil
 		})
+		qualification.checkpoint(t, world.World)
 		world.answer(ctx, t, world.waiting(ctx, t, ask), sdk.SidecarDecisionApprove)
 		if outcome, words := world.installEnd(ctx, t, guardrails.Schedule, 4); outcome != sidecar.ProgramScheduleCompleted {
 			t.Fatalf("the run with a test of its own ended %s: %s", outcome, words)
@@ -153,7 +154,6 @@ func TestE2eUserTmpl3(t *testing.T) {
 		if outcome, words := world.installEnd(ctx, t, sweep.Schedule, 4); outcome != sidecar.ProgramScheduleCompleted {
 			t.Errorf("the last sweep ended %s: %s", outcome, words)
 		}
-		qualification.checkpoint(t, world.World)
 		world.unshown("the source", "a finding", "a function")
 		// six attempts of the first Monday, one of the second and two of the third, whose work is reviewed
 		world.closes(ctx, t, 2*(6+1+2)+1, slices.Concat(tmplApproved, tmplApproved, progApproval(tmplChecksRunner)),

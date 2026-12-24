@@ -62,6 +62,7 @@ func withDue9AttachedDesk(t *testing.T, closing *caseClose, run func(testing.TB,
 		closeClaude()
 		// the phone's list holds both tasks as the person last sees them
 		userAttach8Shows(t, par, closing, "the session's tasks", "withdrawn", "The soup has its price.")
+		closing.Screens().Says(thrCloseLaptop, dueCardView, "first pass and 0 of 2 later items · 2 left for later")
 		closing.Plant(closing.currentCapture(), "a task's answer", "The soup has its price.")
 		closing.finish(ctx, t)
 	})
