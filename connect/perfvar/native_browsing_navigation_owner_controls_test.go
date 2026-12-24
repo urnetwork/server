@@ -305,6 +305,36 @@ func TestNativeBrowsingColdLinkRejectsInvalidBodyOwnership(t *testing.T) {
 	}
 }
 
+func TestNativeBrowsingHttp2HtmlSharesTheOriginSessionInEitherOrder(t *testing.T) {
+	for _, order := range []struct {
+		name                     string
+		priorReused, htmlReused  bool
+		htmlAcquisitions, shared int
+	}{
+		{name: "the JS opened the session", htmlReused: true, htmlAcquisitions: 1, shared: 1},
+		{name: "the HTML took the opening session first", priorReused: true, htmlAcquisitions: 1, shared: 1},
+		{name: "a session used before", priorReused: true, htmlReused: true, htmlAcquisitions: 1, shared: 1},
+		{name: "a session each", htmlAcquisitions: 1},
+		{name: "the HTML reacquired", priorReused: true, htmlReused: true, htmlAcquisitions: 2},
+	} {
+		pressure := &nativeBrowsingPressureObservation{}
+		witness := newNativeBrowsingHttp2Witness(pressure)
+		progress := &pressure.assets[0][1]
+		progress.expectedBytes = int64(nativeBrowsingAssetBytes(0, 1))
+		progress.started.Store(true)
+		prior, html := &witness.requests[0][1], &witness.requests[1][nativeBrowsingAssetCount]
+		prior.clientAcquisitions, prior.serverAttempts, prior.reused = 1, 1, order.priorReused
+		html.clientAcquisitions, html.serverAttempts, html.reused = order.htmlAcquisitions, 1, order.htmlReused
+		witness.clientSessions[1], witness.serverSessions[1] = &tls.Conn{}, "192.0.2.1:40001|192.0.2.2:443"
+		nativeBrowsingModelDispatchForTest(witness, context.Background(), "https://origin1.test/asset/0/1")
+		witness.afterFetch("https://origin1.test/page/1", nativeBrowsingAssetResult{bytes: nativeBrowsingHTMLBytes})
+		if witness.sameSessionHtml != order.shared || (witness.firstErr == nil) != (order.shared == 1) {
+			t.Errorf("%s: %d HTML on the shared session, err %v", order.name, witness.sameSessionHtml, witness.firstErr)
+		}
+		witness.close()
+	}
+}
+
 func TestNativeBrowsingHttp2RejectsInvalidBodyOwnership(t *testing.T) {
 	for _, kind := range []string{"missing-request", "missing-server", "finished", "closed", "canceled", "expected", "excess-read", "released", "reacquired", "replayed", "gate", "stale-error"} {
 		pressure := &nativeBrowsingPressureObservation{}
