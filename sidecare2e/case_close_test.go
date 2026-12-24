@@ -228,7 +228,8 @@ type caseClose struct {
 	carriedNetworks []*sidecart3.T3Network
 	// those whose evs is a process of its own, which counts nothing in this one
 	uncountedNetworks []*sidecart3.T3Network
-	// the hosted networks of several devices, whose heads a relay may have carried, by the ledger that lists each
+	// the networks a transfer ledger lists, for the hosted ones of which a relay may have carried what their devices
+	// compare (case_close_witness_test.go)
 	witnessed []*caseWitnessed
 	// how often each client connected to the exchange, by its network: the first connection of a start, and each one made
 	// again for one that was lost. server keeps no row of a connection that closed
@@ -468,7 +469,14 @@ func (self *caseClose) listen(sidecarSettings *sidecart3.T3SidecarSettings) {
 		}
 		surprises.Listen(name, true)
 		if self.alarms(event.Kind) {
-			surprises.Alarm(name, string(event.Kind), strings.TrimSpace(string(event.Reason)+" "+string(event.HeadAlarm)+string(event.RecordAlarm)))
+			repoId, peerId := "", ""
+			if event.RepoId != nil {
+				repoId = event.RepoId.String()
+			}
+			if event.SidecarId != nil {
+				peerId = event.SidecarId.String()
+			}
+			surprises.Alarm(name, string(event.Kind), caseAlarmWords(string(event.Reason)+" "+string(event.HeadAlarm)+string(event.RecordAlarm), repoId, peerId, event.Evidence))
 		}
 	}
 	sidecarSettings.ApiTee = func(request *http.Request, body []byte, status int, answer []byte) {
@@ -838,7 +846,7 @@ const caseCloseMemoryByteCount = 4 << 30
 // ledgers, records and screens is what the first four are judged by, and one it said nothing for is a finding.
 func (self *caseClose) finish(ctx context.Context, t testing.TB) {
 	t.Helper()
-	self.stateWitnessed()
+	self.stateWitnessed(ctx, t)
 	for _, check := range []sidecartest.CaseCheck{
 		sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney, sidecartest.CaseCheckRecord, sidecartest.CaseCheckScreen,
 	} {
@@ -936,11 +944,19 @@ func (self *caseClose) transferLedger(networks ...*sidecart3.T3Network) *sidecar
 			state, err = readState, readErr
 		})
 	}()
-	return self.Ledgers().AddAfter("transfer", "bytes", func(ctx context.Context) (*sidecartest.CaseLedgerState, error) {
+	ledger := self.Ledgers().AddAfter("transfer", "bytes", func(ctx context.Context) (*sidecartest.CaseLedgerState, error) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		return state, err
 	})
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for i, network := range networks {
+		if !slices.Contains(networks[:i], network) {
+			self.witnessed = append(self.witnessed, &caseWitnessed{ledger: ledger, network: network})
+		}
+	}
+	return ledger
 }
 
 // The rows a Team's day close writes beside its services' own: people at work, and sums of what other lines drew. None
@@ -1360,6 +1376,8 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 			for meter, least := range each.draws {
 				ledger.DrawsAtLeast(meter+" "+account, account, least)
 			}
+			// its devices compared their heads while it was hosted
+			self.witnesses(ledger, each.network, true, each.revocationCount())
 			continue
 		}
 		admissions, versions := "admission to "+name, "file version in "+name
@@ -1412,6 +1430,7 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 				return keys, nil
 			})
 		}
+		self.witnesses(ledger, each.network, !each.community && !each.reached && 1 < len(each.deviceNames), each.revocationCount())
 		if each.community {
 			self.keepsItsOwnStore(each.network, slices.Collect(maps.Keys(each.deviceNames)), repoIds...)
 			stores := slices.DeleteFunc(slices.Clone(networks), func(other *caseNetwork) bool { return other.network != each.network })
@@ -1444,12 +1463,6 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 			}
 			if each.reached {
 				ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+account, account, self.settings.RelayMostByteCount)
-			} else if 1 < len(each.deviceNames) {
-				func() {
-					self.stateLock.Lock()
-					defer self.stateLock.Unlock()
-					self.witnessed = append(self.witnessed, &caseWitnessed{ledger: ledger, network: each})
-				}()
 			}
 			if each.uncounted != "" {
 				self.LeaveSourceOut(sidecartest.CaseCheckMoney, "what crossed evs for "+account, each.uncounted)
