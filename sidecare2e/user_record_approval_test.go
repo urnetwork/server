@@ -205,6 +205,7 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	closing := newCaseClose(t, "REC-2", nil)
 	executable := ""
 	if crashAfterEffect {
 		executable = os.Getenv("UR_START3_CLI")
@@ -220,7 +221,7 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 		t.Fatalf("locate the fixture's ur CLI: %v", err)
 	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) {
 			settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
 		})
@@ -326,7 +327,8 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 		}
 		session, relay := openUserRecordApprovalRelay(ctx, t, harness)
 		defer session.Close()
-		userRecordApprovalReadMail(ctx, t, session, inboundSubject, inboundText)
+		closing.Screens().Showed("laptop", "mail", userRecordApprovalReadMail(ctx, t, session, inboundSubject, inboundText))
+		closing.Screens().Says("laptop", "mail", inboundText)
 		if !slices.Contains(harness.runs.TaintReasons(runId), sidecar.RunTaintUntrustedData) {
 			t.Fatal("outside mail did not taint the installed harness run")
 		}
@@ -408,6 +410,7 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 		approvals := phone.app.GetApprovals()
 		laptopId := laptop.Sidecar().Identity().SidecarId
 		shown := awaitUserRecordApprovalItem(ctx, t, approvals, approvedId)
+		closing.Screens().Showed("phone", "approval", shown.Text)
 		approved := checkUserRecordApprovalRequest(ctx, t, phoneRecord, shown, approvedId, runId, draft)
 		stock.checkRequest(ctx, t, world, phoneVault, userRecordApprovalAfterWake, phoneRecord.Reader(), laptopId, approved)
 		approveUserRecordAction(ctx, t, approvals, phoneRecord, writer, gate, approvedId, sdk.SidecarDecisionApprove, phoneId, approved)
@@ -423,6 +426,7 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 			t.Fatal(err)
 		}
 		shown = awaitUserRecordApprovalItem(ctx, t, approvals, deniedId)
+		closing.Screens().Showed("phone", "changed approval", shown.Text)
 		denied := checkUserRecordApprovalRequest(ctx, t, phoneRecord, shown, deniedId, runId, revised)
 		if bytes.Equal(approved.Request.GetActionId(), denied.Request.GetActionId()) {
 			t.Fatal("the two drafts shared their canonical action id")
@@ -480,6 +484,40 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 		}
 		stock.checkRequest(ctx, t, world, phoneVault, userRecordApprovalAfterSend, phoneRecord.Reader(), laptopId, approved)
 		checkUserRecordApprovalPrivacy(t, world, capture, authorization)
+		closing.settings.Privacy.UnshownKindReasons["outgoing mail recipient"] = "the address carries its first 24 characters alone, which the scan looks for by themselves and the phone's card shows"
+		closing.Plant(capture, "recipient", recipient)
+		closing.Plant(capture, "draft", draft.Text)
+		closing.Plant(capture, "changed draft", revised.Text)
+		closing.Plant(capture, "mail", inboundText)
+		closing.Screens().Showed("phone", "the run", userRecordShown(t, phoneRecord.Reader(), vault))
+		closing.Screens().Says("phone", "approval", recipient, draft.Subject, draft.Text)
+		closing.Screens().Says("phone", "changed approval", revised.Text)
+		closing.Effects().Did("mail queued", approvedId.String())
+		closing.Effects().Refused("mail queued", deniedId.String())
+		closing.Effects().Read("mail queued", func(ctx context.Context) ([]string, error) {
+			keys, err := mailbox.ListOutbox(ctx)
+			if err != nil {
+				return nil, err
+			}
+			queued := []string{}
+			for _, key := range keys {
+				if bytes.Equal(key, original.message.EffectKey) {
+					queued = append(queued, approvedId.String())
+				} else {
+					queued = append(queued, fmt.Sprintf("another message %x", key))
+				}
+			}
+			return queued, nil
+		})
+		deviceNames := map[sidecar.Id]string{laptopId: "laptop", receiver.Sidecar().Identity().SidecarId: "receiver", phoneId: "phone"}
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: laptop.Follower().Client(), deviceNames: deviceNames,
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1, sidecar.QuotaMeterMx: 1},
+			statements: slices.Concat([]string{"sidecar_admit by laptop", "sidecar_admit by laptop"},
+				userRecordVaultSigned(ctx, t, laptop.Follower().Client(), deviceNames),
+				[]string{"repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop"}),
+		})
+		closing.finish(ctx, t)
 		if stock != nil {
 			stock.completed = true
 		}
@@ -589,7 +627,7 @@ func userRecordApprovalDeliver(ctx context.Context, t testing.TB, world *World, 
 }
 
 // Opens the outside message through the released MCP tools.
-func userRecordApprovalReadMail(ctx context.Context, t testing.TB, session *mcpclient.ClientSession, subject, text string) {
+func userRecordApprovalReadMail(ctx context.Context, t testing.TB, session *mcpclient.ClientSession, subject, text string) string {
 	t.Helper()
 	var listed struct {
 		Messages []struct{ Id, Subject string }
@@ -604,6 +642,7 @@ func userRecordApprovalReadMail(ctx context.Context, t testing.TB, session *mcpc
 	if opened.Trust != "untrusted" || !strings.Contains(opened.Text, text) || !strings.Contains(opened.Text, "BEGIN UNTRUSTED DATA") {
 		t.Fatal("the harness did not open the outside message as untrusted text")
 	}
+	return opened.Text
 }
 
 // The exact one-recipient draft sent by the installed MCP relay.

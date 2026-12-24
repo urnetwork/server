@@ -56,6 +56,7 @@ func askUserModel7AtTerminal(ctx context.Context, terminal *userGatewayCli) func
 		if err != nil || strings.TrimSpace(string(output)) != userModel7Answer {
 			return fmt.Errorf("ur infer: %v: %s", err, output)
 		}
+		terminal.shows([]string{"infer", question}, string(output))
 		return nil
 	}
 }
@@ -119,6 +120,7 @@ func askUserModel7Together(t testing.TB, chat *computetest.FakePlanApi, when str
 func TestE2eUserModel7(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "MODEL-7", 3, "default")
+	closing := newUserModelClose(t, "MODEL-7", userModelPlanPays, userModelPlanRead)
 	executable := buildUserGatewayUr(t)
 	const task = "Count the boxes the cellar note names."
 	local, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Turns: []*computetest.ScriptedTurn{{
@@ -131,6 +133,7 @@ func TestE2eUserModel7(t *testing.T) {
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
+		plans.closing = closing
 		team := plans.newTeam(t, ctx, "cellar-team")
 		dana := plans.enroll(t, ctx, team, "dana-plan", 4, local)
 		cleo := plans.enroll(t, ctx, team, "cleo-plan", 1, nil)
@@ -227,6 +230,8 @@ func TestE2eUserModel7(t *testing.T) {
 		); err != nil {
 			t.Fatal(err)
 		}
+		closing.plant(userModelAsked, task)
+		closing.plant(userModelTold, userModel7LocalAnswer)
 		question := phoneChat.limit(t, ctx, task)
 		if !slices.Equal(question.Options, []string{sidecar.PlanLimitWait, sidecar.PlanLimitLocal, sidecar.PlanLimitPaid}) {
 			t.Fatalf("the limit offers %v", question.Options)
@@ -290,6 +295,7 @@ func TestE2eUserModel7(t *testing.T) {
 		}
 		plans.checkUnnamed(t)
 		plans.checkTokens(t, userPlanRecord(t, ctx, laptop, dana.vault), map[string][]byte{"what ur.io was told": page.told.Bytes()})
+		plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {"Connect your chatgpt plan?", plans.companies.name}, {phone.Name, userModelChatView}: {userModel7Answer, userModel7LocalAnswer}, {lost.Name, userModelChatView}: {userModel7Answer}})
 		qualification.complete()
 	})
 }
@@ -299,10 +305,12 @@ func TestE2eUserModel7(t *testing.T) {
 func TestE2eUserModel7LostRenewal(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "MODEL-7", 1, "default")
+	closing := newUserModelClose(t, "MODEL-7", userModelPlanPays, userModelPlanRead)
 	executable := buildUserGatewayUr(t)
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
+		plans.closing = closing
 		dana := plans.enrollAlone(t, ctx, "dana-renewal", 2, nil)
 		laptop, phone := dana.devices[0], dana.devices[1]
 		chat, issuer := plans.companies.chat, plans.companies.browser
@@ -397,6 +405,7 @@ func TestE2eUserModel7LostRenewal(t *testing.T) {
 		}
 		runUserPlanAgent(t, ctx, app, phone, chat, userPlanChatGptModel)
 		plans.checkTokens(t, userPlanRecord(t, ctx, phone, dana.vault))
+		plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {"Connect your chatgpt plan?"}, {phone.Name, userModelChatView}: {"For the record."}})
 		qualification.complete()
 	})
 }
@@ -406,10 +415,12 @@ func TestE2eUserModel7LostRenewal(t *testing.T) {
 func TestE2eUserModel7Leave(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "MODEL-7", 1, "default")
+	closing := newUserModelClose(t, "MODEL-7", userModelPlanPays, "no model answers in the case, so nobody's record gains a run")
 	executable := buildUserGatewayUr(t)
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
+		plans.closing = closing
 		team := plans.newTeam(t, ctx, "leaving-team")
 		dana := plans.enroll(t, ctx, team, "dana-leaves", 2, nil)
 		cleo := plans.enroll(t, ctx, team, "cleo-leaves", 2, nil)
@@ -435,8 +446,9 @@ func TestE2eUserModel7Leave(t *testing.T) {
 		// Dana ends her logins herself before she leaves. The terminal names what goes and what stays, and nothing ends
 		// before her yes.
 		quiet := len(issuer.Requests()) + len(chat.Requests())
-		transcript, err := newUserModelPolicyCli(t, ctx, executable, dana.devices[0].Sidecar(),
-			slices.Concat(userPlanMethods(ctx), sidecar.DaemonConnectionMethods())...).planConverse(t, ctx, []userPlanStep{
+		leaving := plans.heard(dana.devices[0].Name, newUserModelPolicyCli(t, ctx, executable, dana.devices[0].Sidecar(),
+			slices.Concat(userPlanMethods(ctx), sidecar.DaemonConnectionMethods())...))
+		transcript, err := leaving.planConverse(t, ctx, []userPlanStep{
 			{prompt: "End all of these on all your devices, as you leave this network?", answer: "y", act: func(shown string) {
 				if !strings.Contains(shown, "chatgpt") {
 					t.Errorf("the terminal asked before it named the login:\n%s", shown)
@@ -459,6 +471,9 @@ func TestE2eUserModel7Leave(t *testing.T) {
 			return err == nil && len(views) == 0, err
 		})
 
+		const asked, refused = "Can I still use it here?", "a question a removed device asks"
+		closing.settings.Privacy.UnshownKindReasons[refused] = "the call is refused before any screen draws it"
+		closing.plant(refused, asked)
 		// Cleo's removal is Ana's act. It cuts off the shared copy and lets the login lapse.
 		requests := len(issuer.Requests()) + len(chat.Requests())
 		if _, err := team.RemoveMember(ctx, team.Owner, team.Owner.Devices()[0], cleo.member); err != nil {
@@ -471,7 +486,7 @@ func TestE2eUserModel7Leave(t *testing.T) {
 				_, err := device.Sidecar().EvsClient().Repo(shared).ReadHead(ctx, &sidecar.EvsReadArgs{Path: "connection.json", Fresh: true, MaxByteCount: 1024 * 1024}, &body)
 				return err != nil && body.Len() == 0, errors.New("the copy still opens")
 			})
-			if _, err := device.ask(ctx, userPlanChatGptModel, "Can I still use it here?"); err == nil {
+			if _, err := device.ask(ctx, userPlanChatGptModel, asked); err == nil {
 				t.Fatalf("%s still uses the login through the team", device.Name)
 			}
 		}
@@ -481,6 +496,7 @@ func TestE2eUserModel7Leave(t *testing.T) {
 		}
 		plans.checkUnnamed(t)
 		plans.checkTokens(t)
+		plans.finishClose(ctx, t, map[[2]string][]string{{dana.devices[0].Name, userModelTerminalView}: {"Connect your chatgpt plan?", "Disconnected chatgpt."}, {cleo.devices[0].Name, userModelTerminalView}: {"Connect your chatgpt plan?"}})
 		qualification.complete()
 	})
 }
@@ -689,6 +705,8 @@ type userPlanChat struct {
 	view   *sdk.SidecarHarness
 	id     string
 	events <-chan string
+	// The case's close, which is told what was said here. Nil for a case that makes none, or that tells its close itself.
+	closing *userModelClose
 }
 
 // Opens the chat on a private workspace.
@@ -710,7 +728,10 @@ func newUserPlanChat(t testing.TB, ctx context.Context, app *sdk.Sidecar, device
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &userPlanChat{name: name, parent: parent, view: view, id: id, events: events}
+	if closing := device.world.closing; closing != nil {
+		closing.hearChat(t, device.Name, view)
+	}
+	return &userPlanChat{name: name, parent: parent, view: view, id: id, events: events, closing: device.world.closing}
 }
 
 // The agent's own directory.
@@ -723,6 +744,10 @@ func (self *userPlanChat) workspace(t testing.TB) string {
 func (self *userPlanChat) exchange(ctx context.Context, text, answer string) error {
 	if err := self.view.Prompt(self.id, text); err != nil {
 		return fmt.Errorf("%s: %w", self.name, err)
+	}
+	if self.closing != nil {
+		self.closing.plant(userModelAsked, text)
+		self.closing.plant(userModelTold, answer)
 	}
 	return self.settled(ctx, answer)
 }

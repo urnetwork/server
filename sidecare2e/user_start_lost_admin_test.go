@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -28,9 +30,10 @@ var userStart4ApproveLine = regexp.MustCompile(`ur approve ([0-9a-f]{64})`)
 
 // Ana owns acme, and Ben and Cleo are its Admins, two of the three signing. Ben loses his phone and removes it on his
 // laptop: the phone is suspended at once and reads and writes nothing, but it is still a device of acme's. Ben's laptop
-// cannot sign twice. Cleo reads the proposal on her laptop and approves it, and the phone is removed.
+// cannot sign twice. Cleo reads the proposal on her laptop and approves it, and the phone is removed. With chaos Cleo's
+// signature gets no answer from api and is sent again, or evs takes the new plan and its answer is lost.
 func TestE2eUserStart4AdminsPhoneNeedsSigners(t *testing.T) {
-	reportUserCase(t, "START-4", userVariantHosted)
+	run := newUserVariantRun(t, "START-4", userVariantHosted)
 	requireUserSdkFixture(t)
 	binary := os.Getenv("UR_S5_NATIVE_BINARY")
 	if binary == "" {
@@ -152,10 +155,23 @@ func TestE2eUserStart4AdminsPhoneNeedsSigners(t *testing.T) {
 		// Cleo reads what it is about and signs
 		cleoCli := newUserRevokeCli(ctx, t, binary, cleo.Sidecar())
 		defer cleoCli.close(t)
+		// api refuses her signature once, or its answer is lost, and her laptop sends the same one again by itself
+		signed, disturbed := "approved at entry", run.Chaos && run.Picks(0, 2)
+		if disturbed {
+			signed = "the network's answer was lost, so the same statement is sent again until it lands"
+		}
+		over := run.Disturb(t, world, 0, 2, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/delta", Status: run.faultStatus(),
+			Count: 1, Match: userAskedBy(cleo.Sidecar().Identity().ClientId)})
 		approved, err := cleoCli.converse(ctx, t, "Approve the revocation?", "approve", proposed[1])
 		if err != nil || !strings.Contains(approved, lostId.String()) || !strings.Contains(approved, "suspended while the proposal waits") ||
-			!strings.Contains(approved, "approved at entry") {
+			!strings.Contains(approved, signed) {
 			t.Fatalf("ur approve on Cleo's laptop: %v\n%s", err, approved)
+		}
+		over()
+		if disturbed {
+			awaitPassiveVaultWithinT3(t, ctx, time.Minute, "Cleo's kept signature in the log", func(ctx context.Context) (bool, error) {
+				return config.State().SidecarRow(lostId).GetRevokedAt() != 0, config.CatchUp(ctx)
+			})
 		}
 		closing.Screens().Showed("cleo's laptop", "approval", approved)
 		follow("the removal")
@@ -164,7 +180,9 @@ func TestE2eUserStart4AdminsPhoneNeedsSigners(t *testing.T) {
 		}
 
 		// what acme writes from now on is under a key the phone never holds
+		over = run.Disturb(t, world, 1, 2, userLostPush(1, repoId))
 		writeUserTeam5Version(ctx, t, anaFiles.Repo(repoId), "plan.md", after)
+		over()
 		key, err := worldKeysAwaitGeneration(ctx, ana, repoId, oldKey.Generation()+1, defaultWorldKeysSettings())
 		if err != nil {
 			t.Fatal(err)
@@ -188,7 +206,7 @@ func TestE2eUserStart4AdminsPhoneNeedsSigners(t *testing.T) {
 		closing.Plant(capture, "new plan", after)
 		closing.Screens().Says("ben's phone", "plan", before)
 		closing.Screens().Says("ben's laptop", "removal", "it takes 2 admins", "is suspended", proposed[1])
-		closing.Screens().Says("cleo's laptop", "approval", lostId.String(), "approved at entry")
+		closing.Screens().Says("cleo's laptop", "approval", lostId.String(), signed)
 		closing.expect(&caseNetwork{
 			network: team.T3Network, client: config,
 			deviceNames: map[sidecar.Id]string{
@@ -206,6 +224,7 @@ func TestE2eUserStart4AdminsPhoneNeedsSigners(t *testing.T) {
 			},
 		})
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 

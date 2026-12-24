@@ -310,6 +310,9 @@ type userPlanWorld struct {
 	adjust func(name string, settings *sidecar.SidecarSettings)
 	// What a case changes in a device's router before it is installed. Nil changes nothing.
 	route func(args *sidecar.EnrolledDirectInferTestArgs)
+	// The case's shared close, which keeps what each device's terminal and chats show and plants what is said in the
+	// chats. Nil for a case that makes none, or that tells its close itself.
+	closing *userModelClose
 }
 
 // Where the people of a case keep their content, which a case takes away once.
@@ -659,7 +662,15 @@ func userPlanMethods(ctx context.Context) []*sidecar.DaemonMethod {
 // The device's terminal: the released ur over its own daemon.
 func (self *userPlanDevice) terminal(t testing.TB, ctx context.Context, executable string) *userGatewayCli {
 	t.Helper()
-	return newUserModelPolicyCli(t, ctx, executable, self.Sidecar(), userPlanMethods(ctx)...)
+	return self.world.heard(self.Name, newUserModelPolicyCli(t, ctx, executable, self.Sidecar(), userPlanMethods(ctx)...))
+}
+
+// Has the case's close, if it makes one here, keep what terminal shows from here on as device's.
+func (self *userPlanWorld) heard(device string, terminal *userGatewayCli) *userGatewayCli {
+	if self.closing != nil {
+		terminal.printed = func(typed, output string) { self.closing.ran(device, typed, []byte(output)) }
+	}
+	return terminal
 }
 
 // The device's app: the SDK over its own daemon.
@@ -669,8 +680,12 @@ func (self *userPlanDevice) app(t testing.TB, ctx context.Context) *sdk.Sidecar 
 	hosted := func() []sidecar.DaemonNetwork {
 		return []sidecar.DaemonNetwork{{NetworkId: self.Sidecar().Identity().NetworkId, Sidecar: self.Sidecar()}}
 	}
-	return net6SdkApp(t, ctx, self.Sidecar(), slices.Concat(userPlanMethods(ctx),
+	app := net6SdkApp(t, ctx, self.Sidecar(), slices.Concat(userPlanMethods(ctx),
 		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.HarnessDaemonMethods(hosted)))
+	if self.world.closing != nil {
+		hearCaseApp(t, app)
+	}
+	return app
 }
 
 // Signs a policy whose plans change made different and has every device verify it, as a publish does.
@@ -832,6 +847,7 @@ func (self *userGatewayCli) planConverse(t testing.TB, ctx context.Context, step
 	if taken != len(steps) {
 		t.Fatalf("ur %v ended (%v) before %q:\n%s", args, err, steps[taken].prompt, transcript.String())
 	}
+	self.shows(args, transcript.String())
 	return transcript.String(), err
 }
 
@@ -842,6 +858,7 @@ func (self *userGatewayCli) planRun(t testing.TB, ctx context.Context, args ...s
 	if err != nil {
 		t.Fatalf("ur %v: %v\n%s", args, err, output)
 	}
+	self.shows(args, string(output))
 	return string(output)
 }
 

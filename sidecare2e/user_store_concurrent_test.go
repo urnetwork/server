@@ -31,7 +31,7 @@ import (
 // Push eight separate branches concurrently. The phone observes every signed
 // update, and the export recovers each acknowledged Git object from the store.
 func TestE2eUserStore1ConcurrentClones(t *testing.T) {
-	reportUserCase(t, "STORE-1", userVariantHosted)
+	run := newUserVariantRun(t, "STORE-1", userVariantHosted)
 	closing := newCaseClose(t, "STORE-1", nil)
 	requireUserSdkFixture(t)
 	urBinary := os.Getenv("UR_S5_NATIVE_BINARY")
@@ -149,7 +149,10 @@ func TestE2eUserStore1ConcurrentClones(t *testing.T) {
 				path: path, body: body, tip: clone.commit(path, body, "Write "+branch),
 			}
 		}
+		// with chaos evs takes one of the eight pushes and its answer is lost
+		over := run.Disturb(t, world, 0, 1, userLostPush(1+int(run.Seed%cloneCount), repoId))
 		acknowledged := origin.push(ctx, t, repoId, drafts, wantedSigners)
+		over()
 		notified := map[sidecar.Id]bool{}
 		noticeCtx, cancelNotices := context.WithTimeout(ctx, 30*time.Second)
 		defer cancelNotices()
@@ -262,6 +265,7 @@ func TestE2eUserStore1ConcurrentClones(t *testing.T) {
 			},
 		})
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 

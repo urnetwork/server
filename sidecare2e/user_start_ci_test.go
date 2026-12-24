@@ -424,9 +424,10 @@ func (self *userStart3Qualification) report(t testing.TB) {
 }
 
 // A key for tag:ci holds only as long as the Admin who made it is one: the same key enrolls a job before Ana loses the
-// role and none after.
+// role and none after. With chaos the refused job's first try gets no
+// answer from api, and it is started again.
 func TestE2eUserStart3RefusesAKeyWhoseMakerLostTheRole(t *testing.T) {
-	reportUserCase(t, "START-3", userVariantHosted)
+	run := newUserVariantRun(t, "START-3", userVariantHosted)
 	requireUserSdkFixture(t)
 	binary := os.Getenv("UR_START3_CLI")
 	if binary == "" {
@@ -511,6 +512,15 @@ func TestE2eUserStart3RefusesAKeyWhoseMakerLostTheRole(t *testing.T) {
 		}
 		second := startUserCiRunner(ctx, t, binary, owner.Settings, transport, enrollAnchor)
 		defer second.close(t)
+		if run.Chaos {
+			// the job's first try ends with no answer, and its runner starts it again with the same key
+			over := run.Disturb(t, world, 0, 1, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/enroll", Status: run.faultStatus(), Count: 1})
+			output, err := second.connect(ctx, second.writeKey(t, key.AuthKey))
+			if err == nil || strings.Contains(output, "enrolled") || strings.Contains(output, key.AuthKey) || second.core.Identity() != nil {
+				t.Errorf("a job enrolled without an answer: %v, %s", err, sidecar.RedactAuthKey(output))
+			}
+			over()
+		}
 		path := second.writeKey(t, key.AuthKey)
 		output, err := second.connect(ctx, path)
 		if err == nil || strings.Contains(output, "enrolled") || strings.Contains(output, key.AuthKey) || second.core.Identity() != nil {
@@ -555,6 +565,7 @@ func TestE2eUserStart3RefusesAKeyWhoseMakerLostTheRole(t *testing.T) {
 				"sidecar_admit by Olga's laptop", "admin_set by Olga's laptop", "admin_set by Olga's laptop"},
 		})
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 

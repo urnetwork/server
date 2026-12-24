@@ -31,8 +31,7 @@ var userCache2Heads = []string{"enclave-strong", "enclave-weak", "local-strong",
 // The release test passes on the heads as they are, fails on a date and on a list in a map's order, naming the head
 // and the first byte that moved, and passes an edited prompt only once the heads' notes name the edit.
 func TestE2eUserCache2(t *testing.T) {
-	run := readUserCacheQualification(t, "CACHE-2")
-	t.Cleanup(func() { run.report(t) })
+	run := newUserVariantRun(t, "CACHE-2", "default")
 	golden := userCache2Goldens(t)
 
 	// unchanged, the heads hold and the scripted run breaks only at its clearing and its compaction
@@ -89,7 +88,7 @@ func TestE2eUserCache2(t *testing.T) {
 	if passed, output = userCache2Release(t, golden, "prompt", "", userCache2HeadsTest); !passed {
 		t.Fatalf("the named edit does not hold in the next build:\n%s", output)
 	}
-	run.finish()
+	run.Complete()
 }
 
 // Whether name is one of the release's heads.

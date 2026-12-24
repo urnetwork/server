@@ -90,9 +90,10 @@ func tmpl15Points(value float64) int {
 // requests give no verdict. An altered report shows nothing.
 func TestE2eUserTmpl15Report(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-15 report", 3)
+	closing := closeTmpl(t, "TMPL-15", nil)
 	files := tmplChecksWeb()
 	files["AGENTS.md"] = "# acme/web\n\n" + tmpl15Command + "\n" + tmpl15Clean + "\n"
-	withTmplChecksWorld(t, "dana-evals", map[string]map[string]string{"web": files}, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+	runTmplChecksClosed(t, closing, "dana-evals", map[string]map[string]string{"web": files}, false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		const repository = "acme/web"
 		installed, _ := world.install(ctx, t, "evals", repository)
 		report := func() (*sidecar.ProgramTemplateReportView, error) {
@@ -254,8 +255,8 @@ func TestE2eUserTmpl15Report(t *testing.T) {
 		if text := world.files(ctx, t, repository)["AGENTS.md"]; text != files["AGENTS.md"] || !strings.Contains(text, tmpl15Clean) {
 			t.Fatalf("AGENTS.md became %q", text)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "rule": tmpl15Command, "rewording": rewording, "module": "src/module-1", "verdict": "costs more for nothing"})
 		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, 0, tmplApproved, map[string]string{"source": tmplChecksCanary, "rule": tmpl15Command, "rewording": rewording, "module": "src/module-1", "verdict": "costs more for nothing"})
 		qualification.finish(t)
 	})
 }

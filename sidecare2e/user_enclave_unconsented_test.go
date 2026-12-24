@@ -210,6 +210,7 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 			}
 		}
 
+		userEncRestartVaults(t, world.World, qualification)
 		// Dana holds the warning on her phone against the number the tablet shows, and says that the tablet is hers.
 		number, err := core.SafetyNumber()
 		if err != nil || number == "" {

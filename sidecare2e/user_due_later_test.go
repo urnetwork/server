@@ -60,6 +60,7 @@ func TestE2eUserDue3Busy(t *testing.T) {
 		if steps := agent.steps(t); steps["4"].State != sidecar.AgentWorkTodo || steps["1"].State != sidecar.AgentWorkDoing || next.taken() {
 			t.Fatalf("while no core is idle the plan stands as %+v", steps)
 		}
+		stack.interruptStore(t)
 		load(.1)
 		answered := script.request(ctx, t, next)
 		if steps := agent.steps(t); steps["4"].State != sidecar.AgentWorkDoing {

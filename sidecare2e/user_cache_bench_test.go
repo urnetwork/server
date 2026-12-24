@@ -41,8 +41,7 @@ const (
 // that run used prices her second.
 func TestE2eUserCache5(t *testing.T) {
 	requireUserSdkFixture(t)
-	run := readUserCacheQualification(t, "CACHE-5")
-	t.Cleanup(func() { run.report(t) })
+	run := newUserVariantRun(t, "CACHE-5", "default")
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -160,6 +159,7 @@ func TestE2eUserCache5(t *testing.T) {
 		// she saves a program and runs it on that seller. The run and its program have no history, so its record says what
 		// it should cost at the bench's rate for code
 		program := dana.save(t, ctx, listed.TaskPlacement)
+		seller.busy(run, 2)
 		placed, observed := dana.runProgram(t, ctx, program)
 		userCache5RequirePlacement(t, "Dana's first run", placed, sidecar.InferPlacementFromBench, rates[userPolicyTee], &sidecar.InferUsage{
 			InputTokens: userCache5TaskInput, OutputTokens: userCache5TaskOutput})
@@ -177,7 +177,8 @@ func TestE2eUserCache5(t *testing.T) {
 		if second.TaskPlacement != userCache5OtherModel {
 			t.Fatalf("a code task is cheapest on %q, want %s at her first run's share", second.TaskPlacement, userCache5OtherModel)
 		}
-		run.finish()
+		seller.requireAskedAgain(t, run)
+		run.Complete()
 	})
 }
 
