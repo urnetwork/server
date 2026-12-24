@@ -9,12 +9,10 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/sidecartest/fault"
@@ -200,33 +198,10 @@ func TestE2eUserTee10(t *testing.T) {
 	})
 }
 
-// Runs schedule, which has stateCount states her device refuses, on the T3 fixture. Under chaos her daemon restarts
-// before one of them.
-func runUserTee10OwnCloud(t *testing.T, stateCount uint64, schedule func(net *fault.Net, restartAt int) *fault.Schedule) {
-	t.Helper()
-	qualification := readUserTeeQualification(t, "TEE-10")
-	restartAt := -1
-	if qualification != nil {
-		if qualification.chaos {
-			seed, err := strconv.ParseUint(qualification.seed, 10, 64)
-			if err != nil {
-				t.Fatal(err)
-			}
-			restartAt = int(seed % stateCount)
-			qualification.faults = 1
-		}
-		qualification.completed = true
-	}
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		sidecart3.Run(t, func(net *fault.Net) *fault.Schedule { return schedule(net, restartAt) }, nil)
-	})
-	qualification.report(t)
-}
-
 // See INTEGRATION.md, TEE-10: the SEV-SNP states, which a VM in her own cloud is in. Each time she confirms an enclave
 // there her device reads the VM's report itself, refuses it by name, deletes the VM and admits nothing.
 func TestE2eUserTee10OwnCloudEnclave(t *testing.T) {
-	runUserTee10OwnCloud(t, 8, fault.Fs145SnpFloors)
+	runUserOwnCloudSchedule(t, "TEE-10", 8, fault.Fs145SnpFloors)
 }
 
 // The other half of the inference rows: SEV-SNP.
@@ -241,5 +216,5 @@ func TestE2eUserTee10InferenceSmt(t *testing.T) {
 // card names Google Cloud. Anything else about the machine is refused as ever, and the same chip on AWS, where nobody is
 // named for it, is too.
 func TestE2eUserTee10MilanCustodian(t *testing.T) {
-	runUserTee10OwnCloud(t, 8, fault.Tee10MilanCustodian)
+	runUserOwnCloudSchedule(t, "TEE-10", 8, fault.Tee10MilanCustodian)
 }

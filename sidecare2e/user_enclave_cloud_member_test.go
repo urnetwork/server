@@ -6,6 +6,7 @@ package sidecare2e
 
 import (
 	"context"
+	"maps"
 	"testing"
 
 	"github.com/urnetwork/sdk"
@@ -19,7 +20,7 @@ import (
 // all the same reads nothing of it: each act on it and each sign-in to it, through his app, his daemon or his laptop
 // itself, is refused as a stack nobody made, before a browser opens.
 func TestE2eUserEnc5Member(t *testing.T) {
-	runUserEnc5(t, "ENC-5 member", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock) {
+	runUserEnc5(t, "ENC-5 member", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock, closing *caseClose) {
 		sam, tara := newUserEnc5Clouds(world, space), newUserEnc5Clouds(world, space)
 		sam.stock, tara.stock = stock, stock
 		settings := DefaultWorldTeamSettings()
@@ -67,6 +68,7 @@ func TestE2eUserEnc5Member(t *testing.T) {
 		if resource, err := theirs.resource(ctx, t, machine.stack); err != nil || resource == nil || resource.Cloud != machine.cloud {
 			t.Fatalf("Tara's own laptop reads her machine as %+v, %v", resource, err)
 		}
+		sam.outage(ctx, t, laptop, theirs)
 
 		opened := laptop.browser.count()
 		if resource, err := laptop.resource(ctx, t, machine.stack); userEnc5Code(err) != sidecar.CloudCodeUnknownStack {
@@ -106,7 +108,20 @@ func TestE2eUserEnc5Member(t *testing.T) {
 		if instance, state := tara.gcp.Instance(userEnc5Instance(machine.id)); instance == nil || state != "RUNNING" {
 			t.Errorf("Tara's machine after Sam's refused acts: %q", state)
 		}
+		tara.notes.make(machine.cloud, machine.id)
+		// the Team's directory, Tara's seat and her laptop
+		for _, kind := range []string{"repo_create(directory)", "member_admit", "sidecar_admit"} {
+			sam.notes.sign(kind, "laptop")
+		}
 		sam.requirePrivate(t, laptop)
 		tara.requirePrivate(t, theirs)
+		tara.plant(t, closing)
+		sam.notes.state(closing)
+		tara.notes.state(closing)
+		closing.Effects().Read(userEnc5MachineEffect, func(context.Context) ([]string, error) { return tara.machinesStanding() })
+		network := sam.caseNetwork(laptop)
+		maps.Copy(network.deviceNames, tara.notes.deviceNames)
+		closing.expect(network)
+		closing.finish(ctx, t)
 	})
 }

@@ -198,7 +198,9 @@ type caseClose struct {
 	heardApps sync.Map
 
 	stateLock sync.Mutex
-	world     *World
+	// what the case's servers and stores run on, and the world on it; nil world for a case on a Net alone (watchNet)
+	net   *sidecartest.Net
+	world *World
 	// what every service wrote, from its files, once read
 	serviceLog []byte
 	// the leases that ran on once every device and block had closed
@@ -630,11 +632,27 @@ var caseDnsInternalRoutes = regexp.MustCompile(`^[A-Z]+ /dns/internal/`)
 // Takes the world's capture and stores as the close's sources, before its blocks start (NewWorld).
 func (self *caseClose) watch(t testing.TB, world *World) {
 	t.Helper()
-	capture := world.T3().Net().Capture()
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		self.world, self.capture, self.heldStores = world, capture, self.HeldStores(capture)
+		self.world = world
+	}()
+	self.watchNet(t, world.T3().Net(), world.T3().Api().Settings().SecretAnswerKeys)
+	self.OnStall(func() string { return strings.Join(world.progressLines(nil), "\n") })
+	// once every device and block has closed, and before the stores go
+	world.T3().OnClose(self.readClosed)
+}
+
+// As watch, for a case that runs on net with no World: a schedule of sidecartest/fault, or a log at api's own sequencer.
+// Such a case calls readClosed itself, once everything of its own has ended and before net closes. secretAnswerKeys name
+// the secrets api answers.
+func (self *caseClose) watchNet(t testing.TB, net *sidecartest.Net, secretAnswerKeys []string) {
+	t.Helper()
+	capture := net.Capture()
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.net, self.capture, self.heldStores = net, capture, self.HeldStores(capture)
 	}()
 	// a caller's bearer is in the head of a request to the server that checks it; a secret api mints is in api's own
 	// traffic, its answer and then the exchange that spends it, and in no other server's; and a service token is in
@@ -655,7 +673,7 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 			// a client that starts again signs in with the token api renewed for it
 			[2]string{"by_jwt from GET /auth/refresh", caseExchangeName + source})
 	}
-	for _, key := range world.T3().Api().Settings().SecretAnswerKeys {
+	for _, key := range secretAnswerKeys {
 		expected = append(expected, [2]string{key, "api "})
 	}
 	for _, each := range expected {
@@ -678,7 +696,7 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 	if err := expectCaseAuthKeys(capture); err != nil {
 		t.Fatal(err)
 	}
-	storesReport, err := sidecart3.CaptureStores(world.T3().Net(), nil)
+	storesReport, err := sidecart3.CaptureStores(net, nil)
 	if err != nil {
 		t.Fatalf("the stores' capture: %v", err)
 	}
@@ -698,23 +716,23 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 		}
 		return items
 	})
-	self.OnStall(func() string { return strings.Join(world.progressLines(nil), "\n") })
-	// once every device and block has closed, and before the stores go
-	world.T3().OnClose(func() {
-		inspect := sidecartest.InspectContext(context.Background())
-		leases, err := self.readLeases(inspect)
-		computeAccounts, computeAccountsErr := caseComputeAccounts(inspect)
-		reads := func() []func(ctx context.Context) {
-			self.stateLock.Lock()
-			defer self.stateLock.Unlock()
-			self.leases, self.leasesErr = leases, err
-			self.computeAccounts, self.computeAccountsErr = computeAccounts, computeAccountsErr
-			return self.closedReads
-		}()
-		for _, read := range reads {
-			read(inspect)
-		}
-	})
+}
+
+// Reads from the stores what only stands there once every device and block has closed.
+func (self *caseClose) readClosed() {
+	inspect := sidecartest.InspectContext(context.Background())
+	leases, err := self.readLeases(inspect)
+	computeAccounts, computeAccountsErr := caseComputeAccounts(inspect)
+	reads := func() []func(ctx context.Context) {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.leases, self.leasesErr = leases, err
+		self.computeAccounts, self.computeAccountsErr = computeAccounts, computeAccountsErr
+		return self.closedReads
+	}()
+	for _, read := range reads {
+		read(inspect)
+	}
 }
 
 // Turns on every check the world itself feeds, but those the case has already left out: the privacy scan of its traffic,
@@ -723,13 +741,13 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 // it turns on or leaves out itself.
 func (self *caseClose) turnOnWorld(t testing.TB) {
 	t.Helper()
-	world := func() *World {
+	world, net := func() (*World, *sidecartest.Net) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		return self.world
+		return self.world, self.net
 	}()
-	if world == nil {
-		t.Fatal("the close has no world: give it to NewWorld in WorldSettings.CaseClose")
+	if net == nil {
+		t.Fatal("the close has no world: give it to NewWorld in WorldSettings.CaseClose, or a Net to watchNet")
 	}
 	if !self.LeftOut(sidecartest.CaseCheckPrivacy) {
 		if self.settings.DropTraffic {
@@ -745,7 +763,7 @@ func (self *caseClose) turnOnWorld(t testing.TB) {
 			}
 			// a world whose every device is a native daemon has no device of this process, whose log its capture would hold:
 			// what the daemons logged is read once they have ended
-			if 0 < self.daemonCount && !slices.ContainsFunc(world.T3().Networks(), func(network *sidecart3.T3Network) bool { return 0 < len(network.Devices()) }) {
+			if 0 < self.daemonCount && world != nil && !slices.ContainsFunc(world.T3().Networks(), func(network *sidecart3.T3Network) bool { return 0 < len(network.Devices()) }) {
 				privacy.Classes = slices.DeleteFunc(privacy.Classes, func(class sidecartest.PrivacyClass) bool { return class == sidecartest.PrivacyClassLog })
 			}
 		}()
@@ -797,7 +815,7 @@ func (self *caseClose) turnOnWorld(t testing.TB) {
 			}
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
-			return &sidecartest.SchemaGuardStores{Blobs: world.T3().Net().Host().Blobs, RedisKeys: keys}, self.communities, nil
+			return &sidecartest.SchemaGuardStores{Blobs: net.Host().Blobs, RedisKeys: keys}, self.communities, nil
 		})
 	}
 	self.Leftovers().Gone("lease", self.leasesLeft)
@@ -923,7 +941,8 @@ func (self *caseClose) transferLedger(networks ...*sidecart3.T3Network) *sidecar
 			}
 			readState, readErr := caseTransferLedger(ctx, networks)
 			readErr = errors.Join(flushErr, readErr)
-			if readErr == nil {
+			// a Net alone runs no evs: what a case on one drew there is in the usage alone
+			if readErr == nil && world != nil {
 				// evs tells what crossed it for each network as each request ends, beside the batches it bills by
 				if readErr = world.evsUsage.Complete(); readErr == nil {
 					for _, network := range networks {
@@ -1319,6 +1338,9 @@ type caseNetwork struct {
 	// another island's reached, and on hosted any device a stream reached. What several hosted devices say of their log's
 	// heads needs no word of the case (case_close_witness_test.go)
 	reached bool
+	// why nothing but a relay draws on its balance, in place of draws and files: a case on a Net, about its log alone, whose
+	// devices may ask each other for its head
+	idle string
 	// its devices went out through volunteers' exits, whose contracts draw on its balance as they settle and stand on no
 	// meter: each network's are one line, "exits <network>"
 	carried bool
@@ -1465,6 +1487,12 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 			}
 			for meter, least := range draws {
 				ledger.DrawsAtLeast(meter+" "+account, account, least)
+			}
+			if each.idle != "" {
+				for _, meter := range []string{sidecar.QuotaMeterEvs, sidecar.QuotaMeterMx, sidecar.QuotaMeterSmtp, sidecar.QuotaMeterTls} {
+					ledger.MovesNothing(meter+" "+account, account)
+				}
+				ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+account, account, self.settings.RelayMostByteCount)
 			}
 			if each.reached {
 				ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+account, account, self.settings.RelayMostByteCount)

@@ -28,7 +28,7 @@ import (
 func TestE2eUserHuman10AttachedRecord(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-10")
 	t.Cleanup(func() { stock.report(t) })
-	runUserHumanRoom(t, "dana-human10r", func(ctx context.Context, t testing.TB, dana *userHumanRoom) {
+	runUserHumanRoom(t, "HUMAN-10", "dana-human10r", func(ctx context.Context, t testing.TB, dana *userHumanRoom) {
 		const token, label, command = "synthetic-harbor-token-31", "Harbor registry", `cat ⟦ask:token:Harbor registry⟧; echo; echo logged in`
 		dana.values["the registry token"] = token
 		run, relay := dana.openSession(ctx, t, "dana-harbor-session", "Log in to my registry.")
