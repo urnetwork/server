@@ -319,7 +319,7 @@ func runSite1Sessions(t testing.TB, run *userVariantRun, closing *caseClose, off
 	}
 	page.SignIn(ctx, t, sam.mailbox.address, sam.mailbox.password)
 	// the browser's log is refused once, or its answer lost, while it waits for Sam's yes
-	undisturb := disturbSite(t, run, sam, pageSettings.Name, "evs")
+	undisturb := run.DisturbDevice(t, sam, 0, 1, userVariantFault{Device: pageSettings.Name, Service: "evs"})
 	page.Enroll(ctx, t, "first")
 	admitted := page.ApproveOn(ctx, t, "first", sam.Laptop)
 	browserId, err := sidecar.ParseId(admitted.SidecarId)
@@ -413,28 +413,6 @@ func runSite1Sessions(t testing.TB, run *userVariantRun, closing *caseClose, off
 const siteQuietByteCount = 2 << 20
 
 var errSiteNotShown = errors.New("it is not on the screen")
-
-// A chaos run's fault: one call of device's to service is refused, or its answer lost, as the run's seed says. What it
-// answers ends the fault, which must have met a call. A plain run has none.
-func disturbSite(t testing.TB, run *userVariantRun, world *userVariantWorld, device string, service string) func() {
-	t.Helper()
-	if !run.Chaos {
-		return func() {}
-	}
-	lost := userVariantFault{Device: device, Service: service, Count: 1}
-	if run.Seed%2 == 1 {
-		lost.Status = http.StatusServiceUnavailable
-	}
-	fault := world.Ingress.AddFault(lost)
-	return func() {
-		t.Helper()
-		acted := fault.Stop()
-		if acted == 0 {
-			t.Fatalf("no call of the %s's to %s met the fault", device, service)
-		}
-		run.AddFaults(acted)
-	}
-}
 
 // Holds a network at the case's end to one admission of each named device, by the person's yes and nobody else's, and
 // answers its log's record, for what else the person signed there.
