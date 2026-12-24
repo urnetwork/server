@@ -319,7 +319,10 @@ func openUserEnc4DeskMail(ctx context.Context, t testing.TB, desk *userToolDesk)
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitUserMailShopSdkMail(t, ctx, desk.core)
+	awaitPassiveVaultT3(t, ctx, "mail to open at Ana's desk", func(ctx context.Context) (bool, error) {
+		status, err := mail.Status(ctx)
+		return err == nil && status.Enabled, err
+	})
 	if err := desk.daemon.RegisterMethod(&sidecar.DaemonMethod{Name: "mail.status", Handler: func(ctx context.Context, _ *sidecar.DaemonCall) (any, error) {
 		status, err := mail.Status(ctx)
 		if err != nil {
