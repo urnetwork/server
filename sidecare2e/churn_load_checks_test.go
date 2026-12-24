@@ -736,9 +736,9 @@ func (self *churnLoadCase) checkWriteBudgets(ctx context.Context, phase string) 
 		t.Errorf("%s: the budget sampler: %v", phase, err)
 	}
 	standIns := map[string]string{
-		apiProcessId:                       "api's",
-		self.worker.processId():            "the evs.nightly stand-in's",
-		self.reconciler.budget.ProcessId(): "the reconciler stand-in's",
+		apiProcessId:            "api's",
+		self.worker.processId(): "the evs.nightly stand-in's",
+		self.world.gkmReconciler.budget.ProcessId(): "the reconciler's",
 	}
 	blockRuns := self.world.Block(WorldBlockEvs).RunCount() + self.world.Block(WorldBlockGkm).RunCount()
 	for clusterId, processReports := range clusterReports {

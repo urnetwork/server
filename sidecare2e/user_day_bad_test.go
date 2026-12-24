@@ -135,6 +135,7 @@ func TestE2eUserDay4(t *testing.T) {
 		worldSettings.Hosts = defaultE2eHostsSettings()
 		worldSettings.Hosts.CaseTimeout = 16 * time.Minute
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		worldSettings.GkmReconciler = settings.Gkm
 		worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		configureComputeLedgerWorld(worldSettings, "")
 		closing.join(worldSettings)
@@ -152,11 +153,6 @@ func TestE2eUserDay4(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reconciler, err := startGkmConcurrencyReconciler(world, settings.Gkm)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer reconciler.close()
 
 		teamSettings := DefaultWorldTeamSettings()
 		teamSettings.Name = "rehearsal-day"
