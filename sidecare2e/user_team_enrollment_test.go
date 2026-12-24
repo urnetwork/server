@@ -361,7 +361,8 @@ func TestE2eUserTeam3(t *testing.T) {
 		}
 		closing.expect(&caseNetwork{
 			network: team.T3Network, client: observer, deviceNames: names, draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
-			statements: append(statements, "admin_set by Ana's laptop"),
+			// Ben is a member again, and Ana's laptop gives each device its address
+			statements: append(append(statements, "member_admit by Ana's laptop"), slices.Repeat([]string{"bridge_address by Ana's laptop"}, 6)...),
 		})
 		closing.finish(ctx, t)
 		if qualification != nil {
