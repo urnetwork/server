@@ -9,8 +9,6 @@ TestE2eUserCache3
 TestE2eUserCache3Redaction
 TestE2eUserCache4
 TestE2eUserCache5
-TestE2eUserDay4EveryBlock
-TestE2eUserDec2MovedCopy
 TestE2eUserDue10
 TestE2eUserDue10Person
 TestE2eUserDue6
@@ -20,7 +18,6 @@ TestE2eUserDue8
 TestE2eUserDue9
 TestE2eUserDue9Attached
 TestE2eUserDue9Windows
-TestE2eUserFile9Enclave
 TestE2eUserGate1
 TestE2eUserGate1LongSession
 TestE2eUserGate1PlannedRestart
@@ -30,15 +27,6 @@ TestE2eUserGate3
 TestE2eUserGate4
 TestE2eUserGplan1Disclosure
 TestE2eUserGplan2Gateway
-TestE2eUserHimp14Budget
-TestE2eUserHimp7Report
-TestE2eUserHome2DaemonBinding
-TestE2eUserHome4StopsHoldingStorage
-TestE2eUserHome4StoreMovesPastAnErasure
-TestE2eUserHome5HostedMailQuotaCustody
-TestE2eUserImp2
-TestE2eUserImp3
-TestE2eUserIrev10Template
 TestE2eUserModel10
 TestE2eUserModel10Probe
 TestE2eUserModel6
@@ -91,9 +79,6 @@ TestE2eUserPay4Parallel
 TestE2eUserPay4Run
 TestE2eUserPay4Sealed
 TestE2eUserPay6Sends
-TestE2eUserProg3HostedApprovalStatus
-TestE2eUserRec3HostedInterruptions
-TestE2eUserStore3FormatOff
 TestE2eUserTier11
 TestE2eUserTier13
 TestE2eUserTier14Open
