@@ -48,6 +48,7 @@ func TestE2eUserEnc3(t *testing.T) {
 			visit   = "Fitting"
 		)
 		desk := world.desk
+		world.recordPublishers(t)
 		world.public.expectImportWindows(closing)
 		// no device shows a password back
 		for kind, password := range map[string]string{"calendar password": userCalendarPassword, "new calendar password": userCalendarNewPassword} {

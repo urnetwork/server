@@ -286,6 +286,11 @@ func due8CorrectsEstimates(ctx context.Context, t testing.TB, desk *due6Desk) {
 		if reminded := strings.Contains(news[1], due6CutReminder); reminded != item.behind {
 			t.Fatalf("%s's 20 minutes were called too long %t", item.model, reminded)
 		}
+		record := run.recorded(ctx, t)
+		record.wantAsked(t, run.name, 45*time.Minute, due6CutReminder, map[bool]int{true: 1}[item.behind])
+		if stages := record.stages(); !slices.Equal(stages, []string{"delivered"}) {
+			t.Fatalf("%s's record holds the deliveries %v", run.name, stages)
+		}
 		run.close(t)
 	}
 }
