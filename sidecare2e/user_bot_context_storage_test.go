@@ -243,10 +243,11 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		if sizes.Caps == nil || sizes.Caps.StorageLimit != userBot4ShareByteCount || sizes.Caps.Warning != "" || sizes.Caps.Capped() {
 			t.Fatalf("one run already fills the history's share: %+v", sizes.Caps)
 		}
+		// each run waits for the app's count of the one before it, so that the store is never full before the app knows
 		for ; sizes.Caps.Warning == "" && index < userBot4ShareRunCount; index += 1 {
 			userBot4ShareRun(ctx, t, harness, view, model, random, index, 1, userBot4SharePromptByteCount)
 			userBot4Flush(ctx, t, record)
-			sizes = runs()
+			sizes = userBot4AwaitStored(ctx, t, world, network.NetworkId, runs)
 		}
 		if sizes.Caps.Warning == "" || len(sizes.Largest) == 0 || sizes.Largest[0].RunId != largestId {
 			t.Fatalf("after %d runs the app does not warn and name the largest: %+v, largest %+v", index, sizes.Caps, sizes.Largest)
