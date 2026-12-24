@@ -98,6 +98,9 @@ type ComputeStripeSettings struct {
 	// longest one change may run (ComputeLedgerSettings.TierChangeTimeout) and short of the day Stripe keeps a key. After
 	// it, what the subscription holds says whether the change was made. A reading: no section names a figure.
 	TierChangeRepeatTime time.Duration
+	// The least time an open Checkout session of a tier has left to be answered again: 10 minutes, for a person to pay
+	// it. One with less is closed for a new one. A reading: no section names a figure.
+	CheckoutReuseTime time.Duration
 	// The most customers one search of a network and member reads: 10. More than one is a duplicate an operator
 	// merges; the first is the answer.
 	CustomerSearchMaxCount int64
@@ -112,6 +115,7 @@ func DefaultComputeStripeSettings() *ComputeStripeSettings {
 		RequestTimeout:         30 * time.Second,
 		CheckoutExpireTime:     1 * time.Hour,
 		TierChangeRepeatTime:   10 * time.Minute,
+		CheckoutReuseTime:      10 * time.Minute,
 		CustomerSearchMaxCount: 10,
 		RefundListMaxCount:     100,
 	}
