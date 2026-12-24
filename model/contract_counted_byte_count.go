@@ -1,10 +1,13 @@
 // What a closed contract counts in a total of transferred bytes: its
-// receiver's close, at most the contract's size. Every total uses this one
-// rule, the daily transfer rollup, the public clock's backfill and its live
-// increments, the hourly provider rollup and the provider statistics, so none
-// of them can differ on a contract. A contract its receiver never closed counts
-// nothing. Billing and payouts keep their own rule (contractCompletedUsage,
-// contractSettlementReportAmounts).
+// receiver's close, at most the contract's size. The daily transfer rollup, the
+// public clock's backfill and its live increments, the hourly provider rollup
+// and the provider statistics all use this one rule. A contract its receiver
+// never closed counts nothing. Billing and payouts keep their own rule
+// (contractCompletedUsage, contractSettlementReportAmounts).
+//
+// A day's or an hour's row keeps what it was written with. So a contract whose
+// dispute is resolved after its day was last written counts in that day and
+// again in the day of its resolution, and once in the clock.
 //
 // The rule comes in two forms, for counts a caller holds and for the rows a
 // statement reads, which TestContractCountedByteCountFormsAgree keeps equal.
