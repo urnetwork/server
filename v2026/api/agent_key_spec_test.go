@@ -1,0 +1,142 @@
+package api
+
+// The public spec (connect/api/bringyour.yml) and the agent key's refusal: every
+// route it documents as taking the network's bearer token says how it answers
+// an agent key, and every route it says refuses one does.
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/urnetwork/server/v2026"
+	"github.com/urnetwork/server/v2026/session"
+)
+
+// Routes the spec gives a bearer token, which answer an agent key in no shared
+// response: they sign nobody in, or their own handler does, for a client or a
+// validator, in answers of its own.
+var agentKeySpecOwnAnswerRoutes = map[string]bool{
+	"POST /auth/verify":                         true,
+	"POST /pay/gift/gamma-cancel":               true,
+	"GET /oauth/userinfo":                       true,
+	"GET /\\.well-known/x402":                   true,
+	"GET /verify/stats":                         true,
+	"GET /verify/proofs":                        true,
+	"POST /connect/control":                     true,
+	"POST /sn/head-summary":                     true,
+	"POST /sn/validator-class":                  true,
+	"GET /sn/attempt-artifact":                  true,
+	"HEAD /sn/attempt-artifact":                 true,
+	"POST /sn/attempt-artifact":                 true,
+	"POST /sn/wallet/consent/history":           true,
+	"POST /sn/wallet/network-consent/history":   true,
+	"POST /sn/wallet/hotkey-consent/history":    true,
+	"POST /sn/wallet/hotkey-delegation/history": true,
+}
+
+// agentKeySpecRefusals returns the routes, by "METHOD pattern", the spec says
+// refuse an agent key.
+func agentKeySpecRefusals(t *testing.T) map[string]bool {
+	t.Helper()
+	const agentKeyRefused = "#/components/responses/AgentKeyRefused"
+	spec := loadSpec(t)
+	responses := asMap(asMap(spec.root["components"])["responses"])
+	example, _ := asMap(asMap(asMap(responses["AgentKeyRefused"])["content"])["text/plain"])["example"].(string)
+	if example != session.AgentKeyRouteRefusedMessage {
+		t.Fatalf("AgentKeyRefused example = %q, want the refusal's message %q", example, session.AgentKeyRouteRefusedMessage)
+	}
+	// the client token refusals, one status, say they refuse an agent key too
+	refs := map[string]bool{agentKeyRefused: true}
+	for _, name := range []string{"ClientJwtRefused", "EmbedClientJwtRefused"} {
+		if description, _ := asMap(responses[name])["description"].(string); !strings.Contains(description, "`AgentKeyRefused`") {
+			t.Fatalf("%s does not say that an agent key is refused too", name)
+		}
+		refs["#/components/responses/"+name] = true
+	}
+
+	specOperations := map[string]map[string]any{}
+	for path, methods := range spec.paths {
+		for method, operation := range asMap(methods) {
+			specOperations[strings.ToUpper(method)+" "+normalizePath(path)] = asMap(operation)
+		}
+	}
+	refusals := map[string]bool{}
+	ownAnswers := map[string]bool{}
+	for _, route := range Routes() {
+		operation := specOperations[route.Method()+" "+normalizePath(route.Pattern())]
+		if operation == nil || !agentKeySpecTakesBearer(spec.root, operation) {
+			continue
+		}
+		key := routeAccessKey(route)
+		ref, _ := asMap(asMap(operation["responses"])["403"])["$ref"].(string)
+		switch {
+		case agentKeyRoutes[key]:
+			if ref == agentKeyRefused {
+				t.Errorf("%s takes an agent key, and the spec says it refuses one", key)
+			}
+		case agentKeySpecOwnAnswerRoutes[key]:
+			ownAnswers[key] = true
+		case !refs[ref]:
+			t.Errorf("%s refuses an agent key, and the spec's 403 (%q) does not say so", key, ref)
+		default:
+			refusals[key] = true
+		}
+	}
+	for key := range agentKeySpecOwnAnswerRoutes {
+		if !ownAnswers[key] {
+			t.Errorf("agentKeySpecOwnAnswerRoutes names %s, which is no route the spec gives a bearer token", key)
+		}
+	}
+	if len(refusals) == 0 {
+		t.Fatal("no route documents the agent key's refusal")
+	}
+	return refusals
+}
+
+// Whether the operation takes the bearer token, by its own security or the
+// spec's default.
+func agentKeySpecTakesBearer(root map[string]any, operation map[string]any) bool {
+	security, ok := operation["security"].([]any)
+	if !ok {
+		security, _ = root["security"].([]any)
+	}
+	for _, requirement := range security {
+		if _, ok := asMap(requirement)["BearerAuth"]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func TestSpecDocumentsTheAgentKeyRefusal(t *testing.T) {
+	agentKeySpecRefusals(t)
+}
+
+// Every route the spec says refuses an agent key answers a real one 403 with
+// the message the spec gives.
+func TestAgentKeyIsRefusedWhereTheSpecSays(t *testing.T) {
+	refusals := agentKeySpecRefusals(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		self := newAgentKeyDbFixture(t, ctx, agentKeyDbTestCaps())
+		for key := range refusals {
+			// the admin sweep covers the routes that answer in their own shape
+			if agentKeyRefusalOwnShapeRoutes[key] {
+				continue
+			}
+			method, pattern, _ := strings.Cut(key, " ")
+			path := strings.ReplaceAll(pattern, "([^/]+)", server.NewId().String())
+			var body any
+			if method != http.MethodGet {
+				body = map[string]any{}
+			}
+			w := self.serve(method, path, self.agent(), body)
+			if w.Code != http.StatusForbidden || strings.TrimSpace(w.Body.String()) != session.AgentKeyRouteRefusedMessage {
+				t.Errorf("%s: an agent key is answered %d %q, want 403 %q", key, w.Code, w.Body.String(), session.AgentKeyRouteRefusedMessage)
+			}
+		}
+	})
+}

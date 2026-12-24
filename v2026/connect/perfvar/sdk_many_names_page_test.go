@@ -1,0 +1,348 @@
+package perfvar
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"io"
+	"net"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	clientconnect "github.com/urnetwork/connect/v2026"
+	"github.com/urnetwork/server/v2026"
+	"golang.org/x/net/dns/dnsmessage"
+)
+
+// A page as a browser opens it: the document's name, its connection and its
+// first byte, then the page's other names, each resolved and then fetched from.
+type manyNamesPage struct {
+	label     string
+	nameCount int
+}
+
+type manyNamesPageResult struct {
+	// from the tap to the document's first byte, and its parts
+	firstByte time.Duration
+	lookup    time.Duration
+	connect   time.Duration
+	secure    time.Duration
+	request   time.Duration
+	// how long each of the other names took to resolve, sorted, and each of its
+	// questions: A, AAAA and HTTPS
+	nameTimes     []time.Duration
+	questionTimes [3][]time.Duration
+	// questions that had no answer within a second and were asked again
+	askedAgainCount int
+	// names and files that never came
+	unansweredCount int
+	unfetchedCount  int
+	// from the tap until every name and file was there
+	loaded time.Duration
+}
+
+const (
+	// how many of a page's names a browser resolves and fetches from at once
+	manyNamesPageOpenCount = 64
+	// the file that a page loads from each of its names
+	manyNamesPageFileByteCount = 8 * 1024
+	// a page that has not loaded by then is given up
+	manyNamesPagePatience = 60 * time.Second
+	// The link's round trip, and what a page may take on it.
+	//
+	// The document needs four: its name, the connection, the TLS handshake and
+	// the request. Six leave a busy host half as much again. The eight names of
+	// an ordinary page took two, and up to six after a large page, when the
+	// resolver's connection still has the small window that page left it. Neither
+	// bound has room for the retry of a question or a connection, a second each.
+	manyNamesPageRoundTripTime    = 100 * time.Millisecond
+	manyNamesPageStartTime        = 6 * manyNamesPageRoundTripTime
+	manyNamesPageOrdinaryNameTime = 8 * manyNamesPageRoundTripTime
+	// A page of 250 names, 64 open at a time, asks 192 questions at once, nine
+	// round trips of 22, and opens 250 connections at the device's 128 a
+	// second, so some wait for their retry of a second. Its names took up to
+	// 1.8 s and the page 5.7 to 6.1 s. While the tunnel's resolver ran 12
+	// requests and each question took a token of the connections' rate, they
+	// took up to 7.1 s and the page 9.3 to 10.0 s.
+	manyNamesPageNameTime = 4 * time.Second
+	manyNamesPageLoadTime = 8 * time.Second
+	manyNamesPageHost     = "page.example"
+	manyNamesPageAddress  = "203.0.113.10:443"
+)
+
+// Asks one question as a stub resolver does: again after 1, 2, 4 and 8 seconds.
+// Returns how long the answer took and how often the question was asked, zero
+// for one that was never answered.
+func askManyNamesPageQuestion(ctx context.Context, tun *clientconnect.Tun, name string, qType dnsmessage.Type, id uint16) (time.Duration, int, error) {
+	startTime := time.Now()
+	parsedName, err := dnsmessage.NewName(name)
+	if err != nil {
+		return 0, 0, err
+	}
+	builder := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: id, RecursionDesired: true})
+	if err := builder.StartQuestions(); err != nil {
+		return 0, 0, err
+	}
+	if err := builder.Question(dnsmessage.Question{Name: parsedName, Type: qType, Class: dnsmessage.ClassINET}); err != nil {
+		return 0, 0, err
+	}
+	query, err := builder.Finish()
+	if err != nil {
+		return 0, 0, err
+	}
+	connection, err := tun.DialContext(ctx, "udp", net.JoinHostPort(clientconnect.DefaultDnsUpgradeMaskAddress, "53"))
+	if err != nil {
+		return 0, 0, err
+	}
+	defer connection.Close()
+	stop := context.AfterFunc(ctx, func() { connection.Close() })
+	defer stop()
+	response := make([]byte, 2048)
+	askCount := 0
+	for wait := time.Second; wait <= 8*time.Second; wait *= 2 {
+		askCount += 1
+		if _, err := connection.Write(query); err != nil {
+			return 0, 0, err
+		}
+		if err := connection.SetReadDeadline(time.Now().Add(wait)); err != nil {
+			return 0, 0, err
+		}
+		if n, err := connection.Read(response); err == nil && 12 <= n {
+			return time.Since(startTime), askCount, nil
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return time.Since(startTime), 0, nil
+}
+
+// Fetches one file over a connection of its own, and times its parts.
+func fetchManyNamesPageFile(ctx context.Context, tun *clientconnect.Tun, clientTls *tls.Config) (connect time.Duration, secure time.Duration, request time.Duration, err error) {
+	connectStartTime := time.Now()
+	raw, err := tun.DialContext(ctx, "tcp", manyNamesPageAddress)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	defer raw.Close()
+	stop := context.AfterFunc(ctx, func() { raw.Close() })
+	defer stop()
+	connect = time.Since(connectStartTime)
+	secureStartTime := time.Now()
+	connection := tls.Client(raw, clientTls)
+	if err := connection.HandshakeContext(ctx); err != nil {
+		return 0, 0, 0, err
+	}
+	secure = time.Since(secureStartTime)
+	requestStartTime := time.Now()
+	if _, err := connection.Write([]byte("GET")); err != nil {
+		return 0, 0, 0, err
+	}
+	file := make([]byte, manyNamesPageFileByteCount)
+	if _, err := io.ReadFull(connection, file[:1]); err != nil {
+		return 0, 0, 0, err
+	}
+	request = time.Since(requestStartTime)
+	_, err = io.ReadFull(connection, file[1:])
+	return connect, secure, request, err
+}
+
+// Opens a page, and returns when it has loaded or been given up.
+func openManyNamesPage(ctx context.Context, tun *clientconnect.Tun, clientTls *tls.Config, page manyNamesPage, pageIndex int) (*manyNamesPageResult, error) {
+	pageCtx, cancel := context.WithTimeout(ctx, manyNamesPagePatience)
+	defer cancel()
+	result := &manyNamesPageResult{}
+	tapTime := time.Now()
+	lookup, askCount, err := askManyNamesPageQuestion(pageCtx, tun, fmt.Sprintf("document-%02d.page.example.", pageIndex), dnsmessage.TypeA, uint16(1+pageIndex))
+	if err != nil {
+		return nil, err
+	}
+	if askCount == 0 {
+		return nil, fmt.Errorf("the document's name was not answered in %v", lookup)
+	}
+	if 1 < askCount {
+		result.askedAgainCount += 1
+	}
+	result.lookup = lookup
+	result.connect, result.secure, result.request, err = fetchManyNamesPageFile(pageCtx, tun, clientTls)
+	if err != nil {
+		return nil, fmt.Errorf("the document did not come: %w", err)
+	}
+	result.firstByte = result.lookup + result.connect + result.secure + result.request
+
+	var stateLock sync.Mutex
+	open := make(chan struct{}, manyNamesPageOpenCount)
+	var names sync.WaitGroup
+	for nameIndex := range page.nameCount {
+		open <- struct{}{}
+		names.Add(1)
+		go func() {
+			defer names.Done()
+			defer func() { <-open }()
+			name := fmt.Sprintf("part-%02d-%03d.page.example.", pageIndex, nameIndex)
+			nameStartTime := time.Now()
+			var questions sync.WaitGroup
+			for typeIndex, qType := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA, dnsmessage.Type(65)} {
+				questions.Add(1)
+				go func() {
+					defer questions.Done()
+					questionTime, askCount, err := askManyNamesPageQuestion(pageCtx, tun, name, qType, uint16(1000+3*nameIndex+typeIndex))
+					stateLock.Lock()
+					defer stateLock.Unlock()
+					if err != nil || askCount == 0 {
+						result.unansweredCount += 1
+					} else {
+						result.askedAgainCount += askCount - 1
+						result.questionTimes[typeIndex] = append(result.questionTimes[typeIndex], questionTime)
+					}
+				}()
+			}
+			questions.Wait()
+			nameTime := time.Since(nameStartTime)
+			_, _, _, err := fetchManyNamesPageFile(pageCtx, tun, clientTls)
+			stateLock.Lock()
+			defer stateLock.Unlock()
+			result.nameTimes = append(result.nameTimes, nameTime)
+			if err != nil {
+				result.unfetchedCount += 1
+			}
+		}()
+	}
+	names.Wait()
+	result.loaded = time.Since(tapTime)
+	slices.Sort(result.nameTimes)
+	for typeIndex := range result.questionTimes {
+		slices.Sort(result.questionTimes[typeIndex])
+	}
+	return result, nil
+}
+
+// The document's and the files' origin: a small file for each request.
+func serveManyNamesPageFiles(listener net.Listener, serverTls *tls.Config) {
+	file := make([]byte, manyNamesPageFileByteCount)
+	for {
+		connection, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer connection.Close()
+			secure := tls.Server(connection, serverTls)
+			request := make([]byte, 64)
+			if _, err := secure.Read(request); err != nil {
+				return
+			}
+			if _, err := secure.Write(file); err != nil {
+				return
+			}
+			// until the reader has it all and closes
+			_, _ = secure.Read(request)
+		}()
+	}
+}
+
+// A page of 250 names, as a large news page has, on a device of 32 MiB, three
+// times, with ordinary pages before, right after and between. A page's start is
+// what its user waits for: the document's first byte and the answers of its
+// names. The device's bounds for DNS questions, their requests and new
+// connections all meet in the large page. What the test holds: every name is
+// answered and every file comes; every page starts within the round trips it
+// needs, also the large one and the one right after it; an ordinary page asks no
+// question twice; and the large page's names and files come within their times.
+//
+// The deterministic tests of the causes are connect's
+// TestDnsPageOfManyNamesIsAnsweredWithoutARetry and
+// TestMemoryTargetConcurrentReclaimsGiveWayOnce, and the sdk's
+// TestDeviceLocalFlowOpenerLeavesDnsQuestionsToTheUpgradeMux.
+func TestFullTunH1Sdk32PagesAroundAPageWithManyNames(t *testing.T) {
+	if testing.Short() {
+		t.Skip("full native page fixture requires TestEnv services")
+	}
+	pages := []manyNamesPage{
+		{label: "ordinary", nameCount: 8},
+		{label: "ordinary", nameCount: 8},
+		{label: "ordinary", nameCount: 8},
+	}
+	for range 3 {
+		pages = append(pages,
+			manyNamesPage{label: "many names", nameCount: 250},
+			manyNamesPage{label: "right after", nameCount: 8},
+			manyNamesPage{label: "ordinary", nameCount: 8},
+		)
+	}
+	profile := initialNetworkProfiles(7919)["clean-lan"]
+	profile.Name = "many-names-access"
+	profile.Forward = newLinkProfile(50_000_000, manyNamesPageRoundTripTime*2/5, 0, 0, 20*time.Millisecond)
+	profile.Reverse = profile.Forward
+	providerProfile := initialNetworkProfiles(7927)["clean-lan"]
+	providerProfile.Forward = newLinkProfile(200_000_000, manyNamesPageRoundTripTime/10, 0, 0, 20*time.Millisecond)
+	providerProfile.Reverse = providerProfile.Forward
+	environment := &server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}
+	environment.Run(t, func(t testing.TB) {
+		fixture, err := newSyntheticFastNativeFixture(t, 32*1024*1024, profile, providerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := fixture.close(); err != nil {
+				t.Error(err)
+			}
+		}()
+		serverTls, clientTls, err := syntheticFastOwnedDohTls([]net.IP{net.IPv4(203, 0, 113, 10)}, []string{manyNamesPageHost})
+		if err != nil {
+			t.Fatal(err)
+		}
+		serverTls, clientTls = serverTls.Clone(), clientTls.Clone()
+		serverTls.NextProtos, clientTls.NextProtos = nil, nil
+		clientTls.ServerName = manyNamesPageHost
+		listener, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		go serveManyNamesPageFiles(listener, serverTls)
+		fixture.stateLock.Lock()
+		fixture.originPorts[0] = listener.Addr().(*net.TCPAddr).Port
+		fixture.stateLock.Unlock()
+		fixture.ownedDoh.servePages(manyNamesPageHost+".", [4]byte{203, 0, 113, 10})
+		select {
+		case <-fixture.ownedDoh.answered:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the tunnel's resolver answered nothing in 30 s")
+		}
+		for pageIndex, page := range pages {
+			result, err := openManyNamesPage(fixture.ctx, fixture.appTun, clientTls, page, pageIndex)
+			if err != nil {
+				t.Errorf("page %d (%s): %v", pageIndex, page.label, err)
+				continue
+			}
+			usage := fixture.device.MemoryUsed()
+			for typeIndex, times := range result.questionTimes {
+				if 0 < len(times) {
+					t.Logf("page %2d %-11s type %d: min %d median %d max %d ms", pageIndex, page.label, typeIndex, times[0].Milliseconds(), times[len(times)/2].Milliseconds(), times[len(times)-1].Milliseconds())
+				}
+			}
+			t.Logf("page %2d %-11s first byte %5d ms (lookup %d connect %d tls %d request %d), names %3d median %5d p90 %5d max %5d ms, asked again %d, unanswered %d, unfetched %d, loaded %5d ms, root %d of %d KiB",
+				pageIndex, page.label, result.firstByte.Milliseconds(), result.lookup.Milliseconds(), result.connect.Milliseconds(), result.secure.Milliseconds(), result.request.Milliseconds(),
+				len(result.nameTimes), result.nameTimes[len(result.nameTimes)/2].Milliseconds(), result.nameTimes[len(result.nameTimes)*9/10].Milliseconds(), result.nameTimes[len(result.nameTimes)-1].Milliseconds(),
+				result.askedAgainCount, result.unansweredCount, result.unfetchedCount, result.loaded.Milliseconds(),
+				usage.TransferRootUsedByteCount/1024, usage.TransferRootBudgetByteCount/1024)
+			slowestNameTime := result.nameTimes[len(result.nameTimes)-1]
+			if 0 < result.unansweredCount || 0 < result.unfetchedCount {
+				t.Errorf("page %d (%s): %d questions had no answer and %d files did not come", pageIndex, page.label, result.unansweredCount, result.unfetchedCount)
+			}
+			if manyNamesPageStartTime < result.firstByte {
+				t.Errorf("page %d (%s): the document's first byte took %v, want %v at most", pageIndex, page.label, result.firstByte, manyNamesPageStartTime)
+			}
+			if page.nameCount <= manyNamesPageOpenCount {
+				if 0 < result.askedAgainCount || manyNamesPageOrdinaryNameTime < slowestNameTime {
+					t.Errorf("page %d (%s): the slowest of %d names took %v and %d questions were asked again, want %v at most and none", pageIndex, page.label, page.nameCount, slowestNameTime, result.askedAgainCount, manyNamesPageOrdinaryNameTime)
+				}
+			} else if manyNamesPageNameTime < slowestNameTime || manyNamesPageLoadTime < result.loaded {
+				t.Errorf("page %d (%s): the slowest of %d names took %v and the page %v, want %v and %v at most", pageIndex, page.label, page.nameCount, slowestNameTime, result.loaded, manyNamesPageNameTime, manyNamesPageLoadTime)
+			}
+		}
+	})
+}
