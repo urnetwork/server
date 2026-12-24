@@ -111,9 +111,8 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			})
 			native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 		}
-		moves := func(native *userVariantNative, what string) {
+		finishes := func(native *userVariantNative, what string) {
 			t.Helper()
-			awaitFeatOffer(ctx, t, native, what, "the newest pending")
 			// a store takes back what it gave away once it has deleted its own copy: until then the move pauses and says
 			// so, and she starts it again
 			freesCtx, cancel := context.WithTimeout(ctx, featMoveFreesTimeout)
@@ -131,9 +130,14 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 				t.Fatalf("%s: %v\n%s", what, err, native.recentLog())
 			}
 		}
+		moves := func(native *userVariantNative, what string) {
+			t.Helper()
+			awaitFeatOffer(ctx, t, native, what, "the newest pending")
+			finishes(native, what)
+		}
 
 		// the store is at another computer: the laptop took it, or a plan did and the NAS got it home again
-		holder := laptop
+		holder, stopped := laptop, uint64(0)
 		if hosted {
 			holder = nas
 			restart := func(mode sidecar.StorageMode) {
@@ -152,6 +156,7 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			awaitFeatFollowed(ctx, t, journey, laptop, clone.head(ctx, t))
 			write("Go on in the hosted store")
 			endFeatPlan(ctx, t, world.Network.NetworkId)
+			stopped = world.HostedTip(ctx, t)
 			restart(sidecar.StorageModeNetwork)
 			moves(nas, "the hosted store's move home")
 		} else {
@@ -224,9 +229,7 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			review.End()
 			nas.Start(ctx, t)
 			run.AddFaults(1)
-			if words := moveFeatNativeWhole(ctx, t, nas); !strings.Contains(words, "done: ") {
-				t.Fatalf("the storage's move back to the NAS ended with %q\n%s\n%s", words, nas.recentLog(), laptop.recentLog())
-			}
+			finishes(nas, "the storage's move back to the NAS")
 		} else if words := review.Finish(); !strings.Contains(words, "done: ") {
 			t.Fatalf("the NAS keeping its storage ended with %q\n%s", words, nas.recentLog())
 		}
@@ -312,7 +315,11 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			// unpaired until both sides say so, as any two of her devices
 			pairUserHome(ctx, t, nas, world.Phone)
 		}
-		(&home3Store{world: world, run: run, laptop: laptop, repoId: journey.repoId}).serversHoldNothing(ctx, t)
+		if !hosted {
+			photos.serversHoldNothing(ctx, t)
+		} else if tip := world.HostedTip(ctx, t); tip != stopped {
+			t.Errorf("api's log went on from %d to %d after the store went home", stopped, tip)
+		}
 		privacy.Check(ctx, t)
 		run.Complete()
 	})
