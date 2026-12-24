@@ -208,7 +208,7 @@ func runUserStart5Hosted(t *testing.T, run *userVariantRun) {
 			t.Fatal("the vault's note is not the one her laptop signed")
 		}
 		message := readUserStart5Message(t, phone.app, awaitUserDecMessage(ctx, t, phone.app, "inbox", subject).Id)
-		if message.Subject != subject || strings.TrimSpace(message.Text) != body || message.Trust != sidecar.MailTrustUntrusted {
+		if message.Subject != subject || strings.TrimSpace(message.Text) != body || message.Trust != string(sidecar.MailTrustUntrusted) {
 			t.Fatal("the mailbox's message is not the one that was delivered")
 		}
 		letter.readBack(ctx, t, core)
