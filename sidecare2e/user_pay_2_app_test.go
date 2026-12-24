@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/core"
@@ -24,7 +25,6 @@ import (
 	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/handler"
 	computemodel "github.com/urnetwork/sidecar/model"
-	operator "github.com/urnetwork/operator-core"
 )
 
 // The code api refuses the money call read made, "" where it answered: in the answer of a view and a redemption, in the
