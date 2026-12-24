@@ -556,11 +556,9 @@ func GetContractHorizonControl(ctx context.Context, settings *ContractHorizonSet
 // Sets control fields, keeping the others. For operator tools and tests.
 // ctx must carry a deadline.
 //
-// A horizon lengthened by more than transferAuditRollupReaperMargin takes effect
-// for the transfer rollup too early: a chain that is behind the reaper's floor in
-// the days after such a step can write a day of which the reaper already deleted
-// a part (TransferAuditRollupResumeDay). Lengthen it in steps of at most the
-// margin, each as many days after the last, or while the rollup is up to date.
+// Lengthen the horizon in steps of at most transferAuditRollupReaperMargin, each
+// as many days after the last, or while the transfer rollup is up to date
+// (TransferAuditRollupResumeDay).
 func SetContractHorizonControl(ctx context.Context, fields map[string]string) error {
 	if len(fields) == 0 {
 		return nil

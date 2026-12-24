@@ -11,7 +11,8 @@ import (
 
 // Both forms of the shared rule give the same count, for a size the statement
 // holds and for one it reads by the contract's key: with no close, one of zero,
-// below, at and above the contract's size, and the largest a close can hold.
+// below, at and above the contract's size, and the largest a close can hold. A
+// close whose contract is gone counts nothing.
 func TestContractCountedByteCountFormsAgree(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -64,6 +65,11 @@ func TestContractCountedByteCountFormsAgree(t *testing.T) {
 						t.Fatalf("%d received of a contract of %d counts %d and %d in SQL, want %d", received, capacity, held, read, want)
 					}
 				}
+			}
+			var gone ByteCount
+			server.Raise(tx.QueryRow(ctx, `SELECT `+contractCountedByteCountSql("400::bigint", contractSizeSql("$1")), server.NewId()).Scan(&gone))
+			if gone != 0 {
+				t.Fatalf("a close without its contract counts %d, want 0", gone)
 			}
 		})
 	})

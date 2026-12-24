@@ -12,8 +12,7 @@ import (
 
 // The rollup task writes a day it never wrote although the chain fell behind the
 // reaper's floor, while the reaper's horizon still leaves the day's contracts
-// whole. Before, the chain resumed at the floor, and a day whose runs had failed
-// until then stayed without a row for good.
+// whole.
 func TestTransferAuditRollupTaskWritesALateDay(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0

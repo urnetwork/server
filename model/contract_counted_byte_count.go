@@ -5,9 +5,7 @@
 // never closed counts nothing. Billing and payouts keep their own rule
 // (contractCompletedUsage, contractSettlementReportAmounts).
 //
-// A day's or an hour's row keeps what it was written with. So a contract whose
-// dispute is resolved after its day was last written counts in that day and
-// again in the day of its resolution, and once in the clock.
+// A day's or an hour's row keeps what it was written with.
 //
 // The rule comes in two forms, for counts a caller holds and for the rows a
 // statement reads, which TestContractCountedByteCountFormsAgree keeps equal.
@@ -24,9 +22,10 @@ func contractCountedByteCount(capacity ByteCount, received ByteCount) ByteCount 
 }
 
 // The bytes a contract counts, from SQL expressions for its receiver's close
-// and its size. The size is read only for a close with bytes. 0 without a close.
+// and its size. The size is read only for a close with bytes. 0 without a close
+// and without a size.
 func contractCountedByteCountSql(received string, capacity string) string {
-	return fmt.Sprintf(`CASE WHEN 0 < %[1]s THEN GREATEST(0, LEAST(%[1]s, %[2]s)) ELSE 0 END`, received, capacity)
+	return fmt.Sprintf(`CASE WHEN 0 < %[1]s THEN GREATEST(0, LEAST(%[1]s, COALESCE(%[2]s, 0))) ELSE 0 END`, received, capacity)
 }
 
 // The size of the contract whose id is the SQL expression contractId, one read

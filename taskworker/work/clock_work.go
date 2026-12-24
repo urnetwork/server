@@ -19,15 +19,16 @@ import (
 const backfillClockChunkCount = 100
 
 type BackfillClockArgs struct {
-	// The walk of an earlier run that did not finish.
-	Progress *model.ClockBackfill `json:"progress,omitempty"`
+	// The walk of an earlier run that did not finish. Named by the rule its bytes
+	// were summed by, as RollupTransferAuditEventsArgs.Day is.
+	Progress *model.ClockBackfill `json:"counted_progress,omitempty"`
 }
 
 type BackfillClockResult struct {
 	// Set once the walk completes and the clock is reconciled.
 	TotalTransferByteCount string `json:"total_transfer_byte_count"`
 	// The walk to continue when this run did not finish it.
-	Progress *model.ClockBackfill `json:"progress,omitempty"`
+	Progress *model.ClockBackfill `json:"counted_progress,omitempty"`
 }
 
 func ScheduleBackfillClock(
@@ -101,7 +102,8 @@ func BackfillClockPost(
 	clientSession *session.ClientSession,
 	tx server.PgTx,
 ) error {
-	if backfillClockResult.Progress != nil {
+	// an unfinished run without a walk this build reads starts over
+	if backfillClockResult.TotalTransferByteCount == "" {
 		scheduleBackfillClock(clientSession, tx, &BackfillClockArgs{Progress: backfillClockResult.Progress}, server.NowUtc())
 	}
 	return nil

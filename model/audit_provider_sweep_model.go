@@ -1119,10 +1119,8 @@ func transferAuditRollupFirstDayAt(now time.Time, horizon time.Duration) time.Ti
 // loses no day until the reaper is about to reach it. An unreadable control
 // leaves the floor.
 //
-// The horizon is the control's of now, which says nothing of a shorter one the
-// reaper ran at before. transferAuditRollupReaperMargin covers a control that was
-// lengthened by up to that margin; for a longer step see
-// SetContractHorizonControl.
+// The horizon is the control's of now. transferAuditRollupReaperMargin covers a
+// control that was lengthened by up to that margin (SetContractHorizonControl).
 func TransferAuditRollupResumeDay(ctx context.Context, minTime time.Time, now time.Time) time.Time {
 	firstDay := TransferAuditRollupFirstDay(now)
 	day := startOfUtcDay(minTime)

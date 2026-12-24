@@ -23,7 +23,7 @@ type contractTotalTestRow struct {
 }
 
 // Contracts with an outcome, canceled and with none yet: closes below, at and
-// above the contract's size, up to the bound of the column, and one its receiver
+// above the contract's size and one its receiver
 // never closed.
 func contractTotalTestRows() []contractTotalTestRow {
 	const largest = ByteCount(math.MaxInt64)
@@ -82,8 +82,7 @@ func insertContractTotalTestRows(ctx context.Context, rows []contractTotalTestRo
 	return
 }
 
-// The day's rollup and the clock's backfill count each contract at most its size,
-// so both complete within the range of their sums.
+// The day's rollup and the clock's backfill count each contract at most its size.
 func TestDayAndClockTotalsCountAContractAtMostItsSize(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0

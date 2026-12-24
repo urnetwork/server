@@ -168,8 +168,11 @@ type RollupTransferAuditEventsArgs struct {
 	// Carry the first deferred lower bound across backup delays so a day cannot
 	// age out of the ordinary three-day refresh window without being rolled up.
 	MinTime *time.Time `json:"min_time,omitempty"`
-	// The partial sum of the day at MinTime when an earlier run did not finish it.
-	Day *model.TransferCloseByteSum `json:"day,omitempty"`
+	// The partial sum of the day at MinTime when an earlier run did not finish
+	// it. Its name says which rule its bytes were summed by
+	// (model/contract_counted_byte_count.go): a build reads only sums of its own
+	// rule, and starts the day of any other over.
+	Day *model.TransferCloseByteSum `json:"counted_day,omitempty"`
 }
 
 type RollupTransferAuditEventsResult struct {
@@ -178,7 +181,7 @@ type RollupTransferAuditEventsResult struct {
 	// Earliest remaining day after a backup deferral or bounded catch-up batch.
 	MinTime *time.Time `json:"min_time,omitempty"`
 	// The partial sum of the day at MinTime, resumed by the continuation.
-	Day *model.TransferCloseByteSum `json:"day,omitempty"`
+	Day *model.TransferCloseByteSum `json:"counted_day,omitempty"`
 }
 
 const transferAuditBackupRetry = 30 * time.Minute
