@@ -95,7 +95,7 @@ const (
 func TestE2eUserHuman1(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-1")
 	t.Cleanup(func() { stock.report(t) })
-	runUserHumanRoom(t, "dana-human1", func(ctx context.Context, t testing.TB, dana *userHumanRoom) {
+	runUserHumanRoom(t, "HUMAN-1", "dana-human1", func(ctx context.Context, t testing.TB, dana *userHumanRoom) {
 		const password, note = "synthetic-registry-word-63", "Ask Dana about the image tags.\n"
 		dana.docker(t, password)
 		notes, err := json.Marshal(map[string]string{"path": "notes.txt", "content": note})
@@ -174,7 +174,7 @@ func TestE2eUserHuman1(t *testing.T) {
 func TestE2eUserHuman2(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-2")
 	t.Cleanup(func() { stock.report(t) })
-	runUserHumanRoom(t, "dana-human2", func(ctx context.Context, t testing.TB, dana *userHumanRoom) {
+	runUserHumanRoom(t, "HUMAN-2", "dana-human2", func(ctx context.Context, t testing.TB, dana *userHumanRoom) {
 		const token = "synthetic-copper-token-3817"
 		dana.values["the registry token"] = token
 		dana.values["the registry token's base64"] = base64.StdEncoding.EncodeToString([]byte(token))
@@ -242,7 +242,7 @@ func TestE2eUserHuman3(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-3")
 	t.Cleanup(func() { stock.report(t) })
 	const task = "Push my image to the registry"
-	runUserHumanRoom(t, "sam-human3", func(ctx context.Context, t testing.TB, sam *userHumanRoom) {
+	runUserHumanRoom(t, "HUMAN-3", "sam-human3", func(ctx context.Context, t testing.TB, sam *userHumanRoom) {
 		const token, push = "synthetic-push-token-2094", "docker push registry.example/demo:1 < ⟦ask:token:Push token⟧"
 		sam.docker(t, "synthetic-unused-word")
 		sam.values["the push token"] = token
@@ -329,7 +329,7 @@ func TestE2eUserHuman3(t *testing.T) {
 func TestE2eUserHuman4(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-4")
 	t.Cleanup(func() { stock.report(t) })
-	runUserHumanRoom(t, "dana-human4", func(ctx context.Context, t testing.TB, dana *userHumanRoom) {
+	runUserHumanRoom(t, "HUMAN-4", "dana-human4", func(ctx context.Context, t testing.TB, dana *userHumanRoom) {
 		const password = "synthetic-registry-word-4471"
 		dana.docker(t, password)
 		const asked = "docker login registry.example --username dana --password-stdin < ⟦ask:password:registry⟧"
@@ -456,11 +456,11 @@ done
 func TestE2eUserHuman10Enclave(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-10")
 	t.Cleanup(func() { stock.report(t) })
-	runUserHumanRoom(t, "dana-human10", func(ctx context.Context, t testing.TB, dana *userHumanRoom) {
+	runUserHumanRoom(t, "HUMAN-10", "dana-human10", func(ctx context.Context, t testing.TB, dana *userHumanRoom) {
 		const command = "ship-image ⟦ask:password:Registry⟧ ⟦ask:token:Push token⟧ ⟦ask:code:One-time code⟧ ⟦ask:text:Release name⟧"
 		privacy, typed := dana.dana.privacy, map[string]string{}
 		for label, kind := range map[string]string{"Registry": "password", "Push token": "token", "One-time code": "code", "Release name": "text"} {
-			typed[label] = privacy.CanaryText("typed " + kind)
+			typed[label] = dana.dana.typed("typed " + kind)
 			userHumanSeek(t, privacy, label, typed[label])
 		}
 		dana.program(t, "ship-image", userHumanRelease)

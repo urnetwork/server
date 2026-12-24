@@ -47,6 +47,9 @@ type life5SiteSettings struct {
 	ListPageCount int
 	// How long the close waits past the hardware and api steps, §19.10's 30 days and a day.
 	ReseedWindow time.Duration
+	// What the devices' keys of a re-seeded group may take over a lost ask's minute and a holder's jitter: the asks'
+	// own time on a busy computer.
+	KeyMargin time.Duration
 }
 
 func defaultLife5SiteSettings() *life5SiteSettings {
@@ -54,6 +57,7 @@ func defaultLife5SiteSettings() *life5SiteSettings {
 		Timeout:       9 * time.Minute,
 		ListPageCount: 1000,
 		ReseedWindow:  31 * 24 * time.Hour,
+		KeyMargin:     30 * time.Second,
 	}
 }
 
@@ -849,6 +853,7 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 		if result.Resumed.GetVersion() != before.GetVersion()+1 {
 			t.Fatalf("the log goes on at %d, want %d", result.Resumed.GetVersion(), before.GetVersion()+1)
 		}
+		reseeded := time.Now()
 		// The others need the new groups' keys from Sam's laptop first. An ask that reaches gkm before it has read the
 		// log that just came back is lost, and goes again a minute later (LateAskInterval).
 		func() {
@@ -867,11 +872,16 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 					t.Fatalf("%s's key of the plan's new group: %v", device.Name, err)
 				}
 			}
-			asked := time.Now()
 			awaitPassiveVaultWithinT3(t, followCtx, keySettings.GenerationTimeout, "the phone's key of the plan's new group", func(context.Context) (bool, error) {
 				return phone.app.Core().GkmHeldKey(planRepoId, 3) != nil, nil
 			})
-			t.Logf("the phone held the plan's new key %s after its peers", time.Since(asked).Round(time.Second))
+			// one ask of a device's may be lost, never two: the next is on time and a holder answers it within its jitter
+			gkm := sidecar.DefaultGkmSettings()
+			took, most := time.Since(reseeded).Round(time.Second), gkm.LateAskInterval+gkm.LateDeliverJitter+siteSettings.KeyMargin
+			t.Logf("every device held the plan's new key %s after the re-seed", took)
+			if most < took {
+				t.Errorf("the last device held the plan's new key %s after the re-seed, not within %s", took, most)
+			}
 		}()
 		if err := team.Sync(ctx, result.Resumed.GetVersion()); err != nil {
 			t.Fatal(err)

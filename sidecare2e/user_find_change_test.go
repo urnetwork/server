@@ -37,6 +37,10 @@ const (
 	userFindLogPath    = "logs/build.log"
 	userFindSheetPath  = "notes/sheet.txt"
 	userFindCodePath   = "schedule.txt"
+	// two files that hold words no other does, and of whose pushes the index takes only the second
+	userFindTide        = "tide table"
+	userFindLeftOutPath = "notes/harbor.md"
+	userFindTakenPath   = "notes/pier.md"
 	// how many files hold none of the words a search looks for
 	userFindGuideCount = 12
 )
@@ -92,6 +96,7 @@ func runUserFind4Unindexed(t *testing.T, run *userVariantRun) {
 		journey.docs.write(ctx, t, userFindLaunchPath, "The "+userFindLaunch+journey.planTail)
 		journey.changeLargeAndBinary(ctx, t)
 		journey.searchGitIndexed(ctx, t)
+		journey.searchLeftOut(ctx, t)
 		journey.searchUnindexed(ctx, t)
 		journey.finishChanges(ctx, t, closing, "docs", "code")
 		run.Complete()
@@ -475,6 +480,8 @@ func (self *userFind4Journey) searchWithoutHolder(ctx context.Context, t testing
 	self.awaitSearchedAgain(ctx, t)
 	want := userFindRipgrep(ctx, t, docs.checkout(ctx, t), docs.url, "-n", userFindLaunch)
 	self.Nas.Stop()
+	// both calls go out in one turn, and the search does not wait for what rg learns of the store
+	self.phone.awaitStoreAway(ctx, t)
 	shown := self.phone.ask(ctx, t, userFindRg("-n", userFindLaunch, docs.url), docs.searchCall(userFindLaunch))
 	text, notices := userFindRgText(shown[0])
 	if text != want || len(notices) != 1 || !strings.HasSuffix(notices[0], ": this device can't reach its store.") {
@@ -602,6 +609,43 @@ func (self *userFind4Journey) withDryRuns(ctx context.Context, t testing.TB, act
 	close(done)
 	if err := <-finished; err != nil {
 		t.Fatalf("run the dry runs: %v", err)
+	}
+}
+
+// The last Hold, for a push that brings nothing for the index, as a writer that must merge first leaves one: rg prints its
+// line at once, and each device's search says that one change is not yet searchable. It still says so once its index's
+// round has passed the push, which it has when it finds the next one.
+func (self *userFind4Journey) searchLeftOut(ctx context.Context, t testing.TB) {
+	t.Helper()
+	docs := self.docs
+	evs := self.desk.core.EvsClient()
+	evs.SetWritePlanHook(nil)
+	docs.write(ctx, t, userFindLeftOutPath, "The "+userFindTide+" hangs by the door.\n")
+	if err := self.desk.core.BindSearchWrites(evs); err != nil {
+		t.Fatal(err)
+	}
+	docs.write(ctx, t, userFindTakenPath, "A new "+userFindTide+" comes in spring.\n")
+	for _, agent := range []*userFindAgent{self.phone, self.desk} {
+		docs.searchOn(ctx, t, agent, nil, nil, []string{"-n", userFindTide})
+		if err := waitUserFind(ctx, t, func() error {
+			shown, uncovered, err := docs.appSearch(ctx, agent, userFindTide)
+			if err != nil {
+				return err
+			}
+			if uncovered == 0 || slices.Contains(shown, userFindLeftOutPath) {
+				t.Fatalf("the %s's search shows %q with %d changes to come, and the index lacks %s", agent.name, shown, uncovered, userFindLeftOutPath)
+			}
+			status := agent.app.GetSearch().GetStatus(docs.sdkId)
+			if !slices.Equal(shown, []string{userFindTakenPath}) || uncovered != 1 || status == nil || status.Uncovered != 1 {
+				return fmt.Errorf("it shows %q with %d changes to come, its status %+v", shown, uncovered, status)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("the %s's search past a push the index lacks: %v", agent.name, err)
+		}
+		if found := docs.searched(t, agent.ask(ctx, t, docs.searchCall(userFindTide))[0]); !slices.Equal(found.paths, []string{userFindTakenPath}) || found.uncovered != 1 {
+			t.Fatalf("the %s's agent finds %q with %d changes to come", agent.name, found.paths, found.uncovered)
+		}
 	}
 }
 

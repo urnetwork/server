@@ -9,6 +9,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -94,7 +95,14 @@ func userEnc7Container(t testing.TB) *userParContainer {
 // Runs one case at Sam's desk, with her Go repo cloned in her enclave.
 func withUserEnc7Desk(t *testing.T, run func(ctx context.Context, t testing.TB, sam *userEnc7Desk)) {
 	t.Helper()
-	args := &userParDeskArgs{Who: "sam", Variant: "default", Compute: true, Build: userEnc7Container(t), Device: func(settings *sidecar.SidecarSettings) {
+	closing := newUserParDeskClose(t, "ENC-7", "default", &userParDeskReads{
+		Once: "the paid models' script holds each turn to one request, and a turn left over fails the desk (withUserEnc7Desk)",
+		Money: "the paid models answer behind a seller at a scripted charge no ledger books, and each attempt's receipt must name the charge " +
+			"of its own calls (checkKept)",
+		Record: "Sam's laptop opens each signed attempt, its parent, its diff and what became of it (checkKept)",
+		Screen: "each step compares the desktop's row, the app's card and the terminal's output with what ran",
+	})
+	args := &userParDeskArgs{Who: "sam", Variant: "default", Close: closing, Compute: true, Build: userEnc7Container(t), Device: func(settings *sidecar.SidecarSettings) {
 		settings.Infer.ComputeServiceRetryCount, settings.Infer.ComputeServiceRetryAfterMaxDuration = 1, time.Millisecond
 		settings.Attest.FetchBaseUrls = nil
 	}}
@@ -137,6 +145,16 @@ func withUserEnc7Desk(t *testing.T, run func(ctx context.Context, t testing.TB, 
 		for _, finding := range sam.remote.serviceLog.Scan() {
 			t.Errorf("the broker's log holds %s", finding.Needle)
 		}
+		// the card's runs are agents of the program's, which the desk opened none of
+		lines := []string{}
+		for _, event := range sam.feed.shown() {
+			line, err := json.Marshal(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines = append(lines, string(line))
+		}
+		closing.Screens().Showed("enclave", "build1's app", strings.Join(lines, "\n"))
 	})
 }
 
@@ -771,6 +789,7 @@ func TestE2eUserEnc7Alone(t *testing.T) {
 			}
 		}
 		agent.finish(t)
+		sam.desk.outage(ctx, t, sam.repoId, "sum.go")
 
 		sam.reset(t)
 		strong := build.openSpec(ctx, t, &sidecar.HarnessAgentSpec{Name: "sam-strong", Model: userBot11Strong, Budget: budget()})

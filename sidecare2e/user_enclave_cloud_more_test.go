@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -30,19 +31,21 @@ import (
 // The route a member's device asks for a cloud VM's invite on.
 const userEnc5InvitePath = "/sidecar/cloud-invite"
 
-// Runs one of ENC-5's further cases in a world of its own.
-func runUserEnc5(t *testing.T, name string, story func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock), configure ...func(*WorldSettings)) {
+// Runs one of ENC-5's further cases in a world of its own, which story ends in the shared close.
+func runUserEnc5(t *testing.T, name string, story func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock, closing *caseClose), configure ...func(*WorldSettings)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	stock := readUserParStockOn(t, name, "fake-clouds")
-	defer stock.report(t)
+	// last of the cleanups, so that what the shared close finds withholds it
+	t.Cleanup(func() { stock.report(t) })
+	closing := newCaseClose(t, "ENC-5", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space := newUserSdkWorld(t, configure...)
+		world, space := newUserSdkWorld(t, append(configure, closing.join)...)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
-		story(ctx, t, world, space, stock)
+		story(ctx, t, world, space, stock, closing)
 		stock.completed = true
 	})
 }
@@ -50,7 +53,7 @@ func runUserEnc5(t *testing.T, name string, story func(ctx context.Context, t te
 // The app is killed at each step of a create. The id its first callback named finds the stack again: Resume watches a
 // create that still runs and goes on with one that stopped, only on the phone that began it, and one machine is made.
 func TestE2eUserEnc5Resume(t *testing.T) {
-	runUserEnc5(t, "ENC-5 resume", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock) {
+	runUserEnc5(t, "ENC-5 resume", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock, closing *caseClose) {
 		sam := newUserEnc5Sam(ctx, t, world, space, "sam-resume", false, nil)
 		sam.stock = stock
 		laptop := sam.openLaptop(ctx, t)
@@ -130,26 +133,30 @@ func TestE2eUserEnc5Resume(t *testing.T) {
 		phone.resume(create.stack).running(ctx, t)
 		userEnc5Await(ctx, t, "the VM sees that Sam admitted it", func() bool { return vm.device.Sidecar().Admitted() })
 
-		instances := []string{}
+		// what a create makes in a project, each once however often it was killed
+		kindCounts := map[string]int{}
 		for _, resource := range sam.gcp.Resources() {
-			if strings.HasPrefix(resource, "instance:") {
-				instances = append(instances, resource)
-			}
+			kind, _, _ := strings.Cut(resource, ":")
+			kindCounts[kind]++
 		}
-		if len(instances) != 1 || instances[0] != "instance:"+userEnc5Instance(stackId) {
-			t.Errorf("the killed and resumed create made %v", instances)
+		if want := map[string]int{
+			"service_account": 1, "account_binding": 1, "role": 3, "project_binding": 2, "pool": 1, "provider": 1,
+			"network": 1, "subnetwork": 1, "disk": 1, "instance": 1,
+		}; !maps.Equal(kindCounts, want) || !slices.Contains(sam.gcp.Resources(), "instance:"+userEnc5Instance(stackId)) {
+			t.Errorf("the killed and resumed create made %q", sam.gcp.Resources())
 		}
 		if listed := phone.inventory(ctx, t); len(listed) != 1 || listed[create.stack.String()] == nil {
 			t.Errorf("the phone lists %d machines after one create", len(listed))
 		}
 		sam.requirePrivate(t, phone, laptop)
+		sam.endCase(ctx, t, closing, laptop)
 	})
 }
 
 // The app is killed while the AWS console makes the stack, before Return to the app. The stack stands when the app is
 // back: resumed, the create finds it by the same name, takes the console's Return and makes no second one.
 func TestE2eUserEnc5ConsoleKill(t *testing.T) {
-	runUserEnc5(t, "ENC-5 console kill", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock) {
+	runUserEnc5(t, "ENC-5 console kill", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock, closing *caseClose) {
 		sam := newUserEnc5Sam(ctx, t, world, space, "sam-console", false, nil)
 		sam.stock = stock
 		phone := sam.openPhone(ctx, t, nil)
@@ -182,13 +189,14 @@ func TestE2eUserEnc5ConsoleKill(t *testing.T) {
 			t.Errorf("the console made %d stacks for one create", stacks)
 		}
 		sam.requirePrivate(t, phone)
+		sam.endCase(ctx, t, closing, phone)
 	})
 }
 
 // The first image is slow: its invite's fifteen minutes pass before the VM boots. The wizard writes the VM a new one,
 // and the VM joins by it.
 func TestE2eUserEnc5SlowBoot(t *testing.T) {
-	runUserEnc5(t, "ENC-5 slow boot", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock) {
+	runUserEnc5(t, "ENC-5 slow boot", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock, closing *caseClose) {
 		sam := newUserEnc5Sam(ctx, t, world, space, "sam-slow", false, nil)
 		sam.stock = stock
 		phone := sam.openPhone(ctx, t, nil)
@@ -209,6 +217,7 @@ func TestE2eUserEnc5SlowBoot(t *testing.T) {
 			t.Errorf("the slow machine is not the one that joined: %+v", resource)
 		}
 		sam.requirePrivate(t, phone)
+		sam.endCase(ctx, t, closing, phone)
 	})
 }
 
@@ -228,7 +237,7 @@ func userEnc5AwsActs(calls []*sidecartest.FakeAwsCall) []string {
 // writes the new invite and starts it again, by the key the phone keeps: Sam is asked for nothing, his console makes no
 // second stack, and the VM joins by the new invite.
 func TestE2eUserEnc5SlowBootAws(t *testing.T) {
-	runUserEnc5(t, "ENC-5 slow boot on AWS", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock) {
+	runUserEnc5(t, "ENC-5 slow boot on AWS", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock, closing *caseClose) {
 		sam := newUserEnc5Sam(ctx, t, world, space, "sam-slow-aws", false, nil)
 		sam.stock = stock
 		// EC2 answers stopping before it answers stopped
@@ -261,6 +270,7 @@ func TestE2eUserEnc5SlowBootAws(t *testing.T) {
 			t.Error("the new invite asked for Sam's console again")
 		}
 		sam.requirePrivate(t, phone)
+		sam.endCase(ctx, t, closing, phone)
 	})
 }
 
@@ -269,7 +279,7 @@ func TestE2eUserEnc5SlowBootAws(t *testing.T) {
 // were. The phone is lost and removed, its access at AWS goes with it, and the computer reads the machine and deletes it.
 // A computer whose release names no such template is refused before the browser opens.
 func TestE2eUserEnc5SignInHereAws(t *testing.T) {
-	runUserEnc5(t, "ENC-5 sign in here on AWS", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock) {
+	runUserEnc5(t, "ENC-5 sign in here on AWS", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock, closing *caseClose) {
 		const name = "sam-second-aws"
 		sam := newUserEnc5SamWith(ctx, t, world, space, name, 2, false, func(computer string, settings *sidecar.SidecarSettings) {
 			if computer == name+"-1" {
@@ -341,6 +351,7 @@ func TestE2eUserEnc5SignInHereAws(t *testing.T) {
 		}
 		machine.delete(ctx, t, laptop)
 		sam.requirePrivate(t, phone, laptop, tower)
+		sam.endCase(ctx, t, closing, laptop)
 	})
 }
 
@@ -348,7 +359,7 @@ func TestE2eUserEnc5SignInHereAws(t *testing.T) {
 // the machine and its disk cost, by the month. With no sign-in there is none and Google is not asked; while the catalog
 // has no price for the disk there is none either, rather than a part of one. The machine Sam then makes shows it.
 func TestE2eUserEnc5GooglePrice(t *testing.T) {
-	runUserEnc5(t, "ENC-5 google price", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock) {
+	runUserEnc5(t, "ENC-5 google price", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock, closing *caseClose) {
 		sam := newUserEnc5Sam(ctx, t, world, space, "sam-price", false, nil)
 		sam.stock = stock
 		laptop := sam.openLaptop(ctx, t)
@@ -408,6 +419,7 @@ func TestE2eUserEnc5GooglePrice(t *testing.T) {
 			t.Errorf("the machine Sam made at %d micro-USD a month shows %d", picked.MonthlyMicros, resource.MonthlyMicros)
 		}
 		sam.requirePrivate(t, phone, laptop)
+		sam.endCase(ctx, t, closing, laptop)
 	})
 }
 
@@ -467,7 +479,7 @@ func (self *userEnc5Sam) keyCount(ctx context.Context) int {
 // The invite a cloud's VM starts with (QD-2030): a member's own device asks for five or fifteen minutes and nothing
 // else, one client enrolls with it and waits for its admission, and a create Sam never confirmed asks for none.
 func TestE2eUserEnc5Invite(t *testing.T) {
-	runUserEnc5(t, "ENC-5 invite", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock) {
+	runUserEnc5(t, "ENC-5 invite", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock, closing *caseClose) {
 		// api ends a removed device's reach as it applies the removal from the log
 		defer worldRunConfigLogEffects(ctx)()
 		sam := newUserEnc5Sam(ctx, t, world, space, "sam-invite", false, nil)
@@ -594,19 +606,27 @@ func TestE2eUserEnc5Invite(t *testing.T) {
 		if err == nil {
 			t.Errorf("an unconfirmed create answered %s", reply)
 		}
+		sam.notes.refuse(sidecar.CloudAws, stack)
 		if made := sam.keyCount(ctx) - before; made != 0 {
 			t.Errorf("the refused requests made %d keys", made)
 		}
 		// each refusal was for what it asked: Sam's laptop still gets a key
 		invite(300)
 		sam.requirePrivate(t, laptop)
+		sam.endCase(ctx, t, closing, laptop, &caseNetwork{
+			network: stranger.T3Network, client: stranger.Owner().Follower().Client(),
+			deviceNames: map[sidecar.Id]string{stranger.Owner().Sidecar().Identity().SidecarId: "Tara's laptop"},
+			// her laptop syncs its own store all the same
+			draws:     map[string]int64{sidecar.QuotaMeterEvs: 1},
+			unwritten: "Tara's network, for which Sam's laptop asks an invite and gets none",
+		})
 	})
 }
 
 // On Community Sam's machine is his network's store. Its deletion asks for the store to move first, and even "delete the
 // store too" waits until its device is removed.
 func TestE2eUserEnc5Store(t *testing.T) {
-	runUserEnc5(t, "ENC-5 store", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock) {
+	runUserEnc5(t, "ENC-5 store", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock, closing *caseClose) {
 		sam := newUserEnc5Sam(ctx, t, world, space, "sam-store", true, nil)
 		sam.stock = stock
 		laptop := sam.openLaptop(ctx, t)
@@ -622,6 +642,7 @@ func TestE2eUserEnc5Store(t *testing.T) {
 		s12SdkResult(ctx, t, "make the machine the store indexer", func(callback sdk.SidecarResultCallback) {
 			laptop.app.Storage().SetStoreIndexer(vmId, nil, callback)
 		})
+		sam.notes.sign("indexer_set", laptop.name)
 		userEnc5Await(ctx, t, "the network names the machine its store", func() bool {
 			state := laptop.core.ConfigFollower().Client().State()
 			indexer, ok := state.StoreIndexer()
@@ -636,6 +657,8 @@ func TestE2eUserEnc5Store(t *testing.T) {
 		laptop.refused(ctx, t, "delete the store too, its device still admitted", sidecar.CloudCodeRevokeFirst, func(setup *sdk.SidecarCloudSetup, callback sdk.SidecarResultCallback) {
 			setup.Delete(machine.stack, true, callback)
 		})
+		sam.requirePrivate(t, laptop)
+		sam.endCase(ctx, t, closing, laptop)
 	}, func(settings *WorldSettings) {
 		if settings.T3 == nil {
 			settings.T3 = sidecart3.DefaultT3WorldSettings()

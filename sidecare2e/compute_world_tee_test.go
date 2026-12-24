@@ -259,7 +259,11 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if world.front, err = world.faults.Serve(origin.Hostname(), http.HandlerFunc(world.serveBlock)); err != nil {
+	served, err := ledger.T3().Api().WithFaults(worldBlockComputeLedger, http.HandlerFunc(world.serveBlock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if world.front, err = world.faults.Serve(origin.Hostname(), served); err != nil {
 		t.Fatal(err)
 	}
 	ledger.closes = append(ledger.closes, world.front.Close)

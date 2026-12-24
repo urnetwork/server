@@ -25,7 +25,9 @@ import (
 // and photos, and his compute plan comes with fewer credits than the 30 days his store sets aside. He starts the move and
 // pauses it once a part has moved, and the hour's reserve then fails. Going on, the hosted store takes no more: the wizard
 // says that there is no room, nothing that had not moved leaves the NAS, his devices open it there, and the bar stays.
-// With credits enough he goes on, and all of it is in the hosted store.
+// With credits enough he goes on, and all of it is in the hosted store. His phone goes over to that store with the first
+// part that moves and is not opened again: it opens what has moved and what has not, and its bar and questions follow the
+// NAS's move to its end.
 func TestE2eUserHome7ReserveFails(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-7", userHome7StoreToHosted)
 	closing := newCaseClose(t, "HOME-7", nil)
@@ -57,6 +59,9 @@ func TestE2eUserHome7ReserveFails(t *testing.T) {
 			native.Start(ctx, t)
 			native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 		}
+
+		reopenHomePhone(ctx, t, world, sidecar.StorageModeHosted)
+		app = world.Phone.app
 
 		// he starts the move on his phone and pauses it with a part of it moved
 		awaitHome7Offer(ctx, t, app)
@@ -116,18 +121,24 @@ func TestE2eUserHome7ReserveFails(t *testing.T) {
 			nas.Stop()
 			nas.Start(ctx, t)
 			nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
-			awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone to reach the NAS again", func(ctx context.Context) (bool, error) {
-				return homeStorageStatus(ctx, t, app).HolderReachable, nil
+			awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone to open from the NAS again what has not moved", func(ctx context.Context) (bool, error) {
+				for store, texts := range files {
+					for path := range texts {
+						if !walk.repo(t, store.repoId).Finished && !store.open(ctx, t, app, path).Ok {
+							return false, nil
+						}
+					}
+				}
+				return true, nil
 			})
 			run.AddFaults(1)
 		}
 		walk.unfinished(ctx, t, "without the reserve")
 		left := 0
 		for store, texts := range files {
-			if walk.repo(t, store.repoId).Finished {
-				continue
+			if !walk.repo(t, store.repoId).Finished {
+				left++
 			}
-			left++
 			for path, text := range texts {
 				store.awaitOpen(ctx, t, app, path, text)
 			}
@@ -145,30 +156,23 @@ func TestE2eUserHome7ReserveFails(t *testing.T) {
 			t.Fatalf("with credits enough %d bytes set %+v aside", stored, reserve)
 		}
 		listed(false)
-		// the NAS says when it is over: a phone that uses the hosted store asks the NAS no more
-		awaitPassiveVaultWithinT3(t, ctx, home4MoveTimeout, "the move's end", func(ctx context.Context) (bool, error) {
-			state, words := userHome5NasStatus(ctx, t, nas)
-			switch sidecar.SidecarMigrationState(state.Migration) {
-			case sidecar.SidecarMigrationDone:
-				return true, nil
-			case sidecar.SidecarMigrationFailed:
-				t.Fatalf("with the reserve the move failed:\n%s\n%s", words, nas.recentLog())
-			case sidecar.SidecarMigrationClashed:
-				walk.read(ctx, t)
-				if raised := noRoom(); !walk.last.Running && 0 < len(raised) {
-					if answer := walk.resolve(ctx, t, raised[0].ClashId, sidecar.SidecarMigrationRetry); !answer.Ok {
-						t.Fatalf("try again with the reserve: %+v", answer)
-					}
+		// his phone says when it is over, which the NAS tells it
+		walk.await(ctx, t, "the move's end", func(migration *sdk.SidecarMigration) bool {
+			if raised := noRoom(); !migration.Running && migration.State == string(sidecar.SidecarMigrationClashed) && 0 < len(raised) {
+				if answer := walk.resolve(ctx, t, raised[0].ClashId, sidecar.SidecarMigrationRetry); !answer.Ok {
+					t.Fatalf("try again with the reserve: %+v", answer)
 				}
 			}
-			return false, nil
+			return migration.State == string(sidecar.SidecarMigrationDone)
 		})
+		if state, words := userHome5NasStatus(ctx, t, nas); state.Migration != string(sidecar.SidecarMigrationDone) {
+			t.Errorf("the phone's move is done and the NAS says\n%s", words)
+		}
+		if bar := home3Bar(ctx, t, app); bar.Kind != "none" {
+			t.Errorf("the move is done and the phone's bar reads %+v", bar)
+		}
 
 		// it is all in the hosted store, with the NAS off
-		// his app hears of the plan as he opens it again. One that hears of it in the middle of the move takes the hosted
-		// store at the NAS's first moved answer, and lists the NAS's move no more, which DESIGN-UI's ST1 and ST12 have it do
-		reopenHomePhone(ctx, t, world, sidecar.StorageModeHosted)
-		app = world.Phone.app
 		awaitHome7Hosted(ctx, t, app)
 		nas.Stop()
 		for store, texts := range files {

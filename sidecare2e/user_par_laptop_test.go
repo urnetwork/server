@@ -659,15 +659,19 @@ func (self *userParDesk) versions(ctx context.Context, t testing.TB, repoId side
 	return versions
 }
 
-// Under chaos, takes the store down once at a point the case picked, and proves the same signed file after it is back.
+// The second device reads path at a point the case picked. Under chaos the store then goes down once, and the same signed
+// file is there after it is back.
 func (self *userParDesk) outage(ctx context.Context, t testing.TB, repoId sidecar.Id, path string) {
 	t.Helper()
-	if !self.stock.chaos || self.stock.cuts != 0 {
+	if self.stock.cuts != 0 {
 		return
 	}
 	before := self.read(ctx, t, repoId, path)
 	if before.info == nil {
 		t.Fatalf("the outage needs %s", path)
+	}
+	if !self.stock.chaos {
+		return
 	}
 	block := self.world.Block(WorldBlockEvs)
 	runCount := block.RunCount()

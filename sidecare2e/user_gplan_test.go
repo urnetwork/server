@@ -222,7 +222,7 @@ func checkUserGplanUnlisted(t testing.TB, name string, app *sdk.Sidecar) {
 // laptop's terminal, and may say Not now. Once she acknowledged it, Connect is refused with the reason on every device,
 // and neither her Antigravity nor Google hears of any of it.
 func TestE2eUserGplan1Disclosure(t *testing.T) {
-	reportUserCase(t, "GPLAN-1", "default")
+	stock := newUserVariantRun(t, "GPLAN-1", "default")
 	requireUserSdkFixture(t)
 	disclosure := readUserGplanDisclosure(t)
 	executable := buildUserGatewayUr(t)
@@ -269,6 +269,8 @@ func TestE2eUserGplan1Disclosure(t *testing.T) {
 		}
 
 		// 2. Acknowledged, the terminal asks once more, and the connection is refused with its reason.
+		// A chaos run loses evs's answer to the push that signs what she acknowledged.
+		disturbed := desk.losePush(stock, 1)
 		reading.reply = sidecar.HarnessDisclosureAcknowledgment
 		refused := read(reading, userFlAnswer{question: userGplanQuestion, reply: "y"})
 		if refused.err == nil || !strings.Contains(refused.output, sidecar.ErrPlanSigninDark.Error()) {
@@ -280,6 +282,7 @@ func TestE2eUserGplan1Disclosure(t *testing.T) {
 		awaitPassiveVaultT3(t, ctx, "the phone to show what Dana acknowledged on her laptop", func(context.Context) (bool, error) {
 			return readUserGplanShown(t, phoneApp).Acknowledged == disclosure.Version, nil
 		})
+		disturbed()
 
 		// 3. Every control of the plan's machines gives that one reason, in the app and from the phone.
 		machine := desk.laptop.device.Sidecar().Identity().SidecarId.String()
@@ -312,12 +315,13 @@ func TestE2eUserGplan1Disclosure(t *testing.T) {
 			t.Errorf("URnetwork's logs hold %v", findings)
 		}
 	})
+	stock.Complete()
 }
 
 // GPLAN-2's first two steps. Codex goes through the gateway and is never offered the plan's models or let call one, and
 // no switch turns that on: the terminal, the app and the phone each give Google's terms as the reason.
 func TestE2eUserGplan2Gateway(t *testing.T) {
-	reportUserCase(t, "GPLAN-2", "default")
+	stock := newUserVariantRun(t, "GPLAN-2", "default")
 	requireUserSdkFixture(t)
 	disclosure := readUserGplanDisclosure(t)
 	executable := buildUserGatewayUr(t)
@@ -327,6 +331,8 @@ func TestE2eUserGplan2Gateway(t *testing.T) {
 		companies.install(t, world, false)
 		publishUserGplanPolicy(t, world, disclosure)
 		publishUserGateCatalog(t, ctx, world)
+		// a chaos run loses the broker's answer to a catalog that names the plan's models, and Codex is still offered none
+		disturbed := stock.Disturb(t, world.World, 0, 1, userLostCatalog())
 		desk := newUserGateDesk(t, ctx, world, executable, "dana-google-codex", nil)
 		laptop := installUserGplanAntigravity(t, desk.cli)
 		phone := desk.phone.device.Sidecar()
@@ -349,6 +355,7 @@ func TestE2eUserGplan2Gateway(t *testing.T) {
 			}
 		}
 		closed("before anyone asked for it")
+		disturbed()
 
 		// Dana's terminal refuses each switch without a question, for every harness.
 		terms := sidecar.ErrGooglePlanGateway.Error()
@@ -383,4 +390,5 @@ func TestE2eUserGplan2Gateway(t *testing.T) {
 		requireUserDirectCalls(t, world, 0)
 		desk.checkLedger(0, 0)
 	})
+	stock.Complete()
 }

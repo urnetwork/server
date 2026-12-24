@@ -1057,7 +1057,7 @@ func approveUserBot5Management(ctx context.Context, t testing.TB, phone *sdk.Sid
 // her phone. Then Ben sees
 // the agents' ids and states and may launch nothing and attach to nothing (QD-2083), until Dana takes it back.
 func TestE2eUserBot5OtherMember(t *testing.T) {
-	reportUserCase(t, "BOT-5", "node")
+	run := newUserVariantRun(t, "BOT-5", "node")
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "BOT-5", nil)
 	executable := buildUserGatewayUr(t)
@@ -1181,6 +1181,8 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		if output, err := runUserCliWithoutTty(ur.command(ctx, ur.executable, "harness", "request", device)); err == nil {
 			t.Fatalf("a script asked for Ben: %s", output)
 		}
+		// a chaos run loses evs's answer to Ben's request in the Team's record, where Dana must find it once
+		disturbed := run.Disturb(t, world, 0, 1, userLostPush(1, teamRecordId))
 		said, err := askUserBot5Management(ctx, t, ur, device, "--for=30m")
 		waiting := regexp.MustCompile(`\(approval ([0-9a-f-]+)\) and hasn't answered yet`).FindStringSubmatch(said)
 		if err == nil || waiting == nil || !strings.Contains(said, "You could not read its work, start an agent, or open a terminal or a file.") {
@@ -1193,6 +1195,7 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		if err := benRecord.Flush(ctx); err != nil {
 			t.Fatalf("send Ben's request: %v", err)
 		}
+		disturbed()
 		if err := desktopRecord.Ingester().Ingest(ctx, teamRecordId); err != nil {
 			t.Fatalf("take Ben's request into the Team's record: %v", err)
 		}
@@ -1277,5 +1280,6 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		showUserBotAgents(closing, "desktop", "Dana's own agents", []string{agent.Name()}, userBot5AgentName)
 		showUserBotOutput(closing, "phone", "what Ben asks for", card, "manage existing agents", "cannot launch agents", strings.ReplaceAll(link.desktopId.String(), "-", ""))
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }

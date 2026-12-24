@@ -142,7 +142,7 @@ func userBot3Routes(closing *caseClose) map[string]bool {
 // parser at once, asks her before it messages one it found by untrusted words, tells them all, and reads and closes the
 // thread. The answers come back into the threads and wake the bot alone.
 func TestE2eUserBot3Asked(t *testing.T) {
-	reportUserCase(t, "BOT-3", userVariantHosted)
+	run := newUserVariantRun(t, "BOT-3", userVariantHosted)
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "BOT-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -239,7 +239,9 @@ func TestE2eUserBot3Asked(t *testing.T) {
 			t.Errorf("the bot's list leaves the linter out: %s", listed["list"])
 		}
 
-		// 2. "The one on the parser": one clear match on trusted words, messaged at once
+		// 2. "The one on the parser": one clear match on trusted words, messaged at once. A chaos run loses evs's answer to
+		// one of the bot's messages, which its agent must still read once.
+		disturbed := run.Disturb(t, world, 0, 1, userLostPush(1, []sidecar.Id{builder.card.InboxRepoId, linterRepoId}[run.Seed%2]))
 		sent := dana.ask(ctx, t, "Ask the one on the parser whether its retry is deterministic now.", "I asked the builder.",
 			userBotFileStep{id: "find-parser", name: sidecar.AgentToolFind, args: map[string]any{"task": "parser"},
 				result: "One clear match, on trusted text: builder."},
@@ -264,6 +266,8 @@ func TestE2eUserBot3Asked(t *testing.T) {
 		if held := userBot3Unread(ctx, t, linterMcp); len(held) != 1 || held[0].Body != userBot3AskedLinter || held[0].From != userBot3AskedBot {
 			t.Fatalf("the linter reads %+v, wanted the bot's one message", held)
 		}
+
+		disturbed()
 
 		// 4. All of them
 		told := dana.ask(ctx, t, "Tell them all to pause.", "I told them all.",
@@ -339,6 +343,7 @@ func TestE2eUserBot3Asked(t *testing.T) {
 			"repo_create(agent) by desktop", "repo_create(agent) by builder host",
 			"repo_create(agent) by linter host", "repo_create(agent) by phone")
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 

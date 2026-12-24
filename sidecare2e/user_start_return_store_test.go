@@ -214,10 +214,13 @@ func runUserStart6Store(t *testing.T, run *userVariantRun, kit *releaseKit, old 
 		// 1. while it is closed a tablet joins and leaves, the notes' key turns twice, the policy changes, a new feature is on
 		oldTablet := world.AddPhone(ctx, tb).app.Core().Identity()
 		oldTabletId := oldTablet.SidecarId
-		// once it is out no contract is signed for it, which the NAS and the phone may find with something left to send it
-		if err := closing.Surprises().Expect("there was still something to send the tablet that left", sidecartest.CaseSurpriseError,
-			`\[s\]`+caseRedisId+`->\[\]\.\.\.`+oldTablet.ClientId.String()+` s\([0-9a-f-]+\) exit could not create contract\.$`, 0, 2); err != nil {
-			tb.Fatal(err)
+		// once it is out no contract is signed for it, which the NAS and the phone may find with something left to send it,
+		// each on the two sequences it has for a peer: its replies and its session's own controls
+		for who, sender := range map[string]sidecar.Id{"the NAS": world.Nas.Binding.ClientId, "the phone": home.phone.Identity().ClientId} {
+			if err := closing.Surprises().Expect(who+" still had something to send the tablet that left", sidecartest.CaseSurpriseError,
+				`\[s\]`+sender.String()+`->\[\]\.\.\.`+oldTablet.ClientId.String()+` s\([0-9a-f-]+\) exit could not create contract\.$`, 0, 2); err != nil {
+				tb.Fatal(err)
+			}
 		}
 		away := map[string]string{"meeting-1.txt": "Notes of the first meeting Cleo missed\n", "meeting-2.txt": "Notes of the second meeting Cleo missed\n"}
 		first := home.rotateAndWrite(ctx, tb, "meeting-1.txt", away["meeting-1.txt"])

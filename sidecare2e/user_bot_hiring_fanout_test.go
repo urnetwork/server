@@ -20,7 +20,7 @@ import (
 // gets its one call under its own run, and the lead hears each answer once. Readers share the lead's workspace, since
 // children with a copy of their own are kept below three quarters of the host's cores.
 func TestE2eUserBot2HostedFanout(t *testing.T) {
-	reportUserCase(t, "BOT-2", "default")
+	run := newUserVariantRun(t, "BOT-2", "default")
 	closing := newCaseClose(t, "BOT-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const count = 50
@@ -87,6 +87,8 @@ func TestE2eUserBot2HostedFanout(t *testing.T) {
 		ended := make(chan string, 1)
 		unsubscribe := harness.Subscribe(botHiringEndings(ended))
 		defer unsubscribe()
+		// a chaos run loses evs's answer to one push of what the children's runs write to the vault as they start
+		disturbed := run.Disturb(t, world, 0, 1, userLostPush(1+int(run.Seed%2), vaultId))
 		children := make([]sidecar.HarnessAgent, 0, count)
 		for index := range count {
 			child, err := harness.Launch(ctx, lead.Id(), &sidecar.HarnessLaunchSpec{
@@ -114,6 +116,7 @@ func TestE2eUserBot2HostedFanout(t *testing.T) {
 				t.Fatalf("wait for the queued child %s: %v", child.Name(), err)
 			}
 		}
+		disturbed()
 		calls := model.Calls()
 		if len(calls) != count || model.Remaining() != 0 || int64(limit) < engine.peak.Load() {
 			t.Fatalf("completed %d calls at peak %d, want %d at no more than %d", len(calls), engine.peak.Load(), count, limit)
@@ -168,6 +171,7 @@ func TestE2eUserBot2HostedFanout(t *testing.T) {
 		expectUserBotNetwork(closing, network, []string{"The assigned studio is ready."}, map[sidecar.Id]string{running.Identity().SidecarId: "desktop"},
 			"repo_create(agents) by desktop", "repo_create(agent) by desktop", "repo_create(vault) by desktop", "repo_create(agent) by desktop")
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 

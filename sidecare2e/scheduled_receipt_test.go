@@ -141,6 +141,8 @@ type receiptUnit struct {
 	params  []*types.Var
 	// whether its first statement skips, as a test's does that says what it is missing
 	skips bool
+	// what it was read from
+	body ast.Node
 }
 
 // The suite as one checked package. Its imports aren't read, so what another package answers is unknown.
@@ -251,7 +253,7 @@ func (self *receiptSource) addDecl(decl ast.Decl) (bodies []func()) {
 
 // Notes what a body uses, hands on, writes and prints.
 func (self *receiptSource) readBody(object types.Object, unit *receiptUnit, body ast.Node) {
-	unit.locals = map[*types.Var][]receiptExpr{}
+	unit.locals, unit.body = map[*types.Var][]receiptExpr{}, body
 	give := func(to *types.Var, value receiptExpr) {
 		self.given[to] = append(self.given[to], receiptPlace{unit: object, value: value})
 	}

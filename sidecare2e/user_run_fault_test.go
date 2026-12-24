@@ -90,8 +90,44 @@ func userLostConfigDelta() sidecart3.T3ApiFault {
 	return sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/delta", Count: 1}
 }
 
+// Loses api's answer to one new base of a network's config that it took, such as a saved policy: its writer must know its
+// own base for saved.
+func userLostConfigBase() sidecart3.T3ApiFault {
+	return sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/projection", Count: 1}
+}
+
+// Loses gkm's answer to one device's registration of the key it reads by, which it must make again for the one key.
+func userLostReaderKey() sidecart3.T3ApiFault {
+	return sidecart3.T3ApiFault{Service: WorldBlockGkm, Method: http.MethodPost, PathPrefix: "/gkm/reader-key", Count: 1, Match: func(request *http.Request) bool {
+		return request.URL.Path == "/gkm/reader-key"
+	}}
+}
+
 // Loses the broker's answer to the nth request from now below path that it served, which its device must make again
 // under the same operation and be charged for once.
 func userLostBrokerAnswer(nth int, path string) sidecart3.T3ApiFault {
 	return sidecart3.T3ApiFault{Service: worldBlockComputeLedger, Method: http.MethodPost, PathPrefix: path, Nth: nth, Count: 1}
+}
+
+// Loses the broker's answer to one device's next reading of the model catalog, which it has to ask for again.
+func userLostCatalog() sidecart3.T3ApiFault {
+	return sidecart3.T3ApiFault{Service: worldBlockComputeLedger, PathPrefix: "/v1/catalog", Count: 1}
+}
+
+// The lb answers the next authorization of a direct call with a 503 and the broker never sees it, so its device asks
+// again.
+func userRefusedAuthorization() sidecart3.T3ApiFault {
+	return sidecart3.T3ApiFault{
+		Service: worldBlockComputeLedger, Method: http.MethodPost, PathPrefix: "/v1/infer/authorize", Status: http.StatusServiceUnavailable, Count: 1,
+	}
+}
+
+// What a chaos run puts on a direct call where the case counts the broker's signatures, one for each call: on an odd
+// seed the answer to its settlement is lost, and it must be charged once, on an even one its authorization is refused
+// before the broker sees it. An authorization whose answer is lost is signed twice.
+func (self *userVariantRun) directCallFault() sidecart3.T3ApiFault {
+	if self.Seed%2 == 1 {
+		return userLostBrokerAnswer(1, "/v1/infer/settle")
+	}
+	return userRefusedAuthorization()
 }

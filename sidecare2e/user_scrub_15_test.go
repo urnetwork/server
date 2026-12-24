@@ -306,6 +306,8 @@ func TestE2eUserScrub15(t *testing.T) {
 		agent.Close()
 
 		native, binding := bindUserBot4Laptop(ctx, t, world, client, network, binary)
+		// before the world, whose api its daemon would go on asking
+		defer native.close()
 		scrub := &userScrub15World{record: record, vault: vaultId, token: token, directory: t.TempDir(),
 			laptop: &userVariantNative{s5NativeUr: native, Name: "laptop", world: &userVariantWorld{Settings: DefaultUserVariantSettings(userVariantHosted)}}}
 		if err := s5Wait(ctx, func() error {

@@ -96,7 +96,7 @@ func TestE2eUserLife7HostedRetiredPhones(t *testing.T) {
 		// The two APNs tokens share the vendor, while retaining independent queues.
 		departing.vendor = lost.vendor
 		sleeping := []*userLifeWakePhone{survivor, lost}
-		expectLife7Unanswered(t, closing, survivor, lost, departing)
+		expectLife7Unanswered(t, closing, laptop, survivor, lost, departing)
 		for _, device := range sleeping {
 			awaitPassiveVaultT3(t, ctx, "the awake "+device.platform+" phone's resident marker", func(ctx context.Context) (bool, error) {
 				_, live, err := device.redis.Get(ctx, pushservice.HintLiveKey(device.clientId))

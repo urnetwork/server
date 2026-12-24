@@ -53,13 +53,14 @@ func TestE2eUserHome6SignedHistoryRestore(t *testing.T) {
 func runUserHomeBackup(t *testing.T, qualification *userHome6Qualification) {
 	t.Helper()
 	requireLoopbackOnly(t, "the private export fixture")
+	closing := newCaseClose(t, "HOME-6", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		media, destination := t.TempDir(), t.TempDir()
 		contents := []string{
 			strings.Repeat("Sam packed the cabin notebook on the export disk.\n", 1800),
 			strings.Repeat("Sam packed the next year's receipt on the export disk.\n", 1700),
 		}
-		networkId, words := exportUserHomeBackup(t, media, contents, qualification)
+		networkId, words := exportUserHomeBackup(t, closing, media, contents, qualification)
 		defer clear(words)
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
@@ -368,9 +369,10 @@ type userHomeBackupEnvelope struct {
 
 // Runs the exporting devices and NAS until completion, then stops the entire
 // world and removes this fixture's physical holder directory before returning.
-func exportUserHomeBackup(t testing.TB, media string, contents []string, qualification *userHome6Qualification) (sidecar.Id, []string) {
+func exportUserHomeBackup(t testing.TB, closing *caseClose, media string, contents []string, qualification *userHome6Qualification) (sidecar.Id, []string) {
 	t.Helper()
 	settings := DefaultWorldSettings()
+	closing.join(settings)
 	settings.T3 = sidecart3.DefaultT3WorldSettings()
 	settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}
@@ -513,6 +515,8 @@ func exportUserHomeBackup(t testing.TB, media string, contents []string, qualifi
 		t.Fatal("HOME-6 did not retain the expected hosted block runs")
 	}
 	reopened.close(t)
+	closing.plantRecoveryCode(recovery.Words)
+	closeUserHomeFixture(ctx, t, closing, world, network, nil, material.repoId, contents, "recovery_bind by laptop")
 	world.Close()
 	if err := os.RemoveAll(holderRoot); err != nil {
 		t.Fatalf("lose the fixture's original NAS disk: %v", err)

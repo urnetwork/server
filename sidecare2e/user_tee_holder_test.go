@@ -16,18 +16,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/protocol"
-	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/sidecartest/fault"
 )
@@ -444,32 +441,5 @@ func TestE2eUserTee3CreateSheet(t *testing.T) {
 // TEE-3, step 3's card: an agents' enclave she makes in her own Google Cloud project names Google Cloud as its
 // custodian once her device verified the machine's evidence, and one whose machine gave none names nobody.
 func TestE2eUserTee3OwnCloudEnclave(t *testing.T) {
-	const checkpointCount = 2
-	qualification := readUserTeeQualification(t, "TEE-3")
-	restartAt := -1
-	if qualification != nil {
-		if qualification.chaos {
-			seed, err := strconv.ParseUint(qualification.seed, 10, 64)
-			if err != nil {
-				t.Fatal(err)
-			}
-			restartAt = int(seed % checkpointCount)
-			qualification.faults = 1
-		}
-		qualification.completed = true
-	}
-	// last of the cleanups, so that what the shared close finds withholds it
-	t.Cleanup(func() { qualification.report(t) })
-	closing := newCaseClose(t, "TEE-3", nil)
-	closing.leaveOut("the schedule reads the sheet, the card and the list themselves (fault.Tee3OwnCloudHolder)", sidecartest.CaseCheckScreen)
-	closing.leaveOut("the schedule holds the cloud to delete only what she asked for or her device refused (FI-2/cloud-enclave-unknown)", sidecartest.CaseCheckOnce)
-	closing.leaveOut("no step makes a paid call: a cloud bills its own account", sidecartest.CaseCheckMoney)
-	closing.leaveOut("no step reads her record: TestE2eUserTee3 reads each holder her record keeps", sidecartest.CaseCheckRecord)
-	closing.leaveOut("a schedule's Net has no World to scan: TestE2eUserTee6OwnCloudRow scans one in which she makes an enclave in her own cloud",
-		sidecartest.CaseCheckPrivacy, sidecartest.CaseCheckMetadata)
-	closing.TurnOn(sidecartest.CaseCheckSurprises, sidecartest.CaseCheckLeftovers, sidecartest.CaseCheckBounds, sidecartest.CaseCheckReplay)
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		sidecart3.Run(t, func(net *fault.Net) *fault.Schedule { return fault.Tee3OwnCloudHolder(net, restartAt) }, nil)
-		closing.CheckWorld(t.Context())
-	})
+	runUserOwnCloudSchedule(t, "TEE-3", 2, fault.Tee3OwnCloudHolder)
 }

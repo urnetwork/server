@@ -46,7 +46,7 @@ func userModelSpentLines(subjects *computeledger.ComputeBudgetSubjects) []*compu
 // the run's budget, and in a new chat by the day's. Each time Sam goes on with
 // the local model in the same turn, with no request to the broker and no charge.
 func TestE2eUserModel1PastBudgets(t *testing.T) {
-	reportUserCase(t, "MODEL-1", "fake-engine")
+	stock := newUserVariantRun(t, "MODEL-1", "fake-engine")
 	closing := newUserModelClose(t, "MODEL-1", userModelReconcile, userModelSaved)
 	runUserModelPhoneCase(t, func(ctx context.Context, world *directComputeWorld, space *sdk.NetworkSpace) {
 		t := world.t
@@ -110,6 +110,8 @@ func TestE2eUserModel1PastBudgets(t *testing.T) {
 		if view := phone.disclosure(t); view.Acknowledged != 0 || len(view.Exposed) == 0 {
 			t.Fatalf("the app's text for the provider: %+v", view)
 		}
+		// a chaos run loses the broker's answer to this charge's settlement, which no budget may count twice
+		settled := stock.Disturb(t, world.World, 0, 1, userLostBrokerAnswer(1, "/v1/infer/settle"))
 		if err := phone.app.AckDisclosure(directFixtureDisclosure); err != nil {
 			t.Fatal(err)
 		}
@@ -122,6 +124,7 @@ func TestE2eUserModel1PastBudgets(t *testing.T) {
 		if err := keeper.AwaitKept(ctx, 0); err != nil {
 			t.Fatal(err)
 		}
+		settled()
 		calls, _ := phone.keeps.snapshot()
 		if len(calls) != 1 {
 			t.Fatalf("the phone made %d remote calls, want 1", len(calls))
@@ -186,5 +189,6 @@ func TestE2eUserModel1PastBudgets(t *testing.T) {
 		closing.Screens().SaysError("phone", userModelChatView, "the run's budget has", sidecar.HarnessFailureLocal)
 		closing.Screens().SaysError("phone", userModelChatView, "budget for the day ran out", sidecar.HarnessFailureLocal)
 		closing.finish(ctx, t)
+		stock.Complete()
 	})
 }

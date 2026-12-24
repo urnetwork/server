@@ -18,6 +18,7 @@ TestE2eAgentSignsUpWithTwoSignatures	host-table	store5
 TestE2eUserStore3	host-table	store5
 TestE2eUserStore3Drops	host-table	store5
 TestE2eUserStore3LfsPrune	host-table	store5
+TestE2eUserStore3LfsPruneRefuses	host-table	store5
 TestE2eUserStore3Page	host-table	store5
 TestE2eUserStore5	host-table	store5
 TestE2eUserUpd1	release-ur	store5
@@ -308,6 +309,7 @@ TestE2eUserHome1	host-table	store5
 TestE2eUserHome1EachDeviceItsOwnIsland	host-table	store5
 TestE2eUserHome2	host-table	store5
 TestE2eUserHome2NothingAdmitted	host-table	store5
+TestE2eUserTeam1DesktopJoins	host-table	store5
 TestE2eUserTeam3EveryWayInWaitsForBen	host-table	store5
 TestE2eUserTeam4NarrowsAContractor	host-table	store5
 TestE2eUserHome3	host-table	store5
