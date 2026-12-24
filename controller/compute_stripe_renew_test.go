@@ -56,16 +56,18 @@ type testComputeRenewFake struct {
 	duringRetrieve func()
 	updates        map[string][]url.Values
 	// each subscription update's form and answer under its idempotency key, which another form is refused under
-	updateKeys    map[string]*testComputeRenewUpdate
-	cancelled     []string
-	cancelForms   []url.Values
-	detached      []string
-	invoiceIntent map[string]string
-	refunds       []url.Values
-	server        *httptest.Server
+	updateKeys map[string]*testComputeRenewUpdate
+	// a card that pays for no update of a subscription
+	updateDeclined bool
+	cancelled      []string
+	cancelForms    []url.Values
+	detached       []string
+	invoiceIntent  map[string]string
+	refunds        []url.Values
+	server         *httptest.Server
 }
 
-// A subscription update as Stripe keeps it under its key.
+// A subscription update as Stripe keeps it under its key, a refusal too.
 type testComputeRenewUpdate struct {
 	form   string
 	status int
@@ -195,12 +197,17 @@ func newTestComputeRenewFake(t testing.TB) *testComputeRenewFake {
 			return
 		}
 		update := &testComputeRenewUpdate{form: values.Encode()}
-		fake.updates[id] = append(fake.updates[id], values)
-		// a new object, so a retrieve answers with the subscription as it was when it began
-		changed := maps.Clone(object)
-		changed["metadata"] = metadataOf(values)
-		fake.subscriptionObjects[id] = changed
-		update.status, update.answer = http.StatusOK, changed
+		if fake.updateDeclined {
+			update.status = http.StatusPaymentRequired
+			update.answer = map[string]any{"error": map[string]any{"type": "card_error", "code": "card_declined", "message": "synthetic"}}
+		} else {
+			fake.updates[id] = append(fake.updates[id], values)
+			// a new object, so a retrieve answers with the subscription as it was when it began
+			changed := maps.Clone(object)
+			changed["metadata"] = metadataOf(values)
+			fake.subscriptionObjects[id] = changed
+			update.status, update.answer = http.StatusOK, changed
+		}
 		fake.updateKeys[key] = update
 		writeJson(w, update.status, update.answer)
 	})
@@ -529,6 +536,70 @@ func TestComputeTierChangeWithALostAnswerIsTakenUp(t *testing.T) {
 			tb.Fatalf("the overtaken event: handled %t, %v", handled, err)
 		}
 		renewsAs(sidecar.ComputeTierMini)
+	})
+}
+
+// Each change of tier is one of its own to Stripe, which keeps a request's answer under its idempotency key for a day,
+// a refusal too, and refuses the key for a request with other parameters: a declined upgrade asked again with a card
+// that pays, and a change made again after its undo on one day, both succeed, while the same change sent twice at once
+// is made and charged once (D-BAL-8, §48.6).
+func TestComputeTierChangeIsOneOfItsOwnToStripe(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		instance, fake, env := newTestComputeRenew(tb)
+		ctx := context.Background()
+		networkId, payerId := server.NewId(), server.NewId()
+		servermodel.Testing_CreateNetwork(ctx, networkId, "compute-stripe-again", payerId)
+		const subscriptionId = "sub_synthetic_again"
+		fake.holdTier(tb, env, networkId, payerId, subscriptionId, sidecar.ComputeTierPro)
+		clock, err := env.Clock()
+		if err != nil {
+			tb.Fatal(err)
+		}
+		decline := func(declined bool) {
+			fake.stateLock.Lock()
+			fake.updateDeclined = declined
+			fake.stateLock.Unlock()
+		}
+		move := func(tier sidecar.ComputeTier) *sidecarcontroller.ComputeStripeTierAnswer {
+			tb.Helper()
+			// no two tries share a millisecond
+			clock.(*sidecartest.FakeClock).Advance(time.Second)
+			answer, err := instance.TierCheckout(ctx, testComputeTierMove(networkId, payerId, subscriptionId, tier))
+			if err != nil {
+				tb.Fatalf("the change to %s: %v", tier.Name(), err)
+			}
+			return answer
+		}
+		decline(true)
+		for range 2 {
+			if answer := move(sidecar.ComputeTierUltra); !answer.Declined || answer.Changed || answer.Session != nil {
+				tb.Fatalf("a declined upgrade: %+v", answer)
+			}
+		}
+		decline(false)
+		for _, tier := range []sidecar.ComputeTier{sidecar.ComputeTierUltra, sidecar.ComputeTierPro, sidecar.ComputeTierUltra} {
+			if answer := move(tier); !answer.Changed || answer.Declined {
+				tb.Fatalf("the change to %s: %+v", tier.Name(), answer)
+			}
+		}
+		if changes := fake.changesOf(subscriptionId); !slices.Equal(changes, []string{"pro ultra", "ultra pro", "pro ultra"}) {
+			tb.Fatalf("Stripe made the changes %q", changes)
+		}
+		// two of one change at once: the second reads the subscription before the first moves it
+		fake.stateLock.Lock()
+		fake.duringRetrieve = func() {
+			if answer, err := instance.TierCheckout(ctx, testComputeTierMove(networkId, payerId, subscriptionId, sidecar.ComputeTierMini)); err != nil || !answer.Changed {
+				tb.Errorf("the change meanwhile: %+v %v", answer, err)
+			}
+			clock.(*sidecartest.FakeClock).Advance(time.Second)
+		}
+		fake.stateLock.Unlock()
+		if answer := move(sidecar.ComputeTierMini); !answer.Changed {
+			tb.Fatalf("the same change at once: %+v", answer)
+		}
+		if changes := fake.changesOf(subscriptionId); !slices.Equal(changes, []string{"pro ultra", "ultra pro", "pro ultra", "ultra mini"}) {
+			tb.Fatalf("Stripe made the changes %q", changes)
+		}
 	})
 }
 

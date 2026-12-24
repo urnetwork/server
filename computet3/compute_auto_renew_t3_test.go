@@ -392,8 +392,8 @@ func TestMonthlyGrantCreditedOnceAndCarriedOver(t *testing.T) {
 }
 
 // A change of tier in place is recorded whatever becomes of the request that asked for it: a phone that hangs up while
-// Stripe makes the change leaves the plan renewing as the new tier, not the old one, which it can then go back to
-// (D-BAL-8, §48.6).
+// Stripe makes the change leaves the plan renewing as the new tier, not the old one, which it can then go back to; and
+// a card that does not pay is a refusal of its own, card_declined, the plan as it was (D-BAL-8, §48.6).
 func TestTierChangeOutlivesItsRequest(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -422,6 +422,13 @@ func TestTierChangeOutlivesItsRequest(t *testing.T) {
 				t.Fatalf("the plan: %+v, want %s", state, want.Name())
 			}
 		}
+		computeT3Renew.onChange(renewing.networkId, func(ctx context.Context) *controller.ComputeStripeTierAnswer {
+			return &controller.ComputeStripeTierAnswer{Declined: true}
+		})
+		if answer := move(t3.ctx, sidecar.ComputeTierUltra); answer.Refusal != controller.ComputeCheckoutRefusalCardDeclined || answer.Changed || answer.Session != nil {
+			t.Fatalf("a declined change: %+v", answer)
+		}
+		renewsAs(sidecar.ComputeTierPro)
 		request, hangUp := context.WithCancel(t3.ctx)
 		defer hangUp()
 		computeT3Renew.onChange(renewing.networkId, func(ctx context.Context) *controller.ComputeStripeTierAnswer {
