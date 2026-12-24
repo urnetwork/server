@@ -335,9 +335,56 @@ func TestSsoRequiredTeamRefusesOtherSignIns(t *testing.T) {
 		if _, _, err := MintNetworkSignIn(ctx, userId, teamId, "network_switch", false); err != ErrNetworkSsoRequired {
 			t.Fatalf("a password session switched into an SSO-required team: %v", err)
 		}
+		testSsoRequiredLink(ctx, testSsoRequiredIdp(ctx, teamId), userId)
 		signed, signIn, err := MintNetworkSignIn(ctx, userId, teamId, "sso", true)
 		if err != nil || signIn == nil || signed == "" {
 			t.Fatalf("the IdP's sign-in: %v", err)
 		}
+	})
+}
+
+// The IdP a session signed in through is gone, and the team requires another: the session, which names no IdP, is not
+// that one's. It proves no IdP sign-in, as a site of the team's asks for one, nor does a sign-in whose IdP went as it
+// was minted, until the person signs in through the IdP the team has. The access the session holds stays.
+func TestASessionOfAGoneIdpIsNotTheNextOnes(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		teamId, _ := newTestSignInTeam(t, ctx, true)
+		userId := server.NewId()
+		Testing_CreateNetwork(ctx, server.NewId(), "member", userId)
+		addTestSignInMember(t, ctx, teamId, userId, NetworkMemberRoleMember, false)
+		goneIdpId := testSsoRequiredIdp(ctx, teamId)
+		testSsoRequiredLink(ctx, goneIdpId, userId)
+		signed, _, err := MintNetworkSignIn(ctx, userId, teamId, session.NetworkSsoSessionKind, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		byJwt, err := session.ParseByJwt(ctx, signed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := func(when string, want bool) {
+			t.Helper()
+			through, err := byJwt.AuthenticatedWithTeamIdp(ctx)
+			if err != nil || through != want {
+				t.Errorf("%s: the session is the team's IdP's: %t %v, want %t", when, through, err, want)
+			}
+			if _, _, err := MintNetworkSignIn(ctx, userId, teamId, session.NetworkSsoSessionKind, true); (err == nil) != want || (err != nil && !session.IsTeamSsoRequired(err)) {
+				t.Errorf("%s: a further sign-in: %v, want one %t", when, err, want)
+			}
+			if err := session.ValidateByJwtState(ctx, byJwt, false); err != nil {
+				t.Errorf("%s: the session itself: %v", when, err)
+			}
+		}
+		check("its IdP there", true)
+
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_idp_identity WHERE idp_id = $1`, goneIdpId))
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_idp WHERE idp_id = $1`, goneIdpId))
+		})
+		nextIdpId := testSsoRequiredIdp(ctx, teamId)
+		check("its IdP gone", false)
+		testSsoRequiredLink(ctx, nextIdpId, userId)
+		check("signed in through the next", true)
 	})
 }
