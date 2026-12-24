@@ -186,7 +186,7 @@ func TestE2eUserEnc2(t *testing.T) {
 		for _, core := range []*sidecar.Sidecar{desk.core, world.phone.app.Core(), room.room.guest.Sidecar()} {
 			desk.model.own = append(desk.model.own, "Harness "+core.Identity().SidecarId.String())
 		}
-		world.openEdge(ctx, t, room)
+		edge := world.openEdge(ctx, t, room)
 		world.measure(ctx, t, room)
 		par15RegisterSsh(t, ctx, desk.core)
 		link := world.reach(ctx, t, room, desk.core)
@@ -469,6 +469,13 @@ func TestE2eUserEnc2(t *testing.T) {
 		if _, moved := world.approved(ctx, t, userEncEgressCard, sdk.SidecarDecisionApprove, "Change egress from auto to "+exit,
 			"enclave", "egress", name, exit); moved.err != nil {
 			t.Fatalf("change the egress while the command waits: %v\n%s", moved.err, moved.output)
+		}
+		// the enclave reads the rule and takes the egress, and until then it opens nothing to anyone
+		if _, err := room.room.guest.Sidecar().ConfigFollower().Client().WaitFor(ctx, desk.core.ConfigFollower().Client().Pin().GetVersion()); err != nil {
+			t.Fatalf("the enclave reads its new egress: %v", err)
+		}
+		if applied := world.applyEgress(ctx, t, room, edge.plan); applied.Mode != sidecar.EnclaveEgressExits {
+			t.Fatalf("the enclave applied %+v", applied)
 		}
 		check := turn.parked[0]
 		turn = world.decide(ctx, scout, check, sdk.SidecarDecisionApprove, func(item *sdk.SidecarApprovalItem, request *userToolAsked) {
