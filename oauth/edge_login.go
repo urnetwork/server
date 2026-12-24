@@ -162,6 +162,10 @@ var (
 	// the charge: the consent page names this condition
 	// (accept_charge_required)
 	ErrEdgeAcceptChargeRequired = fmt.Errorf("%w: the origin requires accept_charge", ErrUnauthorizedUser)
+	// the visitor's team doesn't pay at other networks' sites (owner decision
+	// 1145), and the endpoint requires it or the visitor accepted to; the
+	// consent page names this (team_charges_off)
+	ErrEdgeTeamChargesOff = fmt.Errorf("%w: the visitor's team pays at no other network's site", ErrUnauthorizedUser)
 )
 
 // What edge login asks of the projection. Safe for concurrent use.
@@ -614,7 +618,18 @@ func authorizeEdgeVisitor(ctx context.Context, origin *EdgeOrigin, request *Auth
 	server.Tx(ctx, func(tx server.PgTx) {
 		codeStr, returnErr = "", nil
 		now := model.LockTlsSignInInTx(ctx, tx, visitor.userId, origin.Origin)
-		acceptCharge, err := edgeAcceptCharge(ctx, tx, origin, request, endpoint, visitor)
+		asked := endpoint
+		if endpoint.asksCharge() {
+			// held, so the consent is older than a turning off that waits for it
+			if pays, _ := model.HoldNetworkTeamChargesInTx(ctx, tx, visitor.networkId, origin.NetworkId); !pays {
+				if endpoint.requiresCharge() || request.AcceptCharge != nil && *request.AcceptCharge {
+					returnErr = ErrEdgeTeamChargesOff
+					return
+				}
+				asked = endpoint.withoutCharge()
+			}
+		}
+		acceptCharge, err := edgeAcceptCharge(ctx, tx, origin, request, asked, visitor)
 		if err != nil {
 			returnErr = err
 			return
@@ -846,14 +861,23 @@ func completeEdgeSignIn(ctx context.Context, origin *EdgeOrigin, endpoint *EdgeE
 			return
 		}
 		if acceptCharge {
-			if !model.HoldTlsChargePayerInTx(ctx, tx, visitor.networkId, visitor.userId) {
+			switch model.HoldTlsChargePayerInTx(ctx, tx, visitor.networkId, visitor.userId, origin.NetworkId, code.CreateTime) {
+			case model.TlsChargePayerStands:
+				var consentRevoked bool
+				chargeGrant, consentRevoked = issueEdgeChargeGrantInTx(ctx, tx, origin, endpoint, visitor, code, now)
+				if consentRevoked {
+					return
+				}
+			case model.TlsChargePayerOff:
+				// the team stopped paying at other networks' sites since the consent. A site that only asks pays
+				// itself, and one that requires it asks anew, where the page says why
+				if endpoint.requiresCharge() {
+					returnErr = fmt.Errorf("%w: the team stopped paying after the consent", ErrInvalidCode)
+					return
+				}
+			default:
 				// the visitor left the network that would pay after the redemption looked: it signs in to nothing
 				returnErr = ErrEdgeVisitorRefused
-				return
-			}
-			var consentRevoked bool
-			chargeGrant, consentRevoked = issueEdgeChargeGrantInTx(ctx, tx, origin, endpoint, visitor, code, now)
-			if consentRevoked {
 				return
 			}
 		}

@@ -28,6 +28,10 @@ package model
 //	         that writes a grant first writes its payer's membership row (HoldTlsChargePayerInTx), so it commits
 //	         before the end and is ended by it, or waits and is refused. The marks follow the commit. tlsedge reads
 //	         neither a role nor a membership (I-12), so until its mark is set a grant still pays
+//	off      by a team that stops paying at other networks' sites (network_team_charges_model.go;
+//	         endNetworkTeamChargeGrantsInTx): every member's grants there end in the transaction that writes the
+//	         setting, as at the end of a membership. A sign-in that writes a grant holds the team's row
+//	         (HoldTlsChargePayerInTx), so it is ended by the change or sees it. The team's own sites are left alone
 //	marks    soft state, rebuilt from the rows (§19.7: every Redis key is): RemarkRevokedTlsChargeGrants sets each mark
 //	         that is gone, so a mark Redis lost, or a revoke never retried, comes back with the next pass
 //	bytes    month_byte_count is what the grant paid for in the month month_start begins (tls-signin-plan-month-bytes,
@@ -263,12 +267,27 @@ func IssueTlsChargeGrantInTx(ctx context.Context, tx server.PgTx, grant *TlsChar
 	return grantId, true
 }
 
-// Whether the network may still be charged for the user, held to the end of the caller's transaction, which writes a
-// grant after it: in a team, for as long as the user is a member, whatever its role, and elsewhere while the network is
-// the user's own. The membership's row is written, not only locked. An end that waited for a lock alone would go on under
-// the snapshot it took before (repeatable read, server.Tx's default) and never see the grant. One that waited for a
-// write fails as a serialization failure, and server.Tx runs it again. An end that got here first has deleted the row.
-func HoldTlsChargePayerInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id) (stands bool) {
+// Whether a network is charged for a visitor at a site, as HoldTlsChargePayerInTx finds it.
+type TlsChargePayer int
+
+const (
+	// the user left the network that would pay
+	TlsChargePayerLeft TlsChargePayer = iota
+	// the user's team doesn't pay at other networks' sites, or stopped it after the consent
+	TlsChargePayerOff
+	TlsChargePayerStands
+)
+
+// Whether the network may still be charged for the user at a site of endpointNetworkId's, under a consent given at
+// consentTime, held to the end of the caller's transaction, which writes a grant after it: in a team, for as long as the
+// user is a member, whatever its role, and the team's setting allows it (network_team_charges_model.go), and elsewhere
+// while the network is the user's own.
+//
+// The membership's row is written, not only locked. An end that waited for a lock alone would go on under the snapshot
+// it took before (repeatable read, server.Tx's default) and never see the grant. One that waited for a write fails as a
+// serialization failure, and server.Tx runs it again. An end that got here first has deleted the row. The team's row
+// comes after it, and a lock is enough there: a change of the setting reads committed.
+func HoldTlsChargePayerInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id, endpointNetworkId server.Id, consentTime time.Time) TlsChargePayer {
 	if server.SidecarMg6Linked() {
 		team := false
 		server.Raise(tx.QueryRow(
@@ -283,16 +302,27 @@ func HoldTlsChargePayerInTx(ctx context.Context, tx server.PgTx, networkId serve
 				networkId,
 				userId,
 			))
-			return 0 < tag.RowsAffected()
+			if tag.RowsAffected() == 0 {
+				return TlsChargePayerLeft
+			}
+			pays, endTime := HoldNetworkTeamChargesInTx(ctx, tx, networkId, endpointNetworkId)
+			if !pays || endTime != nil && !endTime.Before(consentTime) {
+				return TlsChargePayerOff
+			}
+			return TlsChargePayerStands
 		}
 	}
+	own := false
 	server.Raise(tx.QueryRow(
 		ctx,
 		`SELECT EXISTS (SELECT 1 FROM network WHERE network_id = $1 AND admin_user_id = $2)`,
 		networkId,
 		userId,
-	).Scan(&stands))
-	return
+	).Scan(&own))
+	if !own {
+		return TlsChargePayerLeft
+	}
+	return TlsChargePayerStands
 }
 
 // Ends every charge the user consented to on the network's balance, in the transaction that ends its membership
@@ -309,11 +339,6 @@ func endNetworkMemberChargeGrantsInTx(ctx context.Context, tx server.PgTx, netwo
 	if !server.SidecarMg5Linked() {
 		return 0
 	}
-	type endedGrant struct {
-		grantId    server.Id
-		expireTime time.Time
-	}
-	ended := []*endedGrant{}
 	// by the database's clock, which a code's consent time is of too (LockTlsSignInInTx)
 	result, err := tx.Query(
 		ctx,
@@ -330,13 +355,7 @@ func endNetworkMemberChargeGrantsInTx(ctx context.Context, tx server.PgTx, netwo
 		userId,
 		networkId,
 	)
-	server.WithPgResult(result, err, func() {
-		for result.Next() {
-			grant := &endedGrant{}
-			server.Raise(result.Scan(&grant.grantId, &grant.expireTime))
-			ended = append(ended, grant)
-		}
-	})
+	ended := scanEndedTlsChargeGrants(result, err)
 	// a person who joins again is asked again
 	server.RaisePgResult(tx.Exec(
 		ctx,
@@ -361,20 +380,107 @@ func endNetworkMemberChargeGrantsInTx(ctx context.Context, tx server.PgTx, netwo
 		memberId,
 		networkId,
 	))
-	if 0 < len(ended) {
-		server.AddTxPostCommit(tx, "tls_charge_end/"+networkId.String()+"/"+userId.String(), func() any {
-			markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), server.TxPostCommitTimeout)
-			defer cancel()
-			for i, grant := range ended {
-				if err := setTlsChargeRevokedMark(markCtx, grant.grantId, grant.expireTime); err != nil {
-					glog.Warningf("[tlscharge]%d of an ended membership's %d revocation marks wait for the next pass\n", len(ended)-i, len(ended))
-					return nil
-				}
-			}
-			return nil
-		})
-	}
+	markEndedTlsChargeGrantsAfterCommit(ctx, tx, "tls_charge_end/"+networkId.String()+"/"+userId.String(), ended)
 	return int64(len(ended))
+}
+
+// Ends every charge a member of the team let it pay for at another network's site, in the transaction that turns the
+// team's setting off (network_team_charges_model.go), which holds the team's row. The marks follow as in
+// endNetworkMemberChargeGrantsInTx. A code that carries a consent needs nothing here: it is as old as the turning off or
+// older, so it writes no grant (HoldTlsChargePayerInTx), and signs its visitor in as a site's own visitor where the site
+// only asks. Answers how many grants it ended.
+func endNetworkTeamChargeGrantsInTx(ctx context.Context, tx server.PgTx, networkId server.Id) int64 {
+	if !server.SidecarMg5Linked() {
+		return 0
+	}
+	result, err := tx.Query(
+		ctx,
+		`
+			UPDATE network_tls_charge_grant
+			SET revoke_time = clock_timestamp() AT TIME ZONE 'UTC'
+			WHERE
+				visitor_user_id IN (SELECT user_id FROM network_member WHERE network_id = $1) AND
+				visitor_network_id = $1 AND
+				endpoint_network_id <> $1 AND
+				revoke_time IS NULL AND
+				clock_timestamp() AT TIME ZONE 'UTC' < expire_time
+			RETURNING grant_id, expire_time
+		`,
+		networkId,
+	)
+	ended := scanEndedTlsChargeGrants(result, err)
+	// each site asks again, one whose grant has expired too, since its sign-in would take a new one unasked. A sign-in
+	// names no endpoint network, so the team's own sites are those a grant names; one it doesn't is asked once more
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE network_tls_sign_in
+			SET accept_charge = false
+			WHERE
+				user_id IN (SELECT user_id FROM network_member WHERE network_id = $1) AND
+				network_id = $1 AND
+				accept_charge AND
+				NOT EXISTS (
+					SELECT 1
+					FROM network_tls_charge_grant charge_grant
+					WHERE
+						charge_grant.visitor_user_id = network_tls_sign_in.user_id AND
+						charge_grant.visitor_network_id = $1 AND
+						charge_grant.endpoint_network_id = $1 AND
+						network_tls_sign_in.origin =
+							'https://' || charge_grant.host || CASE charge_grant.port WHEN 443 THEN '' ELSE ':' || charge_grant.port END
+				)
+		`,
+		networkId,
+	))
+	markEndedTlsChargeGrantsAfterCommit(ctx, tx, "tls_charge_off/"+networkId.String(), ended)
+	return int64(len(ended))
+}
+
+func scanEndedTlsChargeGrants(result server.PgResult, err error) []tlsChargeRevocationKey {
+	ended := []tlsChargeRevocationKey{}
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var grant tlsChargeRevocationKey
+			server.Raise(result.Scan(&grant.GrantId, &grant.ExpireTime))
+			ended = append(ended, grant)
+		}
+	})
+	return ended
+}
+
+// Sets the marks of the grants the transaction ended once it has committed, a batch at a time. What Redis does not take
+// in TxPostCommitTimeout is left to the pass that sets missing marks.
+func markEndedTlsChargeGrantsAfterCommit(ctx context.Context, tx server.PgTx, key string, ended []tlsChargeRevocationKey) {
+	if len(ended) == 0 {
+		return
+	}
+	server.AddTxPostCommit(tx, key, func() any {
+		markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), server.TxPostCommitTimeout)
+		defer cancel()
+		settings := DefaultTlsChargeGrantSettings()
+		for i := 0; i < len(ended); i += settings.RemarkBatchSize {
+			batch := ended[i:min(i+settings.RemarkBatchSize, len(ended))]
+			var markErr error
+			server.HandleError(func() {
+				server.Redis(markCtx, func(r server.RedisClient) {
+					_, err := r.Pipelined(markCtx, func(pipe redis.Pipeliner) error {
+						for _, grant := range batch {
+							pipe.SetArgs(markCtx, sidecar.TlsChargeRevokedKey(sidecar.Id(grant.GrantId)), tlsChargeRevokedMarkValue,
+								redis.SetArgs{ExpireAt: tlsChargeRevokedMarkExpiry(grant.ExpireTime)})
+						}
+						return nil
+					})
+					server.Raise(err)
+				})
+			}, func(err error) { markErr = err })
+			if markErr != nil {
+				glog.Warningf("[tlscharge]%d of %d ended grants' marks wait for the next pass\n", len(ended)-i, len(ended))
+				return nil
+			}
+		}
+		return nil
+	})
 }
 
 // The visitor's grants in one network, the active first and then the newest renewal, each with the bytes it paid for

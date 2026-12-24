@@ -247,6 +247,8 @@ func registry() []specEndpoint {
 		// AN-12's reads
 		{"GET", "/account/networks", nil, rt(model.GetAccountNetworksResult{})},
 		{"GET", "/network/team-settings", nil, rt(model.GetNetworkTeamSettingsResult{})},
+		{"GET", "/network/team-charges", nil, rt(model.GetNetworkTeamChargesResult{})},
+		{"POST", "/network/team-charges", rt(model.SetNetworkTeamChargesArgs{}), rt(model.SetNetworkTeamChargesResult{})},
 		{"POST", "/network/member-remove", rt(controller.RemoveNetworkMemberArgs{}), rt(controller.RemoveNetworkMemberResult{})},
 		{"GET", "/network/scim-changes", nil, rt(model.GetNetworkScimChangesResult{})},
 		{"GET", "/sidecar/scim-changes", nil, rt(model.GetNetworkScimChangesResult{})},

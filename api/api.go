@@ -554,6 +554,9 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// SCIM, domains and seats for its Owners and Admins
 		router.NewRoute("GET", "/account/networks", handlers.GetAccountNetworks),
 		router.NewRoute("GET", "/network/team-settings", handlers.GetNetworkTeamSettings),
+		// owner decision 1145: whether the team pays for its members at other networks' sites
+		router.NewRoute("GET", "/network/team-charges", handlers.GetNetworkTeamCharges),
+		router.NewRoute("POST", "/network/team-charges", handlers.SetNetworkTeamCharges),
 		// §20.5's Becoming Team: the checkout that buys a team network its tier (QUOTA-M6-02)
 		router.NewRoute("POST", "/network/team-checkout", handlers.TeamCheckout),
 		router.NewRoute("POST", "/network/idp", handlers.CreateNetworkIdp),

@@ -124,6 +124,11 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"GET /network/scim-changes":   model.RolePermissionMembers,
 	// how people come into the team: its IdP, SCIM, domains and seats (AN-12)
 	"GET /network/team-settings": model.RolePermissionMembers,
+	// whether the team pays at other networks' sites: every member reads it, and
+	// the model asks RolePermissionTeamCharges of a change, which it refuses with
+	// a code of its own (network_team_charges_model.go)
+	"GET /network/team-charges":  model.RolePermissionSelf,
+	"POST /network/team-charges": model.RolePermissionSelf,
 
 	// the network's own settings
 	"POST /account/change-name":               model.RolePermissionAdmin,

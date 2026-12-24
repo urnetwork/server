@@ -18,18 +18,23 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// A grant of the user's on the network's balance, at a site of its own, with the sign-in there remembered.
+// A grant of the user's on the network's balance, at a site of a network of its own, with the sign-in there remembered.
 func testHoldChargeGrant(ctx context.Context, networkId server.Id, userId server.Id) (grantId server.Id, origin string) {
+	return testHoldChargeGrantAt(ctx, networkId, userId, server.NewId())
+}
+
+// The same at a new site of the endpoint network's.
+func testHoldChargeGrantAt(ctx context.Context, networkId server.Id, userId server.Id, endpointNetworkId server.Id) (grantId server.Id, origin string) {
 	host := server.NewId().String() + ".example.ur.network"
 	origin = TlsChargeGrantOrigin(host, 443)
 	server.Tx(ctx, func(tx server.PgTx) {
 		now := LockTlsSignInInTx(ctx, tx, userId, origin)
-		if !HoldTlsChargePayerInTx(ctx, tx, networkId, userId) {
+		if HoldTlsChargePayerInTx(ctx, tx, networkId, userId, endpointNetworkId, now) != TlsChargePayerStands {
 			panic("the network does not pay for the user")
 		}
 		issued := false
 		grantId, issued = IssueTlsChargeGrantInTx(ctx, tx, &TlsChargeGrant{
-			GrantId: server.NewId(), VisitorUserId: userId, VisitorNetworkId: networkId, EndpointNetworkId: server.NewId(), Host: host, Port: 443,
+			GrantId: server.NewId(), VisitorUserId: userId, VisitorNetworkId: networkId, EndpointNetworkId: endpointNetworkId, Host: host, Port: 443,
 			VisitorPays: sidecar.TlsChargeVisitorPaysRequired, RenewTime: now, ExpireTime: now.Add(30 * 24 * time.Hour),
 		}, now)
 		if !issued {
@@ -62,7 +67,7 @@ func TestEveryWayOutOfATeamEndsItsCharges(t *testing.T) {
 			}
 			stands := false
 			server.Tx(ctx, func(tx server.PgTx) {
-				stands = HoldTlsChargePayerInTx(ctx, tx, networkId, userId)
+				stands = HoldTlsChargePayerInTx(ctx, tx, networkId, userId, server.NewId(), server.NowUtc()) == TlsChargePayerStands
 			})
 			if stands == ended {
 				t.Errorf("%s: the network pays for the user: %t", name, stands)

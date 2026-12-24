@@ -51,6 +51,7 @@ const (
 	sidecarMailPolicyMigrationId              = "sidecar_mail_dns_policy"
 	sidecarMailObservationMigrationId         = "sidecar_mail_dns_observation"
 	sidecarAbuseFlaggerAttributionMigrationId = "sidecar_abuse_flagger_attribution"
+	sidecarTeamChargesMigrationId             = "sidecar_team_charges"
 )
 
 // RegisteredMigrationCount counts the release migrations, including promoted
@@ -84,6 +85,7 @@ var (
 	sidecarMailPolicyLinked              = sidecarGroupLinked(sidecarMailPolicyMigrationId)
 	sidecarMailObservationLinked         = sidecarGroupLinked(sidecarMailObservationMigrationId)
 	sidecarAbuseFlaggerAttributionLinked = sidecarGroupLinked(sidecarAbuseFlaggerAttributionMigrationId)
+	sidecarTeamChargesLinked             = sidecarGroupLinked(sidecarTeamChargesMigrationId)
 )
 
 // Whether this binary links MG0, §7's P0: network_client_owner, and the altered
@@ -140,6 +142,17 @@ func SidecarMailObservationLinked() bool {
 // The observation marker follows the table and expiry index, or zero in an unlinked binary.
 func SidecarMailObservationMigrationVersion() int {
 	return CodeMigrationVersion(sidecarMailObservationMigrationId)
+}
+
+// Whether a team holds its switch for what it pays at other networks' sites (owner decision 1145). Nothing may read or
+// write the two columns while it is false.
+func SidecarTeamChargesLinked() bool {
+	return SidecarMg6Linked() && sidecarTeamChargesLinked()
+}
+
+// The marker follows both columns, or is zero in an unlinked binary.
+func SidecarTeamChargesMigrationVersion() int {
+	return CodeMigrationVersion(sidecarTeamChargesMigrationId)
 }
 
 // The marker follows every mail DNS table, index and scheduling column.
