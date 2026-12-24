@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
-	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -206,9 +206,9 @@ func expectHome4Away(t testing.TB, closing *caseClose, name string, clientId fmt
 }
 
 // Starts the removal asked for on the NAS and gives it up once it is under way: the laptop, which gives its store, is cut
-// off with some of it sent and killed, she pauses it and, with the laptop back, names the NAS the network's store indexer
-// again. The store's log is on its way by then, so her word waits for it, and what was begun ends as any move does, with
-// no device let go.
+// off with some of it sent and killed, the move pauses for it and, with the laptop back, she names the NAS the network's
+// store indexer again. The store's log is on its way by then, so her word waits for it, and what was begun ends as any
+// move does, with no device let go.
 func givesUpHome4StopHolding(ctx context.Context, t testing.TB, world *userVariantWorld) {
 	t.Helper()
 	nas, laptop := world.Nas, world.Laptop
@@ -238,10 +238,7 @@ func givesUpHome4StopHolding(ctx context.Context, t testing.TB, world *userVaria
 			if open[0][0] != string(sidecar.SidecarMigrationStoreRemoved) {
 				return false, fmt.Errorf("the storage's way back stands as %q", open)
 			}
-			if open[0][1] == string(sidecar.SidecarMigrationRunning) {
-				_, err = nas.run(ctx, "storage", "migrate", "pause")
-			}
-			return open[0][1] == string(state), err
+			return open[0][1] == string(state), nil
 		})
 	}
 	stands(sidecar.SidecarMigrationPaused, "the storage's way back to the NAS to pause")
@@ -328,8 +325,8 @@ func keepsHome4Waiting(ctx context.Context, t testing.TB, journey *userStore1Jou
 }
 
 // HOME-4's "then stops holding storage there", thought better of. Sam's laptop holds the network's storage. On her NAS
-// she asks to keep it there alone, and its way back begins. The laptop dies in the middle of sending it, so she pauses
-// the move and, with the laptop back, names the NAS the network's store indexer instead: what was begun ends as any move
+// she asks to keep it there alone, and its way back begins. The laptop dies in the middle of sending it, so the move
+// pauses. With the laptop back she names the NAS the network's store indexer instead: what was begun ends as any move
 // does. Nobody is let go, and her NAS, her laptop and her phone go on in the one storage, across a restart as well.
 func TestE2eUserHome4RemovalGivenUp(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-4", userVariantStore)
@@ -762,9 +759,9 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		closing.Screens().Says("laptop", "git log", "Start a list")
 		if !hosted {
 			closing.keepsItsOwnStore(world.Network, []sidecar.Id{nas.Binding.SidecarId, laptop.Binding.SidecarId, world.Phone.app.Core().Identity().SidecarId})
-		} else if grace, err := model.GetNetworkDowngradeGrace(ctx, world.Network.NetworkId); err != nil || grace == nil {
+		} else if grace := passLife5Grace(ctx, t, &WorldNetwork{T3Network: world.Network}); !grace.EndTime.After(server.NowUtc()) {
 			// what api and the hosted store still hold of her network is the grace's, which her plan's end began (§20.7)
-			t.Errorf("her plan ended, and the grace that keeps its hosted copies reads as %+v, %v", grace, err)
+			t.Errorf("her plan ended, and the grace that keeps its hosted copies ended with it: %+v", grace)
 		}
 		closing.leaveOut("each device's log is on its own disk alone, and the case reads it through that device's `ur`",
 			sidecartest.CaseCheckOnce, sidecartest.CaseCheckRecord)
