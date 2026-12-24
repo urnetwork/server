@@ -94,6 +94,10 @@ func (self *userMail7Home) makeCredential(ctx context.Context, t testing.TB) {
 	if password[1] == self.Password {
 		t.Fatal("a new credential is the old one")
 	}
+	// where another computer's mail app can connect, the setup says which of them is not post-quantum
+	if strings.Contains(words, "without post-quantum protection") != (self.Exposure == "LAN-exposed") {
+		t.Errorf("listening %s, the setup says of other computers' mail apps: %d bytes", self.Exposure, len(words))
+	}
 	self.Password, self.Imap = password[1], imapAddress[1]
 	for _, capture := range []*sidecartest.PrivacyCapture{self.Privacy.Capture, self.Closing.currentCapture()} {
 		capture.AddSecret("mail credential", []byte(self.Password))
