@@ -111,11 +111,11 @@ type HostClusters interface {
 
 // The seams a test, or the change that lands a missing one, fills. Each nil takes the block's own.
 type HostDeps struct {
-	// No enclave routes are installed without the independent C3
-	// authorities and explicitly enabled provider in the engine.
+	// What the enclave routes are authorized and charged by, installed only where the engine's settings enable the
+	// provider. nil: RunHost gives the engine's own authority over the newest policy; NewHost alone gives none.
 	Enclaves *computeservice.ComputeEnclaveInstallation
-	// The newest verified policy, the deployment's provider transport and the selected
-	// account bindings. Without them the TEE routes cannot reserve or dispatch.
+	// The newest verified policy (nil: RunHost's own holder over the host's Redis), the deployment's provider transport
+	// and the selected account bindings. Without them the TEE routes cannot reserve or dispatch.
 	Policy             func() *sidecar.ComputePolicy
 	ProviderHttpClient *http.Client
 	HotkeySigner       computeservice.ComputeHotkeySigner
@@ -448,6 +448,23 @@ func newBlockEngine(ctx context.Context, settings *HostSettings, deps *HostDeps)
 		}
 		closers = append(closers, closeAuthState)
 		hostDeps.AuthState = authState
+	}
+	if hostDeps.Policy == nil {
+		// the newest signed policy, read off every request's path and held in memory (computeservice's policy_holder.go).
+		// Until one is held, what needs one stays closed.
+		environment, _ := server.Env()
+		policies, err := computeservice.NewComputePolicyHolder(&computeservice.ComputePolicyHolderArgs{
+			Redis: host.Redis, Clock: deps.Clock, Log: hostLogger{}, Environment: environment,
+		})
+		if err != nil {
+			return notReady(fmt.Errorf("the compute policy's holder: %w", err))
+		}
+		go policies.Run(hostCtx)
+		hostDeps.Policy = policies.Policy
+	}
+	if hostDeps.Enclaves == nil {
+		// the engine's own authority over that policy, which opens nothing before the provider's gate, credentials and pins
+		hostDeps.Enclaves = &computeservice.ComputeEnclaveInstallation{Policy: hostDeps.Policy}
 	}
 	computeHost, err := NewHost(hostCtx, host, &HostSettings{Compute: computeSettings, Run: settings.Run, Owners: settings.Owners}, &hostDeps)
 	if err != nil {
