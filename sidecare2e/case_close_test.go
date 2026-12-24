@@ -69,6 +69,11 @@ type caseCloseSettings struct {
 	// through it wherever no direct path stands, and relayed bytes of one network draw on its balance (owner decision
 	// 10). A bound on a loop that sends for ever, far above what a case's files come to.
 	RelayMostByteCount int64
+	// The most a relay may count between the devices of one hosted network whose case says nothing of its own of them.
+	// Each device compares its log's head with its peers' once an hour and at each start (DESIGN 6.4), over a relay
+	// where no direct path stands, and every relayed byte is debited (owner decision 10). Room for many such rounds with
+	// their handshakes, and far below what a loop that sends for ever comes to.
+	WitnessMostByteCount int64
 	// the most one network's contracts with volunteers' exits may draw
 	CarriedMostByteCount int64
 	// Keeps no request or answer of api and the blocks, for a case whose traffic is more than its container's memory
@@ -159,9 +164,10 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 			sidecar.SidecarEventRefused, sidecar.SidecarEventIndexMismatch, sidecar.SidecarEventIndexMalformed,
 			sidecar.SidecarEventCredentialStore, sidecar.SidecarEventRecoveryUnseen, sidecar.SidecarEventChargeMismatch,
 		},
-		RedisFamilies:      defaultCaseRedisFamilies(),
-		Leases:             defaultCaseLeases(),
-		RelayMostByteCount: 256 << 20,
+		RedisFamilies:        defaultCaseRedisFamilies(),
+		Leases:               defaultCaseLeases(),
+		RelayMostByteCount:   256 << 20,
+		WitnessMostByteCount: 4 << 20,
 		// every page and search answer of a case together is far below it
 		CarriedMostByteCount: 256 << 20,
 	}
@@ -220,6 +226,8 @@ type caseClose struct {
 	carriedNetworks []*sidecart3.T3Network
 	// those whose evs is a process of its own, which counts nothing in this one
 	uncountedNetworks []*sidecart3.T3Network
+	// the hosted networks of several devices, whose heads a relay may have carried, by the ledger that lists each
+	witnessed []*caseWitnessed
 	// the auth keys that may still admit a device at the case's end, by reason
 	unspentAuthKeys []*caseUnspentAuthKeys
 }
@@ -821,6 +829,7 @@ const caseCloseMemoryByteCount = 4 << 30
 // ledgers, records and screens is what the first four are judged by, and one it said nothing for is a finding.
 func (self *caseClose) finish(ctx context.Context, t testing.TB) {
 	t.Helper()
+	self.stateWitnessed()
 	for _, check := range []sidecartest.CaseCheck{
 		sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney, sidecartest.CaseCheckRecord, sidecartest.CaseCheckScreen,
 	} {
@@ -835,6 +844,27 @@ func (self *caseClose) finish(ctx context.Context, t testing.TB) {
 	debug.SetMemoryLimit(min(previousLimit, caseCloseMemoryByteCount))
 	defer debug.SetMemoryLimit(previousLimit)
 	self.CheckWorld(ctx)
+}
+
+// One hosted network of several devices, as the transfer ledger names it.
+type caseWitnessed struct {
+	ledger  *sidecartest.CaseLedger
+	account string
+}
+
+// States what a relay may have carried between the devices of each hosted network of which the case said nothing itself.
+// A contract draws as it settles, which most still have not when a case ends, so which case sees the line is chance.
+func (self *caseClose) stateWitnessed() {
+	witnessed := func() []*caseWitnessed {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return slices.Clone(self.witnessed)
+	}()
+	for _, each := range witnessed {
+		if cause := sidecar.QuotaMeterRelay + " " + each.account; !each.ledger.Says(cause) {
+			each.ledger.DrawsAtMost(cause, each.account, self.settings.WitnessMostByteCount)
+		}
+	}
 }
 
 // Every lease that runs on past its lifetime, by its key and its holder.
@@ -1279,7 +1309,8 @@ type caseNetwork struct {
 	// a Community network: its files and its log are on a device of its own
 	community bool
 	// a relay may carry what its devices say to each other's sockets: on Community a device alone on its island that
-	// another island's reached, and on hosted any device a stream reached
+	// another island's reached, and on hosted any device a stream reached. What several hosted devices say of their log's
+	// heads needs no word of the case (stateWitnessed)
 	reached bool
 	// its devices went out through volunteers' exits, whose contracts draw on its balance as they settle and stand on no
 	// meter: each network's are one line, "exits <network>"
@@ -1425,6 +1456,12 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 			}
 			if each.reached {
 				ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+account, account, self.settings.RelayMostByteCount)
+			} else if 1 < len(each.deviceNames) {
+				func() {
+					self.stateLock.Lock()
+					defer self.stateLock.Unlock()
+					self.witnessed = append(self.witnessed, &caseWitnessed{ledger: ledger, account: account})
+				}()
 			}
 			if each.uncounted != "" {
 				self.LeaveSourceOut(sidecartest.CaseCheckMoney, "what crossed evs for "+account, each.uncounted)
