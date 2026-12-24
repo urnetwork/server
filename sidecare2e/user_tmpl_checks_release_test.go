@@ -11,12 +11,14 @@ import (
 	"testing"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // TMPL-7, its Also. A release whose Guardrails names jqwik or qlty reads without Guardrails. Its other templates stay.
 func TestE2eUserTmpl7Refused(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-7 refused", 1)
 	closing := closeTmpl(t, "TMPL-7", nil)
+	closing.leaveOut("a release is only read, and the case reads what the gallery and the preview answer for each", sidecartest.CaseCheckOnce)
 	runTmplChecksClosed(t, closing, "dana-terms", map[string]map[string]string{"web": tmplChecksWeb()}, false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		gallery := func() []string {
 			raw, err := world.laptop.app.Programs().Templates()
@@ -51,9 +53,12 @@ func TestE2eUserTmpl7Refused(t *testing.T) {
 				}
 			}()
 		}
-		if raw, err := world.laptop.app.Programs().Preview(request); err != nil {
+		raw, err := world.laptop.app.Programs().Preview(request)
+		if err != nil {
 			t.Fatalf("the true release's Guardrails: %s %v", raw, err)
 		}
+		world.shows(tmplLaptop, "the app's preview", raw, "acme/web")
+		world.unshown("finding")
 		qualification.checkpoint(t, world.World)
 		world.closes(ctx, t, 0, nil, map[string]string{"source": tmplChecksCanary, "repository": "acme/web", "finding": "noExplicitAny"})
 		qualification.finish(t)
