@@ -25,8 +25,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -240,11 +242,77 @@ func newUserTerminal(t testing.TB, ctx context.Context, binary string, password 
 	return &userTerminal{world: world, network: network, ur: ur, password: password}
 }
 
-// ur mail address add, approved by this computer's unlock.
+// How long one step of a test may take. Its longest wait, a delivery's, ends within it.
+const userTerminalStepTimeout = 150 * time.Second
+
+// One step of a test: what fails in it is reported with its name and ends the step, not the test.
+type userTerminalStep struct {
+	testing.TB
+	name   string
+	failed atomic.Bool
+}
+
+func (self *userTerminalStep) Errorf(format string, args ...any) {
+	self.TB.Helper()
+	self.failed.Store(true)
+	self.TB.Errorf("%s: %s", self.name, fmt.Sprintf(format, args...))
+}
+
+func (self *userTerminalStep) Error(args ...any) {
+	self.TB.Helper()
+	self.Errorf("%s", strings.TrimSuffix(fmt.Sprintln(args...), "\n"))
+}
+
+func (self *userTerminalStep) FailNow() {
+	self.failed.Store(true)
+	self.TB.Fail()
+	runtime.Goexit()
+}
+
+func (self *userTerminalStep) Fatalf(format string, args ...any) {
+	self.TB.Helper()
+	self.Errorf(format, args...)
+	runtime.Goexit()
+}
+
+func (self *userTerminalStep) Fatal(args ...any) {
+	self.TB.Helper()
+	self.Error(args...)
+	runtime.Goexit()
+}
+
+// Runs one step within its own time and answers whether it passed. The test goes on after a step that failed, so that one
+// run shows more than its first fault.
+func (self *userTerminal) step(t testing.TB, ctx context.Context, name string, run func(t testing.TB, ctx context.Context)) bool {
+	t.Helper()
+	stepCtx, cancel := context.WithTimeout(ctx, userTerminalStepTimeout)
+	defer cancel()
+	step := &userTerminalStep{TB: t, name: name}
+	start := time.Now()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		run(step, stepCtx)
+	}()
+	<-done
+	took := time.Since(start).Round(time.Millisecond)
+	if !step.failed.Load() {
+		t.Logf("step passed: %s (%s)", name, took)
+		return true
+	}
+	statusCtx, cancelStatus := context.WithTimeout(ctx, 15*time.Second)
+	defer cancelStatus()
+	status, err := self.ur.run(statusCtx, "mail", "status")
+	t.Logf("step FAILED: %s (%s); ur mail status: %v\n%s", name, took, err, status)
+	return false
+}
+
+// ur mail address add on a network that has no mail yet, approved by this computer's unlock: once for the address, and
+// once for this computer to receive the network's mail.
 func (self *userTerminal) addMailAddress(t testing.TB, ctx context.Context, name string) string {
 	t.Helper()
-	unlock := []userTerminalAnswer{{prompt: userTerminalUnlock, answer: self.password}}
-	added, shown := self.enter(t, ctx, unlock, "mail", "address", "add", name)
+	unlock := userTerminalAnswer{prompt: userTerminalUnlock, answer: self.password}
+	added, shown := self.enter(t, ctx, []userTerminalAnswer{unlock, unlock}, "mail", "address", "add", name)
 	address := strings.TrimSuffix(added, "\n")
 	if localPart, domain, found := strings.Cut(address, "@"); !found || localPart != name || domain == "" || strings.ContainsAny(address, "\n ") {
 		t.Fatalf("ur mail address add printed %q after %q", added, shown)
@@ -265,12 +333,18 @@ func (self *userTerminal) file(t testing.TB, name string, text string) string {
 // One ur mail command that asks nothing, and what it prints.
 func (self *userTerminal) mail(t testing.TB, ctx context.Context, args ...string) string {
 	t.Helper()
-	command := self.ur.command(ctx, append([]string{"mail"}, args...)...)
+	return self.run(t, ctx, append([]string{"mail"}, args...)...)
+}
+
+// One ur command that asks nothing, and what it prints.
+func (self *userTerminal) run(t testing.TB, ctx context.Context, args ...string) string {
+	t.Helper()
+	command := self.ur.command(ctx, args...)
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	stdout, err := command.Output()
 	if err != nil {
-		t.Fatalf("ur mail %s: %v: %s", strings.Join(args, " "), err, stderr.String())
+		t.Fatalf("ur %s: %v: %s", strings.Join(args, " "), err, stderr.String())
 	}
 	return string(stdout)
 }
@@ -315,6 +389,8 @@ func (self *userTerminal) enter(t testing.TB, ctx context.Context, answers []use
 		t.Fatalf("open a terminal for ur %s: %v", strings.Join(args, " "), err)
 	}
 	defer screen.Close()
+	// a prompt's own program can keep the terminal open after ur was stopped
+	defer context.AfterFunc(ctx, func() { screen.Close() })()
 	var transcript bytes.Buffer
 	var buffer [4096]byte
 	answered, from := 0, 0
@@ -333,7 +409,7 @@ func (self *userTerminal) enter(t testing.TB, ctx context.Context, answers []use
 			answered += 1
 		}
 		if readErr != nil {
-			if !errors.Is(readErr, io.EOF) && !errors.Is(readErr, syscall.EIO) {
+			if !errors.Is(readErr, io.EOF) && !errors.Is(readErr, syscall.EIO) && ctx.Err() == nil {
 				t.Errorf("read the terminal of ur %s: %v", strings.Join(args, " "), readErr)
 			}
 			break
