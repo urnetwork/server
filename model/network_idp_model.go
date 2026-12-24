@@ -25,7 +25,8 @@ package model
 //	           which bounds access after the IdP disables the user where no
 //	           SCIM runs
 //
-// A new IdP owes Owners and Admins the network authority notice (§7.8).
+// A new IdP owes Owners and Admins the network authority notice (§7.8), and so
+// does one taken away (network_idp_remove_model.go).
 //
 // A sign-in's flow waits between its start and its callback in Redis, under
 // {sso_<state>} for FlowTtl, and is taken once (RedisNetworkSsoFlowStore;
@@ -514,6 +515,20 @@ func LinkIdpIdentity(ctx context.Context, idpId server.Id, sub string, userId se
 	return
 }
 
+// Refused: the IdP was removed from its team while the sign-in was under way.
+var ErrNetworkIdpGone = errors.New("The IdP is gone.")
+
+// Whether the network has the IdP still, its row held to tx's end, so that a
+// removal waits for tx, or tx finds it gone: nobody is linked, let in or given a
+// new reauth_deadline by an IdP the team no longer has.
+func holdNetworkIdpInTx(ctx context.Context, tx server.PgTx, networkId server.Id, idpId server.Id) (held bool) {
+	result, err := tx.Query(ctx, `SELECT 1 FROM network_idp WHERE network_id = $1 AND idp_id = $2 FOR KEY SHARE`, networkId, idpId)
+	server.WithPgResult(result, err, func() {
+		held = result.Next()
+	})
+	return
+}
+
 // What an IdP asserts of one sign-in, its ID token verified.
 type NetworkOidcIdentity struct {
 	Sub           string
@@ -540,7 +555,8 @@ type NetworkSsoLogin struct {
 // linkingUserId when it has none and the flow carried that user's own sign-in;
 // that user's membership of the IdP's network, made pending at its first
 // sign-in; and its reauth_deadline moved a window on. ErrNetworkSsoLinkRequired
-// for an unlinked identity with no linking user, whatever email it asserts.
+// for an unlinked identity with no linking user, whatever email it asserts, and
+// ErrNetworkIdpGone for an IdP the network no longer has.
 func ResolveNetworkSsoLoginInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -550,6 +566,9 @@ func ResolveNetworkSsoLoginInTx(
 	now time.Time,
 	settings *NetworkIdpSettings,
 ) (*NetworkSsoLogin, error) {
+	if !holdNetworkIdpInTx(ctx, tx, idp.NetworkId, idp.IdpId) {
+		return nil, ErrNetworkIdpGone
+	}
 	login := &NetworkSsoLogin{NetworkId: idp.NetworkId}
 	userId, linked := IdpIdentityUserInTx(ctx, tx, idp.IdpId, identity.Sub)
 	if !linked {
