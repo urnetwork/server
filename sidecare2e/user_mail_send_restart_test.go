@@ -27,7 +27,8 @@ import (
 )
 
 // MAIL-4's first internet send and a restart before the edge writes its cleared envelope.
-func TestE2eUserMailSendAcrossEdgeRestart(t *testing.T) {
+func TestE2eUserMail4SendAcrossEdgeRestart(t *testing.T) {
+	reportUserCase(t, "MAIL-4", userVariantHosted)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		proofReached := make(chan string, 1)
 		envelopeHeld := make(chan struct{})

@@ -1033,6 +1033,17 @@ func TestE2eUserPar14(t *testing.T) {
 		harnesswaits.StaleFindings(register.rows, register.code, harnesswaits.RowsAwaitingCode), register.blocking(t, register.sources)) {
 		t.Error(finding)
 	}
+	// every row of a run's work is named by a call, but the browser's own engine's, which nothing runs yet (CO-145)
+	for _, row := range register.rows {
+		if row.Cause == harnesswaits.CauseOutside || 0 < len(register.code.RowPlaces[row.Id]) {
+			continue
+		}
+		if reason := harnesswaits.RowsAwaitingCode[row.Id]; reason == "" {
+			t.Errorf("no wait of the code names %s, and nothing says where it waits its own way (%s)", row.Id, row.Wait)
+		} else {
+			t.Logf("PAR-14 no code names %s yet: %s", row.Id, reason)
+		}
+	}
 	if len(register.code.Calls) == 0 || len(register.rows) < 100 {
 		t.Fatalf("the tested build holds %d waits and %d rows", len(register.code.Calls), len(register.rows))
 	}
@@ -1080,27 +1091,4 @@ func TestE2eUserPar14(t *testing.T) {
 		rows := slices.SortedFunc(maps.Keys(reached), userParCompareRows)
 		t.Logf("PAR-14 ran %d wait events over the rows %v", len(records), rows)
 	})
-}
-
-// The third holds of PAR-14 whole: every row of a run's work is named by a call.
-// It stands apart so what the code does not wait on yet is told and not hidden.
-func TestE2eUserPar14EveryRow(t *testing.T) {
-	register := readUserParRegister(t)
-	missing := []string{}
-	for _, row := range register.rows {
-		if row.Cause != harnesswaits.CauseOutside && len(register.code.RowPlaces[row.Id]) == 0 {
-			missing = append(missing, row.Id)
-			if harnesswaits.RowsAwaitingCode[row.Id] == "" {
-				t.Errorf("no wait of the code names %s, and nothing says where it waits its own way (%s)", row.Id, row.Wait)
-			}
-		}
-	}
-	if t.Failed() || len(missing) == 0 {
-		return
-	}
-	slices.SortFunc(missing, userParCompareRows)
-	for i, id := range missing {
-		missing[i] = id + " (" + harnesswaits.RowsAwaitingCode[id] + ")"
-	}
-	t.Skipf("%d of Appendix K's rows are named by no code yet: %s", len(missing), strings.Join(missing, ", "))
 }

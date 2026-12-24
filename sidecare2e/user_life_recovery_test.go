@@ -29,16 +29,10 @@ func TestE2eUserLife5(t *testing.T) {
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
-	runUserLife5HostedRepoReseed(t, true, qualification)
+	runUserLife5HostedRepoReseed(t, qualification)
 }
 
-// The hosted repo control restores from the operator-selected mirror after
-// comparing two verified heads in the private fixture.
-func TestE2eUserLife5HostedRepoReseed(t *testing.T) {
-	runUserLife5HostedRepoReseed(t, false, nil)
-}
-
-func runUserLife5HostedRepoReseed(t *testing.T, verifyContinuation bool, qualification *userLife5Qualification) {
+func runUserLife5HostedRepoReseed(t *testing.T, qualification *userLife5Qualification) {
 	t.Helper()
 	closing := newCaseClose(t, "LIFE-5", nil)
 	closing.leaveOut("the case stops evs and takes the repo's objects away under its devices, and both sides say so in their logs", sidecartest.CaseCheckSurprises)
@@ -100,23 +94,21 @@ func runUserLife5HostedRepoReseed(t *testing.T, verifyContinuation bool, qualifi
 			}
 			trustedHead = head
 		}
-		if verifyContinuation {
-			pin, pinned, err := otherMirror.Pins().Pin(repoID, refID)
-			if err != nil || !pinned || pin == nil || pin.Version != trustedHead.Version || pin.Chain != trustedHead.Chain {
-				t.Fatalf("the returning device did not pin the pre-loss signed head: %+v, %v", pin, err)
-			}
-			// A mirror can verify sealed objects before its device receives the repo key.
-			writerKey, err := writer.Gkm.CurrentRepoKey(ctx, repoID)
-			if err != nil || writerKey == nil {
-				t.Fatalf("check the writer's repo generation: %v", err)
-			}
-			peerKey, err := worldKeysAwaitGeneration(ctx, peer, repoID, writerKey.Generation(), defaultWorldKeysSettings())
-			if err != nil {
-				t.Fatalf("the returning device did not receive its authorized repo key: %v", err)
-			}
-			if peerKey.Generation() != writerKey.Generation() || !bytes.Equal(peerKey.Commitment(), writerKey.Commitment()) {
-				t.Fatal("the two mirrors disagree on the pre-loss repo generation")
-			}
+		returningPin, pinned, err := otherMirror.Pins().Pin(repoID, refID)
+		if err != nil || !pinned || returningPin == nil || returningPin.Version != trustedHead.Version || returningPin.Chain != trustedHead.Chain {
+			t.Fatalf("the returning device did not pin the pre-loss signed head: %+v, %v", returningPin, err)
+		}
+		// A mirror can verify sealed objects before its device receives the repo key.
+		writerKey, err := writer.Gkm.CurrentRepoKey(ctx, repoID)
+		if err != nil || writerKey == nil {
+			t.Fatalf("check the writer's repo generation: %v", err)
+		}
+		peerKey, err := worldKeysAwaitGeneration(ctx, peer, repoID, writerKey.Generation(), defaultWorldKeysSettings())
+		if err != nil {
+			t.Fatalf("the returning device did not receive its authorized repo key: %v", err)
+		}
+		if peerKey.Generation() != writerKey.Generation() || !bytes.Equal(peerKey.Commitment(), writerKey.Commitment()) {
+			t.Fatal("the two mirrors disagree on the pre-loss repo generation")
 		}
 
 		if _, pinned, err := verifier.Pins().Pin(repoID, refID); err != nil || pinned {
@@ -228,10 +220,6 @@ func runUserLife5HostedRepoReseed(t *testing.T, verifyContinuation bool, qualifi
 			lifePlant(world, "verifier", "the journal", string(inline))
 			lifePlant(world, "verifier", "the write after the re-seed", string(extended))
 			closing.finish(ctx, t)
-		}
-		if !verifyContinuation {
-			finish()
-			return
 		}
 
 		returning := otherMirror.Repo(repoID)

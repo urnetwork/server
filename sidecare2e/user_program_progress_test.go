@@ -19,6 +19,7 @@ import (
 // A running turn and its settlement produce signed activity on a different
 // device. The child has its own row while the original entry agent stays idle.
 func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
+	reportUserCase(t, "PROG-3", userVariantHosted)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const entryPrompt = "Inspect the synthetic repository inventory."

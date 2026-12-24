@@ -309,7 +309,7 @@ func TestE2eUserStart5Terminal(t *testing.T) {
 			return userStart5NativeVersion.FindAllString(history, -1), err
 		})
 		closing.transferLedger(network.T3Network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+network.Name, network.Name, int64(len(content)))
-		closing.leaveOut("no client of this process outlives the loss: the daemon verified the log itself, and TestE2eUserStart5HostedSDKRecoveryEntry reads the record",
+		closing.leaveOut("no client of this process outlives the loss: the daemon verified the log itself, and TestE2eUserStart5 reads the record",
 			sidecartest.CaseCheckRecord)
 		closing.finish(ctx, t)
 		t.Log("stock ur checked the checksum, waited 72 hours, verified the original genesis, reopened the signed file, and revoked both lost identities")

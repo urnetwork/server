@@ -39,6 +39,7 @@ const userLife4CloseStripeToken = "sk_test_life4_empty_account"
 func TestE2eUserLife4HostedColdReturnAfterDelete(t *testing.T) {
 	requireUserSdkFixture(t)
 	if os.Getenv(userLife4CloseChildEnv) != strconv.Itoa(os.Getppid()) {
+		reportUserCase(t, "LIFE-4", userVariantHosted)
 		runUserLife4CloseChild(t)
 		return
 	}
