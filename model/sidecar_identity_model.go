@@ -343,6 +343,9 @@ type SidecarIdentityView struct {
 	Binding []byte
 	// A page of the bindings, newest first (plan-CORE-client-to-sidecar-lookup).
 	Bindings [][]byte
+	// Every client bound to it is inactive or gone, by the rule a tick reaps an admission by (reapedEphemeralSidecars).
+	// Read only for a caller of the identity's own network, false for any other.
+	ClientsGone bool
 }
 
 // Whether callerNetworkId may read an identity of networkId, §5.15's caller
@@ -449,6 +452,9 @@ func GetSidecarIdentity(ctx context.Context, callerNetworkId server.Id, sidecarI
 			}
 		})
 	})
+	if view != nil && view.NetworkId == callerNetworkId {
+		view.ClientsGone = 0 < len(reapedEphemeralSidecars(ctx, []sidecar.Id{sidecar.Id(sidecarId)}))
+	}
 	return view
 }
 

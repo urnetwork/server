@@ -233,6 +233,10 @@ func TestIdentityNeverReturnsUserId(t *testing.T) {
 			if strings.Contains(string(encoded), "user_id") || strings.Contains(string(encoded), userId.String()) {
 				t.Fatalf("the answer names the user: %s", encoded)
 			}
+			// a device whose client is live has nothing more to say, and an older reader sees no new field
+			if strings.Contains(string(encoded), "clients_gone") {
+				t.Fatalf("a live client is gone: %s", encoded)
+			}
 		}
 		otherSession, _ := newSidecarBindTestClient(t, ctx, "sidecar-identity-other")
 		if _, err := GetSidecarIdentity(&GetSidecarIdentityArgs{SidecarId: &keys.sidecarId}, otherSession); err == nil || !strings.HasPrefix(err.Error(), "404 ") {
