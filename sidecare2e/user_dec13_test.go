@@ -31,7 +31,7 @@ const (
 
 func TestE2eUserDec13(t *testing.T) {
 	requireLoopbackOnly(t, "DEC-13's payment stop")
-	reportUserCase(t, "DEC-13", "default")
+	run := newUserVariantRun(t, "DEC-13", "default")
 	closing := newCaseClose(t, "DEC-13", nil)
 	closing.leaveOut("the case counts each payment signed and made for Dana's searches after every step (requirePaid)", sidecartest.CaseCheckOnce)
 	closing.leaveOut("the case holds what Dana is charged to her answered searches (requireCharged)", sidecartest.CaseCheckMoney)
@@ -70,7 +70,7 @@ func TestE2eUserDec13(t *testing.T) {
 		treasury, removeTreasury := newUserPay5Treasury(ctx, t, &ledger, computemodel.ComputeUtcDay(ledger.clock.Now()).AddDate(0, 0, 1))
 		defer removeTreasury()
 		stopped := &userDec13Stop{t: t, closing: closing, world: world, caller: caller, db: db, payer: payer, treasury: treasury,
-			stop: computeservice.NewComputeChainStop(db), search: payer.admitSearch(ctx, caller)}
+			stop: computeservice.NewComputeChainStop(db), search: payer.admitSearch(ctx, caller), run: run}
 
 		stopped.replenish(ctx)
 		// every signature the operator made is on record, so the watch finds nothing
@@ -169,6 +169,7 @@ func TestE2eUserDec13(t *testing.T) {
 		stopped.requireSearch(ctx)
 		stopped.requireCharged(ctx)
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 
@@ -185,6 +186,8 @@ type userDec13Stop struct {
 	search   *sidecar.WebSearchClient
 	// Dana's searches that were answered.
 	paid int
+	// loses the broker's answer to one of them in a chaos run
+	run *userVariantRun
 }
 
 // The treasury's next hour begins, and its chain finalizes what that hour gives it time for.
@@ -293,7 +296,9 @@ func (self *userDec13Stop) status(ctx context.Context) *computemodel.ComputeChai
 func (self *userDec13Stop) requireSearch(ctx context.Context) {
 	t := self.t
 	t.Helper()
+	disturbed := self.run.Disturb(t, self.world.World, uint64(self.paid), 3, userLostBrokerAnswer(1, "/v1/search/authorize"))
 	answer, err := self.search.Search(ctx, userPay7Query())
+	disturbed()
 	if err != nil || answer == nil || len(answer.Results) == 0 {
 		t.Fatalf("Dana's search %d with payments running: %+v, %v", self.paid+1, answer, err)
 	}
