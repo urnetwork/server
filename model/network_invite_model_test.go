@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sidecar"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -57,6 +58,8 @@ func newInviteFixture(t testing.TB) *inviteFixture {
 		tierOf: func(ctx context.Context, networkId server.Id) NetworkTier {
 			return NetworkTierTeam
 		},
+		// the team's log has not begun
+		tipState: func(ctx context.Context, networkId server.Id) (*sidecar.ConfigState, error) { return nil, nil },
 	}
 	return self
 }
