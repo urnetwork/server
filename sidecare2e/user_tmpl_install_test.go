@@ -91,6 +91,7 @@ func tmplInstallArchives(program []byte) map[string][2]int {
 // changed lists the other five. Under chaos the vault host is down while the phone and the terminal list them.
 func TestE2eUserTmpl1Gallery(t *testing.T) {
 	variant := newUserVariantRun(t, "TMPL-1", userVariantHosted)
+	closing := closeTmpl(t, "TMPL-1", nil)
 	withUserReviewDevices(t, 1, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		mail.host(ctx, t, func(desk *userReviewDesk) {
 			counts := func() tmplInstallCounts {
@@ -102,6 +103,7 @@ func TestE2eUserTmpl1Gallery(t *testing.T) {
 				t.Fatal(err)
 			}
 			checkTmplInstallGallery(t, "the desktop app", raw, "")
+			closing.Screens().Showed("Dana's "+tmplLaptop, "the app's gallery", raw)
 			if variant.Chaos {
 				// a gallery is the program's own, and asks no service for anything
 				if err := mail.world.Stop(WorldBlockEvs); err != nil {
@@ -113,8 +115,10 @@ func TestE2eUserTmpl1Gallery(t *testing.T) {
 				t.Fatal(err)
 			}
 			checkTmplInstallGallery(t, "the phone", raw, "")
+			closing.Screens().Showed("Dana's "+tmplPhone, "the app's gallery", raw)
 			checkTmplInstallGallery(t, "ur program templates --json", desk.terminal.run(t, ctx, "program", "templates", "--json"), "")
 			text := desk.terminal.run(t, ctx, "program", "templates")
+			closing.Screens().Showed("Dana's "+tmplLaptop, "ur program templates", text)
 			for _, row := range tmplInstallGallery {
 				requireTmplInstallSays(t, "ur program templates", text, row.Id+" 1.0  "+row.Name+"  weekly mon 06:00\n  "+row.Summary+"\n")
 			}
@@ -157,6 +161,15 @@ func TestE2eUserTmpl1Gallery(t *testing.T) {
 				t.Fatalf("%v\n%s", err, output)
 			}
 			checkTmplInstallGallery(t, "ur with a changed archive", string(output), "guardrails")
+
+			for _, row := range tmplInstallGallery {
+				closing.Screens().Says("Dana's "+tmplLaptop, "the app's gallery", row.Name)
+				closing.Screens().Says("Dana's "+tmplPhone, "the app's gallery", row.Name)
+				closing.Screens().Says("Dana's "+tmplLaptop, "ur program templates", row.Name)
+			}
+			names := map[sidecar.Id]string{desk.terminal.core.Identity().SidecarId: tmplLaptop, desk.app.Core().Identity().SidecarId: tmplPhone}
+			tmplRecord(closing, "Dana's vault", desk.vault, names, nil, desk.writer, desk.answers)
+			mail.finish(ctx, t, closing, nil)
 		})
 	})
 	variant.Complete()
@@ -201,7 +214,8 @@ func checkTmplInstallPlan(t testing.TB, preview *sidecar.ProgramTemplatePreview,
 // covers is named and leaves the rest of the plan standing.
 func TestE2eUserTmpl1Preview(t *testing.T) {
 	variant := newUserVariantRun(t, "TMPL-1", userVariantHosted)
-	withTmplChecksWorld(t, "dana-preview", tmplInstallPreviews(), func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+	closing := closeTmpl(t, "TMPL-1", nil)
+	runTmplChecksClosed(t, closing, "dana-preview", tmplInstallPreviews(), false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		world.host.installOn(ctx, t, world.phone.core)
 		if err := world.phone.core.SetInferLocalEngine(world.model); err != nil {
 			t.Fatal(err)
@@ -214,6 +228,8 @@ func TestE2eUserTmpl1Preview(t *testing.T) {
 		if ran := len(world.host.ran(tmplInstallApi, "")) + len(world.host.ran("acme/board", "")); ran != 0 {
 			t.Fatalf("a preview ran %d checks", ran)
 		}
+		world.unshown("the source")
+		world.closes(ctx, t, 0, nil, map[string]string{"the source": tmplInstallCanary, "the repository": tmplInstallApi})
 	})
 	variant.Complete()
 }
@@ -254,7 +270,6 @@ func readTmplInstallPlans(ctx context.Context, t testing.TB, variant *userVarian
 		t.Fatalf("three surfaces show three plans: %s, the phone %s, the terminal %s", preview.PreviewSha256, onPhone.PreviewSha256, printed.PreviewSha256)
 	}
 	shown := world.laptop.run(t, ctx, command...)
-	world.shows(tmplLaptop, "ur program new --dry-run", shown, tmplInstallApi)
 	world.shows(tmplPhone, "the app's preview", raw, tmplInstallApi)
 	requireTmplInstallSays(t, "ur program new --dry-run", shown,
 		"Guardrails 1.0  "+preview.Sha256+"\n"+tmplInstallApi+" at "+head+"\n"+tmplInstallReads, "Go  golangci-lint 2.15.0  GPL-3.0\n", "merge  .golangci.yml\n", "      - gosec\n+     - staticcheck\n+     - nolintlint\n+     - depguard\n",
@@ -268,9 +283,6 @@ func readTmplInstallPlans(ctx context.Context, t testing.TB, variant *userVarian
 	requireTmplInstallSays(t, "the terminal", world.laptop.run(t, ctx, "program", "new", "--template=guardrails", "--repo=acme/board", "--dry-run"), "Elixir: not supported\n", "Go  staticcheck 2026.2.2  MIT\n")
 	if after := world.installCounts(ctx, t); after != before {
 		t.Fatalf("reading a preview changed programs, requests, model calls, writes or the vault from %+v to %+v", before, after)
-	}
-	if world.closing == nil {
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplInstallCanary, "repository": tmplInstallApi})
 	}
 }
 
@@ -402,7 +414,8 @@ func refuseTmplInstallAgent(ctx context.Context, t testing.TB, world *tmplChecks
 func TestE2eUserTmpl2Install(t *testing.T) {
 	const jobs, edge = "acme/jobs", "acme/edge"
 	qualification := qualifyUserReview(t, "TMPL-2 install", 3)
-	withTmplChecksWorld(t, "dana-install", map[string]map[string]string{"api": tmplInstallOld(), "jobs": tmplInstallGo(0), "edge": tmplInstallGo(0)}, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+	closing := closeTmpl(t, "TMPL-2", nil)
+	runTmplChecksClosed(t, closing, "dana-install", map[string]map[string]string{"api": tmplInstallOld(), "jobs": tmplInstallGo(0), "edge": tmplInstallGo(0)}, false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		sums := tmplInstallGo(0)["go.sum"]
 		added := sums + tmplInstallSum("words.example/count", "v1.2.0")
 		world.host.leaves = map[string]map[string]string{
@@ -506,8 +519,8 @@ func TestE2eUserTmpl2Install(t *testing.T) {
 		}
 
 		refuseTmplInstallAgent(ctx, t, world, jobs)
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplInstallCanary, "repository": tmplInstallApi, "finding": "is not checked", "branch": "ur/guardrails/install"})
 		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, 3), map[string]string{"source": tmplInstallCanary, "repository": tmplInstallApi, "finding": "is not checked", "branch": "ur/guardrails/install"})
 		qualification.finish(t)
 	})
 }
@@ -598,13 +611,14 @@ func tmplInstallGuardedRepositories() map[string]*tmplInstallGuarded {
 // moved is not a new one.
 func TestE2eUserTmpl4Refusals(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-4 refusals", 2)
+	closing := closeTmpl(t, "TMPL-4", nil)
 	guarded, files, repositories := tmplInstallGuardedRepositories(), map[string]map[string]string{}, []string{}
 	names := slices.Sorted(maps.Keys(guarded))
 	for _, name := range names {
 		files[name] = guarded[name].files
 		repositories = append(repositories, "acme/"+name)
 	}
-	withTmplChecksWorld(t, "dana-refusals", files, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+	runTmplChecksClosed(t, closing, "dana-refusals", files, false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		schedules, agents := map[string]sidecar.Id{}, map[string]*tmplInstallAgent{}
 		for i, name := range names {
 			installed, _ := world.install(ctx, t, "guardrails", repositories[i])
@@ -639,8 +653,8 @@ func TestE2eUserTmpl4Refusals(t *testing.T) {
 				}
 			}
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplInstallCanary, "repository": "acme/pipeline", "refusal": "your change adds", "test": "test_order_FAILS"})
 		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, len(names)), map[string]string{"source": tmplInstallCanary, "repository": "acme/pipeline", "refusal": "your change adds", "test": "test_order_FAILS"})
 		qualification.finish(t)
 	})
 }
@@ -650,6 +664,7 @@ func TestE2eUserTmpl4Refusals(t *testing.T) {
 // later run. No run pushes, opens a second pull request or touches the rules of main.
 func TestE2eUserTmpl5Limit(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-5 limit", 2)
+	closing := closeTmpl(t, "TMPL-5", nil)
 	files := tmplInstallGo(0)
 	for i := range 6 {
 		name, function := fmt.Sprintf("internal/store/part%d.go", i), fmt.Sprintf("drop%d", i)
@@ -658,7 +673,7 @@ func TestE2eUserTmpl5Limit(t *testing.T) {
 		}
 		files[name] = "package " + map[bool]string{true: "store", false: "jobs"}[i < 2] + "\n\nimport \"os\"\n\n" + tmplInstallDrops(function, 10)
 	}
-	withTmplChecksWorld(t, "dana-limit", map[string]map[string]string{"api": files}, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+	runTmplChecksClosed(t, closing, "dana-limit", map[string]map[string]string{"api": files}, false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		guardrails, _ := world.install(ctx, t, "guardrails", tmplInstallApi)
 		if guardrails.Findings != 60 {
 			t.Fatalf("the first run recorded %d findings, want 60", guardrails.Findings)
@@ -695,8 +710,8 @@ func TestE2eUserTmpl5Limit(t *testing.T) {
 		}
 		world.awaitOutcome(ctx, t, guardrails.Program, sidecar.ProgramScheduleCompleted)
 		requireTmplInstallSays(t, "ur program checks", world.laptop.run(t, ctx, "program", "checks", "guardrails"), "Go/golangci-lint/errcheck  findings  20 fixed, 40 left")
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplInstallCanary, "repository": tmplInstallApi, "finding": "is not checked", "file": "internal/store/part0.go"})
 		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, 0, tmplApproved, map[string]string{"source": tmplInstallCanary, "repository": tmplInstallApi, "finding": "is not checked", "file": "internal/store/part0.go"})
 		qualification.finish(t)
 	})
 }

@@ -33,10 +33,10 @@ jobs:
       - run: uv run --locked pytest
 `
 
-// Runs body where Dana's connection carries what the pinned tools' weekly runs come to.
-func withTmplWeeklyDeliveryWorld(t *testing.T, name string, repositories map[string]map[string]string, body func(context.Context, testing.TB, *tmplDeliveryWorld, *tmplWeeklyWorld)) {
+// Runs body where Dana's connection carries what the pinned tools' weekly runs come to, in a world that joins closing.
+func withTmplWeeklyDeliveryWorld(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, body func(context.Context, testing.TB, *tmplDeliveryWorld, *tmplWeeklyWorld)) {
 	t.Helper()
-	withTmplDeliveryWorld(t, name, repositories, func(ctx context.Context, t testing.TB, world *tmplDeliveryWorld) {
+	withTmplDeliveryClose(t, closing, name, repositories, func(ctx context.Context, t testing.TB, world *tmplDeliveryWorld) {
 		body(ctx, t, world, newTmplWeeklyWorld(t, world.tmplChecksWorld))
 	})
 }
@@ -70,6 +70,7 @@ func (self *tmplDeliveryWorld) requireGate(ctx context.Context, t testing.TB, pu
 // Once she merges that, the test still runs and holds nothing, and no test was deleted.
 func TestE2eUserTmpl11(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-11", 3)
+	closing := closeTmpl(t, "TMPL-11", nil)
 	const (
 		pipeline, engine = "acme/pipeline", "acme/engine"
 		tests            = "tests/test_encode.py"
@@ -88,7 +89,7 @@ func TestE2eUserTmpl11(t *testing.T) {
 	refused := func(own string) map[string]string {
 		return map[string]string{own: computetest.FakeGitCiSuccess, "ur-checks": computetest.FakeGitCiFailure, "ur-gate": computetest.FakeGitCiFailure}
 	}
-	withTmplWeeklyDeliveryWorld(t, "dana-gate-whole", map[string]map[string]string{
+	withTmplWeeklyDeliveryWorld(t, closing, "dana-gate-whole", map[string]map[string]string{
 		"pipeline": {".github/workflows/ci.yml": tmplDeliveryPipeline, "uv.lock": "version = 1\n", "pipeline/encode.py": "def encode(words):\n    return \"\\n\".join(words)\n\n\ndef decode(text):\n    return text.split(\"\\n\")\n",
 			"pyproject.toml": "[project]\nname = \"pipeline\"\nversion = \"1\"\n", tests: head + round + "\n\n" + empty + old},
 		"engine": {".github/workflows/ci.yml": strings.ReplaceAll(tmpl11Engine, "checkout@v4", "checkout@11bd71901bbe5b1630ceea73d27597364c9af683"), ".config/nextest.toml": "[profile.default]\nretries = 2\n",
@@ -151,6 +152,7 @@ func TestE2eUserTmpl11(t *testing.T) {
 		world.dateRunners(t)
 		shown := world.waiting(ctx, t, "Open pull request: "+proposal+" in "+engine)
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
+		world.delivers(engine, proposal)
 		run := world.result(ctx, t, installed[engine], 1)
 		if len(job.told) != 3 || run.Delivery != nil || run.Fixed != 0 {
 			t.Fatalf("three attempts at the timer test were told %q and came to %+v", job.told, run)
@@ -197,8 +199,8 @@ func TestE2eUserTmpl11(t *testing.T) {
 		if main := world.files(ctx, t, engine); main["src/timer.rs"] != timer {
 			t.Fatalf("the timer test on main is %q", main["src/timer.rs"])
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"test": "fires_on_time", "repository": engine, "proposal": proposal, "owner's file": quarantine})
 		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, 0, slices.Concat(tmplApproved, tmplApproved, progApproval(tmplChecksRunner)), map[string]string{"test": "fires_on_time", "repository": engine, "proposal": proposal, "owner's file": quarantine})
 		qualification.finish(t)
 	})
 }
