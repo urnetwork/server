@@ -12,6 +12,7 @@ package sidecare2e
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"maps"
@@ -503,8 +504,6 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	settings.Name, settings.OwnerDeviceCount, settings.Tags = "acme", 1, nil
 	settings.SidecarLimits["config_bases_per_min"] = 6000
 	settings.OwnerDeviceSettings = func(_ string, settings *sidecar.SidecarSettings) { settings.Search.RemoteServe = true }
-	// with a directory Sam's note goes there, not in his vault
-	settings.LateDirectory = true
 	team, err := self.World.AddTeamNetwork(ctx, settings)
 	if err != nil {
 		t.Fatalf("open acme: %v", err)
@@ -539,7 +538,7 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 			desktop.Sidecar().Identity().SidecarId: "acme's desktop", phone.app.Core().Identity().SidecarId: userFindSamDevice,
 		},
 		statements: []string{
-			"member_admit by acme's desktop", "sidecar_admit by acme's desktop", "repo_create(directory) by acme's desktop",
+			"repo_create(directory) by acme's desktop", "member_admit by acme's desktop", "sidecar_admit by acme's desktop",
 			"repo_create by acme's desktop",
 			"repo_grant by acme's desktop", "repo_grant by acme's desktop", "indexer_set by acme's desktop",
 		},
@@ -561,26 +560,35 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 
-	// Sam's vault in acme holds a note with the word too
+	// Sam's vault in acme holds the word too, in what he asked an agent: a team's notes go to its directory
 	core := phone.app.Core()
 	vaultRepoId := openUserFindVault(ctx, t, core, core.EvsClient(), core.ConfigFollower().Client(), sam.MemberId)
 	record := prepareUserBotFileRecord(ctx, t, core)
 	settleUserFindRecord(ctx, t, record)
-	refs, err := record.Writer().Append(&sidecar.RecordDraft{
-		Kind: sidecar.RecordKindNote, Source: sidecar.RecordSourceAgent, NoSession: true,
-		Body: &protocol.CoordinationBody{Text: "Ask about the orchard lease"},
-	})
-	if err != nil || len(refs) != 1 || refs[0] == nil || refs[0].LogId != vaultRepoId || refs[0].Spooled {
-		t.Fatalf("file Sam's note in his vault %s: %+v, %v", vaultRepoId, refs, err)
+	item, err := sidecar.CanonicalJson([]byte(`{"content":"Ask about the orchard lease","role":"user"}`))
+	if err != nil {
+		t.Fatal(err)
 	}
+	itemSha256 := sha256.Sum256(item)
+	chainSha256 := sha256.Sum256(append(make([]byte, sha256.Size), itemSha256[:]...))
+	runId, nodeId := sidecar.NewId(), sidecar.NewId()
+	refs, err := record.Writer().Append(&sidecar.RecordDraft{
+		Kind: sidecar.RecordKindSessionEntry, Source: sidecar.RecordSourceObserved, RunId: &runId,
+		Body: &protocol.SessionEntryBody{
+			NodeId: nodeId.Bytes(), Type: uint32(sidecar.SessionNodeMessage), Item: item, ItemSha256: itemSha256[:], ChainSha256: chainSha256[:],
+		},
+	})
+	if err != nil || len(refs) != 1 || refs[0] == nil {
+		t.Fatalf("file Sam's question in his vault: %d entries, %v", len(refs), err)
+	}
+	if refs[0].LogId != vaultRepoId || refs[0].Spooled {
+		t.Fatalf("Sam's question is not in his vault %s: %+v", vaultRepoId, *refs[0])
+	}
+	record.ReleaseRides()
 	if err := record.Land(ctx, refs); err != nil {
 		t.Fatal(err)
 	}
 
-	// Sam's note is in his vault by now, so the Owner's desktop may file the Team's directory and record
-	if err := team.awaitTeamRepos(ctx, desktop); err != nil {
-		t.Fatal(err)
-	}
 	repo, err := team.CreateRepo(ctx, desktop, protocol.RepoKind_REPO_KIND_GENERAL)
 	if err != nil {
 		t.Fatalf("make acme's repo: %v", err)
