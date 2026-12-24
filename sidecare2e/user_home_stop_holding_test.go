@@ -114,8 +114,21 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		moves := func(native *userVariantNative, what string) {
 			t.Helper()
 			awaitFeatOffer(ctx, t, native, what, "the newest pending")
-			if words := moveFeatNativeWhole(ctx, t, native); !strings.Contains(words, "done: ") {
-				t.Fatalf("%s ended with %q\n%s", what, words, native.recentLog())
+			// a store takes back what it gave away once it has deleted its own copy: until then the move pauses and says
+			// so, and she starts it again
+			freesCtx, cancel := context.WithTimeout(ctx, featMoveFreesTimeout)
+			defer cancel()
+			if err := s5WaitEvery(freesCtx, 5*time.Second, func() error {
+				words := moveFeatNativeWhole(ctx, t, native)
+				if strings.Contains(words[max(0, strings.LastIndex(words, "paused: ")):], featMoveStillFreeing) {
+					return errors.New(featMoveStillFreeing)
+				}
+				if !strings.Contains(words, "done: ") {
+					t.Fatalf("%s ended with %q\n%s", what, words, native.recentLog())
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("%s: %v\n%s", what, err, native.recentLog())
 			}
 		}
 
@@ -151,8 +164,10 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		for _, native := range []*userVariantNative{nas, laptop} {
 			uses(native, holder)
 		}
-		awaitFeatFollowed(ctx, t, journey, laptop, clone.head(ctx, t))
 		write("Go on at the " + holder.Name)
+		for _, native := range []*userVariantNative{nas, laptop} {
+			awaitFeatFollowed(ctx, t, journey, native, clone.head(ctx, t))
+		}
 
 		// asked for, and nothing is signed or moved: every device goes on at the store
 		askHome4StopHolding(ctx, t, nas)
