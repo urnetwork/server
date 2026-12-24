@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"testing"
 	"time"
 
@@ -18,7 +19,13 @@ import (
 )
 
 // Dana's NAS, which is her network's store.
-type userPlanNasStore struct{ home *userVariantWorld }
+type userPlanNasStore struct {
+	home *userVariantWorld
+	// The person's devices beside it and the vault they share, which each reads again once the NAS is back. None where a
+	// case waits for its devices itself.
+	devices []*userPlanDevice
+	vault   sidecar.Id
+}
 
 // See userPlanStore.
 func (self *userPlanNasStore) stop(t testing.TB) {
@@ -31,6 +38,16 @@ func (self *userPlanNasStore) start(t testing.TB, ctx context.Context) {
 	t.Helper()
 	self.home.Nas.Start(ctx, t)
 	self.home.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+	// each device found it away and redials on its own time, and a write at its terminal is refused until then
+	for _, device := range self.devices {
+		userRecoveryWait(ctx, t, device.Name+" to reach the NAS again", func() (bool, error) {
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			_, err := device.Sidecar().EvsClient().Repo(self.vault).ReadHead(ctx, &sidecar.EvsReadArgs{Path: sidecar.MemberHarnessConfigPath,
+				Fresh: true, NoWait: true, MaxByteCount: 1024 * 1024}, io.Discard)
+			return err == nil, err
+		})
+	}
 }
 
 // See userPlanStore.
@@ -87,7 +104,8 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 		plans = newUserPlanWorld(t, ctx, newExtendedDirectComputeWorld(t, ctx, compute, &directFixtureClock{}, &directComputeExtension{
 			deps: func(deps *computeservice.ComputeEngineDeps) { deps.AuthState = callers },
 		}))
-		plans.store = &userPlanNasStore{home: home}
+		nas := &userPlanNasStore{home: home}
+		plans.store = nas
 		plans.closing = closing
 		plans.widenModel9(t, ctx)
 		home.SignUp(ctx, t)
@@ -102,6 +120,11 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 		// Dana's vault, and her devices as they read it.
 		memberId := home.Network.MemberId()
 		vault := makeUserPlanVault(ctx, t, cores[2], memberId)
+		sidecarIds := []sidecar.Id{home.Nas.Binding.SidecarId}
+		for _, core := range cores {
+			sidecarIds = append(sidecarIds, core.Identity().SidecarId)
+		}
+		closing.keepsItsOwnStore(home.Network, sidecarIds, vault)
 		devices := []*userPlanDevice{}
 		for i, core := range cores {
 			awaitUserPlanVault(ctx, t, names[i], core, vault)
@@ -134,6 +157,7 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 			devices = append(devices, plans.installCore(t, ctx, names[i], core, engine))
 		}
 		laptop, server, phone := devices[0], devices[1], devices[2]
+		nas.devices, nas.vault = devices, vault
 		runUserModel9(t, ctx, executable, qualification, &userModel9Place{
 			plans: plans, networkId: networkId, vault: vault, laptop: laptop, phone: phone, server: server,
 			// The NAS runs the stock ur daemon, whose store Dana turns format 2 on in at its terminal. Her devices, open all
