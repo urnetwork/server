@@ -20,6 +20,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -39,6 +40,7 @@ func TestE2eUserCache4(t *testing.T) {
 	requireUserSdkFixture(t)
 	run := readUserCacheQualification(t, "CACHE-4")
 	t.Cleanup(func() { run.report(t) })
+	closing := newCaseClose(t, "CACHE-4", nil)
 	executable := buildUserGatewayUr(t)
 	model := &userCache4Model{t: t, turns: map[sidecar.InferApiForm][]*computetest.FakeInferenceTurn{}}
 	// the laptop's own clock, which nothing but its book of shares is read against once it moves
@@ -143,6 +145,15 @@ func TestE2eUserCache4(t *testing.T) {
 		userCache4RequireSettings(t, models, want)
 		days.Advance(3 * 24 * time.Hour)
 		userCache4RequireSettings(t, models, nil)
+		// each call both providers answered is one charge at its listed price
+		spent := int64(0)
+		for _, usage := range world.usages() {
+			spent += cache12Amount(settings, usage)
+		}
+		closing.plantPayWords("The folder stayed empty.")
+		closing.finishPayWallet(ctx, t, dana.network, settings.FundingNanoUsd, map[computemodel.ComputeChargeKind]int64{
+			computemodel.ComputeChargeKindInference: spent,
+		})
 		run.finish()
 	})
 }

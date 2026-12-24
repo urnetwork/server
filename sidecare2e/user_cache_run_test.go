@@ -49,6 +49,7 @@ func TestE2eUserCache1(t *testing.T) {
 	requireUserSdkFixture(t)
 	run := readUserCacheQualification(t, "CACHE-1")
 	t.Cleanup(func() { run.report(t) })
+	closing := newCaseClose(t, "CACHE-1", nil)
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -259,6 +260,15 @@ func TestE2eUserCache1(t *testing.T) {
 		if left, err := os.ReadDir(workspaces); err != nil || len(left) != 0 {
 			t.Fatalf("the closed agent left %d workspaces: %v", len(left), err)
 		}
+		// her seller takes no credits: the calls to it cost her nothing here, whatever its cache served
+		closing.plantPayWords(userCache1Instructions, userCache1Closing, userCache1OtherTask)
+		note := closing.tierNote(ctx, t, dana.WorldNetwork)
+		wallet := paySoloWallet(dana.WorldNetwork, note, directFixtureFunding, 0, nil)
+		wallet.files = append(wallet.files, &caseRepoFile{repo: shared, path: sharedPath,
+			versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(sharedBefore)}, {deviceName: "laptop", byteCount: len(sharedAfter)}}})
+		wallet.statements = append([]string{"sidecar_admit", "repo_create"}, wallet.statements...)
+		closing.expectWallets(ctx, t, wallet)
+		closing.finish(ctx, t)
 		run.finish()
 	})
 }

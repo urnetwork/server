@@ -43,6 +43,7 @@ func TestE2eUserCache5(t *testing.T) {
 	requireUserSdkFixture(t)
 	run := readUserCacheQualification(t, "CACHE-5")
 	t.Cleanup(func() { run.report(t) })
+	closing := newCaseClose(t, "CACHE-5", nil)
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -177,19 +178,27 @@ func TestE2eUserCache5(t *testing.T) {
 		if second.TaskPlacement != userCache5OtherModel {
 			t.Fatalf("a code task is cheapest on %q, want %s at her first run's share", second.TaskPlacement, userCache5OtherModel)
 		}
+		// neither seller takes credits: the bench's runs and Dana's cost their networks nothing here
+		wallets := []*payWallet{}
+		for _, device := range []*userCache5Device{bench, dana} {
+			wallets = append(wallets, paySoloWallet(device.network, closing.tierNote(ctx, t, device.network), directFixtureFunding, 0, nil))
+		}
+		closing.expectWallets(ctx, t, wallets...)
+		closing.finish(ctx, t)
 		run.finish()
 	})
 }
 
 // A device whose Harness runs on the two sellers.
 type userCache5Device struct {
-	seller *userCacheSeller
-	caller *directComputeCaller
-	core   *sidecar.Sidecar
-	host   *sidecar.Harness
-	app    *sdk.Sidecar
-	view   *sdk.SidecarHarness
-	record *sidecar.SidecarRecord
+	network *WorldNetwork
+	seller  *userCacheSeller
+	caller  *directComputeCaller
+	core    *sidecar.Sidecar
+	host    *sidecar.Harness
+	app     *sdk.Sidecar
+	view    *sdk.SidecarHarness
+	record  *sidecar.SidecarRecord
 	// its member's vault
 	vaultId sidecar.Id
 	runs    int
@@ -213,7 +222,7 @@ func newUserCache5Device(t testing.TB, ctx context.Context, world *directCompute
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &userCache5Device{seller: seller, caller: network.callers[0], core: core, host: harness, app: app, view: view, record: network.records[0], vaultId: network.vaultId}
+	return &userCache5Device{network: network.WorldNetwork, seller: seller, caller: network.callers[0], core: core, host: harness, app: app, view: view, record: network.records[0], vaultId: network.vaultId}
 }
 
 // The program methods ur daemon serves the app, over running's own programs and runs.

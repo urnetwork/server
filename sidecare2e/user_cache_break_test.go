@@ -45,6 +45,7 @@ func TestE2eUserCache3(t *testing.T) {
 	requireUserSdkFixture(t)
 	run := readUserCacheQualification(t, "CACHE-3")
 	t.Cleanup(func() { run.report(t) })
+	closing := newCaseClose(t, "CACHE-3", nil)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		clock := &directFixtureClock{}
@@ -138,6 +139,8 @@ func TestE2eUserCache3(t *testing.T) {
 		userCacheRequirePrivate(t, world, map[string]string{"a prompt": canary, "the first summary": userCache3Clip(first),
 			"the second summary": userCache3Clip(second), "the merged summary": userCache3Clip(merged)})
 		agent.Close()
+		closing.plantPayWords(userCache3Clip(first), userCache3Clip(second), userCache3Clip(merged))
+		closing.finishPayWallet(ctx, t, dana.WorldNetwork, directFixtureFunding, nil)
 		run.finish()
 	})
 }
@@ -390,6 +393,7 @@ func TestE2eUserCache3Redaction(t *testing.T) {
 	requireUserSdkFixture(t)
 	run := readUserCacheQualification(t, "CACHE-3")
 	t.Cleanup(func() { run.report(t) })
+	closing := newCaseClose(t, "CACHE-3", nil)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		clock := &directFixtureClock{}
@@ -481,6 +485,8 @@ func TestE2eUserCache3Redaction(t *testing.T) {
 		}
 		userCacheRequirePrivate(t, world, map[string]string{"the pasted token": token})
 		agent.Close()
+		closing.plantPayWords(token)
+		closing.finishPayWallet(ctx, t, dana.WorldNetwork, directFixtureFunding, nil)
 		run.finish()
 	})
 }
