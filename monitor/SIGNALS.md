@@ -52663,7 +52663,12 @@ The metrics:
   `gamma_unknown_spend`, `compute_provider_uncredited`, `direct_settle_unread`, `direct_zero_retention`,
   `direct_receipts`, `direct_receipts_suspend`, `direct_mismatch_flag`, `settlement_key`, `direct_substitution`,
   `direct_mismatch`, `search_payer_transfer`, `search_nonce_unknown`,
-  `search_sanctions_record`, `search_base_disagree`, `search_row_retained`.
+  `search_sanctions_record`, `search_base_disagree`, `search_row_retained`,
+  and the kinds §33.1, §33.2 and §33.4 name beside their classes. Each kind
+  the code raises has a rule, or its reason to have none in
+  `signal_compute_alarm_kinds_test.go`: a gauge pages for it, or no process
+  installs what raises it (Partner P's dollar account, the search
+  reconciliation and volume review, the abuse hold's listener).
 
 The broker's own route metrics (`urnetwork_compute_requests_total`,
 `urnetwork_compute_refusals_total`, `urnetwork_compute_request_seconds`) and
@@ -52685,6 +52690,33 @@ Classes:
 - `compute-cache-day` **PAGE** per model when the daily share of input served from cache falls below 80% or drops at least ten percentage points below its prior seven-day median. The rollup reads fleet sums only. Check the model's latest bench report and template probe, then provider routing and cache lifetime.
 - `compute-rollup-mismatch` **PAGE**: `compute_rollup_day`'s alarm
   (`rollup_day`, `rollup_total`) within the alarm window.
+- `compute-suspend-missed` **PAGE** (`suspend_listener`): the ledger suspended
+  or resumed a network and its enclaves' side failed, as where the broker fails
+  to suspend a provider. A suspended network's enclaves may run on unpaid, or a
+  paying one's stay stopped. `compute_suspend`'s next pass tries a standing
+  suspension again; a resumption waits for the account's next change. Read the
+  log for the store that failed, and compare the network's enclave rows with
+  its account.
+- `compute-notice-unowed` **PAGE** (`notice_unowed`): a billing notice, of a low
+  balance, a suspension or a storage deletion, was owed in a process that
+  started without its notifier. Nobody was told. Roll the process back, then
+  read which accounts changed state since, and tell them before any deletion
+  date passes.
+- `compute-abuse-hold-unprojected` **WARN** (`abuse_hold_projection`): an abuse
+  hold is committed, and every broker reads it once the old projection expires.
+  Check Redis, and run the hold's command again to project it now.
+- `compute-purchase-review` **WARN** (`purchase_flagged`, `purchase_refused`,
+  `purchase_mismatch`, `purchase_refund_partial`, `purchase_dispute_won`,
+  `purchase_card_detached`, `purchase_closed_refunded`): a purchase of credit
+  waits for a person. api's log names the kind. Settle a partial refund or a
+  dispute won with an adjustment, review a flagged store purchase or a refused
+  payer, and find what made a payment no checkout of ours made. A detached card
+  or a closed network's refund needs nothing more.
+- `compute-broker-route-fault` **WARN** (`refusal_code`, `hijack_route`,
+  `stream_route`, `stream_deadline`): a broker route answered in a way its row
+  does not allow. The request was refused whole. It is a fault of the release,
+  never of a caller: the broker's log names the route. File it, and roll the
+  release back where §31's failure signals rise with it.
 - `compute-ledger-unobservable` (visibility).
 
 ### 33.2 Compute providers
@@ -52761,6 +52793,15 @@ Classes:
 - `compute-reconcile-gap` **PAGE**: a reconciliation gap over 1%.
 - `compute-dispute-rate` **PAGE**: disputes from at least 3 networks past
   0.5% of a provider's requests in a day.
+- `compute-dispute-day` **PAGE** (`dispute_page`): the same line by the
+  ledger's own count of the UTC day, which a broker's restart does not start
+  over. The broker's log names the provider and the counts. Review the charges
+  held in `compute_dispute` and the canary's results; a provider over-reporting
+  leaves the catalog by the policy's next line.
+- `compute-provider-balance-unpaged` **PAGE** (`compute_provider_balance`): the
+  broker could not record that a provider's balance is low, so
+  `compute-provider-balance-low` may stay silent. Treat the balance as low and
+  act as for that class.
 - `compute-canary-gap` **PAGE**: a canary gap over 2%.
 - `compute-margin-low` **PAGE**, business hours: a provider's realized margin
   under 5% for a week.
@@ -52811,6 +52852,45 @@ Classes:
   or 1% of its settled value, or a day that does not balance.
 - `compute-search-unsettled-high` **PAGE**: the signer's value not yet final
   past 80% of `max_unsettled`.
+- `compute-search-admissions-persistent` **PAGE**
+  (`search_admissions_persistent`): the admissions' Redis keeps snapshots or an
+  append-only file. It may link a network to a search and must keep nothing, so
+  the broker refuses every search. Turn both settings off, delete the files it
+  wrote, and restart the brokers.
+- `compute-search-sanctions-unrecorded` **PAGE**
+  (`search_sanctions_record_write`, `search_out_of_band_unknown`): a sanctions
+  record was not written, or an authorization settled outside the facilitator
+  whose lost ticket names no network. Keep the broker's and searchsigner's logs
+  of that hour and tell counsel. A record that was not written suspends nobody:
+  repair Postgres, and suspend the network's searches once the logs name it.
+- `compute-search-report-conflict` **PAGE** (`search_report_conflict`,
+  `search_signer_report`): the ledger and the signer disagree on what became of
+  a search, so a network may have paid for one that never settled. Compare the
+  day's kind-6 charges with the signer's day totals and refund what has no
+  settlement.
+- `compute-search-signer-store` **PAGE** (`search_signer_store`): the signer's
+  database or Redis did not take what a count or a stop depends on. A stop held
+  in memory ends with the process, so do not restart `searchsigner` before its
+  store answers.
+- `compute-search-signer-policy` **PAGE** (`search_signer_policy`): the policy's
+  search line does not read, or names another payer or key than the signer
+  holds, which signs nothing under it. Publish a policy that names them, or
+  restore the key it names.
+- `compute-search-float-refill` **WARN** (`search_float_refill`): the funder
+  refused or failed a refill, and its window is not asked again. Refill by hand
+  where the next window would come too late; `compute-search-float-low` pages
+  under one day of searches.
+- `compute-search-not-returned` **WARN** (`search_claim_drop`, `search_release`,
+  `search_rate_refund`): a refused search's claim, hold or place in the rate was
+  not given back at once. Each ends by itself: the claim at its ttl, the hold
+  through `compute_search_tickets`, the rate with its day.
+- `compute-search-report-pull` **WARN** (`search_report_pull`): the broker could
+  not pull or answer the signer's reports, and asks again every 10 seconds. A
+  hold left open by it pages as `compute-op-stale`.
+- `compute-search-outcomes-lost` **WARN** (`search_outcomes`,
+  `search_outcomes_lost`, `search_outcomes_dropped`): outcome counts are missing
+  from the failure rate. Nothing is charged by them. A dropped count is a
+  modified client's, larger than its searches.
 - `compute-search-unobservable` (visibility).
 
 ### 33.5 Compute enclaves
