@@ -191,7 +191,7 @@ func (self *userStart4Withholder) cut(answer map[string]json.RawMessage, tip *us
 // something is kept from it. A day after the last device that agreed with it, it alarms again and still writes, under the
 // key the tablet has. After three days it writes nothing more, and evs hears nothing of what he tries. Once the server
 // tells it and Ana's phone agrees, Ben writes again, under the key the tablet never had. With chaos the answer to the
-// tablet's removal is lost, or the one to Ben's last change.
+// key that leaves the tablet out is lost, or the one to Ben's last change.
 func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 	const day = 24 * time.Hour
 	run := newUserVariantRun(t, "START-4", userVariantHosted)
@@ -320,20 +320,22 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 		evsservice.SwitchGateOffForTest(true)
 		defer evsservice.SwitchGateOffForTest(false)
 		lostId := tablet.Sidecar().Identity().SidecarId
-		over := run.Disturb(t, world, 0, 2, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/delta", Count: 1,
-			Match: userAskedBy(ana.Sidecar().Identity().ClientId)})
 		removed, err := team.RevokeDevice(ctx, ana, tablet, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST)
 		if err != nil {
 			t.Fatalf("remove Ana's tablet: %v", err)
 		}
-		over()
 		if _, err := ana.Follower().Client().WaitFor(ctx, removed.GetVersion()); err != nil {
 			t.Fatalf("Ana's laptop does not hold the removal: %v", err)
 		}
+		over := run.Disturb(t, world, 0, 2, sidecart3.T3ApiFault{Service: WorldBlockGkm, Method: http.MethodPost, PathPrefix: "/gkm/groups/", Count: 1,
+			Match: func(request *http.Request) bool {
+				return strings.Contains(request.URL.Path, "/gen/") && userAskedBy(ana.Sidecar().Identity().ClientId)(request)
+			}})
 		key, err := ana.Gkm.RotateRepo(ctx, repoId)
 		if err != nil {
 			t.Fatalf("Ana's laptop makes no new key: %v", err)
 		}
+		over()
 		if key.Generation() != oldKey.Generation()+1 || key.Cause() != sidecar.GkmCauseRemove || key.Auth().GetVersion() < removed.GetVersion() {
 			t.Fatalf("Ana's laptop makes key %d for cause %d at %d, not one that leaves the tablet out at %d",
 				key.Generation(), key.Cause(), key.Auth().GetVersion(), removed.GetVersion())
