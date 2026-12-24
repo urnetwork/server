@@ -434,6 +434,20 @@ func startS5NativeUrDaemon(t testing.TB, ctx context.Context, binary string, wor
 	cli.stop = stop
 	daemon := cli.command(daemonCtx, append([]string{"daemon", "--listen=127.0.0.1"}, options...)...)
 	daemon.Cancel = func() error { return daemon.Process.Signal(os.Interrupt) }
+	logPath := filepath.Join(dir, "daemon.log")
+	log, err := os.Create(logPath)
+	if err != nil {
+		stop()
+		t.Fatal(err)
+	}
+	defer log.Close()
+	daemon.Stdout, daemon.Stderr = log, log
+	// before the directory goes
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the end of ur daemon's log:\n%s", s5LogEnd(logPath))
+		}
+	})
 	if err := daemon.Start(); err != nil {
 		stop()
 		t.Fatal(err)
@@ -444,6 +458,16 @@ func startS5NativeUrDaemon(t testing.TB, ctx context.Context, binary string, wor
 		close(cli.done)
 	}()
 	return cli
+}
+
+// The last 64 KiB of the file at path.
+func s5LogEnd(path string) string {
+	const maxByteCount = 64 << 10
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return err.Error()
+	}
+	return string(text[max(0, len(text)-maxByteCount):])
 }
 
 func enrollS5NativeUr(t testing.TB, ctx context.Context, cli *s5NativeUr, world *World, network *WorldNetwork) *sidecar.SidecarIdentityBinding {
