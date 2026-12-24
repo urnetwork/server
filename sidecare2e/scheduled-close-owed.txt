@@ -132,5 +132,3 @@ TestE2eUserTmpl8Attempts
 TestE2eUserTmpl9
 TestE2eUserTmpl9Marks
 TestE2eUserTmpl9Update
-TestE2eUserWeb1CtAlarm
-TestE2eUserWeb2MemberRemoval
