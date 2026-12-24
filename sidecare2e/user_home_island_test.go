@@ -84,6 +84,8 @@ func TestE2eUserHome1OfflineDisk(t *testing.T) {
 			settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
 			closing.join(settings)
 		})
+		// Community's rules at api, which are off by default: without them api looks for this network's log at every token
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
@@ -134,9 +136,20 @@ func TestE2eUserHome1OfflineDisk(t *testing.T) {
 		capture.Forbid("home1 run identity", runId.Bytes())
 		markUserHome1Ciphertext(t, capture, laptop.settings.StateDir, identity.NetworkId, notes, mailBody)
 		// the shared close, here while the laptop runs: what follows reaches its disk alone, with every service stopped
+		capture.AddSource(func() []*sidecartest.PrivacyItem {
+			log, err := closing.readServiceLog()
+			if err != nil {
+				t.Errorf("read the laptop's log: %v", err)
+				return nil
+			}
+			return []*sidecartest.PrivacyItem{{Class: sidecartest.PrivacyClassLog, Name: "the laptop", Body: log}}
+		})
+		closing.Screens().Showed("laptop", "the passphrase typed", passphrase)
+		closing.Screens().Showed("laptop", "the prompt", prompt)
 		closeUserHome1Disk(ctx, t, closing, network, identity, store, map[string]string{"notes": strings.TrimSpace(notes), "mail": mailBody})
 
 		closeLaptop()
+		closing.readHeldStores("the laptop", laptop.settings.StateDir)
 		space.Close()
 		stopUserHome1HostedServices(ctx, t, world)
 		instance := reopenUserHome1Disk(ctx, t, laptop.settings.StateDir, passphrase, identity)

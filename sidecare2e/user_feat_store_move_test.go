@@ -1085,7 +1085,9 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			files = append(files, list)
 		}
 		closing.expect(featHostedNetwork(world, core, files, "indexer_set by nas", "sidecar_admit by nas", "repo_create by nas",
-			"repo_create(vault) by laptop", "repo_create by laptop", "repo_create by laptop", "repo_create by laptop", "sidecar_admit by nas"))
+			"repo_create(vault) by laptop", "repo_create by laptop", "repo_create by laptop", "repo_create by laptop", "sidecar_admit by nas",
+			// the NAS joins the admins of the laptop's record before the store goes up
+			"repo_admin by nas"))
 		closing.finish(ctx, t)
 		run.Complete()
 	})
@@ -1196,7 +1198,9 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 			file.repo = store.core().EvsClient().Repo(sidecar.Id(journeys[native].repoId.Bytes()))
 		}
 		closing.expect(store.caseNetwork([]*caseRepoFile{files[nas], files[laptop]}, "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas",
-			"repo_create by nas", "repo_create by laptop", "repo_create(vault) by nas", "indexer_set by laptop", "indexer_set by nas"))
+			"repo_create by nas", "repo_create by laptop",
+			// each way: the device is named for the store, joins the admins of the record it did not make, and holds the store
+			"indexer_set by laptop", "indexer_set by laptop", "repo_admin by laptop", "indexer_set by nas", "indexer_set by nas", "repo_admin by nas"))
 		closing.finish(ctx, t)
 		run.Complete()
 	})

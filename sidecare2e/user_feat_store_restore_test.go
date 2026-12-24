@@ -103,6 +103,16 @@ func (self *featLostPhone) caseFile(core *sidecar.Sidecar, since ...string) *cas
 	}
 }
 
+// Waits until the store in use holds as many versions of the note.
+func (self *featLostPhone) awaitLanded(ctx context.Context, t testing.TB, core *sidecar.Sidecar, versionCount int) {
+	t.Helper()
+	repo := core.EvsClient().Repo(sidecar.Id(self.notes.repoId.Bytes()))
+	awaitPassiveVaultT3(t, ctx, "the store to hold the note's last version", func(ctx context.Context) (bool, error) {
+		history, err := repo.History(ctx, &sidecar.EvsReadArgs{Path: "note.txt", Fresh: true})
+		return err == nil && history.Whole && len(history.Versions) == versionCount, err
+	})
+}
+
 // States what a phone whose clock goes over a recovery's window says of it, which the shared close would take for a fault.
 func expectFeatWindow(t testing.TB, closing *caseClose) {
 	t.Helper()
@@ -303,7 +313,6 @@ func TestE2eUserHome6ExportIntoTheStore(t *testing.T) {
 		settings := home3Settings()
 		settings.OpenApp = openFeatLogClockApp(clock)
 		settings.Configure = append(settings.Configure, closing.join)
-		expectFeatWindow(t, closing)
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
@@ -403,6 +412,8 @@ func TestE2eUserHome6ExportIntoTheStore(t *testing.T) {
 		loss.notes.awaitOpen(ctx, t, fresh.app, "note.txt", loss.second)
 		third := privacy.Capture.CanaryText("the note after the loss") + "\n"
 		saveFeatNote(ctx, t, fresh.app, loss.notes, third)
+		// in the NAS's store, not only on the phone, which keeps an edit until it was sent
+		loss.awaitLanded(ctx, t, fresh.app.Core(), 3)
 		awaitPassiveVaultT3(t, ctx, "the NAS to read both names", func(ctx context.Context) (bool, error) {
 			listed, err := world.Nas.run(ctx, "evs", "name")
 			if err != nil {
@@ -426,12 +437,11 @@ func TestE2eUserHome6ExportIntoTheStore(t *testing.T) {
 		core := fresh.app.Core()
 		closing.expect(&caseNetwork{
 			network: world.Network, client: core.ConfigFollower().Client(), community: true,
-			deviceNames: map[sidecar.Id]string{
-				*loss.held.HolderId: "phone", world.Nas.Binding.SidecarId: "nas", core.Identity().SidecarId: "new phone",
-			},
+			deviceNames: map[sidecar.Id]string{world.Nas.Binding.SidecarId: "nas", core.Identity().SidecarId: "new phone"},
+			signerNames: map[sidecar.Id]string{*loss.held.HolderId: "phone"},
 			files: []*caseRepoFile{loss.caseFile(core, third),
 				{repo: core.EvsClient().Repo(sidecar.Id(meanwhile.repoId.Bytes())), path: "note.txt", versions: featVersions("new phone", since)}},
-			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "repo_create by new phone", "repo_create by phone"},
+			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "repo_create by new phone", "repo_create by new phone"},
 		})
 		closing.finish(ctx, t)
 		run.Complete()

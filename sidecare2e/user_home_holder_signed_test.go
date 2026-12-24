@@ -236,7 +236,7 @@ func TestE2eUserHome3SignedDiskHolder(t *testing.T) {
 			t.Fatalf("start the authoring service again: %v", err)
 		}
 		closeUserHomeFixture(ctx, t, closing, world, network, tablet, material.repoId, history.contents[:],
-			"sidecar_admit by laptop")
+			"sidecar_admit by laptop", "repo_grant by laptop")
 		completed = true
 	})
 }
