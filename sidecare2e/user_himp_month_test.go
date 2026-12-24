@@ -367,11 +367,6 @@ func testHimp8(ctx context.Context, t testing.TB, desk *userParDesk, container *
 	desk.build.clone(ctx, t, night.repoId, container.root)
 	night.phone = desk.openPhoneTo(ctx, t, desk.build)
 	defer night.phone.close(t)
-	for _, method := range sidecar.ProgramDaemonMethods(desk.laptop.git.daemon) {
-		if err := desk.laptop.git.daemon.RegisterMethod(method); err != nil {
-			t.Fatal(err)
-		}
-	}
 	// Settings on the phone, beside the view that follows the enclave
 	settings, err := night.phone.app.NewHarness(`{}`)
 	if err != nil {

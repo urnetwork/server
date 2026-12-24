@@ -265,11 +265,6 @@ func testUserHstr10Nights(ctx context.Context, t testing.TB, desk *userParDesk, 
 	desk.build.clone(ctx, t, nights.repoId, container.root)
 	nights.phone = desk.openPhoneTo(ctx, t, desk.build)
 	defer nights.phone.close(t)
-	for _, method := range sidecar.ProgramDaemonMethods(desk.laptop.git.daemon) {
-		if err := desk.laptop.git.daemon.RegisterMethod(method); err != nil {
-			t.Fatal(err)
-		}
-	}
 	nights.programId = nights.scheduleWhen(ctx, t, "Runs the orchard's tests", sidecar.HarnessAgentSpec{Name: userHstr10Name, Model: userParDeskModelName(userHstr10Model),
 		Instructions: "Run the repository's tests.", Tools: []string{sidecar.HarnessToolAskPerson, "bash", "read", sidecar.HarnessToolReportProblem}},
 		func() (string, time.Time) {

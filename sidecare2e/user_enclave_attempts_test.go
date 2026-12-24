@@ -608,13 +608,6 @@ func (self *userEnc7Desk) testCard(ctx context.Context, t testing.TB) {
 	t.Helper()
 	const name = "tend-tests"
 	desk := self.desk
-	for _, machine := range []*userParMachine{desk.laptop, desk.build} {
-		for _, method := range sidecar.ProgramDaemonMethods(machine.git.daemon) {
-			if err := machine.git.daemon.RegisterMethod(method); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
 	store, err := desk.laptop.core.ProgramStore()
 	if err != nil {
 		t.Fatal(err)
