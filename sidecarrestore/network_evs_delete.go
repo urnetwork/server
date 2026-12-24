@@ -160,19 +160,36 @@ type RepoShredMove struct {
 // rereading repo/ on each try, and answers repo/ as it then stands. A repo in any other state is answered as read,
 // unchanged.
 func MoveRepoToShreddingUnsigned(ctx context.Context, move *RepoShredMove, read *EvsRepoRead, networkId server.Id, repoId sidecar.Id, deletionId sidecar.Id, at time.Time) (*EvsRepoRead, error) {
-	for attempt := 0; read.Movable(); attempt += 1 {
-		if move.BeforeWrite != nil {
-			if err := move.BeforeWrite(ctx, read); err != nil {
-				return nil, err
-			}
+	return transitionRepoUnsigned(ctx, move, read, networkId, repoId, func(read *EvsRepoRead) *protocol.EvsRepoObject {
+		if !read.Movable() {
+			return nil
 		}
 		next := proto.Clone(read.Object).(*protocol.EvsRepoObject)
 		next.State = protocol.EvsRepoState_EVS_REPO_SHREDDING
 		next.DeletionId = deletionId.Bytes()
 		// shredding names no signer: nothing was signed for this deletion
 		next.StateSigner = nil
+		// only an active repo carries the receipt of the merge that brought it, as evs's own transitions have it
+		next.MigrationActivationReceipt = nil
 		// the shred's first step waits from it
 		next.StateMs = at.UnixMilli()
+		return next
+	})
+}
+
+// Writes what decide makes of the repo read found, by If-Match, rereading repo/ and deciding again while another write
+// came first, and answers repo/ as it then stands. A decision of nil changes nothing.
+func transitionRepoUnsigned(ctx context.Context, move *RepoShredMove, read *EvsRepoRead, networkId server.Id, repoId sidecar.Id, decide func(read *EvsRepoRead) *protocol.EvsRepoObject) (*EvsRepoRead, error) {
+	for attempt := 0; ; attempt += 1 {
+		next := decide(read)
+		if next == nil {
+			return read, nil
+		}
+		if move.BeforeWrite != nil {
+			if err := move.BeforeWrite(ctx, read); err != nil {
+				return nil, err
+			}
+		}
 		if err := sidecar.CheckEvsRepoTransition(read.Object, next); err != nil {
 			return nil, err
 		}
@@ -207,7 +224,6 @@ func MoveRepoToShreddingUnsigned(ctx context.Context, move *RepoShredMove, read 
 			return nil, err
 		}
 	}
-	return read, nil
 }
 
 // How DeleteFirstClusterPrefix deletes.

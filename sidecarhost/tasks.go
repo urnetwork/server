@@ -133,6 +133,19 @@ func (self *Tasks) Schedule(ctx context.Context, request *sidecar.TaskRequest) (
 	return nil
 }
 
+// Queues request in tx, as Schedule does outside one, so it is queued exactly when tx commits. For a job a change of the
+// rows owes, such as the deletion of an account's hosted storage. It runs where a task worker adds the Target of a
+// registry that has a function for its name. A failed write raises, as every write in tx does.
+func ScheduleInTx(ctx context.Context, tx server.PgTx, request *sidecar.TaskRequest) error {
+	if err := validateSidecarTask(request); err != nil {
+		return err
+	}
+	clientSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
+	defer clientSession.Cancel()
+	task.ScheduleTaskInTx(tx, RunSidecarTask, &SidecarTaskArgs{Name: request.Name, Args: request.Args}, clientSession, sidecarTaskOptions(request)...)
+	return nil
+}
+
 // The same checks apply to an independent request and a continuation.
 func validateSidecarTask(request *sidecar.TaskRequest) error {
 	if request == nil {
