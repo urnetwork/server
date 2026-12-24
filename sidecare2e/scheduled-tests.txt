@@ -337,6 +337,7 @@ user stack default sidecare2e TestE2eUserEnc3HostedCrossingConsent
 user stack default sidecare2e TestE2eUserEnc3Held
 user stack default sidecare2e TestE2eUserEnc3Mailbox
 user stack default sidecare2e TestE2eUserEnc3MailboxKeys
+user stack default sidecare2e TestE2eUserEnc3Unconsented
 # Not scheduled: TestE2eUserEnc4, for no release has a second provider, a persistent volume or a balance countdown. The test below holds the rest.
 user stack default sidecare2e TestE2eUserEnc4Indexer
 user stack default sidecare2e TestE2eUserEnc4IncarnationMail
