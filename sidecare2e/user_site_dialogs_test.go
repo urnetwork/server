@@ -182,7 +182,8 @@ func (self *userSite3) finishDialogs(ctx context.Context, t testing.TB, statemen
 // dialog's accepts nothing, and what Sam accepts there his phone reads as accepted. The note takes a code only Sam knows.
 // The key origin's frame asks him for it: his page and his other tab hear that a dialog is open and no word of it, the
 // code leaves once his passkey confirms it, reaches the one note and nothing else, and a dialog he cancels sends nothing.
-// A passkey prompt he dismisses neither: the same dialog asks him again.
+// A passkey prompt he dismisses neither: the same dialog asks him again. With chaos evs takes one of the page's calls
+// while his bot works, and its answer is lost.
 func TestE2eUserHuman10Page(t *testing.T) {
 	run := newUserVariantRun(t, "HUMAN-10", "default")
 	requireUserSdkFixture(t)
@@ -219,6 +220,7 @@ func runUserHuman10Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		t.Fatal(err)
 	}
 	bot := page.NewAgent(ctx, t, "chat", "sam-keeps")
+	disturbed := run.DisturbFront(t, self.Ingress, 0, 1, userVariantFault{Device: pageSettings.Name, Service: "evs", Method: http.MethodPost, Count: 1})
 	page.Prompt(ctx, t, "chat", bot, siteDialogAsk)
 	self.readAtUrIo(ctx, t, bot, 2, siteDialogRevised, func() int { return len(notes.taken()) })
 
@@ -304,6 +306,7 @@ func runUserHuman10Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		t.Errorf("after Sam cancelled, the bot read %s and the service took %d writes (%v)", declined, len(notes.takenBy(http.MethodPost)), err)
 	}
 	self.requireCodeUnseen(t, calls)
+	disturbed()
 
 	capture, screens := closing.currentCapture(), closing.Screens()
 	screens.Showed("browser", "the private input dialog", asking.Shown.Words)

@@ -31,7 +31,7 @@ func TestE2eUserBw7Enclave(t *testing.T) {
 		t.Skip("a Community network's enclave holds its store, and is its one receiver by that and not by a designation")
 	}
 	const name, blocked, welcome = "studio-mail", "ada", "noor"
-	qualification := readUserToolQualification(t, "BW-7", userVariantHosted)
+	qualification := newUserVariantRun(t, "BW-7", userVariantHosted)
 	settings := newUserEncSettings("studio")
 	closing := newCaseClose(t, "BW-7", nil)
 	closing.leaveOut(userEncLetterMoney, sidecartest.CaseCheckMoney)
@@ -152,6 +152,8 @@ func TestE2eUserBw7Enclave(t *testing.T) {
 			t.Errorf("the enclave answered mail of %s %q", blocked, answer.Reply)
 		}
 
+		userEncRestartVaults(t, world.World, qualification)
+
 		// Also: it runs again as another incarnation, with a disk of its own.
 		if stopped := desk.cli.converse(ctx, []userFlAnswer{{question: "Stop " + name, reply: "y"}}, "enclave", "stop", name); stopped.err != nil {
 			t.Fatalf("stop the indexer: %v\n%s", stopped.err, stopped.output)
@@ -182,7 +184,7 @@ func TestE2eUserBw7Enclave(t *testing.T) {
 
 		userEncShowed(closing, "Cleo's phone", "history", card, map[string]string{"blocked sender": card})
 		world.finishClose(ctx, t, closing, made...)
-		qualification.hold()
+		qualification.Complete()
 	})
 }
 

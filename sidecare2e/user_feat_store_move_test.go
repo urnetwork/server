@@ -1212,7 +1212,8 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 // under a name the network's store has too. On the laptop she keeps both, and its repo arrives beside the NAS's under
 // the laptop's name with its history. On the phone she merges, and the store's one repo holds both sides' files. What
 // she stated on her phone before it had the store's record is in that record afterwards, in the order she said it and
-// as the phone signed it, for the laptop to read too. No server is told a name.
+// as the phone signed it, for the laptop to read too. No server is told a name. With chaos the NAS restarts before the
+// laptop's move, between the two or after both.
 func TestE2eUserHome4ReposOfOneName(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-4", userVariantStore)
 	git, err := exec.LookPath("git")
@@ -1280,6 +1281,7 @@ func TestE2eUserHome4ReposOfOneName(t *testing.T) {
 		awaitHome3Waiting(ctx, t, app, "phone")
 		store := photosRepo("in the NAS's store")
 		store.save(ctx, t, "store.txt", storeText)
+		store.cut(ctx, t, 0)
 		// the vault the phone made in the store
 		storeVaultId := featVault(ctx, t, app.Core(), islandVaultId)
 
@@ -1307,9 +1309,11 @@ func TestE2eUserHome4ReposOfOneName(t *testing.T) {
 			}
 		}
 
+		store.cut(ctx, t, 1)
 		if migration := moveFeatAppNamed(ctx, t, app, "phone", sidecar.SidecarMigrationMerge); !featMerged(migration, island.repoId) {
 			t.Errorf("the phone's move ended as %+v", migration)
 		}
+		store.cut(ctx, t, 2)
 		for path, text := range map[string]string{"phone.txt": phoneText, "store.txt": storeText} {
 			store.shows(ctx, t, closing, "phone", app, path, text)
 		}

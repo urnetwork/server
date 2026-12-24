@@ -43,8 +43,7 @@ const (
 // of the working budget. Each summary is added after the last, whose bytes the seller's cache still holds.
 func TestE2eUserCache3(t *testing.T) {
 	requireUserSdkFixture(t)
-	run := readUserCacheQualification(t, "CACHE-3")
-	t.Cleanup(func() { run.report(t) })
+	run := newUserVariantRun(t, "CACHE-3", "default")
 	closing := newCaseClose(t, "CACHE-3", nil)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -79,6 +78,7 @@ func TestE2eUserCache3(t *testing.T) {
 		}
 		agent := newUserCacheAgent(t, view, harness, fmt.Sprintf(`{"name":"dana-long","model":%q}`, userPolicyTee))
 		long := &userCache3Run{seller: seller, view: view, agent: agent, events: newUserCacheEvents(t, agent), workspace: userCacheWorkspaceOf(t, workspaces)}
+		seller.busy(run, userCache3Turns)
 		canary := world.serviceLog.CanaryText("cache breaks")
 		part := func(percent float64) int { return int(percent * userCache3Budget / 100) }
 
@@ -136,12 +136,13 @@ func TestE2eUserCache3(t *testing.T) {
 		long.prompt(t, ctx, "Then close it.", userCacheText("Closed."))
 
 		userCache3RequireBreaks(t, long, first, second, merged)
+		seller.requireAskedAgain(t, run)
 		userCacheRequirePrivate(t, world, map[string]string{"a prompt": canary, "the first summary": userCache3Clip(first),
 			"the second summary": userCache3Clip(second), "the merged summary": userCache3Clip(merged)})
 		agent.Close()
 		closing.plantPayWords(userCache3Clip(first), userCache3Clip(second), userCache3Clip(merged))
 		closing.finishPayWallet(ctx, t, dana.WorldNetwork, directFixtureFunding, nil)
-		run.finish()
+		run.Complete()
 	})
 }
 
@@ -391,8 +392,7 @@ func userCache3Text(name string, tokens int) string {
 // in turn 4, whatever the seller's cache held, and that call's miss is labeled a planned break, a redaction.
 func TestE2eUserCache3Redaction(t *testing.T) {
 	requireUserSdkFixture(t)
-	run := readUserCacheQualification(t, "CACHE-3")
-	t.Cleanup(func() { run.report(t) })
+	run := newUserVariantRun(t, "CACHE-3", "default")
 	closing := newCaseClose(t, "CACHE-3", nil)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -421,6 +421,7 @@ func TestE2eUserCache3Redaction(t *testing.T) {
 
 		// a made-up token in a vendor's format, put together here so no scanner reads one in the source
 		token := "ghp_" + strings.Join([]string{"Qx7Lm2Vt9Rk4", "Zb8Nc3Wd6Hf1", "Ys5Jg0Pa2Te7"}, "")
+		seller.busy(run, userCache3ConfirmedTurn+2)
 		labels := []string{}
 		for turn := 1; turn <= userCache3ConfirmedTurn+2; turn += 1 {
 			text := fmt.Sprintf("Note %d for the release: the fixture's shelf %d holds %s.", turn, turn, strings.Repeat("blue and green boxes, ", 24))
@@ -438,6 +439,7 @@ func TestE2eUserCache3Redaction(t *testing.T) {
 		if len(calls) != userCache3ConfirmedTurn+2 {
 			t.Fatalf("the run sent %d requests, want one for each of %d turns", len(calls), userCache3ConfirmedTurn+2)
 		}
+		seller.requireAskedAgain(t, run)
 		requests := make([]*userCacheBlocks, len(calls))
 		for i, call := range calls {
 			requests[i] = userCacheBlocksOf(t, call.Body)
@@ -487,7 +489,7 @@ func TestE2eUserCache3Redaction(t *testing.T) {
 		agent.Close()
 		closing.plantPayWords(token)
 		closing.finishPayWallet(ctx, t, dana.WorldNetwork, directFixtureFunding, nil)
-		run.finish()
+		run.Complete()
 	})
 }
 

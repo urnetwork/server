@@ -38,8 +38,7 @@ var userCache4Meter = regexp.MustCompile(`in \S+ \(cached \S+, (\d+)%\) out \S+`
 // Settings all show the share the providers' own counts come to, each over its own window.
 func TestE2eUserCache4(t *testing.T) {
 	requireUserSdkFixture(t)
-	run := readUserCacheQualification(t, "CACHE-4")
-	t.Cleanup(func() { run.report(t) })
+	run := newUserVariantRun(t, "CACHE-4", "default")
 	closing := newCaseClose(t, "CACHE-4", nil)
 	executable := buildUserGatewayUr(t)
 	model := &userCache4Model{t: t, turns: map[sidecar.InferApiForm][]*computetest.FakeInferenceTurn{}}
@@ -96,7 +95,9 @@ func TestE2eUserCache4(t *testing.T) {
 
 		// 8 calls on the Messages model, each prompt past the short lifetime of the last one's entries
 		direct := newUserCache4Run(t, view, harness, "dana-messages", cacheStackMarkedModel)
+		charged := []func(){}
 		for look := 1; look <= 4; look += 1 {
+			charged = append(charged, run.Disturb(t, world.World, uint64(look-1), 4, run.directCallFault()))
 			if look > 1 {
 				world.harnessClock.Advance(userCache4Gap)
 			}
@@ -105,6 +106,9 @@ func TestE2eUserCache4(t *testing.T) {
 		}
 		calls := world.provider.Calls()
 		world.settles.await(t, ctx, len(calls))
+		for _, over := range charged {
+			over()
+		}
 		counted = []*sidecar.InferUsage{}
 		for i, call := range calls {
 			if call.Api != sidecar.InferApiMessages || call.State != computetest.FakeInferenceCallFinished {
@@ -154,7 +158,7 @@ func TestE2eUserCache4(t *testing.T) {
 		closing.finishPayWallet(ctx, t, dana.network, settings.FundingNanoUsd, map[computemodel.ComputeChargeKind]int64{
 			computemodel.ComputeChargeKindInference: spent,
 		})
-		run.finish()
+		run.Complete()
 	})
 }
 

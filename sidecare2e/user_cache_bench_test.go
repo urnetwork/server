@@ -41,8 +41,7 @@ const (
 // that run used prices her second.
 func TestE2eUserCache5(t *testing.T) {
 	requireUserSdkFixture(t)
-	run := readUserCacheQualification(t, "CACHE-5")
-	t.Cleanup(func() { run.report(t) })
+	run := newUserVariantRun(t, "CACHE-5", "default")
 	closing := newCaseClose(t, "CACHE-5", nil)
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
@@ -161,6 +160,7 @@ func TestE2eUserCache5(t *testing.T) {
 		// she saves a program and runs it on that seller. The run and its program have no history, so its record says what
 		// it should cost at the bench's rate for code
 		program := dana.save(t, ctx, listed.TaskPlacement)
+		seller.busy(run, 2)
 		placed, observed := dana.runProgram(t, ctx, program)
 		userCache5RequirePlacement(t, "Dana's first run", placed, sidecar.InferPlacementFromBench, rates[userPolicyTee], &sidecar.InferUsage{
 			InputTokens: userCache5TaskInput, OutputTokens: userCache5TaskOutput})
@@ -178,6 +178,7 @@ func TestE2eUserCache5(t *testing.T) {
 		if second.TaskPlacement != userCache5OtherModel {
 			t.Fatalf("a code task is cheapest on %q, want %s at her first run's share", second.TaskPlacement, userCache5OtherModel)
 		}
+		seller.requireAskedAgain(t, run)
 		// neither seller takes credits: the bench's runs and Dana's cost their networks nothing here
 		wallets := []*payWallet{}
 		for _, device := range []*userCache5Device{bench, dana} {
@@ -185,7 +186,7 @@ func TestE2eUserCache5(t *testing.T) {
 		}
 		closing.expectWallets(ctx, t, wallets...)
 		closing.finish(ctx, t)
-		run.finish()
+		run.Complete()
 	})
 }
 

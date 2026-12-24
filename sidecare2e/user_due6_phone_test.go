@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -180,6 +181,7 @@ func (self *due6Phone) card(t testing.TB, run *due6Run) *sidecar.HarnessRunCard 
 	if err := json.Unmarshal([]byte(raw), card); err != nil {
 		t.Fatal(err)
 	}
+	thrShowed(thrClosePhone, dueCardView, strings.Join(card.Lines(), "\n"))
 	return card
 }
 
@@ -214,6 +216,7 @@ func (self *due6Phone) questions(t testing.TB, run *due6Run) []*sidecar.HarnessQ
 	if err := json.Unmarshal([]byte(raw), &pending); err != nil {
 		t.Fatal(err)
 	}
+	thrShowed(thrClosePhone, dueQuestionView, raw)
 	return pending
 }
 
@@ -244,6 +247,7 @@ func (self *due6Phone) approval(ctx context.Context, t testing.TB, id sidecar.Id
 	if shown.Channel != "device" || shown.Uses != 1 {
 		t.Fatalf("the phone shows the request for %d uses on channel %q", shown.Uses, shown.Channel)
 	}
+	thrShowed(thrClosePhone, due26CardView, shown.Text)
 	return shown
 }
 

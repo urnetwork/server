@@ -361,6 +361,7 @@ func TestE2eUserDue23(t *testing.T) {
 		}
 
 		self.checkJobs(ctx, t, private("DUE-23 jobs prompt"))
+		qualification.dropLinks(t, world, self.depot, func() { self.names[self.depot] = self.app.manage(t, self.depot) })
 		self.checkCopies(ctx, t, private, gitBinary, binDir)
 		for host := range self.names {
 			if left := host.model.Remaining(); left != 0 {
