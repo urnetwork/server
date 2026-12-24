@@ -42,7 +42,7 @@ func TestE2eUserWeb6(t *testing.T) {
 		t.Cleanup(func() { qualification.report(t, completed) })
 	}
 	t.Run("SignedDeployment", func(t *testing.T) {
-		userWebDnsSignedRecords(t, true, qualification)
+		userWebDnsSignedRecords(t, qualification)
 		completed++
 	})
 	t.Run("ApprovedAgentEdit", func(t *testing.T) {
@@ -51,14 +51,9 @@ func TestE2eUserWeb6(t *testing.T) {
 	})
 }
 
-// Exercises WEB-6's hosted zone through the real DNS API, authoritative edge, and Pebble.
-// The paired app SDK has no DNS editor, so the two devices use their native DNS clients.
-func TestE2eUserWeb6HostedSignedRecords(t *testing.T) {
-	userWebDnsSignedRecords(t, false, nil)
-}
-
-// Writes and verifies native records, orders the publisher's certificate and optionally follows DNS to its listener.
-func userWebDnsSignedRecords(t *testing.T, verifyDeployment bool, qualification *userWeb6Qualification) {
+// Writes and verifies native records, orders the publisher's certificate and follows DNS to its listener. The app's sdk
+// has no DNS editor, so the two devices use their native DNS clients.
+func userWebDnsSignedRecords(t *testing.T, qualification *userWeb6Qualification) {
 	t.Helper()
 	closing := newCaseClose(t, "WEB-6", defaultPebbleCaseCloseSettings("WEB-6"))
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -113,11 +108,9 @@ func userWebDnsSignedRecords(t *testing.T, verifyDeployment bool, qualification 
 		if !errors.As(err, &apiErr) || apiErr.Code != sidecar.DnsApiCodeInvalid || apiErr.Status != http.StatusBadRequest {
 			t.Fatalf("the A record at a documentation address returned %v", err)
 		}
-		if verifyDeployment {
-			before = userWebDnsOwnerAddress(t, ctx, stack, network, zone, before)
-			closing.Effects().Did(web6RecordEffect, web6RecordKey(address.Name, address.Type))
-			closing.Effects().Undid(web6RecordEffect, web6RecordKey(address.Name, address.Type))
-		}
+		before = userWebDnsOwnerAddress(t, ctx, stack, network, zone, before)
+		closing.Effects().Did(web6RecordEffect, web6RecordKey(address.Name, address.Type))
+		closing.Effects().Undid(web6RecordEffect, web6RecordKey(address.Name, address.Type))
 
 		const ttl = 120
 		records := []sidecar.DnsRecordUpsert{
@@ -248,9 +241,7 @@ func userWebDnsSignedRecords(t *testing.T, verifyDeployment bool, qualification 
 		if got, want := dnsCertsAnswerAddresses(edgeA, web, dns.TypeA), dnsCertsLbAddresses(world, dns.TypeA); len(want) == 0 || !slices.Equal(got, want) {
 			t.Fatalf("generated A addresses for %s = %v, want %v", web, got, want)
 		}
-		if verifyDeployment {
-			userWebDnsCheckDeployment(t, ctx, stack, publishers[0], afterCert, wireRecords, overflow.Name)
-		}
+		userWebDnsCheckDeployment(t, ctx, stack, publishers[0], afterCert, wireRecords, overflow.Name)
 		if final := userWebDnsZone(t, ctx, world, network); final.EntryCount != limit || final.EntryLimit != limit {
 			t.Fatalf("the zone after certificate issuance counts %d/%d user RRsets", final.EntryCount, final.EntryLimit)
 		}
@@ -619,14 +610,8 @@ func userWebDnsCheckNoData(t testing.TB, ctx context.Context, world *World, keys
 	}
 }
 
-// The real local MCP tools spend the approvals Dana signs on her hosted SDK phone.
-func TestE2eUserWeb6HostedMcpApproval(t *testing.T) {
-	requireUserSdkFixture(t)
-	userWebDnsMcpApproval(t, nil, false)
-}
-
 // A real owned DNS outage makes the first presentation uncertain and the original approved delete replayable.
-func TestE2eUserWeb6HostedApprovedDeleteRetry(t *testing.T) {
+func TestE2eWeb6HostedApprovedDeleteRetry(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := &userWeb6Qualification{checkpoint: userWeb6ApprovedSet}
 	userWebDnsMcpApproval(t, qualification, true)
@@ -738,6 +723,8 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 			ApprovalId string `json:"approval_id"`
 			Version    uint64 `json:"version"`
 		}
+		// How often the deletion ended with nobody able to say whether it was done, before the one time it was.
+		unansweredDeletes := 0
 		apply := func(tool string, args map[string]string, expectedValue string, currentVersion uint64, runOffline func(sidecar.Id, func())) (uint64, sidecar.Id) {
 			t.Helper()
 			pending := userWebDnsMcpCall[writeReply](t, ctx, mcpSession, tool, "dns:records", args)
@@ -792,12 +779,14 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 						if !userWeb6DeleteUncertain(reply, err) {
 							t.Fatalf("the approved delete during the owned DNS API outage returned a result=%t, error=%v", reply != nil, err)
 						}
+						unansweredDeletes++
 						checkReservation()
 						userWeb6RequireDeleteSpend(t, ctx, network.NetworkId, approvalId, effectKey, 0)
 						t.Log("WEB-6 approved delete returned typed uncertainty during the DNS API outage with one reservation and zero committed uses")
 					})
 				}
 				result, callErr, onlineUncertain = userWeb6ReplayDelete(ctx, mcpSession, call, dnsSettings, checkReservation)
+				unansweredDeletes += onlineUncertain
 			} else {
 				result, callErr = mcpSession.CallTool(ctx, call)
 			}
@@ -932,9 +921,14 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 		}
 		approved := closing.Records().Add("Dana's vault", held.entries)
 		for _, tool := range []string{"dns_set", "dns_delete"} {
-			for _, kind := range []sidecar.RecordKind{sidecar.RecordKindApproval, sidecar.RecordKindApprovalDecision, sidecar.RecordKindApprovalUse} {
-				approved.Holds(kind.String(), tool)
+			approved.Holds(sidecar.RecordKindApproval.String(), tool)
+			approved.Holds(sidecar.RecordKindApprovalDecision.String(), tool)
+			if tool == "dns_delete" {
+				for range unansweredDeletes {
+					approved.Holds(sidecar.RecordKindApprovalUse.String(), tool+web6Unanswered)
+				}
 			}
+			approved.Holds(sidecar.RecordKindApprovalUse.String(), tool)
 		}
 		closing.finish(ctx, t)
 	})
