@@ -23,7 +23,7 @@ func TestAFaultMeetsTheRequestsItNames(t *testing.T) {
 		servedPaths = append(servedPaths, request.URL.Path+" "+string(body))
 		fmt.Fprint(writer, "served")
 	})
-	api := &T3Api{settings: DefaultT3SidecarSettings(), handler: handler, capture: sidecartest.NewPrivacyCapture(),
+	api := &T3Api{ctx: t.Context(), settings: DefaultT3SidecarSettings(), handler: handler, capture: sidecartest.NewPrivacyCapture(),
 		secrets: map[string]bool{}, clientIdTokens: map[server.Id]string{}, serviceHostHandlers: map[string]http.Handler{}}
 	connect.AssertEqual(t, api.ServeService("evs", handler), nil)
 	send := func(url string) (int, error) {
@@ -91,7 +91,7 @@ func TestAFaultMeetsTheRequestsItNames(t *testing.T) {
 // once it has served.
 func TestAFaultMeetsAServicesOwnFront(t *testing.T) {
 	served := make(chan string, 8)
-	api := &T3Api{settings: DefaultT3SidecarSettings(), serviceHostHandlers: map[string]http.Handler{}}
+	api := &T3Api{ctx: t.Context(), settings: DefaultT3SidecarSettings(), serviceHostHandlers: map[string]http.Handler{}}
 	handler, err := api.WithFaults("evs", http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		served <- request.URL.Path
 		fmt.Fprint(writer, "served")
