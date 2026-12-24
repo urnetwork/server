@@ -16,6 +16,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/tlsedgeservice"
 )
 
 type userWeb2Qualification struct {
@@ -138,9 +141,13 @@ func witnessUserWeb2RoomOutage(t testing.TB, ctx context.Context, timeout time.D
 
 func waitUserWeb2RoomServing(t testing.TB, ctx context.Context, transport *http.Transport, roomName string) {
 	t.Helper()
-	// The failed target dial can make the existing publisher's lease unavailable
-	// until its next actual target probe. Wait with fresh TLS handshakes.
-	readyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	// The failed target dial can make the existing publisher's lease unavailable until its next actual target probe, and
+	// the edge refuses the name to a hello of the same ALPN set for the negative cache's time after one that found no
+	// serving listener (DESIGN.md §13.5). Wait with fresh TLS handshakes as long as the two and one registration take.
+	front := sidecar.DefaultTlsFrontSettings()
+	bound := front.TargetProbeMinInterval + front.TargetProbeInterval + tlsedgeservice.DefaultTlsEdgeSettings().NegativeCacheTtl +
+		sidecar.DefaultSidecarSocketSettings().RequestTimeout
+	readyCtx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	if err := s5Wait(readyCtx, func() error {
 		conn, err := transport.DialTLSContext(readyCtx, "tcp", net.JoinHostPort(roomName, "443"))

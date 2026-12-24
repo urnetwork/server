@@ -365,6 +365,8 @@ func TestE2eUserNet3Database(t *testing.T) {
 			},
 			statements: []string{
 				"sidecar_admit by the admin's device", "sidecar_admit by the admin's device",
+				// Ben's laptop names itself and the port it serves, and Dana's opens the reach he approved
+				"bridge_address by Ben's laptop", "bridge_map by Ben's laptop", "grant_activate by Dana's laptop",
 			},
 		})
 		closing.finish(ctx, t)

@@ -102,6 +102,8 @@ func TestE2eUserTeam1DesktopJoins(t *testing.T) {
 		if state := observer.State(); state.Member(sidecar.Id(accepted.MemberId)) != nil || state.SidecarRow(joinedId) != nil {
 			t.Fatal("Dee is in the team with nobody's yes")
 		}
+		// api, which holds the devices that wait, starts again before Ana answers
+		qualification.checkpoint(t, world, userTeamApi)
 		approveUserTeam1OnLaptop(ctx, t, ana.Sidecar(), number, joinedId)
 		userRecoveryWait(ctx, t, "Dee's desktop to find itself in the team", func() (bool, error) {
 			return readUserTeam1Admission(t, app).Admitted, nil
@@ -129,7 +131,6 @@ func TestE2eUserTeam1DesktopJoins(t *testing.T) {
 			}
 			return devices, nil
 		})
-		qualification.checkpoint(t, world)
 		closing.finish(ctx, t)
 		qualification.finish(t)
 	})

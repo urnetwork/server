@@ -599,13 +599,11 @@ func TestE2eUserWeb1CtAlarm(t *testing.T) {
 			"^"+string(sidecar.SidecarEventCtAlarm)+`\b`, 1, 1); err != nil {
 			t.Fatal(err)
 		}
-		draws := map[string]int64{}
-		if run.Variant != userVariantStore {
-			// the network's sealed configuration, with her policy, is a repo on evs
-			draws[sidecar.QuotaMeterEvs] = 1
-		}
 		closing.expect(&caseNetwork{
-			network: network.T3Network, client: laptop.Follower().Client(), reached: true, community: run.Variant == userVariantStore, draws: draws,
+			network: network.T3Network, client: laptop.Follower().Client(), reached: true,
+			// the network's sealed configuration, with her policy, is a repo on evs, also on the store variant, whose
+			// network has not moved to a store of its own yet (AddNetworkBeforeMove)
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 			deviceNames: map[sidecar.Id]string{
 				laptop.Sidecar().Identity().SidecarId: userWeb1Laptop, network.Devices()[1].Sidecar().Identity().SidecarId: "Dana's phone",
 			},

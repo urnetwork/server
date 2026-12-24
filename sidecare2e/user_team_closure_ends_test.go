@@ -93,7 +93,7 @@ func TestE2eUserTeam9EnclavesEnd(t *testing.T) {
 		ben.change(ctx, stopped, false)
 		ben.awaitState(ctx, stopped.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
 		other := bea.mustLaunch(ctx, bea.newSpec("bea-builds"))
-		qualification.checkpoint(t, world.World)
+		qualification.checkpoint(t, world.World, userTeamApi)
 
 		networkId := ben.networkId()
 		deleteUserTeam9ByApi(ctx, t, world.World, team)
@@ -198,7 +198,11 @@ func TestE2eUserTeam9MailEnds(t *testing.T) {
 			t.Fatal(err)
 		}
 		routes := projectUserTeam9MailRoutes(ctx, t, nil)
-		qualification.checkpoint(t, world)
+		qualification.checkpoint(t, world, WorldBlockDnsedge)
+		// the edge that started again serves the Team's mail host, so its end below is the deletion's
+		if _, err := world.AwaitMailDns(ctx, domain, [][]byte{spkiSha256[:]}, nil); err != nil {
+			t.Fatal(err)
+		}
 
 		deleteUserTeam9ByApi(ctx, t, world, team)
 		projectUserTeam9MailRoutes(ctx, t, routes)
@@ -254,7 +258,7 @@ func TestE2eUserTeam9SchedulesEnd(t *testing.T) {
 		}
 		sayUserReview("cleo's computer", "her mail", note.Read.Text, words)
 		world.outcome(ctx, t, first, sidecar.ProgramScheduleCompleted)
-		qualification.checkpoint(t, world.world)
+		qualification.checkpoint(t, world.world, WorldBlockEvs)
 
 		next, _ := world.save(ctx, t, "studio-reminder", []string{"mail_send"}, "Send the studio's reminder to the approved list.")
 		schedule, due := world.scheduleOnce(ctx, t, next, "", scope)

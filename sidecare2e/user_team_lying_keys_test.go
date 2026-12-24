@@ -338,7 +338,7 @@ func TestE2eUserTeam5LyingKeyServer(t *testing.T) {
 		readUserTeam5Version(ctx, t, tabletEvs.Repo(repoId), userTeam5Version{path: path, ack: first, content: content, signer: anaId})
 		closing.Screens().Showed("cleo's tablet", "the ledger", content)
 		t.Log("the tablet opened nothing while its delivery was withheld, and read the ledger once it was shown")
-		qualification.checkpoint(t, world)
+		qualification.checkpoint(t, world, WorldBlockEvs)
 
 		// Ana removes Cleo, and the service offers Cleo's old key as Ben's.
 		before, err := ana.Gkm.CurrentRepoKey(ctx, repoId)
@@ -370,7 +370,7 @@ func TestE2eUserTeam5LyingKeyServer(t *testing.T) {
 		readUserTeam5Version(ctx, t, repos[benId], userTeam5Version{path: path, ack: second, content: afterCleo, signer: anaId})
 		requireNoUserTeam5DeliveryTo(t, liar, covering.Generation(), cleoReaderKey, cleoId, tabletId)
 		t.Log("no key of the generation after Cleo's removal was sealed to the replayed ReaderKey")
-		qualification.checkpoint(t, world)
+		qualification.checkpoint(t, world, WorldBlockEvs)
 
 		// A short-lived reader leaves, which asks each writer for a new generation: the service tells Ben his stands.
 		agents, err := team.AddTagged(ctx, ana, userTeam5AgentTag, 1)

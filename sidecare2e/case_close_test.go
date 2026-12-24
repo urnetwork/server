@@ -1361,8 +1361,8 @@ type caseNetwork struct {
 	// why nothing but a relay draws on its balance, in place of draws and files: a case on a Net, about its log alone, whose
 	// devices may ask each other for its head
 	idle string
-	// its devices went out through volunteers' exits, whose contracts draw on its balance as they settle and stand on no
-	// meter: each network's are one line, "exits <network>"
+	// its devices went out through volunteers' exits, or into another network by its share, whose contracts draw on its
+	// balance as they settle and stand on no meter: each network's are one line, "exits <network>"
 	carried bool
 	// why nothing counted its evs bytes where they passed: an evs that is a process of its own. Its draws are still held
 	// to its files and its balances
