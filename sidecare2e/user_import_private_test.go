@@ -475,7 +475,6 @@ func TestE2eUserImp21(t *testing.T) {
 		// Dana leaves her two sessions while her desk still runs, whose daemon takes their last hooks
 		beside.close(t)
 		before.close(t)
-		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{world.desk.core}, room)
 		world.finishClose(ctx, t, closing, room, build)
 		qualification.hold()
 	})

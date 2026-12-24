@@ -11,9 +11,9 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// How connect logs the end of a handshake that nobody answers: once its minute is over, or, younger than that, as the
-// device that began it closes, which the end of a case does to every device.
-const caseHandshakeUnanswered = ` completeHandshake failed: (tls handshake timeout after 1m0s|context canceled)$`
+// How connect logs the end of a handshake that nobody answers. One that its own client ends sooner, as the end of a case
+// does, is no error and is logged as none.
+const caseHandshakeUnanswered = ` completeHandshake failed: tls handshake timeout after 1m0s$`
 
 // The ids and hashes of a key.
 const (
