@@ -271,7 +271,9 @@ func TestHostedProxySetupNativeUnit(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("sh", "-c", hostedSetupUnitCommand)
-	cmd.Env = append(os.Environ(), "PATH="+dir+":/usr/bin:/bin")
+	// The command is the observer's, a Linux host's: its timeout and date are GNU's, which a Mac has only on the
+	// caller's own path.
+	cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	begin := time.Now()
 	out, err := cmd.Output()
 	if err != nil || hostedSetupStart(string(out), begin, time.Now()) != float64(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Unix()) {

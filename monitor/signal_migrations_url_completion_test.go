@@ -178,17 +178,17 @@ func TestMigrationUrlCompletionCatalogGuardsOnMigratedDatabase(t *testing.T) {
 				if matches[fault.version-732] {
 					t.Fatalf("%s passed its v%d guard", fault.name, fault.version)
 				}
-				row := syntheticMigrationArtifactRow(server.MigrationCount())
+				row := syntheticMigrationArtifactRow(server.RegisteredMigrationCount())
 				for index, matched := range matches {
 					row[index+143] = fmt.Sprint(matched)
 				}
 				source := &syntheticSource{postgresFn: func(emitted string) ([]Row, error) {
 					if strings.Contains(emitted, "FROM migration_catalog") {
-						return syntheticMigrationCatalogRows(server.MigrationCount()), nil
+						return syntheticMigrationCatalogRows(server.RegisteredMigrationCount()), nil
 					}
 					return []Row{row}, nil
 				}}
-				alerts, err := NewMigrationsSignal().Run(ctx, syntheticSettings(source))
+				alerts, err := newPublishedMigrationsSignal().Run(ctx, syntheticSettings(source))
 				if err != nil {
 					t.Fatal(err)
 				}
