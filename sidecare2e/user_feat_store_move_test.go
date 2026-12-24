@@ -5,7 +5,9 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -307,12 +309,17 @@ func featHostedNetwork(world *userVariantWorld, core *sidecar.Sidecar, files []*
 // HOME-3's "each show the bar and move over". Sam's laptop and phone each kept a repo before her NAS held the network's
 // store. She moves the phone's in the app and the laptop's with `ur storage migrate`. Each ends in the NAS's store
 // under its own id with its history, the grant she had made comes with the phone's repo, both devices go on working in
-// both repos there, and neither device's own storage serves its repo any more.
+// both repos there, and neither device's own storage serves its repo any more. The laptop's repo keeps a recording in
+// Git LFS, which comes over whole though the NAS's store takes no large file of its own yet: the phone and a new clone
+// both read it from there.
 func TestE2eUserHome3IslandsMoveIn(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-3", userVariantStore)
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("requires stock git")
+	}
+	if _, err := exec.LookPath("git-lfs"); err != nil {
+		t.Skip("requires Git LFS")
 	}
 	closing := newCaseClose(t, "HOME-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -331,6 +338,23 @@ func TestE2eUserHome3IslandsMoveIn(t *testing.T) {
 		laptopText := privacy.Capture.CanaryText("the laptop's file") + "\n"
 		clone.commit(ctx, t, "notes.txt", laptopText, "Start the notes")
 		clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+		laptop.TurnOnFormat2(ctx, t)
+		take := strings.Repeat(privacy.Capture.CanaryText("the laptop's recording")+"\n", 8<<10)
+		clone.run(ctx, t, "lfs", "install", "--local")
+		clone.run(ctx, t, "lfs", "track", "*.raw")
+		if err := os.WriteFile(filepath.Join(clone.dir, "take.raw"), []byte(take), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		clone.run(ctx, t, "add", "--", ".gitattributes", "take.raw")
+		clone.run(ctx, t, "commit", "--quiet", "-m", "Add a recording")
+		// a store takes large files once this device has heard that format 2 is on
+		userRecoveryWait(ctx, t, "the laptop's first push of a large file", func() (bool, error) {
+			output, err := clone.try(ctx, "push", "origin", "HEAD:refs/heads/main")
+			if err != nil {
+				err = fmt.Errorf("%w\n%s", err, output)
+			}
+			return err == nil, err
+		})
 		phoneRepoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
 			app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("the phone's repo name"), false, callback)
 		}))
@@ -384,6 +408,11 @@ func TestE2eUserHome3IslandsMoveIn(t *testing.T) {
 		if have, want := fresh.head(ctx, t), clone.head(ctx, t); have != want {
 			t.Errorf("a new clone from the NAS's store is at %s, not %s", have, want)
 		}
+		fresh.run(ctx, t, "lfs", "install", "--local")
+		fresh.run(ctx, t, "lfs", "pull")
+		if body, err := os.ReadFile(filepath.Join(fresh.dir, "take.raw")); err != nil || string(body) != take {
+			t.Errorf("a new clone's recording is %d bytes, not the %d of the laptop's: %v", len(body), len(take), err)
+		}
 
 		// both go on where the NAS holds them
 		third := privacy.Capture.CanaryText("the phone's third note") + "\n"
@@ -399,8 +428,16 @@ func TestE2eUserHome3IslandsMoveIn(t *testing.T) {
 		store.serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)
 		core := store.core()
+		// the phone never had the recording, so it reads the NAS's copy
+		var held bytes.Buffer
+		if _, err := core.EvsClient().Repo(sidecar.Id(journey.repoId.Bytes())).ReadHead(ctx, &sidecar.EvsReadArgs{
+			RefName: sidecar.EvsLfsRefName, Path: sidecar.EvsLfsPath(sidecar.EvsLfsOid(sha256.Sum256([]byte(take)))),
+		}, &held); err != nil || held.String() != take {
+			t.Errorf("the phone reads %d bytes of the laptop's recording, not %d: %v", held.Len(), len(take), err)
+		}
 		closing.expect(store.caseNetwork([]*caseRepoFile{
 			{repo: core.EvsClient().Repo(sidecar.Id(journey.repoId.Bytes())), path: "notes.txt", versions: featVersions("laptop", laptopText, laptopText+"and more\n")},
+			{repo: core.EvsClient().Repo(sidecar.Id(journey.repoId.Bytes())), path: "take.raw", versions: featVersions("laptop", take)},
 			{repo: core.EvsClient().Repo(sidecar.Id(phoneRepoId.Bytes())), path: "note.txt", versions: featVersions("phone", first, second, third)},
 		}, "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_create by laptop"))
 		closing.finish(ctx, t)
