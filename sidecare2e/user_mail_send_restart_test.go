@@ -26,9 +26,16 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
+// Dana's devices, as the close of MAIL-4's restart names them.
+const (
+	userMail4Laptop = "Dana's laptop"
+	userMail4Phone  = "Dana's phone"
+)
+
 // MAIL-4's first internet send and a restart before the edge writes its cleared envelope.
 func TestE2eUserMail4SendAcrossEdgeRestart(t *testing.T) {
 	reportUserCase(t, "MAIL-4", "hosted")
+	closing := newCaseClose(t, "MAIL-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		proofReached := make(chan string, 1)
 		envelopeHeld := make(chan struct{})
@@ -36,6 +43,7 @@ func TestE2eUserMail4SendAcrossEdgeRestart(t *testing.T) {
 		var startedEdge atomic.Bool
 		var firstEnvelope sync.Once
 		worldSettings := DefaultWorldSettings()
+		closing.join(worldSettings)
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockSmtpedge, WorldBlockDns, WorldBlockDnsedge}
 		worldSettings.SmtpFixtureVerifier = func(ctx context.Context) sidecar.SmtpProofVerifier {
 			verifier := sidecartest.NewFakeSmtpProofVerifier(&sidecartest.FakeSmtpProofScript{
@@ -137,6 +145,9 @@ func TestE2eUserMail4SendAcrossEdgeRestart(t *testing.T) {
 			From: alias.Address, To: []string{shop.Address("accounts")},
 			Subject: "Rehearsal room payment", Text: "Please send the invoice for the rehearsal room.",
 		}
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "a draft's subject", draft.Subject)
+		closing.Plant(capture, "a draft's text", draft.Text)
 		check := checkUserMailDraft(ctx, t, control, draft, shop.Domain(), settings.Mail)
 		if sidecar.SmtpCheckPrediction(check.Prediction) != sidecar.SmtpCheckOk || check.ByteCount == 0 || check.ByteCount > check.CapByteCount {
 			t.Fatalf("the composer's initial prediction for this small draft: %+v", check)
@@ -161,7 +172,8 @@ func TestE2eUserMail4SendAcrossEdgeRestart(t *testing.T) {
 		}) {
 			t.Fatalf("the sender's exact request did not land in the shared vault: %d pending, %v", len(filed), err)
 		}
-		approveUserMailDraft(ctx, t, approverDevice.Sidecar(), owner.Sidecar().Identity().SidecarId, *pending.ApprovalId, draft, settings.Mail)
+		preview := approveUserMailDraft(ctx, t, approverDevice.Sidecar(), owner.Sidecar().Identity().SidecarId, *pending.ApprovalId, draft, settings.Mail)
+		showUserNet(closing, userMail4Phone, "the card of the draft", preview, draft.Subject, draft.Text, draft.To[0])
 		if err := approverRecord.Flush(ctx); err != nil {
 			t.Fatalf("filing the other device's signed decision in the vault: %v", err)
 		}
@@ -248,6 +260,34 @@ func TestE2eUserMail4SendAcrossEdgeRestart(t *testing.T) {
 		if count := len(mx.Transactions()); count != 1 {
 			t.Fatalf("the MX accepted the prepared draft %d times", count)
 		}
+		shown, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		showUserNet(closing, userMail4Laptop, "what became of the send", string(shown), shop.Domain(), string(sidecar.SmtpOutcomeSent))
+		// the edge fell before the envelope and Dana sent the draft twice, and the shop took it once
+		const message = "a message at the shop"
+		closing.Effects().Did(message, provedMessageId)
+		closing.Effects().Read(message, func(context.Context) ([]string, error) {
+			ids := []string{}
+			for _, transaction := range mx.Transactions() {
+				taken, err := mail.ReadMessage(bytes.NewReader(transaction.Message))
+				if err != nil {
+					return nil, err
+				}
+				ids = append(ids, strings.Trim(taken.Header.Get("Message-ID"), "<>"))
+			}
+			return ids, nil
+		})
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: owner.Follower().Client(), reached: true,
+			deviceNames: map[sidecar.Id]string{
+				owner.Sidecar().Identity().SidecarId: userMail4Laptop, approverDevice.Sidecar().Identity().SidecarId: userMail4Phone,
+			},
+			draws:      map[string]int64{sidecar.QuotaMeterEvs: 1},
+			statements: []string{"sidecar_admit by " + userMail4Laptop},
+		})
+		closing.finish(ctx, t)
 	})
 }
 
@@ -370,7 +410,7 @@ func checkUserMailDraft(ctx context.Context, t testing.TB, control *sidecar.Daem
 }
 
 // Lets the other enrolled device render the live request and sign the decision on its own device channel.
-func approveUserMailDraft(ctx context.Context, t testing.TB, device *sidecar.Sidecar, requesterId, approvalId sidecar.Id, draft *sidecar.DaemonMailDraftParams, settings *WorldMailSettings) {
+func approveUserMailDraft(ctx context.Context, t testing.TB, device *sidecar.Sidecar, requesterId, approvalId sidecar.Id, draft *sidecar.DaemonMailDraftParams, settings *WorldMailSettings) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, settings.Timeout)
 	defer cancel()
@@ -395,12 +435,13 @@ func approveUserMailDraft(ctx context.Context, t testing.TB, device *sidecar.Sid
 				if err := approver.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err != nil {
 					t.Fatal(err)
 				}
-				return
+				return request.Render.Preview
 			}
 		}
 		select {
 		case <-ctx.Done():
 			t.Fatalf("the other device never showed the draft's request: %v (%v)", err, ctx.Err())
+			return ""
 		case <-time.After(settings.RetryInterval):
 		}
 	}

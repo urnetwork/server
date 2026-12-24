@@ -39,7 +39,6 @@ TestE2eUserHome5HostedMailQuotaCustody
 TestE2eUserImp2
 TestE2eUserImp3
 TestE2eUserIrev10Template
-TestE2eUserMail4SendAcrossEdgeRestart
 TestE2eUserModel10
 TestE2eUserModel10Probe
 TestE2eUserModel6
