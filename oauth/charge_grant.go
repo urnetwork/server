@@ -480,17 +480,17 @@ func endpointChargesEndRefusal(clientSession *session.ClientSession, host string
 }
 
 // Whether the caller sets what its network pays: a personal network's owner, and in a team a person signed in whose role
-// holds RolePermissionTeamCharges.
+// holds RolePermissionTeamCharges. The user's membership decides which of the two it is, not the credential, which may
+// be from before the network became a team.
 func maySetTeamCharges(clientSession *session.ClientSession) bool {
-	memberId := clientSession.ByJwt.MemberId
-	if memberId == nil {
+	signIn := model.ResolveNetworkSignIn(clientSession.Ctx, clientSession.ByJwt.UserId, clientSession.ByJwt.NetworkId, server.NowUtc())
+	switch {
+	case signIn == nil:
+		return false
+	case signIn.MemberId == nil:
 		return true
 	}
-	if edgeAuthorizingUser(clientSession) == nil {
-		return false
-	}
-	role, ok := model.MemberRole(clientSession.Ctx, clientSession.ByJwt.NetworkId, *memberId)
-	return ok && role.Permits(model.RolePermissionTeamCharges)
+	return edgeAuthorizingUser(clientSession) != nil && signIn.Role.Permits(model.RolePermissionTeamCharges)
 }
 
 // POST /oauth/endpoint-charges-end (see the file header): every grant at the caller's network's endpoint is revoked,

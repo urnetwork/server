@@ -181,6 +181,10 @@ func TestChargeGrantEndpointEndOfALocalLogAsksWhoSetsTheTeamsCharges(t *testing.
 		apiKey := site.member(t, ctx, model.NetworkMemberRoleOwner)
 		apiKey.ApiKeyAuthenticated = true
 		site.checkRefused(t, ctx, apiKey, 403, "an owner's API key's end")
+		// a sign-in from before the network became a team names no member; the role is still the member's
+		early := site.member(t, ctx, model.NetworkMemberRoleMember)
+		early.ByJwt.MemberId = nil
+		site.checkRefused(t, ctx, early, 403, "a member's end by a sign-in that names no member")
 		site.checkEnds(t, ctx, site.member(t, ctx, model.NetworkMemberRoleBillingAdmin), "a billing admin's end")
 
 		personalId, owner := testEdgeNetwork(t, ctx)
