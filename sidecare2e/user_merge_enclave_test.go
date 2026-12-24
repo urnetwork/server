@@ -27,8 +27,7 @@ import (
 
 // Ben, the Team's other member, whose agent wrote a summary of its own.
 type merge16Mate struct {
-	// Names a Team that has Ben as an Admin and no policy document, so that the implicit rules hold in it. Unset, he is
-	// a member of "merge16", whose policy lets its members create enclaves.
+	// Names a Team that has Ben as an Admin. Unset, he is a member of "merge16".
 	adminOf string
 	team    *WorldTeam
 	ben     *WorldTeamMember
@@ -38,8 +37,8 @@ type merge16Mate struct {
 	path   string
 }
 
-// Opens the Team with Dana's desk as its Owner's and Ben as a member, and saves the rule that lets a member create an
-// enclave.
+// Opens the Team with Dana's desk as its Owner's and Ben as a member or an Admin, and saves the rule that lets a member
+// create an enclave.
 func (self *merge16Mate) open(ctx context.Context, t testing.TB, world *computeLedgerWorld, configure func(string, *sidecar.SidecarSettings)) (*WorldNetwork, string) {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
@@ -50,17 +49,18 @@ func (self *merge16Mate) open(ctx context.Context, t testing.TB, world *computeL
 	if err != nil {
 		world.FailProgress(t, "create the Team", err, nil)
 	}
+	owner := team.Owner.Devices()[0]
+	pin, err := team.SaveAclPolicy(ctx, owner, teamEnclavesPolicy(t, owner.Follower().Client().State()))
+	if err != nil {
+		t.Fatalf("let the Team's members create enclaves: %v", err)
+	}
+	if _, err := owner.Follower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+		t.Fatal(err)
+	}
 	self.team = team
-	owner, role := team.Owner.Devices()[0], bridge.MemberRole_MEMBER_ROLE_ADMIN
-	if self.adminOf == "" {
-		role = bridge.MemberRole_MEMBER_ROLE_MEMBER
-		pin, err := team.SaveAclPolicy(ctx, owner, teamEnclavesPolicy(t, owner.Follower().Client().State()))
-		if err != nil {
-			t.Fatalf("let the Team's members create enclaves: %v", err)
-		}
-		if _, err := owner.Follower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
-			t.Fatal(err)
-		}
+	role := bridge.MemberRole_MEMBER_ROLE_MEMBER
+	if self.adminOf != "" {
+		role = bridge.MemberRole_MEMBER_ROLE_ADMIN
 	}
 	self.ben, self.laptop = enrollUserTeam4Member(ctx, t, world.World, team, owner, "ben", role)
 	if self.adminOf != "" {
