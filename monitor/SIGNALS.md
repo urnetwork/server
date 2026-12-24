@@ -51735,7 +51735,7 @@ denominator before they page.
 
 ### 25.5 Synthetic customer journey from outside the datacenter
 
-Status: the full two-vantage probe is missing. Planetoid supplies the off-site hosted setup observation in §25.5a. Other partial observations include the
+Status: the full two-vantage probe is missing. One off-site runner supplies the hosted setup observation in §25.5a. Other partial observations include the
 egress prober inside the datacenter (`egress-outcomes`, and the
 `urnetwork_egress_probe_attempts_total{result}` ok share in Mimir), the app
 location picker (`provider-picker`, §2.9b) and the hosted proxy's public path
@@ -51808,22 +51808,25 @@ services, so never roll back for it.
 
 Probe: `hosted-proxy-setup`
 
-The existing `tests/proxy-test` runner creates a hosted proxy from off-site
-Planetoid and waits for the proxy to return an HTTP 200 trace containing a
+The existing `tests/proxy-test` runner creates a hosted proxy from one
+off-site machine and waits for the proxy to return an HTTP 200 trace containing a
 nonempty location. The round robin schedules available countries. The US
 lane runs probe-only from the same machine. The clock starts at the attempt
 that created the proxy. Each readiness timeout contributes its elapsed
 setup time. Creation failures and canceled runs have no setup measurement.
 The producer counts exit-country mismatches separately.
 
-The monitor reads a bounded ten-minute raw Mimir matrix from the Main node
-publisher on Planetoid. The active unit start comes from a single read of
-`proxy-test.service` on the inventoried observer. The source is
-`tests/proxy-test/metrics.go` and the deployment is
-`xops/main/ansible/playbook-proxy-test.yml`. The writer and scrape must be
-within 120 seconds of evaluation. The p90, count, timeout count and oldest
-age must share the writer's scrape timestamp. All 100 observations must
-belong to the running unit and fall within the past day. Each lane must
+The monitor reads a bounded ten-minute raw Mimir matrix and needs no login on
+any host. Each series names the runner's place in `site`; `host` names only
+the host that publishes the copied metrics file. All series of one read must
+have one site and one publisher, and series without a `site` are never read,
+since they may have been measured from another place. The
+runner's start comes from the same write, in
+`urnetwork_proxy_test_start_timestamp_seconds`. The source is
+`tests/proxy-test/metrics.go`. The writer and scrape must be
+within 120 seconds of evaluation. The start, p90, count, timeout count and
+oldest age must share the writer's scrape timestamp. All 100 observations must
+belong to the running process and fall within the past day. Each lane must
 show an increase in a measured setup outcome during the last ten minutes.
 An unchanged count window can survive indefinitely in an actively written
 file. These freshness limits qualify the measurement available to the monitor.
@@ -51832,8 +51835,10 @@ WARN `hosted-proxy-setup-slow` when nearest-rank p90 exceeds 7 seconds for
 the round robin or 3 seconds for the US lane on 100 measured setups, the
 targets in `proxy/P90SPEED.md` §10. A full advancing cohort at or below its
 target recovers that lane. WARN `hosted-proxy-setup-unobservable` when the
-observer, current unit, clocks, paired values, full cohort or recent
-activity cannot qualify it. Mixed, stale, stopped, reset or warming evidence
+source, runner start, clocks, paired values, full cohort or recent
+activity cannot qualify it. The runner leaves a run out of its metrics when
+its own direct requests around the run failed or were slow, so a busy runner
+or a bad line shows as missing activity, not as a slow proxy. Mixed, stale, stopped, reset or warming evidence
 holds the lane's prior slow finding. Each lane recovers independently.
 
 The observer, trace destination and provider mix can affect the result.
