@@ -27,9 +27,6 @@ TestE2eUserIrev10Template
 TestE2eUserMail4SendAcrossEdgeRestart
 TestE2eUserModel7
 TestE2eUserModel7Island
-TestE2eUserModel7LostRenewal
-TestE2eUserModel8
-TestE2eUserModel8Accounts
 TestE2eUserModel9
 TestE2eUserModel9TwoNetworks
 TestE2eUserNet1Names
