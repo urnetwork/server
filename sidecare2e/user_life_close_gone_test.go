@@ -176,7 +176,7 @@ func newLife4Stores(ctx context.Context, t testing.TB, world *World) *life4Store
 	clock := sidecartest.NewFakeClock(server.NowUtc())
 	self := &life4Stores{world: world, worker: worker, host: *worker.host, clock: clock, guard: guard,
 		tasks: sidecartest.NewFakeTasks(clock, sidecartest.NewFaultQueue(), nil)}
-	budget, stopBudget := userStoreRetentionBudget(ctx, t, worker.host)
+	budget, stopBudget := userStoreRetentionBudget(ctx, t, worker)
 	self.stopBudget = stopBudget
 	self.host.Clock, self.host.Tasks, self.host.Budget = clock, self.tasks, budget
 	self.register(evsservice.EvsShredTaskName, func(ctx context.Context, args []byte) error {

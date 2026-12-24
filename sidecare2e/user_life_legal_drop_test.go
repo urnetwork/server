@@ -230,7 +230,7 @@ func TestE2eUserLife3PendingDrop(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer worker.close()
-		budget, stopBudget := userStoreRetentionBudget(ctx, t, worker.host)
+		budget, stopBudget := userStoreRetentionBudget(ctx, t, worker)
 		defer stopBudget()
 		clusterId, err := worker.repoClusterId(ctx, repoId)
 		if err != nil {

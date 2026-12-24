@@ -42,7 +42,6 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
-	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -230,36 +229,8 @@ func newComputeEnclaveWorld(t testing.TB, port string, broker *computeservice.En
 	if err := self.Start(worldBlockComputeLedger); err != nil {
 		t.Fatalf("start the enclave broker: %v", err)
 	}
-	self.runBudgetLoops()
 	ready = true
 	return self
-}
-
-// Runs the loops that allot evs its writes, as taskworker does in production. Without them evs never folds a repo whose
-// keys a revocation turns, so a stopped enclave's repos take no new key and its next start waits for one.
-func (self *computeEnclaveWorld) runBudgetLoops() {
-	self.t.Helper()
-	ctx, cancel := context.WithCancel(self.t3.Context())
-	var running sync.WaitGroup
-	self.closes = append(self.closes, func() {
-		cancel()
-		running.Wait()
-	})
-	host := self.t3.Host()
-	for _, clusterId := range host.Blobs.MetadataClusterIds() {
-		loop, err := evsservice.NewBudgetLoop(host, clusterId, enclaveWorldDrive{}, nil, nil)
-		if err != nil {
-			self.t.Fatalf("make the write budget's loop of %s: %v", clusterId, err)
-		}
-		running.Go(func() { loop.Run(ctx) })
-	}
-}
-
-// The one drive of the world's file store, which wears nothing.
-type enclaveWorldDrive struct{}
-
-func (enclaveWorldDrive) ReadDriveCounters(context.Context, string) (*evsservice.DriveCounterReading, error) {
-	return &evsservice.DriveCounterReading{Drives: []*evsservice.DriveCounter{{DriveId: "enclave-world"}}}, nil
 }
 
 // Cathedral's rooms and the broker's authorities over a ledger world. Its broker, policy and providers are the caller's.

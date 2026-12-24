@@ -26,7 +26,6 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -154,49 +153,6 @@ func (self *dueStatusRefusals) list() []string {
 	return slices.Clone(self.lines)
 }
 
-// The one drive of the world's file store, which wears nothing.
-type dueDrive struct{}
-
-func (dueDrive) ReadDriveCounters(context.Context, string) (*evsservice.DriveCounterReading, error) {
-	return &evsservice.DriveCounterReading{Drives: []*evsservice.DriveCounter{{DriveId: "dana-due"}}}, nil
-}
-
-// Runs the loops that allot evs its writes, as taskworker does in production. A repo of a world without them takes 255
-// pushes and then none, since the fold that makes room is never funded.
-func (self *dueStack) fundWrites(ctx context.Context, t testing.TB) {
-	t.Helper()
-	self.fundWritesOf(ctx, t, nil)
-}
-
-// fundWrites for a store with the drives of a small cluster, where a case writes more in a burst than one drive's writes
-// pay for.
-func (self *dueStack) fundClusterWrites(ctx context.Context, t testing.TB) {
-	t.Helper()
-	const driveCount = 16
-	allotment := evsservice.DefaultBudgetLoopSettings()
-	allotment.Budget.DriveByteCount *= driveCount
-	self.fundWritesOf(ctx, t, allotment)
-}
-
-// fundWrites with the loops' settings, nil for production's own.
-func (self *dueStack) fundWritesOf(ctx context.Context, t testing.TB, settings *evsservice.BudgetLoopSettings) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(ctx)
-	var loops sync.WaitGroup
-	t.Cleanup(func() {
-		cancel()
-		loops.Wait()
-	})
-	host := self.world.T3().Host()
-	for _, clusterId := range host.Blobs.MetadataClusterIds() {
-		loop, err := evsservice.NewBudgetLoop(host, clusterId, dueDrive{}, nil, settings)
-		if err != nil {
-			t.Fatal(err)
-		}
-		loops.Go(func() { loop.Run(ctx) })
-	}
-}
-
 // Runs a case at Dana's laptop.
 func withDueDesk(t *testing.T, options *dueOptions, run func(testing.TB, context.Context, *dueDesk)) {
 	t.Helper()
@@ -225,7 +181,6 @@ func withDueDesk(t *testing.T, options *dueOptions, run func(testing.TB, context
 		}
 	}
 	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
-		stack.fundWrites(ctx, t)
 		if options.Mail != nil {
 			options.Mail(t, ctx, stack)
 		}

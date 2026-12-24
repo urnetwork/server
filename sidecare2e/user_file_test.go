@@ -29,7 +29,6 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -100,10 +99,8 @@ func TestE2eUserFile1(t *testing.T) {
 		closing.settings.Privacy.UnshownKindReasons[unlistedKind] = "one is in Dana's secret repo and one outside the folder she added, and the case checks that no find gives them"
 		app, notes := reach.addRepo(ctx, t, "app"), reach.addRepo(ctx, t, "notes")
 		reach.openGit(ctx, t, app, map[string]string{"docs/old.md": "The old page.\n", "src/main.go": "package main\n"})
-		// 120,000 files are more than the writes a world without taskworker's loops allots evs
-		allotment := evsservice.DefaultBudgetLoopSettings()
-		allotment.Budget.DriveByteCount *= settings.NotesDriveCount
-		(&dueStack{world: reach.World}).fundWritesOf(ctx, t, allotment)
+		// 120,000 files are more than one drive's writes pay for
+		reach.World.AllotWrites(t, worldWriteBudgetOf(settings.NotesDriveCount))
 		started := time.Now()
 		fillUserFile1Notes(ctx, t, notes, settings)
 		t.Logf("saved %d notes in %v", settings.NotesFileCount, time.Since(started).Round(time.Millisecond))

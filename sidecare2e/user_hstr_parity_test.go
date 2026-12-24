@@ -676,8 +676,6 @@ func parityHstr17(t *testing.T, name string, state hstr17State, part int) {
 		world.closing.registered(userToolLaptop)
 		// the two launched helpers deliver with no reviewer, as Dana chose
 		turnOffUserBotReview(ctx, t, world.desk.core)
-		// so many agents push more to their registry than a ref holds unfolded
-		(&dueStack{world: world.World}).fundWrites(ctx, t)
 		self := openHstr17(ctx, t, world, map[string]string{"app/config.txt": "lantern count: 40\n", hstr17BigPath: orders.String()})
 		self.search(ctx, t, "harbor.txt", "The "+hstr17Quay+" at dawn.\n", hstr17Quay)
 		calendar := keepUserTool3(ctx, t, world, self.services)

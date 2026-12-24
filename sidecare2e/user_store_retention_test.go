@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -110,7 +109,7 @@ func runUserStoreRetention(t *testing.T, withMcpPreview bool, qualification *use
 			t.Fatal(err)
 		}
 		defer worker.close()
-		budget, stopBudget := userStoreRetentionBudget(ctx, t, worker.host)
+		budget, stopBudget := userStoreRetentionBudget(ctx, t, worker)
 		defer stopBudget()
 		clusterId, err := worker.repoClusterId(ctx, repoId)
 		if err != nil {
@@ -538,48 +537,18 @@ func (self userStoreRetentionClock) Now() time.Time {
 	return self.RealClock.Now().Add(self.offset)
 }
 
-type userStoreRetentionCounters struct{}
-
-func (userStoreRetentionCounters) ReadDriveCounters(context.Context, string) (*evsservice.DriveCounterReading, error) {
-	return &evsservice.DriveCounterReading{Drives: []*evsservice.DriveCounter{{DriveId: "private-fixture"}}}, nil
-}
-
-func userStoreRetentionBudget(parent context.Context, t testing.TB, host *sidecar.ServiceHost) (sidecar.WriteBudget, func()) {
+// The write budget of a worker's own jobs, whose funded writes wait an interval each. The world's loops and the worker
+// run half a second apart instead of five, so a job of many writes ends within the case.
+func userStoreRetentionBudget(parent context.Context, t testing.TB, worker *evsConcurrencyWorker) (sidecar.WriteBudget, func()) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(parent)
 	settings := evsservice.DefaultBudgetLoopSettings()
 	settings.Budget.Interval = 500 * time.Millisecond
-	budget, err := evsservice.NewWriteBudget(ctx, host, nil, settings.Budget)
+	budget, err := evsservice.NewWriteBudget(parent, worker.host, nil, settings.Budget)
 	if err != nil {
-		cancel()
 		t.Fatal(err)
 	}
-	var loops sync.WaitGroup
-	close := func() {
-		cancel()
-		budget.Close()
-		loops.Wait()
-	}
-	for _, clusterId := range host.Blobs.MetadataClusterIds() {
-		loop, err := evsservice.NewBudgetLoop(host, clusterId, userStoreRetentionCounters{}, nil, settings)
-		if err != nil {
-			close()
-			t.Fatal(err)
-		}
-		loops.Go(func() { loop.Run(ctx) })
-	}
-	segmentCluster, err := host.Blobs.SegmentCluster()
-	if err != nil {
-		close()
-		t.Fatal(err)
-	}
-	hdd, err := evsservice.NewHddLoop(host, segmentCluster.ClusterId(), userStoreRetentionCounters{}, nil, nil)
-	if err != nil {
-		close()
-		t.Fatal(err)
-	}
-	loops.Go(func() { hdd.Run(ctx) })
-	return budget, close
+	worker.world.AllotWrites(t, settings)
+	return budget, budget.Close
 }
 
 // The private MinIO fixture has no hardware settle certification. Give the

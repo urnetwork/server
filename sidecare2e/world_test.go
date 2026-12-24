@@ -148,6 +148,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
+	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/mxedgeservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 
@@ -250,6 +251,8 @@ type WorldSettings struct {
 	// How far ahead of its own clock evs's block takes a device's statements (evsservice.EvsSettings.PushTimeBound and
 	// SealTimeBound), for a case that moves its devices' clock alone and has them write on. 0: production's.
 	EvsTimeBound time.Duration
+	// What the loops that allot every block its writes run with (World.AllotWrites): nil takes production's.
+	WriteBudget *evsservice.BudgetLoopSettings
 	// Wraps the store evs's block serves from, for a case that needs its purge to delete: the private MinIO names no
 	// build that passed the settle cases, which the purge waits for (§19.6). nil leaves the world's.
 	EvsStore func(store sidecar.BlobStore) sidecar.BlobStore
@@ -495,6 +498,11 @@ type World struct {
 	// what each device asked of evs (world_evs_requests_test.go)
 	evsRequests *worldEvsRequests
 
+	// the loops that allot the blocks their writes, and the drive that wears by them (world_write_budget_test.go)
+	writeBudgetLock sync.Mutex
+	stopWriteBudget func()
+	drive           *worldDrive
+
 	blocks []*worldBlock
 
 	// each sidecar's newest log lines, by its name, at most DumpLogLineCount
@@ -580,6 +588,9 @@ func NewWorld(t testing.TB, settings *WorldSettings) *World {
 		t.Fatalf("the T3 world: %v", err)
 	}
 	self.t3 = t3
+	// before the blocks, which read their first allowance as they start
+	self.AllotWrites(t, settings.WriteBudget)
+	self.closes = append(self.closes, self.endWriteBudget)
 	if settings.CaseClose != nil {
 		settings.CaseClose.watch(t, self)
 	}

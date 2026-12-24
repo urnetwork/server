@@ -503,7 +503,7 @@ func newTierReserveEvsJobs(ctx context.Context, t testing.TB, world *World) (_ *
 		return nil, err
 	}
 	self.closes = append(self.closes, closeGate)
-	budget, stopBudget := userStoreRetentionBudget(ctx, t, worker.host)
+	budget, stopBudget := userStoreRetentionBudget(ctx, t, worker)
 	self.closes = append(self.closes, stopBudget)
 	self.tasks = sidecartest.NewFakeTasks(clock, sidecartest.NewFaultQueue(), nil)
 	self.host = *worker.host

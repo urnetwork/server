@@ -3152,14 +3152,11 @@ func (self *dueCapacityTurn) split() []*dueCapacityTurn {
 	return turns
 }
 
-// Runs the loops that allot evs its writes, as taskworker does in production.
-// Without them the fold that makes room in a repo is never paid for, and the
-// repo takes 255 pushes and then none: half of what 500 helpers make. One
-// drive's writes pay for less than 500 helpers' folds, so the store has the
+// One drive's writes pay for less than 500 helpers' folds, so the store has the
 // drives of a small cluster.
-func (self *dueHostWorld) fundWrites(ctx context.Context, t testing.TB) {
+func (self *dueHostWorld) fundWrites(t testing.TB) {
 	t.Helper()
-	(&dueStack{world: self.world}).fundClusterWrites(ctx, t)
+	self.world.AllotWrites(t, worldWriteBudgetOf(16))
 }
 
 // DUE-18, steps 1 to 4. Dana gives an agent on build1, her 32-core enclave, 200
@@ -3195,7 +3192,7 @@ func TestE2eUserDue18(t *testing.T) {
 		world.privacy.HoldChunks()
 		worldStart := time.Now()
 		logTime := func(step string) { t.Logf("%s by %s", step, time.Since(worldStart).Round(time.Second)) }
-		world.fundWrites(ctx, t)
+		world.fundWrites(t)
 		laptop, build1 := world.hosts["laptop"], world.hosts["build1"]
 		shard := func(i int) string { return fmt.Sprintf("shard-%03d", i) }
 		output := world.private("DUE-18 test output")
@@ -3459,7 +3456,7 @@ func TestE2eUserDue18Helpers(t *testing.T) {
 		world.privacy.HoldChunks()
 		worldStart := time.Now()
 		logTime := func(step string) { t.Logf("%s by %s", step, time.Since(worldStart).Round(time.Second)) }
-		world.fundWrites(ctx, t)
+		world.fundWrites(t)
 		laptop, build1 := world.hosts["laptop"], world.hosts["build1"]
 		desk := laptop.openDesk(ctx, t, "due18")
 		app := newDueHostView(t, "laptop", desk.app)
