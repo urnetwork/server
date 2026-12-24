@@ -26,7 +26,7 @@ const userDec12GrokWarning = "Codex will use your Grok plan through URnetwork. x
 // Dana turns her ChatGPT plan on for Codex on her laptop alone. Codex holds a sealed handle to what ChatGPT reasoned,
 // which the gateway opens for ChatGPT and for no one else as Codex changes to Grok and back.
 func TestE2eUserDec12(t *testing.T) {
-	reportUserCase(t, "DEC-12", "default")
+	stock := newUserVariantRun(t, "DEC-12", "default")
 	closing := newCaseClose(t, "DEC-12", nil)
 	closing.leaveOut("the case counts every request each company took, one for each turn (sent)", sidecartest.CaseCheckOnce)
 	closing.leaveOut("a plan's call is no charge, which the case reads at the provider, at the broker and in the ledger (checkLedger)", sidecartest.CaseCheckMoney)
@@ -126,6 +126,8 @@ func TestE2eUserDec12(t *testing.T) {
 		sent(1, 0)
 
 		// 2. Two calls to ChatGPT through the laptop's gateway. The second gives it back what it reasoned in the first.
+		// a chaos run loses evs's answer to the first push of what the laptop records of them
+		disturbed := laptop.losePush(stock, 1)
 		first := session.turn(companies.chat, userPlanChatGptModel, "openai-one")
 		second := session.turn(companies.chat, userPlanChatGptModel, "openai-two")
 		sent(3, 0)
@@ -165,6 +167,7 @@ func TestE2eUserDec12(t *testing.T) {
 			}
 			turn.requireRecorded(t, laptop.recordedAnswer(call))
 		}
+		disturbed()
 		if len(runs) != 1 {
 			t.Fatalf("Codex's one session is recorded as %d runs", len(runs))
 		}
@@ -204,6 +207,7 @@ func TestE2eUserDec12(t *testing.T) {
 		plans := &userPlanWorld{directComputeWorld: world, companies: companies}
 		plans.checkSecrets(t, append(plans.tokens(), secrets...))
 		closing.finish(ctx, t)
+		stock.Complete()
 	}, closing.join)
 }
 

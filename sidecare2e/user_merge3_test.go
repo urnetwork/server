@@ -23,7 +23,7 @@ const merge3Policy = `{"grants": [{"src": ["autogroup:member"], "dst": ["autogro
 
 // See the file's comment.
 func TestE2eUserMerge3(t *testing.T) {
-	reportUserCase(t, "MERGE-3", "default")
+	stock := newUserVariantRun(t, "MERGE-3", "default")
 	requireLoopbackOnly(t, "the bridge and exit fixture")
 	finish := closeMerge1(t, "MERGE-3")
 	fixture := sidecartest.NewNet(t.Context(), nil)
@@ -38,10 +38,14 @@ func TestE2eUserMerge3(t *testing.T) {
 		t.Fatalf("the overlay block is %s", block)
 	}
 	hostDevice, subject := world.AddDevice("host"), world.AddDevice("subject")
-	host := world.StartHost(hostDevice, &sidecartest.BridgeNetHostSettings{Address: overlay})
-	for _, outside := range outsides {
-		host.AddLan(outside)
+	startHost := func() *sidecartest.BridgeNetHost {
+		host := world.StartHost(hostDevice, &sidecartest.BridgeNetHostSettings{Address: overlay})
+		for _, outside := range outsides {
+			host.AddLan(outside)
+		}
+		return host
 	}
+	host := startHost()
 	if plan := world.SaveAclPolicy(merge3Policy); !plan.Rows.GetHasDocument() {
 		t.Fatal("the saved head holds no document")
 	}
@@ -67,7 +71,30 @@ func TestE2eUserMerge3(t *testing.T) {
 			t.Fatalf("%q never reached the host's service", content)
 		}
 	}
+	// In a chaos run the host's process ends at one of two points and starts again, and the person opens the window
+	// again and sends more words: the exception covers the same block, and what the new process decides is all the case
+	// reads.
+	restarts := func(point uint64) {
+		t.Helper()
+		if !stock.Picks(point, 2) {
+			return
+		}
+		host.Close()
+		select {
+		case <-host.Client.Client.Done():
+		case <-t.Context().Done():
+			t.Fatal("the host's client outlived its process")
+		}
+		window.Close()
+		host = startHost()
+		world.Follow()
+		window, upstreamPort = world.OpenWindow("configured", subject, host, nil), host.Upstream.TcpPort()
+		deliver(capture.CanaryText("words to the host that started again"))
+		stock.AddFaults(1)
+	}
+	restarts(0)
 	deliver(capture.CanaryText("words to the overlay"))
+	restarts(1)
 	for _, outside := range outsides {
 		if err := window.SendSyn(netip.AddrPortFrom(outside, upstreamPort)); err != nil {
 			t.Fatalf("the network's own window kept %s from its host: %v", outside, err)
@@ -148,4 +175,5 @@ func TestE2eUserMerge3(t *testing.T) {
 		}
 	}
 	finish()
+	stock.Complete()
 }

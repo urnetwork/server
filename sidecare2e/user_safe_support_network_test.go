@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -19,25 +18,21 @@ func TestE2eSafe2SupportNetworkDisclosure(t *testing.T) {
 	requireUserSdkFixture(t)
 	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
 		const (
-			id                   = sidecar.SupportDisclosureId
-			version              = 2
-			revision             = 1
-			summary              = "The fixture support team reads what you send to support."
-			configBasesPerMinute = 60
+			id       = sidecar.SupportDisclosureId
+			version  = 2
+			revision = 1
+			summary  = "The fixture support team reads what you send to support."
 		)
 		settings := DefaultWorldTeamSettings()
 		settings.Name = "support-disclosure"
 		settings.OwnerDeviceCount = 1
 		settings.Tags = []string{"ci"}
 		settings.OwnerDeviceSettings = world.configureDirectDevice
-		settings.SidecarLimits["config_bases_per_min"] = configBasesPerMinute
+		settings.SidecarLimits["config_bases_per_min"] = 6000
 		team, err := world.AddTeamNetwork(ctx, settings)
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Team setup has just published its tagged ACL. The base limiter
-		// allows a burst of one, with its next slot opening after one interval.
-		nextBaseAt := time.Now().Add(time.Minute / configBasesPerMinute)
 		owner := team.Owner.Devices()[0]
 		vault, err := createWorldMemberVault(ctx, team.WorldNetwork)
 		if err != nil {
@@ -89,13 +84,6 @@ func TestE2eSafe2SupportNetworkDisclosure(t *testing.T) {
 			t.Fatalf("the tagged device attempted to give the network's support acknowledgment: %v, %v", pin, err)
 		}
 
-		select {
-		case <-time.After(time.Until(nextBaseAt)):
-		case <-ctx.Done():
-		}
-		if err := ctx.Err(); err != nil {
-			t.Fatal(err)
-		}
 		ownerConfig := owner.Follower().Client()
 		if err := ownerConfig.CatchUp(ctx); err != nil {
 			t.Fatal(err)

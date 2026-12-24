@@ -42,18 +42,6 @@ const (
 
 var userPay6Checkpoints = [...]string{userPay6PaidWrite, userPay6PendingDowngrade, userPay6RefundRead}
 
-// The same journey as TestE2eUserPay6 from a private launcher's own seed and
-// mode, whose witness is not a stock qualification.
-func TestPay6SyntheticHostedCompanion(t *testing.T) {
-	companion := readUserPay6Companion(t)
-	requireUserHomeDowngradePrivateNetwork(t)
-	child, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newUserPay6World, func(ctx context.Context, world *computeLedgerStripeFixture) {
-		runUserPay6Plans(ctx, world, companion)
-		companion.evidence.EvsTotal = world.Block(WorldBlockEvs).RunCount()
-	})
-	companion.report(t, child, ranChild)
-}
-
 type userPay6Companion struct {
 	seed       string
 	chaos      bool
@@ -73,23 +61,7 @@ type userPay6Evidence struct {
 	EvsTotal    int      `json:"evs_total"`
 }
 
-func readUserPay6Companion(t testing.TB) *userPay6Companion {
-	t.Helper()
-	seedText, seeded := os.LookupEnv("SIDECAR_PAY6_COMPANION_SEED")
-	mode, modeSet := os.LookupEnv("SIDECAR_PAY6_COMPANION_MODE")
-	if !seeded && !modeSet {
-		t.Skip("synthetic hosted companion requires the separate private fixture launcher")
-	}
-	seed, err := strconv.ParseUint(seedText, 10, 64)
-	if (mode != "steady" && mode != "evs-outage") || err != nil || strconv.FormatUint(seed, 10) != seedText {
-		t.Fatal("PAY-6 companion needs a canonical decimal seed and an explicit steady or evs-outage mode")
-	}
-	checkpoint := userPay6Checkpoints[seed%uint64(len(userPay6Checkpoints))]
-	return &userPay6Companion{seed: seedText, chaos: mode == "evs-outage", checkpoint: checkpoint,
-		evidence: userPay6Evidence{Seed: seedText, Checkpoint: checkpoint}}
-}
-
-// The scheduled run draws the same checkpoint and outage from the stock runner's seed and chaos. nil outside it.
+// The scheduled run draws its checkpoint and its outage from the runner's seed and chaos. nil outside it.
 func readUserPay6StockRun(t testing.TB) *userPay6Companion {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")

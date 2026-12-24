@@ -95,13 +95,7 @@ func TestE2eUserPay6(t *testing.T) {
 }
 
 // The compute world whose networks start on Community, with a free transfer
-// allowance a few contracts spend.
-func newUserPay6World(t testing.TB) *computeLedgerWorld {
-	t.Helper()
-	return newUserPay6ClosedWorld(t, nil)
-}
-
-// The same world, heard by closing unless it is nil.
+// allowance a few contracts spend, heard by closing.
 func newUserPay6ClosedWorld(t testing.TB, closing *caseClose) *computeLedgerWorld {
 	t.Helper()
 	settings := DefaultWorldSettings()

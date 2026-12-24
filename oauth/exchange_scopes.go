@@ -45,8 +45,9 @@ package oauth
 // since a site loss took the log: it mints repo:<id>:admin, at evs and gkm and
 // for any repo, to the sidecars the restored rows list under the network's
 // Owners and Admins (model.ConfigReseedAdminSidecar), for evs's POST
-// /evs/v1/repos/<id>/reseed and gkm's GroupForm alone, and answers every other
-// request restore_required: another scope, another audience, a forwarding
+// /evs/v1/repos/<id>/reseed, gkm's GroupForm and the config repo's head, which
+// the device that resumes the log reads and may push before its base, and
+// answers every other request restore_required: another scope, another audience, a forwarding
 // client, any other sidecar. It holds for each network until its resume base
 // lands, which sets the network's resumed marker in Redis {acl_<networkId>}r
 // (model.ConfigReseedResumed; QD-724): from then the exchange asks Grant for

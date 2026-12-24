@@ -66,10 +66,11 @@ type tmplWeeklyWorker struct {
 	base, candidate map[string]string
 }
 
-// Runs body over acme's repositories with the pinned tools of testdata/tmpl/ci.py, in the enclave and in CI.
-func withTmplWeeklyWorld(t *testing.T, name string, repositories map[string]map[string]string, body func(context.Context, testing.TB, *tmplWeeklyWorld)) {
+// Runs body over acme's repositories with the pinned tools of testdata/tmpl/ci.py, in the enclave and in CI. The world
+// joins closing.
+func withTmplWeeklyWorld(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, body func(context.Context, testing.TB, *tmplWeeklyWorld)) {
 	t.Helper()
-	withTmplChecksWorld(t, name, repositories, func(ctx context.Context, t testing.TB, checks *tmplChecksWorld) {
+	runTmplChecksClosed(t, closing, name, repositories, false, func(ctx context.Context, t testing.TB, checks *tmplChecksWorld) {
 		body(ctx, t, newTmplWeeklyWorld(t, checks))
 	})
 }

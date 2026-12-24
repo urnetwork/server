@@ -90,7 +90,7 @@ func typeUserBot5Cli(ctx context.Context, t testing.TB, laptop *s5NativeUr, line
 // The laptop's Harness answers its person at her terminal, and nobody else: the same lines from a script are refused.
 // Its list names her desk.
 func TestE2eUserBot5Terminal(t *testing.T) {
-	reportUserCase(t, "BOT-5", "node")
+	run := newUserVariantRun(t, "BOT-5", "node")
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	if binary == "" {
 		t.Skip("set " + nativePublicTlsBinaryEnv + " to the private fixture's ur binary")
@@ -111,9 +111,21 @@ func TestE2eUserBot5Terminal(t *testing.T) {
 			world.FailProgress(t, "enroll Dana's desk", err, nil)
 		}
 		desk := network.Owner().Sidecar()
-		registerUserBot5DaemonKey(ctx, t, desk)
+		// A chaos run loses api's answer to the desk's statement of its key. Dana is told that it is signed and goes again,
+		// and her next review finds the key standing.
+		control, closeControl := userBot5DaemonControl(ctx, desk)
+		defer closeControl()
+		disturbed := run.Disturb(t, world, 0, 1, userLostConfigDelta())
+		if told := confirmUserBot5Key(ctx, t, desk, control); run.Chaos && errors.Is(told, sidecar.ErrSidecarActPending) {
+			registerUserBot5Key(ctx, t, desk, control)
+		} else if told != nil {
+			t.Fatalf("confirm the review of the desk's SSH key: %v", told)
+		}
+		disturbed()
 		deskId := desk.Identity().SidecarId
 		laptop, binding := bindUserBot4Laptop(ctx, t, world, client, network, binary)
+		// before the world, whose api its daemon would go on asking
+		defer laptop.close()
 
 		lines := userBot5CliLines(t)
 		piped, stop := context.WithTimeout(ctx, 30*time.Second)
@@ -172,5 +184,6 @@ func TestE2eUserBot5Terminal(t *testing.T) {
 		expectUserBotNetwork(closing, network, nil, map[sidecar.Id]string{deskId: "desk", binding.SidecarId: "laptop"},
 			"key_register by desk", "sidecar_admit by desk")
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }

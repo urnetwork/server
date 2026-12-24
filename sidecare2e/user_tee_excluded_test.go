@@ -10,12 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
@@ -379,32 +377,5 @@ func TestE2eUserTee12(t *testing.T) {
 // in the person's own project (DESIGN-COMPUTE §11.3), so it is her enclave there that is refused, by the rule and with
 // evidence as sound as that of the one admitted elsewhere. No inference seller's custodian can be read yet.
 func TestE2eUserTee12Custodian(t *testing.T) {
-	const checkpointCount = 2
-	qualification := readUserTeeQualification(t, "TEE-12")
-	restartAt := -1
-	if qualification != nil {
-		if qualification.chaos {
-			seed, err := strconv.ParseUint(qualification.seed, 10, 64)
-			if err != nil {
-				t.Fatal(err)
-			}
-			restartAt = int(seed % checkpointCount)
-			qualification.faults = 1
-		}
-		qualification.completed = true
-	}
-	// last of the cleanups, so that what the shared close finds withholds it
-	t.Cleanup(func() { qualification.report(t) })
-	closing := newCaseClose(t, "TEE-12", nil)
-	closing.leaveOut("the schedule reads the refusal and the admitted machine's card and list themselves (fault.Tee12CustodianPlace)", sidecartest.CaseCheckScreen)
-	closing.leaveOut("the schedule holds the cloud to delete only what she asked for or her device refused (FI-2/cloud-enclave-unknown)", sidecartest.CaseCheckOnce)
-	closing.leaveOut("no step makes a paid call: a cloud bills its own account, and the refused machine is deleted", sidecartest.CaseCheckMoney)
-	closing.leaveOut("no step reads her record: TestE2eUserTee12 reads it", sidecartest.CaseCheckRecord)
-	closing.leaveOut("a schedule's Net has no World to scan: TestE2eUserTee6OwnCloudRow scans one in which she makes an enclave in her own cloud",
-		sidecartest.CaseCheckPrivacy, sidecartest.CaseCheckMetadata)
-	closing.TurnOn(sidecartest.CaseCheckSurprises, sidecartest.CaseCheckLeftovers, sidecartest.CaseCheckBounds, sidecartest.CaseCheckReplay)
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		sidecart3.Run(t, func(net *fault.Net) *fault.Schedule { return fault.Tee12CustodianPlace(net, restartAt) }, nil)
-		closing.CheckWorld(t.Context())
-	})
+	runUserOwnCloudSchedule(t, "TEE-12", 2, fault.Tee12CustodianPlace)
 }

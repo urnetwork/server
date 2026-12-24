@@ -30,6 +30,8 @@ type userReviewTerminal struct {
 	view     *sdk.SidecarHarness
 	terminal *userGatewayCli
 	events   chan *sidecar.HarnessEvent
+	// hears what each command that run and confirm type left on the terminal; nil hears nothing
+	printed func(typed, output string)
 
 	stateLock sync.Mutex
 	lines     []string
@@ -329,6 +331,9 @@ func (self *userReviewTerminal) run(t testing.TB, ctx context.Context, args ...s
 	if err != nil {
 		t.Fatalf("ur %s: %v\n%s", strings.Join(args, " "), err, output)
 	}
+	if self.printed != nil {
+		self.printed(strings.Join(args, " "), string(output))
+	}
 	return string(output)
 }
 
@@ -339,6 +344,9 @@ func (self *userReviewTerminal) confirm(t testing.TB, ctx context.Context, text 
 	output, err := answerUserCliPrompt(t, self.terminal.command(ctx, self.terminal.executable, args...), text, "[y/N] ", answer, nil)
 	if err != nil {
 		t.Fatalf("ur %s: %v\n%s", strings.Join(args, " "), err, output)
+	}
+	if self.printed != nil {
+		self.printed(strings.Join(args, " "), string(output))
 	}
 	return string(output)
 }

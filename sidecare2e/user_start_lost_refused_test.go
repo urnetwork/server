@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -60,9 +61,10 @@ func (self *userStart4Refusals) said() [][]byte {
 
 // Dana removes her lost phone on her laptop. The phone's credential ends before the phone read of it, and the phone still
 // says that it was removed, by the signed entry its refusal carries. The refusal gives it that entry and nothing else: what
-// Dana does next stays unread, also when somebody asks with the phone's credential for the whole log.
+// Dana does next stays unread, also when somebody asks with the phone's credential for the whole log. With chaos the first
+// answers to the phone from the removal on never arrive.
 func TestE2eUserStart4RefusedBeforeItHears(t *testing.T) {
-	reportUserCase(t, "START-4", userVariantHosted)
+	run := newUserVariantRun(t, "START-4", userVariantHosted)
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "START-4", nil)
 	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: Dana admits a phone and removes it"
@@ -103,6 +105,7 @@ func TestE2eUserStart4RefusedBeforeItHears(t *testing.T) {
 		held := log.Pin()
 		refusals.withholder.withhold(held)
 
+		over := run.Disturb(t, world, 0, 1, sidecart3.T3ApiFault{Count: 3, Match: userAskedBy(lost.ClientId)})
 		removed, err := network.FileStatement(ctx, laptop, bridge.SignedType_SIGNED_SIDECAR_REVOKE, &bridge.SidecarRevoke{
 			SidecarId: lost.SidecarId.Bytes(), Reason: bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST,
 		})
@@ -113,6 +116,7 @@ func TestE2eUserStart4RefusedBeforeItHears(t *testing.T) {
 			t.Fatalf("what Dana does after the removal: %v", err)
 		}
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateRevoked, sidecar.SidecarReasonSigned)
+		over()
 		if !log.Removed(lost.SidecarId) {
 			t.Error("the phone's log client does not hold the phone removed")
 		}
@@ -153,6 +157,7 @@ func TestE2eUserStart4RefusedBeforeItHears(t *testing.T) {
 			statements:  []string{"sidecar_admit by laptop", "sidecar_revoke by laptop", "repo_create by laptop", "repo_grant by laptop"},
 		})
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 

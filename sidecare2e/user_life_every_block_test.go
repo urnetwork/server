@@ -163,9 +163,9 @@ func publishLife6Page(ctx context.Context, t testing.TB, world *World, settings 
 
 // Every block is down for a moment and comes back on the new release while five people's work goes on. What a service
 // took is there afterwards, once, for another device; what it did not take was refused in words a client acts on; and
-// each network was charged for what it used.
+// each network was charged for what it used. With chaos one block's new release ends once more under everybody's work.
 func TestE2eUserLife6EveryBlock(t *testing.T) {
-	reportUserCase(t, "LIFE-6", "two-versions")
+	run := newUserVariantRun(t, "LIFE-6", "two-versions")
 	closing := newCaseClose(t, "LIFE-6", nil)
 	closing.leaveOut("the case reads each push and each message back once, by its version and its subject", sidecartest.CaseCheckOnce)
 	closing.leaveOut("the case holds each network's debits to its meters itself, to the byte", sidecartest.CaseCheckMoney)
@@ -409,9 +409,9 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 			}
 		}
 		goesOn("before the update", time.Now())
-		for _, block := range world.blocks {
-			name := block.Name()
-			runs := block.RunCount()
+		interrupt := func(block *worldBlock) {
+			t.Helper()
+			name, runs := block.Name(), block.RunCount()
 			if err := world.Stop(name); err != nil {
 				t.Fatalf("stop %s for its update: %v", name, err)
 			}
@@ -437,6 +437,13 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 			}
 			goesOn("after "+name+"'s update", time.Now())
 			t.Logf("%s was updated and all five went on", name)
+		}
+		for index, block := range world.blocks {
+			interrupt(block)
+			if run.Picks(uint64(index), uint64(len(world.blocks))) {
+				interrupt(block)
+				run.AddFaults(1)
+			}
 		}
 		stopWork()
 		running.Wait()
@@ -510,5 +517,6 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 		}
 		closing.Plant(capture, "a message", strings.TrimSpace(smoke.Mail.Body))
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }

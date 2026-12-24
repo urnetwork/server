@@ -788,20 +788,25 @@ func (self *userEncWorld) decidedByHint(ctx context.Context, t testing.TB, room 
 	if err != nil {
 		t.Fatalf("the enclave's gate: %v", err)
 	}
-	heardTimes := make(chan time.Time, 1)
-	remove := gate.Inbox().AddUpdateCallback(func(sidecar.Id) {
-		select {
-		case heardTimes <- time.Now():
-		default:
-		}
-	})
-	defer remove()
 	defer func() {
 		if t.Failed() {
 			phone.logLast(t, agentId)
 		}
 	}()
 	card := self.awaitAsked(ctx, t, action, what)
+	asked := sidecar.Id(card.ApprovalId.Bytes())
+	heardTimes := make(chan time.Time, 1)
+	// another request's news says nothing of this answer
+	remove := gate.Inbox().AddUpdateCallback(func(approvalId sidecar.Id) {
+		if approvalId != asked {
+			return
+		}
+		select {
+		case heardTimes <- time.Now():
+		default:
+		}
+	})
+	defer remove()
 	answeredTime := time.Now()
 	self.answerCard(ctx, t, card, verdict)
 	step, cancel := context.WithTimeout(ctx, userEncAnswerTimeout)

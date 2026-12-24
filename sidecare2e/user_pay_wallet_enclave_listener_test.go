@@ -118,6 +118,7 @@ func (self *pay3EnclaveListenerFixture) checkObservations(t testing.TB, want ...
 // fixture. The hosted enclave routes, metering and keeper are outside this case.
 func TestE2eUserPay3WalletEnclaveListenerFixture(t *testing.T) {
 	run := readUserPayRun(t, "PAY-3", 1)
+	closing := newPayStripeClose(t, "PAY-3")
 	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		buyer := world.buyer(ctx, "pay3-enclave-listener")
@@ -310,6 +311,9 @@ func TestE2eUserPay3WalletEnclaveListenerFixture(t *testing.T) {
 			t.Fatalf("recovery checkout made %d captures, want one", count)
 		}
 		world.checkCharge(intentId, recoveryBalance, 0)
+		closing.finishPayWallet(ctx, t, buyer, initialCredits*computeLedgerCredit+recoveryBalance, map[computemodel.ComputeChargeKind]int64{
+			computemodel.ComputeChargeKindInference: initialCredits * computeLedgerCredit,
+		})
 	})
 	run.qualify(t, childOutput, ranChild)
 }

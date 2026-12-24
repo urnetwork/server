@@ -8,6 +8,7 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/mcp"
+	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -68,8 +70,9 @@ type userGateDesk struct {
 	approvals                 *sidecar.ApprovalGate
 	// Ages the gateway's tokens alone.
 	tokenClock *directFixtureClock
-	// The charges checkLedger booked.
+	// The charges checkLedger booked, and what they cost by kind.
 	bookedCount int
+	kindSpent   map[computemodel.ComputeChargeKind]int64
 	// what the network had bought before the desk opened, userGateFunding where a case names none
 	fundedNanoUsd int64
 	// The bursts scripted so far, which make each answer its own.
@@ -1002,8 +1005,14 @@ func (self *userGateDesk) checkLedger(want int, spentNanoUsd int64) []*sidecar.C
 	}
 	rows := self.charges()
 	total, seen := int64(0), map[string]bool{}
+	self.kindSpent = map[computemodel.ComputeChargeKind]int64{}
 	for _, row := range rows {
 		total += row.AmountNanoUsd
+		index := slices.IndexFunc(computemodel.ComputeChargeKinds(), func(kind computemodel.ComputeChargeKind) bool { return kind.String() == row.Kind.String() })
+		if index < 0 {
+			self.t.Fatalf("the app shows a charge of an unknown kind: %+v", row)
+		}
+		self.kindSpent[computemodel.ComputeChargeKinds()[index]] += row.AmountNanoUsd
 		seen[row.SubjectRef.String()] = true
 	}
 	if len(rows) != want || len(seen) != want || total != spentNanoUsd {
@@ -1055,6 +1064,22 @@ func (self *userGateDesk) checkPrivacy(texts map[string]string) {
 	}
 }
 
+// Ends a case at the desk in closing. Dana's credits paid for the calls checkLedger last counted and for nothing after
+// them, her laptop's log holds both devices and her note beside statements, and none of words reached a service.
+func (self *userGateDesk) finish(closing *caseClose, statements []string, words ...string) {
+	self.t.Helper()
+	network := self.laptop.network
+	closing.plantPayWords(words...)
+	note := closing.tierNote(self.ctx, self.t, network)
+	closing.expectWallets(self.ctx, self.t, &payWallet{
+		network: network, credited: cmp.Or(self.fundedNanoUsd, userGateFunding), kindSpent: self.kindSpent, files: []*caseRepoFile{note},
+		statements: slices.Concat([]string{"sidecar_admit"}, statements, []string{"repo_create", "repo_grant"}),
+		// what Dana's own terminal prints, through the daemon the case ran on
+		status: func(context.Context) (string, error) { return self.ur("compute", "status") },
+	})
+	closing.finish(self.ctx, self.t)
+}
+
 // The gateway's address as another program on the laptop dials it.
 func (self *userGateDesk) gatewayAddress() string {
 	self.t.Helper()
@@ -1063,6 +1088,18 @@ func (self *userGateDesk) gatewayAddress() string {
 		self.t.Fatalf("the gateway does not serve: %+v", status.Listener)
 	}
 	return net.JoinHostPort("127.0.0.1", strconv.Itoa(status.Listener.Port))
+}
+
+// What a chaos run adds to a case at a desk: evs's answer to the nth push from now to its person's vault is lost, on which
+// her other devices read what the desk recorded. The func it returns ends it.
+func (self *userGateDesk) losePush(stock *userVariantRun, nth int) (over func()) {
+	self.t.Helper()
+	if !stock.Chaos {
+		return func() {}
+	}
+	device := self.laptop.device
+	vaultId := awaitWorldMemberVault(self.ctx, self.t, device.Follower(), device.MemberId)
+	return stock.Disturb(self.t, self.world.World, 0, 1, userLostPush(nth, vaultId))
 }
 
 // Prints the case's qualification once every check of it passed.

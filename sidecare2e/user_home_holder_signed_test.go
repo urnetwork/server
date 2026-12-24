@@ -74,8 +74,10 @@ func TestE2eUserHome3SignedDiskHolder(t *testing.T) {
 				leg, variant, seedText, chaos, verifiedCuts)
 		})
 	}
+	closing := newCaseClose(t, "HOME-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
+		closing.join(settings)
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}
@@ -229,6 +231,12 @@ func TestE2eUserHome3SignedDiskHolder(t *testing.T) {
 		if _, available := world.Block(WorldBlockEvs).Status(); available {
 			t.Fatal("the authoring service became available during the tablet's private NAS readback")
 		}
+		// the hosted service comes back, and the shared close reads the history there
+		if err := world.Start(WorldBlockEvs); err != nil {
+			t.Fatalf("start the authoring service again: %v", err)
+		}
+		closeUserHomeFixture(ctx, t, closing, world, network, tablet, material.repoId, history.contents[:],
+			"sidecar_admit by laptop", "repo_grant by laptop")
 		completed = true
 	})
 }

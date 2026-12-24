@@ -32,7 +32,10 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 	const afterRename = "after the rename was read elsewhere"
 	schedule := readUserBotSchedule(t, "BOT-7", []string{"scripted-model"}, []string{afterRename})
 	t.Cleanup(func() { schedule.report(t) })
-	withUserBot7Stack(t, func(t testing.TB, ctx context.Context, stack *userBot7Stack) {
+	closing := newCaseClose(t, "BOT-7", nil)
+	closing.leaveOut("the case holds each request to its scripted answer, one for one, and no answer is left over", sidecartest.CaseCheckOnce)
+	closing.leaveOut("a second device reads the run's signed session, call by call and result by result (checkUserBot7SignedResults)", sidecartest.CaseCheckRecord)
+	withUserBot7Stack(t, closing, func(t testing.TB, ctx context.Context, stack *userBot7Stack) {
 		core := stack.app.Core()
 		writer := prepareUserBotFileRecord(ctx, t, core)
 		reader := prepareUserBotFileRecord(ctx, t, stack.owner.Sidecar())
@@ -57,6 +60,9 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		closing.Plant(closing.currentCapture(), "a prompt", promptCanary)
+		closing.Plant(closing.currentCapture(), "a page only she can open", pageCanary)
+		showUserBotView(t, closing, "laptop", "the app's view of the run", harnessView, promptCanary, answer)
 		modelName := computetest.ScriptedModelDefaultName
 		agentId, err := harnessView.NewAgent(fmt.Sprintf(`{"name":"dana-api-notes","model":%q,"tools":["read","edit",%q]}`, modelName, sidecar.AgentToolWorkPlan))
 		if err != nil {
@@ -172,7 +178,7 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 			return fmt.Sprintf("%d entries to %s", len(entries), entries[len(entries)-1].entry.Id()), nil
 		})
 
-		checkUserBot7PageTaint(ctx, t, stack, writer, reader, pageCanary)
+		checkUserBot7PageTaint(ctx, t, closing, stack, writer, reader, pageCanary)
 		schedule.finish(t)
 		stores, err := sidecart3.CaptureStores(stack.world.T3().Net(), nil)
 		if err != nil {
@@ -187,6 +193,9 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 		if objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 || authorization.ItemCount(sidecartest.PrivacyClassHandler) == 0 {
 			t.Fatalf("check hosted privacy captures: %d objects, %d Redis keys, %d PostgreSQL rows, errors %v", objects, keys, rows, stores.Errors())
 		}
+		network := stack.world.Networks()[0]
+		closing.transferLedger(network.T3Network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+network.Name, network.Name, 1)
+		closing.finish(ctx, t)
 	})
 }
 
@@ -200,9 +209,9 @@ type userBot7Stack struct {
 }
 
 // Uses the guarded public SDK fixture and the device's real local inference router.
-func withUserBot7Stack(t *testing.T, run func(testing.TB, context.Context, *userBot7Stack)) {
+func withUserBot7Stack(t *testing.T, closing *caseClose, run func(testing.TB, context.Context, *userBot7Stack)) {
 	t.Helper()
-	withUserBotLocalModels(t, nil, run)
+	withUserBotLocalModels(t, nil, run, closing.join)
 }
 
 // Keep the same enrollment and vault proof when a fixture needs several
@@ -350,7 +359,7 @@ func checkUserBot7SignedResults(t testing.TB, view *sidecar.SessionRunView, writ
 
 // A listed synthetic page goes through the existing finite HTTP fixture and
 // shipped extractor, then the production Harness's write-ahead taint path.
-func checkUserBot7PageTaint(ctx context.Context, t testing.TB, stack *userBot7Stack,
+func checkUserBot7PageTaint(ctx context.Context, t testing.TB, closing *caseClose, stack *userBot7Stack,
 	writer, reader *sidecar.SidecarRecord, pageCanary string) {
 	t.Helper()
 	const host, path = tool2Host, "/bot-seven/api-changelog"
@@ -423,6 +432,7 @@ func checkUserBot7PageTaint(ctx context.Context, t testing.TB, stack *userBot7St
 		t.Fatal(err)
 	}
 	defer agent.Close()
+	showUserBotAgent(t, closing, "laptop", "the view of the page's reader", agent, pageCanary, answer)
 	if agent.Run().Tainted() || len(web.Requests()) != 0 {
 		t.Fatal("the changelog run began with taint or network activity")
 	}

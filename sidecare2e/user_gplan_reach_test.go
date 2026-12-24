@@ -74,7 +74,7 @@ func closeUserGplan(t *testing.T, name, record string) *caseClose {
 // GPLAN-7 as far as this build goes. Google's Leaves from takes the computer or the enclave Antigravity runs in and
 // nothing else, whatever leaves for every other model, and the team's rule on exits refuses the computer by its reason.
 func TestE2eUserGplan7Egress(t *testing.T) {
-	reportUserCase(t, "GPLAN-7", "default")
+	stock := newUserVariantRun(t, "GPLAN-7", "default")
 	closing := closeUserGplan(t, "GPLAN-7", "each of Ana's rules is read by what Dana's phone then says of it")
 	closing.leaveOut("a choice is one setting, which the case reads on both devices after each change", sidecartest.CaseCheckOnce)
 	requireUserSdkFixture(t)
@@ -87,20 +87,41 @@ func TestE2eUserGplan7Egress(t *testing.T) {
 		laptop, phone, server := dana.devices[0], dana.devices[1], dana.devices[2]
 		ana := team.Owner.Devices()[0]
 		plans.addEnclave(t, ctx, team, dana, userGplanRoom)
+		save := func(egress sidecar.AclComputeModelEgress) error {
+			_, err := team.SaveAclPolicy(ctx, ana, plans.exitPolicy(t, egress, server, laptop, phone))
+			return err
+		}
 		limit := func(egress sidecar.AclComputeModelEgress) {
 			t.Helper()
-			if _, err := team.SaveAclPolicy(ctx, ana, plans.exitPolicy(t, egress, server, laptop, phone)); err != nil {
+			if err := save(egress); err != nil {
 				t.Fatalf("Ana's saved policy: %v", err)
 			}
 		}
-		limit(sidecar.AclComputeModelEgressAny)
+		// a chaos run loses api's answer to Ana's first rule, or evs's to Dana's choice, each of which stands once
+		ruled := stock.Disturb(t, world.World, 0, 2, userLostConfigBase())
+		if stock.Picks(0, 2) {
+			saved := len(sidecar.AclLog(ana.Follower().Client().State()))
+			if err := save(sidecar.AclComputeModelEgressAny); err == nil {
+				t.Fatal("Ana's save, whose answer was lost, was told as done")
+			}
+			// she is told that no answer came and saves again, which finds her rule in force
+			limit(sidecar.AclComputeModelEgressAny)
+			if entries := len(sidecar.AclLog(ana.Follower().Client().State())); entries != saved+1 {
+				t.Fatalf("Ana's one rule is %d entries of the policy's log", entries-saved)
+			}
+		} else {
+			limit(sidecar.AclComputeModelEgressAny)
+		}
+		ruled()
 		terminal, app := laptop.terminal(t, ctx, executable), phone.app(t, ctx)
 		hearCaseApp(t, app)
 		models := sdk.NewSidecarModelsForTest(t, phone.Sidecar())
 
 		// Her enclave, set on the phone, is what her laptop reads.
 		room := sidecar.ModelEgress("enclave:" + userGplanRoom)
+		chose := stock.Disturb(t, world.World, 1, 2, userLostPush(1, dana.vault))
 		setUserModel9OnPhone(t, models, sidecar.PlanIdGoogle, room)
+		chose()
 		chosen := map[string]sidecar.ModelEgress{sidecar.PlanIdGoogle: room}
 		awaitUserModel9(t, ctx, chosen, laptop, phone)
 
@@ -144,6 +165,7 @@ func TestE2eUserGplan7Egress(t *testing.T) {
 		requireUserDirectCalls(t, world, 0)
 		closing.Plant(closing.currentCapture(), "where Google's calls leave from", string(room))
 		closing.finish(ctx, t)
+		stock.Complete()
 	}, closing.join)
 }
 
@@ -175,7 +197,7 @@ func awaitUserGplanDevice(t testing.TB, ctx context.Context, app *sdk.Sidecar, r
 // pick does not travel with the program's file, whose import asks again. Its schedule's card says that nobody watches,
 // and a run that finds no machine on the plan stops, with no other model asked.
 func TestE2eUserGplan8Program(t *testing.T) {
-	reportUserCase(t, "GPLAN-8", "default")
+	stock := newUserVariantRun(t, "GPLAN-8", "default")
 	closing := closeUserGplan(t, "GPLAN-8", "the schedule's one approval is read on the phone in the step that signs it")
 	policy, notice := newImp23Policy(t, sidecar.RealClock{}), readUserGplanDisclosure(t)
 	withProgramWorld(t, func(t testing.TB, ctx context.Context, world *programWorld) {
@@ -193,6 +215,8 @@ func TestE2eUserGplan8Program(t *testing.T) {
 		if _, err := store.Put(ctx, put); !errors.Is(err, sidecar.ErrProgramPlanChoice) {
 			t.Fatalf("a save that picks no plan's model for the agent: %v", err)
 		}
+		// a chaos run loses evs's answer to the push of the program with her pick, or of the one she imports
+		disturbed := stock.Disturb(t, world.world, 0, 1, userLostPush(1+int(stock.Seed%2), world.vault))
 		put.PlanModels = map[string]string{name: userGplanProgramModel}
 		if _, err := store.Put(ctx, put); err != nil {
 			t.Fatalf("save the program with Dana's pick: %v", err)
@@ -248,6 +272,7 @@ func TestE2eUserGplan8Program(t *testing.T) {
 		if err := world.writer.Flush(ctx); err != nil {
 			t.Fatal(err)
 		}
+		disturbed()
 		version, err := store.Get(ctx, imported)
 		if err != nil {
 			t.Fatal(err)
@@ -278,6 +303,7 @@ func TestE2eUserGplan8Program(t *testing.T) {
 		}
 		closing.finish(ctx, t)
 	})
+	stock.Complete()
 }
 
 // Gives each device a signed policy that carries the plan's text, as its own fetch from the policy's hosts does. The phone
@@ -375,15 +401,16 @@ func runUserGplanSchedule(ctx context.Context, t testing.TB, world *programWorld
 // language, and accepts it on her phone for all her devices. A script cannot accept it. A changed text asks again once
 // its grace is over.
 func TestE2eUserGplan9Disclosure(t *testing.T) {
-	reportUserCase(t, "GPLAN-9", "default")
+	stock := newUserVariantRun(t, "GPLAN-9", "default")
 	closing := closeUserGplan(t, "GPLAN-9", "an acknowledgment is signed by its push to Dana's vault, whose writer the case reads after each")
 	closing.leaveOut("an acknowledgment is one key of Dana's vault, which the case reads after each", sidecartest.CaseCheckOnce)
 	requireUserSdkFixture(t)
 	first, second := readSafetySettingsDisclosureFixture(t), readSafetySettingsDisclosureFixture(t)
 	executable := buildUserGatewayUr(t)
 	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
-		runUserGplan9(ctx, t, world, closing, executable, first, second)
+		runUserGplan9(ctx, t, world, closing, executable, first, second, stock)
 	})
+	stock.Complete()
 }
 
 // The plan's own entry among a policy's disclosures.
@@ -397,7 +424,7 @@ func userGplanNotice(t testing.TB, disclosures []*sidecar.ComputePolicyDisclosur
 }
 
 // The reachable part of GPLAN-9. first and second are the authored disclosures, each a copy of its own.
-func runUserGplan9(ctx context.Context, t testing.TB, world *directComputeWorld, closing *caseClose, executable string, first, second []*sidecar.ComputePolicyDisclosure) {
+func runUserGplan9(ctx context.Context, t testing.TB, world *directComputeWorld, closing *caseClose, executable string, first, second []*sidecar.ComputePolicyDisclosure, stock *userVariantRun) {
 	t.Helper()
 	const (
 		prompt = `type "I understand" to acknowledge it, or anything else for Not now: `
@@ -530,7 +557,9 @@ func runUserGplan9(ctx context.Context, t testing.TB, world *directComputeWorld,
 	requireView(phoneApp, german, 1, 0, false)
 	requireAsked(1)
 
-	// Accepted on the phone, it holds on the laptop too, kept in Dana's own vault as the phone's act.
+	// Accepted on the phone, it holds on the laptop too, kept in Dana's own vault as the phone's act. A chaos run loses
+	// evs's answer to the push that signs this acknowledgment, or the laptop's below.
+	accepted := stock.Disturb(t, world.World, 0, 2, userLostPush(1, vault))
 	if err := phoneApp.AckDisclosure(sidecar.GooglePlanSession); err != nil {
 		t.Fatalf("accept the text on the phone: %v", err)
 	}
@@ -541,6 +570,7 @@ func runUserGplan9(ctx context.Context, t testing.TB, world *directComputeWorld,
 	requireView(laptopApp, english, 1, 1, true)
 	requireHolds("once accepted")
 	requireKept(1, phone)
+	accepted()
 
 	// A fact changes. The old acknowledgment holds through the day of grace, then the plan asks again.
 	changed := userGplanNotice(t, second)
@@ -556,6 +586,7 @@ func runUserGplan9(ctx context.Context, t testing.TB, world *directComputeWorld,
 	requireView(laptopApp, changedEnglish, 2, 1, false)
 	requireView(phoneApp, german, 2, 1, false)
 	requireAsked(2)
+	accepted = stock.Disturb(t, world.World, 1, 2, userLostPush(1, vault))
 	transcript, err = terminal.planConverse(t, ctx, []userPlanStep{{prompt: prompt, answer: sidecar.HarnessDisclosureAcknowledgment, act: func(shown string) {
 		if !strings.Contains(shown, added) {
 			t.Errorf("the terminal asked again without the changed fact:\n%s", shown)
@@ -571,6 +602,7 @@ func runUserGplan9(ctx context.Context, t testing.TB, world *directComputeWorld,
 	requireView(phoneApp, german, 2, 2, true)
 	requireHolds("once accepted again")
 	requireKept(2, laptop)
+	accepted()
 
 	// With the text accepted, connecting ends at the release gate: the terminal and the phone say so, and neither lists a
 	// plan. Once the owner opens the gate, this case goes on from here.

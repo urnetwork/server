@@ -29,10 +29,12 @@ const userEnc5StepTimeout = 90 * time.Second
 // Sam builds, runs and deletes an indexer in each of his clouds from each of his devices.
 func TestE2eUserEnc5(t *testing.T) {
 	requireUserSdkFixture(t)
-	stock := readUserParStockOn(t, "TestE2eUserEnc5", "fake-clouds")
-	defer stock.report(t)
+	stock := readUserParStockOn(t, "ENC-5", "fake-clouds")
+	// last of the cleanups, so that what the shared close finds withholds it
+	t.Cleanup(func() { stock.report(t) })
+	closing := newCaseClose(t, "ENC-5", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
@@ -63,17 +65,20 @@ func TestE2eUserEnc5(t *testing.T) {
 		phoneAws.delete(ctx, t, phone)
 
 		sam.requireSignInHere(ctx, t, laptop, phoneGoogle, phone, laptopGoogle)
+		// the laptop deletes the one it made, which the phone had signed in to
+		laptopGoogle.delete(ctx, t, laptop)
+		sam.requireDeletedListed(ctx, t, phone, laptopGoogle, phoneGoogle)
 		laptop.revoke(ctx, t, phone.core.Identity().SidecarId)
 		sam.awaitProviders(ctx, t, phoneGoogle, 1)
 		if resource := laptop.requireState(ctx, t, phoneGoogle.stack, "running"); resource.SidecarId.String() != phoneGoogle.vm.id.String() {
 			t.Fatalf("the laptop lost the machine as the phone was removed: %+v", resource)
 		}
 
-		sam.requireOthersListed(ctx, t, laptop, phoneGoogle, laptopGoogle, laptopAws)
+		sam.requireOthersListed(ctx, t, laptop, phoneGoogle, laptopAws)
 		sam.requireCloudStops(ctx, t, laptop, phoneGoogle, laptopAws)
 		sam.requireQuotaRefusesSecond(ctx, t, laptop, phoneGoogle)
 
-		for _, machine := range []*userEnc5Machine{phoneGoogle, laptopGoogle, laptopAws} {
+		for _, machine := range []*userEnc5Machine{phoneGoogle, laptopAws} {
 			machine.delete(ctx, t, laptop)
 		}
 		if left := sam.gcp.Resources(); len(left) != 0 {
@@ -88,6 +93,7 @@ func TestE2eUserEnc5(t *testing.T) {
 			t.Error("a deleted machine's sign-in opened the browser")
 		}
 		sam.requirePrivate(t, phone, laptop)
+		sam.endCase(ctx, t, closing, laptop)
 		stock.completed = true
 	})
 }
@@ -181,8 +187,6 @@ func (self *userEnc5Sam) buildPair(ctx context.Context, t testing.TB, first *use
 	}
 	for _, machine := range []*userEnc5Machine{one, two} {
 		machine.maker.approve(ctx, t, machine.vm)
-	}
-	for _, machine := range []*userEnc5Machine{one, two} {
 		machine.finish(ctx, t)
 	}
 	return one, two
@@ -419,11 +423,11 @@ func (self *userEnc5Sam) requireSignInHere(ctx context.Context, t testing.TB, la
 		machine *userEnc5Machine
 	}{{device: laptop, machine: phoneGoogle}, {device: phone, machine: laptopGoogle}} {
 		device, machine := visit.device, visit.machine
+		opened, called := device.browser.count(), len(self.gcp.Calls())
 		// the record names the machine and its VM stays unread: this device holds no key for it
 		if resource, err := device.resource(ctx, t, machine.stack); userEnc5Code(err) != sidecar.CloudCodeSignIn && (resource == nil || resource.Code != sidecar.CloudCodeSignIn) {
 			t.Errorf("Sam's %s read a machine it has no key for: %+v, %v", device.name, resource, err)
 		}
-		opened, called := device.browser.count(), len(self.gcp.Calls())
 		device.refused(ctx, t, "sign in to a machine nobody made", sidecar.CloudCodeUnknownStack, func(setup *sdk.SidecarCloudSetup, callback sdk.SidecarResultCallback) {
 			setup.SignInTo(sdk.NewId(), callback)
 		})
@@ -446,7 +450,7 @@ func (self *userEnc5Sam) requireSignInHere(ctx context.Context, t testing.TB, la
 			}
 		}
 		if device.browser.count() != opened || len(self.gcp.Calls()) != called {
-			t.Errorf("a refused sign-in on Sam's %s opened the browser or reached the cloud", device.name)
+			t.Errorf("before a sign-in, or by a refused one, Sam's %s opened the browser or reached the cloud", device.name)
 		}
 		device.do(ctx, t, "sign in here", func(setup *sdk.SidecarCloudSetup, callback sdk.SidecarResultCallback) {
 			setup.SignInTo(machine.stack, callback)
@@ -469,6 +473,22 @@ func (self *userEnc5Sam) awaitProviders(ctx context.Context, t testing.TB, machi
 	userEnc5Await(ctx, t, fmt.Sprintf("Google trusts %d of Sam's devices for the machine", count), func() bool {
 		return len(self.gcp.Providers(pool)) == count
 	})
+}
+
+// Another device of Sam's deleted one machine, and its record with it. device, which had signed in to it, lists it as deleted
+// under its own id, and the other as it runs.
+func (self *userEnc5Sam) requireDeletedListed(ctx context.Context, t testing.TB, device *userEnc5Device, deleted *userEnc5Machine, other *userEnc5Machine) {
+	t.Helper()
+	var listed map[string]*sdk.SidecarCloudResource
+	userEnc5Await(ctx, t, "Sam's "+device.name+" lists the machine as deleted", func() bool {
+		listed = device.inventory(ctx, t)
+		shown := listed[deleted.stack.String()]
+		return shown != nil && shown.State == "deleted"
+	})
+	if shown := listed[other.stack.String()]; shown == nil || shown.State != "running" || len(listed) != 2 {
+		t.Errorf("beside a deleted machine, Sam's %s lists %d machines and the one that runs as %+v", device.name, len(listed), shown)
+	}
+	self.notes.say(device.name, "list the machines", `"state":"deleted"`)
 }
 
 // Google's answer about one machine is lost. The laptop's list shows that one as failed under its own id, and the others as
@@ -542,6 +562,7 @@ func (self *userEnc5Sam) requireQuotaRefusesSecond(ctx context.Context, t testin
 	if resource := create.failed(ctx, t, sidecar.CloudCodeRefused); !strings.Contains(resource.Message, "QUOTA_EXCEEDED") {
 		t.Errorf("Google's quota shows as %q", resource.Message)
 	}
+	self.notes.refuse(sidecar.CloudGcp, userEnc5Id(t, create.stack))
 	if instance, _ := self.gcp.Instance(userEnc5Instance(userEnc5Id(t, create.stack))); instance != nil {
 		t.Error("a machine runs past the quota")
 	}
@@ -566,6 +587,7 @@ func (self *userEnc5Machine) delete(ctx context.Context, t testing.TB, device *u
 	}
 	device.refused(ctx, t, "delete a machine still admitted", sidecar.CloudCodeRevokeFirst, act)
 	device.revoke(ctx, t, self.vm.id)
+	self.sam.notes.delete(self.cloud, self.id)
 	var err error
 	userEnc5Await(ctx, t, "Sam's "+device.name+" sees the machine's device removed", func() bool {
 		err = device.act(ctx, t, "delete the machine", act)

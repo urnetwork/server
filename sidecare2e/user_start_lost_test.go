@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -143,6 +144,7 @@ func TestE2eUserStart4(t *testing.T) {
 		if output, err := laptop.run(ctx, "devices"); err != nil || !strings.Contains(output, world.identity.SidecarId.String()) {
 			t.Fatalf("ur devices on the laptop: %v\n%s", err, output)
 		}
+		removed := ""
 		for _, answer := range []string{"no", "yes"} {
 			terminal := laptop.Terminal(ctx, t, "devices", "revoke", world.identity.SidecarId.String())
 			shown := terminal.Await("Revoke it? [y/N] ")
@@ -157,6 +159,7 @@ func TestE2eUserStart4(t *testing.T) {
 				t.Fatalf("the laptop answers Dana's %s with %q", answer, words)
 			}
 			closing.Screens().Showed("laptop", "removal answered "+answer, words)
+			removed = words
 		}
 		closing.Screens().Says("laptop", "removal", world.identity.SidecarId.String()+" as lost")
 		world.awaitRefused(ctx, t, time.Now().Add(userStart4CloseTimeout))
@@ -175,6 +178,7 @@ func TestE2eUserStart4(t *testing.T) {
 			}
 			return userRevokeListed(tablet, world.identity.SidecarId), nil
 		})
+		requireUserStart4Entry(t, config, world.identity.SidecarId, removed)
 		world.awaitOut(ctx, t)
 		if !community {
 			select {
@@ -270,9 +274,10 @@ func TestE2eUserStart4(t *testing.T) {
 }
 
 // The phone is taken while it is in use: it has a stream to Dana's laptop open and serves a socket of its own. Dana
-// removes it, and within 90 seconds the stream is closed, nobody finds its socket, and its credentials are refused.
+// removes it, and within 90 seconds the stream is closed, nobody finds its socket, and its credentials are refused. With
+// chaos the NAS that keeps the log restarts as soon as it holds the removal, or sockets refuses the next requests.
 func TestE2eUserStart4ClosesWhatThePhoneHadOpen(t *testing.T) {
-	reportUserCase(t, "START-4", userVariantStore)
+	run := newUserVariantRun(t, "START-4", userVariantStore)
 	closing := newCaseClose(t, "START-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserStart4World(t, closing, userVariantStore)
@@ -359,6 +364,10 @@ func TestE2eUserStart4ClosesWhatThePhoneHadOpen(t *testing.T) {
 		closing.Screens().Showed("laptop", "removal", words)
 		closing.Screens().Says("laptop", "removal", phoneId)
 		deadline := time.Now().Add(userStart4CloseTimeout)
+		if run.Picks(0, 2) {
+			run.AddFaults(world.loseStore(ctx, t))
+		}
+		over := run.Disturb(t, world.World, 1, 2, sidecart3.T3ApiFault{Service: WorldBlockSockets, Status: http.StatusServiceUnavailable, Count: 3})
 
 		world.awaitRefused(ctx, t, deadline)
 		if err := stream.SetReadDeadlineMillis(deadline.UnixMilli()); err != nil {
@@ -380,6 +389,7 @@ func TestE2eUserStart4ClosesWhatThePhoneHadOpen(t *testing.T) {
 			output, err := laptop.run(closeCtx, "socket", "listeners", userStart4AppSocket)
 			return !strings.Contains(output, phoneId), fmt.Errorf("ur socket listeners: %w\n%s", err, output)
 		})
+		over()
 		// the removal rotated K_sock: the tablet reads the new key from the config the laptop signed and keeps the old
 		// one beside it, so it goes on reaching the laptop, and the phone never holds the new one
 		newPaths := [][]byte{}
@@ -389,6 +399,7 @@ func TestE2eUserStart4ClosesWhatThePhoneHadOpen(t *testing.T) {
 			return err == nil && len(paths) == 2 && !bytes.Equal(paths[0], oldPaths[0]) && bytes.Equal(paths[1], oldPaths[0]),
 				fmt.Errorf("the tablet holds %d socket keys: %w", len(paths), err)
 		})
+		requireUserStart4Entry(t, tablet.Core().ConfigFollower().Client(), world.identity.SidecarId, words)
 		if err := exchangeUserStart2(tablet.GetSockets(), "still hers"); err != nil {
 			t.Errorf("the tablet lost the laptop with the phone: %v", err)
 		}
@@ -403,7 +414,22 @@ func TestE2eUserStart4ClosesWhatThePhoneHadOpen(t *testing.T) {
 		closing.Screens().Says("tablet", "note", note)
 		closing.expect(world.expected(repoId, []int{len(note)}, nil))
 		closing.finish(ctx, t)
+		run.Complete()
 	})
+}
+
+// Holds what the laptop said of the removal to the entry of the signed log that revokes the device, as another of Dana's
+// devices has verified it.
+func requireUserStart4Entry(t testing.TB, config *sidecar.ConfigClient, lostId sidecar.Id, words string) {
+	t.Helper()
+	row := config.State().Sidecar(lostId)
+	if row == nil || row.Row.GetRevokedAt() == 0 {
+		t.Fatalf("the signed config does not revoke %s", lostId)
+	}
+	said := fmt.Sprintf("device %s revoked at entry %d", lostId, row.Row.GetRevokedAt())
+	if !slices.ContainsFunc(strings.Split(words, "\n"), func(line string) bool { return strings.TrimSpace(line) == said }) {
+		t.Fatalf("the laptop answers Dana's yes with %q, want the line %q", words, said)
+	}
 }
 
 // Dana's network on the variant with her tablet and her laptop.

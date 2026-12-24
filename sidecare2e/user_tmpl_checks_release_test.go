@@ -16,7 +16,8 @@ import (
 // TMPL-7, its Also. A release whose Guardrails names jqwik or qlty reads without Guardrails. Its other templates stay.
 func TestE2eUserTmpl7Refused(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-7 refused", 1)
-	withTmplChecksWorld(t, "dana-terms", map[string]map[string]string{"web": tmplChecksWeb()}, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+	closing := closeTmpl(t, "TMPL-7", nil)
+	runTmplChecksClosed(t, closing, "dana-terms", map[string]map[string]string{"web": tmplChecksWeb()}, false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		gallery := func() []string {
 			raw, err := world.laptop.app.Programs().Templates()
 			ids := []string{}
@@ -53,8 +54,8 @@ func TestE2eUserTmpl7Refused(t *testing.T) {
 		if raw, err := world.laptop.app.Programs().Preview(request); err != nil {
 			t.Fatalf("the true release's Guardrails: %s %v", raw, err)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "repository": "acme/web", "finding": "noExplicitAny"})
 		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, 0, nil, map[string]string{"source": tmplChecksCanary, "repository": "acme/web", "finding": "noExplicitAny"})
 		qualification.finish(t)
 	})
 }
@@ -63,10 +64,11 @@ func TestE2eUserTmpl7Refused(t *testing.T) {
 // staticcheck's, which it leaves alone.
 func TestE2eUserTmpl9Update(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-9 update", 1)
+	closing := closeTmpl(t, "TMPL-9", nil)
 	files := map[string]string{"go.mod": "module acme.example/api\n\ngo 1.27\n", "gates.go": tmplChecksCritic(1, 2), ".golangci.yml": tmplChecksGolangci,
 		"wait.go":     "package api\n\nimport \"time\"\n\nfunc wait() {\n\ttime.Sleep(10)\n}\n",
 		"api_test.go": "package api\n\nimport \"testing\"\n\nfunc TestGates(t *testing.T) {}\n"}
-	withTmplChecksWorld(t, "dana-moved", map[string]map[string]string{"api": files}, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+	runTmplChecksClosed(t, closing, "dana-moved", map[string]map[string]string{"api": files}, false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		const repository = "acme/api"
 		result, _ := world.install(ctx, t, "guardrails", repository)
 		world.host.fix = func(ctx context.Context, request sidecar.ProgramTemplateFixRequest, tree map[string]string) (map[string]string, error) {
@@ -119,8 +121,8 @@ func TestE2eUserTmpl9Update(t *testing.T) {
 		if counts := marks(); len(counts) != 1 || counts["staticcheck"] != 1 {
 			t.Fatalf("the marks after golangci-lint changed: %v", counts)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": "sleeping for 10 nanoseconds", "repository": repository, "finding": "boolExprSimplify", "mark": "not_useful"})
 		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, 2), map[string]string{"source": "sleeping for 10 nanoseconds", "repository": repository, "finding": "boolExprSimplify", "mark": "not_useful"})
 		qualification.finish(t)
 	})
 }

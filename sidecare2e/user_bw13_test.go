@@ -437,6 +437,9 @@ func TestE2eUserBw13Members(t *testing.T) {
 		office.closing.Plant(office.World.T3().Net().Capture(), "stranger", stranger.Address("draw"))
 		subjects := []string{}
 		for index := range userBw13CardCount {
+			if index == 1 {
+				office.Chaos(t)
+			}
 			fromAna := fmt.Sprintf("Studio rota, week %d", index+1)
 			sent, err := ana.Mail.Send(ctx, &sidecar.MailSendArgs{From: ana.Address, To: []string{dana.Address}, Subject: fromAna, Text: "Please check your days."})
 			if err != nil || sent == nil || !slices.Equal(sent.Delivered(), []string{dana.Address}) {

@@ -67,6 +67,8 @@ func (self *userHumanWorld) openDesk(ctx context.Context, t testing.TB, executab
 		t.Fatalf("registering Dana's touch asked for it %d times", count)
 	}
 
+	self.statements = append(self.statements, "key_register by laptop")
+
 	cli := newUserHumanCli(ctx, t, executable, self)
 	cli.daemon.SetPresenceProvider(touch)
 	self.owner.SetHumanInputs(sidecar.NewDaemonHumanInputs(&sidecar.DaemonHumanInputsArgs{Provider: cli.daemon.PresenceProvider}))
@@ -124,6 +126,7 @@ func (self *userHumanDesk) newAgent(ctx context.Context, t testing.TB, name stri
 		t.Fatalf("open %s on the laptop: %v", name, err)
 	}
 	opened.agent, opened.agentId = agent, agent.Id().String()
+	self.dana.keepsAgent("laptop", name)
 	return opened
 }
 
@@ -182,10 +185,11 @@ func userHumanAsking(t testing.TB, prompt, callId, path, standIn, after string) 
 func TestE2eUserHuman3ConsoleEscape(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-3")
 	t.Cleanup(func() { stock.report(t) })
+	closing := newCaseClose(t, "HUMAN-3", nil)
 	executable := buildUserGatewayUr(t)
-	runUserHuman(t, func(ctx context.Context, t testing.TB, sam *userHumanWorld) {
+	runUserHuman(t, closing, func(ctx context.Context, t testing.TB, sam *userHumanWorld) {
 		const name, label = "build-helper", "Registry"
-		typed := sam.privacy.CanaryText("a password Sam took back")
+		typed := sam.typed("a password Sam took back")
 		login := userHumanCall(t, "POST", "/v1/login", map[string]string{"password": "⟦ask:password:" + label + "⟧"})
 		desk := sam.openDesk(ctx, t, executable)
 		agent := desk.newAgent(ctx, t, name, []*computetest.ScriptedTurn{
@@ -240,7 +244,8 @@ func TestE2eUserHuman3ConsoleEscape(t *testing.T) {
 		if sam.registry.total() != 0 || desk.touches() != 0 || desk.model.Remaining() != 0 {
 			t.Fatalf("a declined call sent %d requests after %d touches, with %d turns left", sam.registry.total(), desk.touches(), desk.model.Remaining())
 		}
-		sam.privacy.Add(sidecartest.PrivacyClassMcp, "the laptop's console", []byte(window.sentWhole()))
+		sam.showsTerminal("the laptop's console", window.sentWhole(), userHumanSubmitHint, userHumanCancelHint)
+		sam.neverSent("/v1/login")
 		sam.captureAgent(t, agent)
 		awaitUserPrivateCounts(ctx, t, sam.reader, sam.reader.Reader(), sam.vaultId, userHumanRunId(agent),
 			&protocol.PrivateCounts{InputsAsked: 2, InputsDeclined: 2}, typed, label)
@@ -256,9 +261,10 @@ func TestE2eUserHuman3ConsoleEscape(t *testing.T) {
 func TestE2eUserHuman7Console(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-7")
 	t.Cleanup(func() { stock.report(t) })
+	closing := newCaseClose(t, "HUMAN-7", nil)
 	executable := buildUserGatewayUr(t)
-	runUserHuman(t, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
-		password := dana.privacy.CanaryText("registry password")
+	runUserHuman(t, closing, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
+		password := dana.typed("registry password")
 		desk := dana.openDesk(ctx, t, executable)
 		dialog := dana.openDialog(t)
 		const builder, pusher = "build-helper", "push-helper"
@@ -350,7 +356,7 @@ func TestE2eUserHuman7Console(t *testing.T) {
 
 		// what the windows were ever sent holds no value, and each run counts what it asked
 		for name, screen := range map[string]*userPar12Console{"the laptop's console": window, "the console over SSH": remote} {
-			dana.privacy.Add(sidecartest.PrivacyClassMcp, name, []byte(screen.sentWhole()))
+			dana.showsTerminal(name, screen.sentWhole())
 			if strings.Contains(screen.sentWhole(), password) {
 				t.Errorf("%s painted the password", name)
 			}
@@ -372,6 +378,10 @@ func TestE2eUserHuman7Console(t *testing.T) {
 			}
 			run.agent.agent.Close()
 		}
+		dana.closing.Screens().Says("laptop", "the laptop's console", userHumanSubmitHint, userHumanCancelHint, "Presence was not verified. Open Needs you to try again.")
+		dana.closing.Screens().Says("laptop", "the console over SSH", "Presence required. Open Needs you on "+userHumanLaptopName+".")
+		dana.sent("/v1/login", 1)
+		dana.neverSent("/v1/push")
 		stock.pass()
 	})
 }
@@ -453,10 +463,11 @@ func (self *userHumanDesk) schedule(ctx context.Context, t testing.TB, name, tas
 func TestE2eUserHuman9Schedule(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-9")
 	t.Cleanup(func() { stock.report(t) })
+	closing := newCaseClose(t, "HUMAN-9", nil)
 	executable := buildUserGatewayUr(t)
-	runUserHuman(t, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
+	runUserHuman(t, closing, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
 		const name, task = "nightly-push", "Push tonight's image"
-		password := dana.privacy.CanaryText("registry password")
+		password := dana.typed("registry password")
 		desk := dana.openDesk(ctx, t, executable)
 		run := desk.script(t, &computetest.ScriptedMatch{AfterUserText: prog1Start}, userHumanAsking(t, task, "push", "/v1/push", "⟦ask:password:Registry⟧", "The push is done."))
 		desk.schedule(ctx, t, name, task+".")
@@ -497,13 +508,17 @@ func TestE2eUserHuman9Schedule(t *testing.T) {
 		run.requireHumanInput(t, "push", sidecar.HarnessHumanInputAnswered, sidecar.HarnessHumanFilledTyped)
 		window.await(ctx, t, "an empty Needs you", func(screen *userPar12Screen) bool { return screen.prompt() == "> " && !screen.holds("[Needs you") })
 		window.leave(ctx, t)
-		dana.privacy.Add(sidecartest.PrivacyClassMcp, "the laptop's console", []byte(window.sentWhole()))
+		// the schedule's agent, and the one the morning's window opened
+		dana.keepsAgent("laptop", name)
+		dana.keepsAgent("laptop", "morning")
+		dana.showsTerminal("the laptop's console", window.sentWhole(), userHumanSubmitHint)
 		if touches := desk.touches(); touches != 1 || desk.model.Remaining() != 0 {
 			t.Fatalf("the scheduled push took %d touches and left %d turns", touches, desk.model.Remaining())
 		}
 		dana.captureAgent(t, run)
 		awaitUserPrivateCounts(ctx, t, dana.reader, dana.reader.Reader(), dana.vaultId, userHumanRunId(run),
 			&protocol.PrivateCounts{InputsAsked: 1, InputsAnswered: 1}, password, "Registry")
+		dana.sent("/v1/push", 1)
 		stock.pass()
 	})
 }

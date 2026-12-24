@@ -780,9 +780,11 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 		}
 		return result.Stdout, result.Exit
 	}
-	if screen, exit := approve(false); exit == 0 {
+	screen, exit := approve(false)
+	if exit == 0 {
 		t.Errorf("the laptop approved Cleo's tablet with its clock wrong:\n%s", screen)
 	}
+	t.Logf("with its clock wrong the laptop's approval ends with %d:\n%s", exit, screen)
 	self.quiet("with its clock wrong")
 
 	// she sets the clock right, which the laptop sees at once; its release still holds it
@@ -798,11 +800,11 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 	if _, err := fmt.Sscanf(screen[strings.Index(screen, heldWords)+len(heldWords):], "%d:", &heldAt); err != nil || heldAt <= self.before {
 		t.Errorf("the laptop is held at position %d, %v: the feature came after %d", heldAt, err, self.before)
 	}
-	screen, exit := approve(false)
+	screen, exit = approve(false)
 	if exit == 0 {
 		t.Errorf("the held laptop approved Cleo's tablet:\n%s", screen)
 	}
-	t.Logf("the held laptop's approval ends with %d:\n%s", exit, screen)
+	updSays(t, "the held laptop's approval", screen, "a held sidecar signs no", "implicit_tag_owners")
 	if upgrades := on.requireNoAlarm(ctx, t); upgrades == 0 {
 		t.Error("the held laptop's daemon never told its apps that an update is needed")
 	}

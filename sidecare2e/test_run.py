@@ -259,16 +259,24 @@ class UserQualificationTest(unittest.TestCase):
         self.assertEqual([], missing)
 
     def test_every_test_is_planned_or_says_why_not(self):
-        """A test in no plan runs in no campaign, so nobody learns when it breaks: 137 were so once. One that cannot run
-        has a line `# Not scheduled: <test>, for <reason>.` in scheduled-tests.txt."""
+        """A test without a row runs in no campaign, so nobody learns when it breaks: 137 were so once, and four whole cases
+        that only user-tests.tsv named. One that cannot run has a line `# Not scheduled: <test>, for <reason>.` in
+        scheduled-tests.txt, or `<test> on <variant>` where its other variants do."""
         users = user_inventory(USER_TESTS)
         selection, qualified = select_tests("full", users)
         scheduled = {name for name, _ in qualified}.union(*(names for (package, _), names in selection.items() if package == "sidecare2e"))
-        written = {name for path in USER_TESTS.parent.glob("*_test.go")
-                   for name in re.findall(r"^func (TestE2e\w+)\(\w+ \*testing\.T\)", path.read_text(encoding="utf-8"), re.M)}
-        excepted = set(re.findall(r"^# Not scheduled: (\w+), for \S.*\.$", SCHEDULED_TESTS.read_text(encoding="utf-8"), re.M))
-        self.assertEqual([], sorted(written - scheduled - excepted - users.keys()))
+        # A file for the build without sidecar_e2e is a test of the server's plain `go test ./...`, and no campaign's.
+        sources = [source for path in USER_TESTS.parent.glob("*_test.go")
+                   if not (source := path.read_text(encoding="utf-8")).startswith("//go:build !sidecar_e2e\n")]
+        written = {name for source in sources for name in re.findall(r"^func (Test\w+)\(\w+ \*testing\.T\)", source, re.M)}
+        text = SCHEDULED_TESTS.read_text(encoding="utf-8")
+        reasons = re.findall(r"^# Not scheduled: (\w+)(?: on (\w+))?, for \S.*\.$", text, re.M)
+        self.assertEqual(len(re.findall(r"^# *Not scheduled", text, re.M)), len(set(reasons)), "a line that this check cannot read, or two alike")
+        excepted = {name for name, variant in reasons if not variant}
+        self.assertEqual([], sorted(written - scheduled - excepted))
         self.assertEqual([], sorted(excepted & scheduled | excepted - written))
+        planned = {(user.name, variant) for user in users.values() if user.name not in excepted for variant in user.stack}
+        self.assertEqual([], sorted(planned ^ {pair for pair in qualified if pair[0] in users} ^ {pair for pair in reasons if pair[1]}))
 
     def test_every_smoke_case_has_its_row(self):
         """Merges lost FIND-1's hosted row once, and the smoke then only said `not run`."""

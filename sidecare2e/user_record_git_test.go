@@ -48,7 +48,11 @@ func TestE2eUserRec4HostedDirect(t *testing.T) {
 
 // Retains the hosted recorder case with the named-route refusal and local Git alias.
 func TestE2eUserRec4HostedRecorded(t *testing.T) {
-	testUserRecordGitJourney(t, false, nil)
+	qualification := readUserRec4Qualification(t)
+	if qualification != nil {
+		t.Cleanup(func() { qualification.report(t) })
+	}
+	testUserRecordGitJourney(t, false, qualification)
 }
 
 const userRecordFileGitPrompt = "Could you commit that handout with Git?"
@@ -65,6 +69,7 @@ func testUserRecordGitJourney(t *testing.T, directCheckout bool, qualification *
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	closing := newCaseClose(t, "REC-4", nil)
 	executable := buildUserGatewayUr(t)
 	if qualification != nil {
 		digest, size := userStoreImportDigest(t, executable)
@@ -78,7 +83,7 @@ func testUserRecordGitJourney(t *testing.T, directCheckout bool, qualification *
 		t.Fatal(err)
 	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
@@ -290,6 +295,42 @@ func testUserRecordGitJourney(t *testing.T, directCheckout bool, qualification *
 		if qualification != nil {
 			qualification.finish(t, world)
 		}
+		closing.Plant(privacy, "notes", fixedNotes)
+		closing.Plant(privacy, "handout", fileFixed)
+		closing.Plant(privacy, "checkout prompt", checkoutPrompt)
+		closing.Plant(privacy, "commit message", message)
+		closing.Plant(privacy, "commit author", author)
+		closing.Screens().Showed("laptop", "git log", git.git("log", "--format=%an%n%s"))
+		closing.Screens().Says("laptop", "git log", author, message)
+		closing.Screens().Showed("phone", "the runs", userRecordShown(t, phoneRecord.Reader(), vaultId))
+		closing.Screens().Says("phone", "the runs", checkoutPrompt)
+		for _, file := range []struct {
+			repoId  *sdk.Id
+			path    string
+			content string
+		}{{repoId: notesId, path: notesPath, content: fixedNotes}, {repoId: filesId, path: filePath, content: fileFixed}} {
+			closing.Screens().Reads("phone", file.path, func(ctx context.Context) (string, error) {
+				return string(userFindRead(ctx, t, phoneEvs, file.repoId, file.path, 0).Data), nil
+			})
+			closing.Screens().Says("phone", file.path, strings.TrimSpace(file.content))
+		}
+		closing.Effects().Did("commit", seedTip)
+		closing.Effects().Did("commit", commit)
+		closing.Effects().Read("commit", func(ctx context.Context) ([]string, error) {
+			git.git("fetch", "--quiet", "origin")
+			return strings.Fields(git.git("rev-list", "origin/main")), nil
+		})
+		deviceNames := map[sidecar.Id]string{laptop.Sidecar().Identity().SidecarId: "laptop", phone.app.Core().Identity().SidecarId: "phone"}
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: laptop.Follower().Client(),
+			deviceNames: deviceNames,
+			files: []*caseRepoFile{{repo: phoneEvsClient.Repo(repoIds["handouts"]), path: filePath, versions: []*caseFileWrite{
+				{deviceName: "laptop", byteCount: len(fileText)}, {deviceName: "laptop", byteCount: len(fileFixed)},
+			}}},
+			statements: append([]string{"sidecar_admit by laptop", "repo_create by phone", "repo_grant by laptop", "repo_create by phone", "repo_grant by laptop"},
+				userRecordVaultSigned(ctx, t, laptop.Follower().Client(), deviceNames)...),
+		})
+		closing.finish(ctx, t)
 	})
 }
 

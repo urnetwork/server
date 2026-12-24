@@ -46,7 +46,7 @@ func (self *userPlanNasStore) requireAway(t testing.TB, err error) {
 	}
 }
 
-func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLocalEngine, qualification *userPlanQualification) {
+func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLocalEngine, qualification *userPlanQualification, closing *userModelClose) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		var plans *userPlanWorld
@@ -88,6 +88,7 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 			deps: func(deps *computeservice.ComputeEngineDeps) { deps.AuthState = callers },
 		}))
 		plans.store = &userPlanNasStore{home: home}
+		plans.closing = closing
 		plans.widenModel9(t, ctx)
 		home.SignUp(ctx, t)
 		home.OpenNas(ctx, t)

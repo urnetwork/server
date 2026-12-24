@@ -82,9 +82,10 @@ func openUserRedactEnclave(ctx context.Context, t testing.TB, desk *userParDesk,
 // out of its own history and confirms, and from then on neither its model nor its record gets the phrase. In the enclave
 // itself nobody decides, by its app or its terminal.
 func TestE2eUserScrub4Enclave(t *testing.T) {
+	closing := newUserScrubDeskClose(t, "SCRUB-4")
 	const name, path, notes = "doors", "door.md", "round.md"
 	container := newUserParContainer(t)
-	args := &userParDeskArgs{Who: "dana", Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)}, Device: userRedactSharing}
+	args := &userParDeskArgs{Who: "dana", Close: closing, Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)}, Device: userRedactSharing}
 	withUserParDesk(t, "SCRUB-4", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		laptop, room, modelName := desk.laptop, openUserRedactEnclave(ctx, t, desk, args, container), userParDeskModelName(name)
 		if laptop.core.RedactionsPersonal() == room.core.RedactionsPersonal() {

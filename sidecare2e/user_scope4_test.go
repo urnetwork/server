@@ -23,7 +23,6 @@ import (
 	"net"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,7 +32,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
@@ -497,34 +495,10 @@ func TestE2eUserScope4(t *testing.T) {
 	})
 }
 
-// Runs schedule, SCOPE-4's step 1 on one cloud path, on the T3 fixture. Under chaos her daemon restarts before one of its
-// three checkpoints.
-func runUserScope4OwnCloud(t *testing.T, schedule func(net *fault.Net, restartAt int) *fault.Schedule) {
-	t.Helper()
-	const checkpointCount = 3
-	qualification := readUserTeeQualification(t, "SCOPE-4")
-	restartAt := -1
-	if qualification != nil {
-		if qualification.chaos {
-			seed, err := strconv.ParseUint(qualification.seed, 10, 64)
-			if err != nil {
-				t.Fatal(err)
-			}
-			restartAt = int(seed % uint64(checkpointCount))
-			qualification.faults = 1
-		}
-		qualification.completed = true
-	}
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		sidecart3.Run(t, func(net *fault.Net) *fault.Schedule { return schedule(net, restartAt) }, nil)
-	})
-	qualification.report(t)
-}
-
 // See INTEGRATION.md, SCOPE-4, step 1: Dana's machines on Google Cloud's TDX and on AWS, with no ticket.
 // TestE2eUserScope4OwnCloudRestart restarts them; Google's SEV-SNP is TestE2eUserScope4GoogleSnp's.
 func TestE2eUserScope4OwnCloud(t *testing.T) {
-	runUserScope4OwnCloud(t, fault.Scope4OwnCloudPolicy)
+	runUserOwnCloudSchedule(t, "SCOPE-4", 3, fault.Scope4OwnCloudPolicy)
 }
 
 // Step 1 on Google Cloud's other chip, SEV-SNP: with a signed policy and no ticket her enclaves there are made and
@@ -532,12 +506,12 @@ func TestE2eUserScope4OwnCloud(t *testing.T) {
 // the next incarnation by the same. Firmware that Google did not endorse and another image are refused, and nothing is
 // made or restarted once the policy expired.
 func TestE2eUserScope4GoogleSnp(t *testing.T) {
-	runUserScope4OwnCloud(t, fault.Scope4GoogleSnpPolicy)
+	runUserOwnCloudSchedule(t, "SCOPE-4", 3, fault.Scope4GoogleSnpPolicy)
 }
 
 // Step 1's restart, with no ticket either. Each is a new incarnation whose evidence her device checks again under the
 // policy in force: one that boots another image is refused and loses its machine alone, and once the policy ended
 // nothing restarts and what runs is left alone.
 func TestE2eUserScope4OwnCloudRestart(t *testing.T) {
-	runUserScope4OwnCloud(t, fault.Scope4OwnCloudRestart)
+	runUserOwnCloudSchedule(t, "SCOPE-4", 3, fault.Scope4OwnCloudRestart)
 }

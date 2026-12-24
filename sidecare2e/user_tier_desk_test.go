@@ -51,9 +51,7 @@ type tierDesk struct {
 	// The processor's clock, which the case moves beside the ledger's.
 	stripeClock   *sidecartest.FakeClock
 	qualification *tierDeskRun
-	// The case's shared close, nil for a part of a case, which leaves it to the
-	// case's own test.
-	closing *caseClose
+	closing       *caseClose
 }
 
 // Runs one TIER case on the money world inside the Stripe fixture's private
@@ -63,22 +61,17 @@ func runTierDesk(t *testing.T, caseId string, configure func(*WorldSettings), ru
 	runTierDeskAs(t, readTierDeskRun(t, caseId, "default", 1), configure, run)
 }
 
-// The same world for a run that is already read, such as one that is only a
-// part of its case.
+// The same world for a run that is already read, such as one that makes no
+// fault of its own.
 func runTierDeskAs(t *testing.T, qualification *tierDeskRun, configure func(*WorldSettings), run func(context.Context, *tierDesk)) {
 	t.Helper()
 	requireUserSdkFixture(t)
-	var closing *caseClose
-	if !qualification.part {
-		closing = newTierWholeClose(t, qualification.caseId, true)
-	}
+	closing := newTierWholeClose(t, qualification.caseId, true)
 	var space *sdk.NetworkSpace
 	clock := sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Second))
 	child, parent := runComputeLedgerStripeWithClock(t, nil, func(t testing.TB) *computeLedgerWorld {
 		world, opened := newUserSdkWorld(t, func(settings *WorldSettings) {
-			if closing != nil {
-				closing.join(settings)
-			}
+			closing.join(settings)
 			configureComputeLedgerWorld(settings, "")
 			if configure != nil {
 				configure(settings)
@@ -98,9 +91,7 @@ func runTierDeskAs(t *testing.T, qualification *tierDeskRun, configure func(*Wor
 		world.advance(0)
 		world.seedSeller(ctx, map[string]int64{"cpu-1": tierDeskSellerHourNanoUsd})
 		run(ctx, world)
-		if closing != nil {
-			closing.finish(ctx, world.t)
-		}
+		closing.finish(ctx, world.t)
 		qualification.completed = true
 	})
 	qualification.report(t, child, parent)
@@ -149,7 +140,7 @@ func (self *tierDesk) seedSeller(ctx context.Context, shapeHours map[string]int6
 func (self *tierDesk) leaveFixturePlan(ctx context.Context, networks ...*WorldNetwork) {
 	t := self.t
 	t.Helper()
-	if self.closing != nil && !self.closing.LeftOut(sidecartest.CaseCheckMoney) {
+	if !self.closing.LeftOut(sidecartest.CaseCheckMoney) {
 		self.closing.leaveOut("the fixture plan's data goes with it, so the transfer ledger has no whole account here, and the case counts every lot, grant and charge in the step that makes it", sidecartest.CaseCheckMoney)
 	}
 	for _, network := range networks {
@@ -464,8 +455,6 @@ type tierDeskRun struct {
 	wantFaults int
 	faults     int
 	completed  bool
-	// Whether this is only a part of its case, which then prints no line.
-	part bool
 }
 
 // What the Stripe fixture's child tells its parent.
@@ -532,7 +521,7 @@ func (self *tierDeskRun) report(t *testing.T, child []byte, parent bool) {
 
 // The runner's line, for a case the runner started.
 func (self *tierDeskRun) log(t testing.TB) {
-	if self.seed != "" && !self.part {
+	if self.seed != "" {
 		t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":%q,"seed":%q,"chaos":%t,"faults":%d}`,
 			self.caseId, self.variant, self.seed, self.chaos, self.wantFaults)
 	}

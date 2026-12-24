@@ -250,6 +250,46 @@ func TestUserVariantIngressCutsADeviceWhileItSends(t *testing.T) {
 	reply.Body.Close()
 }
 
+// An answer cut on its way reaches its device as a connection that ended, as often as was asked and no more, and shorter
+// answers, other services and other devices' go through.
+func TestUserVariantIngressCutsAnswers(t *testing.T) {
+	ingress, _, clients, api := newTestUserVariantIngress(t, DefaultUserVariantIngressSettings())
+	read := func(device string) (int, error) {
+		reply, err := clients[device].Get(api + "/read")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reply.Body.Close()
+		body, err := io.ReadAll(reply.Body)
+		return len(body), err
+	}
+	whole, err := read("laptop")
+	if err != nil || whole < 2 {
+		t.Fatalf("%d bytes, %v", whole, err)
+	}
+	ingress.CutAnswers("laptop", "api", int64(whole), 1)
+	if byteCount, err := read("laptop"); err != nil || byteCount != whole {
+		t.Fatalf("an answer no longer than the cut: %d bytes, %v", byteCount, err)
+	}
+	done := ingress.CutAnswers("laptop", "api", 1, 2)
+	if byteCount, err := read(userVariantPhone); err != nil || byteCount != whole {
+		t.Fatalf("another device's answer: %d bytes, %v", byteCount, err)
+	}
+	for range 2 {
+		if byteCount, err := read("laptop"); !errors.Is(err, io.ErrUnexpectedEOF) || byteCount != 1 {
+			t.Fatalf("a cut answer: %d bytes, %v", byteCount, err)
+		}
+	}
+	select {
+	case <-done:
+	default:
+		t.Fatal("the cuts were not told")
+	}
+	if byteCount, err := read("laptop"); err != nil || byteCount != whole {
+		t.Fatalf("after the cuts: %d bytes, %v", byteCount, err)
+	}
+}
+
 // A name the host table does not have is refused by name, from a proxy and at the front.
 func TestUserVariantIngressRefusesAnotherOrigin(t *testing.T) {
 	ingress, echo, clients, api := newTestUserVariantIngress(t, DefaultUserVariantIngressSettings())

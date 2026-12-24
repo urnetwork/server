@@ -38,7 +38,6 @@ import (
 // Ana designates one network indexer. Cleo grants its exact identity access
 // to her retained mail, while Ben continues to read his own private mailbox.
 func TestE2eUserEnc4IncarnationMail(t *testing.T) {
-	reportUserCase(t, "ENC-4", "default")
 	requireUserSdkFixture(t)
 	qualification := newUserVariantRun(t, "ENC-4", "default")
 	closing := newCaseClose(t, "ENC-4", nil)

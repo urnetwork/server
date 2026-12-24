@@ -39,6 +39,7 @@ const (
 	home3LaptopOnly = "laptop-only.md"
 	home3PhoneOnly  = "phone-only.md"
 	home3Asleep     = "while-you-slept.md"
+	home3Restarted  = "after-the-restart.md"
 	// past the 45 seconds a peer may be silent and the dial after them, and past the 30 seconds between a device's dials
 	// of a holder that was away
 	home3Redial = 90 * time.Second
@@ -549,6 +550,18 @@ func TestE2eUserHome3(t *testing.T) {
 			t.Errorf("with the NAS off the laptop answers a file it never read %+v, %+v", file, refusal)
 		}
 
+		// the laptop is switched off and on while the NAS is still away, which has not told it since what its network's log
+		// says: what waited waits on, and it takes one more change
+		laptop.Stop()
+		laptop.Start(ctx, t)
+		restarted := privacy.Capture.CanaryText("written after the laptop's restart") + "\n"
+		if status := store.write(ctx, t, laptop, home3Restarted, restarted, 0); status != "queued" {
+			t.Errorf("with the NAS off the restarted laptop's new file is %s", status)
+		}
+		if words, err := laptop.run(ctx, "storage", "status"); err != nil || !strings.Contains(words, "changes waiting for nas") {
+			t.Errorf("with the NAS off the restarted laptop's ur storage status says %q, %v", words, err)
+		}
+
 		// back on: each change lands once and in order, and the plan settles as two edits of one version do online
 		store.plugIn(ctx, t)
 		store.delivered(ctx, t)
@@ -574,6 +587,7 @@ func TestE2eUserHome3(t *testing.T) {
 		tablet := world.AddPhone(ctx, t).app
 		texts := map[string]string{
 			home3Plan: merged, home3PhoneList: phoneList, home3LaptopList: laptopList, home3LaptopOnly: laptopOnly, home3PhoneOnly: phoneOnly, home3Asleep: asleep,
+			home3Restarted: restarted,
 		}
 		for path, text := range texts {
 			store.awaitOpen(ctx, t, tablet, path, text)
@@ -615,6 +629,7 @@ func TestE2eUserHome3(t *testing.T) {
 				{repo: repo, path: home3LaptopOnly, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(laptopOnly)}}},
 				{repo: repo, path: home3PhoneOnly, versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(phoneOnly)}}},
 				{repo: repo, path: home3Asleep, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(asleep)}}},
+				{repo: repo, path: home3Restarted, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(restarted)}}},
 			},
 			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "sidecar_admit by nas"},
 		})

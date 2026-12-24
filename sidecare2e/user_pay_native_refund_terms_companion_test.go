@@ -28,6 +28,7 @@ const nativePay2Facts = "sdk_redeem=1 cli_redeem_replay=1 terms_receipts=1 paid_
 // selector, start a search provider, or book an enclave running interval.
 func TestE2eUserPay2NativeRefundTerms(t *testing.T) {
 	run := readUserPayRun(t, "PAY-2", 1)
+	closing := newPayStripeClose(t, "PAY-2")
 	binary, clientSettings, domain := userPayNativeHosts(t, "the native payment fixture")
 
 	complete := false
@@ -35,6 +36,7 @@ func TestE2eUserPay2NativeRefundTerms(t *testing.T) {
 		settings := DefaultWorldSettings()
 		settings.Hosts.DnsRoot = clientSettings.UserRoot + "."
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		closing.join(settings)
 		configureComputeLedgerWorld(settings, domain)
 		settings.T3.Sidecar.AuthOrigin = clientSettings.AuthUrl
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
@@ -44,7 +46,7 @@ func TestE2eUserPay2NativeRefundTerms(t *testing.T) {
 		}
 		return world
 	}, func(ctx context.Context, world *computeLedgerStripeFixture) {
-		checkPay2NativeRefundAndTerms(ctx, world, run, binary, clientSettings)
+		checkPay2NativeRefundAndTerms(ctx, world, run, binary, clientSettings, closing)
 		complete = true
 	})
 	if !parent {
@@ -71,7 +73,8 @@ func TestE2eUserPay2NativeRefundTerms(t *testing.T) {
 	run.qualify(t, child, true)
 }
 
-func checkPay2NativeRefundAndTerms(ctx context.Context, world *computeLedgerStripeFixture, run *userPayRun, binary string, clientSettings *sidecar.SidecarSettings) {
+func checkPay2NativeRefundAndTerms(ctx context.Context, world *computeLedgerStripeFixture, run *userPayRun, binary string, clientSettings *sidecar.SidecarSettings,
+	closing *caseClose) {
 	t := world.t
 	t.Helper()
 	clause := computemodel.ComputeTermsClauseText{
@@ -89,6 +92,7 @@ func checkPay2NativeRefundAndTerms(ctx context.Context, world *computeLedgerStri
 	if err != nil {
 		t.Fatal(err)
 	}
+	note := closing.tierNote(ctx, t, team.WorldNetwork)
 	owner := team.Owner.Devices()[0]
 	profile := newUserStartSelectionProfile(t, binary, world.World, clientSettings, t.TempDir())
 	native := startUserStartSelectionDaemon(ctx, t, profile)
@@ -201,6 +205,22 @@ func checkPay2NativeRefundAndTerms(ctx context.Context, world *computeLedgerStri
 
 	checkPay2NativeFunding(ctx, world, native, reader, search, networkId, binding.SidecarId, team.Owner.MemberId, &redeemed.ComputeRedemption, promoAt)
 	checkPay2NativeRefundCutoff(ctx, world, native, reader)
+	// the promotion and three packs of 10 credits, of which one search drew 2: the first pack's rest and the last pack went
+	// back to their cards, and the pack in between stayed at its 30th day
+	const pack = 10 * computeLedgerCredit
+	const searched = 2 * computeLedgerCredit
+	closing.expectWallets(ctx, t, &payWallet{
+		network: team.WorldNetwork, credited: promoValue + 3*pack, givenBack: 2*pack - searched, files: []*caseRepoFile{note},
+		kindSpent:  map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindWebSearch: searched},
+		statements: []string{"repo_create(directory)", "repo_create", "repo_grant", "sidecar_admit"},
+		others:     map[sidecar.Id]string{binding.SidecarId: "terminal"},
+		status: func(ctx context.Context) (string, error) {
+			said, err := native.command(ctx, "compute", "status").Output()
+			return string(said), err
+		},
+	})
+	// while the stock daemon still runs, whose terminal says the balance
+	closing.finish(ctx, t)
 }
 
 func checkPay2NativeFunding(ctx context.Context, world *computeLedgerStripeFixture, native *s5NativeUr, reader *sidecar.ComputeClient,

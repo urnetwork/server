@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,8 +19,8 @@ import (
 )
 
 // Opens Dana's laptop with a Claude session at rest on it, and sidecar's own
-// Harness, whose runs alone go by the case's clock.
-func withDue9AttachedDesk(t *testing.T, run func(testing.TB, context.Context, *due6Desk, *userPar12Runs, *userPar12Session)) {
+// Harness, whose runs alone go by the case's clock. The desk ends the case with closing.
+func withDue9AttachedDesk(t *testing.T, closing *caseClose, run func(testing.TB, context.Context, *due6Desk, *userPar12Runs, *userPar12Session)) {
 	t.Helper()
 	settings := defaultDue6Settings(due6Model("due-strong", sidecar.HarnessStrengthStrong, nil))
 	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: settings.Models})
@@ -50,6 +51,7 @@ func withDue9AttachedDesk(t *testing.T, run func(testing.TB, context.Context, *d
 		desk.harness.SetHost(userBotFileWorkspace(desk.folder))
 		desk.startDaemon(ctx, t, par.cli.executable)
 		claude, closeClaude := par.open(ctx, t, 73, &userPar12Harness{binary: "claude", client: "claude-code", version: "2.1.334", project: "notes"})
+		closeClaude = sync.OnceFunc(closeClaude)
 		defer closeClaude()
 		// the turn she had it do is over
 		claude.show(ctx, t, true)
@@ -57,6 +59,11 @@ func withDue9AttachedDesk(t *testing.T, run func(testing.TB, context.Context, *d
 		if left := model.Remaining(); left != 0 {
 			t.Errorf("the case left %d of its scripted answers unused", left)
 		}
+		closeClaude()
+		// the phone's list holds both tasks as the person last sees them
+		userAttach8Shows(t, par, closing, "the session's tasks", "withdrawn", "The soup has its price.")
+		closing.Plant(closing.currentCapture(), "a task's answer", "The soup has its price.")
+		closing.finish(ctx, t)
 	})
 }
 
@@ -70,22 +77,29 @@ func due9Send(t testing.TB, id, model, task string) *computetest.ScriptedToolCal
 	return &computetest.ScriptedToolCall{Id: id, Name: "harness_run", Arguments: string(arguments)}
 }
 
-// The run a harness_run call of the agent's started.
-func (self *due6Run) sent(t testing.TB, callId string) string {
+// The run a harness_run call of the agent's started. The call's own words reach the model before the app shows that the
+// call ended, so this waits for the app.
+func (self *due6Run) sent(ctx context.Context, t testing.TB, callId string) string {
 	t.Helper()
-	for _, event := range self.seen(sidecar.HarnessEventToolExecutionEnd) {
-		var call string
-		var result struct {
-			Details struct {
-				Run string `json:"run"`
-			} `json:"details"`
-		}
-		if event.Decode("toolCallId", &call) && call == callId && event.Decode("result", &result) && result.Details.Run != "" {
+	for looked := 0; ; {
+		ended := self.await(ctx, t, sidecar.HarnessEventToolExecutionEnd, looked+1)
+		for _, event := range ended[looked:] {
+			var call string
+			var result struct {
+				Details struct {
+					Run string `json:"run"`
+				} `json:"details"`
+			}
+			if !event.Decode("toolCallId", &call) || call != callId {
+				continue
+			}
+			if !event.Decode("result", &result) || result.Details.Run == "" {
+				t.Fatalf("%s's call %s started no run\n%s", self.name, callId, self.trace())
+			}
 			return result.Details.Run
 		}
+		looked = len(ended)
 	}
-	t.Fatalf("%s's call %s started no run\n%s", self.name, callId, self.trace())
-	return ""
 }
 
 func due9StopsAttached(ctx context.Context, t testing.TB, desk *due6Desk, dana *userPar12Runs, claude *userPar12Session) {
@@ -120,7 +134,7 @@ func due9StopsAttached(ctx context.Context, t testing.TB, desk *due6Desk, dana *
 		{at: 20 * time.Minute, calls: due6Calls(plan.call(t, "both", "stalls=done", "menu=done"))},
 		{at: 20*time.Minute + 30*time.Second, sees: []string{due6LaterSteer}, calls: due6Calls(plan.call(t, "send", "prices=doing"), due9Send(t, "price", claude.model, price))},
 		{at: 21 * time.Minute, act: func() {
-			working = run.sent(t, "price")
+			working = run.sent(ctx, t, "price")
 			awaitPassiveVaultT3(t, ctx, "the session to take the first task", func(ctx context.Context) (bool, error) {
 				var err error
 				taken, err = claude.host.Next(ctx, claude.relay, claude.name, "hook", true)
@@ -132,7 +146,7 @@ func due9StopsAttached(ctx context.Context, t testing.TB, desk *due6Desk, dana *
 			claude.show(ctx, t, false)
 		}, calls: due6Calls(due9Send(t, "place", claude.model, place))},
 		{at: 22 * time.Minute, act: func() {
-			queued = run.sent(t, "place")
+			queued = run.sent(ctx, t, "place")
 			dana.await(ctx, t, claude, queued, "the second task's place in the queue", func(card *sidecar.DaemonRunCard) bool { return card.State == "queued" })
 			if early := control(ctx); early != nil {
 				t.Fatalf("the session was told %+v before the deadline", early)

@@ -220,9 +220,14 @@ func (self *userEnc4Studio) admitReceiver(ctx context.Context, t testing.TB, ind
 }
 
 // Closes the computers of everyone but Ana. They take the studio's mail beside the enclave, so the mail edge may be at a
-// first handshake with one, and a member's phone asks them as it wakes: nobody answers either any more.
-func (self *userEnc4Studio) closeLaptops(t testing.TB, closing *caseClose) {
+// first handshake with one, and phone, a member's, asks them as it wakes: nobody answers either any more. Nobody else
+// asks for them.
+func (self *userEnc4Studio) closeLaptops(t testing.TB, closing *caseClose, phone *sidecar.Sidecar) {
 	t.Helper()
+	askers := []string{regexp.QuoteMeta(phone.Identity().ClientId.String())}
+	for _, clientId := range self.world.edgeClientIds(t, "mxedge", e2eMxEdgeSettings(self.world.HostsSettings()).MxEdge.Clients) {
+		askers = append(askers, regexp.QuoteMeta(clientId.String()))
+	}
 	off := []string{}
 	for _, device := range []*sidecart3.T3Device{self.owner, self.cleo.laptop, self.ben.laptop} {
 		off = append(off, regexp.QuoteMeta(device.Sidecar().Identity().ClientId.String()))
@@ -230,7 +235,7 @@ func (self *userEnc4Studio) closeLaptops(t testing.TB, closing *caseClose) {
 		device.Close()
 	}
 	if err := closing.Surprises().Expect("the mail edge or a phone asked a computer that is off for a session", sidecartest.CaseSurpriseError,
-		`\] \[tls\]`+caseRedisId+` client c=false (`+strings.Join(off, "|")+`)`+caseHandshakeUnanswered, 0, 2*len(off)); err != nil {
+		`\] \[tls\](`+strings.Join(askers, "|")+`) client c=false (`+strings.Join(off, "|")+`)`+caseHandshakeUnanswered, 0, 2*len(off)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -654,7 +659,7 @@ func TestE2eUserEnc4(t *testing.T) {
 // letter from her phone, and Ben does not. It starts again as another machine while her phone is away, which reads
 // nothing until the phone is back and has checked it, by itself. Once she withdraws it reads nothing new.
 func TestE2eUserEnc4Indexer(t *testing.T) {
-	qualification := readUserToolQualification(t, "ENC-4")
+	qualification := newUserVariantRun(t, "ENC-4", "default")
 	settings := newUserEncSettings("studio")
 	closing := newCaseClose(t, "ENC-4", nil)
 	closing.leaveOut(userEncLetterMoney, sidecartest.CaseCheckMoney)
@@ -794,7 +799,7 @@ func TestE2eUserEnc4Indexer(t *testing.T) {
 		}
 
 		// Every computer of the members' is off. After the wait the enclave alone takes the studio's mail.
-		studio.closeLaptops(t, closing)
+		studio.closeLaptops(t, closing, phone.core)
 		arrived := &userEnc4Letter{subject: "The dress rehearsal", body: "The chervil canary: it moves to Thursday at seven."}
 		studio.send(ctx, t, guest, cleo, arrived)
 		designation, known := desk.core.ConfigFollower().Client().State().EnclaveIndexer(time.Now().UnixMilli(), userEnc4ReceptionDelay, nil)
@@ -803,6 +808,7 @@ func TestE2eUserEnc4Indexer(t *testing.T) {
 		}
 		studio.send(ctx, t, guest, ben, &userEnc4Letter{subject: "The workshop key", body: "The lovage canary, again: the key is with the porter."})
 		cleoReads(arrived, "chervil canary")
+		userEncRestartVaults(t, world.World, qualification)
 
 		// It reads no mailbox it was not given. Cleo's phone checks it and gives it hers, and it finds her old letter.
 		cleosMail, bensMail := cleo.alias.MailboxRepoId, ben.alias.MailboxRepoId
@@ -909,6 +915,6 @@ func TestE2eUserEnc4Indexer(t *testing.T) {
 		// Ben's laptop, which read his letter as it came, is off
 		closing.currentCapture().Forbid("Ben's letters", []byte("lovage canary"))
 		world.finishClose(ctx, t, closing, made...)
-		qualification.hold()
+		qualification.Complete()
 	})
 }

@@ -80,10 +80,13 @@ func newUserPlanIslands(t testing.TB, names ...string) (context.Context, context
 func TestE2eUserModel7Island(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "MODEL-7", 1, "default")
+	closing := newUserModelClose(t, "MODEL-7", userModelPlanPays, "a device's own call opens no chat, and the case reads that no store or log holds a token (checkTokens)")
 	executable := buildUserGatewayUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel, plans, apps, islands := newUserPlanIslands(t, "dana-laptop", "dana-phone")
 		defer cancel()
+		plans.closing = closing
+		closing.plantSaid(nil, "Is anyone there?")
 		laptop, phone := islands[0], islands[1]
 		chat, issuer := plans.companies.chat, plans.companies.browser
 		answer := func(when string, devices ...*userPlanDevice) {
@@ -175,6 +178,7 @@ func TestE2eUserModel7Island(t *testing.T) {
 		}
 		plans.checkUnnamed(t)
 		plans.checkTokens(t)
+		plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {"Connect your chatgpt plan?", "Disconnected chatgpt."}})
 		qualification.complete()
 	})
 }

@@ -315,6 +315,13 @@ func withDue6Desk(t *testing.T, settings *due6Settings, run func(testing.TB, con
 	})
 }
 
+// What a chaos run adds to a case: evs's answer to one of the first pushes of what the desk's runs write to the vault is
+// lost, where the case then reads the clock, the steers and the deliveries of each. The func it returns ends it.
+func (self *due6Desk) losePush(t testing.TB, stock *userVariantRun) (over func()) {
+	t.Helper()
+	return stock.Disturb(t, self.world, 0, 1, userLostPush(1+int(stock.Seed%3), self.vaultId))
+}
+
 // Serves the shipped Harness methods on a private socket and opens both of the
 // person's clients on it.
 func (self *due6Desk) startDaemon(ctx context.Context, t testing.TB, executable string) {
@@ -374,8 +381,9 @@ func (self *due6Desk) startDaemon(ctx context.Context, t testing.TB, executable 
 
 // Runs one ur command on a controlling terminal and returns what it showed. A
 // command that asks reads answer once its prompt is on the screen.
-func (self *due6Desk) ur(ctx context.Context, t testing.TB, answer string, args ...string) string {
+func (self *due6Desk) ur(ctx context.Context, t testing.TB, answer string, args ...string) (output string) {
 	t.Helper()
+	defer func() { thrShowed(thrCloseLaptop, thrCloseTerminal, "$ ur "+strings.Join(args, " ")+"\n"+output) }()
 	command := self.terminal.command(ctx, self.terminal.executable, args...)
 	terminal, err := pty.Start(command)
 	if err != nil {
@@ -747,12 +755,28 @@ func (self *due6Run) card(t testing.TB) *sidecar.HarnessRunCard {
 	if err := json.Unmarshal([]byte(raw), card); err != nil {
 		t.Fatal(err)
 	}
+	thrShowed(thrCloseLaptop, dueCardView, strings.Join(card.Lines(), "\n"))
 	return card
 }
 
-// Closes the agent as the app does when the person is through with it.
+// Closes the agent as the app does when the person is through with it. What the desktop app showed of the run is kept
+// for the case's close.
 func (self *due6Run) close(t testing.TB) {
 	t.Helper()
+	text := &strings.Builder{}
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		for _, event := range self.events {
+			data, err := json.Marshal(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text.Write(data)
+			text.WriteByte('\n')
+		}
+	}()
+	thrShowed(thrCloseLaptop, thrCloseRuns, text.String())
 	if err := self.desk.view.Close(self.agentId); err != nil {
 		t.Fatalf("close %s: %v", self.name, err)
 	}

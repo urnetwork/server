@@ -32,10 +32,12 @@ const pay2SpentStoreFacts = "store_refunded=1 self_serve_store_refused=true orig
 // is invoked, and this is not the exact PAY-2 selector.
 func TestE2eUserPay2SpentStoreLot(t *testing.T) {
 	run := readUserPayRun(t, "PAY-2", 1)
+	closing := newPayStripeClose(t, "PAY-2")
 	requireLoopbackOnly(t, "the spent-store-lot fixture")
 	complete := false
 	child, parent := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
-		checkPay2SignedSpentStoreLotRecovery(ctx, world, run)
+		checkPay2SignedSpentStoreLotRecovery(ctx, world, run, closing)
+		closing.finish(ctx, world.t)
 		complete = true
 	})
 	if !parent {
@@ -62,7 +64,7 @@ func TestE2eUserPay2SpentStoreLot(t *testing.T) {
 	run.qualify(t, child, true)
 }
 
-func checkPay2SignedSpentStoreLotRecovery(ctx context.Context, world *computeLedgerStripeFixture, run *userPayRun) {
+func checkPay2SignedSpentStoreLotRecovery(ctx context.Context, world *computeLedgerStripeFixture, run *userPayRun, closing *caseClose) {
 	t := world.t
 	t.Helper()
 	const teamName = "pay2-spent-store-lot"
@@ -76,6 +78,7 @@ func checkPay2SignedSpentStoreLotRecovery(ctx context.Context, world *computeLed
 	if err != nil {
 		t.Fatalf("enroll the private Team: %v", err)
 	}
+	note := closing.tierNote(ctx, t, team.WorldNetwork)
 	owner, witness := team.Owner.Devices()[0], team.Owner.Devices()[1]
 	ownerId, witnessId := owner.Sidecar().Identity(), witness.Sidecar().Identity()
 	networkId := sidecar.Id(team.NetworkId)
@@ -256,6 +259,13 @@ func checkPay2SignedSpentStoreLotRecovery(ctx context.Context, world *computeLed
 	readRetained()
 	checkPay2SpentStoreDraws(ctx, world, networkId, charge.ChargeId, spent, 0, appleLot.LotId, recoveryLot.LotId)
 	world.book(ctx, networkId, 0)
+	// the App Store took its lot back, so the promotion and the card's credit are what came in
+	closing.expectWallets(ctx, t, &payWallet{
+		network: team.WorldNetwork, credited: promoAmount + recoveredAmount, files: []*caseRepoFile{note},
+		kindSpent:  map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: spent},
+		statements: []string{"repo_create(directory)", "sidecar_admit", "repo_create", "repo_grant"},
+		says:       []string{"state      " + string(sidecar.ComputeAccountStateActive)},
+	})
 }
 
 func deliverPay2SpentStoreNotice(ctx context.Context, t testing.TB, notifications *computetest.FakeStoreNotifications, notice *computetest.FakeStoreNotification) {

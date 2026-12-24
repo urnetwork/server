@@ -1153,7 +1153,7 @@ func TestE2eUserProg2(t *testing.T) {
 		// he removes the desktop on his phone, which starts nothing more and shows on the phone as waiting for him
 		calls = len(sam.engine.Calls())
 		if err := closing.Surprises().Expect("the setting Sam chose at the desktop ends with it, and his phone says so (DESIGN-COMPUTE 16.6, QD-1392)",
-			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventRecordAlarm)+" "+string(sidecar.SidecarRecordAlarmPathRule)+"$", 1, 1); err != nil {
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventRecordAlarm)+" "+string(sidecar.SidecarRecordAlarmPathRule)+caseAlarmEnd, 1, 1); err != nil {
 			t.Fatal(err)
 		}
 		revoked := userLifeRevokePhone(ctx, t, sam.app, sam.core.Identity().SidecarId)

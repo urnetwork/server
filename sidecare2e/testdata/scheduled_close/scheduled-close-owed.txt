@@ -1,0 +1,3 @@
+# As sidecare2e/scheduled-close-owed.txt writes them.
+TestE2eUserDue1Owed
+TestE2eUserDue1Paid # makes one by now

@@ -20,6 +20,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -222,7 +223,10 @@ func checkUserGplanUnlisted(t testing.TB, name string, app *sdk.Sidecar) {
 // laptop's terminal, and may say Not now. Once she acknowledged it, Connect is refused with the reason on every device,
 // and neither her Antigravity nor Google hears of any of it.
 func TestE2eUserGplan1Disclosure(t *testing.T) {
-	reportUserCase(t, "GPLAN-1", "default")
+	stock := newUserVariantRun(t, "GPLAN-1", "default")
+	closing := closeUserGplan(t, "GPLAN-1", "an acknowledgment is signed by its push to Dana's vault, which both of her devices then read")
+	closing.leaveOut("an acknowledgment is one version of one text, which the case reads on both devices after each answer", sidecartest.CaseCheckOnce)
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: Dana reads a public text and answers it"
 	requireUserSdkFixture(t)
 	disclosure := readUserGplanDisclosure(t)
 	executable := buildUserGatewayUr(t)
@@ -237,6 +241,10 @@ func TestE2eUserGplan1Disclosure(t *testing.T) {
 		desk.attachRouter(desk.phone, nil)
 		phoneApp := net6SdkApp(t, ctx, desk.phone.device.Sidecar(), slices.Concat(userPlanMethods(ctx), sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx})))
 		apps := map[string]*sdk.Sidecar{"the laptop": desk.app, "the phone": phoneApp}
+
+		for _, app := range apps {
+			hearCaseApp(t, app)
+		}
 
 		text := disclosure.English()
 		for name, app := range apps {
@@ -258,6 +266,7 @@ func TestE2eUserGplan1Disclosure(t *testing.T) {
 		if declined.err == nil || strings.Contains(declined.output, userGplanQuestion) {
 			t.Fatalf("Not now went on to connect: %v\n%s", declined.err, declined.output)
 		}
+		showUserBotOutput(closing, irevDesktop, "ur plan connect google, then Not now", declined.output, text.Summary, sidecar.HarnessDisclosureAcknowledgment)
 		shown, _, asked := strings.Cut(declined.output, "type \""+sidecar.HarnessDisclosureAcknowledgment+"\"")
 		for _, line := range slices.Concat([]string{text.Summary}, text.Exposed, text.Private) {
 			if !asked || !strings.Contains(shown, line) {
@@ -269,17 +278,22 @@ func TestE2eUserGplan1Disclosure(t *testing.T) {
 		}
 
 		// 2. Acknowledged, the terminal asks once more, and the connection is refused with its reason.
+		// A chaos run loses evs's answer to the push that signs what she acknowledged.
+		disturbed := desk.losePush(stock, 1)
 		reading.reply = sidecar.HarnessDisclosureAcknowledgment
 		refused := read(reading, userFlAnswer{question: userGplanQuestion, reply: "y"})
 		if refused.err == nil || !strings.Contains(refused.output, sidecar.ErrPlanSigninDark.Error()) {
 			t.Fatalf("ur plan connect google ended with %v\n%s", refused.err, refused.output)
 		}
+		showUserBotOutput(closing, irevDesktop, "ur plan connect google, acknowledged", refused.output, userGplanQuestion, sidecar.ErrPlanSigninDark.Error())
 		if view := desk.disclosure(sidecar.GooglePlanSession); view.Acknowledged != disclosure.Version {
 			t.Fatalf("the laptop reads the acknowledged disclosure as %+v", view)
 		}
 		awaitPassiveVaultT3(t, ctx, "the phone to show what Dana acknowledged on her laptop", func(context.Context) (bool, error) {
 			return readUserGplanShown(t, phoneApp).Acknowledged == disclosure.Version, nil
 		})
+		disturbed()
+		sayUserReview(irevPhone, "the text she acknowledged on her laptop", readUserGplanShown(t, phoneApp).TerminalText(), text.Summary)
 
 		// 3. Every control of the plan's machines gives that one reason, in the app and from the phone.
 		machine := desk.laptop.device.Sidecar().Identity().SidecarId.String()
@@ -311,13 +325,20 @@ func TestE2eUserGplan1Disclosure(t *testing.T) {
 		if findings := world.serviceLog.Scan(); len(findings) != 0 {
 			t.Errorf("URnetwork's logs hold %v", findings)
 		}
+		closing.finish(ctx, t)
 	})
+	stock.Complete()
 }
+
+// What Codex asks the plan's model, a call that is never let through.
+const userGplanCodexAsks = "Just the next token."
 
 // GPLAN-2's first two steps. Codex goes through the gateway and is never offered the plan's models or let call one, and
 // no switch turns that on: the terminal, the app and the phone each give Google's terms as the reason.
 func TestE2eUserGplan2Gateway(t *testing.T) {
-	reportUserCase(t, "GPLAN-2", "default")
+	stock := newUserVariantRun(t, "GPLAN-2", "default")
+	closing := closeUserGplan(t, "GPLAN-2", "every switch is refused before it signs anything")
+	closing.leaveOut("the case reads after each refusal that Codex's grant holds no plan", sidecartest.CaseCheckOnce)
 	requireUserSdkFixture(t)
 	disclosure := readUserGplanDisclosure(t)
 	executable := buildUserGatewayUr(t)
@@ -327,10 +348,15 @@ func TestE2eUserGplan2Gateway(t *testing.T) {
 		companies.install(t, world, false)
 		publishUserGplanPolicy(t, world, disclosure)
 		publishUserGateCatalog(t, ctx, world)
+		// a chaos run loses the broker's answer to a catalog that names the plan's models, and Codex is still offered none
+		disturbed := stock.Disturb(t, world.World, 0, 1, userLostCatalog())
 		desk := newUserGateDesk(t, ctx, world, executable, "dana-google-codex", nil)
 		laptop := installUserGplanAntigravity(t, desk.cli)
 		phone := desk.phone.device.Sidecar()
 		phoneApp := net6SdkApp(t, ctx, phone, userPlanMethods(ctx))
+
+		hearCaseApp(t, desk.app)
+		hearCaseApp(t, phoneApp)
 
 		desk.setModels("codex", userGateLocalModel, "model")
 		desk.cli.confirm(t, ctx, "write these changes", "install", "codex")
@@ -342,13 +368,14 @@ func TestE2eUserGplan2Gateway(t *testing.T) {
 			if len(models) == 0 || slices.ContainsFunc(models, func(name string) bool { return strings.HasPrefix(name, "google-") || strings.Contains(name, "gemini") }) {
 				t.Errorf("Codex is offered %v %s", models, when)
 			}
-			request := &userGateResponse{model: userGplanModel, prompt: "Just the next token."}
+			request := &userGateResponse{model: userGplanModel, prompt: userGplanCodexAsks}
 			codex.call(&userGateHarnessOrder{Path: "/v1/responses", Body: request.body(t)}).refused(t, http.StatusForbidden, string(sidecar.InferErrorModelRefused))
 			if plans := desk.grant("codex").Grant.Plans; len(plans) != 0 {
 				t.Errorf("Codex's grant holds the plans %v %s", plans, when)
 			}
 		}
 		closed("before anyone asked for it")
+		disturbed()
 
 		// Dana's terminal refuses each switch without a question, for every harness.
 		terms := sidecar.ErrGooglePlanGateway.Error()
@@ -361,6 +388,7 @@ func TestE2eUserGplan2Gateway(t *testing.T) {
 				if ended.err == nil || !strings.Contains(ended.output, terms) || strings.Contains(ended.output, "[y/N]") {
 					t.Errorf("ur plan gateway google --harness=%s %s: %v\n%s", harness, state, ended.err, ended.output)
 				}
+				showUserBotOutput(closing, irevDesktop, "ur plan gateway google --harness="+harness+" "+state, ended.output, terms)
 			}
 		}
 		for name, app := range map[string]*sdk.Sidecar{"the laptop": desk.app, "the phone": phoneApp} {
@@ -369,6 +397,8 @@ func TestE2eUserGplan2Gateway(t *testing.T) {
 			}
 			if err := app.Plans().SetGateway(sidecar.PlanIdGoogle, "codex", true); !errors.Is(err, sidecar.ErrGooglePlanGateway) {
 				t.Errorf("%s's switch answered %v", name, err)
+			} else {
+				showUserBotOutput(closing, map[string]string{"the laptop": irevDesktop, "the phone": irevPhone}[name], "the plan's switch for Codex", err.Error(), terms)
 			}
 		}
 		// a program that skips the screens meets the same refusal in the core
@@ -382,5 +412,10 @@ func TestE2eUserGplan2Gateway(t *testing.T) {
 		laptop.checkUntouched(t)
 		requireUserDirectCalls(t, world, 0)
 		desk.checkLedger(0, 0)
+		const asks = "what Codex asks"
+		closing.settings.Privacy.UnshownKindReasons[asks] = "the gateway refuses the call, and no screen shows what a refused call said"
+		closing.Plant(closing.currentCapture(), asks, userGplanCodexAsks)
+		closing.finish(ctx, t)
 	})
+	stock.Complete()
 }

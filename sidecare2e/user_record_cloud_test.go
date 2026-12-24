@@ -713,9 +713,8 @@ func TestE2eUserRec7(t *testing.T) {
 		preview, logs, notes := newUserNetService(t, "dana's preview", "preview"), newUserNetService(t, "dana's logs", "logs"), newUserNetService(t, "dana's notes", "notes")
 		hour := world.ask(ctx, t, second, preview, time.Now().Add(world.limits.PortLife).Truncate(time.Second))
 		world.allow(ctx, t, second, hour)
-		// the VM hears Dana's yes as it lands, which may be before her laptop holds the grant: a connection made in between
-		// is reset, and the session connects again
-		conn := awaitUserNetReach(ctx, t, preview, hour.address(), "hello", world.limits.DialTimeout)
+		// the VM may hear Dana's yes a moment before her laptop holds the grant: the session's first connection waits for it
+		conn := userNetReach(ctx, t, preview, hour.address(), "hello", world.limits.DialTimeout)
 		defer conn.close()
 
 		// its yes is for that port alone: another needs its own, and one Dana declines stays shut
@@ -728,7 +727,7 @@ func TestE2eUserRec7(t *testing.T) {
 		// a grant ends with the connection it carries, minutes here for an hour
 		short := world.ask(ctx, t, second, logs, time.Now().Add(sidecar.DefaultAclEngineSettings().ClockSkew+world.limits.ShortPortLife).Truncate(time.Second))
 		world.allow(ctx, t, second, short)
-		tail := awaitUserNetReach(ctx, t, logs, short.address(), "tail", world.limits.DialTimeout)
+		tail := userNetReach(ctx, t, logs, short.address(), "tail", world.limits.DialTimeout)
 		defer tail.close()
 		world.checkGrants(ctx, t, second, hour, short)
 		world.checkReadsNothing(ctx, t, second, done.Prompts...)

@@ -164,7 +164,7 @@ func userOvrExtension(t testing.TB, clock *directFixtureClock, engine *parEngine
 // advance; the devices keep wall time.
 func runUserOvr(t *testing.T, name string, settings *userOvrSettings, run func(ctx context.Context, world *userOvrWorld)) {
 	t.Helper()
-	reportUserCase(t, name, "default")
+	stock := newUserVariantRun(t, name, "default")
 	requireUserSdkFixture(t)
 	var closing *caseClose
 	if settings.Close {
@@ -221,7 +221,10 @@ func runUserOvr(t *testing.T, name string, settings *userOvrSettings, run func(c
 			world.payer = newUserPay7Payer(ctx, world.directComputeWorld)
 			world.takePolicy(ctx)
 		}
+		disturbed := stock.Disturb(t, ledger.World, 0, 1, stock.directCallFault())
 		run(ctx, world)
+		disturbed()
+		stock.Complete()
 	})
 }
 

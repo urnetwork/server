@@ -778,6 +778,8 @@ func TestE2eUserDue13Quick(t *testing.T) {
 		heard.until(ctx, t, "the long search to run", func() bool { return heard.jobRuns("index") })
 		desk.awaitBusy(ctx, t, meter, "the long search")
 
+		desk.interruptStore(t)
+
 		// the check is launched into the busy laptop, and nothing it does waits
 		read := check.role.turn(t, "", dueCall(t, "check-plan", "work_plan", check.plan("doing")), dueCall(t, "check-read", "read", map[string]string{"path": "brief.md"}))
 		wrote := check.role.turn(t, "", check.deliver(t)...)
@@ -896,6 +898,7 @@ func TestE2eUserDue13Jobs(t *testing.T) {
 				t.Fatalf("a queued write's wait reads %+v", wait.HarnessWaitRecord)
 			}
 		}
+		desk.interruptStore(t)
 
 		// one place comes free: the summary takes it, then the appendix
 		rest, stops := []string{}, []*computetest.ScriptedToolCall{}

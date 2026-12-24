@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,11 +26,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/sdk"
-	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
-	"github.com/urnetwork/sidecar/protocol/bridge"
-	"github.com/urnetwork/sidecar/sidecartest"
-
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
@@ -37,6 +33,10 @@ import (
 	"github.com/urnetwork/server/sidecarrestore"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/server/taskworker/work"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // What the site's loss runs with.
@@ -47,6 +47,9 @@ type life5SiteSettings struct {
 	ListPageCount int
 	// How long the close waits past the hardware and api steps, §19.10's 30 days and a day.
 	ReseedWindow time.Duration
+	// What the devices' keys of a re-seeded group may take over a lost ask's minute and a holder's jitter: the asks'
+	// own time on a busy computer.
+	KeyMargin time.Duration
 }
 
 func defaultLife5SiteSettings() *life5SiteSettings {
@@ -54,6 +57,7 @@ func defaultLife5SiteSettings() *life5SiteSettings {
 		Timeout:       9 * time.Minute,
 		ListPageCount: 1000,
 		ReseedWindow:  31 * 24 * time.Hour,
+		KeyMargin:     30 * time.Second,
 	}
 }
 
@@ -601,9 +605,10 @@ func (self *life5Site) countedBytes(ctx context.Context, t testing.TB, networkId
 }
 
 // Three networks at work live through the loss of the data center: Sam's Team, an old network of Sam's in its grace,
-// and a Community garden. A fourth was closed after the dump, which still names it.
+// and a Community garden. A fourth was closed after the dump, which still names it. With chaos api refuses a request of the
+// re-seed that brings the Team back, or its answer is lost.
 func TestE2eUserLife5SiteLoss(t *testing.T) {
-	reportUserCase(t, "LIFE-5", "hosted")
+	run := newUserVariantRun(t, "LIFE-5", userVariantHosted)
 	closing := newCaseClose(t, "LIFE-5", nil)
 	closing.leaveOut("the case reads each write back at its acknowledged version, and counts the stored bytes around a second re-seed", sidecartest.CaseCheckOnce)
 	closing.leaveOut("debits lost with the dump go unbilled (D-OPS-14), so no ledger of the case equals what its devices did", sidecartest.CaseCheckMoney)
@@ -832,6 +837,15 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 			t.Logf("the log goes on at %d with an entry of kind %d, type %#x", entry.Pin.GetVersion(), entry.Kind, entry.Signed.GetType())
 		})
 		defer unlisten()
+		over := run.Disturb(t, world, 0, 1, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/reseed", Status: run.faultStatus(),
+			Count: 1, Match: userAskedBy(laptop.Sidecar().Identity().ClientId)})
+		if run.Chaos {
+			// the command says that it failed, and he gives it again
+			if result, err := laptop.reseed(ctx, t, site); err == nil {
+				t.Fatalf("studio-0's re-seed was done without api's answer: %+v", result)
+			}
+		}
+		over()
 		result := laptop.reseedWhole(ctx, t, site)
 		if tip := result.Log.Tip; tip.GetVersion() != before.GetVersion() || !bytes.Equal(tip.GetChain(), before.GetChain()) {
 			t.Fatalf("the log came back at %d, not at the position and digest before the loss, %d", tip.GetVersion(), before.GetVersion())
@@ -839,6 +853,7 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 		if result.Resumed.GetVersion() != before.GetVersion()+1 {
 			t.Fatalf("the log goes on at %d, want %d", result.Resumed.GetVersion(), before.GetVersion()+1)
 		}
+		reseeded := time.Now()
 		// The others need the new groups' keys from Sam's laptop first. An ask that reaches gkm before it has read the
 		// log that just came back is lost, and goes again a minute later (LateAskInterval).
 		func() {
@@ -857,11 +872,16 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 					t.Fatalf("%s's key of the plan's new group: %v", device.Name, err)
 				}
 			}
-			asked := time.Now()
 			awaitPassiveVaultWithinT3(t, followCtx, keySettings.GenerationTimeout, "the phone's key of the plan's new group", func(context.Context) (bool, error) {
 				return phone.app.Core().GkmHeldKey(planRepoId, 3) != nil, nil
 			})
-			t.Logf("the phone held the plan's new key %s after its peers", time.Since(asked).Round(time.Second))
+			// one ask of a device's may be lost, never two: the next is on time and a holder answers it within its jitter
+			gkm := sidecar.DefaultGkmSettings()
+			took, most := time.Since(reseeded).Round(time.Second), gkm.LateAskInterval+gkm.LateDeliverJitter+siteSettings.KeyMargin
+			t.Logf("every device held the plan's new key %s after the re-seed", took)
+			if most < took {
+				t.Errorf("the last device held the plan's new key %s after the re-seed, not within %s", took, most)
+			}
 		}()
 		if err := team.Sync(ctx, result.Resumed.GetVersion()); err != nil {
 			t.Fatal(err)
@@ -970,5 +990,6 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 		}
 		closing.keepsItsOwnStore(garden.network, []sidecar.Id{garden.phone.app.Core().Identity().SidecarId}, sidecar.Id(garden.repo.Bytes()))
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }

@@ -34,10 +34,12 @@ func TestE2eUserHuman5NoEnclave(t *testing.T) {
 		}
 	}
 	requireLoopbackOnly(t, "HUMAN-5's native daemon")
+	closing := newCaseClose(t, "HUMAN-5", nil)
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything of their own: ur bash refuses the command before it asks for a value"
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 		defer cancel()
-		world, space, ingressProfile, _ := userStore5World(ctx, t, binary)
+		world, space, ingressProfile, _ := userStore5World(ctx, t, binary, closing.join)
 		defer world.Close()
 		defer space.Close()
 		native, _ := startUserStore3DiskDaemon(ctx, t, ingressProfile)
@@ -57,7 +59,7 @@ func TestE2eUserHuman5NoEnclave(t *testing.T) {
 		}
 		awaitWorldRepoKeys(t, ctx, world, network, vaultId)
 
-		marker := filepath.Join(t.TempDir(), "ran")
+		marker, refusals := filepath.Join(t.TempDir(), "ran"), []string{}
 		stock.outageOf(ctx, t, world, network.Owner().Sidecar(), vaultId, func() {
 			for _, command := range []string{
 				"echo hi > " + marker,
@@ -67,11 +69,31 @@ func TestE2eUserHuman5NoEnclave(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), "ur bash runs only in your enclaves; start one in Harness › Enclaves") {
 					t.Fatalf("ur bash with no enclave: %v\n%s", err, output)
 				}
+				refusals = append(refusals, err.Error()+"\n"+output)
 				if _, err := os.Stat(marker); !os.IsNotExist(err) {
 					t.Fatalf("ur bash ran the command on Dana's laptop: %v", err)
 				}
 			}
 		})
+		// what her laptop says, and that neither command ran
+		const ranEffect = "command that ran on her laptop"
+		closing.Effects().Refused(ranEffect, "echo hi")
+		closing.Effects().Read(ranEffect, func(context.Context) ([]string, error) {
+			if _, err := os.Stat(marker); os.IsNotExist(err) {
+				return nil, nil
+			} else if err != nil {
+				return nil, err
+			}
+			return []string{"echo hi"}, nil
+		})
+		closing.Screens().Showed("laptop", "ur bash", strings.Join(refusals, "\n"))
+		closing.Screens().SaysError("laptop", "ur bash", "ur bash runs only in your enclaves", "start one in Harness › Enclaves")
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: network.Owner().Follower().Client(),
+			deviceNames: map[sidecar.Id]string{network.Owner().Sidecar().Identity().SidecarId: "first device", binding.SidecarId: "laptop"},
+			draws:       map[string]int64{sidecar.QuotaMeterEvs: 1}, statements: []string{"sidecar_admit by first device"},
+		})
+		closing.finish(ctx, t)
 		stock.pass()
 	})
 }

@@ -29,7 +29,7 @@ const userModelLaterPrompt = "Dana comes back to ask when the fixture observator
 // JSON the key origin's frame passes. The WebAssembly build's own dialog is
 // TestE2eUserSafe2Page's, over a connected service's text.
 func TestE2eUserModel3Browser(t *testing.T) {
-	reportUserCase(t, "MODEL-3", "default")
+	stock := newUserVariantRun(t, "MODEL-3", "default")
 	closing := newUserModelClose(t, "MODEL-3", userModelReconcile, userModelSaved)
 	runUserModelPhoneCase(t, func(ctx context.Context, world *directComputeWorld, space *sdk.NetworkSpace) {
 		t := world.t
@@ -132,10 +132,13 @@ func TestE2eUserModel3Browser(t *testing.T) {
 			t.Fatalf("the tab accepted a text it did not show: %+v", reply)
 		}
 		requireUserDirectCalls(t, world, 0)
+		// a chaos run disturbs the first call's authorization or its settlement
+		charged := stock.Disturb(t, world.World, 0, 1, stock.directCallFault())
 		if reply := texts.accept(ctx, t, shown, shown.Confirmation); !reply.Ok {
 			t.Fatalf("accept the text at the bot tab: %s", reply.Code)
 		}
 		answered()
+		charged()
 		balance(0)
 		awaitPassiveVaultT3(t, ctx, "the phone to show the text accepted in the browser", func(context.Context) (bool, error) {
 			return phone.disclosure(t).Acknowledged == view.Version, nil
@@ -231,6 +234,7 @@ func TestE2eUserModel3Browser(t *testing.T) {
 		requireUserModelRuns(ctx, t, running, runIds...)
 		closing.Screens().Says("browser", userModelChatView, directFixtureAnswer)
 		closing.finish(ctx, t)
+		stock.Complete()
 	})
 }
 

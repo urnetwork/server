@@ -34,6 +34,9 @@ func TestE2eUserBot6HostedRecorded(t *testing.T) {
 	const afterClaude, afterCodex = "after Claude's session closed", "after Codex's session closed"
 	schedule := readUserBotSchedule(t, "BOT-6", []string{"recorded-harnesses"}, []string{afterClaude, afterCodex})
 	t.Cleanup(func() { schedule.report(t) })
+	closing := newCaseClose(t, "BOT-6", nil)
+	closing.leaveOut("the case reads each session's one call, its one result and the one file it changed (checkUserBotHarnessEffect)", sidecartest.CaseCheckOnce)
+	closing.leaveOut("the case reads each session's signed entries on the phone, entry by entry, as each step ends (readUserBotHarnessEvidence)", sidecartest.CaseCheckRecord)
 	requireUserSdkFixture(t)
 	gitPath, err := exec.LookPath("git")
 	if err != nil {
@@ -45,7 +48,7 @@ func TestE2eUserBot6HostedRecorded(t *testing.T) {
 	}
 	executable := buildUserGatewayUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
@@ -57,6 +60,7 @@ func TestE2eUserBot6HostedRecorded(t *testing.T) {
 		canary := func(label string) string {
 			value := privacy.CanaryText(label)
 			authorization.Forbid(label, []byte(value))
+			closing.Plant(closing.currentCapture(), label, value)
 			return value
 		}
 		network, err := world.AddNetwork(ctx, "dana-harness", 1, nil)
@@ -202,6 +206,11 @@ func TestE2eUserBot6HostedRecorded(t *testing.T) {
 				checkUserBotHarnessNoEffect(t, closed)
 				t.Log("the phone verified the waiting session closed without a tool result or file change")
 			}
+			phoneView := &strings.Builder{}
+			for _, entry := range closed.entries {
+				fmt.Fprintf(phoneView, "%s\n%s\n", entry.Kind(), entry.Body)
+			}
+			showUserBotOutput(closing, "phone", "the record of "+sessionId, phoneView.String(), prompt, result)
 			t.Logf("%s: verified a named external model, pending shell permission, and closure on the phone", scenario.harness)
 			checkpoint := afterCodex
 			if scenario.allow {
@@ -235,6 +244,8 @@ func TestE2eUserBot6HostedRecorded(t *testing.T) {
 		if objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 || authorization.ItemCount(sidecartest.PrivacyClassHandler) == 0 {
 			t.Fatalf("scan hosted capture: %d objects, %d Redis keys, %d rows, errors %v", objects, keys, rows, stores.Errors())
 		}
+		closing.transferLedger(network.T3Network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+network.Name, network.Name, 1)
+		closing.finish(ctx, t)
 		t.Logf("scanned %d hosted objects, %d Redis keys and %d Postgres rows", objects, keys, rows)
 	})
 }

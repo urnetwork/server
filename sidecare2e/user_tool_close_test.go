@@ -125,6 +125,13 @@ func (self *userToolClose) begin(ctx context.Context, t testing.TB, world *userT
 // statements. client is that person's, whose device is named already.
 func (self *userToolClose) lostVaults(ctx context.Context, t testing.TB, client *sidecar.ConfigClient, memberId sidecar.Id) {
 	t.Helper()
+	self.signed(lostVaultStatements(ctx, t, client, memberId, self.deviceNames)...)
+}
+
+// What the vaults that lost such a race signed, by the names of the member's devices.
+func lostVaultStatements(ctx context.Context, t testing.TB, client *sidecar.ConfigClient, memberId sidecar.Id, deviceNames map[sidecar.Id]string) []string {
+	t.Helper()
+	statements := []string{}
 	if err := client.CatchUp(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -146,11 +153,12 @@ func (self *userToolClose) lostVaults(ctx context.Context, t testing.TB, client 
 		if err != nil {
 			t.Fatal(err)
 		}
-		self.signed("repo_create(vault) by "+self.deviceNames[signerId], "repo_delete by "+self.deviceNames[signerId])
+		statements = append(statements, "repo_create(vault) by "+deviceNames[signerId], "repo_delete by "+deviceNames[signerId])
 	}
 	if 1 < standing {
 		t.Errorf("a person has %d vaults", standing)
 	}
+	return statements
 }
 
 // The person is a member of a team that others set up (settings.Person): names is the devices of its other members, and
