@@ -322,7 +322,9 @@ func Exchange(ctx context.Context, args *ExchangeArgs) (*ExchangeResult, error) 
 		if errors.Is(err, session.ErrAuthUnavailable) {
 			return nil, fmt.Errorf("the proof's replay store is unavailable: %w", err)
 		}
-		return nil, fmt.Errorf("%w: the proof does not show the client's key", ErrInvalidDpopProof)
+		// which check failed, for the log alone: the caller's answer is fixed.
+		// Quoted, since a proof that does not parse can be named in it
+		return nil, fmt.Errorf("%w: client %s: %q", ErrInvalidDpopProof, clientId, err.Error())
 	}
 
 	if err := exchangeValidateClient(ctx, byJwt); err != nil {
