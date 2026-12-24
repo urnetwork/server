@@ -120,6 +120,7 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 	deps.StorageSampler = newComputeStorageSampler()
 	installComputeTeeRecoveryRun(deps, runtime.linked)
 	installComputeEnclaveMeterRun(ctx, lifetime, runtime.linked)
+	installComputeProviderPricesRun(ctx, lifetime, runtime.linked)
 	removeDeps := work.InstallComputeJobDeps(deps)
 	// compute_auto_renew's Stripe and payer check, and the billing notices compute_auto_renew and compute_suspend owe
 	// (BAL-M12-11, BAL-M12-12)
