@@ -243,6 +243,8 @@ var sidecarAllowlist = []string{
 	"POST /sidecar/push-token",
 	// §6.16's summons (PROTO-M8-02)
 	"POST /sidecar/wake",
+	// a member's own devices that wait to be let in (decision 1232)
+	"GET /sidecar/waiting",
 	// §6.8's Local stores: a store holder's hints (D-PROTO-24)
 	"POST /sidecar/hint",
 	// §18.8's unload beacon (TEAM-M1-10)
