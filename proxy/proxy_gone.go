@@ -13,9 +13,10 @@ import (
 // /device-rpc, /warmup and the flow trace.
 //
 // A proxy is gone when its configuration was removed (errProxyDeviceNotFound)
-// or its client is no longer active (session.ErrByJwtInactive: the hosted
+// or its client is no longer active (session.ErrClientInactive: the hosted
 // session mint found no active client row; session.ErrClientNotFound: no row
-// at all). A client can be removed without its proxy's configuration, which
+// at all). An ErrByJwtInactive alone does not say so: the network's credential
+// may have changed, and the next mint passes. A client can be removed without its proxy's configuration, which
 // then outlives it, so the caller check first admits the proxy id and only the
 // device's construction finds the proxy gone. Nothing reactivates a client, so
 // a retry with the same signed proxy id gets the same answer. The manager keeps
@@ -48,7 +49,7 @@ const proxyGoneCode = "proxy_gone"
 // Whether a device open failed because the proxy is gone for good.
 func proxyDeviceGone(err error) bool {
 	return errors.Is(err, errProxyDeviceNotFound) ||
-		errors.Is(err, session.ErrByJwtInactive) ||
+		errors.Is(err, session.ErrClientInactive) ||
 		errors.Is(err, session.ErrClientNotFound)
 }
 

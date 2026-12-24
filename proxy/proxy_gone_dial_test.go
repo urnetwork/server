@@ -41,7 +41,7 @@ func goneTestConnect(t *testing.T, buildErr error) (statusCode int, elapsed time
 // does not exist. It was retried to the end of its budget and answered 504.
 func TestHttpConnectThroughAGoneProxyIsAnsweredAtOnce(t *testing.T) {
 	configureHttpBudgetTest(t)
-	for _, goneErr := range []error{session.ErrByJwtInactive, session.ErrClientNotFound, errProxyDeviceNotFound} {
+	for _, goneErr := range []error{session.ErrClientInactive, session.ErrClientNotFound, errProxyDeviceNotFound} {
 		deltas := proxyAdmissionTestDeltas(t, []map[string]string{
 			{"protocol": "http"},
 			{"protocol": "http", "outcome": "unauthorized", "reason": proxyDialReasonUnknownProxy},
@@ -68,6 +68,8 @@ func TestHttpConnectRetriesADeviceOpenThatMayPass(t *testing.T) {
 		session.ErrAuthUnavailable,
 		session.ErrSessionStoreUnavailable,
 		session.ErrSessionRevoked,
+		// a credential the network's rotation retired; the next mint passes
+		session.ErrByJwtInactive,
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			statusCode, elapsed, buildCount := goneTestConnect(t, passingErr)
@@ -91,7 +93,7 @@ func TestSocksConnectThroughAGoneProxyIsAnUnknownProxy(t *testing.T) {
 			proxyId := server.NewId()
 			seedHttpConnectTestLock(manager, proxyId, true)
 			manager.proxyDeviceBuilder = func(server.Id) (*ProxyDevice, error) {
-				return nil, session.ErrByJwtInactive
+				return nil, session.ErrClientInactive
 			}
 			core := (&socks5Server{ctx: manager.ctx, settings: DefaultProxySettings(), proxyDeviceManager: manager}).newSocksProxy()
 			client, stop := serveSocksAdmissionTest(manager.ctx, core)
@@ -124,7 +126,7 @@ func TestSessionRefusedAfterItsMintIsNotAGoneProxy(t *testing.T) {
 		t.Fatalf("%d mints, want 2: the next open mints again", authority.mintCount)
 	}
 
-	authority.mintErr = session.ErrByJwtInactive
+	authority.mintErr = session.ErrClientInactive
 	if _, _, err := cache.openAuthority(t.Context(), server.NewId(), hostedSessionTestApiUrl, &localclient.AuthoritySettings{}); !proxyDeviceGone(err) {
 		t.Fatalf("a mint that found no active client: %v, want a gone proxy", err)
 	}
@@ -150,7 +152,7 @@ func TestSocksSignInOfAGoneProxyIsRefusedOnceItsDeviceFoundIt(t *testing.T) {
 			manager.proxyDeviceBuilder = func(proxyId server.Id) (*ProxyDevice, error) {
 				if proxyId == goneId {
 					goneBuilds.Add(1)
-					return nil, session.ErrByJwtInactive
+					return nil, session.ErrClientInactive
 				}
 				return nil, errors.New("synthetic construction failure")
 			}
@@ -203,7 +205,7 @@ func TestWgPeerOfAGoneProxyIsNotBuiltEverySecond(t *testing.T) {
 		err        error
 		buildCount int32
 	}{
-		{session.ErrByJwtInactive, 1},
+		{session.ErrClientInactive, 1},
 		{errors.New("synthetic construction failure"), 29},
 	} {
 		synctest.Test(t, func(t *testing.T) {

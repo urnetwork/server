@@ -138,6 +138,11 @@ func publicKey(byPrivateKey crypto.PrivateKey) crypto.PublicKey {
 // A client is always tied to a user.
 var ErrByJwtInactive = errors.New("Signed token is no longer active.")
 
+// The hosted session mint found no active client with the credential's id. It
+// is also an ErrByJwtInactive, which a credential older than the network's last
+// rotation is too; this one is final, because no client becomes active again.
+var ErrClientInactive = fmt.Errorf("Client is no longer active. %w", ErrByJwtInactive)
+
 // No client has the id: its row was deleted, some time after the client was
 // removed.
 var ErrClientNotFound = errors.New("Client not found.")

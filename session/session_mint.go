@@ -438,7 +438,7 @@ func MintHostedSession(ctx context.Context, credential *ByJwt) (signed string, e
 				// a removed proxy (its own session revoked and cleaned up, or
 				// the client deleted) is a definitive refusal, not a bare
 				// "no rows in result set" (session1118 D F3)
-				return ErrByJwtInactive
+				return ErrClientInactive
 			}
 			return err
 		}

@@ -2,8 +2,6 @@ package proxy
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"sync"
 	"time"
 
@@ -137,12 +135,6 @@ func (self *hostedSessionCache) openAuthority(
 	}
 	localControl, err := self.newAuthority(ctx, signedByJwt, apiUrl(), authoritySettings)
 	if err != nil {
-		if errors.Is(err, session.ErrByJwtInactive) {
-			// the mint has just found the client active, so this is no word on
-			// the proxy: the network's credential changed in between, or the
-			// client was removed, which the next mint tells (proxy_gone.go)
-			return "", nil, fmt.Errorf("hosted session refused after its mint: %s", err)
-		}
 		return "", nil, err
 	}
 	self.remember(clientId, signedByJwt)
