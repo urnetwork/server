@@ -749,7 +749,9 @@ func (self *userHome9) draftOf(letter *userHome9Letter) *sdk.SidecarDraft {
 }
 
 // States the endings a laptop that falls asleep leaves at the transport, there and at the devices it was in touch with:
-// what either was sending the other gets no contract, and a session one of them had begun ends within a minute.
+// what either was sending the other gets no contract, and a session one of them had begun ends within a minute. smtpedge
+// starts again during the sleep, so nobody sends the first part any more of what it was sending the laptop, which wakes
+// to the rest of it and ends that within a minute too.
 func (self *userHome9) expectSleep(t testing.TB, asleep *bwApp, others ...*bwApp) {
 	t.Helper()
 	clientId := func(device *bwApp) string { return regexp.QuoteMeta(device.app.Core().Identity().ClientId.String()) }
@@ -758,6 +760,10 @@ func (self *userHome9) expectSleep(t testing.TB, asleep *bwApp, others ...*bwApp
 		ids = append(ids, clientId(other))
 	}
 	sleeper, rest := clientId(asleep), "("+strings.Join(ids, "|")+")"
+	if err := self.closing.Surprises().Expect("a laptop woke to the middle of what smtpedge had been sending it before it started again",
+		sidecartest.CaseSurpriseError, `\] \[r\]`+sleeper+`<-`+caseRedisId+` s\([0-9a-f-]+\) exit gap timeout expected=0 `, 0, 2); err != nil {
+		t.Fatal(err)
+	}
 	for _, way := range [][2]string{{sleeper, rest}, {rest, sleeper}} {
 		for _, end := range [][2]string{
 			{"a device had something to send across a laptop's sleep",
