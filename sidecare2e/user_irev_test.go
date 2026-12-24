@@ -66,7 +66,8 @@ const (
 )
 
 // IREV-1. A repaired repository and a corrected sheet are each reviewed once,
-// from the request, the change, the files and what the test printed.
+// from the request, the change, the files and what the test printed. A roster
+// is reviewed again when later work changes it, as far as its checks go.
 func TestE2eUserIrev1(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := qualifyUserReview(t, "IREV-1", 2)
@@ -76,6 +77,7 @@ func TestE2eUserIrev1(t *testing.T) {
 		repository.repair(t, ctx)
 		qualification.checkpoint(t, repository.world)
 		repository.remembers(t, ctx)
+		repository.revises(t, ctx)
 		repository.finish(ctx, t, closing)
 		qualification.finish(t)
 	})

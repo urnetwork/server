@@ -380,7 +380,8 @@ func TestE2eUserTmpl14(t *testing.T) {
 			t.Fatalf("a function the linker enters came to %+v", swept)
 		}
 		asks := progApproval(tmplChecksRunner)
-		world.closes(ctx, t, 0, slices.Concat(tmplApproved, tmplApproved, []tmplEntry{asks[0], asks[0]}, asks[1:], asks[1:], asks), map[string]string{"export": "legacyCart", "function": "traceHook", "flag": "legacy-cart", "question": remove})
+		world.unshown("export")
+		world.closes(ctx, t, 0, slices.Concat(tmplApproved, tmplApproved, asks, asks, asks), map[string]string{"export": "legacyCart", "function": "traceHook", "flag": "legacy-cart", "question": remove})
 		qualification.finish(t)
 	})
 }
