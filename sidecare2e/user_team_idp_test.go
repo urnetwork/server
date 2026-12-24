@@ -389,22 +389,36 @@ func (self *userTeamIdp) goneForGood(t testing.TB, ctx context.Context, team *Wo
 	t.Helper()
 	self.issuer.Close()
 	ana := team.Owner
-	switchIn := func() string {
-		status, raw, err := self.world.T3().Api().Call(ctx, http.MethodPost, "/auth/network-switch", ana.PersonalRoot,
-			&controller.NetworkSwitchArgs{NetworkId: team.NetworkId})
+	// Ana's own sign-in: her credential, or what the api refused it with
+	signIn := func() (root string, refusal string) {
+		status, raw, err := self.world.T3().Api().Call(ctx, http.MethodPost, "/auth/login-with-password", "",
+			&model.AuthLoginWithPasswordArgs{UserAuth: ana.Email, Password: "password"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		var result controller.NetworkSwitchResult
-		if status != http.StatusOK || json.Unmarshal(raw, &result) != nil || result.Error != nil {
-			return ""
+		var result model.AuthLoginWithPasswordResult
+		if status != http.StatusOK {
+			return "", fmt.Sprintf("%d %s", status, raw)
 		}
-		return result.ByJwt
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Network == nil || result.Network.ByJwt == nil {
+			return "", string(raw)
+		}
+		return "Bearer " + *result.Network.ByJwt, ""
+	}
+	requireHeld := func(when string) {
+		t.Helper()
+		if root, refusal := signIn(); root != "" || !strings.Contains(refusal, "team_sso_required") {
+			t.Fatalf("%s: Ana's own account was not refused for her team's provider: %s", when, refusal)
+		}
 	}
 	bound := model.GetNetworkMemberOfUser(ctx, team.NetworkId, ana.UserId)
-	if bound == nil || bound.ReauthDeadline == nil || switchIn() != "" {
-		t.Fatal("Ana's team did not hold her to its provider")
+	if bound == nil || bound.ReauthDeadline == nil {
+		t.Fatal("Ana's last sign-in at her provider has no end")
 	}
+	requireHeld("the provider gone")
 	gone := model.NewNetworkIdpGone(model.DefaultNetworkIdpGoneSettings())
 	args := &model.NetworkIdpGoneArgs{NetworkId: team.NetworkId, Domain: userTeamIdpStaffDomain}
 	proof, err := gone.IssueProof(ctx, args)
@@ -413,24 +427,25 @@ func (self *userTeamIdp) goneForGood(t testing.TB, ctx context.Context, team *Wo
 	}
 	defer model.SetNetworkDomainResolver(nil)
 	model.SetNetworkDomainResolver(userTeamIdpTxt{name: proof.TxtName, value: "synthetic-unrelated-record"})
-	if change, err := gone.End(ctx, args); change != nil || !errors.Is(err, model.ErrNetworkIdpGoneNotFound) || switchIn() != "" {
+	if change, err := gone.End(ctx, args); change != nil || !errors.Is(err, model.ErrNetworkIdpGoneNotFound) {
 		t.Fatalf("the operator let the team out with no proof of its domain: %v", err)
 	}
+	requireHeld("no record published")
 	model.SetNetworkDomainResolver(userTeamIdpTxt{name: proof.TxtName, value: proof.TxtValue})
 	change, err := gone.End(ctx, args)
 	if err != nil || !change.EndsSsoRequired || !slices.Equal(change.FreedMemberIds, []server.Id{bound.MemberId}) {
 		t.Fatalf("the proven domain did not let the team out: %+v %v", change, err)
 	}
-	root := switchIn()
+	root, refusal := signIn()
 	if root == "" || model.ResolveNetworkSignIn(ctx, ana.UserId, team.NetworkId, *bound.ReauthDeadline) == nil {
-		t.Fatal("Ana's own account does not take her in to her team")
+		t.Fatalf("Ana's own account does not take her in to her team: %s", refusal)
 	}
-	requireUserTeam2Account(t, ctx, self.world, "Bearer "+root, ana.UserId)
+	requireUserTeam2Account(t, ctx, self.world, root, ana.UserId)
 	if held := model.GetNetworkMemberOfUser(ctx, team.NetworkId, ana.UserId); held == nil || held.Role != bound.Role {
 		t.Fatal("Ana's role changed as she was let in")
 	}
 	var log model.GetNetworkAdminEventsResult
-	userTeamIdpApi(t, ctx, self.world, http.MethodGet, "/network/admin-events", "Bearer "+root, nil, http.StatusOK, &log)
+	userTeamIdpApi(t, ctx, self.world, http.MethodGet, "/network/admin-events", root, nil, http.StatusOK, &log)
 	for _, action := range []string{model.AdminEventActionMemberReauthClear, model.AdminEventActionSsoRequiredRemove} {
 		if !slices.ContainsFunc(log.Events, func(event *model.NetworkAdminEventResult) bool {
 			return event.Action == action && event.ActorKind == model.AdminEventActorSystem
