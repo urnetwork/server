@@ -82,6 +82,7 @@ func TestE2eUserTeam2MovesDeeAndCutsOffEd(t *testing.T) {
 
 		leaver.connect(ctx, t)
 		dee := leaver.admitDee(ctx, t)
+		defer dee.close()
 		qualification.checkpoint(t, world)
 		leaver.moveDee(ctx, t, dee)
 		ed := leaver.startEd(ctx, t)
@@ -92,7 +93,7 @@ func TestE2eUserTeam2MovesDeeAndCutsOffEd(t *testing.T) {
 		closing.expect(&caseNetwork{
 			network: team.T3Network, client: leaver.ana.Follower().Client(), deviceNames: map[sidecar.Id]string{
 				leaver.ana.Sidecar().Identity().SidecarId: "Ana's laptop", phone.app.Core().Identity().SidecarId: "Ana's phone",
-				dee.Devices()[0].Sidecar().Identity().SidecarId: "Dee's laptop", ed.device.Sidecar().Identity().SidecarId: "Ed's laptop",
+				dee.phone.app.Core().Identity().SidecarId: "Dee's phone", ed.device.Sidecar().Identity().SidecarId: "Ed's laptop",
 			},
 			draws: map[string]int64{sidecar.QuotaMeterEvs: 1}, statements: leaver.statements,
 		})
@@ -246,76 +247,84 @@ func (self *userTeam2Leaver) join(ctx context.Context, t testing.TB, person *Wor
 	return member, invite
 }
 
-// 2. Dee waits twice: for Ana's invitation, then with her laptop until Ana has read its number on her phone.
-func (self *userTeam2Leaver) admitDee(ctx context.Context, t testing.TB) *WorldTeamMember {
+// 2. Dee waits twice: for Ana's invitation, then with her phone until Ana has read its number on her own. Ana's yes signs
+// the membership and lets the phone in.
+func (self *userTeam2Leaver) admitDee(ctx context.Context, t testing.TB) *userTeam1AppPerson {
 	t.Helper()
-	person := self.newPerson(ctx, t, "dee")
+	dee := &userTeam1AppPerson{WorldPerson: self.newPerson(ctx, t, "dee"), close: func() {}}
 	// the same email under another subject is nobody the team knows
-	if err := self.oidc.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: "dee-email-alone", Subject: "synthetic-other-subject", Email: person.Email}); err != nil {
+	if err := self.oidc.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: "dee-email-alone", Subject: "synthetic-other-subject", Email: dee.Email}); err != nil {
 		t.Fatal(err)
 	}
 	if alone := self.oidc.signIn(t, ctx, "dee-email-alone", ""); alone.Error == nil || alone.Error.Message != model.ErrNetworkSsoLinkRequired.Error() || alone.Linked || alone.ByJwt != "" {
 		t.Errorf("an email alone signed in: %v", alone.Error)
 	}
-	member, invite := self.join(ctx, t, person)
-	devices, err := self.team.EnrollMemberDevices(ctx, member, 1, "dee")
-	if err != nil {
-		t.Fatal(err)
-	}
-	laptop := devices[0]
-	// her laptop opens the invitation, which names the team's log
-	if err := laptop.Sidecar().TrustFirstUse(invite.invite.Fragment().GenesisSha256); err != nil {
-		t.Fatal(err)
-	}
-	identity := laptop.Sidecar().Identity()
-	// the team lets each member admit their own devices, so Ana's phone lists another member's only when its request
-	// is handed to it, as an Owner does who lets one in for them
-	if _, err := self.phone.Core().OpenAdmission(&sidecar.SidecarAdmissionRequest{SidecarId: identity.SidecarId, MemberId: member.MemberId, IdentityPublicKey: identity.IdentityPublicKey}); err != nil {
-		t.Fatalf("the request of Dee's laptop at Ana's phone: %v", err)
-	}
-	number := awaitUserTeam3Device(ctx, t, self.phone, identity.SidecarId)
-	if shown, err := laptop.Sidecar().SafetyNumber(); err != nil || shown != number {
-		t.Fatalf("Dee's laptop shows %q, %v, and Ana's phone %q", shown, err, number)
-	} else {
-		self.closing.Screens().Showed("dee's laptop", "its number", shown)
-		self.closing.Screens().Says("dee's laptop", "its number", number)
-	}
-	if laptop.Sidecar().Admitted() {
-		t.Fatal("Dee's laptop was in before Ana answered")
-	}
-	self.person.approve(ctx, t, "ana's phone", self.phone, &casePersonCard{Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number}})
-	self.signed("sidecar_admit by Ana's phone")
-	if err := self.team.Follow(ctx, devices); err != nil {
-		t.Fatal(err)
-	}
-	func() {
-		member.stateLock.Lock()
-		defer member.stateLock.Unlock()
-		member.devices = append(member.devices, laptop)
+	self.oidc.assertPending(t, ctx, self.team, self.ana, dee.WorldPerson)
+	waiting := model.GetNetworkMemberOfUser(ctx, self.team.NetworkId, dee.UserId)
+
+	// Ana answers with an invitation to the email the provider vouched for, whose half after the # reaches no server
+	invite := askUserTeam1Invite(t, self.phone, dee.WorldPerson, "member", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+	bearer, secret, _ := strings.Cut(invite.Link, "#")
+	self.closing.Plant(self.closing.currentCapture(), "the invitation's half after the #", secret)
+	self.closing.Screens().Showed("dee's phone", "the invitation", invite.Link)
+	self.closing.Screens().Says("dee's phone", "the invitation", bearer)
+	keys := func() *s12SdkKeyStore {
+		phone, closePhone := signInUserTeam1Phone(ctx, t, self.world, dee.PersonalRoot)
+		defer closePhone()
+		accepted := acceptUserTeam1Link(t, phone.app, invite.Link)
+		if !accepted.Ok || accepted.NetworkId != self.team.NetworkId || !accepted.InviteKept {
+			t.Fatalf("Dee accepts: ok %t, %s, kept %t", accepted.Ok, accepted.Message, accepted.InviteKept)
+		}
+		if waiting == nil || accepted.MemberId != waiting.MemberId {
+			t.Fatal("Dee was let in as another membership than the one that waited")
+		}
+		dee.member = &WorldTeamMember{WorldPerson: dee.WorldPerson, MemberId: sidecar.Id(accepted.MemberId), Role: invite.Role}
+		return phone.keyStore
 	}()
+	// the team takes no sign-in but its provider's, and her app joins on that one by the link it kept
+	active := self.oidc.signIn(t, ctx, dee.Name, "")
+	self.oidc.assertCredential(t, ctx, self.team, dee.member, active)
+	dee.member.Root = "Bearer " + active.ByJwt
+	dee.phone, dee.close = openUserTeam1TeamPhone(ctx, t, self.world, active.ByJwt, keys)
+	if userTeam1KeepsLink(keys, invite.Link) {
+		t.Error("Dee's phone keeps the link it joined by")
+	}
+	number := awaitUserTeam1Number(ctx, t, dee.phone.app, "Dee's phone")
+	self.closing.Screens().Showed("dee's phone", "its number", number)
+	self.closing.Screens().Says("dee's phone", "its number", number)
+	self.person.approve(ctx, t, "ana's phone", self.phone, &casePersonCard{
+		Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number, `"joins_as":"member"`},
+	})
+	self.signed("member_admit by Ana's phone")
+	self.signed("sidecar_admit by Ana's phone")
+	dee.config = userTeam1PhoneConfig(ctx, t, dee)
+	requireUserTeam1Joined(ctx, t, self.team, dee, invite)
+	if err := self.team.Sync(ctx, dee.config.Pin().GetVersion()); err != nil {
+		t.Fatalf("the team's laptops follow Dee's admission: %v", err)
+	}
 
 	// the team's provider lets her into this team and into nothing else of hers
 	switched := &controller.NetworkSwitchResult{}
-	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/auth/network-switch", person.PersonalRoot,
+	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/auth/network-switch", dee.PersonalRoot,
 		&controller.NetworkSwitchArgs{NetworkId: self.team.NetworkId}, http.StatusOK, switched)
 	if switched.ByJwt != "" || switched.Error == nil || switched.Error.Message != model.ErrNetworkSsoRequired.Error() {
 		t.Error("Dee's own password opened a team that requires its provider")
 	}
 	back := &controller.NetworkSwitchResult{}
-	status, answer, err := self.world.T3().Api().Call(ctx, http.MethodPost, "/auth/network-switch", member.Root, &controller.NetworkSwitchArgs{NetworkId: person.PersonalNetworkId})
+	status, answer, err := self.world.T3().Api().Call(ctx, http.MethodPost, "/auth/network-switch", dee.member.Root, &controller.NetworkSwitchArgs{NetworkId: dee.PersonalNetworkId})
 	if err != nil || status != http.StatusOK || json.Unmarshal(answer, back) != nil || back.ByJwt != "" || back.Error == nil {
 		t.Errorf("the team's provider opened Dee's own network: %d, %v", status, err)
 	}
-	return member
+	return dee
 }
 
 // The directory moves Dee from one group to the other. Nothing of hers changes until an admin signs the role.
-func (self *userTeam2Leaver) moveDee(ctx context.Context, t testing.TB, dee *WorldTeamMember) {
+func (self *userTeam2Leaver) moveDee(ctx context.Context, t testing.TB, dee *userTeam1AppPerson) {
 	t.Helper()
-	if err := self.scim.AddMembers(ctx, self.staff.Id, dee.MemberId.String()); err != nil {
+	if err := self.scim.AddMembers(ctx, self.staff.Id, dee.member.MemberId.String()); err != nil {
 		t.Fatalf("the directory puts Dee in %s: %v", self.staff.DisplayName, err)
 	}
-	if err := self.scim.MoveMember(ctx, dee.MemberId.String(), self.staff.Id, self.auditors.Id); err != nil {
+	if err := self.scim.MoveMember(ctx, dee.member.MemberId.String(), self.staff.Id, self.auditors.Id); err != nil {
 		t.Fatalf("the directory moves Dee to %s: %v", self.auditors.DisplayName, err)
 	}
 	answer, err := self.phone.Team().ScimChanges(`{}`)
@@ -333,18 +342,31 @@ func (self *userTeam2Leaver) moveDee(ctx context.Context, t testing.TB, dee *Wor
 	if held := model.GetNetworkMemberOfUser(ctx, self.team.NetworkId, dee.UserId); held == nil || held.Role != model.NetworkMemberRoleMember {
 		t.Error("the directory changed Dee's role by itself")
 	}
-	dee.Role = bridge.MemberRole_MEMBER_ROLE_AUDITOR
-	pin, err := self.team.AdmitMember(ctx, self.ana, dee)
-	if err != nil {
-		t.Fatalf("Ana signs Dee's new role: %v", err)
+	// Ana gives her the group's role on the same phone, once she has read there what that does
+	planned, shown := askUserTeam1Role(t, self.phone.Team().PlanChangeRole, dee.member.MemberId, "auditor")
+	if plan := planned.Plan; !planned.Ok || plan == nil || plan.Role != "member" || plan.NewRole != "auditor" || plan.AdminSet || plan.Signatures != 1 {
+		t.Fatalf("Ana reads what making Dee an auditor does: %s", shown)
 	}
-	self.signed("member_admit by Ana's laptop")
-	if err := self.team.AwaitServerRole(ctx, dee, model.NetworkMemberRoleAuditor); err != nil {
+	self.closing.Screens().Showed("ana's phone", "the role change", shown)
+	self.closing.Screens().Says("ana's phone", "the role change", `"new_role":"auditor"`)
+	changed, text := askUserTeam1Role(t, self.phone.Team().ChangeRole, dee.member.MemberId, "auditor")
+	if !changed.Ok || changed.Change == nil || changed.Change.EntryVersion == 0 || changed.Change.ProposalId != "" || changed.Change.Pending {
+		t.Fatalf("Ana makes Dee an auditor: %s", text)
+	}
+	dee.member.Role = bridge.MemberRole_MEMBER_ROLE_AUDITOR
+	self.signed("member_admit by Ana's phone")
+	if err := self.team.Sync(ctx, changed.Change.EntryVersion); err != nil {
+		t.Fatalf("the team's laptops follow Dee's new role: %v", err)
+	}
+	if err := self.team.AwaitServerRole(ctx, dee.member, model.NetworkMemberRoleAuditor); err != nil {
 		t.Error(err)
 	}
-	state := dee.Devices()[0].Follower().VerifiedState()
-	if !state.OnChain(pin) || state.Member(dee.MemberId).GetRole() != bridge.MemberRole_MEMBER_ROLE_AUDITOR {
-		t.Error("Dee's own laptop does not read her new role")
+	state, err := dee.config.WaitFor(ctx, changed.Change.EntryVersion)
+	if err != nil {
+		t.Fatalf("Dee's phone follows her new role: %v", err)
+	}
+	if state.Member(dee.member.MemberId).GetRole() != bridge.MemberRole_MEMBER_ROLE_AUDITOR {
+		t.Error("Dee's own phone does not read her new role")
 	}
 }
 
@@ -430,7 +452,7 @@ func (self *userTeam2Ed) read(ctx context.Context) (string, error) {
 
 // The directory deletes Ed. The server refuses him from that answer on; the signature Ana's laptop makes by itself
 // follows, ends what he had open and tells his laptop.
-func (self *userTeam2Leaver) deleteEd(ctx context.Context, t testing.TB, dee *WorldTeamMember, ed *userTeam2Ed) {
+func (self *userTeam2Leaver) deleteEd(ctx context.Context, t testing.TB, dee *userTeam1AppPerson, ed *userTeam2Ed) {
 	t.Helper()
 	identity := ed.device.Sidecar().Identity()
 	self.team.Retire(ed.device)
@@ -464,8 +486,8 @@ func (self *userTeam2Leaver) deleteEd(ctx context.Context, t testing.TB, dee *Wo
 	if err := self.team.Sync(ctx, log.Pin().GetVersion()); err != nil {
 		t.Fatal(err)
 	}
-	if state := dee.Devices()[0].Follower().VerifiedState(); state.Member(ed.member.MemberId) != nil || state.SidecarRow(identity.SidecarId).GetRevokedAt() == 0 {
-		t.Error("Dee's laptop still counts Ed's laptop in the team")
+	if state, err := dee.config.WaitFor(ctx, log.Pin().GetVersion()); err != nil || state.Member(ed.member.MemberId) != nil || state.SidecarRow(identity.SidecarId).GetRevokedAt() == 0 {
+		t.Errorf("Dee's phone still counts Ed's laptop in the team: %v", err)
 	}
 
 	// his open stream ends for Ana, whose laptop reads a peer's standing again each PingTimeout while streams run (§6.7).
