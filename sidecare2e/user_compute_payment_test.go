@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 package sidecare2e
 
@@ -35,6 +35,7 @@ const (
 // enough to reach in one call. The durable ledger applies all three lines.
 func TestE2eUserPay4(t *testing.T) {
 	stock := readUserPay4Stock(t)
+	closing := newPayBudgetClose(t, "PAY-4")
 	if stock != nil {
 		requireUserSdkFixture(t)
 	}
@@ -59,6 +60,7 @@ func TestE2eUserPay4(t *testing.T) {
 		if err != nil {
 			t.Fatalf("isolated PAY-4 test: %v\n%s", err, output)
 		}
+		reportCaseCloseChild(t, output)
 		stock.report(t, output)
 		return
 	}
@@ -223,6 +225,9 @@ func TestE2eUserPay4(t *testing.T) {
 		point.charges = 2
 		stock.recover(ctx, t, ledger, approval, approvalId, userPay4DirectOverruns, point)
 		stock.finish(t, ledger)
+		closing.finishPayWallet(ctx, t, laptop.network, directFixtureFunding, map[computemodel.ComputeChargeKind]int64{
+			computemodel.ComputeChargeKindInference: 2 * userPay4ChargeNanoUsd,
+		})
 	})
 }
 

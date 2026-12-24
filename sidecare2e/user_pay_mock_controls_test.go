@@ -19,9 +19,11 @@ import (
 // TestE2eUserPay2MockRefund covers one ordinary private checkout and its refund.
 func TestE2eUserPay2MockRefund(t *testing.T) {
 	run := readUserPayRun(t, "PAY-2", 1)
+	closing := newPayStripeClose(t, "PAY-2")
 	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		buyer := world.buyer(ctx, "pay2-mock-refund")
+		note := closing.tierNote(ctx, t, buyer)
 		client := world.client(buyer.Owner())
 		computeledger.RegisterComputeSpendableService("pay2-mock-refund", computeLedgerStripeBuyer{networkId: sidecar.Id(buyer.NetworkId)})
 		const credits = 10
@@ -55,6 +57,10 @@ func TestE2eUserPay2MockRefund(t *testing.T) {
 			t.Fatalf("refund replay changed the wallet: first refund %+v, replay %+v, %v", refunded, after, err)
 		}
 		t.Log("private checkout and authorized refund settled once through replay")
+		wallet := paySoloWallet(buyer, note, amount, amount, nil)
+		wallet.says = []string{"state      " + string(sidecar.ComputeAccountStateSuspended)}
+		closing.expectWallets(ctx, t, wallet)
+		closing.finish(ctx, t)
 	})
 	run.qualify(t, childOutput, ranChild)
 }
@@ -62,9 +68,11 @@ func TestE2eUserPay2MockRefund(t *testing.T) {
 // Only settled spend triggers a metered block.
 func TestE2eUserPay3MockTopup(t *testing.T) {
 	run := readUserPayRun(t, "PAY-3", 1)
+	closing := newPayStripeClose(t, "PAY-3")
 	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		buyer := world.buyer(ctx, "pay3-mock-topup")
+		note := closing.tierNote(ctx, t, buyer)
 		device := buyer.Owner()
 		client := world.client(device)
 		networkId := sidecar.Id(buyer.NetworkId)
@@ -138,6 +146,10 @@ func TestE2eUserPay3MockTopup(t *testing.T) {
 		}
 		world.checkCharge(initialIntent, credits*credit, 0)
 		t.Log("settled spend added one metered block after setup replay")
+		wallet := paySoloWallet(buyer, note, credits*credit+pay3Block, 0, map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: spend})
+		wallet.says = []string{"state      " + string(sidecar.ComputeAccountStateActive)}
+		closing.expectWallets(ctx, t, wallet)
+		closing.finish(ctx, t)
 	})
 	run.qualify(t, childOutput, ranChild)
 }

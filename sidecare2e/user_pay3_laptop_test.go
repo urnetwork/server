@@ -28,6 +28,7 @@ import (
 // answering on the local model.
 func TestE2eUserPay3Laptop(t *testing.T) {
 	run := readUserPayRun(t, "PAY-3", 3)
+	closing := newPayStripeClose(t, "PAY-3")
 	binary, clientSettings, domain := userPayNativeHosts(t, "PAY-3's laptop")
 	processor := sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Second))
 	var model *computetest.ScriptedModel
@@ -102,6 +103,19 @@ func TestE2eUserPay3Laptop(t *testing.T) {
 		world.purchase(ctx, laptop.dana, &sidecar.ComputeCheckoutArgs{Credits: 10})
 		laptop.shows(ctx, sidecar.ComputeAccountStateLow, "suspended", 3)
 		checkUserPayPrivacy(t, world.World, nil, "Can we still use paid models?", "Not until you add credits.")
+		closing.plantPayWords("Can we still use paid models?", "Not until you add credits.")
+		note := closing.tierNote(ctx, t, buyer)
+		closing.expectWallets(ctx, t, &payWallet{
+			network: buyer, credited: 20*computeLedgerCredit + 3*pay3Block,
+			kindSpent: map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: 10*computeLedgerCredit + 3*pay3Block},
+			files:     []*caseRepoFile{note},
+			// her second computer, and the laptop with the stock ur
+			statements: []string{"sidecar_admit", "sidecar_admit", "repo_create", "repo_grant"},
+			others:     map[sidecar.Id]string{doors.deviceId(): "terminal"},
+			says:       []string{"state      " + string(sidecar.ComputeAccountStateLow)},
+			status:     func(ctx context.Context) (string, error) { return doors.compute(ctx, "status"), nil },
+		})
+		closing.finish(ctx, t)
 	})
 	run.qualify(t, childOutput, ranChild)
 }

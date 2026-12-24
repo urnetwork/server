@@ -22,10 +22,6 @@ import (
 
 // The daily limit is Pro's one recipient, or with upgrade Community's one, which upgrade then lifts to Pro's two by
 // buying the plan of the network name.
-func runUserMailDailyQuota(t *testing.T, upgrade func(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, name string)) {
-	runUserMailDailyQuotaWith(t, nil, upgrade, nil)
-}
-
 // runUserMailDailyQuota held to closing, with a step of the case's own once the day's limit is reached. Nil has none of
 // either.
 func runUserMailDailyQuotaWith(t *testing.T, closing *caseClose, upgrade func(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, name string),
@@ -338,6 +334,9 @@ func runUserMailDailyQuotaWith(t *testing.T, closing *caseClose, upgrade func(ct
 							closing.Screens().Showed("Dana's laptop", "the message that waits", sentCopy.Read.Text)
 							closing.Screens().Says("Dana's laptop", "the message that waits", "Please send a copy of the rehearsal booking.")
 							closing.Effects().Did(userMail4TakenEffect, userMailTakenKey("Rehearsal booking receipt", shop.Domain()))
+							if upgrade != nil {
+								closing.Effects().Did(userMail4TakenEffect, userMailTakenKey("Third rehearsal booking receipt", shop.Domain()))
+							}
 							closing.Effects().Read(userMail4TakenEffect, userMailTaken(mx))
 							expectUserMailSent(closing, network.T3Network, mx)
 							closing.leaveOut("the case reads each request and decision from the record as it is made", sidecartest.CaseCheckRecord)
