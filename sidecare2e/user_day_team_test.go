@@ -344,17 +344,19 @@ func makeUserDayTeamVault(ctx context.Context, t testing.TB, device *sidecart3.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo, err := evs.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
-		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true,
-	})
+	vaultId, err := createDeviceMemberVault(ctx, device.Sidecar(), memberId)
 	if err != nil {
 		t.Fatalf("create %s's private vault: %v", device.Name, err)
 	}
+	if _, err := worldKeysAwaitGeneration(ctx, device, vaultId, 1, defaultWorldKeysSettings()); err != nil {
+		t.Fatalf("wait for the key of %s's private vault: %v", device.Name, err)
+	}
+	repo := evs.Repo(vaultId)
 	const private = "Private fixture work notes."
 	if _, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: userDayTeamPrivatePath, Content: strings.NewReader(private), Size: int64(len(private))}); err != nil {
 		t.Fatalf("write %s's private vault witness: %v", device.Name, err)
 	}
-	return repo.RepoId()
+	return vaultId
 }
 
 const userDayTeamPrivatePath = "private/week.txt"

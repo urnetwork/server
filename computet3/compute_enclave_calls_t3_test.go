@@ -160,3 +160,53 @@ func TestComputeEnclaveCapCountsWhatStandsBesideIt(t *testing.T) {
 		}
 	})
 }
+
+// §6.7, §9.7: whose a charge is outlives its operation's row, which booking deletes within seconds of the call, so an
+// enclave's dispute of its own call is known as its own before the booking and after it, and nobody else's ever is.
+func TestComputeEnclaveOwnsItsBookedCharge(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		direct := newComputeT3Direct(t3)
+		direct.fund(computeT3Usd(100))
+		ledger := computeservice.NewComputeDirectLedger(t3.env, direct.settings)
+		enclave, laptop := server.NewId(), server.NewId()
+		call := func(sidecarId server.Id) server.Id {
+			t.Helper()
+			memberId := sidecar.Id(direct.memberId)
+			answer, err := ledger.Hold(t3.ctx, &computeservice.ComputeDirectHoldRequest{
+				NetworkId: sidecar.Id(direct.networkId), RequestId: sidecar.NewId(), SidecarId: sidecar.Id(sidecarId), MemberId: &memberId,
+				Tagged: sidecarId == enclave, CatalogId: direct.catalogId, CatalogVersion: 3,
+				Provider: computeservice.ComputeProviderCode(direct.providerId), PriceRead: 1764000000000,
+				HoldNanoUsd: computeT3Usd(1), CostliestNanoUsd: computeT3Usd(1),
+			})
+			if err != nil || !answer.Admitted {
+				t.Fatalf("the hold: %+v, %v", answer, err)
+			}
+			return server.Id(answer.OpKey)
+		}
+		require := func(label string, networkId server.Id, chargeId server.Id, want bool) {
+			t.Helper()
+			own, err := ledger.ChargedTo(t3.ctx, sidecar.Id(networkId), sidecar.Id(chargeId), sidecar.Id(enclave))
+			if err != nil || own != want {
+				t.Errorf("%s: the enclave's own %t, %v, want %t", label, own, err, want)
+			}
+		}
+		own, laptops := call(enclave), call(laptop)
+		for _, opKey := range []server.Id{own, laptops} {
+			direct.settleDirect(opKey, computeT3DirectReceipt{servedModelId: "glm-5.2", chargeNanoUsd: computeT3Usd(1)})
+		}
+		require("its charge before the booking", direct.networkId, own, true)
+		require("the laptop's charge before the booking", direct.networkId, laptops, false)
+
+		if booked := direct.book(); booked.BookedCount != 2 {
+			t.Fatalf("the booking: %+v", booked)
+		}
+		if direct.op(own) != nil || direct.op(laptops) != nil {
+			t.Fatal("a booked call's row stands")
+		}
+		require("its booked charge", direct.networkId, own, true)
+		require("the laptop's booked charge", direct.networkId, laptops, false)
+		require("its booked charge, named by another network", server.NewId(), own, false)
+		require("a charge nobody made", direct.networkId, server.NewId(), false)
+	})
+}

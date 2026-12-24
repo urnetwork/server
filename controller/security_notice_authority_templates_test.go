@@ -91,6 +91,8 @@ func TestSecurityNetworkAuthorityNoticeSaysTheSignInRuleChanged(t *testing.T) {
 	for action, want := range map[string]string{
 		model.SecurityNetworkAuthoritySsoRequired: "The network now takes only its sign-in provider's sign-ins",
 		model.SecurityNetworkAuthoritySsoOptional: "The network no longer takes only its sign-in provider's sign-ins",
+		model.SecurityNetworkAuthoritySsoDomainFailing: "The DNS record that verifies the network's domain is missing. Unless it is put back within days, " +
+			"the domain is dropped and the network no longer takes only its sign-in provider's sign-ins",
 	} {
 		notice := &SecurityNetworkAuthorityChangedTemplate{}
 		notice.Changes = []*model.SecurityNetworkAuthorityChange{

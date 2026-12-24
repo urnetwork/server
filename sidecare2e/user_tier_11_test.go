@@ -273,7 +273,7 @@ func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tier
 	if err != nil || window == nil || window.RunningFrom.IsZero() || window.RunningUntil.IsZero() {
 		t.Fatalf("the mail enclave's committed window: %+v, %v", window, err)
 	}
-	// each interval's price rounds up (D-BAL-4), and only the one it started in is no whole amount
+	// a month's price and running time are rounded alike
 	ran, err := computeledger.ComputeEnclaveReserveAmount(tier11Hour, window.RunningFrom, window.RunningUntil)
 	if err != nil {
 		t.Fatal(err)
