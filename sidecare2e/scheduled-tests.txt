@@ -124,9 +124,15 @@ user stack store sidecare2e TestE2eUserFind2 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserFind2Lies tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserFind2Lies tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserFind3 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserFind3Flags tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserFind3SparseWorktree tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserFind3Tools tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserFind4 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserFind4 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserFind4Away tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserFind4Away tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserFind4Unindexed tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserFind4Unindexed tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore1
 user stack hosted sidecare2e TestE2eUserStore1Native tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore1OtherHead tags=sidecar_native_s5
