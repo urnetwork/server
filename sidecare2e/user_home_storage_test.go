@@ -32,7 +32,7 @@ import (
 
 // Reopens an actual capped filesystem store, checks committed bytes at and below the cap,
 // and writes again after the fixture frees space on that filesystem.
-func TestE2eUserHome5LocalBlobCap(t *testing.T) {
+func TestLocalBlobStoreCapKeepsCommittedFiles(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()
 	source := filepath.Join(t.TempDir(), "object")
@@ -101,7 +101,7 @@ func TestE2eUserHome5LocalBlobCap(t *testing.T) {
 
 // A second EVS client verifies the last acknowledged bytes during simulated disk exhaustion and
 // after the service restarts. Recovery publishes one new ref version and keeps the old file version.
-func TestE2eUserHome5EvsDiskFull(t *testing.T) {
+func TestE2eEvsDiskFullKeepsAcknowledgedWrites(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.NetworkCount = 0

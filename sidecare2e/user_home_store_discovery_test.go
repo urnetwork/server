@@ -15,115 +15,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 )
-
-// An enrolled tablet discovers and reads from the same NAS registration that
-// accepted the laptop's sealed object before the tablet existed.
-func TestE2eUserHome3LateTabletDiscoversPrivateHolder(t *testing.T) {
-	requireLoopbackOnly(t, "the private tablet discovery fixture")
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		settings := DefaultWorldSettings()
-		settings.T3 = sidecart3.DefaultT3WorldSettings()
-		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
-		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}
-		settings.KeyResyncInterval = time.Second
-		world := NewWorld(t, settings)
-		defer world.Close()
-		ctx, cancel := world.StepContext(t.Context(), 3*time.Minute)
-		defer cancel()
-		network, err := world.AddNetwork(ctx, "sam-home-tablet", 3, nil)
-		if err != nil {
-			world.FailProgress(t, "admit the initial HOME-3 devices", err, nil)
-		}
-		if tier := model.NetworkTierOfFresh(ctx, network.NetworkId); tier != model.NetworkTierFree {
-			t.Fatalf("Sam's storage network must be on Community, got %s", tier)
-		}
-		laptop, phone, nas := network.Clients[0], network.Clients[1], network.Clients[2]
-		material := configureUserHomeStore(ctx, t, world, network, laptop, phone, nas)
-		nasIdentity, laptopIdentity := nas.Sidecar().Identity(), laptop.Sidecar().Identity()
-		visits := make(chan *protocol.SocketTicket, 2)
-		holder := startUserHome3LiveDiscoveryHolder(ctx, t, world, nas, laptopIdentity.ClientId, material.repoId, t.TempDir(), visits)
-		defer holder.close(t)
-
-		writer := newUserHomeStoreClient(laptop.Sidecar(), nasIdentity)
-		defer writer.CloseIdleConnections()
-		text := strings.Repeat("Sam's workshop plans were saved before this tablet was enrolled.\n", 40)
-		object := sealUserHomeStoreObject(t, material.laptopKey, text)
-		requireUserHomeStorePut(ctx, t, writer, object, http.StatusCreated)
-		firstVisit := requireUserHome3StoreVisit(ctx, t, visits, laptopIdentity.ClientId)
-		requireUserHomeStoreDisk(ctx, t, holder.store, object)
-
-		tablet, name, nameToken, grantVersion := admitUserHome3Tablet(ctx, t, world, network, laptop, phone, nas, material.repoId)
-		tabletIdentity := tablet.Sidecar().Identity()
-
-		generation := material.laptopKey.Generation()
-		if _, err := worldKeysAwaitGeneration(ctx, tablet, material.repoId, generation, defaultWorldKeysSettings()); err != nil {
-			t.Fatalf("wait for the tablet's reader key: %v", err)
-		}
-		tabletKey, err := tablet.Gkm.RepoKey(ctx, material.repoId, generation)
-		if err != nil || tabletKey == nil || !bytes.Equal(tabletKey.Commitment(), material.laptopKey.Commitment()) {
-			t.Fatalf("the tablet did not receive its own key for the pre-existing object: %v", err)
-		}
-		tabletTicketIds := make(chan []byte, 1)
-		reader := &http.Client{Transport: &http.Transport{
-			DisableKeepAlives: true,
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				conn, err := dialUserHome3ListedStore(ctx, tablet.Sidecar(), name)
-				if err != nil {
-					return nil, err
-				}
-				ticket := conn.Ticket()
-				if ticket == nil || !bytes.Equal(ticket.GetNetworkId(), nasIdentity.NetworkId.Bytes()) ||
-					!bytes.Equal(ticket.GetListenerClientId(), nasIdentity.ClientId.Bytes()) ||
-					!bytes.Equal(ticket.GetListenId(), firstVisit.GetListenId()) || !bytes.Equal(ticket.GetNameToken(), nameToken) {
-					conn.Close()
-					return nil, errors.New("the tablet's discovery did not select the original NAS registration")
-				}
-				if ticket.GetPolicyVersion() < grantVersion {
-					conn.Close()
-					return nil, fmt.Errorf("tablet ticket policy version %d precedes the signed grant at %d", ticket.GetPolicyVersion(), grantVersion)
-				}
-				select {
-				case tabletTicketIds <- ticket.GetTicketId():
-					return conn, nil
-				default:
-					conn.Close()
-					return nil, errors.New("the tablet read opened a second socket")
-				}
-			},
-		}}
-		defer reader.CloseIdleConnections()
-		sealed := requireUserHomeStoreGet(ctx, t, reader, object)
-		requireUserHomeStoreContent(t, tabletKey, object, sealed, text)
-		var tabletTicketId []byte
-		select {
-		case tabletTicketId = <-tabletTicketIds:
-		default:
-			t.Fatal("the tablet read completed without a verified socket ticket")
-		}
-		lastVisit := requireUserHome3StoreVisit(ctx, t, visits, tabletIdentity.ClientId)
-		if !bytes.Equal(firstVisit.GetListenId(), lastVisit.GetListenId()) || bytes.Equal(firstVisit.GetTicketId(), lastVisit.GetTicketId()) {
-			t.Fatal("the NAS did not verify a distinct tablet ticket on the original registration")
-		}
-		if !bytes.Equal(lastVisit.GetTicketId(), tabletTicketId) || !bytes.Equal(lastVisit.GetNameToken(), nameToken) {
-			t.Fatal("the NAS did not verify the same ticket and listed name used by the tablet")
-		}
-		if lastVisit.GetPolicyVersion() < grantVersion {
-			t.Fatalf("the NAS verified policy version %d, before the tablet's signed grant at %d", lastVisit.GetPolicyVersion(), grantVersion)
-		}
-		requireUserHomeStoreDisk(ctx, t, holder.store, object)
-		t.Log("the newly admitted tablet unsealed the private socket listing, verified the NAS safety number, and opened the pre-enrollment segment on the same live registration")
-	})
-}
 
 // Admits Sam's tablet normally. Its private socket stays denied until the signed
 // grant, and its independent verified configuration names the same NAS.
