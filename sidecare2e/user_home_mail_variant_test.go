@@ -488,6 +488,16 @@ func (self *userHome9) openRosa(t testing.TB) {
 		t.Fatalf("Rosa has no address: %+v", alias)
 	}
 	rosa.address = alias.Address
+	// it only sends, so it provides Service only while it dials smtpedge, as MAILDNS-8's laptop does
+	client := laptop.Sidecar().Identity().ClientId.String()
+	for _, end := range []string{
+		`exit contract verification failed \(Service\)$`,
+		`ack could not register contracts = Contract verification failed\.$`,
+		`exit could not receive ack = Contract verification failed\.$`,
+	} {
+		check(self.closing.Surprises().Expect("Rosa's laptop refuses the contract of what smtpedge sends it while it dials nothing",
+			sidecartest.CaseSurpriseError, `\[r\]`+client+`<-`+caseRedisId+` s\([0-9a-f-]+\) `+end, 0, 4))
+	}
 	check(self.World.AwaitSockets(ctx, laptop, nil))
 	self.rosa = rosa
 }
