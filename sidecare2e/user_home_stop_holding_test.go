@@ -4,6 +4,8 @@ package sidecare2e
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os/exec"
 	"strings"
 	"testing"
@@ -57,8 +59,8 @@ func askHome4StopHolding(ctx context.Context, t testing.TB, native *userVariantN
 // got it home as her plan ended. `ur indexer rm --store` signs and moves nothing. Naming the laptop again gives it up.
 // `ur storage migrate` says what moves, what each other device keeps and loses and what stays readable, and does it,
 // the NAS killed on the way. Everything stored so far then opens on the NAS alone, and each other device, one that was
-// away included, stands on storage of its own that it writes, with the files of its folders where they were, until the
-// ordinary pairing brings two of them together again.
+// away included, stands on storage of its own that it writes, with the files of its folders where they were and the
+// change it could not send, until the ordinary pairing brings two of them together again.
 func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-4", userVariantStore, userVariantHosted)
 	git, err := exec.LookPath("git")
@@ -88,10 +90,12 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 		}
 		write("Start the notes")
+		const fromTheTrain = "from the train.txt"
+		waiting, photosName := privacy.Capture.CanaryText("saved on the train"), privacy.Capture.CanaryText("the photos' name")
 		var photos *home3Store
 		var photosFiles map[string]string
 		if !hosted {
-			photos, photosFiles = makeHome4Repo(ctx, t, world, run, privacy, privacy.Capture.CanaryText("the photos' name"), "photos on the phone", 2, home4FileByteCount)
+			photos, photosFiles = makeHome4Repo(ctx, t, world, run, privacy, photosName, "photos on the phone", 2, home4FileByteCount)
 		}
 		uses := func(native *userVariantNative, holder *userVariantNative) {
 			t.Helper()
@@ -160,6 +164,15 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			})
 			uses(nas, laptop)
 			askHome4StopHolding(ctx, t, nas)
+			// the phone is out of reach as the storage goes back, with a change it could not send
+			world.Ingress.SetOffline(userVariantPhone, true)
+			awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone to learn that the laptop is out of reach", func(ctx context.Context) (bool, error) {
+				_, err := photos.repo(photos.core()).ReadHead(ctx, &sidecar.EvsReadArgs{Path: fromTheTrain, Fresh: true, NoWait: true}, io.Discard)
+				return errors.Is(err, sidecar.ErrEvsHolderOffline), nil
+			})
+			if status := photos.save(ctx, t, fromTheTrain, waiting); status != "queued" {
+				t.Fatalf("a change the phone could not send is %q", status)
+			}
 		} else {
 			// the laptop is away as the storage goes back, and learns of it later
 			laptop.Stop()
@@ -242,6 +255,7 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		if !hosted {
 			photos.awaitExport(ctx, t, nas, photosFiles)
 			phone := world.Phone.app
+			world.Ingress.SetOffline(userVariantPhone, false)
 			awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone to go on with storage of its own", func(ctx context.Context) (bool, error) {
 				status := homeStorageStatus(ctx, t, phone)
 				return status.Mode == string(sidecar.StorageModeIsland) && status.HolderId != nil &&
@@ -258,6 +272,23 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			shot := privacy.Capture.CanaryText("the phone's own shot")
 			shots.save(ctx, t, "shot.txt", shot)
 			shots.awaitOpen(ctx, t, phone, "shot.txt", shot)
+			// what it held waiting is there too, in a repo of that name
+			awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone's own repo of what it held waiting", func(ctx context.Context) (bool, error) {
+				names, _ := phone.Core().RepoNames()
+				for id, name := range names {
+					if name != photosName || id.String() == photos.repoId.String() {
+						continue
+					}
+					repoId, err := sdk.ParseId(id.String())
+					if err != nil {
+						return false, err
+					}
+					kept := &home3Store{world: world, run: run, laptop: laptop, repoId: repoId}
+					file := kept.open(ctx, t, phone, fromTheTrain)
+					return file.Ok && string(file.Data) == waiting, nil
+				}
+				return false, nil
+			})
 			// unpaired until both sides say so, as any two of her devices
 			pairUserHome(ctx, t, nas, world.Phone)
 		}
