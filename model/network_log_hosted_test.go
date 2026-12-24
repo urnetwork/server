@@ -272,6 +272,10 @@ func TestRuleForNewNetworksLeavesEveryHeldLogWithApi(t *testing.T) {
 			networkId := server.NewId()
 			Testing_CreateNetwork(ctx, networkId, "log-stays-"+networkId.String(), server.NewId())
 			plan.begin(networkId, now.Add(-2*time.Hour))
+			// as a payment does, so no answer is by the tier from before the plan
+			if tier := NetworkTierOfFresh(ctx, networkId); tier != plan.tier {
+				t.Fatalf("%s: tier %s, want %s", plan.name, tier, plan.tier)
+			}
 			testNetworkLogLocalSidecar(t, ctx, networkId, now.Add(-time.Hour))
 			if i%2 == 0 {
 				if _, err := AdvanceNetworkAclHead(ctx, networkId, 3, make([]byte, 32), false); err != nil {
