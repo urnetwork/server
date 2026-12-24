@@ -90,6 +90,12 @@ func userLostConfigDelta() sidecart3.T3ApiFault {
 	return sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/delta", Count: 1}
 }
 
+// Loses api's answer to one new base of a network's config that it took, such as a saved policy: its writer must know its
+// own base for saved.
+func userLostConfigBase() sidecart3.T3ApiFault {
+	return sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/projection", Count: 1}
+}
+
 // Loses gkm's answer to one device's registration of the key it reads by, which it must make again for the one key.
 func userLostReaderKey() sidecart3.T3ApiFault {
 	return sidecart3.T3ApiFault{Service: WorldBlockGkm, Method: http.MethodPost, PathPrefix: "/gkm/reader-key", Count: 1, Match: func(request *http.Request) bool {

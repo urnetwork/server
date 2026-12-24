@@ -94,7 +94,7 @@ func TestE2eUserGplan7Egress(t *testing.T) {
 			}
 		}
 		// a chaos run loses api's answer to Ana's first rule, or evs's to Dana's choice, each of which stands once
-		ruled := stock.Disturb(t, world.World, 0, 2, userLostConfigDelta())
+		ruled := stock.Disturb(t, world.World, 0, 2, userLostConfigBase())
 		limit(sidecar.AclComputeModelEgressAny)
 		ruled()
 		terminal, app := laptop.terminal(t, ctx, executable), phone.app(t, ctx)
