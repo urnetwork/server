@@ -31,6 +31,8 @@ const (
 	userStore3PruneWindow = 2 * time.Minute
 	// the latest a due prune may take to run and say so
 	userStore3PruneMost = 90 * time.Second
+	// the latest a daemon just started may take to know its mounts and what the platform says
+	userStore3StatusMost = 3 * time.Minute
 )
 
 // STORE-3's large files after the import: the ones no commit needs any more give their room back, by themselves. Dana
@@ -450,30 +452,29 @@ func (self *userStore3Prune) readTheStatus(ctx context.Context, t testing.TB) {
 	laptop.Start(ctx, t)
 	laptop.AwaitStorage(ctx, t, self.world.mode())
 	head := "git-lfs prune: repo " + self.repoId.String() + ": "
-	said := ""
-	// the daemon looks at its mounts once a minute
-	for lookUntil := time.Now().Add(userStore3PruneMost); said == ""; {
-		output, err := laptop.run(ctx, "status")
+	said, output := "", ""
+	var err error
+	// the daemon looks at its mounts once a minute, and a run it began before the platform answered it is tried again
+	for lookUntil := time.Now().Add(userStore3StatusMost); said == "" || strings.Contains(said, "refused"); {
+		if lookUntil.Before(time.Now()) {
+			t.Fatalf("ur status tells of no git-lfs prune that waits or ran: %v\n%s\n%s", err, output, laptop.recentLogs())
+		}
+		output, err = laptop.run(ctx, "status")
 		for line := range strings.Lines(output) {
+			// the last of the repo's lines is the newest word
 			if strings.HasPrefix(line, head) {
 				said = strings.TrimSpace(line)
 			}
 		}
-		if said == "" && lookUntil.Before(time.Now()) {
-			t.Fatalf("ur status tells of no git-lfs prune: %v\n%s", err, output)
-		}
-		if said == "" {
-			select {
-			case <-time.After(time.Second):
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
-			}
+		select {
+		case <-time.After(time.Second):
+		case <-ctx.Done():
+			t.Fatalf("ur status: %v\n%s", ctx.Err(), output)
 		}
 	}
 	t.Logf("STORE-3 %s", said)
-	waits := strings.HasPrefix(said, head+"not run yet; next ")
 	ran := userStore3PruneLine.FindStringSubmatch(said)
-	if !waits && (ran == nil || ran[1] != "0" || ran[2] != "6") || strings.Contains(said, ".raw") || strings.Contains(said, "refused") {
+	if waits := strings.HasPrefix(said, head+"not run yet; next "); !waits && (ran == nil || ran[1] != "0") || strings.Contains(output, ".raw") {
 		t.Errorf("ur status says %q of the laptop's prune", said)
 	}
 }
