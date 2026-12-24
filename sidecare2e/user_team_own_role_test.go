@@ -41,10 +41,11 @@ const (
 
 // Cleo and Eli stand in the role's range and reach the one port its rule allows, Eli once Ana's phone put him in it.
 // Fay, in no role, stands outside the range and reaches nothing. When Ana takes the role away an open connection of
-// Cleo's ends, nobody reaches the port, and every device keeps the address it holds.
+// Cleo's ends, nobody reaches the port, and every device keeps the address it holds. Under chaos api's answer to one of
+// the two saves is lost, and its device must know the change for its own.
 func TestE2eUserTeam3OwnRole(t *testing.T) {
 	requireUserSdkFixture(t)
-	qualification := qualifyUserTeam(t, "TEAM-3", 2, "")
+	run := newUserVariantRun(t, "TEAM-3", userVariantHosted)
 	closing := newCaseClose(t, "TEAM-3", nil)
 	closing.leaveOut("the case moves a few lines over flows whose meters NET and WEB read", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the case reads who signed each change in the network's own log", sidecartest.CaseCheckRecord)
@@ -93,11 +94,11 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 		role.claim(ctx, t, "build1")
 		role.requireReach(ctx, t, "cleo", userTeam3RolePort, false)
 
-		qualification.checkpoint(t, world)
-
 		// 1. Ana makes the role at her terminal, for Cleo, with the one port of build1 it reaches.
 		to := "sidecar:" + build1.Sidecar().Identity().SidecarId.String()
+		over := run.Disturb(t, world, 0, 2, userLostConfigBase())
 		words := role.change(ctx, t, "add", userTeam3RoleName, "--range=/24", "--person="+cleo.Email, fmt.Sprintf("--reach=%s#tcp:%d", to, userTeam3RolePort))
+		over()
 		role.adopted(ctx, t, userTeam4SavedAt(t, words))
 		shown := regexp.MustCompile(regexp.QuoteMeta(userTeam3RoleName) + ` (\S+), 0 of 254 addresses in use`).FindStringSubmatch(words)
 		if shown == nil {
@@ -115,7 +116,10 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 		if listed := role.onPhone(t, phone, ranged); len(listed.People) != 1 {
 			t.Fatalf("the phone lists %d people in the role", len(listed.People))
 		}
-		role.adopted(ctx, t, role.addOnPhone(ctx, t, phone, eli.Email))
+		over = run.Disturb(t, world, 1, 2, userLostConfigBase())
+		version := role.addOnPhone(ctx, t, phone, eli.Email)
+		over()
+		role.adopted(ctx, t, version)
 
 		// 3. A device's first address is in its first role's range, and one in no role's stays out of it.
 		for _, name := range []string{"cleo", "eli"} {
@@ -140,8 +144,6 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 		open, reader := role.dial(ctx, t, "cleo", userTeam3RolePort)
 		defer open.Close()
 
-		qualification.checkpoint(t, world)
-
 		// 5. The role goes: the open connection ends, the port is shut to both, and no device's address moves.
 		words = role.change(ctx, t, "rm", userTeam3RoleName)
 		role.adopted(ctx, t, userTeam4SavedAt(t, words))
@@ -160,7 +162,7 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 			t.Errorf("ur admin roles after the role went: %q", words)
 		}
 		closing.finish(ctx, t)
-		qualification.finish(t)
+		run.Complete()
 	})
 }
 
