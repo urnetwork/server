@@ -20,9 +20,9 @@ import (
 
 // Queued wakes reach the live phone after another device is revoked and a
 // third signs itself out. The survivor's next EVS wake reaches the FCM cap,
-// and its app can fetch the newer signed report on ordinary reopen.
+// and its app can fetch the newer signed report on ordinary reopen. With chaos evs fails the first request of that reopen.
 func TestE2eUserLife7HostedRetiredPhones(t *testing.T) {
-	reportUserCase(t, "LIFE-7", "default")
+	run := newUserVariantRun(t, "LIFE-7", "default")
 	closing := newCaseClose(t, "LIFE-7", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -217,12 +217,14 @@ func TestE2eUserLife7HostedRetiredPhones(t *testing.T) {
 		if count := userLifeRetirementVendorCount(survivor, capped.version, before); count != 0 {
 			t.Fatal("the capped wake reached the FCM vendor")
 		}
+		over := run.Disturb(t, world, 0, 1, sidecart3.T3ApiFault{Service: WorldBlockEvs, Status: run.faultStatus(), Count: 1, Match: userAskedBy(sidecar.Id(survivor.clientId))})
 		survivor.open(ctx, t)
 		sdkRepoId, err := sdk.IdFromBytes(repoId.Bytes())
 		if err != nil {
 			t.Fatal(err)
 		}
 		survivor.read(ctx, t, sdkRepoId, signer, path, updated, latest)
+		over()
 		t.Log("the quiet DNS hint queued no wake, and the survivor verified the newer report after its second EVS wake hit the real FCM cap")
 		closing.expect(&caseNetwork{
 			network: network.T3Network, client: config, reached: true,
@@ -239,6 +241,7 @@ func TestE2eUserLife7HostedRetiredPhones(t *testing.T) {
 		})
 		lifePlant(world, "surviving phone", "the report", updated)
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 
@@ -373,7 +376,16 @@ func (self *userLifeQueuedWake) awaitSettlement(ctx context.Context, t testing.T
 			if settled.StreamKey == self.queueKey && settled.EntryId == self.entryId {
 				return settled
 			}
+			t.Logf("the %s's entry %s/%s of topic %s settled as %s", name, settled.StreamKey, settled.EntryId, settled.TopicClass, settled.Result)
 		case <-wakeCtx.Done():
+			userLifeRetirementTrace(ctx, t, phone, self.queueKey, 0)
+			server.Redis(ctx, func(redis server.RedisClient) {
+				group := pushservice.DefaultWakeSenderSettings().ConsumerGroup
+				pending, err := redis.Do(ctx, "XPENDING", self.queueKey, group, "-", "+", 16).Result()
+				t.Logf("the queue's entries read and not acknowledged, each with who read it: %v, %v", pending, err)
+				consumers, err := redis.Do(ctx, "XINFO", "CONSUMERS", self.queueKey, group).Result()
+				t.Logf("who reads the queue: %v, %v", consumers, err)
+			})
 			t.Fatalf("waiting for the %s's durable queue entry %s/%s: %v", name, self.queueKey, self.entryId, wakeCtx.Err())
 			return nil
 		}
@@ -436,11 +448,11 @@ func userLifeRetirementTrace(ctx context.Context, t testing.TB, phone *userLifeW
 	}
 	for _, entry := range entries {
 		if wake, err := pushservice.ParseWakeEntry(entry); err == nil && wake.ClientId == phone.clientId {
-			t.Logf("survivor queue row %s, topic %s version %d, hint time %d, due %d", entry.Id, wake.TopicClass, wake.Version, wake.HintMs, wake.DueMs)
+			t.Logf("queue row %s, topic %s version %d, hint time %d, due %d", entry.Id, wake.TopicClass, wake.Version, wake.HintMs, wake.DueMs)
 		}
 	}
 	for _, wake := range phone.vendor.Submissions()[before:] {
-		t.Logf("survivor vendor received topic %s version %d at %d", wake.Payload.TopicClass, wake.Payload.Version, wake.At.UnixMilli())
+		t.Logf("vendor received topic %s version %d at %d", wake.Payload.TopicClass, wake.Payload.Version, wake.At.UnixMilli())
 	}
 }
 
