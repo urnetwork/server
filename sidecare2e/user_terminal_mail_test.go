@@ -65,6 +65,8 @@ type userTerminal struct {
 type userTerminalAnswer struct {
 	prompt string
 	answer string
+	// the last ones alone: the command may end without this prompt
+	optional bool
 }
 
 func TestE2eUserTerminalMailInsideTheNetworkOnCommunity(t *testing.T) {
@@ -154,8 +156,8 @@ func requireUserTerminal(t *testing.T) (binary string, password string) {
 	return binary, password
 }
 
-// A signed-up account with no device, and the one computer that joins it and so founds its network.
-func newUserTerminal(t testing.TB, ctx context.Context, binary string, password string, terminalSettings *userTerminalSettings) *userTerminal {
+// A server at the real ur's own addresses, with no network yet, and the listener of its one TLS ingress.
+func newUserTerminalWorld(t testing.TB) (*World, *sidecar.SidecarSettings, net.Listener) {
 	t.Helper()
 	table, err := sidecar.SidecarHostListV1()
 	if err != nil {
@@ -191,7 +193,13 @@ func newUserTerminal(t testing.TB, ctx context.Context, binary string, password 
 	settings.Dnssec.ParentZones = []string{".", "example."}
 	world := NewWorld(t, settings)
 	t.Cleanup(world.Close)
+	return world, client, listener
+}
 
+// A signed-up account with no device, and the one computer that joins it and so founds its network.
+func newUserTerminal(t testing.TB, ctx context.Context, binary string, password string, terminalSettings *userTerminalSettings) *userTerminal {
+	t.Helper()
+	world, client, listener := newUserTerminalWorld(t)
 	account, err := world.T3().AddNetwork(ctx, "dana")
 	if err != nil {
 		t.Fatal(err)
@@ -423,6 +431,9 @@ func (self *userTerminal) enter(t testing.TB, ctx context.Context, answers []use
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
 		t.Fatalf("run ur %s: %v", strings.Join(args, " "), err)
+	}
+	for answered < len(answers) && answers[answered].optional {
+		answered += 1
 	}
 	if err != nil || answered != len(answers) {
 		t.Fatalf("ur %s: %v, %d of %d prompts came: %q%q", strings.Join(args, " "), err, answered, len(answers), output.String(), shown)

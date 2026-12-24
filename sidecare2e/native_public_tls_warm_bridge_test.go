@@ -336,6 +336,9 @@ func testE2eNativeCliPublicTls(t *testing.T, initializeBridge bool) {
 type s5NativeUr struct {
 	binary  string
 	dir     string
+	proxy   string
+	caPath  string
+	options []string
 	env     []string
 	process *os.Process
 	done    chan struct{}
@@ -424,40 +427,66 @@ func startS5NativeUrDaemon(t testing.TB, ctx context.Context, binary string, wor
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	proxy, caPath := startS5PlatformProxyWithIngress(t, world, settings, dir, listener)
-	cli := &s5NativeUr{binary: binary, dir: dir, done: make(chan struct{}), env: []string{
+	return runS5NativeUrDaemon(t, ctx, binary, dir, proxy, caPath, append([]string{"--listen=127.0.0.1"}, options...), environment...)
+}
+
+// Another computer of the world beside first's: a daemon with a directory and a loopback address of its own, behind the
+// same ingress. Its local services take the same ports as first's.
+func startS5NativeUrBeside(t testing.TB, ctx context.Context, first *s5NativeUr, environment ...string) *s5NativeUr {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "ur-s5-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return runS5NativeUrDaemon(t, ctx, first.binary, dir, first.proxy, first.caPath, []string{"--listen=127.0.0.2"}, environment...)
+}
+
+func runS5NativeUrDaemon(t testing.TB, ctx context.Context, binary string, dir string, proxy string, caPath string, options []string, environment ...string) *s5NativeUr {
+	t.Helper()
+	cli := &s5NativeUr{binary: binary, dir: dir, proxy: proxy, caPath: caPath, options: options, env: []string{
 		"PATH=" + os.Getenv("PATH"), "TMPDIR=" + dir, "UR_INSTANCE=s5",
 		"XDG_RUNTIME_DIR=" + dir, "XDG_STATE_HOME=" + dir, "XDG_CONFIG_HOME=" + dir, "XDG_CACHE_HOME=" + dir,
 		"HTTPS_PROXY=" + proxy, connect.ExtraRootCAFileEnv + "=" + caPath,
 	}}
 	cli.env = append(cli.env, environment...)
+	// before the directory goes
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the end of ur daemon's log:\n%s", s5LogEnd(cli.logPath()))
+		}
+	})
+	cli.start(t, ctx)
+	return cli
+}
+
+func (self *s5NativeUr) logPath() string {
+	return filepath.Join(self.dir, "daemon.log")
+}
+
+// Starts the daemon in the computer's directory, again where close ended the one before.
+func (self *s5NativeUr) start(t testing.TB, ctx context.Context) {
+	t.Helper()
 	daemonCtx, stop := context.WithCancel(ctx)
-	cli.stop = stop
-	daemon := cli.command(daemonCtx, append([]string{"daemon", "--listen=127.0.0.1"}, options...)...)
+	daemon := self.command(daemonCtx, append([]string{"daemon"}, self.options...)...)
 	daemon.Cancel = func() error { return daemon.Process.Signal(os.Interrupt) }
-	logPath := filepath.Join(dir, "daemon.log")
-	log, err := os.Create(logPath)
+	log, err := os.OpenFile(self.logPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		stop()
 		t.Fatal(err)
 	}
 	defer log.Close()
 	daemon.Stdout, daemon.Stderr = log, log
-	// before the directory goes
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("the end of ur daemon's log:\n%s", s5LogEnd(logPath))
-		}
-	})
 	if err := daemon.Start(); err != nil {
 		stop()
 		t.Fatal(err)
 	}
-	cli.process = daemon.Process
+	done := make(chan struct{})
+	self.stop, self.process, self.done, self.err = stop, daemon.Process, done, nil
 	go func() {
-		cli.err = daemon.Wait()
-		close(cli.done)
+		self.err = daemon.Wait()
+		close(done)
 	}()
-	return cli
 }
 
 // The last 64 KiB of the file at path.
