@@ -105,7 +105,7 @@ func runUserFind2(t *testing.T, run *userVariantRun) {
 		}
 		world.finish(ctx, t, closing, &userFindClose{
 			repos: []*userFindRepo{journey.farm}, natives: slices.Collect(maps.Values(journey.indexers)), reached: true,
-			others:     []*caseNetwork{journey.acme},
+			others: []*caseNetwork{journey.acme},
 			// the laptop and the attic each make themselves an admin of Dana's mailbox on their own time (DESIGN 15.7), which
 			// the close takes once from each and nothing here waits for
 			statements: append(statements, "indexer_set by laptop", "indexer_set by attic"),
