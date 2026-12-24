@@ -61,7 +61,7 @@ func TestComputeHostReadsTheTreasuryFile(t *testing.T) {
 		if settings.Compute != nil && settings.Compute.Providers != nil && settings.Compute.Providers.Chutes != nil {
 			t.Errorf("%s: the caller's settings were changed", label)
 		}
-		filled := hostTreasurySettings(hostComputeSettings(nil), func() (*computeservice.GammaTreasuryConfig, error) { return c.config, c.err })
+		filled := hostTreasurySettings(hostComputeSettings(nil), hostTreasury(func() (*computeservice.GammaTreasuryConfig, error) { return c.config, c.err }))
 		payment := filled.Providers.Payment(computeservice.ComputeProviderIdChutes)
 		if pays := payment.Method == computeservice.ComputeProviderPaymentGamma; pays != c.pays || (filled.Providers.Chutes != nil) != c.pays {
 			t.Errorf("%s: Chutes' payment %+v", label, payment)

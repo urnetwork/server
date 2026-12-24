@@ -336,3 +336,53 @@ func TestComputeUsdcRequestPruneOnT3(t *testing.T) {
 		}
 	})
 }
+
+// What a call holds and what its account spent since an instant, as K_P's signer reads them: every open hold counts
+// whole whenever it was made, a served call at what it cost from the instant it settled in, a released one not at all.
+// A request with no open hold of this account and unit reads nothing.
+func TestComputeUsdcSpendOnT3(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		account, now := testComputeUsdcT3Account(t3, 200)
+		midnight := now.Truncate(24 * time.Hour)
+		old, today, released, open, asked := sidecar.NewId(), sidecar.NewId(), sidecar.NewId(), sidecar.NewId(), sidecar.NewId()
+		for i, requestId := range []operator.Id{old, today, released, open, asked} {
+			if err := model.ComputeUsdcReserve(t3.env, t3.ctx, account, requestId, int64(8+i), now.Add(-24*time.Hour),
+				func(model.ComputeUsdcAccountState) error { return nil }); err != nil {
+				t3.t.Fatal(err)
+			}
+		}
+		for requestId, at := range map[operator.Id]time.Time{old: midnight.Add(-time.Second), today: midnight} {
+			if matched, err := testComputeUsdcT3Settle(t3, model.ComputeUsdcCharge{
+				Account: account, RequestId: requestId, BillingScope: "test-scope", ProviderRequestId: requestId.String(), Units: 5,
+			}, at); !matched || err != nil {
+				t3.t.Fatalf("settlement: %v, %v", matched, err)
+			}
+		}
+		if err := model.ComputeUsdcRelease(t3.env, t3.ctx, account, released, now); err != nil {
+			t3.t.Fatal(err)
+		}
+		// open's 11, asked's 12 and today's 5
+		if held, spent, err := model.ComputeUsdcSpend(t3.env, t3.ctx, account, asked, midnight); err != nil || held != 12 || spent != 28 {
+			t3.t.Fatalf("held %d, spent %d, %v", held, spent, err)
+		}
+		if held, spent, err := model.ComputeUsdcSpend(t3.env, t3.ctx, account, asked, midnight.Add(-24*time.Hour)); err != nil || held != 12 || spent != 33 {
+			t3.t.Fatalf("from the day before: held %d, spent %d, %v", held, spent, err)
+		}
+		other := account
+		other.UnitId = "test-other-unit"
+		for label, read := range map[string]func() (int64, int64, error){
+			"a served call": func() (int64, int64, error) { return model.ComputeUsdcSpend(t3.env, t3.ctx, account, today, midnight) },
+			"a released call": func() (int64, int64, error) {
+				return model.ComputeUsdcSpend(t3.env, t3.ctx, account, released, midnight)
+			},
+			"no call": func() (int64, int64, error) {
+				return model.ComputeUsdcSpend(t3.env, t3.ctx, account, sidecar.NewId(), midnight)
+			},
+			"another unit": func() (int64, int64, error) { return model.ComputeUsdcSpend(t3.env, t3.ctx, other, asked, midnight) },
+		} {
+			if held, spent, err := read(); !errors.Is(err, model.ErrComputeUsdcRequestNotReserved) || held != 0 || spent != 0 {
+				t3.t.Errorf("%s: held %d, spent %d, %v", label, held, spent, err)
+			}
+		}
+	})
+}

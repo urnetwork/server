@@ -60,8 +60,13 @@ func (self *computeT3GammaService) Hotkey(provider computeservice.ComputeProvide
 	return &computeservice.ComputeHotkey{Ss58: self.account.Ss58(), PublicKey: self.account[:], Scheme: computeservice.ComputeBtauthSchemeEd25519}, nil
 }
 
+// The fixture sets no limits.
+func (self *computeT3GammaService) Permit(ctx context.Context, provider computeservice.ComputeProviderId, spend computeservice.ComputeHotkeySpend) error {
+	return ctx.Err()
+}
+
 // Return a fixture marker only for the expected receiver. The adapter test checks real test signatures.
-func (self *computeT3GammaService) SignBtauth(ctx context.Context, provider computeservice.ComputeProviderId, message []byte) ([]byte, error) {
+func (self *computeT3GammaService) SignBtauth(ctx context.Context, provider computeservice.ComputeProviderId, message []byte, _ *computeservice.ComputeHotkeySpend) ([]byte, error) {
 	if provider != computeservice.ComputeProviderIdChutes || !strings.HasSuffix(string(message), "\n"+self.receiver.Ss58()) {
 		return nil, errors.New("unexpected btauth receiver")
 	}
