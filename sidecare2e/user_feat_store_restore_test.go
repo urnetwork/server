@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"runtime"
 	"slices"
 	"strings"
@@ -324,6 +325,10 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 		}
 		release()
 		awaitPassiveVaultT3(t, ctx, "the notes' names to stand in one place again", func(ctx context.Context) (bool, error) {
+			// a status is of the head read last, and nothing else reads one here
+			if _, err := fresh.app.Core().EvsClient().Repo(notesId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: "note.txt", Fresh: true}, io.Discard); err != nil {
+				return false, err
+			}
 			now, err := status(ctx)
 			return err == nil && len(now.Sources) == 0 && 1 < now.Current, err
 		})
