@@ -246,38 +246,46 @@ func teamPlanFromPeriods(periods []*teamX402Period, now time.Time) *TeamPlan {
 
 // The network's x402 months and seats that end at or after since.
 func getTeamX402PeriodsWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, since time.Time) (periods []*teamX402Period) {
-	includedSeats := GetTeamX402Prices().IncludedSeats
 	result, err := query.Query(
 		ctx,
 		`
-			SELECT COALESCE(transaction_id, ''), subscription_type, start_time, end_time
-			FROM subscription_renewal
+			SELECT
+				COALESCE(renewal.transaction_id, ''),
+				renewal.subscription_type,
+				renewal.start_time,
+				renewal.end_time,
+				-- a month with no seats of its own was bought before seats were sold
+				COALESCE(team_seat.seat_count, CASE WHEN renewal.subscription_type = $3 THEN $6 ELSE 1 END)
+			FROM subscription_renewal renewal
+			LEFT JOIN team_seat ON
+				team_seat.market = renewal.market AND
+				team_seat.subscription_ref = renewal.transaction_id AND
+				team_seat.network_id = renewal.network_id
 			WHERE
-				network_id = $1 AND
-				market = $2 AND
-				subscription_type IN ($3, $4) AND
-				$5 <= end_time
-			ORDER BY start_time, transaction_id
+				renewal.network_id = $1 AND
+				renewal.market = $2 AND
+				renewal.subscription_type IN ($3, $4) AND
+				$5 <= renewal.end_time
+			ORDER BY renewal.start_time, renewal.transaction_id
 		`,
 		networkId,
 		SubscriptionMarketX402,
 		SubscriptionTypeTeam,
 		SubscriptionTypeTeamSeat,
 		since,
+		int(teamFixedIncludedSeats),
 	)
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
 			period := &teamX402Period{}
 			var subscriptionType string
-			server.Raise(result.Scan(&period.transactionId, &subscriptionType, &period.startTime, &period.endTime))
+			server.Raise(result.Scan(&period.transactionId, &subscriptionType, &period.startTime, &period.endTime, &period.seats))
 			period.startTime = period.startTime.UTC()
 			period.endTime = period.endTime.UTC()
 			if subscriptionType == SubscriptionTypeTeam {
 				period.kind = TeamX402KindMonth
-				period.seats = includedSeats
 			} else {
 				period.kind = TeamX402KindSeat
-				period.seats = 1
 			}
 			periods = append(periods, period)
 		}
@@ -404,7 +412,12 @@ func GrantTeamX402MonthInTx(
 	}); err != nil {
 		return time.Time{}, time.Time{}, err
 	}
-	if _, err := AddTeamPrepaidGrantInTx(ctx, tx, networkId, startTime, endTime, netRevenue); err != nil {
+	seat := teamX402SeatOf(networkId, transactionId, int64(max(prices.IncludedSeats, 1)), startTime, endTime)
+	seat.BaseSeatCount = seat.SeatCount
+	if err := PutTeamSeatInTx(ctx, tx, seat); err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	if _, _, err := GrantTeamSeatMonthInTx(ctx, tx, seat, netRevenue, startTime); err != nil {
 		return time.Time{}, time.Time{}, err
 	}
 	return startTime, endTime, nil
@@ -467,5 +480,29 @@ func GrantTeamX402SeatInTx(
 	}); err != nil {
 		return time.Time{}, time.Time{}, err
 	}
+	seat := teamX402SeatOf(networkId, transactionId, 1, startTime, endTime)
+	if err := PutTeamSeatInTx(ctx, tx, seat); err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	if Pro().Team.SeatQuota(teamSeatQuotaData) {
+		if _, _, err := GrantTeamSeatMonthInTx(ctx, tx, seat, 0, startTime); err != nil {
+			return time.Time{}, time.Time{}, err
+		}
+	}
 	return startTime, endTime, nil
+}
+
+// The seats a settlement bought for exactly [startTime, endTime).
+func teamX402SeatOf(networkId server.Id, transactionId string, seatCount int64, startTime time.Time, endTime time.Time) *TeamSeat {
+	return &TeamSeat{
+		Market:          SubscriptionMarketX402,
+		SubscriptionRef: transactionId,
+		NetworkId:       networkId,
+		SeatCount:       seatCount,
+		NextSeatCount:   seatCount,
+		StartTime:       startTime,
+		PeriodStartTime: startTime,
+		PeriodEndTime:   endTime,
+		EndTime:         &endTime,
+	}
 }

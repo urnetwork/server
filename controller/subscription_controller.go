@@ -1223,6 +1223,14 @@ func playWebhook(
 			}
 			return &PlayWebhookResult{}, nil
 		}
+		// a team.* product's message, and a voided payment of a Team's
+		// (team_store.go)
+		if handled, err := teamPlayRtdn(clientSession.Ctx, rtdnMessage); handled || err != nil {
+			if err != nil {
+				return nil, err
+			}
+			return &PlayWebhookResult{}, nil
+		}
 		if rtdnMessage.VoidedPurchaseNotification != nil {
 			// a refund, a chargeback or a revocation: what the order paid for ends
 			return playHandleVoidedPurchaseNotification(clientSession, rtdnMessage.PackageName, rtdnMessage.VoidedPurchaseNotification)

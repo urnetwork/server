@@ -575,8 +575,8 @@ func mirrorConfigMemberRolesInTx(ctx context.Context, tx server.PgTx, networkId 
 			ctx,
 			`
 				UPDATE network_member
-				SET role = $3
-				WHERE network_id = $1 AND member_id = $2 AND role <> $3
+				SET role = $3, invited_role = NULL
+				WHERE network_id = $1 AND member_id = $2 AND (role <> $3 OR invited_role IS NOT NULL)
 			`,
 			networkId,
 			memberId,

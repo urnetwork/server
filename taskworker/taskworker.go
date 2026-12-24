@@ -378,6 +378,9 @@ func initTaskSchedule(ctx context.Context) {
 		// §20.9's Team periods written at their 00:00:00 UTC anchors; not
 		// scheduled without MG6
 		controller.ScheduleRefreshTeamTransferBalances(clientSession, tx)
+		// §20.9's bought seats: the months no event opens, the seats that became
+		// free and the plans that ended; not scheduled without MG6
+		controller.ScheduleRefreshTeamSeats(clientSession, tx)
 		// §20.9's Meters: Team's meter rows sent to Stripe, and the daily audit
 		// of what was sent against Stripe's summaries; not scheduled without MG6
 		work.ScheduleReportStripeMeters(clientSession, tx)
@@ -1161,6 +1164,11 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			controller.RefreshTeamTransferBalances,
 			controller.RefreshTeamTransferBalancesPost,
+		),
+		// §20.9's bought seats (controller.RefreshTeamSeats)
+		task.NewTaskTargetWithPost(
+			controller.RefreshTeamSeats,
+			controller.RefreshTeamSeatsPost,
 		),
 		// §20.9's Meters (controller.ReportStripeMeters,
 		// controller.AuditStripeMeters)

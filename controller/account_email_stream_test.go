@@ -117,6 +117,10 @@ func TestNetworkNoticesUseTransactionalStreams(t *testing.T) {
 		"security_network_authority_changed": accountEmailClassSecurity,
 		"compute_notice":                     accountEmailClassBilling,
 		"storage_grace_warning":              accountEmailClassBilling,
+		"team_seat_wait":                     accountEmailClassBilling,
+		"team_seat_ready":                    accountEmailClassBilling,
+		"team_store_renewal":                 accountEmailClassBilling,
+		"team_plan_ended":                    accountEmailClassBilling,
 		"abuse_action_notice":                accountEmailClassNotice,
 	}
 	for name, class := range want {

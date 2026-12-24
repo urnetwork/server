@@ -340,8 +340,10 @@ type AcceptNetworkMemberInviteResult struct {
 	// the role the invite names, which the device that admits the member's
 	// first device signs; the membership holds member until the config repo
 	// gives it
-	InvitedRole NetworkMemberRole               `json:"invited_role,omitempty"`
-	Error       *AcceptNetworkMemberInviteError `json:"error,omitempty"`
+	InvitedRole NetworkMemberRole `json:"invited_role,omitempty"`
+	// every paid seat was taken: the member has no access until one is added or becomes free
+	WaitingForSeat bool                            `json:"waiting_for_seat,omitempty"`
+	Error          *AcceptNetworkMemberInviteError `json:"error,omitempty"`
 }
 
 // POST /network/member-invite-accept (see the file header).
@@ -425,12 +427,12 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 			return
 		}
 		email := invite.email
-		member, err := AddNetworkMemberInTx(ctx, tx, &AddNetworkMemberArgs{
+		member, waiting, err := addJoiningTeamMemberInTx(ctx, tx, &AddNetworkMemberArgs{
 			NetworkId: invite.networkId,
 			UserId:    byJwt.UserId,
 			Email:     &email,
 			Role:      NetworkMemberRoleMember,
-		})
+		}, invite.role, now)
 		if errors.Is(err, ErrNetworkMemberExists) {
 			answer = &AcceptNetworkMemberInviteResult{Error: &AcceptNetworkMemberInviteError{Message: networkInviteAlreadyMemberMessage}}
 			return
@@ -456,10 +458,14 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 		AddAdminEventInTx(ctx, tx, event)
 
 		networkId := invite.networkId
+		if waiting {
+			addTeamSeatWaitNoticeInTx(ctx, tx, networkId, memberId, invite.email, now)
+		}
 		answer = &AcceptNetworkMemberInviteResult{
-			NetworkId:   &networkId,
-			MemberId:    &memberId,
-			InvitedRole: invite.role,
+			NetworkId:      &networkId,
+			MemberId:       &memberId,
+			InvitedRole:    invite.role,
+			WaitingForSeat: waiting,
 		}
 	})
 	if answerErr != nil {

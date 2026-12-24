@@ -413,6 +413,9 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /account/networks":                         routeAccessNetwork, // the networks a person signs in to, for its switcher (AN-12), its own sign-in only
 	"GET /network/team-settings":                    routeAccessNetwork, // a team's IdP, SCIM, domains and seats (AN-12), Owners and Admins by the role gate
 	"POST /network/team-checkout":                   routeAccessNetwork, // buys a team network its tier (§20.5), the Owner's or a Billing admin's by the role gate
+	"GET /network/team-billing":                     routeAccessNetwork, // what bills a team, its seats and who waits (§20.9), the Owner's or a Billing admin's by the role gate
+	"POST /network/team-seats-quote":                routeAccessNetwork, // what a change of a team's seats costs (§20.9), the Owner's or a Billing admin's by the role gate
+	"POST /network/team-seats":                      routeAccessNetwork, // adds seats, which charges, or removes them (§20.9), the Owner's or a Billing admin's by the role gate
 	"POST /network/idp":                             routeAccessNetwork, // adds a team's OIDC IdP (§7.6), the Owner's by its role gate
 	"GET /auth/sso/callback":                        routeAccessPublic,  // the state names its flow, taken once (§7.6)
 	"POST /network/domain-add":                      routeAccessNetwork, // adds a team's domain to verify (§7.6), the Owner's by its role gate

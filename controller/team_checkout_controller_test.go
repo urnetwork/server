@@ -15,13 +15,17 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// pro.yml's Team prices: $100 for 5 seats, $20 a seat above, $3 a TiB of overage.
+// pro.yml's Team prices (owner decision 911): $10 a month or $80 a year for the first 3 seats
+// together, the same for each further one, and $3 a TiB of overage.
 func testTeamPrices() model.Testing_TeamPrices {
 	return model.Testing_TeamPrices{
-		BaseUsd:        100,
-		SeatUsd:        20,
-		IncludedSeats:  5,
+		BaseUsd:        10,
+		BaseYearUsd:    80,
+		SeatUsd:        10,
+		SeatYearUsd:    80,
+		IncludedSeats:  3,
 		TransferTibUsd: 3,
+		SeatQuotas:     []string{"data", "smtp_connections_per_day", "dns_entries", "tls_endpoints"},
 	}
 }
 
@@ -70,64 +74,101 @@ func TestTeamCheckoutAnchorTime(t *testing.T) {
 	)
 }
 
-// A subscription is sold with the base and the seats, with transfer overage while pro.yml prices
-// it and no storage item even if the old price remains; no base or seat price, no price id for a priced
-// item, and no prices at all sell nothing.
+// A subscription is sold with the first seats together, each further one by its quantity, and, by
+// the month alone, transfer overage while pro.yml prices it; no storage item even where the old
+// price is still configured. A price or an id missing, for the seats asked for or for those a team
+// may add later, sells nothing.
 func TestStripeTeamCheckoutItems(t *testing.T) {
 	defer model.Testing_SetTeamPrices(testTeamPrices())()
 	config := &model.Pro().Team
-	prices := StripeTeamPrices{Base: "price_base", Seats: "price_seats", TransferOverage: "price_transfer"}
+	prices := StripeTeamPrices{
+		SeatsMonth: "price_seats_month", SeatsYear: "price_seats_year",
+		SeatMonth: "price_seat_month", SeatYear: "price_seat_year",
+		TransferOverage: "price_transfer",
+		// a Team of before
+		Base: "price_base", Seats: "price_seats", StorageOverage: "price_storage",
+	}
+	sold := func(offer *stripeTeamOffer) (priceIds []string, quantities []int64) {
+		t.Helper()
+		items, ok := stripeTeamCheckoutItems(prices, config, offer)
+		connect.AssertEqual(t, ok, true)
+		for _, item := range items {
+			priceIds = append(priceIds, item.priceId)
+			quantities = append(quantities, item.quantity)
+		}
+		return
+	}
+	refused := func(prices StripeTeamPrices, offer *stripeTeamOffer) {
+		t.Helper()
+		if items, ok := stripeTeamCheckoutItems(prices, config, offer); ok {
+			t.Fatalf("sold %+v", items)
+		}
+	}
 
-	items, ok := stripeTeamCheckoutItems(prices, config)
-	connect.AssertEqual(t, ok, true)
-	connect.AssertEqual(t, len(items), 3)
-	connect.AssertEqual(t, items[0].item, stripeTeamItemBase)
-	connect.AssertEqual(t, items[1].item, stripeTeamItemSeats)
-	connect.AssertEqual(t, items[2].item, stripeTeamItemTransferOverage)
+	priceIds, quantities := sold(&stripeTeamOffer{base: true})
+	connect.AssertEqual(t, priceIds, []string{"price_seats_month", "price_transfer"})
+	connect.AssertEqual(t, quantities, []int64{1, 0})
+	priceIds, quantities = sold(&stripeTeamOffer{base: true, seatCount: 4})
+	connect.AssertEqual(t, priceIds, []string{"price_seats_month", "price_seat_month", "price_transfer"})
+	connect.AssertEqual(t, quantities, []int64{1, 4, 0})
+	// by the year: no metered item, so transfer stops at the pool
+	priceIds, quantities = sold(&stripeTeamOffer{base: true, year: true, seatCount: 2})
+	connect.AssertEqual(t, priceIds, []string{"price_seats_year", "price_seat_year"})
+	connect.AssertEqual(t, quantities, []int64{1, 2})
+	// a store bills the first seats: Stripe's further ones alone
+	priceIds, quantities = sold(&stripeTeamOffer{year: true, seatCount: 2})
+	connect.AssertEqual(t, priceIds, []string{"price_seat_year"})
+	connect.AssertEqual(t, quantities, []int64{2})
+	refused(prices, &stripeTeamOffer{})
+	refused(prices, &stripeTeamOffer{base: true, seatCount: -1})
 
-	// an env with no team_prices
-	_, ok = stripeTeamCheckoutItems(StripeTeamPrices{}, config)
-	connect.AssertEqual(t, ok, false)
-	// a priced overage with no price id
-	_, ok = stripeTeamCheckoutItems(StripeTeamPrices{Base: "price_base", Seats: "price_seats"}, config)
-	connect.AssertEqual(t, ok, false)
-	// a storage price id while pro.yml does not price storage: no item
-	withStorageId := prices
-	withStorageId.StorageOverage = "price_storage"
-	items, ok = stripeTeamCheckoutItems(withStorageId, config)
-	connect.AssertEqual(t, ok, true)
-	connect.AssertEqual(t, len(items), 3)
-
-	// A legacy storage price never adds a second charge.
-	priced := testTeamPrices()
-	priced.StorageGibMonthUsd = 0.02
-	restore := model.Testing_SetTeamPrices(priced)
-	items, ok = stripeTeamCheckoutItems(withStorageId, config)
-	connect.AssertEqual(t, ok, true)
-	connect.AssertEqual(t, len(items), 3)
-	_, ok = stripeTeamCheckoutItems(prices, config)
-	connect.AssertEqual(t, ok, true)
-	restore()
+	// an env with no team_prices, or with those of a Team of before alone
+	refused(StripeTeamPrices{}, &stripeTeamOffer{base: true})
+	refused(StripeTeamPrices{Base: "price_base", Seats: "price_seats", TransferOverage: "price_transfer"}, &stripeTeamOffer{base: true})
+	for _, missing := range []func(prices *StripeTeamPrices){
+		func(prices *StripeTeamPrices) { prices.SeatsMonth = "" },
+		func(prices *StripeTeamPrices) { prices.SeatMonth = "" },
+		func(prices *StripeTeamPrices) { prices.TransferOverage = "" },
+	} {
+		without := prices
+		missing(&without)
+		refused(without, &stripeTeamOffer{base: true})
+	}
+	withoutYear := prices
+	withoutYear.SeatYear = ""
+	refused(withoutYear, &stripeTeamOffer{base: true, year: true})
 
 	// transfer overage unpriced: withheld, so no item
 	unpriced := testTeamPrices()
 	unpriced.TransferTibUsd = 0
-	restore = model.Testing_SetTeamPrices(unpriced)
-	items, ok = stripeTeamCheckoutItems(prices, config)
-	connect.AssertEqual(t, ok, true)
-	connect.AssertEqual(t, len(items), 2)
+	restore := model.Testing_SetTeamPrices(unpriced)
+	priceIds, _ = sold(&stripeTeamOffer{base: true})
+	connect.AssertEqual(t, priceIds, []string{"price_seats_month"})
 	restore()
 
-	// no base price sells nothing
-	noBase := testTeamPrices()
-	noBase.BaseUsd = 0
-	restore = model.Testing_SetTeamPrices(noBase)
-	_, ok = stripeTeamCheckoutItems(prices, config)
-	connect.AssertEqual(t, ok, false)
+	// a legacy storage price never adds a charge
+	priced := testTeamPrices()
+	priced.StorageGibMonthUsd = 0.02
+	restore = model.Testing_SetTeamPrices(priced)
+	priceIds, _ = sold(&stripeTeamOffer{base: true})
+	connect.AssertEqual(t, priceIds, []string{"price_seats_month", "price_transfer"})
 	restore()
+
+	// no price for the term sells nothing
+	for _, without := range []func(prices *model.Testing_TeamPrices){
+		func(prices *model.Testing_TeamPrices) { prices.BaseUsd = 0 },
+		func(prices *model.Testing_TeamPrices) { prices.SeatUsd = 0 },
+	} {
+		noPrice := testTeamPrices()
+		without(&noPrice)
+		restore = model.Testing_SetTeamPrices(noPrice)
+		refused(prices, &stripeTeamOffer{base: true})
+		sold(&stripeTeamOffer{base: true, year: true})
+		restore()
+	}
 }
 
-func testTeamStripePrice(item stripeTeamItem) *stripe.Price {
+func testTeamStripePrice(item stripeTeamItem, year bool) *stripe.Price {
 	price := &stripe.Price{
 		Active:        true,
 		Currency:      stripe.CurrencyUSD,
@@ -139,94 +180,88 @@ func testTeamStripePrice(item stripeTeamItem) *stripe.Price {
 		},
 	}
 	switch item {
-	case stripeTeamItemBase:
-		price.UnitAmount = 10000
-		price.UnitAmountDecimal = 10000
-	case stripeTeamItemSeats:
-		price.BillingScheme = stripe.PriceBillingSchemeTiered
-		price.TiersMode = stripe.PriceTiersModeGraduated
-		price.Tiers = []*stripe.PriceTier{
-			{UpTo: 5},
-			{UnitAmount: 2000, UnitAmountDecimal: 2000},
+	case stripeTeamItemSeats, stripeTeamItemSeat:
+		price.UnitAmount = 1000
+		price.UnitAmountDecimal = 1000
+		if year {
+			price.UnitAmount = 8000
+			price.UnitAmountDecimal = 8000
+			price.Recurring.Interval = stripe.PriceRecurringIntervalYear
 		}
-		price.Recurring.UsageType = stripe.PriceRecurringUsageTypeMetered
-		price.Recurring.Meter = "mtr_synthetic_seats"
 	case stripeTeamItemTransferOverage:
 		// $3 a TiB is 300/1024 cents a GiB
 		price.UnitAmountDecimal = 0.29296875
 		price.Recurring.UsageType = stripe.PriceRecurringUsageTypeMetered
 		price.Recurring.Meter = "mtr_synthetic_transfer"
-	case stripeTeamItemStorageOverage:
-		// $0.02 a GiB-month is 2 * 12 / 365 cents a GiB-day
-		price.UnitAmountDecimal = 0.065753424658
-		price.Recurring.UsageType = stripe.PriceRecurringUsageTypeMetered
-		price.Recurring.Meter = "mtr_synthetic_storage"
 	}
 	return price
 }
 
 // Each item's Stripe price passes at pro.yml's amount and shape, and each way it can differ is
-// named: the amount, a seat tier, the included seats, the interval, the currency, an archived
-// price, a metered base and a licensed overage.
+// named: the amount, the interval, the currency, an archived price, tiers, metered seats and a
+// licensed overage.
 func TestStripeTeamPriceMismatch(t *testing.T) {
-	prices := testTeamPrices()
-	prices.StorageGibMonthUsd = 0.02
-	defer model.Testing_SetTeamPrices(prices)()
+	defer model.Testing_SetTeamPrices(testTeamPrices())()
 	config := &model.Pro().Team
 
-	items := []stripeTeamItem{stripeTeamItemBase, stripeTeamItemSeats, stripeTeamItemTransferOverage, stripeTeamItemStorageOverage}
-	for _, item := range items {
-		connect.AssertEqual(t, stripeTeamPriceMismatch(item, testTeamStripePrice(item), config), "")
+	type sold struct {
+		item stripeTeamItem
+		year bool
 	}
-	differs := func(item stripeTeamItem, change func(price *stripe.Price)) {
+	items := []sold{
+		{stripeTeamItemSeats, false}, {stripeTeamItemSeats, true},
+		{stripeTeamItemSeat, false}, {stripeTeamItemSeat, true},
+		{stripeTeamItemTransferOverage, false},
+	}
+	for _, sold := range items {
+		connect.AssertEqual(t, stripeTeamPriceMismatch(sold.item, testTeamStripePrice(sold.item, sold.year), config, sold.year), "")
+	}
+	differs := func(sold sold, change func(price *stripe.Price)) {
 		t.Helper()
-		price := testTeamStripePrice(item)
+		price := testTeamStripePrice(sold.item, sold.year)
 		change(price)
-		if stripeTeamPriceMismatch(item, price, config) == "" {
-			t.Fatalf("a differing %s price passed", item)
+		if stripeTeamPriceMismatch(sold.item, price, config, sold.year) == "" {
+			t.Fatalf("a differing %s price passed", sold.item)
 		}
 	}
-	for _, item := range items {
-		differs(item, func(price *stripe.Price) { price.Active = false })
-		differs(item, func(price *stripe.Price) { price.Currency = stripe.CurrencyEUR })
-		differs(item, func(price *stripe.Price) { price.Recurring.Interval = stripe.PriceRecurringIntervalYear })
-		differs(item, func(price *stripe.Price) { price.Recurring.IntervalCount = 3 })
-		differs(item, func(price *stripe.Price) { price.Recurring = nil })
-		differs(item, func(price *stripe.Price) {
+	for _, sold := range items {
+		differs(sold, func(price *stripe.Price) { price.Active = false })
+		differs(sold, func(price *stripe.Price) { price.Currency = stripe.CurrencyEUR })
+		differs(sold, func(price *stripe.Price) { price.Recurring.IntervalCount = 3 })
+		differs(sold, func(price *stripe.Price) { price.Recurring = nil })
+		differs(sold, func(price *stripe.Price) { price.UnitAmountDecimal += 1 })
+		differs(sold, func(price *stripe.Price) { price.BillingScheme = stripe.PriceBillingSchemeTiered })
+		differs(sold, func(price *stripe.Price) {
 			price.TransformQuantity = &stripe.PriceTransformQuantity{DivideBy: 1024}
 		})
+		differs(sold, func(price *stripe.Price) {
+			// the other term's
+			if price.Recurring.Interval == stripe.PriceRecurringIntervalYear {
+				price.Recurring.Interval = stripe.PriceRecurringIntervalMonth
+			} else {
+				price.Recurring.Interval = stripe.PriceRecurringIntervalYear
+			}
+		})
+		if stripeTeamPriceMismatch(sold.item, nil, config, sold.year) == "" {
+			t.Fatal("no price passed")
+		}
 	}
-	if stripeTeamPriceMismatch(stripeTeamItemBase, nil, config) == "" {
-		t.Fatal("no price passed")
+	// a year's price is no month's, at either amount
+	if stripeTeamPriceMismatch(stripeTeamItemSeats, testTeamStripePrice(stripeTeamItemSeats, true), config, false) == "" {
+		t.Fatal("a year's price passed for a month")
 	}
-	// the base at another amount, metered, or tiered
-	differs(stripeTeamItemBase, func(price *stripe.Price) { price.UnitAmount = 9900; price.UnitAmountDecimal = 9900 })
-	differs(stripeTeamItemBase, func(price *stripe.Price) { price.Recurring.UsageType = stripe.PriceRecurringUsageTypeMetered })
-	differs(stripeTeamItemBase, func(price *stripe.Price) { price.BillingScheme = stripe.PriceBillingSchemeTiered })
-	// seats: another seat price, other included seats, a charge for the included seats, volume
-	// tiers, a flat fee, a third tier, a licensed price
-	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.Tiers[1].UnitAmountDecimal = 1500 })
-	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.Tiers[0].UpTo = 10 })
-	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.Tiers[0].UnitAmountDecimal = 100 })
-	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.Tiers[0].FlatAmountDecimal = 100 })
-	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.TiersMode = stripe.PriceTiersModeVolume })
-	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.Tiers[1].FlatAmountDecimal = 500 })
-	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.Tiers[1].UpTo = 25 })
-	differs(stripeTeamItemSeats, func(price *stripe.Price) {
-		price.Tiers = append(price.Tiers, &stripe.PriceTier{UnitAmountDecimal: 1000})
-	})
-	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.Recurring.UsageType = stripe.PriceRecurringUsageTypeLicensed })
-	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.Recurring.Meter = "" })
-	// overage: another rate, or not metered
-	differs(stripeTeamItemTransferOverage, func(price *stripe.Price) { price.UnitAmountDecimal = 0.3 })
-	differs(stripeTeamItemTransferOverage, func(price *stripe.Price) { price.Recurring.UsageType = stripe.PriceRecurringUsageTypeLicensed })
-	differs(stripeTeamItemStorageOverage, func(price *stripe.Price) { price.UnitAmountDecimal = 0.07 })
-	differs(stripeTeamItemStorageOverage, func(price *stripe.Price) { price.Recurring.Meter = "" })
+	// seats that a meter would bill, and overage that nothing would
+	for _, sold := range items[:4] {
+		differs(sold, func(price *stripe.Price) { price.Recurring.UsageType = stripe.PriceRecurringUsageTypeMetered })
+	}
+	differs(items[4], func(price *stripe.Price) { price.Recurring.UsageType = stripe.PriceRecurringUsageTypeLicensed })
+	differs(items[4], func(price *stripe.Price) { price.Recurring.Meter = "" })
 
 	// an overage pro.yml does not price is never matched by any Stripe price
-	restore := model.Testing_SetTeamPrices(testTeamPrices())
-	if stripeTeamPriceMismatch(stripeTeamItemStorageOverage, testTeamStripePrice(stripeTeamItemStorageOverage), config) == "" {
-		t.Fatal("a storage price passed while pro.yml prices none")
+	unpriced := testTeamPrices()
+	unpriced.TransferTibUsd = 0
+	defer model.Testing_SetTeamPrices(unpriced)()
+	if stripeTeamPriceMismatch(stripeTeamItemTransferOverage, testTeamStripePrice(stripeTeamItemTransferOverage, false), config, false) == "" {
+		t.Fatal("an overage price passed while pro.yml prices none")
 	}
-	restore()
 }
