@@ -29,6 +29,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/computehost"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/core"
@@ -195,7 +196,7 @@ func (self *computeLedgerWorld) runCompute(ctx context.Context, listeners *world
 		Clusters:  self.clusters(),
 		Env:       self.env,
 		SecretFile: func(name string) ([]byte, error) {
-			return nil, fmt.Errorf("compute world did not supply %s", name)
+			return nil, fmt.Errorf("%w: compute world did not supply %s", server.ErrResourceNotFound, name)
 		},
 		ServiceTokens:  self.t3.ServiceTokens(),
 		StatusListener: listeners.status,

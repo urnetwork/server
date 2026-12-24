@@ -54,6 +54,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/server/sidecart3"
 )
@@ -949,7 +950,7 @@ func (self *userTeeWorld) runBroker(ctx context.Context, listeners *worldBlockLi
 				return fmt.Appendf(nil, "engy:\n  receipt_keys: [%s]\nchutes:\n  api_key: %s\n",
 					hex.EncodeToString(self.provider.ReceiptKey()), self.seller.service.ApiKey()), nil
 			}
-			return nil, fmt.Errorf("the TEE world has no %s file", name)
+			return nil, fmt.Errorf("%w: the TEE world has no %s file", server.ErrResourceNotFound, name)
 		},
 	}
 	if self.args.Deps != nil {

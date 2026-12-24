@@ -150,7 +150,7 @@ func (self *computeWorld) runCompute(ctx context.Context, listeners *worldBlockL
 		Clusters:  self.clusters(),
 		Env:       self.env,
 		SecretFile: func(name string) ([]byte, error) {
-			return nil, fmt.Errorf("compute world did not supply %s", name)
+			return nil, fmt.Errorf("%w: compute world did not supply %s", server.ErrResourceNotFound, name)
 		},
 		ServiceTokens:  self.t3.ServiceTokens(),
 		StatusListener: listeners.status,

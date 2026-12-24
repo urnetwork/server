@@ -452,7 +452,7 @@ func (self *computeSearchWorld) signerClient() computeservice.SearchSignerClient
 func (self *computeSearchWorld) secretFile(name string) ([]byte, error) {
 	contents, ok := self.files[name]
 	if !ok {
-		return nil, fmt.Errorf("the search fixture holds no %s", name)
+		return nil, fmt.Errorf("%w: the search fixture holds no %s", server.ErrResourceNotFound, name)
 	}
 	return bytes.Clone(contents), nil
 }
