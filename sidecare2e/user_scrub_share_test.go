@@ -393,12 +393,13 @@ func (self *userRedactPhone) back(ctx context.Context, t testing.TB) {
 // the phone, and once the phone is back and confirms, no device holds a form of the token. An old desktop that never
 // confirmed is waited for until she removes it.
 func TestE2eUserScrub4Devices(t *testing.T) {
+	closing := newUserScrubDeskClose(t, "SCRUB-4")
 	const (
 		laptopName, enclaveName, phoneName, desktopName = "dana-laptop", "dana-build", "dana-phone", "dana-desktop"
 		rules, staging                                  = "AGENTS.md", "staging.log"
 	)
 	container := newUserParContainer(t)
-	args := &userParDeskArgs{Who: "dana", Build: container, Models: userBot12Models()[:1], Device: userRedactSharing}
+	args := &userParDeskArgs{Who: "dana", Close: closing, Build: container, Models: userBot12Models()[:1], Device: userRedactSharing}
 	withUserParDesk(t, "SCRUB-4", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		laptop, build, model := desk.laptop, desk.build, userParDeskModelName(userBot12Cheap)
 		app, buildApp := shareUserRedact(t, laptop), shareUserRedact(t, build)
@@ -704,8 +705,9 @@ func TestE2eUserScrub4Reasoning(t *testing.T) {
 // is never asked about: it reads the value, seals it as written and may share it. Redacted later from the desktop, the
 // first leaves the history of both, and the second stays.
 func TestE2eUserScrub5Devices(t *testing.T) {
+	closing := newUserScrubDeskClose(t, "SCRUB-5")
 	const name, path = "deploys", "deploy.md"
-	args := &userParDeskArgs{Who: "dana", Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)}, Device: userRedactSharing}
+	args := &userParDeskArgs{Who: "dana", Close: closing, Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)}, Device: userRedactSharing}
 	withUserParDesk(t, "SCRUB-5", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		laptop, model := desk.laptop, userParDeskModelName(name)
 		gitBinary, err := exec.LookPath("git")
@@ -803,8 +805,9 @@ func TestE2eUserScrub5Devices(t *testing.T) {
 // the desktop's app and the phone draw the run again, and nothing clears a terminal's history. A console that was closed
 // meanwhile never paints it. TestE2eUserScrub12Laptop holds what the terminal says of the places ur cannot reach.
 func TestE2eUserScrub12(t *testing.T) {
+	closing := newUserScrubDeskClose(t, "SCRUB-12")
 	const name = "closing"
-	args := &userParDeskArgs{Who: "dana", Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)}, Device: userRedactSharing}
+	args := &userParDeskArgs{Who: "dana", Close: closing, Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)}, Device: userRedactSharing}
 	withUserParDesk(t, "SCRUB-12", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		laptop := desk.laptop
 		app := shareUserRedact(t, laptop)

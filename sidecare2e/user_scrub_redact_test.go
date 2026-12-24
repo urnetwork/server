@@ -42,8 +42,8 @@ func TestE2eUserScrub10Phone(t *testing.T) {
 	stock := readUserHumanStock(t, "SCRUB-10")
 	t.Cleanup(func() { stock.report(t) })
 	const doorPath, againPath = "/studio/door", "/studio/door/again"
-	runUserHumanDevices(t, userRedactSharing, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
-		forms := newUserRedactForms(t, dana.privacy.CanaryText("the studio's API key"))
+	runUserHumanDevices(t, "SCRUB-10", userRedactSharing, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
+		forms := newUserRedactForms(t, dana.typed("the studio's API key"))
 		page := func(title string) string {
 			return `<!doctype html><html lang="en"><head><title>` + title + `</title></head><body><main><h1>` + title + `</h1>
 <p>The studio's door opens from eight each morning, and the machine beside it reads ` + forms.value + ` from the panel.
@@ -165,8 +165,9 @@ Tell the front desk before you change the hours, and keep this page beside the t
 // dump's hex. Every form becomes the marker, in the record on both her devices too, a later run's UTF-16 and a Kubernetes secret's base64 are masked before
 // the model reads them, and a string of one other character stays.
 func TestE2eUserScrub11(t *testing.T) {
+	closing := newUserScrubDeskClose(t, "SCRUB-11")
 	const name = "studio"
-	args := &userParDeskArgs{Who: "dana", Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)},
+	args := &userParDeskArgs{Who: "dana", Close: closing, Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)},
 		Device: userRedactSharing}
 	withUserParDesk(t, "SCRUB-11", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		laptop, model := desk.laptop, userParDeskModelName(name)
@@ -314,8 +315,9 @@ func TestE2eUserScrub11(t *testing.T) {
 // scrollback, nothing clears a terminal's history, ur names the places it cannot reach, and a console opened later
 // never paints it.
 func TestE2eUserScrub12Laptop(t *testing.T) {
+	closing := newUserScrubDeskClose(t, "SCRUB-12")
 	const name = "closing"
-	args := &userParDeskArgs{Who: "dana", Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)}}
+	args := &userParDeskArgs{Who: "dana", Close: closing, Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)}}
 	withUserParDesk(t, "SCRUB-12", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		laptop := desk.laptop
 		app := serveUserRedact(t, laptop)
@@ -391,8 +393,9 @@ func TestE2eUserScrub12Laptop(t *testing.T) {
 // record loses it on both computers, and the laptop, still on the last release, has the desktop's list. The key Dana
 // then keeps is not asked about at the next rescan.
 func TestE2eUserScrub13(t *testing.T) {
+	closing := newUserScrubDeskClose(t, "SCRUB-13")
 	const name = "archive"
-	args := &userParDeskArgs{Who: "dana", Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)},
+	args := &userParDeskArgs{Who: "dana", Close: closing, Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)},
 		Device: func(settings *sidecar.SidecarSettings) {
 			// each device its own: the new release reaches the desktop alone
 			userRedactSharing(settings)
@@ -636,8 +639,9 @@ func TestE2eUserScrub14(t *testing.T) {
 // notices wait, the Admin erases both entries of the Team's record, which an Auditor sees with who and when, and no
 // list, key or value of Dana's reaches Sam, who is asked about a value she kept as his own run meets it.
 func TestE2eUserScrub14Lists(t *testing.T) {
+	closing := newUserScrubDeskClose(t, "SCRUB-14")
 	const name = "acme-notes"
-	args := &userParDeskArgs{Who: "dana", Team: true, Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)},
+	args := &userParDeskArgs{Who: "dana", Close: closing, Team: true, Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)},
 		Device: userRedactSharing}
 	withUserParDesk(t, "SCRUB-14", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		laptop, model, side := desk.laptop, userParDeskModelName(name), desk.team

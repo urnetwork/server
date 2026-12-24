@@ -94,7 +94,14 @@ func userEnc7Container(t testing.TB) *userParContainer {
 // Runs one case at Sam's desk, with her Go repo cloned in her enclave.
 func withUserEnc7Desk(t *testing.T, run func(ctx context.Context, t testing.TB, sam *userEnc7Desk)) {
 	t.Helper()
-	args := &userParDeskArgs{Who: "sam", Variant: "default", Compute: true, Build: userEnc7Container(t), Device: func(settings *sidecar.SidecarSettings) {
+	closing := newUserParDeskClose(t, "ENC-7", "default", &userParDeskReads{
+		Once: "the paid models' script holds each turn to one request, and a turn left over fails the desk (withUserEnc7Desk)",
+		Money: "the paid models answer behind a seller at a scripted charge no ledger books, and each attempt's receipt must name the charge " +
+			"of its own calls (checkKept)",
+		Record: "Sam's laptop opens each signed attempt, its parent, its diff and what became of it (checkKept)",
+		Screen: "each step compares the desktop's row, the app's card and the terminal's output with what ran",
+	})
+	args := &userParDeskArgs{Who: "sam", Variant: "default", Close: closing, Compute: true, Build: userEnc7Container(t), Device: func(settings *sidecar.SidecarSettings) {
 		settings.Infer.ComputeServiceRetryCount, settings.Infer.ComputeServiceRetryAfterMaxDuration = 1, time.Millisecond
 		settings.Attest.FetchBaseUrls = nil
 	}}
