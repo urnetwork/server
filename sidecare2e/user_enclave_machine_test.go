@@ -610,8 +610,8 @@ func (self *userEncWorld) requireBadEvidenceRefused(ctx context.Context, t testi
 	nonce = fresh()
 	refuse("the development provider's machine under production's policy", read(production, nonce, answer(honest, nonce)))
 
-	// The policy stands only as long as its freshness ticket. A device that got no newer one no longer knows which
-	// machines are honest, and takes none.
+	// A device judges machines by the newest policy it verified, up to that policy's own end. To make or start one it
+	// needs a current freshness ticket too, so whoever withholds a newer policy keeps no revoked machine in use.
 	clock := sidecartest.NewFakeClock(time.Now())
 	late, err := self.enclaves.policy.NewDevice(&computetest.FakePolicyDeviceArgs{Release: self.enclaves.signed, Clock: clock,
 		Sources: []sidecar.ComputePolicySource{self.enclaves.tickets}})
@@ -621,25 +621,43 @@ func (self *userEncWorld) requireBadEvidenceRefused(ctx context.Context, t testi
 	if err := late.Fetcher.Fetch(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// one policy answers both checks, as on a device
+	// one policy answers both of the verifier's reads, as on a device
 	if attest, err = measured.evidence.Verifier(late.Gate.PolicyCurrent, nil); err != nil {
 		t.Fatal(err)
 	}
-	lapsing, err := sidecar.NewEnclaveVerifier(&sidecar.EnclaveVerifierArgs{Attest: attest, Policy: late.Gate.PolicyCurrent})
+	ending, err := sidecar.NewEnclaveVerifier(&sidecar.EnclaveVerifierArgs{Attest: attest, Policy: late.Gate.PolicyCurrent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := late.Gate.PolicyCurrent()
 	if err != nil {
 		t.Fatal(err)
 	}
 	nonce = fresh()
-	if err := read(lapsing, nonce, answer(honest, nonce)); err != nil {
-		t.Errorf("a device with a fresh ticket refuses the honest machine: %v", err)
+	if err := read(ending, nonce, answer(honest, nonce)); err != nil {
+		t.Errorf("a device with a current policy refuses the honest machine: %v", err)
 	}
-	clock.Advance(15 * 24 * time.Hour)
+	starts := []sidecar.ComputeRemoteOperation{sidecar.ComputeRemoteEnclaveCreate, sidecar.ComputeRemoteEnclaveStart}
+	for _, operation := range starts {
+		if err := late.Gate.RemoteWork(ctx, operation); err != nil {
+			t.Errorf("a device with a current ticket may not %s: %v", operation, err)
+		}
+	}
+	// past the end of the batch, whose tickets are all the host has
+	clock.Advance(sidecar.DefaultAttestSettings().TicketBatchMaxLifetime + 24*time.Hour)
+	for _, operation := range starts {
+		err := late.Gate.RemoteWork(ctx, operation)
+		if lapsed := (*sidecar.ComputeRemoteLapsedError)(nil); !errors.As(err, &lapsed) || lapsed.Reason != sidecar.ComputeRemoteLapseTicketExpired {
+			t.Errorf("a device whose ticket lapsed answers %s with %v", operation, err)
+		}
+	}
+	clock.Advance(policy.NotAfter().Sub(clock.Now()))
 	nonce = fresh()
-	lapsed := read(lapsing, nonce, answer(honest, nonce))
-	if !errors.Is(lapsed, sidecar.ErrComputePolicyNotCurrent) {
-		t.Errorf("a device whose ticket lapsed answers %v", lapsed)
+	ended := read(ending, nonce, answer(honest, nonce))
+	if !errors.Is(ended, sidecar.ErrComputePolicyNotCurrent) {
+		t.Errorf("a device whose policy ended answers %v", ended)
 	}
-	refuse("an honest machine once the policy's ticket lapsed", lapsed)
+	refuse("an honest machine once the policy ended", ended)
 
 	// a guest answers a nonce once
 	nonce = fresh()
