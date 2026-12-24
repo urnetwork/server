@@ -149,6 +149,8 @@ type T3Api struct {
 	internalGateHandler http.Handler
 	// what a test puts in front of api's own answer to each request to api (SetApiHook), nil for none
 	apiHook T3ApiHook
+	// what a test puts on chosen requests to api and to the services (AddFault)
+	faults []*T3ApiFaultRun
 }
 
 // What a test puts in front of api's handling of each request to api, never a service origin's: given the request and
@@ -333,6 +335,18 @@ type t3ApiTransport struct {
 }
 
 func (self *t3ApiTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	host := ""
+	if self.api.serviceHandler(request) != nil {
+		host = strings.ToLower(request.URL.Host)
+	}
+	if fault := self.api.takeFault(request, host); fault != nil {
+		return fault.carry(request, func() (*http.Response, error) { return self.serve(request) })
+	}
+	return self.serve(request)
+}
+
+// Hands request to its service, or to api.
+func (self *t3ApiTransport) serve(request *http.Request) (*http.Response, error) {
 	settings := self.api.settings
 	if handler := self.api.serviceHandler(request); handler != nil {
 		if bearer, ok := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer "); ok {

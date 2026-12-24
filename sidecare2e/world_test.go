@@ -144,6 +144,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -871,6 +872,8 @@ type worldBlock struct {
 	current   *worldBlockRun
 	// how many runs have started
 	runCount int
+	// the requests its lb answered 503 because no run was there to serve them
+	refusalCount atomic.Int64
 }
 
 // The listeners one run of a block is given, each on a port the OS picked.
@@ -902,6 +905,11 @@ func (self *worldBlock) RunCount() int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.runCount
+}
+
+// How many requests the lb answered 503 while the block was stopped.
+func (self *worldBlock) RefusalCount() int64 {
+	return self.refusalCount.Load()
 }
 
 // The current run, nil while the block is stopped.
@@ -1131,6 +1139,7 @@ func (self *worldLb) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (self *worldLb) serve(w http.ResponseWriter, r *http.Request) {
 	run := self.block.currentRun()
 	if run == nil {
+		self.block.refusalCount.Add(1)
 		http.Error(w, "no upstream", http.StatusServiceUnavailable)
 		return
 	}
