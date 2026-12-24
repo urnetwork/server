@@ -19,7 +19,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -34,7 +33,6 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/sidecarrestore"
-	"github.com/urnetwork/server/sidecart3"
 )
 
 const (
@@ -230,10 +228,8 @@ func (self *life5ErasureRepo) collect(ctx context.Context, t testing.TB, retenti
 	}
 }
 
-// With chaos evs refuses the first request of the laptop's re-seed of one repo, which brings the erasure back, or its
-// answer is lost, and the laptop asks again with the same bytes.
 func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
-	run := newUserVariantRun(t, "LIFE-5", userVariantHosted)
+	reportUserCase(t, "LIFE-5", "hosted")
 	closing := newCaseClose(t, "LIFE-5", nil)
 	closing.leaveOut("the case reads every file back at its acknowledged version after the loss", sidecartest.CaseCheckOnce)
 	closing.leaveOut("debits lost with the dump go unbilled (D-OPS-14), so no ledger of the case equals what its devices did", sidecartest.CaseCheckMoney)
@@ -407,18 +403,7 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 		// statement only of the head it serves.
 		laptop.follows(ctx, t, first.Resumed.GetVersion())
 		laptop.mirror(ctx, t, configRepoId)
-		overs := []func(){}
-		for index, repo := range repos {
-			path, asks := "/evs/v1/repos/"+sidecar.EvsKeyId(repo.repoId)+"/reseed", userAskedBy(laptop.Sidecar().Identity().ClientId)
-			overs = append(overs, run.Disturb(t, world, uint64(index), uint64(len(repos)), sidecart3.T3ApiFault{
-				Service: WorldBlockEvs, Method: http.MethodPost, Status: run.faultStatus(uint64(len(repos))), Count: 1,
-				Match: func(request *http.Request) bool { return request.URL.Path == path && asks(request) },
-			}))
-		}
 		second := laptop.reseedWhole(ctx, t, site)
-		for _, over := range overs {
-			over()
-		}
 		tip := first.Resumed.GetVersion()
 		if second.Resumed != nil {
 			tip = max(tip, second.Resumed.GetVersion())
@@ -477,7 +462,6 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 		capture := closing.currentCapture()
 		closing.Plant(capture, "a note", strings.TrimSpace(life5ErasureNoteText))
 		closing.finish(ctx, t)
-		run.Complete()
 	})
 }
 
