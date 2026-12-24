@@ -83,7 +83,7 @@ type NetworkCreateSourceLimitSettings struct {
 	AsnWindow time.Duration
 
 	// A known extender carries many people's sign-ups from one address
-	// (server.ExtenderLimitFanOut). Its limits, in place of the above:
+	// (server.ExtenderAccountDailyLimit). Its limits, in place of the above:
 
 	// Sign-ups its address bucket may make per NetworkCreateDailyWindow, in
 	// place of NetworkCreateDailyLimit. At most that leaves extenders at the
@@ -91,23 +91,21 @@ type NetworkCreateSourceLimitSettings struct {
 	ExtenderAddressLimit int
 	// Admitted sign-ups the known extenders in one source network may make
 	// together in one short window and in one long one, counted apart from the
-	// network's others. Both are derived, as ExtenderAddressLimit is:
-	// server.ExtenderLimitFanOut times NetworkCreateDailyLimit, 100. So one
-	// extender may use all of its own limit, within an hour too, and many in
-	// one network make no more than one does. Non-positive disables.
+	// network's others. Both are ExtenderAddressLimit. So one extender may use
+	// all of its own limit, within an hour too, and many in one network make no
+	// more than one does. Non-positive disables.
 	ExtenderShortLimit int
 	ExtenderLongLimit  int
 	// Admitted sign-ups past NetworkCreateDailyLimit that the known extenders
 	// of one owner may make together in one long window, wherever they are;
 	// past it each is held to NetworkCreateDailyLimit. Ten whole extenders'
-	// limits, 1,000: on 2026-12-22 one owner had extenders in more than a
-	// thousand source networks. Non-positive allows none.
+	// limits. Non-positive allows none.
 	ExtenderOwnerLimit int
 }
 
 // The production budgets. Each call returns a new instance.
 func DefaultNetworkCreateSourceLimitSettings() *NetworkCreateSourceLimitSettings {
-	extenderLimit := server.ExtenderLimitFanOut() * NetworkCreateDailyLimit
+	extenderLimit := server.ExtenderAccountDailyLimit()
 	return &NetworkCreateSourceLimitSettings{
 		Ipv4PrefixLength: 24,
 		Ipv6PrefixLength: 48,
