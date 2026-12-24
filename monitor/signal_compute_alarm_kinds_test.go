@@ -216,7 +216,7 @@ func TestComputeAlarmsReachTheirClass(t *testing.T) {
 		{family: computeFamilySearch, class: "compute-search-signer-store", kinds: []string{"search_signer_store"}, pages: true},
 		{family: computeFamilySearch, class: "compute-search-signer-policy", kinds: []string{"search_signer_policy"}, pages: true},
 		{family: computeFamilySearch, class: "compute-search-float-refill", kinds: []string{"search_float_refill"}},
-		{family: computeFamilySearch, class: "compute-search-not-returned", kinds: []string{"search_claim_drop", "search_release", "search_rate_refund"}},
+		{family: computeFamilySearch, class: "compute-search-not-returned", kinds: []string{"search_claim_drop", "search_release", "search_rate_refund", "search_signer_ticket"}},
 		{family: computeFamilySearch, class: "compute-search-report-pull", kinds: []string{"search_report_pull"}},
 		{family: computeFamilySearch, class: "compute-search-outcomes-lost", kinds: []string{"search_outcomes", "search_outcomes_lost", "search_outcomes_dropped"}},
 	} {

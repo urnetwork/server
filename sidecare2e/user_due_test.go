@@ -334,6 +334,7 @@ func TestE2eUserDue1Phone(t *testing.T) {
 			subscription.Close()
 		}()
 		phone.open(ctx, t, run)
+		opened := time.Now()
 		connected := func() { dueConnected(ctx, t, phone, run) }
 		card := phone.card(t, run)
 		stack.keepsText(due26Phone, dueCardView, strings.Join(card.Lines(), "\n"))
@@ -387,7 +388,16 @@ func TestE2eUserDue1Phone(t *testing.T) {
 			dueBound{Due: later, Source: sidecar.HarnessDeadlinePerson, Stopped: true})
 		stack.says(t, due26Laptop, due26RunView, word)
 		stack.says(t, due26Laptop, dueCardView, "due 3:35 pm")
-		// the phone came to the run after the request, and shows each change of its clock
+		// the phone came to the run after the request, and shows each change of its clock. It asks the laptop for the
+		// run's events every half second, which may be longer than all her taps took.
+		tapped := time.Since(opened)
+		for _, change := range []dueBound{{Due: extended}, {Due: later}, {Due: later, Stopped: true}} {
+			shown.await(ctx, t, fmt.Sprintf("the phone's own view of the deadline %s, stopped %t", change.Due, change.Stopped), func(event *sidecar.HarnessEvent) bool {
+				var reading sidecar.HarnessDeadline
+				return dueDeadlineEvent(event, change.Due, sidecar.HarnessDeadlinePerson) && event.Decode("deadline", &reading) && reading.Stopped == change.Stopped
+			})
+		}
+		t.Logf("the run ended %s after the phone opened it, and the phone had shown each change after %s", tapped, time.Since(opened))
 		stack.says(t, due26Phone, dueCardView, "first pass in about 9 min · due 3:20 pm")
 		due := func(at time.Time) string { return `"due":"` + at.Local().Format("2006-01-02T15:04") }
 		stack.says(t, due26Phone, due26RunView, `"type":"`+string(sidecar.HarnessEventDeadline)+`"`, due(extended), due(later))
@@ -4200,6 +4210,27 @@ func (self *dueEvents) read() ([]*sidecar.HarnessEvent, <-chan struct{}, error) 
 	return slices.Clone(self.received), self.changed, self.failure
 }
 
+// Waits until the app has shown an event that found accepts, and gives it with its place among them all.
+func (self *dueEvents) await(ctx context.Context, t testing.TB, what string, found func(*sidecar.HarnessEvent) bool) (*sidecar.HarnessEvent, int) {
+	t.Helper()
+	for at := 0; ; {
+		received, changed, err := self.read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for ; at < len(received); at++ {
+			if found(received[at]) {
+				return received[at], at
+			}
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatalf("wait for %s: %v", what, ctx.Err())
+		}
+	}
+}
+
 // What the app showed of it all.
 func (self *dueEvents) shown() string {
 	received, _, err := self.read()
@@ -4296,22 +4327,7 @@ func (self *dueStack) openAgent(ctx context.Context, t testing.TB, view *sdk.Sid
 // Waits for the first event of the run so far or still to come that found accepts, and returns it with its place.
 func (self *dueAgent) await(ctx context.Context, t testing.TB, what string, found func(*sidecar.HarnessEvent) bool) (*sidecar.HarnessEvent, int) {
 	t.Helper()
-	for at := 0; ; {
-		received, changed, err := self.events.read()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for ; at < len(received); at++ {
-			if found(received[at]) {
-				return received[at], at
-			}
-		}
-		select {
-		case <-changed:
-		case <-ctx.Done():
-			t.Fatalf("wait for %s: %v", what, ctx.Err())
-		}
-	}
+	return self.events.await(ctx, t, what, found)
 }
 
 // The children a run launched that have not exited, in the order they were launched.

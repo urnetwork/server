@@ -910,6 +910,23 @@ func (self *rec5World) erasePersonal(ctx context.Context, t testing.TB, fix *rec
 				t.Errorf("the phone does not keep the erased %s's header alone", entry.Kind())
 			}
 		}
+		// the erasure is itself on the record, by the entries it took and who asked for it
+		erasureId := rec5Id(t, line[3])
+		for _, entry := range self.await(ctx, t, logId, "the erasure's entry", 1, func(entry *sidecar.RecordReadEntry) bool { return entry.Kind() == sidecar.RecordKindErasure }) {
+			body, named := rec5Body(t, entry, &protocol.ErasureBody{}), map[string]bool{}
+			for _, entryId := range body.GetEntryIds() {
+				named[string(entryId)] = true
+			}
+			for _, each := range taken {
+				if !named[string(each.EntryId.Bytes())] {
+					t.Errorf("the erasure's entry does not name the %s %s", each.Kind(), each.EntryId)
+				}
+			}
+			if len(body.GetEntryIds()) != len(taken) || !bytes.Equal(body.GetErasureId(), erasureId.Bytes()) ||
+				body.GetReason() != uint32(sidecar.RecordErasureReasonPerson) || !bytes.Equal(entry.Header.Header.GetWriterSidecarId(), self.Laptop.Binding.SidecarId.Bytes()) {
+				t.Errorf("the %s does not record the erasure %s of %d entries by the laptop for the person: %+v", name, line[3], len(taken), body)
+			}
+		}
 	}
 
 	erase("vault", self.VaultId, vaulted)

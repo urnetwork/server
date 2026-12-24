@@ -13,7 +13,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,14 +40,35 @@ const (
 // STORE-3's large files after the import: the ones no commit needs any more give their room back, by themselves. Dana
 // pushes large files from her laptop and her desktop with stock git and Git LFS, and stops using some. Past the window
 // the daily prune removes the one file nothing needs. What a branch's tip needs stays, as does what a stash that her
-// desktop pushed as a branch needs, its staged and untracked files among it, and what a commit pushed within the window
-// needs, though no branch holds it any more. The file's bytes leave the store, a second start the same day prunes
-// nothing, a clone made afterwards is whole, and `ur status` on her laptop tells of the prune.
+// desktop pushed as a branch needs, its staged and untracked files among it, what a release's tag alone holds, and what a
+// commit pushed within the window needs, though no branch holds it any more. An old branch she deleted within the window
+// she can put back whole after the prune. The file's bytes leave the store, a second start the same day prunes nothing,
+// a clone made afterwards is whole, and so is another repo of hers that needs the file. `ur status` on her laptop tells
+// of the prune, and that it mounts no folder of that other repo and so never prunes it.
 //
 // `ur` keeps the shipped window and hour, which no case can wait for, so the prune under test runs on Dana's app, by the
 // same host `ur daemon` binds (sidecar.BindLfsPrunes) with a shorter window.
 func TestE2eUserStore3LfsPrune(t *testing.T) {
 	run := newUserVariantRun(t, "STORE-3", userVariantHosted, userVariantStore)
+	runUserStore3Prune(t, run, userStore3PruneWindow, func(ctx context.Context, t testing.TB, journey *userStore3Prune) {
+		journey.record(ctx, t)
+		journey.recordBeside(ctx, t)
+		journey.stashOnDesktop(ctx, t)
+		journey.waitOutTheWindow(ctx, t)
+		journey.pushWithinTheWindow(ctx, t)
+		journey.prune(ctx, t)
+		journey.cloneAfterwards(ctx, t)
+		journey.readTheStatus(ctx, t)
+		if journey.outage != nil {
+			run.AddFaults(journey.outage.Stop())
+		}
+		journey.arrangePruneClose(ctx, t)
+	})
+}
+
+// Opens Dana's network with format 2, her app as the device that prunes with window, a laptop and a desktop, runs story
+// there and closes the case.
+func runUserStore3Prune(t *testing.T, run *userVariantRun, window time.Duration, story func(ctx context.Context, t testing.TB, journey *userStore3Prune)) {
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("requires stock git")
@@ -55,13 +78,15 @@ func TestE2eUserStore3LfsPrune(t *testing.T) {
 	}
 	closing := newCaseClose(t, "STORE-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
+		clock := &userStore3PruneClock{}
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.Phone, settings.Laptop = true, true
 		settings.ClockGuarded = []string{userVariantNas}
 		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, func(core *sidecar.SidecarSettings) {
-				core.Evs.LfsPruneWindow, core.Evs.LfsPruneWindowFloor = userStore3PruneWindow, userStore3PruneWindow
+				core.Clock = clock
+				core.Evs.LfsPruneWindow, core.Evs.LfsPruneWindowFloor = window, window
 				// due from the day's second second, so at its first round
 				prunes := sidecar.DefaultEvsLfsPruneHostSettings()
 				prunes.DeviceStart, prunes.StartSpan, prunes.PlanInterval = time.Second, time.Second, time.Second
@@ -86,7 +111,7 @@ func TestE2eUserStore3LfsPrune(t *testing.T) {
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
-		journey := &userStore3Prune{closing: closing, files: map[string]*userStore3PruneFile{}, userStore1Journey: &userStore1Journey{
+		journey := &userStore3Prune{closing: closing, clock: clock, window: window, files: map[string]*userStore3PruneFile{}, userStore1Journey: &userStore1Journey{
 			world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), holder: world.Nas, author: "Dana Fieldrecordist", fileName: "takes.raw",
 		}}
 		journey.desktop = world.AddNative(ctx, t, userStore1Desktop)
@@ -95,26 +120,31 @@ func TestE2eUserStore3LfsPrune(t *testing.T) {
 		}
 		awaitUserFormat2(ctx, t, "the phone", world.Phone.app.Core())
 
-		journey.record(ctx, t)
-		journey.stashOnDesktop(ctx, t)
-		journey.waitOutTheWindow(ctx, t)
-		journey.pushWithinTheWindow(ctx, t)
-		journey.prune(ctx, t)
-		journey.cloneAfterwards(ctx, t)
-		journey.readTheStatus(ctx, t)
-		if journey.outage != nil {
-			run.AddFaults(journey.outage.Stop())
-		}
-		journey.arrangePruneClose(ctx, t)
+		story(ctx, t, journey)
 		closing.finish(ctx, t)
 		run.Complete()
 	})
+}
+
+// The clock of Dana's app: real time, and off by what the case sets it.
+type userStore3PruneClock struct {
+	sidecar.RealClock
+	offset atomic.Int64
+}
+
+func (self *userStore3PruneClock) Now() time.Time {
+	return self.RealClock.Now().Add(time.Duration(self.offset.Load()))
 }
 
 // The repo of large files and what became of them.
 type userStore3Prune struct {
 	*userStore1Journey
 	closing *caseClose
+	// the clock and the window of the app that prunes
+	clock  *userStore3PruneClock
+	window time.Duration
+	// where that app keeps the repo's branches, from one start to the next
+	mountDir string
 	// the laptop's folder
 	onLaptop *userStore1Clone
 	// the large files' contents by their part in the case
@@ -123,6 +153,10 @@ type userStore3Prune struct {
 	first string
 	// the stash the desktop pushed
 	stash string
+	// the old branch the laptop deletes within the window
+	mix string
+	// a second repo, which no device of hers but the desktop has a folder of
+	masters *sdk.Id
 	// when the last file whose age counts was stored
 	storedAt time.Time
 	// what Dana's app said of the prune, last
@@ -221,6 +255,49 @@ func (self *userStore3Prune) record(ctx context.Context, t testing.TB) {
 	self.onLaptop.run(ctx, t, "rm", "--quiet", "unneeded.raw", "again.raw", "late.raw")
 	self.onLaptop.run(ctx, t, "commit", "--quiet", "-m", "Keep one recording")
 	self.onLaptop.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+	self.storedAt = time.Now()
+}
+
+// Beside main, a branch with a file of its own and a release that only its tag holds, and a second repo that needs the
+// very file main stopped using.
+func (self *userStore3Prune) recordBeside(ctx context.Context, t testing.TB) {
+	t.Helper()
+	laptop := self.onLaptop
+	for _, beside := range []struct{ path, part, message, ref string }{
+		{path: "mix.raw", part: "mix", message: "Try another mix", ref: "refs/heads/mix"},
+		{path: "release.raw", part: "release", message: "Cut the release", ref: "refs/tags/v1"},
+	} {
+		laptop.run(ctx, t, "switch", "--quiet", "--detach", "main")
+		self.write(t, laptop.dir, beside.path, beside.part)
+		laptop.run(ctx, t, "add", "--", beside.path)
+		laptop.run(ctx, t, "commit", "--quiet", "-m", beside.message)
+		if beside.ref == "refs/tags/v1" {
+			laptop.run(ctx, t, "tag", "--annotate", "-m", "The first release", "v1")
+			laptop.run(ctx, t, "push", "origin", beside.ref)
+			continue
+		}
+		self.mix = laptop.head(ctx, t)
+		laptop.run(ctx, t, "push", "origin", "HEAD:"+beside.ref)
+	}
+	laptop.run(ctx, t, "switch", "--quiet", "main")
+
+	var err error
+	if self.masters, err = sdk.ParseId(userVariantResult(ctx, t, "create a second repo", func(callback sdk.SidecarResultCallback) {
+		self.world.Phone.app.GetEvs().CreateRepo("general", "Masters", false, callback)
+	})); err != nil {
+		t.Fatal(err)
+	}
+	self.world.Grant(ctx, t, self.masters, self.world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+	journey := *self.userStore1Journey
+	journey.repoId = self.masters
+	journey.awaitRepo(ctx, t, self.desktop)
+	clone := journey.clone(ctx, t, self.desktop)
+	clone.run(ctx, t, "lfs", "install", "--local")
+	clone.run(ctx, t, "lfs", "track", "*.raw")
+	self.write(t, clone.dir, "master.raw", "unneeded")
+	clone.run(ctx, t, "add", "--", ".")
+	clone.run(ctx, t, "commit", "--quiet", "-m", "Keep the master")
+	clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 }
 
 // The desktop stashes a staged change, a later one beside it and a file it never added, and pushes the stash as a branch
@@ -246,7 +323,7 @@ func (self *userStore3Prune) stashOnDesktop(ctx context.Context, t testing.TB) {
 func (self *userStore3Prune) waitOutTheWindow(ctx context.Context, t testing.TB) {
 	t.Helper()
 	select {
-	case <-time.After(time.Until(self.storedAt.Add(userStore3PruneWindow + time.Second))):
+	case <-time.After(time.Until(self.storedAt.Add(self.window + time.Second))):
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
@@ -254,6 +331,7 @@ func (self *userStore3Prune) waitOutTheWindow(ctx context.Context, t testing.TB)
 
 // Two commits of the window that no branch keeps: one the laptop makes and takes back, and one it made days ago on a
 // branch that it pushes now and deletes. Each needs a file stored long before, and no push stores or touches it again.
+// The branch of the other mix, whose commit and file are older than the window, is deleted within it.
 func (self *userStore3Prune) pushWithinTheWindow(ctx context.Context, t testing.TB) {
 	t.Helper()
 	laptop := self.onLaptop
@@ -279,6 +357,7 @@ func (self *userStore3Prune) pushWithinTheWindow(ctx context.Context, t testing.
 	dated.run(ctx, t, "commit", "--quiet", "-m", "An idea from the train")
 	laptop.run(ctx, t, "push", "--no-verify", "origin", "HEAD:refs/heads/late")
 	laptop.run(ctx, t, "push", "--no-verify", "origin", ":refs/heads/late")
+	laptop.run(ctx, t, "push", "--no-verify", "origin", ":refs/heads/mix")
 	laptop.run(ctx, t, "switch", "--quiet", "main")
 }
 
@@ -319,38 +398,60 @@ func (self *userStore3Prune) stored(ctx context.Context, t testing.TB) map[strin
 // What a prune's status line says of the case's repo.
 var userStore3PruneLine = regexp.MustCompile(`removed (\d+) of (\d+) objects \(([^)]+)\), (\d+) needed, (\d+) newer than`)
 
-// The day's prune on Dana's app, whose mount holds every branch: one file goes, six stay, and its bytes leave the store.
-// Bound again, as after a restart, it runs no second time that day.
-func (self *userStore3Prune) prune(ctx context.Context, t testing.TB) {
+// Has Dana's app hold the repo's branches, as `ur mount add` has a computer hold them.
+func (self *userStore3Prune) mountOnPhone(ctx context.Context, t testing.TB) {
 	t.Helper()
 	core := self.world.Phone.app.Core()
-	state := t.TempDir()
-	runner, err := sidecar.NewEvsGitRunner(ctx, self.git, state, sidecar.DefaultEvsSettings(), nil)
+	if self.mountDir == "" {
+		self.mountDir = t.TempDir()
+	}
+	runner, err := sidecar.NewEvsGitRunner(ctx, self.git, self.mountDir, sidecar.DefaultEvsSettings(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	mounts, err := sidecar.NewEvsMounts(core.EvsClient(), state, runner)
+	mounts, err := sidecar.NewEvsMounts(core.EvsClient(), self.mountDir, runner)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := mounts.Add(ctx, sidecar.Id(self.repoId.Bytes()), &sidecar.EvsMountArgs{AgentLabel: "Dana"}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Starts the daily prunes on Dana's app as `ur daemon` starts them, until the answer is called.
+func (self *userStore3Prune) bind(ctx context.Context, t testing.TB) context.CancelFunc {
+	t.Helper()
+	core := self.world.Phone.app.Core()
+	bound, end := context.WithCancel(ctx)
+	if err := core.BindLfsPrunes(bound, func() (*sidecar.EvsClient, error) { return core.EvsClient(), nil }); err != nil {
+		t.Fatal(err)
+	}
+	return end
+}
+
+// What Dana's app says of the repo's prunes, a line each.
+func (self *userStore3Prune) line(ctx context.Context, t testing.TB) string {
+	t.Helper()
+	lines, err := self.world.Phone.app.Core().LfsPruneStatusLines(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(slices.DeleteFunc(lines, func(line string) bool { return !strings.HasPrefix(line, self.lineHead(self.repoId)) }), "\n")
+}
+
+// How each line of a repo's prunes begins.
+func (self *userStore3Prune) lineHead(repoId *sdk.Id) string {
+	return "git-lfs prune: repo " + repoId.String() + ": "
+}
+
+// The day's prune on Dana's app, whose mount holds every branch: one file goes, eight stay, and its bytes leave the
+// store. Bound again, as after a restart, it runs no second time that day.
+func (self *userStore3Prune) prune(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.mountOnPhone(ctx, t)
 	before := self.stored(ctx, t)
-	bind := func() context.CancelFunc {
-		bound, end := context.WithCancel(ctx)
-		if err := core.BindLfsPrunes(bound, func() (*sidecar.EvsClient, error) { return core.EvsClient(), nil }); err != nil {
-			t.Fatal(err)
-		}
-		return end
-	}
-	line := func() string {
-		lines, err := core.LfsPruneStatusLines()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return strings.Join(lines, "\n")
-	}
+	bind := func() context.CancelFunc { return self.bind(ctx, t) }
+	line := func() string { return self.line(ctx, t) }
 	look := time.NewTicker(200 * time.Millisecond)
 	defer look.Stop()
 	end, startedAt := bind(), time.Now()
@@ -368,9 +469,9 @@ func (self *userStore3Prune) prune(ctx context.Context, t testing.TB) {
 	prunedBy := time.Now()
 	self.said = said
 	t.Logf("STORE-3 %s", said)
-	if counts := userStore3PruneLine.FindStringSubmatch(said); counts[1] != "1" || counts[2] != "7" || counts[4] != "6" || counts[5] != "0" ||
+	if counts := userStore3PruneLine.FindStringSubmatch(said); counts[1] != "1" || counts[2] != "9" || counts[4] != "8" || counts[5] != "0" ||
 		!strings.Contains(said, self.repoId.String()) || strings.Contains(said, ".raw") || strings.Contains(said, "refused") {
-		t.Errorf("the prune of one file in seven says %q", said)
+		t.Errorf("the prune of one file in nine says %q", said)
 	}
 
 	end()
@@ -444,17 +545,32 @@ func (self *userStore3Prune) cloneAfterwards(ctx context.Context, t testing.TB) 
 	if pointer, err := os.ReadFile(filepath.Join(clone.dir, "unneeded.raw")); err != nil || !strings.Contains(string(pointer), "oid sha256:"+self.file(t, "unneeded").digest) {
 		t.Errorf("the pruned recording is %d bytes and not Git LFS's pointer to it: %v", len(pointer), err)
 	}
+	clone.run(ctx, t, "checkout", "--quiet", "--detach", "v1")
+	self.requireFile(t, "the release", clone.dir, "release.raw", "release")
+
+	// the laptop puts the branch it deleted back, sending no file, and the desktop picks it up
+	self.onLaptop.run(ctx, t, "push", "--no-verify", "origin", self.mix+":refs/heads/mix")
+	clone.run(ctx, t, "fetch", "--quiet", "origin", "refs/heads/mix")
+	clone.run(ctx, t, "checkout", "--quiet", "--detach", "FETCH_HEAD")
+	self.requireFile(t, "the branch put back", clone.dir, "mix.raw", "mix")
+
+	// a clone has a store of large files of its own, so this one comes from the repo's
+	self.gitIn(self.desktop, parent).run(ctx, t, "clone", "--quiet", "ur://"+self.world.NetworkId().String()+"/id:"+self.masters.String(), "masters")
+	masters := &userStore1Clone{journey: self.userStore1Journey, native: self.desktop, userStartReturnGit: self.gitIn(self.desktop, filepath.Join(parent, "masters"))}
+	masters.run(ctx, t, "lfs", "install", "--local")
+	masters.run(ctx, t, "lfs", "pull")
+	self.requireFile(t, "the other repo", masters.dir, "master.raw", "unneeded")
 }
 
 // `ur status` on the laptop, whose own daemon prunes at the shipped hour: the repo's prune with when it runs next, or
-// what it did where that hour is past, and no file's name.
+// what it did where that hour is past, that the other repo has no folder there to prune it by, and no file's name.
 func (self *userStore3Prune) readTheStatus(ctx context.Context, t testing.TB) {
 	t.Helper()
 	laptop := self.world.Laptop
 	laptop.Stop()
 	laptop.Start(ctx, t)
 	laptop.AwaitStorage(ctx, t, self.world.mode())
-	head := "git-lfs prune: repo " + self.repoId.String() + ": "
+	head := self.lineHead(self.repoId)
 	said, output := "", ""
 	var err error
 	// the daemon looks at its mounts once a minute, and a run it began before the platform answered it is tried again
@@ -480,6 +596,9 @@ func (self *userStore3Prune) readTheStatus(ctx context.Context, t testing.TB) {
 	if waits := strings.HasPrefix(said, head+"not run yet; next "); !waits && (ran == nil || ran[1] != "0") || strings.Contains(output, ".raw") {
 		t.Errorf("ur status says %q of the laptop's prune", said)
 	}
+	if !strings.Contains(output, self.lineHead(self.masters)+"no mount on this device") {
+		t.Errorf("ur status leaves out that the laptop prunes nothing of the repo it has no folder of:\n%s", output)
+	}
 }
 
 // What the shared close reads: each push once and by the device that made it, and the recordings' bytes in the ledger.
@@ -487,7 +606,7 @@ func (self *userStore3Prune) arrangePruneClose(ctx context.Context, t testing.TB
 	t.Helper()
 	closing, world, laptop, desktop := self.closing, self.world, self.world.Laptop, self.desktop
 	core := world.Phone.app.Core()
-	repo := core.EvsClient().Repo(sidecar.Id(self.repoId.Bytes()))
+	repo, masters := core.EvsClient().Repo(sidecar.Id(self.repoId.Bytes())), core.EvsClient().Repo(sidecar.Id(self.masters.Bytes()))
 	effects := closing.Effects()
 	for _, message := range []string{"Add the recordings", "Keep one recording", "Use a recording again", "Take the recording out again"} {
 		effects.Did("commit", message)
@@ -506,7 +625,7 @@ func (self *userStore3Prune) arrangePruneClose(ctx context.Context, t testing.TB
 	screens.Showed(laptop.Name, "log", self.onLaptop.run(ctx, t, "log", "--format=%an%n%s", "origin/main"))
 	screens.Says(laptop.Name, "log", words...)
 	screens.Showed("phone", "git-lfs prune", self.said)
-	screens.Says("phone", "git-lfs prune", "removed 1 of 7 objects")
+	screens.Says("phone", "git-lfs prune", "removed 1 of 9 objects")
 	deviceNames := map[sidecar.Id]string{
 		laptop.Binding.SidecarId: laptop.Name, desktop.Binding.SidecarId: desktop.Name, core.Identity().SidecarId: "phone",
 	}
@@ -519,12 +638,14 @@ func (self *userStore3Prune) arrangePruneClose(ctx context.Context, t testing.TB
 		deviceNames[world.Owner.Sidecar().Identity().SidecarId] = first
 	}
 	statements = append(statements, "sidecar_admit by "+first, "sidecar_admit by "+first, "sidecar_admit by "+first,
-		"repo_create by phone", "repo_grant by phone", "repo_admin by phone")
+		"repo_create by phone", "repo_grant by phone", "repo_admin by phone", "repo_create by phone", "repo_grant by phone")
 	closing.expect(&caseNetwork{
 		network: world.Network, client: core.ConfigFollower().Client(), community: world.Nas != nil, deviceNames: deviceNames,
 		files: []*caseRepoFile{
-			{repo: repo, path: self.fileName, versions: []*caseFileWrite{{deviceName: laptop.Name, byteCount: 7 * userStore3PruneByteCount}}},
+			{repo: repo, path: self.fileName, versions: []*caseFileWrite{{deviceName: laptop.Name, byteCount: 9 * userStore3PruneByteCount}}},
 			{repo: repo, path: ".gitattributes", versions: []*caseFileWrite{{deviceName: laptop.Name}}},
+			{repo: masters, path: "master.raw", versions: []*caseFileWrite{{deviceName: desktop.Name, byteCount: userStore3PruneByteCount}}},
+			{repo: masters, path: ".gitattributes", versions: []*caseFileWrite{{deviceName: desktop.Name}}},
 		},
 		statements: statements,
 	})

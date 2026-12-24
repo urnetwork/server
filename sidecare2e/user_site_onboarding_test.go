@@ -26,12 +26,6 @@ func site1Input(t *testing.T, name string) string {
 	return value
 }
 
-// Holds the case to loopback.
-func site1Private(t *testing.T) {
-	t.Helper()
-	requireLoopbackOnly(t, "SITE-1")
-}
-
 // A file's bytes.
 func site1Read(t *testing.T, path string) []byte {
 	t.Helper()

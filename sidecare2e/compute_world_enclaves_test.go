@@ -364,7 +364,7 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 		defer self.brokerLock.Unlock()
 		self.callers, self.standings = cache, standings
 	}()
-	settings := computehost.DefaultHostSettings()
+	settings := worldComputeHostSettings()
 	settings.Compute.Providers = self.providers
 	return computehost.RunHost(ctx, settings, &computehost.HostDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),

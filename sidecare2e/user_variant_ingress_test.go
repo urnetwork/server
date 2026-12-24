@@ -51,18 +51,20 @@ type userVariantCall struct {
 	ByteCount int64
 	// 0 for a call that got no answer
 	Status int
-	// how the front itself ended it: "origin", "offline", "status" or "lost"
+	// how the front itself ended it: "origin", "offline", "status", "held" or "lost"
 	Fault string
 }
 
 // A fault on the calls it matches, "" matching any. With Status the front answers that and the service never sees the
-// call; without, the service serves the call and its answer is lost on the way back.
+// call; with Hangs the front takes the call and never answers, until its device gives it up; without either, the service
+// serves the call and its answer is lost on the way back.
 type userVariantFault struct {
 	Device     string
 	Service    string
 	Method     string
 	PathPrefix string
 	Status     int
+	Hangs      bool
 	// how many calls it acts on, 0 for every one until it is stopped
 	Count int
 	// acts on the first call alone of each service, method and path, whatever ids the path names; never on the
@@ -458,6 +460,12 @@ func (self *userVariantIngress) ServeHTTP(writer http.ResponseWriter, request *h
 		call.Fault, call.Status = "status", fault.Status
 		http.Error(writer, "the test's fault", fault.Status)
 		return
+	case fault != nil && fault.Hangs:
+		call.Fault = "held"
+		// read whole, since the server sees a caller leave only then
+		_, _ = io.Copy(io.Discard, request.Body)
+		<-request.Context().Done()
+		panic(http.ErrAbortHandler)
 	case api == nil || platform == nil:
 		call.Status = http.StatusServiceUnavailable
 		http.Error(writer, "the variant world is not serving yet", call.Status)

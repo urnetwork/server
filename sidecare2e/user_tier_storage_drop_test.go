@@ -7,6 +7,8 @@ package sidecare2e
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -161,6 +163,8 @@ func (self *userTierStorageWorld) writeVersions(ctx context.Context, device *sid
 func (self *userTierStorageWorld) collectDrop(ctx context.Context, t testing.TB, retention *userTierStorageRetention, repoId sidecar.Id, cutoff time.Time) *evsservice.DropJobResult {
 	t.Helper()
 	const horizon = 52 * time.Hour
+	// what the job waited for, each once as it came
+	waits := []string{}
 	for !self.clock.Now().After(cutoff.Add(horizon)) {
 		retention.evacuate(ctx, repoId)
 		result := retention.runDrops(ctx, repoId)
@@ -168,9 +172,13 @@ func (self *userTierStorageWorld) collectDrop(ctx context.Context, t testing.TB,
 			t.Logf("the drop's segments left the count %s after its window", self.clock.Now().Sub(cutoff).Truncate(time.Minute))
 			return result
 		}
+		now := self.clock.Now().Sub(cutoff).Truncate(time.Minute)
+		if waited := fmt.Sprintf("round %d waits for %q, moved %v", result.Round, result.Waiting, result.Moved); len(waits) == 0 || !strings.HasSuffix(waits[len(waits)-1], waited) {
+			waits = append(waits, fmt.Sprintf("%s: %s", now, waited))
+		}
 		self.clock.AdvanceTo(self.clock.Now().Add(time.Hour))
 	}
-	t.Fatalf("the drop deleted nothing within %s of its window", horizon)
+	t.Fatalf("the drop deleted nothing within %s of its window:\n%s", horizon, strings.Join(waits, "\n"))
 	return nil
 }
 

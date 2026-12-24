@@ -43,21 +43,14 @@ var errUserHomeBackupInventory = errors.New("export inventory mismatch")
 var errUserHomeBackupNetwork = errors.New("export belongs to another network")
 var errUserHomeBackupCode = errors.New("the words do not match the signed recovery binding")
 
-// Sam exports through the NAS socket, then restores after the NAS disk and all
-// original device sessions are gone. The restore has no running world or keys
-// from an old device. It opens the signed data with the words and disk alone.
-func TestE2eUserHome6PrivateExportRestore(t *testing.T) {
-	runUserHomeBackup(t, false, nil)
-}
-
 // Restores the user's actual signed EVS file history on a fresh offline disk, from the fixture's own inventory. The
 // export a person makes is TestE2eUserHome6's.
 func TestE2eUserHome6SignedHistoryRestore(t *testing.T) {
-	runUserHomeBackup(t, true, newUserHome6Qualification(t))
+	runUserHomeBackup(t, newUserHome6Qualification(t))
 }
 
 // Shares the private holder, removable media and recovery controls.
-func runUserHomeBackup(t *testing.T, signedHistory bool, qualification *userHome6Qualification) {
+func runUserHomeBackup(t *testing.T, qualification *userHome6Qualification) {
 	t.Helper()
 	requireLoopbackOnly(t, "the private export fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -66,7 +59,7 @@ func runUserHomeBackup(t *testing.T, signedHistory bool, qualification *userHome
 			strings.Repeat("Sam packed the cabin notebook on the export disk.\n", 1800),
 			strings.Repeat("Sam packed the next year's receipt on the export disk.\n", 1700),
 		}
-		networkId, words := exportUserHomeBackup(t, media, contents, signedHistory, qualification)
+		networkId, words := exportUserHomeBackup(t, media, contents, qualification)
 		defer clear(words)
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
@@ -134,11 +127,9 @@ func runUserHomeBackup(t *testing.T, signedHistory bool, qualification *userHome
 				files[userHomeBackupCatalogFile] = data
 			}},
 		}
-		if signedHistory {
-			controls = append(controls, mediaControl{name: "an extra file at the export root", networkId: networkId, words: words, want: errUserHomeBackupInventory, change: func(files map[string][]byte) {
-				files["extra.txt"] = []byte("unrelated text placed on the export medium")
-			}})
-		}
+		controls = append(controls, mediaControl{name: "an extra file at the export root", networkId: networkId, words: words, want: errUserHomeBackupInventory, change: func(files map[string][]byte) {
+			files["extra.txt"] = []byte("unrelated text placed on the export medium")
+		}})
 		for _, control := range controls {
 			input := media
 			if control.change != nil {
@@ -167,18 +158,16 @@ func runUserHomeBackup(t *testing.T, signedHistory bool, qualification *userHome
 			t.Fatalf("restore to the replacement's empty disk: %v", err)
 		}
 		catalogDirectory := media
-		if signedHistory {
-			disconnected := filepath.Join(t.TempDir(), "disconnected-export")
-			if err := os.Rename(media, disconnected); err != nil {
-				t.Fatalf("disconnect the selected export from the replacement: %v", err)
-			}
-			media, catalogDirectory = disconnected, destination
+		disconnected := filepath.Join(t.TempDir(), "disconnected-export")
+		if err := os.Rename(media, disconnected); err != nil {
+			t.Fatalf("disconnect the selected export from the replacement: %v", err)
 		}
-		catalog, key, err := openUserHomeBackup(catalogDirectory, networkId, words)
+		media, catalogDirectory = disconnected, destination
+		catalog, _, err := openUserHomeBackup(catalogDirectory, networkId, words)
 		if err != nil {
 			t.Fatalf("derive the replacement reader's key independently: %v", err)
 		}
-		if signedHistory && len(catalog.signedCheckpoints) != len(contents) {
+		if len(catalog.signedCheckpoints) != len(contents) {
 			t.Fatal("the replacement did not authenticate the original signed file history")
 		}
 		reopened := server.NewLocalBlobStore(destination, userHomeStoreObjectPrefix)
@@ -190,16 +179,11 @@ func runUserHomeBackup(t *testing.T, signedHistory bool, qualification *userHome
 			if err != nil {
 				t.Fatal(err)
 			}
-			if signedHistory {
-				checkpoint := catalog.signedCheckpoints[index]
-				_, body, err := checkpoint.open(sealed)
-				if err != nil || string(body) != contents[index] {
-					t.Fatalf("reopen the signed revision %d from the replacement's disk: %v", index+1, err)
-				}
-				continue
+			checkpoint := catalog.signedCheckpoints[index]
+			_, body, err := checkpoint.open(sealed)
+			if err != nil || string(body) != contents[index] {
+				t.Fatalf("reopen the signed revision %d from the replacement's disk: %v", index+1, err)
 			}
-			reference := &userHomeStoreObject{id: object.Digest, fileId: object.FileId, recordId: object.RecordId, place: object.Place}
-			requireUserHomeStoreContent(t, key, reference, sealed, contents[index])
 		}
 		after := snapshotUserHomeBackupMedia(t, media)
 		if len(after) != len(original) {
@@ -210,9 +194,7 @@ func runUserHomeBackup(t *testing.T, signedHistory bool, qualification *userHome
 				t.Fatalf("restore changed the export's file %s", name)
 			}
 		}
-		if signedHistory {
-			t.Logf("after disconnecting the export, the offline replacement verified the original ref chain, file name, signer and both retained revisions of %s", userHomeBackupSignedPath)
-		}
+		t.Logf("after disconnecting the export, the offline replacement verified the original ref chain, file name, signer and both retained revisions of %s", userHomeBackupSignedPath)
 		t.Log("with the original devices and NAS gone, a fresh reader recovered both byte-exact sealed objects using only the saved words and export")
 		if qualification != nil {
 			qualification.completed = true
@@ -386,16 +368,14 @@ type userHomeBackupEnvelope struct {
 
 // Runs the exporting devices and NAS until completion, then stops the entire
 // world and removes this fixture's physical holder directory before returning.
-func exportUserHomeBackup(t testing.TB, media string, contents []string, signedHistory bool, qualification *userHome6Qualification) (sidecar.Id, []string) {
+func exportUserHomeBackup(t testing.TB, media string, contents []string, qualification *userHome6Qualification) (sidecar.Id, []string) {
 	t.Helper()
 	settings := DefaultWorldSettings()
 	settings.T3 = sidecart3.DefaultT3WorldSettings()
 	settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}
 	settings.KeyResyncInterval = time.Second
-	if signedHistory {
-		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
-	}
+	settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 	world := NewWorld(t, settings)
 	defer world.Close()
 	if qualification != nil {
@@ -407,23 +387,19 @@ func exportUserHomeBackup(t testing.TB, media string, contents []string, signedH
 	if err != nil {
 		world.FailProgress(t, "admit Sam's NAS and exporting devices", err, nil)
 	}
-	if signedHistory {
-		if err := worldVerifyNetwork(ctx, network.NetworkId, false, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
-			t.Fatalf("prepare the private EVS staging service: %v", err)
-		}
-		// the history is written in the hosted store, which since entry 23 only a plan keeps
-		if plan := model.GetNetworkStoragePlan(ctx, network.NetworkId); !plan.Hosted {
-			t.Fatalf("Sam's laptop needs the hosted store to write its history, got %+v", plan)
-		}
+	if err := worldVerifyNetwork(ctx, network.NetworkId, false, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
+		t.Fatalf("prepare the private EVS staging service: %v", err)
+	}
+	// the history is written in the hosted store, which since entry 23 only a plan keeps
+	if plan := model.GetNetworkStoragePlan(ctx, network.NetworkId); !plan.Hosted {
+		t.Fatalf("Sam's laptop needs the hosted store to write its history, got %+v", plan)
 	}
 	laptop, phone, nas := network.Clients[0], network.Clients[1], network.Clients[2]
 	material := configureUserHomeStore(ctx, t, world, network, laptop, phone, nas)
 	repoKey := material.laptopKey
 	var signedRef *userHomeBackupSignedRef
 	var objects []*userHomeStoreObject
-	if signedHistory {
-		signedRef, repoKey, objects = exportUserHomeBackupSignedRef(ctx, t, laptop, phone, material, contents)
-	}
+	signedRef, repoKey, objects = exportUserHomeBackupSignedRef(ctx, t, laptop, phone, material, contents)
 	qualification.checkEvs(ctx, t, world, userHome6AfterMirror, laptop, phone, material.repoId, signedRef, 1, contents[0])
 	client := laptop.Follower().Client()
 	configRepoId, err := sidecar.IdFromBytes(client.State().Genesis().GetConfigRepoId())
@@ -498,11 +474,6 @@ func exportUserHomeBackup(t testing.TB, media string, contents []string, signedH
 	holderRoot, staging := t.TempDir(), t.TempDir()
 	holder := startUserHomeStoreHolder(ctx, t, world, nas, laptop, phone, ticketKeys, material.repoId, holderRoot)
 	defer holder.close(t)
-	if !signedHistory {
-		for _, content := range contents {
-			objects = append(objects, sealUserHomeStoreObject(t, repoKey, content))
-		}
-	}
 	for _, object := range objects {
 		catalog.Objects = append(catalog.Objects, userHomeBackupObject{
 			Digest: object.id, FileId: object.fileId, RecordId: object.recordId, Place: object.place, Size: int64(len(object.sealed)),

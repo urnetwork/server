@@ -34,13 +34,6 @@ import (
 var errUserHomeMoveLostAck = errors.New("the move coordinator lost the accepted write acknowledgement")
 var errUserHomeMoveSourceChanged = errors.New("the source changed after the move was selected")
 
-// The laptop loses the first write reply. The phone resumes from disk, sees a
-// full NAS and a changed source, then applies the updated selection. Retirement
-// remains gated on a fresh verified read of every selected destination object.
-func TestE2eUserHome4PrivateStorageMoveResume(t *testing.T) {
-	runUserHomeMove(t, false, nil)
-}
-
 // Reopens original signed file history and finishes retiring the source
 // after a durable interrupted removal.
 func TestE2eUserHome4SignedHistoryMove(t *testing.T) {
@@ -48,11 +41,11 @@ func TestE2eUserHome4SignedHistoryMove(t *testing.T) {
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
 	}
-	runUserHomeMove(t, true, stock)
+	runUserHomeMove(t, stock)
 }
 
 // Shares the private cap, lost reply, selection and holder restart sequence.
-func runUserHomeMove(t *testing.T, signedHistory bool, stock *userHome4StockRun) {
+func runUserHomeMove(t *testing.T, stock *userHome4StockRun) {
 	t.Helper()
 	requireLoopbackOnly(t, "the private move fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -61,9 +54,7 @@ func runUserHomeMove(t *testing.T, signedHistory bool, stock *userHome4StockRun)
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}
 		settings.KeyResyncInterval = time.Second
-		if signedHistory {
-			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
-		}
+		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		world := NewWorld(t, settings)
 		defer world.Close()
 		if stock != nil {
@@ -78,10 +69,8 @@ func runUserHomeMove(t *testing.T, signedHistory bool, stock *userHome4StockRun)
 		if err != nil {
 			world.FailProgress(t, "admit Sam's two move coordinators and NAS", err, nil)
 		}
-		if signedHistory {
-			if err := worldVerifyNetwork(ctx, network.NetworkId, false, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
-				t.Fatalf("prepare the private EVS service for the original signed notebook: %v", err)
-			}
+		if err := worldVerifyNetwork(ctx, network.NetworkId, false, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
+			t.Fatalf("prepare the private EVS service for the original signed notebook: %v", err)
 		}
 		laptop, phone, nas := network.Clients[0], network.Clients[1], network.Clients[2]
 		material := configureUserHomeStore(ctx, t, world, network, laptop, phone, nas)
@@ -100,18 +89,10 @@ func runUserHomeMove(t *testing.T, signedHistory bool, stock *userHome4StockRun)
 		const skipText = "Sam chose to leave this notebook on the phone\n"
 		const laterText = "Sam edited the source while the move was paused\n"
 		firstBody, secondBody, laterBody := strings.Repeat(firstText, 2000), strings.Repeat(secondText, 2100), strings.Repeat(laterText, 2000)
-		var signedRef *userHomeBackupSignedRef
 		var signedPin sidecar.EvsMirrorRef
-		var first, second *userHomeStoreObject
-		if signedHistory {
-			var objects []*userHomeStoreObject
-			signedRef, _, objects = exportUserHomeBackupSignedRef(ctx, t, laptop, phone, material, []string{firstBody, secondBody})
-			first, second = objects[0], objects[1]
-			signedPin.RefId, signedPin.Chain = signedRef.RefId, signedRef.Chain
-		} else {
-			first = sealUserHomeStoreObject(t, material.laptopKey, firstBody)
-			second = sealUserHomeStoreObject(t, material.laptopKey, secondBody)
-		}
+		signedRef, _, objects := exportUserHomeBackupSignedRef(ctx, t, laptop, phone, material, []string{firstBody, secondBody})
+		first, second := objects[0], objects[1]
+		signedPin.RefId, signedPin.Chain = signedRef.RefId, signedRef.Chain
 		checkEvs := func(phase userHome4Phase, version uint64, content string, verifyNAS func()) {
 			t.Helper()
 			if stock.at(phase) {
@@ -135,9 +116,7 @@ func runUserHomeMove(t *testing.T, signedHistory bool, stock *userHome4StockRun)
 		laptopMove := &userHomeMove{
 			source: source, sourceRoot: sourceRoot, journalPath: journalPath, destination: &cutClient, repoKey: material.laptopKey,
 		}
-		if signedHistory {
-			laptopMove.repoKeyAt = userHomeMoveGeneration(laptop, material.repoId)
-		}
+		laptopMove.repoKeyAt = userHomeMoveGeneration(laptop, material.repoId)
 		if err := laptopMove.copy(ctx); !errors.Is(err, errUserHomeMoveLostAck) || !drop.dropped {
 			t.Fatalf("the laptop did not lose an actual accepted write reply: %v", err)
 		}
@@ -169,9 +148,7 @@ func runUserHomeMove(t *testing.T, signedHistory bool, stock *userHome4StockRun)
 			source:     server.NewLocalBlobStore(sourceRoot, userHomeStoreObjectPrefix),
 			sourceRoot: sourceRoot, journalPath: journalPath, destination: phoneClient, repoKey: material.phoneKey,
 		}
-		if signedHistory {
-			phoneMove.repoKeyAt = userHomeMoveGeneration(phone, material.repoId)
-		}
+		phoneMove.repoKeyAt = userHomeMoveGeneration(phone, material.repoId)
 		var rejected *userHomeMoveHttpError
 		if err := phoneMove.copy(ctx); !errors.As(err, &rejected) || rejected.Status != http.StatusServiceUnavailable {
 			t.Fatalf("the resumed move did not stop at the real NAS cap: %v", err)
@@ -185,11 +162,9 @@ func runUserHomeMove(t *testing.T, signedHistory bool, stock *userHome4StockRun)
 		t.Log("the phone resumed the lost acknowledgement, rediscovered the one immutable destination object, and preserved the full source at the disk cap")
 
 		laterKey := material.phoneKey
-		if signedHistory {
-			laterKey, err = phone.Gkm.CurrentRepoKey(ctx, material.repoId)
-			if err != nil || laterKey == nil {
-				t.Fatalf("open the phone's current source generation: %v", err)
-			}
+		laterKey, err = phone.Gkm.CurrentRepoKey(ctx, material.repoId)
+		if err != nil || laterKey == nil {
+			t.Fatalf("open the phone's current source generation: %v", err)
 		}
 		later := sealUserHomeStoreObject(t, laterKey, laterBody)
 		putUserHomeMoveSource(ctx, t, source, later)
@@ -208,12 +183,10 @@ func runUserHomeMove(t *testing.T, signedHistory bool, stock *userHome4StockRun)
 		if err := phoneMove.copy(ctx); err != nil {
 			t.Fatalf("copy the updated selection after the NAS cap grows: %v", err)
 		}
-		if signedHistory {
-			if err := saveUserHomeMoveSignedRef(destinationRoot, signedRef); err != nil {
-				t.Fatalf("persist the original signed history on the verified destination: %v", err)
-			}
-			signedRef = nil
+		if err := saveUserHomeMoveSignedRef(destinationRoot, signedRef); err != nil {
+			t.Fatalf("persist the original signed history on the verified destination: %v", err)
 		}
+		signedRef = nil
 		requireUserHomeStoreDisk(ctx, t, source, first, second, skipped, later)
 		requireUserHomeStoreDisk(ctx, t, destination.store, first, second, later)
 		checkEvs(userHome4AfterReselection, 2, secondBody, func() {
@@ -229,63 +202,59 @@ func runUserHomeMove(t *testing.T, signedHistory bool, stock *userHome4StockRun)
 
 		finalHolder := startUserHomeStoreHolder(ctx, t, world, nas, laptop, phone, ticketKeys, material.repoId, destinationRoot)
 		defer finalHolder.close(t)
-		if signedHistory {
-			checkUserHomeMoveSignedRef(ctx, t, phone, material.repoId, phoneClient, destinationRoot, signedPin, []string{firstBody, secondBody})
-			phoneMove.afterSourceRemoval = func(removed [sha256.Size]byte) error {
-				if removed != first.id {
-					return errors.New("the first released object differs from the selected notebook revision")
-				}
-				return errUserHomeMoveReleaseInterrupted
+		checkUserHomeMoveSignedRef(ctx, t, phone, material.repoId, phoneClient, destinationRoot, signedPin, []string{firstBody, secondBody})
+		phoneMove.afterSourceRemoval = func(removed [sha256.Size]byte) error {
+			if removed != first.id {
+				return errors.New("the first released object differs from the selected notebook revision")
 			}
-			if err := phoneMove.retire(ctx); !errors.Is(err, errUserHomeMoveReleaseInterrupted) {
-				t.Fatalf("stop the phone after the first durable source removal: %v", err)
-			}
-			checkpoint, err := loadUserHomeMove(journalPath)
-			if err != nil || !checkpoint.ReleaseChecked || checkpoint.Complete || checkpoint.Next != len(checkpoint.Selected) {
-				t.Fatalf("the interrupted removal did not leave a resumable release marker: %v", err)
-			}
-			source = server.NewLocalBlobStore(sourceRoot, userHomeStoreObjectPrefix)
-			requireUserHomeStoreDisk(ctx, t, source, second, skipped, later)
-			finalHolder.close(t)
-			resumedClient := newUserHomeStoreClient(laptop.Sidecar(), nasIdentity)
-			defer resumedClient.CloseIdleConnections()
-			resumedReads := &userHomeMoveReadWitness{base: resumedClient.Transport, readPathCounts: make(map[string]int)}
-			resumedClient.Transport = resumedReads
-			resumed := &userHomeMove{
-				source: source, sourceRoot: sourceRoot, journalPath: journalPath, destination: resumedClient,
-				repoKey: material.laptopKey, repoKeyAt: userHomeMoveGeneration(laptop, material.repoId),
-			}
-			if err := resumed.retire(ctx); !errors.Is(err, sidecar.ErrSocketNoListener) {
-				t.Fatalf("resume must verify the destination again, even after a source removal: %v", err)
-			}
-			requireUserHomeStoreDisk(ctx, t, source, second, skipped, later)
-			finalHolder = startUserHomeStoreHolder(ctx, t, world, nas, laptop, phone, ticketKeys, material.repoId, destinationRoot)
-			defer finalHolder.close(t)
-			resumedReader := newUserHomeStoreClient(phone.Sidecar(), nasIdentity)
-			defer resumedReader.CloseIdleConnections()
-			checkUserHomeMoveSignedRef(ctx, t, phone, material.repoId, resumedReader, destinationRoot, signedPin, []string{firstBody, secondBody})
-			var remainingRemovals [][sha256.Size]byte
-			resumed.afterSourceRemoval = func(removed [sha256.Size]byte) error {
-				if len(remainingRemovals) == 0 && !resumedReads.checkedEvery(first.id, second.id, later.id) {
-					return errors.New("the resumed coordinator released more source data before reading all three verified destination objects")
-				}
-				remainingRemovals = append(remainingRemovals, removed)
-				return nil
-			}
-			if err := resumed.retire(ctx); err != nil {
-				t.Fatalf("reconcile the interrupted release from the restarted destination: %v", err)
-			}
-			if !slices.Equal(remainingRemovals, [][sha256.Size]byte{second.id, later.id}) {
-				t.Fatal("the resumed coordinator did not release exactly the two outstanding selected objects")
-			}
-			checkUserHomeMoveSignedRef(ctx, t, phone, material.repoId, resumedReader, destinationRoot, signedPin, []string{firstBody, secondBody})
-			t.Log("the laptop fetched all three selected NAS objects before releasing the last two source objects, and the phone reopened both signed revisions after retirement")
-			checkEvs(userHome4AfterRetirement, 2, secondBody, func() {
-				checkUserHomeMoveSignedRef(ctx, t, phone, material.repoId, resumedReader, destinationRoot, signedPin, []string{firstBody, secondBody})
-			})
-		} else if err := phoneMove.retire(ctx); err != nil {
-			t.Fatalf("retire the selected source objects after verified destination reads: %v", err)
+			return errUserHomeMoveReleaseInterrupted
 		}
+		if err := phoneMove.retire(ctx); !errors.Is(err, errUserHomeMoveReleaseInterrupted) {
+			t.Fatalf("stop the phone after the first durable source removal: %v", err)
+		}
+		checkpoint, err = loadUserHomeMove(journalPath)
+		if err != nil || !checkpoint.ReleaseChecked || checkpoint.Complete || checkpoint.Next != len(checkpoint.Selected) {
+			t.Fatalf("the interrupted removal did not leave a resumable release marker: %v", err)
+		}
+		source = server.NewLocalBlobStore(sourceRoot, userHomeStoreObjectPrefix)
+		requireUserHomeStoreDisk(ctx, t, source, second, skipped, later)
+		finalHolder.close(t)
+		resumedClient := newUserHomeStoreClient(laptop.Sidecar(), nasIdentity)
+		defer resumedClient.CloseIdleConnections()
+		resumedReads := &userHomeMoveReadWitness{base: resumedClient.Transport, readPathCounts: make(map[string]int)}
+		resumedClient.Transport = resumedReads
+		resumed := &userHomeMove{
+			source: source, sourceRoot: sourceRoot, journalPath: journalPath, destination: resumedClient,
+			repoKey: material.laptopKey, repoKeyAt: userHomeMoveGeneration(laptop, material.repoId),
+		}
+		if err := resumed.retire(ctx); !errors.Is(err, sidecar.ErrSocketNoListener) {
+			t.Fatalf("resume must verify the destination again, even after a source removal: %v", err)
+		}
+		requireUserHomeStoreDisk(ctx, t, source, second, skipped, later)
+		finalHolder = startUserHomeStoreHolder(ctx, t, world, nas, laptop, phone, ticketKeys, material.repoId, destinationRoot)
+		defer finalHolder.close(t)
+		resumedReader := newUserHomeStoreClient(phone.Sidecar(), nasIdentity)
+		defer resumedReader.CloseIdleConnections()
+		checkUserHomeMoveSignedRef(ctx, t, phone, material.repoId, resumedReader, destinationRoot, signedPin, []string{firstBody, secondBody})
+		var remainingRemovals [][sha256.Size]byte
+		resumed.afterSourceRemoval = func(removed [sha256.Size]byte) error {
+			if len(remainingRemovals) == 0 && !resumedReads.checkedEvery(first.id, second.id, later.id) {
+				return errors.New("the resumed coordinator released more source data before reading all three verified destination objects")
+			}
+			remainingRemovals = append(remainingRemovals, removed)
+			return nil
+		}
+		if err := resumed.retire(ctx); err != nil {
+			t.Fatalf("reconcile the interrupted release from the restarted destination: %v", err)
+		}
+		if !slices.Equal(remainingRemovals, [][sha256.Size]byte{second.id, later.id}) {
+			t.Fatal("the resumed coordinator did not release exactly the two outstanding selected objects")
+		}
+		checkUserHomeMoveSignedRef(ctx, t, phone, material.repoId, resumedReader, destinationRoot, signedPin, []string{firstBody, secondBody})
+		t.Log("the laptop fetched all three selected NAS objects before releasing the last two source objects, and the phone reopened both signed revisions after retirement")
+		checkEvs(userHome4AfterRetirement, 2, secondBody, func() {
+			checkUserHomeMoveSignedRef(ctx, t, phone, material.repoId, resumedReader, destinationRoot, signedPin, []string{firstBody, secondBody})
+		})
 		checkpoint, err = loadUserHomeMove(journalPath)
 		if err != nil || !checkpoint.Complete || !checkpoint.ReleaseChecked || checkpoint.Next != len(checkpoint.Selected) {
 			t.Fatalf("the completed move did not survive reopening its journal: %v", err)

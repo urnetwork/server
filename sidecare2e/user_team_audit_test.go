@@ -38,24 +38,16 @@ const userTeam8HostedEffect = "audited change"
 // The Auditor verifies a signed record checkpoint and continues the admin audit across pages.
 func TestE2eUserTeam8(t *testing.T) {
 	requireLoopbackOnly(t, "the hosted audit fixture")
-	runUserTeam8HostedAudit(t, true, false, qualifyUserTeam(t, "TEAM-8", 1, ""))
-}
-
-// Exercises team authorization, audit-chain verification and the delivery cursor.
-func TestE2eUserTeam8HostedAudit(t *testing.T) {
-	runUserTeam8HostedAudit(t, false, false, nil)
+	runUserTeam8HostedAudit(t, false, qualifyUserTeam(t, "TEAM-8", 1, ""))
 }
 
 // qualification, or nil, is the scheduled run's.
-func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted bool, qualification *userTeamQualification) {
+func runUserTeam8HostedAudit(t *testing.T, recoverHosted bool, qualification *userTeamQualification) {
 	t.Helper()
-	var closing *caseClose
-	if verifySignedReadback {
-		closing = newCaseClose(t, "TEAM-8", nil)
-		closing.leaveOut("the case changes a team's authority and moves no metered file", sidecartest.CaseCheckMoney)
-		closing.leaveOut("the case reads the signed checkpoint and the network's own log", sidecartest.CaseCheckRecord)
-		closing.leaveOut("the case reads what api answers Gil; TestE2eUserTeam8GilReadsEveryAct reads his phone", sidecartest.CaseCheckScreen)
-	}
+	closing := newCaseClose(t, "TEAM-8", nil)
+	closing.leaveOut("the case changes a team's authority and moves no metered file", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case reads the signed checkpoint and the network's own log", sidecartest.CaseCheckRecord)
+	closing.leaveOut("the case reads what api answers Gil; TestE2eUserTeam8GilReadsEveryAct reads his phone", sidecartest.CaseCheckScreen)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 		defer cancel()
@@ -95,11 +87,9 @@ func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted b
 		if err := team.AwaitServerRole(ctx, gil, model.NetworkMemberRoleAuditor); err != nil {
 			t.Fatal(err)
 		}
-		if verifySignedReadback {
-			userTeam8OpenSession(ctx, t, team.NetworkId, team.Owner, model.NetworkMemberRoleOwner)
-			userTeam8OpenSession(ctx, t, team.NetworkId, ben, model.NetworkMemberRoleAdmin)
-			userTeam8OpenSession(ctx, t, team.NetworkId, gil, model.NetworkMemberRoleAuditor)
-		}
+		userTeam8OpenSession(ctx, t, team.NetworkId, team.Owner, model.NetworkMemberRoleOwner)
+		userTeam8OpenSession(ctx, t, team.NetworkId, ben, model.NetworkMemberRoleAdmin)
+		userTeam8OpenSession(ctx, t, team.NetworkId, gil, model.NetworkMemberRoleAuditor)
 		// Restart with the same device store and replay the signed chain.
 		if err := gilDevice.Restart(ctx); err != nil {
 			t.Fatal(err)
@@ -129,12 +119,10 @@ func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted b
 				return err == nil && settings != nil && settings.Known && settings.RecordRequired, err
 			})
 		}
-		privateTitle, checkpoint := checkTeamAuditRecord(ctx, t, team, ana, ben, gilDevice, verifySignedReadback)
-		if closing != nil {
-			const kind = "a session's title"
-			closing.settings.Privacy.UnshownKindReasons[kind] = "it is in Ben's own vault, and the case reads what Gil is answered, which must not hold it"
-			closing.Plant(world.T3().Net().Capture(), kind, privateTitle)
-		}
+		privateTitle, checkpoint := checkTeamAuditRecord(ctx, t, team, ana, ben, gilDevice, true)
+		const kind = "a session's title"
+		closing.settings.Privacy.UnshownKindReasons[kind] = "it is in Ben's own vault, and the case reads what Gil is answered, which must not hold it"
+		closing.Plant(world.T3().Net().Capture(), kind, privateTitle)
 
 		api := world.T3().Api()
 		call := func(method, path, credential string, input any, expectedStatus int, output any) []byte {
@@ -153,15 +141,11 @@ func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted b
 		const auditRoute = "/network/admin-events"
 		const webhookRoute = "/network/audit-webhook"
 		const sinkUrl = "https://siem.fixture.example/team"
-		if !verifySignedReadback {
-			call(http.MethodGet, auditRoute, member.Root, nil, http.StatusForbidden, nil)
-		}
+		call(http.MethodGet, auditRoute, member.Root, nil, http.StatusForbidden, nil)
 		call(http.MethodGet, "/network/clients", gil.Root, nil, http.StatusOK, nil)
 		call(http.MethodGet, "/network/usage", gil.Root, nil, http.StatusOK, nil)
-		if !verifySignedReadback {
-			call(http.MethodGet, "/network/members", gil.Root, nil, http.StatusForbidden, nil)
-			call(http.MethodPost, webhookRoute, gil.Root, &model.NetworkAuditWebhookArgs{Url: sinkUrl}, http.StatusForbidden, nil)
-		}
+		call(http.MethodGet, "/network/members", gil.Root, nil, http.StatusForbidden, nil)
+		call(http.MethodPost, webhookRoute, gil.Root, &model.NetworkAuditWebhookArgs{Url: sinkUrl}, http.StatusForbidden, nil)
 
 		var rootKey [32]byte
 		if _, err := rand.Read(rootKey[:]); err != nil {
@@ -200,7 +184,7 @@ func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted b
 		if err != nil || reviewed.SidecarRow(sidecar.Id(revokedId)).GetRevokedAt() == 0 {
 			t.Fatalf("Gil did not verify the signed revocation: %v", err)
 		}
-		if verifySignedReadback && (!reviewed.OnChain(revokePin) || reviewed.SidecarRow(sidecar.Id(revokedId)).GetRevokedAt() != revokePin.GetVersion()) {
+		if !reviewed.OnChain(revokePin) || reviewed.SidecarRow(sidecar.Id(revokedId)).GetRevokedAt() != revokePin.GetVersion() {
 			t.Fatal("Gil's verified config does not bind the device revocation to the filed pin")
 		}
 
@@ -230,14 +214,12 @@ func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted b
 			key.Seq >= revoke.Seq {
 			t.Fatal("the account actor and signed revocation actor were not kept in order")
 		}
-		if verifySignedReadback {
-			expectedRequest := userTeam8ConfigRequestId(team.NetworkId, revokePin)
-			if revoke.TargetKind != model.AdminEventTargetSidecar || revoke.Result != model.AdminEventResultOk ||
-				revoke.RequestId == nil || *revoke.RequestId != expectedRequest {
-				t.Fatal("the hosted event did not bind Ana's signed revocation to the audited device and result")
-			}
-			userTeam8CheckAuditPages(ctx, t, api, team.NetworkId, gil.Root, audit.Events)
+		expectedRequest := userTeam8ConfigRequestId(team.NetworkId, revokePin)
+		if revoke.TargetKind != model.AdminEventTargetSidecar || revoke.Result != model.AdminEventResultOk ||
+			revoke.RequestId == nil || *revoke.RequestId != expectedRequest {
+			t.Fatal("the hosted event did not bind Ana's signed revocation to the audited device and result")
 		}
+		userTeam8CheckAuditPages(ctx, t, api, team.NetworkId, gil.Root, audit.Events)
 		// the recovery is of the vault host's first run, so chaos comes after it
 		if recoverHosted {
 			userTeam8RecoverHostedAudit(ctx, t, world, gilDevice, checkpoint, func() {
@@ -262,32 +244,28 @@ func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted b
 			if err := team.AwaitServerRole(ctx, gil, model.NetworkMemberRoleMember); err != nil {
 				t.Fatal(err)
 			}
-			if !verifySignedReadback {
-				call(http.MethodGet, fmt.Sprintf("%s?after=%d", auditRoute, page.Events[0].Seq), gil.Root, nil, http.StatusForbidden, nil)
-			}
+			call(http.MethodGet, fmt.Sprintf("%s?after=%d", auditRoute, page.Events[0].Seq), gil.Root, nil, http.StatusForbidden, nil)
 		})
-		if closing != nil {
-			// Each of the four devices enrolled with a one-use key its own person made, so those are audited too.
-			enrolled := userTeam8EnrollmentKeys(t, audit.Events, key, map[server.Id]int{team.Owner.UserId: 1, ben.UserId: 2, gil.UserId: 1})
-			for _, event := range append([]*model.NetworkAdminEventResult{key, revoke}, enrolled...) {
-				closing.Effects().Did(userTeam8HostedEffect, fmt.Sprintf("%s %s", event.Action, event.TargetId))
-			}
-			closing.Effects().Read(userTeam8HostedEffect, func(context.Context) ([]string, error) {
-				var page model.GetNetworkAdminEventsResult
-				call(http.MethodGet, auditRoute+"?limit=100", team.Owner.Root, nil, http.StatusOK, &page)
-				if err := model.VerifyNetworkAdminEventResults(team.NetworkId, page.Events); err != nil || page.More {
-					return nil, fmt.Errorf("the log at the close is not one verified page: %w", err)
-				}
-				read := []string{}
-				for _, event := range page.Events {
-					if event.Action == key.Action || event.Action == revoke.Action {
-						read = append(read, fmt.Sprintf("%s %s", event.Action, event.TargetId))
-					}
-				}
-				return read, nil
-			})
-			closing.finish(ctx, t)
+		// Each of the four devices enrolled with a one-use key its own person made, so those are audited too.
+		enrolled := userTeam8EnrollmentKeys(t, audit.Events, key, map[server.Id]int{team.Owner.UserId: 1, ben.UserId: 2, gil.UserId: 1})
+		for _, event := range append([]*model.NetworkAdminEventResult{key, revoke}, enrolled...) {
+			closing.Effects().Did(userTeam8HostedEffect, fmt.Sprintf("%s %s", event.Action, event.TargetId))
 		}
+		closing.Effects().Read(userTeam8HostedEffect, func(context.Context) ([]string, error) {
+			var page model.GetNetworkAdminEventsResult
+			call(http.MethodGet, auditRoute+"?limit=100", team.Owner.Root, nil, http.StatusOK, &page)
+			if err := model.VerifyNetworkAdminEventResults(team.NetworkId, page.Events); err != nil || page.More {
+				return nil, fmt.Errorf("the log at the close is not one verified page: %w", err)
+			}
+			read := []string{}
+			for _, event := range page.Events {
+				if event.Action == key.Action || event.Action == revoke.Action {
+					read = append(read, fmt.Sprintf("%s %s", event.Action, event.TargetId))
+				}
+			}
+			return read, nil
+		})
+		closing.finish(ctx, t)
 		if qualification != nil {
 			qualification.finish(t)
 		}
@@ -408,7 +386,7 @@ func checkTeamAuditKeyNotice(ctx context.Context, t testing.TB, networkId server
 
 // Writes Ben's private record and its team projection, then reads the
 // projection as Gil and checks the ordinary vault grant still refuses him.
-func checkTeamAuditRecord(ctx context.Context, t testing.TB, team *WorldTeam, ana *sidecart3.T3Device, ben *WorldTeamMember, gil *sidecart3.T3Device, verifySignedReadback bool) (string, *userTeam8Checkpoint) {
+func checkTeamAuditRecord(ctx context.Context, t testing.TB, team *WorldTeam, ana *sidecart3.T3Device, ben *WorldTeamMember, gil *sidecart3.T3Device, withCheckpoint bool) (string, *userTeam8Checkpoint) {
 	t.Helper()
 	writer := ben.Devices()[0]
 	writerEvs := evsFileModeEvs(t, writer)
@@ -537,7 +515,7 @@ func checkTeamAuditRecord(ctx context.Context, t testing.TB, team *WorldTeam, an
 		t.Fatal("the team projection did not contain the permitted context fields alone")
 	}
 	var checkpoint *userTeam8Checkpoint
-	if verifySignedReadback {
+	if withCheckpoint {
 		checkpoint = userTeam8CheckCheckpoint(ctx, t, ana.Sidecar().Identity().SidecarId, anaRecord, reader, teamRef)
 	}
 	if err := record.Reader().Sync(ctx, vaultId); err != nil {

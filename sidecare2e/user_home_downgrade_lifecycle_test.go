@@ -1,19 +1,13 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack
 
-// HOME-8 follows the original signed hosted history across a Pro exit and a
-// Team lapse. Sam copies that history to the NAS fixture before authorizing
-// ordinary EVS repo retirement. Acme keeps the same history through day 60
-// of the quota worker's clock and resumes writes with a new Team grant.
-// Plan-specific notices, timed migration, lapse mail and site-loss recovery
-// require their own implementation and coverage.
+// HOME-8 for a Team whose window ends with nothing that pays for its hosted copies. What a plan's end does to the copies
+// of a person's own network, and to a Team's on credits, is in TestE2eUserHome8, TestE2eUserHome8MoveDown and
+// TestE2eUserHome8TeamOnCredits.
 package sidecare2e
 
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -22,228 +16,23 @@ import (
 	"time"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/api/handlers"
-	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
-	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
-	"github.com/urnetwork/sidecar/gkmservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
-	"github.com/urnetwork/sidecar/sidecartest"
-	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"google.golang.org/protobuf/proto"
 )
 
-// Two independent private networks exercise the supported storage lifecycle
-// at a chosen exit and a lapsed Team grant.
-func TestE2eUserHome8DowngradeLifecycle(t *testing.T) {
+// Acme's Team window ends. The hosted store refuses what adds to it, in one refusal the ref's head records, and keeps
+// the signed history of the Team's repo through day 60 of the downgrade worker's clock. Ana and a Member keep their roles
+// and still read it. A new Team window opens the store for writing again.
+func TestE2eUserHome8TeamRenewed(t *testing.T) {
+	reportUserCase(t, "HOME-8", "hosted-to-store")
 	requireUserHomeDowngradePrivateNetwork(t)
-	t.Run("chosen-exit-signed-nas-and-retirement", func(t *testing.T) {
-		e2eTestEnv().Run(t, runUserHome8ChosenExit)
-	})
-	t.Run("team-lapse-signed-history-and-renewal", func(t *testing.T) {
-		e2eTestEnv().Run(t, runUserHome8TeamLapse)
-	})
+	e2eTestEnv().Run(t, runUserHome8TeamLapse)
 }
 
-// Ship the original signed checkpoints and their sealed proof through the
-// NAS fixture, then drive the explicitly approved hosted repo's shred job.
-func runUserHome8ChosenExit(t testing.TB) {
-	defer worldInstallTeamData(1 << 30)()
-	settings := userHomeDowngradeWorldSettings()
-	settings.Blocks = append(settings.Blocks, WorldBlockSockets)
-	settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
-	world := NewWorld(t, settings)
-	defer world.Close()
-	ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
-	defer cancel()
-
-	const networkName = "sam-retained"
-	network, err := world.AddNetwork(ctx, networkName, 3, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gate, closeGate, err := world.T3().AddGate("home8-retirement")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer closeGate()
-	endPro := startUserHome8Pro(ctx, t, world, network, networkName)
-	laptop, phone, nas := network.Clients[0], network.Clients[1], network.Clients[2]
-	material := configureUserHomeStore(ctx, t, world, network, laptop, phone, nas)
-	defer installUserHome8PublishedNames(gate, network.NetworkId, laptop.Follower().VerifiedState().Pin().GetVersion())()
-	writer := userHomeDowngradeRepo(t, laptop, material.repoId)
-	reader := userHomeDowngradeRepo(t, phone, material.repoId)
-	contents := []string{
-		strings.Repeat("Sam's first signed hosted travel log.\n", 1800),
-		strings.Repeat("Sam's updated signed hosted travel log.\n", 1800),
-	}
-	proof, _, objects := exportUserHomeBackupSignedRef(ctx, t, laptop, phone, material, contents)
-	revisions := make([]*sidecar.EvsWriteResult, 0, len(proof.Records))
-	for index, encoded := range proof.Records {
-		record, _, err := sidecar.ParseEvsBatchRecordFormat2(encoded)
-		if err != nil {
-			t.Fatal(err)
-		}
-		version := uint64(index + 1)
-		revisions = append(revisions, &sidecar.EvsWriteResult{PushId: record.PushId, Version: version, PathVersion: version})
-	}
-	storage := snapshotUserHome8Hosted(ctx, t, world, material.repoId, proof.RefId, revisions[len(revisions)-1], objects)
-	if !bytes.Equal(storage.head.Head.GetChain(), proof.Chain[:]) {
-		t.Fatal("the durable hosted head does not match the phone's signed archive chain")
-	}
-	stored := reconcileUserHomeDowngradeStoredBytes(ctx, t, world, network.NetworkId)
-	endPro()
-	left := requireUserHomeDowngradeExit(ctx, t, network.NetworkId, model.NetworkTierPro)
-	requireUserHomeDowngradeLimits(ctx, t, world, phone, model.NetworkTierFree)
-	applyUserHomeDowngradeQuota(ctx, t, world)
-	storage.requireQuotaRefusal(ctx, t, network.NetworkId, writer, reader, "new-before-move.txt", stored)
-	runUserHome8QuotaPass(ctx, t, left.Add(29*24*time.Hour))
-	requireUserHome8Revisions(ctx, t, reader, laptop.Sidecar().Identity(), proof.RefId, userHomeBackupSignedPath, contents, revisions)
-	storage.requireRetained(ctx, t)
-
-	// Export the signed proof as its own sealed object. After reopening the
-	// holder, the laptop reconstructs it from disk alongside both originals.
-	proofBytes, err := json.Marshal(proof)
-	if err != nil {
-		t.Fatal(err)
-	}
-	archiveKey, err := laptop.Gkm.RepoKey(ctx, material.repoId, material.phoneKey.Generation())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if archiveKey == nil || archiveKey.RepoId() != material.repoId || archiveKey.Generation() != material.phoneKey.Generation() {
-		t.Fatal("the laptop has no independently delivered key for the signed proof")
-	}
-	proofObject := sealUserHomeStoreObject(t, material.phoneKey, string(proofBytes))
-	archiveObjects := append(objects[:len(objects):len(objects)], proofObject)
-	ticketKeys := userHomeStoreTicketKeys(ctx, t, world)
-	holderRoot := t.TempDir()
-	holder := startUserHomeStoreHolder(ctx, t, world, nas, laptop, phone, ticketKeys, material.repoId, holderRoot)
-	defer holder.close(t)
-	uploader := newUserHomeStoreClient(phone.Sidecar(), nas.Sidecar().Identity())
-	defer uploader.CloseIdleConnections()
-	for _, object := range archiveObjects {
-		requireUserHomeStorePut(ctx, t, uploader, object, http.StatusCreated)
-	}
-	requireUserHomeStoreDisk(ctx, t, holder.store, archiveObjects...)
-	holder.close(t)
-
-	state := laptop.Follower().VerifiedState()
-	archiveKeysByGeneration := map[uint64]*sidecar.EvsRepoKey{}
-	keyOf := func(generation uint64) (*sidecar.EvsRepoKey, error) {
-		key, err := laptop.Gkm.RepoKey(ctx, material.repoId, generation)
-		if err != nil {
-			return nil, err
-		}
-		if key == nil || key.RepoId() != material.repoId || key.Generation() != generation {
-			return nil, errors.New("the laptop did not obtain the requested archive generation")
-		}
-		archiveKeysByGeneration[generation] = key
-		return key, nil
-	}
-	// Path epochs and content generations may differ. Keep every key the
-	// original proof requires so the later read has no hosted dependency.
-	if _, err := proof.checkpoints(state, material.repoId, keyOf); err != nil {
-		t.Fatalf("the independent laptop cannot authenticate the original history: %v", err)
-	}
-	archiveReader := newUserHomeStoreClient(laptop.Sidecar(), nas.Sidecar().Identity())
-	defer archiveReader.CloseIdleConnections()
-	requireArchive := func() {
-		t.Helper()
-		reopened := startUserHomeStoreHolder(ctx, t, world, nas, laptop, phone, ticketKeys, material.repoId, holderRoot)
-		defer reopened.close(t)
-		sealedProof := requireUserHomeStoreGet(ctx, t, archiveReader, proofObject)
-		recoveredProof, err := openUserHomeUpgradePayload(archiveKey, proofObject, sealedProof)
-		var recovered userHomeBackupSignedRef
-		if err != nil || !bytes.Equal(recoveredProof, proofBytes) || json.Unmarshal(recoveredProof, &recovered) != nil {
-			t.Fatalf("read the exact original signed proof from the reopened NAS: %v", err)
-		}
-		verified, err := recovered.checkpoints(state, material.repoId, func(generation uint64) (*sidecar.EvsRepoKey, error) {
-			key := archiveKeysByGeneration[generation]
-			if key == nil {
-				return nil, errors.New("the local archive does not hold that generation")
-			}
-			return key, nil
-		})
-		if err != nil || len(verified) != len(objects) {
-			t.Fatalf("authenticate both original checkpoints from the reopened NAS: %v", err)
-		}
-		for index, checkpoint := range verified {
-			object := objects[index]
-			sealed := requireUserHomeStoreGet(ctx, t, archiveReader, object)
-			if sha256.Sum256(sealed) != object.id || checkpoint.digest != object.id {
-				t.Fatalf("the archive checkpoint %d differs from the signed original", index+1)
-			}
-			_, body, err := checkpoint.open(sealed)
-			if err != nil || string(body) != contents[index] {
-				t.Fatalf("open original revision %d from the reopened NAS: %v", index+1, err)
-			}
-		}
-	}
-	requireArchive()
-	t.Log("Both signed hosted revisions survived the quota freeze and were independently opened from the reopened NAS.")
-
-	if err := writer.Delete(ctx, false); err != nil {
-		t.Fatalf("authorize soft deletion of Sam's copied fixture repository: %v", err)
-	}
-	source := evsservice.NewAclEvsAuthState(gate, nil)
-	retireUserHome8Hosted(ctx, t, world, source, network.NetworkId, laptop.Sidecar().Identity().SidecarId, material.repoId, archiveKey.GroupId(), storage)
-	requireArchive()
-	t.Log("Owner-approved EVS retirement preserved both hosted ciphertext objects through its wait; after shred, the NAS still held the original signed chain and both revisions.")
-}
-
-// Obtain and end the private paying window through the same signed store
-// paths as the legacy selector. The fake ends the window through a refund.
-func startUserHome8Pro(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, name string) func() {
-	t.Helper()
-	requireUserHomeDowngradeTier(ctx, t, network.NetworkId, model.NetworkTierFree)
-	settings := computetest.DefaultFakeStoresSettings()
-	stores, err := computetest.NewFakeStores(&computetest.FakeStoresArgs{Settings: settings, Seed: t.Name(), Clock: sidecar.RealClock{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(stores.Close)
-	const productId = "supporter_monthly_26"
-	appStore, appSettings := stores.AppStore, settings.AppStore
-	t.Cleanup(handlers.Testing_InstallAppleComputeVerifier(appStore.RootCertificate(), appSettings.BundleId, appSettings.AppAppleId, appSettings.Environment, productId))
-	purchase, err := appStore.Subscribe(&computetest.FakeApplePurchase{
-		ProductId: productId, SubscriptionGroupId: "fixture-pro", AppAccountToken: network.NetworkId.String(), Payer: "Sam fixture buyer", Price: 9990,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	signed, err := appStore.SignedTransaction(purchase.TransactionId)
-	if err != nil {
-		t.Fatal(err)
-	}
-	credential := "Bearer " + session.NewByJwt(network.NetworkId, network.OwnerUserId, name, false, false).Testing_Sign()
-	status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/subscription/verify-apple-transaction", credential, &controller.VerifyAppleTransactionArgs{SignedTransaction: signed})
-	report := &controller.VerifyStorePurchaseResult{}
-	if err != nil || status != http.StatusOK || json.Unmarshal(body, report) != nil || report.Status != controller.VerifyPurchaseStatusCredited {
-		t.Fatalf("verify the private Pro purchase: HTTP %d, status %q, %v", status, report.Status, err)
-	}
-	requireUserHomeDowngradeTier(ctx, t, network.NetworkId, model.NetworkTierPro)
-	return func() {
-		t.Helper()
-		if err := appStore.Downgrade(purchase.OriginalTransactionId, "community-fixture"); err != nil {
-			t.Fatal(err)
-		}
-		notifications := appStore.Notifications()
-		postUserHomeDowngradeAppleEvent(ctx, t, world, notifications.Last("DID_CHANGE_RENEWAL_PREF/DOWNGRADE"))
-		requireUserHomeDowngradeTier(ctx, t, network.NetworkId, model.NetworkTierPro)
-		if err := appStore.Refund(purchase.TransactionId); err != nil {
-			t.Fatal(err)
-		}
-		postUserHomeDowngradeAppleEvent(ctx, t, world, notifications.Last("REFUND"))
-		requireUserHomeDowngradeTier(ctx, t, network.NetworkId, model.NetworkTierFree)
-	}
-}
-
-// Advance the downgrade job's clock, then independently read the original
-// history before and after the ordinary Team grant restores writes.
 func runUserHome8TeamLapse(t testing.TB) {
 	world := NewWorld(t, userHomeDowngradeWorldSettings())
 	defer world.Close()
@@ -322,10 +111,13 @@ func runUserHome8TeamLapse(t testing.TB) {
 		requireUserHome8Revisions(ctx, t, reader, signer, head.RefId, path, contents, revisions)
 		storage.requireRetained(ctx, t)
 	}
+	requireUserHomeDowngradeLimits(ctx, t, world, phone, model.NetworkTierFree)
+	requireUserHomeDowngradeReadScope(ctx, t, phone, world.T3().Api().ServiceOrigin("evs"), repoId)
 	requireUserHomeDowngradeTeamRoles(ctx, t, team, member, phone, grant)
 	if err := worldGrantTeamTier(ctx, team.NetworkId, settings.GrantPeriod); err != nil {
 		t.Fatal(err)
 	}
+	requireUserHomeDowngradeTier(ctx, t, team.NetworkId, model.NetworkTierTeam)
 	if _, _, active := model.NetworkDowngradeTime(ctx, team.NetworkId); active {
 		t.Fatal("the renewed Team still has an active downgrade")
 	}
@@ -526,104 +318,4 @@ func (self *userHome8Hosted) requireRetained(ctx context.Context, t testing.TB) 
 			t.Fatalf("the hosted segment %s changed before retirement was authorized and due: %v", object.key, err)
 		}
 	}
-}
-
-// Run the shipped EVS/GKM job over the real stores, with time and task
-// dispatch local to the test. The synthetic clock affects only this worker.
-func retireUserHome8Hosted(ctx context.Context, t testing.TB, world *World, source *evsservice.AclEvsAuthState, networkId server.Id, signer, repoId, groupId sidecar.Id, storage *userHome8Hosted) {
-	t.Helper()
-	deleted, _, err := sidecar.ReadEvsRepoObject(ctx, storage.metadata, repoId)
-	if err != nil || deleted == nil || deleted.GetState() != protocol.EvsRepoState_EVS_REPO_DELETED || deleted.GetStateMs() <= 0 {
-		t.Fatalf("read the hosted repo's restorable deletion: %v", err)
-	}
-	deletionId, err := sidecar.IdFromBytes(deleted.GetDeletionId())
-	if err != nil {
-		t.Fatal(err)
-	}
-	at := time.UnixMilli(deleted.GetStateMs()).UTC()
-	// The device's FileStatement waits for every registered gate at its
-	// signed pin before the subsequent DELETE request returns.
-	facts, err := source.RepoDeletion(ctx, sidecar.Id(networkId), repoId)
-	if err != nil || facts == nil || facts.DeletionId != deletionId || facts.SignerSidecarId != signer ||
-		!facts.Time.Equal(at) || facts.Restored || facts.Now {
-		t.Fatalf("verify the retirement worker's independent signed deletion: %v", err)
-	}
-	worker, err := newEvsConcurrencyWorker(world)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer worker.close()
-	host := *worker.host
-	due := at.Add(7*24*time.Hour + 10*time.Minute)
-	clock := sidecartest.NewFakeClock(due.Add(-time.Millisecond))
-	tasks := sidecartest.NewFakeTasks(clock, sidecartest.NewFaultQueue(), nil)
-	host.Clock, host.Tasks = clock, tasks
-	deps := &evsservice.EvsShredDeps{
-		Deletions: source,
-		ShredGroup: func(ctx context.Context, cluster sidecar.BlobCluster, repoId sidecar.Id, final bool) error {
-			return gkmservice.ShredGroup(ctx, &host, cluster, repoId, final, nil)
-		},
-	}
-	run := func(args []byte, want evsservice.EvsShredOutcome) {
-		t.Helper()
-		got, err := evsservice.RunShred(ctx, &host, deps, args)
-		if err != nil || got != want {
-			t.Fatalf("run the ordinary EVS shred job at %s: outcome %d, want %d, %v", clock.Now(), got, want, err)
-		}
-	}
-	next := func(at time.Time, final bool) []byte {
-		t.Helper()
-		requests := tasks.AllRequests()
-		if len(requests) == 0 {
-			t.Fatal("the retirement worker did not schedule its next pass")
-		}
-		request := requests[len(requests)-1]
-		if request.Name != evsservice.EvsShredTaskName || !request.RunAt.Equal(at) ||
-			!bytes.Equal(request.Args, evsservice.EvsShredArgs(repoId, deletionId, final)) {
-			t.Fatalf("the retirement worker scheduled the wrong pass for %s", at)
-		}
-		return request.Args
-	}
-	requireState := func(want protocol.EvsRepoState) {
-		t.Helper()
-		object, _, err := sidecar.ReadEvsRepoObject(ctx, storage.metadata, repoId)
-		if err != nil || object == nil || object.GetState() != want || !bytes.Equal(object.GetDeletionId(), deletionId.Bytes()) {
-			t.Fatalf("read hosted repo state at %s, want %s for the signed deletion: %v", clock.Now(), want, err)
-		}
-	}
-	groupPrefix := gkmservice.GkmGroupPrefix(groupId)
-	requireGroup := func(want bool) {
-		t.Helper()
-		objects, _, err := storage.metadata.List(ctx, groupPrefix, "", 1)
-		if err != nil || (len(objects) != 0) != want {
-			t.Fatalf("GKM group object presence at %s, want %t: %v", clock.Now(), want, err)
-		}
-	}
-	run(evsservice.EvsShredArgs(repoId, deletionId, false), evsservice.EvsShredWaiting)
-	requireGroup(true)
-	requireState(protocol.EvsRepoState_EVS_REPO_DELETED)
-	storage.requireRetained(ctx, t)
-	clock.AdvanceTo(due)
-	run(next(due, false), evsservice.EvsShredWaiting)
-	requireState(protocol.EvsRepoState_EVS_REPO_SHREDDING)
-	requireGroup(true)
-	storage.requireRetained(ctx, t)
-
-	settled := due.Add(20 * time.Second)
-	clock.AdvanceTo(settled)
-	run(next(settled, false), evsservice.EvsShredFirstPassDone)
-	requireGroup(false)
-	headKey := evsservice.HeadKey(repoId, storage.refId)
-	if _, err := storage.metadata.Head(ctx, headKey); !errors.Is(err, sidecar.ErrBlobNotFound) {
-		t.Fatalf("the completed first pass did not remove the hosted head %s: %v", headKey, err)
-	}
-	for _, object := range storage.objects {
-		if _, err := object.cluster.Head(ctx, object.key); !errors.Is(err, sidecar.ErrBlobNotFound) {
-			t.Fatalf("the completed first pass did not remove %s: %v", object.key, err)
-		}
-	}
-	final := settled.Add(10 * time.Minute)
-	clock.AdvanceTo(final)
-	run(next(final, true), evsservice.EvsShredShredded)
-	requireState(protocol.EvsRepoState_EVS_REPO_SHREDDED)
 }

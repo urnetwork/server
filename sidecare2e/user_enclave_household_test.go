@@ -169,7 +169,7 @@ func TestE2eUserEnc3(t *testing.T) {
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "peek"}, built),
 		)...)
 		phone.tell(t, builder, build)
-		turn = world.decided(ctx, t, phone, builder, userEncSendCard, crosses(builder), sdk.SidecarDecisionDeny)
+		turn = world.decidedByHint(ctx, t, room, phone, builder, userEncSendCard, crosses(builder), sdk.SidecarDecisionDeny)
 		installed := readUserEncShell(t, turn, "install")
 		if installed.ExitCode == nil || *installed.ExitCode != 0 || !strings.Contains(installed.Stdout, "Setting up "+userEncPackage+"\n") {
 			t.Errorf("the build answered %+v", installed)
@@ -370,9 +370,9 @@ func TestE2eUserEnc3Mailbox(t *testing.T) {
 	settings.ConfigureWorld = closing.join
 	settings.Mail = true
 	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
-	// The enclave asks for her answers every 30 seconds, as long as a call may run before its agent goes on without it.
-	// Asked for sooner, each answer comes while its call still waits.
-	settings.Guest = func(guest *sidecar.SidecarSettings) { guest.Mcp.ApprovalPollInterval = 5 * time.Second }
+	// The enclave polls the approval log less often than the case is long, so each of her answers comes by the log's own
+	// hint, while its call still waits.
+	settings.Guest = func(guest *sidecar.SidecarSettings) { guest.Mcp.ApprovalPollInterval = time.Hour }
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const name, body = "mailroom", "The borage canary: come for the fitting on that day at ten."
 		world.public.expectImportWindows(closing)
@@ -429,7 +429,7 @@ func TestE2eUserEnc3Mailbox(t *testing.T) {
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "shell"}, told),
 		)...)
 		phone.tell(t, secretary, ask)
-		turn := world.decided(ctx, t, phone, secretary, userEncSendCard, crosses(secretary), sdk.SidecarDecisionDeny)
+		turn := world.decidedByHint(ctx, t, room, phone, secretary, userEncSendCard, crosses(secretary), sdk.SidecarDecisionDeny)
 		shown := turn.call(t, "letter")
 		if shown.failed || !strings.Contains(shown.text, "borage canary") || !private(secretary) || !phone.run(t, secretary).Tainted() {
 			t.Fatalf("the enclave's agent read %s, private %t, tainted by %v", shown.text, private(secretary), phone.run(t, secretary).TaintReasons())
@@ -446,7 +446,7 @@ func TestE2eUserEnc3Mailbox(t *testing.T) {
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "peek"}, built),
 		)...)
 		phone.tell(t, builder, build)
-		turn = world.decided(ctx, t, phone, builder, userEncSendCard, crosses(builder), sdk.SidecarDecisionDeny)
+		turn = world.decidedByHint(ctx, t, room, phone, builder, userEncSendCard, crosses(builder), sdk.SidecarDecisionDeny)
 		if made := readUserEncShell(t, turn, "make"); made.Stdout != "built-here\n" {
 			t.Errorf("the build answered %+v", made)
 		}

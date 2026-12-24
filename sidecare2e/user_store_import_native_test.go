@@ -493,10 +493,13 @@ func (self *userStore3Drops) settle(ctx context.Context, t testing.TB) {
 	if output, err := laptop.run(ctx, "evs", "rules", self.repoId.String(), "show"); err == nil || !strings.Contains(output, "a repo per prefix") {
 		t.Errorf("ur evs rules does not say what stands in for them until they come: %v\n%s", err, output)
 	}
-	newest := userFindRead(ctx, t, self.world.Phone.app.GetEvs(), self.repoId, userStore3Notes, 0)
-	if string(newest.Data) != userStoreImportNote(userStore3CommitCount-1) || newest.SignerSidecarId == nil ||
-		newest.SignerSidecarId.String() != laptop.Binding.SidecarId.String() {
-		t.Errorf("the phone opens %q of the imported notes", newest.Data)
+	// each push is a version the phone opens, signed by the laptop, with the notes of the commit the push ends at
+	for push := 1; push <= userStore3PushCount; push += 1 {
+		notes := userFindRead(ctx, t, self.world.Phone.app.GetEvs(), self.repoId, userStore3Notes, int64(push))
+		if string(notes.Data) != userStoreImportNote(push*userStore3CommitCount/userStore3PushCount-1) || notes.SignerSidecarId == nil ||
+			notes.SignerSidecarId.String() != laptop.Binding.SidecarId.String() {
+			t.Errorf("the phone opens %q as version %d of the imported notes", notes.Data, push)
+		}
 	}
 }
 

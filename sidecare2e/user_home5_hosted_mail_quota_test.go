@@ -24,6 +24,7 @@ import (
 // TestE2eUserHome5HostedMailQuotaCustody follows sender custody across the
 // recipient network's hosted EVS storage quota and actual storage reclamation.
 func TestE2eUserHome5HostedMailQuotaCustody(t *testing.T) {
+	reportUserCase(t, "HOME-5", "hosted")
 	requireUserHomeDowngradePrivateNetwork(t)
 	settings := defaultMailConcurrencySettings()
 	settings.NetworkCount, settings.ClientsPerNetwork = 2, 3

@@ -121,7 +121,9 @@ type userWeb1World struct {
 	unverifiedAddress string
 	// The signed-in account of each person, as ur.io holds it.
 	member, stranger string
-	visitorCount     int
+	// hosted alone: the address the member signs in with
+	memberEmail  string
+	visitorCount int
 	// every publish somebody visited, for the receipts
 	visited []*userWeb1Visited
 }
@@ -287,7 +289,7 @@ func (self *userWeb1World) openNetwork(ctx context.Context, t testing.TB) {
 	if err := team.AwaitServerRole(ctx, member, model.NetworkMemberRoleMember); err != nil {
 		t.Fatal(err)
 	}
-	self.member = userWebAccountSession(ctx, t, cleo.UserId, cleo.PersonalNetworkId)
+	self.member, self.memberEmail = userWebAccountSession(ctx, t, cleo.UserId, cleo.PersonalNetworkId), cleo.Email
 }
 
 // Past the first week, which holds a new account to one endpoint for a day at a time (§21.7).

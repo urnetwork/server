@@ -25,31 +25,28 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
-// The fake supplies the console transport and starts the guest. A native SDK
-// phone does the real pending/approval/verification path. No CloudSetup wrapper,
-// cloud adapter, user-facing wizard, or store-indexer action runs in this case.
-func TestE2eUserEnc5SdkSerialApprovalBoundary(t *testing.T) {
+// See INTEGRATION.md, ENC-5. The phone lets in the one machine its serial console names (D-CORE-26): Sam says yes to a
+// machine in one cloud and no to one in the other. The fake supplies the console and starts the guest, and the SDK's
+// phone asks, decides and verifies as in the app; TestE2eUserEnc5 runs the wizard and the clouds' own calls.
+func TestE2eEnc5SdkSerialApprovalBoundary(t *testing.T) {
 	requireUserSdkFixture(t)
-	for _, offer := range []struct {
-		cloud   string
-		monthly int64
-	}{{"gcp", 21_000_000_000}, {"aws", 28_000_000_000}} {
-		t.Run(offer.cloud, func(t *testing.T) {
-			for _, decision := range []string{sdk.SidecarDecisionApprove, sdk.SidecarDecisionDeny} {
-				t.Run(decision, func(t *testing.T) {
-					e2eTestEnv().Run(t, func(t testing.TB) {
-						world, space := newUserSdkWorld(t)
-						defer world.Close()
-						defer space.Close()
-						ctx, cancel := world.StepContext(t.Context(), 90*time.Second)
-						defer cancel()
-						cloud := newCloudIndexerFixture(t, offer.cloud, offer.monthly, world.T3().Net().Capture())
-						exerciseEnc5SdkSerialApproval(ctx, t, world, space, cloud, decision)
-					})
-				})
-			}
-		})
-	}
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		world, space := newUserSdkWorld(t)
+		defer world.Close()
+		defer space.Close()
+		for _, machine := range []struct {
+			cloud, decision string
+			monthly         int64
+		}{
+			{cloud: "gcp", decision: sdk.SidecarDecisionApprove, monthly: 21_000_000_000},
+			{cloud: "aws", decision: sdk.SidecarDecisionDeny, monthly: 28_000_000_000},
+		} {
+			ctx, cancel := world.StepContext(t.Context(), 90*time.Second)
+			defer cancel()
+			cloud := newCloudIndexerFixture(t, machine.cloud, machine.monthly, world.T3().Net().Capture())
+			exerciseEnc5SdkSerialApproval(ctx, t, world, space, cloud, machine.decision)
+		}
+	})
 }
 
 func exerciseEnc5SdkSerialApproval(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, cloud *cloudIndexerFixture, decision string) {
@@ -183,9 +180,15 @@ func exerciseEnc5SdkSerialApproval(ctx context.Context, t testing.TB, world *Wor
 	var lookedUp atomic.Int32
 	var corrupted atomic.Int32
 	path := "/sidecar/identity/" + guestId.SidecarId.String()
+	// while set, api names only these two waiting devices to the member's others, and not one that enrolls later
+	var namesTwo atomic.Bool
+	named := []string{guestId.SidecarId.String(), different.SidecarId.String()}
 	api := t3.Api()
 	api.SetApiHook(func(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
 		reply, err := serve()
+		if err == nil && namesTwo.Load() && request.URL.Path == "/sidecar/sync/core" && reply.StatusCode == http.StatusOK {
+			return enc5NamesOnly(reply, named)
+		}
 		if err != nil || request.Method != http.MethodGet || request.URL.Path != path || reply.StatusCode != http.StatusOK {
 			return reply, err
 		}
@@ -223,12 +226,27 @@ func exerciseEnc5SdkSerialApproval(ctx context.Context, t testing.TB, world *Wor
 		for i := range pending.Len() {
 			item := pending.Get(i)
 			if item.Kind == sdk.SidecarApprovalKindAdmission && item.SidecarId != nil &&
-				(item.SidecarId.String() == guestId.SidecarId.String() || item.SidecarId.String() == different.SidecarId.String()) {
+				item.SidecarId.String() != phoneId.SidecarId.String() {
 				matching = append(matching, item)
 			}
 		}
 		return matching
 	}
+	// The phone asks about each device that waits by itself, the machine and the other alike (START-2). A serial console
+	// says which of them is the machine, so what it names wrongly opens nothing and settles nothing.
+	awaitPassiveVaultT3(t, ctx, "the phone to ask about both waiting devices", func(context.Context) (bool, error) {
+		return len(pendingFor(phone.app)) == 2, nil
+	})
+	asked := func() []string {
+		t.Helper()
+		var rows []string
+		for _, item := range pendingFor(phone.app) {
+			rows = append(rows, item.ApprovalId.String()+" "+item.SidecarId.String()+" "+item.SafetyNumber)
+		}
+		slices.Sort(rows)
+		return rows
+	}
+	waiting := asked()
 	unchanged := func() {
 		t.Helper()
 		rows := witness().SidecarIds()
@@ -257,7 +275,7 @@ func exerciseEnc5SdkSerialApproval(ctx context.Context, t testing.TB, world *Wor
 		corrupt.Store(control.mutate)
 		id, err := propose(control.serial)
 		corrupt.Store(false)
-		if id != (sidecar.Id{}) || !errors.Is(err, sidecar.ErrCloudIndexerSerial) || len(pendingFor(phone.app)) != 0 {
+		if id != (sidecar.Id{}) || !errors.Is(err, sidecar.ErrCloudIndexerSerial) || !slices.Equal(asked(), waiting) {
 			t.Fatalf("%s opened or changed a pending decision (error type %T)", control.name, err)
 		}
 		unchanged()
@@ -273,10 +291,13 @@ func exerciseEnc5SdkSerialApproval(ctx context.Context, t testing.TB, world *Wor
 	checkPending := func(app *sdk.Sidecar) *sdk.SidecarApprovalItem {
 		t.Helper()
 		items := pendingFor(app)
-		if len(items) != 1 {
-			t.Fatalf("the app listed %d cloud-candidate decisions, want only the matched VM", len(items))
+		at := slices.IndexFunc(items, func(item *sdk.SidecarApprovalItem) bool {
+			return item.SidecarId.String() == guestId.SidecarId.String()
+		})
+		if len(items) != 2 || at < 0 || !slices.Equal(asked(), waiting) {
+			t.Fatalf("the app lists %d decisions, want the matched VM's and the other device's, as before: %q", len(items), asked())
 		}
-		item := items[0]
+		item := items[at]
 		if item.ApprovalId == nil || item.ApprovalId.String() != id.String() ||
 			item.SidecarId.String() != guestId.SidecarId.String() || item.SafetyNumber != guestNumber ||
 			item.MemberId == nil || item.MemberId.String() != network.MemberId().String() ||
@@ -315,11 +336,17 @@ func exerciseEnc5SdkSerialApproval(ctx context.Context, t testing.TB, world *Wor
 	s12SdkResult(ctx, t, "decide on the serial-matched VM", func(callback sdk.SidecarResultCallback) {
 		approvals.Decide(item.ApprovalId, decision, callback)
 	})
+	// The decision was about the machine alone: the other device still waits for its own.
+	onlyOther := func() bool {
+		t.Helper()
+		items := pendingFor(phone.app)
+		return len(items) == 1 && items[0].SidecarId.String() == different.SidecarId.String()
+	}
 	if decision == sdk.SidecarDecisionDeny {
 		checkDenied := func() {
 			t.Helper()
 			if reopened, err := propose(correct); reopened != (sidecar.Id{}) ||
-				!errors.Is(err, sidecar.ErrCloudIndexerAdmissionDenied) || len(pendingFor(phone.app)) != 0 {
+				!errors.Is(err, sidecar.ErrCloudIndexerAdmissionDenied) || !onlyOther() {
 				t.Fatalf("the identical matched VM returned a new approval after denial (error type %T)", err)
 			}
 			unchanged()
@@ -367,21 +394,70 @@ func exerciseEnc5SdkSerialApproval(ctx context.Context, t testing.TB, world *Wor
 	if !live || lookedUp.Load() < 4 {
 		t.Fatalf("the SDK did not show the VM live with the expected genuine binding lookups (lookups %d)", lookedUp.Load())
 	}
-	// An ordinary caller can already have opened the same ID/key with different
-	// admission terms. A matching serial must never reuse those terms.
-	otherApproval, err := phoneCore.OpenAdmission(&sidecar.SidecarAdmissionRequest{
-		SidecarId: different.SidecarId, MemberId: network.MemberId(), IdentityPublicKey: different.IdentityPublicKey,
+	if !onlyOther() || decoy.Admitted() || laptopState.SidecarRow(different.SidecarId) != nil {
+		t.Fatal("the yes for the machine settled the other device's request too")
+	}
+	// A request that is open for the same device and key on other terms is not the machine's, though the serial fits: api
+	// has yet to name this device, so the phone holds only what it was asked for here.
+	namesTwo.Store(true)
+	defer namesTwo.Store(false)
+	others, err := network.AddSidecars(ctx, 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limited := others[0].Sidecar()
+	if err := limited.TrustFirstUse(anchor.GenesisSha256); err != nil {
+		t.Fatal(err)
+	}
+	limitedId := limited.Identity()
+	limitedNumber, err := limited.SafetyNumber()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := phoneCore.OpenAdmission(&sidecar.SidecarAdmissionRequest{
+		SidecarId: limitedId.SidecarId, MemberId: network.MemberId(), IdentityPublicKey: limitedId.IdentityPublicKey,
 		Capabilities: uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_READ_ONLY),
-	})
-	if err != nil || otherApproval == (sidecar.Id{}) {
+	}); err != nil {
 		t.Fatal("could not seed an existing ordinary decision with different terms")
 	}
-	conflicting, err := propose(cloudIndexerFixtureSerial{SidecarId: different.SidecarId, SafetyNumber: differentNumber})
-	pending := pendingFor(phone.app)
-	if conflicting != (sidecar.Id{}) || !errors.Is(err, sidecar.ErrSidecarApprovalAuthority) ||
-		len(pending) != 1 || pending[0].ApprovalId == nil || pending[0].ApprovalId.String() != otherApproval.String() || decoy.Admitted() ||
-		witness().SidecarRow(different.SidecarId) != nil {
+	before := asked()
+	conflicting, err := propose(cloudIndexerFixtureSerial{SidecarId: limitedId.SidecarId, SafetyNumber: limitedNumber})
+	if conflicting != (sidecar.Id{}) || !errors.Is(err, sidecar.ErrSidecarApprovalAuthority) || len(before) != 2 || !slices.Equal(asked(), before) ||
+		limited.Admitted() || witness().SidecarRow(limitedId.SidecarId) != nil {
 		t.Fatalf("the cloud workflow reused another pending decision's terms (error type %T)", err)
 	}
 	t.Log("The native SDK app reopened the one serial-matched decision and both devices verified its exact signed admission.")
+}
+
+// A core answer whose waiting devices are only those named, as api gives it before a newer device is bound.
+func enc5NamesOnly(reply *http.Response, named []string) (*http.Response, error) {
+	defer reply.Body.Close()
+	answer := map[string]json.RawMessage{}
+	if err := json.NewDecoder(reply.Body).Decode(&answer); err != nil {
+		return nil, err
+	}
+	if rows, ok := answer["member_devices"]; ok {
+		var devices []*controller.SidecarSyncCoreDeviceResult
+		if err := json.Unmarshal(rows, &devices); err != nil {
+			return nil, err
+		}
+		devices = slices.DeleteFunc(devices, func(device *controller.SidecarSyncCoreDeviceResult) bool {
+			return !slices.Contains(named, device.SidecarId.String())
+		})
+		kept, err := json.Marshal(devices)
+		if err != nil {
+			return nil, err
+		}
+		answer["member_devices"] = kept
+	}
+	encoded, err := json.Marshal(answer)
+	if err != nil {
+		return nil, err
+	}
+	trimmed := *reply
+	trimmed.Header = reply.Header.Clone()
+	trimmed.Header.Set("Content-Length", strconv.Itoa(len(encoded)))
+	trimmed.ContentLength = int64(len(encoded))
+	trimmed.Body = io.NopCloser(bytes.NewReader(encoded))
+	return &trimmed, nil
 }
