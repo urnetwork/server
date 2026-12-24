@@ -296,7 +296,7 @@ func runUserReviewSetups(t testing.TB, ctx context.Context, closing *caseClose, 
 
 		// saved before the reviewer shipped, it is reviewed on its schedule
 		legacy := &userReviewRelease{name: "legacy-digest", count: 1, attempts: []userReviewAttempt{{version: 3}}, legacy: true}
-		desk.deliver(ctx, t, legacy)
+		desk.listed(ctx, t, legacy.name, desk.deliver(ctx, t, legacy), sidecar.ProgramScheduleCompleted)
 		private := userReviewReleasePrivate(closing, legacy)
 		private["a repository"], private["a runner"] = []string{irevRepository}, []string{irevRunner}
 		mail.finish(ctx, t, closing, private)
@@ -446,7 +446,7 @@ func runUserReviewSwitches(t testing.TB, ctx context.Context, closing *caseClose
 
 	turn := func(question string, args ...string) {
 		t.Helper()
-		sayUserReview(irevLaptop, irevSwitch, desk.confirm(t, ctx, question, "y", append([]string{"harness", "reviewer"}, args...)...), question)
+		desk.switches(t, ctx, irevLaptop, question, args...)
 	}
 	turn(`Turn off independent review for program "pull-request"?`, "none", "--program="+pull.Program.Id.String())
 	turn("Turn off independent review for unattended runs?", "none", "--default")

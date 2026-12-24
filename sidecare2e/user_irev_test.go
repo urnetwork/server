@@ -831,15 +831,14 @@ func TestE2eUserIrev10(t *testing.T) {
 	closing := closeUserReviewSends(t, "IREV-10")
 	withUserReviewMailbox(t, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		mail.host(ctx, t, func(desk *userReviewDesk) {
-			before := &userReviewRelease{name: "digest", count: 1, attempts: []userReviewAttempt{{version: 3}}}
-			desk.deliver(ctx, t, before)
-			const question = "Turn off independent review for unattended runs?"
-			sayUserReview(irevDesktop, irevSwitch, desk.terminal.confirm(t, ctx, question, "y", "harness", "reviewer", "none", "--default"), question)
+			before := &userReviewRelease{name: "digest-before", count: 1, attempts: []userReviewAttempt{{version: 3}}}
+			desk.listed(ctx, t, before.name, desk.deliver(ctx, t, before), sidecar.ProgramScheduleCompleted)
+			desk.terminal.switches(t, ctx, irevDesktop, "Turn off independent review for unattended runs?", "none", "--default")
 			if err := desk.writer.Flush(ctx); err != nil {
 				t.Fatal(err)
 			}
 			after := &userReviewRelease{name: "digest-after", count: 1, attempts: []userReviewAttempt{{version: 4}}}
-			desk.deliver(ctx, t, after)
+			desk.listed(ctx, t, after.name, desk.deliver(ctx, t, after), sidecar.ProgramScheduleCompleted)
 			qualification.checkpoint(t, mail.world)
 			mail.finish(ctx, t, closing, userReviewReleasePrivate(closing, before, after))
 			qualification.finish(t)

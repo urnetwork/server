@@ -341,14 +341,28 @@ func (self *userReviewTerminal) run(t testing.TB, ctx context.Context, args ...s
 // gives the person's answer.
 func (self *userReviewTerminal) confirm(t testing.TB, ctx context.Context, text string, answer string, args ...string) string {
 	t.Helper()
-	output, err := answerUserCliPrompt(t, self.terminal.command(ctx, self.terminal.executable, args...), text, "[y/N] ", answer, nil)
+	_, output := self.asked(t, ctx, text, answer, args...)
+	return output
+}
+
+// As confirm, with what stood on the terminal before the question took its answer.
+func (self *userReviewTerminal) asked(t testing.TB, ctx context.Context, text string, answer string, args ...string) (string, string) {
+	t.Helper()
+	question, output, err := answerUserCliTerminal(t, self.terminal.command(ctx, self.terminal.executable, args...), text, "[y/N] ", answer, nil)
 	if err != nil {
 		t.Fatalf("ur %s: %v\n%s", strings.Join(args, " "), err, output)
 	}
 	if self.printed != nil {
 		self.printed(strings.Join(args, " "), string(output))
 	}
-	return string(output)
+	return question, string(output)
+}
+
+// Dana's yes to a switch of her reviewers, whose question her terminal must show.
+func (self *userReviewTerminal) switches(t testing.TB, ctx context.Context, device, question string, args ...string) {
+	t.Helper()
+	shown, output := self.asked(t, ctx, question, "y", append([]string{"harness", "reviewer"}, args...)...)
+	sayUserReview(device, irevSwitch, shown+output, question)
 }
 
 // Types text at name's agent in a terminal of its own, as its person, waits

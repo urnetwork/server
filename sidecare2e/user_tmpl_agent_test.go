@@ -199,8 +199,9 @@ func runUserReviewTemplate(t *testing.T, closing *caseClose, qualification *user
 		}
 
 		// one Monday's run: the worker's two calls, at most one check, and Dana's tap
-		monday := func(run int, line, command string, reviewed bool) {
+		monday := func(run int, fixes, command string, reviewed bool) {
 			t.Helper()
+			line := "Open pull request: Guardrails, " + fixes + " in " + tmplInstallApi
 			before, want := len(world.model.Calls()), []string{preview.Model, preview.Model}
 			turns := tmplAgentAttempt(t, tmplAgentFirst, "repair", command, "Each dropped error is handled.")
 			if reviewed {
@@ -223,14 +224,16 @@ func runUserReviewTemplate(t *testing.T, closing *caseClose, qualification *user
 				t.Fatalf("run %d ended %s: %s", run, outcome, words)
 			}
 			delivery := requireTmplDelivery(t, line, world.result(ctx, t, installed, run), sidecar.ProgramTemplateDeliveryReady, "")
+			world.delivers(tmplInstallApi, "Guardrails: "+fixes)
 			world.merge(ctx, t, tmplInstallApi, tmplDeliveryNumber(t, delivery), tmplChecksDana)
 		}
 		// the first run takes twenty findings, from the first one's line on
-		monday(2, "Open pull request: Guardrails, 20 fixes in "+tmplInstallApi, "sed -i '42,61"+tmplAgentRepair+"' api/user.go", true)
+		monday(2, "20 fixes", "sed -i '42,61"+tmplAgentRepair+"' api/user.go", true)
 		qualification.checkpoint(t, world.World)
 
 		// her switch is a new version of the program, which asks for a yes of its own
-		world.laptop.choose(t, "", installed.Program.String(), "none")
+		off := world.laptop.choose(t, "", installed.Program.String(), "none")
+		world.shows(tmplLaptop, "the reviewer's sheet", off.Summary, "Turn off independent review for ")
 		if err := world.writer.Flush(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -257,7 +260,7 @@ func runUserReviewTemplate(t *testing.T, closing *caseClose, qualification *user
 		if held := world.programReviewer(ctx, t, installed.Program); held == nil || held.On {
 			t.Fatalf("the template is reviewed by %+v once she turned it off", held)
 		}
-		monday(3, "Open pull request: Guardrails, 1 fix in "+tmplInstallApi, "sed -i '"+tmplAgentRepair+"' api/user.go", false)
+		monday(3, "1 fix", "sed -i '"+tmplAgentRepair+"' api/user.go", false)
 		qualification.checkpoint(t, world.World)
 		world.unshown("the source", "a finding", "the agent's words")
 		// the install, the first Monday's work, the reviewer's switch and the second Monday's work
