@@ -18,9 +18,11 @@ package sidecarhost
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -144,6 +146,54 @@ func ScheduleInTx(ctx context.Context, tx server.PgTx, request *sidecar.TaskRequ
 	defer clientSession.Cancel()
 	task.ScheduleTaskInTx(tx, RunSidecarTask, &SidecarTaskArgs{Name: request.Name, Args: request.Args}, clientSession, sidecarTaskOptions(request)...)
 	return nil
+}
+
+// The requests of the job name still in the queue, waiting or running: what an operator's command reads before it queues
+// more. It reads by the function's own index, not the whole queue.
+func (self *Tasks) PendingRequests(ctx context.Context, name string) (requests []*sidecar.TaskRequest, returnErr error) {
+	// a once key is stored as ["sidecar","<name>","<once key>"]
+	keyPrefix, err := json.Marshal([]string{"sidecar", name})
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			returnErr = recoveredError(recovered)
+		}
+	}()
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT args_json, run_once_key, run_at
+				FROM pending_task
+				WHERE
+					regexp_replace(function_name, '/v[0-9]+', '', 'g') = regexp_replace($1::text, '/v[0-9]+', '', 'g') AND
+					strpos(run_once_key, $2) = 1
+			`,
+			self.target.TargetFunctionName(),
+			strings.TrimSuffix(string(keyPrefix), "]")+",",
+		)
+		server.WithPgResult(result, err, func() {
+			requests = []*sidecar.TaskRequest{}
+			for result.Next() {
+				var argsJson, runOnceKey string
+				request := &sidecar.TaskRequest{Name: name}
+				server.Raise(result.Scan(&argsJson, &runOnceKey, &request.RunAt))
+				args := &SidecarTaskArgs{}
+				server.Raise(json.Unmarshal([]byte(argsJson), args))
+				key := []string{}
+				server.Raise(json.Unmarshal([]byte(runOnceKey), &key))
+				if args.Name != name || len(key) != 3 {
+					continue
+				}
+				request.Args = args.Args
+				request.OnceKey = key[2]
+				requests = append(requests, request)
+			}
+		})
+	})
+	return requests, nil
 }
 
 // The same checks apply to an independent request and a continuation.

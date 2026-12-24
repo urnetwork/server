@@ -14,6 +14,7 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -50,7 +51,8 @@ func TestNetworkDeletedStorageCountsFirstAndQueuesOnlyTheCount(t *testing.T) {
 		if err != nil {
 			tb.Fatal(err)
 		}
-		// a live network's log, a deleted account's, one with no record, and a deleted account's that does not verify
+		// a live network's log, a deleted account's, one with no record, and a deleted account's that does not verify; and
+		// three the count leaves out: one deleted yesterday, one whose deletion is under way, one whose log is missing
 		logOf := func(networkId server.Id) {
 			world := sidecartest.NewConfigLogSuiteWorldFor(ctx, first, sidecar.Id(networkId), sidecar.NewId(), sidecar.NewId())
 			settings := model.DefaultConfigLogSettings()
@@ -59,9 +61,9 @@ func TestNetworkDeletedStorageCountsFirstAndQueuesOnlyTheCount(t *testing.T) {
 				tb.Fatal(err)
 			}
 		}
-		record := func(networkId server.Id) {
+		record := func(networkId server.Id, deleteTime time.Time) {
 			server.Tx(ctx, func(tx server.PgTx) {
-				model.RecordNetworkDeletionInTx(tx, ctx, networkId, model.NetworkDeletionSourceAccount, server.NowUtc())
+				model.RecordNetworkDeletionInTx(tx, ctx, networkId, model.NetworkDeletionSourceAccount, deleteTime)
 			})
 		}
 		liveId, deletedId, lostId, brokenId := server.NewId(), server.NewId(), server.NewId(), server.NewId()
@@ -72,8 +74,19 @@ func TestNetworkDeletedStorageCountsFirstAndQueuesOnlyTheCount(t *testing.T) {
 		if _, err := first.PutIfNoneMatch(ctx, sidecar.ConfigEntryKeyPrefix(sidecar.Id(brokenId))+"00000000000000000001", []byte("no entry"), nil); err != nil {
 			tb.Fatal(err)
 		}
-		record(deletedId)
-		record(brokenId)
+		longAgo := clock.Now().Add(-30 * 24 * time.Hour)
+		record(deletedId, longAgo)
+		record(brokenId, longAgo)
+		recentId, underWayId, missingId := server.NewId(), server.NewId(), server.NewId()
+		logOf(recentId)
+		record(recentId, clock.Now().Add(-24*time.Hour))
+		logOf(underWayId)
+		record(underWayId, longAgo)
+		record(missingId, longAgo)
+		underWay := []*sidecar.TaskRequest{
+			(&model.DeletedNetworkStorageArgs{Stage: model.DeletedNetworkStorageStageLog, NetworkId: underWayId, StartMs: 1}).Request(clock.Now(), 0),
+			(&model.DeletedNetworkStorageArgs{Stage: model.DeletedNetworkStorageStageRepos, NetworkId: missingId, StartMs: 1, HeadVersion: 2, HeadChain: make([]byte, 32)}).Request(clock.Now(), 0),
+		}
 
 		openCount := 0
 		settings := defaultNetworkDeletedStorageSettings()
@@ -84,6 +97,7 @@ func TestNetworkDeletedStorageCountsFirstAndQueuesOnlyTheCount(t *testing.T) {
 			openCount += 1
 			return &sidecarrestore.DeletedNetworkStorageDeps{
 				Blobs: host.Blobs, Tasks: host.Tasks, Clock: clock, Sequencer: model.NewConfigLogSequencer(first, nil, nil),
+				Pending: func(ctx context.Context) ([]*sidecar.TaskRequest, error) { return underWay, nil },
 			}, func() { openCount -= 1 }, nil
 		}
 		commands := newSidecarctlCommandSet()
@@ -105,7 +119,11 @@ func TestNetworkDeletedStorageCountsFirstAndQueuesOnlyTheCount(t *testing.T) {
 			tb.Fatalf("the count exited %d: %s", code, stderr)
 		}
 		for _, want := range []string{
-			"4 hosted logs, 1 of them of accounts that exist",
+			"6 hosted logs, 1 of them of accounts that exist",
+			"1 of deleted accounts left out: their deletion is under way",
+			"1 of deleted accounts left out: deleted in the last 72h0m0s",
+			"1 deleted accounts whose log is missing",
+			missingId.String(),
 			"2 of deleted accounts: 0 repos not yet shredded, 0 accounts under a legal hold, 1 that did not read",
 			"1 of accounts with neither a row nor a record of a deletion, which this never queues",
 			"nothing was deleted or queued; --queue=1",
@@ -115,8 +133,10 @@ func TestNetworkDeletedStorageCountsFirstAndQueuesOnlyTheCount(t *testing.T) {
 				tb.Fatalf("the count does not say %q:\n%s", want, stdout)
 			}
 		}
-		if strings.Contains(stdout, liveId.String()) {
-			tb.Fatalf("the count lists a network that exists:\n%s", stdout)
+		for _, leftOut := range []server.Id{liveId, recentId, underWayId} {
+			if strings.Contains(stdout, leftOut.String()) {
+				tb.Fatalf("the count lists %s, which it leaves out:\n%s", leftOut, stdout)
+			}
 		}
 		// a number that is not the count, no number, another env and no env: refused, with nothing queued
 		for _, args := range [][]string{{"test-env", "--queue=2"}, {"test-env", "--queue=0"}, {"other-env", "--queue=1"}, {"--queue=1"}} {

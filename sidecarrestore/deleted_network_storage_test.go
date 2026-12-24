@@ -8,8 +8,8 @@ package sidecarrestore
 // changes. Under a legal hold the keys go the same day, and the ciphertext and the log are kept until it ends. A network
 // that is there, or missing with no record of a deletion, keeps everything, and a restore hold stops the job where it
 // is. Accounts deleted before the job existed are counted with nothing changed, and only those whose deletion is on
-// record are queued. A repo a create or a move left open goes with the rest; one a merge left open stays with its log,
-// and is said. The world's clock times the job and the shreds; the deletion itself is timed by the database host's.
+// record are queued. A repo a create, a move or a merge left open goes with the rest. The world's clock times the job
+// and the shreds; the deletion itself is timed by the database host's.
 
 import (
 	"bytes"
@@ -41,7 +41,9 @@ type testDeletedWorld struct {
 	*testGraceWorld
 	// sidecar.yml's reseed or restore_hold, as the job reads it: called before each look
 	pausedNow func() bool
-	jobErrors []error
+	// called after each run of the job with its stage
+	afterStage func(stage string)
+	jobErrors  []error
 }
 
 func newTestDeletedWorld(t testing.TB, ctx context.Context) *testDeletedWorld {
@@ -52,6 +54,9 @@ func newTestDeletedWorld(t testing.TB, ctx context.Context) *testDeletedWorld {
 		err := RunDeletedNetworkStorageJob(ctx, self.storageDeps(), args)
 		if err != nil {
 			self.jobErrors = append(self.jobErrors, err)
+		}
+		if parsed, _ := model.ParseDeletedNetworkStorageArgs(args); parsed != nil && self.afterStage != nil {
+			self.afterStage(parsed.Stage)
 		}
 		return err
 	})
@@ -69,6 +74,15 @@ func (self *testDeletedWorld) storageDeps() *DeletedNetworkStorageDeps {
 		Clock:     self.clock,
 		Sequencer: model.NewConfigLogSequencer(self.first, sequencerSettings, nil),
 		Paused:    func() bool { return self.pausedNow != nil && self.pausedNow() },
+		Pending: func(ctx context.Context) ([]*sidecar.TaskRequest, error) {
+			requests := []*sidecar.TaskRequest{}
+			for _, request := range self.host.Tasks.Pending() {
+				if request.Name == model.DeletedNetworkStorageJobName {
+					requests = append(requests, request)
+				}
+			}
+			return requests, nil
+		},
 	}
 }
 
@@ -285,9 +299,15 @@ func (self *testDeletedWorld) run() {
 
 // The next request of the job for the network and stage, nil with none.
 func (self *testDeletedAccount) pending(stage string) *sidecar.TaskRequest {
-	onceKey := (&model.DeletedNetworkStorageArgs{Stage: stage, NetworkId: self.networkId}).OnceKey()
 	for _, request := range self.world.host.Tasks.Pending() {
-		if request.Name == model.DeletedNetworkStorageJobName && request.OnceKey == onceKey {
+		if request.Name != model.DeletedNetworkStorageJobName {
+			continue
+		}
+		args, err := model.ParseDeletedNetworkStorageArgs(request.Args)
+		if err != nil {
+			self.world.t.Fatal(err)
+		}
+		if args.Stage == stage && args.NetworkId == self.networkId {
 			return request
 		}
 	}
@@ -312,7 +332,7 @@ func (self *testDeletedWorld) runShredsAndLookAgain(account *testDeletedAccount)
 func TestDeletedAccountsHostedStorageGoesAndAnothersStays(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newTestDeletedWorld(t, t.Context())
-		// every state a repo can be deleted from: one a create and one a move left open are called back first
+		// one a create and one a move left open among them, which evs itself would not delete
 		account := self.account("deleted",
 			protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_DELETED,
 			protocol.EvsRepoState_EVS_REPO_KEYING, protocol.EvsRepoState_EVS_REPO_ARRIVING, protocol.EvsRepoState_EVS_REPO_MOVING)
@@ -355,11 +375,8 @@ func TestDeletedAccountsHostedStorageGoesAndAnothersStays(t *testing.T) {
 			connect.AssertEqual(t, request.Name == model.DeletedNetworkStorageJobName, false)
 		}
 
-		// a repos stage killed at its very end runs again once the log is gone: it ends, with no error
-		args := &model.DeletedNetworkStorageArgs{
-			Stage: model.DeletedNetworkStorageStageRepos, NetworkId: account.networkId, StartMs: runAt.UnixMilli(),
-			HeadVersion: account.log.tip.GetVersion(), HeadChain: account.log.chainAt(account.log.tip.GetVersion()),
-		}
+		// an operator's request, which has no head, over a log that is gone: it ends, with no error
+		args := &model.DeletedNetworkStorageArgs{Stage: model.DeletedNetworkStorageStageRepos, NetworkId: account.networkId, StartMs: runAt.UnixMilli()}
 		connect.AssertEqual(t, self.host.Tasks.Schedule(self.ctx, args.Request(self.clock.Now(), 0)), nil)
 		self.run()
 		account.assertGone()
@@ -591,11 +608,19 @@ func TestDeletedNetworkStorageSurveyCountsAndQueuesOnlyWhatIsOnRecord(t *testing
 		liveBefore, lostBefore := live.snapshot(), lost.snapshot()
 		before := self.host.Blobs.Dump()
 
+		// just deleted, its own job may be under way for all the count knows: left out, and said
 		survey, err := SurveyDeletedNetworkStorage(self.ctx, self.storageDeps())
 		if err != nil {
 			t.Fatal(err)
 		}
-		connect.AssertEqual(t, []int{survey.LogCount, survey.NetworkCount, len(survey.Deleted), len(survey.Unrecorded)}, []int{3, 1, 1, 1})
+		connect.AssertEqual(t, []int{survey.LogCount, survey.NetworkCount, survey.RecentCount, survey.UnderWayCount, len(survey.LogMissing), len(survey.Deleted), len(survey.Unrecorded)}, []int{3, 1, 1, 0, 0, 0, 1})
+
+		self.clock.Advance(DefaultDeletedNetworkStorageJobSettings().SurveySettleInterval + time.Hour)
+		survey, err = SurveyDeletedNetworkStorage(self.ctx, self.storageDeps())
+		if err != nil {
+			t.Fatal(err)
+		}
+		connect.AssertEqual(t, []int{survey.LogCount, survey.NetworkCount, survey.RecentCount, survey.UnderWayCount, len(survey.LogMissing), len(survey.Deleted), len(survey.Unrecorded)}, []int{3, 1, 0, 0, 0, 1, 1})
 		connect.AssertEqual(t, survey.Deleted[0].Record.NetworkId, old.networkId)
 		connect.AssertEqual(t, survey.Deleted[0].Record.Source, model.NetworkDeletionSourceAccount)
 		connect.AssertEqual(t, []int{survey.Deleted[0].RepoCount, survey.Deleted[0].LeftCount}, []int{3, 2})
@@ -622,33 +647,164 @@ func TestDeletedNetworkStorageSurveyCountsAndQueuesOnlyWhatIsOnRecord(t *testing
 	})
 }
 
-// A merge's arrival has no way back that a deletion may take: it stays with the log that names it, looked at again a
-// day on, while every other repo goes. A log that ends before the head the deletion found names no repo to trust, so
-// nothing is shredded by it.
-func TestDeletedNetworkStorageLeavesWhatItCannotTake(t *testing.T) {
+// A deletion whose own job is under way is left out of the count and can't be queued a second time, also days on and
+// between its repos and its log stage, when every repo is shredded and only the log is left: a second repos stage would
+// read a log that is just being deleted.
+func TestDeletedNetworkStorageSurveyLeavesOutADeletionUnderWay(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newTestDeletedWorld(t, t.Context())
-		account := self.account("arriving", protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_ACTIVE)
-		object, etag := self.repoObject(account.repoIds[1])
-		object.State = protocol.EvsRepoState_EVS_REPO_MERGE_ARRIVING
-		object.MigrationId = sidecar.NewId().Bytes()
-		object.MigrationSourceGenesis = bytes.Repeat([]byte{1}, 32)
-		objectBytes, err := sidecar.MarshalEvsRepoObject(object)
+		account := self.account("between", protocol.EvsRepoState_EVS_REPO_ACTIVE)
+		counts := func() []int {
+			t.Helper()
+			survey, err := SurveyDeletedNetworkStorage(self.ctx, self.storageDeps())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if queued, err := QueueDeletedNetworkStorage(self.ctx, self.storageDeps(), survey); err != nil || queued != 0 {
+				t.Fatalf("queued %d, %v", queued, err)
+			}
+			return []int{survey.LogCount, survey.UnderWayCount, survey.RecentCount, len(survey.LogMissing), len(survey.Deleted)}
+		}
+		runAt := account.delete()
+		connect.AssertEqual(t, counts(), []int{1, 1, 0, 0, 0})
+		self.clock.AdvanceTo(runAt)
+		self.run()
+		connect.AssertEqual(t, counts(), []int{1, 1, 0, 0, 0})
+
+		// the restore hold goes on as the repos stage ends, so the log stage it queued waits
+		paused := false
+		self.pausedNow = func() bool { return paused }
+		self.afterStage = func(stage string) {
+			paused = paused || account.pending(model.DeletedNetworkStorageStageLog) != nil
+		}
+		self.runShredsAndLookAgain(account)
+		connect.AssertEqual(t, account.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDED})
+		connect.AssertEqual(t, account.pending(model.DeletedNetworkStorageStageRepos) == nil, true)
+		connect.AssertEqual(t, account.pending(model.DeletedNetworkStorageStageLog) != nil, true)
+		connect.AssertEqual(t, counts(), []int{1, 1, 0, 0, 0})
+		self.clock.Advance(30 * 24 * time.Hour)
+		connect.AssertEqual(t, counts(), []int{1, 1, 0, 0, 0})
+
+		// even one queued by hand is the request that is there, still at its log stage
+		args := &model.DeletedNetworkStorageArgs{Stage: model.DeletedNetworkStorageStageRepos, NetworkId: account.networkId, StartMs: 1}
+		connect.AssertEqual(t, self.host.Tasks.Schedule(self.ctx, args.Request(self.clock.Now(), 0)), nil)
+		connect.AssertEqual(t, account.pending(model.DeletedNetworkStorageStageRepos) == nil, true)
+		self.pausedNow, self.afterStage = nil, nil
+		self.run()
+		account.assertGone()
+		connect.AssertEqual(t, counts(), []int{0, 0, 0, 0, 0})
+	})
+}
+
+// A log somebody else removed names no repo, so what its repos hold would stay with nobody knowing: the request stays in
+// the queue, the count names the account, and the deletion goes on by itself once the log is back.
+func TestDeletedNetworkStorageKeepsAMissingLogVisible(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestDeletedWorld(t, t.Context())
+		account := self.account("missing", protocol.EvsRepoState_EVS_REPO_ACTIVE)
+		runAt := account.delete()
+		prefix := sidecar.ConfigEntryKeyPrefix(sidecar.Id(account.networkId))
+		entries := map[string][]byte{}
+		for key, body := range self.host.Blobs.Dump() {
+			if _, rest, _ := strings.Cut(key, "/"); strings.HasPrefix(rest, prefix) {
+				entries[rest] = body
+				if err := self.first.Delete(self.ctx, rest); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		connect.AssertEqual(t, 0 < len(entries), true)
+
+		self.clock.AdvanceTo(runAt)
+		self.run()
+		connect.AssertEqual(t, account.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_ACTIVE})
+		self.clock.Advance(10 * 24 * time.Hour)
+		self.run()
+		request := account.pending(model.DeletedNetworkStorageStageRepos)
+		connect.AssertEqual(t, request != nil && request.RunAt.Equal(self.clock.Now().Add(DefaultDeletedNetworkStorageJobSettings().StuckRecheckInterval)), true)
+		survey, err := SurveyDeletedNetworkStorage(self.ctx, self.storageDeps())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := self.first.PutIfMatch(self.ctx, sidecar.EvsRepoObjectKey(account.repoIds[1]), etag, objectBytes, nil); err != nil {
-			t.Fatal(err)
+		connect.AssertEqual(t, []int{survey.LogCount, survey.UnderWayCount, survey.RecentCount, len(survey.LogMissing), len(survey.Deleted)}, []int{0, 0, 0, 1, 0})
+		connect.AssertEqual(t, survey.LogMissing[0].NetworkId, account.networkId)
+
+		for key, body := range entries {
+			if _, err := self.first.PutIfNoneMatch(self.ctx, key, body, nil); err != nil {
+				t.Fatal(err)
+			}
 		}
-		runAt := account.delete()
-		self.clock.AdvanceTo(runAt)
+		self.clock.AdvanceTo(request.RunAt)
 		self.run()
 		self.runShredsAndLookAgain(account)
-		connect.AssertEqual(t, account.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDED, protocol.EvsRepoState_EVS_REPO_MERGE_ARRIVING})
-		connect.AssertEqual(t, 0 < testKeyCount(t, self.ctx, self.host.Blobs, sidecar.ConfigEntryKeyPrefix(sidecar.Id(account.networkId))), true)
-		request := account.pending(model.DeletedNetworkStorageStageRepos)
+		account.assertGone()
+	})
+}
+
+// Repos a merge and a whole move left open are ended like the rest, by the step evs refuses, before and after their
+// seal, and their network's log after them; so is one a merge brought, its receipt dropped. One whose repo/ names no
+// network can't be told to be the account's, so it stays with the log that names it, looked at again a day on, while
+// every other repo goes. A log that ends before the head the deletion found names no repo to trust, so nothing is
+// shredded by it.
+func TestDeletedNetworkStorageEndsAnOpenMergeAndLeavesWhatItCannotTell(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestDeletedWorld(t, t.Context())
+		rewrite := func(repoId sidecar.Id, change func(object *protocol.EvsRepoObject)) {
+			t.Helper()
+			object, etag := self.repoObject(repoId)
+			change(object)
+			objectBytes, err := sidecar.MarshalEvsRepoObject(object)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := self.first.PutIfMatch(self.ctx, sidecar.EvsRepoObjectKey(repoId), etag, objectBytes, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		arriving := func(state protocol.EvsRepoState) func(object *protocol.EvsRepoObject) {
+			return func(object *protocol.EvsRepoObject) {
+				object.State = state
+				object.MigrationId = sidecar.NewId().Bytes()
+				if sidecar.EvsRepoMergeArrival(state) {
+					object.MigrationSourceGenesis = bytes.Repeat([]byte{1}, 32)
+				}
+				if state == protocol.EvsRepoState_EVS_REPO_WHOLE_SEALED {
+					object.MovedGkmFloor = 1
+					object.MigrationGroupForms = bytes.Repeat([]byte{4}, sidecar.GkmWholeFormsInventoryByteCount)
+				}
+			}
+		}
+		active := protocol.EvsRepoState_EVS_REPO_ACTIVE
+		merging := self.account("merging", active, active, active, active, active)
+		for index, state := range []protocol.EvsRepoState{
+			protocol.EvsRepoState_EVS_REPO_MERGE_ARRIVING, protocol.EvsRepoState_EVS_REPO_MERGE_SEALED,
+			protocol.EvsRepoState_EVS_REPO_WHOLE_ARRIVING, protocol.EvsRepoState_EVS_REPO_WHOLE_SEALED,
+		} {
+			rewrite(merging.repoIds[index], arriving(state))
+		}
+		rewrite(merging.repoIds[4], func(object *protocol.EvsRepoObject) {
+			object.MigrationActivationReceipt = bytes.Repeat([]byte{1}, sidecar.EvsMergeActivationReceiptByteCount)
+		})
+		unnamed := self.account("unnamed", active, active)
+		rewrite(unnamed.repoIds[1], func(object *protocol.EvsRepoObject) {
+			arriving(protocol.EvsRepoState_EVS_REPO_MERGE_ARRIVING)(object)
+			object.NetworkId = nil
+		})
+
+		runAt := merging.delete()
+		if due := unnamed.delete(); runAt.Before(due) {
+			runAt = due
+		}
+		self.clock.AdvanceTo(runAt)
+		self.run()
+		self.runShredsAndLookAgain(unnamed)
+		merging.assertGone()
+
+		connect.AssertEqual(t, unnamed.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDED, protocol.EvsRepoState_EVS_REPO_MERGE_ARRIVING})
+		connect.AssertEqual(t, 0 < testKeyCount(t, self.ctx, self.host.Blobs, sidecar.ConfigEntryKeyPrefix(sidecar.Id(unnamed.networkId))), true)
+		request := unnamed.pending(model.DeletedNetworkStorageStageRepos)
 		connect.AssertEqual(t, request != nil && request.RunAt.Equal(self.clock.Now().Add(24*time.Hour)), true)
-		connect.AssertEqual(t, account.pending(model.DeletedNetworkStorageStageLog) == nil, true)
+		connect.AssertEqual(t, unnamed.pending(model.DeletedNetworkStorageStageLog) == nil, true)
 
 		short := self.account("short", protocol.EvsRepoState_EVS_REPO_ACTIVE)
 		short.delete()

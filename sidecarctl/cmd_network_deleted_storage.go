@@ -11,6 +11,10 @@
 //     reads, only while they are exactly <count>: the number the owner was shown is the number deleted. taskworker then
 //     does the work; a legal hold delays no key's end and keeps only the ciphertext and the log it covers.
 //
+// It leaves out, and says how many: accounts whose deletion is under way, a request of the job being in the queue, and
+// those deleted in the last days with none (SurveySettleInterval), so it never starts a second deletion beside one that
+// is just ending. An account whose own job found its log missing is named apart: nobody can say which repos it had.
+//
 // A log whose network has neither a row nor a record of a deletion is never queued: the account was deleted before
 // deletions were recorded, or its rows were lost in a restore, and the rows cannot tell which. §19.10's restore step
 // has its own path for the second.
@@ -29,6 +33,8 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/urnetwork/sidecar"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -83,10 +89,14 @@ func openNetworkDeletedStorageDeps(ctx context.Context, env string) (*sidecarres
 		clusters.Close()
 		return nil, nil, err
 	}
+	tasks := sidecarhost.NewTasks(nil)
 	return &sidecarrestore.DeletedNetworkStorageDeps{
 		Blobs:     clusters,
-		Tasks:     sidecarhost.NewTasks(nil),
+		Tasks:     tasks,
 		Sequencer: model.NewConfigLogSequencer(firstCluster, nil, nil),
+		Pending: func(ctx context.Context) ([]*sidecar.TaskRequest, error) {
+			return tasks.PendingRequests(ctx, model.DeletedNetworkStorageJobName)
+		},
 	}, func() { clusters.Close() }, nil
 }
 
@@ -152,6 +162,14 @@ func runNetworkDeletedStorageWithSettings(ctx context.Context, args []string, se
 // said, and never which: an order may be sealed (owner decision 184), and a hold changes nothing in what is queued.
 func printDeletedNetworkStorageSurvey(out io.Writer, survey *sidecarrestore.DeletedNetworkStorageSurvey, list bool) {
 	fmt.Fprintf(out, "%d hosted logs, %d of them of accounts that exist\n", survey.LogCount, survey.NetworkCount)
+	fmt.Fprintf(out, "%d of deleted accounts left out: their deletion is under way\n", survey.UnderWayCount)
+	fmt.Fprintf(out, "%d of deleted accounts left out: deleted in the last %v, count again later\n", survey.RecentCount, sidecarrestore.DefaultDeletedNetworkStorageJobSettings().SurveySettleInterval)
+	fmt.Fprintf(out, "%d deleted accounts whose log is missing: their repos are unknown and stay\n", len(survey.LogMissing))
+	if list {
+		for _, record := range survey.LogMissing {
+			fmt.Fprintf(out, "  %s  %s %s\n", record.NetworkId, record.Source, record.DeleteTime.Format(time.RFC3339))
+		}
+	}
 	for _, group := range []struct {
 		name  string
 		lefts []*sidecarrestore.DeletedNetworkStorageLeft

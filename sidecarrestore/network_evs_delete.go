@@ -160,28 +160,60 @@ type RepoShredMove struct {
 // rereading repo/ on each try, and answers repo/ as it then stands. A repo in any other state is answered as read,
 // unchanged.
 func MoveRepoToShreddingUnsigned(ctx context.Context, move *RepoShredMove, read *EvsRepoRead, networkId server.Id, repoId sidecar.Id, deletionId sidecar.Id, at time.Time) (*EvsRepoRead, error) {
-	return transitionRepoUnsigned(ctx, move, read, networkId, repoId, func(read *EvsRepoRead) *protocol.EvsRepoObject {
+	return writeRepoUnsigned(ctx, move, read, networkId, repoId, func(read *EvsRepoRead) (*protocol.EvsRepoObject, error) {
 		if !read.Movable() {
-			return nil
+			return nil, nil
 		}
-		next := proto.Clone(read.Object).(*protocol.EvsRepoObject)
-		next.State = protocol.EvsRepoState_EVS_REPO_SHREDDING
-		next.DeletionId = deletionId.Bytes()
-		// shredding names no signer: nothing was signed for this deletion
-		next.StateSigner = nil
-		// only an active repo carries the receipt of the merge that brought it, as evs's own transitions have it
-		next.MigrationActivationReceipt = nil
-		// the shred's first step waits from it
-		next.StateMs = at.UnixMilli()
-		return next
+		return shreddingUnsigned(read, deletionId, at)
 	})
+}
+
+// Moves the repo read found, one of networkId, which is gone, to shredding{the network's one deletion, at}, as
+// MoveRepoToShreddingUnsigned does, but from every state it may have been left open in: a create, a move, a merge or a
+// whole move nobody is left to finish (sidecar.EvsRepoShreddingOfGoneNetwork, a step evs refuses). Only for a network
+// whose deletion is on record. A repo that names no network and is not active or deleted is answered as read.
+func MoveGoneNetworkRepoToShredding(ctx context.Context, move *RepoShredMove, read *EvsRepoRead, networkId server.Id, repoId sidecar.Id, at time.Time) (*EvsRepoRead, error) {
+	return writeRepoUnsigned(ctx, move, read, networkId, repoId, func(read *EvsRepoRead) (*protocol.EvsRepoObject, error) {
+		if read.Movable() {
+			return shreddingUnsigned(read, model.DeletedNetworkDeletionId(networkId), at)
+		}
+		if read.Object == nil || read.Left != "" {
+			return nil, nil
+		}
+		next, err := sidecar.EvsRepoShreddingOfGoneNetwork(read.Object, sidecar.Id(networkId), at)
+		if errors.Is(err, sidecar.ErrEvsRepoTransition) {
+			// shredding or gone already, or a state this build cannot end: the caller judges what stands
+			return nil, nil
+		}
+		return next, err
+	})
+}
+
+// What an active or deleted repo becomes under deletionId, held to the state machine.
+func shreddingUnsigned(read *EvsRepoRead, deletionId sidecar.Id, at time.Time) (*protocol.EvsRepoObject, error) {
+	next := proto.Clone(read.Object).(*protocol.EvsRepoObject)
+	next.State = protocol.EvsRepoState_EVS_REPO_SHREDDING
+	next.DeletionId = deletionId.Bytes()
+	// shredding names no signer: nothing was signed for this deletion
+	next.StateSigner = nil
+	// only an active repo carries the receipt of the merge that brought it, as evs's own transitions have it
+	next.MigrationActivationReceipt = nil
+	// the shred's first step waits from it
+	next.StateMs = at.UnixMilli()
+	if err := sidecar.CheckEvsRepoTransition(read.Object, next); err != nil {
+		return nil, err
+	}
+	return next, nil
 }
 
 // Writes what decide makes of the repo read found, by If-Match, rereading repo/ and deciding again while another write
 // came first, and answers repo/ as it then stands. A decision of nil changes nothing.
-func transitionRepoUnsigned(ctx context.Context, move *RepoShredMove, read *EvsRepoRead, networkId server.Id, repoId sidecar.Id, decide func(read *EvsRepoRead) *protocol.EvsRepoObject) (*EvsRepoRead, error) {
+func writeRepoUnsigned(ctx context.Context, move *RepoShredMove, read *EvsRepoRead, networkId server.Id, repoId sidecar.Id, decide func(read *EvsRepoRead) (*protocol.EvsRepoObject, error)) (*EvsRepoRead, error) {
 	for attempt := 0; ; attempt += 1 {
-		next := decide(read)
+		next, err := decide(read)
+		if err != nil {
+			return nil, err
+		}
 		if next == nil {
 			return read, nil
 		}
@@ -189,9 +221,6 @@ func transitionRepoUnsigned(ctx context.Context, move *RepoShredMove, read *EvsR
 			if err := move.BeforeWrite(ctx, read); err != nil {
 				return nil, err
 			}
-		}
-		if err := sidecar.CheckEvsRepoTransition(read.Object, next); err != nil {
-			return nil, err
 		}
 		nextBytes, err := sidecar.MarshalEvsRepoObject(next)
 		if err != nil {

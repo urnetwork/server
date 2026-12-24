@@ -6,11 +6,12 @@ package sidecarrestore
 // storage from the rows it then removes (model/deleted_network_storage_model.go):
 //
 //	repos     reads the repos the network's verified log names, the log held to the head the deletion found, and
-//	          moves each active or deleted one to shredding{the network's deletion id} by If-Match with no signer, and
-//	          queues evs.shred for it, again on every run until it ends, so a kill between the two loses nothing. A
-//	          repo a create or a migration left open (keying, arriving, moving) is first called back to active: its
-//	          network is gone, so nobody can finish it. It looks again each RecheckInterval, and once every repo is
-//	          shredded, moved away, another network's, or held at the shred's step 4, it queues the log stage
+//	          moves each to shredding{the network's deletion id} by If-Match with no signer, and queues evs.shred for
+//	          it, again on every run until it ends, so a kill between the two loses nothing. One a create, a move or a
+//	          merge left open goes too: its network is gone, so nobody can finish it (the core's step for that,
+//	          sidecar.EvsRepoShreddingOfGoneNetwork, which evs refuses). It looks again each RecheckInterval, and once
+//	          every repo is shredded, moved away, another network's, or held at the shred's step 4, the log stage
+//	          follows it in the transaction that ends it
 //	log       deletes the Redis keys api kept for the log, the network's delegation keys, projrows/ and proj/ on the
 //	          first cluster, then the rows the nightly count may have written since the deletion
 //	sidecars  deletes the gkm objects of the devices its args name
@@ -28,8 +29,9 @@ package sidecarrestore
 //
 // A repo that does not read stops only itself: the others go, and the run's error has the queue run it again. A log
 // that does not read, or does not reach the head the deletion found, names no repo to trust, so nothing is shredded by
-// it and the run fails until it reads. Of a log with no entry left, there is nothing to read again: the log stage goes
-// on, since the likeliest way there is a log stage that ran before a repos stage killed at its end ran again.
+// it and the run fails until it reads. A log with no entry left, where the deletion found a head, is one somebody else
+// removed: its repos cannot be named, so the request stays, looks again each StuckRecheckInterval, and the operator's
+// count names it (DeletedNetworkStorageSurvey.LogMissing).
 //
 // Accounts deleted before the job existed have their logs still on the first cluster and no row that leads to them.
 // SurveyDeletedNetworkStorage finds them by the logs and counts, changing nothing; QueueDeletedNetworkStorage queues
@@ -40,22 +42,19 @@ package sidecarrestore
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
-
-	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/gkmservice"
-	"github.com/urnetwork/sidecar/protocol"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecarhost"
 )
 
 var (
@@ -75,6 +74,9 @@ type DeletedNetworkStorageJobSettings struct {
 	RecheckInterval time.Duration
 	// How long it waits while all that is left is a repo in a state no move takes: a day.
 	StuckRecheckInterval time.Duration
+	// How long after a deletion the survey leaves it out where nothing of the job is in the queue: 3 days, well past the
+	// at most 26 h its own job takes, so the count never takes a deletion that is just ending for one that never began.
+	SurveySettleInterval time.Duration
 	// How long a stage waits while a reseed or restore hold is on: 10 min.
 	PausedRecheckInterval time.Duration
 	// When to look again at a hold with no trusted end: 1 h.
@@ -96,6 +98,7 @@ func DefaultDeletedNetworkStorageJobSettings() *DeletedNetworkStorageJobSettings
 		RecheckInterval:          15 * time.Minute,
 		StuckRecheckInterval:     24 * time.Hour,
 		PausedRecheckInterval:    10 * time.Minute,
+		SurveySettleInterval:     3 * 24 * time.Hour,
 		HoldRecheckInterval:      time.Hour,
 		ListPageCount:            1000,
 		RepoTransitionRetryCount: 8,
@@ -110,6 +113,8 @@ func (self *DeletedNetworkStorageJobSettings) validate() error {
 	switch {
 	case self.RecheckInterval <= 0, self.StuckRecheckInterval <= 0, self.PausedRecheckInterval <= 0, self.HoldRecheckInterval <= 0:
 		return fmt.Errorf("%w: an interval that is not positive", ErrDeletedNetworkStorageDeps)
+	case self.SurveySettleInterval < 0:
+		return fmt.Errorf("%w: a settle interval under zero", ErrDeletedNetworkStorageDeps)
 	case self.ListPageCount <= 0, self.RepoTransitionRetryCount < 0:
 		return fmt.Errorf("%w: a count that is not positive", ErrDeletedNetworkStorageDeps)
 	case self.RedisTimeout <= 0, self.RunMaxTime < 0:
@@ -134,6 +139,8 @@ type DeletedNetworkStorageDeps struct {
 	Sequencer *model.ConfigLogSequencer
 	// whether sidecar.yml's reseed or restore_hold is on; nil reads as off
 	Paused func() bool
+	// the job's requests still in the queue, waiting or running; required by the survey, not by the job
+	Pending func(ctx context.Context) ([]*sidecar.TaskRequest, error)
 	// nil for the defaults
 	Settings *DeletedNetworkStorageJobSettings
 }
@@ -173,11 +180,8 @@ func (self *deletedNetworkStorageRun) paused() bool {
 
 // One run of the job (see the file header).
 func RunDeletedNetworkStorageJob(ctx context.Context, deps *DeletedNetworkStorageDeps, argsBytes []byte) error {
-	args := &model.DeletedNetworkStorageArgs{}
-	if err := json.Unmarshal(argsBytes, args); err != nil {
-		return fmt.Errorf("%w: %v", ErrDeletedNetworkStorageArgs, err)
-	}
-	if err := args.Check(); err != nil {
+	args, err := model.ParseDeletedNetworkStorageArgs(argsBytes)
+	if err != nil {
 		return fmt.Errorf("%w: %v", ErrDeletedNetworkStorageArgs, err)
 	}
 	if deps == nil || deps.Blobs == nil || deps.Tasks == nil || deps.Budget == nil {
@@ -227,56 +231,39 @@ func RunDeletedNetworkStorageJob(ctx context.Context, deps *DeletedNetworkStorag
 	}
 }
 
-// The repos the network's log names, the log held to the head the deletion found; none where no entry of it is left
-// (see the file header).
-func deletedNetworkRepoIds(ctx context.Context, deps *DeletedNetworkStorageDeps, firstCluster sidecar.BlobCluster, networkId server.Id, head *model.NetworkAclHead) ([]sidecar.Id, error) {
+// The repos the network's log names, the log held to the head the deletion found; hasLog false where no entry of it is
+// left (see the file header).
+func deletedNetworkRepoIds(ctx context.Context, deps *DeletedNetworkStorageDeps, firstCluster sidecar.BlobCluster, networkId server.Id, head *model.NetworkAclHead) (repoIds []sidecar.Id, hasLog bool, returnErr error) {
 	infos, _, err := firstCluster.List(ctx, sidecar.ConfigEntryKeyPrefix(sidecar.Id(networkId)), "", 1)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if len(infos) == 0 {
-		if head != nil {
-			glog.Errorf("[dnc][storage]%s's log has no entry left, its head at the deletion was %d: no repo of it can be named\n", networkId, head.Version)
-		}
-		return nil, nil
+		return nil, false, nil
 	}
 	sequencer := deps.Sequencer
 	if sequencer == nil {
 		if sequencer, err = model.CurrentWorkerConfigLogSequencer(); err != nil {
-			return nil, err
+			return nil, true, err
 		}
 	}
-	return model.DowngradeGraceRepoIds(ctx, sequencer, &model.DowngradeGraceDue{NetworkId: networkId, Head: head})
-}
-
-// What a repo a create or a migration left open becomes: active, as an abort of a move leaves it, so that a deletion
-// can take it. nil for a repo in any other state.
-func recallRepoTransition(at time.Time) func(read *EvsRepoRead) *protocol.EvsRepoObject {
-	return func(read *EvsRepoRead) *protocol.EvsRepoObject {
-		if read.Object == nil {
-			return nil
-		}
-		switch read.Object.GetState() {
-		case protocol.EvsRepoState_EVS_REPO_KEYING, protocol.EvsRepoState_EVS_REPO_ARRIVING, protocol.EvsRepoState_EVS_REPO_MOVING:
-		default:
-			return nil
-		}
-		next := proto.Clone(read.Object).(*protocol.EvsRepoObject)
-		next.State = protocol.EvsRepoState_EVS_REPO_ACTIVE
-		next.MigrationId = nil
-		next.MigrationSourceCut = nil
-		next.StateMs = at.UnixMilli()
-		return next
-	}
+	repoIds, err = model.DowngradeGraceRepoIds(ctx, sequencer, &model.DowngradeGraceDue{NetworkId: networkId, Head: head})
+	return repoIds, true, err
 }
 
 // The repos stage.
 func (self *deletedNetworkStorageRun) repos() error {
 	networkId := self.args.NetworkId
 	deletionId := model.DeletedNetworkDeletionId(networkId)
-	repoIds, err := deletedNetworkRepoIds(self.ctx, self.deps, self.firstCluster, networkId, self.args.Head())
+	repoIds, hasLog, err := deletedNetworkRepoIds(self.ctx, self.deps, self.firstCluster, networkId, self.args.Head())
 	if err != nil {
 		return err
+	}
+	if head := self.args.Head(); !hasLog && head != nil {
+		// no repo of it can be named, so what they hold would stay with nobody knowing: the request stays in the queue,
+		// where the operator's count finds it, and goes on by itself should the log come back
+		glog.Errorf("[dnc][storage]the log of the deleted network %s is missing, its head at the deletion was %d: its repos are unknown and stay\n", networkId, head.Version)
+		return self.again(self.now.Add(self.settings.StuckRecheckInterval))
 	}
 	shreddingCount, heldCount, stuckCount := 0, 0, 0
 	repoErrs := []error{}
@@ -309,15 +296,16 @@ func (self *deletedNetworkStorageRun) repos() error {
 		return self.again(self.now.Add(self.settings.RecheckInterval))
 	}
 	if 0 < stuckCount {
-		// a merge's or a whole move's arrival, which nothing but its own end can close: what it brought stays, and the
-		// log that names it with it
-		glog.Errorf("[dnc][storage]%d repos of the deleted network %s are arriving under a migration nobody can end: they and its log stay\n", stuckCount, networkId)
+		// a repo/ this build cannot end, as one that names no network: what it holds stays, and the log that names it
+		// with it
+		glog.Errorf("[dnc][storage]%d repos of the deleted network %s are open in a state nothing here can end: they and its log stay\n", stuckCount, networkId)
 		return self.again(self.now.Add(self.settings.StuckRecheckInterval))
 	}
 	glog.Infof("[dnc][storage]the %d repos of the deleted network %s are shredded, %d of them held\n", len(repoIds), networkId, heldCount)
 	log := *self.args
 	log.Stage = model.DeletedNetworkStorageStageLog
-	return self.schedule(&log, self.now)
+	// under this run's own key, in the transaction that ends it: a kill before it runs the repos again over a whole log
+	return sidecarhost.ScheduleContinuation(self.ctx, self.deps.Tasks, log.Request(self.now, self.settings.RunMaxTime))
 }
 
 // Moves the repo towards its shred and answers what it then comes to for the network.
@@ -352,20 +340,8 @@ func (self *deletedNetworkStorageRun) shred(repoId sidecar.Id, deletionId sideca
 			return nil
 		},
 	}
-	if state == downgradeGraceRepoWaiting {
-		read, err = transitionRepoUnsigned(self.ctx, move, read, networkId, repoId, recallRepoTransition(self.now))
-		if errors.Is(err, sidecar.ErrEvsRepoTransition) {
-			return downgradeGraceRepoWaiting, nil
-		}
-		if err != nil {
-			return 0, err
-		}
-		if state, err = states.repoState(networkId, repoId, read); err != nil {
-			return 0, err
-		}
-	}
-	if state == downgradeGraceRepoMovable {
-		if read, err = MoveRepoToShreddingUnsigned(self.ctx, move, read, networkId, repoId, deletionId, self.now); err != nil {
+	if state == downgradeGraceRepoMovable || state == downgradeGraceRepoWaiting {
+		if read, err = MoveGoneNetworkRepoToShredding(self.ctx, move, read, networkId, repoId, self.now); err != nil {
 			return 0, err
 		}
 		if read.MovedUnder(deletionId) && !read.Shredded() {
@@ -507,7 +483,13 @@ type DeletedNetworkStorageSurvey struct {
 	// every log there, and those whose network has its row
 	LogCount     int
 	NetworkCount int
-	// a deletion is on record: what the job deletes, one just deleted included, whose own job is under way
+	// deleted accounts not counted below: a request of the job is in the queue, waiting or running
+	UnderWayCount int
+	// deleted accounts not counted below: deleted within SurveySettleInterval, with no request in the queue
+	RecentCount int
+	// deleted accounts whose repos stage waits for a log that is missing: their repos are unknown and stay
+	LogMissing []*model.DeletedNetworkRecord
+	// a deletion is on record, older than SurveySettleInterval, and nothing of the job is in the queue
 	Deleted []*DeletedNetworkStorageLeft
 	// no row and no record of a deletion: deleted before deletions were recorded, or lost in a restore. The job
 	// leaves these alone; nobody can tell the two apart by the rows.
@@ -529,8 +511,8 @@ func (self *DeletedNetworkStorageSurvey) Queueable() []*DeletedNetworkStorageLef
 // Finds the hosted storage of networks that are gone, by the logs on the first cluster, one LIST each, and counts it. It
 // changes nothing and queues nothing.
 func SurveyDeletedNetworkStorage(ctx context.Context, deps *DeletedNetworkStorageDeps) (*DeletedNetworkStorageSurvey, error) {
-	if deps == nil || deps.Blobs == nil {
-		return nil, fmt.Errorf("%w: no blobs", ErrDeletedNetworkStorageDeps)
+	if deps == nil || deps.Blobs == nil || deps.Pending == nil {
+		return nil, fmt.Errorf("%w: no blobs or no way to read the queue", ErrDeletedNetworkStorageDeps)
 	}
 	settings := deps.Settings
 	if settings == nil {
@@ -551,20 +533,68 @@ func SurveyDeletedNetworkStorage(ctx context.Context, deps *DeletedNetworkStorag
 	if err != nil {
 		return nil, err
 	}
+	// after the logs, so a request a run's end replaces with the next stage's is never missed between two reads
+	pending, err := deps.Pending(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("the job's requests in the queue: %w", err)
+	}
+	hasLogs := map[server.Id]bool{}
+	for _, networkId := range networkIds {
+		hasLogs[networkId] = true
+	}
+	underWay := map[server.Id]bool{}
+	missingIds := []server.Id{}
+	for _, request := range pending {
+		args, err := model.ParseDeletedNetworkStorageArgs(request.Args)
+		if err != nil {
+			return nil, fmt.Errorf("request %s in the queue: %w", request.OnceKey, err)
+		}
+		if args.Stage == model.DeletedNetworkStorageStageSidecars {
+			continue
+		}
+		underWay[args.NetworkId] = true
+		if args.Stage == model.DeletedNetworkStorageStageRepos && args.Head() != nil && !hasLogs[args.NetworkId] {
+			missingIds = append(missingIds, args.NetworkId)
+		}
+	}
+	missing, err := model.GetDeletedNetworkRecords(ctx, missingIds)
+	if err != nil {
+		return nil, err
+	}
 	holds := deps.Holds
 	if holds == nil {
 		holds = sidecar.NewHoldSet(deps.Blobs, deps.clockOrReal(), nil)
 	}
 	survey := &DeletedNetworkStorageSurvey{LogCount: len(networkIds)}
+	for _, record := range missing {
+		if record.Deleted() {
+			survey.LogMissing = append(survey.LogMissing, record)
+		}
+	}
+	settledBefore := deps.clockOrReal().Now().Add(-settings.SurveySettleInterval)
 	for _, record := range records {
 		if record.Exists {
 			survey.NetworkCount += 1
 			continue
 		}
+		if underWay[record.NetworkId] {
+			survey.UnderWayCount += 1
+			continue
+		}
+		if record.Deleted() && settledBefore.Before(record.DeleteTime) {
+			survey.RecentCount += 1
+			continue
+		}
 		left := &DeletedNetworkStorageLeft{Record: record}
-		left.RepoCount, left.LeftCount, left.Err = countDeletedNetworkRepos(ctx, deps, firstCluster, holds, record.NetworkId)
+		hasLog := false
+		left.RepoCount, left.LeftCount, hasLog, left.Err = countDeletedNetworkRepos(ctx, deps, firstCluster, holds, record.NetworkId)
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if !hasLog && left.Err == nil {
+			// its own job ended since the logs were listed
+			survey.LogCount -= 1
+			continue
 		}
 		if cover, err := holds.Covering(ctx, sidecar.Id(record.NetworkId), sidecar.Id{}); err != nil {
 			left.Err = errors.Join(left.Err, err)
@@ -580,11 +610,11 @@ func SurveyDeletedNetworkStorage(ctx context.Context, deps *DeletedNetworkStorag
 	return survey, nil
 }
 
-// The repos the network's log names, and those not yet shredded or moved away.
-func countDeletedNetworkRepos(ctx context.Context, deps *DeletedNetworkStorageDeps, firstCluster sidecar.BlobCluster, holds *sidecar.HoldSet, networkId server.Id) (repoCount int, leftCount int, returnErr error) {
-	repoIds, err := deletedNetworkRepoIds(ctx, deps, firstCluster, networkId, nil)
-	if err != nil {
-		return 0, 0, err
+// The repos the network's log names, and those not yet shredded or moved away; hasLog false where the log is gone.
+func countDeletedNetworkRepos(ctx context.Context, deps *DeletedNetworkStorageDeps, firstCluster sidecar.BlobCluster, holds *sidecar.HoldSet, networkId server.Id) (repoCount int, leftCount int, hasLog bool, returnErr error) {
+	repoIds, hasLog, err := deletedNetworkRepoIds(ctx, deps, firstCluster, networkId, nil)
+	if err != nil || !hasLog {
+		return 0, 0, hasLog, err
 	}
 	states := &downgradeGraceDeleteRun{ctx: ctx, holds: holds}
 	for _, repoId := range repoIds {
@@ -599,7 +629,7 @@ func countDeletedNetworkRepos(ctx context.Context, deps *DeletedNetworkStorageDe
 			returnErr = fmt.Errorf("repo %s: %w", sidecar.EvsKeyId(repoId), err)
 		}
 	}
-	return len(repoIds), leftCount, returnErr
+	return len(repoIds), leftCount, true, returnErr
 }
 
 // Queues the job for each network of the survey that is Queueable, now, and answers how many it queued. One whose own job

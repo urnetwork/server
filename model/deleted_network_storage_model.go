@@ -48,18 +48,9 @@ const (
 	DeletedNetworkStorageStageSidecars = "sidecars"
 )
 
-// The prefix of the deletion id's hash.
-const deletedNetworkDeletionIdDomain = "UR deleted network"
-
-// The deletion each repo of a deleted network is shredded under: the first 16 bytes of SHA-256("UR deleted network" ||
-// network_id). A network id is never used again, so it names one deletion, the same on every run.
+// The deletion each repo of a deleted network is shredded under, the same on every run.
 func DeletedNetworkDeletionId(networkId server.Id) sidecar.Id {
-	hash := sha256.New()
-	hash.Write([]byte(deletedNetworkDeletionIdDomain))
-	hash.Write(networkId.Bytes())
-	var id sidecar.Id
-	copy(id[:], hash.Sum(nil)[:16])
-	return id
+	return sidecar.EvsGoneNetworkDeletionId(sidecar.Id(networkId))
 }
 
 // The job's args: ids, positions and a time alone (host_tasks.go), the same for every request under one once key.
@@ -81,7 +72,21 @@ func (self *DeletedNetworkStorageArgs) OnceKey() string {
 	if self.Stage == DeletedNetworkStorageStageSidecars {
 		return fmt.Sprintf("%s.%s.%s.%d", DeletedNetworkStorageJobName, self.Stage, self.NetworkId, self.Page)
 	}
-	return fmt.Sprintf("%s.%s.%s", DeletedNetworkStorageJobName, self.Stage, self.NetworkId)
+	// one key for the repos and the log stage: the second follows the first in the transaction that ends it, so neither
+	// a kill between them nor the operator's request can run the first again beside the second
+	return fmt.Sprintf("%s.%s", DeletedNetworkStorageJobName, self.NetworkId)
+}
+
+// The args a request of the job carries.
+func ParseDeletedNetworkStorageArgs(argsBytes []byte) (*DeletedNetworkStorageArgs, error) {
+	args := &DeletedNetworkStorageArgs{}
+	if err := json.Unmarshal(argsBytes, args); err != nil {
+		return nil, err
+	}
+	if err := args.Check(); err != nil {
+		return nil, err
+	}
+	return args, nil
 }
 
 // The head the deletion found, nil with none.
