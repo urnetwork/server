@@ -1,0 +1,213 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+package sidecare2e
+
+// Mail to and from the internet for a person who has one computer and only `ur` (DESIGN.md §14.5, §15.5, §15.10; owner
+// decisions 1148 and 1151): a message in from an outside mail server through the lb and mxedge, its file saved, an
+// answer out through smtpedge to that server, a sender blocked and an address removed. No real mail server, address or
+// DNS takes part.
+//
+// ur is built with testdata/terminalmail laid over its prover, so the proof itself is not covered: the prover is
+// sidecartest's FakeSmtpProver and the edge checks with FakeSmtpProofVerifier, since the real key sets come from a
+// production setup that has not run. A new receiver's key is trusted at once here, not after ten minutes, and the account
+// and its mail are aged in the test's own database, not by waiting 7 days and 24 hours.
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/mail"
+	"net/textproto"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/miekg/dns"
+	"golang.org/x/net/dns/dnsmessage"
+)
+
+func TestE2eUserTerminalMailWithTheInternetOnCommunity(t *testing.T) {
+	testE2eUserTerminalMailWithTheInternet(t, &userTerminalSettings{internet: true})
+}
+
+func TestE2eUserTerminalMailWithTheInternetOnPro(t *testing.T) {
+	testE2eUserTerminalMailWithTheInternet(t, &userTerminalSettings{pro: true, internet: true})
+}
+
+func testE2eUserTerminalMailWithTheInternet(t *testing.T, settings *userTerminalSettings) {
+	binary, password := requireUserTerminal(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+		defer cancel()
+		terminal := newUserTerminal(t, ctx, binary, password, settings)
+		shop := terminal.world.dnssec.sender
+		address := terminal.addMailAddress(t, ctx, "dana")
+		if err := worldAgeMailEnable(ctx, terminal.network.NetworkId, 2*24*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		terminal.awaitReceiving(t, ctx)
+
+		// In: the shop's server delivers a message with a file.
+		_, domain, _ := strings.Cut(address, "@")
+		mailDns, err := terminal.world.AwaitMailDns(ctx, domain, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mailSettings := *DefaultWorldMailSettings()
+		mailSettings.SenderAddress = shop.Source(worldSenderAligned)
+		from := shop.Address("bookings")
+		delivery := func(subject string, body string) *WorldMailDelivery {
+			return &WorldMailDelivery{Dns: mailDns, From: from, To: []string{address}, Message: userTerminalLetter(from, address, subject, body)}
+		}
+		const subject, body = "Your booking", "Table for two at eight. The menu is attached."
+		if err := terminal.world.AwaitMailDelivery(ctx, delivery(subject, body), &mailSettings); err != nil {
+			t.Fatalf("the shop's server could not deliver: %v", err)
+		}
+		message := terminal.awaitMessage(t, ctx, subject)
+		read := terminal.mail(t, ctx, "read", message)
+		for _, want := range []string{from, subject, body, userTerminalFileName} {
+			if !strings.Contains(read, want) {
+				t.Fatalf("ur mail read lacks %q: %q", want, read)
+			}
+		}
+		if found := terminal.mail(t, ctx, "search", "table"); !strings.Contains(found, message) {
+			t.Fatalf("ur mail search doesn't find the message: %q", found)
+		}
+
+		// Out: the answer waits for this computer's unlock, then goes to the shop's server.
+		const answer = "See you at eight."
+		answers := []userTerminalAnswer{{prompt: userTerminalConfirm, answer: "y"}, {prompt: userTerminalUnlock, answer: terminal.password}}
+		if _, shown := terminal.enter(t, ctx, answers, "mail", "reply", message, "--file="+terminal.file(t, "answer.txt", answer)); !strings.Contains(shown, "send this to "+from) {
+			t.Fatalf("ur mail reply doesn't name who gets it: %q", shown)
+		}
+		if err := s5Wait(ctx, func() error { return userTerminalArrived(shop, address, from, "Re: "+subject, answer) }); err != nil {
+			t.Fatalf("%v; ur mail status: %s", err, terminal.mail(t, ctx, "status"))
+		}
+		if sent := terminal.mail(t, ctx, "ls", "--folder=sent"); !strings.Contains(sent, "Re: "+subject) {
+			t.Fatalf("ur mail ls --folder=sent lacks the answer: %q", sent)
+		}
+
+		// A blocked sender's next message is refused, and so is mail to a removed address.
+		confirm := []userTerminalAnswer{{prompt: userTerminalConfirm, answer: "y"}}
+		terminal.enter(t, ctx, confirm, "mail", "block", message)
+		terminal.awaitRefusal(t, ctx, delivery("Your next booking", "Again?"), &mailSettings)
+		if listed := terminal.mail(t, ctx, "ls", "--folder=all"); strings.Contains(listed, "Your next booking") {
+			t.Fatalf("a blocked sender's message arrived: %q", listed)
+		}
+		terminal.enter(t, ctx, answers, "mail", "address", "rm", "dana")
+		other := delivery("Hello", "Anyone there?")
+		other.From = shop.Address("someone")
+		other.Message = userTerminalLetter(other.From, address, "Hello", "Anyone there?")
+		terminal.awaitRefusal(t, ctx, other, &mailSettings)
+	})
+}
+
+// Waits until this computer takes the network's mail.
+func (self *userTerminal) awaitReceiving(t testing.TB, ctx context.Context) {
+	t.Helper()
+	if err := s5Wait(ctx, func() error {
+		status := &struct {
+			Serving bool   `json:"serving"`
+			Problem string `json:"problem"`
+		}{}
+		shown := self.mail(t, ctx, "status", "--json")
+		if err := json.Unmarshal([]byte(shown), status); err != nil {
+			return err
+		}
+		if !status.Serving {
+			return fmt.Errorf("ur doesn't receive: %s", shown)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Waits until the receiver refuses delivery for good. One it still takes is sent again: the receiver reads the change with
+// no hook a test sees.
+func (self *userTerminal) awaitRefusal(t testing.TB, ctx context.Context, delivery *WorldMailDelivery, settings *WorldMailSettings) {
+	t.Helper()
+	if err := s5Wait(ctx, func() error {
+		err := self.world.DeliverMail(ctx, delivery, settings)
+		var reply *textproto.Error
+		if errors.As(err, &reply) && 500 <= reply.Code && reply.Code < 600 {
+			return nil
+		}
+		return fmt.Errorf("the receiver did not refuse %s's message: %v", delivery.From, err)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const (
+	userTerminalFileName = "menu.txt"
+	userTerminalFileText = "Soup, then fish.\r\n"
+)
+
+// A message with a text and one file, as an outside mail program writes it.
+func userTerminalLetter(from string, to string, subject string, body string) []byte {
+	const boundary = "terminal-letter"
+	return []byte(strings.Join([]string{
+		"From: <" + from + ">", "To: <" + to + ">", "Subject: " + subject, "Date: " + time.Now().Format(time.RFC1123Z),
+		"Message-ID: <" + strconv.FormatInt(time.Now().UnixNano(), 10) + "@sender.example>", "MIME-Version: 1.0",
+		`Content-Type: multipart/mixed; boundary="` + boundary + `"`, "",
+		"--" + boundary, "Content-Type: text/plain; charset=utf-8", "", body,
+		"--" + boundary, "Content-Type: text/plain", `Content-Disposition: attachment; filename="` + userTerminalFileName + `"`, "",
+		userTerminalFileText + "--" + boundary + "--", "",
+	}, "\r\n"))
+}
+
+// Whether the shop's server holds one message from address to to with subject and text, taken over TLS.
+func userTerminalArrived(shop *worldInternetSender, address string, to string, subject string, text string) error {
+	transactions := shop.Mx().Transactions()
+	if len(transactions) == 0 {
+		return errors.New("the shop's server has no message yet")
+	}
+	if len(transactions) != 1 || !transactions[0].Secure || len(transactions[0].Recipients) != 1 || transactions[0].Recipients[0] != "<"+to+">" {
+		return fmt.Errorf("the shop's server holds %d messages, or the first isn't the answer", len(transactions))
+	}
+	message, err := mail.ReadMessage(strings.NewReader(string(transactions[0].Message)))
+	if err != nil {
+		return err
+	}
+	sender, err := mail.ParseAddress(message.Header.Get("From"))
+	if err != nil || sender.Address != address || message.Header.Get("Subject") != subject || !strings.Contains(string(transactions[0].Message), text) {
+		return fmt.Errorf("the shop's server holds another message than the answer: %q", transactions[0].Message)
+	}
+	return nil
+}
+
+// Serves the world's signed DNS to the test's ur over HTTP on loopback, and names it and its root in ur's environment.
+func userTerminalDns(t testing.TB, world *World) []string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		qType, err := strconv.ParseUint(query.Get("type"), 10, 16)
+		if err != nil {
+			http.Error(w, "no type", http.StatusBadRequest)
+			return
+		}
+		ask := world.dnssec.Forward
+		if query.Get("do") == "true" {
+			ask = world.dnssec.ForwardDnssec
+		}
+		answer, usable := ask(r.Context(), dnsmessage.Type(qType), query.Get("name"))
+		if !usable {
+			http.Error(w, "no answer", http.StatusBadGateway)
+			return
+		}
+		w.Write(answer)
+	}))
+	t.Cleanup(server.Close)
+	anchor := make([]byte, dns.Len(world.dnssec.anchor)+64)
+	length, err := dns.PackRR(world.dnssec.anchor, anchor, 0, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []string{"UR_E2E_DOH=" + server.URL, "UR_E2E_DNS_ANCHOR=" + hex.EncodeToString(anchor[:length])}
+}
