@@ -784,16 +784,31 @@ const userEncHearTimeout = 5 * time.Second
 // fails where it took longer than userEncHearTimeout from her tap to the enclave's own record of it.
 func (self *userEncWorld) decidedByHint(ctx context.Context, t testing.TB, room *userImportRoom, phone *userEncPhone, agentId string, action string, what string, verdict string) *userToolTurn {
 	t.Helper()
-	gate, err := room.room.guest.Sidecar().ApprovalGate()
-	if err != nil {
-		t.Fatalf("the enclave's gate: %v", err)
-	}
 	defer func() {
 		if t.Failed() {
 			phone.logLast(t, agentId)
 		}
 	}()
 	card := self.awaitAsked(ctx, t, action, what)
+	took, heard := self.answerHeard(ctx, t, room, card, verdict, userEncAnswerTimeout)
+	if !heard {
+		t.Fatalf("the enclave never heard Dana's answer about %s", what)
+	}
+	t.Logf("the enclave heard Dana's answer about %s after %s", what, took)
+	if userEncHearTimeout < took {
+		t.Errorf("the enclave heard Dana's answer about %s only after %s", what, took)
+	}
+	return phone.awaitLongTurn(ctx, t, agentId, userEncAnswerTimeout)
+}
+
+// Answers card as Dana on her phone, and says how long the enclave whose call waits took to hear it. heard is false
+// where it did not within timeout, and what hands a hint on is printed, since it logs nothing.
+func (self *userEncWorld) answerHeard(ctx context.Context, t testing.TB, room *userImportRoom, card *sdk.SidecarApprovalItem, verdict string, timeout time.Duration) (took time.Duration, heard bool) {
+	t.Helper()
+	gate, err := room.room.guest.Sidecar().ApprovalGate()
+	if err != nil {
+		t.Fatalf("the enclave's gate: %v", err)
+	}
 	asked := sidecar.Id(card.ApprovalId.Bytes())
 	heardTimes := make(chan time.Time, 1)
 	// another request's news says nothing of this answer
@@ -809,19 +824,15 @@ func (self *userEncWorld) decidedByHint(ctx context.Context, t testing.TB, room 
 	defer remove()
 	answeredTime := time.Now()
 	self.answerCard(ctx, t, card, verdict)
-	step, cancel := context.WithTimeout(ctx, userEncAnswerTimeout)
+	step, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	select {
 	case heardTime := <-heardTimes:
-		took := heardTime.Sub(answeredTime)
-		t.Logf("the enclave heard Dana's answer about %s after %s", what, took)
-		if userEncHearTimeout < took {
-			t.Errorf("the enclave heard Dana's answer about %s only after %s", what, took)
-		}
+		return heardTime.Sub(answeredTime), true
 	case <-step.Done():
-		t.Fatalf("the enclave never heard Dana's answer about %s", what)
+		tellUserEncStacks(t, "(*evsSubscriber).run(", "(*publisherRun).run(", "(*ApprovalInbox).Run(")
+		return 0, false
 	}
-	return phone.awaitLongTurn(ctx, t, agentId, userEncAnswerTimeout)
 }
 
 // Waits for the phone's card of a call that waits for Dana, and answers each card once. what is on the card.
