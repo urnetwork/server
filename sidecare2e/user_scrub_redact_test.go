@@ -166,6 +166,7 @@ Tell the front desk before you change the hours, and keep this page beside the t
 // the model reads them, and a string of one other character stays.
 func TestE2eUserScrub11(t *testing.T) {
 	closing := newUserScrubDeskClose(t, "SCRUB-11")
+	closing.settings.Privacy.UnshownKindReasons["the studio's password"] = "it stands in the password in two pieces, around the characters JSON escapes, and each step reads the password itself"
 	const name = "studio"
 	args := &userParDeskArgs{Who: "dana", Close: closing, Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)},
 		Device: userRedactSharing}
@@ -394,6 +395,8 @@ func TestE2eUserScrub12Laptop(t *testing.T) {
 // then keeps is not asked about at the next rescan.
 func TestE2eUserScrub13(t *testing.T) {
 	closing := newUserScrubDeskClose(t, "SCRUB-13")
+	closing.settings.Privacy.UnshownKindReasons["the panel's old code"] = "she types it, and every screen after shows its marker"
+	closing.settings.Privacy.UnshownKindReasons["the private key's body"] = "it stands inside the key, in the key's own base64, and each step reads the key itself"
 	const name = "archive"
 	args := &userParDeskArgs{Who: "dana", Close: closing, Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)},
 		Device: func(settings *sidecar.SidecarSettings) {
@@ -640,6 +643,10 @@ func TestE2eUserScrub14(t *testing.T) {
 // list, key or value of Dana's reaches Sam, who is asked about a value she kept as his own run meets it.
 func TestE2eUserScrub14Lists(t *testing.T) {
 	closing := newUserScrubDeskClose(t, "SCRUB-14")
+	closing.settings.Privacy.UnshownKindReasons["a private title"] = "a deposit leaves a run's title out of the Team's record, and no step opens the run"
+	closing.settings.Privacy.UnshownKindReasons["a token Dana was never asked about"] = "it stands in the token in capitals, as such a token has them, and the refused write names no value"
+	closing.settings.Privacy.UnshownKindReasons["the project's code name"] = "its first half is the project's name, which each step reads itself"
+	closing.settings.Privacy.UnshownKindReasons["the token Dana keeps"] = "it stands in the token in capitals, as such a token has them, and each step reads the token itself"
 	const name = "acme-notes"
 	args := &userParDeskArgs{Who: "dana", Close: closing, Team: true, Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)},
 		Device: userRedactSharing}

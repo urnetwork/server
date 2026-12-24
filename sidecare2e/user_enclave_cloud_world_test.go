@@ -871,7 +871,9 @@ func (self *userEnc5Sam) boot(ctx context.Context, t testing.TB, cloud string, s
 		t.Fatal(err)
 	}
 	t3 := self.world.T3()
-	device, err := sidecart3.StartT3Sidecar(t3.Context(), t3.Net(), cloud+"-vm-"+stackId.String()[:8], t3.Api(), t3.Exchange(), nil)
+	// an Id begins with the time it was made, which two machines of one minute share
+	name := stackId.String()
+	device, err := sidecart3.StartT3Sidecar(t3.Context(), t3.Net(), cloud+"-vm-"+name[len(name)-8:], t3.Api(), t3.Exchange(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

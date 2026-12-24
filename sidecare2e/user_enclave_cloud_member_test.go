@@ -68,6 +68,7 @@ func TestE2eUserEnc5Member(t *testing.T) {
 		if resource, err := theirs.resource(ctx, t, machine.stack); err != nil || resource == nil || resource.Cloud != machine.cloud {
 			t.Fatalf("Tara's own laptop reads her machine as %+v, %v", resource, err)
 		}
+		sam.outage(ctx, t, laptop, theirs)
 
 		opened := laptop.browser.count()
 		if resource, err := laptop.resource(ctx, t, machine.stack); userEnc5Code(err) != sidecar.CloudCodeUnknownStack {
