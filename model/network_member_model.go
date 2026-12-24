@@ -132,9 +132,12 @@ type NetworkMember struct {
 	// the member's sign-in email, nil when the user has none
 	Email *string
 	Role  NetworkMemberRole
-	// §7.6's JIT state: an IdP login made the row and no admin device has
-	// admitted the member yet, so it reaches nothing
+	// the member reaches nothing yet: an IdP login made the row and no admin
+	// device has admitted the member (§7.6's JIT state), or WaitingForSeat
 	Pending bool
+	// the member joined while every paid seat was taken, and waits for one
+	// (team_seat_model.go)
+	WaitingForSeat bool
 	// §7.6: without SCIM, the member's access ends here unless the IdP signs
 	// it in again; nil when no IdP bounds it
 	ReauthDeadline *time.Time
@@ -231,6 +234,7 @@ const networkMemberColumns = `
 	email,
 	role,
 	pending,
+	seat_wait_time IS NOT NULL,
 	reauth_deadline
 `
 
@@ -245,6 +249,7 @@ func scanNetworkMember(result server.PgResult) *NetworkMember {
 		&member.Email,
 		&role,
 		&member.Pending,
+		&member.WaitingForSeat,
 		&member.ReauthDeadline,
 	))
 	member.Role = NetworkMemberRole(role)
@@ -430,13 +435,14 @@ type GetNetworkMembersArgs struct {
 }
 
 // A member as GET /network/members shows it: §2.8 api-3's user, email and role,
-// with the JIT state and the reauthentication deadline.
+// with the JIT state, the wait for a seat and the reauthentication deadline.
 type NetworkMemberResult struct {
 	MemberId       server.Id         `json:"member_id"`
 	UserId         server.Id         `json:"user_id"`
 	Email          *string           `json:"email,omitempty"`
 	Role           NetworkMemberRole `json:"role"`
 	Pending        bool              `json:"pending,omitempty"`
+	WaitingForSeat bool              `json:"waiting_for_seat,omitempty"`
 	ReauthDeadline *time.Time        `json:"reauth_deadline,omitempty"`
 }
 
@@ -577,6 +583,7 @@ func (self *networkTeams) getMembers(args *GetNetworkMembersArgs, clientSession 
 					Email:          member.Email,
 					Role:           member.Role,
 					Pending:        member.Pending,
+					WaitingForSeat: member.WaitingForSeat,
 					ReauthDeadline: member.ReauthDeadline,
 				})
 			}

@@ -89,6 +89,17 @@ func TestJoinWaitsWhileEverySeatIsTaken(t *testing.T) {
 		connect.AssertEqual(t, ListTeamsWithWaitingMembers(self.ctx, nil, 10), []server.Id{self.teamNetworkId})
 		connect.AssertEqual(t, len(admit()), 0)
 
+		// the member list tells a wait for a seat from a wait for an admin
+		teams := testNetworkTeams(func() time.Time { return self.now })
+		teams.tierOf = func(ctx context.Context, networkId server.Id) NetworkTier { return NetworkTierTeam }
+		listed, err := teams.getMembers(&GetNetworkMembersArgs{}, self.owner)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, len(listed.Members), 7)
+		for _, member := range listed.Members {
+			waits := member.MemberId == *first.MemberId || member.MemberId == *second.MemberId
+			connect.AssertEqual(t, []bool{member.Pending, member.WaitingForSeat}, []bool{waits, waits})
+		}
+
 		// one leaves: the longest wait first
 		server.Tx(self.ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(self.ctx, `DELETE FROM network_member WHERE network_id = $1 AND member_id <> $2 AND seat_wait_time IS NULL AND COALESCE(invited_role, role) = 'member' AND member_id = (SELECT MIN(member_id::text)::uuid FROM network_member WHERE network_id = $1 AND member_id <> $2 AND seat_wait_time IS NULL AND COALESCE(invited_role, role) = 'member')`, self.teamNetworkId, self.ownerMemberId))

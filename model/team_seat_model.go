@@ -364,6 +364,7 @@ func addJoiningTeamMemberInTx(ctx context.Context, tx server.PgTx, args *AddNetw
 	if returnErr != nil {
 		return nil, false, returnErr
 	}
+	member.WaitingForSeat = waiting
 	var waitTime *time.Time
 	if waiting {
 		utc := now.UTC()
