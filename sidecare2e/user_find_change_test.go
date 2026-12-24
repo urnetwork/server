@@ -507,6 +507,9 @@ func (self *userFind4Journey) erase(ctx context.Context, t testing.TB) {
 	t.Helper()
 	docs := self.docs
 	repo := self.phone.core.EvsClient().Repo(docs.id)
+	if indexed := self.indexedPaths(ctx, t); !slices.Contains(indexed, userFindPlanPath) {
+		t.Fatalf("the repo's index holds nothing of the plan before its erasure: %q", indexed)
+	}
 	// each file is gone since the plan was renamed, and its kept versions go now as the app erases them
 	for _, path := range []string{userFindPlanPath, userFindOldPath} {
 		var preview *sidecar.EvsFileErasePreview
@@ -525,6 +528,17 @@ func (self *userFind4Journey) erase(ctx context.Context, t testing.TB) {
 		}
 	}
 	docs.erased = true
+	// the index itself, in no file of which a row or a posting of the erased versions stays, masked or not
+	if err := waitUserFind(ctx, t, func() error {
+		for _, path := range self.indexedPaths(ctx, t) {
+			if path == userFindPlanPath || path == userFindOldPath {
+				return fmt.Errorf("the repo's index still holds %s", path)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for _, agent := range []*userFindAgent{self.phone, self.desk} {
 		if err := waitUserFind(ctx, t, func() error {
 			_, err := agent.core.EvsClient().Repo(docs.id).ReadVersion(ctx, &sidecar.EvsReadArgs{Path: userFindPlanPath, Version: self.rolloutVersion}, io.Discard)
@@ -543,6 +557,16 @@ func (self *userFind4Journey) erase(ctx context.Context, t testing.TB) {
 			t.Fatalf("the %s's search of its whole index still finds %q", agent.name, found.paths)
 		}
 	}
+}
+
+// The file paths the docs repo's index holds a row of, in every slot and shard at its head.
+func (self *userFind4Journey) indexedPaths(ctx context.Context, t testing.TB) []string {
+	t.Helper()
+	paths, err := sidecar.ReadSearchTestEvsIndexPaths(ctx, self.desk.core.EvsClient().Repo(self.docs.id))
+	if err != nil {
+		t.Fatalf("read the repo's index: %v", err)
+	}
+	return paths
 }
 
 // Runs act while the store answers the dry runs it files for the docs repo: taskworker's job for the hosted store, and
