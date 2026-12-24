@@ -183,9 +183,9 @@ func TestE2eUserHuman3ConsoleEscape(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-3")
 	t.Cleanup(func() { stock.report(t) })
 	executable := buildUserGatewayUr(t)
-	runUserHuman(t, func(ctx context.Context, t testing.TB, sam *userHumanWorld) {
+	runUserHuman(t, "HUMAN-3", func(ctx context.Context, t testing.TB, sam *userHumanWorld) {
 		const name, label = "build-helper", "Registry"
-		typed := sam.privacy.CanaryText("a password Sam took back")
+		typed := sam.typed("a password Sam took back")
 		login := userHumanCall(t, "POST", "/v1/login", map[string]string{"password": "⟦ask:password:" + label + "⟧"})
 		desk := sam.openDesk(ctx, t, executable)
 		agent := desk.newAgent(ctx, t, name, []*computetest.ScriptedTurn{
@@ -257,8 +257,8 @@ func TestE2eUserHuman7Console(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-7")
 	t.Cleanup(func() { stock.report(t) })
 	executable := buildUserGatewayUr(t)
-	runUserHuman(t, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
-		password := dana.privacy.CanaryText("registry password")
+	runUserHuman(t, "HUMAN-7", func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
+		password := dana.typed("registry password")
 		desk := dana.openDesk(ctx, t, executable)
 		dialog := dana.openDialog(t)
 		const builder, pusher = "build-helper", "push-helper"
@@ -372,6 +372,7 @@ func TestE2eUserHuman7Console(t *testing.T) {
 			}
 			run.agent.agent.Close()
 		}
+		dana.sent("/v1/login", 1)
 		stock.pass()
 	})
 }
@@ -454,9 +455,9 @@ func TestE2eUserHuman9Schedule(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-9")
 	t.Cleanup(func() { stock.report(t) })
 	executable := buildUserGatewayUr(t)
-	runUserHuman(t, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
+	runUserHuman(t, "HUMAN-9", func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
 		const name, task = "nightly-push", "Push tonight's image"
-		password := dana.privacy.CanaryText("registry password")
+		password := dana.typed("registry password")
 		desk := dana.openDesk(ctx, t, executable)
 		run := desk.script(t, &computetest.ScriptedMatch{AfterUserText: prog1Start}, userHumanAsking(t, task, "push", "/v1/push", "⟦ask:password:Registry⟧", "The push is done."))
 		desk.schedule(ctx, t, name, task+".")
@@ -504,6 +505,7 @@ func TestE2eUserHuman9Schedule(t *testing.T) {
 		dana.captureAgent(t, run)
 		awaitUserPrivateCounts(ctx, t, dana.reader, dana.reader.Reader(), dana.vaultId, userHumanRunId(run),
 			&protocol.PrivateCounts{InputsAsked: 1, InputsAnswered: 1}, password, "Registry")
+		dana.sent("/v1/push", 1)
 		stock.pass()
 	})
 }

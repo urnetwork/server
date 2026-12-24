@@ -146,9 +146,9 @@ func TestE2eUserHuman4SecretsAdd(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-4")
 	t.Cleanup(func() { stock.report(t) })
 	executable := buildUserGatewayUr(t)
-	runUserHuman(t, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
+	runUserHuman(t, "HUMAN-4", func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
 		const name = "deploy registry"
-		password := dana.privacy.CanaryText("typed registry password")
+		password := dana.typed("typed registry password")
 		cli := newUserHumanCli(ctx, t, executable, dana)
 
 		// A harness on the laptop is a run bound to its process, and this shell is that process.
@@ -229,6 +229,7 @@ func TestE2eUserHuman4SecretsAdd(t *testing.T) {
 		agent.awaitCalls(ctx, t, 3)
 		dana.registry.requireTaken(t, userHumanTaken{host: userHumanRegistryHost, value: password})
 		dana.captureAgent(t, agent)
+		dana.sent("/v1/push", 1)
 		stock.pass()
 	})
 }

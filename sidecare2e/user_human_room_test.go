@@ -47,11 +47,12 @@ type userHumanRoom struct {
 	room    *userImportRoom
 	relay   *userTeeRelay
 	// what no store, log or transcript may hold, by what it is
-	values map[string]string
+	values  map[string]string
+	closing *caseClose
 }
 
 // Opens a person with build1 measured, running and reached from their app, where their dialog is.
-func runUserHumanRoom(t *testing.T, name string, run func(ctx context.Context, t testing.TB, dana *userHumanRoom)) {
+func runUserHumanRoom(t *testing.T, caseId, name string, run func(ctx context.Context, t testing.TB, dana *userHumanRoom)) {
 	t.Helper()
 	executable, err := filepath.EvalSymlinks(os.Getenv("UR_START3_CLI"))
 	if err != nil || !filepath.IsAbs(executable) || filepath.Base(executable) != "ur" {
@@ -62,12 +63,15 @@ func runUserHumanRoom(t *testing.T, name string, run func(ctx context.Context, t
 		t.Skip("requires stock git")
 	}
 	person := newUserHumanAuthenticator(t)
+	closing := newCaseClose(t, caseId, nil)
 	settings := newUserEncSettings(name)
+	settings.ConfigureWorld = closing.join
 	settings.Measured, settings.Models = newUserTeeEnclaves(t), userEncWideModels()
 	settings.Private, settings.Presence = true, person
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		app, computer := world.phone.app.Core(), world.network.Owner()
-		self := &userHumanRoom{userEncWorld: world, values: map[string]string{}, dana: &userHumanWorld{
+		world.public.expectImportWindows(closing)
+		self := &userHumanRoom{userEncWorld: world, closing: closing, values: map[string]string{}, dana: &userHumanWorld{closing: closing,
 			world: world.World, phone: world.phone, owner: computer, vaultId: world.vaultId, person: person, record: world.phoneRecord,
 			privacy: world.T3().Net().Capture()}}
 		self.dana.registerPresence(ctx, t)
@@ -90,6 +94,7 @@ func runUserHumanRoom(t *testing.T, name string, run func(ctx context.Context, t
 		world.measure(ctx, t, self.room)
 		par15RegisterSsh(t, ctx, app)
 		self.relay = world.reach(ctx, t, self.room, app)
+		world.expectRoomEnds(closing, self.room)
 		// her app follows what her desk wrote of the enclave and of its provider's notice
 		if _, err := app.ConfigFollower().Client().WaitFor(ctx, world.desk.core.ConfigFollower().Client().Pin().GetVersion()); err != nil {
 			t.Fatal(err)
@@ -107,6 +112,7 @@ func runUserHumanRoom(t *testing.T, name string, run func(ctx context.Context, t
 		}()
 		run(ctx, t, self)
 		world.requirePrivate(t, self.values)
+		self.endCase(ctx, t)
 	})
 }
 
@@ -134,6 +140,7 @@ func (self *userHumanRoom) requireDialog(ctx context.Context, t testing.TB, befo
 		shown.Label != file.Label || shown.Egress == "" || !shown.Tainted || !strings.Contains(shown.Warning, "agents") {
 		t.Errorf("the dialog of %s's %q shows %+v, the enclave is %s (%s)", tool, command, shown, file.Provider, file.Label)
 	}
+	self.closing.Screens().Says("phone", "a private dialog", command, label)
 	if shown.Fields.Len() != 1 || shown.Fields.Get(0).Kind != kind || shown.Fields.Get(0).Label != label {
 		t.Fatalf("the dialog asks for %+v, want the %s %q", shown.Fields, kind, label)
 	}
@@ -182,7 +189,7 @@ echo "1 row"
 func TestE2eUserHuman5(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-5")
 	t.Cleanup(func() { stock.report(t) })
-	runUserHumanRoom(t, "dana-human5", func(ctx context.Context, t testing.TB, dana *userHumanRoom) {
+	runUserHumanRoom(t, "HUMAN-5", "dana-human5", func(ctx context.Context, t testing.TB, dana *userHumanRoom) {
 		system := dana.room.system
 		declined := dana.harness.cli.converse(ctx, []userFlAnswer{{question: "Run in your enclave, where your agents work:", until: userHumanRoomConfirm, reply: "n"}}, "bash", "echo thistle-$((40+2))")
 		if declined.err == nil || strings.Contains(declined.output, "thistle-42") || len(system.privates()) != 0 {
@@ -297,7 +304,7 @@ func (self *userHumanRoom) recorded(ctx context.Context, t testing.TB, run *side
 func TestE2eUserHuman5EnclaveExec(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-5")
 	t.Cleanup(func() { stock.report(t) })
-	runUserHumanRoom(t, "dana-human5x", func(ctx context.Context, t testing.TB, dana *userHumanRoom) {
+	runUserHumanRoom(t, "HUMAN-5", "dana-human5x", func(ctx context.Context, t testing.TB, dana *userHumanRoom) {
 		const token, command = "synthetic-lantern-token-58", `cat ⟦ask:token:Registry⟧; echo; echo logged in`
 		dana.values["the registry token"] = token
 		_, relay := dana.openSession(ctx, t, "dana-registry-session", "Log in to my registry.")
@@ -361,7 +368,7 @@ echo "+ demo-package@1.0.0 with $otp"
 func TestE2eUserHuman6UrBash(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-6")
 	t.Cleanup(func() { stock.report(t) })
-	runUserHumanRoom(t, "sam-human6", func(ctx context.Context, t testing.TB, sam *userHumanRoom) {
+	runUserHumanRoom(t, "HUMAN-6", "sam-human6", func(ctx context.Context, t testing.TB, sam *userHumanRoom) {
 		const sessionId, code = "sam-publish-session", "synthetic-otp-402719"
 		const inside = `npm publish --otp "$(cat ⟦ask:code:npm one-time code⟧)"`
 		const command = `ur bash '` + inside + `'`
