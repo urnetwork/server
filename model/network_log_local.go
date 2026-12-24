@@ -34,11 +34,15 @@ type NetworkLogLocalSettings struct {
 	// one's until its adoption.
 	// Off, every network's log is api's, as before owner decision 816.
 	CommunityLocal bool
+	// Whether a person's own app can move a log api holds home (network_log_hosted.go). Off, no downgrade's grace
+	// starts, stands or comes due, since it would end in deleting what the person cannot take.
+	MoveHome bool
 }
 
 func DefaultNetworkLogLocalSettings() *NetworkLogLocalSettings {
 	return &NetworkLogLocalSettings{
 		CommunityLocal: false,
+		MoveHome:       false,
 	}
 }
 

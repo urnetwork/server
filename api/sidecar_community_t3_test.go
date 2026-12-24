@@ -65,7 +65,7 @@ func newCommunityT3Fixture(t testing.TB, ctx context.Context) (*routeAccessDbFix
 	t.Helper()
 	self := newRouteAccessDbFixture(t, ctx)
 	t.Cleanup(server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", self.networkId)))
-	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
+	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true}))
 	owner := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: self.networkId, UserId: self.userId, NetworkName: self.networkName})
 	t.Cleanup(owner.Cancel)
 	return self, owner
@@ -306,6 +306,7 @@ func TestCommunityGraceLeavesTheNetworkOutOfTheGatesHeads(t *testing.T) {
 		connect.AssertEqual(t, listed, true)
 
 		server.Tx(ctx, func(tx server.PgTx) {
+			model.Testing_SetNetworkLogMovedInTx(ctx, tx, self.networkId, server.NowUtc().AddDate(-1, 0, 0))
 			connect.AssertEqual(t, model.StartNetworkDowngradeGraceInTx(ctx, tx, self.networkId, server.NowUtc().Add(90*24*time.Hour)), true)
 		})
 		head, err := model.GetNetworkAclHead(ctx, self.networkId)

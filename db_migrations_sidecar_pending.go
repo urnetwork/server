@@ -353,6 +353,17 @@ func sidecarMg2Migrations() []any {
 					adopted_chain bytea NULL
 				)
 			`),
+			// Owner decision 1188: the networks whose log api holds while their plan keeps its own storage, and when
+			// the person moved it home (model/network_log_hosted.go). NULL is not yet, which starts no grace. The row
+			// can come before the network's head, so it references none; it goes with the head, in the same
+			// transaction.
+			newSqlMigration(`
+				CREATE TABLE network_log_hosted (
+					network_id uuid PRIMARY KEY,
+					hosted_time timestamp NOT NULL,
+					moved_time timestamp NULL
+				)
+			`),
 			// the group's marker (SidecarMg2Linked); it changes nothing
 			newCodeMigration(sidecarMg2MigrationId, func(ctx context.Context) {}),
 		},

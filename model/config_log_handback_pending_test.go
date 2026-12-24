@@ -24,7 +24,7 @@ import (
 func payForConfigLogHandback(t testing.TB, test *configLogAdoptRenewalTest) {
 	t.Helper()
 	ctx := t.Context()
-	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
+	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true}))
 	networkId := test.networkId
 	model.Testing_CreateNetwork(ctx, networkId, "renewal-"+networkId.String(), server.NewId())
 	if _, err := model.AdvanceNetworkAclHead(ctx, networkId, test.adopted.GetVersion(), test.adopted.GetChain(), false); err != nil {
@@ -32,6 +32,7 @@ func payForConfigLogHandback(t testing.TB, test *configLogAdoptRenewalTest) {
 	}
 	now := server.NowUtc()
 	server.Tx(ctx, func(tx server.PgTx) {
+		model.Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, now.AddDate(-1, 0, 0))
 		if !model.StartNetworkDowngradeGraceInTx(ctx, tx, networkId, now.Add(time.Hour)) {
 			t.Fatal("could not start the grace")
 		}
@@ -130,6 +131,16 @@ func TestConfigLogAdoptPaidRenewal(t *testing.T) {
 		head, err := model.GetNetworkAclHead(t.Context(), test.networkId)
 		if err != nil || head == nil || !proto.Equal(&bridge.AuthPin{Version: head.Version, Chain: head.Chain}, want) {
 			t.Fatalf("the adopted head is %v (%v), want %v", head, err, want)
+		}
+		// the hosted log is current again, so after a later fall it stays until it is moved again
+		moved := true
+		server.Db(t.Context(), func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(t.Context(), `
+				SELECT EXISTS (SELECT 1 FROM network_log_hosted WHERE network_id = $1 AND moved_time IS NOT NULL)
+			`, test.networkId).Scan(&moved))
+		})
+		if moved {
+			t.Fatal("the completed hand-back still reads as moved home")
 		}
 	})
 }

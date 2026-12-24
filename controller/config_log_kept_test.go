@@ -225,8 +225,12 @@ func TestHostedLogOfALocalProNetworkStaysUntilItsPersonWasWarned(t *testing.T) {
 		}
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_user_auth_password WHERE user_id = $1`, silentUser))
+			// both people moved their logs home, after which alone the window runs
+			for _, networkId := range []server.Id{kept.networkId, silent} {
+				model.Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, now.Add(-time.Hour))
+			}
 		})
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true})()
 
 		queued := map[server.Id]int{}
 		deps := &model.DowngradeGraceDeps{

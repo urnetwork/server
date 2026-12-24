@@ -198,7 +198,7 @@ func getNetworkAclHeads(ctx context.Context, leaveOutGraces bool) (heads map[ser
 			SELECT network_acl_head.network_id, network_acl_head.version, network_acl_head.chain, network_acl_head.has_document
 			FROM network_acl_head
 			LEFT JOIN network_quota_state ON network_quota_state.network_id = network_acl_head.network_id
-			WHERE NOT (` + networkInDowngradeGraceSql + `)
+			WHERE NOT (` + networkInDowngradeGraceSql() + `)
 		`
 	}
 	heads = map[server.Id]*NetworkAclHead{}
@@ -222,9 +222,12 @@ func getNetworkAclHeads(ctx context.Context, leaveOutGraces bool) (heads map[ser
 
 // A network in a downgrade's grace as api's log reads it, on network_quota_state:
 // the grace pass has started its grace, grace_end_time set
-// (network_downgrade_grace_model.go). While Community's rules hold at api,
+// (network_downgrade_grace_model.go), and the person moved the log
+// home (network_log_hosted.go). While Community's rules hold at api,
 // GetNetworkAclHeads leaves such a network out and the tick tasks skip it.
-const networkInDowngradeGraceSql = `network_quota_state.grace_end_time IS NOT NULL`
+func networkInDowngradeGraceSql() string {
+	return `network_quota_state.grace_end_time IS NOT NULL AND ` + networkLogMovedSql(`network_quota_state.network_id`)
+}
 
 // The tick tasks skip the hosted copy through grace and until a renewal's hand-back completes.
 func NetworkAclLogFrozenInGrace(ctx context.Context, networkId server.Id) (frozen bool, returnErr error) {
@@ -239,7 +242,7 @@ func NetworkAclLogFrozenInGrace(ctx context.Context, networkId server.Id) (froze
 					SELECT EXISTS (
 						SELECT 1
 						FROM network_quota_state
-						WHERE network_quota_state.network_id = $1 AND `+networkInDowngradeGraceSql+`
+						WHERE network_quota_state.network_id = $1 AND `+networkInDowngradeGraceSql()+`
 					) OR EXISTS (
 						SELECT 1 FROM network_config_handback
 						WHERE network_id = $1 AND adopted_version IS NULL
@@ -368,12 +371,21 @@ func lockNetworkAclHeadInTx(ctx context.Context, tx server.PgTx, networkId serve
 // Removes networkId's head in the network's deletion transaction, or in a
 // downgrade grace's end once the hosted log's repos are shredded or held
 // (storage-grace-delete; FinishDowngradeGraceDelete), the two ways the row goes.
-// Each copies the row into the network's live holds first.
+// Each copies the row into the network's live holds first. What is kept of a
+// hosted log's move (network_log_hosted) goes with it.
 func removeNetworkAclHeadInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`
 			DELETE FROM network_acl_head
+			WHERE network_id = $1
+		`,
+		networkId,
+	))
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			DELETE FROM network_log_hosted
 			WHERE network_id = $1
 		`,
 		networkId,

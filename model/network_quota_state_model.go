@@ -651,7 +651,8 @@ func GetQuotaOverLimit(ctx context.Context) (*sidecar.QuotaOverLimit, error) {
 // enforce_sidecar_limits says, through the grace's partial index, kept only while NetworkTierOf reads the network
 // Community, so paying lifts it within the tier cache, and while its hosted bytes are on no credits (§48.11,
 // Q-TIER-36): a store charged on credits takes no grace, so one the pass has not yet cleared is left out. A lapse's
-// mail room reads the paid limit from the snapshot.
+// mail room reads the paid limit from the snapshot. A network whose hosted log is not moved home is in no grace
+// (network_log_hosted.go), so nothing makes its store read-only.
 func getQuotaOverLimitGraces(ctx context.Context) map[server.Id]*sidecar.QuotaGrace {
 	settings := networkQuotaStateSettings
 	type graceRow struct {
@@ -677,7 +678,7 @@ func getQuotaOverLimitGraces(ctx context.Context) map[server.Id]*sidecar.QuotaGr
 				`
 					SELECT network_id, stored_byte_count, grace_kind, grace_end_time
 					FROM network_quota_state
-					WHERE grace_end_time IS NOT NULL`+cursor+`
+					WHERE grace_end_time IS NOT NULL AND `+networkLogMovedSql(`network_quota_state.network_id`)+cursor+`
 					ORDER BY grace_end_time, network_id
 					LIMIT $1
 				`,
