@@ -25,8 +25,10 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/pushservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -802,7 +804,7 @@ func (self *userEncWorld) decidedByHint(ctx context.Context, t testing.TB, room 
 }
 
 // Answers card as Dana on her phone, and says how long the enclave whose call waits took to hear it. heard is false
-// where it did not within timeout, and what hands a hint on is printed, since it logs nothing.
+// where it did not within timeout. Past userEncHearTimeout what hands a hint on is printed, since it logs nothing.
 func (self *userEncWorld) answerHeard(ctx context.Context, t testing.TB, room *userImportRoom, card *sdk.SidecarApprovalItem, verdict string, timeout time.Duration) (took time.Duration, heard bool) {
 	t.Helper()
 	gate, err := room.room.guest.Sidecar().ApprovalGate()
@@ -826,12 +828,35 @@ func (self *userEncWorld) answerHeard(ctx context.Context, t testing.TB, room *u
 	self.answerCard(ctx, t, card, verdict)
 	step, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	late, stop := context.WithTimeout(ctx, userEncHearTimeout)
+	defer stop()
+	select {
+	case heardTime := <-heardTimes:
+		return heardTime.Sub(answeredTime), true
+	case <-late.Done():
+		self.tellHints(ctx, t, room)
+		tellUserEncStacks(t, "(*evsSubscriber).run(", "(*publisherRun).run(", "(*ApprovalInbox).Run(")
+	}
 	select {
 	case heardTime := <-heardTimes:
 		return heardTime.Sub(answeredTime), true
 	case <-step.Done():
-		tellUserEncStacks(t, "(*evsSubscriber).run(", "(*publisherRun).run(", "(*ApprovalInbox).Run(")
 		return 0, false
+	}
+}
+
+// Prints how far the hint of Dana's answer came: the vault's topic as the push service last wrote it for the enclave, the
+// newest hint in the enclave's stream, and the one its client acknowledged.
+func (self *userEncWorld) tellHints(ctx context.Context, t testing.TB, room *userImportRoom) {
+	t.Helper()
+	redis, clientId := self.T3().Host().Redis, connect.Id(room.room.guest.Sidecar().Identity().ClientId)
+	versions, versionsErr := redis.HashGetAll(ctx, pushservice.HintVersionsKey(clientId))
+	tail, found, tailErr := pushservice.ReadHintTail(ctx, redis, clientId)
+	t.Logf("the enclave's hints: %s is at %d (%v), the newest %+v, %t (%v)", sidecar.PushTopicEvs(self.vaultId),
+		pushservice.ParseHintVersions(versions)[sidecar.PushTopicEvs(self.vaultId)], versionsErr, tail, found, tailErr)
+	for _, key := range []string{pushservice.HintSeqKey(clientId), pushservice.HintAckKey(clientId), pushservice.HintLiveKey(clientId)} {
+		value, held, err := redis.Get(ctx, key)
+		t.Logf("the enclave's %s holds %q, %t (%v)", key, value, held, err)
 	}
 }
 
