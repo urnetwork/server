@@ -119,7 +119,7 @@ func TestE2eUserTeam3EveryWayInWaitsForBen(t *testing.T) {
 		})
 		rack.Binding = readUserStartSelectionBinding(ctx, t, rack.s5NativeUr, team.NetworkId, "the team")
 
-		qualification.checkpoint(t, world)
+		qualification.checkpoint(t, world, userTeamApi)
 
 		// 2. Ben's phone lists each device that waits. Nothing in the team changes before he answers.
 		numbers := map[string]string{}
@@ -189,7 +189,7 @@ func TestE2eUserTeam3EveryWayInWaitsForBen(t *testing.T) {
 			t.Errorf("ur admin delegations in a team that delegated nothing: %q", words)
 		}
 
-		qualification.checkpoint(t, world)
+		qualification.checkpoint(t, world, userTeamApi)
 
 		// 5. The unmanaged machine keeps a client that reaches nothing, and the spent profile and QR code enroll nobody.
 		userTeam3HoldsNothing(ctx, t, world, observer, waiting["the unmanaged machine"])
@@ -357,7 +357,7 @@ func TestE2eUserTeam3EnclaveJoinsUnderBen(t *testing.T) {
 		}
 		laptop := newUserTeam3Sponsor(ctx, world, team, devices)
 
-		qualification.checkpoint(t, world.World)
+		qualification.checkpoint(t, world.World, userTeamApi)
 
 		// the provider's disclosure comes first, on the laptop Ben launches from
 		spec := laptop.newSpec("ben-bench")
