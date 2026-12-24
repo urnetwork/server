@@ -338,6 +338,21 @@ func TestGetNetworkAbuseStatusListsWhatStands(t *testing.T) {
 		if status.Standing != AbuseStandingProbation || !status.Verified {
 			t.Fatalf("a new network's status: %s, verified %t", status.Standing, status.Verified)
 		}
+		probation, found := GetNetworkAbuseStanding(ctx, networkId, now)
+		if !found || status.InternetMailTimeMs == 0 || status.InternetMailTimeMs != probation.ChangeTime.UnixMilli() {
+			t.Fatalf("its internet mail starts at %d, not at its probation's end", status.InternetMailTimeMs)
+		}
+		if grown, _ := GetNetworkAbuseStatus(ctx, networkId, *probation.ChangeTime, settings); grown.InternetMailTimeMs != 0 {
+			t.Fatalf("a grown network's internet mail starts at %d, past its probation", grown.InternetMailTimeMs)
+		}
+		// mail turned on late in the probation starts a day after that
+		if server.SidecarMg7Linked() {
+			enableTime := probation.ChangeTime.Add(-time.Hour)
+			testAbuseExec(t, ctx, `INSERT INTO mail_network (network_id, create_time) VALUES ($1, $2)`, networkId, enableTime)
+			if late, _ := GetNetworkAbuseStatus(ctx, networkId, now, settings); late.InternetMailTimeMs != enableTime.Add(24*time.Hour).UnixMilli() {
+				t.Fatalf("internet mail turned on late starts at %d", late.InternetMailTimeMs)
+			}
+		}
 		if len(status.Actions) != 2 {
 			t.Fatalf("%d actions", len(status.Actions))
 		}
@@ -430,4 +445,37 @@ func TestAbuseCustomerReadsAreTheSameForAHeldNetwork(t *testing.T) {
 			t.Fatalf("the held network does not read as its twin:\n%s\n%s", mapped, twin)
 		}
 	})
+}
+
+// The time that internet mail starts is the later of the probation's end and a day after mail was turned on, and is
+// given only where time alone is in the way: never to a restricted or suspended network, which it would mislead.
+func TestAbuseInternetMailTime(t *testing.T) {
+	now := time.Date(2026, time.November, 14, 9, 0, 0, 0, time.UTC)
+	at := func(offset time.Duration) *time.Time {
+		moment := now.Add(offset)
+		return &moment
+	}
+	for name, testCase := range map[string]struct {
+		standing   AbuseStanding
+		changeTime *time.Time
+		enableTime *time.Time
+		want       *time.Time
+	}{
+		"probation, mail off":           {standing: AbuseStandingProbation, changeTime: at(48 * time.Hour), want: at(48 * time.Hour)},
+		"probation, mail on early":      {standing: AbuseStandingProbation, changeTime: at(48 * time.Hour), enableTime: at(-time.Hour), want: at(48 * time.Hour)},
+		"probation, mail on late":       {standing: AbuseStandingProbation, changeTime: at(time.Hour), enableTime: at(-time.Hour), want: at(23 * time.Hour)},
+		"probation with no end known":   {standing: AbuseStandingProbation},
+		"standard, mail just on":        {standing: AbuseStandingStandard, enableTime: at(-time.Hour), want: at(23 * time.Hour)},
+		"standard, mail on for a day":   {standing: AbuseStandingStandard, enableTime: at(-24 * time.Hour)},
+		"standard, mail off":            {standing: AbuseStandingStandard},
+		"trusted, mail just on":         {standing: AbuseStandingTrusted, enableTime: at(-time.Hour), want: at(23 * time.Hour)},
+		"restricted, mail just on":      {standing: AbuseStandingRestricted, changeTime: at(time.Hour), enableTime: at(-time.Hour)},
+		"suspended, mail just on":       {standing: AbuseStandingSuspended, enableTime: at(-time.Hour)},
+		"a standing this build is past": {standing: AbuseStanding("later"), changeTime: at(time.Hour), enableTime: at(-time.Hour)},
+	} {
+		start, ok := abuseInternetMailTime(&NetworkAbuseStanding{Standing: testCase.standing, ChangeTime: testCase.changeTime}, testCase.enableTime, 24*time.Hour, now)
+		if ok != (testCase.want != nil) || ok && !start.Equal(*testCase.want) {
+			t.Errorf("%s: %s, %t", name, start, ok)
+		}
+	}
 }
