@@ -8,8 +8,8 @@ import { publicEnvGuard } from "./scripts/check-public-env.mjs";
 const here = fileURLToPath(new URL(".", import.meta.url));
 const sdk = path.resolve(here, "../sdk/src");
 const apiClient = path.join(sdk, "api_client.ts");
-const issuer = process.env.WEB1_FIXTURE_ISSUER;
-if (issuer !== "https://auth.web-fixture.example") throw new Error("expected the private WEB1 issuer");
+const issuer = process.env.WEB1_ISSUER;
+if (!/^https:\/\/[a-z0-9.-]+\.example(:\d+)?$/.test(issuer ?? "")) throw new Error("expected a private WEB1 issuer");
 
 // Build the stock route with the deployment's browser REST address pointed at
 // the same in-process API that also serves the private issuer. This is the

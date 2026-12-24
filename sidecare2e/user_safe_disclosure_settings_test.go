@@ -19,7 +19,7 @@ import (
 
 // Two enrolled devices show the authored non-search disclosures through the
 // SDK and the regular workspace ur binary without making a provider call.
-func TestE2eUserSafe2SettingsDisclosureInventory(t *testing.T) {
+func TestE2eSafe2SettingsDisclosureInventory(t *testing.T) {
 	requireUserSdkFixture(t)
 	disclosures := readSafetySettingsDisclosureFixture(t)
 	executable := buildUserGatewayUr(t)

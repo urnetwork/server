@@ -414,7 +414,7 @@ func (self *computeSearchWorld) runBroker(ctx context.Context, listeners *worldB
 		defer self.brokerLock.Unlock()
 		self.cache, self.abuse = cache, abuse
 	}()
-	return computehost.RunHost(ctx, nil, &computehost.HostDeps{
+	return computehost.RunHost(ctx, worldComputeHostSettings(), &computehost.HostDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
 		Clusters:  self.clusters(), Env: self.env, Policy: self.searchPolicy, SecretFile: self.secretFile,
 		RegionLookup: directFixtureRegion{address: self.region}, Clock: self.clock, Abuse: abuse,

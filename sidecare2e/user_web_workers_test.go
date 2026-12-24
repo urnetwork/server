@@ -54,17 +54,12 @@ func TestE2eUserWeb4(t *testing.T) {
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
 	}
-	runUserWeb4HostedWorkers(t, true, stock)
+	runUserWeb4HostedWorkers(t, stock)
 }
 
-// Every authorized job reaches exactly one serving worker. An existing stream completes on its
-// draining worker while the remaining jobs reach other workers.
-func TestE2eUserWeb4HostedWorkers(t *testing.T) {
-	runUserWeb4HostedWorkers(t, false, nil)
-}
-
-// Runs the weighted workers and adds the approved MCP application listener in the exact scenario.
-func runUserWeb4HostedWorkers(t *testing.T, verifyMcp bool, stock *web4StockRun) {
+// Every authorized job reaches exactly one serving worker, and an open stream ends on its draining worker while the other
+// jobs reach the rest. Then an agent's listener serves a second name once Dana approved it.
+func runUserWeb4HostedWorkers(t *testing.T, stock *web4StockRun) {
 	t.Helper()
 	const approvedName = "handoff/reports"
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -81,13 +76,11 @@ func runUserWeb4HostedWorkers(t *testing.T, verifyMcp bool, stock *web4StockRun)
 		}
 		const jobsGrant = `{"src":["autogroup:member"],"dst":["sock:jobs"],"allow":["listen","dial"]}`
 		policy := `{"grants":[` + jobsGrant + `]}`
-		if verifyMcp {
-			policy = fmt.Sprintf(`{
-				"grants":[%s,{"src":["autogroup:member"],"dst":["sock:%s"],"allow":["dial"]}],
-				"requests":[{"src":["autogroup:member"],"dst":["sock:%s"],"allow":["listen"],
-					"maxExpiry":"1h","approver":["autogroup:self"],"evidence":["device"]}]
-			}`, jobsGrant, approvedName, approvedName)
-		}
+		policy = fmt.Sprintf(`{
+			"grants":[%s,{"src":["autogroup:member"],"dst":["sock:%s"],"allow":["dial"]}],
+			"requests":[{"src":["autogroup:member"],"dst":["sock:%s"],"allow":["listen"],
+				"maxExpiry":"1h","approver":["autogroup:self"],"evidence":["device"]}]
+		}`, jobsGrant, approvedName, approvedName)
 		if _, err := world.SaveAclPolicy(ctx, network, network.Owner(), policy); err != nil {
 			t.Fatal(err)
 		}
@@ -229,9 +222,6 @@ func runUserWeb4HostedWorkers(t *testing.T, verifyMcp bool, stock *web4StockRun)
 		})
 		received.requireOneEach(t, acknowledgments, len(workers))
 		t.Logf("Worker %d finished the held job while %d new dials reached other ready workers", draining+1, web4JobCount-web4HeldJob-1)
-		if !verifyMcp {
-			return
-		}
 
 		// The requesting daemon and separate approval device use the same signed member vault.
 		requester := orchestrator.Sidecar()
@@ -805,7 +795,7 @@ func web4AwaitLeases(ctx context.Context, t testing.TB, networkId connect.Id, na
 }
 
 // The TLS listen uses an ordinary signed device approval and is closed when the grant ends.
-func TestE2eUserWeb4HostedApprovedListenExpires(t *testing.T) {
+func TestE2eWeb4HostedApprovedListenExpires(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockDns, WorldBlockDnsedge, WorldBlockTlsedge}

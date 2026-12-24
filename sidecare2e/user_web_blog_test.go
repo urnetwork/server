@@ -26,25 +26,20 @@ import (
 	"github.com/urnetwork/sidecar/socketsservice"
 )
 
-// A returning publisher reads the editor's signed history and serves the exact newest revision over HTTPS.
+// An edit ends every publisher's warm copy of the article. A draining publisher finishes its open HTTPS stream while
+// new visitors reach the others, an article nobody edited is read from evs again once evs restarted, and the edge comes
+// back to the same publishers. A publisher that returns reads the editor's signed history and serves the newest revision.
 func TestE2eUserWeb3(t *testing.T) {
 	requireLoopbackOnly(t, "the hosted blog fixture")
 	qualification := readUserWeb3Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
-	runUserWeb3Hosted(t, true, qualification)
+	runUserWeb3Hosted(t, qualification)
 }
 
-// An edit invalidates every publisher's warm cache. A draining publisher finishes the existing HTTPS stream
-// while new streams of the same article reach the remaining publishers. An untouched article remains
-// readable from EVS after it restarts, and new visitors still reach publishers after the edge restarts.
-func TestE2eUserWeb3HostedEditAndDrain(t *testing.T) {
-	runUserWeb3Hosted(t, false, nil)
-}
-
-// Runs the hosted edit and drain control, with a signed rejoin witness for the exact case.
-func runUserWeb3Hosted(t *testing.T, verifyRejoin bool, qualification *userWeb3Qualification) {
+// Runs the whole case on hosted publishers. A nil qualification adds no recoveries of its own.
+func runUserWeb3Hosted(t *testing.T, qualification *userWeb3Qualification) {
 	t.Helper()
 	const publisherCount = 3
 	const visitorCount = 20
@@ -193,10 +188,6 @@ func runUserWeb3Hosted(t *testing.T, verifyRejoin bool, qualification *userWeb3Q
 		visitWeb3Publishers(ctx, t, blog, clientTls, coldArticle.id, coldBody.Bytes(), bloggerSourceCache, publisherCount-1)
 		t.Log("Fresh sessions reached both publishers through the restarted edge and read the complete article.")
 		carriedByteCount := int64(visitorCount * len(editedBody))
-		if !verifyRejoin {
-			finishUserWeb3Blog(ctx, t, closing, blog, firstBody.Bytes(), nil, carriedByteCount)
-			return
-		}
 
 		// The editor writes while the drained app is stopped and the returning device verifies both versions.
 		publisher := held.publisher

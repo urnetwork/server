@@ -1,4 +1,4 @@
-//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
 
 package sidecare2e
 
@@ -31,7 +31,7 @@ import (
 // Two bound sessions with fixture process identities use the shipped gateway
 // and run binder over loopback. An enrolled peer opens the real recorder's EVS entries.
 // The local model is scripted. This is not a paid, native-harness or daemon run.
-func TestE2eUserGate3SignedLocalSessionRestart(t *testing.T) {
+func TestE2eGatewaySignedSessionsAcrossRestart(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
@@ -455,4 +455,64 @@ func checkGate3SignedHistory(t testing.TB, ctx context.Context, vaultID sidecar.
 		delete(nodes, inputKey)
 		delete(nodes, outputKey)
 	}
+}
+
+func readGatewayConcurrentTurn(client *http.Client, request *http.Request) (string, string, error) {
+	response, err := client.Do(request)
+	if err != nil {
+		return "", "", err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("Responses returned HTTP %d", response.StatusCode)
+	}
+	return readGatewayConcurrentTurnBody(response.Body)
+}
+
+func readGatewayConcurrentTurnBody(body io.Reader) (string, string, error) {
+	var answer strings.Builder
+	var responseID, completedText string
+	lines := bufio.NewScanner(body)
+	for lines.Scan() {
+		data, ok := strings.CutPrefix(lines.Text(), "data: ")
+		if !ok || data == "[DONE]" {
+			continue
+		}
+		var event struct {
+			Type     string `json:"type"`
+			Delta    string `json:"delta"`
+			Response struct {
+				ID     string `json:"id"`
+				Output []struct {
+					Type    string `json:"type"`
+					Content []struct {
+						Type string `json:"type"`
+						Text string `json:"text"`
+					} `json:"content"`
+				} `json:"output"`
+			} `json:"response"`
+		}
+		if err := json.Unmarshal([]byte(data), &event); err != nil {
+			return "", "", fmt.Errorf("decode a local Responses frame: %w", err)
+		}
+		switch event.Type {
+		case "response.output_text.delta":
+			answer.WriteString(event.Delta)
+		case "response.completed":
+			if responseID != "" || len(event.Response.Output) != 1 ||
+				event.Response.Output[0].Type != "message" || len(event.Response.Output[0].Content) != 1 ||
+				event.Response.Output[0].Content[0].Type != "output_text" {
+				return "", "", fmt.Errorf("the local Responses stream did not produce one completed text item")
+			}
+			responseID = event.Response.ID
+			completedText = event.Response.Output[0].Content[0].Text
+		}
+	}
+	if err := lines.Err(); err != nil {
+		return "", "", err
+	}
+	if responseID == "" || completedText != answer.String() {
+		return "", "", fmt.Errorf("the local Responses stream did not complete")
+	}
+	return answer.String(), responseID, nil
 }

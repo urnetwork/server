@@ -124,6 +124,14 @@ func web6Ledger(closing *caseClose, leastTls int64, networks ...*WorldNetwork) {
 	}
 }
 
+// The outcomes of an approval's use, as its record entry says them (DESIGN.md 16.6).
+const (
+	web6UseDone      = 1
+	web6UseUncertain = 3
+	// ends the key of a use whose outcome nobody could tell
+	web6Unanswered = " unanswered"
+)
+
 // The approvals an agent asked Dana for, as her vault holds them.
 type web6Vault struct {
 	record   *sidecar.SidecarRecord
@@ -159,6 +167,10 @@ func (self *web6Vault) entries(ctx context.Context) ([]*sidecartest.CaseRecordEn
 		key := self.tools[approvalId]
 		if key == "" {
 			key = approvalId.String()
+		}
+		if use := (&protocol.ApprovalUseBody{}); each.Kind() == sidecar.RecordKindApprovalUse &&
+			proto.Unmarshal(each.Body, use) == nil && use.GetState() == web6UseUncertain {
+			key += web6Unanswered
 		}
 		entries = append(entries, &sidecartest.CaseRecordEntry{Kind: each.Kind().String(), Key: key, Verify: func(ctx context.Context) error {
 			if each.State != sidecar.RecordEntryLive || each.BodyInvalid || each.PushTimeMillis <= 0 {
@@ -226,12 +238,11 @@ func (self *web6Vault) read(entry *sidecar.RecordReadEntry, requests map[sidecar
 			if request == nil {
 				return errors.New("it spends no request before it")
 			}
-			const outcomeDone = 1
 			payload := request.Action.PayloadSha256()
 			effectKey := sidecar.ApprovalEffectKey(approvalId, request.Action.ActionId(approvalId))
-			if use.GetUseIndex() != 0 || use.GetState() != outcomeDone || !bytes.Equal(use.GetPayloadSha256(), payload[:]) ||
+			if use.GetUseIndex() != 0 || use.GetState() != web6UseDone && use.GetState() != web6UseUncertain || !bytes.Equal(use.GetPayloadSha256(), payload[:]) ||
 				!bytes.Equal(use.GetEffectKey(), effectKey[:]) {
-				return fmt.Errorf("it is not the one finished use of what Dana approved: use %d in state %d", use.GetUseIndex(), use.GetState())
+				return fmt.Errorf("it is not the one use of what Dana approved: use %d in state %d", use.GetUseIndex(), use.GetState())
 			}
 			return nil
 		}, nil

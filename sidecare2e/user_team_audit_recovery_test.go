@@ -20,7 +20,7 @@ import (
 // Gil reads the signed checkpoint and the audit pages while the vault host is down and after it is back.
 func TestE2eUserTeam8HostedAuditRecovery(t *testing.T) {
 	requireLoopbackOnly(t, "the hosted audit recovery fixture")
-	runUserTeam8HostedAudit(t, true, true, qualifyUserTeam(t, "TEAM-8", 1, ""))
+	runUserTeam8HostedAudit(t, true, qualifyUserTeam(t, "TEAM-8", 1, ""))
 }
 
 // Finds Ana's filed checkpoint among the entries Gil has already opened and verified.

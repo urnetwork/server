@@ -116,6 +116,134 @@ func TestE2eUserTeam1FilesItsRepos(t *testing.T) {
 	})
 }
 
+// TEAM-1's directory and team record with two of Ana's devices that start evs at the same moment, neither having seen the
+// other file: the log takes the desk's of each, and the laptop, whose own the log refuses, goes on with those. A start of
+// both at once later files nothing more.
+func TestE2eUserTeam1TwoDevicesFileAtOnce(t *testing.T) {
+	qualification := qualifyUserTeam(t, "TEAM-1", 1, "")
+	closing := newCaseClose(t, "TEAM-1", nil)
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: the case makes the team's two repos and a third"
+	closing.leaveOut("the case moves no file", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case shows no person a screen: it reads the network's log as each device verified it", sidecartest.CaseCheckScreen)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+			settings.NetworkCount = 0
+			settings.CaseClose = closing
+			settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+		})
+		defer world.Close()
+		defer space.Close()
+		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
+		defer cancel()
+
+		settings := DefaultWorldTeamSettings()
+		settings.Name, settings.OwnerDeviceCount, settings.Tags = "files-at-once", 2, nil
+		settings.SidecarLimits["config_bases_per_min"] = 6000
+		// neither runs evs before the case says so, and the second does not leave the first its minute
+		settings.LateDirectory = true
+		settings.OwnerDeviceSettings = func(name string, settings *sidecar.SidecarSettings) {
+			if settings.Evs == nil {
+				settings.Evs = sidecar.DefaultEvsSettings()
+			}
+			settings.Evs.TeamRepoOtherWait = time.Millisecond
+		}
+		team, err := world.AddTeamNetwork(ctx, settings)
+		if err != nil {
+			t.Fatalf("make Ana's team: %v", err)
+		}
+		laptop, desk := team.Owner.Devices()[0], team.Owner.Devices()[1]
+		fileUserTeam1ReposAtOnce(ctx, t, world, desk, laptop)
+		if err := team.awaitTeamRepos(ctx, laptop); err != nil {
+			t.Fatal(err)
+		}
+		qualification.checkpoint(t, world)
+
+		for _, device := range []*sidecart3.T3Device{laptop, desk} {
+			if err := device.Restart(ctx); err != nil {
+				t.Fatalf("restart %s: %v", device.Name, err)
+			}
+		}
+		for _, device := range []*sidecart3.T3Device{laptop, desk} {
+			if _, err := device.EvsClient(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// both have looked at the config again by the time they hold another repo
+		if _, err := team.CreateRepo(ctx, laptop, protocol.RepoKind_REPO_KIND_GENERAL); err != nil {
+			t.Fatalf("Ana makes a repo: %v", err)
+		}
+		if err := team.Sync(ctx, laptop.Follower().Client().Pin().GetVersion()); err != nil {
+			t.Fatal(err)
+		}
+		for _, device := range []*sidecart3.T3Device{laptop, desk} {
+			requireUserTeam1Repos(t, "after both filed, by "+device.Name, device, 1, 1)
+			directoryIds, err := worldTeamReposOf(device.Follower().Client().State(), protocol.RepoKind_REPO_KIND_DIRECTORY)
+			if err != nil || directoryIds[0] != team.DirectoryId() {
+				t.Fatalf("%s has the directory %v, not %s: %v", device.Name, directoryIds, team.DirectoryId(), err)
+			}
+			if record := userTeam1LiveRecord(t, device); record == nil || sidecar.Id(record.GetRepoId()) != team.RecordId() {
+				t.Fatalf("%s has the live team record %v, not %s", device.Name, record, team.RecordId())
+			}
+		}
+
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: laptop.Follower().Client(), deviceNames: map[sidecar.Id]string{
+				laptop.Sidecar().Identity().SidecarId: "Ana's laptop", desk.Sidecar().Identity().SidecarId: "Ana's desk",
+			},
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			// the team record is stated by the directory's line, so one of the laptop's would be one too many
+			statements: []string{"sidecar_admit by Ana's laptop", "repo_create(directory) by Ana's desk", "repo_create by Ana's laptop"},
+		})
+		closing.finish(ctx, t)
+		qualification.finish(t)
+	})
+}
+
+// Starts evs on both devices, and has each about to file the directory, and then the team record, before either is filed:
+// first's lands, and then second's comes to a log that holds it.
+func fileUserTeam1ReposAtOnce(ctx context.Context, t testing.TB, world *World, first *sidecart3.T3Device, second *sidecart3.T3Device) {
+	t.Helper()
+	barriers := world.T3().Net().Barriers()
+	site := func(point string, device *sidecart3.T3Device) string {
+		return sidecartest.BarrierSite(point, device.Sidecar().Identity().SidecarId.String())
+	}
+	const directory, record = "team_directory.file", "team_record.file"
+	for _, point := range []string{directory, record} {
+		for _, armed := range []string{site(point+".before", first), site(point+".after", first), site(point+".before", second)} {
+			if err := barriers.Arm(armed, "", 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	held := func(site string) {
+		if err := barriers.AwaitHeld(ctx, site, ""); err != nil {
+			t.Fatalf("no device came to %s: %v", site, err)
+		}
+	}
+	release := func(site string) {
+		if err := barriers.Release(site); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, device := range []*sidecart3.T3Device{first, second} {
+		if _, err := device.EvsClient(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, point := range []string{directory, record} {
+		held(site(point+".before", first))
+		held(site(point+".before", second))
+		release(site(point+".before", first))
+		held(site(point+".after", first))
+		release(site(point+".before", second))
+		if point == directory {
+			// refused its own directory, the second takes the first's and comes to the team record before the first does
+			held(site(record+".before", second))
+		}
+		release(site(point+".after", first))
+	}
+}
+
 // Starts evs on the laptop, and restarts it once it has made the directory and is about to file the team record.
 func stopUserTeam1BetweenRepos(ctx context.Context, t testing.TB, world *World, laptop *sidecart3.T3Device) {
 	t.Helper()

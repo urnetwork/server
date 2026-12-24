@@ -15,7 +15,7 @@ import (
 
 // The Owner acknowledges the support disclosure in network settings. The
 // tagged device verifies it at the signed config position before taking it.
-func TestE2eUserSafe2SupportNetworkDisclosure(t *testing.T) {
+func TestE2eSafe2SupportNetworkDisclosure(t *testing.T) {
 	requireUserSdkFixture(t)
 	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
 		const (

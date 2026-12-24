@@ -35,23 +35,14 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// Ana creates a team. Ben and Cleo each accept a delivered invitation, enroll their own phone,
-// and follow the same signed configuration. Cleo opens a shared file she finds in the team directory.
-func TestE2eUserTeam1HostedInvitations(t *testing.T) {
-	runUserTeam1HostedInvitations(t, false)
-}
-
 // The newly invited Admin issues the returning member's invitation and
 // authenticates her first device on her new membership.
 func TestE2eUserTeam1(t *testing.T) {
-	runUserTeam1HostedInvitations(t, true)
+	runUserTeam1HostedInvitations(t)
 }
 
-func runUserTeam1HostedInvitations(t *testing.T, adminReturn bool) {
-	var stock *userTeam1StockRun
-	if adminReturn {
-		stock = newUserTeam1StockRun(t)
-	}
+func runUserTeam1HostedInvitations(t *testing.T) {
+	stock := newUserTeam1StockRun(t)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
@@ -320,16 +311,11 @@ func runUserTeam1HostedInvitations(t *testing.T, adminReturn bool) {
 		stock.checkEvs(ctx, t, world, userTeam1RotationRead, anaEvs.Repo(repoId), rotationPath, rotationBody, rotation, anaCore.Identity().SidecarId)
 
 		// The returning member's link is Ben's, made on his phone, which then asks him, or Ana's laptop's.
-		var returnInvite *WorldTeamInvite
 		admitReturn := onLaptop
-		if adminReturn {
-			returnInvite = askUserTeam1Invite(t, benPhone.app, cleoPerson, "member", bridge.MemberRole_MEMBER_ROLE_MEMBER)
-			rememberDelivery(returnInvite)
-			admitReturn = func(number string, _ sidecar.Id) {
-				approveUserTeam1InTheApp(ctx, t, nil, "Ben", benPhone.app, number)
-			}
-		} else {
-			returnInvite = issue(cleoPerson, bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		returnInvite := askUserTeam1Invite(t, benPhone.app, cleoPerson, "member", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		rememberDelivery(returnInvite)
+		admitReturn = func(number string, _ sidecar.Id) {
+			approveUserTeam1InTheApp(ctx, t, nil, "Ben", benPhone.app, number)
 		}
 		if returnInvite.InviteId == cleoInvite.InviteId {
 			t.Fatal("the returning member did not receive a fresh invitation")
@@ -343,9 +329,7 @@ func runUserTeam1HostedInvitations(t *testing.T, adminReturn bool) {
 		if newPhone.app.Core().Identity().SidecarId == oldIdentity.SidecarId {
 			t.Fatal("Cleo's new phone reused the revoked device identity")
 		}
-		if adminReturn {
-			verifyUserTeam1AdminAdmission(ctx, t, anaConfig, newConfig, returning, newPhone, returnInvite.invite)
-		}
+		verifyUserTeam1AdminAdmission(ctx, t, anaConfig, newConfig, returning, newPhone, returnInvite.invite)
 		regrant, err := team.Grant(ctx, ana, repoId, returning.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_READER)
 		if err != nil {
 			t.Fatal(err)

@@ -5,6 +5,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -493,10 +494,13 @@ func (self *userStore3Drops) settle(ctx context.Context, t testing.TB) {
 	if output, err := laptop.run(ctx, "evs", "rules", self.repoId.String(), "show"); err == nil || !strings.Contains(output, "a repo per prefix") {
 		t.Errorf("ur evs rules does not say what stands in for them until they come: %v\n%s", err, output)
 	}
-	newest := userFindRead(ctx, t, self.world.Phone.app.GetEvs(), self.repoId, userStore3Notes, 0)
-	if string(newest.Data) != userStoreImportNote(userStore3CommitCount-1) || newest.SignerSidecarId == nil ||
-		newest.SignerSidecarId.String() != laptop.Binding.SidecarId.String() {
-		t.Errorf("the phone opens %q of the imported notes", newest.Data)
+	// each push is a version the phone opens, signed by the laptop, with the notes of the commit the push ends at
+	for push := 1; push <= userStore3PushCount; push += 1 {
+		notes := userFindRead(ctx, t, self.world.Phone.app.GetEvs(), self.repoId, userStore3Notes, int64(push))
+		if string(notes.Data) != userStoreImportNote(push*userStore3CommitCount/userStore3PushCount-1) || notes.SignerSidecarId == nil ||
+			notes.SignerSidecarId.String() != laptop.Binding.SidecarId.String() {
+			t.Errorf("the phone opens %q as version %d of the imported notes", notes.Data, push)
+		}
 	}
 }
 
@@ -629,6 +633,20 @@ func (self *userStore3Memory) check(t testing.TB, what string, mostByteCount int
 	t.Helper()
 	lived, _ := self.lived(t)
 	resident := self.residentPeak(t)
+	if len(lived) == 0 {
+		// A daemon that needed less than its heap's goal collected nothing meanwhile. Go collects by itself two minutes
+		// after the last collection, and that one says what the daemon still keeps.
+		ctx, cancel := context.WithTimeout(t.Context(), 150*time.Second)
+		defer cancel()
+		if err := s5Wait(ctx, func() error {
+			if lived, _ = self.lived(t); len(lived) == 0 {
+				return errors.New("no collection yet")
+			}
+			return nil
+		}); err != nil {
+			t.Logf("STORE-3 wait for the %s's daemon to collect its memory: %v", self.native.Name, err)
+		}
+	}
 	if len(lived) == 0 {
 		t.Errorf("the %s's daemon collected no memory while %s, so nothing says what it kept", self.native.Name, what)
 		return

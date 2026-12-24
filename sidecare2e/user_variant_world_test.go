@@ -30,6 +30,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -484,6 +485,12 @@ func (self *userVariantWorld) StandPhone(ctx context.Context, t testing.TB) {
 
 func (self *userVariantWorld) standApp(ctx context.Context, t testing.TB, phone *userSdkPhone) {
 	t.Helper()
+	self.standAppOn(ctx, t, phone, self.mode())
+}
+
+// Waits until the app the phone runs now has verified its configuration on a store of mode want.
+func (self *userVariantWorld) standAppOn(ctx context.Context, t testing.TB, phone *userSdkPhone, want sidecar.StorageMode) {
+	t.Helper()
 	core := phone.app.Core()
 	// an app just opened has no follower until its replica starts
 	var follower *sidecar.SidecarConfigFollower
@@ -498,7 +505,7 @@ func (self *userVariantWorld) standApp(ctx context.Context, t testing.TB, phone 
 	if _, err := follower.WaitStanding(ctx); err != nil {
 		t.Fatalf("the phone's verified configuration did not stand: %v", err)
 	}
-	if want := self.mode(); core.StorageMode() != want {
+	if core.StorageMode() != want {
 		t.Fatalf("the phone's storage is %s, not %s", core.StorageMode(), want)
 	}
 }
@@ -513,6 +520,19 @@ func (self *userVariantWorld) JoinApp(ctx context.Context, t testing.TB, phone *
 			approving.Finish()
 		}
 	})
+}
+
+// The stacks of this process's goroutines that name one of parts, for a wait that did not end.
+func userVariantStacks(parts ...string) string {
+	all := make([]byte, 16<<20)
+	all = all[:runtime.Stack(all, true)]
+	named := []string{}
+	for _, stack := range strings.Split(string(all), "\n\n") {
+		if slices.ContainsFunc(parts, func(part string) bool { return strings.Contains(stack, part) }) {
+			named = append(named, stack)
+		}
+	}
+	return strings.Join(named, "\n\n")
 }
 
 // JoinApp for any device that holds the network's store: preview runs `ur approve device` there up to its question, and
@@ -544,7 +564,11 @@ func joinUserVariantApp(ctx context.Context, t testing.TB, phone *userSdkPhone, 
 		t.Fatalf("confirm the store on the phone: %v", err)
 	}
 	if status, err := core.WaitStoreJoin(ctx, func(status *sidecar.StorageJoinStatus) bool { return status.Joined != nil }); err != nil {
-		t.Fatalf("the phone did not join the store: %v (%+v)", err, status)
+		followed := "none"
+		if follower := core.ConfigFollower(); follower != nil {
+			followed = fmt.Sprintf("%+v", follower.Status())
+		}
+		t.Fatalf("the phone did not join the store: %v (%+v)\nits follower: %s\n%s", err, status, followed, userVariantStacks("torageJoin", "MemberReplica", "ConfigFollower", "ConfigClient"))
 	}
 }
 

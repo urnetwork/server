@@ -38,7 +38,7 @@ func TestE2eUserLife4(t *testing.T) {
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
-	runUserLife4HostedDeauthorization(t, true, qualification)
+	runUserLife4HostedDeauthorization(t, qualification)
 }
 
 const (

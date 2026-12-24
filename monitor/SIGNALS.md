@@ -2969,9 +2969,14 @@ UUID-shaped or explicitly named customer/entity identifiers in both. Otherwise
 two unrelated failures in one window can render a correct top shape beside
 misleading or private evidence from another shape.
 
-For a Taskworker top shape reporting TLS `completeHandshake failed: context
-canceled`, the Taskworker stats pusher exposes a process counter in builds
-carrying the cancellation-source collector. Query the same UTC interval and
+A Taskworker top shape reporting TLS `completeHandshake failed: context
+canceled` names a handshake that failed: its control enqueue was rejected, its
+worker recovered, or its source is `unknown`. One that its own client, manager
+or session ended, or that a newer epoch replaced, is logged as information,
+`handshake ended before it was complete: <source>`; only builds older than that
+line report those ends in this shape too. The Taskworker stats pusher exposes a
+process counter of both kinds in builds carrying the cancellation-source
+collector. Query the same UTC interval and
 local role as the retained sample. For the server-role companion cohort:
 
 ```promql

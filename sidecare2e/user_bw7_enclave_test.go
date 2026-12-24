@@ -131,7 +131,7 @@ func TestE2eUserBw7Enclave(t *testing.T) {
 		createBw7Enclave(t, world, name, settings.Shape)
 		target, room := running(1)
 		guest := room.guest.Sidecar()
-		studio.closeLaptops(t)
+		studio.closeLaptops(t, closing)
 		studio.send(ctx, t, guest, cleo, &userEnc4Letter{subject: "The dress rehearsal", body: "It moves to Thursday at seven."})
 		if coverage := phone.app.GetMail().GetReceiverCoverage(); coverage != sdk.SidecarReceiverCoverageIndexer {
 			t.Errorf("with the enclave receiving Cleo's phone reads her coverage as %q", coverage)
