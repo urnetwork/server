@@ -160,7 +160,7 @@ func TestE2eUserStart4AdminsPhoneNeedsSigners(t *testing.T) {
 		if disturbed {
 			signed = "the network's answer was lost, so the same statement is sent again until it lands"
 		}
-		over := run.Disturb(t, world, 0, 2, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/delta", Status: run.faultStatus(),
+		over := run.Disturb(t, world, 0, 2, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/delta", Status: run.faultStatus(2),
 			Count: 1, Match: userAskedBy(cleo.Sidecar().Identity().ClientId)})
 		approved, err := cleoCli.converse(ctx, t, "Approve the revocation?", "approve", proposed[1])
 		if err != nil || !strings.Contains(approved, lostId.String()) || !strings.Contains(approved, "suspended while the proposal waits") ||

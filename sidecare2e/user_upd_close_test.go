@@ -29,6 +29,7 @@ func runUpd(t *testing.T, run *userVariantRun, closing *caseClose, kit *releaseK
 		defer tb.close()
 		privacy := newUserVariantPrivacy(tb)
 		world := &userDocWorld{userOffWorld: newUserOffWorld(t, tb, kit, release, settings), closing: closing, privacy: privacy, names: map[sidecar.Id]string{}}
+		world.run = run
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, tb)

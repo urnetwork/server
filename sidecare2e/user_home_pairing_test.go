@@ -209,7 +209,7 @@ func TestE2eUserHome2DaemonBinding(t *testing.T) {
 		}
 		home2PairVisit(ctx, t, native, listener, "paired", pairedSocket)
 
-		over := run.Disturb(t, world, 0, 2, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/remove-client", Status: run.faultStatus(), Count: 1})
+		over := run.Disturb(t, world, 0, 2, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/remove-client", Status: run.faultStatus(2), Count: 1})
 		independent, observedReplacement := home2PairReplaceOnDisk(ctx, t, native, world, network, "Bearer "+ownerSession)
 		if independent.SidecarId != sidecar.Id(pairedSidecarId) || independent.Generation != pairedBinding.Generation+1 ||
 			independent.ClientId == sidecar.Id(pairedBinding.ClientId) {
@@ -274,7 +274,7 @@ func TestE2eUserHome2DaemonBinding(t *testing.T) {
 			return serve()
 		})
 		defer apiHook.SetApiHook(nil)
-		over = run.Disturb(t, world, 1, 2, sidecart3.T3ApiFault{Status: run.faultStatus(), Count: 1, Match: userAskedBy(independent.ClientId)})
+		over = run.Disturb(t, world, 1, 2, sidecart3.T3ApiFault{Status: run.faultStatus(2), Count: 1, Match: userAskedBy(independent.ClientId)})
 		restarted := startUserStartSelectionDaemon(ctx, t, profile)
 		defer restarted.close()
 		if err := restarted.waitReady(ctx); err != nil {

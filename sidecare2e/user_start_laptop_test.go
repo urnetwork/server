@@ -237,7 +237,7 @@ func TestE2eUserStart2RefusesASwappedKey(t *testing.T) {
 		}
 
 		swapped, served := swapUserStart2Key(t, world)
-		over := run.Disturb(t, world.World, 0, 1, sidecart3.T3ApiFault{Method: http.MethodGet, PathPrefix: "/sidecar/identity", Status: run.faultStatus(),
+		over := run.Disturb(t, world.World, 0, 1, sidecart3.T3ApiFault{Method: http.MethodGet, PathPrefix: "/sidecar/identity", Status: run.faultStatus(1),
 			Count: 1, Match: userAskedBy(phone.app.Core().Identity().ClientId)})
 		var laptop *userVariantNative
 		var joining *userVariantTerminal

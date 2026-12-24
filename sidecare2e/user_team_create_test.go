@@ -419,7 +419,6 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 
 // TEAM-1's devices, as its close names them.
 const (
-	userTeam1Ana       = "Ana's laptop"
 	userTeam1CleoFirst = "Cleo's first phone"
 	userTeam1CleoAgain = "Cleo's new phone"
 )

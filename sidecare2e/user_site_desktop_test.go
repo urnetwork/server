@@ -185,7 +185,7 @@ func runUserSite3Desktop(t testing.TB, run *userVariantRun, closing *caseClose) 
 	}
 
 	// The laptop's bot begins, and Sam finds it from the browser, whose first word to the store after this may be lost.
-	undisturb := disturbSite(t, run, self.userVariantWorld, pageSettings.Name, "evs")
+	undisturb := run.DisturbDevice(t, self.userVariantWorld, 0, 1, userVariantFault{Device: pageSettings.Name, Service: "evs"})
 	stall := computetest.NewScriptedStall(1)
 	if err := desk.Script(
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: userSite3DeskAsk}, Text: []string{userSite3DeskAnswer, " I look for a train."}, Stall: stall},

@@ -620,7 +620,10 @@ func runUserImp1Page(t testing.TB, run *userVariantRun, closing *caseClose, feat
 		t.Fatal(err)
 	}
 	pageSettings.Release = newSitePageRelease(self.browser, policies, signed, featured)
+	// a call to the vault host fails while the browser joins and first reads the list
+	disturbed := run.DisturbDevice(t, self.userVariantWorld, 0, 1, userVariantFault{Device: pageSettings.Name, Service: "evs"})
 	self.openPage(ctx, t, pageSettings)
+	disturbed()
 
 	page := self.page
 	panel := func(fields map[string]any) *sidecar.ProgramPageFeatured {

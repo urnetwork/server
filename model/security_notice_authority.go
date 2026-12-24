@@ -66,6 +66,9 @@ const (
 	// the record of the last domain that leads to the IdP a team requires was
 	// not found, for the first time in its failing run (§7.6)
 	SecurityNetworkAuthoritySsoDomainFailing = "sso_domain_failing"
+	// the operator cleared the reauth_deadline of Owners of a team whose IdP is
+	// gone and that did not require it (§7.6)
+	SecurityNetworkAuthorityOwnerReauth = "owner_reauth"
 )
 
 // One change of a network's authority.

@@ -355,6 +355,7 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, stock *userTeam2StockRun) {
 		}
 		t.Log("Verified the IdP subject, signed admission and role, SCIM denial and signed removal, bearer rotation, and reauthentication cutoff.")
 		stock.checkEvs(ctx, t, world, userTeam2ScimRotation, audit, auditorRepo)
+		oidc.goneForGood(t, ctx, team)
 		closing.expect(&caseNetwork{
 			network: team.T3Network, client: log,
 			deviceNames: map[sidecar.Id]string{
@@ -378,6 +379,81 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, stock *userTeam2StockRun) {
 			stock.completed = true
 		}
 	})
+}
+
+// The provider closes for good. The team requires it, so Ana's own account doesn't let her in, and her last sign-in there
+// is good for 7 days. The company proves its domain to URnetwork's operator, whose calls are those of `sidecarctl team
+// idp-gone`, which this binary cannot link; then her own account takes her in again, past that day and as the Owner she
+// was, and the team's log says what was done.
+func (self *userTeamIdp) goneForGood(t testing.TB, ctx context.Context, team *WorldTeam) {
+	t.Helper()
+	self.issuer.Close()
+	ana := team.Owner
+	// Ana's own sign-in: her credential, or what the api refused it with
+	signIn := func() (root string, refusal string) {
+		status, raw, err := self.world.T3().Api().Call(ctx, http.MethodPost, "/auth/login-with-password", "",
+			&model.AuthLoginWithPasswordArgs{UserAuth: ana.Email, Password: "password"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result model.AuthLoginWithPasswordResult
+		if status != http.StatusOK {
+			return "", fmt.Sprintf("%d %s", status, raw)
+		}
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Network == nil || result.Network.ByJwt == nil {
+			return "", string(raw)
+		}
+		return "Bearer " + *result.Network.ByJwt, ""
+	}
+	requireHeld := func(when string) {
+		t.Helper()
+		if root, refusal := signIn(); root != "" || !strings.Contains(refusal, "team_sso_required") {
+			t.Fatalf("%s: Ana's own account was not refused for her team's provider: %s", when, refusal)
+		}
+	}
+	bound := model.GetNetworkMemberOfUser(ctx, team.NetworkId, ana.UserId)
+	if bound == nil || bound.ReauthDeadline == nil {
+		t.Fatal("Ana's last sign-in at her provider has no end")
+	}
+	requireHeld("the provider gone")
+	gone := model.NewNetworkIdpGone(model.DefaultNetworkIdpGoneSettings())
+	args := &model.NetworkIdpGoneArgs{NetworkId: team.NetworkId, Domain: userTeamIdpStaffDomain}
+	proof, err := gone.IssueProof(ctx, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer model.SetNetworkDomainResolver(nil)
+	model.SetNetworkDomainResolver(userTeamIdpTxt{name: proof.TxtName, value: "synthetic-unrelated-record"})
+	if change, err := gone.End(ctx, args); change != nil || !errors.Is(err, model.ErrNetworkIdpGoneNotFound) {
+		t.Fatalf("the operator let the team out with no proof of its domain: %v", err)
+	}
+	requireHeld("no record published")
+	model.SetNetworkDomainResolver(userTeamIdpTxt{name: proof.TxtName, value: proof.TxtValue})
+	change, err := gone.End(ctx, args)
+	if err != nil || !change.EndsSsoRequired || !slices.Equal(change.FreedMemberIds, []server.Id{bound.MemberId}) {
+		t.Fatalf("the proven domain did not let the team out: %+v %v", change, err)
+	}
+	root, refusal := signIn()
+	if root == "" || model.ResolveNetworkSignIn(ctx, ana.UserId, team.NetworkId, *bound.ReauthDeadline) == nil {
+		t.Fatalf("Ana's own account does not take her in to her team: %s", refusal)
+	}
+	requireUserTeam2Account(t, ctx, self.world, root, ana.UserId)
+	if held := model.GetNetworkMemberOfUser(ctx, team.NetworkId, ana.UserId); held == nil || held.Role != bound.Role {
+		t.Fatal("Ana's role changed as she was let in")
+	}
+	var log model.GetNetworkAdminEventsResult
+	userTeamIdpApi(t, ctx, self.world, http.MethodGet, "/network/admin-events", root, nil, http.StatusOK, &log)
+	for _, action := range []string{model.AdminEventActionMemberReauthClear, model.AdminEventActionSsoRequiredRemove} {
+		if !slices.ContainsFunc(log.Events, func(event *model.NetworkAdminEventResult) bool {
+			return event.Action == action && event.ActorKind == model.AdminEventActorSystem
+		}) {
+			t.Fatalf("the team's log does not hold %s", action)
+		}
+	}
+	t.Log("The provider gone for good, Ana signed in with her own account once the company had proved its domain again.")
 }
 
 func requireUserTeam2Account(t testing.TB, ctx context.Context, world *World, credential string, userId server.Id) {

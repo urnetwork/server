@@ -120,6 +120,7 @@ func TestE2eUserUpd7(t *testing.T) {
 
 		// 1. both statements whole: 2, then 3, then the sums under pair 3
 		announce(3)
+		updLosesFile(ctx, tb, world, on, 0, 1, updReads(updRelease5)...)
 		requests, steps := len(kit.Site.Requests()), len(on.RootSteps())
 		screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease5), Typed: "y"})
 		tb.Logf("ur update with both statements:\n%s", screen)

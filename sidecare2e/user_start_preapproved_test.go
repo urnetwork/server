@@ -78,7 +78,8 @@ func TestE2eUserStart3PreApprovedKeyAdmitsItsDevice(t *testing.T) {
 			t.Errorf("a pre-approved key on the command line: %v %s", err, sidecar.RedactAuthKey(refused))
 		}
 
-		// from its file it enrolls, and nobody admits it
+		// from its file it enrolls, and nobody admits it; a call of the job to its vault host fails on the way
+		disturbed := run.DisturbDevice(t, world.userVariantWorld, 0, 1, userVariantFault{Device: job.Name, Service: "evs"})
 		world.enroll(ctx, t, job, world.writeKey(t, job, key), key)
 		row := world.awaitPreApproved(ctx, t, job)
 		delegation := phone.Core().ConfigFollower().Client().State().Delegation(delegationId)
@@ -94,6 +95,7 @@ func TestE2eUserStart3PreApprovedKeyAdmitsItsDevice(t *testing.T) {
 		}
 		job.AwaitStorage(ctx, t, world.mode())
 		job.AwaitConfig(ctx, t, row.GetAdmittedAt())
+		disturbed()
 
 		// it reads by the wrap of its Delegation, and works as its tag
 		result := privacy.Capture.CanaryText("build result")

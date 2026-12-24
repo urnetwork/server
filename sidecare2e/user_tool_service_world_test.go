@@ -559,7 +559,7 @@ func userToolStanding(ctx context.Context, core *sidecar.Sidecar) string {
 	if admission == nil {
 		return "admitted nowhere"
 	}
-	views, err := core.ConnectionViews(ctx)
+	views, err := sidecar.SettledConnectionRead(ctx, core, core.ConnectionViews)
 	return fmt.Sprintf("version %d, consented %t, approval-capable %t, tags %d, ephemeral %t, capabilities %d, revoked at %d, %d connections, %v",
 		core.ConfigFollower().Client().Pin().GetVersion(), acl.ConsentedFor(identity.SidecarId, admission.MemberId), acl.ApprovalCapable(identity.SidecarId),
 		len(admission.TagIds), admission.Ephemeral, admission.Row.GetCapabilities(), admission.Row.GetRevokedAt(), len(views), err)

@@ -229,7 +229,7 @@ func (self *life5ErasureRepo) collect(ctx context.Context, t testing.TB, retenti
 }
 
 func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
-	reportUserCase(t, "LIFE-5", "hosted")
+	run := newUserVariantRun(t, "LIFE-5", userVariantHosted)
 	closing := newCaseClose(t, "LIFE-5", nil)
 	closing.leaveOut("the case reads every file back at its acknowledged version after the loss", sidecartest.CaseCheckOnce)
 	closing.leaveOut("debits lost with the dump go unbilled (D-OPS-14), so no ledger of the case equals what its devices did", sidecartest.CaseCheckMoney)
@@ -342,6 +342,8 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 		func() {
 			retention := openRetention()
 			defer retention.close()
+			// evs takes one of the four erasures and its answer is lost, so the phone sends that erasure again
+			disturbed := run.Disturb(t, world, 0, 1, userLostPush(1+int(run.Seed%4), drawer.repoId, shelf.repoId))
 			for _, repo := range repos {
 				done, finished := make(chan struct{}), make(chan error, 1)
 				go func() {
@@ -361,6 +363,7 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 				repo.collect(ctx, t, retention)
 				repo.check(ctx, t, "before the loss", phoneEvs)
 			}
+			disturbed()
 		}()
 		// the laptop hears of it, and the desktop is off
 		laptop.mirror(ctx, t, configRepoId, drawer.repoId, shelf.repoId)
@@ -463,6 +466,7 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 		closing.Plant(capture, "a note", strings.TrimSpace(life5ErasureNoteText))
 		closing.finish(ctx, t)
 	})
+	run.Complete()
 }
 
 // Drops the tokens a device holds of evs and gkm for repoIds, as their end would.

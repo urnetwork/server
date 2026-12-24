@@ -138,7 +138,9 @@ func TestE2eUserInst9(t *testing.T) {
 	runInst7World(t, "INST-9", func(ctx context.Context, t testing.TB, world *inst7World) {
 		// 1. Dana's laptop, signed in before.
 		laptop := world.newLaptop(t, inst7Claude())
+		disturbed := world.disturb(t)
 		laptop.login(ctx, t)
+		disturbed()
 		terminal := laptop.Terminal(ctx, t, "setup")
 		terminal.Await(inst8Intro + strings.ReplaceAll(inst9Skipped(ctx, t, world.userVariantWorld), "\n", "\r\n") + inst8StepTwo)
 		laptop.approveChecklist(t, terminal)
@@ -345,6 +347,7 @@ func TestE2eUserInst9Invite(t *testing.T) {
 		side := inst9Side(world, team, sam.PersonalRoot)
 		desktop := newInst7Laptop(t, side, "desktop", &computetest.FakeHomeHarness{Name: "opencode", Form: computetest.FakeHomeOnPath, Version: "1.9.0", Configured: true})
 		files := desktop.harnessFiles(t)
+		disturbed := world.run.DisturbDevice(t, side, 0, 1, userVariantFault{Device: desktop.Name, Service: "evs"})
 		terminal := desktop.Terminal(ctx, t, "setup", "--invite", invited.Link)
 		terminal.Await(inst8Intro + inst8StepOne)
 		var memberId sidecar.Id
@@ -379,6 +382,7 @@ func TestE2eUserInst9Invite(t *testing.T) {
 		bens.Phone = ben
 		decideUserStart2(ctx, t, &bens, request, sdk.SidecarDecisionApprove)
 		desktop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		disturbed()
 		if err := client.CatchUp(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -488,7 +492,9 @@ func TestE2eUserInst10(t *testing.T) {
 		}
 
 		// 2. The same computer signed in. Its daemon has gone since, as an idle one does.
+		disturbed := world.disturb(t)
 		laptop.login(ctx, t)
+		disturbed()
 		laptop.stopDaemons(t)
 		requireNothing("ur login")
 		if now := devices(); len(now) != len(had)+1 || !slices.Contains(now, laptop.Binding.ClientId.String()) {

@@ -5,7 +5,9 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -68,6 +70,13 @@ func moveFeatApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, device str
 // vault, a mailbox and the addresses that meet the store's are merged too.
 func moveFeatAppNamed(ctx context.Context, t testing.TB, app *sdk.Sidecar, device string, named sidecar.SidecarMigrationResolution) *sdk.SidecarMigration {
 	t.Helper()
+	return walkFeatApp(ctx, t, app, device, named, false)
+}
+
+// moveFeatAppNamed, where holderAway says that the case took the store's holder away before it, so that the person may
+// have to resume the move. In any other case a move that stops for its holder is a fault, and is not resumed.
+func walkFeatApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, device string, named sidecar.SidecarMigrationResolution, holderAway bool) *sdk.SidecarMigration {
+	t.Helper()
 	migrations := home4Migrations(ctx, t, app)
 	if migrations.Len() != 1 {
 		t.Fatalf("the %s lists %d migrations", device, migrations.Len())
@@ -103,7 +112,7 @@ func moveFeatAppNamed(ctx context.Context, t testing.TB, app *sdk.Sidecar, devic
 			start("go on with")
 			return false, nil
 		}
-		if migration.State == "paused" && !migration.Running && strings.Contains(migration.Message, sidecar.EvsHolderOfflineCode) {
+		if holderAway && migration.State == "paused" && !migration.Running && strings.Contains(migration.Message, sidecar.EvsHolderOfflineCode) {
 			// the wizard says that the store's holder is away, and the person resumes the move (DESIGN-UI ST10)
 			userVariantResult(ctx, t, "resume the "+device+"'s move", func(callback sdk.SidecarResultCallback) { acts.Resume(migration.MigrationId, callback) })
 			return false, nil
@@ -139,6 +148,12 @@ func moveFeatAppNamed(ctx context.Context, t testing.TB, app *sdk.Sidecar, devic
 // it offers, else "leave it".
 func moveFeatNative(ctx context.Context, t testing.TB, native *userVariantNative, prefer ...*regexp.Regexp) string {
 	t.Helper()
+	return walkFeatNative(ctx, t, native, false, prefer...)
+}
+
+// moveFeatNative, where holderAway says what it says to walkFeatApp: the person runs the command again, as it says.
+func walkFeatNative(ctx context.Context, t testing.TB, native *userVariantNative, holderAway bool, prefer ...*regexp.Regexp) string {
+	t.Helper()
 	terminal := native.Terminal(ctx, t, "storage", "migrate")
 	for {
 		shown := terminal.screen()[terminal.seen:]
@@ -172,8 +187,8 @@ func moveFeatNative(ctx context.Context, t testing.TB, native *userVariantNative
 				logFeatMoveStacks(t, native)
 			} else if err != nil && strings.Contains(words, featMoveStillFreeing) {
 				return terminal.screen()
-			} else if err != nil && strings.Contains(words, sidecar.EvsHolderOfflineCode) && strings.Contains(words, featMoveRunAgain) {
-				return moveFeatNative(ctx, t, native, prefer...)
+			} else if holderAway && err != nil && strings.Contains(words, sidecar.EvsHolderOfflineCode) && strings.Contains(words, featMoveRunAgain) {
+				return walkFeatNative(ctx, t, native, holderAway, prefer...)
 			}
 			terminal.Finish()
 			return terminal.screen()
@@ -257,10 +272,25 @@ func stateFeatReview(ctx context.Context, t testing.TB, native *userVariantNativ
 func awaitFeatStated(ctx context.Context, t testing.TB, natives []*userVariantNative, stated []sidecar.Id) {
 	t.Helper()
 	for _, native := range natives {
-		awaitPassiveVaultT3(t, ctx, "the "+native.Name+" to read the person's statements in their record", func(ctx context.Context) (bool, error) {
-			held, err := featStatements(ctx, native)
-			return err == nil && !slices.ContainsFunc(stated, func(entryId sidecar.Id) bool { return !slices.Contains(held, entryId) }), nil
-		})
+		func() {
+			reading, read := context.WithTimeout(ctx, 30*time.Second)
+			defer read()
+			if err := s5Wait(reading, func() error {
+				held, err := featStatements(reading, native)
+				if err != nil {
+					return err
+				}
+				if at := slices.IndexFunc(stated, func(entryId sidecar.Id) bool { return !slices.Contains(held, entryId) }); 0 <= at {
+					return fmt.Errorf("statement %d of %d is not among the %d it reads", at+1, len(stated), len(held))
+				}
+				return nil
+			}); err != nil {
+				for _, device := range natives {
+					t.Logf("the %s's daemon:\n%s", device.Name, device.recentLog())
+				}
+				t.Fatalf("the %s doesn't read the person's statements in their record: %v", native.Name, err)
+			}
+		}()
 	}
 }
 
@@ -320,12 +350,17 @@ func featHostedNetwork(world *userVariantWorld, core *sidecar.Sidecar, files []*
 // HOME-3's "each show the bar and move over". Sam's laptop and phone each kept a repo before her NAS held the network's
 // store. She moves the phone's in the app and the laptop's with `ur storage migrate`. Each ends in the NAS's store
 // under its own id with its history, the grant she had made comes with the phone's repo, both devices go on working in
-// both repos there, and neither device's own storage serves its repo any more.
+// both repos there, and neither device's own storage serves its repo any more. The laptop's repo keeps a recording in
+// Git LFS, which comes over whole though the NAS's store takes no large file of its own yet: the phone and a new clone
+// both read it from there.
 func TestE2eUserHome3IslandsMoveIn(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-3", userVariantStore)
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("requires stock git")
+	}
+	if _, err := exec.LookPath("git-lfs"); err != nil {
+		t.Skip("requires Git LFS")
 	}
 	closing := newCaseClose(t, "HOME-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -344,6 +379,23 @@ func TestE2eUserHome3IslandsMoveIn(t *testing.T) {
 		laptopText := privacy.Capture.CanaryText("the laptop's file") + "\n"
 		clone.commit(ctx, t, "notes.txt", laptopText, "Start the notes")
 		clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+		laptop.TurnOnFormat2(ctx, t)
+		take := strings.Repeat(privacy.Capture.CanaryText("the laptop's recording")+"\n", 8<<10)
+		clone.run(ctx, t, "lfs", "install", "--local")
+		clone.run(ctx, t, "lfs", "track", "*.raw")
+		if err := os.WriteFile(filepath.Join(clone.dir, "take.raw"), []byte(take), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		clone.run(ctx, t, "add", "--", ".gitattributes", "take.raw")
+		clone.run(ctx, t, "commit", "--quiet", "-m", "Add a recording")
+		// a store takes large files once this device has heard that format 2 is on
+		userRecoveryWait(ctx, t, "the laptop's first push of a large file", func() (bool, error) {
+			output, err := clone.try(ctx, "push", "origin", "HEAD:refs/heads/main")
+			if err != nil {
+				err = fmt.Errorf("%w\n%s", err, output)
+			}
+			return err == nil, err
+		})
 		phoneRepoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
 			app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("the phone's repo name"), false, callback)
 		}))
@@ -397,6 +449,11 @@ func TestE2eUserHome3IslandsMoveIn(t *testing.T) {
 		if have, want := fresh.head(ctx, t), clone.head(ctx, t); have != want {
 			t.Errorf("a new clone from the NAS's store is at %s, not %s", have, want)
 		}
+		fresh.run(ctx, t, "lfs", "install", "--local")
+		fresh.run(ctx, t, "lfs", "pull")
+		if body, err := os.ReadFile(filepath.Join(fresh.dir, "take.raw")); err != nil || string(body) != take {
+			t.Errorf("a new clone's recording is %d bytes, not the %d of the laptop's: %v", len(body), len(take), err)
+		}
 
 		// both go on where the NAS holds them
 		third := privacy.Capture.CanaryText("the phone's third note") + "\n"
@@ -412,8 +469,16 @@ func TestE2eUserHome3IslandsMoveIn(t *testing.T) {
 		store.serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)
 		core := store.core()
+		// the phone never had the recording, so it reads the NAS's copy
+		var held bytes.Buffer
+		if _, err := core.EvsClient().Repo(sidecar.Id(journey.repoId.Bytes())).ReadHead(ctx, &sidecar.EvsReadArgs{
+			RefName: sidecar.EvsLfsRefName, Path: sidecar.EvsLfsPath(sidecar.EvsLfsOid(sha256.Sum256([]byte(take)))),
+		}, &held); err != nil || held.String() != take {
+			t.Errorf("the phone reads %d bytes of the laptop's recording, not %d: %v", held.Len(), len(take), err)
+		}
 		closing.expect(store.caseNetwork([]*caseRepoFile{
 			{repo: core.EvsClient().Repo(sidecar.Id(journey.repoId.Bytes())), path: "notes.txt", versions: featVersions("laptop", laptopText, laptopText+"and more\n")},
+			{repo: core.EvsClient().Repo(sidecar.Id(journey.repoId.Bytes())), path: "take.raw", versions: featVersions("laptop", take)},
 			{repo: core.EvsClient().Repo(sidecar.Id(phoneRepoId.Bytes())), path: "note.txt", versions: featVersions("phone", first, second, third)},
 		}, "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_create by laptop"))
 		closing.finish(ctx, t)
@@ -1289,7 +1354,7 @@ func TestE2eUserHome4ReposOfOneName(t *testing.T) {
 		// the vault the phone made in the store
 		storeVaultId := featVault(ctx, t, app.Core(), islandVaultId)
 
-		if words := moveFeatNative(ctx, t, laptop, featMoveKeepBothChoice); !strings.Contains(words, "done: ") {
+		if words := walkFeatNative(ctx, t, laptop, run.Chaos, featMoveKeepBothChoice); !strings.Contains(words, "done: ") {
 			t.Fatalf("the laptop's move ended with %q\n%s", words, laptop.recentLog())
 		}
 		names := func(native *userVariantNative) string {
@@ -1314,7 +1379,7 @@ func TestE2eUserHome4ReposOfOneName(t *testing.T) {
 		}
 
 		store.cut(ctx, t, 1)
-		if migration := moveFeatAppNamed(ctx, t, app, "phone", sidecar.SidecarMigrationMerge); !featMerged(migration, island.repoId) {
+		if migration := walkFeatApp(ctx, t, app, "phone", sidecar.SidecarMigrationMerge, run.Chaos); !featMerged(migration, island.repoId) {
 			t.Errorf("the phone's move ended as %+v", migration)
 		}
 		store.cut(ctx, t, 2)

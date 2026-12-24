@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -839,36 +838,4 @@ func (self *due6Run) trace() string {
 		}
 	}
 	return strings.Join(append(lines, "events: "+strings.Join(kinds, " ")), "\n")
-}
-
-// The scheduled leg a DUE test of this file reports, nil outside the scheduled runner.
-type due6Qualification struct {
-	name string
-	seed uint64
-}
-
-// Reads the runner's leg, which for these cases is the default stack.
-func readDue6Qualification(t testing.TB, name string) *due6Qualification {
-	t.Helper()
-	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
-	variant, variantSet := os.LookupEnv("SIDECAR_E2E_VARIANT")
-	if !legSet && !variantSet {
-		return nil
-	}
-	seedText := os.Getenv("SIDECAR_E2E_SEED")
-	seed, err := strconv.ParseUint(seedText, 10, 64)
-	if leg != "stack" || variant != "default" || err != nil || strconv.FormatUint(seed, 10) != seedText {
-		t.Fatalf("%s runs as the default stack variant with a canonical decimal seed", name)
-	}
-	return &due6Qualification{name: name, seed: seed}
-}
-
-// Prints the leg's line for the scheduled report once every assertion held.
-func (self *due6Qualification) report(t *testing.T) {
-	t.Helper()
-	if self == nil || t.Failed() || t.Skipped() {
-		return
-	}
-	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":"default","seed":%q,"chaos":false,"faults":0}`,
-		self.name, strconv.FormatUint(self.seed, 10))
 }

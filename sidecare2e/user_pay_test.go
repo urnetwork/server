@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -310,9 +311,14 @@ func TestE2eUserPay1(t *testing.T) {
 		checkStatementNames(userPay1AfterStatement)
 		checkUserPayChargeback(ctx, world, danaDevice, dana, intentId, stripeLot, balance.BalanceNanoUsd-packAmount)
 		checkStatementNames(userPay1AfterChargeback)
+		// she pays in the App Store for the account she closed, which only Apple can give back: support hears of it once
+		if err := closing.Surprises().Expect("a store charged for an account that is closed, which support takes up with the store",
+			sidecartest.CaseSurpriseError, `store purchase \d+ is paid and no live network can be credited \(destination_deleted\); recorded for support`, 1, 1); err != nil {
+			t.Fatal(err)
+		}
 		checkUserPayClosedPurchase(ctx, world, team, dana, productId)
-		if after := model.GetTransferBalanceSummary(ctx, team.NetworkId); !reflect.DeepEqual(beforeTeamTransfer, after) {
-			t.Fatalf("Team transfer balance changed from %+v to %+v", beforeTeamTransfer, after)
+		if before, after := userPayTransferLots(beforeTeamTransfer), userPayTransferLots(model.GetTransferBalanceSummary(ctx, team.NetworkId)); !maps.Equal(before, after) {
+			t.Fatalf("Team transfer balances changed from %v to %v", before, after)
 		}
 		if after := model.GetTransferBalanceSummary(ctx, cleo.PersonalNetworkId); !reflect.DeepEqual(beforeCleoTransfer, after) {
 			t.Fatalf("separate network's transfer balance changed from %+v to %+v", beforeCleoTransfer, after)
@@ -328,7 +334,7 @@ func TestE2eUserPay1(t *testing.T) {
 		statements := []string{"repo_create(directory)", "member_admit", "sidecar_admit", "repo_create", "repo_grant"}
 		if laptop != nil {
 			others[laptop.deviceId()] = "terminal"
-			statements = append(statements, "sidecar_admit")
+			statements = slices.Insert(statements, 3, "sidecar_admit", "repo_create(agents)", "repo_create(agent)")
 		}
 		closing.expectWallets(ctx, t, &payWallet{
 			network: team.WorldNetwork, credited: coinAmount + 2*storeAmount + userPay1Promotion, givenBack: userPay1Promotion,
@@ -341,6 +347,17 @@ func TestE2eUserPay1(t *testing.T) {
 		closing.finish(ctx, t)
 	})
 	qualification.report(t, childOutput, ranChild)
+}
+
+// The transfer balances of a network with the bytes each began with, which compute's money never moves. The Team's stock
+// laptop reaches its other devices through the relay whenever it likes, so what is drawn on them or held open is the
+// close's to hold to its cause.
+func userPayTransferLots(summary *model.TransferBalanceSummary) map[server.Id]model.ByteCount {
+	lots := map[server.Id]model.ByteCount{}
+	for _, balance := range summary.ActiveTransferBalances {
+		lots[balance.BalanceId] = balance.StartBalanceByteCount
+	}
+	return lots
 }
 
 // The enrolled Owner spends campaign credit before purchasing and refunding paid credit.

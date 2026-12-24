@@ -205,7 +205,12 @@ func TestE2eUserScope6(t *testing.T) {
 			if words := self.skills(ctx, t, harness); !strings.Contains(words, "differs from this release ("+sidecar.SkillName+")") {
 				t.Errorf("%s: ur status does not name the edited skill: %s", harness, words)
 			}
+			disturbed := func() {}
+			if harness == harnesses[world.Run.Seed%uint64(len(harnesses))] {
+				disturbed = world.Disturb(t)
+			}
 			self.check(ctx, t, harness, "an edited skill", false)
+			disturbed()
 			if held := laptop.Read(t, skill); held != edited {
 				t.Errorf("%s: the daemon wrote over Dana's skill:\n%s", harness, held)
 			}
@@ -263,7 +268,9 @@ func TestE2eUserScope6Uninstall(t *testing.T) {
 		laptop := world.Laptop
 		own := laptop.Files(t)
 		self := newScope6Laptop(ctx, t, world, inst1Claude, inst1Codex)
+		disturbed := world.Disturb(t)
 		self.check(ctx, t, inst1Claude, "as installed", false)
+		disturbed()
 		for _, harness := range []string{inst1Claude, inst1Codex} {
 			skill := scope6Skill(harness)
 			edited := laptop.Read(t, skill) + "\nAsk me before the big ones. " + world.Secret("a kept skill of "+harness) + "\n"

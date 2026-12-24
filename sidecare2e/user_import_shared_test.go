@@ -216,7 +216,7 @@ func TestE2eUserImp3(t *testing.T) {
 		)
 		pack := world.pack(t, computetest.FakePackSkills)
 		shares := world.openShares(ctx, t)
-		room := world.get(ctx, t, pack.Name, pack.Repo, "--harness", "claude", "--env", "FIXTURE_MODE=quiet", "--idle", "45", "--budget", "5")
+		room := world.getWithFault(ctx, t, qualification, pack.Name, pack.Repo, "--harness", "claude", "--env", "FIXTURE_MODE=quiet", "--idle", "45", "--budget", "5")
 		world.takeCards(t, userImportAction)
 		asked := world.says(ctx, t, room, question)
 		row, installed := userImportListed(t, world.desk.app, pack.Name), world.installed(t, pack.Name).Reference

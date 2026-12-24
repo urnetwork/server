@@ -288,8 +288,8 @@ func (self *userVariantIngress) track(conn net.Conn, state http.ConnState) {
 	}
 }
 
-// Closes the connections of each device chosen.
-func (self *userVariantIngress) closeConns(chosen func(device string) bool) {
+// Closes the connections of each device chosen, and counts them.
+func (self *userVariantIngress) closeConns(chosen func(device string) bool) (closed int) {
 	self.stateLock.Lock()
 	var closing []net.Conn
 	for address, conn := range self.conns {
@@ -303,6 +303,7 @@ func (self *userVariantIngress) closeConns(chosen func(device string) bool) {
 	for _, conn := range closing {
 		conn.Close()
 	}
+	return len(closing)
 }
 
 func (self *userVariantIngress) deviceWithLock(address string) string {
@@ -312,14 +313,16 @@ func (self *userVariantIngress) deviceWithLock(address string) string {
 	return userVariantPhone
 }
 
-// Cuts device from every service, its live connections included, or lets it back.
-func (self *userVariantIngress) SetOffline(device string, offline bool) {
+// Cuts device from every service, its live connections included, or lets it back. The count is of the connections that
+// ended, which tells whether a cut that is over at once met anything.
+func (self *userVariantIngress) SetOffline(device string, offline bool) (closed int) {
 	self.stateLock.Lock()
 	self.offline[device] = offline
 	self.stateLock.Unlock()
 	if offline {
-		self.closeConns(func(other string) bool { return other == device })
+		closed = self.closeConns(func(other string) bool { return other == device })
 	}
+	return closed
 }
 
 // A device's network that ends while it sends.
