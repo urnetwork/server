@@ -386,3 +386,129 @@ func TestComputeUsdcSpendOnT3(t *testing.T) {
 		}
 	})
 }
+
+// Two reservations that together pass a day's limit each see the other: whichever asks last reads a spend past the
+// limit, so the signer never takes both (compute_gamma.yml's day_max_usd).
+func TestComputeUsdcSpendCountsTwoOpenReservationsOnT3(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		account, now := testComputeUsdcT3Account(t3, 100)
+		midnight := now.UTC().Truncate(24 * time.Hour)
+		const dayMaxUnits = 10
+		start := make(chan struct{})
+		spends := make(chan int64, 2)
+		failures := make(chan error, 2)
+		var workers sync.WaitGroup
+		for range 2 {
+			workers.Go(func() {
+				requestId := sidecar.NewId()
+				<-start
+				if err := model.ComputeUsdcReserve(t3.env, t3.ctx, account, requestId, 6, now, func(model.ComputeUsdcAccountState) error { return nil }); err != nil {
+					failures <- err
+					return
+				}
+				held, spent, err := model.ComputeUsdcSpend(t3.env, t3.ctx, account, requestId, midnight)
+				if err != nil || held != 6 {
+					failures <- fmt.Errorf("a reservation of 6 reads %d: %v", held, err)
+					return
+				}
+				spends <- spent
+			})
+		}
+		close(start)
+		workers.Wait()
+		close(spends)
+		close(failures)
+		for err := range failures {
+			t3.t.Fatal(err)
+		}
+		within := 0
+		for spent := range spends {
+			if spent <= dayMaxUnits {
+				within += 1
+			}
+		}
+		if 1 < within {
+			t3.t.Fatalf("%d calls of 6 read as within a day of %d", within, dayMaxUnits)
+		}
+	})
+}
+
+// One network's open reservations hold at most its share, counted under the account's lock by the operation each was
+// made under: of many at once exactly those that fit are taken, another network beside it still gets its own, and one
+// that ended makes room for the next. A network's only call passes whatever it costs.
+func TestComputeUsdcReserveWithinANetworksShareOnT3(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		account, now := testComputeUsdcT3Account(t3, 1000)
+		busy, other, wide := sidecar.NewId(), sidecar.NewId(), sidecar.NewId()
+		operation := func(networkId sidecar.Id) sidecar.Id {
+			opKey := sidecar.NewId()
+			t3.mustExec(`
+				INSERT INTO compute_op (op_key, network_id, shard, state, kind, subject_ref, sidecar_id, provider,
+					hold_nano_usd, reserve_nano_usd, start_time)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, 1, 100, 100, $8)
+			`, opKey, networkId, model.ComputeOpShard(model.DefaultComputeLedgerSettings(), networkId),
+				int16(model.ComputeOpStateOpen), int16(model.ComputeChargeKindInference), sidecar.NewId(), sidecar.NewId(), now)
+			return opKey
+		}
+		share := func(networkId sidecar.Id) *model.ComputeUsdcNetworkShare {
+			return &model.ComputeUsdcNetworkShare{NetworkId: networkId, OpenUnits: 20}
+		}
+		reserve := func(networkId sidecar.Id, opKey sidecar.Id, units int64) error {
+			return model.ComputeUsdcReserveWithin(t3.env, t3.ctx, account, opKey, units, now, share(networkId),
+				func(model.ComputeUsdcAccountState) error { return nil })
+		}
+		full := func(networkId sidecar.Id, units int64) bool {
+			t3.t.Helper()
+			full, err := model.ComputeUsdcNetworkFull(t3.env, t3.ctx, account, share(networkId), units)
+			if err != nil {
+				t3.t.Fatal(err)
+			}
+			return full
+		}
+
+		type taken struct {
+			opKey sidecar.Id
+			err   error
+		}
+		results := make(chan taken, 6)
+		var workers sync.WaitGroup
+		for range 6 {
+			opKey := operation(busy)
+			workers.Go(func() { results <- taken{opKey, reserve(busy, opKey, 8)} })
+		}
+		workers.Wait()
+		close(results)
+		var opened []sidecar.Id
+		for result := range results {
+			if result.err == nil {
+				opened = append(opened, result.opKey)
+			} else if !errors.Is(result.err, model.ErrComputeUsdcNetworkShare) {
+				t3.t.Fatal(result.err)
+			}
+		}
+		if len(opened) != 2 || !full(busy, 8) || full(busy, 4) {
+			t3.t.Fatalf("a share of 20 took %d reservations of 8", len(opened))
+		}
+		if held := t3.queryInt(`SELECT held_units FROM compute_usdc_account`); held != 16 {
+			t3.t.Fatalf("the refused reservations left %d units held", held)
+		}
+		if full(other, 8) {
+			t3.t.Fatal("one network's calls fill another's share")
+		}
+		if err := reserve(other, operation(other), 8); err != nil {
+			t3.t.Fatalf("another network beside the busy one: %v", err)
+		}
+		if err := model.ComputeUsdcRelease(t3.env, t3.ctx, account, opened[0], now); err != nil {
+			t3.t.Fatal(err)
+		}
+		if err := reserve(busy, operation(busy), 8); err != nil {
+			t3.t.Fatalf("the busy network once a call ended: %v", err)
+		}
+		if err := reserve(wide, operation(wide), 30); err != nil {
+			t3.t.Fatalf("a network's one call past its share: %v", err)
+		}
+		if err := reserve(wide, operation(wide), 1); !errors.Is(err, model.ErrComputeUsdcNetworkShare) {
+			t3.t.Fatalf("a second call beside it: %v", err)
+		}
+	})
+}
