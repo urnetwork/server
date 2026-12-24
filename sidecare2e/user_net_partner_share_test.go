@@ -35,6 +35,7 @@ func TestE2eUserNet4Traffic(t *testing.T) {
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
+	closing := newCaseClose(t, "NET-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		lan := netip.MustParsePrefix("192.0.2.0/28")
 		companySettings := func(name string, clients int) *ItBridgeSettings {
@@ -66,6 +67,7 @@ func TestE2eUserNet4Traffic(t *testing.T) {
 		acmeSettings.World.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		acmeSettings.World.ProSidecarLimits["config_bases_per_min"] = 6000
 
+		closing.join(acmeSettings.World)
 		acme := NewItBridgeWorld(t, acmeSettings)
 		defer acme.world.Close()
 		defer acme.Close()
@@ -209,6 +211,26 @@ func TestE2eUserNet4Traffic(t *testing.T) {
 		if qualification != nil {
 			qualification.finish(t, acme.world)
 		}
+		closing.expect(&caseNetwork{
+			network: acme.network.T3Network, client: acme.owner.t3.Follower().Client(), reached: true,
+			deviceNames: map[sidecar.Id]string{
+				acme.owner.SidecarId(): "Acme's admin", acme.subnets[0].device.SidecarId(): "Acme's router",
+				build.device.SidecarId(): "Acme's build host", acme.clients[0].SidecarId(): "Acme's laptop",
+			},
+			statements: []string{
+				"sidecar_admit by Acme's admin", "sidecar_admit by Acme's admin", "sidecar_admit by Acme's admin",
+			},
+		}, &caseNetwork{
+			network: globex.network.T3Network, client: globex.owner.t3.Follower().Client(), reached: true,
+			deviceNames: map[sidecar.Id]string{
+				globex.owner.SidecarId(): "Globex's admin", globex.subnets[0].device.SidecarId(): "Globex's router",
+				globex.clients[0].SidecarId(): "Globex's first laptop", globex.clients[1].SidecarId(): "Globex's second laptop",
+			},
+			statements: []string{
+				"sidecar_admit by Globex's admin", "sidecar_admit by Globex's admin", "sidecar_admit by Globex's admin",
+			},
+		})
+		closing.finish(ctx, t)
 	})
 }
 

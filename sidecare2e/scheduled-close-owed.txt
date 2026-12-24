@@ -54,10 +54,6 @@ TestE2eUserModel9MixedVersionSignedVault
 TestE2eUserModel9Page
 TestE2eUserModel9SettingsControl
 TestE2eUserModel9TwoNetworks
-TestE2eUserNet1Names
-TestE2eUserNet2Offices
-TestE2eUserNet3Database
-TestE2eUserNet4Traffic
 TestE2eUserPay1
 TestE2eUserPay1Renewal
 TestE2eUserPay1Used

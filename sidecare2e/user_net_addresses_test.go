@@ -66,6 +66,7 @@ func TestE2eUserNet1Names(t *testing.T) {
 		})
 	}
 	requireLoopbackOnly(t, "the hosted private-name fixture")
+	closing := newCaseClose(t, "NET-1", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const zone = "private.net1.test"
 		clock := sidecartest.NewFakeClock(time.Now())
@@ -96,7 +97,11 @@ func TestE2eUserNet1Names(t *testing.T) {
 		settings.World.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.World.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.World.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+		closing.join(settings.World)
 		world := NewItBridgeWorld(t, settings)
+		// Join the hosted world and its workers before TestEnv drops their stores.
+		defer world.world.Close()
+		defer world.Close()
 		ctx, cancel := world.world.StepContext(t.Context(), world.world.HostsSettings().CaseTimeout)
 		defer cancel()
 		host, laptop, phone := world.clients[0], world.clients[1], world.clients[2]
@@ -105,6 +110,9 @@ func TestE2eUserNet1Names(t *testing.T) {
 		webPort := page.TcpAddress().Port()
 		host.dialer.AddTarget("tcp", page)
 		hostName := "file-server." + zone
+		// what the server is called and what its page says are the network's own
+		closing.Plant(world.world.T3().Net().Capture(), "a private name", hostName)
+		closing.Plant(world.world.T3().Net().Capture(), "a private web page", "private web page for")
 		nameRows := &protocol.ConfigNameTable{}
 		selectors := []string{}
 		for index, name := range []string{"file-server", "laptop", "phone"} {
@@ -261,7 +269,7 @@ func TestE2eUserNet1Names(t *testing.T) {
 		}
 		before := requests.Load()
 		probe, stopProbe := context.WithTimeout(ctx, world.settings.AttemptTimeout)
-		err = net1GetPage(probe, laptop, newResolver, chosen.String(), chosen, webPort)
+		_, err = net1GetPage(probe, laptop, newResolver, chosen.String(), chosen, webPort)
 		stopProbe()
 		if err == nil || requests.Load() != before {
 			t.Fatal("the previous address still reached the web server after drain")
@@ -276,7 +284,7 @@ func TestE2eUserNet1Names(t *testing.T) {
 			beforeRequests := requests.Load()
 			beforeDials := len(host.dialer.Dials())
 			attempt, cancel := context.WithTimeout(ctx, settings.AttemptTimeout)
-			err := net1GetPage(attempt, reader, newResolver, hostName, next, webPort)
+			_, err := net1GetPage(attempt, reader, newResolver, hostName, next, webPort)
 			cancel()
 			outageDial := slices.ContainsFunc(host.dialer.Dials()[beforeDials:], func(dial *ItBridgeDial) bool {
 				return dial.Network == "tcp" && dial.Owner == page.owner && dial.Address == listenerAddress.String()
@@ -295,6 +303,18 @@ func TestE2eUserNet1Names(t *testing.T) {
 			faults++
 			t.Logf("%s witnessed an additional private HTTP listener outage and recovery", reader.name)
 		}
+		closing.expect(&caseNetwork{
+			network: world.network.T3Network, client: owner.Client(), reached: true,
+			deviceNames: map[sidecar.Id]string{
+				world.owner.SidecarId(): "the admin's device", host.SidecarId(): "the file server",
+				laptop.SidecarId(): "the laptop", phone.SidecarId(): "the phone",
+			},
+			statements: []string{
+				"sidecar_admit by the admin's device", "sidecar_admit by the admin's device", "sidecar_admit by the admin's device",
+				"bridge_address by the file server", "bridge_address by the laptop", "bridge_address by the phone",
+			},
+		})
+		closing.finish(ctx, t)
 		completed = true
 	})
 }
@@ -392,9 +412,11 @@ func net1ExpectPage(t testing.TB, ctx context.Context, world *ItBridgeWorld, cli
 	var err error
 	for attempt := range world.settings.SweepTryCount {
 		probe, cancel := context.WithTimeout(ctx, world.settings.AttemptTimeout)
-		err = net1GetPage(probe, client, resolver, name, address, port)
+		page := ""
+		page, err = net1GetPage(probe, client, resolver, name, address, port)
 		cancel()
 		if err == nil {
+			showUserNet(caseCloseRunning.Load(), client.name, "the private web page", page, name)
 			return
 		}
 		if attempt+1 < world.settings.SweepTryCount {
@@ -410,7 +432,7 @@ func net1ExpectPage(t testing.TB, ctx context.Context, world *ItBridgeWorld, cli
 
 // Resolves a private URL on the device and makes a fresh HTTP request through
 // its packet stack, preserving the requested Host header at the server.
-func net1GetPage(ctx context.Context, client *itBridgeDevice, resolver netip.Addr, name string, address netip.Addr, port uint16) error {
+func net1GetPage(ctx context.Context, client *itBridgeDevice, resolver netip.Addr, name string, address netip.Addr, port uint16) (string, error) {
 	hostPort := net.JoinHostPort(name, strconv.Itoa(int(port)))
 	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, target string) (net.Conn, error) {
 		if network != "tcp" || target != hostPort {
@@ -439,16 +461,16 @@ func net1GetPage(ctx context.Context, client *itBridgeDevice, resolver netip.Add
 	defer transport.CloseIdleConnections()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+hostPort+"/", nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	response, err := (&http.Client{Transport: transport}).Do(request)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, 1024))
 	if err == nil && (response.StatusCode != http.StatusOK || string(body) != "private web page for "+hostPort) {
-		return fmt.Errorf("the private web request got %s with %q", response.Status, body)
+		return "", fmt.Errorf("the private web request got %s with %q", response.Status, body)
 	}
-	return err
+	return string(body), err
 }
