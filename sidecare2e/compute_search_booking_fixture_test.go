@@ -145,7 +145,7 @@ func (self *computeWorld) runCompute(ctx context.Context, listeners *worldBlockL
 		return err
 	}
 	defer closeCache()
-	return computehost.RunHost(ctx, nil, &computehost.HostDeps{
+	return computehost.RunHost(ctx, worldComputeHostSettings(), &computehost.HostDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
 		Clusters:  self.clusters(),
 		Env:       self.env,

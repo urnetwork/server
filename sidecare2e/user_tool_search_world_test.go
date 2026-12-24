@@ -427,7 +427,7 @@ func (self *userToolSearch) startBroker(ctx context.Context) {
 		front := &http.Server{Handler: self.wire.handler(inner.Addr().String()), ReadHeaderTimeout: 5 * time.Second}
 		served := make(chan error, 1)
 		go func() { served <- front.Serve(listeners.status) }()
-		settings := computehost.DefaultHostSettings()
+		settings := worldComputeHostSettings()
 		settings.Compute = self.engineSettings
 		policy := self.signed.Policy
 		runErr := computehost.RunHost(hostCtx, settings, &computehost.HostDeps{

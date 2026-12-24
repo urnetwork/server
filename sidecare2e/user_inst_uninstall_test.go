@@ -300,6 +300,20 @@ var (
 	userOffRetiredChange = regexp.MustCompile(`^gone harness/(edits/|skills/)?claude\.json$`)
 )
 
+// The changes of <state> that the kernel saw the units' daemons make since from, an index of on.Writes(): what another
+// device changes in the network's configuration reaches a computer whenever it does, and its daemon then writes its
+// copy, its keys and its bridge's entries, whatever command runs beside it. A change nobody was seen to make stays a
+// fault, and so does any other program's write (requireUserOffIdle).
+func userOffWroteChange(on *userOffComputer, from int, daemons map[int]bool) *regexp.Regexp {
+	names := []string{}
+	for _, write := range on.Writes()[from:] {
+		if name, inside := strings.CutPrefix(write.Path, on.State()+"/"); inside && daemons[write.Pid] && !write.Refused {
+			names = append(names, regexp.QuoteMeta(name))
+		}
+	}
+	return regexp.MustCompile(`^(gone|changed|new) (` + strings.Join(names, "|") + `)$`)
+}
+
 // Holds that <state> is as it was but for changes one of allowed names: its identity, keys, configuration and content
 // byte for byte.
 func requireUserOffState(t testing.TB, on *userOffComputer, before map[string]string, allowed ...*regexp.Regexp) {
@@ -477,9 +491,10 @@ func requireUserOffDry(ctx context.Context, t testing.TB, on *userOffComputer, a
 	if !on.Exists("/run/user/1000/units/ur@default.service.pid") {
 		t.Fatalf("%s: the daemon does not run", on.Name)
 	}
+	writes, daemons := len(on.Writes()), on.daemons(t)
 	screen, state := "", userOffFiles(t, on, on.State(), nil)
 	requireUserOffIdle(t, on, fmt.Sprintf("%q", argv), func() { screen = on.At(ctx, t, 0, argv) })
-	requireUserOffState(t, on, state, userOffDaemonChange)
+	requireUserOffState(t, on, state, userOffDaemonChange, userOffWroteChange(on, writes, daemons))
 	if strings.Contains(screen, "[y/N]") {
 		t.Errorf("%s: %q asked a question:\n%s", on.Name, argv, screen)
 	}

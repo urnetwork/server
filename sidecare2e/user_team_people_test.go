@@ -130,6 +130,13 @@ func (self *userTeam5People) open(ctx context.Context, t testing.TB, base *userV
 		native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 		*each.native = native
 	}
+	// every device of Cleo's is out by the end, and the others may still have had something for one
+	for _, clientId := range []sidecar.Id{
+		self.cleoLaptop.Sidecar().Identity().ClientId, self.cleoTablet.Sidecar().Identity().ClientId,
+		self.cleoPhone.Core().Identity().ClientId, self.cleoTerminal.Binding.ClientId,
+	} {
+		expectUserStartGone(t, self.closing, "a device of Cleo's, who is removed", clientId.String())
+	}
 
 	agents, err := team.AddTagged(ctx, self.ana, userTeam5AgentTag, 1)
 	if err != nil || len(agents) != 1 {
