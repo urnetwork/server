@@ -302,6 +302,7 @@ func TestE2eUserHome2DaemonBinding(t *testing.T) {
 		closing.expect(&caseNetwork{
 			network: network.T3Network, client: owner.Follower().Client(), reached: true,
 			deviceNames: map[sidecar.Id]string{owner.Sidecar().Identity().SidecarId: "Sam's laptop", sidecar.Id(pairedSidecarId): home2PairWorkshop},
+			draws:       map[string]int64{sidecar.QuotaMeterEvs: 1},
 			// one admission for both of its bindings
 			statements: []string{"sidecar_admit by Sam's laptop"},
 		})
@@ -499,7 +500,7 @@ func home2PairVisit(ctx context.Context, t testing.TB, native *s5NativeUr, liste
 	closing := caseCloseRunning.Load()
 	closing.Plant(closing.currentCapture(), "notes on a socket", response)
 	closing.Plant(closing.currentCapture(), "a request on a socket", request)
-	closing.settings.Privacy.UnshownKindReasons["planted: a request on a socket"] = "the terminal shows the answer to what Sam asked"
+	closing.settings.Privacy.UnshownKindReasons["a request on a socket"] = "the terminal shows the answer to what Sam asked"
 	served := make(chan error, 1)
 	go func() {
 		served <- func() error {

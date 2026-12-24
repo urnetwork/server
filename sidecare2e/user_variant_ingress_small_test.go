@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -253,6 +254,34 @@ func TestUserVariantIngressCutsADeviceWhileItSends(t *testing.T) {
 		t.Fatalf("the same transfer once the network is back: %v", err)
 	}
 	reply.Body.Close()
+}
+
+// A cut told what it waits for lets everything through that the device sends before, however much, and then counts.
+func TestUserVariantIngressCutsOnceTheTransferBegan(t *testing.T) {
+	ingress, _, clients, api := newTestUserVariantIngress(t, DefaultUserVariantIngressSettings())
+	body := bytes.Repeat([]byte("transfer"), 1<<20)
+	var begun atomic.Bool
+	cut := ingress.CutAfterBegun("laptop", int64(len(body)/2), begun.Load)
+	reply, err := clients["laptop"].Post(api+"/earlier", "application/octet-stream", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("a transfer before the one to cut: %v", err)
+	}
+	reply.Body.Close()
+	select {
+	case <-cut:
+		t.Fatal("the cut came before the transfer began")
+	default:
+	}
+	begun.Store(true)
+	if reply, err := clients["laptop"].Post(api+"/large", "application/octet-stream", bytes.NewReader(body)); err == nil {
+		reply.Body.Close()
+		t.Fatal("the transfer went through a network that ended half way")
+	}
+	select {
+	case <-cut:
+	case <-t.Context().Done():
+		t.Fatal("the cut was not told")
+	}
 }
 
 // An answer cut on its way reaches its device as a connection that ended, as often as was asked and no more, and shorter

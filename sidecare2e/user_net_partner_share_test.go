@@ -77,8 +77,11 @@ func TestE2eUserNet4Traffic(t *testing.T) {
 			t.Fatal(err)
 		}
 		acme.world.T3().OnClose(itBridgeInstallAbuseStanding(acme.world.T3().Context()))
-		if err := acme.JoinAll(ctx); err != nil {
-			acme.FailProgress(t, "file Acme's private LAN and build forward", err, nil)
+		// one after the other, so that its log's order is the case's
+		for _, target := range slices.Concat(acme.forwards, acme.routes()) {
+			if err := acme.Join(ctx, target); err != nil {
+				acme.FailProgress(t, "file Acme's private LAN and build forward", err, nil)
+			}
 		}
 		zone, err := worldDeviceZone(ctx, acme.owner.t3)
 		if err != nil {
@@ -226,8 +229,13 @@ func TestE2eUserNet4Traffic(t *testing.T) {
 				acme.owner.SidecarId(): "Acme's admin", acme.subnets[0].device.SidecarId(): "Acme's router",
 				build.device.SidecarId(): "Acme's build host", acme.clients[0].SidecarId(): "Acme's laptop",
 			},
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 			statements: []string{
 				"sidecar_admit by Acme's admin", "sidecar_admit by Acme's admin", "sidecar_admit by Acme's admin",
+				// the build host it shares, and the way there
+				"bridge_address by Acme's build host", "bridge_map by Acme's build host", "bridge_route by Acme's router",
+				// the share, and its end
+				"grant_activate by Acme's admin", "grant_revoke by Acme's admin",
 			},
 		}, &caseNetwork{
 			network: globex.network.T3Network, client: globex.owner.t3.Follower().Client(), reached: true,
@@ -235,8 +243,14 @@ func TestE2eUserNet4Traffic(t *testing.T) {
 				globex.owner.SidecarId(): "Globex's admin", globex.subnets[0].device.SidecarId(): "Globex's router",
 				globex.clients[0].SidecarId(): "Globex's first laptop", globex.clients[1].SidecarId(): "Globex's second laptop",
 			},
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			// what its laptops opened over the share, whose contracts its balance pays alone
+			carried: true,
 			statements: []string{
 				"sidecar_admit by Globex's admin", "sidecar_admit by Globex's admin", "sidecar_admit by Globex's admin",
+				"bridge_route by Globex's router",
+				// the share's alias, set and then taken away
+				"bridge_alias by Globex's admin", "bridge_alias by Globex's admin",
 			},
 		})
 		closing.finish(ctx, t)

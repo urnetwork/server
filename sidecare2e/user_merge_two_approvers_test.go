@@ -246,6 +246,11 @@ func (self *merge8Desk) expectPair() {
 		names[self.tablet.device.Sidecar().Identity().SidecarId] = self.tablet.name
 	}
 	record := self.world.keepsRecord("Dana's Team", self.dana.device.Follower().Client(), names)
+	// Cleo's tablet is admitted beside her phone, which Dana takes out between the two grants
+	tablets := 0
+	if self.tablet != nil {
+		tablets = 1
+	}
 	for _, entry := range []struct {
 		kind, signer string
 		count        int
@@ -254,17 +259,14 @@ func (self *merge8Desk) expectPair() {
 		{kind: "sidecar_admit", signer: self.admin.name, count: 1}, {kind: "repo_create(directory)", signer: self.admin.name, count: 1},
 		{kind: "repo_create(team_record)", signer: self.admin.name, count: 1},
 		{kind: "member_admit", signer: self.admin.name, count: 1},
-		{kind: "sidecar_admit", signer: self.admin.name, count: 1}, {kind: "sidecar_admit", signer: "Cleo's laptop", count: 1},
+		{kind: "sidecar_admit", signer: self.admin.name, count: 1}, {kind: "sidecar_admit", signer: "Cleo's laptop", count: 1 + tablets},
 		{kind: "repo_grant", signer: self.admin.name, count: 1}, {kind: "repo_create(vault)", signer: self.admin.name, count: 1},
 		{kind: "repo_create(vault)", signer: "Cleo's laptop", count: 1},
-		{kind: "grant_activate", signer: self.admin.name, count: 2},
+		{kind: "grant_activate", signer: self.admin.name, count: 1}, {kind: "sidecar_revoke", signer: self.admin.name, count: tablets},
+		{kind: "grant_activate", signer: self.admin.name, count: 1},
 	} {
 		for range entry.count {
 			record.Holds(entry.kind, "by "+entry.signer)
 		}
-	}
-	if self.tablet != nil {
-		record.Holds("sidecar_admit", "by Cleo's laptop")
-		record.Holds("sidecar_revoke", "by "+self.admin.name)
 	}
 }

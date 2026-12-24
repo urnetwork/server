@@ -161,7 +161,7 @@ func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 		for _, line := range []string{"Dana's pre-run working notes", "Dana revised the shared notes"} {
 			closing.Plant(capture, "a file of Dana's own", line)
 		}
-		closing.settings.Privacy.UnshownKindReasons["planted: a file of Dana's own"] = "it stays in her worktree, whose files the case reads"
+		closing.settings.Privacy.UnshownKindReasons["a file of Dana's own"] = "it stays in her worktree, whose files the case reads"
 		userRestoreWriteFile(t, repo, rec3WorkingPath, localWorking)
 		run, closeRun := restores.openRun(ctx, t, repo, "rehearsal-twelve-edits")
 		defer closeRun()
@@ -573,11 +573,12 @@ func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 			}
 		}
 		t.Log("Dana's independent phone verified the three signed restores, including the two one-use approvals")
+		deviceNames := map[sidecar.Id]string{writerId: "laptop", phone.app.Core().Identity().SidecarId: "phone"}
 		closing.expect(&caseNetwork{
-			network: network.T3Network, client: phoneConfig,
-			deviceNames: map[sidecar.Id]string{writerId: "laptop", phone.app.Core().Identity().SidecarId: "phone"},
-			draws:       map[string]int64{sidecar.QuotaMeterEvs: 1},
-			statements:  []string{"sidecar_admit by laptop"},
+			network: network.T3Network, client: phoneConfig, deviceNames: deviceNames,
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			// her phone may have filed the vault before the laptop did
+			statements: append([]string{"sidecar_admit by laptop"}, lostVaultStatements(ctx, t, phoneConfig, network.MemberId(), deviceNames)...),
 		})
 		closing.finish(ctx, t)
 		if stock != nil {
