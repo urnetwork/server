@@ -72,15 +72,19 @@ func tier15Suggestions(t testing.TB, app *tierApp, done string) ([]string, strin
 	return cards, action, word
 }
 
+const tier15Subject = "Your personal inbox receipt"
+
 // Sam meets no plan and no price until he has used Burner or Bot: onboarding shows none, a refused remote model during
 // it opens none, and the first suggestions are Burner, then Bot on this device, then compute.
 func TestE2eUserTier15(t *testing.T) {
 	run := readTierRun(t, "TIER-15")
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "TIER-15", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		shared, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
 			configureComputeLedgerWorld(settings, "")
+			closing.join(settings)
 		})
 		ledger := attachComputeLedgerWorld(t, shared)
 		defer ledger.Close()
@@ -92,7 +96,7 @@ func TestE2eUserTier15(t *testing.T) {
 		mirror := newUserModelMirror(ctx, t, shared)
 		world := newDirectComputeWorld(t, ctx, ledger)
 
-		mailbox := openUserMailInbox(ctx, t, shared, "sam-tier-15", "Your personal inbox receipt", "A delivery to Sam's regular address.")
+		mailbox := openUserMailInbox(ctx, t, shared, "sam-tier-15", tier15Subject, "A delivery to Sam's regular address.")
 		networkId := sidecar.Id(mailbox.Network.NetworkId)
 		world.ledger.allowNetwork(networkId)
 		root := session.NewByJwt(mailbox.Network.NetworkId, mailbox.Network.OwnerUserId, "sam", false, false).Testing_Sign()
@@ -199,6 +203,30 @@ func TestE2eUserTier15(t *testing.T) {
 		if balance := app.balance(); balance.BalanceNanoUsd != 0 || balance.HeldNanoUsd != 0 || mirror.inferenceRequests.Load() != 0 {
 			t.Fatalf("the local model cost %+v or sent %d requests", balance, mirror.inferenceRequests.Load())
 		}
+
+		// Sam bought nothing and nothing was charged. His phone holds its one message, and what he asked Bot stayed there.
+		network := mailbox.Network
+		books := closing.computeLedger(network.T3Network)
+		books.MovesNothing("credits "+network.Name, network.Name)
+		books.MovesNothing("inference "+network.Name, network.Name)
+		closing.plantPayWords(tier15LocalPrompt, tier15LocalAnswer)
+		closing.inboxMessages(core.Mail, tier15Subject)
+		closing.Screens().Showed("phone", "suggestions", word)
+		closing.Screens().Says("phone", "suggestions", sdk.SidecarSuggestionBurner, sdk.SidecarSuggestionBot)
+		closing.tierAppSays("phone", "compute balance", phone.app.Compute().Balance, `"balance_nano_usd":0`)
+		deviceNames := payDeviceNames(network.T3Network)
+		deviceNames[core.Identity().SidecarId] = "phone"
+		closing.expect(&caseNetwork{
+			// the mail edge's stream reaches the laptop that receives for him
+			network: network.T3Network, client: core.ConfigFollower().Client(), deviceNames: deviceNames, reached: true,
+			draws: map[string]int64{sidecar.QuotaMeterMx: int64(len(tier15Subject)), sidecar.QuotaMeterEvs: 1},
+			// his laptop admitted the phone, whose app may have filed his vault before it did; then he enrolled his face or
+			// fingerprint, and Bot answered him on the phone
+			statements: slices.Concat(userRecoveryMailStatements, []string{"sidecar_admit by laptop"},
+				lostVaultStatements(ctx, t, mailbox.Reader.Follower().Client(), mailbox.Reader.MemberId, deviceNames),
+				[]string{"key_register by phone", "repo_create(agents) by phone", "repo_create(agent) by phone"}),
+		})
+		closing.finish(ctx, t)
 		run.completed = true
 	})
 	run.report(t)

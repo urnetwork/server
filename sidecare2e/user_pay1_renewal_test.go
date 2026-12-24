@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 package sidecare2e
 
@@ -24,6 +24,7 @@ import (
 // store's notice of it race at the ledger, and the month's grant is credited once, beside the first month's.
 func TestE2eUserPay1Renewal(t *testing.T) {
 	run := readUserPayRun(t, "PAY-1", 1)
+	closing := newPayStripeClose(t, "PAY-1")
 	storeClock := sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Second))
 	childOutput, ranChild := runComputeLedgerStripeWithClock(t, nil, newComputeLedgerWorld, storeClock, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
@@ -118,6 +119,14 @@ func TestE2eUserPay1Renewal(t *testing.T) {
 		creditUserPayStorePeriod(ctx, world, team, cleo, newUserPayApplePeriod(world, "DID_RENEW", signUserPayAppleReport(world, bill.TransactionId)), reportWithSdk)
 		creditUserPayStorePeriod(ctx, world, team, cleo, newUserPayPlayPeriod(world, computetest.FakePlaySubscriptionRenewed, productId, purchaseToken), reportWithSdk)
 		requireGrants()
+		// written last: a write before the grants would move the transfer balance they are held not to change
+		note := closing.tierNote(ctx, t, team.WorldNetwork)
+		closing.expectWallets(ctx, t, &payWallet{
+			network: team.WorldNetwork, credited: int64(2*len(months)) * grant, files: []*caseRepoFile{note},
+			statements: []string{"repo_create(directory)", "repo_create", "repo_grant"},
+			says:       []string{"state      " + string(sidecar.ComputeAccountStateActive)},
+		})
+		closing.finish(ctx, t)
 	})
 	run.qualify(t, childOutput, ranChild)
 }

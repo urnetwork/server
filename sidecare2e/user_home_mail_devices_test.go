@@ -436,10 +436,11 @@ func TestE2eUserHome9PhoneReceives(t *testing.T) {
 		home.standIsland(t, desktop)
 		home.pair(t, desktop, phone)
 		home.awaitPlace(t, desktop, sdk.SidecarMailPlacePaired, true, "Live from "+userHome9Phone)
+		// with chaos the edge the phone listens on starts again before the letter comes
+		restartBwEdge(t, run, home.World)
 		letter := home.shopWrites(t, "the shop's offer", home.Address)
 		home.shopDelivers(t, letter)
 		home.reads(t, desktop, letter)
-		restartBwEdge(t, run, home.World)
 
 		answer := home.draft("Sam's answer", home.World.dnssec.sender.Address("orders"))
 		sendId := home.sends(t, desktop, answer)
@@ -628,8 +629,20 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 
 		// the desktop is closed as the laptop comes back, and finds the segment changed when it opens
 		desktop.Stop(ctx, t)
+		if run.Chaos {
+			// the desktop is opened and closed once more while its store is away, and what waits on it waits on
+			desktop.Start(ctx, t)
+			if still := waiting(); len(still) != 1 || still[0].QueueId != entries[0].QueueId {
+				t.Errorf("on the desktop that started again with the store away %d changes wait, not the one message", len(still))
+			}
+			home.requireCopies(t, desktop, late, 1)
+			if count := envelopes(); count != 0 {
+				t.Errorf("the store that is away has %d envelopes of the message", count)
+			}
+			desktop.Stop(ctx, t)
+			run.AddFaults(1)
+		}
 		home.wake(t, laptop)
-		restartBwEdge(t, run, home.World)
 		desktop.Start(ctx, t)
 		home.await(ctx, t, "the waiting message in the store", func() error {
 			envelope, copies := envelopes(), 0

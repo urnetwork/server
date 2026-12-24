@@ -266,7 +266,10 @@ func logFeatMoveStacks(t testing.TB, native *userVariantNative) {
 	}
 	kept, _ := os.ReadFile(native.profile.log)
 	for _, stack := range strings.Split(string(kept), "\n\n") {
-		if strings.HasPrefix(stack, "goroutine ") && (strings.Contains(stack, "storageMigrationRun") || strings.Contains(stack, "evsservice")) {
+		if strings.HasPrefix(stack, "goroutine ") && slices.ContainsFunc([]string{
+			// the run, the job around it, which may wait once the run has ended, and the calls that ask after either
+			"storageMigrationRun", "StorageMigrationJobs", "StorageMigrationEngine", "StorageChanged", "reconcile", "daemonStorage", "takeQueueLeft", "evsservice",
+		}, func(name string) bool { return strings.Contains(stack, name) }) {
 			t.Logf("%s", stack)
 		}
 	}
@@ -280,15 +283,6 @@ func featMoved(migration *sdk.SidecarMigration, repoId *sdk.Id) bool {
 		}
 	}
 	return false
-}
-
-// What one device wrote of a file, a version each, as the shared close reads it.
-func featVersions(deviceName string, texts ...string) []*caseFileWrite {
-	versions := []*caseFileWrite{}
-	for _, text := range texts {
-		versions = append(versions, &caseFileWrite{deviceName: deviceName, byteCount: len(text)})
-	}
-	return versions
 }
 
 // Admits a phone to a network whose store moved up and opens path in its app, whose reading the shared close goes by.

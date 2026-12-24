@@ -23,10 +23,12 @@ const pay2SearchFundingChild = "PAY2_SEARCH_FUNDING_CHILD_COMPANION "
 // provider traffic. It is distinct from PAY-2's unbuilt enclave running meter.
 func TestE2eUserPay2SearchFunding(t *testing.T) {
 	run := readUserPayRun(t, "PAY-2", 1)
+	closing := newPayStripeClose(t, "PAY-2")
 	requireUserHomeDowngradePrivateNetwork(t)
 	checked := false
 	child, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
-		checkPay2SignedFundingBoundary(ctx, world, run)
+		checkPay2SignedFundingBoundary(ctx, world, run, closing)
+		closing.finish(ctx, world.t)
 		checked = true
 	})
 	const witness = "terms_current=true promo_only_refusals=2 refused_rows=0 signed_captures=1 paid_search_debits=1 signed_refunds=1 promo_unchanged=true"
@@ -54,7 +56,7 @@ func TestE2eUserPay2SearchFunding(t *testing.T) {
 	run.qualify(t, child, true)
 }
 
-func checkPay2SignedFundingBoundary(ctx context.Context, world *computeLedgerStripeFixture, run *userPayRun) {
+func checkPay2SignedFundingBoundary(ctx context.Context, world *computeLedgerStripeFixture, run *userPayRun, closing *caseClose) {
 	t := world.t
 	t.Helper()
 	const termsVersion = 1
@@ -72,6 +74,7 @@ func checkPay2SignedFundingBoundary(ctx context.Context, world *computeLedgerStr
 	if err != nil {
 		t.Fatal(err)
 	}
+	note := closing.tierNote(ctx, t, team.WorldNetwork)
 	payerDevice, readerDevice := team.Owner.Devices()[0], team.Owner.Devices()[1]
 	payerId, readerId := payerDevice.Sidecar().Identity(), readerDevice.Sidecar().Identity()
 	networkId := sidecar.Id(team.NetworkId)
@@ -243,4 +246,9 @@ func checkPay2SignedFundingBoundary(ctx context.Context, world *computeLedgerStr
 		charge.MemberId == nil || *charge.MemberId != team.Owner.MemberId || charge.AmountNanoUsd != searchValue || charge.Units.Searches != 1 {
 		t.Fatalf("the single search debit lost its actual device, member, operation or figures: %+v", charge)
 	}
+	closing.expectWallets(ctx, t, &payWallet{
+		network: team.WorldNetwork, credited: promoValue + paidValue, givenBack: refundValue, files: []*caseRepoFile{note},
+		kindSpent:  map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindWebSearch: searchValue},
+		statements: []string{"repo_create(directory)", "sidecar_admit", "repo_create", "repo_grant"},
+	})
 }

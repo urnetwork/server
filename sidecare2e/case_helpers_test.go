@@ -1,0 +1,45 @@
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+
+package sidecare2e
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Asks check until it holds or ctx ends, whose cause and the last answer it then gives.
+func s5Wait(ctx context.Context, check func() error) error {
+	return s5WaitEvery(ctx, 250*time.Millisecond, check)
+}
+
+// The same wait, asking once in every interval.
+func s5WaitEvery(ctx context.Context, every time.Duration, check func() error) error {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for last := check(); last != nil; last = check() {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w: %w", context.Cause(ctx), last)
+		case <-tick.C:
+		}
+	}
+	return nil
+}
+
+// What one device wrote of a file, a version each, as the shared close reads it.
+func featVersions(deviceName string, texts ...string) []*caseFileWrite {
+	versions := []*caseFileWrite{}
+	for _, text := range texts {
+		versions = append(versions, &caseFileWrite{deviceName: deviceName, byteCount: len(text)})
+	}
+	return versions
+}
+
+// The code the person wrote down, which no server may learn. They type it with no echo, so no device shows it.
+func (self *caseClose) plantRecoveryCode(words []string) {
+	const kind = "recovery code"
+	self.settings.Privacy.UnshownKindReasons[kind] = "the person types it from paper, and the terminal does not echo it"
+	self.Plant(self.currentCapture(), kind, strings.Join(words, " "))
+}

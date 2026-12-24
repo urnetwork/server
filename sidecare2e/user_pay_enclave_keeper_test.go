@@ -24,9 +24,13 @@ import (
 	"github.com/urnetwork/server/controller"
 )
 
+const userPayEgressBytes = 2 * 1024 * 1024
+
 // Use the enrolled owner and a new broker at each edge. Both roles run
 // on the same synthetic provider. All debits are actual ledger operations.
-func runUserPayEnclaveKeeper(t *testing.T) {
+// Once both rooms have stopped, closes gets what the buyer was credited and what each kind of work cost.
+func runUserPayEnclaveKeeper(t *testing.T,
+	closes func(ctx context.Context, world *computeLedgerStripeFixture, buyer *WorldNetwork, credited int64, kindSpent map[computemodel.ComputeChargeKind]int64)) {
 	run := readUserPayRun(t, "PAY-3", 1)
 	processor := sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Second))
 	childOutput, ranChild := runComputeLedgerStripeWithClock(t, nil, newComputeLedgerWorld, processor, func(ctx context.Context, world *computeLedgerStripeFixture) {
@@ -72,6 +76,7 @@ func runUserPayEnclaveKeeper(t *testing.T) {
 		// The month costs 4.32 credits. The unreserved room and
 		// the reserved indexer enter the same full ten-minute slot.
 		const hourly = int64(6_000_000)
+		egress := int64(0)
 		grid := world.settings.EnclaveInterval
 		world.clock.AdvanceTo(world.clock.Now().Truncate(grid).Add(grid))
 		rooms := newPayEnclaves(world.computeLedgerWorld, device, hourly)
@@ -113,6 +118,7 @@ func runUserPayEnclaveKeeper(t *testing.T) {
 			before := wallet()
 			const low = 3 * computeLedgerCredit
 			rooms.spendTo(ctx, before.BalanceNanoUsd, low)
+			egress += before.BalanceNanoUsd - low
 			if wallet().BalanceNanoUsd != low {
 				t.Fatal("settled spend missed the threshold")
 			}
@@ -173,7 +179,9 @@ func runUserPayEnclaveKeeper(t *testing.T) {
 		}
 		rooms.replaceBroker(ctx)
 		review(sidecar.ComputeAccountStateLow)
-		rooms.spendTo(ctx, wallet().BalanceNanoUsd, -1)
+		last := wallet().BalanceNanoUsd
+		rooms.spendTo(ctx, last, -1)
+		egress += last + 1
 		review(sidecar.ComputeAccountStateGrace)
 		notice := client.LowNotice()
 		if notice == nil || notice.State != sidecar.ComputeAccountStateGrace || notice.IndexerDaysLeft == nil || *notice.IndexerDaysLeft < 30 ||
@@ -250,6 +258,30 @@ func runUserPayEnclaveKeeper(t *testing.T) {
 		if wallet().BalanceNanoUsd != before-paid {
 			t.Fatal("paid inference failed after recovery")
 		}
+
+		// Both rooms stop at the end of a slot, and each machine cost its rate for as long as it ran.
+		world.clock.AdvanceTo(world.clock.Now().Truncate(grid).Add(grid))
+		for _, room := range []*computeservice.EnclaveRecord{indexer, restarted} {
+			if ended, err := rooms.rooms.Stop(ctx, room.Ref); err != nil || ended == nil || !ended.VmGone || ended.State != protocol.EnclaveState_ENCLAVE_STATE_STOPPED {
+				t.Fatalf("stop the room: %+v, %v", ended, err)
+			}
+		}
+		rooms.meter(ctx)
+		rooms.meter(ctx)
+		world.book(ctx, network, 2)
+		world.book(ctx, network, 0)
+		var ran time.Duration
+		for _, room := range []*computeservice.EnclaveRecord{indexer, running, restarted} {
+			window, err := rooms.store.ReadRunWindow(ctx, room.Ref)
+			if err != nil || window == nil || window.RunningFrom.IsZero() || window.RunningUntil.IsZero() {
+				t.Fatalf("the machine's committed window: %+v, %v", window, err)
+			}
+			ran += window.RunningUntil.Sub(window.RunningFrom)
+		}
+		closes(ctx, world, buyer, (10+25)*computeLedgerCredit+3*pay3Block, map[computemodel.ComputeChargeKind]int64{
+			computemodel.ComputeChargeKindEnclaveHostEgress: egress, computemodel.ComputeChargeKindInference: paid,
+			computemodel.ComputeChargeKindEnclaveRun: hourly * int64(ran) / int64(time.Hour),
+		})
 	})
 	run.qualify(t, childOutput, ranChild)
 }
