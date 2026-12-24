@@ -1114,7 +1114,11 @@ func (self *userPlanWorld) checkSecrets(t testing.TB, tokens [][]byte, extras ..
 			// salt and body for them alone (RECORD.md 4.2 and 6.4's CopyBody), as the case read it from the person's vault
 			copied := finding.Needle == "record_entry_salt" && finding.Form == "raw" && finding.Class == sidecartest.PrivacyClassLog &&
 				finding.Source == fmt.Sprintf("%s%d", userPlanRecordSource, sidecar.RecordKindCopy)
-			if !salt && !spool && !copied && !userRecordApprovalMxFleetKey(finding) {
+			// the words of the case's own chats, planted for its close: the person's own record keeps them, and the
+			// company that answers is sent them
+			said := (finding.Needle == userModelAsked || finding.Needle == userModelTold) && finding.Class == sidecartest.PrivacyClassLog &&
+				(finding.Source == userPlanContextSource || strings.HasPrefix(finding.Source, userPlanRecordSource))
+			if !salt && !spool && !copied && !said && !userRecordApprovalMxFleetKey(finding) {
 				t.Errorf("a plan credential or secret is where it may not be: %s", finding)
 			}
 		}
