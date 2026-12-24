@@ -403,7 +403,7 @@ func TestE2eUserSite2(t *testing.T) {
 }
 
 // The policy the fixture's engine page is held to in a real browser.
-func TestE2eUserSite2EnginePolicy(t *testing.T) {
+func TestE2eSite2EnginePolicy(t *testing.T) {
 	checkSiteEnginePolicy(t)
 }
 
@@ -501,7 +501,7 @@ func checkSiteEnginePolicy(t *testing.T) {
 
 // Two tabs on one network relay to one engine. A different network waits
 // until the owning frame has terminated its Worker and released the lock.
-func TestE2eUserSite2SharesEngineAcrossTabs(t *testing.T) {
+func TestE2eSite2SharesEngineAcrossTabs(t *testing.T) {
 	checkSiteEngineSharing(t)
 }
 
@@ -544,7 +544,7 @@ func checkSiteEngineSharing(t *testing.T) {
 
 // Deleting the model's actual OPFS bucket leaves a reload able to read the
 // page Worker's default-bucket state from IndexedDB.
-func TestE2eUserSite2ModelEvictionKeepsPageWorkerState(t *testing.T) {
+func TestE2eSite2ModelEvictionKeepsPageWorkerState(t *testing.T) {
 	checkSiteModelEviction(t)
 }
 
@@ -577,7 +577,7 @@ func checkSiteModelEviction(t *testing.T) {
 
 // A lost-device reply from the fake engine restarts the dedicated Worker.
 // The retried turn uses its replacement and leaves the page state readable.
-func TestE2eUserSite2RestartsEngineAfterGpuLoss(t *testing.T) {
+func TestE2eSite2RestartsEngineAfterGpuLoss(t *testing.T) {
 	checkSiteEngineRecovery(t)
 }
 

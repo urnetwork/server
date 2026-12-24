@@ -28,7 +28,7 @@ const (
 
 // Two devices of one member exercise the verified disclosures through the
 // stock SDK control methods, the Harness terminal and the inference router.
-func TestE2eUserSafe2ModelAndListenerDisclosures(t *testing.T) {
+func TestE2eSafe2ModelAndListenerDisclosures(t *testing.T) {
 	requireUserSdkFixture(t)
 	notice := readSafetyListenerDisclosureFixture(t)
 	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
@@ -38,7 +38,7 @@ func TestE2eUserSafe2ModelAndListenerDisclosures(t *testing.T) {
 
 // The app and terminal show the same localized text for a custom connection.
 // The terminal's confirmation reaches the other device through the member vault.
-func TestE2eUserSafe2CustomConnectorDisclosure(t *testing.T) {
+func TestE2eSafe2CustomConnectorDisclosure(t *testing.T) {
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
 	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {

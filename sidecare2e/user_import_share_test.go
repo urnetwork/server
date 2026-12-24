@@ -72,7 +72,7 @@ func (self *userImportShareHost) EnclaveOffer(ctx context.Context, size string) 
 // import's name and that line to anyone with the link, and no more, a credential she typed there gone from it; the file is
 // a signed-in receiver's, holds the reference alone, without her line, and reviews to the values Dana chose. The import is
 // stored by the owner's own writer, since no desktop can Get one yet. A featured one is never shared (QD-2209).
-func TestE2eUserImp3Share(t *testing.T) {
+func TestE2eImp3Share(t *testing.T) {
 	pack, err := computetest.NewFakePack(computetest.FakePackDocs, &computetest.FakePackArgs{Markers: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
