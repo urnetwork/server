@@ -659,18 +659,27 @@ func timeUserFile2(t testing.TB, reach *userFileReach, settings *userFileSetting
 		func(int) string { return "rprt" },
 		func(index int) string { return fmt.Sprintf("etry%d", index) },
 	}
-	took := []time.Duration{}
+	took, words := []time.Duration{}, map[time.Duration]string{}
+	var before, after debug.GCStats
+	begun := time.Now()
 	for index := range settings.FindCount + len(queries) {
-		request := map[string]any{"query": queries[index%len(queries)](index)}
+		query := queries[index%len(queries)](index)
+		debug.ReadGCStats(&before)
 		started := time.Now()
-		findUserFiles(t, reach.desk.app, request)
-		if len(queries) <= index {
-			took = append(took, time.Since(started))
+		found := findUserFiles(t, reach.desk.app, map[string]any{"query": query})
+		if one := time.Since(started); len(queries) <= index {
+			debug.ReadGCStats(&after)
+			took = append(took, one)
+			words[one] = fmt.Sprintf("%v for %q, the %dth, after %v, %d matches, %d collections ended meanwhile", one, query, index, started.Sub(begun).Round(time.Millisecond),
+				len(found.Files)+found.Remaining, after.NumGC-before.NumGC)
 		}
 	}
 	slices.Sort(took)
 	p50, p99 := took[len(took)/2], took[len(took)*99/100]
 	t.Logf("FILE-2: %d finds over %d names on %d processors: p50 %v, p99 %v, slowest %v", len(took), settings.PathCount, runtime.GOMAXPROCS(0), p50, p99, took[len(took)-1])
+	for _, one := range took[max(0, len(took)-6):] {
+		t.Logf("FILE-2: among the slowest finds: %s", words[one])
+	}
 	if userFileOptimized() && (p50Limit < p50 || p99Limit < p99) {
 		t.Errorf("the finds took %v at p50 and %v at p99, want %v and %v", p50, p99, p50Limit, p99Limit)
 	}

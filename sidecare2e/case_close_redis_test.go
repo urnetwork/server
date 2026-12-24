@@ -45,6 +45,8 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	covered("api-13", "the connected_sidecar sorted set", `\{sq_`+caseRedisId+`\}connected_sidecar`)
 	covered("api-13", "the verified flag", `\{sq_`+caseRedisId+`\}verified`)
 	covered("api-13", "{sq_<network_id>} (rates", `\{sq_`+caseRedisId+`\}(rate:|rate_debit:).+`)
+	// an erasure at the storage limit uploads its closures within a day's allowance and a turn of the network's pacing
+	covered("api-13", "each erasing sidecar's closure bytes for the day", `\{sq_`+caseRedisId+`\}closure_(bytes_day|pace|turns)`)
 	covered("api-13", "{escrow_<balance_id>}approx_floor", `\{escrow_`+caseRedisId+`\}approx_floor`)
 	covered("api-13", "escrow's per-balance Redis reservations (existing)",
 		`\{escrow_`+caseRedisId+`\}(approx_reserved|approx_contracts|approx_expiry|approx_recovery_v2|approx_pending_v3|net|net_revision)`)
