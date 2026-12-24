@@ -19,10 +19,14 @@ package model
 // the team has no IdP or no verified domain, and until the caller itself has
 // signed in through the IdP its domains route to. The first Owner of a team
 // converted in place (owner decision 854) signs in to that team with its own
-// account, so with no identity linked at the IdP the rule would shut out the one
-// person who can end it, for good once its sessions end. While the rule stands
-// the team's last verified domain is not removed, and Owners and Admins hear on
-// the first day its record is missing.
+// account, and an unlinked identity links only from a sign-in of its person's
+// own, so with none linked there the rule would shut that person out for good
+// once its sessions end: whoever calls, requiring is refused until that person
+// has signed in through the IdP too. Anybody else has a network of its own to
+// link from. While the rule stands the team's last verified domain is not
+// removed, Owners and Admins hear on the first day its record is missing, and
+// the one Owner who has signed in through the IdP is kept
+// (LastNetworkOwnerInTx, GetLastOwnerTeam).
 //
 // An IdP sign-in bounds a membership by its reauth_deadline, which only the next
 // one moves. An Owner past it signs in with nothing else either, so the deadline
@@ -57,6 +61,7 @@ const (
 	networkSsoRequiredNoIdpMessage    = "Connect the team's IdP before you require it."
 	networkSsoRequiredNoDomainMessage = "Verify a domain of the team before you require its IdP: people reach the IdP through it."
 	networkSsoRequiredUnlinkedMessage = "Sign in to this team through its IdP once before you require it."
+	networkSsoRequiredFounderMessage  = "The person whose account became this team must sign in through its IdP once before you require it: they have no other way in."
 )
 
 func init() {
@@ -170,7 +175,7 @@ func setNetworkSsoRequiredInTx(clientSession *session.ClientSession, tx server.P
 		return &NetworkSsoRequiredResult{SsoRequired: held}
 	}
 	if required {
-		connected, routed, linked := false, false, false
+		connected, routed, linked, founderUnlinked := false, false, false, false
 		server.Raise(tx.QueryRow(
 			ctx,
 			`
@@ -180,11 +185,15 @@ func setNetworkSsoRequiredInTx(clientSession *session.ClientSession, tx server.P
 					EXISTS (
 						SELECT 1 FROM network_member
 						WHERE network_id = $1 AND user_id = $2 AND `+networkMemberSsoLinkedSql+`
+					),
+					EXISTS (
+						SELECT 1 FROM network_member
+						WHERE network_id = $1 AND member_id = user_id AND NOT pending AND NOT `+networkMemberSsoLinkedSql+`
 					)
 			`,
 			networkId,
 			clientSession.ByJwt.UserId,
-		).Scan(&connected, &routed, &linked))
+		).Scan(&connected, &routed, &linked, &founderUnlinked))
 		refusal := ""
 		switch {
 		case !connected:
@@ -193,6 +202,8 @@ func setNetworkSsoRequiredInTx(clientSession *session.ClientSession, tx server.P
 			refusal = networkSsoRequiredNoDomainMessage
 		case !linked:
 			refusal = networkSsoRequiredUnlinkedMessage
+		case founderUnlinked:
+			refusal = networkSsoRequiredFounderMessage
 		}
 		if refusal != "" {
 			return &NetworkSsoRequiredResult{Error: &NetworkSsoRequiredError{Message: refusal}}

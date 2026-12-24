@@ -205,6 +205,35 @@ func TestSsoRequiredIsTheOwnersAlone(t *testing.T) {
 	})
 }
 
+// The person whose network became the team has no other account to link from: another Owner, linked at the IdP, cannot
+// require it while that person has never signed in through it, and can once they have.
+func TestSsoRequiredWaitsForThePersonTheTeamWasMadeFrom(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		_, restore := Testing_InMemoryNetworkNameSearch(ctx)
+		defer restore()
+		network := newTestConvertNetwork(t, ctx, "convert-sso-founder")
+		network.convert(t, ctx, testNetworkTeams(server.NowUtc))
+		ownerSession := newTestTeamMemberSession(t, ctx, network.networkId, NetworkMemberRoleOwner, false)
+		// another Owner with an account of its own holds nothing up
+		newTestTeamMemberSession(t, ctx, network.networkId, NetworkMemberRoleOwner, false)
+		idpId := testSsoRequiredIdp(ctx, network.networkId)
+		testSsoRequiredDomain(ctx, network.networkId, "team.example", server.NowUtc())
+		testSsoRequiredLink(ctx, idpId, ownerSession.ByJwt.UserId)
+
+		teams := testScimTokenTeams()
+		result, err := teams.setSsoRequired(&NetworkSsoRequiredArgs{Required: true}, ownerSession)
+		if err != nil || result.Error == nil || result.Error.Message != networkSsoRequiredFounderMessage || testSsoRequiredColumn(ctx, network.networkId) {
+			t.Fatalf("requiring the IdP before the first Owner reached it: %v %+v", err, result)
+		}
+		testSsoRequiredLink(ctx, idpId, network.userId)
+		result, err = teams.setSsoRequired(&NetworkSsoRequiredArgs{Required: true}, ownerSession)
+		if err != nil || result.Error != nil || !result.Changed || !testSsoRequiredColumn(ctx, network.networkId) {
+			t.Fatalf("requiring the IdP: %v %+v", err, result)
+		}
+	})
+}
+
 // While the rule stands the team's last verified domain is not removed, since nobody could reach the IdP without it;
 // one of two is, and an unverified one does not count. Once the rule is stopped the last one goes too.
 func TestSsoRequiredKeepsTheLastVerifiedDomain(t *testing.T) {
