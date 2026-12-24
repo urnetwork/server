@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -25,24 +26,28 @@ import (
 // POST /network/team-checkout: a team network buys the team tier (QUOTA-M6-02; DESIGN.md 20.5's
 // Becoming Team, 20.9's Post-paid and its anchor row; R-QUOTA-1, R-QUOTA-6, D-QUOTA-8).
 //
-// One Stripe subscription per Team network, with one item per price:
+// One Stripe subscription per Team network, bought by the month or by the year (owner decisions 911,
+// 922, 930), with one item per price:
 //
-//	base              flat, a month, team.price_usd.base, which covers included_seats
-//	seats             metered on team_seats (last), graduated: nothing up to included_seats, then
-//	                  team.price_usd.seat a seat
-//	transfer overage  metered (sum), a GiB at overage_usd.transfer_tib / 1024; no item while
-//	                  pro.yml holds no price, so that overage is withheld (D-QUOTA-2)
-//	storage overage   metered (sum), a GiB-day at 12/365 of overage_usd.storage_gib_month; no item
-//	                  until the owner prices it (owner decision 122)
+//	seats             the first price: team.included_seats seats together, once. No item in a Team
+//	                  whose first seats a store bills: Stripe then sells it further seats alone
+//	seat              each further seat, its quantity the seats bought past those
+//	transfer overage  metered (sum), a GiB at overage_usd.transfer_tib / 1024, by the month alone:
+//	                  a Team paid by the year stops at its pool. No item while pro.yml holds no
+//	                  price, so that overage is withheld (D-QUOTA-2)
+//
+// Storage is drawn from compute credits, and seats are never metered: they are bought up front and
+// kept until removed (team_seats_controller.go).
 //
 // Stripe holds only the price ids, in config/<env>/stripe.yml's team_prices, never vault; the
 // amounts are pro.yml's, and checkout reads each price back from Stripe and refuses one whose
 // amount differs. An env with no team_prices refuses checkout and boots.
 //
-// The session expires an hour after it is made and anchors the billing cycle at the first
-// 00:00:00 UTC after that (the pinned SDK's Checkout takes a timestamp, not
+// The session expires an hour after it is made. By the month it anchors the billing cycle at the
+// first 00:00:00 UTC after that (the pinned SDK's Checkout takes a timestamp, not
 // billing_cycle_anchor_config), so every period after the first starts at 00:00:00 UTC and no UTC
-// day spans two periods. The first period runs from the payment to the anchor. The subscription
+// day, which is what the meter counts, spans two periods. The first period runs from the payment to
+// the anchor. A year has no meter, so it starts with its payment. The subscription
 // carries the network and the team mark in its metadata: a renewal invoice names no checkout
 // session, so without the network a renewal resolves to no network, and without the mark the
 // invoice would be credited as Pro's (team_stripe_events.go).
@@ -59,21 +64,53 @@ import (
 // (stripeMetadataTeamProCredit), and the Team's first paid invoice ends it, Stripe crediting the
 // period it has left to the customer's balance, which the Team's next invoice takes
 // (stripeCreditTeamProSubscription), so an abandoned checkout leaves Pro as it was and the credit
-// lands once, with the one cancellation. A Pro bought in another market keeps Pro's refusal until
-// that market's credit is built.
+// lands once, with the one cancellation. A Pro bought in a store, or paid once by crypto, is
+// credited by team_pro_credit.go; one that Gamma renews from its deposit keeps Pro's refusal, which
+// says how to turn that off.
 
 // The price ids of the Team subscription's items, config/<env>/stripe.yml's team_prices:
 //
 //	team_prices:
-//	  base: price_...
-//	  seats: price_...
+//	  seats_month: price_...        # the first seats together
+//	  seats_year: price_...
+//	  seat_month: price_...         # each further seat
+//	  seat_year: price_...
 //	  transfer_overage: price_...
-//	  storage_overage: price_...    # once team.overage_usd.storage_gib_month is priced
+//	  base: price_...               # only where Teams were sold before the seats
+//	  seats: price_...
 type StripeTeamPrices struct {
-	Base            string `yaml:"base"`
-	Seats           string `yaml:"seats"`
+	SeatsMonth      string `yaml:"seats_month"`
+	SeatsYear       string `yaml:"seats_year"`
+	SeatMonth       string `yaml:"seat_month"`
+	SeatYear        string `yaml:"seat_year"`
 	TransferOverage string `yaml:"transfer_overage"`
-	StorageOverage  string `yaml:"storage_overage"`
+	// what a Team was sold with before its seats were bought up front: read on its invoices,
+	// never sold again
+	Base           string `yaml:"base"`
+	Seats          string `yaml:"seats"`
+	StorageOverage string `yaml:"storage_overage"`
+}
+
+// Whether priceId is a Team's first price: the one whose line dates the period an invoice buys,
+// unless Stripe bills further seats alone.
+func (self *StripeTeamPrices) base(priceId string) bool {
+	return priceId != "" && (priceId == self.SeatsMonth || priceId == self.SeatsYear || priceId == self.Base)
+}
+
+// Whether priceId is a further seat's.
+func (self *StripeTeamPrices) seat(priceId string) bool {
+	return priceId != "" && (priceId == self.SeatMonth || priceId == self.SeatYear)
+}
+
+// Whether priceId bills by the year.
+func (self *StripeTeamPrices) year(priceId string) bool {
+	return priceId != "" && (priceId == self.SeatsYear || priceId == self.SeatYear)
+}
+
+// Whether priceId is any Team price.
+func (self *StripeTeamPrices) any(priceId string) bool {
+	return self.base(priceId) || self.seat(priceId) ||
+		priceId != "" && (priceId == self.TransferOverage || priceId == self.Seats || priceId == self.StorageOverage)
 }
 
 // Optional, as stripeSubscriptionPrices is: an env with no config stripe.yml, or one with no
@@ -104,10 +141,9 @@ func stripeTeamMarked(metadata map[string]string) bool {
 type stripeTeamItem string
 
 const (
-	stripeTeamItemBase            stripeTeamItem = "base"
 	stripeTeamItemSeats           stripeTeamItem = "seats"
+	stripeTeamItemSeat            stripeTeamItem = "seat"
 	stripeTeamItemTransferOverage stripeTeamItem = "transfer_overage"
-	stripeTeamItemStorageOverage  stripeTeamItem = "storage_overage"
 )
 
 // Tunables of Team checkout.
@@ -131,7 +167,22 @@ func DefaultTeamCheckoutSettings() *TeamCheckoutSettings {
 var teamCheckoutSettingsFunc = DefaultTeamCheckoutSettings
 var teamCheckoutNow = server.NowUtc
 
+// The terms a Team is sold for.
+const (
+	TeamTermMonth = "month"
+	TeamTermYear  = "year"
+)
+
+// What an open checkout sells, in the session's metadata, so one for other terms is replaced.
+const stripeMetadataTeamTerm = "team_term"
+const stripeMetadataTeamSeats = "team_seats"
+
 type TeamCheckoutArgs struct {
+	// TeamTermMonth (default) or TeamTermYear
+	Term string `json:"term,omitempty"`
+	// the seats the team is to have in all, those a store bills among them; none reads as the
+	// first price's, or one more than the store's
+	Seats int64 `json:"seats,omitempty"`
 	// "hosted" (default) or "embedded", as POST /stripe/create-checkout-session takes them
 	UiMode string `json:"ui_mode,omitempty"`
 	// "never" keeps an embedded checkout inline
@@ -142,12 +193,19 @@ type TeamCheckoutArgs struct {
 const (
 	// the network is not one POST /network/team-create made
 	TeamCheckoutErrorCodeNotTeam = "not_team"
+	// fewer seats than the first price has, or than the members who take one: min_seats says how
+	// many it takes
+	TeamCheckoutErrorCodeSeatsTooFew = "seats_too_few"
+	// more seats than one team can buy itself
+	TeamCheckoutErrorCodeSeatsTooMany = "seats_too_many"
 )
 
 type TeamCheckoutError struct {
 	// TeamCheckoutErrorCodeNotTeam or a PurchaseErrorCode*
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// the least seats the team can buy, with TeamCheckoutErrorCodeSeatsTooFew
+	MinSeats int64 `json:"min_seats,omitempty"`
 }
 
 type TeamCheckoutResult struct {
@@ -182,27 +240,53 @@ func teamCheckoutAnchorTime(expireTime time.Time) time.Time {
 	return time.Date(expireTime.Year(), expireTime.Month(), expireTime.Day()+1, 0, 0, 0, 0, time.UTC)
 }
 
-// A Team subscription's item: its price id and what pro.yml says the price is.
+// A Team subscription's item: its price id, and its quantity, 0 for a metered one, whose meter
+// gives it.
 type stripeTeamCheckoutItem struct {
-	item    stripeTeamItem
-	priceId string
+	item     stripeTeamItem
+	priceId  string
+	quantity int64
+}
+
+// What a checkout sells: the term, and the seats of each price.
+type stripeTeamOffer struct {
+	year bool
+	// the first price's seats, sold once, unless a store bills them
+	base bool
+	// the further seats
+	seatCount int64
+}
+
+func (self *stripeTeamOffer) term() string {
+	if self.year {
+		return TeamTermYear
+	}
+	return TeamTermMonth
 }
 
 // The items a Team subscription is sold with now, or false when pro.yml or stripe.yml cannot
-// sell one: no base or seat price, or a priced item with no price id. An overage pro.yml does not
-// price has no item, so it is withheld, never sold at $0.
-func stripeTeamCheckoutItems(prices StripeTeamPrices, config *model.ProTeamConfig) ([]*stripeTeamCheckoutItem, bool) {
-	if config.PriceBaseUsd <= 0 || config.PriceSeatUsd <= 0 {
+// sell one: a price either has not, or a priced overage with no price id. An overage pro.yml does
+// not price has no item, so it is withheld, never sold at $0.
+func stripeTeamCheckoutItems(prices StripeTeamPrices, config *model.ProTeamConfig, offer *stripeTeamOffer) ([]*stripeTeamCheckoutItem, bool) {
+	if config.IncludedSeats <= 0 || !offer.base && offer.seatCount <= 0 || offer.seatCount < 0 {
 		return nil, false
 	}
-	if prices.Base == "" || prices.Seats == "" {
+	seatsUsd, seatUsd, seatsPriceId, seatPriceId := config.PriceBaseUsd, config.PriceSeatUsd, prices.SeatsMonth, prices.SeatMonth
+	if offer.year {
+		seatsUsd, seatUsd, seatsPriceId, seatPriceId = config.PriceBaseYearUsd, config.PriceSeatYearUsd, prices.SeatsYear, prices.SeatYear
+	}
+	// both prices, whatever this checkout holds: a team that starts must be able to grow
+	if seatsUsd <= 0 || seatUsd <= 0 || seatsPriceId == "" || seatPriceId == "" {
 		return nil, false
 	}
-	items := []*stripeTeamCheckoutItem{
-		{item: stripeTeamItemBase, priceId: prices.Base},
-		{item: stripeTeamItemSeats, priceId: prices.Seats},
+	items := []*stripeTeamCheckoutItem{}
+	if offer.base {
+		items = append(items, &stripeTeamCheckoutItem{item: stripeTeamItemSeats, priceId: seatsPriceId, quantity: 1})
 	}
-	if _, ok := config.OverageTransferTibUsd(); ok {
+	if 0 < offer.seatCount {
+		items = append(items, &stripeTeamCheckoutItem{item: stripeTeamItemSeat, priceId: seatPriceId, quantity: offer.seatCount})
+	}
+	if _, ok := config.OverageTransferTibUsd(); ok && !offer.year {
 		if prices.TransferOverage == "" {
 			return nil, false
 		}
@@ -218,9 +302,9 @@ func stripeTeamAmountEqual(stripeCents float64, configCents float64) bool {
 	return math.Abs(stripeCents-configCents) <= 1e-11+1e-9*math.Abs(configCents)
 }
 
-// Why the Stripe price is not the item pro.yml sells, or "" when it is: a live monthly USD
+// Why the Stripe price is not the item pro.yml sells for the term, or "" when it is: a live USD
 // price of the item's shape at pro.yml's amount.
-func stripeTeamPriceMismatch(item stripeTeamItem, price *stripe.Price, config *model.ProTeamConfig) string {
+func stripeTeamPriceMismatch(item stripeTeamItem, price *stripe.Price, config *model.ProTeamConfig, year bool) string {
 	if price == nil {
 		return "no price"
 	}
@@ -230,8 +314,12 @@ func stripeTeamPriceMismatch(item stripeTeamItem, price *stripe.Price, config *m
 	if price.Currency != stripe.CurrencyUSD {
 		return fmt.Sprintf("the currency is %s", price.Currency)
 	}
-	if price.Recurring == nil || price.Recurring.Interval != stripe.PriceRecurringIntervalMonth || price.Recurring.IntervalCount != 1 {
-		return "the price does not recur monthly"
+	interval := stripe.PriceRecurringIntervalMonth
+	if year {
+		interval = stripe.PriceRecurringIntervalYear
+	}
+	if price.Recurring == nil || price.Recurring.Interval != interval || price.Recurring.IntervalCount != 1 {
+		return fmt.Sprintf("the price does not recur once a %s", interval)
 	}
 	if price.TransformQuantity != nil {
 		return "the price transforms its quantity"
@@ -247,41 +335,20 @@ func stripeTeamPriceMismatch(item stripeTeamItem, price *stripe.Price, config *m
 		return ""
 	}
 	switch item {
-	case stripeTeamItemBase:
+	case stripeTeamItemSeats, stripeTeamItemSeat:
 		if metered {
-			return "the base price is metered"
+			return "the price is metered: seats are bought up front"
 		}
-		return perUnit(config.PriceBaseUsd * 100)
-	case stripeTeamItemSeats:
-		if !metered || price.Recurring.Meter == "" {
-			return "the seat price is not metered"
+		usd := config.PriceBaseUsd
+		switch {
+		case item == stripeTeamItemSeats && year:
+			usd = config.PriceBaseYearUsd
+		case item == stripeTeamItemSeat && year:
+			usd = config.PriceSeatYearUsd
+		case item == stripeTeamItemSeat:
+			usd = config.PriceSeatUsd
 		}
-		seatCents := config.PriceSeatUsd * 100
-		if config.IncludedSeats <= 0 {
-			return perUnit(seatCents)
-		}
-		if price.BillingScheme != stripe.PriceBillingSchemeTiered || price.TiersMode != stripe.PriceTiersModeGraduated {
-			return "the seat price is not graduated"
-		}
-		if len(price.Tiers) != 2 || price.Tiers[0] == nil || price.Tiers[1] == nil {
-			return "the seat price does not have two tiers"
-		}
-		included := price.Tiers[0]
-		above := price.Tiers[1]
-		if included.UpTo != config.IncludedSeats {
-			return fmt.Sprintf("the first tier ends at %d seats, pro.yml includes %d", included.UpTo, config.IncludedSeats)
-		}
-		if included.UnitAmountDecimal != 0 || included.FlatAmountDecimal != 0 || included.UnitAmount != 0 || included.FlatAmount != 0 {
-			return "the included seats are not free"
-		}
-		// the last tier has no end, which reads zero
-		if above.UpTo != 0 || above.FlatAmountDecimal != 0 || above.FlatAmount != 0 {
-			return "the second tier is not open-ended per seat"
-		}
-		if !stripeTeamAmountEqual(above.UnitAmountDecimal, seatCents) {
-			return fmt.Sprintf("a seat is %v cents, pro.yml's is %v", above.UnitAmountDecimal, seatCents)
-		}
-		return ""
+		return perUnit(usd * 100)
 	case stripeTeamItemTransferOverage:
 		priceUsd, ok := config.OverageTransferTibUsd()
 		if !ok {
@@ -292,23 +359,13 @@ func stripeTeamPriceMismatch(item stripeTeamItem, price *stripe.Price, config *m
 		}
 		// a GiB, the meter's unit
 		return perUnit(priceUsd * 100 * float64(model.Gib) / float64(model.Tib))
-	case stripeTeamItemStorageOverage:
-		priceUsd, ok := config.OverageStorageGibMonthUsd()
-		if !ok {
-			return "pro.yml does not price storage overage"
-		}
-		if !metered || price.Recurring.Meter == "" {
-			return "the storage overage price is not metered"
-		}
-		// a GiB-day, at 12/365 of the GiB-month, to Stripe's 12 decimal places
-		return perUnit(math.Round(priceUsd*100*12/365*1e12) / 1e12)
 	}
 	return "an unknown item"
 }
 
 // Reads each item's price from Stripe and returns why the first that differs from pro.yml does,
 // "" when none does. An error means Stripe could not be read.
-func stripeTeamVerifyPrices(ctx context.Context, key string, items []*stripeTeamCheckoutItem, config *model.ProTeamConfig) (string, error) {
+func stripeTeamVerifyPrices(ctx context.Context, key string, items []*stripeTeamCheckoutItem, config *model.ProTeamConfig, year bool) (string, error) {
 	client := stripeprice.Client{B: stripe.GetBackend(stripe.APIBackend), Key: key}
 	for _, item := range items {
 		params := &stripe.PriceParams{}
@@ -318,7 +375,7 @@ func stripeTeamVerifyPrices(ctx context.Context, key string, items []*stripeTeam
 		if err != nil {
 			return "", fmt.Errorf("price %s: %w", item.priceId, err)
 		}
-		if mismatch := stripeTeamPriceMismatch(item.item, price, config); mismatch != "" {
+		if mismatch := stripeTeamPriceMismatch(item.item, price, config, year); mismatch != "" {
 			return fmt.Sprintf("%s price %s: %s", item.item, item.priceId, mismatch), nil
 		}
 	}
@@ -381,7 +438,11 @@ func TeamCheckout(
 	}
 
 	config := &model.Pro().Team
-	items, ok := stripeTeamCheckoutItems(stripeTeamPrices(), config)
+	offer, offerRefusal := teamCheckoutOffer(clientSession.Ctx, networkId, args, config)
+	if offerRefusal != nil {
+		return &TeamCheckoutResult{Error: offerRefusal}, nil
+	}
+	items, ok := stripeTeamCheckoutItems(stripeTeamPrices(), config, offer)
 	if !ok {
 		glog.Errorf("[stripe][team]no team prices configured\n")
 		return teamCheckoutRefusal(PurchaseErrorCodePlanUnavailable, teamCheckoutNotConfiguredMessage)
@@ -423,7 +484,7 @@ func TeamCheckout(
 		return teamCheckoutRefusal(PurchaseErrorCodeAlreadySubscribed, teamCheckoutAlreadySubscribedMessage)
 	}
 
-	mismatch, err := stripeTeamVerifyPrices(stripeCtx, key, items, config)
+	mismatch, err := stripeTeamVerifyPrices(stripeCtx, key, items, config, offer.year)
 	if err != nil {
 		glog.Errorf("[stripe][team]checkout: could not read the team prices: %s\n", err)
 		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again.")
@@ -460,6 +521,14 @@ func TeamCheckout(
 	if err != nil {
 		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
 	}
+	if current != nil && stripeTeamSessionOtherOffer(current, offer) {
+		// the person changed the term or the seats: the page they left open sells nothing any more
+		expired, err := stripeExpireTeamCheckout(stripeCtx, checkouts, current.ID)
+		if err != nil || !expired {
+			return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
+		}
+		current, previousId = nil, current.ID
+	}
 	if current != nil {
 		return teamCheckoutFromSession(stripeCtx, checkouts, current, uiMode, redirectNever)
 	}
@@ -472,6 +541,13 @@ func TeamCheckout(
 		pending, _, err := stripeNetworkCheckoutSessions(stripeCtx, checkouts, recent, networkId)
 		if err != nil {
 			return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
+		}
+		if pending != nil && stripeTeamSessionOtherOffer(pending, offer) {
+			// the next request finds it closed, as its customer's own, or finds none
+			if _, err := stripeExpireTeamCheckout(stripeCtx, checkouts, pending.ID); err != nil {
+				return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
+			}
+			return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again.")
 		}
 		if pending != nil {
 			return teamCheckoutFromSession(stripeCtx, checkouts, pending, uiMode, redirectNever)
@@ -502,7 +578,11 @@ func TeamCheckout(
 	params.Mode = stripe.String(string(stripe.CheckoutSessionModeSubscription))
 	params.ExpiresAt = stripe.Int64(expireTime.Unix())
 	params.Customer = stripe.String(customerId)
-	params.Metadata = map[string]string{stripeMetadataTeam: stripeTeamMark}
+	params.Metadata = map[string]string{
+		stripeMetadataTeam:      stripeTeamMark,
+		stripeMetadataTeamTerm:  offer.term(),
+		stripeMetadataTeamSeats: offer.seats(),
+	}
 	// One successor to each terminal session, across processes and time boundaries. A
 	// late or ambiguous response cannot open a second payable checkout.
 	params.SetIdempotencyKey("team-checkout/" + networkId.String() + "/" + previousId)
@@ -510,9 +590,8 @@ func TeamCheckout(
 		lineItem := &stripe.CheckoutSessionLineItemParams{
 			Price: stripe.String(item.priceId),
 		}
-		if item.item == stripeTeamItemBase {
-			// a metered item takes no quantity: its meter gives it
-			lineItem.Quantity = stripe.Int64(1)
+		if 0 < item.quantity {
+			lineItem.Quantity = stripe.Int64(item.quantity)
 		}
 		params.LineItems = append(params.LineItems, lineItem)
 	}
@@ -521,11 +600,13 @@ func TeamCheckout(
 		BillingMode: &stripe.CheckoutSessionSubscriptionDataBillingModeParams{
 			Type: stripeClassicBillingMode().Type,
 		},
-		BillingCycleAnchor: stripe.Int64(anchorTime.Unix()),
 		Metadata: map[string]string{
 			stripeMetadataNetworkId: networkId.String(),
 			stripeMetadataTeam:      stripeTeamMark,
 		},
+	}
+	if !offer.year {
+		params.SubscriptionData.BillingCycleAnchor = stripe.Int64(anchorTime.Unix())
 	}
 	if proCredit != "" {
 		params.SubscriptionData.Metadata[stripeMetadataTeamProCredit] = proCredit
@@ -534,18 +615,105 @@ func TeamCheckout(
 	checkoutSession, err := checkouts.New(params)
 	if err != nil {
 		// A concurrent request can have the same predecessor but different parameters.
-		if pending, _, lookupErr := stripeTeamCheckoutHistory(stripeCtx, checkouts, customerId, networkId); lookupErr == nil && pending != nil {
+		if pending, _, lookupErr := stripeTeamCheckoutHistory(stripeCtx, checkouts, customerId, networkId); lookupErr == nil && pending != nil && !stripeTeamSessionOtherOffer(pending, offer) {
 			return teamCheckoutFromSession(stripeCtx, checkouts, pending, uiMode, redirectNever)
 		}
 		glog.Errorf("[stripe][team]could not create a checkout session for network %s: %s\n", networkId, err)
 		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again.")
 	}
 	glog.Infof(
-		"[stripe][team]checkout session %s created for network %s (%s), anchored at %s\n",
-		checkoutSession.ID, networkId, uiMode, anchorTime.Format(time.RFC3339),
+		"[stripe][team]checkout session %s created for network %s (%s), %s seats by the %s\n",
+		checkoutSession.ID, networkId, uiMode, offer.seats(), offer.term(),
 	)
 
 	return teamCheckoutFromSession(stripeCtx, checkouts, checkoutSession, uiMode, redirectNever)
+}
+
+// What a checkout asked for sells the team, or why it can't: the first price and the seats past it,
+// or further seats alone where a store bills the first (owner decision 930). The team buys at least
+// the seats its members take, so nobody who works in it loses one by the purchase.
+func teamCheckoutOffer(ctx context.Context, networkId server.Id, args *TeamCheckoutArgs, config *model.ProTeamConfig) (*stripeTeamOffer, *TeamCheckoutError) {
+	offer := &stripeTeamOffer{}
+	switch args.Term {
+	case "", TeamTermMonth:
+	case TeamTermYear:
+		offer.year = true
+	default:
+		return nil, &TeamCheckoutError{Code: PurchaseErrorCodeInvalidRequest, Message: "Unknown term."}
+	}
+	var storeSeatCount int64
+	var usedSeatCount int64
+	now := teamCheckoutNow()
+	server.Tx(ctx, func(tx server.PgTx) {
+		storeSeatCount = 0
+		for _, seat := range model.LiveTeamSeatsWithQuery(ctx, tx, networkId, now) {
+			if teamSeatStoreMarket(seat.Market) {
+				storeSeatCount += seat.SeatCount
+			}
+		}
+		seats := model.TeamSeatsInTx(ctx, tx, networkId, now)
+		usedSeatCount = seats.Used
+	}, server.TxReadCommitted)
+	offer.base = storeSeatCount == 0
+	firstSeatCount := config.IncludedSeats
+	leastSeatCount := max(firstSeatCount, usedSeatCount)
+	if !offer.base {
+		firstSeatCount = storeSeatCount
+		leastSeatCount = max(storeSeatCount+1, usedSeatCount)
+	}
+	seatCount := args.Seats
+	if seatCount == 0 {
+		seatCount = leastSeatCount
+	}
+	if seatCount < leastSeatCount {
+		return nil, &TeamCheckoutError{
+			Code:     TeamCheckoutErrorCodeSeatsTooFew,
+			Message:  fmt.Sprintf("Your team needs at least %d seats.", leastSeatCount),
+			MinSeats: leastSeatCount,
+		}
+	}
+	if model.TeamSeatMaxCount() < seatCount {
+		return nil, &TeamCheckoutError{
+			Code:    TeamCheckoutErrorCodeSeatsTooMany,
+			Message: fmt.Sprintf("A team can buy up to %d seats here. Write to us for more.", model.TeamSeatMaxCount()),
+		}
+	}
+	offer.seatCount = seatCount - firstSeatCount
+	return offer, nil
+}
+
+// Whether a store bills the seats: the App Store or Google Play, which sell the first price alone.
+func teamSeatStoreMarket(market model.SubscriptionMarket) bool {
+	return market == model.SubscriptionMarketApple || market == model.SubscriptionMarketGoogle
+}
+
+// The seats of the offer as a session's metadata names them: "base+<further>" or "<further>".
+func (self *stripeTeamOffer) seats() string {
+	further := strconv.FormatInt(self.seatCount, 10)
+	if self.base {
+		return "base+" + further
+	}
+	return further
+}
+
+// Whether an open session of the Team's sells another term or other seats than the offer. One of
+// before the terms names neither, and sold what is sold no more.
+func stripeTeamSessionOtherOffer(checkoutSession *stripe.CheckoutSession, offer *stripeTeamOffer) bool {
+	return checkoutSession.Status == stripe.CheckoutSessionStatusOpen &&
+		stripeTeamMarked(checkoutSession.Metadata) &&
+		(checkoutSession.Metadata[stripeMetadataTeamTerm] != offer.term() || checkoutSession.Metadata[stripeMetadataTeamSeats] != offer.seats())
+}
+
+// Closes an open session, so that it can never be paid beside its successor. expired is false when
+// Stripe says it is closed otherwise, by a payment that came first.
+func stripeExpireTeamCheckout(ctx context.Context, client stripecheckout.Client, sessionId string) (expired bool, err error) {
+	params := &stripe.CheckoutSessionExpireParams{}
+	params.Context = ctx
+	checkoutSession, err := client.Expire(sessionId, params)
+	if err != nil {
+		return false, err
+	}
+	return checkoutSession.Status == stripe.CheckoutSessionStatusExpired, nil
 }
 
 // A subscription checkout remains pending until Stripe closes it. For a completed
@@ -638,14 +806,14 @@ func teamCheckoutFromSession(ctx context.Context, client stripecheckout.Client, 
 
 // The Stripe Pro subscription the network's Team checkout credits (the file header), and Pro's
 // refusal of a new purchase where the network pays for Pro some other way, as
-// stripeNewSubscriptionRefusal refuses it: a renewing Pro of any market but Stripe, Gamma's
-// renewing plan among them, refuses, and a Stripe Pro window whose subscription Stripe still bills
+// stripeNewSubscriptionRefusal refuses it: a renewing Pro of any market but Stripe and the stores,
+// Gamma's renewing plan among them, refuses, and a Stripe Pro window whose subscription Stripe still bills
 // is credited, its subscription's id answered. err is Stripe's failure to say.
 func stripeTeamProCredit(ctx context.Context, clientSession *session.ClientSession) (proCredit string, refusal string, err error) {
 	networkId := clientSession.ByJwt.NetworkId
 	markets := model.GetActiveSubscriptionRenewalMarkets(ctx, networkId, model.SubscriptionTypeSupporter)
 	others := slices.DeleteFunc(slices.Clone(markets), func(market model.SubscriptionMarket) bool {
-		return market == model.SubscriptionMarketStripe
+		return market == model.SubscriptionMarketStripe || teamSeatStoreMarket(market)
 	})
 	gammaRenews := slices.Contains(others, model.SubscriptionMarketGamma) &&
 		gammaAccountRenews(model.GetGammaAccount(ctx, networkId))

@@ -615,6 +615,17 @@ func StripeWebhook(
 		}
 		return result, nil
 
+	} else if stripeWebhook.Type == "customer.subscription.updated" && stripeWebhook.Data != nil {
+
+		// a Team's seats or its cancellation changed (team_stripe_seats.go); nothing
+		// else reads the event
+		glog.Infof("type: customer.subscription.updated")
+
+		if err := stripeHandleTeamSubscriptionUpdated(stripeWebhook.Data.Object, clientSession); err != nil {
+			return nil, err
+		}
+		return &StripeWebhookResult{}, nil
+
 	} else if stripeWebhook.Type == "customer.subscription.trial_will_end" && stripeWebhook.Data != nil {
 
 		/**
@@ -927,6 +938,8 @@ type StripeCustomerExpanded struct {
 
 type StripeInvoiceExpanded struct {
 	Status string `json:"status"`
+	// subscription_update for what a seat added inside a period costs (team_stripe_events.go)
+	BillingReason string `json:"billing_reason"`
 	// in the currency's minor unit; 0 for a trial or a fully discounted invoice
 	// (stripeInvoiceTookPayment)
 	AmountPaid   int64                   `json:"amount_paid"`
@@ -950,9 +963,7 @@ func (self *StripeInvoiceExpanded) team() bool {
 			if lineItem == nil {
 				continue
 			}
-			switch lineItem.priceId() {
-			case "":
-			case prices.Base, prices.Seats, prices.TransferOverage, prices.StorageOverage:
+			if prices.any(lineItem.priceId()) {
 				return true
 			}
 		}

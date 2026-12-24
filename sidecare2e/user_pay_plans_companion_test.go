@@ -237,7 +237,7 @@ func (self *userPay6Companion) report(t *testing.T, child []byte, ranChild bool)
 			evidence.Faults == faults && evidence.DuringHTTP == status && evidence.EvsBefore == before &&
 			evidence.EvsAfter == before+faults && evidence.EvsTotal == userPay6QuotaSetupRuns+faults &&
 			slices.Equal(evidence.Stages, []string{"community device and storage refusal", userPay6PaidWrite,
-				userPay6PendingDowngrade, userPay6RefundRead, "stripe invoice replay", "UTC meter 3/5/4, then zero recent seats"})
+				userPay6PendingDowngrade, userPay6RefundRead, "stripe invoice replay", userPay6SeatsStage})
 	}
 	if !ranChild {
 		if !valid(self.evidence) {

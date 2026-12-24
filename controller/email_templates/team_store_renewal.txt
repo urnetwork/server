@@ -1,0 +1,14 @@
+{{define "headline"}}YOUR TEAM'S PAYMENT DIDN'T GO THROUGH{{end}}
+{{define "why"}}Sent to the owners and billing admins of {{.NetworkName}} when {{.Store}}
+can't renew the Team plan.{{end}}
+{{define "content"}}
+{{.Store}} couldn't collect the payment for the Team plan of
+{{.NetworkName}}. If it isn't paid, the plan ends on {{.EndDay}}.
+
+The person who bought the plan can update their payment method in
+{{.Store}}'s settings. The store then tries again by itself.
+
+When the plan ends, the Team goes to Community, with less data a month
+and Community's lower limits. What the Team stores on URnetwork's servers
+can still be read, and is then paid from its credits.
+{{end}}

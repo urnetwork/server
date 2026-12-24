@@ -2029,6 +2029,83 @@ func sidecarMg6QuotaMigrations() []any {
 		newSqlMigration(`
 			CREATE UNIQUE INDEX team_subscription_live ON team_subscription (network_id) WHERE end_time IS NULL
 		`),
+		// §20.9's seats (owner decisions 911, 922, 930): what each subscription pays for, whoever
+		// bills it. seat_count is paid now, next_seat_count from the next period on, so a removed
+		// seat stays until then; a Team's seats are the sum of its rows in window. end_time is NULL
+		// while Stripe renews it, and the paid period's end with its grace for a store's, moved on
+		// by each renewal. A Team with no row was made before seats were sold and keeps its terms.
+		// subscription_ref is Stripe's subscription, the App Store's original transaction, the
+		// SHA-256 of Play's purchase token, or an x402 settlement
+		newSqlMigration(`
+			CREATE TABLE team_seat (
+				market varchar(32) NOT NULL,
+				subscription_ref varchar(256) NOT NULL,
+				network_id uuid NOT NULL,
+				product_id varchar(128) NULL,
+				base_seat_count integer NOT NULL CHECK (base_seat_count >= 0),
+				seat_count integer NOT NULL CHECK (seat_count >= 1),
+				next_seat_count integer NOT NULL CHECK (next_seat_count >= 0),
+				year_term bool NOT NULL,
+				renews bool NOT NULL,
+				start_time timestamp NOT NULL,
+				period_start_time timestamp NOT NULL,
+				period_end_time timestamp NOT NULL,
+				end_time timestamp NULL,
+
+				PRIMARY KEY (market, subscription_ref)
+			)
+		`),
+		newSqlMigration(`
+			CREATE INDEX team_seat_network_id ON team_seat (network_id, start_time)
+		`),
+		// one row per data grant of those seats, so a renewal, the daily job and a redelivered
+		// event grant a month once: grant_ref is the month's start, or 'seat:' and the change that
+		// added seats inside it
+		newSqlMigration(`
+			CREATE TABLE team_seat_grant (
+				network_id uuid NOT NULL,
+				market varchar(32) NOT NULL,
+				subscription_ref varchar(256) NOT NULL,
+				grant_ref varchar(64) NOT NULL,
+				balance_id uuid NOT NULL,
+				seat_count integer NOT NULL,
+
+				PRIMARY KEY (network_id, market, subscription_ref, grant_ref)
+			)
+		`),
+		// a change of the seats Stripe bills, claimed before Stripe is asked, so two admins never
+		// both change it and a crash is finished from what Stripe holds
+		newSqlMigration(`
+			CREATE TABLE team_seat_change (
+				change_id uuid NOT NULL,
+				network_id uuid NOT NULL,
+				subscription_ref varchar(256) NOT NULL,
+				from_seat_count integer NOT NULL,
+				to_seat_count integer NOT NULL,
+				user_id uuid NOT NULL,
+				create_time timestamp NOT NULL,
+				finish_time timestamp NULL,
+
+				PRIMARY KEY (change_id)
+			)
+		`),
+		newSqlMigration(`
+			CREATE UNIQUE INDEX team_seat_change_open ON team_seat_change (network_id) WHERE finish_time IS NULL
+		`),
+		// owner decisions 930 and 934: a member who joined while every paid seat was taken waits
+		// for one, with no access; invited_role is the role the invite named, until the config repo
+		// gives the member its role, so an invited Auditor never takes a seat; seat_wait_pending is
+		// what pending becomes when the seat comes. It may change while the member waits, as an
+		// admin's admission clears it, so it is read then and never copied
+		newSqlMigration(`
+			ALTER TABLE network_member
+				ADD COLUMN seat_wait_time timestamp NULL,
+				ADD COLUMN seat_wait_pending bool NOT NULL DEFAULT false,
+				ADD COLUMN invited_role varchar(32) NULL
+		`),
+		newSqlMigration(`
+			CREATE INDEX network_member_seat_wait_time ON network_member (network_id, seat_wait_time, member_id) WHERE seat_wait_time IS NOT NULL
+		`),
 	}
 }
 

@@ -417,6 +417,9 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /network/team-charges":                     routeAccessNetwork, // whether the team pays at other networks' sites (owner decision 1145), every member
 	"POST /network/team-charges":                    routeAccessNetwork, // and its change, by the roles the model asks
 	"POST /network/team-checkout":                   routeAccessNetwork, // buys a team network its tier (§20.5), the Owner's or a Billing admin's by the role gate
+	"GET /network/team-billing":                     routeAccessNetwork, // what bills a team, its seats and who waits (§20.9), the Owner's or a Billing admin's by the role gate
+	"POST /network/team-seats-quote":                routeAccessNetwork, // what a change of a team's seats costs (§20.9), the Owner's or a Billing admin's by the role gate
+	"POST /network/team-seats":                      routeAccessNetwork, // adds seats, which charges, or removes them (§20.9), the Owner's or a Billing admin's by the role gate
 	"POST /network/idp":                             routeAccessNetwork, // adds a team's OIDC IdP (§7.6), the Owner's by its role gate
 	"GET /auth/sso/callback":                        routeAccessPublic,  // the state names its flow, taken once (§7.6)
 	"POST /network/domain-add":                      routeAccessNetwork, // adds a team's domain to verify (§7.6), the Owner's by its role gate
