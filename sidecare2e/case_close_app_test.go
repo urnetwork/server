@@ -4,7 +4,6 @@ package sidecare2e
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/urnetwork/sdk"
