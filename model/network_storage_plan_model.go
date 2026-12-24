@@ -49,6 +49,8 @@ type networkStorageHosting struct {
 	computePlanEver bool
 	// a Team balance's window has started: a Team now, or a fall from one
 	teamEver bool
+	// our servers hold the network's log and the person has not moved it home (network_log_hosted.go)
+	logStays bool
 }
 
 // The compute tier states in which a network's compute plan keeps the hosted store current: every state but ended.
@@ -136,15 +138,16 @@ func loadNetworkStorageHostingWithQuery(ctx context.Context, query server.PgCanQ
 			SELECT
 				EXISTS (SELECT 1 FROM compute_tier WHERE network_id = $1 AND state = ANY($2::smallint[])),
 				EXISTS (SELECT 1 FROM compute_tier WHERE network_id = $1),
+				%s,
 				%s
-		`, team),
+		`, team, networkLogStaysSql(`$1`)),
 		networkId,
 		networkStorageHostedTierStates,
 		server.NowUtc(),
 	)
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
-			server.Raise(result.Scan(&hosting.computePlan, &hosting.computePlanEver, &hosting.teamEver))
+			server.Raise(result.Scan(&hosting.computePlan, &hosting.computePlanEver, &hosting.teamEver, &hosting.logStays))
 		}
 	})
 	return hosting
@@ -229,10 +232,19 @@ func networkStorageHostedInTx(ctx context.Context, tx server.PgTx, networkId ser
 // the TLS listen facts, holds and productions, and none of them compares a tier: Pro keeps its own storage as
 // Community does, and a compute plan's network, whose tier reads pro too, does not.
 //
+// A network whose log our servers hold already does not either, whatever its plan, until the person moved it home (owner
+// decision 1188; network_log_hosted.go).
+func networkKeepsOwnStorageOf(tier NetworkTier, hosting *networkStorageHosting, storageRow *int64) bool {
+	return networkPlanKeepsOwnStorageOf(tier, hosting, storageRow) && (hosting == nil || !hosting.logStays)
+}
+
+// networkKeepsOwnStorageOf by the plan alone: what holds for a new network, and what a moved one comes to. Only what
+// decides about the move itself asks this.
+//
 // storageRow is the network's own `storage` row, nil without one. On Pro it stands in the QuotaLimits its devices read
 // where their store is by (sidecar.QuotaLimitsKeepOwnStorage), so it decides here too: any quota but 0 keeps the
 // hosted store.
-func networkKeepsOwnStorageOf(tier NetworkTier, hosting *networkStorageHosting, storageRow *int64) bool {
+func networkPlanKeepsOwnStorageOf(tier NetworkTier, hosting *networkStorageHosting, storageRow *int64) bool {
 	if tier == NetworkTierPro && hosting != nil && storageRow != nil {
 		return *storageRow == 0
 	}
@@ -276,6 +288,8 @@ type networkOwnStorageFacts struct {
 	computePlan bool
 	// the network's own `storage` row, nil without one
 	storageRow *int64
+	// our servers hold the network's log and the person has not moved it home
+	logStays bool
 }
 
 // The facts as the columns scanArgs takes, for a statement whose $1 is the network and $2 the time, a timestamp
@@ -287,7 +301,7 @@ func networkOwnStorageFactsSql() string {
 		FROM transfer_balance
 		WHERE network_id = $1 AND pro = true AND start_time <= $2 AND $2 < end_time%s
 	)`
-	team, computePlan, storageRow := `false`, `false`, `NULL::bigint`
+	team, computePlan, storageRow, logStays := `false`, `false`, `NULL::bigint`, `false`
 	if server.SidecarMg6Linked() {
 		team = fmt.Sprintf(inWindow, ` AND tier = 'team'`)
 	}
@@ -297,19 +311,25 @@ func networkOwnStorageFactsSql() string {
 			states = append(states, strconv.Itoa(int(state)))
 		}
 		computePlan = `EXISTS (SELECT 1 FROM compute_tier WHERE network_id = $1 AND state IN (` + strings.Join(states, `, `) + `))`
+		logStays = networkLogStaysSql(`$1`)
 	}
 	if server.SidecarMg1Linked() {
 		storageRow = `(SELECT limit_value FROM network_sidecar_limit WHERE network_id = $1 AND limit_key = '` + quotaStorageLimitKey + `')`
 	}
-	return fmt.Sprintf(inWindow, ``) + `, ` + team + `, ` + computePlan + `, ` + storageRow
+	return fmt.Sprintf(inWindow, ``) + `, ` + team + `, ` + computePlan + `, ` + storageRow + `, ` + logStays
 }
 
 func (self *networkOwnStorageFacts) scanArgs() []any {
-	return []any{&self.pro, &self.team, &self.computePlan, &self.storageRow}
+	return []any{&self.pro, &self.team, &self.computePlan, &self.storageRow, &self.logStays}
 }
 
 // networkKeepsOwnStorageOf by the facts.
 func (self *networkOwnStorageFacts) keepsOwnStorage() bool {
+	return networkKeepsOwnStorageOf(self.plan())
+}
+
+// What networkKeepsOwnStorageOf takes, by the facts.
+func (self *networkOwnStorageFacts) plan() (NetworkTier, *networkStorageHosting, *int64) {
 	tier := NetworkTierFree
 	switch {
 	case self.team:
@@ -319,19 +339,29 @@ func (self *networkOwnStorageFacts) keepsOwnStorage() bool {
 	}
 	var hosting *networkStorageHosting
 	if networkStoragePlanRulesLinked() {
-		hosting = &networkStorageHosting{computePlan: self.computePlan}
+		hosting = &networkStorageHosting{computePlan: self.computePlan, logStays: self.logStays}
 	}
 	storageRow := self.storageRow
 	if storageRow != nil && !usableNetworkSidecarLimitRow(quotaStorageLimitKey, *storageRow) {
 		// a row this build refuses is ignored wherever limits are read
 		storageRow = nil
 	}
-	return networkKeepsOwnStorageOf(tier, hosting, storageRow)
+	return tier, hosting, storageRow
 }
 
 // NetworkKeepsOwnStorage from the source of truth, touching no cache and opening no connection: through query, the
 // caller's transaction or connection, beside what else it reads of the network there.
 func networkKeepsOwnStorageWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id) bool {
+	return readNetworkOwnStorageFacts(ctx, query, networkId).keepsOwnStorage()
+}
+
+// networkKeepsOwnStorageWithQuery by the plan alone (networkPlanKeepsOwnStorageOf).
+func networkPlanKeepsOwnStorageWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id) bool {
+	return networkPlanKeepsOwnStorageOf(readNetworkOwnStorageFacts(ctx, query, networkId).plan())
+}
+
+// The network's facts now, through query.
+func readNetworkOwnStorageFacts(ctx context.Context, query server.PgCanQuery, networkId server.Id) *networkOwnStorageFacts {
 	facts := &networkOwnStorageFacts{}
 	result, err := query.Query(ctx, `SELECT `+networkOwnStorageFactsSql(), networkId, server.NowUtc())
 	server.WithPgResult(result, err, func() {
@@ -339,7 +369,7 @@ func networkKeepsOwnStorageWithQuery(ctx context.Context, query server.PgCanQuer
 			server.Raise(result.Scan(facts.scanArgs()...))
 		}
 	})
-	return facts.keepsOwnStorage()
+	return facts
 }
 
 // networkKeepsOwnStorageWithQuery through tx, or on a new connection where tx is nil.
@@ -355,7 +385,8 @@ func ReadNetworkKeepsOwnStorage(ctx context.Context, networkId server.Id, tx ser
 
 // The `storage` limit QuotaLimits answers a network of tier with hosting that has no row for the key (§48.11): none
 // where the hosted store is current, the balance bounding it, and 0, no hosted quota, on Community and Pro, whose
-// stores are local; ok false with nil hosting, the tier's own limit standing.
+// stores are local; ok false with nil hosting, the tier's own limit standing. NetworkQuotaLimits asks it for no network
+// whose log our servers still hold: that one's is the limit its hosted store is held to.
 func networkQuotaLimitsStorage(tier NetworkTier, hosting *networkStorageHosting) (limit int64, ok bool) {
 	if hosting == nil {
 		return 0, false

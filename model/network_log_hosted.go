@@ -5,8 +5,18 @@ package model
 // our servers already hold from anyone: they stay, with everything they do today, until bringing them home is built and
 // the person ran it.
 //
+//	held     a network_log_hosted row, written once: before api writes the network's first base (ClaimNetworkLogHosted,
+//	         ConfigLogSettings.ClaimHosted), beside its first network_acl_head row (AdvanceNetworkAclHeadInTx), and for
+//	         every head that stands as the rule goes on. No request works it out from anything else
+//	rule     network_log_rule's one row says since when a network whose plan keeps its own storage, and whose log
+//	         nobody holds, keeps it itself (StartNetworkOwnStorageRule). A first base locks that row to share in the
+//	         transaction that writes held, and the rule's start locks it to change, so a base in flight as the rule goes
+//	         on is either held before it, and stays, or refused after it with nothing written
 //	moved    network_log_hosted.moved_time: when the person's own app finished bringing the log home
 //	         (SetNetworkLogMoved), kept once. Our clock and the plan never set it
+//	stays    held and not moved, or held while NetworkLogLocalSettings.MoveHome is off. Such a network does not keep its
+//	         own storage, whatever its plan (networkKeepsOwnStorageOf): api takes its appends, every gate reads the
+//	         hosted log, its store takes writes to its plan's own limit, and QuotaLimits says hosted, by the rule stays
 //	grace    a downgrade's grace ends in deleting the hosted copy, so it starts, stands and comes due only for a network
 //	         that moved, while NetworkLogLocalSettings.MoveHome is on (networkLogMovedTimeInTx, networkLogMovedSql). Its
 //	         days count from the later of the fall and the move. For any other network no grace starts, one that stands
@@ -20,10 +30,159 @@ package model
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/urnetwork/server"
 )
+
+// Whether our servers hold the log of the network that the SQL expression networkId names and the person has not moved
+// it home, as SQL.
+func networkLogStaysSql(networkId string) string {
+	moved := ``
+	if GetNetworkLogLocalSettings().MoveHome {
+		moved = ` AND network_log_hosted.moved_time IS NULL`
+	}
+	return `EXISTS (
+		SELECT 1
+		FROM network_log_hosted
+		WHERE network_log_hosted.network_id = ` + networkId + moved + `
+	)`
+}
+
+// Whether our servers hold the network's log and the person has not moved it home, read fresh.
+func networkLogStays(ctx context.Context, networkId server.Id) (stays bool, returnErr error) {
+	if !server.SidecarMg2Linked() {
+		return false, nil
+	}
+	if r := server.HandleError(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(ctx, `SELECT `+networkLogStaysSql(`$1`), networkId).Scan(&stays))
+		})
+	}); r != nil {
+		return false, errors.New("network log hosted: who holds the log did not read")
+	}
+	return
+}
+
+// Marks in tx that our servers hold the network's log since now, once.
+func holdNetworkLogInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO network_log_hosted (network_id, hosted_time)
+			VALUES ($1, $2)
+			ON CONFLICT (network_id) DO NOTHING
+		`,
+		networkId,
+		now.UTC(),
+	))
+	networkDowngradeGraceSnapshotLocal.forget(networkId)
+}
+
+// Marks that our servers hold the network's log, before its first base is written (the file header's held and rule
+// rows): nil where they do now or did already. 409 local_store where nobody holds it, the plan keeps its own storage and
+// the rule is on: the network's own devices hold its log, and api writes nothing of it. A failed read refuses with 503,
+// so no log is written unmarked.
+func ClaimNetworkLogHosted(ctx context.Context, networkId server.Id) error {
+	if !server.SidecarMg2Linked() {
+		return nil
+	}
+	held := false
+	if r := server.HandleError(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(
+				ctx,
+				`SELECT EXISTS (SELECT 1 FROM network_log_hosted WHERE network_id = $1)`,
+				networkId,
+			).Scan(&held))
+		})
+		if held {
+			return
+		}
+		// each statement reads what committed while the one before it waited for the rule's row
+		server.Tx(ctx, func(tx server.PgTx) {
+			held = false
+			var ruleTime *time.Time
+			server.Raise(tx.QueryRow(
+				ctx,
+				`SELECT own_storage_time FROM network_log_rule WHERE rule_id = 1 FOR SHARE`,
+			).Scan(&ruleTime))
+			if ruleTime != nil || GetNetworkLogLocalSettings().CommunityLocal {
+				already := false
+				server.Raise(tx.QueryRow(
+					ctx,
+					`
+						SELECT
+							EXISTS (SELECT 1 FROM network_log_hosted WHERE network_id = $1) OR
+							EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1)
+					`,
+					networkId,
+				).Scan(&already))
+				if !already && networkPlanKeepsOwnStorageWithQuery(ctx, tx, networkId) {
+					return
+				}
+			}
+			holdNetworkLogInTx(ctx, tx, networkId, server.NowUtc())
+			held = true
+		}, server.TxReadCommitted)
+	}); r != nil {
+		return &ConfigLogError{
+			Status: http.StatusServiceUnavailable, Code: "unavailable", Err: errors.New("who holds the network's log was not kept"),
+		}
+	}
+	if !held {
+		return NewConfigLogLocalStoreError("the network's log is held by its local store")
+	}
+	// again now that it committed: a reader meanwhile may have kept the answer from before
+	networkDowngradeGraceSnapshotLocal.forget(networkId)
+	return nil
+}
+
+// Turns on, at now, the rule that a network whose plan keeps its own storage keeps its log itself, for every network our
+// servers hold no log of; each one they hold is marked in the same transaction, and stays (the file header). Then this
+// process follows it (NetworkLogLocalSettings.CommunityLocal). The first start stands, and a process started later calls
+// it to follow. Answers whether this call started it. There is no turning it off: the logs written since are on
+// people's own devices.
+func StartNetworkOwnStorageRule(ctx context.Context, now time.Time) (started bool, returnErr error) {
+	if !server.SidecarMg2Linked() {
+		return false, ErrNetworkAclHeadUnavailable
+	}
+	if r := server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			// waits for the first bases that hold the row, whose networks the next statement then sees as held
+			tag := server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+					UPDATE network_log_rule
+					SET own_storage_time = $1
+					WHERE rule_id = 1 AND own_storage_time IS NULL
+				`,
+				now.UTC(),
+			))
+			if started = tag.RowsAffected() == 1; !started {
+				return
+			}
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+					INSERT INTO network_log_hosted (network_id, hosted_time)
+					SELECT network_id, $1
+					FROM network_acl_head
+					ON CONFLICT (network_id) DO NOTHING
+				`,
+				now.UTC(),
+			))
+		}, server.TxReadCommitted)
+	}); r != nil {
+		return false, errors.New("network log hosted: the rule for new networks was not turned on")
+	}
+	settings := *GetNetworkLogLocalSettings()
+	settings.CommunityLocal = true
+	networkLogLocalSettings.Store(&settings)
+	networkDowngradeGraceSnapshotLocal.clear()
+	return
+}
 
 // Whether the person moved the hosted log of the network that the SQL expression networkId names home, as SQL: false for
 // every network while the move is off.
@@ -75,7 +234,7 @@ func SetNetworkLogMoved(ctx context.Context, networkId server.Id, now time.Time)
 	if r := server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			moved = false
-			if !networkKeepsHostedLogInTx(ctx, tx, networkId) || !networkKeepsOwnStorageWithQuery(ctx, tx, networkId) {
+			if !networkKeepsHostedLogInTx(ctx, tx, networkId) || !networkPlanKeepsOwnStorageWithQuery(ctx, tx, networkId) {
 				return
 			}
 			tag := server.RaisePgResult(tx.Exec(
@@ -92,6 +251,7 @@ func SetNetworkLogMoved(ctx context.Context, networkId server.Id, now time.Time)
 			))
 			if moved = tag.RowsAffected() == 1; moved {
 				clearDowngradeGraceInTx(ctx, tx, networkId)
+				networkDowngradeGraceSnapshotLocal.forget(networkId)
 			}
 		})
 	}); r != nil {

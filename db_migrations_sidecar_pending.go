@@ -353,16 +353,25 @@ func sidecarMg2Migrations() []any {
 					adopted_chain bytea NULL
 				)
 			`),
-			// Owner decision 1188: the networks whose log api holds while their plan keeps its own storage, and when
-			// the person moved it home (model/network_log_hosted.go). NULL is not yet, which starts no grace. The row
-			// can come before the network's head, so it references none; it goes with the head, in the same
-			// transaction.
+			// Owner decision 1188: the networks whose log api holds, whatever their plan, and when the person moved it
+			// home (model/network_log_hosted.go). NULL is not yet: the log stays, and no grace starts. The row can come
+			// before the network's head, so it references none; it goes with the head, in the same transaction.
 			newSqlMigration(`
 				CREATE TABLE network_log_hosted (
 					network_id uuid PRIMARY KEY,
 					hosted_time timestamp NOT NULL,
 					moved_time timestamp NULL
 				)
+			`),
+			// One row: since when a new network whose plan keeps its own storage keeps its log itself. NULL is not yet.
+			// A network's first base locks it to share and turning the rule on locks it to change, so a log is either
+			// held before the rule or refused after it.
+			newSqlMigration(`
+				CREATE TABLE network_log_rule (
+					rule_id smallint PRIMARY KEY CHECK (rule_id = 1),
+					own_storage_time timestamp NULL
+				);
+				INSERT INTO network_log_rule (rule_id) VALUES (1)
 			`),
 			// the group's marker (SidecarMg2Linked); it changes nothing
 			newCodeMigration(sidecarMg2MigrationId, func(ctx context.Context) {}),

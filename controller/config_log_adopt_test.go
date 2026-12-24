@@ -78,7 +78,7 @@ func TestNetworkConfigAdoptOnEveryPlan(t *testing.T) {
 func TestConfigLogLocalStoreAndAdopt(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true})()
 		clientSession, userId := newSidecarBindTestClient(t, ctx, "config-log-local")
 		networkId := clientSession.ByJwt.NetworkId
 		keys := newSidecarBindTestKeys(t)
@@ -130,6 +130,9 @@ func TestConfigLogLocalStoreAndAdopt(t *testing.T) {
 		if _, err := model.AdvanceNetworkAclHead(ctx, networkId, 1, chain[:], false); err != nil {
 			t.Fatal(err)
 		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			model.Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, server.NowUtc())
+		})
 		_, err = NetworkConfigProjection(&NetworkConfigProjectionArgs{}, clientSession)
 		if status, code := configLogRefusal(err); code == model.ConfigLogCodeLocalStore {
 			t.Errorf("a read in a grace: %d %s", status, code)
@@ -138,6 +141,7 @@ func TestConfigLogLocalStoreAndAdopt(t *testing.T) {
 		requireLocalStore("a statement in a grace", err)
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_acl_head WHERE network_id = $1`, networkId))
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_log_hosted WHERE network_id = $1`, networkId))
 		})
 
 		// upgraded to a compute plan: the sidecar enrolled while Community, so base 1 waits for the adoption

@@ -83,7 +83,7 @@ func AdvanceNetworkAclHeadInTx(ctx context.Context, tx server.PgTx, networkId se
 	if version == 0 || 1<<63 <= version || len(chain) != sha256.Size {
 		return false, ErrNetworkAclHeadInvalid
 	}
-	tag := server.RaisePgResult(tx.Exec(
+	result, err := tx.Query(
 		ctx,
 		`
 			INSERT INTO network_acl_head (
@@ -99,13 +99,25 @@ func AdvanceNetworkAclHeadInTx(ctx context.Context, tx server.PgTx, networkId se
 				chain = EXCLUDED.chain,
 				has_document = EXCLUDED.has_document
 			WHERE network_acl_head.version < EXCLUDED.version
+			RETURNING xmax = 0
 		`,
 		networkId,
 		int64(version),
 		chain,
 		hasDocument,
-	))
-	if tag.RowsAffected() == 1 {
+	)
+	advanced, first := false, false
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			advanced = true
+			server.Raise(result.Scan(&first))
+		}
+	})
+	if first {
+		// the network's first head says api holds its log, whichever way the log came (network_log_hosted.go)
+		holdNetworkLogInTx(ctx, tx, networkId, server.NowUtc())
+	}
+	if advanced {
 		return true, nil
 	}
 	// the head stands at or above version: only the same position with another

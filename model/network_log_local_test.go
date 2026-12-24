@@ -4,7 +4,7 @@ package model
 
 // model.NetworkLogLocal (storage-log-adopt-server; owner decision 816; question storage-plan-upgrade-before-adoption):
 // off by its switch every log is api's; on, the log of a network that keeps its own storage is local, in a grace while
-// network_acl_head stands, and a hosted network's is local while api holds no entry 0 and a sidecar enrolled while it
+// network_acl_head stands and the person moved it home, api's until they do, and a hosted network's is local while api holds no entry 0 and a sidecar enrolled while it
 // kept its own storage, as Community or on Pro without a compute plan.
 
 import (
@@ -84,6 +84,15 @@ func TestNetworkLogLocal(t *testing.T) {
 		if _, err := AdvanceNetworkAclHead(ctx, free, 3, chain[:], false); err != nil {
 			t.Fatal(err)
 		}
+		// api holds its log: it stays there until the person moved it home
+		local, inGrace, err = NetworkLogLocal(ctx, free)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, local, false)
+		connect.AssertEqual(t, inGrace, false)
+		connect.AssertEqual(t, ConfigLogAppendLocalCheck(ctx, free), nil)
+		connect.AssertEqual(t, ConfigLogBaseOneLocalCheck(ctx, free), nil)
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true})()
+		testingLogMoved(t, ctx, free)
 		local, inGrace, err = NetworkLogLocal(ctx, free)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, local, true)

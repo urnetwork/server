@@ -49,17 +49,18 @@ func testingOwnStorageFourPlans(t testing.TB, ctx context.Context, each func(pla
 }
 
 // A renewal's hand-back is claimed and finished where api holds the log, and nowhere else: a network whose devices
-// keep it moves no hosted head, whatever a hand-back recorded before its plan ended still names.
+// keep it, its log moved home, moves no hosted head, whatever a hand-back recorded before its plan ended still names.
 func TestConfigLogHandbackOnlyWhereTheLogIsHosted(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		defer testingSetTeamProConfig()()
-		defer testDnsCommunityOn()()
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true})()
 		testingOwnStorageFourPlans(t, ctx, func(plan *testingOwnStoragePlan, networkId server.Id) {
 			base, next := sha256.Sum256([]byte("hand-back base")), sha256.Sum256([]byte("hand-back next"))
 			if _, err := AdvanceNetworkAclHead(ctx, networkId, 3, base[:], false); err != nil {
 				t.Fatal(err)
 			}
+			testingLogMoved(t, ctx, networkId)
 			server.Tx(ctx, func(tx server.PgTx) {
 				recordConfigLogHandbackInTx(ctx, tx, networkId)
 			})

@@ -168,6 +168,17 @@ tables:
       handback_id: api-7
       network_id: api-7
       request_sha256: api-7
+  network_log_hosted:
+    group: MG2
+    columns:
+      hosted_time: api-7
+      moved_time: api-7
+      network_id: api-7
+  network_log_rule:
+    group: MG2
+    columns:
+      own_storage_time: api-7
+      rule_id: api-7
   network_acl_ack:
     group: MG2
     columns:

@@ -753,7 +753,7 @@ func TestAbuseProductionCommunityGraceAndItsHoldReadAsHosted(t *testing.T) {
 	requireLegalHoldTables(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true})()
 		world := newTestProductionWorld(t, ctx)
 		sockets := newTestAbuseProductionSockets(t, ctx, world)
 		defer Testing_SetAbuseProductionSocketStore(sockets.store)()
@@ -782,6 +782,11 @@ func TestAbuseProductionCommunityGraceAndItsHoldReadAsHosted(t *testing.T) {
 		if _, err := AdvanceNetworkAclHead(ctx, world.networkId, 1, chain[:], false); err != nil {
 			t.Fatal(err)
 		}
+		// as it was before the person moved it home, and in the grace after
+		checkHosted(produce(now, DefaultAbuseProductionSettings()))
+		server.Tx(ctx, func(tx server.PgTx) {
+			Testing_SetNetworkLogMovedInTx(ctx, tx, world.networkId, now.Add(-time.Hour))
+		})
 		checkHosted(produce(now, DefaultAbuseProductionSettings()))
 
 		// a hold placed in the grace, then the grace's end as its deletion's finish takes it

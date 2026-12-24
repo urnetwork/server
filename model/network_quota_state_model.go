@@ -165,8 +165,10 @@ func networkPlanStorageLimitByteCount(tier NetworkTier, limits *ProSidecarLimits
 // (§20.7's limit row as entry 23 amends it; DESIGN-SECOND-PASS.md §48.11; network_storage_plan_model.go):
 // with nil hosting the plan's own limit (networkPlanStorageLimitByteCount); else a network whose hosted bytes
 // are on credits answers none, the balance's own bound in place of Team's pool and its 2 TiB refusal, and a
-// Pro network on none answers 0, its plan including no hosted storage, while Community keeps its none. A
-// network_sidecar_limit row for `storage` (hasRow) binds wherever a network may hold hosted bytes, as it did.
+// Pro network on none answers 0, its plan including no hosted storage, while Community keeps its none. A Pro network
+// whose log our servers held already keeps the plan's limit it had, until the person moved it home (owner decision 1188;
+// network_log_hosted.go). A network_sidecar_limit row for `storage` (hasRow) binds wherever a network may hold hosted
+// bytes, as it did.
 func networkStorageLimitByteCount(tier NetworkTier, limits *ProSidecarLimits, team *ProTeamConfig, hosting *networkStorageHosting, hasRow bool) int64 {
 	if hosting == nil {
 		return networkPlanStorageLimitByteCount(tier, limits, team)
@@ -179,6 +181,8 @@ func networkStorageLimitByteCount(tier NetworkTier, limits *ProSidecarLimits, te
 		return limits.Limit(quotaStorageLimitKey)
 	case onCredits:
 		return proSidecarLimitNone
+	case hosting.logStays:
+		return networkPlanStorageLimitByteCount(tier, limits, team)
 	default:
 		return 0
 	}

@@ -280,7 +280,8 @@ func (self *hostGate) CommunityLimits() (*sidecar.QuotaLimits, bool) {
 		return nil, false
 	}
 	return &sidecar.QuotaLimits{
-		Tier: self.community.Tier, Limits: maps.Clone(self.community.Limits), Enforced: self.community.Enforced, StorageHosted: self.community.StorageHosted,
+		Tier: self.community.Tier, Limits: maps.Clone(self.community.Limits), Enforced: self.community.Enforced,
+		StorageHosted: self.community.StorageHosted, StorageRule: self.community.StorageRule,
 	}, true
 }
 

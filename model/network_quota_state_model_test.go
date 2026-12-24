@@ -385,6 +385,9 @@ func TestNetworkStorageLimitUnderThePlanRules(t *testing.T) {
 	fallenComputePlan := &networkStorageHosting{computePlanEver: true}
 	fallenTeam := &networkStorageHosting{teamEver: true}
 	teamNow := &networkStorageHosting{teamEver: true}
+	stays := &networkStorageHosting{logStays: true}
+	staysAfterComputePlan := &networkStorageHosting{computePlanEver: true, logStays: true}
+	staysOnComputePlan := &networkStorageHosting{computePlan: true, computePlanEver: true, logStays: true}
 	for _, c := range []struct {
 		name    string
 		tier    NetworkTier
@@ -404,6 +407,10 @@ func TestNetworkStorageLimitUnderThePlanRules(t *testing.T) {
 		{"Community after a fall from a compute plan", NetworkTierFree, fallenComputePlan, false, -1},
 		{"Community after a fall from a Team", NetworkTierFree, fallenTeam, false, -1},
 		{"Community after a fall, under a row", NetworkTierFree, fallenTeam, true, 200 * 1024 * 1024 * 1024},
+		{"Community, its log still hosted", NetworkTierFree, stays, false, -1},
+		{"Pro, its log still hosted", NetworkTierPro, stays, false, 200 * 1024 * 1024 * 1024},
+		{"Pro, its log still hosted, after a fall from a compute plan", NetworkTierPro, staysAfterComputePlan, false, -1},
+		{"a compute plan's hosted log", NetworkTierPro, staysOnComputePlan, false, -1},
 	} {
 		if limit := networkStorageLimitByteCount(c.tier, &limits, team, c.hosting, c.hasRow); limit != c.limit {
 			t.Errorf("%s: %d", c.name, limit)

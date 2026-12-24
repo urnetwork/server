@@ -471,7 +471,7 @@ func TestRemoveClientEphemeralReapRevokesTheIdentityOnCommunity(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		now := server.NowUtc()
-		newNetwork := func(name string, paid bool, head bool) *session.ClientSession {
+		newNetwork := func(name string, paid bool, head bool, moved bool) *session.ClientSession {
 			networkId, userId := server.NewId(), server.NewId()
 			Testing_CreateNetwork(ctx, networkId, name, userId)
 			t.Cleanup(server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", networkId)))
@@ -482,6 +482,9 @@ func TestRemoveClientEphemeralReapRevokesTheIdentityOnCommunity(t *testing.T) {
 			if head {
 				if _, err := AdvanceNetworkAclHead(ctx, networkId, 3, make([]byte, 32), false); err != nil {
 					t.Fatal(err)
+				}
+				if moved {
+					testingLogMoved(t, ctx, networkId)
 				}
 			}
 			owner := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: userId, NetworkName: name})
@@ -500,16 +503,16 @@ func TestRemoveClientEphemeralReapRevokesTheIdentityOnCommunity(t *testing.T) {
 		}
 
 		// the rule off: every log api's
-		ruleOff := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-rule-off", false, false), true)
+		ruleOff := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-rule-off", false, false, false), true)
 		connect.AssertEqual(t, reap(ruleOff), true)
 
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
-		free := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-free", false, false), true)
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true})()
+		free := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-free", false, false, false), true)
 		connect.AssertEqual(t, reap(free), false)
 		if len(pendingRevWrites(t, ctx, free.sidecarId)) == 0 {
 			t.Fatal("no rev/ object owed for the reaped sidecar")
 		}
-		reboundOwner := newNetwork("reap-rebound", false, false)
+		reboundOwner := newNetwork("reap-rebound", false, false, false)
 		older := newTestRemoveSignedDevice(t, ctx, reboundOwner, true)
 		newer := bindTestRemoveSignedDevice(t, ctx, reboundOwner, true, older.sidecarId, older.identityKey, 2)
 		connect.AssertEqual(t, reap(older), true)
@@ -517,11 +520,14 @@ func TestRemoveClientEphemeralReapRevokesTheIdentityOnCommunity(t *testing.T) {
 		connect.AssertEqual(t, clientActive && identityActive, true)
 		connect.AssertEqual(t, reap(newer), false)
 
-		inGrace := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-grace", false, true), true)
+		inGrace := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-grace", false, true, true), true)
 		connect.AssertEqual(t, reap(inGrace), false)
-		unadopted := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-unadopted", true, false), true)
+		unadopted := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-unadopted", true, false, false), true)
 		connect.AssertEqual(t, reap(unadopted), false)
-		hosted := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-hosted", true, true), true)
+		// its log at api since before the rule: api's tick revokes, as on a hosted plan
+		stays := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-stays", false, true, false), true)
+		connect.AssertEqual(t, reap(stays), true)
+		hosted := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-hosted", true, true, false), true)
 		connect.AssertEqual(t, reap(hosted), true)
 	})
 }

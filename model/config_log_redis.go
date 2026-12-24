@@ -250,6 +250,7 @@ func NewApiConfigLogSettings() *ConfigLogSettings {
 	settings := DefaultConfigLogSettings()
 	settings.EntryCache = NewConfigLogRedisEntryCache(nil)
 	settings.Limiter = NewConfigLogRedisLimiter(nil)
+	settings.ClaimHosted = ClaimNetworkLogHosted
 	settings.Hint = NewConfigLogTeamHint(nil)
 	settings.AdmissionCap = CheckConfigAppendLimits
 	settings.Effects = ScheduleConfigLogEffects

@@ -169,7 +169,8 @@ func newHostQuota(ctx context.Context, source QuotaSource, redis model.QuotaRate
 // A caller's own copy, enforce_sidecar_limits's state with it, which a host's engines may follow.
 func cloneQuotaLimits(limits *sidecar.QuotaLimits) *sidecar.QuotaLimits {
 	return &sidecar.QuotaLimits{
-		Tier: limits.Tier, Limits: maps.Clone(limits.Limits), Enforced: limits.Enforced, StorageHosted: limits.StorageHosted,
+		Tier: limits.Tier, Limits: maps.Clone(limits.Limits), Enforced: limits.Enforced,
+		StorageHosted: limits.StorageHosted, StorageRule: limits.StorageRule,
 	}
 }
 
