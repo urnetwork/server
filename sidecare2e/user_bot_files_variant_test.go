@@ -9,7 +9,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -215,11 +217,17 @@ func (self *userBot1VariantJourney) checkpoint(ctx context.Context, t testing.TB
 	before := self.read(ctx, t, phone.app.Core(), content, nil)
 	if self.world.Nas != nil {
 		self.world.Nas.Stop()
-		if info, err := phone.app.Core().EvsClient().Repo(self.repoId).ReadHead(ctx,
-			&sidecar.EvsReadArgs{Path: userBotFilePath, Fresh: true}, new(bytes.Buffer)); err == nil {
-			t.Fatalf("a fresh read answered version %d while the NAS was off", info.Version)
-		}
+		repo := phone.app.Core().EvsClient().Repo(self.repoId)
+		// only the holder answers a fresh read, and one that did not ask not to wait would wait until the NAS is back
+		awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone to learn that the NAS is off", func(ctx context.Context) (bool, error) {
+			info, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: userBotFilePath, Fresh: true, NoWait: true}, io.Discard)
+			if err == nil {
+				return false, fmt.Errorf("a fresh read answered version %d while the NAS was off", info.Version)
+			}
+			return errors.Is(err, sidecar.ErrEvsHolderOffline), nil
+		})
 		self.world.Nas.Start(ctx, t)
+		self.world.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 	} else {
 		id := phone.app.Core().Identity().SidecarId
 		if err := phone.app.CloseAndWait(ctx); err != nil {
