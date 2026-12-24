@@ -177,6 +177,8 @@ func TestE2eUserPay4Sealed(t *testing.T) {
 		requireUserPaySealedCalls(world, 2)
 		world.heldDirect(ctx, laptop, 0)
 		checkUserPayPrivacy(t, world.World, world.serviceLog, userPaySealedPrompt, userPaySealedAnswer)
+		// the worker books the agent's earlier spend and its two sealed calls
+		devices.computeLedgerWorld.book(ctx, devices.networkId, 3)
 		closing.plantPayWords(userPaySealedPrompt, userPaySealedAnswer, "Finish the crates")
 		closing.finishPayWallet(ctx, t, laptop.network, defaultTeeComputeWorldSettings().FundingNanoUsd, map[computemodel.ComputeChargeKind]int64{
 			computemodel.ComputeChargeKindInference: 5*computeLedgerCredit + userPaySealedCharge,

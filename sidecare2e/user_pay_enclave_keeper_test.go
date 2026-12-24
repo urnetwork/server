@@ -268,6 +268,8 @@ func runUserPayEnclaveKeeper(t *testing.T,
 		}
 		rooms.meter(ctx)
 		rooms.meter(ctx)
+		world.book(ctx, network, 2)
+		world.book(ctx, network, 0)
 		var ran time.Duration
 		for _, room := range []*computeservice.EnclaveRecord{indexer, running, restarted} {
 			window, err := rooms.store.ReadRunWindow(ctx, room.Ref)

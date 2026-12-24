@@ -162,7 +162,14 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 
 		// Both computers' day spent the first credits, and each search after the top-up cost its price once.
 		closing, name := world.closing, world.network.Name
-		closing.plant(private)
+		for kind, value := range private {
+			switch kind {
+			case "the program's task", "the program's answer":
+				closing.plantUnshown(kind, value, "her hourly program runs with nobody at it, and no app or terminal of hers opens its runs here")
+			default:
+				closing.plant(map[string]string{kind: value})
+			}
+		}
 		ledger := closing.caseClose.computeLedger(world.network.T3Network)
 		ledger.Moves("credits "+name, name, userTool1Credits*computeLedgerCredit+topUp)
 		ledger.Moves("inference "+name, name, -userTool1Credits*computeLedgerCredit)

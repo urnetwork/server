@@ -220,7 +220,11 @@ func TestE2eUserTier15(t *testing.T) {
 			// the mail edge's stream reaches the laptop that receives for him
 			network: network.T3Network, client: core.ConfigFollower().Client(), deviceNames: deviceNames, reached: true,
 			draws:      map[string]int64{sidecar.QuotaMeterMx: int64(len(tier15Subject)), sidecar.QuotaMeterEvs: 1},
-			statements: slices.Concat(userRecoveryMailStatements, []string{"sidecar_admit by laptop", "repo_create(vault) by laptop"}),
+			// his laptop admitted the phone, whose app may have filed his vault before it did; then he enrolled his face or
+			// fingerprint, and Bot answered him on the phone
+			statements: slices.Concat(userRecoveryMailStatements, []string{"sidecar_admit by laptop"},
+				lostVaultStatements(ctx, t, mailbox.Reader.Follower().Client(), mailbox.Reader.MemberId, deviceNames),
+				[]string{"key_register by phone", "repo_create(agents) by phone", "repo_create(agent) by phone"}),
 		})
 		closing.finish(ctx, t)
 		run.completed = true

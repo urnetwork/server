@@ -460,8 +460,10 @@ func TestE2eUserPay4Run(t *testing.T) {
 			t.Fatalf("the balance after the run: %+v, %v", balance, err)
 		}
 		checkUserPayPrivacy(t, devices.World, devices.serviceLog, "Count the first shelf.", firstAnswer, "Count the second shelf.", secondAnswer)
+		// the worker books what the settled calls cost
+		devices.computeLedgerWorld.book(ctx, devices.networkId, 3)
 		closing.plantPayWords("Count the first shelf.", firstAnswer, "Count the second shelf.", secondAnswer)
-		closing.finishPayWallet(ctx, t, devices.laptop.network, 200*computeLedgerCredit, map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: spent})
+		closing.finishPayWallet(ctx, t, devices.laptop.network, 200*computeLedgerCredit, map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: spent}, "repo_create(agents)", "repo_create(agent)")
 	})
 }
 
@@ -616,6 +618,8 @@ func TestE2eUserPay4Parallel(t *testing.T) {
 		if served := len(devices.provider.Calls()); served != memberRoom {
 			t.Fatal("a call passed the member's and the device's spent day")
 		}
+		// the worker books what the settled calls cost
+		devices.computeLedgerWorld.book(ctx, devices.networkId, 4)
 		closing.finishPayWallet(ctx, t, devices.laptop.network, 200*computeLedgerCredit, map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: memberRoom * userPay4AgentReserve})
 	})
 }
@@ -692,6 +696,8 @@ func TestE2eUserPay4Midnight(t *testing.T) {
 		devices.requireRefusedBy(ctx, agentId, 6*computeLedgerCredit, computemodel.ComputeBudgetAgent)
 		devices.spend(ctx, agentId, 5*computeLedgerCredit)
 		checkUserPayPrivacy(t, devices.World, nil, "Finish tonight")
+		// the worker books what the settled calls cost
+		devices.computeLedgerWorld.book(ctx, devices.networkId, 4)
 		closing.plantPayWords("Finish tonight's inventory")
 		closing.finishPayWallet(ctx, t, devices.laptop.network, 200*computeLedgerCredit, map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: 20 * computeLedgerCredit})
 	})
@@ -845,9 +851,11 @@ func TestE2eUserPay4Bot(t *testing.T) {
 		}
 		checkUserPayPrivacy(t, devices.World, devices.serviceLog, "How much may you spend?", "Finish the inventory", "Hire a counter.",
 			"Count the first shelf.", "Count the second shelf.", "Nine boxes.")
+		// the worker books what the settled calls cost
+		devices.computeLedgerWorld.book(ctx, devices.networkId, 1)
 		closing.plantPayWords("How much may you spend?", "Finish the inventory", "Hire a counter.", "Count the first shelf.",
 			"Count the second shelf.", "Nine boxes.")
-		closing.finishPayWallet(ctx, t, devices.laptop.network, 200*computeLedgerCredit, map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: userPay4AgentCharge})
+		closing.finishPayWallet(ctx, t, devices.laptop.network, 200*computeLedgerCredit, map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: userPay4AgentCharge}, "repo_create(agents)", "repo_create(agent)")
 	})
 }
 
