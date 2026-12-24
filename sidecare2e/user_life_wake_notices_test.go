@@ -160,6 +160,18 @@ func (self *life7Phone) awaitWake(ctx context.Context, t testing.TB, what string
 		t.Logf("%s was woken for %s by the message of class %s at %d, sent in the same window", self.name, what, joined.Payload.TopicClass, joined.Payload.Version)
 		return
 	}
+	if settled.Acked && settled.Result == pushservice.WakeSettledCapped && settled.Platform == sdk.SidecarPushPlatformFcm && self.platform == settled.Platform {
+		// FCM takes one message a window for a device and topic (DESIGN 19.4): another notice of this class had its
+		// message less than a window before this one was written, and that message is the one that woke the phone
+		since := queued.hintMs - life7FcmWindow.Milliseconds()
+		if !slices.ContainsFunc(self.vendor.Submissions()[self.before:], func(wake *sidecartest.FakeWakeSubmission) bool {
+			return wake.Payload.TopicClass == class && since <= wake.At.UnixMilli()
+		}) {
+			t.Fatalf("%s's wake for %s was capped, and no message of class %s was sent in the window before the notice", self.name, what, class)
+		}
+		t.Logf("%s was woken for %s by the message of class %s that filled the window's cap", self.name, what, class)
+		return
+	}
 	if !settled.Acked || settled.Result != pushservice.WakeSettledSent || settled.Platform != self.platform {
 		t.Fatalf("%s's wake for %s settled as %+v", self.name, what, settled)
 	}
@@ -289,6 +301,9 @@ func (self *life7Phone) bindDirectory(ctx context.Context, t testing.TB, world *
 	return directory
 }
 
+// The window in which FCM takes one message for a device and topic, a minute in production.
+const life7FcmWindow = 500 * time.Millisecond
+
 // The vendors of phones behind production's sender. Only its waits are short, and the hourly cap is out of the way:
 // TestE2eUserLife7HostedRetiredPhones and TestE2eUserLife7TwoNetworks reach the caps.
 func startLife7Sender(ctx context.Context, t testing.TB, world *World, configure func(settings *pushservice.WakeSenderSettings), phones ...*life7Phone) *pushservice.WakeSender {
@@ -297,7 +312,7 @@ func startLife7Sender(ctx context.Context, t testing.TB, world *World, configure
 	settings := pushservice.DefaultWakeSenderSettings()
 	settings.ReadBlock = 250 * time.Millisecond
 	settings.ClientWindow = 100 * time.Millisecond
-	settings.FcmWindow = 500 * time.Millisecond
+	settings.FcmWindow = life7FcmWindow
 	settings.ApnsWindowMaxCount = 64
 	settings.MaxAge = 3 * time.Minute
 	if configure != nil {
