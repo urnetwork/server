@@ -21,11 +21,6 @@ TestE2eUserDue9
 TestE2eUserDue9Attached
 TestE2eUserDue9Windows
 TestE2eUserFile9Enclave
-TestE2eUserFind1Corpus
-TestE2eUserFind1PassiveVault
-TestE2eUserFind1SignedIndexMoves
-TestE2eUserFind1Team
-TestE2eUserFind2Archive
 TestE2eUserGate1
 TestE2eUserGate1LongSession
 TestE2eUserGate1PlannedRestart
