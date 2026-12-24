@@ -524,21 +524,20 @@ func TestSpecDocumentsTheClientTokenRefusal(t *testing.T) {
 }
 
 // The shared response that an operation's 403 is, "" for none: the one it names, or, where it describes its 403 in
-// place, want's, when its plain text body is want's word for word. On a route that is not gated, want "", the gate's
-// text in place is found too.
+// place, want's, when its plain text body is want's word for word. A route that is not gated, want "", may describe a
+// refusal of its handler's own in the gate's words, as POST /pay/gift/gamma-cancel does.
 func documentedClientTokenRefusal(operation map[string]any, sharedResponses map[string]any, want string) string {
 	refusal := asMap(asMap(operation["responses"])["403"])
 	if ref, _ := refusal["$ref"].(string); ref != "" {
 		return ref
 	}
-	gate := want
-	if gate == "" {
-		gate = "#/components/responses/ClientJwtRefused"
+	if want == "" {
+		return ""
 	}
 	plain := asMap(asMap(refusal["content"])["text/plain"])
-	shared := asMap(asMap(asMap(sharedResponses[gate[strings.LastIndex(gate, "/")+1:]])["content"])["text/plain"])
+	shared := asMap(asMap(asMap(sharedResponses[want[strings.LastIndex(want, "/")+1:]])["content"])["text/plain"])
 	if 0 < len(plain) && reflect.DeepEqual(plain, shared) {
-		return gate
+		return want
 	}
 	return ""
 }
@@ -570,8 +569,8 @@ func TestDocumentedClientTokenRefusal(t *testing.T) {
 		{"the text differs by a word", inPlace(map[string]any{"text/plain": plain(strings.Replace(router.ClientCredentialRefusedMessage, "cannot", "may not", 1))}), gate, ""},
 		{"another gate's text", inPlace(map[string]any{"text/plain": plain(router.StrictExpProofRefusedMessage)}), gate, ""},
 		{"another shared response", map[string]any{"$ref": "#/components/responses/SidecarProofRefused"}, gate, "#/components/responses/SidecarProofRefused"},
-		{"not gated, and claims the gate in place", inPlace(map[string]any{"text/plain": plain(router.ClientCredentialRefusedMessage)}), "", gate},
-		{"not gated, with a refusal of its own", inPlace(map[string]any{"text/plain": plain("synthetic")}), "", ""},
+		{"not gated, and names the gate's response", map[string]any{"$ref": gate}, "", gate},
+		{"not gated, its handler refusing in the gate's words", inPlace(map[string]any{"text/plain": plain(router.ClientCredentialRefusedMessage)}), "", ""},
 	} {
 		operation := map[string]any{"responses": map[string]any{}}
 		if test.refusal != nil {
