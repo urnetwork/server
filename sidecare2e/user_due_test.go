@@ -1795,7 +1795,7 @@ func TestE2eUserDue5Ranked(t *testing.T) {
 // DUE-6. Sam's 30-minute run shows its time and its checked first pass after
 // every turn, and never what the agent says about either.
 func TestE2eUserDue6(t *testing.T) {
-	qualification := readDue6Qualification(t, "DUE-6")
+	stock := newUserVariantRun(t, "DUE-6", "default")
 	weak := func(settings *sidecar.HarnessModelSettings) *sidecar.HarnessModelSettings {
 		// a weak harness counts no single step before delivery unless the bench turned its checks on (§42.9)
 		settings.StepChecks = sidecar.HarnessSwitchOn
@@ -1807,6 +1807,7 @@ func TestE2eUserDue6(t *testing.T) {
 		due6Model("due-weak-steered", sidecar.HarnessStrengthWeak, weak(&sidecar.HarnessModelSettings{PhaseSteers: sidecar.HarnessSwitchOn})),
 		due6Model("due-phase", sidecar.HarnessStrengthStrong, &sidecar.HarnessModelSettings{DeadlineClock: "phase"}))
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
+		disturbed := desk.losePush(t, stock)
 		guest := desk.privacy.word("the guest of honor")
 		prompt := "Plan the garden party for " + guest + " in 30 minutes."
 		for _, view := range []*due6PartyView{
@@ -1835,8 +1836,9 @@ func TestE2eUserDue6(t *testing.T) {
 			}
 			run.close(t)
 		}
+		disturbed()
 	})
-	qualification.report(t)
+	stock.Complete()
 }
 
 // DUE-6, its Also. A run behind its target says by how much, one past its
@@ -1892,7 +1894,7 @@ func TestE2eUserDue6Behind(t *testing.T) {
 // first pass after three such turns, once per drift, and a weak one shows it
 // the clock alone.
 func TestE2eUserDue7(t *testing.T) {
-	qualification := readDue6Qualification(t, "DUE-7")
+	stock := newUserVariantRun(t, "DUE-7", "default")
 	drifts := func(turns int) *sidecar.HarnessModelSettings {
 		return &sidecar.HarnessModelSettings{DeadlineDriftTurns: turns}
 	}
@@ -1901,6 +1903,7 @@ func TestE2eUserDue7(t *testing.T) {
 		due6Model("due-patient", sidecar.HarnessStrengthStrong, drifts(5)),
 		due6Model("due-weak", sidecar.HarnessStrengthWeak, drifts(3)))
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
+		disturbed := desk.losePush(t, stock)
 		prompt := "Fix the footer and the header for " + desk.privacy.word("the site's name") + " in 30 minutes."
 		for _, site := range []struct {
 			model string
@@ -1954,15 +1957,16 @@ func TestE2eUserDue7(t *testing.T) {
 			run.play(ctx, t, "Fix the footer in 30 minutes.", checks.turns)
 			run.agent.Close()
 		}
+		disturbed()
 	})
-	qualification.report(t)
+	stock.Complete()
 }
 
 // DUE-8. Dana's first pass falls behind before the half of its time. The
 // reminder names the cuts, the ask waits on nobody, and only Dana's tap moves
 // the deadline.
 func TestE2eUserDue8(t *testing.T) {
-	qualification := readDue6Qualification(t, "DUE-8")
+	stock := newUserVariantRun(t, "DUE-8", "default")
 	settings := defaultDue6Settings(
 		due6Model("due-strong", sidecar.HarnessStrengthStrong, nil),
 		due6Model("due-weak", sidecar.HarnessStrengthWeak, nil),
@@ -1970,30 +1974,34 @@ func TestE2eUserDue8(t *testing.T) {
 		due6Model("due-optimist", sidecar.HarnessStrengthStrong, &sidecar.HarnessModelSettings{DeadlineEstimatePercent: 150}))
 	settings.Minute, settings.Phone = 20, true
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
+		disturbed := desk.losePush(t, stock)
 		prompt := "Lay out the program for " + desk.privacy.word("the name of the play") + " in 30 minutes."
 		due8AsksDana(ctx, t, desk, prompt)
 		due8CutsInstead(ctx, t, desk, prompt)
 		due8KeepsSkeleton(ctx, t, desk, prompt)
 		due8WeakReadsClock(ctx, t, desk, prompt)
 		due8CorrectsEstimates(ctx, t, desk)
+		disturbed()
 	})
-	qualification.report(t)
+	stock.Complete()
 }
 
 // DUE-9. Dana's hour ends at 4:00. No later step starts that wouldn't finish by
 // the finalize phase, none starts in it, and at the deadline the job, the child
 // and the held call end while the checked delivery stays.
 func TestE2eUserDue9(t *testing.T) {
-	qualification := readDue6Qualification(t, "DUE-9")
+	stock := newUserVariantRun(t, "DUE-9", "default")
 	settings := defaultDue6Settings(
 		due6Model("due-strong", sidecar.HarnessStrengthStrong, nil),
 		due6Model("due-child", sidecar.HarnessStrengthStrong, nil),
 		due6Model("due-mentor", sidecar.HarnessStrengthStrong, nil))
 	settings.Phone, settings.Approvals = true, true
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
+		disturbed := desk.losePush(t, stock)
 		due9StopsAtDeadline(ctx, t, desk, "Plan the market day for "+desk.privacy.word("the market's name")+" in 60 minutes.")
+		disturbed()
 	})
-	qualification.report(t)
+	stock.Complete()
 }
 
 // DUE-9, its Also. The wrap-up window has a floor, a ceiling and the bench's
@@ -2033,16 +2041,18 @@ func TestE2eUserDue9Attached(t *testing.T) {
 // DUE-10. At 3:40 the first pass isn't done. Known work that fits goes on for
 // 10 minutes, marked Overdue, and an investigation or too much work stops.
 func TestE2eUserDue10(t *testing.T) {
-	qualification := readDue6Qualification(t, "DUE-10")
+	stock := newUserVariantRun(t, "DUE-10", "default")
 	settings := defaultDue6Settings(due6Model("due-strong", sidecar.HarnessStrengthStrong, nil))
 	settings.Phone, settings.Approvals, settings.Wake = true, true, true
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
+		disturbed := desk.losePush(t, stock)
 		prompt := "Plan the house party for " + desk.privacy.word("the host's name") + " in 40 minutes."
 		due10GoesOn(ctx, t, desk, prompt)
 		due10Stops(ctx, t, desk, prompt)
 		due10RunsUnattended(ctx, t, desk)
+		disturbed()
 	})
-	qualification.report(t)
+	stock.Complete()
 }
 
 // DUE-10, its Also. Dana's Stop ends the run with what works, and a first-pass
