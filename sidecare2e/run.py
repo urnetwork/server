@@ -120,7 +120,9 @@ def test_selection(mode, users):
             for test in tests:
                 key = (test, variant)
                 planned = planned_test(users, test)
-                if package != "sidecare2e" or planned is None or variant not in planned.stack:
+                # An Also case with a test of its own has one where it needs another world than its case's variants give.
+                variants = [] if planned is None else planned.stack if test in users else {name for user in users.values() for name in user.stack}
+                if package != "sidecare2e" or variant not in variants:
                     raise ValueError(f"invalid user qualifier at row {line_number}: {test} {variant}")
                 # Two lanes can each write a phase's row, and a merge keeps both. They are one where they ask for one build.
                 if set(qualified.setdefault(key, extra_tags)) != set(extra_tags):

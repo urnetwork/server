@@ -194,6 +194,13 @@ class UserQualificationTest(unittest.TestCase):
                 smoke = [phase["required"][0] for phase in user_plan(options, "go", "example.test", users, qualified, 42)]
                 self.assertIn("TestE2eUserBot1", smoke)
                 self.assertNotIn("TestE2eUserBot1LostPhone", smoke)
+                # its own world may be a variant its case is not planned on, but no variant that no case knows
+                schedule.write_text("user stack island sidecare2e TestE2eUserStore3FormatOff\n", encoding="utf-8")
+                self.assertEqual({("TestE2eUserStore3FormatOff", "island"): ()}, select_tests("smoke", users)[1])
+                for row in ("island sidecare2e TestE2eUserStore3", "iland sidecare2e TestE2eUserStore3FormatOff"):
+                    schedule.write_text(f"user stack {row}\n", encoding="utf-8")
+                    with self.subTest(row=row), self.assertRaises(ValueError):
+                        select_tests("smoke", users)
                 for name in ("TestE2eUserBot1lostphone", "TestE2eUserBot1_LostPhone", "TestE2eUserUnplanned1"):
                     schedule.write_text(f"user stack hosted sidecare2e {name}\n", encoding="utf-8")
                     with self.subTest(name=name), self.assertRaises(ValueError):
