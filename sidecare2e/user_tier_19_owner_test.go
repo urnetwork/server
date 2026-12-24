@@ -176,7 +176,7 @@ func checkTier19OwnersMoney(ctx context.Context, t testing.TB, world *userVarian
 	sheet := tierDecode[sidecar.ComputeTiers](t, "the app's plan sheet", word, err)
 	mini := tierPlan(t, sheet, sidecar.ComputeTierMini.String())
 	question = "Subscribe network " + world.Network.NetworkId.String() + " to " + sidecar.ComputeTierMini.Name() + " at $" +
-		strconv.FormatFloat(float64(mini.MonthNanoUsd)/computeLedgerCredit, 'f', -1, 64) + " a month? A prorated invoice may be charged immediately. [y/N] "
+		strconv.FormatFloat(float64(mini.MonthNanoUsd)/float64(computeLedgerCredit), 'f', -1, 64) + " a month? A prorated invoice may be charged immediately. [y/N] "
 	opened = stripe.RequestCount(userTierCheckoutRoute)
 	subscribed := world.RunConsentedAct(ctx, t, world.Laptop, "/compute/checkout", map[string]string{
 		"tier": sidecar.ComputeTierMini.String(), "month_nano_usd": strconv.FormatInt(mini.MonthNanoUsd, 10), "network_plan": "network_pro",
