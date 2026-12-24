@@ -46,8 +46,8 @@ type featTierWorld struct {
 	scaled bool
 }
 
-// Opens the world with creditNanoUsd bought and the repo's files pushed.
-func newFeatTierWorld(ctx context.Context, t testing.TB, world *userVariantWorld, usage *sidecart3.EvsUsageRecorder, run *userVariantRun, git string, privacy *userVariantPrivacy, creditNanoUsd int64) *featTierWorld {
+// The ledger that charges for what the world's networks keep in the hosted store, by the count evs makes of it.
+func attachFeatTierLedger(t testing.TB, world *userVariantWorld, usage *sidecart3.EvsUsageRecorder) *userTierStorageWorld {
 	t.Helper()
 	nightly, err := newWorldNightlyCount(world.World)
 	if err != nil {
@@ -58,6 +58,13 @@ func newFeatTierWorld(ctx context.Context, t testing.TB, world *userVariantWorld
 		computeLedgerWorld: attachComputeLedgerWorld(t, world.World), space: world.Space, storage: defaultUserTierStorageSettings(), nightly: nightly, usage: usage,
 	}
 	installUserTierStorageJobs(t, tier.settings)
+	return tier
+}
+
+// Opens the world with creditNanoUsd bought and the repo's files pushed.
+func newFeatTierWorld(ctx context.Context, t testing.TB, world *userVariantWorld, usage *sidecart3.EvsUsageRecorder, run *userVariantRun, git string, privacy *userVariantPrivacy, creditNanoUsd int64) *featTierWorld {
+	t.Helper()
+	tier := attachFeatTierLedger(t, world, usage)
 	world.SignUp(ctx, t)
 	world.OpenDevices(ctx, t)
 	tier.credit(ctx, world.Network.NetworkId, computemodel.ComputeLotKindPurchase, creditNanoUsd)
@@ -259,11 +266,16 @@ func (self *featTierWorld) moveHome(ctx context.Context, t testing.TB, stored in
 func featTierSettings(usage *sidecart3.EvsUsageRecorder) *userVariantSettings {
 	settings := DefaultUserVariantSettings(userVariantHosted)
 	settings.Phone = false
-	settings.Configure = append(settings.Configure, func(worldSettings *WorldSettings) {
+	settings.Configure = append(settings.Configure, configureFeatTierLedger(usage))
+	return settings
+}
+
+// What a world needs for attachFeatTierLedger.
+func configureFeatTierLedger(usage *sidecart3.EvsUsageRecorder) func(*WorldSettings) {
+	return func(worldSettings *WorldSettings) {
 		configureComputeLedgerWorld(worldSettings, "")
 		worldSettings.EvsUsageWindow, worldSettings.EvsUsage = userTierStorageUsageWindow, usage
-	})
-	return settings
+	}
 }
 
 // Runs scenario over a network with creditNanoUsd bought and its files stored.

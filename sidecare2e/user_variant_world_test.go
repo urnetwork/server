@@ -30,6 +30,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -521,6 +522,19 @@ func (self *userVariantWorld) JoinApp(ctx context.Context, t testing.TB, phone *
 	})
 }
 
+// The stacks of this process's goroutines that name one of parts, for a wait that did not end.
+func userVariantStacks(parts ...string) string {
+	all := make([]byte, 16<<20)
+	all = all[:runtime.Stack(all, true)]
+	named := []string{}
+	for _, stack := range strings.Split(string(all), "\n\n") {
+		if slices.ContainsFunc(parts, func(part string) bool { return strings.Contains(stack, part) }) {
+			named = append(named, stack)
+		}
+	}
+	return strings.Join(named, "\n\n")
+}
+
 // JoinApp for any device that holds the network's store: preview runs `ur approve device` there up to its question, and
 // answers the number it shows and the person's yes to it.
 func joinUserVariantApp(ctx context.Context, t testing.TB, phone *userSdkPhone, holderId sidecar.Id, preview func(sidecarId string) (string, func())) {
@@ -550,7 +564,11 @@ func joinUserVariantApp(ctx context.Context, t testing.TB, phone *userSdkPhone, 
 		t.Fatalf("confirm the store on the phone: %v", err)
 	}
 	if status, err := core.WaitStoreJoin(ctx, func(status *sidecar.StorageJoinStatus) bool { return status.Joined != nil }); err != nil {
-		t.Fatalf("the phone did not join the store: %v (%+v)", err, status)
+		followed := "none"
+		if follower := core.ConfigFollower(); follower != nil {
+			followed = fmt.Sprintf("%+v", follower.Status())
+		}
+		t.Fatalf("the phone did not join the store: %v (%+v)\nits follower: %s\n%s", err, status, followed, userVariantStacks("torageJoin", "MemberReplica", "ConfigFollower", "ConfigClient"))
 	}
 }
 
