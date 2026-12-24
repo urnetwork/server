@@ -135,8 +135,8 @@ func TestE2eUserTmpl18Program(t *testing.T) {
 		}
 		dana.shows(tmplPhone, "the card of the console's request", shown.Text, "acme/web")
 		dana.deliversNever("acme/web", "Install Guardrails 1.0")
-		tmpl18Agent(ctx, t, dana)
 		qualification.checkpoint(t, world)
+		tmpl18Agent(ctx, t, dana)
 
 		const words = "Sam's words"
 		closing.settings.Privacy.UnshownKindReasons[words] = "a program's page shows whose it is, and the words stand in its signed definition"

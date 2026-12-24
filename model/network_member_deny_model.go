@@ -411,22 +411,27 @@ func endNetworkMemberApiKeysInTx(
 	return deleted
 }
 
-// How many live Owners the team holds, read in tx: what a removal of an Owner
-// must leave at least one of. Their rows stay locked FOR UPDATE until tx ends,
-// taken in member_id order, the order an account deletion locks a team's Owners
-// in (account_last_owner_model.go), so a deletion, removal or role change of
+// What the team loses with its Owner memberId, read in tx, for a removal to
+// refuse: last, no other live Owner; lastThroughIdp, others hold the role, but
+// the team signs in only through its IdP (§7.6) and this Owner alone has signed
+// in through it, so whether any of the others can is not known and nobody might
+// be left to change the rule. An Owner who never signed in there is no such
+// loss. The live Owners' rows stay locked FOR UPDATE until tx ends, taken in
+// member_id order, the order an account deletion locks a team's Owners in
+// (account_last_owner_model.go), so a deletion, removal or role change of
 // another Owner waits for tx, or tx for it, and no two of them each leave the
 // other's Owner as the last. Under RepeatableRead a row the winner changed
 // fails tx with a serialization failure, which server.Tx reruns.
-func CountNetworkOwnersInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (count int) {
+func LastNetworkOwnerInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id) (last bool, lastThroughIdp bool) {
 	if !server.SidecarMg6Linked() {
-		return 0
+		return false, false
 	}
+	owner, ownerLinked, otherOwner, otherLinked := false, false, false, false
 	result, err := tx.Query(
 		ctx,
 		`
 			/* team-owner-count-lock */
-			SELECT member_id
+			SELECT member_id, `+networkMemberSsoLinkedSql+`
 			FROM network_member
 			WHERE network_id = $1 AND role = $2 AND NOT pending
 			ORDER BY member_id
@@ -437,10 +442,23 @@ func CountNetworkOwnersInTx(ctx context.Context, tx server.PgTx, networkId serve
 	)
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
-			count += 1
+			var ownerMemberId server.Id
+			var linked bool
+			server.Raise(result.Scan(&ownerMemberId, &linked))
+			if ownerMemberId == memberId {
+				owner, ownerLinked = true, linked
+			} else {
+				otherOwner, otherLinked = true, otherLinked || linked
+			}
 		}
 	})
-	return
+	if !owner {
+		return false, false
+	}
+	if !otherOwner {
+		return true, false
+	}
+	return false, ownerLinked && !otherLinked && lockNetworkSsoRuleInTx(ctx, tx, networkId)
 }
 
 // Owes the network authority notice for an AdminSet member the server denied:

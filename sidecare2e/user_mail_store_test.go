@@ -22,7 +22,6 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
@@ -189,10 +188,10 @@ func userMailStacks() string {
 // Makes a member's vault on the first device of a network, which core is, and waits until it can write there.
 func openUserMailVault(ctx context.Context, t testing.TB, name string, memberId sidecar.Id, core *sidecar.Sidecar) {
 	t.Helper()
-	var vault *sidecar.EvsRepo
+	var vaultId sidecar.Id
 	var err error
 	if waitErr := s5Wait(ctx, func() error {
-		vault, err = core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true})
+		vaultId, err = createDeviceMemberVault(ctx, core, memberId)
 		if errors.Is(err, sidecar.ErrStorageStoreUnreachable) {
 			// a device whose own store just became the network's opens it again as such, and takes nothing meanwhile
 			return err
@@ -205,7 +204,7 @@ func openUserMailVault(ctx context.Context, t testing.TB, name string, memberId 
 		t.Fatalf("make the vault on %s: %v", name, err)
 	}
 	device := &userFlDevice{Name: name, MemberId: memberId, core: core}
-	awaitUserFlKeys(t, ctx, []*userFlDevice{device}, vault.RepoId())
+	awaitUserFlKeys(t, ctx, []*userFlDevice{device}, vaultId)
 	bindUserFlRecord(t, ctx, device)
 }
 

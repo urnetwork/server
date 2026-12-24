@@ -504,13 +504,23 @@ func TestE2eUserHome6ThroughTheHolder(t *testing.T) {
 			t.Error("an export with the NAS off changed what the disk held")
 		}
 		store.back(ctx, t)
-		store.cut(ctx, t, 0)
 		repo := app.Core().EvsClient().Repo(sidecar.Id(journey.repoId.Bytes()))
 		var history *sidecar.EvsHistory
-		journey.awaitReached(ctx, t, "the phone to reach the NAS again", func(ctx context.Context) (err error) {
-			history, err = repo.History(ctx, &sidecar.EvsReadArgs{Path: names[len(names)-1], Fresh: true, NoWait: true})
-			return err
-		})
+		reached := func() {
+			t.Helper()
+			journey.awaitReached(ctx, t, "the phone to reach the NAS again", func(ctx context.Context) (err error) {
+				history, err = repo.History(ctx, &sidecar.EvsReadArgs{Path: names[len(names)-1], Fresh: true, NoWait: true})
+				return err
+			})
+		}
+		cut := func(at uint64) {
+			t.Helper()
+			if store.cut(ctx, t, at); run.Chaos {
+				reached()
+			}
+		}
+		reached()
+		cut(0)
 
 		// it goes on in the same directory, and holds the photo taken meanwhile
 		words, done = exportUserHome6InApp(ctx, t, app, disk.dir)
@@ -520,13 +530,13 @@ func TestE2eUserHome6ThroughTheHolder(t *testing.T) {
 		if after := userHome6Directory(t, disk.dir); after != directory {
 			t.Fatalf("the resumed export went to %s, not on in %s", after, directory)
 		}
-		store.cut(ctx, t, 1)
+		cut(1)
 		exported := userDecFiles(t, disk.dir)
 		requireUserHome6Whole(t, disk.dir, directory, world.NetworkId(), sidecar.Id(journey.repoId.Bytes()), history.HeadVersion, exported)
 		if words, whole := checkUserHome6InApp(ctx, t, app, disk.dir); !whole {
 			t.Fatalf("the finished export does not check whole on the phone: %s", words)
 		}
-		store.cut(ctx, t, 2)
+		cut(2)
 		holder := &userHome6Holder{world: world}
 		if words, whole := holder.check(ctx, t, disk.dir); !whole {
 			t.Fatalf("the phone's export does not check whole on the NAS: %s", words)
