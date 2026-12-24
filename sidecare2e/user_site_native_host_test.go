@@ -411,7 +411,7 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 	// The form's burner and its entry, made on the laptop and shown on the phone, whose first read of them may be lost.
 	desktop := openSiteDesktopApp(t, laptop)
 	userRecoveryWait(ctx, t, "Sam's address in the desktop app", func() (bool, error) { return userStart1HoldsAddress(desktop, address), nil })
-	undisturb := disturbSite(t, run, world, userVariantPhone, "evs")
+	undisturb := run.DisturbDevice(t, world, 0, 1, userVariantFault{Device: userVariantPhone, Service: "evs"})
 	burner := makeSiteBurner(ctx, t, desktop, phone, userSite4Shop)
 	if burner.EntryId == nil || burner.Address == "" {
 		t.Fatalf("the form's burner has no vault entry: %+v", burner)

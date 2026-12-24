@@ -765,7 +765,7 @@ type userTeeOwnCloud struct {
 // Fake clouds of her own, before she has any device.
 func newUserTeeClouds() *userEnc5Sam {
 	return &userEnc5Sam{
-		clock: &userEnc5Clock{}, creates: map[string]*userEnc5Create{}, aws: sidecartest.NewFakeAws(time.Now, userEnc5Template),
+		notes: newUserEnc5Notes(), clock: &userEnc5Clock{}, creates: map[string]*userEnc5Create{}, aws: sidecartest.NewFakeAws(time.Now, userEnc5Template),
 		gcp: sidecartest.NewFakeGcp(&sidecartest.FakeGcpArgs{
 			Project: userEnc5Project, ProjectNumber: userEnc5ProjectNumber, OauthClientId: userEnc5OauthClient, Clock: sidecar.RealClock{},
 		}),

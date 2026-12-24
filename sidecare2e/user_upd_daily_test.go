@@ -272,6 +272,8 @@ func TestE2eUserUpd8(t *testing.T) {
 		// 2. she updates once, at a computer left alone, whose keychain is locked as ten idle minutes lock it: ur knows her
 		// for the person still
 		on.Do(ctx, tb, 0, "ur", "lock")
+		losing := len(kit.Site.Requests())
+		updLosesFile(ctx, tb, world, on, 0, 1, updReads(updRelease3)...)
 		updating, archive := len(kit.Site.Requests()), releaseKitArchive(updRelease3)
 		screen = on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"})
 		updSays(tb, "ur update", screen, "ur is "+updRelease3+" now.")
@@ -319,8 +321,8 @@ func TestE2eUserUpd8(t *testing.T) {
 			if request.Proxied {
 				person = sam
 			}
-			if updating <= index && index < updated || path.Base(request.Path) != "latest.json" {
-				if request.Proxied && updating <= index && index < updated {
+			if losing <= index && index < updated || path.Base(request.Path) != "latest.json" {
+				if request.Proxied && losing <= index && index < updated {
 					tb.Errorf("Dana's update went through sam's proxy: %s", request.Address())
 				}
 				continue

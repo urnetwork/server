@@ -70,6 +70,13 @@ func moveFeatApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, device str
 // vault, a mailbox and the addresses that meet the store's are merged too.
 func moveFeatAppNamed(ctx context.Context, t testing.TB, app *sdk.Sidecar, device string, named sidecar.SidecarMigrationResolution) *sdk.SidecarMigration {
 	t.Helper()
+	return walkFeatApp(ctx, t, app, device, named, false)
+}
+
+// moveFeatAppNamed, where holderAway says that the case took the store's holder away before it, so that the person may
+// have to resume the move. In any other case a move that stops for its holder is a fault, and is not resumed.
+func walkFeatApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, device string, named sidecar.SidecarMigrationResolution, holderAway bool) *sdk.SidecarMigration {
+	t.Helper()
 	migrations := home4Migrations(ctx, t, app)
 	if migrations.Len() != 1 {
 		t.Fatalf("the %s lists %d migrations", device, migrations.Len())
@@ -105,7 +112,7 @@ func moveFeatAppNamed(ctx context.Context, t testing.TB, app *sdk.Sidecar, devic
 			start("go on with")
 			return false, nil
 		}
-		if migration.State == "paused" && !migration.Running && strings.Contains(migration.Message, sidecar.EvsHolderOfflineCode) {
+		if holderAway && migration.State == "paused" && !migration.Running && strings.Contains(migration.Message, sidecar.EvsHolderOfflineCode) {
 			// the wizard says that the store's holder is away, and the person resumes the move (DESIGN-UI ST10)
 			userVariantResult(ctx, t, "resume the "+device+"'s move", func(callback sdk.SidecarResultCallback) { acts.Resume(migration.MigrationId, callback) })
 			return false, nil
@@ -141,6 +148,12 @@ func moveFeatAppNamed(ctx context.Context, t testing.TB, app *sdk.Sidecar, devic
 // it offers, else "leave it".
 func moveFeatNative(ctx context.Context, t testing.TB, native *userVariantNative, prefer ...*regexp.Regexp) string {
 	t.Helper()
+	return walkFeatNative(ctx, t, native, false, prefer...)
+}
+
+// moveFeatNative, where holderAway says what it says to walkFeatApp: the person runs the command again, as it says.
+func walkFeatNative(ctx context.Context, t testing.TB, native *userVariantNative, holderAway bool, prefer ...*regexp.Regexp) string {
+	t.Helper()
 	terminal := native.Terminal(ctx, t, "storage", "migrate")
 	for {
 		shown := terminal.screen()[terminal.seen:]
@@ -174,8 +187,8 @@ func moveFeatNative(ctx context.Context, t testing.TB, native *userVariantNative
 				logFeatMoveStacks(t, native)
 			} else if err != nil && strings.Contains(words, featMoveStillFreeing) {
 				return terminal.screen()
-			} else if err != nil && strings.Contains(words, sidecar.EvsHolderOfflineCode) && strings.Contains(words, featMoveRunAgain) {
-				return moveFeatNative(ctx, t, native, prefer...)
+			} else if holderAway && err != nil && strings.Contains(words, sidecar.EvsHolderOfflineCode) && strings.Contains(words, featMoveRunAgain) {
+				return walkFeatNative(ctx, t, native, holderAway, prefer...)
 			}
 			terminal.Finish()
 			return terminal.screen()
@@ -1326,7 +1339,7 @@ func TestE2eUserHome4ReposOfOneName(t *testing.T) {
 		// the vault the phone made in the store
 		storeVaultId := featVault(ctx, t, app.Core(), islandVaultId)
 
-		if words := moveFeatNative(ctx, t, laptop, featMoveKeepBothChoice); !strings.Contains(words, "done: ") {
+		if words := walkFeatNative(ctx, t, laptop, run.Chaos, featMoveKeepBothChoice); !strings.Contains(words, "done: ") {
 			t.Fatalf("the laptop's move ended with %q\n%s", words, laptop.recentLog())
 		}
 		names := func(native *userVariantNative) string {
@@ -1351,7 +1364,7 @@ func TestE2eUserHome4ReposOfOneName(t *testing.T) {
 		}
 
 		store.cut(ctx, t, 1)
-		if migration := moveFeatAppNamed(ctx, t, app, "phone", sidecar.SidecarMigrationMerge); !featMerged(migration, island.repoId) {
+		if migration := walkFeatApp(ctx, t, app, "phone", sidecar.SidecarMigrationMerge, run.Chaos); !featMerged(migration, island.repoId) {
 			t.Errorf("the phone's move ended as %+v", migration)
 		}
 		store.cut(ctx, t, 2)

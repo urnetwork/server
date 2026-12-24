@@ -7,10 +7,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	cryptorand "crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -18,6 +16,8 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/netip"
 	"net/url"
 	"os"
@@ -191,6 +191,9 @@ func (self *userStore2Folder) mountOnBoth(ctx context.Context, t testing.TB, nam
 	}
 	if pin := userStore2LanPin.FindStringSubmatch(shared); pin != nil {
 		self.lanPin = pin[1]
+	}
+	if self.lan.IsValid() && !strings.Contains(shared, "needs post-quantum TLS") {
+		t.Errorf("ur mount share does not say which git its https takes: %q", shared)
 	}
 	if (self.lanPin != "") != self.lan.IsValid() {
 		t.Errorf("the laptop listens on the LAN: %t. ur mount share says %q", self.lan.IsValid(), shared)
@@ -635,7 +638,9 @@ func (self *userStore2Folder) pushFrom(ctx context.Context, t testing.TB, clone 
 
 // Another machine on the LAN with stock git and no `ur`, over https by the pin `ur mount share` printed and the secret
 // the laptop's git-credential-ur gives Dana for that address. In plaintext the address serves nothing, even with the
-// secret; over TLS it wants the secret; and git given another pin stops before it sends one.
+// secret; over TLS it wants the secret, on post-quantum key exchange alone (D-TRUST-14). The worker's own git runs on a
+// TLS library without ML-KEM, as a Mac's does: it is refused at the handshake, as `ur mount share` said, and goes over
+// ssh (serveOverSsh). What a git that has ML-KEM does, it does here behind a relay that speaks that TLS for it.
 func (self *userStore2Folder) serveOverLan(ctx context.Context, t testing.TB) {
 	t.Helper()
 	if !self.lan.IsValid() {
@@ -655,7 +660,14 @@ func (self *userStore2Folder) serveOverLan(ctx context.Context, t testing.TB) {
 	}
 
 	var leaf *x509.Certificate
-	ask := func(scheme string, password string) (int, string, error) {
+	// the certificate is the laptop's own, which the pin stands for
+	lanTls := func(groups ...tls.CurveID) *tls.Config {
+		return &tls.Config{InsecureSkipVerify: true, CurvePreferences: groups, VerifyConnection: func(state tls.ConnectionState) error {
+			leaf = state.PeerCertificates[0]
+			return nil
+		}}
+	}
+	ask := func(scheme string, password string, groups ...tls.CurveID) (int, string, error) {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+host+served.Path+"/info/refs?service=git-upload-pack", nil)
 		if err != nil {
 			t.Fatal(err)
@@ -663,17 +675,13 @@ func (self *userStore2Folder) serveOverLan(ctx context.Context, t testing.TB) {
 		if password != "" {
 			request.SetBasicAuth(sidecar.EvsGitHttpUser, password)
 		}
-		// the certificate is the laptop's own, which the pin stands for
-		transport := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}}
+		transport := &http.Transport{TLSClientConfig: lanTls(groups...)}
 		defer transport.CloseIdleConnections()
 		response, err := transport.RoundTrip(request)
 		if err != nil {
 			return 0, "", err
 		}
 		defer response.Body.Close()
-		if response.TLS != nil {
-			leaf = response.TLS.PeerCertificates[0]
-		}
 		body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 		return response.StatusCode, string(body), err
 	}
@@ -689,6 +697,9 @@ func (self *userStore2Folder) serveOverLan(ctx context.Context, t testing.TB) {
 	if status, body, err := ask("https", string(secret[1])); err != nil || status != http.StatusOK || !strings.Contains(body, head) {
 		t.Fatalf("git's https on the LAN answered %d to the mount's secret: %v", status, err)
 	}
+	if status, _, err := ask("https", string(secret[1]), tls.X25519, tls.CurveP256, tls.CurveP384); err == nil {
+		t.Errorf("git's https on the LAN answered %d to a client without post-quantum key exchange", status)
+	}
 	if pin, err := sidecar.TlsCertificateFingerprint(&tls.Certificate{Leaf: leaf}); err != nil || pin != self.lanPin {
 		t.Errorf("the laptop's certificate has the pin %s, and ur mount share printed %s: %v", pin, self.lanPin, err)
 	}
@@ -696,27 +707,44 @@ func (self *userStore2Folder) serveOverLan(ctx context.Context, t testing.TB) {
 		t.Errorf("the laptop's certificate is not for its address: %v", err)
 	}
 
+	pinned := lanTls(tls.X25519MLKEM768)
+	pinned.VerifyConnection = func(state tls.ConnectionState) error {
+		pin, err := sidecar.TlsCertificateFingerprint(&tls.Certificate{Leaf: state.PeerCertificates[0]})
+		if err == nil && pin != self.lanPin {
+			err = fmt.Errorf("the key at %s has another pin", host)
+		}
+		return err
+	}
+	relayed := httptest.NewServer(&httputil.ReverseProxy{
+		Rewrite: func(request *httputil.ProxyRequest) {
+			request.Out.URL.Scheme, request.Out.URL.Host, request.Out.Host = "https", host, host
+		},
+		Transport: &http.Transport{TLSClientConfig: pinned},
+	})
+	defer relayed.Close()
 	dir := t.TempDir()
 	kept := filepath.Join(dir, "credentials")
-	secretUrl := url.URL{Scheme: "https", User: url.UserPassword(sidecar.EvsGitHttpUser, string(secret[1])), Host: host}
-	if err := os.WriteFile(kept, []byte(secretUrl.String()+"\n"), 0o600); err != nil {
+	secretUrls := ""
+	for _, address := range []url.URL{{Scheme: "https", Host: host}, {Scheme: "http", Host: relayed.Listener.Addr().String()}} {
+		address.User = url.UserPassword(sidecar.EvsGitHttpUser, string(secret[1]))
+		secretUrls += address.String() + "\n"
+	}
+	if err := os.WriteFile(kept, []byte(secretUrls), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	gitWith := func(pin string, dir string) *userStartReturnGit {
+	gitIn := func(dir string) *userStartReturnGit {
 		return &userStartReturnGit{binary: self.git, dir: dir, env: []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_TERMINAL_PROMPT=0",
-			"GIT_CONFIG_COUNT=3", "GIT_CONFIG_KEY_0=http.pinnedPubkey", "GIT_CONFIG_VALUE_0=" + pin,
+			"GIT_CONFIG_COUNT=3", "GIT_CONFIG_KEY_0=http.pinnedPubkey", "GIT_CONFIG_VALUE_0=" + self.lanPin,
 			// git holds the pin still, where the certificate names no authority
 			"GIT_CONFIG_KEY_1=http.sslVerify", "GIT_CONFIG_VALUE_1=false",
 			"GIT_CONFIG_KEY_2=credential.helper", "GIT_CONFIG_VALUE_2=store --file=" + kept}}
 	}
-	address := "https://" + host + served.Path
-	otherKey := sha256.Sum256([]byte("another laptop's key"))
-	stranger := &userStore1Clone{journey: self.userStore1Journey, native: self.world.Laptop, userStartReturnGit: gitWith("sha256//"+base64.StdEncoding.EncodeToString(otherKey[:]), dir)}
-	if said, err := stranger.try(ctx, "ls-remote", address); err == nil || !strings.Contains(said, "pinned public key") {
-		t.Errorf("git with another laptop's pin: %v\n%s", err, said)
+	older := &userStore1Clone{journey: self.userStore1Journey, native: self.world.Laptop, userStartReturnGit: gitIn(dir)}
+	if said, err := older.try(ctx, "ls-remote", "https://"+host+served.Path); err == nil || !strings.Contains(said, "handshake") {
+		t.Errorf("the worker's git, whose TLS has no ML-KEM: %v\n%s", err, said)
 	}
-	gitWith(self.lanPin, dir).run(ctx, t, "clone", "--quiet", address, "shared")
-	self.pushFrom(ctx, t, gitWith(self.lanPin, filepath.Join(dir, "shared")), "over-https.txt", "Write over https from a machine on the LAN")
+	gitIn(dir).run(ctx, t, "clone", "--quiet", relayed.URL+served.Path, "shared")
+	self.pushFrom(ctx, t, gitIn(filepath.Join(dir, "shared")), "over-https.txt", "Write over https from a machine on the LAN")
 }
 
 // The mount's secret as git-credential-ur answers git.

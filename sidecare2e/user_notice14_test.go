@@ -655,9 +655,11 @@ func TestE2eUserNotice14(t *testing.T) {
 		}
 		titles := []string{"Marshland survey at the inlet", "Marshland survey by the ferry", "Marshland survey under the bridge"}
 		entries := []*sidecar.RecordEntryRef{}
+		landed := run.Disturb(t, world, 0, 1, userLostPush(1+int(run.Seed%3), vaultId))
 		for _, title := range titles {
 			entries = append(entries, recordRun(title))
 		}
+		landed()
 		const folderPath, folderText = "loans/marshland-gauge.txt", "Marshland gauge on loan until Friday"
 		folder, err := team.CreateRepo(ctx, laptop, protocol.RepoKind_REPO_KIND_GENERAL)
 		if err != nil {

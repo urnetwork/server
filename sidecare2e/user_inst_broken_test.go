@@ -157,7 +157,7 @@ func TestE2eUserInst18(t *testing.T) {
 		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
 
 		harnesses := []string{".claude.json", ".claude/settings.json", ".codex/config.toml", ".codex/hooks.json"}
-		for _, test := range []struct {
+		for i, test := range []struct {
 			name  string
 			flags string
 			lose  func(on *userOffComputer, t testing.TB)
@@ -194,6 +194,7 @@ func TestE2eUserInst18(t *testing.T) {
 				}
 			}
 			test.lose(on, tb)
+			on.CutUninstall(ctx, tb, run, uint64(i), 3)
 
 			before := userOffTree(tb, on)
 			data := lookUserOffState(tb, on)

@@ -298,6 +298,7 @@ func TestE2eUserScope5ContainerMap(t *testing.T) {
 		if err := self.mapIt(ctx, t, declined, sdk.SidecarDecisionDeny); err == nil {
 			t.Error("her app was told that a map she declined stands")
 		}
+		disturbed := qualification.Disturb(t, world.World, 0, 1, userLostPush(1+int(qualification.Seed%2)))
 		if err := self.mapIt(ctx, t, mapped, sdk.SidecarDecisionApprove); err != nil {
 			t.Fatalf("map port %d: %v\n%s", mapped, err, strings.Join(room.system.rootRuns(), "\n"))
 		}
@@ -307,6 +308,7 @@ func TestE2eUserScope5ContainerMap(t *testing.T) {
 		if stands := self.mapped(ctx, t); !slices.Equal(stands, []uint16{mapped}) {
 			t.Errorf("the enclave maps %v, and she approved %d alone", stands, mapped)
 		}
+		disturbed()
 		if ran := room.system.rootRuns(); len(ran) != 2 || slices.ContainsFunc(ran, func(run string) bool { return !strings.Contains(run, "ur bridge expose ") }) {
 			t.Errorf("root ran %q, wanted her two maps", ran)
 		}
