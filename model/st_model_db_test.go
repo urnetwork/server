@@ -99,9 +99,11 @@ func TestStDeploymentStateIsIsolatedAcrossCoordinatorReplacements(t *testing.T) 
 		ckey := testStCkey(5)
 		hotkeyA, hotkeyB := testStCkey(6), testStCkey(7)
 		UpsertStHeadBinding(ctx, keyA, ckey, hotkeyA, 11, true, 100)
-		UpsertStHeadBinding(ctx, keyB, ckey, hotkeyB, 22, true, 100)
-		if a, b := GetActiveStHeadBindingsForCkeys(ctx, keyA, [][32]byte{ckey})[ckey], GetActiveStHeadBindingsForCkeys(ctx, keyB, [][32]byte{ckey})[ckey]; a == nil || b == nil || a.Hotkey != hotkeyA || b.Hotkey != hotkeyB {
-			t.Fatalf("isolated active head bindings A/B=%+v/%+v", a, b)
+		UpsertStHeadBinding(ctx, keyB, ckey, hotkeyB, 22, true, 200)
+		activeA, blockA, _ := testStHeadBindingRow(ctx, keyA, ckey)
+		activeB, blockB, _ := testStHeadBindingRow(ctx, keyB, ckey)
+		if !activeA || blockA != 100 || !activeB || blockB != 200 {
+			t.Fatalf("isolated active head bindings A/B=%v@%d/%v@%d", activeA, blockA, activeB, blockB)
 		}
 
 		clientId := server.NewId()

@@ -256,7 +256,7 @@ func snTopHeadNetworkRows(ctx context.Context) map[server.Id]*model.SnTopNetwork
 // the epoch window, share and alpha from stEpochNetworkEarnings, rank from the
 // leaderboard ranking, Top 200 from the board's newest snapshot by the rule
 // GET /sn/head uses (snHeadStandingFromSnTopRow: only a measurable network
-// qualifies) and the binding registry. A failed board read leaves the Top
+// qualifies) and the fleet binding census. A failed board read leaves the Top
 // 200 line out rather than the email.
 func stEpochEarningsTemplates(ctx context.Context, deploymentKey model.StDeploymentKey, epoch uint64, row *model.StEpoch) map[server.Id]*EpochEarningsTemplate {
 	start, end := snEpochWindow(ctx, row)
@@ -283,6 +283,7 @@ func stEpochEarningsTemplates(ctx context.Context, deploymentKey model.StDeploym
 			recipients[networkId] = true
 		}
 	}
+	currentEpoch := snCurrentEpoch(ctx)
 	templates := map[server.Id]*EpochEarningsTemplate{}
 	for networkId := range recipients {
 		template := &EpochEarningsTemplate{
@@ -303,7 +304,7 @@ func stEpochEarningsTemplates(ctx context.Context, deploymentKey model.StDeploym
 			}
 			template.Top200Eligible = standing.Eligible
 		}
-		if bound := snHeadBoundState(ctx, networkId, false, nil); bound.bound {
+		if bound := snHeadBoundState(ctx, networkId, currentEpoch); bound.bound {
 			template.Top200Bound = true
 			template.Top200Uid = bound.uid
 		}

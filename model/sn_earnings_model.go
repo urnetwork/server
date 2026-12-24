@@ -238,27 +238,6 @@ func GetNetworkNanoPointsInWindow(ctx context.Context, start time.Time, end time
 	return points
 }
 
-// GetActiveNetworkClientIds lists up to `limit` active clients of a network.
-func GetActiveNetworkClientIds(ctx context.Context, networkId server.Id, limit int) []server.Id {
-	clientIds := []server.Id{}
-	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(ctx, `
-            SELECT client_id
-            FROM network_client
-            WHERE network_id = $1 AND active = true
-            LIMIT $2
-        `, networkId, limit)
-		server.WithPgResult(result, err, func() {
-			for result.Next() {
-				var clientId server.Id
-				server.Raise(result.Scan(&clientId))
-				clientIds = append(clientIds, clientId)
-			}
-		})
-	})
-	return clientIds
-}
-
 // GetNetworkIdsForClientIds maps client ids to their networks in one query.
 func GetNetworkIdsForClientIds(ctx context.Context, clientIds []server.Id) map[server.Id]server.Id {
 	networkIds := map[server.Id]server.Id{}
@@ -284,43 +263,6 @@ func GetNetworkIdsForClientIds(ctx context.Context, clientIds []server.Id) map[s
 		}
 	})
 	return networkIds
-}
-
-// GetActiveStHeadBindingsForCkeys returns the active legacy head bindings
-// (`bindHead`, mirrored from chain events) for the given client keys.
-func GetActiveStHeadBindingsForCkeys(ctx context.Context, deploymentKey StDeploymentKey, ckeys [][32]byte) map[[32]byte]*StHeadBinding {
-	key := requireStDeploymentKey(deploymentKey)
-	bindings := map[[32]byte]*StHeadBinding{}
-	if len(ckeys) == 0 {
-		return bindings
-	}
-	ckeyBytes := make([][]byte, len(ckeys))
-	for i := range ckeys {
-		ckeyBytes[i] = ckeys[i][:]
-	}
-	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(ctx, `
-            SELECT ckey, hotkey, uid, active, update_block, update_time
-            FROM st_head_binding
-            WHERE deployment_key = $1 AND active = true AND ckey = ANY($2::bytea[])
-        `, key, ckeyBytes)
-		server.WithPgResult(result, err, func() {
-			for result.Next() {
-				binding := &StHeadBinding{}
-				var ckey []byte
-				var hotkey []byte
-				var uid int64
-				var updateBlock int64
-				server.Raise(result.Scan(&ckey, &hotkey, &uid, &binding.Active, &updateBlock, &binding.UpdateTime))
-				copy(binding.Ckey[:], ckey)
-				copy(binding.Hotkey[:], hotkey)
-				binding.Uid = uint64(uid)
-				binding.UpdateBlock = uint64(updateBlock)
-				bindings[binding.Ckey] = binding
-			}
-		})
-	})
-	return bindings
 }
 
 // StFleetBindingSignature is a device's stored consent for one fleet binding

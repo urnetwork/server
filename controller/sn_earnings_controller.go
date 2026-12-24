@@ -664,8 +664,6 @@ func AccountEpochs(
 const SnHeadCutoff = 200
 
 const snHeadRankingTtl = 10 * time.Minute
-const snHeadMaxNetworkClients = 256
-const snHeadMaxChainBindingReads = 8
 
 type SnHeadError struct {
 	Message string `json:"message"`
@@ -718,10 +716,9 @@ type SnHeadResult struct {
 // hash evenly between the networks currently backing it, so a prefix shared
 // by k fleets is worth 1/k to each (split-adjusted breadth).
 type snHeadRanking struct {
-	scores      map[server.Id]float64
-	sorted      []float64 // descending
-	liveClients map[server.Id]map[server.Id]bool
-	computed    time.Time
+	scores   map[server.Id]float64
+	sorted   []float64 // descending
+	computed time.Time
 }
 
 func (self *snHeadRanking) rankOf(score float64) int {
@@ -801,16 +798,11 @@ func snComputeHeadRanking(ctx context.Context) *snHeadRanking {
 func snScoreHeadRanking(hashesByClient map[server.Id][]string, networkByClient map[server.Id]server.Id) *snHeadRanking {
 	claimants := map[string]map[server.Id]bool{}
 	networkHashes := map[server.Id]map[string]bool{}
-	liveClients := map[server.Id]map[server.Id]bool{}
 	for clientId, hashes := range hashesByClient {
 		networkId, ok := networkByClient[clientId]
 		if !ok || len(hashes) == 0 {
 			continue
 		}
-		if liveClients[networkId] == nil {
-			liveClients[networkId] = map[server.Id]bool{}
-		}
-		liveClients[networkId][clientId] = true
 		for _, egressHashHex := range hashes {
 			if claimants[egressHashHex] == nil {
 				claimants[egressHashHex] = map[server.Id]bool{}
@@ -834,10 +826,9 @@ func snScoreHeadRanking(hashesByClient map[server.Id][]string, networkByClient m
 	}
 	sort.Sort(sort.Reverse(sort.Float64Slice(sorted)))
 	return &snHeadRanking{
-		scores:      scores,
-		sorted:      sorted,
-		liveClients: liveClients,
-		computed:    server.NowUtc(),
+		scores:   scores,
+		sorted:   sorted,
+		computed: server.NowUtc(),
 	}
 }
 
@@ -847,57 +838,25 @@ type snHeadBound struct {
 	uid    uint64
 }
 
-// snHeadBoundState looks for an active head binding on any of the network's
-// clients: first the mirrored `bindHead` registry (one query), then — when
-// allowed — the coordinator's fleet bindings for a few clients, live-egress
-// clients first.
-func snHeadBoundState(ctx context.Context, networkId server.Id, allowChain bool, prefer map[server.Id]bool) snHeadBound {
-	clientIds := model.GetActiveNetworkClientIds(ctx, networkId, snHeadMaxNetworkClients)
-	if len(clientIds) == 0 {
-		return snHeadBound{}
-	}
-	ckeys := model.GetStContributingClientCkeys(ctx, clientIds)
-	ckeyList := make([][32]byte, 0, len(ckeys))
-	for _, ckey := range ckeys {
-		ckeyList = append(ckeyList, ckey)
-	}
+// snHeadBoundState is the first claimed fleet, by UID as on the board, that a
+// client of the network is a member of at the epoch, from the census of fleet
+// bindings. The read starts at the bindings, so the number of the network's
+// clients doesn't matter. A fleet whose UID the metagraph census has not read
+// yet counts, as on the claim card (snFleetAutoUidLost).
+func snHeadBoundState(ctx context.Context, networkId server.Id, epoch uint64) snHeadBound {
 	cfg := stConfig()
 	if cfg == nil || cfg.DeploymentKey() == "" {
 		return snHeadBound{}
 	}
-	for _, binding := range model.GetActiveStHeadBindingsForCkeys(ctx, cfg.DeploymentKey(), ckeyList) {
-		return snHeadBound{bound: true, hotkey: binding.Hotkey, uid: binding.Uid}
-	}
-	if !allowChain {
+	deploymentKey := cfg.DeploymentKey()
+	versions := model.GetSnFleetBindingVersionsForNetwork(ctx, deploymentKey, networkId)
+	if len(versions) == 0 {
 		return snHeadBound{}
 	}
-	_, client, state := snChainState(ctx)
-	if client == nil || state == nil {
-		return snHeadBound{}
-	}
-	ordered := make([]server.Id, 0, len(clientIds))
-	for _, clientId := range clientIds {
-		if prefer[clientId] {
-			ordered = append(ordered, clientId)
-		}
-	}
-	for _, clientId := range clientIds {
-		if !prefer[clientId] {
-			ordered = append(ordered, clientId)
-		}
-	}
-	if snHeadMaxChainBindingReads < len(ordered) {
-		ordered = ordered[:snHeadMaxChainBindingReads]
-	}
-	callCtx, cancel := context.WithTimeout(ctx, snChainCallTimeout)
-	defer cancel()
-	for _, clientId := range ordered {
-		binding, err := client.BindingAt(callCtx, [16]byte(clientId), state.Epoch)
-		if err != nil {
-			break
-		}
-		if binding != nil && binding.Active {
-			return snHeadBound{bound: true, hotkey: binding.Hotkey, uid: uint64(binding.Uid)}
+	claimed := model.SnClaimedFleetsAt(versions, epoch, snFleetAutoHoldersFn(ctx, deploymentKey), nil)
+	for _, fleet := range claimed.Fleets {
+		if fleet.UidHeld != model.SnUidHeldNo {
+			return snHeadBound{bound: true, hotkey: fleet.Key.Hotkey, uid: uint64(fleet.Key.Uid)}
 		}
 	}
 	return snHeadBound{}
@@ -942,7 +901,6 @@ func SnHead(clientSession *session.ClientSession) (*SnHeadResult, error) {
 		Source: "server",
 	}
 	snHeadWithChainSettings(result, stConfig())
-	var prefer map[server.Id]bool
 	bound, fromSnapshot := snTopSafe(func() (snHeadBound, bool) {
 		return snTopHeadFromSnapshot(ctx, networkId, result)
 	})
@@ -956,11 +914,10 @@ func SnHead(clientSession *session.ClientSession) (*SnHeadResult, error) {
 			result.RankEstimate = ranking.rankOf(result.Score)
 			// measurability unknown: in the head, never eligible
 			result.InHead = 0 < result.Score && result.RankEstimate <= SnHeadCutoff
-			prefer = ranking.liveClients[networkId]
 		}
 	}
 	if !bound.bound {
-		bound = snHeadBoundState(ctx, networkId, true, prefer)
+		bound = snHeadBoundState(ctx, networkId, result.Epoch)
 	}
 	if bound.bound {
 		result.Bound = true
