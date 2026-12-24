@@ -29,7 +29,6 @@ TestE2eUserNet1Names
 TestE2eUserNet2Offices
 TestE2eUserNet3Database
 TestE2eUserNet4Traffic
-TestE2eUserPay1
 TestE2eUserProg3HostedApprovalStatus
 TestE2eUserRec3HostedInterruptions
 TestE2eUserStore3FormatOff

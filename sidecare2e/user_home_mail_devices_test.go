@@ -632,6 +632,17 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 		if run.Chaos {
 			// the desktop is opened and closed once more while its store is away, and what waits on it waits on
 			desktop.Start(ctx, t)
+			// its mail opens moments after the app does, and the message has reached no prover
+			home.await(ctx, t, "the waiting message on the desktop that started again", func() error {
+				result, err := desktop.Mail(ctx, t).SendResult(ctx, sendId)
+				if err != nil {
+					return err
+				}
+				if len(result.Domains) != 1 || result.Domains[0].Outcome != sidecar.SmtpOutcomeQueued {
+					return fmt.Errorf("its outcome is %+v", result)
+				}
+				return nil
+			})
 			if still := waiting(); len(still) != 1 || still[0].QueueId != entries[0].QueueId {
 				t.Errorf("on the desktop that started again with the store away %d changes wait, not the one message", len(still))
 			}
