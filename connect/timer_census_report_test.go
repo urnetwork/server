@@ -16,6 +16,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	clientconnect "github.com/urnetwork/connect"
 	quic "github.com/urnetwork/quic-go"
 
 	"github.com/urnetwork/server"
@@ -35,30 +36,65 @@ func timerCensusReportLines(text string, site server.TimerCensusSite) []string {
 	return lines
 }
 
+// Makes changes at one site of each library: a reset and a stop of quic-go's
+// HTTP/3 idle timer, and two waits of a connect write that has no route.
+func changeTestLibraryTimers(t *testing.T) {
+	t.Helper()
+	quic.TimerCensusReset(quic.TimerCensusSiteHTTP3IdleTimer, 47*time.Second)
+	quic.TimerCensusStop(quic.TimerCensusSiteHTTP3IdleTimer)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	selector := clientconnect.NewMultiRouteSelector(ctx, "synthetic-census", clientconnect.NewNoopLogger(), clientconnect.DestinationId(clientconnect.NewId()), false)
+	defer selector.Close()
+	message := clientconnect.MessagePoolGet(31)
+	defer clientconnect.MessagePoolReturn(message)
+	// the first wait creates the timer, and the second resets it
+	for range 2 {
+		if err := selector.Write(ctx, message, 7*time.Millisecond); err == nil {
+			t.Fatal("a write with no route went out")
+		}
+	}
+}
+
 // A report counts the libraries' sites through their hooks, which its finish
-// removes. The next report starts from nothing.
+// removes. The next report starts from nothing, and a census of the server's
+// sites alone finds no hook left.
 func TestTimerCensusReportCountsLibrarySitesUntilItsFinish(t *testing.T) {
 	settings := &server.TimerCensusSettings{ReportSamplePeriod: 1}
-	for round := range 2 {
-		finish, err := startTimerCensusReport(settings)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if round == 0 {
-			quic.TimerCensusReset(quic.TimerCensusSiteHTTP3IdleTimer, 47*time.Second)
-			quic.TimerCensusStop(quic.TimerCensusSiteHTTP3IdleTimer)
-		}
-		text := finish()
-		lines := timerCensusReportLines(text, server.TimerCensusSiteHttp3IdleTimer)
-		if round == 0 && (len(lines) != 2 || strings.Fields(lines[0])[1] != "47s" || strings.Fields(lines[1])[1] != "stop") {
-			t.Errorf("the idle timer's reset and stop are reported as %q", lines)
-		}
-		if round == 1 && 0 < len(lines) {
-			t.Errorf("a second report has changes made before it: %q", lines)
-		}
-		// no hook is left to count these
-		quic.TimerCensusReset(quic.TimerCensusSiteHTTP3IdleTimer, 47*time.Second)
+	finish, err := startTimerCensusReport(settings)
+	if err != nil {
+		t.Fatal(err)
 	}
+	changeTestLibraryTimers(t)
+	text := finish()
+	if lines := timerCensusReportLines(text, server.TimerCensusSiteHttp3IdleTimer); len(lines) != 2 || strings.Fields(lines[0])[1] != "47s" || strings.Fields(lines[1])[1] != "stop" {
+		t.Errorf("the idle timer's reset and stop are reported as %q", lines)
+	}
+	if lines := timerCensusReportLines(text, server.TimerCensusSiteClientRouteWriteTimer); len(lines) == 0 {
+		t.Errorf("the connect library's route waits are not in\n%s", text)
+	}
+
+	requireNone := func(what string, text string) {
+		t.Helper()
+		for _, site := range []server.TimerCensusSite{server.TimerCensusSiteHttp3IdleTimer, server.TimerCensusSiteClientRouteWriteTimer} {
+			if lines := timerCensusReportLines(text, site); 0 < len(lines) {
+				t.Errorf("%s has %q", what, lines)
+			}
+		}
+	}
+	changeTestLibraryTimers(t)
+	finish, err = startTimerCensusReport(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireNone("a report of changes made before it", finish())
+
+	finishServerReport, err := server.StartTimerCensusReport(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changeTestLibraryTimers(t)
+	requireNone("a census without the libraries, after a report,", finishServerReport().String())
 }
 
 // A report refused beside the settings' census leaves that census's hooks.
