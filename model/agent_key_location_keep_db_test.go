@@ -20,9 +20,10 @@ import (
 func TestAgentKeyProxyLocationsAreMarkedWhereTheirKeyAllowsThem(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		defer Testing_ClearNetworkClientLimitCache()
-		// this test opens more proxies than the free plan's cap (1) allows
+		// this test opens more proxies than the free plan's cap (1) and rate (5
+		// a minute) allow
 		defer Testing_SetConcurrentClientsLimit(1000, 1000)()
-		defer Testing_SetProxyClientLimits(0, 0)()
+		defer Testing_LiftProxyClientLimits()()
 		ctx := context.Background()
 		networkId, userId := server.NewId(), server.NewId()
 		Testing_CreateNetwork(ctx, networkId, "agentkeep", userId)
