@@ -23,9 +23,8 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// TestE2eModel4StockNativeRefusal is an unscheduled control. Unlike the
-// scripted selection, this uses the device's unchanged router and its own TLS
-// broker client. Only the policy signing roots and provider are synthetic. The
+// Unlike MODEL-4's scripted selection, TestE2eModel4StockNativeRefusal uses the
+// device's unchanged router and its own TLS broker client. Only the policy signing roots and provider are synthetic. The
 // signed policy lists the model and pins no TEE transport for its provider, so
 // the device shows the model and refuses it before it opens a tunnel, sends or
 // spends anything.

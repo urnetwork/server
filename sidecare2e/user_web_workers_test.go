@@ -75,8 +75,7 @@ func runUserWeb4HostedWorkers(t *testing.T, stock *web4StockRun) {
 			t.Fatal(err)
 		}
 		const jobsGrant = `{"src":["autogroup:member"],"dst":["sock:jobs"],"allow":["listen","dial"]}`
-		policy := `{"grants":[` + jobsGrant + `]}`
-		policy = fmt.Sprintf(`{
+		policy := fmt.Sprintf(`{
 			"grants":[%s,{"src":["autogroup:member"],"dst":["sock:%s"],"allow":["dial"]}],
 			"requests":[{"src":["autogroup:member"],"dst":["sock:%s"],"allow":["listen"],
 				"maxExpiry":"1h","approver":["autogroup:self"],"evidence":["device"]}]

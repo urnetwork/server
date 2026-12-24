@@ -46,11 +46,6 @@ func TestE2eNet6HostedSignedRecovery(t *testing.T) {
 	if variant := os.Getenv("SIDECAR_E2E_VARIANT"); variant != "" && variant != "hosted" {
 		t.Fatalf("unsupported NET-6 hosted companion variant %q", variant)
 	}
-	runNet6Hosted(t, true)
-}
-
-func runNet6Hosted(t *testing.T, verifyRecovery bool) {
-	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		worldSettings := DefaultWorldSettings()
 		worldSettings.NetworkCount = 0
@@ -287,12 +282,10 @@ func runNet6Hosted(t *testing.T, verifyRecovery bool) {
 			t.Fatal("only the two user-initiated Opens should have reached the dev server")
 		}
 
-		if verifyRecovery {
-			accepted, dials := dev.accepted.Load(), len(laptop.dialer.Dials())
-			inventory.verifySignedRecovery(t, ctx, world, phone, cleoFile)
-			if dev.accepted.Load() != accepted || len(laptop.dialer.Dials()) != dials || requests.Load() != 2 {
-				t.Fatal("the hosted recovery verification dialed the dev server")
-			}
+		accepted, dials := dev.accepted.Load(), len(laptop.dialer.Dials())
+		inventory.verifySignedRecovery(t, ctx, world, phone, cleoFile)
+		if dev.accepted.Load() != accepted || len(laptop.dialer.Dials()) != dials || requests.Load() != 2 {
+			t.Fatal("the hosted recovery verification dialed the dev server")
 		}
 
 		net6SaveReach(t, ctx, team, bridges, []*itBridgeDevice{phone, desktop})
