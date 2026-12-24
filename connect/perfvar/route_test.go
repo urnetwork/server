@@ -627,7 +627,7 @@ func newRouteEnvironmentWithNetworkPeersAndHandlerSettings(
 		edgeTun:               edgeTun,
 		edgeAddress:           edgeAddress,
 		platformTrust: map[string]*routePlatformTrust{
-			"edge": {address: edgeAddress, h1Roots: h1Roots, h3Tls: handler.TransportTls()},
+			"edge": {address: edgeAddress, h1Roots: h1Roots, h3Tls: handler.TransportTls(), h1Certificate: serverTlsConfig.Certificates[0].Certificate[0]},
 		},
 		h1Port:                       h1Port,
 		h3Port:                       h3Port,
@@ -660,6 +660,8 @@ type routePlatformTrust struct {
 	address netip.Addr
 	h1Roots *x509.CertPool
 	h3Tls   *server.TransportTls
+	// DER, the one certificate of h1Roots
+	h1Certificate []byte
 }
 
 // Generate the fixture H1 certificate for the address used by the real dialer.
