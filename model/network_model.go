@@ -179,7 +179,8 @@ type NetworkCreateResultVerification struct {
 
 type NetworkCreateResultError struct {
 	// `WalletAuthErrorCodeSignatureMismatch` for a wallet signature that does
-	// not verify for its address, "" for every other refusal. Only a coded
+	// not verify for its address, `SignInErrorCodeExpired` for a sign-in token
+	// past its use, "" for every other refusal. Only a coded
 	// refusal reaches a client that asked for `result_errors` as a result, in
 	// the body of its refusal status.
 	Code    string `json:"code,omitempty"`
@@ -654,8 +655,17 @@ func networkCreateWithSeedphraseSettings(
 	} else if networkCreate.AuthJwt != nil && networkCreate.AuthJwtType != nil {
 		// user is creating a network via social login
 
-		authJwt := parseSsoAuthJwt("network create", *networkCreate.AuthJwt, AuthType(*networkCreate.AuthJwtType))
+		authJwt, expired := parseSsoAuthJwt("network create", *networkCreate.AuthJwt, AuthType(*networkCreate.AuthJwtType))
 
+		if expired {
+			return &NetworkCreateResult{
+				Error: &NetworkCreateResultError{
+					Code:          SignInErrorCodeExpired,
+					Message:       appleSignInExpiredMessage,
+					refusalStatus: http.StatusUnauthorized,
+				},
+			}, nil
+		}
 		if authJwt != nil {
 
 			normalJwtUserAuth, _ := NormalUserAuth(authJwt.UserAuth)

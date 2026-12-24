@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	gojwt "github.com/golang-jwt/jwt/v5"
 )
@@ -13,6 +14,26 @@ type AppleJwt struct {
 	UserName string
 	// the `sub` of a verified token (ssoSubject); "" when re-read unverified
 	Subject string
+}
+
+type AppleJwtSettings struct {
+	// How long after its issue (`iat`) a token still signs in or adds a sign-in.
+	// Apple's tokens last about a day, and nothing counts how often one is
+	// presented, while a browser keeps the address one came back in: on a
+	// shared computer the next person could take it from the history. An hour
+	// is what Google's tokens last, and leaves room for the step that names a
+	// new network, which presents the same token again.
+	MaxAge time.Duration
+	// The skew between Apple's clock and ours, for an `iat` ahead of ours and
+	// for MaxAge.
+	ClockLeeway time.Duration
+}
+
+func DefaultAppleJwtSettings() *AppleJwtSettings {
+	return &AppleJwtSettings{
+		MaxAge:      time.Hour,
+		ClockLeeway: 30 * time.Second,
+	}
 }
 
 func NewAppleJwkValidator(ctx context.Context) *JwkValidator {
@@ -38,6 +59,10 @@ func ParseAppleJwt(jwtSigned string) (*AppleJwt, error) {
 	return parseAppleJwtWithKeys(jwtSigned, ssoJwkKeys(appleJwkValidator), ssoClientIds(appleSsoClientIds))
 }
 
+// ErrAppleTokenTooOld is ParseAppleJwt's answer to a token that Apple signed
+// for us and that is past its use: the person signs in with Apple again.
+var ErrAppleTokenTooOld = errors.New("Issued too long ago.")
+
 func parseAppleJwtWithKeys(jwtSigned string, keys []any, allowedClientIds []string) (*AppleJwt, error) {
 	for _, key := range keys {
 		token, err := gojwt.Parse(
@@ -50,6 +75,10 @@ func parseAppleJwtWithKeys(jwtSigned string, keys []any, allowedClientIds []stri
 			gojwt.WithValidMethods([]string{"RS256"}),
 			gojwt.WithExpirationRequired(),
 		)
+		if errors.Is(err, gojwt.ErrTokenExpired) {
+			// the parser reads the claims only after the signature verified
+			return nil, ErrAppleTokenTooOld
+		}
 		if err == nil {
 			var userAuthString string
 			var userNameString string
@@ -83,6 +112,10 @@ func parseAppleJwtWithKeys(jwtSigned string, keys []any, allowedClientIds []stri
 				return nil, err
 			}
 
+			if err := validateAppleTokenAge(claims, time.Now(), DefaultAppleJwtSettings()); err != nil {
+				return nil, err
+			}
+
 			userAuthString, ok = claims["email"].(string)
 			if !ok {
 				return nil, errors.New("Malformed jwt.")
@@ -104,6 +137,23 @@ func parseAppleJwtWithKeys(jwtSigned string, keys []any, allowedClientIds []stri
 	}
 
 	return nil, errors.New("Could not verify signed token.")
+}
+
+// validateAppleTokenAge refuses a token issued longer than MaxAge ago, one from
+// the future, and one that does not say when it was issued.
+func validateAppleTokenAge(claims gojwt.MapClaims, now time.Time, settings *AppleJwtSettings) error {
+	issuedAt, err := claims.GetIssuedAt()
+	if err != nil || issuedAt == nil {
+		return errors.New("Missing issue time.")
+	}
+	age := now.Sub(issuedAt.Time)
+	if age < -settings.ClockLeeway {
+		return errors.New("Issued in the future.")
+	}
+	if settings.MaxAge+settings.ClockLeeway < age {
+		return ErrAppleTokenTooOld
+	}
+	return nil
 }
 
 // ParseAppleJwtUnverified does not verify the signature or claims. It must

@@ -158,8 +158,11 @@ func AuthLogin(
 		 * we allow the login and associate the new SSO auth
 		 */
 
-		authJwt := parseSsoAuthJwt("login", *login.AuthJwt, AuthType(*login.AuthJwtType))
+		authJwt, expired := parseSsoAuthJwt("login", *login.AuthJwt, AuthType(*login.AuthJwtType))
 
+		if expired {
+			return &AuthLoginResult{Error: &AuthLoginResultError{Message: appleSignInExpiredMessage}}, nil
+		}
 		if authJwt == nil {
 			return ssoAuthJwtRejectedLoginResult(), nil
 		}
@@ -335,16 +338,34 @@ func ssoAuthJwtRejectedLoginResult() *AuthLoginResult {
 	}
 }
 
+// The answer to an Apple id token presented more than an hour after its issue
+// (session.AppleJwtSettings), which a person meets who stays longer at the step
+// that names a new network. Every app and ur.io show the message.
+const appleSignInExpiredMessage = "Your sign-in with Apple has expired. Please sign in with Apple again."
+
+// The `error.code` of that refusal on network create and add-auth, where the
+// person is past the sign-in and is led back to it. Login has no code for it:
+// a coded refusal there is an HTTP 401 for a client that reads no codes
+// (controller.authLogin), and the person is at the sign-in already.
+const SignInErrorCodeExpired = "sign_in_expired"
+
+// signInTokenExpired says whether ParseAuthJwt refused a genuine token because it
+// is past its use.
+func signInTokenExpired(err error) bool {
+	return errors.Is(err, session.ErrAppleTokenTooOld)
+}
+
 // parseSsoAuthJwt verifies a provider id token and logs why it was rejected.
 // The token and its claims (email, name) are never logged: the verification
 // errors are fixed reason strings (issuer, audience, expiry, signature, ...).
-func parseSsoAuthJwt(op string, authJwt string, authJwtType AuthType) *AuthJwt {
+// expired is a genuine token past its use (signInTokenExpired).
+func parseSsoAuthJwt(op string, authJwt string, authJwtType AuthType) (parsed *AuthJwt, expired bool) {
 	parsed, err := ParseAuthJwt(authJwt, authJwtType)
 	if err != nil {
 		glog.Infof("[auth]%s sso jwt rejected (type=%q): %q\n", op, authJwtType, err.Error())
-		return nil
+		return nil, signInTokenExpired(err)
 	}
-	return parsed
+	return parsed, false
 }
 
 type HandleLoginParsedAuthJwtArgs struct {

@@ -13,7 +13,7 @@ func TestSsoAuthJwtRejectedLoginResultIsDistinctAndPrivate(t *testing.T) {
 
 	// verification failure (here an unsupported type, which needs no network
 	// key fetch) is reported as a nil parse, not a partial jwt
-	if parsed := parseSsoAuthJwt("login", token, AuthType("synthetic-unsupported")); parsed != nil {
+	if parsed, expired := parseSsoAuthJwt("login", token, AuthType("synthetic-unsupported")); parsed != nil || expired {
 		t.Fatal("rejected sso token produced a parsed jwt")
 	}
 
