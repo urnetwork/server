@@ -7,7 +7,6 @@ package sidecare2e
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io/fs"
 	"os"
