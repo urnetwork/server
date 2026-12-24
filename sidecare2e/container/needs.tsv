@@ -8,7 +8,8 @@
 #   testdata/<value>/api_hosts_v1.json; UR_SITE3_UR.
 # test-binary: VARIABLE=package. The case runs that package's own test binary, built with these tags, by its path.
 # site: the case opens this web site, a folder beside the server checkout, in the worker's browser.
-# source: a Go file, as <repository>/<path>, that the case reads. Every other tracked file but Go code is there already.
+# source: a Go file, as <repository>/<path>, that the case reads, or with *.go as its last part all that its folder ships,
+#   tests left out. Every other tracked file but Go code is there already.
 # variable: NAME=value, for a setting of the worker's own programs or stores.
 # lan-address: an IPv4 address beyond loopback that the worker's machine has, which UR_E2E_LAN_ADDRESS names to the case.
 # cgroup: NAME.service, a unit of the worker's own cgroups to run in, delegated to the tests' user as a daemon's is.
@@ -201,10 +202,11 @@ TestE2eUserSafe2Page	host-table	store5
 TestE2eUserSite7	host-table	store5
 TestE2eUserSite7	release-ur	store5
 TestE2eUserDay3	host-table	store5
-TestE2eUserHstr19	source	sidecar/harness_strength_prompt.go
-TestE2eUserHstr19	source	sidecar/harness_ur.go
-TestE2eUserHstr19	source	sidecar/infer_settings.go
-TestE2eUserHstr19	source	sidecar/agents_summary.go
+TestE2eUserHstr15	source	sidecar/*.go
+TestE2eUserHstr15	source	sidecar/mcp/*.go
+TestE2eUserHstr19	source	sidecar/*.go
+TestE2eUserHstr19	source	sidecar/mcp/*.go
+TestE2eUserHuman5NoEnclave	host-table	store5
 TestE2eUserMail1	host-table	store5
 TestE2eUserMail2	host-table	store5
 TestE2eUserMail3	host-table	store5
