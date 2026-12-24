@@ -506,11 +506,13 @@ func (self *userWeb1World) checkReceipts(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// a Team's machine files its receipts in the Team's record alone (RECORD.md 6.3): it deposits them there, and the
-	// first device, which administers that record, takes them in (5.4), as its daemon would
+	// a Team's machine files its receipts in the Team's record alone (RECORD.md 6.3): it deposits them there, at once as
+	// Dana quits its daemon and else within 5 minutes (5.3), and the first device, which administers that record, takes
+	// them in (5.4), as its daemon would
 	logId, ingest := self.vaultId, func() error { return nil }
 	if self.team != nil {
 		logId = self.team.RecordId()
+		self.Laptop.Stop()
 		first, _ := userDayTeamRecord(ctx, t, self.Owner)
 		ingest = func() error { return errors.Join(first.Ingester().Ingest(ctx, logId), first.Flush(ctx)) }
 	}
