@@ -1,11 +1,7 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack
 
-// HOME-8 exercises hosted retention and storage quota at a paid-tier exit.
-// The personal exit uses a signed App Store preference and refund. The Team
-// exit and renewal use the isolated paid-window fixture and the real grant
-// writer. The NAS accepts sealed objects through a fixture for the pending
-// Community storage protocol. The storage deadlines and lapse mail remain open.
-
+// What HOME-8's and PAY's cases check of a plan's end: the tier and its limits, the recorded exit, the members' roles,
+// and what the hosted store still takes and answers.
 package sidecare2e
 
 import (
