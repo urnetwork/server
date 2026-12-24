@@ -189,7 +189,7 @@ func (self *QuotaApiOverLimit) OverLimit() (*sidecar.QuotaOverLimit, error) {
 // Whether kind is one of §20.7's grace kinds, or "" while the market has not given it.
 func quotaApiGraceKindValid(kind string) bool {
 	switch kind {
-	case "", sidecar.QuotaGraceKindLapse, sidecar.QuotaGraceKindChosen:
+	case "", sidecar.QuotaGraceKindLapse, sidecar.QuotaGraceKindChosen, sidecar.StorageGraceKindChange:
 		return true
 	}
 	return false

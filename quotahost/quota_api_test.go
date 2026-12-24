@@ -495,11 +495,13 @@ func TestBlockQuotaNeedsItsUrlAndCredential(t *testing.T) {
 }
 
 // The over-limit list's grace entries (§20.7; owner decision 816) cross the wire and back as they went, a lapse's
-// absent mail refusal included; an older answer with no grace reads none; an entry with no network, end or refusal, a
-// kind of no grace's, or a network listed twice makes the answer unusable; and HostQuota's clone shares no refusal.
+// absent mail refusal and a Pro plan change's kind (QD-1933) included; an older answer with no grace reads none; an
+// entry with no network, end or refusal, a kind of no grace's, or a network listed twice makes the answer unusable;
+// and HostQuota's clone shares no refusal.
 func TestQuotaApiOverLimitGraceRoundTrip(t *testing.T) {
 	lapse := connect.NewId()
 	chosen := connect.NewId()
+	change := connect.NewId()
 	end := time.Date(2027, 3, 6, 12, 0, 0, 0, time.UTC)
 	refusal := func(limit int64, used int64) *sidecar.QuotaRefusal {
 		return &sidecar.QuotaRefusal{LimitKey: "storage", Limit: limit, Used: used, Upgrade: true}
@@ -510,6 +512,7 @@ func TestQuotaApiOverLimitGraceRoundTrip(t *testing.T) {
 		GraceNetworks: map[connect.Id]*sidecar.QuotaGrace{
 			lapse:  {Kind: "", EndTime: end, Refusal: refusal(0, 10)},
 			chosen: {Kind: sidecar.QuotaGraceKindChosen, EndTime: end, Refusal: refusal(0, 20), MailRefusal: refusal(0, 20)},
+			change: {Kind: sidecar.StorageGraceKindChange, EndTime: end, Refusal: refusal(0, 30), MailRefusal: refusal(0, 30)},
 		},
 	}
 	wire, err := json.Marshal(NewQuotaApiOverLimit(overLimit))
@@ -524,7 +527,9 @@ func TestQuotaApiOverLimitGraceRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	connect.AssertEqual(t, len(back.GraceNetworks), 2)
+	connect.AssertEqual(t, len(back.GraceNetworks), 3)
+	connect.AssertEqual(t, back.GraceNetworks[change].Kind, sidecar.StorageGraceKindChange)
+	connect.AssertEqual(t, *back.GraceNetworks[change].MailRefusal, *refusal(0, 30))
 	connect.AssertEqual(t, back.GraceNetworks[lapse].Kind, "")
 	connect.AssertEqual(t, back.GraceNetworks[lapse].EndTime.Equal(end), true)
 	connect.AssertEqual(t, *back.GraceNetworks[lapse].Refusal, *refusal(0, 10))
