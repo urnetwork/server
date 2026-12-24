@@ -62,11 +62,11 @@ func TestE2eUserDec10Browser(t *testing.T) {
 	closing.leaveOutPlanMoney()
 	closing.leaveOut("the page and the phone each show the logins their own sealed copies hold, and TestE2eUserDec10 reads the record", sidecartest.CaseCheckRecord)
 	requireUserSdkFixture(t)
-	e2eTestEnv().Run(t, func(t testing.TB) { runUserDec10Browser(t, closing) })
+	e2eTestEnv().Run(t, func(t testing.TB) { runUserDec10Browser(t, run, closing) })
 	run.Complete()
 }
 
-func runUserDec10Browser(t testing.TB, closing *caseClose) {
+func runUserDec10Browser(t testing.TB, run *userVariantRun, closing *caseClose) {
 	self, ctx, settings, keep := openUserDec10Browser(t, closing)
 	self.openPage(ctx, t, settings)
 	companies := self.plans.companies
@@ -77,7 +77,9 @@ func runUserDec10Browser(t testing.TB, closing *caseClose) {
 	}
 	self.requireRefused(ctx, t)
 
-	// ChatGPT on the phone, whose app opens OpenAI's page. The page gets a sealed copy of its own.
+	// ChatGPT on the phone, whose app opens OpenAI's page. The page gets a sealed copy of its own, with chaos although evs'
+	// answer to one of its calls is lost.
+	disturbed := run.DisturbFront(t, self.Ingress, 0, 1, userVariantFault{Device: self.page.settings.Name, Service: "evs", Count: 1})
 	phone := &userPickSeat{name: userVariantPhone, world: &userPickWorld{userPlanWorld: self.plans}, app: self.Phone.app}
 	if err := phone.connectChatGpt(t, ctx); err != nil {
 		t.Fatalf("sign in to ChatGPT on the phone: %v", err)
@@ -86,6 +88,7 @@ func runUserDec10Browser(t testing.TB, closing *caseClose) {
 		t.Fatal(err)
 	}
 	self.awaitPlans(ctx, t, sidecar.PlanIdChatGpt)
+	disturbed()
 
 	// Grok on the page, by the code Dana types at xAI.
 	shown := self.shown(ctx, t)

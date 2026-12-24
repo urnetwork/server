@@ -214,6 +214,7 @@ func TestE2eUserAttach4(t *testing.T) {
 	// 2. A person installs ur and asks for updates. Each address of ur.io that took is one the shipped build answers,
 	// with the same bytes, and one it hasn't is no page.
 	on := kit.computer(t, computetest.FakeInstallByScript, nil)
+	kit.cutInstall(t, run, on, release)
 	if result, err := on.Install(t.Context(), release); err != nil {
 		t.Fatalf("install from the current paths: %v\n%+v", err, result)
 	}

@@ -894,6 +894,7 @@ func TestE2eUserBw2FiveThousand(t *testing.T) {
 			t.Error("a full block set names no oldest block to undo")
 		}
 		look()
+		bw.Chaos(t)
 		bw.AwaitRefused(ctx, t, addresses[len(addresses)-1])
 
 		mta := bw.dial(ctx, t, 0)

@@ -166,6 +166,31 @@ func (self *releaseKit) computer(t *testing.T, method computetest.FakeInstallMet
 	return on
 }
 
+// Under chaos, cuts the connection of a person's first install in the middle of one of the files the release's signature
+// covers, the one the run's seed picks. The installer must say what it could not read and leave the computer as it was,
+// so that the case's own install, the person's next try, finds nothing of this one.
+func (self *releaseKit) cutInstall(t *testing.T, run *userVariantRun, on *computetest.FakeReleaseComputer, release *computetest.FakeRelease) {
+	t.Helper()
+	if !run.Chaos {
+		return
+	}
+	name := []string{"latest.json", "SHA256SUMS", "SHA256SUMS.sig"}[run.Seed%3]
+	cut, err := self.Site.AddFault(&computetest.FakeFileFault{Kind: computetest.FakeFileCut, Address: self.Site.Address(name), At: 9, Count: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := releaseKitInstalled(t, on)
+	result, err := on.Install(t.Context(), release)
+	if !errors.Is(err, computetest.ErrFakeReleaseInstall) || result == nil || cut.Acted() != 1 ||
+		!strings.Contains(result.Stderr, "cannot download") || !strings.Contains(result.Stderr, "nothing was installed") {
+		t.Fatalf("an install whose %s was cut %d times answers %v\n%+v", name, cut.Acted(), err, result)
+	}
+	if after := releaseKitInstalled(t, on); !maps.Equal(before, after) {
+		t.Fatalf("an install whose %s was cut changed the computer: %v, before it %v", name, after, before)
+	}
+	run.AddFaults(cut.Acted())
+}
+
 // Ends a computer before its test does and removes its files: each holds an ur or two of 138 MB, and the worker's disk
 // has 3 GB.
 func releaseKitDiscard(t *testing.T, on *computetest.FakeReleaseComputer) {

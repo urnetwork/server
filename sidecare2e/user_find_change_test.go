@@ -73,16 +73,22 @@ func runUserFind4Away(t *testing.T, run *userVariantRun) {
 		journey.docs.write(ctx, t, userFindLaunchPath, "The "+userFindLaunch+journey.planTail)
 		journey.changeGit(ctx, t)
 		journey.changeWhileAway(ctx, t)
-		search := []string{"-n", userFindLaunch}
-		journey.docs.searchOn(ctx, t, world.phone, nil, nil, search)
-		older := userFindRipgrep(ctx, t, journey.docs.checkout(ctx, t), journey.docs.url, search...)
-		world.loseStore(ctx, t, journey.docs, func() { journey.docs.searchAway(ctx, t, older, search...) })
+		journey.searchWithStoreLost(ctx, t)
 		if run.Variant == userVariantStore {
 			journey.searchWithoutHolder(ctx, t)
 		}
 		journey.finishChanges(ctx, t, closing, "docs", "code")
 		run.Complete()
 	})
+}
+
+// The phone's agent searches the docs, and with chaos once more while the store is away from both devices.
+func (self *userFind4Journey) searchWithStoreLost(ctx context.Context, t testing.TB) {
+	t.Helper()
+	search := []string{"-n", userFindLaunch}
+	self.docs.searchOn(ctx, t, self.phone, nil, nil, search)
+	older := userFindRipgrep(ctx, t, self.docs.checkout(ctx, t), self.docs.url, search...)
+	self.loseStore(ctx, t, self.docs, func() { self.docs.searchAway(ctx, t, older, search...) })
 }
 
 func runUserFind4Unindexed(t *testing.T, run *userVariantRun) {
@@ -94,6 +100,7 @@ func runUserFind4Unindexed(t *testing.T, run *userVariantRun) {
 		journey := &userFind4Journey{userFindWorld: world, docs: world.makeRepo(ctx, t, "docs"), code: world.makeRepo(ctx, t, "code")}
 		journey.seed(ctx, t)
 		journey.docs.write(ctx, t, userFindLaunchPath, "The "+userFindLaunch+journey.planTail)
+		journey.searchWithStoreLost(ctx, t)
 		journey.changeLargeAndBinary(ctx, t)
 		journey.searchGitIndexed(ctx, t)
 		journey.searchLeftOut(ctx, t)

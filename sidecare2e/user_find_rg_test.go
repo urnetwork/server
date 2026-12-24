@@ -51,10 +51,8 @@ func runUserFind3(t *testing.T, run *userVariantRun) {
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, journey := newUserFind3Journey(t, run)
-		world := journey.userFindWorld
 		journey.searchRg(ctx, t)
-		away := []string{"-n", "parse_quiet"}
-		world.loseStore(ctx, t, journey.core, func() { journey.core.searchAway(ctx, t, journey.ripgrep(ctx, t, away...), away...) })
+		journey.searchWithStoreLost(ctx, t)
 		journey.stopAtLimit(ctx, t)
 		journey.finishSearches(ctx, t, closing)
 		run.Complete()
@@ -70,6 +68,7 @@ func runUserFind3Tools(t *testing.T, run *userVariantRun) {
 		journey.searchRegexUnread(ctx, t)
 		journey.searchGrep(ctx, t)
 		journey.searchRegex(ctx, t)
+		journey.searchWithStoreLost(ctx, t)
 		journey.refuseFlags(ctx, t)
 		journey.searchOutside(ctx, t)
 		journey.searchWorkspace(ctx, t)
@@ -87,9 +86,18 @@ func runUserFind3Flags(t *testing.T, run *userVariantRun) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, journey := newUserFind3Journey(t, run)
 		journey.searchTable(ctx, t)
+		journey.searchWithStoreLost(ctx, t)
 		journey.finishSearches(ctx, t, closing)
 		run.Complete()
 	})
+}
+
+// With chaos, the store goes away from both devices while the phone's agent searches, which says so instead of finding
+// nothing (searchAway).
+func (self *userFind3Journey) searchWithStoreLost(ctx context.Context, t testing.TB) {
+	t.Helper()
+	search := []string{"-n", "parse_quiet"}
+	self.loseStore(ctx, t, self.core, func() { self.core.searchAway(ctx, t, self.ripgrep(ctx, t, search...), search...) })
 }
 
 // Opens Sam's devices over his repository of 5,000 files, whose index both hold.

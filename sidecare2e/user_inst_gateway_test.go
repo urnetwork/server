@@ -69,9 +69,8 @@ type inst7Gateway struct {
 
 func runInst7Gateway(t *testing.T, name string, run func(ctx context.Context, t testing.TB, world *inst7Gateway)) {
 	t.Helper()
-	stock := readCacheStackRun(t, name)
 	// before the close, whose findings then withhold the qualification
-	t.Cleanup(func() { stock.report(t) })
+	stock := newUserVariantRun(t, name, "default")
 	closing := newCaseClose(t, name, nil)
 	closing.leaveOut("the case holds each call's charge to its provider's prices and to the ledger (checkCache11Charges)", sidecartest.CaseCheckMoney)
 	closing.leaveOut("Dana's other device verifies the signed calls and rebuilds each request from its run (requireCalls)", sidecartest.CaseCheckRecord)
@@ -109,12 +108,17 @@ func runInst7Gateway(t *testing.T, name string, run func(ctx context.Context, t 
 			t.Fatal(err)
 		}
 		world.home = userFlTree(t, world.laptop.cli.home)
+		// the first call a harness makes through the gateway is refused at the broker once, or its settlement's answer is lost
+		disturbed := stock.Disturb(t, cache.World, 0, 1, stock.directCallFault())
 		run(ctx, t, world)
+		disturbed()
 		if _, err := os.Stat(world.grokRan()); !os.IsNotExist(err) {
 			t.Fatalf("a ur command ran grok: %v", err)
 		}
 		world.finish(t, ctx)
-		stock.completed = !t.Failed()
+		if !t.Failed() {
+			stock.Complete()
+		}
 	})
 }
 

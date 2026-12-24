@@ -32,9 +32,10 @@ import (
 
 // GATE-2's recorded exchange, beside the day in user_gateway_test.go, reuses the pinned Claude wire through a fixture
 // Messages adapter. The stock listener, grants, and record writer use two
-// enrolled devices and a locally scripted model.
+// enrolled devices and a locally scripted model. With chaos evs takes an entry
+// of the session's record and its answer is lost.
 func TestE2eUserGate2Transcript(t *testing.T) {
-	reportUserCase(t, "GATE-2", "recorded")
+	stock := newUserVariantRun(t, "GATE-2", "recorded")
 	requireUserSdkFixture(t)
 	transcript := userGate2Transcript(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -123,6 +124,7 @@ func TestE2eUserGate2Transcript(t *testing.T) {
 			t.Log("the replay uses the test Messages adapter and token-count estimate")
 		}
 
+		disturbed := stock.Disturb(t, world, 0, 1, userLostPush(1, vaultId))
 		replayCtx, cancelReplay := context.WithTimeout(ctx, 30*time.Second)
 		defer cancelReplay()
 		report, err := conformance.Run(replayCtx, transcript, &conformance.Target{
@@ -182,6 +184,8 @@ func TestE2eUserGate2Transcript(t *testing.T) {
 			t.Fatal("the grant's run did not retain the modeled Claude session")
 		}
 		checkUserGate2Records(ctx, t, vaultId, writer, reader, owner.Sidecar().Identity().SidecarId, runId, grant.AgentId, expected, report)
+		disturbed()
+		stock.Complete()
 		t.Log("Claude's pinned recorded wire reached the loopback gateway through the test Messages front. Dana's second device verified both signed local model records.")
 	})
 }

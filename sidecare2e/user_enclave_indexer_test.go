@@ -659,7 +659,7 @@ func TestE2eUserEnc4(t *testing.T) {
 // letter from her phone, and Ben does not. It starts again as another machine while her phone is away, which reads
 // nothing until the phone is back and has checked it, by itself. Once she withdraws it reads nothing new.
 func TestE2eUserEnc4Indexer(t *testing.T) {
-	qualification := readUserToolQualification(t, "ENC-4")
+	qualification := newUserVariantRun(t, "ENC-4", "default")
 	settings := newUserEncSettings("studio")
 	closing := newCaseClose(t, "ENC-4", nil)
 	closing.leaveOut(userEncLetterMoney, sidecartest.CaseCheckMoney)
@@ -808,6 +808,7 @@ func TestE2eUserEnc4Indexer(t *testing.T) {
 		}
 		studio.send(ctx, t, guest, ben, &userEnc4Letter{subject: "The workshop key", body: "The lovage canary, again: the key is with the porter."})
 		cleoReads(arrived, "chervil canary")
+		userEncRestartVaults(t, world.World, qualification)
 
 		// It reads no mailbox it was not given. Cleo's phone checks it and gives it hers, and it finds her old letter.
 		cleosMail, bensMail := cleo.alias.MailboxRepoId, ben.alias.MailboxRepoId
@@ -914,6 +915,6 @@ func TestE2eUserEnc4Indexer(t *testing.T) {
 		// Ben's laptop, which read his letter as it came, is off
 		closing.currentCapture().Forbid("Ben's letters", []byte("lovage canary"))
 		world.finishClose(ctx, t, closing, made...)
-		qualification.hold()
+		qualification.Complete()
 	})
 }

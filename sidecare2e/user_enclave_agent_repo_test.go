@@ -20,7 +20,7 @@ import (
 // enclave's own daemon files the repo's creation and places it, her desk or her phone forms its group, and the repo is
 // hers: her devices administer it, and the enclave only reads and writes it (DESIGN-COMPUTE §16.6, §20.5).
 func TestE2eUserEnc2AgentRepo(t *testing.T) {
-	qualification := readUserToolQualification(t, "ENC-2")
+	qualification := newUserVariantRun(t, "ENC-2", "default")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Egress = "dana-enc2-repo", string(sidecar.EnclaveEgressNone)
 	closing := newCaseClose(t, "ENC-2", nil)
@@ -103,6 +103,7 @@ func TestE2eUserEnc2AgentRepo(t *testing.T) {
 		}
 		userEncShowed(closing, "laptop", "its agent's inbox", back.Body, map[string]string{"answer of the enclave's agent": answer})
 
+		userEncRestartVaults(t, world.World, qualification)
 		// Dana writes to it from her phone, which shows the thread. What she says lands in its own inbox too
 		awaitWorldRepoKeys(t, ctx, world.World, world.network, repoId)
 		opened := readUserBotAgentsJson[sidecar.DaemonAgentsSendReply](t, func() (string, error) {
@@ -144,6 +145,6 @@ func TestE2eUserEnc2AgentRepo(t *testing.T) {
 			t.Errorf("the agent's next registration: %+v, %v", again, err)
 		}
 		world.finishClose(ctx, t, closing, room)
-		qualification.hold()
+		qualification.Complete()
 	})
 }
