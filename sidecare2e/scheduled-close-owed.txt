@@ -42,8 +42,6 @@ TestE2eUserHome4StoreMovesPastAnErasure
 TestE2eUserHome5HostedMailQuotaCustody
 TestE2eUserImp2
 TestE2eUserImp3
-TestE2eUserIrev10
-TestE2eUserIrev10Switches
 TestE2eUserIrev10Template
 TestE2eUserMail4SendAcrossEdgeRestart
 TestE2eUserModel10

@@ -821,42 +821,63 @@ func TestE2eUserIrev7(t *testing.T) {
 	qualification.finish(t)
 }
 
-// IREV-10's two programs that work on a schedule. The one that sends is a
-// scheduled prompt program with an approved recipient, since a template's
-// approval reaches its repositories and no mail (DESIGN-COMPUTE §29.10). Its
-// delivery is reviewed, and still is once Dana turned the default for
-// unattended runs off. The one that opens pull requests is a shipped
-// template, whose own switch turns its reviewer off and nothing else's.
-// TestE2eUserIrev10Template holds what a failed review does there.
+// IREV-10's program that sends on a schedule: a scheduled prompt program with
+// an approved recipient, since a template's approval reaches its repositories
+// and no mail (DESIGN-COMPUTE §29.10). Its delivery is reviewed, and still is
+// once Dana turned the default for unattended runs off.
 func TestE2eUserIrev10(t *testing.T) {
 	requireUserSdkFixture(t)
-	qualification := qualifyUserReview(t, "IREV-10", 3)
+	qualification := qualifyUserReview(t, "IREV-10", 1)
+	closing := closeUserReviewSends(t, "IREV-10")
 	withUserReviewMailbox(t, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		mail.host(ctx, t, func(desk *userReviewDesk) {
-			desk.deliver(ctx, t, &userReviewRelease{name: "digest", count: 1, attempts: []userReviewAttempt{{version: 3}}})
-			desk.terminal.confirm(t, ctx, "Turn off independent review for unattended runs?", "y", "harness", "reviewer", "none", "--default")
+			before := &userReviewRelease{name: "digest", count: 1, attempts: []userReviewAttempt{{version: 3}}}
+			desk.deliver(ctx, t, before)
+			const question = "Turn off independent review for unattended runs?"
+			sayUserReview(irevDesktop, irevSwitch, desk.terminal.confirm(t, ctx, question, "y", "harness", "reviewer", "none", "--default"), question)
 			if err := desk.writer.Flush(ctx); err != nil {
 				t.Fatal(err)
 			}
-			desk.deliver(ctx, t, &userReviewRelease{name: "digest-after", count: 1, attempts: []userReviewAttempt{{version: 4}}})
+			after := &userReviewRelease{name: "digest-after", count: 1, attempts: []userReviewAttempt{{version: 4}}}
+			desk.deliver(ctx, t, after)
 			qualification.checkpoint(t, mail.world)
+			mail.finish(ctx, t, closing, userReviewReleasePrivate(closing, before, after))
+			qualification.finish(t)
 		})
 	})
-	runUserReviewTemplate(t, qualification)
-	qualification.finish(t)
 }
 
-// IREV-10 but for its scheduled work (TestE2eUserIrev10). The reviewer is on for every
+// IREV-10's program that opens pull requests on a schedule: a shipped
+// template, whose own switch turns its reviewer off and nothing else's.
+// TestE2eUserIrev10Template holds what a failed review does there.
+func TestE2eUserIrev10Agent(t *testing.T) {
+	requireUserSdkFixture(t)
+	qualification := qualifyUserReview(t, "IREV-10 agent", 2)
+	runUserReviewTemplate(t, closeTmpl(t, "IREV-10", nil), qualification)
+}
+
+// IREV-10's setups: a release template that opens a pull request, the same
+// with its reviewer turned off, and a program saved before the reviewer
+// shipped. Each approval says what reviews the work.
+func TestE2eUserIrev10Setups(t *testing.T) {
+	requireUserSdkFixture(t)
+	qualification := qualifyUserReview(t, "IREV-10 setups", 1)
+	closing := closeUserReviewSends(t, "IREV-10")
+	host := newUserReviewTemplateHost()
+	withUserReviewSetup(t, 1, &userReviewSetup{device: host.configure}, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
+		runUserReviewSetups(t, ctx, closing, mail, host, qualification)
+		qualification.finish(t)
+	})
+}
+
+// IREV-10 but for its scheduled work (TestE2eUserIrev10) and its setups. The reviewer is on for every
 // program and every unattended run, each setup saying so, and off for an
 // attended agent until its switch. Only Dana's own switches move it, and
 // each one moves only what it names.
 func TestE2eUserIrev10Switches(t *testing.T) {
 	requireUserSdkFixture(t)
-	qualification := qualifyUserReview(t, "IREV-10 switches", 3)
-	host := newUserReviewTemplateHost()
-	withUserReviewSetup(t, 1, &userReviewSetup{device: host.configure}, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
-		runUserReviewSetups(t, ctx, mail, host, qualification)
-	})
+	qualification := qualifyUserReview(t, "IREV-10 switches", 2)
+	closing := closeUserReview(t, "IREV-10", "the device's own models charge nothing")
 	worker := computetest.ScriptedManifestModel("writer")
 	worker.Family = "synthetic-writer"
 	judge := computetest.ScriptedManifestModel("grader")
@@ -865,10 +886,9 @@ func TestE2eUserIrev10Switches(t *testing.T) {
 	helper := computetest.ScriptedManifestModel("helper")
 	helper.Family = "synthetic-helper"
 	helper.HarnessStrength, helper.Measured = sidecar.HarnessStrengthWeak, true
-	// taken after the mailbox's own, since the last one taken is where the app looks for its daemon
 	directory := userReviewRuntimeDirectory(t)
 	withUserBotLocalModels(t, []*sidecar.InferManifestModel{worker, judge, helper}, func(t testing.TB, ctx context.Context, stack *userBot7Stack) {
-		runUserReviewSwitches(t, ctx, stack, directory, qualification)
+		runUserReviewSwitches(t, ctx, closing, stack, directory, qualification)
 		qualification.finish(t)
-	})
+	}, closing.join)
 }

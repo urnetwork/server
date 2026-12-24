@@ -204,6 +204,7 @@ func (self *userReviewDesk) approveSchedule(ctx context.Context, t testing.TB, i
 	if len(approval.Agents) == 0 || named != len(approval.Agents) {
 		t.Fatalf("the approval names %d reviewers for %d agents", named, len(approval.Agents))
 	}
+	sayUserReview(irevPhone, irevNeedsYou, shown.Text, "Independent review")
 	return approval, action
 }
 
@@ -223,7 +224,7 @@ func userReviewCard(t testing.TB, app *sdk.Sidecar, program sidecar.Id) *sidecar
 // Dana installs a release template that opens a pull request, then turns
 // its reviewer off, and schedules a program saved without a reviewer. Each
 // approval names what will review the work, on her phone and in her record.
-func runUserReviewSetups(t testing.TB, ctx context.Context, mail *userReviewMailbox, host *userReviewTemplateHost, qualification *userReviewQualification) {
+func runUserReviewSetups(t testing.TB, ctx context.Context, closing *caseClose, mail *userReviewMailbox, host *userReviewTemplateHost, qualification *userReviewQualification) {
 	t.Helper()
 	core := mail.mailbox.Reader.Sidecar()
 	host.use(core.Identity().SidecarId)
@@ -294,15 +295,18 @@ func runUserReviewSetups(t testing.TB, ctx context.Context, mail *userReviewMail
 		}
 
 		// saved before the reviewer shipped, it is reviewed on its schedule
-		desk.deliver(ctx, t, &userReviewRelease{name: "legacy-digest", count: 1, attempts: []userReviewAttempt{{version: 3}}, legacy: true})
+		legacy := &userReviewRelease{name: "legacy-digest", count: 1, attempts: []userReviewAttempt{{version: 3}}, legacy: true}
+		desk.deliver(ctx, t, legacy)
+		private := userReviewReleasePrivate(closing, legacy)
+		private["a repository"], private["a runner"] = []string{irevRepository}, []string{irevRunner}
+		mail.finish(ctx, t, closing, private)
 	})
-	checkUserReviewPrivate(t, mail.world, map[string]string{"repository": irevRepository, "runner": irevRunner})
 }
 
 // Two saved programs with no reviewer key, a launched agent, an attended
 // one and a chat: before Dana's switches, after them, and after an agent of
 // hers tried to turn the last one off.
-func runUserReviewSwitches(t testing.TB, ctx context.Context, stack *userBot7Stack, directory string, qualification *userReviewQualification) {
+func runUserReviewSwitches(t testing.TB, ctx context.Context, closing *caseClose, stack *userBot7Stack, directory string, qualification *userReviewQualification) {
 	t.Helper()
 	core := stack.app.Core()
 	view, err := stack.app.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":false}`, t.TempDir()))
@@ -317,6 +321,9 @@ func runUserReviewSwitches(t testing.TB, ctx context.Context, stack *userBot7Sta
 	// every run on the device, whichever of her surfaces started it
 	runs := &userReviewTerminal{core: core, events: make(chan *sidecar.HarnessEvent, 1024)}
 	defer harness.Subscribe(func(event *sidecar.HarnessEvent) {
+		if line, err := json.Marshal(event); err == nil {
+			runs.show(string(line))
+		}
 		select {
 		case runs.events <- event:
 		case <-ctx.Done():
@@ -398,6 +405,7 @@ func runUserReviewSwitches(t testing.TB, ctx context.Context, stack *userBot7Sta
 		start := script(reviewed)
 		// typing the command is the person's act, so nothing asks her again
 		raw := desk.run(t, ctx, "program", "run", program.String(), "--json")
+		runs.show(raw)
 		result := userReviewJson[sidecar.ProgramRunResult](t, raw, nil)
 		agent, ok := harness.Agent(result.Agent)
 		if !ok || result.Program != program {
@@ -436,8 +444,12 @@ func runUserReviewSwitches(t testing.TB, ctx context.Context, stack *userBot7Sta
 	}
 	qualification.checkpoint(t, stack.world)
 
-	desk.confirm(t, ctx, `Turn off independent review for program "pull-request"?`, "y", "harness", "reviewer", "none", "--program="+pull.Program.Id.String())
-	desk.confirm(t, ctx, "Turn off independent review for unattended runs?", "y", "harness", "reviewer", "none", "--default")
+	turn := func(question string, args ...string) {
+		t.Helper()
+		sayUserReview(irevLaptop, irevSwitch, desk.confirm(t, ctx, question, "y", append([]string{"harness", "reviewer"}, args...)...), question)
+	}
+	turn(`Turn off independent review for program "pull-request"?`, "none", "--program="+pull.Program.Id.String())
+	turn("Turn off independent review for unattended runs?", "none", "--default")
 	if err := record.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +458,7 @@ func runUserReviewSwitches(t testing.TB, ctx context.Context, stack *userBot7Sta
 	run(pull.Program.Id, false)
 	run(digest.Program.Id, true)
 	checkUserReviewLaunch(t, ctx, stack, view, runs, "after", false)
-	desk.confirm(t, ctx, `new runs of agent "attended"`, "y", "harness", "reviewer", "auto", "--agent=attended")
+	turn(`new runs of agent "attended"`, "auto", "--agent=attended")
 	raw, err = view.Reviewers()
 	if chosen := userReviewJson[sidecar.HarnessReviewers](t, raw, err); chosen.Default.On || !chosen.Agents["attended"].On || len(chosen.Agents) != 1 {
 		t.Fatalf("Dana's switches: %s", raw)
@@ -478,7 +490,8 @@ func runUserReviewSwitches(t testing.TB, ctx context.Context, stack *userBot7Sta
 	if chosen := userReviewJson[sidecar.HarnessReviewers](t, raw, err); chosen.Default.On || !chosen.Agents["attended"].On || len(chosen.Agents) != 1 {
 		t.Fatalf("an agent's try moved Dana's switches: %s", raw)
 	}
-	checkUserReviewPrivate(t, stack.world, map[string]string{"goal": irevGoal, "launch": irevLaunchPrompt, "try": irevMeddle})
+	finishUserReview(ctx, t, closing, irevLaptop, runs.shown(), map[string]string{
+		"a program's instructions": irevGoal, "a prompt": irevLaunchPrompt, "an agent's prompt": irevMeddle})
 }
 
 // Dana's attended agent launches another by its own tool call and waits for

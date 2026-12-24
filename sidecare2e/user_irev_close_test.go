@@ -27,6 +27,7 @@ const (
 	irevApprove  = "ur approve"
 	irevInbox    = "the message on the list"
 	irevSheets   = "the reviewer's sheets"
+	irevSwitch   = "ur harness reviewer"
 )
 
 // The close of a case that sends, made after its qualification and before its
