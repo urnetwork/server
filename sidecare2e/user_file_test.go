@@ -137,6 +137,16 @@ func TestE2eUserFile1(t *testing.T) {
 		)...)
 		from := desk.send(ctx, agent, draft)
 		awaitUserFileStall(ctx, t, beforeFind, "the agent to have written the plan")
+		// what the clone and the write made is read once more, a moment after their events, and is none of the find's
+		awaitPassiveVaultT3(t, ctx, "the workspace's index to be at rest", func(step context.Context) (bool, error) {
+			resting := newInst1Watch(t, reach.workspaces())
+			select {
+			case <-step.Done():
+				return false, step.Err()
+			case <-time.After(2 * sidecar.DefaultFileFindSettings().FolderRefreshDelay):
+			}
+			return len(resting.Opened(t)) == 0, nil
+		})
 		work, folders := newInst1Watch(t, reach.workspaces()), newInst1Watch(t, folder)
 		beforeFind.Release()
 		awaitUserFileStall(ctx, t, afterFind, "the agent to have found the plan")
@@ -170,6 +180,26 @@ func TestE2eUserFile1(t *testing.T) {
 		}
 		if rows, _ := reach.urFind(ctx, t, "q3-budget"); !strings.HasPrefix(rows[0], budget+" — ") {
 			t.Errorf("ur find q3-budget printed %v", rows)
+		}
+
+		// The same in the agent's own workspace, where Dana saves an export from another program: its next find has it.
+		spaces, err := filepath.Glob(filepath.Join(reach.workspaces(), "ur-harness-*"))
+		if err != nil || len(spaces) != 1 {
+			t.Fatalf("the agent's workspaces are %v: %v", spaces, err)
+		}
+		writeUserFile(t, filepath.Join(spaces[0], "drafts", "march", "export.csv"), "month,total\n")
+		saved = time.Now()
+		for looks := 1; ; looks += 1 {
+			look, id := fmt.Sprintf("Look for the March export, look %d.", looks), fmt.Sprintf("export-%d", looks)
+			desk.script(
+				userFileStep(&computetest.ScriptedMatch{UserText: look}, userToolScriptedCall(t, id, "find", map[string]any{"pattern": "**/export.csv"})),
+				userFileSays(userFileAfter(id), "I looked."))
+			waited := time.Since(saved)
+			if rows := userFileRows(t, desk.prompt(ctx, agent, look), id); slices.Equal(rows, []string{"drafts/march/export.csv"}) {
+				break
+			} else if userFile1EventLimit < waited {
+				t.Fatalf("%v after another program saved the export in the agent's workspace, its find printed %v", waited, rows)
+			}
 		}
 
 		// 3. The other computer keeps no index of what it pushes, so the find reads the push itself.

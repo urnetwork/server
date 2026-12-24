@@ -330,7 +330,7 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 		database.dump(ctx, t)
 		for _, repo := range repos {
 			if held := repo.heldErased(t, "before the erasure", site.objects(ctx, t)); len(held) != len(repo.erased) {
-				t.Fatalf("before the erasure the stores hold %d of the %s's %d versions", held, repo.name, len(repo.erased))
+				t.Fatalf("before the erasure the stores hold %d of the %s's %d versions", len(held), repo.name, len(repo.erased))
 			}
 		}
 
@@ -396,7 +396,7 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 			t.Fatalf("the log came back at %d, not at the position and digest before the loss, %d", tip.GetVersion(), before.GetVersion())
 		}
 		if held := shelf.heldErased(t, "after the desktop's re-seed", site.objects(ctx, t)); len(held) != len(shelf.erased) {
-			t.Errorf("the desktop's old copy brought back %d of the shelf's %d erased versions, so the case shows nothing of them", held, len(shelf.erased))
+			t.Errorf("the desktop's old copy brought back %d of the shelf's %d erased versions, so the case shows nothing of them", len(held), len(shelf.erased))
 		}
 		// The laptop's copies hold the erased files too, and the erasures with them. Its copy of the config repo first
 		// takes the head the desktop resumed the log with, as a daemon's mirror does by itself: evs keeps an admin's
@@ -413,7 +413,7 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 		}
 		awaitKeys(ctx, 2)
 		if held := drawer.heldErased(t, "after the laptop's re-seed", site.objects(ctx, t)); len(held) != 0 {
-			t.Errorf("the laptop's re-seed gave %d of the drawer's erased versions back to the stores", held)
+			t.Errorf("the laptop's re-seed gave %d of the drawer's erased versions back to the stores", len(held))
 		}
 		for _, name := range []string{sidecarrestore.StepAuthority, sidecarrestore.StepRows} {
 			site.byHand(t, name, "the devices brought the log back")

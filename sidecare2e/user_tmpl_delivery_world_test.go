@@ -398,6 +398,13 @@ func (self *tmplDeliveryWorld) result(ctx context.Context, t testing.TB, install
 		}
 		return shown == want, nil
 	})
+	if self.closing != nil {
+		said := result.State
+		if result.Delivery != nil {
+			said = result.Delivery.Branch
+		}
+		self.closing.Screens().Says("Dana's "+tmplLaptop, tmplChecksPage, said)
+	}
 	return result
 }
 

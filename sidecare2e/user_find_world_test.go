@@ -250,8 +250,16 @@ func (self *userFindWorld) awaitOnline(ctx context.Context, t testing.TB, repo *
 	t.Helper()
 	for _, agent := range []*userFindAgent{self.phone, self.desk} {
 		if err := waitUserFind(ctx, t, func() error {
-			_, err := agent.core.EvsClient().Repo(repo.id).List(ctx, &sidecar.EvsReadArgs{Fresh: true, NoWait: true})
-			return err
+			evs := agent.core.EvsClient()
+			if _, err := evs.Repo(repo.id).List(ctx, &sidecar.EvsReadArgs{Fresh: true, NoWait: true}); err != nil {
+				return err
+			}
+			// what an app writes before it knows its network's gates again is indexed ten minutes later, by a backfill
+			// (evs_format_client.go, FI-18), and a search meanwhile counts it among the changes to come
+			if _, known := evs.Format2Gate(); !known {
+				return errors.New("it does not know yet what its store takes")
+			}
+			return nil
 		}); err != nil {
 			t.Fatalf("the %s's app does not reach the store again: %v", agent.name, err)
 		}

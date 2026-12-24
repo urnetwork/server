@@ -179,6 +179,10 @@ func TestE2eUserDue25(t *testing.T) {
 		script.finish(t, 215, "share", "check")
 		checked := script.finish(t, 235, "check", "")
 		script.add(&dueCapacityTurn{minute: 236, text: "The notes app works."})
+		// Dana's phone loses its link as the skeleton comes to work, and she opens the agent there again.
+		script.turns[wired].during = func() {
+			qualification.dropLinks(t, world, laptop, func() { phone.attach(ctx, t, laptop, agent) })
+		}
 
 		prompt := "Build the notes app in 10 hours. " + private("DUE-25 prompt")
 		scriptDueCapacityTurns(t, laptop.model, "due25", prompt, script.turns)

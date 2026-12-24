@@ -530,7 +530,7 @@ func TestE2eUserScope2(t *testing.T) {
 		world.mail.requireUnread(ctx, t, 3)
 		self.checkLogs()
 		self.sam.requireNoCredential(append(self.given, self.sam.logged())...)
-		if err := flushAttachRecord(ctx, world.desk.record); err != nil {
+		if err := flushCaseRecord(ctx, world.desk.record); err != nil {
 			t.Fatal(err)
 		}
 		if qualification != nil {

@@ -110,8 +110,8 @@ func TestE2eUserPay3Laptop(t *testing.T) {
 			network: buyer, credited: 20*computeLedgerCredit + 3*pay3Block,
 			kindSpent: map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: 10*computeLedgerCredit + 3*pay3Block},
 			files:     []*caseRepoFile{note},
-			// her second computer, and the laptop with the stock ur
-			statements: []string{"sidecar_admit", "sidecar_admit", "repo_create", "repo_grant"},
+			// her second computer, the laptop with the stock ur, and the agent it asked
+			statements: []string{"sidecar_admit", "sidecar_admit", "repo_create(agents)", "repo_create(agent)", "repo_create", "repo_grant"},
 			others:     map[sidecar.Id]string{doors.deviceId(): "terminal"},
 			says:       []string{"state      " + string(sidecar.ComputeAccountStateLow)},
 			status:     func(ctx context.Context) (string, error) { return doors.compute(ctx, "status"), nil },

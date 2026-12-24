@@ -156,13 +156,13 @@ func TestE2eUserTmpl9(t *testing.T) {
 			t.Fatal(err)
 		}
 		world.monday(ctx, t, 5)
+		qualification.checkpoint(t, world.World)
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Guardrails, 1 fix in acme/api"), sdk.SidecarDecisionApprove)
 		world.delivers(repository, "Guardrails: 1 fix")
 		run = world.result(ctx, t, installed, 5)
 		if again := requireTmplDelivery(t, "the Monday after the resume", run, sidecar.ProgramTemplateDeliveryReady, ""); len(again.Findings) != 1 || again.Findings[0].Rule != "gocritic" || run.Changes != nil {
 			t.Fatalf("the resumed check delivered %+v and proposed %+v", again, run.Changes)
 		}
-		qualification.checkpoint(t, world.World)
 		world.closes(ctx, t, 0, slices.Concat(tmplApproved, progApproval(tmplChecksRunner), progApproval(tmplChecksRunner), progApproval(tmplChecksRunner), progApproval(tmplChecksRunner)), map[string]string{"finding": "boolExprSimplify", "rule": rule, "mark": "not_useful", "file": "gates.go", "proposal": proposal})
 		qualification.finish(t)
 	})

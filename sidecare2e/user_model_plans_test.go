@@ -295,9 +295,10 @@ func TestE2eUserModel7(t *testing.T) {
 		}
 		plans.checkUnnamed(t)
 		plans.checkTokens(t, userPlanRecord(t, ctx, laptop, dana.vault), map[string][]byte{"what ur.io was told": page.told.Bytes()})
-		plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {"Connect your chatgpt plan?", plans.companies.name}, {phone.Name, userModelChatView}: {userModel7Answer, userModel7LocalAnswer}, {lost.Name, userModelChatView}: {userModel7Answer}})
+		plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {"Connect your chatgpt plan?", plans.companies.name}, {phone.Name, userModelChatView}: {userModel7Answer, userModel7LocalAnswer}, {lost.Name, userModelChatView}: {userModel7Answer},
+			{colleague.Name, userModelTerminalView}: {"$ ur plan ls --json\n[]"}})
 		qualification.complete()
-	})
+	}, closing.join)
 }
 
 // The renewal's answer never arrives: nothing presents the spent token again, every device asks Dana to sign in, and her
@@ -407,7 +408,7 @@ func TestE2eUserModel7LostRenewal(t *testing.T) {
 		plans.checkTokens(t, userPlanRecord(t, ctx, phone, dana.vault))
 		plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {"Connect your chatgpt plan?"}, {phone.Name, userModelChatView}: {"For the record."}})
 		qualification.complete()
-	})
+	}, closing.join)
 }
 
 // Dana leaves by her own act, and the company ends her login. Ana removes Cleo, whose devices read the shared copy no
@@ -498,7 +499,7 @@ func TestE2eUserModel7Leave(t *testing.T) {
 		plans.checkTokens(t)
 		plans.finishClose(ctx, t, map[[2]string][]string{{dana.devices[0].Name, userModelTerminalView}: {"Connect your chatgpt plan?", "Disconnected chatgpt."}, {cleo.devices[0].Name, userModelTerminalView}: {"Connect your chatgpt plan?"}})
 		qualification.complete()
-	})
+	}, closing.join)
 }
 
 // Signs in, or replaces the login, at the terminal: the disclosure read whole before anything leaves, then the
