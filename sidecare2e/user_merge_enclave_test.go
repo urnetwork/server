@@ -32,6 +32,8 @@ type merge16Mate struct {
 	adminOf string
 	team    *WorldTeam
 	ben     *WorldTeamMember
+	// What the world sets on each computer, for one that joins later.
+	computer func(string, *sidecar.SidecarSettings)
 
 	laptop *sidecart3.T3Device
 	repoId sidecar.Id
@@ -58,7 +60,7 @@ func (self *merge16Mate) open(ctx context.Context, t testing.TB, world *computeL
 	if _, err := owner.Follower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
 		t.Fatal(err)
 	}
-	self.team = team
+	self.team, self.computer = team, configure
 	role := bridge.MemberRole_MEMBER_ROLE_MEMBER
 	if self.adminOf != "" {
 		role = bridge.MemberRole_MEMBER_ROLE_ADMIN

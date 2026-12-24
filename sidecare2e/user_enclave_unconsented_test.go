@@ -104,7 +104,7 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 	mate := &merge16Mate{adminOf: "enc3-unconsented"}
 	settings := newUserEncSettings(mate.adminOf)
 	settings.ConfigureWorld = closing.join
-	settings.Timeout, settings.Person = 8*time.Minute, mate.open
+	settings.Timeout, settings.Person, settings.Measured = 8*time.Minute, mate.open, newUserTeeEnclaves(t)
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const name, agentName = "saffron-bench", "builder"
 		world.public.expectImportWindows(closing)
@@ -113,6 +113,7 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 		room, _ := world.create(ctx, t, name, false, "--egress=auto")
 		world.expectRoomEnds(closing, room)
 		world.openEdge(ctx, t, room)
+		world.measure(ctx, t, room)
 		world.requireHostKey(ctx, t, room)
 		guest := room.room.guest.Sidecar()
 		startAttachAgent(ctx, t, guest, room.model.ScriptedModel, sidecar.HarnessProfileEnclave, agentName)
@@ -123,11 +124,12 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 		desk := newUserBot5Link(ctx, t, world.desk.core)
 
 		// Ben, an Admin, admits his own tablet as one of Dana's. Each of her devices warns her of it.
-		if err := closing.Surprises().Expect("Dana's desk and phone warn, and any other device of hers, of a device under her name that none of hers signed (DESIGN.md 5.6)",
-			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventAdmissionAlarm)+`\b`, 2, 4); err != nil {
+		if err := closing.Surprises().Expect("Dana's desk and phone warn of a device under her name that none of hers signed (DESIGN.md 5.6)",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventAdmissionAlarm)+`\b`, 2, 2); err != nil {
 			t.Fatal(err)
 		}
-		enrolled, err := team.EnrollMemberDevices(ctx, mate.ben, 1, "ben-tablet")
+		enrolled, err := team.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Root: mate.ben.Root, MemberId: mate.ben.MemberId, Count: 1,
+			Name: "ben-tablet", Settings: mate.computer})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -222,6 +224,10 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 		tower := openUserToolDesk(ctx, t, world.World, tablet.device, world.desk.cli.executable)
 		openUserEncCommands(t, tower)
 		par15RegisterSsh(t, ctx, core)
+		world.public.awaitPolicy(ctx, core)
+		if err := core.InstallAttestCollateralEgressForTest(userTeeVendorRoute{net: settings.Measured.net}, settings.Measured.net.RootCAs()); err != nil {
+			t.Fatal(err)
+		}
 		if listed := tower.mustRun(ctx, "harness", "ls", "--enclave="+name, "--live"); !strings.Contains(listed, agentName) {
 			t.Errorf("the tablet lists Dana's enclave as\n%s\nrelayed %s", listed, tablet.relay.told())
 		}
