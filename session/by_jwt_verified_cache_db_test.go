@@ -175,7 +175,9 @@ func TestByJwtVerifiedCacheClientSessionRefusesDeactivatedClient(t *testing.T) {
 		if answered, err := authenticate(); answered || !errors.Is(err, ErrByJwtInactive) {
 			t.Fatalf("a deactivated client: answered %v, %v", answered, err)
 		}
-		if hits := cache.hitCount.Load() - hitCount; hits != 2 {
+		// the refusal reads the token once more, for whether its network was deleted (deleted_network_answer.go), and
+		// that reuses the verification too
+		if hits := cache.hitCount.Load() - hitCount; hits != 3 {
 			t.Fatalf("the refused request did not reuse the verification: %d hits", hits)
 		}
 	})

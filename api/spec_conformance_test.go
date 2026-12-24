@@ -247,6 +247,8 @@ func registry() []specEndpoint {
 		// AN-12's reads
 		{"GET", "/account/networks", nil, rt(model.GetAccountNetworksResult{})},
 		{"GET", "/network/team-settings", nil, rt(model.GetNetworkTeamSettingsResult{})},
+		{"GET", "/network/team-charges", nil, rt(model.GetNetworkTeamChargesResult{})},
+		{"POST", "/network/team-charges", rt(model.SetNetworkTeamChargesArgs{}), rt(model.SetNetworkTeamChargesResult{})},
 		{"POST", "/network/member-remove", rt(controller.RemoveNetworkMemberArgs{}), rt(controller.RemoveNetworkMemberResult{})},
 		{"POST", "/network/member-invite-join", rt(model.NetworkMemberInviteJoinArgs{}), rt(model.NetworkMemberInviteJoinResult{})},
 		{"GET", "/network/member-invite-joins", nil, rt(model.GetNetworkMemberInviteJoinsResult{})},
@@ -259,6 +261,8 @@ func registry() []specEndpoint {
 		// Account › Connected apps (oauth/charge_grant.go)
 		{"GET", "/oauth/charge-grants", nil, rt(oauth.GetChargeGrantsResult{})},
 		{"POST", "/oauth/charge-grant-revoke", rt(oauth.RevokeChargeGrantArgs{}), rt(oauth.RevokeChargeGrantResult{})},
+		{"GET", "/oauth/applications", nil, rt(oauth.GetApplicationsResult{})},
+		{"POST", "/oauth/application-revoke", rt(oauth.RevokeApplicationArgs{}), rt(oauth.RevokeApplicationResult{})},
 		{"POST", "/network/team-checkout", rt(controller.TeamCheckoutArgs{}), rt(controller.TeamCheckoutResult{})},
 		{"POST", "/acl/ack", rt(model.AclAckArgs{}), rt(model.AclAckResult{})},
 		{"POST", "/acl/invite", rt(model.AclInviteArgs{}), rt(model.AclInviteResult{})},

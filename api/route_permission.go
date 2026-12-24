@@ -72,6 +72,11 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	// its charge grants, which its own account consented to (§7.8)
 	"GET /oauth/charge-grants":        model.RolePermissionAccount,
 	"POST /oauth/charge-grant-revoke": model.RolePermissionAccount,
+	// and the applications it approved, which it ends whatever its role is by
+	// now; the model shows and ends another member's only for a role holding
+	// RolePermissionMembers (oauth/application.go)
+	"GET /oauth/applications":        model.RolePermissionAccount,
+	"POST /oauth/application-revoke": model.RolePermissionAccount,
 	// a BR5 visitors-pay Off cutover's last step, after the publishing device's
 	// approved re-file is current: every role that may enroll its own devices
 	// may end the charges at an endpoint one of them published, which only
@@ -121,6 +126,11 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"GET /network/scim-changes":        model.RolePermissionMembers,
 	// how people come into the team: its IdP, SCIM, domains and seats (AN-12)
 	"GET /network/team-settings": model.RolePermissionMembers,
+	// whether the team pays at other networks' sites: every member reads it, and
+	// the model asks RolePermissionTeamCharges of a change, which it refuses with
+	// a code of its own (network_team_charges_model.go)
+	"GET /network/team-charges":  model.RolePermissionSelf,
+	"POST /network/team-charges": model.RolePermissionSelf,
 
 	// the network's own settings
 	"POST /account/change-name":               model.RolePermissionAdmin,

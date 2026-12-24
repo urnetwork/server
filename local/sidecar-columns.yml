@@ -654,6 +654,8 @@ tables:
       network_id: api-2
       scim_token_sha256: api-2 SCIM bearer's SHA-256
       sso_required: api-2
+      visitor_charges_allowed: api-2 team settings
+      visitor_charges_end_time: api-2 team settings
   network_member:
     group: MG6
     columns:

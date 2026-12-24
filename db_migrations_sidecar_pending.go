@@ -56,6 +56,7 @@ func sidecarPendingMigrations() []any {
 		sidecarFeedbackTriageMigrations(),
 		sidecarMailPolicyMigrations(),
 		sidecarMailObservationMigrations(),
+		sidecarTeamChargesMigrations(),
 		servicesInquiryMigrations(),
 	)
 }
@@ -2585,6 +2586,20 @@ func sidecarMailObservationMigrations() []any {
             CREATE INDEX mail_dns_observation_age ON mail_dns_observation (checked_at)
         `),
 		newCodeMigration(sidecarMailObservationMigrationId, func(ctx context.Context) {}),
+	}
+}
+
+// Owner decision 1145. A team pays for its members at other networks' sites until it turns that off. An earlier writer
+// makes a team without naming either column, which is then on and was never off. Both are catalog-only additions.
+func sidecarTeamChargesMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_team
+				ADD COLUMN visitor_charges_allowed bool NOT NULL DEFAULT true,
+				ADD COLUMN visitor_charges_end_time timestamp NULL
+		`),
+		newCodeMigration(sidecarTeamChargesMigrationId, func(ctx context.Context) {}),
 	}
 }
 

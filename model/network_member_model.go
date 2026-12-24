@@ -298,6 +298,29 @@ func GetNetworkMemberOfUser(ctx context.Context, networkId server.Id, userId ser
 	return
 }
 
+// Every membership of the team, pending ones too, in member_id order. None
+// for a network that is no team, or in a binary that does not link MG6.
+func ListNetworkMembers(ctx context.Context, networkId server.Id) []*NetworkMember {
+	members := []*NetworkMember{}
+	if !server.SidecarMg6Linked() {
+		return members
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		members = members[:0]
+		result, err := conn.Query(
+			ctx,
+			`SELECT `+networkMemberColumns+` FROM network_member WHERE network_id = $1 ORDER BY member_id`,
+			networkId,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				members = append(members, scanNetworkMember(result))
+			}
+		})
+	})
+	return members
+}
+
 // GetNetworkMemberOfUser in the caller's transaction.
 func GetNetworkMemberOfUserInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id) *NetworkMember {
 	if !server.SidecarMg6Linked() {

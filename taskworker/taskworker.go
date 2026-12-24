@@ -953,6 +953,12 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			model.WriteSidecarRevTask,
 			model.WriteSidecarRevTaskPost,
 		),
+		// the mark that stops the access tokens of the applications an ended
+		// member approved, retried until Redis takes it
+		task.NewTaskTargetWithPost(
+			model.MarkOauthApplicationsEnd,
+			model.MarkOauthApplicationsEndPost,
+		),
 		task.NewTaskTargetWithPost(
 			work.SweepSidecarRev,
 			work.SweepSidecarRevPost,

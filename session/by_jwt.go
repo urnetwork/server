@@ -534,6 +534,8 @@ func init() {
 // a failed check.
 type byJwtRejection struct {
 	message string
+	// why, for a reader inside the server; the message never says
+	cause AuthRejectionCause
 }
 
 func (self *byJwtRejection) Error() string {
@@ -548,7 +550,7 @@ func rejectByJwt(cause AuthRejectionCause, detailFormat string, args ...any) err
 	if glog.V(1) {
 		glog.Infof("[jwt]reject %s: %s\n", cause, fmt.Sprintf(detailFormat, args...))
 	}
-	return &byJwtRejection{message: "Could not verify signed token."}
+	return &byJwtRejection{message: "Could not verify signed token.", cause: cause}
 }
 
 // rejectByJwtClaims is rejectByJwt for the claims-shape failures, which
@@ -558,7 +560,7 @@ func rejectByJwtClaims(cause AuthRejectionCause, detailFormat string, args ...an
 	if glog.V(1) {
 		glog.Infof("[jwt]reject %s: %s\n", cause, fmt.Sprintf(detailFormat, args...))
 	}
-	return &byJwtRejection{message: "Invalid signed token claims."}
+	return &byJwtRejection{message: "Invalid signed token claims.", cause: cause}
 }
 
 func ParseByJwt(ctx context.Context, jwtSigned string) (*ByJwt, error) {
@@ -773,6 +775,16 @@ func verifyByJwtSingle(keyring *byJwtKeyring, keys *byJwtKeys, jwtSigned string)
 	return byJwt, verification, nil
 }
 
+// The classical stop (PQ plan G3): refuses only while this process signs with
+// a shared secret, so it never refuses what this process would sign. A pair's
+// token (admin_refused, §7.8) carries an ML-DSA-65 signature and is no
+// classical token.
+func (self *byJwtKeyring) refusesClassical(byJwt *ByJwt, now time.Time) bool {
+	stopTime := self.settings.classicalKeyStopTime
+	return !stopTime.IsZero() && !now.Before(stopTime) &&
+		byJwt.verifiedAlgorithm != byJwtAlgorithmHs512 && byJwt.verifiedAlgorithm != byJwtAlgPair && self.signsWithSecret()
+}
+
 // ParseByJwtForAudience verifies the signature and the registered lifetime
 // and identity claims. API and connect use distinct expected audiences even
 // though current client credentials are deliberately minted for both.
@@ -816,12 +828,7 @@ func parseByJwtForAudience(ctx context.Context, keyring *byJwtKeyring, jwtSigned
 			keyringNow,
 		)
 	}
-	// the classical stop (PQ plan G3): refuses only while this process signs
-	// with a shared secret, so it never refuses what this process would sign.
-	// A pair's token (admin_refused, §7.8) carries an ML-DSA-65 signature and is
-	// no classical token.
-	if stopTime := keyring.settings.classicalKeyStopTime; !stopTime.IsZero() && !keyringNow.Before(stopTime) &&
-		byJwt.verifiedAlgorithm != byJwtAlgorithmHs512 && byJwt.verifiedAlgorithm != byJwtAlgPair && keyring.signsWithSecret() {
+	if keyring.refusesClassical(byJwt, keyringNow) {
 		return nil, rejectByJwt(AuthRejectionClassicalKey, "%s token after the classical stop", byJwt.verifiedAlgorithm)
 	}
 

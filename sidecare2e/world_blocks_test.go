@@ -527,12 +527,6 @@ func (self *World) runMxedgeRouter(ctx context.Context, listeners *worldBlockLis
 			}
 			return dialer.Dial, nil
 		},
-		LookupPtr: func(ctx context.Context, sender netip.Addr) ([]string, error) {
-			return nil, errors.New("the test stack resolves no PTR")
-		},
-		LookupHost: func(ctx context.Context, name string) ([]netip.Addr, error) {
-			return nil, errors.New("the test stack resolves no name")
-		},
 		StatusListener: listeners.status,
 		SmtpListener:   listeners.direct[worldSmtpPort],
 		LanListener:    listeners.direct[worldMxLanPort],

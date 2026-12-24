@@ -24,6 +24,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mxedgeservice"
@@ -225,6 +228,82 @@ func TestRouterHostIsReadyOnceItsClientsAre(t *testing.T) {
 	routerHost.Close()
 	if !clients.closed {
 		t.Error("the block's close left its clients open")
+	}
+}
+
+// The block's edge asks no resolver about a sender: a session from its banner to its end leaves the process's
+// resolver unasked. The engine counts a lookup once it has ended, cut short or not, and its close waits for each,
+// so the count holds however briefly the session lived. A lookup would hand the sender's address to whoever runs
+// the host's resolver, for a name no receiver reads (§15.5).
+func TestRouterHostAsksNoResolverAboutASender(t *testing.T) {
+	var askedLock sync.Mutex
+	asked := 0
+	hostResolver := net.DefaultResolver
+	net.DefaultResolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network string, address string) (net.Conn, error) {
+			askedLock.Lock()
+			defer askedLock.Unlock()
+			asked += 1
+			return nil, errors.New("the test's resolver answers nothing")
+		},
+	}
+	defer func() { net.DefaultResolver = hostResolver }()
+
+	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+	fakeHost := sidecartest.NewFakeHost(t.Context(), clock, nil, nil, nil)
+	settings := DefaultHostSettings()
+	settings.MxEdge = routerTestSettings()
+	clients := &routerTestClients{ready: true}
+	for range settings.MxEdge.Clients {
+		clients.clientIds = append(clients.clientIds, sidecar.NewId())
+	}
+	routerHost, err := NewRouterHost(t.Context(), settings, nil, &RouterDeps{
+		Quota: fakeHost.Quota,
+		Store: sidecartest.NewFakeMxEdgeStore(nil),
+		NewClients: func(ctx context.Context) (RouterClients, error) {
+			return clients, nil
+		},
+		NewDial: func(clients RouterClients) (RouterSocketDial, error) {
+			return func(ctx context.Context, request *sidecar.SocketEdgeDialRequest) (*sidecar.SocketEdgeStream, error) {
+				return nil, &sidecar.SocketCodeError{Err: sidecar.ErrSocketNoListener}
+			}, nil
+		},
+		Redis: fakeHost.Redis,
+		Gates: fakeHost.Gates,
+		Clock: clock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer routerHost.Close()
+	<-routerHost.ClientsMade()
+
+	listener := &routerTestListener{conns: make(chan net.Conn, 1), closed: make(chan struct{})}
+	go routerHost.Serve(listener)
+	serverConn, clientConn := net.Pipe()
+	defer clientConn.Close()
+	listener.conns <- &routerTestServerConn{Conn: serverConn, sender: &net.TCPAddr{IP: net.ParseIP(hostTestSender), Port: 2525}}
+	reader := bufio.NewReader(clientConn)
+	if line, err := reader.ReadString('\n'); err != nil || !strings.HasPrefix(line, "220 ") {
+		t.Fatalf("the banner read %q, %v", line, err)
+	}
+	clientConn.Write([]byte("QUIT\r\n"))
+	if line, err := reader.ReadString('\n'); err != nil || !strings.HasPrefix(line, "221 ") {
+		t.Fatalf("QUIT's answer read %q, %v", line, err)
+	}
+	clientConn.Close()
+	// returns once the session has ended, and the close once each lookup has
+	routerHost.Drain()
+	routerHost.Close()
+
+	askedLock.Lock()
+	defer askedLock.Unlock()
+	if asked != 0 {
+		t.Errorf("a session asked the host's resolver %d times about its sender", asked)
+	}
+	if count, err := testutil.GatherAndCount(prometheus.DefaultGatherer, "urnetwork_mxedge_ptr_lookups_total"); err != nil || count != 0 {
+		t.Errorf("the engine counted PTR lookups under %d results, %v", count, err)
 	}
 }
 

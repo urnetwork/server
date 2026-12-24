@@ -414,6 +414,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /auth/network-switch":                     routeAccessNetwork, // a person's credential for another network it signs in to (§7.5)
 	"GET /account/networks":                         routeAccessNetwork, // the networks a person signs in to, for its switcher (AN-12), its own sign-in only
 	"GET /network/team-settings":                    routeAccessNetwork, // a team's IdP, SCIM, domains and seats (AN-12), Owners and Admins by the role gate
+	"GET /network/team-charges":                     routeAccessNetwork, // whether the team pays at other networks' sites (owner decision 1145), every member
+	"POST /network/team-charges":                    routeAccessNetwork, // and its change, by the roles the model asks
 	"POST /network/team-checkout":                   routeAccessNetwork, // buys a team network its tier (§20.5), the Owner's or a Billing admin's by the role gate
 	"POST /network/idp":                             routeAccessNetwork, // adds a team's OIDC IdP (§7.6), the Owner's by its role gate
 	"GET /auth/sso/callback":                        routeAccessPublic,  // the state names its flow, taken once (§7.6)
@@ -531,6 +533,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /oauth/consent":                           routeAccessNetwork, // OAuth consent screen data
 	"GET /oauth/charge-grants":                      routeAccessNetwork, // Account › Connected apps: the caller's own edge sign-ins and charge grants
 	"POST /oauth/charge-grant-revoke":               routeAccessNetwork, // stops the caller's own charge grant at the edge, or forgets a site
+	"GET /oauth/applications":                       routeAccessNetwork, // Account › Connected apps: the applications the caller approved, a team's for its Owners and Admins
+	"POST /oauth/application-revoke":                routeAccessNetwork, // ends an application's access to the caller's network
 	"POST /oauth/endpoint-charges-end":              routeAccessNetwork, // a BR5 Off cutover: stops every visitor's charge at one of the network's endpoints (QD-1868)
 
 	// the authorization log for the gate hosts that read it through api (ACL-M4-05): a gate host's internal bearer,

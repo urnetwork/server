@@ -337,7 +337,8 @@ func ApplyStoredByteDeltaInTx(ctx context.Context, tx server.PgTx, networkId ser
 // The nightly pass's absolute write (§20.7's count row): the network's stored count is byteCount, and
 // storage_over follows it. server/taskworker/evs_nightly.go's closing job calls it once a night for each
 // network, with the sum of every shard of every metadata cluster (owner decision 198; EVSB-M2-26), so
-// Quota keeps §20.7's five methods.
+// Quota keeps §20.7's five methods. A deleted account has no count: its row went with it, and the sums of a night its
+// repos were still being shredded in do not bring the row back (deleted_network_storage_model.go).
 func SetNetworkStoredByteCount(ctx context.Context, networkId server.Id, storedByteCount int64) (returnErr error) {
 	if !server.SidecarMg2Linked() {
 		return ErrNetworkQuotaStateUnavailable
@@ -351,7 +352,8 @@ func SetNetworkStoredByteCount(ctx context.Context, networkId server.Id, storedB
 			ctx,
 			`
 				INSERT INTO network_quota_state (network_id, stored_byte_count, storage_over)
-				VALUES ($1, $2, $3)
+				SELECT $1::uuid, $2::bigint, $3::boolean
+				WHERE NOT EXISTS (SELECT 1 FROM deleted_network WHERE network_id = $1::uuid)
 				ON CONFLICT (network_id) DO UPDATE
 				SET
 					stored_byte_count = EXCLUDED.stored_byte_count,

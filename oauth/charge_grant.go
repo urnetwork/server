@@ -11,6 +11,10 @@ package oauth
 //	          accept_charge is then refused with accept_charge_unavailable, and the consent page says so
 //	          (ConsentResult.AcceptChargeUnavailable). Under ask the visitor still signs in without it, and the site
 //	          pays. Under required no one signs in
+//	team      a team pays at other networks' sites until it turns that off (model's network_team_charges_model.go;
+//	          owner decision 1145). While it is off, accept_charge there is refused with team_charges_off and the page
+//	          says so (ConsentResult.TeamChargesOff). Under ask the site pays, and under required no one signs in. A
+//	          consent given before the last turning off writes no grant, even where the team pays again by then
 //	sealed    until its code is redeemed, the grant waits in oauth_authorization_code.charge_grant_seal, encrypted
 //	          under a key made from the code itself. api keeps only the code's hash, so the stored bytes hold no
 //	          address anyone can read, api included (I-13)

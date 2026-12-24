@@ -20,7 +20,9 @@ package mxedgehost
 //     tried again each ClientsRetryInterval until the source answers, and sidecar.NewSocketEdgeDialer over
 //     them with Find at the sockets service, adapted to mxedgeservice.MxEdgeDialer (routerDialer). Until
 //     the clients exist the engine holds no client id and is not ready.
-//   - The PTR: the host's own resolver, net.DefaultResolver unless RouterDeps gives one.
+//   - No PTR: the engine is given no resolver, so it asks none about a sender and MailIngress.ptr_name stays "".
+//     Nothing reads that field, since a receiver looks the sender up itself (§15.5), and a lookup here would show
+//     each sender's address to whoever runs the host's resolver.
 //   - The listings: the feed mirror (feed_mirror.go) when the block names its directory, else none, so
 //     nothing is rejected at the banner.
 //   - sidecar.yml's mxedge gate through sidecarhost's Gates, reread every 60 s: the service gate at each
@@ -109,9 +111,6 @@ type RouterDeps struct {
 	NewClients func(ctx context.Context) (RouterClients, error)
 	// Find and open over the clients: sidecar.NewSocketEdgeDialer.
 	NewDial func(clients RouterClients) (RouterSocketDial, error)
-	// The PTR's resolver. nil: net.DefaultResolver.
-	LookupPtr  func(ctx context.Context, sender netip.Addr) ([]string, error)
-	LookupHost func(ctx context.Context, name string) ([]netip.Addr, error)
 	// The listing feed's mirror (feed_mirror.go). nil: none, so nothing is rejected at the banner, as with
 	// the feed down.
 	Listings mxedgeservice.MxListingSource
@@ -233,15 +232,6 @@ type RouterHost struct {
 
 var _ sidecar.StreamEngine = (*RouterHost)(nil)
 
-// The host's resolver as the engine's PTR lookups.
-func hostLookupPtr(ctx context.Context, sender netip.Addr) ([]string, error) {
-	return net.DefaultResolver.LookupAddr(ctx, sender.String())
-}
-
-func hostLookupHost(ctx context.Context, name string) ([]netip.Addr, error) {
-	return net.DefaultResolver.LookupNetIP(ctx, "ip", name)
-}
-
 // The router on its host, store and dialer, with the clients made in the background, all on a context of
 // its own that Close ends, so ctx's end, a block's SIGTERM, starts the drain without ending what the drain
 // needs. A missing seam leaves the block not ready, never an error, so it serves /status and says why;
@@ -309,16 +299,10 @@ func NewRouterHost(ctx context.Context, settings *HostSettings, routerSettings *
 	if deps.NewClients == nil || deps.NewDial == nil {
 		self.missing = append(self.missing, "the platform clients, api's edge client route on the edge bearer (QD-812)")
 	}
-	lookupPtr, lookupHost := deps.LookupPtr, deps.LookupHost
-	if lookupPtr == nil || lookupHost == nil {
-		lookupPtr, lookupHost = hostLookupPtr, hostLookupHost
-	}
 	engineDeps := NewEngineDeps(host, deps.Log)
 	engine, err := mxedgeservice.NewMxEdgeRouterService(hostCtx, host, deps.Store, engineDeps, &mxedgeservice.MxEdgeRouterDeps{
-		Dialer:     self.dialer,
-		LookupPtr:  lookupPtr,
-		LookupHost: lookupHost,
-		Listings:   deps.Listings,
+		Dialer:   self.dialer,
+		Listings: deps.Listings,
 	}, settings.MxEdge)
 	if err != nil {
 		cancel()

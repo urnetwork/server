@@ -195,6 +195,7 @@ func TestMigrationCurrentSuffixContractsEmitInVersionOrder(t *testing.T) {
 		feedbackTriageMigrationContracts(),
 		mailPolicyMigrationContracts(),
 		mailObservationMigrationContracts(),
+		teamChargesMigrationContracts(),
 		servicesInquiryMigrationContracts(),
 	))
 	linked = slices.DeleteFunc(linked, func(contract snMainnetMigrationContract) bool {

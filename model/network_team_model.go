@@ -720,25 +720,32 @@ func removeNetworkTeamInTx(ctx context.Context, tx server.PgTx, networkId server
 		networkId,
 	))
 	removeDeletedNetworkDomainRowsInTx(ctx, tx, networkId)
-	memberUserIds := []server.Id{}
+	type removedMember struct {
+		memberId server.Id
+		userId   server.Id
+	}
+	members := []*removedMember{}
 	result, err := tx.Query(
 		ctx,
-		`DELETE FROM network_member WHERE network_id = $1 RETURNING user_id`,
+		`DELETE FROM network_member WHERE network_id = $1 RETURNING member_id, user_id`,
 		networkId,
 	)
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
-			var userId server.Id
-			server.Raise(result.Scan(&userId))
-			memberUserIds = append(memberUserIds, userId)
+			member := &removedMember{}
+			server.Raise(result.Scan(&member.memberId, &member.userId))
+			members = append(members, member)
 		}
 	})
 	// in one order, so two deletions lock two members' users in one order
-	slices.SortFunc(memberUserIds, func(a server.Id, b server.Id) int {
-		return a.Cmp(b)
+	slices.SortFunc(members, func(a *removedMember, b *removedMember) int {
+		return a.userId.Cmp(b.userId)
 	})
-	for _, userId := range memberUserIds {
-		keepNetworkOfLeftUserInTx(ctx, tx, userId, server.NowUtc())
+	for _, member := range members {
+		// what its members approved for the team, and let it pay for, ends with it
+		endNetworkMemberApplicationsInTx(ctx, tx, networkId, member.userId, server.NowUtc())
+		endNetworkMemberChargeGrantsInTx(ctx, tx, networkId, member.userId, member.memberId)
+		keepNetworkOfLeftUserInTx(ctx, tx, member.userId, server.NowUtc())
 	}
 	for _, table := range []string{
 		"network_idp",

@@ -77,10 +77,12 @@ package model
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/glog"
@@ -489,7 +491,8 @@ func removeConfigSidecarInTx(ctx context.Context, tx server.PgTx, networkId serv
 // Ends a member the log removed, in tx: every auth key and API key its
 // membership's user made in the network, owed in the name of entryEvent's
 // signer and request (endNetworkMemberAuthKeysInTx, QD-1211;
-// endNetworkMemberApiKeysInTx, QD-1214), §7.10's chain on the member at the
+// endNetworkMemberApiKeysInTx, QD-1214), every application it approved and
+// every charge it accepted for the network, §7.10's chain on the member at the
 // entry's time, and its network_member row where a team has one. Its devices
 // are the entry's revoked sidecars, ended beside it. A membership the server
 // denied before has no row left, its keys having ended with the denial, and a
@@ -525,6 +528,9 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 		if userId != nil {
 			endNetworkMemberAuthKeysInTx(ctx, tx, networkId, *userId, entryEvent, at)
 			endNetworkMemberApiKeysInTx(ctx, tx, networkId, *userId, entryEvent, at)
+			// by this clock and not the entry's, which its signer's device sets: a later approval outlives the end
+			endNetworkMemberApplicationsInTx(ctx, tx, networkId, *userId, server.NowUtc())
+			endNetworkMemberChargeGrantsInTx(ctx, tx, networkId, *userId, memberId)
 		}
 	}
 	if err := ApplyRemovalEffectsInTx(ctx, tx, &Removal{
@@ -556,7 +562,10 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 // whose row a team holds takes the log's role, and one a sign-in through the
 // IdP made pending is pending no longer, since an admin's device let them in
 // (§7.6); a member the server holds no row for, such as a personal network's
-// owner, has nothing to mirror.
+// owner, has nothing to mirror. A role that may approve no application ends
+// those the member approved while it might, as the end of the membership does:
+// an API key is held to the role at each request, an application's access
+// token only to its end. Nothing else writes a role.
 func mirrorConfigMemberRolesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberRoles map[server.Id]bridge.MemberRole) error {
 	if len(memberRoles) == 0 || !server.SidecarMg6Linked() {
 		return nil
@@ -575,18 +584,27 @@ func mirrorConfigMemberRolesInTx(ctx context.Context, tx server.PgTx, networkId 
 			// opens on it
 			continue
 		}
-		if _, err := tx.Exec(
+		var userId server.Id
+		err := tx.QueryRow(
 			ctx,
 			`
 				UPDATE network_member
 				SET role = $3, pending = false
 				WHERE network_id = $1 AND member_id = $2 AND (role <> $3 OR pending)
+				RETURNING user_id
 			`,
 			networkId,
 			memberId,
 			string(role),
-		); err != nil {
+		).Scan(&userId)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
 			return err
+		}
+		if !role.Permits(RolePermissionKeys) {
+			endNetworkMemberApplicationsInTx(ctx, tx, networkId, userId, server.NowUtc())
 		}
 	}
 	return nil

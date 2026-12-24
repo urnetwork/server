@@ -762,12 +762,6 @@ func (self *e2eProcess) startMxedgeRouter(t testing.TB) *e2eHost {
 				return nil, errE2eNoListener
 			}, nil
 		},
-		LookupPtr: func(ctx context.Context, sender netip.Addr) ([]string, error) {
-			return nil, errors.New("no PTR in this harness")
-		},
-		LookupHost: func(ctx context.Context, name string) ([]netip.Addr, error) {
-			return nil, errors.New("no name in this harness")
-		},
 		StatusListener: statusListener,
 		SmtpListener:   self.listen(t),
 	}

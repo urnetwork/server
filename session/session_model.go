@@ -57,6 +57,7 @@ var sessionErrorMessages = map[string]string{
 	"session_retention_limit_reached": "Too many recently signed-out sessions. Try again later.",
 	teamSsoRequiredCode:               "This team signs in only through its IdP.",
 	"network_banned":                  "This account is suspended.",
+	networkDeletedCode:                "This account or team was deleted.",
 }
 
 // The code of a sign-in refused because its team takes its IdP's alone
