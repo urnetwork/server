@@ -57,6 +57,9 @@ func (self *ClientSession) AuthUnlessAnswered(req *http.Request, answer BeforeSt
 		}
 	}()
 	answered, returnErr = self.authenticate(authCtx, req, answer)
+	if returnErr != nil {
+		returnErr = answerDeletedNetwork(authCtx, req, returnErr)
+	}
 	if returnErr == nil && !answered {
 		// a credential adopted as a converted network's first Owner's
 		// membership meets its route's role gate as that member
