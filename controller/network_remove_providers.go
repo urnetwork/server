@@ -166,7 +166,9 @@ func scheduleAccountRemovals(clientSession *session.ClientSession) model.Schedul
 				}
 			}
 		}
-		ScheduleRemoveDeletedNetworkDataInTx(clientSession.Ctx, tx, deletedNetwork, server.NowUtc())
+		now := server.NowUtc()
+		scheduleDeletedNetworkStorageInTx(clientSession.Ctx, tx, deletedNetwork, now)
+		ScheduleRemoveDeletedNetworkDataInTx(clientSession.Ctx, tx, deletedNetwork, now)
 	}
 }
 

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/urnetwork/sidecar"
 )
 
 // What §19.11's gates answer (sidecar_gates.go), against the gate table the
@@ -724,6 +726,32 @@ func TestSidecarConfigFilesAreDark(t *testing.T) {
 			}
 		} else if ok {
 			t.Errorf("%s gives evs %d blocks ahead of the operator", path, blocks)
+		}
+	}
+}
+
+// Each committed sidecar.yml names every authorization feature of this release for each service that reads a network's
+// log. A device turns them on in its network's first configuration, and api refuses that (feature_unsupported) while one
+// is missing: nobody could set up a new network, with nothing but a refused base to tell why.
+func TestSidecarConfigFilesNameTheReleasesFeatures(t *testing.T) {
+	implemented := sidecar.AuthFeaturesImplemented()
+	for _, env := range []string{"main", "local"} {
+		path := "../config/" + env + "/sidecar.yml"
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			t.Skipf("no config checkout beside the server (%s)", path)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		config, err := parseSidecarConfig(data)
+		if err != nil {
+			t.Fatalf("%s: %s", path, err)
+		}
+		for _, service := range sidecarAuthFeatureServices {
+			if lacking := implemented &^ config.ServiceAuthFeatures(service); lacking != 0 {
+				t.Errorf("%s: auth_features doesn't name %s for %s, so api refuses every new network's first configuration", path, lacking, service)
+			}
 		}
 	}
 }

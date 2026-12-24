@@ -1,6 +1,6 @@
 // `sidecarctl compute models mirror|index|serve|status` over server's ComputeModelBlobStore on a local blob store and a
 // fake hub serving sidecar/testdata/compute/models/draft.json's files: the copy, the index pins written into the draft
-// as indexed.json has them, serve taken only under the release key's signed sums listing the manifest, and each file's
+// as indexed.json has them, serve taken only under a release's sums that both keys signed and that list the manifest, and each file's
 // state; the command lines refused, and an env other than WARP_ENV's refused before a store opens.
 
 package main
@@ -9,7 +9,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"crypto/sha256"
+	"crypto/mldsa"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -19,7 +20,7 @@ import (
 	"sync"
 	"testing"
 
-	"golang.org/x/crypto/ssh"
+	"github.com/urnetwork/connect/releasesig"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/handler"
@@ -66,27 +67,39 @@ func computeModelsTestBytes(byteCount int, seed int) []byte {
 	return data
 }
 
-// A test release key, the same every run.
-func computeModelsTestReleaseKey(t *testing.T, label string) ssh.Signer {
+// A test release's two private keys and the public halves the build pins in a world, made for one test.
+type computeModelsTestSigner struct {
+	ed25519Key ed25519.PrivateKey
+	mldsaKey   *mldsa.PrivateKey
+	keys       releasesig.Keys
+}
+
+func newComputeModelsTestSigner(t *testing.T) *computeModelsTestSigner {
 	t.Helper()
-	seed := sha256.Sum256([]byte("urnetwork-server test model release key " + label))
-	signer, err := ssh.NewSignerFromKey(ed25519.NewKeyFromSeed(seed[:]))
+	ed25519Public, ed25519Key, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return signer
+	mldsaKey, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &computeModelsTestSigner{
+		ed25519Key: ed25519Key,
+		mldsaKey:   mldsaKey,
+		keys:       releasesig.Keys{Ed25519: []ed25519.PublicKey{ed25519Public}, MlDsa87: []*mldsa.PublicKey{mldsaKey.PublicKey()}},
+	}
 }
 
 // One test's world: a local blob store standing in for the env's, the fake hub, a draft in a temp directory, the
-// release key the build pins in this world, and the commands over them.
+// release keys the build pins in this world, and the commands over them.
 type computeModelsTestWorld struct {
-	hub         *fakeComputeModelsHub
-	directory   string
-	draftPath   string
-	release     ssh.Signer
-	releaseKeys []ssh.PublicKey
-	opened      int
-	commands    *sidecarctlCommandSet
+	hub       *fakeComputeModelsHub
+	directory string
+	draftPath string
+	release   *computeModelsTestSigner
+	opened    int
+	commands  *sidecarctlCommandSet
 }
 
 // A world with the draft written, its files on the hub, and the commands over server's store.
@@ -96,9 +109,8 @@ func newComputeModelsTestWorld(t *testing.T) *computeModelsTestWorld {
 	world := &computeModelsTestWorld{
 		hub:       &fakeComputeModelsHub{urlBytes: map[string][]byte{}},
 		directory: t.TempDir(),
-		release:   computeModelsTestReleaseKey(t, "release"),
+		release:   newComputeModelsTestSigner(t),
 	}
-	world.releaseKeys = []ssh.PublicKey{world.release.PublicKey()}
 	draft, err := os.ReadFile(filepath.Join(computeModelsVectorDirectory, "draft.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +160,7 @@ func (self *computeModelsTestWorld) settings(t *testing.T) *computeModelsCommand
 	settings.mirror.HubRetryInterval = 0
 	settings.mirror.StagingDirectory = t.TempDir()
 	settings.infer.ModelChunkByteCount = 1024 * 1024
-	settings.releaseKeys = func() []ssh.PublicKey { return self.releaseKeys }
+	settings.releaseKeys = self.release.keys
 	settings.openMirror = func(ctx context.Context, env string, settings *computeModelsCommandSettings) (*model.ComputeModelMirror, error) {
 		self.opened += 1
 		if env != "local" {
@@ -199,7 +211,7 @@ func TestComputeModelsCommandsAreRegistered(t *testing.T) {
 }
 
 // A line no command takes exits 2 with its usage and opens no store: a positional missing or extra, an env that names
-// no directory, an unknown flag, and serve without its sums or their signature.
+// no directory, an unknown flag, and serve without its release.
 func TestComputeModelsCommandsRefuseBadLines(t *testing.T) {
 	world := newComputeModelsTestWorld(t)
 	for _, args := range [][]string{
@@ -210,8 +222,7 @@ func TestComputeModelsCommandsRefuseBadLines(t *testing.T) {
 		{"compute", "models", "index", world.draftPath},
 		{"compute", "models", "status", "local"},
 		{"compute", "models", "serve", "local", world.draftPath},
-		{"compute", "models", "serve", "local", world.draftPath, "--sums=SHA256SUMS"},
-		{"compute", "models", "serve", "local", world.draftPath, "--signature=SHA256SUMS.sig"},
+		{"compute", "models", "serve", "local", world.draftPath, "--release="},
 	} {
 		code, _, stderr := world.run(args...)
 		if code != 2 || !strings.Contains(stderr, "Usage:") {
@@ -367,35 +378,50 @@ func TestSidecarctlComputeModelsWritesIndexPin(t *testing.T) {
 	}
 }
 
-// The sums the release key signs over a manifest's line and others, as ursums writes them.
+// The sums of a release of ur over a manifest's line and others, as ursums writes them.
 func computeModelsTestSums(manifestSha256 string) []byte {
 	return []byte(computeModelsSha256([]byte("ur")) + "  ur-2026.11.26-1-linux-amd64.tar.gz\n" +
 		manifestSha256 + "  infer_manifest.json\n" +
 		computeModelsSha256([]byte("release")) + "  ur-release.json\n")
 }
 
-// Writes the sums and their signature by signer under namespace into the world's directory: their paths.
-func (self *computeModelsTestWorld) writeSums(t *testing.T, sums []byte, signer ssh.Signer, namespace string) (string, string) {
+// Writes the sums and both signatures over them, as factury/release makes them, into a new directory, as ur release
+// fetch does: its --release argument.
+func (self *computeModelsTestSigner) writeRelease(t *testing.T, sums []byte) string {
 	t.Helper()
-	signature, err := sidecar.ComputeSshsigSign(bytes.NewReader(make([]byte, 64)), signer, namespace, sums)
+	directory := t.TempDir()
+	ed25519Signature := ed25519.Sign(self.ed25519Key, sums)
+	mldsaSignature, err := self.mldsaKey.Sign(nil, sums, &mldsa.Options{Context: releasesig.ReleaseContext})
 	if err != nil {
 		t.Fatal(err)
 	}
-	sumsPath := filepath.Join(self.directory, "SHA256SUMS")
-	signaturePath := filepath.Join(self.directory, "SHA256SUMS.sig")
-	if err := os.WriteFile(sumsPath, sums, 0o644); err != nil {
-		t.Fatal(err)
+	for name, data := range map[string][]byte{
+		"SHA256SUMS":     sums,
+		"SHA256SUMS.sig": []byte(base64.StdEncoding.EncodeToString(ed25519Signature) + "\n"),
+		"SHA256SUMS.sigs": releasesig.RenderSigs([]releasesig.SigLine{
+			{
+				Name:      releasesig.Ed25519Name,
+				KeyId:     releasesig.KeyId(releasesig.Ed25519Name, self.ed25519Key.Public().(ed25519.PublicKey)),
+				Signature: ed25519Signature,
+			},
+			{
+				Name:      releasesig.MlDsa87Name,
+				KeyId:     releasesig.KeyId(releasesig.MlDsa87Name, self.mldsaKey.PublicKey().Bytes()),
+				Signature: mldsaSignature,
+			},
+		}),
+	} {
+		if err := os.WriteFile(filepath.Join(directory, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(signaturePath, signature, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return sumsPath, signaturePath
+	return "--release=" + directory
 }
 
-// serve takes a released manifest only once SHA256SUMS, signed by the release key under ur-release, lists the
-// manifest's SHA-256: with no release key pinned, by another key, under another namespace, over sums altered after
-// signing, sums that do not list the manifest, and a signed draft that is no released manifest, nothing is served and
-// no store opens; then the files serve, each checked, and the routes' store reads them served.
+// serve takes a released manifest only once the SHA256SUMS of a release of ur, signed by both release keys, lists the
+// manifest's SHA-256: with a signature file missing, by another pair of keys, over sums altered after signing, sums that
+// do not list the manifest, and a signed draft that is no released manifest, nothing is served and no store opens; then
+// the files serve, each checked, and the routes' store reads them served.
 func TestSidecarctlComputeModelsServeChecksReleaseSums(t *testing.T) {
 	world := newComputeModelsTestWorld(t)
 	draft, err := os.ReadFile(world.draftPath)
@@ -409,50 +435,40 @@ func TestSidecarctlComputeModelsServeChecksReleaseSums(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifestSha256 := computeModelsSha256(released)
-	serve := func(sumsPath string, signaturePath string) (int, string, string) {
-		return world.run("compute", "models", "serve", "local", world.draftPath, "--sums="+sumsPath, "--signature="+signaturePath)
+	serve := func(release string) (int, string, string) {
+		return world.run("compute", "models", "serve", "local", world.draftPath, release)
 	}
 	openedBefore := world.opened
 
-	world.releaseKeys = nil
-	sumsPath, signaturePath := world.writeSums(t, computeModelsTestSums(manifestSha256), world.release, "ur-release")
-	code, _, stderr := serve(sumsPath, signaturePath)
-	if code != 1 || !strings.Contains(stderr, "no release key exists to check") {
-		t.Fatalf("no release key: %d, %s", code, stderr)
+	withoutFile := func(name string) string {
+		release := world.release.writeRelease(t, computeModelsTestSums(manifestSha256))
+		if err := os.Remove(filepath.Join(strings.TrimPrefix(release, "--release="), name)); err != nil {
+			t.Fatal(err)
+		}
+		return release
 	}
-	world.releaseKeys = []ssh.PublicKey{world.release.PublicKey()}
-
-	refusals := map[string]func() (string, string){
-		"another key": func() (string, string) {
-			return world.writeSums(t, computeModelsTestSums(manifestSha256), computeModelsTestReleaseKey(t, "other"), "ur-release")
-		},
-		"another namespace": func() (string, string) {
-			return world.writeSums(t, computeModelsTestSums(manifestSha256), world.release, sidecar.ComputePolicyNamespace)
-		},
-		"sums altered after signing": func() (string, string) {
-			sumsPath, signaturePath := world.writeSums(t, computeModelsTestSums(manifestSha256), world.release, "ur-release")
-			if err := os.WriteFile(sumsPath, computeModelsTestSums(computeModelsSha256([]byte("another manifest"))), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			return sumsPath, signaturePath
-		},
-		"sums not listing the manifest": func() (string, string) {
-			return world.writeSums(t, computeModelsTestSums(computeModelsSha256(draft)), world.release, "ur-release")
-		},
+	altered := world.release.writeRelease(t, computeModelsTestSums(computeModelsSha256([]byte("another manifest"))))
+	if err := os.WriteFile(filepath.Join(strings.TrimPrefix(altered, "--release="), "SHA256SUMS"), computeModelsTestSums(manifestSha256), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	for name, write := range refusals {
-		sumsPath, signaturePath := write()
-		code, _, stderr := serve(sumsPath, signaturePath)
+	for name, release := range map[string]string{
+		"no sums":                       withoutFile("SHA256SUMS"),
+		"no SHA256SUMS.sig":             withoutFile("SHA256SUMS.sig"),
+		"no SHA256SUMS.sigs":            withoutFile("SHA256SUMS.sigs"),
+		"another pair of keys":          newComputeModelsTestSigner(t).writeRelease(t, computeModelsTestSums(manifestSha256)),
+		"sums altered after signing":    altered,
+		"sums not listing the manifest": world.release.writeRelease(t, computeModelsTestSums(computeModelsSha256(draft))),
+	} {
+		code, _, stderr := serve(release)
 		if code != 1 || !strings.Contains(stderr, "nothing was served") {
 			t.Fatalf("%s: %d, %s", name, code, stderr)
 		}
 	}
-	// a draft the release key signed is still no released manifest: its pins are missing
+	// a signed draft is still no released manifest: its pins are missing
 	if err := os.WriteFile(world.draftPath, draft, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	sumsPath, signaturePath = world.writeSums(t, computeModelsTestSums(computeModelsSha256(draft)), world.release, "ur-release")
-	code, _, stderr = serve(sumsPath, signaturePath)
+	code, _, stderr := serve(world.release.writeRelease(t, computeModelsTestSums(computeModelsSha256(draft))))
 	if code != 1 || !strings.Contains(stderr, "is no released manifest") {
 		t.Fatalf("a signed draft: %d, %s", code, stderr)
 	}
@@ -468,8 +484,8 @@ func TestSidecarctlComputeModelsServeChecksReleaseSums(t *testing.T) {
 	if err := os.WriteFile(world.draftPath, released, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	sumsPath, signaturePath = world.writeSums(t, computeModelsTestSums(manifestSha256), world.release, "ur-release")
-	code, stdout, stderr := serve(sumsPath, signaturePath)
+	release := world.release.writeRelease(t, computeModelsTestSums(manifestSha256))
+	code, stdout, stderr := serve(release)
 	if code != 0 || strings.Count(stdout, "served  ") != 2 || !strings.Contains(stdout, "lists "+manifestSha256+" as infer_manifest.json") {
 		t.Fatalf("serve: %d, %s%s", code, stdout, stderr)
 	}
@@ -484,7 +500,7 @@ func TestSidecarctlComputeModelsServeChecksReleaseSums(t *testing.T) {
 			t.Fatalf("the routes' store reads %s as %+v, %v", file.Sha256, record, err)
 		}
 	}
-	code, stdout, stderr = serve(sumsPath, signaturePath)
+	code, stdout, stderr = serve(release)
 	if code != 0 || strings.Count(stdout, "served  ") != 2 {
 		t.Fatalf("serve again: %d, %s%s", code, stdout, stderr)
 	}
@@ -510,8 +526,8 @@ func TestSidecarctlComputeModelsServeChecksEveryStoredChunk(t *testing.T) {
 	if err := server.NewComputeModelBlobStore(nil).PutChunk(context.Background(), fileA, 0, alteredPath); err != nil {
 		t.Fatal(err)
 	}
-	sumsPath, signaturePath := world.writeSums(t, computeModelsTestSums(computeModelsSha256(released)), world.release, "ur-release")
-	code, stdout, stderr := world.run("compute", "models", "serve", "local", world.draftPath, "--sums="+sumsPath, "--signature="+signaturePath)
+	release := world.release.writeRelease(t, computeModelsTestSums(computeModelsSha256(released)))
+	code, stdout, stderr := world.run("compute", "models", "serve", "local", world.draftPath, release)
 	if code != 1 || !strings.Contains(stdout, "failed  "+fileA) || !strings.Contains(stdout, "chunk 0") || strings.Count(stdout, "served  ") != 1 {
 		t.Fatalf("serve over an altered chunk: %d, %s%s", code, stdout, stderr)
 	}
@@ -553,8 +569,8 @@ func TestSidecarctlComputeModelsStatus(t *testing.T) {
 	if !strings.Contains(stdout, "indexed  35aeff7e048974ee23c365c8faf6bcb868ca0529c69309a00f6cde98bfbf89ce  2621440  2efd2b8d5093e0523a4cf45604b02185378275dd76327b75085588cea23176f7  test-mirror-a.litertlm (test-mirror-a)") {
 		t.Fatalf("after index: %s", stdout)
 	}
-	sumsPath, signaturePath := world.writeSums(t, computeModelsTestSums(computeModelsSha256(released)), world.release, "ur-release")
-	world.mustRun(t, "compute", "models", "serve", "local", world.draftPath, "--sums="+sumsPath, "--signature="+signaturePath)
+	release := world.release.writeRelease(t, computeModelsTestSums(computeModelsSha256(released)))
+	world.mustRun(t, "compute", "models", "serve", "local", world.draftPath, release)
 	for sha256Text, state := range world.states(t, world.draftPath) {
 		if state != "served" {
 			t.Fatalf("%s after serve: %s", sha256Text, state)

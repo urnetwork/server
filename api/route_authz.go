@@ -409,9 +409,13 @@ var routeAccessByRoute = map[string]routeAccess{
 	"DELETE /scim/v2/([^/]+)/Groups/([^/]+)":        routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
 	"POST /network/member-invite":                   routeAccessNetwork, // invites a person to a team (§7.5), Owners and Admins by the role gate
 	"POST /network/member-invite-accept":            routeAccessNetwork, // a person joins a team from an invite with its own sign-in (§7.5)
+	"POST /network/member-invite-join":              routeAccessClient,  // the caller's own device's proof of its invite, for its own bound sidecar (§7.5)
+	"GET /network/member-invite-joins":              routeAccessClient,  // the proofs of the devices that ask to join a team, unverified (§7.5), Owners and Admins by the role gate; a device reads those of its own member's invites (the model)
 	"POST /auth/network-switch":                     routeAccessNetwork, // a person's credential for another network it signs in to (§7.5)
 	"GET /account/networks":                         routeAccessNetwork, // the networks a person signs in to, for its switcher (AN-12), its own sign-in only
 	"GET /network/team-settings":                    routeAccessNetwork, // a team's IdP, SCIM, domains and seats (AN-12), Owners and Admins by the role gate
+	"GET /network/team-charges":                     routeAccessNetwork, // whether the team pays at other networks' sites (owner decision 1145), every member
+	"POST /network/team-charges":                    routeAccessNetwork, // and its change, by the roles the model asks
 	"POST /network/team-checkout":                   routeAccessNetwork, // buys a team network its tier (§20.5), the Owner's or a Billing admin's by the role gate
 	"POST /network/idp":                             routeAccessNetwork, // adds a team's OIDC IdP (§7.6), the Owner's by its role gate
 	"GET /auth/sso/callback":                        routeAccessPublic,  // the state names its flow, taken once (§7.6)
@@ -454,9 +458,11 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /internal/gate/usage-batch":               routeAccessPublic,   // a host's internal bearer; the batch's producer is its own (QD-055)
 	"POST /sidecar/push-token":                      routeAccessClient,   // the bearer's own client's wake token (§18.7)
 	"POST /sidecar/wake":                            routeAccessClient,   // another admitted device of the bearer's member, by the controller (§6.16)
+	"GET /sidecar/waiting":                          routeAccessClient,   // the bearer's own member's devices that wait to be let in, by the controller
 	"POST /sidecar/hint":                            routeAccessClient,   // a sidecar's client hints sidecars of its own network, each checked by the controller (§6.8; D-PROTO-24)
 	"POST /sidecar/close":                           routeAccessPublic,   // an ephemeral client's close capability, its own credential (§18.8)
 	"POST /mail/enable":                             routeAccessClient,   // turns mail on for the bearer's network (§15.15)
+	"POST /mail/disable":                            routeAccessNetwork,  // the owner or a Team admin turns the network's mail off (§15.15), a person's act by the model
 	"GET /mail/status":                              routeAccessClient,   // the bearer's network's mail status (§15.15)
 	"POST /mail/direct-mx":                          routeAccessNetwork,  // a Team admin names its direct MX (§15.15), the Admin role by the model
 	"DELETE /mail/direct-mx":                        routeAccessNetwork,  // a Team admin takes its direct MX back (§15.15)
@@ -529,6 +535,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /oauth/consent":                           routeAccessNetwork, // OAuth consent screen data
 	"GET /oauth/charge-grants":                      routeAccessNetwork, // Account › Connected apps: the caller's own edge sign-ins and charge grants
 	"POST /oauth/charge-grant-revoke":               routeAccessNetwork, // stops the caller's own charge grant at the edge, or forgets a site
+	"GET /oauth/applications":                       routeAccessNetwork, // Account › Connected apps: the applications the caller approved, a team's for its Owners and Admins
+	"POST /oauth/application-revoke":                routeAccessNetwork, // ends an application's access to the caller's network
 	"POST /oauth/endpoint-charges-end":              routeAccessNetwork, // a BR5 Off cutover: stops every visitor's charge at one of the network's endpoints (QD-1868)
 
 	// the authorization log for the gate hosts that read it through api (ACL-M4-05): a gate host's internal bearer,
@@ -639,8 +647,8 @@ var lagGuestRoutes = map[string]bool{
 // (/sidecar/*, /network/config/*, /network/enroll, /network/bridge/share/*,
 // /acl/*, POST /approval/cancel, /tls/*, /mail/*, /smtp/*, /socket/*, /dns/*,
 // GET /abuse/status), and TestSidecarTokenRoutes fails a route under those paths
-// that is not here. The route's own class still applies, so /smtp/appeal and
-// /mail/direct-mx stay refused.
+// that is not here. The route's own class still applies, so /smtp/appeal,
+// /mail/disable and /mail/direct-mx stay refused.
 //
 // POST /oauth/token is not here. §7.4 admits a sidecar there for its exchange
 // alone (§7.8), and the exchange takes the client token in its form as the
@@ -675,12 +683,18 @@ var strictExpRoutes = map[string]bool{
 	"POST /sidecar/push-token": true,
 	// §6.16's summons of a silent own app host (PROTO-M8-02)
 	"POST /sidecar/wake": true,
+	// the devices of the bearer's own member that wait to be let in (decision 1232)
+	"GET /sidecar/waiting": true,
 	// §6.8's Local stores: a store holder's content-free evs hints for its sleeping subscribers (D-PROTO-24)
 	"POST /sidecar/hint": true,
 	// §18.8's unload beacon (TEAM-M1-10), Public: a bearer is ignored there
 	"POST /sidecar/close": true,
 	// §7.8's enrollment (TEAM-M1-04), Public: a bearer is ignored there
 	"POST /network/enroll": true,
+	// §7.5's proof of an invited person's first device, for the bearer's own bound sidecar (the model)
+	"POST /network/member-invite-join": true,
+	// and `ur`'s daemon reads the proofs for the invites its member made (the model)
+	"GET /network/member-invite-joins": true,
 	// §8.9's ack (ACL-M2-12)
 	"POST /acl/ack": true,
 	// §8.11's invites (ACL-M6-03)

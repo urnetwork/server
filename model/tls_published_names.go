@@ -282,10 +282,10 @@ type tlsPublishedNameKey struct {
 }
 
 // One network's names at now (the file header): a network with a log, its
-// grants from source; and where community and the network's tier, read at the
-// source of truth, is free, its live tls/ registrations beside them from the
-// live-names source, each name a grant active at now already lists keeping the
-// grant's terms. A network with no log whose tier is paid lists nothing. A
+// grants from source; and where community and the network keeps its own
+// storage, read at the source of truth, its live tls/ registrations beside
+// them from the live-names source, each name a grant active at now already
+// lists keeping the grant's terms. A hosted network with no log lists nothing. A
 // source that fails, or no live-names source where one is needed, fails the
 // network.
 func tlsPublishedNamesOfNetwork(
@@ -305,13 +305,13 @@ func tlsPublishedNamesOfNetwork(
 		}
 		names = append(names, published...)
 	}
-	communityTier := false
+	communityRules := false
 	if community {
 		server.Db(ctx, func(conn server.PgConn) {
-			communityTier = isNetworkCommunityTierWithQuery(ctx, conn, network.networkId)
+			communityRules = isNetworkUnderCommunityRulesWithQuery(ctx, conn, network.networkId)
 		})
 	}
-	if !communityTier && !includeProgramShares {
+	if !communityRules && !includeProgramShares {
 		return names, nil
 	}
 	if liveSourcePointer == nil {
@@ -321,7 +321,7 @@ func tlsPublishedNamesOfNetwork(
 	if err != nil {
 		return nil, err
 	}
-	if !communityTier {
+	if !communityRules {
 		liveNames = programShareLeases(liveNames)
 		if len(liveNames) == 0 {
 			return names, nil

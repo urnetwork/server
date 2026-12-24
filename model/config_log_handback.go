@@ -98,7 +98,7 @@ func claimConfigLogHandback(ctx context.Context, networkId server.Id, id server.
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			claimed, adopted = false, nil
-			if _, tier := loadNetworkTierWithConn(ctx, tx, networkId); tier.tier == NetworkTierFree {
+			if networkKeepsOwnStorageWithQuery(ctx, tx, networkId) {
 				return
 			}
 			var version *int64
@@ -128,7 +128,7 @@ func finishConfigLogHandback(ctx context.Context, networkId server.Id, id server
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			finished = false
-			if _, tier := loadNetworkTierWithConn(ctx, tx, networkId); tier.tier == NetworkTierFree {
+			if networkKeepsOwnStorageWithQuery(ctx, tx, networkId) {
 				return
 			}
 			var exists bool
@@ -143,6 +143,7 @@ func finishConfigLogHandback(ctx context.Context, networkId server.Id, id server
 			server.Raise(err)
 			_, err = AdvanceNetworkAclHeadInTx(ctx, tx, networkId, pin.GetVersion(), pin.GetChain(), hasDocument)
 			server.Raise(err)
+			forgetNetworkLogMovedInTx(ctx, tx, networkId)
 			tag := server.RaisePgResult(tx.Exec(ctx, `
 				UPDATE network_config_handback AS handback SET adopted_version = $4, adopted_chain = $5
 				FROM network_acl_head AS head

@@ -612,17 +612,16 @@ func init() {
 }
 
 // Whether the reaped client's network keeps its log in a local store, read in the reap's transaction with no second
-// connection and no store read: the tier from the source of truth (loadNetworkTierWithConn), free being Community's,
-// and for a paid network whether api holds no head for it. An ephemeral client's enrollment waits for base 1 at api
-// unless the network's log is local (enrollNetworkClientWithSettings), and an adoption writes the head, so a paid
+// connection and no store read: whether the network keeps its own storage (networkKeepsOwnStorageWithQuery), and for a
+// hosted network whether api holds no head for it. An ephemeral client's enrollment waits for base 1 at api
+// unless the network's log is local (enrollNetworkClientWithSettings), and an adoption writes the head, so a hosted
 // network with an ephemeral client and no head is one whose log its upgrade has not yet adopted (NetworkLogLocal's
-// paid case). Without MG2 the free tier alone answers.
+// hosted case). Without MG2 the first alone answers.
 func reapedNetworkLogLocalInTx(ctx context.Context, tx server.PgTx, networkId server.Id) bool {
 	if !GetNetworkLogLocalSettings().CommunityLocal {
 		return false
 	}
-	_, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId)
-	if tierEntitlement.tier == NetworkTierFree {
+	if networkKeepsOwnStorageWithQuery(ctx, tx, networkId) {
 		return true
 	}
 	if !server.SidecarMg2Linked() {

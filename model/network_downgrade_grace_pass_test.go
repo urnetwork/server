@@ -42,13 +42,15 @@ func (self *testingGraceDeps) deps() *DowngradeGraceDeps {
 	}
 }
 
-// Gives the network a hosted log: a network_acl_head row at position 1, below any a test advances it to.
+// Gives the network a hosted log: a network_acl_head row at position 1, below any a test advances it to, which the
+// person moved home.
 func testingGraceHostedLog(t testing.TB, ctx context.Context, networkId server.Id) {
 	t.Helper()
 	chain := sha256.Sum256(append([]byte("hosted log "), networkId.Bytes()...))
 	advanced, err := AdvanceNetworkAclHead(ctx, networkId, 1, chain[:], false)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, advanced, true)
+	testingLogMoved(t, ctx, networkId)
 }
 
 // A Community network that fell from Pro an hour ago and keeps a hosted log and hosted bytes; answers its fall's time.

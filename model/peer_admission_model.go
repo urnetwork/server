@@ -49,8 +49,9 @@ import (
 // Every exemption the gate had stays, in its order, and writes nothing: enforcement dark
 // (pro.yml enforce_concurrent_clients false, with no I/O at all), a client that is not top
 // level, a declared no-egress sidecar (AdmitSidecarClient counts it), a connection that declared
-// provide intent (judged by its provider intent state, ConnectProviderIntent), and an unknown
-// client, for which it fails open. A network without a limit is admitted with nothing counted
+// provide intent (judged by its provider intent state, ConnectProviderIntent), a client of
+// sidecar.yml's urnetwork_edge (edgeNetworkExempt), and an unknown client, for which it fails
+// open. A network without a limit is admitted with nothing counted
 // or written. A network whose peers are off (NetworkPeersEnabled, or the exchange's
 // EnableNetworkPeers) registers none of its clients, so nothing would take a hold over or keep
 // it: the gate only checks there, as it did, and writes nothing.
@@ -223,6 +224,10 @@ func AdmitNetworkPeer(ctx context.Context, clientId server.Id, provideIntent boo
 		admission.Admitted = state == nil || state.Status != ProviderIntentStatusOverLimit
 		return admission
 	}
+	// the platform's own edge clients have no plan to be held to
+	if edgeNetworkExempt(networkId) {
+		return admission
+	}
 	if !peersEnabled {
 		// a network whose peers are off registers only its provider installs and intent
 		// connections (CountProviderIntentConnection), so its count holds providers alone: an
@@ -235,6 +240,24 @@ func AdmitNetworkPeer(ctx context.Context, clientId server.Id, provideIntent boo
 		holdTtl = 0
 	}
 	return admitNetworkPeerInNetwork(ctx, networkId, clientId, holdTtl)
+}
+
+// Whether networkId is the network of the edge blocks' platform clients, which sidecar.yml's
+// urnetwork_edge names. tlsedge, mxedge's router and smtpedge each connect K clients there for
+// every host and deploy slot (MintEdgeClient), so their number follows the deployment and no
+// plan: held to a tier's concurrent_clients, two on Free, a block never has its K and never gets
+// ready. api's internal edge route makes them, for the hosts and up to the K that edge.yml names.
+//
+// A file that names no network exempts none, and neither does a failed first read
+// (server.SidecarConfig.FailedFirstRead), whose process doesn't know which network it is: the
+// limit then applies to the edge network as to any other. That closes nobody for good. A client
+// counted already passes (a reconnect, a resident replacement), a refused one holds its dials for
+// at least 15 minutes (connect/provider_intent.go) and asks again, and the first good read, at
+// most the reread interval after the file is whole, exempts it. A broken push after a good read
+// keeps that read, and its exemption.
+func edgeNetworkExempt(networkId server.Id) bool {
+	edgeNetworkId, ok := server.CurrentSidecarConfig().UrnetworkEdge()
+	return ok && networkId == edgeNetworkId
 }
 
 // The gate's script for a counted top-level client of networkId, holding nothing for a

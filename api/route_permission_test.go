@@ -92,19 +92,20 @@ func TestEachRoleAgainstItsPermissions(t *testing.T) {
 		model.NetworkMemberRoleOwner: {
 			model.RolePermissionOwner, model.RolePermissionMembers, model.RolePermissionAdmin, model.RolePermissionDevices,
 			model.RolePermissionPolicy, model.RolePermissionKeys, model.RolePermissionOwnedTagKeys, model.RolePermissionOwnDevices,
-			model.RolePermissionBilling, model.RolePermissionRead, model.RolePermissionSelf, model.RolePermissionAccount,
+			model.RolePermissionBilling, model.RolePermissionTeamCharges, model.RolePermissionRead, model.RolePermissionSelf,
+			model.RolePermissionAccount,
 		},
 		model.NetworkMemberRoleAdmin: {
 			model.RolePermissionMembers, model.RolePermissionAdmin, model.RolePermissionDevices, model.RolePermissionPolicy,
-			model.RolePermissionKeys, model.RolePermissionOwnedTagKeys, model.RolePermissionOwnDevices, model.RolePermissionRead,
-			model.RolePermissionSelf, model.RolePermissionAccount,
+			model.RolePermissionKeys, model.RolePermissionOwnedTagKeys, model.RolePermissionOwnDevices, model.RolePermissionTeamCharges,
+			model.RolePermissionRead, model.RolePermissionSelf, model.RolePermissionAccount,
 		},
 		model.NetworkMemberRoleNetworkAdmin: {
 			model.RolePermissionPolicy, model.RolePermissionOwnedTagKeys, model.RolePermissionOwnDevices, model.RolePermissionRead,
 			model.RolePermissionSelf, model.RolePermissionAccount,
 		},
 		model.NetworkMemberRoleItAdmin:      {model.RolePermissionDevices, model.RolePermissionOwnDevices, model.RolePermissionRead, model.RolePermissionSelf, model.RolePermissionAccount},
-		model.NetworkMemberRoleBillingAdmin: {model.RolePermissionBilling, model.RolePermissionOwnDevices, model.RolePermissionRead, model.RolePermissionSelf, model.RolePermissionAccount},
+		model.NetworkMemberRoleBillingAdmin: {model.RolePermissionBilling, model.RolePermissionTeamCharges, model.RolePermissionOwnDevices, model.RolePermissionRead, model.RolePermissionSelf, model.RolePermissionAccount},
 		model.NetworkMemberRoleAuditor:      {model.RolePermissionOwnDevices, model.RolePermissionRead, model.RolePermissionSelf, model.RolePermissionAccount},
 		model.NetworkMemberRoleMember:       {model.RolePermissionOwnDevices, model.RolePermissionSelf, model.RolePermissionAccount},
 	}

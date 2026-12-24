@@ -130,16 +130,23 @@ func TestMemberInviteCreateAndAccept(t *testing.T) {
 		// the role comes from the config repo, never the invite (TEAM-M6-03)
 		connect.AssertEqual(t, member.Role, NetworkMemberRoleMember)
 		connect.AssertEqual(t, member.Pending, false)
-		found, _, _, _ = self.inviteRow(t, *created.InviteId)
-		connect.AssertEqual(t, found, false)
+		// spent: it no longer holds the person's email
+		_, email, _, _ = self.inviteRow(t, *created.InviteId)
+		connect.AssertEqual(t, email, "")
+		connect.AssertEqual(t, accepted.AuthKey, "")
 
 		actions := self.eventActions(t)
 		connect.AssertEqual(t, actions[len(actions)-2:], []string{AdminEventActionMemberInviteCreate, AdminEventActionMemberAdd})
 
-		// spent: a second accept finds no invite
+		// the same person again, after an answer they lost: the same membership, and no second event. Nobody else finds it
 		again, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: created.InviteBearer}, invitee)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, again.Error.Message, networkInviteInvalidMessage)
+		connect.AssertEqual(t, again, accepted)
+		connect.AssertEqual(t, self.eventActions(t), actions)
+		_, _, _, stranger := testTeamPersonalNetwork(t, self.ctx, "stranger")
+		other, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: created.InviteBearer}, stranger)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, other.Error.Message, networkInviteInvalidMessage)
 	})
 }
 

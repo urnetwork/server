@@ -35,6 +35,9 @@ func init() {
 	model.SetDowngradeGraceDeleteQueue(queueDowngradeGraceDeleteInTx)
 }
 
+// The due networks whose log did not read, for every run of this process.
+var downgradeGraceUnreadLogs = &sidecarrestore.DowngradeGraceUnreadLogs{}
+
 // One run's deps on host, as the process's config reads, its P0 writes priced at the block size of the engine
 // settings bound to the run, the block's config's (evs_block_config.go).
 func downgradeGraceDeleteDeps(ctx context.Context, host *sidecar.ServiceHost) *sidecarrestore.DowngradeGraceDeleteDeps {
@@ -53,6 +56,7 @@ func downgradeGraceDeleteDeps(ctx context.Context, host *sidecar.ServiceHost) *s
 		Tasks:    host.Tasks,
 		Budget:   host.Budget,
 		Clock:    host.ClockOrReal(),
+		Unread:   downgradeGraceUnreadLogs,
 		Settings: settings,
 		Mode: func() server.SidecarDowngradeGraceMode {
 			return server.CurrentSidecarConfig().DowngradeGraceMode()

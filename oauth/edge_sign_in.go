@@ -158,14 +158,17 @@ func describeEdgeConsent(ctx context.Context, origin *EdgeOrigin, request *Autho
 	if err != nil {
 		return nil, err
 	}
+	// a team that doesn't pay at other networks' sites (owner decision 1145): a site that asks is read as asking
+	// nothing, and one that requires it signs no one in. The page says both, so it is always shown for the second
+	teamChargesOff := endpoint.asksCharge() && !model.NetworkPaysAtSitesOf(ctx, visitor.networkId, origin.NetworkId)
 	// with no charge grant to issue, a site that requires one signs no one in, and one that asks is read as asking
 	// nothing
-	chargeUnavailable := endpoint.asksCharge() && !edgeChargeAvailable(user)
+	chargeUnavailable := endpoint.asksCharge() && !teamChargesOff && !edgeChargeAvailable(user)
 	if chargeUnavailable && endpoint.requiresCharge() {
 		return nil, ErrEdgeAcceptChargeUnavailable
 	}
 	asked := endpoint
-	if chargeUnavailable {
+	if chargeUnavailable || teamChargesOff {
 		asked = endpoint.withoutCharge()
 	}
 	endpointNetworkName := visitor.networkName
@@ -178,10 +181,11 @@ func describeEdgeConsent(ctx context.Context, origin *EdgeOrigin, request *Autho
 		Scopes:                  []string{EdgeScopeOpenid},
 		NetworkName:             visitor.networkName,
 		Issuer:                  Issuer(),
-		ConsentRequired:         edgeConsentRequired(ctx, origin, asked, visitor, prompt),
+		ConsentRequired:         teamChargesOff && endpoint.requiresCharge() || edgeConsentRequired(ctx, origin, asked, visitor, prompt),
 		EdgeAudience:            visitor.audience,
 		VisitorPays:             endpoint.visitorPaysText(),
 		AcceptChargeUnavailable: chargeUnavailable,
+		TeamChargesOff:          teamChargesOff,
 		EndpointName:            origin.Name(),
 		EndpointNetworkName:     endpointNetworkName,
 	}, nil

@@ -165,8 +165,10 @@ func networkPlanStorageLimitByteCount(tier NetworkTier, limits *ProSidecarLimits
 // (§20.7's limit row as entry 23 amends it; DESIGN-SECOND-PASS.md §48.11; network_storage_plan_model.go):
 // with nil hosting the plan's own limit (networkPlanStorageLimitByteCount); else a network whose hosted bytes
 // are on credits answers none, the balance's own bound in place of Team's pool and its 2 TiB refusal, and a
-// Pro network on none answers 0, its plan including no hosted storage, while Community keeps its none. A
-// network_sidecar_limit row for `storage` (hasRow) binds wherever a network may hold hosted bytes, as it did.
+// Pro network on none answers 0, its plan including no hosted storage, while Community keeps its none. A Pro network
+// whose log our servers held already keeps the plan's limit it had, until the person moved it home (owner decision 1188;
+// network_log_hosted.go). A network_sidecar_limit row for `storage` (hasRow) binds wherever a network may hold hosted
+// bytes, as it did.
 func networkStorageLimitByteCount(tier NetworkTier, limits *ProSidecarLimits, team *ProTeamConfig, hosting *networkStorageHosting, hasRow bool) int64 {
 	if hosting == nil {
 		return networkPlanStorageLimitByteCount(tier, limits, team)
@@ -179,6 +181,8 @@ func networkStorageLimitByteCount(tier NetworkTier, limits *ProSidecarLimits, te
 		return limits.Limit(quotaStorageLimitKey)
 	case onCredits:
 		return proSidecarLimitNone
+	case hosting.logStays:
+		return networkPlanStorageLimitByteCount(tier, limits, team)
 	default:
 		return 0
 	}
@@ -337,7 +341,8 @@ func ApplyStoredByteDeltaInTx(ctx context.Context, tx server.PgTx, networkId ser
 // The nightly pass's absolute write (§20.7's count row): the network's stored count is byteCount, and
 // storage_over follows it. server/taskworker/evs_nightly.go's closing job calls it once a night for each
 // network, with the sum of every shard of every metadata cluster (owner decision 198; EVSB-M2-26), so
-// Quota keeps §20.7's five methods.
+// Quota keeps §20.7's five methods. A deleted account has no count: its row went with it, and the sums of a night its
+// repos were still being shredded in do not bring the row back (deleted_network_storage_model.go).
 func SetNetworkStoredByteCount(ctx context.Context, networkId server.Id, storedByteCount int64) (returnErr error) {
 	if !server.SidecarMg2Linked() {
 		return ErrNetworkQuotaStateUnavailable
@@ -351,7 +356,8 @@ func SetNetworkStoredByteCount(ctx context.Context, networkId server.Id, storedB
 			ctx,
 			`
 				INSERT INTO network_quota_state (network_id, stored_byte_count, storage_over)
-				VALUES ($1, $2, $3)
+				SELECT $1::uuid, $2::bigint, $3::boolean
+				WHERE NOT EXISTS (SELECT 1 FROM deleted_network WHERE network_id = $1::uuid)
 				ON CONFLICT (network_id) DO UPDATE
 				SET
 					stored_byte_count = EXCLUDED.stored_byte_count,
@@ -651,7 +657,8 @@ func GetQuotaOverLimit(ctx context.Context) (*sidecar.QuotaOverLimit, error) {
 // enforce_sidecar_limits says, through the grace's partial index, kept only while NetworkTierOf reads the network
 // Community, so paying lifts it within the tier cache, and while its hosted bytes are on no credits (§48.11,
 // Q-TIER-36): a store charged on credits takes no grace, so one the pass has not yet cleared is left out. A lapse's
-// mail room reads the paid limit from the snapshot.
+// mail room reads the paid limit from the snapshot. A network whose hosted log is not moved home is in no grace
+// (network_log_hosted.go), so nothing makes its store read-only.
 func getQuotaOverLimitGraces(ctx context.Context) map[server.Id]*sidecar.QuotaGrace {
 	settings := networkQuotaStateSettings
 	type graceRow struct {
@@ -677,7 +684,7 @@ func getQuotaOverLimitGraces(ctx context.Context) map[server.Id]*sidecar.QuotaGr
 				`
 					SELECT network_id, stored_byte_count, grace_kind, grace_end_time
 					FROM network_quota_state
-					WHERE grace_end_time IS NOT NULL`+cursor+`
+					WHERE grace_end_time IS NOT NULL AND `+networkLogMovedSql(`network_quota_state.network_id`)+cursor+`
 					ORDER BY grace_end_time, network_id
 					LIMIT $1
 				`,

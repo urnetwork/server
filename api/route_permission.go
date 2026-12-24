@@ -72,10 +72,17 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	// its charge grants, which its own account consented to (§7.8)
 	"GET /oauth/charge-grants":        model.RolePermissionAccount,
 	"POST /oauth/charge-grant-revoke": model.RolePermissionAccount,
+	// and the applications it approved, which it ends whatever its role is by
+	// now; the model shows and ends another member's only for a role holding
+	// RolePermissionMembers (oauth/application.go)
+	"GET /oauth/applications":        model.RolePermissionAccount,
+	"POST /oauth/application-revoke": model.RolePermissionAccount,
 	// a BR5 visitors-pay Off cutover's last step, after the publishing device's
 	// approved re-file is current: every role that may enroll its own devices
-	// may end the charges at an endpoint one of them published, which only
-	// moves the endpoint's bytes back to the network's own lease (QD-1868)
+	// may end the charges at an endpoint one of them published (QD-1868). That
+	// moves the visitors' bytes to the network's own balance, so the handler
+	// refuses it while the endpoint still asks visitors to pay
+	// (oauth/charge_grant.go's endpointChargesEndRefusal)
 	"POST /oauth/endpoint-charges-end": model.RolePermissionOwnDevices,
 	// a test environment's drain of the network's balance, the Owner's
 	"POST /test/balance-drain":   model.RolePermissionOwner,
@@ -116,9 +123,16 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"GET /network/members":        model.RolePermissionMembers,
 	"POST /network/member-invite": model.RolePermissionMembers,
 	"POST /network/member-remove": model.RolePermissionMembers,
-	"GET /network/scim-changes":   model.RolePermissionMembers,
+	// who may invite reads who asks to join
+	"GET /network/member-invite-joins": model.RolePermissionMembers,
+	"GET /network/scim-changes":        model.RolePermissionMembers,
 	// how people come into the team: its IdP, SCIM, domains and seats (AN-12)
 	"GET /network/team-settings": model.RolePermissionMembers,
+	// whether the team pays at other networks' sites: every member reads it, and
+	// the model asks RolePermissionTeamCharges of a change, which it refuses with
+	// a code of its own (network_team_charges_model.go)
+	"GET /network/team-charges":  model.RolePermissionSelf,
+	"POST /network/team-charges": model.RolePermissionSelf,
 
 	// the network's own settings
 	"POST /account/change-name":               model.RolePermissionAdmin,
@@ -234,6 +248,8 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /abuse/appeal": model.RolePermissionAdmin,
 	// §14.8's appeal of a mail halt: an Owner or an Admin
 	"POST /smtp/appeal": model.RolePermissionAdmin,
+	// §15.15's mail turned off for the whole network: the owner, or a Team's Owner or Admin
+	"POST /mail/disable": model.RolePermissionAdmin,
 	// §15.15's direct MX of a Team, which its model gives an Owner or an Admin
 	"POST /mail/direct-mx":   model.RolePermissionAdmin,
 	"DELETE /mail/direct-mx": model.RolePermissionAdmin,

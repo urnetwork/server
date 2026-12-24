@@ -377,9 +377,9 @@ func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.Cli
 	}
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
-	// a Community network's log stays with its local store; api adopts it at a paid tier only
-	if model.NetworkTierOfFresh(ctx, networkId) == model.NetworkTierFree {
-		return nil, model.NewConfigLogLocalStoreError("a Community network's log stays with its local store")
+	// a network that keeps its own storage keeps its log there; api adopts a compute plan's or a Team's alone
+	if model.NetworkKeepsOwnStorageFresh(ctx, networkId) {
+		return nil, model.NewConfigLogLocalStoreError("the log of a network that keeps its own storage stays with its local store")
 	}
 	sidecarId := configClientSidecar(clientSession)
 	if sidecarId == (server.Id{}) {

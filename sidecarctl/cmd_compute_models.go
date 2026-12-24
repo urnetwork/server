@@ -15,11 +15,12 @@
 //     (DESIGN §4.10's pipeline signs it after). Every file is indexed before the draft is written, and the draft is
 //     written whole or not at all; a pin it already carries must be the mirror's, so the tooling never moves one, and
 //     a draft that already carries every pin is left byte for byte as it is.
-//   - serve <env> <manifest> --sums=<SHA256SUMS> --signature=<SHA256SUMS.sig> serves the files a released manifest
-//     names once the release's SHA256SUMS, under the release key's signature, lists the manifest's own SHA-256: each
-//     file's stored index is checked against the manifest's pin and every stored chunk against the index before the
-//     file is marked served and the api's routes answer it. This build pins the release key attest_policy_root.go
-//     holds, none until the key ceremony, so until then serve refuses every manifest, which is the fail-closed answer.
+//   - serve <env> <manifest> --release=<dir> serves the files a released manifest names once the SHA256SUMS of a
+//     release of ur, under both release keys' signatures, lists the manifest's own SHA-256: each file's stored index is
+//     checked against the manifest's pin and every stored chunk against the index before the file is marked served and
+//     the api's routes answer it. <dir> is what `ur release fetch <dir>` wrote from
+//     github.com/urnetwork/sidecar/releases, and the keys are the ones ur update asks, connect's
+//     releasesig.ReleaseKeys (owner decision 1149).
 //   - status <env> <manifest> lists each local model file a draft or released manifest names with its state in the
 //     mirror: absent, copied, indexed or served, and the index pin of an indexed or served one.
 //
@@ -46,7 +47,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"golang.org/x/crypto/ssh"
+	"github.com/urnetwork/connect/releasesig"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/model"
@@ -76,8 +77,8 @@ func init() {
 	})
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute models serve",
-		usage:   "<env> <manifest> --sums=<SHA256SUMS> --signature=<SHA256SUMS.sig>",
-		summary: "Serve a released manifest's model files from the api once the release key's signed SHA256SUMS lists the manifest, every stored chunk checked against its pinned index.",
+		usage:   "<env> <manifest> --release=<dir>",
+		summary: "Serve a released manifest's model files from the api once the signed SHA256SUMS of a release of ur, as ur release fetch wrote it to <dir>, lists the manifest, every stored chunk checked against its pinned index.",
 		run:     runComputeModelsServe,
 	})
 	registerSidecarctlCommand(&sidecarctlCommand{
@@ -94,8 +95,8 @@ type computeModelsCommandSettings struct {
 	mirror *model.ComputeModelMirrorSettings
 	// The format's: the chunk size, and the manifest's and the index's bounds.
 	infer *sidecar.InferSettings
-	// The release keys serve checks the sums against: the ones this build pins.
-	releaseKeys func() []ssh.PublicKey
+	// The keys serve checks a release's signatures with: the ones every app of ours is released with.
+	releaseKeys releasesig.Keys
 	// Bounds status's reads, the store's state of each file, so a store that does not answer fails the runbook step
 	// rather than holding it. Non-positive expires at once.
 	statusTimeout time.Duration
@@ -108,7 +109,7 @@ func defaultComputeModelsCommandSettings() *computeModelsCommandSettings {
 	return &computeModelsCommandSettings{
 		mirror:      model.DefaultComputeModelMirrorSettings(),
 		infer:       sidecar.DefaultInferSettings(),
-		releaseKeys: sidecar.ComputeReleaseKeys,
+		releaseKeys: releasesig.ReleaseKeys,
 		// one state object's read a file, well under a second each on a healthy store
 		statusTimeout: time.Minute,
 		openMirror:    openServerComputeModelMirror,
@@ -403,11 +404,31 @@ func writeComputeModelsFileAtomically(path string, data []byte) error {
 	return os.Rename(staged.Name(), path)
 }
 
+// The signed sums ur release fetch wrote into directory, each file refused past the settings' bounds.
+func readComputeModelsRelease(directory string, settings *computeModelsCommandSettings) (*model.ComputeModelReleaseFiles, error) {
+	files := &model.ComputeModelReleaseFiles{}
+	for _, file := range []struct {
+		name         string
+		data         *[]byte
+		maxByteCount int64
+	}{
+		{releasesig.Sha256SumsName, &files.Sums, settings.mirror.ReleaseSumsMaxByteCount},
+		{releasesig.SigName, &files.Signature, settings.mirror.ReleaseSignatureMaxByteCount},
+		{releasesig.SigsName, &files.Signatures, settings.mirror.ReleaseSignatureMaxByteCount},
+	} {
+		data, err := readComputeModelsFile(filepath.Join(directory, file.name), "release's "+file.name, file.maxByteCount)
+		if err != nil {
+			return nil, err
+		}
+		*file.data = data
+	}
+	return files, nil
+}
+
 // Parses serve's command line, checks the release's signed sums list the manifest, and serves its files.
 func runComputeModelsServeWithSettings(args []string, settings *computeModelsCommandSettings, out io.Writer) error {
 	flags := flag.NewFlagSet("compute models serve", flag.ContinueOnError)
-	sumsPath := flags.String("sums", "", "the release's SHA256SUMS")
-	signaturePath := flags.String("signature", "", "the release's SHA256SUMS.sig")
+	releasePath := flags.String("release", "", "the directory ur release fetch wrote the release to")
 	positionals, err := parseSidecarctlArgs(flags, args)
 	if err != nil {
 		return err
@@ -416,25 +437,18 @@ func runComputeModelsServeWithSettings(args []string, settings *computeModelsCom
 	if err != nil {
 		return err
 	}
-	if *sumsPath == "" || *signaturePath == "" {
-		return sidecarctlUsageErrorf("--sums and --signature name the release's signed SHA256SUMS and its signature")
+	if *releasePath == "" {
+		return sidecarctlUsageErrorf("--release names the directory that holds the release's signed SHA256SUMS")
 	}
 	data, err := readComputeModelsFile(path, "manifest", int64(settings.infer.ManifestMaxByteCount))
 	if err != nil {
 		return err
 	}
-	sums, err := readComputeModelsFile(*sumsPath, "SHA256SUMS", settings.mirror.ReleaseSumsMaxByteCount)
+	release, err := readComputeModelsRelease(*releasePath, settings)
 	if err != nil {
-		return err
+		return fmt.Errorf("nothing was served: %w", err)
 	}
-	signature, err := readComputeModelsFile(*signaturePath, "SHA256SUMS.sig", settings.mirror.ReleaseSignatureMaxByteCount)
-	if err != nil {
-		return err
-	}
-	releaseSums, err := model.VerifyComputeModelReleaseSums(sums, signature, settings.releaseKeys(), settings.mirror)
-	if errors.Is(err, sidecar.ErrComputeReleaseKeyAbsent) {
-		return fmt.Errorf("nothing was served: no release key exists to check the release's SHA256SUMS, since this build pins none until the key ceremony (RELEASE-KEY.pub)")
-	}
+	releaseSums, err := model.VerifyComputeModelReleaseSums(release, settings.releaseKeys, settings.mirror)
 	if err != nil {
 		return fmt.Errorf("nothing was served: %w", err)
 	}

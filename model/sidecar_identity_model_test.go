@@ -567,6 +567,50 @@ func TestRestoreRequiredReadsBindingsAndRegistrations(t *testing.T) {
 	})
 }
 
+// A lookup by sidecar_id says that every client bound to the identity is inactive or gone, to a client of the identity's
+// own network alone: one that an active share binds reads the identity without it.
+func TestIdentitySaysItsClientsAreGoneToItsOwnNetworkAlone(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		bridgeShareTestAllowOutbound(t)
+		x := newBridgeShareTestSide(t, ctx)
+		y := newBridgeShareTestSide(t, ctx)
+		bridgeShareTestAccepted(t, ctx, x, y, NetworkBridgeShareAcceptStatusActive)
+		setActive := func(active bool) {
+			t.Helper()
+			server.Tx(ctx, func(tx server.PgTx) {
+				tag := server.RaisePgResult(tx.Exec(
+					ctx,
+					`UPDATE network_client SET active = $2 WHERE client_id = $1`,
+					*x.clientSession.ByJwt.ClientId, active,
+				))
+				if tag.RowsAffected() != 1 {
+					t.Fatalf("the client has %d rows", tag.RowsAffected())
+				}
+			})
+		}
+		gone := func(reader *bridgeShareTestSide) bool {
+			t.Helper()
+			view := GetSidecarIdentity(ctx, reader.networkId, x.sidecarId, 0)
+			if view == nil {
+				t.Fatal("the identity is not readable")
+			}
+			return view.ClientsGone
+		}
+		setActive(true)
+		if gone(x) || gone(y) {
+			t.Fatal("a sidecar with a live client has none")
+		}
+		setActive(false)
+		if !gone(x) {
+			t.Fatal("its own network is not told that its clients are gone")
+		}
+		if gone(y) {
+			t.Fatal("another network is told that its clients are gone")
+		}
+	})
+}
+
 // §5.15's caller rule across §8.11's shares (CORE-M6-04): a network reads
 // another's identities, by sidecar_id and by client, only while a share binds
 // the two, accepted with status active, whichever of them shares. An invite

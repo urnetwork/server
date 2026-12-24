@@ -83,6 +83,9 @@ const (
 	RolePermissionOwnDevices RolePermission = "own_devices"
 	// billing, payouts and wallets
 	RolePermissionBilling RolePermission = "billing"
+	// whether the team pays for its members at other networks' sites: those who manage the team and the one who manages
+	// its billing (owner decision 1145)
+	RolePermissionTeamCharges RolePermission = "team_charges"
 	// reading settings, clients and audit
 	RolePermissionRead RolePermission = "read"
 	// the caller's own credential and account preferences
@@ -101,6 +104,7 @@ var RolePermissions = []RolePermission{
 	RolePermissionOwnedTagKeys,
 	RolePermissionOwnDevices,
 	RolePermissionBilling,
+	RolePermissionTeamCharges,
 	RolePermissionRead,
 	RolePermissionSelf,
 }
@@ -117,6 +121,7 @@ var networkMemberRolePermissions = map[NetworkMemberRole]map[RolePermission]bool
 		RolePermissionOwnedTagKeys: true,
 		RolePermissionOwnDevices:   true,
 		RolePermissionBilling:      true,
+		RolePermissionTeamCharges:  true,
 		RolePermissionRead:         true,
 		RolePermissionSelf:         true,
 		RolePermissionAccount:      true,
@@ -129,6 +134,7 @@ var networkMemberRolePermissions = map[NetworkMemberRole]map[RolePermission]bool
 		RolePermissionKeys:         true,
 		RolePermissionOwnedTagKeys: true,
 		RolePermissionOwnDevices:   true,
+		RolePermissionTeamCharges:  true,
 		RolePermissionRead:         true,
 		RolePermissionSelf:         true,
 		RolePermissionAccount:      true,
@@ -149,11 +155,12 @@ var networkMemberRolePermissions = map[NetworkMemberRole]map[RolePermission]bool
 		RolePermissionAccount:    true,
 	},
 	NetworkMemberRoleBillingAdmin: {
-		RolePermissionBilling:    true,
-		RolePermissionOwnDevices: true,
-		RolePermissionRead:       true,
-		RolePermissionSelf:       true,
-		RolePermissionAccount:    true,
+		RolePermissionBilling:     true,
+		RolePermissionOwnDevices:  true,
+		RolePermissionTeamCharges: true,
+		RolePermissionRead:        true,
+		RolePermissionSelf:        true,
+		RolePermissionAccount:     true,
 	},
 	NetworkMemberRoleAuditor: {
 		RolePermissionOwnDevices: true,

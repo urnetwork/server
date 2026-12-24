@@ -348,6 +348,8 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /oauth/consent":                     {path: "/oauth/consent", body: oauthRequest},
 		"GET /oauth/charge-grants":                {path: "/oauth/charge-grants"},
 		"POST /oauth/charge-grant-revoke":         {path: "/oauth/charge-grant-revoke", body: map[string]any{"grant_id": server.NewId()}},
+		"GET /oauth/applications":                 {path: "/oauth/applications"},
+		"POST /oauth/application-revoke":          {path: "/oauth/application-revoke", body: map[string]any{"client_id": "urn_client_attacker"}},
 		"POST /oauth/endpoint-charges-end":        {path: "/oauth/endpoint-charges-end", body: map[string]any{"host": "example.com", "port": 443}},
 		"POST /auth/network-refresh":              {path: "/auth/network-refresh"},
 		// the consent page's read and answer of a device authorization (§7.8), as POST /oauth/consent and /oauth/authorize
@@ -362,6 +364,7 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"GET /network/scim-changes":          {path: "/network/scim-changes"},
 		"POST /network/member-invite":        {path: "/network/member-invite", body: map[string]any{"email": "attacker@example.com", "role": model.NetworkMemberRoleOwner, "expire_days": 7}},
 		"POST /network/member-invite-accept": {path: "/network/member-invite-accept", body: map[string]any{"invite_bearer": "attacker"}},
+		"GET /network/member-invite-joins":   {path: "/network/member-invite-joins"},
 		"POST /auth/network-switch":          {path: "/auth/network-switch", body: map[string]any{"network_id": self.networkId}},
 		"POST /network/team-create":          {path: "/network/team-create", body: map[string]any{"network_name": "attacker" + self.networkName}},
 		"POST /network/team-delete":          {path: "/network/team-delete", body: map[string]any{"network_id": self.networkId, "network_name": self.networkName, "member_id": server.NewId()}},
@@ -370,6 +373,8 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		// AN-12's reads: the person's networks, a team's IdP, SCIM, domains and seats
 		"GET /account/networks":      {path: "/account/networks"},
 		"GET /network/team-settings": {path: "/network/team-settings"},
+		"GET /network/team-charges":  {path: "/network/team-charges"},
+		"POST /network/team-charges": {path: "/network/team-charges", body: map[string]any{"allowed": false}},
 		// an issue, which would retire the team's SCIM bearer (QD-828)
 		"POST /network/scim-token":    {path: "/network/scim-token", body: map[string]any{}},
 		"POST /network/idp":           {path: "/network/idp", body: map[string]any{"issuer": "https://attacker.example", "client_id": "attacker", "client_auth": "client_secret", "client_secret": "attacker"}},
@@ -395,6 +400,7 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		// the network's direct MX (§15.15) and a recheck of its send halts (§14.8)
 		"POST /mail/direct-mx":            {path: "/mail/direct-mx", body: map[string]any{"receivers": []any{map[string]any{"receiver_sidecar_id": server.NewId(), "address": "192.0.2.1"}}}},
 		"DELETE /mail/direct-mx":          {path: "/mail/direct-mx"},
+		"POST /mail/disable":              {path: "/mail/disable"},
 		"POST /smtp/appeal":               {path: "/smtp/appeal", body: map[string]any{"halt_id": server.NewId()}},
 		"POST /compute/paygo":             {path: "/compute/paygo", body: map[string]any{"on": true}},
 		"GET /auth/email-change":          {path: "/auth/email-change"},

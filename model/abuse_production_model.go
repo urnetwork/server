@@ -24,13 +24,13 @@ package model
 //
 // On Community a production reaches only what URnetwork holds (D-ABUSE-9; storage-community-abuse). Each entry names
 // the networks it reaches (AbuseProductionRow.Networks), and one reading per network at production time decides them,
-// a network being Community, as NetworkLogLocal reads it, while Community's rules hold at api
-// (NetworkLogLocalSettings.CommunityLocal) and its tier, read at the source of truth, is free. Pro and Team read as
-// before:
+// a network being Community here, as NetworkLogLocal reads it, while Community's rules hold at api
+// (NetworkLogLocalSettings.CommunityLocal) and it keeps its own storage, read at the source of truth, as Community does
+// and Pro without a compute plan (§11.13.1; networkKeepsOwnStorageOf). A compute plan's and a Team's read as before:
 //
 //   - the server rows, accounts to sends, on every network;
-//   - the store's rows, the reach graph, evs's and gkm's, only where URnetwork holds the network's store: on Pro and
-//     Team, and on Community while a downgrade's or a lapse's grace keeps hosted copies, its network_acl_head row
+//   - the store's rows, the reach graph, evs's and gkm's, only where URnetwork holds the network's store: on a
+//     compute plan and Team, and on Community while a downgrade's or a lapse's grace keeps hosted copies, its network_acl_head row
 //     standing, or a hold placed during one keeps them past its end, the grace's deletion having copied the head row
 //     into that hold (copyHeldAclHeadBeforeRemovalInTx) while the repos it covers stay at the shred's step 4. A
 //     Community network with neither hosted copy keeps its store on its own devices, so these sections say no store
@@ -280,7 +280,7 @@ func currentAbuseProductionSocketStore() socketsservice.SocketStore {
 
 // What a production finds URnetwork holding of one network, read once at production time (see the file header).
 type abuseProductionReach struct {
-	// Community's rules hold for the network: at api, and on its tier
+	// Community's rules hold for the network: at api, and it keeps its own storage
 	community bool
 	tierKnown bool
 	// URnetwork holds the network's store: its projection, evs's repos or gkm's groups
@@ -289,8 +289,9 @@ type abuseProductionReach struct {
 	storeErr error
 }
 
-// Read the tier and hosted custody in one snapshot. The read refreshes no cache and does not reconcile the zone's
-// mail policy. A paid network keeps Pro or Team's reading while its upgrade's migration adopts the local log.
+// Read where the network's storage is and hosted custody in one snapshot. The read refreshes no cache and does not
+// reconcile the zone's mail policy. A hosted network keeps a compute plan's or Team's reading while its upgrade's
+// migration adopts the local log.
 func readAbuseProductionReach(ctx context.Context, networkId server.Id, now time.Time) *abuseProductionReach {
 	if !GetNetworkLogLocalSettings().CommunityLocal {
 		return &abuseProductionReach{tierKnown: true, storeHeld: true}
@@ -299,8 +300,7 @@ func readAbuseProductionReach(ctx context.Context, networkId server.Id, now time
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			*reach = abuseProductionReach{}
-			_, entitlement := loadNetworkTierWithConn(ctx, tx, networkId)
-			reach.community = entitlement.tier == NetworkTierFree
+			reach.community = networkKeepsOwnStorageWithQuery(ctx, tx, networkId)
 			reach.tierKnown = true
 			if !reach.community {
 				reach.storeHeld = true
@@ -386,14 +386,14 @@ func exportAbuseProductionSection(ctx context.Context, row *AbuseProductionRow, 
 			return unavailable("the network's hosted storage custody could not be verified")
 		}
 		if !reach.storeHeld {
-			return withState(AbuseProductionStateNoStoreHeld, "a Community network outside a downgrade's or a lapse's grace keeps its store on its own devices, so URnetwork holds none of its projection, evs or gkm objects (owner decision 816, D-ABUSE-9)")
+			return withState(AbuseProductionStateNoStoreHeld, "a network that keeps its own storage, as Community does and Pro without a compute plan, holds its store on its own devices outside a downgrade's or a lapse's grace, so URnetwork holds none of its projection, evs or gkm objects (owner decision 816, D-ABUSE-9)")
 		}
 	case AbuseProductionCommunityNetwork:
 		if !reach.tierKnown {
-			return unavailable("the network's tier could not be verified")
+			return unavailable("where the network keeps its storage could not be verified")
 		}
 		if !reach.community {
-			return withState(AbuseProductionStateNotReached, "§21.9 reaches this row for a Community network alone")
+			return withState(AbuseProductionStateNotReached, "§21.9 reaches this row for a network that keeps its own storage alone")
 		}
 	}
 	var records []any

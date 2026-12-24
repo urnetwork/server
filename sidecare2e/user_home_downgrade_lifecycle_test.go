@@ -97,6 +97,8 @@ func runUserHome8ChosenExit(t testing.TB) {
 	stored := reconcileUserHomeDowngradeStoredBytes(ctx, t, world, network.NetworkId)
 	endPro()
 	left := requireUserHomeDowngradeExit(ctx, t, network.NetworkId, model.NetworkTierPro)
+	// the hosted store is closed only for a log its person moved home (owner decision 1188)
+	defer moveUserHomeDowngradeLogHome(ctx, network.NetworkId)()
 	requireUserHomeDowngradeLimits(ctx, t, world, phone, model.NetworkTierFree)
 	applyUserHomeDowngradeQuota(ctx, t, world)
 	storage.requireQuotaRefusal(ctx, t, network.NetworkId, writer, reader, "new-before-move.txt", stored)

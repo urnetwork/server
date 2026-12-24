@@ -151,10 +151,17 @@ type GetSidecarIdentityResult struct {
 	Status            string    `json:"status"`
 	// The client's tag mark from its owner row, for a lookup by client id.
 	Tagged *bool `json:"tagged,omitempty"`
+	// What the device is called, for a lookup by sidecar_id by its own network:
+	// left out for every other reader, and for a device that has no name or was
+	// removed.
+	DeviceName *string `json:"device_name,omitempty"`
 	// The current binding: the newest generation's, or the asked client's.
 	Binding []byte `json:"binding"`
 	// By sidecar_id: a page of bindings, newest first, at most 64.
 	Bindings [][]byte `json:"bindings,omitempty"`
+	// By sidecar_id, to a client of the identity's own network: every client bound to it is inactive or gone. The holder
+	// of a store of the network's own, whose log api doesn't write, ends an ephemeral admission by it (D-TEAM-34).
+	ClientsGone bool `json:"clients_gone,omitempty"`
 }
 
 // GET /sidecar/identity/<sidecar_id> and GET /sidecar/identity?client_id=<id>.
@@ -198,6 +205,7 @@ func GetSidecarIdentity(lookup *GetSidecarIdentityArgs, clientSession *session.C
 		IdentityAlg:       view.IdentityAlg,
 		Status:            view.Status,
 		Tagged:            view.Tagged,
+		DeviceName:        view.DeviceName,
 		Binding:           view.Binding,
 	}
 	if lookup.BrowserAdmission != nil {
@@ -205,6 +213,7 @@ func GetSidecarIdentity(lookup *GetSidecarIdentityArgs, clientSession *session.C
 	}
 	if lookup.SidecarId != nil {
 		result.Bindings = view.Bindings
+		result.ClientsGone = view.ClientsGone
 	}
 	return result, nil
 }

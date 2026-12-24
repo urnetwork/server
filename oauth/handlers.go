@@ -45,13 +45,15 @@ func DefaultOauthHandlerSettings() *OauthHandlerSettings {
 }
 
 // The error codes of an edge login's refusals that the consent page names
-// (owner decisions 811, 812): the visitor is not on an invited endpoint's list,
-// a visitors-pay required endpoint's condition of entry was not accepted, and no
-// charge grant can be issued now.
+// (owner decisions 811, 812, 1145): the visitor is not on an invited endpoint's
+// list, a visitors-pay required endpoint's condition of entry was not accepted,
+// no charge grant can be issued now, and the visitor's team doesn't pay at other
+// networks' sites.
 const (
 	edgeNotInvitedError              = "not_invited"
 	edgeAcceptChargeRequiredError    = "accept_charge_required"
 	edgeAcceptChargeUnavailableError = "accept_charge_unavailable"
+	edgeTeamChargesOffError          = "team_charges_off"
 )
 
 // rfc 6749 section 5.2 error envelope.
@@ -126,6 +128,8 @@ func writeGrantError(w http.ResponseWriter, err error) {
 		writeOauthError(w, http.StatusForbidden, edgeNotInvitedError, "Your account is not invited to this site.")
 	case errors.Is(err, ErrEdgeAcceptChargeRequired):
 		writeOauthError(w, http.StatusForbidden, edgeAcceptChargeRequiredError, "This site asks you to pay for your own data to enter.")
+	case errors.Is(err, ErrEdgeTeamChargesOff):
+		writeOauthError(w, http.StatusForbidden, edgeTeamChargesOffError, "Your team doesn't pay for data on other people's sites.")
 	case errors.Is(err, ErrUnauthorizedUser):
 		// a declared reason tells the user what to do; any other detail is logged
 		description := ErrUnauthorizedUser.Error()
@@ -427,6 +431,14 @@ func UserinfoHandler(w http.ResponseWriter, r *http.Request) {
 		writeOauthError(w, http.StatusUnauthorized, "invalid_token", "The token is invalid or expired.")
 		return
 	}
+	if err := CheckApplicationStands(r.Context(), claims); errors.Is(err, ErrApplicationUnread) {
+		writeOauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Please try again.")
+		return
+	} else if err != nil {
+		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+		writeOauthError(w, http.StatusUnauthorized, "invalid_token", "The application was disconnected.")
+		return
+	}
 	if !HasScope(ParseScope(claims.Scope), ScopeOpenid) {
 		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="openid"`)
 		writeOauthError(w, http.StatusForbidden, "insufficient_scope", "The openid scope is required.")
@@ -481,6 +493,11 @@ type ConsentRequest struct {
 	// as its front sent it, which the page passes through unchanged; read only
 	// for a local network's endpoint, which no grant answers (QD-1712)
 	UrVisitorPays string `json:"ur_visitor_pays,omitempty"`
+	// an edge login's alone (edge_login.go's program shares row): the audience
+	// the authorization request's ur_audience asks, members or accounts, as its
+	// front sent it, which the page passes through unchanged; read only for a
+	// program share host, where it narrows and never widens
+	UrAudience string `json:"ur_audience,omitempty"`
 	// an edge login's alone, on approval: the visitor's answer to "pay for
 	// your own data", true to accept and false to decline, absent to keep
 	// what the visitor's remembered sign-in consented to; refused where the
@@ -526,9 +543,13 @@ type ConsentResult struct {
 	VisitorPays  string `json:"visitor_pays,omitempty"`
 	// visitor_pays is ask and no charge grant can be issued now: the page says
 	// so in place of the checkbox, and the visitor signs in without it
-	AcceptChargeUnavailable bool   `json:"accept_charge_unavailable,omitempty"`
-	EndpointName            string `json:"endpoint_name,omitempty"`
-	EndpointNetworkName     string `json:"endpoint_network_name,omitempty"`
+	AcceptChargeUnavailable bool `json:"accept_charge_unavailable,omitempty"`
+	// the visitor's network is a team that doesn't pay at other networks' sites
+	// (owner decision 1145). Under visitor_pays ask the page says so in place of
+	// the checkbox and the site pays; under required the visitor can't enter
+	TeamChargesOff      bool   `json:"team_charges_off,omitempty"`
+	EndpointName        string `json:"endpoint_name,omitempty"`
+	EndpointNetworkName string `json:"endpoint_network_name,omitempty"`
 }
 
 // Describes an authorization request to the consent page.
@@ -780,6 +801,7 @@ func (self *ConsentRequest) authorizationRequest() *AuthorizationRequest {
 		AuthorizationDetails: self.AuthorizationDetails,
 		UrInvites:            self.UrInvites,
 		UrVisitorPays:        self.UrVisitorPays,
+		UrAudience:           self.UrAudience,
 		AcceptCharge:         self.AcceptCharge,
 	}
 }

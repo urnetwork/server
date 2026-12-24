@@ -75,11 +75,14 @@ func (self *projectionEdgeLoginSource) ResolveOrigin(ctx context.Context, origin
 		host, label = labels[:i], labels[i+1:]
 	}
 	networkId, kind, err := model.ResolveNetworkLabel(ctx, root, label, false)
-	if errors.Is(err, sidecar.ErrNetworkLabelUnknown) || kind == sidecar.NetworkLabelKindRetiringAlias {
+	if errors.Is(err, sidecar.ErrNetworkLabelUnknown) {
 		return server.Id{}, "", true, ErrEdgeOriginRefused
 	}
 	if err != nil {
 		return server.Id{}, "", true, err
+	}
+	if kind == sidecar.NetworkLabelKindRetiringAlias {
+		return networkId, host, true, ErrEdgeOriginRefused
 	}
 	return networkId, host, true, nil
 }

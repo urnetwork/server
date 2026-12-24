@@ -636,6 +636,18 @@ func TestEnableMailWritesTheSystemPublishAndScopeMailAtOnce(t *testing.T) {
 		requireDnsViewAnswer(t, view, healthy, engApex, dns.TypeMX, dns.RcodeSuccess, "10 mx."+engApex)
 		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+engApex, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
 		requireDnsEdgeAddresses(t, view, healthy, "web."+engApex, false)
+
+		// POST /mail/disable's write takes both back at once: the scope refuses mail as the network does, and the system
+		// publish's name is gone
+		if disabled, err := DisableMail(testMailOwnerSession(t, ctx, networkId), root); err != nil || !disabled {
+			t.Fatalf("disable: %t, %v", disabled, err)
+		}
+		view, healthy = testDnsEdgeView(t, ctx, root)
+		requireDnsEdgeAddresses(t, view, healthy, dnsEdgeSystemPublishHost+"."+apex, false)
+		for _, name := range []string{apex, engApex, "web." + engApex} {
+			requireDnsViewAnswer(t, view, healthy, name, dns.TypeMX, dns.RcodeSuccess, "0 .")
+			requireDnsViewAnswer(t, view, healthy, name, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
+		}
 	})
 }
 

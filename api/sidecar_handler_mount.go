@@ -165,14 +165,15 @@ var computeApiNetworkBilling = model.ReadComputeNetworkBilling
 // Whether the session's person has no sign-in to come back with, which no purchase is made for. Tests replace it.
 var computeApiBuyerIsGuest = controller.ComputeBuyerIsGuest
 
-// Whether networkId is Community's as the compute routes and the compute block's broker judge it (D-CACL-9; owner
-// decision 816): only while model's Community switch is on (NetworkLogLocalSettings.CommunityLocal), and then for a
-// network whose tier is free, a downgrade's grace included, so Pro and Team keep their rules. Tests replace it.
+// Whether networkId's callers are Community's as the compute routes and the compute block's broker judge it (D-CACL-9;
+// owner decision 816): only while model's Community switch is on (NetworkLogLocalSettings.CommunityLocal), and then for
+// a network that keeps its own storage, Community's or Pro's without a compute plan (§11.13.1), a downgrade's grace
+// included, so a compute plan and a Team keep their rules. Tests replace it.
 var computeApiNetworkCommunity = func(ctx context.Context, networkId server.Id) bool {
 	if !model.GetNetworkLogLocalSettings().CommunityLocal {
 		return false
 	}
-	return model.ReadNetworkTier(ctx, networkId, nil) == model.NetworkTierFree
+	return model.ReadNetworkKeepsOwnStorage(ctx, networkId, nil)
 }
 
 // A refusal the mount answers before the frame: its status, code and retry.
@@ -302,8 +303,11 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 			// the plans sheet of ur.io reads and asks with the person's own login
 			caller.WebSignedIn = caller.Credential == handler.ComputeApiCredentialNetwork && !clientSession.ApiKeyAuthenticated && clientSession.ByJwt.ApiKeyId == nil && caller.Role != bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED
 		}
-		if path == "/compute/tiers" && caller.Credential != handler.ComputeApiCredentialAgent {
-			caller.Team = computeApiNetworkBilling(clientSession.Ctx, caller.NetworkId).Team
+		if path == "/compute/tiers" {
+			if refusal := self.planCaller(clientSession.Ctx, caller); refusal != nil {
+				self.writeRefusal(w, refusal)
+				return
+			}
 		}
 		if (path == "/compute/checkout" || path == "/compute/paygo") && method == http.MethodPost && caller.MayBuy() {
 			caller.Guest = computeApiBuyerIsGuest(clientSession)
@@ -321,6 +325,21 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 		}
 		self.writeAnswer(w, route.Serve(clientSession.Ctx, caller, r.URL.Query(), body))
 	}
+}
+
+// Sets what the plans sheet names the caller's network by, its billing tier and whether it is a Team, read afresh.
+// Where they cannot be read the sheet is refused, 503 with a retry, rather than show a person a plan they may not have.
+func (self *computeApiMount) planCaller(ctx context.Context, caller *handler.ComputeApiCaller) *computeApiMountRefusal {
+	read := false
+	server.HandleError(func() {
+		billing := computeApiNetworkBilling(ctx, caller.NetworkId)
+		caller.Team, caller.NetworkTier = billing.Team, string(billing.Tier)
+		read = true
+	})
+	if !read {
+		return &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnavailableRetryAfter}
+	}
+	return nil
 }
 
 // The setup POST also requires a network login. An Origin header alone
