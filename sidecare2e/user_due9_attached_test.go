@@ -48,6 +48,7 @@ func withDue9AttachedDesk(t *testing.T, closing *caseClose, run func(testing.TB,
 		if desk.harness, err = desk.core.Harness(); err != nil {
 			t.Fatal(err)
 		}
+		desk.record = prepareUserBotFileRecord(ctx, t, desk.core)
 		desk.harness.SetHost(userBotFileWorkspace(desk.folder))
 		desk.startDaemon(ctx, t, par.cli.executable)
 		claude, closeClaude := par.open(ctx, t, 73, &userPar12Harness{binary: "claude", client: "claude-code", version: "2.1.334", project: "notes"})
@@ -189,6 +190,11 @@ func due9StopsAttached(ctx context.Context, t testing.TB, desk *due6Desk, dana *
 		if held := run.file(t, path); held != content {
 			t.Errorf("the delivery holds %s as %q, not %q", path, held, content)
 		}
+	}
+	record := run.recorded(ctx, t)
+	record.wantBounds(t, "market", due6Bound{Due: 60 * time.Minute, Source: sidecar.HarnessDeadlinePerson}, due6Bound{Due: 60 * time.Minute, Source: sidecar.HarnessDeadlinePerson, Stopped: true})
+	if stages := record.stages(); !slices.Equal(stages, []string{"delivered"}) {
+		t.Errorf("the record holds the results %v", stages)
 	}
 	run.close(t)
 }
