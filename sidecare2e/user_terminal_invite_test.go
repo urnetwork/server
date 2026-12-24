@@ -191,7 +191,7 @@ func (self *userTerminal) awaitApproval(t testing.TB, ctx context.Context) strin
 		listed := self.run(t, ctx, "approve")
 		for _, line := range strings.Split(listed, "\n") {
 			id, rest, _ := strings.Cut(line, "  ")
-			if _, err := sidecar.ParseId(id); err == nil && strings.Contains(rest, "approve") {
+			if _, err := sidecar.ParseId(id); err == nil && strings.HasPrefix(rest, sidecar.SidecarApprovalAdmission+" of sidecar ") {
 				approvalId = id
 				return nil
 			}
@@ -267,6 +267,9 @@ func TestE2eUserTerminalInviteLetsAPersonIn(t *testing.T) {
 			_, shown := owner.enter(t, ctx, []userTerminalAnswer{
 				{prompt: userTerminalConfirm, answer: "y"}, {prompt: userTerminalUnlock, answer: password, optional: true},
 			}, "approve", approvalId)
+			if want := "It is the first device of " + invited.Email + ", whom you invited. Approving also lets them into the network as member."; !strings.Contains(shown, want) {
+				t.Fatalf("ur approve doesn't say whose device it is and as what: %q", shown)
+			}
 			if compared := userTerminalSafetyNumber(t, shown, "every digit matches:\n"); compared != number {
 				t.Fatalf("ur approve shows %s, and the device %s", compared, number)
 			}
