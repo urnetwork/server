@@ -302,7 +302,7 @@ func TestE2eUserTeam3(t *testing.T) {
 			witness := witnesses[qualification.seed%uint64(len(witnesses))]
 			qualification.verifyApproverRestart(ctx, t, world, team, ben, benAdmin, benPhone, observer, enrollAnchor, witness)
 		}
-		if _, err := team.SetAdmins(ctx, ana, nil); err != nil {
+		if _, err := team.ChangeRole(ctx, ana, ben, bridge.MemberRole_MEMBER_ROLE_MEMBER); err != nil {
 			t.Fatalf("remove Ben's Admin role: %v", err)
 		}
 		if err := team.AwaitServerRole(ctx, ben, model.NetworkMemberRoleMember); err != nil {
