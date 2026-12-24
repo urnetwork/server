@@ -443,7 +443,7 @@ func TestE2eUserHome2NothingAdmitted(t *testing.T) {
 		}
 		phone.app = openUserHome2App(ctx, t, world)
 		islands.open(ctx, t)
-		terminal, _, _ = islands.offer(ctx, t)
+		terminal, pairing, _ = islands.offer(ctx, t)
 		terminal.Answer("yes")
 		if words := terminal.Finish(); !strings.Contains(words, "confirmed here; the pairing completes once the other device confirms") {
 			t.Errorf("the laptop's lone yes says %q", words)
@@ -458,10 +458,11 @@ func TestE2eUserHome2NothingAdmitted(t *testing.T) {
 		islands.awaitRow(ctx, t, "the phone's window to pass", func(row *sdk.SidecarPairing) bool {
 			return row == nil || row.State == sidecar.IslandPairingEnded
 		})
-		if ids := islands.candidates(ctx, t); run.Chaos && len(ids) == 0 {
-			t.Log("the laptop's own window passed as well")
-		}
 		islands.apart(ctx, t, "after the window passed")
+		if late := islands.confirm(ctx, t, pairing, true); late.Ok || !strings.HasPrefix(late.Code, "STORAGE_PAIR_") {
+			t.Errorf("a yes on the phone after its window is answered %+v", late)
+		}
+		islands.apart(ctx, t, "after the late yes")
 
 		islands.serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)
