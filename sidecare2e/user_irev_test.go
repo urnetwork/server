@@ -202,6 +202,9 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		world, space := newUserSdkWorld(t, append(setup.world(t), func(settings *WorldSettings) {
 			settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockDns}
+			// a device asks the compute service for its catalog, and for its network's policy before it fetches, and the
+			// world runs no block of it: what it sends there is that service's, not api's
+			settings.T3.Sidecar.ServiceNames = append(settings.T3.Sidecar.ServiceNames, worldBlockComputeLedger)
 			// the calendar moves by hours, so a device needs api's own time for its next proof (QD-757)
 			settings.T3.Sidecar.DateAnswers = true
 			settings.CaseClose = caseCloseRunning.Load()
