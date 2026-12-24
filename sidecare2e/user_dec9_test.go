@@ -137,7 +137,8 @@ func (self *userPlanWorld) publishDisclosure(t testing.TB, ctx context.Context, 
 func teamEnclavesPolicy(t testing.TB, state *sidecar.ConfigState) string {
 	t.Helper()
 	features := sidecar.AuthFeature(0)
-	for _, feature := range []sidecar.AuthFeature{sidecar.AuthFeatureAgentRepos, sidecar.AuthFeatureComputePolicy, sidecar.AuthFeatureListeners} {
+	for _, feature := range []sidecar.AuthFeature{sidecar.AuthFeatureAgentRepos, sidecar.AuthFeatureComputePolicy, sidecar.AuthFeatureListeners,
+		sidecar.AuthFeatureEnclaves} {
 		if state.AuthFeatureOn(feature) {
 			features |= feature
 		}

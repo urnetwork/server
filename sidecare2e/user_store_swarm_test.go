@@ -545,15 +545,13 @@ func (self *userStore5Swarm) logSent(t testing.TB, after string) {
 	t.Logf("STORE-5 after %s the devices have sent %d bytes, the NAS %d of them", after, all, sent[self.world.Nas.Name])
 }
 
-// Says that the case restarts the NAS while every device talks to it. The run that ends gives up the handshakes it had
-// open, the next one may be sent the end of a handshake its last run began, and a device may wait its minute for a run
-// that is gone; the two then agree anew.
+// Says that the case restarts the NAS while every device talks to it. The run that starts
+// may be sent the end of a handshake its last run began, and a device may wait its minute for a run that is gone; the two
+// then agree anew.
 func (self *userStore5Swarm) expectNasRestart(t testing.TB) {
 	t.Helper()
 	nas, deviceCount := self.world.Nas.Binding.ClientId.String(), len(self.agents)+2
 	for _, end := range [][2]string{
-		{"the NAS stops with handshakes still open",
-			`\[tls\]` + nas + ` (server|client) c=(true|false) ` + caseRedisId + ` completeHandshake failed: context canceled$`},
 		{"the NAS that has just started refuses the end of a handshake its last run began",
 			`\[tls\]` + nas + ` (server|client) c=(true|false) ` + caseRedisId + ` completeHandshake failed: local error: tls: bad record MAC$`},
 		{"a device waits its minute for the run of the NAS that ended",

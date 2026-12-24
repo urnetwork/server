@@ -209,7 +209,7 @@ func expectLife4UnansweredSessions(t testing.TB, closing *caseClose, account str
 	gone := "(" + strings.Join(ids, "|") + ")"
 	for _, end := range [][2]string{
 		{"a session with a device of " + account + " was still being opened",
-			`\[tls\]` + caseRedisId + ` client c=false ` + gone + ` completeHandshake failed: (tls handshake timeout after 1m0s|context canceled)$`},
+			`\[tls\]` + caseRedisId + ` client c=false ` + gone + ` completeHandshake failed: tls handshake timeout after 1m0s$`},
 		{"there was still something to send a device of " + account,
 			`\[s\]` + caseRedisId + `->\[\]\.\.\.` + gone + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
 	} {

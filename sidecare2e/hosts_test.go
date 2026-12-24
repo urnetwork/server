@@ -336,6 +336,16 @@ type e2eProcess struct {
 	client *http.Client
 }
 
+// When a case that starts now ends every wait: CaseTimeout from now, or with t's context where that ends sooner, which
+// it does a while before go test ends the binary (e2eTestEnv).
+func (self *e2eHostsSettings) caseDeadline(t testing.TB) time.Time {
+	deadline := time.Now().Add(self.CaseTimeout)
+	if ends, ok := t.Context().Deadline(); ok && ends.Before(deadline) {
+		return ends
+	}
+	return deadline
+}
+
 // The process's state for one test, put back when it ends: sidecar.yml for every block, and mcp's seal key and the
 // issuer its resource metadata names.
 func newE2eProcess(t testing.TB) *e2eProcess {
@@ -345,7 +355,7 @@ func newE2eProcess(t testing.TB) *e2eProcess {
 		settings:      settings,
 		credentials:   newE2eCredentials(t, settings, time.Now()),
 		urnetworkEdge: connect.NewId(),
-		caseDeadline:  time.Now().Add(settings.CaseTimeout),
+		caseDeadline:  settings.caseDeadline(t),
 		client:        &http.Client{Transport: &http.Transport{DisableKeepAlives: true}},
 	}
 	t.Cleanup(server.Testing_PushSidecarConfig(e2eSidecarYaml(self.urnetworkEdge)))

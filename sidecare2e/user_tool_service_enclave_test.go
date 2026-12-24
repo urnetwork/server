@@ -122,7 +122,8 @@ func (self *userToolServices) shareSealed(ctx context.Context, desk *userToolDes
 // Dana's agents' enclave uses the account she connected on her phone. A run
 // there holds her accounts or the agents' container, never both, and the
 // container is handed no token. Stopping the enclave ends what it could open
-// and asks her to replace nothing, where losing a tablet does.
+// and asks her to replace nothing, where losing a tablet does, and so does
+// learning later that the enclave was broken into.
 func TestE2eUserTool4Enclave(t *testing.T) {
 	settings := userTool4Settings("dana-enclave")
 	settings.Case, settings.Close = "TOOL-4", "TOOL-4"
@@ -283,6 +284,23 @@ func TestE2eUserTool4Enclave(t *testing.T) {
 			}
 		}
 
+		// Then she learns that the enclave was broken into while it ran, and says so at her computer. What it could open
+		// is hers to replace now too (ENC-3).
+		openUserEncCommands(t, desk)
+		userEncRevokeCompromised(ctx, t, desk, roomId)
+		for name, core := range map[string]*sidecar.Sidecar{"phone": app.Core(), "desk": desk.core} {
+			awaitPassiveVaultT3(t, ctx, "the "+name+" to list what the broken-into enclave held", func(step context.Context) (bool, error) {
+				replace, err := core.ConnectionReplace()
+				if err != nil {
+					return false, err
+				}
+				offers, err := replace.Offers(step)
+				return slices.ContainsFunc(offers, func(offer *sidecar.ConnectionReplaceOffer) bool {
+					return offer.SidecarId == roomId && offer.RepoId == repoId
+				}), err
+			})
+		}
+
 		// Her computer still uses the connection.
 		const still = "Read the shutter note at the desk."
 		clerk := desk.newAgent(ctx, "clerk", userTool4Tools...)
@@ -299,7 +317,7 @@ func TestE2eUserTool4Enclave(t *testing.T) {
 		closing.plant(map[string]string{
 			"a service's note": "Green for the shutters.", "a note's title": userTool4NoteTitle, "a note's text": userTool4NoteText,
 		})
-		closing.signed("sidecar_revoke by enclave", "sidecar_revoke by "+userToolPhone)
+		closing.signed("sidecar_revoke by enclave", "sidecar_revoke by "+userToolPhone, "sidecar_revoke by "+userToolLaptop)
 		closing.registered(userToolLaptop)
 		closing.connections(app, "google")
 		closing.once("note written", func() []string { return userTool4Written(notes) }, "/v1/notes 1")

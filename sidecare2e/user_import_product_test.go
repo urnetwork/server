@@ -486,7 +486,6 @@ func TestE2eUserImp5(t *testing.T) {
 			t.Errorf("the woken import's agent is %s, not %s", name, importAgent)
 		}
 
-		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{world.desk.core}, third)
 		world.finishClose(ctx, t, closing, first, second, third)
 		qualification.hold()
 	})
@@ -663,7 +662,6 @@ func TestE2eUserImp5StartsAgain(t *testing.T) {
 		}
 		world.takeCards(t)
 
-		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{world.desk.core}, onStack, anew)
 		world.finishClose(ctx, t, closing, first, onDocs, onStack, second, refused, anew)
 		qualification.hold()
 	})

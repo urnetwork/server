@@ -6,6 +6,7 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -26,17 +28,22 @@ import (
 
 // Ben, the Team's other member, whose agent wrote a summary of its own.
 type merge16Mate struct {
+	// Names a Team that has Ben as an Admin. Unset, he is a member of "merge16".
+	adminOf string
+	team    *WorldTeam
+	ben     *WorldTeamMember
+
 	laptop *sidecart3.T3Device
 	repoId sidecar.Id
 	path   string
 }
 
-// Opens the Team with Dana's desk as its Owner's and Ben as a member, and saves the rule that lets a member create an
-// enclave.
+// Opens the Team with Dana's desk as its Owner's and Ben as a member or an Admin, and saves the rule that lets a member
+// create an enclave.
 func (self *merge16Mate) open(ctx context.Context, t testing.TB, world *computeLedgerWorld, configure func(string, *sidecar.SidecarSettings)) (*WorldNetwork, string) {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
-	settings.Name, settings.OwnerDeviceCount, settings.Tags = "merge16", 1, nil
+	settings.Name, settings.OwnerDeviceCount, settings.Tags = cmp.Or(self.adminOf, "merge16"), 1, nil
 	settings.OwnerDeviceSettings = configure
 	settings.SidecarLimits["config_bases_per_min"] = 6000
 	team, err := world.AddTeamNetwork(ctx, settings)
@@ -51,7 +58,20 @@ func (self *merge16Mate) open(ctx context.Context, t testing.TB, world *computeL
 	if _, err := owner.Follower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
 		t.Fatal(err)
 	}
-	_, self.laptop = enrollUserTeam4Member(ctx, t, world.World, team, owner, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+	self.team = team
+	role := bridge.MemberRole_MEMBER_ROLE_MEMBER
+	if self.adminOf != "" {
+		role = bridge.MemberRole_MEMBER_ROLE_ADMIN
+	}
+	self.ben, self.laptop = enrollUserTeam4Member(ctx, t, world.World, team, owner, "ben", role)
+	if self.adminOf != "" {
+		if _, err := team.SetAdmins(ctx, owner, []*WorldTeamMember{self.ben}); err != nil {
+			t.Fatalf("make Ben an Admin: %v", err)
+		}
+		if err := team.AwaitServerRole(ctx, self.ben, model.NetworkMemberRoleAdmin); err != nil {
+			t.Fatal(err)
+		}
+	}
 	world.awaitApiProjection(ctx, owner)
 	return &WorldNetwork{T3Network: team.T3Network, Clients: []*sidecart3.T3Device{owner}}, strings.TrimPrefix(team.Owner.Root, "Bearer ")
 }
@@ -123,9 +143,8 @@ func TestE2eUserMerge16(t *testing.T) {
 		world.requireSignsNothing(ctx, t, guest)
 		world.expectRoomEnds(closing, room)
 		world.openEdge(ctx, t, room)
-		// A Team has a policy document, and under one no device manages an enclave's agents (sshDeviceGrant.authorized), so
-		// these are the enclave's own. One asks who works on what and one reads the files, as a file read in an enclave that
-		// reaches out always leaves its run untrusted.
+		// The case's readers are the enclave's own agents, which no device manages. One asks who works on what and one reads
+		// the files, as a file read in an enclave that reaches out always leaves its run untrusted.
 		agent := func(name, tool string) *attachAgent {
 			t.Helper()
 			return startAttachAgent(ctx, t, guest, room.model.ScriptedModel, sidecar.HarnessProfileEnclave, name, tool)
