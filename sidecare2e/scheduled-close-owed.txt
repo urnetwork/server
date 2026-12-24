@@ -25,7 +25,6 @@ TestE2eUserIrev10
 TestE2eUserIrev10Switches
 TestE2eUserIrev10Template
 TestE2eUserMail4SendAcrossEdgeRestart
-TestE2eUserModel9
 TestE2eUserNet1Names
 TestE2eUserNet2Offices
 TestE2eUserNet3Database
