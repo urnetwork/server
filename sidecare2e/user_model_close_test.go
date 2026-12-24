@@ -153,5 +153,15 @@ func (self *userPlanWorld) finishClose(ctx context.Context, t testing.TB, device
 	for deviceView, parts := range deviceViewParts {
 		self.closing.Screens().Says(deviceView[0], deviceView[1], parts...)
 	}
+	// checkSecrets put the apps' folders in the capture. The epoch file there holds its key's public half on purpose, to
+	// seal new records while the device is locked, and nothing else may.
+	for _, folder := range self.appFolders {
+		for _, device := range self.devices {
+			epochs := fmt.Sprintf("%s net/%s/ingest/spool-epoch/", folder, device.Sidecar().Identity().NetworkId)
+			if err := self.closing.currentCapture().ExpectCredential("spool_public_key", sidecartest.PrivacyClassStore, epochs); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	self.closing.finish(ctx, t)
 }
