@@ -113,15 +113,6 @@ func (self *featLostPhone) awaitLanded(ctx context.Context, t testing.TB, core *
 	})
 }
 
-// States what a phone whose clock goes over a recovery's window says of it, which the shared close would take for a fault.
-func expectFeatWindow(t testing.TB, closing *caseClose) {
-	t.Helper()
-	if err := closing.Surprises().Expect("the new phone waits 72 hours for its recovery, of which no other device confirms its log for more than 24 (§6.4)",
-		sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", 1, 1); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // The names the export's copy may go by once both repos of the name stand.
 func (self *featLostPhone) dated() []string {
 	names := []string{}
@@ -171,7 +162,6 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.OpenApp = openFeatLogClockApp(clock)
 		settings.Configure = append(settings.Configure, closing.join)
-		expectFeatWindow(t, closing)
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()

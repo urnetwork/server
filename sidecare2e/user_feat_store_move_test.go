@@ -1108,6 +1108,8 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Configure = append(settings.Configure, closing.join)
+		// a repo's keys leave its source 15 s after its cut, one repo after the other, and her store holds five
+		settings.TerminalTimeout = 4 * time.Minute
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
