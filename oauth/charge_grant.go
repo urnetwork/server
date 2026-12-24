@@ -25,13 +25,15 @@ package oauth
 //	revoked   POST /oauth/charge-grant-revoke: one grant by its id, or a site by its origin (model.RevokeTlsChargeGrants)
 //	ended     POST /oauth/endpoint-charges-end: the endpoint's own network ends every visitor's grant at one of its
 //	          endpoints, at a BR5 visitors-pay Off cutover (model.EndTlsEndpointChargeGrants; the owner's answer to
-//	          tls-signin-br5-off-cutover-authority, QD-1868)
+//	          tls-signin-br5-off-cutover-authority, QD-1868). It is refused 409 while the endpoint asks visitors to
+//	          pay, so it moves no cost to the network before the change that decides it (endpointChargesEndRefusal)
 //
 // The first two routes answer a person about its own sign-ins alone, under its own network credential: an API key and
 // an unsigned identity present no person, as they mint no edge login (edgeAuthorizingUser). The third answers the
 // network that published the endpoint, under its network credential, never a client's: the publishing device's person
-// calls it once the Off re-file is current, and calling it again is always safe. Nothing here logs a token, a
-// grant, an email, a hash or an address (I-7, I-13).
+// calls it once the Off re-file is current, and calling it again is always safe. api's copy of the network's state can
+// be behind that device's, so the call waits for its caller to repeat it. Nothing here logs a token, a grant, an email,
+// a hash or an address (I-7, I-13).
 
 import (
 	"context"
@@ -431,11 +433,70 @@ type EndEndpointChargesResult struct {
 const (
 	endpointChargesCallerMessage   = "Ending an endpoint's charges takes the network's own credential."
 	endpointChargesEndpointMessage = "The host and port are not an endpoint's."
+	endpointChargesAskedMessage    = "The site still asks visitors to pay. Turn that off first."
+	endpointChargesUnreadMessage   = "The site's settings could not be read. Please try again."
+	endpointChargesLocalMessage    = "Ask an Owner, an Admin or a Billing admin to end these charges."
 )
+
+// Why the caller may not end the charges at its network's endpoint at host on port now, as a status and a message, nil
+// where it may. Every member may call the route, and an end moves the visitors' bytes to the network's own balance, so
+// the endpoint's published terms decide it: 409 while they ask visitors to pay, 503 where they cannot be read. A name
+// that publishes nothing asks nothing. api holds no terms of an endpoint whose log is in a local store
+// (EdgeEndpoint.Local), so there it is a decision of those who set what a team pays, and of a personal network's owner.
+func endpointChargesEndRefusal(clientSession *session.ClientSession, host string, port int) error {
+	ctx := clientSession.Ctx
+	refusal := func(status int, message string) error {
+		return fmt.Errorf("%d %s", status, message)
+	}
+	source := currentEdgeLoginSource()
+	if source == nil {
+		return refusal(http.StatusServiceUnavailable, endpointChargesUnreadMessage)
+	}
+	networkId, publishedHost, under, err := source.ResolveOrigin(ctx, host)
+	if err != nil && !errors.Is(err, ErrEdgeOriginRefused) {
+		glog.Warningf("[oauth]endpoint charges end: the name was not read: %s\n", err)
+		return refusal(http.StatusServiceUnavailable, endpointChargesUnreadMessage)
+	}
+	if !under || networkId != clientSession.ByJwt.NetworkId {
+		// no name of the caller's network now, so nothing there asks a visitor to pay it
+		return nil
+	}
+	endpoint, err := source.EdgeEndpoint(ctx, networkId, publishedHost, port, server.NowUtc())
+	switch {
+	case err != nil:
+		glog.Warningf("[oauth]endpoint charges end: the endpoint was not read: %s\n", err)
+		return refusal(http.StatusServiceUnavailable, endpointChargesUnreadMessage)
+	case endpoint == nil:
+		return nil
+	case endpoint.Local:
+		if !maySetTeamCharges(clientSession) {
+			return refusal(http.StatusForbidden, endpointChargesLocalMessage)
+		}
+		return nil
+	case endpoint.asksCharge():
+		return refusal(http.StatusConflict, endpointChargesAskedMessage)
+	}
+	return nil
+}
+
+// Whether the caller sets what its network pays: a personal network's owner, and in a team a person signed in whose role
+// holds RolePermissionTeamCharges.
+func maySetTeamCharges(clientSession *session.ClientSession) bool {
+	memberId := clientSession.ByJwt.MemberId
+	if memberId == nil {
+		return true
+	}
+	if edgeAuthorizingUser(clientSession) == nil {
+		return false
+	}
+	role, ok := model.MemberRole(clientSession.Ctx, clientSession.ByJwt.NetworkId, *memberId)
+	return ok && role.Permits(model.RolePermissionTeamCharges)
+}
 
 // POST /oauth/endpoint-charges-end (see the file header): every grant at the caller's network's endpoint is revoked,
 // each with its mark set before the answer, and each visitor's remembered sign-in is left as it is. 403 for a client
-// token, 400 for a host or port no origin takes, 503 until every mark is set or without MG5.
+// token, 400 for a host or port no origin takes, 409 while the endpoint asks visitors to pay, 503 where its terms cannot
+// be read, until every mark is set or without MG5.
 func EndEndpointCharges(args *EndEndpointChargesArgs, clientSession *session.ClientSession) (*EndEndpointChargesResult, error) {
 	if clientSession == nil || clientSession.ByJwt == nil || clientSession.ByJwt.ClientId != nil || clientSession.UnsignedIdentity {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, endpointChargesCallerMessage)
@@ -449,6 +510,9 @@ func EndEndpointCharges(args *EndEndpointChargesArgs, clientSession *session.Cli
 	host, port, ok := chargeGrantOriginEndpoint(model.TlsChargeGrantOrigin(args.Host, args.Port))
 	if !ok || host != args.Host || port != args.Port {
 		return nil, fmt.Errorf("%d %s", http.StatusBadRequest, endpointChargesEndpointMessage)
+	}
+	if err := endpointChargesEndRefusal(clientSession, host, port); err != nil {
+		return nil, err
 	}
 	ended, err := model.EndTlsEndpointChargeGrants(clientSession.Ctx, &model.EndTlsEndpointChargeGrantsArgs{
 		EndpointNetworkId: clientSession.ByJwt.NetworkId,
