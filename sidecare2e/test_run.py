@@ -1,5 +1,7 @@
 import json
+import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -309,6 +311,30 @@ class UserQualificationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             run_package(Path(directory), phase, tips)
             self.assertEqual(tips + " 42\n", (Path(directory) / "tips.jsonl").read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(sys.platform == "linux", "only Linux gives a process its descendants' orphans")
+    def test_a_phase_leaves_nothing_running_for_the_next(self):
+        # the runner in a process of its own, since what it adopts and ends is all below it. The phase dies as a test
+        # binary does at its timeout: at once, with a daemon in a session of its own that has a child too
+        daemon = "import subprocess, sys; subprocess.run([sys.executable, '-c', 'import time; time.sleep(600)', 'below'])"
+        dies = ("import os, subprocess, sys; subprocess.Popen([sys.executable, '-c', {!r}, 'daemon'], start_new_session=True); "
+                "os._exit(2)").format(daemon)
+        runner = """
+import json, sys, tempfile
+from pathlib import Path
+from run import adopt_orphans, processes_below, run_package
+import os
+adopt_orphans()
+with tempfile.TemporaryDirectory() as directory:
+    outcomes = [run_package(Path(directory), {"log_prefix": "phase", "package": "p", "required": [], "command": [sys.executable, "-c", code]}, "")
+                for code in (sys.argv[1], "pass")]
+print(json.dumps([[outcome.get("left_running") for outcome in outcomes], processes_below(os.getpid())]))
+"""
+        ended = subprocess.run([sys.executable, "-c", runner, dies], check=True, stdout=subprocess.PIPE, text=True, timeout=60,
+                               cwd=Path(__file__).parent, env={**os.environ, "PYTHONPATH": str(Path(__file__).parent)})
+        (left, after), running = json.loads(ended.stdout)
+        self.assertTrue(left and all(command.endswith((" daemon", " below")) for command in left), left)
+        self.assertEqual((None, {}), (after, running))
 
     def test_an_exact_repeat_is_one_row_and_a_contradiction_is_refused(self):
         users = user_inventory(USER_TESTS)
