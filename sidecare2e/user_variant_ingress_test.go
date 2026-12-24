@@ -529,6 +529,8 @@ func (self *userVariantIngress) proxyFor(t testing.TB, device string) string {
 			return
 		}
 		if offline {
+			// the front never sees this call, so it names no service
+			self.keep(&userVariantCall{Device: device, Method: request.Method, Fault: "offline"})
 			panic(http.ErrAbortHandler)
 		}
 		upstream, err := (&net.Dialer{}).DialContext(request.Context(), "tcp", self.address)

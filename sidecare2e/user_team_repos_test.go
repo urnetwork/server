@@ -152,6 +152,12 @@ func TestE2eUserTeam1TwoDevicesFileAtOnce(t *testing.T) {
 			t.Fatalf("make Ana's team: %v", err)
 		}
 		laptop, desk := team.Owner.Devices()[0], team.Owner.Devices()[1]
+		// a start asks api for the tier; the desk's last came before the laptop admitted it to any network
+		for _, device := range []*sidecart3.T3Device{laptop, desk} {
+			if err := device.Restart(ctx); err != nil {
+				t.Fatalf("start %s in its team: %v", device.Name, err)
+			}
+		}
 		fileUserTeam1ReposAtOnce(ctx, t, world, desk, laptop)
 		if err := team.awaitTeamRepos(ctx, laptop); err != nil {
 			t.Fatal(err)
