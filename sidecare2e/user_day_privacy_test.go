@@ -508,6 +508,10 @@ func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
 			}
 		})
 		t.Logf("the privacy scan found %d raw MX fleet-key matches in %d documented daily Redis rows with bounded expiry", fleetKeyMatches, len(fleetKeyNames))
+		// the plan paid for what the phone's app received, and a balance with pending debits is kept for them
+		if err := worldFlushServiceDebits(ctx); err != nil {
+			t.Fatal(err)
+		}
 		if err := worldNameHostedStore(ctx, network.NetworkId, false); err != nil {
 			t.Fatal(err)
 		}

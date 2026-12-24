@@ -344,8 +344,10 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			world.Ingress.SetOffline(userVariantPhone, false)
 			awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone to go on with storage of its own", func(ctx context.Context) (bool, error) {
 				status := homeStorageStatus(ctx, t, phone)
+				// the going over has ended too, as a join's test waits for its join: until then the app's calls go to the
+				// client of the store that left it
 				return status.Mode == string(sidecar.StorageModeIsland) && status.HolderId != nil &&
-					status.HolderId.String() == phone.Core().Identity().SidecarId.String(), nil
+					status.HolderId.String() == phone.Core().Identity().SidecarId.String() && !phone.Core().StorageJoinRebinding(), nil
 			})
 			world.standAppOn(ctx, t, world.Phone, sidecar.StorageModeIsland)
 			repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo on the phone's own storage", func(callback sdk.SidecarResultCallback) {

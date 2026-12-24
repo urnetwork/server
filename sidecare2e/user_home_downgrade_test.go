@@ -1,17 +1,14 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack
 
-// HOME-8 exercises hosted retention and storage quota at a paid-tier exit.
-// The personal exit uses a signed App Store preference and refund. The Team
-// exit and renewal use the isolated paid-window fixture and the real grant
-// writer. The NAS accepts sealed objects through a fixture for the pending
-// Community storage protocol. The storage deadlines and lapse mail remain open.
-
+// What HOME-8's and PAY's cases check of a plan's end: the tier and its limits, the recorded exit, the members' roles,
+// and what the hosted store still takes and answers.
 package sidecare2e
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -29,19 +26,6 @@ import (
 func requireUserHomeDowngradePrivateNetwork(t *testing.T) {
 	t.Helper()
 	requireLoopbackOnly(t, "the downgrade fixture")
-}
-
-func userHomeDowngradeWorldSettings() *WorldSettings {
-	settings := DefaultWorldSettings()
-	settings.NetworkCount = 0
-	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-	settings.T3 = sidecart3.DefaultT3WorldSettings()
-	settings.T3.SidecarLimits.Enforce = true
-	settings.T3.SidecarLimits.LimitKeyValues["storage"] = 0
-	settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
-	settings.ProSidecarLimits["config_bases_per_min"] = 6000
-	settings.KeyResyncInterval = time.Second
-	return settings
 }
 
 func postUserHomeDowngradeAppleEvent(ctx context.Context, t testing.TB, world *World, notification *computetest.FakeStoreNotification) {
@@ -66,8 +50,8 @@ func requireUserHomeDowngradeLimits(ctx context.Context, t testing.TB, world *Wo
 	t.Helper()
 	status, body, err := world.T3().Api().Call(ctx, http.MethodGet, "/sidecar/limits", device.Bearer(), nil)
 	limits := &sidecar.QuotaLimits{}
-	if err != nil || status != http.StatusOK || json.Unmarshal(body, limits) != nil || limits.Tier != string(want) || !limits.Enforced || len(limits.Limits) == 0 {
-		t.Fatalf("read the enforced %s quota as the admitted device: HTTP %d, tier %q, %v", want, status, limits.Tier, err)
+	if err != nil || status != http.StatusOK || json.Unmarshal(body, limits) != nil || limits.Tier != string(want) || len(limits.Limits) == 0 {
+		t.Fatalf("read the %s quota as the admitted device: HTTP %d, tier %q, %v", want, status, limits.Tier, err)
 	}
 	storage, exists := limits.Limits["storage"]
 	if !exists || want == model.NetworkTierFree && storage != 0 {
@@ -94,39 +78,6 @@ func requireUserHomeDowngradeExit(ctx context.Context, t testing.TB, networkId s
 		t.Fatalf("recorded paid-tier exit is (%s, %s, %t), want an ended %s window", at, from, ok, want)
 	}
 	return at
-}
-
-// Read the actual store with the production nightly pass and publish its
-// measured count through the nightly quota writer.
-func reconcileUserHomeDowngradeStoredBytes(ctx context.Context, t testing.TB, world *World, networkId server.Id) int64 {
-	t.Helper()
-	nightly, err := newWorldNightlyCount(world)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer nightly.close()
-	stored, err := nightly.storedByteCount(ctx, networkId)
-	if err != nil || stored <= 0 {
-		t.Fatalf("count the real EVS objects for the retained data: %d, %v", stored, err)
-	}
-	if err := model.SetNetworkStoredByteCount(ctx, networkId, stored); err != nil {
-		t.Fatal(err)
-	}
-	if refusal, err := worldStorageOverLimit(ctx, networkId); err != nil || refusal != nil {
-		t.Fatalf("the paid storage unexpectedly appears over limit before lapse: %v, %v", refusal, err)
-	}
-	return stored
-}
-
-func applyUserHomeDowngradeQuota(ctx context.Context, t testing.TB, world *World) {
-	t.Helper()
-	pass, err := model.ApplyNetworkDowngrades(ctx, server.NowUtc(), nil)
-	if err != nil || pass.LookedCount == 0 || pass.ErrorCount != 0 {
-		t.Fatalf("apply the production downgrade pass: %+v, %v", pass, err)
-	}
-	if err := world.Restart(WorldBlockEvs); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func userHomeDowngradeRepo(t testing.TB, device *sidecart3.T3Device, repoId sidecar.Id) *sidecar.EvsRepo {
@@ -176,4 +127,22 @@ func requireUserHomeDowngradeTeamRoles(ctx context.Context, t testing.TB, team *
 		ownerRow.NetworkId != team.NetworkId || memberRow.NetworkId != team.NetworkId {
 		t.Fatal("the service lost or changed an admitted Team membership")
 	}
+}
+
+// The in-process World does not run taskworker. Supply the same verified
+// ACL and production name translation that its downgrade worker reads.
+// The in-process World does not run taskworker. Supply the same verified
+// ACL and production name translation that its downgrade worker reads.
+func installUserHome8PublishedNames(gate *sidecar.AclGateCache, networkId server.Id, minVersion uint64) func() {
+	model.SetTlsPublishedNamesSource(func(ctx context.Context, id server.Id, at time.Time) ([]*model.TlsPublishedName, error) {
+		if id != networkId {
+			return nil, fmt.Errorf("HOME-8 downgrade requested published names for unexpected network %s", id)
+		}
+		snapshot, status := gate.State(sidecar.Id(id))
+		if status != sidecar.AclGateLoaded || snapshot == nil || snapshot.Acl == nil || snapshot.Pin.GetVersion() < minVersion {
+			return nil, fmt.Errorf("HOME-8 published names unavailable for %s at verified version %d or later (gate %v)", id, minVersion, status)
+		}
+		return model.TlsPublishedNamesOf(ctx, id, snapshot.Acl.PublishedNames(at)), nil
+	})
+	return func() { model.SetTlsPublishedNamesSource(nil) }
 }

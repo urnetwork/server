@@ -58,6 +58,10 @@ var userImportFeatured = []string{computetest.FakePackStack, computetest.FakePac
 // the desktop app and at her terminal, each skill's page as its release pinned it, and what an import can reach, which
 // she reads once.
 func TestE2eImp1Featured(t *testing.T) {
+	// the devices trust the public net by the system roots, which a process reads once
+	if !inComputeTlsChild(t) {
+		return
+	}
 	const hour = 120_000_000
 	settings := &userImportWorldSettings{Name: "dana-featured", Packs: userImportFeatured, HourNanoUsd: hour,
 		Featured: []string{computetest.FakePackInfra, computetest.FakePackStack, computetest.FakePackDocs}}
@@ -607,6 +611,10 @@ func sameUserImportReview(a *sidecar.ProgramPackReview, b *sidecar.ProgramPackRe
 // has now, and shows nothing where the bytes there aren't the ones Dana reviewed; a file that holds more than the
 // reference, or a reference no review makes, is refused before anything is fetched.
 func TestE2eImp3Reference(t *testing.T) {
+	// the devices trust the public net by the system roots, which a process reads once
+	if !inComputeTlsChild(t) {
+		return
+	}
 	runUserImportWorld(t, &userImportWorldSettings{Name: "sam-shared", Packs: []string{computetest.FakePackSetup}}, func(ctx context.Context, t testing.TB, world *userImportWorld) {
 		const mismatch = "The files at this commit don't match what was shared."
 		pack := world.packs[computetest.FakePackSetup]

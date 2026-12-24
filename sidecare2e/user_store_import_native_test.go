@@ -5,6 +5,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -632,6 +633,20 @@ func (self *userStore3Memory) check(t testing.TB, what string, mostByteCount int
 	t.Helper()
 	lived, _ := self.lived(t)
 	resident := self.residentPeak(t)
+	if len(lived) == 0 {
+		// A daemon that needed less than its heap's goal collected nothing meanwhile. Go collects by itself two minutes
+		// after the last collection, and that one says what the daemon still keeps.
+		ctx, cancel := context.WithTimeout(t.Context(), 150*time.Second)
+		defer cancel()
+		if err := s5Wait(ctx, func() error {
+			if lived, _ = self.lived(t); len(lived) == 0 {
+				return errors.New("no collection yet")
+			}
+			return nil
+		}); err != nil {
+			t.Logf("STORE-3 wait for the %s's daemon to collect its memory: %v", self.native.Name, err)
+		}
+	}
 	if len(lived) == 0 {
 		t.Errorf("the %s's daemon collected no memory while %s, so nothing says what it kept", self.native.Name, what)
 		return

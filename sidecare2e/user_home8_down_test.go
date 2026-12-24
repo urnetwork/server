@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -298,7 +299,7 @@ func (self *userHome8Journey) requireAtHome(ctx context.Context, network *userHo
 
 // HOME-8 after a funded Team window: acme's 41 GB stay in the hosted store on the Team's credits once its Team ended
 // and it is a Community network. No free window starts, no warning goes out, every hour is charged and 30 days of them
-// stay set aside, and Ben, a Member, still reads the shared files.
+// stay set aside, and Ben, a Member, still reads the shared files. A renewal brings the Team's limits back.
 func TestE2eUserHome8TeamOnCredits(t *testing.T) {
 	requireUserSdkFixture(t)
 	requireUserTierStorageCli(t)
@@ -341,9 +342,11 @@ func TestE2eUserHome8TeamOnCredits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := team.Grant(ctx, team.Owner.Devices()[0], repoId, ben.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_READER); err != nil {
-			t.Fatal(err)
+		grant, err := team.Grant(ctx, team.Owner.Devices()[0], repoId, ben.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_READER)
+		if err != nil || grant == nil {
+			t.Fatalf("grant Ben the shared repo: %v", err)
 		}
+		teamLimits := requireUserHomeDowngradeLimits(ctx, t, world.World, ben.Devices()[0], model.NetworkTierTeam)
 		awaitWorldRepoKeys(t, ctx, world.World, team.WorldNetwork, repoId)
 		if _, err := worldKeysAwaitGeneration(ctx, ben.Devices()[0], repoId, 1, defaultWorldKeysSettings()); err != nil {
 			t.Fatalf("Ben's device receives the shared repo's key: %v", err)
@@ -417,6 +420,24 @@ func TestE2eUserHome8TeamOnCredits(t *testing.T) {
 		}
 		closing.Screens().Showed("ben", "note.txt", noteText)
 		closing.Screens().Says("ben", "note.txt", noteText)
+		requireUserHomeDowngradeReadScope(ctx, t, ben.Devices()[0], world.T3().Api().ServiceOrigin("evs"), repoId)
+		requireUserHomeDowngradeTeamRoles(ctx, t, team, ben, ben.Devices()[0], grant)
+
+		// Ana renews the Team: its limits are back, everyone keeps the signed role, and the shared repo goes on
+		if err := worldGrantTeamTier(ctx, networkId, teamSettings.GrantPeriod); err != nil {
+			t.Fatal(err)
+		}
+		requireUserHomeDowngradeTier(ctx, t, networkId, model.NetworkTierTeam)
+		if _, _, active := model.NetworkDowngradeTime(ctx, networkId); active {
+			t.Fatal("the renewed Team still counts as fallen")
+		}
+		if renewed := requireUserHomeDowngradeLimits(ctx, t, world.World, ben.Devices()[0], model.NetworkTierTeam); !maps.Equal(renewed.Limits, teamLimits.Limits) {
+			t.Fatalf("the renewed Team's limits are %v, want %v", renewed.Limits, teamLimits.Limits)
+		}
+		requireUserHomeDowngradeTeamRoles(ctx, t, team, ben, ben.Devices()[0], grant)
+		const renewal = "acme writes on after its Team's renewal."
+		grown := requireUserHomeDowngradeWrite(ctx, t, userHomeDowngradeRepo(t, ana.laptop, repoId), "renewal.txt", renewal)
+		requireUserHomeDowngradeRead(ctx, t, reader, "renewal.txt", renewal, grown, ana.laptop.Sidecar().Identity().SidecarId)
 		closing.finish(ctx, t)
 		run.Complete()
 	})
@@ -489,7 +510,8 @@ func TestE2eUserHome8Suspended(t *testing.T) {
 		if shown.State != sidecar.ComputeAccountStateSuspended {
 			t.Fatalf("with nothing left to spend the app shows %+v", shown)
 		}
-		if !warning.MoveToIslands || warning.DaysLeft != 30 {
+		// no service sells this network credits, and the move is offered all the same
+		if shown.SalesOpen || !warning.MoveToIslands || warning.DaysLeft != 30 {
 			t.Fatalf("the app does not offer the move to local storage: %+v (credits on sale %t)", warning, shown.SalesOpen)
 		}
 		closing.Screens().Showed("phone", "storage", fmt.Sprintf("%d days left, move to local storage %t", warning.DaysLeft, warning.MoveToIslands))

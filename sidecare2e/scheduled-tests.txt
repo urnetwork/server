@@ -467,6 +467,8 @@ user stack island sidecare2e TestE2eUserHome5MailWaitsWhileFull tags=sidecar_nat
 user stack hosted sidecare2e TestE2eUserHome5HostedMailQuotaCustody
 user stack store-to-hosted sidecare2e TestE2eUserHome7 tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7Move tags=sidecar_native_s5
+user stack store-to-hosted sidecare2e TestE2eUserHome7ReserveFails tags=sidecar_native_s5
+user stack store-to-hosted sidecare2e TestE2eUserHome7TeamMovesUp tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7HeldStoreMovesUp tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7MovesDownAndUpAgain tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7IslandsFollowTheNasUp tags=sidecar_native_s5
@@ -477,7 +479,6 @@ user stack hosted-to-store sidecare2e TestE2eUserHome8MoveDown tags=sidecar_nati
 user stack hosted-to-store sidecare2e TestE2eUserHome8ProMovesHome tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8MovesHomePastAnErasure tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8TeamOnCredits tags=sidecar_native_s5
-user stack hosted-to-store sidecare2e TestE2eUserHome8TeamRenewed
 user stack hosted-to-store sidecare2e TestE2eUserHome8Suspended tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb4
 user stack store sidecare2e TestE2eUserWeb4 tags=sidecar_native_s5

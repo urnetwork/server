@@ -111,7 +111,6 @@ func TestE2eUserRec1Quits(t *testing.T) {
 			})
 			desk.awaitPhoneRun(ctx, t, sessionId, userRecPhoneHolds([]string{asked}, nil))
 		}
-		run.AddFaults(3)
 
 		lines := desk.export(ctx, t, laptop)
 		requireUserRec1Chain(t, desk, lines)
