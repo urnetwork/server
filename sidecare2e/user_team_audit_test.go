@@ -227,7 +227,7 @@ func runUserTeam8HostedAudit(t *testing.T, recoverHosted bool, qualification *us
 			})
 		}
 		if qualification != nil {
-			qualification.checkpoint(t, world)
+			qualification.checkpoint(t, world, WorldBlockEvs)
 			checkpoint.verify(ctx, t)
 		}
 		checkTeamAuditChainRejections(t, team.NetworkId, audit.Events)
