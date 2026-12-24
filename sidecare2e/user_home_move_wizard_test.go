@@ -727,9 +727,14 @@ func TestE2eUserHome4RoomRunsOut(t *testing.T) {
 		}
 		walk.unfinished(ctx, t, "with the NAS full")
 		if run.Chaos {
-			// it waits over a restart of either
+			// it waits over a restart of either, and the app opened again shows the same question before he answers it
 			reopenHome4Phone(ctx, t, world)
 			run.AddFaults(1)
+			walk.settles(ctx, t, "the full NAS's question in the app opened again", sidecar.SidecarMigrationClashed)
+			if clash := walk.clash(journal.repoId); !noRoom(clash) {
+				walk.log(t)
+				t.Fatalf("the app opened again shows the journal's clash as %+v", clash)
+			}
 		}
 		// asked to try again with no room made, it says so again
 		if answer := walk.resolve(ctx, t, journal.repoId, sidecar.SidecarMigrationRetry); !answer.Ok {
