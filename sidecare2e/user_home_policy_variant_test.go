@@ -362,6 +362,8 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 		bearer := "Bearer " + api.ClientToken(tablet.app.Core().Identity().ClientId)
 		requireUserLife4Identity(ctx, t, api, tabletId, bearer, true)
 		tabletEvs := tablet.app.Core().CurrentStore().Evs()
+		// the NAS was answering the tablet's reads, for which no contract is signed any more
+		expectLife4UnansweredSessions(t, closing, "Sam's removed tablet", tablet.app.Core().Identity().ClientId)
 		removeUserHomeDevice(ctx, t, sam.app, tabletId)
 		requireUserLife4Identity(ctx, t, api, tabletId, bearer, false)
 		requireUserHome10Cut(t, "the removed tablet's stream to the NAS", tabletWorkshop)
