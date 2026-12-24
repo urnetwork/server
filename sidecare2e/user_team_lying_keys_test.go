@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -40,8 +41,11 @@ type userTeam5Lies struct {
 	withheldGroupId sidecar.Id
 	// serves the second device's ReaderKey wherever the first's is read
 	replay map[sidecar.Id]sidecar.Id
-	// tells these devices their claim of a generation stands, and passes it to nobody
-	split []sidecar.Id
+	// tells these devices their claim of a generation of splitGroupId stands, passes it to nobody, and shows them no
+	// generation of the group from splitGeneration on, whoever else has made one meanwhile
+	split           []sidecar.Id
+	splitGroupId    sidecar.Id
+	splitGeneration uint64
 }
 
 // A key service that answers through gkm's recorder and lies as told. Safe for concurrent use.
@@ -109,7 +113,23 @@ func (self *userTeam5LyingKeys) ServeHTTP(w http.ResponseWriter, r *http.Request
 		// the recorder and the holders still see the ask; the asker sees no delivery
 		self.gkmConcurrencyOrigin.ServeHTTP(httptest.NewRecorder(), r)
 		answer(&protocol.GkmWrapsReply{}, func() { self.withheld += 1 })
-	case request.kind == gkmConcurrencyRequestClaim && slices.Contains(lies.split, request.sidecarId):
+	case request.kind == gkmConcurrencyRequestGenerations && request.groupId == lies.splitGroupId && slices.Contains(lies.split, request.sidecarId):
+		served, reply := httptest.NewRecorder(), &protocol.GkmGenerationsReply{}
+		self.gkmConcurrencyOrigin.ServeHTTP(served, r)
+		err := proto.Unmarshal(served.Body.Bytes(), reply)
+		if served.Code != http.StatusOK || err != nil {
+			// what the service refuses, or answers with no list, it answers this device too
+			maps.Copy(w.Header(), served.Header())
+			w.WriteHeader(served.Code)
+			w.Write(served.Body.Bytes())
+			return
+		}
+		reply.Generations = slices.DeleteFunc(reply.Generations, func(generation *bridge.Signed) bool {
+			rotate := &protocol.GenRotate{}
+			return proto.Unmarshal(generation.GetBody(), rotate) == nil && lies.splitGeneration <= rotate.GetGeneration()
+		})
+		answer(reply, func() {})
+	case request.kind == gkmConcurrencyRequestClaim && request.groupId == lies.splitGroupId && slices.Contains(lies.split, request.sidecarId):
 		rotate, _, err := readGkmConcurrencyRotate(request.body)
 		self.liesLock.Lock()
 		if err != nil {
@@ -372,11 +392,13 @@ func TestE2eUserTeam5LyingKeyServer(t *testing.T) {
 			return pin
 		}
 		alarms := watchUserTeam5Alarms(t, ben.Sidecar(), repoId)
+		// Ana's device is asked too, and may be first, as when it still has the ledger to look after once the file service
+		// is back: Ben is shown nothing of hers
+		liar.tell(userTeam5Lies{split: []sidecar.Id{benId}, splitGroupId: groupId, splitGeneration: covering.Generation() + 1})
 		left := remove()
 		if _, err := ben.Follower().Client().WaitFor(ctx, left.GetVersion()); err != nil {
 			t.Fatal(err)
 		}
-		liar.tell(userTeam5Lies{split: []sidecar.Id{benId}})
 		benKey, err := ben.Gkm.EnsureWritable(ctx, repoId)
 		if err != nil || benKey.Generation() != covering.Generation()+1 {
 			t.Fatalf("Ben's device did not take the generation it was told stands: %v", err)
