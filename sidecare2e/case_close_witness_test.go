@@ -26,12 +26,43 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecart3"
 )
 
-// One hosted network of several devices, and the ledger that lists what it drew.
+// One network a transfer ledger lists. The close rules from what the case says of it (caseClose.expect) whether its
+// devices compare heads over a relay. Of one whose ledger a case states by itself the close asks where it keeps its log
+// once the case is done: a hosted network's devices compare, a Community one's island is its own affair.
 type caseWitnessed struct {
 	ledger  *sidecartest.CaseLedger
-	network *caseNetwork
+	network *sidecart3.T3Network
+	// whether the case's words settle it, and how
+	ruled    bool
+	compares bool
+	// how many devices and members it removed
+	revocationCount int
+}
+
+// Rules whether a relay may have carried the comparisons of the network's devices, on the ledger that lists it. A
+// network named more than once, for each store its devices keep, compares where any of them does.
+func (self *caseClose) witnesses(ledger *sidecartest.CaseLedger, network *sidecart3.T3Network, compares bool, revocationCount int) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for _, each := range self.witnessed {
+		if each.ledger == ledger && each.network == network {
+			each.ruled = true
+			each.compares = each.compares || compares
+			each.revocationCount += revocationCount
+		}
+	}
+}
+
+// Whether a relay may have carried what the network's devices compare.
+func (self *caseWitnessed) relays(ctx context.Context) (bool, error) {
+	if self.ruled {
+		return self.compares, nil
+	}
+	head, err := model.GetNetworkAclHead(ctx, self.network.NetworkId)
+	return head != nil, err
 }
 
 // Two clients of a network, the lower id first.
@@ -59,7 +90,8 @@ func (self *caseNetwork) revocationCount() int {
 // States what a relay may have carried between the devices of each hosted network of which the case said nothing itself,
 // once the case has done all it does, and has it read by the pair as the world closes. A case that leaves money out has
 // no ledger to state it on.
-func (self *caseClose) stateWitnessed() {
+func (self *caseClose) stateWitnessed(ctx context.Context, t testing.TB) {
+	t.Helper()
 	if self.LeftOut(sidecartest.CaseCheckMoney) {
 		return
 	}
@@ -69,19 +101,25 @@ func (self *caseClose) stateWitnessed() {
 		return slices.Clone(self.witnessed)
 	}()
 	for _, each := range witnessed {
-		network := each.network.network
+		network := each.network
 		cause := sidecar.QuotaMeterRelay + " " + network.Name
 		if each.ledger.Says(cause) {
 			continue
 		}
-		mostByteCounts := self.settings.witnessMost(self.clientStarts(network.NetworkId), each.network.revocationCount())
+		relays, err := each.relays(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mostByteCounts := self.settings.witnessMost(self.clientStarts(network.NetworkId), each.revocationCount)
+		if !relays || len(mostByteCounts) == 0 {
+			continue
+		}
 		most := int64(0)
 		for _, mostByteCount := range mostByteCounts {
 			most += mostByteCount
 		}
 		each.ledger.DrawsAtMost(cause, network.Name, most)
 		var reading *sidecartest.CaseReading
-		var err error
 		func() {
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()

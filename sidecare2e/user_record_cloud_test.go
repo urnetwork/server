@@ -692,7 +692,9 @@ func TestE2eUserRec7(t *testing.T) {
 		// the VM took its configuration from the commit and sealed none of it, which its run says
 		done := world.AwaitWindow(ctx, t, first.window, true)
 		disturbed()
-		// its sidecar says goodbye, so the service ends its client at once and not with its lease (DESIGN 18.8)
+		// its sidecar says goodbye, so the service ends its client at once and not with its lease (DESIGN 18.8), and what
+		// another device still had for it, as its answer to the VM's last comparison, gets no contract
+		expectUserNetUnsent(t, world.Closing, first.Name, first.userVariantNative)
 		if !first.EndSpawned(ctx, t) {
 			t.Errorf("%s ran no sidecar of its own", first.Name)
 		}
