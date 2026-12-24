@@ -291,6 +291,12 @@ func (self *home4Walk) requireNoQuestion(t testing.TB, review *sdk.SidecarMigrat
 // The phone's app is killed and opened again, and stands on the store its NAS holds.
 func reopenHome4Phone(ctx context.Context, t testing.TB, world *userVariantWorld) {
 	t.Helper()
+	reopenHomePhone(ctx, t, world, sidecar.StorageModeNetwork)
+}
+
+// Kills the phone's app and opens it again, until it stands with its storage as mode says.
+func reopenHomePhone(ctx context.Context, t testing.TB, world *userVariantWorld, mode sidecar.StorageMode) {
+	t.Helper()
 	phone := world.Phone
 	if err := phone.app.CloseAndWait(ctx); err != nil {
 		t.Fatalf("close the app: %v", err)
@@ -299,8 +305,8 @@ func reopenHome4Phone(ctx context.Context, t testing.TB, world *userVariantWorld
 	s12SdkResult(ctx, t, "unlock the app", func(callback sdk.SidecarResultCallback) { phone.app.Unlock("", callback) })
 	awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
 	core := phone.app.Core()
-	awaitPassiveVaultT3(t, ctx, "the phone's app to read its storage as the network's", func(context.Context) (bool, error) {
-		return core.StorageMode() == sidecar.StorageModeNetwork, nil
+	awaitPassiveVaultT3(t, ctx, "the phone's app to read its storage as "+string(mode), func(context.Context) (bool, error) {
+		return core.StorageMode() == mode, nil
 	})
 	awaitPassiveVaultT3(t, ctx, "the phone's app to stand again", func(ctx context.Context) (bool, error) {
 		follower := core.ConfigFollower()
@@ -385,6 +391,10 @@ func TestE2eUserHome4(t *testing.T) {
 		world.DesignateNas(ctx, t)
 		world.JoinNative(ctx, t, world.Laptop)
 		joinHome3Phone(ctx, t, world)
+		if err := closing.Surprises().Expect("the NAS or the laptop opens a session with the phone as its app is killed", sidecartest.CaseSurpriseError,
+			`\[tls\]`+caseRedisId+` client c=false `+world.Phone.app.Core().Identity().ClientId.String()+caseHandshakeUnanswered, 0, 4); err != nil {
+			t.Fatal(err)
+		}
 		world.Laptop.AwaitConfig(ctx, t, world.NameDevice(ctx, t, world.Nas.Binding.SidecarId, "nas"))
 		storeNotes, storeNotesFiles := makeHome4Repo(ctx, t, world, run, privacy, notes, "notes on the nas", 2, 0)
 		storePhotos, storePhotosFiles := makeHome4Repo(ctx, t, world, run, privacy, photos, "photos on the nas", 1, 0)
