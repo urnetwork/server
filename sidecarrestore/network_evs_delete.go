@@ -177,9 +177,10 @@ func MoveGoneNetworkRepoToShredding(ctx context.Context, move *RepoShredMove, re
 		if read.Movable() {
 			return shreddingUnsigned(read, model.DeletedNetworkDeletionId(networkId), at)
 		}
-		if read.Object == nil || read.Left != "" {
+		if read.Object == nil {
 			return nil, nil
 		}
+		// not held to read.Left, which names every open state: the step takes those, and refuses another network's repo
 		next, err := sidecar.EvsRepoShreddingOfGoneNetwork(read.Object, sidecar.Id(networkId), at)
 		if errors.Is(err, sidecar.ErrEvsRepoTransition) {
 			// shredding or gone already, or a state this build cannot end: the caller judges what stands

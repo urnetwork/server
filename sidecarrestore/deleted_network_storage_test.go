@@ -16,6 +16,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -729,9 +730,17 @@ func TestDeletedNetworkStorageKeepsAMissingLogVisible(t *testing.T) {
 		runAt := account.delete()
 		prefix := sidecar.ConfigEntryKeyPrefix(sidecar.Id(account.networkId))
 		entries := map[string][]byte{}
-		for key, body := range self.host.Blobs.Dump() {
+		for key := range self.host.Blobs.Dump() {
 			if _, rest, _ := strings.Cut(key, "/"); strings.HasPrefix(rest, prefix) {
-				entries[rest] = body
+				// Dump answers an object's key and metadata before its body
+				object, err := self.first.Get(self.ctx, rest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				entries[rest], err = io.ReadAll(object.Body)
+				if err := errors.Join(err, object.Body.Close()); err != nil {
+					t.Fatal(err)
+				}
 				if err := self.first.Delete(self.ctx, rest); err != nil {
 					t.Fatal(err)
 				}
