@@ -27,6 +27,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -608,6 +609,38 @@ func (self *userEncWorld) requireBadEvidenceRefused(ctx context.Context, t testi
 	}
 	nonce = fresh()
 	refuse("the development provider's machine under production's policy", read(production, nonce, answer(honest, nonce)))
+
+	// The policy stands only as long as its freshness ticket. A device that got no newer one no longer knows which
+	// machines are honest, and takes none.
+	clock := sidecartest.NewFakeClock(time.Now())
+	late, err := self.enclaves.policy.NewDevice(&computetest.FakePolicyDeviceArgs{Release: self.enclaves.signed, Clock: clock,
+		Sources: []sidecar.ComputePolicySource{self.enclaves.tickets}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := late.Fetcher.Fetch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// one policy answers both checks, as on a device
+	if attest, err = measured.evidence.Verifier(late.Gate.PolicyCurrent, nil); err != nil {
+		t.Fatal(err)
+	}
+	lapsing, err := sidecar.NewEnclaveVerifier(&sidecar.EnclaveVerifierArgs{Attest: attest, Policy: late.Gate.PolicyCurrent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce = fresh()
+	if err := read(lapsing, nonce, answer(honest, nonce)); err != nil {
+		t.Errorf("a device with a fresh ticket refuses the honest machine: %v", err)
+	}
+	clock.Advance(15 * 24 * time.Hour)
+	nonce = fresh()
+	lapsed := read(lapsing, nonce, answer(honest, nonce))
+	if !errors.Is(lapsed, sidecar.ErrComputePolicyNotCurrent) {
+		t.Errorf("a device whose ticket lapsed answers %v", lapsed)
+	}
+	refuse("an honest machine once the policy's ticket lapsed", lapsed)
+
 	// a guest answers a nonce once
 	nonce = fresh()
 	if err := read(verifier, nonce, answer(honest, nonce)); err != nil {

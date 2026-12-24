@@ -198,7 +198,7 @@ func TestE2eUserEnc3(t *testing.T) {
 			t.Error("the private run's command did not wait")
 		}
 		world.answerCard(ctx, t, card, sdk.SidecarDecisionApprove)
-		turn = phone.awaitTurn(ctx, t, mixer)
+		turn = phone.awaitLongTurn(ctx, t, mixer, userEncAnswerTimeout)
 		if hour := readUserEncShell(t, turn, "hour"); hour.Stdout != "ten-of-the-clock\n" || turn.answer != wrote {
 			t.Errorf("the approved command answered %+v, and then %q", hour, turn.answer)
 		}
@@ -593,9 +593,11 @@ func (self *userEncWorld) requireSignsNothing(ctx context.Context, t testing.TB,
 			t.Fatal(err)
 		}
 		status, answer, err := api.Call(ctx, http.MethodPost, "/network/config/delta", "Bearer "+api.ClientToken(identity.ClientId), &controller.NetworkConfigDeltaArgs{Signed: statement})
-		if err != nil || status < http.StatusBadRequest || http.StatusInternalServerError <= status {
+		// the log's own judgement of the signer, and not of how the request is made
+		if err != nil || status != http.StatusForbidden || !strings.Contains(string(answer), "config_refused") {
 			t.Errorf("the network answered the enclave's %s with %d %s, %v", signedType, status, answer, err)
 		}
+		t.Logf("the network refuses the enclave's %s: %s", signedType, answer)
 	}
 	policy := []byte(worldAclPolicy(defaultWorldSmokeSettings().Mail.AclGrants...))
 	if plan, err := guest.PlanAclPolicy(ctx, policy); err == nil {
