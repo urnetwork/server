@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,6 +19,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stripe/stripe-go/v85"
 
 	"github.com/urnetwork/server"
 )
@@ -40,6 +43,12 @@ type stripeTrialRuleFake struct {
 	// what the cards were charged, in the currency's smallest unit
 	charged []int64
 	voided  []string
+	// Checkout's pages by idempotency key: the first answer, replayed
+	pages map[string]map[string]any
+	// each page Stripe made (not a replay), as its sorted form
+	pageForms []string
+	// how many pages to come are made without the server hearing of it
+	pageAnswersLost int
 }
 
 // The card of the payment method has this fingerprint at Stripe: one card, however
@@ -71,6 +80,20 @@ func (self *stripeCardCheckFake) conflictPlans(count int) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.trialRule.planConflicts = count
+}
+
+// The next count pages are made, and the answer is lost on its way.
+func (self *stripeCardCheckFake) losePageAnswers(count int) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.trialRule.pageAnswersLost = count
+}
+
+// The pages made.
+func (self *stripeCardCheckFake) payPages() (forms []string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.trialRule.pageForms)
 }
 
 // The plans made, what the cards were charged, and the invoices voided.
@@ -191,6 +214,28 @@ func (self *stripeCardCheckFake) serveTrialRule(w http.ResponseWriter, r *http.R
 		}
 		return answer(map[string]any{"object": "search_result", "data": data, "has_more": false, "next_page": nil, "url": "/v1/subscriptions/search"})
 
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/checkout/sessions":
+		key := r.Header.Get("Idempotency-Key")
+		page, ok := self.trialRule.pages[key]
+		if ok {
+			w.Header().Set("Idempotent-Replayed", "true")
+		} else {
+			var problem string
+			if page, problem = self.makePage(r.PostForm); problem != "" {
+				return refuse(http.StatusBadRequest, problem)
+			}
+			if self.trialRule.pages == nil {
+				self.trialRule.pages = map[string]map[string]any{}
+			}
+			// the first answer, whatever becomes of the page
+			self.trialRule.pages[key] = maps.Clone(page)
+		}
+		if 0 < self.trialRule.pageAnswersLost {
+			self.trialRule.pageAnswersLost -= 1
+			return refuse(http.StatusInternalServerError, "synthetic failure")
+		}
+		return answer(page)
+
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/subscriptions":
 		if 0 < self.trialRule.planConflicts {
 			self.trialRule.planConflicts -= 1
@@ -260,32 +305,105 @@ func (self *stripeCardCheckFake) makePlan(form url.Values) (plan map[string]any,
 	if item == nil {
 		return nil, "no such price"
 	}
-	formText := []string{}
+	self.trialRule.planForms = append(self.trialRule.planForms, stripeTrialRuleFakeForm(form))
+	name := fmt.Sprintf("plan%d", len(self.trialRule.planForms))
+	intentStatus := "succeeded"
+	switch self.trialRule.planPayments[paymentMethodId] {
+	case "":
+		if self.paymentMethods[paymentMethodId]["type"] != "card" && form.Get("off_session") != "true" {
+			// what Stripe's sandbox did with a saved Klarna (2026-12-24)
+			intentStatus = "requires_confirmation"
+		}
+	case "confirm":
+		intentStatus = "requires_action"
+	default:
+		intentStatus = "requires_payment_method"
+	}
+	self.addPlan(name, customerId, paymentMethodId, stripeTrialRuleFakeMetadata(form, "metadata["), item, form.Get("discounts[0][coupon]") != "", intentStatus)
+	return self.subscriptionObject(self.subscriptions["sub_"+name], nil), ""
+}
+
+// The request's form, sorted.
+func stripeTrialRuleFakeForm(form url.Values) string {
+	parts := []string{}
+	for key, values := range form {
+		parts = append(parts, fmt.Sprintf("%s=%s", key, strings.Join(values, ",")))
+	}
+	slices.Sort(parts)
+	return strings.Join(parts, "&")
+}
+
+func stripeTrialRuleFakeMetadata(form url.Values, prefix string) map[string]any {
 	metadata := map[string]any{}
 	for key, values := range form {
-		formText = append(formText, fmt.Sprintf("%s=%s", key, strings.Join(values, ",")))
-		if name, ok := strings.CutPrefix(key, "metadata["); ok {
+		if name, ok := strings.CutPrefix(key, prefix); ok {
 			metadata[strings.TrimSuffix(name, "]")] = values[0]
 		}
 	}
-	slices.Sort(formText)
-	self.trialRule.planForms = append(self.trialRule.planForms, strings.Join(formText, "&"))
-	count := len(self.trialRule.planForms)
-	planId, invoiceId := fmt.Sprintf("sub_plan%d", count), fmt.Sprintf("in_plan%d", count)
+	return metadata
+}
 
+// Checkout's page for a plan that is paid at once, or why Stripe refuses it. stateLock
+// must be held.
+func (self *stripeCardCheckFake) makePage(form url.Values) (page map[string]any, problem string) {
+	for key := range form {
+		if !stripeTestParamKnown(reflect.TypeOf(&stripe.CheckoutSessionParams{}), key) {
+			return nil, "unknown parameter " + key
+		}
+	}
+	if form.Get("mode") != "subscription" || form.Get("success_url") == "" || form.Get("subscription_data[trial_period_days]") != "" {
+		return nil, "this Stripe makes only the page of a plan that is paid at once"
+	}
+	if self.itemOfPrice(form.Get("line_items[0][price]")) == nil {
+		return nil, "no such price"
+	}
+	self.trialRule.pageForms = append(self.trialRule.pageForms, stripeTrialRuleFakeForm(form))
+	id := fmt.Sprintf("cs_page%d", len(self.trialRule.pageForms))
+	page = map[string]any{
+		"id":                  id,
+		"object":              "checkout.session",
+		"mode":                "subscription",
+		"status":              "open",
+		"payment_status":      "unpaid",
+		"client_reference_id": form.Get("client_reference_id"),
+		"customer":            form.Get("customer"),
+		"metadata":            stripeTrialRuleFakeMetadata(form, "metadata["),
+		"created":             server.NowUtc().Unix(),
+		"url":                 "https://checkout.stripe.com/c/pay/" + id,
+	}
+	self.sessions[id] = page
+	return page, ""
+}
+
+// What the customer did on the page numbered count, from 1: the payment's intentStatus.
+// Only "succeeded" finishes the page; with any other the customer is still on it.
+func (self *stripeCardCheckFake) payOnPage(count int, paymentMethodId string, intentStatus string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	form, _ := url.ParseQuery(self.trialRule.pageForms[count-1])
+	name := fmt.Sprintf("page%d", count)
+	customerId := form.Get("customer")
+	self.addPlan(name, customerId, paymentMethodId, stripeTrialRuleFakeMetadata(form, "subscription_data[metadata]["), self.itemOfPrice(form.Get("line_items[0][price]")), form.Get("discounts[0][coupon]") != "", intentStatus)
+	page := self.sessions["cs_"+name]
+	page["subscription"], page["invoice"] = "sub_"+name, "in_"+name
+	if intentStatus == "succeeded" {
+		page["status"], page["payment_status"] = "complete", "paid"
+	}
+}
+
+// The subscription sub_<name> and its first invoice in_<name>, whose payment is
+// intentStatus. stateLock must be held.
+func (self *stripeCardCheckFake) addPlan(name string, customerId string, paymentMethodId string, metadata map[string]any, item map[string]any, discounted bool, intentStatus string) {
+	planId, invoiceId := "sub_"+name, "in_"+name
 	price, _ := item["price"].(map[string]any)
 	amount, _ := price["unit_amount"].(int64)
-	if form.Get("discounts[0][coupon]") != "" {
+	if discounted {
 		amount = amount * 3 / 4
 	}
-	status, invoiceStatus, intentStatus, paid := "active", "paid", "succeeded", amount
-	switch self.trialRule.planPayments[paymentMethodId] {
-	case "":
+	status, invoiceStatus, paid := "incomplete", "open", int64(0)
+	if intentStatus == "succeeded" {
+		status, invoiceStatus, paid = "active", "paid", amount
 		self.trialRule.charged = append(self.trialRule.charged, amount)
-	case "confirm":
-		status, invoiceStatus, intentStatus, paid = "incomplete", "open", "requires_action", 0
-	default:
-		status, invoiceStatus, intentStatus, paid = "incomplete", "open", "requires_payment_method", 0
 	}
 	now := server.NowUtc()
 	self.invoices[invoiceId] = map[string]any{
@@ -327,7 +445,6 @@ func (self *stripeCardCheckFake) makePlan(form url.Values) (plan map[string]any,
 		"trial_end":              nil,
 		"items":                  map[string]any{"object": "list", "data": []any{item}},
 	}
-	return self.subscriptionObject(self.subscriptions[planId], nil), ""
 }
 
 // The customer confirmed the plan's first payment at the bank.

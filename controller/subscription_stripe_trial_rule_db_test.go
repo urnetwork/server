@@ -145,6 +145,90 @@ func TestStripeTrialReportCreditsAPlanWhoseAnswerWasLost(t *testing.T) {
 	})
 }
 
+// A trial with Klarna, from the refusal to the plan paid on Stripe's page. The first
+// page ends with a payment that was never confirmed. What Stripe says late about that
+// plan gives nothing, and the second page's payment is credited once, by whichever
+// comes first: Stripe's event, the customer's next yes or the app's report.
+func TestStripeTrialPayPageCreditsThePaidPlanOnce(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
+		fake := newStripeCardCheckFake(t)
+		installStripeTrialRuleRedis(t)
+		installStripeTrialPayPageUrls(t)
+		network := newStripeCardCheckDbNetwork(t, ctx, "trialrulepage")
+		addStripeTrialRuleSheet(fake, network, "rulepage", "")
+		fake.addPaymentMethod("pm_rulepage", network.customerId, "klarna")
+		report := func() *VerifyStorePurchaseResult {
+			t.Helper()
+			result, err := VerifyStripeCheckout(&VerifyStripeCheckoutArgs{SubscriptionId: "sub_rulepage"}, network.clientSession)
+			connect.AssertEqual(t, err, nil)
+			return result
+		}
+		question := report().TrialQuestion
+		if question == nil {
+			t.Fatal("the report asks nothing")
+		}
+		connect.AssertEqual(t, question.Reason, StripeTrialQuestionReasonNoCard)
+		yes := func() *StripeTrialAnswerResult {
+			t.Helper()
+			answered, err := StripeTrialAnswer(&StripeTrialAnswerArgs{
+				SubscriptionId: question.SubscriptionId,
+				Subscribe:      true,
+				AmountDue:      question.AmountDue,
+			}, network.clientSession)
+			connect.AssertEqual(t, err, nil)
+			return answered
+		}
+		requirePage := func(page string) {
+			t.Helper()
+			if answered := yes(); answered.Status != StripeTrialAnswerStatusConfirm || !strings.HasSuffix(answered.ConfirmUrl, "/cs_page"+page) {
+				t.Fatalf("answered %+v %+v, want page %s", answered, answered.Error, page)
+			}
+		}
+		requireCredits := func(invoiceId string, count int) {
+			t.Helper()
+			ledgerRows, renewalRows := stripeVerifyDbCounts(t, ctx, network.networkId, invoiceId)
+			connect.AssertEqual(t, ledgerRows, count)
+			connect.AssertEqual(t, renewalRows, count)
+		}
+
+		requirePage("1")
+		requirePage("1")
+		fake.payOnPage(1, "pm_rulepage", "requires_confirmation")
+		connect.AssertEqual(t, stripeCheckoutCyclingExpire(ctx, "cs_page1"), nil)
+		requirePage("2")
+		connect.AssertEqual(t, fake.status("sub_page1"), "canceled")
+		now := server.NowUtc()
+		late := stripeCardCheckInvoicePaid("in_page1", network.customerId)
+		late["total"] = 4000
+		late["status"] = "void"
+		deliverStripeCardCheckEvent(t, ctx, "invoice.payment_failed", late)
+		deliverStripeCardCheckEvent(t, ctx, "invoice.voided", late)
+		deleted := stripeDeletedTestSubscription("sub_page1", network.networkId, now, now, "cancellation_requested")
+		stripeDeletedTestDeliver(t, ctx, "customer.subscription.deleted", deleted)
+		requireCredits("in_page1", 0)
+		connect.AssertEqual(t, model.IsProNetworkFresh(ctx, network.networkId), false)
+		requirePage("2")
+
+		fake.payOnPage(2, "pm_rulepage", "succeeded")
+		paid := stripeCardCheckInvoicePaid("in_page2", network.customerId)
+		paid["total"] = 4000
+		deliverStripeCardCheckEvent(t, ctx, "invoice.paid", paid)
+		connect.AssertEqual(t, model.IsProNetworkFresh(ctx, network.networkId), true)
+		connect.AssertEqual(t, yes().Status, StripeTrialAnswerStatusSubscribed)
+		reported := report()
+		connect.AssertEqual(t, reported.Status, VerifyPurchaseStatusAlreadyCredited)
+		connect.AssertEqual(t, reported.InvoiceId, "in_page2")
+		requireCredits("in_page1", 0)
+		requireCredits("in_page2", 1)
+		forms, charged, _ := fake.plans()
+		connect.AssertEqual(t, len(forms), 0)
+		connect.AssertEqual(t, charged, []int64{4000})
+		connect.AssertEqual(t, len(fake.payPages()), 2)
+	})
+}
+
 // A no leaves the free plan: nothing is charged, the card is gone, and the account
 // may start over. The end of the refused trial is no canceled trial of an account
 // that had one before.

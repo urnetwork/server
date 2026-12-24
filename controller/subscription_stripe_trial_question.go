@@ -14,6 +14,8 @@ package controller
 //     card, however often it is sent: the subscription names the refused trial
 //     (refused_trial), and Stripe's idempotency key is made from it. When the
 //     answer was lost, the report of the refused trial answers for the paid plan.
+//   - Yes, when the way to pay is not a card, charges nothing yet: it opens Stripe's
+//     page for the plan (subscription_stripe_trial_pay_page.go).
 //   - No detaches the card. So does the hourly sheet sweep, a day after the refusal.
 //   - An app that doesn't know the question shows the error, which says to try
 //     again: while the question is open, the network's next purchase of the plan
@@ -58,7 +60,8 @@ const (
 const (
 	// the plan is paid for and runs
 	StripeTrialAnswerStatusSubscribed = "subscribed"
-	// the bank asks the customer to confirm the payment, on ConfirmUrl
+	// the customer confirms the payment on ConfirmUrl: with the bank, or with a way
+	// to pay that is not a card
 	StripeTrialAnswerStatusConfirm = "confirm"
 	// no plan, and nothing was charged
 	StripeTrialAnswerStatusClosed = "closed"
@@ -114,7 +117,7 @@ type StripeTrialAnswerArgs struct {
 type StripeTrialAnswerResult struct {
 	// subscribed | confirm | closed
 	Status string `json:"status,omitempty"`
-	// Stripe's page where the customer confirms the payment with the bank
+	// Stripe's page where the customer confirms the payment
 	ConfirmUrl string           `json:"confirm_url,omitempty"`
 	Error      *OnboardingError `json:"error,omitempty"`
 }
@@ -259,8 +262,11 @@ func stripeClearTrialQuestion(ctx context.Context, networkId server.Id) {
 type stripeRefusedTrial struct {
 	sub        *stripe.Subscription
 	customerId string
-	// the card it was refused with, nil once it is detached
+	// the card it was refused with, or another way to pay (paysOnPage), nil once it
+	// is detached
 	card *stripe.PaymentMethod
+	// of a way to pay that is not a card
+	pages stripeTrialPayPages
 	// the paid plans a yes made, in Stripe's order: the one of a declined payment
 	// is over
 	answers []*stripe.Subscription
@@ -287,6 +293,11 @@ func stripeReadRefusedTrial(ctx context.Context, subscriptionId string, networkI
 	trial := &stripeRefusedTrial{sub: sub, customerId: sub.Customer.ID}
 	if card := sub.DefaultPaymentMethod; card != nil && card.ID != "" && card.Customer != nil && card.Customer.ID == trial.customerId {
 		trial.card = card
+	}
+	if trial.paysOnPage() {
+		if err := trial.readPayPages(ctx); err != nil {
+			return nil, err
+		}
 	}
 	listParams := &stripe.SubscriptionListParams{
 		Customer: stripe.String(trial.customerId),
@@ -356,9 +367,8 @@ func (self *stripeRefusedTrial) question(now time.Time) *StripeTrialQuestion {
 	}
 }
 
-// subscribe makes the paid plan on the card, once: a request sent again, or a second
-// tap, gets the same one. After a declined payment the next yes is a new try.
-func (self *stripeRefusedTrial) subscribe(ctx context.Context) (*stripe.Subscription, error) {
+// The metadata of the paid plan: the refused trial's, and which one it was.
+func (self *stripeRefusedTrial) planMetadata() map[string]string {
 	metadata := map[string]string{stripeMetadataRefusedTrial: self.sub.ID}
 	for _, name := range []string{
 		stripeMetadataNetworkId,
@@ -371,6 +381,24 @@ func (self *stripeRefusedTrial) subscribe(ctx context.Context) (*stripe.Subscrip
 			metadata[name] = value
 		}
 	}
+	return metadata
+}
+
+// The coupon of the welcome offer the refused trial was bought with, "" for none.
+func (self *stripeRefusedTrial) planCouponId() (string, error) {
+	if self.sub.Metadata[stripeMetadataOnboardingOffer] != "1" {
+		return "", nil
+	}
+	couponId, err := StripeOnboardingCouponId()
+	if err != nil {
+		return "", fmt.Errorf("the welcome offer's coupon: %w", err)
+	}
+	return couponId, nil
+}
+
+// subscribe makes the paid plan on the card, once: a request sent again, or a second
+// tap, gets the same one. After a declined payment the next yes is a new try.
+func (self *stripeRefusedTrial) subscribe(ctx context.Context) (*stripe.Subscription, error) {
 	params := &stripe.SubscriptionParams{
 		Params: stripe.Params{
 			Context:        ctx,
@@ -386,24 +414,32 @@ func (self *stripeRefusedTrial) subscribe(ctx context.Context) (*stripe.Subscrip
 		PaymentSettings: &stripe.SubscriptionPaymentSettingsParams{
 			SaveDefaultPaymentMethod: stripe.String(string(stripe.SubscriptionPaymentSettingsSaveDefaultPaymentMethodOnSubscription)),
 		},
-		Metadata: metadata,
+		Metadata: self.planMetadata(),
 	}
-	if self.sub.Metadata[stripeMetadataOnboardingOffer] == "1" {
-		couponId, err := StripeOnboardingCouponId()
-		if err != nil {
-			return nil, &stripeTrialAnswerNotSentError{err: fmt.Errorf("the welcome offer's coupon: %w", err)}
-		}
+	couponId, err := self.planCouponId()
+	if err != nil {
+		return nil, &stripeTrialAnswerNotSentError{err: err}
+	}
+	if couponId != "" {
 		params.Discounts = []*stripe.SubscriptionDiscountParams{{Coupon: stripe.String(couponId)}}
 	}
+	return stripeOnceInFlight(ctx, func() (*stripe.Subscription, error) {
+		return stripeClient().Subscriptions.New(params)
+	})
+}
+
+// stripeOnceInFlight sends create, which has an idempotency key, and sends it again
+// while another request with the key is in flight: a second tap waits for the first,
+// and gets its answer.
+func stripeOnceInFlight[R any](ctx context.Context, create func() (*R, error)) (*R, error) {
 	for waitEnd := time.Now().Add(stripePlanChangeInFlightTimeout); ; {
-		created, err := stripeClient().Subscriptions.New(params)
+		created, err := create()
 		if err == nil {
 			return created, nil
 		}
 		if stripeErrorStatus(err) != http.StatusConflict || waitEnd.Before(time.Now()) {
 			return nil, err
 		}
-		// a second tap, while the first is being charged
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -425,9 +461,12 @@ func (self *stripeTrialAnswerNotSentError) Unwrap() error {
 	return self.err
 }
 
-// close detaches the card, unless another subscription of the customer charges it,
-// and stamps the question over.
+// close closes the open page, detaches the card, unless another subscription of the
+// customer charges it, and stamps the question over.
 func (self *stripeRefusedTrial) close(ctx context.Context) error {
+	if err := self.closePayPage(ctx); err != nil {
+		return err
+	}
 	if self.card != nil && !self.cardServesAnother() {
 		params := &stripe.PaymentMethodDetachParams{}
 		params.Context = ctx
@@ -494,8 +533,9 @@ func stripeVerifyWithTrialQuestion(
 // ----- the answer -----
 
 // StripeTrialAnswer answers POST /subscription/stripe/trial-answer: with a yes it
-// charges the amount the customer saw, once, however often the request comes; with a
-// no it charges nothing and lets the card go.
+// charges the amount the customer saw, once, however often the request comes, or opens
+// the page where the customer pays it; with a no it charges nothing and lets the card
+// go.
 func StripeTrialAnswer(args *StripeTrialAnswerArgs, clientSession *session.ClientSession) (*StripeTrialAnswerResult, error) {
 	if !stripeVerifySubscriptionIdPattern.MatchString(args.SubscriptionId) {
 		return stripeTrialAnswerError(PurchaseErrorCodeInvalidRequest, "Unknown subscription."), nil
@@ -526,6 +566,21 @@ func (self *stripeRefusedTrial) answerYes(amountDue *SubscriptionPrice, clientSe
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
 	paid := self.answer()
+	if paid == nil || paid.Status == stripe.SubscriptionStatusIncomplete {
+		if self.pages.open != nil {
+			return self.sendToOpenPayPage(clientSession)
+		}
+	}
+	if paid != nil && self.paysOnPage() {
+		ended, err := self.endLeftPayment(ctx, paid)
+		if err != nil {
+			glog.Errorf("[stripe]trial question: %s\n", err)
+			return stripeTrialAnswerUnknown()
+		}
+		if ended {
+			paid = nil
+		}
+	}
 	if paid == nil {
 		question := self.question(server.NowUtc())
 		if question == nil {
@@ -547,12 +602,11 @@ func (self *stripeRefusedTrial) answerYes(amountDue *SubscriptionPrice, clientSe
 			glog.Errorf("[stripe]trial question: %s\n", err)
 			return stripeTrialAnswerStartFailed()
 		}
-		if refusal := stripeTrialAnswerPlanRefusalFunc(clientSession, self.customerId); refusal != "" {
-			if read, err := stripeReadRefusedTrial(ctx, self.sub.ID, networkId); err == nil && read != nil && read.answer() != nil {
-				// a second tap: the first one's plan is the one that bills
-				return read.settle(read.answer(), clientSession)
-			}
-			return stripeTrialAnswerError(PurchaseErrorCodeAlreadySubscribed, refusal)
+		if refused := self.planRefusal(clientSession); refused != nil {
+			return refused
+		}
+		if self.paysOnPage() {
+			return self.sendToPayPage(purchaseStart, clientSession)
 		}
 		created, err := self.subscribe(ctx)
 		if err != nil {
@@ -575,6 +629,54 @@ func (self *stripeRefusedTrial) answerYes(amountDue *SubscriptionPrice, clientSe
 		paid = created
 	}
 	return self.settle(paid, clientSession)
+}
+
+// planRefusal is the answer for a network whose plan bills already, nil for none.
+func (self *stripeRefusedTrial) planRefusal(clientSession *session.ClientSession) *StripeTrialAnswerResult {
+	refusal := stripeTrialAnswerPlanRefusalFunc(clientSession, self.customerId)
+	if refusal == "" {
+		return nil
+	}
+	if read, err := stripeReadRefusedTrial(clientSession.Ctx, self.sub.ID, clientSession.ByJwt.NetworkId); err == nil && read != nil && read.answer() != nil {
+		// a second tap: the first one's plan is the one that bills
+		return read.settle(read.answer(), clientSession)
+	}
+	return stripeTrialAnswerError(PurchaseErrorCodeAlreadySubscribed, refusal)
+}
+
+// sendToOpenPayPage answers with the page an earlier yes opened. The customer may be
+// paying on it now, so a plan it started is left alone.
+func (self *stripeRefusedTrial) sendToOpenPayPage(clientSession *session.ClientSession) *StripeTrialAnswerResult {
+	if refused := self.planRefusal(clientSession); refused != nil {
+		return refused
+	}
+	if answer := stripeTrialPayPageAnswer(self.pages.open); answer != nil {
+		return answer
+	}
+	return stripeTrialAnswerUnknown()
+}
+
+// sendToPayPage opens the page and answers with it. Nothing is charged by that, so a
+// page Stripe doesn't make is no payment whose end isn't known.
+func (self *stripeRefusedTrial) sendToPayPage(purchaseStart *stripePurchaseStart, clientSession *session.ClientSession) *StripeTrialAnswerResult {
+	ctx := clientSession.Ctx
+	networkId := clientSession.ByJwt.NetworkId
+	page, err := self.openPayPage(ctx, networkId)
+	if err != nil {
+		glog.Errorf("[stripe]trial question: no page for the refused trial %s of network %s: %s\n", self.sub.ID, networkId, err)
+		return stripeTrialAnswerStartFailed()
+	}
+	// for a burst of the page's declined cards, and for the network's next purchase,
+	// to find
+	purchaseStart.recordOrigin(ctx, page.ID)
+	stripeRecordProCheckout(ctx, networkId, page.ID)
+	answer := stripeTrialPayPageAnswer(page)
+	if answer == nil {
+		glog.Errorf("[stripe]trial question: the page %s of the refused trial %s has no address\n", page.ID, self.sub.ID)
+		return stripeTrialAnswerStartFailed()
+	}
+	glog.Infof("[stripe]trial question: network %s pays on the page %s after the refused trial %s\n", networkId, page.ID, self.sub.ID)
+	return answer
 }
 
 // settle answers a yes by what became of the paid plan's invoice. The answer to a
@@ -623,7 +725,30 @@ func (self *stripeRefusedTrial) settle(paid *stripe.Subscription, clientSession 
 
 func (self *stripeRefusedTrial) answerNo(clientSession *session.ClientSession) *StripeTrialAnswerResult {
 	ctx := clientSession.Ctx
-	if paid := self.answer(); paid != nil {
+	if self.pages.open != nil {
+		if err := self.closePayPage(ctx); err != nil {
+			glog.Infof("[stripe]trial question: %s\n", err)
+			read, readErr := stripeReadRefusedTrial(ctx, self.sub.ID, clientSession.ByJwt.NetworkId)
+			if readErr != nil || read == nil || read.pages.open != nil {
+				// it can still be paid on
+				return stripeTrialAnswerUnknown()
+			}
+			// finished just now
+			return read.answerNo(clientSession)
+		}
+	}
+	paid := self.answer()
+	if paid != nil && self.paysOnPage() {
+		ended, err := self.endLeftPayment(ctx, paid)
+		if err != nil {
+			glog.Errorf("[stripe]trial question: %s\n", err)
+			return stripeTrialAnswerUnknown()
+		}
+		if ended {
+			paid = nil
+		}
+	}
+	if paid != nil {
 		invoice, outcome, err := stripeTrialAnswerInvoice(ctx, paid)
 		if err != nil {
 			glog.Errorf("[stripe]trial question: subscription %s: %s\n", paid.ID, err)
@@ -702,8 +827,9 @@ var (
 const stripeTrialQuestionSweepWindow = 3 * stripeTrialQuestionTime
 
 // What closing one question counts as against the sweep's call budget: the reads of
-// the trial and of its customer's subscriptions, the detach and the stamp.
-const stripeTrialQuestionCloseCalls = 4
+// the trial, of its pages and of its customer's subscriptions, the page's end, the
+// detach and the stamp.
+const stripeTrialQuestionCloseCalls = 6
 
 // stripeSweepTrialQuestions lets the cards go of the questions that nobody answered
 // within stripeTrialQuestionTime, found through Stripe's search: at most maxCalls
