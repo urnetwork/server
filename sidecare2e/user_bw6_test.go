@@ -217,6 +217,9 @@ func TestE2eUserBw6(t *testing.T) {
 				t.Errorf("the block set's file holds %q", secret)
 			}
 		}
+		// the set refuses its senders, through an edge that has just started too
+		bw.Chaos(t)
+		bw.AwaitRefused(ctx, t, lists[0].From)
 		if team != nil {
 			checkBw6Team(ctx, t, team, indexer, last, file, blocked)
 		} else {
@@ -236,7 +239,6 @@ func TestE2eUserBw6(t *testing.T) {
 		}
 		bw.closing.Screens().Showed("phone", "history", strings.Join(texts, "\n"))
 		bw.closing.Screens().Says("phone", "history", lists[1].Name+" list:"+lists[1].Id)
-		bw.Chaos(t)
 	}
 	if bw6OnStore() {
 		runBwCase(t, "BW-6", adjustBw5Home("BW-6", nil), func(ctx context.Context, t testing.TB, bw *bwCase) {

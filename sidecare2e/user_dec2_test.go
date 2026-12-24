@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 )
@@ -213,7 +215,7 @@ func TestE2eUserDec2(t *testing.T) {
 // DEC-2 on Community: Dana's phone is an island, so its row names each repo that would go with it and offers to move
 // them first. She cancels, and the phone and its notes are as they were.
 func TestE2eUserDec2OnlyCopy(t *testing.T) {
-	qualification := qualifyUserReview(t, "DEC-2", 1)
+	run := newUserVariantRun(t, "DEC-2", "default")
 	closing := newCaseClose(t, "DEC-2", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -284,15 +286,17 @@ func TestE2eUserDec2OnlyCopy(t *testing.T) {
 		if err := phone.app.CloseAndWait(ctx); err != nil {
 			t.Fatalf("close the app: %v", err)
 		}
+		// under chaos api refuses the phone, or loses its answers to it, as it opens again
+		disturbed := run.Disturb(t, world.World, 0, 1, sidecart3.T3ApiFault{Status: run.faultStatus(1), Count: 2, Match: userAskedBy(identity.ClientId)})
 		phone.app = openUserSdkApp(t, phone)
 		s12SdkResult(ctx, t, "unlock", func(callback sdk.SidecarResultCallback) { phone.app.Unlock("", callback) })
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
 		world.StandPhone(ctx, t)
+		disturbed()
 		if reopened := phone.app.Core().Identity(); reopened == nil || reopened.SidecarId != identity.SidecarId || reopened.Generation != identity.Generation {
 			t.Fatal("the reopened phone is another device")
 		}
 		read()
-		qualification.checkpoint(t, world.World)
 
 		core := phone.app.Core()
 		files := []*caseRepoFile{}
@@ -313,7 +317,7 @@ func TestE2eUserDec2OnlyCopy(t *testing.T) {
 			statements: []string{"repo_create by phone", "repo_create by phone"},
 		})
 		closing.finish(ctx, t)
-		qualification.finish(t)
+		run.Complete()
 	})
 }
 
@@ -321,7 +325,7 @@ func TestE2eUserDec2OnlyCopy(t *testing.T) {
 // moves there in the app. The phone's row then has nothing to name, she signs it out for good, and the note and its
 // history open on her laptop, whose log no longer admits the phone.
 func TestE2eUserDec2MovedCopy(t *testing.T) {
-	qualification := qualifyUserReview(t, "DEC-2", 1)
+	run := newUserVariantRun(t, "DEC-2", "default")
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
@@ -374,19 +378,22 @@ func TestE2eUserDec2MovedCopy(t *testing.T) {
 		store.awaitOpen(ctx, t, phone.app, userDecNotePath, second)
 		store.awaitRead(ctx, t, laptop, userDecNotePath, second)
 
-		qualification.checkpoint(t, world.World)
-
 		// nothing is only here any more, and she signs the phone out
 		after := reviewUserDecSignOut(ctx, t, phone.app)
 		if after.OfferMove || len(after.OnlyCopies) != 0 || after.Review == before.Review {
 			t.Fatalf("after the move the phone's row says %+v would go with it", after)
 		}
 		phoneId := phone.app.Core().Identity().SidecarId
+		// under chaos api refuses what the phone tells it of this once, or loses its answer, and the phone is out all the same
+		disturbed := run.Disturb(t, world.World, 0, 1, sidecart3.T3ApiFault{
+			Method: http.MethodPost, Status: run.faultStatus(1), Count: 1, Match: userAskedBy(phone.app.Core().Identity().ClientId),
+		})
 		if result := userDecAnswer(ctx, t, "the sign-out", func(callback sdk.SidecarResultCallback) {
 			phone.app.SignOutDevice(after.Review, callback)
 		}); !result.Ok {
 			t.Fatalf("the phone's sign-out answered %+v", result)
 		}
+		disturbed()
 		if phone.app.Core().Identity() != nil {
 			t.Fatal("the signed-out phone still holds its device")
 		}
@@ -411,6 +418,6 @@ func TestE2eUserDec2MovedCopy(t *testing.T) {
 		}
 		store.serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)
-		qualification.finish(t)
+		run.Complete()
 	})
 }

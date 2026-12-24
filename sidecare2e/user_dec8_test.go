@@ -683,7 +683,7 @@ func TestE2eUserDec8(t *testing.T) {
 		qualification.checkpoint(t, world)
 
 		// 3. A field the reading does not name, a web tool, a tool it cannot name, and another's hook over ur's tools.
-		for _, install := range installs {
+		for index, install := range installs {
 			extra := install.open(ctx, t, "extra")
 			event := install.before("mcp__ur__dns_set", map[string]any{"name": dec8Record, "type": "TXT", "value": `"berth eight"`})
 			event.fields["approval_scope"] = "session"
@@ -708,6 +708,9 @@ func TestE2eUserDec8(t *testing.T) {
 				t.Fatal(err)
 			}
 			edit.silent(ctx, t, install.after(install.ownTool, input, map[string]any{"ok": true}))
+			if index == 0 {
+				qualification.checkpoint(t, world)
+			}
 			edit.requireTaint(ctx, t, "a tool of its own", sidecar.RunTaintWebTool, "")
 			if content, err := os.ReadFile(path); err != nil || string(content) != dec8Edited {
 				t.Errorf("%s's own edit now reads %q: %v", install.label, content, err)
@@ -736,7 +739,6 @@ func TestE2eUserDec8(t *testing.T) {
 			competed.requireTaint(ctx, t, "another's hook over ur's tools", sidecar.RunTaintConfigChanged, sidecar.RecordCoverageGapConfigChanged)
 			competed.close()
 		}
-		qualification.checkpoint(t, world)
 
 		capture := world.T3().Net().Capture()
 		for kind, text := range map[string]string{"prompt": dec8Prompt, "tool's input": dec8Asked, "tool's result": dec8Found} {
