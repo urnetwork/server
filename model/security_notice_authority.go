@@ -63,6 +63,9 @@ const (
 	// through it (§7.6)
 	SecurityNetworkAuthoritySsoRequired = "sso_required"
 	SecurityNetworkAuthoritySsoOptional = "sso_optional"
+	// the record of the last domain that leads to the IdP a team requires was
+	// not found, for the first time in its failing run (§7.6)
+	SecurityNetworkAuthoritySsoDomainFailing = "sso_domain_failing"
 )
 
 // One change of a network's authority.
