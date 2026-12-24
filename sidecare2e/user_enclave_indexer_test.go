@@ -256,12 +256,11 @@ func openUserEnc4Phone(ctx context.Context, t testing.TB, world *userEncWorld, s
 	phone.core = phone.app.Core()
 	userFindAdmitPhone(ctx, t, cleo.laptop, phone.app)
 	// her choice lives in her vault
-	vault, err := cleo.laptop.Sidecar().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT,
-		OwnerMemberId: &cleo.member.MemberId, Confirmed: true})
+	vaultId, err := createDeviceMemberVault(ctx, cleo.laptop.Sidecar(), cleo.member.MemberId)
 	if err != nil {
 		t.Fatalf("create Cleo's vault: %v", err)
 	}
-	if _, err := worldKeysAwaitGeneration(ctx, cleo.laptop, vault.RepoId(), 1, defaultWorldKeysSettings()); err != nil {
+	if _, err := worldKeysAwaitGeneration(ctx, cleo.laptop, vaultId, 1, defaultWorldKeysSettings()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := phone.core.ConfigFollower().Client().WaitFor(ctx, cleo.laptop.Follower().Client().Pin().GetVersion()); err != nil {
