@@ -370,19 +370,17 @@ func requireUserEnc4AppNotice(t testing.TB, whose string, app *sdk.Sidecar, targ
 	}
 }
 
-// Cleo turns her mail on in the app as well, which makes the phone an admin of her mailbox. Only an admin ends a grant
-// (QD-1972), and a device that joins once mail is on files its RepoAdmin nowhere else, though DESIGN 15.7 has every
-// consented device file it once seated.
+// Cleo's phone joined once her mail was on, and is an admin of her mailbox with nothing turned on there: each consented
+// device files that itself once it is seated (DESIGN 15.7). Only an admin ends a grant (QD-1972).
 func (self *userEnc4Phone) administers(ctx context.Context, t testing.TB, mailbox sidecar.Id) {
 	t.Helper()
-	s12SdkResult(ctx, t, "turn Cleo's mail on in her phone's app", self.app.GetMail().EnableNetworkMail)
 	phoneId := self.core.Identity().SidecarId
-	state := self.core.ConfigFollower().Client().State()
-	if !slices.ContainsFunc(state.Repo(mailbox).GetAdmins(), func(admin *protocol.AclRepoAdminRow) bool {
-		return bytes.Equal(admin.GetSidecarId(), phoneId.Bytes()) && sidecar.AclRepoAdminStands(admin)
-	}) {
-		t.Fatal("Cleo's phone turned mail on and is no admin of her mailbox")
-	}
+	awaitPassiveVaultT3(t, ctx, "Cleo's phone to be an admin of her mailbox", func(context.Context) (bool, error) {
+		state := self.core.ConfigFollower().Client().State()
+		return slices.ContainsFunc(state.Repo(mailbox).GetAdmins(), func(admin *protocol.AclRepoAdminRow) bool {
+			return bytes.Equal(admin.GetSidecarId(), phoneId.Bytes()) && sidecar.AclRepoAdminStands(admin)
+		}), nil
+	})
 }
 
 // What the app shows before Cleo grants or withdraws. A sheet opened over one of other terms is refused once.
