@@ -326,6 +326,7 @@ func TestE2eUserTmpl11Weekly(t *testing.T) {
 				tree["src/timer.rs"] = tmpl11Timer("fires_on_time", "")
 			}
 		}})
+		qualification.checkpoint(t, world.World)
 		world.monday(ctx, t, []string{repository}, 1)
 		world.awaitOutcome(ctx, t, installed.Program, sidecar.ProgramScheduleCompleted)
 		requireTmplTold(t, job, []string{"cargo-nextest engine/fires_on_time"},
@@ -340,7 +341,6 @@ func TestE2eUserTmpl11Weekly(t *testing.T) {
 		}
 		// Dana takes the timer's fix to main herself
 		world.commit(ctx, t, repository, "Take Monday's timer", changed)
-		qualification.checkpoint(t, world.World)
 
 		// next week's flaky test: a version that needs a warm cache, and one nobody ran without a cache, are not done
 		world.merged(ctx, t, repository, "Tick", map[string]string{"src/clock.rs": tmpl11Timer("ticks", " // fails its first 2 tries")})

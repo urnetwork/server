@@ -69,7 +69,7 @@ func (self *tmplDeliveryWorld) requireGate(ctx context.Context, t testing.TB, pu
 // passes in one run and no attempt mends it, so the program proposes its quarantine, with Dana as its owner for 14 days.
 // Once she merges that, the test still runs and holds nothing, and no test was deleted.
 func TestE2eUserTmpl11(t *testing.T) {
-	qualification := qualifyUserReview(t, "TMPL-11", 3)
+	qualification := qualifyUserReview(t, "TMPL-11", 2)
 	closing := closeTmpl(t, "TMPL-11", nil)
 	const (
 		pipeline, engine = "acme/pipeline", "acme/engine"
@@ -151,6 +151,7 @@ func TestE2eUserTmpl11(t *testing.T) {
 		world.monday(ctx, t, 2)
 		world.dateRunners(t)
 		shown := world.waiting(ctx, t, "Open pull request: "+proposal+" in "+engine)
+		qualification.checkpoint(t, world.World)
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
 		world.delivers(engine, proposal)
 		run := world.result(ctx, t, installed[engine], 1)
@@ -185,7 +186,6 @@ func TestE2eUserTmpl11(t *testing.T) {
 			t.Fatalf("the proposal is titled %q", quarantined.Title)
 		}
 		requireTmplInstallSays(t, "the proposal", quarantined.Body, "engine.fires_on_time", "dana owns it until "+expires+", and it still runs")
-		qualification.checkpoint(t, world.World)
 
 		// a late timer holds Cleo's change until the quarantine is merged, after which the test still runs
 		late.Store(true)
@@ -199,7 +199,6 @@ func TestE2eUserTmpl11(t *testing.T) {
 		if main := world.files(ctx, t, engine); main["src/timer.rs"] != timer {
 			t.Fatalf("the timer test on main is %q", main["src/timer.rs"])
 		}
-		qualification.checkpoint(t, world.World)
 		world.closes(ctx, t, 0, slices.Concat(tmplApproved, tmplApproved, progApproval(tmplChecksRunner)), map[string]string{"test": "fires_on_time", "repository": engine, "proposal": proposal, "owner's file": quarantine})
 		qualification.finish(t)
 	})
