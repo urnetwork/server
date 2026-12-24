@@ -137,7 +137,7 @@ func TestMigrationPingPublishedArtifactsAreRequired(t *testing.T) {
 // complete index definitions, the partition key and every partition's name
 // against its bounds; a catalog label alone is not proof.
 func TestMigrationPingQueryPinsExactShapes(t *testing.T) {
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	source := &syntheticSource{postgresFn: func(query string) ([]Row, error) {
 		if strings.Contains(query, "FROM migration_catalog") {
 			return syntheticMigrationCatalogRows(head), nil
@@ -188,7 +188,7 @@ func TestMigrationPingQueryPinsExactShapes(t *testing.T) {
 		}
 		return []Row{syntheticMigrationArtifactRow(head)}, nil
 	}}
-	if alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source)); err != nil || len(alerts) != 0 {
+	if alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source)); err != nil || len(alerts) != 0 {
 		t.Fatalf("complete ping migration artifact catalog is not coherent: %+v, %v", alerts, err)
 	}
 }

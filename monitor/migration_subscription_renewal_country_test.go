@@ -14,7 +14,7 @@ import (
 
 func TestMigrationsSubscriptionRenewalCountryPublicationBoundary(t *testing.T) {
 	version := server.SubscriptionRenewalCountrySchemaMigrationVersion()
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	if version < 1 || head < version {
 		t.Fatalf("subscription store country migration is not published: version=%d head=%d", version, head)
 	}
@@ -42,7 +42,7 @@ func TestMigrationsSubscriptionRenewalCountryPublicationBoundary(t *testing.T) {
 			}
 			return []Row{row}, nil
 		}}
-		alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source))
+		alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source))
 		if err != nil {
 			t.Fatal(err)
 		}

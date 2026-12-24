@@ -50,8 +50,24 @@ func migrationFutureSchemaAlerts(t *testing.T, signal Signal, name string, artif
 // Unknown suffix identities have no source-side comparison authority; the
 // complete numeric range and every known immutable identity still do.
 func migrationFutureSchemaCatalogRows() []Row {
-	head := server.MigrationCount()
+	return migrationFutureSchemaCatalogRowsAfter(server.MigrationCount())
+}
+
+// The identities through head and one no source knows after them.
+func migrationFutureSchemaCatalogRowsAfter(head int) []Row {
 	return append(syntheticMigrationCatalogRows(head), Row{fmt.Sprint(head), strings.Repeat("f", 64)})
+}
+
+// The signal as a release links it, in either build: it requires the
+// registered migrations, each of which owns a contract. A pending build's own
+// signal also requires its unregistered tail, whose versions are not final and
+// which the monitor pins only where a linked group has a contract, so it can
+// neither certify that head nor call it drift
+// (TestMigrationsForwardSchemaAuthorityBoundary).
+func newPublishedMigrationsSignal() Signal {
+	signal := NewMigrationsSignal().(*signalAdapter)
+	signal.probe = migrationsProbe{requiredHead: server.RegisteredMigrationCount()}
+	return signal
 }
 
 // One failed predicate is actionable at a known head and ambiguous above it.

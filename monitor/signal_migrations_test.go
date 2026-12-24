@@ -135,7 +135,7 @@ func TestMigrationsSignalReportsDeploymentGateWithoutFalseSchemaDrift(t *testing
 }
 
 func TestMigrationsSignalRequiresExactReadyProviderEgressHealthDeadlineIndex(t *testing.T) {
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	if head < 657 {
 		t.Fatalf("test requires the published provider-egress deadline index at migration 657, got head %d", head)
 	}
@@ -154,7 +154,7 @@ func TestMigrationsSignalRequiresExactReadyProviderEgressHealthDeadlineIndex(t *
 		}
 		return []Row{syntheticMigrationMissingArtifactRow(t, head, "provider_egress_health measured_at/client_id deadline index")}, nil
 	}}
-	alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source))
+	alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,14 +165,14 @@ func TestMigrationsSignalRequiresExactReadyProviderEgressHealthDeadlineIndex(t *
 }
 
 func TestMigrationsSignalReportsRecordedVersionWithoutArtifact(t *testing.T) {
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	source := &syntheticSource{postgresFn: func(query string) ([]Row, error) {
 		if strings.Contains(query, "FROM migration_catalog") {
 			return syntheticMigrationCatalogRows(head), nil
 		}
 		return []Row{syntheticMigrationMissingArtifactRow(t, head, "transfer_escrow_balance_contract")}, nil
 	}}
-	alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source))
+	alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,14 +192,14 @@ func TestMigrationsSignalReportsRecordedVersionWithoutArtifact(t *testing.T) {
 }
 
 func TestMigrationsSignalHealthyAtCoherentHead(t *testing.T) {
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	source := &syntheticSource{postgresFn: func(query string) ([]Row, error) {
 		if strings.Contains(query, "FROM migration_catalog") {
 			return syntheticMigrationCatalogRows(head), nil
 		}
 		return []Row{syntheticMigrationArtifactRow(head)}, nil
 	}}
-	alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source))
+	alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestMigrationsSignalRejectsIncompleteIdentityCatalog(t *testing.T) {
 }
 
 func TestMigrationsSignalAcceptsLexicallyReturnedCatalogRows(t *testing.T) {
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	catalogRows := syntheticMigrationCatalogRows(head)
 	sort.Slice(catalogRows, func(i, j int) bool {
 		return catalogRows[i][0] < catalogRows[j][0]
@@ -277,7 +277,7 @@ func TestMigrationsSignalAcceptsLexicallyReturnedCatalogRows(t *testing.T) {
 		}
 		return []Row{syntheticMigrationArtifactRow(head)}, nil
 	}}
-	alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source))
+	alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,14 +309,14 @@ func TestMigrationsSignalRejectsReorderedIdentityCatalog(t *testing.T) {
 }
 
 func TestMigrationsSignalReportsMissingUnsettledEscrowIndex(t *testing.T) {
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	source := &syntheticSource{postgresFn: func(query string) ([]Row, error) {
 		if strings.Contains(query, "FROM migration_catalog") {
 			return syntheticMigrationCatalogRows(head), nil
 		}
 		return []Row{syntheticMigrationMissingArtifactRow(t, head, "transfer_escrow_unsettled_balance_contract")}, nil
 	}}
-	alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source))
+	alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,7 @@ func TestMigrationsSignalReportsMissingUnsettledEscrowIndex(t *testing.T) {
 }
 
 func TestMigrationsSignalReportsMissingNewPublishedArtifacts(t *testing.T) {
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	for _, testCase := range []struct {
 		name string
 		want string
@@ -394,7 +394,7 @@ func TestMigrationsSignalReportsMissingNewPublishedArtifacts(t *testing.T) {
 				}
 				return []Row{syntheticMigrationMissingArtifactRow(t, head, testCase.name)}, nil
 			}}
-			alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source))
+			alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -440,7 +440,7 @@ func TestMigrationsSignalDoesNotRequireFutureLeaderboardArtifactsAtVersion606(t 
 }
 
 func TestMigrationsSignalReportsMissingPublishedArtifacts614ThroughHead(t *testing.T) {
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	if head < 654 {
 		t.Fatalf("test requires migration head 654 or newer, got %d", head)
 	}
@@ -453,7 +453,8 @@ func TestMigrationsSignalReportsMissingPublishedArtifacts614ThroughHead(t *testi
 		{
 			dbVersion := head
 			if artifact.removedVersion != 0 {
-				dbVersion = artifact.removedVersion - 1
+				// a step a pending build links may retire a published artifact
+				dbVersion = min(head, artifact.removedVersion-1)
 			}
 			row := syntheticMigrationArtifactRow(dbVersion)
 			row[artifact.rowColumn] = "f"
@@ -463,7 +464,7 @@ func TestMigrationsSignalReportsMissingPublishedArtifacts614ThroughHead(t *testi
 				}
 				return []Row{row}, nil
 			}}
-			alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source))
+			alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -485,13 +486,20 @@ func TestMigrationArtifactCatalogCoversEveryVersion614ThroughHead(t *testing.T) 
 	for _, artifact := range migrationArtifacts() {
 		byVersion[artifact.requiredVersion] = append(byVersion[artifact.requiredVersion], artifact)
 	}
-	for version := 614; version <= server.MigrationCount(); version++ {
+	for version := 614; version <= server.RegisteredMigrationCount(); version++ {
 		artifacts := byVersion[version]
 		if len(artifacts) != 1 {
 			t.Fatalf("version %d has %d artifact contracts, want 1: %+v", version, len(artifacts), artifacts)
 		}
 		if wantColumn := version - 589; artifacts[0].rowColumn != wantColumn {
 			t.Fatalf("version %d row column = %d, want %d", version, artifacts[0].rowColumn, wantColumn)
+		}
+	}
+	// The groups a pending build links after them own a contract where the
+	// monitor pins one, in its exact column, and none past the compiled head.
+	for version, artifacts := range byVersion {
+		if server.RegisteredMigrationCount() < version && (len(artifacts) != 1 || server.MigrationCount() < version || artifacts[0].rowColumn != version-589) {
+			t.Fatalf("pending version %d of %d has the artifact contracts %+v, want one at most, in column %d", version, server.MigrationCount(), artifacts, version-589)
 		}
 	}
 	if byVersion[616][0].removedVersion != 621 || byVersion[618][0].removedVersion != 622 {
@@ -509,7 +517,7 @@ func TestMigrationArtifactCatalogCoversEveryVersion614ThroughHead(t *testing.T) 
 	}
 	// The appended IPv6 artifacts must interrogate their actual relation,
 	// type, nullability and legacy default; catalog labels alone are not proof.
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	source := &syntheticSource{postgresFn: func(query string) ([]Row, error) {
 		if strings.Contains(query, "FROM migration_catalog") {
 			return syntheticMigrationCatalogRows(head), nil
@@ -535,13 +543,13 @@ func TestMigrationArtifactCatalogCoversEveryVersion614ThroughHead(t *testing.T) 
 		}
 		return []Row{syntheticMigrationArtifactRow(head)}, nil
 	}}
-	if alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source)); err != nil || len(alerts) != 0 {
+	if alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source)); err != nil || len(alerts) != 0 {
 		t.Fatalf("complete appended artifact catalog is not coherent: %+v, %v", alerts, err)
 	}
 }
 
 func TestMigrationArtifactCatalogPinsOperatorBlockRollupSchema(t *testing.T) {
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	if head < 690 {
 		t.Fatalf("operator block rollup migrations are absent: head=%d", head)
 	}
@@ -566,13 +574,13 @@ func TestMigrationArtifactCatalogPinsOperatorBlockRollupSchema(t *testing.T) {
 		}
 		return []Row{syntheticMigrationArtifactRow(head)}, nil
 	}}
-	if alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source)); err != nil || len(alerts) != 0 {
+	if alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source)); err != nil || len(alerts) != 0 {
 		t.Fatalf("operator block rollup artifact catalog is not coherent: %+v, %v", alerts, err)
 	}
 }
 
 func TestMigrationArtifactCatalogPinsRecentSchemaShapes(t *testing.T) {
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	if head < 675 {
 		t.Fatalf("test requires recent migrations through version 675, got head %d", head)
 	}
@@ -634,7 +642,7 @@ func TestMigrationArtifactCatalogPinsRecentSchemaShapes(t *testing.T) {
 		}
 		return []Row{syntheticMigrationArtifactRow(head)}, nil
 	}}
-	if alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source)); err != nil || len(alerts) != 0 {
+	if alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source)); err != nil || len(alerts) != 0 {
 		t.Fatalf("complete recent migration artifact catalog is not coherent: %+v, %v", alerts, err)
 	}
 }
@@ -1005,7 +1013,7 @@ func TestMigrationsSignalRejectsLookalikePlainOrderedIndexes(t *testing.T) {
 		if artifact.requiredVersion == 0 {
 			t.Fatalf("index %s has no published artifact", contract.name)
 		}
-		head := server.MigrationCount()
+		head := server.RegisteredMigrationCount()
 		if artifact.removedVersion != 0 {
 			head = artifact.removedVersion - 1
 		}
@@ -1043,7 +1051,7 @@ func TestMigrationsSignalRejectsLookalikePlainOrderedIndexes(t *testing.T) {
 				}
 				return []Row{row}, nil
 			}}
-			alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source))
+			alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1165,7 +1173,7 @@ func TestMigrationsSignalSparseArinIndexVersionAndRecovery(t *testing.T) {
 	}{
 		{version: 730},
 		{version: 731, drift: true},
-		{version: server.MigrationCount(), present: true},
+		{version: server.RegisteredMigrationCount(), present: true},
 	} {
 		row := syntheticMigrationArtifactRow(test.version)
 		row[artifact.rowColumn] = fmt.Sprint(test.present)
@@ -1175,7 +1183,7 @@ func TestMigrationsSignalSparseArinIndexVersionAndRecovery(t *testing.T) {
 			}
 			return []Row{row}, nil
 		}}
-		alerts, err := NewMigrationsSignal().Run(t.Context(), syntheticSettings(source))
+		alerts, err := newPublishedMigrationsSignal().Run(t.Context(), syntheticSettings(source))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1193,7 +1201,7 @@ func TestMigrationsSignalSparseArinIndexVersionAndRecovery(t *testing.T) {
 				t.Fatalf("unexpected migration alert: %s", alert.Class)
 			}
 		}
-		if drift != test.drift || behind != (test.version < server.MigrationCount()) {
+		if drift != test.drift || behind != (test.version < server.RegisteredMigrationCount()) {
 			t.Fatalf("version=%d present=%t drift=%t behind=%t", test.version, test.present, drift, behind)
 		}
 	}
@@ -1215,12 +1223,12 @@ func TestMigrationsSignalSparseArinIndexMatchesPublishedSchema(t *testing.T) {
 	query := ""
 	source := &syntheticSource{postgresFn: func(emitted string) ([]Row, error) {
 		if strings.Contains(emitted, "FROM migration_catalog") {
-			return syntheticMigrationCatalogRows(server.MigrationCount()), nil
+			return syntheticMigrationCatalogRows(server.RegisteredMigrationCount()), nil
 		}
 		query = emitted
-		return []Row{syntheticMigrationArtifactRow(server.MigrationCount())}, nil
+		return []Row{syntheticMigrationArtifactRow(server.RegisteredMigrationCount())}, nil
 	}}
-	if alerts, err := NewMigrationsSignal().Run(t.Context(), syntheticSettings(source)); err != nil || len(alerts) != 0 {
+	if alerts, err := newPublishedMigrationsSignal().Run(t.Context(), syntheticSettings(source)); err != nil || len(alerts) != 0 {
 		t.Fatalf("coherent sparse-index catalog is not healthy: %v", err)
 	}
 	prefix, _, ok := strings.Cut(query, "SELECT version.value,")

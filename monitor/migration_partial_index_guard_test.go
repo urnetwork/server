@@ -14,12 +14,12 @@ func TestMigrationsPartialIndexGuardSeparatesPublishedDefinitions(t *testing.T) 
 	query := ""
 	source := &syntheticSource{postgresFn: func(emitted string) ([]Row, error) {
 		if strings.Contains(emitted, "FROM migration_catalog") {
-			return syntheticMigrationCatalogRows(server.MigrationCount()), nil
+			return syntheticMigrationCatalogRows(server.RegisteredMigrationCount()), nil
 		}
 		query = emitted
-		return []Row{syntheticMigrationArtifactRow(server.MigrationCount())}, nil
+		return []Row{syntheticMigrationArtifactRow(server.RegisteredMigrationCount())}, nil
 	}}
-	if alerts, err := NewMigrationsSignal().Run(t.Context(), syntheticSettings(source)); err != nil || len(alerts) != 0 {
+	if alerts, err := newPublishedMigrationsSignal().Run(t.Context(), syntheticSettings(source)); err != nil || len(alerts) != 0 {
 		t.Fatalf("capture coherent migration guards: alerts=%d error_present=%t", len(alerts), err != nil)
 	}
 	contracts := []syntheticMigrationPartialIndexContract{

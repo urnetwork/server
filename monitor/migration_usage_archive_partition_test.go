@@ -43,15 +43,17 @@ func TestMigrationsUsageArchivePartitionContract(t *testing.T) {
 // version comes from the server's list (the cutover's) still lands in its own
 // column after a merge appends other migrations.
 func TestMigrationsCurrentSuffixContractsFollowTheMigrationList(t *testing.T) {
-	for i, contract := range migrationCurrentSuffixContracts() {
-		version := 794 + i
+	// what a pending build links after them can have gaps (migrationSuffixOrderError)
+	contracts := migrationCurrentSuffixContracts()[:server.RegisteredMigrationCount()-migrationCurrentSuffixFirstVersion+1]
+	for i, contract := range contracts {
+		version := migrationCurrentSuffixFirstVersion + i
 		if contract.artifact.requiredVersion != version || contract.artifact.rowColumn != version-589 {
 			t.Fatalf("suffix contract %d is %+v, want version %d in column %d", i, contract.artifact, version, version-589)
 		}
 	}
-	last := migrationCurrentSuffixContracts()[len(migrationCurrentSuffixContracts())-1]
-	if last.artifact.requiredVersion != server.MigrationCount() {
-		t.Fatalf("the suffix ends at version %d, the migration list at %d", last.artifact.requiredVersion, server.MigrationCount())
+	last := contracts[len(contracts)-1]
+	if last.artifact.requiredVersion != server.RegisteredMigrationCount() {
+		t.Fatalf("the suffix ends at version %d, the registered migration list at %d", last.artifact.requiredVersion, server.RegisteredMigrationCount())
 	}
 }
 

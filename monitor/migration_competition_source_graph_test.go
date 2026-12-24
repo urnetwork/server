@@ -96,7 +96,7 @@ func competitionSourceGuardsCurrentOwner(t testing.TB) string {
 		{version: epochTwoOfficialVersion, removedAt: epochTwoAstra62Version, name: "epoch-two official reviewer substitution with retained complete custody"},
 		{version: epochTwoAstra62Version, removedAt: server.CompetitionSilleStorageRecoveryMigrationVersion(), name: "epoch-two Astra 6.2 reviewer provenance with retained complete custody"},
 		{version: server.CompetitionSilleStorageRecoveryMigrationVersion(), removedAt: server.CompetitionEpochThreeSourceRecoveryMigrationVersion(), name: "exact Sille storage interruption recovery with retained catalog custody"},
-		{version: server.CompetitionEpochThreeSourceRecoveryMigrationVersion(), removedAt: 0, name: competitionEpochThreeSourceRecoveryCatalogName},
+		{version: server.CompetitionEpochThreeSourceRecoveryMigrationVersion(), removedAt: server.CompetitionSidecarSourceMigrationVersion(), name: competitionEpochThreeSourceRecoveryCatalogName},
 	} {
 		contract := migrationCurrentSuffixTestContract(t, expected.version)
 		if contract.artifact.name != expected.name || contract.artifact.removedVersion != expected.removedAt {
@@ -222,7 +222,7 @@ func TestMigrationsSourceGuardRegisteredSuccessorCustody(t *testing.T) {
 				}
 				return []Row{row}, nil
 			}}
-			alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source))
+			alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source))
 			if err != nil {
 				t.Fatal("source guard boundary did not reach the public reducer")
 			}
