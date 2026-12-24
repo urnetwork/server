@@ -90,6 +90,7 @@ func TestE2eUserPay2App(t *testing.T) {
 	run := readUserPayRun(t, "PAY-2", 1)
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "PAY-2", nil)
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: Dana's code and sign-in go to api, and the case looks for both in the log itself"
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const charged, promised = computeLedgerCredit / 4, 3 * computeLedgerCredit
 		settings := DefaultUserVariantSettings(userVariantStore)
@@ -126,7 +127,6 @@ func TestE2eUserPay2App(t *testing.T) {
 		if err != nil {
 			t.Fatalf("make a promotion code: %v", err)
 		}
-		closing.Plant(closing.currentCapture(), "promotion code", promo.Code)
 		// credits go on sale once something of hers can spend them (Q-BAL-13)
 		computeledger.RegisterComputeSpendableService("pay-2-app-"+networkId.String(), computeLedgerStripeBuyer{networkId: networkId})
 
@@ -274,6 +274,16 @@ func TestE2eUserPay2App(t *testing.T) {
 			return err
 		}); err != nil {
 			t.Fatal(err)
+		}
+
+		log, err := closing.readServiceLog()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for what, secret := range map[string]string{"code": promo.Code, "sign-in": world.Credential} {
+			if bytes.Contains(log, []byte(secret)) {
+				t.Errorf("a service or the app logged Dana's %s", what)
+			}
 		}
 
 		name := world.Network.Name
