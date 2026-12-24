@@ -137,28 +137,17 @@ func TestE2eUserTeam1TwoDevicesFileAtOnce(t *testing.T) {
 		defer cancel()
 
 		settings := DefaultWorldTeamSettings()
-		settings.Name, settings.OwnerDeviceCount, settings.Tags = "files-at-once", 2, nil
+		settings.Name, settings.OwnerDeviceCount, settings.Tags = "files-at-once", 1, nil
 		settings.SidecarLimits["config_bases_per_min"] = 6000
-		// neither runs evs before the case says so, and the second does not leave the first its minute
+		// the laptop runs no evs before the case says so
 		settings.LateDirectory = true
-		settings.OwnerDeviceSettings = func(name string, settings *sidecar.SidecarSettings) {
-			if settings.Evs == nil {
-				settings.Evs = sidecar.DefaultEvsSettings()
-			}
-			settings.Evs.TeamRepoOtherWait = time.Millisecond
-		}
 		team, err := world.AddTeamNetwork(ctx, settings)
 		if err != nil {
 			t.Fatalf("make Ana's team: %v", err)
 		}
-		laptop, desk := team.Owner.Devices()[0], team.Owner.Devices()[1]
-		// a start asks api for the tier; the desk's last came before the laptop admitted it to any network
-		for _, device := range []*sidecart3.T3Device{laptop, desk} {
-			if err := device.Restart(ctx); err != nil {
-				t.Fatalf("start %s in its team: %v", device.Name, err)
-			}
-		}
-		fileUserTeam1ReposAtOnce(ctx, t, world, desk, laptop)
+		laptop := team.Owner.Devices()[0]
+		requireUserTeam1Repos(t, "a team whose laptop runs no evs yet", laptop, 0, 0)
+		desk := fileUserTeam1ReposAtOnce(ctx, t, world, team, laptop)
 		if err := team.awaitTeamRepos(ctx, laptop); err != nil {
 			t.Fatal(err)
 		}
@@ -205,18 +194,19 @@ func TestE2eUserTeam1TwoDevicesFileAtOnce(t *testing.T) {
 	})
 }
 
-// Starts evs on both devices, and has each about to file the directory, and then the team record, before either is filed:
-// first's lands, and then second's comes to a log that holds it.
-func fileUserTeam1ReposAtOnce(ctx context.Context, t testing.TB, world *World, first *sidecart3.T3Device, second *sidecart3.T3Device) {
+// Has the laptop about to file the directory while Ana admits a desk, which waits no minute for it, and answers the desk.
+// Both are about to file the directory, and then the team record, before either is filed: the desk's lands, and then the
+// laptop comes to a log that holds it.
+func fileUserTeam1ReposAtOnce(ctx context.Context, t testing.TB, world *World, team *WorldTeam, laptop *sidecart3.T3Device) *sidecart3.T3Device {
 	t.Helper()
 	barriers := world.T3().Net().Barriers()
 	site := func(point string, device *sidecart3.T3Device) string {
 		return sidecartest.BarrierSite(point, device.Sidecar().Identity().SidecarId.String())
 	}
 	const directory, record = "team_directory.file", "team_record.file"
-	for _, point := range []string{directory, record} {
-		for _, armed := range []string{site(point+".before", first), site(point+".after", first), site(point+".before", second)} {
-			if err := barriers.Arm(armed, "", 0); err != nil {
+	arm := func(sites ...string) {
+		for _, site := range sites {
+			if err := barriers.Arm(site, "", 0); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -231,23 +221,49 @@ func fileUserTeam1ReposAtOnce(ctx context.Context, t testing.TB, world *World, f
 			t.Fatal(err)
 		}
 	}
-	for _, device := range []*sidecart3.T3Device{first, second} {
-		if _, err := device.EvsClient(); err != nil {
-			t.Fatal(err)
-		}
+	arm(site(directory+".before", laptop), site(record+".before", laptop))
+	if _, err := laptop.EvsClient(); err != nil {
+		t.Fatal(err)
+	}
+	held(site(directory+".before", laptop))
+
+	added, err := team.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{
+		Root: team.Owner.Root, MemberId: team.Owner.MemberId, Count: 1,
+		Settings: func(name string, settings *sidecar.SidecarSettings) {
+			if settings.Evs == nil {
+				settings.Evs = sidecar.DefaultEvsSettings()
+			}
+			settings.Evs.TeamRepoOtherWait = time.Millisecond
+		},
+	})
+	if err != nil {
+		t.Fatalf("enroll Ana's desk: %v", err)
+	}
+	if err := team.AdmitMemberDevices(ctx, team.Owner, nil, added); err != nil {
+		t.Fatalf("Ana admits her desk: %v", err)
+	}
+	desk := added[0]
+	// a start asks api for the tier; the desk's last came before it was in any network
+	if err := desk.Restart(ctx); err != nil {
+		t.Fatalf("start the desk in its team: %v", err)
+	}
+	arm(site(directory+".before", desk), site(directory+".after", desk), site(record+".before", desk), site(record+".after", desk))
+	if _, err := desk.EvsClient(); err != nil {
+		t.Fatal(err)
 	}
 	for _, point := range []string{directory, record} {
-		held(site(point+".before", first))
-		held(site(point+".before", second))
-		release(site(point+".before", first))
-		held(site(point+".after", first))
-		release(site(point+".before", second))
+		held(site(point+".before", desk))
+		held(site(point+".before", laptop))
+		release(site(point+".before", desk))
+		held(site(point+".after", desk))
+		release(site(point+".before", laptop))
 		if point == directory {
-			// refused its own directory, the second takes the first's and comes to the team record before the first does
-			held(site(record+".before", second))
+			// refused its own directory, the laptop takes the desk's and comes to the team record before the desk does
+			held(site(record+".before", laptop))
 		}
-		release(site(point+".after", first))
+		release(site(point+".after", desk))
 	}
+	return desk
 }
 
 // Starts evs on the laptop, and restarts it once it has made the directory and is about to file the team record.
