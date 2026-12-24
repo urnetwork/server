@@ -1186,6 +1186,15 @@ type userGatewayCli struct {
 	home       string
 	instance   string
 	env        []string
+	// Hears each command planRun or planConverse ran and what it printed. Nil hears nothing.
+	printed func(typed, output string)
+}
+
+// Tells printed, if there is one, what a command left on the terminal.
+func (self *userGatewayCli) shows(args []string, output string) {
+	if self.printed != nil {
+		self.printed(strings.Join(args, " "), output)
+	}
 }
 
 // Starts the real control socket, gateway and recorder on Dana's enrolled Sidecar.

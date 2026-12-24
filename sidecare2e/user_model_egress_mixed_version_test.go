@@ -17,12 +17,15 @@ import (
 func TestE2eUserModel9MixedVersionSignedVault(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "MODEL-9", 1, "hosted")
+	closing := newUserModelClose(t, "MODEL-9", "no model is called", "the settings are one signed file of the member's vault, whose version and writer the case reads after each change")
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: the settings name public models and public routes"
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 60
 		settings.ProSidecarLimits["config_bases_per_min"] = 60
+		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
@@ -114,7 +117,9 @@ func TestE2eUserModel9MixedVersionSignedVault(t *testing.T) {
 			t.Fatal("the phone did not verify the version the laptop committed")
 		}
 
-		models := net6SdkApp(t, ctx, phoneCore, sidecar.DaemonInferMethods(nil)).Models()
+		phoneApp := net6SdkApp(t, ctx, phoneCore, sidecar.DaemonInferMethods(nil))
+		hearCaseApp(t, phoneApp)
+		models := phoneApp.Models()
 		requireSettings := func(phase string, teeOnly bool) {
 			t.Helper()
 			raw, err := models.Settings()
@@ -132,6 +137,7 @@ func TestE2eUserModel9MixedVersionSignedVault(t *testing.T) {
 				len(view.RouteHints) != 0 || !slices.Equal(view.Warnings, []string{"models.route_hints is not known to this build"}) {
 				t.Fatalf("%s did not show the known settings and the compatibility warning: %+v", phase, view)
 			}
+			closing.Screens().Showed(phone.Name, "the model settings", raw)
 		}
 		requireSettings("before the supported edit", false)
 		qualification.at(t, ctx, &userPlanWorld{store: &userPlanHostedStore{world: world}}, 0, &userPlanDevice{Name: laptop.Name, core: laptopCore})
@@ -160,6 +166,8 @@ func TestE2eUserModel9MixedVersionSignedVault(t *testing.T) {
 			t.Fatal("the refused change moved the signed member-vault head")
 		}
 		requireSettings("after the refused edit", true)
+		closing.Screens().Says(phone.Name, "the model settings", "local-*", "models.route_hints is not known to this build")
+		closing.finish(ctx, t)
 		qualification.complete()
 	})
 }

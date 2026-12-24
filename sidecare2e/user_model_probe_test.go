@@ -266,6 +266,7 @@ func userModel10Observe(t testing.TB, ctx context.Context, device *userPlanDevic
 func TestE2eUserModel10Probe(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "MODEL-10", 1, "default")
+	closing := newUserModelClose(t, "MODEL-10", "the case counts what each provider was called for after each probe, bench run and chat", "the case reads in the run's record which release made it and what it chose")
 	executable := buildUserGatewayUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ledger := newComputeLedgerWorld(t)
@@ -279,6 +280,7 @@ func TestE2eUserModel10Probe(t *testing.T) {
 		unmeasured := func(*sidecar.ComputePolicyDirectModel) {}
 		// the plans' policy lists engy alone, so the two sellers' comes after it
 		plans := newUserPlanWorld(t, ctx, world)
+		plans.closing = closing
 		world.publishUserModel10(t, ctx, map[string]func(*sidecar.ComputePolicyDirectModel){
 			userModel10Strong: unmeasured, userModel10Near: unmeasured,
 			// a release before this one measured the weak model
@@ -539,6 +541,7 @@ func TestE2eUserModel10Probe(t *testing.T) {
 				}
 			}
 		}
+		plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {"no harness runs: ", failed.ProbedOn}, {laptop.Name, userModelChatView}: {directFixtureAnswer}, {bench.Name, userModelChatView}: {directFixtureAnswer}})
 		qualification.complete()
 	})
 }
