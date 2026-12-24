@@ -262,6 +262,22 @@ func (self *userFindWorld) awaitOnline(ctx context.Context, t testing.TB, repo *
 	}
 }
 
+// Waits until the agent's app says that its store is away. A store that is switched off says no goodbye: a request on a
+// connection that was open answers nothing until the store's silence ends it (DESIGN 6.6's PeerSilenceTimeout), which is
+// longer than a tool call may take. Until then the device knows its copies to be no older than that, and a search of them,
+// which asks the store nothing, says so little; from then on each search answers at once and says that the store is away.
+func (self *userFindAgent) awaitStoreAway(ctx context.Context, t testing.TB) {
+	t.Helper()
+	if err := waitUserFind(ctx, t, func() error {
+		if self.core.StoreHolderAway() == nil {
+			return fmt.Errorf("the %s still takes its store for reachable", self.name)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Runs one rg call on the phone while the repo's store is away from it, older being ripgrep's output over the last head
 // the phone saw.
 func (self *userFindRepo) searchAway(ctx context.Context, t testing.TB, older string, search ...string) {
@@ -289,16 +305,7 @@ func (self *userFindRepo) searchAway(ctx context.Context, t testing.TB, older st
 		}
 		return
 	}
-	// a request on a connection that was open answers nothing until the store's silence ends it, which is longer than a
-	// tool call may take; from then on the app says the store is away, and each search answers at once
-	if err := waitUserFind(ctx, t, func() error {
-		if phone.core.StoreHolderAway() == nil {
-			return errors.New("the phone still takes its store for reachable")
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	phone.awaitStoreAway(ctx, t)
 	shown := phone.ask(ctx, t, call)[0]
 	text, notices := userFindRgText(shown)
 	if text != older {

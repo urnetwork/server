@@ -475,6 +475,8 @@ func (self *userFind4Journey) searchWithoutHolder(ctx context.Context, t testing
 	self.awaitSearchedAgain(ctx, t)
 	want := userFindRipgrep(ctx, t, docs.checkout(ctx, t), docs.url, "-n", userFindLaunch)
 	self.Nas.Stop()
+	// both calls go out in one turn, and the search does not wait for what rg learns of the store
+	self.phone.awaitStoreAway(ctx, t)
 	shown := self.phone.ask(ctx, t, userFindRg("-n", userFindLaunch, docs.url), docs.searchCall(userFindLaunch))
 	text, notices := userFindRgText(shown[0])
 	if text != want || len(notices) != 1 || !strings.HasSuffix(notices[0], ": this device can't reach its store.") {
