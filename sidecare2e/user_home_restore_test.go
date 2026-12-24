@@ -184,9 +184,6 @@ func runUserHomeBackup(t *testing.T, qualification *userHome6Qualification) {
 			if err != nil || string(body) != contents[index] {
 				t.Fatalf("reopen the signed revision %d from the replacement's disk: %v", index+1, err)
 			}
-			continue
-			reference := &userHomeStoreObject{id: object.Digest, fileId: object.FileId, recordId: object.RecordId, place: object.Place}
-			requireUserHomeStoreContent(t, key, reference, sealed, contents[index])
 		}
 		after := snapshotUserHomeBackupMedia(t, media)
 		if len(after) != len(original) {
