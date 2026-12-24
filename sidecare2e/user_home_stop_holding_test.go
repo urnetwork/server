@@ -213,6 +213,14 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			laptop.Stop()
 		}
 
+		if run.Chaos {
+			// what she asked for outlives a restart
+			nas.Stop()
+			nas.Start(ctx, t)
+			awaitFeatOffer(ctx, t, nas, "the storage to stay on the NAS alone", "the newest pending")
+			run.AddFaults(1)
+		}
+
 		// the review, in the words `ur storage migrate` starts with
 		review := nas.Terminal(ctx, t, "storage", "migrate")
 		shown := review.Await("[y/N] ")
@@ -238,7 +246,9 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			nas.Stop()
 			review.End()
 			nas.Start(ctx, t)
-			run.AddFaults(1)
+			if run.Chaos {
+				run.AddFaults(1)
+			}
 			finishes(nas, "the storage's move back to the NAS")
 		} else if words := review.Finish(); !strings.Contains(words, "done: ") {
 			t.Fatalf("the NAS keeping its storage ended with %q\n%s", words, nas.recentLog())
