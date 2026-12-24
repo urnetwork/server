@@ -1306,6 +1306,9 @@ type caseNetwork struct {
 	client *sidecar.ConfigClient
 	// every device the network admitted, a revoked one too
 	deviceNames map[sidecar.Id]string
+	// a device this network never admitted, whose writes came in with a repo of another network's store: an export's, by
+	// the lost device that made it
+	signerNames map[sidecar.Id]string
 	files       []*caseRepoFile
 	// the least each meter drew beyond the files' bytes on evs, by its name: mail on mx, a mailbox's entries on evs,
 	// which on Community count for nothing
@@ -1418,8 +1421,10 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 		if 0 < len(each.files) {
 			effects.Read(versions, func(ctx context.Context) ([]string, error) {
 				keys := []string{}
+				names := maps.Clone(each.deviceNames)
+				maps.Copy(names, each.signerNames)
 				for _, file := range each.files {
-					fileKeys, err := caseFileVersions(ctx, file.repo, each.deviceNames, file.path)
+					fileKeys, err := caseFileVersions(ctx, file.repo, names, file.path)
 					if err != nil {
 						return nil, err
 					}
