@@ -128,7 +128,7 @@ func TestE2eUserStart2RefusesForgedKeys(t *testing.T) {
 				t.Fatalf("the laptop has generation %d while gkm serves %s", held.Generation(), bad.name)
 			}
 			// gkm is honest again, and the laptop has what it missed
-			over := run.Disturb(t, world, uint64(i), uint64(len(bads)), sidecart3.T3ApiFault{Service: WorldBlockGkm, Method: http.MethodPost, Status: run.faultStatus(),
+			over := run.Disturb(t, world, uint64(i), uint64(len(bads)), sidecart3.T3ApiFault{Service: WorldBlockGkm, Method: http.MethodPost, Status: run.faultStatus(uint64(len(bads))),
 				Count: 1, Match: func(request *http.Request) bool { return strings.Contains(request.URL.Path, "/wraps/") }})
 			front.serve(nil)
 			if _, err := worldKeysAwaitGeneration(ctx, laptop, repoId, rotated.Generation(), defaultWorldKeysSettings()); err != nil {
@@ -314,7 +314,7 @@ func TestE2eUserStart2SelfAdmitOffNeedsAnAdmin(t *testing.T) {
 			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventAdmissionAlarm)+`\b`, 1, 1); err != nil {
 			t.Fatal(err)
 		}
-		over := run.Disturb(t, world, 0, 1, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/delta", Status: run.faultStatus(),
+		over := run.Disturb(t, world, 0, 1, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/delta", Status: run.faultStatus(1),
 			Count: 1, Match: userAskedBy(phone.app.Core().Identity().ClientId)})
 		newCasePerson(closing, "ana", nil).approve(ctx, t, "ana's phone", phone.app, &casePersonCard{
 			Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number, identity.SidecarId.String()},

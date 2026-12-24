@@ -363,7 +363,7 @@ func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
 			defer code.Erase()
 			return fresh.RecoverWithCode(ctx, code, sidecar.SidecarActConfirmed)
 		}
-		signs := sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/delta", Status: run.faultStatus(), Count: 1,
+		signs := sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/delta", Status: run.faultStatus(2), Count: 1,
 			Match: userAskedBy(fresh.Identity().ClientId)}
 		over := run.Disturb(t, world, 0, 2, signs)
 		pending, err := recoverWords()

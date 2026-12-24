@@ -514,7 +514,7 @@ func TestE2eUserStart3RefusesAKeyWhoseMakerLostTheRole(t *testing.T) {
 		defer second.close(t)
 		if run.Chaos {
 			// the job's first try ends with no answer, and its runner starts it again with the same key
-			over := run.Disturb(t, world, 0, 1, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/enroll", Status: run.faultStatus(), Count: 1})
+			over := run.Disturb(t, world, 0, 1, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/enroll", Status: run.faultStatus(1), Count: 1})
 			output, err := second.connect(ctx, second.writeKey(t, key.AuthKey))
 			if err == nil || strings.Contains(output, "enrolled") || strings.Contains(output, key.AuthKey) || second.core.Identity() != nil {
 				t.Errorf("a job enrolled without an answer: %v, %s", err, sidecar.RedactAuthKey(output))

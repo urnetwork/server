@@ -191,7 +191,7 @@ func TestE2eUserLife5RolledBackLog(t *testing.T) {
 		quiet("a second time")
 
 		// the log is whole again
-		over = run.Disturb(t, world, 1, 2, sidecart3.T3ApiFault{Method: http.MethodGet, PathPrefix: "/network/config/projection", Status: run.faultStatus(),
+		over = run.Disturb(t, world, 1, 2, sidecart3.T3ApiFault{Method: http.MethodGet, PathPrefix: "/network/config/projection", Status: run.faultStatus(2),
 			Count: 1, Match: userAskedBy(core.Identity().ClientId)})
 		withholder.release()
 		share()
