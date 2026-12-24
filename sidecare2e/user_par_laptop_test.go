@@ -697,8 +697,8 @@ func (self *userParDesk) outage(ctx context.Context, t testing.TB, repoId sideca
 	self.stock.cuts++
 }
 
-// The outage of a case whose files are in no store: evs's answer to one of the next pushes of what the agents' runs write
-// to the vault is lost. The func it returns ends it.
+// In the outage's place for a case whose files are in no store, or which is about its agents' runs alone: evs's answer to
+// one of the next pushes of what those runs write to the vault is lost. The func it returns ends it.
 func (self *userParDesk) losePush(t testing.TB) (over func()) {
 	t.Helper()
 	run := &userVariantRun{Case: self.stock.name, Seed: self.stock.seed, Chaos: self.stock.chaos}
