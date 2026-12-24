@@ -25,7 +25,6 @@ TestE2eUserIrev10
 TestE2eUserIrev10Switches
 TestE2eUserIrev10Template
 TestE2eUserMail4SendAcrossEdgeRestart
-TestE2eUserModel7Island
 TestE2eUserModel9
 TestE2eUserNet1Names
 TestE2eUserNet2Offices
@@ -41,8 +40,5 @@ TestE2eUserTeam1
 TestE2eUserTeam2
 TestE2eUserTeam3
 TestE2eUserTeam4
-TestE2eUserTmpl15Report
-TestE2eUserTmpl4Refusals
-TestE2eUserTmpl5Limit
 TestE2eUserWeb1CtAlarm
 TestE2eUserWeb2MemberRemoval
