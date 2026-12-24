@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,40 @@ import (
 	"github.com/urnetwork/sidecar/handler"
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 )
+
+// The plans sheet's caller carries the network's tier as it is read, whatever its credential, and a read that fails
+// refuses the sheet: no plan is named by one.
+func TestComputeTiersCallerCarriesTheNetworksTier(t *testing.T) {
+	mount := &computeApiMount{settings: DefaultComputeApiMountSettings()}
+	networkId := server.NewId()
+	for _, credential := range []handler.ComputeApiCredential{
+		handler.ComputeApiCredentialSidecar, handler.ComputeApiCredentialNetwork, handler.ComputeApiCredentialAgent,
+	} {
+		for _, billing := range []model.ComputeNetworkBilling{
+			{Tier: model.NetworkTierFree, Community: true}, {Tier: model.NetworkTierPro, Community: true}, {Tier: model.NetworkTierTeam, Team: true},
+		} {
+			setComputeApiRead(t, &computeApiNetworkBilling, func(_ context.Context, billingNetworkId server.Id) model.ComputeNetworkBilling {
+				if billingNetworkId != networkId {
+					t.Fatal("read another network")
+				}
+				return billing
+			})
+			caller := &handler.ComputeApiCaller{Credential: credential, NetworkId: networkId}
+			if refusal := mount.planCaller(t.Context(), caller); refusal != nil || caller.NetworkTier != string(billing.Tier) || caller.Team != billing.Team {
+				t.Errorf("%v on %s: %+v, %+v", credential, billing.Tier, caller, refusal)
+			}
+		}
+		setComputeApiRead(t, &computeApiNetworkBilling, func(context.Context, server.Id) model.ComputeNetworkBilling {
+			panic(errors.New("the read failed"))
+		})
+		caller := &handler.ComputeApiCaller{Credential: credential, NetworkId: networkId}
+		refusal := mount.planCaller(t.Context(), caller)
+		if refusal == nil || refusal.status != http.StatusServiceUnavailable || refusal.code != computeApiRefusalUnavailable ||
+			refusal.retryAfter != mount.settings.UnavailableRetryAfter || caller.NetworkTier != "" || caller.Team {
+			t.Errorf("%v after a failed read: %+v, %+v", credential, caller, refusal)
+		}
+	}
+}
 
 // QD-1955. A present but malformed credential is private even on refusal.
 // The anonymous feed cannot use any caller state.

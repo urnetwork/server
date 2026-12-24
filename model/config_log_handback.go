@@ -98,7 +98,7 @@ func claimConfigLogHandback(ctx context.Context, networkId server.Id, id server.
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			claimed, adopted = false, nil
-			if _, tier := loadNetworkTierWithConn(ctx, tx, networkId); tier.tier == NetworkTierFree {
+			if networkKeepsOwnStorageWithQuery(ctx, tx, networkId) {
 				return
 			}
 			var version *int64
@@ -128,7 +128,7 @@ func finishConfigLogHandback(ctx context.Context, networkId server.Id, id server
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			finished = false
-			if _, tier := loadNetworkTierWithConn(ctx, tx, networkId); tier.tier == NetworkTierFree {
+			if networkKeepsOwnStorageWithQuery(ctx, tx, networkId) {
 				return
 			}
 			var exists bool

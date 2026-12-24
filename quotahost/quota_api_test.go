@@ -235,7 +235,8 @@ func TestQuotaLimitsServeTheCacheAndRefreshBehindIt(t *testing.T) {
 }
 
 // enforce_sidecar_limits's state rides the cached limits to the host's engines and changes with a refresh, as a
-// tightening does: the source's answer is what Quota.Limits answers (owner decision 520).
+// tightening does: the source's answer is what Quota.Limits answers (owner decision 520). So does where the network's
+// storage is, and an answer that does not say it is carried as one that does not.
 func TestQuotaLimitsCarryEnforced(t *testing.T) {
 	api := newTestingQuotaApi()
 	quota, clock := newTestingApiQuota(t, api)
@@ -245,14 +246,19 @@ func TestQuotaLimitsCarryEnforced(t *testing.T) {
 	limits, err := quota.Limits(ctx, networkId)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, limits.Enforced, false)
+	connect.AssertEqual(t, limits.StorageHosted == nil, true)
 
-	api.setLimits(server.Id(networkId), &sidecar.QuotaLimits{Tier: string(model.NetworkTierPro), Limits: map[string]int64{"tls_endpoints": 10}, Enforced: true})
+	hosted := true
+	api.setLimits(server.Id(networkId), &sidecar.QuotaLimits{
+		Tier: string(model.NetworkTierPro), Limits: map[string]int64{"tls_endpoints": 10}, Enforced: true, StorageHosted: &hosted,
+	})
 	clock.Advance(quota.settings.LimitsTtl)
 	limits, _ = quota.Limits(ctx, networkId)
 	connect.AssertEqual(t, limits.Enforced, false)
 	quota.limitsLoadGroup.Wait()
 	limits, _ = quota.Limits(ctx, networkId)
 	connect.AssertEqual(t, limits.Enforced, true)
+	connect.AssertEqual(t, limits.StorageHosted != nil && *limits.StorageHosted, true)
 	connect.AssertEqual(t, limits.Limits["tls_endpoints"], int64(10))
 }
 
@@ -495,11 +501,13 @@ func TestBlockQuotaNeedsItsUrlAndCredential(t *testing.T) {
 }
 
 // The over-limit list's grace entries (§20.7; owner decision 816) cross the wire and back as they went, a lapse's
-// absent mail refusal included; an older answer with no grace reads none; an entry with no network, end or refusal, a
-// kind of no grace's, or a network listed twice makes the answer unusable; and HostQuota's clone shares no refusal.
+// absent mail refusal and a Pro plan change's kind (QD-1933) included; an older answer with no grace reads none; an
+// entry with no network, end or refusal, a kind of no grace's, or a network listed twice makes the answer unusable;
+// and HostQuota's clone shares no refusal.
 func TestQuotaApiOverLimitGraceRoundTrip(t *testing.T) {
 	lapse := connect.NewId()
 	chosen := connect.NewId()
+	change := connect.NewId()
 	end := time.Date(2027, 3, 6, 12, 0, 0, 0, time.UTC)
 	refusal := func(limit int64, used int64) *sidecar.QuotaRefusal {
 		return &sidecar.QuotaRefusal{LimitKey: "storage", Limit: limit, Used: used, Upgrade: true}
@@ -510,6 +518,7 @@ func TestQuotaApiOverLimitGraceRoundTrip(t *testing.T) {
 		GraceNetworks: map[connect.Id]*sidecar.QuotaGrace{
 			lapse:  {Kind: "", EndTime: end, Refusal: refusal(0, 10)},
 			chosen: {Kind: sidecar.QuotaGraceKindChosen, EndTime: end, Refusal: refusal(0, 20), MailRefusal: refusal(0, 20)},
+			change: {Kind: sidecar.StorageGraceKindChange, EndTime: end, Refusal: refusal(0, 30), MailRefusal: refusal(0, 30)},
 		},
 	}
 	wire, err := json.Marshal(NewQuotaApiOverLimit(overLimit))
@@ -524,7 +533,9 @@ func TestQuotaApiOverLimitGraceRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	connect.AssertEqual(t, len(back.GraceNetworks), 2)
+	connect.AssertEqual(t, len(back.GraceNetworks), 3)
+	connect.AssertEqual(t, back.GraceNetworks[change].Kind, sidecar.StorageGraceKindChange)
+	connect.AssertEqual(t, *back.GraceNetworks[change].MailRefusal, *refusal(0, 30))
 	connect.AssertEqual(t, back.GraceNetworks[lapse].Kind, "")
 	connect.AssertEqual(t, back.GraceNetworks[lapse].EndTime.Equal(end), true)
 	connect.AssertEqual(t, *back.GraceNetworks[lapse].Refusal, *refusal(0, 10))
