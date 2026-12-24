@@ -489,7 +489,8 @@ func TestE2eUserHome8Suspended(t *testing.T) {
 		if shown.State != sidecar.ComputeAccountStateSuspended {
 			t.Fatalf("with nothing left to spend the app shows %+v", shown)
 		}
-		if !warning.MoveToIslands || warning.DaysLeft != 30 {
+		// no service sells this network credits, and the move is offered all the same
+		if shown.SalesOpen || !warning.MoveToIslands || warning.DaysLeft != 30 {
 			t.Fatalf("the app does not offer the move to local storage: %+v (credits on sale %t)", warning, shown.SalesOpen)
 		}
 		closing.Screens().Showed("phone", "storage", fmt.Sprintf("%d days left, move to local storage %t", warning.DaysLeft, warning.MoveToIslands))
