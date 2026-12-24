@@ -5,6 +5,7 @@ package sidecare2e
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -94,7 +95,23 @@ func (self *merge8Desk) publishBoth(ctx context.Context, t testing.TB, host stri
 		t.Fatalf("%s: %s's approval filed another request, %s beside %s", host, first.name, again, id)
 	}
 	self.requireUnpublished(ctx, t, "on the word of "+first.name+" alone", host)
-	self.approve(ctx, t, last, id, host)
+	self.answer(ctx, t, last, id, host)
+	self.await(ctx, t, "Cleo's laptop hears that both approved "+host, func(ctx context.Context) error {
+		// the hint a daemon gets as the log moves, which this world's followers do not
+		if err := self.laptop.device.Follower().Client().CatchUp(ctx); err != nil {
+			return err
+		}
+		inbox := self.laptop.gate.Inbox()
+		if err := inbox.Poll(ctx); err != nil {
+			return err
+		}
+		status, err := inbox.Status(id)
+		if err == nil && status.State != sidecar.ApprovalStatusApproved {
+			published := self.laptop.device.Follower().AclEngine().State().PublishedNames(time.Now())
+			err = fmt.Errorf("the request is %s, and the network's rules let %d names be published", status.State, len(published))
+		}
+		return err
+	})
 	result, err := self.laptop.publishTls(ctx, settings)
 	if err != nil || len(result.GrantId) == 0 {
 		t.Fatalf("publish %s once both approved: %+v, %v", host, result, err)
