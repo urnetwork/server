@@ -26,15 +26,21 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 func runUserFind1Team(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "FIND-1", nil)
+	if err := closing.Surprises().Expect("Dana's laptop warns of the phone Ana admitted under her name, which none of hers signed (§5.6)",
+		sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventAdmissionAlarm)+`\b`, 1, 1); err != nil {
+		t.Fatal(err)
+	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		useUserFindModel(t)
-		world, space := newUserSdkWorld(t, func(settings *WorldSettings) { settings.NetworkCount = 0 })
+		world, space := newUserSdkWorld(t, func(settings *WorldSettings) { settings.NetworkCount, settings.CaseClose = 0, closing })
 		defer world.Close()
 		defer space.Close()
 		front := &userFindReceiptFront{next: &worldLb{block: world.Block(WorldBlockEvs)}}
@@ -72,6 +78,25 @@ func runUserFind1Team(t *testing.T, run *userVariantRun) {
 		})
 		journey.readShared(ctx, t, ben)
 		privacy.Check(ctx, t)
+		closing.Screens().Says(userVariantPhone, userFind1Hits, journey.danaRun.text)
+		closing.Screens().Says(userVariantPhone, "its agent's work", journey.benRun.text)
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: ana.Follower().Client(),
+			deviceNames: map[sidecar.Id]string{
+				ana.Sidecar().Identity().SidecarId: "Ana's laptop", phone.app.Core().Identity().SidecarId: userVariantPhone,
+				dana.Devices()[0].Sidecar().Identity().SidecarId: "Dana's laptop", ben.Devices()[0].Sidecar().Identity().SidecarId: "Ben's laptop",
+			},
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			statements: []string{
+				"repo_create(directory) by Ana's laptop",
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+				"sidecar_admit by Ana's laptop", "owner_confirm by Dana's laptop", "evs_share by Ben's laptop",
+				// her agent opens on the phone
+				"repo_create(agents) by phone", "repo_create(agent) by phone",
+			},
+		})
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
@@ -276,6 +301,7 @@ func (self *userFind1TeamJourney) consent(ctx context.Context, t testing.TB, dan
 	}); err != nil {
 		t.Fatalf("search her own vault on the confirmed phone: %v", err)
 	}
+	showUserFind1(userFind1Hits, fmt.Sprint(found.Hits[0].Fields["title"]))
 	if hit := found.Hits[0]; len(found.Hits) != 1 || hit.Fields["title"] != self.danaRun.text || hit.Trust != string(sidecar.SearchTrustOwn) || hit.Stub {
 		t.Fatalf("the confirmed phone shows %d hits, the first %+v", len(found.Hits), found.Hits[0])
 	}

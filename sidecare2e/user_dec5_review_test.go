@@ -21,7 +21,7 @@ import (
 )
 
 func TestE2eUserDec5Review(t *testing.T) {
-	qualification := qualifyUserReview(t, "DEC-5", 1)
+	run := newUserVariantRun(t, "DEC-5", "default")
 	closing := newCaseClose(t, "DEC-5", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -131,8 +131,11 @@ func TestE2eUserDec5Review(t *testing.T) {
 		shown := reviewing.Await("tag:" + crane + " " + craneId.String())
 		shown += reviewing.Await("tag:" + scale + " " + scaleId.String())
 		shown += reviewing.Await(question)
+		// under chaos api's answer to the base she files is lost, and her laptop knows it for its own
+		disturbed := run.Disturb(t, world.World, 0, 1, userLostConfigBase())
 		reviewing.Answer("yes")
 		shown += reviewing.Finish()
+		disturbed()
 		closing.Screens().Showed("Ana's terminal", "the tags' review", shown)
 		closing.Screens().Says("Ana's terminal", "the tags' review", crane, scale, "implicit_tag_owners is filed")
 		if err := team.Sync(ctx, position()); err != nil {
@@ -149,7 +152,6 @@ func TestE2eUserDec5Review(t *testing.T) {
 		if on, err := anas.run(ctx, "admin", "settings"); err != nil || !strings.Contains(on, "implicit_tag_owners: on\n") {
 			t.Errorf("Ana's settings after her yes: %v\n%s", err, on)
 		}
-		qualification.checkpoint(t, world.World)
 
 		capture := closing.currentCapture()
 		closing.Plant(capture, "tag name", scale)
@@ -168,6 +170,6 @@ func TestE2eUserDec5Review(t *testing.T) {
 			},
 		})
 		closing.finish(ctx, t)
-		qualification.finish(t)
+		run.Complete()
 	})
 }
