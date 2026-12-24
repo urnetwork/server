@@ -561,6 +561,22 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 
+	// Sam's vault in acme holds a note with the word too
+	core := phone.app.Core()
+	vaultRepoId := openUserFindVault(ctx, t, core, core.EvsClient(), core.ConfigFollower().Client(), sam.MemberId)
+	record := prepareUserBotFileRecord(ctx, t, core)
+	settleUserFindRecord(ctx, t, record)
+	refs, err := record.Writer().Append(&sidecar.RecordDraft{
+		Kind: sidecar.RecordKindNote, Source: sidecar.RecordSourceAgent, NoSession: true,
+		Body: &protocol.CoordinationBody{Text: "Ask about the orchard lease"},
+	})
+	if err != nil || len(refs) != 1 || refs[0] == nil || refs[0].LogId != vaultRepoId || refs[0].Spooled {
+		t.Fatalf("file Sam's note in his vault %s: %+v, %v", vaultRepoId, refs, err)
+	}
+	if err := record.Land(ctx, refs); err != nil {
+		t.Fatal(err)
+	}
+
 	// Sam's note is in his vault by now, so the Owner's desktop may file the Team's directory and record
 	if err := team.awaitTeamRepos(ctx, desktop); err != nil {
 		t.Fatal(err)
@@ -588,31 +604,6 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	}
 	oldText := userFindOldTitle + ", says " + self.privacy.Canary("acme note") + ".\n"
 	old, _ := writeUserFindArchive(ctx, t, desktop.Sidecar(), evs, repo.RepoId(), oldText, "Orchard rows planted in spring.\n")
-
-	// Sam's vault in acme holds a note with the word too
-	core := phone.app.Core()
-	vaultRepoId := openUserFindVault(ctx, t, core, core.EvsClient(), core.ConfigFollower().Client(), sam.MemberId)
-	record := prepareUserBotFileRecord(ctx, t, core)
-	settleUserFindRecord(ctx, t, record)
-	const vaultNote = "Ask about the orchard lease"
-	refs, err := record.Writer().Append(&sidecar.RecordDraft{
-		Kind: sidecar.RecordKindNote, Source: sidecar.RecordSourceAgent, NoSession: true,
-		Body: &protocol.CoordinationBody{Text: vaultNote},
-	})
-	if err != nil || len(refs) != 1 || refs[0] == nil {
-		t.Fatalf("file Sam's note in his vault: %d entries, %v", len(refs), err)
-	}
-	// a device keeps a note while its own work has the vault's newest head to read, and files it by itself after
-	settleUserFindRecord(ctx, t, record)
-	if err := record.Reader().Sync(ctx, vaultRepoId); err != nil {
-		t.Fatalf("read Sam's vault back: %v", err)
-	}
-	if !slices.ContainsFunc(record.Reader().Entries(vaultRepoId), func(entry *sidecar.RecordReadEntry) bool {
-		var body protocol.CoordinationBody
-		return entry.State == sidecar.RecordEntryLive && proto.Unmarshal(entry.Body, &body) == nil && body.GetText() == vaultNote
-	}) {
-		t.Fatalf("Sam's vault %s does not hold his note, filed as %+v", vaultRepoId, *refs[0])
-	}
 
 	stopIndexer := hostUserFindIndexer(ctx, t, sidecar.Id(team.NetworkId), desktop, repo.RepoId(), userFindSpringPath)
 	defer stopIndexer()

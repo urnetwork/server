@@ -75,7 +75,7 @@ func runUserFind3Tools(t *testing.T, run *userVariantRun) {
 		journey.searchWorkspace(ctx, t)
 		journey.withholdTainted(ctx, t)
 		journey.searchUnindexed(ctx, t)
-		journey.finishSearches(ctx, t, closing)
+		journey.finishSearches(ctx, t, closing, "repo_create(secret) by phone")
 		run.Complete()
 	})
 }
@@ -123,15 +123,16 @@ func openUserFindBusyApp(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 	return app
 }
 
-// The end of both of FIND-3's tests over the repository: each agent did all that was asked, and the close holds.
-func (self *userFind3Journey) finishSearches(ctx context.Context, t testing.TB, closing *caseClose) {
+// The end of each of FIND-3's tests over the repository: each agent did all that was asked, and the close holds. The
+// network's log ends with statements, what the test filed after its repository.
+func (self *userFind3Journey) finishSearches(ctx context.Context, t testing.TB, closing *caseClose, statements ...string) {
 	t.Helper()
 	self.desk.checkModel(t)
 	self.phone.checkModel(t)
 	self.privacy.Check(ctx, t)
 	closing.Screens().Says(userVariantPhone, "its agent's work", "fn parse_quiet() {}")
 	closing.Screens().Says(userFindDeskName, "its agent's work", "fn parse_quiet() {}")
-	self.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{self.core}, statements: self.statements("core")})
+	self.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{self.core}, statements: append(self.statements("core"), statements...)})
 }
 
 type userFind3Journey struct {
