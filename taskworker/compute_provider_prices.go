@@ -65,6 +65,15 @@ func newComputeProviderPricesRun(env operator.Env) (func(context.Context) error,
 	if engine := computeTeeRecovery.Load(); engine != nil {
 		// The approved account's own gate. With none installed no TEE model is listed.
 		args.TeeEligibility = engine.ChutesUsdcGateUntil
+	} else if treasury != nil {
+		// Chutes' gate as the compute hosts ask it, from the recorded gate and the balance they read: this process holds no
+		// signer of its own, and the hosts check everything again at each call.
+		gate, err := computeservice.NewChutesGammaAuthority(&computeservice.ChutesGammaAuthorityArgs{Env: env, Config: treasury, Providers: providers})
+		if err != nil {
+			glog.Infof("[computejobs]no private model of Chutes' is listed: %v\n", err)
+		} else {
+			args.TeeEligibility = gate.GateUntil
+		}
 	}
 	run, err := computeservice.NewComputeProviderPricesRun(args)
 	return run, policies, err

@@ -120,7 +120,8 @@ type HostDeps struct {
 	ProviderHttpClient *http.Client
 	// K_P's signer. nil: RunHost's own over the block's key file (gamma_signer.go).
 	HotkeySigner computeservice.ComputeHotkeySigner
-	Tee          *computeservice.ComputeTeeInstallation
+	// Chutes' account and who settles its calls. nil: RunHost's own where compute_gamma.yml opens it (chutes_gamma.go).
+	Tee *computeservice.ComputeTeeInstallation
 	// How this env pays each provider, compute_gamma.yml, read once as the block starts; nil where the env has none.
 	// nil: the env's own, which NewHost alone does not read.
 	Treasury func() (*computeservice.GammaTreasuryConfig, error)
@@ -510,16 +511,22 @@ func newBlockEngine(ctx context.Context, settings *HostSettings, deps *HostDeps)
 	}
 	treasury := hostTreasury(readTreasury)
 	computeSettings = hostTreasurySettings(computeSettings, treasury)
+	env := func() operator.Env {
+		if deps.Env != nil {
+			return deps.Env
+		}
+		return operator.GlobalEnv()
+	}
+	if hostDeps.Tee == nil {
+		if tee := newBlockChutesTee(treasury, env(), computeSettings, host.ClockOrReal()); tee != nil {
+			// the engine opens this account over an Env it was given, never over the process's by default
+			hostDeps.Tee, hostDeps.Env = tee, env()
+		}
+	}
 	if hostDeps.HotkeySigner == nil {
 		secretFile := deps.SecretFile
 		if secretFile == nil {
 			secretFile = vaultSecretFile
-		}
-		env := func() operator.Env {
-			if deps.Env != nil {
-				return deps.Env
-			}
-			return operator.GlobalEnv()
 		}
 		hostDeps.HotkeySigner = newBlockGammaSigner(treasury, secretFile, env, host.ClockOrReal().Now)
 	}
