@@ -162,7 +162,12 @@ func (self *userTeepTreasury) install(world *userTeeWorld, deps *computeservice.
 	chutes.Gamma, chutes.UsdcFallback = self.config, false
 	deps.Tee.Account.AccountId, deps.Tee.Account.UnitId = self.payer.Hotkey(), computeservice.ComputeChutesGammaUnit
 	deps.Tee.Authority = self.authority
-	deps.HotkeySigner = &teeWorldHotkeys{ComputeHotkeySigner: deps.HotkeySigner, payer: self.payer}
+	hotkeys, err := newTeeWorldHotkeys(deps, self.payer, self.config, world.clock)
+	if err != nil {
+		world.t.Errorf("the block's signer of Chutes' hotkey: %v", err)
+		return
+	}
+	deps.HotkeySigner = hotkeys
 	// the charges and the providers' ledger, which the hourly read of the balance needs
 	deps.GroupLinked = func(group computeservice.ComputeMigrationGroup) bool {
 		return group == computeservice.ComputeMigrationGroupC1 || group == computeservice.ComputeMigrationGroupC2

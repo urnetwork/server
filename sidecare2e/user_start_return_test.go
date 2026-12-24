@@ -357,7 +357,7 @@ func runUserStartReturn(t *testing.T, verifyPeerEdits bool, stock *userStart6Qua
 			written += len(fmt.Sprintf("Cleo's meeting note from her other device, part %d\n", index+1))
 		}
 		closing.expect(&caseNetwork{
-			network: team.T3Network, client: owner.Follower().Client(),
+			network: team.T3Network, client: owner.Follower().Client(), reached: true,
 			deviceNames: map[sidecar.Id]string{
 				owner.Sidecar().Identity().SidecarId: "Ana's laptop", binding.SidecarId: "Cleo's laptop",
 				otherDevices[0].Sidecar().Identity().SidecarId: "Cleo's other device",

@@ -147,6 +147,7 @@ func TestComputeDirectAlarmsEachReachTheirRule(t *testing.T) {
 		{kind: "direct_receipts", class: "compute-direct-receipts", says: "compute provider resume"},
 		{kind: "direct_receipts_suspend", class: "compute-direct-receipts-suspend", says: "compute provider suspend"},
 		{kind: "direct_mismatch_flag", class: "compute-direct-mismatch-flag", says: "compute_direct_mismatch"},
+		{kind: "settlement_key", class: "compute-direct-settlement-key", says: "compute-settlement-tag.yml"},
 		{kind: "direct_substitution", class: "compute-direct-substitution"},
 		{kind: "direct_mismatch", class: "compute-direct-mismatch"},
 	} {

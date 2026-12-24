@@ -95,8 +95,8 @@ func (self *tier19StripeRoute) RoundTrip(request *http.Request) (*http.Response,
 }
 
 // Sam redeems a code, reads what it did, buys credits on his laptop, pays for them, has them back on his card, and
-// subscribes to Mini, each with one yes of his in his browser. The code is on no page, and running the same redemption or
-// the same refund again moves nothing more.
+// opens a subscription to Mini, each with one yes of his in his browser. The code is on no page, and running the same
+// redemption again credits nothing more.
 func checkTier19OwnersMoney(ctx context.Context, t testing.TB, world *userVariantWorld, env *core.Env, stripe *computetest.FakeStripe) {
 	t.Helper()
 	const amount = 3 * computeLedgerCredit

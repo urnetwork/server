@@ -281,6 +281,12 @@ var pageClasses = []pageClass{
 		action:         computeDirectMismatchFlagAction,
 	},
 	{
+		class:          "compute-direct-settlement-key",
+		row:            "the broker's settlement key unreadable, every direct call refused",
+		firstMilestone: "M12",
+		action:         computeDirectSettlementKeyAction,
+	},
+	{
 		class:          "compute-policy-expiring",
 		row:            "the compute policy within 14 days of its not_after",
 		firstMilestone: "M12",

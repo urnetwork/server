@@ -672,7 +672,8 @@ func checkUserTeam6RelayDiscovery(ctx context.Context, t testing.TB, session *mc
 			})
 	})
 	if !found || groups.Tainted || bytes.Contains(wire, []byte(team6Task)) || bytes.Contains(wire, []byte(team6RepoName)) {
-		t.Fatal("Ben's MCP task search did not return Ana's active agent as a prose-free result")
+		t.Fatalf("Ben's MCP task search did not return Ana's active agent %s of run %s as a prose-free result: %.1500s", agent.name,
+			sidecar.EvsKeyId(agent.runId), wire)
 	}
 }
 

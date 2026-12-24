@@ -486,8 +486,8 @@ func computeShareText(name string, part float64, whole float64) string {
 // them, each label an opaque id or a closed set. TestComputeMetricNamesAreDocumented holds each to SIGNALS.md §33.
 const (
 	// a job's or the broker's alarm, by kind (rollup_day, rollup_total, gamma_unknown_spend, direct_settle_unread,
-	// direct_zero_retention, direct_receipts, direct_receipts_suspend, direct_mismatch_flag, direct_substitution,
-	// direct_mismatch, search_payer_transfer, search_nonce_unknown, search_sanctions_record, search_base_disagree,
+	// direct_zero_retention, direct_receipts, direct_receipts_suspend, direct_mismatch_flag, settlement_key,
+	// direct_substitution, direct_mismatch, search_payer_transfer, search_nonce_unknown, search_sanctions_record, search_base_disagree,
 	// search_row_retained)
 	computeMetricAlarms = "urnetwork_compute_alarms_total"
 	// A closed UTC day's fleet cache alarm by catalog model.

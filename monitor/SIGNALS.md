@@ -52661,7 +52661,7 @@ The metrics:
 - `urnetwork_compute_alarms_total{kind}`: `rollup_day`, `rollup_total`,
   `compute_chain_stopped`, `compute_chain_watch_unreadable`, `compute_chain_stop_delivery`,
   `gamma_unknown_spend`, `compute_provider_uncredited`, `direct_settle_unread`, `direct_zero_retention`,
-  `direct_receipts`, `direct_receipts_suspend`, `direct_mismatch_flag`, `direct_substitution`,
+  `direct_receipts`, `direct_receipts_suspend`, `direct_mismatch_flag`, `settlement_key`, `direct_substitution`,
   `direct_mismatch`, `search_payer_transfer`, `search_nonce_unknown`,
   `search_sanctions_record`, `search_base_disagree`, `search_row_retained`.
 
@@ -52742,6 +52742,12 @@ Classes:
   reach `compute_direct_mismatch`, so §9.11's refusal does not count it. The
   log names the Postgres fault: repair it. The call's `compute_charge` row
   keeps the served model, so review the provider's calls of that minute there.
+- `compute-direct-settlement-key` **PAGE** when the broker cannot read its
+  settlement key, the compute block's `compute-settlement-tag.yml` (§6.6): it
+  refuses every direct call, and a device's settlement of one in flight.
+  Restore the file, the same key where calls are open. The block reads it again
+  by itself. `compute_direct_settle` needs no such key and goes on settling
+  meanwhile.
 - `compute-direct-substitution` **WARN** when a direct provider served a model
   it listed only after the call was admitted, which is its own substitution
   and never the network's (§9.7). Raise it with the provider. One that goes on

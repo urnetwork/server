@@ -382,6 +382,8 @@ user stack store sidecare2e TestE2eUserHome4RoomRunsOut tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4MailMerges tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserHome4Page tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4StoreMovesToAnotherComputer tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome4StopsHoldingStorage tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserHome4StopsHoldingStorage tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4ReposOfOneName tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserHome4 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserModel3

@@ -80,6 +80,7 @@ var alertClassKinds = map[string]alertClassKind{
 	"compute-direct-receipts":         pageAlertClass,
 	"compute-direct-receipts-suspend": pageAlertClass,
 	"compute-direct-mismatch-flag":    pageAlertClass,
+	"compute-direct-settlement-key":   pageAlertClass,
 	"compute-direct-substitution":     incidentAlertClass,
 	"compute-direct-mismatch":         incidentAlertClass,
 	"compute-reconcile-gap":           pageAlertClass,

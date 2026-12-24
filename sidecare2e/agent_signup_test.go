@@ -37,6 +37,14 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
+// Where each caller without `ur` calls from, a /29 apart, since api counts refused sign-ins by it.
+const (
+	agentSignupPlainSource      = "198.51.100.8:50443"
+	agentSignupMallorySource    = "198.51.100.16:50443"
+	agentSignupMalloryKeySource = "198.51.100.24:50443"
+	agentSignupAgentSource      = "198.51.100.32:50443"
+)
+
 // What `ur signup --agent` keeps of its wallet on a computer with no key store.
 type agentSignupWallet struct {
 	Blockchain    string `json:"blockchain"`
@@ -133,6 +141,22 @@ type agentSignupCaller struct {
 	doubleKey *bridge.SigningKey
 }
 
+// Has the close look for the addresses these callers call from in all that api keeps and logs: a sign-up and a sign-in
+// leave their address nowhere (AGENT-1's recorder). api reads it in the head the lb writes, in memory alone, and call
+// holds each answer to it.
+func plantAgentSignupSources(t testing.TB, closing *caseClose, capture *sidecartest.PrivacyCapture, sources ...string) {
+	t.Helper()
+	const kind = "a caller's address"
+	if err := capture.Declare("connect-3", kind, sidecartest.PrivacyClassHandler); err != nil {
+		t.Fatal(err)
+	}
+	closing.settings.Privacy.UnshownKindReasons[kind] = "no surface shows an agent the address it called from"
+	for _, source := range sources {
+		address, _, _ := net.SplitHostPort(source)
+		closing.Plant(capture, kind, address)
+	}
+}
+
 // A wallet_auth over a fresh challenge.
 func (self *agentSignupCaller) walletAuth(ctx context.Context, t testing.TB) *model.WalletAuthArgs {
 	t.Helper()
@@ -182,6 +206,9 @@ func (self *agentSignupCaller) call(ctx context.Context, t testing.TB, path stri
 	answer, err := io.ReadAll(response.Body)
 	if err != nil {
 		t.Fatalf("POST %s: %v", path, err)
+	}
+	if address, _, _ := net.SplitHostPort(self.source); bytes.Contains(answer, []byte(address)) {
+		t.Errorf("POST %s answers with the address it was called from", path)
 	}
 	return response.StatusCode, answer
 }
@@ -300,12 +327,14 @@ func TestE2eAgentSignsUpWithTwoSignatures(t *testing.T) {
 		}
 		requireHeld("after the recovery")
 
+		plantAgentSignupSources(t, closing, capture, agentSignupPlainSource, agentSignupMallorySource, agentSignupMalloryKeySource, agentSignupAgentSource)
+
 		// an agent with no ur: its wallet registered no double key, and it signs in by its chain's key
 		_, plainSecret, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
 			t.Fatal(err)
 		}
-		plain := &agentSignupCaller{world: world.World, source: "198.51.100.8:50443", address: solana.PrivateKey(plainSecret).PublicKey().String(),
+		plain := &agentSignupCaller{world: world.World, source: agentSignupPlainSource, address: solana.PrivateKey(plainSecret).PublicKey().String(),
 			sign: func(message []byte) []byte { return ed25519.Sign(plainSecret, message) }}
 		created := &model.NetworkCreateResult{}
 		plain.require(ctx, t, "/auth/network-create", &model.NetworkCreateArgs{NetworkName: "plainagent", Terms: true, WalletAuth: plain.walletAuth(ctx, t)}, created)
@@ -325,16 +354,16 @@ func TestE2eAgentSignsUpWithTwoSignatures(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		mallory := &agentSignupCaller{world: world.World, source: "198.51.100.16:50443", address: wallet.WalletAddress,
+		mallory := &agentSignupCaller{world: world.World, source: agentSignupMallorySource, address: wallet.WalletAddress,
 			sign: func(message []byte) []byte { return ed25519.Sign(secret, message) }}
 		credential := "Bearer " + login.Network.ByJwt
 		mallory.requireRefused(ctx, t, "the wallet's signature alone", credential, "wallet_auth.double_signature")
-		mallory.source, mallory.doubleKey = "198.51.100.24:50443", malloryKey
+		mallory.source, mallory.doubleKey = agentSignupMalloryKeySource, malloryKey
 		mallory.requireRefused(ctx, t, "the wallet's signature and another double key", credential, "The double signature is not this wallet's")
 		requireHeld("after Mallory")
 
 		// the agent's own two signatures still open it
-		agent := &agentSignupCaller{world: world.World, source: "198.51.100.32:50443", address: wallet.WalletAddress, sign: mallory.sign, doubleKey: doubleKey}
+		agent := &agentSignupCaller{world: world.World, source: agentSignupAgentSource, address: wallet.WalletAddress, sign: mallory.sign, doubleKey: doubleKey}
 		opened := &model.AuthLoginResult{}
 		agent.require(ctx, t, "/auth/login", &model.AuthLoginArgs{WalletAuth: agent.walletAuth(ctx, t)}, opened)
 		if opened.Network == nil || opened.Network.ByJwt == "" {
