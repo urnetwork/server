@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // START-4's witness: a server that keeps a removal from a device is found out by another device of the network, whose
 // log's head it compares with its own at each start (DESIGN 6.4; owner decision 129), not only an hour later.
