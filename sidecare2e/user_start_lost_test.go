@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -273,9 +274,10 @@ func TestE2eUserStart4(t *testing.T) {
 }
 
 // The phone is taken while it is in use: it has a stream to Dana's laptop open and serves a socket of its own. Dana
-// removes it, and within 90 seconds the stream is closed, nobody finds its socket, and its credentials are refused.
+// removes it, and within 90 seconds the stream is closed, nobody finds its socket, and its credentials are refused. With
+// chaos the NAS that keeps the log restarts as soon as it holds the removal, or sockets refuses the next requests.
 func TestE2eUserStart4ClosesWhatThePhoneHadOpen(t *testing.T) {
-	reportUserCase(t, "START-4", userVariantStore)
+	run := newUserVariantRun(t, "START-4", userVariantStore)
 	closing := newCaseClose(t, "START-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserStart4World(t, closing, userVariantStore)
@@ -362,6 +364,10 @@ func TestE2eUserStart4ClosesWhatThePhoneHadOpen(t *testing.T) {
 		closing.Screens().Showed("laptop", "removal", words)
 		closing.Screens().Says("laptop", "removal", phoneId)
 		deadline := time.Now().Add(userStart4CloseTimeout)
+		if run.Picks(0, 2) {
+			run.AddFaults(world.loseStore(ctx, t))
+		}
+		over := run.Disturb(t, world.World, 1, 2, sidecart3.T3ApiFault{Service: WorldBlockSockets, Status: http.StatusServiceUnavailable, Count: 3})
 
 		world.awaitRefused(ctx, t, deadline)
 		if err := stream.SetReadDeadlineMillis(deadline.UnixMilli()); err != nil {
@@ -383,6 +389,7 @@ func TestE2eUserStart4ClosesWhatThePhoneHadOpen(t *testing.T) {
 			output, err := laptop.run(closeCtx, "socket", "listeners", userStart4AppSocket)
 			return !strings.Contains(output, phoneId), fmt.Errorf("ur socket listeners: %w\n%s", err, output)
 		})
+		over()
 		// the removal rotated K_sock: the tablet reads the new key from the config the laptop signed and keeps the old
 		// one beside it, so it goes on reaching the laptop, and the phone never holds the new one
 		newPaths := [][]byte{}
@@ -407,6 +414,7 @@ func TestE2eUserStart4ClosesWhatThePhoneHadOpen(t *testing.T) {
 		closing.Screens().Says("tablet", "note", note)
 		closing.expect(world.expected(repoId, []int{len(note)}, nil))
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 

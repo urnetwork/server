@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
 
 // The one fault a chaos run adds to its case, on its seed: requests of the case's world that a service refuses or whose
 // answer is lost, or a block that is down while a person acts. Each counts only once it was seen to act.
@@ -39,25 +39,6 @@ func (self *userVariantRun) Disturb(t testing.TB, world *World, point, count uin
 		}
 		self.AddFaults(acted)
 		t.Logf("%s: %d requests (%s %s%s) met the fault at point %d", self.Case, acted, fault.Method, fault.Service, fault.PathPrefix, point)
-	}
-}
-
-// Disturb for a world whose devices reach it through a front of their own, where a fault may pick one device's calls. The
-// front loses the answer of a call it meets, unless the fault names a status.
-func (self *userVariantRun) DisturbFront(t testing.TB, front *userVariantIngress, point, count uint64, fault userVariantFault) (over func()) {
-	t.Helper()
-	if !self.Picks(point, count) {
-		return func() {}
-	}
-	run := front.AddFault(fault)
-	return func() {
-		t.Helper()
-		acted := run.Stop()
-		if acted == 0 {
-			t.Fatalf("%s: no call met the fault at point %d: %+v", self.Case, point, fault)
-		}
-		self.AddFaults(acted)
-		t.Logf("%s: %d calls of %q (%s %s%s) met the fault at point %d", self.Case, acted, fault.Device, fault.Method, fault.Service, fault.PathPrefix, point)
 	}
 }
 

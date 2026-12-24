@@ -19,6 +19,7 @@ import (
 // calls and the search as three charges, each service at the sum of its own, and the statement and the balance agree.
 func TestE2eUserPay1Used(t *testing.T) {
 	const credits = 20
+	closing := newPayBudgetClose(t, "PAY-1")
 	runUserPayLedger(t, "PAY-1", 1, nil, func(ctx context.Context, run *userPayRun, ledger *computeLedgerWorld) {
 		t := ledger.t
 		world := newDirectComputeWorld(t, ctx, ledger)
@@ -151,6 +152,10 @@ func TestE2eUserPay1Used(t *testing.T) {
 			t.Fatalf("the statement holds %d charges of %s, want 3 of %s", count, sidecar.ComputeMoneyText(stated), sidecar.ComputeMoneyText(total))
 		}
 		checkUserPayPrivacy(t, world.World, world.serviceLog, prompt, answer, userTool1Objective, userTool1Query, userTool1Excerpt)
+		closing.plantPayWords(prompt, answer, userTool1Objective, userTool1Query)
+		closing.finishPayWallet(ctx, t, laptop.network, credits*computeLedgerCredit, map[computemodel.ComputeChargeKind]int64{
+			computemodel.ComputeChargeKindInference: 2 * userPay4AgentCharge, computemodel.ComputeChargeKindWebSearch: userPay7SearchPrice,
+		}, "repo_create(agents)", "repo_create(agent)")
 	})
 }
 

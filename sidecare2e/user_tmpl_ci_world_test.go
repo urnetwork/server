@@ -24,11 +24,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -72,14 +74,24 @@ type tmplCiWorld struct {
 	enclave       *tmplCiEnclave
 	// The PATH of a runner and of the enclave: the pinned tools first.
 	path string
+	// The case's shared close.
+	closing *caseClose
+	// The repositories Dana installed a template on, in order.
+	installs []string
 }
 
-// Runs the case called name in that world, in a process of its own. No hosted service may come to hold any of private's
-// values.
+// Runs the case called name, its id first, in that world, in a process of its own, and ends it in the shared close. No
+// hosted service may come to hold any of private's values.
 func runTmplCi(t *testing.T, name string, private map[string]string, body func(ctx context.Context, t testing.TB, world *tmplCiWorld)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	qualification := qualifyUserReview(t, name, 1)
+	// the child has the world, and the parent nothing to close
+	if os.Getenv(computeBudgetChildEnv) == strconv.Itoa(os.Getppid()) {
+		caseId, _, _ := strings.Cut(name, " ")
+		closing := newCaseClose(t, caseId, nil)
+		closing.leaveOut("the case launches one enclave, whose cost ENC-1 reads, and asks no model", sidecartest.CaseCheckMoney)
+	}
 	directory := userReviewRuntimeDirectory(t)
 	ran := false
 	runComputeEnclaveTest(t, nil, func(ctx context.Context, enclaves *computeEnclaveWorld) {
@@ -87,13 +99,51 @@ func runTmplCi(t *testing.T, name string, private map[string]string, body func(c
 		world := newTmplCiWorld(ctx, enclaves, directory)
 		qualification.checkpoint(enclaves.t, enclaves.World)
 		body(ctx, enclaves.t, world)
-		requireCaseAuthKeys(ctx, enclaves.t, enclaves.World.T3().Net().Capture())
-		checkUserReviewPrivate(enclaves.t, enclaves.World, private)
+		world.closes(ctx, private)
 		qualification.finish(enclaves.t)
 	})
 	if !ran && !t.Failed() {
 		qualification.ranInChild()
 	}
+}
+
+// The case's last step, while Dana's devices are open: each install opened its one pull request, which her phone approved,
+// and no service holds private's texts.
+func (self *tmplCiWorld) closes(ctx context.Context, private map[string]string) {
+	t := self.t
+	t.Helper()
+	self.closing.Effects().Read(tmplDelivery, func(context.Context) ([]string, error) {
+		titles := []string{}
+		for _, repository := range slices.Compact(slices.Sorted(slices.Values(self.installs))) {
+			pulls, err := self.git.Pulls(repository)
+			if err != nil {
+				return nil, err
+			}
+			for _, pull := range pulls {
+				if strings.HasPrefix(pull.Head, "ur/") {
+					titles = append(titles, repository+": "+pull.Title)
+				}
+			}
+		}
+		return titles, nil
+	})
+	laptop, phone := self.laptop.device, self.phone.device
+	vault, _ := awaitMemberVault(ctx, t, laptop)
+	names := map[sidecar.Id]string{laptop.Sidecar().Identity().SidecarId: tmplLaptop, phone.Sidecar().Identity().SidecarId: tmplPhone}
+	tmplRecord(self.closing, "Dana's vault", vault, names, slices.Repeat(tmplApproved, len(self.installs)), self.laptop.record, self.phone.record)
+	for kind, text := range private {
+		self.closing.Plant(self.closing.currentCapture(), kind, text)
+	}
+	// the enclave enrolled by a key api made for it, which stands in the answer that made it and the request that spent it,
+	// and which the close holds to a spent one where api keeps the answer
+	capture := self.closing.currentCapture()
+	if err := errors.Join(
+		capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api response body"),
+		capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api request body"),
+	); err != nil {
+		t.Fatal(err)
+	}
+	self.closing.finish(ctx, t)
 }
 
 func newTmplCiWorld(ctx context.Context, enclaves *computeEnclaveWorld, directory string) *tmplCiWorld {
@@ -106,7 +156,7 @@ func newTmplCiWorld(ctx context.Context, enclaves *computeEnclaveWorld, director
 		t.Fatal(err)
 	}
 	sidecar.UseInferReleaseManifestForTest(t, engine.Manifest())
-	self := &tmplCiWorld{computeEnclaveWorld: enclaves}
+	self := &tmplCiWorld{computeEnclaveWorld: enclaves, closing: caseCloseRunning.Load()}
 	self.laptop, self.phone = enclaves.addSponsor(ctx, "dana-checks")
 	for _, sponsor := range []*enclaveSponsor{self.laptop, self.phone} {
 		if err := sponsor.record.PrepareDirectWrites(ctx); err != nil {
@@ -151,6 +201,9 @@ func newTmplCiWorld(ctx context.Context, enclaves *computeEnclaveWorld, director
 	self.laptop.templates, self.phone.templates = self.enclave, self.enclave
 	self.desk = newUserReviewTerminal(t, ctx, directory, "laptop", self.laptop.device.Sidecar())
 	self.pocket = newUserReviewTerminal(t, ctx, directory, "phone", self.phone.device.Sidecar())
+	for device, terminal := range map[string]*userReviewTerminal{tmplLaptop: self.desk, tmplPhone: self.pocket} {
+		terminal.printed = func(typed, output string) { self.closing.Screens().Showed("Dana's "+device, "ur "+typed, output) }
+	}
 	return self
 }
 
@@ -206,6 +259,9 @@ func (self *tmplCiWorld) install(ctx context.Context, template, repository strin
 	if result == nil || result.Branch != installed[2] || result.Branch != "ur/"+template+"/install" || result.Parked || !result.Draft {
 		t.Fatalf("the install of %s left %+v and said:\n%s", template, result, output)
 	}
+	self.installs = append(self.installs, repository)
+	self.closing.Effects().Did(tmplDelivery, repository+": "+self.pull(repository, result.Branch).Title)
+	self.closing.Screens().Says("Dana's "+tmplPhone, "ur approve "+id.String(), repository)
 	return result
 }
 

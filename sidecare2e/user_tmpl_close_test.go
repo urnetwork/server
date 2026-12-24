@@ -21,6 +21,9 @@ const (
 	// an effect of a case: what a first run delivered, by its repository and its title
 	tmplDelivery = "first run's delivery"
 
+	// what the app shows of an installed program's checks and their findings
+	tmplChecksPage = "the program's checks"
+
 	// the person's devices
 	tmplLaptop = "laptop"
 	tmplPhone  = "phone"
@@ -100,6 +103,63 @@ func (self *tmplWorld) closes(ctx context.Context, t testing.TB, calls int, appr
 		self.closing.Plant(self.closing.currentCapture(), kind, text)
 	}
 	self.closing.finish(ctx, t)
+}
+
+// Why no device of Dana's shows her source: what the checks read of it stays in build1.
+const tmplHostedUnshown = "it stays in build1 and on the git host, and her devices show the files' names and how many findings there are"
+
+// Says of these kinds of text why none of Dana's devices shows them.
+func (self *tmplChecksWorld) unshown(kinds ...string) {
+	for _, kind := range kinds {
+		self.closing.settings.Privacy.UnshownKindReasons[kind] = tmplHostedUnshown
+	}
+}
+
+// The case's last step, while Dana's devices are open. calls is how often its script asked a model, approvals is what
+// her vault holds of them, oldest first, and private is the text of the case by its kind.
+func (self *tmplChecksWorld) closes(ctx context.Context, t testing.TB, calls int, approvals []tmplEntry, private map[string]string) {
+	t.Helper()
+	if asked, left := len(self.model.Calls()), self.model.Remaining(); asked != calls || left != 0 {
+		t.Fatalf("the model was asked %d times, want %d, with %d scripted turns left", asked, calls, left)
+	}
+	// only a program's own branches: a colleague's change is no effect of the case
+	self.closing.Effects().Read(tmplDelivery, func(context.Context) ([]string, error) {
+		titles := []string{}
+		for _, repository := range self.repositories {
+			pulls, err := self.git.Pulls(repository)
+			if err != nil {
+				return nil, err
+			}
+			for _, pull := range pulls {
+				if strings.HasPrefix(pull.Head, "ur/") {
+					titles = append(titles, repository+": "+pull.Title)
+				}
+			}
+		}
+		return titles, nil
+	})
+	roomRecord, err := self.room.Sidecar().Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[sidecar.Id]string{self.laptop.core.Identity().SidecarId: tmplLaptop, self.phone.core.Identity().SidecarId: tmplPhone, self.room.Sidecar().Identity().SidecarId: tmplChecksRunner}
+	tmplRecord(self.closing, "Dana's vault", self.vault, names, approvals, self.writer, self.answers, roomRecord)
+	for kind, text := range private {
+		self.closing.Plant(self.closing.currentCapture(), kind, text)
+	}
+	self.closing.finish(ctx, t)
+}
+
+// The case had this pull request opened on repository, once.
+func (self *tmplChecksWorld) delivers(repository, title string) {
+	if self.closing != nil {
+		self.closing.Effects().Did(tmplDelivery, repository+": "+title)
+	}
+}
+
+// Nothing of this title may ever be opened on repository.
+func (self *tmplChecksWorld) deliversNever(repository, title string) {
+	self.closing.Effects().Refused(tmplDelivery, repository+": "+title)
 }
 
 // Holds the approvals of a person's vault to want, oldest first, each signed by the device names calls it by. The first

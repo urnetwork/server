@@ -37,10 +37,12 @@ import (
 func TestE2eUserGate2Transcript(t *testing.T) {
 	stock := newUserVariantRun(t, "GATE-2", "recorded")
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "GATE-2", nil)
 	transcript := userGate2Transcript(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
@@ -187,6 +189,14 @@ func TestE2eUserGate2Transcript(t *testing.T) {
 		disturbed()
 		stock.Complete()
 		t.Log("Claude's pinned recorded wire reached the loopback gateway through the test Messages front. Dana's second device verified both signed local model records.")
+		closing.leaveOut("both turns ran on the model scripted on the laptop, and no broker or balance stands in this world", sidecartest.CaseCheckMoney)
+		closing.plantPayWords("Use the fixture tool to read the result.", "synthetic observation")
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: owner.Follower().Client(), files: []*caseRepoFile{closing.tierNote(ctx, t, network)},
+			deviceNames: payDeviceNames(network.T3Network),
+			statements:  []string{"sidecar_admit by laptop", "repo_create(vault) by laptop", "repo_create by laptop", "repo_grant by laptop"},
+		})
+		closing.finish(ctx, t)
 	})
 }
 

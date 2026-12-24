@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
 
 package sidecare2e
 
@@ -34,6 +34,17 @@ type userVariantRun struct {
 // own *testing.T: its report waits for every cleanup of the world.
 func newUserVariantRun(t *testing.T, name string, served ...string) *userVariantRun {
 	t.Helper()
+	self, scheduled := readUserVariantRun(t, name, served...)
+	if scheduled {
+		t.Cleanup(func() { self.report(t) })
+	}
+	return self
+}
+
+// The run the environment names, which reports nothing itself, and whether it is a scheduled one: for a case that runs
+// in a process of its own, whose parent reports it (ranInChild).
+func readUserVariantRun(t testing.TB, name string, served ...string) (*userVariantRun, bool) {
+	t.Helper()
 	self := &userVariantRun{Case: name, Variant: os.Getenv("SIDECAR_E2E_VARIANT")}
 	if self.Variant == "" {
 		self.Variant = served[0]
@@ -44,7 +55,7 @@ func newUserVariantRun(t *testing.T, name string, served ...string) *userVariant
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
 	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
 	if !legSet && !chaosSet {
-		return self
+		return self, false
 	}
 	seedText := os.Getenv(worldBurstSeedEnv)
 	seed, err := strconv.ParseUint(seedText, 10, 64)
@@ -52,8 +63,7 @@ func newUserVariantRun(t *testing.T, name string, served ...string) *userVariant
 		t.Fatalf("a scheduled %s needs the stack leg, an explicit chaos mode and a canonical decimal seed", name)
 	}
 	self.Seed, self.Chaos = seed, chaos == "1"
-	t.Cleanup(func() { self.report(t) })
-	return self
+	return self, true
 }
 
 // Counts faults this run added and saw act.

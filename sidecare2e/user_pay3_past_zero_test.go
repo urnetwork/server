@@ -33,7 +33,7 @@ const (
 func TestE2eUserPay3PastZero(t *testing.T) {
 	run := readUserPayRun(t, "PAY-3", 1)
 	settings := defaultUserToolWorldSettings()
-	settings.Name, settings.Mail, settings.Timeout = "dana-past-zero", true, 8*time.Minute
+	settings.Name, settings.Mail, settings.Timeout, settings.Close = "dana-past-zero", true, 8*time.Minute, "PAY-3"
 	settings.ConfigureWorld = func(world *WorldSettings) { world.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000 }
 	clock := newParClock()
 	settings.ConfigureComputer = userPay3ScheduleClock(clock)
@@ -153,11 +153,30 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 		search.bringLedger()
 		world.bookNetworks(ctx, networkId)
 		requireState(sidecar.ComputeAccountStateActive, topUp-2*userToolSearchPrice)
-		search.requirePrivate(ctx, world, map[string]string{
+		private := map[string]string{
 			"the prompt": ask, "the laptop's file": userPay3Notes, "the letter": userPay3Letter,
 			"the query": userTool1Query, "the objective": userTool1Objective, "a result": userTool1Excerpt,
 			"the agent's answer": userPay3ZeroAnswer, "the program's task": userPay3HourlyTask, "the program's answer": userPay3HourlyAnswer,
-		})
+		}
+		search.requirePrivate(ctx, world, private)
+
+		// Both computers' day spent the first credits, and each search after the top-up cost its price once.
+		closing, name := world.closing, world.network.Name
+		for kind, value := range private {
+			switch kind {
+			case "the program's task", "the program's answer":
+				closing.plantUnshown(kind, value, "her hourly program runs with nobody at it, and no app or terminal of hers opens its runs here")
+			default:
+				closing.plant(map[string]string{kind: value})
+			}
+		}
+		ledger := closing.caseClose.computeLedger(world.network.T3Network)
+		ledger.Moves("credits "+name, name, userTool1Credits*computeLedgerCredit+topUp)
+		ledger.Moves("inference "+name, name, -userTool1Credits*computeLedgerCredit)
+		ledger.Moves("web_search "+name, name, -2*userToolSearchPrice)
+		closing.registered(userToolLaptop, userToolLaptop)
+		closing.asksThePerson(t)
+		closing.terminalSays(userPay3RanOut, string(sidecar.ComputeAccountStateSuspended))
 	})
 	run.qualify(t, nil, false)
 }

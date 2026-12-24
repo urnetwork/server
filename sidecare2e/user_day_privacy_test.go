@@ -12,6 +12,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -34,10 +35,12 @@ import (
 // A fresh signed-in SDK phone recovers with the same words that open Sam's
 // encrypted export and verifies the old profile's signed retirement. Sam's network is from before entry 23's move, so
 // the hosted store still holds what its free plan made there: TestE2eUserDay3 is the month of one made since, whose
-// store is Sam's own NAS.
+// store is Sam's own NAS. With chaos api refuses the entry that starts the recovery or the one that retires the old phone,
+// or its answer is lost.
 func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
-	reportUserCase(t, "DAY-3", "default")
+	run := newUserVariantRun(t, "DAY-3", "default")
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "DAY-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		// The MX router uses wall time. The recovery clock below only moves
 		// the hosted config sequencer and the recovering device.
@@ -49,6 +52,7 @@ func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
 			settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
 			settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
 			settings.mailWakeDialReady = mxDialer
+			closing.join(settings)
 		})
 		defer world.Close()
 		defer space.Close()
@@ -359,11 +363,22 @@ func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
 			defer code.Erase()
 			return fresh.RecoverWithCode(ctx, code, sidecar.SidecarActConfirmed)
 		}
+		signs := sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/delta", Status: run.faultStatus(), Count: 1,
+			Match: userAskedBy(fresh.Identity().ClientId)}
+		over := run.Disturb(t, world, 0, 2, signs)
 		pending, err := recoverWords()
+		if run.Picks(0, 2) && err != nil {
+			// api did not say that it holds his entry, so Sam gives his words again
+			userRecoveryWait(ctx, t, "Sam's entry in api's log", func() (bool, error) {
+				pending, err = recoverWords()
+				return err == nil, err
+			})
+		}
 		if err != nil || pending == nil || pending.Phase != sidecar.SidecarRecoveryPending || pending.MemberId != network.MemberId() ||
 			!pending.Proposal || len(pending.StatementId) != sha256.Size || pending.ActivatesAfter.Before(clock.Now().Add(72*time.Hour-time.Minute)) {
 			t.Fatalf("the real recovery entry did not start Sam's signed consent window: %v", err)
 		}
+		over()
 		assertUserRecoveryHeld(t, fresh)
 		clock.advanceTo(pending.ActivatesAfter)
 		if activation := activateUserRecovery(ctx, t, network.NetworkId, pending.StatementId); activation.N == nil {
@@ -437,11 +452,22 @@ func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		over = run.Disturb(t, world, 1, 2, signs)
 		revoked, err := fresh.RevokeDevicePlan(ctx, plan.PlanId, nil, sidecar.SidecarActConfirmed, nil)
-		if err != nil || revoked == nil || revoked.Entry == nil {
+		client, version := fresh.ConfigFollower().Client(), uint64(0)
+		if run.Picks(1, 2) && errors.Is(err, sidecar.ErrSidecarActPending) {
+			// the phone keeps what Sam signed, and sends the same statement again by itself
+			awaitPassiveVaultWithinT3(t, ctx, time.Minute, "the lost phone's kept revocation", func(ctx context.Context) (bool, error) {
+				return client.State().SidecarRow(lost.SidecarId).GetRevokedAt() != 0, client.CatchUp(ctx)
+			})
+			version = client.Pin().GetVersion()
+		} else if err != nil || revoked == nil || revoked.Entry == nil {
 			t.Fatalf("the replacement could not file the lost phone's signed revocation: %v", err)
+		} else {
+			version = revoked.Entry.GetVersion()
 		}
-		verified, err := fresh.ConfigFollower().Client().WaitFor(ctx, revoked.Entry.GetVersion())
+		over()
+		verified, err := client.WaitFor(ctx, version)
 		if err != nil || verified.Sidecar(lost.SidecarId) == nil || verified.Sidecar(lost.SidecarId).Row.GetRevokedAt() == 0 {
 			t.Fatalf("the new phone did not verify the signed revocation: %v", err)
 		}
@@ -471,7 +497,6 @@ func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
 		oldPhone.Close()
 
 		fleetKeyNames := map[string]struct{}{}
-		fleetKeyMatches := 0
 		// the sockets service keeps the NAS listener's lease key in its lease, and nowhere else (D-SOCK-23)
 		if err := capture.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassRedis, "redis {sg_"); err != nil {
 			t.Fatal(err)
@@ -481,7 +506,6 @@ func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
 		for _, finding := range findings {
 			if key := userDayPrivacyMxFleetKey(finding, mxStartedAt, mxScannedAt); key != "" {
 				fleetKeyNames[key] = struct{}{}
-				fleetKeyMatches++
 				continue
 			}
 			t.Error(life2PrivacyFindingText(finding))
@@ -491,11 +515,22 @@ func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
 		if objects == 0 || keys == 0 || rows == 0 || readErrors != 0 {
 			t.Fatalf("the privacy check read %d objects, %d Redis keys and %d PostgreSQL rows with %d store errors", objects, keys, rows, readErrors)
 		}
-		if len(fleetKeyNames) == 0 {
-			t.Fatal("the privacy scan did not inspect the MX fleet's daily Redis key")
+		// the shared close lets the scan pass the fleet's key in its daily rows (expectCaseServiceKeys), so they are read by name
+		names, err := sidecart3.RedisKeyNames(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-		// Inspect only expiry on the private Redis rows the scanner already
-		// identified. Do not fetch or report the key material here.
+		for _, name := range names {
+			if userDayPrivacyMxDay(name, mxStartedAt, mxScannedAt) {
+				fleetKeyNames[name] = struct{}{}
+			} else if strings.HasPrefix(name, userDayPrivacyMxDayPrefix) {
+				t.Errorf("the MX fleet keeps a key of another day than the case's: %s", name)
+			}
+		}
+		if len(fleetKeyNames) == 0 {
+			t.Fatal("the MX fleet kept no daily Redis key")
+		}
+		// Inspect only expiry on these private Redis rows. Do not fetch or report the key material here.
 		server.Redis(ctx, func(redis server.RedisClient) {
 			for key := range fleetKeyNames {
 				ttl, err := redis.PTTL(ctx, key).Result()
@@ -507,7 +542,7 @@ func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
 				}
 			}
 		})
-		t.Logf("the privacy scan found %d raw MX fleet-key matches in %d documented daily Redis rows with bounded expiry", fleetKeyMatches, len(fleetKeyNames))
+		t.Logf("the MX fleet keeps its key in %d documented daily Redis rows with bounded expiry", len(fleetKeyNames))
 		// the plan paid for what the phone's app received, and a balance with pending debits is kept for them
 		if err := worldFlushServiceDebits(ctx); err != nil {
 			t.Fatal(err)
@@ -519,6 +554,61 @@ func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
 			t.Fatalf("the completed journey used a paid tier: %s", tier)
 		}
 		t.Log("one free account recovered its original mailbox and private export, and its revoked phone could not read newly delivered mail")
+
+		// Sam's three devices, the lost phone among them, each warn of the phone that came in by his words
+		for kind, reason := range map[sidecar.SidecarEventKind]string{
+			sidecar.SidecarEventAdmissionAlarm: "each of Sam's devices warns of a device under his name that none of them signed (DESIGN.md 5.6)",
+			sidecar.SidecarEventRecoveryUnseen: "the 72 h window passes on api's log clock alone, so by its own clock each device sees it activate too soon (DESIGN.md 7.9)",
+		} {
+			if err := closing.Surprises().Expect(reason, sidecartest.CaseSurpriseAlarm, "^"+string(kind)+`\b`, 3, 3); err != nil {
+				t.Fatal(err)
+			}
+		}
+		closing.Plant(capture, "signup mail", verificationBody)
+		closing.Plant(capture, "reply", replyText)
+		closing.Plant(capture, "mail after the old phone", lateBody)
+		closing.Plant(capture, "notebook", strings.TrimSpace(strings.SplitN(fileText, "\n", 2)[0]))
+		closing.Screens().Showed("old phone", "notebook", fileText)
+		closing.Screens().Says("old phone", "notebook", strings.TrimSpace(strings.SplitN(fileText, "\n", 2)[0]))
+		messages := map[string]string{verificationSubject: verificationBody, replySubject: replyText, lateSubject: lateBody}
+		for subject, read := range map[string]*sidecar.MailReadArgs{verificationSubject: originalRead, replySubject: replyRead, lateSubject: newRead} {
+			closing.Screens().Reads("new phone", subject, func(ctx context.Context) (string, error) {
+				message, err := freshMail.Read(ctx, read)
+				if err != nil {
+					return "", err
+				}
+				return message.Text, nil
+			})
+			closing.Screens().Says("new phone", subject, messages[subject])
+		}
+		for _, made := range []*sidecar.MailBurnerCreated{retiring, keeper, third} {
+			closing.Effects().Did("burner", made.Label)
+		}
+		closing.Effects().Read("burner", func(ctx context.Context) ([]string, error) {
+			burners, err := mailbox.Mail.Burners(ctx)
+			if err != nil {
+				return nil, err
+			}
+			labels := []string{}
+			for _, held := range burners {
+				labels = append(labels, held.Label)
+			}
+			return labels, nil
+		})
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: laptop.Follower().Client(), reached: true,
+			deviceNames: map[sidecar.Id]string{laptopId: "laptop", lost.SidecarId: "old phone", nasId: "nas", fresh.Identity().SidecarId: "new phone"},
+			draws:       map[string]int64{sidecar.QuotaMeterEvs: 1, sidecar.QuotaMeterMx: 1},
+			statements: []string{
+				"sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create by laptop", "repo_grant by laptop", "repo_grant by laptop",
+				"repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop",
+				// the NAS's model, registered as an agent for the reviews
+				"repo_create(agents) by laptop", "repo_create(agent) by laptop",
+				"recovery_bind by laptop", "authority_proposal by " + caseRecoverySigner, "sidecar_revoke by new phone",
+			},
+		})
+		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 
@@ -529,16 +619,25 @@ func userDayPrivacyMxFleetKey(finding *sidecartest.PrivacyFinding, startedAt, sc
 		finding.Form != "raw" || finding.View != "" {
 		return ""
 	}
-	dayText, ok := strings.CutPrefix(finding.Source, "redis {vhk}mx:")
-	if !ok {
+	name, ok := strings.CutPrefix(finding.Source, "redis ")
+	if !ok || !userDayPrivacyMxDay(name, startedAt, scannedAt) {
 		return ""
+	}
+	return name
+}
+
+// The Redis rows the MX fleet keeps its key in, each named by its UTC day.
+const userDayPrivacyMxDayPrefix = "{vhk}mx:"
+
+// Whether name is the fleet's row of a UTC day between the two times.
+func userDayPrivacyMxDay(name string, startedAt, scannedAt time.Time) bool {
+	dayText, ok := strings.CutPrefix(name, userDayPrivacyMxDayPrefix)
+	if !ok {
+		return false
 	}
 	day, err := time.Parse("20060102", dayText)
 	const utcDay = 24 * time.Hour
-	if err != nil || day.Before(startedAt.UTC().Truncate(utcDay)) || day.After(scannedAt.UTC().Truncate(utcDay)) {
-		return ""
-	}
-	return strings.TrimPrefix(finding.Source, "redis ")
+	return err == nil && !day.Before(startedAt.UTC().Truncate(utcDay)) && !day.After(scannedAt.UTC().Truncate(utcDay))
 }
 
 // A refused finding may include the storage name and arbitrary error text.

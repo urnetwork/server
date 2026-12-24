@@ -52,8 +52,9 @@ func requireTmplDelivery(t testing.TB, what string, run *sidecar.ProgramTemplate
 // its merges stay hers.
 func TestE2eUserTmpl5(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-5", 3)
+	closing := closeTmpl(t, "TMPL-5", nil)
 	const repository = tmplInstallApi
-	withTmplDeliveryWorld(t, "dana-delivery", map[string]map[string]string{"api": tmplDeliveryStore()}, func(ctx context.Context, t testing.TB, world *tmplDeliveryWorld) {
+	withTmplDeliveryClose(t, closing, "dana-delivery", map[string]map[string]string{"api": tmplDeliveryStore()}, func(ctx context.Context, t testing.TB, world *tmplDeliveryWorld) {
 		installed, _ := world.install(ctx, t, "guardrails", repository)
 		if installed.Findings != 60 {
 			t.Fatalf("the first run recorded %d findings, want 60", installed.Findings)
@@ -96,6 +97,7 @@ func TestE2eUserTmpl5(t *testing.T) {
 			t.Fatalf("the first Monday delivered %+v as %+v", first, pulls)
 		}
 		opened := pulls[0]
+		world.delivers(repository, opened.Title)
 		if created := world.git.Calls("pulls.create"); len(created) != 1 || !strings.Contains(created[0].Body, `"draft":true`) {
 			t.Fatalf("the pull request did not open as a draft: %+v", created)
 		}
@@ -156,6 +158,7 @@ func TestE2eUserTmpl5(t *testing.T) {
 		if fourth.Branch != branch || len(pulls) != 2 || pulls[1].Head != branch || pulls[1].HeadCommit != fourth.Head || !pulls[1].Open || len(fourth.Findings) != 20 {
 			t.Fatalf("the fourth Monday delivered %+v as %+v", fourth, pulls)
 		}
+		world.delivers(repository, "Guardrails: 20 fixes")
 
 		// nothing but the program's own branches, their pull requests and their marks was ever written
 		merged := head()
@@ -172,8 +175,8 @@ func TestE2eUserTmpl5(t *testing.T) {
 				t.Fatalf("the program sent %s %s: %s", call.Method, call.Path, call.Body)
 			}
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplInstallCanary, "repository": repository, "finding": "is not checked", "file": "internal/store/part0.go", "title": "Guardrails: 20 fixes"})
 		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, 0, slices.Concat(tmplApproved, progApproval(tmplChecksRunner), progApproval(tmplChecksRunner), []tmplEntry{{kind: sidecar.RecordKindApproval, by: tmplChecksRunner}}, progApproval(tmplChecksRunner)), map[string]string{"source": tmplInstallCanary, "repository": repository, "finding": "is not checked", "file": "internal/store/part0.go", "title": "Guardrails: 20 fixes"})
 		qualification.finish(t)
 	})
 }
@@ -183,13 +186,14 @@ func TestE2eUserTmpl5(t *testing.T) {
 // nothing of them reaches the host. TestE2eUserTmpl4Refusals holds the other ways past a check in four languages.
 func TestE2eUserTmpl4(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-4", 2)
+	closing := closeTmpl(t, "TMPL-4", nil)
 	const (
 		repository = tmplInstallApi
 		question   = "Suppress errcheck at api/user.go:42?"
 		reason     = "A file that is gone already is no error here."
 		line       = "\tos.Remove(names[0])"
 	)
-	withTmplDeliveryWorld(t, "dana-suppress", map[string]map[string]string{"api": tmplInstallGo(3)}, func(ctx context.Context, t testing.TB, world *tmplDeliveryWorld) {
+	withTmplDeliveryClose(t, closing, "dana-suppress", map[string]map[string]string{"api": tmplInstallGo(3)}, func(ctx context.Context, t testing.TB, world *tmplDeliveryWorld) {
 		installed, _ := world.install(ctx, t, "guardrails", repository)
 		world.agent(repository, "guardrails", func(_ int, _ sidecar.ProgramTemplateFixRequest, tree map[string]string) string {
 			const name, more = "api/user.go", "api/more.go"
@@ -207,6 +211,7 @@ func TestE2eUserTmpl4(t *testing.T) {
 
 		world.monday(ctx, t, 1)
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Guardrails, 2 fixes in acme/api"), sdk.SidecarDecisionApprove)
+		world.delivers(repository, "Guardrails: 2 fixes")
 		run := world.result(ctx, t, installed, 1)
 		first := requireTmplDelivery(t, "the first Monday", run, sidecar.ProgramTemplateDeliveryReady, "")
 		if len(run.Notes) != 1 || run.Notes[0].Kind != sidecar.ProgramTemplateNoteQuestion || run.Notes[0].Text != question || run.Notes[0].Reason != reason || run.Fixed != 2 || run.Left != 1 {
@@ -226,6 +231,7 @@ func TestE2eUserTmpl4(t *testing.T) {
 		world.decideFinding(ctx, t, row, "Yes")
 		world.monday(ctx, t, 2)
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Guardrails, 1 fix in acme/api"), sdk.SidecarDecisionApprove)
+		world.delivers(repository, "Guardrails: 1 fix")
 		second := requireTmplDelivery(t, "the Monday after her yes", world.result(ctx, t, installed, 2), sidecar.ProgramTemplateDeliveryReady, "")
 		before := world.files(ctx, t, repository)
 		after, err := world.git.Files(ctx, repository, second.Branch)
@@ -263,8 +269,8 @@ func TestE2eUserTmpl4(t *testing.T) {
 		if len(world.git.Pushes()) != pushes || len(world.git.Writes()) != writes {
 			t.Fatal("a refused change reached the host")
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplInstallCanary, "question": question, "reason": reason, "refusal": "your change adds"})
 		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, 0, slices.Concat(tmplApproved, progApproval(tmplChecksRunner), progApproval(tmplChecksRunner)), map[string]string{"source": tmplInstallCanary, "question": question, "reason": reason, "refusal": "your change adds"})
 		qualification.finish(t)
 	})
 }
@@ -284,12 +290,13 @@ func tmplDeliveryNumber(t testing.TB, delivery *sidecar.ProgramTemplateRunDelive
 // after main is mended, marks it ready. TestE2eUserTmpl6Notes holds the first two steps.
 func TestE2eUserTmpl6(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-6", 2)
+	closing := closeTmpl(t, "TMPL-6", nil)
 	const (
 		repository = tmplInstallApi
 		broken     = "internal/store/broken.txt"
 	)
 	finish := make(chan struct{})
-	withTmplDeliveryWorld(t, "dana-red", map[string]map[string]string{"api": tmplDeliveryStore()}, func(ctx context.Context, t testing.TB, world *tmplDeliveryWorld) {
+	withTmplDeliveryClose(t, closing, "dana-red", map[string]map[string]string{"api": tmplDeliveryStore()}, func(ctx context.Context, t testing.TB, world *tmplDeliveryWorld) {
 		installed, _ := world.install(ctx, t, "guardrails", repository)
 		world.agent(repository, "guardrails", func(_ int, _ sidecar.ProgramTemplateFixRequest, tree map[string]string) string {
 			tmplInstallRepair(tree, 20)
@@ -326,6 +333,7 @@ func TestE2eUserTmpl6(t *testing.T) {
 		// CI outlives the run's wait for it
 		world.monday(ctx, t, 1)
 		world.answer(ctx, t, world.waiting(ctx, t, tmplDeliveryOpens), sdk.SidecarDecisionApprove)
+		world.delivers(repository, "Guardrails: 20 fixes")
 		first := requireTmplDelivery(t, "the first Monday", world.result(ctx, t, installed, 1), sidecar.ProgramTemplateDeliveryDraft, "")
 		if first.Ci != sidecar.ProgramTemplateCiUnfinished {
 			t.Fatalf("CI that never ended shows as %+v", first)
@@ -361,8 +369,8 @@ func TestE2eUserTmpl6(t *testing.T) {
 		if protection, err := world.git.Protection(repository, "main"); err != nil || protection != nil {
 			t.Fatalf("a run set main's rules to %+v: %v", protection, err)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplInstallCanary, "repository": repository, "finding": "is not checked", "red": "FAIL: TestStore"})
 		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, 0, slices.Concat(tmplApproved, progApproval(tmplChecksRunner), progApproval(tmplChecksRunner), progApproval(tmplChecksRunner)), map[string]string{"source": tmplInstallCanary, "repository": repository, "finding": "is not checked", "red": "FAIL: TestStore"})
 		qualification.finish(t)
 	}, func(link *tmplDeliveryLink) { link.ciWait = 20 * time.Second })
 }
@@ -372,8 +380,9 @@ func TestE2eUserTmpl6(t *testing.T) {
 // what she can do, and once she has merged the branch herself, the next Monday starts from there.
 func TestE2eUserTmpl19Kept(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-19 kept", 2)
+	closing := closeTmpl(t, "TMPL-19", nil)
 	const repository = "acme/notes"
-	withTmplDeliveryWorld(t, "dana-kept", map[string]map[string]string{"notes": tmplDeliveryStore()}, func(ctx context.Context, t testing.TB, world *tmplDeliveryWorld) {
+	withTmplDeliveryClose(t, closing, "dana-kept", map[string]map[string]string{"notes": tmplDeliveryStore()}, func(ctx context.Context, t testing.TB, world *tmplDeliveryWorld) {
 		if shown := world.laptop.run(t, ctx, "program", "new", "--template=guardrails", "--repo="+repository, "--dry-run"); !strings.Contains(shown, "Branches stay in EVS. No pull requests.") {
 			t.Fatalf("the preview says:\n%s", shown)
 		}
@@ -418,8 +427,11 @@ func TestE2eUserTmpl19Kept(t *testing.T) {
 		if pulls := world.pulls(t, repository, "ur/"); len(pulls) != 0 {
 			t.Fatalf("a repository on no defined host got the pull requests %+v", pulls)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplInstallCanary, "repository": repository, "finding": "is not checked", "file": "internal/store/part0.go", "title": "Guardrails: 20 fixes"})
+		for _, title := range []string{"Install Guardrails 1.0", "Guardrails: 20 fixes"} {
+			world.deliversNever(repository, title)
+		}
 		qualification.checkpoint(t, world.World)
+		world.closes(ctx, t, 0, tmplApproved, map[string]string{"source": tmplInstallCanary, "repository": repository, "finding": "is not checked", "file": "internal/store/part0.go", "title": "Guardrails: 20 fixes"})
 		qualification.finish(t)
 	}, func(link *tmplDeliveryLink) { link.unhosted = repository })
 }

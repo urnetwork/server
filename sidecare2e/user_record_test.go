@@ -82,6 +82,7 @@ func testUserRecordHosted(t *testing.T, verifyLifecycle bool, stock *userRecordS
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	closing := newCaseClose(t, "REC-1", nil)
 	executable := ""
 	if verifyLifecycle {
 		executable = os.Getenv("UR_START3_CLI")
@@ -97,7 +98,7 @@ func testUserRecordHosted(t *testing.T, verifyLifecycle bool, stock *userRecordS
 		t.Fatalf("locate the fixture's ur CLI: %v", err)
 	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		if stock != nil {
@@ -297,6 +298,23 @@ func testUserRecordHosted(t *testing.T, verifyLifecycle bool, stock *userRecordS
 		if objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
 			t.Fatalf("scan hosted stores: %d objects, %d Redis keys, %d rows, errors %v", objects, keys, rows, stores.Errors())
 		}
+		closing.Plant(privacy, "prompt", prompt)
+		closing.Plant(privacy, "page", pageText)
+		closing.Screens().Showed("phone", "the run", userRecordShown(t, reader, vaultId))
+		closing.Screens().Says("phone", "the run", prompt, notePath, pageText, resumedPrompt)
+		closing.Effects().Did("model call", "rec1-model-request")
+		closing.Effects().Read("model call", userRecordNames(reader, vaultId, sidecar.RecordKindModelCall, func(entry *sidecar.RecordReadEntry) (string, error) {
+			body := &protocol.ModelCallBody{}
+			err := proto.Unmarshal(entry.Body, body)
+			return body.GetRequestId(), err
+		}))
+		deviceNames := map[sidecar.Id]string{laptopId: "laptop", phone.app.Core().Identity().SidecarId: "phone"}
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: laptop.Follower().Client(), deviceNames: deviceNames,
+			draws:      map[string]int64{sidecar.QuotaMeterEvs: 1},
+			statements: append([]string{"sidecar_admit by laptop"}, userRecordVaultSigned(ctx, t, laptop.Follower().Client(), deviceNames)...),
+		})
+		closing.finish(ctx, t)
 		if stock != nil {
 			stock.completed = true
 		}

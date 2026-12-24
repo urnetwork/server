@@ -56,6 +56,7 @@ func TestE2eUserPay3WalletAcrossBrokerProcesses(t *testing.T) {
 		return
 	}
 
+	closing := newPayStripeClose(t, "PAY-3")
 	var process *pay3BrokerProcess
 	newWorld := func(t testing.TB) *computeLedgerWorld {
 		settings := DefaultWorldSettings()
@@ -64,6 +65,7 @@ func TestE2eUserPay3WalletAcrossBrokerProcesses(t *testing.T) {
 		var clusters []*server.FileClusterConfig
 		settings.T3.Net = sidecart3.DefaultSettings()
 		settings.T3.Net.ObserveFileClusters = func(configs []*server.FileClusterConfig) { clusters = configs }
+		settings.CaseClose = closing
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		process = newPay3BrokerProcess(t, world.World, clusters)
 		world.Block(worldBlockComputeLedger).run = process.run
@@ -251,6 +253,9 @@ func TestE2eUserPay3WalletAcrossBrokerProcesses(t *testing.T) {
 		if err := world.Stop(worldBlockComputeLedger); err != nil || process.pid.Load() != 0 {
 			t.Fatalf("drain and reap the final broker: %v", err)
 		}
+		closing.finishPayWallet(ctx, t, network, initialCredits*computeLedgerCredit+recovery, map[computemodel.ComputeChargeKind]int64{
+			computemodel.ComputeChargeKindInference: initialCredits * computeLedgerCredit,
+		})
 	})
 	run.qualify(t, childOutput, ranChild)
 }
