@@ -7,9 +7,10 @@ import (
 	"testing"
 )
 
-// Prints the receipt a scheduled row needs, for a further test of a case that makes no fault of its own. Call it before
-// anything else, so that the receipt follows every check and cleanup. In a chaos run it names no fault, and the runner
-// refuses it: such a case has not shown that it survives one.
+// Prints the receipt a scheduled row needs, for a test that calls no service, so that no fault can meet it: run.py's
+// WITHOUT_FAULTS names each with its reason, and `full` runs it without chaos. Every other test reports through
+// newUserVariantRun, which counts the faults the case survived. Call it before anything else, so that the receipt
+// follows every check and cleanup. In a chaos run it names no fault, and the runner refuses it.
 func reportUserCase(t *testing.T, name, variant string) {
 	t.Helper()
 	leg, scheduled := os.LookupEnv("SIDECAR_E2E_LEG")
