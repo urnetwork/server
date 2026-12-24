@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"bytes"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -17,6 +18,9 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
+
+// Ends a pattern that states an alarm by what it says of itself, whatever repo and peer caseAlarmWords names after that.
+const caseAlarmEnd = `( repo \S+)?( peer \S+)?$`
 
 // An alarm's words: what it says of itself, then of which repo and by which peer, "" for none, and its evidence.
 func caseAlarmWords(said string, repoId string, peerId string, evidence [2][]byte) string {
@@ -102,5 +106,18 @@ func TestE2eCaseCloseSaysWhichHeadsAnAlarmHolds(t *testing.T) {
 	}
 	if said := caseAlarmWords(" ", "", "", [2][]byte{}); said != "" {
 		t.Errorf("an alarm with nothing to say reads %q", said)
+	}
+	stated := regexp.MustCompile("^record_alarm path_rule" + caseAlarmEnd)
+	for said, matches := range map[string]bool{
+		"record_alarm path_rule":                         true,
+		"record_alarm path_rule repo r peer p":           true,
+		"record_alarm path_rule peer p":                  true,
+		"record_alarm path_rule_other repo r peer p":     false,
+		"record_alarm path_rule repo r held v3 shown v4": false,
+		"another alarm: record_alarm path_rule repo r":   false,
+	} {
+		if stated.MatchString(said) != matches {
+			t.Errorf("%q matches the pattern: %t", said, !matches)
+		}
 	}
 }

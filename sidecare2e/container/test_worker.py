@@ -136,6 +136,20 @@ class DriverTest(unittest.TestCase):
                              worker.with_default_host_tables(needs, plan, qualified))
         self.assertIn(worker.HOST_TABLE_WORDS, SuiteSource().reach("TestE2eUserHome3IslandsMoveIn"))
 
+    def test_a_hosted_test_that_asks_for_a_host_table_has_its_row(self):
+        """Two hosted tests skipped in a whole campaign for want of a row, as the runner gives a hosted world none by itself."""
+        # These read past the words on their way to a world that takes the stock table, and pass with it.
+        stock = {"TestE2eUserBw13Members", "TestE2eUserStart4ReplacesWhatThePhoneHeld", "TestE2eUserStart5ForkedLog",
+                 "TestE2eUserStart5Team", "TestE2eUserTeam8", "TestE2eUserTeam8HostedAuditCursorRoleRevocation",
+                 "TestE2eUserTeam8HostedAuditRecovery"}
+        needs, suite, variants = worker.read_needs(), SuiteSource(), {}
+        for line in (worker.CONTAINER.parent / "scheduled-tests.txt").read_text(encoding="utf-8").splitlines():
+            if row := re.match(r"user \S+ (\S+) sidecare2e (\S+)", line):
+                variants.setdefault(row[2], set()).add(row[1])
+        asks = {name for name, served in variants.items() if served == {"hosted"} and worker.HOST_TABLE_WORDS in suite.reach(name)
+                and all(need != "host-table" for need, _, _ in needs.get(name, []))}
+        self.assertEqual(stock, asks, "give the test a host-table row in needs.tsv, or name it here once it has passed without")
+
     def test_the_receipt_holds_every_checkout_the_phases_read(self):
         """ur.io's scripts came from another branch than the test once, and nothing in the campaign's receipt said so."""
         needs = {"TestE2eOne": [("host-table", "store5", "")], "TestE2eSite": [("site", "mmm/site", "")],
