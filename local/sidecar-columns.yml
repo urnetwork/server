@@ -673,6 +673,15 @@ tables:
       network_id: api-3
       role: api-3
       token_sha256: api-3
+  network_invite_join:
+    group: MG6
+    columns:
+      create_time: api-3
+      invite_id: api-3
+      mac: api-3
+      member_id: api-3
+      network_id: api-3
+      sidecar_id: api-3
   network_idp:
     group: MG6
     columns:

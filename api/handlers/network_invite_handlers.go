@@ -3,9 +3,11 @@ package handlers
 import (
 	"net/http"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
+	"github.com/urnetwork/server/session"
 )
 
 // POST /network/member-invite (§7.5, TEAM-M6-04).
@@ -21,4 +23,31 @@ func AcceptNetworkMemberInvite(w http.ResponseWriter, r *http.Request) {
 // POST /auth/network-switch (§7.5, TEAM-M6-04).
 func NetworkSwitch(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(controller.NetworkSwitch, w, r)
+}
+
+// POST /network/member-invite-join: the proof an invited person's first device
+// sends the device that invited them (§7.5), its body at most 1 KiB.
+func NetworkMemberInviteJoin(w http.ResponseWriter, r *http.Request) {
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, model.DefaultNetworkInviteJoinSettings().MaxBodyByteCount)
+	}
+	router.WrapWithInputRequireAuth(model.NetworkMemberInviteJoin, w, r)
+}
+
+// GET /network/member-invite-joins?after=<sidecar_id>: the devices that ask to
+// join the team, unverified, for the people who may invite (§7.5).
+func GetNetworkMemberInviteJoins(w http.ResponseWriter, r *http.Request) {
+	args := &model.GetNetworkMemberInviteJoinsArgs{}
+	if value := r.URL.Query().Get("after"); value != "" {
+		after, err := server.ParseId(value)
+		if err != nil {
+			http.Error(w, "Invalid sidecar id.", http.StatusBadRequest)
+			return
+		}
+		args.After = &after
+	}
+	impl := func(clientSession *session.ClientSession) (*model.GetNetworkMemberInviteJoinsResult, error) {
+		return model.GetNetworkMemberInviteJoins(args, clientSession)
+	}
+	router.WrapRequireAuth(impl, w, r)
 }

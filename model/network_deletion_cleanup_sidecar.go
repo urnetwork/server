@@ -82,6 +82,7 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "network_team", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_member", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_invite", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	{table: "network_invite_join", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_idp", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_idp_identity", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_domain", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},

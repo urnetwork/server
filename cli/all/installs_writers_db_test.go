@@ -551,6 +551,7 @@ func TestAllRunsApisAndTheWorkersWritersSideBySide(t *testing.T) {
 			tb.Fatalf("the second base at %d leaves retention nothing to delete", retiredTo)
 		}
 		retentionSettings := model.DefaultConfigLogRetentionSettings()
+		retentionSettings.Enabled = true
 		retention, err := model.RetainConfigLogs(ctx, clock.Now().Add(retentionSettings.KeepAfterNewerBase+24*time.Hour), nil, retentionSettings)
 		if err != nil || retention.NetworkCount != 1 || retention.DeletedCount < int(retiredTo)-1 {
 			tb.Fatalf("retention: %+v, %v; it should delete entries 1 to %d", retention, err, retiredTo-1)

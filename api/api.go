@@ -549,6 +549,9 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §7.5's invitations and network switching (TEAM-M6-04)
 		router.NewRoute("POST", "/network/member-invite", handlers.CreateNetworkMemberInvite),
 		router.NewRoute("POST", "/network/member-invite-accept", handlers.AcceptNetworkMemberInvite),
+		// the proof an invited person's first device sends the device that invited them
+		router.NewRoute("POST", "/network/member-invite-join", handlers.NetworkMemberInviteJoin),
+		router.NewRoute("GET", "/network/member-invite-joins", handlers.GetNetworkMemberInviteJoins),
 		router.NewRoute("POST", "/auth/network-switch", handlers.NetworkSwitch),
 		// AN-12's reads: the person's networks for the switcher, and a team's IdP,
 		// SCIM, domains and seats for its Owners and Admins

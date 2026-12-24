@@ -223,8 +223,7 @@ func (self *networkInvites) create(args *CreateNetworkMemberInviteArgs, clientSe
 	if args.ExpireDays < 1 || maxExpireDays < args.ExpireDays {
 		return refuse(fmt.Sprintf("An invite lives 1 to %d days.", maxExpireDays))
 	}
-	memberId := byJwt.MemberId
-	if memberId == nil {
+	if byJwt.MemberId == nil {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkInviteRefusedMessage)
 	}
 
@@ -247,25 +246,7 @@ func (self *networkInvites) create(args *CreateNetworkMemberInviteArgs, clientSe
 	var refusedErr error
 	server.Tx(ctx, func(tx server.PgTx) {
 		answer, refusedErr = nil, nil
-		// Hold the authenticated membership through the write so removal and
-		// role changes serialize with it.
-		result, err := tx.Query(ctx, `
-			SELECT role, reauth_deadline
-			FROM network_member
-			WHERE network_id = $1 AND user_id = $2 AND member_id = $3 AND NOT pending
-			FOR SHARE
-		`, byJwt.NetworkId, byJwt.UserId, *memberId)
-		permitted := false
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				var role string
-				var reauthDeadline *time.Time
-				server.Raise(result.Scan(&role, &reauthDeadline))
-				permitted = NetworkMemberRole(role).Permits(RolePermissionMembers) &&
-					(reauthDeadline == nil || self.now().Before(*reauthDeadline))
-			}
-		})
-		if !permitted {
+		if !networkInviterInTx(ctx, tx, byJwt, self.now()) {
 			refusedErr = fmt.Errorf("%d %s", http.StatusForbidden, networkInviteRefusedMessage)
 			return
 		}
@@ -323,6 +304,32 @@ func (self *networkInvites) create(args *CreateNetworkMemberInviteArgs, clientSe
 		return nil, refusedErr
 	}
 	return answer, nil
+}
+
+// Whether the credential's member may invite people at now: who may create an
+// invite, and who may read the joins that name one
+// (network_invite_join_model.go). The membership is held to the end of tx, so a
+// removal or a change of its role waits for what tx does or comes first.
+func networkInviterInTx(ctx context.Context, tx server.PgTx, byJwt *session.ByJwt, now time.Time) (permitted bool) {
+	if byJwt.MemberId == nil {
+		return false
+	}
+	result, err := tx.Query(ctx, `
+		SELECT role, reauth_deadline
+		FROM network_member
+		WHERE network_id = $1 AND user_id = $2 AND member_id = $3 AND NOT pending
+		FOR SHARE
+	`, byJwt.NetworkId, byJwt.UserId, *byJwt.MemberId)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			var role string
+			var reauthDeadline *time.Time
+			server.Raise(result.Scan(&role, &reauthDeadline))
+			permitted = NetworkMemberRole(role).Permits(RolePermissionMembers) &&
+				(reauthDeadline == nil || now.Before(*reauthDeadline))
+		}
+	})
+	return
 }
 
 type AcceptNetworkMemberInviteArgs struct {
