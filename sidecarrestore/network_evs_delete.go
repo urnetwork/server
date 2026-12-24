@@ -325,8 +325,9 @@ func DeleteFirstClusterPrefix(ctx context.Context, how *PrefixDelete, cluster si
 //	         migration's) is never shredded: the slot waits for its outcome until MigrationWaitMax past the grace's
 //	         end, then goes on to the next network, the repo and its network's log kept and said in the log on every
 //	         run until the outcome lets a chain take it. The slot frees once every repo of the network there is
-//	         shredded, moved away (a tombstone that holds no content, QD-1559) or held at the shred's step 4:
-//	         shredding under a hold that covers it, its slot/ keys gone. A network a run passes with nothing left on
+//	         shredded, moved away with nothing of it left here (a tombstone that holds no content, QD-1559; the
+//	         frees of one with an object left are queued again) or held at the shred's step 4: shredding or being
+//	         freed under a hold that covers it, its slot/ keys gone. A network a run passes with nothing left on
 //	         any cluster ends: the objects stage queued, then model.FinishDowngradeGraceDelete (the head copied into
 //	         the holds that cover the network, then deleted; the grace and its warnings cleared; the hosted count
 //	         zeroed)
@@ -691,13 +692,13 @@ type downgradeGraceRepoState int
 
 const (
 	// nothing of the network's to shred: never placed, no repo/, a repo/ naming another network, or a tombstone that
-	// holds no content, shredded or moved away (QD-1559)
+	// holds no content, shredded or moved away and its content here freed (QD-1559)
 	downgradeGraceRepoNone downgradeGraceRepoState = iota
 	// active or deleted: the chain of its cluster moves it
 	downgradeGraceRepoMovable
-	// shredding, its shred still to end
+	// shredding, its shred still to end; or moved away with an object of it still here, its frees still to end
 	downgradeGraceRepoShredding
-	// shredding and stopped at the shred's step 4: a hold covers it and its keys are gone
+	// the same, stopped at the shred's step 4: a hold covers it and its keys are gone
 	downgradeGraceRepoHeld
 	// keying, moving or arriving: a create's or a migration's outcome is awaited
 	downgradeGraceRepoWaiting
@@ -719,9 +720,9 @@ func repoNamesAnotherNetwork(object *protocol.EvsRepoObject, networkId server.Id
 	return len(object.GetNetworkId()) == 16 && sidecar.Id(object.GetNetworkId()) != sidecar.Id(networkId)
 }
 
-// Whether a shredding repo is stopped at the shred's step 4: a hold covers it as the shred reads holds (a repo/ naming
-// no network reads as held), and its slot/ keys, which step 2 deletes first, are gone. A hold read that fails is the
-// caller's error.
+// Whether a repo that is shredding, or moved away and not yet freed, is stopped at the shred's step 4: a hold covers it
+// as the shred reads holds (a repo/ naming no network reads as held), and its slot/ keys, which step 2 deletes first,
+// are gone. A hold read that fails is the caller's error.
 func (self *downgradeGraceDeleteRun) heldAtStep4(read *EvsRepoRead, repoId sidecar.Id) (bool, error) {
 	if namedId, err := sidecar.IdFromBytes(read.Object.GetNetworkId()); err == nil {
 		cover, err := self.holds.Covering(self.ctx, namedId, repoId)
@@ -747,9 +748,16 @@ func (self *downgradeGraceDeleteRun) repoState(networkId server.Id, repoId sidec
 	switch read.Object.GetState() {
 	case protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_DELETED:
 		return downgradeGraceRepoMovable, nil
-	case protocol.EvsRepoState_EVS_REPO_SHREDDED, protocol.EvsRepoState_EVS_REPO_MOVED:
+	case protocol.EvsRepoState_EVS_REPO_SHREDDED:
 		return downgradeGraceRepoNone, nil
-	case protocol.EvsRepoState_EVS_REPO_SHREDDING:
+	case protocol.EvsRepoState_EVS_REPO_MOVED, protocol.EvsRepoState_EVS_REPO_SHREDDING:
+		if read.Object.GetState() == protocol.EvsRepoState_EVS_REPO_MOVED {
+			if _, left, err := movedRepoLeft(self.ctx, self.deps.Blobs, repoId, read); err != nil {
+				return 0, err
+			} else if !left {
+				return downgradeGraceRepoNone, nil
+			}
+		}
 		held, err := self.heldAtStep4(read, repoId)
 		if err != nil {
 			return 0, err
@@ -760,6 +768,36 @@ func (self *downgradeGraceDeleteRun) repoState(networkId server.Id, repoId sidec
 		return downgradeGraceRepoShredding, nil
 	}
 	return downgradeGraceRepoWaiting, nil
+}
+
+// Whether the repo moved away and still has an object here, and the migration its frees run under in a deletion's place
+// (evs.shred's moved row). An error for one that names no migration, which no frees can run for.
+func movedRepoLeft(ctx context.Context, blobs sidecar.BlobStore, repoId sidecar.Id, read *EvsRepoRead) (sidecar.Id, bool, error) {
+	if read.Object == nil || read.Object.GetState() != protocol.EvsRepoState_EVS_REPO_MOVED {
+		return sidecar.Id{}, false, nil
+	}
+	if left, err := evsservice.EvsMovedRepoLeft(ctx, blobs, read.Cluster, repoId); err != nil || !left {
+		return sidecar.Id{}, false, err
+	}
+	migrationId, err := sidecar.IdFromBytes(read.Object.GetMigrationId())
+	if err != nil {
+		return sidecar.Id{}, false, fmt.Errorf("moved away under no migration, with content left: %w", err)
+	}
+	return migrationId, true, nil
+}
+
+// Queues the frees of a repo of networkId that moved away and still has an object here, as evs's move completion queues
+// them: evs queues them only after repo/ says moved, so a kill between the two leaves nothing on the way to delete what
+// is left. Queued again, they coalesce with the ones queued. Nothing for any other repo.
+func queueMovedFrees(ctx context.Context, blobs sidecar.BlobStore, tasks sidecar.Tasks, networkId server.Id, repoId sidecar.Id, read *EvsRepoRead, runAt time.Time) error {
+	if read.Object == nil || repoNamesAnotherNetwork(read.Object, networkId) {
+		return nil
+	}
+	migrationId, left, err := movedRepoLeft(ctx, blobs, repoId, read)
+	if err != nil || !left {
+		return err
+	}
+	return QueueRepoShred(ctx, tasks, repoId, migrationId, runAt)
 }
 
 // Every repo due's log names, each read from place/ on the first cluster and repo/ on its own.
@@ -969,6 +1007,9 @@ func (self *downgradeGraceDeleteRun) shred(due *model.DowngradeGraceDue, repos [
 				if err := QueueRepoShred(self.ctx, self.deps.Tasks, repo.repoId, deletionId, self.now); err != nil {
 					return false, err
 				}
+			}
+			if err := queueMovedFrees(self.ctx, self.deps.Blobs, self.deps.Tasks, networkId, repo.repoId, repo.read, self.now); err != nil {
+				return false, err
 			}
 			// under another deletion, that deletion's own shred runs
 			holds = true

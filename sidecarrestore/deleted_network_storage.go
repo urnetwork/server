@@ -10,8 +10,10 @@ package sidecarrestore
 //	          it, again on every run until it ends, so a kill between the two loses nothing. One a create, a move or a
 //	          merge left open goes too: its network is gone, so nobody can finish it (the core's step for that,
 //	          sidecar.EvsRepoShreddingOfGoneNetwork, which evs refuses). It looks again each RecheckInterval, and once
-//	          every repo is shredded, moved away, another network's, or held at the shred's step 4, the log stage
-//	          follows it in the transaction that ends it
+//	          every repo is shredded, moved away with nothing of it left here, another network's, or held at the
+//	          shred's step 4, the log stage follows it in the transaction that ends it. evs queues a moved repo's frees
+//	          only once repo/ says moved, so a kill between the two leaves its content with nothing on the way to
+//	          delete it: a moved repo with an object left has them queued here again, under its migration
 //	log       deletes the Redis keys api kept for the log, the network's delegation keys, projrows/ and proj/ on the
 //	          first cluster, then the rows the nightly count may have written since the deletion
 //	sidecars  deletes the gkm objects of the devices its args name
@@ -252,6 +254,11 @@ func surveyDowngradeGraceUnread(ctx context.Context, deps *DeletedNetworkStorage
 	return SurveyDowngradeGraceUnread(ctx, sequencer, deps.clockOrReal().Now(), nil)
 }
 
+// The run of the plan's end's job that judges a repo for this one (repoState): it only reads.
+func (self *DeletedNetworkStorageDeps) states(ctx context.Context, holds *sidecar.HoldSet) *downgradeGraceDeleteRun {
+	return &downgradeGraceDeleteRun{ctx: ctx, deps: &DowngradeGraceDeleteDeps{Blobs: self.Blobs}, holds: holds}
+}
+
 // The repos the network's log names, the log held to the head the deletion found; hasLog false where no object of it is
 // left (see the file header), model.ErrDowngradeGraceLogUnread where some are and none is an entry.
 func deletedNetworkRepoIds(ctx context.Context, deps *DeletedNetworkStorageDeps, firstCluster sidecar.BlobCluster, networkId server.Id, head *model.NetworkAclHead) (repoIds []sidecar.Id, hasLog bool, returnErr error) {
@@ -340,8 +347,11 @@ func (self *deletedNetworkStorageRun) shred(repoId sidecar.Id, deletionId sideca
 			return 0, err
 		}
 	}
+	if err := queueMovedFrees(self.ctx, self.deps.Blobs, self.deps.Tasks, networkId, repoId, read, self.now); err != nil {
+		return 0, err
+	}
 	// the plan's end's job judges a repo the same way
-	states := &downgradeGraceDeleteRun{ctx: self.ctx, holds: self.holds}
+	states := self.deps.states(self.ctx, self.holds)
 	state, err := states.repoState(networkId, repoId, read)
 	if err != nil {
 		return 0, err
@@ -495,7 +505,7 @@ func (self *deletedNetworkStorageRun) sidecars() error {
 type DeletedNetworkStorageLeft struct {
 	Record *model.DeletedNetworkRecord
 	// the repos its log names, and those of them that still hold content or keys: placed, the network's own, and
-	// neither shredded nor moved away
+	// neither shredded nor moved away with nothing of it left here
 	RepoCount int
 	LeftCount int
 	// a hold covers the network, so its content stays until the hold ends
@@ -676,7 +686,7 @@ func SurveyDeletedNetworkStorage(ctx context.Context, deps *DeletedNetworkStorag
 type deletedNetworkRepoCount struct {
 	// false where the log is gone; the counts are then zero
 	hasLog bool
-	// the repos the log names, and those not yet shredded or moved away
+	// the repos the log names, and those not yet shredded or moved away with nothing of it left here
 	repoCount int
 	leftCount int
 	// those of the left that name no network and that no step ends
@@ -692,7 +702,7 @@ func countDeletedNetworkRepos(ctx context.Context, deps *DeletedNetworkStorageDe
 	if err != nil || !hasLog {
 		return counted
 	}
-	states := &downgradeGraceDeleteRun{ctx: ctx, holds: holds}
+	states := deps.states(ctx, holds)
 	for _, repoId := range repoIds {
 		read, err := ReadPlacedRepo(ctx, deps.Blobs, firstCluster, networkId, repoId)
 		state := downgradeGraceRepoNone
