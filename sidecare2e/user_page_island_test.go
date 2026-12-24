@@ -297,6 +297,17 @@ func (self *pageIsland) sealedFiles(t testing.TB, folder string) map[string][]by
 	return files
 }
 
+// With chaos the browser loses the next tab too, as it opens what the lost one left.
+func (self *pageIsland) losesTab(ctx context.Context, t testing.TB, run *userVariantRun) {
+	t.Helper()
+	if !run.Chaos {
+		return
+	}
+	self.page.Open(ctx, t, "lost")
+	self.page.Close(ctx, t, "lost", true)
+	run.AddFaults(1)
+}
+
 // HOME-1's browser: Sam uses ur.io on Community beside a phone and a laptop. The browser holds an island of its own, with
 // a chat in it that is there after the tab was lost, says that it may clear it, and gives it to her as an export. Neither
 // other device admits it, and no server holds anything of it. Once she clears the site's data nothing is left.
@@ -321,9 +332,7 @@ func TestE2eUserHome1BrowserIsland(t *testing.T) {
 		// a chat, whose tab is then lost: the next one opens the same island
 		chat := self.chat(ctx, t, "first", "sam-plans")
 		page.Close(ctx, t, "first", true)
-		if run.Chaos {
-			run.AddFaults(1)
-		}
+		self.losesTab(ctx, t, run)
 		page.Open(ctx, t, "again")
 		if again := page.AwaitAdmission(ctx, t, "again", "admitted"); again.SidecarId != self.id.String() {
 			t.Errorf("the browser opened again is another device: %+v", again)
@@ -572,9 +581,7 @@ func TestE2eUserSite3Community(t *testing.T) {
 			t.Errorf("a browser exports the store the NAS holds: %s", refused.raw)
 		}
 		page.Close(ctx, t, "first", true)
-		if run.Chaos {
-			run.AddFaults(1)
-		}
+		self.losesTab(ctx, t, run)
 		page.Open(ctx, t, "again")
 		page.AwaitAdmission(ctx, t, "again", "admitted")
 		self.awaitRun(ctx, t, "again", chat, "")

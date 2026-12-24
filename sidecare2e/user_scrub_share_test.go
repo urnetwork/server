@@ -796,7 +796,34 @@ func TestE2eUserScrub5Devices(t *testing.T) {
 				t.Errorf("the value Dana keeps left the history on %s with the one she redacted", where)
 			}
 		}
-		forbidUserScrub18Keys(t, desk, 1)
+
+		// Dana fears the key that marks her values leaked, and starts a new one at the laptop's terminal (37.6). What she
+		// decided stands on both under the old key, and what she names from then on is listed under the new one, which the
+		// desktop has as well: it could not list the value else
+		rotated := laptop.cli.converse(ctx, []userFlAnswer{{question: "Start a new redaction key?", reply: "y"}}, "redactions", "rotate")
+		if rotated.err != nil || !strings.Contains(rotated.output, "The old key still matches what was decided before.") {
+			t.Fatalf("ur redactions rotate: %v\n%s", rotated.err, rotated.output)
+		}
+		phrase := desk.canary("the deploys' spoken word")
+		if _, err := app.Redactions().Redact([]byte(phrase)); err != nil {
+			t.Fatalf("redact the phrase in the laptop's app: %v", err)
+		}
+		awaitUserRedactList(ctx, t, desktopApp, "the phrase, listed on the desktop under the new key", func(listed *sidecar.RedactionListView) bool {
+			at := slices.IndexFunc(listed.Entries, func(entry *sidecar.RedactionEntry) bool { return !slices.Contains(ids, entry.Id) })
+			old := userRedactEntry(listed, ids[1])
+			return 0 <= at && old != nil && listed.Entries[at].State == sidecar.RedactionStateRedact && listed.Entries[at].Epoch != old.Epoch && old.State == sidecar.RedactionStateKept
+		})
+		spoken := newUserRedactForms(t, phrase)
+		reader := userRedactReads(ctx, t, desktop, "desktop-spoken", model, "door.log", "the crew says "+phrase+" and then "+tokens[1]+"\n")
+		reader.finish(t)
+		userBot4Flush(ctx, t, desktop.writer)
+		if recorded := spoken.recorded(ctx, t, laptop.writer, desk.vaultId); recorded[reader.redactRunId().String()] != 0 {
+			t.Errorf("the desktop sealed what Dana named under the new key: %v", recorded)
+		}
+		if recorded := values[1].recorded(ctx, t, laptop.writer, desk.vaultId); recorded[reader.redactRunId().String()] == 0 {
+			t.Errorf("the value kept under the old key is masked on the desktop after the new one: %v", recorded)
+		}
+		forbidUserScrub18Keys(t, desk, 2)
 	})
 }
 

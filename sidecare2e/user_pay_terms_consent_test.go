@@ -56,7 +56,6 @@ func TestE2eUserPay2TermsConsent(t *testing.T) {
 			t.Fatalf("enroll the team's tagged runner: %v", err)
 		}
 		world.awaitApiProjection(ctx, runners[0])
-		run.at(0, func() { world.restartBlock(WorldBlockEvs) })
 
 		owner := world.client(dana)
 		member := world.client(cleo.Devices()[0])
@@ -102,6 +101,7 @@ func TestE2eUserPay2TermsConsent(t *testing.T) {
 		requireUserPay2TermsAcceptance(t, "Dana after the refused requests", read("Dana", owner, true, first), nil, false)
 
 		ownerReceipt := accept("Dana", owner, team.Owner.MemberId, ownerView.WebSearchClause.Version)
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 		requireUserPay2TermsAcceptance(t, "Cleo", read("Cleo", member, false, first), ownerReceipt, true)
 
 		revised := first

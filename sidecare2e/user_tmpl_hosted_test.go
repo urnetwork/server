@@ -133,12 +133,12 @@ func TestE2eUserTmpl2(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ur program new filed nothing: %s", output)
 		}
+		qualification.checkpoint(t, world.World)
 		world.allow(ctx, t, world.card(ctx, t, approvalId, edge, "Guardrails"))
 		requireTmplInstallSays(t, "ur program new", world.laptop.confirm(t, ctx, "File this template, its schedule and first run for approval?", "y", command...), "branch ur/guardrails/install\n", "Pull request #1\n",
 			"Guardrails: installed in pull request #1, 0 findings recorded\n")
 		closing.Effects().Did(tmplDelivery, edge+": Install Guardrails 1.0")
 		refuseTmplInstallAgent(ctx, t, world.tmplChecksWorld, edge)
-		qualification.checkpoint(t, world.World)
 		closing.settings.Privacy.UnshownKindReasons["the source"], closing.settings.Privacy.UnshownKindReasons["a finding"] = tmplHostedUnshown, tmplHostedUnshown
 		world.closes(ctx, t, 0, slices.Concat(tmplApproved, tmplApproved, progApproval(tmplChecksRunner), tmplApproved, tmplApproved),
 			map[string]string{"the source": tmplInstallCanary, "the repository": tmplInstallApi, "a finding": "is not checked"})
