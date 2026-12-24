@@ -49,12 +49,18 @@ func userPay2AppRefusal(t testing.TB, what string, read func() (string, error)) 
 	return ""
 }
 
-// The app's views, as its screens ask for them.
-func userPay2AppViews(compute *sdk.SidecarCompute, month string) map[string]func() (string, error) {
-	return map[string]func() (string, error){
-		"charges":   func() (string, error) { return compute.Charges("") },
-		"statement": func() (string, error) { return compute.Statement(`{"month":"` + month + `"}`) },
-		"spend":     func() (string, error) { return compute.Spend("") },
+// One of the app's views, as its screens ask for it, and what api answers a device's own token there.
+type userPay2AppView struct {
+	name string
+	code string
+	read func() (string, error)
+}
+
+func userPay2AppViews(compute *sdk.SidecarCompute, month string) []*userPay2AppView {
+	return []*userPay2AppView{
+		{name: "charges", code: handler.ComputeApiRefusalMayNotSee, read: func() (string, error) { return compute.Charges("") }},
+		{name: "statement", code: handler.ComputeApiRefusalMayNotSee, read: func() (string, error) { return compute.Statement(`{"month":"` + month + `"}`) }},
+		{name: "spend", code: handler.ComputeApiRefusalConsentedDeviceRequired, read: func() (string, error) { return compute.Spend("") }},
 	}
 }
 
@@ -63,15 +69,15 @@ func userPay2AppViews(compute *sdk.SidecarCompute, month string) map[string]func
 func checkUserPay2AppViews(t testing.TB, world *userVariantWorld) {
 	t.Helper()
 	compute, month := world.Phone.app.Compute(), server.NowUtc().Format("2006-01")
-	for name, read := range userPay2AppViews(compute, month) {
-		if code := userPay2AppRefusal(t, name, read); code != handler.ComputeApiRefusalConsentedDeviceRequired {
-			t.Errorf("api answers the phone's own token its %s with %q", name, code)
+	for _, view := range userPay2AppViews(compute, month) {
+		if code := userPay2AppRefusal(t, view.name, view.read); code != view.code {
+			t.Errorf("api answers the phone's own token its %s with %q, want %q", view.name, code, view.code)
 		}
 	}
 	compute.SetApi(world.Space.GetApi())
-	for name, read := range userPay2AppViews(compute, month) {
-		if code := userPay2AppRefusal(t, name, read); code != "" {
-			t.Errorf("api refuses the person's sign-in their %s: %s", name, code)
+	for _, view := range userPay2AppViews(compute, month) {
+		if code := userPay2AppRefusal(t, view.name, view.read); code != "" {
+			t.Errorf("api refuses the person's sign-in their %s: %s", view.name, code)
 		}
 	}
 }
@@ -135,14 +141,18 @@ func TestE2eUserPay2App(t *testing.T) {
 		if alone := balance("the balance before the sign-in"); alone.MayBuy || !alone.OwnerSignIn {
 			t.Errorf("the phone alone reads its balance as %+v", alone)
 		}
-		for name, act := range map[string]func() (string, error){
-			"terms":      compute.Terms,
-			"acceptance": func() (string, error) { return "", compute.AcceptTerms(version) },
-			"checkout":   func() (string, error) { return compute.Checkout(`{"credits":10}`) },
-			"redemption": func() (string, error) { return compute.Redeem(promo.Code) },
+		for _, act := range []struct {
+			name string
+			code string
+			run  func() (string, error)
+		}{
+			{name: "terms", code: handler.ComputeApiRefusalCredentialRefused, run: compute.Terms},
+			{name: "acceptance", code: handler.ComputeApiRefusalRoleRequired, run: func() (string, error) { return "", compute.AcceptTerms(version) }},
+			{name: "checkout", code: handler.ComputeApiRefusalMayNotBuy, run: func() (string, error) { return compute.Checkout(`{"credits":10}`) }},
+			{name: "redemption", code: handler.ComputeApiRefusalMayNotBuy, run: func() (string, error) { return compute.Redeem(promo.Code) }},
 		} {
-			if code := userPay2AppRefusal(t, name, act); !slices.Contains([]string{handler.ComputeApiRefusalConsentedDeviceRequired, handler.ComputeApiRefusalCredentialRefused}, code) {
-				t.Errorf("api answers the phone's own token the %s with %q", name, code)
+			if code := userPay2AppRefusal(t, act.name, act.run); code != act.code {
+				t.Errorf("api answers the phone's own token the %s with %q, want %q", act.name, code, act.code)
 			}
 		}
 		if count := stripe.RequestCount(userTierCheckoutRoute); count != 0 {
