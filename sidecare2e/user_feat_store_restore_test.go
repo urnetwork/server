@@ -5,6 +5,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -175,6 +176,22 @@ func holdFeatNamesMove(t testing.TB, repoId sidecar.Id) (reached <-chan struct{}
 	return stands, letOnce
 }
 
+// Reads a file of repo whole. A read that gives nothing for featReadStep ends, and its error holds where it stood.
+func featReadOrStacks(parent context.Context, repo *sidecar.EvsRepo, args *sidecar.EvsReadArgs) error {
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+	defer time.AfterFunc(featReadStep, func() {
+		cancel(fmt.Errorf("a read of %s gave nothing for %s:\n%s", args.Path, featReadStep, userVariantStacks("sidecar.(*EvsRepo).")))
+	}).Stop()
+	if _, err := repo.ReadHead(ctx, args, io.Discard); err != nil {
+		return cmp.Or(context.Cause(ctx), err)
+	}
+	return nil
+}
+
+// How long one read of a small file on the device's own store may take before a case calls it stuck.
+const featReadStep = 20 * time.Second
+
 // How long the restored store may take to come into use once its window has run, and the recovery to end there.
 const featRestoreStep = 90 * time.Second
 
@@ -333,7 +350,7 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 		defer settled()
 		if err := s5Wait(settling, func() error {
 			// a status is of the head read last, and nothing else reads one here
-			if _, err := fresh.app.Core().EvsClient().Repo(notesId).ReadHead(settling, &sidecar.EvsReadArgs{Path: "note.txt", Fresh: true}, io.Discard); err != nil {
+			if err := featReadOrStacks(settling, fresh.app.Core().EvsClient().Repo(notesId), &sidecar.EvsReadArgs{Path: "note.txt", Fresh: true}); err != nil {
 				return err
 			}
 			now, err := status(settling)
