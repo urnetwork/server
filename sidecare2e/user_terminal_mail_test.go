@@ -240,11 +240,12 @@ func newUserTerminal(t testing.TB, ctx context.Context, binary string, password 
 	return &userTerminal{world: world, network: network, ur: ur, password: password}
 }
 
-// ur mail address add, approved by this computer's unlock.
+// ur mail address add on a network that has no mail yet, approved by this computer's unlock: once for the address, and
+// once for this computer to receive the network's mail.
 func (self *userTerminal) addMailAddress(t testing.TB, ctx context.Context, name string) string {
 	t.Helper()
-	unlock := []userTerminalAnswer{{prompt: userTerminalUnlock, answer: self.password}}
-	added, shown := self.enter(t, ctx, unlock, "mail", "address", "add", name)
+	unlock := userTerminalAnswer{prompt: userTerminalUnlock, answer: self.password}
+	added, shown := self.enter(t, ctx, []userTerminalAnswer{unlock, unlock}, "mail", "address", "add", name)
 	address := strings.TrimSuffix(added, "\n")
 	if localPart, domain, found := strings.Cut(address, "@"); !found || localPart != name || domain == "" || strings.ContainsAny(address, "\n ") {
 		t.Fatalf("ur mail address add printed %q after %q", added, shown)
