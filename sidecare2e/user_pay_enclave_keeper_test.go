@@ -280,7 +280,7 @@ func runUserPayEnclaveKeeper(t *testing.T,
 		}
 		closes(ctx, world, buyer, (10+25)*computeLedgerCredit+3*pay3Block, map[computemodel.ComputeChargeKind]int64{
 			computemodel.ComputeChargeKindEnclaveHostEgress: egress, computemodel.ComputeChargeKindInference: paid,
-			computemodel.ComputeChargeKindEnclaveRun: hourly * int64(ran) / int64(time.Hour),
+			computemodel.ComputeChargeKindEnclaveRun: hourly * int64(ran/time.Second) / int64(time.Hour/time.Second),
 		})
 	})
 	run.qualify(t, childOutput, ranChild)

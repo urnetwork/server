@@ -27,7 +27,6 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -488,12 +487,11 @@ func (self *userScope1) removeFresh(ctx context.Context) {
 	phone := openUserSdkPhoneWithApp(ctx, t, world.space, strings.TrimPrefix(cleo.Root, "Bearer "), openUserSdkAppOn(sidecar.DeviceSealPlatformIos), sdk.SidecarComponentEvs)
 	defer phone.close(t)
 	userFindAdmitPhone(ctx, t, laptop, phone.app)
-	vault, err := laptop.Sidecar().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT,
-		OwnerMemberId: &cleo.MemberId, Confirmed: true})
+	vaultId, err := createDeviceMemberVault(ctx, laptop.Sidecar(), cleo.MemberId)
 	if err != nil {
 		t.Fatalf("create Cleo's vault: %v", err)
 	}
-	if _, err := worldKeysAwaitGeneration(ctx, laptop, vault.RepoId(), 1, defaultWorldKeysSettings()); err != nil {
+	if _, err := worldKeysAwaitGeneration(ctx, laptop, vaultId, 1, defaultWorldKeysSettings()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := phone.app.Core().ConfigFollower().Client().WaitFor(ctx, laptop.Follower().Client().Pin().GetVersion()); err != nil {

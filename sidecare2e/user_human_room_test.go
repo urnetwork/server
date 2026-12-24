@@ -276,7 +276,7 @@ func (self *userHumanRoom) openSession(ctx context.Context, t testing.TB, sessio
 // Reads the session's run on the phone and answers its tool call's input and output as recorded.
 func (self *userHumanRoom) recorded(ctx context.Context, t testing.TB, run *sidecar.RunFile, toolUseId string) (string, string) {
 	t.Helper()
-	if err := self.phoneRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.phoneRecord); err != nil {
 		t.Fatalf("publish the session's record: %v", err)
 	}
 	reader := self.phoneRecord.Reader()
