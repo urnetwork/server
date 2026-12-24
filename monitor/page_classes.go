@@ -451,7 +451,7 @@ var pageClasses = []pageClass{
 	},
 	{
 		class:          "compute-search-signer-store",
-		row:            "searchsigner's store not answering where a count or a stop depends on it",
+		row:            "a stop searchsigner's store did not take",
 		firstMilestone: "M13",
 		action:         computeSearchSignerStoreAction,
 	},

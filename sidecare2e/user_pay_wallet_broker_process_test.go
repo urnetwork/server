@@ -426,8 +426,7 @@ func runPay3BrokerChild(t *testing.T) {
 	if _, err := core.SetProcessEnv("compute", sidecarhost.NewServiceHost(ctx, &sidecarhost.ServiceHostOptions{Postgres: true})); err != nil {
 		fail("open the compute process environment")
 	}
-	settings := computehost.DefaultHostSettings()
-	settings.Run = defaultE2eHostsSettings().Run
+	settings := worldComputeHostSettings()
 	if err := computehost.RunHost(ctx, settings, &computehost.HostDeps{
 		Clusters: clusters, ServiceTokens: verifier, StatusListener: listener,
 	}, 0); err != nil {

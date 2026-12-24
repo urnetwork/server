@@ -149,27 +149,9 @@ sidecare2e/store5-private.sh "$namespace_pid" "$fixture_env" "$test_binary" "$ur
 
 The launcher verifies the namespace routes and binary checksums, then runs the exact `TestE2eUserStore5` selector. Its receipt includes the Go output, exit status, and verification of the native binary used by the fixture. This replay covers the private hosted scenario. The scheduled stack variants still require their own qualification.
 
-## WEB-1 Chromium private replay
+## WEB-1 at a real browser
 
-Use Linux with Node 22.12 or newer, a locally installed Chromium with durable CDP network recording, an npm cache with the pinned Astro and React dependencies, and a C compiler with `pkg-config` and NSS development libraries. The asset recipe reads the pinned MMM and JavaScript SDK Git revisions from the supplied checkouts. It verifies and applies the bundled sign-in dialog mount fix to the archived MMM source, then builds the real `/authorize` route and its React modules in production mode for the private issuer. Use scratch on a filesystem that permits executable mappings for the locked Astro native dependencies.
-
-```sh
-sidecare2e/testdata/web1-browser/stage-authorize.sh "$browser_stage" "$mmm_checkout" "$sdk_checkout"
-sidecare2e/web1-browser-private.sh --overlay "$sidecar_checkout" > "$overlay"
-go test -mod=readonly -c -overlay "$overlay" \
-  -tags sidecar_e2e,sidecar_pending,sidecar_localstack,sidecar_testhooks,sidecar_native_s5 \
-  -o "$test_binary" ./sidecare2e
-(cd "$sidecar_checkout/cli" && go build -mod=readonly -overlay "$overlay" -o "$ur_binary" .)
-```
-
-Use the paired Sidecar workspace for both Go builds and absolute paths for the overlay and binaries. Start the fixture's private PostgreSQL, Redis, and MinIO in a loopback-only namespace. Supply the trusted `test-env.sh` environment fragment and allow the worker to bind the fixture issuer on loopback port 443. Use a short `TMPDIR` for the native daemon sockets. Invoke the launcher as the fixture's unprivileged worker from the Server checkout. The hosted run used Chromium Headless Shell 149.0.7827.55.
-
-```sh
-UR_WEB1_CHROMIUM_EXECUTABLE="$chromium" sidecare2e/web1-browser-private.sh \
-  "$namespace_pid" "$fixture_env" "$test_binary" "$ur_binary" "$browser_stage"
-```
-
-The receipt verifies one `TestE2eUserWeb1Chromium` run and the browser success marker. Chromium starts signed out and enters the verified fixture member's email and password in the shipped sign-in dialog. Chromium follows the published origin's OAuth redirects, runs the shipped authorization screen, and verifies the protected file, edge cookie and WebSocket. The same fixture continues through the enrolled-device, public and unpublish phases with the native CLI and SDK.
+`TestE2eUserWeb1Chromium` signs a member in with headless Chromium. `container/make-inputs.py --part web1` builds ur.io's own `/authorize` page from the MMM and SDK checkouts for the world's issuer, with the driver and Playwright, and names the folder to the test as `UR_WEB1_CHROMIUM_STAGE`. The browser starts signed out, opens the published name, enters the member's email and password in the shipped sign-in dialog, follows the OAuth redirects, and checks the page, the edge cookie and a WebSocket. It trusts the issuer and the certificate authority through its own certificate store and reaches those two names alone.
 
 ## LIFE-6 stock EVS rollback
 

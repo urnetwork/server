@@ -300,11 +300,41 @@ var (
 	userOffRetiredChange = regexp.MustCompile(`^gone harness/(edits/|skills/)?claude\.json$`)
 )
 
-// Holds that <state> is as it was but for changes one of allowed names: its identity, keys, configuration and content
-// byte for byte.
-func requireUserOffState(t testing.TB, on *userOffComputer, before map[string]string, allowed ...*regexp.Regexp) {
+// A look at <state>, and what tells afterwards which program changed it.
+type userOffStateLook struct {
+	files map[string]string
+	// how many writes the kernel had seen, and the units' daemons that ran, by process id
+	writeCount int
+	daemons    map[int]bool
+}
+
+func lookUserOffState(t testing.TB, on *userOffComputer) *userOffStateLook {
 	t.Helper()
-	for _, change := range userOffChanges(before, userOffFiles(t, on, on.State(), nil)) {
+	look := &userOffStateLook{writeCount: len(on.Writes()), daemons: on.daemons(t)}
+	look.files = userOffFiles(t, on, on.State(), nil)
+	return look
+}
+
+// The changes of <state> that the kernel saw the daemons make since the look: what another device changes in the
+// network's configuration reaches a computer whenever it does, and its daemon then writes its copy, its keys and its
+// bridge's entries, whatever command runs beside it. A change that no daemon was seen to make stays a fault.
+func (self *userOffStateLook) daemonsWrote(on *userOffComputer) *regexp.Regexp {
+	names := []string{}
+	for _, write := range on.Writes()[self.writeCount:] {
+		if name, inside := strings.CutPrefix(write.Path, on.State()+"/"); inside && self.daemons[write.Pid] && !write.Refused {
+			names = append(names, regexp.QuoteMeta(name))
+		}
+	}
+	return regexp.MustCompile(`^(gone|changed|new) (` + strings.Join(names, "|") + `)$`)
+}
+
+// Holds that <state> is as it was but for what its daemons wrote and changes one of allowed names: its identity, keys,
+// configuration and content byte for byte.
+func requireUserOffState(t testing.TB, on *userOffComputer, before *userOffStateLook, allowed ...*regexp.Regexp) {
+	t.Helper()
+	after := userOffFiles(t, on, on.State(), nil)
+	allowed = append(allowed, before.daemonsWrote(on))
+	for _, change := range userOffChanges(before.files, after) {
 		change = strings.Replace(change, on.State()+"/", "", 1)
 		if !slices.ContainsFunc(allowed, func(each *regexp.Regexp) bool { return each.MatchString(change) }) {
 			t.Errorf("%s: %s is not as it was: %s", on.Name, on.State(), change)
@@ -313,7 +343,7 @@ func requireUserOffState(t testing.TB, on *userOffComputer, before map[string]st
 }
 
 // The same after an uninstall that keeps the data.
-func requireUserOffAsItWas(t testing.TB, on *userOffComputer, before map[string]string) {
+func requireUserOffAsItWas(t testing.TB, on *userOffComputer, before *userOffStateLook) {
 	t.Helper()
 	requireUserOffState(t, on, before, userOffDaemonChange, userOffRetiredChange)
 }
@@ -383,7 +413,7 @@ func TestE2eUserInst14(t *testing.T) {
 				}
 			}
 			on.AwaitListed(ctx, tb, true)
-			data := userOffFiles(tb, on, on.State(), nil)
+			data := lookUserOffState(tb, on)
 			started, steps := len(on.Execs()), len(on.RootSteps())
 
 			screen := on.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, userOffAnswer{Asked: userOffRemoveQuestion, Typed: "y"}, userOffAnswer{Asked: userOffDataQuestion, Typed: ""})
@@ -477,7 +507,7 @@ func requireUserOffDry(ctx context.Context, t testing.TB, on *userOffComputer, a
 	if !on.Exists("/run/user/1000/units/ur@default.service.pid") {
 		t.Fatalf("%s: the daemon does not run", on.Name)
 	}
-	screen, state := "", userOffFiles(t, on, on.State(), nil)
+	screen, state := "", lookUserOffState(t, on)
 	requireUserOffIdle(t, on, fmt.Sprintf("%q", argv), func() { screen = on.At(ctx, t, 0, argv) })
 	requireUserOffState(t, on, state, userOffDaemonChange)
 	if strings.Contains(screen, "[y/N]") {

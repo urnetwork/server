@@ -23,13 +23,13 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// TestE2eUserModel4StockNativeRefusal is an unscheduled control. Unlike the
+// TestE2eModel4StockNativeRefusal is an unscheduled control. Unlike the
 // scripted selection, this uses the device's unchanged router and its own TLS
 // broker client. Only the policy signing roots and provider are synthetic. The
 // signed policy lists the model and pins no TEE transport for its provider, so
 // the device shows the model and refuses it before it opens a tunnel, sends or
 // spends anything.
-func TestE2eUserModel4StockNativeRefusal(t *testing.T) {
+func TestE2eModel4StockNativeRefusal(t *testing.T) {
 	requireUserSdkFixture(t)
 	executable := os.Getenv("UR_START3_CLI")
 	if !filepath.IsAbs(executable) {

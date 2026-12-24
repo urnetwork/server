@@ -196,7 +196,7 @@ func TestE2eUserInst18(t *testing.T) {
 			test.lose(on, tb)
 
 			before := userOffTree(tb, on)
-			data := userOffFiles(tb, on, on.State(), nil)
+			data := lookUserOffState(tb, on)
 			steps := len(on.RootSteps())
 			// without a ur that runs there is no data question: this script never deletes it
 			screen := on.At(ctx, tb, 0, []string{"/bin/sh", "-c", command}, userOffAnswer{Asked: userOffRemoveQuestion, Typed: "y"})
@@ -221,7 +221,7 @@ func TestE2eUserInst18(t *testing.T) {
 				}
 			}
 			requireUserOffAsItWas(tb, on, data)
-			for file := range data {
+			for file := range data.files {
 				if strings.HasPrefix(file, on.State()+"/harness/") && !on.Exists(file) {
 					tb.Errorf("%s: %s, a record of the entries still there, is gone", on.Name, file)
 				}

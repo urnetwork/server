@@ -23,6 +23,7 @@ import (
 // The same verified phone observes Working, Waiting for its exact approval,
 // and Idle for both a declined and an approved attempt at a real shared edit.
 func TestE2eUserProg3HostedApprovalStatus(t *testing.T) {
+	reportUserCase(t, "PROG-3", userVariantHosted)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const sharedPath = "AGENTS.md"

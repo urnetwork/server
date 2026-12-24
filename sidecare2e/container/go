@@ -17,8 +17,7 @@ import sys
 MANIFEST = Path(os.environ.get("SIDECAR_E2E_PREBUILT") or "/binaries/manifest.json")
 SOURCES = Path("/work/src")
 # The names the suite's fixtures read the released `ur` under.
-UR_VARIABLES = ("UR_DAY1_CLI", "UR_GATEWAY_FIXTURE_CLI", "UR_REC5_CLI", "UR_S5_NATIVE_BINARY", "UR_SITE1_CLI", "UR_START3_CLI",
-                "UR_START5_CLI", "UR_WEB5_CLI")
+UR_VARIABLES = ("UR_S5_NATIVE_BINARY", "UR_START3_CLI", "UR_WEB5_CLI")
 MODULES = "github.com/urnetwork/"
 # go test asks a test that outlives its own timeout for its stacks a minute later, then kills it.
 KILL_MARGIN_SECONDS = 60

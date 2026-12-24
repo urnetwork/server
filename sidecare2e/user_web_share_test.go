@@ -56,15 +56,10 @@ func TestE2eUserWeb5(t *testing.T) {
 	runUserWeb5HostedShare(t, binary, qualification)
 }
 
-// A file link redeems only within its network, by its count and before its expiry or removal.
-func TestE2eUserWeb5HostedShare(t *testing.T) {
-	runUserWeb5HostedShare(t, "", nil)
-}
-
-// Runs the original controls, plus native commands and interrupted redemption in the exact scenario.
+// A file link redeems only within its network, by its count and before its expiry or removal, and a redemption cut off
+// midway goes on under its first reservation.
 func runUserWeb5HostedShare(t *testing.T, binary string, qualification *userWeb5Qualification) {
 	t.Helper()
-	verifyResume := binary != ""
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}
@@ -101,9 +96,9 @@ func runUserWeb5HostedShare(t *testing.T, binary string, qualification *userWeb5
 
 		clock := sidecartest.NewFakeClock(time.Now().Truncate(time.Millisecond))
 		labelRoot := world.HostsSettings().DnsRoot
-		publisher, closePublisher := startUserShareDaemon(ctx, t, network.Owner(), labelRoot, clock, verifyResume)
+		publisher, closePublisher := startUserShareDaemon(ctx, t, network.Owner(), labelRoot, clock, true)
 		defer func() { closePublisher() }()
-		first, closeFirst := startUserShareDaemon(ctx, t, network.Clients[1], labelRoot, nil, verifyResume)
+		first, closeFirst := startUserShareDaemon(ctx, t, network.Clients[1], labelRoot, nil, true)
 		defer closeFirst()
 		second, closeSecond := startUserShareDaemon(ctx, t, network.Clients[2], labelRoot, nil, false)
 		defer closeSecond()
@@ -120,11 +115,9 @@ func runUserWeb5HostedShare(t *testing.T, binary string, qualification *userWeb5
 			}
 		}()
 		content := bytes.Repeat([]byte("An example report for this integration test.\n"), 4096)
-		if verifyResume {
-			// Distinguish the beginning and end from every interior range.
-			content = append([]byte("Start of the original report.\n"), content...)
-			content = append(content, "End of the original report.\n"...)
-		}
+		// Distinguish the beginning and end from every interior range.
+		content = append([]byte("Start of the original report.\n"), content...)
+		content = append(content, "End of the original report.\n"...)
 		path := filepath.Join(t.TempDir(), "report.txt")
 		if err := os.WriteFile(path, content, 0o600); err != nil {
 			t.Fatal(err)
@@ -184,34 +177,28 @@ func runUserWeb5HostedShare(t *testing.T, binary string, qualification *userWeb5
 			}
 		}
 
-		var oneUse *sidecar.ShareLink
-		var terminalLink []byte
-		if verifyResume {
-			out := publisher.runCli(ctx, t, binary, nil, "add", path)
-			line, _, printed := bytes.Cut(out, []byte{'\n'})
-			oneUse, err = sidecar.ParseShareLink(string(line))
-			terminalLink = append(bytes.Clone(line), '\n')
-			clear(out)
-			defer clear(terminalLink)
-			identity := network.Owner().Sidecar().Identity()
-			if !printed || err != nil || oneUse == nil || oneUse.SidecarId != identity.SidecarId {
-				t.Fatal("ur share add did not print the enrolled publisher's link")
-			}
-			defer clear(oneUse.Secret)
-			listing := &sidecar.DaemonShareListReply{}
-			if err := control.Call(ctx, sidecar.DaemonMethodShareList, nil, false, listing); err != nil {
-				t.Fatalf("read the native command's live share: %v", err)
-			}
-			if len(listing.Shares) != 1 || listing.Shares[0] == nil {
-				t.Fatal("ur share add did not publish one share")
-			}
-			share := listing.Shares[0]
-			if share.Token != oneUse.Token || share.NetworkId != identity.NetworkId || share.Path != path || !share.Serving ||
-				share.Uses != 1 || share.RemainingCount != 1 || share.ExpireMillis != clock.Now().Add(24*time.Hour).UnixMilli() {
-				t.Fatal("the native share did not carry the report and its default one-use, one-day policy")
-			}
-		} else {
-			oneUse = add(1)
+		said := publisher.runCli(ctx, t, binary, nil, "add", path)
+		line, _, printed := bytes.Cut(said, []byte{'\n'})
+		oneUse, err := sidecar.ParseShareLink(string(line))
+		terminalLink := append(bytes.Clone(line), '\n')
+		clear(said)
+		defer clear(terminalLink)
+		identity := network.Owner().Sidecar().Identity()
+		if !printed || err != nil || oneUse == nil || oneUse.SidecarId != identity.SidecarId {
+			t.Fatal("ur share add did not print the enrolled publisher's link")
+		}
+		defer clear(oneUse.Secret)
+		listing := &sidecar.DaemonShareListReply{}
+		if err := control.Call(ctx, sidecar.DaemonMethodShareList, nil, false, listing); err != nil {
+			t.Fatalf("read the native command's live share: %v", err)
+		}
+		if len(listing.Shares) != 1 || listing.Shares[0] == nil {
+			t.Fatal("ur share add did not publish one share")
+		}
+		share := listing.Shares[0]
+		if share.Token != oneUse.Token || share.NetworkId != identity.NetworkId || share.Path != path || !share.Serving ||
+			share.Uses != 1 || share.RemainingCount != 1 || share.ExpireMillis != clock.Now().Add(24*time.Hour).UnixMilli() {
+			t.Fatal("the native share did not carry the report and its default one-use, one-day policy")
 		}
 		foreign, err := visitor.openShare(ctx, oneUse)
 		if err == nil {
@@ -221,14 +208,10 @@ func runUserWeb5HostedShare(t *testing.T, binary string, qualification *userWeb5
 		if err.Error() != "the daemon hosts no network by that name" {
 			t.Fatalf("the visitor did not reach the network refusal: %v", err)
 		}
-		if verifyResume {
-			out := filepath.Join(t.TempDir(), "terminal-report.txt")
-			first.runCli(ctx, t, binary, terminalLink, "get", "-", out)
-			checkUserShareReport(t, out, content)
-			t.Log("ur share add and ur share get transferred and checked the whole report on the enrolled recipient")
-		} else {
-			getReport(first, oneUse)
-		}
+		terminalCopy := filepath.Join(t.TempDir(), "terminal-report.txt")
+		first.runCli(ctx, t, binary, terminalLink, "get", "-", terminalCopy)
+		checkUserShareReport(t, terminalCopy, content)
+		t.Log("ur share add and ur share get transferred and checked the whole report on the enrolled recipient")
 		refuseReport(first, oneUse)
 
 		threeUses := add(3)
@@ -293,272 +276,260 @@ func runUserWeb5HostedShare(t *testing.T, binary string, qualification *userWeb5
 			t.Fatalf("open the report before removing its link: %v", err)
 		}
 		beforeRemove.Close()
-		if verifyResume {
-			publisher.runCli(ctx, t, binary, nil, "rm", removed.Token)
-		} else {
-			removeReply := &sidecar.DaemonShareRemoveReply{}
-			if err := control.Call(ctx, sidecar.DaemonMethodShareRemove, &sidecar.DaemonShareRemoveParams{Token: removed.Token}, false, removeReply); err != nil || !removeReply.Removed {
-				t.Fatalf("remove an unused file link: %v (removed %t)", err, removeReply.Removed)
-			}
-		}
+		publisher.runCli(ctx, t, binary, nil, "rm", removed.Token)
 		refuseReport(first, removed)
-		if verifyResume {
-			t.Log("ur share rm ended the unused link and the enrolled recipient could no longer redeem it")
-		}
+		t.Log("ur share rm ended the unused link and the enrolled recipient could no longer redeem it")
 
-		if verifyResume {
-			const resumeUses = 2
-			resuming := add(resumeUses)
-			owner := network.Owner().Sidecar()
-			ring := owner.SocketKeyRing()
-			if ring == nil || ring.Current() == nil {
-				t.Fatal("the publisher's verified socket key is missing")
+		const resumeUses = 2
+		resuming := add(resumeUses)
+		owner := network.Owner().Sidecar()
+		ring := owner.SocketKeyRing()
+		if ring == nil || ring.Current() == nil {
+			t.Fatal("the publisher's verified socket key is missing")
+		}
+		nameKey, err := ring.Current().TokenPath("share/" + resuming.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		networkId := connect.Id(network.NetworkId)
+		recipient := network.Clients[1]
+		recipientIdentity := recipient.Sidecar().Identity()
+		if recipientIdentity == nil || recipientIdentity.NetworkId != identity.NetworkId {
+			t.Fatal("the report's recipient is outside the enrolled publisher network")
+		}
+		recipientId, recipientClientId := recipientIdentity.SidecarId, recipientIdentity.ClientId
+		var publisherKey []byte
+		if qualification != nil {
+			state := recipient.Follower().VerifiedState()
+			if state == nil {
+				t.Fatal("the enrolled recipient has no verified network configuration")
 			}
-			nameKey, err := ring.Current().TokenPath("share/" + resuming.Token)
+			publisherKey = bytes.Clone(state.IdentityKey(identity.SidecarId))
+			if len(publisherKey) == 0 {
+				t.Fatal("the enrolled recipient has no verified publisher key")
+			}
+		}
+		store := model.NewSocketStore(nil, nil)
+		awaitLease := func(serving bool) *socketsservice.SocketStoreListener {
+			t.Helper()
+			waitCtx, cancelWait := context.WithTimeout(ctx, ready.VisitTimeout)
+			defer cancelWait()
+			ticker := time.NewTicker(ready.RetryInterval)
+			defer ticker.Stop()
+			for {
+				leases, err := store.ListListeners(waitCtx, networkId, nameKey)
+				if err != nil {
+					t.Fatalf("read the report's blinded lease: %v", err)
+				}
+				if !serving && len(leases) == 0 {
+					return nil
+				}
+				if serving && len(leases) == 1 && leases[0].Candidate.Serving && !leases[0].Candidate.Draining {
+					lease := leases[0]
+					if lease.SidecarId == nil || *lease.SidecarId != connect.Id(identity.SidecarId) ||
+						lease.Candidate.ListenerClientId != connect.Id(identity.ClientId) || lease.Candidate.ListenId == (connect.Id{}) ||
+						lease.Registration.Name != "" || !bytes.Equal(lease.Registration.NameToken, nameKey) || len(lease.Registration.SealedName) == 0 {
+						t.Fatal("the serving lease does not bind the publisher and its blinded report name")
+					}
+					if qualification != nil {
+						requireUserWeb5SignedLease(t, lease, identity.NetworkId, publisherKey, nameKey)
+					}
+					return lease
+				}
+				select {
+				case <-waitCtx.Done():
+					t.Fatalf("the report's registrar did not reach serving=%t: %v", serving, waitCtx.Err())
+				case <-ticker.C:
+				}
+			}
+		}
+		readUses := func(readCtx context.Context, reserved, done int) bool {
+			t.Helper()
+			reply := &sidecar.DaemonShareListReply{}
+			if err := control.Call(readCtx, sidecar.DaemonMethodShareList, nil, false, reply); err != nil {
+				t.Fatalf("read the publisher's share count: %v", err)
+			}
+			for _, share := range reply.Shares {
+				if share.Token != resuming.Token {
+					continue
+				}
+				if share.NetworkId != identity.NetworkId || share.Path != path ||
+					share.Uses != resumeUses || share.ExpireMillis != clock.Now().Add(24*time.Hour).UnixMilli() {
+					t.Fatal("the live share's owner, file, allowance or expiry changed")
+				}
+				if share.ReservedCount != reserved || share.DoneCount != done || share.RemainingCount != resumeUses-reserved {
+					t.Fatalf("the publisher recorded %d reserved, %d done and %d remaining uses, want %d, %d and %d",
+						share.ReservedCount, share.DoneCount, share.RemainingCount, reserved, done, resumeUses-reserved)
+				}
+				return share.Serving
+			}
+			t.Fatal("the publisher did not report the report's live reservation")
+			return false
+		}
+		checkUses := func(reserved, done int) {
+			t.Helper()
+			if !readUses(ctx, reserved, done) {
+				t.Fatal("the publisher's report listener stopped serving")
+			}
+		}
+		oldLease := awaitLease(true)
+		checkUses(0, 0)
+
+		// A successful share response begins with status, file size and SHA-256.
+		const answerBytes = 1 + 8 + sha256.Size
+		prefixBytes := len(content)/2 + 1
+		continuedCopy := filepath.Join(t.TempDir(), "continued-report.txt")
+		chunkBytes := sidecar.DefaultSidecarSettings().Sockets.Share.ChunkByteCount
+		var getId sidecar.Id
+		func() {
+			client, err := first.openShare(ctx, resuming)
+			if err != nil {
+				t.Fatalf("open the report before interruption: %v", err)
+			}
+			defer client.Close()
+			stop := context.AfterFunc(ctx, func() { client.Close() })
+			defer stop()
+			part, err := sidecar.OpenSharePart(continuedCopy, resuming.Token, chunkBytes)
 			if err != nil {
 				t.Fatal(err)
 			}
-			networkId := connect.Id(network.NetworkId)
-			identity := owner.Identity()
-			recipient := network.Clients[1]
-			recipientIdentity := recipient.Sidecar().Identity()
-			if recipientIdentity == nil || recipientIdentity.NetworkId != identity.NetworkId {
-				t.Fatal("the report's recipient is outside the enrolled publisher network")
+			getId = part.GetId()
+			stream := client.Stream()
+			limited := &io.LimitedReader{R: stream, N: int64(answerBytes + prefixBytes)}
+			if err := part.Get(&userShareReadStream{DaemonSessionStream: stream, reader: limited}, resuming); !errors.Is(err, sidecar.ErrShareStopped) || limited.N != 0 {
+				t.Fatalf("the interrupted transfer did not stop after the intended report prefix: %v", err)
 			}
-			recipientId, recipientClientId := recipientIdentity.SidecarId, recipientIdentity.ClientId
-			var publisherKey []byte
-			if qualification != nil {
-				state := recipient.Follower().VerifiedState()
-				if state == nil {
-					t.Fatal("the enrolled recipient has no verified network configuration")
-				}
-				publisherKey = bytes.Clone(state.IdentityKey(identity.SidecarId))
-				if len(publisherKey) == 0 {
-					t.Fatal("the enrolled recipient has no verified publisher key")
-				}
-			}
-			store := model.NewSocketStore(nil, nil)
-			awaitLease := func(serving bool) *socketsservice.SocketStoreListener {
-				t.Helper()
-				waitCtx, cancelWait := context.WithTimeout(ctx, ready.VisitTimeout)
-				defer cancelWait()
-				ticker := time.NewTicker(ready.RetryInterval)
-				defer ticker.Stop()
-				for {
-					leases, err := store.ListListeners(waitCtx, networkId, nameKey)
-					if err != nil {
-						t.Fatalf("read the report's blinded lease: %v", err)
-					}
-					if !serving && len(leases) == 0 {
-						return nil
-					}
-					if serving && len(leases) == 1 && leases[0].Candidate.Serving && !leases[0].Candidate.Draining {
-						lease := leases[0]
-						if lease.SidecarId == nil || *lease.SidecarId != connect.Id(identity.SidecarId) ||
-							lease.Candidate.ListenerClientId != connect.Id(identity.ClientId) || lease.Candidate.ListenId == (connect.Id{}) ||
-							lease.Registration.Name != "" || !bytes.Equal(lease.Registration.NameToken, nameKey) || len(lease.Registration.SealedName) == 0 {
-							t.Fatal("the serving lease does not bind the publisher and its blinded report name")
-						}
-						if qualification != nil {
-							requireUserWeb5SignedLease(t, lease, identity.NetworkId, publisherKey, nameKey)
-						}
-						return lease
-					}
-					select {
-					case <-waitCtx.Done():
-						t.Fatalf("the report's registrar did not reach serving=%t: %v", serving, waitCtx.Err())
-					case <-ticker.C:
-					}
-				}
-			}
-			readUses := func(readCtx context.Context, reserved, done int) bool {
-				t.Helper()
-				reply := &sidecar.DaemonShareListReply{}
-				if err := control.Call(readCtx, sidecar.DaemonMethodShareList, nil, false, reply); err != nil {
-					t.Fatalf("read the publisher's share count: %v", err)
-				}
-				for _, share := range reply.Shares {
-					if share.Token != resuming.Token {
-						continue
-					}
-					if share.NetworkId != identity.NetworkId || share.Path != path ||
-						share.Uses != resumeUses || share.ExpireMillis != clock.Now().Add(24*time.Hour).UnixMilli() {
-						t.Fatal("the live share's owner, file, allowance or expiry changed")
-					}
-					if share.ReservedCount != reserved || share.DoneCount != done || share.RemainingCount != resumeUses-reserved {
-						t.Fatalf("the publisher recorded %d reserved, %d done and %d remaining uses, want %d, %d and %d",
-							share.ReservedCount, share.DoneCount, share.RemainingCount, reserved, done, resumeUses-reserved)
-					}
-					return share.Serving
-				}
-				t.Fatal("the publisher did not report the report's live reservation")
-				return false
-			}
-			checkUses := func(reserved, done int) {
-				t.Helper()
-				if !readUses(ctx, reserved, done) {
-					t.Fatal("the publisher's report listener stopped serving")
-				}
-			}
-			oldLease := awaitLease(true)
-			checkUses(0, 0)
+		}()
+		if _, err := os.Stat(continuedCopy); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the interrupted get left a completed report: %v", err)
+		}
+		prefix, err := os.ReadFile(continuedCopy + ".part")
+		if err != nil || !bytes.Equal(prefix, content[:prefixBytes]) || getId == (sidecar.Id{}) {
+			t.Fatalf("the interrupted get did not keep the exact report prefix and its reservation: %v", err)
+		}
+		checkUses(1, 0)
+		if qualification != nil {
+			t.Logf("WEB-5 original interrupted read saved the native reservation at %d bytes", prefixBytes)
+		}
 
-			// A successful share response begins with status, file size and SHA-256.
-			const answerBytes = 1 + 8 + sha256.Size
-			prefixBytes := len(content)/2 + 1
-			out := filepath.Join(t.TempDir(), "continued-report.txt")
-			chunkBytes := sidecar.DefaultSidecarSettings().Sockets.Share.ChunkByteCount
-			var getId sidecar.Id
-			func() {
-				client, err := first.openShare(ctx, resuming)
-				if err != nil {
-					t.Fatalf("open the report before interruption: %v", err)
-				}
-				defer client.Close()
-				stop := context.AfterFunc(ctx, func() { client.Close() })
-				defer stop()
-				part, err := sidecar.OpenSharePart(out, resuming.Token, chunkBytes)
-				if err != nil {
-					t.Fatal(err)
-				}
-				getId = part.GetId()
-				stream := client.Stream()
-				limited := &io.LimitedReader{R: stream, N: int64(answerBytes + prefixBytes)}
-				if err := part.Get(&userShareReadStream{DaemonSessionStream: stream, reader: limited}, resuming); !errors.Is(err, sidecar.ErrShareStopped) || limited.N != 0 {
-					t.Fatalf("the interrupted transfer did not stop after the intended report prefix: %v", err)
-				}
-			}()
-			if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("the interrupted get left a completed report: %v", err)
+		restartPublisher := func(previousLease *socketsservice.SocketStoreListener, checkpoint string) *socketsservice.SocketStoreListener {
+			t.Helper()
+			control.Close()
+			control = nil
+			closePublisher()
+			awaitLease(false)
+			if checkpoint != "" {
+				t.Logf("WEB-5 publisher outage checkpoint=%s lease=removed saved_bytes=%d", checkpoint, prefixBytes)
 			}
-			prefix, err := os.ReadFile(out + ".part")
-			if err != nil || !bytes.Equal(prefix, content[:prefixBytes]) || getId == (sidecar.Id{}) {
-				t.Fatalf("the interrupted get did not keep the exact report prefix and its reservation: %v", err)
+			publisher, closePublisher = startUserShareDaemon(ctx, t, network.Owner(), labelRoot, clock, true)
+			publisher.daemon.Sockets().Resume()
+			var dialErr error
+			control, dialErr = publisher.dial(ctx, &sidecar.DaemonHello{Mode: sidecar.DaemonModeControl})
+			if dialErr != nil {
+				t.Fatalf("open the restarted publisher's control session: %v", dialErr)
+			}
+			lease := awaitLease(true)
+			if lease.Candidate.ListenId == previousLease.Candidate.ListenId {
+				t.Fatal("the restarted publisher reused the closed registrar listener")
+			}
+			// The registrar publishes the lease before its first verdict reaches the local daemon.
+			waitCtx, cancelWait := context.WithTimeout(ctx, ready.VisitTimeout)
+			defer cancelWait()
+			for !readUses(waitCtx, 1, 0) {
+				select {
+				case <-waitCtx.Done():
+					t.Fatalf("the restarted publisher did not begin serving the reserved report: %v", waitCtx.Err())
+				case <-time.After(ready.RetryInterval):
+				}
+			}
+			return lease
+		}
+		var selectedCheckpoint string
+		if qualification != nil && qualification.chaos {
+			selectedCheckpoint = qualification.checkpoint()
+		}
+		extraRestart := func(lease *socketsservice.SocketStoreListener, checkpoint string) *socketsservice.SocketStoreListener {
+			t.Helper()
+			if selectedCheckpoint != checkpoint {
+				return lease
 			}
 			checkUses(1, 0)
-			if qualification != nil {
-				t.Logf("WEB-5 original interrupted read saved the native reservation at %d bytes", prefixBytes)
+			evs, gkm, sockets := world.Block(WorldBlockEvs), world.Block(WorldBlockGkm), world.Block(WorldBlockSockets)
+			evsRuns, gkmRuns, socketRuns := evs.RunCount(), gkm.RunCount(), sockets.RunCount()
+			lease = restartPublisher(lease, checkpoint)
+			if evs.RunCount() != evsRuns || gkm.RunCount() != gkmRuns || sockets.RunCount() != socketRuns {
+				t.Fatal("the owned publisher outage restarted a shared fixture service")
 			}
-
-			restartPublisher := func(previousLease *socketsservice.SocketStoreListener, checkpoint string) *socketsservice.SocketStoreListener {
-				t.Helper()
-				control.Close()
-				control = nil
-				closePublisher()
-				awaitLease(false)
-				if checkpoint != "" {
-					t.Logf("WEB-5 publisher outage checkpoint=%s lease=removed saved_bytes=%d", checkpoint, prefixBytes)
-				}
-				publisher, closePublisher = startUserShareDaemon(ctx, t, network.Owner(), labelRoot, clock, verifyResume)
-				publisher.daemon.Sockets().Resume()
-				var dialErr error
-				control, dialErr = publisher.dial(ctx, &sidecar.DaemonHello{Mode: sidecar.DaemonModeControl})
-				if dialErr != nil {
-					t.Fatalf("open the restarted publisher's control session: %v", dialErr)
-				}
-				lease := awaitLease(true)
-				if lease.Candidate.ListenId == previousLease.Candidate.ListenId {
-					t.Fatal("the restarted publisher reused the closed registrar listener")
-				}
-				// The registrar publishes the lease before its first verdict reaches the local daemon.
-				waitCtx, cancelWait := context.WithTimeout(ctx, ready.VisitTimeout)
-				defer cancelWait()
-				for !readUses(waitCtx, 1, 0) {
-					select {
-					case <-waitCtx.Done():
-						t.Fatalf("the restarted publisher did not begin serving the reserved report: %v", waitCtx.Err())
-					case <-time.After(ready.RetryInterval):
-					}
-				}
-				return lease
+			current := recipient.Sidecar().Identity()
+			if current == nil || current.SidecarId != recipientId || current.ClientId != recipientClientId || current.NetworkId != identity.NetworkId {
+				t.Fatal("the original enrolled recipient changed during the publisher outage")
 			}
-			var selectedCheckpoint string
-			if qualification != nil && qualification.chaos {
-				selectedCheckpoint = qualification.checkpoint()
-			}
-			extraRestart := func(lease *socketsservice.SocketStoreListener, checkpoint string) *socketsservice.SocketStoreListener {
-				t.Helper()
-				if selectedCheckpoint != checkpoint {
-					return lease
-				}
-				checkUses(1, 0)
-				evs, gkm, sockets := world.Block(WorldBlockEvs), world.Block(WorldBlockGkm), world.Block(WorldBlockSockets)
-				evsRuns, gkmRuns, socketRuns := evs.RunCount(), gkm.RunCount(), sockets.RunCount()
-				lease = restartPublisher(lease, checkpoint)
-				if evs.RunCount() != evsRuns || gkm.RunCount() != gkmRuns || sockets.RunCount() != socketRuns {
-					t.Fatal("the owned publisher outage restarted a shared fixture service")
-				}
-				current := recipient.Sidecar().Identity()
-				if current == nil || current.SidecarId != recipientId || current.ClientId != recipientClientId || current.NetworkId != identity.NetworkId {
-					t.Fatal("the original enrolled recipient changed during the publisher outage")
-				}
-				qualification.faults++
-				return lease
-			}
-			lease := extraRestart(oldLease, userWeb5PrefixSaved)
-			lease = restartPublisher(lease, "")
-			if qualification != nil {
-				t.Log("WEB-5 original restart verified the signed address and unchanged reservation")
-			}
-			lease = extraRestart(lease, userWeb5PublisherRestored)
-
-			reopenPart := func() *sidecar.SharePart {
-				t.Helper()
-				part, err := sidecar.OpenSharePart(out, resuming.Token, chunkBytes)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if part.GetId() != getId || part.Offset() != int64(prefixBytes) {
-					part.Close()
-					t.Fatal("the reopened recipient did not retain its get ID and saved offset")
-				}
-				return part
-			}
-			if selectedCheckpoint == userWeb5PartReopened {
-				// Opening the saved part here is local. The authorized continuation below is the only resumed GET.
-				if err := reopenPart().Close(); err != nil {
-					t.Fatalf("close the locally reopened share part: %v", err)
-				}
-				t.Log("WEB-5 recipient reopened the saved reservation and offset locally before resuming")
-				extraRestart(lease, userWeb5PartReopened)
-			}
-
-			func() {
-				client, err := first.openShare(ctx, resuming)
-				if err != nil {
-					t.Fatalf("reopen the report from the same enrolled recipient: %v", err)
-				}
-				defer client.Close()
-				stop := context.AfterFunc(ctx, func() { client.Close() })
-				defer stop()
-				part := reopenPart()
-				var response bytes.Buffer
-				stream := client.Stream()
-				recorded := &userShareReadStream{DaemonSessionStream: stream, reader: io.TeeReader(stream, &response)}
-				if err := part.Get(recorded, resuming); err != nil {
-					t.Fatalf("resume the original report from its saved offset: %v", err)
-				}
-				if response.Len() != answerBytes+len(content)-prefixBytes ||
-					!bytes.Equal(response.Bytes()[answerBytes:], content[prefixBytes:]) {
-					t.Fatal("the publisher did not transfer exactly the unsaved report bytes on the resumed stream")
-				}
-			}()
-			checkUserShareReport(t, out, content)
-			for _, suffix := range []string{".part", ".part.id"} {
-				if _, err := os.Stat(out + suffix); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("the completed transfer retained its partial file or identity: %v", err)
-				}
-			}
-			checkUses(1, 1)
-			getReport(second, resuming)
-			awaitLease(false)
-			refuseReport(first, resuming)
-			if selectedCheckpoint != "" {
-				t.Logf("WEB-5 publisher recovery checkpoint=%s signed_address=verified fresh_lease=true recipient=unchanged reservation=unchanged resumed_bytes=%d shared_runs=unchanged",
-					selectedCheckpoint, len(content)-prefixBytes)
-			}
-			t.Logf("The restarted publisher retained one reservation and delivered the report's remaining %d bytes. The other recipient completed the remaining use.", len(content)-prefixBytes)
+			qualification.faults++
+			return lease
 		}
+		lease := extraRestart(oldLease, userWeb5PrefixSaved)
+		lease = restartPublisher(lease, "")
+		if qualification != nil {
+			t.Log("WEB-5 original restart verified the signed address and unchanged reservation")
+		}
+		lease = extraRestart(lease, userWeb5PublisherRestored)
+
+		reopenPart := func() *sidecar.SharePart {
+			t.Helper()
+			part, err := sidecar.OpenSharePart(continuedCopy, resuming.Token, chunkBytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if part.GetId() != getId || part.Offset() != int64(prefixBytes) {
+				part.Close()
+				t.Fatal("the reopened recipient did not retain its get ID and saved offset")
+			}
+			return part
+		}
+		if selectedCheckpoint == userWeb5PartReopened {
+			// Opening the saved part here is local. The authorized continuation below is the only resumed GET.
+			if err := reopenPart().Close(); err != nil {
+				t.Fatalf("close the locally reopened share part: %v", err)
+			}
+			t.Log("WEB-5 recipient reopened the saved reservation and offset locally before resuming")
+			extraRestart(lease, userWeb5PartReopened)
+		}
+
+		func() {
+			client, err := first.openShare(ctx, resuming)
+			if err != nil {
+				t.Fatalf("reopen the report from the same enrolled recipient: %v", err)
+			}
+			defer client.Close()
+			stop := context.AfterFunc(ctx, func() { client.Close() })
+			defer stop()
+			part := reopenPart()
+			var response bytes.Buffer
+			stream := client.Stream()
+			recorded := &userShareReadStream{DaemonSessionStream: stream, reader: io.TeeReader(stream, &response)}
+			if err := part.Get(recorded, resuming); err != nil {
+				t.Fatalf("resume the original report from its saved offset: %v", err)
+			}
+			if response.Len() != answerBytes+len(content)-prefixBytes ||
+				!bytes.Equal(response.Bytes()[answerBytes:], content[prefixBytes:]) {
+				t.Fatal("the publisher did not transfer exactly the unsaved report bytes on the resumed stream")
+			}
+		}()
+		checkUserShareReport(t, continuedCopy, content)
+		for _, suffix := range []string{".part", ".part.id"} {
+			if _, err := os.Stat(continuedCopy + suffix); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the completed transfer retained its partial file or identity: %v", err)
+			}
+		}
+		checkUses(1, 1)
+		getReport(second, resuming)
+		awaitLease(false)
+		refuseReport(first, resuming)
+		if selectedCheckpoint != "" {
+			t.Logf("WEB-5 publisher recovery checkpoint=%s signed_address=verified fresh_lease=true recipient=unchanged reservation=unchanged resumed_bytes=%d shared_runs=unchanged",
+				selectedCheckpoint, len(content)-prefixBytes)
+		}
+		t.Logf("The restarted publisher retained one reservation and delivered the report's remaining %d bytes. The other recipient completed the remaining use.", len(content)-prefixBytes)
 
 		expired := add(1)
 		clock.Advance(24*time.Hour - time.Millisecond)

@@ -63,6 +63,8 @@ const (
 type userOvrSettings struct {
 	// The time the whole case may take.
 	Timeout time.Duration
+	// How long an app may take to tell its person of an overrun that has settled.
+	HearTimeout time.Duration
 	// The paid balance of a personal network.
 	FundingNanoUsd int64
 	// Changes the world before it starts.
@@ -81,7 +83,7 @@ type userOvrSettings struct {
 
 // 10.3's five minutes, and a balance no case of one agent empties.
 func defaultUserOvrSettings() *userOvrSettings {
-	return &userOvrSettings{Timeout: 5 * time.Minute, FundingNanoUsd: 100 * computeLedgerCredit}
+	return &userOvrSettings{Timeout: 5 * time.Minute, HearTimeout: time.Minute, FundingNanoUsd: 100 * computeLedgerCredit}
 }
 
 // The two sellers over the ledger's own schedule.
@@ -339,8 +341,9 @@ type userOvrScreen struct {
 	// whose it is
 	name    string
 	compute *sdk.SidecarCompute
-	// the provider of each compute_overrun the app heard
-	heard chan string
+	// the provider of each compute_overrun the app heard, and how long it may take one to come
+	heard       chan string
+	hearTimeout time.Duration
 }
 
 // One person's laptop: the device, its daemon, the desktop app over it and the ur command.
@@ -408,7 +411,7 @@ func (self *userOvrWorld) openDesk(ctx context.Context, name string, memberId si
 	if err := caller.InstallBroker(); err != nil {
 		t.Fatalf("install %s's broker client: %v", name, err)
 	}
-	desk := &userOvrDesk{userOvrScreen: &userOvrScreen{t: t, name: name, heard: make(chan string, 64)}, world: self, memberId: memberId, caller: caller,
+	desk := &userOvrDesk{userOvrScreen: &userOvrScreen{t: t, name: name, heard: make(chan string, 64), hearTimeout: self.settings.HearTimeout}, world: self, memberId: memberId, caller: caller,
 		keeper: caller.settleOnDevice(t, ctx, self.directComputeWorld), folders: t.TempDir(), asked: map[sidecar.Id]int{}}
 	running := caller.core
 	harness, err := running.Harness()
@@ -673,7 +676,7 @@ func (self *userOvrScreen) overruns(ctx context.Context, provider string) (*side
 	return view, view.Providers[index]
 }
 
-// Waits for the app to hear compute_overrun of provider.
+// Waits for the app to hear compute_overrun of provider. An app that hears none says what its questions read as.
 func (self *userOvrScreen) hears(ctx context.Context, provider string) {
 	t := self.t
 	t.Helper()
@@ -682,8 +685,11 @@ func (self *userOvrScreen) hears(ctx context.Context, provider string) {
 		if heard != provider {
 			t.Errorf("%s's app heard an overrun of %s, want %s", self.name, heard, provider)
 		}
+	case <-time.After(self.hearTimeout):
+		_, status := self.overruns(ctx, provider)
+		t.Fatalf("%s's app never heard the overrun of %s in %s, and reads %+v", self.name, provider, self.hearTimeout, status)
 	case <-ctx.Done():
-		t.Fatalf("%s's app never heard the overrun: %v", self.name, ctx.Err())
+		t.Fatalf("%s's app never heard the overrun of %s: %v", self.name, provider, ctx.Err())
 	}
 }
 

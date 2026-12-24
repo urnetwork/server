@@ -332,9 +332,7 @@ func TestE2eUserStore1(t *testing.T) {
 		record.Holds("repo_create", "by phone")
 		record.Holds("repo_grant", "by laptop")
 		record.Holds("repo_admin", "by laptop")
-		closing.TurnOn(sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney, sidecartest.CaseCheckRecord, sidecartest.CaseCheckScreen)
-		closing.turnOnWorld(t)
-		closing.CheckWorld(ctx)
+		closing.finish(ctx, t)
 		if stock != nil {
 			stock.completed = true
 		}

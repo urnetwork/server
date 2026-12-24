@@ -30,11 +30,6 @@ const (
 	life6AfterFormatRollback   = "after-format-rollback"
 )
 
-// Exercises the operator's format gate, an ordinary file write that raises one repo, and safe rollback and recovery.
-func TestE2eUserLife6HostedEvsFormatTransition(t *testing.T) {
-	runLife6EvsFormatTransition(t, nil)
-}
-
 func runLife6EvsFormatTransition(t *testing.T, qualification *life6Qualification) {
 	t.Helper()
 	olderPath, newerPath := os.Getenv("UR_LIFE6_EVS_OLDER_BINARY"), os.Getenv("UR_LIFE6_EVS_NEWER_BINARY")

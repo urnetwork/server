@@ -8,11 +8,9 @@ package sidecare2e
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
@@ -296,19 +294,4 @@ func (self *directComputeWorld) settleDirectUsage(ctx context.Context, call *sid
 		self.t.Fatal(err)
 	}
 	return settlement
-}
-
-// Releases the real operation at the pending fixture's 24-hour boundary.
-func (self *directComputeWorld) retireUnanswered(ctx context.Context, call *sidecar.InferDirectCall, asOf time.Time) error {
-	if asOf.Before(time.Unix(0, call.Nonce).Add(24 * time.Hour)) {
-		return nil
-	}
-	hold, ok := self.ledger.hold(call.OpKey)
-	if !ok {
-		return fmt.Errorf("no held operation for pending provider usage")
-	}
-	if _, err := self.ledger.Release(ctx, hold.NetworkId, call.OpKey); err != nil {
-		return err
-	}
-	return self.dropFlightHash(ctx, call.Nonce)
 }

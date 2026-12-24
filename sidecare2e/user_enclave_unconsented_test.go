@@ -10,6 +10,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net"
 	"slices"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 // A tablet of Ben's that he admits as one of Dana's.
@@ -208,10 +210,15 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 			}
 		}
 
-		// Dana reads the warning on her phone and says that the tablet is hers.
+		// Dana holds the warning on her phone against the number the tablet shows, and says that the tablet is hers.
+		number, err := core.SafetyNumber()
+		if err != nil || number == "" {
+			t.Fatalf("the tablet's safety number: %q, %v", number, err)
+		}
 		newCasePerson(closing, "dana", nil).approve(ctx, t, "dana's phone", world.phone.app, &casePersonCard{
-			Kind: sdk.SidecarApprovalKindAdmissionAlarm, Reads: []string{tabletId.String()},
+			Kind: sdk.SidecarApprovalKindAdmissionAlarm, Reads: []string{tabletId.String(), number},
 		})
+		closing.Screens().Says("dana's phone", "approval", number)
 		for name, machine := range machines {
 			awaitPassiveVaultT3(t, ctx, "Dana's consent at her "+name, func(context.Context) (bool, error) { return consented(machine.core), nil })
 			if met, err := tablet.signIn(ctx, machine.dial, machine.core.Identity().SidecarId, "agent"); !met || err != nil {
@@ -225,15 +232,26 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 		openUserEncCommands(t, tower)
 		par15RegisterSsh(t, ctx, core)
 		world.public.awaitPolicy(ctx, core)
-		if err := core.InstallAttestCollateralEgressForTest(userTeeVendorRoute{net: settings.Measured.net}, settings.Measured.net.RootCAs()); err != nil {
+		settings.Measured.reachVendors(t, core)
+		// it does no remote work of its own, so it holds no compute policy until it attaches to an enclave
+		policy, err := world.compute.fakePolicy.NewDevice(&computetest.FakePolicyDeviceArgs{Sources: []sidecar.ComputePolicySource{world.compute.tickets}})
+		if err != nil {
 			t.Fatal(err)
+		}
+		if err := sidecar.InstallComputePolicyForTest(core, policy.Store, policy.Gate); err != nil {
+			t.Fatal(err)
+		}
+		if held, err := policy.Gate.PolicyCurrent(); !errors.Is(err, sidecar.ErrComputePolicyNotCurrent) {
+			t.Errorf("the tablet holds a compute policy before its first attach: %+v, %v", held, err)
 		}
 		if listed := tower.mustRun(ctx, "harness", "ls", "--enclave="+name, "--live"); !strings.Contains(listed, agentName) {
 			t.Errorf("the tablet lists Dana's enclave as\n%s\nrelayed %s", listed, tablet.relay.told())
 		}
 		managed, err := tablet.ask(ctx, t, "manage", "enclave:"+name, struct{}{})
 		if err != nil || !slices.ContainsFunc(managed.Agents, func(agent sidecar.HarnessManageAgent) bool { return agent.Name == agentName }) {
-			t.Fatalf("the tablet manages Dana's enclave: %+v, %v, relayed %s", managed, err, tablet.relay.told())
+			t.Errorf("the tablet manages Dana's enclave: %+v, %v, relayed %s", managed, err, tablet.relay.told())
+			file := world.file(ctx, t, name)
+			settings.Measured.verify(ctx, t, "the tablet", core, room, file.Incarnation(room.at().Incarnation).Bootstrap)
 		}
 		command := tower.cli.converse(ctx, []userFlAnswer{userScope4Connect()}, "ssh", name, "echo orchid-$((40+2))")
 		if command.err != nil || !strings.Contains(command.output, "orchid-42") {

@@ -857,6 +857,11 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 					t.Fatalf("%s's key of the plan's new group: %v", device.Name, err)
 				}
 			}
+			asked := time.Now()
+			awaitPassiveVaultWithinT3(t, followCtx, keySettings.GenerationTimeout, "the phone's key of the plan's new group", func(context.Context) (bool, error) {
+				return phone.app.Core().GkmHeldKey(planRepoId, 3) != nil, nil
+			})
+			t.Logf("the phone held the plan's new key %s after its peers", time.Since(asked).Round(time.Second))
 		}()
 		if err := team.Sync(ctx, result.Resumed.GetVersion()); err != nil {
 			t.Fatal(err)

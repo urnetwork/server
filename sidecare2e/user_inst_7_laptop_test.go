@@ -165,6 +165,8 @@ type inst7Laptop struct {
 	vendor *userFlVendorApi
 	// where the browser stand-in keeps the address it was given
 	address string
+	// the folder ur keeps its state under, dir but where the case gives the laptop a disk of its own
+	state string
 }
 
 // A computer with harnesses on it and `ur` installed, nobody signed in and no daemon running.
@@ -211,9 +213,17 @@ func newInst7Laptop(t testing.TB, world *userVariantWorld, name string, harnesse
 	if err := os.WriteFile(filepath.Join(home.Bin, "xdg-open"), []byte(browser), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// what ur keeps, on a disk of its own where the case names one: programs run from the other folder alone
+	state := dir
+	if parent := world.Settings.NativeParents[name]; parent != "" {
+		if state, err = os.MkdirTemp(parent, "ur-state-"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	laptop.state = state
 	profile := &s5NativeUr{binary: world.binary, dir: dir, done: make(chan struct{}), stop: func() {}, env: append(home.Environ(),
 		"TERM=dumb", "TMPDIR="+dir, "UR_INSTANCE=s5",
-		"XDG_RUNTIME_DIR="+dir, "XDG_STATE_HOME="+dir, "XDG_CONFIG_HOME="+filepath.Join(dir, "config"), "XDG_CACHE_HOME="+dir,
+		"XDG_RUNTIME_DIR="+dir, "XDG_STATE_HOME="+state, "XDG_CONFIG_HOME="+filepath.Join(dir, "config"), "XDG_CACHE_HOME="+dir,
 		"HTTPS_PROXY="+world.Ingress.proxyFor(t, name), connect.ExtraRootCAFileEnv+"="+world.Ingress.RootPath,
 		// the login is an OAuth client of its own, which trusts Go's system roots alone
 		"SSL_CERT_FILE="+world.Ingress.RootPath,

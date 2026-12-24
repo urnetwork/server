@@ -676,12 +676,11 @@ func timeUserFile2(t testing.TB, reach *userFileReach, settings *userFileSetting
 	}
 }
 
-// Whether the compiler optimized this build, as it does a release.
+// Whether the compiler optimized this build, as it does a release, which gives it no flags of its own. A build with
+// several -gcflags records only the last, so what one of them says can't tell which packages it left unoptimized.
 func userFileOptimized() bool {
 	info, ok := debug.ReadBuildInfo()
-	return ok && !slices.ContainsFunc(info.Settings, func(setting debug.BuildSetting) bool {
-		return setting.Key == "-gcflags" && strings.Contains(setting.Value, "-N")
-	})
+	return ok && !slices.ContainsFunc(info.Settings, func(setting debug.BuildSetting) bool { return setting.Key == "-gcflags" })
 }
 
 // The messages of a signed session as record's device reads them, once one of them says text.
