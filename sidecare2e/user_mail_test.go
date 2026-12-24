@@ -887,7 +887,7 @@ func openMailAppPhoneImap(t testing.TB, ctx context.Context, phone *sidecar.Side
 		server.Close()
 		t.Fatal(err)
 	}
-	tlsListener := tls.NewListener(listener, &tls.Config{Certificates: []tls.Certificate{*certificate}, MinVersion: tls.VersionTLS12})
+	tlsListener := tls.NewListener(listener, &tls.Config{Certificates: []tls.Certificate{*certificate}, MinVersion: tls.VersionTLS13})
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(tlsListener) }()
 	stop := sync.OnceFunc(func() {
@@ -899,7 +899,7 @@ func openMailAppPhoneImap(t testing.TB, ctx context.Context, phone *sidecar.Side
 	})
 	t.Cleanup(stop)
 	conn := tls.Client(dialMailApp(t, ctx, listener.Addr().String()), &tls.Config{
-		RootCAs: roots, ServerName: host, MinVersion: tls.VersionTLS12,
+		RootCAs: roots, ServerName: host, MinVersion: tls.VersionTLS13,
 	})
 	if err := conn.HandshakeContext(ctx); err != nil {
 		stop()
