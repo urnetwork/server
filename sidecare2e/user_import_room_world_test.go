@@ -813,8 +813,8 @@ func (self *userImportRoomWorld) ownRoom(ctx context.Context, t testing.TB, name
 }
 
 // Accounts, in the close of the case that is running, for what the end of an enclave leaves in the logs of the devices
-// that knew it: one that was still opening a session with it gives that session up, and one that still had something to
-// send it gets no contract for it. Call it while rooms run, or once noteClient kept their clients.
+// that knew it, the other enclaves among them: one that still had something to send it gets no contract for it. Call it
+// while rooms run, or once noteClient kept their clients, and once the enclaves that ran beside them are made.
 func (self *userImportRoomWorld) expectRoomEnds(closing *caseClose, rooms ...*userImportRoom) {
 	self.t.Helper()
 	// each person's two devices
@@ -832,10 +832,13 @@ func (self *userImportRoomWorld) expectRoomEndsOf(closing *caseClose, deviceCoun
 		}
 		ids = append(ids, clientId.String())
 	}
-	// at most one from each device, behind the header of a log of the services' where the device runs in their process
-	gone, mostCount := "("+strings.Join(ids, "|")+")", deviceCount*len(rooms)
+	// Every sidecar compares its log's head with others' as it starts (DESIGN 6.4), so each device and each other enclave may
+	// hold two sequences to a room, for what it asks and for what it answers, and each ends once. The line stands behind the
+	// header of a log of the services' where the device runs in their process.
+	peerCount := deviceCount + len(self.enclaves.rooms.all()) - 1
+	gone, mostCount := "("+strings.Join(ids, "|")+")", 2*peerCount*len(rooms)
 	for _, end := range [][2]string{
-		{"a device still had something to send an enclave that stopped or was removed",
+		{"a device or another enclave still had something to send an enclave that stopped or was removed",
 			`(^|\] )\[s\]` + caseRedisId + `->\[\]\.\.\.` + gone + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
 	} {
 		if err := closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, mostCount); err != nil {
