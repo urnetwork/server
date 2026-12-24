@@ -283,10 +283,28 @@ func WrapRequireClient[R any](
 	req *http.Request,
 	formatters ...FormatFunction[R],
 ) {
+	WrapRequireClientOrRefuse(impl, nil, w, req, formatters...)
+}
+
+// WrapRequireClient for a route that may tell a client it refuses more than that it is refused. refuse is asked once
+// authentication refused the credential, with that error, and answers the refusal to send, nil for the plain one. impl
+// never runs for a refused credential, whatever refuse answers.
+func WrapRequireClientOrRefuse[R any](
+	impl ImplFunction[R],
+	refuse func(clientSession *session.ClientSession, req *http.Request, authErr error) error,
+	w http.ResponseWriter,
+	req *http.Request,
+	formatters ...FormatFunction[R],
+) {
 	wrap(
 		func(clientSession *session.ClientSession) (R, error) {
 			if err := clientSession.Auth(req); err != nil || clientSession.ByJwt.ClientId == nil {
 				var empty R
+				if err != nil && refuse != nil {
+					if refusal := refuse(clientSession, req, err); refusal != nil {
+						return empty, refusal
+					}
+				}
 				return empty, authenticationHttpError(err)
 			}
 			r, err := impl(clientSession)
