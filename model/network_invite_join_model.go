@@ -11,13 +11,14 @@ package model
 //	         one-time secret (sidecar's config_invite.go), which no request
 //	         carries. A device has one row, which a later post replaces
 //	list     GET /network/member-invite-joins?after=<sidecar_id>, a person's own
-//	         sign-in whose role may create an invite, never an API key's, an
-//	         admin token's or a client's (networkInviterInTx is both routes')
+//	         sign-in whose role may create an invite, never an API key's or an
+//	         admin token's (networkInviterInTx is both routes'). A device's own
+//	         credential, `ur`'s daemon's, reads the joins for the invites its
+//	         member made and no other, under the same role at that moment
 //
-// Nothing here is checked against an invite: accepting one deletes its row, so
-// the server cannot tell whether the invite was this person's. The answer calls
-// the joins unverified, and only the device that holds the invite's secret can
-// say more. No device is admitted by a row here.
+// The proof itself is checked by no one here: the server never has the secret it
+// is made with. The answer calls the joins unverified, and only the device that
+// holds the invite's secret can say more. No device is admitted by a row here.
 //
 // A row goes when its device is admitted (the log's effects,
 // removeAdmittedNetworkInviteJoins), when the device, its client or its member
@@ -192,7 +193,7 @@ func (self *networkInviteJoins) post(args *NetworkMemberInviteJoinArgs, clientSe
 
 // Whether the credential's member, its client and sidecarId all stand, each
 // row held to the end of tx in the order a removal takes them, so a removal
-// waits for the join and then deletes it, or ends it first.
+// waits for a join and then deletes it, or ends it first.
 func networkInviteJoinStandsInTx(ctx context.Context, tx server.PgTx, byJwt *session.ByJwt, sidecarId server.Id) bool {
 	stands := func(sql string, args ...any) (found bool) {
 		result, err := tx.Query(ctx, sql, args...)
@@ -268,7 +269,7 @@ type GetNetworkMemberInviteJoinsResult struct {
 }
 
 // GET /network/member-invite-joins (the file header), at most ReadLimit at a
-// time.
+// time, for a device's credential among the joins of its own member's invites.
 func GetNetworkMemberInviteJoins(args *GetNetworkMemberInviteJoinsArgs, clientSession *session.ClientSession) (*GetNetworkMemberInviteJoinsResult, error) {
 	return newNetworkInviteJoins().get(args, clientSession)
 }
@@ -280,9 +281,17 @@ func (self *networkInviteJoins) get(args *GetNetworkMemberInviteJoinsArgs, clien
 	ctx := clientSession.Ctx
 	byJwt := clientSession.ByJwt
 	refused := fmt.Errorf("%d %s", http.StatusForbidden, networkInviteJoinsRefusedMessage)
-	if byJwt == nil || byJwt.ClientId != nil || clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity ||
-		clientSession.AdminCommand != nil {
+	if byJwt == nil || clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity || clientSession.AdminCommand != nil {
 		return nil, refused
+	}
+	var inviterMemberId *server.Id
+	var deviceSidecarId server.Id
+	if byJwt.ClientId != nil {
+		sidecarId, ok := self.clientSidecar(ctx, byJwt.NetworkId, *byJwt.ClientId)
+		if !ok || byJwt.MemberId == nil {
+			return nil, refused
+		}
+		inviterMemberId, deviceSidecarId = byJwt.MemberId, sidecarId
 	}
 	if err := requireTeamTierOf(self.tierOf(ctx, byJwt.NetworkId)); err != nil {
 		return nil, err
@@ -292,7 +301,8 @@ func (self *networkInviteJoins) get(args *GetNetworkMemberInviteJoinsArgs, clien
 	var result *GetNetworkMemberInviteJoinsResult
 	server.Tx(ctx, func(tx server.PgTx) {
 		result = nil
-		if !networkInviterInTx(ctx, tx, byJwt, now) {
+		if !networkInviterInTx(ctx, tx, byJwt, now) ||
+			(inviterMemberId != nil && !networkInviteJoinStandsInTx(ctx, tx, byJwt, deviceSidecarId)) {
 			return
 		}
 		result = &GetNetworkMemberInviteJoinsResult{UnverifiedJoins: []*UnverifiedNetworkInviteJoin{}}
@@ -301,7 +311,15 @@ func (self *networkInviteJoins) get(args *GetNetworkMemberInviteJoinsArgs, clien
 			`
 				SELECT sidecar_id, member_id, invite_id, mac, create_time
 				FROM network_invite_join
-				WHERE network_id = $1 AND $2 < create_time AND ($3::uuid IS NULL OR $3::uuid < sidecar_id)
+				WHERE network_id = $1 AND $2 < create_time AND ($3::uuid IS NULL OR $3::uuid < sidecar_id) AND
+					($5::uuid IS NULL OR EXISTS (
+						SELECT 1
+						FROM network_invite
+						WHERE
+							network_invite.invite_id = network_invite_join.invite_id AND
+							network_invite.network_id = $1 AND
+							network_invite.inviter_member_id = $5::uuid
+					))
 				ORDER BY sidecar_id
 				LIMIT $4
 			`,
@@ -309,6 +327,7 @@ func (self *networkInviteJoins) get(args *GetNetworkMemberInviteJoinsArgs, clien
 			now.Add(-self.settings.MaxAge).UTC(),
 			args.After,
 			limit+1,
+			inviterMemberId,
 		)
 		server.WithPgResult(rows, err, func() {
 			for rows.Next() {
@@ -333,7 +352,8 @@ const RemovalEffectNetworkInviteJoin = "network_invite_join"
 
 // Drops the joins of every member and device a removal ends, and of every
 // device whose newest client it ends: a person or a device an admin refused is
-// not asked about again. A device that moved on to another client keeps its
+// not asked about again. The invite a removed person had accepted goes too,
+// which would name them until its end. A device that moved on to another client keeps its
 // join when the old client goes. Nothing while MG6 is not linked.
 func applyNetworkInviteJoinRemovalEffectInTx(ctx context.Context, tx server.PgTx, removal *Removal) error {
 	if !server.SidecarMg6Linked() {
@@ -354,6 +374,13 @@ func applyNetworkInviteJoinRemovalEffectInTx(ctx context.Context, tx server.PgTx
 		DELETE FROM network_invite_join
 		USING unnest($1::uuid[], $2::uuid[]) AS subject (network_id, member_id)
 		WHERE network_invite_join.network_id = subject.network_id AND network_invite_join.member_id = subject.member_id
+	`); err != nil {
+		return err
+	}
+	if err := remove(sidecar.RevocationKindMember, `
+		DELETE FROM network_invite
+		USING unnest($1::uuid[], $2::uuid[]) AS subject (network_id, member_id)
+		WHERE network_invite.network_id = subject.network_id AND network_invite.accept_member_id = subject.member_id
 	`); err != nil {
 		return err
 	}

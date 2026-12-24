@@ -680,9 +680,14 @@ tables:
   network_invite:
     group: MG6
     columns:
+      accept_key_count: api-3
+      accept_member_id: api-3
+      accept_time: api-3
+      accept_user_id: api-3
       email: api-3
       expire_time: api-3
       invite_id: api-3
+      inviter_member_id: api-3
       network_id: api-3
       role: api-3
       token_sha256: api-3

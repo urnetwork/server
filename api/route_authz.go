@@ -410,7 +410,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/member-invite":                   routeAccessNetwork, // invites a person to a team (§7.5), Owners and Admins by the role gate
 	"POST /network/member-invite-accept":            routeAccessNetwork, // a person joins a team from an invite with its own sign-in (§7.5)
 	"POST /network/member-invite-join":              routeAccessClient,  // the caller's own device's proof of its invite, for its own bound sidecar (§7.5)
-	"GET /network/member-invite-joins":              routeAccessNetwork, // the proofs of the devices that ask to join a team, unverified (§7.5), Owners and Admins by the role gate
+	"GET /network/member-invite-joins":              routeAccessClient,  // the proofs of the devices that ask to join a team, unverified (§7.5), Owners and Admins by the role gate; a device reads those of its own member's invites (the model)
 	"POST /auth/network-switch":                     routeAccessNetwork, // a person's credential for another network it signs in to (§7.5)
 	"GET /account/networks":                         routeAccessNetwork, // the networks a person signs in to, for its switcher (AN-12), its own sign-in only
 	"GET /network/team-settings":                    routeAccessNetwork, // a team's IdP, SCIM, domains and seats (AN-12), Owners and Admins by the role gate
@@ -689,6 +689,8 @@ var strictExpRoutes = map[string]bool{
 	"POST /network/enroll": true,
 	// §7.5's proof of an invited person's first device, for the bearer's own bound sidecar (the model)
 	"POST /network/member-invite-join": true,
+	// and `ur`'s daemon reads the proofs for the invites its member made (the model)
+	"GET /network/member-invite-joins": true,
 	// §8.9's ack (ACL-M2-12)
 	"POST /acl/ack": true,
 	// §8.11's invites (ACL-M6-03)

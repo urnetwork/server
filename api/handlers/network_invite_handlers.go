@@ -15,9 +15,14 @@ func CreateNetworkMemberInvite(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(model.CreateNetworkMemberInvite, w, r)
 }
 
-// POST /network/member-invite-accept (§7.5, TEAM-M6-04).
+// POST /network/member-invite-accept (§7.5, TEAM-M6-04). ur-cli's command sends
+// the bearer in a header, since its body is what the consent page shows.
 func AcceptNetworkMemberInvite(w http.ResponseWriter, r *http.Request) {
-	router.WrapWithInputRequireAuth(model.AcceptNetworkMemberInvite, w, r)
+	impl := func(args *model.AcceptNetworkMemberInviteArgs, clientSession *session.ClientSession) (*model.AcceptNetworkMemberInviteResult, error) {
+		args.HeaderBearer = r.Header.Get(model.NetworkInviteBearerHeader)
+		return model.AcceptNetworkMemberInvite(args, clientSession)
+	}
+	router.WrapWithInputRequireAuth(impl, w, r)
 }
 
 // POST /auth/network-switch (§7.5, TEAM-M6-04).
@@ -35,7 +40,8 @@ func NetworkMemberInviteJoin(w http.ResponseWriter, r *http.Request) {
 }
 
 // GET /network/member-invite-joins?after=<sidecar_id>: the devices that ask to
-// join the team, unverified, for the people who may invite (§7.5).
+// join the team, unverified, for the people who may invite and, by their own
+// invites, for their devices (§7.5).
 func GetNetworkMemberInviteJoins(w http.ResponseWriter, r *http.Request) {
 	args := &model.GetNetworkMemberInviteJoinsArgs{}
 	if value := r.URL.Query().Get("after"); value != "" {
