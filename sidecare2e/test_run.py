@@ -127,6 +127,23 @@ class UserQualificationTest(unittest.TestCase):
                 "SIDECAR_E2E_CHAOS": "0" if phase["required"][0] in WITHOUT_FAULTS else "1",
             }, phase["environment"])
 
+    def test_a_case_ends_at_its_bound_before_go_test_ends_it(self):
+        users = user_inventory(USER_TESTS)
+        variants = {(test.name, variant): () for test in users.values() for variant in test.stack}
+        options = SimpleNamespace(mode="nightly", leg="stack", test=["NET-4", "FIND-1"], variant="hosted")
+        for phase in user_plan(options, "go", "example.test", users, variants, 42):
+            bound = 5 if planned_test(users, phase["required"][0]).priority == "P0" else 10
+            self.assertEqual(bound, phase["minutes"])
+            command = phase["command"]
+            self.assertEqual(f"{bound + 2}m", command[command.index("-timeout") + 1])
+        for seconds, said in ((299.9, []), (301.2, [f"{self.name} took 301 seconds, past its bound of 5 minutes"])):
+            events = [self.event("start"), self.event("run", Test=self.name),
+                      self.event("pass", Test=self.name, Elapsed=seconds), self.event("pass", Elapsed=seconds + 9)]
+            with self.subTest(seconds=seconds), tempfile.TemporaryDirectory() as directory:
+                log = Path(directory) / "events.jsonl"
+                log.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
+                self.assertEqual(said, verify_events(log, self.package, [self.name], bound_minutes=5)[2])
+
     def test_tagged_user_qualifier_affects_only_its_variant(self):
         users = user_inventory(USER_TESTS)
         baseline = "sidecar_pending,sidecar_e2e,sidecar_localstack,sidecar_testhooks,sidecar_native_s5"
@@ -177,6 +194,13 @@ class UserQualificationTest(unittest.TestCase):
                 smoke = [phase["required"][0] for phase in user_plan(options, "go", "example.test", users, qualified, 42)]
                 self.assertIn("TestE2eUserBot1", smoke)
                 self.assertNotIn("TestE2eUserBot1LostPhone", smoke)
+                # its own world may be a variant its case is not planned on, but no variant that no case knows
+                schedule.write_text("user stack island sidecare2e TestE2eUserStore3FormatOff\n", encoding="utf-8")
+                self.assertEqual({("TestE2eUserStore3FormatOff", "island"): ()}, select_tests("smoke", users)[1])
+                for row in ("island sidecare2e TestE2eUserStore3", "iland sidecare2e TestE2eUserStore3FormatOff"):
+                    schedule.write_text(f"user stack {row}\n", encoding="utf-8")
+                    with self.subTest(row=row), self.assertRaises(ValueError):
+                        select_tests("smoke", users)
                 for name in ("TestE2eUserBot1lostphone", "TestE2eUserBot1_LostPhone", "TestE2eUserUnplanned1"):
                     schedule.write_text(f"user stack hosted sidecare2e {name}\n", encoding="utf-8")
                     with self.subTest(name=name), self.assertRaises(ValueError):

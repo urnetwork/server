@@ -1834,6 +1834,25 @@ func TestReserveTestListenPortsProbeWildcardScope(t *testing.T) {
 	}
 }
 
+// An attempt's context ends LastWordsTimeout before the test's deadline, so that a wait on it still says what it waited
+// for; without a setting, a deadline or the room for one it is the test's own.
+func TestRunEndsTheAttemptsContextBeforeTheDeadline(t *testing.T) {
+	testDeadline, limited := t.Deadline()
+	for _, lastWords := range []time.Duration{0, 5 * time.Second, 1000 * time.Hour} {
+		env := retryTestEnv(0)
+		env.LastWordsTimeout = lastWords
+		var deadline time.Time
+		var ok bool
+		runRetryTestEnv(t, env, func(tb testing.TB) {
+			deadline, ok = tb.Context().Deadline()
+		})
+		want := limited && lastWords == 5*time.Second
+		if ok != want || want && !deadline.Equal(testDeadline.Add(-lastWords)) {
+			t.Errorf("with %s kept for last words the attempt's context ends at %s, %t; the test's deadline is %s, %t", lastWords, deadline, ok, testDeadline, limited)
+		}
+	}
+}
+
 // A fixture sizes its budget from the run's -timeout, so an attempt's wrapper
 // reports the deadline of the test it wraps, which testing.TB leaves out.
 func TestRunPassesTheTestDeadlineThrough(t *testing.T) {
