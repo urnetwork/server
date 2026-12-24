@@ -26,9 +26,10 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// MAIL-4's first internet send and a restart before the edge writes its cleared envelope.
+// MAIL-4's first internet send and a restart before the edge writes its cleared envelope. With chaos evs takes the approved
+// draft into the outbox and its answer is lost.
 func TestE2eUserMail4SendAcrossEdgeRestart(t *testing.T) {
-	reportUserCase(t, "MAIL-4", "hosted")
+	run := newUserVariantRun(t, "MAIL-4", userVariantHosted)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		proofReached := make(chan string, 1)
 		envelopeHeld := make(chan struct{})
@@ -168,10 +169,16 @@ func TestE2eUserMail4SendAcrossEdgeRestart(t *testing.T) {
 		if _, err := senderRecord.Approvals().Decision(ctx, *pending.ApprovalId); err != nil {
 			t.Fatalf("reading the other device's signed decision from the vault: %v", err)
 		}
+		mailboxId, ok := worldMemberMailboxId(owner)
+		if !ok {
+			t.Fatal("Dana's laptop has no mailbox")
+		}
+		over := run.Disturb(t, world, 0, 1, userLostPush(1, mailboxId))
 		queued := submitApprovedUserMail(ctx, t, control, draft, *pending.ApprovalId, settings.Mail)
 		if !queued.SentCopy || len(queued.Recipients) != 1 || queued.Recipients[0].Address != draft.To[0] || queued.Recipients[0].Outcome != string(sidecar.MailSendQueued) {
 			t.Fatalf("the approved draft did not queue exactly one recipient: %+v", queued)
 		}
+		over()
 
 		var provedMessageId string
 		proofCtx, cancelProof := context.WithTimeout(ctx, settings.Mail.Timeout)
@@ -248,6 +255,7 @@ func TestE2eUserMail4SendAcrossEdgeRestart(t *testing.T) {
 		if count := len(mx.Transactions()); count != 1 {
 			t.Fatalf("the MX accepted the prepared draft %d times", count)
 		}
+		run.Complete()
 	})
 }
 

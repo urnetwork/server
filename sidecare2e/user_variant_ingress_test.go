@@ -453,6 +453,25 @@ func (self *userVariantIngress) AddFault(fault userVariantFault) *userVariantFau
 	return run
 }
 
+// Disturb for a world whose devices reach it through a front of their own, where a fault may pick one device's calls. The
+// front loses the answer of a call it meets, unless the fault names a status.
+func (self *userVariantRun) DisturbFront(t testing.TB, front *userVariantIngress, point, count uint64, fault userVariantFault) (over func()) {
+	t.Helper()
+	if !self.Picks(point, count) {
+		return func() {}
+	}
+	run := front.AddFault(fault)
+	return func() {
+		t.Helper()
+		acted := run.Stop()
+		if acted == 0 {
+			t.Fatalf("%s: no call met the fault at point %d: %+v", self.Case, point, fault)
+		}
+		self.AddFaults(acted)
+		t.Logf("%s: %d calls of %q (%s %s%s) met the fault at point %d", self.Case, acted, fault.Device, fault.Method, fault.Service, fault.PathPrefix, point)
+	}
+}
+
 // The calls kept that match, "" matching any, oldest first.
 func (self *userVariantIngress) Calls(device string, service string, pathPrefix string) []userVariantCall {
 	filter := &userVariantFault{Device: device, Service: service, PathPrefix: pathPrefix}

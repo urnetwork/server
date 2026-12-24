@@ -26,6 +26,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -211,10 +212,10 @@ func runUserStart2Hosted(t *testing.T, run *userVariantRun) {
 
 // The api answers the phone's look at the waiting laptop with a key of its own, signed as a binding is. The number on
 // the phone is then not the laptop's: Dana refuses, and neither the laptop nor the key the api put in its place gets
-// anything.
+// anything. With chaos the phone's first look at the key fails.
 func TestE2eUserStart2RefusesASwappedKey(t *testing.T) {
-	variant := userVariantOfEnv(t, userVariantHosted, userVariantStore)
-	reportUserCase(t, "START-2", variant)
+	run := newUserVariantRun(t, "START-2", userVariantHosted, userVariantStore)
+	variant := run.Variant
 	closing := newCaseClose(t, "START-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserStart2World(t, closing, variant)
@@ -236,6 +237,8 @@ func TestE2eUserStart2RefusesASwappedKey(t *testing.T) {
 		}
 
 		swapped, served := swapUserStart2Key(t, world)
+		over := run.Disturb(t, world.World, 0, 1, sidecart3.T3ApiFault{Method: http.MethodGet, PathPrefix: "/sidecar/identity", Status: run.faultStatus(),
+			Count: 1, Match: userAskedBy(phone.app.Core().Identity().ClientId)})
 		var laptop *userVariantNative
 		var joining *userVariantTerminal
 		var number string
@@ -262,6 +265,7 @@ func TestE2eUserStart2RefusesASwappedKey(t *testing.T) {
 		if served.Load() == 0 || card.SafetyNumber == number {
 			t.Fatalf("the phone shows the laptop's number after %d swapped answers", served.Load())
 		}
+		over()
 		if joining != nil {
 			joining.Answer("no")
 			if words := joining.Finish(); !strings.Contains(words, "declined") {
@@ -288,6 +292,7 @@ func TestE2eUserStart2RefusesASwappedKey(t *testing.T) {
 			statements: statements,
 		})
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 

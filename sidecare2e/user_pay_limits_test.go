@@ -113,10 +113,10 @@ func TestE2eUserPay6Names(t *testing.T) {
 func TestE2eUserPay6Sends(t *testing.T) {
 	requireLoopbackOnly(t, "the PAY-6 sends")
 	qualification := readTierQualification(t, "PAY-6", "default", 1)
-	runUserMailDailyQuota(t, func(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, name string) {
+	runUserMailDailyQuotaWith(t, newCaseClose(t, "PAY-6", nil), func(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, name string) {
 		restartPayEvs(t, world, qualification)
 		openUserPay6AppStore(t, world, network, name).subscribe(ctx)
-	})
+	}, nil)
 	qualification.finish(t)
 }
 

@@ -145,9 +145,10 @@ func (self *life7Phone) wantReport(ctx context.Context, t testing.TB, repoId sid
 	self.cursor = queued.hintId
 }
 
-// Sam's one phone is in a network at home and in one at work, with one registration at its maker's push service.
+// Sam's one phone is in a network at home and in one at work, with one registration at its maker's push service. With chaos
+// evs fails the first request of the app in one of them when it opens on both networks' news.
 func TestE2eUserLife7TwoNetworks(t *testing.T) {
-	reportUserCase(t, "LIFE-7", "default")
+	run := newUserVariantRun(t, "LIFE-7", "default")
 	closing := newCaseClose(t, "LIFE-7", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -207,9 +208,12 @@ func TestE2eUserLife7TwoNetworks(t *testing.T) {
 		for _, network := range networks {
 			network.phone.wantReport(ctx, t, network.repoId, files[network], pushservice.WakeSettledSent, 1)
 		}
-		for _, network := range networks {
+		for index, network := range networks {
+			over := run.Disturb(t, world, uint64(index), uint64(len(networks)), sidecart3.T3ApiFault{Service: WorldBlockEvs, Status: run.faultStatus(), Count: 1,
+				Match: userAskedBy(sidecar.Id(network.phone.clientId))})
 			network.phone.reopen(ctx, t)
 			network.shows(ctx, t, network.phone, bodies[network], files[network])
+			over()
 			other := networks[0]
 			if network == other {
 				other = networks[1]
@@ -264,6 +268,7 @@ func TestE2eUserLife7TwoNetworks(t *testing.T) {
 		lifePlant(world, home.phone.name, "home's report", mended)
 		lifePlant(world, work.phone.name, "work's report", lost)
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 
@@ -289,9 +294,10 @@ func expectLife7Unanswered(t testing.TB, closing *caseClose, laptop *sidecart3.T
 
 // Sam's iPhone runs three hours fast and the Android phone three hours slow, as after a flight with the time set by
 // hand. Each still learns of a report and shows it. What it signs meanwhile evs refuses (§11.8: a statement's time is
-// within ten minutes of evs's), and takes once Sam has set the clock right.
+// within ten minutes of evs's), and takes once Sam has set the clock right. With chaos the word that evs took it is lost for
+// one of the two.
 func TestE2eUserLife7WrongClock(t *testing.T) {
-	reportUserCase(t, "LIFE-7", "default")
+	run := newUserVariantRun(t, "LIFE-7", "default")
 	closing := newCaseClose(t, "LIFE-7", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -345,10 +351,12 @@ func TestE2eUserLife7WrongClock(t *testing.T) {
 
 			// Sam sets the clock right and writes it again, and the laptop reads it as the phone's
 			wrong[index].SetSkew(0)
+			over := run.Disturb(t, world, uint64(index), uint64(len(phones)), userLostPush(1, network.repoId))
 			written, err := life7Write(ctx, reports, answer)
 			if err != nil {
 				t.Fatalf("answer from %s, whose clock is right again: %v", phone.name, err)
 			}
+			over()
 			userTeam1AwaitReadable(ctx, t, evs.Repo(network.repoId), life7ReportPath, written.Version)
 			var read bytes.Buffer
 			onLaptop, err := evs.Repo(network.repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: life7ReportPath, Fresh: true, Version: written.Version}, &read)
@@ -375,5 +383,6 @@ func TestE2eUserLife7WrongClock(t *testing.T) {
 		closing.expect(network.forClose(t, phones, versions...))
 		lifePlant(world, phones[0].name, "the report", body)
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }

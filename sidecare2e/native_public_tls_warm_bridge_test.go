@@ -614,24 +614,6 @@ func visitS5Origin(ctx context.Context, world *World, settings *WorldTlsSettings
 	return nil
 }
 
-func s5Wait(ctx context.Context, check func() error) error {
-	return s5WaitEvery(ctx, 250*time.Millisecond, check)
-}
-
-// The same wait, asking once in every interval.
-func s5WaitEvery(ctx context.Context, every time.Duration, check func() error) error {
-	tick := time.NewTicker(every)
-	defer tick.Stop()
-	for last := check(); last != nil; last = check() {
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("%w: %w", context.Cause(ctx), last)
-		case <-tick.C:
-		}
-	}
-	return nil
-}
-
 // The only HTTPS_PROXY destinations the native process can reach are the world on loopback. TLS starts inside the
 // CONNECT tunnel and the native client verifies the private root through Connect's supported CA file setting.
 func startS5PlatformProxy(t testing.TB, world *World, settings *sidecar.SidecarSettings, dir string) (string, string) {

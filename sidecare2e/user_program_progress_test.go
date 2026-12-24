@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"slices"
 	"testing"
 	"time"
 
@@ -17,10 +18,12 @@ import (
 )
 
 // A running turn and its settlement produce signed activity on a different
-// device. The child has its own row while the original entry agent stays idle.
+// device. The child has its own row while the original entry agent stays idle. With chaos evs takes one of the four statuses
+// and its answer is lost.
 func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
-	reportUserCase(t, "PROG-3", userVariantHosted)
+	run := newUserVariantRun(t, "PROG-3", userVariantHosted)
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "PROG-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const entryPrompt = "Inspect the synthetic repository inventory."
 		const childPrompt = "Review the synthetic migration output."
@@ -40,7 +43,7 @@ func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 3*time.Minute)
@@ -180,6 +183,11 @@ func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
 				}
 			}
 		})()
+		loses := func(point uint64) (over func()) {
+			t.Helper()
+			return run.Disturb(t, world, point, 4, userLostPush(1, registration.AgentsRepoId))
+		}
+		over := loses(0)
 		if err := entry.Prompt(ctx, entryPrompt, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -190,6 +198,8 @@ func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
 			t.Fatalf("the entry agent did not reach its scripted engine barrier: %v", ctx.Err())
 		}
 		entryWorking := checkStatus(entry, sidecar.AgentStateWorking, "working on a turn", "", 0)
+		over()
+		over = loses(1)
 		entryStall.Release()
 		settled := awaitUserDirectEvent(t, ctx, entryEvents, sidecar.HarnessEventAgentSettled)
 		var aborted bool
@@ -200,10 +210,12 @@ func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
 		}
 		userProgramIdle(ctx, t, entry)
 		checkStatus(entry, sidecar.AgentStateIdle, "idle", "", entryWorking)
+		over()
 		t.Log("the SDK phone opened the exact signed working and idle statuses emitted by the native entry agent")
 
 		// an independent reviewer checks a child's answer before it goes to the agent that launched it
 		prog1Reviews(t, model, 1)
+		over = loses(2)
 		child, err := harness.Launch(ctx, entry.Id(), &sidecar.HarnessLaunchSpec{
 			Name: "migration-reviewer", Model: modelName, Instructions: childPrompt, Tools: []string{"read"},
 		})
@@ -221,10 +233,13 @@ func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
 			t.Fatalf("the review child did not reach its scripted engine barrier: %v\n%s", ctx.Err(), dueModelTrail(model))
 		}
 		childWorking := checkStatus(child, sidecar.AgentStateWorking, "working on a turn", entry.Name(), 0)
+		over()
+		over = loses(3)
 		checkUserProg3SdkStatus(t, phone.app.Agents(), entry, sidecar.AgentStateIdle, "idle", "")
 		childStall.Release()
 		userProgramIdle(ctx, t, child)
 		checkStatus(child, sidecar.AgentStateIdle, "idle", entry.Name(), childWorking)
+		over()
 		awaitUserDirectEvent(t, ctx, entryEvents, sidecar.HarnessEventAgentSettled)
 		if model.Remaining() != 0 || len(model.Calls()) != 4 {
 			t.Fatalf("the entry agent, its review child, that one's reviewer and the entry agent told of the answer did not make one call each:\n%s", dueModelTrail(model))
@@ -237,6 +252,42 @@ func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
 		userProgramRequireLink(t, entryLog, "child", child)
 		userProgramRequireLink(t, childLog, "parent", entry)
 		t.Log("the phone kept the review child's activity on its own signed row and the record retained both run links")
+
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "Dana's prompt", entryPrompt)
+		closing.Plant(capture, "the child's prompt", childPrompt)
+		closing.Plant(capture, "the child's answer", childAnswer)
+		closing.Screens().Showed("laptop", "the runs", string(userProgramJson(t, entryLog))+string(userProgramJson(t, childLog)))
+		closing.Screens().Says("laptop", "the runs", entryPrompt, childPrompt, childAnswer)
+		listed, err := phone.app.Agents().List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		closing.Screens().Showed("phone", "agents", listed)
+		closing.Screens().Says("phone", "agents", entry.Name(), child.Name(), string(sidecar.AgentStateIdle))
+		for _, agent := range []sidecar.HarnessAgent{entry, child} {
+			runId := agent.Run().Id()
+			closing.Effects().Did("agent", agent.Name()+" in "+hex.EncodeToString(runId[:]))
+		}
+		closing.Effects().Read("agent", func(context.Context) ([]string, error) {
+			agents := []string{}
+			for _, row := range readUserBotAgentsJson[sidecar.AgentList](t, phone.app.Agents().List).Agents {
+				if row.Run != "" {
+					agents = append(agents, row.Name+" in "+row.Run)
+				}
+			}
+			return agents, nil
+		})
+		deviceNames := map[sidecar.Id]string{laptopIdentity.SidecarId: "laptop", phone.app.Core().Identity().SidecarId: "phone"}
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: laptop.Follower().Client(),
+			deviceNames: deviceNames,
+			draws:       map[string]int64{sidecar.QuotaMeterEvs: 1},
+			statements: slices.Concat([]string{"sidecar_admit by laptop", "repo_create(agents) by laptop", "repo_create(agent) by laptop"},
+				userRecordVaultSigned(ctx, t, laptop.Follower().Client(), deviceNames), []string{"repo_create(agent) by laptop"}),
+		})
+		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 

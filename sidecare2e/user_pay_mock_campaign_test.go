@@ -12,6 +12,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
+	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
@@ -19,6 +20,7 @@ import (
 // for the network's one credit in 30 days, the winner's retry from both devices, inference spend, and lapse.
 func TestE2eUserPay2MockCampaign(t *testing.T) {
 	run := readUserPayRun(t, "PAY-2", 1)
+	closing := newCaseClose(t, "PAY-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newComputeLedgerWorld(t)
 		defer world.Close()
@@ -34,6 +36,7 @@ func TestE2eUserPay2MockCampaign(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create campaign team: %v", err)
 		}
+		note := closing.tierNote(ctx, t, buyer.WorldNetwork)
 		device := buyer.Owner.Devices()[0]
 		invited := addUserPay6Member(ctx, t, buyer, "pay2-campaign-member", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
 		memberDevice := invited.Devices()[0]
@@ -173,6 +176,14 @@ func TestE2eUserPay2MockCampaign(t *testing.T) {
 		checkUserPayPrivacy(t, world.World, nil, codes[0], codes[1], strings.ToLower(codes[0]), strings.ToLower(codes[1]))
 		t.Log("the invited team member's redemption was refused before and after the Owner redeemed the same code")
 		t.Log("one private campaign credit survived concurrent redemption, funded inference, and lapsed only its unspent remainder")
+		closing.expectWallets(ctx, t, &payWallet{
+			network: buyer.WorldNetwork, credited: amount, givenBack: remaining, files: []*caseRepoFile{note},
+			kindSpent:  map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: spend},
+			statements: []string{"repo_create(directory)", "sidecar_admit", "repo_create", "repo_grant", "member_admit", "sidecar_admit"},
+		}, &payWallet{
+			network: other, unwritten: "the other network's person tries a code that has ended, which no log records",
+		})
+		closing.finish(ctx, t)
 	})
 	run.qualify(t, nil, false)
 }

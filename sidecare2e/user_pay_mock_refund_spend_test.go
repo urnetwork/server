@@ -19,9 +19,11 @@ import (
 // The owner's refund waits while an inference debit books against the same Stripe lot.
 func TestE2eUserPay2MockRefundDuringSpend(t *testing.T) {
 	run := readUserPayRun(t, "PAY-2", 1)
+	closing := newPayStripeClose(t, "PAY-2")
 	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		buyer := world.buyer(ctx, "pay2-mock-refund-spend")
+		note := closing.tierNote(ctx, t, buyer)
 		device := buyer.Owner()
 		client := world.client(device)
 		networkId := sidecar.Id(buyer.NetworkId)
@@ -69,6 +71,10 @@ func TestE2eUserPay2MockRefundDuringSpend(t *testing.T) {
 		}
 		world.checkRefundSpendLot(ctx, intent, purchased, settlement, refundedAmount)
 		t.Log("the queued refund returned only unspent Stripe credit and retained the original inference debit")
+		wallet := paySoloWallet(buyer, note, purchasedAmount, refundedAmount, map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: spent})
+		wallet.says = []string{"state      " + string(sidecar.ComputeAccountStateSuspended)}
+		closing.expectWallets(ctx, t, wallet)
+		closing.finish(ctx, t)
 	})
 	run.qualify(t, childOutput, ranChild)
 }

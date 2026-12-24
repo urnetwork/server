@@ -26,6 +26,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -275,10 +276,10 @@ func newUserStart1Base(t testing.TB, closing *caseClose, variant string) *userVa
 
 // The enrollment cut after each of its requests: the first answer of every one the phone makes, from the mint to the
 // network's first config, never arrives. Dana taps again where the app says it failed, and the network ends with one
-// client, one sidecar id and one genesis, the phone's.
+// client, one sidecar id and one genesis, the phone's. With chaos one of them is refused as well when the phone asks again.
 func TestE2eUserStart1EnrollmentResumesAfterEachCut(t *testing.T) {
-	variant := userVariantOfEnv(t, userVariantHosted, userVariantIsland)
-	reportUserCase(t, "START-1", variant)
+	run := newUserVariantRun(t, "START-1", userVariantHosted, userVariantIsland)
+	variant := run.Variant
 	closing := newCaseClose(t, "START-1", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserStart1Base(t, closing, variant)
@@ -287,8 +288,20 @@ func TestE2eUserStart1EnrollmentResumesAfterEachCut(t *testing.T) {
 		world.SignUp(ctx, t)
 		phone := world.NewPhone(ctx, t)
 		cuts := world.Ingress.AddFault(userVariantFault{Device: userVariantPhone, FirstOfEach: true})
+		want := []string{http.MethodPost + " " + userStart1MintPath, http.MethodPost + " " + userStart1BindPath}
+		if variant == userVariantHosted {
+			want = append(want, http.MethodPost+" /network/config/projection")
+		}
+		tapMaxCount := 8
+		var again *userVariantFaultRun
+		if run.Chaos {
+			method, path, _ := strings.Cut(want[run.Seed%uint64(len(want))], " ")
+			again = world.Ingress.AddFault(userVariantFault{Device: userVariantPhone, Service: "api", Method: method, PathPrefix: path,
+				Status: http.StatusServiceUnavailable, Count: 1})
+			tapMaxCount += 1
+		}
 		// the mint and the binding each fail a tap; what the app reads before them may fail one more each
-		taps := enrollUserStart1Phone(ctx, t, phone, 8)
+		taps := enrollUserStart1Phone(ctx, t, phone, tapMaxCount)
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
 		world.StandPhone(ctx, t)
 		cut := cuts.Stop()
@@ -299,26 +312,30 @@ func TestE2eUserStart1EnrollmentResumesAfterEachCut(t *testing.T) {
 			}
 		}
 		t.Logf("%d taps enrolled the phone after %d lost answers: %v", taps, cut, slices.Sorted(maps.Keys(lost)))
-		want := []string{http.MethodPost + " " + userStart1MintPath, http.MethodPost + " " + userStart1BindPath}
-		if variant == userVariantHosted {
-			want = append(want, http.MethodPost+" /network/config/projection")
-		}
 		for _, call := range want {
 			if !lost[call] {
 				t.Errorf("the answer to %s was not lost", call)
 			}
 		}
+		if again != nil {
+			if again.Stop() != 1 {
+				t.Fatalf("the phone's second %s was not refused", want[run.Seed%uint64(len(want))])
+			}
+			run.AddFaults(1)
+		}
 		requireUserEnrollmentCount(ctx, t, world.Network.NetworkId, userEnrollmentCount{identities: 1, bindings: 1, children: 1})
 		requireUserStart1Genesis(ctx, t, world, phone)
 		closeUserStart1Note(ctx, t, closing, world, phone)
+		run.Complete()
 	})
 }
 
 // The api answers with another genesis than the network's, one a whole key of its own signed for the same network and
 // member. The phone, anchored on what it signed itself, refuses it: it raises the alarm, judges nothing on that log and
-// enrolls nowhere else. With an honest api again it stands where it was.
+// enrolls nowhere else. With an honest api again it stands where it was. With chaos api first fails the phone's look at
+// the log it lies about, or at the honest one.
 func TestE2eUserStart1RefusesAnotherGenesis(t *testing.T) {
-	reportUserCase(t, "START-1", userVariantHosted)
+	run := newUserVariantRun(t, "START-1", userVariantHosted)
 	closing := newCaseClose(t, "START-1", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserStart1Base(t, closing, userVariantHosted)
@@ -358,6 +375,8 @@ func TestE2eUserStart1RefusesAnotherGenesis(t *testing.T) {
 			}
 		}))
 		defer sub.Close()
+		read := sidecart3.T3ApiFault{Method: http.MethodGet, PathPrefix: "/network/config/projection", Status: http.StatusServiceUnavailable, Count: 1}
+		over := run.Disturb(t, world.World, 0, 2, read)
 		s12SdkResult(ctx, t, "unlock against the other genesis", func(callback sdk.SidecarResultCallback) { phone.app.Unlock("", callback) })
 		userRecoveryWait(ctx, t, "the phone's refusal of the other genesis", func() (bool, error) {
 			core := phone.app.Core()
@@ -369,6 +388,7 @@ func TestE2eUserStart1RefusesAnotherGenesis(t *testing.T) {
 		if served.Load() == 0 {
 			t.Fatal("the api never served the other genesis")
 		}
+		over()
 		select {
 		case alarm := <-alarms:
 			if alarm != string(sidecar.SidecarHeadAlarmFork) {
@@ -400,11 +420,14 @@ func TestE2eUserStart1RefusesAnotherGenesis(t *testing.T) {
 		}
 		world.World.T3().Api().SetApiHook(nil)
 		phone.app = openUserSdkApp(t, phone)
+		over = run.Disturb(t, world.World, 1, 2, read)
 		s12SdkResult(ctx, t, "unlock against the honest api", func(callback sdk.SidecarResultCallback) { phone.app.Unlock("", callback) })
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
 		world.StandPhone(ctx, t)
+		over()
 		requireUserStart1Genesis(ctx, t, world, phone)
 		closeUserStart1Note(ctx, t, closing, world, phone)
+		run.Complete()
 	})
 }
 
