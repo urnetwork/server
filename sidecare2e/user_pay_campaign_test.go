@@ -139,7 +139,7 @@ func runUserPayCampaign(ctx context.Context, run *userPayRun, world *computeLedg
 			computemodel.ComputeChargeKindInference: modelDebit, computemodel.ComputeChargeKindEnclaveRun: userPayRoomDebit,
 			computemodel.ComputeChargeKindWebSearch: debit,
 		},
-		statements: []string{"repo_create(directory)", "sidecar_admit", "repo_create", "repo_grant", "member_admit", "sidecar_admit", "sidecar_admit"},
+		statements: []string{"sidecar_admit", "repo_create(directory)", "repo_create", "repo_grant", "member_admit", "sidecar_admit", "sidecar_admit"},
 	})
 }
 

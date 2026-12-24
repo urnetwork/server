@@ -182,7 +182,14 @@ func TestE2eUserCache5(t *testing.T) {
 		// neither seller takes credits: the bench's runs and Dana's cost their networks nothing here
 		wallets := []*payWallet{}
 		for _, device := range []*userCache5Device{bench, dana} {
-			wallets = append(wallets, paySoloWallet(device.network, closing.tierNote(ctx, t, device.network), directFixtureFunding, 0, nil))
+			// the bench ran an agent of its own on each of its five tasks, and Dana's program one
+			agentCount := 5
+			if device == dana {
+				agentCount = 1
+			}
+			wallet := paySoloWallet(device.network, closing.tierNote(ctx, t, device.network), directFixtureFunding, 0, nil)
+			wallet.statements = slices.Concat([]string{"repo_create(agents)"}, slices.Repeat([]string{"repo_create(agent)"}, agentCount), wallet.statements)
+			wallets = append(wallets, wallet)
 		}
 		closing.expectWallets(ctx, t, wallets...)
 		closing.finish(ctx, t)

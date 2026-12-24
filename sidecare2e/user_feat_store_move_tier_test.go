@@ -318,7 +318,12 @@ func (self *featTierWorld) arrangeClose(ctx context.Context, t testing.TB, closi
 	screens.Reads(laptop.Name, "notes", func(ctx context.Context) (string, error) { return fresh.try(ctx, "show", "HEAD:notes.txt") })
 	screens.Says(laptop.Name, "notes", self.text)
 	screens.Reads(laptop.Name, "ur compute status", func(ctx context.Context) (string, error) { return laptop.run(ctx, "compute", "status") })
-	screens.Says(laptop.Name, "ur compute status", "balance    "+sidecar.ComputeMoneyText(creditNanoUsd-self.spent))
+	// what stays hosted keeps its month's price set aside, and the balance is what is left beside it
+	balance := creditNanoUsd - self.spent
+	if reserve := self.tier.reserve(ctx, network.NetworkId); reserve != nil {
+		balance -= reserve.AmountNanoUsd
+	}
+	screens.Says(laptop.Name, "ur compute status", "balance    "+sidecar.ComputeMoneyText(balance))
 	closing.leaveOut("the store and its log ended on the laptop's `ur` alone, which verified them, and HOME-7's moves home are read from a second device",
 		sidecartest.CaseCheckRecord)
 }
