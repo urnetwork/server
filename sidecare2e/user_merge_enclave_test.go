@@ -123,9 +123,8 @@ func TestE2eUserMerge16(t *testing.T) {
 		world.requireSignsNothing(ctx, t, guest)
 		world.expectRoomEnds(closing, room)
 		world.openEdge(ctx, t, room)
-		// A Team has a policy document, and under one no device manages an enclave's agents (sshDeviceGrant.authorized), so
-		// these are the enclave's own. One asks who works on what and one reads the files, as a file read in an enclave that
-		// reaches out always leaves its run untrusted.
+		// The case's readers are the enclave's own agents, which no device manages. One asks who works on what and one reads
+		// the files, as a file read in an enclave that reaches out always leaves its run untrusted.
 		agent := func(name, tool string) *attachAgent {
 			t.Helper()
 			return startAttachAgent(ctx, t, guest, room.model.ScriptedModel, sidecar.HarnessProfileEnclave, name, tool)
