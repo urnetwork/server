@@ -286,7 +286,7 @@ func runUserTeam1HostedInvitations(t *testing.T, adminReturn bool) {
 			t.Fatal(err)
 		}
 
-		changeUserTeam1RoleInTheApp(ctx, t, nil, team, benApp, cleoApp, "auditor", "member", false, model.NetworkMemberRoleAuditor)
+		changeUserTeam1RoleInTheApp(ctx, t, nil, team, benApp, cleoApp, "auditor", "member", false, 2, model.NetworkMemberRoleAuditor)
 		cleoState := cleoConfig.State()
 		requireUserTeam1Roles(ctx, t, world, team, ben, cleo, cleoState, model.NetworkMemberRoleAuditor, bridge.MemberRole_MEMBER_ROLE_AUDITOR)
 		if seats := model.CountTeamSeats(ctx, team.NetworkId, server.NowUtc()); seats != 2 {

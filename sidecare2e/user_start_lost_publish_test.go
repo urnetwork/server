@@ -65,7 +65,6 @@ func TestE2eUserStart4EndsWhatTheDesktopServed(t *testing.T) {
 		visitor.says(t, stream, "before the theft")
 
 		desktopId := desktop.Binding.SidecarId.String()
-		expectUserStartCutSessions(t, closing.caseClose, "removing the desktop ends its sessions, and one that was still opening logs so")
 		expectUserNetUnsent(t, closing.caseClose, "the desktop once removed", desktop)
 		removing := laptop.Terminal(ctx, t, "devices", "revoke", desktopId)
 		if shown := removing.Await("Revoke it? [y/N] "); !strings.Contains(shown, desktopId+" as lost") {

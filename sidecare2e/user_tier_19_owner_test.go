@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -93,8 +94,9 @@ func (self *tier19StripeRoute) RoundTrip(request *http.Request) (*http.Response,
 	return self.other.RoundTrip(request)
 }
 
-// Sam redeems a code, reads what it did, and buys credits on his laptop, each with one yes of his in his browser. The
-// code is on no page, and running the same redemption again credits nothing more.
+// Sam redeems a code, reads what it did, buys credits on his laptop, pays for them, has them back on his card, and
+// opens a subscription to Mini, each with one yes of his in his browser. The code is on no page, and running the same
+// redemption again credits nothing more.
 func checkTier19OwnersMoney(ctx context.Context, t testing.TB, world *userVariantWorld, env *core.Env, stripe *computetest.FakeStripe) {
 	t.Helper()
 	const amount = 3 * computeLedgerCredit
@@ -139,5 +141,50 @@ func checkTier19OwnersMoney(ctx context.Context, t testing.TB, world *userVarian
 	}
 	if count := stripe.RequestCount(userTierCheckoutRoute) - opened; count != 1 {
 		t.Errorf("one purchase opened %d checkouts", count)
+	}
+
+	// He pays there, and has what he did not spend back on the card.
+	checkoutUrl := tier19CheckoutUrl + strings.Fields(bought[strings.Index(bought, tier19CheckoutUrl)+len(tier19CheckoutUrl):])[0]
+	stripe.Events().SetEndpoint(world.World.apiOrigin()+"/pay/stripe", world.World.apiClient())
+	intentId, err := payComputeStripeCheckout(ctx, stripe, tier19CheckoutUrl, checkoutUrl, "sam-visa")
+	if err != nil {
+		t.Fatalf("Sam pays for 10 credits: %v", err)
+	}
+	statement = world.RunConsented(ctx, t, world.Laptop, "/compute/statement", map[string]string{"month": month}, "compute", "statement", "--month="+month)
+	paidLots := []string{}
+	for line := range strings.SplitSeq(statement, "\r\n") {
+		if words := strings.Fields(line); strings.HasPrefix(line, "lot ") && strings.Contains(line, " purchase through ") {
+			paidLots = append(paidLots, words[1])
+		}
+	}
+	if len(paidLots) != 1 {
+		t.Fatalf("Sam paid once, and his statement lists the purchases %v: %q", paidLots, statement)
+	}
+	lotId := paidLots[0]
+	question = "Refund what is unspent of lot " + lotId + " to its card? What it paid for stays charged. [y/N] "
+	refunded := "refunded   " + sidecar.ComputeMoneyText(10*computeLedgerCredit) + " of lot " + lotId + " to its card"
+	if words := world.RunConsentedAct(ctx, t, world.Laptop, "/compute/refund", map[string]string{"lot_id": lotId}, question, "compute", "refund", lotId); !strings.Contains(words, refunded) {
+		t.Fatalf("ur compute refund says %q", words)
+	}
+	charge, _ := stripe.PaymentIntent(intentId)["latest_charge"].(map[string]any)
+	if captured, back := charge["amount_captured"], charge["amount_refunded"]; captured != int64(1000) || back != int64(1000) {
+		t.Fatalf("Sam's card was charged %v cents and had %v back", captured, back)
+	}
+
+	// Mini at the price the sheet shows: the page names the plan, the price and what he is on.
+	word, err := world.Phone.app.Compute().Tiers()
+	sheet := tierDecode[sidecar.ComputeTiers](t, "the app's plan sheet", word, err)
+	mini := tierPlan(t, sheet, sidecar.ComputeTierMini.String())
+	question = "Subscribe network " + world.Network.NetworkId.String() + " to " + sidecar.ComputeTierMini.Name() + " at $" +
+		strconv.FormatFloat(float64(mini.MonthNanoUsd)/float64(computeLedgerCredit), 'f', -1, 64) + " a month? A prorated invoice may be charged immediately. [y/N] "
+	opened = stripe.RequestCount(userTierCheckoutRoute)
+	subscribed := world.RunConsentedAct(ctx, t, world.Laptop, "/compute/checkout", map[string]string{
+		"tier": sidecar.ComputeTierMini.String(), "month_nano_usd": strconv.FormatInt(mini.MonthNanoUsd, 10), "network_plan": "network_pro",
+	}, question, "compute", "plan", sidecar.ComputeTierMini.String())
+	if !strings.Contains(subscribed, tier19CheckoutUrl) {
+		t.Fatalf("ur compute plan mini says %q", subscribed)
+	}
+	if count := stripe.RequestCount(userTierCheckoutRoute) - opened; count != 1 {
+		t.Errorf("one subscription opened %d checkouts", count)
 	}
 }

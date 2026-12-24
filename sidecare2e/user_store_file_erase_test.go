@@ -7,6 +7,8 @@
 //	               typed, and erases it. No device reads either version from then on, the other file still opens, and the
 //	               second app lists the erasure by the file's path with the first device as the one that may still hold a
 //	               copy, until that device writes to the repo and leaves the list by its own signature
+//	               whole push records, which the store then sends with the erased versions as zeros, still give the
+//	               second app the repo's storage, an export and a mirror
 //	group inbox    the first device erases a file whose keys are in slots: no key of it is left in the store, the other
 //	               file still opens, and the erasure reads done on the second app
 //	refusals       an app whose device administers nothing previews and erases nothing
@@ -17,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -126,6 +129,36 @@ func fileEraseHolders(holders *sdk.SidecarErasureHolderList) []string {
 	return ids
 }
 
+// The readers of whole push records on a device that reads the repo, once evs sends the erased versions, which rode
+// inline in their pushes' records, as zeros: the repo's storage, its export and a mirror of it answer for the rest.
+func fileEraseWholeRecords(ctx context.Context, t testing.TB, client *sidecar.EvsClient, repoId sidecar.Id, path string) {
+	t.Helper()
+	repo := client.Repo(repoId)
+	status, err := repo.StorageStatus(ctx, nil)
+	if err != nil {
+		t.Fatalf("the repo's storage after the erasure: %v", err)
+	}
+	for _, held := range status.Paths {
+		if held.Path == path {
+			t.Fatalf("the repo's storage still counts %d bytes of the erased file", held.ByteCount)
+		}
+	}
+	if exported, err := repo.Export(ctx, &sidecar.EvsExportArgs{Dir: filepath.Join(t.TempDir(), "export")}); err != nil || len(exported.Refs) == 0 {
+		t.Fatalf("the repo's export after the erasure: %+v, %v", exported, err)
+	}
+	mirror, err := sidecar.NewEvsMirror(client, repoId, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	synced, err := mirror.Sync(ctx)
+	if err != nil || synced.MissingCount != 0 {
+		t.Fatalf("a mirror made after the erasure: %+v, %v", synced, err)
+	}
+	if checked, err := mirror.Check(ctx); err != nil || len(checked.Failures) != 0 {
+		t.Fatalf("the check of a mirror made after the erasure: %+v, %v", checked, err)
+	}
+}
+
 func fileEraseOrdinary(ctx context.Context, t testing.TB, network *WorldNetwork, author *userSdkPhone, reader *userSdkPhone,
 	firstRepo *sidecar.EvsRepo, worker *evsConcurrencyWorker, appId *sdk.Id, repoId sidecar.Id,
 ) {
@@ -200,6 +233,8 @@ func fileEraseOrdinary(ctx context.Context, t testing.TB, network *WorldNetwork,
 	if _, err := readerRepo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: "plans/keep.txt", Fresh: true}, &kept); err != nil || kept.String() != "the plan that stays" {
 		t.Fatalf("the file beside it reads %q: %v", kept.String(), err)
 	}
+
+	fileEraseWholeRecords(ctx, t, reader.app.Core().EvsClient(), repoId, path)
 
 	listed := fileEraseListed(ctx, t, readerEvs, appId)
 	if listed.Path != path || listed.ErasureId.String() != erased.Erasure.ErasureId.String() || listed.EraserSidecarId.String() != authorId.String() ||

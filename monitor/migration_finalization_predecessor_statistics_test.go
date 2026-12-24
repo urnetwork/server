@@ -19,7 +19,7 @@ func TestMigrationsUnresolvedStatisticsClosesOnlyItsCatalogGap(t *testing.T) {
 	if version != 926 || contract.query != transferContractUnresolvedStatisticsArtifactQuery || contract.artifact.rowColumn != version-589 || contract.artifact.removedVersion != 0 {
 		t.Fatal("published statistics contract lost its exact position", version, contract.artifact)
 	}
-	if head := migrationCatalogAuthorityHead(migrationCurrentSuffixContracts()); head != server.MigrationCount() {
+	if head := migrationCatalogAuthorityHead(migrationCurrentSuffixContracts()); head != server.RegisteredMigrationCount() {
 		t.Fatal("qualified predecessor and successor did not form a complete catalog", head)
 	}
 	without := make([]snMainnetMigrationContract, 0, len(migrationCurrentSuffixContracts())-1)
@@ -33,7 +33,7 @@ func TestMigrationsUnresolvedStatisticsClosesOnlyItsCatalogGap(t *testing.T) {
 	}
 	// Exercise the public verdict as well as the contiguous-head census:
 	// only a complete known catalog can promote a live definition mismatch.
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	for _, test := range []struct {
 		name                string
 		dbHead, catalogHead int
@@ -48,10 +48,10 @@ func TestMigrationsUnresolvedStatisticsClosesOnlyItsCatalogGap(t *testing.T) {
 		row[contract.artifact.rowColumn] = "f"
 		catalog := syntheticMigrationCatalogRows(head)
 		if head < test.dbHead {
-			catalog = migrationFutureSchemaCatalogRows()
+			catalog = migrationFutureSchemaCatalogRowsAfter(server.RegisteredMigrationCount())
 		}
-		signal := NewMigrationsSignal().(*signalAdapter)
-		signal.probe = migrationsProbe{catalogContracts: test.contracts}
+		signal := newPublishedMigrationsSignal().(*signalAdapter)
+		signal.probe = migrationsProbe{catalogContracts: test.contracts, requiredHead: head}
 		alerts := migrationFutureSchemaAlerts(t, signal, test.name, row, catalog)
 		alert := requireAlertClass(t, alerts, test.wantClass)
 		if len(alerts) != 1 {

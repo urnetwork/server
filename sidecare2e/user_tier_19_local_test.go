@@ -33,6 +33,7 @@ func TestE2eUserTier19Local(t *testing.T) {
 	qualification := readTierQualification(t, "TIER-19", "default", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultUserVariantSettings(userVariantStore)
+		settings.KeepsSignIn = true
 		settings.Configure = append(settings.Configure, func(worldSettings *WorldSettings) {
 			// the plan sheet's routes, which api serves where compute is on
 			worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  compute: {enabled: true, percent: 100}")
@@ -159,6 +160,8 @@ func TestE2eUserTier19Local(t *testing.T) {
 		checkTier19OwnersMoney(ctx, t, world, env, stripe)
 		// PAY-2's clause, on a Pro network that keeps its own log
 		checkUserPay2OwnersTerms(ctx, t, world)
+		// and the app's views there, with the sign-in the app keeps
+		checkUserPay2AppViews(t, world)
 
 		// Each device was admitted once, the write is one version, his log holds what his devices signed and no more, his
 		// balance paid for no transfer, and URnetwork's stores hold no object, log, repo or key of his.

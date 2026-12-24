@@ -86,7 +86,6 @@ func TestE2eUserStart4RefusedBeforeItHears(t *testing.T) {
 		core := phone.app.Core()
 		lost := core.Identity()
 		expectUserStartGone(t, closing, "Dana's lost phone", lost.ClientId.String())
-		expectUserStartCutSessions(t, closing, "removing the lost phone ends its sessions, and one the laptop was still opening with it logs so")
 		if err := closing.Surprises().Expect("a hint of the removal that reaches the phone before its refusal makes it say that api keeps something from it",
 			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+`\b`, 0, 1); err != nil {
 			t.Fatal(err)

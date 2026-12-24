@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -429,13 +428,6 @@ func TestE2eUserTeam6(t *testing.T) {
 		}
 		t.Log("Ana's live socket delivered its scoped response, and her signed removal immediately masked the cached worker")
 
-		clientOf := func(device *sidecart3.T3Device) string {
-			return regexp.QuoteMeta(device.Sidecar().Identity().ClientId.String())
-		}
-		if err := closing.Surprises().Expect("Ben's laptop was opening a session with the device Ana was removed with as the case ended", sidecartest.CaseSurpriseError,
-			`^\[tls\]`+clientOf(ben)+` client c=false `+clientOf(ana)+` completeHandshake failed: context canceled$`, 0, 1); err != nil {
-			t.Fatal(err)
-		}
 		for _, id := range []sidecar.Id{request, second} {
 			closing.Effects().Did(team6DecisionEffect, id.String())
 		}
@@ -672,7 +664,8 @@ func checkUserTeam6RelayDiscovery(ctx context.Context, t testing.TB, session *mc
 			})
 	})
 	if !found || groups.Tainted || bytes.Contains(wire, []byte(team6Task)) || bytes.Contains(wire, []byte(team6RepoName)) {
-		t.Fatal("Ben's MCP task search did not return Ana's active agent as a prose-free result")
+		t.Fatalf("Ben's MCP task search did not return Ana's active agent %s of run %s as a prose-free result: %.1500s", agent.name,
+			sidecar.EvsKeyId(agent.runId), wire)
 	}
 }
 
@@ -1386,8 +1379,9 @@ func checkUserTeam6Search(ctx context.Context, t testing.TB, app *sdk.Sidecar, r
 	if hit.State != sdk.SidecarSearchHitVerified {
 		t.Fatalf("Ben's exact local Find hit carries state %q, though his phone has read the file", hit.State)
 	}
-	if !strings.Contains(strings.ToLower(hit.Snippet), team6Task) || !strings.Contains(team6Body, strings.Trim(hit.Snippet, "… \n")) {
-		t.Fatalf("Ben's verified Find hit shows %q, which is not from the file", hit.Snippet)
+	// a file's name is searched beside its text, so a short file's snippet ends with it
+	if text, named := strings.CutSuffix(hit.Snippet, team6Path); !named || strings.TrimSpace(text) != strings.TrimSpace(team6Body) {
+		t.Fatalf("Ben's verified Find hit shows %q, which is not the file's text and name", hit.Snippet)
 	}
 	readCtx, cancelRead := context.WithTimeout(ctx, 15*time.Second)
 	defer cancelRead()

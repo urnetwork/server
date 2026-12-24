@@ -227,7 +227,7 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, auditorRead bool, stock *userT
 			t.Log("Riley's OIDC-enrolled device could deposit Team records while the provider's group move awaited a signature.")
 		}
 		rileyMember.Role = bridge.MemberRole_MEMBER_ROLE_AUDITOR
-		rolePin, err := team.AdmitMember(ctx, ana, rileyMember)
+		rolePin, err := team.ChangeRole(ctx, ana, rileyMember, rileyMember.Role)
 		if err != nil {
 			t.Fatalf("Ana signs the role for Riley's reviewed group change: %v", err)
 		}

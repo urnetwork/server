@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter, defaultdict, deque
+import ctypes
 import hashlib
 import json
 import os
@@ -9,6 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -34,8 +36,13 @@ WALL_MINUTES = {"smoke": 60, "nightly": 90, "full": 240}
 # INTEGRATION.md 10.3 gives one.
 SUITE_GROUP_TESTS = 6
 SUITE_TEST_MINUTES = 10
+# What go test gives a user case past its bound (INTEGRATION.md 10.3, check 9), so that a case that waits for something
+# that never comes ends at its own bound and says what it waited for, where go test's limit only prints goroutines.
+LAST_WORDS_MINUTES = 2
 # Names the manifest of the binaries that answer for `go test` where the worker has no Go toolchain.
 PREBUILT_MANIFEST_ENV = "SIDECAR_E2E_PREBUILT"
+# linux/prctl.h: an orphan below this process gets it for a parent, not the container's first process.
+PR_SET_CHILD_SUBREAPER = 36
 
 
 class UserTest(NamedTuple):
@@ -113,7 +120,9 @@ def test_selection(mode, users):
             for test in tests:
                 key = (test, variant)
                 planned = planned_test(users, test)
-                if package != "sidecare2e" or planned is None or variant not in planned.stack:
+                # An Also case with a test of its own has one where it needs another world than its case's variants give.
+                variants = [] if planned is None else planned.stack if test in users else {name for user in users.values() for name in user.stack}
+                if package != "sidecare2e" or variant not in variants:
                     raise ValueError(f"invalid user qualifier at row {line_number}: {test} {variant}")
                 # Two lanes can each write a phase's row, and a merge keeps both. They are one where they ask for one build.
                 if set(qualified.setdefault(key, extra_tags)) != set(extra_tags):
@@ -209,7 +218,7 @@ def unique_json_object(pairs):
     return result
 
 
-def verify_events(log, package, required, qualification=None):
+def verify_events(log, package, required, qualification=None, bound_minutes=None):
     counts = defaultdict(Counter, {None: Counter()})
     for name in required:
         counts[name] = Counter()
@@ -283,6 +292,8 @@ def verify_events(log, package, required, qualification=None):
             if not ordered:
                 problems.append(f"{label} {action} out of order at line {line_number}")
             counts[name][action] += 1
+            if action == "pass" and name == required[0] and bound_minutes and event.get("Elapsed", 0) > 60 * bound_minutes:
+                problems.append(f"{name} took {event['Elapsed']:.0f} seconds, past its bound of {bound_minutes} minutes")
             if action in {"fail", "skip"} and name in last_words:
                 said = [*errors[name][:3], *details[name]] if name in errors else last_words[name]
                 problems.append(f"{name} {'failed' if action == 'fail' else 'skipped'}: {' | '.join(said)}")
@@ -362,7 +373,8 @@ def user_plan(options, go, module, users, qualified, base_seed):
                 if available:
                     prefix = f"user.{test.name}.{variant}.{seed}"
                     tags = ",".join(dict.fromkeys((*USER_BUILD_TAGS, NATIVE_BUILD_TAG, *qualified[qualifier])))
-                    phase.update(package_phase(go, module, "sidecare2e", [test.name], tags, minutes, prefix))
+                    phase.update(package_phase(go, module, "sidecare2e", [test.name], tags, minutes + LAST_WORDS_MINUTES, prefix))
+                    phase["minutes"] = minutes
                     phase["environment"] = {"SIDECAR_E2E_LEG": leg, "SIDECAR_E2E_VARIANT": variant,
                                             "SIDECAR_E2E_SEED": str(seed), "SIDECAR_E2E_CHAOS": "1" if faults else "0"}
                     if test.name in SYSCTLS:
@@ -412,6 +424,61 @@ def shard_plan(plan, shard):
     return [plan[position] for position in sorted(selected)]
 
 
+def adopt_orphans():
+    """Keep whatever a phase leaves running below this process, where end_left_processes finds it. Linux alone can."""
+    if sys.platform != "linux":
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0):
+        raise OSError(ctypes.get_errno(), "adopt what the phases leave running")
+
+
+def processes_below(root):
+    """The command line of each process that descends from root and still runs, by pid."""
+    parents, ended = {}, set()
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            state, parent = stat.read_text(encoding="utf-8", errors="replace").rpartition(")")[2].split()[:2]
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        parents[int(stat.parent.name)] = int(parent)
+        if state in "ZX":
+            ended.add(int(stat.parent.name))
+    commands = {}
+    for pid in parents:
+        above = parents[pid]
+        while above in parents and above != root:
+            above = parents[above]
+        if above != root or pid in ended:
+            continue
+        try:
+            command = Path(f"/proc/{pid}/cmdline").read_bytes()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        commands[pid] = command.replace(b"\0", b" ").decode("utf-8", "replace").strip()
+    return commands
+
+
+def end_left_processes():
+    """End what the phase before left running, and name it. A test binary that go's own timeout ends runs no cleanup, so
+    the daemons of its case would go on beside the next cases, whose closes then find files that are not theirs."""
+    if sys.platform != "linux":
+        return []
+    left = {}
+    while True:
+        for pid, command in processes_below(os.getpid()).items():
+            left.setdefault(pid, command)
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            # what it had started in turn comes to this process as it ends
+            os.waitpid(-1, 0)
+        except ChildProcessError:
+            return [left[pid] for pid in sorted(left)]
+
+
 def run_package(run_dir, phase, tips):
     prefix = phase["log_prefix"]
     log = run_dir / f"{prefix}.jsonl"
@@ -420,11 +487,13 @@ def run_package(run_dir, phase, tips):
     with log.open("wb") as stdout, (run_dir / f"{prefix}.stderr").open("wb") as stderr:
         result = subprocess.run(phase["command"], stdout=stdout, stderr=stderr, check=False, env=env)
     seconds = round(time.monotonic() - started, 1)
+    left = end_left_processes()
     package = phase["package"]
     qualification = None
     if "case" in phase:
         qualification = {key: phase[key] for key in ("case", "leg", "variant", "seed", "chaos")}
-    package_events, tests, problems, observed = verify_events(log, package, phase["required"], qualification)
+    package_events, tests, problems, observed = verify_events(log, package, phase["required"], qualification,
+                                                              phase.get("minutes") if "case" in phase else None)
     if result.returncode:
         problems.append(f"go test exited {result.returncode}")
     status = "fail" if problems else "pass"
@@ -434,6 +503,8 @@ def run_package(run_dir, phase, tips):
     # Persist empty event counts for a required test that never started.
     outcome = {"package": package, "status": status, "seconds": seconds, "go_exit": result.returncode, "package_events": package_events,
                "tests": tests, "problems": problems}
+    if left:
+        outcome["left_running"] = left
     if status == "pass" and observed is not None:
         outcome["qualification"] = {key: observed[key] for key in (*qualification, "faults")}
     return outcome
@@ -489,6 +560,7 @@ def main(options):
     if not plan:
         raise ValueError("the selected shard has no tests")
     run_dir = options.run_dir
+    adopt_orphans()
     sources = source_revisions(checkouts)
     runner_files = [Path("sidecar-e2e.sh"), Path(__file__), SCHEDULED_TESTS, USER_TESTS]
     runner_hashes = {os.path.relpath(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in runner_files}
@@ -535,6 +607,8 @@ def main(options):
             if "unavailable" not in phase:
                 for issue in outcome["problems"]:
                     print(f"{label}: {issue}", flush=True)
+                for command in outcome.get("left_running", ()):
+                    print(f"{label}: ended a process it left running: {command[:200]}", flush=True)
         print(f"{statuses['pass']} phases passed, {statuses['fail']} failed, {statuses['not run']} not run")
     return int(blocked != 0)
 
