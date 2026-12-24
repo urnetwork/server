@@ -182,7 +182,7 @@ func newNet6Home(t testing.TB, ctx context.Context, world *World, closing *caseC
 	home := &net6Home{settings: defaultNet6HomeSettings(), world: world, closing: closing}
 	release := userParRelease(t)
 	settings := DefaultWorldTeamSettings()
-	settings.Name, settings.OwnerDeviceCount, settings.Tags = "dana", 3, nil
+	settings.Name, settings.OwnerDeviceCount, settings.Tags, settings.ReposFirst = "dana", 3, nil, true
 	settings.SidecarLimits["config_bases_per_min"] = 6000
 	settings.OwnerDeviceSettings = func(name string, device *sidecar.SidecarSettings) {
 		release(device)

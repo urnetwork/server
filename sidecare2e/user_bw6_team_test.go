@@ -434,6 +434,11 @@ func (self *bw6Team) close(ctx context.Context, t testing.TB) {
 		kind, _, _ := strings.Cut(statement, " by ")
 		return slices.Contains([]string{"repo_create(vault)", "repo_create(listeners)", "repo_create(team_record)"}, kind) && !slices.Contains(self.statements, statement)
 	})
+	// the shared close states the team's record itself, right after its directory
+	if index := slices.Index(logged, "repo_create(directory) by first device"); 0 <= index && index+1 < len(logged) &&
+		logged[index+1] == "repo_create(team_record) by first device" {
+		logged = slices.Delete(logged, index+1, index+2)
+	}
 	self.statements = append(self.statements, bw6BlockStatements(t, logged)...)
 	if slices.Equal(slices.Sorted(slices.Values(logged)), slices.Sorted(slices.Values(self.statements))) {
 		self.statements = logged
