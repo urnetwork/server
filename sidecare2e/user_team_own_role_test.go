@@ -10,6 +10,7 @@ package sidecare2e
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -234,15 +235,31 @@ func (self *userTeam3Role) claim(ctx context.Context, t testing.TB, name string)
 	return claimed.Address
 }
 
-// Every device holds the address it claimed.
+// Every device holds the address it claimed, as Ana's laptop reads the team's signed log.
 func (self *userTeam3Role) requireAddresses(ctx context.Context, t testing.TB) {
 	t.Helper()
-	for device, address := range self.addresses {
-		held, err := device.filer.ClaimAddress(ctx, &sidecar.BridgeFileOrigin{Act: sidecar.SidecarActConfirmed}, netip.Addr{})
-		if err != nil || held == nil || held.AddressFiled || held.Address != address {
-			t.Errorf("%s held %s and now %+v, %v", device.name, address, held, err)
+	follower := self.ana.Follower()
+	userRecoveryWait(ctx, t, "every device at the address it claimed", func() (bool, error) {
+		state, head, _, err := follower.Client().ReadMemberView(ctx)
+		if err != nil {
+			return false, err
 		}
-	}
+		rows, err := sidecar.NewBridgeLedgerHeadRows(head, nil)
+		if err != nil {
+			return false, err
+		}
+		ledger, err := sidecar.OpenBridgeLedger(rows, &sidecar.BridgeLedgerReader{State: state, RepoKeyAt: follower.RepoKeyAt})
+		if err != nil {
+			return false, err
+		}
+		for device, address := range self.addresses {
+			held, bytes := ledger.Address(device.SidecarId()), address.As4()
+			if held == nil || held.HostBits != uint32(binary.BigEndian.Uint16(bytes[2:])) {
+				return false, fmt.Errorf("%s claimed %s and the log holds %+v", device.name, address, held)
+			}
+		}
+		return true, nil
+	})
 }
 
 // `ur admin roles` with a change on Ana's laptop, which she confirms. The team's rules name people by email, so ur first
