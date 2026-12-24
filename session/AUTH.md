@@ -117,7 +117,7 @@ Every API request (`ClientSession.Auth`) and every connect transport (`connect/t
 | | Signed with | A replaced key's tokens verify for | A web certificate's key |
 |---|---|---|---|
 | Validator class (`X-UR-Validator-Class`, ≤ 5 min) | The token key file that signs | 1 hour | Never |
-| Onboarding and feedback links (30 days) | The same | 45 days | The first listed one, until 2027-01-15: it signed the links before `jwt.yml` listed a token key |
+| Onboarding and feedback links (30 days) | The same | 45 days | The first listed one, until 2027-01-15, so keep their order until then: it signed the links before `jwt.yml` listed a token key |
 | Unsubscribe links (no end) | The same | 1 year | Never |
 
 - A web certificate's key is one that `tls_key_paths` lists under `tls/`. A deployment that lists no other key signs with it, and the same rules hold among its versions.
