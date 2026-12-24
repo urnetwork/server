@@ -311,6 +311,26 @@ func requireUserEnc4Notice(t testing.TB, whose string, notice *sidecar.MailIndex
 	}
 }
 
+// Starts mail at Ana's desk, as ur's own daemon does for each network, and has it answer mail.status for her terminal
+// and her desktop app.
+func openUserEnc4DeskMail(ctx context.Context, t testing.TB, desk *userToolDesk) {
+	t.Helper()
+	mail, err := desk.core.StartMail()
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitUserMailShopSdkMail(t, ctx, desk.core)
+	if err := desk.daemon.RegisterMethod(&sidecar.DaemonMethod{Name: "mail.status", Handler: func(ctx context.Context, _ *sidecar.DaemonCall) (any, error) {
+		status, err := mail.Status(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return sidecar.NewDaemonMailStatus(status), nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The same as an app's inbox gives it, whole, with the words it shows.
 func requireUserEnc4AppNotice(t testing.TB, whose string, app *sdk.Sidecar, target sidecar.EnclaveLifecycleTarget, signer sidecar.Id) {
 	t.Helper()
@@ -658,6 +678,7 @@ func TestE2eUserEnc4Indexer(t *testing.T) {
 		world.public.expectImportWindows(closing)
 		studio.openMail(ctx, t, map[*userEnc4Member]*userEnc4Letter{cleo: archived, ben: private})
 		phone := openUserEnc4Phone(ctx, t, world, studio)
+		openUserEnc4DeskMail(ctx, t, desk)
 		defer phone.leave(t)
 		cleoReads := func(letter *userEnc4Letter, canary string) {
 			t.Helper()
