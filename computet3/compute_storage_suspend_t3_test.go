@@ -242,6 +242,71 @@ func TestComputeStorageSuspendStaysWithoutTheMoveHome(t *testing.T) {
 	})
 }
 
+// A suspension that outlasts the 30 days its reserve pays is charged for no hour that ends later (owner decisions 1203
+// and 1236): the sample still names the network, so its reserve is not released, which could end the suspension by
+// itself, and the hour after the suspension is charged again.
+func TestComputeStorageSuspendIsNotChargedPastItsReserve(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		dana := newComputeT3States(t3)
+		const stored = int64(120_000_000_000)
+		dana.hostedOnCredits(stored)
+		charge := func() *controller.ComputeStorageChargeResult {
+			t.Helper()
+			result, err := controller.ComputeStorageCharge(dana.env, t3.ctx, dana.settings, computeT3StorageSampler{})
+			if err != nil || result.SampledCount != 1 || result.ReleasedCount != 0 {
+				t.Fatalf("the run at %v: %+v, %v", dana.clock.Now(), result, err)
+			}
+			return result
+		}
+		reserved := func() int64 {
+			t.Helper()
+			var reserve *model.ComputeReserve
+			err := t3.db.Tx(t3.ctx, func(tx operator.DbTx) error {
+				var err error
+				reserve, err = model.ComputeStorageReserveInTx(dana.env, t3.ctx, tx, dana.networkId)
+				return err
+			})
+			if err != nil || reserve == nil {
+				t.Fatalf("the reserve: %+v, %v", reserve, err)
+			}
+			return reserve.AmountNanoUsd
+		}
+		if result := charge(); result.WrittenCount != 1 {
+			t.Fatalf("before the suspension: %+v", result)
+		}
+		booked, err := controller.ComputeBook(dana.env, t3.ctx, dana.settings, model.ComputeOpShard(dana.settings, dana.networkId))
+		if err != nil || booked.BookedCount != 1 {
+			t.Fatalf("the booking: %+v, %v", booked, err)
+		}
+		held := reserved()
+		if want := dana.settings.StorageRetentionTargetNanoUsd(stored); held != want {
+			t.Fatalf("the reserve holds %d, want %d", held, want)
+		}
+
+		dana.setState(model.ComputeAccountStateSuspended)
+		dana.clock.Advance(30 * 24 * time.Hour)
+		if result := charge(); result.WrittenCount != 1 || result.CarriedCount != 0 {
+			t.Errorf("the last hour the reserve pays: %+v", result)
+		}
+		for _, later := range []time.Duration{time.Hour, 24 * time.Hour, 365 * 24 * time.Hour} {
+			dana.clock.Advance(later)
+			if result := charge(); result.WrittenCount != 0 || result.CarriedCount != 1 || result.AmountNanoUsd != 0 {
+				t.Errorf("%v later: %+v", later, result)
+			}
+		}
+		if got := reserved(); got != held {
+			t.Errorf("the reserve holds %d after the suspension's hours, %d before", got, held)
+		}
+
+		dana.setState(model.ComputeAccountStateActive)
+		dana.clock.Advance(time.Hour)
+		if result := charge(); result.WrittenCount != 1 || result.CarriedCount != 0 {
+			t.Errorf("after the suspension: %+v", result)
+		}
+	})
+}
+
 // A chargeback's suspension, which moves the account with its reversal, dates the day from itself and forgets earlier
 // warnings; a move that sets no state keeps both.
 func TestComputeStorageChargebackSuspensionDatesItsDay(t *testing.T) {
