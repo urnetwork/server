@@ -191,6 +191,7 @@ func TestE2eUserUpd9(t *testing.T) {
 		}
 
 		// 3. she asks herself
+		updLosesFile(ctx, tb, world, on, 0, 1, updReads(updRelease3)...)
 		asked := len(kit.Site.Requests())
 		words = on.Do(ctx, tb, 2, "ur", "update", "--check")
 		updSays(tb, "Dana's ur update --check", words, "ur "+updRelease3+" is out (this is "+updRelease2+")")

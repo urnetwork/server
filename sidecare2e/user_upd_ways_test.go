@@ -220,14 +220,15 @@ func TestE2eUserUpd5(t *testing.T) {
 	})
 	runUpd(t, run, closing, kit, old, DefaultUserVariantSettings(userVariantHosted), func(ctx context.Context, tb testing.TB, world *userDocWorld) {
 
-		for _, test := range upd5Computers {
+		for i, test := range upd5Computers {
 			world.release = kit.promote(t, old)
 			on := world.NewComputer(ctx, tb, test.name, test.method, &computer.Args{ClockMoves: true})
 			updJoin(ctx, tb, world, on)
 			test.Installed(ctx, tb, on, updRelease2)
 			kit.promote(t, next)
-			asked, installed, owned, daemon := len(kit.Site.Requests()), userOffFiles(tb, on, "/usr", nil), test.Owned(ctx, tb, on), updService(on, "", "pid")
 			name := computetest.FakeReleaseArtifactName(updRelease3, test.form, "linux", runtime.GOARCH)
+			updLosesFile(ctx, tb, world, on, uint64(i), uint64(len(upd5Computers)), append(updReads(updRelease3)[:4], name)...)
+			asked, installed, owned, daemon := len(kit.Site.Requests()), userOffFiles(tb, on, "/usr", nil), test.Owned(ctx, tb, on), updService(on, "", "pid")
 			copied := upd5Cache + "/" + name
 			want := []string{"install -d -m 0755 " + upd5Cache, "install -m 0644 " + on.Home() + "/.cache/ur/update/" + name + " " + copied, test.command + copied, "rm -f " + copied}
 
@@ -442,6 +443,8 @@ func TestE2eUserUpd6(t *testing.T) {
 		daemon := updService(indexer, "", "pid")
 
 		kit.promote(t, next)
+		// the statement and its sums are all that ur reads for a ur it doesn't update
+		updLosesFile(ctx, tb, world, indexer, 0, 1, updReads(updRelease3)[:4]...)
 		for _, way := range ways {
 			way.require(ctx, tb, kit)
 		}
