@@ -58,6 +58,9 @@ func connectFetchTestClient(t testing.TB, ctx context.Context, stack *fetchTestS
 	if 0 < len(options) {
 		settings = options[0]
 	}
+	// the tokens of this stack are its own to sign, so no environment needs an auth.yml for it
+	t.Cleanup(oauth.Testing_SetIssuer("https://oauth.example"))
+	t.Cleanup(oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetMcp)))
 	serverUrl, cleanupServer := startTestServer(t, settings.server)
 	var session *mcpsdk.ClientSession
 	var closeOnce sync.Once

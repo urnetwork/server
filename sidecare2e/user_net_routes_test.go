@@ -34,6 +34,7 @@ import (
 // stream on the primary, and revoking that device closes its connections.
 func TestE2eUserNet2Offices(t *testing.T) {
 	requireLoopbackOnly(t, "the hosted route fixture")
+	closing := newCaseClose(t, "NET-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		run := readUserNet2StockRun(t)
 		sharedPrefix := netip.MustParsePrefix("192.0.2.0/24")
@@ -54,7 +55,11 @@ func TestE2eUserNet2Offices(t *testing.T) {
 		settings.World.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.World.T3.FollowerBridgeBodyJudge = true
 		settings.World.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+		closing.join(settings.World)
 		world := NewItBridgeWorld(t, settings)
+		// Join the hosted world and its workers before TestEnv drops their stores.
+		defer world.world.Close()
+		defer world.Close()
 		t.Cleanup(worldRunConfigLogEffects(world.world.T3().Context()))
 		ctx, cancel := world.world.StepContext(t.Context(), world.world.HostsSettings().CaseTimeout)
 		defer cancel()
@@ -79,7 +84,7 @@ func TestE2eUserNet2Offices(t *testing.T) {
 				}
 				defer conn.Close()
 				control := &net2LanConnection{conn: conn, reader: bufio.NewReader(conn), world: world, clientName: "fixture-control", address: fixture.address}
-				control.replyFrom(t, fixture.office)
+				control.readReply(t, fixture.office, world.nonce())
 			}()
 		}
 		selector := func(device *itBridgeDevice) string { return "sidecar:" + device.SidecarId().String() }
@@ -242,6 +247,20 @@ func TestE2eUserNet2Offices(t *testing.T) {
 			run.checkLan(t, ctx, world, cleo, office2, backup)
 		}
 		run.report(t)
+		closing.expect(&caseNetwork{
+			network: world.network.T3Network, client: world.owner.t3.Follower().Client(), reached: true,
+			deviceNames: map[sidecar.Id]string{
+				world.owner.SidecarId(): "the admin's device", office1Id: "office 1", office2.device.SidecarId(): "office 2",
+				cleo.SidecarId(): "Cleo's laptop", excluded.SidecarId(): "the excluded device",
+			},
+			statements: []string{
+				"sidecar_admit by the admin's device", "sidecar_admit by the admin's device",
+				"sidecar_admit by the admin's device", "sidecar_admit by the admin's device",
+				"bridge_route by office 1", "bridge_address by office 1", "bridge_route by office 2",
+				"bridge_withdraw by office 1", "bridge_route by office 1", "sidecar_revoke by the admin's device",
+			},
+		})
+		closing.finish(ctx, t)
 	})
 }
 
@@ -502,7 +521,8 @@ func openNet2Lan(t testing.TB, ctx context.Context, world *ItBridgeWorld, client
 // Exchanges a fresh request on the same TCP flow and verifies its respondent.
 func (self *net2LanConnection) replyFrom(t testing.TB, office *itBridgeTarget) {
 	t.Helper()
-	self.readReply(t, office, self.world.nonce())
+	nonce := self.world.nonce()
+	showUserNetWords(self.clientName, office.name+"'s answer", self.readReply(t, office, nonce), nonce)
 }
 
 // Reads and verifies the complete response to the given fixture request.

@@ -400,9 +400,7 @@ type userAttach8Wait struct {
 // then ask Dana at the same time. She answers one. The other passes the relay's
 // time, and every wait still open ends with its session.
 func TestE2eUserAttach8Waits(t *testing.T) {
-	qualification := userParQualificationFor(t, "ATTACH-8", []string{"default"}, userPar12BeforeSessions)
-	// the line follows what the close finds, and is withheld by any of it
-	t.Cleanup(func() { qualification.report(t) })
+	qualification := newUserVariantRun(t, "ATTACH-8", "default")
 	closing := newCaseClose(t, "ATTACH-8", nil)
 	closing.leaveOut("the case gives each session its task once, asks every waiter for it again, and counts the App's commands", sidecartest.CaseCheckOnce)
 	closing.leaveOut("each session's own plan pays for its tasks, and the case reads that the managed plan was asked for nothing", sidecartest.CaseCheckMoney)
@@ -418,7 +416,6 @@ func TestE2eUserAttach8Waits(t *testing.T) {
 	}
 	extension := &directComputeExtension{world: userAttachAnswers, device: func(core *sidecar.SidecarSettings) { userAttachClock(core, clock) }}
 	withUserPar12Harnesses(t, "dana-attach-8", extension, userAttach8Harnesses, func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
-		qualification.at(t, desk.world, userPar12BeforeSessions)
 		plan := &userAttach8Plan{}
 		for _, running := range []*sidecar.Sidecar{desk.laptop, desk.sender.Sidecar()} {
 			// a release that keeps the managed plan closed has no way to call it at all
@@ -434,11 +431,16 @@ func TestE2eUserAttach8Waits(t *testing.T) {
 			defer closers[harness.binary]()
 			sessions[harness.binary].show(ctx, t, true)
 		}
+		// The phone hears no answer to the first task it sends one of the sessions, and sends it again. A lost store would
+		// withdraw every session instead (QD-2166).
+		tasked := userAttach8Harnesses[qualification.Seed%uint64(len(userAttach8Harnesses))].binary
+		disturbed := qualification.Disturb(t, desk.world, 0, 1, userLostPush(1, desk.inboxIds[tasked]))
 		userAttach8Forms(ctx, t, desk, sessions)
 		userAttach8Shows(t, desk, closing, "the finished tasks", "Done by grok.", "Done by agy.", "Done by copilot.")
 		userAttach8AppSends(ctx, t, desk, sessions["agy"])
 		userAttach8Shows(t, desk, closing, "the App's finished task", "The screen is open.")
 		userAttach8Ends(ctx, t, desk, closing, clock, sessions, closers)
+		disturbed()
 		if asked := plan.asked(); len(asked) != 0 {
 			t.Errorf("the managed plan was asked to %v", asked)
 		}
@@ -449,6 +451,7 @@ func TestE2eUserAttach8Waits(t *testing.T) {
 			closing.Plant(closing.currentCapture(), what, text)
 		}
 		closing.finish(ctx, t)
+		qualification.Complete()
 	})
 }
 

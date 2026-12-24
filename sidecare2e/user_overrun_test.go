@@ -610,6 +610,14 @@ func (self *userOvrDana) checkOwed(ctx context.Context, agents int) {
 func TestE2eUserOvr2Holds(t *testing.T) {
 	settings := userOvrClosedSettings()
 	settings.Tee, settings.Search = true, true
+	// On an odd seed the answer to the search's authorization is lost, on an even one that to a TEE call's preparation.
+	// Each is asked again, and what it holds and costs stays the same.
+	settings.Fault = func(stock *userVariantRun) sidecart3.T3ApiFault {
+		if stock.Seed%2 == 1 {
+			return userLostBrokerAnswer(1, "/v1/search/authorize")
+		}
+		return userLostBrokerAnswer(1+int(stock.Seed/2%2), "/v1/infer/prepare")
+	}
 	runUserOvr(t, "OVR-2", settings, func(ctx context.Context, world *userOvrWorld) {
 		t := world.t
 		dana := world.openDana(ctx, "dana-holds")

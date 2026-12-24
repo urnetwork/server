@@ -62,3 +62,6 @@ func (self *caseClose) plantRecoveryCode(words []string) {
 	self.settings.Privacy.UnshownKindReasons[kind] = "the person types it from paper, and the terminal does not echo it"
 	self.Plant(self.currentCapture(), kind, strings.Join(words, " "))
 }
+
+// userTeam1Ana is how the closes of the Team cases name Ana's first device, with test hooks and without.
+const userTeam1Ana = "Ana's laptop"

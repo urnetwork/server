@@ -372,8 +372,8 @@ type userPar12Desk struct {
 	app     *sdk.Sidecar
 	cli     *userGatewayCli
 	vaultId sidecar.Id
-	// Each harness's agent, by the harness's binary.
-	agentIds map[string]sidecar.Id
+	// Each harness's agent and the inbox its runs arrive in, by the harness's binary.
+	agentIds, inboxIds map[string]sidecar.Id
 }
 
 // The harness PAR-12 sends most of its runs to.
@@ -463,14 +463,14 @@ func openUserPar12Desk(ctx context.Context, t testing.TB, world *directComputeWo
 		t.Fatal(err)
 	}
 	awaitWorldRepoKeys(t, ctx, world.World, network, me.AgentsRepoId, me.InboxRepoId)
-	agentIds := map[string]sidecar.Id{}
+	agentIds, inboxIds := map[string]sidecar.Id{}, map[string]sidecar.Id{}
 	for _, harness := range harnesses {
 		registration, err := userBotAgentsClient(t, laptop).Register(ctx, &sidecar.AgentRegisterArgs{Name: harness.binary, Harness: harness.binary, Model: "recorded"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		awaitWorldRepoKeys(t, ctx, world.World, network, registration.InboxRepoId)
-		agentIds[harness.binary] = registration.Card.AgentId
+		agentIds[harness.binary], inboxIds[harness.binary] = registration.Card.AgentId, registration.InboxRepoId
 	}
 	methods := append(sidecar.DaemonComputeDisclosureMethods(nil), userFlRunMethods()...)
 	methods = append(methods, sidecar.HarnessInstructionsDaemonMethods(func(ctx context.Context, call *sidecar.DaemonCall) bool {
@@ -514,6 +514,6 @@ func openUserPar12Desk(ctx context.Context, t testing.TB, world *directComputeWo
 		t.Fatal(err)
 	}
 	return &userPar12Desk{world: world.World, host: host, device: laptop, laptop: laptop.Sidecar(), phone: &userPar12Runs{runs: app.HarnessRuns()},
-		sender: phone, app: app, vaultId: vaultId, agentIds: agentIds,
+		sender: phone, app: app, vaultId: vaultId, agentIds: agentIds, inboxIds: inboxIds,
 		cli: newUserModelPolicyCli(t, ctx, executable, laptop.Sidecar(), userFlRunMethods()...)}
 }
