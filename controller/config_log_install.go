@@ -163,7 +163,6 @@ func installApiLegalHolds(host *sidecar.ServiceHost, first sidecar.BlobCluster) 
 // at §11.13's create row for each object it creates and its delete row for each its retention deletes, by the table
 // the budget, built with evsservice's default settings, prices with.
 func NewHostedConfigLogSequencer(host *sidecar.ServiceHost, first sidecar.BlobCluster, settings *model.ConfigLogSettings) *model.ConfigLogSequencer {
-	settings.AclSpendCheck = sidecar.NewSpendCheck(nil)
 	settings.Clock = host.Clock
 	sequencer := model.NewConfigLogSequencer(first, settings, model.AdvanceNetworkAclHead)
 	sequencer.SetWriteBudget(host.Budget, nil)

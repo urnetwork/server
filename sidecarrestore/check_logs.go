@@ -9,7 +9,8 @@ package sidecarrestore
 // once before the first Team goes live.
 //
 // The replay is api's own: it opens no config head, so what the head alone shows (the policy, the settings) is not
-// judged here. A log whose first entries are gone starts at a base that is taken as found, and is counted apart.
+// judged here. A log whose first entries are gone starts at a base that is taken as found, so nothing shows whether that
+// base is true: it is named and does not pass. The network's own devices may still hold the entries.
 
 import (
 	"context"
@@ -70,10 +71,10 @@ type LogsCheck struct {
 	LogCount int
 	// Those whose account is gone, which are not replayed.
 	GoneCount int
-	// Those replayed to their end from their first entry, and from a later base.
+	// Those replayed to their end from their first entry.
 	WholeCount int
-	CutCount   int
-	// The rest, in key order.
+	// Those replayed to their end from a later base, and the rest, in key order.
+	Cut     []*LogCheck
 	Refused []*LogCheck
 	Held    []*LogCheck
 	Unread  []*LogCheck
@@ -81,12 +82,12 @@ type LogsCheck struct {
 
 // The logs of accounts that exist which this check doesn't vouch for.
 func (self *LogsCheck) OpenCount() int {
-	return len(self.Refused) + len(self.Held) + len(self.Unread)
+	return len(self.Cut) + len(self.Refused) + len(self.Held) + len(self.Unread)
 }
 
 // How many logs were looked at.
 func (self *LogsCheck) checkedCount() int {
-	return self.GoneCount + self.WholeCount + self.CutCount + self.OpenCount()
+	return self.GoneCount + self.WholeCount + self.OpenCount()
 }
 
 // Replays every hosted log of an account that exists, one after another. An error means that not every log was looked
@@ -128,7 +129,7 @@ func CheckLogs(ctx context.Context, deps *CheckLogsDeps) (*LogsCheck, error) {
 		case check.Err != nil:
 			checked.Unread = append(checked.Unread, check)
 		case 1 < check.From:
-			checked.CutCount += 1
+			checked.Cut = append(checked.Cut, check)
 		default:
 			checked.WholeCount += 1
 		}
