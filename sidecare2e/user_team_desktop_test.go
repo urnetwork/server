@@ -3,6 +3,7 @@
 package sidecare2e
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -116,6 +117,18 @@ func TestE2eUserTeam1DesktopJoins(t *testing.T) {
 		if role := observer.State().Member(sidecar.Id(accepted.MemberId)).GetRole(); role != bridge.MemberRole_MEMBER_ROLE_MEMBER {
 			t.Errorf("Dee joined as %s", role)
 		}
+		// she opened the link twice, and it let one device in
+		const letIn = "device the link let in"
+		closing.Effects().Did(letIn, joinedId.String())
+		closing.Effects().Read(letIn, func(context.Context) (devices []string, err error) {
+			state := observer.State()
+			for _, sidecarId := range state.SidecarIds() {
+				if string(state.SidecarRow(sidecarId).GetMemberId()) == string(sidecar.Id(accepted.MemberId).Bytes()) {
+					devices = append(devices, sidecarId.String())
+				}
+			}
+			return devices, nil
+		})
 		qualification.checkpoint(t, world)
 		closing.finish(ctx, t)
 		qualification.finish(t)
