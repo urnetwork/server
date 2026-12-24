@@ -457,6 +457,8 @@ type userWeb4Job struct {
 	worker string
 	conn   io.ReadWriteCloser
 	reader *bufio.Reader
+	// what the laptop's daemon, which carries the stream, said last
+	laptopLog func() string
 }
 
 // Gives the next job out through the laptop's forward, and answers with the worker that took it.
@@ -480,7 +482,9 @@ func (self *userWeb4Journey) dial(ctx context.Context, t testing.TB) *userWeb4Jo
 
 func (self *userWeb4Journey) give(t testing.TB, conn io.ReadWriteCloser) *userWeb4Job {
 	t.Helper()
-	job := &userWeb4Job{name: fmt.Sprintf("job %d", self.jobCount), conn: conn, reader: bufio.NewReader(conn)}
+	job := &userWeb4Job{
+		name: fmt.Sprintf("job %d", self.jobCount), conn: conn, reader: bufio.NewReader(conn), laptopLog: self.world.Laptop.recentLog,
+	}
 	self.jobCount += 1
 	self.closing.Effects().Did("job taken", job.name)
 	if _, err := io.WriteString(conn, job.name+"\n"); err != nil {
@@ -497,10 +501,10 @@ func (self *userWeb4Journey) give(t testing.TB, conn io.ReadWriteCloser) *userWe
 func (self *userWeb4Job) ping(t testing.TB) {
 	t.Helper()
 	if _, err := io.WriteString(self.conn, "ping\n"); err != nil {
-		t.Fatalf("%s's open stream to %s dropped: %v", self.name, self.worker, err)
+		t.Fatalf("%s's open stream to %s dropped: %v\n%s", self.name, self.worker, err, self.laptopLog())
 	}
 	if answer, err := self.reader.ReadString('\n'); err != nil || answer != "pong\n" {
-		t.Fatalf("%s's open stream to %s answered %q: %v", self.name, self.worker, answer, err)
+		t.Fatalf("%s's open stream to %s answered %q: %v\n%s", self.name, self.worker, answer, err, self.laptopLog())
 	}
 }
 
