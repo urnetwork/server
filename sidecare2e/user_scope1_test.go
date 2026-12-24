@@ -588,7 +588,7 @@ func (self *userScope1) removeFresh(ctx context.Context) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if offers, err := replace.Offers(ctx); err != nil || len(offers) != 0 {
+		if offers, err := sidecar.SettledConnectionRead(ctx, core, replace.Offers); err != nil || len(offers) != 0 {
 			t.Errorf("%s keeps %d of Cleo's connections to end: %v", name, len(offers), err)
 		}
 	}
@@ -701,7 +701,7 @@ func (self *userScope1) awaitLinked(ctx context.Context, core *sidecar.Sidecar, 
 	self.t.Helper()
 	self.services.awaitConnection(ctx, core, label, nil)
 	awaitPassiveVaultT3(self.t, ctx, "the calendar link "+label+" on another device", func(step context.Context) (bool, error) {
-		links, err := core.CalendarLinks(step)
+		links, err := sidecar.SettledConnectionRead(step, core, core.CalendarLinks)
 		if err != nil && churnLoadTransient(err) != "" {
 			return false, nil
 		}
