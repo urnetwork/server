@@ -315,6 +315,13 @@ func withDue6Desk(t *testing.T, settings *due6Settings, run func(testing.TB, con
 	})
 }
 
+// What a chaos run adds to a case: evs's answer to one of the first pushes of what the desk's runs write to the vault is
+// lost, where the case then reads the clock, the steers and the deliveries of each. The func it returns ends it.
+func (self *due6Desk) losePush(t testing.TB, stock *userVariantRun) (over func()) {
+	t.Helper()
+	return stock.Disturb(t, self.world, 0, 1, userLostPush(1+int(stock.Seed%3), self.vaultId))
+}
+
 // Serves the shipped Harness methods on a private socket and opens both of the
 // person's clients on it.
 func (self *due6Desk) startDaemon(ctx context.Context, t testing.TB, executable string) {
