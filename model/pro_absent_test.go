@@ -67,7 +67,10 @@ func TestProAbsent(t *testing.T) {
 			connect.AssertEqual(t, true, 0 < limits.Limit("directory_requests_pending"))
 		}
 		connect.AssertEqual(t, true, 0 < c.Team.PriceBaseUsd)
+		connect.AssertEqual(t, true, 0 < c.Team.PriceBaseYearUsd)
 		connect.AssertEqual(t, true, 0 < c.Team.PriceSeatUsd)
+		connect.AssertEqual(t, true, 0 < c.Team.PriceSeatYearUsd)
+		connect.AssertEqual(t, true, 0 < len(c.Team.SeatQuotas))
 		connect.AssertEqual(t, true, 0 < c.Team.IncludedSeats)
 		_, transferPriced := c.Team.OverageTransferTibUsd()
 		connect.AssertEqual(t, true, transferPriced)
@@ -151,7 +154,10 @@ func TestProAbsent(t *testing.T) {
 
 	// 8. Team sells nothing, and each overage is withheld rather than free.
 	connect.AssertEqual(t, 0.0, c.Team.PriceBaseUsd)
+	connect.AssertEqual(t, 0.0, c.Team.PriceBaseYearUsd)
 	connect.AssertEqual(t, 0.0, c.Team.PriceSeatUsd)
+	connect.AssertEqual(t, 0.0, c.Team.PriceSeatYearUsd)
+	connect.AssertEqual(t, 0, len(c.Team.SeatQuotas))
 	_, transferPriced := c.Team.OverageTransferTibUsd()
 	connect.AssertEqual(t, false, transferPriced)
 	_, storagePriced := c.Team.OverageStorageGibMonthUsd()

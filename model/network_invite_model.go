@@ -34,6 +34,9 @@ package model
 //	         person who accepted it is answered the same membership while it
 //	         lives, with another key for another token, AcceptKeyLimit keys an
 //	         invite; anyone else, and a person removed since, finds no invite
+//	wait     where every seat the team pays for is taken the person joins and
+//	         waits (team_seat_model.go): waiting_for_seat, and no key. The same
+//	         command run again gives one once they have a seat
 //	switch   POST /auth/network-switch {network_id} (network_invite_controller.go)
 //
 // A refusal never repeats the bearer or the invite's email. A device's join is
@@ -435,6 +438,9 @@ type AcceptNetworkMemberInviteResult struct {
 	// first device signs; the membership holds member until the config repo
 	// gives it
 	InvitedRole NetworkMemberRole `json:"invited_role,omitempty"`
+	// every paid seat is taken: the member has no access, and gets no key, until one is added or
+	// becomes free
+	WaitingForSeat bool `json:"waiting_for_seat,omitempty"`
 	// the key the person's own device enrolls with, which the first answer to an
 	// admin token alone holds
 	AuthKey string                          `json:"auth_key,omitempty"`
@@ -524,11 +530,14 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 			return
 		}
 		standing := lockNetworkJoinInTx(ctx, tx, invite.networkId, byJwt.UserId)
-		spent := invite.acceptUserId != nil
+		spent, waiting := invite.acceptUserId != nil, false
 		if spent {
-			// the same person's again, while the membership it gave stands
-			if !standing || *invite.acceptUserId != byJwt.UserId || invite.acceptMemberId == nil ||
-				!authKeyCreatorMemberLiveInTx(ctx, tx, invite.networkId, *invite.acceptMemberId, byJwt.UserId) {
+			// the same person's again, while the membership it gave stands or waits for its seat
+			live := false
+			if standing && *invite.acceptUserId == byJwt.UserId && invite.acceptMemberId != nil {
+				live, waiting = invitedMemberStateInTx(ctx, tx, invite.networkId, *invite.acceptMemberId, byJwt.UserId)
+			}
+			if !live && !waiting {
 				answer = refusal(networkInviteInvalidMessage)
 				return
 			}
@@ -545,15 +554,15 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 			return
 		}
 		if !spent {
-			memberId, joined := joinNetworkByInviteInTx(ctx, tx, inviteId, invite, byJwt.UserId, now)
+			memberId, waits, joined := joinNetworkByInviteInTx(ctx, tx, inviteId, invite, byJwt.UserId, now)
 			if !joined {
 				answer = refusal(networkInviteAlreadyMemberMessage)
 				return
 			}
-			invite.acceptMemberId = &memberId
+			invite.acceptMemberId, waiting = &memberId, waits
 		}
 		networkId, memberId := invite.networkId, *invite.acceptMemberId
-		answer = &AcceptNetworkMemberInviteResult{NetworkId: &networkId, MemberId: &memberId, InvitedRole: invite.role}
+		answer = &AcceptNetworkMemberInviteResult{NetworkId: &networkId, MemberId: &memberId, InvitedRole: invite.role, WaitingForSeat: waiting}
 		if adminCommand == nil {
 			return
 		}
@@ -565,6 +574,11 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 			replayed := &AcceptNetworkMemberInviteResult{}
 			server.Raise(json.Unmarshal(storedResult, replayed))
 			answer = replayed
+			return
+		}
+		if waiting {
+			// no key: a device would enroll in a team its person can't use yet
+			server.Raise(StoreAdminTokenUseAnswerInTx(ctx, tx, adminCommand, answer))
 			return
 		}
 		if self.settings.AcceptKeyLimit <= invite.acceptKeyCount {
@@ -617,19 +631,42 @@ func networkInviteForUpdateInTx(ctx context.Context, tx server.PgTx, inviteId se
 	return
 }
 
-// Makes the invited user a member and spends the invite, which keeps who
-// accepted it and no longer their email; false for a user who already holds a
-// membership of the team.
-func joinNetworkByInviteInTx(ctx context.Context, tx server.PgTx, inviteId server.Id, invite *networkInviteRow, userId server.Id, now time.Time) (memberId server.Id, joined bool) {
+// Whether the membership an invite gave its person stands, and whether it still
+// waits for a seat, read under a share lock as authKeyCreatorMemberLiveInTx's.
+func invitedMemberStateInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id, userId server.Id) (live bool, waiting bool) {
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT NOT pending, seat_wait_time IS NOT NULL
+			FROM network_member
+			WHERE network_id = $1 AND member_id = $2 AND user_id = $3
+			FOR SHARE
+		`,
+		networkId,
+		memberId,
+		userId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&live, &waiting))
+		}
+	})
+	return
+}
+
+// Makes the invited user a member, waiting where every paid seat is taken, and
+// spends the invite, which keeps who accepted it and no longer their email;
+// joined is false for a user who already holds a membership of the team.
+func joinNetworkByInviteInTx(ctx context.Context, tx server.PgTx, inviteId server.Id, invite *networkInviteRow, userId server.Id, now time.Time) (memberId server.Id, waiting bool, joined bool) {
 	email := invite.email
-	member, err := AddNetworkMemberInTx(ctx, tx, &AddNetworkMemberArgs{
+	member, waiting, err := addJoiningTeamMemberInTx(ctx, tx, &AddNetworkMemberArgs{
 		NetworkId: invite.networkId,
 		UserId:    userId,
 		Email:     &email,
 		Role:      NetworkMemberRoleMember,
-	})
+	}, invite.role, now)
 	if errors.Is(err, ErrNetworkMemberExists) {
-		return server.Id{}, false
+		return server.Id{}, false, false
 	}
 	server.Raise(err)
 	server.RaisePgResult(tx.Exec(
@@ -645,7 +682,10 @@ func joinNetworkByInviteInTx(ctx context.Context, tx server.PgTx, inviteId serve
 		now,
 	))
 	AddAdminEventInTx(ctx, tx, networkInviteAcceptEvent(ctx, invite.networkId, userId, AdminEventActionMemberAdd, AdminEventTargetMember, member.MemberId))
-	return member.MemberId, true
+	if waiting {
+		addTeamSeatWaitNoticeInTx(ctx, tx, invite.networkId, member.MemberId, email, now)
+	}
+	return member.MemberId, waiting, true
 }
 
 // An event of the team the user joins, which is not the network their

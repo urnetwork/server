@@ -484,7 +484,10 @@ func teamMeterValuesOfUsageInTx(ctx context.Context, tx server.PgTx, networkId s
 	if !ok {
 		return nil, false
 	}
-	meterValues = map[string]int64{TeamMeterSeats: seatCount}
+	meterValues = map[string]int64{}
+	if teamSeatsMeteredInTx(ctx, tx, networkId, day.AddDate(0, 0, 1)) {
+		meterValues[TeamMeterSeats] = seatCount
+	}
 	if _, priced := quantities[TeamMeterTransferOverage]; priced {
 		running := quantities[TeamMeterCreditRunning]
 		previousRunning := int64(0)

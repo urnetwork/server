@@ -21,10 +21,16 @@ The card's bank still needs the payment of {{.Amount}} for the
 subscription of {{.TeamNetwork}} confirmed. This is our last
 reminder: if the payment isn't confirmed, the Team's subscription will
 end.
+When it ends, the Team goes to Community, with less data a month and
+lower limits, and what it stores on URnetwork's servers is paid from its
+credits.
 {{else}}
 The card's bank needs the payment of {{.Amount}} for the subscription
 of {{.TeamNetwork}} confirmed before it can go through. Confirm the
 payment to keep the Team's subscription.
+If it ends, the Team goes to Community, with less data a month and
+lower limits, and what it stores on URnetwork's servers is paid from its
+credits.
 {{end}}{{if .HostedInvoiceUrl}}
 Confirm the payment: {{.HostedInvoiceUrl}}
 
@@ -71,11 +77,17 @@ We still couldn't collect {{.Amount}} for the renewal of
 {{.TeamNetwork}}. This is our last reminder: if the payment
 doesn't go through, the Team's subscription will end.{{if .NextAttemptDate}} The next
 automatic attempt is on {{.NextAttemptDate}}.{{end}}
+When it ends, the Team goes to Community, with less data a month and
+lower limits, and what it stores on URnetwork's servers is paid from its
+credits.
 {{else}}
 We tried to renew the subscription of {{.TeamNetwork}}, but
 the payment of {{.Amount}} didn't go through.{{if .NextAttemptDate}} We'll try again
 automatically on {{.NextAttemptDate}}.{{end}} To keep the Team's subscription,
 pay the invoice with another card, or update the Team's payment method.
+If it ends, the Team goes to Community, with less data a month and
+lower limits, and what it stores on URnetwork's servers is paid from its
+credits.
 {{end}}{{if .HostedInvoiceUrl}}
 Pay the invoice: {{.HostedInvoiceUrl}}
 

@@ -1,0 +1,18 @@
+{{define "headline"}}YOUR TEAM PLAN HAS ENDED{{end}}
+{{define "why"}}Sent to the owners and billing admins of {{.NetworkName}} on the day its
+Team plan ends.{{end}}
+{{define "content"}}
+The Team plan of {{.NetworkName}} ended on {{.EndDay}}. The Team is on
+Community now, with less data a month and Community's lower limits. Its
+people keep their access.
+{{if .StorageEndDay}}
+What the Team stores on URnetwork's servers can be read until
+{{.StorageEndDay}} and is then deleted. What is on your own devices stays.
+{{end}}{{if .StorageOnCredits}}
+What the Team stores on URnetwork's servers can still be read, and is now
+paid from its credits.
+{{end}}
+Buy the plan again in any URnetwork app, or here, and everything goes on
+as before:
+https://ur.io/app/account/team
+{{end}}

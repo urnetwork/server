@@ -370,6 +370,10 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /network/team-delete":          {path: "/network/team-delete", body: map[string]any{"network_id": self.networkId, "network_name": self.networkName, "member_id": server.NewId()}},
 		"GET /network/members":               {path: "/network/members"},
 		"POST /network/team-checkout":        {path: "/network/team-checkout", body: map[string]any{}},
+		// what bills the team and who waits for a seat; a change would charge its card
+		"GET /network/team-billing":      {path: "/network/team-billing"},
+		"POST /network/team-seats-quote": {path: "/network/team-seats-quote", body: map[string]any{"seats": 9}},
+		"POST /network/team-seats":       {path: "/network/team-seats", body: map[string]any{"seats": 9, "from_seats": 3, "from_next_seats": 3, "amount_now": 6000, "currency": "usd"}},
 		// AN-12's reads: the person's networks, a team's IdP, SCIM, domains and seats
 		"GET /account/networks":      {path: "/account/networks"},
 		"GET /network/team-settings": {path: "/network/team-settings"},

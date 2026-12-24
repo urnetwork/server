@@ -185,6 +185,49 @@ func requireAdminCommandTeamScope(clientSession *session.ClientSession) error {
 // them, runs nothing and answers this.
 const adminTokenUseUnansweredMessage = "The admin token's command has not answered. Run the command again."
 
+// Runs run once for the session's admin token, whatever it calls outside Postgres: what a Team route
+// that pays does (controller/team_checkout_controller.go, team_stripe_seats.go). The use is claimed
+// before run and its answer, a refusal in it too, stored after, so the same token never runs it
+// again: a replay answers the first use's answer, or 409 where that has none, as when it runs still
+// or ended in between. The person then runs a new command, which finds what the first one did. A
+// session with no admin token runs run as it is.
+func RunAdminCommandOnce[Answer any](clientSession *session.ClientSession, now time.Time, run func() (*Answer, error)) (*Answer, error) {
+	adminCommand := clientSession.AdminCommand
+	if adminCommand == nil {
+		return run()
+	}
+	if err := requireAdminCommandTeamScope(clientSession); err != nil {
+		return nil, err
+	}
+	ctx := clientSession.Ctx
+	var replayed *Answer
+	replay, unanswered := false, false
+	server.Tx(ctx, func(tx server.PgTx) {
+		replayed, replay, unanswered = new(Answer), false, false
+		var err error
+		replay, err = ReplayAdminTokenUseInTx(ctx, tx, adminCommand, now, replayed)
+		if errors.Is(err, ErrAdminTokenUseNoResult) {
+			unanswered = true
+			return
+		}
+		server.Raise(err)
+	}, server.TxReadCommitted)
+	switch {
+	case unanswered:
+		return nil, fmt.Errorf("%d %s", http.StatusConflict, adminTokenUseUnansweredMessage)
+	case replay:
+		return replayed, nil
+	}
+	answer, err := run()
+	if err != nil {
+		return nil, err
+	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.Raise(StoreAdminTokenUseAnswerInTx(ctx, tx, adminCommand, answer))
+	}, server.TxReadCommitted)
+	return answer, nil
+}
+
 // Deletes the rows used before minUseTime: what the hourly sweep runs with now
 // less Retention. A no-op without MG1.
 func RemoveOldAdminTokenUses(ctx context.Context, minUseTime time.Time) (removedCount int64) {

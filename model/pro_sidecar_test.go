@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -166,6 +167,11 @@ func TestProSidecarTiersMatchDesign(t *testing.T) {
 			{tier: NetworkTierTeam, value: l.team},
 		} {
 			limits := &c.TierFor(tierValue.tier).Sidecar
+			if tierValue.tier == NetworkTierTeam {
+				// team's own values are those of a Team sold before the seats were; with seats, what each
+				// seat adds is Pro's (TestTeamTierPoolsBySeats)
+				limits = &c.TeamTierFor(TeamSeatsFixed).Sidecar
+			}
 			if value := limits.Limit(l.limitKey); value != tierValue.value {
 				t.Errorf("%s %s reads %d, and §20.4 says %d", tierValue.tier, l.limitKey, value, tierValue.value)
 			}
@@ -198,9 +204,13 @@ func TestProSidecarTiersMatchDesign(t *testing.T) {
 		connect.AssertEqual(t, 1*Mib, c.TierFor(tier).Sidecar.Limit("evs_unpaid_read_rate"))
 	}
 
-	connect.AssertEqual(t, 100.0, c.Team.PriceBaseUsd)
-	connect.AssertEqual(t, 20.0, c.Team.PriceSeatUsd)
-	connect.AssertEqual(t, int64(5), c.Team.IncludedSeats)
+	// owner decision 911
+	connect.AssertEqual(t, 10.0, c.Team.PriceBaseUsd)
+	connect.AssertEqual(t, 80.0, c.Team.PriceBaseYearUsd)
+	connect.AssertEqual(t, 10.0, c.Team.PriceSeatUsd)
+	connect.AssertEqual(t, 80.0, c.Team.PriceSeatYearUsd)
+	connect.AssertEqual(t, int64(3), c.Team.IncludedSeats)
+	connect.AssertEqual(t, []string{"data", "smtp_connections_per_day", "dns_entries", "tls_endpoints"}, c.Team.SeatQuotas)
 	connect.AssertEqual(t, 2*Tib, c.Team.StorageOverageMax)
 	connect.AssertEqual(t, 10*Tib, c.Team.CreditLine)
 	transferTibUsd, transferPriced := c.Team.OverageTransferTibUsd()
@@ -209,6 +219,45 @@ func TestProSidecarTiersMatchDesign(t *testing.T) {
 	// owner decision 122: unset until priced, so withheld and never $0
 	_, storagePriced := c.Team.OverageStorageGibMonthUsd()
 	connect.AssertEqual(t, false, storagePriced)
+}
+
+// Owner decision 930: each paid seat adds Pro's own value to the pool of the keys pro.yml names,
+// the monthly data among them; every other key is team's own whatever the seats; and a Team sold
+// before the seats were keeps team's values and Pro's data once.
+func TestTeamTierPoolsBySeats(t *testing.T) {
+	skipWithoutProYml(t)
+	c := Pro()
+	pro := c.TierFor(NetworkTierPro)
+	fixed := c.TeamTierFor(TeamSeatsFixed)
+	connect.AssertEqual(t, pro.Data, fixed.Data)
+	for _, seatCount := range []int64{3, 4, 40, 1000} {
+		team := c.TeamTierFor(seatCount)
+		connect.AssertEqual(t, pro.Data*ByteCount(seatCount), team.Data)
+		for i := range proSidecarLimitRows {
+			key := proSidecarLimitRows[i].key
+			want := fixed.Sidecar.Limit(key)
+			if c.Team.SeatQuota(key) {
+				if want = pro.Sidecar.Limit(key); want != proSidecarLimitNone {
+					want *= seatCount
+				}
+			}
+			if value := team.Sidecar.Limit(key); value != want {
+				t.Errorf("%d seats: %s reads %d, want %d", seatCount, key, value, want)
+			}
+		}
+	}
+	// the first price's seats are what a plan reads with no team at hand
+	connect.AssertEqual(t, c.TeamTierFor(3).Sidecar.Limits(), c.TierFor(NetworkTierTeam).Sidecar.Limits())
+	// no seat paid for adds nothing
+	connect.AssertEqual(t, int64(0), c.TeamTierFor(0).Sidecar.Limit("dns_entries"))
+
+	// a name no seat adds to is dropped, never sold
+	for _, name := range []string{"storage_overage_max", "acl_groups", "smtp_burst_window", "directory_requests_pending", "seats"} {
+		parsed := parseProSidecarYml("team: {seat_quotas: [data, " + name + ", dns_entries, data]}")
+		connect.AssertEqual(t, []string{"data", "dns_entries"}, parsed.Team.SeatQuotas)
+	}
+	connect.AssertEqual(t, int64(math.MaxInt64), pooledSeatLimit(math.MaxInt64/2, 3))
+	connect.AssertEqual(t, int64(proSidecarLimitNone), pooledSeatLimit(proSidecarLimitNone, 3))
 }
 
 // A key in pro.yml that no row names would silently read zero, and a row with no value in
@@ -530,8 +579,8 @@ evs_unpaid_read_rate: 1mib
 free: {concurrent_clients: 2, data: 30gib, data_period: 24h, sidecar: {sidecar_clients: 20}}
 pro: {concurrent_clients: 1000, data: 10tib, data_period: 720h, sidecar: {sidecar_clients: 200}}
 team:
-  price_usd: {base: 100, seat: 20}
-  included_seats: 5
+  price_usd: {seats: 10, seats_year: 80, seat: 11, seat_year: 81}
+  included_seats: 3
   storage_overage_max: 2tib
   credit_line: 10tib
   overage_usd: {transfer_tib: 3, storage_gib_month: ~}
@@ -548,9 +597,11 @@ sidecar_abuse: {evs_closure_bytes_floor: 4mib}
 	connect.AssertEqual(t, int64(20), c.TierFor(NetworkTierFree).Sidecar.Limit("sidecar_clients"))
 	connect.AssertEqual(t, int64(200), c.TierFor(NetworkTierPro).Sidecar.Limit("sidecar_clients"))
 	connect.AssertEqual(t, int64(2000), c.TierFor(NetworkTierTeam).Sidecar.Limit("sidecar_clients"))
-	connect.AssertEqual(t, 100.0, c.Team.PriceBaseUsd)
-	connect.AssertEqual(t, 20.0, c.Team.PriceSeatUsd)
-	connect.AssertEqual(t, int64(5), c.Team.IncludedSeats)
+	connect.AssertEqual(t, 10.0, c.Team.PriceBaseUsd)
+	connect.AssertEqual(t, 80.0, c.Team.PriceBaseYearUsd)
+	connect.AssertEqual(t, 11.0, c.Team.PriceSeatUsd)
+	connect.AssertEqual(t, 81.0, c.Team.PriceSeatYearUsd)
+	connect.AssertEqual(t, int64(3), c.Team.IncludedSeats)
 	connect.AssertEqual(t, 2*Tib, c.Team.StorageOverageMax)
 	connect.AssertEqual(t, 10*Tib, c.Team.CreditLine)
 	connect.AssertEqual(t, 4*Mib, c.SidecarAbuse.Limit("evs_closure_bytes_floor"))
@@ -872,9 +923,14 @@ func TestProTeamOverageWithheldWithoutAPrice(t *testing.T) {
 func TestProTeamAmountsReadZeroWhenUnusable(t *testing.T) {
 	for _, yamlValue := range []string{"abc", "none", "~", "-5", "[1]", "{a: 1}", "1.5"} {
 		c := parseProSidecarYml(fmt.Sprintf(
-			"team: {included_seats: %s, storage_overage_max: %s, credit_line: %s}",
-			yamlValue, yamlValue, yamlValue,
+			"team: {included_seats: %s, storage_overage_max: %s, credit_line: %s, seat_quotas: %s, price_usd: {seats_year: %s, seat_year: %s}}",
+			yamlValue, yamlValue, yamlValue, yamlValue, yamlValue, yamlValue,
 		))
+		connect.AssertEqual(t, 0, len(c.Team.SeatQuotas))
+		if yamlValue != "1.5" {
+			connect.AssertEqual(t, 0.0, c.Team.PriceBaseYearUsd)
+			connect.AssertEqual(t, 0.0, c.Team.PriceSeatYearUsd)
+		}
 		connect.AssertEqual(t, int64(0), c.Team.IncludedSeats)
 		connect.AssertEqual(t, ByteCount(0), c.Team.StorageOverageMax)
 		connect.AssertEqual(t, ByteCount(0), c.Team.CreditLine)
