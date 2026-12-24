@@ -475,6 +475,7 @@ func TestE2eUserHimp7Report(t *testing.T) {
 		if pulls := world.host.opened(); len(pulls) != 1 {
 			t.Errorf("the eval suite opened %d pull requests", len(pulls))
 		}
+		closing.settings.Privacy.UnshownKindReasons["module"] = "a report names its tasks and the files of its rule, and no task's module"
 		// the install, and the drafting model on and off again
 		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, 3), map[string]string{"source": tmplChecksCanary, "rule": himp7Rule, "idle draft": himp7Idle, "helping draft": himp7Helps,
 			"module": "src/module-1", "verdict": "costs more for nothing"})
