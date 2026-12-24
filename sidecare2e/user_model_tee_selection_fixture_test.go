@@ -28,7 +28,7 @@ import (
 // The native settings gate stays on across a missing adapter, unavailable
 // evidence, recovery, and authoritative policy withdrawal. Only the recovered
 // scripted selection generates and files a signed call.
-func TestE2eUserModel4ScriptedTeeSelection(t *testing.T) {
+func TestE2eModel4ScriptedTeeSelection(t *testing.T) {
 	runUserModel4SelectionFixture(t, func(t testing.TB, ctx context.Context, fixture *userModel4SelectionFixture) {
 		fixture.requireCliRefusal(t, ctx, userPolicyTee, sidecar.InferErrorModelRefused, "no tee path")
 		fixture.requireNoSpend(t, ctx)

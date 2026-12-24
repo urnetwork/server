@@ -41,7 +41,7 @@ const (
 
 // Exercises the shipped private bridge, EVS and disclosure components with the
 // hosted listener publisher and live handler supplied by this fixture.
-func TestE2eUserNet6HostedSignedRecovery(t *testing.T) {
+func TestE2eNet6HostedSignedRecovery(t *testing.T) {
 	requireUserSdkFixture(t)
 	if variant := os.Getenv("SIDECAR_E2E_VARIANT"); variant != "" && variant != "hosted" {
 		t.Fatalf("unsupported NET-6 hosted companion variant %q", variant)

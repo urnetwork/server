@@ -145,6 +145,13 @@ def bot_site(host, part):
     return {"UR_FL10_SITE": folder / "site"}
 
 
+def sign_in_page(host, part):
+    auth, = (entry for entry in json.loads(HOST_TABLE.read_text(encoding="utf-8"))["hosts"] if entry.get("service") == "auth")
+    folder = host.stage(part, "web1-browser", host.checkout("mmm"), host.checkout("sdk"), host.site_packages(),
+                        WEB1_ISSUER=f"https://{auth['host']}:{auth['tcp']}")
+    return {"UR_WEB1_CHROMIUM_STAGE": folder / "site"}
+
+
 def frontend(host, part):
     folder = host.stage(part, "frontend", *(host.checkout(name) for name in ("mmm", "sdk", "sidecar", "localizations")),
                         host.site_packages())
@@ -232,6 +239,7 @@ PARTS = {
     "site1": (journey_site, "node", ("UR_SITE1_SITE",)),
     "site7": (measured_site, "node", ("UR_SITE7_SITE",)),
     "fl10": (bot_site, "node", ("UR_FL10_SITE",)),
+    "web1": (sign_in_page, "node", ("UR_WEB1_CHROMIUM_STAGE",)),
     "frontend": (frontend, "node", ("UR_SITE1_FRONTEND_ROOT",)),
 }
 GIVEN = {variable for _, _, variables in PARTS.values() for variable in variables}

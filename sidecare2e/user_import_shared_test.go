@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // IMP-3 whole: an import Dana got herself, over the product's rooms, shared from her desktop and got by Sam from its page.
-// What a receiver's reader refuses is TestE2eUserImp3Reference's, and the page's every line TestE2eUserImp3Share's.
+// What a receiver's reader refuses is TestE2eImp3Reference's, and the page's every line TestE2eImp3Share's.
 package sidecare2e
 
 import (
