@@ -19,6 +19,12 @@ import (
 //	           logical stored bytes: network_quota_state's count (§20.7), evs's nightly count moved by its usage
 //	           batches' deltas, the search index's objects among them, from which a deletion a preservation hold
 //	           stops has left at its move to held (owner decision 184)
+//	carried    a suspended network's storage is charged for the StorageRetentionTime, 30 days, that its reserve set aside.
+//	           Past them a store that cannot be brought home stays (network_storage_suspension.go; owner decision 1203),
+//	           and we carry it: the sample leaves the network out, so its hours make no debt that a later top-up would
+//	           have to pay first. It is charged again out of suspension, and once the move home is on
+//	           (NetworkLogLocalSettings.MoveHome), when the days to its deletion and their warnings, which run over this
+//	           sample, begin
 //	suspended  a network whose hosted storage is on credits, holds bytes, and whose compute account is suspended
 //	           (§9.9) has its hosted store read-only: GetQuotaOverLimit names it in the storage map whatever
 //	           enforce_sidecar_limits says, since an unpaid balance is no plan limit that ships dark, so evs refuses
@@ -80,7 +86,8 @@ type NetworkStorageChargeSample struct {
 
 // Up to limit networks whose hosted storage is on credits and holds bytes, in network order after after (nil: from
 // the first), each with its stored count: sidecar/work's compute_storage's sample (§48.11). One statement a page, on
-// network_quota_state's primary key.
+// network_quota_state's primary key. A network suspended for longer than its reserve pays is left out (the file header's
+// carried row).
 func NetworkStorageChargeSampleNetworks(ctx context.Context, after *server.Id, limit int) (samples []*NetworkStorageChargeSample, returnErr error) {
 	if !networkStorageChargeLinked() {
 		return nil, ErrNetworkStorageChargeUnavailable
@@ -90,18 +97,28 @@ func NetworkStorageChargeSampleNetworks(ctx context.Context, after *server.Id, l
 	}
 	samples = []*NetworkStorageChargeSample{}
 	server.Db(ctx, func(conn server.PgConn) {
-		args := []any{limit, server.NowUtc()}
+		now := server.NowUtc()
+		args := []any{limit, now}
 		cursor := ``
 		if after != nil {
 			args = append(args, *after)
-			cursor = ` AND state.network_id > $3`
+			cursor = fmt.Sprintf(` AND state.network_id > $%d`, len(args))
+		}
+		carried := ``
+		if !GetNetworkLogLocalSettings().MoveHome {
+			args = append(args, int16(sidecarmodel.ComputeAccountStateSuspended), now.Add(-sidecarmodel.DefaultComputeLedgerSettings().StorageRetentionTime))
+			carried = fmt.Sprintf(` AND NOT EXISTS (
+				SELECT 1
+				FROM compute_account account
+				WHERE account.network_id = state.network_id AND account.state = $%d AND account.state_time <= $%d
+			)`, len(args)-1, len(args))
 		}
 		result, err := conn.Query(
 			ctx,
 			`
 				SELECT state.network_id, state.stored_byte_count
 				FROM network_quota_state state
-				WHERE state.stored_byte_count > 0 AND `+networkStorageOnCreditsSql(2)+cursor+`
+				WHERE state.stored_byte_count > 0 AND `+networkStorageOnCreditsSql(2)+cursor+carried+`
 				ORDER BY state.network_id
 				LIMIT $1
 			`,
