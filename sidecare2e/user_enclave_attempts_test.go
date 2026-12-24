@@ -9,6 +9,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -144,6 +145,16 @@ func withUserEnc7Desk(t *testing.T, run func(ctx context.Context, t testing.TB, 
 		for _, finding := range sam.remote.serviceLog.Scan() {
 			t.Errorf("the broker's log holds %s", finding.Needle)
 		}
+		// the card's runs are agents of the program's, which the desk opened none of
+		lines := []string{}
+		for _, event := range sam.feed.shown() {
+			line, err := json.Marshal(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines = append(lines, string(line))
+		}
+		closing.Screens().Showed("enclave", "build1's app", strings.Join(lines, "\n"))
 	})
 }
 

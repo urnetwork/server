@@ -7,7 +7,6 @@ package sidecare2e
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -62,8 +61,8 @@ func showUserHumanDialog(closing *caseClose, shown *sdk.SidecarHumanInputSnapsho
 		field := shown.Fields.Get(index)
 		fields = append(fields, field.Kind+" "+field.Label)
 	}
-	encoded, _ := json.Marshal(shown)
-	closing.Screens().Showed("phone", "a private dialog", string(encoded)+"\n"+strings.Join(fields, "\n"))
+	closing.Screens().Showed("phone", "a private dialog", strings.Join(append(fields,
+		shown.AgentName, shown.Task, shown.Tool, shown.Call, shown.Destination, shown.Warning, shown.Provider, shown.Label, shown.Egress), "\n"))
 }
 
 // Holds the case's close to end: the phone has closed, and the laptop reads the log.
@@ -95,6 +94,8 @@ func (self *userHumanRoom) endCase(ctx context.Context, t testing.TB) {
 		self.closing.settings.Privacy.UnshownKindReasons[kind] = userHumanUnshown
 		self.closing.Plant(capture, kind, self.values[kind])
 	}
+	// each dialog names the enclave the value goes to
+	self.closing.Screens().Says("phone", "a private dialog", userHumanRoomName)
 	self.finishClose(ctx, t, self.closing, self.room)
 }
 

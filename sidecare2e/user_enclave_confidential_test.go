@@ -1228,6 +1228,7 @@ func (self *userEnc6Rules) admissions(ctx context.Context, samId sidecar.Id, sam
 
 	readOnly := self.admission.Device("sam's read-only tablet", samId)
 	self.admission.AdmitDevice(owner, readOnly, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_READ_ONLY))
+	self.statements = append(self.statements, "sidecar_admit by "+owner.Name)
 	self.devices = append(self.devices, readOnly)
 	for _, signed := range []struct {
 		name   string
