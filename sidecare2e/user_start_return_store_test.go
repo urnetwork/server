@@ -31,7 +31,7 @@ type userStart6Store struct {
 	on     *userStart6Laptop
 	// what the store held at the last mark
 	markedPosition uint64
-	markedRefs     []string
+	markedRefs     userStart6Refs
 }
 
 // Opens the world of a Community account on release: a NAS that holds the network, a phone, and a laptop with a clone.
@@ -67,20 +67,15 @@ func userStart6StoreSettings() *userVariantSettings {
 	return settings
 }
 
-// What the store holds as the phone sees it: where the log stands, and the notes' refs with their versions.
-func (self *userStart6Store) holds(ctx context.Context, t testing.TB) (uint64, []string) {
+// What the store holds as the phone sees it: where the log stands, and how far each ref of the notes has come.
+func (self *userStart6Store) holds(ctx context.Context, t testing.TB) (uint64, userStart6Refs) {
 	t.Helper()
-	var listing *sidecar.EvsRefsListing
+	var refs userStart6Refs
 	awaitPassiveVaultWithinT3(t, ctx, userHome5RedialLimit, "the phone to reach the store", func(ctx context.Context) (bool, error) {
-		listed, err := self.repo.ListRefs(ctx, nil)
-		listing = listed
+		listed, err := userStart6RefsOf(ctx, self.repo)
+		refs = listed
 		return err == nil, nil
 	})
-	refs := []string{}
-	for _, ref := range listing.Refs {
-		refs = append(refs, fmt.Sprintf("%x at %d", ref.GetRefId(), ref.GetVersion()))
-	}
-	slices.Sort(refs)
 	if err := self.config.CatchUp(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -93,13 +88,14 @@ func (self *userStart6Store) mark(ctx context.Context, t testing.TB) {
 	self.markedPosition, self.markedRefs = self.holds(ctx, t)
 }
 
-// Holds that the laptop has pushed nothing and signed nothing in the log since the mark. Another device may write to the
-// log meanwhile, as the phone does when its app makes Cleo's vault.
+// Holds that the laptop has pushed nothing and signed nothing in the log since the mark. Another device may write
+// meanwhile, as the phone does when its app makes Cleo's vault, and as whichever indexes the notes does.
 func (self *userStart6Store) quiet(ctx context.Context, t testing.TB, when string) {
 	t.Helper()
 	position, refs := self.holds(ctx, t)
-	if !slices.Equal(refs, self.markedRefs) {
-		t.Errorf("%s the store holds the refs %s, and held %s", when, refs, self.markedRefs)
+	draftRef := string(sidecar.EvsOwnedRefName(self.on.Binding.SidecarId, "draft"))
+	if pushes, err := userStart6PushesBy(ctx, self.repo, self.on.Binding.SidecarId, refs, self.markedRefs, draftRef); err != nil || len(pushes) != 0 {
+		t.Errorf("%s the store holds what the laptop pushed since: %q, %v\nthe laptop's log:\n%s", when, pushes, err, updService(self.on.userOffComputer, "", "log"))
 	}
 	entries := self.config.BridgeEntries(self.markedPosition+1, position)
 	if uint64(len(entries)) != position-self.markedPosition {
