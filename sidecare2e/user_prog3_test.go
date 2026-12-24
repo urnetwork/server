@@ -582,6 +582,8 @@ func (self *prog3Migration) waits(ctx context.Context, t testing.TB) {
 		{text: "The rest goes on."},
 	}
 	scriptDueCapacityTurns(t, world.model, prog3MigrationName+"-on", prog1Resumed, resumed)
+	// the approved write loses the answer of its first push: the agent finds its own commit, and does not write twice
+	disturbed := world.run.Disturb(t, world.World, 0, 1, userLostPush(1, world.repoId))
 	s12SdkResult(ctx, t, "approve the checklist on the phone", func(callback sdk.SidecarResultCallback) {
 		approvals.Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
 	})
@@ -592,6 +594,7 @@ func (self *prog3Migration) waits(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	world.play(ctx, t, "the approved migration's", resumed)
+	disturbed()
 	world.play(ctx, t, "the checker's", checker)
 	data, signed, err := userProgramRead(ctx, world.laptopCore().EvsClient().Repo(world.repoId), prog3ChecklistPath)
 	if err != nil || signed == nil || signed.Version != world.baseline+1 || string(data) != prog3ChecklistAfter {
