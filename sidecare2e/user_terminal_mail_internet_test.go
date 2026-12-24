@@ -7,9 +7,9 @@ package sidecare2e
 // answer out through smtpedge to that server, a sender blocked and an address removed. No real mail server, address or
 // DNS takes part.
 //
-// ur is built with testdata/terminalmail laid over its prover, so the proof itself is not covered: the prover is
-// sidecartest's FakeSmtpProver and the edge checks with FakeSmtpProofVerifier, since the real key sets come from a
-// production setup that has not run. A new receiver's key is trusted at once here, not after ten minutes, and the account
+// ur is built with testdata/terminalmail laid over its prover. In the first two tests the proof itself is not covered: the
+// prover is sidecartest's FakeSmtpProver and the edge checks with FakeSmtpProofVerifier, since the real key sets come
+// from a production setup that has not run. The third proves for real under a throwaway key set. A new receiver's key is trusted at once here, not after ten minutes, and the account
 // and its mail are aged in the test's own database, not by waiting 7 days and 24 hours.
 
 import (
@@ -39,10 +39,22 @@ func TestE2eUserTerminalMailWithTheInternetOnPro(t *testing.T) {
 	testE2eUserTerminalMailWithTheInternet(t, &userTerminalSettings{pro: true, internet: true})
 }
 
+// The same with nothing standing in for the proof: ur proves the answer with smtpproof's prover on the production
+// circuits, and smtpedge checks every part with its verifier, both under a throwaway key set (mail_real_proof_test.go).
+func TestE2eUserTerminalMailUnderRealProofs(t *testing.T) {
+	directory, id := e2eThrowawayKeys(t)
+	testE2eUserTerminalMailWithTheInternet(t, &userTerminalSettings{internet: true, proofKeys: directory, proofKeySet: id})
+}
+
 func testE2eUserTerminalMailWithTheInternet(t *testing.T, settings *userTerminalSettings) {
 	binary, password := requireUserTerminal(t)
+	timeout := 10 * time.Minute
+	if settings.proofKeys != "" {
+		// ur checks the key set's shapes, times a unit and proves the answer, minutes each on a busy computer
+		timeout = 60 * time.Minute
+	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), timeout)
 		defer cancel()
 		terminal := newUserTerminal(t, ctx, binary, password, settings)
 		shop := terminal.world.dnssec.sender

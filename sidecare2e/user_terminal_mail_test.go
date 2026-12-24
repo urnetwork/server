@@ -36,6 +36,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -49,6 +50,10 @@ type userTerminalSettings struct {
 	pro bool
 	// The account is as old as mail to the internet asks and has paid once, and ur is built with testdata/terminalmail.
 	internet bool
+	// A throwaway key set's directory and id: ur proves with smtpproof's own prover under it, and smtpedge checks with
+	// its verifier (mail_real_proof_test.go). Empty leaves both to the stand-ins.
+	proofKeys   string
+	proofKeySet []byte
 }
 
 // One person's computer with nothing but `ur`.
@@ -187,6 +192,16 @@ func newUserTerminal(t testing.TB, ctx context.Context, binary string, password 
 	settings.T3.Sidecar.ServiceOriginFormat = "https://%s." + settings.T3.Domain
 	// the host table's user root stands right under example.
 	settings.Dnssec.ParentZones = []string{".", "example."}
+	if terminalSettings.proofKeys != "" {
+		settings.SmtpFixtureVerifier = func(context.Context) sidecar.SmtpProofVerifier {
+			verifier, err := e2eProofVerifier(terminalSettings.proofKeys, terminalSettings.proofKeySet)
+			if err != nil {
+				t.Errorf("the edge's verifier: %v", err)
+				return sidecartest.NewFakeSmtpProofVerifier(nil)
+			}
+			return verifier
+		}
+	}
 	world := NewWorld(t, settings)
 	t.Cleanup(world.Close)
 
@@ -202,6 +217,9 @@ func newUserTerminal(t testing.TB, ctx context.Context, binary string, password 
 			t.Fatal(err)
 		}
 		environment = userTerminalDns(t, world)
+		if terminalSettings.proofKeys != "" {
+			environment = append(environment, e2eThrowawayKeysEnv+"="+terminalSettings.proofKeys)
+		}
 	}
 	want := model.NetworkTierFree
 	if terminalSettings.pro {
