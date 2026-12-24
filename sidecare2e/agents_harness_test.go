@@ -15,25 +15,30 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 )
 
-// The member's vault, made from their first device. Their phone, once open, makes one by itself (RecordApprovals.AskVault),
-// and of two the earlier stands (DESIGN 11.12): the later goes before anything is written there, as a losing vault of the
-// product's own does (RecordVault.Ensure), and the one that stands is the answer.
+// The member's vault, made from the first device of their network.
 func createWorldMemberVault(ctx context.Context, network *WorldNetwork) (sidecar.Id, error) {
 	owner := network.Owner()
-	core := owner.Sidecar()
+	return createDeviceMemberVault(ctx, owner.Sidecar(), owner.MemberId)
+}
+
+// A member's vault, made from core's device, which may be the app of their phone. The app they decide requests in makes
+// one by itself (RecordApprovals.AskVault), and of two the earlier stands (DESIGN 11.12): the later goes before anything
+// is written there, as a losing vault of the product's own does (RecordVault.Ensure), and the one that stands is the
+// answer. A device that did not make it waits for its key before it writes there.
+func createDeviceMemberVault(ctx context.Context, core *sidecar.Sidecar, memberId sidecar.Id) (sidecar.Id, error) {
 	repo, err := core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
-		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &owner.MemberId, Confirmed: true,
+		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true,
 	})
 	if err != nil {
 		return sidecar.Id{}, err
 	}
-	follower := owner.Follower()
+	follower := core.ConfigFollower()
 	if follower == nil {
 		// nothing else of theirs runs beside a device that follows nothing yet
 		return repo.RepoId(), nil
 	}
 	// the state that shows this vault shows every vault filed before it
-	vaultId, ok := sidecar.NewRecordAuthView(follower.Client().State()).Vault(owner.MemberId)
+	vaultId, ok := sidecar.NewRecordAuthView(follower.Client().State()).Vault(memberId)
 	if !ok || vaultId == repo.RepoId() {
 		return repo.RepoId(), nil
 	}

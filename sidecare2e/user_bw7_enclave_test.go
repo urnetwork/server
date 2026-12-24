@@ -203,13 +203,11 @@ func openBw7StudioHome(ctx context.Context, t testing.TB, world *userEncWorld, s
 	home.Handset = home.openApp(ctx, t, "phone", sdk.SidecarHostClassIos, false)
 	home.Phone = home.Handset.userSdkPhone
 	userFindAdmitPhone(ctx, t, cleo.laptop, home.Handset.app)
-	vault, err := cleo.laptop.Sidecar().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
-		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &cleo.member.MemberId, Confirmed: true,
-	})
+	vaultId, err := createDeviceMemberVault(ctx, cleo.laptop.Sidecar(), cleo.member.MemberId)
 	if err != nil {
 		t.Fatalf("create Cleo's vault: %v", err)
 	}
-	if _, err := worldKeysAwaitGeneration(ctx, cleo.laptop, vault.RepoId(), 1, defaultWorldKeysSettings()); err != nil {
+	if _, err := worldKeysAwaitGeneration(ctx, cleo.laptop, vaultId, 1, defaultWorldKeysSettings()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := home.Handset.app.Core().ConfigFollower().Client().WaitFor(ctx, cleo.laptop.Follower().Client().Pin().GetVersion()); err != nil {
