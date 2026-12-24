@@ -837,7 +837,7 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 			t.Logf("the log goes on at %d with an entry of kind %d, type %#x", entry.Pin.GetVersion(), entry.Kind, entry.Signed.GetType())
 		})
 		defer unlisten()
-		over := run.Disturb(t, world, 0, 1, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/reseed", Status: run.faultStatus(),
+		over := run.Disturb(t, world, 0, 1, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/reseed", Status: run.faultStatus(1),
 			Count: 1, Match: userAskedBy(laptop.Sidecar().Identity().ClientId)})
 		if run.Chaos {
 			// the command says that it failed, and he gives it again

@@ -217,7 +217,7 @@ func TestE2eUserLife7HostedRetiredPhones(t *testing.T) {
 		if count := userLifeRetirementVendorCount(survivor, capped.version, before); count != 0 {
 			t.Fatal("the capped wake reached the FCM vendor")
 		}
-		over := run.Disturb(t, world, 0, 1, sidecart3.T3ApiFault{Service: WorldBlockEvs, Status: run.faultStatus(), Count: 1, Match: userAskedBy(sidecar.Id(survivor.clientId))})
+		over := run.Disturb(t, world, 0, 1, sidecart3.T3ApiFault{Service: WorldBlockEvs, Status: run.faultStatus(1), Count: 1, Match: userAskedBy(sidecar.Id(survivor.clientId))})
 		survivor.open(ctx, t)
 		sdkRepoId, err := sdk.IdFromBytes(repoId.Bytes())
 		if err != nil {
@@ -309,6 +309,8 @@ type userLifeQueuedWake struct {
 	version  uint64
 	queueKey string
 	entryId  string
+	// when its notice was written, by the queue
+	hintMs int64
 }
 
 func userLifeRetirementQueued(ctx context.Context, t testing.TB, phone *userLifeWakePhone, repoId sidecar.Id, file *sidecar.EvsFileInfo) *userLifeQueuedWake {
@@ -357,7 +359,7 @@ func userLifeRetirementQueueRow(ctx context.Context, t testing.TB, phone *userLi
 				return false, err
 			}
 			if wake.ClientId == phone.clientId && wake.StreamId == hintId && wake.Version == version && wake.TopicClass == topicClass {
-				queued.entryId = entry.Id
+				queued.entryId, queued.hintMs = entry.Id, wake.HintMs
 				return true, nil
 			}
 		}
