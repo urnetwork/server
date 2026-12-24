@@ -36,6 +36,20 @@ package model
 //	         naming the removal's actor and request, after the auth keys'
 //	         events. The network tokens a key minted name it, so they end with
 //	         its row
+//	apps     every application the member's user approved for the network at
+//	         the consent page ends (oauth_application_model.go): its remembered
+//	         approval, its codes and its refresh tokens go in this
+//	         transaction, and the mark that stops the access tokens it still
+//	         holds is owed with it and set once it has committed. An
+//	         application acts as its approver, and a renewal reads no
+//	         membership row on its way, so one that outlived the removal would
+//	         renew its access to the team every hour
+//	payments every charge the member let the network pay for at a site it
+//	         signed in to ends (tls_charge_grant_model.go's left): its grants
+//	         are revoked in this transaction, its sign-ins there ask again,
+//	         and the marks that stop tlsedge from charging the network follow
+//	         the commit. A grant outlives the sign-in it was given at by 30
+//	         days, and tlsedge asks no membership
 //	rev/     §7.10's chain on the member itself owes rev/<network>/member/
 //	         <member_id> (TEAM-M1-07), which voids its service tokens at evs and
 //	         gkm within their 15 minutes
@@ -120,6 +134,12 @@ type NetworkMemberDenied struct {
 	// deleted with their auth codes, in api_key_id order, as the key listing
 	// shows them
 	DeletedApiKeys []*PublicAccountApiKey
+	// the applications the member's user approved for the network, which the
+	// denial ended
+	EndedApplicationCount int64
+	// the charges the member let the network pay for at sites it signed in
+	// to, which the denial ended
+	EndedChargeGrantCount int64
 }
 
 // Whether a key the denial ended was pre-approved, so that a copy of its
@@ -136,8 +156,9 @@ var ErrNetworkMemberNotFound = errors.New("No such member of the team.")
 
 // Ends a member at the server in the caller's transaction (the file header):
 // its untagged clients deactivated, every auth key and API key its user made
-// in the network deleted, §7.10's chain on the member, its network_member row
-// deleted, and the removal's own admin event recorded. ErrNetworkMemberNotFound
+// in the network deleted, every application it approved and every charge it
+// accepted for the network ended, §7.10's chain on the member, its
+// network_member row deleted, and the removal's own admin event recorded. ErrNetworkMemberNotFound
 // when the network holds no such membership, which a removal racing this one
 // also answers, after its commit. A binary that does not link MG6 refuses.
 func DenyNetworkMemberInTx(ctx context.Context, tx server.PgTx, denial *NetworkMemberDenial) (*NetworkMemberDenied, error) {
@@ -210,6 +231,8 @@ func DenyNetworkMemberInTx(ctx context.Context, tx server.PgTx, denial *NetworkM
 	}
 	denied.RevokedAuthKeys = endNetworkMemberAuthKeysInTx(ctx, tx, denial.NetworkId, member.UserId, denial.Event, denial.Time)
 	denied.DeletedApiKeys = endNetworkMemberApiKeysInTx(ctx, tx, denial.NetworkId, member.UserId, denial.Event, denial.Time)
+	denied.EndedApplicationCount = endNetworkMemberApplicationsInTx(ctx, tx, denial.NetworkId, member.UserId, denial.Time)
+	denied.EndedChargeGrantCount = endNetworkMemberChargeGrantsInTx(ctx, tx, denial.NetworkId, member.UserId, member.MemberId)
 	if err := ApplyRemovalEffectsInTx(ctx, tx, &Removal{
 		Subjects: []*RemovalSubject{{NetworkId: denial.NetworkId, Kind: sidecar.RevocationKindMember, SubjectId: denial.MemberId}},
 		Reason:   sidecar.RevocationReasonRemoved,

@@ -868,49 +868,6 @@ func saveConsentInTx(ctx context.Context, tx server.PgTx, consent *Consent) {
 	))
 }
 
-// Disconnects a client: the remembered consent is dropped and every refresh
-// token the client holds is revoked. Access tokens already issued stay valid
-// until they expire, which is why they are short.
-func RevokeConsent(ctx context.Context, userId server.Id, clientId string) {
-	familyIds := []server.Id{}
-
-	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-			SELECT DISTINCT family_id
-			FROM oauth_refresh_token
-			WHERE user_id = $1 AND client_id = $2 AND revoke_time IS NULL
-			`,
-			userId,
-			clientId,
-		)
-		server.WithPgResult(result, err, func() {
-			for result.Next() {
-				var familyId server.Id
-				server.Raise(result.Scan(&familyId))
-				familyIds = append(familyIds, familyId)
-			}
-		})
-	})
-
-	for _, familyId := range familyIds {
-		RevokeRefreshTokenFamily(ctx, familyId)
-	}
-
-	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-			DELETE FROM oauth_consent
-			WHERE user_id = $1 AND client_id = $2
-			`,
-			userId,
-			clientId,
-		))
-	})
-}
-
 // Strips any scope the server does not support, so an unknown scope is
 // ignored rather than granted.
 func FilterSupportedScopes(requestedScopes []string) []string {

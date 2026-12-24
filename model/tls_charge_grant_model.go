@@ -22,6 +22,12 @@ package model
 //	         port, whoever's, the rows first and then each mark, as a visitor's revoke does, answered once every mark
 //	         is set. It leaves each visitor's remembered sign-in and its accept_charge alone: the consent stays the
 //	         visitor's (QD-1719), and the endpoint asks no charge while it is off, so no sign-in renews one there
+//	left     by the end of the visitor's membership of the network that pays, however it ends
+//	         (endNetworkMemberChargeGrantsInTx): what a member let a team pay for ends in the transaction that ends the
+//	         membership, the remembered sign-ins ask again, and codes that carry a consent answer nothing. A sign-in
+//	         that writes a grant first writes its payer's membership row (HoldTlsChargePayerInTx), so it commits
+//	         before the end and is ended by it, or waits and is refused. The marks follow the commit. tlsedge reads
+//	         neither a role nor a membership (I-12), so until its mark is set a grant still pays
 //	marks    soft state, rebuilt from the rows (§19.7: every Redis key is): RemarkRevokedTlsChargeGrants sets each mark
 //	         that is gone, so a mark Redis lost, or a revoke never retried, comes back with the next pass
 //	bytes    month_byte_count is what the grant paid for in the month month_start begins (tls-signin-plan-month-bytes,
@@ -255,6 +261,120 @@ func IssueTlsChargeGrantInTx(ctx context.Context, tx server.PgTx, grant *TlsChar
 		grant.ExpireTime.UTC(),
 	))
 	return grantId, true
+}
+
+// Whether the network may still be charged for the user, held to the end of the caller's transaction, which writes a
+// grant after it: in a team, for as long as the user is a member, whatever its role, and elsewhere while the network is
+// the user's own. The membership's row is written, not only locked. An end that waited for a lock alone would go on under
+// the snapshot it took before (repeatable read, server.Tx's default) and never see the grant. One that waited for a
+// write fails as a serialization failure, and server.Tx runs it again. An end that got here first has deleted the row.
+func HoldTlsChargePayerInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id) (stands bool) {
+	if server.SidecarMg6Linked() {
+		team := false
+		server.Raise(tx.QueryRow(
+			ctx,
+			`SELECT EXISTS (SELECT 1 FROM network_team WHERE network_id = $1)`,
+			networkId,
+		).Scan(&team))
+		if team {
+			tag := server.RaisePgResult(tx.Exec(
+				ctx,
+				`UPDATE network_member SET role = role WHERE network_id = $1 AND user_id = $2 AND NOT pending`,
+				networkId,
+				userId,
+			))
+			return 0 < tag.RowsAffected()
+		}
+	}
+	server.Raise(tx.QueryRow(
+		ctx,
+		`SELECT EXISTS (SELECT 1 FROM network WHERE network_id = $1 AND admin_user_id = $2)`,
+		networkId,
+		userId,
+	).Scan(&stands))
+	return
+}
+
+// Ends every charge the user consented to on the network's balance, in the transaction that ends its membership
+// memberId there (the file header's left). What the user pays with its own network or another team stands. Answers how
+// many grants it ended.
+//
+// The marks are set once the transaction has committed, before the act that ended the membership answers. One that Redis
+// did not take waits for the pass that sets missing marks (RemarkRevokedTlsChargeGrants), and until then the person can
+// still spend: a connection bound before goes on being paid for, and a new one is bound as soon as Redis answers tlsedge
+// again. A run of the pass starts 5 minutes after the last one ended (taskworker/work's TlsConnectionRollup), so that is
+// about 5 minutes, and about 10 where two runs use their whole budgets; longer only while Redis or the taskworker is
+// down, or while more revoked grants are unexpired than one run looks at.
+func endNetworkMemberChargeGrantsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id, memberId server.Id) int64 {
+	if !server.SidecarMg5Linked() {
+		return 0
+	}
+	type endedGrant struct {
+		grantId    server.Id
+		expireTime time.Time
+	}
+	ended := []*endedGrant{}
+	// by the database's clock, which a code's consent time is of too (LockTlsSignInInTx)
+	result, err := tx.Query(
+		ctx,
+		`
+			UPDATE network_tls_charge_grant
+			SET revoke_time = clock_timestamp() AT TIME ZONE 'UTC'
+			WHERE
+				visitor_user_id = $1 AND
+				visitor_network_id = $2 AND
+				revoke_time IS NULL AND
+				clock_timestamp() AT TIME ZONE 'UTC' < expire_time
+			RETURNING grant_id, expire_time
+		`,
+		userId,
+		networkId,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			grant := &endedGrant{}
+			server.Raise(result.Scan(&grant.grantId, &grant.expireTime))
+			ended = append(ended, grant)
+		}
+	})
+	// a person who joins again is asked again
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`UPDATE network_tls_sign_in SET accept_charge = false WHERE user_id = $1 AND network_id = $2 AND accept_charge`,
+		userId,
+		networkId,
+	))
+	// a sign-in's code, redeemed or not: under members it names the membership, and otherwise the user. A site's client
+	// id is the resource it asks too, which no application's is
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE oauth_authorization_code
+			SET expire_time = create_time, charge_grant_seal = NULL
+			WHERE
+				user_id IN ($1, $2) AND
+				network_id = $3 AND
+				client_id = resource AND
+				clock_timestamp() AT TIME ZONE 'UTC' < expire_time
+		`,
+		userId,
+		memberId,
+		networkId,
+	))
+	if 0 < len(ended) {
+		server.AddTxPostCommit(tx, "tls_charge_end/"+networkId.String()+"/"+userId.String(), func() any {
+			markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), server.TxPostCommitTimeout)
+			defer cancel()
+			for i, grant := range ended {
+				if err := setTlsChargeRevokedMark(markCtx, grant.grantId, grant.expireTime); err != nil {
+					glog.Warningf("[tlscharge]%d of an ended membership's %d revocation marks wait for the next pass\n", len(ended)-i, len(ended))
+					return nil
+				}
+			}
+			return nil
+		})
+	}
+	return int64(len(ended))
 }
 
 // The visitor's grants in one network, the active first and then the newest renewal, each with the bytes it paid for

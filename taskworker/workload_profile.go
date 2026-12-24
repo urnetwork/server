@@ -169,6 +169,8 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		// Queued by a removal or reap of a sidecar-bound client (§7.8's rev/);
 		// its deletion sweep is production's alone.
 		{target: task.NewTaskTarget(model.WriteSidecarRevTask)},
+		// Queued by the end of a team's member.
+		{target: task.NewTaskTarget(model.MarkOauthApplicationsEnd)},
 		{target: model.NewLegacyProviderTotalsTaskTarget()},
 		// armed by work.ScheduleSettlementAccountingTasks, as in production
 		{target: model.NewLegacyProviderTotalsDrainTaskTarget()},

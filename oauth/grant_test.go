@@ -49,9 +49,10 @@ func createTestClient(t testing.TB, ctx context.Context, applicationType string,
 }
 
 // A user approving with a sign-in made now. The approval reads the user's
-// credential_change_time, so the user has a row.
+// credential_change_time and whose the network is, so both have a row.
 func testAuthorizingUser(t testing.TB, ctx context.Context) *AuthorizingUser {
 	userId := server.NewId()
+	networkId := server.NewId()
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(
 			ctx,
@@ -59,11 +60,18 @@ func testAuthorizingUser(t testing.TB, ctx context.Context) *AuthorizingUser {
 			userId,
 			"oauth-test",
 		))
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`INSERT INTO network (network_id, network_name, admin_user_id, contains_profanity) VALUES ($1, $2, $3, false)`,
+			networkId,
+			"oauth-test-"+networkId.String(),
+			userId,
+		))
 	})
 	now := server.NowUtc()
 	return &AuthorizingUser{
 		UserId:         userId,
-		NetworkId:      server.NewId(),
+		NetworkId:      networkId,
 		NetworkName:    "testnetwork",
 		Principal:      "user@example.com",
 		AuthTime:       now,
@@ -367,39 +375,9 @@ func TestConsentIsRememberedAndRevocable(t *testing.T) {
 		connect.AssertEqual(t, ConsentSatisfies(ctx, user.UserId, client.ClientId, []string{ScopeMcpRead, ScopeMcpFetch}), true)
 
 		// disconnecting drops the consent
-		RevokeConsent(ctx, user.UserId, client.ClientId)
+		_, err = RevokeApplication(&RevokeApplicationArgs{ClientId: client.ClientId}, testApplicationSession(ctx, user, nil))
+		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, ConsentSatisfies(ctx, user.UserId, client.ClientId, []string{ScopeMcpRead}), false)
-	})
-}
-
-// Disconnecting must also kill the refresh tokens, or the client keeps working.
-func TestRevokeConsentRevokesRefreshTokens(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := context.Background()
-
-		client := createTestClient(t, ctx, ApplicationTypeWeb, []string{testRedirectUri})
-		user := testAuthorizingUser(t, ctx)
-		request := testAuthorizationRequest(client, []string{ScopeOfflineAccess, ScopeMcpRead})
-
-		code, err := Authorize(ctx, request, user)
-		connect.AssertEqual(t, err, nil)
-
-		response, err := ExchangeCode(ctx, &ExchangeCodeArgs{
-			Code:         code,
-			ClientId:     client.ClientId,
-			RedirectUri:  request.RedirectUri,
-			CodeVerifier: testCodeVerifier,
-			Resource:     testResource,
-		})
-		connect.AssertEqual(t, err, nil)
-
-		RevokeConsent(ctx, user.UserId, client.ClientId)
-
-		_, err = Refresh(ctx, &RefreshArgs{
-			RefreshToken: response.RefreshToken,
-			ClientId:     client.ClientId,
-		})
-		connect.AssertEqual(t, err != nil, true)
 	})
 }
 

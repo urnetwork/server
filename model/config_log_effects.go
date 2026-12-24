@@ -487,7 +487,8 @@ func removeConfigSidecarInTx(ctx context.Context, tx server.PgTx, networkId serv
 // Ends a member the log removed, in tx: every auth key and API key its
 // membership's user made in the network, owed in the name of entryEvent's
 // signer and request (endNetworkMemberAuthKeysInTx, QD-1211;
-// endNetworkMemberApiKeysInTx, QD-1214), §7.10's chain on the member at the
+// endNetworkMemberApiKeysInTx, QD-1214), every application it approved and
+// every charge it accepted for the network, §7.10's chain on the member at the
 // entry's time, and its network_member row where a team has one. Its devices
 // are the entry's revoked sidecars, ended beside it. A membership the server
 // denied before has no row left, its keys having ended with the denial, and a
@@ -523,6 +524,8 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 		if userId != nil {
 			endNetworkMemberAuthKeysInTx(ctx, tx, networkId, *userId, entryEvent, at)
 			endNetworkMemberApiKeysInTx(ctx, tx, networkId, *userId, entryEvent, at)
+			endNetworkMemberApplicationsInTx(ctx, tx, networkId, *userId, at)
+			endNetworkMemberChargeGrantsInTx(ctx, tx, networkId, *userId, memberId)
 		}
 	}
 	if err := ApplyRemovalEffectsInTx(ctx, tx, &Removal{

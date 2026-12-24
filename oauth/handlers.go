@@ -427,6 +427,14 @@ func UserinfoHandler(w http.ResponseWriter, r *http.Request) {
 		writeOauthError(w, http.StatusUnauthorized, "invalid_token", "The token is invalid or expired.")
 		return
 	}
+	if err := CheckApplicationStands(r.Context(), claims); errors.Is(err, ErrApplicationUnread) {
+		writeOauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Please try again.")
+		return
+	} else if err != nil {
+		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+		writeOauthError(w, http.StatusUnauthorized, "invalid_token", "The application was disconnected.")
+		return
+	}
 	if !HasScope(ParseScope(claims.Scope), ScopeOpenid) {
 		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="openid"`)
 		writeOauthError(w, http.StatusForbidden, "insufficient_scope", "The openid scope is required.")

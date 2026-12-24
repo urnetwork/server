@@ -257,6 +257,8 @@ func registry() []specEndpoint {
 		// Account › Connected apps (oauth/charge_grant.go)
 		{"GET", "/oauth/charge-grants", nil, rt(oauth.GetChargeGrantsResult{})},
 		{"POST", "/oauth/charge-grant-revoke", rt(oauth.RevokeChargeGrantArgs{}), rt(oauth.RevokeChargeGrantResult{})},
+		{"GET", "/oauth/applications", nil, rt(oauth.GetApplicationsResult{})},
+		{"POST", "/oauth/application-revoke", rt(oauth.RevokeApplicationArgs{}), rt(oauth.RevokeApplicationResult{})},
 		{"POST", "/network/team-checkout", rt(controller.TeamCheckoutArgs{}), rt(controller.TeamCheckoutResult{})},
 		{"POST", "/acl/ack", rt(model.AclAckArgs{}), rt(model.AclAckResult{})},
 		{"POST", "/acl/invite", rt(model.AclInviteArgs{}), rt(model.AclInviteResult{})},

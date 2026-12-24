@@ -846,6 +846,11 @@ func completeEdgeSignIn(ctx context.Context, origin *EdgeOrigin, endpoint *EdgeE
 			return
 		}
 		if acceptCharge {
+			if !model.HoldTlsChargePayerInTx(ctx, tx, visitor.networkId, visitor.userId) {
+				// the visitor left the network that would pay after the redemption looked: it signs in to nothing
+				returnErr = ErrEdgeVisitorRefused
+				return
+			}
 			var consentRevoked bool
 			chargeGrant, consentRevoked = issueEdgeChargeGrantInTx(ctx, tx, origin, endpoint, visitor, code, now)
 			if consentRevoked {

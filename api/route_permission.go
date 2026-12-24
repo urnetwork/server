@@ -72,6 +72,11 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	// its charge grants, which its own account consented to (§7.8)
 	"GET /oauth/charge-grants":        model.RolePermissionAccount,
 	"POST /oauth/charge-grant-revoke": model.RolePermissionAccount,
+	// and the applications it approved, which it ends whatever its role is by
+	// now; the model shows and ends another member's only for a role holding
+	// RolePermissionMembers (oauth/application.go)
+	"GET /oauth/applications":        model.RolePermissionAccount,
+	"POST /oauth/application-revoke": model.RolePermissionAccount,
 	// a BR5 visitors-pay Off cutover's last step, after the publishing device's
 	// approved re-file is current: every role that may enroll its own devices
 	// may end the charges at an endpoint one of them published, which only

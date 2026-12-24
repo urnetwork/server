@@ -5,7 +5,10 @@ package mcp
 // Every request carries an access token minted by our authorization server for
 // THIS resource. The token is verified for signature, issuer, expiry, and
 // audience; a token minted for anything else is refused, which is what rfc 8707
-// audience binding is for.
+// audience binding is for. It is then checked against the end of its
+// application, which a person can disconnect at any time (oauth's
+// application.go): one issued before the end is refused, and while the mark of
+// the end can't be read every token is refused for now, with a 503.
 //
 // This is a hard cut: network ByJwts and `urn_` api keys are no longer accepted
 // here. The mcp spec is explicit that a server must only accept tokens issued
@@ -24,6 +27,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -66,6 +70,15 @@ func verifyAccessToken(ctx context.Context, tokenStr string, req *http.Request, 
 		return nil, fmt.Errorf("%w: %s", auth.ErrInvalidToken, err)
 	}
 
+	// a person can disconnect the application while its token still lives
+	unread := false
+	if err := settings.CheckApplicationStands(ctx, claims); errors.Is(err, oauth.ErrApplicationUnread) {
+		glog.Infof("[mcp]token refused for now = %s\n", err)
+		unread = true
+	} else if err != nil {
+		return nil, fmt.Errorf("%w: %s", auth.ErrInvalidToken, err)
+	}
+
 	expiry, err := claims.GetExpirationTime()
 	if err != nil || expiry == nil {
 		return nil, fmt.Errorf("%w: no expiry", auth.ErrInvalidToken)
@@ -82,8 +95,27 @@ func verifyAccessToken(ctx context.Context, tokenStr string, req *http.Request, 
 			"principal":  claims.Principal,
 			"roles":      claims.Roles,
 			"client_id":  claims.ClientId,
+			unreadExtra:  unread,
 		},
 	}, nil
+}
+
+// Set on a token whose application's end could not be read. The sdk answers a
+// verifier's own failure with 500, and a 401 would send the application back to
+// the person for a token that may be good, so requireAccessToken answers 503.
+const unreadExtra = "application_unread"
+
+func refuseUnreadApplication(handler http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if tokenInfo := auth.TokenInfoFromContext(r.Context()); tokenInfo != nil {
+			if unread, _ := tokenInfo.Extra[unreadExtra].(bool); unread {
+				w.Header().Set("Retry-After", "5")
+				http.Error(w, "Please try again.", http.StatusServiceUnavailable)
+				return
+			}
+		}
+		handler.ServeHTTP(w, r)
+	})
 }
 
 // Wraps a handler so every mcp request must present a valid access token.
@@ -100,7 +132,7 @@ func requireAccessToken(handler http.Handler, settings *McpServerSettings) http.
 			Scopes:              []string{oauth.ScopeMcpRead},
 			ClockSkew:           settings.AccessTokenClockSkew,
 		},
-	)(handler)
+	)(refuseUnreadApplication(handler))
 }
 
 // Serves the rfc 9728 document that points clients at our authorization

@@ -4,10 +4,10 @@ package scim
 
 // §7.6's SCIM (scim.go; TEAM-M6-07), which needs MG6, through the router as an IdP calls it: the revocation suite's
 // SCIM active=false (denied at once at the server, queued for a signature), in Okta's and Entra's PATCH forms and as a
-// DELETE; provisioning queued for an invite and withdrawn; groups queued and read back; the queue's 7 days; every
-// refusal of the bearer and the tier; RFC 7644's message shapes by fixture; and api's bearer source over
-// network_team (QD-828), with bearers POST /network/scim-token issues. The team tier is stubbed on, and every test but
-// the last installs a bearer source of its own.
+// DELETE, each of which ends what the member connected to the team; provisioning queued for an invite and withdrawn;
+// groups queued and read back; the queue's 7 days; every refusal of the bearer and the tier; RFC 7644's message shapes
+// by fixture; and api's bearer source over network_team (QD-828), with bearers POST /network/scim-token issues. The
+// team tier is stubbed on, and every test but the last installs a bearer source of its own.
 
 import (
 	"bytes"
@@ -24,9 +24,11 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sidecar"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
 )
@@ -275,6 +277,109 @@ func TestScimDeactivationDeniesAtOnceAndQueuesTheMemberRevoke(t *testing.T) {
 		})
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, len(changes.Changes), 3)
+	})
+}
+
+// A member with an account of its own, an application it approved for the team, and a site where it lets the team pay
+// for its traffic, beside one that its own network pays for.
+type scimConnectedMember struct {
+	member     *model.NetworkMember
+	grant      *oauth.Testing_Grant
+	teamCharge server.Id
+	ownCharge  server.Id
+}
+
+func (self *scimFixture) addConnectedMember(t testing.TB, label string) *scimConnectedMember {
+	t.Helper()
+	userId, personalNetworkId := server.NewId(), server.NewId()
+	model.Testing_CreateNetwork(self.ctx, personalNetworkId, label+"-"+personalNetworkId.String(), userId)
+	email := label + "@example.com"
+	connected := &scimConnectedMember{}
+	server.Tx(self.ctx, func(tx server.PgTx) {
+		var err error
+		connected.member, err = model.AddNetworkMemberInTx(self.ctx, tx, &model.AddNetworkMemberArgs{NetworkId: self.teamNetworkId, UserId: userId, Email: &email, Role: model.NetworkMemberRoleAdmin})
+		server.Raise(err)
+	})
+	var err error
+	connected.grant, err = oauth.Testing_CreateGrant(self.ctx, userId, self.teamNetworkId, server.NowUtc())
+	connect.AssertEqual(t, err, nil)
+	addCharge := func(networkId server.Id, host string) (grantId server.Id) {
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			now := model.LockTlsSignInInTx(self.ctx, tx, userId, "https://"+host)
+			issued := false
+			grantId, issued = model.IssueTlsChargeGrantInTx(self.ctx, tx, &model.TlsChargeGrant{
+				GrantId: server.NewId(), VisitorUserId: userId, VisitorNetworkId: networkId, EndpointNetworkId: server.NewId(), Host: host, Port: 443,
+				VisitorPays: sidecar.TlsChargeVisitorPaysAsk, RenewTime: now, ExpireTime: now.Add(30 * 24 * time.Hour),
+			}, now)
+			connect.AssertEqual(t, issued, true)
+		}, server.TxReadCommitted)
+		return
+	}
+	connected.teamCharge = addCharge(self.teamNetworkId, "shop.example.ur.network")
+	connected.ownCharge = addCharge(personalNetworkId, "own.example.ur.network")
+	return connected
+}
+
+// Whether a grant's row is revoked and tlsedge is told so by its mark.
+func (self *scimFixture) chargeEnded(grantId server.Id) (revoked bool, marked bool) {
+	server.Db(self.ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(self.ctx, `SELECT revoke_time IS NOT NULL FROM network_tls_charge_grant WHERE grant_id = $1`, grantId).Scan(&revoked))
+	})
+	server.Redis(self.ctx, func(r server.RedisClient) {
+		count, err := r.Exists(self.ctx, sidecar.TlsChargeRevokedKey(sidecar.Id(grantId))).Result()
+		server.Raise(err)
+		marked = count == 1
+	})
+	return
+}
+
+// Whichever way an IdP removes a person, what the person connected to the team ends with the request: its application
+// renews nothing and its access tokens are refused, and the team pays at no site for it any more. Another member's
+// stands, and what the person's own network pays for.
+func TestScimDeactivationEndsWhatTheMemberConnected(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newScimFixture(t, "scim-connected")
+		kept := self.addConnectedMember(t, "kept")
+		deactivate := `{"schemas":["` + schemaPatchOp + `"],"Operations":[%s]}`
+		for label, request := range map[string]struct {
+			method string
+			body   any
+			status int
+		}{
+			"okta":   {method: "PATCH", body: fmt.Sprintf(deactivate, `{"op":"replace","value":{"active":false}}`), status: http.StatusOK},
+			"entra":  {method: "PATCH", body: fmt.Sprintf(deactivate, `{"op":"Replace","path":"active","value":"False"}`), status: http.StatusOK},
+			"delete": {method: "DELETE", status: http.StatusNoContent},
+		} {
+			removed := self.addConnectedMember(t, label)
+			tokenEnded := func(connected *scimConnectedMember) bool {
+				ended, err := model.OauthApplicationEnded(self.ctx, self.teamNetworkId, connected.member.UserId, connected.grant.ClientId, server.NowUtc().Add(-time.Second))
+				connect.AssertEqual(t, err, nil)
+				return ended
+			}
+			connect.AssertEqual(t, tokenEnded(removed), false)
+
+			status, _, _ := self.do(t, request.method, self.path("/Users/"+removed.member.MemberId.String()), request.body)
+			connect.AssertEqual(t, status, request.status)
+
+			if err := removed.grant.Testing_Refresh(self.ctx); err == nil {
+				t.Errorf("%s: the application renewed its access to the team", label)
+			}
+			if err := removed.grant.Testing_RedeemPendingCode(self.ctx); err == nil {
+				t.Errorf("%s: the application redeemed a code for the team", label)
+			}
+			connect.AssertEqual(t, tokenEnded(removed), true)
+			if revoked, marked := self.chargeEnded(removed.teamCharge); !revoked || !marked {
+				t.Errorf("%s: the team still pays: revoked %t, marked %t", label, revoked, marked)
+			}
+			if revoked, marked := self.chargeEnded(removed.ownCharge); revoked || marked {
+				t.Errorf("%s: what its own network pays for ended: revoked %t, marked %t", label, revoked, marked)
+			}
+			connect.AssertEqual(t, tokenEnded(kept), false)
+		}
+		connect.AssertEqual(t, kept.grant.Testing_Refresh(self.ctx), nil)
+		if revoked, marked := self.chargeEnded(kept.teamCharge); revoked || marked {
+			t.Errorf("another member's charge ended: revoked %t, marked %t", revoked, marked)
+		}
 	})
 }
 
