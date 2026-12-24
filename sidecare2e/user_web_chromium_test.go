@@ -38,6 +38,13 @@ func TestE2eUserWeb1Chromium(t *testing.T) {
 	runUserWebWorld(t, newUserVariantRun(t, "WEB-1", userVariantHosted), defaultUserWeb1Settings(), func(ctx context.Context, t testing.TB, world *userWeb1World) {
 		app := newUserWeb1App(t, "Dana's laptop", world.privacy.Canary("app-page"), world.run.Seed, world.settings.DownloadByteCount)
 		site := world.publish(ctx, t, world.Laptop, userWeb1AppHost, app.target(), sidecar.TlsPublishAudienceMembers)
+		if world.run.Chaos {
+			// her browser comes by an edge that has just restarted
+			if err := world.World.Restart(WorldBlockTlsedge); err != nil {
+				t.Fatal(err)
+			}
+			world.run.AddFaults(1)
+		}
 		chromium.visitMember(ctx, t, world, site, app)
 		if pages, talks := app.servedAt("/"), app.servedAt(userWeb1TalkPath); pages != 1 || talks != 1 {
 			t.Errorf("the app served Cleo's browser its page %d times and its WebSocket %d times, not once each", pages, talks)
