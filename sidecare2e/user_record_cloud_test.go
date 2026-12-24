@@ -137,7 +137,7 @@ func (self *rec7World) keepPrivateFile(ctx context.Context, t testing.TB) {
 }
 
 // Dana is signed in to the app on her phone, whose Team screen makes a key with her own session.
-func (self *rec7World) signInPhone(t testing.TB) {
+func (self *userVariantWorld) signInPhone(t testing.TB) {
 	t.Helper()
 	strategy := connect.DefaultClientStrategySettings()
 	strategy.EnableResilient = false
