@@ -305,8 +305,10 @@ func checkUserFile9Offline(t testing.TB, coverage, remotes []string, host string
 // index over the link she attached, and by no other way.
 func TestE2eUserFile9Enclave(t *testing.T) {
 	qualification := readUserToolQualification(t, "FILE-9")
+	closing := newCaseClose(t, "FILE-9", nil)
 	settings := newUserEncSettings("dana-file-9")
 	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 9*time.Minute
+	settings.ConfigureWorld = closing.join
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
 			name = "build1"
@@ -315,8 +317,10 @@ func TestE2eUserFile9Enclave(t *testing.T) {
 			said = "Both are there."
 		)
 		desk := world.desk
+		world.public.expectImportWindows(closing)
 		world.registerAgents(ctx, t)
 		room, _ := world.create(ctx, t, name, false, "--egress=auto")
+		world.expectRoomEnds(closing, room)
 		world.openEdge(ctx, t, room)
 		world.measure(ctx, t, room)
 		par15RegisterSsh(t, ctx, desk.core)
@@ -367,6 +371,7 @@ func TestE2eUserFile9Enclave(t *testing.T) {
 		if len(listed.Cards) != 1 || listed.Cards[0].Path != userFile9Report || listed.Cards[0].Location != host || !strings.Contains(listed.Cards[0].Preview, strings.TrimSpace(userFile9Body)) {
 			t.Errorf("/open report in a session on build1 gave %s", answer)
 		}
+		userEncShowed(closing, "laptop", "/open report", answer, map[string]string{"a file of build1's": userFile9Report, "its text": strings.TrimSpace(userFile9Body)})
 
 		// Only that answer left the enclave. The laptop's own find has no name of the container's and says so, attached or
 		// not, and with the session closed build1 answers for no file.
@@ -392,6 +397,10 @@ func TestE2eUserFile9Enclave(t *testing.T) {
 		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, built.Id())
 		world.requireHistory(ctx, t, built.Id(), said)
 		world.requirePrivate(t, map[string]string{"a name in build1's container": userFile9Other, "a text in it": strings.TrimSpace(userFile9Body)})
+		closing.settings.Privacy.UnshownKindReasons["planted: a file nobody opened"] = "Dana asked for the report alone, and build1 answers for no other file"
+		closing.Plant(closing.currentCapture(), "a file nobody opened", userFile9Other)
+		userEncShowed(closing, "phone", "the enclave's agent's history", world.historyText(ctx, t, built.Id()), map[string]string{"prompt": ask, "answer": said})
+		world.finishClose(ctx, t, closing, room)
 		qualification.hold()
 	})
 }
