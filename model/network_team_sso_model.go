@@ -7,20 +7,34 @@ package model
 //	require   POST /network/sso-required {required: true}, the Owner's: from its
 //	          commit on every sign-in to the team but its IdP's is refused.
 //	          Sessions signed in before it stay, as any member's do
-//	stop      {required: false} takes the person's other sign-ins again
+//	stop      {required: false} takes the person's other sign-ins again, on
+//	          every tier: a team that fell off its plan has to get out of a rule
+//	          that shuts its people out
+//	end       the daily recheck drops the team's last verified domain
+//	          (network_domain_model.go): no address reaches the IdP any more, so
+//	          the rule ends in the drop's transaction, by the system
 //
-// Requiring is refused while the team has no IdP, which would leave nobody a
-// way in, and until the caller itself has signed in through one of the team's
-// IdPs. The first Owner of a team converted in place (owner decision 854) signs
-// in to that team with its own account, so with no identity linked at the IdP
-// the rule would shut out the one person who can end it, for good once its
-// sessions end.
+// The rule stands only with a way in. A sign-in reaches the IdP through a
+// verified domain alone (NetworkSsoIdpOfEmail), so requiring is refused while
+// the team has no IdP or no verified domain, and until the caller itself has
+// signed in through the IdP its domains route to. The first Owner of a team
+// converted in place (owner decision 854) signs in to that team with its own
+// account, so with no identity linked at the IdP the rule would shut out the one
+// person who can end it, for good once its sessions end. While the rule stands
+// the team's last verified domain is not removed, and Owners and Admins hear on
+// the first day its record is missing.
+//
+// An IdP sign-in bounds a membership by its reauth_deadline, which only the next
+// one moves. An Owner past it signs in with nothing else either, so the deadline
+// goes with what it waits for: the caller's own as it stops the rule, and the
+// Owners' once no domain routes to the IdP (freeNetworkOwnersOfReauthInTx).
 //
 // Each change writes an admin event and owes Owners and Admins the network
 // authority notice (R-TEAM-12): stopping adds ways to sign in, and requiring
 // takes them from every member. A call that changes nothing does neither.
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"time"
@@ -41,6 +55,7 @@ const (
 	networkSsoRequiredRefusedMessage  = "Only the team's Owners may set how it signs in."
 	networkSsoRequiredNoTeamMessage   = "Only a team network has an IdP."
 	networkSsoRequiredNoIdpMessage    = "Connect the team's IdP before you require it."
+	networkSsoRequiredNoDomainMessage = "Verify a domain of the team before you require its IdP: people reach the IdP through it."
 	networkSsoRequiredUnlinkedMessage = "Sign in to this team through its IdP once before you require it."
 )
 
@@ -97,8 +112,11 @@ func (self *networkTeams) setSsoRequired(args *NetworkSsoRequiredArgs, clientSes
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkSsoRequiredRefusedMessage)
 	}
 	networkId := byJwt.NetworkId
-	if err := self.requireTeamTier(ctx, networkId); err != nil {
-		return nil, err
+	if args.Required {
+		// never asked to stop: a lapsed team keeps the way out of its rule
+		if err := self.requireTeamTier(ctx, networkId); err != nil {
+			return nil, err
+		}
 	}
 	now := self.now().UTC().Truncate(time.Microsecond)
 
@@ -152,28 +170,42 @@ func setNetworkSsoRequiredInTx(clientSession *session.ClientSession, tx server.P
 		return &NetworkSsoRequiredResult{SsoRequired: held}
 	}
 	if required {
-		connected, linked := false, false
+		connected, routed, linked := false, false, false
 		server.Raise(tx.QueryRow(
 			ctx,
 			`
 				SELECT
 					EXISTS (SELECT 1 FROM network_idp WHERE network_id = $1),
+					EXISTS (SELECT 1 FROM network_domain WHERE network_id = $1 AND verify_time IS NOT NULL),
 					EXISTS (
-						SELECT 1
-						FROM network_idp_identity
-						INNER JOIN network_idp ON network_idp.idp_id = network_idp_identity.idp_id
-						WHERE network_idp.network_id = $1 AND network_idp_identity.user_id = $2
+						SELECT 1 FROM network_member
+						WHERE network_id = $1 AND user_id = $2 AND `+networkMemberSsoLinkedSql+`
 					)
 			`,
 			networkId,
 			clientSession.ByJwt.UserId,
-		).Scan(&connected, &linked))
-		if !connected {
-			return &NetworkSsoRequiredResult{Error: &NetworkSsoRequiredError{Message: networkSsoRequiredNoIdpMessage}}
+		).Scan(&connected, &routed, &linked))
+		refusal := ""
+		switch {
+		case !connected:
+			refusal = networkSsoRequiredNoIdpMessage
+		case !routed:
+			refusal = networkSsoRequiredNoDomainMessage
+		case !linked:
+			refusal = networkSsoRequiredUnlinkedMessage
 		}
-		if !linked {
-			return &NetworkSsoRequiredResult{Error: &NetworkSsoRequiredError{Message: networkSsoRequiredUnlinkedMessage}}
+		if refusal != "" {
+			return &NetworkSsoRequiredResult{Error: &NetworkSsoRequiredError{Message: refusal}}
 		}
+	} else {
+		// the caller holds a session, so its access outlives an IdP that is
+		// gone; every other member's deadline stands while a domain routes there
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`UPDATE network_member SET reauth_deadline = NULL WHERE network_id = $1 AND user_id = $2`,
+			networkId,
+			clientSession.ByJwt.UserId,
+		))
 	}
 	server.RaisePgResult(tx.Exec(ctx, `UPDATE network_team SET sso_required = $2 WHERE network_id = $1`, networkId, required))
 	action, change := AdminEventActionSsoRequiredRemove, SecurityNetworkAuthoritySsoOptional
@@ -187,4 +219,100 @@ func setNetworkSsoRequiredInTx(clientSession *session.ClientSession, tx server.P
 		Via:        securityNoticeVia(ctx),
 	})
 	return &NetworkSsoRequiredResult{SsoRequired: required, Changed: true}
+}
+
+// Whether the network_member row a statement reads belongs to a person who has
+// signed in through the IdP its team's domains route to, the oldest
+// (NetworkSsoIdpOfEmail): an identity at a later IdP is no way in.
+const networkMemberSsoLinkedSql = `EXISTS (
+	SELECT 1 FROM network_idp_identity
+	WHERE
+		network_idp_identity.user_id = network_member.user_id AND
+		network_idp_identity.idp_id = (
+			SELECT network_idp.idp_id
+			FROM network_idp
+			WHERE network_idp.network_id = network_member.network_id
+			ORDER BY network_idp.idp_id
+			LIMIT 1
+		)
+)`
+
+// Whether the team signs in only through its IdP, its row held to tx's end;
+// false for a network that is no team. The write changes nothing but the row's
+// version, as lockTeamSeatsInTx's does: a call that sets the rule on a snapshot
+// from before tx fails and runs again, on the domains and Owners tx leaves.
+func lockNetworkSsoRuleInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (required bool) {
+	result, err := tx.Query(ctx, `UPDATE network_team SET sso_required = sso_required WHERE network_id = $1 RETURNING sso_required`, networkId)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&required))
+		}
+	})
+	return
+}
+
+// Ends the team's rule, held as required, once tx took its last verified
+// domain: no address reaches the IdP, so neither the rule nor an Owner's
+// deadline can ask for a sign-in there.
+func endNetworkSsoRouteInTx(ctx context.Context, tx server.PgTx, networkId server.Id, required bool, now time.Time) {
+	freeNetworkOwnersOfReauthInTx(ctx, tx, networkId, now)
+	if !required {
+		return
+	}
+	server.RaisePgResult(tx.Exec(ctx, `UPDATE network_team SET sso_required = false WHERE network_id = $1`, networkId))
+	AddAdminEventInTx(ctx, tx, &AdminEvent{
+		NetworkId:  networkId,
+		ActorKind:  AdminEventActorSystem,
+		Action:     AdminEventActionSsoRequiredRemove,
+		TargetKind: AdminEventTargetSsoRequired,
+		Result:     AdminEventResultOk,
+	})
+	oweSecurityNetworkAuthorityNoticeInTx(ctx, tx, networkId, &SecurityNetworkAuthorityChange{
+		ChangeTime: now,
+		Action:     SecurityNetworkAuthoritySsoOptional,
+		Via:        securityNoticeVia(ctx),
+	})
+}
+
+// Clears the reauth_deadline of the team's Owners who stand at now, so their
+// own sign-ins go on taking them in. One already past it may be a person the IdP
+// has ended, and stays out while another Owner stands to decide that; with none
+// left, every Owner's is cleared, since nobody else could ever let one in.
+func freeNetworkOwnersOfReauthInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) {
+	standingMemberIds, lapsedMemberIds := []server.Id{}, []server.Id{}
+	// in member_id order, as every path that locks a team's Owners
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT member_id, reauth_deadline IS NULL OR $3 < reauth_deadline
+			FROM network_member
+			WHERE network_id = $1 AND role = $2 AND NOT pending
+			ORDER BY member_id
+			FOR UPDATE
+		`,
+		networkId,
+		string(NetworkMemberRoleOwner),
+		now,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var memberId server.Id
+			var standing bool
+			server.Raise(result.Scan(&memberId, &standing))
+			if standing {
+				standingMemberIds = append(standingMemberIds, memberId)
+			} else {
+				lapsedMemberIds = append(lapsedMemberIds, memberId)
+			}
+		}
+	})
+	freedMemberIds := standingMemberIds
+	if len(freedMemberIds) == 0 {
+		freedMemberIds = lapsedMemberIds
+	}
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`UPDATE network_member SET reauth_deadline = NULL WHERE member_id = ANY($1) AND reauth_deadline IS NOT NULL`,
+		freedMemberIds,
+	))
 }
