@@ -323,7 +323,7 @@ func runUserSite3Hosted(t testing.TB, run *userVariantRun, closing *caseClose) {
 	pageSettings.Release = newSitePageRelease(self.browser, services.policies, services.signed, nil)
 	self.openPage(ctx, t, pageSettings)
 	self.sealToPage(ctx, t, self.connectionId)
-	undisturb := disturbSite(t, run, self.userVariantWorld, pageSettings.Name, "evs")
+	undisturb := run.DisturbDevice(t, self.userVariantWorld, 0, 1, userVariantFault{Device: pageSettings.Name, Service: "evs"})
 	met := self.meet(ctx, t)
 	undisturb()
 	self.goOnOnPhone(ctx, t, met)

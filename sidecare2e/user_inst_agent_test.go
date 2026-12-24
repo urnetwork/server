@@ -42,6 +42,7 @@ func TestE2eUserInst13(t *testing.T) {
 			}
 		}
 
+		disturbed := world.disturb(t)
 		session := laptop.open(ctx, t, userFlClaude, "dana-agent-session", laptop.project(t, "site"))
 		session.prompt(t, prompt)
 
@@ -95,6 +96,7 @@ func TestE2eUserInst13(t *testing.T) {
 			}
 			return nil
 		})
+		disturbed()
 
 		// The same command is Dana's to run at her own terminal: it is the agent that is refused, not the yes.
 		if words := laptop.Terminal(ctx, t, "install", "--all", "--yes").Finish(); strings.Contains(words, inst13Refusal) {

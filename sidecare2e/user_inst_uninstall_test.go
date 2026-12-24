@@ -398,7 +398,7 @@ func TestE2eUserInst14(t *testing.T) {
 		world.WriteNote(ctx, tb, privacy)
 		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
 
-		for _, test := range userOffLinux {
+		for i, test := range userOffLinux {
 			on := world.LayOut(tb, test.name, test.method, nil, "claude")
 			bare := userOffTree(tb, on)
 			if result, err := on.Install(ctx, release); err != nil {
@@ -420,6 +420,7 @@ func TestE2eUserInst14(t *testing.T) {
 				}
 			}
 			on.AwaitListed(ctx, tb, true)
+			on.CutUninstall(ctx, tb, run, uint64(i), uint64(len(userOffLinux)))
 			data := lookUserOffState(tb, on)
 			started, steps := len(on.Execs()), len(on.RootSteps())
 
@@ -616,7 +617,7 @@ func TestE2eUserInst16(t *testing.T) {
 		world.WriteNote(ctx, tb, privacy)
 		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
 
-		for _, test := range userOffLinux {
+		for i, test := range userOffLinux {
 			on := world.SetUp(ctx, tb, test.name, test.method, "claude")
 			on.AwaitKeys(ctx, tb)
 			// a harness ur is not in yet, for ur install's preview
@@ -650,6 +651,7 @@ func TestE2eUserInst16(t *testing.T) {
 			}
 
 			// the real run shows the same plan, and then removes what it named and nothing else
+			on.CutUninstall(ctx, tb, run, uint64(i), uint64(len(userOffLinux)))
 			before := userOffTree(tb, on)
 			screen := on.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, userOffAnswer{Asked: userOffRemoveQuestion, Typed: "y"}, userOffAnswer{Asked: userOffDataQuestion, Typed: ""})
 			if real := userOffPlan(tb, screen); userOffSize.ReplaceAllString(real, "") != userOffSize.ReplaceAllString(plan, "") {

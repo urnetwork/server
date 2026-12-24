@@ -1165,7 +1165,7 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 			if recoveryKeySha256 != nil {
 				signerName = caseRecoverySigner
 			}
-			of := ""
+			of, mayKind := "", ""
 			kind := strings.ToLower(strings.TrimPrefix(bridge.SignedType(signed.GetType()).String(), "SIGNED_"))
 			switch bridge.SignedType(signed.GetType()) {
 			case bridge.SignedType_SIGNED_REPO_CREATE:
@@ -1183,6 +1183,19 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 						}
 					}
 				}
+			case bridge.SignedType_SIGNED_REPO_ADMIN:
+				admin := &protocol.RepoAdmin{}
+				if err := proto.Unmarshal(signed.GetBody(), admin); err != nil {
+					return nil, fmt.Errorf("entry %d's repo admin: %w", each.N, err)
+				}
+				repoId, err := sidecar.IdFromBytes(admin.GetRepoId())
+				if err != nil {
+					return nil, fmt.Errorf("entry %d's repo: %w", each.N, err)
+				}
+				if admin.GetChange() == protocol.RepoAdminChange_REPO_ADMIN_CHANGE_ADD && bytes.Equal(admin.GetSidecarId(), signed.GetSignerId()) &&
+					state.Repo(repoId).GetKind() == protocol.RepoKind_REPO_KIND_MAILBOX {
+					mayKind, of = caseMailboxAdminKind, signerId.String()+" in "+repoId.String()
+				}
 			case bridge.SignedType_SIGNED_RECOVERY_BIND, bridge.SignedType_SIGNED_RECOVERY_REBIND:
 				// a rebind's fields up to the key are a bind's, by number
 				bind := &protocol.RecoveryBind{}
@@ -1196,9 +1209,10 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 				recoveryKeySha256s[memberId] = bind.GetSigningKeySha256()
 			}
 			entries = append(entries, &sidecartest.CaseRecordEntry{
-				Kind: kind,
-				Key:  "by " + signerName,
-				Of:   of,
+				Kind:    kind,
+				Key:     "by " + signerName,
+				MayKind: mayKind,
+				Of:      of,
 				Verify: func(ctx context.Context) error {
 					digest, err := bridge.AuthChainDigest(entry.GetN(), entry.GetPrevChain(), entry.GetKind(), entry.GetTimeMs(), entry.GetBody())
 					if err != nil {
@@ -1235,6 +1249,8 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 	})
 	record.MayHold("repo_create(listeners)", "the first device that may write the network's config files its listeners repo "+
 		"ten seconds after it first knows what it serves (DESIGN-COMPUTE 26.6), and a short case ends before")
+	record.MayHold(caseMailboxAdminKind, "each consented device files its own RepoAdmin of its member's mailbox once it is seated in it, whichever "+
+		"device turned mail on (DESIGN 15.7), and a short case ends before")
 	record.MayHold("repo_create(vault)", "the app that decides a member's requests makes the member's vault where none stands, so that a request "+
 		"of ur on a computer reaches it, and a short case ends before")
 	return record
@@ -1256,6 +1272,10 @@ const caseRecoverySigner = "a recovery code"
 
 // The signer a record entry names where a pre-approved auth key's Delegation signed it (§7.9's scoped row).
 const caseDelegationSigner = "a pre-approved key"
+
+// The kind the close takes a device's own RepoAdmin of its member's mailbox by. Anyone else's, or of another repo, is
+// stated as any statement is.
+const caseMailboxAdminKind = "repo_admin(mailbox)"
 
 // The purpose a statement of the authorization log is signed for, by its type (§6.11).
 func caseStatementPurpose(signed *bridge.Signed) (string, error) {

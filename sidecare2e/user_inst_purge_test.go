@@ -302,6 +302,7 @@ func TestE2eUserInst17(t *testing.T) {
 			world.Signed(laptop, "sidecar_admit by desktop")
 			laptop.AwaitShown(ctx, tb, sdk.SidecarDeviceLive)
 
+			laptop.CutUninstall(ctx, tb, run, 0, 1)
 			// Enter keeps the data, and so does a run with no terminal
 			before, left := userOffFiles(tb, laptop, laptop.State(), nil), userOffFiles(tb, laptop, laptop.Store(), nil)
 			laptop.OffKept(ctx, tb, before, laptop.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, remove, keep))
@@ -349,6 +350,7 @@ func TestE2eUserInst17(t *testing.T) {
 			}
 			laptop.AwaitListed(ctx, tb, true)
 			laptops := []sidecar.Id{laptop.Binding.SidecarId}
+			laptop.CutUninstall(ctx, tb, run, 0, 1)
 			before := userOffFiles(tb, laptop, laptop.State(), nil)
 			laptop.OffKept(ctx, tb, before, laptop.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, remove, keep))
 

@@ -147,6 +147,15 @@ func TestE2eUserMail2StoreSetup(t *testing.T) {
 		laptop.Start(ctx, t)
 		laptop.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
 		awaitOffer("with the daemon back")
+		if run.Chaos {
+			// one of the two loses its network, where the phone offers nothing, and gets it back
+			away := []string{userVariantPhone, laptop.Name}[run.Seed%2]
+			world.Ingress.SetOffline(away, true)
+			refuses("with the " + away + " off the network")
+			world.Ingress.SetOffline(away, false)
+			awaitOffer("with the " + away + " back on the network")
+			run.AddFaults(1)
+		}
 
 		// Sam confirms, and the laptop is the network's store. The pairing stands beside it.
 		if result := choose(islands.laptopId); !result.Ok {

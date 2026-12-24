@@ -2,13 +2,18 @@ package sidecart3
 
 // The part reader CaptureStores' Redis keys and Postgres tables stream through (capture_stores.go), with no store: a
 // part is made only once the scan has read the one before, a part's error ends the stream with it, and closing a
-// stream part way ends its producer.
+// stream part way ends its producer. And what an object that a block deletes under the scan leaves of itself.
 
 import (
+	"context"
 	"errors"
 	"io"
 	"iter"
+	"strings"
 	"testing"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // Parts "a", "bb", "ccc", counting how many were made.
@@ -73,5 +78,55 @@ func TestCapturePartReaderClosedPartWayEndsItsProducer(t *testing.T) {
 	reader.Close()
 	if made != 1 {
 		t.Fatalf("%d parts made by a stream closed after its first", made)
+	}
+}
+
+// A cluster whose Get finds nothing, whatever stands in it.
+type capturedBlindCluster struct {
+	sidecar.BlobCluster
+}
+
+func (self *capturedBlindCluster) Get(context.Context, string) (*sidecar.BlobObject, error) {
+	return nil, sidecar.ErrBlobNotFound
+}
+
+// An object a block deleted between the listing and its read is its key alone (MODEL-7, whose scan met an index page a
+// newer one had replaced). One that stands and isn't read fails the scan.
+func TestCaptureObjectGoneSinceTheListingIsItsKey(t *testing.T) {
+	ctx, clock := t.Context(), sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+	cluster, err := sidecartest.NewFakeBlobs(clock, nil, nil, nil).FirstCluster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key, words = "idx/page", "the page's words"
+	read := func(cluster sidecar.BlobCluster, report *CaptureStoresReport) string {
+		t.Helper()
+		body, err := captureObjectItem(ctx, cluster, key, report).Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer body.Close()
+		text, err := io.ReadAll(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text)
+	}
+	if _, err := cluster.PutIfNoneMatch(ctx, key, []byte(words), nil); err != nil {
+		t.Fatal(err)
+	}
+	report := &CaptureStoresReport{}
+	if text := read(cluster, report); !strings.Contains(text, words) || len(report.Errors()) != 0 {
+		t.Fatalf("a standing object reads %q: %v", text, report.Errors())
+	}
+	if text := read(&capturedBlindCluster{BlobCluster: cluster}, report); text != key || len(report.Errors()) != 1 {
+		t.Fatalf("an object that stands and isn't found reads %q: %v", text, report.Errors())
+	}
+	if err := cluster.Delete(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	report = &CaptureStoresReport{}
+	if text := read(cluster, report); text != key || len(report.Errors()) != 0 {
+		t.Fatalf("an object gone since the listing reads %q: %v", text, report.Errors())
 	}
 }

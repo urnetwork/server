@@ -164,6 +164,7 @@ func TestE2eUserInst12(t *testing.T) {
 		}
 
 		// Her own install still records, in the project she took ur out of.
+		disturbed := world.disturb(t)
 		session := laptop.open(ctx, t, userFlClaude, "dana-site-session", folders["site"])
 		prompt := "Fix the footer. " + world.privacy.Canary("what Dana asked in site")
 		session.prompt(t, prompt)
@@ -178,6 +179,7 @@ func TestE2eUserInst12(t *testing.T) {
 			}
 			return nil
 		})
+		disturbed()
 
 		// Also: without --project, the project's install is listed and left, and Dana's own goes.
 		inSite.install(ctx, t, "claude", "--project")
