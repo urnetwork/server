@@ -31,7 +31,9 @@ func NetworkHadFreeTrial(ctx context.Context, networkId server.Id) bool {
 // freeTrialStarted is whether the windows of one network hold a free trial. A window
 // that was cut short says nothing: a refund cuts a paid period, and the refusal of a
 // card cuts a trial that did not start. Nor does a Play window without its paid end,
-// which may have been cut. An account is not refused a trial on a guess.
+// which may have been cut. Nor, on purpose, does the rest of a plan that moved here from
+// an account that is gone: it records no revenue, and a trial in it was that account's.
+// An account is not refused a trial on a guess.
 func freeTrialStarted(rows []*TrialRenewalRow) bool {
 	whole := []*TrialRenewalRow{}
 	for _, row := range rows {
