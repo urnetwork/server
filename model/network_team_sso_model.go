@@ -13,6 +13,9 @@ package model
 //	end       the daily recheck drops the team's last verified domain
 //	          (network_domain_model.go): no address reaches the IdP any more, so
 //	          the rule ends in the drop's transaction, by the system
+//	gone      the IdP itself is gone for good while the domain still verifies:
+//	          the operator ends the rule for a team that proves the domain
+//	          afresh (network_idp_gone_model.go)
 //
 // The rule stands only with a way in. A sign-in reaches the IdP through a
 // verified domain alone (NetworkSsoIdpOfEmail), so requiring is refused while
@@ -31,7 +34,8 @@ package model
 // An IdP sign-in bounds a membership by its reauth_deadline, which only the next
 // one moves. An Owner past it signs in with nothing else either, so the deadline
 // goes with what it waits for: the caller's own as it stops the rule, and the
-// Owners' once no domain routes to the IdP (freeNetworkOwnersOfReauthInTx).
+// Owners' once no domain routes to the IdP or the IdP is gone
+// (networkOwnersOfReauth.freed).
 //
 // Each change writes an admin event and owes Owners and Admins the network
 // authority notice (R-TEAM-12): stopping adds ways to sign in, and requiring
@@ -269,9 +273,13 @@ func lockNetworkSsoRuleInTx(ctx context.Context, tx server.PgTx, networkId serve
 // deadline can ask for a sign-in there.
 func endNetworkSsoRouteInTx(ctx context.Context, tx server.PgTx, networkId server.Id, required bool, now time.Time) {
 	freeNetworkOwnersOfReauthInTx(ctx, tx, networkId, now)
-	if !required {
-		return
+	if required {
+		endNetworkSsoRuleInTx(ctx, tx, networkId, now)
 	}
+}
+
+// Ends a standing rule by the server's own hand, no Owner of the team asking.
+func endNetworkSsoRuleInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) {
 	server.RaisePgResult(tx.Exec(ctx, `UPDATE network_team SET sso_required = false WHERE network_id = $1`, networkId))
 	AddAdminEventInTx(ctx, tx, &AdminEvent{
 		NetworkId:  networkId,
@@ -288,44 +296,77 @@ func endNetworkSsoRouteInTx(ctx context.Context, tx server.PgTx, networkId serve
 }
 
 // Clears the reauth_deadline of the team's Owners who stand at now, so their
-// own sign-ins go on taking them in. One already past it may be a person the IdP
-// has ended, and stays out while another Owner stands to decide that; with none
-// left, every Owner's is cleared, since nobody else could ever let one in.
+// own sign-ins go on taking them in (networkOwnersOfReauth.freed).
 func freeNetworkOwnersOfReauthInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) {
-	standingMemberIds, lapsedMemberIds := []server.Id{}, []server.Id{}
-	// in member_id order, as every path that locks a team's Owners
-	result, err := tx.Query(
+	clearNetworkOwnersReauthInTx(ctx, tx, networkOwnersOfReauthWithQuery(ctx, tx, networkId, now, true).freed())
+}
+
+func clearNetworkOwnersReauthInTx(ctx context.Context, tx server.PgTx, memberIds []server.Id) {
+	server.RaisePgResult(tx.Exec(
 		ctx,
-		`
-			SELECT member_id, reauth_deadline IS NULL OR $3 < reauth_deadline
-			FROM network_member
-			WHERE network_id = $1 AND role = $2 AND NOT pending
-			ORDER BY member_id
-			FOR UPDATE
-		`,
-		networkId,
-		string(NetworkMemberRoleOwner),
-		now,
-	)
+		`UPDATE network_member SET reauth_deadline = NULL WHERE member_id = ANY($1)`,
+		memberIds,
+	))
+}
+
+// A team's Owners by their reauth_deadline, each list in member_id order.
+type networkOwnersOfReauth struct {
+	// no deadline
+	unbounded []server.Id
+	// a deadline still ahead
+	standing []server.Id
+	// a deadline that has passed
+	lapsed []server.Id
+}
+
+// The Owners whose deadline goes with the IdP sign-in it waits for: those who
+// stand. One already past it may be a person the IdP has ended, and stays out
+// while another Owner stands to decide that; with none left, every Owner's
+// goes, since nobody else could ever let one in.
+func (self *networkOwnersOfReauth) freed() []server.Id {
+	if len(self.unbounded) == 0 && len(self.standing) == 0 {
+		return self.lapsed
+	}
+	return self.standing
+}
+
+// The Owners who stay out.
+func (self *networkOwnersOfReauth) kept() []server.Id {
+	if len(self.unbounded) == 0 && len(self.standing) == 0 {
+		return []server.Id{}
+	}
+	return self.lapsed
+}
+
+// The team's Owners at now, pending ones left out; with hold, their rows stay
+// as they are to the transaction's end.
+func networkOwnersOfReauthWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time, hold bool) *networkOwnersOfReauth {
+	owners := &networkOwnersOfReauth{unbounded: []server.Id{}, standing: []server.Id{}, lapsed: []server.Id{}}
+	// in member_id order, as every path that locks a team's Owners
+	sql := `
+		SELECT member_id, reauth_deadline IS NOT NULL, COALESCE($3 < reauth_deadline, false)
+		FROM network_member
+		WHERE network_id = $1 AND role = $2 AND NOT pending
+		ORDER BY member_id
+	`
+	if hold {
+		sql += ` FOR UPDATE`
+	}
+	result, err := query.Query(ctx, sql, networkId, string(NetworkMemberRoleOwner), now)
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
 			var memberId server.Id
-			var standing bool
-			server.Raise(result.Scan(&memberId, &standing))
-			if standing {
-				standingMemberIds = append(standingMemberIds, memberId)
-			} else {
-				lapsedMemberIds = append(lapsedMemberIds, memberId)
+			var bounded, ahead bool
+			server.Raise(result.Scan(&memberId, &bounded, &ahead))
+			switch {
+			case !bounded:
+				owners.unbounded = append(owners.unbounded, memberId)
+			case ahead:
+				owners.standing = append(owners.standing, memberId)
+			default:
+				owners.lapsed = append(owners.lapsed, memberId)
 			}
 		}
 	})
-	freedMemberIds := standingMemberIds
-	if len(freedMemberIds) == 0 {
-		freedMemberIds = lapsedMemberIds
-	}
-	server.RaisePgResult(tx.Exec(
-		ctx,
-		`UPDATE network_member SET reauth_deadline = NULL WHERE member_id = ANY($1) AND reauth_deadline IS NOT NULL`,
-		freedMemberIds,
-	))
+	return owners
 }

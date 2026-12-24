@@ -4,6 +4,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"context"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // STORE-3's import into a store that has no place for git-lfs files (DESIGN 11.11's import row): Dana's own laptop holds
@@ -23,6 +25,7 @@ import (
 func TestE2eUserStore3FormatOff(t *testing.T) {
 	const large, notes = "tape.raw", "notes.txt"
 	run := newUserVariantRun(t, "STORE-3", userVariantIsland)
+	closing := newCaseClose(t, run.Case, nil)
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("requires stock git")
@@ -34,6 +37,7 @@ func TestE2eUserStore3FormatOff(t *testing.T) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.Laptop = true
+		settings.Configure = append(settings.Configure, closing.join)
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
@@ -66,6 +70,7 @@ func TestE2eUserStore3FormatOff(t *testing.T) {
 		source.run(ctx, t, "add", "--", ".")
 		source.run(ctx, t, "commit", "--quiet", "-m", "Add the tape")
 		plain, tip := source.run(ctx, t, "rev-parse", "plain"), source.run(ctx, t, "rev-parse", "main")
+		commits := strings.Fields(source.run(ctx, t, "rev-list", "main"))
 
 		refused := func(when string) {
 			t.Helper()
@@ -81,6 +86,8 @@ func TestE2eUserStore3FormatOff(t *testing.T) {
 			if strings.Contains(words, large) {
 				t.Errorf("%s: the refusal names a file, which a log may keep: %q", when, words)
 			}
+			closing.Screens().Showed("laptop", "ur evs import "+when, words)
+			closing.Screens().SaysError("laptop", "ur evs import "+when, "storage format 2", "keep the source")
 			if output, err := laptop.run(ctx, "evs", "status", journey.repoId.String()); err != nil || strings.Contains(output, "unfinished import") {
 				t.Fatalf("%s: the refused import left something open: %v\n%s", when, err, output)
 			}
@@ -114,6 +121,16 @@ func TestE2eUserStore3FormatOff(t *testing.T) {
 		clone := journey.clone(ctx, t, laptop)
 		clone.run(ctx, t, "lfs", "install", "--local")
 		clone.run(ctx, t, "lfs", "pull", "origin")
+		showUserNet(closing, "laptop", "the clone's notes", clone.run(ctx, t, "show", "HEAD:"+notes), text)
+		// each commit of her archive is in the repo once, after the refused import and the one of another branch
+		const commit = "imported commit"
+		for _, hash := range commits {
+			closing.Effects().Did(commit, hash)
+		}
+		closing.Effects().Read(commit, func(ctx context.Context) ([]string, error) {
+			listed, err := clone.try(ctx, "rev-list", "HEAD")
+			return strings.Fields(listed), err
+		})
 		if head := clone.run(ctx, t, "rev-parse", "HEAD"); head != tip {
 			t.Errorf("the clone stands at %s, want %s", head, tip)
 		}
@@ -123,6 +140,12 @@ func TestE2eUserStore3FormatOff(t *testing.T) {
 			}
 		}
 		privacy.Check(ctx, t)
+		closing.leaveOut("the island's log is on the laptop's `ur` alone, which verified it, and the store variant of the other STORE-3 tests reads one from a second device",
+			sidecartest.CaseCheckRecord)
+		closing.keepsItsOwnStore(world.Network, []sidecar.Id{laptop.Binding.SidecarId}, sidecar.Id(journey.repoId.Bytes()))
+		ledger := closing.transferLedger(world.Network)
+		ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+world.Network.Name, world.Network.Name)
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }

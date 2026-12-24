@@ -39,6 +39,7 @@ const (
 	eraseMoveSmallPath = "archive/small.txt"
 	eraseMoveLargePath = "archive/large.bin"
 	eraseMoveKeptPath  = "archive/kept.bin"
+	eraseMoveAfterPath = "archive/after.txt"
 	// inline in the push's record, and past what a record holds
 	eraseMoveSmallByteCount = 900
 	eraseMoveLargeByteCount = 150 << 10
@@ -124,9 +125,11 @@ func exportedSegmentCount(t testing.TB, dir string, repoId sidecar.Id) int {
 
 func TestE2eUserHome4StoreMovesPastAnErasure(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-4", userVariantStore)
+	closing := newCaseClose(t, run.Case, nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
+		settings.Configure = append(settings.Configure, closing.join)
 		// the store's dry runs and its drops wait for a clock it can trust, on the NAS and then on the laptop
 		settings.ClockGuarded = []string{userVariantNas, userVariantLaptop}
 		world := newUserVariantBase(t, settings)
@@ -136,8 +139,12 @@ func TestE2eUserHome4StoreMovesPastAnErasure(t *testing.T) {
 		world.OpenDevices(ctx, t)
 		phone, nas, laptop := world.Phone, world.Nas, world.Laptop
 		core := phone.app.Core()
+		const repoName, after = "erased and moved", "Written at the laptop's store"
+		closing.Plant(privacy.Capture, "the repo's name", repoName)
+		closing.settings.Privacy.UnshownKindReasons["planted: the repo's name"] = "Sam reads the repo's files by its id, and opens no list"
+		closing.Plant(privacy.Capture, "a file's words", after)
 		repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create the repo", func(callback sdk.SidecarResultCallback) {
-			phone.app.GetEvs().CreateRepo("general", "erased and moved", false, callback)
+			phone.app.GetEvs().CreateRepo("general", repoName, false, callback)
 		}))
 		if err != nil {
 			t.Fatal(err)
@@ -209,11 +216,30 @@ func TestE2eUserHome4StoreMovesPastAnErasure(t *testing.T) {
 			if client == nil {
 				return false, errors.New("it has no store client yet")
 			}
-			_, err := client.Repo(evsRepoId).Write(ctx, &sidecar.EvsWriteArgs{Path: "archive/after.txt", Content: strings.NewReader("moved"), Size: 5})
+			_, err := client.Repo(evsRepoId).Write(ctx, &sidecar.EvsWriteArgs{Path: eraseMoveAfterPath, Content: strings.NewReader(after), Size: int64(len(after))})
 			return err == nil, err
 		})
 		checkEraseMoveFiles(ctx, t, "at the laptop", core.EvsClient(), evsRepoId, erased, kept)
+		repo := core.EvsClient().Repo(evsRepoId)
+		closing.Screens().Reads("phone", eraseMoveAfterPath, func(ctx context.Context) (string, error) {
+			var body strings.Builder
+			_, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: eraseMoveAfterPath, Fresh: true}, &body)
+			return body.String(), err
+		})
+		closing.Screens().Says("phone", eraseMoveAfterPath, after)
+		files := []*caseRepoFile{{repo: repo, path: eraseMoveKeptPath, versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(kept.body)}}},
+			{repo: repo, path: eraseMoveAfterPath, versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(after)}}}}
+		for _, path := range []string{eraseMoveSmallPath, eraseMoveLargePath} {
+			// both versions stand in the history, dropped
+			files = append(files, &caseRepoFile{repo: repo, path: path, versions: []*caseFileWrite{{deviceName: "phone"}, {deviceName: "phone"}}})
+		}
 		privacy.Check(ctx, t)
+		store := &home3Store{world: world, run: run, laptop: laptop, repoId: repoId}
+		closing.expect(store.caseNetwork(files, "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas",
+			"repo_create by phone", "repo_grant by phone", "repo_admin by phone",
+			// the laptop is named for the store and holds it
+			"indexer_set by laptop", "indexer_set by laptop"))
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }

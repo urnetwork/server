@@ -290,13 +290,16 @@ func TestE2eUserImp2(t *testing.T) {
 		computetest.FakePackSetup, computetest.FakePackSkills, computetest.FakePackMcp, computetest.FakePackAgentsFile,
 		computetest.FakePackClaudeFile, computetest.FakePackBoth, computetest.FakePackNothing,
 	}
-	runUserImportWorld(t, &userImportWorldSettings{Name: "dana-link", Packs: packs}, func(ctx context.Context, t testing.TB, world *userImportWorld) {
+	closing := newCaseClose(t, "IMP-2", nil)
+	runUserImportWorld(t, &userImportWorldSettings{Name: "dana-link", Packs: packs, ConfigureWorld: closing.join}, func(ctx context.Context, t testing.TB, world *userImportWorld) {
 		const (
 			plugin     = "plugins/everything/"
 			linter     = "From another repository: import fixtures/linter to use it."
 			unofficial = "Claude Code on " + userPolicyTee + ": not supported by Anthropic; sidecar tests it each release."
 		)
+		desk := &userImportDesk{userImportWorld: world, closing: closing}
 		market := world.packs[computetest.FakePackMarketplace]
+		desk.requireStaysHome(market.Name)
 		digest, err := market.Files.Digest()
 		if err != nil {
 			t.Fatal(err)
@@ -304,6 +307,7 @@ func TestE2eUserImp2(t *testing.T) {
 
 		// 1 and 4: the review as her terminal prints it
 		shown := world.desk.mustRun(ctx, "import", market.Repo, "--dry-run")
+		desk.shows("ur import --dry-run", shown, market.Repo, world.commits[market.Name], unofficial)
 		for _, line := range []string{
 			"marketplace  Claude Code marketplace, Agent Skills",
 			userImportForge + market.Repo,
@@ -455,6 +459,7 @@ func TestE2eUserImp2(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s's review of %s: %v", name, link, err)
 				}
+				showUserNet(closing, name, "the review of a link", answer, market.Repo, world.commits[market.Name])
 				if review := readUserImportReview(t, answer); !sameUserImportReview(review, reviews[market.Name]) {
 					t.Fatalf("%s shows another review of %s:\n%s", name, link, answer)
 				}
@@ -464,6 +469,7 @@ func TestE2eUserImp2(t *testing.T) {
 		world.requireNothingFiled(ctx, t)
 		world.requireNotKept(t, userImportSkillText)
 		world.requirePrivate(t, map[string]string{"the pack's source": market.Repo, "the pack's text": userImportSkillText, "a site's name": "skills.example"})
+		desk.finishClose(ctx, t)
 		qualification.hold()
 	})
 }
