@@ -11,6 +11,7 @@ package sidecare2e
 import (
 	"context"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -145,8 +146,8 @@ func defaultWorldWriteBudgetCase() *worldWriteBudgetCase {
 }
 
 // Waits until the names of the repo's main ref stand in epoch, which a PATH_EPOCH push turns them to once its fold of
-// every version before it is paid for.
-func awaitWorldPathEpoch(ctx context.Context, t testing.TB, limit time.Duration, device *sidecart3.T3Device, repoId sidecar.Id, epoch uint64) time.Duration {
+// every version before it is paid for. path is a file of the repo.
+func awaitWorldPathEpoch(ctx context.Context, t testing.TB, limit time.Duration, device *sidecart3.T3Device, repoId sidecar.Id, path string, epoch uint64) time.Duration {
 	t.Helper()
 	client, err := device.EvsClient()
 	if err != nil {
@@ -154,6 +155,10 @@ func awaitWorldPathEpoch(ctx context.Context, t testing.TB, limit time.Duration,
 	}
 	started := time.Now()
 	awaitPassiveVaultWithinT3(t, ctx, limit, "the repo's names to turn", func(ctx context.Context) (bool, error) {
+		// the status tells the head this device last read, and a mapper's push alone reads none
+		if _, err := client.Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, io.Discard); err != nil {
+			return false, err
+		}
 		status, err := client.Repo(repoId).PathEpochStatus(ctx, sidecar.EvsMainRefName)
 		if err != nil {
 			return false, err
@@ -227,7 +232,7 @@ func TestE2eWorldAllotsItsWrites(t *testing.T) {
 		}
 		written = settings.PathCount - 1
 		shown("a new file after a device left", alone(1))
-		t.Logf("the repo's names turned %s after it", awaitWorldPathEpoch(ctx, t, settings.PushTimeout, owner, repoId, 2).Round(time.Millisecond))
+		t.Logf("the repo's names turned %s after it", awaitWorldPathEpoch(ctx, t, settings.PushTimeout, owner, repoId, owner.Name+"/page-0.txt", 2).Round(time.Millisecond))
 		shown("more than a ref holds unfolded", alone(settings.PushCount))
 	})
 }
