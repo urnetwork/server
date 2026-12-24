@@ -8,6 +8,7 @@ package model
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -27,6 +28,28 @@ func testIdpGoneDeadline(ctx context.Context, networkId server.Id, userId server
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET reauth_deadline = $3 WHERE network_id = $1 AND user_id = $2`, networkId, userId, deadline))
 	})
+}
+
+// What the team's authority notices say, oldest first: each of its two Owners and Admins is told, and reads the same.
+func testIdpGoneNotices(t testing.TB, ctx context.Context, networkId server.Id) []string {
+	t.Helper()
+	recipientActions := map[string][]string{}
+	for _, notice := range unsentTestNotices(t, ctx, networkId, SecurityNetworkAuthorityTemplateName) {
+		for _, change := range notice.changes(t) {
+			action, _ := change["action"].(string)
+			if action != SecurityNetworkAuthorityDomain && action != SecurityNetworkAuthorityDomainVerified {
+				recipientActions[notice.userAuth] = append(recipientActions[notice.userAuth], action)
+			}
+		}
+	}
+	noticed := []string{}
+	for _, actions := range recipientActions {
+		if len(noticed) != 0 && !slices.Equal(noticed, actions) || len(recipientActions) != 2 {
+			t.Fatalf("the Owners and Admins read %v", recipientActions)
+		}
+		noticed = actions
+	}
+	return noticed
 }
 
 // Only a fresh value in the domain's TXT records lets the team out: with none made, the standing challenge alone, another
@@ -81,7 +104,7 @@ func TestNetworkIdpGoneTakesTheFreshValueAlone(t *testing.T) {
 			if events := GetNetworkAdminEvents(ctx, networkId, 0, 0); len(events) != eventCount {
 				t.Fatalf("%s: %+v", when, events[eventCount:])
 			}
-			connect.AssertEqual(t, testSsoRequiredNotices(t, ctx, networkId), []string{})
+			connect.AssertEqual(t, testIdpGoneNotices(t, ctx, networkId), []string{})
 		}
 		name := NetworkDomainChallengeName(domain)
 		standing := GetNetworkDomain(ctx, networkId, domain).Challenge
@@ -141,7 +164,7 @@ func TestNetworkIdpGoneTakesTheFreshValueAlone(t *testing.T) {
 			events[1].Action != AdminEventActionSsoRequiredRemove || events[0].ActorKind != AdminEventActorSystem || events[1].ActorKind != AdminEventActorSystem {
 			t.Fatalf("the events: %+v", events)
 		}
-		connect.AssertEqual(t, testSsoRequiredNotices(t, ctx, networkId), []string{SecurityNetworkAuthoritySsoOptional})
+		connect.AssertEqual(t, testIdpGoneNotices(t, ctx, networkId), []string{SecurityNetworkAuthoritySsoOptional})
 
 		// the second run
 		lookupCount := domains.resolver.lookupCount()
@@ -151,7 +174,7 @@ func TestNetworkIdpGoneTakesTheFreshValueAlone(t *testing.T) {
 		if after := GetNetworkAdminEvents(ctx, networkId, 0, 0); len(after) != eventCount+2 {
 			t.Fatalf("a second run wrote %+v", after[eventCount+2:])
 		}
-		connect.AssertEqual(t, testSsoRequiredNotices(t, ctx, networkId), []string{SecurityNetworkAuthoritySsoOptional})
+		connect.AssertEqual(t, testIdpGoneNotices(t, ctx, networkId), []string{SecurityNetworkAuthoritySsoOptional})
 
 		// the value was used, though its record is still published
 		requireRule(true)
@@ -214,6 +237,75 @@ func TestNetworkIdpGoneIsForTheTeamsOwnVerifiedDomain(t *testing.T) {
 	})
 }
 
+// The domain tests' resolver with something that happens once, while a run waits for its first answer.
+type testIdpGoneResolver struct {
+	*testDomainResolver
+	meanwhile func()
+}
+
+func (self *testIdpGoneResolver) LookupTxt(ctx context.Context, name string) ([]string, error) {
+	if meanwhile := self.meanwhile; meanwhile != nil {
+		self.meanwhile = nil
+		meanwhile()
+	}
+	return self.testDomainResolver.LookupTxt(ctx, name)
+}
+
+// A run holds nothing while it looks the record up, and what changed meanwhile is seen. Of two runs at once the later
+// finds nothing left to change and writes nothing, though both found the record. A domain the team lost during the
+// lookup lets no Owner in.
+func TestNetworkIdpGoneSeesWhatChangedDuringItsLookup(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		const domain = "team.example"
+		domains := newTestDomains()
+		ahead := domains.nowTime().Add(time.Hour)
+		networkId, ownerSession, _ := newTestVerifiedDomain(t, ctx, domains, domain)
+		args := &NetworkIdpGoneArgs{NetworkId: networkId, Domain: domain}
+		other := newTestNetworkIdpGone(domains)
+		// a run with a value of its own published, and what happens during its lookup
+		run := func(meanwhile func()) (*NetworkIdpGoneChange, error) {
+			testIdpGoneDeadline(ctx, networkId, ownerSession.ByJwt.UserId, &ahead)
+			proof, err := other.IssueProof(ctx, args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			domains.resolver.set(proof.TxtName, proof.TxtValue)
+			resolver := &testIdpGoneResolver{testDomainResolver: domains.resolver, meanwhile: meanwhile}
+			return (&NetworkIdpGone{settings: DefaultNetworkIdpGoneSettings(), domains: &networkDomains{
+				settings: domains.settings,
+				now:      domains.nowTime,
+				resolver: func() NetworkDomainResolver { return resolver },
+			}}).End(ctx, args)
+		}
+
+		eventCount := len(GetNetworkAdminEvents(ctx, networkId, 0, 0))
+		change, err := run(func() {
+			if first, err := other.End(ctx, args); err != nil || !slices.Equal(first.FreedMemberIds, []server.Id{*ownerSession.ByJwt.MemberId}) {
+				t.Fatalf("the first of two runs: %+v %v", first, err)
+			}
+		})
+		if err != nil || change.Changes() {
+			t.Fatalf("the later of two runs: %+v %v", change, err)
+		}
+		if events := GetNetworkAdminEvents(ctx, networkId, 0, 0)[eventCount:]; len(events) != 1 || events[0].Action != AdminEventActionMemberReauthClear {
+			t.Fatalf("two runs at once wrote %+v", events)
+		}
+
+		change, err = run(func() {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_domain WHERE network_id = $1 AND domain = $2`, networkId, domain))
+			})
+		})
+		if change != nil || !errors.Is(err, ErrNetworkIdpGoneDomain) {
+			t.Fatalf("a domain lost during the lookup: %+v %v", change, err)
+		}
+		if member := GetNetworkMemberOfUser(ctx, networkId, ownerSession.ByJwt.UserId); member.ReauthDeadline == nil {
+			t.Fatalf("a domain lost during the lookup let the Owner in: %+v", member)
+		}
+	})
+}
+
 // A team that never required its IdP has its Owners bound by it all the same. Those who stand are freed; one past its
 // deadline is named and stays out while another stands, and goes free once the operator names it, under a proof of its
 // own. Each Owner freed is an event, and each run owes one notice of its own words. With no deadline there is nothing to
@@ -234,7 +326,7 @@ func TestNetworkIdpGoneOfATeamWithoutTheRule(t *testing.T) {
 		if change, err := gone.End(ctx, args); err != nil || change.Changes() {
 			t.Fatalf("a team its IdP binds nobody of: %+v %v", change, err)
 		}
-		connect.AssertEqual(t, testSsoRequiredNotices(t, ctx, networkId), []string{})
+		connect.AssertEqual(t, testIdpGoneNotices(t, ctx, networkId), []string{})
 
 		testIdpGoneDeadline(ctx, networkId, ownerSession.ByJwt.UserId, &ahead)
 		testIdpGoneDeadline(ctx, networkId, lapsedSession.ByJwt.UserId, &past)
@@ -263,7 +355,7 @@ func TestNetworkIdpGoneOfATeamWithoutTheRule(t *testing.T) {
 			if len(events) != 1 || events[0].Action != AdminEventActionMemberReauthClear || *events[0].TargetId != run.want.FreedMemberIds[0] {
 				t.Fatalf("run %d's events: %+v", index, events)
 			}
-			if notices := testSsoRequiredNotices(t, ctx, networkId); len(notices) != index+1 || notices[index] != SecurityNetworkAuthorityOwnerReauth {
+			if notices := testIdpGoneNotices(t, ctx, networkId); len(notices) != index+1 || notices[index] != SecurityNetworkAuthorityOwnerReauth {
 				t.Fatalf("run %d's notices: %q", index, notices)
 			}
 			if member := GetNetworkMember(ctx, run.want.FreedMemberIds[0]); member.ReauthDeadline != nil || member.Role != NetworkMemberRoleOwner {

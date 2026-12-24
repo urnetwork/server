@@ -234,7 +234,29 @@ func runUserTierUpgrade(t *testing.T) {
 
 		// back down: the review says when it starts, and nothing changes until then
 		shell := newUserPay2Cli(t, ctx, executable, laptop.core)
-		shell.confirm(t, ctx, "Compute Pro starts when Compute Ultra renews on "+end.Format("Jan 2, 2006")+"; nothing is charged today.", "compute", "plan", "pro")
+		down := "Compute Pro starts when Compute Ultra renews on " + end.Format("Jan 2, 2006") + "; nothing is charged today."
+		shell.confirm(t, ctx, down, "compute", "plan", "pro")
+		renewsAt := func(cents int64) {
+			t.Helper()
+			item := world.stripe.Subscription(subscriptionId)["items"].(map[string]any)["data"].([]any)[0].(map[string]any)
+			if price := item["price"].(map[string]any)["unit_amount"]; price != cents {
+				t.Fatalf("Stripe renews Sam's plan at %v cents, want %d", price, cents)
+			}
+		}
+		renewsAt(2_999)
+
+		// he thinks again: the month is paid at Compute Ultra already, so keeping it charges nothing and credits nothing
+		shell.confirm(t, ctx, "Compute Ultra renews on "+end.Format("Jan 2, 2006")+"; nothing is charged today.", "compute", "plan", "ultra")
+		renewsAt(9_999)
+		if after := world.stripe.SubscriptionInvoices(subscriptionId); len(after) != 2 {
+			t.Fatalf("undoing the move down billed the invoices %v", after)
+		}
+		requirePeriod(sidecar.ComputeTierUltra, endMs)
+		world.requireGrants(ctx, laptop, sidecar.ComputeMarketStripe, proGrant, movedUp)
+
+		// and down for good
+		shell.confirm(t, ctx, down, "compute", "plan", "pro")
+		renewsAt(2_999)
 		if after := world.stripe.SubscriptionInvoices(subscriptionId); len(after) != 2 {
 			t.Fatalf("moving down billed the invoices %v", after)
 		}

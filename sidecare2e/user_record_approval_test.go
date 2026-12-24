@@ -316,6 +316,9 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 		userRecordApprovalDeliver(ctx, t, world, laptop, receiver, ownerMail, from, inboundSubject, inboundText, mailSettings.Mail)
 
 		harness := newUserRecordHarness(ctx, t, executable, t.TempDir(), git, laptop)
+		// ur holds each hook to its own bound and says when the daemon missed it, which fails the hook here; how fast this
+		// host starts ur is REC-1's to time
+		harness.startAllowance = userTierPlanHarnessStart
 		harness.install(ctx, t)
 		const sessionId = "dana-outside-mail"
 		harness.writeTranscript(t, sessionId, "I found the rehearsal change in your mail.")

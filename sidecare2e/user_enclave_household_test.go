@@ -48,6 +48,7 @@ func TestE2eUserEnc3(t *testing.T) {
 			visit   = "Fitting"
 		)
 		desk := world.desk
+		world.recordPublishers(t)
 		world.public.expectImportWindows(closing)
 		// no device shows a password back
 		for kind, password := range map[string]string{"calendar password": userCalendarPassword, "new calendar password": userCalendarNewPassword} {
@@ -135,7 +136,9 @@ func TestE2eUserEnc3(t *testing.T) {
 			t.Errorf("the enclave's agent said %q while its event waited", turn.answer)
 		}
 		// the turn its event's answer starts asks for the shell, and stays open until Dana says
-		world.answerCard(ctx, t, world.awaitAsked(ctx, t, userEncCalendarCard, visit), sdk.SidecarDecisionApprove)
+		if _, heard := world.answerHeard(ctx, t, room, world.awaitAsked(ctx, t, userEncCalendarCard, visit), sdk.SidecarDecisionApprove, userEncHearTimeout); !heard {
+			t.Logf("the enclave did not hear of the event's approval within %s, and its poll brings it", userEncHearTimeout)
+		}
 		turn = world.decided(ctx, t, phone, secretary, userEncSendCard, crosses(secretary), sdk.SidecarDecisionDeny)
 		if said := phone.promptOf("Your call event"); !strings.Contains(said, "it was approved and ran") || calendar.events()[visit] == nil {
 			t.Errorf("the approved event: the enclave's agent was told %q", said)

@@ -449,6 +449,74 @@ func TestTierChangeOutlivesItsRequest(t *testing.T) {
 	})
 }
 
+// Two devices change the plan at once: the second asks Stripe only once what Stripe did for the first is recorded, so
+// the same tier asked twice is one change, refused as on already, and another tier moves the plan from where the first
+// left it (D-BAL-8, §48.6).
+func TestTierChangesOfTwoDevicesAreMadeInTurn(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		renewing := newComputeT3Renewing(t3, computeT3Midday(time.Now().UTC()))
+		_, checkout := newComputeT3Checkout(t3)
+		computeT3SpendableSale.open(renewing.networkId)
+		if err := controller.ComputeMonthlySubscribed(renewing.env, t3.ctx, renewing.settings, &controller.ComputeMonthlySubscription{
+			NetworkId: renewing.networkId, PayerMemberId: renewing.payerId, Tier: sidecar.ComputeTierMini,
+			StripeCustomerId: "cus_t3_" + renewing.payerId.String(), StripeSubscriptionId: "sub_t3_turns_" + renewing.networkId.String(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		type moved struct {
+			answer *controller.ComputeCheckoutAnswer
+			err    error
+		}
+		move := func(tier sidecar.ComputeTier) moved {
+			answer, err := controller.ComputeCheckout(renewing.env, t3.ctx, renewing.settings, computeT3Secrets{}, checkout, &controller.ComputeCheckoutRequest{
+				NetworkId: renewing.networkId, MemberId: renewing.payerId, Tier: tier,
+			})
+			return moved{answer, err}
+		}
+		renewsAs := func(want sidecar.ComputeTier) {
+			t.Helper()
+			if state := renewing.state().Monthly; !state.On || state.Tier != want {
+				t.Errorf("the plan: %+v, want %s", state, want.Name())
+			}
+		}
+		for _, c := range []struct {
+			first, second, before sidecar.ComputeTier
+			sent                  int
+			refusal               controller.ComputeCheckoutRefusal
+		}{
+			{sidecar.ComputeTierPro, sidecar.ComputeTierPro, sidecar.ComputeTierMini, 1, controller.ComputeCheckoutRefusal(controller.ComputeAutoRenewRefusalMonthlyOn)},
+			{sidecar.ComputeTierUltra, sidecar.ComputeTierMini, sidecar.ComputeTierPro, 2, ""},
+		} {
+			second, sent := make(chan moved, 1), 0
+			computeT3Renew.onChange(renewing.networkId, func(ctx context.Context) *controller.ComputeStripeTierAnswer {
+				sent += 1
+				if sent == 1 {
+					// the other device asks while the first's change is at Stripe, and waits for its record
+					waiting := len(renewing.clock.PendingTimers())
+					go func() { second <- move(c.second) }()
+					if err := renewing.clock.AwaitTimers(ctx, waiting+1); err != nil {
+						t.Errorf("the second device does not wait: %v", err)
+					}
+					renewsAs(c.before)
+				} else {
+					renewsAs(c.first)
+				}
+				return &controller.ComputeStripeTierAnswer{Changed: true}
+			})
+			if first := move(c.first); first.err != nil || !first.answer.Changed {
+				t.Fatalf("the first device's %s: %+v", c.first.Name(), first)
+			}
+			renewing.clock.Advance(renewing.settings.TierChangeLockPollTime)
+			last := <-second
+			if last.err != nil || last.answer.Refusal != c.refusal || last.answer.Changed == (c.refusal != "") || sent != c.sent {
+				t.Fatalf("the second device's %s: %+v, after %d changes sent", c.second.Name(), last, sent)
+			}
+			renewsAs(c.second)
+		}
+	})
+}
+
 // Turning threshold off before a run sends nothing; a top-up already sent and not final is still credited when its
 // money is; turning the plan off cancels its subscription, and an invoice paid before still grants its month.
 func TestTurningOffCancelsOnlyUnsentCharges(t *testing.T) {

@@ -25,8 +25,10 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/pushservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -159,6 +161,8 @@ type userEncWorld struct {
 	sources map[*sidecar.Sidecar]*userEncSource
 	// The cards of the enclave's agents that were answered.
 	answered map[string]bool
+	// What the push service did for each client, where recordPublishers keeps it.
+	publishers *userEncPublishers
 }
 
 func newUserEncSettings(name string) *userImportRoomWorldSettings {
@@ -784,16 +788,31 @@ const userEncHearTimeout = 5 * time.Second
 // fails where it took longer than userEncHearTimeout from her tap to the enclave's own record of it.
 func (self *userEncWorld) decidedByHint(ctx context.Context, t testing.TB, room *userImportRoom, phone *userEncPhone, agentId string, action string, what string, verdict string) *userToolTurn {
 	t.Helper()
-	gate, err := room.room.guest.Sidecar().ApprovalGate()
-	if err != nil {
-		t.Fatalf("the enclave's gate: %v", err)
-	}
 	defer func() {
 		if t.Failed() {
 			phone.logLast(t, agentId)
 		}
 	}()
 	card := self.awaitAsked(ctx, t, action, what)
+	took, heard := self.answerHeard(ctx, t, room, card, verdict, userEncAnswerTimeout)
+	if !heard {
+		t.Fatalf("the enclave never heard Dana's answer about %s", what)
+	}
+	t.Logf("the enclave heard Dana's answer about %s after %s", what, took)
+	if userEncHearTimeout < took {
+		t.Errorf("the enclave heard Dana's answer about %s only after %s", what, took)
+	}
+	return phone.awaitLongTurn(ctx, t, agentId, userEncAnswerTimeout)
+}
+
+// Answers card as Dana on her phone, and says how long the enclave whose call waits took to hear it. heard is false
+// where it did not within timeout. Past userEncHearTimeout what hands a hint on is printed, since it logs nothing.
+func (self *userEncWorld) answerHeard(ctx context.Context, t testing.TB, room *userImportRoom, card *sdk.SidecarApprovalItem, verdict string, timeout time.Duration) (took time.Duration, heard bool) {
+	t.Helper()
+	gate, err := room.room.guest.Sidecar().ApprovalGate()
+	if err != nil {
+		t.Fatalf("the enclave's gate: %v", err)
+	}
 	asked := sidecar.Id(card.ApprovalId.Bytes())
 	heardTimes := make(chan time.Time, 1)
 	// another request's news says nothing of this answer
@@ -809,19 +828,82 @@ func (self *userEncWorld) decidedByHint(ctx context.Context, t testing.TB, room 
 	defer remove()
 	answeredTime := time.Now()
 	self.answerCard(ctx, t, card, verdict)
-	step, cancel := context.WithTimeout(ctx, userEncAnswerTimeout)
+	step, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	late, stop := context.WithTimeout(ctx, userEncHearTimeout)
+	defer stop()
 	select {
 	case heardTime := <-heardTimes:
-		took := heardTime.Sub(answeredTime)
-		t.Logf("the enclave heard Dana's answer about %s after %s", what, took)
-		if userEncHearTimeout < took {
-			t.Errorf("the enclave heard Dana's answer about %s only after %s", what, took)
-		}
-	case <-step.Done():
-		t.Fatalf("the enclave never heard Dana's answer about %s", what)
+		return heardTime.Sub(answeredTime), true
+	case <-late.Done():
+		self.tellHints(ctx, t, room)
+		tellUserEncStacks(t, "(*evsSubscriber).run(", "(*publisherRun).run(", "(*ApprovalInbox).Run(")
 	}
-	return phone.awaitLongTurn(ctx, t, agentId, userEncAnswerTimeout)
+	select {
+	case heardTime := <-heardTimes:
+		return heardTime.Sub(answeredTime), true
+	case <-step.Done():
+		return 0, false
+	}
+}
+
+// The last userEncPublisherSteps steps of each client's publisher, by the client's id: a read of its hints, a reset, and
+// what its client acknowledged. Safe for concurrent use.
+type userEncPublishers struct {
+	stateLock sync.Mutex
+	steps     map[string][]string
+}
+
+const userEncPublisherSteps = 40
+
+// Keeps what each client's publisher does until the test ends, for tellHints. A publisher logs none of it.
+func (self *userEncWorld) recordPublishers(t testing.TB) {
+	t.Helper()
+	const prefix = "pushservice.publisher."
+	publishers := &userEncPublishers{steps: map[string][]string{}}
+	self.publishers = publishers
+	remove, err := sidecartest.InstallTestHooks(nil, func(name string, key string) {
+		step, isPublisher := strings.CutPrefix(name, prefix)
+		if !isPublisher || !strings.HasSuffix(step, ".before") {
+			return
+		}
+		publishers.stateLock.Lock()
+		defer publishers.stateLock.Unlock()
+		steps := append(publishers.steps[key], time.Now().Format("05.000 ")+strings.TrimSuffix(step, ".before"))
+		publishers.steps[key] = steps[max(0, len(steps)-userEncPublisherSteps):]
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(remove)
+}
+
+// The steps kept for one client.
+func (self *userEncPublishers) of(clientId string) []string {
+	if self == nil {
+		return nil
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.steps[clientId])
+}
+
+// Prints how far the hint of Dana's answer came: the vault's topic as the push service last wrote it for the enclave, the
+// newest hint in the enclave's stream, and the one its client acknowledged.
+func (self *userEncWorld) tellHints(ctx context.Context, t testing.TB, room *userImportRoom) {
+	t.Helper()
+	redis, clientId := self.T3().Host().Redis, connect.Id(room.room.guest.Sidecar().Identity().ClientId)
+	versions, versionsErr := redis.HashGetAll(ctx, pushservice.HintVersionsKey(clientId))
+	tail, found, tailErr := pushservice.ReadHintTail(ctx, redis, clientId)
+	t.Logf("the enclave's hints: %s is at %d (%v), the newest %+v, %t (%v)", sidecar.PushTopicEvs(self.vaultId),
+		pushservice.ParseHintVersions(versions)[sidecar.PushTopicEvs(self.vaultId)], versionsErr, tail, found, tailErr)
+	for _, key := range []string{pushservice.HintSeqKey(clientId), pushservice.HintAckKey(clientId), pushservice.HintLiveKey(clientId)} {
+		value, held, err := redis.Get(ctx, key)
+		t.Logf("the enclave's %s holds %q, %t (%v)", key, value, held, err)
+	}
+	t.Logf("the enclave's publisher did %q", self.publishers.of(clientId.String()))
+	phoneId := connect.Id(self.phone.app.Core().Identity().ClientId)
+	t.Logf("the phone's did %q", self.publishers.of(phoneId.String()))
 }
 
 // Waits for the phone's card of a call that waits for Dana, and answers each card once. what is on the card.

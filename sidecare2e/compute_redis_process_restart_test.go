@@ -390,7 +390,11 @@ func (self *computeRestartRedis) Restart(ctx context.Context) {
 }
 
 func computeRedisClient(authority string) *redis.Client {
-	return redis.NewClient(&redis.Options{Addr: authority, MaxRetries: -1, DialTimeout: time.Second, DialerRetries: 1})
+	return redis.NewClient(&redis.Options{
+		Addr: authority, MaxRetries: -1, DialerRetries: 1,
+		// the stand's own Redis processes, by the addresses the harness gave them
+		DialTimeout: time.Second, Dialer: (&net.Dialer{Timeout: time.Second}).DialContext,
+	})
 }
 
 // The process and run ids of the Redis at authority.

@@ -38,6 +38,8 @@ const (
 	irevCorrectAnswer = "april.json has the corrected row and total."
 	irevRosterTask    = "Write the July roster to roster.json. Have it ready in 20 minutes."
 	irevRosterAnswer  = "roster.json holds the July roster."
+	irevRotaTask      = "Write the August rota to rota.json. Have it ready in 20 minutes."
+	irevRotaAnswer    = "rota.json holds the August rota."
 	// What a check costs where every model runs on the device.
 	irevFree = "Up to $0.00 a check. The run holds $0.00 at its start."
 )
@@ -490,23 +492,6 @@ func (self *userReviewRepository) revises(t testing.TB, ctx context.Context) {
 	agent := self.open(t, ctx, self.laptop, &sidecar.HarnessAgentSpec{Name: name, Model: irevQwen, Profile: sidecar.HarnessProfileLocal,
 		Tools: []string{"read", "write", sidecar.AgentToolWorkPlan}})
 	defer agent.Close()
-	// what a run with a time reads of its clock comes after the prompt and each result
-	worker := func(after string, calls []*computetest.ScriptedToolCall) *computetest.ScriptedTurn {
-		return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevQwen, AfterToolCallId: after}, Reasoning: []string{self.private["reasoning"]}, ToolCalls: calls}
-	}
-	asked := func(text string, calls []*computetest.ScriptedToolCall) *computetest.ScriptedTurn {
-		turn := worker("", calls)
-		turn.Match.AfterUserText = text
-		return turn
-	}
-	says := func(after, text string) *computetest.ScriptedTurn {
-		turn := worker(after, nil)
-		turn.Text = []string{text}
-		return turn
-	}
-	pass := func() *computetest.ScriptedTurn {
-		return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevGemma}, Text: []string{irevPass}}
-	}
 	plan := func(id string, state sidecar.AgentWorkState) []*computetest.ScriptedToolCall {
 		later := func(id, title string) map[string]any {
 			return map[string]any{"id": id, "title": title, "state": string(sidecar.AgentWorkTodo), "pass": "later", "estimate": 1, "makes": []string{"roster.json"}}
@@ -523,12 +508,12 @@ func (self *userReviewRepository) revises(t testing.TB, ctx context.Context) {
 		return userReviewCall(t, id, "write", map[string]any{"path": "roster.json", "content": content})
 	}
 	turn, calls := self.run(t, ctx, self.laptop, agent, irevRosterTask, []*computetest.ScriptedTurn{
-		asked(irevRosterTask, plan("roster-plan", sidecar.AgentWorkDoing)),
-		worker("roster-plan", write("roster-write", written)),
-		worker("roster-write", plan("roster-written", sidecar.AgentWorkDone)),
-		says("roster-written", irevRosterAnswer), pass(),
-		asked(sort, write("roster-sort", sorted)), says("roster-sort", "The names are in order."), pass(),
-		asked(trim, write("roster-trim", trimmed)), says("roster-trim", "The backup is gone."),
+		self.asked(irevRosterTask, plan("roster-plan", sidecar.AgentWorkDoing)),
+		self.works("roster-plan", write("roster-write", written)),
+		self.works("roster-write", plan("roster-written", sidecar.AgentWorkDone)),
+		self.says("roster-written", irevRosterAnswer), irevJudges(irevPass),
+		self.asked(sort, write("roster-sort", sorted)), self.says("roster-sort", "The names are in order."), irevJudges(irevPass),
+		self.asked(trim, write("roster-trim", trimmed)), self.says("roster-trim", "The backup is gone."),
 	})
 	if turn.checks != 2 {
 		t.Fatalf("the roster and what changed it later were reviewed %d times", turn.checks)
@@ -542,7 +527,7 @@ func (self *userReviewRepository) revises(t testing.TB, ctx context.Context) {
 	raw, err := self.laptop.view.RunCard(agent.Id().String())
 	card := userReviewJson[sidecar.HarnessRunCard](t, raw, err)
 	if results := card.Results; len(results) != 3 || results[0].Stage != "delivered" || results[1].Stage != "kept" || results[2].Stage != "tried, not kept" ||
-		results[2].Detail != "Didn't pass review." || !strings.Contains(results[2].Branch, "/tried/") {
+		results[2].Detail != "No check was left to review it." || !strings.Contains(results[2].Branch, "/tried/") {
 		t.Fatalf("the roster's card shows %+v", results)
 	}
 	files, err := filepath.Glob(filepath.Join(self.desk, "*", "roster.json"))
@@ -551,6 +536,148 @@ func (self *userReviewRepository) revises(t testing.TB, ctx context.Context) {
 	}
 	if kept, err := os.ReadFile(files[0]); err != nil || string(kept) != sorted {
 		t.Fatalf("Dana's roster reads %q, %v", kept, err)
+	}
+}
+
+// The worker's next turn after the result of a call. What a run with a time
+// reads of its clock comes after the prompt and each result.
+func (self *userReviewRepository) works(after string, calls []*computetest.ScriptedToolCall) *computetest.ScriptedTurn {
+	return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevQwen, AfterToolCallId: after}, Reasoning: []string{self.private["reasoning"]}, ToolCalls: calls}
+}
+
+// The worker's first turn after a message that holds text.
+func (self *userReviewRepository) asked(text string, calls []*computetest.ScriptedToolCall) *computetest.ScriptedTurn {
+	turn := self.works("", calls)
+	turn.Match.AfterUserText = text
+	return turn
+}
+
+// The worker's answer after the result of a call.
+func (self *userReviewRepository) says(after, text string) *computetest.ScriptedTurn {
+	turn := self.works(after, nil)
+	turn.Text = []string{text}
+	return turn
+}
+
+// The reviewer's next verdict.
+func irevJudges(verdict string) *computetest.ScriptedTurn {
+	return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevGemma}, Text: []string{verdict}}
+}
+
+// The laptop's agent has its rota reviewed and ends, while a helper sorts it as
+// Dana agreed for later. The helper's own reviewer passes what the helper was
+// told to do. Its end wakes the agent, and the agent's reviewer reads the sorted
+// rota before it is kept, against what Dana asked. It fails, so Dana keeps the
+// rota that passed and the change waits on its own branch. The agent's word on
+// it is reviewed as any answer (§49.6).
+func (self *userReviewRepository) helped(t testing.TB, ctx context.Context) {
+	t.Helper()
+	const (
+		name    = "rota"
+		sort    = "Sort the rota by name"
+		order   = "Put the names of rota.json in order."
+		written = "{\n  \"august\": [\"Omar\", \"Ana\"]\n}\n"
+		sorted  = "{\n  \"august\": [\"Ana\"]\n}\n"
+		noted   = "The rota stays as it was reviewed."
+	)
+	self.laptop.reviewer(t, ctx, name, irevGemma, "", "", irevFree, "y")
+	tools := []string{"read", "write", sidecar.AgentToolWorkPlan}
+	agent := self.open(t, ctx, self.laptop, &sidecar.HarnessAgentSpec{Name: name, Model: irevQwen, Profile: sidecar.HarnessProfileLocal,
+		Tools: append([]string{sidecar.HarnessToolAgentLaunch}, tools...)})
+	defer agent.Close()
+	plan := func(id string, state sidecar.AgentWorkState) []*computetest.ScriptedToolCall {
+		return userReviewCall(t, id, sidecar.AgentToolWorkPlan, map[string]any{"goal": "Write the August rota, " + self.private["plan"],
+			"done": "rota.json parses.", "first_pass": []string{"write"}, "estimate": 2, "deadline": "20 minutes",
+			"later": []map[string]any{{"text": sort, "kind": "do", "why": "A name is found faster"}},
+			"steps": []map[string]any{
+				{"id": "write", "title": "Write the rota", "state": string(state), "makes": []string{"rota.json"}, "estimate": 2},
+				{"id": "sort", "title": sort, "state": string(sidecar.AgentWorkTodo), "pass": "later", "estimate": 1, "makes": []string{"rota.json"},
+					"agent": map[string]any{"model": irevQwen, "instructions": order, "tools": tools}},
+			}})
+	}
+	own := func(id string, state sidecar.AgentWorkState) []*computetest.ScriptedToolCall {
+		return userReviewCall(t, id, sidecar.AgentToolWorkPlan, map[string]any{"goal": sort, "done": "rota.json is in order.", "first_pass": []string{"order"},
+			"estimate": 1, "deadline": "with the run", "steps": []map[string]any{
+				{"id": "order", "title": sort, "state": string(state), "makes": []string{"rota.json"}, "estimate": 1}}})
+	}
+	write := func(id, content string) []*computetest.ScriptedToolCall {
+		return userReviewCall(t, id, "write", map[string]any{"path": "rota.json", "content": content})
+	}
+	told := self.asked("The names are in order.", nil)
+	told.Text = []string{noted}
+	turns := []*computetest.ScriptedTurn{
+		self.asked(irevRotaTask, plan("rota-plan", sidecar.AgentWorkDoing)),
+		self.works("rota-plan", write("rota-write", written)),
+		self.works("rota-write", plan("rota-written", sidecar.AgentWorkDone)),
+		self.says("rota-written", irevRotaAnswer), irevJudges(irevPass),
+		self.asked(order, own("sort-plan", sidecar.AgentWorkDoing)),
+		self.works("sort-plan", write("sort-write", sorted)),
+		self.works("sort-write", own("sort-written", sidecar.AgentWorkDone)),
+		self.says("sort-written", "The names are in order."), irevJudges(irevPass), irevJudges(irevFail),
+		told, irevJudges(irevPass),
+	}
+	for _, turn := range turns {
+		turn.Usage = &sidecar.InferUsage{InputTokens: 80, OutputTokens: 20}
+	}
+	start := len(self.model.Calls())
+	defer func() {
+		if !t.Failed() {
+			return
+		}
+		for i, call := range self.model.Calls()[start:] {
+			last := ""
+			if call.Request != nil && len(call.Request.Messages) != 0 {
+				last = call.Request.Messages[len(call.Request.Messages)-1].Text()
+			}
+			t.Logf("call %d of the rota's went to %s at turn %d, %v: %.600s", i+1, call.Name, call.Turn, call.Err, last)
+		}
+	}()
+	if err := self.model.Script(turns...); err != nil {
+		t.Fatal(err)
+	}
+	if err := self.laptop.view.Prompt(agent.Id().String(), irevRotaTask); err != nil {
+		t.Fatal(err)
+	}
+	for i, checks := range []int{1, 2} {
+		if turn := self.laptop.turn(t, ctx, agent); turn.reason != sidecar.HarnessStopEnded || turn.checks != checks {
+			t.Fatalf("run %d of the rota ended %q %q after %d reviews", i+1, turn.reason, turn.message, turn.checks)
+		}
+	}
+	reviews := []*userReviewRequest{}
+	for _, call := range self.model.Calls()[start:] {
+		if call.Err != nil {
+			t.Fatalf("a call of the rota's went to %s: %v", call.Name, call.Err)
+		}
+		if call.Name == irevGemma {
+			reviews = append(reviews, self.reviewed(t, call.Request))
+		}
+	}
+	if len(reviews) != 4 || self.model.Remaining() != 0 {
+		t.Fatalf("the rota was reviewed %d times, with %d turns left", len(reviews), self.model.Remaining())
+	}
+	if task := reviews[1].Task.Request; !strings.Contains(task, order) || strings.Contains(task, irevRotaTask) {
+		t.Fatalf("the helper's own work was reviewed for %q", task)
+	}
+	for i, content := range map[int]string{0: written, 2: sorted} {
+		if files := reviews[i].Result.Files; reviews[i].Task.Request != irevRotaTask || len(files) != 1 || files[0].Name != "rota.json" || files[0].Content != content {
+			t.Fatalf("review %d was of %q with %+v", i, reviews[i].Task.Request, files)
+		}
+	}
+	if last := reviews[3].Result; last.Answer != noted || len(last.Files) != 0 {
+		t.Fatalf("the woken agent's answer was reviewed as %+v", last)
+	}
+	raw, err := self.laptop.view.RunCard(agent.Id().String())
+	card := userReviewJson[sidecar.HarnessRunCard](t, raw, err)
+	if results := card.Results; len(results) != 2 || results[0].Stage != "delivered" || results[1].Stage != "tried, not kept" ||
+		results[1].Detail != "Didn't pass review." || !strings.Contains(results[1].Branch, "/tried/") {
+		t.Fatalf("the rota's card shows %+v", results)
+	}
+	files, err := filepath.Glob(filepath.Join(self.desk, "*", "rota.json"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("the rota is in %d of the laptop's workspaces, %v", len(files), err)
+	}
+	if kept, err := os.ReadFile(files[0]); err != nil || string(kept) != written {
+		t.Fatalf("Dana's rota reads %q, %v", kept, err)
 	}
 }
 
@@ -625,8 +752,8 @@ func (self *userReviewRepository) reviewed(t testing.TB, request *sidecar.InferR
 func (self *userReviewRepository) finish(ctx context.Context, t testing.TB, closing *caseClose) {
 	t.Helper()
 	sayUserReview("build machine", irevRuns, self.build.shown(), irevRepairTask, irevRepairAnswer, irevGemma)
-	sayUserReview(irevLaptop, irevRuns, self.laptop.shown(), irevCorrectTask, irevCorrectAnswer, irevRosterTask, irevRosterAnswer, irevGemma)
-	for kind, texts := range map[string][]string{"IREV-1 prompt": {irevRepairTask, irevCorrectTask, irevRosterTask}, "IREV-1 answer": {irevRepairAnswer, irevCorrectAnswer, irevRosterAnswer}} {
+	sayUserReview(irevLaptop, irevRuns, self.laptop.shown(), irevCorrectTask, irevCorrectAnswer, irevRosterTask, irevRosterAnswer, irevRotaTask, irevRotaAnswer, irevGemma)
+	for kind, texts := range map[string][]string{"IREV-1 prompt": {irevRepairTask, irevCorrectTask, irevRosterTask, irevRotaTask}, "IREV-1 answer": {irevRepairAnswer, irevCorrectAnswer, irevRosterAnswer, irevRotaAnswer}} {
 		for _, text := range texts {
 			closing.Plant(closing.currentCapture(), kind, text)
 		}

@@ -124,7 +124,7 @@ func TestE2eUserTeam8HostedSharedSessionReceipts(t *testing.T) {
 		refuse(benVault)
 		refuse(anaVault)
 		t.Log("Gil's verified Auditor device was refused both private sessions")
-		qualification.checkpoint(t, world)
+		qualification.checkpoint(t, world, WorldBlockEvs)
 
 		vaultId := benVault.vault.RepoId()
 		share, err := team.FileStatement(ctx, benDevice, bridge.SignedType_SIGNED_EVS_SHARE, &protocol.EvsShare{
@@ -502,7 +502,11 @@ func TestE2eUserTeam8HostedAuditCursorRoleRevocation(t *testing.T) {
 			model.VerifyNetworkAdminEventResults(team.NetworkId, append(slices.Clone(first.Events), exported.Events...)) != nil {
 			t.Fatal("Gil's two export pages did not join along the verified chain")
 		}
-		qualification.checkpoint(t, world)
+		// the api that starts again knows Gil's session and his cursor, and both end with his role
+		qualification.checkpoint(t, world, userTeamApi)
+		if resumed := page(next, bearer); resumed.Events[0].ChainSha256 != exported.Events[0].ChainSha256 {
+			t.Fatal("Gil's cursor reads another event after api started again")
+		}
 		pin, err := team.ChangeRole(ctx, ana, gil, bridge.MemberRole_MEMBER_ROLE_MEMBER)
 		if err != nil {
 			t.Fatal(err)

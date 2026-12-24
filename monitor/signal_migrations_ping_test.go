@@ -319,7 +319,7 @@ func migrationPingDatabaseCheck(t testing.TB, ctx context.Context) (Row, string)
 // their removal is no drift; a partition named against its bounds, or an old
 // table back, breaks the contract that owns it.
 func TestMigrationPingPartitionArtifactsOnAMigratedDatabase(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+	snMainnetMigrationTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		row, drift := migrationPingDatabaseCheck(t, ctx)
 		for _, artifact := range migrationPingArtifacts {
