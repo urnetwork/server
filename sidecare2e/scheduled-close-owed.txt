@@ -58,9 +58,6 @@ TestE2eUserTeam3
 TestE2eUserTeam4
 TestE2eUserTier19Wizard
 TestE2eUserTier27Wizard
-TestE2eUserTmpl12
-TestE2eUserTmpl13
-TestE2eUserTmpl14
 TestE2eUserTmpl15Report
 TestE2eUserTmpl4Refusals
 TestE2eUserTmpl5Limit
