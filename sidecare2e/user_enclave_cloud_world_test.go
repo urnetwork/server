@@ -107,6 +107,8 @@ type userEnc5Sam struct {
 	before bool
 	// the scheduled run, whose chaos adds an outage; nil for none
 	stock *userParStock
+	// what his steps did, for the case's close (user_enclave_cloud_close_test.go)
+	notes *userEnc5Notes
 
 	stateLock sync.Mutex
 	// the text of each invite a VM read, a secret nothing but the VM's cloud may hold
@@ -145,6 +147,11 @@ func newUserEnc5SamWith(ctx context.Context, t testing.TB, world *World, space *
 	if err != nil {
 		t.Fatal(err)
 	}
+	sam.notes.admit(network.Owner().Sidecar().Identity().SidecarId, "laptop")
+	for range network.Clients[1:] {
+		// the network's first device admitted each further one as the network was made
+		sam.notes.sign("sidecar_admit", "laptop")
+	}
 	sam.join(ctx, t, network)
 	return sam
 }
@@ -152,7 +159,7 @@ func newUserEnc5SamWith(ctx context.Context, t testing.TB, world *World, space *
 // A person with an account at each fake cloud and no network yet.
 func newUserEnc5Clouds(world *World, space *sdk.NetworkSpace) *userEnc5Sam {
 	sam := &userEnc5Sam{
-		world: world, space: space, clock: &userEnc5Clock{}, creates: map[string]*userEnc5Create{},
+		world: world, space: space, clock: &userEnc5Clock{}, creates: map[string]*userEnc5Create{}, notes: newUserEnc5Notes(),
 		gcp: sidecartest.NewFakeGcp(&sidecartest.FakeGcpArgs{
 			Project: userEnc5Project, ProjectNumber: userEnc5ProjectNumber, OauthClientId: userEnc5OauthClient, Clock: sidecar.RealClock{},
 		}),
@@ -277,6 +284,8 @@ func (self *userEnc5Sam) openPhone(ctx context.Context, t testing.TB, adjust use
 	}, sdk.SidecarComponentEvs)
 	device.app, device.core = device.phone.app, device.phone.app.Core()
 	userFindAdmitPhone(ctx, t, self.network.Owner(), device.app)
+	self.notes.admit(device.core.Identity().SidecarId, device.name)
+	self.notes.sign("sidecar_admit", "laptop")
 	device.awaitVault(ctx, t)
 	return device
 }
@@ -364,6 +373,7 @@ func (self *userEnc5Sam) openComputer(ctx context.Context, t testing.TB, compute
 		approvals: sdk.NewSidecarApprovalsForTest(t, core),
 	}
 	app.SetConnectHost(device.browser)
+	self.notes.admit(core.Identity().SidecarId, name)
 	device.awaitVault(ctx, t)
 	return device
 }
@@ -413,6 +423,7 @@ func userEnc5Answer[R any](ctx context.Context, t testing.TB, device *userEnc5De
 		if answer.Error != nil {
 			device.sam.hear(answer.Error.Error())
 		}
+		device.sam.notes.show(device.name, what, userEnc5Text(answer.Result, answer.Error))
 		return answer.Result, answer.Error
 	case <-ctx.Done():
 		t.Fatalf("%s on Sam's %s did not answer: %v", what, device.name, ctx.Err())
@@ -452,6 +463,7 @@ func (self *userEnc5Device) refused(ctx context.Context, t testing.TB, what stri
 	if userEnc5Code(err) != code {
 		t.Fatalf("%s on Sam's %s answered %v, want %s", what, self.name, err, code)
 	}
+	self.sam.notes.say(self.name, what, code)
 	return err
 }
 
@@ -517,6 +529,8 @@ func (self *userEnc5Device) projects(ctx context.Context, t testing.TB) *userEnc
 		picker.Projects[0].Id != userEnc5Project || picker.Projects[0].BillingEnabled == nil {
 		t.Fatalf("the projects the app shows: %s, %v", answer.Data, err)
 	}
+	self.sam.notes.show(self.name, "the projects", string(answer.Data))
+	self.sam.notes.say(self.name, "the projects", userEnc5Project)
 	for _, private := range []string{"redirect", "token", "127.0.0.1", "code="} {
 		if bytes.Contains(bytes.ToLower(answer.Data), []byte(private)) {
 			t.Fatalf("the projects list names the sign-in's %s", private)
@@ -605,6 +619,7 @@ func (self *userEnc5Create) next(ctx context.Context, t testing.TB) *sdk.Sidecar
 	select {
 	case resource := <-self.heard:
 		self.device.sam.hear(resource)
+		self.device.sam.notes.show(self.device.name, "a machine being made", userEnc5Text(resource, nil))
 		if resource.ResourceId != nil && self.stack == nil {
 			self.stack = resource.ResourceId
 		}
@@ -638,6 +653,11 @@ func (self *userEnc5Create) running(ctx context.Context, t testing.TB) *sdk.Side
 	if resource.State != "running" || resource.Code != "" || resource.SidecarId == nil {
 		t.Fatalf("the create on Sam's %s ended as %+v after %v", self.device.name, resource, self.steps)
 	}
+	notes := self.device.sam.notes
+	notes.make(resource.Cloud, userEnc5Id(t, self.stack))
+	// a machine is an indexer of the network from the moment its setup ends
+	notes.sign("indexer_set", self.device.name)
+	notes.say(self.device.name, "a machine being made", `"state":"running"`)
 	return resource
 }
 
@@ -648,6 +668,7 @@ func (self *userEnc5Create) failed(ctx context.Context, t testing.TB, code strin
 	if resource.State != "failed" || resource.Code != code {
 		t.Fatalf("the create on Sam's %s ended as %+v after %v, want %s", self.device.name, resource, self.steps, code)
 	}
+	self.device.sam.notes.say(self.device.name, "a machine being made", code)
 	return resource
 }
 
@@ -925,6 +946,10 @@ func (self *userEnc5Device) approve(ctx context.Context, t testing.TB, vm *userE
 			s12SdkResult(ctx, t, "approve the VM on Sam's "+self.name, func(callback sdk.SidecarResultCallback) {
 				approvals.Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
 			})
+			self.sam.notes.admit(vm.id, vm.device.Name)
+			self.sam.notes.sign("sidecar_admit", self.name)
+			self.sam.notes.show(self.name, "a machine's card", item.SafetyNumber)
+			self.sam.notes.say(self.name, "a machine's card", vm.safety)
 			return
 		}
 		select {
@@ -964,6 +989,7 @@ func (self *userEnc5Device) revoke(ctx context.Context, t testing.TB, sidecarId 
 	s12SdkResult(ctx, t, "remove a device on Sam's "+self.name, func(callback sdk.SidecarResultCallback) {
 		approvals.RevokeDevice(plan.PlanId, nil, callback)
 	})
+	self.sam.notes.sign("sidecar_revoke", self.name)
 }
 
 // A raw control call to the laptop's daemon, its reply kept for the scan.
@@ -998,25 +1024,15 @@ func (self *userEnc5Sam) cloudSecrets() map[string]string {
 	return secrets
 }
 
-// Nothing Sam's clouds gave his devices reached URnetwork: no secret of cloudSecrets is in any capture of what its
-// servers took, stored or logged, and neither one nor an invite is in an app's answer, a control reply, a device's log
-// or the phone's keychain.
+// Nothing Sam's clouds gave his devices leaves them: neither a secret of cloudSecrets nor an invite is in an app's answer,
+// a control reply, a device's log or the phone's keychain. The close's scan looks for each secret in all that URnetwork's
+// servers took, stored or logged.
 func (self *userEnc5Sam) requirePrivate(t testing.TB, devices ...*userEnc5Device) {
 	t.Helper()
 	secrets := self.cloudSecrets()
 	capture := self.world.T3().Net().Capture()
 	for name, secret := range secrets {
 		capture.Forbid(name, []byte(secret))
-	}
-	stores, err := sidecart3.CaptureStores(self.world.T3().Net(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, finding := range capture.Scan() {
-		t.Errorf("the privacy scan found %s in %s as %s", finding.Needle, finding.Class, finding.Form)
-	}
-	if objects, redisKeys, rows := stores.Counts(); objects == 0 || redisKeys == 0 || rows == 0 || len(stores.Errors()) != 0 {
-		t.Errorf("the privacy scan read %d objects, %d Redis keys and %d rows: %v", objects, redisKeys, rows, stores.Errors())
 	}
 	self.stateLock.Lock()
 	answers, invites := self.answers.String(), slices.Clone(self.invites)
