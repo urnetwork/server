@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
@@ -27,6 +28,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/pushservice"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -719,25 +721,57 @@ func (self *home3Store) serversHoldNothing(ctx context.Context, t testing.TB) {
 			direct++
 		}
 	}
-	if len(contracts) == direct {
-		t.Errorf("none of the devices' %d contracts went through a relay", len(contracts))
+	// owner decision 296: a sidecar opens no direct path to another until the owner turns those on
+	if len(contracts) == 0 || direct != 0 {
+		t.Errorf("the devices reached the store over %d relayed and %d direct contracts", len(contracts)-direct, direct)
 	}
-	t.Logf("the devices reached the store over %d relayed and %d direct contracts", len(contracts)-direct, direct)
 }
 
 // The store world of HOME-3's Also cases: the NAS holds the store, and the laptop and phone use it.
-func openHome3World(t testing.TB) *userVariantWorld {
+func openHome3World(t testing.TB, closing *caseClose) *userVariantWorld {
 	t.Helper()
-	return newUserVariantWorld(t, DefaultUserVariantSettings(userVariantStore))
+	settings := DefaultUserVariantSettings(userVariantStore)
+	settings.Configure = append(settings.Configure, closing.join)
+	return newUserVariantWorld(t, settings)
+}
+
+// Opens path in device's app, which shows text. The close then wants the first line of it on that screen and nowhere
+// the servers see.
+func (self *home3Store) shows(ctx context.Context, t testing.TB, closing *caseClose, device string, app *sdk.Sidecar, path string, text string) {
+	t.Helper()
+	line, _, _ := strings.Cut(text, "\n")
+	closing.Plant(closing.currentCapture(), path, line)
+	file := self.awaitOpen(ctx, t, app, path, text)
+	closing.Screens().Showed(device, path, string(file.Data))
+	closing.Screens().Says(device, path, line)
+}
+
+// The files a device of Sam's wrote into the repo, one version each, as the shared close reads them.
+func (self *home3Store) caseFiles(deviceName string, files map[string]string) []*caseRepoFile {
+	written := []*caseRepoFile{}
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		written = append(written, &caseRepoFile{repo: self.repo(self.core()), path: path, versions: []*caseFileWrite{{deviceName: deviceName, byteCount: len(files[path])}}})
+	}
+	return written
+}
+
+// The network of HOME-3's and HOME-4's cases at their end, whose store is on the NAS, by the phone's own reading of it.
+func (self *home3Store) caseNetwork(files []*caseRepoFile, statements ...string) *caseNetwork {
+	world, core := self.world, self.core()
+	return &caseNetwork{
+		network: world.Network, client: core.ConfigFollower().Client(), community: true, files: files, statements: statements,
+		deviceNames: map[sidecar.Id]string{world.Nas.Binding.SidecarId: "nas", self.laptop.Binding.SidecarId: "laptop", core.Identity().SidecarId: "phone"},
+	}
 }
 
 // HOME-3's "the NAS answers with an older or forked head". Sam puts an old copy of its disk back into the NAS, whose own
 // agent then writes on: neither her laptop nor her phone shows the old version or the forked one, and both apps alarm.
 func TestE2eUserHome3OlderHead(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-3", userVariantStore)
+	closing := newCaseClose(t, "HOME-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
-		world := openHome3World(t)
+		world := openHome3World(t, closing)
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		store := newHome3Store(ctx, t, world, run, privacy.Capture.CanaryText("repo name"))
@@ -769,14 +803,18 @@ func TestE2eUserHome3OlderHead(t *testing.T) {
 			t.Fatalf("the laptop's second plan is %s", status)
 		}
 		store.delivered(ctx, t)
-		store.awaitOpen(ctx, t, app, home3Plan, second)
+		store.shows(ctx, t, closing, "phone", app, home3Plan, second)
 		// a write alone raises no pin: the laptop has seen a version once it reads it (§11.9)
 		store.awaitRead(ctx, t, world.Laptop, home3Plan, second)
 		if count := alarms["phone"].Load() + alarms["laptop"].Load(); count != 0 {
 			t.Errorf("%d alarms before the old disk is in", count)
 		}
 
-		// the old disk goes in
+		// the old disk goes in, and each device says so
+		if err := closing.Surprises().Expect("the NAS comes back with an older disk, and then writes on from it",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+`\b`, 1, 40); err != nil {
+			t.Fatal(err)
+		}
 		nas.Stop()
 		newer := dir + ".newer"
 		userVariantCleanup(t, func() { os.RemoveAll(newer) })
@@ -810,8 +848,14 @@ func TestE2eUserHome3OlderHead(t *testing.T) {
 		if app.Core().EvsClient().QueueCount() != 0 {
 			t.Error("a refused head left a change waiting on the phone")
 		}
+		refused := store.open(ctx, t, app, home3Plan)
+		closing.Screens().Showed("phone", "the plan of a forked head", string(refused.Data)+refused.Message)
+		closing.Screens().Says("phone", "the plan of a forked head", "does not extend")
 		store.serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)
+		// no file is counted here: her devices refuse the history of the disk she put back
+		closing.expect(store.caseNetwork(nil, "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone"))
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
@@ -867,9 +911,10 @@ func home3Offline(refusal *userStartSelectionMcpError) bool {
 // is refused by name on each device, what is there still opens, and with room again the same change lands once.
 func TestE2eUserHome3StoreFull(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-3", userVariantStore)
+	closing := newCaseClose(t, "HOME-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
-		world := openHome3World(t)
+		world := openHome3World(t, closing)
 		ctx, cancel := world.World.StepContext(t.Context(), 7*time.Minute)
 		defer cancel()
 		store := newHome3Store(ctx, t, world, run, privacy.Capture.CanaryText("repo name"))
@@ -898,6 +943,8 @@ func TestE2eUserHome3StoreFull(t *testing.T) {
 		if refused.Ok || refused.Code != "EVS_QUOTA_LIMIT" {
 			t.Errorf("a full store answered the phone %+v", refused)
 		}
+		closing.Screens().Showed("phone", "the list that does not fit", refused.Message)
+		closing.Screens().Says("phone", "the list that does not fit", "has reached the cap set on it")
 		if refusal, err := callUserStartSelectionMcp(ctx, world.Laptop.s5NativeUr, world.Laptop.dir, "evs_write",
 			map[string]any{"repo": store.repoId.String(), "path": home3LaptopList, "content": text, "base_version": 0}, nil); err != nil || refusal == nil ||
 			!strings.Contains(refusal.Message, "EVS_QUOTA_LIMIT") {
@@ -926,8 +973,11 @@ func TestE2eUserHome3StoreFull(t *testing.T) {
 		if rows := store.history(ctx, t, home3PhoneList); len(rows) != 1 {
 			t.Errorf("the change refused once landed %d times", len(rows))
 		}
+		store.shows(ctx, t, closing, "phone", app, home3PhoneList, text)
 		store.serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)
+		closing.expect(store.caseNetwork(store.caseFiles("phone", map[string]string{home3Plan: plan, home3PhoneList: text}), "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone"))
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
@@ -936,9 +986,10 @@ func TestE2eUserHome3StoreFull(t *testing.T) {
 // laptop and phone stay with the NAS their signed config names, on over a restart of it, and the claimant gets nothing.
 func TestE2eUserHome3TwoClaimants(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-3", userVariantStore)
+	closing := newCaseClose(t, "HOME-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
-		world := openHome3World(t)
+		world := openHome3World(t, closing)
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		store := newHome3Store(ctx, t, world, run, privacy.Capture.CanaryText("repo name"))
@@ -985,8 +1036,11 @@ func TestE2eUserHome3TwoClaimants(t *testing.T) {
 		if row := app.Core().ConfigFollower().Client().VerifiedState().SidecarRow(claimant.Binding.SidecarId); row != nil {
 			t.Errorf("the network's log admits the claimant as %+v", row)
 		}
+		store.shows(ctx, t, closing, "phone", app, home3PhoneList, text)
 		store.serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)
+		closing.expect(store.caseNetwork(store.caseFiles("phone", map[string]string{home3Plan: plan, home3PhoneList: text}), "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone"))
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
