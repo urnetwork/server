@@ -10,6 +10,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net"
 	"slices"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 // A tablet of Ben's that he admits as one of Dana's.
@@ -226,6 +228,17 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 		par15RegisterSsh(t, ctx, core)
 		world.public.awaitPolicy(ctx, core)
 		settings.Measured.reachVendors(t, core)
+		// it does no remote work of its own, so it holds no compute policy until it attaches to an enclave
+		policy, err := world.compute.fakePolicy.NewDevice(&computetest.FakePolicyDeviceArgs{Sources: []sidecar.ComputePolicySource{world.compute.tickets}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sidecar.InstallComputePolicyForTest(core, policy.Store, policy.Gate); err != nil {
+			t.Fatal(err)
+		}
+		if held, err := policy.Gate.PolicyCurrent(); !errors.Is(err, sidecar.ErrComputePolicyNotCurrent) {
+			t.Errorf("the tablet holds a compute policy before its first attach: %+v, %v", held, err)
+		}
 		if listed := tower.mustRun(ctx, "harness", "ls", "--enclave="+name, "--live"); !strings.Contains(listed, agentName) {
 			t.Errorf("the tablet lists Dana's enclave as\n%s\nrelayed %s", listed, tablet.relay.told())
 		}
