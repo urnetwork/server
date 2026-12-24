@@ -325,6 +325,9 @@ var probeExtenderTcpAddress = func(
 	serverName string,
 	destinationHost string,
 ) error {
+	if err := checkExtenderProbeAddress(target); err != nil {
+		return err
+	}
 	// the dial, with the camouflage key the extender's records carry, is the
 	// controller's, so it is proved against an in-process extender in both
 	// phases (phase 14b)
@@ -338,6 +341,9 @@ var probeExtenderWebRtcAddress = func(
 	target *model.NetworkExtenderProbeTarget,
 	destinationHost string,
 ) error {
+	if err := checkExtenderProbeAddress(target); err != nil {
+		return err
+	}
 	return controller.ProbeExtenderWebRtcUptime(ctx, target, destinationHost)
 }
 
