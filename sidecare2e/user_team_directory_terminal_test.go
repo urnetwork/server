@@ -323,7 +323,18 @@ for line in sys.stdin:
 // did not take it.
 func (self *userTeam6Terminals) startSession(ctx context.Context, t testing.TB, folder string, sessionId string) *userTeam6Session {
 	t.Helper()
-	ur := self.anaTerminal.command(ctx)
+	session := newUserTeam6Session(ctx, t, self.anaTerminal.command(ctx), folder)
+	self.sessions = append(self.sessions, session)
+	event := fmt.Sprintf(`{"session_id":%q,"cwd":%q,"hook_event_name":"SessionStart","source":"startup"}`, sessionId, folder)
+	if code, output := session.ur(t, event, "hook", "claude", "--required"); code != 0 {
+		t.Fatalf("Ana starts %s: exit %d\n%s", sessionId, code, output)
+	}
+	return session
+}
+
+// A process in folder that runs ur, a device's own command, for a session.
+func newUserTeam6Session(ctx context.Context, t testing.TB, ur *exec.Cmd, folder string) *userTeam6Session {
+	t.Helper()
 	process := exec.CommandContext(ctx, "python3", "-I", "-c", userTeam6SessionScript, ur.Path)
 	process.Env, process.Dir, process.WaitDelay = ur.Env, folder, ur.WaitDelay
 	asks, err := process.StdinPipe()
@@ -337,13 +348,7 @@ func (self *userTeam6Terminals) startSession(ctx context.Context, t testing.TB, 
 	if err := process.Start(); err != nil {
 		t.Fatalf("start Claude Code: %v", err)
 	}
-	session := &userTeam6Session{process: process, asks: asks, answers: bufio.NewReader(answers)}
-	self.sessions = append(self.sessions, session)
-	event := fmt.Sprintf(`{"session_id":%q,"cwd":%q,"hook_event_name":"SessionStart","source":"startup"}`, sessionId, folder)
-	if code, output := session.ur(t, event, "hook", "claude", "--required"); code != 0 {
-		t.Fatalf("Ana starts %s: exit %d\n%s", sessionId, code, output)
-	}
-	return session
+	return &userTeam6Session{process: process, asks: asks, answers: bufio.NewReader(answers)}
 }
 
 // The session runs ur, given input.
