@@ -412,7 +412,7 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 				}
 				return file, nil
 			default:
-				return nil, fmt.Errorf("direct fixture has no %s file", name)
+				return nil, fmt.Errorf("%w: direct fixture has no %s file", server.ErrResourceNotFound, name)
 			}
 		},
 	}

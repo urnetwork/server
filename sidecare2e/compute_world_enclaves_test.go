@@ -400,7 +400,7 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 		Clusters:  self.clusters(), Env: self.env, Abuse: standings,
 		SecretFile: func(name string) ([]byte, error) {
 			if name != "compute-providers.yml" {
-				return nil, fmt.Errorf("the enclave world did not supply %s", name)
+				return nil, fmt.Errorf("%w: the enclave world did not supply %s", server.ErrResourceNotFound, name)
 			}
 			return []byte("cathedral:\n  api_key: " + enclaveWorldApiKey + "\n"), nil
 		},

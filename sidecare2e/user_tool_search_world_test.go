@@ -442,7 +442,7 @@ func (self *userToolSearch) startBroker(ctx context.Context) {
 				if name == computehost.HostSearchSignerClientFileName {
 					return bytes.Clone(self.brokerFile), nil
 				}
-				return nil, fmt.Errorf("the search broker's fixture holds no %s", name)
+				return nil, fmt.Errorf("%w: the search broker's fixture holds no %s", server.ErrResourceNotFound, name)
 			},
 			ServiceTokens: self.world.t3.ServiceTokens(), StatusListener: inner,
 		}, 0)
