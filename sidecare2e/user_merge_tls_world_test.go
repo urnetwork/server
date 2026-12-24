@@ -601,13 +601,19 @@ func mergeTlsRule(host, audience string, terms ...string) string {
 // The policy that lets a member publish each of hosts for a day once approver, on a device, lets this one publish.
 func mergeTlsRequests(t testing.TB, approver string, hosts ...string) string {
 	t.Helper()
+	return mergeTlsRequestsOf(t, approver, 1, hosts...)
+}
+
+// The same policy, where a request needs the word of approvers people.
+func mergeTlsRequestsOf(t testing.TB, approver string, approvers int, hosts ...string) string {
+	t.Helper()
 	targets := []string{}
 	for _, host := range hosts {
 		targets = append(targets, "dns:"+host, "sock:tls/443/"+host)
 	}
 	policy, err := json.Marshal(map[string]any{"requests": []map[string]any{{
 		"src": []string{"autogroup:member"}, "dst": targets, "allow": []string{"publish", "listen"},
-		"maxExpiry": "24h", "approver": []string{approver}, "evidence": []string{"device"},
+		"maxExpiry": "24h", "approver": []string{approver}, "approvers": approvers, "evidence": []string{"device"},
 	}}})
 	if err != nil {
 		t.Fatal(err)
