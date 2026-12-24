@@ -215,8 +215,7 @@ func TestE2eUserHome4StoreMovesPastAnErasure(t *testing.T) {
 			Size: int64(len(after))}); err != nil {
 			t.Fatalf("write on the phone after the move: %v", err)
 		}
-		// a change the phone's queue took while it still looked for the store lands by itself, once its next dial of the
-		// new holder went through
+		// a change the phone's queue took as the store moved, which the NAS no longer takes, lands by itself at the laptop
 		awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone's file in the laptop's store", func(ctx context.Context) (bool, error) {
 			var body strings.Builder
 			_, err := core.EvsClient().Repo(evsRepoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: eraseMoveAfterPath, Fresh: true}, &body)
