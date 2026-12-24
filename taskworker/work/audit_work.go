@@ -225,7 +225,7 @@ func RollupTransferAuditEvents(
 	clientSession *session.ClientSession,
 ) (*RollupTransferAuditEventsResult, error) {
 	return rollupTransferAuditEvents(
-		clientSession.Ctx, args, server.NowUtc(),
+		clientSession.Ctx, args, server.NowUtc(), model.TransferAuditRollupResumeDay,
 		model.PostgresLogicalBackupSnapshotActive, model.AdvanceTransferAuditRollupDay,
 	), nil
 }
@@ -238,6 +238,7 @@ func rollupTransferAuditEvents(
 	ctx context.Context,
 	args *RollupTransferAuditEventsArgs,
 	now time.Time,
+	resumeDay func(ctx context.Context, minTime time.Time, now time.Time) time.Time,
 	backupActive func(context.Context) bool,
 	advanceDay func(context.Context, *model.TransferCloseByteSum, int) bool,
 ) *RollupTransferAuditEventsResult {
@@ -246,8 +247,9 @@ func rollupTransferAuditEvents(
 		minTime = *args.MinTime
 	}
 	// a chain left behind for weeks resumes where the contract horizon reaper
-	// cannot have reached, and keeps the rows of the days before
-	if firstDay := model.TransferAuditRollupFirstDay(now); minTime.Before(firstDay) {
+	// cannot have reached, or at a later day it never wrote whose contracts are
+	// still whole, and keeps the rows of the days before
+	if firstDay := resumeDay(ctx, minTime, now); minTime.Before(firstDay) {
 		transferAuditRollupClamps.Inc()
 		glog.V(1).Infof("[audit]transfer rollup chain from %s resumes at %s: the contract horizon reaper can reach the days before\n", minTime.UTC().Format(time.RFC3339), firstDay.Format(time.DateOnly))
 		minTime = firstDay

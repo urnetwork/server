@@ -3414,8 +3414,10 @@ func closeContractReport(
 	completion := contractCheckpointNoCompletion
 	settlementUnready := false
 	server.Tx(ctx, func(tx server.PgTx) {
+		var added contractCloseReportIncrement
 		var reportCompletion contractCheckpointCompletion
-		applied, terminalReplay, addedByteCount, reportCompletion, settlementUnready, returnErr = applyContractCloseReportOrderInTx(ctx, tx, contractId, clientId, usedTransferByteCount, checkpoint, reportId, nil, clientReport)
+		applied, terminalReplay, added, reportCompletion, settlementUnready, returnErr = applyContractCloseReportOrderInTx(ctx, tx, contractId, clientId, usedTransferByteCount, checkpoint, reportId, nil, clientReport)
+		addedByteCount = added.countedByteCount
 		completion = contractCheckpointNoCompletion
 		if returnErr != nil {
 			return
@@ -3428,7 +3430,7 @@ func closeContractReport(
 			// can be ordered after the sender's final. One that adds nothing
 			// leaves the contract to the receiver's next report or the expiry
 			// task.
-			if reportId != nil || 0 < addedByteCount {
+			if reportId != nil || 0 < added.byteCount {
 				completion = reportCompletion
 			}
 		case contractSenderFinalAfterCheckpoint:
@@ -3515,8 +3517,16 @@ func applyContractCloseReportUsageInTx(ctx context.Context, tx server.PgTx,
 	contractId, clientId server.Id, usedTransferByteCount ByteCount,
 	checkpoint bool, reportId *server.Id, expiry *contractExpiryState,
 ) (applied, terminalReplay bool, addedByteCount ByteCount, returnErr error) {
-	applied, terminalReplay, addedByteCount, _, _, returnErr = applyContractCloseReportOrderInTx(ctx, tx, contractId, clientId, usedTransferByteCount, checkpoint, reportId, expiry, false)
-	return
+	var added contractCloseReportIncrement
+	applied, terminalReplay, added, _, _, returnErr = applyContractCloseReportOrderInTx(ctx, tx, contractId, clientId, usedTransferByteCount, checkpoint, reportId, expiry, false)
+	return applied, terminalReplay, added.byteCount, returnErr
+}
+
+// What an applied report added to its party's close.
+type contractCloseReportIncrement struct {
+	byteCount ByteCount
+	// the part within the contract's size, for a total of transferred bytes
+	countedByteCount ByteCount
 }
 
 // applyContractCloseReportOrderInTx's lock of the contract row, which orders
@@ -3527,7 +3537,8 @@ var lockContractForCloseReportOrderSql = `
 		destination_id,
 		outcome,
 		dispute,
-		close_time
+		close_time,
+		transfer_byte_count
 	FROM transfer_contract
 	WHERE
 		contract_id = $1 AND
@@ -3553,7 +3564,7 @@ func applyContractCloseReportOrderInTx(ctx context.Context, tx server.PgTx,
 	contractId, clientId server.Id, usedTransferByteCount ByteCount,
 	checkpoint bool, reportId *server.Id, expiry *contractExpiryState,
 	clientReport bool,
-) (applied, terminalReplay bool, addedByteCount ByteCount, completion contractCheckpointCompletion, settlementUnready bool, returnErr error) {
+) (applied, terminalReplay bool, added contractCloseReportIncrement, completion contractCheckpointCompletion, settlementUnready bool, returnErr error) {
 	return applyContractCloseReportPartyOrderInTx(ctx, tx, contractId, clientId, "", usedTransferByteCount, checkpoint, reportId, expiry, clientReport)
 }
 
@@ -3563,9 +3574,9 @@ func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
 	contractId, clientId server.Id, requestedParty ContractParty, usedTransferByteCount ByteCount,
 	checkpoint bool, reportId *server.Id, expiry *contractExpiryState,
 	clientReport bool,
-) (applied, terminalReplay bool, addedByteCount ByteCount, completion contractCheckpointCompletion, settlementUnready bool, returnErr error) {
+) (applied, terminalReplay bool, added contractCloseReportIncrement, completion contractCheckpointCompletion, settlementUnready bool, returnErr error) {
 	if expiry != nil && (!expiry.usageUnverifiedRetained || expiry.contractId != contractId) {
-		return false, false, 0, contractCheckpointNoCompletion, false, fmt.Errorf("expiry report continuation lacks retained ownership")
+		return false, false, contractCloseReportIncrement{}, contractCheckpointNoCompletion, false, fmt.Errorf("expiry report continuation lacks retained ownership")
 	}
 	found := false
 	var sourceId server.Id
@@ -3573,6 +3584,7 @@ func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
 	var outcome *ContractOutcome
 	var dispute bool
 	var closeTime *time.Time
+	var capacity ByteCount
 	var party ContractParty
 
 	result, err := tx.Query(
@@ -3583,7 +3595,7 @@ func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
 			found = true
-			server.Raise(result.Scan(&sourceId, &destinationId, &outcome, &dispute, &closeTime))
+			server.Raise(result.Scan(&sourceId, &destinationId, &outcome, &dispute, &closeTime, &capacity))
 			switch {
 			case requestedParty == ContractPartySource && clientId == sourceId:
 				party = ContractPartySource
@@ -3639,7 +3651,7 @@ func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
 		return
 	}
 
-	applied, addedByteCount, completion, settlementUnready = applyLockedContractCloseReportInTx(ctx, tx, contractId, sourceId, destinationId, party, usedTransferByteCount, checkpoint, reportId, clientReport)
+	applied, added, completion, settlementUnready = applyLockedContractCloseReportInTx(ctx, tx, contractId, sourceId, destinationId, party, capacity, usedTransferByteCount, checkpoint, reportId, clientReport)
 	return
 }
 
@@ -3716,12 +3728,14 @@ var applyLockedContractCloseReportSql = boundContractIdEqualities(`WITH prior AS
 // statement applies the increment, publishes an identified report's receipt and
 // retains the settlement decision. Every close takes the contract lock before
 // writing, so the statement's snapshot proves each party's report order without
-// comparing the clocks of the servers that accepted them.
+// comparing the clocks of the servers that accepted them. capacity is the
+// locked contract's size, which bounds what the report counts in a total, not
+// what its party's close retains.
 func applyLockedContractCloseReportInTx(ctx context.Context, tx server.PgTx,
 	contractId, sourceId, destinationId server.Id, party ContractParty,
-	usedTransferByteCount ByteCount, checkpoint bool, reportId *server.Id,
+	capacity, usedTransferByteCount ByteCount, checkpoint bool, reportId *server.Id,
 	clientReport bool,
-) (applied bool, addedByteCount ByteCount, completion contractCheckpointCompletion, settlementUnready bool) {
+) (applied bool, added contractCloseReportIncrement, completion contractCheckpointCompletion, settlementUnready bool) {
 	// The existing contract row lock serializes the receipt with its party
 	// increment. No shared payer/network row is acquired here.
 	var senderFinal bool
@@ -3733,7 +3747,9 @@ func applyLockedContractCloseReportInTx(ctx context.Context, tx server.PgTx,
 		contractCheckpointAfterSenderFinal, contractSenderFinalAfterCheckpoint, contractSenderZeroFinalUnreported, clientReport)
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
-			server.Raise(result.Scan(&addedByteCount, &senderFinal, &receiverFinal, &receiverCheckpointed, &partyUsedTransferByteCount))
+			server.Raise(result.Scan(&added.byteCount, &senderFinal, &receiverFinal, &receiverCheckpointed, &partyUsedTransferByteCount))
+			added.countedByteCount = contractCountedByteCount(capacity, partyUsedTransferByteCount) -
+				contractCountedByteCount(capacity, partyUsedTransferByteCount-added.byteCount)
 			applied = true
 		}
 	})
@@ -3920,7 +3936,7 @@ var (
 	// whether the contract holds escrow
 	settleContractHasEscrowSql = boundContractIdEqualities(`SELECT balance_id FROM transfer_escrow WHERE contract_id = $1 LIMIT 1`, "contract_id = $1", 1)
 	// the outcome owner's lock before a free close
-	settleContractOutcomeLockSql = boundContractIdEqualities(`SELECT outcome FROM transfer_contract WHERE contract_id=$1 FOR UPDATE`, "contract_id=$1", 1)
+	settleContractOutcomeLockSql = boundContractIdEqualities(`SELECT outcome,transfer_byte_count FROM transfer_contract WHERE contract_id=$1 FOR UPDATE`, "contract_id=$1", 1)
 )
 
 // Settlement fires when both parties have done a non-checkpoint close. A
@@ -4116,7 +4132,8 @@ func settleContractWithOptions(ctx context.Context, contractId server.Id, scope 
 				// The report transaction has ended. Take the outcome owner's
 				// lock before interpreting absent escrow as a free close.
 				var currentOutcome *ContractOutcome
-				outcomeErr := tx.QueryRow(ctx, renderContractIdDays(settleContractOutcomeLockSql, contractId), contractId).Scan(&currentOutcome)
+				var capacity ByteCount
+				outcomeErr := tx.QueryRow(ctx, renderContractIdDays(settleContractOutcomeLockSql, contractId), contractId).Scan(&currentOutcome, &capacity)
 				if errors.Is(outcomeErr, pgx.ErrNoRows) {
 					// The reaper takes no contract lock before it removes the
 					// closes and the contract. One removed after its closes were
@@ -4133,7 +4150,7 @@ func settleContractWithOptions(ctx context.Context, contractId server.Id, scope 
 				}
 				closed, returnErr = claimContractOutcomeInTx(ctx, tx, contractId, ContractOutcomeSettled)
 				if closed {
-					clockTransferByteCount = destinationUsedTransferByteCount
+					clockTransferByteCount = contractCountedByteCount(capacity, destinationUsedTransferByteCount)
 					if returnErr == nil && sourceUsedTransferByteCount == 0 && destinationUsedTransferByteCount == 0 {
 						// a zero-usage free contract goes with its rows
 						// (contract_zero_usage_close.go)
@@ -4639,6 +4656,7 @@ func settleEscrowWithOptionsInTx(ctx context.Context, tx server.PgTx, contractId
 	if returnErr != nil {
 		return
 	}
+	clockTransferByteCount = contractCountedByteCount(settlementOwner.capacity, clockTransferByteCount)
 
 	// The participants refuse a contract without an origin before they look
 	// at a row. Such a settlement sends its participant reads alone and stops

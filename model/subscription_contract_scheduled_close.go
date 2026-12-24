@@ -407,7 +407,7 @@ func reconcileContractAtDeadlineWithOwnershipInTx(ctx context.Context, tx server
 		posts = append(posts, func() any { ReconcileRedisContractReservation(ctx, contractId); return nil })
 	}
 	_, clockBytes := deadlineReportAmounts(owner.reports, result.Outcome, nil)
-	if clockBytes > 0 {
+	if clockBytes = contractCountedByteCount(owner.capacity, clockBytes); clockBytes > 0 {
 		posts = append(posts, legacySettlementClockPost(ctx, clockBytes))
 	}
 	if result.Charged > 0 {

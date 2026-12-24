@@ -23,6 +23,11 @@ func auditRollupTestCounter(name string) float64 {
 	return 0
 }
 
+// The reaper's floor as the day a chain resumes at, whatever its days have.
+func rollupTestFirstDay(_ context.Context, _ time.Time, now time.Time) time.Time {
+	return model.TransferAuditRollupFirstDay(now)
+}
+
 // Pure: a rollup chain left behind for weeks resumes no earlier than the
 // contract horizon reaper's floor (model.ContractHorizonFloor) allows, so it
 // never replaces the row of a day whose contracts the reaper can have removed.
@@ -41,7 +46,7 @@ func TestTransferAuditRollupResumesWhereTheReaperCannotReach(t *testing.T) {
 	// the floor follows the reaper's, and the chain starts weeks before it
 	floor := now.Add(-model.ContractHorizonFloor)
 	stale := floor.Add(-15 * day)
-	result := rollupTransferAuditEvents(context.Background(), &RollupTransferAuditEventsArgs{MinTime: &stale}, now, idle, advance)
+	result := rollupTransferAuditEvents(context.Background(), &RollupTransferAuditEventsArgs{MinTime: &stale}, now, rollupTestFirstDay, idle, advance)
 	if len(rolled) != 1 || rolled[0].Before(floor) || floor.Add(3*day).Before(rolled[0]) || !rolled[0].Equal(rolled[0].Truncate(day)) || result.DayCount != 1 {
 		t.Fatalf("a chain from %s rolled %v (%+v); want one whole day from %s, within three days of it", stale, rolled, result, floor)
 	}
@@ -50,7 +55,7 @@ func TestTransferAuditRollupResumesWhereTheReaperCannotReach(t *testing.T) {
 	}
 
 	rolled = nil
-	rollupTransferAuditEvents(context.Background(), nil, now, idle, advance)
+	rollupTransferAuditEvents(context.Background(), nil, now, rollupTestFirstDay, idle, advance)
 	if len(rolled) != 1 || !rolled[0].Equal(time.Date(2026, time.November, 5, 0, 0, 0, 0, time.UTC)) {
 		t.Fatalf("the normal window rolled %v, want 11-05", rolled)
 	}

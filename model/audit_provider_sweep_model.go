@@ -43,11 +43,10 @@ import (
 //     (ClientReliabilityRetention, 10 days).
 //
 //   - RollupTransferAuditEvents: one aggregate audit_contract_event per UTC
-//     day, summing settled destination-party bytes from
-//     transfer_contract x contract_close (the same join the provider payout
-//     stats use). Reach going backward is bounded by contract retention
-//     (CompletedContractExpiration after payout, StragglerContractExpiration
-//     otherwise).
+//     day, summing the bytes each closed contract counts
+//     (contract_counted_byte_count.go, as the provider stats do). Reach going
+//     backward is bounded by contract retention (CompletedContractExpiration
+//     after payout, StragglerContractExpiration otherwise).
 //
 // Every emitted event carries a provenance marker in event_details so fake
 // (NULL-details) legacy sample rows are distinguishable and purgeable
@@ -1047,11 +1046,10 @@ func startOfUtcDay(t time.Time) time.Time {
 }
 
 // RollupTransferAuditEvents writes one aggregate audit_contract_event per
-// complete UTC day in [minTime, maxTime), summing settled destination-party
-// bytes from transfer_contract x contract_close — the same settled-bytes join
-// the provider payout stats use. The single daily row satisfies the stats
-// aggregation (it SUMs per day) without mirroring the very high volume
-// per-contract close feed into the audit table.
+// complete UTC day in [minTime, maxTime), summing the bytes each closed
+// contract counts (contract_counted_byte_count.go), as the provider stats do.
+// The single daily row satisfies the stats aggregation (it SUMs per day) without
+// mirroring the very high volume per-contract close feed into the audit table.
 //
 // The party/network/device ids on a rollup row are zero ids — it is an
 // aggregate, marked "transfer-rollup:v1" in event_details, not a per-contract
@@ -1100,12 +1098,70 @@ const transferAuditRollupReaperMargin = 2 * 24 * time.Hour
 // the last three days and a CLI backfill the last 21 by default, so only an
 // explicit start older than this is held back.
 func TransferAuditRollupFirstDay(now time.Time) time.Time {
-	reach := now.UTC().Add(-ContractHorizonFloor + transferAuditRollupReaperMargin)
+	return transferAuditRollupFirstDayAt(now, ContractHorizonFloor)
+}
+
+// The first UTC day whose contracts a reaper that deletes at horizon leaves
+// whole at now, with the margin of a day's read. Pure.
+func transferAuditRollupFirstDayAt(now time.Time, horizon time.Duration) time.Time {
+	reach := now.UTC().Add(-horizon + transferAuditRollupReaperMargin)
 	day := startOfUtcDay(reach)
 	if day.Before(reach) {
 		day = day.Add(24 * time.Hour)
 	}
 	return day
+}
+
+// The first UTC day a rollup chain that stopped at minTime writes at now. A day
+// TransferAuditRollupFirstDay holds back keeps the row it has, but one that was
+// never written has none to lose: the chain writes it late while the horizon
+// the reaper runs at leaves its contracts whole. So a chain that fails for days
+// loses no day until the reaper is about to reach it. An unreadable control
+// leaves the floor.
+func TransferAuditRollupResumeDay(ctx context.Context, minTime time.Time, now time.Time) time.Time {
+	firstDay := TransferAuditRollupFirstDay(now)
+	day := startOfUtcDay(minTime)
+	if !day.Before(firstDay) {
+		return firstDay
+	}
+	control, err := GetContractHorizonControl(ctx, DefaultContractHorizonSettings())
+	if err != nil {
+		glog.Infof("[audit]transfer rollup resumes at the reaper's floor: its control is unreadable: %s\n", err)
+		return firstDay
+	}
+	// never past the longest horizon the reaper has held, so a control
+	// lengthened since does not vouch for a day already reached
+	reachedDay := transferAuditRollupFirstDayAt(now, min(control.Horizon, ContractHorizonSnHold))
+	if day.Before(reachedDay) {
+		day = reachedDay
+	}
+	for ; day.Before(firstDay); day = day.Add(24 * time.Hour) {
+		if !hasTransferAuditRollupDay(ctx, day) {
+			return day
+		}
+	}
+	return firstDay
+}
+
+// Whether the UTC day at dayStart has its rollup row.
+func hasTransferAuditRollupDay(ctx context.Context, dayStart time.Time) (exists bool) {
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(
+			ctx,
+			`
+			SELECT EXISTS (
+				SELECT 1 FROM audit_contract_event
+				WHERE
+					event_details = $1 AND
+					$2 <= event_time AND event_time < $3
+			)
+			`,
+			AuditEventDetailsTransferRollup,
+			dayStart,
+			dayStart.Add(24*time.Hour),
+		).Scan(&exists))
+	})
+	return
 }
 
 // Marks the rollup's chunk statements in pg_stat_activity.

@@ -348,7 +348,8 @@ func TestContractCloseUsageDeltaSurvivesSettlementError(t *testing.T) {
 			id := createRedisAdmissionTest(ctx, f, 600).ContractId
 			server.Raise(CloseContract(ctx, id, f.sourceId, 500, false))
 			report := ContractCloseReport{ReportId: server.NewId(), ContractId: id, ClientId: f.destinationId, AckedByteCount: 900}
-			for _, want := range []ByteCount{900, 0} {
+			// the metric's increment stays within the contract's size
+			for _, want := range []ByteCount{600, 0} {
 				var added ByteCount
 				var err error
 				if identified {
