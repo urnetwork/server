@@ -61,6 +61,9 @@ func runExtendedSafetyDisclosureWorld(t *testing.T, extension *directComputeExte
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, sidecarYamlLines...)
+		if extension.world != nil {
+			extension.world(settings)
+		}
 		configureComputeLedgerWorld(settings, "")
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer world.Close()

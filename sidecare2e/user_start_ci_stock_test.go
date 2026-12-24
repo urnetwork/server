@@ -105,6 +105,9 @@ func TestE2eUserStart3(t *testing.T) {
 			world.buyTeam(ctx, t)
 		}
 		world.OpenDevices(ctx, t)
+		if !community {
+			world.awaitTeamRepos(ctx, t)
+		}
 		world.openTeam(t)
 		world.allowCi(ctx, t)
 		phone, laptop := world.Phone.app, world.Laptop
@@ -259,6 +262,8 @@ func TestE2eUserStart3(t *testing.T) {
 			statements = append(statements, "indexer_set by "+admitter)
 		} else {
 			names[world.Owner.Sidecar().Identity().SidecarId] = admitter
+			// the Team's directory, and its record right after it, which her first device files by itself
+			statements = append(statements, "repo_create(directory) by "+admitter)
 		}
 		closing.expect(&caseNetwork{
 			network: world.Network, client: phone.Core().ConfigFollower().Client(), community: community, reached: true, deviceNames: names, files: files,
@@ -392,6 +397,23 @@ func (self *userStart3World) buyTeam(ctx context.Context, t testing.TB) {
 		t.Fatalf("the team is another network or owner than Ana's, or she is signed out of it: %s", team)
 	}
 	self.Credential = team.ByJwt
+}
+
+// Waits until Ana's first device has filed her Team's directory and team record by itself, as every Team's does once
+// its evs runs (§7.5; owner decision 303), so the case's record is the same however fast the rest of it goes.
+func (self *userStart3World) awaitTeamRepos(ctx context.Context, t testing.TB) {
+	t.Helper()
+	if _, err := self.Owner.EvsClient(); err != nil {
+		t.Fatalf("Ana's first device runs no evs: %v", err)
+	}
+	settings := DefaultWorldTeamSettings()
+	wait, cancel := context.WithTimeout(ctx, settings.RepoFilingTimeout)
+	defer cancel()
+	for _, kind := range []protocol.RepoKind{protocol.RepoKind_REPO_KIND_DIRECTORY, protocol.RepoKind_REPO_KIND_TEAM_RECORD} {
+		if _, err := worldAwaitTeamRepo(wait, self.World, self.Owner.Follower().Client(), kind, settings.RepoPollInterval); err != nil {
+			t.Fatalf("Ana's %s, which her first device files: %v", kind, err)
+		}
+	}
 }
 
 // The OAuth client Ana makes in the app, which may only make auth keys.

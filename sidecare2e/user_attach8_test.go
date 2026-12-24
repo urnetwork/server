@@ -416,7 +416,7 @@ func TestE2eUserAttach8Waits(t *testing.T) {
 		path.Version = userAttach8Harnesses[index].version
 		sidecar.OpenAttachedReleaseForTest(t, commit, path)
 	}
-	extension := &directComputeExtension{device: func(core *sidecar.SidecarSettings) { userAttachClock(core, clock) }}
+	extension := &directComputeExtension{world: userAttachAnswers, device: func(core *sidecar.SidecarSettings) { userAttachClock(core, clock) }}
 	withUserPar12Harnesses(t, "dana-attach-8", extension, userAttach8Harnesses, func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
 		qualification.at(t, desk.world, userPar12BeforeSessions)
 		plan := &userAttach8Plan{}

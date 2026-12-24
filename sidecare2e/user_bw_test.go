@@ -318,13 +318,13 @@ func TestE2eUserBw1(t *testing.T) {
 		}
 
 		// 3. She leaves at card 9. Nothing has left her devices, and nobody's mail is refused. The laptop may still be at
-		// a first handshake with the phone that is gone, which it gives up in a minute.
+		// a first handshake with the phone that is gone, which it gives up in a minute, or as the case ends.
 		clients := map[*bwApp]string{}
 		for _, device := range []*bwApp{phone, laptop} {
 			clients[device] = regexp.QuoteMeta(device.app.Core().Identity().ClientId.String())
 		}
 		if err := bw.closing.Surprises().Expect("the laptop began a session with the phone as she closed its app", sidecartest.CaseSurpriseError,
-			`\] \[tls\]`+clients[laptop]+` client c=false `+clients[phone]+` completeHandshake failed: tls handshake timeout after 1m0s$`, 0, 2); err != nil {
+			`\] \[tls\]`+clients[laptop]+` client c=false `+clients[phone]+caseHandshakeUnanswered, 0, 2); err != nil {
 			t.Fatal(err)
 		}
 		phone.Stop(ctx, t)
