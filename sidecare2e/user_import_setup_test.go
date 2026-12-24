@@ -33,6 +33,10 @@ import (
 // carries every value and one tap approves it, the notices are read once, and the hosted side learns a room's shape,
 // provider and price alone.
 func TestE2eImp1Get(t *testing.T) {
+	// the devices trust the public net by the system roots, which a process reads once
+	if !inComputeTlsChild(t) {
+		return
+	}
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Packs, settings.Timeout = "dana-get", []string{computetest.FakePackStack, computetest.FakePackDocs}, 8*time.Minute
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
@@ -135,6 +139,10 @@ func TestE2eImp1Get(t *testing.T) {
 // The phases of a setup as the owner's device drives them: a link import's own script with the hosts its review named,
 // the trust and the seal of its install, a tree that changed since the review, and a featured skill's signed steps alone.
 func TestE2eImp4Phases(t *testing.T) {
+	// the devices trust the public net by the system roots, which a process reads once
+	if !inComputeTlsChild(t) {
+		return
+	}
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Packs, settings.Timeout = "dana-setup", []string{computetest.FakePackProbe, computetest.FakePackHook, computetest.FakePackStack}, 10*time.Minute
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
@@ -313,6 +321,10 @@ func TestE2eImp4Phases(t *testing.T) {
 // An import that Dana stops holds no machine and draws nothing, and her next message starts it from its snapshot, whose
 // digest is checked first: another one's bytes never start.
 func TestE2eImp5Wake(t *testing.T) {
+	// the devices trust the public net by the system roots, which a process reads once
+	if !inComputeTlsChild(t) {
+		return
+	}
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Packs, settings.Timeout = "dana-wake", []string{computetest.FakePackSkills}, 8*time.Minute
 	settings.ProviderHourNanoUsd, settings.ChargeInterval = 30_000_000_000, time.Second
@@ -443,6 +455,10 @@ func TestE2eImp5Wake(t *testing.T) {
 // IMP-5's steps 4 and 5: past a limit of Dana's plan a wake says which, and when a day's one ends, and starts nothing.
 // Her import stays stopped, not failed, so the same message starts it once the limit lifts.
 func TestE2eImp5Limits(t *testing.T) {
+	// the devices trust the public net by the system roots, which a process reads once
+	if !inComputeTlsChild(t) {
+		return
+	}
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Timeout = "dana-limits", 9*time.Minute
 	settings.Packs = []string{computetest.FakePackSkills, computetest.FakePackDocs, computetest.FakePackStack}
@@ -527,6 +543,10 @@ func TestE2eImp5Limits(t *testing.T) {
 // IMP-5's step 3: a run of Dana's own Harness sends the stopped import a message. Each send asks her phone, kind 19, and
 // starts nothing before her answer: her no leaves the import stopped, and her yes starts it once from its snapshot.
 func TestE2eImp5RunWakes(t *testing.T) {
+	// the devices trust the public net by the system roots, which a process reads once
+	if !inComputeTlsChild(t) {
+		return
+	}
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Packs, settings.Timeout = "dana-run-wake", []string{computetest.FakePackSkills}, 8*time.Minute
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
