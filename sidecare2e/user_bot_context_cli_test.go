@@ -156,6 +156,8 @@ func TestE2eUserBot4Terminal(t *testing.T) {
 		runId := agent.Run().Id()
 
 		laptop, binding := bindUserBot4Laptop(ctx, t, world, client, network, binary)
+		// before the world, whose api its daemon would go on asking
+		defer laptop.close()
 		// ur prints the refusal and fails: the desk has the conversation open, and the refusal names it
 		awaitUserBot4CliRefusal(ctx, t, laptop, "run "+runId.String()+" is live: device:"+desk.Identity().SidecarId.String()+" holds it",
 			"harness", "continue", runId.String())

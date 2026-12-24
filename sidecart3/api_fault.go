@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 )
@@ -112,6 +113,29 @@ func (self *T3ApiFaultRun) Stop() int {
 	defer self.stateLock.Unlock()
 	self.stopped = true
 	return self.acted
+}
+
+// next behind the faults put on service, for a world that serves the service at a front of its own, where no request
+// passes T3Api's transport.
+func (self *T3Api) WithFaults(service string, next http.Handler) (http.Handler, error) {
+	host, err := self.serviceHost(service)
+	if err != nil {
+		return nil, err
+	}
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		fault := self.takeFault(request, host)
+		if fault == nil {
+			next.ServeHTTP(writer, request)
+			return
+		}
+		if fault.Status != 0 {
+			http.Error(writer, "no upstream", fault.Status)
+			return
+		}
+		next.ServeHTTP(httptest.NewRecorder(), request)
+		// the service has done all of it, and its connection ends without the answer
+		panic(http.ErrAbortHandler)
+	}), nil
 }
 
 // Carries request to serve as fault has it.

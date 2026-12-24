@@ -207,8 +207,8 @@ func TestE2eUserModel3Overruns(t *testing.T) {
 			t.Fatalf("the mismatch was recorded %d times", count)
 		}
 
-		// a chaos run loses the broker's answer to an authorization or a settlement of the two calls past the budget
-		charged := stock.Disturb(t, world.World, 0, 1, userLostBrokerAnswer(1+int(stock.Seed%4), "/v1/infer/"))
+		// a chaos run disturbs the authorization or the settlement of the first call past the budget
+		charged := stock.Disturb(t, world.World, 0, 1, stock.directCallFault())
 		for attempt := 1; attempt <= 2; attempt += 1 {
 			budget(userOverrunLeft)
 			turn := directFixtureTurn()

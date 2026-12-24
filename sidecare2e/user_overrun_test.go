@@ -434,7 +434,8 @@ func TestE2eUserOvr2(t *testing.T) {
 		admitted, waiting, release := dana.atOnce(ctx, hands, ask)
 		defer release()
 		desk.checkBalance(ctx, "while two calls are open", 500*userOvrCent, 2*userOvrFlashWorst)
-		refusals := world.refusedAuthorizations()
+		// an ask the lb held up for a second, as a chaos run has it, is refused for its old nonce and answered under a new one
+		refusals := slices.DeleteFunc(world.refusedAuthorizations(), func(refusal string) bool { return strings.Contains(refusal, `"reason":"nonce"`) })
 		if len(refusals) == 0 || slices.ContainsFunc(refusals, func(refusal string) bool { return !strings.Contains(refusal, sidecar.InferQuotaReasonHeld) }) {
 			t.Errorf("the broker refused the other calls with %q, want held alone", refusals)
 		}

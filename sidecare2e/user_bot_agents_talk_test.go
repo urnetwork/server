@@ -251,8 +251,10 @@ func TestE2eUserBot3Conversation(t *testing.T) {
 		}
 
 		phoneAgents := phone.app.Agents()
-		// a chaos run loses evs's answer to one of the thread's messages, which must still come once and in its place
-		disturbed := run.Disturb(t, world, 0, 1, userLostPush(1+int(run.Seed%4), parser.card.InboxRepoId, tester.card.InboxRepoId))
+		// a chaos run loses evs's answer to the thread's first message or to the parser's last, the sixth. Each must still
+		// come once and in its place. Between them the reply overtakes the resend and joins the run its sender is still in,
+		// which wakes nobody
+		disturbed := run.Disturb(t, world, 0, 1, userLostPush(1+5*int(run.Seed%2), parser.card.InboxRepoId, tester.card.InboxRepoId))
 		asked := readUserBotAgentsJson[sidecar.DaemonAgentsSendReply](t, func() (string, error) {
 			return phoneAgents.Send(fmt.Sprintf(`{"to":"parser","body":%q}`, userBot3Ask))
 		})

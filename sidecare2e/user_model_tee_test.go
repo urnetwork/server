@@ -260,10 +260,9 @@ func TestE2eUserModel4MemberCacheSalt(t *testing.T) {
 		}
 		devices := team.Owner.Devices()
 		owner, peer := devices[0], devices[1]
-		// a chaos run loses api's answer to a change that lets Cleo in, and she still gets one device with a keeper of its own
-		enrolled := stock.Disturb(t, world, 0, 1, userLostConfigDelta())
+		// a chaos run loses gkm's answer to the key Cleo's device registers, and it still gets a keeper of its own
+		registered := stock.Disturb(t, world, 0, 1, userLostReaderKey())
 		other := enrollUserModelTeeCacheMember(t, ctx, team, owner)
-		enrolled()
 		for _, device := range []*sidecart3.T3Device{owner, peer, other} {
 			if _, err := device.EvsClient(); err != nil {
 				t.Fatal(err)
@@ -272,6 +271,7 @@ func TestE2eUserModel4MemberCacheSalt(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		registered()
 		before := owner.Follower().AclEngine().State().RepoIds()
 		run, independent := sidecar.NewId(), sidecar.NewId()
 		binding := &sidecar.InferBinding{GrantId: sidecar.NewId()}

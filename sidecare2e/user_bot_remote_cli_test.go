@@ -124,6 +124,8 @@ func TestE2eUserBot5Terminal(t *testing.T) {
 		disturbed()
 		deskId := desk.Identity().SidecarId
 		laptop, binding := bindUserBot4Laptop(ctx, t, world, client, network, binary)
+		// before the world, whose api its daemon would go on asking
+		defer laptop.close()
 
 		lines := userBot5CliLines(t)
 		piped, stop := context.WithTimeout(ctx, 30*time.Second)

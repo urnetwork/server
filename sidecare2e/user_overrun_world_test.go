@@ -160,12 +160,6 @@ func userOvrExtension(t testing.TB, clock *directFixtureClock, engine *parEngine
 	}
 }
 
-// What a chaos run adds to a case: the broker's answer to one of its first calls' authorizations or settlements is lost,
-// and no budget may count that call twice.
-func userOvrLostAnswer(stock *userVariantRun) sidecart3.T3ApiFault {
-	return userLostBrokerAnswer(1+int(stock.Seed%3), "/v1/infer/")
-}
-
 // Runs one case over the two sellers. The broker, the ledger and the sellers read one schedule, which the case moves with
 // advance; the devices keep wall time.
 func runUserOvr(t *testing.T, name string, settings *userOvrSettings, run func(ctx context.Context, world *userOvrWorld)) {
@@ -227,7 +221,7 @@ func runUserOvr(t *testing.T, name string, settings *userOvrSettings, run func(c
 			world.payer = newUserPay7Payer(ctx, world.directComputeWorld)
 			world.takePolicy(ctx)
 		}
-		disturbed := stock.Disturb(t, ledger.World, 0, 1, userOvrLostAnswer(stock))
+		disturbed := stock.Disturb(t, ledger.World, 0, 1, stock.directCallFault())
 		run(ctx, world)
 		disturbed()
 		stock.Complete()
