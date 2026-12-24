@@ -17,7 +17,6 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
-	"github.com/urnetwork/sidecar/protocol"
 
 	"github.com/urnetwork/server/sidecart3"
 )
@@ -27,22 +26,6 @@ const (
 	userAttach5Guard    = "only the device daemon writes session offers"
 	userAttach5Model    = "harness/claude/claude-opus-5-5"
 )
-
-// Uploads record whole. The store answers a push past its write budget 429 with nothing refused, and the device sends
-// it again; any other refusal is the upload's.
-func flushAttachRecord(ctx context.Context, record *sidecar.SidecarRecord) error {
-	var refused error
-	if err := s5Wait(ctx, func() error {
-		refused = record.Flush(ctx)
-		if code, ok := sidecar.RecordStreamRefusalCode(refused); ok && code == protocol.EvsRefusalCode_EVS_REFUSAL_RESOURCE_EXHAUSTED {
-			return refused
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	return refused
-}
 
 // Has the close count the runs of every member here in each one's own sealed record, its phone's first.
 func closeAttachRuns(closing *caseClose, members ...*userFlMember) {
