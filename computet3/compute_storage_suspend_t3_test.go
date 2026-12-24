@@ -259,7 +259,7 @@ func TestComputeStorageSuspendIsNotChargedPastItsReserve(t *testing.T) {
 			}
 			return result
 		}
-		reserved := func() int64 {
+		reserved := func() *model.ComputeReserve {
 			t.Helper()
 			var reserve *model.ComputeReserve
 			err := t3.db.Tx(t3.ctx, func(tx operator.DbTx) error {
@@ -270,24 +270,32 @@ func TestComputeStorageSuspendIsNotChargedPastItsReserve(t *testing.T) {
 			if err != nil || reserve == nil {
 				t.Fatalf("the reserve: %+v, %v", reserve, err)
 			}
-			return reserve.AmountNanoUsd
+			return reserve
+		}
+		book := func() int {
+			t.Helper()
+			result, err := controller.ComputeBook(dana.env, t3.ctx, dana.settings, model.ComputeOpShard(dana.settings, dana.networkId))
+			if err != nil {
+				t.Fatalf("the booking at %v: %v", dana.clock.Now(), err)
+			}
+			return result.BookedCount
 		}
 		if result := charge(); result.WrittenCount != 1 {
 			t.Fatalf("before the suspension: %+v", result)
 		}
-		booked, err := controller.ComputeBook(dana.env, t3.ctx, dana.settings, model.ComputeOpShard(dana.settings, dana.networkId))
-		if err != nil || booked.BookedCount != 1 {
-			t.Fatalf("the booking: %+v, %v", booked, err)
+		if booked := book(); booked != 1 {
+			t.Fatalf("%d booked before the suspension", booked)
 		}
 		held := reserved()
-		if want := dana.settings.StorageRetentionTargetNanoUsd(stored); held != want {
-			t.Fatalf("the reserve holds %d, want %d", held, want)
+		if want := dana.settings.StorageRetentionTargetNanoUsd(stored); held.AmountNanoUsd != want {
+			t.Fatalf("the reserve holds %d, want %d", held.AmountNanoUsd, want)
 		}
 
 		dana.setState(model.ComputeAccountStateSuspended)
 		dana.clock.Advance(30 * 24 * time.Hour)
-		if result := charge(); result.WrittenCount != 1 || result.CarriedCount != 0 {
-			t.Errorf("the last hour the reserve pays: %+v", result)
+		last := charge()
+		if last.WrittenCount != 1 || last.CarriedCount != 0 || last.AmountNanoUsd <= 0 {
+			t.Errorf("the last hour the reserve pays: %+v", last)
 		}
 		for _, later := range []time.Duration{time.Hour, 24 * time.Hour, 365 * 24 * time.Hour} {
 			dana.clock.Advance(later)
@@ -295,13 +303,21 @@ func TestComputeStorageSuspendIsNotChargedPastItsReserve(t *testing.T) {
 				t.Errorf("%v later: %+v", later, result)
 			}
 		}
-		if got := reserved(); got != held {
-			t.Errorf("the reserve holds %d after the suspension's hours, %d before", got, held)
+		// what is booked of all these runs is the last hour alone, and the reserve pays that hour and no other
+		if booked := book(); booked != 1 {
+			t.Errorf("%d booked of the suspension's hours", booked)
+		}
+		got := reserved()
+		if drawn := got.DrawnNanoUsd - held.DrawnNanoUsd; drawn != last.AmountNanoUsd {
+			t.Errorf("the suspension's hours drew %d of the reserve, want the last hour's %d", drawn, last.AmountNanoUsd)
+		}
+		if got.AmountNanoUsd < held.AmountNanoUsd-last.AmountNanoUsd {
+			t.Errorf("the reserve holds %d after the suspension's hours, %d before", got.AmountNanoUsd, held.AmountNanoUsd)
 		}
 
 		dana.setState(model.ComputeAccountStateActive)
 		dana.clock.Advance(time.Hour)
-		if result := charge(); result.WrittenCount != 1 || result.CarriedCount != 0 {
+		if result := charge(); result.WrittenCount != 1 || result.CarriedCount != 0 || book() != 1 {
 			t.Errorf("after the suspension: %+v", result)
 		}
 	})
