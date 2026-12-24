@@ -19,6 +19,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -39,6 +40,9 @@ const (
 	userBot4ShareRunCount = 64
 	// each prompt's bytes
 	userBot4SharePromptByteCount = 64 * 1024
+	// the prompts of the runs after the warning, short, so that the run which passes the cap passes it by little: each run
+	// past it still writes what is no history, its headers, its transcript and its index files, over 200 KB in the store
+	userBot4ShareLastPromptByteCount = 16 * 1024
 	// the prompt of a run past the share, short enough to stay in its node, so it waits on the phone whole
 	userBot4ShareHeldPromptByteCount = 4 * 1024
 	// the prompts of the run Dana later erases, and each one's bytes, more than any other run's
@@ -83,10 +87,20 @@ func userBot4ShareRun(ctx context.Context, t testing.TB, harness *sidecar.Harnes
 	return agent.Run().Id()
 }
 
-// Waits until the app shows the network's stored bytes as its store counts them: no less than the vault holds, and
-// behind by less than a run, since other writes go on.
-func userBot4AwaitStored(ctx context.Context, t testing.TB, networkId server.Id, runs func() *sidecar.SessionSizes) *sidecar.SessionSizes {
+// Waits until the app shows the network's stored bytes as its store counts them: every byte the store took before this
+// call among them, and behind by less than a run, since other writes go on.
+func userBot4AwaitStored(ctx context.Context, t testing.TB, world *World, networkId server.Id, runs func() *sidecar.SessionSizes) *sidecar.SessionSizes {
 	t.Helper()
+	// the store reports what it took in windows, a segment's stored bytes no later than the octets that brought them
+	// (§20.6), so its count holds the last run once it has reported all that has crossed it so far
+	counted := connect.Id(networkId)
+	crossedByteCount := world.evsUsage.TransferByteCount(counted)
+	if err := worldAwaitEvsUsage(ctx, world.evsUsage, func() bool {
+		reportedByteCount, _ := world.evsUsage.Reported(counted)
+		return crossedByteCount <= reportedByteCount
+	}); err != nil {
+		t.Fatalf("the store did not report the last run's bytes: %v", err)
+	}
 	var sizes *sidecar.SessionSizes
 	awaitPassiveVaultT3(t, ctx, "the network's count of its storage in the app", func(ctx context.Context) (bool, error) {
 		sizes = runs()
@@ -238,10 +252,10 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		if sizes.Caps.Warning != sidecar.SessionCapNetwork || sizes.Caps.ExpiryNeed != 0 {
 			t.Errorf("the app warns at the %s cap and offers to free %d bytes that the network would still count", sizes.Caps.Warning, sizes.Caps.ExpiryNeed)
 		}
-		for sizes = userBot4AwaitStored(ctx, t, network.NetworkId, runs); !sizes.Caps.Capped() && index < userBot4ShareRunCount; index += 1 {
-			userBot4ShareRun(ctx, t, harness, view, model, random, index, 1, userBot4SharePromptByteCount)
+		for sizes = userBot4AwaitStored(ctx, t, world, network.NetworkId, runs); !sizes.Caps.Capped() && index < userBot4ShareRunCount; index += 1 {
+			userBot4ShareRun(ctx, t, harness, view, model, random, index, 1, userBot4ShareLastPromptByteCount)
 			userBot4Flush(ctx, t, record)
-			sizes = userBot4AwaitStored(ctx, t, network.NetworkId, runs)
+			sizes = userBot4AwaitStored(ctx, t, world, network.NetworkId, runs)
 		}
 		if !sizes.Caps.Capped() {
 			t.Fatalf("%d runs did not fill the history's share: %+v", index, sizes.Caps)
