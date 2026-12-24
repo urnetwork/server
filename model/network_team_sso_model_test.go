@@ -79,7 +79,7 @@ func testSsoRequiredNotices(t testing.TB, ctx context.Context, networkId server.
 	for _, notice := range unsentTestNotices(t, ctx, networkId, SecurityNetworkAuthorityTemplateName) {
 		for _, change := range notice.changes(t) {
 			switch action, _ := change["action"].(string); action {
-			case SecurityNetworkAuthoritySsoRequired, SecurityNetworkAuthoritySsoOptional, SecurityNetworkAuthoritySsoDomainFailing, SecurityNetworkAuthorityOwnerReauth:
+			case SecurityNetworkAuthoritySsoRequired, SecurityNetworkAuthoritySsoOptional, SecurityNetworkAuthoritySsoDomainFailing:
 				noticed = append(noticed, action)
 			}
 		}
