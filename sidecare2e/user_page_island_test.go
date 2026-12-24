@@ -39,7 +39,9 @@ type pageIslandStorage struct {
 	Stored    int64  `json:"stored"`
 	Cap       int64  `json:"cap"`
 	Free      int64  `json:"free"`
-	Join      *struct {
+	// the changes and the words of its chats that this browser alone holds
+	Queued int `json:"queued"`
+	Join   *struct {
 		Stage   string           `json:"stage"`
 		Numbers []*sitePageStore `json:"numbers"`
 	} `json:"join"`
