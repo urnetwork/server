@@ -9,6 +9,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -503,5 +504,113 @@ func TestGetNetworkTeamBilling(t *testing.T) {
 		connect.AssertEqual(t, read(team.clientSession).Offer == nil, true)
 		restore()
 		stripeTeamPrices = previous
+	})
+}
+
+// A one-command admin token (`ur admin team`): each of the four routes runs its command once, a
+// replay answers the first answer and charges nothing, one whose first use has no answer says so,
+// and a token without the all scope spends nothing.
+func TestTeamPaymentsByAdminTokenOnce(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		for _, route := range []string{"GET /network/team-billing", "POST /network/team-checkout", "POST /network/team-seats-quote", "POST /network/team-seats"} {
+			method, path, _ := strings.Cut(route, " ")
+			connect.AssertEqual(t, session.AdminCommandRouteRegistered(method, path), true)
+		}
+		// a team is made by the owner's own signed-in act alone
+		connect.AssertEqual(t, session.AdminCommandRouteRegistered("POST", "/network/team-create"), false)
+
+		token := func(person *session.ClientSession, scopes ...string) *session.ClientSession {
+			byJwt := *person.ByJwt
+			tokenSession := session.Testing_CreateClientSession(ctx, &byJwt)
+			t.Cleanup(tokenSession.Cancel)
+			jti := server.NewId().String()
+			memberId := byJwt.UserId
+			if byJwt.MemberId != nil {
+				memberId = *byJwt.MemberId
+			}
+			tokenSession.UnsignedIdentity = true
+			tokenSession.AdminCommand = &session.AdminCommandUse{
+				NetworkId: byJwt.NetworkId, MemberId: memberId, Jti: jti, Cmd: "cmd-" + jti, Scopes: scopes,
+				ExpireTime: server.NowUtc().Add(time.Hour),
+			}
+			return tokenSession
+		}
+		spent := func(tokenSession *session.ClientSession) (count int) {
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(ctx, `SELECT COUNT(*) FROM admin_token_use WHERE jti = $1`, tokenSession.AdminCommand.Jti).Scan(&count))
+			})
+			return
+		}
+
+		// a checkout: one session for one token, with what the person should read first
+		_, buyer := newTeamStripeTestNetwork(t, ctx)
+		buy := token(buyer, "all")
+		bought, err := TeamCheckout(&TeamCheckoutArgs{Term: TeamTermMonth, Seats: 4}, buy)
+		connect.AssertEqual(t, err, nil)
+		if bought.Error != nil || bought.CheckoutUrl == "" || bought.Offer == nil || bought.Offer.FirstSeats != 3 || len(bought.Offer.Web) == 0 {
+			t.Fatalf("the checkout: %+v", bought)
+		}
+		connect.AssertEqual(t, len(env.postedCheckoutForms()), 1)
+		boughtAgain, err := TeamCheckout(&TeamCheckoutArgs{Term: TeamTermMonth, Seats: 4}, buy)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, boughtAgain, bought)
+		connect.AssertEqual(t, len(env.postedCheckoutForms()), 1)
+
+		// a seat: one charge for one token
+		team := newTestPaidSeats(t, ctx, env, "token", false, 0)
+		now := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
+		defer testSetTeamSeatsNow(now)()
+		read, err := GetNetworkTeamBilling(token(team.clientSession, "all"))
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, []int64{read.Seats.Paid, read.Seats.Next}, []int64{3, 3})
+		quoted, err := TeamSeatsQuoteOf(&TeamSeatsQuoteArgs{Seats: 4}, token(team.clientSession, "all"))
+		connect.AssertEqual(t, err, nil)
+		if quoted.Error != nil {
+			t.Fatalf("the quote: %+v", quoted.Error)
+		}
+		args := &TeamSeatsArgs{
+			Seats: 4, FromSeats: quoted.Quote.FromSeats, FromNextSeats: quoted.Quote.FromNextSeats,
+			AmountNow: quoted.Quote.AmountNow, Currency: quoted.Quote.Currency, ProrationTime: quoted.Quote.ProrationTime,
+		}
+
+		narrow := token(team.clientSession, "auth_keys")
+		if _, err := TeamSeatsChange(args, narrow); err == nil || !strings.HasPrefix(err.Error(), "403 ") {
+			t.Fatalf("a token without the all scope: %v", err)
+		}
+		connect.AssertEqual(t, spent(narrow), 0)
+		unanswered := token(team.clientSession, "all")
+		server.Tx(ctx, func(tx server.PgTx) {
+			_, first, err := model.ClaimAdminTokenUseInTx(ctx, tx, unanswered.AdminCommand, now)
+			server.Raise(err)
+			connect.AssertEqual(t, first, true)
+		})
+		if _, err := TeamSeatsChange(args, unanswered); err == nil || !strings.HasPrefix(err.Error(), "409 ") {
+			t.Fatalf("a replay whose first use has no answer: %v", err)
+		}
+		_, charges, _ := env.seatUpdates(team.subscriptionId)
+		connect.AssertEqual(t, len(charges), 0)
+
+		// the same token twice at once: whoever is second waits for no charge of its own
+		change := token(team.clientSession, "all")
+		var group sync.WaitGroup
+		for range 2 {
+			group.Add(1)
+			go func() {
+				defer group.Done()
+				if result, err := TeamSeatsChange(args, change); err != nil && !strings.HasPrefix(err.Error(), "409 ") || err == nil && (result.Error != nil || result.Seats != 4) {
+					t.Errorf("one of two uses at once: %v %+v", err, result)
+				}
+			}()
+		}
+		group.Wait()
+		changed, err := TeamSeatsChange(args, change)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, []int64{changed.Seats, changed.NextSeats}, []int64{4, 4})
+		_, charges, _ = env.seatUpdates(team.subscriptionId)
+		connect.AssertEqual(t, charges, []int64{500})
+		connect.AssertEqual(t, team.seats(ctx, now).Paid, int64(4))
 	})
 }

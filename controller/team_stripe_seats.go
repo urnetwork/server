@@ -241,6 +241,12 @@ func stripePaymentRefused(err error) bool {
 
 // POST /network/team-seats-quote: what a change of the seats costs now.
 func TeamSeatsQuoteOf(args *TeamSeatsQuoteArgs, clientSession *session.ClientSession) (*TeamSeatsQuoteResult, error) {
+	return model.RunAdminCommandOnce(clientSession, teamSeatsNow().UTC(), func() (*TeamSeatsQuoteResult, error) {
+		return quoteTeamSeats(args, clientSession)
+	})
+}
+
+func quoteTeamSeats(args *TeamSeatsQuoteArgs, clientSession *session.ClientSession) (*TeamSeatsQuoteResult, error) {
 	networkId, err := teamSeatsCaller(clientSession)
 	if err != nil {
 		return nil, err
@@ -337,8 +343,15 @@ func teamSeatsCaller(clientSession *session.ClientSession) (networkId server.Id,
 	return byJwt.NetworkId, nil
 }
 
-// POST /network/team-seats: makes the change a quote described.
+// POST /network/team-seats: makes the change a quote described. An admin token's body names the seats
+// and the amount the person agreed to, and is spent before Stripe is asked, so it charges once.
 func TeamSeatsChange(args *TeamSeatsArgs, clientSession *session.ClientSession) (*TeamSeatsResult, error) {
+	return model.RunAdminCommandOnce(clientSession, teamSeatsNow().UTC(), func() (*TeamSeatsResult, error) {
+		return changeTeamSeats(args, clientSession)
+	})
+}
+
+func changeTeamSeats(args *TeamSeatsArgs, clientSession *session.ClientSession) (*TeamSeatsResult, error) {
 	networkId, err := teamSeatsCaller(clientSession)
 	if err != nil {
 		return nil, err

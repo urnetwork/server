@@ -218,6 +218,11 @@ type TeamCheckoutResult struct {
 	PublishableKey string `json:"publishable_key,omitempty"`
 	SessionId      string `json:"session_id,omitempty"`
 
+	// what is for sale and each Pro that runs, as GET /network/team-billing has them: ur says both
+	// before it shows the checkout's address
+	Offer *NetworkTeamOffer `json:"offer,omitempty"`
+	Pro   []*NetworkTeamPro `json:"pro,omitempty"`
+
 	Error *TeamCheckoutError `json:"error,omitempty"`
 }
 
@@ -399,11 +404,26 @@ func stripeTeamSubscriptionBilling(ctx context.Context, networkId server.Id) (bo
 
 // POST /network/team-checkout: a Stripe Checkout session for the caller's team network, the
 // Owner's or a Billing admin's by the role gate (api/route_permission.go). Each refusal is a 200
-// with `error`; 503 while the binary does not link MG6.
+// with `error`; 503 while the binary does not link MG6. `ur admin` reaches it with a token the person
+// agreed to for this one body (model.RunAdminCommandOnce), and the money moves on Stripe's page.
 func TeamCheckout(
 	args *TeamCheckoutArgs,
 	clientSession *session.ClientSession,
 ) (*TeamCheckoutResult, error) {
+	return model.RunAdminCommandOnce(clientSession, teamCheckoutNow().UTC(), func() (*TeamCheckoutResult, error) {
+		result, err := startTeamCheckout(args, clientSession)
+		if err != nil || result.Error != nil {
+			return result, err
+		}
+		// what the person should read before they pay, for a caller that asked for nothing else first
+		networkId := clientSession.ByJwt.NetworkId
+		result.Offer = networkTeamOfferOf(&model.Pro().Team, stripeTeamPrices(), true)
+		result.Pro = networkTeamProOf(clientSession.Ctx, networkId, teamCheckoutNow().UTC())
+		return result, nil
+	})
+}
+
+func startTeamCheckout(args *TeamCheckoutArgs, clientSession *session.ClientSession) (*TeamCheckoutResult, error) {
 	if !server.SidecarMg6Linked() {
 		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, teamCheckoutUnavailableMessage)
 	}

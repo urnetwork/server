@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"net/http"
 	"time"
 
 	"github.com/urnetwork/sidecar"
@@ -18,6 +19,16 @@ import (
 // It carries what can be bought and where, never a price an app should show where a store names its
 // own: the prices here are Stripe's, for ur.io, the desktop apps and ur. An offer that is not there
 // is not for sale, and the page says so.
+
+func init() {
+	// `ur admin team` runs these by a one-command admin token, each spent once
+	// (model.RunAdminCommandOnce). Making the network a team is no such command: that is the owner's
+	// own signed-in act (model/network_team_model.go)
+	session.RegisterAdminCommandRoute(http.MethodGet, "/network/team-billing")
+	session.RegisterAdminCommandRoute(http.MethodPost, "/network/team-checkout")
+	session.RegisterAdminCommandRoute(http.MethodPost, "/network/team-seats-quote")
+	session.RegisterAdminCommandRoute(http.MethodPost, "/network/team-seats")
+}
 
 type NetworkTeamBillingResult struct {
 	// the network is a team
@@ -146,6 +157,12 @@ func networkTeamOfferOf(config *model.ProTeamConfig, prices StripeTeamPrices, ch
 }
 
 func GetNetworkTeamBilling(clientSession *session.ClientSession) (*NetworkTeamBillingResult, error) {
+	return model.RunAdminCommandOnce(clientSession, teamSeatsNow().UTC(), func() (*NetworkTeamBillingResult, error) {
+		return readNetworkTeamBilling(clientSession)
+	})
+}
+
+func readNetworkTeamBilling(clientSession *session.ClientSession) (*NetworkTeamBillingResult, error) {
 	networkId, err := teamSeatsCaller(clientSession)
 	if err != nil {
 		return nil, err
