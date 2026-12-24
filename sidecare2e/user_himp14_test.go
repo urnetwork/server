@@ -294,6 +294,7 @@ func (self *himp14Desk) turnOn(ctx context.Context) {
 	if ended.err != nil {
 		t.Fatalf("turn refined runs on: %v\n%s", ended.err, ended.output)
 	}
+	self.dana.world.closing.shows(userToolLaptop, userToolTerminalShown, ended.output)
 	for _, line := range []string{"Refining model " + self.refiner + " (local)", himp14Cost, himp14Approval, "Refined runs are on for " + self.program.Id.String() + "."} {
 		if !strings.Contains(ended.output, line) {
 			t.Errorf("ur program refine did not print %q:\n%s", line, ended.output)
@@ -598,6 +599,7 @@ func TestE2eUserHimp14(t *testing.T) {
 	workerModel, worker := dueNamedModel("release-writer", nil)
 	refinerModel, refiner := dueNamedModel("release-coach", nil)
 	settings := userTool3Settings("dana-release")
+	settings.Close = "HIMP-14"
 	settings.Models = []*sidecar.InferManifestModel{workerModel, refinerModel}
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		dana := openUserTool3(ctx, t, world)
@@ -699,6 +701,8 @@ func TestE2eUserHimp14(t *testing.T) {
 		if ended := desk.cli.converse(ctx, []userFlAnswer{{question: "Turn off refined runs for " + self.program.Id.String() + "?", reply: "y"}},
 			"program", "refine", self.program.Id.String(), "off"); ended.err != nil || !strings.Contains(ended.output, "Refined runs are off for "+self.program.Id.String()+".") {
 			t.Fatalf("turn refined runs off: %v\n%s", ended.err, ended.output)
+		} else {
+			world.closing.shows(userToolLaptop, userToolTerminalShown, ended.output)
 		}
 		later := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: worker}, Text: []string{"Notes for the next week."}, Usage: himp14Usage(100, 10)}
 		desk.script(later)
@@ -715,6 +719,15 @@ func TestE2eUserHimp14(t *testing.T) {
 		private["the app password"], private["the planted address"], private["the notes"] = userCalendarPassword, himp14Address, himp14Notes
 		private["the release's title"], private["the improver's lesson"], private["release's text"] = himp14Title, himp14Lesson, himp14Text
 		world.requirePrivate(t, private)
+
+		closing := world.closing
+		closing.plant(map[string]string{"the release's title": himp14Title, "the notes": himp14Notes, "a plain run's change": "Oil the garden gate"})
+		closing.sealed(userToolPhone)
+		closing.registered(userToolLaptop)
+		closing.once("calendar event", dana.titles, himp14Title)
+		closing.costsNothing(0, "the worker and the improver, both the laptop's own")
+		closing.terminalSays("Refined runs are on for "+self.program.Id.String()+".", "Refined runs are off for "+self.program.Id.String()+".")
+		closing.asksThePerson(t)
 		qualification.hold()
 	})
 }

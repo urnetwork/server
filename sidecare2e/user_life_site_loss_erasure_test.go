@@ -19,14 +19,12 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sdk"
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/protocol"
@@ -345,8 +343,7 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 			retention := openRetention()
 			defer retention.close()
 			// evs takes one of the four erasures and its answer is lost, so the phone sends that erasure again
-			disturbed := run.Disturb(t, world, 0, 1, sidecart3.T3ApiFault{Service: WorldBlockEvs, Method: http.MethodPost, Nth: 1 + int(run.Seed%4), Count: 1,
-				Match: func(request *http.Request) bool { return strings.HasSuffix(request.URL.Path, "/slots/delete") }})
+			disturbed := run.Disturb(t, world, 0, 1, userLostPush(1+int(run.Seed%4), drawer.repoId, shelf.repoId))
 			for _, repo := range repos {
 				done, finished := make(chan struct{}), make(chan error, 1)
 				go func() {

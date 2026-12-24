@@ -272,10 +272,25 @@ func stateFeatReview(ctx context.Context, t testing.TB, native *userVariantNativ
 func awaitFeatStated(ctx context.Context, t testing.TB, natives []*userVariantNative, stated []sidecar.Id) {
 	t.Helper()
 	for _, native := range natives {
-		awaitPassiveVaultT3(t, ctx, "the "+native.Name+" to read the person's statements in their record", func(ctx context.Context) (bool, error) {
-			held, err := featStatements(ctx, native)
-			return err == nil && !slices.ContainsFunc(stated, func(entryId sidecar.Id) bool { return !slices.Contains(held, entryId) }), nil
-		})
+		func() {
+			reading, read := context.WithTimeout(ctx, 30*time.Second)
+			defer read()
+			if err := s5Wait(reading, func() error {
+				held, err := featStatements(reading, native)
+				if err != nil {
+					return err
+				}
+				if at := slices.IndexFunc(stated, func(entryId sidecar.Id) bool { return !slices.Contains(held, entryId) }); 0 <= at {
+					return fmt.Errorf("statement %d of %d is not among the %d it reads", at+1, len(stated), len(held))
+				}
+				return nil
+			}); err != nil {
+				for _, device := range natives {
+					t.Logf("the %s's daemon:\n%s", device.Name, device.recentLog())
+				}
+				t.Fatalf("the %s doesn't read the person's statements in their record: %v", native.Name, err)
+			}
+		}()
 	}
 }
 

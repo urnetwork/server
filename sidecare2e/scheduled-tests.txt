@@ -419,6 +419,7 @@ user stack hosted sidecare2e TestE2eUserHome4Page tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4StoreMovesToAnotherComputer tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4StoreMovesPastAnErasure tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4StopsHoldingStorage tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome4RemovalGivenUp tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserHome4StopsHoldingStorage tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4ReposOfOneName tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserHome4 tags=sidecar_native_s5
@@ -858,6 +859,8 @@ user stack default sidecare2e TestE2eUserIrev7
 user stack default sidecare2e TestE2eUserIrev8
 user stack default sidecare2e TestE2eUserIrev9
 user stack default sidecare2e TestE2eUserIrev10
+user stack default sidecare2e TestE2eUserIrev10Agent
+user stack default sidecare2e TestE2eUserIrev10Setups
 user stack default sidecare2e TestE2eUserIrev10Switches
 user stack default sidecare2e TestE2eUserIrev10Template
 user stack default sidecare2e TestE2eUserIrev11
@@ -1220,6 +1223,7 @@ user stack default sidecare2e TestE2eUserDec13
 user stack default sidecare2e TestE2eUserDec14
 user stack default sidecare2e TestE2eUserMerge7
 user stack default sidecare2e TestE2eUserMerge8
+user stack default sidecare2e TestE2eUserMerge8TwoApprovers
 user stack default sidecare2e TestE2eUserMerge9
 user stack default sidecare2e TestE2eUserMerge10
 user stack default sidecare2e TestE2eUserMerge11

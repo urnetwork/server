@@ -5,6 +5,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
@@ -151,17 +153,27 @@ func (self *featLostPhone) expectExportKept(t testing.TB) {
 // Stops the job that gives a repo's names their new tokens before its first name, in the store an app of this process
 // holds, until the answered call lets it go on. reached closes once the job stands there: the repo's head then lists
 // both places its names stand in.
-func holdFeatNamesMove(t testing.TB, repoId sidecar.Id) (reached <-chan struct{}, release func()) {
+func holdFeatNamesMove(t testing.TB, repoId sidecar.Id) (reached <-chan struct{}, release func(), trace func() string) {
 	t.Helper()
 	stands, let := make(chan struct{}), make(chan struct{})
 	stand, letOnce := sync.OnceFunc(func() { close(stands) }), sync.OnceFunc(func() { close(let) })
+	begun, steps := time.Now(), []string{}
+	var stepsLock sync.Mutex
 	sidecar.SetTestHooks(&sidecar.TestHooks{Barrier: func(name string, key string) {
-		if name != evsservice.BarrierEntryReadBefore || !strings.HasPrefix(key, sidecar.EvsKeyId(repoId)+":") {
+		if !strings.HasPrefix(key, sidecar.EvsKeyId(repoId)+":") {
 			return
 		}
 		// a save and a read take the same entries, on goroutines of their own
 		stack := make([]byte, 16<<10)
 		if !strings.Contains(string(stack[:runtime.Stack(stack, false)]), "evsservice.(*copyRun)") {
+			return
+		}
+		func() {
+			stepsLock.Lock()
+			defer stepsLock.Unlock()
+			steps = append(steps, fmt.Sprintf("%dms %s", time.Since(begun).Milliseconds(), name))
+		}()
+		if name != evsservice.BarrierEntryReadBefore {
 			return
 		}
 		stand()
@@ -171,8 +183,28 @@ func holdFeatNamesMove(t testing.TB, repoId sidecar.Id) (reached <-chan struct{}
 		letOnce()
 		sidecar.SetTestHooks(nil)
 	})
-	return stands, letOnce
+	return stands, letOnce, func() string {
+		stepsLock.Lock()
+		defer stepsLock.Unlock()
+		return fmt.Sprintf("%dms now\n%s", time.Since(begun).Milliseconds(), strings.Join(steps, "\n"))
+	}
 }
+
+// Reads a file of repo whole. A read that gives nothing for featReadStep ends, and its error holds where it stood.
+func featReadOrStacks(parent context.Context, repo *sidecar.EvsRepo, args *sidecar.EvsReadArgs) error {
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+	defer time.AfterFunc(featReadStep, func() {
+		cancel(fmt.Errorf("a read of %s gave nothing for %s:\n%s", args.Path, featReadStep, userVariantStacks("sidecar.(*EvsRepo).")))
+	}).Stop()
+	if _, err := repo.ReadHead(ctx, args, io.Discard); err != nil {
+		return cmp.Or(context.Cause(ctx), err)
+	}
+	return nil
+}
+
+// How long one read of a small file on the device's own store may take before a case calls it stuck.
+const featReadStep = 20 * time.Second
 
 // How long the restored store may take to come into use once its window has run, and the recovery to end there.
 const featRestoreStep = 90 * time.Second
@@ -293,7 +325,7 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 		loss.awaitNames(ctx, t, fresh.app, meanwhile)
 		third := privacy.Capture.CanaryText("the note after the loss") + "\n"
 		notesId := sidecar.Id(notes.repoId.Bytes())
-		reached, release := holdFeatNamesMove(t, notesId)
+		reached, release, trace := holdFeatNamesMove(t, notesId)
 		removeUserHomeDevice(ctx, t, fresh.app, *held.HolderId)
 		save(fresh.app, notes, third)
 		status := func(ctx context.Context) (*sidecar.EvsPathEpochStatus, error) {
@@ -313,25 +345,46 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		head, err := evsservice.ParseEvsHead(userDecFiles(t, midway)[userHome6Directory(t, midway)+"/head/"+sidecar.EvsKeyId(notesId)+"/"+sidecar.EvsKeyId(mainId)])
-		if err != nil {
-			t.Fatalf("the notes' head in the export: %v", err)
+		exportedHead := func(dir string) *protocol.EvsHead {
+			t.Helper()
+			head, err := evsservice.ParseEvsHead(userDecFiles(t, dir)[userHome6Directory(t, dir)+"/head/"+sidecar.EvsKeyId(notesId)+"/"+sidecar.EvsKeyId(mainId)])
+			if err != nil {
+				t.Fatalf("the notes' head in the export: %v", err)
+			}
+			return head
 		}
-		if len(head.GetPathEpoch().GetSources()) == 0 {
-			t.Errorf("the export was not made while the names move: %v", head.GetPathEpoch())
+		if places := exportedHead(midway).GetPathEpoch(); len(places.GetSources()) == 0 {
+			t.Errorf("the export was not made while the names move: %v", places)
 		}
 		if words, whole := checkUserHome6InApp(ctx, t, fresh.app, midway); !whole {
 			t.Errorf("the export while the names move does not check whole: %s", words)
 		}
 		release()
-		awaitPassiveVaultT3(t, ctx, "the notes' names to stand in one place again", func(ctx context.Context) (bool, error) {
+		settling, settled := context.WithTimeout(ctx, featRestoreStep)
+		defer settled()
+		if err := s5Wait(settling, func() error {
 			// a status is of the head read last, and nothing else reads one here
-			if _, err := fresh.app.Core().EvsClient().Repo(notesId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: "note.txt", Fresh: true}, io.Discard); err != nil {
-				return false, err
+			if err := featReadOrStacks(settling, fresh.app.Core().EvsClient().Repo(notesId), &sidecar.EvsReadArgs{Path: "note.txt", Fresh: true}); err != nil {
+				return err
 			}
-			now, err := status(ctx)
-			return err == nil && len(now.Sources) == 0 && 1 < now.Current, err
-		})
+			now, err := status(settling)
+			if err != nil {
+				return err
+			}
+			if len(now.Sources) != 0 || now.Current < 2 {
+				return fmt.Errorf("they stand at %+v", now)
+			}
+			return nil
+		}); err != nil {
+			atEnd := trace()
+			later := t.TempDir()
+			words, _ := exportUserHome6InApp(ctx, t, fresh.app, later)
+			held := exportedHead(later).GetPathEpoch()
+			readErr := featReadOrStacks(ctx, fresh.app.Core().EvsClient().Repo(notesId), &sidecar.EvsReadArgs{Path: "note.txt", Fresh: true})
+			now, statusErr := status(ctx)
+			t.Fatalf("the notes' names don't stand in one place again: %v\nthe job's steps %s\nan export says %s and holds %v\nafter it %+v, %v, %v\nthe job's steps %s", err,
+				atEnd, words, held, now, readErr, statusErr, trace())
+		}
 		reopen()
 		if !bytes.Equal(inUse(), held.GenesisSha256) {
 			t.Errorf("the app opened again on another store: %+v", fresh.app.Core().StorageStatus())

@@ -48,7 +48,9 @@ type userStart1SignupMailbox struct {
 
 func newUserStart1SignupMailbox(t testing.TB) *userStart1SignupMailbox {
 	t.Helper()
-	name := "dana" + strings.ReplaceAll(server.NewId().String(), "-", "")[:12]
+	// an id's random end: its first digits are the time, and two accounts signed up a few seconds apart then differed in
+	// one digit now and then, which sign-up refuses as a name that could pass for another network's
+	name := "dana" + strings.ReplaceAll(server.NewId().String(), "-", "")[20:]
 	mailbox := &userStart1SignupMailbox{networkName: name, address: name + "@signup.example", password: "Da3!" + rand.Text(), codes: make(chan string, 1)}
 	previous := controller.GetAWSMessageSender()
 	controller.SetMessageSender(mailbox)
@@ -84,6 +86,10 @@ func signUpUserStart1(ctx context.Context, t testing.TB, world *World, space *sd
 	select {
 	case reply := <-signupResults:
 		if reply.Error != nil {
+			var status *connect.HttpStatusError
+			if errors.As(reply.Error, &status) {
+				t.Fatalf("the SDK signup was refused with status %d", status.StatusCode)
+			}
 			t.Fatalf("the SDK signup request failed (error type %T)", reply.Error)
 		}
 		signup = reply.Result
