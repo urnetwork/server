@@ -20,6 +20,8 @@ import (
 func TestE2eUserHimp14Shell(t *testing.T) {
 	qualification := readUserToolQualification(t, "HIMP-14")
 	settings := newUserEncSettings("dana-himp14")
+	closing := newCaseClose(t, "HIMP-14", nil)
+	settings.ConfigureWorld = closing.join
 	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
@@ -27,6 +29,7 @@ func TestE2eUserHimp14Shell(t *testing.T) {
 			ask    = "Medlar canary: turn refined runs on for my release program."
 			answer = "I may not: turning it on is yours to do, in your own terminal or app."
 		)
+		world.public.expectImportWindows(closing)
 		desk, client := world.desk, world.registerAgents(ctx, t)
 		programs, err := desk.core.ProgramStore()
 		if err != nil {
@@ -50,6 +53,7 @@ func TestE2eUserHimp14Shell(t *testing.T) {
 		before := saved()
 
 		room, _ := world.create(ctx, t, name, false, "--egress=auto")
+		world.expectRoomEnds(closing, room)
 		world.openEdge(ctx, t, room)
 		world.measure(ctx, t, room)
 		phone := world.manage(ctx, t, room, name)
@@ -100,6 +104,8 @@ func TestE2eUserHimp14Shell(t *testing.T) {
 		if page := userReviewJson[sidecar.ProgramPage](t, raw, err); page.Refinement != nil {
 			t.Errorf("release's page shows refined runs on: %+v", page.Refinement)
 		}
+		closing.Screens().Showed("laptop", "the program's page", raw)
+		closing.Screens().Says("laptop", "the program's page", himp14Name)
 		if waiting := world.pending(t); len(waiting) != 0 {
 			t.Errorf("the agent's command left %d requests on Dana's phone", len(waiting))
 		}
@@ -109,7 +115,9 @@ func TestE2eUserHimp14Shell(t *testing.T) {
 		world.requireHistory(ctx, t, runId, answer)
 		phone.view.Unmanage(phone.harness)
 		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, runId)
-		world.requirePrivate(t, map[string]string{"HIMP-14 prompt": "Medlar canary", "HIMP-14 command": "ur program refine " + program.Id.String()})
+		userEncShowed(closing, "phone", "the enclave's agent's history", world.historyText(ctx, t, runId),
+			map[string]string{"prompt": "Medlar canary", "command": "ur program refine " + program.Id.String(), "answer": answer})
+		world.finishClose(ctx, t, closing, room)
 		qualification.hold()
 	})
 }

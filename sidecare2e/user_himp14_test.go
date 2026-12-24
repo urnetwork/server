@@ -598,6 +598,7 @@ func TestE2eUserHimp14(t *testing.T) {
 	workerModel, worker := dueNamedModel("release-writer", nil)
 	refinerModel, refiner := dueNamedModel("release-coach", nil)
 	settings := userTool3Settings("dana-release")
+	settings.Close = "HIMP-14"
 	settings.Models = []*sidecar.InferManifestModel{workerModel, refinerModel}
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		dana := openUserTool3(ctx, t, world)
@@ -715,6 +716,16 @@ func TestE2eUserHimp14(t *testing.T) {
 		private["the app password"], private["the planted address"], private["the notes"] = userCalendarPassword, himp14Address, himp14Notes
 		private["the release's title"], private["the improver's lesson"], private["release's text"] = himp14Title, himp14Lesson, himp14Text
 		world.requirePrivate(t, private)
+
+		closing := world.closing
+		closing.plant(map[string]string{"the release's title": himp14Title, "the notes": himp14Notes, "a plain run's change": "Oil the garden gate"})
+		closing.sealed(userToolPhone)
+		closing.registered(userToolLaptop)
+		closing.once("calendar event", dana.titles, himp14Title)
+		closing.costsNothing(0, "the worker and the improver, both the laptop's own")
+		closing.terminalSays("Refined runs are on for "+self.program.Id.String()+".", "Refined runs are off for "+self.program.Id.String()+".")
+		closing.asksThePerson(t)
+		closing.end(ctx, t)
 		qualification.hold()
 	})
 }

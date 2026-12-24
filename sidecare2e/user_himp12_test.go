@@ -360,6 +360,8 @@ func TestE2eUserHimp12(t *testing.T) {
 	lineGoldens := readHimp12Goldens(t, source, "line", "rpc/responses.jsonl")
 
 	settings := newUserEncSettings("dana-himp12")
+	closing := newCaseClose(t, "HIMP-12", nil)
+	settings.ConfigureWorld = closing.join
 	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
 	// a host is asked once an interval, and one asked before the configuration moved reads unknown until the next
 	// (DESIGN-COMPUTE §7.10, QD-1416)
@@ -375,10 +377,12 @@ func TestE2eUserHimp12(t *testing.T) {
 			hosts  = "Which harnesses do I have?"
 			listed = "One, on dev."
 		)
+		world.public.expectImportWindows(closing)
 		desk, client := world.desk, world.registerAgents(ctx, t)
 		checkHimp12Build(t, desk.cli.executable)
 		registerHimp12Export(t, desk)
 		room, _ := world.create(ctx, t, name, false, "--egress=auto")
+		world.expectRoomEnds(closing, room)
 		world.openEdge(ctx, t, room)
 		world.measure(ctx, t, room)
 		par15RegisterSsh(t, ctx, desk.core)
@@ -588,7 +592,12 @@ func TestE2eUserHimp12(t *testing.T) {
 		phone.view.Unmanage(phone.harness)
 		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, runId)
 		world.requireHistory(ctx, t, runId, answer)
-		world.requirePrivate(t, map[string]string{"HIMP-12 prompt": "Quince canary", "HIMP-12 answer": "quince canary machine", "HIMP-12 enclave agent": "quincewhere"})
+		userEncShowed(closing, "laptop", "ur harness --enclave", shown.output, map[string]string{"prompt": "Quince canary", "command": "quincewhere"})
+		userEncShowed(closing, "laptop", "the exported session", string(session), map[string]string{"answer": "quince canary machine"})
+		userEncShowed(closing, "laptop", "harness_list", list.text, nil)
+		closing.Screens().Says("laptop", "harness_list", "harness ur "+himp12Version)
+		userEncShowed(closing, "phone", "the enclave's agent's history", world.historyText(ctx, t, runId), map[string]string{"prompt": "Quince canary"})
+		world.finishClose(ctx, t, closing, room)
 		qualification.hold()
 	})
 }

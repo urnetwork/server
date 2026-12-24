@@ -30,11 +30,7 @@ TestE2eUserGate3
 TestE2eUserGate4
 TestE2eUserGplan1Disclosure
 TestE2eUserGplan2Gateway
-TestE2eUserHimp11
-TestE2eUserHimp12
-TestE2eUserHimp14
 TestE2eUserHimp14Budget
-TestE2eUserHimp14Shell
 TestE2eUserHimp7Report
 TestE2eUserHome2DaemonBinding
 TestE2eUserHome4StopsHoldingStorage
