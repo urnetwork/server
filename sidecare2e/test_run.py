@@ -265,8 +265,10 @@ class UserQualificationTest(unittest.TestCase):
         users = user_inventory(USER_TESTS)
         selection, qualified = select_tests("full", users)
         scheduled = {name for name, _ in qualified}.union(*(names for (package, _), names in selection.items() if package == "sidecare2e"))
-        written = {name for path in USER_TESTS.parent.glob("*_test.go")
-                   for name in re.findall(r"^func (Test\w+)\(\w+ \*testing\.T\)", path.read_text(encoding="utf-8"), re.M)}
+        # A file for the build without sidecar_e2e is a test of the server's plain `go test ./...`, and no campaign's.
+        sources = [source for path in USER_TESTS.parent.glob("*_test.go")
+                   if not (source := path.read_text(encoding="utf-8")).startswith("//go:build !sidecar_e2e\n")]
+        written = {name for source in sources for name in re.findall(r"^func (Test\w+)\(\w+ \*testing\.T\)", source, re.M)}
         text = SCHEDULED_TESTS.read_text(encoding="utf-8")
         reasons = re.findall(r"^# Not scheduled: (\w+)(?: on (\w+))?, for \S.*\.$", text, re.M)
         self.assertEqual(len(re.findall(r"^# *Not scheduled", text, re.M)), len(set(reasons)), "a line that this check cannot read, or two alike")
