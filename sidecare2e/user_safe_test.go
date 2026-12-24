@@ -468,7 +468,13 @@ func TestE2eUserSafe1Limits(t *testing.T) {
 	}
 	run := newSafeQualification(t, "SAFE-1", "default", 1)
 	t.Cleanup(func() { run.report(t) })
-	withSafeDesk(t, &safeDeskArgs{Case: "SAFE-1", Name: "dana-limits"}, func(t testing.TB, ctx context.Context, desk *safeDesk) {
+	// the desk's later minutes pass for the approvals' limits alone, so the device's own five fetches a second, another
+	// rule's bound, would meet fetches that are minutes apart
+	fetches := func(_ string, device *sidecar.SidecarSettings) {
+		device.Fetch = sidecar.DefaultFetchSettings()
+		device.Fetch.DeviceFetchSecondMaxCount = limits.DayAutoMaxCount
+	}
+	withSafeDesk(t, &safeDeskArgs{Case: "SAFE-1", Name: "dana-limits", Device: fetches}, func(t testing.TB, ctx context.Context, desk *safeDesk) {
 		pages := map[string]string{"/guide": "The venue guide has many parts."}
 		for index := range limits.DayAutoMaxCount + 8 {
 			pages[fmt.Sprintf("/parts/%d", index)] = fmt.Sprintf("Part %d of the guide.", index)
