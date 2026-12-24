@@ -604,8 +604,6 @@ type userFindRepo struct {
 	versions map[string]uint64
 	// every version the case wrote of each path, oldest first, a removal among them
 	written map[string][]*caseFileWrite
-	// An erased version cannot be exported, so the checkout is the case's own files from then on.
-	erased bool
 }
 
 // Dana makes a repo on her phone, and waits until each of her apps can open it.
@@ -738,12 +736,6 @@ func (self *userFindRepo) removed(path string) {
 func (self *userFindRepo) checkout(ctx context.Context, t testing.TB) string {
 	t.Helper()
 	dir := t.TempDir()
-	if self.erased {
-		for path, content := range self.files {
-			writeUserFindFile(t, dir, path, content)
-		}
-		return dir
-	}
 	archive, tip := exportUserBotFileTip(ctx, t, self.world.desk.core.EvsClient().Repo(self.id))
 	git := &userStartReturnGit{binary: self.world.git, env: os.Environ(), dir: dir}
 	git.run(ctx, t, "--git-dir="+archive, "--work-tree="+dir, "checkout", "--force", tip, "--", ".")

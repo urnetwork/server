@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter, defaultdict, deque
+import ctypes
 import hashlib
 import json
 import os
@@ -9,6 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -36,6 +38,8 @@ SUITE_GROUP_TESTS = 6
 SUITE_TEST_MINUTES = 10
 # Names the manifest of the binaries that answer for `go test` where the worker has no Go toolchain.
 PREBUILT_MANIFEST_ENV = "SIDECAR_E2E_PREBUILT"
+# linux/prctl.h: an orphan below this process gets it for a parent, not the container's first process.
+PR_SET_CHILD_SUBREAPER = 36
 
 
 class UserTest(NamedTuple):
@@ -412,6 +416,61 @@ def shard_plan(plan, shard):
     return [plan[position] for position in sorted(selected)]
 
 
+def adopt_orphans():
+    """Keep whatever a phase leaves running below this process, where end_left_processes finds it. Linux alone can."""
+    if sys.platform != "linux":
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0):
+        raise OSError(ctypes.get_errno(), "adopt what the phases leave running")
+
+
+def processes_below(root):
+    """The command line of each process that descends from root and still runs, by pid."""
+    parents, ended = {}, set()
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            state, parent = stat.read_text(encoding="utf-8", errors="replace").rpartition(")")[2].split()[:2]
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        parents[int(stat.parent.name)] = int(parent)
+        if state in "ZX":
+            ended.add(int(stat.parent.name))
+    commands = {}
+    for pid in parents:
+        above = parents[pid]
+        while above in parents and above != root:
+            above = parents[above]
+        if above != root or pid in ended:
+            continue
+        try:
+            command = Path(f"/proc/{pid}/cmdline").read_bytes()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        commands[pid] = command.replace(b"\0", b" ").decode("utf-8", "replace").strip()
+    return commands
+
+
+def end_left_processes():
+    """End what the phase before left running, and name it. A test binary that go's own timeout ends runs no cleanup, so
+    the daemons of its case would go on beside the next cases, whose closes then find files that are not theirs."""
+    if sys.platform != "linux":
+        return []
+    left = {}
+    while True:
+        for pid, command in processes_below(os.getpid()).items():
+            left.setdefault(pid, command)
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            # what it had started in turn comes to this process as it ends
+            os.waitpid(-1, 0)
+        except ChildProcessError:
+            return [left[pid] for pid in sorted(left)]
+
+
 def run_package(run_dir, phase, tips):
     prefix = phase["log_prefix"]
     log = run_dir / f"{prefix}.jsonl"
@@ -420,6 +479,7 @@ def run_package(run_dir, phase, tips):
     with log.open("wb") as stdout, (run_dir / f"{prefix}.stderr").open("wb") as stderr:
         result = subprocess.run(phase["command"], stdout=stdout, stderr=stderr, check=False, env=env)
     seconds = round(time.monotonic() - started, 1)
+    left = end_left_processes()
     package = phase["package"]
     qualification = None
     if "case" in phase:
@@ -434,6 +494,8 @@ def run_package(run_dir, phase, tips):
     # Persist empty event counts for a required test that never started.
     outcome = {"package": package, "status": status, "seconds": seconds, "go_exit": result.returncode, "package_events": package_events,
                "tests": tests, "problems": problems}
+    if left:
+        outcome["left_running"] = left
     if status == "pass" and observed is not None:
         outcome["qualification"] = {key: observed[key] for key in (*qualification, "faults")}
     return outcome
@@ -489,6 +551,7 @@ def main(options):
     if not plan:
         raise ValueError("the selected shard has no tests")
     run_dir = options.run_dir
+    adopt_orphans()
     sources = source_revisions(checkouts)
     runner_files = [Path("sidecar-e2e.sh"), Path(__file__), SCHEDULED_TESTS, USER_TESTS]
     runner_hashes = {os.path.relpath(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in runner_files}
@@ -535,6 +598,8 @@ def main(options):
             if "unavailable" not in phase:
                 for issue in outcome["problems"]:
                     print(f"{label}: {issue}", flush=True)
+                for command in outcome.get("left_running", ()):
+                    print(f"{label}: ended a process it left running: {command[:200]}", flush=True)
         print(f"{statuses['pass']} phases passed, {statuses['fail']} failed, {statuses['not run']} not run")
     return int(blocked != 0)
 

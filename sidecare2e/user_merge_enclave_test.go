@@ -6,6 +6,7 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,12 @@ import (
 
 // Ben, the Team's other member, whose agent wrote a summary of its own.
 type merge16Mate struct {
+	// Names a Team that has Ben as an Admin and no policy document, so that the implicit rules hold in it. Unset, he is
+	// a member of "merge16", whose policy lets its members create enclaves.
+	adminOf string
+	team    *WorldTeam
+	ben     *WorldTeamMember
+
 	laptop *sidecart3.T3Device
 	repoId sidecar.Id
 	path   string
@@ -36,22 +43,31 @@ type merge16Mate struct {
 func (self *merge16Mate) open(ctx context.Context, t testing.TB, world *computeLedgerWorld, configure func(string, *sidecar.SidecarSettings)) (*WorldNetwork, string) {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
-	settings.Name, settings.OwnerDeviceCount, settings.Tags = "merge16", 1, nil
+	settings.Name, settings.OwnerDeviceCount, settings.Tags = cmp.Or(self.adminOf, "merge16"), 1, nil
 	settings.OwnerDeviceSettings = configure
 	settings.SidecarLimits["config_bases_per_min"] = 6000
 	team, err := world.AddTeamNetwork(ctx, settings)
 	if err != nil {
 		world.FailProgress(t, "create the Team", err, nil)
 	}
-	owner := team.Owner.Devices()[0]
-	pin, err := team.SaveAclPolicy(ctx, owner, teamEnclavesPolicy(t, owner.Follower().Client().State()))
-	if err != nil {
-		t.Fatalf("let the Team's members create enclaves: %v", err)
+	self.team = team
+	owner, role := team.Owner.Devices()[0], bridge.MemberRole_MEMBER_ROLE_ADMIN
+	if self.adminOf == "" {
+		role = bridge.MemberRole_MEMBER_ROLE_MEMBER
+		pin, err := team.SaveAclPolicy(ctx, owner, teamEnclavesPolicy(t, owner.Follower().Client().State()))
+		if err != nil {
+			t.Fatalf("let the Team's members create enclaves: %v", err)
+		}
+		if _, err := owner.Follower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := owner.Follower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
-		t.Fatal(err)
+	self.ben, self.laptop = enrollUserTeam4Member(ctx, t, world.World, team, owner, "ben", role)
+	if self.adminOf != "" {
+		if _, err := team.SetAdmins(ctx, owner, []*WorldTeamMember{self.ben}); err != nil {
+			t.Fatalf("make Ben an Admin: %v", err)
+		}
 	}
-	_, self.laptop = enrollUserTeam4Member(ctx, t, world.World, team, owner, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER)
 	world.awaitApiProjection(ctx, owner)
 	return &WorldNetwork{T3Network: team.T3Network, Clients: []*sidecart3.T3Device{owner}}, strings.TrimPrefix(team.Owner.Root, "Bearer ")
 }
@@ -123,9 +139,8 @@ func TestE2eUserMerge16(t *testing.T) {
 		world.requireSignsNothing(ctx, t, guest)
 		world.expectRoomEnds(closing, room)
 		world.openEdge(ctx, t, room)
-		// A Team has a policy document, and under one no device manages an enclave's agents (sshDeviceGrant.authorized), so
-		// these are the enclave's own. One asks who works on what and one reads the files, as a file read in an enclave that
-		// reaches out always leaves its run untrusted.
+		// The case's readers are the enclave's own agents, which no device manages. One asks who works on what and one reads
+		// the files, as a file read in an enclave that reaches out always leaves its run untrusted.
 		agent := func(name, tool string) *attachAgent {
 			t.Helper()
 			return startAttachAgent(ctx, t, guest, room.model.ScriptedModel, sidecar.HarnessProfileEnclave, name, tool)

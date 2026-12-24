@@ -725,6 +725,9 @@ func (self *userFind3Journey) withholdTainted(ctx context.Context, t testing.TB)
 		t.Fatal("the vault has no address")
 	}
 	deskRun := self.desk.agent.Run()
+	if marks, err := deskRun.Marks(); err != nil || marks&sidecar.HarnessMarkPrivate != 0 {
+		t.Fatalf("the laptop's run was private before it searched the vault: %v, %v", marks, err)
+	}
 	self.desk.ask(ctx, t, userFindRg("-l", "parse_", vault))
 	if marks, err := deskRun.Marks(); err != nil || marks&sidecar.HarnessMarkPrivate == 0 {
 		t.Fatalf("a search of the vault left the run's marks at %v: %v", marks, err)
@@ -735,6 +738,15 @@ func (self *userFind3Journey) withholdTainted(ctx context.Context, t testing.TB)
 	})
 	if err != nil {
 		t.Fatalf("make a secret repo: %v", err)
+	}
+	// the laptop knows of the repo, so what it answers is a refusal and not that there is no such repo
+	if err := waitUserFind(ctx, t, func() error {
+		if self.desk.core.ConfigFollower().Client().State().Repo(secret.RepoId()) == nil {
+			return errors.New("the laptop has not heard of the secret repo")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	refused := userFindRg("-l", "parse_", "ur://"+self.NetworkId().String()+"/id:"+secret.RepoId().String())
 	refused.mayFail = true

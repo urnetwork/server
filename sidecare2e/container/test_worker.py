@@ -101,7 +101,7 @@ class DriverTest(unittest.TestCase):
         """Without its row a test finds no artifact, and then skips or fails for a reason that is not its own."""
         needs, suite, undeclared = worker.read_needs(), SuiteSource(), []
         asks = {"release-ur": r"computetest\.FindFakeReleaseUr\b", "model-ur": rf"\b{MODEL_WORDS}\b",
-                "site": rf'"{worker.SITE_ENVIRONMENT}"', "js-program": "requires a program built for a page",
+                "site": rf'"{worker.SITE_ENVIRONMENT}"', "source": r"harnessbench\.AuditRelease\(", "js-program": "requires a program built for a page",
                 "module-test": r'\{"test", "-count=1", "-json"|"go", "test", "-count=1", "-json"'}
         for name in sorted(scheduled_tests()):
             source = suite.reach(name)
@@ -507,6 +507,25 @@ class BuildTest(unittest.TestCase):
             table.write_text(f"TestE2eUserIrev12\tcgroup\t{value}\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 worker.read_needs(table)
+
+    def test_a_case_that_audits_the_release_gets_every_file_its_folder_ships(self):
+        """HSTR-15 audited four files that were listed by hand, and took them for the whole release."""
+        checkout = self.build.paths["sidecar"]
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        (checkout / "mcp").mkdir(exist_ok=True)
+        for name in ("engine.go", "engine_test.go", "mcp/server.go", "notes.md"):
+            (checkout / name).write_text("package sidecar\n", encoding="utf-8")
+        shipped = {f"sidecar/{path.name}" for path in checkout.glob("*.go") if not path.name.endswith("_test.go")}
+        self.build.needs["TestE2eUserHstr15"] = [("source", "sidecar/*.go", "")]
+        self.phases("TestE2eUserHstr15")
+        self.assertIn("sidecar/engine.go", shipped)
+        self.assertEqual(shipped, self.build.sources)
+        self.build.needs["TestE2eUserHstr19"] = [("source", "sidecar/mcp/*.go", "")]
+        self.phases("TestE2eUserHstr19")
+        self.assertEqual(shipped | {"sidecar/mcp/server.go"}, self.build.sources)
+        self.build.needs["TestE2eUserIrev11"] = [("source", "sidecar/gone/*.go", "")]
+        with self.assertRaisesRegex(ValueError, "not in the checkout"):
+            self.phases("TestE2eUserIrev11")
 
     def test_a_case_gets_the_sources_values_and_artifacts_it_needs_alone(self):
         given = self.folder / "given"

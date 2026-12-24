@@ -59,7 +59,8 @@ full stack - sidecare2e TestSidecarVerifiesAPeerWhoseKeyCameLate tags=sidecar_te
 
 # The suite's own fixtures: seeds, readiness, privacy scopes, the ingress and the case clock.
 full stack - sidecare2e TestE2eSitePageHarnessCarrier
-full stack - sidecare2e TestWorldBurstSeedOverride TestWorldTierIndexerFixture TestTeeLatePlacementClaims TestTeePluralForms TestHome10RetainedStoreDialStopsOnRefusalOrHolderEnd TestHome10RetainedStoreDialWaitsForListener
+full stack - sidecare2e TestWorldBurstSeedOverride TestWorldTierIndexerFixture TestTeeLatePlacementClaims TestTeePluralForms
+full stack - sidecare2e TestHome10RetainedStoreDialStopsOnRefusalOrHolderEnd TestHome10RetainedStoreDialWaitsForListener tags=sidecar_testhooks
 full stack - sidecare2e TestUserVariantIngressBoundsItsLog TestUserVariantIngressCutsADeviceWhileItSends TestUserVariantIngressFaultsCountWhereTheyActed TestUserVariantIngressNamesTheDeviceOfEachCall TestUserVariantIngressRefusesAnotherOrigin TestUserVariantIngressTakesOneDeviceOffline tags=sidecar_testhooks
 full stack - sidecare2e TestStore5NativeSeedRefusesAnEmptyOrMismatchedSignedHistory TestStore5NativeSeedRefusesOtherAvailabilityAndProcessErrors TestStore5NativeSeedRespectsCancelledCaseContext TestStore5NativeSeedWaitsForOnlyTheObservedKeyAvailability tags=sidecar_testhooks
 full stack - sidecare2e TestDueClockKeepsWallAndMonotonicTogether TestUserDay3MxPrivacyScope TestUserHome11BackupCopyKeepsOnlyCommittedFiles TestUserLife2TlsFleetPrivacyScope TestUserStoreWriteGateDistinctWriters tags=sidecar_testhooks
@@ -181,6 +182,7 @@ user stack default sidecare2e TestE2eUserPay1 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserPay1Renewal
 user stack default sidecare2e TestE2eUserPay1Used
 user stack default sidecare2e TestE2eUserPay2
+user stack default sidecare2e TestE2eUserPay2App tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserPay2MockCampaign
 user stack default sidecare2e TestE2eUserPay2MockCampaignSdkCli tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserPay2MockCampaignRefundProvenance
@@ -333,9 +335,10 @@ user stack default sidecare2e TestE2eUserEnc3
 user stack default sidecare2e TestE2eUserEnc3HouseholdMail
 user stack default sidecare2e TestE2eUserEnc3HostedCrossingConsent
 user stack default sidecare2e TestE2eUserEnc3Held
-# Not scheduled: TestE2eUserEnc3Mailbox, for no release starts a run in the enclave of a network with a policy document (QD-2083). The test below holds the rest.
+user stack default sidecare2e TestE2eUserEnc3Mailbox
 user stack default sidecare2e TestE2eUserEnc3MailboxKeys
-# Not scheduled: TestE2eUserEnc4, for no release seats a replacement by itself or has a second provider, a persistent volume or a balance countdown. The test below holds the rest.
+user stack default sidecare2e TestE2eUserEnc3Unconsented
+# Not scheduled: TestE2eUserEnc4, for no release has a second provider, a persistent volume or a balance countdown. The test below holds the rest.
 user stack default sidecare2e TestE2eUserEnc4Indexer
 user stack default sidecare2e TestE2eUserEnc4IncarnationMail
 user stack hosted sidecare2e TestE2eUserStart4 tags=sidecar_native_s5
@@ -382,6 +385,8 @@ user stack store sidecare2e TestE2eUserHome4RoomRunsOut tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4MailMerges tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserHome4Page tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4StoreMovesToAnotherComputer tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome4StopsHoldingStorage tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserHome4StopsHoldingStorage tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4ReposOfOneName tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserHome4 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserModel3
@@ -395,6 +400,7 @@ user stack hosted sidecare2e TestE2eUserMail5 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3Drops tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserStore3FormatOff tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3Page tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3LfsPrune tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStore3LfsPrune tags=sidecar_native_s5

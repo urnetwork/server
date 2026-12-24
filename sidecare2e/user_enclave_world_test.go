@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -45,6 +47,8 @@ type userEncSource struct {
 	mailboxCount int
 	// The shape of the indexer's room, empty for the rooms' own.
 	indexerShape string
+	// The settings of the rooms that count as moved to a measured machine, which name its provider and label.
+	measured map[sidecar.Id]*sidecar.EnclaveSettingsFile
 }
 
 var _ sidecar.EnclaveEgressHost = (*userEncSource)(nil)
@@ -68,7 +72,7 @@ func newUserEncSource(source *userImportRoomSource) (*userEncSource, error) {
 		return nil, err
 	}
 	return &userEncSource{userImportRoomSource: source, egress: egress, exits: map[string]sidecar.Id{},
-		unregister: []func(){filer.Register(), egress.Register()}}, nil
+		measured: map[sidecar.Id]*sidecar.EnclaveSettingsFile{}, unregister: []func(){filer.Register(), egress.Register()}}, nil
 }
 
 func (self *userEncSource) DeviceEgress() *sidecar.EnclaveEgress { return self.egress }
@@ -81,8 +85,20 @@ func (self *userEncSource) ObserveEnclaveEgress(ctx context.Context, target side
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	if file := self.measured[target.EnclaveId]; file != nil {
+		// the broker started the room elsewhere, and its machine is a stand-in too
+		view = proto.CloneOf(view)
+		view.Provider, view.Label = file.Provider, file.Label
+	}
 	return &sidecar.EnclaveEgressObservation{NetworkId: self.networkId(), Target: target, View: view, Choice: choice,
 		ExitSidecarId: self.exits[choice], InputKnown: true, TookTainted: self.tookTainted}, nil
+}
+
+// Counts the enclave as started where file says, or where the broker started it with a nil file.
+func (self *userEncSource) countMeasured(enclaveId sidecar.Id, file *sidecar.EnclaveSettingsFile) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.measured[enclaveId] = file
 }
 
 func (self *userEncSource) nameExit(name string, id sidecar.Id) {
@@ -706,6 +722,15 @@ func (self *userEncWorld) hear(t testing.TB, room *userImportRoom) {
 func (self *userEncWorld) measure(ctx context.Context, t testing.TB, room *userImportRoom) {
 	t.Helper()
 	self.settings.Measured.measure(ctx, t, self.userImportRoomWorld, room)
+	store, err := self.desk.core.EnclaveSettingsStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := store.Read(ctx, room.at().EnclaveId)
+	if err != nil || read.File == nil {
+		t.Fatalf("read the measured enclave's settings: %+v, %v", read, err)
+	}
+	self.source.countMeasured(read.File.EnclaveId, read.File)
 	self.readsNotice(t, par15RoomDisclosure)
 }
 
@@ -733,6 +758,7 @@ func (self *userEncWorld) unmeasure(ctx context.Context, t testing.TB, room *use
 	if _, err := store.Write(ctx, read, &file); err != nil {
 		t.Fatal(err)
 	}
+	self.source.countMeasured(target.EnclaveId, nil)
 }
 
 // Decides a call that waits in the enclave on the phone, and answers the turn its agent then takes. what is on the card.
@@ -744,13 +770,17 @@ func (self *userEncWorld) decided(ctx context.Context, t testing.TB, phone *user
 		}
 	}()
 	self.answerCard(ctx, t, self.awaitAsked(ctx, t, action, what), verdict)
-	return phone.awaitTurn(ctx, t, agentId)
+	return phone.awaitLongTurn(ctx, t, agentId, userEncAnswerTimeout)
 }
+
+// How long a turn that Dana's answer starts may take to end or to ask her again: an enclave's gate asks the approval log
+// for her answers this often, and then the turn runs.
+var userEncAnswerTimeout = sidecar.DefaultSidecarSettings().Mcp.ApprovalPollInterval + userBot5ViewTimeout
 
 // Waits for the phone's card of a call that waits for Dana, and answers each card once. what is on the card.
 func (self *userEncWorld) awaitAsked(ctx context.Context, t testing.TB, action string, what string) *sdk.SidecarApprovalItem {
 	t.Helper()
-	step, cancel := context.WithTimeout(ctx, 30*time.Second)
+	step, cancel := context.WithTimeout(ctx, userEncAnswerTimeout)
 	defer cancel()
 	card, err := self.awaitCard(step, func(item *sdk.SidecarApprovalItem) bool {
 		return item.Action == action && strings.Contains(item.Text, what) && !self.answered[item.ApprovalId.String()]
@@ -814,6 +844,16 @@ type userEncPhone struct {
 
 func (self *userEncWorld) manage(ctx context.Context, t testing.TB, room *userImportRoom, name string) *userEncPhone {
 	t.Helper()
+	phone := self.phoneBy(ctx, t, room, name)
+	if err := phone.view.Manage(phone.harness); err != nil {
+		t.Fatalf("manage %s from the phone: %v, link states %v, relayed %s", phone.harness, err, phone.shown(), phone.relay.told())
+	}
+	return phone
+}
+
+// The phone beside an enclave whose agents it may ask to manage, and the model those agents think with.
+func (self *userEncWorld) phoneBy(ctx context.Context, t testing.TB, room *userImportRoom, name string) *userEncPhone {
+	t.Helper()
 	core, app := room.room.guest.Sidecar(), self.phone.app
 	model, err := computetest.NewScriptedModel(nil)
 	if err != nil {
@@ -825,9 +865,6 @@ func (self *userEncWorld) manage(ctx context.Context, t testing.TB, room *userIm
 	phone := &userEncPhone{relay: self.reach(ctx, t, room, app.Core()), model: model, core: core, read: map[string]uint64{}}
 	phone.userBot5Device = newUserBot5Device(ctx, t, app, sidecar.Id{})
 	phone.harness = "enclave:" + name
-	if err := phone.view.Manage(phone.harness); err != nil {
-		t.Fatalf("manage %s from the phone: %v, link states %v, relayed %s", phone.harness, err, phone.shown(), phone.relay.told())
-	}
 	return phone
 }
 

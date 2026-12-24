@@ -47,6 +47,8 @@ type userVariantCall struct {
 	Origin string
 	Method string
 	Path   string
+	// the body's bytes as its caller declared them, -1 where it declared none
+	ByteCount int64
 	// 0 for a call that got no answer
 	Status int
 	// how the front itself ended it: "origin", "offline", "status" or "lost"
@@ -423,7 +425,7 @@ func (self *userVariantIngress) ServeHTTP(writer http.ResponseWriter, request *h
 	if name, _, err := net.SplitHostPort(host); err == nil {
 		host = name
 	}
-	call := &userVariantCall{Service: self.services[host], Method: request.Method, Path: request.URL.Path}
+	call := &userVariantCall{Service: self.services[host], Method: request.Method, Path: request.URL.Path, ByteCount: request.ContentLength}
 	defer self.keep(call)
 	self.addBalancerHeaders(writer, request)
 	api, platform, fault := func() (http.RoundTripper, http.Handler, *userVariantFault) {

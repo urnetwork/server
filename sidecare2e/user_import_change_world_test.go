@@ -724,10 +724,11 @@ func userImportPersonGrants() []string {
 }
 
 // Saves the policy of a person whose mail is on: the rules a network starts with, which the ones that opened the mail
-// replaced, beside those. Without them no enclave may be created (DESIGN-COMPUTE §16.5).
-func (self *userImportRoomWorld) saveMailPolicy(ctx context.Context, t testing.TB) {
+// replaced, beside those and more. Without them no enclave may be created (DESIGN-COMPUTE §16.5). Answers the log's
+// version that holds it.
+func (self *userImportRoomWorld) saveMailPolicy(ctx context.Context, t testing.TB, more ...string) uint64 {
 	t.Helper()
-	grants := append(slices.Clone(defaultWorldSmokeSettings().Mail.AclGrants), userImportPersonGrants()...)
+	grants := slices.Concat(defaultWorldSmokeSettings().Mail.AclGrants, userImportPersonGrants(), more)
 	pin, err := self.SaveAclPolicy(ctx, self.network, self.desk.device, worldAclPolicy(grants...))
 	if err != nil {
 		t.Fatalf("save the network's policy: %v", err)
@@ -738,6 +739,7 @@ func (self *userImportRoomWorld) saveMailPolicy(ctx context.Context, t testing.T
 			t.Fatalf("follow the network's policy at the %s: %v", name, err)
 		}
 	}
+	return pin.GetVersion()
 }
 
 // Has this process's devices run a release that features skills, until the next one. The release's own signature is

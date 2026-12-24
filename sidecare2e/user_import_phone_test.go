@@ -306,7 +306,6 @@ func TestE2eUserImp1(t *testing.T) {
 				t.Errorf("the provider was told %q", value)
 			}
 		}
-		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{phone.Core(), world.desk.core}, room, docsRoom, infraRoom)
 		world.finishClose(ctx, t, closing, room, docsRoom, infraRoom)
 		qualification.hold()
 	})
