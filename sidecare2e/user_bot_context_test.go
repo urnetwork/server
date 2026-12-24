@@ -788,7 +788,7 @@ func userBot4Prompt(ctx context.Context, t testing.TB, agent sidecar.HarnessAgen
 // Makes the final signed writes visible to the independent replica.
 func userBot4Flush(ctx context.Context, t testing.TB, record *sidecar.SidecarRecord) {
 	t.Helper()
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatalf("publish the session evidence to EVS: %v", err)
 	}
 }

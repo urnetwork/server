@@ -363,21 +363,26 @@ func TestE2eUserEnc6Store(t *testing.T) {
 // Sam moves his enclaves on Google Cloud to a newer image. A second machine boots it beside the first, which runs on with
 // the disk until his device checked and his network admitted the next; then the disk moves and the first is gone. A no
 // on his phone, another measurement and an enclave that holds the store each leave the first as it ran, and AWS's says
-// that it is not offered.
+// that it is not offered. The store's holder is updated as its refusal says: the store moves to the desktop, the enclave
+// updates, and the store moves back.
 func TestE2eUserEnc6ImageUpdate(t *testing.T) {
 	runUserEnc6(t, "ENC-6 image update", fault.Fs145AppUpdate, &userEnc6End{
-		admitted: []string{"indexer 1", "indexer 2", "agents 1", "agents 2", "agents on AWS 1"},
+		admitted: []string{"indexer 1", "indexer 2", "indexer 3", "agents 1", "agents 2", "agents on AWS 1"},
 		// the machine whose evidence was refused had the name its successor took, and the schedule saw it end
-		made:    []string{"indexer 1", "indexer 2", "agents 1", "agents 2", "agents on AWS 1"},
-		deleted: []string{"indexer 1", "agents 1"},
+		made:    []string{"indexer 1", "indexer 2", "indexer 3", "agents 1", "agents 2", "agents on AWS 1"},
+		deleted: []string{"indexer 1", "indexer 2", "agents 1"},
 		statements: []string{
 			"sidecar_admit by desktop", "sidecar_admit by laptop", "indexer_set by laptop", "sidecar_admit by laptop", "sidecar_admit by laptop",
 			// each move admits the next incarnation and ends the earlier one; the indexer's designation names the enclave
 			"sidecar_admit by laptop", "sidecar_revoke by laptop", "sidecar_admit by laptop", "sidecar_revoke by laptop",
 			// the store is put on the indexer, which then may not move
 			"indexer_set by desktop",
+			// it moves home and off the enclave, whose next incarnation is admitted, and then back
+			"indexer_set by desktop", "indexer_set by desktop",
+			"sidecar_admit by laptop", "sidecar_revoke by laptop",
+			"indexer_set by desktop", "indexer_set by desktop",
 		},
-		says: map[string][]string{"an update": {"newest image already", "Google Cloud alone", "move the store first"}, "a machine being made": {sidecar.CloudCodeDenied, sidecar.CloudCodeEvidence}},
+		says: map[string][]string{"an update": {"newest image already", "Google Cloud alone", "move the store first"}, "a stop": {sidecar.CloudCodeHoldsStore}, "a machine being made": {sidecar.CloudCodeDenied, sidecar.CloudCodeEvidence}},
 	})
 }
 
