@@ -79,6 +79,7 @@ func TestE2eUserNet3Database(t *testing.T) {
 		ctx, cancel := world.world.StepContext(t.Context(), world.world.HostsSettings().CaseTimeout)
 		defer cancel()
 		ben, dana := world.hosts[0], world.clients[0]
+		hearUserNetLog(ctx, t, closing, world.owner.t3.Follower().Client())
 		mapped := world.forwards[0].service
 		database, err := newItBridgeService("ben-database", settings.ReadByteCount)
 		if err != nil {
@@ -110,6 +111,7 @@ func TestE2eUserNet3Database(t *testing.T) {
 			t.Fatal(err)
 		}
 		writer := &itBridgeHeadWriter{world: world, device: world.owner}
+		hearUserNetLog(ctx, t, closing, world.owner.t3.Follower().Client())
 		if _, err := writer.SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
 			return head.WithFile(sidecar.ConfigHeadNamesPath, nameBytes)
 		}); err != nil {

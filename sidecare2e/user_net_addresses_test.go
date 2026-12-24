@@ -105,6 +105,7 @@ func TestE2eUserNet1Names(t *testing.T) {
 		ctx, cancel := world.world.StepContext(t.Context(), world.world.HostsSettings().CaseTimeout)
 		defer cancel()
 		host, laptop, phone := world.clients[0], world.clients[1], world.clients[2]
+		hearUserNetLog(ctx, t, closing, world.owner.t3.Follower().Client())
 		var requests atomic.Int64
 		page, stopPage := startNet1Web(t, "127.0.0.1:0", &requests)
 		webPort := page.TcpAddress().Port()
@@ -126,6 +127,7 @@ func TestE2eUserNet1Names(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		hearUserNetLog(ctx, t, closing, world.owner.t3.Follower().Client())
 		if err := world.saveDocument(ctx, string(grantDocument), nil); err != nil {
 			world.FailProgress(t, "save the devices' private reach policy", err, nil)
 		}
@@ -165,6 +167,7 @@ func TestE2eUserNet1Names(t *testing.T) {
 			t.Fatal(err)
 		}
 		writer := &itBridgeHeadWriter{world: world, device: world.owner}
+		hearUserNetLog(ctx, t, closing, world.owner.t3.Follower().Client())
 		if _, err := writer.SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
 			return head.WithFile(sidecar.ConfigHeadNamesPath, encodedNames)
 		}); err != nil {
