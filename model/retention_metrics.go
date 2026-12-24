@@ -87,6 +87,10 @@ const (
 	// network_client_proxy_wg_peer_model.go)
 	RetentionTableProxyClientOpenVpnProfile = "proxy_client_openvpn_profile"
 	RetentionTableProxyClientWgPeer         = "proxy_client_wg_peer"
+	// the Services form's requests past their 12 months
+	// (services_retention_model.go)
+	RetentionTableServicesLead    = "services_lead"
+	RetentionTableServicesInquiry = "services_inquiry"
 )
 
 var retentionTables = []string{
@@ -137,6 +141,8 @@ var retentionTables = []string{
 	RetentionTableHttpIdempotencyRecord,
 	RetentionTableProxyClientOpenVpnProfile,
 	RetentionTableProxyClientWgPeer,
+	RetentionTableServicesLead,
+	RetentionTableServicesInquiry,
 }
 
 // Rows the expiry and retention tasks deleted, by table: their rate signal,

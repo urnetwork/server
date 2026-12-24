@@ -56,6 +56,7 @@ func sidecarPendingMigrations() []any {
 		sidecarFeedbackTriageMigrations(),
 		sidecarMailPolicyMigrations(),
 		sidecarMailObservationMigrations(),
+		servicesInquiryMigrations(),
 	)
 }
 
@@ -2561,5 +2562,34 @@ func sidecarMailObservationMigrations() []any {
             CREATE INDEX mail_dns_observation_age ON mail_dns_observation (checked_at)
         `),
 		newCodeMigration(sidecarMailObservationMigrationId, func(ctx context.Context) {}),
+	}
+}
+
+// The Services form's three newer kinds of request (model/services_inquiry_model.go): a team's
+// network, a self-hosted install, and anything else. A table of its own beside services_lead,
+// whose monthly users and budget are required and which the monitor holds to its shipped shape. A
+// column stays NULL where that kind is not asked, or the person left it out. The code holds the
+// kinds, so a later kind needs no migration.
+func servicesInquiryMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			CREATE TABLE services_inquiry (
+				lead_id uuid NOT NULL PRIMARY KEY,
+				create_time timestamp NOT NULL,
+				inquiry_type varchar(32) NOT NULL,
+				name varchar(256) NOT NULL,
+				email varchar(256) NOT NULL,
+				company varchar(256) NOT NULL,
+				team_size text NULL,
+				machine_locations text NULL,
+				online_services text NULL,
+				current_tools text NULL,
+				message text NULL,
+				notify_time timestamp NULL
+			);
+			CREATE INDEX services_inquiry_create_time ON services_inquiry (create_time);
+		`),
+		// the group's marker (ServicesInquiryLinked); it changes nothing
+		newCodeMigration(servicesInquiryMigrationId, func(ctx context.Context) {}),
 	}
 }

@@ -161,6 +161,8 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		{target: task.NewTaskTarget(work.RemoveExpiredContractOriginLinger), schedule: work.ScheduleRemoveExpiredContractOriginLinger},
 		// the durable idempotency records, wherever the api writes them
 		{target: task.NewTaskTarget(work.RemoveExpiredHttpIdempotencyRecords), schedule: work.ScheduleRemoveExpiredHttpIdempotencyRecords},
+		// the Services form's requests, whose route every api serves
+		{target: task.NewTaskTarget(work.RemoveExpiredServicesRequests), schedule: work.ScheduleRemoveExpiredServicesRequests},
 		{target: task.NewTaskTarget(work.SweepOrphanNetworkClientData), schedule: work.ScheduleSweepOrphanNetworkClientData},
 		// a closed connection's location, latency and speed rows, which its
 		// disconnect leaves (owner decision 65)
