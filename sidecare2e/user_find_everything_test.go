@@ -272,7 +272,7 @@ func (self *userFind1Journey) searchBlind(ctx context.Context, t testing.TB) {
 		self.shown(ctx, t, query, 50)
 		requests := []string{}
 		for _, call := range calls()[before:] {
-			requests = append(requests, call.Method+" "+call.Path)
+			requests = append(requests, fmt.Sprintf("%s %s of %d bytes", call.Method, call.Path, call.ByteCount))
 		}
 		return requests
 	}
