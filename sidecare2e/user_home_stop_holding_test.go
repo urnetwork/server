@@ -5,8 +5,11 @@ package sidecare2e
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -180,6 +183,35 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			uses(native, holder)
 		}
 		write("Go on at the " + holder.Name)
+		// the objects of the laptop's repo that the laptop's own disk holds
+		laptopHolds := func() int {
+			t.Helper()
+			held := 0
+			for _, family := range []string{"slot", "head", "log", "seg"} {
+				repos, err := filepath.Glob(filepath.Join(laptop.dir, "ur", "s5", "store", "*", family, sidecar.EvsKeyId(sidecar.Id(journey.repoId.Bytes()))))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, repo := range repos {
+					// one deleted while it is listed is gone
+					if err := filepath.WalkDir(repo, func(_ string, entry fs.DirEntry, err error) error {
+						if err == nil && entry.Type().IsRegular() {
+							held += 1
+						}
+						if errors.Is(err, fs.ErrNotExist) {
+							return nil
+						}
+						return err
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			return held
+		}
+		if held := laptopHolds(); (0 < held) == hosted {
+			t.Fatalf("the laptop holds %d objects of the repo while the %s holds the storage", held, holder.Name)
+		}
 		for _, native := range []*userVariantNative{nas, laptop} {
 			awaitFeatFollowed(ctx, t, journey, native, clone.head(ctx, t))
 		}
@@ -296,6 +328,17 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		}
 
 		if !hosted {
+			// the copy the NAS took goes from the laptop's disk, which took longer than the move
+			freesCtx, cancel := context.WithTimeout(ctx, featMoveFreesTimeout)
+			defer cancel()
+			if err := s5WaitEvery(freesCtx, time.Second, func() error {
+				if held := laptopHolds(); held != 0 {
+					return fmt.Errorf("the laptop still holds %d objects of the repo the NAS took", held)
+				}
+				return nil
+			}); err != nil {
+				t.Errorf("%v\n%s", err, laptop.recentLog())
+			}
 			photos.awaitExport(ctx, t, nas, photosFiles)
 			phone := world.Phone.app
 			world.Ingress.SetOffline(userVariantPhone, false)
