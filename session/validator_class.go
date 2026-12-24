@@ -11,9 +11,10 @@
 //
 // The front checks a token cheaply before any HMAC: its size and shape, its
 // audience, an expiry inside the lifetime, and the bearer's client id. Only a
-// token that passes is verified, once: verified tokens are kept until they
-// expire, and refused ones for a minute, both in bounded caches, so junk
-// headers cost the front neither CPU nor memory.
+// token that passes is verified, once, or once by each request that brings it
+// at the same moment: verified tokens are kept until they expire, and refused
+// ones for a minute, both in bounded caches, so junk headers cost the front
+// neither CPU nor memory.
 package session
 
 import (
@@ -173,28 +174,40 @@ func (self *ValidatorClassVerifier) Verify(token string, clientId server.Id, now
 		self.refusedCount.Add(1)
 		return ValidatorClassClaims{}, false
 	}
-	self.lock.Lock()
-	defer self.lock.Unlock()
-	if self.verified.contains(token, now) {
+	remembered, verified := func() (remembered bool, verified bool) {
+		self.lock.Lock()
+		defer self.lock.Unlock()
+		if self.verified.contains(token, now) {
+			return true, true
+		}
+		return self.refused.contains(token, now), false
+	}()
+	if remembered {
 		self.cachedCount.Add(1)
-		return claims, true
+	} else {
+		// not under the lock: the keys may be read from the vault first, and no
+		// other token waits for that
+		self.verificationCount.Add(1)
+		verified = self.verifyKey(func(key []byte) bool { return hmac.Equal(validatorClassMac(key, body), mac) })
+		func() {
+			self.lock.Lock()
+			defer self.lock.Unlock()
+			if verified {
+				self.verifiedCount.Add(1)
+				self.verified.put(token, claims.Expiry(), now)
+				return
+			}
+			refusedUntil := now.Add(validatorClassRefusedTimeout)
+			if claims.Expiry().Before(refusedUntil) {
+				refusedUntil = claims.Expiry()
+			}
+			self.refused.put(token, refusedUntil, now)
+		}()
 	}
-	if self.refused.contains(token, now) {
-		self.cachedCount.Add(1)
+	if !verified {
 		return ValidatorClassClaims{}, false
 	}
-	self.verificationCount.Add(1)
-	if self.verifyKey(func(key []byte) bool { return hmac.Equal(validatorClassMac(key, body), mac) }) {
-		self.verifiedCount.Add(1)
-		self.verified.put(token, claims.Expiry(), now)
-		return claims, true
-	}
-	refusedUntil := now.Add(validatorClassRefusedTimeout)
-	if claims.Expiry().Before(refusedUntil) {
-		refusedUntil = claims.Expiry()
-	}
-	self.refused.put(token, refusedUntil, now)
-	return ValidatorClassClaims{}, false
+	return claims, true
 }
 
 // A copy of the verifier's counts.

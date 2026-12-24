@@ -31,8 +31,8 @@ import (
 
 const (
 	derivedKeyTestTokenKeyPath    = "jwt/by_jwt.key"
-	derivedKeyTestWebKeyPath      = "tls/2026.10.16/test.example/test.example.key"
-	derivedKeyTestOlderWebKeyPath = "tls/2026.10.12/test.example/test.example.key"
+	derivedKeyTestWebKeyPath      = "tls/2001.1.16/test.example/test.example.key"
+	derivedKeyTestOlderWebKeyPath = "tls/2001.1.12/test.example/test.example.key"
 )
 
 type derivedKeyTestVault struct {
@@ -58,9 +58,9 @@ func newDerivedKeyTestVault(t *testing.T) *derivedKeyTestVault {
 		clock:          clock,
 		keyPaths:       []string{derivedKeyTestTokenKeyPath, derivedKeyTestWebKeyPath, derivedKeyTestOlderWebKeyPath, byJwtTestRsaKeyVersionPath},
 	}
-	vault.tokenKey = vault.writeTokenKey(t, "2026.12.6", clock.time.Add(-18*24*time.Hour))
-	vault.webKey = writeByJwtTestKey(t, vault.byJwtTestVault, "2026.10.16", clock.time.Add(-67*24*time.Hour))
-	vault.olderWebKey = writeByJwtTestKey(t, vault.byJwtTestVault, "2026.10.12", clock.time.Add(-72*24*time.Hour))
+	vault.tokenKey = vault.writeTokenKey(t, "2001.2.6", clock.time.Add(-18*24*time.Hour))
+	vault.webKey = writeByJwtTestKey(t, vault.byJwtTestVault, "2001.1.16", clock.time.Add(-67*24*time.Hour))
+	vault.olderWebKey = writeByJwtTestKey(t, vault.byJwtTestVault, "2001.1.12", clock.time.Add(-72*24*time.Hour))
 	vault.rsaKey = writeByJwtTestRsaKey(t, vault.byJwtTestVault, clock.time.Add(-400*24*time.Hour))
 	return vault
 }
@@ -79,7 +79,6 @@ func (self *derivedKeyTestVault) writeTokenKey(t *testing.T, version string, mod
 // first use, and at each reread.
 func (self *derivedKeyTestVault) newProcess() *byJwtKeyring {
 	keyring := newByJwtTestSecretKeyring(self.byJwtTestVault, self.clock, &self.keyPaths, &self.secrets)
-	keyring.derivedKeyRefusedChecks.maxPerSecond = derivedKeyMaxRefusedChecksPerSecond
 	keyring.heldKeys()
 	return keyring
 }
@@ -195,7 +194,7 @@ func TestWebKeysSignDerivedTokensWithoutATokenKey(t *testing.T) {
 	}
 	// the version before it stopped signing 67 days ago, and the process has
 	// run past the rollout period
-	vault.clock.time = vault.clock.time.Add(derivedKeyRolloutPeriod)
+	vault.clock.time = vault.clock.time.Add(keyring.settings.derivedKeyRolloutPeriod)
 	for _, purpose := range derivedKeyPurposes() {
 		accepted := derivedKeyTestVerifies(keyring, purpose, Testing_DeriveKey(purpose, vault.olderWebKey))
 		if want := purpose == DerivedKeyEmailUnsubscribe; accepted != want {
@@ -207,7 +206,7 @@ func TestWebKeysSignDerivedTokensWithoutATokenKey(t *testing.T) {
 // A key taken out of jwt.yml derives nothing from the next read on.
 func TestKeyTakenOutDerivesNothingFromTheNextRead(t *testing.T) {
 	vault := newDerivedKeyTestVault(t)
-	const otherTokenKeyPath = "jwt/2026.12.1/other.key"
+	const otherTokenKeyPath = "jwt/2001.2.1/other.key"
 	otherKey := newByJwtTestEcdsaKey(t, elliptic.P384())
 	path := filepath.Join(vault.root, "all", otherTokenKeyPath)
 	writeByJwtKeyFile(t, path, otherKey)
@@ -224,7 +223,7 @@ func TestKeyTakenOutDerivesNothingFromTheNextRead(t *testing.T) {
 	}
 
 	vault.keyPaths = keyPaths
-	vault.clock.time = vault.clock.time.Add(derivedKeyRefreshInterval)
+	vault.clock.time = vault.clock.time.Add(keyring.settings.derivedKeyRefreshInterval)
 	for _, purpose := range derivedKeyPurposes() {
 		if derivedKeyTestVerifies(keyring, purpose, Testing_DeriveKey(purpose, otherKey)) {
 			t.Errorf("%s: a running process accepted a token of a key jwt.yml no longer lists", purpose.name)
@@ -248,7 +247,7 @@ func TestReplacedKeyVerifiesThroughItsGracePeriod(t *testing.T) {
 			keyring := vault.newProcess()
 			replacedKey := Testing_DeriveKey(purpose, vault.tokenKey)
 			writeTime := vault.clock.time.Add(time.Minute)
-			newKey := Testing_DeriveKey(purpose, vault.writeTokenKey(t, "2026.12.23", writeTime))
+			newKey := Testing_DeriveKey(purpose, vault.writeTokenKey(t, "2001.2.23", writeTime))
 			settleTime := writeTime.Add(byJwtTestSigningDelay)
 			for _, step := range []struct {
 				name        string
@@ -295,7 +294,7 @@ func TestReplacedKeyVerifiesWhileASettledKeyRollsOut(t *testing.T) {
 	keyring := vault.newProcess()
 	purpose := DerivedKeyValidatorClass
 	replacedKey := Testing_DeriveKey(purpose, vault.tokenKey)
-	newKey := Testing_DeriveKey(purpose, vault.writeTokenKey(t, "2026.12.23", vault.clock.time.Add(-5*24*time.Hour)))
+	newKey := Testing_DeriveKey(purpose, vault.writeTokenKey(t, "2001.2.23", vault.clock.time.Add(-5*24*time.Hour)))
 
 	// this process learns of the key from a token another host signed with it
 	if !derivedKeyTestVerifies(keyring, purpose, newKey) {
@@ -323,8 +322,8 @@ func TestDerivedKeysFollowTheVaultWithoutAnUnknownSignInKey(t *testing.T) {
 	signer, verifier := vault.newProcess(), vault.newProcess()
 	purpose := DerivedKeyValidatorClass
 	derivedKeyTestSigningKey(t, signer, purpose)
-	newKey := Testing_DeriveKey(purpose, vault.writeTokenKey(t, "2026.12.23", vault.clock.time.Add(-24*time.Hour)))
-	vault.clock.time = vault.clock.time.Add(derivedKeyRefreshInterval)
+	newKey := Testing_DeriveKey(purpose, vault.writeTokenKey(t, "2001.2.23", vault.clock.time.Add(-24*time.Hour)))
+	vault.clock.time = vault.clock.time.Add(signer.settings.derivedKeyRefreshInterval)
 	signingKey := derivedKeyTestSigningKey(t, signer, purpose)
 	if !hmac.Equal(signingKey, newKey) {
 		t.Error("a signer kept the replaced key past the refresh interval")
@@ -474,7 +473,7 @@ func TestTokensOfTheRuleBeforeKeepVerifying(t *testing.T) {
 	thisApi := map[string]func() []byte{"this api": bothApis["this api"]}
 	thisFront := map[string]func(matches func(key []byte) bool) bool{"this front": front}
 	rotationTime := vault.clock.time
-	vault.writeTokenKey(t, "2026.12.23", rotationTime)
+	vault.writeTokenKey(t, "2001.2.23", rotationTime)
 	for range 240 {
 		minute(thisApi, thisFront)
 	}
@@ -558,12 +557,11 @@ func TestDerivedTokenChecksNameTheirKey(t *testing.T) {
 	}
 }
 
-// The cost of an accepted and of a refused class token, with production's
-// number of held keys.
+// The cost of an accepted and of a refused class token, with many held keys.
 func BenchmarkVerifyDerived(b *testing.B) {
 	keys := &byJwtKeys{}
 	now := time.Now()
-	for i := range 58 {
+	for i := range 64 {
 		curve := elliptic.P256()
 		if i == 0 {
 			curve = elliptic.P384()
@@ -571,7 +569,7 @@ func BenchmarkVerifyDerived(b *testing.B) {
 		privateKey := newByJwtTestEcdsaKey(b, curve)
 		keys.keys = append(keys.keys, &byJwtKey{privateKey: privateKey, webKey: 0 < i, modifyTime: now.Add(-24 * time.Hour)})
 	}
-	keyring := newByJwtKeyring(&byJwtKeyringSettings{now: func() time.Time { return now }, rereadInterval: time.Hour, derivedKeyMaxRefusedChecksPerSecond: 1 << 30})
+	keyring := newByJwtKeyring(&byJwtKeyringSettings{now: func() time.Time { return now }, rereadInterval: time.Hour, derivedKeyRefreshInterval: time.Hour, derivedKeyMaxRefusedChecksPerSecond: 1024 * 1024 * 1024})
 	keyring.keys, keyring.readTime, keyring.rereadTime = keys, now, now
 	for name, key := range map[string][]byte{
 		"accepted": keys.keys[0].derive(DerivedKeyValidatorClass),

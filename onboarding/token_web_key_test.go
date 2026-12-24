@@ -45,7 +45,7 @@ func writeTokenWebKeyTestKey(t testing.TB, vaultRoot string, keyPath string, cur
 func TestParseRefusesALinkSignedWithAnOlderWebKey(t *testing.T) {
 	vaultRoot := t.TempDir()
 	now := time.Now()
-	const tokenKeyPath, webKeyPath, olderWebKeyPath = "jwt/2026.12.6/by_jwt.key", "tls/2026.10.16/test.example/test.example.key", "tls/2026.10.12/test.example/test.example.key"
+	const tokenKeyPath, webKeyPath, olderWebKeyPath = "jwt/2001.2.6/by_jwt.key", "tls/2001.1.16/test.example/test.example.key", "tls/2001.1.12/test.example/test.example.key"
 	tokenKey := writeTokenWebKeyTestKey(t, vaultRoot, tokenKeyPath, elliptic.P384(), now.Add(-18*24*time.Hour))
 	writeTokenWebKeyTestKey(t, vaultRoot, webKeyPath, elliptic.P256(), now.Add(-67*24*time.Hour))
 	olderWebKey := writeTokenWebKeyTestKey(t, vaultRoot, olderWebKeyPath, elliptic.P256(), now.Add(-72*24*time.Hour))

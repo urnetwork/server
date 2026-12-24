@@ -15,11 +15,11 @@
 //   - the key that signs, and a listed key that will sign once it settles: the
 //     hosts read a new key version at slightly different times;
 //   - a key that stopped signing, for the purpose's grace period after the key
-//     that replaced it settled, and in any case for derivedKeyRolloutPeriod
-//     after the process first read that one: a key made days before it is
-//     delivered has settled when it arrives. The two cover the tokens that are
-//     out, and the hosts that sign with the replaced key until they read the
-//     new one;
+//     that replaced it settled, and in any case for the rollout period
+//     (byJwtKeyringSettings.derivedKeyRolloutPeriod) after the process first
+//     read that one: a key made days before it is delivered has settled when it
+//     arrives. The two cover the tokens that are out, and the hosts that sign
+//     with the replaced key until they read the new one;
 //   - the web key that signed before jwt.yml listed a token key, until the
 //     purpose's webKeyEndTime;
 //   - a shared secret that signs sign-in tokens, or will: nothing signs derived
@@ -29,8 +29,14 @@
 // A key that jwt.yml no longer lists derives nothing from the next read on.
 //
 // The keyring is read again before a derived key is used, at most once per
-// derivedKeyRefreshInterval, and once more when no key verifies a token, so a
-// process that never sees an unknown sign-in key still learns of a new one.
+// refresh interval (byJwtKeyringSettings.derivedKeyRefreshInterval), and once
+// more when no key verifies a token, so a process that never sees an unknown
+// sign-in key still learns of a new one.
+//
+// Versions side by side. Tokens and links pass between a process of this
+// release and one of the release before it in both directions, so services roll
+// in any order. The rules hold once every api and connect process runs them, and
+// the token key is replaced only after that.
 //
 // Metrics. Every check counts under the state of the key that decided it, and
 // a key that verified a token, or signed one it may not, counts under its kid:
@@ -50,22 +56,6 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 )
-
-// How old a process's view of the vault keys may be when it signs or verifies
-// a derived token. 1 minute: far below every grace period, and one read of
-// jwt.yml and its key files' times a minute costs nothing measurable.
-const derivedKeyRefreshInterval = time.Minute
-
-// How long a process keeps verifying with a replaced key after it first read
-// the key that replaced it, however long ago that one settled. 1 hour: a key
-// push reaches every host within it, and each process reads the vault at least
-// every derivedKeyRefreshInterval while it signs or verifies.
-const derivedKeyRolloutPeriod = time.Hour
-
-// The most refused derived tokens a second a process checks against the keys
-// it holds that may not sign them. 5: anybody can send a junk token, each check
-// is an HMAC per held key, and one hit is enough to be seen.
-const derivedKeyMaxRefusedChecksPerSecond = 5
 
 // The key path prefix of the web certificates' keys in jwt.yml.
 const webKeyPathPrefix = "tls/"
@@ -199,7 +189,7 @@ func VerifyDerived(purpose *DerivedKeyPurpose, matches func(key []byte) bool) bo
 }
 
 func (self *byJwtKeyring) derivedSigningKey(purpose *DerivedKeyPurpose) ([]byte, error) {
-	for _, key := range self.freshKeys(derivedKeyRefreshInterval).derivedKeys(purpose, self.settings.now(), self.settings.signingDelay) {
+	for _, key := range self.freshKeys(self.settings.derivedKeyRefreshInterval).derivedKeys(purpose, self.settings) {
 		if key.state == derivedKeySigning {
 			return key.bytes, nil
 		}
@@ -215,7 +205,7 @@ func (self *byJwtKeyring) verifyDerived(purpose *DerivedKeyPurpose, matches func
 		}
 	}
 	verified := func(keys *byJwtKeys) bool {
-		for _, key := range keys.derivedKeys(purpose, self.settings.now(), self.settings.signingDelay) {
+		for _, key := range keys.derivedKeys(purpose, self.settings) {
 			if matches(key.bytes) {
 				count(key.state, key.kid)
 				return true
@@ -223,7 +213,7 @@ func (self *byJwtKeyring) verifyDerived(purpose *DerivedKeyPurpose, matches func
 		}
 		return false
 	}
-	keys := self.freshKeys(derivedKeyRefreshInterval)
+	keys := self.freshKeys(self.settings.derivedKeyRefreshInterval)
 	if verified(keys) {
 		return true
 	}
@@ -274,8 +264,9 @@ func (self *byJwtKey) derive(purpose *DerivedKeyPurpose) []byte {
 	return mac.Sum(nil)
 }
 
-// The keys that may sign purpose's tokens at now, the signing key first.
-func (self *byJwtKeys) derivedKeys(purpose *DerivedKeyPurpose, now time.Time, signingDelay time.Duration) []*derivedKey {
+// The keys that may sign purpose's tokens now, the signing key first.
+func (self *byJwtKeys) derivedKeys(purpose *DerivedKeyPurpose, settings *byJwtKeyringSettings) []*derivedKey {
+	now, signingDelay := settings.now(), settings.signingDelay
 	derivedKeys := []*derivedKey{}
 	add := func(key *byJwtKey, state derivedKeyState) {
 		if bytes := key.derive(purpose); bytes != nil {
@@ -319,7 +310,7 @@ func (self *byJwtKeys) derivedKeys(purpose *DerivedKeyPurpose, now time.Time, si
 				})
 			}
 		}
-		if state, ok := purpose.replacedKeyState(takeovers, now); ok {
+		if state, ok := purpose.replacedKeyState(takeovers, now, settings.derivedKeyRolloutPeriod); ok {
 			add(key, state)
 		}
 	}
@@ -336,7 +327,7 @@ func (self *byJwtKeys) derivedKeys(purpose *DerivedKeyPurpose, now time.Time, si
 				})
 			}
 		}
-		if state, ok := purpose.replacedKeyState(takeovers, now); ok {
+		if state, ok := purpose.replacedKeyState(takeovers, now, settings.derivedKeyRolloutPeriod); ok {
 			add(key, state)
 		}
 	}
@@ -352,13 +343,13 @@ type derivedKeyTakeover struct {
 
 // What a key that does not sign now is to the purpose, given every key that
 // signs instead of it; false when its tokens are refused.
-func (self *DerivedKeyPurpose) replacedKeyState(takeovers []derivedKeyTakeover, now time.Time) (derivedKeyState, bool) {
+func (self *DerivedKeyPurpose) replacedKeyState(takeovers []derivedKeyTakeover, now time.Time, rolloutPeriod time.Duration) (derivedKeyState, bool) {
 	state := derivedKeyNext
 	for _, takeover := range takeovers {
 		if now.Before(takeover.time) {
 			continue
 		}
-		if !now.Before(takeover.time.Add(self.gracePeriod)) && !now.Before(takeover.firstReadTime.Add(derivedKeyRolloutPeriod)) {
+		if !now.Before(takeover.time.Add(self.gracePeriod)) && !now.Before(takeover.firstReadTime.Add(rolloutPeriod)) {
 			return "", false
 		}
 		state = derivedKeyPrevious

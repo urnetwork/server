@@ -118,6 +118,60 @@ func TestValidatorClassForgeryIsVerifiedOnce(t *testing.T) {
 	}
 }
 
+// A token whose check waits, for a read of the vault's keys, holds up no other
+// one: the front answers the tokens it remembers meanwhile, and verifies others.
+func TestValidatorClassVerificationHoldsUpNoOtherToken(t *testing.T) {
+	key := validatorClassTestKey(1)
+	now := time.Unix(1_800_000_000, 0)
+	waiting, release := make(chan struct{}), make(chan struct{})
+	waits := false
+	verifier := newValidatorClassVerifier(func(matches func(key []byte) bool) bool {
+		if waits {
+			waits = false
+			close(waiting)
+			<-release
+		}
+		return matches(key)
+	}, 16, 16)
+	clientId := server.NewId()
+	token := func(lifetime time.Duration) string {
+		return validatorClassTestToken(t, key, clientId, now, lifetime)
+	}
+	remembered, slow, other := token(4*time.Minute), token(3*time.Minute), token(2*time.Minute)
+	if _, ok := verifier.Verify(remembered, clientId, now); !ok {
+		t.Fatal("a minted class token did not verify")
+	}
+
+	waits = true
+	slowDone := make(chan bool, 1)
+	go func() {
+		_, ok := verifier.Verify(slow, clientId, now)
+		slowDone <- ok
+	}()
+	<-waiting
+	othersDone := make(chan bool, 1)
+	go func() {
+		_, rememberedOk := verifier.Verify(remembered, clientId, now)
+		_, otherOk := verifier.Verify(other, clientId, now)
+		othersDone <- rememberedOk && otherOk
+	}()
+	select {
+	case ok := <-othersDone:
+		if !ok {
+			t.Error("a class token was refused while another one waited")
+		}
+	case <-time.After(30 * time.Second):
+		t.Error("a class token waited for the check of another one")
+	}
+	close(release)
+	if !<-slowDone {
+		t.Error("the token whose check waited was refused")
+	}
+	if stats := verifier.Stats(); stats.Verifications != 3 || stats.Verified != 3 || stats.Cached != 1 {
+		t.Errorf("counts %+v, want 3 verifications, all verified, and 1 cached", stats)
+	}
+}
+
 // Neither cache outgrows its capacity, however many distinct tokens arrive.
 func TestValidatorClassCachesAreBounded(t *testing.T) {
 	key := validatorClassTestKey(1)

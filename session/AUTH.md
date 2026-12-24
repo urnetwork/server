@@ -125,7 +125,7 @@ Every API request (`ClientSession.Auth`) and every connect transport (`connect/t
 - A key taken out of `jwt.yml` counts for none of them from the next read on, at most a minute later. A class token that is already accepted lasts until it ends.
 - Keys derived from a shared secret (`hs512_keys`) that signs, or will, verify already. Nothing signs with one yet.
 - `urnetwork_auth_derived_token_checks_total{purpose,key}` counts every check. `key="not_allowed"` is a refused token that a held key signed (alert DerivedTokenKeyNotAllowed for the validator class). `urnetwork_auth_derived_token_key_checks_total` names the key by `kid`.
-- Replace the token key only while every api and connect process runs this rule.
+- Roll-out and roll-back: tokens and links pass between a process with these rules and one of the release before in both directions, so services roll, and roll back, in any order, with no configuration or migration. The rules hold once every api and connect process runs them. Replace the token key only after that, and not while one of them is rolled back.
 
 **Connect transports.** These register before their final check. After admission, an authorization lease checks each connection again every 60 s. Only a definitive answer retires a connection: revoked (close 4003), expired (4004) or invalid (4005). A recheck that gets no answer keeps the connection, unverified, and tries again on a 5 to 60 s backoff (owner decision, 2026-10-11). So while Redis and the database answer, a revoked session or a removed client loses its connections within about 90 s. During an outage that happens at the first recheck that gets an answer.
 

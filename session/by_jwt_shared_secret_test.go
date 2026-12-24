@@ -61,6 +61,7 @@ func byJwtTestSecretSource(secret []byte, signFrom time.Time) byJwtSecretKeySour
 // A keyring over vault that reads the key paths and shared secrets keyPaths and
 // secrets hold at each read, and counts its reads in vault.readCount.
 func newByJwtTestSecretKeyring(vault *byJwtTestVault, clock *byJwtTestClock, keyPaths *[]string, secrets *[]byJwtSecretKeySource) *byJwtKeyring {
+	defaultSettings := defaultByJwtKeyringSettings()
 	return newByJwtKeyring(&byJwtKeyringSettings{
 		keyPaths: func() ([]string, error) {
 			vault.readCount += 1
@@ -76,6 +77,10 @@ func newByJwtTestSecretKeyring(vault *byJwtTestVault, clock *byJwtTestClock, key
 		rereadInterval:           byJwtTestRereadInterval,
 		signingDelay:             byJwtTestSigningDelay,
 		appVerificationMaxSeries: 400,
+		// the derived tokens' own bounds are the process's
+		derivedKeyRefreshInterval:           defaultSettings.derivedKeyRefreshInterval,
+		derivedKeyRolloutPeriod:             defaultSettings.derivedKeyRolloutPeriod,
+		derivedKeyMaxRefusedChecksPerSecond: defaultSettings.derivedKeyMaxRefusedChecksPerSecond,
 	})
 }
 

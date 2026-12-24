@@ -49,7 +49,7 @@ func TestVerifyEvidenceRefusesAClassTokenSignedWithAWebKey(t *testing.T) {
 			}
 			return key
 		}
-		const tokenKeyPath, webKeyPath = "jwt/2026.12.6/by_jwt.key", "tls/2026.10.16/test.example/test.example.key"
+		const tokenKeyPath, webKeyPath = "jwt/2001.2.6/by_jwt.key", "tls/2001.1.16/test.example/test.example.key"
 		tokenKey := writeKey(tokenKeyPath, elliptic.P384(), 18*24*time.Hour)
 		webKey := writeKey(webKeyPath, elliptic.P256(), 67*24*time.Hour)
 		defer session.Testing_UseByJwtVault(vaultRoot, tokenKeyPath, webKeyPath)()

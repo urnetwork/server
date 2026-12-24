@@ -38,8 +38,8 @@
 // holds each `tls/<version>/<domain>/<domain>.key`, newest first), so a renewed
 // web certificate under it becomes a token key. A path that names one version
 // (`tls/<version>/<domain>/<domain>.key`) holds that version alone: listing
-// each held version this way pins the token keys, and a later certificate is a
-// web key only. A file is held once however many listed paths resolve to it.
+// the versions that verify this way pins the token keys, and a later certificate
+// is a web key only. A file is held once however many listed paths resolve to it.
 // A pinned version a host lacks holds nothing there, at first use and at every
 // reread, and never stops the host gaining keys under the other paths: a
 // reread that cannot resolve a path keeps the keys the read before held under
@@ -178,9 +178,22 @@ type byJwtKeyringSettings struct {
 	// the refusals a process sees in ordinary use, and a small part of one core
 	// (BenchmarkRevokedKeyCheck). Non-positive checks none.
 	revokedKeyMaxChecksPerSecond int
+	// how old a process's view of the vault keys may be when it signs or
+	// verifies a derived token (derived_key.go). 1m: far below every grace
+	// period, and one read of jwt.yml and its key files' times a minute costs
+	// nothing measurable. Non-positive reads them at every use, as often as the
+	// reread interval allows.
+	derivedKeyRefreshInterval time.Duration
+	// how long a process keeps verifying derived tokens with a replaced key
+	// after it first read the key that replaced it, however long ago that one
+	// settled. 1h: a key push reaches every host within it, and each process
+	// reads the vault at least every refresh interval while it signs or
+	// verifies. Non-positive leaves the purposes' grace periods alone.
+	derivedKeyRolloutPeriod time.Duration
 	// the most refused derived tokens a second a process checks against the
-	// held keys that may not sign them (derived_key.go). Non-positive checks
-	// none.
+	// held keys that may not sign them. 5: anybody can send a junk token, each
+	// check is an HMAC per held key, and one hit is enough to be seen.
+	// Non-positive checks none.
 	derivedKeyMaxRefusedChecksPerSecond int
 }
 
@@ -236,7 +249,9 @@ func defaultByJwtKeyringSettings() *byJwtKeyringSettings {
 		verifiedCacheMaxEntryAge:            10 * time.Minute,
 		verifiedCacheShardCount:             16,
 		revokedKeyMaxChecksPerSecond:        20,
-		derivedKeyMaxRefusedChecksPerSecond: derivedKeyMaxRefusedChecksPerSecond,
+		derivedKeyRefreshInterval:           time.Minute,
+		derivedKeyRolloutPeriod:             time.Hour,
+		derivedKeyMaxRefusedChecksPerSecond: 5,
 	}
 }
 
