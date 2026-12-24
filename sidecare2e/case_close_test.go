@@ -1183,6 +1183,12 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 						}
 					}
 				}
+			case bridge.SignedType_SIGNED_REPO_ADMIN:
+				if own, err := caseOwnMailboxAdmin(state, signerId, signed.GetBody()); err != nil {
+					return nil, fmt.Errorf("entry %d's admin: %w", each.N, err)
+				} else if own {
+					kind, of = kind+"(mailbox)", signerId.String()
+				}
 			case bridge.SignedType_SIGNED_RECOVERY_BIND, bridge.SignedType_SIGNED_RECOVERY_REBIND:
 				// a rebind's fields up to the key are a bind's, by number
 				bind := &protocol.RecoveryBind{}
@@ -1237,7 +1243,26 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 		"ten seconds after it first knows what it serves (DESIGN-COMPUTE 26.6), and a short case ends before")
 	record.MayHold("repo_create(vault)", "the app that decides a member's requests makes the member's vault where none stands, so that a request "+
 		"of ur on a computer reaches it, and a short case ends before")
+	record.MayHold("repo_admin(mailbox)", "each consented device makes itself an admin of its member's mailbox once it holds the "+
+		"mailbox's key (DESIGN 15.7), and a short case ends before")
 	return record
+}
+
+// Whether body adds signerId itself to the admins of its own member's mailbox. Any other change of a repo's admins, by
+// another device or of another repo, is an act of the case's.
+func caseOwnMailboxAdmin(state *sidecar.ConfigState, signerId sidecar.Id, body []byte) (bool, error) {
+	change := &protocol.RepoAdmin{}
+	if err := proto.Unmarshal(body, change); err != nil {
+		return false, err
+	}
+	repoId, err := sidecar.IdFromBytes(change.GetRepoId())
+	if err != nil {
+		return false, err
+	}
+	// a signer that the state no longer admits was one of the owner's devices, or the log had not taken this of it
+	repo, signer := state.Repo(repoId), state.Sidecar(signerId)
+	return change.GetChange() == protocol.RepoAdminChange_REPO_ADMIN_CHANGE_ADD && bytes.Equal(change.GetSidecarId(), signerId.Bytes()) &&
+		repo.GetKind() == protocol.RepoKind_REPO_KIND_MAILBOX && (signer == nil || bytes.Equal(repo.GetOwnerMemberId(), signer.MemberId.Bytes())), nil
 }
 
 // Lets capture's scan pass each key a service keeps for itself, in the one Redis key its design gives it: a listener's
