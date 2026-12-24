@@ -332,7 +332,9 @@ func TestE2eUserUpd8(t *testing.T) {
 			}
 			at := clock.at(request.At)
 			days[person][at.Format(time.DateOnly)] += 1
-			if began <= index && !slices.ContainsFunc(person.due, func(due time.Time) bool { return !at.Before(due.Add(-upd8ClockSkew)) && at.Before(due.Add(time.Minute)) }) {
+			if began <= index && !slices.ContainsFunc(person.due, func(due time.Time) bool {
+				return !at.Before(due.Add(-upd8ClockSkew)) && at.Before(due.Add(time.Minute))
+			}) {
 				tb.Errorf("%s's daemon read latest.json at %s, which is no minute it drew", person, at)
 			}
 		}
