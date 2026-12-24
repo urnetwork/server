@@ -51,10 +51,7 @@ func (self *userReviewSetup) world(t testing.TB) []func(*WorldSettings) {
 	}
 	self.public = newUserPublicNet(t, nil)
 	self.sites(self.public)
-	return []func(*WorldSettings){self.public.configureWorld, func(settings *WorldSettings) {
-		// a device asks the compute service for its network's policy before it fetches, and the world runs no block of it
-		settings.T3.Sidecar.ServiceNames = append(settings.T3.Sidecar.ServiceNames, worldBlockComputeLedger)
-	}}
+	return []func(*WorldSettings){self.public.configureWorld}
 }
 
 // The scripted models of the case, the writer and the grader every case has among them.

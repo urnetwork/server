@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math/rand/v2"
 	"os"
 	"slices"
@@ -58,6 +57,7 @@ func TestE2eUserDay4EveryBlock(t *testing.T) {
 	extraFaults := 0
 	settings.BetweenRounds = func(churn *churnLoadCase, round int) {
 		loseUserDay4EveryBlock(churn, round)
+		openUserDay4TeamFile(churn, closing)
 		if qualification != nil && qualification.Chaos {
 			failUserDay4BlockAgain(churn, round)
 			extraFaults++
@@ -79,15 +79,14 @@ func TestE2eUserDay4EveryBlock(t *testing.T) {
 	t.Logf("SIDECAR_E2E_QUALIFICATION %s", payload)
 }
 
-// Ends the case while its people's devices are open: what the round's checks counted already is left to them.
-func closeUserDay4EveryBlock(churn *churnLoadCase, closing *caseClose) {
+// A person's file as the owner's device opens it once the blocks are back.
+func openUserDay4TeamFile(churn *churnLoadCase, closing *caseClose) {
 	t := churn.t
 	t.Helper()
 	ctx, cancel := churn.world.StepContext(t.Context(), churn.settings.CheckTimeout)
 	defer cancel()
-	// a person's file as a device of their Team's opens it
-	written, reader := churn.team.evs.pathCommits(), churn.team.owner()
-	commits := written[slices.Sorted(maps.Keys(written))[0]]
+	reader := churn.team.owner()
+	commits := churn.team.evs.pathCommits()[churn.evsPath(reader)]
 	last := commits[len(commits)-1]
 	client, err := reader.device.EvsClient()
 	if err != nil {
@@ -97,8 +96,20 @@ func closeUserDay4EveryBlock(churn *churnLoadCase, closing *caseClose) {
 	if _, err := client.Repo(churn.team.evs.repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: last.path, Fresh: true}, &opened); err != nil {
 		t.Fatalf("open the team's file on %s: %v", reader.device.Name, err)
 	}
-	closing.Plant(closing.currentCapture(), "a team's file", strings.TrimSpace(string(last.content)))
-	showUserNet(closing, reader.device.Name, "the team's file", opened.String(), strings.TrimSpace(string(last.content)))
+	text := strings.TrimSpace(string(last.content))
+	closing.Plant(closing.currentCapture(), "a team's file", text)
+	showUserNet(closing, reader.device.Name, "the team's file", opened.String(), text)
+}
+
+// Ends the case. What the rounds' checks counted already is left to them.
+func closeUserDay4EveryBlock(churn *churnLoadCase, closing *caseClose) {
+	t := churn.t
+	t.Helper()
+	ctx, cancel := churn.world.StepContext(t.Context(), churn.settings.CheckTimeout)
+	defer cancel()
+	for _, kind := range []string{bloggerCanaryArticleId, bloggerCanaryArticleText} {
+		closing.settings.Privacy.UnshownKindReasons[kind] = "a visitor of the blog reads it in a page, and each visit's checks hold the page to its article"
+	}
 	closing.leaveOut("each round's checks count every acknowledged file, message, name and page once, and every network's charges against what its devices drew",
 		sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney)
 	closing.leaveOut("each round's checks hold every live device's verified log to the joins, removals and rights the round made",
