@@ -1386,8 +1386,9 @@ func checkUserTeam6Search(ctx context.Context, t testing.TB, app *sdk.Sidecar, r
 	if hit.State != sdk.SidecarSearchHitVerified {
 		t.Fatalf("Ben's exact local Find hit carries state %q, though his phone has read the file", hit.State)
 	}
-	if !strings.Contains(strings.ToLower(hit.Snippet), team6Task) || !strings.Contains(team6Body, strings.Trim(hit.Snippet, "… \n")) {
-		t.Fatalf("Ben's verified Find hit shows %q, which is not from the file", hit.Snippet)
+	// a file's name is searched beside its text, so a short file's snippet ends with it
+	if text, named := strings.CutSuffix(hit.Snippet, team6Path); !named || strings.TrimSpace(text) != strings.TrimSpace(team6Body) {
+		t.Fatalf("Ben's verified Find hit shows %q, which is not the file's text and name", hit.Snippet)
 	}
 	readCtx, cancelRead := context.WithTimeout(ctx, 15*time.Second)
 	defer cancelRead()
