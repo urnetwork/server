@@ -788,7 +788,7 @@ func TestDowngradeGraceDeleteGoesOnPastAMovedRepoWhoseFreesFail(t *testing.T) {
 }
 
 // A shred that fails each time holds its network's slot until the bound past its start. Then the chain goes on to the
-// next network, and the repo, its network's grace, head and log stay.
+// next network, and the repo stays shredding with its network's grace, head and log, until its shred has run.
 func TestDowngradeGraceDeleteGoesOnPastAShredThatNeverEnds(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -814,6 +814,18 @@ func TestDowngradeGraceDeleteGoesOnPastAShredThatNeverEnds(t *testing.T) {
 		connect.AssertEqual(t, earlier.head() != nil, true)
 		connect.AssertEqual(t, 0 < earlier.logEntryCount(), true)
 		connect.AssertEqual(t, earlier.objectsPending() == nil, true)
+
+		// passed is not done: once the store is repaired the same shred runs on, and only then its network's grace ends
+		delete(self.shredGroupErrs, earlier.repoIds[0])
+		self.clock.Advance(24 * time.Hour)
+		self.runDue()
+		connect.AssertEqual(t, earlier.grace() != nil, true)
+		self.clock.Advance(10 * time.Minute)
+		self.runDue()
+		self.nextLook()
+		connect.AssertEqual(t, earlier.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDED})
+		connect.AssertEqual(t, earlier.grace() == nil, true)
+		connect.AssertEqual(t, earlier.head() == nil, true)
 	})
 }
 
