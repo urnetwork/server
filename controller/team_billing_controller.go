@@ -78,7 +78,7 @@ type NetworkTeamBillingSeats struct {
 type NetworkTeamOffer struct {
 	// the seats the first price buys together
 	FirstSeats int64 `json:"first_seats"`
-	// Stripe's, before tax; a term with no price is not for sale
+	// Stripe's, which no tax is added to; a term with no price is not for sale
 	Web []*NetworkTeamWebOffer `json:"web,omitempty"`
 	// the stores' products, whose prices the store names
 	StoreProducts []*NetworkTeamStoreOffer `json:"store_products,omitempty"`

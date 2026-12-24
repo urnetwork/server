@@ -94,7 +94,7 @@ type TeamSeatsQuote struct {
 	FromSeats     int64 `json:"from_seats"`
 	FromNextSeats int64 `json:"from_next_seats"`
 	Seats         int64 `json:"seats"`
-	// what is charged now, tax included, in the currency's minor unit; 0 for a removal and for a
+	// what is charged now, in all, in the currency's minor unit; 0 for a removal and for a
 	// seat already paid for
 	AmountNow int64  `json:"amount_now"`
 	Currency  string `json:"currency"`
