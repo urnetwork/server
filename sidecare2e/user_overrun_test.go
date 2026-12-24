@@ -888,12 +888,15 @@ func TestE2eUserOvr3Personal(t *testing.T) {
 		}
 		checkWakes("her answer", 2)
 
+		told := 1
 		for _, step := range []struct {
 			agent string
 			// midnight passes first
 			later bool
 			wakes int
-		}{{"test-runner", false, 3}, {"lint-runner", false, 3}, {"release-notes", true, 4}} {
+			// how many her app has been told of by then, the first one's question among them
+			told int
+		}{{"test-runner", false, 3, 2}, {"lint-runner", false, 3, 2}, {"release-notes", true, 4, 3}} {
 			if step.later {
 				world.advanceTo(world.computeLedgerWorld.clock.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 1))
 			}
@@ -901,6 +904,13 @@ func TestE2eUserOvr3Personal(t *testing.T) {
 			checkWakes(step.agent+"'s overrun", step.wakes)
 			if _, saygm := desk.overruns(ctx, "saygm"); saygm.Open || saygm.State != "kept" {
 				t.Errorf("%s's overrun after Keep using left the question %+v", step.agent, saygm)
+			}
+			if told < step.told {
+				desk.hears(ctx, "saygm")
+				told = step.told
+			}
+			if got := world.notices.of(dana.laptop.device); got != told {
+				t.Errorf("after %s's overrun Dana's laptop has told her %d times, want %d", step.agent, got, told)
 			}
 		}
 		dana.came(ctx, []string{task}, &userOvrCame{saygm: "kept", engy: "in use", costs: userOvrOverrunCosts(4), statements: userOvrDanaLog(4), alarms: map[string]int{userOvrAlarmMismatch: 4}})
