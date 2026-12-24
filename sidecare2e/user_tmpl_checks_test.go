@@ -161,6 +161,7 @@ func TestE2eUserTmpl6Notes(t *testing.T) {
 			t.Fatalf("ur program checks shows:\n%s", shown)
 		}
 		qualification.checkpoint(t, world.World)
+		world.unshown("setting")
 		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, 3), map[string]string{"source": tmplChecksCanary, "repository": repository, "finding": "Unexpected any. Specify", "setting": hold})
 		qualification.finish(t)
 	})
@@ -291,6 +292,8 @@ func TestE2eUserTmpl7Pins(t *testing.T) {
 			t.Fatalf("with no switches the proxy saw %v", strangers)
 		}
 		qualification.checkpoint(t, world.World)
+		world.unshown("finding")
+		closing.settings.Privacy.UnshownKindReasons["command"] = "a check's command stands in the template's CI job, on the git host"
 		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, 4), map[string]string{"source": tmplChecksCanary, "repository": "acme/engine", "finding": "Unexpected any. Specify", "command": "cargo clippy --locked"})
 		qualification.finish(t)
 	})
@@ -432,6 +435,7 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 		request, gate = world.again(ctx, t, "ci-gate", repository)
 		world.finish(ctx, t, request, gate)
 		qualification.checkpoint(t, world.World)
+		world.unshown("finding")
 		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, 3), map[string]string{"source": tmplChecksCanary, "repository": repository, "finding": "is assigned to but never used", "reason": "isn't installed in"})
 		qualification.finish(t)
 	})
@@ -877,8 +881,13 @@ func TestE2eUserTmpl10Guardrails(t *testing.T) {
 			if !slices.ContainsFunc(world.host.ran(repository, "run"), func(command *tmplChecksCommand) bool { return command.Check.Whole && command.Check.Tool == row.suite }) {
 				t.Fatalf("the run on %s never ran %s", repository, row.suite)
 			}
+			// the page of each program names what its run was sent back for
+			if last := world.checks(t, programs[repository]).Last; last == nil || last.Attempts != 2 || !strings.Contains(strings.Join(last.Refusals, "\n"), "Refused: your change") {
+				t.Fatalf("the laptop shows the run on %s as %+v", repository, last)
+			}
 		}
 		qualification.checkpoint(t, world.World)
+		world.unshown("finding")
 		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, len(guarded)), map[string]string{"source": tmplChecksCanary, "repository": "acme/engine", "finding": "This expression contains a magic number", "refusal": "Refused: your change"})
 		qualification.finish(t)
 	})

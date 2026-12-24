@@ -101,6 +101,7 @@ func TestE2eUserTmpl15Report(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
+			world.shows(tmplLaptop, "the rule's report", raw)
 			return userReviewJson[sidecar.ProgramTemplateReportView](t, raw, nil), nil
 		}
 		if view, err := report(); err == nil {

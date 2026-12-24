@@ -130,8 +130,12 @@ func (self *tmplCiWorld) closes(ctx context.Context, private map[string]string) 
 	laptop, phone := self.laptop.device, self.phone.device
 	vault, _ := awaitMemberVault(ctx, t, laptop)
 	names := map[sidecar.Id]string{laptop.Sidecar().Identity().SidecarId: tmplLaptop, phone.Sidecar().Identity().SidecarId: tmplPhone}
-	tmplRecord(self.closing, "Dana's vault", vault, names, slices.Repeat(tmplApproved, len(self.installs)), self.laptop.record, self.phone.record)
+	// her phone approved the enclave's launch too
+	tmplRecord(self.closing, "Dana's vault", vault, names, slices.Repeat(tmplApproved, 1+len(self.installs)), self.laptop.record, self.phone.record)
 	for kind, text := range private {
+		if kind != "repository" {
+			self.closing.settings.Privacy.UnshownKindReasons[kind] = "it stays in the repository and in its CI jobs' logs, on Dana's git host and her enclave, and her devices show the files' names"
+		}
 		self.closing.Plant(self.closing.currentCapture(), kind, text)
 	}
 	// the enclave enrolled by a key api made for it, which stands in the answer that made it and the request that spent it,
@@ -262,6 +266,7 @@ func (self *tmplCiWorld) install(ctx context.Context, template, repository strin
 	self.installs = append(self.installs, repository)
 	self.closing.Effects().Did(tmplDelivery, repository+": "+self.pull(repository, result.Branch).Title)
 	self.closing.Screens().Says("Dana's "+tmplPhone, "ur approve "+id.String(), repository)
+	self.closing.Screens().Says("Dana's "+tmplLaptop, "ur "+strings.Join(command, " "), installed[0])
 	return result
 }
 
