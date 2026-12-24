@@ -71,8 +71,9 @@ type caseCloseSettings struct {
 	RelayMostByteCount int64
 	// The most a relay may count between the devices of one hosted network whose case says nothing of its own of them.
 	// Each device compares its log's head with its peers' once an hour and at each start (DESIGN 6.4), over a relay
-	// where no direct path stands, and every relayed byte is debited (owner decision 10). Room for many such rounds with
-	// their handshakes, and far below what a loop that sends for ever comes to.
+	// where no direct path stands, and every relayed byte is debited (owner decision 10). One peer's comparison with its
+	// handshake came to 68,448 bytes in BW-12, so there is room for some sixty, far below what a loop that sends for ever
+	// comes to.
 	WitnessMostByteCount int64
 	// the most one network's contracts with volunteers' exits may draw
 	CarriedMostByteCount int64
