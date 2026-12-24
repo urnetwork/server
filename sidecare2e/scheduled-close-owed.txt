@@ -38,9 +38,6 @@ TestE2eUserModel7LostRenewal
 TestE2eUserModel8
 TestE2eUserModel8Accounts
 TestE2eUserModel9
-TestE2eUserModel9MixedVersionSignedVault
-TestE2eUserModel9Page
-TestE2eUserModel9SettingsControl
 TestE2eUserModel9TwoNetworks
 TestE2eUserNet1Names
 TestE2eUserNet2Offices
