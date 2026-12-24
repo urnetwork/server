@@ -49,6 +49,12 @@ type par15Store struct {
 func (self *par15Store) away(ctx context.Context, t testing.TB) {
 	t.Helper()
 	self.world.Nas.Stop()
+	self.awaitAway(ctx, t)
+}
+
+// Waits until the phone's app knows that the NAS is off, as one opened meanwhile finds out.
+func (self *par15Store) awaitAway(ctx context.Context, t testing.TB) {
+	t.Helper()
 	repo := self.world.Phone.app.Core().EvsClient().Repo(sidecar.Id(self.repoId.Bytes()))
 	offlineCtx, cancel := context.WithTimeout(ctx, par15StoreSilence)
 	defer cancel()
