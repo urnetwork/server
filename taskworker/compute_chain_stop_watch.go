@@ -4,13 +4,11 @@ package taskworker
 
 import (
 	"context"
-	"errors"
 
 	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/work"
 
-	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 )
 
@@ -23,18 +21,11 @@ func installComputeChainStopWatchRun(deps *work.ComputeJobDeps, linked func(stri
 
 // Read the wallet list on every pass so newly introduced or rotated wallets enter the next check.
 func readComputeWatchConfig(settings *computeservice.GammaTreasurySettings) (*computeservice.GammaTreasuryConfig, error) {
-	file, err := server.Config.SimpleResource(computeservice.GammaTreasuryConfigFileName)
-	if err != nil {
-		if errors.Is(err, server.ErrResourceNotFound) && !errors.Is(err, server.ErrResourceUnavailable) {
-			return &computeservice.GammaTreasuryConfig{}, nil
-		}
-		return nil, err
+	config, err := controller.ReadComputeTreasuryConfig(settings)
+	if config == nil && err == nil {
+		return &computeservice.GammaTreasuryConfig{}, nil
 	}
-	data, err := file.BytesE()
-	if err != nil {
-		return nil, err
-	}
-	return computeservice.ParseGammaTreasuryConfig(data, settings)
+	return config, err
 }
 
 // A broken configuration pages independently from the operator stop itself.

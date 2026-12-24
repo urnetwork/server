@@ -30,6 +30,7 @@ import (
 	"github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/core"
 )
 
@@ -93,18 +94,7 @@ func openServerComputePayoutEnv(ctx context.Context, envName string, settings *c
 
 // The env's compute_gamma.yml, parsed, or nil where the env has none.
 func readServerGammaTreasuryConfig(settings *computeservice.GammaTreasurySettings) (*computeservice.GammaTreasuryConfig, error) {
-	resource, err := server.Config.SimpleResource(computeservice.GammaTreasuryConfigFileName)
-	if err != nil {
-		if errors.Is(err, server.ErrResourceNotFound) && !errors.Is(err, server.ErrResourceUnavailable) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	data, err := resource.BytesE()
-	if err != nil {
-		return nil, err
-	}
-	return computeservice.ParseGammaTreasuryConfig(data, settings)
+	return controller.ReadComputeTreasuryConfig(settings)
 }
 
 // One record, as the command line gives it.

@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/sidecar/work"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/sidecarhost"
 )
 
@@ -51,6 +52,12 @@ func newComputeProviderPricesRun(env operator.Env) (func(context.Context) error,
 	}
 	providers := computeservice.DefaultComputeProviderSettings()
 	providers.Environment = environment
+	// a file that does not read leaves the providers it opens closed, and the others' prices are read regardless
+	treasury, err := controller.ReadComputeTreasuryConfig(nil)
+	if err != nil {
+		glog.Errorf("[computejobs]%s did not read, so Chutes' prices are not read: %v\n", computeservice.GammaTreasuryConfigFileName, err)
+	}
+	providers = providers.WithTreasury(treasury)
 	args := &computeservice.ComputeProviderPricesRunArgs{
 		Env: env, Policy: policies.Policy, Providers: providers, SecretFile: computeProvidersSecretFile,
 		Metrics: sidecarhost.NewMetrics(), Log: evsBudgetLogger{},

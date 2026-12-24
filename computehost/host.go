@@ -120,6 +120,9 @@ type HostDeps struct {
 	ProviderHttpClient *http.Client
 	HotkeySigner       computeservice.ComputeHotkeySigner
 	Tee                *computeservice.ComputeTeeInstallation
+	// How this env pays each provider, compute_gamma.yml, read once as the block starts; nil where the env has none.
+	// nil: the env's own, which NewHost alone does not read.
+	Treasury func() (*computeservice.GammaTreasuryConfig, error)
 	// The newest verified state. nil: built over the block's gate cache and rev/ reader.
 	AuthState computeservice.ComputeAuthState
 	// The process's Env. nil: operator's global one, which the block's main sets before it serves.
@@ -180,6 +183,33 @@ func hostComputeSettings(settings *computeservice.ComputeEngineSettings) *comput
 		}
 	}
 	copied.Providers = providers
+	return &copied
+}
+
+// The env's compute_gamma.yml, or nil where it has none.
+func readHostTreasury() (*computeservice.GammaTreasuryConfig, error) {
+	return controller.ReadComputeTreasuryConfig(nil)
+}
+
+// settings with what compute_gamma.yml says of each provider's payment and of Chutes, a copy. A file that is missing,
+// does not read or is refused changes nothing, so the providers it opens stay closed, the log says why, and the block
+// starts regardless.
+func hostTreasurySettings(settings *computeservice.ComputeEngineSettings, read func() (*computeservice.GammaTreasuryConfig, error)) *computeservice.ComputeEngineSettings {
+	config, err := read()
+	switch {
+	case err != nil:
+		glog.Errorf("[compute]%s did not read, so no provider is paid by it and Chutes stays closed: %v\n", computeservice.GammaTreasuryConfigFileName, err)
+		return settings
+	case config == nil:
+		glog.Infof("[compute]this env has no %s, so no provider is paid by it and Chutes stays closed\n", computeservice.GammaTreasuryConfigFileName)
+		return settings
+	}
+	copied := *settings
+	providers := settings.Providers
+	if providers == nil {
+		providers = computeservice.DefaultComputeProviderSettings()
+	}
+	copied.Providers = providers.WithTreasury(config)
 	return &copied
 }
 
@@ -466,6 +496,11 @@ func newBlockEngine(ctx context.Context, settings *HostSettings, deps *HostDeps)
 		// the engine's own authority over that policy, which opens nothing before the provider's gate, credentials and pins
 		hostDeps.Enclaves = &computeservice.ComputeEnclaveInstallation{Policy: hostDeps.Policy}
 	}
+	treasury := deps.Treasury
+	if treasury == nil {
+		treasury = readHostTreasury
+	}
+	computeSettings = hostTreasurySettings(computeSettings, treasury)
 	computeHost, err := NewHost(hostCtx, host, &HostSettings{Compute: computeSettings, Run: settings.Run, Owners: settings.Owners}, &hostDeps)
 	if err != nil {
 		return notReady(err)
