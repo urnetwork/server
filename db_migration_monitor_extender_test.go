@@ -216,6 +216,11 @@ type extenderMigrationMonitorSource struct {
 }
 
 func (s *extenderMigrationMonitorSource) PostgreSQL(ctx context.Context, query string) ([]monitor.Row, error) {
+	// The monitor's own source splits this census into bounded statements. Whole, its JIT compile takes minutes that
+	// nothing can interrupt, and every DROP DATABASE on the server, so every other test's teardown, waits for it.
+	if _, err := s.tx.Exec(ctx, `SET LOCAL jit = off`); err != nil {
+		return nil, err
+	}
 	rows, err := s.tx.Query(ctx, query)
 	if err != nil {
 		return nil, err
