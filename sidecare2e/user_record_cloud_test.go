@@ -418,6 +418,7 @@ func (self *rec7Vm) processes(t testing.TB) []int {
 	return pids
 }
 
+// The vendor takes the VM away: every program on it ends at once, and none says anything first.
 func (self *rec7Vm) kill(t testing.TB) {
 	t.Helper()
 	pids := self.processes(t)
