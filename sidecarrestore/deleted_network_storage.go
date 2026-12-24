@@ -63,6 +63,9 @@ var (
 	ErrDeletedNetworkStorageArgs = errors.New("network.deleted_storage args invalid")
 	// Deps or settings no run can use: nothing was touched.
 	ErrDeletedNetworkStorageDeps = errors.New("network.deleted_storage deps invalid")
+	// Objects stand where the network's log would, and none of them is an entry: nobody can say which repos it had, so
+	// nothing is deleted by it, the objects included.
+	ErrDeletedNetworkStorageLogUnread = errors.New("the deleted network's log holds no entry that reads")
 )
 
 // The run stopped before a repo's write, which was not made: sidecar.yml paused it, or the network is on record as
@@ -233,8 +236,8 @@ func RunDeletedNetworkStorageJob(ctx context.Context, deps *DeletedNetworkStorag
 	}
 }
 
-// The repos the network's log names, the log held to the head the deletion found; hasLog false where no entry of it is
-// left (see the file header).
+// The repos the network's log names, the log held to the head the deletion found; hasLog false where no object of it is
+// left (see the file header), ErrDeletedNetworkStorageLogUnread where some are and none is an entry.
 func deletedNetworkRepoIds(ctx context.Context, deps *DeletedNetworkStorageDeps, firstCluster sidecar.BlobCluster, networkId server.Id, head *model.NetworkAclHead) (repoIds []sidecar.Id, hasLog bool, returnErr error) {
 	infos, _, err := firstCluster.List(ctx, sidecar.ConfigEntryKeyPrefix(sidecar.Id(networkId)), "", 1)
 	if err != nil {
@@ -248,6 +251,14 @@ func deletedNetworkRepoIds(ctx context.Context, deps *DeletedNetworkStorageDeps,
 		if sequencer, err = model.CurrentWorkerConfigLogSequencer(); err != nil {
 			return nil, true, err
 		}
+	}
+	if head == nil {
+		// nothing to hold the log to, so an empty answer would pass for a network that had no repo
+		found := false
+		if repoIds, found, err = sequencer.RestoreRepoIds(ctx, networkId); err == nil && !found {
+			err = ErrDeletedNetworkStorageLogUnread
+		}
+		return repoIds, true, err
 	}
 	repoIds, err = model.DowngradeGraceRepoIds(ctx, sequencer, &model.DowngradeGraceDue{NetworkId: networkId, Head: head})
 	return repoIds, true, err

@@ -51,8 +51,8 @@ func TestNetworkDeletedStorageCountsFirstAndQueuesOnlyTheCount(t *testing.T) {
 		if err != nil {
 			tb.Fatal(err)
 		}
-		// a live network's log, a deleted account's, one with no record, and a deleted account's that does not verify; and
-		// three the count leaves out: one deleted yesterday, one whose deletion is under way, one whose log is missing
+		// a live network's log, a deleted account's, one with no record, and two deleted accounts' that do not read, by an
+		// entry that is none and by an object that is no entry's; and three the count leaves out: one deleted yesterday, one whose deletion is under way, one whose log is missing
 		logOf := func(networkId server.Id) {
 			world := sidecartest.NewConfigLogSuiteWorldFor(ctx, first, sidecar.Id(networkId), sidecar.NewId(), sidecar.NewId())
 			settings := model.DefaultConfigLogSettings()
@@ -66,17 +66,20 @@ func TestNetworkDeletedStorageCountsFirstAndQueuesOnlyTheCount(t *testing.T) {
 				model.RecordNetworkDeletionInTx(tx, ctx, networkId, model.NetworkDeletionSourceAccount, deleteTime)
 			})
 		}
-		liveId, deletedId, lostId, brokenId := server.NewId(), server.NewId(), server.NewId(), server.NewId()
+		liveId, deletedId, lostId, brokenId, strayId := server.NewId(), server.NewId(), server.NewId(), server.NewId(), server.NewId()
 		model.Testing_CreateNetwork(ctx, liveId, "live"+liveId.String()[:8], server.NewId())
 		for _, networkId := range []server.Id{liveId, deletedId, lostId} {
 			logOf(networkId)
 		}
-		if _, err := first.PutIfNoneMatch(ctx, sidecar.ConfigEntryKeyPrefix(sidecar.Id(brokenId))+"00000000000000000001", []byte("no entry"), nil); err != nil {
-			tb.Fatal(err)
+		for _, key := range []string{sidecar.ConfigEntryKey(sidecar.Id(brokenId), 0), sidecar.ConfigEntryKeyPrefix(sidecar.Id(strayId)) + "00000000000000000001"} {
+			if _, err := first.PutIfNoneMatch(ctx, key, []byte("no entry"), nil); err != nil {
+				tb.Fatal(err)
+			}
 		}
 		longAgo := clock.Now().Add(-30 * 24 * time.Hour)
 		record(deletedId, longAgo)
 		record(brokenId, longAgo)
+		record(strayId, longAgo)
 		recentId, underWayId, missingId := server.NewId(), server.NewId(), server.NewId()
 		logOf(recentId)
 		record(recentId, clock.Now().Add(-24*time.Hour))
@@ -119,16 +122,16 @@ func TestNetworkDeletedStorageCountsFirstAndQueuesOnlyTheCount(t *testing.T) {
 			tb.Fatalf("the count exited %d: %s", code, stderr)
 		}
 		for _, want := range []string{
-			"6 hosted logs, 1 of them of accounts that exist",
+			"7 hosted logs, 1 of them of accounts that exist",
 			"1 of deleted accounts left out: their deletion is under way, 0 of them did not read",
 			"1 of deleted accounts left out: deleted in the last 72h0m0s",
 			"1 deleted accounts whose log is missing",
 			missingId.String(),
-			"2 of deleted accounts: 0 repos not yet shredded, 0 accounts under a legal hold, 1 that did not read",
+			"3 of deleted accounts: 0 repos not yet shredded, 0 accounts under a legal hold, 2 that did not read",
 			"1 of accounts with neither a row nor a record of a deletion, which this never queues",
 			"0 repos named by a gone account's log that name no account themselves",
 			"nothing was deleted or queued; --queue=1",
-			deletedId.String(), brokenId.String(), lostId.String(),
+			deletedId.String(), brokenId.String(), strayId.String(), lostId.String(),
 		} {
 			if !strings.Contains(stdout, want) {
 				tb.Fatalf("the count does not say %q:\n%s", want, stdout)

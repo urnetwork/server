@@ -851,7 +851,7 @@ func TestDeletedNetworkStorageEndsAnOpenMergeAndLeavesWhatItCannotTell(t *testin
 			Stage: model.DeletedNetworkStorageStageRepos, NetworkId: short.networkId, StartMs: 1,
 			HeadVersion: short.log.tip.GetVersion() + 1, HeadChain: make([]byte, 32),
 		}
-		err = RunDeletedNetworkStorageJob(self.ctx, self.storageDeps(), args.Request(self.clock.Now(), 0).Args)
+		err := RunDeletedNetworkStorageJob(self.ctx, self.storageDeps(), args.Request(self.clock.Now(), 0).Args)
 		connect.AssertEqual(t, errors.Is(err, model.ErrDowngradeGraceLogOffHead), true)
 		connect.AssertEqual(t, short.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_ACTIVE})
 	})
