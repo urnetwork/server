@@ -124,6 +124,10 @@ func TestE2eUserTeam3(t *testing.T) {
 		}
 		benAdmin := benDevices[0]
 		benAdminId := benAdmin.Sidecar().Identity().SidecarId
+		if err := closing.Surprises().Expect("Ben's laptop warns of the phone Ana lets in under his name, which none of his own signed (DESIGN.md 5.6)",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventAdmissionAlarm)+`\b`, 1, 1); err != nil {
+			t.Fatal(err)
+		}
 		benPhone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(ben.Root, "Bearer "), sdk.SidecarComponentEvs)
 		defer benPhone.close(t)
 		benPhoneCore := benPhone.app.Core()
@@ -179,6 +183,12 @@ func TestE2eUserTeam3(t *testing.T) {
 		// Ana's admission named Ben's account. Ben's consented device still has to
 		// confirm the SDK phone before it can consent another device of his own.
 		observer := ana.Follower().Client()
+		// what the close reads of the log, before each saved policy lets go of it
+		hear := func() {
+			t.Helper()
+			hearUserNetLog(ctx, t, closing, observer)
+		}
+		hear()
 		request := userTeam3AdmissionItem(t, benPhoneCore, approvals, ben.MemberId, phone)
 		userTeam3ApprovalRefusal(ctx, t, approvals, request.ApprovalId)
 		if err := observer.CatchUp(ctx); err != nil || observer.State().SidecarRow(phone.Sidecar().Identity().SidecarId) != nil {
@@ -223,6 +233,7 @@ func TestE2eUserTeam3(t *testing.T) {
 		userTeam3ObserveAdmission(ctx, t, observer, guest, phoneIdentity.SidecarId, ben.MemberId, sidecar.Id{})
 		t.Log("Ana verified Ben's signed guest admission before the ACL preview")
 
+		hear()
 		// The saved policy expands the tag owners from the signed Admin set.
 		policy := `{"tagOwners":{"tag:managed":["autogroup:admin"],"tag:server":["autogroup:admin"]},"grants":[]}`
 		policyPin, err := team.SaveAclPolicy(ctx, ana, policy)
@@ -235,6 +246,7 @@ func TestE2eUserTeam3(t *testing.T) {
 		if writer == nil {
 			t.Fatal("Ana's device has no confirmed config writer")
 		}
+		hear()
 		foldPin, err := writer.PublishBase(ctx, true)
 		if err != nil {
 			t.Fatalf("publish the base that folds Ben's signed tag authority: %v", err)

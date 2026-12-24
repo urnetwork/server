@@ -319,7 +319,7 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 		returnInvite := askUserTeam1Invite(t, benPhone.app, cleoPerson, "member", bridge.MemberRole_MEMBER_ROLE_MEMBER)
 		rememberDelivery(returnInvite)
 		admitReturn = func(number string, _ sidecar.Id) {
-			approveUserTeam1InTheApp(ctx, t, closing, "Ben", benPhone.app, number)
+			approveUserTeam1InTheApp(ctx, t, closing, benApp.Name, benPhone.app, number)
 		}
 		if returnInvite.InviteId == cleoInvite.InviteId {
 			t.Fatal("the returning member did not receive a fresh invitation")
@@ -388,7 +388,7 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 		closing.expect(&caseNetwork{
 			network: team.T3Network, client: anaConfig,
 			deviceNames: map[sidecar.Id]string{
-				anaCore.Identity().SidecarId: userTeam1Ana, benPhone.app.Core().Identity().SidecarId: "Ben's phone",
+				anaCore.Identity().SidecarId: userTeam1Ana, benPhone.app.Core().Identity().SidecarId: benApp.Name + "'s phone",
 				oldIdentity.SidecarId: userTeam1CleoFirst, newIdentity.SidecarId: userTeam1CleoAgain,
 			},
 			files: []*caseRepoFile{written(path, welcome), written(rotationPath, rotationBody), written(latestPath, latestBody)},
@@ -398,7 +398,12 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
 				"admin_set by Ana's laptop",
 				"repo_create by Ana's laptop", "repo_grant by Ana's laptop",
-				"member_admit by Ben's phone", "sidecar_admit by Ben's phone",
+				// the two repos of her own that nobody else may read
+				"repo_create(vault) by Cleo's first phone", "repo_create(mailbox) by Cleo's first phone",
+				// Ben makes her an Auditor, and Ana removes her
+				"member_admit by ben's phone", "member_revoke by Ana's laptop",
+				// she joins again by Ben's link
+				"member_admit by ben's phone", "sidecar_admit by ben's phone",
 				"repo_grant by Ana's laptop",
 			},
 		})

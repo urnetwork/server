@@ -363,7 +363,11 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, stock *userTeam2StockRun) {
 			files: []*caseRepoFile{{repo: repo, path: path, versions: []*caseFileWrite{{deviceName: userTeam1Ana, byteCount: len(body)}}}},
 			statements: []string{
 				"repo_create(directory) by Ana's laptop",
-				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+				// Riley and their device, the audited repo's grant, and the role their provider's group gives them
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "repo_grant by Ana's laptop", "member_admit by Ana's laptop",
+				// Ed and their device, the repo they read, and their end at the provider
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "repo_create by Ana's laptop", "repo_grant by Ana's laptop",
+				"member_revoke by Ana's laptop",
 			},
 		})
 		closing.finish(ctx, t)
