@@ -123,7 +123,15 @@ func writeUserFindVaultRun(ctx context.Context, t testing.TB, device *sidecart3.
 	if err := record.PrepareDirectWrites(ctx); err != nil {
 		t.Fatalf("prepare the record of %s: %v", device.Name, err)
 	}
+	// a run the device does not know would seal tainted, and its text would be withheld
+	runs, err := device.Sidecar().Runs()
+	if err != nil {
+		t.Fatal(err)
+	}
 	runId := sidecar.NewId()
+	if err := runs.Create(ctx, &sidecar.RunFile{RunId: runId, Harness: "codex"}); err != nil {
+		t.Fatalf("begin a run on %s: %v", device.Name, err)
+	}
 	filed, err := record.Writer().Append(&sidecar.RecordDraft{
 		Kind: sidecar.RecordKindContext, Source: sidecar.RecordSourceObserved, RunId: &runId,
 		Body: &protocol.ContextBody{Stage: 1, Harness: "codex", Title: text},
