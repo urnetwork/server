@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -85,7 +86,7 @@ func checkUserPay2AppViews(t testing.TB, world *userVariantWorld) {
 // Dana, on Community, does her compute money in the app on her phone. She reads the web search clause and accepts it,
 // buys 10 credits by card, and sees the purchase and what a call cost her in the charges, the statement and the spend
 // view. She redeems a code. Before the app has her sign-in api refuses the phone each of these, and nothing is written.
-// In a fault run her NAS, which holds the network's store, restarts between the call and the reading.
+// An agent on the phone is refused all of it before and after. In a fault run her NAS, which holds the network's store, restarts between the call and the reading.
 func TestE2eUserPay2App(t *testing.T) {
 	run := readUserPayRun(t, "PAY-2", 1)
 	requireUserSdkFixture(t)
@@ -182,6 +183,33 @@ func TestE2eUserPay2App(t *testing.T) {
 		// She may buy, pays at the checkout the app opened, and has the credits.
 		if read := balance("the balance"); !read.MayBuy || read.BalanceNanoUsd != 0 {
 			t.Fatalf("the app shows Dana's balance as %+v", read)
+		}
+		// An agent on the phone reaches api through the core's own client, which has not her sign-in: api refuses it all of
+		// this still, and nothing is bought or redeemed.
+		agents, err := world.Phone.app.Core().ComputeClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, act := range []struct {
+			name string
+			code string
+			run  func() error
+		}{
+			{name: "checkout", code: handler.ComputeApiRefusalMayNotBuy, run: func() error {
+				_, err := agents.Checkout(ctx, &sidecar.ComputeCheckoutArgs{Credits: 10})
+				return err
+			}},
+			{name: "redemption", code: handler.ComputeApiRefusalMayNotBuy, run: func() error { _, err := agents.Redeem(ctx, promo.Code); return err }},
+			{name: "acceptance", code: handler.ComputeApiRefusalRoleRequired, run: func() error { _, err := agents.AcceptTerms(ctx, clause.Version); return err }},
+			{name: "spend", code: handler.ComputeApiRefusalConsentedDeviceRequired, run: func() error { _, err := agents.Spend(ctx, sidecar.ComputeSpendByNone); return err }},
+		} {
+			var refusal *sidecar.SidecarApiError
+			if err := act.run(); !errors.As(err, &refusal) || refusal.Code != act.code {
+				t.Errorf("an agent's %s after the app has the sign-in ended with %v, want %s", act.name, err, act.code)
+			}
+		}
+		if count := stripe.RequestCount(userTierCheckoutRoute); count != 0 {
+			t.Errorf("an agent opened %d checkouts", count)
 		}
 		checkoutUrl, err := compute.Checkout(`{"credits":10}`)
 		if err != nil || !strings.HasPrefix(checkoutUrl, tier19CheckoutUrl) {
