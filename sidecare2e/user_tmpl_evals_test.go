@@ -257,7 +257,7 @@ func TestE2eUserTmpl15Report(t *testing.T) {
 		if text := world.files(ctx, t, repository)["AGENTS.md"]; text != files["AGENTS.md"] || !strings.Contains(text, tmpl15Clean) {
 			t.Fatalf("AGENTS.md became %q", text)
 		}
-		closing.settings.Privacy.UnshownKindReasons["module"] = "the error of the mean is taken over the modules, and the report names the tasks and no module"
+		closing.settings.Privacy.UnshownKindReasons["module"] = "a report counts its error by module and names the tasks alone"
 		world.closes(ctx, t, 0, tmplApproved, map[string]string{"source": tmplChecksCanary, "rule": tmpl15Command, "rewording": rewording, "module": "src/module-1", "verdict": "costs more for nothing"})
 		qualification.finish(t)
 	})

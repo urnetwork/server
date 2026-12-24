@@ -1,11 +1,6 @@
 # The scheduled user tests that still owe the shared close (newCaseClose, INTEGRATION.md 10.3), one a line by family.
 # TestEveryScheduledUserTestMakesTheSharedClose names each until its line is struck, which the lane that gives a test its
 # close does with it. Nothing is added here: a test that needs no close has its reason in scheduled_close_test.go.
-TestE2eUserCache1
-TestE2eUserCache3
-TestE2eUserCache3Redaction
-TestE2eUserCache4
-TestE2eUserCache5
 TestE2eUserDay4EveryBlock
 TestE2eUserDec2MovedCopy
 TestE2eUserFile9Enclave
@@ -14,8 +9,6 @@ TestE2eUserFind1PassiveVault
 TestE2eUserFind1SignedIndexMoves
 TestE2eUserFind1Team
 TestE2eUserFind2Archive
-TestE2eUserGate3
-TestE2eUserGate4
 TestE2eUserHimp11
 TestE2eUserHimp12
 TestE2eUserHimp14
@@ -51,8 +44,6 @@ TestE2eUserTeam1
 TestE2eUserTeam2
 TestE2eUserTeam3
 TestE2eUserTeam4
-TestE2eUserTier19Wizard
-TestE2eUserTier27Wizard
 TestE2eUserTmpl10Guardrails
 TestE2eUserTmpl12
 TestE2eUserTmpl12Own

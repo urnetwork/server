@@ -490,12 +490,13 @@ func (self *userReviewRepository) revises(t testing.TB, ctx context.Context) {
 	agent := self.open(t, ctx, self.laptop, &sidecar.HarnessAgentSpec{Name: name, Model: irevQwen, Profile: sidecar.HarnessProfileLocal,
 		Tools: []string{"read", "write", sidecar.AgentToolWorkPlan}})
 	defer agent.Close()
+	// what a run with a time reads of its clock comes after the prompt and each result
 	worker := func(after string, calls []*computetest.ScriptedToolCall) *computetest.ScriptedTurn {
-		return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevQwen, ToolCallId: after}, Reasoning: []string{self.private["reasoning"]}, ToolCalls: calls}
+		return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevQwen, AfterToolCallId: after}, Reasoning: []string{self.private["reasoning"]}, ToolCalls: calls}
 	}
 	asked := func(text string, calls []*computetest.ScriptedToolCall) *computetest.ScriptedTurn {
 		turn := worker("", calls)
-		turn.Match.UserText = text
+		turn.Match.AfterUserText = text
 		return turn
 	}
 	says := func(after, text string) *computetest.ScriptedTurn {
