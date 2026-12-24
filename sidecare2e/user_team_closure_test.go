@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
