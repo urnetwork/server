@@ -284,7 +284,7 @@ func (self *deletedNetworkStorageRun) repos() error {
 		glog.Errorf("[dnc][storage]the log of the deleted network %s is missing, its head at the deletion was %d: its repos are unknown and stay\n", networkId, head.Version)
 		return self.again(self.now.Add(self.settings.StuckRecheckInterval))
 	}
-	shreddingCount, heldCount, stuckCount := 0, 0, 0
+	shreddingCount, stuckCount := 0, 0
 	repoErrs := []error{}
 	for _, repoId := range repoIds {
 		state, err := self.shred(repoId, deletionId)
@@ -301,11 +301,10 @@ func (self *deletedNetworkStorageRun) repos() error {
 		switch state {
 		case downgradeGraceRepoShredding:
 			shreddingCount += 1
-		case downgradeGraceRepoHeld:
-			heldCount += 1
 		case downgradeGraceRepoWaiting:
 			stuckCount += 1
 		}
+		// one held at the shred's step 4 is done here as a shredded one is, and nothing says so (owner decision 184)
 	}
 	if 0 < len(repoErrs) {
 		// the others are shredding; the queue runs this again, and its error says what is left
@@ -320,7 +319,7 @@ func (self *deletedNetworkStorageRun) repos() error {
 		glog.Errorf("[dnc][storage]%d repos of the deleted network %s are open in a state nothing here can end: they and its log stay\n", stuckCount, networkId)
 		return self.again(self.now.Add(self.settings.StuckRecheckInterval))
 	}
-	glog.Infof("[dnc][storage]the %d repos of the deleted network %s are shredded, %d of them held\n", len(repoIds), networkId, heldCount)
+	glog.Infof("[dnc][storage]the shreds of the %d repos of the deleted network %s have run: its log goes next\n", len(repoIds), networkId)
 	log := *self.args
 	log.Stage = model.DeletedNetworkStorageStageLog
 	// under this run's own key, in the transaction that ends it: a kill before it runs the repos again over a whole log
