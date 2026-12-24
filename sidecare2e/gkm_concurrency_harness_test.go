@@ -19,12 +19,8 @@
 //     in full, restarts the block on its stores and loses the answer (502, as an lb whose upstream went away before
 //     the answer reached it), or restarts the block with the request held and loses the request (502 too), so a
 //     restart lands exactly between a claim or a delivery and its answer, or just before it
-//   - taskworker's part: the world runs no taskworker, so §10.6's reconciler, which hints pending to a repo's writers
-//     when an entry shrinks or grows its key holders, runs here on a host of its own over the world's clusters and
-//     Redis, composed as taskworker composes it (taskworker/gkm_reconciler.go): a gate cache of its own over the
-//     world's log, which every sync of the world waits on, a write budget of its own that reports beside every
-//     block's, and a hint writer that resolves sidecar ids through api's internal route on the world's gkm bearer,
-//     as the world's gkm block's does; no sweep runs, since no task queue is given
+//   - taskworker's part: §10.6's reconciler, which every world runs (world_gkm_reconciler_test.go), here at the pace
+//     the case's settings give it (WorldSettings.GkmReconciler)
 //   - the statements: each is filed through api's POST /network/config/delta as sidecart3's FileStatement files it,
 //     its header at the filer's verified pin, then synced on the world's gates and on every device the case still
 //     runs, never on a revoked or closed one, whose follower may follow nothing more (T3Network.Sync waits on every
@@ -57,16 +53,10 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/evsservice"
-	"github.com/urnetwork/sidecar/gkmservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
-	"github.com/urnetwork/sidecar/pushservice"
-	"github.com/urnetwork/sidecar/sidecartest"
 
-	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
-	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/server/sidecart3"
 )
 
@@ -754,71 +744,6 @@ func gkmConcurrencyGenerations(claims []*gkmConcurrencyClaim, forms []*gkmConcur
 // Whether gkm took a re-form's form or ladder call.
 func (self *gkmConcurrencyForm) taken() bool {
 	return self.status == http.StatusOK || self.status == http.StatusCreated
-}
-
-// The taskworker stand-in: §10.6's reconciler on a host of its own (the file's header).
-type gkmConcurrencyReconciler struct {
-	reconciler *gkmservice.GkmReconciler
-	budget     *evsservice.WriteBudgetClient
-	closeGate  func()
-	cancel     context.CancelFunc
-}
-
-// The reconciler on the world's clusters and Redis, until close.
-func startGkmConcurrencyReconciler(world *World, settings *gkmservice.GkmReconcilerSettings) (*gkmConcurrencyReconciler, error) {
-	ctx, cancel := context.WithCancel(context.Background())
-	host := sidecarhost.NewServiceHost(ctx, &sidecarhost.ServiceHostOptions{
-		Blobs:         world.T3().Host().Blobs,
-		ClockCheck:    sidecartest.NewFakeClockCheck(nil),
-		ServiceTokens: world.T3().ServiceTokens(),
-	})
-	budget, err := evsservice.NewWriteBudget(ctx, host, nil, nil)
-	if err != nil {
-		cancel()
-		return nil, fmt.Errorf("the stand-in's write budget: %w", err)
-	}
-	host.Budget = budget
-	resolver, err := server.NewSidecarIdentityClientsResolver(&server.SidecarIdentityClientsResolverArgs{
-		ApiUrl:     world.apiOrigin(),
-		Bearer:     world.bearer(server.InternalGateCallerGkm),
-		HttpClient: world.apiClient(),
-	})
-	if err != nil {
-		budget.Close()
-		cancel()
-		return nil, err
-	}
-	writer, err := pushservice.NewHintWriter(host.Redis, nil, resolver, host.Metrics)
-	if err != nil {
-		budget.Close()
-		cancel()
-		return nil, err
-	}
-	host.Push = writer
-	cache, closeGate, err := world.T3().AddGate("gkm-reconciler")
-	if err != nil {
-		budget.Close()
-		cancel()
-		return nil, err
-	}
-	reconciler, err := gkmservice.NewGkmReconciler(ctx, host, settings, &gkmservice.GkmReconcilerDeps{
-		State: gkmservice.NewAclGkmReconcilerState(cache),
-	})
-	if err != nil {
-		closeGate()
-		budget.Close()
-		cancel()
-		return nil, err
-	}
-	return &gkmConcurrencyReconciler{reconciler: reconciler, budget: budget, closeGate: closeGate, cancel: cancel}, nil
-}
-
-// Ends the reconciler, its gate and its budget.
-func (self *gkmConcurrencyReconciler) close() {
-	self.reconciler.Close()
-	self.closeGate()
-	self.budget.Close()
-	self.cancel()
 }
 
 // Files one of §7.9's or §8.8's statements as device, as sidecart3's FileStatement files it (its header at device's

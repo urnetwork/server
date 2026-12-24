@@ -43,7 +43,8 @@
 //	          group forms at gkm, and a joining device takes the config repo's key by the late delivery gkm's hint by
 //	          sidecar id asks for. WorldSettings.FakeGkm runs the T3World's FakeGkm instead, its deliveries reaching each
 //	          device and the config heads in memory, for a scenario built on it (the it bridge case forms its config
-//	          group there)
+//	          group there). gkm's reconciler asks a repo's writers for a new key once a device or a member left, as the
+//	          taskworker runs it (world_gkm_reconciler_test.go)
 //
 // Every block verifies service tokens and rev/ under the T3World's svc- verifier and reads its authorization state from
 // a gate cache the world's syncs wait on (T3World.AddGate), so a statement's filer knows the block holds it before a
@@ -149,6 +150,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
 	"github.com/urnetwork/sidecar/evsservice"
+	"github.com/urnetwork/sidecar/gkmservice"
 	"github.com/urnetwork/sidecar/mxedgeservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 
@@ -253,6 +255,9 @@ type WorldSettings struct {
 	EvsTimeBound time.Duration
 	// What the loops that allot every block its writes run with (World.AllotWrites): nil takes production's.
 	WriteBudget *evsservice.BudgetLoopSettings
+	// What gkm's reconciler runs with, which every world with gkm's block runs as the taskworker does
+	// (world_gkm_reconciler_test.go): nil takes production's.
+	GkmReconciler *gkmservice.GkmReconcilerSettings
 	// Wraps the store evs's block serves from, for a case that needs its purge to delete: the private MinIO names no
 	// build that passed the settle cases, which the purge waits for (§19.6). nil leaves the world's.
 	EvsStore func(store sidecar.BlobStore) sidecar.BlobStore
@@ -501,7 +506,9 @@ type World struct {
 	// the loops that allot the blocks their writes, and the drive that wears by them (world_write_budget_test.go)
 	writeBudgetLock sync.Mutex
 	stopWriteBudget func()
-	drive           *worldDrive
+	// nil in a world without gkm
+	gkmReconciler *worldGkmReconciler
+	drive         *worldDrive
 
 	blocks []*worldBlock
 
@@ -536,7 +543,7 @@ func NewWorld(t testing.TB, settings *WorldSettings) *World {
 		t:              t,
 		settings:       settings,
 		urnetworkEdge:  server.NewId(),
-		caseDeadline:   time.Now().Add(hostsSettings.CaseTimeout),
+		caseDeadline:   hostsSettings.caseDeadline(t),
 		statusClient:   &http.Client{Transport: &http.Transport{DisableKeepAlives: true}},
 		lbTransport:    &http.Transport{DisableCompression: true},
 		reportOutcomes: newWorldReportOutcomes(),
@@ -612,6 +619,9 @@ func NewWorld(t testing.TB, settings *WorldSettings) *World {
 
 	if err := self.installInternalGate(); err != nil {
 		t.Fatalf("api's internal gate: %v", err)
+	}
+	if err := self.startGkmReconciler(); err != nil {
+		t.Fatalf("gkm's reconciler: %v", err)
 	}
 	// mxedge's LAN listener on a port of its own for the world's life, which smtpedge's router_lan names before mxedge
 	// starts; the reservation is let go here, and each run of mxedge binds the port again

@@ -1093,7 +1093,11 @@ func (self *userPlanWorld) checkSecrets(t testing.TB, tokens [][]byte, extras ..
 				(finding.Source == userPlanContextSource || strings.HasPrefix(finding.Source, userPlanRecordSource))
 			// the public half of a key a locked device seals new records to
 			spool := finding.Needle == "spool_public_key" && finding.Class == sidecartest.PrivacyClassStore && strings.Contains(finding.Source, "/ingest/spool-epoch/")
-			if !salt && !spool && !userRecordApprovalMxFleetKey(finding) {
+			// the author's copy of what their device deposited in the team record, which opens the deposited entry with its
+			// salt and body for them alone (RECORD.md 4.2 and 6.4's CopyBody), as the case read it from the person's vault
+			copied := finding.Needle == "record_entry_salt" && finding.Form == "raw" && finding.Class == sidecartest.PrivacyClassLog &&
+				finding.Source == fmt.Sprintf("%s%d", userPlanRecordSource, sidecar.RecordKindCopy)
+			if !salt && !spool && !copied && !userRecordApprovalMxFleetKey(finding) {
 				t.Errorf("a plan credential or secret is where it may not be: %s", finding)
 			}
 		}

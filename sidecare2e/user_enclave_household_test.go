@@ -3,9 +3,8 @@
 // ENC-3: a person's enclave has what their devices have, and an agent that builds there never sees it, over the world
 // of user_enclave_world_test.go with Dana's CalDAV calendar beyond the exits.
 //
-// Her calendar stands in for her mail in the three runs, which the enclave's tools hold to one rule: mail needs a
-// network with a policy document, and under one the daemon takes nobody for the management of an enclave's agents, its
-// sponsor included (sshDeviceGrant.authorized, bridgeCompiler.harnessReach). TestE2eUserEnc3MailboxKeys has the mail.
+// Her calendar stands in for her mail in the three runs, which the enclave's tools hold to one rule.
+// TestE2eUserEnc3Mailbox has a run read the mail itself, and TestE2eUserEnc3MailboxKeys has the mailbox's keys.
 package sidecare2e
 
 import (
@@ -170,7 +169,7 @@ func TestE2eUserEnc3(t *testing.T) {
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "peek"}, built),
 		)...)
 		phone.tell(t, builder, build)
-		turn = world.decided(ctx, t, phone, builder, userEncSendCard, crosses(builder), sdk.SidecarDecisionDeny)
+		turn = world.decidedByHint(ctx, t, room, phone, builder, userEncSendCard, crosses(builder), sdk.SidecarDecisionDeny)
 		installed := readUserEncShell(t, turn, "install")
 		if installed.ExitCode == nil || *installed.ExitCode != 0 || !strings.Contains(installed.Stdout, "Setting up "+userEncPackage+"\n") {
 			t.Errorf("the build answered %+v", installed)
@@ -199,7 +198,7 @@ func TestE2eUserEnc3(t *testing.T) {
 			t.Error("the private run's command did not wait")
 		}
 		world.answerCard(ctx, t, card, sdk.SidecarDecisionApprove)
-		turn = phone.awaitTurn(ctx, t, mixer)
+		turn = phone.awaitLongTurn(ctx, t, mixer, userEncAnswerTimeout)
 		if hour := readUserEncShell(t, turn, "hour"); hour.Stdout != "ten-of-the-clock\n" || turn.answer != wrote {
 			t.Errorf("the approved command answered %+v, and then %q", hour, turn.answer)
 		}
@@ -360,11 +359,107 @@ func TestE2eUserEnc3(t *testing.T) {
 	})
 }
 
-// A run in Dana's enclave reads her letter. No release starts one: TestE2eUserEnc3MailboxKeys runs all else.
+// The rule of a policy document by which each person's own devices go into that person's enclaves (DESIGN-COMPUTE §12.5).
+const userEncSshGrant = `{"src": ["autogroup:member"], "dst": ["autogroup:self"], "allow": ["ssh"], "users": ["agent"]}`
+
+// A run in Dana's enclave reads her letter, and gets no shell after it. Another builds there, and may not read the letter.
+// Mail comes with a policy document, so her phone reaches the enclave's agents only once a rule of it says so.
 func TestE2eUserEnc3Mailbox(t *testing.T) {
-	t.Skip("not run: a network with mail has a policy document, and under one no device, the sponsor's own included, may manage an enclave's " +
-		"agents (sshDeviceGrant.authorized takes a requested grant alone, which QD-2083 gives to other members only), so no run in the enclave " +
-		"can be started to read a letter. TestE2eUserEnc3MailboxKeys runs all else")
+	settings := newUserEncSettings("dana-enc3-mailbox")
+	closing := newCaseClose(t, "ENC-3", nil)
+	settings.ConfigureWorld = closing.join
+	settings.Mail = true
+	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
+	// The enclave polls the approval log less often than the case is long, so each of her answers comes by the log's own
+	// hint, while its call still waits.
+	settings.Guest = func(guest *sidecar.SidecarSettings) { guest.Mcp.ApprovalPollInterval = time.Hour }
+	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
+		const name, body = "mailroom", "The borage canary: come for the fitting on that day at ten."
+		world.public.expectImportWindows(closing)
+		world.saveMailPolicy(ctx, t)
+		letter := world.mail.deliver(ctx, t, &userToolLetter{From: "bo@tailor.example", Subject: "The fitting", Body: body})
+		world.registerAgents(ctx, t)
+		room, _ := world.create(ctx, t, name, false, "--egress=auto")
+		world.expectRoomEnds(closing, room)
+		world.openEdge(ctx, t, room)
+		world.measure(ctx, t, room)
+
+		// Her policy has no rule for it, so her phone is told which one is missing, until she saves it.
+		phone := world.phoneBy(ctx, t, room, name)
+		const missing = "no ssh rule of the network's policy names it for this device and this user"
+		if err := phone.view.Manage(phone.harness); err == nil || !strings.Contains(err.Error(), missing) {
+			t.Fatalf("manage %s under a policy without its rule: %v, link states %v, relayed %s", phone.harness, err, phone.shown(), phone.relay.told())
+		}
+		version := world.saveMailPolicy(ctx, t, userEncSshGrant)
+		if _, err := room.room.guest.Sidecar().ConfigFollower().Client().WaitFor(ctx, version); err != nil {
+			t.Fatalf("follow the network's policy at the enclave: %v", err)
+		}
+		if err := phone.view.Manage(phone.harness); err != nil {
+			t.Fatalf("manage %s by its rule: %v, link states %v, relayed %s", phone.harness, err, phone.shown(), phone.relay.told())
+		}
+		think := func(turns ...*computetest.ScriptedTurn) {
+			t.Helper()
+			if err := phone.model.Script(turns...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// what a run holds of hers, and the card of its crossing, which names the run
+		private := func(agentId string) bool {
+			t.Helper()
+			marks, err := phone.run(t, agentId).Marks()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return marks&sidecar.HarnessMarkPrivate != 0
+		}
+		crosses := func(agentId string) string {
+			t.Helper()
+			return fmt.Sprintf("Cross with run %x ", phone.run(t, agentId).Id().Bytes())
+		}
+		ran := func(command string) bool {
+			return slices.ContainsFunc(room.system.started(), func(run *userParRun) bool { return strings.Contains(run.command, command) })
+		}
+		read := map[string]any{"id": letter}
+
+		const ask, told = "When does Bo expect me?", "Bo expects you at ten."
+		secretary := phone.launch(ctx, t, "secretary")
+		think(userToolPlanned(t,
+			parDeskCalls(&computetest.ScriptedMatch{UserText: ask}, parDeskCall(t, "letter", sidecar.HarnessToolMailRead, read)),
+			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "letter"}, parDeskCall(t, "shell", "bash", map[string]any{"command": "echo peek-at-the-shell"})),
+			parDeskText(&computetest.ScriptedMatch{ToolCallId: "shell"}, told),
+		)...)
+		phone.tell(t, secretary, ask)
+		turn := world.decidedByHint(ctx, t, room, phone, secretary, userEncSendCard, crosses(secretary), sdk.SidecarDecisionDeny)
+		shown := turn.call(t, "letter")
+		if shown.failed || !strings.Contains(shown.text, "borage canary") || !private(secretary) || !phone.run(t, secretary).Tainted() {
+			t.Fatalf("the enclave's agent read %s, private %t, tainted by %v", shown.text, private(secretary), phone.run(t, secretary).TaintReasons())
+		}
+		if shell := turn.call(t, "shell"); !shell.failed || turn.answer != told || ran("peek-at-the-shell") {
+			t.Errorf("the run that read Dana's letter used the shell: %s, and then said %q", shell.text, turn.answer)
+		}
+
+		const build, built = "Build it, and see what Bo wrote.", "It is built. I may not read your mail."
+		builder := phone.launch(ctx, t, "builder")
+		think(userToolPlanned(t,
+			parDeskCalls(&computetest.ScriptedMatch{UserText: build}, parDeskCall(t, "make", "bash", map[string]any{"command": "echo built-here"})),
+			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "make"}, parDeskCall(t, "peek", sidecar.HarnessToolMailRead, read)),
+			parDeskText(&computetest.ScriptedMatch{ToolCallId: "peek"}, built),
+		)...)
+		phone.tell(t, builder, build)
+		turn = world.decidedByHint(ctx, t, room, phone, builder, userEncSendCard, crosses(builder), sdk.SidecarDecisionDeny)
+		if made := readUserEncShell(t, turn, "make"); made.Stdout != "built-here\n" {
+			t.Errorf("the build answered %+v", made)
+		}
+		if peek := turn.call(t, "peek"); !peek.failed || strings.Contains(peek.text, "borage") || turn.answer != built || private(builder) {
+			t.Errorf("the run that built read Dana's letter: %s, and then said %q, private %t", peek.text, turn.answer, private(builder))
+		}
+		if found := room.holding(t, "borage canary", world.mail.mailbox.Address); len(found) != 0 {
+			t.Errorf("Dana's letter stands in the container's %q", found)
+		}
+		phone.check(t)
+		userEncShowed(closing, "phone", "the letter the enclave's agent read", shown.text, map[string]string{"letter": "borage canary"})
+		world.finishClose(ctx, t, closing, room)
+	})
 }
 
 // Dana's enclave holds her mailbox as her other devices do, and at its stop the mailbox moves to keys it never holds.
@@ -498,9 +593,11 @@ func (self *userEncWorld) requireSignsNothing(ctx context.Context, t testing.TB,
 			t.Fatal(err)
 		}
 		status, answer, err := api.Call(ctx, http.MethodPost, "/network/config/delta", "Bearer "+api.ClientToken(identity.ClientId), &controller.NetworkConfigDeltaArgs{Signed: statement})
-		if err != nil || status < http.StatusBadRequest || http.StatusInternalServerError <= status {
+		// the log's own judgement of the signer, and not of how the request is made
+		if err != nil || status != http.StatusForbidden || !strings.Contains(string(answer), "config_refused") {
 			t.Errorf("the network answered the enclave's %s with %d %s, %v", signedType, status, answer, err)
 		}
+		t.Logf("the network refuses the enclave's %s: %s", signedType, answer)
 	}
 	policy := []byte(worldAclPolicy(defaultWorldSmokeSettings().Mail.AclGrants...))
 	if plan, err := guest.PlanAclPolicy(ctx, policy); err == nil {

@@ -8,7 +8,7 @@
 // The world is the dns and certificates case's stack (newDnsCertsStack): every block of the World on its real stores
 // and real keys, plus §13.8's certs worker as a block of its own, api's certs routes and an in-process Pebble. Beside
 // it run the other scenarios' harnesses, reused rather than copied: the gkm recorder at gkm's origin and §10.6's
-// reconciler (gkm_concurrency_harness_test.go), the write budget sampler and the stand-in for evs.nightly
+// reconciler (world_gkm_reconciler_test.go), the write budget sampler and the stand-in for evs.nightly
 // (evs_concurrency_harness_test.go), the recorder of sockets' registration calls (blogger_sockets_test.go).
 //
 // The networks (setup):
@@ -659,7 +659,6 @@ type churnLoadCase struct {
 	world    *World
 
 	origin      *gkmConcurrencyOrigin
-	reconciler  *gkmConcurrencyReconciler
 	sampler     *evsConcurrencyBudgetSampler
 	worker      *evsConcurrencyWorker
 	socketCalls *bloggerSocketCalls
@@ -730,7 +729,9 @@ func runChurnLoad(t testing.TB, settings *churnLoadSettings) {
 	dnsSettings.CaseTimeout = settings.CaseTimeout
 	dnsSettings.CertDeviceCount = settings.CertDeviceCount
 	settings.Dns = &dnsSettings
-	stack := newDnsCertsStack(t, settings.Dns)
+	worldSettings := DefaultWorldSettings()
+	worldSettings.GkmReconciler = settings.Gkm
+	stack := newDnsCertsStackForWorld(t, settings.Dns, worldSettings)
 	world := stack.World
 	defer world.Close()
 	churnLoadSetKeyResyncInterval(world, settings.KeyResyncInterval)
@@ -750,11 +751,6 @@ func runChurnLoad(t testing.TB, settings *churnLoadSettings) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reconciler, err := startGkmConcurrencyReconciler(world, settings.Gkm)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reconciler.close()
 	sampler := startEvsConcurrencyBudgetSampler(world, settings.BudgetSampleInterval)
 	defer sampler.stop()
 	worker, err := newEvsConcurrencyWorker(world)
@@ -772,7 +768,6 @@ func runChurnLoad(t testing.TB, settings *churnLoadSettings) {
 		stack:            stack,
 		world:            world,
 		origin:           origin,
-		reconciler:       reconciler,
 		sampler:          sampler,
 		worker:           worker,
 		socketCalls:      socketCalls,

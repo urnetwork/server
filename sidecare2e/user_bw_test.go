@@ -318,7 +318,7 @@ func TestE2eUserBw1(t *testing.T) {
 		}
 
 		// 3. She leaves at card 9. Nothing has left her devices, and nobody's mail is refused. The laptop may still be at
-		// a first handshake with the phone that is gone, which it gives up in a minute, or as the case ends.
+		// a first handshake with the phone that is gone, which it gives up in a minute.
 		clients := map[*bwApp]string{}
 		for _, device := range []*bwApp{phone, laptop} {
 			clients[device] = regexp.QuoteMeta(device.app.Core().Identity().ClientId.String())

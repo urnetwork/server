@@ -90,7 +90,6 @@ func TestE2eUserStart3(t *testing.T) {
 		t.Skip("requires stock git")
 	}
 	closing := newCaseClose(t, "START-3", nil)
-	expectUserStartCutSessions(t, closing, "a job that ends closes its device, and a session a device was still opening with it logs so")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(run.Variant)

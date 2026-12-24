@@ -32,6 +32,7 @@ const (
 	userFindPlanPath   = "notes/plan.md"
 	userFindLaunchPath = "notes/launch.md"
 	userFindOldPath    = "notes/last-year.md"
+	userFindSparePath  = "notes/spare.md"
 	userFindTodayPath  = "notes/today.md"
 	userFindLogPath    = "logs/build.log"
 	userFindSheetPath  = "notes/sheet.txt"
@@ -507,12 +508,23 @@ func (self *userFind4Journey) erase(ctx context.Context, t testing.TB) {
 	t.Helper()
 	docs := self.docs
 	repo := self.phone.core.EvsClient().Repo(docs.id)
-	// each file is gone since the plan was renamed, and its kept versions go now as the app erases them
-	for _, path := range []string{userFindPlanPath, userFindOldPath} {
+	// a file that still stands, whose words are in the laptop's part of the index and which the phone erases
+	docs.write(ctx, t, userFindSparePath, "A spare "+userFindRollout+" is closed.\n")
+	if err := waitUserFind(ctx, t, func() error {
+		if indexed := self.indexedPaths(ctx, t); !slices.Contains(indexed, userFindSparePath) {
+			return fmt.Errorf("the repo's index holds only %q", indexed)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// the others are gone since the plan was renamed, and their kept versions go now as the app erases them
+	erasedPaths := []string{userFindPlanPath, userFindOldPath, userFindSparePath}
+	for _, path := range erasedPaths {
 		var preview *sidecar.EvsFileErasePreview
 		var err error
 		self.withDryRuns(ctx, t, func() { preview, err = repo.PreviewFileErase(ctx, &sidecar.EvsFileErasePreviewArgs{Path: path}) })
-		if err != nil || !preview.Removed || preview.Route != sidecar.EvsFileEraseHistory || preview.VersionCount == 0 {
+		if err != nil || preview.Removed == (path == userFindSparePath) || preview.Route != sidecar.EvsFileEraseHistory || preview.VersionCount == 0 {
 			t.Fatalf("preview the erasure of %s: %+v, %v\n%s", path, preview, err, self.Laptop.recentLogs())
 		}
 		var erased *sidecar.EvsFileErased
@@ -524,7 +536,20 @@ func (self *userFind4Journey) erase(ctx context.Context, t testing.TB) {
 			t.Fatalf("erase %s: %+v, %v", path, erased, err)
 		}
 	}
-	docs.erased = true
+	delete(docs.files, userFindSparePath)
+	delete(docs.versions, userFindSparePath)
+	docs.written[userFindSparePath] = append(docs.written[userFindSparePath], &caseFileWrite{deviceName: self.phone.device})
+	// the index itself, in no file of which a row or a posting of the erased versions stays, masked or not
+	if err := waitUserFind(ctx, t, func() error {
+		for _, path := range self.indexedPaths(ctx, t) {
+			if slices.Contains(erasedPaths, path) {
+				return fmt.Errorf("the repo's index still holds %s", path)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for _, agent := range []*userFindAgent{self.phone, self.desk} {
 		if err := waitUserFind(ctx, t, func() error {
 			_, err := agent.core.EvsClient().Repo(docs.id).ReadVersion(ctx, &sidecar.EvsReadArgs{Path: userFindPlanPath, Version: self.rolloutVersion}, io.Discard)
@@ -543,6 +568,16 @@ func (self *userFind4Journey) erase(ctx context.Context, t testing.TB) {
 			t.Fatalf("the %s's search of its whole index still finds %q", agent.name, found.paths)
 		}
 	}
+}
+
+// The file paths the docs repo's index holds a row of, in every slot and shard at its head.
+func (self *userFind4Journey) indexedPaths(ctx context.Context, t testing.TB) []string {
+	t.Helper()
+	paths, err := sidecar.ReadSearchTestEvsIndexPaths(ctx, self.desk.core.EvsClient().Repo(self.docs.id))
+	if err != nil {
+		t.Fatalf("read the repo's index: %v", err)
+	}
+	return paths
 }
 
 // Runs act while the store answers the dry runs it files for the docs repo: taskworker's job for the hosted store, and

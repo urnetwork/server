@@ -18,7 +18,6 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
-	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -340,10 +339,6 @@ func (self *bw6Team) indexerIds() []sidecar.Id {
 // The Team's admin retires one of its indexers, and the others keep taking its mail.
 func (self *bw6Team) retire(ctx context.Context, t testing.TB, indexer *bw6Indexer) {
 	t.Helper()
-	if err := self.closing.Surprises().Expect("a service still tries to tell a device that has gone as the services stop",
-		sidecartest.CaseSurpriseError, `\[tls\][0-9a-f-]{36} client c=false [0-9a-f-]{36} completeHandshake failed: context canceled$`, 0, 4); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := self.team.RevokeDevice(ctx, self.Owner, indexer.T3Device, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED); err != nil {
 		t.Fatalf("retire %s: %v", indexer.Name, err)
 	}

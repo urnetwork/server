@@ -534,7 +534,7 @@ func (self *userWeb5Journey) getsAcrossCuts(ctx context.Context, t testing.TB, l
 var userWeb5DaemonErrors = regexp.MustCompile(`(?m)^(?:E |panic: |fatal error: ).*$`)
 
 // Accounts for what the laptop may still have to send Cleo's machine when it is out of reach: no contract is signed for
-// it within connect's 30 s, and the session it began for it ends unanswered after a minute, or with the case. Whether it
+// it within connect's 30 s, and the session it began for it ends unanswered after a minute. Whether it
 // had something to send is a race with the cut, so each may be missing. Its log says nothing of the kind before the
 // first outage.
 func (self *userWeb5Journey) expectUnreached(t testing.TB, outageCount int) {

@@ -736,6 +736,12 @@ func awaitBurnerSendResult(ctx context.Context, t testing.TB, world *World, devi
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, settings.Timeout)
 	defer cancel()
+	mailLines := func() string {
+		lines := slices.DeleteFunc(world.SidecarLogLines(device.Name), func(line string) bool {
+			return !strings.Contains(line, "[smtp]") && !strings.Contains(line, "[mail]")
+		})
+		return strings.Join(lines[max(0, len(lines)-80):], "\n")
+	}
 	read := "none"
 	for {
 		result, err := client.SendResult(ctx, sendId)
@@ -752,17 +758,13 @@ func awaitBurnerSendResult(ctx context.Context, t testing.TB, world *World, devi
 				return
 			}
 			if outcome.Outcome != sidecar.SmtpOutcomeQueued && outcome.Outcome != sidecar.SmtpOutcomeDeferred {
-				t.Fatalf("the burner reply ended before reaching the shop: %+v", outcome)
+				t.Fatalf("the burner reply ended before reaching the shop: %+v; %s's mail lines:\n%s", outcome, device.Name, mailLines())
 			}
 		}
 		select {
 		case <-ctx.Done():
-			lines := slices.DeleteFunc(world.SidecarLogLines(device.Name), func(line string) bool {
-				return !strings.Contains(line, "[smtp]") && !strings.Contains(line, "[mail]")
-			})
-			lines = lines[max(0, len(lines)-80):]
 			t.Fatalf("the reply did not reach the shop's MX: the last status read %s, the last answer %v (%v); %s's mail lines:\n%s",
-				read, err, ctx.Err(), device.Name, strings.Join(lines, "\n"))
+				read, err, ctx.Err(), device.Name, mailLines())
 		case <-time.After(settings.RetryInterval):
 		}
 	}

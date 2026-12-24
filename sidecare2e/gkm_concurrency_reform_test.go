@@ -130,20 +130,15 @@ func startGkmConcurrencySideCase(t testing.TB, settings *gkmConcurrencySettings,
 	limits.LimitKeyValues["config_bases_per_min"] = settings.ConfigBasesPerMinute
 	t3Settings.SidecarLimits = &limits
 	worldSettings.T3 = t3Settings
+	worldSettings.GkmReconciler = gkmservice.DefaultGkmReconcilerSettings()
+	worldSettings.GkmReconciler.PendingHintInterval = settings.ReconcilerHintInterval
+	worldSettings.GkmReconciler.DroppedLeafHintInterval = settings.ReconcilerHintInterval
 	world := NewWorld(t, worldSettings)
 	origin, err := installGkmConcurrencyOrigin(world)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reconcilerSettings := gkmservice.DefaultGkmReconcilerSettings()
-	reconcilerSettings.PendingHintInterval = settings.ReconcilerHintInterval
-	reconcilerSettings.DroppedLeafHintInterval = settings.ReconcilerHintInterval
-	reconciler, err := startGkmConcurrencyReconciler(world, reconcilerSettings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(reconciler.close)
-	self := &gkmConcurrencyCase{t: t, settings: settings, world: world, origin: origin, reconciler: reconciler, refusalAccounts: map[string]int{}, retryCounts: map[string]int{}}
+	self := &gkmConcurrencyCase{t: t, settings: settings, world: world, origin: origin, refusalAccounts: map[string]int{}, retryCounts: map[string]int{}}
 	origin.setDescribe(self.describeCaller)
 	t.Cleanup(func() {
 		for _, device := range self.deviceList() {

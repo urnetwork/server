@@ -15,6 +15,14 @@ package monitor
 //   - compute-search-screen-stale: the screen's lists unfetched for 24 hours;
 //   - compute-search-base-disagree: Base's two sources disagreeing;
 //   - compute-search-row-retained: compute_search_purge's alarm, a web search row past 72 hours;
+//   - compute-search-admissions-persistent: the admissions' Redis keeps what it holds, and every search is refused;
+//   - compute-search-sanctions-unrecorded: a sanctions record not written, or with no network to keep it with;
+//   - compute-search-report-conflict: the ledger and the signer disagree on a search, so a charge may have no settlement;
+//   - compute-search-signer-store, compute-search-signer-policy: the signer's store did not take a stop, or the
+//     policy names another payer or key;
+//   - compute-search-float-refill, compute-search-not-returned, compute-search-report-pull,
+//     compute-search-outcomes-lost: warnings, not pages: each mends itself or is asked again, and its lasting form pages
+//     under another class;
 //   - compute-search-unattributed: a day's unattributed search value above $10 or 1% of its settled value, or a
 //     search day that does not balance;
 //   - compute-search-unsettled-high: the signer's value not yet final past 80% of max_unsettled.
@@ -29,6 +37,15 @@ import (
 func NewComputeSearchSignal() Signal {
 	return newComputeFamilySignal(computeSearchFamily())
 }
+
+// Keep the operator page and monitor finding on the same procedure (QD-1636 through QD-1638).
+const (
+	computeSearchAdmissionsPersistentAction = "That instance may link a network to a search and must keep nothing. Turn off its save and appendonly settings, delete the files it wrote and restart the brokers, each of which refuses every search until it starts again."
+	computeSearchSanctionsUnrecordedAction  = "Keep the broker's and searchsigner's logs of that hour and tell counsel, as for compute-search-sanctions-record. A record that was not written suspends nobody: repair Postgres, and suspend the network's searches once the logs name it."
+	computeSearchReportConflictAction       = "A network may have been charged for a search that never settled. Compare the day's kind-6 charges with the signer's day totals and refund what has no settlement. Read both logs for the step that differed."
+	computeSearchSignerStoreAction          = "A stop held in memory alone ends with the process, so do not restart searchsigner before its store answers. Repair its database, then check that the standing stop is written."
+	computeSearchSignerPolicyAction         = "searchsigner signs nothing under it, so every web search is refused. Compare the newest policy's search line with the signer's payer and public key, and publish a policy that names them, or restore the key it names."
+)
 
 // The search family.
 func computeSearchFamily() *computeFamily {
@@ -112,6 +129,42 @@ func computeSearchFamily() *computeFamily {
 			computeAlarmRule("compute-search-row-retained", []string{"search_row_retained"},
 				"a web search row is past 72 hours",
 				"compute_search_purge's last run: no per-search row may outlive 72 hours",
+			),
+			computeAlarmRule("compute-search-admissions-persistent", []string{"search_admissions_persistent"},
+				"the search admissions' Redis keeps snapshots or an append-only file, so every web search is refused",
+				computeSearchAdmissionsPersistentAction,
+			),
+			computeAlarmRule("compute-search-sanctions-unrecorded", []string{"search_sanctions_record_write", "search_out_of_band_unknown"},
+				"a sanctions record was not written, or no ticket names the network it belongs to",
+				computeSearchSanctionsUnrecordedAction,
+			),
+			computeAlarmRule("compute-search-report-conflict", []string{"search_report_conflict", "search_signer_report"},
+				"the broker's ledger and the search signer disagree on what became of a search",
+				computeSearchReportConflictAction,
+			),
+			computeAlarmRule("compute-search-signer-store", []string{"search_signer_store"},
+				"searchsigner's own database did not take a stop, which holds in memory alone",
+				computeSearchSignerStoreAction,
+			),
+			computeAlarmRule("compute-search-signer-policy", []string{"search_signer_policy"},
+				"the policy's search line does not read, or names another payer or key than searchsigner holds",
+				computeSearchSignerPolicyAction,
+			),
+			computeAlarmWarnRule("compute-search-float-refill", []string{"search_float_refill"},
+				"the funder refused or failed a refill of the payer's float",
+				"this window is not asked again: read the funder's answer in searchsigner's log and refill by hand where the next window would come too late; compute-search-float-low pages under one day of searches",
+			),
+			computeAlarmWarnRule("compute-search-not-returned", []string{"search_claim_drop", "search_release", "search_rate_refund", "search_signer_ticket"},
+				"a refused or answered web search's claim, hold, place in the rate or signer's ticket was not given back at once",
+				"each ends by itself: a claim and the signer's ticket at its ttl, a hold through compute_search_tickets an hour past its window, a rate with its day; check the broker's Redis and Postgres, and searchsigner's Redis, where it goes on",
+			),
+			computeAlarmWarnRule("compute-search-report-pull", []string{"search_report_pull"},
+				"the broker could not pull or answer the search signer's reports",
+				"asked again every 10 seconds: check the signer's mTLS link, the broker's Redis and Postgres; charges wait meanwhile, and a hold left open pages as compute-op-stale",
+			),
+			computeAlarmWarnRule("compute-search-outcomes-lost", []string{"search_outcomes", "search_outcomes_lost", "search_outcomes_dropped"},
+				"web search outcome counts are missing from the failure rate",
+				"counts alone, nothing charged: check the broker's Redis and compute_search_outcomes; a dropped count is a modified client's, larger than its searches",
 			),
 			{
 				class: "compute-search-unattributed",

@@ -976,6 +976,10 @@ type TestEnv struct {
 	Warmup            bool
 	RerunCount        int
 	RerunTimeout      time.Duration
+	// How long before the test's deadline, its binary's -timeout, the context of each attempt's t ends, so that a wait
+	// on it fails with what it waited for where the binary's own end prints goroutines alone. 0 leaves t's context as
+	// it is, and so does a deadline nearer than twice this at the start.
+	LastWordsTimeout time.Duration
 
 	// Force an external sweep between lease release and this fixture's drop.
 	beforePgDbDropForTest func(context.Context, string)
@@ -1396,6 +1400,11 @@ func (self *TestEnv) runWithSetup(
 		// Each attempt runs against a retryTB wrapper, so a failed assertion is
 		// recorded locally instead of failing the real *testing.T (see retryTB).
 		tb := &retryTB{TB: t, onlyAttempt: failFast}
+		if deadline, ok := t.Deadline(); ok && 0 < self.LastWordsTimeout && 2*self.LastWordsTimeout < time.Until(deadline) {
+			ctx, cancel := context.WithDeadline(t.Context(), deadline.Add(-self.LastWordsTimeout))
+			t.Cleanup(cancel)
+			tb.ctx = ctx
+		}
 		var panicValue any
 		var panicStack []byte
 		attemptReturned := false
@@ -1519,7 +1528,9 @@ func (self *TestEnv) runWithSetup(
 type retryTB struct {
 	testing.TB
 	// No rerun follows this attempt whatever it returns (fail-fast).
-	onlyAttempt     bool
+	onlyAttempt bool
+	// ends LastWordsTimeout before the test's deadline; nil for the wrapped test's own
+	ctx             context.Context
 	stateLock       sync.Mutex
 	failed          bool
 	skipped         bool
@@ -1575,6 +1586,14 @@ func (self *retryTB) Deadline() (time.Time, bool) {
 		return test.Deadline()
 	}
 	return time.Time{}, false
+}
+
+// The wrapped test's context, ended TestEnv's LastWordsTimeout before the test's deadline.
+func (self *retryTB) Context() context.Context {
+	if self.ctx != nil {
+		return self.ctx
+	}
+	return self.TB.Context()
 }
 
 func (self *retryTB) completeAttempt() {

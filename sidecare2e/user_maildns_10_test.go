@@ -186,17 +186,17 @@ func TestE2eUserMaildns10LaptopOff(t *testing.T) {
 		defer fix.world.T3().Api().SetApiHook(nil)
 
 		fix.requireSigned(t, fix.judge(ctx, t, story.receiver, dana.send(ctx, t, "Back from the mountains"), "the first message after the restore"), story.lost[0])
+		// it posted its host key with its selectors, before that message
+		again, _ := maildnsFixRow(ctx, t, danaId, tlsaOwner, dns.TypeTLSA)
+		if keys := model.ListMailHostKeys(ctx, danaId); !slices.Equal(again, tlsa) || len(keys) != 1 || !slices.Equal(keys[0].SpkiSha256, hostKeys[0].SpkiSha256) {
+			t.Errorf("the laptop sent with %d host keys and %v in the zone, not its host key again", len(keys), again)
+		}
 		fix.requireSigned(t, fix.judge(ctx, t, story.receiver, dana.reply(ctx, t, story.burner, "The green vase, again"), "the first reply after the restore"), story.lost[1])
 		fix.requireAggregates(t, story.receiver, 0)
 		calls.requireOrder(t, before, story.lost)
 		if maildnsFixRead[int](ctx, t, `SELECT count(*) FROM sidecar_identity_binding WHERE client_id = $1`, clientId) != 1 {
 			t.Error("the laptop did not bind its client again")
 		}
-		userRecoveryWait(ctx, t, "the laptop's host key in the zone again", func() (bool, error) {
-			again, _ := maildnsFixRow(ctx, t, danaId, tlsaOwner, dns.TypeTLSA)
-			keys := model.ListMailHostKeys(ctx, danaId)
-			return slices.Equal(again, tlsa) && len(keys) == 1 && slices.Equal(keys[0].SpkiSha256, hostKeys[0].SpkiSha256), nil
-		})
 		story.requireRetiredAgain(ctx, t)
 		if run.Chaos {
 			if err := fix.world.Restart(WorldBlockDnsedge); err != nil {

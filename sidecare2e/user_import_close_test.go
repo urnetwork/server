@@ -30,19 +30,6 @@ func (self *userPublicNet) expectImportWindows(closing *caseClose) {
 func (self *userPublicNet) expectImportWindowsOf(closing *caseClose, windowCount int) {
 	self.t.Helper()
 	self.expectWindowEnds(closing, windowCount)
-	ids := func() []string {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		ids := []string{}
-		for _, exit := range self.exits {
-			ids = append(ids, exit.clientId.String())
-		}
-		return ids
-	}()
-	if err := closing.Surprises().Expect("the world ends while an exit waits its minute for a device that ended the session", sidecartest.CaseSurpriseError,
-		`\] \[tls\](`+strings.Join(ids, "|")+`) server c=false `+caseRedisId+` completeHandshake failed: context canceled$`, 0, windowCount*len(ids)); err != nil {
-		self.t.Fatal(err)
-	}
 }
 
 // Keeps what Dana's terminal showed as what, which must say each of parts.

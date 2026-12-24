@@ -17,6 +17,7 @@
 TestE2eAgentSignsUpWithTwoSignatures	host-table	store5
 TestE2eUserStore3	host-table	store5
 TestE2eUserStore3Drops	host-table	store5
+TestE2eUserStore3LfsPrune	host-table	store5
 TestE2eUserStore3Page	host-table	store5
 TestE2eUserStore5	host-table	store5
 TestE2eUserUpd1	release-ur	store5
@@ -84,6 +85,7 @@ TestE2eUserStart3	host-table	store5
 TestE2eUserStart4	host-table	store5
 TestE2eUserStart4ClosesWhatThePhoneHadOpen	host-table	store5
 TestE2eUserStart4EndsWhatTheDesktopServed	host-table	store5
+TestE2eUserTeam6Terminals	host-table	store5
 TestE2eUserStore1	host-table	store5
 TestE2eUserStore1Native	host-table	store5
 TestE2eUserStore1OtherHead	host-table	store5

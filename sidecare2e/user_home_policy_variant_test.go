@@ -351,12 +351,19 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 		}
 		guest.app = nil
 		nothing := save(&userHome10Grants{}, sam, tablet)
+		// the tablet signs one more statement before it is lost: the guest's phone reads it after a restart, when it holds
+		// the tablet's row and only the hash of its key, and the tablet is gone
+		userVariantResult(ctx, t, "create a repo on the tablet", func(callback sdk.SidecarResultCallback) {
+			tablet.app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("the tablet's repo name"), false, callback)
+		})
 
 		// a lost tablet: Sam removes it from his phone, and api refuses its client at once
 		api := world.World.T3().Api()
 		bearer := "Bearer " + api.ClientToken(tablet.app.Core().Identity().ClientId)
 		requireUserLife4Identity(ctx, t, api, tabletId, bearer, true)
 		tabletEvs := tablet.app.Core().CurrentStore().Evs()
+		// the NAS was answering the tablet's reads, for which no contract is signed any more
+		expectLife4UnansweredSessions(t, closing, "Sam's removed tablet", tablet.app.Core().Identity().ClientId)
 		removeUserHomeDevice(ctx, t, sam.app, tabletId)
 		requireUserLife4Identity(ctx, t, api, tabletId, bearer, false)
 		requireUserHome10Cut(t, "the removed tablet's stream to the NAS", tabletWorkshop)
@@ -410,7 +417,7 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 				"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "key_register by phone",
 				// the guest's phone, which delegates to its VPN component (18.6), and the tablet
 				"sidecar_admit by nas", "delegation by guest phone", "sidecar_admit by nas",
-				"bridge_address by laptop", "bridge_map by laptop", "repo_create by phone", "sidecar_revoke by phone",
+				"bridge_address by laptop", "bridge_map by laptop", "repo_create by phone", "repo_create by tablet", "sidecar_revoke by phone",
 			},
 		})
 		closing.finish(ctx, t)

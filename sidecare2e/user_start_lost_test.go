@@ -414,7 +414,6 @@ func newUserStart4World(t testing.TB, closing *caseClose, variant string, compon
 	settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
 	}, closing.join)
-	expectUserStartCutSessions(t, closing, "removing the phone ends its sessions, and one that was still opening logs so")
 	if slices.Contains(components, sdk.SidecarComponentMail) {
 		return &userStart4World{userVariantWorld: newUserVariantMailWorld(t, settings), closing: closing}
 	}
