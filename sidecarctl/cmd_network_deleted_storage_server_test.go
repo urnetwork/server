@@ -86,6 +86,18 @@ func TestNetworkDeletedStorageCountsFirstAndQueuesOnlyTheCount(t *testing.T) {
 		logOf(underWayId)
 		record(underWayId, longAgo)
 		record(missingId, longAgo)
+		// an account that exists, its plan and its grace over, whose log does not read
+		stillId := server.NewId()
+		model.Testing_CreateNetwork(ctx, stillId, "still"+stillId.String()[:8], server.NewId())
+		now := server.NowUtc()
+		model.AddTransferBalance(ctx, &model.TransferBalance{
+			NetworkId: stillId, StartTime: now.Add(-time.Hour).AddDate(0, -1, 0), EndTime: now.Add(-time.Hour),
+			StartBalanceByteCount: 1 << 30, BalanceByteCount: 1 << 30, NetRevenue: model.UsdToNanoCents(5), Pro: true,
+		})
+		model.Testing_SetNetworkDowngradeGraceDue(ctx, stillId, model.NetworkDowngradeGraceKindLapse, clock.Now().Add(-time.Hour), 1, clock.Now().Add(-25*time.Hour))
+		if _, err := first.PutIfNoneMatch(ctx, sidecar.ConfigEntryKeyPrefix(sidecar.Id(stillId))+"00000000000000000001", []byte("no entry"), nil); err != nil {
+			tb.Fatal(err)
+		}
 		underWay := []*sidecar.TaskRequest{
 			(&model.DeletedNetworkStorageArgs{Stage: model.DeletedNetworkStorageStageLog, NetworkId: underWayId, StartMs: 1}).Request(clock.Now(), 0),
 			(&model.DeletedNetworkStorageArgs{Stage: model.DeletedNetworkStorageStageRepos, NetworkId: missingId, StartMs: 1, HeadVersion: 2, HeadChain: make([]byte, 32)}).Request(clock.Now(), 0),
@@ -122,7 +134,9 @@ func TestNetworkDeletedStorageCountsFirstAndQueuesOnlyTheCount(t *testing.T) {
 			tb.Fatalf("the count exited %d: %s", code, stderr)
 		}
 		for _, want := range []string{
-			"7 hosted logs, 1 of them of accounts that exist",
+			"8 hosted logs, 2 of them of accounts that exist",
+			"1 accounts that exist are past the grace after their plan's end: 1 of them have a log that does not read",
+			stillId.String() + "  grace ended ",
 			"1 of deleted accounts left out: their deletion is under way, 0 of them did not read",
 			"1 of deleted accounts left out: deleted in the last 72h0m0s",
 			"1 deleted accounts whose log is missing",

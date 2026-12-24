@@ -842,7 +842,7 @@ func TestDeletedNetworkStorageEndsAnOpenMergeAndLeavesWhatItCannotTell(t *testin
 				t.Fatal(err)
 			}
 			connect.AssertEqual(t, survey.Nameless, []*DeletedNetworkNamelessRepo{{NetworkId: unnamed.networkId, RepoId: unnamed.repoIds[1], State: protocol.EvsRepoState_EVS_REPO_MERGE_ARRIVING}})
-			connect.AssertEqual(t, []int{survey.UnderWayCount, survey.UnderWayUnreadCount}, map[bool][]int{true: {1, 0}, false: {0, 0}}[underWay])
+			connect.AssertEqual(t, []int{survey.UnderWayCount, len(survey.UnderWayUnread)}, map[bool][]int{true: {1, 0}, false: {0, 0}}[underWay])
 		}
 
 		short := self.account("short", protocol.EvsRepoState_EVS_REPO_ACTIVE)
@@ -885,6 +885,18 @@ func TestALogWithNoEntryIsNotALogWithNoRepo(t *testing.T) {
 		connect.AssertEqual(t, errors.Is(err, model.ErrDowngradeGraceLogUnread), true)
 		connect.AssertEqual(t, maps.EqualFunc(before, self.host.Blobs.Dump(), bytes.Equal), true)
 		connect.AssertEqual(t, len(self.host.Tasks.AllRequests()), 0)
+
+		// the job fails the same way for good, so the operator's count names the account while its request waits
+		deps := self.storageDeps()
+		deps.Pending = func(ctx context.Context) ([]*sidecar.TaskRequest, error) {
+			return []*sidecar.TaskRequest{args.Request(self.clock.Now(), 0)}, nil
+		}
+		survey, err := SurveyDeletedNetworkStorage(self.ctx, deps)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, survey.UnderWayCount, 1)
+		connect.AssertEqual(t, len(survey.UnderWayUnread), 1)
+		connect.AssertEqual(t, survey.UnderWayUnread[0].Record.NetworkId, networkId)
+		connect.AssertEqual(t, errors.Is(survey.UnderWayUnread[0].Err, model.ErrDowngradeGraceLogUnread), true)
 	})
 }
 

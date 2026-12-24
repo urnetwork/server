@@ -49,6 +49,8 @@ type testGraceWorld struct {
 	storage *StorageSuspensionDeps
 	observe bool
 	paused  bool
+	// kept from run to run, as taskworker's process keeps it; nil for none
+	unread *DowngradeGraceUnreadLogs
 	// the evs.shred runs by repo
 	shredRuns map[sidecar.Id]int
 	runErrors []error
@@ -111,6 +113,7 @@ func (self *testGraceWorld) deps() *DowngradeGraceDeleteDeps {
 	return &DowngradeGraceDeleteDeps{
 		Storage:   self.storage,
 		Paused:    func() bool { return self.paused },
+		Unread:    self.unread,
 		Blobs:     blobs,
 		Tasks:     self.host.Tasks,
 		Budget:    self.host.Budget,
@@ -722,6 +725,109 @@ func TestDowngradeGraceDeleteShredsNothingByALogOffItsHead(t *testing.T) {
 		connect.AssertEqual(t, earlier.objectsPending() == nil, true)
 		connect.AssertEqual(t, later.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDING})
 	})
+}
+
+// A due network whose log holds no entry that reads keeps all it has. The chain goes on to the other networks and looks
+// at this one after 1 h, then 2, and no longer than 24 h apart; the operator's count names it meanwhile. Once its log
+// is repaired, the next look ends its grace.
+func TestDowngradeGraceDeleteWaitsLongerForALogThatDoesNotRead(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestGraceWorld(t, ctx, true)
+		self.unread = &DowngradeGraceUnreadLogs{}
+		later := self.network("grace-later", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
+		unread := self.network("grace-unread", 2*time.Hour)
+		// its entries lost, one object that is no entry in their place, and no head row
+		prefix := sidecar.ConfigEntryKeyPrefix(sidecar.Id(unread.networkId))
+		for key := range self.host.Blobs.Dump() {
+			if _, entryKey, ok := strings.Cut(key, prefix); ok {
+				if err := self.first.Delete(ctx, prefix+entryKey); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		strayKey := prefix + "00000000000000000001"
+		if _, err := self.first.PutIfNoneMatch(ctx, strayKey, []byte("no entry"), nil); err != nil {
+			t.Fatal(err)
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_acl_head WHERE network_id = $1`, unread.networkId))
+		})
+		survey := func() (int, []*DowngradeGraceUnread) {
+			t.Helper()
+			dueCount, unreads, err := SurveyDowngradeGraceUnread(ctx, self.deps().Sequencer, self.clock.Now(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return dueCount, unreads
+		}
+		dueCount, unreads := survey()
+		connect.AssertEqual(t, dueCount, 2)
+		connect.AssertEqual(t, len(unreads), 1)
+		connect.AssertEqual(t, unreads[0].NetworkId, unread.networkId)
+		connect.AssertEqual(t, errors.Is(unreads[0].Err, model.ErrDowngradeGraceLogUnread), true)
+
+		key := downgradeGraceUnreadKey{clusterId: self.first.ClusterId(), networkId: unread.networkId, downgradeMs: unread.downgradeTime.UnixMilli()}
+		self.start()
+		self.runDue()
+		waits := []time.Duration{self.unread.looks[key].wait}
+		start := self.clock.Now()
+		for self.clock.Now().Before(start.Add(3 * 24 * time.Hour)) {
+			next := self.unread.looks[key].next
+			self.nextLook()
+			look := self.unread.looks[key]
+			if self.clock.Now().Before(next) {
+				// not its turn: neither read nor said
+				connect.AssertEqual(t, look.next, next)
+			} else {
+				waits = append(waits, look.wait)
+			}
+		}
+		connect.AssertEqual(t, waits[:7], []time.Duration{time.Hour, 2 * time.Hour, 4 * time.Hour, 8 * time.Hour, 16 * time.Hour, 24 * time.Hour, 24 * time.Hour})
+		connect.AssertEqual(t, later.grace() == nil, true)
+		connect.AssertEqual(t, unread.grace() != nil, true)
+		connect.AssertEqual(t, unread.objectsPending() == nil, true)
+		connect.AssertEqual(t, unread.logEntryCount(), 1)
+
+		if err := self.first.Delete(ctx, strayKey); err != nil {
+			t.Fatal(err)
+		}
+		for next := self.unread.looks[key].next; self.clock.Now().Before(next); {
+			self.nextLook()
+		}
+		connect.AssertEqual(t, unread.grace() == nil, true)
+		connect.AssertEqual(t, len(self.unread.looks), 0)
+		dueCount, unreads = survey()
+		connect.AssertEqual(t, dueCount, 0)
+		connect.AssertEqual(t, len(unreads), 0)
+	})
+}
+
+func TestTheUnreadLogsMemoryIsBounded(t *testing.T) {
+	settings := DefaultDowngradeGraceDeleteSettings()
+	settings.UnreadMemoryCount = 2
+	now := time.UnixMilli(1_700_000_000_000)
+	key := func(clusterId string) downgradeGraceUnreadKey { return downgradeGraceUnreadKey{clusterId: clusterId} }
+	unread := &DowngradeGraceUnreadLogs{}
+	connect.AssertEqual(t, unread.waits(key("a"), now), false)
+	connect.AssertEqual(t, unread.failed(key("a"), now, settings), time.Hour)
+	connect.AssertEqual(t, unread.waits(key("a"), now.Add(time.Hour-1)), true)
+	connect.AssertEqual(t, unread.waits(key("a"), now.Add(time.Hour)), false)
+	connect.AssertEqual(t, unread.failed(key("a"), now.Add(time.Hour), settings), 2*time.Hour)
+	connect.AssertEqual(t, unread.failed(key("b"), now, settings), time.Hour)
+	// full: the third is not remembered, so it is read at every look, until those that nobody looks at any more go
+	connect.AssertEqual(t, unread.failed(key("c"), now, settings), time.Duration(0))
+	connect.AssertEqual(t, unread.waits(key("c"), now), false)
+	connect.AssertEqual(t, unread.failed(key("c"), now.Add(26*time.Hour), settings), time.Hour)
+	connect.AssertEqual(t, len(unread.looks), 2)
+	// one that read starts again at the first wait
+	unread.read(key("a"))
+	connect.AssertEqual(t, unread.failed(key("a"), now, settings), time.Hour)
+
+	var none *DowngradeGraceUnreadLogs
+	connect.AssertEqual(t, none.waits(key("a"), now), false)
+	connect.AssertEqual(t, none.failed(key("a"), now, settings), time.Duration(0))
+	none.read(key("a"))
 }
 
 // After the grace, nothing of the network's log, repos or keys is left in the stores but its repos' tombstones and

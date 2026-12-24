@@ -17,6 +17,10 @@
 // is a repo that a gone account's log names and that itself names no account: nothing deletes it, and its account's
 // request waits in the queue for good, so this line is where somebody learns of it.
 //
+// One line is of accounts that exist: a plan ended, its grace is over, and the account's log does not read, so the
+// deletion of its content (quota.downgrade_grace_delete) stands still. taskworker looks at such an account again after
+// 1 h, then 2, 4 and so on up to 24 h, and says so each time in its log; this list names all of them at once.
+//
 // A log whose network has neither a row nor a record of a deletion is never queued: the account was deleted before
 // deletions were recorded, or its rows were lost in a restore, and the rows cannot tell which. §19.10's restore step
 // has its own path for the second.
@@ -164,7 +168,12 @@ func runNetworkDeletedStorageWithSettings(ctx context.Context, args []string, se
 // said, and never which: an order may be sealed (owner decision 184), and a hold changes nothing in what is queued.
 func printDeletedNetworkStorageSurvey(out io.Writer, survey *sidecarrestore.DeletedNetworkStorageSurvey, list bool) {
 	fmt.Fprintf(out, "%d hosted logs, %d of them of accounts that exist\n", survey.LogCount, survey.NetworkCount)
-	fmt.Fprintf(out, "%d of deleted accounts left out: their deletion is under way, %d of them did not read\n", survey.UnderWayCount, survey.UnderWayUnreadCount)
+	fmt.Fprintf(out, "%d of deleted accounts left out: their deletion is under way, %d of them did not read\n", survey.UnderWayCount, len(survey.UnderWayUnread))
+	if list {
+		for _, left := range survey.UnderWayUnread {
+			fmt.Fprintf(out, "  %s  did not read: %v\n", left.Record.NetworkId, left.Err)
+		}
+	}
 	fmt.Fprintf(out, "%d of deleted accounts left out: deleted in the last %v, count again later\n", survey.RecentCount, sidecarrestore.DefaultDeletedNetworkStorageJobSettings().SurveySettleInterval)
 	fmt.Fprintf(out, "%d deleted accounts whose log is missing: their repos are unknown and stay\n", len(survey.LogMissing))
 	if list {
@@ -209,6 +218,12 @@ func printDeletedNetworkStorageSurvey(out io.Writer, survey *sidecarrestore.Dele
 	if list {
 		for _, repo := range survey.Nameless {
 			fmt.Fprintf(out, "  %s  repo %s  %s\n", repo.NetworkId, sidecar.EvsKeyId(repo.RepoId), repo.State)
+		}
+	}
+	fmt.Fprintf(out, "%d accounts that exist are past the grace after their plan's end: %d of them have a log that does not read, so nothing of theirs is deleted until it is repaired\n", survey.GraceDueCount, len(survey.GraceUnread))
+	if list {
+		for _, unread := range survey.GraceUnread {
+			fmt.Fprintf(out, "  %s  grace ended %s  did not read: %v\n", unread.NetworkId, unread.EndTime.Format(time.RFC3339), unread.Err)
 		}
 	}
 }

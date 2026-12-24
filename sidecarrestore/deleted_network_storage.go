@@ -233,6 +233,25 @@ func RunDeletedNetworkStorageJob(ctx context.Context, deps *DeletedNetworkStorag
 	}
 }
 
+func (self *DeletedNetworkStorageDeps) sequencer() (*model.ConfigLogSequencer, error) {
+	if self.Sequencer != nil {
+		return self.Sequencer, nil
+	}
+	return model.CurrentWorkerConfigLogSequencer()
+}
+
+func surveyDowngradeGraceUnread(ctx context.Context, deps *DeletedNetworkStorageDeps) (int, []*DowngradeGraceUnread, error) {
+	if !server.SidecarMg2Linked() {
+		// a binary without MG2 has no graces to read
+		return 0, nil, nil
+	}
+	sequencer, err := deps.sequencer()
+	if err != nil {
+		return 0, nil, err
+	}
+	return SurveyDowngradeGraceUnread(ctx, sequencer, deps.clockOrReal().Now(), nil)
+}
+
 // The repos the network's log names, the log held to the head the deletion found; hasLog false where no object of it is
 // left (see the file header), model.ErrDowngradeGraceLogUnread where some are and none is an entry.
 func deletedNetworkRepoIds(ctx context.Context, deps *DeletedNetworkStorageDeps, firstCluster sidecar.BlobCluster, networkId server.Id, head *model.NetworkAclHead) (repoIds []sidecar.Id, hasLog bool, returnErr error) {
@@ -243,11 +262,9 @@ func deletedNetworkRepoIds(ctx context.Context, deps *DeletedNetworkStorageDeps,
 	if len(infos) == 0 {
 		return nil, false, nil
 	}
-	sequencer := deps.Sequencer
-	if sequencer == nil {
-		if sequencer, err = model.CurrentWorkerConfigLogSequencer(); err != nil {
-			return nil, true, err
-		}
+	sequencer, err := deps.sequencer()
+	if err != nil {
+		return nil, true, err
 	}
 	repoIds, err = model.DowngradeGraceRepoIds(ctx, sequencer, &model.DowngradeGraceDue{NetworkId: networkId, Head: head})
 	return repoIds, true, err
@@ -502,10 +519,10 @@ type DeletedNetworkStorageSurvey struct {
 	// every log there, and those whose network has its row
 	LogCount     int
 	NetworkCount int
-	// deleted accounts not counted below: a request of the job is in the queue, waiting or running; and how many of them
-	// have a log or a repo that did not read here
-	UnderWayCount       int
-	UnderWayUnreadCount int
+	// deleted accounts not counted below: a request of the job is in the queue, waiting or running; and those of them
+	// with a log or a repo that did not read here, whose job stands still while that lasts
+	UnderWayCount  int
+	UnderWayUnread []*DeletedNetworkStorageLeft
 	// deleted accounts not counted below: deleted within SurveySettleInterval, with no request in the queue
 	RecentCount int
 	// deleted accounts whose repos stage waits for a log that is missing: their repos are unknown and stay
@@ -517,6 +534,10 @@ type DeletedNetworkStorageSurvey struct {
 	Unrecorded []*DeletedNetworkStorageLeft
 	// the repos of all these accounts, those under way included, that name no network
 	Nameless []*DeletedNetworkNamelessRepo
+	// accounts that exist, whose paid storage ended and whose grace is over, so that their content is due for deletion;
+	// and those of them whose log does not read, whose deletion stands still (downgrade_grace_unread.go)
+	GraceDueCount int
+	GraceUnread   []*DowngradeGraceUnread
 }
 
 // The accounts QueueDeletedNetworkStorage queues: those whose deletion is on record and whose log and repos read. A job
@@ -565,7 +586,8 @@ func SurveyDeletedNetworkStorage(ctx context.Context, deps *DeletedNetworkStorag
 	for _, networkId := range networkIds {
 		hasLogs[networkId] = true
 	}
-	underWay := map[server.Id]bool{}
+	// by network, the head its repos stage holds the log to, nil at a later stage
+	underWay := map[server.Id]*model.NetworkAclHead{}
 	missingIds := []server.Id{}
 	for _, request := range pending {
 		args, err := model.ParseDeletedNetworkStorageArgs(request.Args)
@@ -575,8 +597,12 @@ func SurveyDeletedNetworkStorage(ctx context.Context, deps *DeletedNetworkStorag
 		if args.Stage == model.DeletedNetworkStorageStageSidecars {
 			continue
 		}
-		underWay[args.NetworkId] = true
-		if args.Stage == model.DeletedNetworkStorageStageRepos && args.Head() != nil && !hasLogs[args.NetworkId] {
+		var head *model.NetworkAclHead
+		if args.Stage == model.DeletedNetworkStorageStageRepos {
+			head = args.Head()
+		}
+		underWay[args.NetworkId] = head
+		if head != nil && !hasLogs[args.NetworkId] {
 			missingIds = append(missingIds, args.NetworkId)
 		}
 	}
@@ -594,21 +620,26 @@ func SurveyDeletedNetworkStorage(ctx context.Context, deps *DeletedNetworkStorag
 			survey.LogMissing = append(survey.LogMissing, record)
 		}
 	}
+	if survey.GraceDueCount, survey.GraceUnread, err = surveyDowngradeGraceUnread(ctx, deps); err != nil {
+		return nil, fmt.Errorf("the accounts whose grace is over: %w", err)
+	}
 	settledBefore := deps.clockOrReal().Now().Add(-settings.SurveySettleInterval)
 	for _, record := range records {
 		if record.Exists {
 			survey.NetworkCount += 1
 			continue
 		}
-		if underWay[record.NetworkId] {
+		if head, ok := underWay[record.NetworkId]; ok {
 			survey.UnderWayCount += 1
 			// a repo the job can't end keeps its request in the queue for good, and nothing else would show it
-			counted := countDeletedNetworkRepos(ctx, deps, firstCluster, holds, record.NetworkId)
+			counted := countDeletedNetworkRepos(ctx, deps, firstCluster, holds, record.NetworkId, head)
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			if counted.err != nil {
-				survey.UnderWayUnreadCount += 1
+				survey.UnderWayUnread = append(survey.UnderWayUnread, &DeletedNetworkStorageLeft{
+					Record: record, RepoCount: counted.repoCount, LeftCount: counted.leftCount, Err: counted.err,
+				})
 			}
 			survey.Nameless = append(survey.Nameless, counted.nameless...)
 			continue
@@ -617,7 +648,7 @@ func SurveyDeletedNetworkStorage(ctx context.Context, deps *DeletedNetworkStorag
 			survey.RecentCount += 1
 			continue
 		}
-		counted := countDeletedNetworkRepos(ctx, deps, firstCluster, holds, record.NetworkId)
+		counted := countDeletedNetworkRepos(ctx, deps, firstCluster, holds, record.NetworkId, nil)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -655,8 +686,9 @@ type deletedNetworkRepoCount struct {
 	err error
 }
 
-func countDeletedNetworkRepos(ctx context.Context, deps *DeletedNetworkStorageDeps, firstCluster sidecar.BlobCluster, holds *sidecar.HoldSet, networkId server.Id) *deletedNetworkRepoCount {
-	repoIds, hasLog, err := deletedNetworkRepoIds(ctx, deps, firstCluster, networkId, nil)
+// head is where the deletion found the network's log, nil where nobody knows it.
+func countDeletedNetworkRepos(ctx context.Context, deps *DeletedNetworkStorageDeps, firstCluster sidecar.BlobCluster, holds *sidecar.HoldSet, networkId server.Id, head *model.NetworkAclHead) *deletedNetworkRepoCount {
+	repoIds, hasLog, err := deletedNetworkRepoIds(ctx, deps, firstCluster, networkId, head)
 	counted := &deletedNetworkRepoCount{hasLog: hasLog, repoCount: len(repoIds), err: err}
 	if err != nil || !hasLog {
 		return counted
