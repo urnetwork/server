@@ -226,21 +226,14 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 		par15RegisterSsh(t, ctx, core)
 		world.public.awaitPolicy(ctx, core)
 		settings.Measured.reachVendors(t, core)
-		store, err := core.EnclaveSettingsStore()
-		if err != nil {
-			t.Fatal(err)
-		}
-		read, err := store.Read(ctx, room.at().EnclaveId)
-		if err != nil || read.File == nil || read.File.Incarnation(room.at().Incarnation) == nil {
-			t.Fatalf("the tablet reads the settings of Dana's enclave: %+v, %v", read, err)
-		}
-		settings.Measured.verify(ctx, t, "the tablet", core, room, read.File.Incarnation(room.at().Incarnation).Bootstrap)
 		if listed := tower.mustRun(ctx, "harness", "ls", "--enclave="+name, "--live"); !strings.Contains(listed, agentName) {
 			t.Errorf("the tablet lists Dana's enclave as\n%s\nrelayed %s", listed, tablet.relay.told())
 		}
 		managed, err := tablet.ask(ctx, t, "manage", "enclave:"+name, struct{}{})
 		if err != nil || !slices.ContainsFunc(managed.Agents, func(agent sidecar.HarnessManageAgent) bool { return agent.Name == agentName }) {
 			t.Errorf("the tablet manages Dana's enclave: %+v, %v, relayed %s", managed, err, tablet.relay.told())
+			file := world.file(ctx, t, name)
+			settings.Measured.verify(ctx, t, "the tablet", core, room, file.Incarnation(room.at().Incarnation).Bootstrap)
 		}
 		command := tower.cli.converse(ctx, []userFlAnswer{userScope4Connect()}, "ssh", name, "echo orchid-$((40+2))")
 		if command.err != nil || !strings.Contains(command.output, "orchid-42") {
