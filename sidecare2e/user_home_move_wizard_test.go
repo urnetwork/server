@@ -26,6 +26,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -354,13 +355,20 @@ func makeHome4Repo(ctx context.Context, t testing.TB, world *userVariantWorld, r
 // On a compute plan the NAS's own store goes up, driven from the phone and the laptop (moveHome4IntoPlan).
 func TestE2eUserHome4(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-4", userVariantStore, userVariantHosted)
+	closing := newCaseClose(t, "HOME-4", nil)
 	if run.Variant == userVariantHosted {
-		moveHome4IntoPlan(t, run)
+		moveHome4IntoPlan(t, run, closing)
 		return
 	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
-		world := newUserVariantBase(t, home3Settings())
+		settings := home3Settings()
+		settings.Configure = append(settings.Configure, closing.join)
+		if err := closing.Surprises().Expect("the NAS stops while it opens a session with a device",
+			sidecartest.CaseSurpriseError, `\[tls\][0-9a-f-]{36} client c=false [0-9a-f-]{36} completeHandshake failed: context canceled$`, 0, 4); err != nil {
+			t.Fatal(err)
+		}
+		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 12*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
@@ -410,7 +418,7 @@ func TestE2eUserHome4(t *testing.T) {
 			islandDrafts.repoId.String(): sidecar.SidecarMigrationSkip,
 		}
 		twins := map[string]string{islandNotes.repoId.String(): notes, islandPhotos.repoId.String(): photos, islandDrafts.repoId.String(): drafts}
-		var settings *sdk.Id
+		var settingsId *sdk.Id
 		for i := range clashed.Clashes.Len() {
 			clash := clashed.Clashes.Get(i)
 			choices, want := []string{}, []string{"keep-both", "merge", "skip"}
@@ -418,7 +426,7 @@ func TestE2eUserHome4(t *testing.T) {
 				choices = append(choices, clash.Choices.Get(j))
 			}
 			if clash.Kind == protocol.RepoKind_REPO_KIND_CONFIG.String() {
-				settings, want = clash.ClashId, []string{"merge", "skip"}
+				settingsId, want = clash.ClashId, []string{"merge", "skip"}
 				if clash.Order != 1 {
 					t.Errorf("the settings are asked in place %d", clash.Order)
 				}
@@ -430,19 +438,19 @@ func TestE2eUserHome4(t *testing.T) {
 				t.Errorf("the wizard asks %+v with %v, not %v", clash, choices, want)
 			}
 		}
-		if settings == nil || clashed.Clashes.Len() != len(answers)+1 || clashed.MovedByteCount != 0 {
+		if settingsId == nil || clashed.Clashes.Len() != len(answers)+1 || clashed.MovedByteCount != 0 {
 			walk.log(t)
-			t.Fatalf("the wizard asks %d questions, about the settings: %t", clashed.Clashes.Len(), settings != nil)
+			t.Fatalf("the wizard asks %d questions, about the settings: %t", clashed.Clashes.Len(), settingsId != nil)
 		}
 		if early := walk.act(ctx, t, "start with a clash open", func(acts *sdk.SidecarMigrations, callback sdk.SidecarResultCallback) {
 			acts.Start(walk.migrationId, into.SidecarId, callback)
 		}); early.Ok || early.Code != "STORAGE_CLASH_OPEN" {
 			t.Errorf("a move with clashes open is answered %+v", early)
 		}
-		if odd := walk.resolve(ctx, t, settings, sidecar.SidecarMigrationKeepBoth); odd.Ok {
+		if odd := walk.resolve(ctx, t, settingsId, sidecar.SidecarMigrationKeepBoth); odd.Ok {
 			t.Errorf("keeping both of the network's settings is answered %+v", odd)
 		}
-		if answer := walk.resolve(ctx, t, settings, sidecar.SidecarMigrationMerge); !answer.Ok {
+		if answer := walk.resolve(ctx, t, settingsId, sidecar.SidecarMigrationMerge); !answer.Ok {
 			t.Fatalf("merge the settings: %+v", answer)
 		}
 		if run.Chaos {
@@ -482,7 +490,7 @@ func TestE2eUserHome4(t *testing.T) {
 		review := walk.last
 		for i := range review.Clashes.Len() {
 			clash := review.Clashes.Get(i)
-			if clash.ClashId.String() != settings.String() {
+			if clash.ClashId.String() != settingsId.String() {
 				if clash.Open {
 					t.Errorf("the wizard asks again: %+v", clash)
 				}
@@ -503,7 +511,7 @@ func TestE2eUserHome4(t *testing.T) {
 				t.Errorf("before it is signed the laptop reads the phone's name: %q, %v", listed, err)
 			}
 			walk.acts(ctx, t, "sign the phone's name into the NAS's settings", func(acts *sdk.SidecarMigrations, callback sdk.SidecarResultCallback) {
-				acts.ApproveSettings(settings, ids, callback)
+				acts.ApproveSettings(settingsId, ids, callback)
 			})
 		}
 		done := walk.settles(ctx, t, "the move's end", sidecar.SidecarMigrationDone)
@@ -541,8 +549,10 @@ func TestE2eUserHome4(t *testing.T) {
 		opens(storePhotos, storePhotosFiles)
 		opens(islandPhotos, islandPhotosFiles)
 		opens(journal, journalFiles)
+		var changedPath, changed string
 		awaitPassiveVaultT3(t, ctx, "the laptop to read the names", func(ctx context.Context) (bool, error) {
 			words, err := world.Laptop.run(ctx, "evs", "name")
+			closing.Screens().Showed("laptop", "names", words)
 			return strings.Contains(words, islandPhotos.repoId.String()+"  "+photos+" (pixel)\n") && strings.Contains(words, storePhotos.repoId.String()+"  "+photos+"\n") &&
 				!strings.Contains(words, islandDrafts.repoId.String()) && !strings.Contains(words, islandNotes.repoId.String()), err
 		})
@@ -555,13 +565,30 @@ func TestE2eUserHome4(t *testing.T) {
 			next := text + "and more\n"
 			islandPhotos.save(ctx, t, path, next)
 			islandPhotos.awaitExport(ctx, t, world.Laptop, map[string]string{path: next})
+			changedPath, changed = path, next
 			break
 		}
 		if rows := journal.history(ctx, t, "journal-on-the-phone-0.txt"); len(rows) != 1 {
 			t.Errorf("a file written once moved with %d versions", len(rows))
 		}
+		journal.shows(ctx, t, closing, "phone", world.Phone.app, "journal-on-the-phone-0.txt", journalFiles["journal-on-the-phone-0.txt"])
 		journal.serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)
+		closing.Screens().Says("laptop", "names", photos+" (pixel)", photos)
+		closing.Screens().Showed("phone", "the wizard's end", done.State)
+		closing.Screens().Says("phone", "the wizard's end", "done")
+		written := slices.Concat(storeNotes.caseFiles("phone", storeNotesFiles), storeNotes.caseFiles("phone", islandNotesFiles),
+			storePhotos.caseFiles("phone", storePhotosFiles), islandPhotos.caseFiles("phone", islandPhotosFiles), journal.caseFiles("phone", journalFiles))
+		for _, file := range written {
+			if file.path == changedPath {
+				file.versions = append(file.versions, &caseFileWrite{deviceName: "phone", byteCount: len(changed)})
+			}
+		}
+		// a store of her own is the NAS's log, with one more of each for a repo that moved in as itself
+		closing.expect(journal.caseNetwork(written, "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas",
+			"repo_create by phone", "repo_grant by phone", "repo_create by phone", "repo_grant by phone", "repo_create by phone", "repo_grant by phone",
+			"repo_create by phone", "repo_grant by phone", "repo_create by phone", "repo_grant by phone"))
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
@@ -581,9 +608,12 @@ func readHome4Bar(ctx context.Context, t testing.TB, app *sdk.Sidecar, line any)
 // and with room made again she goes on, and nothing she moved is missing.
 func TestE2eUserHome4RoomRunsOut(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-4", userVariantStore)
+	closing := newCaseClose(t, "HOME-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
-		world := newUserVariantBase(t, home3Settings())
+		settings := home3Settings()
+		settings.Configure = append(settings.Configure, closing.join)
+		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
@@ -634,7 +664,7 @@ func TestE2eUserHome4RoomRunsOut(t *testing.T) {
 		walk.settles(ctx, t, "the question about the notes", sidecar.SidecarMigrationClashed)
 
 		// the laptop fills the room while the question stands, until the NAS takes no more of it
-		filled := 0
+		filled, fillers := 0, map[string]string{}
 		for ; ; filled++ {
 			if filled == home4FillerCount {
 				t.Fatalf("the NAS took %d files of the laptop past its cap", filled)
@@ -655,6 +685,7 @@ func TestE2eUserHome4RoomRunsOut(t *testing.T) {
 				}
 				break
 			}
+			fillers[path] = filler
 			if wrote.Status == "queued" {
 				// the laptop had lost the NAS for a moment: the file goes once the NAS is there again, or waits on for room
 				if !storeNotes.deliveredOrFull(ctx, t) {
@@ -680,6 +711,9 @@ func TestE2eUserHome4RoomRunsOut(t *testing.T) {
 		if clash := walk.clash(journal.repoId); !noRoom(clash) || walk.repo(t, journal.repoId).Finished {
 			walk.log(t)
 			t.Fatalf("a full NAS leaves the journal's clash as %+v", clash)
+		} else {
+			closing.Screens().Showed("phone", "the wizard with the NAS full", clash.Name+": "+clash.Reason)
+			closing.Screens().Says("phone", "the wizard with the NAS full", clash.Name, sidecar.SidecarMigrationClashNoRoom)
 		}
 		walk.unfinished(ctx, t, "with the NAS full")
 		if run.Chaos {
@@ -723,8 +757,13 @@ func TestE2eUserHome4RoomRunsOut(t *testing.T) {
 		if bar := home3Bar(ctx, t, world.Phone.app); bar.Kind != "skipped" || bar.RepoCount != 1 {
 			t.Errorf("with the films left the bar reads %+v", bar)
 		}
+		journal.shows(ctx, t, closing, "phone", world.Phone.app, "journal-on-the-phone-0.txt", journalFiles["journal-on-the-phone-0.txt"])
 		journal.serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)
+		closing.expect(journal.caseNetwork(slices.Concat(storeNotes.caseFiles("phone", storeNotesFiles), storeNotes.caseFiles("phone", islandNotesFiles),
+			storeNotes.caseFiles("laptop", fillers), journal.caseFiles("phone", journalFiles)),
+			"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_create by phone", "repo_grant by phone"))
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
@@ -735,7 +774,7 @@ func TestE2eUserHome4RoomRunsOut(t *testing.T) {
 // on by itself. It restarts under the move, and she goes
 // on from the laptop; it loses its network, and she goes on at the NAS. The laptop pushes meanwhile, and what it
 // pushed is in the hosted store with the rest. No device's bar is left.
-func moveHome4IntoPlan(t *testing.T, run *userVariantRun) {
+func moveHome4IntoPlan(t *testing.T, run *userVariantRun, closing *caseClose) {
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("requires stock git")
@@ -743,6 +782,7 @@ func moveHome4IntoPlan(t *testing.T, run *userVariantRun) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
+		settings.Configure = append(settings.Configure, closing.join)
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 12*time.Minute)
 		defer cancel()
@@ -753,10 +793,11 @@ func moveHome4IntoPlan(t *testing.T, run *userVariantRun) {
 		journey := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Sam", holder: nas}
 		journey.repoId = journey.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("the laptop's repo name"))
 		clone := journey.clone(ctx, t, laptop)
-		text := ""
+		text, notes := "", &caseRepoFile{path: "notes.txt"}
 		write := func(line string) {
 			t.Helper()
 			text += privacy.Capture.CanaryText(line) + "\n"
+			notes.versions = append(notes.versions, &caseFileWrite{deviceName: "laptop", byteCount: len(text)})
 			clone.commit(ctx, t, "notes.txt", text, line)
 			// a repo at its cut-over takes no push for a moment, and git is run again
 			userRecoveryWait(ctx, t, "the laptop's push: "+line, func() (bool, error) {
@@ -924,6 +965,18 @@ func moveHome4IntoPlan(t *testing.T, run *userVariantRun) {
 			t.Errorf("a new clone from the hosted store holds %s commits, not the 4 she made", commits)
 		}
 		privacy.Check(ctx, t)
+		notes.repo = world.Phone.app.Core().EvsClient().Repo(sidecar.Id(journey.repoId.Bytes()))
+		closing.Screens().Showed("laptop", "notes", fresh.run(ctx, t, "show", "HEAD:notes.txt"))
+		closing.Screens().Says("laptop", "notes", strings.TrimSpace(text))
+		for line := range strings.Lines(text) {
+			closing.Plant(closing.currentCapture(), "a line of the notes", strings.TrimSpace(line))
+		}
+		// the hosted store goes on with the NAS's log, and the NAS makes the phone's photos the network's
+		expected := photos.caseNetwork(append(photos.caseFiles("phone", photosFiles), notes), "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas",
+			"repo_create by laptop", "repo_create by phone", "repo_grant by phone", "repo_admin by nas")
+		expected.community, expected.reached = false, true
+		closing.expect(expected)
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
