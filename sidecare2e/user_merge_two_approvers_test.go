@@ -59,8 +59,9 @@ func TestE2eUserMerge8ApproverGone(t *testing.T) {
 		id := desk.ask(ctx, t, shop)
 		desk.shown(ctx, t, desk.member, id)
 		desk.answer(ctx, t, desk.admin, id, "shop")
-		desk.opens(ctx, t, id, shop, service)
+		// before her laptop used it, which it notes in the vault that the phone reads
 		desk.gone(ctx, t, desk.member, id)
+		desk.opens(ctx, t, id, shop, service)
 
 		till, service := desk.pairSettings(t, "till")
 		id = desk.ask(ctx, t, till)
