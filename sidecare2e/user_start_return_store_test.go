@@ -192,13 +192,13 @@ func runUserStart6Store(t *testing.T, run *userVariantRun, kit *releaseKit, old 
 		world := newUserOffWorld(t, tb, kit, old, userStart6StoreSettings())
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
-		home := openUserStart6Store(ctx, tb, world, &computer.Args{ClockMoves: true})
-		on := home.on
 		defer func() {
 			if tb.Failed() {
 				tb.Logf("the NAS's daemon:\n%s", world.Nas.recentLog())
 			}
 		}()
+		home := openUserStart6Store(ctx, tb, world, &computer.Args{ClockMoves: true})
+		on := home.on
 
 		// the laptop before the trip: one note the NAS holds, and one edit made while the NAS was off
 		const draftPath, draft = "draft.txt", "Cleo's draft from the train\n"
