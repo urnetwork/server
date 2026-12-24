@@ -389,26 +389,24 @@ func (self *userEnc4Phone) plan(t testing.TB, on bool) *sidecar.EnclaveMailboxPl
 }
 
 // Cleo reads what it may read, and agrees.
-func (self *userEnc4Phone) grant(t testing.TB, target sidecar.EnclaveLifecycleTarget, mailbox sidecar.Id, first bool) {
+func (self *userEnc4Phone) grant(t testing.TB, target sidecar.EnclaveLifecycleTarget, mailbox sidecar.Id) {
 	t.Helper()
 	plan := self.plan(t, true)
 	if plan.MailboxId != mailbox || plan.SidecarId != target.SidecarId || plan.Consent.EnclaveId != target.EnclaveId ||
-		plan.Consent.Provider != sidecar.EnclaveProviderCathedral || plan.NeedsDisclosure != first || plan.Revoke {
+		plan.Consent.Provider != sidecar.EnclaveProviderCathedral || !plan.NeedsDisclosure || plan.Revoke {
 		t.Fatalf("Cleo is asked to grant %+v", plan)
 	}
-	if first {
-		if err := self.app.Enclaves().GrantMailbox(true); err == nil {
-			t.Error("Cleo's grant stood before she read who runs the indexer")
-		}
-		if shown, err := self.app.Disclosures(); err != nil || !strings.Contains(shown, userEnc4Notice) {
-			t.Fatalf("Cleo's app shows no %s: %s, %v", userEnc4Notice, shown, err)
-		}
-		if err := self.app.AckDisclosure(userEnc4Notice); err != nil {
-			t.Fatalf("Continue on %s: %v", userEnc4Notice, err)
-		}
-		if plan = self.plan(t, true); plan.NeedsDisclosure {
-			t.Fatalf("the notice Cleo read is still asked: %+v", plan)
-		}
+	if err := self.app.Enclaves().GrantMailbox(true); err == nil {
+		t.Error("Cleo's grant stood before she read who runs the indexer")
+	}
+	if shown, err := self.app.Disclosures(); err != nil || !strings.Contains(shown, userEnc4Notice) {
+		t.Fatalf("Cleo's app shows no %s: %s, %v", userEnc4Notice, shown, err)
+	}
+	if err := self.app.AckDisclosure(userEnc4Notice); err != nil {
+		t.Fatalf("Continue on %s: %v", userEnc4Notice, err)
+	}
+	if plan = self.plan(t, true); plan.NeedsDisclosure {
+		t.Fatalf("the notice Cleo read is still asked: %+v", plan)
 	}
 	if err := self.app.Enclaves().GrantMailbox(true); err != nil {
 		t.Fatalf("Cleo grants her mailbox: %v", err)
@@ -439,8 +437,13 @@ func (self *userEnc4Phone) reads(ctx context.Context, t testing.TB, letter *user
 
 // Whose shares of a mailbox the phone reads in the log.
 func (self *userEnc4Phone) readers(repoId sidecar.Id) []sidecar.Id {
+	return userEnc4Readers(self.core, repoId)
+}
+
+// Whose shares of a mailbox a device reads in the log.
+func userEnc4Readers(core *sidecar.Sidecar, repoId sidecar.Id) []sidecar.Id {
 	readers := []sidecar.Id{}
-	state := self.core.ConfigFollower().Client().State()
+	state := core.ConfigFollower().Client().State()
 	acl, aclErr := state.Acl()
 	for _, share := range state.Repo(repoId).GetShares() {
 		id, err := sidecar.IdFromBytes(share.GetSubject())
@@ -636,13 +639,13 @@ func searchUserEnc4(ctx context.Context, client *sidecar.MailClient, word string
 
 // The planned case, which waits for what no release has. TestE2eUserEnc4Indexer runs all else of it.
 func TestE2eUserEnc4(t *testing.T) {
-	t.Skip("not run: no release seats a verified replacement by itself, a policy cannot name an enclave by its tag, and no second provider, " +
-		"persistent volume or balance countdown exists to move, roll back or run out. TestE2eUserEnc4Indexer runs all else of the case")
+	t.Skip("not run: a policy cannot name an enclave by its tag, and no second provider, persistent volume or balance countdown exists " +
+		"to move, roll back or run out. TestE2eUserEnc4Indexer runs all else of the case")
 }
 
 // Ana gives the studio an indexer that receives with every computer off. Cleo lets it read her mailbox and finds an old
-// letter from her phone, and Ben does not. It starts again as another machine that reads nothing until Cleo's phone
-// checked it, and once she withdraws it reads nothing new.
+// letter from her phone, and Ben does not. It starts again as another machine while her phone is away, which reads
+// nothing until the phone is back and has checked it, by itself. Once she withdraws it reads nothing new.
 func TestE2eUserEnc4Indexer(t *testing.T) {
 	qualification := readUserToolQualification(t, "ENC-4")
 	settings := newUserEncSettings("studio")
@@ -784,7 +787,16 @@ func TestE2eUserEnc4Indexer(t *testing.T) {
 		}
 
 		// Every computer of the members' is off. After the wait the enclave alone takes the studio's mail.
+		off := []string{}
+		for _, laptop := range []*sidecart3.T3Device{studio.owner, cleo.laptop, ben.laptop} {
+			off = append(off, laptop.Sidecar().Identity().ClientId.String())
+		}
 		studio.closeLaptops(t)
+		// Cleo's phone, taken out again below, asks them for sessions as it wakes
+		if err := closing.Surprises().Expect("Cleo's phone asked a computer that is off for a session", sidecartest.CaseSurpriseError,
+			`\] \[tls\]`+phone.core.Identity().ClientId.String()+` client c=false (`+strings.Join(off, "|")+`)`+caseHandshakeUnanswered, 0, 2*len(off)); err != nil {
+			t.Fatal(err)
+		}
 		arrived := &userEnc4Letter{subject: "The dress rehearsal", body: "The chervil canary: it moves to Thursday at seven."}
 		studio.send(ctx, t, guest, cleo, arrived)
 		designation, known := desk.core.ConfigFollower().Client().State().EnclaveIndexer(time.Now().UnixMilli(), userEnc4ReceptionDelay, nil)
@@ -797,7 +809,7 @@ func TestE2eUserEnc4Indexer(t *testing.T) {
 		// It reads no mailbox it was not given. Cleo's phone checks it and gives it hers, and it finds her old letter.
 		cleosMail, bensMail := cleo.alias.MailboxRepoId, ben.alias.MailboxRepoId
 		refuseUserEnc4Mail(ctx, t, guest.EvsClient(), cleosMail, archived.stored, false)
-		phone.grant(t, target, cleosMail, true)
+		phone.grant(t, target, cleosMail)
 		if readers := phone.readers(cleosMail); !slices.Equal(readers, []sidecar.Id{target.SidecarId}) {
 			t.Errorf("Cleo's mailbox is shared with %v", readers)
 		}
@@ -808,8 +820,12 @@ func TestE2eUserEnc4Indexer(t *testing.T) {
 		phone.finds(ctx, t, guest, cleosMail, "marjoram", archived)
 		refuseUserEnc4Mail(ctx, t, guest.EvsClient(), bensMail, private.stored, false)
 
-		// 2. It starts again as another machine under the same designation, which is given nothing until Cleo's phone
-		// checked it.
+		// 2. It starts again as another machine under the same designation, while Cleo's phone is in her pocket. It is
+		// given nothing until the phone checked it.
+		phone.app.SetForeground(false)
+		awaitPassiveVaultT3(t, ctx, "Cleo's phone to rest", func(step context.Context) (bool, error) {
+			return phone.app.GetPaused(), step.Err()
+		})
 		if stopped := desk.cli.converse(ctx, []userFlAnswer{{question: "Stop " + name, reply: "y"}}, "enclave", "stop", name); stopped.err != nil {
 			t.Fatalf("stop the indexer: %v\n%s", stopped.err, stopped.output)
 		}
@@ -831,15 +847,17 @@ func TestE2eUserEnc4Indexer(t *testing.T) {
 		guest = replaced.guest.Sidecar()
 		studio.admitReceiver(ctx, t, next.SidecarId)
 		refuseUserEnc4Mail(ctx, t, guest.EvsClient(), cleosMail, archived.stored, false)
-		if _, err := phone.core.ConfigFollower().Client().WaitFor(ctx, studio.ana.Follower().Client().Pin().GetVersion()); err != nil {
-			t.Fatal(err)
+		if readers := userEnc4Readers(studio.ana.Sidecar(), cleosMail); len(readers) != 0 {
+			t.Errorf("Cleo's mailbox is shared with %v while no device of hers checked the replacement", readers)
 		}
-		if readers := phone.readers(cleosMail); slices.Contains(readers, next.SidecarId) {
-			t.Error("the replacement was given Cleo's mailbox before her phone checked it")
-		}
-		phone.grant(t, next, cleosMail, false)
-		if readers := phone.readers(cleosMail); !slices.Contains(readers, next.SidecarId) {
-			t.Errorf("Cleo's mailbox is shared with %v", readers)
+		// Cleo takes her phone out again. It checks the replacement and lets it in by the grant she gave, and asks her
+		// nothing.
+		phone.app.SetForeground(true)
+		awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, "Cleo's phone to let the replacement read", func(step context.Context) (bool, error) {
+			return slices.Equal(phone.readers(cleosMail), []sidecar.Id{next.SidecarId}), step.Err()
+		})
+		if plan := phone.plan(t, true); plan.NeedsDisclosure || plan.SidecarId != next.SidecarId || plan.Consent.EnclaveId != next.EnclaveId {
+			t.Errorf("Cleo's grant after the restart reads %+v", plan)
 		}
 		later := &userEnc4Letter{subject: "The second rehearsal", body: "The savory canary: bring the green folder."}
 		studio.send(ctx, t, guest, cleo, later)
