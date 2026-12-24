@@ -38,6 +38,9 @@ package model
 //	         waits (team_seat_model.go): waiting_for_seat, and no key. The same
 //	         command run again gives one once they have a seat
 //	switch   POST /auth/network-switch {network_id} (network_invite_controller.go)
+//	end      an invite is accepted only while the member who made it may invite
+//	         people, and ends with their membership, with that role, and with the
+//	         person it is for (network_invite_end.go)
 //
 // A refusal never repeats the bearer or the invite's email. A device's join is
 // MACed with the fragment's one-time secret, which only devices hold; api never
@@ -62,6 +65,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/urnetwork/sidecar"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -120,6 +125,7 @@ const (
 	networkInviteInvalidMessage       = "The invite is not valid."
 	networkInviteExpiredMessage       = "The invite expired."
 	networkInviteOtherEmailMessage    = "The invite is for another email address."
+	networkInviteInviterSignInMessage = "The person who invited you has to sign in to the team again first. Then try once more."
 	networkInviteAlreadyMemberMessage = "You are already a member of this team."
 	networkInviteCredentialMessage    = "An invite is accepted with a person's own sign-in."
 	networkInviteCommandMessage       = "The command names one invite and the SHA-256 of its bearer."
@@ -156,6 +162,8 @@ type networkInvites struct {
 	settings *NetworkInviteSettings
 	now      func() time.Time
 	tierOf   func(ctx context.Context, networkId server.Id) NetworkTier
+	// the network's verified state at its log's tip, nil before base 1
+	tipState func(ctx context.Context, networkId server.Id) (*sidecar.ConfigState, error)
 }
 
 func newNetworkInvites() *networkInvites {
@@ -163,6 +171,7 @@ func newNetworkInvites() *networkInvites {
 		settings: DefaultNetworkInviteSettings(),
 		now:      server.NowUtc,
 		tierOf:   NetworkTierOf,
+		tipState: configTipState,
 	}
 }
 
@@ -364,28 +373,14 @@ func (self *networkInvites) create(args *CreateNetworkMemberInviteArgs, clientSe
 
 // Whether the credential's member may invite people at now: who may create an
 // invite, and who may read the joins that name one
-// (network_invite_join_model.go). The membership is held to the end of tx, so a
-// removal or a change of its role waits for what tx does or comes first.
-func networkInviterInTx(ctx context.Context, tx server.PgTx, byJwt *session.ByJwt, now time.Time) (permitted bool) {
+// (network_invite_join_model.go). The membership is held to the end of tx
+// (networkInviterStandingInTx).
+func networkInviterInTx(ctx context.Context, tx server.PgTx, byJwt *session.ByJwt, now time.Time) bool {
 	if byJwt.MemberId == nil {
 		return false
 	}
-	result, err := tx.Query(ctx, `
-		SELECT role, reauth_deadline
-		FROM network_member
-		WHERE network_id = $1 AND user_id = $2 AND member_id = $3 AND NOT pending
-		FOR SHARE
-	`, byJwt.NetworkId, byJwt.UserId, *byJwt.MemberId)
-	server.WithPgResult(result, err, func() {
-		if result.Next() {
-			var role string
-			var reauthDeadline *time.Time
-			server.Raise(result.Scan(&role, &reauthDeadline))
-			permitted = NetworkMemberRole(role).Permits(RolePermissionMembers) &&
-				(reauthDeadline == nil || now.Before(*reauthDeadline))
-		}
-	})
-	return
+	permitted, signInDue := networkInviterStandingInTx(ctx, tx, byJwt.NetworkId, *byJwt.MemberId, &byJwt.UserId, now)
+	return permitted && !signInDue
 }
 
 type AcceptNetworkMemberInviteArgs struct {
@@ -513,11 +508,16 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 		return nil, err
 	}
 	defer clear(keySecret)
+	offered, err := self.offered(ctx, inviteId, secretSha256[:], now)
+	if err != nil {
+		return nil, err
+	}
 
 	var answer *AcceptNetworkMemberInviteResult
 	var answerErr error
 	server.Tx(ctx, func(tx server.PgTx) {
 		answer, answerErr = nil, nil
+		inviterRefusal := offered.refusalInTx(ctx, tx, now)
 		invite := networkInviteForUpdateInTx(ctx, tx, inviteId)
 		if invite == nil || subtle.ConstantTimeCompare(invite.tokenSha256, secretSha256[:]) != 1 {
 			answer = refusal(networkInviteInvalidMessage)
@@ -543,6 +543,9 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 			}
 		} else if !standing || !networkInviteEmailOfUserInTx(ctx, tx, byJwt.UserId, invite.email) {
 			answer = refusal(networkInviteOtherEmailMessage)
+			return
+		} else if inviterRefusal != "" {
+			answer = refusal(inviterRefusal)
 			return
 		}
 		if err := requireTeamTierOf(self.tierOf(ctx, invite.networkId)); err != nil {
@@ -681,6 +684,7 @@ func joinNetworkByInviteInTx(ctx context.Context, tx server.PgTx, inviteId serve
 		member.MemberId,
 		now,
 	))
+	endJoinedUserNetworkInvitesInTx(ctx, tx, invite.networkId, userId, email)
 	AddAdminEventInTx(ctx, tx, networkInviteAcceptEvent(ctx, invite.networkId, userId, AdminEventActionMemberAdd, AdminEventTargetMember, member.MemberId))
 	if waiting {
 		addTeamSeatWaitNoticeInTx(ctx, tx, invite.networkId, member.MemberId, email, now)

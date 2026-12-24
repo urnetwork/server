@@ -86,7 +86,9 @@ func TestNetworkDeletedStorageCountsFirstAndQueuesOnlyTheCount(t *testing.T) {
 		logOf(underWayId)
 		record(underWayId, longAgo)
 		record(missingId, longAgo)
-		// an account that exists, its plan and its grace over, whose log does not read
+		// an account that exists, its plan and its grace over, whose log does not read. A grace comes due only while a log
+		// can move home.
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 		stillId := server.NewId()
 		model.Testing_CreateNetwork(ctx, stillId, "still"+stillId.String()[:8], server.NewId())
 		now := server.NowUtc()

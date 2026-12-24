@@ -352,8 +352,8 @@ const RemovalEffectNetworkInviteJoin = "network_invite_join"
 
 // Drops the joins of every member and device a removal ends, and of every
 // device whose newest client it ends: a person or a device an admin refused is
-// not asked about again. The invite a removed person had accepted goes too,
-// which would name them until its end. A device that moved on to another client keeps its
+// not asked about again. A removed person's invites end with them
+// (network_invite_end.go). A device that moved on to another client keeps its
 // join when the old client goes. Nothing while MG6 is not linked.
 func applyNetworkInviteJoinRemovalEffectInTx(ctx context.Context, tx server.PgTx, removal *Removal) error {
 	if !server.SidecarMg6Linked() {
@@ -377,11 +377,7 @@ func applyNetworkInviteJoinRemovalEffectInTx(ctx context.Context, tx server.PgTx
 	`); err != nil {
 		return err
 	}
-	if err := remove(sidecar.RevocationKindMember, `
-		DELETE FROM network_invite
-		USING unnest($1::uuid[], $2::uuid[]) AS subject (network_id, member_id)
-		WHERE network_invite.network_id = subject.network_id AND network_invite.accept_member_id = subject.member_id
-	`); err != nil {
+	if err := remove(sidecar.RevocationKindMember, endRemovedMembersNetworkInvitesSql()); err != nil {
 		return err
 	}
 	if err := remove(sidecar.RevocationKindSidecar, `

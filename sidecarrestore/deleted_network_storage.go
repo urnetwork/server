@@ -306,7 +306,7 @@ func (self *deletedNetworkStorageRun) repos() error {
 			continue
 		}
 		switch state {
-		case downgradeGraceRepoShredding:
+		case downgradeGraceRepoShredding, downgradeGraceRepoFreeing:
 			shreddingCount += 1
 		case downgradeGraceRepoWaiting:
 			stuckCount += 1
