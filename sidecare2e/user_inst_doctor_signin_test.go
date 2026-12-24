@@ -119,6 +119,7 @@ func TestE2eUserInst24(t *testing.T) {
 			instance.SignIn(ctx, t)
 			world.Admit(ctx, t, instance, on.Name+"'s "+instance.instance()+" instance")
 		}
+		on.DoctorWithoutHost(ctx, t, world.run)
 		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 0))
 
 		// the second instance's keys went with a file, and the daemon starts without them

@@ -114,6 +114,8 @@ func TestE2eUserUpd1(t *testing.T) {
 			tb.Errorf("after No: %q, and sudo ran %q", changes, ran)
 		}
 
+		updLosesFile(ctx, tb, world, on, 0, 1, updReads(updRelease3)...)
+
 		// 2 and 3. yes, while something starts ur all the time
 		watch := newUpdWatch(tb, on, old, next)
 		const stop = "/tmp/stop"
@@ -265,6 +267,7 @@ func TestE2eUserUpd2(t *testing.T) {
 
 		// also: a good release, its archive changed between the first check and root's copy
 		kit.promote(t, good)
+		updLosesFile(ctx, tb, world, on, 0, 1, updReads(good.Version)...)
 		steps, changed := len(on.RootSteps()), make(chan error, 1)
 		on.OnExec(1, func(exec *computer.Exec) bool {
 			return exec.Path == "/usr/bin/sudo" && slices.Contains(exec.Argv, "0644")
@@ -409,6 +412,7 @@ func TestE2eUserUpd3(t *testing.T) {
 		expired := "The newest release statement ur can find expired on " + newest.Expires.Format(time.DateOnly) + ", so ur can't confirm it's up to date."
 		updSaysNot(tb, "the preview before the expiry", planned.Text+planned.Notes, "expired on")
 		updSays(tb, "ur status past the expiry", on.Do(ctx, tb, 0, "ur", "status"), "update:     "+expired+"\n", "update:     ur "+updRelease5+" is out (this is "+updRelease3+"): ur update\n")
+		updLosesFile(ctx, tb, world, on, 0, 1, updReads(updRelease5)...)
 		screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease3, updRelease5), Typed: "y"})
 		tb.Logf("ur update past the expiry:\n%s", screen)
 		preview := updPreviewOf(tb, screen, updRelease3, updRelease5)
@@ -549,6 +553,7 @@ func TestE2eUserUpd4(t *testing.T) {
 
 		// 2. 0.4.4, killed after the copy, and, from 0.4.2 once more, after the unpack
 		kit.promote(t, good)
+		updLosesFile(ctx, tb, world, on, 0, 1, updReads(updRelease4)...)
 		folder, incoming := updFolder+updRelease4, updIncoming(updRelease4)
 		updCut(ctx, tb, on, updRelease2, updRelease4, func(argv []string) bool { return argv[0] == "install" && argv[len(argv)-1] == folder })
 		updRuns(ctx, tb, on, updRelease2)

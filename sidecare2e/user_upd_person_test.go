@@ -87,7 +87,7 @@ func TestE2eUserUpd10(t *testing.T) {
 	runUpd(t, run, closing, kit, old, DefaultUserVariantSettings(userVariantHosted), func(ctx context.Context, tb testing.TB, world *userDocWorld) {
 		world.privacy.Capture.AddSecret("dana's password", []byte(updPassword))
 
-		for _, test := range []struct {
+		for i, test := range []struct {
 			name string
 			sudo computer.SudoPolicy
 		}{{name: "debian", sudo: computer.SudoPassword}, {name: "debian without a password", sudo: computer.SudoFree}} {
@@ -105,6 +105,7 @@ func TestE2eUserUpd10(t *testing.T) {
 			// so that every request from here on is one somebody made
 			on.Do(ctx, tb, 0, "ur", "update", "--daily", "off")
 			kit.promote(t, next)
+			updLosesFile(ctx, tb, world, on, uint64(i), 2, updReads(updRelease3)...)
 			session := openUpdSession(ctx, tb, on)
 			installed, steps, execs, writes := releaseKitInstalled(t, on.FakeReleaseComputer), len(on.RootSteps()), len(on.Execs()), len(on.Writes())
 			unchanged := func(what string) {

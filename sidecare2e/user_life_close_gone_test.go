@@ -57,7 +57,10 @@ func TestE2eUserLife4HostedDataGone(t *testing.T) {
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
 
+		// evs takes one of his first writes and its answer is lost, so his device sends it again
+		disturbed := run.Disturb(t, world, 0, 1, userLostPush(1+int(run.Seed%2)))
 		sam := newLife4HostedAccount(ctx, t, world, "life-gone-sam", life4GoneText)
+		disturbed()
 		ana := newLife4HostedAccount(ctx, t, world, "life-gone-ana", life4NeighborText)
 		stores := newLife4Stores(ctx, t, world)
 		defer stores.close()

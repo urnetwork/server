@@ -173,7 +173,7 @@ func (self *userImportRoomWorld) getOnPhone(ctx context.Context, t testing.TB, n
 
 // IMP-1: featured skills on Dana's phone, the first import's notice once, then Get in one tap.
 func TestE2eUserImp1(t *testing.T) {
-	qualification := readUserToolQualification(t, "IMP-1")
+	run := newUserVariantRun(t, "IMP-1", "default")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Product, settings.Shipped, settings.Timeout = "dana-imp1", true, true, 14*time.Minute
 	face := newUserHumanAuthenticator(t)
@@ -283,7 +283,10 @@ func TestE2eUserImp1(t *testing.T) {
 
 		// 4: the next one shows no notice and takes one tap
 		_, getDocs := world.openOnPhone(t, docs.Name)
+		// the broker makes the room and its answer is lost, so the phone asks again for the same one
+		disturbed := run.Disturb(t, world.compute.World, 0, 1, userLostBrokerAnswer(1, "/v1/enclaves"))
 		_, _, docsRoom := world.getOnPhone(ctx, t, docs.Name, getDocs)
+		disturbed()
 		world.takeCards(t, userImportAction)
 		world.expectRoomEnds(closing, docsRoom)
 
@@ -307,6 +310,6 @@ func TestE2eUserImp1(t *testing.T) {
 			}
 		}
 		world.finishClose(ctx, t, closing, room, docsRoom, infraRoom)
-		qualification.hold()
+		run.Complete()
 	})
 }

@@ -193,8 +193,8 @@ func (self *merge8Desk) await(ctx context.Context, t testing.TB, what string, ch
 	}
 }
 
-// who approves the request to publish host on the card their app shows, and Cleo's laptop hears of it.
-func (self *merge8Desk) approve(ctx context.Context, t testing.TB, who *merge8Approver, id sidecar.Id, host string) {
+// who approves the request to publish host on the card their app shows.
+func (self *merge8Desk) answer(ctx context.Context, t testing.TB, who *merge8Approver, id sidecar.Id, host string) {
 	t.Helper()
 	self.shown(ctx, t, who, id)
 	card := awaitUserRecordApprovalItem(ctx, t, who.approvals, id)
@@ -208,6 +208,12 @@ func (self *merge8Desk) approve(ctx context.Context, t testing.TB, who *merge8Ap
 	if err := who.record.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// who approves the request as answer does, and Cleo's laptop hears that it has what it needs.
+func (self *merge8Desk) approve(ctx context.Context, t testing.TB, who *merge8Approver, id sidecar.Id, host string) {
+	t.Helper()
+	self.answer(ctx, t, who, id, host)
 	self.await(ctx, t, "Cleo's laptop hears of the approval", func(ctx context.Context) error {
 		inbox := self.laptop.gate.Inbox()
 		if err := inbox.Poll(ctx); err != nil {
@@ -273,15 +279,29 @@ func (self *merge8Desk) publish(ctx context.Context, t testing.TB) (cafe, wiki *
 		id := self.ask(ctx, t, row.settings)
 		self.requireShown(ctx, t, id, host, row.fields, row.version)
 		self.requireUnpublished(ctx, t, "before anyone answered", host)
-		self.approve(ctx, t, self.member, id, host)
 		if row.admin {
-			if result, err := core.PublishTls(ctx, row.settings); result != nil || sidecar.SpendRefusalCodeOf(err) != sidecar.SpendRefusalQuorum {
-				t.Fatalf("a member's word opened %s: %+v, %v", host, result, err)
-			}
+			// a member's word is not enough: the same request waits on, and Dana answers it
+			self.answer(ctx, t, self.member, id, host)
+			self.await(ctx, t, "Cleo's laptop hears that a member's word is not enough", func(ctx context.Context) error {
+				if err := self.laptop.gate.Inbox().Poll(ctx); err != nil {
+					return err
+				}
+				result, err := core.PublishTls(ctx, row.settings)
+				if result != nil {
+					t.Fatalf("a member's word opened %s: %+v, %v", host, result, err)
+				}
+				if sidecar.SpendRefusalCodeOf(err) != sidecar.SpendRefusalQuorum {
+					return fmt.Errorf("the publish answers %w", err)
+				}
+				return nil
+			})
 			self.requireUnpublished(ctx, t, "on a member's word", host)
-			// she asks again, and Dana answers
-			row.settings.ExpiresAt = row.settings.ExpiresAt.Add(time.Minute)
-			self.approve(ctx, t, self.admin, self.ask(ctx, t, row.settings), host)
+			if again := self.ask(ctx, t, row.settings); again != id {
+				t.Fatalf("%s: a member's word filed another request, %s beside %s", host, again, id)
+			}
+			self.approve(ctx, t, self.admin, id, host)
+		} else {
+			self.approve(ctx, t, self.member, id, host)
 		}
 		result, err := self.laptop.publishTls(ctx, row.settings)
 		if err != nil || len(result.GrantId) == 0 {

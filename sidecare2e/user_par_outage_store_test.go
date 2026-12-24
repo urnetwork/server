@@ -29,7 +29,7 @@ const (
 	par15StoreCuts = 3
 	// past the 45 seconds a peer may be silent and the dial after them
 	par15StoreSilence = 90 * time.Second
-	// past the 30 seconds between a device's dials of a holder that was away, and the dial after them
+	// past the 30 seconds before a device dials a holder that was just away again, and the dial after them
 	par15StoreRedial = 90 * time.Second
 )
 
@@ -42,12 +42,16 @@ type par15Store struct {
 	tablet  *sidecar.Sidecar
 	// the saves the store refused as they were made, before it went off, which the phone's queue still tells of
 	refusedBefore int
+	// when the NAS last went off, and for how long it was
+	offAt   time.Time
+	awayFor time.Duration
 }
 
 // The NAS goes off, and the phone learns it: only the store's holder answers a fresh read. The first read may still go out
 // on a stream the NAS left, which the phone gives up once its peer has been silent for that long.
 func (self *par15Store) away(ctx context.Context, t testing.TB) {
 	t.Helper()
+	self.offAt = time.Now()
 	self.world.Nas.Stop()
 	self.awaitAway(ctx, t)
 }
@@ -74,6 +78,13 @@ func (self *par15Store) back(ctx context.Context, t testing.TB) {
 	t.Helper()
 	self.world.Nas.Start(ctx, t)
 	self.world.Nas.AwaitStorage(ctx, t, self.world.mode())
+	self.awayFor = time.Since(self.offAt)
+}
+
+// How long a device that nobody waits at may take to find the NAS that came back. Each wait before it dials the holder
+// again is twice the one before, so the one the NAS came back in is no longer than it was away and the first of them.
+func (self *par15Store) redial() time.Duration {
+	return par15StoreRedial + min(self.awayFor, sidecar.DefaultSidecarStorageSettings().HolderRetryMaxInterval)
 }
 
 // With chaos, the NAS goes off and comes back once more, where the seed picks.
@@ -98,7 +109,7 @@ func (self *par15Store) delivered(ctx context.Context, t testing.TB) {
 			t.Logf("the phone's queue is %+v, %v, and its storage %+v", status, err, core.StorageStatus())
 		}
 	}()
-	awaitPassiveVaultWithinT3(t, ctx, par15StoreRedial, "the phone's changes to reach the NAS", func(context.Context) (bool, error) {
+	awaitPassiveVaultWithinT3(t, ctx, self.redial(), "the phone's changes to reach the NAS", func(context.Context) (bool, error) {
 		return evs.QueueCount() == 0, nil
 	})
 	if status, err := evs.QueueStatus(); err != nil || status.Conflicts != 0 || status.Refused != self.refusedBefore {
@@ -113,7 +124,7 @@ func (self *par15Store) landed(ctx context.Context, t testing.TB, version uint64
 	args := &sidecar.EvsReadArgs{Path: par15StorePath, Fresh: true}
 	var body bytes.Buffer
 	var last error
-	awaitPassiveVaultWithinT3(t, ctx, par15StoreRedial, "the plan on the tablet", func(ctx context.Context) (bool, error) {
+	awaitPassiveVaultWithinT3(t, ctx, self.redial(), "the plan on the tablet", func(ctx context.Context) (bool, error) {
 		body.Reset()
 		var info *sidecar.EvsFileInfo
 		if info, last = repo.ReadHead(ctx, args, &body); last != nil {
@@ -177,7 +188,7 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Laptop = false
 		world := newUserVariantWorld(t, settings)
-		ctx, cancel := world.World.StepContext(t.Context(), 6*time.Minute)
+		ctx, cancel := world.World.StepContext(t.Context(), caseBound("PAR-15"))
 		defer cancel()
 		core := world.Phone.app.Core()
 		store := &par15Store{world: world, run: run, closing: closing, tablet: world.AddPhone(ctx, t).app.Core()}
