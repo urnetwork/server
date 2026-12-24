@@ -389,7 +389,6 @@ func TestE2eUserImp20PullRequest(t *testing.T) {
 			tokens[fmt.Sprintf("the git host's %s, presented %d", presentation.Kind, index)] = presentation.Token
 		}
 		dana.requirePrivate(t, tokens)
-		dana.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{dana.desk.core}, room)
 		dana.finishClose(ctx, t, closing, room)
 	})
 }

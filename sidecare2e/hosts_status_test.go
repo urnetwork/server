@@ -11,6 +11,7 @@ package sidecare2e
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
@@ -19,10 +20,12 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// One test's env: no rerun, so a flake shows.
+// One test's env: no rerun, so a flake shows, and a minute of the binary's -timeout kept for a stuck case to say what it
+// waited for.
 func e2eTestEnv() *server.TestEnv {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
+	env.LastWordsTimeout = time.Minute
 	return env
 }
 

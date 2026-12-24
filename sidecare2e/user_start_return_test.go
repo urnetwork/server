@@ -19,7 +19,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -172,15 +171,6 @@ func runUserStartReturn(t *testing.T, verifyPeerEdits bool, stock *userStart6Qua
 		binding := enrollUserStartSelectionNetwork(ctx, t, native, world, team.WorldNetwork, member.Root)
 		approveUserStartSelectionDevice(ctx, t, otherDevices[0], binding, member.MemberId)
 		awaitUserStartSelectionNetworks(ctx, t, native, binding)
-		peers := []string{}
-		for _, device := range []*sidecart3.T3Device{owner, otherDevices[0]} {
-			peers = append(peers, regexp.QuoteMeta(device.Sidecar().Identity().ClientId.String()))
-		}
-		if err := closing.Surprises().Expect("Cleo's laptop quits three times, each perhaps as it opens a session to another device of acme", sidecartest.CaseSurpriseError,
-			`\[tls\]`+regexp.QuoteMeta(binding.ClientId.String())+` client c=false (`+strings.Join(peers, "|")+`) completeHandshake failed: context canceled$`,
-			0, 3*len(peers)); err != nil {
-			t.Fatal(err)
-		}
 
 		gitTools := t.TempDir()
 		if err := os.Symlink(binary, filepath.Join(gitTools, "git-remote-ur")); err != nil {

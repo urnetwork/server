@@ -256,7 +256,6 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 			t.Fatal(err)
 		}
 		expectUserStartGone(t, closing, "Ana's tablet, which was removed", tablet.Sidecar().Identity().ClientId.String())
-		expectUserStartCutSessions(t, closing, "Ben's phone asks each of acme's devices, and one it was still asking as the case ended logs so")
 		benPhone := openUserSdkPhoneWithApp(ctx, t, space, strings.TrimPrefix(benMember.Root, "Bearer "), func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings,
 				func(core *sidecar.SidecarSettings) {

@@ -456,9 +456,8 @@ func (self *userFind1Journey) eraseWhileOpen(ctx context.Context, t testing.TB, 
 		t.Fatalf("the search open across the erasure went on: %+v with %d hits", stale.progress, stale.hits.Len())
 	}
 	// The erasure ends the vault's index too, until a device that writes it lands the next. Meanwhile the note may be
-	// missing, never the claim shown, and the phone knows that its search leaves the vault out.
+	// missing, never the claim shown, and the phone's search says that it leaves the vault out.
 	vault := sidecar.Id(vaultId.Bytes())
-	silent := 0
 	if err := waitUserFind(ctx, t, func() error {
 		listed, progress := []string{}, (*sdk.SidecarSearchProgress)(nil)
 		func() {
@@ -476,19 +475,18 @@ func (self *userFind1Journey) eraseWhileOpen(ctx context.Context, t testing.TB, 
 		if slices.Equal(listed, []string{userFindNoteText}) {
 			return nil
 		}
-		status, err := self.phone.core.GetSearchStatus(&vault)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if progress.Code == "" && progress.Waiting == "" && progress.Uncovered == 0 && len(status.Excluded) == 0 {
-			// the next index may have come between the search and the status, but not twice
-			if silent += 1; silent == 2 {
-				t.Fatalf("after the erasure the phone's search shows %q and says nothing is missing: %+v, %+v", listed, progress, status)
+		reasons := []string{}
+		if progress.Excluded != nil {
+			for index := range progress.Excluded.Len() {
+				if excluded := progress.Excluded.Get(index); sidecar.Id(excluded.RepoId.Bytes()) == vault {
+					reasons = append(reasons, excluded.Reason)
+				}
 			}
-		} else {
-			silent = 0
 		}
-		return fmt.Errorf("it shows %q, %d changes uncovered (%q %q), %d of the vault's logs left out", listed, progress.Uncovered, progress.Code, progress.Waiting, len(status.Excluded))
+		if progress.Code == "" && progress.Waiting == "" && progress.Uncovered == 0 && len(reasons) == 0 {
+			t.Fatalf("after the erasure the phone's search shows %q and says nothing is missing: %+v", listed, progress)
+		}
+		return fmt.Errorf("it shows %q, %d changes uncovered (%q %q), the vault left out as %q", listed, progress.Uncovered, progress.Code, progress.Waiting, reasons)
 	}); err != nil {
 		t.Fatalf("the note after the erasure: %v", err)
 	}

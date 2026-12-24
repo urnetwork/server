@@ -312,6 +312,10 @@ func (self *userHome9) receiveOn(t testing.TB, device *bwApp) {
 	t.Helper()
 	if self.settings.Variant == userVariantStore {
 		device.becomeStore(self.ctx, t)
+		// a mailbox is searched through its index, whose files are of the store's second format, which a store on a device
+		// takes from the time Sam turns it on in that device's storage settings
+		turnOnUserIslandFormat2(self.ctx, t, device.app, false, false)
+		awaitUserFormat2(self.ctx, t, device.Name, device.app.Core())
 	}
 	self.standOwn(t, device)
 	device.enableMail(self.ctx, t)
@@ -750,8 +754,6 @@ func (self *userHome9) expectSleep(t testing.TB, asleep *bwApp, others ...*bwApp
 				`\] \[s\]` + way[0] + `->\[\]\.\.\.` + way[1] + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
 			{"a device had begun a session as the laptop fell asleep",
 				`\] \[tls\]` + way[0] + ` client c=false ` + way[1] + ` completeHandshake failed: tls handshake timeout after 1m0s$`},
-			{"a device was beginning a session again as its app closed",
-				`\] \[tls\]` + way[0] + ` client c=false ` + way[1] + ` completeHandshake failed: context canceled$`},
 		} {
 			if err := self.closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, 2*len(others)); err != nil {
 				t.Fatal(err)

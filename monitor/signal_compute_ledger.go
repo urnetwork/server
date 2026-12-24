@@ -8,6 +8,10 @@ package monitor
 //   - compute-op-stale: an operation row open past 24 hours, or settled and unbooked past 60 s;
 //   - compute-rollup-mismatch: compute_rollup_day's alarm, a day's rollup differing from its charges or a network's
 //     totals from its day rows and pruned sums;
+//   - compute-suspend-missed: a suspension or resumption the network's enclaves did not take;
+//   - compute-notice-unowed: a billing notice in a process that sends none;
+//   - compute-abuse-hold-unprojected, compute-purchase-review, compute-broker-route-fault: warnings, not pages: a hold
+//     the brokers read late, a purchase a person reviews, and a broker handler's own fault, whose request was refused;
 //   - compute-cache-day: a model below the cache floor or down ten points from its previous week.
 //
 // Its liveness is the settlement lag's gauge, which the broker publishes while it runs.
@@ -20,6 +24,12 @@ import (
 func NewComputeLedgerSignal() Signal {
 	return newComputeFamilySignal(computeLedgerFamily())
 }
+
+// Keep the operator page and monitor finding on the same procedure (QD-1636 through QD-1638).
+const (
+	computeSuspendMissedAction = "The ledger holds the state and the enclaves' side failed: a suspended network's enclaves may run on unpaid, or a paying one's stay stopped. compute_suspend's next pass tries a standing suspension again; a resumption waits for the account's next change. Read the process's log for the store that failed, and compare the network's enclave rows with its account."
+	computeNoticeUnowedAction  = "People were not told of a low balance, a suspension or a deletion of their storage. The process started without its notifier (server's controller.InstallComputeNotices): roll it back, then read which accounts changed state since and tell them before any deletion date passes."
+)
 
 // The ledger's family.
 func computeLedgerFamily() *computeFamily {
@@ -61,6 +71,26 @@ func computeLedgerFamily() *computeFamily {
 				[]string{"rollup_day", "rollup_total"},
 				"a day's spend rollup differs from its charges, or a network's totals from its day rows and pruned sums",
 				"compute_rollup_day's alarm names the day and network; take no partition by hand, and file the difference with the rows that show it",
+			),
+			computeAlarmRule("compute-suspend-missed", []string{"suspend_listener"},
+				"a network's suspension or resumption did not reach its enclaves",
+				computeSuspendMissedAction,
+			),
+			computeAlarmRule("compute-notice-unowed", []string{"notice_unowed"},
+				"a billing notice was owed and this process has nothing that sends one",
+				computeNoticeUnowedAction,
+			),
+			computeAlarmWarnRule("compute-abuse-hold-unprojected", []string{"abuse_hold_projection"},
+				"an abuse hold or its end did not reach the brokers at once",
+				"the hold is committed and every broker reads it once the old projection expires: check Redis, and run the hold's command again to project it now",
+			),
+			computeAlarmWarnRule("compute-purchase-review", []string{"purchase_flagged", "purchase_refused", "purchase_mismatch", "purchase_refund_partial", "purchase_dispute_won", "purchase_card_detached", "purchase_closed_refunded"},
+				"a purchase of compute credit waits for a person's review",
+				"api's log names the kind: settle a partial refund or a dispute won with an adjustment, review a flagged store purchase or a refused payer, and find what made a payment no checkout of ours made; a detached card or a closed network's refund needs nothing more",
+			),
+			computeAlarmWarnRule("compute-broker-route-fault", []string{"refusal_code", "hijack_route", "stream_route", "stream_deadline"},
+				"a broker route answered in a way its row does not allow and was refused",
+				"a fault of the release, never of a caller: the broker's log names the route; the request was refused whole, so file it, and roll the release back where §31's failure signals rise with it",
 			),
 			{
 				class:   "compute-cache-day",

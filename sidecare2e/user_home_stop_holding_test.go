@@ -4,6 +4,8 @@ package sidecare2e
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os/exec"
 	"strings"
 	"testing"
@@ -57,8 +59,8 @@ func askHome4StopHolding(ctx context.Context, t testing.TB, native *userVariantN
 // got it home as her plan ended. `ur indexer rm --store` signs and moves nothing. Naming the laptop again gives it up.
 // `ur storage migrate` says what moves, what each other device keeps and loses and what stays readable, and does it,
 // the NAS killed on the way. Everything stored so far then opens on the NAS alone, and each other device, one that was
-// away included, stands on storage of its own that it writes, with the files of its folders where they were, until the
-// ordinary pairing brings two of them together again.
+// away included, stands on storage of its own that it writes, with the files of its folders where they were and the
+// change it could not send, until the ordinary pairing brings two of them together again.
 func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-4", userVariantStore, userVariantHosted)
 	git, err := exec.LookPath("git")
@@ -76,8 +78,13 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		world.SignUp(ctx, t)
 		world.OpenDevices(ctx, t)
 		nas, laptop := world.Nas, world.Laptop
-		world.NameDevice(ctx, t, laptop.Binding.SidecarId, "laptop")
-		laptop.AwaitConfig(ctx, t, world.NameDevice(ctx, t, nas.Binding.SidecarId, "nas"))
+		// she named her devices on her phone, or never did
+		keeperName, laptopName := "this device", "A device with no name"
+		if !hosted {
+			keeperName, laptopName = "nas", "laptop"
+			world.NameDevice(ctx, t, laptop.Binding.SidecarId, laptopName)
+			laptop.AwaitConfig(ctx, t, world.NameDevice(ctx, t, nas.Binding.SidecarId, keeperName))
+		}
 		journey := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Sam", holder: nas}
 		journey.repoId = journey.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("the laptop's repo name"))
 		clone, text := journey.clone(ctx, t, laptop), ""
@@ -88,10 +95,12 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 		}
 		write("Start the notes")
+		const fromTheTrain = "from the train.txt"
+		waiting, photosName := privacy.Capture.CanaryText("saved on the train"), privacy.Capture.CanaryText("the photos' name")
 		var photos *home3Store
 		var photosFiles map[string]string
 		if !hosted {
-			photos, photosFiles = makeHome4Repo(ctx, t, world, run, privacy, privacy.Capture.CanaryText("the photos' name"), "photos on the phone", 2, home4FileByteCount)
+			photos, photosFiles = makeHome4Repo(ctx, t, world, run, privacy, photosName, "photos on the phone", 2, home4FileByteCount)
 		}
 		uses := func(native *userVariantNative, holder *userVariantNative) {
 			t.Helper()
@@ -102,16 +111,33 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			})
 			native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 		}
+		finishes := func(native *userVariantNative, what string) {
+			t.Helper()
+			// a store takes back what it gave away once it has deleted its own copy: until then the move pauses and says
+			// so, and she starts it again
+			freesCtx, cancel := context.WithTimeout(ctx, featMoveFreesTimeout)
+			defer cancel()
+			if err := s5WaitEvery(freesCtx, 5*time.Second, func() error {
+				words := moveFeatNativeWhole(ctx, t, native)
+				if strings.Contains(words[max(0, strings.LastIndex(words, "paused: ")):], featMoveStillFreeing) {
+					return errors.New(featMoveStillFreeing)
+				}
+				if !strings.Contains(words, "done: ") {
+					t.Fatalf("%s ended with %q\n%s", what, words, native.recentLog())
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("%s: %v\n%s", what, err, native.recentLog())
+			}
+		}
 		moves := func(native *userVariantNative, what string) {
 			t.Helper()
 			awaitFeatOffer(ctx, t, native, what, "the newest pending")
-			if words := moveFeatNativeWhole(ctx, t, native); !strings.Contains(words, "done: ") {
-				t.Fatalf("%s ended with %q\n%s", what, words, native.recentLog())
-			}
+			finishes(native, what)
 		}
 
 		// the store is at another computer: the laptop took it, or a plan did and the NAS got it home again
-		holder := laptop
+		holder, stopped := laptop, uint64(0)
 		if hosted {
 			holder = nas
 			restart := func(mode sidecar.StorageMode) {
@@ -130,6 +156,7 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			awaitFeatFollowed(ctx, t, journey, laptop, clone.head(ctx, t))
 			write("Go on in the hosted store")
 			endFeatPlan(ctx, t, world.Network.NetworkId)
+			stopped = world.HostedTip(ctx, t)
 			restart(sidecar.StorageModeNetwork)
 			moves(nas, "the hosted store's move home")
 		} else {
@@ -142,8 +169,10 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		for _, native := range []*userVariantNative{nas, laptop} {
 			uses(native, holder)
 		}
-		awaitFeatFollowed(ctx, t, journey, laptop, clone.head(ctx, t))
 		write("Go on at the " + holder.Name)
+		for _, native := range []*userVariantNative{nas, laptop} {
+			awaitFeatFollowed(ctx, t, journey, native, clone.head(ctx, t))
+		}
 
 		// asked for, and nothing is signed or moved: every device goes on at the store
 		askHome4StopHolding(ctx, t, nas)
@@ -160,6 +189,15 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			})
 			uses(nas, laptop)
 			askHome4StopHolding(ctx, t, nas)
+			// the phone is out of reach as the storage goes back, with a change it could not send
+			world.Ingress.SetOffline(userVariantPhone, true)
+			awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone to learn that the laptop is out of reach", func(ctx context.Context) (bool, error) {
+				_, err := photos.repo(photos.core()).ReadHead(ctx, &sidecar.EvsReadArgs{Path: fromTheTrain, Fresh: true, NoWait: true}, io.Discard)
+				return errors.Is(err, sidecar.ErrEvsHolderOffline), nil
+			})
+			if status := photos.save(ctx, t, fromTheTrain, waiting); status != "queued" {
+				t.Fatalf("a change the phone could not send is %q", status)
+			}
 		} else {
 			// the laptop is away as the storage goes back, and learns of it later
 			laptop.Stop()
@@ -168,10 +206,10 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		// the review, in the words `ur storage migrate` starts with
 		review := nas.Terminal(ctx, t, "storage", "migrate")
 		shown := review.Await("[y/N] ")
-		said := []string{"laptop keeps its own storage again", "starts from the changes it holds waiting", "until both sides compare the numbers and pair again",
-			"Everything stored so far stays readable on nas"}
+		said := []string{laptopName + " keeps its own storage again", "starts from the changes it holds waiting", "until both sides compare the numbers and pair again",
+			"Everything stored so far stays readable on " + keeperName}
 		if hosted {
-			said = append(said, "stays on nas and becomes that device's own: nothing moves")
+			said = append(said, "stays on "+keeperName+" and becomes that device's own: nothing moves")
 		} else {
 			said = append(said, "moves from laptop to nas and becomes that device's own", "The old store stays until nas has checked every object")
 		}
@@ -191,9 +229,7 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			review.End()
 			nas.Start(ctx, t)
 			run.AddFaults(1)
-			if words := moveFeatNativeWhole(ctx, t, nas); !strings.Contains(words, "done: ") {
-				t.Fatalf("the storage's move back to the NAS ended with %q\n%s\n%s", words, nas.recentLog(), laptop.recentLog())
-			}
+			finishes(nas, "the storage's move back to the NAS")
 		} else if words := review.Finish(); !strings.Contains(words, "done: ") {
 			t.Fatalf("the NAS keeping its storage ended with %q\n%s", words, nas.recentLog())
 		}
@@ -242,6 +278,7 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		if !hosted {
 			photos.awaitExport(ctx, t, nas, photosFiles)
 			phone := world.Phone.app
+			world.Ingress.SetOffline(userVariantPhone, false)
 			awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone to go on with storage of its own", func(ctx context.Context) (bool, error) {
 				status := homeStorageStatus(ctx, t, phone)
 				return status.Mode == string(sidecar.StorageModeIsland) && status.HolderId != nil &&
@@ -258,10 +295,31 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			shot := privacy.Capture.CanaryText("the phone's own shot")
 			shots.save(ctx, t, "shot.txt", shot)
 			shots.awaitOpen(ctx, t, phone, "shot.txt", shot)
+			// what it held waiting is there too, in a repo of that name
+			awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone's own repo of what it held waiting", func(ctx context.Context) (bool, error) {
+				names, _ := phone.Core().RepoNames()
+				for id, name := range names {
+					if name != photosName || id.String() == photos.repoId.String() {
+						continue
+					}
+					repoId, err := sdk.ParseId(id.String())
+					if err != nil {
+						return false, err
+					}
+					kept := &home3Store{world: world, run: run, laptop: laptop, repoId: repoId}
+					file := kept.open(ctx, t, phone, fromTheTrain)
+					return file.Ok && string(file.Data) == waiting, nil
+				}
+				return false, nil
+			})
 			// unpaired until both sides say so, as any two of her devices
 			pairUserHome(ctx, t, nas, world.Phone)
 		}
-		(&home3Store{world: world, run: run, laptop: laptop, repoId: journey.repoId}).serversHoldNothing(ctx, t)
+		if !hosted {
+			photos.serversHoldNothing(ctx, t)
+		} else if tip := world.HostedTip(ctx, t); tip != stopped {
+			t.Errorf("api's log went on from %d to %d after the store went home", stopped, tip)
+		}
 		privacy.Check(ctx, t)
 		run.Complete()
 	})

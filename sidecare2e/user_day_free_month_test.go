@@ -356,7 +356,7 @@ func (self *userDay3Month) openSchedule(ctx context.Context, t testing.TB, revie
 
 // What the NAS's own stops and starts leave in the services' log: it draws new provide keys at each start, so it
 // refuses the contract a service's client still holds for its last run and ends that one sequence, after which the
-// client opens another, as the messages that follow show; and a stop ends a session it was still opening.
+// client opens another, as the messages that follow show.
 func (self *userDay3Month) startsNasAgain(t testing.TB) {
 	t.Helper()
 	nas := regexp.QuoteMeta(self.Receiver.app.Core().Identity().ClientId.String())
@@ -364,7 +364,6 @@ func (self *userDay3Month) startsNasAgain(t testing.TB) {
 		`\] \[r\]` + nas + `<-` + caseRedisId + ` s\([0-9a-f-]+\) exit contract verification failed \(Service\)$`:                     "the NAS, started again, refuses a contract made for its last run",
 		`\] \[r\]` + nas + `<-` + caseRedisId + ` s\([0-9a-f-]+\) ack could not register contracts = Contract verification failed\.$`: "the NAS, started again, does not answer a sequence of its last run",
 		`\] \[r\]` + nas + `<-` + caseRedisId + ` s\([0-9a-f-]+\) exit could not receive ack = Contract verification failed\.$`:       "the NAS, started again, ends a sequence of its last run",
-		`\] \[tls\]` + nas + ` client c=false ` + caseRedisId + ` completeHandshake failed: context canceled$`:                        "the NAS stops while it opens a session with a service",
 	} {
 		if err := self.closing.Surprises().Expect(reason, sidecartest.CaseSurpriseError, line, 0, 4); err != nil {
 			t.Fatal(err)
