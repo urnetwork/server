@@ -73,10 +73,9 @@ func TestE2eUserTmpl12(t *testing.T) {
 		weekly.merged(ctx, t, repository, "Limit everything", map[string]string{"api/limit.go": tmpl12Limits(),
 			"api/limit_test.go": "package api\n\nimport \"testing\"\n\nfunc TestLimit(t *testing.T) {\n\tif !Limit09(20) {\n\t\tt.Fatal(\"20 is within the limit\")\n\t}\n}\n"})
 
-		score := sidecar.ProgramTemplateMutationScore{}
 		edges := func(tests ...string) string { return "package api\n\nimport \"testing\"\n" + strings.Join(tests, "") }
 		four := edges(tmpl12Test(0, ""), tmpl12Test(1, ""), tmpl12Test(2, ""), tmpl12Test(3, ""))
-		job := weekly.work(repository, &tmplWeeklyJob{measure: tmpl12Evidence(nil, &score), fix: func(attempt int, tree map[string]string) {
+		job := weekly.work(repository, &tmplWeeklyJob{fix: func(attempt int, tree map[string]string) {
 			switch attempt {
 			case 1:
 				tree[added] = edges(tmpl12Test(0, ""), tmpl12Test(1, ""), tmpl12Test(2, ""), tmpl12Test(3, " // fails run 4 of 5"))
@@ -93,7 +92,7 @@ func TestE2eUserTmpl12(t *testing.T) {
 		for i := range 5 {
 			survivors = append(survivors, "Gremlins "+tmpl12Place(i)+" CONDITIONALS_BOUNDARY")
 		}
-		requireTmplTold(t, job, survivors, "mutant test failed its filters", "new test api.example/api/TestLimit04Edge has no mutant it fails on")
+		requireTmplTold(t, job, survivors, "mutant test failed its filters: api.example/api/TestLimit03Edge didn't pass five runs on the unchanged code", "new test api.example/api/TestLimit04Edge has no mutant it fails on")
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Mutation testing, 4 fixes in "+repository), sdk.SidecarDecisionApprove)
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: "+proposal+" in "+repository), sdk.SidecarDecisionApprove)
 		run := world.result(ctx, t, installed, 1)
@@ -161,11 +160,11 @@ func TestE2eUserTmpl12(t *testing.T) {
 		windows := func(count int) string {
 			text := edges()
 			for i := range count {
-				text += fmt.Sprintf("\nfunc TestWindow%02dEdge(t *testing.T) { // kills api/window.go:%d\n\tif Window%02d(%d) {\n\t\tt.Fatal(\"%d is over the window\")\n\t}\n}\n", i, 4+4*i, i, i, i)
+				text += fmt.Sprintf("\nfunc TestWindow%02dEdge(t *testing.T) {\n\tif Window%02d(%d) {\n\t\tt.Fatal(\"%d is over the window\")\n\t}\n}\n", i, i, i, i)
 			}
 			return text
 		}
-		job = weekly.work(repository, &tmplWeeklyJob{measure: tmpl12Evidence(&recorded, &score), fix: func(attempt int, tree map[string]string) {
+		job = weekly.work(repository, &tmplWeeklyJob{fix: func(attempt int, tree map[string]string) {
 			tree["api/window_test.go"] = windows([]int{1, 3, 3}[attempt-1])
 		}})
 		world.monday(ctx, t, 2)
@@ -214,7 +213,7 @@ func TestE2eUserTmpl13(t *testing.T) {
 
 		old := "\n\ndef test_two():\n    assert decode(encode([\"a\", \"b\"])) == [\"a\", \"b\"]\n"
 		fixed := tmpl13Property("@example([\"a,b\"])\n", "words") + old
-		job := weekly.work(pipeline, &tmplWeeklyJob{measure: tmpl13Encoder, fix: func(attempt int, tree map[string]string) {
+		job := weekly.work(pipeline, &tmplWeeklyJob{fix: func(attempt int, tree map[string]string) {
 			switch attempt {
 			case 1:
 				// the bug hidden behind what the property no longer tries
@@ -226,7 +225,8 @@ func TestE2eUserTmpl13(t *testing.T) {
 			}
 		}})
 		world.monday(ctx, t, 2)
-		requireTmplTold(t, job, []string{"pipeline/encode.py: encode and decode (a round trip)"}, "invalid property or missing regression", "invalid property or missing regression")
+		requireTmplTold(t, job, []string{"pipeline/encode.py: encode and decode (a round trip)"}, "invalid property or missing regression: tests.test_encode/test_round_trip: it discarded 50 of 100 inputs, and fewer than one in ten may be",
+			"invalid property or missing regression: tests.test_encode/test_round_trip: it keeps no input that failed")
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Property tests and fuzzing, 1 fix in "+pipeline), sdk.SidecarDecisionApprove)
 		run := world.result(ctx, t, installed[pipeline], 1)
 		fix := requireTmplDelivery(t, "the encoder's Monday", run, sidecar.ProgramTemplateDeliveryReady, "")

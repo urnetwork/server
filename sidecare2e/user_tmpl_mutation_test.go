@@ -7,13 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -154,120 +151,6 @@ func TestE2eUserTmpl12Notes(t *testing.T) {
 	})
 }
 
-// The places Gremlins' report gives one status, "file:line".
-func tmpl12Mutants(report, status string) ([]string, error) {
-	var read struct {
-		Files []struct {
-			Name      string `json:"file_name"`
-			Mutations []struct {
-				Status string `json:"status"`
-				Line   int    `json:"line"`
-			} `json:"mutations"`
-		} `json:"files"`
-	}
-	if err := json.Unmarshal([]byte(report), &read); err != nil {
-		return nil, fmt.Errorf("Gremlins' report: %w", err)
-	}
-	places := []string{}
-	for _, file := range read.Files {
-		for _, mutation := range file.Mutations {
-			if mutation.Status == status {
-				places = append(places, fmt.Sprintf("%s:%d", file.Name, mutation.Line))
-			}
-		}
-	}
-	return places, nil
-}
-
-// The body of a Go test, past its line.
-func tmpl12Body(tree map[string]string, test string) string {
-	for name, text := range tree {
-		if _, after, ok := strings.Cut(text, "\nfunc "+test+"("); ok && strings.HasSuffix(name, "_test.go") {
-			_, body, _ := strings.Cut(after, "\n")
-			body, _, _ = strings.Cut(body, "\n}\n")
-			return body
-		}
-	}
-	return ""
-}
-
-// What the worker measures of the tests an attempt adds: five runs each on the unchanged code, then the whole suite on
-// each surviving mutant's code. A test no mutant fails has nothing to show for it. The full run's score is compared
-// with the last one recorded, or with the base's own.
-func tmpl12Evidence(recorded *sidecar.ProgramTemplateMutationScore, last *sidecar.ProgramTemplateMutationScore) func(context.Context, *tmplWeeklyWorker) (sidecar.ProgramTemplateFinishEvidence, error) {
-	return func(ctx context.Context, worker *tmplWeeklyWorker) (sidecar.ProgramTemplateFinishEvidence, error) {
-		evidence := sidecar.ProgramTemplateFinishEvidence{Weekly: true}
-		score := func(tree map[string]string) (score sidecar.ProgramTemplateMutationScore, survivors []string, err error) {
-			report, _, err := worker.tool(ctx, tree, "Gremlins", nil, "gremlins", "unleash", "--output=mutants.json")
-			if err != nil {
-				return score, nil, err
-			}
-			killed, err := tmpl12Mutants(report, "KILLED")
-			if err != nil {
-				return score, nil, err
-			}
-			survivors, err = tmpl12Mutants(report, "LIVED")
-			return sidecar.ProgramTemplateMutationScore{Killed: uint32(len(killed)), Covered: uint32(len(killed) + len(survivors))}, survivors, err
-		}
-		before, survivors, err := score(worker.base)
-		if err != nil {
-			return evidence, err
-		}
-		evidence.Before = before
-		if recorded != nil {
-			evidence.Before = *recorded
-		}
-		if evidence.After, _, err = score(worker.candidate); err != nil {
-			return evidence, err
-		}
-		*last = evidence.After
-		stood, err := worker.tests(ctx, worker.base, nil)
-		if err != nil {
-			return evidence, err
-		}
-		runs, err := worker.five(ctx, worker.unchanged())
-		if err != nil {
-			return evidence, err
-		}
-		tests := map[string]*sidecar.ProgramTemplateMutantTest{}
-		for _, place := range survivors {
-			file, number, _ := strings.Cut(place, ":")
-			line, err := strconv.Atoi(number)
-			if err != nil {
-				return evidence, err
-			}
-			mutated := worker.unchanged()
-			lines := strings.Split(mutated[file], "\n")
-			code, mutant, _ := strings.Cut(lines[line-1], "// mutant: ")
-			equivalent := strings.HasSuffix(mutant, " equivalent")
-			lines[line-1] = code + "// mutated" + map[bool]string{true: " into the same"}[equivalent]
-			mutated[file] = strings.Join(lines, "\n")
-			results, err := worker.tests(ctx, mutated, nil)
-			if err != nil {
-				return evidence, err
-			}
-			for name, passed := range results {
-				if _, old := stood[name]; old || passed || tests[name] != nil {
-					continue
-				}
-				body := tmpl12Body(worker.candidate, name[strings.LastIndex(name, "/")+1:])
-				copies := 0
-				for other := range results {
-					if tmpl12Body(worker.candidate, other[strings.LastIndex(other, "/")+1:]) == body {
-						copies++
-					}
-				}
-				tests[name] = &sidecar.ProgramTemplateMutantTest{Test: name, Mutant: "CONDITIONALS_BOUNDARY at " + place, Built: true, Passes: runs[name], FailedOnMutant: true,
-					Asserts: strings.Contains(body, "t.Fatal("), Duplicate: copies != 1, Equivalent: equivalent}
-			}
-		}
-		for _, name := range slices.Sorted(maps.Keys(tests)) {
-			evidence.Mutants = append(evidence.Mutants, *tests[name])
-		}
-		return evidence, nil
-	}
-}
-
 // 17 limits of the service, each with one covered mutant. No test sees the first five, and the fifth is equivalent.
 func tmpl12Limits() string {
 	text := "package api\n"
@@ -277,7 +160,7 @@ func tmpl12Limits() string {
 			status = "LIVED"
 		}
 		if i == 4 {
-			code, status = "n*n > -1", "LIVED equivalent"
+			code, status = "n*n > -1", "LIVED"
 		}
 		text += fmt.Sprintf("\nfunc Limit%02d(n int) bool {\n\treturn %s // mutant: CONDITIONALS_BOUNDARY %s\n}\n", i, code, status)
 	}
@@ -289,7 +172,12 @@ func tmpl12Place(i int) string {
 	return fmt.Sprintf("api/limit.go:%d", 4+4*i)
 }
 
-// A test at a limit's own edge, which its mutant fails. more is a word on the test's line for the stand-in.
+// A test at a limit's own edge, which its mutant fails, but for the fifth's, which nothing can. more is a word on the
+// test's line for the scripted tools.
 func tmpl12Test(i int, more string) string {
-	return fmt.Sprintf("\nfunc TestLimit%02dEdge(t *testing.T) { // kills %s%s\n\tif Limit%02d(%d) {\n\t\tt.Fatal(\"%d is over the limit\")\n\t}\n}\n", i, tmpl12Place(i), more, i, i, i)
+	expect := fmt.Sprintf("Limit%02d(%d)", i, i)
+	if i == 4 {
+		expect = "!" + expect
+	}
+	return fmt.Sprintf("\nfunc TestLimit%02dEdge(t *testing.T) {%s\n\tif %s {\n\t\tt.Fatal(\"the edge of limit %d moved\")\n\t}\n}\n", i, more, expect, i)
 }

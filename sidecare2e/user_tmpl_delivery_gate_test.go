@@ -120,13 +120,13 @@ func TestE2eUserTmpl11(t *testing.T) {
 		}
 
 		// one test lost and one skipped, each named
-		lost := []string{"failure 1 test lost, 1 more skipped", "failure lost: pytest.test_old_form", "failure skipped: pytest.test_empty"}
+		lost := []string{"failure 1 test lost, 1 more skipped", "failure lost: tests.test_encode.test_old_form", "failure skipped: tests.test_encode.test_empty"}
 		kept := head + "import pytest\n" + round + "\n\n@pytest.mark.skip(reason=\"decided elsewhere\")\n" + empty
 		pull := world.propose(ctx, t, pipeline, "Drop the old form", map[string]string{tests: kept})
 		world.requireGate(ctx, t, pull, refused("unit-tests"), lost...)
 		blocked(pull)
 		// no change approves itself
-		rows := "[\n" + `  {"test": "pytest.test_old_form", "change": "lost", "reason": "no caller uses the old form"},` + "\n" + `  {"test": "pytest.test_empty", "change": "skipped", "reason": "an empty list is decided elsewhere"}` + "\n]\n"
+		rows := "[\n" + `  {"test": "tests.test_encode.test_old_form", "change": "lost", "reason": "no caller uses the old form"},` + "\n" + `  {"test": "tests.test_encode.test_empty", "change": "skipped", "reason": "an empty list is decided elsewhere"}` + "\n]\n"
 		own := world.propose(ctx, t, pipeline, "Drop the old form and say so", map[string]string{tests: kept, approved: rows})
 		world.requireGate(ctx, t, own, refused("unit-tests"), append([]string{`failure Only a pull request titled "Changes checks:" adds to the quarantine or the approved tests`}, lost...)...)
 		blocked(own)

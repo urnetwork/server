@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -402,6 +403,8 @@ type tmplChecksGuest struct {
 	base   map[string]string
 	tools  map[string]string
 	closed bool
+	// How often each command ran on each tree, by the digest of both. Guarded by the host's stateLock.
+	ran map[[32]byte]int
 }
 
 func (self *tmplChecksHost) open(ctx context.Context, target sidecar.ProgramTemplateCheckout, phase string) (*tmplChecksGuest, error) {
@@ -505,7 +508,18 @@ func (self *tmplChecksGuest) run(ctx context.Context, tree map[string]string, ch
 	}
 	command := exec.CommandContext(ctx, "python3", append([]string{"-I", "-B", self.tools[check.Tool+"@"+check.Version]}, argv[1:]...)...)
 	command.Dir = root
-	command.Env = append(self.host.reach(), "PATH=/usr/bin:/bin", "HOME="+self.dir)
+	// which run of this very command on this very tree it is, for a test that fails one of several
+	again, err := json.Marshal([]any{check.Command, tree, env})
+	if err != nil {
+		return nil, 0, err
+	}
+	self.host.stateLock.Lock()
+	if self.ran == nil {
+		self.ran = map[[32]byte]int{}
+	}
+	self.ran[sha256.Sum256(again)]++
+	command.Env = append(self.host.reach(), "PATH=/usr/bin:/bin", "HOME="+self.dir, "UR_RUN="+strconv.Itoa(self.ran[sha256.Sum256(again)]))
+	self.host.stateLock.Unlock()
 	for _, name := range slices.Sorted(maps.Keys(env)) {
 		command.Env = append(command.Env, name+"="+env[name])
 	}
@@ -781,6 +795,8 @@ func (self *tmplChecksChecker) Fix(ctx context.Context, request sidecar.ProgramT
 		fix = own
 	}
 	self.host.requests = append(self.host.requests, request)
+	// each attempt's runs are counted for themselves, so that a test which fails one of several fails it every time
+	self.ran = nil
 	self.host.stateLock.Unlock()
 	if fix == nil {
 		return nil, errors.New("no agent works on this run")

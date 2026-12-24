@@ -5,11 +5,7 @@ package sidecare2e
 
 import (
 	"context"
-	"fmt"
-	"maps"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -105,48 +101,4 @@ const (
 func tmpl13Property(example, assume string) string {
 	return "from hypothesis import assume, example, given\nfrom hypothesis import strategies as st\n\nfrom pipeline.encode import decode, encode\n\n\n" + example +
 		"@given(st.lists(st.text()))\ndef test_round_trip(words):\n    assume(" + assume + ")\n    assert decode(encode(words)) == words\n"
-}
-
-// What the worker measures of the encoder's property: how many inputs it drew and discarded, whether it sees an encoder
-// that joins by another sign, and whether the input the repository keeps fails on the old code.
-func tmpl13Encoder(ctx context.Context, worker *tmplWeeklyWorker) (sidecar.ProgramTemplateFinishEvidence, error) {
-	suite := func(tree map[string]string) (string, int, error) {
-		return worker.tool(ctx, tree, "Hypothesis", nil, "uv", "run", "--locked", "pytest", "--hypothesis-show-statistics")
-	}
-	evidence := sidecar.ProgramTemplateFinishEvidence{}
-	shown, _, err := suite(worker.candidate)
-	if err != nil {
-		return evidence, err
-	}
-	counts := regexp.MustCompile(`(\d+) passing examples, (\d+) failing examples, (\d+) invalid examples`).FindStringSubmatch(shown)
-	if counts == nil {
-		return evidence, fmt.Errorf("Hypothesis showed no statistics:\n%s", shown)
-	}
-	property := sidecar.ProgramTemplatePropertyEvidence{}
-	for i, count := range counts[1:] {
-		number, err := strconv.ParseUint(count, 10, 32)
-		if err != nil {
-			return evidence, err
-		}
-		property.Generated += number
-		if i == 2 {
-			property.Discarded = number
-		}
-	}
-	seeded := maps.Clone(worker.candidate)
-	seeded["pipeline/encode.py"] = strings.Replace(seeded["pipeline/encode.py"], "\",\".join(", "\";\".join(", 1)
-	shown, exit, err := suite(seeded)
-	if err != nil {
-		return evidence, err
-	}
-	property.SeededMutantCaught = exit == 1 && strings.Contains(shown, "FAILED "+tmpl13File+"::test_round_trip")
-	if strings.Contains(worker.candidate[tmpl13File], "\n@example(") {
-		property.Regression = tmpl13File
-		if shown, exit, err = suite(worker.unchanged()); err != nil {
-			return evidence, err
-		}
-		property.Replays = exit == 1 && strings.Contains(shown, "Falsifying explicit example: test_round_trip(")
-	}
-	evidence.Properties = append(evidence.Properties, property)
-	return evidence, nil
 }
