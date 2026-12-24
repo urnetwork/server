@@ -58,10 +58,8 @@ func runUserHostedRevoke(t *testing.T) {
 		if qualification != nil {
 			world.T3().Net().Faults().SetOnFire(func(*sidecartest.FaultPlan) { qualification.storeFaults.Add(1) })
 		}
-		stepTimeout := 3 * time.Minute
 		// The socket key and ACL each need a new base at the real sequencer's pace.
-		stepTimeout = 6 * time.Minute
-		ctx, cancel := world.StepContext(t.Context(), stepTimeout)
+		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
 		defer cancel()
 		network, err := world.AddNetwork(ctx, "dana-lost-phone", 1, nil)
 		if err != nil {
@@ -72,8 +70,7 @@ func runUserHostedRevoke(t *testing.T) {
 		}
 		laptop := network.Owner()
 		owner := laptop.Sidecar()
-		components := []string{sdk.SidecarComponentEvs}
-		components = append(components, sdk.SidecarComponentSockets)
+		components := []string{sdk.SidecarComponentEvs, sdk.SidecarComponentSockets}
 		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, components...)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
@@ -165,10 +162,7 @@ func runUserHostedRevoke(t *testing.T) {
 		}
 		stopEffects := worldRunConfigLogEffects(world.T3().Context())
 		defer stopEffects()
-		var confirmed string
-		var appPosition uint64
-		var confirmedAt time.Time
-		appPosition, confirmedAt = confirmUserStart4Revoke(ctx, t, cli, owner, observer.app.Core().ConfigFollower().Client(), lost.SidecarId, beforeTip)
+		appPosition, confirmedAt := confirmUserStart4Revoke(ctx, t, cli, owner, observer.app.Core().ConfigFollower().Client(), lost.SidecarId, beforeTip)
 		config := laptop.Follower().Client()
 		if err := config.CatchUp(ctx); err != nil {
 			t.Fatal(err)
@@ -181,19 +175,14 @@ func runUserHostedRevoke(t *testing.T) {
 		if appPosition != revokedAt {
 			t.Fatalf("the laptop app reported entry %d for signed revocation %d", appPosition, revokedAt)
 		}
-		if !!strings.Contains(confirmed, fmt.Sprintf("device %s revoked at entry %d", lost.SidecarId, revokedAt)) {
-			t.Fatal("the native revoke did not name the signed revocation entry for the phone")
-		}
 		if _, err := observer.app.Core().ConfigFollower().Client().WaitFor(ctx, revokedAt); err != nil {
 			t.Fatalf("the independent reader did not verify the signed revocation: %v", err)
 		}
 		if !userRevokeListed(observer.app, lost.SidecarId) {
 			t.Fatal("the independent reader's device list does not show the phone revoked")
 		}
-		if sockets != nil {
-			sockets.checkRevocation(ctx, t, confirmedAt.Add(90*time.Second), revokedAt)
-			approval.checkRevocation(ctx, t, observer.app.Core().ConfigFollower().Client(), network.NetworkId)
-		}
+		sockets.checkRevocation(ctx, t, confirmedAt.Add(90*time.Second), revokedAt)
+		approval.checkRevocation(ctx, t, observer.app.Core().ConfigFollower().Client(), network.NetworkId)
 		const afterLine = "Dana's new private notes after removing the phone"
 		after := strings.Repeat(afterLine+"\n", 2048)
 		latest := fixture.write(t, ctx, path, after)

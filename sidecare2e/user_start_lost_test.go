@@ -143,6 +143,7 @@ func TestE2eUserStart4(t *testing.T) {
 		if output, err := laptop.run(ctx, "devices"); err != nil || !strings.Contains(output, world.identity.SidecarId.String()) {
 			t.Fatalf("ur devices on the laptop: %v\n%s", err, output)
 		}
+		removed := ""
 		for _, answer := range []string{"no", "yes"} {
 			terminal := laptop.Terminal(ctx, t, "devices", "revoke", world.identity.SidecarId.String())
 			shown := terminal.Await("Revoke it? [y/N] ")
@@ -157,6 +158,7 @@ func TestE2eUserStart4(t *testing.T) {
 				t.Fatalf("the laptop answers Dana's %s with %q", answer, words)
 			}
 			closing.Screens().Showed("laptop", "removal answered "+answer, words)
+			removed = words
 		}
 		closing.Screens().Says("laptop", "removal", world.identity.SidecarId.String()+" as lost")
 		world.awaitRefused(ctx, t, time.Now().Add(userStart4CloseTimeout))
@@ -175,6 +177,7 @@ func TestE2eUserStart4(t *testing.T) {
 			}
 			return userRevokeListed(tablet, world.identity.SidecarId), nil
 		})
+		requireUserStart4Entry(t, config, world.identity.SidecarId, removed)
 		world.awaitOut(ctx, t)
 		if !community {
 			select {
@@ -389,6 +392,7 @@ func TestE2eUserStart4ClosesWhatThePhoneHadOpen(t *testing.T) {
 			return err == nil && len(paths) == 2 && !bytes.Equal(paths[0], oldPaths[0]) && bytes.Equal(paths[1], oldPaths[0]),
 				fmt.Errorf("the tablet holds %d socket keys: %w", len(paths), err)
 		})
+		requireUserStart4Entry(t, tablet.Core().ConfigFollower().Client(), world.identity.SidecarId, words)
 		if err := exchangeUserStart2(tablet.GetSockets(), "still hers"); err != nil {
 			t.Errorf("the tablet lost the laptop with the phone: %v", err)
 		}
@@ -404,6 +408,20 @@ func TestE2eUserStart4ClosesWhatThePhoneHadOpen(t *testing.T) {
 		closing.expect(world.expected(repoId, []int{len(note)}, nil))
 		closing.finish(ctx, t)
 	})
+}
+
+// Holds what the laptop said of the removal to the entry of the signed log that revokes the device, as another of Dana's
+// devices has verified it.
+func requireUserStart4Entry(t testing.TB, config *sidecar.ConfigClient, lostId sidecar.Id, words string) {
+	t.Helper()
+	row := config.State().Sidecar(lostId)
+	if row == nil || row.Row.GetRevokedAt() == 0 {
+		t.Fatalf("the signed config does not revoke %s", lostId)
+	}
+	said := fmt.Sprintf("device %s revoked at entry %d", lostId, row.Row.GetRevokedAt())
+	if !slices.ContainsFunc(strings.Split(words, "\n"), func(line string) bool { return strings.TrimSpace(line) == said }) {
+		t.Fatalf("the laptop answers Dana's yes with %q, want the line %q", words, said)
+	}
 }
 
 // Dana's network on the variant with her tablet and her laptop.

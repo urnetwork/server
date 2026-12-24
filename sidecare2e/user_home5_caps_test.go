@@ -319,7 +319,7 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.Configure = append(settings.Configure, closing.join)
-		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+		openPhone := func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, func(settings *sidecar.SidecarSettings) {
 				// the phone tells two uses of a file apart by the hour, which the case cannot wait for; a second is the least
@@ -331,6 +331,7 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 			hearCaseApp(t, app)
 			return app
 		}
+		settings.OpenApp = openPhone
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
@@ -468,6 +469,34 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 				t.Logf("%s waits: %s of %v in repo %s", entry.State, entry.Kind, entry.Paths, entry.RepoId)
 			}
 			t.Fatalf("with the NAS off the phone shows %+v, and %d changes wait in its queue: %v", status, len(entries), err)
+		}
+
+		// the phone's app is killed and opened again with the NAS still off, and its disk holds all of that: the repo it
+		// keeps, the caps, what the cache let go of, and the photo that waits
+		if err := app.CloseAndWait(ctx); err != nil {
+			t.Fatalf("close the phone's app: %v", err)
+		}
+		app = openPhone(t, world.Phone)
+		world.Phone.app = app
+		s12SdkResult(ctx, t, "unlock the phone's app", func(callback sdk.SidecarResultCallback) { app.Unlock("", callback) })
+		awaitUserSdkState(ctx, t, app, sidecar.SidecarStateOnline, "")
+		awaitPassiveVaultT3(t, ctx, "the reopened app to stand on what its disk holds", func(context.Context) (bool, error) {
+			return app.Core().EvsClient() != nil && app.Core().StorageMode() == sidecar.StorageModeNetwork, nil
+		})
+		store.awaitAway(ctx, t)
+		// the NAS's name is in the network's config, which the app reads from its own disk now
+		awaitPassiveVaultT3(t, ctx, "the reopened app to say which device is off", func(context.Context) (bool, error) {
+			return app.Core().StorageStatus().Holder == "nas", nil
+		})
+		requireUserHome5Cached(ctx, t, journey, travel, "map.bin", true)
+		requireUserHome5Cached(ctx, t, journey, travel, "itinerary.txt", true)
+		requireUserHome5Cached(ctx, t, journey, photos, "kept.bin", false)
+		keep("ask the reopened app whether the travel repo is kept", func(callback sdk.SidecarResultCallback) { app.Storage().KeepsOffline(travel, callback) })
+		if file := userFindRead(ctx, t, app.GetEvs(), photos, "waiting.bin", 0); !file.Queued || !bytes.Equal(file.Data, waiting) {
+			t.Fatalf("the reopened app shows the waiting photo with %d bytes, queued %t, want its %d bytes, queued", len(file.Data), file.Queued, len(waiting))
+		}
+		if status := journey.status(ctx, t); status.QueuedCount != 1 || status.CacheCapByteCount != 1 || status.HolderReachable {
+			t.Fatalf("with the NAS off the reopened app shows %+v", status)
 		}
 
 		// the NAS comes back as full as it was: the photo made meanwhile waits on the phone until there is room, and what Sam
