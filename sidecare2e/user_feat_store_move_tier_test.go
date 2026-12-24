@@ -311,7 +311,7 @@ func (self *featTierWorld) arrangeClose(ctx context.Context, t testing.TB, closi
 		}
 		return refs, err
 	})
-	ledger := closing.computeLedger(network.T3Network)
+	ledger := closing.computeLedger(network)
 	ledger.Moves("credits "+network.Name, network.Name, creditNanoUsd)
 	ledger.Moves(computemodel.ComputeChargeKindStorage.String()+" "+network.Name, network.Name, -self.spent)
 	screens := closing.Screens()
