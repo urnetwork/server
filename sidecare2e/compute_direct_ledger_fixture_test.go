@@ -295,4 +295,3 @@ func (self *directComputeWorld) settleDirectUsage(ctx context.Context, call *sid
 	}
 	return settlement
 }
-
