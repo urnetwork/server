@@ -13,6 +13,7 @@
 # lan-address: an IPv4 address beyond loopback that the worker's machine has, which UR_E2E_LAN_ADDRESS names to the case.
 # cgroup: NAME.service, a unit of the worker's own cgroups to run in, delegated to the tests' user as a daemon's is.
 # tun: /dev/net/tun, with the right to make a tunnel device in the worker's own network, for a case that runs `ur tun`.
+TestE2eAgentSignsUpWithTwoSignatures	host-table	store5
 TestE2eUserStore3	host-table	store5
 TestE2eUserStore3Drops	host-table	store5
 TestE2eUserStore3Page	host-table	store5

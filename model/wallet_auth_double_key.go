@@ -12,6 +12,10 @@ package model
 //	POST /auth/add-auth         wallet_auth, a wallet added as a sign-in method
 //	POST /sn/wallet             the same challenge over a payout coldkey
 //
+// The other statements a chain key signs open no network, only change the one whose session sends them, and stay on the
+// chain's key: a payout wallet's consents (controller/sn_*_wallet_consent.go), a gamma deposit's claim (gamma_claim.go)
+// and the Seeker holder's mark (account_wallet_controller.go).
+//
 // The key is written with the wallet's row and never changed: a wallet proves nothing about it by its own signature
 // alone. It goes with the row, which a signed-in session removes (RemoveAuth) and no wallet signature does.
 //

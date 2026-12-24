@@ -55,6 +55,8 @@ THE FLOW (three calls)
 
    `blockchain` accepts `tao` or `bittensor` (case-insensitive; the server canonicalizes to `TAO`). Solana uses `solana`/`sol` with a base64 ed25519 signature; the challenge and message format are identical.
 
+   A chain wallet signs with a 256-bit curve alone. A wallet can register a double key too (Ed25519 and ML-DSA-65), and from then on every use of it needs both signatures. The challenge's answer then says `"double_key": true`, and `wallet_auth` carries two more fields, base64: `double_public_key` (1,984 bytes) and `double_signature` (3,373 bytes), over the same challenge. `POST /auth/network-create` and `POST /auth/add-auth` register the key with the wallet; no wallet signature changes or removes it. `ur signup --agent` always sends one. A wallet that registered none signs in as above and rests on its chain's key. The key's derivation and the signed bytes are in sidecar DESIGN-MCP.md §51.5.
+
 ADDRESS FORMAT
 
 An ss58 address of the 32-byte public key. The checksum is verified and the network prefix is pinned to 42 (Bittensor and generic substrate). Re-encoding the same public key under another prefix is rejected with `400 invalid wallet address` — one key therefore has exactly one accepted address string, which is what the account uniqueness checks rely on. One wallet address can be bound to one user; binding it elsewhere fails with `This wallet is already linked to another account.` A user holds at most one wallet per chain — one Solana and one Bittensor wallet, both usable for sign-in, so a Bittensor wallet can be added to an account that already has a Solana wallet and the reverse. Binding a *second, different* wallet of a chain the user already has fails with `A different wallet is already linked to this account. Remove that Bittensor wallet first; …` (naming the chain) — the previous behaviour silently replaced it. Rotating a wallet is therefore remove-then-add via `/auth/remove-auth`, which removes only the named chain's wallet; note the last remaining sign-in method cannot be removed (`cannot remove your last auth method`), so a wallet-only account first adds an email, phone, seedphrase, or the other chain's wallet.
@@ -69,6 +71,9 @@ ERRORS (message text, prefixed with the HTTP-style code)
 - `400 challenge timestamp mismatch` / `challenge blockchain mismatch` / `challenge wallet address mismatch` — the message or address does not match the issued challenge.
 - `400 invalid signature encoding` — the signature could not be decoded at all: not hex, not 64 bytes, or 64 bytes carrying the sr25519 marker that are not a well formed sr25519 signature.
 - `401 invalid signature` — the signature decoded but does not verify over the message (wrong key, wrong text, wrong context, or 64 bytes that verify under neither sr25519 nor ed25519).
+- `401 This wallet signs in with two signatures …` — the wallet registered a double key and the request carries no `double_public_key` and `double_signature`. Answered only once the wallet's own signature verified.
+- `401 The double signature is not this wallet's double key's over this challenge.` — another key, another challenge or address, or either half wrong.
+- `409 This wallet's network holds no double key …` — a double key sent for a wallet that registered none.
 - `401 challenge not found` — unknown challenge value.
 - `403 challenge already used` / `403 challenge expired` — request a new challenge.
 

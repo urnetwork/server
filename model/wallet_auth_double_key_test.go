@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -160,9 +161,13 @@ func countWalletNetworks(ctx context.Context) (count int) {
 func TestWalletDoubleKeyIsAskedForAtEverySignIn(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		clientSession := session.Testing_CreateClientSession(ctx, nil)
 		signer := newWalletDoubleKeySigner(t)
+		// each sign-up from a /29 of its own, as the per-source limit counts them, since that limit is not what refuses here
+		signUpCount := 0
 		create := func(walletAuth *WalletAuthArgs) *NetworkCreateResult {
+			signUpCount += 1
+			clientSession := session.NewLocalClientSession(ctx, fmt.Sprintf("198.51.100.%d:443", 8*signUpCount), nil)
+			defer clientSession.Cancel()
 			result, err := NetworkCreate(NetworkCreateArgs{NetworkName: "double-key-agent", Terms: true, WalletAuth: walletAuth}, clientSession)
 			if err != nil {
 				t.Fatal(err)
