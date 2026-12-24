@@ -294,7 +294,7 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 				return status.Mode == string(sidecar.StorageModeIsland) && status.HolderId != nil &&
 					status.HolderId.String() == phone.Core().Identity().SidecarId.String(), nil
 			})
-			world.StandPhone(ctx, t)
+			world.standAppOn(ctx, t, world.Phone, sidecar.StorageModeIsland)
 			repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo on the phone's own storage", func(callback sdk.SidecarResultCallback) {
 				phone.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("the name of the phone's own repo"), false, callback)
 			}))
