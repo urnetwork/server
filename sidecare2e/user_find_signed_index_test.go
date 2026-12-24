@@ -131,6 +131,8 @@ func TestE2eUserFind1SignedIndexMoves(t *testing.T) {
 		original, _ := write(targetPath, oldBody)
 		control, originalPin := write(controlPath, controlBody)
 
+		// the version of each path that the phone opened
+		read := map[string]uint64{}
 		checkRead := func(path string, version int64, info *sidecar.EvsFileInfo, body string) {
 			t.Helper()
 			opened := userFindRead(ctx, t, evs, sdkRepoId, path, version)
@@ -139,6 +141,7 @@ func TestE2eUserFind1SignedIndexMoves(t *testing.T) {
 				opened.TimeMillis != info.Time.UnixMilli() || string(opened.Data) != body {
 				t.Fatalf("the phone opened a different signed version of %s", info.Path)
 			}
+			read[info.Path] = info.Version
 		}
 
 		// Only the control is read by the phone. The target's new word must be
@@ -183,12 +186,17 @@ func TestE2eUserFind1SignedIndexMoves(t *testing.T) {
 			}
 		}
 		// These words occur only in the body. A phone that holds the index but
-		// not that text presents possible hits until the person opens the file.
+		// not that text presents possible hits until the person opens the file,
+		// whose text then verifies them.
 		checkHit := func(hit *sdk.SidecarSearchHit, want *sidecar.EvsFileInfo) {
 			t.Helper()
+			state := sdk.SidecarSearchHitPossible
+			if want != nil && read[want.Path] == want.Version {
+				state = sdk.SidecarSearchHitVerified
+			}
 			if hit == nil || hit.RepoId == nil || hit.RepoId.String() != sdkRepoId.String() ||
 				hit.Path != want.Path || hit.Version != int64(want.Version) ||
-				hit.State != sdk.SidecarSearchHitPossible || hit.Partition != sdk.SidecarSearchPartitionLatest ||
+				hit.State != state || hit.Partition != sdk.SidecarSearchPartitionLatest ||
 				hit.By != "" || hit.Correction != "" {
 				t.Fatalf("the phone did not return the exact local indexed version of %s: %+v", want.Path, hit)
 			}
