@@ -304,6 +304,8 @@ func TestE2eUserHome9Wake(t *testing.T) {
 				`\] \[tls\]` + clientId(laptop) + ` client c=false ` + apps + caseHandshakeUnanswered},
 			{"an app Sam opened again came into the middle of what the laptop was sending",
 				`\] \[r\]` + apps + `<-` + clientId(laptop) + ` s\([0-9a-f-]+\) exit gap timeout expected=0 `},
+			{"an app Sam opened again refuses the end of a handshake its last run began",
+				`\] \[tls\]` + apps + ` (server|client) c=(true|false) ` + clientId(laptop) + ` completeHandshake failed: local error: tls: bad record MAC$`},
 		} {
 			if err := closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, 4); err != nil {
 				t.Fatal(err)

@@ -459,7 +459,12 @@ func TestE2eUserHome2NothingAdmitted(t *testing.T) {
 			return row == nil || row.State == sidecar.IslandPairingEnded
 		})
 		islands.apart(ctx, t, "after the window passed")
-		if late := islands.confirm(ctx, t, pairing, true); late.Ok || !strings.HasPrefix(late.Code, "STORAGE_PAIR_") {
+		// an app that was killed inside the window keeps nothing of the pairing, and says that it knows none
+		refused := "STORAGE_PAIR_"
+		if run.Chaos {
+			refused = "STORAGE_REFUSED"
+		}
+		if late := islands.confirm(ctx, t, pairing, true); late.Ok || !strings.HasPrefix(late.Code, refused) {
 			t.Errorf("a yes on the phone after its window is answered %+v", late)
 		}
 		islands.apart(ctx, t, "after the late yes")
