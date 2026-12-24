@@ -21,10 +21,13 @@ import (
 func TestE2eUserFind1SignedIndexMoves(t *testing.T) {
 	run := newUserVariantRun(t, "FIND-1", userVariantHosted)
 	requireUserSdkFixture(t)
+	settings := defaultCaseCloseSettings("FIND-1")
+	settings.Privacy.UnshownKindReasons["original query"] = "the laptop replaced the file before the phone opened it"
+	closing := newCaseClose(t, "FIND-1", settings)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		privacy := sidecartest.NewPrivacyCapture()
@@ -125,6 +128,11 @@ func TestE2eUserFind1SignedIndexMoves(t *testing.T) {
 		newWord := privacy.CanaryText("replacement query")
 		controlWord := privacy.CanaryText("unchanged query")
 		commonWord := privacy.CanaryText("paged query")
+		for kind, word := range map[string]string{
+			"original query": oldWord, "replacement query": newWord, "unchanged query": controlWord, "paged query": commonWord,
+		} {
+			closing.Plant(world.T3().Net().Capture(), kind, word)
+		}
 		oldBody := "Original file\n" + oldWord + " " + commonWord
 		newBody := "Replacement file\n" + newWord + " " + commonWord
 		controlBody := "// Unchanged file\n// " + controlWord + " " + commonWord + "\npackage witness\n"
@@ -142,6 +150,7 @@ func TestE2eUserFind1SignedIndexMoves(t *testing.T) {
 				t.Fatalf("the phone opened a different signed version of %s", info.Path)
 			}
 			read[info.Path] = info.Version
+			showUserFind1(userFind1Opened, string(opened.Data))
 		}
 
 		// Only the control is read by the phone. The target's new word must be
@@ -214,6 +223,7 @@ func TestE2eUserFind1SignedIndexMoves(t *testing.T) {
 				t.Fatalf("the phone returned %d hits instead of the indexed %s", len(hits), want.Path)
 			}
 			checkHit(hits[0], want)
+			showUserFind1Hits(hits...)
 			return hits[0]
 		}
 		expect(oldWord, original)
@@ -281,6 +291,14 @@ func TestE2eUserFind1SignedIndexMoves(t *testing.T) {
 		}
 		t.Logf("the enrolled phone moved from signed index v%d to v%d, expired its old page and opened the exact new and unchanged files",
 			originalPin.Version, replacementPin.Version)
+		closing.Screens().Says(userVariantPhone, userFind1Opened, "Replacement file", "// Unchanged file")
+		closing.Screens().Says(userVariantPhone, userFind1Hits, targetPath, controlPath)
+		finishUserFindPhone(ctx, t, closing, network, phone, []*caseRepoFile{
+			{repo: repo, path: targetPath, versions: []*caseFileWrite{
+				{deviceName: userVariantLaptop, byteCount: len(oldBody)}, {deviceName: userVariantLaptop, byteCount: len(newBody)},
+			}},
+			{repo: repo, path: controlPath, versions: []*caseFileWrite{{deviceName: userVariantLaptop, byteCount: len(controlBody)}}},
+		}, "repo_create by laptop", "repo_grant by laptop")
 		run.Complete()
 	})
 }

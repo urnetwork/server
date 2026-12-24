@@ -25,6 +25,7 @@ import (
 // first word of the declined approval in the vault, or to the approved edit.
 func TestE2eUserProg3HostedApprovalStatus(t *testing.T) {
 	run := newUserVariantRun(t, "PROG-3", userVariantHosted)
+	closing := newCaseClose(t, run.Case, nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const sharedPath = "AGENTS.md"
@@ -36,7 +37,7 @@ func TestE2eUserProg3HostedApprovalStatus(t *testing.T) {
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
@@ -225,6 +226,7 @@ func TestE2eUserProg3HostedApprovalStatus(t *testing.T) {
 				}
 				signedRequest := requireUserProg3ApprovalRequest(ctx, t, phoneRecord, approvalId, agent, sharedRepo.RepoId(),
 					sharedPath, seed.PathVersion, sha256.Sum256([]byte(after)))
+				showUserNet(closing, "phone", "the card of "+agentName, item.Text, sharedPath, agentName)
 				t.Logf("the phone opened the public SDK approval %s for the same native run and exact one-use shared edit", approvalId)
 				checkFile(before, seed.PathVersion)
 				waitingVersion := checkStatus(agent, sidecar.AgentStateWaiting, "waiting for approval", workingVersion)
@@ -272,6 +274,22 @@ func TestE2eUserProg3HostedApprovalStatus(t *testing.T) {
 		if model.Remaining() != 0 || len(model.Calls()) != 6 {
 			t.Fatal("the native Harness did not consume both gated tool outcomes")
 		}
+		closing.Plant(closing.currentCapture(), "the approved edit", strings.TrimSpace(strings.TrimPrefix(after, before)))
+		closing.Screens().Reads("phone", sharedPath, func(ctx context.Context) (string, error) {
+			data, _, err := userProgramRead(ctx, phoneCore.EvsClient().Repo(sharedRepo.RepoId()), sharedPath)
+			return string(data), err
+		})
+		closing.Screens().Says("phone", sharedPath, "Review the staging checklist.")
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: phoneCore.ConfigFollower().Client(),
+			deviceNames: map[sidecar.Id]string{laptopIdentity.SidecarId: "laptop", phoneIdentity.SidecarId: "phone"},
+			// the declined edit wrote nothing
+			files: []*caseRepoFile{{repo: phoneCore.EvsClient().Repo(sharedRepo.RepoId()), path: sharedPath, versions: []*caseFileWrite{
+				{deviceName: "laptop", byteCount: len(before)}, {deviceName: "laptop", byteCount: len(after)}}}},
+			draws:      map[string]int64{sidecar.QuotaMeterEvs: 1},
+			statements: []string{"sidecar_admit by laptop"},
+		})
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }

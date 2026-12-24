@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // What the app shows on the device's own row before it asks for the confirmation.
@@ -326,10 +328,13 @@ func TestE2eUserDec2OnlyCopy(t *testing.T) {
 // history open on her laptop, whose log no longer admits the phone.
 func TestE2eUserDec2MovedCopy(t *testing.T) {
 	run := newUserVariantRun(t, "DEC-2", "default")
+	closing := newCaseClose(t, "DEC-2", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
-		world := newUserVariantBase(t, home3Settings())
+		settings := home3Settings()
+		settings.Configure = append(settings.Configure, closing.join)
+		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
@@ -341,16 +346,16 @@ func TestE2eUserDec2MovedCopy(t *testing.T) {
 			}
 		}()
 		repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
-			phone.app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("the phone's repo name"), false, callback)
+			phone.app.GetEvs().CreateRepo("general", privacy.Canary("the phone's repo name"), false, callback)
 		}))
 		if err != nil {
 			t.Fatal(err)
 		}
 		world.Grant(ctx, t, repoId, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 		store := &home3Store{world: world, laptop: laptop, repoId: repoId}
-		first := privacy.Capture.CanaryText("the phone's first note") + "\n"
+		first := privacy.Canary("the phone's first note") + "\n"
 		store.save(ctx, t, userDecNotePath, first)
-		second := privacy.Capture.CanaryText("the phone's second note") + "\n"
+		second := privacy.Canary("the phone's second note") + "\n"
 		store.save(ctx, t, userDecNotePath, second)
 
 		// the row names the only copy and offers the move, which she takes. Her app makes its vault in its own time, and
@@ -363,6 +368,11 @@ func TestE2eUserDec2MovedCopy(t *testing.T) {
 			}
 			return before.names(repoId.String()), nil
 		})
+		const loses = "what Sign out loses"
+		closing.Screens().Showed("phone", loses, before.OnlyCopies[0].RepoId)
+		closing.Screens().Says("phone", loses, repoId.String())
+		closing.Screens().Showed("phone", "the first note", first)
+		closing.settings.Privacy.UnshownKindReasons["the phone's repo name"] = "the row that asks her names a repo by its id"
 		designateHome3Nas(ctx, t, world)
 		world.JoinNative(ctx, t, laptop)
 		joinHome3Phone(ctx, t, world)
@@ -404,6 +414,7 @@ func TestE2eUserDec2MovedCopy(t *testing.T) {
 		}
 		awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the laptop to list the phone as signed out", func(ctx context.Context) (bool, error) {
 			words, err := laptop.run(ctx, "devices")
+			closing.Screens().Showed(laptop.Name, "ur devices", words)
 			return err == nil && slices.ContainsFunc(strings.Split(words, "\n"), func(line string) bool {
 				return strings.Contains(line, phoneId.String()) && strings.Contains(line, sdk.SidecarDeviceRevoked)
 			}), nil
@@ -416,8 +427,21 @@ func TestE2eUserDec2MovedCopy(t *testing.T) {
 		if file := store.awaitRead(ctx, t, laptop, userDecNotePath, third); !file.fenced {
 			t.Errorf("the agent's own change reads as a person's: %+v", file)
 		}
+		closing.Screens().Says(laptop.Name, "ur devices", phoneId.String(), sdk.SidecarDeviceRevoked)
+		for text, version := range map[string]uint64{second: 2, third: 3} {
+			closing.Screens().Showed(laptop.Name, fmt.Sprintf("the note at version %d", version), text)
+			closing.Screens().Says(laptop.Name, fmt.Sprintf("the note at version %d", version), text)
+		}
 		store.serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)
+		// the only app of the case is signed out, and the store's files and its log are on the NAS's own disk
+		closing.keepsItsOwnStore(world.Network, []sidecar.Id{world.Nas.Binding.SidecarId}, sidecar.Id(repoId.Bytes()))
+		closing.leaveOut("the phone, the only device whose record the case could open, is signed out, and the laptop's `ur` reads the file's versions and the phone's end from the NAS",
+			sidecartest.CaseCheckOnce, sidecartest.CaseCheckRecord)
+		ledger := closing.transferLedger(world.Network)
+		ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+world.Network.Name, world.Network.Name)
+		ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+world.Network.Name, world.Network.Name, closing.settings.RelayMostByteCount)
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }

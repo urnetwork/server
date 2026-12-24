@@ -169,13 +169,18 @@ func caseWitnessReading(contracts []*ItBridgeRelayedContract, mostByteCounts map
 	return reading
 }
 
-// Counts a client's connection to the exchange, by whom the token it sent names.
+// Counts a client's connection to the exchange, by whom the token its request sent names. A page can send none there: its
+// first message signs it in, and the case's capture tells countStart.
 func (self *caseClose) countConnection(request *http.Request) {
 	_, token, _ := strings.Cut(request.Header.Get("Authorization"), " ")
 	byJwt, err := connect.ParseByJwtUnverified(token)
 	if err != nil || byJwt.ClientId == (connect.Id{}) {
 		return
 	}
+	self.countStart(byJwt)
+}
+
+func (self *caseClose) countStart(byJwt *connect.ByJwt) {
 	networkId, clientId := server.Id(byJwt.NetworkId), server.Id(byJwt.ClientId)
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
