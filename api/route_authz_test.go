@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -457,7 +458,9 @@ func TestOwnClientPayoutRoutesRefuseOnlyAnEmbedNetworksClientToken(t *testing.T)
 // ClientJwtRefused on the network-only routes, EmbedClientJwtRefused on the
 // app admin and own client payout routes, and SidecarProofRefused on the routes
 // where a sidecar's token proves its key (§7.4). A route that changes class
-// fails here until its documented 403 changes with it. Each shared response
+// fails here until its documented 403 changes with it. A route with refusals of
+// its own beside the gate's (POST /compute/paygo) describes them in place, the
+// gate's plain text as in the shared response. Each shared response
 // carries its gate's message, SidecarTokenRefused too, which every route off a
 // sidecar's allowlist answers and the spec's description names.
 func TestSpecDocumentsTheClientTokenRefusal(t *testing.T) {
@@ -507,7 +510,7 @@ func TestSpecDocumentsTheClientTokenRefusal(t *testing.T) {
 			}
 			continue
 		}
-		ref, _ := asMap(asMap(operation["responses"])["403"])["$ref"].(string)
+		ref := documentedClientTokenRefusal(operation, sharedResponses, want)
 		if ref != want {
 			t.Errorf("%s (access %d): the spec's 403 is %q, want %q", routeAccessKey(route), access, ref, want)
 		}
@@ -517,6 +520,66 @@ func TestSpecDocumentsTheClientTokenRefusal(t *testing.T) {
 	}
 	if documentedCount == 0 {
 		t.Fatal("no gated route documents the refusal")
+	}
+}
+
+// The shared response that an operation's 403 is, "" for none: the one it names, or, where it describes its 403 in
+// place, want's, when its plain text body is want's word for word. On a route that is not gated, want "", the gate's
+// text in place is found too.
+func documentedClientTokenRefusal(operation map[string]any, sharedResponses map[string]any, want string) string {
+	refusal := asMap(asMap(operation["responses"])["403"])
+	if ref, _ := refusal["$ref"].(string); ref != "" {
+		return ref
+	}
+	gate := want
+	if gate == "" {
+		gate = "#/components/responses/ClientJwtRefused"
+	}
+	plain := asMap(asMap(refusal["content"])["text/plain"])
+	shared := asMap(asMap(asMap(sharedResponses[gate[strings.LastIndex(gate, "/")+1:]])["content"])["text/plain"])
+	if 0 < len(plain) && reflect.DeepEqual(plain, shared) {
+		return gate
+	}
+	return ""
+}
+
+// A route passes TestSpecDocumentsTheClientTokenRefusal by naming the shared response or by its plain text word for
+// word, and by nothing less.
+func TestDocumentedClientTokenRefusal(t *testing.T) {
+	const gate = "#/components/responses/ClientJwtRefused"
+	sharedResponses := asMap(asMap(loadSpec(t).root["components"])["responses"])
+	plain := func(example string) map[string]any {
+		return map[string]any{"schema": map[string]any{"type": "string"}, "example": example}
+	}
+	inPlace := func(content map[string]any) map[string]any {
+		return map[string]any{"description": "synthetic", "content": content}
+	}
+	coded := map[string]any{"schema": map[string]any{"type": "object"}}
+	for _, test := range []struct {
+		name    string
+		refusal map[string]any
+		want    string
+		ref     string
+	}{
+		{"names the shared response", map[string]any{"$ref": gate}, gate, gate},
+		{"the gate's text in place", inPlace(map[string]any{"text/plain": plain(router.ClientCredentialRefusedMessage)}), gate, gate},
+		{"the gate's text beside a coded refusal", inPlace(map[string]any{"text/plain": plain(router.ClientCredentialRefusedMessage), "application/json": coded}), gate, gate},
+		{"no 403", nil, gate, ""},
+		{"a 403 that says nothing of the gate", inPlace(map[string]any{"application/json": coded}), gate, ""},
+		{"a description alone", map[string]any{"description": router.ClientCredentialRefusedMessage}, gate, ""},
+		{"the text differs by a word", inPlace(map[string]any{"text/plain": plain(strings.Replace(router.ClientCredentialRefusedMessage, "cannot", "may not", 1))}), gate, ""},
+		{"another gate's text", inPlace(map[string]any{"text/plain": plain(router.StrictExpProofRefusedMessage)}), gate, ""},
+		{"another shared response", map[string]any{"$ref": "#/components/responses/SidecarProofRefused"}, gate, "#/components/responses/SidecarProofRefused"},
+		{"not gated, and claims the gate in place", inPlace(map[string]any{"text/plain": plain(router.ClientCredentialRefusedMessage)}), "", gate},
+		{"not gated, with a refusal of its own", inPlace(map[string]any{"text/plain": plain("synthetic")}), "", ""},
+	} {
+		operation := map[string]any{"responses": map[string]any{}}
+		if test.refusal != nil {
+			operation["responses"] = map[string]any{"403": test.refusal}
+		}
+		if ref := documentedClientTokenRefusal(operation, sharedResponses, test.want); ref != test.ref {
+			t.Errorf("%s: read as %q, want %q", test.name, ref, test.ref)
+		}
 	}
 }
 
