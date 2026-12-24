@@ -21,9 +21,7 @@ import (
 )
 
 // The daily limit is Pro's one recipient, or with upgrade Community's one, which upgrade then lifts to Pro's two by
-// buying the plan of the network name.
-// runUserMailDailyQuota held to closing, with a step of the case's own once the day's limit is reached. Nil has none of
-// either.
+// buying the plan of the network name. The case is held to closing, its shared close.
 func runUserMailDailyQuotaWith(t *testing.T, closing *caseClose, upgrade func(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, name string),
 	reached func(t testing.TB, world *World)) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
