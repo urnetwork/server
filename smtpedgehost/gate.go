@@ -279,7 +279,9 @@ func (self *hostGate) CommunityLimits() (*sidecar.QuotaLimits, bool) {
 	if self.community == nil {
 		return nil, false
 	}
-	return &sidecar.QuotaLimits{Tier: self.community.Tier, Limits: maps.Clone(self.community.Limits), Enforced: self.community.Enforced}, true
+	return &sidecar.QuotaLimits{
+		Tier: self.community.Tier, Limits: maps.Clone(self.community.Limits), Enforced: self.community.Enforced, StorageHosted: self.community.StorageHosted,
+	}, true
 }
 
 // Refreshes §21.5's breaker state, Community's limits and every network asked within FactsKeepInterval, forgetting

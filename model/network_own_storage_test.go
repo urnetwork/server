@@ -128,12 +128,20 @@ func TestNewNetworkOfEveryPlanUnderLocalLogs(t *testing.T) {
 				t.Fatalf("%s: tier %s, want %s", plan.name, tier, plan.tier)
 			}
 
-			// who holds the log, as its devices decide it from what api answers them. The core reads the tier's free
-			// as Community's whatever `storage` says, so a payment's long retry is the one plan its devices misread
+			// who holds the log, as its devices decide it from what api answers them, which says it outright
 			limits := NetworkQuotaLimits(ctx, networkId)
-			deviceOwn, known := sidecar.QuotaLimitsKeepOwnStorage(limits)
-			if retried := plan.tier == NetworkTierFree && !plan.own; !known || deviceOwn != (plan.own || retried) {
+			if limits.StorageHosted == nil || *limits.StorageHosted == plan.own {
+				t.Errorf("%s: api tells the devices nothing, or the other answer", plan.name)
+			}
+			if deviceOwn, known := sidecar.QuotaLimitsKeepOwnStorage(limits); !known || deviceOwn != plan.own {
 				t.Errorf("%s: its devices hold the log %t (known %t)", plan.name, deviceOwn, known)
+			}
+			// a device's build before that answer reads the tier and `storage`, as it always did: only a payment's
+			// long retry, whose tier reads free, is misread by it
+			told := *limits
+			told.StorageHosted = nil
+			if olderOwn, known := sidecar.QuotaLimitsKeepOwnStorage(&told); !known || olderOwn != (plan.own || plan.tier == NetworkTierFree) {
+				t.Errorf("%s: older devices hold the log %t (known %t)", plan.name, olderOwn, known)
 			}
 
 			// api: takes the log, or answers that its devices hold it
@@ -157,7 +165,7 @@ func TestNewNetworkOfEveryPlanUnderLocalLogs(t *testing.T) {
 			if community, err := AclGateCommunityTier(ctx, networkId); err != nil || community != plan.own {
 				t.Errorf("%s: a gate with Postgres takes api's local marker %t, %v", plan.name, community, err)
 			}
-			if community, err := AclGateCommunityTierOfQuota(ctx, testingOwnStorageQuota{}, networkId); err != nil || community != deviceOwn {
+			if community, err := AclGateCommunityTierOfQuota(ctx, testingOwnStorageQuota{}, networkId); err != nil || community != plan.own {
 				t.Errorf("%s: a gate with no Postgres takes api's local marker %t, %v", plan.name, community, err)
 			}
 			if billing := ReadComputeNetworkBilling(ctx, networkId); billing.Community != plan.own || (plan.own && !plan.team) != (billing.OwnerId != nil) {

@@ -235,7 +235,8 @@ func TestQuotaLimitsServeTheCacheAndRefreshBehindIt(t *testing.T) {
 }
 
 // enforce_sidecar_limits's state rides the cached limits to the host's engines and changes with a refresh, as a
-// tightening does: the source's answer is what Quota.Limits answers (owner decision 520).
+// tightening does: the source's answer is what Quota.Limits answers (owner decision 520). So does where the network's
+// storage is, and an answer that does not say it is carried as one that does not.
 func TestQuotaLimitsCarryEnforced(t *testing.T) {
 	api := newTestingQuotaApi()
 	quota, clock := newTestingApiQuota(t, api)
@@ -245,14 +246,19 @@ func TestQuotaLimitsCarryEnforced(t *testing.T) {
 	limits, err := quota.Limits(ctx, networkId)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, limits.Enforced, false)
+	connect.AssertEqual(t, limits.StorageHosted == nil, true)
 
-	api.setLimits(server.Id(networkId), &sidecar.QuotaLimits{Tier: string(model.NetworkTierPro), Limits: map[string]int64{"tls_endpoints": 10}, Enforced: true})
+	hosted := true
+	api.setLimits(server.Id(networkId), &sidecar.QuotaLimits{
+		Tier: string(model.NetworkTierPro), Limits: map[string]int64{"tls_endpoints": 10}, Enforced: true, StorageHosted: &hosted,
+	})
 	clock.Advance(quota.settings.LimitsTtl)
 	limits, _ = quota.Limits(ctx, networkId)
 	connect.AssertEqual(t, limits.Enforced, false)
 	quota.limitsLoadGroup.Wait()
 	limits, _ = quota.Limits(ctx, networkId)
 	connect.AssertEqual(t, limits.Enforced, true)
+	connect.AssertEqual(t, limits.StorageHosted != nil && *limits.StorageHosted, true)
 	connect.AssertEqual(t, limits.Limits["tls_endpoints"], int64(10))
 }
 

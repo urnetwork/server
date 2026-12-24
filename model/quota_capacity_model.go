@@ -71,7 +71,9 @@ func CheckCapacityInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 // network stores, unless a row sets it: none where the hosted store is current, a compute plan's or a
 // Team's, the balance bounding it, and 0, no hosted quota, on Community and Pro, whose stores are local
 // islands, so a device reads hosted from a nonzero `storage` on Pro (QuotaLimits.Tier says pro for a
-// compute plan too). A grace shows on Community or during Pro's migration (QD-1933), never on credits.
+// compute plan too). StorageHosted beside it says so outright, from networkKeepsOwnStorageOf, the one rule api's
+// own answers follow, so a device need not work it out from the tier; a binary that does not link MG2 says neither. A
+// grace shows on Community or during Pro's migration (QD-1933), never on credits.
 func NetworkQuotaLimits(ctx context.Context, networkId server.Id) *sidecar.QuotaLimits {
 	tier, limits := networkSidecarLimitsWithTier(ctx, nil, networkId)
 	quotaLimits := &sidecar.QuotaLimits{
@@ -86,9 +88,12 @@ func NetworkQuotaLimits(ctx context.Context, networkId server.Id) *sidecar.Quota
 	// from the snapshot with no Postgres read on a warm path (R-QUOTA-5)
 	quotaLimits.StoredByteCount = networkHostedStoredByteCountOf(ctx, networkId)
 	hosting := networkStorageHostingOf(ctx, networkId)
-	if storage, ok := networkQuotaLimitsStorage(tier, hosting); ok && !networkSidecarLimitHasRow(ctx, nil, networkId, quotaStorageLimitKey) {
+	storageRow := networkStorageRowOf(ctx, nil, networkId)
+	if storage, ok := networkQuotaLimitsStorage(tier, hosting); ok && storageRow == nil {
 		quotaLimits.Limits[quotaStorageLimitKey] = storage
 	}
+	hosted := !networkKeepsOwnStorageOf(tier, hosting, storageRow)
+	quotaLimits.StorageHosted = &hosted
 	if !networkStorageOnCreditsOf(tier, hosting) {
 		if grace := NetworkDowngradeGraceOf(ctx, networkId); grace != nil && (tier == NetworkTierFree ||
 			(tier == NetworkTierPro && grace.Kind == NetworkDowngradeGraceKindChange)) {
