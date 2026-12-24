@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/mcp"
 )
 
 // How long one of the laptop's answers may take to show what the network already holds.
@@ -347,9 +348,38 @@ func (self *userStart7Side) tool(ctx context.Context, native *s5NativeUr, name s
 		return "", err
 	}
 	if refusal != nil {
-		return "", fmt.Errorf("%s refuses with %d: %s", name, refusal.Code, refusal.Message)
+		return "", &userStart7Refusal{tool: name, userStartSelectionMcpError: refusal}
 	}
 	return string(data), nil
+}
+
+// What a tool of the harness refused with.
+type userStart7Refusal struct {
+	tool string
+	*userStartSelectionMcpError
+}
+
+func (self *userStart7Refusal) Error() string {
+	return fmt.Sprintf("%s refuses with %d: %s", self.tool, self.Code, self.Message)
+}
+
+// tool, asked again for as long as its refusal says it may be. A daemon that has just started refuses its harness until
+// it holds its network's policy, whose file a vault host that has just started too answers late.
+func (self *userStart7Side) startedTool(ctx context.Context, native *s5NativeUr, name string, arguments map[string]any) (answer string, err error) {
+	wait, cancel := context.WithTimeout(ctx, userStart7ShowTimeout)
+	defer cancel()
+	if waited := s5Wait(wait, func() error {
+		answer, err = self.tool(wait, native, name, arguments)
+		var refusal *userStart7Refusal
+		var data mcp.McpErrorData
+		if errors.As(err, &refusal) && json.Unmarshal(refusal.Data, &data) == nil && data.Retryable {
+			return refusal
+		}
+		return nil
+	}); waited != nil {
+		return "", waited
+	}
+	return answer, err
 }
 
 // Asks the harness in this network's folder for its repos and addresses, each of which says which network it is in.
@@ -544,7 +574,7 @@ func runUserStart7Removed(ctx context.Context, t testing.TB, closing *caseClose,
 	}
 
 	// her own network is whole: the old note, and a new one the laptop signs
-	answer, err := personal.tool(ctx, restarted, "evs_read", map[string]any{"repo": personal.repo.RepoId().String(), "path": personal.path})
+	answer, err := personal.startedTool(ctx, restarted, "evs_read", map[string]any{"repo": personal.repo.RepoId().String(), "path": personal.path})
 	if err != nil || !strings.Contains(answer, strings.TrimSpace(personal.body)) {
 		t.Errorf("the harness in her own folder reads %s: %s, %v", personal.path, answer, err)
 	}
