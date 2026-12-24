@@ -353,7 +353,7 @@ func (self *userReviewTerminal) asked(t testing.TB, ctx context.Context, text st
 		t.Fatalf("ur %s: %v\n%s", strings.Join(args, " "), err, output)
 	}
 	if self.printed != nil {
-		self.printed(strings.Join(args, " "), string(output))
+		self.printed(strings.Join(args, " "), question+"[y/N] "+answer+"\n"+string(output))
 	}
 	return question, string(output)
 }

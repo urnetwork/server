@@ -149,7 +149,7 @@ func TestE2eUserCache4(t *testing.T) {
 		userCache4RequireSettings(t, models, want)
 		days.Advance(3 * 24 * time.Hour)
 		userCache4RequireSettings(t, models, nil)
-		// her laptop's clock is right again, by which the services check the proof with each of its requests
+		// her laptop's clock is right again, without which no service takes what it signs
 		days.Advance(-(userCache4SettingsDays + 3) * 24 * time.Hour)
 		// each call both providers answered is one charge at its listed price
 		spent := int64(0)

@@ -558,6 +558,13 @@ func TestE2eUserHome3(t *testing.T) {
 		if status := store.write(ctx, t, laptop, home3Restarted, restarted, 0); status != "queued" {
 			t.Errorf("with the NAS off the restarted laptop's new file is %s", status)
 		}
+		// its agents read on too, though it can't ask the NAS which model policy holds: its cache knows
+		if file, refusal := store.read(ctx, t, laptop, home3Plan); refusal != nil || file.Content != laptopPlan || file.State != "queued" || !file.fenced {
+			t.Errorf("with the NAS off the restarted laptop reads its plan as %+v, %+v", file, refusal)
+		}
+		if file, refusal := store.read(ctx, t, laptop, home3PhoneOnly); refusal == nil || !strings.Contains(string(refusal.Data)+refusal.Message, "nas") {
+			t.Errorf("with the NAS off the restarted laptop answers a file it never read %+v, %+v", file, refusal)
+		}
 		if words, err := laptop.run(ctx, "storage", "status"); err != nil || !strings.Contains(words, "changes waiting for nas") {
 			t.Errorf("with the NAS off the restarted laptop's ur storage status says %q, %v", words, err)
 		}

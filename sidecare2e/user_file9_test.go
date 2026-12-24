@@ -90,6 +90,8 @@ func TestE2eUserFile9(t *testing.T) {
 		// the repo she just searched is held now, in place of the one she opened longest ago
 		checkUserFile9Find(t, phone, closing, map[string]any{"pattern": userFile9Invoice + "-000.md"}, invoice, notSearched)
 		checkUserFile9Find(t, phone, closing, map[string]any{"pattern": userFile9Handover + "-000.md"}, "", notSearched)
+		// the store goes away and comes back, and the names each device holds are what they were
+		desk.outage(ctx, t, docs.id, userFile9Path(userFile9Handover, 0))
 		// opening a file of it brings it back
 		userFindRead(ctx, t, phone.app.GetEvs(), docs.appId, userFile9Path(userFile9Handover, 1), 0)
 		if found := findUserFiles(t, phone.app, map[string]any{"pattern": userFile9Handover + "-000.md"}); !slices.Equal(userFoundPaths(found), []string{handover}) {
