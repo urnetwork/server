@@ -1838,7 +1838,7 @@ func TestE2eUserDue6(t *testing.T) {
 			run.close(t)
 		}
 		disturbed()
-		desk.endDue(map[[2]string][]string{{thrCloseLaptop, thrCloseRuns}: {"the guest of honor", "Plan the garden party for "}})
+		desk.endDue(map[[2]string][]string{{thrCloseLaptop, thrCloseRuns}: {guest, "Plan the garden party for "}})
 	})
 	stock.Complete()
 }
