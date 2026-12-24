@@ -44,14 +44,43 @@ func startTimerCensus(settings *server.TimerCensusSettings) (func(), error) {
 	if settings.SamplePeriod <= 0 {
 		return stopServerCensus, nil
 	}
+	removeLibraryHooks := installLibraryTimerCensus(settings.SamplePeriod)
+	return func() {
+		removeLibraryHooks()
+		stopServerCensus()
+	}, nil
+}
+
+// Starts a census of the same sites for a report, the text the returned finish
+// ends it with. Call finish once. server.ErrTimerCensusRunning while a census
+// runs, whose hooks stay as they are. connect's loopback listener serves it
+// (run.go).
+func startTimerCensusReport(settings *server.TimerCensusSettings) (finish func() string, err error) {
+	finishServerReport, err := server.StartTimerCensusReport(settings.ReportSamplePeriod)
+	if err != nil {
+		return nil, err
+	}
+	removeLibraryHooks := installLibraryTimerCensus(settings.ReportSamplePeriod)
+	return func() string {
+		// the hooks first: once the server's census ended, another may start
+		// and install its own
+		removeLibraryHooks()
+		return finishServerReport().String()
+	}, nil
+}
+
+// Installs the connect library's and quic-go's hooks, which record into the
+// server's running census, and returns what removes them. samplePeriod is the
+// server's, a power of two.
+func installLibraryTimerCensus(samplePeriod int) (remove func()) {
 	connect.SetTimerCensus(&connect.TimerCensus{
-		SamplePeriod: settings.SamplePeriod,
+		SamplePeriod: samplePeriod,
 		Record: func(site connect.TimerCensusSite, horizon time.Duration, stop bool, count int) {
 			server.RecordTimerChange(clientTimerCensusSites[site], horizon, stop, count)
 		},
 	})
 	quic.SetTimerCensus(&quic.TimerCensus{
-		SamplePeriod: settings.SamplePeriod,
+		SamplePeriod: samplePeriod,
 		Record: func(site quic.TimerCensusSite, horizon time.Duration, stop bool, count int) {
 			server.RecordTimerChange(quicTimerCensusSites[site], horizon, stop, count)
 		},
@@ -59,6 +88,5 @@ func startTimerCensus(settings *server.TimerCensusSettings) (func(), error) {
 	return func() {
 		connect.SetTimerCensus(nil)
 		quic.SetTimerCensus(nil)
-		stopServerCensus()
-	}, nil
+	}
 }
