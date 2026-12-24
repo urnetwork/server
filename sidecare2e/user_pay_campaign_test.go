@@ -30,7 +30,7 @@ func runUserPayCampaign(ctx context.Context, run *userPayRun, world *computeLedg
 	t := world.t
 	settings := DefaultWorldTeamSettings()
 	settings.Name = "dana-pay-campaign"
-	settings.OwnerDeviceCount = 2
+	settings.OwnerDeviceCount, settings.ReposFirst = 2, true
 	settings.OwnerDeviceSettings = world.configureStripeBuyer
 	settings.SidecarLimits["config_bases_per_min"] = 6000
 	team, err := world.AddTeamNetwork(ctx, settings)
@@ -139,7 +139,7 @@ func runUserPayCampaign(ctx context.Context, run *userPayRun, world *computeLedg
 			computemodel.ComputeChargeKindInference: modelDebit, computemodel.ComputeChargeKindEnclaveRun: userPayRoomDebit,
 			computemodel.ComputeChargeKindWebSearch: debit,
 		},
-		statements: []string{"sidecar_admit", "repo_create(directory)", "repo_create", "repo_grant", "member_admit", "sidecar_admit", "sidecar_admit"},
+		statements: []string{"repo_create(directory)", "sidecar_admit", "repo_create", "repo_grant", "member_admit", "sidecar_admit", "sidecar_admit"},
 	})
 }
 
