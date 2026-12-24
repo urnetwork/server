@@ -104,7 +104,12 @@ func TestE2eUserStart4EndsWhatTheDesktopServed(t *testing.T) {
 		}
 		world.awaitListeners(ctx, t, site)
 
-		// the laptop goes on
+		// the laptop goes on. Its daemon is a process of its own, whose log says what holds it back where it does not
+		defer func() {
+			if t.Failed() {
+				t.Logf("%s", laptop.recentLogs())
+			}
+		}()
 		kept.await(ctx, t, world)
 		moved := newUserWeb1App(t, laptop.Name, world.privacy.Canary("app-page"), run.Seed, 1024)
 		world.browser(t, "a later visitor").opensPublic(ctx, t, world.publish(ctx, t, laptop, site.host, moved.target(), sidecar.TlsPublishAudiencePublic), moved, "/")
