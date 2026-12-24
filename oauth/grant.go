@@ -65,6 +65,11 @@ type AuthorizationRequest struct {
 	// (QD-1712), which the issuer takes only for an endpoint no grant answers,
 	// a local network's, and never reads where a grant answers
 	UrVisitorPays string
+	// an edge login's alone (edge_login.go's program shares row): the audience
+	// a program share host's front asks as ur_audience, members or accounts,
+	// which the issuer narrows to the network's setting and never reads for
+	// any other origin
+	UrAudience string
 	// an edge login's alone: the visitor's answer to accept_charge on the
 	// consent page, true to accept and false to decline; nil where the page
 	// states none, which keeps what the visitor's remembered sign-in consented
