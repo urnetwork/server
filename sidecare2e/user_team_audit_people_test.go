@@ -491,12 +491,15 @@ func (self *userTeam8People) changeWhatIsSigned(ctx context.Context, t testing.T
 	if err := self.ana.Follower().Client().CatchUp(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// the newest head Ana's own log keeps: a statement of another device may have landed after it
+	// Ana's other laptop writes heads too, for the team's own repos (owner decision 303), so hers is found by its signer
 	heads := sidecar.AclLog(self.ana.Follower().Client().State())
-	if len(heads) == 0 || heads[len(heads)-1].N <= rules.version {
-		t.Fatalf("the settings landed in none of %d heads after the rules at %d", len(heads), rules.version)
+	signed := slices.IndexFunc(heads, func(entry sidecar.AclLogEntry) bool {
+		return rules.version < entry.N && entry.SignerSidecarId == self.anaTerminal.Binding.SidecarId
+	})
+	if signed < 0 {
+		t.Fatalf("no head after the rules at %d is the terminal's: %+v", rules.version, heads)
 	}
-	version := heads[len(heads)-1].N
+	version := heads[signed].N
 	self.benTerminal.AwaitConfig(ctx, t, version)
 	status, err := self.benTerminal.run(ctx, "status")
 	if err != nil {
@@ -594,7 +597,8 @@ func (self *userTeam8People) readSignedAsGil(ctx context.Context, t testing.TB, 
 		if !slices.ContainsFunc(entries, func(entry sidecar.AclLogEntry) bool {
 			return entry.N == head.version && entry.SignerSidecarId == head.signerId
 		}) {
-			t.Errorf("Gil's laptop does not name %s as the signer of the head at %d", head.signerId, head.version)
+			t.Errorf("Gil's laptop does not name %s as the signer of the head at %d, its log at %d: %+v",
+				head.signerId, head.version, self.gilLaptop.Follower().Client().Pin().GetVersion(), entries)
 		}
 	}
 }

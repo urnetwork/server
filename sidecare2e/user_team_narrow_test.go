@@ -153,6 +153,7 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 			t.Fatal(err)
 		}
 		flows.requireNoReturn(ctx, t, landed.Add(userTeam4ActsWithin))
+		narrow.awaitShellPortRefused(ctx, t, landed.Add(userTeam4ActsWithin))
 		narrow.checkMatrix(ctx, t, false)
 		qualification.checkpoint(t, narrow.world)
 		narrow.checkLeftSignature(ctx, t)
@@ -697,6 +698,26 @@ func (self *userTeam4Narrow) checkMatrix(ctx context.Context, t testing.TB, open
 				denyUserTeam4Socket(ctx, t, wire.t3, name)
 			}
 		}
+	}
+}
+
+// Dials build1's shell port past Cleo's laptop until build1 itself refuses it, which it does by deadline: the flows end
+// where each is held, and build1's rules may follow them. The matrix then finds no port open again.
+func (self *userTeam4Narrow) awaitShellPortRefused(ctx context.Context, t testing.TB, deadline time.Time) {
+	t.Helper()
+	asked := time.Time{}
+	userRecoveryWait(ctx, t, "build1 refuses Cleo's shell port", func() (bool, error) {
+		probe, cancel := context.WithTimeout(ctx, self.bridges.settings.AttemptTimeout)
+		defer cancel()
+		asked = time.Now()
+		conn, err := self.cleoWire.currentWire().DialTcp(probe, netip.AddrPortFrom(self.address, userTeam4ShellPort))
+		if err != nil {
+			return true, nil
+		}
+		return false, conn.Close()
+	})
+	if late := asked.Sub(deadline); 0 < late {
+		t.Errorf("build1 took Cleo's new connections until %s after the five seconds", late)
 	}
 }
 
