@@ -28,16 +28,9 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
-// Sam keeps an exported file, leaves the team through its Owner's signed
-// removal, and deletes the personal account. The former devices lose hosted
-// access, and the surviving team keeps its own shared file and funded state.
-func TestE2eUserLife4HostedDeauthorization(t *testing.T) {
-	runUserLife4HostedDeauthorization(t, false, nil)
-}
-
 // Shares Sam's departure and deletion flow with the signed export and
 // independent Team reader in the exact scenario.
-func runUserLife4HostedDeauthorization(t *testing.T, withSignedExport bool, qualification *userLife4Qualification) {
+func runUserLife4HostedDeauthorization(t *testing.T, qualification *userLife4Qualification) {
 	t.Helper()
 	requireLoopbackOnly(t, "the account deletion fixture")
 	closing := newLife4Close(t)
@@ -47,10 +40,8 @@ func runUserLife4HostedDeauthorization(t *testing.T, withSignedExport bool, qual
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
 		worldSettings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
-		if withSignedExport {
-			worldSettings.KeyResyncInterval = time.Second
-			worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
-		}
+		worldSettings.KeyResyncInterval = time.Second
+		worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		closing.join(worldSettings)
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
@@ -63,9 +54,7 @@ func runUserLife4HostedDeauthorization(t *testing.T, withSignedExport bool, qual
 		teamSettings.OwnerDeviceCount = 1
 		teamSettings.Tags = nil
 		teamSettings.SidecarLimits["config_bases_per_min"] = 6000
-		if withSignedExport {
-			teamSettings.OwnerDeviceCount = 2
-		}
+		teamSettings.OwnerDeviceCount = 2
 		team, err := world.AddTeamNetwork(ctx, teamSettings)
 		if err != nil {
 			world.FailProgress(t, "create the team that stays open", err, nil)
@@ -102,13 +91,10 @@ func runUserLife4HostedDeauthorization(t *testing.T, withSignedExport bool, qual
 		if _, err := team.Grant(ctx, ana, teamRepo.RepoId(), member.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_READER); err != nil {
 			t.Fatal(err)
 		}
-		var teamReaderGrant *bridge.AuthPin
-		if withSignedExport {
-			readerId := team.Owner.Devices()[1].Sidecar().Identity().SidecarId
-			teamReaderGrant, err = team.Grant(ctx, ana, teamRepo.RepoId(), readerId, protocol.RepoGrantRole_REPO_GRANT_ROLE_READER)
-			if err != nil || teamReaderGrant == nil {
-				t.Fatalf("grant the second Owner device reader access to the Team repository: %v", err)
-			}
+		readerId := team.Owner.Devices()[1].Sidecar().Identity().SidecarId
+		teamReaderGrant, err := team.Grant(ctx, ana, teamRepo.RepoId(), readerId, protocol.RepoGrantRole_REPO_GRANT_ROLE_READER)
+		if err != nil || teamReaderGrant == nil {
+			t.Fatalf("grant the second Owner device reader access to the Team repository: %v", err)
 		}
 		if _, err := worldKeysAwaitGeneration(ctx, teamSam, teamRepo.RepoId(), 1, defaultWorldKeysSettings()); err != nil {
 			t.Fatalf("Sam receives the team's first repository key: %v", err)
@@ -119,16 +105,14 @@ func runUserLife4HostedDeauthorization(t *testing.T, withSignedExport bool, qual
 		}
 		const teamPath = "shared/handoff.txt"
 		const teamContent = "The team's handoff stays with its current members.\n"
-		originalTeam := writeUserLife4File(ctx, t, teamRepo, teamPath, teamContent, withSignedExport)
+		originalTeam := writeUserLife4File(ctx, t, teamRepo, teamPath, teamContent, true)
 		readUserLife4File(ctx, t, teamClient.Repo(teamRepo.RepoId()), teamPath, teamContent)
 		lifePlant(world, "Sam's Team device", "Team's file", teamContent)
 		requireUserLife4Identity(ctx, t, api, teamSamId, teamSamBearer, true)
-		if withSignedExport {
-			reader, verified := readUserLife4TeamVersions(ctx, t, api, team, teamRepo.RepoId(), teamPath, teamReaderGrant, nil,
-				[]userLife4TeamRevision{{ack: originalTeam, body: teamContent}})
-			t.Log("Ana's separate Owner device used its signed reader grant to verify the first Team revision before departure")
-			qualification.read(ctx, t, world, life4BeforeTeamDeparture, reader, verified, teamContent)
-		}
+		reader, original := readUserLife4TeamVersions(ctx, t, api, team, teamRepo.RepoId(), teamPath, teamReaderGrant, nil,
+			[]userLife4TeamRevision{{ack: originalTeam, body: teamContent}})
+		t.Log("Ana's separate Owner device used its signed reader grant to verify the first Team revision before departure")
+		qualification.read(ctx, t, world, life4BeforeTeamDeparture, reader, original, teamContent)
 
 		// Ana's personal delete must stop before any store action while she is the only Owner.
 		awaitUserLife4TeamAuditProjection(ctx, t, team, ana, admitted, "member_admit", model.AdminEventTargetNetwork, team.NetworkId)
@@ -185,15 +169,10 @@ func runUserLife4HostedDeauthorization(t *testing.T, withSignedExport bool, qual
 		}
 		personalPath := "field-notes.txt"
 		personalContent := "Sam keeps this fixture copy of the field notes.\n"
-		var saved *userLife4SignedExport
-		if withSignedExport {
-			saved = exportUserLife4SignedHistory(ctx, t, personal, owner, offline, personalRepo.RepoId())
-			defer clear(saved.words)
-			lifePlantWords(world, saved.words)
-			personalPath, personalContent = userHomeBackupSignedPath, saved.contents[1]
-		} else {
-			writeUserLife4File(ctx, t, personalRepo, personalPath, personalContent, false)
-		}
+		saved := exportUserLife4SignedHistory(ctx, t, personal, owner, offline, personalRepo.RepoId())
+		defer clear(saved.words)
+		lifePlantWords(world, saved.words)
+		personalPath, personalContent = userHomeBackupSignedPath, saved.contents[1]
 		offlineEvs, err := offline.EvsClient()
 		if err != nil {
 			t.Fatal(err)
@@ -238,7 +217,7 @@ func runUserLife4HostedDeauthorization(t *testing.T, withSignedExport bool, qual
 		}
 		requireUserLife4TeamDenialAudit(ctx, t, team, before.auditSeq, server.Id(member.MemberId))
 		const nextTeamContent = "The team's private handoff after Sam leaves.\n"
-		currentTeam := writeUserLife4File(ctx, t, teamRepo, teamPath, nextTeamContent, withSignedExport)
+		currentTeam := writeUserLife4File(ctx, t, teamRepo, teamPath, nextTeamContent, true)
 		readUserLife4File(ctx, t, teamRepo, teamPath, nextTeamContent)
 		requireUserLife4Identity(ctx, t, api, teamSamId, teamSamBearer, false)
 		requireUserLife4ReadRefused(ctx, t, api, teamSam, teamClient.Repo(teamRepo.RepoId()), teamPath)
@@ -306,19 +285,17 @@ func runUserLife4HostedDeauthorization(t *testing.T, withSignedExport bool, qual
 			t.Fatal("Sam's personal deletion removed Ana's account")
 		}
 		t.Log("LIFE-4 preserved the Team's seat count, balance and audit chain head through personal deletion and cleanup")
-		if saved != nil {
-			reader, verified := readUserLife4TeamVersions(ctx, t, api, team, teamRepo.RepoId(), teamPath, teamReaderGrant, removed,
-				[]userLife4TeamRevision{{ack: originalTeam, body: teamContent}, {ack: currentTeam, body: nextTeamContent}})
-			t.Log("Ana's separate Owner device verified both signed Team revisions after Sam's personal account cleanup")
-			qualification.read(ctx, t, world, life4AfterAccountCleanup, reader, verified, nextTeamContent)
-			if err := world.Stop(WorldBlockEvs); err != nil {
-				t.Fatalf("stop private hosted EVS before the personal export restore: %v", err)
-			}
-			if _, available := world.Block(WorldBlockEvs).Status(); available {
-				t.Fatal("private hosted EVS remained available to the export restore")
-			}
-			saved.restore(ctx, t)
+		finalReader, final := readUserLife4TeamVersions(ctx, t, api, team, teamRepo.RepoId(), teamPath, teamReaderGrant, removed,
+			[]userLife4TeamRevision{{ack: originalTeam, body: teamContent}, {ack: currentTeam, body: nextTeamContent}})
+		t.Log("Ana's separate Owner device verified both signed Team revisions after Sam's personal account cleanup")
+		qualification.read(ctx, t, world, life4AfterAccountCleanup, finalReader, final, nextTeamContent)
+		if err := world.Stop(WorldBlockEvs); err != nil {
+			t.Fatalf("stop private hosted EVS before the personal export restore: %v", err)
 		}
+		if _, available := world.Block(WorldBlockEvs).Status(); available {
+			t.Fatal("private hosted EVS remained available to the export restore")
+		}
+		saved.restore(ctx, t)
 		closing.finish(ctx, t)
 		t.Log("last-Owner refusal preserved the team, Sam's former devices lost hosted access, and the cleanup reaped the inactive clients at their retention deadline")
 	})

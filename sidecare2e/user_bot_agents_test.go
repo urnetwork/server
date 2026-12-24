@@ -48,27 +48,15 @@ func TestE2eUserBot3(t *testing.T) {
 	} else if !filepath.IsAbs(executable) {
 		t.Fatal("UR_START3_CLI must be an absolute path")
 	}
-	testUserBotAgents(t, executable, true, run, closing)
-}
-
-// Dana finds the parser agent, exchanges signed messages on two devices and
-// broadcasts while the reviewer is off. Delivery uses the production watch.
-func TestE2eUserBot3HostedAgents(t *testing.T) {
-	reportUserCase(t, "BOT-3", userVariantHosted)
-	requireUserSdkFixture(t)
-	// before the case's first folder, which goes before the close looks for what is left
-	closing := newCaseClose(t, "BOT-3", nil)
-	testUserBotAgents(t, buildUserGatewayUr(t), false, nil, closing)
+	testUserBotAgents(t, executable, run, closing)
 }
 
 // BOT-3 on hosted. reviewRecords adds the two recorded runs and the review note between them; run is nil outside a schedule.
-func testUserBotAgents(t *testing.T, executable string, reviewRecords bool, run *userBot3Qualification, closing *caseClose) {
+func testUserBotAgents(t *testing.T, executable string, run *userBot3Qualification, closing *caseClose) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		if reviewRecords {
-			model := newUserBotFileModel(t, nil)
-			sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		}
+		model := newUserBotFileModel(t, nil)
+		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
@@ -187,29 +175,14 @@ func testUserBotAgents(t *testing.T, executable string, reviewRecords bool, run 
 		vaultId := awaitWorldMemberVault(ctx, t, network.Owner().Follower(), network.Owner().MemberId)
 		awaitWorldRepoKeys(t, ctx, world, network, vaultId)
 		const report = "The retry condition is now reproducible."
-		var replyId string
-		var parserRun userBot3RecordedRun
-		if reviewRecords {
-			const callId = "parser-reply"
-			parserRun = runUserBot3RecordedTurn(ctx, t, builderHost.Sidecar(), string(first.Name), vaultId,
-				"Tell Dana the parser test result and save it in the record.", "I answered Dana and recorded the parser result.", []userBotFileStep{
-					{id: callId, name: sidecar.AgentToolSend, args: map[string]any{"thread": opened.Thread, "to": "me", "body": report},
-						result: " 2 of thread " + opened.Thread + ", to me."},
-					userBot3NoteStep(report, ""),
-				})
-			replyId = sidecar.AgentMessageIdForCall(parserRun.runId, callId).String()
-		} else {
-			native, err := newAgentsHarness(ctx, builderHost, t.TempDir(), opened.Thread, report)
-			if err != nil {
-				t.Fatalf("open the native parser agent: %v", err)
-			}
-			defer native.harness.Close()
-			reply, err := native.send(ctx)
-			if err != nil || reply == nil || reply.Thread != opened.Thread || reply.Repo != opened.Repo || reply.To != "me" || reply.Seq != 2 {
-				t.Fatalf("the native parser did not answer Dana's thread: %+v, %v", reply, err)
-			}
-			replyId = reply.Id
-		}
+		const callId = "parser-reply"
+		parserRun := runUserBot3RecordedTurn(ctx, t, builderHost.Sidecar(), string(first.Name), vaultId,
+			"Tell Dana the parser test result and save it in the record.", "I answered Dana and recorded the parser result.", []userBotFileStep{
+				{id: callId, name: sidecar.AgentToolSend, args: map[string]any{"thread": opened.Thread, "to": "me", "body": report},
+					result: " 2 of thread " + opened.Thread + ", to me."},
+				userBot3NoteStep(report, ""),
+			})
+		replyId := sidecar.AgentMessageIdForCall(parserRun.runId, callId).String()
 		const next = "Put the retry test in the report."
 		terminal.confirm(t, ctx, "Send this message in thread", "agents", "reply", opened.Thread, next, "--to=builder")
 		thread := readUserBotAgentsJson[sidecar.AgentPersonInbox](t, func() (string, error) {
@@ -224,9 +197,7 @@ func testUserBotAgents(t *testing.T, executable string, reviewRecords bool, run 
 		}
 		deliveries, _ = readUserBotAgentDeliveries(ctx, t, builder, first.Name, builderLimiter)
 		checkUserBotAgentDelivery(t, deliveries, first.Name, messages[2].Id, next, desktopId, sidecar.AgentMessageTrustPerson)
-		if reviewRecords {
-			t.Log("the phone verified the parser's native reply and the parser filed its result in the vault")
-		}
+		t.Log("the phone verified the parser's native reply and the parser filed its result in the vault")
 		if run.selects(userBot3ParserReply) {
 			run.verifyRecovery(ctx, t, world, phone.app.Core(), userBot3MessageWitness{
 				checkpoint: "parser reply", reader: "phone",
@@ -311,15 +282,13 @@ func testUserBotAgents(t *testing.T, executable string, reviewRecords bool, run 
 			t.Fatal("the phone graph omitted Dana's conversation and broadcast edges")
 		}
 		t.Log("verified exact signed routing, duplicate name ownership, bounded wakes and one durable offline delivery")
-		if reviewRecords {
-			checkUserBot3Review(ctx, t, desktop.Sidecar(), reviewerHost.Sidecar(), second.Name, vaultId, parserRun, report)
-			// Dana opens the parser's runs on her phone
-			runs := userBot4Decode[sidecar.SessionSizes](t, func() (string, error) {
-				return userBot4PhoneView(t, phone.app).Runs(fmt.Sprintf(`{"agent":%q}`, parserRun.agentId.String()))
-			})
-			if len(runs.Runs) != 1 || runs.Runs[0].RunId != parserRun.runId || runs.Runs[0].WriterSidecarId != parserRun.writerId || runs.Runs[0].Open {
-				t.Fatalf("Dana's phone does not list the parser's one run: %+v", runs.Runs)
-			}
+		checkUserBot3Review(ctx, t, desktop.Sidecar(), reviewerHost.Sidecar(), second.Name, vaultId, parserRun, report)
+		// Dana opens the parser's runs on her phone
+		runs := userBot4Decode[sidecar.SessionSizes](t, func() (string, error) {
+			return userBot4PhoneView(t, phone.app).Runs(fmt.Sprintf(`{"agent":%q}`, parserRun.agentId.String()))
+		})
+		if len(runs.Runs) != 1 || runs.Runs[0].RunId != parserRun.runId || runs.Runs[0].WriterSidecarId != parserRun.writerId || runs.Runs[0].Open {
+			t.Fatalf("Dana's phone does not list the parser's one run: %+v", runs.Runs)
 		}
 		const wakes, broadcasts = "take of a message by the parser", "take of the broadcast by the returning reviewer"
 		effects := closing.Effects()

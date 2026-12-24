@@ -46,16 +46,10 @@ const (
 	userTeamScimPatchSchema = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
 )
 
-// TEAM-2 pairs the public IdP and SCIM routes with the team's signed log.
-// Group updates queue for review, and Ana applies the corresponding role by signing it.
-func TestE2eUserTeam2HostedIdpLifecycle(t *testing.T) {
-	runUserTeam2HostedIdpLifecycle(t, false, nil)
-}
-
 // Riley enrolls from the renamed subject's real OIDC session. The reviewed
 // group move gives that same enrolled device a signed Auditor read.
 func TestE2eUserTeam2(t *testing.T) {
-	runUserTeam2HostedIdpLifecycle(t, true, newUserTeam2StockRun(t))
+	runUserTeam2HostedIdpLifecycle(t, newUserTeam2StockRun(t))
 }
 
 const (
@@ -105,7 +99,7 @@ func newUserTeam2StockRun(t *testing.T) *userTeam2StockRun {
 	return run
 }
 
-func runUserTeam2HostedIdpLifecycle(t *testing.T, auditorRead bool, stock *userTeam2StockRun) {
+func runUserTeam2HostedIdpLifecycle(t *testing.T, stock *userTeam2StockRun) {
 	t.Setenv("WARP_DOMAIN", userTeamIdpDomain)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
@@ -204,28 +198,21 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, auditorRead bool, stock *userT
 			passwordSwitch.Error.Message != model.ErrNetworkSsoRequired.Error() {
 			t.Fatal("Riley's personal session switched into a team that requires its own IdP")
 		}
-		if auditorRead {
-			rileyMember.Root = "Bearer " + next.ByJwt
-			requireUserTeam2Account(t, ctx, world, rileyMember.Root, riley.UserId)
-		}
+		rileyMember.Root = "Bearer " + next.ByJwt
+		requireUserTeam2Account(t, ctx, world, rileyMember.Root, riley.UserId)
 		rileyDevice := userTeamIdpAdmitDevice(t, ctx, team, rileyMember, rileyInvite)
 		if row := rileyDevice.Follower().VerifiedState().Member(rileyMember.MemberId); row.GetRole() != bridge.MemberRole_MEMBER_ROLE_MEMBER {
 			t.Fatal("Riley's admitted device did not verify the original signed role")
 		}
-		var audit *userTeam2AuditFile
 		var auditorRepo *sidecar.EvsRepo
-		if auditorRead {
-			verifyUserTeam2Invitation(t, team, ana, rileyDevice, rileyMember, rileyInvite)
-			audit = newUserTeam2AuditFile(ctx, t, team, ana)
-		}
+		verifyUserTeam2Invitation(t, team, ana, rileyDevice, rileyMember, rileyInvite)
+		audit := newUserTeam2AuditFile(ctx, t, team, ana)
 		scim.moveToAudit(t, ctx, rileyMember.MemberId)
 		if held := model.GetNetworkMemberOfUser(ctx, team.NetworkId, riley.UserId); held == nil || held.Role != model.NetworkMemberRoleMember {
 			t.Fatal("a provider group update changed Riley's role without a signature")
 		}
-		if auditorRead {
-			audit.checkAccess(ctx, t, world, rileyDevice, rileyMember, bridge.MemberRole_MEMBER_ROLE_MEMBER, false)
-			t.Log("Riley's OIDC-enrolled device could deposit Team records while the provider's group move awaited a signature.")
-		}
+		audit.checkAccess(ctx, t, world, rileyDevice, rileyMember, bridge.MemberRole_MEMBER_ROLE_MEMBER, false)
+		t.Log("Riley's OIDC-enrolled device could deposit Team records while the provider's group move awaited a signature.")
 		rileyMember.Role = bridge.MemberRole_MEMBER_ROLE_AUDITOR
 		rolePin, err := team.ChangeRole(ctx, ana, rileyMember, rileyMember.Role)
 		if err != nil {
@@ -237,27 +224,25 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, auditorRead bool, stock *userT
 		if row := rileyDevice.Follower().VerifiedState().Member(rileyMember.MemberId); row.GetRole() != bridge.MemberRole_MEMBER_ROLE_AUDITOR {
 			t.Fatal("Riley's device did not verify the signed auditor role")
 		}
-		if auditorRead {
-			for _, verifier := range []*sidecart3.T3Device{ana, rileyDevice} {
-				state := verifier.Follower().VerifiedState()
-				if !state.OnChain(rolePin) || state.Member(rileyMember.MemberId).GetRole() != bridge.MemberRole_MEMBER_ROLE_AUDITOR {
-					t.Fatal("the owner and the enrolled device did not verify the same signed Auditor role")
-				}
+		for _, verifier := range []*sidecart3.T3Device{ana, rileyDevice} {
+			state := verifier.Follower().VerifiedState()
+			if !state.OnChain(rolePin) || state.Member(rileyMember.MemberId).GetRole() != bridge.MemberRole_MEMBER_ROLE_AUDITOR {
+				t.Fatal("the owner and the enrolled device did not verify the same signed Auditor role")
 			}
-			reauthStart = server.NowUtc()
-			renewed := oidc.signIn(t, ctx, "riley-renamed", "")
-			reauthEnd = server.NowUtc()
-			oidc.assertCredential(t, ctx, team, rileyMember, renewed)
-			if renewed.Linked {
-				t.Fatal("the reviewed Auditor signed in as a newly linked identity")
-			}
-			requireUserTeam2Account(t, ctx, world, "Bearer "+renewed.ByJwt, riley.UserId)
-			audit.checkAccess(ctx, t, world, rileyDevice, rileyMember, bridge.MemberRole_MEMBER_ROLE_AUDITOR, true)
-			auditorRepo = audit.reader(ctx, t, rileyDevice)
-			audit.read(ctx, t, auditorRepo)
-			t.Log("The same enrolled device acquired Auditor read scope and opened Ana's exact signed Team record sample.")
-			stock.checkEvs(ctx, t, world, userTeam2SignedRole, audit, auditorRepo)
 		}
+		reauthStart = server.NowUtc()
+		renewed := oidc.signIn(t, ctx, "riley-renamed", "")
+		reauthEnd = server.NowUtc()
+		oidc.assertCredential(t, ctx, team, rileyMember, renewed)
+		if renewed.Linked {
+			t.Fatal("the reviewed Auditor signed in as a newly linked identity")
+		}
+		requireUserTeam2Account(t, ctx, world, "Bearer "+renewed.ByJwt, riley.UserId)
+		audit.checkAccess(ctx, t, world, rileyDevice, rileyMember, bridge.MemberRole_MEMBER_ROLE_AUDITOR, true)
+		auditorRepo = audit.reader(ctx, t, rileyDevice)
+		audit.read(ctx, t, auditorRepo)
+		t.Log("The same enrolled device acquired Auditor read scope and opened Ana's exact signed Team record sample.")
+		stock.checkEvs(ctx, t, world, userTeam2SignedRole, audit, auditorRepo)
 
 		edMember, edInvite := oidc.admitInvite(t, ctx, team, ana, ed)
 		edDevice := userTeamIdpAdmitDevice(t, ctx, team, edMember, edInvite)

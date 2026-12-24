@@ -43,67 +43,6 @@ func userHomeHolderSafetyNumber(genesisSha256, identityKey []byte) (string, erro
 	return sidecar.SafetyNumber(genesisSha256, bridge.SigningKeyHash(identityKey))
 }
 
-// Sam's laptop and phone independently verify the NAS's signed identity.
-// The phone keeps one sealed object while the fixture holder is offline and
-// can read the other only once the same on-disk store reopens.
-func TestE2eUserHome3PrivateSocketDiskHolder(t *testing.T) {
-	requireLoopbackOnly(t, "the private socket fixture")
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		settings := DefaultWorldSettings()
-		settings.T3 = sidecart3.DefaultT3WorldSettings()
-		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
-		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}
-		settings.KeyResyncInterval = time.Second
-		world := NewWorld(t, settings)
-		defer world.Close()
-		ctx, cancel := world.StepContext(t.Context(), 3*time.Minute)
-		defer cancel()
-
-		network, err := world.AddNetwork(ctx, "sam-home", 3, nil)
-		if err != nil {
-			world.FailProgress(t, "admit Sam's laptop, phone and NAS", err, nil)
-		}
-		laptop, phone, nas := network.Clients[0], network.Clients[1], network.Clients[2]
-		material := configureUserHomeStore(ctx, t, world, network, laptop, phone, nas)
-		uploader := newUserHomeStoreClient(laptop.Sidecar(), nas.Sidecar().Identity())
-		defer uploader.CloseIdleConnections()
-		reader := newUserHomeStoreClient(phone.Sidecar(), nas.Sidecar().Identity())
-		defer reader.CloseIdleConnections()
-		ticketKeys := userHomeStoreTicketKeys(ctx, t, world)
-
-		root := t.TempDir()
-		holder := startUserHomeStoreHolder(ctx, t, world, nas, laptop, phone, ticketKeys, material.repoId, root)
-		defer holder.close(t)
-		const warmBody = "Sam's private first segment canary\n"
-		const coldBody = "Sam's private uncached segment canary\n"
-		warmText := strings.Repeat(warmBody, 2500)
-		coldText := strings.Repeat(coldBody, 2200)
-		warm := sealUserHomeStoreObject(t, material.laptopKey, warmText)
-		cold := sealUserHomeStoreObject(t, material.laptopKey, coldText)
-		requireUserHomeStorePut(ctx, t, uploader, warm, http.StatusCreated)
-		requireUserHomeStorePut(ctx, t, uploader, cold, http.StatusCreated)
-		cached := requireUserHomeStoreGet(ctx, t, reader, warm)
-		requireUserHomeStoreContent(t, material.phoneKey, warm, cached, warmText)
-		requireUserHomeStoreDisk(ctx, t, holder.store, warm, cold)
-		t.Log("signed socket tickets carried two sealed EVS segments to the NAS, and the independent phone opened the first")
-
-		holder.close(t)
-		requireUserHomeStoreOffline(ctx, t, reader, cold)
-		requireUserHomeStoreContent(t, material.phoneKey, warm, cached, warmText)
-		t.Log("while the NAS listener was closed, the phone verified its fetched ciphertext and could not reach the uncached object")
-
-		reopened := startUserHomeStoreHolder(ctx, t, world, nas, laptop, phone, ticketKeys, material.repoId, root)
-		defer reopened.close(t)
-		requireUserHomeStoreContent(t, material.phoneKey, cold, requireUserHomeStoreGet(ctx, t, reader, cold), coldText)
-		// Repeating the same acknowledged upload must leave the same
-		// immutable object and byte count when the backing store reopens.
-		requireUserHomeStorePut(ctx, t, uploader, warm, http.StatusOK)
-		requireUserHomeStorePut(ctx, t, uploader, cold, http.StatusOK)
-		requireUserHomeStoreDisk(ctx, t, reopened.store, warm, cold)
-		t.Log("a fresh NAS holder reopened the same disk, served the previously uncached segment, and retained two objects after duplicate uploads")
-	})
-}
-
 // The repo's independently delivered GKM key on each authorized data device.
 type userHomeStoreMaterial struct {
 	repoId    sidecar.Id

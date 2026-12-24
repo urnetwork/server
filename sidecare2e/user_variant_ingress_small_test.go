@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -99,6 +100,61 @@ func TestUserVariantIngressNamesTheDeviceOfEachCall(t *testing.T) {
 		if len(calls) != 1 || calls[0].Path != "/from/"+device || calls[0].Status != http.StatusOK || calls[0].Fault != "" {
 			t.Fatalf("%s's calls: %+v", device, calls)
 		}
+	}
+}
+
+// A fault that hangs takes the call, body and all, and holds it until its device gives up: the service never sees it, and
+// once the fault is over the next call is served.
+func TestUserVariantIngressHoldsACallNobodyAnswers(t *testing.T) {
+	ingress, echo, clients, api := newTestUserVariantIngress(t, DefaultUserVariantIngressSettings())
+	held := ingress.AddFault(userVariantFault{Device: "laptop", Service: "api", Hangs: true})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, api+"/push/one", strings.NewReader("synthetic"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	answered := make(chan error, 1)
+	go func() {
+		reply, err := clients["laptop"].Do(request)
+		if err == nil {
+			reply.Body.Close()
+		}
+		answered <- err
+	}()
+	waitCtx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	if err := s5Wait(waitCtx, func() error {
+		if held.Acted() != 1 {
+			return errors.New("the front took no call")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if err := <-answered; !errors.Is(err, context.Canceled) {
+		t.Fatalf("a held call ended in %v before its device gave it up", err)
+	}
+	if err := s5Wait(waitCtx, func() error {
+		if calls := ingress.Calls("laptop", "api", "/push/"); len(calls) != 1 || calls[0].Fault != "held" || calls[0].Status != 0 {
+			return fmt.Errorf("the calls kept are %+v", calls)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(echo.served) != 0 {
+		t.Fatalf("the service served %d held calls", len(echo.served))
+	}
+	held.Stop()
+	reply, err := clients["laptop"].Get(api + "/push/two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply.Body.Close()
+	if reply.StatusCode != http.StatusOK || held.Acted() != 1 {
+		t.Fatalf("after the fault a call answers %d, and it acted %d times", reply.StatusCode, held.Acted())
 	}
 }
 

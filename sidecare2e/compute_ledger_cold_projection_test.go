@@ -1,4 +1,4 @@
-//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // An ordinary inference hold must distinguish an empty balance from a held projection.
 package sidecare2e
@@ -16,8 +16,7 @@ import (
 )
 
 // Exercises the first paid admission for an enrolled, unfunded network with cold Redis state.
-func TestE2eUserDay4ColdComputeProjection(t *testing.T) {
-	requireUserSdkFixture(t)
+func TestComputeLedgerColdProjection(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newComputeLedgerWorld(t)
 		defer world.Close()

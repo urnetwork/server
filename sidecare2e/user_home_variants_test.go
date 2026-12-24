@@ -1,7 +1,7 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // HOME-9, HOME-10 and HOME-11 on the variants their headers list: Community's store on a network's own indexer and on a
-// phone's or laptop's island. The older private-holder and shared-mailbox journeys run under names of their own.
+// phone's or laptop's island.
 package sidecare2e
 
 import "testing"

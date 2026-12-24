@@ -988,17 +988,19 @@ func userBot4Search(ctx context.Context, t testing.TB, view *sdk.SidecarHarness,
 		}
 		return missed
 	}
-	unreadIds := search().NotSearched
-	if len(unreadIds) == 0 {
-		return
-	}
-	for _, unreadId := range unreadIds {
-		if _, err := record.SessionReader().Open(ctx, vaultId, unreadId); err != nil {
-			t.Fatalf("read the run %s the search named: %v", unreadId, err)
+	// opening a run syncs the vault too, so it can bring in a run another device just wrote, whose text the phone has yet to
+	// read: the next search names that one instead. A run once opened is held whole, and no search may leave it out again
+	openedIds := map[sidecar.Id]bool{}
+	for missed := search(); len(missed.NotSearched) != 0; missed = search() {
+		for _, unreadId := range missed.NotSearched {
+			if openedIds[unreadId] {
+				t.Fatalf("the search still leaves out the run %s, which the device has read: %+v", unreadId, missed)
+			}
+			if _, err := record.SessionReader().Open(ctx, vaultId, unreadId); err != nil {
+				t.Fatalf("read the run %s the search named: %v", unreadId, err)
+			}
+			openedIds[unreadId] = true
 		}
-	}
-	if missed := search(); len(missed.NotSearched) != 0 {
-		t.Fatalf("the search still leaves out runs the device has read: %+v", missed)
 	}
 }
 

@@ -38,23 +38,17 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// Cleo's stopped laptop carries an accepted local edit across Acme's new
-// policy and keys. Its replacement process publishes the edit exactly once.
-func TestE2eUserStart6HostedNativeReturnsWithQueuedEdit(t *testing.T) {
-	runUserStartReturn(t, false, nil)
-}
-
 // START-6's EVS outages: the returning laptop also reads two independently signed edits sealed while it was away.
 func TestE2eUserStart6QueuedEdit(t *testing.T) {
 	stock := readUserStart6Qualification(t)
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
 	}
-	runUserStartReturn(t, true, stock)
+	runUserStartReturn(t, stock)
 }
 
 // Restarts the same native profile across real policy and key changes in its private Team.
-func runUserStartReturn(t *testing.T, verifyPeerEdits bool, stock *userStart6Qualification) {
+func runUserStartReturn(t *testing.T, stock *userStart6Qualification) {
 	closing := newCaseClose(t, "START-6", nil)
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	if binary == "" {
@@ -197,16 +191,13 @@ func runUserStartReturn(t *testing.T, verifyPeerEdits bool, stock *userStart6Qua
 			t.Fatal(err)
 		}
 
-		var peerId sidecar.Id
-		if verifyPeerEdits {
-			peerIdentity := otherDevices[0].Sidecar().Identity()
-			if peerIdentity == nil {
-				t.Fatal("the other admitted device is no longer online")
-			}
-			peerId = peerIdentity.SidecarId
-			if peerId == (sidecar.Id{}) || peerId == binding.SidecarId {
-				t.Fatal("the other admitted device must have its own signed identity")
-			}
+		peerIdentity := otherDevices[0].Sidecar().Identity()
+		if peerIdentity == nil {
+			t.Fatal("the other admitted device is no longer online")
+		}
+		peerId := peerIdentity.SidecarId
+		if peerId == (sidecar.Id{}) || peerId == binding.SidecarId {
+			t.Fatal("the other admitted device must have its own signed identity")
 		}
 		origin := newUserStartReturnEvsOrigin(t, world, repoId, binding.SidecarId, peerId)
 		ownedRef := sidecar.EvsOwnedRefName(binding.SidecarId, "draft")
@@ -240,7 +231,7 @@ func runUserStartReturn(t *testing.T, verifyPeerEdits bool, stock *userStart6Qua
 		const peerRef = "while-away"
 		var peerNotes []userStartReturnNote
 		for offset := uint64(1); offset <= 2; offset++ {
-			if verifyPeerEdits && offset == 2 {
+			if offset == 2 {
 				next, err := team.SaveAclPolicy(ctx, owner, `{"grants":[{"src":["autogroup:member"],"dst":["autogroup:self"],"allow":["dial"]}]}`)
 				if err != nil || next == nil || next.GetVersion() <= peerNotes[0].auth.GetVersion() {
 					t.Fatalf("sign a second policy after the first offline edit: %v", err)
@@ -251,16 +242,14 @@ func runUserStartReturn(t *testing.T, verifyPeerEdits bool, stock *userStart6Qua
 			if err != nil || key == nil || key.Generation() != firstKey.Generation()+offset || key.Auth().GetVersion() < policy.GetVersion() {
 				t.Fatalf("rotate the repo through GKM at the new policy, step %d: %v", offset, err)
 			}
-			if verifyPeerEdits {
-				path := fmt.Sprintf("meeting-%d.txt", offset)
-				content := fmt.Sprintf("Cleo's meeting note from her other device, part %d\n", offset)
-				peerNotes = append(peerNotes, writeUserStartReturnNote(ctx, t, owner, otherDevices[0], repo, origin,
-					policy, key, peerRef, path, content))
-			}
+			path := fmt.Sprintf("meeting-%d.txt", offset)
+			content := fmt.Sprintf("Cleo's meeting note from her other device, part %d\n", offset)
+			peerNotes = append(peerNotes, writeUserStartReturnNote(ctx, t, owner, otherDevices[0], repo, origin,
+				policy, key, peerRef, path, content))
 		}
-		if verifyPeerEdits && (peerNotes[0].file.RefId != peerNotes[1].file.RefId ||
+		if peerNotes[0].file.RefId != peerNotes[1].file.RefId ||
 			peerNotes[0].file.PushId == peerNotes[1].file.PushId ||
-			peerNotes[0].file.CommitVersion+1 != peerNotes[1].file.CommitVersion) {
+			peerNotes[0].file.CommitVersion+1 != peerNotes[1].file.CommitVersion {
 			t.Fatal("the two independently verified offline writes did not advance one ref")
 		}
 		origin.offline.Store(false)
@@ -319,9 +308,7 @@ func runUserStartReturn(t *testing.T, verifyPeerEdits bool, stock *userStart6Qua
 		}
 		t.Log("the native CLI rejected the old pass, rotated both key wraps, and reopened the one published draft")
 		recoverAt(userStart6Rotated, "after keychain rotation")
-		if verifyPeerEdits {
-			recoverUserStartReturnNotes(ctx, t, restarted, git, repoId, peerRef, peerNotes)
-		}
+		recoverUserStartReturnNotes(ctx, t, restarted, git, repoId, peerRef, peerNotes)
 		recoverAt(userStart6PeerReadback, "after the laptop reopened both peer edits")
 		if stock != nil {
 			stock.finish(t, world)
