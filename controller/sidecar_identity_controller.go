@@ -151,6 +151,10 @@ type GetSidecarIdentityResult struct {
 	Status            string    `json:"status"`
 	// The client's tag mark from its owner row, for a lookup by client id.
 	Tagged *bool `json:"tagged,omitempty"`
+	// What the device is called, for a lookup by sidecar_id by its own network:
+	// left out for every other reader, and for a device that has no name or was
+	// removed.
+	DeviceName *string `json:"device_name,omitempty"`
 	// The current binding: the newest generation's, or the asked client's.
 	Binding []byte `json:"binding"`
 	// By sidecar_id: a page of bindings, newest first, at most 64.
@@ -198,6 +202,7 @@ func GetSidecarIdentity(lookup *GetSidecarIdentityArgs, clientSession *session.C
 		IdentityAlg:       view.IdentityAlg,
 		Status:            view.Status,
 		Tagged:            view.Tagged,
+		DeviceName:        view.DeviceName,
 		Binding:           view.Binding,
 	}
 	if lookup.BrowserAdmission != nil {

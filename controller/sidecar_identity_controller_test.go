@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -465,6 +466,164 @@ func TestIdentityAcrossShareNeverReturnsUserId(t *testing.T) {
 			if _, err := GetSidecarIdentity(lookup, routerSession); err == nil || !strings.HasPrefix(err.Error(), "404 ") {
 				t.Fatalf("a revoked share: %v", err)
 			}
+		}
+	})
+}
+
+// The device_name field of a sidecar's lookup by reader, "" for one that is left out.
+func identityDeviceName(t testing.TB, sidecarId server.Id, reader *session.ClientSession) string {
+	t.Helper()
+	result, err := GetSidecarIdentity(&GetSidecarIdentityArgs{SidecarId: &sidecarId}, reader)
+	if err != nil || result.SidecarId != sidecarId || len(result.Binding) == 0 {
+		t.Fatalf("lookup: %v %+v", err, result)
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := map[string]json.RawMessage{}
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatal(err)
+	}
+	field, present := fields["device_name"]
+	if !present {
+		return ""
+	}
+	name := ""
+	if err := json.Unmarshal(field, &name); err != nil || name == "" {
+		t.Fatalf("the field without a name: %s", encoded)
+	}
+	return name
+}
+
+// A device's name goes to its own network alone, by sidecar_id, and only while the device is one of the network's: a
+// network that a share binds reads the identity without the field, also where its own device has the same name.
+func TestIdentityNamesADeviceToItsOwnNetworkAlone(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer model.Testing_SetNetworkBridgeShareOutboundCheck(func(ctx context.Context, networkId server.Id) (bool, error) {
+			return true, nil
+		})()
+		// both networks' devices are called synthetic
+		sessions, keys := []*session.ClientSession{}, []*sidecarBindTestKeys{}
+		for _, label := range []string{"sidecar-name-host", "sidecar-name-router"} {
+			clientSession, _ := newSidecarBindTestClient(t, ctx, label)
+			deviceKeys := newSidecarBindTestKeys(t)
+			if _, err := SidecarBind(&SidecarBindArgs{Binding: deviceKeys.bind(t, clientSession, 1)}, clientSession); err != nil {
+				t.Fatal(err)
+			}
+			sessions, keys = append(sessions, clientSession), append(keys, deviceKeys)
+			if name := identityDeviceName(t, deviceKeys.sidecarId, clientSession); name != "synthetic" {
+				t.Fatalf("%s: its own device is called %q", label, name)
+			}
+		}
+		host, router := sessions[0], sessions[1]
+		if _, err := GetSidecarIdentity(&GetSidecarIdentityArgs{SidecarId: &keys[0].sidecarId}, router); err == nil || !strings.HasPrefix(err.Error(), "404 ") {
+			t.Fatalf("another network: %v", err)
+		}
+
+		shareId := server.NewId()
+		server.Tx(ctx, func(tx server.PgTx) {
+			if err := model.CreateNetworkBridgeShareInTx(ctx, tx, shareId, host.ByJwt.NetworkId, []byte("targets sealed under K"), 1); err != nil {
+				t.Fatalf("create: %v", err)
+			}
+		})
+		server.Tx(ctx, func(tx server.PgTx) {
+			if err := model.AcceptNetworkBridgeShareInTx(ctx, tx, shareId, router.ByJwt.NetworkId, []byte("aliases sealed under K"), 1, model.NetworkBridgeShareAcceptStatusActive); err != nil {
+				t.Fatalf("accept: %v", err)
+			}
+		})
+		if name := identityDeviceName(t, keys[0].sidecarId, router); name != "" {
+			t.Fatalf("a network it shares with reads the name %q", name)
+		}
+		if name := identityDeviceName(t, keys[1].sidecarId, host); name != "" {
+			t.Fatalf("the sharing network reads the other's name %q", name)
+		}
+		// a lookup by the client has no name for anybody
+		if result, err := GetSidecarIdentity(&GetSidecarIdentityArgs{ClientId: host.ByJwt.ClientId}, host); err != nil || result.DeviceName != nil {
+			t.Fatalf("by client: %v %+v", err, result)
+		}
+
+		// a new name is the one that is answered, and a revoked or removed device has none
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				UPDATE device SET device_name = 'renamed'
+				WHERE device_id = (SELECT device_id FROM network_client WHERE client_id = $1)
+			`, host.ByJwt.ClientId))
+		})
+		if name := identityDeviceName(t, keys[0].sidecarId, host); name != "renamed" {
+			t.Fatalf("renamed: %q", name)
+		}
+		setStatus := func(status string) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE sidecar_identity SET status = $2 WHERE sidecar_id = $1`, keys[0].sidecarId, status))
+			})
+		}
+		setStatus(model.SidecarIdentityStatusRevoked)
+		if name := identityDeviceName(t, keys[0].sidecarId, host); name != "" {
+			t.Fatalf("a revoked device: %q", name)
+		}
+		setStatus(model.SidecarIdentityStatusActive)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client SET active = false WHERE client_id = $1`, host.ByJwt.ClientId))
+		})
+		if name := identityDeviceName(t, keys[0].sidecarId, host); name != "" {
+			t.Fatalf("a removed device: %q", name)
+		}
+	})
+}
+
+// A removed member reads nothing with the device they had, and that device has no name for the Team any more.
+func TestIdentityNameEndsWithTheMembership(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newMemberRemoveFixture(t, "identity-name")
+		device := func(role model.NetworkMemberRole) (*session.ByJwt, *sidecarBindTestKeys) {
+			member := self.members[role]
+			clientId := self.addClient(t, member, false)
+			var deviceId server.Id
+			server.Db(self.ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(self.ctx, `SELECT device_id FROM network_client WHERE client_id = $1`, clientId).Scan(&deviceId))
+			})
+			byJwt := session.NewByJwt(self.teamNetworkId, member.UserId, "identity-name", false, false).Client(deviceId, clientId)
+			byJwt.MemberId = &member.MemberId
+			clientSession := session.Testing_CreateClientSession(self.ctx, byJwt)
+			keys := newSidecarBindTestKeys(t)
+			if _, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, clientSession, 1)}, clientSession); err != nil {
+				t.Fatal(err)
+			}
+			return byJwt, keys
+		}
+		_, ownerKeys := device(model.NetworkMemberRoleOwner)
+		memberJwt, memberKeys := device(model.NetworkMemberRoleMember)
+		// the member's reads, each signed in as a request to the api is
+		signedIn := func() (*session.ClientSession, error) {
+			request := httptest.NewRequest("GET", "/sidecar/identity/"+ownerKeys.sidecarId.String(), nil)
+			request.RemoteAddr = "127.0.0.1:54321"
+			request.Header.Set("Authorization", "Bearer "+memberJwt.Testing_Sign())
+			clientSession, err := session.NewClientSessionFromRequest(request)
+			if err != nil {
+				return nil, err
+			}
+			return clientSession, clientSession.Auth(request)
+		}
+		member, err := signedIn()
+		if err != nil {
+			t.Fatalf("a member's device: %v", err)
+		}
+		owner := self.sessions[model.NetworkMemberRoleOwner]
+		for _, sidecarId := range []server.Id{ownerKeys.sidecarId, memberKeys.sidecarId} {
+			if byMember, byOwner := identityDeviceName(t, sidecarId, member), identityDeviceName(t, sidecarId, owner); byMember != "remove-device" || byOwner != "remove-device" {
+				t.Fatalf("within the Team: %q, %q", byMember, byOwner)
+			}
+		}
+		if result, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: self.members[model.NetworkMemberRoleMember].MemberId}, owner); err != nil || result.Error != nil {
+			t.Fatalf("the removal: %v %+v", err, result)
+		}
+		if _, err := signedIn(); err == nil {
+			t.Fatal("a removed member's device still signs in")
+		}
+		if name := identityDeviceName(t, memberKeys.sidecarId, owner); name != "" {
+			t.Fatalf("a removed member's device: %q", name)
 		}
 	})
 }

@@ -338,6 +338,9 @@ type SidecarIdentityView struct {
 	Status            string
 	// The queried client's tag mark in a same-network lookup, when its owner row is present.
 	Tagged *bool
+	// What the device is called, as it named itself when it signed in or as its person renamed it: in a lookup by
+	// sidecar_id by its own network, while the identity and its current client are active. Nil in every other lookup.
+	DeviceName *string
 	// The current binding's bytes: the newest generation's, or, from a client
 	// lookup, that client's.
 	Binding []byte
@@ -385,7 +388,9 @@ func sidecarIdentityReadable(ctx context.Context, conn server.PgConn, callerNetw
 // The identity of sidecarId with its newest binding and a page of bindings
 // below beforeGeneration, newest first (0: from the newest), or nil when api
 // holds none that callerNetworkId may read: one of its own network, or of a
-// network an active §8.11 share binds to it (sidecarIdentityReadable).
+// network an active §8.11 share binds to it (sidecarIdentityReadable). The
+// device's name goes to its own network alone, which GET /network/clients lists
+// it to already.
 func GetSidecarIdentity(ctx context.Context, callerNetworkId server.Id, sidecarId server.Id, beforeGeneration int64) *SidecarIdentityView {
 	var view *SidecarIdentityView
 	server.Db(ctx, func(conn server.PgConn) {
@@ -411,17 +416,29 @@ func GetSidecarIdentity(ctx context.Context, callerNetworkId server.Id, sidecarI
 		result, err = conn.Query(
 			ctx,
 			`
-				SELECT signatures
+				SELECT
+					sidecar_identity_binding.signatures,
+					COALESCE(NULLIF(device.device_name, ''), NULLIF(network_client.description, ''))
 				FROM sidecar_identity_binding
-				WHERE sidecar_id = $1
-				ORDER BY generation DESC
+				LEFT JOIN network_client ON
+					$2 AND
+					network_client.client_id = sidecar_identity_binding.client_id AND
+					network_client.network_id = $3 AND
+					network_client.active
+				LEFT JOIN device ON
+					device.device_id = network_client.device_id AND
+					device.network_id = $3
+				WHERE sidecar_identity_binding.sidecar_id = $1
+				ORDER BY sidecar_identity_binding.generation DESC
 				LIMIT 1
 			`,
 			sidecarId,
+			view.NetworkId == callerNetworkId && view.Status == SidecarIdentityStatusActive,
+			callerNetworkId,
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
-				server.Raise(result.Scan(&view.Binding))
+				server.Raise(result.Scan(&view.Binding, &view.DeviceName))
 			}
 		})
 		before := beforeGeneration
