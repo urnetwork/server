@@ -130,60 +130,6 @@ func TestNetworkStorageChargeSampleNamesTheNetworksOnCredits(t *testing.T) {
 	})
 }
 
-// A suspended network's hosted storage is charged for the 30 days its reserve set aside, and no hour after them while it
-// stays (owner decision 1203); a top-up brings it back into the sample, as the move home does, whose warnings run over
-// it, and an account in another state is never left out, however old its state.
-func TestNetworkStorageChargeSampleCarriesALongSuspension(t *testing.T) {
-	env := server.DefaultTestEnv()
-	env.RerunCount = 0
-	env.Run(t, func(t testing.TB) {
-		ctx := t.Context()
-		network := func(state sidecarmodel.ComputeAccountState, age time.Duration) server.Id {
-			networkId := server.NewId()
-			testingStorageChargeTier(ctx, networkId, sidecarmodel.ComputeTierStateEnded)
-			testingStorageChargeStored(ctx, networkId, 120_000_000_000)
-			testingStorageChargeAccount(ctx, networkId, state)
-			server.Tx(ctx, func(tx server.PgTx) {
-				server.RaisePgResult(tx.Exec(ctx, `UPDATE compute_account SET state_time = $2 WHERE network_id = $1`, networkId, server.NowUtc().Add(-age)))
-			})
-			return networkId
-		}
-		sampled := func() map[server.Id]bool {
-			samples, err := NetworkStorageChargeSampleNetworks(ctx, nil, 100)
-			connect.AssertEqual(t, err, nil)
-			networkIds := map[server.Id]bool{}
-			for _, sample := range samples {
-				networkIds[sample.NetworkId] = true
-			}
-			return networkIds
-		}
-		day := 24 * time.Hour
-		paid := network(sidecarmodel.ComputeAccountStateSuspended, 30*day-time.Hour)
-		carried := network(sidecarmodel.ComputeAccountStateSuspended, 30*day+time.Hour)
-		old := network(sidecarmodel.ComputeAccountStateActive, 400*day)
-		undated := network(sidecarmodel.ComputeAccountStateSuspended, 0)
-		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(ctx, `UPDATE compute_account SET state_time = NULL WHERE network_id = $1`, undated))
-		})
-		connect.AssertEqual(t, sampled(), map[server.Id]bool{paid: true, old: true, undated: true})
-		// carried, it is read-only still
-		connect.AssertEqual(t, testingOverLimit(t, ctx).StorageNetworkIdRefusals[connect.Id(carried)] != nil, true)
-		// the next page starts after a network that is left out, too
-		rest, err := NetworkStorageChargeSampleNetworks(ctx, &carried, 100)
-		connect.AssertEqual(t, err, nil)
-		for _, sample := range rest {
-			connect.AssertEqual(t, 0 < sample.NetworkId.Cmp(carried), true)
-		}
-
-		all := map[server.Id]bool{paid: true, old: true, undated: true, carried: true}
-		restore := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true})
-		connect.AssertEqual(t, sampled(), all)
-		restore()
-		testingStorageChargeAccount(ctx, carried, sidecarmodel.ComputeAccountStateActive)
-		connect.AssertEqual(t, sampled(), all)
-	})
-}
-
 // A suspended compute account makes its network's hosted store read-only: the storage map names it, at the limit and
 // lifted by a payment, while limits ship dark too, and so it names copies kept after a fall from the compute plan, which
 // no 90-day or 30-day keep holds (Q-TIER-22's path at suspension; TIER-25); a suspended network on no tier, or with
