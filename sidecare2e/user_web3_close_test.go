@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // The view of an article, as a visitor's browser and the writers' devices show it.
@@ -35,11 +34,9 @@ func finishUserWeb3Blog(ctx context.Context, t testing.TB, closing *caseClose, b
 		network.statements = append(network.statements, "sidecar_admit by "+owner)
 	}
 	network.statements = append(network.statements, "repo_create by "+owner, "repo_grant by "+owner)
-	clientIds := []string{}
 	for _, writer := range blog.writers {
 		name, identity := writer.device.Name, writer.device.Sidecar().Identity()
 		network.deviceNames[identity.SidecarId] = name
-		clientIds = append(clientIds, identity.ClientId.String())
 		repo := writer.client.Repo(blog.repoId)
 		// each device reads back every article at the end, the others' too
 		closing.Screens().Reads(name, userWeb3ArticleView, func(ctx context.Context) (string, error) {
@@ -64,13 +61,6 @@ func finishUserWeb3Blog(ctx context.Context, t testing.TB, closing *caseClose, b
 			}
 			network.files = append(network.files, file)
 		}
-	}
-	// a server's last frames may come to a service that has just started again, which holds no session with it any more
-	// and is still opening one to answer them when the case ends it: at most one of each such service for each server
-	if err := closing.Surprises().Expect("a drained service ends the sessions it was opening to a server that had left", sidecartest.CaseSurpriseError,
-		`\] \[tls\]`+caseRedisId+` client c=false (`+strings.Join(clientIds, "|")+`) completeHandshake failed: context canceled$`,
-		0, len(clientIds)*len(blog.settings.FinalDrainBlocks)); err != nil {
-		t.Fatal(err)
 	}
 	closing.expect(network)
 	closing.finish(ctx, t)

@@ -754,8 +754,6 @@ func (self *userHome9) expectSleep(t testing.TB, asleep *bwApp, others ...*bwApp
 				`\] \[s\]` + way[0] + `->\[\]\.\.\.` + way[1] + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
 			{"a device had begun a session as the laptop fell asleep",
 				`\] \[tls\]` + way[0] + ` client c=false ` + way[1] + ` completeHandshake failed: tls handshake timeout after 1m0s$`},
-			{"a device was beginning a session again as its app closed",
-				`\] \[tls\]` + way[0] + ` client c=false ` + way[1] + ` completeHandshake failed: context canceled$`},
 		} {
 			if err := self.closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, 2*len(others)); err != nil {
 				t.Fatal(err)
