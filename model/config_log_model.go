@@ -36,7 +36,8 @@ import (
 //	CheckStatement  the team tier for a directory RepoCreate (§8.8) and
 //	                config_admissions (AdmissionCap, §20.4)
 //	CheckTick       config_admissions for a tick's activations (ActivationCap)
-//	Limiter         §7.9's Redis append limits (config_log_limit.go)
+//	Limiter         §7.9's Redis append limits (config_log_limit.go), and before a base whose network's log api
+//	                holds (ClaimHosted, network_log_hosted.go)
 //	PutContext,     the write budget: every PUT carries P0, and each object
 //	Wrote           the core creates is spent once the store shows it took
 //	                effect (api_write_spend.go), an unsettled one as issued
@@ -102,6 +103,9 @@ type ConfigLogSettings struct {
 	EntryCache func(ctx context.Context, networkId server.Id, n uint64, base uint64, entryBytes []byte) error
 	// §7.9's append limits, charged once per statement or base before its append. nil limits nothing.
 	Limiter ConfigLogLimiter
+	// Marks that api holds the network's log before a base is written, refusing one the network keeps itself
+	// (ClaimNetworkLogHosted). nil marks nothing.
+	ClaimHosted func(ctx context.Context, networkId server.Id) error
 	// Hints the network's clients on topic team after each entry this instance lands (§7.17). nil hints
 	// nothing.
 	Hint func(ctx context.Context, networkId server.Id, pin *bridge.AuthPin, entryBytes []byte)
@@ -238,6 +242,11 @@ func configLogCoreError(err error) error {
 	limit := &ConfigLogLimitError{}
 	if errors.As(err, &limit) {
 		return limit
+	}
+	// api's own refusal from a hook, already in its terms
+	refusal := &ConfigLogError{}
+	if errors.As(err, &refusal) {
+		return refusal
 	}
 	var cause error
 	spacing := &sidecar.ConfigSequencerTickSpacingError{}
@@ -653,12 +662,20 @@ func (self configLogCoreLimiter) ChargeStatement(ctx context.Context, networkId 
 	return nil
 }
 
+// The core charges a base once it verified and before anything of it is written, so a base refused here leaves nothing,
+// and one let through has its network marked as held before its first object stands.
 func (self configLogCoreLimiter) ChargeBase(ctx context.Context, networkId sidecar.Id) error {
 	if limiter := self.sequencer.settings.Limiter; limiter != nil {
-		return limiter.ChargeBase(ctx, server.Id(networkId))
+		if err := limiter.ChargeBase(ctx, server.Id(networkId)); err != nil {
+			return err
+		}
+	} else if self.fixture != nil {
+		if err := self.fixture.ChargeBase(ctx, networkId); err != nil {
+			return err
+		}
 	}
-	if self.fixture != nil {
-		return self.fixture.ChargeBase(ctx, networkId)
+	if claim := self.sequencer.settings.ClaimHosted; claim != nil {
+		return claim(ctx, server.Id(networkId))
 	}
 	return nil
 }

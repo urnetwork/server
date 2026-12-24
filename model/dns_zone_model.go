@@ -23,12 +23,14 @@ package model
 // and taken away when it ends. The hourly pass mends a change no writer made
 // (dns_edge_grants_model.go). A network is Community here while Community's
 // rules hold at api (NetworkLogLocalSettings.CommunityLocal), it has no
-// network_acl_head row and its tier, read at the source of truth, is free
-// (dnsZoneVerificationWithQuery). A downgrade's grace, whose head row stands,
-// stays grant-driven from the frozen projection, and a paid network whose log
-// stays local until its upgrade's adoption keeps Pro's and Team's reading, as
-// the gates do (sidecar's AclGateLocalStore takes the tier fact too): its
-// flags stand as they are until the adoption's grants move them.
+// network_acl_head row and it keeps its own storage, read at the source of
+// truth, as Community does and Pro without a compute plan
+// (dnsZoneVerificationWithQuery; networkKeepsOwnStorageOf). A downgrade's
+// grace, whose head row stands, stays grant-driven from the frozen projection,
+// and a hosted network whose log stays local until its upgrade's adoption
+// keeps a compute plan's and Team's reading, as the gates do (sidecar's
+// AclGateLocalStore takes the same fact too): its flags stand as they are
+// until the adoption's grants move them.
 
 import (
 	"context"
@@ -654,22 +656,23 @@ func reconcileDnsZoneMailPolicyInTx(ctx context.Context, tx server.PgTx, network
 }
 
 // Whether Community's rules reach the network (owner decision 816): they hold
-// at api (NetworkLogLocalSettings.CommunityLocal) and its tier, read through
-// query from the source of truth, never the cache, is free. No cache is
-// refreshed: NetworkTierOfFresh's refresh runs UpdateNetworkVerified, whose
-// reconcile reads this, and the caller may hold the zone's locks.
-func isNetworkCommunityTierWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id) bool {
+// at api (NetworkLogLocalSettings.CommunityLocal) and the network keeps its own
+// storage, read through query from the source of truth, never the cache, as
+// Community does and Pro without a compute plan. No cache is refreshed:
+// NetworkTierOfFresh's refresh runs UpdateNetworkVerified, whose reconcile
+// reads this, and the caller may hold the zone's locks.
+func isNetworkUnderCommunityRulesWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id) bool {
 	if !GetNetworkLogLocalSettings().CommunityLocal {
 		return false
 	}
-	_, tierEntitlement := loadNetworkTierWithConn(ctx, query, networkId)
-	return tierEntitlement.tier == NetworkTierFree
+	return networkKeepsOwnStorageWithQuery(ctx, query, networkId)
 }
 
 // Reads network_verified and whether it controls the zone's edge addresses.
-// Community eligibility requires both no hosted head and no active Pro
-// balance. Team balances imply Pro. One statement and timestamp keep the
-// decision on a single snapshot when adoption and payment change concurrently.
+// Community eligibility requires both no hosted head and that the network
+// keeps its own storage (networkKeepsOwnStorageOf). One statement and
+// timestamp keep the decision on a single snapshot when adoption, payment and
+// a change of plan happen concurrently.
 func dnsZoneVerificationWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (verified, community bool) {
 	if !GetNetworkLogLocalSettings().CommunityLocal || !server.SidecarMg2Linked() {
 		return isNetworkVerifiedWithQuery(ctx, query, networkId, now), false
@@ -681,15 +684,15 @@ func dnsZoneVerificationWithQuery(ctx context.Context, query server.PgCanQuery, 
 				FROM network
 				WHERE network.network_id = $1
 			), false),
-			NOT EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1) AND
-			NOT EXISTS (
-				SELECT 1 FROM transfer_balance
-				WHERE network_id = $1 AND pro = true AND start_time <= $2 AND $2 < end_time
-			)
+			EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1),
+			`+networkOwnStorageFactsSql()+`
 	`, networkId, now.UTC())
+	var head bool
+	facts := &networkOwnStorageFacts{}
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
-			server.Raise(result.Scan(&verified, &community))
+			server.Raise(result.Scan(append([]any{&verified, &head}, facts.scanArgs()...)...))
+			community = !head && facts.keepsOwnStorage()
 		}
 	})
 	return

@@ -6,7 +6,8 @@ package model
 // time per metadata cluster, then removes its hosted log. What it reads and writes here:
 //
 //	due      still on Community after the same fall, or on local Pro with the same first migration pass (QD-1933),
-//	         its hosted bytes on no credits (§48.11, Q-TIER-36), its kind set, its end passed,
+//	         its hosted bytes on no credits (§48.11, Q-TIER-36), the hosted log moved home by the person at least
+//	         the shortest grace ago (owner decision 1188; network_log_hosted.go), its kind set, its end passed,
 //	         and its shortest warning lead sent and given its whole lead (the pass's own rule before
 //	         deps.QueueDelete). Read again before each repo move, with the head row, so a payment mid-run keeps every
 //	         repo not yet moved (CheckDowngradeGraceDeleteDue)
@@ -108,6 +109,10 @@ func checkDowngradeGraceDeleteDueInTx(ctx context.Context, tx server.PgTx, netwo
 	_, tier := loadNetworkTierWithConn(ctx, tx, networkId)
 	if networkStorageOnCreditsInTx(ctx, tx, networkId) {
 		// its hosted bytes are on credits: no grace deletes them, only Q-TIER-22's path after a suspension (§48.11)
+		return nil, nil
+	}
+	if movedTime := networkLogMovedTimeInTx(ctx, tx, networkId); movedTime == nil || now.Before(movedTime.Add(networkDowngradeGraceSettings.shortest())) {
+		// what this would delete is the only copy, or was until less than a grace ago
 		return nil, nil
 	}
 	row := loadDowngradeGraceRowInTx(ctx, tx, networkId)
@@ -497,8 +502,8 @@ func DeleteNetworkLogKeys(ctx context.Context, networkId server.Id, timeout time
 	})
 }
 
-// Sets the network's grace as the pass leaves it at its end: kind, end, and the shortest lead sent at warnedTime. For
-// tests.
+// Sets the network's grace as the pass leaves it at its end: kind, end, and the shortest lead sent at warnedTime, its
+// hosted log moved home a lapse's grace before the end. For tests, which turn the move on.
 func Testing_SetNetworkDowngradeGraceDue(ctx context.Context, networkId server.Id, kind string, endTime time.Time, warnedLeadDays int, warnedTime time.Time) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(
@@ -519,6 +524,7 @@ func Testing_SetNetworkDowngradeGraceDue(ctx context.Context, networkId server.I
 			warnedLeadDays,
 			warnedTime.UTC(),
 		))
+		Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, endTime.Add(-networkDowngradeGraceSettings.LapseGrace))
 	})
 	networkDowngradeGraceSnapshotLocal.forget(networkId)
 }

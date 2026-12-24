@@ -71,7 +71,10 @@ func CheckCapacityInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 // network stores, unless a row sets it: none where the hosted store is current, a compute plan's or a
 // Team's, the balance bounding it, and 0, no hosted quota, on Community and Pro, whose stores are local
 // islands, so a device reads hosted from a nonzero `storage` on Pro (QuotaLimits.Tier says pro for a
-// compute plan too). A grace shows on Community or during Pro's migration (QD-1933), never on credits.
+// compute plan too). While our servers still hold the log they had, it is the hosted store's own limit. StorageHosted beside it says so outright, from networkKeepsOwnStorageOf, the one rule api's
+// own answers follow, so a device need not work it out from the tier; a binary that does not link MG2 says neither.
+// StorageRule says by which rule where the plan keeps no hosted storage: local_store, or stays while our servers still
+// hold the log they had (network_log_hosted.go), so no screen asks for a move that cannot be made. A grace shows on Community or during Pro's migration (QD-1933), never on credits.
 func NetworkQuotaLimits(ctx context.Context, networkId server.Id) *sidecar.QuotaLimits {
 	tier, limits := networkSidecarLimitsWithTier(ctx, nil, networkId)
 	quotaLimits := &sidecar.QuotaLimits{
@@ -86,8 +89,19 @@ func NetworkQuotaLimits(ctx context.Context, networkId server.Id) *sidecar.Quota
 	// from the snapshot with no Postgres read on a warm path (R-QUOTA-5)
 	quotaLimits.StoredByteCount = networkHostedStoredByteCountOf(ctx, networkId)
 	hosting := networkStorageHostingOf(ctx, networkId)
-	if storage, ok := networkQuotaLimitsStorage(tier, hosting); ok && !networkSidecarLimitHasRow(ctx, nil, networkId, quotaStorageLimitKey) {
+	storageRow := networkStorageRowOf(ctx, nil, networkId)
+	if hosting != nil && hosting.logStays && storageRow == nil {
+		quotaLimits.Limits[quotaStorageLimitKey] = networkStorageLimitByteCount(tier, limits, &Pro().Team, hosting, false)
+	} else if storage, ok := networkQuotaLimitsStorage(tier, hosting); ok && storageRow == nil {
 		quotaLimits.Limits[quotaStorageLimitKey] = storage
+	}
+	hosted := !networkKeepsOwnStorageOf(tier, hosting, storageRow)
+	quotaLimits.StorageHosted = &hosted
+	if networkPlanKeepsOwnStorageOf(tier, hosting, storageRow) {
+		quotaLimits.StorageRule = sidecar.QuotaStorageRuleLocalStore
+		if hosted {
+			quotaLimits.StorageRule = sidecar.QuotaStorageRuleStays
+		}
 	}
 	if !networkStorageOnCreditsOf(tier, hosting) {
 		if grace := NetworkDowngradeGraceOf(ctx, networkId); grace != nil && (tier == NetworkTierFree ||

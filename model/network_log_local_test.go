@@ -3,8 +3,9 @@
 package model
 
 // model.NetworkLogLocal (storage-log-adopt-server; owner decision 816; question storage-plan-upgrade-before-adoption):
-// off by its switch every log is api's; on, a free network's log is local, in a grace while network_acl_head stands,
-// and a paid network's is local while api holds no entry 0 and a sidecar enrolled while it was Community.
+// off by its switch every log is api's; on, the log of a network that keeps its own storage is local, in a grace while
+// network_acl_head stands and the person moved it home, api's until they do, and a hosted network's is local while api holds no entry 0 and a sidecar enrolled while it
+// kept its own storage, as Community or on Pro without a compute plan.
 
 import (
 	"context"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
@@ -82,6 +84,15 @@ func TestNetworkLogLocal(t *testing.T) {
 		if _, err := AdvanceNetworkAclHead(ctx, free, 3, chain[:], false); err != nil {
 			t.Fatal(err)
 		}
+		// api holds its log: it stays there until the person moved it home
+		local, inGrace, err = NetworkLogLocal(ctx, free)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, local, false)
+		connect.AssertEqual(t, inGrace, false)
+		connect.AssertEqual(t, ConfigLogAppendLocalCheck(ctx, free), nil)
+		connect.AssertEqual(t, ConfigLogBaseOneLocalCheck(ctx, free), nil)
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true})()
+		testingLogMoved(t, ctx, free)
 		local, inGrace, err = NetworkLogLocal(ctx, free)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, local, true)
@@ -91,29 +102,48 @@ func TestNetworkLogLocal(t *testing.T) {
 			t.Fatalf("a free network's append in its grace: %v", refusal)
 		}
 
-		// a paid network whose sidecar enrolled while it was Community: local until entry 0 lands at api
-		upgraded := server.NewId()
-		Testing_CreateNetwork(ctx, upgraded, "log-local-upgraded", server.NewId())
-		testNetworkLogLocalSidecar(t, ctx, upgraded, now.Add(-2*time.Hour))
-		testNetworkLogLocalPro(ctx, upgraded, now.Add(-time.Hour), now.Add(30*24*time.Hour))
-		UpdateProNetwork(ctx, upgraded)
-		local, inGrace, err = NetworkLogLocal(ctx, upgraded)
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, local, true)
-		connect.AssertEqual(t, inGrace, false)
-		if refusal := ConfigLogBaseOneLocalCheck(ctx, upgraded); refusal == nil || refusal.(*ConfigLogError).Code != ConfigLogCodeLocalStore {
-			t.Fatalf("base 1 of a network with a Community-enrolled sidecar: %v", refusal)
+		// a hosted network whose sidecar enrolled while it kept its own storage, as Community and on Pro: local until
+		// entry 0 lands at api
+		for _, proBefore := range []bool{false, true} {
+			upgraded := server.NewId()
+			Testing_CreateNetwork(ctx, upgraded, "log-local-upgraded-"+upgraded.String(), server.NewId())
+			if proBefore {
+				testNetworkLogLocalPro(ctx, upgraded, now.Add(-3*time.Hour), now.Add(30*24*time.Hour))
+			}
+			testNetworkLogLocalSidecar(t, ctx, upgraded, now.Add(-2*time.Hour))
+			testNetworkLogLocalPro(ctx, upgraded, now.Add(-time.Hour), now.Add(30*24*time.Hour))
+			Testing_SetNetworkComputePlan(ctx, upgraded, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now.Add(-time.Hour))
+			UpdateProNetwork(ctx, upgraded)
+			local, inGrace, err = NetworkLogLocal(ctx, upgraded)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, local, true)
+			connect.AssertEqual(t, inGrace, false)
+			if refusal := ConfigLogBaseOneLocalCheck(ctx, upgraded); refusal == nil || refusal.(*ConfigLogError).Code != ConfigLogCodeLocalStore {
+				t.Fatalf("base 1 of a network whose sidecar enrolled before its compute plan (Pro before: %t): %v", proBefore, refusal)
+			}
+			hasGenesis[upgraded] = true
+			local, _, err = NetworkLogLocal(ctx, upgraded)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, local, false)
 		}
-		hasGenesis[upgraded] = true
-		local, _, err = NetworkLogLocal(ctx, upgraded)
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, local, false)
 
-		// a paid network whose sidecars all enrolled while it was paid: api's from base 1
+		// a compute plan's network whose sidecars all enrolled on the plan: api's from base 1, though the plan has
+		// renewed since and its row holds the new period alone
 		paid := server.NewId()
 		Testing_CreateNetwork(ctx, paid, "log-local-paid", server.NewId())
-		testNetworkLogLocalPro(ctx, paid, now.Add(-2*time.Hour), now.Add(30*24*time.Hour))
-		testNetworkLogLocalSidecar(t, ctx, paid, now.Add(-time.Hour))
+		testNetworkLogLocalPro(ctx, paid, now.Add(-3*time.Hour), now.Add(30*24*time.Hour))
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.Raise(AddSubscriptionRenewalInTx(tx, ctx, &SubscriptionRenewal{
+				NetworkId:          paid,
+				SubscriptionType:   SubscriptionTypeSupporter,
+				StartTime:          now.Add(-3 * time.Hour),
+				EndTime:            now.Add(-time.Hour),
+				SubscriptionMarket: SubscriptionMarketComputeTier,
+				TransactionId:      "log-local-paid-1",
+			}))
+		})
+		Testing_SetNetworkComputePlan(ctx, paid, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now.Add(-time.Hour))
+		testNetworkLogLocalSidecar(t, ctx, paid, now.Add(-2*time.Hour))
 		UpdateProNetwork(ctx, paid)
 		local, inGrace, err = NetworkLogLocal(ctx, paid)
 		connect.AssertEqual(t, err, nil)

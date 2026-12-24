@@ -21,6 +21,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -34,7 +35,7 @@ import (
 // and a sealed request's production writing no notice, admin event or hint. On Community (owner decision 816,
 // D-ABUSE-9; storage-community-abuse): the store's sections saying no store held outside a grace, a hold there
 // keeping server rows alone, sock-1's live registrations at production time and nothing sealed or signed of them,
-// a grace and a hold placed in it reading as hosted, and Pro unchanged. On the private stack with sidecar_pending.
+// a grace and a hold placed in it reading as hosted, and a compute plan unchanged. On the private stack with sidecar_pending.
 
 // A §2.8 row id.
 func testProductionRowPattern() *regexp.Regexp {
@@ -752,7 +753,7 @@ func TestAbuseProductionCommunityGraceAndItsHoldReadAsHosted(t *testing.T) {
 	requireLegalHoldTables(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true})()
 		world := newTestProductionWorld(t, ctx)
 		sockets := newTestAbuseProductionSockets(t, ctx, world)
 		defer Testing_SetAbuseProductionSocketStore(sockets.store)()
@@ -781,6 +782,11 @@ func TestAbuseProductionCommunityGraceAndItsHoldReadAsHosted(t *testing.T) {
 		if _, err := AdvanceNetworkAclHead(ctx, world.networkId, 1, chain[:], false); err != nil {
 			t.Fatal(err)
 		}
+		// as it was before the person moved it home, and in the grace after
+		checkHosted(produce(now, DefaultAbuseProductionSettings()))
+		server.Tx(ctx, func(tx server.PgTx) {
+			Testing_SetNetworkLogMovedInTx(ctx, tx, world.networkId, now.Add(-time.Hour))
+		})
 		checkHosted(produce(now, DefaultAbuseProductionSettings()))
 
 		// a hold placed in the grace, then the grace's end as its deletion's finish takes it
@@ -908,17 +914,18 @@ func TestAbuseProductionCommunityUnverifiedCustodyIsUnavailable(t *testing.T) {
 		for _, row := range AbuseProductionRows() {
 			if row.Name == "socket_registrations" {
 				section := exportAbuseProductionSection(ctx, row, world.networkId, reach, DefaultAbuseProductionSettings())
-				if section.State != AbuseProductionStateUnavailable || section.Reason != "the network's tier could not be verified" || len(section.Records) != 0 {
-					t.Errorf("sock-1 with unknown tier: %+v", section)
+				if section.State != AbuseProductionStateUnavailable || section.Reason != "where the network keeps its storage could not be verified" || len(section.Records) != 0 {
+					t.Errorf("sock-1 with its network's storage unknown: %+v", section)
 				}
 			}
 		}
 	})
 }
 
-// Pro and Team are unchanged with Community's rules on: their store's sections read as they always have, and sock-1
-// is not reached though the network's devices hold leases, so no lease of theirs reaches the file.
-func TestAbuseProductionProAndTeamReadAsBefore(t *testing.T) {
+// A compute plan's network and a Team's are unchanged with Community's rules on: their store's sections read as they
+// always have, and sock-1 is not reached though the network's devices hold leases, so no lease of theirs reaches the
+// file.
+func TestAbuseProductionHostedPlansReadAsBefore(t *testing.T) {
 	requireLegalHoldTables(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -937,6 +944,7 @@ func TestAbuseProductionProAndTeamReadAsBefore(t *testing.T) {
 			NetRevenue:            UsdToNanoCents(5),
 			Pro:                   true,
 		})
+		Testing_SetNetworkComputePlan(ctx, world.networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now.Add(-time.Hour))
 		// Team's balances exist where the binary links MG6
 		tiers := []NetworkTier{NetworkTierPro}
 		if server.SidecarMg6Linked() {
