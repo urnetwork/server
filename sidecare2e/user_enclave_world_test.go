@@ -814,6 +814,16 @@ type userEncPhone struct {
 
 func (self *userEncWorld) manage(ctx context.Context, t testing.TB, room *userImportRoom, name string) *userEncPhone {
 	t.Helper()
+	phone := self.phoneBy(ctx, t, room, name)
+	if err := phone.view.Manage(phone.harness); err != nil {
+		t.Fatalf("manage %s from the phone: %v, link states %v, relayed %s", phone.harness, err, phone.shown(), phone.relay.told())
+	}
+	return phone
+}
+
+// The phone beside an enclave whose agents it may ask to manage, and the model those agents think with.
+func (self *userEncWorld) phoneBy(ctx context.Context, t testing.TB, room *userImportRoom, name string) *userEncPhone {
+	t.Helper()
 	core, app := room.room.guest.Sidecar(), self.phone.app
 	model, err := computetest.NewScriptedModel(nil)
 	if err != nil {
@@ -825,9 +835,6 @@ func (self *userEncWorld) manage(ctx context.Context, t testing.TB, room *userIm
 	phone := &userEncPhone{relay: self.reach(ctx, t, room, app.Core()), model: model, core: core, read: map[string]uint64{}}
 	phone.userBot5Device = newUserBot5Device(ctx, t, app, sidecar.Id{})
 	phone.harness = "enclave:" + name
-	if err := phone.view.Manage(phone.harness); err != nil {
-		t.Fatalf("manage %s from the phone: %v, link states %v, relayed %s", phone.harness, err, phone.shown(), phone.relay.told())
-	}
 	return phone
 }
 

@@ -6,8 +6,7 @@
 //
 // Each member's device checks the running indexer and tells of it by itself, as a release does. The case fills two seams
 // itself, so it is no evidence of them. The indexer's quote (EnclaveIndexerQuoteHost) and its key come from a stand-in
-// here; TestComputeEnclaveShippedIndexer runs the release's own. The rules an enclave receives under name its device,
-// since no policy document resolves tag:enclave to the tag an enclave is admitted with.
+// here; TestComputeEnclaveShippedIndexer runs the release's own. The rules an enclave receives under name its device.
 package sidecare2e
 
 import (
