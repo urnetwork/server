@@ -15,6 +15,7 @@ package monitor
 //   - compute-direct-receipts, compute-direct-receipts-suspend: a provider taken out of the catalog for its day's
 //     failed receipts, or that should have been (§6.6);
 //   - compute-direct-mismatch-flag: a mismatch the ledger did not keep, which §9.11's refusal counts by;
+//   - compute-direct-settlement-key: the broker's settlement key does not read, so it authorizes no direct call (§6.6);
 //   - compute-direct-substitution, compute-direct-mismatch: warnings, not pages, as one overrun is (§14.7): a device's
 //     lie makes a mismatch as well as a provider does;
 //   - compute-reconcile-gap: compute_reconcile's gap over 1%;
@@ -69,6 +70,7 @@ const (
 	computeDirectReceiptsAction        = "The broker suspended the provider, which takes no new direct call. Read its log for the day's counts, compare the receipts with the provider's usage records and raise the fault with it. Resume it with sidecarctl compute provider resume once the review explains them."
 	computeDirectReceiptsSuspendAction = "The provider still takes calls, and the broker does not try again that UTC day. Suspend it now with sidecarctl compute provider suspend, then review its receipts as for compute-direct-receipts. The broker's log says why the row was not written."
 	computeDirectMismatchFlagAction    = "A mismatch has no compute_direct_mismatch row, so §9.11's rule does not count it. Read the broker's log for the Postgres fault and repair it. The call's charge row keeps the served model: review the provider's calls of that minute there."
+	computeDirectSettlementKeyAction   = "Every direct call is refused, and none in flight settles from its device, until the compute block reads compute-settlement-tag.yml from its vault: one member, key, the base64 of 32 random bytes. Restore the file, the same key where calls are open: the block reads it again by itself. compute_direct_settle goes on settling meanwhile."
 	computeGammaUnknownSpendAction     = "Confirm the payment stop and signer acknowledgment. Reconcile finalized wallet counts against operator receipts and follow the two-operator clear procedure."
 )
 
@@ -181,6 +183,12 @@ func computeProvidersFamily() *computeFamily {
 				[]string{"direct_mismatch_flag"},
 				"a direct call's model mismatch was not kept with the ledger",
 				computeDirectMismatchFlagAction,
+			),
+			computeAlarmRule(
+				"compute-direct-settlement-key",
+				[]string{"settlement_key"},
+				"the broker's settlement key does not read, so every direct call is refused",
+				computeDirectSettlementKeyAction,
 			),
 			computeAlarmWarnRule(
 				"compute-direct-substitution",

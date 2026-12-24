@@ -209,8 +209,8 @@ func TestComputePageClassesHaveTheirRules(t *testing.T) {
 			}
 		}
 	}
-	if len(ruleClasses) != 36 {
-		t.Errorf("the families report %d classes, want 36 including the chain stop, the cache alarm, a model's few instances, an uncredited payment, a direct provider the settlement job cannot ask and the broker's six direct alarms after §44.11 replaced the daily absorbed-charge rule", len(ruleClasses))
+	if len(ruleClasses) != 37 {
+		t.Errorf("the families report %d classes, want 37 including the chain stop, the cache alarm, a model's few instances, an uncredited payment, a direct provider the settlement job cannot ask and the broker's seven direct alarms after §44.11 replaced the daily absorbed-charge rule", len(ruleClasses))
 	}
 	slices.Sort(warnClasses)
 	if !slices.Equal(warnClasses, []string{"compute-direct-mismatch", "compute-direct-substitution"}) {
