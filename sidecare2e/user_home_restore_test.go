@@ -163,7 +163,7 @@ func runUserHomeBackup(t *testing.T, qualification *userHome6Qualification) {
 			t.Fatalf("disconnect the selected export from the replacement: %v", err)
 		}
 		media, catalogDirectory = disconnected, destination
-		catalog, key, err := openUserHomeBackup(catalogDirectory, networkId, words)
+		catalog, _, err := openUserHomeBackup(catalogDirectory, networkId, words)
 		if err != nil {
 			t.Fatalf("derive the replacement reader's key independently: %v", err)
 		}
