@@ -197,10 +197,16 @@ func CheckDowngradeGraceDeleteDue(ctx context.Context, networkId server.Id, down
 // are not the hosted log's, so nothing is shredded or deleted by them.
 var ErrDowngradeGraceLogOffHead = errors.New("the store's log is not at the network's head row")
 
+// Objects stand where the network's log would, and none of them is an entry: nobody can say which repos it had, so
+// nothing is shredded or deleted by it, the objects included.
+var ErrDowngradeGraceLogUnread = errors.New("the network's log holds no entry that reads")
+
 // The repos a due network's hosted log names, for its grace's deletion: sequencer.RestoreRepoIds's read, nil with no
 // log. With a head row, the store's log is first verified to reach the row and pass through it, as the restore's heads
 // step holds a head to its log (verifiedTip); the log only grows, so the repos are then read at the row or past it.
-// ErrDowngradeGraceLogOffHead when it does not, or when a head row has no log.
+// ErrDowngradeGraceLogOffHead when it does not, or when a head row has no log. With no head row nothing says that a log
+// should be there, so one that is missing names no repo only while no object stands in its place:
+// ErrDowngradeGraceLogUnread otherwise.
 func DowngradeGraceRepoIds(ctx context.Context, sequencer *ConfigLogSequencer, due *DowngradeGraceDue) ([]sidecar.Id, error) {
 	if head := due.Head; head != nil {
 		err := sequencer.withFreshLog(ctx, due.NetworkId, func(log *sidecar.ConfigLog) error {
@@ -227,6 +233,13 @@ func DowngradeGraceRepoIds(ctx context.Context, sequencer *ConfigLogSequencer, d
 	if !found {
 		if due.Head != nil {
 			return nil, fmt.Errorf("%w: no log under a head at %d", ErrDowngradeGraceLogOffHead, due.Head.Version)
+		}
+		infos, _, err := sequencer.cluster.List(ctx, sidecar.ConfigEntryKeyPrefix(sidecar.Id(due.NetworkId)), "", 1)
+		if err != nil {
+			return nil, err
+		}
+		if len(infos) != 0 {
+			return nil, ErrDowngradeGraceLogUnread
 		}
 		return nil, nil
 	}

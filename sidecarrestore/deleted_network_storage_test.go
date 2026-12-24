@@ -857,6 +857,37 @@ func TestDeletedNetworkStorageEndsAnOpenMergeAndLeavesWhatItCannotTell(t *testin
 	})
 }
 
+// With no head row, a network with no log names no repo. Where objects stand in the log's place and none is an entry,
+// its repos are unknown, not none: neither a plan's end nor a deletion goes on by them, and the objects stay.
+func TestALogWithNoEntryIsNotALogWithNoRepo(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestDeletedWorld(t, t.Context())
+		networkId := server.NewId()
+		read := func() ([]sidecar.Id, error) {
+			return model.DowngradeGraceRepoIds(self.ctx, self.storageDeps().Sequencer, &model.DowngradeGraceDue{NetworkId: networkId})
+		}
+		repoIds, err := read()
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, len(repoIds), 0)
+
+		if _, err := self.first.PutIfNoneMatch(self.ctx, sidecar.ConfigEntryKeyPrefix(sidecar.Id(networkId))+"00000000000000000001", []byte("no entry"), nil); err != nil {
+			t.Fatal(err)
+		}
+		_, err = read()
+		connect.AssertEqual(t, errors.Is(err, model.ErrDowngradeGraceLogUnread), true)
+
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			model.RecordNetworkDeletionInTx(tx, self.ctx, networkId, model.NetworkDeletionSourceAccount, server.NowUtc())
+		})
+		before := self.host.Blobs.Dump()
+		args := &model.DeletedNetworkStorageArgs{Stage: model.DeletedNetworkStorageStageRepos, NetworkId: networkId, StartMs: 1}
+		err = RunDeletedNetworkStorageJob(self.ctx, self.storageDeps(), args.Request(self.clock.Now(), 0).Args)
+		connect.AssertEqual(t, errors.Is(err, model.ErrDowngradeGraceLogUnread), true)
+		connect.AssertEqual(t, maps.EqualFunc(before, self.host.Blobs.Dump(), bytes.Equal), true)
+		connect.AssertEqual(t, len(self.host.Tasks.AllRequests()), 0)
+	})
+}
+
 func TestDeletedNetworkStorageJobRefusesArgsAndDepsItCannotUse(t *testing.T) {
 	networkId := server.NewId()
 	host := sidecartest.NewFakeHost(t.Context(), sidecartest.NewFakeClock(sidecartest.DefaultClockStart()), nil, nil, nil)
