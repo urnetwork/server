@@ -2047,7 +2047,7 @@ func TestE2eUserDue9Attached(t *testing.T) {
 	closing := newCaseClose(t, "DUE-9", nil)
 	closing.leaveOut("the case reads that the session starts one of its two tasks, and that the other is withdrawn", sidecartest.CaseCheckOnce)
 	closing.leaveOut("the session's own plan pays for its tasks, and the run's model is the laptop's own", sidecartest.CaseCheckMoney)
-	closing.leaveOut("the case follows both tasks on the asking phone to their end; ATTACH-9 reads such a task's signed entries", sidecartest.CaseCheckRecord)
+	closing.leaveOut("the case reads the run's bounds and deliveries in its signed record (due6Run.recorded), and follows both tasks on the asking phone to their end; ATTACH-9 reads such a task's signed entries", sidecartest.CaseCheckRecord)
 	withDue9AttachedDesk(t, closing, func(t testing.TB, ctx context.Context, desk *due6Desk, dana *userPar12Runs, claude *userPar12Session) {
 		disturbed := desk.losePush(t, stock)
 		due9StopsAttached(ctx, t, desk, dana, claude)
