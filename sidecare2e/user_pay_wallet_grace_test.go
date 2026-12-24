@@ -226,6 +226,8 @@ func TestE2eUserPay3WalletGrace(t *testing.T) {
 		readWallet(sidecar.ComputeAccountStateActive, recovery, 0)
 		wallet := paySoloWallet(buyer, note, initial+recovery, 0, map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: initial})
 		wallet.says = []string{"state      " + string(sidecar.ComputeAccountStateActive)}
+		// the local agent that worked through the grace, after the note
+		wallet.statements = append(wallet.statements, "repo_create(agents)", "repo_create(agent)")
 		closing.expectWallets(ctx, t, wallet)
 		closing.finish(ctx, t)
 	})
