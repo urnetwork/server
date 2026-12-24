@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"io"
 	"runtime"
 	"slices"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
@@ -313,25 +313,37 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		head, err := evsservice.ParseEvsHead(userDecFiles(t, midway)[userHome6Directory(t, midway)+"/head/"+sidecar.EvsKeyId(notesId)+"/"+sidecar.EvsKeyId(mainId)])
-		if err != nil {
-			t.Fatalf("the notes' head in the export: %v", err)
+		exportedHead := func(dir string) *protocol.EvsHead {
+			t.Helper()
+			head, err := evsservice.ParseEvsHead(userDecFiles(t, dir)[userHome6Directory(t, dir)+"/head/"+sidecar.EvsKeyId(notesId)+"/"+sidecar.EvsKeyId(mainId)])
+			if err != nil {
+				t.Fatalf("the notes' head in the export: %v", err)
+			}
+			return head
 		}
-		if len(head.GetPathEpoch().GetSources()) == 0 {
-			t.Errorf("the export was not made while the names move: %v", head.GetPathEpoch())
+		if places := exportedHead(midway).GetPathEpoch(); len(places.GetSources()) == 0 {
+			t.Errorf("the export was not made while the names move: %v", places)
 		}
 		if words, whole := checkUserHome6InApp(ctx, t, fresh.app, midway); !whole {
 			t.Errorf("the export while the names move does not check whole: %s", words)
 		}
 		release()
-		awaitPassiveVaultT3(t, ctx, "the notes' names to stand in one place again", func(ctx context.Context) (bool, error) {
-			// a status is of the head read last, and nothing else reads one here
-			if _, err := fresh.app.Core().EvsClient().Repo(notesId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: "note.txt", Fresh: true}, io.Discard); err != nil {
-				return false, err
+		// the store's own answer, by an export made since: a device's status may show for minutes what evs's head cache
+		// held of this version before the last names went over
+		settling, settled := context.WithTimeout(ctx, featRestoreStep)
+		defer settled()
+		if err := s5Wait(settling, func() error {
+			later := t.TempDir()
+			if words, done := exportUserHome6InApp(ctx, t, fresh.app, later); !done {
+				return fmt.Errorf("the export after it: %s", words)
 			}
-			now, err := status(ctx)
-			return err == nil && len(now.Sources) == 0 && 1 < now.Current, err
-		})
+			if places := exportedHead(later).GetPathEpoch(); len(places.GetSources()) != 0 || places.GetCurrent() < 2 {
+				return fmt.Errorf("they stand at %v", places)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("the notes' names don't stand in one place again: %v\n%s", err, userVariantStacks("evsservice.(*copyRun)", "evsservice.RunPathEpochCopy"))
+		}
 		reopen()
 		if !bytes.Equal(inUse(), held.GenesisSha256) {
 			t.Errorf("the app opened again on another store: %+v", fresh.app.Core().StorageStatus())

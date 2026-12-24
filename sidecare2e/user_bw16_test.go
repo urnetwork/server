@@ -406,8 +406,8 @@ func TestE2eUserBw16(t *testing.T) {
 		if key := phone.BlockSenderOf(ctx, t, "Thirty new kettles", "block"); key != "address:"+dealer {
 			t.Fatalf("blocking the shop's sender blocked %s", key)
 		}
-		bw.AwaitRefused(ctx, t, dealer)
 		bw.Chaos(t)
+		bw.AwaitRefused(ctx, t, dealer)
 		secrets := laptop.Repos(t, protocol.RepoKind_REPO_KIND_SECRET)
 		if len(secrets) != 1 {
 			t.Fatalf("one block left %d block sets", len(secrets))

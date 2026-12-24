@@ -54,7 +54,8 @@ func (self *tmplDeliveryWorld) decideReview(ctx context.Context, t testing.TB, s
 // Dana turns the program's reviewer off on its card. The change is a new version, which needs its own yes.
 func (self *tmplDeliveryWorld) reviewerOff(ctx context.Context, t testing.TB, installed *sidecar.ProgramTemplateResult, approved *sidecar.ProgramStandingApproval, repository, name string) {
 	t.Helper()
-	self.laptop.choose(t, "", installed.Program.String(), "none")
+	off := self.laptop.choose(t, "", installed.Program.String(), "none")
+	self.shows(tmplLaptop, "the reviewer's sheet", off.Summary, "Turn off independent review for ")
 	if err := self.writer.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -87,11 +88,13 @@ func (self *tmplDeliveryWorld) reviewerOff(ctx context.Context, t testing.TB, in
 // anything is asked. Work that fails twice waits for Dana's "Send anyway" and then her tap, and off means off.
 func TestE2eUserIrev10Template(t *testing.T) {
 	qualification := qualifyUserReview(t, "IREV-10 template", 3)
+	closing := closeTmpl(t, "IREV-10", nil)
 	const (
 		repository = tmplInstallApi
 		reason     = "Two of the calls now return before they clean up"
+		answer     = "Checked every error these functions drop."
 	)
-	withTmplDeliveryWorld(t, "dana-reviewed", map[string]map[string]string{"api": tmplDeliveryStore()}, func(ctx context.Context, t testing.TB, world *tmplDeliveryWorld) {
+	withTmplDeliveryClose(t, closing, "dana-reviewed", map[string]map[string]string{"api": tmplDeliveryStore()}, func(ctx context.Context, t testing.TB, world *tmplDeliveryWorld) {
 		preview := world.preview(t, "guardrails", repository)
 		request, shown := world.ask(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: repository}, preview)
 		approved := world.approval(ctx, t, shown)
@@ -103,7 +106,7 @@ func TestE2eUserIrev10Template(t *testing.T) {
 		installed := world.finish(ctx, t, request, preview)
 		world.agent(repository, "guardrails", func(_ int, _ sidecar.ProgramTemplateFixRequest, tree map[string]string) string {
 			tmplInstallRepair(tree, 20)
-			return "Checked every error these functions drop."
+			return answer
 		})
 		// what the reviewer was shown so far, and what the agent was asked
 		judged := func() ([]*sidecar.ProgramTemplateReviewWork, []sidecar.ProgramTemplateFixRequest) {
@@ -120,7 +123,7 @@ func TestE2eUserIrev10Template(t *testing.T) {
 		branch := "ur/guardrails/" + world.monday(ctx, t, 1)
 		tap := world.waiting(ctx, t, tmplDeliveryOpens)
 		works, asked := judged()
-		if len(works) != 1 || works[0].Attempt != 1 || works[0].Answer != "Checked every error these functions drop." || !strings.HasPrefix(works[0].Preview, "Open one draft pull request in "+repository+": ") ||
+		if len(works) != 1 || works[0].Attempt != 1 || works[0].Answer != answer || !strings.HasPrefix(works[0].Preview, "Open one draft pull request in "+repository+": ") ||
 			!strings.Contains(works[0].Preview, branch) || !slices.ContainsFunc(works[0].Checks, func(check sidecar.ProgramTemplateRunCheck) bool {
 			return check.Name == "errcheck" && check.Fixed == 20 && check.Left == 40
 		}) {
@@ -143,6 +146,7 @@ func TestE2eUserIrev10Template(t *testing.T) {
 		}
 		world.requireUnsent(ctx, t, repository, branch)
 		world.answer(ctx, t, tap, sdk.SidecarDecisionApprove)
+		world.delivers(repository, "Guardrails: 20 fixes")
 		first := requireTmplDelivery(t, "the reviewed Monday", world.result(ctx, t, installed, 1), sidecar.ProgramTemplateDeliveryReady, "")
 		if first.Review == nil || !first.Review.Verdict.Pass || first.SentAnyway {
 			t.Fatalf("the first Monday was sent with the review %+v", first.Review)
@@ -178,6 +182,7 @@ func TestE2eUserIrev10Template(t *testing.T) {
 		}
 		world.requireUnsent(ctx, t, repository, branch)
 		world.answer(ctx, t, tap, sdk.SidecarDecisionApprove)
+		world.delivers(repository, "Guardrails: 20 fixes")
 		second := requireTmplDelivery(t, "the Monday sent anyway", world.result(ctx, t, installed, 2), sidecar.ProgramTemplateDeliveryReady, "")
 		if !second.SentAnyway || second.Review == nil || second.Review.Verdict.Pass {
 			t.Fatalf("the second Monday was sent as %+v", second)
@@ -201,10 +206,16 @@ func TestE2eUserIrev10Template(t *testing.T) {
 			t.Fatalf("with the reviewer off, %d works were judged and the phone asks %s", len(works), tap.Action)
 		}
 		world.answer(ctx, t, tap, sdk.SidecarDecisionApprove)
+		world.delivers(repository, "Guardrails: 20 fixes")
 		third := requireTmplDelivery(t, "the Monday with no reviewer", world.result(ctx, t, installed, 3), sidecar.ProgramTemplateDeliveryReady, "")
 		if third.Review != nil || third.SentAnyway {
 			t.Fatalf("the third Monday was sent with a review: %+v", third)
 		}
+		world.unshown("the agent's words")
+		// the install, the first Monday's tap, the review she sent anyway and its tap, the reviewer's switch, the last tap
+		tapped := progApproval(tmplChecksRunner)
+		world.closes(ctx, t, 0, slices.Concat(tmplApproved, tapped, tapped, tapped, tmplApproved, tapped),
+			map[string]string{"source": tmplInstallCanary, "repository": repository, "the reviewer's reason": reason, "the agent's words": answer})
 		qualification.finish(t)
 	})
 }

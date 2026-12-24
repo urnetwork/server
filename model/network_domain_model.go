@@ -24,8 +24,9 @@ package model
 //	          (§12.8; DNS-M6-02)
 //	rule      a team that signs in only through its IdP (network_team_sso_model.go)
 //	          reaches it through its verified domains: the last of them is not
-//	          removed while the rule stands, its first failed check owes Owners
-//	          and Admins the authority notice, and its drop ends the rule
+//	          removed while the rule stands, Owners and Admins are owed the
+//	          authority notice as soon as none is left that its newest check
+//	          found, and the drop of the last ends the rule
 //	pending   a domain added and never verified goes 7 days after it was added,
 //	          so no row outlasts §2.8 api-3's "while verified, dropped after 7
 //	          failed days"
@@ -756,6 +757,7 @@ func (self *networkDomains) remove(args *NetworkDomainArgs, clientSession *sessi
 		lockNetworkDomainInTx(ctx, tx, domain)
 		ssoRequired := lockNetworkSsoRuleInTx(ctx, tx, networkId)
 		lastRoute := lastVerifiedDomainInTx(ctx, tx, networkId, domain)
+		routeFailing := ssoRouteFailingInTx(ctx, tx, networkId)
 		if ssoRequired && lastRoute {
 			answer = &NetworkDomainResult{Error: &NetworkDomainError{Message: networkDomainSsoRequiredMessage}}
 			self.storeInTx(ctx, tx, clientSession, answer)
@@ -781,6 +783,10 @@ func (self *networkDomains) remove(args *NetworkDomainArgs, clientSession *sessi
 			AddAdminEventInTx(ctx, tx, NewSessionAdminEvent(clientSession, AdminEventActionDomainRemove, AdminEventTargetDomain, nil))
 			if lastRoute {
 				endNetworkSsoRouteInTx(ctx, tx, networkId, ssoRequired, now)
+			}
+			if !routeFailing {
+				// the domains left may all be failing already, told of by none while this one was found
+				oweSsoRouteFailingInTx(ctx, tx, networkId, now)
 			}
 		}
 		self.storeInTx(ctx, tx, clientSession, answer)
@@ -831,6 +837,20 @@ func ssoRouteFailingInTx(ctx context.Context, tx server.PgTx, networkId server.I
 		networkId,
 	).Scan(&failing))
 	return
+}
+
+// Owes Owners and Admins the notice that the rule rests on failing domains
+// alone, where it does: days before the drop of the last one ends the rule,
+// while a record can still be put back.
+func oweSsoRouteFailingInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) {
+	if !ssoRouteFailingInTx(ctx, tx, networkId) {
+		return
+	}
+	oweSecurityNetworkAuthorityNoticeInTx(ctx, tx, networkId, &SecurityNetworkAuthorityChange{
+		ChangeTime: now,
+		Action:     SecurityNetworkAuthoritySsoDomainFailing,
+		Via:        securityNoticeVia(ctx),
+	})
 }
 
 // The IdP that sign-ins of the address's domain route to (§7.6): the oldest
@@ -1045,13 +1065,11 @@ func (self *networkDomains) settle(ctx context.Context, examined *NetworkDomain,
 				current.Domain,
 				now,
 			))
-			if current.FailTime == nil && ssoRouteFailingInTx(ctx, tx, current.NetworkId) {
-				// days before the drop ends the rule, while the record can still be put back
-				oweSecurityNetworkAuthorityNoticeInTx(ctx, tx, current.NetworkId, &SecurityNetworkAuthorityChange{
-					ChangeTime: now,
-					Action:     SecurityNetworkAuthoritySsoDomainFailing,
-					Via:        securityNoticeVia(ctx),
-				})
+			if current.FailTime == nil {
+				// the team's row orders this with the removal of the domain still found and with a rule being set:
+				// the later of the two reads what the earlier left, so one of them tells
+				lockNetworkSsoRuleInTx(ctx, tx, current.NetworkId)
+				oweSsoRouteFailingInTx(ctx, tx, current.NetworkId, now)
 			}
 		}
 	}, server.TxReadCommitted)

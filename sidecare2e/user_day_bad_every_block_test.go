@@ -6,17 +6,22 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/miekg/dns"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // The hosted blocks a capability of the day goes through.
@@ -46,9 +51,13 @@ func TestE2eUserDay4EveryBlock(t *testing.T) {
 	settings.Seed, settings.Bridge.Seed = settings.Bursts.Seed, settings.Bursts.Seed
 	settings.RoundCount = 2
 	qualification := userDay4QualificationFor(t, settings.Seed)
+	closing := newCaseClose(t, "DAY-4", defaultPebbleCaseCloseSettings("DAY-4"))
+	settings.World = closing.join
+	settings.AtEnd = func(churn *churnLoadCase) { closeUserDay4EveryBlock(churn, closing) }
 	extraFaults := 0
 	settings.BetweenRounds = func(churn *churnLoadCase, round int) {
 		loseUserDay4EveryBlock(churn, round)
+		openUserDay4TeamFile(churn, closing)
 		if qualification != nil && qualification.Chaos {
 			failUserDay4BlockAgain(churn, round)
 			extraFaults++
@@ -68,6 +77,44 @@ func TestE2eUserDay4EveryBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("SIDECAR_E2E_QUALIFICATION %s", payload)
+}
+
+// A person's file as the owner's device opens it once the blocks are back.
+func openUserDay4TeamFile(churn *churnLoadCase, closing *caseClose) {
+	t := churn.t
+	t.Helper()
+	ctx, cancel := churn.world.StepContext(t.Context(), churn.settings.CheckTimeout)
+	defer cancel()
+	reader := churn.team.owner()
+	commits := churn.team.evs.pathCommits()[churn.evsPath(reader)]
+	last := commits[len(commits)-1]
+	client, err := reader.device.EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var opened bytes.Buffer
+	if _, err := client.Repo(churn.team.evs.repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: last.path, Fresh: true}, &opened); err != nil {
+		t.Fatalf("open the team's file on %s: %v", reader.device.Name, err)
+	}
+	text := strings.TrimSpace(string(last.content))
+	closing.Plant(closing.currentCapture(), "a team's file", text)
+	showUserNet(closing, reader.device.Name, "the team's file", opened.String(), text)
+}
+
+// Ends the case. What the rounds' checks counted already is left to them.
+func closeUserDay4EveryBlock(churn *churnLoadCase, closing *caseClose) {
+	t := churn.t
+	t.Helper()
+	ctx, cancel := churn.world.StepContext(t.Context(), churn.settings.CheckTimeout)
+	defer cancel()
+	for _, kind := range []string{bloggerCanaryArticleId, bloggerCanaryArticleText} {
+		closing.settings.Privacy.UnshownKindReasons[kind] = "a visitor of the blog reads it in a page, and each visit's checks hold the page to its article"
+	}
+	closing.leaveOut("each round's checks count every acknowledged file, message, name and page once, and every network's charges against what its devices drew",
+		sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney)
+	closing.leaveOut("each round's checks hold every live device's verified log to the joins, removals and rights the round made",
+		sidecartest.CaseCheckRecord)
+	closing.finish(ctx, t)
 }
 
 // A chaos run's one fault more: evs or gkm, as the seed says, goes away alone once every block is back.

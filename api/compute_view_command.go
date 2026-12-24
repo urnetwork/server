@@ -57,6 +57,7 @@ func (self *computeApiMount) serveViewCommand(w http.ResponseWriter, r *http.Req
 		return
 	}
 	answer := route.Serve(ctx, caller, view.Query, nil)
+	computeApiNoteFailure(ctx, route, caller, answer)
 	if answer.Status == http.StatusOK {
 		answer.Body = computeApiSpendViewCommand(ctx, use, answer.Body)
 	}

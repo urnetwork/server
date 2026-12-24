@@ -252,6 +252,10 @@ type churnLoadSettings struct {
 	ChaosMaxDelay          time.Duration
 	// What goes wrong before each round past the first in place of ChaosBetweenRoundCount restarts, nil for those.
 	BetweenRounds func(churn *churnLoadCase, round int)
+	// Configures the World before it is made, nil for as it is.
+	World func(settings *WorldSettings)
+	// The case's last step, once the end's checks have drained the blocks and closed the devices, nil for none.
+	AtEnd func(churn *churnLoadCase)
 	// How long a step refused for now (a block restarting, gkm's wait, a moved head) is tried again, and how often.
 	RetryTimeout  time.Duration
 	RetryInterval time.Duration
@@ -731,6 +735,9 @@ func runChurnLoad(t testing.TB, settings *churnLoadSettings) {
 	settings.Dns = &dnsSettings
 	worldSettings := DefaultWorldSettings()
 	worldSettings.GkmReconciler = settings.Gkm
+	if settings.World != nil {
+		settings.World(worldSettings)
+	}
 	stack := newDnsCertsStackForWorld(t, settings.Dns, worldSettings)
 	world := stack.World
 	defer world.Close()
@@ -804,6 +811,9 @@ func runChurnLoad(t testing.TB, settings *churnLoadSettings) {
 	}
 	self.finish()
 	self.logSummary()
+	if settings.AtEnd != nil {
+		settings.AtEnd(self)
+	}
 }
 
 // Ends what the case started on its devices: the bridges, the blog's webservers and subscriptions, and every alarm

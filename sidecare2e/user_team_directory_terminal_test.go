@@ -76,10 +76,10 @@ func TestE2eUserTeam6Terminals(t *testing.T) {
 
 		terminals.open(ctx, t, base)
 		terminals.announce(ctx, t)
-		qualification.checkpoint(t, terminals.world)
+		qualification.checkpoint(t, terminals.world, WorldBlockEvs)
 		terminals.ask(ctx, t)
 		terminals.optOut(ctx, t)
-		qualification.checkpoint(t, terminals.world)
+		qualification.checkpoint(t, terminals.world, WorldBlockEvs)
 
 		closing.finish(ctx, t)
 		qualification.finish(t)

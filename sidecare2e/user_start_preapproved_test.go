@@ -78,8 +78,13 @@ func TestE2eUserStart3PreApprovedKeyAdmitsItsDevice(t *testing.T) {
 			t.Errorf("a pre-approved key on the command line: %v %s", err, sidecar.RedactAuthKey(refused))
 		}
 
-		// from its file it enrolls, and nobody admits it; a call of the job to its vault host fails on the way
-		disturbed := run.DisturbDevice(t, world.userVariantWorld, 0, 1, userVariantFault{Device: job.Name, Service: "evs"})
+		// from its file it enrolls, and nobody admits it; a call of the job to its vault host fails on the way, or on a store of
+		// Dana's own the one that asks where the network is
+		failing := userVariantFault{Device: job.Name, Service: "evs"}
+		if run.Variant == userVariantStore {
+			failing = userVariantFault{Device: job.Name, Service: "api", PathPrefix: "/sidecar/sync/core"}
+		}
+		disturbed := run.DisturbDevice(t, world.userVariantWorld, 0, 1, failing)
 		world.enroll(ctx, t, job, world.writeKey(t, job, key), key)
 		row := world.awaitPreApproved(ctx, t, job)
 		delegation := phone.Core().ConfigFollower().Client().State().Delegation(delegationId)

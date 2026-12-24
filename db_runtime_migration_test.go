@@ -129,12 +129,21 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // a proxy's revoke revoked, 1068 (proxy_client_openvpn_profile_revoke_schema.go),
 // a new empty table every revoke of the api that ships with it writes and a
 // repeated revoke reads; the running release never names it, so it takes no
-// allowance. Binaries require the full head 1068. Pinned to this list:
-// whoever appends migration 1069 updates this test, and decides there whether
+// allowance. The outbound campaigns' measures on the re-engagement results
+// follow, 1069 (reengagement_results_schema.go), then the early access
+// programs' tables, 1070 (early_access_schema.go), the results' two Team
+// answers, 1071, and the Team launch notice of the account's preferences, 1072:
+// the api and the taskworker that ship with each read and write it, so none
+// takes an allowance. Binaries require the full head 1072. Pinned to this list:
+// whoever appends migration 1073 updates this test, and decides there whether
 // binaries with it run against a head without it.
+//
+// A build with sidecar_pending holds the sidecar's groups after this list, none
+// in a release build, and requires them too.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1068 || required != 1068 {
-		t.Fatalf("%d migrations require head %d, want 1068 requiring 1068", count, required)
+	pending := len(sidecarPendingMigrations())
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1072+pending || required != 1072+pending {
+		t.Fatalf("%d migrations require head %d, want 1072 requiring 1072 before %d pending", count, required, pending)
 	}
 }
 

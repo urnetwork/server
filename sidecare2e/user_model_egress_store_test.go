@@ -55,6 +55,12 @@ func (self *userPlanNasStore) readsOn() bool {
 	return false
 }
 
+// See userPlanStore. A NAS that is switched off ends no stream: a read on one that was open is answered once the NAS was
+// silent for PeerSilenceTimeout (§6.7), and one that found it away asks again after HolderRetryInterval (§11.11).
+func (self *userPlanNasStore) answerLimit() time.Duration {
+	return userParStoreBackLimit()
+}
+
 // See userPlanStore.
 func (self *userPlanNasStore) requireAway(t testing.TB, err error) {
 	t.Helper()
@@ -120,11 +126,6 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 		// Dana's vault, and her devices as they read it.
 		memberId := home.Network.MemberId()
 		vault := makeUserPlanVault(ctx, t, cores[2], memberId)
-		sidecarIds := []sidecar.Id{home.Nas.Binding.SidecarId}
-		for _, core := range cores {
-			sidecarIds = append(sidecarIds, core.Identity().SidecarId)
-		}
-		closing.keepsItsOwnStore(home.Network, sidecarIds, vault)
 		devices := []*userPlanDevice{}
 		for i, core := range cores {
 			awaitUserPlanVault(ctx, t, names[i], core, vault)
@@ -158,6 +159,12 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 		}
 		laptop, server, phone := devices[0], devices[1], devices[2]
 		nas.devices, nas.vault = devices, vault
+		// nothing of Dana's network may stand in the cloud's stores: her NAS holds it all
+		sidecarIds := []sidecar.Id{home.Nas.Binding.SidecarId}
+		for _, core := range cores {
+			sidecarIds = append(sidecarIds, core.Identity().SidecarId)
+		}
+		closing.keepsItsOwnStore(home.Network, sidecarIds, vault)
 		runUserModel9(t, ctx, executable, qualification, &userModel9Place{
 			plans: plans, networkId: networkId, vault: vault, laptop: laptop, phone: phone, server: server,
 			// The NAS runs the stock ur daemon, whose store Dana turns format 2 on in at its terminal. Her devices, open all

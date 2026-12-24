@@ -41,6 +41,7 @@ func TestE2eUserNet3Database(t *testing.T) {
 		t.Cleanup(func() { stock.report(t) })
 	}
 	requireLoopbackOnly(t, "the hosted forward fixture")
+	closing := newCaseClose(t, "NET-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const databasePort = 5432
 		const mapsPort = 8080
@@ -65,7 +66,11 @@ func TestE2eUserNet3Database(t *testing.T) {
 		settings.World.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.World.T3.FollowerBridgeBodyJudge = true
 		settings.World.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+		closing.join(settings.World)
 		world := NewItBridgeWorld(t, settings)
+		// Join the hosted world and its workers before TestEnv drops their stores.
+		defer world.world.Close()
+		defer world.Close()
 		if stock != nil {
 			world.world.T3().Net().Faults().SetOnFire(func(*sidecartest.FaultPlan) {
 				stock.storeFaults.Add(1)
@@ -74,6 +79,7 @@ func TestE2eUserNet3Database(t *testing.T) {
 		ctx, cancel := world.world.StepContext(t.Context(), world.world.HostsSettings().CaseTimeout)
 		defer cancel()
 		ben, dana := world.hosts[0], world.clients[0]
+		hearUserNetLog(ctx, t, closing, world.owner.t3.Follower().Client())
 		mapped := world.forwards[0].service
 		database, err := newItBridgeService("ben-database", settings.ReadByteCount)
 		if err != nil {
@@ -105,6 +111,7 @@ func TestE2eUserNet3Database(t *testing.T) {
 			t.Fatal(err)
 		}
 		writer := &itBridgeHeadWriter{world: world, device: world.owner}
+		hearUserNetLog(ctx, t, closing, world.owner.t3.Follower().Client())
 		if _, err := writer.SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
 			return head.WithFile(sidecar.ConfigHeadNamesPath, nameBytes)
 		}); err != nil {
@@ -351,6 +358,18 @@ func TestE2eUserNet3Database(t *testing.T) {
 		if stock != nil {
 			stock.finish(t, world.world, database)
 		}
+		closing.expect(&caseNetwork{
+			network: world.network.T3Network, client: world.owner.t3.Follower().Client(), reached: true,
+			deviceNames: map[sidecar.Id]string{
+				world.owner.SidecarId(): "the admin's device", ben.SidecarId(): "Ben's laptop", dana.SidecarId(): "Dana's laptop",
+			},
+			statements: []string{
+				"sidecar_admit by the admin's device", "sidecar_admit by the admin's device",
+				// Ben's laptop names itself and the port it serves, and Dana's opens the reach he approved
+				"bridge_address by Ben's laptop", "bridge_map by Ben's laptop", "grant_activate by Dana's laptop",
+			},
+		})
+		closing.finish(ctx, t)
 	})
 }
 
@@ -562,6 +581,7 @@ func net3RoundTrip(conn net.Conn, reader *bufio.Reader, world *ItBridgeWorld, cl
 	if err != nil || owner != server {
 		return fmt.Errorf("expected %s's private service reply, got %q: %v", server, owner, err)
 	}
+	showUserNetWords(client, server+"'s answer", line, nonce)
 	return nil
 }
 

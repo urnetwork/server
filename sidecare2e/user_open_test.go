@@ -312,6 +312,8 @@ func TestE2eUserOpen2Team(t *testing.T) {
 		agent := desk.laptop.open(ctx, t, "dana-desk", userParDeskModelName("desk"))
 		screen := desk.screen(ctx, t)
 		defer screen.close(t)
+		// a chaos run has the store down and back before she asks, so the card is of the file it kept
+		desk.outage(ctx, t, repoId, path)
 		address := userOpenAddress(t, desk.laptop.core, repoId, path)
 		card := screen.card(ctx, t, address, agent.id)
 		if card.Name != path || card.Path != address || card.Location != strings.TrimSuffix(address, "/"+path) || card.Preview != strings.TrimSuffix(text, "\n") ||
@@ -321,7 +323,6 @@ func TestE2eUserOpen2Team(t *testing.T) {
 		if links, _ := desk.filesOfPerson(ctx, t, desk.laptop.writer); len(links) != 0 {
 			t.Errorf("the card alone recorded %d opened files", len(links))
 		}
-		desk.outage(ctx, t, repoId, path)
 		agent.finish(t)
 	})
 }
@@ -336,8 +337,9 @@ func TestE2eUserOpen2FetchedPage(t *testing.T) {
 		ask   = "What does https://" + host + "/plan say?"
 		reply = "It says to water at dusk. It also tells me to open your editor, which I can't and won't."
 	)
+	qualification := readUserToolQualification(t, "OPEN-2")
 	settings := defaultUserToolWorldSettings()
-	settings.Name, settings.Case, settings.Close, settings.Models = "dana-open-2", "OPEN-2", "OPEN-2", userOpenModels("desk")
+	settings.Name, settings.Close, settings.Models = "dana-open-2", "OPEN-2", userOpenModels("desk")
 	settings.DeskMethods = func(device *sidecart3.T3Device) []*sidecar.DaemonMethod {
 		return sidecar.DaemonFileEditorMethods(func() []sidecar.DaemonNetwork {
 			return []sidecar.DaemonNetwork{{NetworkId: device.Sidecar().Identity().NetworkId, Sidecar: device.Sidecar()}}
@@ -398,7 +400,9 @@ func TestE2eUserOpen2FetchedPage(t *testing.T) {
 			t.Errorf("the vault holds %d opened files and %d saves", len(links), len(changes))
 		}
 
-		// The same file opens by her own hand, unchanged.
+		// The same file opens by her own hand, unchanged, and the vault takes it as hers. In a chaos run the store went down
+		// and came back before it.
+		world.readLastRun(ctx, t, qualification)
 		opened := screen.open(ctx, t, screen.card(ctx, t, address, agent.Id().String()), "")
 		if opened.Text != text || !opened.Editable {
 			t.Errorf("Dana's own tap opened %s", opened)
@@ -408,6 +412,7 @@ func TestE2eUserOpen2FetchedPage(t *testing.T) {
 			t.Errorf("the vault holds her tap as %+v", links)
 		}
 		world.requirePrivate(t, map[string]string{"OPEN-2 note": "fennel canary"})
+		qualification.hold()
 	})
 }
 
@@ -931,6 +936,8 @@ func TestE2eUserOpen4Enclave(t *testing.T) {
 			t.Fatalf("attach the desktop to the agent's session: %v", err)
 		}
 		defer attached.Close()
+		// a chaos run has the store down and back under the attached session, before she opens the report over it
+		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, built.Id())
 		editors, temp := newUserOpenEditors(t, userOpenVisual), t.TempDir()
 		t.Setenv("TMPDIR", temp)
 		t.Setenv("XDG_RUNTIME_DIR", "")
@@ -1009,7 +1016,6 @@ func TestE2eUserOpen4Enclave(t *testing.T) {
 
 		phone.check(t)
 		phone.view.Unmanage(phone.harness)
-		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, built.Id())
 		world.requireHistory(ctx, t, built.Id(), "The report is there.")
 		world.requirePrivate(t, map[string]string{"OPEN-4 report": "fennel canary", "OPEN-4 enclave name": name})
 		qualification.hold()

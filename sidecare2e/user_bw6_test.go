@@ -224,6 +224,11 @@ func TestE2eUserBw6(t *testing.T) {
 				t.Errorf("a Community block set is sealed to %v, not to the store's laptop alone", readers)
 			}
 		}
+		// the set refuses what it blocks, through an edge that has just started too
+		bw.Chaos(t)
+		if answer := sendBw5Mail(ctx, t, bw.World, bw.Dns, bw.settings.Sender, newBw5ListDelivery(lists[0], bw.Address, lists[0].Name+", issue 4")); !answer.blocked() {
+			t.Errorf("%s was answered %q", lists[0].Name, answer.Reply)
+		}
 
 		entries, texts := bwEntries(t, phone.History(ctx, t)), []string{}
 		for _, list := range lists {
@@ -236,7 +241,6 @@ func TestE2eUserBw6(t *testing.T) {
 		}
 		bw.closing.Screens().Showed("phone", "history", strings.Join(texts, "\n"))
 		bw.closing.Screens().Says("phone", "history", lists[1].Name+" list:"+lists[1].Id)
-		bw.Chaos(t)
 	}
 	if bw6OnStore() {
 		runBwCase(t, "BW-6", adjustBw5Home("BW-6", nil), func(ctx context.Context, t testing.TB, bw *bwCase) {

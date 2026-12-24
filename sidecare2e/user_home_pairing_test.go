@@ -38,11 +38,15 @@ import (
 	"github.com/urnetwork/sidecar"
 )
 
+// The daemon that Sam pairs through his desktop app, as HOME-2's close names it.
+const home2PairWorkshop = "the workshop's computer"
+
 // The Owner verifies the daemon's signed binding history and private socket reach
 // across credential replacement and a cold restart of the same Personal profile. With chaos api first fails the request
 // that takes the replaced child away, or the first one of the restarted daemon.
 func TestE2eUserHome2DaemonBinding(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-2", userVariantHosted)
+	closing := newCaseClose(t, run.Case, nil)
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	if binary == "" {
 		t.Skip("set " + nativePublicTlsBinaryEnv + " to the private fixture's ur binary")
@@ -71,6 +75,7 @@ func TestE2eUserHome2DaemonBinding(t *testing.T) {
 
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
+		closing.join(settings)
 		settings.Hosts.DnsRoot = clientSettings.UserRoot + "."
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.Domain = strings.TrimPrefix(apiOrigin.Host, "api.")
@@ -293,6 +298,15 @@ func TestE2eUserHome2DaemonBinding(t *testing.T) {
 			t.Fatalf("the restarted workshop client made %d enrollment or binding requests", count)
 		}
 		t.Log("A fresh process reopened Sam's Personal profile without enrolling. The Owner verified the unchanged signed admission and both binding byte strings.")
+		owner := network.Owner()
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: owner.Follower().Client(), reached: true,
+			deviceNames: map[sidecar.Id]string{owner.Sidecar().Identity().SidecarId: "Sam's laptop", sidecar.Id(pairedSidecarId): home2PairWorkshop},
+			draws:       map[string]int64{sidecar.QuotaMeterEvs: 1},
+			// one admission for both of its bindings
+			statements: []string{"sidecar_admit by Sam's laptop"},
+		})
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
@@ -483,6 +497,10 @@ func home2PairVisit(ctx context.Context, t testing.TB, native *s5NativeUr, liste
 	defer cancel()
 	request := "Sam's " + phase + " note request"
 	response := "Sam's workshop notes"
+	closing := caseCloseRunning.Load()
+	closing.Plant(closing.currentCapture(), "notes on a socket", response)
+	closing.Plant(closing.currentCapture(), "a request on a socket", request)
+	closing.settings.Privacy.UnshownKindReasons["a request on a socket"] = "the terminal shows the answer to what Sam asked"
 	served := make(chan error, 1)
 	go func() {
 		served <- func() error {
@@ -529,6 +547,7 @@ func home2PairVisit(ctx context.Context, t testing.TB, native *s5NativeUr, liste
 	if err := <-served; err != nil || string(output) != response {
 		t.Fatalf("the %s daemon did not receive the complete workshop response: %v", phase, err)
 	}
+	showUserNet(closing, home2PairWorkshop, "ur socket dial", string(output), response)
 	t.Logf("The %s daemon exchanged the complete note through the private socket.", phase)
 	if witness != nil {
 		t.Logf("The %s socket's signed ticket named the client at verified binding generation %d.", phase, witness.binding.Generation)

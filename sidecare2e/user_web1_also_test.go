@@ -38,6 +38,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // A member uses the app while the laptop sleeps past its lease and wakes, its certificate renews and the edge host
@@ -396,6 +397,9 @@ func (self *userWeb1CtLog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(entries)
 }
 
+// The laptop that watches the certificate logs, as the close of WEB-1's alarm names it.
+const userWeb1Laptop = "Dana's laptop"
+
 // The laptop reads the certificate logs for its names while it publishes. Its own certificate there is no news, a log
 // that is away is none either, and a certificate for the name that no device of Dana's ordered alarms her app, once,
 // by that certificate's own fingerprint.
@@ -405,10 +409,13 @@ func (self *userWeb1CtLog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func TestE2eUserWeb1CtAlarm(t *testing.T) {
 	run := newUserVariantRun(t, "WEB-1", userVariantHosted, userVariantStore)
 	requireLoopbackOnly(t, "the certificate log's case")
+	closing := newCaseClose(t, run.Case, defaultPebbleCaseCloseSettings(run.Case))
+	closing.settings.Privacy.NoCanaryReason = "nobody writes or visits anything: Dana's laptop holds a certificate and reads the public logs"
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		certs := defaultUserWeb1Settings().Certs
 		certs.NetworkCount = 0
 		worldSettings := DefaultWorldSettings()
+		closing.join(worldSettings)
 		worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockTlsedge}
 		if run.Variant == userVariantStore {
@@ -557,6 +564,11 @@ func TestE2eUserWeb1CtAlarm(t *testing.T) {
 		fingerprint := sha256.Sum256(foreign.Raw)
 		select {
 		case event := <-alarms:
+			shown, err := json.Marshal(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			showUserNet(closing, userWeb1Laptop, "the alarm", string(shown), string(sidecar.SidecarCtAlarmUnattested), string(sidecar.SidecarEventCtAlarm))
 			if event.CtAlarm != string(sidecar.SidecarCtAlarmUnattested) || !bytes.Equal(event.FirstEvidence, fingerprint[:]) {
 				t.Fatalf("Dana's app was alarmed by %s over %x, not by the certificate nobody ordered", event.CtAlarm, event.FirstEvidence)
 			}
@@ -583,6 +595,22 @@ func TestE2eUserWeb1CtAlarm(t *testing.T) {
 			t.Fatalf("Dana's app was alarmed again, by %s", event.CtAlarm)
 		default:
 		}
+		if err := closing.Surprises().Expect("the case is of this alarm: a certificate that no device of Dana's ordered", sidecartest.CaseSurpriseAlarm,
+			"^"+string(sidecar.SidecarEventCtAlarm)+`\b`, 1, 1); err != nil {
+			t.Fatal(err)
+		}
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: laptop.Follower().Client(), reached: true,
+			// the network's sealed configuration, with her policy, is a repo on evs, also on the store variant, whose
+			// network has not moved to a store of its own yet (AddNetworkBeforeMove)
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			deviceNames: map[sidecar.Id]string{
+				laptop.Sidecar().Identity().SidecarId: userWeb1Laptop, network.Devices()[1].Sidecar().Identity().SidecarId: "Dana's phone",
+			},
+			// Dana's yes to the publish is spent in the log
+			statements: []string{"sidecar_admit by " + userWeb1Laptop, "grant_activate by " + userWeb1Laptop},
+		})
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }

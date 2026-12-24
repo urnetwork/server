@@ -92,6 +92,7 @@ func (self *computeApiMount) serveActCommand(w http.ResponseWriter, r *http.Requ
 			answer = nil
 		} else {
 			answer = computeApiServeRoute(ctx, route, caller, body)
+			computeApiNoteFailure(ctx, route, caller, answer)
 		}
 		if answer == nil || answer.Status != http.StatusOK {
 			server.Raise(model.UnclaimAdminTokenUseInTx(ctx, tx, use.Jti))

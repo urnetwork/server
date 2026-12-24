@@ -560,10 +560,10 @@ func TestE2eUserHome3(t *testing.T) {
 		}
 		// its agents read on too, though it can't ask the NAS which model policy holds: its cache knows
 		if file, refusal := store.read(ctx, t, laptop, home3Plan); refusal != nil || file.Content != laptopPlan || file.State != "queued" || !file.fenced {
-			t.Errorf("with the NAS off the restarted laptop reads its plan as %+v, %+v", file, refusal)
+			t.Errorf("with the NAS off the restarted laptop reads its plan as %+v, %+v\n%s", file, refusal, laptop.recentLog())
 		}
 		if file, refusal := store.read(ctx, t, laptop, home3PhoneOnly); refusal == nil || !strings.Contains(string(refusal.Data)+refusal.Message, "nas") {
-			t.Errorf("with the NAS off the restarted laptop answers a file it never read %+v, %+v", file, refusal)
+			t.Errorf("with the NAS off the restarted laptop answers a file it never read %+v, %+v\n%s", file, refusal, laptop.recentLog())
 		}
 		if words, err := laptop.run(ctx, "storage", "status"); err != nil || !strings.Contains(words, "changes waiting for nas") {
 			t.Errorf("with the NAS off the restarted laptop's ur storage status says %q, %v", words, err)
@@ -1042,6 +1042,11 @@ func TestE2eUserHome3TwoClaimants(t *testing.T) {
 			store.unplug(ctx, t)
 			store.plugIn(ctx, t)
 			run.AddFaults(1)
+		}
+		// each time it came back on, a device may still have been at a handshake that its last run began
+		if err := closing.Surprises().Expect("the NAS that has just started refuses the end of a handshake its last run began", sidecartest.CaseSurpriseError,
+			`\[tls\]`+world.Nas.Binding.ClientId.String()+` (server|client) c=(true|false) `+caseRedisId+` completeHandshake failed: local error: tls: bad record MAC$`, 0, 3); err != nil {
+			t.Fatal(err)
 		}
 		store.delivered(ctx, t)
 		store.awaitRead(ctx, t, world.Laptop, home3PhoneList, text)

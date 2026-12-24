@@ -13,6 +13,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -142,7 +143,11 @@ func TestTlsCertRevokeReadsTheApiKeysScopes(t *testing.T) {
 		// a key that is no key any more reaches nothing
 		noneJson := `["policy:read"]`
 		setScopes(&noneJson)
-		revoke("Bearer "+f.apiKey[:len(f.apiKey)-1]+"0", refused, http.StatusUnauthorized)
+		lastCharacter := "0"
+		if strings.HasSuffix(f.apiKey, lastCharacter) {
+			lastCharacter = "1"
+		}
+		revoke("Bearer "+f.apiKey[:len(f.apiKey)-1]+lastCharacter, refused, http.StatusUnauthorized)
 
 		// the readings the route had: the owner's token any of its network's, a client token its own client's alone
 		revoke(f.root(), refused, http.StatusOK)

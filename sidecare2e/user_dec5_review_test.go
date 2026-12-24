@@ -21,7 +21,7 @@ import (
 )
 
 func TestE2eUserDec5Review(t *testing.T) {
-	qualification := qualifyUserReview(t, "DEC-5", 1)
+	run := newUserVariantRun(t, "DEC-5", "default")
 	closing := newCaseClose(t, "DEC-5", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -127,12 +127,34 @@ func TestE2eUserDec5Review(t *testing.T) {
 		unsigned("Ana's yes to tags that have changed", before)
 
 		// what she is shown now is what she turns on
-		reviewing := anas.Terminal(ctx, t, command...)
-		shown := reviewing.Await("tag:" + crane + " " + craneId.String())
-		shown += reviewing.Await("tag:" + scale + " " + scaleId.String())
-		shown += reviewing.Await(question)
-		reviewing.Answer("yes")
-		shown += reviewing.Finish()
+		turnsOn := func() (string, error) {
+			t.Helper()
+			reviewing := anas.Terminal(ctx, t, command...)
+			shown := reviewing.Await("tag:" + crane + " " + craneId.String())
+			shown += reviewing.Await("tag:" + scale + " " + scaleId.String())
+			shown += reviewing.Await(question)
+			reviewing.Answer("yes")
+			words, err := reviewing.End()
+			return shown + words, err
+		}
+		if run.Picks(0, 1) {
+			// Under chaos api's answer to the base she files is lost. She is told that it failed and says yes again, which
+			// finds her own base in force and files no second one.
+			disturbed := run.Disturb(t, world.World, 0, 1, userLostConfigBase())
+			words, err := turnsOn()
+			disturbed()
+			if err == nil || strings.Contains(words, "is filed") {
+				t.Errorf("Ana's yes whose answer was lost: %v\n%s", err, words)
+			}
+			anas.AwaitConfig(ctx, t, version+1)
+		}
+		shown, err := turnsOn()
+		if err != nil {
+			t.Fatalf("Ana's yes: %v\n%s", err, shown)
+		}
+		if after := position(); after != before+1 {
+			t.Errorf("Ana's one yes moved the log from %d to %d", before, after)
+		}
 		closing.Screens().Showed("Ana's terminal", "the tags' review", shown)
 		closing.Screens().Says("Ana's terminal", "the tags' review", crane, scale, "implicit_tag_owners is filed")
 		if err := team.Sync(ctx, position()); err != nil {
@@ -149,7 +171,6 @@ func TestE2eUserDec5Review(t *testing.T) {
 		if on, err := anas.run(ctx, "admin", "settings"); err != nil || !strings.Contains(on, "implicit_tag_owners: on\n") {
 			t.Errorf("Ana's settings after her yes: %v\n%s", err, on)
 		}
-		qualification.checkpoint(t, world.World)
 
 		capture := closing.currentCapture()
 		closing.Plant(capture, "tag name", scale)
@@ -168,6 +189,6 @@ func TestE2eUserDec5Review(t *testing.T) {
 			},
 		})
 		closing.finish(ctx, t)
-		qualification.finish(t)
+		run.Complete()
 	})
 }

@@ -683,7 +683,8 @@ func (self *updSession) said() string {
 	return stdout + stderr
 }
 
-// The model calls one of ur's tools, which must answer it.
+// The model calls one of ur's tools, which must answer it. It ends with the hook that follows the call: one that is still
+// under way as a case moves the computer's clock runs out of time.
 func (self *updSession) Call(ctx context.Context, t testing.TB, tool string) string {
 	t.Helper()
 	self.calls += 1
@@ -696,6 +697,13 @@ func (self *updSession) Call(ctx context.Context, t testing.TB, tool string) str
 			return nil
 		}
 		return answers[self.calls-1]
+	})
+	self.await(ctx, t, "the hook after "+tool, func(lines []*updSessionLine) *updSessionLine {
+		hooks := slices.DeleteFunc(lines, func(line *updSessionLine) bool { return line.Hook != "PostToolUse" })
+		if len(hooks) < self.calls {
+			return nil
+		}
+		return hooks[self.calls-1]
 	})
 	if answer.Failed || answer.Text == "" {
 		t.Errorf("%s: %s failed for Claude Code: %s", self.on.Name, tool, answer.Text)

@@ -53,6 +53,8 @@ const (
 // The host of one sponsor's laptop. The daemon calls it while a command waits,
 // so nothing here ends the test: each step answers its error.
 type tierMonthHost struct {
+	// Which device may keep an enclave, and what the enclave has reserved: the product's own answers.
+	*sidecar.EnclaveKeeperHost
 	world     *tierDesk
 	sponsor   *computeBudgetApproval
 	approvals *sidecar.ApprovalApprover
@@ -284,14 +286,6 @@ func (self *tierMonthHost) DeviceLifecycle() *sidecar.EnclaveLifecycle {
 	return self.lifecycle
 }
 
-// See sidecar.EnclaveKeeperVerifier. The laptop stays on and runs the daemon.
-func (self *tierMonthHost) ObserveEnclaveKeeper(_ context.Context, networkId sidecar.Id, deviceId sidecar.Id) (*sidecar.EnclaveKeeperDevice, error) {
-	laptop := self.sponsor.requester.Sidecar().Identity().SidecarId
-	return &sidecar.EnclaveKeeperDevice{
-		NetworkId: networkId, DeviceId: deviceId, AlwaysOn: deviceId == laptop, Daemon: deviceId == laptop,
-	}, nil
-}
-
 // The broker's row as the sponsor's devices read it.
 func (self *tierMonthHost) view(ctx context.Context, ref computeservice.EnclaveIncarnation) (*computeservice.EnclaveRecord, *protocol.EnclaveView, sidecar.EnclaveStopRecord, error) {
 	row, err := self.rooms.store.Read(ctx, ref)
@@ -484,6 +478,8 @@ func openTierMonth(ctx context.Context, world *tierDesk, name string) *tierMonth
 	network := world.addNetwork(ctx, name, 2, func(name string, settings *sidecar.SidecarSettings) {
 		direct.configureDirectDevice(name, settings)
 		world.configureStripeBuyer(name, settings)
+		// Her laptop's daemon runs from the unit `ur install-daemon` installed, as ur daemon --unit says of itself.
+		settings.Enclave.AlwaysOn = strings.HasSuffix(name, "-0")
 	})
 	self := &tierMonth{
 		world: world, direct: direct, network: network, networkId: sidecar.Id(network.NetworkId),
@@ -511,8 +507,12 @@ func openTierMonth(ctx context.Context, world *tierDesk, name string) *tierMonth
 	if err != nil {
 		t.Fatal(err)
 	}
+	keeper, err := self.device.Sidecar().EnclaveKeeperHost()
+	if err != nil {
+		t.Fatal(err)
+	}
 	host := &tierMonthHost{
-		world: world, sponsor: sponsor, store: store,
+		EnclaveKeeperHost: keeper, world: world, sponsor: sponsor, store: store,
 		approvals: sponsor.approvals.WithDisclosureLines(enclaveFixtureDisclosureLines{registry: registry}),
 		rooms:     newPayEnclavesOfShape(world.computeLedgerWorld, self.device, tierMonthShape, tierMonthHourNanoUsd),
 		effects:   map[string][]byte{}, stops: map[sidecar.EnclaveLifecycleTarget]sidecar.EnclaveStopRecord{},
