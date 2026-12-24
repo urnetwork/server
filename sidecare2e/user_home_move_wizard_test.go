@@ -9,7 +9,6 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -657,11 +656,11 @@ func TestE2eUserHome4RoomRunsOut(t *testing.T) {
 				break
 			}
 			if wrote.Status == "queued" {
-				// the laptop had lost the NAS for a moment, which takes or refuses the file once it is there again
-				storeNotes.delivered(ctx, t)
-				if _, err := storeNotes.repo(storeNotes.core()).History(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}); errors.Is(err, sidecar.ErrEvsPathAbsent) {
+				// the laptop had lost the NAS for a moment: the file goes once the NAS is there again, or waits on for room
+				if !storeNotes.deliveredOrFull(ctx, t) {
 					break
-				} else if err != nil {
+				}
+				if _, err := storeNotes.repo(storeNotes.core()).History(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}); err != nil {
 					t.Fatalf("the laptop's file that waited: %v", err)
 				}
 			} else if wrote.Status != "written" {
@@ -713,6 +712,8 @@ func TestE2eUserHome4RoomRunsOut(t *testing.T) {
 			})
 		}
 		walk.settles(ctx, t, "the move's end", sidecar.SidecarMigrationDone)
+		// with room again nothing waits, a file the full NAS kept waiting included
+		storeNotes.delivered(ctx, t)
 		for path, text := range journalFiles {
 			journal.awaitOpen(ctx, t, world.Phone.app, path, text)
 		}
