@@ -1784,6 +1784,29 @@ func sidecarMg6TeamMigrations() []any {
 		newSqlMigration(`
 			CREATE INDEX network_audit_webhook_next_time ON network_audit_webhook (next_time, webhook_id) WHERE next_time IS NOT NULL
 		`),
+
+		// §7.5's joins: the proof an invited person's first device sends the
+		// device that invited them, one row a device, which the server cannot
+		// check. A row goes when the device is admitted, refused or removed,
+		// with its member or its network, and at most 30 days on
+		newSqlMigration(`
+			CREATE TABLE network_invite_join (
+				sidecar_id uuid NOT NULL,
+				network_id uuid NOT NULL,
+				member_id uuid NOT NULL,
+				invite_id uuid NOT NULL,
+				mac bytea NOT NULL CHECK (octet_length(mac) = 32),
+				create_time timestamp NOT NULL,
+
+				PRIMARY KEY (sidecar_id)
+			)
+		`),
+		newSqlMigration(`
+			CREATE INDEX network_invite_join_network_id ON network_invite_join (network_id, sidecar_id)
+		`),
+		newSqlMigration(`
+			CREATE INDEX network_invite_join_create_time ON network_invite_join (create_time, sidecar_id)
+		`),
 	}
 }
 

@@ -743,6 +743,7 @@ func removeNetworkTeamInTx(ctx context.Context, tx server.PgTx, networkId server
 	for _, table := range []string{
 		"network_idp",
 		"network_invite",
+		"network_invite_join",
 		"network_domain",
 		"network_oauth_client",
 		"network_scim_change",

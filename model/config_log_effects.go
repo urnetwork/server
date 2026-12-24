@@ -40,7 +40,7 @@ package model
 //	            person, under its own member_id, keeps its keys
 //	            a member whose role the entry set (an AdminSet, a MemberAdmit,
 //	            or a completed proposal of either): network_member's role,
-//	            mirrored from the log (TEAM-M6-03)
+//	            mirrored from the log (TEAM-M6-03), and pending no longer (§7.6)
 //	            a new Delegation, or a change of the AdminSet's roles or
 //	            threshold: the network authority notice to Owners and Admins
 //	            (security_notice_authority.go, §7.8); a forwarding
@@ -55,6 +55,8 @@ package model
 //	          the tip, the member a SponsorSet named or its admitting member,
 //	          or NULL once that member is gone and autogroup:admin stands in
 //	          (§7.7, owner decision 83)
+//	joins     each run drops the joins of invited devices the tip admits
+//	          (network_invite_join_model.go), with no admin event
 //
 // Every effect is idempotent, and an entry's effects run once: its admin
 // event carries the entry's own id as its request id
@@ -551,8 +553,10 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 }
 
 // Mirrors the roles the log set into network_member (TEAM-M6-03): a member
-// whose row a team holds takes the log's role; a member the server holds no row
-// for, such as a personal network's owner, has nothing to mirror.
+// whose row a team holds takes the log's role, and one a sign-in through the
+// IdP made pending is pending no longer, since an admin's device let them in
+// (§7.6); a member the server holds no row for, such as a personal network's
+// owner, has nothing to mirror.
 func mirrorConfigMemberRolesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberRoles map[server.Id]bridge.MemberRole) error {
 	if len(memberRoles) == 0 || !server.SidecarMg6Linked() {
 		return nil
@@ -575,8 +579,8 @@ func mirrorConfigMemberRolesInTx(ctx context.Context, tx server.PgTx, networkId 
 			ctx,
 			`
 				UPDATE network_member
-				SET role = $3
-				WHERE network_id = $1 AND member_id = $2 AND role <> $3
+				SET role = $3, pending = false
+				WHERE network_id = $1 AND member_id = $2 AND (role <> $3 OR pending)
 			`,
 			networkId,
 			memberId,
@@ -815,6 +819,15 @@ func ApplyConfigLogEffects(ctx context.Context, sequencer *ConfigLogSequencer, n
 		}
 	}
 	sequencer.configLogEffectsApplied(networkId, read.through)
+	var joinsErr error
+	if r := server.HandleError(func() {
+		joinsErr = removeAdmittedNetworkInviteJoins(ctx, sequencer, networkId)
+	}); r != nil {
+		joinsErr = fmt.Errorf("%v", r)
+	}
+	if joinsErr != nil {
+		return nil, fmt.Errorf("invite joins: %w", joinsErr)
+	}
 	result.Through, result.More = read.through, read.more
 	return result, nil
 }
