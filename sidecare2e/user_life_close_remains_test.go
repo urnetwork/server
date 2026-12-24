@@ -33,7 +33,10 @@ func TestE2eUserLife4EnclavesEnd(t *testing.T) {
 		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
 		defer cancel()
 
+		// evs takes one of his first writes and its answer is lost, so his device sends it again
+		disturbed := run.Disturb(t, world.World, 0, 1, userLostPush(1+int(run.Seed%2)))
 		sam := newLife4HostedAccount(ctx, t, world.World, "life-room-sam", life4EnclaveText)
+		disturbed()
 		ana := newLife4HostedAccount(ctx, t, world.World, "life-room-ana", life4EnclaveNeighborText)
 		// one broker and one provider serve both, and a launch is priced for the device that asks
 		rooms := newPayEnclaves(world, ana.device, computeEnclaveHourNanoUsd)
