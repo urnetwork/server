@@ -11,7 +11,7 @@ func teamChargesMigrationContracts() []snMainnetMigrationContract {
 	}
 	return []snMainnetMigrationContract{
 		migrationCurrentSuffix(version, "team charges at other networks' sites", snMainnetMigrationColumns("network_team",
-			snMainnetMigrationColumn{name: "visitor_charges_allowed", kind: "boolean", notNull: true},
+			snMainnetMigrationColumn{name: "visitor_charges_allowed", kind: "boolean", notNull: true, defaultExpression: "true"},
 			snMainnetMigrationColumn{name: "visitor_charges_end_time", kind: "timestamp without time zone"},
 		)),
 	}
