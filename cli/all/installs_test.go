@@ -204,6 +204,13 @@ func TestAllInstallsEachPartOfItsServicesOnce(t *testing.T) {
 		}
 	}
 
+	// each follows the rule for new networks' own storage, which all's process follows once
+	for name, list := range map[string][]controller.ProcessInstallPart{"api": apiParts, "connect": connectParts, "taskworker": taskworkerParts} {
+		if !slices.Contains(testPartNames(list), controller.InstallPartOwnStorageRule) {
+			t.Errorf("%s's list does not follow the rule for new networks' own storage", name)
+		}
+	}
+
 	selected := controller.SelectProcessInstallParts(parts)
 	selectedNames := testPartNames(selected)
 	want := slices.Concat(testPartNames(apiParts), []controller.ProcessInstallPartName{work.InstallPartMailBreakerSources, work.InstallPartTlsCertChains})
