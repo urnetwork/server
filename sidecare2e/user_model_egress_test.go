@@ -379,7 +379,11 @@ func TestE2eUserModel9TwoNetworks(t *testing.T) {
 		}
 		plans.checkSecrets(t, nil)
 		closing.plant(userModelTold, directFixtureAnswer)
-		plans.finishClose(ctx, t, map[[2]string][]string{{laptop, userModelTerminalView}: {directFixtureAnswer, "auto:ca"}})
+		deviceViewParts := map[[2]string][]string{{laptop, userModelTerminalView}: {directFixtureAnswer, "auto:ca"}}
+		for _, device := range devices {
+			deviceViewParts[[2]string{device.Name, userModelTerminalView}] = []string{fmt.Sprintf("type %q to acknowledge it", sidecar.HarnessDisclosureAcknowledgment)}
+		}
+		plans.finishClose(ctx, t, deviceViewParts)
 		qualification.complete()
 	}, closing.join)
 }
