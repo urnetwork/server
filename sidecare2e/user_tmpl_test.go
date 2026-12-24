@@ -466,12 +466,12 @@ func TestE2eUserTmpl16Bench(t *testing.T) {
 			if (file != nil) != want.line || want.line && (file.Action != "merge" || file.After != "Write short commits.\n"+tmpl16Line+"\n") {
 				t.Fatalf("the preview with %s changes AGENTS.md: %+v", want.model, file)
 			}
-			qualification.checkpoint(t, world)
 			text := dana.prints(ctx, t, []string{"Guardrails 1.0", "acme/api"}, "program", "new", "--template=guardrails", "--repo=acme/api", "--dry-run")
 			if strings.Contains(text, tmpl16Line) != want.line || strings.Contains(text, "In our tests") != want.tests || want.line && !strings.Contains(text, preview.Line.Summary) {
 				t.Fatalf("the terminal's preview with %s:\n%s", want.model, text)
 			}
 		}
+		qualification.checkpoint(t, world)
 		if text := runner.laptop.run(t, ctx, "program", "templates"); strings.Contains(text, "In our tests") {
 			t.Fatalf("the shipped terminal, whose release has no measurement, shows figures:\n%s", text)
 		}
