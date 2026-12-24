@@ -132,8 +132,8 @@ func TestE2eUserModel3Browser(t *testing.T) {
 			t.Fatalf("the tab accepted a text it did not show: %+v", reply)
 		}
 		requireUserDirectCalls(t, world, 0)
-		// a chaos run loses the broker's answer to the first call's authorization or its settlement
-		charged := stock.Disturb(t, world.World, 0, 1, userLostBrokerAnswer(1+int(stock.Seed%2), "/v1/infer/"))
+		// a chaos run disturbs the first call's authorization or its settlement
+		charged := stock.Disturb(t, world.World, 0, 1, stock.directCallFault())
 		if reply := texts.accept(ctx, t, shown, shown.Confirmation); !reply.Ok {
 			t.Fatalf("accept the text at the bot tab: %s", reply.Code)
 		}
