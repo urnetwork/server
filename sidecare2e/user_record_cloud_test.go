@@ -418,22 +418,6 @@ func (self *rec7Vm) processes(t testing.TB) []int {
 	return pids
 }
 
-// What the VM's daemon says of its forwards, for the run's reader: how long a connection waited for the laptop, which may
-// hold a grant a moment after the VM does.
-func (self *rec7Vm) tellForwards(t testing.TB) {
-	t.Helper()
-	kept, err := os.ReadFile(self.profile.log)
-	if err != nil {
-		t.Fatalf("the log of %s: %v", self.Name, err)
-	}
-	for line := range strings.Lines(string(kept)) {
-		if _, words, ok := strings.Cut(line, "[bridge]forward "); ok {
-			t.Logf("%s: forward %s", self.Name, strings.TrimSpace(words))
-		}
-	}
-}
-
-// The vendor takes the VM away: every program on it ends at once, and none says anything first.
 func (self *rec7Vm) kill(t testing.TB) {
 	t.Helper()
 	pids := self.processes(t)
@@ -744,7 +728,6 @@ func TestE2eUserRec7(t *testing.T) {
 		world.allow(ctx, t, second, short)
 		tail := userNetReach(ctx, t, logs, short.address(), "tail", world.limits.DialTimeout)
 		defer tail.close()
-		second.tellForwards(t)
 		world.checkGrants(ctx, t, second, hour, short)
 		world.checkReadsNothing(ctx, t, second, done.Prompts...)
 		second.checkNoKey(t)
