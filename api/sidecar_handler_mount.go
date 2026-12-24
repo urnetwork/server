@@ -342,7 +342,12 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 			self.writeRefusal(w, &computeApiMountRefusal{status: http.StatusBadRequest, code: handler.ComputeApiRefusalBadRequest})
 			return
 		}
-		self.writeAnswer(w, route.Serve(clientSession.Ctx, caller, r.URL.Query(), body))
+		answer := route.Serve(clientSession.Ctx, caller, r.URL.Query(), body)
+		if answer.Err != nil && clientSession.Ctx.Err() == nil {
+			// the caller hears internal alone, so this line is where anyone learns why
+			glog.Warningf("[compute-api][%s]%s %s failed: %s\n", caller.NetworkId, route.Method, route.Path, answer.Err)
+		}
+		self.writeAnswer(w, answer)
 	}
 }
 
