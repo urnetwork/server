@@ -99,10 +99,15 @@ func newUserTeam2StockRun(t *testing.T) *userTeam2StockRun {
 	return run
 }
 
+// Ed's device, as TEAM-2's close names it.
+const userTeam2EdLaptop = "Ed's laptop"
+
 func runUserTeam2HostedIdpLifecycle(t *testing.T, stock *userTeam2StockRun) {
 	t.Setenv("WARP_DOMAIN", userTeamIdpDomain)
+	closing := newCaseClose(t, "TEAM-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
+		settings.CaseClose = closing
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.Domain = userTeamIdpDomain
@@ -277,6 +282,9 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, stock *userTeam2StockRun) {
 		if _, err := edRepo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &read); err != nil || read.String() != body {
 			t.Fatalf("Ed's authorized device could not read the team handbook: %v", err)
 		}
+		closing.Plant(world.T3().Net().Capture(), "a team's file", body)
+		closing.Screens().Showed(userTeam2EdLaptop, "an opened file", read.String())
+		closing.Screens().Says(userTeam2EdLaptop, "an opened file", body)
 
 		// Ana designates her device in the real signed config head. The normal
 		// SCIM signer then consumes the route's removal queue.
@@ -347,6 +355,23 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, stock *userTeam2StockRun) {
 		}
 		t.Log("Verified the IdP subject, signed admission and role, SCIM denial and signed removal, bearer rotation, and reauthentication cutoff.")
 		stock.checkEvs(ctx, t, world, userTeam2ScimRotation, audit, auditorRepo)
+		oidc.goneForGood(t, ctx, team)
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: log,
+			deviceNames: map[sidecar.Id]string{
+				ana.Sidecar().Identity().SidecarId: userTeam1Ana, rileyDevice.Sidecar().Identity().SidecarId: "Riley's laptop", edIdentity.SidecarId: userTeam2EdLaptop,
+			},
+			files: []*caseRepoFile{{repo: repo, path: path, versions: []*caseFileWrite{{deviceName: userTeam1Ana, byteCount: len(body)}}}},
+			statements: []string{
+				"repo_create(directory) by Ana's laptop",
+				// Riley and their device, the audited repo's grant, and the role their provider's group gives them
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "repo_grant by Ana's laptop", "member_admit by Ana's laptop",
+				// Ed and their device, the repo they read, and their end at the provider
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "repo_create by Ana's laptop", "repo_grant by Ana's laptop",
+				"member_revoke by Ana's laptop",
+			},
+		})
+		closing.finish(ctx, t)
 		if stock != nil {
 			if world.Block(WorldBlockEvs).RunCount() != 1+stock.cuts || world.Block(WorldBlockGkm).RunCount() != 1 {
 				t.Fatal("the hosted block run counts do not match the verified EVS outage count")
@@ -354,6 +379,66 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, stock *userTeam2StockRun) {
 			stock.completed = true
 		}
 	})
+}
+
+// The provider closes for good. The team requires it, so Ana's own account doesn't let her in, and her last sign-in there
+// is good for 7 days. The company proves its domain to URnetwork's operator, whose calls are those of `sidecarctl team
+// idp-gone`, which this binary cannot link; then her own account takes her in again, past that day and as the Owner she
+// was, and the team's log says what was done.
+func (self *userTeamIdp) goneForGood(t testing.TB, ctx context.Context, team *WorldTeam) {
+	t.Helper()
+	self.issuer.Close()
+	ana := team.Owner
+	switchIn := func() string {
+		status, raw, err := self.world.T3().Api().Call(ctx, http.MethodPost, "/auth/network-switch", ana.PersonalRoot,
+			&controller.NetworkSwitchArgs{NetworkId: team.NetworkId})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result controller.NetworkSwitchResult
+		if status != http.StatusOK || json.Unmarshal(raw, &result) != nil || result.Error != nil {
+			return ""
+		}
+		return result.ByJwt
+	}
+	bound := model.GetNetworkMemberOfUser(ctx, team.NetworkId, ana.UserId)
+	if bound == nil || bound.ReauthDeadline == nil || switchIn() != "" {
+		t.Fatal("Ana's team did not hold her to its provider")
+	}
+	gone := model.NewNetworkIdpGone(model.DefaultNetworkIdpGoneSettings())
+	args := &model.NetworkIdpGoneArgs{NetworkId: team.NetworkId, Domain: userTeamIdpStaffDomain}
+	proof, err := gone.IssueProof(ctx, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer model.SetNetworkDomainResolver(nil)
+	model.SetNetworkDomainResolver(userTeamIdpTxt{name: proof.TxtName, value: "synthetic-unrelated-record"})
+	if change, err := gone.End(ctx, args); change != nil || !errors.Is(err, model.ErrNetworkIdpGoneNotFound) || switchIn() != "" {
+		t.Fatalf("the operator let the team out with no proof of its domain: %v", err)
+	}
+	model.SetNetworkDomainResolver(userTeamIdpTxt{name: proof.TxtName, value: proof.TxtValue})
+	change, err := gone.End(ctx, args)
+	if err != nil || !change.EndsSsoRequired || !slices.Equal(change.FreedMemberIds, []server.Id{bound.MemberId}) {
+		t.Fatalf("the proven domain did not let the team out: %+v %v", change, err)
+	}
+	root := switchIn()
+	if root == "" || model.ResolveNetworkSignIn(ctx, ana.UserId, team.NetworkId, *bound.ReauthDeadline) == nil {
+		t.Fatal("Ana's own account does not take her in to her team")
+	}
+	requireUserTeam2Account(t, ctx, self.world, "Bearer "+root, ana.UserId)
+	if held := model.GetNetworkMemberOfUser(ctx, team.NetworkId, ana.UserId); held == nil || held.Role != bound.Role {
+		t.Fatal("Ana's role changed as she was let in")
+	}
+	var log model.GetNetworkAdminEventsResult
+	userTeamIdpApi(t, ctx, self.world, http.MethodGet, "/network/admin-events", "Bearer "+root, nil, http.StatusOK, &log)
+	for _, action := range []string{model.AdminEventActionMemberReauthClear, model.AdminEventActionSsoRequiredRemove} {
+		if !slices.ContainsFunc(log.Events, func(event *model.NetworkAdminEventResult) bool {
+			return event.Action == action && event.ActorKind == model.AdminEventActorSystem
+		}) {
+			t.Fatalf("the team's log does not hold %s", action)
+		}
+	}
+	t.Log("The provider gone for good, Ana signed in with her own account once the company had proved its domain again.")
 }
 
 func requireUserTeam2Account(t testing.TB, ctx context.Context, world *World, credential string, userId server.Id) {
