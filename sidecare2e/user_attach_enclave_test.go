@@ -208,7 +208,7 @@ func TestE2eUserAttach6Enclave(t *testing.T) {
 		// one task reached her desk, the one she approved, as her phone reads the desk's signed record
 		dana := &userFlMember{vaultId: world.vaultId}
 		closing.Effects().Read(userFlRunEffect, func(ctx context.Context) ([]string, error) {
-			if err := flushAttachRecord(ctx, world.desk.record); err != nil {
+			if err := flushCaseRecord(ctx, world.desk.record); err != nil {
 				return nil, fmt.Errorf("upload the desk's record: %w", err)
 			}
 			origins, err := dana.attachedOrigins(ctx, world.phoneRecord)
