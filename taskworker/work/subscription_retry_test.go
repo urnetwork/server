@@ -297,9 +297,26 @@ func testCloseExpiredAccountingRejectionKeepsTaskAndIdleCadence(t *testing.T, qu
 					t.Fatal("reportless sibling lost its exact zero-byte debit owner", pending, bytes)
 				}
 			})
-			debits, err := model.FlushTransferDebits(ctx, int(fixture.balanceId[15])%model.TransferDebitShardCount, nil, 1)
-			if err != nil || debits.Failed != 0 {
-				t.Fatal("reportless sibling debit did not join", debits, err)
+			if quarantineOrigin {
+				server.Db(ctx, func(conn server.PgConn) {
+					var journalCount int
+					var journalBytes model.ByteCount
+					server.Raise(conn.QueryRow(ctx, `SELECT count(*),COALESCE(sum(debit_byte_count),0)
+						FROM transfer_debit_journal WHERE contract_id=$1`, quarantineId).Scan(&journalCount, &journalBytes))
+					wantCount, wantBytes := 0, model.ByteCount(0)
+					if pass == 0 {
+						wantCount, wantBytes = 1, fixture.grant
+					}
+					if journalCount != wantCount || journalBytes != wantBytes {
+						t.Error("the refused close did not owe exactly its reservation", journalCount, journalBytes)
+					}
+				})
+			}
+			for _, balanceId := range []server.Id{fixture.balanceId, quarantineBalanceId} {
+				debits, err := model.FlushTransferDebits(ctx, int(balanceId[15])%model.TransferDebitShardCount, nil, 10)
+				if err != nil || debits.Failed != 0 {
+					t.Fatal("reportless sibling debit did not join", debits, err)
+				}
 			}
 			fixture.requireAccounting(t, ctx)
 			server.Db(ctx, func(conn server.PgConn) {
@@ -321,12 +338,12 @@ func testCloseExpiredAccountingRejectionKeepsTaskAndIdleCadence(t *testing.T, qu
 						FROM transfer_contract c JOIN transfer_escrow e USING(contract_id)
 						JOIN transfer_balance b USING(balance_id) WHERE c.contract_id=$1`, quarantineId, model.ContractOutcomeSettled).Scan(
 						&terminal, &settled, &payout, &credit, &reportCount, &reports, &journalCount))
-					if !terminal || settled || payout != 0 || credit != 8*fixture.grant || reportCount != 2 || reports != 4*fixture.grant || journalCount != 0 {
-						t.Error("verified quarantine gained financial settlement authority or changed original reports", terminal, settled, payout, credit, reportCount, reports, journalCount)
+					if !terminal || !settled || payout != fixture.grant || credit != 7*fixture.grant || reportCount != 2 || reports != 4*fixture.grant || journalCount != 0 {
+						t.Error("the refused close did not charge its reservation once or changed original reports", terminal, settled, payout, credit, reportCount, reports, journalCount)
 					}
 				})
 				if reserved := model.Testing_NetEscrowByteCount(ctx, quarantineBalanceId); reserved != 0 {
-					t.Fatal("verified quarantine retained its released reservation", reserved)
+					t.Fatal("the charged contract retained its reservation", reserved)
 				}
 			}
 			if len(task.GetFinishedTasks(ctx, taskId)) != 0 {

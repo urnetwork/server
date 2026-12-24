@@ -83,9 +83,9 @@ func TestForceCloseAccountingRejectionReportsZeroProgress(t *testing.T) {
 	})
 }
 
-// A known escrow rejection already quarantined and independently verified
-// terminal cannot park the unrelated sweep behind its old error count. Keep
-// its diagnostic and unpaid accounting distinct from a successful settlement.
+// A known escrow rejection already closed with what its reservation pays and
+// independently verified terminal cannot park the unrelated sweep behind its
+// old error count. Keep its diagnostic distinct from a successful settlement.
 func TestForceCloseVerifiedQuarantineDoesNotParkAccountingBatch(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -105,19 +105,20 @@ func TestForceCloseVerifiedQuarantineDoesNotParkAccountingBatch(t *testing.T) {
 		}
 		var accounting *ForceCloseAccountingError
 		if !errors.As(err, &accounting) || accounting.QuarantinedAccountingRejectionCount() != 1 {
-			t.Fatal("no-payout quarantine was counted as ordinary settlement")
+			t.Fatal("a refused close was counted as ordinary settlement")
 		}
 		if strings.Count(err.Error(), errContractInsufficientEscrow.Error()) != 2 || !strings.Contains(err.Error(), "contract remained non-final") {
 			t.Fatal("verified quarantine hid either original accounting failure")
 		}
 		quarantined := malformed.state(t, ctx)
 		if quarantined.outcome != ContractOutcomeSettled || quarantined.dispute || quarantined.open || quarantined.streamFound ||
-			quarantined.escrowSettled || quarantined.escrowPayoutByteCount != malformedBefore.escrowPayoutByteCount ||
-			quarantined.payerBalanceByteCount != malformedBefore.payerBalanceByteCount ||
-			quarantined.providerPayoutByteCount != malformedBefore.providerPayoutByteCount || quarantined.netEscrowByteCount != 0 ||
+			!quarantined.escrowSettled || quarantined.escrowPayoutByteCount != escrow ||
+			quarantined.payerBalanceByteCount != malformedBefore.payerBalanceByteCount || quarantined.providerEarnedByteCount != escrow ||
+			quarantined.providerPayoutByteCount != malformedBefore.providerPayoutByteCount || quarantined.netEscrowByteCount != escrow ||
 			quarantined.sourceByteCount != malformedBefore.sourceByteCount || quarantined.destinationByteCount != malformedBefore.destinationByteCount {
-			t.Fatal("verified quarantine changed the existing no-payout accounting policy")
+			t.Fatal("the refused close did not charge its reservation or changed its reports", quarantined)
 		}
+		requireForceCloseDebitJournal(t, ctx, malformed, 1, escrow)
 		pending := good.state(t, ctx)
 		if pending.outcome != ContractOutcomeSettled || pending.dispute || pending.open || pending.streamFound ||
 			pending.escrowSettled || pending.escrowPayoutByteCount != 0 || pending.providerEarnedByteCount != 1024 ||

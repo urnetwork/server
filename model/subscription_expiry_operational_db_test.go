@@ -375,9 +375,10 @@ func TestForceCloseCheckpointWaitDeadlinePreservesRecovery(t *testing.T) {
 	}
 }
 
-// Keep the existing opaque application exception fallback alongside the
-// unchanged native insufficient-escrow controls requested by the gate.
-func TestForceCloseCheckpointApplicationExceptionRetainsQuarantine(t *testing.T) {
+// An opaque application exception in the ordinary close still ends the
+// contract: with a reservation it closes as at its deadline, so the payer pays
+// the usage it keeps, and the exception is still returned.
+func TestForceCloseCheckpointApplicationExceptionChargesTheReservation(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -393,14 +394,15 @@ func TestForceCloseCheckpointApplicationExceptionRetainsQuarantine(t *testing.T)
 		}
 		after := f.state(t, ctx)
 		if after.outcome != ContractOutcomeSettled || after.open || after.dispute || after.streamFound ||
-			after.escrowSettled || after.escrowPayoutByteCount != 0 || after.providerEarnedByteCount != 0 ||
-			after.payerBalanceByteCount != before.payerBalanceByteCount || after.netEscrowByteCount != 0 ||
-			after.requestTokenByteCount != 0 || after.sourceByteCount != before.sourceByteCount ||
+			!after.escrowSettled || after.escrowPayoutByteCount != forceCloseOperationalUsage || after.providerEarnedByteCount != forceCloseOperationalUsage ||
+			after.payerBalanceByteCount != before.payerBalanceByteCount || after.netEscrowByteCount != forceCloseOperationalEscrow ||
+			after.requestTokenByteCount != forceCloseOperationalEscrow || after.sourceByteCount != before.sourceByteCount ||
 			after.destinationByteCount != before.destinationByteCount || !after.sourceCheckpoint || !after.destinationCheckpoint {
-			t.Fatal("existing no-payout application quarantine changed", after)
+			t.Fatal("the failed close did not charge its usage under the held reservation", after)
 		}
 		if count, err := ForceCloseOpenContractIds(ctx, f.cutoff, 10, 1, 0, 0); err != nil || count != 0 || f.state(t, ctx) != after {
-			t.Fatal("terminal quarantine replay changed accounting", count, err)
+			t.Fatal("a replay changed the closed contract's accounting", count, err)
 		}
+		drainForceCloseDebitCustody(t, ctx, f, forceCloseOperationalEscrow, forceCloseOperationalUsage)
 	})
 }

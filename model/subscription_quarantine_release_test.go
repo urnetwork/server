@@ -1,6 +1,8 @@
 // A quarantine's Redis release must survive the loss of the release after its
 // commit, without giving the quarantine settlement authority: its escrow stays
-// unsettled and no debit journal row appears.
+// unsettled and no debit journal row appears. The sweep now charges a contract
+// that holds a reservation, so the tests commit the quarantine themselves, as
+// the builds before did.
 package model
 
 import (
@@ -58,18 +60,22 @@ func installLostReservationReleaseHook(ctx context.Context, balanceId, contractI
 	return hook
 }
 
-// Quarantines the fixture's malformed claim while Redis fails its release, so
-// the commit stands with the reservation still held.
+// Quarantines the fixture's contract as earlier builds did and loses the
+// release after the commit, so it stands with the reservation still held.
 func quarantineWithLostRelease(t testing.TB, ctx context.Context, fixture *forceCloseDisputeFixture, escrow ByteCount) *lostReservationReleaseHook {
 	t.Helper()
 	original := fixture.state(t, ctx)
 	hook := installLostReservationReleaseHook(ctx, fixture.balanceId, fixture.contractId)
 	hook.enabled.Store(true)
 	t.Cleanup(func() { hook.enabled.Store(false) })
-	_, closeErr := ForceCloseOpenContractIds(ctx, fixture.cutoff, 10, 1, 1, 0)
-	if closeErr == nil || !errors.Is(closeErr, errContractInsufficientEscrow) || hook.hits.Load() == 0 {
-		t.Fatal("the quarantine and its lost release were not exercised", closeErr, hook.hits.Load())
-	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		tag := server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET outcome=$2, close_time=$3, usage_unverified=true
+			WHERE contract_id=$1 AND outcome IS NULL AND NOT dispute`, fixture.contractId, ContractOutcomeSettled, server.NowUtc()))
+		if tag.RowsAffected() != 1 {
+			t.Fatal("the quarantine did not claim its contract")
+		}
+		queueQuarantineReservationReleaseInTx(ctx, tx, fixture.contractId)
+	}, server.TxReadCommitted, server.OptNoRetry())
 	quarantined := fixture.state(t, ctx)
 	if quarantined.outcome != ContractOutcomeSettled || quarantined.open || quarantined.dispute ||
 		quarantined.requestTokenByteCount != escrow || quarantined.redisEscrowByteCount != escrow ||

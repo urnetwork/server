@@ -1562,7 +1562,7 @@ func (self *forceCloseDisputeRejectionError) Error() string { return self.cause.
 func (self *forceCloseDisputeRejectionError) Unwrap() error { return self.cause }
 
 // The bounded batch completed with only verified accounting rejections: either
-// a still-reserved dispute or an existing no-payout quarantine verified terminal.
+// a still-reserved dispute or a refused close's fallback verified terminal.
 // This is still a failure; full causes and unresolved reservations remain.
 type ForceCloseAccountingError struct {
 	cause                               error
@@ -1578,7 +1578,7 @@ func (self *ForceCloseAccountingError) Error() string { return self.cause.Error(
 func (self *ForceCloseAccountingError) Unwrap() error { return self.cause }
 
 // Counts fresh terminal verification followed by successful stream cleanup,
-// including the separately reported no-payout quarantine subset.
+// including the separately reported subset closed by the fallback.
 func (self *ForceCloseAccountingError) VerifiedCloseCount() int64 { return self.verifiedCloseCount }
 
 // Counts still-reserved disputed rows, never successful closes.
@@ -1631,7 +1631,7 @@ func isForceCloseAccountingRejection(closeErr error, quarantineErr error, cleanu
 	return ok && verification != nil && verification.disputed
 }
 
-// Only this attempt's successful no-payout claim, complete posts and fresh
+// Only this attempt's successful fallback claim, complete posts and fresh
 // terminal/stream verification authorize progress despite the exact escrow
 // guard. A concurrent terminal row alone cannot donate quarantine authority.
 func isForceCloseQuarantinedAccountingRejection(closeErr error, quarantineClaimed bool, quarantineErr error, cleanupErr error) bool {
@@ -1664,7 +1664,7 @@ func finishForceCloseDisputeSettlement(ctx context.Context, settleErr error, ver
 func finishForceCloseContract(closeErr error, quarantine func() error, cleanup func() error) error {
 	alreadySettled := isOnlyContractAlreadySettled(closeErr)
 	// A busy financial/publication owner retains the original settlement. Its
-	// scheduling refusal cannot authorize the malformed no-payout transition,
+	// scheduling refusal cannot authorize the malformed contract's fallback,
 	// even if that owner has already released before the next branch runs.
 	ownershipBusy := isOnlyContractError(closeErr, errTransferBalanceOwnershipBusy)
 	if closeErr != nil && !alreadySettled && !ownershipBusy && forceCloseErrorAllowsQuarantine(closeErr) {
@@ -5470,13 +5470,26 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
 
 	glog.Infof("[sm]found %d contracts to close (%d disputes)\n", len(openContracts), len(openContracts)-openContractCount)
 
-	// quarantine a contract that cannot be settled by marking it settled
-	// without settling the escrow.
+	// End a contract whose ordinary close failed. One with a reservation
+	// closes as it would at its deadline: the payer pays what the reports and
+	// the reservation support, so no usage is kept that nobody paid for. One
+	// without a reservation has nothing to pay and is marked settled.
 	// `outcome IS NULL` so that a concurrent close/settle is not overwritten.
 	// `dispute = false` so that a contract that entered dispute mid-close is
 	// left for the dispute scan to settle correctly on a later pass.
 	closeMalformedContract := func(tag string, openContract *OpenContract, err error) bool {
 		glog.Infof("%sforce close malformed contract: %s\n", tag, err)
+
+		if disputed, balanceIds := readForceCloseReservation(ctx, openContract.contractId); disputed {
+			return false
+		} else if 0 < len(balanceIds) {
+			reconciled, ownerBusy, reconcileErr := tryReconcileContractAtDeadline(ctx, openContract.contractId, server.NowUtc(), balanceIds)
+			server.Raise(reconcileErr)
+			if ownerBusy {
+				server.Raise(errTransferBalanceOwnershipBusy)
+			}
+			return !reconciled.AlreadyClosed && !reconciled.Missing
+		}
 
 		claimed := false
 		server.Tx(ctx, func(tx server.PgTx) {
