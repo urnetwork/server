@@ -182,6 +182,62 @@ func TestNetworkAclInviteCountsItsUses(t *testing.T) {
 	})
 }
 
+// A code for several networks ends with any share claimed with it, the first
+// claim's or a later one's, from either network: the network whose share ended
+// binds itself to no new one with the uses left. The other networks' shares and
+// the sharing network's other codes stand.
+func TestEndingAShareOfAnyClaimEndsItsCode(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		bridgeShareTestAllowOutbound(t)
+		for name, ending := range map[string]struct {
+			later     bool
+			byInvited bool
+		}{
+			"the first claim's, by the sharing network": {},
+			"the first claim's, by the invited network": {byInvited: true},
+			"a later claim's, by the sharing network":   {later: true},
+			"a later claim's, by the invited network":   {later: true, byInvited: true},
+		} {
+			x := newBridgeShareTestSide(t, ctx)
+			y, z := newBridgeShareTestSide(t, ctx), newBridgeShareTestSide(t, ctx)
+			_, codeHash, _, _ := aclShareTestInvite(t, x, 3, 0)
+			_, otherHash, _, _ := aclShareTestInvite(t, x, 1, 0)
+			first, err := aclShareTestClaim(y, codeHash)
+			if err != nil {
+				t.Fatalf("%s: the first claim: %v", name, err)
+			}
+			second, err := aclShareTestClaim(z, codeHash)
+			if err != nil || second.ShareId == first.ShareId {
+				t.Fatalf("%s: the second claim: %+v, %v", name, second, err)
+			}
+			ended, endedSide, kept, keptSide := first, y, second, z
+			if ending.later {
+				ended, endedSide, kept, keptSide = second, z, first, y
+			}
+			by := x
+			if ending.byInvited {
+				by = endedSide
+			}
+			if _, err := EndNetworkBridgeShareForSidecar(ended.ShareId, by.clientSession); err != nil {
+				t.Fatalf("%s: the end: %v", name, err)
+			}
+			if again, err := aclShareTestClaim(endedSide, codeHash); bridgeShareTestStatus(err) != "404" {
+				t.Errorf("%s: the ended share's network claimed the code again: %+v, %v", name, again, err)
+			}
+			if invite := GetNetworkAclInvite(ctx, codeHash); invite != nil {
+				t.Errorf("%s: the ended share's code still admits a network: %+v", name, invite)
+			}
+			if share, err := GetNetworkBridgeShareForSidecar(kept.ShareId, keptSide.clientSession); err != nil || share.ShareId != kept.ShareId {
+				t.Errorf("%s: the other network's share: %+v, %v", name, share, err)
+			}
+			if invite := GetNetworkAclInvite(ctx, otherHash); invite == nil || invite.UseCount != 1 {
+				t.Errorf("%s: the sharing network's other code: %+v", name, invite)
+			}
+		}
+	})
+}
+
 // A code for one network, as an invite's is unless it says more: the claim whose
 // answer was lost, or whose accept a kill cut off, is repeated and answers the
 // share, before and after its completion, until the window closes; then the row
