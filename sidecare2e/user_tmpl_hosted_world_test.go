@@ -107,15 +107,51 @@ func (self *tmplHostedWorld) installed(ctx context.Context, t testing.TB, reques
 	t.Helper()
 	asked := self.asked[[2]string{repository, template}]
 	defer self.explains(ctx, t)
-	awaitPassiveVaultWithinT3(t, ctx, tmplChecksRunWait, "the first run of "+template+" on "+repository, func(context.Context) (bool, error) {
+	self.ended(ctx, t, asked.Schedule, "the first run of "+template+" on "+repository, count)
+	raw, err := self.laptop.app.Programs().Install(request)
+	result := userReviewJson[sidecar.ProgramTemplateResult](t, raw, err)
+	if result.Program != asked.Program || result.Schedule != asked.Schedule || result.Pending != "" || result.Running || result.Branch != branch {
+		t.Fatalf("the first run of %s on %s reads as %+v", template, repository, result)
+	}
+	self.shows(tmplLaptop, "the first run on "+repository+" as "+branch, raw, branch)
+	return result
+}
+
+// What Dana's terminal says of an install she allowed, whose command asks question. It waits for the first run as long as
+// TemplateInstallWaitTimeout and then names the program that runs (DESIGN-COMPUTE §41.29), as on a busy machine. Once
+// build1 ended that run, the same command says what it came to.
+func (self *tmplHostedWorld) installedAtTerminal(ctx context.Context, t testing.TB, question string, command ...string) string {
+	t.Helper()
+	defer self.explains(ctx, t)
+	said := self.laptop.confirm(t, ctx, question, "y", command...)
+	named, running := strings.CutPrefix(said, "Approved. The first run is on its way: ur program show ")
+	if !running {
+		return said
+	}
+	named = strings.TrimSpace(named)
+	raw, err := self.laptop.app.Programs().Show(named)
+	page := userReviewJson[sidecar.ProgramPage](t, raw, err)
+	if page.Schedule == nil || page.Schedule.ScheduleId == nil {
+		t.Fatalf("the terminal says that %s runs, whose page has no schedule: %s", named, raw)
+	}
+	self.ended(ctx, t, *page.Schedule.ScheduleId, "the first run of "+named, 1)
+	said = self.laptop.confirm(t, ctx, question, "y", command...)
+	requireTmplInstallSays(t, "ur program new once its run ended", said, "Program "+named+", branch ")
+	return said
+}
+
+// Waits until build1 completed count installs or updates of a schedule and wrote so into Dana's vault.
+func (self *tmplHostedWorld) ended(ctx context.Context, t testing.TB, schedule sidecar.Id, what string, count int) {
+	t.Helper()
+	awaitPassiveVaultWithinT3(t, ctx, tmplChecksRunWait, what, func(context.Context) (bool, error) {
 		ended := 0
 		self.reports.stateLock.Lock()
 		defer self.reports.stateLock.Unlock()
 		for _, notice := range self.reports.notices {
-			if notice.ScheduleId == asked.Schedule && notice.Result.Outcome == "" && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused) {
+			if notice.ScheduleId == schedule && notice.Result.Outcome == "" && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused) {
 				return false, fmt.Errorf("%s refused it before it began: %w", tmplChecksRunner, notice.Err)
 			}
-			if notice.ScheduleId != asked.Schedule || notice.Result.Outcome == "" {
+			if notice.ScheduleId != schedule || notice.Result.Outcome == "" {
 				continue
 			}
 			if notice.Result.Outcome != sidecar.ProgramScheduleCompleted {
@@ -130,13 +166,6 @@ func (self *tmplHostedWorld) installed(ctx context.Context, t testing.TB, reques
 	if err := self.roomRecord.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := self.laptop.app.Programs().Install(request)
-	result := userReviewJson[sidecar.ProgramTemplateResult](t, raw, err)
-	if result.Program != asked.Program || result.Schedule != asked.Schedule || result.Pending != "" || result.Running || result.Branch != branch {
-		t.Fatalf("the first run of %s on %s reads as %+v", template, repository, result)
-	}
-	self.shows(tmplLaptop, "the first run on "+repository+" as "+branch, raw, branch)
-	return result
 }
 
 // Says in a failed case what build1 reported and what stands against a start of each schedule it hosts, since no surface

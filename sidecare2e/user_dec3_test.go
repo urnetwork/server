@@ -208,14 +208,16 @@ func (self *userDecApiRequests) hook(request *http.Request, serve func() (*http.
 		request.Body.Close()
 		request.Body = io.NopCloser(bytes.NewReader(body))
 	}
-	self.stateLock.Lock()
-	if strings.Contains(request.URL.String()+string(body), self.secret) {
-		self.carried = append(self.carried, request.Method+" "+request.URL.Path)
-	}
-	if request.Method == http.MethodPost && request.URL.Path == "/network/auth-keys" {
-		self.authKeys = append(self.authKeys, string(body))
-	}
-	self.stateLock.Unlock()
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		if strings.Contains(request.URL.String()+string(body), self.secret) {
+			self.carried = append(self.carried, request.Method+" "+request.URL.Path)
+		}
+		if request.Method == http.MethodPost && request.URL.Path == "/network/auth-keys" {
+			self.authKeys = append(self.authKeys, string(body))
+		}
+	}()
 	return serve()
 }
 

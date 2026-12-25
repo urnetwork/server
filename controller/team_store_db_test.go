@@ -34,6 +34,8 @@ type testStoreTeam struct {
 	userId server.Id
 }
 
+// A network that is no Team until convert, the store products a Team's month and year are sold as, and a clock the case
+// moves.
 func newTestStoreTeam(t testing.TB, ctx context.Context) *testStoreTeam {
 	t.Helper()
 	env := newTeamStripeTestEnv(t)
@@ -78,6 +80,7 @@ func (self *testStoreTeam) apple(transactionId string, start time.Time) map[stri
 	return claims
 }
 
+// The app's own report of a transaction, on networkId's person, and the status it is answered.
 func (self *testStoreTeam) verifyApple(t testing.TB, ctx context.Context, claims map[string]any, networkId server.Id) string {
 	t.Helper()
 	result, err := VerifyAppleTransactionClaims(claims, []string{"supporter_monthly"}, session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: self.userId}))
@@ -87,6 +90,7 @@ func (self *testStoreTeam) verifyApple(t testing.TB, ctx context.Context, claims
 	return result.Status
 }
 
+// The App Store's notice of a transaction, signed now; whether it was taken.
 func (self *testStoreTeam) notifyApple(t testing.TB, ctx context.Context, kind string, subtype string, claims map[string]any) bool {
 	t.Helper()
 	notification := testAppleNotification(kind, subtype, claims)
@@ -98,11 +102,13 @@ func (self *testStoreTeam) notifyApple(t testing.TB, ctx context.Context, kind s
 	return processed
 }
 
+// The included and the further seats the Team pays for now.
 func (self *testStoreTeam) paid(ctx context.Context) []int64 {
 	seats := model.GetTeamSeats(ctx, self.networkId, self.now)
 	return []int64{seats.IncludedCount, seats.FurtherCount}
 }
 
+// The network's tier, read past every cache.
 func (self *testStoreTeam) tier(ctx context.Context) model.NetworkTier {
 	return model.NetworkTierOfFresh(ctx, self.networkId)
 }

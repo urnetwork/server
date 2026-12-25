@@ -11,7 +11,7 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// Testing_CheckRoundBaselinePreparationRelease answers as `--baseline-preparation-config` does for content, up to the
+// Answers as `--baseline-preparation-config` does for content, up to the
 // files the configuration names.
 func Testing_CheckRoundBaselinePreparationRelease(content []byte) error {
 	var config roundBaselinePreparationConfig
@@ -21,7 +21,7 @@ func Testing_CheckRoundBaselinePreparationRelease(content []byte) error {
 	return checkRoundBaselinePreparationRelease(config)
 }
 
-// Testing_RoundBaselinePreparationSeals returns the program and the seals of a scoring policy's release of the ten
+// The program and the seals of a scoring policy's release of the ten
 // repositories, and what this tree pins for its release of the twelve, where an empty seal is one nobody recorded.
 func Testing_RoundBaselinePreparationSeals(policy model.CompetitionG2VolumePolicy, coverage *model.CompetitionWorkCoveragePolicy) (
 	program string, seals map[string]string, sidecarProgram string, sidecarSeals map[string]string, err error) {

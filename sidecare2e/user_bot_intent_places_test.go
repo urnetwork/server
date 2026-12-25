@@ -376,11 +376,13 @@ func TestE2eUserBot14Enclave(t *testing.T) {
 			}
 			return request != nil && slices.ContainsFunc(events, func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventAgentSettled })
 		})
-		stateLock.Lock()
-		if len(asked) != 1 || asked[0].Enclave != phone.harness {
-			t.Errorf("the phone's card names %d questions, the first %+v; want one from %s", len(asked), asked, phone.harness)
-		}
-		stateLock.Unlock()
+		func() {
+			stateLock.Lock()
+			defer stateLock.Unlock()
+			if len(asked) != 1 || asked[0].Enclave != phone.harness {
+				t.Errorf("the phone's card names %d questions, the first %+v; want one from %s", len(asked), asked, phone.harness)
+			}
+		}()
 		if len(request.Questions) != 1 || request.Questions[0].Question != release.text || !request.Attended || request.RunId != runId {
 			t.Fatalf("the phone shows %+v", request)
 		}

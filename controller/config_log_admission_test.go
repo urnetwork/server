@@ -49,6 +49,7 @@ type preApprovedTestBases struct {
 	session *session.ClientSession
 }
 
+// Publishes the base through the route's controller, as the session's device.
 func (self preApprovedTestBases) AppendBase(ctx context.Context, networkId sidecar.Id, signedHeader []byte, rows []byte, genesis []byte, configPushes [][]byte) (*bridge.AuthPin, error) {
 	pin, err := NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: signedHeader, Rows: rows, Genesis: genesis, ConfigPushes: configPushes}, self.session)
 	if err != nil {
@@ -57,6 +58,7 @@ func (self preApprovedTestBases) AppendBase(ctx context.Context, networkId sidec
 	return &bridge.AuthPin{Version: pin.N, Chain: pin.Chain}, nil
 }
 
+// A network with one bound device and a pre-approved key that admits maxAdmits.
 func newPreApprovedTestNet(t testing.TB, maxAdmits uint32) *preApprovedTestNet {
 	t.Helper()
 	ctx := context.Background()
@@ -143,6 +145,7 @@ type preApprovedTestDevice struct {
 	keys    *sidecarBindTestKeys
 }
 
+// A device enrolled with bearer, and with bind its sidecar bound.
 func (self *preApprovedTestNet) enroll(t testing.TB, bearer string, bind bool) *preApprovedTestDevice {
 	t.Helper()
 	clientSeed := make([]byte, ed25519.SeedSize)

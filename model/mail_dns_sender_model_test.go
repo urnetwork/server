@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,6 +81,27 @@ func TestMailDnsMxWorld(t *testing.T) {
 	}
 }
 
+// A check's connection whose time a test ends, so that no sample depends on
+// how fast the machine is.
+type mailDnsTimedConn struct {
+	net.Conn
+	// whether the check gave the connection a deadline
+	limited atomic.Bool
+}
+
+func (self *mailDnsTimedConn) SetDeadline(deadline time.Time) error {
+	self.limited.Store(true)
+	return self.Conn.SetDeadline(deadline)
+}
+
+// Brings the deadline the check gave forward to now. A check that gave none
+// waits on, as it would for a receiver.
+func (self *mailDnsTimedConn) end() {
+	if self.limited.Load() {
+		self.Conn.SetDeadline(time.Unix(1, 0))
+	}
+}
+
 // The mail records check reads one network's TLSA and policy rows while its
 // receivers are in each of these states. Only the key decides a TLSA, only
 // MTA-STS asks for a trusted certificate, a handshake the router closes with no
@@ -139,10 +161,8 @@ func TestMailDnsMailHostRows(t *testing.T) {
 			policyHost + ".A":    policyHost + ". 300 IN A 198.51.100.44",
 		}
 		reader := &mailDnsReader{authorities: []string{"ns1", "ns2"}, validators: [2]string{"inside", "outside"}, roots: roots}
-		if sample.silent {
-			reader.limits = DefaultMailDnsSettings()
-			reader.limits.CheckTimeout = 200 * time.Millisecond
-		}
+		// ends the time of the row being read
+		var giveUp context.CancelFunc
 		reader.exchange = func(_ context.Context, query *dns.Msg, endpoint, _ string) (*dns.Msg, error) {
 			reply := new(dns.Msg).SetReply(query)
 			recursive := slices.Contains(reader.validators[:], endpoint)
@@ -156,13 +176,14 @@ func TestMailDnsMailHostRows(t *testing.T) {
 			}
 			return reply, nil
 		}
-		closed := func(conn net.Conn) {
+		closed := func(conn net.Conn, over func()) {
 			if _, err := tlsedgeservice.ReadClientHello(conn, 64*1024); err != nil {
 				t.Errorf("%s: hello: %v", sample.receivers, err)
 				return
 			}
 			if sample.silent {
-				// until the check gives up
+				// nothing more, and the check's time ends
+				over()
 				io.Copy(io.Discard, conn)
 				return
 			}
@@ -174,9 +195,12 @@ func TestMailDnsMailHostRows(t *testing.T) {
 		reader.dial = func(_ context.Context, _, address string) (net.Conn, error) {
 			client, server := sidecartest.NewMxPipe(
 				&net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 40000}, &net.TCPAddr{IP: net.IPv4(198, 51, 100, 25), Port: 25})
+			var timed *mailDnsTimedConn
 			if sample.silent {
 				// a connection whose deadline ends a read
 				client, server = net.Pipe()
+				timed = &mailDnsTimedConn{Conn: client}
+				client = timed
 			}
 			serving.Add(1)
 			go func() {
@@ -192,7 +216,7 @@ func TestMailDnsMailHostRows(t *testing.T) {
 					fmt.Fprintf(server, "250-%s\r\n250 STARTTLS\r\n", mailHost)
 					lines.ReadString('\n')
 					fmt.Fprint(server, "220 go ahead\r\n")
-					closed(server)
+					closed(server, func() { timed.end() })
 				case address == "198.51.100.44:443" && sample.alert == 0:
 					secured := tls.Server(server, &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12})
 					if _, err := http.ReadRequest(bufio.NewReader(secured)); err != nil {
@@ -202,7 +226,11 @@ func TestMailDnsMailHostRows(t *testing.T) {
 					body := sidecar.MtaStsPolicy(mailHost, nil)
 					fmt.Fprintf(secured, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
 				case address == "198.51.100.44:443":
-					closed(server)
+					// the dial outlives the request, so the host ends it
+					closed(server, func() {
+						giveUp()
+						server.Close()
+					})
 				default:
 					t.Errorf("%s: dialed %s", sample.receivers, address)
 				}
@@ -216,8 +244,11 @@ func TestMailDnsMailHostRows(t *testing.T) {
 			{question: tlsa, state: sample.tlsaState, reason: sample.tlsaReason},
 			{question: policy, state: sample.policyState, reason: sample.policyReason},
 		} {
+			var ctx context.Context
+			ctx, giveUp = context.WithCancel(t.Context())
 			check := &mailDnsCheck{domain: domain, kind: "label"}
-			found := check.checkEvidence(DefaultMailDnsSettings(), now, reader.ReadMailRecord(t.Context(), row.question))
+			found := check.checkEvidence(DefaultMailDnsSettings(), now, reader.ReadMailRecord(ctx, row.question))
+			giveUp()
 			if found.State != row.state || found.Reason != row.reason {
 				t.Errorf("receivers %s: %s reads %s %q, expected %s %q", sample.receivers, row.question.Owner, found.State, found.Reason, row.state, row.reason)
 			}
@@ -273,18 +304,26 @@ func TestMailDnsStalledPolicyHost(t *testing.T) {
 		}
 		return reply, nil
 	}
+	// the check's time ends once the host has its hello, however long the dial took
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	released := make(chan error, 1)
 	reader.dial = func(context.Context, string, string) (net.Conn, error) {
 		client, server := net.Pipe()
 		go func() {
 			defer server.Close()
-			_, err := io.Copy(io.Discard, server)
+			_, err := server.Read(make([]byte, 1))
+			cancel()
+			if err == nil {
+				_, err = io.Copy(io.Discard, server)
+			}
+			if err == io.EOF {
+				err = nil
+			}
 			released <- err
 		}()
 		return client, nil
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), reader.limits.CheckTimeout)
-	defer cancel()
 	if reason := reader.sender("").policy(ctx, "mail.example", []string{"mx.mail.example"}, 14*24*time.Hour); reason != "policy_tls" {
 		t.Fatalf("a stalled policy host reads %q", reason)
 	}

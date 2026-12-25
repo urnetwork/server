@@ -649,9 +649,11 @@ func (self *himpContainer) Exec(ctx context.Context, spec *sidecar.EnclaveContai
 	if self.way != "" {
 		command.Env = append(command.Env, "HTTPS_PROXY="+self.way, "https_proxy="+self.way)
 	}
-	self.stateLock.Lock()
-	self.commands = append(self.commands, strings.Join(slices.Concat(command.Env, command.Argv), " "))
-	self.stateLock.Unlock()
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.commands = append(self.commands, strings.Join(slices.Concat(command.Env, command.Argv), " "))
+	}()
 	return self.due29Container.Exec(ctx, &command)
 }
 
@@ -1179,9 +1181,11 @@ func (self *himpBench) Probe(ctx context.Context, probe search.Probe) (search.Ob
 		return search.Observation{}, err
 	}
 	kept := &himpProbe{Probe: probe, run: run, enclaveId: vmId}
-	host.container.stateLock.Lock()
-	kept.commands = slices.Clone(host.container.commands)
-	host.container.stateLock.Unlock()
+	func() {
+		host.container.stateLock.Lock()
+		defer host.container.stateLock.Unlock()
+		kept.commands = slices.Clone(host.container.commands)
+	}()
 	self.probes = append(self.probes, kept)
 	if err := self.provider.DeleteVm(ctx, vmId); err != nil {
 		return search.Observation{}, err

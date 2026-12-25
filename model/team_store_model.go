@@ -129,11 +129,16 @@ func lockTeamStoreInTx(ctx context.Context, tx server.PgTx, networkId server.Id)
 // app's report or the store's notice comes again. ErrTeamStoreRefunded credits nothing for good: an app can still hold
 // the claims the store signed before it gave the money back.
 func AddTeamStorePeriod(ctx context.Context, period *TeamStorePeriod, now time.Time) (added bool, returnErr error) {
-	return addTeamStorePeriod(ctx, period, false, now)
+	return AddTeamStorePeriodInConn(nil, ctx, period, now)
 }
 
-// AddTeamStorePeriod, where reversed is that the store took back a refund of the payment.
-func addTeamStorePeriod(ctx context.Context, period *TeamStorePeriod, reversed bool, now time.Time) (added bool, returnErr error) {
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func AddTeamStorePeriodInConn(connOwner server.PgConn, ctx context.Context, period *TeamStorePeriod, now time.Time) (added bool, returnErr error) {
+	return addTeamStorePeriodInConn(connOwner, ctx, period, false, now)
+}
+
+// AddTeamStorePeriodInConn, where reversed is that the store took back a refund of the payment.
+func addTeamStorePeriodInConn(connOwner server.PgConn, ctx context.Context, period *TeamStorePeriod, reversed bool, now time.Time) (added bool, returnErr error) {
 	if !server.SidecarMg6Linked() {
 		return false, ErrTeamGrantUnavailable
 	}
@@ -143,7 +148,7 @@ func addTeamStorePeriod(ctx context.Context, period *TeamStorePeriod, reversed b
 	now = now.UTC()
 	grace, _ := grantGrace(GrantKindTeam)
 	endTime := period.PaidEndTime.UTC().Add(grace)
-	server.Tx(ctx, func(tx server.PgTx) {
+	server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
 		added = false
 		if returnErr = lockTeamStoreInTx(ctx, tx, period.NetworkId); returnErr != nil {
 			return
@@ -185,7 +190,7 @@ func addTeamStorePeriod(ctx context.Context, period *TeamStorePeriod, reversed b
 		added = true
 	}, server.TxReadCommitted)
 	if added {
-		UpdateProNetwork(ctx, period.NetworkId)
+		UpdateProNetworkInConn(connOwner, ctx, period.NetworkId)
 		glog.Infof("[quota][team]%s %s Team period to %s\n", period.NetworkId, period.Market, period.PaidEndTime.UTC().Format(time.RFC3339))
 	}
 	return
@@ -260,7 +265,16 @@ func AddTeamStoreRefundInConn(connOwner server.PgConn, ctx context.Context, mark
 	return
 }
 
-func teamStoreRefundedInTx(ctx context.Context, tx server.PgTx, market SubscriptionMarket, paymentId string) (refunded bool) {
+// Whether AddTeamStoreRefundInConn put the payment's refund on file.
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func TeamStorePaymentRefundedInConn(connOwner server.PgConn, ctx context.Context, market SubscriptionMarket, paymentId string) (refunded bool) {
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		refunded = teamStoreRefundedInTx(ctx, conn, market, paymentId)
+	})
+	return
+}
+
+func teamStoreRefundedInTx(ctx context.Context, tx server.PgCanQuery, market SubscriptionMarket, paymentId string) (refunded bool) {
 	scanTeamSeatRow(ctx, tx, `
 		SELECT EXISTS (
 			SELECT 1 FROM payment_reconciliation_event
@@ -326,13 +340,18 @@ func EndTeamStorePaymentInConn(connOwner server.PgConn, ctx context.Context, net
 // Gives back what EndTeamStorePayment ended, for a store that reversed its refund: the period and each month's grant
 // to the ends they had, with the data they had left. A payment never credited is credited here.
 func RestoreTeamStorePayment(ctx context.Context, period *TeamStorePeriod, now time.Time) (restored bool, returnErr error) {
-	if restored, returnErr = addTeamStorePeriod(ctx, period, true, now); restored || returnErr != nil {
+	return RestoreTeamStorePaymentInConn(nil, ctx, period, now)
+}
+
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func RestoreTeamStorePaymentInConn(connOwner server.PgConn, ctx context.Context, period *TeamStorePeriod, now time.Time) (restored bool, returnErr error) {
+	if restored, returnErr = addTeamStorePeriodInConn(connOwner, ctx, period, true, now); restored || returnErr != nil {
 		return
 	}
 	now = now.UTC()
 	grace, _ := grantGrace(GrantKindTeam)
 	endTime := period.PaidEndTime.UTC().Add(grace)
-	returnErr = changeTeamStoreInConn(nil, ctx, period.NetworkId, func(tx server.PgTx) error {
+	returnErr = changeTeamStoreInConn(connOwner, ctx, period.NetworkId, func(tx server.PgTx) error {
 		if !now.Before(endTime) {
 			return nil
 		}
@@ -370,7 +389,7 @@ func RestoreTeamStorePayment(ctx context.Context, period *TeamStorePeriod, now t
 		return false, returnErr
 	}
 	if restored {
-		UpdateProNetwork(ctx, period.NetworkId)
+		UpdateProNetworkInConn(connOwner, ctx, period.NetworkId)
 		glog.Infof("[quota][team]%s %s Team payment restored\n", period.NetworkId, period.Market)
 	}
 	return
@@ -396,6 +415,21 @@ func LiveTeamStorePaymentNetworkIdInConn(connOwner server.PgConn, ctx context.Co
 				server.Raise(rows.Scan(&networkId))
 			}
 		})
+	})
+	return
+}
+
+// Whether networkId was ever credited the store's payment, whatever ended it since. The renewal stands for good, where
+// the grants LiveTeamStorePaymentNetworkIdInConn reads are deleted a while past their end.
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func TeamStorePaymentCreditedInConn(connOwner server.PgConn, ctx context.Context, networkId server.Id, market SubscriptionMarket, paymentId string) (credited bool) {
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		scanTeamSeatRow(ctx, conn, `
+			SELECT EXISTS (
+				SELECT 1 FROM subscription_renewal
+				WHERE network_id = $1 AND subscription_type = $2 AND market = $3 AND transaction_id = $4 AND paid_end_time IS NOT NULL
+			)
+		`, []any{networkId, SubscriptionTypeTeam, market, paymentId}, &credited)
 	})
 	return
 }
