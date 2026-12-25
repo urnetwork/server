@@ -241,6 +241,7 @@ func registry() []specEndpoint {
 		{"GET", "/network/auth-keys", nil, rt(model.GetNetworkAuthKeysResult{})},
 		{"POST", "/network/auth-keys", rt(model.CreateAuthKeyArgs{}), rt(model.CreateAuthKeyResult{})},
 		{"POST", "/network/auth-key-revoke", rt(model.RevokeAuthKeyArgs{}), rt(model.RevokeAuthKeyResult{})},
+		{"POST", "/network/auth-key-name", rt(model.NameAuthKeyArgs{}), rt(model.NameAuthKeyResult{})},
 		{"POST", "/network/team-create", rt(model.CreateNetworkTeamArgs{}), rt(model.CreateNetworkTeamResult{})},
 		{"POST", "/network/team-delete", rt(model.DeleteNetworkTeamArgs{}), rt(controller.NetworkRemoveResult{})},
 		{"GET", "/network/members", nil, rt(model.GetNetworkMembersResult{})},

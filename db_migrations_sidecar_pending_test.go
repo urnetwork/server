@@ -659,6 +659,7 @@ var sidecarMg1ColumnRows = map[string][2]string{
 	"network_auth_key.use_count":       {"api-11", "uses"},
 	"network_auth_key.ephemeral":       {"api-11", "ephemeral"},
 	"network_auth_key.pre_approved":    {"api-11", "pre-approved"},
+	"network_auth_key.sealed_name":     {"api-11", "sealed name"},
 
 	"network_admin_event.network_id":   {"api-8", "admin events"},
 	"network_admin_event.seq":          {"api-8", "per-network seq"},

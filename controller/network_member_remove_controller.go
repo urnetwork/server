@@ -5,11 +5,14 @@ package controller
 // once and leaves its removal owed to an admin device's signature.
 //
 //	caller   a network credential of an Owner or Admin of a team on the team
-//	         tier, or a one-command admin token with the all scope whose use
-//	         the removal's transaction spends; never a client token or an API
-//	         key. A member of the AdminSet (§7.5's first four roles) is
-//	         removed only by an Owner, since the admin set is the Owner's
-//	         (§7.5's table), and the team keeps at least one Owner
+//	         tier, or of a member whose own role gives the people right, or a
+//	         one-command admin token with the all scope whose use the removal's
+//	         transaction spends; never a client token or an API key. A member
+//	         of the AdminSet (§7.5's first four roles), or one who holds a right
+//	         that changes the team (NetworkMemberAccess.Protected), is removed
+//	         only by an Owner, since the admin set is the Owner's (§7.5's
+//	         table). Who holds people alone removes a Member who holds no right
+//	         at all. The team keeps at least one Owner
 //	deny     model.DenyNetworkMemberInTx in one transaction: the membership's
 //	         row, its untagged clients through the deactivation path, every
 //	         auth key the member's user made in the team (QD-1211), each with
@@ -20,12 +23,12 @@ package controller
 //	         team at the consent page, every charge it let the team pay for at
 //	         a site it signed in to, and the member's rev/ object; the
 //	         removal's admin event, member.remove; the network authority
-//	         notice when the member was in the AdminSet
+//	         notice when the member was in the AdminSet or held a right
 //	answer   the member, whether its MemberRevoke needs k of n, how many
 //	         clients, auth keys, API keys, applications and charges the denial
 //	         ended, and signature_owed, always set: the server's denial is not the
 //	         removal (owner decisions 5, 59). Until an admin device signs the
-//	         MemberRevoke, an authority statement for an AdminSet member, with
+//	         MemberRevoke, an authority statement for a protected member, with
 //	         its presence countersignature where §7.9's presence row asks,
 //	         members still encrypt to the member's devices; `ur admin members
 //	         remove` signs it beside this call. When an ended auth key was
@@ -58,11 +61,12 @@ const networkMemberRemoveAdminScope = "all"
 
 // Refusals, fixed text.
 const (
-	networkMemberRemoveRefusedMessage    = "Only the team's Owners and Admins may remove members."
-	networkMemberRemoveAdminSetMessage   = "Only the team's Owners may remove a member of the admin set."
-	networkMemberRemoveLastOwnerMessage  = "The team's last Owner cannot be removed."
-	networkMemberRemoveScopeMessage      = "The admin token does not carry the all scope."
-	networkMemberRemoveUnavailableReason = "Teams are not available."
+	networkMemberRemoveRefusedMessage     = "Only the team's Owners and Admins, and those who may manage its people, may remove members."
+	networkMemberRemoveAdminSetMessage    = "Only the team's Owners may remove a member of the admin set, or a person who may change the team."
+	networkMemberRemoveHoldsRightsMessage = "You may remove people whose role is Member and who hold no right. Ask an Owner or an Admin."
+	networkMemberRemoveLastOwnerMessage   = "The team's last Owner cannot be removed."
+	networkMemberRemoveScopeMessage       = "The admin token does not carry the all scope."
+	networkMemberRemoveUnavailableReason  = "Teams are not available."
 )
 
 // What a removal that ended a pre-approved auth key answers (D-TEAM-31), as
@@ -79,14 +83,19 @@ type RemoveNetworkMemberArgs struct {
 	MemberId server.Id `json:"member_id"`
 }
 
+// The code of a removal by somebody who holds people alone, of a member who
+// isn't a Member or holds a right.
+const RemoveNetworkMemberTargetHoldsRightsCode = "target_holds_rights"
+
 type RemoveNetworkMemberError struct {
 	Message string `json:"message"`
+	Code    string `json:"code,omitempty"`
 }
 
 type RemoveNetworkMemberResult struct {
 	MemberId *server.Id `json:"member_id,omitempty"`
-	// the member was in the AdminSet: its MemberRevoke is an authority
-	// statement, k of n
+	// the member was in the AdminSet or held a right that changes the team: its
+	// MemberRevoke is an authority statement, k of n
 	AdminSet bool `json:"admin_set,omitempty"`
 	// the member's untagged clients the denial deactivated
 	DeactivatedClientCount int64 `json:"deactivated_client_count,omitempty"`
@@ -161,7 +170,7 @@ func (self *networkMemberRemovals) remove(args *RemoveNetworkMemberArgs, clientS
 		// the caller first, so a refused caller writes nothing, its token's jti
 		// included
 		caller := model.GetNetworkMemberOfUserInTx(ctx, tx, byJwt.NetworkId, byJwt.UserId)
-		if caller == nil || caller.Pending || !caller.Role.Permits(model.RolePermissionMembers) {
+		if caller == nil || caller.Pending || !caller.Access().Permits(model.RolePermissionPeople) {
 			refusedErr = fmt.Errorf("%d %s", http.StatusForbidden, networkMemberRemoveRefusedMessage)
 			return
 		}
@@ -179,11 +188,19 @@ func (self *networkMemberRemovals) remove(args *RemoveNetworkMemberArgs, clientS
 		refuse := func(message string) {
 			answer = &RemoveNetworkMemberResult{Error: &RemoveNetworkMemberError{Message: message}}
 		}
+		// a role or a right that reaches the target after this read fails the
+		// denial's lock on its row, and the removal runs again
 		target := model.GetNetworkMemberInTx(ctx, tx, args.MemberId)
 		switch {
 		case target == nil || target.NetworkId != byJwt.NetworkId:
 			refuse(model.ErrNetworkMemberNotFound.Error())
-		case target.Role.AdminSet() && !caller.Role.Permits(model.RolePermissionOwner):
+		case !caller.Access().Permits(model.RolePermissionMembers) &&
+			(target.Role != model.NetworkMemberRoleMember || target.Access().HoldsRights()):
+			answer = &RemoveNetworkMemberResult{Error: &RemoveNetworkMemberError{
+				Message: networkMemberRemoveHoldsRightsMessage,
+				Code:    RemoveNetworkMemberTargetHoldsRightsCode,
+			}}
+		case target.Access().Protected() && !caller.Access().Permits(model.RolePermissionOwner):
 			refuse(networkMemberRemoveAdminSetMessage)
 		case target.Role == model.NetworkMemberRoleOwner && !target.Pending && model.CountNetworkOwnersInTx(ctx, tx, byJwt.NetworkId) <= 1:
 			refuse(networkMemberRemoveLastOwnerMessage)
@@ -203,13 +220,10 @@ func (self *networkMemberRemovals) remove(args *RemoveNetworkMemberArgs, clientS
 			case err != nil:
 				server.Raise(err)
 			default:
-				adminSet := denied.Member.Role.AdminSet()
-				if adminSet {
-					model.OweNetworkMemberDeniedNoticeInTx(ctx, tx, byJwt.NetworkId, now)
-				}
+				model.OweNetworkMemberDeniedNoticeInTx(ctx, tx, byJwt.NetworkId, denied.Member.Access(), now)
 				answer = &RemoveNetworkMemberResult{
 					MemberId:               &memberId,
-					AdminSet:               adminSet,
+					AdminSet:               denied.Member.Access().Protected(),
 					DeactivatedClientCount: denied.DeactivatedClientCount,
 					RevokedAuthKeyCount:    int64(len(denied.RevokedAuthKeys)),
 					DeletedApiKeyCount:     int64(len(denied.DeletedApiKeys)),

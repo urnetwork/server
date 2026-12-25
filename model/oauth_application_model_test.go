@@ -136,9 +136,9 @@ func TestALostRoleEndsTheMembersApplications(t *testing.T) {
 		become := func(role bridge.MemberRole) {
 			t.Helper()
 			server.Tx(ctx, func(tx server.PgTx) {
-				server.Raise(mirrorConfigMemberRolesInTx(ctx, tx, teamId, map[server.Id]bridge.MemberRole{
-					member.MemberId: role,
-					beside.MemberId: bridge.MemberRole_MEMBER_ROLE_OWNER,
+				server.Raise(mirrorConfigMemberAccessesInTx(ctx, tx, teamId, map[server.Id]configMemberAccess{
+					member.MemberId: {role: role, roleSet: true},
+					beside.MemberId: {role: bridge.MemberRole_MEMBER_ROLE_OWNER, roleSet: true},
 				}))
 			})
 		}

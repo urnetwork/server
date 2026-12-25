@@ -39,6 +39,7 @@ Auth-code redemption has a durable, globally unique request ID and immutable pre
 
 **Reset scope (decision 4).**
 - A password reset, sign-out-all and revoke-other-sessions retire every session except hosted-proxy sessions.
+- revoke-other-sessions keeps the caller's session, and beside it the one that the body's `device_session_id` names: a desktop app keeps no sign-in on disk, so its device works by an earlier sign-in's session than the account's pages. The journal holds it as the operation's `target_session_id`.
 - That includes sign-in and auth-code sessions, API-key clients' and adopted devices' sessions, and per-client legacy lineages. An API-key client is minted again with the key.
 - Hosted-proxy sessions are skipped. A hosted proxy keeps working, and keeps minting, after a reset.
 - A hosted proxy stops only when it is deleted or its own session is revoked. It never bootstraps again after its own session is revoked.

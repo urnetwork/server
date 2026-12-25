@@ -33,7 +33,10 @@ import (
 // What is api's alone runs as the core's hooks, which NewApiConfigLogSettings'
 // fields fill (configLogCoreHooks):
 //
-//	CheckStatement  the team tier for a directory RepoCreate (§8.8) and
+//	CheckStatement  the team tier for a directory RepoCreate (§8.8), an
+//	                Owner's signature where a statement makes or removes an
+//	                Owner or gives or takes billing, also while the network's
+//	                readers don't ask for it yet (CheckOwnerSigned, §7.5), and
 //	                config_admissions (AdmissionCap, §20.4)
 //	CheckTick       config_admissions for a tick's activations (ActivationCap)
 //	Limiter         §7.9's Redis append limits (config_log_limit.go), and before a base whose network's log api
@@ -708,6 +711,11 @@ func (self *ConfigLogSequencer) coreHooks() *sidecar.ConfigSequencerHooks {
 		CheckStatement: func(ctx context.Context, networkId sidecar.Id, state *sidecar.ConfigState, signed []byte, verdict sidecar.ConfigVerdict, timeMs int64) error {
 			if sidecar.AclStatementNeedsTeamTier(signed) && !self.teamTier(ctx, server.Id(networkId)) {
 				return fmt.Errorf("%w: the directory is the team tier's", sidecar.ErrConfigRule)
+			}
+			if state != nil {
+				if err := state.CheckOwnerSigned(signed, timeMs); err != nil {
+					return err
+				}
 			}
 			if self.settings.AdmissionCap != nil {
 				if err := self.settings.AdmissionCap(ctx, server.Id(networkId), state, signed, verdict, timeMs); err != nil {

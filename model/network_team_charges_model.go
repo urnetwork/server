@@ -99,7 +99,7 @@ func GetNetworkTeamCharges(clientSession *session.ClientSession) (*GetNetworkTea
 		rows, err := conn.Query(
 			clientSession.Ctx,
 			`
-				SELECT network_team.visitor_charges_allowed, network_member.role
+				SELECT network_team.visitor_charges_allowed, network_member.role, network_member.rights
 				FROM network_team
 				INNER JOIN network_member ON network_member.network_id = network_team.network_id
 				WHERE network_team.network_id = $1 AND network_member.user_id = $2 AND NOT network_member.pending
@@ -109,10 +109,10 @@ func GetNetworkTeamCharges(clientSession *session.ClientSession) (*GetNetworkTea
 		)
 		server.WithPgResult(rows, err, func() {
 			if rows.Next() {
-				var role string
+				var access NetworkMemberAccess
 				result = &GetNetworkTeamChargesResult{}
-				server.Raise(rows.Scan(&result.Allowed, &role))
-				result.CanChange = NetworkMemberRole(role).Permits(RolePermissionTeamCharges)
+				server.Raise(rows.Scan(&result.Allowed, &access.Role, &access.Rights))
+				result.CanChange = access.Permits(RolePermissionTeamCharges)
 			}
 		})
 	})
@@ -156,24 +156,23 @@ func setNetworkTeamCharges(args *SetNetworkTeamChargesArgs, clientSession *sessi
 	// team's deletion, so none of them waits for another in a circle
 	server.Tx(ctx, func(tx server.PgTx) {
 		result, refusal = nil, nil
-		role, member := NetworkMemberRole(""), false
+		access, member := NetworkMemberAccess{}, false
 		rows, err := tx.Query(
 			ctx,
-			`SELECT role FROM network_member WHERE network_id = $1 AND user_id = $2 AND NOT pending FOR SHARE`,
+			`SELECT role, rights FROM network_member WHERE network_id = $1 AND user_id = $2 AND NOT pending FOR SHARE`,
 			networkId,
 			clientSession.ByJwt.UserId,
 		)
 		server.WithPgResult(rows, err, func() {
 			if rows.Next() {
-				var roleText string
-				server.Raise(rows.Scan(&roleText))
-				role, member = NetworkMemberRole(roleText), true
+				server.Raise(rows.Scan(&access.Role, &access.Rights))
+				member = true
 			}
 		})
-		if member && !role.Permits(RolePermissionTeamCharges) {
+		if member && !access.Permits(RolePermissionTeamCharges) {
 			refusal = &NetworkTeamChargesRefusal{
 				Status:  http.StatusForbidden,
-				Message: "Only an Owner, an Admin or a Billing admin may change what the team pays for.",
+				Message: "Only an Owner, an Admin or a person who manages billing may change what the team pays for.",
 				Code:    NetworkTeamChargesRoleCode,
 			}
 			return

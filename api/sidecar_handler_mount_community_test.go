@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/handler"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
@@ -37,11 +38,11 @@ func TestComputeApiCallerCommunity(t *testing.T) {
 		stateReads += 1
 		return nil, false
 	})
-	setComputeApiRead(t, &computeApiMemberRole, func(ctx context.Context, roleNetworkId server.Id, roleMemberId server.Id) (bridge.MemberRole, bool) {
+	setComputeApiRead(t, &computeApiMemberAccess, func(ctx context.Context, roleNetworkId server.Id, roleMemberId server.Id) (bridge.MemberRole, sidecar.MemberRights, bool) {
 		if roleNetworkId == networkId && roleMemberId == memberId {
-			return bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN, true
+			return bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN, 0, true
 		}
-		return bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED, false
+		return bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED, 0, false
 	})
 	setComputeApiRead(t, &computeApiNetworkCommunity, func(ctx context.Context, communityNetworkId server.Id) bool {
 		return community && communityNetworkId == networkId

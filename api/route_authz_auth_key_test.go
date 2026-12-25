@@ -16,6 +16,7 @@ func TestAuthKeyRoutesTakeTheNetworkCredential(t *testing.T) {
 		"GET /network/auth-keys",
 		"POST /network/auth-keys",
 		"POST /network/auth-key-revoke",
+		"POST /network/auth-key-name",
 	} {
 		if !served[routeKey] {
 			t.Errorf("%s is not served", routeKey)

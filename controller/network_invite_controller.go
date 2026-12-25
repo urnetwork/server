@@ -50,7 +50,9 @@ type NetworkSwitchResult struct {
 	NetworkName string                  `json:"network_name,omitempty"`
 	MemberId    *server.Id              `json:"member_id,omitempty"`
 	Role        model.NetworkMemberRole `json:"role,omitempty"`
-	Error       *NetworkSwitchError     `json:"error,omitempty"`
+	// what the team's own roles let the person do beside it, by name; left out for none
+	Rights []string            `json:"rights,omitempty"`
+	Error  *NetworkSwitchError `json:"error,omitempty"`
 }
 
 // Never the credential.
@@ -94,5 +96,6 @@ func NetworkSwitch(args *NetworkSwitchArgs, clientSession *session.ClientSession
 		NetworkName: signIn.NetworkName,
 		MemberId:    signIn.MemberId,
 		Role:        signIn.Role,
+		Rights:      signIn.Access().RightNames(),
 	}, nil
 }
