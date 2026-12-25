@@ -568,6 +568,10 @@ func TestScimQueueIsBounded(t *testing.T) {
 			if code != http.StatusTooManyRequests || header.Get("Retry-After") != "3600" || answer["status"] != "429" {
 				t.Errorf("%s past the bound: %d %v, Retry-After %q", name, code, answer, header.Get("Retry-After"))
 			}
+			// what makes room, and nothing that does not: an applied group's change stays its days
+			if detail, _ := answer["detail"].(string); !strings.Contains(detail, "leaves as they join, and each one after 7 days") || strings.Contains(detail, "apply") {
+				t.Errorf("%s past the bound says %q", name, detail)
+			}
 		}
 		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindUserCreate)), 1)
 		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindGroup)), 1)

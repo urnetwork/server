@@ -165,6 +165,86 @@ func testComputeLotRefunded(t testing.TB, rail *computetest.FakeStripe, lotId op
 	return cents
 }
 
+// Closes networkId's compute account as its removal does, one it holds an adjustment in, which goes back to no card.
+func testComputeCloseAccount(t testing.TB, env operator.Env, networkId server.Id) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := sidecarcontroller.ComputeCreditLot(env, ctx, model.DefaultComputeLedgerSettings(), &sidecarcontroller.ComputeCreditRequest{
+		NetworkId: networkId, Kind: model.ComputeLotKindAdjustment, Market: model.ComputeMarketManual,
+		MarketRef: "case_synthetic_" + networkId.String(), AmountNanoUsd: 3 * model.ComputeCreditNanoUsd,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := networkRemoveComputeEnv
+	networkRemoveComputeEnv = func() operator.Env { return env }
+	defer func() { networkRemoveComputeEnv = before }()
+	removing := &session.ClientSession{Ctx: ctx, ByJwt: &session.ByJwt{NetworkId: networkId}}
+	stores, err := networkRemoveComputeStores(removing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := networkRemoveCloseCompute(removing, stores); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A payment may reach an account that closed after its payer paid, and by then have gone back to them: refunded by hand, or
+// taken back by their bank, after which Stripe refunds it no more. Its event is done with, a pack's as a top-up's, credits
+// nothing and is no failure for good. A refund that Stripe refuses for another reason is asked again.
+func TestComputeClosedAccountTakesAPaymentThatWentBack(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		for _, test := range []struct {
+			code     string
+			gaveBack bool
+		}{{"charge_already_refunded", true}, {"charge_disputed", true}, {"balance_insufficient", false}} {
+			compute := newTestComputeStripeEnv(tb)
+			networkId, memberId := compute.network()
+			checkout := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, Credits: 25})
+			packId := compute.fake.pay(checkout.SessionId, "fp_synthetic_closed_"+test.code)
+			compute.fake.stateLock.Lock()
+			compute.fake.intents[packId]["status"] = "succeeded"
+			compute.fake.refundError = test.code
+			compute.fake.stateLock.Unlock()
+			testComputeCloseAccount(tb, compute.env, networkId)
+
+			renew, renewFake, renewEnv := newTestComputeRenew(tb)
+			renewNetworkId := server.NewId()
+			charge, err := renew.ChargeOffSession(compute.ctx, &sidecarcontroller.ComputeOffSessionCharge{
+				NetworkId: renewNetworkId, PayerMemberId: server.NewId(), StripeCustomerId: "cus_synthetic_renew", StripePaymentMethodId: "pm_synthetic_renew",
+				PackCredits: 20, AmountNanoUsd: 20 * model.ComputeCreditNanoUsd, IdempotencyKey: "compute_top_up_synthetic_" + test.code,
+			})
+			if err != nil {
+				tb.Fatal(err)
+			}
+			renewFake.stateLock.Lock()
+			renewFake.refundError = test.code
+			topUpEvent := testComputeRenewEvent("payment_intent.succeeded", renewFake.intents[charge.PaymentIntentId])
+			renewFake.stateLock.Unlock()
+			testComputeCloseAccount(tb, renewEnv, renewNetworkId)
+
+			for _, payment := range []struct {
+				what     string
+				instance *ComputeServerStripe
+				event    *StripeWebhookArgs
+				intentId string
+			}{
+				{"a pack", compute.instance, compute.fake.intentEvent("payment_intent.succeeded", packId), packId},
+				{"a top-up", renew, topUpEvent, charge.PaymentIntentId},
+			} {
+				for range 2 {
+					handled, _, err := payment.instance.Webhook(compute.ctx, payment.event)
+					if !handled || (err == nil) != test.gaveBack {
+						tb.Fatalf("%s's payment, its refund refused as %s: handled %t, %v", payment.what, test.code, handled, err)
+					}
+				}
+				if lot, err := payment.instance.lotOf(compute.ctx, payment.intentId); err != nil || lot != nil {
+					tb.Fatalf("%s's payment credited a closed account: %+v, %v", payment.what, lot, err)
+				}
+			}
+		}
+	})
+}
+
 // Network removal's compute step closes the account of a network that holds one, refunding nothing that is not a
 // Stripe lot, and passes over a network with none.
 func TestNetworkRemoveClosesTheComputeAccount(t *testing.T) {

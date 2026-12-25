@@ -266,8 +266,8 @@ func awaitPassiveVaultWithinT3(t testing.TB, parent context.Context, limit time.
 	awaitPassiveVaultEveryT3(t, parent, limit, 20*time.Millisecond, what, check)
 }
 
-// The same wait for work of many seconds, which a check that reads the store without a pause would slow: every process of
-// a world shares the test's one.
+// The same wait for work of many seconds, which a check that reads the store without a pause would slow, since every
+// process of a world shares the test's one: every passes between two looks, however long one takes.
 func awaitPassiveVaultEveryT3(t testing.TB, parent context.Context, limit, every time.Duration, what string, check func(context.Context) (bool, error)) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(parent, limit)
@@ -282,6 +282,7 @@ func awaitPassiveVaultEveryT3(t testing.TB, parent context.Context, limit, every
 		if ok {
 			return
 		}
+		tick.Reset(every)
 		select {
 		case <-tick.C:
 		case <-ctx.Done():

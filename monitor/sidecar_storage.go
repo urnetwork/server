@@ -196,6 +196,9 @@ type SidecarStorageSettings struct {
 	DropIndexCorruptLookback time.Duration
 	// A drop job executing with no scan or delete progress over this, an hour, warns.
 	DropProgressWindow time.Duration
+	// How far before a window a counted series' last value is looked for (sidecarStorageCounted): a day, past an outage
+	// of Mimir or of a process's pushes. A series silent for longer counts its whole value as the window's.
+	CountedStartLookback time.Duration
 	// §19.8's turn-on row (QD-855): how long the env's sidecar.yml must have read format2.purge on, at every read of
 	// this watcher, before the row may warn: a day, the runbook step's time to run the turn-on command.
 	PurgeTurnOnGrace time.Duration
@@ -253,6 +256,7 @@ func DefaultSidecarStorageSettings() *SidecarStorageSettings {
 		DropJobLookback:             7 * 24 * time.Hour,
 		DropIndexCorruptLookback:    24 * time.Hour,
 		DropProgressWindow:          1 * time.Hour,
+		CountedStartLookback:        24 * time.Hour,
 		PurgeTurnOnGrace:            24 * time.Hour,
 		PurgeTurnOnLookback:         14 * 24 * time.Hour,
 	}
@@ -385,18 +389,22 @@ func sidecarStorageRange(span time.Duration) string {
 }
 
 // A rare counter's count over window, summed across processes, or summed by label: each process pushes its own series
-// (its instance label), which never resets, so a series' count in the window is its largest value there less its value
-// at the window's start, or less zero for a series born inside it. increase() reads a series born at its total as flat,
+// (its instance label), which never resets, so a series' count in the window is its largest value there less its last
+// value before the window, or less zero for a series born inside it. increase() reads a series born at its total as flat,
 // and a counter whose events are rare is born by the first of them, so an alarm on one is never read with increase().
-func sidecarStorageCounted(environment string, metric string, window time.Duration, by string, matchers ...string) string {
+//
+// The last value is looked for over startLookback, not at the window's start alone: Mimir answers an instant for five
+// minutes after a sample, so a pause of the pushes longer than that, across the start, would have every event a process
+// ever counted read as the window's, and page again for each.
+func sidecarStorageCounted(environment string, metric string, window time.Duration, startLookback time.Duration, by string, matchers ...string) string {
 	selector := sidecarStorageSelector(environment, metric, matchers...)
 	inWindow := "max_over_time(" + selector + sidecarStorageRange(window) + ")"
-	atStart := selector + " offset " + strings.Trim(sidecarStorageRange(window), "[]")
+	beforeWindow := "last_over_time(" + selector + sidecarStorageRange(startLookback) + " offset " + strings.Trim(sidecarStorageRange(window), "[]") + ")"
 	sum := "sum"
 	if by != "" {
 		sum = "sum by (" + by + ") "
 	}
-	return sum + "(" + inWindow + " - (" + atStart + " or " + inWindow + " * 0))"
+	return sum + "(" + inWindow + " - (" + beforeWindow + " or " + inWindow + " * 0))"
 }
 
 // The queries joined into one.

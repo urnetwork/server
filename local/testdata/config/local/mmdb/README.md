@@ -11,4 +11,5 @@ The release gate's generated portable fixture deliberately has no GeoLite2
 database, so a lookup that no ip override answers panics there. A test that
 looks up such an address without asserting its geography reads this file
 through `server.UseIpDbFileForTest`. A test that asserts the geography of the
-deployed build skips when the config home has no GeoLite2 database.
+deployed build reads the newest builds of the config checkout beside this one
+through `server.UseNewestIpDatabasesForTest`, and skips without a checkout.
