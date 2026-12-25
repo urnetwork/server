@@ -355,6 +355,7 @@ func TestPlayWebhookCreditErrorIsNon2xx(t *testing.T) {
 func TestPlayWebhookAcknowledgeFailureIsNon2xx(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 
 		env := newPlayWebhookTestEnv(t, map[string]*Sku{
 			"supporter_monthly": {
