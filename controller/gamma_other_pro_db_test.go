@@ -277,7 +277,7 @@ func TestGammaSeatUpgradeSkippedWhileAnotherProSubscriptionBills(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
-		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "gammaseatbeside")
+		networkId, _, clientSession := gammaDbTestNetwork(t, ctx, "gammaseatbeside")
 		f.run()
 		gammaDeletedTestBuy(t, f, clientSession, &CreateGammaPaymentIntentArgs{ItemId: StripeItemData1Tib, Delivery: model.CryptoDeliveryCode})
 		gammaOtherProTestWindow(t, ctx, networkId, model.SubscriptionMarketApple, f.now.Add(-time.Hour), f.now.Add(30*24*time.Hour))
