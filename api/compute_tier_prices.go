@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	operator "github.com/urnetwork/operator-core"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	servermodel "github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar/handler"
@@ -36,8 +37,11 @@ func computeNetworkPlanPrices() *handler.ComputeNetworkPlanSettings {
 		ProMonthNanoUsd: computePlanNanoUsd(config.PriceMonthlyUsd()),
 		ProYearNanoUsd:  computePlanNanoUsd(config.PriceYearlyUsd()),
 
-		ProStorageByteCount:     config.ProStorageByteCount(),
 		ComputeStorageByteCount: config.ProStorageByteCount(),
+	}
+	if server.CurrentSidecarConfig().StorageMove() {
+		// Pro keeps its storage on its own devices, so it stores nothing with us until a device can move it here
+		settings.ProStorageByteCount = config.ProStorageByteCount()
 	}
 	team := &config.Team
 	if 0 < team.PriceBaseUsd && 0 < team.PriceSeatUsd {

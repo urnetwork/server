@@ -316,11 +316,17 @@ const (
 )
 
 type NetworkStorageMoveResult struct {
-	Moves             []*NetworkStorageMoveDevice `json:"moves"`
-	Log               string                      `json:"log"`
-	Files             string                      `json:"files"`
-	NeedNanoUsd       int64                       `json:"need_nano_usd"`
-	MonthNanoUsdPerGb int64                       `json:"month_nano_usd_per_gb"`
+	Moves []*NetworkStorageMoveDevice `json:"moves"`
+	Log   string                      `json:"log"`
+	// the device that holds the log, once it reserved its move and told of it
+	LogClientId   *server.Id `json:"log_client_id,omitempty"`
+	LogDeviceName string     `json:"log_device_name,omitempty"`
+	LogPhone      bool       `json:"log_phone,omitempty"`
+	Files         string     `json:"files"`
+	NeedNanoUsd   int64      `json:"need_nano_usd"`
+	// what the plan stores without credit, -1 for no end
+	IncludedByteCount int64 `json:"included_byte_count"`
+	MonthNanoUsdPerGb int64 `json:"month_nano_usd_per_gb"`
 }
 
 type NetworkStorageMoveDevice struct {
@@ -359,29 +365,39 @@ func NetworkStorageMoveGet(clientSession *session.ClientSession) (*NetworkStorag
 	if err != nil {
 		return nil, networkLogMoveUnavailable(err)
 	}
+	arrival, err := model.GetNetworkLogArrival(ctx, networkId)
+	if err != nil {
+		return nil, networkLogMoveUnavailable(err)
+	}
 	result := &NetworkStorageMoveResult{
 		Moves:             []*NetworkStorageMoveDevice{},
 		Log:               NetworkStorageMoveLogHosted,
 		Files:             NetworkStorageMoveFilesGo,
 		NeedNanoUsd:       credit.MissingNanoUsd,
+		IncludedByteCount: credit.IncludedByteCount,
 		MonthNanoUsdPerGb: coremodel.DefaultComputeLedgerSettings().StorageGbMonthNanoUsd,
 	}
 	if local {
 		result.Log = NetworkStorageMoveLogDevices
 	}
-	if !credit.Paid {
+	switch credit.Move().Wait {
+	case sidecar.QuotaStorageMoveWaitPayment:
 		result.Files = NetworkStorageMoveFilesUnpaid
-	} else if 0 < credit.MissingNanoUsd {
+	case sidecar.QuotaStorageMoveWaitCredit:
 		result.Files = NetworkStorageMoveFilesCredit
 	}
 	lostTime := server.NowUtc().Add(-model.DefaultNetworkStorageMoveSettings().LostAfter)
 	for _, move := range moves {
 		platform := platformFromDeviceSpec(move.DeviceSpec)
+		phone := platform == "android" || platform == "ios"
+		if local && arrival != nil && arrival.SidecarId == move.SidecarId {
+			result.LogClientId, result.LogDeviceName, result.LogPhone = &move.ClientId, move.DeviceName, phone
+		}
 		result.Moves = append(result.Moves, &NetworkStorageMoveDevice{
 			MigrationId:    move.MoveId,
 			ClientId:       move.ClientId,
 			DeviceName:     move.DeviceName,
-			Phone:          platform == "android" || platform == "ios",
+			Phone:          phone,
 			State:          move.State,
 			WaitsFor:       move.WaitsFor,
 			RepoCount:      move.RepoCount,

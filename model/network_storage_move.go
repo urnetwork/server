@@ -10,6 +10,10 @@ import (
 	"slices"
 	"time"
 
+	"github.com/urnetwork/glog"
+
+	"github.com/urnetwork/sidecar"
+
 	"github.com/urnetwork/server"
 )
 
@@ -205,4 +209,45 @@ func RemoveOldNetworkStorageMoves(ctx context.Context, minTime time.Time) (remov
 		},
 	)
 	return
+}
+
+// limits with what holds for storage that lies with us: how much of it takes no credit, and, for a network whose log a
+// device moved here, whether its files are taken and how many more fit. A network with nothing here is read from the
+// caches alone, as its limits are (R-QUOTA-5). What does not read is left out: the device asks again.
+func NetworkStorageLimits(ctx context.Context, networkId server.Id, limits *sidecar.QuotaLimits) *sidecar.QuotaLimits {
+	hosting := networkStorageHostingOf(ctx, networkId)
+	if limits == nil || hosting == nil || !hosting.logStays {
+		return limits
+	}
+	credit, err := ReadNetworkStorageCredit(ctx, networkId, 0, 0)
+	if err != nil {
+		glog.Warningf("[quota]%s: the storage's credit did not read: %v\n", networkId, err)
+		return limits
+	}
+	arrival, err := GetNetworkLogArrival(ctx, networkId)
+	if err != nil {
+		glog.Warningf("[quota]%s: the move did not read: %v\n", networkId, err)
+		return limits
+	}
+	stored := *limits
+	stored.StorageIncluded = credit.IncludedByteCount
+	if arrival != nil && arrival.State == NetworkLogArrivalAdopted {
+		stored.Move = credit.Move()
+	}
+	return &stored
+}
+
+// Whether files are taken now, as the limits and the move's own route tell it: a plan first, then the credit for what
+// it does not include.
+func (self *NetworkStorageCredit) Move() *sidecar.QuotaStorageMove {
+	move := &sidecar.QuotaStorageMove{MissingNanoUsd: self.MissingNanoUsd, RoomByteCount: self.RoomByteCount}
+	switch {
+	case !self.Paid:
+		move.Wait = sidecar.QuotaStorageMoveWaitPayment
+	case 0 < self.MissingNanoUsd:
+		move.Wait = sidecar.QuotaStorageMoveWaitCredit
+	default:
+		move.Files = true
+	}
+	return move
 }
