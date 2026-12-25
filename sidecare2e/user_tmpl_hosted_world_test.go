@@ -22,6 +22,10 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// How often the phone looks for a run's request. The run comes to it after many seconds of its own reads of the vault that
+// the phone reads.
+const tmplParkedLook = 250 * time.Millisecond
+
 // The delivery world where each device ships a release that pins its tools at a host of the test's.
 type tmplHostedWorld struct {
 	*tmplDeliveryWorld
@@ -290,7 +294,7 @@ func (self *tmplHostedWorld) parked(ctx context.Context, t testing.TB, line stri
 			t.Logf("the phone could not read what waits %d times before %q", unread, line)
 		}
 	}()
-	awaitPassiveVaultWithinT3(t, ctx, cmp.Or(self.runWait, tmplChecksRunWait), "the first run to ask "+line, func(step context.Context) (bool, error) {
+	awaitPassiveVaultEveryT3(t, ctx, cmp.Or(self.runWait, tmplChecksRunWait), tmplParkedLook, "the first run to ask "+line, func(step context.Context) (bool, error) {
 		if err := self.roomRecord.Flush(step); err != nil && churnLoadTransient(err) == "" {
 			return false, err
 		}

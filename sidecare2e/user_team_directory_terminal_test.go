@@ -57,6 +57,7 @@ type userTeam6Terminals struct {
 	tables                   userTeam5Version
 }
 
+// See the file's comment. At the end Ana opts out of the directory, and Ben finds nothing of hers.
 func TestE2eUserTeam6Terminals(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := qualifyUserTeam(t, "TEAM-6", 2, "")
@@ -84,6 +85,7 @@ func TestE2eUserTeam6Terminals(t *testing.T) {
 	})
 }
 
+// Makes the team with Ana and Ben, a stock `ur` for each, and the repo Ana administers from hers, with one file in it.
 func (self *userTeam6Terminals) open(ctx context.Context, t testing.TB, base *userVariantWorld) {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()

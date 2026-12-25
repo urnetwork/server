@@ -80,6 +80,7 @@ type userTeam6AgentAnswer struct {
 	ApprovalId string `json:"approval_id"`
 }
 
+// See the file's comment.
 func TestE2eUserTeam6AgentAsks(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := qualifyUserTeam(t, "TEAM-6", 2, "")
@@ -270,6 +271,7 @@ func (self *userTeam6Agents) openWorker(ctx context.Context, t testing.TB) {
 	settings := DefaultItBridgeSettings()
 	settings.Seed = 6
 	exchange := self.world.T3().Settings().Exchange
+	// the bridge's random choices come from its seed, so a failed run can be made again
 	self.bridges = &ItBridgeWorld{
 		t: t, settings: settings, world: self.world, network: self.team.WorldNetwork,
 		random: rand.New(rand.NewPCG(settings.Seed, 0)), exchangeSettings: exchange,

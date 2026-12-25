@@ -229,6 +229,7 @@ func (self *userTeam3Role) openBridges(ctx context.Context, t testing.TB, device
 	settings := DefaultItBridgeSettings()
 	settings.Seed = 3
 	exchange := world.T3().Settings().Exchange
+	// the bridge's random choices come from its seed, so a failed run can be made again
 	self.bridges = &ItBridgeWorld{
 		t: t, settings: settings, world: world, network: self.team.WorldNetwork,
 		random: mathrand.New(mathrand.NewPCG(settings.Seed, 0)), exchangeSettings: exchange,

@@ -57,7 +57,7 @@ func runUserPar11Home(t *testing.T, closing *parWaitCase) {
 
 		rig := newUserPar11Rig(ctx, t, home.World, laptop, home.Phone, vaultId)
 		// a device looks for a holder it did not find again after half a minute and then a minute (§9.9)
-		rig.landing = par15StoreRedial
+		rig.landing = 90 * time.Second
 		// a device reaches another's store over its own connection to the platform and no other way
 		platform, err := url.Parse(home.World.T3().Exchange().PlatformUrl())
 		if err != nil {

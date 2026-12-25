@@ -84,7 +84,19 @@ func TestCloudInviteEnrollsOnce(test *testing.T) {
 		if !owned {
 			t.Fatal("enrolled a VM outside the caller's membership")
 		}
-		if response := self.serve(http.MethodPost, "/network/enroll", "", enroll); response.Code != http.StatusUnauthorized {
+		// the VM that never heard its answer asks again and has the client its first try made; the spent key makes no other
+		again := &model.NetworkEnrollResult{}
+		if response := self.serve(http.MethodPost, "/network/enroll", "", enroll); response.Code != http.StatusOK ||
+			json.Unmarshal(response.Body.Bytes(), again) != nil || again.ClientId != enrolled.ClientId {
+			t.Fatalf("the enrollment asked again got %d", response.Code)
+		}
+		otherPublicKey, _, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := *enroll
+		other.ClientPublicKey = otherPublicKey
+		if response := self.serve(http.MethodPost, "/network/enroll", "", &other); response.Code != http.StatusUnauthorized {
 			t.Fatalf("spent key got %d", response.Code)
 		}
 		lapsed := mint(300)

@@ -266,6 +266,7 @@ func (self *userImportWorld) openPicker(ctx context.Context, t testing.TB, lines
 	return picker
 }
 
+// Types keys at the picker.
 func (self *userImportPicker) press(keys string) {
 	self.t.Helper()
 	if _, err := io.WriteString(self.terminal.file, keys); err != nil {
@@ -608,6 +609,7 @@ func sameUserImportReference(a *sidecar.ProgramImportReference, b *sidecar.Progr
 	return proto.Equal(a.Fields, b.Fields) && reflect.DeepEqual(&aRest, &bRest)
 }
 
+// Whether two reviews say the same, the reference each was made for included.
 func sameUserImportReview(a *sidecar.ProgramPackReview, b *sidecar.ProgramPackReview) bool {
 	aRest, bRest := *a, *b
 	aRest.Reference, bRest.Reference = nil, nil

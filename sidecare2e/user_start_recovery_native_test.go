@@ -325,6 +325,7 @@ var userStart5NativeVersion = regexp.MustCompile(`version \d+ at ref version \d+
 
 var userStart5NativeWindow = regexp.MustCompile(`(?m)^recovery filed as proposal ([0-9a-f]{64}): [^\n]+; it can activate from (\S+)`)
 
+// Puts the world on a clock that the case turns, and has the log's sequencer follow it.
 func installUserStart5NativeClock(t testing.TB, world *World) (*caseWorldClock, *model.ConfigLogSequencer) {
 	t.Helper()
 	clock := newCaseWorldClock(t, world.settings.CaseClose)
