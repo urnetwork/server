@@ -61,6 +61,7 @@ func TestTeamStartsNoLogBeforeItIsPaid(t *testing.T) {
 		ctx := t.Context()
 		now := server.NowUtc()
 		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
+		defer testingSetTeamProConfig()()
 		unpaid, lapsed, paid, withUs, personal := server.NewId(), server.NewId(), server.NewId(), server.NewId(), server.NewId()
 		for _, networkId := range []server.Id{unpaid, lapsed, paid, withUs, personal} {
 			Testing_CreateNetwork(ctx, networkId, "team-unpaid-"+networkId.String(), server.NewId())

@@ -73,6 +73,16 @@ func newMemberRemoveFixture(t testing.TB, label string) *memberRemoveFixture {
 	return self
 }
 
+// Pays the team's month: a team takes its first device once it is paid.
+func (self *memberRemoveFixture) pay(t testing.TB) {
+	t.Helper()
+	t.Cleanup(model.Testing_SetSkuPrices(5, 10*model.Tib, nil))
+	server.Tx(self.ctx, func(tx server.PgTx) {
+		_, err := model.AddTeamGrantInTx(self.ctx, tx, self.teamNetworkId, self.now.Add(-time.Hour), self.now.Add(30*24*time.Hour), 0)
+		server.Raise(err)
+	})
+}
+
 // A new member of the team with role, as the config repo's mirror would set it.
 func (self *memberRemoveFixture) addMember(t testing.TB, role model.NetworkMemberRole) *model.NetworkMember {
 	t.Helper()
