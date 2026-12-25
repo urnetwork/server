@@ -211,6 +211,8 @@ func (self *preApprovedTestNet) admission(t testing.TB, device *preApprovedTestD
 	return signed
 }
 
+// A device enrolled by a pre-approved key files its own admission, exactly as its key has it and no other, and the same
+// one again changes nothing.
 func TestAPreApprovedKeysDeviceFilesItsOwnAdmission(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newPreApprovedTestNet(t, 1)
