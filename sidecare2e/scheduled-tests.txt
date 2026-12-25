@@ -1186,7 +1186,7 @@ user stack default sidecare2e TestE2eUserScrub10Phone tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub11 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub12Laptop tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub13 tags=sidecar_testhooks
-# Not scheduled: TestE2eUserScrub14, for no step of it reads a Team's flags on the devices they reach yet (DESIGN-COMPUTE.md 37.21).
+user stack default sidecare2e TestE2eUserScrub14 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub14Lists tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHuman1Service
 user stack default sidecare2e TestE2eUserHuman2Service
