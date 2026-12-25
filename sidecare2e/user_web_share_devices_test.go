@@ -24,7 +24,13 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/connect/protocol"
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
@@ -52,6 +58,10 @@ type userWeb5DevicesSettings struct {
 	// bytes a cut may lose on the way.
 	FramingDivisor    int64
 	LostMostByteCount int64
+	// The contract whose answer a planned cut takes, and how long one that a cut may have left with no report stays
+	// unreported before the case lets its deadline pass.
+	LostContractByteCount int64
+	LostContractQuiet     time.Duration
 }
 
 func defaultUserWeb5DevicesSettings() *userWeb5DevicesSettings {
@@ -64,6 +74,9 @@ func defaultUserWeb5DevicesSettings() *userWeb5DevicesSettings {
 		SettleInterval:    250 * time.Millisecond,
 		FramingDivisor:    4,
 		LostMostByteCount: 4 << 20,
+
+		LostContractByteCount: 1 << 20,
+		LostContractQuiet:     5 * time.Second,
 	}
 }
 
@@ -76,7 +89,8 @@ func TestE2eUserWeb5Devices(t *testing.T) {
 // transfer is cut half way and that she ends early, one made while her laptop falls asleep, and one that ends by itself.
 // Cleo gets the file whole each time a use is left and is refused each time none is. A stranger with the link reaches
 // nothing and spends nothing. On island each machine is a network's store of its own, and Cleo's reaches the laptop
-// only once the two are paired. With chaos the cut transfer loses its network once more, where the seed says.
+// only once the two are paired. With chaos the cut transfer loses its network once more, where the seed says, and that cut also
+// takes the platform's answer to a contract the laptop asked for.
 func runUserWeb5Native(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	closing := newCaseClose(t, "WEB-5", nil)
@@ -132,7 +146,7 @@ func runUserWeb5Native(t *testing.T, run *userVariantRun) {
 		cutCount := 1
 		if run.Chaos {
 			cutCount += 1
-			run.AddFaults(1)
+			run.AddFaults(2)
 		}
 		// the laptop is out of reach once for each cut and once asleep
 		journey.expectUnreached(t, cutCount+1)
@@ -189,6 +203,9 @@ type userWeb5Journey struct {
 	sum       [sha256.Size]byte
 	// how often the file reached Cleo whole
 	gotCount int64
+	// when the laptop was last let back to its network after a cut, and the contract whose answer a cut took
+	backAt         time.Time
+	lostContractId server.Id
 }
 
 type userWeb5Outsider struct {
@@ -539,6 +556,10 @@ func (self *userWeb5Journey) getsAcrossCuts(ctx context.Context, t testing.TB, l
 		}
 		t.Logf("cut %d: the laptop sent %d bytes until the get went on past %d, and Cleo keeps %d", cut, begunAt.Load()-backAt, heldByteCount, part.Size())
 		heldByteCount = part.Size()
+		if 0 < cut {
+			self.loseContractAnswer(ctx, t)
+		}
+		self.backAt = server.NowUtc()
 		self.world.Ingress.SetOffline(self.world.Laptop.Name, false)
 	}
 	self.getsOnceBack(ctx, t, link, name)
@@ -611,8 +632,36 @@ func (self *userWeb5Journey) getsOnceAwake(ctx context.Context, t testing.TB, li
 	self.awaitNoShare(ctx, t, link)
 }
 
+// What a cut does to a contract the laptop asks for as its network goes: the platform has made it, and the answer reaches
+// nobody, so neither end ever uses it or reports on it.
+func (self *userWeb5Journey) loseContractAnswer(ctx context.Context, t testing.TB) {
+	t.Helper()
+	frames, err := controller.CreateContract(ctx, server.Id(self.world.Laptop.Binding.ClientId), &protocol.CreateContract{
+		DestinationId:     server.Id(self.cleo.Binding.ClientId).Bytes(),
+		TransferByteCount: uint64(self.settings.LostContractByteCount),
+	}, connect.DefaultContractManagerSettings())
+	if err != nil || len(frames) == 0 {
+		t.Fatalf("the platform answered the laptop's contract with %d frames: %v", len(frames), err)
+	}
+	message, err := connect.FromFrame(frames[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, ok := message.(*protocol.CreateContractResult)
+	if !ok || result.Error != nil || result.Contract == nil {
+		t.Fatalf("the platform made the laptop no contract to lose: %v", message)
+	}
+	stored := &protocol.StoredContract{}
+	if err := proto.Unmarshal(result.Contract.StoredContractBytes, stored); err != nil {
+		t.Fatal(err)
+	}
+	self.lostContractId = server.RequireIdFromBytes(stored.ContractId)
+}
+
 // The laptop's contracts, once its daemon and Cleo's have stopped, carried each file Cleo got once: at least its bytes,
-// and no more than their framing and what the cuts lost on the way beside them.
+// and no more than their framing and what the cuts lost on the way beside them. Each closes as its ends report on it. One
+// that the platform made as a cut took the laptop's network may have no end that heard of it: nothing rode it, and the
+// platform's own sweep closes it, with nothing moved, once its deadline has passed.
 func (self *userWeb5Journey) requireMovedOnce(ctx context.Context, t testing.TB) {
 	t.Helper()
 	want := self.gotCount * self.settings.ReportByteCount
@@ -622,19 +671,27 @@ func (self *userWeb5Journey) requireMovedOnce(ctx context.Context, t testing.TB)
 	tick := time.NewTicker(self.settings.SettleInterval)
 	defer tick.Stop()
 	laptopId := connect.Id(self.world.Laptop.Binding.ClientId)
+	var lostSince time.Time
+	swept := false
 	for {
 		contracts, err := itBridgeRelayedContracts(ctx, self.world.Network.NetworkId)
 		if err != nil {
 			t.Fatal(err)
 		}
-		moved, open := int64(0), []string{}
+		moved, open, lostCount := int64(0), []string{}, 0
 		for _, contract := range contracts {
 			if connect.Id(contract.SourceId) != laptopId {
 				continue
 			}
 			if contract.Open {
-				open = append(open, fmt.Sprintf("%s to %s of %d bytes, close reports %v, checkpoints %v", contract.ContractId,
-					contract.DestinationId, contract.TransferByteCount, contract.CloseReports, contract.CheckpointReports))
+				open = append(open, fmt.Sprintf("%s to %s of %d bytes, made at %v, close reports %v, checkpoints %v", contract.ContractId,
+					contract.DestinationId, contract.TransferByteCount, contract.CreateTime, contract.CloseReports, contract.CheckpointReports))
+				if len(contract.CloseReports) == 0 && contract.CreateTime.Before(self.backAt) {
+					lostCount += 1
+				}
+			}
+			if contract.ContractId == self.lostContractId && (!contract.Open && !swept || contract.SettledByteCount() != 0) {
+				t.Fatalf("the contract nobody heard of is open %t with %d bytes before its deadline", contract.Open, contract.SettledByteCount())
 			}
 			moved += contract.SettledByteCount()
 		}
@@ -645,11 +702,26 @@ func (self *userWeb5Journey) requireMovedOnce(ctx context.Context, t testing.TB)
 			t.Logf("the laptop moved %d bytes for %d gets of %d", moved, self.gotCount, self.settings.ReportByteCount)
 			return
 		}
+		if len(open) != lostCount || swept {
+			lostSince = time.Time{}
+		} else if lostSince.IsZero() {
+			lostSince = time.Now()
+		} else if self.settings.LostContractQuiet <= time.Since(lostSince) {
+			// the deadline of what was made before the laptop was back, as CloseExpiredContracts passes it
+			closedCount, err := model.ForceCloseOpenContractIds(ctx, self.backAt, 1024, 1, 0, 0)
+			if err != nil || closedCount < int64(lostCount) {
+				t.Fatalf("the platform's sweep closed %d contracts of %d that a cut left with no report: %v\n%s", closedCount, lostCount, err,
+					strings.Join(open, "\n"))
+			}
+			t.Logf("the platform's sweep closed %d contracts, %d of them the laptop's that a cut left with no report", closedCount, lostCount)
+			swept = true
+			continue
+		}
 		select {
 		case <-tick.C:
 		case <-settleCtx.Done():
-			t.Fatalf("the laptop's contracts settle %d bytes with %d open, for %d gets of %d; open, Cleo's client being %s:\n%s", moved, len(open),
-				self.gotCount, self.settings.ReportByteCount, self.cleo.Binding.ClientId, strings.Join(open, "\n"))
+			t.Fatalf("the laptop's contracts settle %d bytes with %d open, for %d gets of %d; the laptop was back from its last cut at %v; open, Cleo's client being %s:\n%s",
+				moved, len(open), self.gotCount, self.settings.ReportByteCount, self.backAt, self.cleo.Binding.ClientId, strings.Join(open, "\n"))
 		}
 	}
 }
