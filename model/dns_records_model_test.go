@@ -134,7 +134,7 @@ func testDnsApiError(t testing.TB, err error) *sidecar.DnsApiError {
 func TestDnsRecordsRefuseAValueTheZoneWouldCut(t *testing.T) {
 	root, owner := "root.example.", "mail._domainkey.lbl0000001.root.example."
 	settings := DefaultDnsRecordsSettings()
-	for _, value := range []string{"v=DKIM1; k=rsa; p=AAAA", `"v=DMARC1" ; p=reject`, "( one )"} {
+	for _, value := range []string{"v=DKIM1; k=rsa; p=AAAA", `"v=DMARC1" ; p=reject`, "( one )", "v=spf1 include:_spf.example -all"} {
 		_, err := parseDnsRecordsRequest(root, testDnsUpsert(owner, "TXT", value), 300, settings)
 		if err == nil {
 			t.Fatalf("%s was taken", value)
@@ -146,6 +146,11 @@ func TestDnsRecordsRefuseAValueTheZoneWouldCut(t *testing.T) {
 	parsed, err := parseDnsRecordsRequest(root, testDnsUpsert(owner, "TXT", `"v=DKIM1; k=rsa; p=AAAA"`), 300, settings)
 	if err != nil || len(parsed.upserts) != 1 || !slices.Equal(parsed.upserts[0].Rdata, []string{`"v=DKIM1; k=rsa; p=AAAA"`}) {
 		t.Errorf("a quoted value: %+v, %v", parsed, err)
+	}
+	// the fields of another type are no strings
+	parsed, err = parseDnsRecordsRequest(root, testDnsUpsert(owner, "MX", "10 mail.example."), 300, settings)
+	if err != nil || len(parsed.upserts) != 1 || !slices.Equal(parsed.upserts[0].Rdata, []string{"10 mail.example."}) {
+		t.Errorf("an MX: %+v, %v", parsed, err)
 	}
 }
 
