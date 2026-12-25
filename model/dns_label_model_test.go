@@ -75,7 +75,7 @@ func testDnsLabelDrawBytes(t testing.TB, label string) []byte {
 func TestDnsLabelCollisionRedraws(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		root := "labels-" + server.NewId().String()[:8] + ".example."
+		root := "labels-" + server.NewId().String()[28:] + ".example."
 		collide := testDnsLabelDrawBytes(t, "kcollided0")
 		restore := Testing_SetDnsLabelRandom(&firstDnsLabelReader{first: bytes.NewReader(append(collide, bytes.Repeat([]byte{0}, 64)...)), rest: &repeatingDnsLabelReader{draw: collide}})
 		firstNetworkId := server.NewId()
@@ -108,7 +108,7 @@ func TestDnsLabelCollisionRedraws(t *testing.T) {
 func TestDnsLabelScreenRedraws(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		root := "screen-" + server.NewId().String()[:8] + ".example."
+		root := "screen-" + server.NewId().String()[28:] + ".example."
 		refused := map[string]bool{}
 		var stateLock sync.Mutex
 		restore := SetDnsNameScreen(func(label string) bool {
@@ -136,9 +136,9 @@ func TestDnsLabelScreenRedraws(t *testing.T) {
 func TestResolveNetworkLabelOrder(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		root := "resolve-" + server.NewId().String()[:8] + ".example."
+		root := "resolve-" + server.NewId().String()[28:] + ".example."
 		networkId := server.NewId()
-		legacyName := "legacy-" + server.NewId().String()[:8]
+		legacyName := "legacy-" + server.NewId().String()[28:]
 		Testing_CreateNetwork(ctx, networkId, legacyName, server.NewId())
 		label, err := EnsureNetworkLabel(ctx, networkId, root)
 		if err != nil {
@@ -200,7 +200,7 @@ func TestResolveNetworkLabelOrder(t *testing.T) {
 func TestTombstonedDnsAliasNetwork(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		root := "tombstoned-" + server.NewId().String()[:8] + ".example."
+		root := "tombstoned-" + server.NewId().String()[28:] + ".example."
 		networkId, goneNetworkId := server.NewId(), server.NewId()
 		server.Tx(ctx, func(tx server.PgTx) {
 			for _, row := range []struct {
@@ -240,7 +240,7 @@ func TestTombstonedDnsAliasNetwork(t *testing.T) {
 func TestDnsNameHeldAcrossStates(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		root := "held-" + server.NewId().String()[:8] + ".example."
+		root := "held-" + server.NewId().String()[28:] + ".example."
 		networkId := server.NewId()
 		server.Tx(ctx, func(tx server.PgTx) {
 			for index, state := range []string{DnsLabelStateLive, DnsLabelStateRetiring, DnsLabelStateTombstoned} {
@@ -278,7 +278,7 @@ func TestDeletingANetworkWithdrawsItsRecords(t *testing.T) {
 		root := testDnsRoot(t, ctx)
 		networkId := server.NewId()
 		userId := server.NewId()
-		Testing_CreateNetwork(ctx, networkId, "withdraw-"+server.NewId().String()[:8], userId)
+		Testing_CreateNetwork(ctx, networkId, "withdraw-"+server.NewId().String()[28:], userId)
 		label, err := EnsureNetworkLabel(ctx, networkId, root)
 		if err != nil {
 			t.Fatal(err)

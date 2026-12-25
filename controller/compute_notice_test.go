@@ -158,7 +158,7 @@ func TestComputeNoticeOwedOnceInTheChangesTransaction(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
 		networkId := server.NewId()
-		model.Testing_CreateNetwork(ctx, networkId, "compute-"+networkId.String()[:8], server.NewId())
+		model.Testing_CreateNetwork(ctx, networkId, "compute-"+networkId.String()[28:], server.NewId())
 		env, err := core.NewEnv(&sidecar.ServiceHost{}, &core.Grants{Db: true})
 		if err != nil {
 			tb.Fatal(err)

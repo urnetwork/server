@@ -25,7 +25,7 @@ func testSwitchPersonalNetwork(t testing.TB, ctx context.Context, label string) 
 	t.Helper()
 	networkId := server.NewId()
 	userId := server.NewId()
-	name := fmt.Sprintf("%s-%s", label, strings.ToLower(networkId.String()[:8]))
+	name := fmt.Sprintf("%s-%s", label, strings.ToLower(networkId.String()[28:]))
 	model.Testing_CreateNetwork(ctx, networkId, name, userId)
 	clientSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: userId, NetworkName: name})
 	return networkId, userId, clientSession

@@ -80,7 +80,7 @@ func newTestAbuseScanZone(t testing.TB, ctx context.Context) (networkId server.I
 	restore := model.Testing_SetDnsLabelRandom(mathrand.New(mathrand.NewSource(13)))
 	defer restore()
 	networkId = server.NewId()
-	model.Testing_CreateNetwork(ctx, networkId, "abuse-"+networkId.String()[:8], server.NewId())
+	model.Testing_CreateNetwork(ctx, networkId, "abuse-"+networkId.String()[28:], server.NewId())
 	label, err := model.EnsureNetworkLabel(ctx, networkId, testAbuseScanRoot)
 	if err != nil {
 		t.Fatal(err)

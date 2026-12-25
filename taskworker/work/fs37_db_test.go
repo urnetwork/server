@@ -52,7 +52,7 @@ func newFs37DbWorld(t testing.TB, ctx context.Context) *fs37DbWorld {
 	t.Helper()
 	networkId := server.NewId()
 	userId := server.NewId()
-	model.Testing_CreateNetwork(ctx, networkId, "fs37"+networkId.String()[:8], userId)
+	model.Testing_CreateNetwork(ctx, networkId, "fs37"+networkId.String()[28:], userId)
 	userSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: userId, NetworkName: "fs37"})
 	// the clock starts after the setup's real writes, so no row the schedule makes is from its future
 	clock := sidecartest.NewFakeClock(server.NowUtc().Add(time.Second))
