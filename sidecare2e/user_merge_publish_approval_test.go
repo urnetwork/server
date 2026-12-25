@@ -317,7 +317,7 @@ func (self *merge8Desk) publish(ctx context.Context, t testing.TB) (cafe, wiki *
 			// the publish the approval lets through is in the network's log, and the laptop, which hears nothing of it, asks
 			// Cleo to publish again: that sends the statements she signed once more, and uses no second approval
 			published := self.world.qualification.put(t, self.world.World, userLostConfigDelta())
-			if result, err := self.laptop.publishTls(ctx, row.settings); err == nil || !strings.Contains(err.Error(), "ask again: the statements are signed and pending") {
+			if result, err := self.laptop.publishTls(ctx, row.settings); !errors.Is(err, sidecar.ErrSidecarActPending) {
 				t.Fatalf("a publish that had no answer: %+v, %v", result, err)
 			}
 			published()
