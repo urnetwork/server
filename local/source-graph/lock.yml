@@ -17,7 +17,7 @@ siblings:
   # revision.
   - repository: urnetwork/connect
     path: connect
-    ref: bf756a6998bc52ea4e0d280ae380906b3c3bb598
+    ref: 87a1af4782b99c97aa36e15ddabac3fd22619f7c
   # URnetwork's quic-go, its own module: connect and the server import
   # github.com/urnetwork/quic-go from this sibling.
   - repository: urnetwork/quic-go
