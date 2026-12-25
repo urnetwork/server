@@ -45,9 +45,9 @@ func TestE2eUserTool3SdkCalendarLinks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Under chaos api keeps the first link's repo and its answer is lost: the laptop finds its own change in the log, and
-		// one link is one repo.
-		created := qualification.disturb(t, world, userLostConfigDelta())
+		// Under chaos evs keeps the first link and its answer is lost: the laptop asks again, the save stands and one link is
+		// one repo, which the statements at the close count.
+		kept := qualification.losesLink(t, world, owner)
 		caldav, err := store.Save(ctx, &sidecar.CalendarLinkSaveArgs{
 			Confirmed: true, Label: "personal", Form: sidecar.CalendarLinkFormCaldav,
 			Url: "https://cal.invalid/dav/private-collection/", Account: "https://cal.invalid/dav/private-principal/",
@@ -57,7 +57,7 @@ func TestE2eUserTool3SdkCalendarLinks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("save the fixture CalDAV link in EVS: %v", err)
 		}
-		created()
+		kept()
 		feed, err := store.Save(ctx, &sidecar.CalendarLinkSaveArgs{
 			Confirmed: true, Label: "holidays", Form: sidecar.CalendarLinkFormIcs,
 			Secret:   []byte("webcal://feeds.invalid/private-feed/calendar.ics?key=private-feed-key"),
@@ -69,8 +69,6 @@ func TestE2eUserTool3SdkCalendarLinks(t *testing.T) {
 		if err := reader.ConfigFollower().Client().CatchUp(ctx); err != nil {
 			t.Fatal(err)
 		}
-		// or the phone's first reading of a link is lost, which leaves no link out of what it shows
-		shown := qualification.disturb(t, world, userLostRead(1, caldav.RepoId))
 		for _, saved := range []*sidecar.CalendarLinkEntry{caldav, feed} {
 			awaitPassiveVaultT3(t, ctx, "the calendar link's signed versionless EVS record", func(ctx context.Context) (bool, error) {
 				info, err := reader.EvsClient().Repo(saved.RepoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: "link.json", Fresh: true}, io.Discard)
@@ -89,11 +87,12 @@ func TestE2eUserTool3SdkCalendarLinks(t *testing.T) {
 		}
 		want := fmt.Sprintf(`[{"repo_id":"%s","label":"holidays","form":"ics","host":"feeds.invalid","calendar":"Holidays","writable":false,"default":false,"egress":"auto","time_zone":"UTC"},`+
 			`{"repo_id":"%s","label":"personal","form":"caldav","host":"cal.invalid","calendar":"Personal","writable":true,"default":true,"egress":"auto","time_zone":"America/New_York"}]`, feed.RepoId, caldav.RepoId)
+		// or what evs reads the phone of one link is lost, and the list she asks for again has both
+		qualification.losesLinks(t, world, caldav.RepoId, phone.app.Calendar().Links)
 		got, err := phone.app.Calendar().Links()
 		if err != nil || got != want {
 			t.Fatalf("the phone did not show exactly the two signed links' display fields, only %s: %v", got, err)
 		}
-		shown()
 		userCalendarAssertNoPassword(t, []byte(got))
 		t.Log("the enrolled phone listed both independently signed settings links, detected the read-only feed and default, and returned only display fields")
 
