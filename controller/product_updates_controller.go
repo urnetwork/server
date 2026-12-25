@@ -175,14 +175,7 @@ func BrevoWebhook(
 
 	if webhookArgs.Event == "unsubscribe" || webhookArgs.Event == "unsubscribed" {
 		glog.Infof("[product_updates]unsubscribe %s\n", maskEmail(webhookArgs.Email))
-		now := server.NowUtc()
-		model.AccountProductUpdatesUnsubscribeForEmail(
-			clientSession.Ctx,
-			webhookArgs.Email,
-			now,
-		)
-		// an address on file for a network with no email login ends too
-		model.UnsubscribeProductUpdatesEmailForEmail(clientSession.Ctx, webhookArgs.Email, now)
+		unsubscribeProductUpdates(clientSession.Ctx, webhookArgs.Email, server.NowUtc())
 	}
 
 	// the campaigns' delivery events (attributed by message id)
