@@ -3,7 +3,6 @@ package model
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -113,10 +112,6 @@ type IssueOnboardingOfferArgs struct {
 	// the redemption handles; any may be empty
 	StripeCouponId string
 	PlayOfferTag   string
-	// AppleOfferCode is the fallback custom code; a one-time code from the pool
-	// is preferred when one is available. Empty for a reader the App Store
-	// does not bill: the code is the App Store's redemption handle only.
-	AppleOfferCode string
 	// AppleOfferCodePool draws a one-time code from
 	// network_onboarding_apple_offer_code. Only for a reader on an App Store
 	// build, who can redeem it: a code is one-time, and one drawn for anyone
@@ -216,13 +211,15 @@ func IssueOnboardingOfferInTx(tx server.PgTx, ctx context.Context, args *IssueOn
 	}
 	created := tag.RowsAffected() == 1
 	if created {
-		offer = setOnboardingOfferAppleCodeInTx(tx, ctx, offer, args.AppleOfferCodePool, args.AppleOfferCode)
+		if args.AppleOfferCodePool {
+			offer = setOnboardingOfferAppleCodeInTx(tx, ctx, offer)
+		}
 	}
 	return offer, created, nil
 }
 
 // OnboardingOfferHasAppleCode reports whether the offer carries an App Store
-// code: a one-time code or the custom code.
+// one-time code.
 func OnboardingOfferHasAppleCode(offer *OnboardingOffer) bool {
 	return offer != nil && offer.AppleOfferCode != nil && strings.TrimSpace(*offer.AppleOfferCode) != ""
 }
@@ -230,16 +227,15 @@ func OnboardingOfferHasAppleCode(offer *OnboardingOffer) bool {
 // AssignOnboardingOfferAppleCode gives the network's offer its App Store code
 // when a reader on an App Store build reads it (controller
 // ensureOnboardingOfferAppleCode): a one-time code from the pool that
-// outlives the offer, else fallbackCode, the custom code, when it is set. An
-// offer issued without a code (by email, or to a reader on another platform)
-// gets one this way the first time an App Store build reads it, so a code is
-// spent only on a reader who can redeem it. Only an active offer without a
+// outlives the offer. An offer issued without a code (by email, or to a reader
+// on another platform) gets one this way the first time an App Store build
+// reads it, so a code is spent only on a reader who can redeem it. Only an active offer without a
 // code takes one, and a code once set is never replaced: the reader may
 // already hold it. The offer row is locked for the draw, so concurrent reads
 // of one network draw one code. Returns the offer as it stands after the
 // call, nil when none was issued or the network does not exist, and whether
 // this call gave it its code.
-func AssignOnboardingOfferAppleCode(ctx context.Context, networkId server.Id, fallbackCode string) (offer *OnboardingOffer, stamped bool) {
+func AssignOnboardingOfferAppleCode(ctx context.Context, networkId server.Id) (offer *OnboardingOffer, stamped bool) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		offer, stamped = nil, false
 		// the network first, in the order an issue and a redemption binding
@@ -251,27 +247,18 @@ func AssignOnboardingOfferAppleCode(ctx context.Context, networkId server.Id, fa
 		if offer == nil || !offer.Eligible(server.NowUtc()) || OnboardingOfferHasAppleCode(offer) {
 			return
 		}
-		offer = setOnboardingOfferAppleCodeInTx(tx, ctx, offer, true, fallbackCode)
+		offer = setOnboardingOfferAppleCodeInTx(tx, ctx, offer)
 		stamped = OnboardingOfferHasAppleCode(offer)
 	}, server.TxReadCommitted)
 	return
 }
 
-// setOnboardingOfferAppleCodeInTx stamps a code on the offer row the caller
-// holds: a one-time code from the pool that outlives the offer when usePool,
-// else fallbackCode when it is set. Returns the offer with its code, as it
-// was when there is none to give.
-func setOnboardingOfferAppleCodeInTx(tx server.PgTx, ctx context.Context, offer *OnboardingOffer, usePool bool, fallbackCode string) *OnboardingOffer {
-	code := ""
-	if usePool {
-		if poolCode, ok := assignAppleOfferCodeInTx(tx, ctx, offer.NetworkId, offer.ExpiresAt); ok {
-			code = poolCode
-		}
-	}
-	if code == "" {
-		code = strings.TrimSpace(fallbackCode)
-	}
-	if code == "" {
+// setOnboardingOfferAppleCodeInTx stamps a one-time code from the pool that
+// outlives the offer on the offer row the caller holds. Returns the offer with
+// its code, as it was when there is none to give.
+func setOnboardingOfferAppleCodeInTx(tx server.PgTx, ctx context.Context, offer *OnboardingOffer) *OnboardingOffer {
+	code, ok := assignAppleOfferCodeInTx(tx, ctx, offer.NetworkId, offer.ExpiresAt)
+	if !ok {
 		return offer
 	}
 	server.RaisePgResult(tx.Exec(
@@ -518,40 +505,4 @@ func CountAvailableAppleOfferCodes(ctx context.Context, after time.Time) (count 
 		})
 	})
 	return
-}
-
-// ParseAppleOfferCodeCsv parses an App Store Connect one-time code export:
-// `code,expires` rows (a header row is skipped), expires as YYYY-MM-DD or RFC3339.
-func ParseAppleOfferCodeCsv(data string) ([]*AppleOfferCode, error) {
-	codes := []*AppleOfferCode{}
-	for lineIndex, line := range strings.Split(data, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		fields := strings.Split(line, ",")
-		if len(fields) < 2 {
-			return nil, fmt.Errorf("line %d: expected `code,expires`", lineIndex+1)
-		}
-		code := strings.TrimSpace(fields[0])
-		expires := strings.TrimSpace(fields[1])
-		if strings.EqualFold(code, "code") {
-			// header
-			continue
-		}
-		var expiresAt time.Time
-		parsed := false
-		for _, layout := range []string{"2006-01-02", time.RFC3339, "2006-01-02 15:04:05"} {
-			if t, err := time.Parse(layout, expires); err == nil {
-				expiresAt = t.UTC()
-				parsed = true
-				break
-			}
-		}
-		if !parsed {
-			return nil, fmt.Errorf("line %d: invalid expires %q", lineIndex+1, expires)
-		}
-		codes = append(codes, &AppleOfferCode{Code: code, ExpiresAt: expiresAt})
-	}
-	return codes, nil
 }

@@ -64,6 +64,14 @@ var removedNames = []removedName{
 	{name: "ActiveTrailsSoftLimit"},
 	{name: "EligibilityInterval"},
 	{name: "EligibilityBurst"},
+	// three ways to hand out the welcome offer that were never set up: a named
+	// Play promotion code, a list of App Store codes shipped as a file, and one
+	// App Store code for everybody
+	{name: "play_promotion_code"},
+	{name: "apple_offer_codes_path"},
+	{name: "apple_offer_code_batch_prefix"},
+	{name: "apple_custom_offer_code"},
+	{name: "ParseAppleOfferCodeCsv"},
 }
 
 // No Go source outside tests holds a removed name as a word of its own, in

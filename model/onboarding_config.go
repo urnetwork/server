@@ -64,8 +64,8 @@ const OnboardingCompanyLineDefault = "BringYour, Inc. · 2261 Market Street #524
 // Store). The credentials live in vault/main/apple_app_store_connect.yml.
 type OnboardingAppleOfferCodesConfig struct {
 	// OfferCodeId is the App Store Connect `subscriptionOfferCodes` resource id
-	// of the onboarding25 offer code. Empty = the top-up task is inert and the
-	// custom code stays the only App Store path.
+	// of the onboarding25 offer code. Empty = the top-up task is inert and an
+	// App Store reader's offer has no code.
 	OfferCodeId string `yaml:"offer_code_id"`
 	// OfferReferenceName is the offer code's reference name in App Store
 	// Connect. A redemption's transaction carries no appAccountToken; its
@@ -246,22 +246,6 @@ type OnboardingOfferConfig struct {
 	StripeCouponId string `yaml:"stripe_coupon_id"`
 	// Play offer tag on the discounted first cycle of the yearly base plan
 	PlayOfferTag string `yaml:"play_offer_tag"`
-	// PlayPromotionCode is a Play Console custom (vanity) promotion code that
-	// stands for the welcome offer. A purchase redeemed with it reports the
-	// code in lineItems[].signupPromotion.vanityCode.promotionCode and carries
-	// no obfuscated account id; it can be bound to a network that was issued
-	// the offer (controller/play_purchase_binding_controller.go). Empty = no
-	// code is recognized (one-time codes never are: subscriptionsv2 reports
-	// them without an identifier).
-	PlayPromotionCode string `yaml:"play_promotion_code"`
-	// config resource path of an App Store Connect one-time offer code batch csv
-	// (`code,expires` rows); loaded into the network_onboarding_apple_offer_code
-	// pool. Empty = no batch.
-	AppleOfferCodesPath string `yaml:"apple_offer_codes_path"`
-	// App Store custom offer code (redeemable many times) used when the one-time
-	// pool is empty or not configured
-	AppleCustomOfferCode      string `yaml:"apple_custom_offer_code"`
-	AppleOfferCodeBatchPrefix string `yaml:"apple_offer_code_batch_prefix"`
 	// Apple is the App Store Connect one-time code top-up (S2); credentials in
 	// vault/main/apple_app_store_connect.yml
 	Apple OnboardingAppleOfferCodesConfig `yaml:"apple"`

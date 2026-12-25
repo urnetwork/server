@@ -29,7 +29,7 @@ const (
 
 // appleRecordOnboardingInTx: the tier and the country's outcomes from the
 // transaction's storefront, and the offer when the purchase used an offer
-// code (the one-time or custom code the offer carries) or a promotional offer.
+// code (the one-time code the offer carries) or a promotional offer.
 func appleRecordOnboardingInTx(tx server.PgTx, ctx context.Context, transaction *validatedAppleTransaction) {
 	defer func() {
 		if r := recover(); r != nil {

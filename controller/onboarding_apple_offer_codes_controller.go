@@ -5,8 +5,8 @@ package controller
 // App Store one-time offer codes for the welcome offer (mmm/onboarding/PLAN.md
 // "THE OFFER", App Store). A daily task keeps the pool table topped up with
 // fresh one-time-use codes generated through the App Store Connect API.
-// Without credentials the task logs a warning and does nothing, and the custom
-// code (onboarding.yml offer.apple_custom_offer_code) stays the App Store path.
+// Without credentials the task logs a warning and does nothing, and an App
+// Store reader's offer has no code once the pool is empty.
 //
 // A code is drawn only for a reader on an App Store build (appStoreReader),
 // the only reader who can redeem it: when the App Store app issues the offer
@@ -45,7 +45,7 @@ var onboardingAppleOfferCodeDrawsTotal = prometheus.NewCounterVec(prometheus.Cou
 	Namespace: "urnetwork",
 	Subsystem: "onboarding",
 	Name:      "apple_offer_code_draws_total",
-	Help:      "Welcome offer App Store code outcomes, by trigger (in_app issue, email issue, read by an App Store build of an offer without a code, landing click by an App Store network of an offer without a code) and result: drawn (a one-time code from the pool), custom (the custom code), empty (no code to give), not_app_store (the reader is not on an App Store build, so nothing is drawn), deferred (issued by email; drawn when an App Store build reads it).",
+	Help:      "Welcome offer App Store code outcomes, by trigger (in_app issue, email issue, read by an App Store build of an offer without a code, landing click by an App Store network of an offer without a code) and result: drawn (a one-time code from the pool), empty (no code to give), not_app_store (the reader is not on an App Store build, so nothing is drawn), deferred (issued by email; drawn when an App Store build reads it).",
 }, []string{"trigger", "result"})
 
 func init() {
@@ -61,23 +61,18 @@ const (
 	appleOfferCodeTriggerLanding = "landing"
 
 	appleOfferCodeResultDrawn       = "drawn"
-	appleOfferCodeResultCustom      = "custom"
 	appleOfferCodeResultEmpty       = "empty"
 	appleOfferCodeResultNotAppStore = "not_app_store"
 	appleOfferCodeResultDeferred    = "deferred"
 )
 
 // appleOfferCodeResult is the result an offer's code shows: drawn for a
-// one-time code, custom for the custom code, empty for none.
-func appleOfferCodeResult(offer *model.OnboardingOffer, customCode string) string {
-	switch {
-	case !model.OnboardingOfferHasAppleCode(offer):
+// one-time code, empty for none.
+func appleOfferCodeResult(offer *model.OnboardingOffer) string {
+	if !model.OnboardingOfferHasAppleCode(offer) {
 		return appleOfferCodeResultEmpty
-	case strings.TrimSpace(customCode) != "" && strings.TrimSpace(*offer.AppleOfferCode) == strings.TrimSpace(customCode):
-		return appleOfferCodeResultCustom
-	default:
-		return appleOfferCodeResultDrawn
 	}
+	return appleOfferCodeResultDrawn
 }
 
 // appStoreReader reports whether the caller is on an App Store build, the
@@ -137,15 +132,13 @@ func ensureOnboardingOfferAppleCode(clientSession *session.ClientSession, offer 
 	if !appStoreReader(clientSession) {
 		return offer
 	}
-	ensureAppleOfferCodePoolLoaded(clientSession)
-	customCode := model.Onboarding().Offer.AppleCustomOfferCode
-	assigned, stamped := model.AssignOnboardingOfferAppleCode(clientSession.Ctx, offer.NetworkId, customCode)
+	assigned, stamped := model.AssignOnboardingOfferAppleCode(clientSession.Ctx, offer.NetworkId)
 	if assigned == nil {
 		return offer
 	}
 	switch {
 	case stamped:
-		onboardingAppleOfferCodeDrawsTotal.WithLabelValues(appleOfferCodeTriggerRead, appleOfferCodeResult(assigned, customCode)).Inc()
+		onboardingAppleOfferCodeDrawsTotal.WithLabelValues(appleOfferCodeTriggerRead, appleOfferCodeResult(assigned)).Inc()
 	case assigned.Eligible(now) && !model.OnboardingOfferHasAppleCode(assigned):
 		onboardingAppleOfferCodeDrawsTotal.WithLabelValues(appleOfferCodeTriggerRead, appleOfferCodeResultEmpty).Inc()
 	}
@@ -197,12 +190,10 @@ func welcomeOfferLandingOpenUrl(clientSession *session.ClientSession, networkId 
 		return ""
 	}
 	if !model.OnboardingOfferHasAppleCode(offer) {
-		ensureAppleOfferCodePoolLoaded(clientSession)
-		customCode := cfg.Offer.AppleCustomOfferCode
-		assigned, stamped := model.AssignOnboardingOfferAppleCode(ctx, networkId, customCode)
+		assigned, stamped := model.AssignOnboardingOfferAppleCode(ctx, networkId)
 		switch {
 		case stamped:
-			onboardingAppleOfferCodeDrawsTotal.WithLabelValues(appleOfferCodeTriggerLanding, appleOfferCodeResult(assigned, customCode)).Inc()
+			onboardingAppleOfferCodeDrawsTotal.WithLabelValues(appleOfferCodeTriggerLanding, appleOfferCodeResult(assigned)).Inc()
 		case assigned != nil && assigned.Eligible(now) && !model.OnboardingOfferHasAppleCode(assigned):
 			onboardingAppleOfferCodeDrawsTotal.WithLabelValues(appleOfferCodeTriggerLanding, appleOfferCodeResultEmpty).Inc()
 		}
@@ -498,7 +489,7 @@ func AppleOfferCodeTopUp(
 	if !decision.Generate {
 		result.Reason = decision.Reason
 		onboardingAppleOfferCodeBatchesTotal.WithLabelValues("skipped").Inc()
-		glog.Warningf("[onboarding]apple offer code top-up skipped: %s (the custom offer code stays the App Store path)\n", decision.Reason)
+		glog.Warningf("[onboarding]apple offer code top-up skipped: %s\n", decision.Reason)
 		return result, nil
 	}
 	codes, err := generateAppleOfferCodeBatch(ctx, creds, appleConfig.OfferCodeId, decision.BatchSize, decision.ExpiresAt)

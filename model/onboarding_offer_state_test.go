@@ -44,17 +44,3 @@ func TestOnboardingPathForNetwork(t *testing.T) {
 	connect.AssertEqual(t, "B", OnboardingPathForNetwork(&OnboardingOffer{IssuedBy: OnboardingOfferIssuedByEmail}))
 	connect.AssertEqual(t, "", OnboardingPathForNetwork(&OnboardingOffer{IssuedBy: "other"}))
 }
-
-func TestParseAppleOfferCodeCsv(t *testing.T) {
-	codes, err := ParseAppleOfferCodeCsv("code,expires\nABCD1234,2026-12-31\n\n# comment\nEFGH5678, 2027-01-15T00:00:00Z\n")
-	connect.AssertEqual(t, nil, err)
-	connect.AssertEqual(t, 2, len(codes))
-	connect.AssertEqual(t, "ABCD1234", codes[0].Code)
-	connect.AssertEqual(t, time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC), codes[0].ExpiresAt)
-	connect.AssertEqual(t, "EFGH5678", codes[1].Code)
-
-	_, err = ParseAppleOfferCodeCsv("ABCD1234,not-a-date\n")
-	connect.AssertEqual(t, true, err != nil)
-	_, err = ParseAppleOfferCodeCsv("ABCD1234\n")
-	connect.AssertEqual(t, true, err != nil)
-}

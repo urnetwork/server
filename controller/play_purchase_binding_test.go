@@ -461,20 +461,11 @@ func TestVerifyPlayUnlinkedPurchaseOutsideTheWelcomeOfferIsBound(t *testing.T) {
 			}
 			return clientSession, networkId
 		}},
-		{"an unconfigured promotion code", func(env *playBindingFakeEnv) (*session.ClientSession, server.Id) {
+		{"a promotion code, which replaces the offer", func(env *playBindingFakeEnv) (*session.ClientSession, server.Id) {
 			clientSession, networkId := env.addNetwork(true, 24*time.Hour)
 			sub := env.unlinkedPurchase("promo-token-1", time.Hour)
+			// the base plan, no offer tags
 			sub.LineItems[0].OfferDetails = &PlayOfferDetails{BasePlanId: "yearly"}
-			sub.LineItems[0].SignupPromotion = &PlaySignupPromotion{
-				VanityCode: &PlayVanityCode{PromotionCode: "WELCOME25"},
-			}
-			return clientSession, networkId
-		}},
-		{"a one-time promotion code", func(env *playBindingFakeEnv) (*session.ClientSession, server.Id) {
-			clientSession, networkId := env.addNetwork(true, 24*time.Hour)
-			sub := env.unlinkedPurchase("promo-token-1", time.Hour)
-			sub.LineItems[0].OfferDetails = &PlayOfferDetails{BasePlanId: "yearly"}
-			sub.LineItems[0].SignupPromotion = &PlaySignupPromotion{OneTimeCode: &struct{}{}}
 			return clientSession, networkId
 		}},
 	}
@@ -526,36 +517,6 @@ func TestVerifyPlayUnlinkedWelcomeOfferCreditsIssuedNetwork(t *testing.T) {
 	connect.AssertEqual(t, env.verify(t, clientSession, "promo-token-1"), VerifyPurchaseStatusAlreadyCredited)
 	connect.AssertEqual(t, len(env.state.ledger), 1)
 	connect.AssertEqual(t, env.refreshed, []server.Id{networkId})
-}
-
-// A custom (vanity) Play promotion code configured as the welcome offer is
-// recognized from signupPromotion and redeems the offer; a one-time code
-// carries no identifier, so it is not the welcome offer, and binds as a
-// signed-in report.
-func TestVerifyPlayUnlinkedPromotionCode(t *testing.T) {
-	env := installPlayBindingFakes(t)
-	env.match.promotionCode = "WELCOME25"
-	clientSession, networkId := env.addNetwork(true, 24*time.Hour)
-	sub := env.unlinkedPurchase("promo-token-1", time.Hour)
-	// a promo code replaces the offer: the base plan, no offer tags
-	sub.LineItems[0].OfferDetails = &PlayOfferDetails{BasePlanId: "yearly"}
-	sub.LineItems[0].SignupPromotion = &PlaySignupPromotion{
-		VanityCode: &PlayVanityCode{PromotionCode: "welcome25"},
-	}
-
-	connect.AssertEqual(t, env.verify(t, clientSession, "promo-token-1"), VerifyPurchaseStatusCredited)
-	connect.AssertEqual(t, env.state.bindings["promo-token-1"].offer, "promotion:WELCOME25")
-	connect.AssertEqual(t, env.creditedNetworks(), []server.Id{networkId})
-
-	otherSession, otherNetworkId := env.addNetwork(true, 24*time.Hour)
-	oneTime := env.unlinkedPurchase("promo-token-2", time.Hour)
-	oneTime.LineItems[0].OfferDetails = &PlayOfferDetails{BasePlanId: "yearly"}
-	oneTime.LineItems[0].SignupPromotion = &PlaySignupPromotion{OneTimeCode: &struct{}{}}
-	connect.AssertEqual(t, env.verify(t, otherSession, "promo-token-2"), VerifyPurchaseStatusCredited)
-	connect.AssertEqual(t, env.state.bindings["promo-token-2"].offer, model.PlayPurchaseBindingSignedInReport)
-	connect.AssertEqual(t, env.state.bindings["promo-token-2"].networkId, otherNetworkId)
-	connect.AssertEqual(t, env.state.offers[otherNetworkId].RedeemedAt == nil, true)
-	connect.AssertEqual(t, len(env.state.ledger), 2)
 }
 
 // Renewals of a bound purchase credit the bound network, through the verify

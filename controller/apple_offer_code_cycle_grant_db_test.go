@@ -31,15 +31,20 @@ func offerCodeCycleTestNetwork(t testing.TB, ctx context.Context, name string) (
 	t.Helper()
 	networkId := server.NewId()
 	model.Testing_CreateNetwork(ctx, networkId, name, server.NewId())
+	added, err := model.LoadAppleOfferCodePool(ctx, []*model.AppleOfferCode{
+		{Code: "SYNTHETIC-CYCLE-" + networkId.String(), ExpiresAt: server.NowUtc().Add(30 * 24 * time.Hour)},
+	})
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, added, 1)
 	offer, created, err := model.IssueOnboardingOffer(ctx, &model.IssueOnboardingOfferArgs{
-		NetworkId:      networkId,
-		IssuedBy:       model.OnboardingOfferIssuedByInApp,
-		Surface:        model.OnboardingOfferSurfaceEmailLink,
-		Tier:           "standard",
-		PercentOff:     25,
-		MonthsFree:     3,
-		Validity:       5 * 24 * time.Hour,
-		AppleOfferCode: "SYNTHETIC-CYCLE",
+		NetworkId:          networkId,
+		IssuedBy:           model.OnboardingOfferIssuedByInApp,
+		Surface:            model.OnboardingOfferSurfaceEmailLink,
+		Tier:               "standard",
+		PercentOff:         25,
+		MonthsFree:         3,
+		Validity:           5 * 24 * time.Hour,
+		AppleOfferCodePool: true,
 	})
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, created, true)

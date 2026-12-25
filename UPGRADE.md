@@ -463,9 +463,8 @@ A USDC transfer without the reference/memo reaches S3's `no_intent` record
           - it is unbound, the session network holds an unredeemed welcome
             offer issued with a Play offer tag, a line item's
             `offerDetails.offerTags` carries `play_offer_tag` (or the issued
-            tag) or its `signupPromotion.vanityCode.promotionCode` is
-            `onboarding.offer.play_promotion_code` (new, default empty = off),
-            and Google's `startTime` is in `[issued_at - 5 min, expires_at)`.
+            tag), and Google's `startTime` is in
+            `[issued_at - 5 min, expires_at)`.
             The binding (`play_purchase_binding`, keyed by token with the
             chain root), the offer redemption (store `play`) and the credit
             through the purchase-token gate (`playCreditSubscriptionInTx`)
@@ -489,9 +488,8 @@ A USDC transfer without the reference/memo reaches S3's `no_intent` record
           which of `offerDetails.offerId`/`offerTags` and
           `signupPromotion` are set, and that a promo code (a 3-90 day free
           trial on the backwards-compatible base plan, per the Play Console
-          docs) never carries the `onboarding25` tag. If the welcome offer
-          should be reachable by promo code, configure a custom code as
-          `play_promotion_code`.
+          docs) never carries the `onboarding25` tag. A promo code is not a
+          way to the welcome offer; its purchase binds as a signed-in report.
 - **A2 — Optimistic "You're premium"**: `purchaseSuccess` set at finish time
   (`:144-145`); the 120 s poll's `purchaseConfirmationTimedOut`
   (`SubscriptionBalanceViewModel.swift:304-310`) has **zero consumers** —

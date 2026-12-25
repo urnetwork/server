@@ -71,25 +71,22 @@ func TestAppStoreReaderIsOnlyAnAppStoreBuild(t *testing.T) {
 	}
 }
 
-// The draw outcome an offer shows: a one-time code, the custom code, or none.
+// The draw outcome an offer shows: a one-time code or none.
 func TestAppleOfferCodeResultNamesTheCode(t *testing.T) {
 	code := func(value string) *model.OnboardingOffer {
 		return &model.OnboardingOffer{AppleOfferCode: &value}
 	}
 	cases := []struct {
-		offer      *model.OnboardingOffer
-		customCode string
-		want       string
+		offer *model.OnboardingOffer
+		want  string
 	}{
 		{offer: nil, want: appleOfferCodeResultEmpty},
-		{offer: &model.OnboardingOffer{}, customCode: "SYNTHETIC-CUSTOM", want: appleOfferCodeResultEmpty},
+		{offer: &model.OnboardingOffer{}, want: appleOfferCodeResultEmpty},
 		{offer: code("  "), want: appleOfferCodeResultEmpty},
 		{offer: code("SYNTHETIC-ONE-TIME"), want: appleOfferCodeResultDrawn},
-		{offer: code("SYNTHETIC-ONE-TIME"), customCode: "SYNTHETIC-CUSTOM", want: appleOfferCodeResultDrawn},
-		{offer: code("SYNTHETIC-CUSTOM"), customCode: "SYNTHETIC-CUSTOM", want: appleOfferCodeResultCustom},
 	}
 	for i, c := range cases {
-		if got := appleOfferCodeResult(c.offer, c.customCode); got != c.want {
+		if got := appleOfferCodeResult(c.offer); got != c.want {
 			t.Errorf("case %d: %q, want %q", i, got, c.want)
 		}
 	}

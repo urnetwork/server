@@ -23556,8 +23556,7 @@ query against the migrated schema.
 Probe: `apple-offer-codes`
 
 An App Store reader redeems the welcome offer only with a one-time App Store
-offer code from the pool `network_onboarding_apple_offer_code` (or the custom
-code `onboarding.yml` `offer.apple_custom_offer_code`, when one is set). A
+offer code from the pool `network_onboarding_apple_offer_code`. A
 reader whose offer finds no code sees no discount in the App Store app. Every
 offer used to draw a code whatever its reader, and step E4b drew one at the
 send: on 2026-11-12, 451 of the 509 codes drawn went to Android and web
