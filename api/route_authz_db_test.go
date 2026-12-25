@@ -349,6 +349,7 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"GET /network/auth-keys":                        {path: "/network/auth-keys"},
 		"POST /network/auth-keys":                       {path: "/network/auth-keys", body: map[string]any{"duration_seconds": 300, "max_uses": 1}},
 		"POST /network/auth-key-revoke":                 {path: "/network/auth-key-revoke", body: map[string]any{"auth_key_id": server.NewId()}},
+		"POST /network/auth-key-name":                   {path: "/network/auth-key-name", body: map[string]any{"auth_key_id": server.NewId(), "sealed_name": []byte("sealed")}},
 		"POST /oauth/authorize":                         {path: "/oauth/authorize", body: oauthRequest},
 		"POST /oauth/consent":                           {path: "/oauth/consent", body: oauthRequest},
 		"GET /oauth/charge-grants":                      {path: "/oauth/charge-grants"},

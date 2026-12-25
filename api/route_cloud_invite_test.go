@@ -15,7 +15,7 @@ func TestCloudInviteRouteRequiresItsClientProof(t *testing.T) {
 			!strictExpRoutes[key] || forwardOnlyRoutes[key] {
 			t.Fatal("cloud invites must be restricted to the caller's proved client")
 		}
-		for _, admin := range []string{"GET /network/auth-keys", "POST /network/auth-keys", "POST /network/auth-key-revoke"} {
+		for _, admin := range []string{"GET /network/auth-keys", "POST /network/auth-keys", "POST /network/auth-key-revoke", "POST /network/auth-key-name"} {
 			if routeAccessByRoute[admin] != routeAccessNetwork || strictExpRoutes[admin] {
 				t.Fatal("the general keys route was opened to client credentials")
 			}

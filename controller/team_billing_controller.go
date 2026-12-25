@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -40,6 +41,9 @@ type NetworkTeamBillingResult struct {
 	PaymentDue bool `json:"payment_due,omitempty"`
 	// what can be bought now; absent while the plan isn't for sale
 	Offer *NetworkTeamOffer `json:"offer,omitempty"`
+	// why there is no offer, where it is for this network alone: own_storage, its own devices hold its log
+	// (model.NetworkPlanSaleCheck). A store's purchase starts from the offer too, so none is taken
+	NotForSale string `json:"not_for_sale,omitempty"`
 	// each Pro that runs, and what becomes of it when the Team is bought
 	Pro []*NetworkTeamPro `json:"pro,omitempty"`
 }
@@ -208,6 +212,11 @@ func readNetworkTeamBilling(clientSession *session.ClientSession) (*NetworkTeamB
 	}, server.TxReadCommitted)
 	if !result.hasFirstSeats() {
 		result.Pro = networkTeamProOf(ctx, networkId, now)
+		if err := model.NetworkPlanSaleCheck(ctx, networkId, model.NetworkPlanSaleTeam); errors.Is(err, model.ErrNetworkPlanSaleOwnStorage) {
+			result.Offer, result.NotForSale = nil, model.NetworkPlanSaleRefusalOwnStorage
+		} else if err != nil {
+			return nil, err
+		}
 	}
 	return result, nil
 }

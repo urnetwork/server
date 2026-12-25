@@ -220,7 +220,7 @@ func TestIdpJoinWaitsForASeat(t *testing.T) {
 		// soon as that comes
 		secondMemberId := GetNetworkMemberOfUser(ctx, networkId, second).MemberId
 		server.Tx(ctx, func(tx server.PgTx) {
-			server.Raise(mirrorConfigMemberRolesInTx(ctx, tx, networkId, map[server.Id]bridge.MemberRole{secondMemberId: bridge.MemberRole_MEMBER_ROLE_MEMBER}))
+			server.Raise(mirrorConfigMemberAccessesInTx(ctx, tx, networkId, map[server.Id]configMemberAccess{secondMemberId: {role: bridge.MemberRole_MEMBER_ROLE_MEMBER, roleSet: true}}))
 		})
 		connect.AssertEqual(t, *GetTeamSeats(ctx, networkId, now), TeamSeats{Paid: 1, Used: 1, Waiting: 2})
 		connect.AssertEqual(t, GetNetworkMemberOfUser(ctx, networkId, second).Pending, true)

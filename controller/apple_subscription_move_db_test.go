@@ -58,7 +58,7 @@ func TestAppleRestoreMovesDeletedAccountSubscriptionDb(t *testing.T) {
 
 		removal := model.RemoveNetworkWithStoreSnapshot(ctx, deletedNetworkId, nil, &model.RemoveNetworkStoreSnapshot{
 			AppleTransactionIds: []string{firstTransactionId},
-		}).Outcome
+		})
 		connect.AssertEqual(t, removal.Outcome, model.RemoveNetworkRemoved)
 		connect.AssertEqual(t, model.IsNetworkDeleted(ctx, deletedNetworkId), true)
 

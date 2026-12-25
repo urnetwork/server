@@ -2,10 +2,11 @@ package api
 
 // §7.5's roles at the routes (R-TEAM-2, D-TEAM-3, I-6; TEAM-M6-03): every
 // route route_authz.go classifies Network or AppAdmin names the permission it
-// asks of a team member's role (model.RolePermission). A team member's
+// asks of a team member's role, and of the rights the team's own roles give
+// them (model.RolePermission, model.NetworkMemberAccess). A team member's
 // credential, a network or client token naming a member, an API key whose
 // creator is a member, or an admin token of a member, reaches such a route only
-// where its role, cut by its scopes, holds the permission; otherwise 403
+// where its role or rights, cut by its scopes, hold the permission; otherwise 403
 // RolePermissionRefused, before the handler runs (router.RequireRolePermission).
 //
 // A route the table does not map asks RolePermissionOwner: owner-only, failing
@@ -26,8 +27,8 @@ package api
 // The gate decides on the credential's claims as sent, before the handler
 // authenticates it: a refusal answers 403 at once, and a credential the gate
 // passes is still authenticated by the handler, so a forged claim gains
-// nothing. Only a member credential's role is read from Postgres, mirrored from
-// the config repo (model.MemberRole). A token naming no member passes as a
+// nothing. Only a member credential's role and rights are read from Postgres,
+// mirrored from the config repo (model.MemberRole). A token naming no member passes as a
 // personal network's, reading no store; where the handler's state check adopts
 // it as a converted network's first Owner's membership, its member_id the
 // token's user (owner decision 854), the request's authentication asks the gate
@@ -119,10 +120,12 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	// the networks the person may switch to, for the switcher (AN-12)
 	"GET /account/networks": model.RolePermissionSelf,
 
-	// members, roles and invitations
-	"GET /network/members":        model.RolePermissionMembers,
-	"POST /network/member-invite": model.RolePermissionMembers,
-	"POST /network/member-remove": model.RolePermissionMembers,
+	// members and invitations: whom a caller may remove, and as which role they
+	// may invite, the handler and the model ask further of one who holds people
+	// alone (network_member_remove_controller.go, network_invite_model.go)
+	"GET /network/members":        model.RolePermissionPeople,
+	"POST /network/member-invite": model.RolePermissionPeople,
+	"POST /network/member-remove": model.RolePermissionPeople,
 	"GET /network/scim-changes":   model.RolePermissionMembers,
 	// how people come into the team: its IdP, SCIM, domains and seats (AN-12)
 	"GET /network/team-settings": model.RolePermissionMembers,
@@ -183,6 +186,8 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/auth-keys":       model.RolePermissionOwnDevices,
 	"GET /network/auth-keys":        model.RolePermissionOwnDevices,
 	"POST /network/auth-key-revoke": model.RolePermissionOwnDevices,
+	// a key's sealed name, by whoever may revoke the key
+	"POST /network/auth-key-name": model.RolePermissionOwnDevices,
 	// Every role can check whether its network permits enrolling its own device.
 	"GET /sidecar/availability": model.RolePermissionOwnDevices,
 
@@ -397,7 +402,7 @@ func roleCredentialOf(r *http.Request) (*roleCredential, bool) {
 }
 
 // Whether the role gate refuses the request on routeKey: a member credential
-// whose role, cut by its scopes, lacks the route's permission, or a scoped
+// whose role and rights, cut by its scopes, lack the route's permission, or a scoped
 // credential of a personal network whose scopes lack it. A member whose role
 // cannot be read is refused.
 func refuseRolePermission(r *http.Request, routeKey string) bool {
@@ -411,8 +416,8 @@ func refuseRolePermission(r *http.Request, routeKey string) bool {
 		// a personal network's owner, within its credential's scopes
 		refused = !model.ScopesPermit(credential.scopes, permission)
 	} else {
-		role, ok := model.MemberRole(r.Context(), credential.networkId, *credential.memberId)
-		refused = !ok || !model.RoleAndScopesPermit(role, credential.scopes, permission)
+		access, ok := model.MemberRole(r.Context(), credential.networkId, *credential.memberId)
+		refused = !ok || !model.AccessAndScopesPermit(access, credential.scopes, permission)
 		// The same two routes also sign a visitor in to a first-party members site.
 		// Only that distinct OIDC request may proceed to the destination's membership check.
 		if refused && ok && credential.signedInPerson &&
@@ -425,7 +430,7 @@ func refuseRolePermission(r *http.Request, routeKey string) bool {
 		// the admin token it leads to creates only that key, which the auth key
 		// model holds to the member's own devices (oauth/urcli_own_key.go).
 		if refused && ok && credential.signedInPerson &&
-			model.RoleAndScopesPermit(role, credential.scopes, model.RolePermissionOwnDevices) {
+			model.AccessAndScopesPermit(access, credential.scopes, model.RolePermissionOwnDevices) {
 			switch routeKey {
 			case "POST /oauth/consent", "POST /oauth/authorize":
 				if oauth.IsUrcliOwnKeyRequest(r) {

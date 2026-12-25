@@ -299,3 +299,61 @@ func TestComputeBlockServesCommunityCallers(t *testing.T) {
 		requireAnswer("the hosted network with no projection", hosted, http.StatusServiceUnavailable, "unavailable", "")
 	})
 }
+
+// A compute plan's network whose own devices still hold its log is local at the broker, and its calls count to its
+// owner. A device enrolled on the plan alone makes it none, and once api holds the log it is hosted.
+func TestComputeHostPlanBoughtWhileTheDevicesHoldTheLog(t *testing.T) {
+	if !server.SidecarMgC1Linked() || !server.SidecarMg1Linked() {
+		t.Skip("this binary links no compute plan or no identities")
+	}
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		ctx := tb.Context()
+		tb.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
+		for _, before := range []bool{true, false} {
+			networkId, ownerId := server.NewId(), server.NewId()
+			model.Testing_CreateNetwork(ctx, networkId, "plan-at-home-"+networkId.String(), ownerId)
+			enrollTime := server.NowUtc()
+			if before {
+				enrollTime = enrollTime.Add(-3 * time.Hour)
+			}
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
+					VALUES ($1, $2, $3, $4, 'active', $5)
+				`, server.NewId(), networkId, []byte("broker-at-home-identity-key-0000"), model.SidecarIdentityAlgDouble, enrollTime))
+			})
+			communityTestPro(ctx, networkId)
+			communityTestComputePlan(ctx, networkId, sidecarmodel.ComputeTierStateActive)
+			wantOwner, wantHosted := computeservice.ComputeAuthUnknown, computeservice.ComputeAuthAllowed
+			if before {
+				wantOwner, wantHosted = computeservice.ComputeAuthAllowed, computeservice.ComputeAuthUnknown
+			}
+			owner := sidecar.Id(ownerId)
+			if local, err := hostLocalStore(ctx, sidecar.Id(networkId)); local != before || err != nil {
+				tb.Errorf("enrolled before the plan %t: local %t, %v", before, local, err)
+			}
+			if answer := hostCheckComputeTier(ctx, sidecar.Id(networkId), &owner); answer != wantOwner {
+				tb.Errorf("enrolled before the plan %t: its owner's calls %v", before, answer)
+			}
+			if answer := hostCheckComputeTier(ctx, sidecar.Id(networkId), nil); answer != wantHosted {
+				tb.Errorf("enrolled before the plan %t: a hosted policy %v", before, answer)
+			}
+			if !before {
+				continue
+			}
+			stranger := sidecar.NewId()
+			if answer := hostCheckComputeTier(ctx, sidecar.Id(networkId), &stranger); answer != computeservice.ComputeAuthDenied {
+				tb.Errorf("another person as its owner: %v", answer)
+			}
+			if _, err := model.AdvanceNetworkAclHead(ctx, networkId, 3, make([]byte, 32), false); err != nil {
+				tb.Fatal(err)
+			}
+			if local, err := hostLocalStore(ctx, sidecar.Id(networkId)); local || err != nil {
+				tb.Errorf("with its log here: local %t, %v", local, err)
+			}
+			if answer := hostCheckComputeTier(ctx, sidecar.Id(networkId), nil); answer != computeservice.ComputeAuthAllowed {
+				tb.Errorf("with its log here: a hosted policy %v", answer)
+			}
+		}
+	})
+}

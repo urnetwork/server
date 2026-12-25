@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -196,6 +197,8 @@ const (
 	TeamCheckoutErrorCodeSeatsTooFew = "seats_too_few"
 	// more seats than one team can buy itself
 	TeamCheckoutErrorCodeSeatsTooMany = "seats_too_many"
+	// the network's own devices hold its log, which a team needs here (model.NetworkPlanSaleCheck)
+	TeamCheckoutErrorCodeOwnStorage = model.NetworkPlanSaleRefusalOwnStorage
 )
 
 type TeamCheckoutError struct {
@@ -447,6 +450,13 @@ func startTeamCheckout(args *TeamCheckoutArgs, clientSession *session.ClientSess
 
 	if model.GetNetworkTeam(clientSession.Ctx, networkId) == nil {
 		return teamCheckoutRefusal(TeamCheckoutErrorCodeNotTeam, "Create a team before buying a team plan.")
+	}
+	if err := model.NetworkPlanSaleCheck(clientSession.Ctx, networkId, model.NetworkPlanSaleTeam); errors.Is(err, model.ErrNetworkPlanSaleOwnStorage) {
+		glog.Infof("[stripe][team]checkout for network %s refused: its own devices hold its log\n", networkId)
+		return teamCheckoutRefusal(TeamCheckoutErrorCodeOwnStorage, err.Error())
+	} else if err != nil {
+		glog.Errorf("[stripe][team]checkout for network %s: %s\n", networkId, err)
+		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
 	}
 
 	// the first invoice writes a team_credit line, which every draw site must already order last

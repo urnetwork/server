@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -49,7 +50,7 @@ func requireAccountMemberships(t testing.TB, clientSession *session.ClientSessio
 	}
 	for _, membership := range result.Networks {
 		expected, ok := wantById[membership.NetworkId]
-		if !ok || membership != expected {
+		if !ok || !reflect.DeepEqual(membership, expected) {
 			t.Fatalf("unexpected membership %+v", membership)
 		}
 		delete(wantById, membership.NetworkId)
@@ -66,7 +67,7 @@ func TestGetAccountNetworksListsOnlyThePersonsLiveMemberships(t *testing.T) {
 		personalId, userId, _, personal := testTeamPersonalNetwork(t, ctx, "account-networks")
 		t.Cleanup(personal.Cancel)
 		testingAddTierBalance(t, ctx, personalId, true, now.Add(-time.Hour), now.Add(time.Hour))
-		want := []AccountNetworkMembership{{NetworkId: personalId, NetworkName: personal.ByJwt.NetworkName, Role: NetworkMemberRoleOwner, Tier: NetworkTierPro}}
+		want := []AccountNetworkMembership{{NetworkId: personalId, NetworkName: personal.ByJwt.NetworkName, Role: NetworkMemberRoleOwner, Rights: []string{}, Tier: NetworkTierPro}}
 
 		var memberNetworkId server.Id
 		var freeNetworkId server.Id
@@ -87,7 +88,7 @@ func TestGetAccountNetworksListsOnlyThePersonsLiveMemberships(t *testing.T) {
 			case NetworkMemberRoleMember:
 				memberNetworkId = networkId
 			}
-			want = append(want, AccountNetworkMembership{NetworkId: networkId, NetworkName: "team-" + networkId.String(), Role: role, Tier: tier})
+			want = append(want, AccountNetworkMembership{NetworkId: networkId, NetworkName: "team-" + networkId.String(), Role: role, Rights: []string{}, Tier: tier})
 		}
 		otherId, otherUserId := server.NewId(), server.NewId()
 		Testing_CreateNetwork(ctx, otherId, "other-"+otherId.String(), otherUserId)
@@ -136,7 +137,7 @@ func TestGetAccountNetworksKeepsConvertedNetworkWithItsFirstOwner(t *testing.T) 
 			t.Fatalf("mint the sign-in before conversion: %v", err)
 		}
 		original := testAccountMembershipSession(t, ctx, signed)
-		want := []AccountNetworkMembership{{NetworkId: networkId, NetworkName: personal.ByJwt.NetworkName, Role: NetworkMemberRoleOwner, Tier: NetworkTierFree}}
+		want := []AccountNetworkMembership{{NetworkId: networkId, NetworkName: personal.ByJwt.NetworkName, Role: NetworkMemberRoleOwner, Rights: []string{}, Tier: NetworkTierFree}}
 		requireAccountMemberships(t, original, want)
 
 		converted, err := CreateNetworkTeam(&CreateNetworkTeamArgs{}, original)

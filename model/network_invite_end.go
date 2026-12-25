@@ -6,7 +6,8 @@ package model
 //	          that member made, the one they accepted, and the open ones to an
 //	          address of theirs, whoever made those: the one they joined with and
 //	          every one they can sign in with
-//	role      a member whose new role invites nobody loses the invites they made
+//	role      a member whose role or rights changed loses the invites they made
+//	          and may no longer make (NetworkMemberAccess.InvitesAs)
 //	accept    accepting one ends the team's other open invites to an address of
 //	          the same person
 //
@@ -87,9 +88,22 @@ func endRemovedMembersNetworkInvitesSql() string {
 	`
 }
 
-// Ends the invites a member made whose role invites nobody any more.
-func endInviterNetworkInvitesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id) error {
-	_, err := tx.Exec(ctx, `DELETE FROM network_invite WHERE network_id = $1 AND inviter_member_id = $2`, networkId, memberId)
+// Ends the invites a member made to a role that their access invites nobody as
+// any more.
+func endInviterNetworkInvitesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id, access NetworkMemberAccess) error {
+	roles := []string{}
+	for role := range networkMemberRoleBridgeRoles {
+		if access.InvitesAs(role) {
+			roles = append(roles, string(role))
+		}
+	}
+	_, err := tx.Exec(
+		ctx,
+		`DELETE FROM network_invite WHERE network_id = $1 AND inviter_member_id = $2 AND NOT (role = ANY($3))`,
+		networkId,
+		memberId,
+		roles,
+	)
 	return err
 }
 
@@ -105,10 +119,11 @@ func endJoinedUserNetworkInvitesInTx(ctx context.Context, tx server.PgTx, networ
 	`, networkId, userId, email))
 }
 
-// What accept knows of an invite before its transaction: who made it, and
-// whether the log let them invite people then.
+// What accept knows of an invite before its transaction: who made it, the role
+// it names, and whether the log let them invite a person as that then.
 type offeredNetworkInvite struct {
 	networkId server.Id
+	role      NetworkMemberRole
 	// nil for an invite that names no maker, which nobody can accept
 	inviterMemberId *server.Id
 	logPermits      bool
@@ -124,7 +139,7 @@ func (self *networkInvites) offered(ctx context.Context, inviteId server.Id, sec
 		result, err := conn.Query(
 			ctx,
 			`
-				SELECT network_id, inviter_member_id, token_sha256
+				SELECT network_id, inviter_member_id, role, token_sha256
 				FROM network_invite
 				WHERE invite_id = $1 AND accept_user_id IS NULL AND $2 < expire_time
 			`,
@@ -135,7 +150,7 @@ func (self *networkInvites) offered(ctx context.Context, inviteId server.Id, sec
 			if result.Next() {
 				read := &offeredNetworkInvite{}
 				var tokenSha256 []byte
-				server.Raise(result.Scan(&read.networkId, &read.inviterMemberId, &tokenSha256))
+				server.Raise(result.Scan(&read.networkId, &read.inviterMemberId, &read.role, &tokenSha256))
 				if subtle.ConstantTimeCompare(tokenSha256, secretSha256) == 1 {
 					offered = read
 				}
@@ -150,13 +165,14 @@ func (self *networkInvites) offered(ctx context.Context, inviteId server.Id, sec
 		glog.Infof("[invite]%s: the log's tip did not read for an invite's maker: %s\n", offered.networkId, err)
 		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, "The authorization log is unavailable.")
 	}
-	offered.logPermits = networkInviterOfLog(state, *offered.inviterMemberId)
+	offered.logPermits = networkInviterOfLog(state, *offered.inviterMemberId, offered.role)
 	return offered, nil
 }
 
-// Whether the network's verified log lets the member invite people. A network
-// whose log has not begun has signed no role: its membership alone says.
-func networkInviterOfLog(state *sidecar.ConfigState, memberId server.Id) bool {
+// Whether the network's verified log lets the member invite a person as
+// invitedRole. A network whose log has not begun has signed no role: its
+// membership alone says.
+func networkInviterOfLog(state *sidecar.ConfigState, memberId server.Id, invitedRole NetworkMemberRole) bool {
 	if state == nil {
 		return true
 	}
@@ -165,7 +181,8 @@ func networkInviterOfLog(state *sidecar.ConfigState, memberId server.Id) bool {
 		return false
 	}
 	role, ok := NetworkMemberRoleOfBridge(member.GetRole())
-	return ok && role.Permits(RolePermissionMembers)
+	access := NetworkMemberAccess{Role: role, Rights: state.GivenRights(sidecar.Id(memberId))}
+	return ok && access.InvitesAs(invitedRole)
 }
 
 // Why the invite cannot be accepted for its maker's sake, "" where it can. The
@@ -175,9 +192,9 @@ func (self *offeredNetworkInvite) refusalInTx(ctx context.Context, tx server.PgT
 	if self == nil || self.inviterMemberId == nil || !self.logPermits {
 		return networkInviteInvalidMessage
 	}
-	permitted, signInDue := networkInviterStandingInTx(ctx, tx, self.networkId, *self.inviterMemberId, nil, now)
+	access, signInDue := networkInviterStandingInTx(ctx, tx, self.networkId, *self.inviterMemberId, nil, now)
 	switch {
-	case !permitted:
+	case !access.InvitesAs(self.role):
 		return networkInviteInvalidMessage
 	case signInDue:
 		return networkInviteInviterSignInMessage
@@ -185,23 +202,22 @@ func (self *offeredNetworkInvite) refusalInTx(ctx context.Context, tx server.PgT
 	return ""
 }
 
-// Whether the member, userId's where it is given, holds a role that may invite
-// people, and whether they have to sign in through the team's IdP again before
-// they do. The membership is held to the end of tx, so a removal or a change of
-// its role waits for what tx does or comes first.
-func networkInviterStandingInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id, userId *server.Id, now time.Time) (permitted bool, signInDue bool) {
+// What the member, userId's where it is given, may do, nothing for no such
+// membership, and whether they have to sign in through the team's IdP again
+// before they invite anybody. The membership is held to the end of tx, so a
+// removal or a change of its role or rights waits for what tx does or comes
+// first.
+func networkInviterStandingInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id, userId *server.Id, now time.Time) (access NetworkMemberAccess, signInDue bool) {
 	result, err := tx.Query(ctx, `
-		SELECT role, reauth_deadline
+		SELECT role, rights, reauth_deadline
 		FROM network_member
 		WHERE network_id = $1 AND member_id = $2 AND ($3::uuid IS NULL OR user_id = $3::uuid) AND NOT pending
 		FOR SHARE
 	`, networkId, memberId, userId)
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
-			var role string
 			var reauthDeadline *time.Time
-			server.Raise(result.Scan(&role, &reauthDeadline))
-			permitted = NetworkMemberRole(role).Permits(RolePermissionMembers)
+			server.Raise(result.Scan(&access.Role, &access.Rights, &reauthDeadline))
 			signInDue = reauthDeadline != nil && !now.Before(*reauthDeadline)
 		}
 	})

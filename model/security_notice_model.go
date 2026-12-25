@@ -742,7 +742,7 @@ func GetTeamBillingRecipientsInTx(ctx context.Context, tx server.PgTx, networkId
 	}
 	billingRoles := []NetworkMemberRole{}
 	for role := range networkMemberRolePermissions {
-		if role.Permits(RolePermissionBilling) {
+		if role.BuiltInPermits(RolePermissionBilling) {
 			billingRoles = append(billingRoles, role)
 		}
 	}

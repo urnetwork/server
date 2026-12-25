@@ -69,7 +69,7 @@ func DefaultOauthApplicationSettings() *OauthApplicationSettings {
 }
 
 // Whether the user may have an application act for the network now, read in the caller's transaction: in a team, a
-// member whose role may approve one (POST /oauth/authorize's permission, api/route_permission.go), and elsewhere the
+// member whose role or rights may approve one (POST /oauth/authorize's permission, api/route_permission.go), and elsewhere the
 // network's own person. False for a network that is gone.
 func OauthApproverStandsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id) (stands bool) {
 	if server.SidecarMg6Linked() {
@@ -81,7 +81,7 @@ func OauthApproverStandsInTx(ctx context.Context, tx server.PgTx, networkId serv
 		).Scan(&team))
 		if team {
 			member := GetNetworkMemberOfUserInTx(ctx, tx, networkId, userId)
-			return member != nil && !member.Pending && member.Role.Permits(RolePermissionKeys)
+			return member != nil && !member.Pending && member.Access().Permits(RolePermissionKeys)
 		}
 	}
 	server.Raise(tx.QueryRow(

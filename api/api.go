@@ -522,6 +522,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/network/auth-keys", handlers.GetNetworkAuthKeys),
 		router.NewRoute("POST", "/network/auth-keys", handlers.CreateNetworkAuthKey),
 		router.NewRoute("POST", "/network/auth-key-revoke", handlers.RevokeNetworkAuthKey),
+		router.NewRoute("POST", "/network/auth-key-name", handlers.NameNetworkAuthKey),
 		// §7.8's network OAuth clients, a team's CI credentials (TEAM-M6-08)
 		router.NewRoute("GET", "/network/oauth-clients", handlers.GetNetworkOauthClients),
 		router.NewRoute("POST", "/network/oauth-clients", handlers.CreateNetworkOauthClient),

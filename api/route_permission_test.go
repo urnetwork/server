@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/urnetwork/sidecar"
+
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
 )
@@ -74,6 +76,52 @@ func TestProxyEmbedPreferenceAndPaymentPermissions(t *testing.T) {
 	}
 }
 
+// What each right of a team's own role opens to a Member, beside what every Member has: whoever holds people lists,
+// invites and removes, and reaches neither SCIM's queue nor the team's settings; policy, devices, keys and billing each
+// open their own routes; and no right opens a route that asks for an Owner, for the members' roles or for the network's
+// own settings.
+func TestWhichRoutesEachRightOpens(t *testing.T) {
+	rights := map[string]sidecar.MemberRights{
+		"read": sidecar.MemberRightRead, "policy": sidecar.MemberRightPolicy, "devices": sidecar.MemberRightDevices,
+		"people": sidecar.MemberRightPeople, "keys": sidecar.MemberRightKeys, "billing": sidecar.MemberRightBilling,
+	}
+	opens := func(rights sidecar.MemberRights, routeKey string) bool {
+		access := model.NetworkMemberAccess{Role: model.NetworkMemberRoleMember, Rights: rights}
+		return access.Permits(routePermissionFor(routeKey))
+	}
+	// every route here takes the one right beside read, and no other opens it
+	for name, routeKeys := range map[string][]string{
+		"people":  {"GET /network/members", "POST /network/member-invite", "POST /network/member-remove"},
+		"devices": {"POST /network/proxy/wg-config"},
+		"keys":    {"POST /account/api-key", "GET /network/oauth-clients", "POST /network/oauth-clients"},
+		"billing": {"POST /compute/paygo", "POST /stripe/payment-intent"},
+	} {
+		for _, routeKey := range routeKeys {
+			for other, right := range rights {
+				if opened := opens(right|sidecar.MemberRightRead, routeKey); opened != (other == name) {
+					t.Errorf("%s opens %s: %t", other, routeKey, opened)
+				}
+			}
+			if opens(0, routeKey) {
+				t.Errorf("a Member without rights reaches %s", routeKey)
+			}
+		}
+	}
+	for routeKey, permission := range routePermissionByRoute {
+		switch permission {
+		case model.RolePermissionOwner, model.RolePermissionMembers, model.RolePermissionAdmin:
+			if opens(sidecar.MemberRightsKnown, routeKey) {
+				t.Errorf("rights alone open %s (%s)", routeKey, permission)
+			}
+		}
+	}
+	for _, routeKey := range []string{"GET /network/scim-changes", "GET /network/team-settings", "POST /network/scim-token"} {
+		if opens(sidecar.MemberRightsKnown, routeKey) {
+			t.Errorf("rights alone open %s", routeKey)
+		}
+	}
+}
+
 // Every admin route carries the role gate, and no other route does.
 func TestEveryAdminRouteHasTheRoleGate(t *testing.T) {
 	for _, route := range applyRouteAccess(Routes()) {
@@ -90,13 +138,13 @@ func TestEveryAdminRouteHasTheRoleGate(t *testing.T) {
 func TestEachRoleAgainstItsPermissions(t *testing.T) {
 	want := map[model.NetworkMemberRole][]model.RolePermission{
 		model.NetworkMemberRoleOwner: {
-			model.RolePermissionOwner, model.RolePermissionMembers, model.RolePermissionAdmin, model.RolePermissionDevices,
+			model.RolePermissionOwner, model.RolePermissionMembers, model.RolePermissionPeople, model.RolePermissionAdmin, model.RolePermissionDevices,
 			model.RolePermissionPolicy, model.RolePermissionKeys, model.RolePermissionOwnedTagKeys, model.RolePermissionOwnDevices,
 			model.RolePermissionBilling, model.RolePermissionTeamCharges, model.RolePermissionRead, model.RolePermissionSelf,
 			model.RolePermissionAccount,
 		},
 		model.NetworkMemberRoleAdmin: {
-			model.RolePermissionMembers, model.RolePermissionAdmin, model.RolePermissionDevices, model.RolePermissionPolicy,
+			model.RolePermissionMembers, model.RolePermissionPeople, model.RolePermissionAdmin, model.RolePermissionDevices, model.RolePermissionPolicy,
 			model.RolePermissionKeys, model.RolePermissionOwnedTagKeys, model.RolePermissionOwnDevices, model.RolePermissionTeamCharges,
 			model.RolePermissionRead, model.RolePermissionSelf, model.RolePermissionAccount,
 		},
@@ -115,16 +163,16 @@ func TestEachRoleAgainstItsPermissions(t *testing.T) {
 			held[permission] = true
 		}
 		for _, permission := range model.RolePermissions {
-			if role.Permits(permission) != held[permission] {
-				t.Errorf("%s permits %s: %t, want %t", role, permission, role.Permits(permission), held[permission])
+			if (model.NetworkMemberAccess{Role: role}).Permits(permission) != held[permission] {
+				t.Errorf("%s permits %s: %t, want %t", role, permission, (model.NetworkMemberAccess{Role: role}).Permits(permission), held[permission])
 			}
 		}
 		// every person holds its own account in a team (QD-1716)
-		if !role.Permits(model.RolePermissionAccount) {
+		if !(model.NetworkMemberAccess{Role: role}).Permits(model.RolePermissionAccount) {
 			t.Errorf("%s does not hold the person's own account", role)
 		}
 	}
-	if model.NetworkMemberRole("superuser").Permits(model.RolePermissionRead) {
+	if (model.NetworkMemberAccess{Role: "superuser"}).Permits(model.RolePermissionRead) {
 		t.Fatal("a role this build does not know permits something")
 	}
 }
@@ -137,7 +185,9 @@ func TestEachRoleAgainstItsPermissions(t *testing.T) {
 // revoke; a Network admin holds keys for owned tags as well, for a tagged key
 // of the tags it owns.
 func TestEveryRoleReachesAnAuthKeyForItsOwnDevices(t *testing.T) {
-	for _, routeKey := range []string{"POST /network/auth-keys", "GET /network/auth-keys", "POST /network/auth-key-revoke"} {
+	for _, routeKey := range []string{
+		"POST /network/auth-keys", "GET /network/auth-keys", "POST /network/auth-key-revoke", "POST /network/auth-key-name",
+	} {
 		if permission := routePermissionFor(routeKey); permission != model.RolePermissionOwnDevices {
 			t.Errorf("%s asks %s, not own devices", routeKey, permission)
 		}
@@ -155,18 +205,18 @@ func TestEveryRoleReachesAnAuthKeyForItsOwnDevices(t *testing.T) {
 		model.NetworkMemberRoleMember:       {keys: false, ownedTags: false},
 	}
 	for role, want := range holds {
-		if !role.Permits(model.RolePermissionOwnDevices) {
+		if !(model.NetworkMemberAccess{Role: role}).Permits(model.RolePermissionOwnDevices) {
 			t.Errorf("%s cannot make a key for its own devices", role)
 		}
-		if role.Permits(model.RolePermissionKeys) != want.keys {
-			t.Errorf("%s holds keys: %t, want %t", role, role.Permits(model.RolePermissionKeys), want.keys)
+		if (model.NetworkMemberAccess{Role: role}).Permits(model.RolePermissionKeys) != want.keys {
+			t.Errorf("%s holds keys: %t, want %t", role, (model.NetworkMemberAccess{Role: role}).Permits(model.RolePermissionKeys), want.keys)
 		}
-		if role.Permits(model.RolePermissionOwnedTagKeys) != want.ownedTags {
-			t.Errorf("%s holds keys for owned tags: %t, want %t", role, role.Permits(model.RolePermissionOwnedTagKeys), want.ownedTags)
+		if (model.NetworkMemberAccess{Role: role}).Permits(model.RolePermissionOwnedTagKeys) != want.ownedTags {
+			t.Errorf("%s holds keys for owned tags: %t, want %t", role, (model.NetworkMemberAccess{Role: role}).Permits(model.RolePermissionOwnedTagKeys), want.ownedTags)
 		}
 	}
 	for _, permission := range []model.RolePermission{model.RolePermissionOwnDevices, model.RolePermissionOwnedTagKeys} {
-		if model.NetworkMemberRole("superuser").Permits(permission) {
+		if (model.NetworkMemberAccess{Role: "superuser"}).Permits(permission) {
 			t.Fatalf("a role this build does not know holds %s", permission)
 		}
 	}
@@ -204,10 +254,10 @@ func TestScopesReachOwnDevicesWhereTheyReachTheKeys(t *testing.T) {
 	if model.ScopesPermit([]string{model.ApiKeyScopeDevicesCore}, model.RolePermissionOwnDevices) {
 		t.Fatal("devices:core reaches own devices")
 	}
-	if !model.RoleAndScopesPermit(model.NetworkMemberRoleMember, []string{model.ApiKeyScopeAuthKeys}, model.RolePermissionOwnDevices) {
+	if !model.AccessAndScopesPermit(model.NetworkMemberAccess{Role: model.NetworkMemberRoleMember}, []string{model.ApiKeyScopeAuthKeys}, model.RolePermissionOwnDevices) {
 		t.Fatal("a Member's auth_keys credential cannot make a key for its own devices")
 	}
-	if model.RoleAndScopesPermit(model.NetworkMemberRoleMember, []string{model.ApiKeyScopeAll}, model.RolePermissionKeys) {
+	if model.AccessAndScopesPermit(model.NetworkMemberAccess{Role: model.NetworkMemberRoleMember}, []string{model.ApiKeyScopeAll}, model.RolePermissionKeys) {
 		t.Fatal("a Member's all credential reaches the keys")
 	}
 }
@@ -215,10 +265,10 @@ func TestScopesReachOwnDevicesWhereTheyReachTheKeys(t *testing.T) {
 // An unmapped route asks the Owner's permission, which an Admin lacks.
 func TestUnmappedRouteRefusedForAnAdmin(t *testing.T) {
 	permission := routePermissionFor("POST /network/a-route-nobody-mapped")
-	if model.NetworkMemberRoleAdmin.Permits(permission) {
+	if (model.NetworkMemberAccess{Role: model.NetworkMemberRoleAdmin}).Permits(permission) {
 		t.Fatalf("an Admin reaches an unmapped route (%s)", permission)
 	}
-	if !model.NetworkMemberRoleOwner.Permits(permission) {
+	if !(model.NetworkMemberAccess{Role: model.NetworkMemberRoleOwner}).Permits(permission) {
 		t.Fatalf("an Owner cannot reach an unmapped route (%s)", permission)
 	}
 }
@@ -244,14 +294,14 @@ func TestScopeNeverExceedsTheCreatorsRole(t *testing.T) {
 	for _, role := range roles {
 		for _, scopes := range scopeSets {
 			for _, permission := range model.RolePermissions {
-				if model.RoleAndScopesPermit(role, scopes, permission) && !role.Permits(permission) {
+				if model.AccessAndScopesPermit(model.NetworkMemberAccess{Role: role}, scopes, permission) && !(model.NetworkMemberAccess{Role: role}).Permits(permission) {
 					t.Errorf("%s with scopes %v reaches %s, past the role", role, scopes, permission)
 				}
 			}
 		}
 	}
 	// a narrow scope cuts the role
-	if model.RoleAndScopesPermit(model.NetworkMemberRoleOwner, []string{model.ApiKeyScopePolicyRead}, model.RolePermissionKeys) {
+	if model.AccessAndScopesPermit(model.NetworkMemberAccess{Role: model.NetworkMemberRoleOwner}, []string{model.ApiKeyScopePolicyRead}, model.RolePermissionKeys) {
 		t.Fatal("policy:read reaches the keys")
 	}
 	if model.ScopesPermit([]string{}, model.RolePermissionRead) {
@@ -305,8 +355,8 @@ func TestAbuseRoutesAgainstEachRole(t *testing.T) {
 			t.Fatalf("%s is not mapped", route)
 		}
 		for role, allowed := range roleAllowed {
-			if role.Permits(permission) != allowed {
-				t.Errorf("%s by %s: %t, want %t", route, role, role.Permits(permission), allowed)
+			if (model.NetworkMemberAccess{Role: role}).Permits(permission) != allowed {
+				t.Errorf("%s by %s: %t, want %t", route, role, (model.NetworkMemberAccess{Role: role}).Permits(permission), allowed)
 			}
 		}
 	}

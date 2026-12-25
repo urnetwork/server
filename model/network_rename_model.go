@@ -192,8 +192,8 @@ func memberRenamesNetwork(ctx context.Context, clientSession *session.ClientSess
 	if memberId == nil {
 		return false
 	}
-	role, ok := MemberRole(ctx, clientSession.ByJwt.NetworkId, *memberId)
-	return ok && role.Permits(RolePermissionAdmin)
+	access, ok := MemberRole(ctx, clientSession.ByJwt.NetworkId, *memberId)
+	return ok && access.Permits(RolePermissionAdmin)
 }
 
 func (self *networkRenamer) rename(clientSession *session.ClientSession, args *RenameNetworkArgs) *RenameNetworkResult {
