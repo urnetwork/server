@@ -167,7 +167,7 @@ var edgeRoleSmtpedge = &edgeRoleBlock{
 		"GetNetworkVerifiedDomains":       "GetSmtpGateFactsWithSettings",
 		"getDnsCustomHostRowsInTx":        "GetSmtpGateFactsWithSettings with strict_envelope on, DnsStrictMxHostRows' where clause",
 		"NetworkDowngradeTime":            "GetSmtpGateFactsWithSettings",
-		"loadNetworkTierWithConn":         "GetSmtpGateFactsWithSettings, through NetworkDowngradeTime",
+		"loadNetworkTierAtWithConn":       "GetSmtpGateFactsWithSettings, through NetworkDowngradeTime",
 		"loadProNetworkWithConn":          "loadNetworkTierWithConn in a binary without MG6, planned here",
 		"GetMailBreakerRows":              "GetMailBreakerState",
 		"loadAbuseHardDeny":               "the hard-deny snapshot's load",

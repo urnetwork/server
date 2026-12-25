@@ -2104,7 +2104,7 @@ func sidecarMg6QuotaMigrations() []any {
 		newSqlMigration(`
 			CREATE UNIQUE INDEX team_seat_change_open ON team_seat_change (network_id) WHERE finish_time IS NULL
 		`),
-		// owner decisions 930 and 934: a member who joined while every paid seat was taken waits
+		// owner decision 929: a member who joined while every paid seat was taken waits
 		// for one, with no access; invited_role is the role the invite named, until the config repo
 		// gives the member its role, so an invited Auditor never takes a seat; seat_wait_pending is
 		// what pending becomes when the seat comes. It may change while the member waits, as an
