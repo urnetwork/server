@@ -204,7 +204,7 @@ func (self *merge8Desk) publishBoth(ctx context.Context, t testing.TB, host stri
 	answered := func() {}
 	if host == "cafe" {
 		// evs took the first yes, and the device that sent it hears nothing
-		answered = self.world.disturb(t, userLostPushOf(first.device))
+		answered = self.world.disturb(t, mergeLostPushOf(first.device))
 	}
 	self.answer(ctx, t, first, id, host)
 	answered()

@@ -307,7 +307,7 @@ func (self *merge8Desk) publish(ctx context.Context, t testing.TB) (cafe, wiki *
 			answered := func() {}
 			if host == "cafe" {
 				// Cleo's yes is in the Team's record, and her phone hears nothing of it
-				answered = self.world.disturb(t, userLostPushOf(self.member.device))
+				answered = self.world.disturb(t, mergeLostPushOf(self.member.device))
 			}
 			self.approve(ctx, t, self.member, id, host)
 			answered()

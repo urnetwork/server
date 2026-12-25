@@ -26,6 +26,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/handler"
@@ -146,7 +147,6 @@ func runMerge6For(t *testing.T, qualification *userReviewQualification, body fun
 			// the visitor was answered with her own words, so the publishing device read them
 			closing.Screens().Showed(team.site.publisher.Device.Name, "a visitor's request", merge6VisitorWords)
 		}
-		qualification.checkpoint(t, world.World)
 
 		body(ctx, t, world, qualification)
 		qualification.finish(t)
@@ -298,8 +298,19 @@ func (self *merge6World) deleteTeam(ctx context.Context, t testing.TB, team *mer
 	return self.deleteTeamBy(ctx, t, team, team.Owner, team.networkName)
 }
 
-// The Owner deletes her Team in her app, which shows her no refusal.
-func (self *merge6World) deleteTeamInApp(ctx context.Context, t testing.TB, team *merge6Team) {
+// Sends member's confirmed deletion of team to api.
+func (self *merge6World) askDeletion(ctx context.Context, t testing.TB, team *merge6Team, member *WorldTeamMember, confirmedName string) (int, []byte, error) {
+	t.Helper()
+	defer self.answerNoSubscription(t, team)()
+	return self.T3().Api().Call(ctx, http.MethodPost, "/network/team-delete", member.Root, &model.DeleteNetworkTeamArgs{
+		NetworkId: team.NetworkId, NetworkName: confirmedName, MemberId: server.Id(member.MemberId),
+	})
+}
+
+// The Owner deletes her Team in her app, which shows her no refusal. This is the next point of the case: where a chaos
+// run loses api's answer the app says that it got none. She asks again, and is told that she has no such Team to delete:
+// the first deletion stands, and the second moves nothing.
+func (self *merge6World) deleteTeamInApp(ctx context.Context, t testing.TB, qualification *userReviewQualification, team *merge6Team) {
 	t.Helper()
 	apiOrigin, err := url.Parse(self.T3().Api().Settings().ApiOrigin)
 	if err != nil {
@@ -308,8 +319,61 @@ func (self *merge6World) deleteTeamInApp(ctx context.Context, t testing.TB, team
 	space := home2PairNetworkSpace(t, self.World, apiOrigin)
 	defer space.Close()
 	defer self.answerNoSubscription(t, team)()
+	if qualification.falls() {
+		over := qualification.put(t, self.World, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/team-delete", Count: 1})
+		if result, err := tryDeleteUserTeam9(ctx, space, team.WorldTeam, team.Owner); err == nil {
+			t.Fatalf("%s's app shows the answer that was lost: %+v", team.Name, result)
+		}
+		over()
+		self.requireDeletedOnce(ctx, t, team, func() {
+			if result, err := tryDeleteUserTeam9(ctx, space, team.WorldTeam, team.Owner); err == nil && (result == nil || result.Error == nil) {
+				t.Fatalf("%s's app deleted her Team twice: %+v", team.Name, result)
+			}
+		})
+		return
+	}
 	if result := deleteUserTeam9(ctx, t, space, team.WorldTeam, team.Owner); result.Error != nil {
 		t.Fatalf("%s's app says of the deletion: %s", team.Name, result.Error.Message)
+	}
+}
+
+// The next point of the case, member's deletion of team, which api makes. Where a chaos run loses the answer to it the
+// member asks again, and is refused as one who has no such Team.
+func (self *merge6World) deleteTeamOnce(ctx context.Context, t testing.TB, qualification *userReviewQualification, team *merge6Team, member *WorldTeamMember) {
+	t.Helper()
+	if !qualification.falls() {
+		if status, result := self.deleteTeamBy(ctx, t, team, member, team.networkName); status != http.StatusOK || result.Error != nil || !model.IsNetworkDeleted(ctx, team.NetworkId) {
+			t.Fatalf("%s could not delete the Team: %d %+v", member.Name, status, result)
+		}
+		return
+	}
+	over := qualification.put(t, self.World, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/team-delete", Count: 1})
+	if status, _, err := self.askDeletion(ctx, t, team, member, team.networkName); err == nil {
+		t.Fatalf("the lost answer to %s's deletion arrived: %d", member.Name, status)
+	}
+	over()
+	self.requireDeletedOnce(ctx, t, team, func() {
+		if status, result := self.deleteTeamBy(ctx, t, team, member, team.networkName); status == http.StatusOK {
+			t.Fatalf("%s deleted the Team twice: %+v", member.Name, result)
+		}
+	})
+}
+
+// Requires that team is deleted, and that again, which asks for its deletion once more, moves neither the custom-host map
+// nor what is left of the Team.
+func (self *merge6World) requireDeletedOnce(ctx context.Context, t testing.TB, team *merge6Team, again func()) {
+	t.Helper()
+	if !model.IsNetworkDeleted(ctx, team.NetworkId) {
+		t.Fatalf("the deletion of %s's Team, whose answer was lost, was not made", team.Name)
+	}
+	rowsBefore := merge6Rows(ctx, sidecar.Id(team.NetworkId))
+	versionBefore, _ := self.hostMap(ctx, t)
+	again()
+	if version, hosts := self.hostMap(ctx, t); version != versionBefore {
+		t.Errorf("the deletion asked for again moved the custom-host map from version %d to %d with %v", versionBefore, version, hosts)
+	}
+	if rows := merge6Rows(ctx, sidecar.Id(team.NetworkId)); !maps.EqualFunc(rows, rowsBefore, slices.Equal[[]string]) {
+		t.Errorf("the deletion asked for again changed %s's rows from %v to %v", team.Name, rowsBefore, rows)
 	}
 }
 
@@ -343,10 +407,7 @@ func (self *merge6World) answerNoSubscription(t testing.TB, team *merge6Team) (r
 // The deletion of team as member confirms it, by the name member confirms.
 func (self *merge6World) deleteTeamBy(ctx context.Context, t testing.TB, team *merge6Team, member *WorldTeamMember, confirmedName string) (int, *controller.NetworkRemoveResult) {
 	t.Helper()
-	defer self.answerNoSubscription(t, team)()
-	status, body, err := self.T3().Api().Call(ctx, http.MethodPost, "/network/team-delete", member.Root, &model.DeleteNetworkTeamArgs{
-		NetworkId: team.NetworkId, NetworkName: confirmedName, MemberId: server.Id(member.MemberId),
-	})
+	status, body, err := self.askDeletion(ctx, t, team, member, confirmedName)
 	if err != nil {
 		t.Fatalf("the Owner's deletion did not answer: %v", err)
 	}
@@ -483,7 +544,7 @@ func (self *merge6World) checkCopies(ctx context.Context, t testing.TB, team *me
 // Ana's Team goes under a hold for one of its repos: the copies, the removals, the map and the visitor's refusal, with
 // Bea's Team as it was. The three rows of Ana's closed account outlast the ledger's passes while the hold does.
 func TestE2eUserMerge6(t *testing.T) {
-	runMerge6(t, "MERGE-6", 2, func(ctx context.Context, t testing.TB, world *merge6World, qualification *userReviewQualification) {
+	runMerge6(t, "MERGE-6", 1, func(ctx context.Context, t testing.TB, world *merge6World, qualification *userReviewQualification) {
 		ana, bea := world.ana, world.bea
 		anaId, beaId := sidecar.Id(ana.NetworkId), sidecar.Id(bea.NetworkId)
 		caseId := world.holdOneRepo(ctx, t, ana)
@@ -493,11 +554,10 @@ func TestE2eUserMerge6(t *testing.T) {
 			t.Fatalf("the custom-host map before the deletion holds %v", hostsBefore)
 		}
 
-		world.deleteTeamInApp(ctx, t, ana)
+		world.deleteTeamInApp(ctx, t, qualification, ana)
 		if !model.IsNetworkDeleted(ctx, ana.NetworkId) {
 			t.Fatal("Ana's app says her Team is deleted, and it is not")
 		}
-		qualification.checkpoint(t, world.World)
 
 		world.checkCopies(ctx, t, ana, caseId)
 		anaAfter := merge6Rows(ctx, anaId)
@@ -622,10 +682,7 @@ func TestE2eUserMerge6Interrupted(t *testing.T) {
 			server.RaisePgResult(tx.Exec(ctx, `DROP FUNCTION merge6_refuse_commit()`))
 			server.RaisePgResult(tx.Exec(ctx, `DROP SEQUENCE merge6_refused_commits`))
 		})
-		status, result := world.deleteTeam(ctx, t, ana)
-		if status != http.StatusOK || result.Error != nil || !model.IsNetworkDeleted(ctx, ana.NetworkId) {
-			t.Fatalf("Ana's second try did not delete her Team: %d %+v", status, result)
-		}
+		world.deleteTeamOnce(ctx, t, qualification, ana, ana.Owner)
 		world.checkCopies(ctx, t, ana, caseId)
 		if beaAfter := merge6Rows(ctx, beaId); !maps.EqualFunc(beaAfter, beaBefore, slices.Equal[[]string]) {
 			t.Errorf("Ana's deletions changed Bea's rows from %v to %v", beaBefore, beaAfter)

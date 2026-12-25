@@ -11,9 +11,15 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
+	"github.com/urnetwork/connect"
+	"github.com/urnetwork/connect/bridge"
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
@@ -154,12 +160,12 @@ func (self *mergeTlsMount) loseBindAnswer(t testing.TB) (over func()) {
 }
 
 // Loses the answer to device's next push that evs took, whichever of its repos it is to.
-func userLostPushOf(device *sidecart3.T3Device) sidecart3.T3ApiFault {
-	return userLostPushBy(device.Sidecar().Identity().ClientId)
+func mergeLostPushOf(device *sidecart3.T3Device) sidecart3.T3ApiFault {
+	return mergeLostPushBy(device.Sidecar().Identity().ClientId)
 }
 
-// userLostPushOf the device with this client.
-func userLostPushBy(clientId sidecar.Id) sidecart3.T3ApiFault {
+// mergeLostPushOf the device with this client.
+func mergeLostPushBy(clientId sidecar.Id) sidecart3.T3ApiFault {
 	fault := userLostPush(1)
 	push, asks := fault.Match, userAskedBy(clientId)
 	fault.Match = func(request *http.Request) bool { return push(request) && asks(request) }
@@ -207,4 +213,48 @@ func requireUserDecidedOnce(ctx context.Context, t testing.TB, record *sidecar.S
 	if count != want {
 		t.Errorf("the record holds %d decisions of one request, want %d", count, want)
 	}
+}
+
+// The next point of the case, one statement a device files. Where a chaos run loses api's answer to it, the device sends
+// the same signed bytes again, and api answers with the entry it made of the first.
+func (self *userReviewQualification) filesOnce(ctx context.Context, t testing.TB, network *sidecart3.T3Network, world *World, signer *sidecart3.T3Device,
+	signedType bridge.SignedType, body proto.Message,
+) (*bridge.AuthPin, error) {
+	t.Helper()
+	if !self.falls() {
+		return network.FileStatement(ctx, signer, signedType, body)
+	}
+	signed, err := network.SignStatement(signer, signedType, body)
+	if err != nil {
+		return nil, err
+	}
+	over := self.put(t, world, userLostConfigDelta())
+	if pin, err := network.PostStatement(ctx, signer, signed); err == nil {
+		t.Fatalf("the lost answer to %s's %s arrived: %d", signer.Name, signedType, pin.GetVersion())
+	}
+	over()
+	client := signer.Follower().Client()
+	if err := client.CatchUp(ctx); err != nil {
+		return nil, err
+	}
+	filed := client.State().Pin().GetVersion()
+	pin, err := network.PostStatement(ctx, signer, signed)
+	if err != nil {
+		return nil, err
+	}
+	if pin.GetVersion() != filed {
+		t.Errorf("%s's %s, sent again, is entry %d of the log and was entry %d", signer.Name, signedType, pin.GetVersion(), filed)
+	}
+	return pin, network.Sync(ctx, pin.GetVersion())
+}
+
+// The Owner's deletion of the Team in the app, with what her app was told of it.
+func tryDeleteUserTeam9(ctx context.Context, space *sdk.NetworkSpace, team *WorldTeam, owner *WorldTeamMember) (*sdk.NetworkDeleteResult, error) {
+	api := space.GetApi()
+	previous := api.GetByJwt()
+	api.SetByJwt(strings.TrimPrefix(owner.Root, "Bearer "))
+	defer api.SetByJwt(previous)
+	return userHomeTry(ctx, func(callback connect.ApiCallback[*sdk.NetworkDeleteResult]) {
+		api.TeamDelete(team.NetworkId.String(), team.networkName, owner.MemberId.String(), callback)
+	})
 }
