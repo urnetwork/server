@@ -36,20 +36,20 @@ const (
 
 // The names a receiver's checks and a reader ask the sender's DNS for.
 type userMail1Names struct {
-	base  sidecar.MailReceiverDoh
-	lock  sync.Mutex
-	names map[string]int
+	base      sidecar.MailReceiverDoh
+	stateLock sync.Mutex
+	names     map[string]int
 }
 
 func (self *userMail1Names) note(name string) {
-	self.lock.Lock()
-	defer self.lock.Unlock()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
 	self.names[strings.TrimSuffix(strings.ToLower(name), ".")]++
 }
 
 func (self *userMail1Names) count(name string) int {
-	self.lock.Lock()
-	defer self.lock.Unlock()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
 	return self.names[name]
 }
 

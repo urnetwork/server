@@ -175,7 +175,8 @@ func (self *tierDesk) requireProChain(ctx context.Context, label string, network
 
 // TIER-8. Dana's yearly Pro by card becomes Compute Mini in place, Sam gets Pro
 // for as long as he pays for his, a term paid in Monero runs on beside Compute
-// Pro, and acme stays a Team.
+// Pro, and acme stays a Team. A year of Pro Dana pays on a page she had left open
+// is given back.
 func TestE2eUserTier8(t *testing.T) {
 	var rail *tierRail
 	runTierDesk(t, "TIER-8", func(settings *WorldSettings) {
@@ -416,6 +417,37 @@ func TestE2eUserTier8(t *testing.T) {
 			}
 		}
 		requireTeam("with the plan", now)
+
+		// A page of Pro's own checkout Dana had left open in another tab still takes
+		// her payment. Her plan includes Pro, so the year is given back whole, and
+		// nothing of it runs on beside the plan.
+		_, tabSubscription := world.buyProYear(ctx, dana, "dana-tab-card", world.stripeClock.Now().Truncate(time.Second))
+		if row := world.stripePlan(tabSubscription); row.Status != "canceled" {
+			t.Fatalf("Pro paid beside Dana's plan stays %s at the processor", row.Status)
+		}
+		if row := world.stripePlan(danaSubscription); row.Status != "active" || row.Items.Data[0].Price.UnitAmount != mini.cents {
+			t.Fatalf("Pro paid beside Dana's plan left the plan %+v", row)
+		}
+		refunded := world.stripe.Events().Last("charge.refunded")
+		var charge struct {
+			Data struct {
+				Object struct {
+					Amount         int64 `json:"amount"`
+					AmountRefunded int64 `json:"amount_refunded"`
+				} `json:"object"`
+			} `json:"data"`
+		}
+		if refunded == nil {
+			t.Fatal("Pro paid beside Dana's plan was not refunded")
+		}
+		if err := json.Unmarshal(refunded.Body, &charge); err != nil || charge.Data.Object.Amount != tierProYearCents || charge.Data.Object.AmountRefunded != tierProYearCents {
+			t.Fatalf("Pro paid beside Dana's plan gave back %+v, %v, want the whole %d cents", charge.Data.Object, err, tierProYearCents)
+		}
+		if held := look(dana, server.NowUtc()); !slices.Equal(held.markets, []string{model.SubscriptionMarketComputeTier}) || held.proByteCount != tierProDataByteCount || !held.keeps(caps.limits, true) {
+			t.Fatalf("after the Pro she was given back Dana has %+v, want her compute plan alone", held)
+		}
+		world.requireProChain(ctx, "Dana's network", dana.NetworkId, danaCycle, tierProMonths(danaStart, 5))
+		requirePlan("Dana's laptop", danaLaptop.compute.Tiers, "network_pro", mini.tier, "stripe")
 
 		// The month passes, and each plan renews at its own period's end.
 		world.advance(planStart.AddDate(0, 1, 0).Add(time.Hour).Sub(world.clock.Now()))

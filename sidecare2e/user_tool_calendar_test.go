@@ -479,12 +479,12 @@ func planUserTool3OnGoogle(ctx context.Context, t testing.TB, sam *userTool3) si
 	uid := func(id string) string {
 		held, ok := services.calendar.GoogleEvent(userTool3WorkAccount, calendarId, id)
 		var event struct {
-			ICalUID string `json:"iCalUID"`
+			ICalUid string `json:"iCalUID"`
 		}
-		if !ok || json.Unmarshal(held, &event) != nil || event.ICalUID == "" {
+		if !ok || json.Unmarshal(held, &event) != nil || event.ICalUid == "" {
 			t.Fatalf("Google keeps no event %s", id)
 		}
-		return event.ICalUID
+		return event.ICalUid
 	}
 	agent := desk.newAgent(ctx, "planner", userTool3Tools...)
 	desk.script(userToolPlanned(t,

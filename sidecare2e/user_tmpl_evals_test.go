@@ -107,7 +107,6 @@ func TestE2eUserTmpl15Report(t *testing.T) {
 		if view, err := report(); err == nil {
 			t.Fatalf("a rule nobody measured has the report %+v", view)
 		}
-		qualification.checkpoint(t, world.World)
 
 		// what the enclave holds for the app, made for the program version that asks
 		var evaluated *sidecar.ProgramTemplateReportEvidence
@@ -145,6 +144,8 @@ func TestE2eUserTmpl15Report(t *testing.T) {
 		const rewording = "Finish every change by running `npm test -- --run`."
 		worker := &tmpl15Worker{passes: map[string][]int{"": alone, tmpl15Command: ruled, rewording: reworded}, tokens: map[string]int64{"": 100, tmpl15Command: 100, rewording: 100}}
 		asked := []uint64{}
+		// evs refuses the app's first reads of the version it asks for, and then serves them
+		read := qualification.disturb(t, world.World, tmplRefusedRead(world.laptop.core))
 		view := show(func(scope sidecar.ProgramTemplateReadScope) (*sidecar.ProgramTemplateReportEvidence, error) {
 			evaluation := tmpl15Evaluation(scope, tmpl15Command, rewording, 36)
 			// a plan past its budget starts no run until the person has raised it
@@ -164,6 +165,7 @@ func TestE2eUserTmpl15Report(t *testing.T) {
 			}
 			return evaluation.Evaluate(ctx, worker)
 		})
+		read()
 		plan, shown := view.Report.Preview, view.Report
 		if plan.Tasks != 36 || plan.Arms != 3 || plan.Runs != 3 || plan.TotalRuns != 324 || plan.MinimumPoints != 9 || plan.Conservative || plan.PriceNanoUsd != 324_000 || !slices.Equal(asked, []uint64{324_000, 324_000}) {
 			t.Fatalf("the plan is %+v, and asked for %v", plan, asked)
@@ -211,7 +213,15 @@ func TestE2eUserTmpl15Report(t *testing.T) {
 			math.Abs(ratio-1.11) > 1e-9 || shown.Preview.MinimumPoints != 9 || view.Removal == nil || view.Removal.Pull != "31" {
 			t.Fatalf("the clean code rule %s: %+.3f from %+.3f to %+.3f at %.3f times the cost, removed by %+v", shown.Verdict, shown.Gain, shown.Low, shown.High, ratio, view.Removal)
 		}
-		qualification.checkpoint(t, world.World)
+		// with evs away the app can't prove which version the report is of: it shows none, and doesn't say that the program is
+		// gone or changed
+		qualification.away(t, world.World, func() error {
+			_, err := report()
+			if errors.Is(err, sidecar.ErrProgramNotFound) || errors.Is(err, sidecar.ErrProgramVersionConflict) {
+				t.Fatalf("with evs away the app says of the report's program: %v", err)
+			}
+			return err
+		})
 
 		// an app shows no report whose verdict, means, rule or program version are other than what was measured
 		for name, alter := range map[string]func(*sidecar.ProgramTemplateReportEvidence){
@@ -242,12 +252,14 @@ func TestE2eUserTmpl15Report(t *testing.T) {
 		// whose tests passed without its change, and one whose tests fail with it
 		none, all := make([]int, 11), slices.Repeat([]int{3}, 11)
 		worker = &tmpl15Worker{passes: map[string][]int{"": none, tmpl15Command: all, rewording: all}, tokens: map[string]int64{"": 100, tmpl15Command: 100, rewording: 100}}
-		qualification.checkpoint(t, world.World)
+		// evs's answers to the app's first reads are lost, and it asks again
+		read = qualification.disturb(t, world.World, tmplLostRead(world.laptop.core))
 		view = show(func(scope sidecar.ProgramTemplateReadScope) (*sidecar.ProgramTemplateReportEvidence, error) {
 			evaluation := tmpl15Evaluation(scope, tmpl15Command, rewording, 11)
 			evaluation.Examples[2].Merged, evaluation.Examples[5].FailedBefore, evaluation.Examples[8].PassedAfter = false, false, false
 			return evaluation.Evaluate(ctx, worker)
 		})
+		read()
 		if shown = view.Report; shown.Verdict != "no detectable difference" || shown.Gain != 1 || shown.Preview.Tasks != 8 || shown.Preview.MinimumPoints == 0 || slices.Contains(shown.Tasks, "pull-2") ||
 			slices.Contains(shown.Tasks, "pull-5") || slices.Contains(shown.Tasks, "pull-8") {
 			t.Fatalf("8 pull requests say %q on %v, with an effect of %d points", shown.Verdict, shown.Tasks, shown.Preview.MinimumPoints)

@@ -72,11 +72,11 @@ func updReads(version string) []string {
 
 // On a chaos run whose seed picks this point, one of files fails on its way to Dana's ur update: its host answers 503,
 // or sends its beginning alone. She reads which file it was, nothing is changed or kept, and the case's own update is
-// her next try.
-func updLosesFile(ctx context.Context, t testing.TB, world *userDocWorld, on *userOffComputer, point, count uint64, files ...string) {
+// her next try. It answers the file's name, empty where none was lost.
+func updLosesFile(ctx context.Context, t testing.TB, world *userDocWorld, on *userOffComputer, point, count uint64, files ...string) string {
 	t.Helper()
 	if !world.run.Picks(point, count) {
-		return
+		return ""
 	}
 	draw := world.run.Seed / count
 	name := files[draw%uint64(len(files))]
@@ -105,4 +105,5 @@ func updLosesFile(ctx context.Context, t testing.TB, world *userDocWorld, on *us
 	}
 	world.run.AddFaults(1)
 	t.Logf("%s, %s:\n%s", what, fault.Kind, screen)
+	return name
 }

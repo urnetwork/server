@@ -28,7 +28,7 @@ import (
 )
 
 // The Owner's confirmed deletion, as the app posts it, at the next point of the case. Where a chaos run loses api's answer
-// the Team is deleted all the same, and her sign-in with it: asked again, api no longer knows her and deletes nothing more.
+// the Team is deleted all the same, and her role in it with it: asked again, api refuses her and deletes nothing more.
 func deleteUserTeam9ByApi(ctx context.Context, t testing.TB, world *World, team *WorldTeam, qualification *userTeamQualification) {
 	t.Helper()
 	stands := &merge6World{computeLedgerWorld: &computeLedgerWorld{World: world}}
@@ -39,7 +39,7 @@ func deleteUserTeam9ByApi(ctx context.Context, t testing.TB, world *World, team 
 			NetworkId: team.NetworkId, NetworkName: team.networkName, MemberId: server.Id(team.Owner.MemberId),
 		})
 	}); lost {
-		if status != http.StatusUnauthorized || !model.IsNetworkDeleted(ctx, team.NetworkId) {
+		if status != http.StatusForbidden || !model.IsNetworkDeleted(ctx, team.NetworkId) {
 			t.Fatalf("delete the Team again: HTTP %d %s, deleted %t", status, body, model.IsNetworkDeleted(ctx, team.NetworkId))
 		}
 		return

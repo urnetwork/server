@@ -605,13 +605,14 @@ func TestDnsSetMailRecordsLeavesAWithheldScopeToTheSync(t *testing.T) {
 // POST /mail/enable's write syncs the edge records once it commits: a state whose only grant is the system publish,
 // a receiver's smtp/25/mx listen, gets no zone before mail; the enable draws the zone and, at once, mta-sts.<net>
 // answers the edge through *, _mta-sts stands, and the state's Team scope has its set with mail on and no _mta-sts
-// (QD-1206).
+// (QD-1206). The network is not verified, as a verified one's sharing draws its zone before mail.
 func TestEnableMailWritesTheSystemPublishAndScopeMailAtOnce(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		defer Testing_SetDnsUserRoot(strings.TrimSuffix(root, "."))()
 		world, networkId, sequencer := testDnsEdgeLogWorld(t, ctx)
+		testDnsEndNetworkVerification(t, ctx, networkId)
 		receiverListen := &protocol.AclRule{
 			RuleId:  sidecar.NewId().Bytes(),
 			Targets: []*protocol.AclTarget{{PublicName: "smtp/25/mx"}},
