@@ -1802,8 +1802,9 @@ func sidecarMg6TeamMigrations() []any {
 // is one of §2.8 api-9's: the SHA-256 of the invite's 256-bit code, never the
 // code, the inviting network, the share its invite filed (network_bridge_share,
 // whose rows hold the accepting networks), the uses left and the 7-day window.
-// A row goes once its uses run out or its window closes, and with its network;
-// no dump holds it (§19.6). Nothing reads it unless the binary links MG6
+// A row goes once its window closes, and with its network; at no use left it
+// answers only the networks that hold a share of it. No dump holds it (§19.6).
+// Nothing reads it unless the binary links MG6
 // (server.SidecarMg6Linked).
 func sidecarMg6AclMigrations() []any {
 	return []any{

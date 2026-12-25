@@ -33,9 +33,12 @@ import (
 //	          its invited network, the invite's own row for its first claim and
 //	          a new row holding the same target table for each later one; the
 //	          answer is the share, X's sealed targets with it. A claim Y repeats
-//	          answers the share it holds and takes no use. The invite's row goes
-//	          when its last use is taken, and is refused and goes once its
-//	          window closes.
+//	          answers the share it holds and takes no use, the last use's too:
+//	          an accept starts with a claim, so one that a kill or a lost answer
+//	          cut off, on a code for one network, is taken up only by a repeat.
+//	          So the invite's row stays at no use left, answering those that
+//	          hold a share of it and no one else, until its window closes, when
+//	          it is refused and goes.
 //	complete  the share's id with Y's alias table sealed under K and the accept
 //	          status §17.9's preflight reached: stored once, for the share Y
 //	          claimed; a retry of the same bytes answers as the first did, and
@@ -84,7 +87,8 @@ var (
 	// A code hash that is not 32 bytes, a use count or window out of range, a
 	// code already filed, or a network accepting its own invite.
 	ErrNetworkAclShareInvalid = errors.New("Invalid network share invite.")
-	// No such invite: never filed, its uses run out, or its window closed.
+	// No such invite: never filed, its uses run out for a network that holds no
+	// share of it, or its window closed.
 	ErrNetworkAclShareNotFound = errors.New("No such network share invite.")
 	// The network's plan does not include network shares (§20.4).
 	ErrNetworkAclShareNotIncluded = errors.New("This network's plan does not include network shares.")
@@ -366,7 +370,8 @@ func ClaimNetworkAclInvite(ctx context.Context, invitedNetworkId server.Id, code
 			return
 		}
 		if invite.UseCount < 1 {
-			removeNetworkAclInviteInTx(ctx, tx, codeHash)
+			// the row stays for the networks that hold a share of it to repeat
+			// their claims
 			returnErr = ErrNetworkAclShareNotFound
 			return
 		}
@@ -407,19 +412,15 @@ func ClaimNetworkAclInvite(ctx context.Context, invitedNetworkId server.Id, code
 				template.TargetTableVersion,
 			))
 		}
-		if invite.UseCount <= 1 {
-			removeNetworkAclInviteInTx(ctx, tx, codeHash)
-		} else {
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					UPDATE network_acl_share
-					SET use_count = use_count - 1
-					WHERE code_hash = $1
-				`,
-				codeHash,
-			))
-		}
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				UPDATE network_acl_share
+				SET use_count = use_count - 1
+				WHERE code_hash = $1
+			`,
+			codeHash,
+		))
 	})
 	if returnErr != nil {
 		return nil, returnErr
