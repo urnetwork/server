@@ -1103,7 +1103,7 @@ func TestProduceLegalRequestSaysWhereADeletedAccountsRowsAre(t *testing.T) {
 		gone := produce(unheldRequest)
 		for _, name := range []string{"accounts", "identities"} {
 			if section := testProductionSection(t, gone, name); section.State != AbuseProductionStateUnavailable ||
-				!strings.Contains(section.Reason, "no hold kept") || len(section.Records) != 0 {
+				!strings.Contains(section.Reason, "no hold in force") || len(section.Records) != 0 {
 				t.Errorf("the unheld account's %s: %+v", name, section)
 			}
 		}
