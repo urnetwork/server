@@ -34,6 +34,12 @@ It prints the versions the group now holds. From then on the group never changes
 The marker moves with its group, so code gated on `SidecarMgNLinked` turns on in
 release builds with no other edit.
 
+So do the monitor's contracts, which the release's catalog test asks of every
+registered version: `monitor/migration_sidecar_steps.go` reads each step's from its
+own statement, and a pending build's tests already hold every step to one. A new
+group names its marker and its first step in `sidecarGroupFirstSteps`
+(`db_migrations_sidecar_steps.go`).
+
 ## check-tables
 
 ```
