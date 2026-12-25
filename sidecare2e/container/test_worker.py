@@ -97,6 +97,20 @@ class DriverTest(unittest.TestCase):
                     for file in ("api_hosts_v1.json", "hosts"):
                         self.assertTrue((worker.SERVER / "sidecare2e/testdata" / value / file).is_file())
 
+    def test_a_host_table_asks_of_each_service_what_sidecars_own_does(self):
+        """`ur status` reads its rung from the table's requirements, so a table left behind shows a person another rung."""
+        def rows(path):
+            return {row["service"]: row for row in json.loads(path.read_text(encoding="utf-8"))["hosts"] if "service" in row}
+        own = rows(worker.SERVER.parent / "sidecar/api_hosts_v1.json")
+        tables = {path.parent.name: rows(path) for path in worker.HOST_TABLES.glob("*/api_hosts_v1.json")}
+        self.assertIn(worker.DEFAULT_HOST_TABLE, tables)
+        for name, table in tables.items():
+            with self.subTest(table=name):
+                self.assertEqual({service: row["requirement"] for service, row in own.items()},
+                                 {service: row["requirement"] for service, row in table.items()})
+        self.assertEqual({service: row["need"] for service, row in own.items()},
+                         {service: row["need"] for service, row in tables[worker.DEFAULT_HOST_TABLE].items()})
+
     def test_every_scheduled_test_declares_what_its_source_asks_the_worker_for(self):
         """Without its row a test finds no artifact, and then skips or fails for a reason that is not its own."""
         needs, suite, undeclared = worker.read_needs(), SuiteSource(), []
