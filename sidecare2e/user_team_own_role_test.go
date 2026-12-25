@@ -286,7 +286,7 @@ func (self *userTeam3Role) claim(ctx context.Context, t testing.TB, name string)
 	return claimed.Address
 }
 
-// Every device holds the address it claimed or moved to last, as Ana's computer reads the team's signed log.
+// Every device holds the address it claimed, as Ana's laptop reads the team's signed log.
 func (self *userTeam3Role) requireAddresses(ctx context.Context, t testing.TB) {
 	t.Helper()
 	self.awaitLedger(ctx, t, "every device at the address it holds", func(ledger *sidecar.BridgeLedger) error {
@@ -297,58 +297,6 @@ func (self *userTeam3Role) requireAddresses(ctx context.Context, t testing.TB) {
 			}
 		}
 		return nil
-	})
-}
-
-// The devices of names move into ranged by themselves, no other device's address changing, and every device takes the
-// log past the last move.
-func (self *userTeam3Role) awaitMoved(ctx context.Context, t testing.TB, ranged netip.Prefix, names ...string) {
-	t.Helper()
-	block := self.bridges.block.Addr().As4()
-	self.awaitLedger(ctx, t, "the devices in their role's range", func(ledger *sidecar.BridgeLedger) error {
-		for _, name := range names {
-			device := self.wires[name]
-			held := ledger.Address(device.SidecarId())
-			if held == nil {
-				return fmt.Errorf("%s holds no address", name)
-			}
-			address := netip.AddrFrom4([4]byte{block[0], block[1], byte(held.HostBits >> 8), byte(held.HostBits)})
-			if !ranged.Contains(address) {
-				return fmt.Errorf("%s stands at %s, outside %s", name, address, ranged)
-			}
-			self.addresses[device] = address
-		}
-		return nil
-	})
-	self.requireAddresses(ctx, t)
-	version := self.standing(ctx, t)
-	if err := self.bridges.AwaitAdopted(ctx, version); err != nil {
-		self.bridges.FailProgress(t, "the devices take the moves", err, nil)
-	}
-	self.laptop.AwaitConfig(ctx, t, version)
-}
-
-// Waits until check passes on the ledger Ana's computer reads from the team's signed log.
-func (self *userTeam3Role) awaitLedger(ctx context.Context, t testing.TB, phase string, check func(ledger *sidecar.BridgeLedger) error) {
-	t.Helper()
-	follower := self.ana.Follower()
-	userRecoveryWait(ctx, t, phase, func() (bool, error) {
-		state, head, _, err := follower.Client().ReadMemberView(ctx)
-		if err != nil {
-			return false, err
-		}
-		rows, err := sidecar.NewBridgeLedgerHeadRows(head, nil)
-		if err != nil {
-			return false, err
-		}
-		ledger, err := sidecar.OpenBridgeLedger(rows, &sidecar.BridgeLedgerReader{State: state, RepoKeyAt: follower.RepoKeyAt})
-		if err != nil {
-			return false, err
-		}
-		if err := check(ledger); err != nil {
-			return false, err
-		}
-		return true, nil
 	})
 }
 
@@ -535,4 +483,56 @@ func (self *userTeam3Role) requireReach(ctx context.Context, t testing.TB, name 
 	if len(self.services[port].Arrivals()) != arrivals {
 		t.Errorf("a line of %s's reached build1's port %d", name, port)
 	}
+}
+
+// The devices of names move into ranged by themselves, no other device's address changing, and every device takes the
+// log past the last move.
+func (self *userTeam3Role) awaitMoved(ctx context.Context, t testing.TB, ranged netip.Prefix, names ...string) {
+	t.Helper()
+	block := self.bridges.block.Addr().As4()
+	self.awaitLedger(ctx, t, "the devices in their role's range", func(ledger *sidecar.BridgeLedger) error {
+		for _, name := range names {
+			device := self.wires[name]
+			held := ledger.Address(device.SidecarId())
+			if held == nil {
+				return fmt.Errorf("%s holds no address", name)
+			}
+			address := netip.AddrFrom4([4]byte{block[0], block[1], byte(held.HostBits >> 8), byte(held.HostBits)})
+			if !ranged.Contains(address) {
+				return fmt.Errorf("%s stands at %s, outside %s", name, address, ranged)
+			}
+			self.addresses[device] = address
+		}
+		return nil
+	})
+	self.requireAddresses(ctx, t)
+	version := self.standing(ctx, t)
+	if err := self.bridges.AwaitAdopted(ctx, version); err != nil {
+		self.bridges.FailProgress(t, "the devices take the moves", err, nil)
+	}
+	self.laptop.AwaitConfig(ctx, t, version)
+}
+
+// Waits until check passes on the ledger Ana's computer reads from the team's signed log.
+func (self *userTeam3Role) awaitLedger(ctx context.Context, t testing.TB, phase string, check func(ledger *sidecar.BridgeLedger) error) {
+	t.Helper()
+	follower := self.ana.Follower()
+	userRecoveryWait(ctx, t, phase, func() (bool, error) {
+		state, head, _, err := follower.Client().ReadMemberView(ctx)
+		if err != nil {
+			return false, err
+		}
+		rows, err := sidecar.NewBridgeLedgerHeadRows(head, nil)
+		if err != nil {
+			return false, err
+		}
+		ledger, err := sidecar.OpenBridgeLedger(rows, &sidecar.BridgeLedgerReader{State: state, RepoKeyAt: follower.RepoKeyAt})
+		if err != nil {
+			return false, err
+		}
+		if err := check(ledger); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
 }
