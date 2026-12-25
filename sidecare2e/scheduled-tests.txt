@@ -135,6 +135,8 @@ user stack hosted sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserNet1PhoneJoinsAnotherStore tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserNet1Desktop tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet1PairedAgain tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserNet1PairedAgain tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Tun tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Names
 user stack hosted sidecare2e TestE2eUserFind1 tags=sidecar_native_s5
