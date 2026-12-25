@@ -96,7 +96,7 @@ func TestNewKeyExchangeConnection(t *testing.T) {
 	state := &tls.ConnectionState{HandshakeComplete: true, CurveID: tls.X25519}
 	connection := newKeyExchangeConnection(server.KeyExchangeTargetConnect, state, server.KeyExchangeTransportH1, client, clientInfo)
 	want := server.KeyExchangeConnection{
-		Target: "connect", Transport: "h1", Group: tls.X25519, GroupKnown: true, AppVersion: "2026.12.15", DeviceType: "ios",
+		Target: "connect", Transport: "h1", Carrier: "h1", Group: tls.X25519, GroupKnown: true, AppVersion: "2026.12.15", DeviceType: "ios",
 	}
 	if *connection != want {
 		t.Errorf("connection %+v, want %+v", *connection, want)
@@ -122,8 +122,9 @@ func testKeyExchangeControl(store *testTransportDelayControlStore) *connectKeyEx
 	return newConnectKeyExchangeControlWithStore(context.Background(), DefaultConnectHandlerSettings(), store.read)
 }
 
-// Off by default and whenever the field is absent or is no release. A read that
-// fails or raises keeps the last value, set or not.
+// The code's release before the first read and whenever the field is absent. The
+// field moves it later or turns it off, never earlier. A read that fails or
+// raises keeps the last value, whatever chose it.
 func TestConnectKeyExchangeControl(t *testing.T) {
 	store := &testTransportDelayControlStore{}
 	control := testKeyExchangeControl(store)
@@ -131,8 +132,14 @@ func TestConnectKeyExchangeControl(t *testing.T) {
 	field := func(value string) map[string]string {
 		return map[string]string{model.ConnectMoveControlFieldKeyExchangeMinVersion: value}
 	}
-	if control.minVersion() != "" || (*connectKeyExchangeControl)(nil).minVersion() != "" {
-		t.Fatal("on before the first read")
+	if DefaultKeyExchangeMinVersion != "2026.12.1" {
+		t.Errorf("the code's minimum is %q", DefaultKeyExchangeMinVersion)
+	}
+	if control.minimum() != (connectKeyExchangeMinVersion{version: DefaultKeyExchangeMinVersion}) {
+		t.Fatalf("before the first read the minimum is %+v", control.minimum())
+	}
+	if (*connectKeyExchangeControl)(nil).minimum() != (connectKeyExchangeMinVersion{}) {
+		t.Fatal("a handler without a control has a minimum")
 	}
 	for _, step := range []struct {
 		name   string
@@ -141,9 +148,14 @@ func TestConnectKeyExchangeControl(t *testing.T) {
 		raise  bool
 		want   string
 	}{
-		{name: "a first read that fails", err: unavailable},
-		{name: "absent"},
-		{name: "absent beside the mover's fields", fields: map[string]string{model.ConnectMoveControlFieldMode: "on"}},
+		{name: "a first read that fails", err: unavailable, want: DefaultKeyExchangeMinVersion},
+		{name: "a first read that raises", raise: true, want: DefaultKeyExchangeMinVersion},
+		{name: "absent", want: DefaultKeyExchangeMinVersion},
+		{name: "absent beside the mover's fields", fields: map[string]string{model.ConnectMoveControlFieldMode: "on"}, want: DefaultKeyExchangeMinVersion},
+		{name: "the code's release, set", fields: field(DefaultKeyExchangeMinVersion), want: DefaultKeyExchangeMinVersion},
+		{name: "an earlier release", fields: field("2026.1.1"), want: DefaultKeyExchangeMinVersion},
+		{name: "off", fields: field(model.ConnectKeyExchangeMinVersionOff)},
+		{name: "a failed read after off", err: unavailable},
 		{name: "set", fields: field(testKeyExchangeMinVersion), want: testKeyExchangeMinVersion},
 		{name: "a failed read after set", err: unavailable, want: testKeyExchangeMinVersion},
 		{name: "a raised read after set", raise: true, want: testKeyExchangeMinVersion},
@@ -154,12 +166,12 @@ func TestConnectKeyExchangeControl(t *testing.T) {
 		{name: "no such day", fields: field("2026.2.30")},
 		{name: "empty", fields: field("")},
 		{name: "set a third time", fields: field(testKeyExchangeMinVersion), want: testKeyExchangeMinVersion},
-		{name: "deleted"},
-		{name: "a failed read after deleted", err: unavailable},
+		{name: "deleted", want: DefaultKeyExchangeMinVersion},
+		{name: "a failed read after deleted", err: unavailable, want: DefaultKeyExchangeMinVersion},
 	} {
 		store.set(step.fields, step.err, step.raise)
 		control.refresh()
-		if got := control.minVersion(); got != step.want {
+		if got := control.minimum().version; got != step.want {
 			t.Errorf("%s: %q, want %q", step.name, got, step.want)
 		}
 		if step.err == nil && !step.raise {
@@ -171,6 +183,15 @@ func TestConnectKeyExchangeControl(t *testing.T) {
 				t.Errorf("%s: the gauge is %v, want %v", step.name, got, enabled)
 			}
 		}
+	}
+	// a program that embeds the handler without a minimum has none to loosen
+	none := DefaultConnectHandlerSettings()
+	none.KeyExchangeMinVersion = ""
+	store.set(field(testKeyExchangeMinVersion), nil, false)
+	embedded := newConnectKeyExchangeControlWithStore(context.Background(), none, store.read)
+	embedded.refresh()
+	if embedded.minimum() != (connectKeyExchangeMinVersion{}) {
+		t.Errorf("a handler without a minimum took %+v from the control", embedded.minimum())
 	}
 	reads := store.readCount()
 	handler := &ConnectHandler{keyExchangeControl: control}
@@ -200,7 +221,7 @@ func TestConnectKeyExchangeControlLoop(t *testing.T) {
 	await := func(want string) {
 		t.Helper()
 		deadline := time.Now().Add(10 * time.Second)
-		for control.minVersion() != want {
+		for control.minimum().version != want {
 			if time.Now().After(deadline) {
 				t.Fatalf("the loop did not apply %q", want)
 			}
@@ -209,6 +230,8 @@ func TestConnectKeyExchangeControlLoop(t *testing.T) {
 	}
 	await(testKeyExchangeMinVersion)
 	store.set(nil, nil, false)
+	await(DefaultKeyExchangeMinVersion)
+	store.set(map[string]string{model.ConnectMoveControlFieldKeyExchangeMinVersion: model.ConnectKeyExchangeMinVersionOff}, nil, false)
 	await("")
 	store.set(map[string]string{model.ConnectMoveControlFieldKeyExchangeMinVersion: "2026.12.31"}, nil, false)
 	await("2026.12.31")
@@ -226,17 +249,73 @@ func TestConnectKeyExchangeControlLoop(t *testing.T) {
 	}
 }
 
-// An admitted connection is counted with its labels. What a minimum would refuse
-// is counted beside it only while none is set.
+// The code's minimum needs a sign that the carrier brings the app's own key
+// exchange: one post-quantum handshake of an app there. A front that ends the
+// clients' tls and dials on with a plain one would otherwise have every new app
+// refused. The control's word needs no sign.
+func TestConnectKeyExchangeDefaultNeedsAHybridOnTheCarrier(t *testing.T) {
+	connection := func(carrier string, transport string, group tls.CurveID, deviceType string) *server.KeyExchangeConnection {
+		return &server.KeyExchangeConnection{
+			Target: server.KeyExchangeTargetConnect, Transport: transport, Carrier: carrier,
+			Group: group, GroupKnown: true, AppVersion: testKeyExchangeNewVersion, DeviceType: deviceType,
+		}
+	}
+	const h1 = server.KeyExchangeTransportH1
+	const h3 = server.KeyExchangeTransportH3
+	const extender = server.KeyExchangeTransportExtender
+	for _, c := range []struct {
+		name string
+		// what the process saw before
+		seen []*server.KeyExchangeConnection
+		// the control's field, "" for absent
+		field   string
+		judged  *server.KeyExchangeConnection
+		refused bool
+	}{
+		{name: "nothing seen", judged: connection(h1, h1, tls.X25519, "android")},
+		{name: "only plain ones seen", seen: []*server.KeyExchangeConnection{connection(h1, h1, tls.X25519, "android"), connection(h1, h1, tls.CurveP256, "ios")}, judged: connection(h1, h1, tls.X25519, "android")},
+		{name: "a hybrid of an app seen", seen: []*server.KeyExchangeConnection{connection(h1, h1, tls.X25519MLKEM768, "ios")}, judged: connection(h1, h1, tls.X25519, "android"), refused: true},
+		{name: "a hybrid of a browser seen", seen: []*server.KeyExchangeConnection{connection(h1, h1, tls.X25519MLKEM768, "web")}, judged: connection(h1, h1, tls.X25519, "android")},
+		{name: "a hybrid on another carrier", seen: []*server.KeyExchangeConnection{connection(h3, h3, tls.X25519MLKEM768, "ios")}, judged: connection(h1, h1, tls.X25519, "android")},
+		{name: "a hybrid through an extender on another carrier", seen: []*server.KeyExchangeConnection{connection(h3, extender, tls.X25519MLKEM768, "ios")}, judged: connection(h1, extender, tls.X25519, "android")},
+		{name: "a hybrid through an extender on the carrier", seen: []*server.KeyExchangeConnection{connection(h1, extender, tls.X25519MLKEM768, "ios")}, judged: connection(h1, h1, tls.X25519, "android"), refused: true},
+		{name: "the control says so, nothing seen", field: DefaultKeyExchangeMinVersion, judged: connection(h1, h1, tls.X25519, "android"), refused: true},
+		{name: "the control says off, a hybrid seen", field: model.ConnectKeyExchangeMinVersionOff, seen: []*server.KeyExchangeConnection{connection(h1, h1, tls.X25519MLKEM768, "ios")}, judged: connection(h1, h1, tls.X25519, "android")},
+	} {
+		for _, redis := range []string{"answers", "has never answered"} {
+			if c.field != "" && redis != "answers" {
+				continue
+			}
+			store := &testTransportDelayControlStore{}
+			if c.field != "" {
+				store.set(map[string]string{model.ConnectMoveControlFieldKeyExchangeMinVersion: c.field}, nil, false)
+			}
+			if redis != "answers" {
+				store.set(nil, errors.New("synthetic redis unavailable"), false)
+			}
+			handler := &ConnectHandler{keyExchangeControl: testKeyExchangeControl(store)}
+			handler.keyExchangeControl.refresh()
+			for _, seen := range c.seen {
+				if handler.refuseKeyExchange(seen) {
+					t.Errorf("%s: refused %+v", c.name, seen)
+				}
+			}
+			if refused := handler.refuseKeyExchange(c.judged); refused != c.refused {
+				t.Errorf("%s, the store %s: refused=%t, want %t", c.name, redis, refused, c.refused)
+			}
+		}
+	}
+}
+
+// An admitted connection is counted with its labels, and once more when the
+// code's minimum would refuse it: before a sign that the carrier brings the
+// app's key exchange, and when the control loosened the minimum.
 func TestConnectCountsKeyExchanges(t *testing.T) {
 	store := &testTransportDelayControlStore{}
 	handler := &ConnectHandler{keyExchangeControl: testKeyExchangeControl(store)}
 	plain := &server.KeyExchangeConnection{
-		Target: server.KeyExchangeTargetConnect, Transport: server.KeyExchangeTransportDns,
-		Group: tls.CurveP384, GroupKnown: true, AppVersion: time.Now().UTC().Format("2006.1.2"), DeviceType: "macos",
-	}
-	if !server.AppVersionAtLeast(plain.AppVersion, keyExchangeDryRunMinVersion) {
-		t.Skip("the clock is before the dry run's release")
+		Target: server.KeyExchangeTargetConnect, Transport: server.KeyExchangeTransportDns, Carrier: server.KeyExchangeTransportDns,
+		Group: tls.CurveP384, GroupKnown: true, AppVersion: testKeyExchangeNewVersion, DeviceType: "macos",
 	}
 	group, version, platform := plain.Labels(time.Now())
 	if group != "other" || platform != "macos" {
@@ -247,33 +326,37 @@ func TestConnectCountsKeyExchanges(t *testing.T) {
 	before, refusalsBefore := testutil.ToFloat64(wouldRefuse), testutil.ToFloat64(refusals)
 
 	if handler.refuseKeyExchange(plain) {
-		t.Fatal("refused without a minimum")
+		t.Fatal("refused before a post-quantum key exchange was seen")
 	}
 	handler.countKeyExchange(plain)
 	if got := testutil.ToFloat64(wouldRefuse) - before; got != 1 {
-		t.Errorf("the dry run counted %v, want 1", got)
+		t.Errorf("%v admitted ones counted, want 1", got)
 	}
 	hybrid := *plain
 	hybrid.Group = tls.X25519MLKEM768
 	handler.countKeyExchange(&hybrid)
 	if got := testutil.ToFloat64(wouldRefuse) - before; got != 1 {
-		t.Errorf("the dry run counted a hybrid: %v", got)
+		t.Errorf("a hybrid counted as one the minimum would refuse: %v", got)
 	}
 	if got := testutil.ToFloat64(refusals) - refusalsBefore; got != 0 {
-		t.Errorf("%v refusals counted without a minimum", got)
+		t.Errorf("%v refusals counted, want none", got)
 	}
 
-	store.set(map[string]string{model.ConnectMoveControlFieldKeyExchangeMinVersion: "2026.1.1"}, nil, false)
-	handler.keyExchangeControl.refresh()
-	if !handler.refuseKeyExchange(plain) || handler.refuseKeyExchange(&hybrid) {
+	if handler.refuseKeyExchange(&hybrid) || !handler.refuseKeyExchange(plain) {
 		t.Error("the minimum does not refuse the plain one only")
 	}
 	if got := testutil.ToFloat64(refusals) - refusalsBefore; got != 1 {
 		t.Errorf("%v refusals counted, want 1", got)
 	}
+
+	store.set(map[string]string{model.ConnectMoveControlFieldKeyExchangeMinVersion: model.ConnectKeyExchangeMinVersionOff}, nil, false)
+	handler.keyExchangeControl.refresh()
+	if handler.refuseKeyExchange(plain) {
+		t.Error("the control's off still refuses")
+	}
 	handler.countKeyExchange(plain)
-	if got := testutil.ToFloat64(wouldRefuse) - before; got != 1 {
-		t.Errorf("the dry run counted %v while a minimum is set, want 1", got)
+	if got := testutil.ToFloat64(wouldRefuse) - before; got != 2 {
+		t.Errorf("%v admitted ones counted with the minimum off, want 2", got)
 	}
 }
 
@@ -394,9 +477,10 @@ func dialKeyExchange(
 	return testKeyExchangeOutcome{refused: refused, detail: fmt.Sprintf("reason %d: %v", reason, err)}
 }
 
-// Every carrier refuses a plain connection of a new app, saying why, once the
-// operator set a minimum, and admits it before and after. What the minimum does
-// not cover is admitted throughout.
+// Every carrier refuses a plain connection of a new app, saying why, under the
+// minimum the control sets, and admits it with the control's off. With no field
+// the code's minimum refuses it once the carrier brought a post-quantum one.
+// What the minimum does not cover is admitted throughout.
 func TestConnectRefusesAPlainKeyExchange(t *testing.T) {
 	environment := server.DefaultTestEnv()
 	environment.RerunCount = 0
@@ -429,6 +513,7 @@ func TestConnectRefusesAPlainKeyExchange(t *testing.T) {
 			refused    bool
 		}{
 			{minVersion: "", group: tls.X25519, appVersion: testKeyExchangeNewVersion, deviceType: "android"},
+			{minVersion: model.ConnectKeyExchangeMinVersionOff, group: tls.X25519, appVersion: testKeyExchangeNewVersion, deviceType: "android"},
 			{minVersion: testKeyExchangeMinVersion, group: tls.X25519, appVersion: testKeyExchangeNewVersion, deviceType: "android", refused: true},
 			{minVersion: testKeyExchangeMinVersion, group: tls.CurveP256, appVersion: testKeyExchangeNewVersion, deviceType: "ios", refused: true},
 			{minVersion: testKeyExchangeMinVersion, group: tls.X25519MLKEM768, appVersion: testKeyExchangeNewVersion, deviceType: "android"},
@@ -436,7 +521,10 @@ func TestConnectRefusesAPlainKeyExchange(t *testing.T) {
 			{minVersion: testKeyExchangeMinVersion, group: tls.X25519, appVersion: "", deviceType: "android"},
 			{minVersion: testKeyExchangeMinVersion, group: tls.X25519, appVersion: testKeyExchangeNewVersion, deviceType: "web"},
 			{minVersion: "not a release", group: tls.X25519, appVersion: testKeyExchangeNewVersion, deviceType: "android"},
-			{minVersion: "", group: tls.X25519, appVersion: testKeyExchangeNewVersion, deviceType: "android"},
+			{minVersion: model.ConnectKeyExchangeMinVersionOff, group: tls.X25519, appVersion: testKeyExchangeNewVersion, deviceType: "android"},
+			{minVersion: "", group: tls.X25519, appVersion: testKeyExchangeNewVersion, deviceType: "android", refused: true},
+			{minVersion: "", group: tls.X25519MLKEM768, appVersion: testKeyExchangeNewVersion, deviceType: "android"},
+			{minVersion: "", group: tls.X25519, appVersion: "2026.11.30", deviceType: "android"},
 		} {
 			setMinVersion(step.minVersion)
 			for _, carrier := range carriers {

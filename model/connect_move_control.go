@@ -37,8 +37,9 @@
 //     the api processes. Hosted devices discover in process and never see it.
 //   - `keyExchangeMinVersion`: the first app release whose connections are
 //     refused when their tls has no post-quantum key exchange (connect
-//     transport_key_exchange.go), such as 2026.12.15. Read by the connect
-//     handlers, not by the mover.
+//     transport_key_exchange.go), in place of the code's: off, or a later
+//     release such as 2026.12.15. Read by the connect handlers, not by the
+//     mover.
 //
 // Retired fields, ignored while they are still in the hash, until ops removes
 // them: `stuckProviderSignal` and `stuckProviderRecycle`, which chose the api
@@ -68,8 +69,8 @@
 //     control sets none. The two switches never read each other's field.
 //   - `windowStrictHandover` can turn the apps' handover off, never on past an
 //     app's own setting.
-//   - `keyExchangeMinVersion` refuses connections that are accepted while it is
-//     absent, and accepts none that are not.
+//   - `keyExchangeMinVersion` can move the minimum to a later release or turn
+//     it off, never to a release before `KeyExchangeMinVersion`.
 //
 // A field that does not parse narrows as far as it can: mode off,
 // maxPerMinute 0, an infinite tolerance (no balance sources), drain moves off,
@@ -78,8 +79,8 @@
 // neither off nor all and names no real block turns its switch off everywhere.
 // A `windowStrictHandover` that does not parse overrides nothing, as an absent
 // one does: the field is an off switch whose default is each app's own
-// setting. A `keyExchangeMinVersion` that is no release refuses nothing, as an
-// absent one: a misspelled one must not lock clients out.
+// setting. A `keyExchangeMinVersion` that is no release refuses nothing, as off
+// does: the field only loosens, and a misspelled one must not lock clients out.
 // An absent key or field leaves the code default. A reader that cannot read
 // the control acts as if the mode were off (the mover does); the connect
 // handlers keep the transport delay and the key exchange minimum of their last
@@ -115,6 +116,9 @@ const (
 
 	ConnectMoveControlFieldKeyExchangeMinVersion = "keyExchangeMinVersion"
 )
+
+// The value of `keyExchangeMinVersion` that refuses nothing.
+const ConnectKeyExchangeMinVersionOff = "off"
 
 // The values of a block list field (`localTransport`, `localForward`) that
 // are not block lists.
@@ -201,6 +205,11 @@ type ConnectMoveControlCeiling struct {
 	// `LocalForwardDefault`: the blocks while the control sets none, in the
 	// control's syntax. Not a ceiling.
 	LocalForwardDefault string
+	// The connect handler's `KeyExchangeMinVersion`: the first app release
+	// refused without a post-quantum key exchange while the control sets none,
+	// and the earliest one the control can set. Empty refuses none, whatever
+	// the control sets; every reader but the handler leaves it empty.
+	KeyExchangeMinVersion string
 }
 
 // The effective control: the code settings as the Redis control narrowed them.
@@ -241,6 +250,8 @@ type ConnectMoveControl struct {
 	// The first app release refused without a post-quantum key exchange. Empty
 	// refuses none.
 	KeyExchangeMinVersion string
+	// The control set KeyExchangeMinVersion: it is not the code's default.
+	KeyExchangeMinVersionSet bool
 }
 
 // Whether the exchanges of block deliver transports in process.
@@ -265,6 +276,8 @@ func NarrowConnectMoveControl(fields map[string]string, ceiling ConnectMoveContr
 		Placement:      ceiling.EnablePlacement,
 		LocalPlacement: ceiling.EnableLocalPlacement,
 		TransportDelay: ceiling.EnableTransportDelay,
+
+		KeyExchangeMinVersion: ceiling.KeyExchangeMinVersion,
 	}
 
 	modeValue, modeSet := fields[ConnectMoveControlFieldMode]
@@ -342,9 +355,12 @@ func NarrowConnectMoveControl(fields map[string]string, ceiling ConnectMoveContr
 		}
 	}
 
-	if value, ok := fields[ConnectMoveControlFieldKeyExchangeMinVersion]; ok {
-		// a value that is no release refuses nothing
-		if value = strings.TrimSpace(value); server.IsAppVersion(value) {
+	if value, ok := fields[ConnectMoveControlFieldKeyExchangeMinVersion]; ok && ceiling.KeyExchangeMinVersion != "" {
+		control.KeyExchangeMinVersionSet = true
+		if value = strings.TrimSpace(value); !server.IsAppVersion(value) {
+			// off, or a value that is no release, refuses nothing
+			control.KeyExchangeMinVersion = ""
+		} else if server.AppVersionAtLeast(value, ceiling.KeyExchangeMinVersion) {
 			control.KeyExchangeMinVersion = value
 		}
 	}
