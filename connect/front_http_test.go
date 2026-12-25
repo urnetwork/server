@@ -187,6 +187,7 @@ func TestFrontTlsHandshakeReasonReadsOnlyTheError(t *testing.T) {
 		{message: prefix6 + "remote error: tls: unknown certificate authority\n", reason: frontTlsHandshakeReasonCertificate},
 		{message: prefix4 + "remote error: tls: expired certificate\n", reason: frontTlsHandshakeReasonCertificate},
 		{message: prefix4 + nginx.TlsNoCertificateMessage + "\n", reason: frontTlsHandshakeReasonUnknownName},
+		{message: prefix4 + nginx.TlsClientClosedMessage + "\n", reason: frontTlsHandshakeReasonClosedWaiting},
 		{message: prefix4 + "remote error: tls: handshake failure\n", reason: frontTlsHandshakeReasonClientAlert},
 		{message: prefix6 + "remote error: tls: user canceled\n", reason: frontTlsHandshakeReasonClientAlert},
 		// the front's own certificate problem is not the client refusing it
@@ -195,16 +196,17 @@ func TestFrontTlsHandshakeReasonReadsOnlyTheError(t *testing.T) {
 		{message: "http: TLS handshake error from 203.0.113.7:4242\n", reason: frontTlsHandshakeReasonOther},
 	}
 	reasons := map[string]bool{
-		frontTlsHandshakeReasonClosed:      true,
-		frontTlsHandshakeReasonTimeout:     true,
-		frontTlsHandshakeReasonVersion:     true,
-		frontTlsHandshakeReasonCipher:      true,
-		frontTlsHandshakeReasonCertificate: true,
-		frontTlsHandshakeReasonUnknownName: true,
-		frontTlsHandshakeReasonAlpn:        true,
-		frontTlsHandshakeReasonNotTls:      true,
-		frontTlsHandshakeReasonClientAlert: true,
-		frontTlsHandshakeReasonOther:       true,
+		frontTlsHandshakeReasonClosed:        true,
+		frontTlsHandshakeReasonClosedWaiting: true,
+		frontTlsHandshakeReasonTimeout:       true,
+		frontTlsHandshakeReasonVersion:       true,
+		frontTlsHandshakeReasonCipher:        true,
+		frontTlsHandshakeReasonCertificate:   true,
+		frontTlsHandshakeReasonUnknownName:   true,
+		frontTlsHandshakeReasonAlpn:          true,
+		frontTlsHandshakeReasonNotTls:        true,
+		frontTlsHandshakeReasonClientAlert:   true,
+		frontTlsHandshakeReasonOther:         true,
 	}
 	seenReasons := map[string]bool{}
 	for _, c := range cases {
