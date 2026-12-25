@@ -763,9 +763,9 @@ user stack default sidecare2e TestE2eUserCache8
 user stack default sidecare2e TestE2eUserCache8Direct
 user stack default sidecare2e TestE2eUserCache9
 user stack default sidecare2e TestE2eUserCache9Direct
-# Not scheduled: TestE2eUserCache10LongerWrites, for nothing tells the broker which cache writes were bought for 12 hours, and how it learns that is for the owner to decide (D-CACHE-13).
 user stack default sidecare2e TestE2eUserCache10
 user stack default sidecare2e TestE2eUserCache10Gemini
+user stack default sidecare2e TestE2eUserCache10LongerWrites
 user stack default sidecare2e TestE2eUserDue1
 user stack default sidecare2e TestE2eUserDue1LocalTime
 user stack default sidecare2e TestE2eUserDue1Terminal

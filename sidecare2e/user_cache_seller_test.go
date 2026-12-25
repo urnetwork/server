@@ -84,11 +84,6 @@ func (self *userCacheFormsModel) priceNanoUsd(units sidecar.ComputeUnits) int64 
 // What a call of the seller's counts is charged its network.
 func (self *userCacheFormsModel) charge(usage *computetest.FakeInferenceUsage) userCacheFormsCharge {
 	units := self.units(usage)
-	if self.api == sidecar.InferApiResponses {
-		// Responses' usage names no lifetime, so its longer writes are charged as the shorter ones: less than the seller
-		// bills for them (TestE2eUserCache10LongerWrites)
-		units.CacheWriteLongTokens = 0
-	}
 	// a charge names the model without the effort it was asked at
 	return userCacheFormsCharge{catalogId: strings.TrimSuffix(self.name(), "-off"), units: units, amountNanoUsd: self.priceNanoUsd(units)}
 }
@@ -98,6 +93,12 @@ type userCacheFormsCharge struct {
 	catalogId     string
 	units         sidecar.ComputeUnits
 	amountNanoUsd int64
+}
+
+// Whether a head it is asked for again and again is kept longer: its cache sells a longer lifetime, and its API's usage
+// tells that lifetime's writes from the others, which only Messages' does (DESIGN-COMPUTE §50.9).
+func (self *userCacheFormsModel) keepsLonger() bool {
+	return 1 < len(self.cache.Lifetimes) && self.api == sidecar.InferApiMessages
 }
 
 // The shorter lifetime of its cache; five minutes where the catalog names none.
