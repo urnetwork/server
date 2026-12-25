@@ -13,8 +13,9 @@ package sidecarrestore
 //	sidecars  one page of its sidecars' gkm objects
 //
 // A hold covering the network defers a stage's deletes to its end, read at the bound before each DELETE. Nothing runs
-// while sidecar.yml's reseed or restore_hold is on, nor for a network whose row a restore brought back. Each run
-// rereads what it changes, so a repeat changes nothing more.
+// while sidecar.yml's reseed or restore_hold is on, nor for a network whose row a restore brought back. Both are read
+// at each run's start and again before each repo's move and each page of the log's deletes, so a restore begun mid-run
+// stops the run at its next write. Each run rereads what it changes, so a repeat changes nothing more.
 
 import (
 	"context"
@@ -35,6 +36,14 @@ import (
 
 // Deps or settings no run can use: nothing was touched.
 var ErrNetworkHostedDeleteDeps = errors.New("network.hosted_delete deps invalid")
+
+// Why a run stopped before a repo's move, which ends the run and is no failure of it.
+var (
+	// a restore or a re-seed began
+	errNetworkHostedDeletePaused = errors.New("a restore or a re-seed is under way")
+	// the network's row came back
+	errNetworkHostedDeleteRestored = errors.New("the network's row came back")
+)
 
 // The job's tunables. Every limit is a field (QD-702).
 type NetworkHostedDeleteSettings struct {
@@ -195,7 +204,12 @@ func (self *networkHostedDeleteRun) store() error {
 	pendingCount := 0
 	for _, repoId := range repoIds {
 		pending, err := self.shred(repoId)
-		if err != nil {
+		switch {
+		case errors.Is(err, errNetworkHostedDeletePaused):
+			return self.again(self.now.Add(self.settings.PausedRecheckInterval))
+		case errors.Is(err, errNetworkHostedDeleteRestored):
+			return nil
+		case err != nil:
 			return err
 		}
 		if pending {
@@ -209,7 +223,8 @@ func (self *networkHostedDeleteRun) store() error {
 	return self.deps.Tasks.Schedule(self.ctx, logArgs.Request(self.now, self.settings.RunMaxTime))
 }
 
-// Takes one repo as far as this run can, and says whether something of it is still to end.
+// Takes one repo as far as this run can, and says whether something of it is still to end. An error of
+// errNetworkHostedDeletePaused or errNetworkHostedDeleteRestored moved nothing.
 func (self *networkHostedDeleteRun) shred(repoId sidecar.Id) (pending bool, returnErr error) {
 	networkId := self.args.NetworkId
 	// one deletion of one network: its id names it, the same on every run
@@ -222,6 +237,20 @@ func (self *networkHostedDeleteRun) shred(repoId sidecar.Id) (pending bool, retu
 		Budget:     self.deps.Budget,
 		PriceTable: self.priceTable,
 		RetryCount: self.settings.RepoTransitionRetryCount,
+		// no move is undone, and one waits on the write budget's and the clusters' time
+		BeforeWrite: func(ctx context.Context, read *EvsRepoRead) error {
+			if self.paused() {
+				return errNetworkHostedDeletePaused
+			}
+			restored, err := self.restored()
+			if err != nil {
+				return err
+			}
+			if restored {
+				return errNetworkHostedDeleteRestored
+			}
+			return nil
+		},
 	}, read, networkId, repoId, deletionId, self.now)
 	if err != nil {
 		return false, err
