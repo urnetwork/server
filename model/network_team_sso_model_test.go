@@ -386,7 +386,7 @@ func TestSsoRequiredTellsWhenAFirstFailedCheckCrossesAChange(t *testing.T) {
 
 // The record of a team's one domain is deleted while the team requires its IdP. Owners hear of it at the first failed
 // check, once; at the drop the rule ends with it, by the system, and the converted Owner, whose last IdP sign-in is 8
-// days old, signs in with its password again. Until the repair the team refused every sign-in from then on, for good.
+// days old, signs in with its password again: no domain is left whose IdP could sign anybody in.
 func TestSsoRequiredEndsWithItsLastDomain(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()

@@ -179,7 +179,9 @@ func TestTeamSeatLastSeatHasOneTaker(t *testing.T) {
 			group.Add(1)
 			go func() {
 				defer group.Done()
-				results[i], errs[i] = self.invites.accept(args[i], callers[i])
+				server.HandleError(func() {
+					results[i], errs[i] = self.invites.accept(args[i], callers[i])
+				}, func(err error) { errs[i] = err })
 			}()
 		}
 		group.Wait()
