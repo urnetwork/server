@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net"
 	"os"
@@ -397,9 +398,7 @@ func (self *thr6Work) start(ctx context.Context, t testing.TB) {
 	given := session.begin(ctx, "startup")
 	lines := regexp.MustCompile(`(?m)^[0-9a-f]{32} \| .*$`).FindAllString(given, -1)
 	if len(lines) != 3 {
-		// ur status names the model rule that keeps a session's threads from it
-		status := self.claude.cli.converse(ctx, nil, "status")
-		t.Fatalf("the session starts with %d threads:\n%s\nur status: %v\n%s", len(lines), given, status.err, status.output)
+		t.Fatalf("the session starts with %d threads:\n%s\n%s", len(lines), given, self.startReasons(ctx, session))
 	}
 	for _, name := range []string{thr6Rounding, thr6Receipts, thr6Coupons} {
 		index := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, self.threads[name]+" ") })
@@ -441,6 +440,34 @@ func (self *thr6Work) start(ctx context.Context, t testing.TB) {
 			t.Fatalf("the session's word changed %s\n%s", name, thrLeftText(review))
 		}
 	}
+}
+
+// What a failure prints of a session that started without its threads: the hook answers nothing whatever kept them from it,
+// so each thing it asks is asked again, the model rule, the Harness, ur's own tool and the hook itself.
+func (self *thr6Work) startReasons(ctx context.Context, session *thr6Session) string {
+	said := []string{}
+	core := self.desk.core
+	rule, err := core.McpModelFloor(ctx, core.Identity().NetworkId)
+	said = append(said, fmt.Sprintf("the model rule of a read: %q, %v", rule, err))
+	opening, err := self.desk.harness.SessionThreadOpening(ctx, sidecar.ThreadSource{Kind: sidecar.ThreadSourceSession, Harness: userRecordHarnessName,
+		Session: session.id, Folder: session.project}, sidecar.DefaultSidecarSettings().Ingest.HookContextByteCount)
+	if err != nil {
+		said = append(said, fmt.Sprintf("the Harness's opening: %v", err))
+	} else {
+		said = append(said, fmt.Sprintf("the Harness's opening: %d threads in %d bytes", opening.Count, len(opening.Context)))
+	}
+	reply, err := session.relay.CallTool(ctx, &mcpclient.CallToolParams{Name: sidecar.HarnessToolThreadsList, Arguments: map[string]any{}})
+	listed, _ := json.Marshal(reply)
+	said = append(said, fmt.Sprintf("threads_list: %v %s", err, listed))
+	runs, err := session.runs.List(ctx)
+	for _, run := range runs {
+		said = append(said, fmt.Sprintf("the run of %q in process %d: tainted %t for %v, gaps %v", run.SessionIds, run.ProcessId, run.Tainted, run.TaintReasons, run.Gaps))
+	}
+	if err != nil {
+		said = append(said, fmt.Sprintf("the runs: %v", err))
+	}
+	said = append(said, fmt.Sprintf("the hook asked again prints %d bytes", len(session.report(ctx, "SessionStart", map[string]any{"source": "startup", "model": "recorded-model"}))))
+	return strings.Join(said, "\n")
 }
 
 // Step 2: Codex asks something in its last message and nothing more is heard of it. An hour later, and no sooner, the
