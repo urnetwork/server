@@ -318,15 +318,20 @@ func TestAnInviteIsHeldToTheLogsWordOnItsMakersRights(t *testing.T) {
 	})
 }
 
-// Rights end with the membership, and a role signed later leaves them as the log has them: an Admin who is made a
-// Member keeps what an own role gives.
+// Rights end with the membership, and until then a new base and a role signed later leave them as the log has them: an
+// Admin who is made a Member keeps what an own role gives.
 func TestRightsStayBesideARoleAndEndWithTheMembership(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newRightsTeam(t)
 		rights := sidecar.MemberRightRead | sidecar.MemberRightKeys
 		self.setRights(t, rights, true)
-		self.setCreatorAdmin(t, true)
+		self.foldBase(t, func(rows *bridge.ProjectionRows) {
+			connect.AssertEqual(t, len(rows.RoleRights), 1)
+		})
 		access, ok := MemberRole(self.ctx, self.networkId, self.creator.MemberId)
+		connect.AssertEqual(t, ok && access == NetworkMemberAccess{Role: NetworkMemberRoleMember, Rights: rights}, true)
+		self.setCreatorAdmin(t, true)
+		access, ok = MemberRole(self.ctx, self.networkId, self.creator.MemberId)
 		connect.AssertEqual(t, ok && access == NetworkMemberAccess{Role: NetworkMemberRoleAdmin, Rights: rights}, true)
 		self.setCreatorAdmin(t, false)
 		access, ok = MemberRole(self.ctx, self.networkId, self.creator.MemberId)
