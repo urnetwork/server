@@ -27,6 +27,10 @@ var removedNames = []removedName{
 	{name: "ContractHoleCompatibilityFallback"},
 	// a constant false that kept a branch for a stopped stats export
 	{name: "exportStatsDisabled"},
+	// two fields of a location search that never changed its answer; clients
+	// still send them and the search ignores them
+	{name: "max_distance_fraction"},
+	{name: "enable_max_distance_fraction"},
 }
 
 // No Go source outside tests holds a removed name as a word of its own, in

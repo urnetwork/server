@@ -1215,8 +1215,6 @@ func queryLocationDirectory(ctx context.Context) map[server.Id]*locationDirector
 	return entries
 }
 
-const DefaultMaxDistanceFraction = float32(0.2)
-
 const StrongPrivacyLaws = "Strong Privacy Laws and Internet Freedom"
 
 // The canonical place list the seeder reads
@@ -3894,12 +3892,8 @@ type LocationDeviceResult struct {
 }
 
 type FindLocationsArgs struct {
-	Query string `json:"query"`
-	// the max search distance is `MaxDistanceFraction * len(Query)`
-	// in other words `len(Query) * (1 - MaxDistanceFraction)` length the query must match
-	MaxDistanceFraction       float32 `json:"max_distance_fraction,omitempty"`
-	EnableMaxDistanceFraction bool    `json:"enable_max_distance_fraction,omitempty"`
-	RankMode                  string  `json:"rank_mode"`
+	Query    string `json:"query"`
+	RankMode string `json:"rank_mode"`
 	// Sent by a client whose connections require end-to-end encryption, for
 	// the list of modern supply. Every list has been that list since
 	// 2026-12-10, set or unset (locationSupply.listed), since every lookup
