@@ -190,8 +190,15 @@ func teamSeatsPlanInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 				MinSeats: plan.usedSeats,
 			}
 		}
-	} else if plan.seats < seats && model.HasOpenStripeInvoicePaymentFailureInTx(ctx, tx, networkId) {
-		return nil, teamSeatsRefusal(TeamSeatsErrorCodePaymentDue, "The last payment failed. Pay it first, then add seats.")
+	} else if periodEnded := !now.Before(plan.stripe.PeriodEndTime); plan.seats < seats || periodEnded && plan.nextSeats < seats {
+		if model.HasOpenStripeInvoicePaymentFailureInTx(ctx, tx, networkId) {
+			return nil, teamSeatsRefusal(TeamSeatsErrorCodePaymentDue, "The last payment failed. Pay it first, then add seats.")
+		}
+		if periodEnded {
+			// Stripe bills the next period already, and the job opens it here within minutes. Until then
+			// the seats of the last one would count as paid for, and come back free
+			return nil, teamSeatsRefusal(TeamSeatsErrorCodeBusy, "The next period is just beginning. Try again in a few minutes.")
+		}
 	}
 	plan.stripeSeats = seats - plan.otherSeats
 	return plan, nil
