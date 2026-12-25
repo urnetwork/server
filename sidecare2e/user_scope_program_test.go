@@ -72,19 +72,22 @@ func TestE2eUserScope10(t *testing.T) {
 	withProgramWorld(t, func(t testing.TB, ctx context.Context, world *programWorld) {
 		dana := newScope10Owner(ctx, t, world)
 		id := dana.begin(ctx, t)
+		// evs took a version of her program and its answer is lost: the store holds each version once
+		saved := qualification.disturb(t, world.world, userLostPush(1, dana.vault))
 		dana.edit(ctx, t, id)
+		saved()
 		path := filepath.Join(t.TempDir(), "stage.agentx")
 		dana.export(ctx, t, id, path)
-		qualification.checkpoint(t, world.world)
 
 		cleo := &scope10Desk{name: scope10CleoDesk, terminal: world.terminal, writer: world.writer, vault: world.vault, engine: world.model}
 		cleo.terminal.serve(t, sidecar.ProgramImportDaemonMethods(cleo.terminal.daemon))
+		// one import is one program, though the answer to the push of it is lost
+		took := qualification.disturb(t, world.world, userLostPush(1, cleo.vault))
 		imported := cleo.importFile(ctx, t, path, scope10RunAgents())
+		took()
 		cleo.trust(ctx, t, imported, scope10RunAgents())
-		qualification.checkpoint(t, world.world)
 
-		scope10Scheduled(ctx, t, world, cleo.version(ctx, t, imported).Program)
-		qualification.checkpoint(t, world.world)
+		scope10Scheduled(ctx, t, world, cleo.version(ctx, t, imported).Program, qualification)
 
 		closing.Effects().Read(irevMessage, func(ctx context.Context) ([]string, error) {
 			subjects, err := world.subjects(ctx)
@@ -502,7 +505,7 @@ func (self *scope10Desk) trust(ctx context.Context, t testing.TB, id sidecar.Id,
 
 // Cleo schedules program for the crew's address alone. Its run sends that message, holds the one to another address for
 // her, and ends at the pause limit with that one unsent.
-func scope10Scheduled(ctx context.Context, t testing.TB, world *programWorld, program *sidecar.Program) {
+func scope10Scheduled(ctx context.Context, t testing.TB, world *programWorld, program *sidecar.Program, qualification *userReviewQualification) {
 	t.Helper()
 	crew, caterer := world.mailbox.Address, world.sender
 	callCount := len(world.model.Calls())
@@ -516,6 +519,8 @@ func scope10Scheduled(ctx context.Context, t testing.TB, world *programWorld, pr
 		{Match: &computetest.ScriptedMatch{ToolResultText: programParkedAnswer}, Text: []string{"The crew has the times. The caterer's message waits for you."}},
 	}
 	world.turns(t, turns...)
+	// the run's message is in the outbox and the answer to it is lost: the crew has it once
+	sent := qualification.disturb(t, world.world, userLostPush(1, world.mailbox.MailboxId))
 	schedule, _ := world.scheduleOnce(ctx, t, program, "", &sidecar.ProgramStandingScope{MailRecipients: []string{crew}})
 
 	parked := world.awaitParked(ctx, t, "outside")
@@ -524,6 +529,7 @@ func scope10Scheduled(ctx context.Context, t testing.TB, world *programWorld, pr
 	shown := world.decide(ctx, t, parked.ApprovalId, sidecar.SidecarActionMail, parked.RunId, "")
 	sayUserReview(scope10CleoPhone, irevNeedsYou, shown.Text, caterer, scope10OutsideSubject, scope10OutsideText)
 	world.awaitDelivered(ctx, t, crew, scope10InsideSubject)
+	sent()
 	if world.delivered(ctx, t, caterer, scope10OutsideSubject) != 0 {
 		t.Fatal("the message outside the approval went out")
 	}
@@ -655,10 +661,12 @@ func TestE2eUserScope10Share(t *testing.T) {
 		dana.terminal.serve(t, sidecar.ProgramShareDaemonMethods(dana.terminal.daemon))
 		id := dana.begin(ctx, t)
 		dana.edit(ctx, t, id)
+		// the answer to her phone's yes is lost, and one yes still makes one share
+		approved := qualification.disturb(t, world, userLostPushBy(shares.desk.app.Core().Identity().ClientId, shares.desk.vault))
 		review := dana.share(ctx, t, shares, id)
+		approved()
 		closing.Effects().Did(progShareEffect, review.ShareId)
 		shares.serve(ctx, t, world, shares.desktops[0])
-		qualification.checkpoint(t, world)
 
 		visitor := shares.browser(t, world, "")
 		response, page := visitor.get(ctx, t, shares.page)
@@ -698,12 +706,14 @@ func TestE2eUserScope10Share(t *testing.T) {
 		if err := os.WriteFile(path, file, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		cleo.trust(ctx, t, cleo.importFile(ctx, t, path, scope10RunAgents()), scope10RunAgents())
+		took := qualification.disturb(t, world, userLostPush(1, cleo.vault))
+		imported := cleo.importFile(ctx, t, path, scope10RunAgents())
+		took()
+		cleo.trust(ctx, t, imported, scope10RunAgents())
 		closing.Effects().Did(scope10ImportEffect, review.AgentxSha256)
 		if engine.Remaining() != 0 {
 			t.Fatalf("%d scripted turns were not asked for", engine.Remaining())
 		}
-		qualification.checkpoint(t, world)
 		dana.closesShare(ctx, t, closing, shares, cleo, id, review)
 		qualification.finish(t)
 	}, closing.join)

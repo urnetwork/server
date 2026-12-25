@@ -90,7 +90,7 @@ func TestE2eUserAttach14(t *testing.T) {
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "ATTACH-14", nil)
 	executable := buildUserGatewayUr(t)
-	qualification := qualifyUserReview(t, "ATTACH-14", 2)
+	qualification := qualifyUserReview(t, "ATTACH-14", 1)
 	closing.leaveOut("the case buys and sends nothing", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the case reads the network's log around each step: one base for the pushed policy and none for a hide or a label", sidecartest.CaseCheckRecord)
 	stores := t.TempDir()
@@ -130,11 +130,9 @@ func TestE2eUserAttach14(t *testing.T) {
 
 		self := openAttach14(t, ctx, world, closing, stores, executable)
 		defer self.close()
-		self.narrow(t, ctx)
-		qualification.checkpoint(t, world.world)
+		self.narrow(t, ctx, qualification)
 		self.fillLaptop(t, ctx)
 		self.fillPhone(t, ctx)
-		qualification.checkpoint(t, world.world)
 
 		qualification.finish(t)
 		closing.finish(ctx, t)
@@ -343,7 +341,7 @@ func attach14Serve(t testing.TB, owner string, port uint16) *itBridgeService {
 }
 
 // Step 1: the rule's two ports from the policy's text to a flow, then one of them hidden under both flows.
-func (self *attach14Case) narrow(t testing.TB, ctx context.Context) {
+func (self *attach14Case) narrow(t testing.TB, ctx context.Context, qualification *userReviewQualification) {
 	t.Helper()
 	laptop, phone, world := self.laptop, self.phone, self.world
 	role := laptop.peer.currentWire().bridge
@@ -362,6 +360,19 @@ func (self *attach14Case) narrow(t testing.TB, ctx context.Context) {
 	ports := self.policyFile(t, "ports.json", "tcp:3000", "tcp:5173")
 	push := func() *userFlTerminal {
 		return self.cli.converse(ctx, []userFlAnswer{{question: "sign and save this policy as the network's?", reply: "y"}}, "acl", "push", ports)
+	}
+	if qualification.falls() {
+		// api took the policy and its answer is lost: she is not told that it is saved, though it is in force, and saves it
+		// again
+		base := world.tip()
+		lost := qualification.put(t, world.world, userLostConfigBase())
+		if unheard := push(); unheard.err == nil || strings.Contains(unheard.output, "the policy is saved") {
+			t.Fatalf("ur acl push whose answer was lost: %v\n%s", unheard.err, unheard.output)
+		}
+		lost()
+		if err := laptop.peer.t3.Follower().Client().CatchUp(ctx); err != nil || world.tip() <= base {
+			t.Fatalf("the policy whose answer was lost stands at %d, after %d: %v", world.tip(), base, err)
+		}
 	}
 	pushed := push()
 	for pushed.err != nil && strings.Contains(pushed.output, "Run the ACL preview again") && ctx.Err() == nil {

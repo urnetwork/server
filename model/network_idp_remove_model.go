@@ -28,6 +28,11 @@ package model
 //	             is not linked yet. With none left no sign-in could ever move
 //	             one, so whoever still stands keeps the access without it. One
 //	             that has passed stays: the IdP may have ended that person
+//	names        without SCIM the IdP may also have ended somebody whose deadline
+//	             is still ahead, and nothing here can tell. The answer names whose
+//	             access stays open, the longest away from the IdP first, a plan
+//	             names them before the Owner decides, and the team's log keeps
+//	             each one's member.reauth_clear, as the operator's run does
 //	SCIM         the team's one bearer is the directory's of the IdP the domains
 //	             lead to: it goes with that IdP and stays with any other. Who
 //	             was denied stays denied, and what is queued for an admin device
@@ -35,10 +40,12 @@ package model
 //	invitations  stay, and so do memberships that wait for one: each is an
 //	             Owner's or Admin's word on an email address, not the IdP's
 //
-// The Owner's alone, by a fresh sign-in of its own or a one-command admin token
-// (`ur admin idp remove`), and on every tier, as the rule's stop: a team that fell
-// off its plan gets out of a dead IdP too. A removal writes idp.remove, with what
-// it ended beside it, and owes Owners and Admins the network authority notice.
+// The Owner's alone, by a sign-in of its own or a one-command admin token (`ur
+// admin idp remove`), and on every tier, as the rule's stop: a team that fell off
+// its plan gets out of a dead IdP too. A removal writes idp.remove, with what it
+// ended beside it, and owes Owners and Admins the network authority notice. A
+// caller whose answer was lost finds the IdP gone when it asks again, and the log
+// says what the removal did.
 
 import (
 	"context"
@@ -57,7 +64,7 @@ const AdminEventActionIdpRemove = "idp.remove"
 // The refusals of the IdP's removal, fixed text that names no id.
 const (
 	networkIdpRemoveRefusedMessage  = "Only the team's Owners may remove its IdPs."
-	networkIdpRemoveUnknownMessage  = "The team has no such IdP."
+	networkIdpRemoveUnknownMessage  = "The team has no such IdP. If it was removed, the team's log says by whom, and whose access stays open without it."
 	networkIdpRemoveRequiredMessage = "The team signs in only through this IdP. Stop requiring it before you remove it."
 	networkIdpRemoveNextMessage     = "The team signs in only through its IdP, and the one that would take this one's place has not let in both you and the person whose account became this team. Stop requiring the IdP before you remove this one, and require the next one once it has."
 )
@@ -73,6 +80,33 @@ type RemoveNetworkIdpArgs struct {
 	// the IdP to remove; without it nothing changes, and the answer lists the
 	// team's
 	IdpId *server.Id `json:"idp_id,omitempty"`
+	// answers what the IdP's removal would do, and removes nothing
+	Plan bool `json:"plan,omitempty"`
+}
+
+// What a removal leaves a member's access at.
+const (
+	// no reauth_deadline ends it any more, so an Owner removes whoever the IdP
+	// had ended
+	NetworkIdpRemoveAccessOpen = "open"
+	// it ends at the reauth_deadline unless the member signs in through the
+	// team's next IdP, which has not let the member in yet
+	NetworkIdpRemoveAccessBounded = "bounded"
+	// the reauth_deadline has passed, and the member stays out
+	NetworkIdpRemoveAccessOver = "over"
+)
+
+// A member whose access the IdP's removal bears on, named as GET /network/members
+// names one.
+type RemoveNetworkIdpMember struct {
+	MemberId server.Id         `json:"member_id"`
+	Email    *string           `json:"email,omitempty"`
+	Role     NetworkMemberRole `json:"role"`
+	// NetworkIdpRemoveAccessOpen, Bounded or Over
+	Access string `json:"access"`
+	// the deadline before the removal, a set time after the member's newest
+	// sign-in through an IdP
+	ReauthDeadline time.Time `json:"reauth_deadline"`
 }
 
 type RemoveNetworkIdpError struct {
@@ -96,14 +130,20 @@ type RemoveNetworkIdpResult struct {
 	// team's next IdP, which has let none of them in yet
 	UnlinkedMemberCount int `json:"unlinked_member_count,omitempty"`
 	// members past theirs, who stay out
-	LapsedMemberCount int                    `json:"lapsed_member_count,omitempty"`
-	Error             *RemoveNetworkIdpError `json:"error,omitempty"`
+	LapsedMemberCount int `json:"lapsed_member_count,omitempty"`
+	// the members the counts count, the freed first, then the unlinked and the
+	// lapsed, each the earliest deadline first
+	Members []*RemoveNetworkIdpMember `json:"members,omitempty"`
+	// the counts hold more than Members names
+	MoreMembers bool                   `json:"more_members,omitempty"`
+	Error       *RemoveNetworkIdpError `json:"error,omitempty"`
 }
 
 // POST /network/idp-remove (the file header). The route's role gate asks the
 // Owner's permission, and the removal's transaction checks it again. A
 // one-command admin token with the all scope runs it once, a replay answering
-// the first.
+// the first. A plan answers as the removal would, its refusals too, and changes
+// nothing.
 func RemoveNetworkIdp(args *RemoveNetworkIdpArgs, clientSession *session.ClientSession) (*RemoveNetworkIdpResult, error) {
 	return newNetworkTeams().removeIdp(args, clientSession)
 }
@@ -147,7 +187,7 @@ func (self *networkTeams) removeIdp(args *RemoveNetworkIdpArgs, clientSession *s
 		}
 		answer = &RemoveNetworkIdpResult{}
 		if args.IdpId != nil {
-			answer = removeNetworkIdpInTx(clientSession, tx, idpIds, *args.IdpId, ssoRequired, now)
+			answer = self.removeIdpInTx(clientSession, tx, idpIds, args, ssoRequired, now)
 		}
 		answer.SsoRequired = ssoRequired
 		answer.Providers, answer.More = networkIdpProvidersWithQuery(ctx, tx, networkId, DefaultNetworkTeamSettingsReadSettings().IdpReadLimit)
@@ -161,19 +201,20 @@ func (self *networkTeams) removeIdp(args *RemoveNetworkIdpArgs, clientSession *s
 	return answer, nil
 }
 
-// Removes the IdP in tx for an Owner removeIdp has checked. idpIds are the
-// team's, oldest first, and ssoRequired its rule, both held, as are the members'
-// rows this writes.
-func removeNetworkIdpInTx(
+// Removes args' IdP in tx for an Owner removeIdp has checked, or says for a plan
+// what that would do. idpIds are the team's, oldest first, and ssoRequired its
+// rule, both held, as are the members' rows this writes.
+func (self *networkTeams) removeIdpInTx(
 	clientSession *session.ClientSession,
 	tx server.PgTx,
 	idpIds []server.Id,
-	idpId server.Id,
+	args *RemoveNetworkIdpArgs,
 	ssoRequired bool,
 	now time.Time,
 ) *RemoveNetworkIdpResult {
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
+	idpId := *args.IdpId
 	refuse := func(message string) *RemoveNetworkIdpResult {
 		return &RemoveNetworkIdpResult{Error: &RemoveNetworkIdpError{Message: message}}
 	}
@@ -190,35 +231,52 @@ func removeNetworkIdpInTx(
 		}
 	}
 
-	result := &RemoveNetworkIdpResult{Removed: true}
+	result := &RemoveNetworkIdpResult{Removed: !args.Plan}
+	settled := &networkIdpRemoveSettled{}
+	if routed {
+		var nextId *server.Id
+		if !last {
+			nextId = &idpIds[1]
+		}
+		settled = settleNetworkIdpDeadlinesWithQuery(ctx, tx, networkId, nextId, now)
+		settled.answer(result, max(self.settings.IdpRemoveMemberReadLimit, 1))
+		server.Raise(tx.QueryRow(
+			ctx,
+			`SELECT EXISTS (SELECT 1 FROM network_team WHERE network_id = $1 AND scim_token_sha256 IS NOT NULL)`,
+			networkId,
+		).Scan(&result.ScimRemoved))
+	}
+	if args.Plan {
+		return result
+	}
+
 	server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_idp_identity WHERE idp_id = $1`, idpId))
 	server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_idp WHERE idp_id = $1`, idpId))
 	AddAdminEventInTx(ctx, tx, NewSessionAdminEvent(clientSession, AdminEventActionIdpRemove, AdminEventTargetIdp, &idpId))
-	if routed {
-		if ssoRequired {
-			// Changes nothing but the rows' version: a removal or role change of
-			// an Owner that counted who is linked before tx fails and counts
-			// again, by the next IdP (LastNetworkOwnerInTx, GetLastOwnerTeam).
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`UPDATE network_member SET role = role WHERE network_id = $1 AND role = $2 AND NOT pending`,
-				networkId,
-				string(NetworkMemberRoleOwner),
-			))
-		}
-		tag := server.RaisePgResult(tx.Exec(
+	if routed && ssoRequired {
+		// Changes nothing but the rows' version: a removal or role change of an
+		// Owner that counted who is linked before tx fails and counts again, by
+		// the next IdP (LastNetworkOwnerInTx, GetLastOwnerTeam).
+		server.RaisePgResult(tx.Exec(
 			ctx,
-			`UPDATE network_team SET scim_token_sha256 = NULL WHERE network_id = $1 AND scim_token_sha256 IS NOT NULL`,
+			`UPDATE network_member SET role = role WHERE network_id = $1 AND role = $2 AND NOT pending`,
 			networkId,
+			string(NetworkMemberRoleOwner),
 		))
-		if result.ScimRemoved = tag.RowsAffected() == 1; result.ScimRemoved {
-			AddAdminEventInTx(ctx, tx, NewSessionAdminEvent(clientSession, AdminEventActionScimTokenRemove, AdminEventTargetScimToken, nil))
-		}
-		settleNetworkIdpDeadlinesInTx(ctx, tx, networkId, last, now, result)
-		if 0 < result.FreedMemberCount {
-			AddAdminEventInTx(ctx, tx, NewSessionAdminEvent(clientSession, AdminEventActionMemberReauthClear, AdminEventTargetIdp, &idpId))
-		}
 	}
+	if result.ScimRemoved {
+		server.RaisePgResult(tx.Exec(ctx, `UPDATE network_team SET scim_token_sha256 = NULL WHERE network_id = $1`, networkId))
+		AddAdminEventInTx(ctx, tx, NewSessionAdminEvent(clientSession, AdminEventActionScimTokenRemove, AdminEventTargetScimToken, nil))
+	}
+	openMemberIds := settled.openMemberIds()
+	clearNetworkMembersReauthInTx(ctx, tx, slices.Concat(openMemberIds, settled.pendingMemberIds))
+	// a pending member's cleared deadline ended no access, and is no event
+	AddAdminEventOfTargetsInTx(
+		ctx,
+		tx,
+		NewSessionAdminEvent(clientSession, AdminEventActionMemberReauthClear, AdminEventTargetMember, nil),
+		openMemberIds,
+	)
 	oweSecurityNetworkAuthorityNoticeInTx(ctx, tx, networkId, &SecurityNetworkAuthorityChange{
 		ChangeTime: now,
 		Action:     SecurityNetworkAuthorityIdpRemoved,
@@ -227,45 +285,79 @@ func removeNetworkIdpInTx(
 	return result
 }
 
-// Clears the reauth_deadlines that nothing could move once the IdP the team's
-// domains led to is deleted, and counts in result whose access is open, bounded
-// or over. last says the team has no IdP left.
-func settleNetworkIdpDeadlinesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, last bool, now time.Time, result *RemoveNetworkIdpResult) {
-	clearedMemberIds := []server.Id{}
-	rows, err := tx.Query(
+// Whom the removal of the IdP the team's domains lead to leaves in and out, each
+// list the earliest deadline first.
+type networkIdpRemoveSettled struct {
+	open    []*RemoveNetworkIdpMember
+	bounded []*RemoveNetworkIdpMember
+	over    []*RemoveNetworkIdpMember
+	// memberships that wait for an admission, whose deadlines go too
+	pendingMemberIds []server.Id
+}
+
+func (self *networkIdpRemoveSettled) openMemberIds() []server.Id {
+	memberIds := []server.Id{}
+	for _, member := range self.open {
+		memberIds = append(memberIds, member.MemberId)
+	}
+	return memberIds
+}
+
+// Counts them all in result, and names the first memberReadLimit.
+func (self *networkIdpRemoveSettled) answer(result *RemoveNetworkIdpResult, memberReadLimit int) {
+	result.FreedMemberCount, result.UnlinkedMemberCount, result.LapsedMemberCount = len(self.open), len(self.bounded), len(self.over)
+	members := slices.Concat(self.open, self.bounded, self.over)
+	result.Members, result.MoreMembers = members[:min(len(members), memberReadLimit)], memberReadLimit < len(members)
+}
+
+// Reads who keeps, has to renew or has lost the access a reauth_deadline bounds,
+// once the IdP the team's domains lead to is gone: nextId is the one they lead to
+// then, nil for none.
+func settleNetworkIdpDeadlinesWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, nextId *server.Id, now time.Time) *networkIdpRemoveSettled {
+	settled := &networkIdpRemoveSettled{}
+	rows, err := query.Query(
 		ctx,
 		`
-			SELECT member_id, member_id = user_id, pending, $2 < reauth_deadline, `+networkMemberSsoLinkedSql+`
+			SELECT
+				member_id, email, role, reauth_deadline,
+				member_id = user_id, pending, $2 < reauth_deadline,
+				EXISTS (
+					SELECT 1 FROM network_idp_identity
+					WHERE network_idp_identity.idp_id = $3 AND network_idp_identity.user_id = network_member.user_id
+				)
 			FROM network_member
 			WHERE network_id = $1 AND reauth_deadline IS NOT NULL
-			ORDER BY member_id
+			ORDER BY reauth_deadline, member_id
 		`,
 		networkId,
 		now,
+		nextId,
 	)
 	server.WithPgResult(rows, err, func() {
 		for rows.Next() {
-			var memberId server.Id
+			member := &RemoveNetworkIdpMember{}
 			var founder, pending, standing, linked bool
-			server.Raise(rows.Scan(&memberId, &founder, &pending, &standing, &linked))
+			server.Raise(rows.Scan(&member.MemberId, &member.Email, &member.Role, &member.ReauthDeadline, &founder, &pending, &standing, &linked))
 			switch {
 			case pending:
-				if last {
+				if nextId == nil {
 					// it reaches nothing before an admin's device admits it, and
 					// no deadline of a gone IdP cuts that admission short
-					clearedMemberIds = append(clearedMemberIds, memberId)
+					settled.pendingMemberIds = append(settled.pendingMemberIds, member.MemberId)
 				}
 			case !standing:
-				result.LapsedMemberCount += 1
-			case last || founder && !linked:
-				clearedMemberIds = append(clearedMemberIds, memberId)
-				result.FreedMemberCount += 1
+				member.Access = NetworkIdpRemoveAccessOver
+				settled.over = append(settled.over, member)
+			case nextId == nil || founder && !linked:
+				member.Access = NetworkIdpRemoveAccessOpen
+				settled.open = append(settled.open, member)
 			case !linked:
-				result.UnlinkedMemberCount += 1
+				member.Access = NetworkIdpRemoveAccessBounded
+				settled.bounded = append(settled.bounded, member)
 			}
 		}
 	})
-	clearNetworkMembersReauthInTx(ctx, tx, clearedMemberIds)
+	return settled
 }
 
 // The team's IdPs, oldest first, held to tx's end: a sign-in through one of them

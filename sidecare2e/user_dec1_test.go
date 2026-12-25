@@ -491,10 +491,24 @@ func TestE2eUserDec1(t *testing.T) {
 		if _, err := home.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
 			t.Fatalf("the approved phone did not verify its network: %v", err)
 		}
-		// the revocation is in the network's log, and the phone that signed it hears nothing: it stands there once
-		revokes := qualification.disturb(t, world, userLostConfigDelta())
-		position := userLifeRevokePhone(ctx, t, second.app, home.sidecarId)
-		revokes()
+		position := uint64(0)
+		if qualification.falls() {
+			// the revocation is in the network's log, and the phone that signed it hears nothing: Dana is told that it goes
+			// again until it lands, and the log holds it once
+			over := qualification.put(t, world, userLostConfigDelta())
+			result := askUserLifeRevocation(ctx, t, second.app, home.sidecarId)
+			over()
+			if result.Value != "" || !strings.Contains(result.Message, "its post goes again") {
+				t.Fatalf("a revocation that had no answer: %+v", result)
+			}
+			client := second.app.Core().ConfigFollower().Client()
+			if err := client.CatchUp(ctx); err != nil {
+				t.Fatal(err)
+			}
+			position = client.Pin().GetVersion()
+		} else {
+			position = userLifeRevokePhone(ctx, t, second.app, home.sidecarId)
+		}
 		if err := networks[0].Sync(ctx, position); err != nil {
 			t.Fatalf("follow the old device's revocation: %v", err)
 		}
