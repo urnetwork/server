@@ -33,6 +33,7 @@ const (
 	userFindIndexBound = 90 * time.Second
 )
 
+// FIND-1 for one person, over her mail, notes, code and agents' work.
 func runUserFind1(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	closing := newCaseClose(t, "FIND-1", nil)
@@ -81,6 +82,7 @@ func runUserFind1(t *testing.T, run *userVariantRun) {
 	})
 }
 
+// What Dana searches in FIND-1.
 type userFind1Journey struct {
 	*userFindWorld
 	docs *userFindRepo

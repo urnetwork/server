@@ -481,6 +481,7 @@ func (self *userFlSession) read(t testing.TB, op string) *userFlHarnessReply {
 	return reply
 }
 
+// Has the harness make one call, and reads its reply.
 func (self *userFlSession) call(t testing.TB, call *userFlHarnessCall) *userFlHarnessReply {
 	t.Helper()
 	if err := self.encoder.Encode(call); err != nil {
@@ -569,6 +570,7 @@ type userFlPhone struct {
 	cli    *userGatewayCli
 }
 
+// Dana's phone, with the app and the terminal that answer what waits for her.
 func newUserFlPhone(t testing.TB, ctx context.Context, executable string, device *userFlDevice) *userFlPhone {
 	t.Helper()
 	running := device.Sidecar()

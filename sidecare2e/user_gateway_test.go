@@ -149,6 +149,7 @@ type userGateDay struct {
 	spent                 int64
 }
 
+// One answered call, as the record and the ledger must have it.
 type userGateAnswered struct {
 	id, model, route string
 	chargeNanoUsd    int64
@@ -159,6 +160,7 @@ type userGateAnswered struct {
 	machine string
 }
 
+// Notes an answered call for the day's end, when the record and the spend are held to it.
 func (self *userGateDay) note(t testing.TB, reply *userGateHarnessReply, answer *userGateAnswered) *userGateResponseAnswer {
 	t.Helper()
 	response := reply.response(t)
@@ -168,6 +170,7 @@ func (self *userGateDay) note(t testing.TB, reply *userGateHarnessReply, answer 
 	return response
 }
 
+// A provider's answer with the case's own counts.
 func userGateDirectTurn(match string, deltas ...string) *computetest.FakeInferenceTurn {
 	return &computetest.FakeInferenceTurn{Match: match, Deltas: deltas,
 		Usage: &computetest.FakeInferenceUsage{InputTokens: userGateTurnInput, OutputTokens: userGateTurnOutput}}

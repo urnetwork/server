@@ -78,6 +78,7 @@ type userHumanHold struct {
 	answered chan struct{}
 }
 
+// An authenticator with a presence key of its own.
 func newUserHumanAuthenticator(t testing.TB) *userHumanAuthenticator {
 	t.Helper()
 	// WebAuthn's ES256 names P-256; a presence key has no other form (DESIGN 16.6).
@@ -230,6 +231,7 @@ type userHumanRegistry struct {
 	last      string
 }
 
+// A registry that takes the issuer's tokens, under its own name and under a lookalike's.
 func newUserHumanRegistry(t testing.TB, issuer *computetest.FakeOauthIssuer) *userHumanRegistry {
 	t.Helper()
 	registry := &userHumanRegistry{issuer: issuer}
@@ -241,6 +243,7 @@ func newUserHumanRegistry(t testing.TB, issuer *computetest.FakeOauthIssuer) *us
 	return registry
 }
 
+// Keeps what a caller with one of the issuer's tokens sent, and prints the last value back in the form its path names.
 func (self *userHumanRegistry) serveHttp(w http.ResponseWriter, r *http.Request) {
 	token, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !found {
@@ -336,6 +339,7 @@ type userHumanTaken struct {
 	value string
 }
 
+// The value backwards.
 func userHumanReversed(value string) string {
 	runes := []rune(value)
 	slices.Reverse(runes)
@@ -461,6 +465,7 @@ func runUserHumanProvider(t *testing.T, closing *caseClose, run func(ctx context
 	runUserHumanWorld(t, closing, true, func(*sidecar.SidecarSettings) {}, func(*sidecar.SidecarSettings) {}, run)
 }
 
+// Opens Dana's world for one case, with her network's compute service where provider asks for it.
 func runUserHumanWorld(t *testing.T, closing *caseClose, provider bool, adjust, laptop func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
 	t.Helper()
 	requireUserSdkFixture(t)

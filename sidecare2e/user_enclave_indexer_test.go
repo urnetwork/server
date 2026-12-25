@@ -177,6 +177,7 @@ func (self *userEnc4Studio) openMail(ctx context.Context, t testing.TB, letters 
 	}
 }
 
+// One letter that a member of the studio got.
 type userEnc4Letter struct {
 	subject string
 	body    string
@@ -248,6 +249,7 @@ type userEnc4Phone struct {
 	remove []func()
 }
 
+// Admits Cleo's phone from her laptop, and opens it with her vault, where her choice of indexer lives.
 func openUserEnc4Phone(ctx context.Context, t testing.TB, world *userEncWorld, studio *userEnc4Studio) *userEnc4Phone {
 	t.Helper()
 	cleo := studio.cleo
@@ -277,6 +279,7 @@ func openUserEnc4Phone(ctx context.Context, t testing.TB, world *userEncWorld, s
 	return phone
 }
 
+// Undoes what opening the phone added, the newest first, and closes its app.
 func (self *userEnc4Phone) leave(t testing.TB) {
 	t.Helper()
 	for _, remove := range slices.Backward(self.remove) {
@@ -627,6 +630,7 @@ func (self *userEnc4Phone) searches(ctx context.Context, t testing.TB, guest *si
 	}
 }
 
+// Reads a search to its end, with more asked for wherever it stops for that.
 func searchUserEnc4(ctx context.Context, client *sidecar.MailClient, word string) ([]sidecar.SearchHit, sidecar.SearchProgress, error) {
 	stream, err := client.Search(ctx, &sidecar.MailSearchArgs{Text: word, More: true})
 	if err != nil {

@@ -279,6 +279,7 @@ func finishUserFindPhone(ctx context.Context, t testing.TB, closing *caseClose, 
 	closing.finish(ctx, t)
 }
 
+// Dana's network for the close: her laptop, her phone, the files written and the statements signed.
 func userFindPhoneNetwork(network *WorldNetwork, phone *sdk.Sidecar, files []*caseRepoFile, statements ...string) *caseNetwork {
 	return &caseNetwork{
 		network: network.T3Network, client: network.Owner().Follower().Client(),
@@ -305,6 +306,7 @@ func showUserFind1(what string, text string) {
 	caseCloseRunning.Load().Screens().Showed(userVariantPhone, what, text)
 }
 
+// Gives the close each hit as the phone shows it.
 func showUserFind1Hits(hits ...*sdk.SidecarSearchHit) {
 	for _, hit := range hits {
 		showUserFind1(userFind1Hits, strings.Join([]string{hit.Title, hit.Path, hit.Snippet}, "\n"))

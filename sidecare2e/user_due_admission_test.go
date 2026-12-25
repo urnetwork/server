@@ -280,6 +280,7 @@ func due23Plan(t testing.TB, goal string) *dueCapacityTurn {
 	return &dueCapacityTurn{name: sidecar.AgentToolWorkPlan, args: due23PlanArgs(t, goal)}
 }
 
+// A plan of one step that makes nothing the Harness could check.
 func due23PlanArgs(t testing.TB, goal string) string {
 	t.Helper()
 	return due23Args(t, map[string]any{"goal": goal, "done": "The task is done.", "first_pass": []string{"work"}, "deadline": "5 hours",

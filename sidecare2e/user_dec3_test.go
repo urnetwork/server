@@ -45,11 +45,13 @@ type userDecTeam struct {
 	} `json:"seats"`
 }
 
+// An auth key as the Team screen lists it, without its secret.
 type userDecTeamKey struct {
 	AuthKeyId string `json:"auth_key_id"`
 	Name      string `json:"name"`
 }
 
+// The listed auth keys' names by their ids.
 func (self *userDecTeam) keyNames() map[string]string {
 	names := map[string]string{}
 	for _, key := range self.AuthKeys {
@@ -70,6 +72,7 @@ type userDecTeamAnswer struct {
 	NameUnsaved string `json:"name_unsaved"`
 }
 
+// Reads what a Team action answered. A refusal is an answer too, and only one that can't be read fails.
 func userDecTeamAct(t testing.TB, what string, answer string, err error) *userDecTeamAnswer {
 	t.Helper()
 	decoded := &userDecTeamAnswer{}
@@ -132,6 +135,7 @@ type userDecSeats struct {
 	used int64
 }
 
+// The seats of a Team by its subscription and its people.
 func userDecSeatsAsBilled(subscribed bool, people int64) *userDecSeats {
 	seats := &userDecSeats{used: people}
 	if subscribed {
@@ -175,6 +179,7 @@ type userDecSeatQuote struct {
 	AmountCents int64  `json:"amount_cents"`
 }
 
+// Reads the seat screen.
 func readUserDecSeatScreen(t testing.TB, what string, answer string, err error) *userDecSeatScreen {
 	t.Helper()
 	screen := &userDecSeatScreen{}
@@ -192,6 +197,7 @@ type userDecApiRequests struct {
 	authKeys  []string
 }
 
+// Notes each request that carries the key's secret, and the bodies of the key's own route, then lets it through.
 func (self *userDecApiRequests) hook(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
 	var body []byte
 	if request.Body != nil {
@@ -231,6 +237,7 @@ func TestE2eUserDec3(t *testing.T) {
 	qualification.report(t, childOutput, ranChild)
 }
 
+// Sam's own network first, which can't add people, and then his Team's people, seats and auth keys.
 func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeClock *directFixtureClock, closing *caseClose, qualification *userTierSheetQualification) {
 	t := world.t
 	t.Helper()
@@ -536,6 +543,7 @@ func requireUserDecSeats(ctx context.Context, t testing.TB, admins map[string]*s
 	}
 }
 
+// How many invitations the network has.
 func userDecInviteCount(ctx context.Context, networkId server.Id) (count int) {
 	server.Db(ctx, func(conn server.PgConn) {
 		server.Raise(conn.QueryRow(ctx, `SELECT COUNT(*) FROM network_invite WHERE network_id = $1`, networkId).Scan(&count))

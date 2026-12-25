@@ -24,6 +24,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 )
 
+// What a phone of a case stands on and how long its app may take.
 type casePhoneSettings struct {
 	// The networks the phone can stand on, and the one it starts on.
 	Link *sidecartest.CaseLinkSettings
@@ -35,6 +36,7 @@ type casePhoneSettings struct {
 	Core func(settings *sidecar.SidecarSettings)
 }
 
+// A phone on the shipped link, whose app has a minute for each change.
 func defaultCasePhoneSettings() *casePhoneSettings {
 	return &casePhoneSettings{
 		Link:          sidecartest.DefaultCaseLinkSettings(runtime.GOOS == "linux"),
@@ -130,6 +132,7 @@ func (self *casePhone) setClock(clock sidecar.Clock) {
 	self.clock = clock
 }
 
+// Fails a step that the phone can't take where it stands, and logs it as one the script got wrong.
 func (self *casePhone) refuse(t testing.TB, call string, why string) {
 	t.Helper()
 	err := &sidecartest.CaseUnscriptedError{Piece: self.name, Call: call, Why: why}

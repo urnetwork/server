@@ -60,6 +60,7 @@ type userDecExit struct {
 	requests  []*userDecListRequest
 }
 
+// Stands up the list's server, and gives the app an exit that reaches it and nothing else.
 func openUserDecExit(t testing.TB, app *sdk.Sidecar) *userDecExit {
 	t.Helper()
 	self := &userDecExit{}
@@ -96,6 +97,7 @@ func (self *userDecExit) used() (sessions int, dials int, requests []*userDecLis
 	return self.sessions, len(self.dials), slices.Clone(self.requests)
 }
 
+// One way out of the exit, by its id.
 type userDecExitSession struct {
 	exit *userDecExit
 	id   sidecar.Id
@@ -134,6 +136,7 @@ type userDecInbox struct {
 	} `json:"unsubscribe"`
 }
 
+// Reads what the inbox answered. A refusal is an answer too.
 func readUserDecInbox(t testing.TB, what string, answer string, err error) *userDecInbox {
 	t.Helper()
 	decoded := &userDecInbox{}
@@ -278,6 +281,7 @@ type userDecReports struct {
 	taken     []string
 }
 
+// Notes a request to a report route, and lets every one through.
 func (self *userDecReports) hook(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
 	if path := request.URL.Path; strings.HasPrefix(path, "/abuse/") || strings.Contains(path, "report") || strings.Contains(path, "spam") {
 		self.stateLock.Lock()
@@ -287,6 +291,7 @@ func (self *userDecReports) hook(request *http.Request, serve func() (*http.Resp
 	return serve()
 }
 
+// What was noted so far.
 func (self *userDecReports) all() []string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -638,6 +643,7 @@ type userDecReportBodies struct {
 	taken     []*userDecReportRequest
 }
 
+// Keeps a report whole, puts its body back and lets it through.
 func (self *userDecReportBodies) hook(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
 	if request.Method != http.MethodGet && strings.HasPrefix(request.URL.Path, "/abuse/") {
 		taken := &userDecReportRequest{route: request.Method + " " + request.URL.Path}
@@ -655,6 +661,7 @@ func (self *userDecReportBodies) hook(request *http.Request, serve func() (*http
 	return serve()
 }
 
+// The reports kept so far.
 func (self *userDecReportBodies) all() []*userDecReportRequest {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -1159,6 +1166,7 @@ func requireUserDecProviderReport(t testing.TB, message []byte, original []byte,
 	}
 }
 
+// How many abuse cases the platform has open or closed.
 func userDecAbuseCaseCount(ctx context.Context) (count int) {
 	server.Db(ctx, func(conn server.PgConn) {
 		server.Raise(conn.QueryRow(ctx, `SELECT COUNT(*) FROM abuse_case`).Scan(&count))

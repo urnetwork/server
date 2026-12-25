@@ -92,6 +92,7 @@ func decideHimp14Raise(ctx context.Context, t testing.TB, devices *userPay4Devic
 	devices.approval.deliver(ctx)
 }
 
+// HIMP-14's one question about the budget: her no leaves the run plain, and her yes lets that run refine.
 func TestE2eUserHimp14Budget(t *testing.T) {
 	requireUserSdkFixture(t)
 	closing := newPayBudgetClose(t, "HIMP-14")

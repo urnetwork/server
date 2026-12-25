@@ -70,6 +70,7 @@ type userCache10Script struct {
 	turns     map[string]int
 }
 
+// What a model answers at this turn of its run. The checks beside a run, by what they ask, take none of its turns.
 func (self *userCache10Script) respond(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
 	answer := &computetest.FakeInferenceTurn{Usage: &computetest.FakeInferenceUsage{OutputTokens: 16}}
 	switch userCache10KindOf(call.Body) {
