@@ -232,6 +232,14 @@ type PayinSweepApproval struct {
 	Start time.Time
 	// the start is the one the sweep set at its first run
 	StartAutomatic bool
+	// the coins, each with the cap its block names, 0 for the shadow week's
+	Coins          []string
+	WeeklyCapMicro map[string]int64
+	// where the week's USDC goes: a public address, which the approver compares
+	Destination string
+	// a pay-ins key is there; its name is in the hash, so an approval made
+	// without it ends when it comes
+	Key bool
 }
 
 // GetPayinSweepApproval is the hash of the config as it reads now, its start
@@ -248,7 +256,29 @@ func GetPayinSweepApproval(ctx context.Context) (*PayinSweepApproval, error) {
 	if cfg.Start.IsZero() {
 		return nil, errors.New("the sweep has not run since payins.yml appeared, so its start is not set yet; approve after its first run")
 	}
-	return &PayinSweepApproval{Hash: cfg.approvalHash(), Start: cfg.Start, StartAutomatic: cfg.StartAutomatic}, nil
+	return payinSweepApprovalOf(cfg), nil
+}
+
+func payinSweepApprovalOf(cfg *payinSweepConfig) *PayinSweepApproval {
+	approval := &PayinSweepApproval{
+		Hash: cfg.approvalHash(), Start: cfg.Start, StartAutomatic: cfg.StartAutomatic,
+		WeeklyCapMicro: cfg.WeeklyCapMicro, Destination: cfg.Destination, Key: cfg.Coinbase != nil,
+	}
+	for name := range cfg.Enabled {
+		approval.Coins = append(approval.Coins, name)
+	}
+	sort.Strings(approval.Coins)
+	return approval
+}
+
+// GetPayinSweepEvents is the ledger of one mode, its newest limit events,
+// newest first.
+func GetPayinSweepEvents(ctx context.Context, live bool, limit int) []*model.PayinSweepEvent {
+	mode := model.PayinSweepModeShadow
+	if live {
+		mode = model.PayinSweepModeLive
+	}
+	return model.GetPayinSweepEvents(ctx, mode, limit)
 }
 
 // SettlePayinSweepTransfer is an operator's settling of a live send whose

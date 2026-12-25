@@ -147,6 +147,7 @@ Usage:
     bringyourctl crypto return (--asset=<asset> --receipt=<receipt> | --usdc-tx=<signature>) --address=<payout_address> --return-tx=<return_tx> [--sanctions-cleared] [(--commit --expect=<digest>)]
     bringyourctl crypto alchemy-webhook [--signing-key-file=<path>]
     bringyourctl payins status
+    bringyourctl payins events (shadow | live) [--limit=<n>]
     bringyourctl payins approve-config
     bringyourctl payins release --week=<week> --coin=<coin>
     bringyourctl payins (pause | resume)
