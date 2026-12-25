@@ -225,6 +225,7 @@ func TestPaymentReconcileStripeIncompleteDestinationEvidencePinsWatermark(t *tes
 func TestPaymentReconcileStripeLegacyDestinationResolutionMatchesDryRun(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 		defer disableAllReconcileStores(t)()
 		env := newStripeReconcileTestEnv(t)
 		for _, resolution := range []string{"checkout", "email"} {

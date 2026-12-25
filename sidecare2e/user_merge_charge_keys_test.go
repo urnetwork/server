@@ -26,7 +26,7 @@ import (
 // The issuer then changes the key it signs a visitor's consent with, and every consent goes on binding as long as its
 // key is listed and it has not run out, and nothing else the issuer signs ever binds.
 func TestE2eUserMerge10(t *testing.T) {
-	runMergeTls(t, "MERGE-10", 3, nil, func(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
+	runMergeTls(t, "MERGE-10", 2, nil, func(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
 		dana := world.owner(ctx, t, "dana",
 			mergeTlsRule("tips", sidecar.TlsPublishAudienceAccounts, `"visitor_pays":"ask"`),
 			mergeTlsRule("paid", sidecar.TlsPublishAudienceAccounts, `"visitor_pays":"required"`),
@@ -35,13 +35,10 @@ func TestE2eUserMerge10(t *testing.T) {
 		paid := dana.publish(ctx, t, &sidecar.TlsPublishSettings{Host: "paid", SignIn: true, VisitorPays: "required"})
 		free := dana.publish(ctx, t, &sidecar.TlsPublishSettings{Host: "free", SignIn: true})
 		ann := world.visitor(ctx, t, "ann", 1<<40)
-		world.checkpoint(t)
 
 		merge10Stored(ctx, t, world, tips, paid, free, ann)
 		merge10Community(ctx, t, world)
-		world.checkpoint(t)
 		merge10Keys(ctx, t, world, tips, paid, ann)
-		world.checkpoint(t)
 	})
 }
 
@@ -105,7 +102,11 @@ func merge10Stored(ctx context.Context, t testing.TB, world *mergeTlsWorld, tips
 		}
 
 		accept := true
-		browser.returned(t, browser.approve(ctx, t, merge10Hint(login, row.hints[0]), &accept), "/")
+		if row.site == tips {
+			browser.losesConsent(ctx, t, ann, merge10Hint(login, row.hints[0]), &accept)
+		} else {
+			browser.returned(t, browser.approve(ctx, t, merge10Hint(login, row.hints[0]), &accept), "/")
+		}
 		first := mergeTlsGrant(t, world.issued.last(t).ChargeGrant)
 		if first.VisitorPays != row.stored {
 			t.Errorf("%s: the grant says %q, want %q", row.site.host, first.VisitorPays, row.stored)
@@ -201,7 +202,11 @@ func merge10Community(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
 	if status, refusal := browser.ask(ctx, t, "/oauth/consent", mergeTlsConsentRequest(merge10Hint(login, "off"), nil), nil); status != http.StatusBadRequest || !strings.HasPrefix(refusal, "invalid_request") {
 		t.Errorf("a hint no front writes: status %d, %s", status, refusal)
 	}
+	login = browser.losesRedemption(ctx, t, login, "/", &accept)
 	browser.returned(t, browser.approve(ctx, t, login, &accept), "/")
+	if kept := sam.grants(ctx); len(kept) != 1 {
+		t.Errorf("Sam's one consent keeps the grants %v", kept)
+	}
 	if grant := mergeTlsGrant(t, world.issued.last(t).ChargeGrant); grant.VisitorPays != "required" || grant.NetworkId != sidecar.Id(sam.networkId) || grant.EndpointNetworkId != sidecar.Id(sam.networkId) {
 		t.Errorf("the grant at Sam's site: %+v", grant)
 	}
