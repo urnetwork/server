@@ -133,7 +133,7 @@ func (self *upd5Computer) requireOwnWrites(ctx context.Context, t testing.TB, on
 func upd5ChangeBeforeCopy(on *userOffComputer) <-chan error {
 	changed := make(chan error, 1)
 	on.OnExec(1, func(exec *computer.Exec) bool {
-		return exec.Path == "/usr/bin/sudo" && slices.Contains(exec.Argv, "0644")
+		return exec.Path == "/usr/bin/sudo" && slices.Contains(exec.Argv, "-P")
 	}, func(exec *computer.Exec) computer.Action {
 		cached := exec.Argv[len(exec.Argv)-2]
 		data, err := on.ReadFile(cached)
@@ -166,7 +166,7 @@ func (self *upd5Computer) refuseChanged(ctx context.Context, t testing.TB, on *u
 	updSaysNot(t, on.Name+"'s changed package", screen, "ur is "+updRelease3+" now")
 	userDocShowed(on, updScreen+", a changed package", screen, words)
 	// every step the preview named but the manager's
-	if ran := on.RootSteps()[steps:]; !slices.Equal(ran, slices.Delete(slices.Clone(want), 2, 3)) {
+	if ran := on.RootSteps()[steps:]; !slices.Equal(ran, slices.Delete(slices.Clone(want), 4, 5)) {
 		t.Errorf("%s: sudo ran %q on a package that failed its second check", on.Name, ran)
 	}
 	if left, err := os.ReadDir(on.Host(upd5Cache)); err != nil || len(left) != 0 {
@@ -230,7 +230,7 @@ func TestE2eUserUpd5(t *testing.T) {
 			updLosesFile(ctx, tb, world, on, uint64(i), uint64(len(upd5Computers)), append(updReads(updRelease3)[:4], name)...)
 			asked, installed, owned, daemon := len(kit.Site.Requests()), userOffFiles(tb, on, "/usr", nil), test.Owned(ctx, tb, on), updService(on, "", "pid")
 			copied := upd5Cache + "/" + name
-			want := []string{"install -d -m 0755 " + upd5Cache, "install -m 0644 " + on.Home() + "/.cache/ur/update/" + name + " " + copied, test.command + copied, "rm -f " + copied}
+			want := []string{"install -d -m 0755 " + upd5Cache, "rm -f " + copied, "cp -P " + on.Home() + "/.cache/ur/update/" + name + " " + copied, "chmod 0644 " + copied, test.command + copied, "rm -f " + copied}
 
 			// a package changed between its first check and root's copy
 			test.refuseChanged(ctx, tb, on, installed, want)

@@ -5,6 +5,7 @@ package sidecare2e
 import (
 	"errors"
 	"maps"
+	"os"
 	"path"
 	"runtime"
 	"slices"
@@ -110,7 +111,7 @@ func TestE2eReleaseKitChecksRootsCopyAgain(t *testing.T) {
 		changed := []string{}
 		var failed error
 		on.OnExec(1, func(exec *computer.Exec) bool {
-			return exec.Path == "/usr/bin/sudo" && slices.Contains(exec.Argv, "0644")
+			return exec.Path == "/usr/bin/sudo" && slices.Contains(exec.Argv, "-P")
 		}, func(exec *computer.Exec) computer.Action {
 			cached := exec.Argv[len(exec.Argv)-2]
 			data, err := on.ReadFile(cached)
@@ -135,6 +136,107 @@ func TestE2eReleaseKitChecksRootsCopyAgain(t *testing.T) {
 		if words := releaseKitUr(t, on, 0, "--version"); !strings.Contains(words, computetest.FakeReleaseBinaryVersion(releaseKitSecond)) {
 			t.Fatalf("%s: got %q", method, words)
 		}
+	}
+}
+
+// A download that something of the person's puts a link in the place of, just before root copies it, shows nobody what
+// the link names: root copies the link, sees that it is no plain file and stops, for ur update of a script install and of
+// a package and for install.sh. The file keeps its mode and its words stay out of every folder a person can read.
+func TestE2eReleaseKitCopiesNoFileALinkNames(t *testing.T) {
+	kit := newReleaseKit(t, 156)
+	first := kit.release(t, releaseKitFirst, nil)
+	second := kit.release(t, releaseKitSecond, nil)
+	const private = "/root/private.txt"
+	const words = "only root reads this line\n"
+	for _, test := range []struct {
+		what   string
+		method computetest.FakeInstallMethod
+		// whether ur is there already and updates itself
+		updates bool
+		refusal string
+	}{
+		{"a script install's update", computetest.FakeInstallByScript, true, "in root's folder is not a plain file, so something changed it after the first check"},
+		{"a package's update", computetest.FakeInstallByApt, true, "in root's folder is not a plain file, so something changed it after the first check"},
+		{"install.sh", computetest.FakeInstallByScript, false, "install.sh: failed: " + releaseKitArchive(releaseKitSecond) + " changed during copy"},
+	} {
+		on := kit.computer(t, test.method, nil)
+		if err := on.WriteFile(private, []byte(words), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if test.updates {
+			kit.promote(t, first)
+			if _, err := on.Install(t.Context(), first); err != nil {
+				t.Fatal(err)
+			}
+		}
+		kit.promote(t, second)
+		steps := len(on.RootSteps())
+		// the copy's two paths, once the first is a link
+		from, to, shown := "", "", 0
+		var failed error
+		on.OnExec(1, func(exec *computer.Exec) bool {
+			if exec.Path != "/usr/bin/sudo" || len(exec.Argv) < 3 {
+				return false
+			}
+			target := exec.Argv[len(exec.Argv)-1]
+			return strings.HasPrefix(target, "/usr/local/lib/ur/.incoming/") && strings.HasPrefix(path.Base(exec.Argv[len(exec.Argv)-2]), "ur-") ||
+				strings.HasPrefix(target, "/var/cache/ur/") && strings.HasPrefix(path.Base(exec.Argv[len(exec.Argv)-2]), "ur_")
+		}, func(exec *computer.Exec) computer.Action {
+			from, to = exec.Argv[len(exec.Argv)-2], exec.Argv[len(exec.Argv)-1]
+			failed = errors.Join(os.Remove(on.Host(from)), on.Symlink(private, from))
+			return computer.Action{}
+		})
+		// what is in root's copy whenever a program starts after it, before anything takes it away
+		on.OnExec(0, func(*computer.Exec) bool { return true }, func(*computer.Exec) computer.Action {
+			if to == "" {
+				return computer.Action{}
+			}
+			if info, err := os.Lstat(on.Host(to)); err == nil && info.Mode().IsRegular() {
+				if data, err := os.ReadFile(on.Host(to)); err != nil || string(data) == words {
+					shown += 1
+				}
+			}
+			return computer.Action{}
+		})
+		said := ""
+		if test.updates {
+			said = releaseKitRefused(t, on, test.what, test.refusal)
+		} else {
+			result, err := on.Install(t.Context(), second)
+			if !errors.Is(err, computetest.ErrFakeReleaseInstall) || !strings.Contains(result.Stderr, test.refusal) {
+				t.Fatalf("%s: got %+v and %v, want %q", test.what, result, err, test.refusal)
+			}
+			if said = result.Stdout + result.Stderr; on.Exists("/usr/local/bin/ur") || len(releaseKitCached(t, on)) != 0 {
+				t.Fatalf("%s: a failed install left something: %q", test.what, releaseKitCached(t, on))
+			}
+		}
+		if from == "" || failed != nil {
+			t.Fatalf("%s: the download was linked at %q: %v", test.what, from, failed)
+		}
+		if shown != 0 || strings.Contains(said, strings.TrimSpace(words)) {
+			t.Fatalf("%s: root's copy held the linked file's words at %d programs' starts, and it said:\n%s", test.what, shown, said)
+		}
+		data, err := on.ReadFile(private)
+		info, statErr := os.Lstat(on.Host(private))
+		if err := errors.Join(err, statErr); err != nil || string(data) != words || info.Mode().Perm() != 0o600 {
+			t.Fatalf("%s: the linked file is %q, %v: %v", test.what, data, info, err)
+		}
+		for _, step := range on.RootSteps()[steps:] {
+			if strings.HasPrefix(step, "tar") || strings.HasPrefix(step, "apt-get") || strings.HasPrefix(step, "chmod 0644") {
+				t.Fatalf("%s: root ran %q on a link", test.what, step)
+			}
+		}
+		on.ClearFaults()
+		// what stopped it is that link alone
+		if test.updates {
+			releaseKitUr(t, on, 0, "update", "--yes")
+		} else if _, err := on.Install(t.Context(), second); err != nil {
+			t.Fatal(err)
+		}
+		if words := releaseKitUr(t, on, 0, "--version"); !strings.Contains(words, computetest.FakeReleaseBinaryVersion(releaseKitSecond)) {
+			t.Fatalf("%s: got %q", test.what, words)
+		}
+		releaseKitDiscard(t, on)
 	}
 }
 
