@@ -7,6 +7,7 @@ nightly stack - sidecare2e TestE2eEveryHostRunsInOneProcessAndStopsClean
 nightly stack - sidecare2e TestE2eWorldSmokeUnderTheContractGate
 nightly stack - sidecare2e TestE2eWorldRecordsEvsUsage tags=sidecar_testhooks
 nightly stack - sidecare2e TestE2eOutsidePartiesTeam TestE2eOutsidePartiesSupport TestE2eOutsidePartiesMonitor tags=sidecar_testhooks
+nightly stack - sidecare2e TestE2eWorldTakesBackAPlanWithADebitWaiting TestE2eCaseRedisFamiliesNameAPayersOverdueClose
 nightly stack - sidecare2e TestE2eWorldGitHost
 nightly stack - sidecare2e TestE2eWorldGitHostConnection tags=sidecar_testhooks
 nightly stack - sidecare2e TestE2eControlPlaneConcurrencyQuota
