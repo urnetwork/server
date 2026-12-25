@@ -309,6 +309,37 @@ func TestComputeTierPaidLateOfAnEndedPlanIsNoPlan(t *testing.T) {
 	})
 }
 
+// The payment of a plan that has ended may be heard of last, after that of the plan bought since and before that one's
+// Checkout. It is credited, and the plan bought since stays the network's: no other event of it would bring it back.
+func TestComputeTierPaidLateLeavesThePlanBoughtSince(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		const completed, paid, deleted = "checkout.session.completed", "invoice.paid", "customer.subscription.deleted"
+		self := newTestComputePayOnce(tb, "ended-late-bought")
+		ended := self.pay(sidecar.ComputeTierMini)
+		self.deliver(false, completed)
+		self.clock.Advance(24 * time.Hour)
+		if err := self.instance.CancelSubscription(self.ctx, ended); err != nil {
+			tb.Fatal(err)
+		}
+		self.deliver(false, deleted)
+		bought := self.pay(sidecar.ComputeTierUltra)
+		// the last first: the payment of the plan bought since, then the ended one's
+		self.deliver(true, paid)
+		self.requireTier("the ended plan's payment, heard of last", bought, sidecar.ComputeTierUltra)
+		self.deliver(false, completed)
+		self.requirePlan("the Checkout of the plan bought since", bought, sidecar.ComputeTierUltra, model.ComputeTierStateActive, sidecar.ComputeTierUltra)
+		for _, plan := range []struct {
+			subscriptionId string
+			tier           sidecar.ComputeTier
+		}{{ended, sidecar.ComputeTierMini}, {bought, sidecar.ComputeTierUltra}} {
+			want := []int64{testComputeTierGrantNanoUsd(plan.tier, testComputeCpu1HourNanoUsd)}
+			if grants := self.granted(plan.subscriptionId); !slices.Equal(grants, want) {
+				tb.Fatalf("the month of %s paid credited %v, want %v", plan.tier.Name(), grants, want)
+			}
+		}
+	})
+}
+
 // The end of a plan may be heard of while its Checkout's completion or its payment is being recorded: after that event
 // saw the subscription run, and before it recorded the plan. The end finds nothing to end then, and the event itself ends
 // what it recorded.
