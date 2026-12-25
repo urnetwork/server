@@ -13,6 +13,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -109,6 +110,7 @@ func logMoveTestFakeCluster(t testing.TB) sidecar.BlobCluster {
 func (self *logMoveTest) restart() {
 	settings := model.DefaultConfigLogSettings()
 	settings.Clock = self.world.Clock()
+	settings.ClaimHosted = model.ClaimNetworkLogHosted
 	model.SetConfigLogSequencer(model.NewConfigLogSequencer(self.cluster, settings, model.AdvanceNetworkAclHead))
 }
 
@@ -378,6 +380,27 @@ func TestNetworkLogMoveNamesTheDevicesThatAreMissing(t *testing.T) {
 	})
 }
 
+// How many deletions of what an ended move left are queued for the network.
+func logMoveTestQueued(ctx context.Context, networkId server.Id) (count int) {
+	args := &model.DeletedNetworkStorageArgs{Stage: model.DeletedNetworkStorageStageArrival, NetworkId: networkId}
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM pending_task WHERE run_once_key LIKE '%' || $1 || '%'`, args.OnceKey()).Scan(&count))
+	})
+	return
+}
+
+// The network pays for a Team from an hour ago, so its plan stores with us.
+func logMoveTestPay(ctx context.Context, networkId server.Id) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		now := server.NowUtc()
+		server.RaisePgResult(tx.Exec(ctx, `
+			INSERT INTO transfer_balance (balance_id, network_id, start_time, end_time, start_balance_byte_count, balance_byte_count, net_revenue_nano_cents, subsidy_net_revenue_nano_cents, pro, tier)
+			VALUES ($1, $2, $3, $4, 1024, 1024, 0, 0, true, 'team')
+		`, server.NewId(), networkId, now.Add(-time.Hour), now.Add(24*time.Hour)))
+	})
+	model.UpdateProNetwork(ctx, networkId)
+}
+
 func logMoveTestRemoveClient(ctx context.Context, clientId server.Id) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client SET active = false WHERE client_id = $1`, clientId))
@@ -407,6 +430,14 @@ func TestNetworkLogMoveOfARemovedDeviceEnds(t *testing.T) {
 		}
 		logMoveTestRemoveClient(ctx, *writing.clientSession.ByJwt.ClientId)
 		ownerSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: writing.networkId, UserId: writing.userId, NetworkName: "log-move-removed-half"})
+		// the hourly look finds it though nobody asks, and so does whoever only looks
+		if requests, err := model.NetworkLogArrivalClearRequests(ctx, 1000); err != nil || len(requests) != 1 || !strings.Contains(requests[0].OnceKey, writing.networkId.String()) {
+			t.Errorf("the hourly look: %+v %v", requests, err)
+		}
+		if state, err := NetworkConfigAdopt(&NetworkConfigAdoptArgs{Step: NetworkLogMoveStepState}, ownerSession); err != nil || state.State != "ended" {
+			t.Errorf("the ended move: %+v %v", state, err)
+		}
+		connect.AssertEqual(t, logMoveTestQueued(ctx, writing.networkId), 1)
 		if _, err := NetworkConfigAdopt(&NetworkConfigAdoptArgs{Step: NetworkLogMoveStepCancel}, ownerSession); err != nil {
 			t.Fatalf("the owner gives up a lost device's move: %v", err)
 		}
@@ -418,11 +449,7 @@ func TestNetworkLogMoveOfARemovedDeviceEnds(t *testing.T) {
 		if err != nil || args.Stage != model.DeletedNetworkStorageStageArrival || args.NetworkId != writing.networkId || request.RunAt.Sub(arrival.StateTime) < 4*time.Minute {
 			t.Errorf("the deletion of what is left: %+v %v", args, err)
 		}
-		queued := 0
-		server.Db(ctx, func(conn server.PgConn) {
-			server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM pending_task WHERE run_once_key LIKE '%' || $1 || '%'`, request.OnceKey).Scan(&queued))
-		})
-		connect.AssertEqual(t, queued, 1)
+		connect.AssertEqual(t, logMoveTestQueued(ctx, writing.networkId), 1)
 		// nothing else comes in until then, and after it another move may
 		if err := model.NetworkLogMoveStands(ctx, writing.networkId); err == nil {
 			t.Error("another log may come over what is left of the first")
@@ -465,14 +492,7 @@ func TestNetworkLogMoveKeepsAnotherAdoptionOut(t *testing.T) {
 		move := newLogMoveTest(t, ctx, "log-move-plain")
 		move.designate()
 		move.must(move.run(NetworkLogMoveStepReserve))
-		server.Tx(ctx, func(tx server.PgTx) {
-			now := server.NowUtc()
-			server.RaisePgResult(tx.Exec(ctx, `
-				INSERT INTO transfer_balance (balance_id, network_id, start_time, end_time, start_balance_byte_count, balance_byte_count, net_revenue_nano_cents, subsidy_net_revenue_nano_cents, pro, tier)
-				VALUES ($1, $2, $3, $4, 1024, 1024, 0, 0, true, 'team')
-			`, server.NewId(), move.networkId, now.Add(-time.Hour), now.Add(24*time.Hour)))
-		})
-		model.UpdateProNetwork(ctx, move.networkId)
+		logMoveTestPay(ctx, move.networkId)
 		plain := move.run("")
 		plain.MoveId = nil
 		move.refused("an adoption beside a move", plain, http.StatusConflict, model.ConfigLogCodeMoveOther)
@@ -639,6 +659,70 @@ func TestNetworkStorageMoveOfARemovedDevice(t *testing.T) {
 				t.Fatal(err)
 			}
 			connect.AssertEqual(t, len(read()), 0)
+		}
+	})
+}
+
+// The person lost the device of a move that broke off before one object of the log lay here, and sets up a new one on a
+// plan that stores with us. Its first base waits for the deletion of the old move, also where nothing lies in the store:
+// what that deletion finds under the log's keys must never be the new log.
+func TestNetworkLogMoveKeepsANewLogOutUntilItIsCleared(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		move := newLogMoveTest(t, ctx, "log-move-new-device")
+		move.designate()
+		move.must(move.run(NetworkLogMoveStepReserve))
+		move.cluster.left.Store(0)
+		if _, err := move.call(move.run("")); err == nil {
+			t.Fatal("the cut adoption answered")
+		}
+		connect.AssertEqual(t, move.cluster.puts.Load(), int64(0))
+		move.cluster.left.Store(-1)
+		logMoveTestRemoveClient(ctx, *move.clientSession.ByJwt.ClientId)
+		logMoveTestPay(ctx, move.networkId)
+
+		ownerSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: move.networkId, UserId: move.userId, NetworkName: "log-move-new-device"})
+		authResult, err := model.AuthNetworkClient(&model.AuthNetworkClientArgs{Description: "new", DeviceSpec: "new"}, ownerSession)
+		if err != nil || authResult.Error != nil {
+			t.Fatalf("a new client: %v %+v", err, authResult)
+		}
+		byJwt, err := session.ParseByJwt(ctx, *authResult.ByClientJwt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		device := session.Testing_CreateClientSession(ctx, byJwt)
+		keys := newSidecarBindTestKeys(t)
+		if _, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, device, 1)}, device); err != nil {
+			t.Fatal(err)
+		}
+		world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(move.networkId), sidecar.Id(move.userId), sidecar.Id(keys.sidecarId))
+		signedHeader, rows, signedGenesis, configPushes := world.BaseOne()
+		publish := func() (*NetworkConfigPinResult, error) {
+			return NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: signedHeader, Rows: rows, Genesis: signedGenesis, ConfigPushes: configPushes}, device)
+		}
+		for range 2 {
+			_, err := publish()
+			if status, code := configLogRefusal(err); status != http.StatusConflict || code != model.ConfigLogCodeLocalStore {
+				t.Fatalf("a new log over what is being deleted: %v", err)
+			}
+		}
+		if err := model.ClaimNetworkLogHosted(ctx, move.networkId); err == nil {
+			t.Error("the network was marked as held while an ended move's log is being deleted")
+		}
+		connect.AssertEqual(t, move.cluster.puts.Load(), int64(0))
+		// the refusal alone had its deletion queued
+		connect.AssertEqual(t, logMoveTestQueued(ctx, move.networkId), 1)
+		if may, err := model.NetworkLogArrivalMayClear(ctx, move.networkId, move.moveId); err != nil || !may {
+			t.Errorf("the deletion may not run: %v", err)
+		}
+		if err := model.NetworkLogArrivalCleared(ctx, move.networkId, move.moveId); err != nil {
+			t.Fatal(err)
+		}
+		if pin, err := publish(); err != nil || pin.N != 1 {
+			t.Fatalf("the new log after the deletion: %+v %v", pin, err)
+		}
+		if may, err := model.NetworkLogArrivalMayClear(ctx, move.networkId, move.moveId); err != nil || may {
+			t.Errorf("a late run may delete the new log: %v", err)
 		}
 	})
 }

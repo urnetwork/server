@@ -115,7 +115,8 @@ func holdNetworkLogInTx(ctx context.Context, tx server.PgTx, networkId server.Id
 // Marks that our servers hold the network's log, before its first base is written (the file header's held and rule
 // rows): nil where they do now or did already. 409 local_store where nobody holds it, the plan keeps its own storage and
 // the rule is on: the network's own devices hold its log, and api writes nothing of it. A failed read refuses with 503,
-// so no log is written unmarked.
+// so no log is written unmarked. 409 local_store too while a move of the network's log stands: what it left here is
+// deleted under the keys that this log would have (NetworkLogArrivalMayClear).
 func ClaimNetworkLogHosted(ctx context.Context, networkId server.Id) error {
 	if !server.SidecarMg2Linked() {
 		return nil
@@ -135,6 +136,9 @@ func ClaimNetworkLogHosted(ctx context.Context, networkId server.Id) error {
 		// each statement reads what committed while the one before it waited for the rule's row
 		server.Tx(ctx, func(tx server.PgTx) {
 			held = false
+			if networkLogArrivalStandsInTx(ctx, tx, networkId) {
+				return
+			}
 			var ruleTime *time.Time
 			server.Raise(tx.QueryRow(
 				ctx,

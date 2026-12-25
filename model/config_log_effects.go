@@ -51,6 +51,8 @@ package model
 //	            (security_notice_authority.go, §7.8); a forwarding
 //	            Delegation is no new way to admit devices or sign people in,
 //	            so it owes none (QD-647)
+//	            an Owner's own recovery that started in a team: the recovery
+//	            code notice to that Owner (security_notice_recovery_code.go)
 //	          and one admin event naming the entry (§7.11), beside the
 //	          auth_key.revoke and api_key.delete events of the keys a removal
 //	          ended
@@ -156,6 +158,8 @@ type configLogEntryEffect struct {
 	// how many Delegations the entry declared that owe the notice: every
 	// one but a forwarding Delegation (QD-647)
 	delegationCount int
+	// the Owner's own recovery that the entry started, nil for none
+	ownerRecovery *configLogOwnerRecovery
 }
 
 // A member's role and rights as the log leaves them.
@@ -170,7 +174,7 @@ type configMemberAccess struct {
 // Whether the entry does anything here.
 func (self *configLogEntryEffect) empty() bool {
 	return len(self.revokedSidecarIds) == 0 && len(self.removedMemberIds) == 0 && len(self.memberAccesses) == 0 && !self.sponsorsMoved &&
-		!self.adminSetChanged && !self.rightsChanged && self.delegationCount == 0
+		!self.adminSetChanged && !self.rightsChanged && self.delegationCount == 0 && self.ownerRecovery == nil
 }
 
 // The admin event's request id for an entry's effects: the first 16 bytes of
@@ -426,6 +430,7 @@ func (self *ConfigLogSequencer) entryEffect(ctx context.Context, networkId serve
 			effect.delegationCount += 1
 		}
 	}
+	effect.ownerRecovery = configLogOwnerRecoveryStarted(before, after, log.State(), self.recoveryWindow(), self.now())
 	if effect.empty() {
 		return nil, nil
 	}
@@ -714,6 +719,9 @@ func applyConfigLogEntryEffectInTx(ctx context.Context, tx server.PgTx, networkI
 	}
 	if effect.rightsChanged {
 		oweSecurityNetworkAuthorityNoticeInTx(ctx, tx, networkId, &SecurityNetworkAuthorityChange{ChangeTime: at, Action: SecurityNetworkAuthorityRoleRights})
+	}
+	if effect.ownerRecovery != nil {
+		oweSecurityRecoveryCodeNoticeInTx(ctx, tx, networkId, effect.ownerRecovery)
 	}
 	AddAdminEventInTx(ctx, tx, event)
 	return true, nil

@@ -34,6 +34,7 @@ import (
 type creatorRoleTeam struct {
 	*teamEnrollFixture
 	owner     *NetworkMember
+	cluster   sidecar.BlobCluster
 	world     *sidecartest.ConfigLogSuiteWorld
 	sequencer *ConfigLogSequencer
 	// the admissions an enrollment posted, through the test's append
@@ -55,6 +56,7 @@ func newCreatorRoleTeam(t testing.TB) *creatorRoleTeam {
 	self := &creatorRoleTeam{
 		teamEnrollFixture: fixture,
 		owner:             owner,
+		cluster:           cluster,
 		world:             world,
 		sequencer:         sequencer,
 	}

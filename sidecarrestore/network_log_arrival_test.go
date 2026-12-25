@@ -77,6 +77,19 @@ func TestDeletedNetworkStorageClearsOnlyAnEndedMovesLog(t *testing.T) {
 			t.Errorf("another log may not come: %v", err)
 		}
 		connect.AssertEqual(t, len(self.host.Tasks.Pending()), 0)
+
+		// a run that died before it said so, and a new log since: the row alone still reads as before, and the next run
+		// deletes nothing and sets the row right
+		log = newTestLogWorld(t, self.ctx, self.first, networkId, ownerId)
+		if _, err := model.AdvanceNetworkAclHead(self.ctx, networkId, log.tip.GetVersion(), log.tip.GetChain(), false); err != nil {
+			t.Fatal(err)
+		}
+		put(model.NetworkLogArrivalEnded, true)
+		run()
+		connect.AssertEqual(t, tip(), log.tip.GetVersion())
+		if after, err = model.GetNetworkLogArrival(self.ctx, networkId); err != nil || after.Clearing() {
+			t.Errorf("the ended move beside a living log: %+v %v", after, err)
+		}
 		other.assertUnchanged(untouched)
 	})
 }
