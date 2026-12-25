@@ -19,6 +19,7 @@ import (
 	"github.com/urnetwork/sidecar"
 )
 
+// Registers both commands under their words.
 func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute policy feature-skills",
@@ -34,10 +35,12 @@ func init() {
 	})
 }
 
+// Runs feature-skills on the reviewed candidates of standard input.
 func runComputePolicyFeatureSkills(args []string, out io.Writer) error {
 	return featureSkills(args, os.Stdin, defaultComputePolicyCommandSettings(), out)
 }
 
+// Runs review-skills on the scan bundle of standard input, against the pins this binary was built with.
 func runComputePolicyReviewSkills(args []string, out io.Writer) error {
 	if len(args) != 0 {
 		return sidecarctlUsageErrorf("review-skills reads the public scan bundle on standard input")

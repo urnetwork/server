@@ -1,3 +1,6 @@
+// Tests of the Featured list's two commands: the daily review of the scan bundle, and the list built from reviewed
+// candidates.
+
 package main
 
 import (
@@ -19,6 +22,7 @@ import (
 // The day every reading, read and scan of these tests is of.
 var testFeaturedDay = time.Date(2026, 12, 18, 4, 0, 0, 0, time.UTC)
 
+// The commands' settings, at the tests' day.
 func testFeaturedSettings() *computePolicyCommandSettings {
 	settings := defaultComputePolicyCommandSettings()
 	settings.clock = sidecartest.NewFakeClock(testFeaturedDay)

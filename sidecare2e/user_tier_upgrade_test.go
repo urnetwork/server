@@ -213,10 +213,9 @@ func runUserTierUpgrade(t *testing.T) {
 		if charged, whole := world.stripeInvoicePaid(invoices[1]), int64(9_999-2_999); charged <= whole/2 || whole <= charged {
 			t.Fatalf("moving up ten days into the month charged %d cents of %d", charged, whole)
 		}
-		endMs := world.stripePeriodEndMs(subscriptionId)
+		startMs, endMs := world.stripePeriodMs(subscriptionId)
 		end := time.UnixMilli(endMs).UTC()
-		movedUp := userTierUpgradeGrant(plans, sidecar.ComputeTierPro, sidecar.ComputeTierUltra,
-			end.AddDate(0, -1, 0).UnixMilli(), endMs, world.stripeTierChangeMs(subscriptionId))
+		movedUp := userTierRestOfMonthGrant(plans, sidecar.ComputeTierPro, sidecar.ComputeTierUltra, startMs, endMs, world.stripeTierChangeMs(subscriptionId))
 		world.requireGrants(ctx, laptop, sidecar.ComputeMarketStripe, proGrant, movedUp)
 		requirePeriod := func(tier sidecar.ComputeTier, endMs int64) {
 			t.Helper()

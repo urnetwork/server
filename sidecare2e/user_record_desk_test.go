@@ -265,18 +265,20 @@ func (self *userRecDesk) export(ctx context.Context, t testing.TB, laptop *inst7
 	return lines
 }
 
-// export, an error while the laptop's daemon has just started and the record's keys are not there yet: what an export
-// says of itself in the record has to land before its first line.
+// export, an error while the laptop's daemon has just started and has not read the network's config, or the record's keys
+// are not there yet: what an export says of itself in the record has to land before its first line.
 func (self *userRecDesk) tryExport(ctx context.Context, t testing.TB, laptop *inst7Laptop) ([]*userRecLine, error) {
 	t.Helper()
-	const early = "an entry waits unsealed in the spool"
+	early := func(output string) bool {
+		return strings.Contains(output, "an entry waits unsealed in the spool") || strings.Contains(output, sidecar.ErrRecordLogUnread.Error())
+	}
 	self.exports += 1
 	path := func(name string) string {
 		return filepath.Join(laptop.profile.dir, fmt.Sprintf("record-%d-%s.jsonl", self.exports, name))
 	}
 	headers := path("headers")
 	if output, err := laptop.run(ctx, "record", "export", "--log=vault", "--out="+headers); err != nil {
-		if strings.Contains(output, early) {
+		if early(output) {
 			return nil, err
 		}
 		t.Fatalf("ur record export: %v\n%s\n%s", err, output, self.recentCalls(laptop.Name))
@@ -297,7 +299,7 @@ func (self *userRecDesk) tryExport(ctx context.Context, t testing.TB, laptop *in
 	terminal.Await(inst7YesOrNo)
 	terminal.Answer("y")
 	if words, err := terminal.End(); err != nil {
-		if strings.Contains(words, early) {
+		if early(words) {
 			return nil, fmt.Errorf("%w: %s", err, words)
 		}
 		t.Fatalf("ur record export --bodies: %v\n%s\n%s", err, words, self.recentCalls(laptop.Name))
