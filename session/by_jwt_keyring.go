@@ -791,6 +791,31 @@ func Testing_AddByJwtSharedSecret(secret []byte, signFrom time.Time) func() {
 	}
 }
 
+// Testing_UseByJwtSharedSecret replaces the process keyring by one that holds
+// secret alone, which signs and verifies every token but an admin_refused one,
+// and returns the function that restores the one before. The vault is never
+// read, so a test of what follows a token's verification runs on a machine
+// whose vault holds no signing key.
+func Testing_UseByJwtSharedSecret(secret []byte) func() {
+	settings := defaultByJwtKeyringSettings()
+	settings.keyPaths = func() ([]byJwtKeyPath, error) {
+		return nil, nil
+	}
+	settings.secretKeys = func() ([]byJwtSecretKeySource, error) {
+		return []byJwtSecretKeySource{
+			{
+				Secret:   base64.RawURLEncoding.EncodeToString(secret),
+				SignFrom: time.Unix(0, 0).UTC().Format(time.RFC3339),
+			},
+		}, nil
+	}
+	previous := defaultByJwtKeyring
+	defaultByJwtKeyring = newByJwtKeyring(settings)
+	return func() {
+		defaultByJwtKeyring = previous
+	}
+}
+
 // A copy of the set that also holds addedKeys, listed after its own.
 func (self *byJwtKeys) withKeys(addedKeys ...*byJwtKey) *byJwtKeys {
 	keys := &byJwtKeys{

@@ -3508,6 +3508,9 @@ func TestE2eUserDue18Helpers(t *testing.T) {
 	settings.Timeout = 9 * time.Minute
 	settings.Hosts = append(settings.Hosts, build)
 	settings.ContextWindow = 1024 * 1024
+	// 500 helpers journal some ten thousand entries. Dana's daemons send them while the helpers work, not all at once when
+	// she reads the run.
+	settings.RunRecords = true
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
 		// each helper's device reads its paths again after hundreds of pushes, and is answered all of them again
 		world.privacy.HoldChunks()

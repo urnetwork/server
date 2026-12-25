@@ -345,6 +345,59 @@ func TestVerifyCodeRightWithinTheLimitsStillWorks(t *testing.T) {
 	})
 }
 
+// The person's request ends as the verification of their address commits. The
+// code is used by then, so what follows the commit is done all the same and
+// never answered as a failure, which no retry of a used code gets past: the
+// address's strikes end, and its network is verified at once.
+func TestVerifyIsAnsweredThoughItsPersonLeavesAsItCommits(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		leavingCtx, leave := context.WithCancel(ctx)
+		defer leave()
+		sources := &verifyCodeTestSources{ctx: ctx}
+		userAuth := emailClaimTestAddress("leaves")
+		own := sources.session(nil)
+		networkId, userId := emailClaimSignUp(t, ctx, own, userAuth, "own-password")
+		code := emailClaimProvenCode(t, own, userAuth, &userId)
+		address := verifyCodeAddressOf(userAuth)
+		if strikes, _ := address.strike(ctx, server.NowUtc()); strikes != 1 {
+			t.Fatalf("%d strikes before the verification, want 1", strikes)
+		}
+
+		const verifiedSql = `SELECT COUNT(*) FROM network_user_auth_password WHERE user_id = $1 AND verified`
+		stop := server.SetPgCommitFaultForTest(t, func(commitCtx context.Context, commit func() error, rollback func()) error {
+			err := commit()
+			if err == nil && leavingCtx.Err() == nil && countRows(ctx, verifiedSql, userId) == 1 {
+				leave()
+			}
+			return err
+		})
+		defer stop()
+		leaving := session.Testing_CreateClientSession(leavingCtx, nil)
+		leaving.ClientAddress = own.ClientAddress
+		var result *AuthVerifyResult
+		var err error
+		if r := server.HandleError(func() { result, err = verifyCodeTestTry(leaving, userAuth, code) }); r != nil {
+			t.Fatalf("the used code was answered as a failure: %v", r)
+		}
+		stop()
+		if err != nil || result == nil || result.Error != nil || result.Network == nil {
+			t.Fatalf("the used code was answered %+v, %v", result, err)
+		}
+		if leavingCtx.Err() == nil {
+			t.Fatal("the person did not leave as the verification committed")
+		}
+		if strikes, _ := address.strike(ctx, server.NowUtc()); strikes != 1 {
+			t.Errorf("%d strikes after the verification and one more, want 1", strikes)
+		}
+		if server.SidecarMg5Linked() {
+			if _, _, cachedVerified, cachedOk := Testing_NetworkVerifiedCacheEntries(ctx, networkId); !cachedVerified || !cachedOk {
+				t.Errorf("the network still reads as unverified, its cache %t, %t", cachedVerified, cachedOk)
+			}
+		}
+	})
+}
+
 // After the fifth wrong try kills a code, a resend issues a fresh code at once
 // (a first strike locks nothing out). The fresh code verifies and the killed
 // one does not; a resend from the sign-up's network keeps its password.

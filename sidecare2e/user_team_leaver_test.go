@@ -88,7 +88,7 @@ func TestE2eUserTeam2MovesDeeAndCutsOffEd(t *testing.T) {
 		leaver.moveDee(ctx, t, dee, qualification)
 		ed := leaver.startEd(ctx, t)
 		leaver.deleteEd(ctx, t, dee, ed, qualification)
-		leaver.replaceBearer(ctx, t)
+		leaver.replaceBearer(ctx, t, dee, ed)
 		leaver.leaveProvider(ctx, t, dee, qualification)
 
 		closing.expect(&caseNetwork{
@@ -103,6 +103,8 @@ func TestE2eUserTeam2MovesDeeAndCutsOffEd(t *testing.T) {
 	})
 }
 
+// Ana's team, the IdP its people sign in through, the directory that says who they are, and what the case expects the
+// team's log to hold.
 type userTeam2Leaver struct {
 	world   *World
 	team    *WorldTeam
@@ -132,6 +134,7 @@ type userTeam2Answer struct {
 	ScimOn      bool   `json:"scim_on"`
 }
 
+// Reads the answer to something done in Ana's app, which has to have worked.
 func userTeam2Act(t testing.TB, what string, answer string, err error) *userTeam2Answer {
 	t.Helper()
 	decoded := &userTeam2Answer{}
@@ -141,6 +144,7 @@ func userTeam2Act(t testing.TB, what string, answer string, err error) *userTeam
 	return decoded
 }
 
+// Expects one more statement in the team's log.
 func (self *userTeam2Leaver) signed(statement string) {
 	self.statements = append(self.statements, statement)
 }
@@ -395,6 +399,8 @@ type userTeam2Ed struct {
 	flow     *userTeam4SocketFlow
 }
 
+// Puts Ed to work: in the directory's staff group, with a laptop in the team, the handbook he may read, and a socket
+// of notes that Ana has open.
 func (self *userTeam2Leaver) startEd(ctx context.Context, t testing.TB) *userTeam2Ed {
 	t.Helper()
 	member, invite := self.join(ctx, t, self.newPerson(ctx, t, "ed"))
@@ -458,6 +464,7 @@ func (self *userTeam2Leaver) startEd(ctx context.Context, t testing.TB) *userTea
 	return ed
 }
 
+// The handbook as evs gives it to Ed's laptop now, and not a copy it kept.
 func (self *userTeam2Ed) read(ctx context.Context) (string, error) {
 	var body bytes.Buffer
 	if _, err := self.repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: userTeam2HandbookPath, Fresh: true}, &body); err != nil {
@@ -501,6 +508,10 @@ func (self *userTeam2Leaver) deleteEd(ctx context.Context, t testing.TB, dee *us
 		t.Error("the provider signed Ed in again after the directory deleted him")
 	}
 	asksAgain()
+	// and to the directory he is nobody from then on, while his removal still waits for Ana's signature (RFC 7644 §3.6)
+	if _, err := self.scim.User(ctx, ed.member.MemberId.String()); sidecartest.ScimStatusOf(err) != http.StatusNotFound {
+		t.Errorf("the directory reads Ed after it deleted him: %v", err)
+	}
 
 	signSettings := sidecar.DefaultConfigScimSignerSettings()
 	signSettings.PollInterval = 0
@@ -587,8 +598,9 @@ func (self *userTeam2Leaver) expectEdGone(t testing.TB, ed *userTeam2Ed) {
 	}
 }
 
-// Also: Ana makes a new bearer, and the old one is refused from that answer on.
-func (self *userTeam2Leaver) replaceBearer(ctx context.Context, t testing.TB) {
+// Also: Ana makes a new bearer, and the old one is refused from that answer on. The directory reads Dee under the new
+// one, and Ed no more.
+func (self *userTeam2Leaver) replaceBearer(ctx context.Context, t testing.TB, dee *userTeam1AppPerson, ed *userTeam2Ed) {
 	t.Helper()
 	if _, err := self.scim.Users(ctx); err != nil {
 		t.Fatalf("the directory reads its users: %v", err)
@@ -603,8 +615,11 @@ func (self *userTeam2Leaver) replaceBearer(ctx context.Context, t testing.TB) {
 	}
 	self.scim.SetBearer(issued.ScimBearer)
 	users, err := self.scim.Users(ctx)
-	if err != nil || slices.ContainsFunc(users, func(user *sidecartest.ScimUser) bool { return strings.HasPrefix(user.UserName, "ed") && user.IsActive }) {
-		t.Errorf("the directory under its new bearer: %d users, %v", len(users), err)
+	lists := func(member *WorldTeamMember) bool {
+		return slices.ContainsFunc(users, func(user *sidecartest.ScimUser) bool { return user.Id == member.MemberId.String() })
+	}
+	if err != nil || !lists(dee.member) || lists(ed.member) {
+		t.Errorf("the directory under its new bearer: %d users, Dee %t, Ed %t, %v", len(users), lists(dee.member), lists(ed.member), err)
 	}
 }
 

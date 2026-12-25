@@ -55,6 +55,7 @@ const (
 // The formats a network's first head turns on.
 var userScope12Defaults = []string{"agent_repos", "compute_policy", "listeners", "enclaves"}
 
+// See the file's comment.
 func TestE2eUserScope12(t *testing.T) {
 	qualification := qualifyUserReview(t, "SCOPE-12", 2)
 	closing := newCaseClose(t, "SCOPE-12", nil)
@@ -318,6 +319,7 @@ func awaitUserScope12Format(ctx context.Context, t testing.TB, app *sdk.Sidecar,
 	return shown
 }
 
+// The Ids of a list as text.
 func userScope12Ids(ids *sdk.IdList) []string {
 	texts := []string{}
 	for i := range ids.Len() {

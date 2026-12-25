@@ -86,6 +86,8 @@ func userTeam4StockQualification(t *testing.T) *userTeam4Qualification {
 	return qualification
 }
 
+// Runs the socket scope of TEAM-4: a grant, the suspension that Ben proposes and Ana signs, and the grant after it is
+// lifted. qualification is nil where no scheduled row asked for the run.
 func userTeam4HostedSockets(t *testing.T, qualification *userTeam4Qualification) {
 	t.Helper()
 	requireLoopbackOnly(t, "the hosted authority fixture")

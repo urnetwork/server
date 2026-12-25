@@ -146,6 +146,7 @@ type userLostCalendarReply struct {
 	status int
 }
 
+// See http.RoundTripper.
 func (self *userLostCalendarReply) RoundTrip(request *http.Request) (*http.Response, error) {
 	response, err := self.next.RoundTrip(request)
 	if err != nil || self.status != 0 || request.Method != self.method {
@@ -185,6 +186,8 @@ func (self *userReviewQualification) seversRobots(ctx context.Context, t testing
 	self.severs(ctx, t, world, severed, sidecar.FetchCodeRobotsUnavailable, 0)
 }
 
+// Dana's fetch of the site ends with code and shows nothing of the page. The site has been asked for the page reached
+// times by then, and once more when the same fetch works.
 func (self *userReviewQualification) severs(ctx context.Context, t testing.TB, world *userToolWorld, severed *userToolSevered, code string, reached int) {
 	t.Helper()
 	const address = "https://" + userToolSeveredHost + "/hours"
@@ -222,6 +225,7 @@ type userToolSevered struct {
 	writes atomic.Int32
 }
 
+// Writes the body, the first time only four fifths of it before the connection is dropped.
 func (self *userToolSevered) write(writer io.Writer) error {
 	if self.writes.Add(1) != 1 {
 		_, err := io.WriteString(writer, self.body)
