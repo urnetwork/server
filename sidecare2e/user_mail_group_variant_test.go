@@ -1100,11 +1100,14 @@ func (self *userMail5Team) loseCreator(ctx context.Context, t testing.TB, cleo *
 		}
 	}
 	self.holdForLastReader(ctx, t, cleo)
+	keysAway := self.withholdKeys(t, cleo)
+	defer keysAway.Stop()
 	// Ana goes once Cleo reads the studio's admin mail: until then Ana's devices alone hold its keys, and nobody could
 	// give them to Cleo after
 	departUserMailGroupCreator(t, ctx, self.World, self.team, self.Ana.Computer, cleo.Member, cleo.Computer, cleo.Phone.Mail(ctx, t), self.Address, func() {
 		t.Helper()
 		self.follow(ctx, t, cleo)
+		self.holdForAdminKeys(ctx, t, cleo, keysAway, letters[0].repoId)
 		adminMail()
 	})
 	self.signed("Ana's computer", "admin_set")
