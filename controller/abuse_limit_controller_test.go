@@ -141,3 +141,68 @@ func TestLimitTightenStaffKindRefusesBeforeRecording(t *testing.T) {
 		}
 	})
 }
+
+// A later case's tightening of a key takes the row, and its lift gives the row back to the earlier one, which still
+// stands: the limit goes to the tier's only when the last tightening is lifted.
+func TestLiftNetworkLimitKeepsAnotherStandingTightening(t *testing.T) {
+	requireAbuseTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		testAbuseLimitControllerSetup(t)
+		newTestAbuseDeps(t)
+		restoreEffects := SetAbuseEffects(NewAbuseEffects(nil, nil))
+		defer restoreEffects()
+		networkId, _, firstCaseId := newTestAbuseCase(t, ctx, false)
+		var secondCaseId server.Id
+		var err error
+		server.Tx(ctx, func(tx server.PgTx) {
+			secondCaseId, _, err = model.OpenAbuseCaseInTx(ctx, tx, &model.AbuseCaseArgs{
+				NetworkId:     &networkId,
+				Category:      model.AbuseCategoryOther,
+				Target:        model.AbuseTarget{Kind: model.AbuseTargetKindNetwork, Name: networkId.String()},
+				ReporterClass: model.AbuseReporterClassStaff,
+				JoinKind:      model.AbuseJoinKindNetwork,
+				JoinKey:       networkId.String(),
+			}, server.NowUtc(), model.DefaultAbuseSettings())
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reviewerId := server.NewId()
+		tighten := func(caseId server.Id, limitValue int64) server.Id {
+			t.Helper()
+			result, err := TightenNetworkLimit(ctx, reviewerId, caseId, server.NewId(), "config_statements_per_day", limitValue, "review")
+			if err != nil || !result.Applied {
+				t.Fatalf("%+v, %v", result, err)
+			}
+			return result.Action.ActionId
+		}
+		lift := func(caseId server.Id, actionId server.Id) {
+			t.Helper()
+			if result, err := LiftNetworkLimit(ctx, reviewerId, caseId, actionId, server.NewId(), false, "fixed"); err != nil || !result.Applied {
+				t.Fatalf("the lift %+v, %v", result, err)
+			}
+		}
+		requireLimit := func(want int64, caseId server.Id) {
+			t.Helper()
+			rows, err := model.GetNetworkSidecarLimitRows(ctx, networkId)
+			if err != nil || len(rows) != 1 || rows[0].LimitValue != want || rows[0].Reason != model.AbuseLimitReason(caseId) {
+				t.Fatalf("rows %+v, %v, want %d under the standing case", rows, err, want)
+			}
+		}
+		first := tighten(firstCaseId, 20)
+		second := tighten(secondCaseId, 2)
+		requireLimit(2, secondCaseId)
+		lift(secondCaseId, second)
+		requireLimit(20, firstCaseId)
+		third := tighten(firstCaseId, 5)
+		requireLimit(5, firstCaseId)
+		// the row is a later tightening's, so an earlier one's lift leaves it
+		lift(firstCaseId, first)
+		requireLimit(5, firstCaseId)
+		lift(firstCaseId, third)
+		if rows, _ := model.GetNetworkSidecarLimitRows(ctx, networkId); len(rows) != 0 {
+			t.Fatalf("rows after the last lift %+v", rows)
+		}
+	})
+}
