@@ -594,9 +594,9 @@ func (self *scimRequest) targetUser(target *scimUserTarget) *scimUser {
 	}
 }
 
-// Denies a member at once, queues its MemberRevoke, marked as the IdP's deletion where the request is a DELETE, and ends
-// the invitations the person could still accept, in tx (the package header). The denial records the deactivation's admin
-// event, after the auth_key.revoke or api_key.delete event of each key it ends, which name SCIM as their actor.
+// Denies a member at once, which ends the invitations the person could still accept, and queues its MemberRevoke, marked
+// as the IdP's deletion where the request is a DELETE, in tx (the package header). The denial records the deactivation's
+// admin event, after the auth_key.revoke or api_key.delete event of each key it ends, which name SCIM as their actor.
 func (self *scimRequest) deactivateInTx(ctx context.Context, tx server.PgTx, member *model.NetworkMember) (*model.NetworkScimChange, error) {
 	now := self.service.now().UTC().Truncate(time.Microsecond)
 	memberId := member.MemberId
@@ -617,7 +617,7 @@ func (self *scimRequest) deactivateInTx(ctx context.Context, tx server.PgTx, mem
 	if err != nil {
 		return nil, err
 	}
-	self.withdrawInvitesInTx(ctx, tx, model.EndNetworkInvitesOfUserInTx(ctx, tx, self.networkId, denied.Member.UserId, denied.Member.Email))
+	self.withdrawInvitesInTx(ctx, tx, denied.EndedInvites)
 	if denied.Member.Role.AdminSet() {
 		model.OweNetworkMemberDeniedNoticeInTx(ctx, tx, self.networkId, now)
 	}

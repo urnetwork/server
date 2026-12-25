@@ -227,7 +227,7 @@ func newUserTierPlanMail(ctx context.Context, t testing.TB, closing *caseClose, 
 	phoneSettings.Instance, phoneSettings.DaemonSocketDir = name+"-phone", phoneDirectory
 	phoneDaemon, stopPhoneDaemon := openHome9MailDaemon(t, ctx, phoneDirectory, phoneSettings.Instance, phone.Sidecar())
 	ends = append(ends, stopPhoneDaemon)
-	for _, method := range append(sidecar.DaemonApprovalsAppMethods(), sidecar.DaemonApprovalListMethod(phone.Sidecar().PendingApprovals)) {
+	for _, method := range append(sidecar.DaemonApprovalsAppMethods(), sidecar.DaemonApprovalListMethod(userPendingApprovals(phone.Sidecar()))) {
 		check(phoneDaemon.RegisterMethod(method))
 	}
 	self.phone, err = sdk.NewSidecarRemote(nil, phoneSettings)

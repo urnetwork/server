@@ -95,7 +95,7 @@ func newUserReviewTerminal(t testing.TB, ctx context.Context, directory, instanc
 		}}}, nil
 	}}
 	for _, methods := range [][]*sidecar.DaemonMethod{
-		{status, sidecar.DaemonEventsMethod(daemon.Events()), sidecar.DaemonApprovalListMethod(core.PendingApprovals)},
+		{status, sidecar.DaemonEventsMethod(daemon.Events()), sidecar.DaemonApprovalListMethod(userPendingApprovals(core))},
 		userReviewApprovalMethods(core),
 		// the hosted devices tell a person's call from one a harness made;
 		// without them every caller counts as a harness
@@ -168,31 +168,42 @@ func userReviewApprovalMethods(core *sidecar.Sidecar) []*sidecar.DaemonMethod {
 	return userPresenceApprovalMethods(core, func() sidecar.SidecarPresenceCheck { return nil })
 }
 
+// The approvals that wait at core, as a daemon that hosts its network alone lists them: for a call that names that network
+// or none. One that names another by its id is refused, so an app that names the wrong network shows.
+func userPendingApprovals(core *sidecar.Sidecar) func(network string) ([]*sidecar.SidecarApprovalItem, error) {
+	return func(network string) ([]*sidecar.SidecarApprovalItem, error) {
+		if id, err := sidecar.ParseId(network); err == nil && core.NetworkId() != nil && id != *core.NetworkId() {
+			return nil, fmt.Errorf("network %s is not hosted here", id)
+		}
+		return core.PendingApprovals()
+	}
+}
+
 // The same, with a device's own request asked of the presence check that stands when the person answers.
 func userPresenceApprovalMethods(core *sidecar.Sidecar, presence func() sidecar.SidecarPresenceCheck) []*sidecar.DaemonMethod {
 	return sidecar.DaemonApprovalRequestMethods(&sidecar.DaemonApprovalRequests{
-		Pending: func(ctx context.Context) ([]*sidecar.SidecarRequestItem, error) {
+		Pending: func(ctx context.Context, _ string) ([]*sidecar.SidecarRequestItem, error) {
 			approver, err := core.ApprovalApprover()
 			if err != nil {
 				return nil, err
 			}
 			return approver.Pending(ctx)
 		},
-		Decide: func(ctx context.Context, approvalId sidecar.Id, decision *sidecar.SidecarRequestDecision) error {
+		Decide: func(ctx context.Context, _ string, approvalId sidecar.Id, decision *sidecar.SidecarRequestDecision) error {
 			approver, err := core.ApprovalApprover()
 			if err != nil {
 				return err
 			}
 			return approver.Decide(ctx, approvalId, decision, sidecar.SidecarActConfirmed, presence())
 		},
-		Cancel: func(ctx context.Context, approvalId sidecar.Id) error {
+		Cancel: func(ctx context.Context, _ string, approvalId sidecar.Id) error {
 			approver, err := core.ApprovalApprover()
 			if err != nil {
 				return err
 			}
 			return approver.Cancel(ctx, approvalId, sidecar.SidecarActConfirmed)
 		},
-		File: func(ctx context.Context, approvalId sidecar.Id, index int) (*sidecar.SupportFileShown, error) {
+		File: func(ctx context.Context, _ string, approvalId sidecar.Id, index int) (*sidecar.SupportFileShown, error) {
 			approver, err := core.ApprovalApprover()
 			if err != nil {
 				return nil, err

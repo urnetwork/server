@@ -563,7 +563,7 @@ func safeDeskStatusMethod(running *sidecar.Sidecar) *sidecar.DaemonMethod {
 // touch of the authenticator daemon holds, and with none they are refused.
 func safeDeskApproveMethods(daemon *sidecar.Daemon, running *sidecar.Sidecar) []*sidecar.DaemonMethod {
 	return append(userPresenceApprovalMethods(running, func() sidecar.SidecarPresenceCheck { return daemon.PresencePrompt(running) }),
-		sidecar.DaemonApprovalListMethod(running.PendingApprovals))
+		sidecar.DaemonApprovalListMethod(userPendingApprovals(running)))
 }
 
 // The methods the app's Continue and ur harness continue call, over running's own history, as ur daemon registers them

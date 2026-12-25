@@ -141,7 +141,8 @@ func TestScimDeactivationEndsThePersonItProvisioned(t *testing.T) {
 }
 
 // A member_id is one join's alone, or a person who joins again would revive the tokens of the membership that ended: the
-// Owner's removal, unlike the IdP's, leaves an invitation sent before it, and the person it lets in again has a new id.
+// join takes the IdP's id off every other invitation to the person, the Owner's removal ends those as the IdP's does, and
+// the person whom an invitation made after it lets in again has a new id.
 func TestScimIdIsGivenToOneJoin(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newScimFixture(t, "scim-once")
@@ -151,6 +152,9 @@ func TestScimIdIsGivenToOneJoin(t *testing.T) {
 		spare := self.invite(t, person, 7)
 		member := self.accept(t, person, inviteBearer)
 		connect.AssertEqual(t, member.MemberId, scimUserId)
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			connect.AssertEqual(t, len(model.GetNetworkScimUserInvitesInTx(self.ctx, tx, self.teamNetworkId, scimUserId, self.clock())), 0)
+		})
 
 		server.Tx(self.ctx, func(tx server.PgTx) {
 			_, err := model.DenyNetworkMemberInTx(self.ctx, tx, &model.NetworkMemberDenial{
@@ -161,7 +165,11 @@ func TestScimIdIsGivenToOneJoin(t *testing.T) {
 			})
 			server.Raise(err)
 		})
-		if again := self.accept(t, person, spare); again.MemberId == scimUserId {
+		refused, err := model.Testing_AcceptNetworkMemberInvite(&model.AcceptNetworkMemberInviteArgs{InviteBearer: spare}, person.session, self.clock, scimTestTeamTier)
+		if err != nil || refused.Error == nil || model.GetNetworkMemberOfUser(self.ctx, self.teamNetworkId, person.userId) != nil {
+			t.Fatalf("an invitation sent before the Owner's removal lets the person in again: %v %+v", err, refused)
+		}
+		if again := self.accept(t, person, self.invite(t, person, 7)); again.MemberId == scimUserId {
 			t.Fatal("a person who joins again has the id of the membership that the Owner ended")
 		}
 	})
