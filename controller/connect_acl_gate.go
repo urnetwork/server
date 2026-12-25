@@ -207,7 +207,8 @@ func activeAclContractGate() (*sidecar.AclContractGate, *server.SidecarConfig) {
 // grace is left out of the read too (model.GetNetworkAclHeads; question storage-plan-gates-in-grace, QD-1546), its
 // frozen log being for evs's and gkm's gates alone. Either way the gate skips the network as it skips any network the
 // map lacks, one with no config repo (R-ACL-8): today's path, its policy its sidecars' own to enforce. One that enters
-// a grace keeps its head here, and the gate its frozen policy, until the grace pass marks it, the closed direction.
+// a grace keeps its head here until the grace pass marks it, and the gate, which finds the network's log in a local
+// store by then (sidecar.AclGateLocalStore), asks for its state again and skips it meanwhile, as once it has no head.
 type aclContractModelHeads struct{}
 
 func (aclContractModelHeads) Heads(ctx context.Context) (heads map[sidecar.Id]uint64, returnErr error) {
