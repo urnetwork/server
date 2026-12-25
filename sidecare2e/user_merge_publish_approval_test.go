@@ -313,13 +313,16 @@ func (self *merge8Desk) publish(ctx context.Context, t testing.TB) (cafe, wiki *
 			answered()
 		}
 		requireUserDecidedOnce(ctx, t, self.record, self.recordId, id, map[bool]int{false: 1, true: 2}[row.admin])
-		published := func() {}
-		if host == "till" {
-			// the publish the approval lets through is in the network's log, and the laptop hears nothing of it
-			published = self.world.disturb(t, userLostConfigDelta())
+		if host == "till" && self.world.qualification.falls() {
+			// the publish the approval lets through is in the network's log, and the laptop, which hears nothing of it, asks
+			// Cleo to publish again: that sends the statements she signed once more, and uses no second approval
+			published := self.world.qualification.put(t, self.world.World, userLostConfigDelta())
+			if result, err := self.laptop.publishTls(ctx, row.settings); err == nil || !strings.Contains(err.Error(), "ask again: the statements are signed and pending") {
+				t.Fatalf("a publish that had no answer: %+v, %v", result, err)
+			}
+			published()
 		}
 		result, err := self.laptop.publishTls(ctx, row.settings)
-		published()
 		if err != nil || len(result.GrantId) == 0 {
 			t.Fatalf("publish %s once approved: %+v, %v", host, result, err)
 		}

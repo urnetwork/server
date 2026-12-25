@@ -60,11 +60,12 @@ func (self *mergeTlsBrowser) losesRedemption(ctx context.Context, t testing.TB, 
 
 // The next point of the case, the visitor's yes on the issuer's page to paying at login's site. Where a chaos run loses
 // the issuer's answer to it, the page can only say that it failed, and the visitor says yes again. The issuer keeps one
-// consent of both.
+// consent of both, and the browser is back at the site.
 func (self *mergeTlsBrowser) losesConsent(ctx context.Context, t testing.TB, visitor *mergeTlsVisitor, login url.Values, accept *bool) {
 	t.Helper()
 	qualification := self.world.qualification
 	if !qualification.falls() {
+		self.returned(t, self.approve(ctx, t, login, accept), "/")
 		return
 	}
 	over := qualification.put(t, self.world.World, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/oauth/authorize", Count: 1})
