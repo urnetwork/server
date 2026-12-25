@@ -71,10 +71,12 @@ type OperatorBlockTrafficRollupSettings struct {
 	// statements; a run every hour that may read more catches up a backlog.
 	// Non-positive reads none.
 	MaxChunks int
-	// No statement starts after a run has used this long; it is not a
-	// statement deadline, so the statement in flight runs to its end.
-	// Non-positive starts none.
+	// No statement starts after a run has used this long; the statement in
+	// flight runs on, to its end or its timeout. Non-positive starts none.
 	RunBudget time.Duration
+	// Ends a statement. The run then fails, and the next one starts where it
+	// did.
+	StatementTimeout time.Duration
 }
 
 // Eight hours of sweep time a run, each statement about 6 s on Main
@@ -82,10 +84,11 @@ type OperatorBlockTrafficRollupSettings struct {
 // block when the rollup first runs, takes about a day of hourly runs.
 func DefaultOperatorBlockTrafficRollupSettings() *OperatorBlockTrafficRollupSettings {
 	return &OperatorBlockTrafficRollupSettings{
-		SettleTime:    OperatorBlockPointsSettleTime,
-		ChunkDuration: operatorBlockPointsSweepReadDuration,
-		MaxChunks:     16,
-		RunBudget:     3 * time.Minute,
+		SettleTime:       OperatorBlockPointsSettleTime,
+		ChunkDuration:    operatorBlockPointsSweepReadDuration,
+		MaxChunks:        16,
+		RunBudget:        3 * time.Minute,
+		StatementTimeout: 2 * time.Minute,
 	}
 }
 
@@ -263,26 +266,8 @@ func AdvanceOperatorBlockTrafficRollup(
 			if !readThrough.Before(chunkEnd) {
 				break
 			}
-			// a statement of its own, outside any transaction, as the award
-			// reads (readOperatorBlockTraffic)
-			var rows []*operatorBlockSweepRow
-			server.MaintenanceDb(ctx, func(conn server.PgConn) {
-				rows = nil
-				result, err := conn.Query(ctx, operatorBlockPointsSweepSql, readThrough, chunkEnd, cutoff)
-				server.WithPgResult(result, err, func() {
-					for result.Next() {
-						row := &operatorBlockSweepRow{}
-						server.Raise(result.Scan(
-							&row.payeeNetworkId,
-							&row.payoutByteCount,
-							&row.minSweepTime,
-							&row.sweepCount,
-						))
-						rows = append(rows, row)
-					}
-				})
-			})
-			for _, row := range rows {
+			// as the award reads (readOperatorBlockTraffic)
+			for _, row := range readOperatorBlockSweeps(ctx, readThrough, chunkEnd, cutoff, settings.StatementTimeout) {
 				traffic.add(row)
 			}
 			readThrough = chunkEnd
