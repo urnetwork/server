@@ -4070,8 +4070,8 @@ type providerCountFilter struct {
 	// pass counts its own population under its own settings, a scoped reader
 	// reads the score export's. Nil applies the rule nowhere.
 	onlineSuccessBaseline *providerOnlineSuccessBaseline
-	// The modern provider gate's evidence rows; a provider without one has
-	// no evidence.
+	// The modern provider evidence rows (egress_modern_provider.go); a
+	// provider without one has no evidence.
 	modernEvidence map[server.Id]*ProviderModernEvidenceRecord
 	// The ARIN serving epoch arinNonQuality follows (arindb_canary_model.go):
 	// 0 is each row's latest slot. Risk always follows the latest slot.
@@ -6055,10 +6055,8 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	clientIdBarredFromOnline := map[server.Id]bool{}
 	reasonCounts := map[string]int{}
 	onlineCount := 0
-	// the modern provider gate's shadow over the pool this export decides
-	modernGateShadowCounts := newProviderModernGateShadowCounts()
-	// the Online members by modern outcome (FP2-MODERN.md, "Observability")
-	modernOnlineCounts := newProviderModernOnlineCounts()
+	// each bucket's members by modern outcome (FP2-MODERN.md, "Observability")
+	modernCounts := newProviderModernCounts()
 	for clientId, egress := range clientIdEgresses {
 		facts := countFilter.egressFacts(
 			clientId,
@@ -6068,7 +6066,7 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 			egressSettings,
 		)
 		decision := decideProviderEgress(facts)
-		countProviderModernOnline(modernOnlineCounts, facts, decision)
+		countProviderModern(modernCounts, facts, decision)
 		clientIdEgressDecisions[clientId] = decision
 		if providerEgressBarredFromOnline(facts, decision) {
 			clientIdBarredFromOnline[clientId] = true
@@ -6079,7 +6077,6 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 		if decision.online {
 			onlineCount += 1
 		}
-		countProviderModernGateShadow(modernGateShadowCounts, decision)
 	}
 	glog.Infof(
 		"[nclm]egress rules: %d providers decided, %d hard excluded from the pool, out of a bucket by reason %v, %d in the online bucket\n",
@@ -6089,9 +6086,7 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 		onlineCount,
 	)
 	glog.Infof("[nclm]online url-success rule: %s\n", onlineSuccessBaseline.logSummary())
-	// at the filter's instant, the one the decisions above were made at
-	glog.Infof("[nclm]modern provider gate: %s\n", providerModernGateShadowSummary(modernGateShadowCounts, egressSettings, countFilter.now))
-	glog.Infof("[nclm]modern online providers: %s\n", providerModernOnlineSummary(modernOnlineCounts))
+	glog.Infof("[nclm]modern providers: %s\n", providerModernSummary(modernCounts))
 
 	// The capability classification of every decided provider and, for a
 	// downgraded one, its classified decision (FP2-PROTOCOL.md §3.3, §3.4).

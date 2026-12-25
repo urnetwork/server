@@ -290,6 +290,7 @@ active missing capability and must not be read as green.
 | 2.11c | Coverage gap | `pgbouncer-stalls` checks that 6432 accepts a connection; the listener-count, per-worker balance, overflow and hop-latency reads are missing |
 | 2.14 | Runbook | Retired 2026-11-13 with USDC provider payouts: no Taskworker submits a Circle transfer. `credentials` checks the Circle API token that customer wallets still use. |
 | 2.19g | Coverage gap | `url-probe-coverage` watches the probe that writes the evidence; a read of the evidence's own age is missing (Grafana rules read it) |
+| 2.29 | Runbook | Retired 2026-12-25 with the modern provider gate: no setting is left to disagree about. `url-probe-coverage` watches the probe that writes the evidence lookups read. |
 | 3.3d | Coverage gap | `key-families` watches family growth and `redis-cluster` node state; a keyspace-collapse, control-key and ACL deny-list read is missing |
 | 3.8 | Coverage gap | `redis-pool` and `jwt-rejections` see the Redis dependency and refused tokens; the unchecked-acceptance and session-journal read is missing (Grafana rules read both) |
 | 5.1 | Runbook | `contract-rate`, `provider-connections`, `task-canaries`, `redis-cluster`, `connection-rate`, `log-errors` |
@@ -24560,111 +24561,20 @@ warns at over 0.25 refused over 6 hours with at least 40 events (ios read
 a stopped intake and refused names. Refused events are lost and the funnel
 goes blind, so read them before trusting this entry's progress counts.
 
-### 2.29 Modern provider gate readiness — an explicit switch must be decided alike across the fleet
-Probe: `modern-gate-readiness`
+### 2.29 Modern provider gate — retired, no rule left to watch
 
-The modern provider gate (server/FP2FIX.md, model/egress_modern_provider.go)
-takes every provider the capability probe has not shown to be modern out of
-Quality and Speed under the `not_modern` reason, keeping it Online. Owner
-decision 2026-10-28 (server/FP2-MODERN.md): modern-first priority within each
-FindProviders2 band replaces the gate, which is retired. It no longer turns on
-by itself: only `quality_speed_requires_modern_provider: true` in provider.yml
-turns it on, and `false` or an absent switch keeps it off at every instant,
-2026-11-11 00:00 UTC included. `quality_speed_modern_provider_start` is retired
-and ignored, and `urnetwork_stats_provider_modern_gate_start_seconds` is no
-longer published. So this signal has no start windows any more: the verdict
-on the gate's shadow before a start (`modern-gate-not-ready`) and on a bucket
-that fell after it (`modern-gate-flip-drop`) went with the start. What remains
-watches an explicit switch: that every taskworker decides the gate alike, and
-that the desired provider.yml's switch can be read.
+The modern provider gate took every provider the probe had not shown to be
+modern out of Quality and Speed. Modern-first priority replaced it on
+2026-10-28, and since 2026-12-09 every lookup answers only modern providers
+(`model/network_client_location_modern_rule.go`), so its switch, its gauges and
+the monitor's `modern-gate-readiness` signal are gone. No setting can move a
+provider out of a bucket for want of modern evidence any more, and a
+provider.yml that still carries `quality_speed_requires_modern_provider`
+changes nothing.
 
-HOW: one Mimir instant query every five minutes, at the monitor's clock,
-through a services gateway, reads six labelled parts from the configured
-environment, over job `taskworker`: the `count` of
-`urnetwork_stats_provider_modern_gate_on` and of `process_start_time_seconds`
-over every process, and over the settled processes, those whose
-`process_start_time_seconds` is older than five minutes (`< time() - 300`), the
-`count` of those processes and the `count`, `min` and `max` of the gate,
-matched to them by `and on(instance)`. Each taskworker's stats collector
-publishes the gate from its own provider.yml at every refresh: whether it
-holds Quality and Speed now. Read per settled process against the settled
-processes, it shows a fleet that does not agree: one on an older config
-decides the gate the other way, which the `min` catches where the `max` would
-hide it, and one still on code from before the retirement, with the switch
-absent, turns the gate on by itself at its old start. Only settled processes
-are compared because each push carries a random per-process `instance`: a new
-process registers the gate at its stats collector's first refresh, a minute
-or two after it starts, and a drained process's series stay readable for
-Mimir's five-minute lookback, so over every process a restart alone would
-read as a taskworker without the gate. The verdict reads no clock: there is
-no start to judge against.
-
-- `modern-gate-fleet-disagrees` (sustain 2, WARN), judged on the settled
-  processes: they decide the gate differently (`min` below `max`), or fewer
-  publish the gate than run while it is on somewhere, since one without it
-  decides it off. A taskworker without the gate beside a gate off everywhere
-  agrees, as in a rollout from code before the gate. While they disagree,
-  Quality and Speed follow whichever taskworker ran the last score export.
-- `modern-gate-schedule-unreadable` (frame `provider.yml`, sustain 1, WARN,
-  an unknown state): the deployment's desired provider.yml, as the
-  monitor's own copy of the decoder reads it
-  (`model.GetModernProviderGateFailure`), holds the gate off by a failure: a
-  switch that cannot be read, is given twice or has no value, or a
-  provider.yml that cannot be read. Each reads as `false`, as an absent
-  switch does, though a switch was most likely meant: a `true` that failed
-  leaves the gate off, and the fleet agrees on that. The finding names the
-  failure as a fixed text, never the value given. The retired start is never
-  a failure, whatever it holds. It is read apart from Mimir, beside
-  `cannot-observe` when Mimir cannot be read.
-
-A read that fails, an answer with a part the query does not ask for, or a
-sample that is not a count is `cannot-observe`, never quiet, at any time:
-the fleet's agreement is then unknown, and the run is no evidence that a
-disagreement has cleared. With the start windows, a failed read outside them
-stayed quiet.
-
-ACTION: find the taskworkers whose `urnetwork_stats_provider_modern_gate_on`
-is missing or differs (by host and block), confirm each runs the current
-build and its host publishes the current config (WARP_CONFIG_VERSION), and
-restart or redeploy those that differ. The gate is on only while provider.yml
-sets `quality_speed_requires_modern_provider: true`; `false`, or no switch at
-all, keeps it off, and the next score export restores the buckets. A change
-is a config release through the config-updater and a restart of every
-taskworker and API block, since a running container keeps the config version
-it was created with (the same procedure as server/capprobe/README.md,
-"Switching it on"). Confirm the switch with `bringyourctl provider inspect`
-after the restart, which prints it and the effective `rank_modern_first`. For
-`modern-gate-schedule-unreadable`, correct the key in provider.yml and
-release it the same way.
-
-False positive: a config release that sets or clears the switch makes the
-fleet disagree until its last taskworker has restarted and the drained
-processes' series have gone stale, up to five minutes after each drain; the
-sustain of 2 carries a short rollout. A restart alone does not fire, since a
-process is compared only once settled. False negative: API, alt and proxy
-processes decide the gate for their own readers but publish no gauge, so a
-reader on an older config is not seen, and a fleet that agrees on the gate
-on, by an explicit `true`, is healthy here. A taskworker still on code from
-before the retirement, with the switch absent, publishes the gate off and its
-old start until 2026-11-11 00:00 UTC; this signal reads no start, so it is
-seen only once it flips. FP2-MODERN.md's Rollout step 0 sets the switch
-`false` everywhere before then.
-
-Implementation convention: SIGNALS.md §2.29 (`modern-gate-readiness`) maps to
-`signal_modern_gate_readiness.go` and `signal_modern_gate_readiness_test.go`,
-registered by `NewModernGateReadinessSignal`. Pure tests with synthetic gauge
-values cover a fleet that agrees with the gate off or on everywhere, one that
-decides it differently, one without the gate while it is on and while it is
-off, and one where none publishes it. Synthetic Mimir answers, built from
-taskworker processes as the query reads them, drive the signal's own query
-at instants before, at and after the former start of 2026-11-11 and inside
-its former windows: an agreeing fleet stays quiet and a disagreeing one
-WARNs, never PAGEs; a restart is not judged until its process has settled; a
-rollout from code before the gate stays quiet; failed and invalid reads, the
-retired start part among them, are observation errors; and a switch that
-cannot be read WARNs beside a Mimir that answers and one that cannot be read,
-and through the model's own decoder of the desired provider.yml, where the
-retired start, in any form, is no failure.
+What a lookup can answer from is `urnetwork_stats_provider_modern_members`
+with `outcome="modern"`, per bucket; the other outcomes say why a member is not
+answered. The evidence behind it is watched as §2.19g describes.
 
 2026-10-22 addendum, the miss: the gate turned on by itself at 2026-10-21
 00:00Z. The score export kept 1 of 146 admitted Quality providers and 203 of
@@ -24700,12 +24610,10 @@ Rules added:
   identity churn, then §2.30 contract latency and PgBouncer queueing from
   14:00Z.
 
-2026-10-28 note: the gate is retired (server/FP2-MODERN.md), so no start is
-left to be unknown before, and the rules above that key on a scheduled start,
+2026-10-28 note: the gate no longer turned on by itself, so no start is left to
+be unknown before, and the rules above that key on a scheduled start,
 `modern-gate-readiness-unknown`, `modern-gate-decision-missing` and the fail
-safe, have nothing left to act on. The fail safe's aim now holds by
-construction: the gate turns on only with an explicit
-`quality_speed_requires_modern_provider: true`.
+safe, have nothing left to act on.
 
 ### 2.30 Contract-creation stage latency — the database reaching the data plane
 Probe: `contract-stage-latency`
@@ -29157,7 +29065,6 @@ Catalog rows from this incident, none implemented when it closed on 2026-10-22; 
 | contract-partition-runway / contract-partition-retention-blocked / contract-partition-cutover-pending | pg catalog | §2.4h–§2.4j, added 2026-10-23 for the contract partition cutover, daily since 2026-11-17 | runway PAGE under 2 covered future days; retention WARN past 13 + 2 weeks; cutover WARN within 24 h of its day |
 | contract-stage-latency / contract-stage-latency-unobservable | Mimir | §2.30 total mean, implemented by `contract-stage-latency` | WARN over 250 ms, PAGE over 1 s, 10 min held in Mimir |
 | identity-churn / identity-churn-loop / identity-churn-unobservable | Mimir proxy metrics + pg | §14.8, implemented by `identity-churn` | WARN on per-device mints, retire/mint ratio, refusals, unresolved discovery or short-lived identities; PAGE when combined with PgBouncer waiting over 500 or §2.30 over 1 s |
-| modern-gate-readiness-unknown / modern-gate-decision-missing | Mimir + alert log | §2.29 addendum | PAGE |
 
 ### 2026-10-26 customer-impact rows
 

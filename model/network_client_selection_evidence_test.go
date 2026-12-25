@@ -63,10 +63,6 @@ func evidenceTestExportedPool(
 ) (map[server.Id]*ClientScore, map[server.Id]string) {
 	t.Helper()
 	settings := DefaultEgressIndexSettings()
-	// these fixtures rank providers the modern provider gate has no say
-	// over, so it is held off explicitly
-	modernGateOff := false
-	settings.QualitySpeedRequiresModernProvider = &modernGateOff
 	countFilter := providerCountFilter{
 		now:                     now,
 		arinRisk:                map[server.Id]bool{},

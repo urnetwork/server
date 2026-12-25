@@ -531,8 +531,6 @@ var alertClassKinds = map[string]alertClassKind{
 	"minio-write-rejected":                                incidentAlertClass,
 	"missing-origin-contract":                             incidentAlertClass,
 	"missing-origin-rate":                                 incidentAlertClass,
-	"modern-gate-fleet-disagrees":                         incidentAlertClass,
-	"modern-gate-schedule-unreadable":                     visibilityAlertClass,
 	"monitor-host-scope-partial":                          incidentAlertClass,
 	"netescrow-large-drift":                               incidentAlertClass,
 	"netescrow-mirror-write":                              incidentAlertClass,

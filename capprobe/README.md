@@ -1,4 +1,4 @@
-# capprobe — the modern provider gate's capability probe
+# capprobe — the retired capability probe of the modern provider evidence
 
 **Retired.** URL turns that measure post-quantum write `provider_modern_evidence`
 now (FP2-PROTOCOL.md §12.2, §12.4; `qualityprobe/fleetprobe/url_e2e.go`), and

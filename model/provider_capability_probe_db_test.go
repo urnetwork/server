@@ -212,7 +212,7 @@ func TestRecordProviderModernEvidenceHoldsAnUnconfirmedDowngrade(t *testing.T) {
 			return getProviderModernEvidenceRecords(ctx, []server.Id{clientId})[clientId]
 		}
 		record := func(clientId server.Id, postQuantum bool, windowResizable bool, observedAt time.Time, confirmed bool) bool {
-			held, err := RecordProviderModernEvidenceHoldingDowngrade(ctx, clientId, modernGateTestEvidence(postQuantum, windowResizable, observedAt), confirmed)
+			held, err := RecordProviderModernEvidenceHoldingDowngrade(ctx, clientId, modernEvidenceTestEvidence(postQuantum, windowResizable, observedAt), confirmed)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -221,7 +221,7 @@ func TestRecordProviderModernEvidenceHoldsAnUnconfirmedDowngrade(t *testing.T) {
 		freshModernAt := now.Add(-80 * time.Hour)
 
 		modern := server.NewId()
-		connect.AssertEqual(t, RecordProviderModernEvidence(ctx, modern, modernGateTestEvidence(true, true, freshModernAt)), nil)
+		connect.AssertEqual(t, RecordProviderModernEvidence(ctx, modern, modernEvidenceTestEvidence(true, true, freshModernAt)), nil)
 		before := read(modern)
 		for _, negative := range []struct {
 			postQuantum     bool
@@ -250,8 +250,8 @@ func TestRecordProviderModernEvidenceHoldsAnUnconfirmedDowngrade(t *testing.T) {
 
 		// stale modern evidence, other evidence and no evidence take the reading
 		staleModern, legacy, unevidenced := server.NewId(), server.NewId(), server.NewId()
-		connect.AssertEqual(t, RecordProviderModernEvidence(ctx, staleModern, modernGateTestEvidence(true, true, now.Add(-ProviderModernEvidenceMaxAge-time.Hour))), nil)
-		connect.AssertEqual(t, RecordProviderModernEvidence(ctx, legacy, modernGateTestEvidence(false, true, freshModernAt)), nil)
+		connect.AssertEqual(t, RecordProviderModernEvidence(ctx, staleModern, modernEvidenceTestEvidence(true, true, now.Add(-ProviderModernEvidenceMaxAge-time.Hour))), nil)
+		connect.AssertEqual(t, RecordProviderModernEvidence(ctx, legacy, modernEvidenceTestEvidence(false, true, freshModernAt)), nil)
 		for _, clientId := range []server.Id{staleModern, legacy, unevidenced} {
 			if record(clientId, false, false, now.Add(-time.Minute), false) {
 				t.Fatal("a reading was held back from evidence that is not fresh and modern")
@@ -264,7 +264,7 @@ func TestRecordProviderModernEvidenceHoldsAnUnconfirmedDowngrade(t *testing.T) {
 		// a conflicting reading at the modern row's own instant is not a
 		// downgrade to hold: each capability keeps the less modern reading
 		sameInstant := server.NewId()
-		connect.AssertEqual(t, RecordProviderModernEvidence(ctx, sameInstant, modernGateTestEvidence(true, true, freshModernAt)), nil)
+		connect.AssertEqual(t, RecordProviderModernEvidence(ctx, sameInstant, modernEvidenceTestEvidence(true, true, freshModernAt)), nil)
 		connect.AssertEqual(t, record(sameInstant, true, false, freshModernAt, false), false)
 		if stored := read(sameInstant); !stored.PostQuantum || stored.WindowResizable || stored.RunCount != 1 {
 			t.Fatalf("a same-instant reading stored %+v", stored)

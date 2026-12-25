@@ -135,20 +135,17 @@ func (redisStatsProviderEgressCacheStore) release(ctx context.Context, key, toke
 
 // Fixed map keys retain every legitimate zero and historical smallint index.
 // The wire cap admits the entire three-bucket smallint domain, without truncation.
-// The modern provider gate's shadow arrived with schema 3 of
-// model.ProviderEgressCountsPolicyKey, so a snapshot without it lives under
-// an older policy key and is never read here.
-// The Online members' modern outcomes arrived with schema 6 the same way, and
-// the classified decision's capability and post-quantum counts with schema 8
-// (FP2-PROTOCOL.md §8.1).
+// The classified decision's capability and post-quantum counts arrived with
+// schema 8 of model.ProviderEgressCountsPolicyKey (FP2-PROTOCOL.md §8.1), and
+// every bucket's members by modern outcome with schema 9, so a snapshot
+// without them lives under an older policy key and is never read here.
 type statsProviderEgressWireCounts struct {
-	Buckets          map[string]map[string]int64            `json:"b"`
-	Reasons          map[string]int64                       `json:"r"`
-	MaxIndex         *int                                   `json:"m"`
-	ModernGateShadow map[string]map[string]int64            `json:"g"`
-	ModernOnline     map[string]int64                       `json:"o"`
-	Capability       map[string]map[string]map[string]int64 `json:"k"`
-	PostQuantum      map[string]map[string]int64            `json:"q"`
+	Buckets     map[string]map[string]int64            `json:"b"`
+	Reasons     map[string]int64                       `json:"r"`
+	MaxIndex    *int                                   `json:"m"`
+	Modern      map[string]map[string]int64            `json:"o"`
+	Capability  map[string]map[string]map[string]int64 `json:"k"`
+	PostQuantum map[string]map[string]int64            `json:"q"`
 }
 
 type statsProviderEgressWire struct {
@@ -158,8 +155,8 @@ type statsProviderEgressWire struct {
 	Counts    *statsProviderEgressWireCounts `json:"n"`
 }
 
-// Every bucket and exactly every reason the rules report, with the modern
-// provider gate's shadow. The reason and outcome sets follow
+// Every bucket and exactly every reason the rules report, with each bucket's
+// members by modern outcome. The reason and outcome sets follow
 // model.ProviderExcludedReasons and model.ProviderModernOutcomes; a change to
 // either bumps the schema of model.ProviderEgressCountsPolicyKey, so a
 // snapshot of another set lives under another key.
@@ -189,12 +186,12 @@ func validStatsProviderEgressCounts(counts *model.ProviderEgressCounts) bool {
 			return false
 		}
 	}
-	// exactly the gate's buckets, each with exactly every outcome
-	if len(counts.ModernGateShadowCounts) != len(model.ProviderModernGateBuckets) {
+	// exactly every bucket, each with exactly every modern outcome
+	if len(counts.ModernCounts) != len(model.ProviderEgressBuckets) {
 		return false
 	}
-	for _, bucket := range model.ProviderModernGateBuckets {
-		outcomes, ok := counts.ModernGateShadowCounts[bucket]
+	for _, bucket := range model.ProviderEgressBuckets {
+		outcomes, ok := counts.ModernCounts[bucket]
 		if !ok || len(outcomes) != len(model.ProviderModernOutcomes) {
 			return false
 		}
@@ -202,15 +199,6 @@ func validStatsProviderEgressCounts(counts *model.ProviderEgressCounts) bool {
 			if count, ok := outcomes[outcome]; !ok || count < 0 {
 				return false
 			}
-		}
-	}
-	// the Online members, with exactly every outcome
-	if len(counts.ModernOnlineCounts) != len(model.ProviderModernOutcomes) {
-		return false
-	}
-	for _, outcome := range model.ProviderModernOutcomes {
-		if count, ok := counts.ModernOnlineCounts[outcome]; !ok || count < 0 {
-			return false
 		}
 	}
 	// exactly every bucket, with exactly every capability label pair and
@@ -260,13 +248,12 @@ func encodeStatsProviderEgressSnapshot(snapshot *statsProviderEgressSnapshot, no
 		return "", errStatsProviderEgressInvalid
 	}
 	encoded, err := json.Marshal(statsProviderEgressWire{1, snapshot.StartedAt.UnixMilli(), snapshot.CompletedAt.UnixMilli(), &statsProviderEgressWireCounts{
-		Buckets:          snapshot.Counts.BucketIndexCounts,
-		Reasons:          snapshot.Counts.ReasonCounts,
-		MaxIndex:         &snapshot.Counts.MaxIndex,
-		ModernGateShadow: snapshot.Counts.ModernGateShadowCounts,
-		ModernOnline:     snapshot.Counts.ModernOnlineCounts,
-		Capability:       snapshot.Counts.CapabilityCounts,
-		PostQuantum:      snapshot.Counts.PostQuantumCounts,
+		Buckets:     snapshot.Counts.BucketIndexCounts,
+		Reasons:     snapshot.Counts.ReasonCounts,
+		MaxIndex:    &snapshot.Counts.MaxIndex,
+		Modern:      snapshot.Counts.ModernCounts,
+		Capability:  snapshot.Counts.CapabilityCounts,
+		PostQuantum: snapshot.Counts.PostQuantumCounts,
 	}})
 	if err != nil || len(encoded) > statsProviderEgressWireBytes {
 		return "", errStatsProviderEgressInvalid
@@ -288,13 +275,12 @@ func decodeStatsProviderEgressSnapshot(value string, now time.Time) (*statsProvi
 		return nil, false, errStatsProviderEgressInvalid
 	}
 	snapshot := &statsProviderEgressSnapshot{&model.ProviderEgressCounts{
-		BucketIndexCounts:      wire.Counts.Buckets,
-		ReasonCounts:           wire.Counts.Reasons,
-		MaxIndex:               *wire.Counts.MaxIndex,
-		ModernGateShadowCounts: wire.Counts.ModernGateShadow,
-		ModernOnlineCounts:     wire.Counts.ModernOnline,
-		CapabilityCounts:       wire.Counts.Capability,
-		PostQuantumCounts:      wire.Counts.PostQuantum,
+		BucketIndexCounts: wire.Counts.Buckets,
+		ReasonCounts:      wire.Counts.Reasons,
+		MaxIndex:          *wire.Counts.MaxIndex,
+		ModernCounts:      wire.Counts.Modern,
+		CapabilityCounts:  wire.Counts.Capability,
+		PostQuantumCounts: wire.Counts.PostQuantum,
 	}, time.UnixMilli(wire.Started), time.UnixMilli(wire.Completed)}
 	fresh, err := statsProviderEgressSnapshotFresh(snapshot, now)
 	return snapshot, fresh, err

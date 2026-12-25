@@ -2050,8 +2050,9 @@ The capability probe's own tunnels, prober shard and passes go away (§12.4).
 
 ### 12.6 Impact
 
-**Today's proxy** is the modern-gate shadow count,
-`urnetwork_stats_provider_modern_gate_shadow`:
+**Today's proxy** is each bucket's members by modern outcome,
+`urnetwork_stats_provider_modern_members` (the modern gate's shadow count when
+this was measured):
 
 | Bucket | Modern | Not post-quantum |
 |---|---|---|

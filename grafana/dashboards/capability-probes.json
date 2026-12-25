@@ -128,7 +128,7 @@
     {
       "type": "stat",
       "title": "modern share",
-      "description": "Of the census, the providers whose fresh capability evidence reads a post-quantum end-to-end session and resizable windows: what the modern provider gate admits to quality and speed. The denominator is every connected provider, those without evidence included. Reads one latest taskworker snapshot of the census, at most 15 minutes old; the census refreshes every five minutes and missing data is not zero.",
+      "description": "Of the census, the providers whose fresh capability evidence reads a post-quantum end-to-end session and resizable windows: what every lookup requires of a provider. The denominator is every connected provider, those without evidence included. Reads one latest taskworker snapshot of the census, at most 15 minutes old; the census refreshes every five minutes and missing data is not zero.",
       "gridPos": {
         "h": 4,
         "w": 4,
@@ -937,8 +937,8 @@
     },
     {
       "type": "timeseries",
-      "title": "modern share of the gated buckets",
-      "description": "Of the providers the other egress rules admit to quality and to speed, the share the capability evidence shows modern: what the modern provider gate keeps once it is on (urnetwork_stats_provider_modern_gate_shadow; the providers dashboard has the full shadow). Not a share of the whole fleet; the capability shares beside it are.",
+      "title": "modern share of quality and speed",
+      "description": "Of the members of the quality and speed buckets, the share the capability evidence shows modern, which is the most a lookup can answer from (urnetwork_stats_provider_modern_members; the providers dashboard has every outcome). Not a share of the whole fleet; the capability shares beside it are.",
       "gridPos": {
         "h": 9,
         "w": 12,
@@ -986,7 +986,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(urnetwork_stats_provider_modern_gate_shadow{env=\"$env\",bucket=\"quality\",outcome=\"modern\"}) / sum(max by (outcome) (urnetwork_stats_provider_modern_gate_shadow{env=\"$env\",bucket=\"quality\"}))",
+          "expr": "max(urnetwork_stats_provider_modern_members{env=\"$env\",bucket=\"quality\",outcome=\"modern\"}) / sum(max by (outcome) (urnetwork_stats_provider_modern_members{env=\"$env\",bucket=\"quality\"}))",
           "legendFormat": "quality",
           "datasource": {
             "type": "prometheus",
@@ -995,17 +995,8 @@
         },
         {
           "refId": "B",
-          "expr": "max(urnetwork_stats_provider_modern_gate_shadow{env=\"$env\",bucket=\"speed\",outcome=\"modern\"}) / sum(max by (outcome) (urnetwork_stats_provider_modern_gate_shadow{env=\"$env\",bucket=\"speed\"}))",
+          "expr": "max(urnetwork_stats_provider_modern_members{env=\"$env\",bucket=\"speed\",outcome=\"modern\"}) / sum(max by (outcome) (urnetwork_stats_provider_modern_members{env=\"$env\",bucket=\"speed\"}))",
           "legendFormat": "speed",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          }
-        },
-        {
-          "refId": "C",
-          "expr": "max(urnetwork_stats_provider_modern_gate_on{env=\"$env\"})",
-          "legendFormat": "gate on",
           "datasource": {
             "type": "prometheus",
             "uid": "warp-mimir"

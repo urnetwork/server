@@ -138,7 +138,6 @@ func NewSignals() []Signal {
 		NewSignupQualitySignal(),
 		NewSubscriptionMetricsSignal(),
 		NewSignupLivenessSignal(),
-		NewModernGateReadinessSignal(),
 		NewEgressTlsJudgeSignal(),
 		NewZeroCarryVerdictsSignal(),
 		NewRedisMemorySignal(),

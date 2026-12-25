@@ -48,6 +48,14 @@ var removedNames = []removedName{
 	{name: "NewCapabilityProbeSignal"},
 	{name: "GetProviderCapabilityProbePage"},
 	{name: "capability_probe.yml"},
+	// the switch that kept providers without modern evidence out of Quality
+	// and Speed, its start date, its counts and the monitor's signal: every
+	// lookup answers only modern providers instead
+	{name: "RequiresModernProvider"},
+	{name: "quality_speed_requires_modern_provider"},
+	{name: "quality_speed_modern_provider_start"},
+	{name: "provider_modern_gate_shadow"},
+	{name: "NewModernGateReadinessSignal"},
 }
 
 // No Go source outside tests holds a removed name as a word of its own, in

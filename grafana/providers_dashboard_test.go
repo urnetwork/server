@@ -18,8 +18,8 @@ const (
 	// the countries the URL-success rule exempts, from the guard the score
 	// export published
 	providersOnlineSuccessExemptMetric = "urnetwork_stats_provider_online_success_exempt"
-	// the modern provider gate's shadow over quality and speed
-	providersModernGateShadowMetric = "urnetwork_stats_provider_modern_gate_shadow"
+	// the members of each bucket by modern outcome
+	providersModernMembersMetric = "urnetwork_stats_provider_modern_members"
 )
 
 // the backfill histogram (GEOMAP §10.3 "Backfill"), the answered-providers
@@ -70,10 +70,9 @@ func TestProvidersDashboardShowsTheEgressBuckets(t *testing.T) {
 		"rank measured first":     `max by (service) (urnetwork_findproviders2_rank_measured_first_enabled{env="$env",service=~"api|proxy"})`,
 		"ranked by every process": `min by (service) ((max by (service, host, instance) (urnetwork_findproviders2_rank_measured_first_enabled{env="$env",service=~"api|proxy"}) and on (service, host, instance) max by (service, host, instance) (process_start_time_seconds{env="$env",service=~"api|proxy"})) or on (service, host, instance) (0 * max by (service, host, instance) (process_start_time_seconds{env="$env",service=~"api|proxy"})))`,
 		"url-success exemptions":  `max by (country_code) (urnetwork_stats_provider_online_success_exempt{env="$env"})`,
-		"modern gate, quality":    `max by (outcome) (urnetwork_stats_provider_modern_gate_shadow{env="$env",bucket="quality"})`,
-		"modern gate, speed":      `max by (outcome) (urnetwork_stats_provider_modern_gate_shadow{env="$env",bucket="speed"})`,
-		"not modern in quality":   `sum(max by (outcome) (urnetwork_stats_provider_modern_gate_shadow{env="$env",bucket="quality",outcome!="modern"}))`,
-		"not modern in speed":     `sum(max by (outcome) (urnetwork_stats_provider_modern_gate_shadow{env="$env",bucket="speed",outcome!="modern"}))`,
+		"quality, by outcome":     `max by (outcome) (urnetwork_stats_provider_modern_members{env="$env",bucket="quality"})`,
+		"speed, by outcome":       `max by (outcome) (urnetwork_stats_provider_modern_members{env="$env",bucket="speed"})`,
+		"online, by outcome":      `max by (outcome) (urnetwork_stats_provider_modern_members{env="$env",bucket="online"})`,
 	} {
 		if !strings.Contains(joined, read) {
 			t.Errorf("no panel answers %q (expected a read of %s)", question, read)
@@ -81,7 +80,7 @@ func TestProvidersDashboardShowsTheEgressBuckets(t *testing.T) {
 	}
 
 	// every reason the rules report has a panel of its own
-	for _, reason := range []string{"blackhole", "tls", "country", "no_success", "health", "unprobed", "not_modern", "low_success", "zero_carry"} {
+	for _, reason := range []string{"blackhole", "tls", "country", "no_success", "health", "unprobed", "low_success", "zero_carry"} {
 		read := `max(urnetwork_stats_provider_excluded{env="$env",reason="` + reason + `"})`
 		if !strings.Contains(joined, read) {
 			t.Errorf("the %s exclusion has no panel of its own (expected %s)", reason, read)
@@ -124,7 +123,7 @@ func TestProvidersDashboardShowsTheEgressBuckets(t *testing.T) {
 
 	// the egress gauges are read replica-safely, like every stats gauge here
 	for _, expression := range expressions {
-		for _, metric := range []string{providersEgressIndexMetric, providersExcludedMetric, providersOnlineSuccessExemptMetric, providersModernGateShadowMetric} {
+		for _, metric := range []string{providersEgressIndexMetric, providersExcludedMetric, providersOnlineSuccessExemptMetric, providersModernMembersMetric} {
 			assertReplicaSafeReads(t, "providers egress row", expression, metric, `{env="$env"`)
 		}
 	}
@@ -139,7 +138,7 @@ func TestProvidersDashboardShowsTheEgressBuckets(t *testing.T) {
 
 	// the egress metrics are internal: which providers the rules leave out,
 	// and how often answers borrow, is operator business
-	for _, metric := range []string{providersEgressIndexMetric, providersExcludedMetric, providersOnlineSuccessExemptMetric, providersModernGateShadowMetric, providersBackfillMetric, providersAnsweredMetric} {
+	for _, metric := range []string{providersEgressIndexMetric, providersExcludedMetric, providersOnlineSuccessExemptMetric, providersModernMembersMetric, providersBackfillMetric, providersAnsweredMetric} {
 		if slices.Contains(publicSafeMetrics, metric) {
 			t.Errorf("%s is internal and must not be public-safe", metric)
 		}

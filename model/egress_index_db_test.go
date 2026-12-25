@@ -144,10 +144,8 @@ func egressTestConnectOn(
 
 // Records explicit individual policy-one outcomes. The aggregate latest row is
 // retained only as a legacy diagnostic; it cannot satisfy the URL-policy gate.
-// The provider is modern as well, as an upgraded provider is: the capability
-// probe measured both capabilities just now, so the modern provider gate
-// keeps it in Quality and Speed whichever side of the gate's start a test
-// runs on. egressTestForgetModernEvidence takes that away.
+// The provider is modern as well, as an upgraded provider is: a probe measured
+// both capabilities just now. egressTestForgetModernEvidence takes that away.
 func egressTestHealth(ctx context.Context, clientId server.Id, measuredAt time.Time, total int, failed int) {
 	server.Raise(RecordProviderModernEvidence(ctx, clientId, ProviderModernEvidence{
 		E2eNegotiated:             true,
@@ -185,9 +183,8 @@ func egressTestHealth(ctx context.Context, clientId server.Id, measuredAt time.T
 	})
 }
 
-// Removes the capability probe's evidence of the providers, which
-// egressTestHealth records for every provider it probes, so the modern
-// provider gate sees them as never measured.
+// Removes the modern provider evidence, which egressTestHealth records for
+// every provider it probes, so the providers read as never measured.
 func egressTestForgetModernEvidence(ctx context.Context, clientIds ...server.Id) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM provider_modern_evidence WHERE client_id = ANY($1)`, clientIds))

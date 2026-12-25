@@ -95,8 +95,7 @@ func getProviderCapabilityProbePublishedCountryCodes(ctx context.Context, client
 
 // The decision every pass makes, over the filter's evidence and its guard,
 // with each provider's published country (absent or nil for none): whether
-// the provider is in the Online bucket, whatever its native buckets and the
-// modern provider gate.
+// the provider is in the Online bucket, whatever its native buckets.
 func providerCapabilityProbeEligible(
 	filter providerCountFilter,
 	clientIdPublishedCountryCodes map[server.Id]*string,

@@ -1,5 +1,12 @@
 # FindProviders2 supply and quality-probe repair plan
 
+Update, 2026-12-25: the modern provider gate described below is gone from the
+code, with its switch, its shadow counts and its monitor signal. Every lookup
+answers only modern providers since 2026-12-09, and no setting moves a provider
+out of a bucket for want of modern evidence
+([FP2-MODERN.md](FP2-MODERN.md), "The gate is retired"). Its sections stay as
+history.
+
 Latest owner decision, 2026-11-13 ~22:30 UTC, "accepted": **keep the 80%
 URL-probe bar, but never let a country go empty. Always admit each country's
 best few providers even below the bar.** The bar and every rule below keep
