@@ -63,6 +63,7 @@ func thr8PageRowsOf(review *sidecar.ThreadReview) []string {
 	return rows
 }
 
+// See the file's comment.
 func TestE2eUserThr8Page(t *testing.T) {
 	run := newUserVariantRun(t, "THR-8", "default")
 	requireUserSdkFixture(t)
@@ -72,6 +73,7 @@ func TestE2eUserThr8Page(t *testing.T) {
 	run.Complete()
 }
 
+// See the file's comment.
 func runUserThr8Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	// the phone's Harness begins eight days ago, when its agent leaves five threads
 	clock := newDueClock()

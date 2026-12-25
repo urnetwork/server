@@ -208,7 +208,7 @@ func TestAsyncDebitSettlementWakeWaitsNoLongerThanTheLifecycleDelta(t *testing.T
 		backOffTransferDebitWakeStandIn(t, ctx, shard, true)
 		contract := createRedisAdmissionTest(ctx, f, 100)
 		hook := &transferDebitWakeBoundHook{}
-		install, cancelInstall := context.WithTimeout(ctx, time.Second)
+		install, cancelInstall := context.WithTimeout(ctx, time.Minute)
 		server.Raise(server.RedisWithDeadline(install, func(client server.RedisClient) error {
 			client.AddHook(hook)
 			return nil

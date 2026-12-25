@@ -654,6 +654,7 @@ func (self *userScope1) connectOnPhone(ctx context.Context) {
 	}
 }
 
+// Holds that the service is connected under label with every feature on.
 func (self *userScope1) requireConnected(ended *userToolSignedIn, label string, service string) {
 	self.t.Helper()
 	if ended.Refusal != nil || ended.Connection == nil || ended.Connection.Label != label || len(ended.FeaturesOff) != 0 {

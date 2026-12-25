@@ -72,6 +72,7 @@ var _ sidecar.HarnessContainer = (*cache13Container)(nil)
 // The container holds a repository, which the Harness looks for where there is a plan.
 func (self *cache13Container) Plan() *sidecar.EnclaveContainerPlan { return nil }
 
+// Runs the command on this computer, with the container's workspace at the case's own folder.
 func (self *cache13Container) Exec(_ context.Context, spec *sidecar.EnclaveContainerExec) (sidecar.EnclaveContainerProcess, error) {
 	argv := slices.Clone(spec.Argv)
 	for index := range argv {
@@ -92,6 +93,7 @@ func (self *cache13Container) Exec(_ context.Context, spec *sidecar.EnclaveConta
 	return &cache13Process{command: command, ended: func(state string) { self.note(spec, state) }}, nil
 }
 
+// Notes how a command ended, for a failure's message.
 func (self *cache13Container) note(spec *sidecar.EnclaveContainerExec, ended string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -107,6 +109,7 @@ func (self *cache13Container) log(t testing.TB) {
 	}
 }
 
+// A command under way, which tells how it ended.
 type cache13Process struct {
 	command *exec.Cmd
 	ended   func(state string)
@@ -114,6 +117,7 @@ type cache13Process struct {
 
 func (self *cache13Process) Pid() int { return self.command.Process.Pid }
 
+// The exit code. A command that a signal ended has none, and is an error.
 func (self *cache13Process) Wait() (int, error) {
 	err := self.command.Wait()
 	self.ended(fmt.Sprint(self.command.ProcessState))
@@ -319,6 +323,7 @@ func cache13Verdict(prompt string) string {
 	return verdict
 }
 
+// How many calls of a kind the model has open or had. The caller holds stateLock.
 func (self *cache13Model) countWithLock(kind cache13Kind) int {
 	count := 0
 	for _, opened := range self.opened {
@@ -420,6 +425,7 @@ func (self *cache13Screen) ended() int {
 	return len(self.settled)
 }
 
+// How many waits the screen has shown.
 func (self *cache13Screen) count() int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -464,6 +470,7 @@ type cache13Case struct {
 	booked int
 }
 
+// CACHE-13 on the stock runner: an agent's attempts side by side, each on the prompt they share.
 func runUserCache13(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readCacheStackRun(t, "CACHE-13")
@@ -525,11 +532,13 @@ func cache13WorldSettings(t testing.TB, base *directFixtureClock, clock *cacheSt
 		device.Harness.SessionClaimDuration, device.Harness.SessionClaimMaxDuration = cache13Claim, cache13Claim
 		device.Harness.SessionClaimRenewAfter = cache13Claim / 2
 		// the 60,000-token head is her standing instructions, which the config file holds
-		device.ModelsKey.InstructionsMaxByteCount, device.ModelsKey.ConfigMaxByteCount = 1<<20, 2<<20
+		device.ModelsKey.InstructionsMaxByteCount, device.ModelsKey.ConfigMaxByteCount = 1024*1024, 2*1024*1024
 	}}
 	return settings
 }
 
+// Opens Dana's device with the Harness in the container, her app on it, and a second device that reads the record as
+// its witness.
 func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheStackClock, executable string, workspace string) *cache13Case {
 	t := world.t
 	t.Helper()

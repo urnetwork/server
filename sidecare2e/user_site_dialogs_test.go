@@ -67,6 +67,7 @@ func newSitePageWideManifest(model *computetest.ScriptedModel) *sidecar.InferMan
 	return manifest
 }
 
+// What the page's release holds: the policy with its key, the models, and the featured packs if there are some.
 func newSitePageRelease(model *computetest.ScriptedModel, policies *computetest.FakeComputePolicy, signed *computetest.FakeSignedPolicy, featured *computetest.FakeFeaturedRelease) *sitePageRelease {
 	release := &sitePageRelease{Key: policies.Keys().Release.PublicKey().Marshal(), Policy: signed.Document, Signature: signed.Signature,
 		Manifest: newSitePageWideManifest(model)}
@@ -192,6 +193,7 @@ func TestE2eUserHuman10Page(t *testing.T) {
 	run.Complete()
 }
 
+// HUMAN-10's private input on the page. See the file's comment.
 func runUserHuman10Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	self, ctx, pageSettings := openUserSite3(t, run, closing, admitSiteDialogPage)
 	app, core := self.Phone.app, self.Phone.app.Core()
@@ -592,6 +594,7 @@ func TestE2eUserImp1Page(t *testing.T) {
 	run.Complete()
 }
 
+// IMP-1's featured packs on the page. See the file's comment.
 func runUserImp1Page(t testing.TB, run *userVariantRun, closing *caseClose, featured *computetest.FakeFeaturedRelease) {
 	self, ctx, pageSettings := openUserSite3(t, run, closing)
 	app, core := self.Phone.app, self.Phone.app.Core()

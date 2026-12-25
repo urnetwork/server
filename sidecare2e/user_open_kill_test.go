@@ -28,7 +28,7 @@ const (
 	open6KillChildLimit = 3 * time.Minute
 )
 
-// open6KillInput is what the phone keeps between two runs of its app, and what Dana does in this one.
+// What the phone keeps between two runs of its app, and what Dana does in this one.
 type open6KillInput struct {
 	ApiUrl      string
 	PlatformUrl string

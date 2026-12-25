@@ -38,6 +38,7 @@ type thr11Work struct {
 	inApp, inApi, inWeb *thrSession
 }
 
+// See the file's comment.
 func TestE2eUserThr11(t *testing.T) {
 	openThrSessionPath(t)
 	runThrCase(t, "THR-11", "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {

@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// TIER-26 to TIER-29: the storage reserve, which holds credits for what a network keeps.
+
 package sidecare2e
 
 import (

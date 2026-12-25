@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// DEC-10 (INTEGRATION.md) on Community with no shared store: a plan's sign-in stays on the island where it was made.
+
 package sidecare2e
 
 import (

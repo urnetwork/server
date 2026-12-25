@@ -35,6 +35,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench/record"
 )
 
+// How the model of a run ends its work: it files each thread that is left, or leaves some without a word.
 type thr17Style string
 
 const (
@@ -361,6 +362,7 @@ func (self *thr17Bench) host(ctx context.Context, arm thr17Arm) *thr17Host {
 	return host
 }
 
+// Closes the Harness of each arm.
 func (self *thr17Bench) close() {
 	for arm, host := range self.hosts {
 		host.harness.Close()
@@ -727,6 +729,7 @@ type thr17Counts struct {
 	Ages, Lifetimes                                                                                                int
 }
 
+// The report's counts.
 func thr17CountsOf(report harnessbench.ThreadReport) thr17Counts {
 	return thr17Counts{Dropped: report.DroppedQuestions, Prose: report.ProseQuestions, Unanswered: report.Unanswered, Unfiled: report.UnfiledUnanswered, WrongMarks: report.IncorrectMarks,
 		Unmerged: report.UnmergedWork, Found: report.Found, Declared: report.Declared, FalseProse: report.FalseFilings[harnessbench.ThreadProse],
@@ -1031,6 +1034,7 @@ func (self *thr17Dana) history(ctx context.Context, t testing.TB) {
 	}
 }
 
+// See the file's comment.
 func TestE2eUserThr17(t *testing.T) {
 	requireUserSdkFixture(t)
 	// before the bench makes its first folder, so that the close looks once every folder is gone

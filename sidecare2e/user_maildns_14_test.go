@@ -73,6 +73,7 @@ const (
 	userMaildnsLabsPolicyName = "TXT _dmarc." + userMaildnsLabsDomain
 )
 
+// Acme with two domains at one DNS host, one of which already has a policy of its own.
 func newUserMaildnsPolicies(ctx context.Context, t testing.TB, closing *caseClose, world *userMaildnsWorld) *userMaildnsPolicies {
 	t.Helper()
 	// the Team's document names tag:mail, which its admin@ inbox takes its mail through
@@ -111,6 +112,7 @@ func (self *userMaildnsPolicies) apply(ctx context.Context, t testing.TB, domain
 	return consent.Screen
 }
 
+// The DMARC records served for domain.
 func (self *userMaildnsPolicies) policyAt(ctx context.Context, t testing.TB, domain string) []string {
 	t.Helper()
 	values, _ := self.resolve(ctx, t, "_dmarc."+domain, dns.TypeTXT)
@@ -145,6 +147,7 @@ func (self *userMaildnsPolicies) nextStep(t testing.TB) *userMaildnsChange {
 	return self.ana.change(t, map[string]any{"domain": userMaildnsLabsDomain, "guided_policy": "preview"})
 }
 
+// See the file's comment.
 func TestE2eUserMaildns14(t *testing.T) {
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "MAILDNS-14", nil)

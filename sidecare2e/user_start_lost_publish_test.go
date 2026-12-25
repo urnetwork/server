@@ -26,6 +26,7 @@ type userStart4Bearer struct {
 	native *userVariantNative
 }
 
+// The device's own token.
 func (self *userStart4Bearer) Bearer() string {
 	return "Bearer " + self.world.T3().Api().ClientToken(self.native.Binding.ClientId)
 }
@@ -154,6 +155,7 @@ func openUserStart4Selector(ctx context.Context, t testing.TB, world *userWeb1Wo
 	return self
 }
 
+// The selector's name in DNS.
 func (self *userStart4Selector) name() string {
 	return self.selector + "._domainkey." + self.domain + "."
 }

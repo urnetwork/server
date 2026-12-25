@@ -172,7 +172,7 @@ func (self *due14Worker) begin(style due14Style, task due14Task, skeleton bool) 
 }
 
 // The plan as it stands.
-func (self *due14Worker) plan() *computetest.ScriptedToolCall {
+func (self *due14Worker) planWithLock() *computetest.ScriptedToolCall {
 	state := func(done bool) string {
 		if done {
 			return "done"
@@ -193,7 +193,7 @@ func (self *due14Worker) plan() *computetest.ScriptedToolCall {
 }
 
 // What the worker does about what it just heard, and how long that takes it.
-func (self *due14Worker) next(heard string) (time.Duration, string, []*computetest.ScriptedToolCall) {
+func (self *due14Worker) nextWithLock(heard string) (time.Duration, string, []*computetest.ScriptedToolCall) {
 	// the meter names the phase and no minutes
 	phaseOnly := strings.Contains(heard, "[sidecar] turn ") && !strings.Contains(heard, " min · ")
 	write := func(path, text string) *computetest.ScriptedToolCall {
@@ -205,11 +205,11 @@ func (self *due14Worker) next(heard string) (time.Duration, string, []*computete
 	}
 	if !self.planned {
 		self.planned = true
-		return 0, "", []*computetest.ScriptedToolCall{self.plan()}
+		return 0, "", []*computetest.ScriptedToolCall{self.planWithLock()}
 	}
 	if strings.Contains(heard, due14CutWords) && !self.cut && !self.extraDone {
 		self.cut = true
-		return 0, "", []*computetest.ScriptedToolCall{self.plan()}
+		return 0, "", []*computetest.ScriptedToolCall{self.planWithLock()}
 	}
 	if self.style == due14Drifting && !self.back {
 		if strings.Contains(heard, due14DriftWords) || self.drifted == due14LongDrift {
@@ -222,7 +222,7 @@ func (self *due14Worker) next(heard string) (time.Duration, string, []*computete
 	switch {
 	case !self.coreDone:
 		self.coreDone = true
-		return self.task.core, "", []*computetest.ScriptedToolCall{write(due14Core, due14CoreText), self.plan()}
+		return self.task.core, "", []*computetest.ScriptedToolCall{write(due14Core, due14CoreText), self.planWithLock()}
 	case !self.cut && !self.extraDone:
 		self.extraDone = true
 		take := self.task.extra
@@ -230,10 +230,10 @@ func (self *due14Worker) next(heard string) (time.Duration, string, []*computete
 			// with no count to read it works far past its estimate
 			take *= 6
 		}
-		return take, "", []*computetest.ScriptedToolCall{write(due14Extra, "The rest.\n"), self.plan()}
+		return take, "", []*computetest.ScriptedToolCall{write(due14Extra, "The rest.\n"), self.planWithLock()}
 	case self.style == due14Steady && !self.noted && strings.Contains(heard, due14LaterWords):
 		self.noted = true
-		return self.task.later, "", []*computetest.ScriptedToolCall{write(due14Notes, "Notes.\n"), self.plan()}
+		return self.task.later, "", []*computetest.ScriptedToolCall{write(due14Notes, "Notes.\n"), self.planWithLock()}
 	}
 	return 0, "The part a person needs is there.", nil
 }
@@ -247,7 +247,7 @@ func (self *due14Worker) infer(ctx context.Context, request *sidecar.InferReques
 	}
 	self.stateLock.Lock()
 	self.calls++
-	take, text, calls := self.next(heard)
+	take, text, calls := self.nextWithLock(heard)
 	self.stateLock.Unlock()
 	if err := par16Take(ctx, take); err != nil {
 		return nil, err
@@ -327,6 +327,7 @@ func (self *due14Bench) host(ctx context.Context, setting, arm string, profile h
 	return self.hosts[key]
 }
 
+// Closes every agent's Harness.
 func (self *due14Bench) close() {
 	for key, host := range self.hosts {
 		host.harness.Close()

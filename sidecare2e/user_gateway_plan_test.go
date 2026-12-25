@@ -29,6 +29,7 @@ const (
 
 const userGatePlanWarning = "Codex will use your ChatGPT plan through URnetwork. OpenAI gives this login to one app, and may block your account for using it in another. URnetwork keeps a full, encrypted copy of these calls in your own vault."
 
+// Waits until a call has reached the plan's company and is held there.
 func awaitUserGateStall(t testing.TB, ctx context.Context, stall *computetest.ScriptedStall, call *userGateHarnessWait) {
 	t.Helper()
 	awaitUserGateTaken(t, ctx, stall.Reached(), "a call to reach its company", call)

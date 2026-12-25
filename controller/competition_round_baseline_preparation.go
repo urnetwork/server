@@ -140,7 +140,7 @@ func roundBaselineSidecarProducer(policy model.CompetitionG2VolumePolicy, covera
 		if _, err := model.CompetitionScorerVersionForWorkCoverage(policy, coverage); err != nil {
 			return "", "", "", err
 		}
-		return "evaluator-work-coverage-sidecar.sh", "ab3f591422d6fe93ae44f7859706c9599da8e0afe2b0f3058f491594b5d2f0d2", "prepare-round-baseline-work-coverage-sidecar.sh", nil
+		return "evaluator-work-coverage-sidecar.sh", "90285d2ffaadd618118c643d03e7a15ed0c9c039e9e293809230136ba3feaa13", "prepare-round-baseline-work-coverage-sidecar.sh", nil
 	}
 	switch policy {
 	case model.CompetitionG2VolumePolicyLegacy:

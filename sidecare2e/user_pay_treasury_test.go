@@ -81,8 +81,10 @@ type userPay5Account struct {
 	billedNanoUsds map[time.Time]int64
 }
 
+// How the account is paid.
 func (self *userPay5Account) Payment() computeservice.ComputeProviderPayment { return self.payment }
 
+// What the account holds, by its service or by the case's own count.
 func (self *userPay5Account) held() int64 {
 	if self.service != nil {
 		return self.service.Balance(self.hotkey)
@@ -90,6 +92,7 @@ func (self *userPay5Account) held() int64 {
 	return self.manualNanoUsd
 }
 
+// What the account holds, as the provider's API says it.
 func (self *userPay5Account) Balance(ctx context.Context) (operator.NanoCents, error) {
 	return operator.NanoCents(self.held()), ctx.Err()
 }
@@ -99,6 +102,7 @@ func (self *userPay5Account) BilledUsage(ctx context.Context, day time.Time) (in
 	return self.billedNanoUsds[day], ctx.Err()
 }
 
+// Takes a bill from the account.
 func (self *userPay5Account) charge(nanoUsd int64) error {
 	if self.service != nil {
 		return self.service.Charge(self.hotkey, nanoUsd)
@@ -113,6 +117,7 @@ func (self *userPay5Account) charge(nanoUsd int64) error {
 // The accounts a worker's registry reaches.
 type userPay5Accounts map[computeservice.ComputeProviderId]*userPay5Account
 
+// The provider of every account.
 func (self userPay5Accounts) EnabledProviders(ctx context.Context) ([]computeservice.ComputeProvider, error) {
 	providers := []computeservice.ComputeProvider{}
 	for _, account := range self {
@@ -121,6 +126,7 @@ func (self userPay5Accounts) EnabledProviders(ctx context.Context) ([]computeser
 	return providers, ctx.Err()
 }
 
+// The provider's account, or that the provider is disabled.
 func (self userPay5Accounts) Reachable(ctx context.Context, id computeservice.ComputeProviderId) (computeservice.ComputeProvider, error) {
 	if account := self[id]; account != nil {
 		return account, ctx.Err()
@@ -373,6 +379,7 @@ func (self *userPay5Treasury) checkHeld(ctx context.Context) {
 	}
 }
 
+// A payment that answers a provider's low balance.
 func (self *userPay5Treasury) newPayment(id computeservice.ComputeProviderId, code computeservice.ComputeProviderCode) *userPay5Payment {
 	return &userPay5Payment{heldBefore: self.accounts[id].held(), ComputePayment: &computemodel.ComputePayment{
 		PaymentId: sidecar.NewId(), Provider: int16(code), RecordedBy: userPay5Operator, Reason: userPay5BalancePage,
@@ -469,6 +476,7 @@ func (self *userPay5Treasury) topup(ctx context.Context, id computeservice.Compu
 		})
 }
 
+// Records the payment twice, of which the second must write nothing.
 func (self *userPay5Treasury) record(ctx context.Context, payment *computemodel.ComputePayment) {
 	self.t.Helper()
 	payment.PaidTime, payment.RecordTime = self.ledger.clock.Now(), self.ledger.clock.Now()

@@ -307,6 +307,7 @@ func (self *parSellers) answered(ctx context.Context, t testing.TB, agent sideca
 // The calls each seller took so far, by any end.
 type parSellerCounts struct{ engy, saygm, third int }
 
+// How many calls each seller has had.
 func (self *parSellers) counts() parSellerCounts {
 	return parSellerCounts{len(self.engy.Calls()), len(self.saygm.Calls()), len(self.third.Calls())}
 }

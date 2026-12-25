@@ -51,21 +51,25 @@ type siteVisited struct {
 	Hops []siteHop
 }
 
+// One answer on the way to a page: its status, and where it sent the browser.
 type siteHop struct {
 	Status int
 	To     string
 }
 
+// One request the page made of another site.
 type siteOutside struct {
 	Url  string
 	Type string
 }
 
+// One link of a page.
 type siteLink struct {
 	Href string
 	Text string
 }
 
+// What the browser's script says of ur.io's old addresses and of the page for the app.
 type siteVisit struct {
 	// by the address asked for, then by computer or phone
 	Old map[string]map[string]*siteVisited

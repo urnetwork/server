@@ -134,6 +134,7 @@ func (self *userTeepPages) Errorf(format string, args ...any) {
 	self.lines = append(self.lines, fmt.Sprintf(format, args...))
 }
 
+// Every page so far.
 func (self *userTeepPages) all() []string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -339,6 +340,7 @@ func (self *userTeepDesk) spend(id string, nanoUsd int64) {
 	})
 }
 
+// What the account holds.
 func (self *userTeepDesk) balance(ctx context.Context) int64 {
 	self.world.t.Helper()
 	balance, err := self.account.Balance(ctx)
@@ -379,6 +381,7 @@ func (self *userTeepDesk) requirePaged(ctx context.Context, what string, kind st
 	self.requirePage(what, kind, before, self.hour(ctx), texts...)
 }
 
+// Holds that operations were paged once, by kind and with texts.
 func (self *userTeepDesk) requirePage(what string, kind string, before float64, pages []string, texts ...string) {
 	self.world.t.Helper()
 	if len(pages) != 1 || self.raised(kind) != before+1 {

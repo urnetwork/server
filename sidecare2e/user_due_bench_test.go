@@ -766,9 +766,11 @@ func (self *due29Bench) compare(ctx context.Context, report *harnessbench.Deadli
 					cancel(fmt.Errorf("%s on %s: %w", requests[index].Setting, requests[index].Trial.TaskId, err))
 					return
 				}
-				armsLock.Lock()
-				arms[requests[index]] = observation
-				armsLock.Unlock()
+				func() {
+					armsLock.Lock()
+					defer armsLock.Unlock()
+					arms[requests[index]] = observation
+				}()
 			}
 		})
 	}

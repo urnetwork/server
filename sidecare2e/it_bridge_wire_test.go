@@ -675,7 +675,7 @@ func (self *itBridgeLinkHost) NewBridgeLink(ctx context.Context, target connect.
 // The window clients' logger: each line among the newest under the device's own name with " links", so a link nothing
 // crosses shows both ends of its session.
 func (self *itBridgeLinkHost) linkLogger() connect.Logger {
-	return itBridgeLinkLogger{&worldTeeLogger{world: self.wire.device.world.world, names: []string{self.logName()}, level: 2}}
+	return itBridgeLinkLogger{worldTeeLogger: &worldTeeLogger{world: self.wire.device.world.world, names: []string{self.logName()}, level: 2}}
 }
 
 func (self *itBridgeLinkHost) logName() string {

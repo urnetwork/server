@@ -36,6 +36,7 @@ const userToolDeskInstance = "tool-desk"
 // The longest one turn takes to settle or park, under a loaded machine.
 const userToolTurnTimeout = 2 * time.Minute
 
+// The person's desk: a device with its record, its approvals, its daemon and ur at a terminal.
 type userToolDesk struct {
 	*userToolStation
 	device *sidecart3.T3Device
@@ -481,6 +482,7 @@ type userToolCall struct {
 	details json.RawMessage
 }
 
+// The turn's call of id, which must be there.
 func (self *userToolTurn) call(t testing.TB, id string) *userToolCall {
 	t.Helper()
 	call := self.calls[id]
@@ -567,6 +569,7 @@ func (self *userToolStation) lastRead() string {
 	return messages[len(messages)-1].Text()
 }
 
+// The call that an event shows as waiting for its person.
 func (self *userToolStation) parkedCall(event *sidecar.HarnessEvent) *sidecar.HarnessParkedCall {
 	self.t.Helper()
 	call := event.ParkedCall()
@@ -638,6 +641,7 @@ type userToolEvents struct {
 	lines     []string
 }
 
+// A log of events that has heard none yet.
 func newUserToolEvents() *userToolEvents {
 	return &userToolEvents{monitor: connect.NewMonitor()}
 }
@@ -657,6 +661,7 @@ func (self *userToolEvents) OnEvent(line string) {
 	self.monitor.NotifyAll()
 }
 
+// How many events were heard.
 func (self *userToolEvents) count() int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

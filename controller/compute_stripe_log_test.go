@@ -19,16 +19,20 @@ import (
 // Keeps the lines that stripe-go logs by default.
 type testStripeLog struct{ lines []string }
 
+// Drops the line, as the default level does.
 func (self *testStripeLog) Debugf(format string, args ...any) {}
 
+// Keeps the line.
 func (self *testStripeLog) Infof(format string, args ...any) {
 	self.lines = append(self.lines, fmt.Sprintf(format, args...))
 }
 
+// Keeps the line.
 func (self *testStripeLog) Warnf(format string, args ...any) {
 	self.lines = append(self.lines, fmt.Sprintf(format, args...))
 }
 
+// Keeps the line.
 func (self *testStripeLog) Errorf(format string, args ...any) {
 	self.lines = append(self.lines, fmt.Sprintf(format, args...))
 }

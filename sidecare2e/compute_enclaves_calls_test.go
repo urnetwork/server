@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 )
 
+// What an enclave's agents call is its sponsor's spend, and the enclave reaches nothing else of theirs.
 func TestComputeEnclaveCallsAreItsSponsorsSpend(t *testing.T) {
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Packs = "enclave-calls", nil

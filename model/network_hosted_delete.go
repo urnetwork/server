@@ -50,6 +50,7 @@ type NetworkHostedDeleteQueueSettings struct {
 	RunMaxTime time.Duration
 }
 
+// The defaults, the only place one is set.
 func DefaultNetworkHostedDeleteQueueSettings() *NetworkHostedDeleteQueueSettings {
 	return &NetworkHostedDeleteQueueSettings{
 		SidecarPageCount: 256,

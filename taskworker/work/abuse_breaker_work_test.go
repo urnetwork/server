@@ -816,3 +816,57 @@ func TestMailBreakerSourcesReadTheLocalStacksFakes(t *testing.T) {
 		t.Fatalf("with {} for each credential: %+v, missing %q", sources, missing)
 	}
 }
+
+// A clearing cut short finishes on the next pass: a level's lift that fails keeps the clean days it was cleared on, so
+// the shared mail does not stay paused for three more.
+func TestMailBreakerClearingCutShortFinishesOnTheNextPass(t *testing.T) {
+	skipWithoutBreakerTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		newTestBreakerActionDeps(t)
+		settings := testBreakerSettings()
+		now := testBreakerStart
+
+		testBreakerPass(t, ctx, testBreakerSample(0, 1000), now, settings)
+		now = now.Add(time.Hour)
+		cleanStart := now
+		testBreakerPass(t, ctx, testBreakerSample(0, 0), now, settings)
+		rows, ok := model.GetMailBreakerRows(ctx, settings)
+		if !ok || len(rows.LevelActions) != 1 || len(rows.CleanActions) != 1 {
+			t.Fatalf("the standing rows: %+v, %t", rows, ok)
+		}
+
+		// the store refuses the level's lift, and only that
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				CREATE FUNCTION refuse_level_lift() RETURNS trigger AS $body$
+				BEGIN
+					IF NEW.kind = 'lift' AND NEW.target = '`+rows.LevelActions[0].ActionId.String()+`' THEN
+						RAISE EXCEPTION 'synthetic refusal of a level lift' USING ERRCODE = 'P0001';
+					END IF;
+					RETURN NEW;
+				END
+				$body$ LANGUAGE plpgsql
+			`))
+			server.RaisePgResult(tx.Exec(ctx, `CREATE TRIGGER refuse_level_lift BEFORE INSERT ON abuse_action FOR EACH ROW EXECUTE FUNCTION refuse_level_lift()`))
+		})
+		now = cleanStart.Add(3 * 24 * time.Hour)
+		if result, err := RunMailBreakerPass(ctx, testBreakerSample(0, 0), now, settings); err == nil {
+			t.Fatalf("the refused lift passed: %+v", result)
+		}
+		if state := testBreakerState(t, ctx); state.Level != model.MailBreakerLevelRestrict {
+			t.Fatalf("after the refused lift: %+v", state)
+		}
+
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `DROP TRIGGER refuse_level_lift ON abuse_action`))
+		})
+		now = now.Add(settings.PassInterval)
+		if result := testBreakerPass(t, ctx, testBreakerSample(0, 0), now, settings); result.Level != model.MailBreakerLevelNone {
+			t.Fatalf("the next pass: %+v", result)
+		}
+		if state := testBreakerState(t, ctx); state.Level != model.MailBreakerLevelNone || !state.CleanSinceTime.IsZero() {
+			t.Fatalf("after the next pass: %+v", state)
+		}
+	})
+}

@@ -29,6 +29,7 @@ type testMailReportComplaints struct {
 	failCount int
 }
 
+// See model.SmtpEdgeStore.
 func (self *testMailReportComplaints) InsertComplaint(ctx context.Context, complaint *smtpedgeservice.SmtpComplaint) error {
 	if 0 < self.failCount {
 		self.failCount -= 1
@@ -57,6 +58,7 @@ const (
 
 var testMailReportSendingAddress = netip.MustParseAddr("192.0.2.10")
 
+// A new Community network with one message sent an hour ago, signed with its zone's key.
 func newTestMailReportWorld(t testing.TB, ctx context.Context) *testMailReportWorld {
 	t.Helper()
 	networkId, zone := newTestAbuseIntakeNetwork(t, ctx)
@@ -276,6 +278,159 @@ func TestAcceptAbuseMailReportTakenWholeAfterAFailedStore(t *testing.T) {
 		}
 		if cases, complaints, halts := len(world.rows(t, ctx, "abuse_case")), len(world.rows(t, ctx, "smtp_complaint")), len(world.rows(t, ctx, "smtp_halt")); cases != 1 || complaints != 1 || halts != 1 {
 			t.Fatalf("%d cases, %d complaints and %d halts, want one of each", cases, complaints, halts)
+		}
+	})
+}
+
+// The halt ladder of the intake, failing the events a test asks to fail, as api does when it ends between keeping a
+// complaint and judging it.
+type testMailReportLadder struct {
+	ladder interface {
+		Apply(ctx context.Context, event *smtpedgeservice.SmtpHaltEvent) ([]*smtpedgeservice.SmtpHalt, error)
+	}
+	failCount  int
+	applyCount int
+}
+
+func (self *testMailReportLadder) Apply(ctx context.Context, event *smtpedgeservice.SmtpHaltEvent) ([]*smtpedgeservice.SmtpHalt, error) {
+	self.applyCount += 1
+	if 0 < self.failCount {
+		self.failCount -= 1
+		return nil, errors.New("the ladder is away")
+	}
+	return self.ladder.Apply(ctx, event)
+}
+
+// The reported network's complaints and halts, oldest first.
+func (self *testMailReportWorld) kept(t testing.TB, ctx context.Context) (complaints []*smtpedgeservice.SmtpComplaint, halts []*smtpedgeservice.SmtpHalt) {
+	t.Helper()
+	complaints, err := self.store.FindComplaints(ctx, &smtpedgeservice.SmtpComplaintKey{NetworkId: sidecar.Id(self.networkId)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	halts, err = model.FindSmtpHalts(ctx, self.networkId, time.Unix(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return complaints, halts
+}
+
+// A report whose complaint was kept and never judged is an error its device sends again, and is judged then, as of its
+// first arrival: one case, one complaint and the one halt, however often it is sent after.
+func TestAcceptAbuseMailReportJudgesAKeptComplaintSentAgain(t *testing.T) {
+	if !server.SidecarMg5Linked() || !server.SidecarMg9Linked() {
+		t.Skip("MG5 and MG9 are not linked: this case runs with -tags sidecar_pending")
+	}
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		newTestAbuseIntake(t)
+		world := newTestMailReportWorld(t, ctx)
+		ladder := &testMailReportLadder{ladder: world.deps.Ladder, failCount: 1}
+		world.deps.Ladder = ladder
+
+		if result, err := AcceptAbuseMailReport(ctx, world.headers(t, true), world.deps); err == nil {
+			t.Fatalf("a complaint that was not judged answered %+v", result)
+		}
+		complaints, halts := world.kept(t, ctx)
+		if len(complaints) != 1 || len(halts) != 0 {
+			t.Fatalf("%d complaints and %d halts after a ladder that did not answer, want one and none", len(complaints), len(halts))
+		}
+		arrivalTime := complaints[0].ArrivalTime
+
+		for range 2 {
+			result, err := AcceptAbuseMailReport(ctx, world.headers(t, true), world.deps)
+			if err != nil || !result.Joined || result.Opened {
+				t.Fatalf("the report sent again: %+v, %v", result, err)
+			}
+			complaints, halts = world.kept(t, ctx)
+			if len(complaints) != 1 || len(halts) != 1 {
+				t.Fatalf("%d complaints and %d halts after the report was sent again, want one of each", len(complaints), len(halts))
+			}
+			if !halts[0].StartTime.Equal(arrivalTime) || halts[0].Trigger != smtpedgeservice.SmtpHaltTriggerCommunityComplaint {
+				t.Fatalf("the halt %+v, want the Community rung's from the complaint's arrival at %s", halts[0], arrivalTime)
+			}
+		}
+		if cases := world.rows(t, ctx, "abuse_case"); len(cases) != 1 {
+			t.Fatalf("%d cases, want one", len(cases))
+		}
+		if ladder.applyCount != 2 {
+			t.Fatalf("the ladder was asked %d times, want once for each time it was owed", ladder.applyCount)
+		}
+	})
+}
+
+// The same message reported once more begins no halt anew: not where the halt was lifted, whose row a lift takes and
+// whose action §21 keeps, not where another halt held at the complaint's arrival and has ended since, and not once the
+// complaint's own halt would have ended.
+func TestAcceptAbuseMailReportSentAgainBeginsNoHaltAnew(t *testing.T) {
+	requireAbuseMailTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		newTestAbuseIntake(t)
+		settings := newTestAbuseMail(t)
+		newTestAbuseDeps(t)
+		world := newTestMailReportWorld(t, ctx)
+		ladder := &testMailReportLadder{ladder: world.deps.Ladder}
+		world.deps.Ladder = ladder
+		again := func(where string) {
+			t.Helper()
+			ladder.applyCount = 0
+			if result, err := AcceptAbuseMailReport(ctx, world.headers(t, true), world.deps); err != nil || !result.Joined {
+				t.Fatalf("%s: %+v, %v", where, result, err)
+			}
+			if ladder.applyCount != 0 {
+				t.Fatalf("%s: the complaint was judged again", where)
+			}
+		}
+		arrive := func(at time.Time) {
+			t.Helper()
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE smtp_complaint SET arrival_time = $2 WHERE network_id = $1`, world.networkId, at.UTC()))
+			})
+		}
+
+		if _, err := AcceptAbuseMailReport(ctx, world.headers(t, true), world.deps); err != nil {
+			t.Fatal(err)
+		}
+		_, halts := world.kept(t, ctx)
+		if len(halts) != 1 {
+			t.Fatalf("%d halts, want the report's one", len(halts))
+		}
+		if _, err := RecordAbuseSmtpHalt(ctx, halts[0], server.NowUtc(), settings, DefaultAbuseMailSettings()); err != nil {
+			t.Fatal(err)
+		}
+		if err := model.DeleteSmtpHalt(ctx, server.Id(halts[0].HaltId)); err != nil {
+			t.Fatal(err)
+		}
+		if lift, err := LiftAbuseSmtpHaltOnRecheck(ctx, world.networkId, server.Id(halts[0].HaltId)); err != nil || lift == nil {
+			t.Fatalf("the lift %+v, %v", lift, err)
+		}
+		again("a lifted halt")
+
+		// from here on nothing but the halts' rows and the complaint's age says that it was judged
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM abuse_action WHERE network_id = $1`, world.networkId))
+		})
+		now := server.NowUtc()
+		arrive(now.Add(-20 * time.Hour))
+		ended := testAbuseMailHalt(t, ctx, world.networkId, "", smtpedgeservice.SmtpHaltTriggerRecordCuts, now.Add(-30*time.Hour))
+		again("a halt that held at the arrival and ended")
+		if err := model.DeleteSmtpHalt(ctx, server.Id(ended.HaltId)); err != nil {
+			t.Fatal(err)
+		}
+		arrive(now.Add(-smtpedgeservice.SmtpHaltDuration - time.Minute))
+		again("a complaint of a day ago")
+		if _, halts := world.kept(t, ctx); len(halts) != 0 {
+			t.Fatalf("%d halts began anew", len(halts))
+		}
+
+		// the same complaint with none of the three is owed its judgment
+		arrive(now.Add(-time.Hour))
+		if _, err := AcceptAbuseMailReport(ctx, world.headers(t, true), world.deps); err != nil {
+			t.Fatal(err)
+		}
+		if _, halts := world.kept(t, ctx); len(halts) != 1 {
+			t.Fatalf("%d halts for a complaint that was never judged, want one", len(halts))
 		}
 	})
 }

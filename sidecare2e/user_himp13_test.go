@@ -107,6 +107,7 @@ func TestE2eHimp13ShipsNothingOfHarness2(t *testing.T) {
 	}
 }
 
+// HIMP-13's trial, which can't run before the owner provides its other side.
 func TestE2eUserHimp13(t *testing.T) {
 	t.Skip("not run: the trial stays closed until the owner provides Harness2's release at commit 6868817 with its provenance, " +
 		"license and notice files (QD-1941); it is not in the repository or its caches, and no test may download it. The " +

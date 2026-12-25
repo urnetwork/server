@@ -29,6 +29,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
+// FIND-1 in a Team: Dana's new phone and her own vault, and the vault that Ben shares with it.
 func runUserFind1Team(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	requireUserSdkFixture(t)
@@ -101,6 +102,7 @@ func runUserFind1Team(t *testing.T, run *userVariantRun) {
 	})
 }
 
+// The Team, its agents' runs and the front that its pushes pass.
 type userFind1TeamJourney struct {
 	world *World
 	team  *WorldTeam
@@ -410,6 +412,7 @@ func (self *userFind1TeamJourney) readShared(ctx context.Context, t testing.TB, 
 	}
 }
 
+// What the record screen lists, a stub for each entry whose body isn't there.
 type userFindRecordRows struct {
 	Rows []struct {
 		EntryId string `json:"entry_id"`
@@ -540,12 +543,14 @@ type userFindReceiptFront struct {
 	early   int
 }
 
+// Has the front look for readerId's receipt in pushes to the vault, and ask open whether it came too early.
 func (self *userFindReceiptFront) watch(vaultId sidecar.Id, readerId sidecar.Id, open func() bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.vaultId, self.readerId, self.open = vaultId, readerId, open
 }
 
+// Has the front refuse the receipt, or take it again.
 func (self *userFindReceiptFront) refuse(refuses bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -583,6 +588,7 @@ func (self *userFindReceiptFront) receipt(request *http.Request, vaultId sidecar
 	return statement.Push.GetRefKind() == uint32(protocol.EvsRefKind_EVS_REF_DEPOSIT) && bytes.Equal(statement.Push.GetSignerSidecarId(), readerId.Bytes()), nil
 }
 
+// Counts a push that carries the reader's receipt, and refuses it while told to. Every other request goes on to evs.
 func (self *userFindReceiptFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	self.stateLock.Lock()
 	vaultId, readerId, open, refuses := self.vaultId, self.readerId, self.open, self.refuses
@@ -594,17 +600,19 @@ func (self *userFindReceiptFront) ServeHTTP(w http.ResponseWriter, r *http.Reque
 	}
 	if receipt {
 		early := open()
-		self.stateLock.Lock()
-		switch {
-		case refuses:
-			self.refused += 1
-		default:
-			self.taken += 1
-			if early {
-				self.early += 1
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			switch {
+			case refuses:
+				self.refused += 1
+			default:
+				self.taken += 1
+				if early {
+					self.early += 1
+				}
 			}
-		}
-		self.stateLock.Unlock()
+		}()
 		if refuses {
 			http.Error(w, "", http.StatusForbidden)
 			return

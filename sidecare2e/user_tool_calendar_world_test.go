@@ -34,6 +34,7 @@ const (
 	userTool3Rule = "FREQ=WEEKLY;COUNT=3"
 )
 
+// TOOL-3's world, whose computer reads a write back once its answer was lost.
 func userTool3Settings(name string) *userToolWorldSettings {
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.Timeout = name, 12*time.Minute
@@ -53,6 +54,7 @@ type userTool3Days struct {
 	first time.Time
 }
 
+// Days that begin a week from today, in Sam's own zone.
 func newUserTool3Days(t testing.TB) *userTool3Days {
 	t.Helper()
 	zone, err := time.LoadLocation(userCalendarZone)
@@ -63,6 +65,7 @@ func newUserTool3Days(t testing.TB) *userTool3Days {
 	return &userTool3Days{first: time.Date(now.Year(), now.Month(), now.Day()+7, 0, 0, 0, 0, zone)}
 }
 
+// A time on one of the days.
 func (self *userTool3Days) at(day int, hour int, minute int) time.Time {
 	return time.Date(self.first.Year(), self.first.Month(), self.first.Day()+day, hour, minute, 0, 0, self.first.Location())
 }
@@ -81,6 +84,7 @@ type userTool3Event struct {
 	Recurrence string
 }
 
+// The events as an iCalendar text.
 func userTool3Ics(method string, events ...*userTool3Event) string {
 	lines := []string{"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Studio Example//Booking//EN"}
 	if method != "" {
@@ -99,6 +103,7 @@ func userTool3Ics(method string, events ...*userTool3Event) string {
 	return strings.Join(append(lines, "END:VCALENDAR", ""), "\r\n")
 }
 
+// TOOL-3 with its calendars, and all that must stay out of an agent's sight.
 type userTool3 struct {
 	t        testing.TB
 	world    *userToolWorld
@@ -316,6 +321,7 @@ func (self *userTool3) titles() []string {
 	return titles
 }
 
+// The product's own limits for an invitation.
 func (self *userTool3) caps() *sidecar.CalendarIcsCaps {
 	settings := sidecar.DefaultCalendarSettings()
 	return sidecar.NewCalendarIcsCaps(settings, settings.InvitationMaxByteCount, settings.InvitationEventMaxCount)
@@ -421,6 +427,7 @@ func (self *userTool3) approver(text string) {
 	self.services.show(text)
 }
 
+// What the card offers to decide.
 func (self *userTool3) decisions(item *sdk.SidecarApprovalItem) []string {
 	decisions := []string{}
 	for index := range item.Decisions.Len() {
@@ -567,6 +574,7 @@ type userToolLetter struct {
 	ToName   string
 }
 
+// The letter as its sender puts it on the wire.
 func (self *userToolLetter) message(to string, id string) []byte {
 	named := func(name string, address string) string {
 		if name == "" {

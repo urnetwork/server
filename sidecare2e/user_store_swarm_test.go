@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// STORE-5 on Community: many agents push to one repo on a NAS that fills, while machines lose their network and their
+// power.
+
 package sidecare2e
 
 import (
@@ -39,8 +42,6 @@ const (
 	userStore5RelayMostByteCount = 1024 * 1024 * 1024
 	// what another program leaves of the NAS's disk, under the 1 GiB a store keeps free
 	userStore5DiskLeftByteCount = 512 * 1024 * 1024
-	// how long a device that lost its store may take to find it again and send what waited
-	userStore5ReturnLimit = 90 * time.Second
 )
 
 // STORE-5 over Dana's NAS, every agent a stock `ur` of its own with stock git, beside TestE2eUserStore5's hosted run.
@@ -60,7 +61,7 @@ func runUserStore5Swarm(t *testing.T, run *userVariantRun) {
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
-		swarm := &userStore5Swarm{closing: closing, notices: &userStore5Notices{changed: make(chan struct{}, 1)},
+		swarm := &userStore5Swarm{settings: defaultUserStore5Settings(), closing: closing, notices: &userStore5Notices{changed: make(chan struct{}, 1)},
 			userStore1Journey: &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), holder: world.Nas,
 				author: privacy.Capture.CanaryText("commit author"), fileName: "start.txt"}}
 		swarm.open(ctx, t, privacy.Capture.CanaryText("repo name"))
@@ -89,10 +90,22 @@ func runUserStore5Swarm(t *testing.T, run *userVariantRun) {
 	})
 }
 
+// How the swarm waits.
+type userStore5Settings struct {
+	// How long a device that lost its store may take to find it again and send what waited.
+	ReturnTimeout time.Duration
+}
+
+// The values the case runs with.
+func defaultUserStore5Settings() *userStore5Settings {
+	return &userStore5Settings{ReturnTimeout: 90 * time.Second}
+}
+
 // Dana's repo on her NAS and the agents that work in it.
 type userStore5Swarm struct {
 	*userStore1Journey
-	closing *caseClose
+	settings *userStore5Settings
+	closing  *caseClose
 	// Dana's own clone, on her laptop
 	onLaptop *userStore1Clone
 	agents   []*userStore5Agent
@@ -105,6 +118,7 @@ type userStore5Swarm struct {
 	note *caseRepoFile
 }
 
+// One agent of the swarm, with its machine, its clone and its own branch.
 type userStore5Agent struct {
 	index  int
 	native *userVariantNative
@@ -146,6 +160,7 @@ type userStore5Notices struct {
 	changed   chan struct{}
 }
 
+// Keeps the change and when it came, and wakes who waits for one.
 func (self *userStore5Notices) RepoChanged(change *sdk.SidecarRepoChange) {
 	self.stateLock.Lock()
 	self.heard = append(self.heard, userStoreRepoNotice{change: change, at: time.Now()})
@@ -247,6 +262,7 @@ func (self *userStore5Swarm) commit(ctx context.Context, t testing.TB, agent *us
 	body := fmt.Sprintf("Agent %02d's notes in round %d\n", agent.index+1, round)
 	if 0 < byteCount {
 		bytes := make([]byte, byteCount)
+		// seeded, so a run repeats byte for byte, and no compression shrinks it
 		if _, err := rand.NewChaCha8([32]byte{byte(self.run.Seed), byte(agent.index), byte(round)}).Read(bytes); err != nil {
 			t.Fatal(err)
 		}
@@ -287,7 +303,7 @@ func (self *userStore5Swarm) remoteRefs(ctx context.Context, t testing.TB) map[s
 // Waits until Dana's laptop sees every agent's newest commit on its branch, and answers when it first saw each.
 func (self *userStore5Swarm) awaitBranches(ctx context.Context, t testing.TB, agents []*userStore5Agent) []time.Time {
 	t.Helper()
-	waitCtx, cancel := context.WithTimeout(ctx, userStore5ReturnLimit)
+	waitCtx, cancel := context.WithTimeout(ctx, self.settings.ReturnTimeout)
 	defer cancel()
 	look := time.NewTicker(250 * time.Millisecond)
 	defer look.Stop()
@@ -685,7 +701,7 @@ func (self *userStore5Swarm) fillNas(ctx context.Context, t testing.TB) {
 	// the app asks a NAS it took for full again a minute later
 	awaitFull := func(want bool) {
 		t.Helper()
-		waitCtx, cancel := context.WithTimeout(ctx, userStore5ReturnLimit)
+		waitCtx, cancel := context.WithTimeout(ctx, self.settings.ReturnTimeout)
 		defer cancel()
 		if err := s5Wait(waitCtx, func() error {
 			callback, result := connect.NewBlockingApiCallback[*sdk.SidecarStorageStatus](ctx)
@@ -862,6 +878,7 @@ func (self *userStore5Swarm) export(ctx context.Context, t testing.TB) *userStar
 	return mirror
 }
 
+// Hands the close every file and commit of the swarm, and what each device showed of them.
 func (self *userStore5Swarm) arrangeSwarmClose(ctx context.Context, t testing.TB, mirror *userStartReturnGit) {
 	t.Helper()
 	closing, world := self.closing, self.world

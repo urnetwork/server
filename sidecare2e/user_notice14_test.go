@@ -34,6 +34,7 @@ type notice14Clock struct {
 	halt      func()
 }
 
+// A clock that runs until it is held, which the test's end does.
 func newNotice14Clock(t testing.TB) *notice14Clock {
 	self := &notice14Clock{FakeClock: sidecartest.NewFakeClock(time.Now())}
 	self.run()

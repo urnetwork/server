@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// The variant worlds themselves: each keeps a network's content where its variant says.
+
 package sidecare2e
 
 import (

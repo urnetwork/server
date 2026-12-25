@@ -29,6 +29,7 @@ type tierSheetPlan struct {
 	credits int64
 }
 
+// The plans as the app's sheet and the site show them.
 func tierSheetPlans() []*tierSheetPlan {
 	return []*tierSheetPlan{
 		{plan: "community", name: "Community", site: "Community"},
@@ -40,6 +41,7 @@ func tierSheetPlans() []*tierSheetPlan {
 	}
 }
 
+// The price as a person reads it.
 func (self *tierSheetPlan) price() string {
 	if self.cents%100 == 0 {
 		return fmt.Sprintf("$%d", self.cents/100)
@@ -260,6 +262,7 @@ func (self *tierPage) requireStack(t testing.TB) {
 	}
 }
 
+// What the browser's script measured of the page's moving picture.
 type tierBeam struct {
 	Labels   []struct{ Key, Words string }
 	Devices  int
@@ -271,6 +274,8 @@ type tierBeam struct {
 	Pointer  string
 }
 
+// Holds the picture of a route to its five labelled devices, each with an address of its own, inside the ring and
+// clear of each other.
 func (self *tierPage) requireBeam(t testing.TB) {
 	t.Helper()
 	self.evaluate(`tierPage.select("route")`, nil)
@@ -301,6 +306,7 @@ func (self *tierPage) requireBeam(t testing.TB) {
 	}
 }
 
+// What the browser's script saw of the picture where the person asks for less motion.
 type tierStill struct {
 	Selected []string
 	Scrub    string

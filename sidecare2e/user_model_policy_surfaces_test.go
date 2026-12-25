@@ -234,6 +234,7 @@ func (self *userPolicySurfaces) close() {
 	}
 }
 
+// What the command's environment has under name, empty without it.
 func userGatewayCliEnv(t testing.TB, cli *userGatewayCli, name string) string {
 	t.Helper()
 	for _, entry := range cli.env {

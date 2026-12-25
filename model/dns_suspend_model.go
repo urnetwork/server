@@ -436,6 +436,11 @@ func (self *dnsSuspensionRows) planCopies(apexes []string) {
 // edges hold now.
 func changeDnsSuspensionInTx(ctx context.Context, tx server.PgTx, root string, networkId server.Id, cutoff *time.Time, change func(suspension *dnsSuspension)) (bool, error) {
 	lockDnsZoneInTx(ctx, tx, root, networkId)
+	if isDnsNetworkWithdrawnInTx(ctx, tx, root, networkId) {
+		// a deleted network's zone and records are gone, so there is nothing to withhold, and a zone row or a
+		// withheld owner written now would never go
+		return false, nil
+	}
 	if cutoff == nil {
 		server.RaisePgResult(tx.Exec(
 			ctx,

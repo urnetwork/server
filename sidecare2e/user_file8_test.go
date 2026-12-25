@@ -71,7 +71,8 @@ func TestE2eUserFile8(t *testing.T) {
 		for index := 1; index <= userFile8PolicyCount; index++ {
 			studio.save(ctx, t, userFile8Policy(index), fmt.Sprintf("Policy %d.\n", index))
 		}
-		// text no store makes shorter by much, so a read of it shows on the wire
+		// text no store makes shorter by much, so a read of it shows on the wire; its seed is fixed, so that its size
+		// is the same on every run
 		atlasBytes := make([]byte, 300_000)
 		rand.NewChaCha8([32]byte{8}).Read(atlasBytes)
 		atlas := base64.StdEncoding.EncodeToString(atlasBytes) + "\n" + userFile8AtlasMarker + "\n"

@@ -378,6 +378,7 @@ func (self *directComputeWorld) providerHttpClient() *http.Client {
 // Each host's own transport.
 type directSellerTransport map[string]http.RoundTripper
 
+// Each provider's host has a stand-in, and any other host is refused.
 func (self directSellerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	transport, ok := self[request.URL.Hostname()]
 	if !ok {
@@ -486,6 +487,7 @@ type directAuthorizeAnswer struct {
 	body   bytes.Buffer
 }
 
+// Keeps the first status, as net/http sends it.
 func (self *directAuthorizeAnswer) WriteHeader(status int) {
 	if self.status == 0 {
 		self.status = status
@@ -493,6 +495,7 @@ func (self *directAuthorizeAnswer) WriteHeader(status int) {
 	self.ResponseWriter.WriteHeader(status)
 }
 
+// Keeps the body of a refusal, for the case to read.
 func (self *directAuthorizeAnswer) Write(data []byte) (int, error) {
 	if self.status == 0 {
 		self.status = http.StatusOK
@@ -871,6 +874,7 @@ func (self *directFixtureEgress) dialed() []directFixtureDial {
 	return slices.Clone(self.dials)
 }
 
+// Notes each connection made, with the country it leaves from.
 func (self *directFixtureSession) DialPinned(ctx context.Context, host string, port uint16, addrs []netip.Addr) (net.Conn, error) {
 	conn, err := self.directFixtureEgress.DialPinned(ctx, host, port, addrs)
 	if err == nil {

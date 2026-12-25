@@ -138,6 +138,7 @@ type dueStatusRefusals struct {
 	lines     []string
 }
 
+// Keeps a status that failed to write, with its time.
 func (self *dueStatusRefusals) note(name sidecar.AgentName, err error) {
 	if err == nil {
 		return
@@ -147,6 +148,7 @@ func (self *dueStatusRefusals) note(name sidecar.AgentName, err error) {
 	self.lines = append(self.lines, fmt.Sprintf("%s %s: %v", time.Now().Format(time.TimeOnly), name, err))
 }
 
+// The failed writes so far.
 func (self *dueStatusRefusals) list() []string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

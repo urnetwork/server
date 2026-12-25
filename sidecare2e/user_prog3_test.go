@@ -48,6 +48,7 @@ const (
 var prog3Titles = []string{"List the repos", "Choose the new tool", "", "Fix the builds", "Update the docs", "Move the secrets",
 	"Close the old jobs", "Tell the owners", "Check the links", "Archive the old tool", "Count what is left", "Write the summary"}
 
+// See the file's comment.
 func runUserProg3(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	withProg3World(t, run, func(t testing.TB, ctx context.Context, world *prog3World) {
@@ -245,6 +246,7 @@ const (
 	prog3TurnCount  = 14
 )
 
+// The program's move from the laptop to the enclave, with a goal and steps that hold the case's words.
 func (self *prog3World) openMigration(ctx context.Context, t testing.TB) *prog3Migration {
 	t.Helper()
 	// what a program writes is shown as it stands, and names nothing but itself
@@ -267,6 +269,7 @@ func (self *prog3World) openMigration(ctx context.Context, t testing.TB) *prog3M
 	return migration
 }
 
+// Adds step i to the plan.
 func (self *prog3Migration) add(title string, i int) {
 	id := fmt.Sprintf("step-%02d", i+1)
 	self.plan.Steps = append(self.plan.Steps, dueCapacityStep{Id: id, Title: title, State: "todo", Estimate: 10, Makes: []string{}})
@@ -346,6 +349,7 @@ var prog3Refusals = []struct{ id, reason string }{
 	{"bare-percentage", `needs the required member "goal"`},
 }
 
+// A call past each limit the tools hold a plan to, in the order of prog3Refusals.
 func (self *prog3Migration) overLimits(t testing.TB) []*computetest.ScriptedToolCall {
 	t.Helper()
 	step := func(i, titleLength int) map[string]any {
@@ -712,6 +716,7 @@ type prog3Statuses struct {
 	last      string
 }
 
+// Keeps the status, and when it came.
 func (self *prog3Statuses) OnStatus(statusJson string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

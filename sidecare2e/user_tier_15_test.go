@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// TIER-15: no plan and no price before Burner or Bot was used, and what the first screens suggest instead.
+
 package sidecare2e
 
 import (
@@ -31,6 +33,7 @@ type tier15Engine struct {
 	*userLocalModelHost
 }
 
+// Answers Sam's one question. Anything else is an error.
 func (self *tier15Engine) Generate(handle int64, request string, listener sdk.SidecarLocalInferenceListener) error {
 	if handle != 1 || self.calls.Add(1) != 1 || !strings.Contains(request, tier15LocalPrompt) {
 		return errors.New("the engine was asked something other than Sam's one question")

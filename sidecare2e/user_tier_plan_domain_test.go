@@ -159,6 +159,7 @@ func openUserTierPlanPhone(ctx context.Context, t testing.TB, space *sdk.Network
 	return phone
 }
 
+// Holds the network's tier as the database has it.
 func (self *userTierPlanSite) checkTier(ctx context.Context, t testing.TB, want model.NetworkTier) {
 	t.Helper()
 	if tier := model.NetworkTierOfFresh(ctx, self.network.NetworkId); tier != want {
@@ -178,6 +179,7 @@ func (self *userTierPlanSite) addRecord(t testing.TB, owner, recordType, value s
 	addUserTierPlanRecord(t, self.hosts, userTierPlanDomain, owner, recordType, value)
 }
 
+// Adds a record at the domain's DNS host, one for each line of value.
 func addUserTierPlanRecord(t testing.TB, hosts *WorldDnsHosts, domain, owner, recordType, value string) {
 	t.Helper()
 	for _, line := range strings.Split(value, "\n") {
@@ -466,8 +468,10 @@ func (self *userTierPlanSite) checkMailRecords(ctx context.Context, t testing.TB
 	}
 }
 
+// Lets a func take the app's answer about the mail records.
 type userTierPlanRecordsCallback func(records *sdk.SidecarMailRecords, err error)
 
+// Hands the records to the function.
 func (self userTierPlanRecordsCallback) Result(records *sdk.SidecarMailRecords, err error) {
 	self(records, err)
 }
@@ -484,6 +488,7 @@ func (self *userTierPlanSite) outage(t testing.TB, run *userTierStorageQualifica
 	run.faults++
 }
 
+// See the file's comment.
 func runUserTier22Domain(t testing.TB, closing *caseClose, binary string, run *userTierStorageQualification) {
 	stack, space := newUserTierPlanStack(t, closing)
 	defer stack.World.Close()

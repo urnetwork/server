@@ -43,7 +43,10 @@ func (self *mergeTlsBrowser) losesRedemption(ctx context.Context, t testing.TB, 
 		return login
 	}
 	origin := login.Get("client_id")
-	over := qualification.put(t, self.world.World, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/oauth/token", Count: 1})
+	over := qualification.put(t, self.world.World, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/oauth/token", Count: 1, Match: func(request *http.Request) bool {
+		// a device asks for its service tokens at the same path, with a proof of its key that a site's redemption lacks
+		return request.Header.Get("DPoP") == ""
+	}})
 	answer := self.approve(ctx, t, login, accept)
 	over()
 	if answer.StatusCode != http.StatusBadGateway || slices.ContainsFunc(answer.Cookies(), func(cookie *http.Cookie) bool {

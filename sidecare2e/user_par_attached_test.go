@@ -35,7 +35,7 @@ const (
 	userPar12NoStart = "queued: this harness can't start another session"
 )
 
-// userPar12Session is one harness's session on the laptop, its own turn in
+// One harness's session on the laptop, its own turn in
 // progress until the case says it ended.
 type userPar12Session struct {
 	host  *sidecar.AttachedHarnessHost
@@ -63,6 +63,7 @@ type userPar12Harness struct {
 	starter *userPar12Starter
 }
 
+// A session whose hook has told ur that it started.
 func openUserPar12Session(ctx context.Context, t testing.TB, host *sidecar.AttachedHarnessHost, laptop *sidecar.Sidecar, pid int, harness *userPar12Harness) *userPar12Session {
 	t.Helper()
 	session := newUserPar12Session(t, host, laptop, pid, harness)
@@ -194,7 +195,7 @@ func (self *userPar12Session) rest(ctx context.Context, t testing.TB) {
 	}
 }
 
-// userPar12Runs is Sam's view of his runs on one device.
+// Sam's view of his runs on one device.
 type userPar12Runs struct {
 	runs *sdk.SidecarHarnessRuns
 }
@@ -265,7 +266,7 @@ func (self *userPar12Runs) awaitQueued(ctx context.Context, t testing.TB, sessio
 	return card
 }
 
-// userPar12Command is `ur run` in a terminal of its own, following its run.
+// `ur run` in a terminal of its own, following its run.
 type userPar12Command struct {
 	terminal *os.File
 	exited   chan error
@@ -303,6 +304,7 @@ func startUserPar12Command(ctx context.Context, t testing.TB, cli *userGatewayCl
 	return run
 }
 
+// Keeps what the command printed, and wakes who waits for it.
 func (self *userPar12Command) take(output []byte) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -359,7 +361,7 @@ func (self *userPar12Command) wait(ctx context.Context, t testing.TB) {
 	}
 }
 
-// userPar12Desk is Sam's two devices with the harnesses' terms accepted: a phone
+// Sam's two devices with the harnesses' terms accepted: a phone
 // that sends runs, and the laptop the sessions are open on.
 type userPar12Desk struct {
 	world  *World
@@ -394,6 +396,7 @@ func (self *userPar12Desk) open(ctx context.Context, t testing.TB, pid int, harn
 	}
 }
 
+// Runs a test at a desk with nothing added to its world.
 func withUserPar12Desk(t *testing.T, name string, run func(context.Context, testing.TB, *userPar12Desk)) {
 	t.Helper()
 	withExtendedUserPar12Desk(t, name, &directComputeExtension{}, run)

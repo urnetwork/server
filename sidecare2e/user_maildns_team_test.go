@@ -48,6 +48,7 @@ const (
 	userMaildnsConnectNs2 = "ns2.examplehost.example."
 )
 
+// What a case of a Team's mail records sets of its world.
 type userMaildnsSettings struct {
 	CaseTimeout time.Duration
 	// The services a case needs past the three every device does.
@@ -67,6 +68,7 @@ type userMaildnsSettings struct {
 	Interval  time.Duration
 }
 
+// The values the cases run with.
 func defaultUserMaildnsSettings() *userMaildnsSettings {
 	check := model.DefaultMailDnsSettings()
 	return &userMaildnsSettings{
@@ -91,6 +93,7 @@ type userMaildnsWorld struct {
 	closing *caseClose
 }
 
+// A world with the DNS hosts, the certificates and the senders a case of a Team's mail records asks for.
 func newUserMaildnsWorld(t testing.TB, closing *caseClose, settings *userMaildnsSettings) *userMaildnsWorld {
 	t.Helper()
 	certs := defaultDnsCertsSettings()
@@ -147,6 +150,7 @@ func (self *userMaildnsWorld) connectHost() *sidecartest.FakeDnsHost {
 	return self.hosts.Internet().Host(WorldDnsHostConnect)
 }
 
+// The DNS host that has no Domain Connect.
 func (self *userMaildnsWorld) plainHost() *sidecartest.FakeDnsHost {
 	return self.hosts.Internet().Host(WorldDnsHostPlain)
 }
@@ -304,6 +308,7 @@ func newUserMaildnsSelector(t testing.TB) (selector string, public []byte) {
 	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(random)), public
 }
 
+// A public key as a DKIM record has it.
 func userMaildnsKeyText(public []byte) string {
 	return base64.StdEncoding.EncodeToString(public)
 }
@@ -395,6 +400,7 @@ func (self *userMaildnsView) state(record string) string {
 	return strings.TrimSpace(found.State + " " + found.Reason)
 }
 
+// The view as text, for a failure's words.
 func (self *userMaildnsView) String() string {
 	if self.SidecarMailDomain == nil {
 		return "no such domain"
@@ -545,6 +551,7 @@ func (self *userMaildnsChange) names() []string {
 	return names
 }
 
+// Asks the app for a change of the mail domain, and answers what it said.
 func (self *userMaildnsApp) change(t testing.TB, request map[string]any) *userMaildnsChange {
 	t.Helper()
 	body, err := json.Marshal(request)
@@ -641,6 +648,7 @@ func userMaildnsCount(actions []string, action string) int {
 	return count
 }
 
+// The checks' settings as the product ships them.
 func (self *userMaildnsWorld) checkSettings() *model.MailDnsSettings {
 	return model.DefaultMailDnsSettings()
 }
@@ -844,6 +852,7 @@ type userMaildnsReceiver struct {
 	publisher *dnsCertsPublisher
 }
 
+// Adds a device of the Team that receives its mail and serves its policy host.
 func (self *userMaildnsTeam) addReceiver(ctx context.Context, t testing.TB, name string) *userMaildnsReceiver {
 	t.Helper()
 	world, stack := self.world, self.world.stack
@@ -1144,6 +1153,7 @@ type userMaildnsDelivery struct {
 	selector string
 }
 
+// Sends a message from an address of the Team to an outside mailbox.
 func (self *userMaildnsTeam) send(ctx context.Context, t testing.TB, from, subject string) sidecar.Id {
 	t.Helper()
 	sent, err := self.mail.Send(ctx, &sidecar.MailSendArgs{

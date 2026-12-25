@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// PAY-1's statement: two calls of a paid model and a web search, read on two devices.
+
 package sidecare2e
 
 import (
@@ -164,10 +166,12 @@ type userPay1Pricing struct {
 	client *sidecar.ComputeServiceClient
 }
 
+// The device reads the line from its verified policy, so this is never asked.
 func (self *userPay1Pricing) Line(context.Context) (*sidecar.WebSearchPolicyLine, error) {
 	return nil, errors.New("the device reads the line from its verified policy")
 }
 
+// The price in the broker's catalog.
 func (self *userPay1Pricing) Price(ctx context.Context, _ string, _ string) (*sidecar.WebSearchPrice, error) {
 	catalog := &protocol.InferCatalogAnswer{}
 	if err := self.client.Get(ctx, "/v1/catalog", catalog, 1024*1024); err != nil {
@@ -176,4 +180,5 @@ func (self *userPay1Pricing) Price(ctx context.Context, _ string, _ string) (*si
 	return &sidecar.WebSearchPrice{CatalogVersion: catalog.Version, NanoUsdPerSearch: userPay7SearchPrice}, nil
 }
 
+// Each price reads the catalog anew.
 func (self *userPay1Pricing) RefreshCatalog(context.Context) error { return nil }

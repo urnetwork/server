@@ -201,6 +201,7 @@ type userPay7Treasury struct {
 	remove   func()
 }
 
+// The treasury over a stand-in chain, with the watch that stops it and the pages the watch sends.
 func newUserPay7Treasury(t testing.TB, world *computeLedgerStripeFixture) *userPay7Treasury {
 	t.Helper()
 	db, err := world.env.Db()
@@ -268,6 +269,7 @@ func (self *userPay7Treasury) interrupt(ctx context.Context, step computemodel.C
 	return incident
 }
 
+// Holds that the ledger has exactly these operations of a payment.
 func (self *userPay7Treasury) requireRecorded(ctx context.Context, paymentId sidecar.Id, want []computemodel.ComputeGammaOpKind) {
 	t := self.t
 	t.Helper()
@@ -362,6 +364,7 @@ type userPay7Surfaces struct {
 	cli *userGatewayCli
 }
 
+// Dana's terminal, her app and her MCP client on one device.
 func openUserPay7Surfaces(ctx context.Context, t testing.TB, executable string, running *sidecar.Sidecar) *userPay7Surfaces {
 	t.Helper()
 	cli := newUserPay2Cli(t, ctx, executable, running)
@@ -436,6 +439,7 @@ type userPay7Evidence struct {
 	Faults int    `json:"faults"`
 }
 
+// The run the schedule's environment names, nil for one no schedule started.
 func readUserPay7StockRun(t testing.TB) *userPay7StockRun {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
@@ -492,6 +496,7 @@ func (self *userPay7StockRun) cutBroker(world *computeLedgerStripeFixture, act f
 	self.checked.Faults++
 }
 
+// Marks the run as complete. A run by itself has nothing to mark.
 func (self *userPay7StockRun) finish() {
 	if self != nil {
 		self.completed = true

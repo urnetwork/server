@@ -174,6 +174,7 @@ func (self *sitePage) Agent(ctx context.Context, t testing.TB, tab string, name 
 	return self.openAgent(ctx, t, tab, map[string]any{"name": name})
 }
 
+// Starts an agent in a tab.
 func (self *sitePage) openAgent(ctx context.Context, t testing.TB, tab string, fields map[string]any) *sitePageAgent {
 	t.Helper()
 	view := struct {
@@ -186,6 +187,7 @@ func (self *sitePage) openAgent(ctx context.Context, t testing.TB, tab string, f
 	return view.Harness
 }
 
+// Sends the agent a prompt.
 func (self *sitePage) Prompt(ctx context.Context, t testing.TB, tab string, agent *sitePageAgent, text string) {
 	t.Helper()
 	self.Do(ctx, t, tab, sidecar.HarnessPageOpPrompt, map[string]any{"agent": agent.Agent, "text": text}, nil)
@@ -269,6 +271,7 @@ func sitePublicNetRoots() []byte {
 	return bytes.Clone(userPublicNetRoots.roots)
 }
 
+// The browser's model and the phone's.
 func newUserSite3Models(t testing.TB) (browser *computetest.ScriptedModel, phone *computetest.ScriptedModel) {
 	t.Helper()
 	models := []*computetest.ScriptedModel{}
@@ -307,6 +310,7 @@ func newUserSite3Close(t *testing.T) *caseClose {
 	return closing
 }
 
+// See the file's comment.
 func TestE2eUserSite3(t *testing.T) {
 	run := newUserVariantRun(t, "SITE-3", "node")
 	requireUserSdkFixture(t)
@@ -315,6 +319,7 @@ func TestE2eUserSite3(t *testing.T) {
 	run.Complete()
 }
 
+// See the file's comment.
 func runUserSite3Hosted(t testing.TB, run *userVariantRun, closing *caseClose) {
 	self, ctx, pageSettings := openUserSite3(t, run, closing, admitSiteDialogPage)
 	// Sam's calendars, whose links the phone saves
@@ -461,6 +466,7 @@ type userSite3Written struct {
 	} `json:"start"`
 }
 
+// The events that reached Sam's calendar.
 func (self *userSite3) written(t testing.TB) []*userSite3Written {
 	t.Helper()
 	applied := []*userSite3Written{}
@@ -665,6 +671,7 @@ type siteAgentEvents struct {
 	lines     []string
 }
 
+// Keeps each event but a message's growth, for a failure's words.
 func (self *siteAgentEvents) hear(event *sidecar.HarnessEvent) {
 	if event.Type == sidecar.HarnessEventMessageUpdate {
 		return
@@ -679,6 +686,7 @@ func (self *siteAgentEvents) hear(event *sidecar.HarnessEvent) {
 	self.lines = append(self.lines, line)
 }
 
+// Every event that was kept, a line each.
 func (self *siteAgentEvents) report() string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

@@ -60,6 +60,7 @@ func sidecarPendingMigrations() []any {
 		sidecarTeamSeatMigrations(),
 		sidecarMemberInviteMigrations(),
 		sidecarWalletDoubleKeyMigrations(),
+		sidecarInviteScimUserMigrations(),
 	)
 }
 
@@ -2697,5 +2698,18 @@ func sidecarWalletDoubleKeyMigrations() []any {
 			ALTER TABLE network_user_auth_wallet ADD COLUMN double_public_key bytea NULL
 		`),
 		newCodeMigration(sidecarWalletDoubleKeyMigrationId, func(ctx context.Context) {}),
+	}
+}
+
+// The SCIM user id the team's IdP was answered for the person an invitation is to (§7.6): the join it admits takes it as
+// its member_id, so that what the IdP says of that id later is said of the member. The queue keeps a provisioning 7 days
+// and an invitation lives up to 30. Null for a person no IdP provisioned, and for every row written before the column.
+func sidecarInviteScimUserMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_invite ADD COLUMN scim_user_id uuid NULL
+		`),
+		newCodeMigration(sidecarInviteScimUserMigrationId, func(ctx context.Context) {}),
 	}
 }

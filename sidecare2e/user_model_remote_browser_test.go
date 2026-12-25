@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MODEL-3 in the browser: the bot tab, its page Worker's requests and events, and Dana's one yes to the provider's
+// text.
+
 package sidecare2e
 
 import (
@@ -248,6 +251,7 @@ type userModelPage struct {
 	shown func(line string)
 }
 
+// One answer of the page Worker to the bot tab.
 type userModelPageReply struct {
 	Id      string          `json:"id"`
 	Ok      bool            `json:"ok"`
@@ -255,6 +259,7 @@ type userModelPageReply struct {
 	Harness json.RawMessage `json:"harness"`
 }
 
+// Opens the bot tab on the browser's device, and keeps each event its page is posted.
 func openUserModelPage(ctx context.Context, t testing.TB, running *sidecar.Sidecar) *userModelPage {
 	t.Helper()
 	page := &userModelPage{chat: &userModelPhoneChat{device: running, events: make(chan string, 512)}}
@@ -291,6 +296,7 @@ type userModelPageTexts struct {
 	*sidecar.DisclosurePageHost
 }
 
+// Opens the page's look at the provider's texts, for as long as the browser is signed in.
 func openUserModelPageTexts(t testing.TB, running *sidecar.Sidecar) *userModelPageTexts {
 	t.Helper()
 	args := running.DisclosurePageHostArgs()
@@ -307,12 +313,14 @@ func openUserModelPageTexts(t testing.TB, running *sidecar.Sidecar) *userModelPa
 	return &userModelPageTexts{DisclosurePageHost: host}
 }
 
+// The page Worker's answer to a look at the provider's text.
 type userModelPageTextsReply struct {
 	Ok          bool                        `json:"ok"`
 	Code        string                      `json:"code"`
 	Disclosures *sidecar.DisclosurePageList `json:"disclosures"`
 }
 
+// Asks for the page's texts as the page itself does.
 func (self *userModelPageTexts) ask(ctx context.Context, t testing.TB, args map[string]any) *userModelPageTextsReply {
 	t.Helper()
 	args["id"] = "page-text"
@@ -353,6 +361,7 @@ func (self *userModelPage) Post(message []byte) {
 	self.post(message)
 }
 
+// One request of the page's, and the Worker's answer.
 func (self *userModelPage) request(ctx context.Context, t testing.TB, operation string, args map[string]any) *userModelPageReply {
 	t.Helper()
 	self.requests += 1

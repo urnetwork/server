@@ -193,6 +193,7 @@ func (self *userTool3Models) shownCharges() int64 {
 	return total
 }
 
+// See the file's comment.
 func TestE2eUserTool3ModelOfEachKind(t *testing.T) {
 	model, err := computetest.NewScriptedModel(nil)
 	if err != nil {

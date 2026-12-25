@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// ATTACH-7 (INTEGRATION.md): tasks for a session that is busy, each with its choice of when to run, and every step of
+// a run as one operation of its thread.
+
 package sidecare2e
 
 import (

@@ -344,11 +344,14 @@ func (self *userFile1Stream) open(store sidecar.SidecarStore, key string, path s
 
 // Files an event, "" for a gap the system reports, and tells the daemon where one listens.
 func (self *userFile1Stream) report(path string) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.events = append(self.events, path)
-	if self.listen != nil {
-		self.listen(path)
+	listen := func() func(string) {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.events = append(self.events, path)
+		return self.listen
+	}()
+	if listen != nil {
+		listen(path)
 	}
 }
 
@@ -473,6 +476,7 @@ func openUserFile(t testing.TB, reach *userFileReach, path string) *sidecar.File
 	return open6Decode[sidecar.FileEditorResult](t, "the app's editor", raw)
 }
 
+// Leaves an editor as its person does by closing it.
 func leaveUserFile(t testing.TB, reach *userFileReach, editor *sidecar.FileEditorResult) {
 	t.Helper()
 	if err := reach.desk.app.Files().Leave(editor.SessionId); err != nil {

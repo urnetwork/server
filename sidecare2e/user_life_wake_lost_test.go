@@ -34,6 +34,7 @@ type life7Network struct {
 	phone   *life7Phone
 }
 
+// A verified network on Pro with one shared repo and one phone of platform.
 func openLife7Network(ctx context.Context, t testing.TB, world *World, name string, phoneName string, platform string) *life7Network {
 	t.Helper()
 	network, err := world.AddNetwork(ctx, name, 1, nil)

@@ -44,6 +44,7 @@ type harnessRunAnswer struct {
 	} `json:"data"`
 }
 
+// Calls a tool over MCP and reads its answer. A tool's refusal fails the case.
 func harnessRunCall(ctx context.Context, t testing.TB, session *mcpclient.ClientSession, tool string, args map[string]any) *harnessRunAnswer {
 	t.Helper()
 	reply, err := session.CallTool(ctx, &mcpclient.CallToolParams{Name: tool, Arguments: args})
@@ -146,6 +147,7 @@ type harnessRunDesk struct {
 	askingRunId sidecar.Id
 }
 
+// Opens a desk whose model has room for the whole tool set, and an outside harness's session on it.
 func withHarnessRunDesk(t *testing.T, name string, turns []*computetest.ScriptedTurn, run func(context.Context, testing.TB, *harnessRunDesk, *computetest.ScriptedModel)) {
 	t.Helper()
 	// room for the whole tool set, harness_run among it, which a model of a small window does without (§7.4)

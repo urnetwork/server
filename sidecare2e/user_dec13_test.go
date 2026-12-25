@@ -29,6 +29,7 @@ const (
 	userDec13AlarmCount = "urnetwork_compute_alarms_total"
 )
 
+// DEC-13 from the balance check's first page to the two operators who clear the stop.
 func TestE2eUserDec13(t *testing.T) {
 	requireLoopbackOnly(t, "DEC-13's payment stop")
 	run := newUserVariantRun(t, "DEC-13", "default")
@@ -283,6 +284,7 @@ func (self *userDec13Stop) watch(ctx context.Context, pages int) {
 	}
 }
 
+// The stop as the operators' command reads it.
 func (self *userDec13Stop) status(ctx context.Context) *computemodel.ComputeChainStopState {
 	self.t.Helper()
 	state, err := self.stop.Status(ctx)
