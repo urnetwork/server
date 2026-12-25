@@ -122,6 +122,47 @@ func TestTeamCreditsAProOfTheAppStoreOnce(t *testing.T) {
 	})
 }
 
+// A Team's paid invoice whose event was lost is credited by the reconciler, the Pro before it too, and
+// all of it on the session that holds the run's lock: disableAllReconcileStores' guard refuses a second.
+func TestReconcileCreditsAProOnItsOwnSession(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		defer model.Testing_SetProPriceTiers(model.Testing_ProPriceTier("standard", 5, 40))()
+		now := server.NowUtc().Truncate(time.Second)
+		defer testSetTeamSeatsNow(now)()
+		networkId, _ := newTeamStripeTestNetwork(t, ctx)
+		testAddStorePro(t, ctx, networkId, &testStorePro{
+			market: model.SubscriptionMarketApple, transactionId: "apple_synthetic_lost", netRevenue: model.UsdToNanoCents(24),
+			start: now.Add(-182 * 24 * time.Hour), paidEnd: now.Add(182 * 24 * time.Hour),
+			milliunits: testMilliunits(30000), currency: "USD",
+		})
+
+		const subscriptionId, invoiceId = "sub_synthetic_lost", "in_synthetic_lost"
+		periodStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+		env.setSubscription(subscriptionId, networkId, true, "active")
+		env.setSubscriptionSeats(subscriptionId, false, true, 0, periodStart, testTeamMonthAfter(periodStart))
+		setTestSeatsInvoice(env, invoiceId, subscriptionId, "paid", "subscription_create", false, true, 0, periodStart, testTeamMonthAfter(periodStart))
+		env.stateLock.Lock()
+		env.listedPaidInvoiceIds = []string{invoiceId}
+		env.stateLock.Unlock()
+
+		defer disableAllReconcileStores(t)()
+		stripeReconcileHasCredentials = func() bool { return true }
+		for range 2 {
+			result, err := RunPaymentReconciliationWithOptions(reconcileTestSession(t, ctx), &PaymentReconcileRunOptions{})
+			if err != nil || result == nil {
+				t.Fatalf("reconcile: %+v %v", result, err)
+			}
+		}
+		connect.AssertEqual(t, env.customerCredits("cus_synthetic_"+subscriptionId), []int64{1500})
+		connect.AssertEqual(t, len(model.GetTeamProPurchases(ctx, networkId, now)), 0)
+		connect.AssertEqual(t, model.NetworkTierOf(ctx, networkId), model.NetworkTierTeam)
+		connect.AssertEqual(t, model.GetTeamSeats(ctx, networkId, now).Paid, int64(3))
+	})
+}
+
 // Play's Pro is canceled before it is credited, so nobody pays for both, and its row's paid period
 // starts where the one before ended.
 func TestTeamCreditsAProOfGooglePlay(t *testing.T) {

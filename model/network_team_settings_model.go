@@ -19,7 +19,7 @@ package model
 //	seats    paid: the seats bought up front, whoever bills them, 0 while no
 //	         plan is live; used: the members who hold one, Auditor and Billing
 //	         admin aside; waiting: those who joined while every paid seat was
-//	         taken (team_seat_model.go; owner decisions 929, 930, 934). A team
+//	         taken (team_seat_model.go; owner decision 929). A team
 //	         whose plan was sold before seats were bought up front reads the
 //	         seats of that plan's base price, and CountTeamSeatsInTx's members
 //	         active within 30 days, whom its meter counts
