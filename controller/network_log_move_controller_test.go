@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -304,7 +305,7 @@ func TestNetworkLogMoveCutAtEveryObject(t *testing.T) {
 			t.Fatalf("a log of 3 entries and a Genesis took %d creates", count)
 		}
 		for at := range count {
-			move := newLogMoveTest(t, ctx, "log-move-cut")
+			move := newLogMoveTest(t, ctx, fmt.Sprintf("log-move-cut-%d", at))
 			move.designate()
 			move.must(move.run(NetworkLogMoveStepReserve))
 			move.cluster.left.Store(at)
@@ -620,7 +621,7 @@ func TestNetworkStorageMoveOfARemovedDevice(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		for _, adopt := range []bool{false, true} {
-			move := newLogMoveTest(t, ctx, "log-move-lost")
+			move := newLogMoveTest(t, ctx, fmt.Sprintf("log-move-lost-%t", adopt))
 			move.designate()
 			move.must(move.run(NetworkLogMoveStepReserve))
 			if adopt {
