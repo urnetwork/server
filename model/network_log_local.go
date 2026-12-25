@@ -132,12 +132,16 @@ func Testing_SetNetworkLogHasGenesis(hasGenesis func(ctx context.Context, networ
 }
 
 // Whether one of the network's live sidecars enrolled while it kept its own storage, as Community or on Pro without a
-// compute plan (D-EVS-80): its identity was created at a time no hosted plan covered. api keeps no enrollment plan, so
-// the plans' windows decide it: a Team balance's; a compute plan's periods, one subscription_renewal row each
-// (SubscriptionMarketComputeTier); and its period now, which its compute_tier row holds and a payment's retry runs on
-// past the row's end. Where a `storage` row gives the network a hosted quota (networkKeepsOwnStorageOf), and in a
-// binary that does not link the compute ledger, Pro is hosted too and every Pro balance's window covers. False in a
-// binary that does not link MG1, which holds no identities.
+// compute plan (D-EVS-80), or took the place of one that did: that one's identity was created at a time no hosted plan
+// covered. api keeps no enrollment plan, so the plans' windows decide it: a Team balance's; a compute plan's periods, one
+// subscription_renewal row each (SubscriptionMarketComputeTier); and its period now, which its compute_tier row holds and
+// a payment's retry runs on past the row's end. Where a `storage` row gives the network a hosted quota
+// (networkKeepsOwnStorageOf), and in a binary that does not link the compute ledger, Pro is hosted too and every Pro
+// balance's window covers. False in a binary that does not link MG1, which holds no identities.
+//
+// A sidecar that enrolled later stands for one that is gone, where the network was never without a live one since: it
+// was let in by the devices that held the log, so a person who replaces a phone still has the log at home. One whose
+// last device went begins anew.
 func NetworkHasCommunityEnrolledSidecar(ctx context.Context, networkId server.Id) (enrolled bool, returnErr error) {
 	if !server.SidecarMg1Linked() {
 		return false, nil
@@ -158,8 +162,8 @@ func NetworkHasCommunityEnrolledSidecar(ctx context.Context, networkId server.Id
 	return
 }
 
-// NetworkHasCommunityEnrolledSidecar's read as an SQL expression, whose $1 is the network: every Pro balance's window covers an enrollment
-// where proHosted, else a Team's and a compute plan's alone.
+// NetworkHasCommunityEnrolledSidecar's read as an SQL expression, whose $1 is the network: every Pro balance's window
+// covers an enrollment where proHosted, else a Team's and a compute plan's alone.
 func networkCommunityEnrolledSidecarSql(proHosted bool) string {
 	covers := []string{}
 	balance := `
@@ -196,15 +200,39 @@ func networkCommunityEnrolledSidecarSql(proHosted bool) string {
 	for _, cover := range covers {
 		where += " AND\n\t\tNOT EXISTS (" + cover + "\n\t\t)"
 	}
-	return `
+	return `(
 		EXISTS (
 			SELECT 1
 			FROM sidecar_identity
 			WHERE
 				sidecar_identity.network_id = $1 AND
 				sidecar_identity.revoke_time IS NULL` + where + `
+		) OR
+		EXISTS (
+			SELECT 1 FROM sidecar_identity WHERE sidecar_identity.network_id = $1 AND sidecar_identity.revoke_time IS NULL
+		) AND
+		EXISTS (
+			SELECT 1
+			FROM sidecar_identity
+			WHERE
+				sidecar_identity.network_id = $1 AND
+				NOT EXISTS (
+					SELECT 1
+					FROM sidecar_identity gone
+					WHERE
+						gone.network_id = $1 AND
+						sidecar_identity.create_time <= gone.revoke_time AND
+						NOT EXISTS (
+							SELECT 1
+							FROM sidecar_identity other
+							WHERE
+								other.network_id = $1 AND
+								other.create_time <= gone.revoke_time AND
+								(other.revoke_time IS NULL OR gone.revoke_time < other.revoke_time)
+						)
+				)` + where + `
 		)
-	`
+	)`
 }
 
 // The refusal a log POST answers on a local network, nil where api holds the log.

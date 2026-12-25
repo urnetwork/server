@@ -68,7 +68,7 @@ func networkLogStays(ctx context.Context, networkId server.Id) (stays bool, retu
 }
 
 // Whether the log of the network $1 is with its own devices, as SQL: a sidecar of it that lives enrolled while its plan
-// kept its own storage (NetworkHasCommunityEnrolledSidecar), and our servers hold no log of it, marked or by its head
+// kept its own storage, or took the place of one that did (NetworkHasCommunityEnrolledSidecar), and our servers hold no log of it, marked or by its head
 // row, nor a copy it left here as it moved home. It is NetworkLogLocal's answer for a network whose plan came with
 // hosted storage later, on Postgres alone. api cannot see whether such a device ever wrote the log: one that could not
 // hold it answers true too. False in a binary that does not link what it reads.

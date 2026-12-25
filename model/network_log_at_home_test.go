@@ -18,8 +18,9 @@ import (
 )
 
 // A compute plan's network keeps its own storage while its devices hold its log: at the source, from the caches, at
-// both kinds of gate host, at the compute caller, whose payer is the owner, and in what its devices are told. With the
-// rule off, once api holds the log, and once the device that held it is gone, it is a hosted network's.
+// both kinds of gate host, at the compute caller, whose payer is the owner, and in what its devices are told, also once
+// the first device is replaced. With the rule off, once api holds the log, and once every device that held it is gone, it
+// is a hosted network's.
 func TestNetworkThatBuysAComputePlanGoesOnKeepingItsLog(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -106,12 +107,20 @@ func TestNetworkThatBuysAComputePlanGoesOnKeepingItsLog(t *testing.T) {
 						require(name+", its log with us", networkId, ownerId, false)
 						return
 					}
-					server.Tx(ctx, func(tx server.PgTx) {
-						server.RaisePgResult(tx.Exec(ctx, `
-							UPDATE sidecar_identity SET revoke_time = $2 WHERE network_id = $1 AND create_time < $2
-						`, networkId, now.Add(-time.Minute)))
-					})
-					require(name+", its first device gone", networkId, ownerId, false)
+					// a phone replaced: the new device took the first one's place before it went
+					revoke := func(before time.Time, revokeTime time.Time) {
+						server.Tx(ctx, func(tx server.PgTx) {
+							server.RaisePgResult(tx.Exec(ctx, `
+								UPDATE sidecar_identity SET revoke_time = $3 WHERE network_id = $1 AND create_time < $2 AND revoke_time IS NULL
+							`, networkId, before, revokeTime))
+						})
+					}
+					revoke(now.Add(-time.Minute), now.Add(time.Second))
+					require(name+", its first device replaced", networkId, ownerId, true)
+					// every device gone, and one that begins anew on the plan
+					revoke(now.Add(time.Minute), now.Add(2*time.Second))
+					testNetworkLogLocalSidecar(t, ctx, networkId, now.Add(3*time.Second))
+					require(name+", begun anew", networkId, ownerId, false)
 				}()
 			}
 		}
