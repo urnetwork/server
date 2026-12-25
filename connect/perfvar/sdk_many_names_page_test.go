@@ -3,6 +3,7 @@ package perfvar
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -40,11 +41,18 @@ type manyNamesPageResult struct {
 	questionTimes [3][]time.Duration
 	// questions that had no answer within a second and were asked again
 	askedAgainCount int
-	// names and files that never came
+	// questions that never had an answer
 	unansweredCount int
-	unfetchedCount  int
-	// from the tap until every name and file was there
+	// Names whose address never came, neither the A nor the AAAA answer, and
+	// names that lacked only their HTTPS answer, which a browser does without.
+	noAddressNameCount int
+	noHttpsNameCount   int
+	// files that never came, with those of the names without an address
+	unfetchedCount int
+	// From the tap until every file was there, zero for a page that lacks one,
+	// and until every question and file had come or was given up.
 	loaded time.Duration
+	ended  time.Duration
 	// how long each download beside the page took that came whole, sorted
 	downloadTimes []time.Duration
 }
@@ -78,32 +86,34 @@ const (
 	manyNamesPageNameTime = 4 * time.Second
 	manyNamesPageLoadTime = 8 * time.Second
 	manyNamesPageHost     = "page.example"
-	manyNamesPageAddress  = "203.0.113.10:443"
+	// the HTTPS record, which dnsmessage has no name for
+	manyNamesPageHttpsType = dnsmessage.Type(65)
+	manyNamesPageAddress   = "203.0.113.10:443"
 )
 
 // Asks one question as a stub resolver does: again after 1, 2, 4 and 8 seconds.
-// Returns how long the answer took and how often the question was asked, zero
-// for one that was never answered.
-func askManyNamesPageQuestion(ctx context.Context, tun *clientconnect.Tun, name string, qType dnsmessage.Type, id uint16) (time.Duration, int, error) {
+// Returns how long the answer took, how often the question was asked, zero for
+// one that was never answered, and whether the answer has an address.
+func askManyNamesPageQuestion(ctx context.Context, tun *clientconnect.Tun, name string, qType dnsmessage.Type, id uint16) (time.Duration, int, bool, error) {
 	startTime := time.Now()
 	parsedName, err := dnsmessage.NewName(name)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, false, err
 	}
 	builder := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: id, RecursionDesired: true})
 	if err := builder.StartQuestions(); err != nil {
-		return 0, 0, err
+		return 0, 0, false, err
 	}
 	if err := builder.Question(dnsmessage.Question{Name: parsedName, Type: qType, Class: dnsmessage.ClassINET}); err != nil {
-		return 0, 0, err
+		return 0, 0, false, err
 	}
 	query, err := builder.Finish()
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, false, err
 	}
 	connection, err := tun.DialContext(ctx, "udp", net.JoinHostPort(clientconnect.DefaultDnsUpgradeMaskAddress, "53"))
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, false, err
 	}
 	defer connection.Close()
 	stop := context.AfterFunc(ctx, func() { connection.Close() })
@@ -113,19 +123,29 @@ func askManyNamesPageQuestion(ctx context.Context, tun *clientconnect.Tun, name 
 	for wait := time.Second; wait <= 8*time.Second; wait *= 2 {
 		askCount += 1
 		if _, err := connection.Write(query); err != nil {
-			return 0, 0, err
+			return 0, 0, false, err
 		}
 		if err := connection.SetReadDeadline(time.Now().Add(wait)); err != nil {
-			return 0, 0, err
+			return 0, 0, false, err
 		}
 		if n, err := connection.Read(response); err == nil && 12 <= n {
-			return time.Since(startTime), askCount, nil
+			return time.Since(startTime), askCount, hasManyNamesPageAddress(response[:n]), nil
 		}
 		if ctx.Err() != nil {
 			break
 		}
 	}
-	return time.Since(startTime), 0, nil
+	return time.Since(startTime), 0, false, nil
+}
+
+func hasManyNamesPageAddress(response []byte) bool {
+	var message dnsmessage.Message
+	if err := message.Unpack(response); err != nil {
+		return false
+	}
+	return slices.ContainsFunc(message.Answers, func(resource dnsmessage.Resource) bool {
+		return resource.Header.Type == dnsmessage.TypeA || resource.Header.Type == dnsmessage.TypeAAAA
+	})
 }
 
 // Fetches one file over a connection of its own, and times its parts.
@@ -222,12 +242,15 @@ func openManyNamesPage(ctx context.Context, tun *clientconnect.Tun, clientTls *t
 	defer cancel()
 	result := &manyNamesPageResult{}
 	tapTime := time.Now()
-	lookup, askCount, err := askManyNamesPageQuestion(pageCtx, tun, fmt.Sprintf("document-%02d.page.example.", pageIndex), dnsmessage.TypeA, uint16(1+pageIndex))
+	lookup, askCount, hasAddress, err := askManyNamesPageQuestion(pageCtx, tun, fmt.Sprintf("document-%02d.page.example.", pageIndex), dnsmessage.TypeA, uint16(1+pageIndex))
 	if err != nil {
 		return nil, err
 	}
 	if askCount == 0 {
 		return nil, fmt.Errorf("the document's name was not answered in %v", lookup)
+	}
+	if !hasAddress {
+		return nil, errors.New("the answer for the document's name has no address")
 	}
 	if 1 < askCount {
 		result.askedAgainCount += 1
@@ -247,38 +270,67 @@ func openManyNamesPage(ctx context.Context, tun *clientconnect.Tun, clientTls *t
 		names.Add(1)
 		go func() {
 			defer names.Done()
-			defer func() { <-open }()
+			// the next name's turn, once this one's file is there or given up
+			release := sync.OnceFunc(func() { <-open })
+			defer release()
 			name := fmt.Sprintf("part-%02d-%03d.page.example.", pageIndex, nameIndex)
-			nameStartTime := time.Now()
+			hasAddress, fetched, httpsAnswered := false, false, false
+			var nameTime time.Duration
+			var fetchOnce sync.Once
 			var questions sync.WaitGroup
-			for typeIndex, qType := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA, dnsmessage.Type(65)} {
+			for typeIndex, qType := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA, manyNamesPageHttpsType} {
 				questions.Add(1)
 				go func() {
 					defer questions.Done()
-					questionTime, askCount, err := askManyNamesPageQuestion(pageCtx, tun, name, qType, uint16(1000+3*nameIndex+typeIndex))
-					stateLock.Lock()
-					defer stateLock.Unlock()
-					if err != nil || askCount == 0 {
-						result.unansweredCount += 1
-					} else {
+					questionTime, askCount, answerHasAddress, err := askManyNamesPageQuestion(pageCtx, tun, name, qType, uint16(1000+3*nameIndex+typeIndex))
+					func() {
+						stateLock.Lock()
+						defer stateLock.Unlock()
+						nameTime = max(nameTime, questionTime)
+						if err != nil || askCount == 0 {
+							result.unansweredCount += 1
+							return
+						}
 						result.askedAgainCount += askCount - 1
 						result.questionTimes[typeIndex] = append(result.questionTimes[typeIndex], questionTime)
+						hasAddress = hasAddress || answerHasAddress
+						httpsAnswered = httpsAnswered || qType == manyNamesPageHttpsType
+					}()
+					if !answerHasAddress {
+						return
 					}
+					// the file needs the address, and waits for no other answer
+					fetchOnce.Do(func() {
+						defer release()
+						if _, _, _, err := fetchManyNamesPageFile(pageCtx, tun, clientTls); err != nil {
+							return
+						}
+						stateLock.Lock()
+						defer stateLock.Unlock()
+						fetched = true
+						result.loaded = time.Since(tapTime)
+					})
 				}()
 			}
 			questions.Wait()
-			nameTime := time.Since(nameStartTime)
-			_, _, _, err := fetchManyNamesPageFile(pageCtx, tun, clientTls)
 			stateLock.Lock()
 			defer stateLock.Unlock()
 			result.nameTimes = append(result.nameTimes, nameTime)
-			if err != nil {
+			if !hasAddress {
+				result.noAddressNameCount += 1
+			} else if !httpsAnswered {
+				result.noHttpsNameCount += 1
+			}
+			if !fetched {
 				result.unfetchedCount += 1
 			}
 		}()
 	}
 	names.Wait()
-	result.loaded = time.Since(tapTime)
+	result.ended = time.Since(tapTime)
+	if 0 < result.unfetchedCount {
+		result.loaded = 0
+	}
 	slices.Sort(result.nameTimes)
 	for typeIndex := range result.questionTimes {
 		slices.Sort(result.questionTimes[typeIndex])
@@ -293,10 +345,14 @@ func (self *manyNamesPageResult) log(t testing.TB, pageIndex int, page manyNames
 			t.Logf("page %2d %-11s type %d: min %d median %d max %d ms", pageIndex, page.label, typeIndex, times[0].Milliseconds(), times[len(times)/2].Milliseconds(), times[len(times)-1].Milliseconds())
 		}
 	}
-	t.Logf("page %2d %-11s first byte %5d ms (lookup %d connect %d tls %d request %d), names %3d median %5d p90 %5d max %5d ms, asked again %d, unanswered %d, unfetched %d, loaded %5d ms, root %d of %d KiB",
+	ended := fmt.Sprintf("loaded %5d ms", self.loaded.Milliseconds())
+	if self.loaded == 0 {
+		ended = fmt.Sprintf("not loaded, the rest given up after %d ms", self.ended.Milliseconds())
+	}
+	t.Logf("page %2d %-11s first byte %5d ms (lookup %d connect %d tls %d request %d), names %3d median %5d p90 %5d max %5d ms, asked again %d, names without an address %d, without the HTTPS answer only %d, questions without an answer %d, unfetched %d, %s, root %d of %d KiB",
 		pageIndex, page.label, self.firstByte.Milliseconds(), self.lookup.Milliseconds(), self.connect.Milliseconds(), self.secure.Milliseconds(), self.request.Milliseconds(),
 		len(self.nameTimes), self.nameTimes[len(self.nameTimes)/2].Milliseconds(), self.nameTimes[len(self.nameTimes)*9/10].Milliseconds(), self.nameTimes[len(self.nameTimes)-1].Milliseconds(),
-		self.askedAgainCount, self.unansweredCount, self.unfetchedCount, self.loaded.Milliseconds(),
+		self.askedAgainCount, self.noAddressNameCount, self.noHttpsNameCount, self.unansweredCount, self.unfetchedCount, ended,
 		rootUsedByteCount/1024, rootBudgetByteCount/1024)
 }
 
@@ -448,7 +504,7 @@ func runManyNamesPages(t *testing.T, processConfig *sdkDeviceProcessConfig, page
 			result.log(t, pageIndex, page, rootUsedByteCount, rootBudgetByteCount)
 			slowestNameTime := result.nameTimes[len(result.nameTimes)-1]
 			if 0 < result.unansweredCount || 0 < result.unfetchedCount {
-				t.Errorf("page %d (%s): %d questions had no answer and %d files did not come", pageIndex, page.label, result.unansweredCount, result.unfetchedCount)
+				t.Errorf("page %d (%s): %d questions had no answer, %d of %d names had no address and %d files did not come", pageIndex, page.label, result.unansweredCount, result.noAddressNameCount, page.nameCount, result.unfetchedCount)
 			}
 			if 0 < page.downloadCount {
 				t.Logf("page %2d %-11s downloads: %d of %d came, in %v", pageIndex, page.label, len(result.downloadTimes), page.downloadCount, result.downloadTimes)
