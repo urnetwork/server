@@ -35,6 +35,8 @@ func computeNetworkPlanPrices() *handler.ComputeNetworkPlanSettings {
 	settings := &handler.ComputeNetworkPlanSettings{
 		ProMonthNanoUsd: computePlanNanoUsd(config.PriceMonthlyUsd()),
 		ProYearNanoUsd:  computePlanNanoUsd(config.PriceYearlyUsd()),
+
+		ProStorageByteCount: config.ProStorageByteCount(),
 	}
 	team := &config.Team
 	if 0 < team.PriceBaseUsd && 0 < team.PriceSeatUsd {
@@ -50,6 +52,7 @@ func computeNetworkPlanPrices() *handler.ComputeNetworkPlanSettings {
 	}
 	if 0 < settings.TeamMonthNanoUsd || 0 < settings.TeamYearNanoUsd {
 		settings.TeamIncludedSeats = max(0, team.IncludedSeats)
+		settings.TeamSeatStorageByteCount = config.TeamSeatStorageByteCount()
 	}
 	return settings
 }

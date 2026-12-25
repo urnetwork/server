@@ -487,6 +487,8 @@ func TestGetNetworkTeamBilling(t *testing.T) {
 		connect.AssertEqual(t, result.Offer.Web[1].TransferOverageUsdPerTib == nil, true)
 		connect.AssertEqual(t, []float64{result.Offer.Web[1].FirstSeatsUsd, result.Offer.Web[1].SeatUsd}, []float64{80, 80})
 		connect.AssertEqual(t, len(result.Offer.StoreProducts), 2)
+		// 10 GB with us for each of the four seats, used or not
+		connect.AssertEqual(t, []int64{result.SeatStorageByteCount, result.Seats.StorageByteCount}, []int64{10_000_000_000, 40_000_000_000})
 
 		// a personal network
 		personalId, personalUserId := server.NewId(), server.NewId()
@@ -495,6 +497,7 @@ func TestGetNetworkTeamBilling(t *testing.T) {
 		connect.AssertEqual(t, personal.Team, false)
 		connect.AssertEqual(t, personal.Seats == nil, true)
 		connect.AssertEqual(t, personal.Offer.FirstSeats, int64(3))
+		connect.AssertEqual(t, personal.SeatStorageByteCount, int64(10_000_000_000))
 
 		// no price ids: the web sells nothing, and with no price at all nothing does
 		previous := stripeTeamPrices

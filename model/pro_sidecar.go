@@ -341,6 +341,20 @@ func (self *ProTeamConfig) SeatQuota(key string) bool {
 	return slices.Contains(self.SeatQuotas, key)
 }
 
+// The bytes stored with us that no credit pays for (owner decision 1341): Pro's, which a compute plan
+// has too, since each includes Pro.
+func (self *ProConfig) ProStorageByteCount() int64 {
+	return max(0, self.Pro.Sidecar.Limit(quotaStorageLimitKey))
+}
+
+// What each paid seat of a Team adds to them, 0 while seats add none.
+func (self *ProConfig) TeamSeatStorageByteCount() int64 {
+	if !self.Team.SeatQuota(quotaStorageLimitKey) {
+		return 0
+	}
+	return self.ProStorageByteCount()
+}
+
 // Pro's value times the paid seats. `none` stays none, and a product past the largest limit reads
 // as that limit, never as a negative one.
 func pooledSeatLimit(proLimit int64, seatCount int64) int64 {
