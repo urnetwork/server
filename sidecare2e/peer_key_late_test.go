@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// A device calls a peer whose key the server doesn't hold yet, and still verifies the peer within that call.
+
 package sidecare2e
 
 import (

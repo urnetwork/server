@@ -205,8 +205,8 @@ func TestE2eUserHelp1(t *testing.T) {
 
 		released := map[string]*sidecartest.FakeSupportMessage{}
 		for _, message := range []struct{ ref, agent, where, text string }{
-			{notes.ClientRef, "reader", "this device", notesText}, {failed.ClientRef, safeEnclaveAgent, "an enclave of the member's", enclaveText},
-			{foreign.ClientRef, help1HarnessAgent, "mcp", userHelpMcpText},
+			{ref: notes.ClientRef, agent: "reader", where: "this device", text: notesText}, {ref: failed.ClientRef, agent: safeEnclaveAgent, where: "an enclave of the member's", text: enclaveText},
+			{ref: foreign.ClientRef, agent: help1HarnessAgent, where: "mcp", text: userHelpMcpText},
 		} {
 			sent := desk.arrived(ctx, t, message.ref)
 			if sent.Tier != sidecar.SupportTierReleased || sent.Approved != sidecar.SupportApprovedPerson || sent.Body.Text != message.text ||

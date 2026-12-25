@@ -901,7 +901,7 @@ func (self *help1Desk) checkTerminal(ctx context.Context, t testing.TB, entry st
 		t.Fatalf("ur support settings prints %q", shown)
 	}
 	question = "change whether your agents may write to URnetwork's support, and attach logs?"
-	for _, change := range []struct{ value, shown string }{{"off", off}, {"on", on}} {
+	for _, change := range []struct{ value, shown string }{{value: "off", shown: off}, {value: "on", shown: on}} {
 		if shown := help1Ur(ctx, t, cli, []userFlAnswer{{question: question, reply: "y"}}, "support", "set", "--agents="+change.value); !strings.Contains(shown, change.shown) {
 			t.Fatalf("ur support set --agents=%s prints %q", change.value, shown)
 		}

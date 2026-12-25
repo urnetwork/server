@@ -127,7 +127,7 @@ func userHome10Raw(ctx context.Context, transport http.RoundTripper, url string,
 		return 0, err
 	}
 	defer response.Body.Close()
-	_, err = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
+	_, err = io.Copy(io.Discard, io.LimitReader(response.Body, 1024*1024))
 	return response.StatusCode, err
 }
 

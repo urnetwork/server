@@ -53,7 +53,7 @@ func TestE2eUserDue24(t *testing.T) {
 	settings.Closing = closing
 	settings.Agents = true
 	// Only an agent that holds the tool to launch helpers has its plan's steps started.
-	settings.ContextWindow = 1 << 20
+	settings.ContextWindow = 1024 * 1024
 	build1, build2 := defaultDueHostSettings("build1"), defaultDueHostSettings("build2")
 	for _, host := range []*dueHostSettings{build1, build2} {
 		host.Physical, host.Logical = 16, 16

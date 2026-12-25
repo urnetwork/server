@@ -126,7 +126,7 @@ func userEnc6Refusal(err error) error {
 func (self *userEnc6App) Plan(ctx context.Context, args *sidecar.CloudPlanArgs) (*fault.Fs145AppPlan, error) {
 	plan, err := userEnc6Answer(ctx, self, "a plan", func(callback connect.ApiCallback[*sdk.SidecarCloudPlan]) {
 		self.app.CloudSetup().Plan(&sdk.SidecarCloudSpec{
-			Cloud: args.Cloud, Kind: args.Kind, Region: args.Region, Size: args.Shape, DiskByteCount: args.DataDiskGiB << 30,
+			Cloud: args.Cloud, Kind: args.Kind, Region: args.Region, Size: args.Shape, DiskByteCount: args.DataDiskGiB * 1024 * 1024 * 1024,
 		}, callback)
 	})
 	if err != nil {

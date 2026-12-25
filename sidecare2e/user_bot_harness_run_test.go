@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// BOT-6 (INTEGRATION.md): a task from the person's phone runs in the Claude Code session open on her laptop, as that
+// session's own turn. user_bot_harness_every_test.go has the other harnesses.
+
 package sidecare2e
 
 import (
@@ -207,7 +210,7 @@ func (self *userBot6Desk) checkOrigins(t testing.TB, ctx context.Context) {
 			t.Errorf("the record gives run %s the origin %v, which is not %s's", run, origin, device.Name)
 		}
 	}
-	for _, check := range []struct{ got, want []string }{{person, self.person}, {agent, self.agent}} {
+	for _, check := range []struct{ got, want []string }{{got: person, want: self.person}, {got: agent, want: self.agent}} {
 		slices.Sort(check.got)
 		if want := slices.Sorted(slices.Values(check.want)); !slices.Equal(check.got, want) {
 			t.Errorf("the record holds the runs %v, want %v", check.got, want)

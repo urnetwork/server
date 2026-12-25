@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// ATTACH-9 (INTEGRATION.md): the plugin for Claude Code, asked for by itself, and what the person's and the team's
+// records say of the tasks a session took.
+
 package sidecare2e
 
 import (

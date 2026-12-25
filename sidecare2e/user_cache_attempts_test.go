@@ -525,7 +525,7 @@ func cache13WorldSettings(t testing.TB, base *directFixtureClock, clock *cacheSt
 		device.Harness.SessionClaimDuration, device.Harness.SessionClaimMaxDuration = cache13Claim, cache13Claim
 		device.Harness.SessionClaimRenewAfter = cache13Claim / 2
 		// the 60,000-token head is her standing instructions, which the config file holds
-		device.ModelsKey.InstructionsMaxByteCount, device.ModelsKey.ConfigMaxByteCount = 1<<20, 2<<20
+		device.ModelsKey.InstructionsMaxByteCount, device.ModelsKey.ConfigMaxByteCount = 1024*1024, 2*1024*1024
 	}}
 	return settings
 }
