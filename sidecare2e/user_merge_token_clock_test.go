@@ -135,6 +135,7 @@ type merge9ClockVisitor struct {
 	browser                   *http.Client
 }
 
+// A publishing device whose grants and sessions end on a clock of the case's own.
 func newMerge9Clock(t testing.TB, start time.Time, grantLife, sessionLife time.Duration) *merge9Clock {
 	t.Helper()
 	state := filepath.Join(t.TempDir(), "state")

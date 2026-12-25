@@ -651,9 +651,9 @@ func TestE2eUserTmpl4Refusals(t *testing.T) {
 			}
 			agents[name] = world.installAgent(repositories[i], "guardrails", runs...)
 		}
-		// a chaos run loses evs's answer to the first claim of a Monday's four runs, or has evs turn build1 away as the next
-		// Monday's are due: each still runs once
-		for week, fault := range []sidecart3.T3ApiFault{world.lostWrite(world.room.Sidecar()), world.turnedAway(world.room.Sidecar(), 6)} {
+		// a chaos run loses evs's answer to the first claim of a Monday's four runs, or has evs refuse the first claim of
+		// the next Monday's: each still runs once
+		for week, fault := range []sidecart3.T3ApiFault{world.lostWrite(world.room.Sidecar()), world.refusedWrite(world.room.Sidecar())} {
 			claimed := qualification.disturb(t, world.World, fault)
 			world.installMonday(ctx, t, repositories, (week+1)*len(names))
 			claimed()
@@ -715,9 +715,9 @@ func TestE2eUserTmpl5Limit(t *testing.T) {
 				tree["internal/store/notes.go"] = "package store\n" + strings.Repeat("\n// A line nobody asked for.\n", 200)
 			}, repair(20),
 		})
-		// a chaos run has evs turn build1 away as the first Monday's run is due, or loses its answer to the second's claim: each
-		// still runs once
-		faults := []sidecart3.T3ApiFault{world.turnedAway(world.room.Sidecar(), 6), world.lostWrite(world.room.Sidecar())}
+		// a chaos run has evs refuse build1's claim of the first Monday's run, or loses its answer to the second's: each still runs
+		// once
+		faults := []sidecart3.T3ApiFault{world.refusedWrite(world.room.Sidecar()), world.lostWrite(world.room.Sidecar())}
 		for week, reason := range []string{"fix between one and twenty findings", "refused: more than 400 changed lines"} {
 			claimed := qualification.disturb(t, world.World, faults[week])
 			world.installMonday(ctx, t, []string{tmplInstallApi}, week+1)

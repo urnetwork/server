@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// INST-26: ur doctor beside data that only a command of the person's may touch.
+
 package sidecare2e
 
 import (
@@ -19,7 +21,7 @@ import (
 // computer that just joined a store holds its key (RecordEvsStreams.leaseRepo). requireUserDocWrote holds, by each write
 // of each process, that ur doctor itself wrote none of these. The case holds the repo with the person's own file to no
 // change at all.
-var userDocStateChange = regexp.MustCompile(`^changed harness/([a-z]+/)?claude\.json$|^(gone|changed|new) support-log/[0-9-]+\.seg$|` +
+var userDocStateChange = regexp.MustCompile(`^changed harness/([a-z]+/)?claude\.json$|^(gone|changed|new) support-log/[0-9-]+\.seg$|^(gone|changed|new) log/ur\.log(\.[0-9])?$|` +
 	`^(changed|new) net/[0-9a-f-]+/subprotocol/push-versions$|^(gone|changed|new) bridge/[0-9a-f-]+(-network-[0-9a-f]+)?/(posture|state-[0-9]+)$|` +
 	`^(changed|new) net/[0-9a-f-]+/(evs/(pins|subscriptions)|record/read)/[0-9a-f-]+$`)
 
@@ -129,6 +131,11 @@ func TestE2eUserInst26(t *testing.T) {
 		requireUserDocFails(t, laptop, screen)
 		if data := userDocData(screen); !slices.Equal(data, waits) {
 			t.Errorf("after the fix ur doctor names the data %q, want %q", data, waits)
+		}
+
+		// what the laptop's daemon said is there to read, and nothing of his file is in it
+		if said, err := laptop.ReadFile(laptop.State() + "/log/ur.log"); err != nil || !strings.Contains(string(said), "the daemon started") || strings.Contains(string(said), strings.TrimSpace(text)) {
+			t.Errorf("the daemon's own log (%v): %s", err, said)
 		}
 
 		// a repair of a path is his command alone, which this release turns down until it has the prefix write rules

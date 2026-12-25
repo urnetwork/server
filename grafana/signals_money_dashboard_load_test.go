@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/sidecar/computeservice"
 )
 
 // The signals, network stats, onboarding, subscriptions, campaigns and payment
@@ -107,6 +109,13 @@ var computedMetricFamilies = map[string]string{
 	"urnetwork_message_pool_": "message_pool_metrics.go",
 }
 
+// The metrics a block of this server registers through the sidecar module,
+// whose sources the inventory does not read. Each name is the module's own
+// constant, so a rename there fails here too.
+var moduleMetricNames = []string{
+	computeservice.McpEnclavesCreatedMetric,
+}
+
 // Every urnetwork_ metric these dashboards query (and every query variable)
 // is one the server registers, so a renamed or removed metric fails here
 // instead of leaving a panel that silently shows no data. A computed-name
@@ -115,7 +124,7 @@ func TestSignalsMoneyDashboardsQueryRegisteredMetrics(t *testing.T) {
 	registered := registeredApplicationMetrics(t)
 	histogramSeries := regexp.MustCompile(`_(bucket|sum|count)$`)
 	known := func(metric string) bool {
-		if slices.Contains(registered, metric) {
+		if slices.Contains(registered, metric) || slices.Contains(moduleMetricNames, metric) {
 			return true
 		}
 		if base := histogramSeries.ReplaceAllString(metric, ""); base != metric && slices.Contains(registered, base) {

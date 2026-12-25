@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// INST-23: ur doctor where ur was updated and moved while the daemon of the release before still runs. The app that
+// looks for the daemon runs in a process of its own.
+
 package sidecare2e
 
 import (
@@ -45,6 +48,7 @@ type userDocAppReport struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// Takes the process over before the test flags parse, where a case starts this binary as the desktop app.
 func init() {
 	version := os.Getenv(userDocAppEnv)
 	if filepath.Base(os.Args[0]) != userDocApp || version == "" {

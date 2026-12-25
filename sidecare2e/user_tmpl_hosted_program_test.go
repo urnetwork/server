@@ -119,16 +119,16 @@ func TestE2eUserTmpl10(t *testing.T) {
 	}
 	withTmplHostedClose(t, closing, "dana-hosted-guard", repositories, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		for i, row := range guarded {
-			// a chaos run's git host doesn't hand out one repository's files at first, or doesn't say how the CI of another's
-			// first run stands: build1 asks again, and each has one push and one pull request
-			over := func() {}
-			switch i {
-			case len(guarded) / 2:
-				over = qualification.disturbGit(t, world.git, tmplUnreadFiles("acme/"+row.name))
-			case len(guarded) - 1:
-				over = qualification.disturbGit(t, world.git, tmplUnreadCi("acme/"+row.name))
-			}
 			guardTmplRepository(ctx, t, world.tmplChecksWorld, row, func(preview *sidecar.ProgramTemplatePreview) *sidecar.ProgramTemplateResult {
+				// a chaos run's git host doesn't hand out one repository's files to its first run at first, or doesn't say how
+				// the CI of another's stands: build1 asks again, and each has one push and one pull request
+				over := func() {}
+				switch i {
+				case len(guarded) / 2:
+					over = qualification.disturbGit(t, world.git, tmplUnreadFiles(preview.Repository))
+				case len(guarded) - 1:
+					over = qualification.disturbGit(t, world.git, tmplUnreadCi(preview.Repository))
+				}
 				installed := world.installs(ctx, t, preview)
 				over()
 				return installed
@@ -206,10 +206,12 @@ func TestE2eUserTmpl17(t *testing.T) {
 		if after := world.installCounts(ctx, t); after != counts {
 			t.Fatalf("reading an update changed %+v to %+v", counts, after)
 		}
-		qualification.checkpoint(t, world.World)
 
 		// until she approves, Monday's run waits at its start
+		// evs has her Update, and her laptop never heard so: one card waits
+		asked := qualification.disturb(t, world.World, tmplLostPush(world.laptop.core, 1))
 		filed, card := world.ask(ctx, t, request, preview)
+		asked()
 		waits := func(row *sidecar.ProgramListSchedule) bool { return row.Paused && row.WaitsOn == "approval" }
 		dana.awaitSchedule(ctx, t, installed.Program, "the schedule to wait for the update's approval", waits)
 		trigger, err := sidecar.ParseProgramTrigger(tmpl17Trigger, preview.Zone, nil)
@@ -230,8 +232,9 @@ func TestE2eUserTmpl17(t *testing.T) {
 
 		// approved, the update's own pull request asks her on her phone and holds no fix
 		world.reports.forget()
-		qualification.checkpoint(t, world.World)
+		allowed := qualification.disturb(t, world.World, tmplLostPush(world.phone.core, 1))
 		world.allow(ctx, t, card)
+		allowed()
 		shown := world.parked(ctx, t, "Open pull request: Changes checks: Guardrails 1.1 in "+tmplInstallApi)
 		// it names each file it changes, as every parked change does (§41.29), and the diff she read before her Update showed the rule
 		touches := []string{".golangci.yml", ".ur/guardrails/manifest.json", ".ur/guardrails/pins.json", preview.Baseline}
@@ -295,17 +298,25 @@ func TestE2eUserTmpl18(t *testing.T) {
 		if row := dana.page(t, program.Id, tmpl18Unchanged).Program; row.TemplateOrigin != tmpl18Unchanged {
 			t.Fatalf("Sam's edit changed Dana's program to %q", row.TemplateOrigin)
 		}
-		qualification.checkpoint(t, world.World)
 
 		// her ur is the shipped one, whose templates hold no pins yet, so its console takes no preview of this world's
 		// release. TestE2eUserTmpl18Program holds the gallery's keys, its question and its y
 		tmpl18OtherConsole(ctx, t, dana)
 		pushes := len(world.git.Pushes())
-		_, shown := world.ask(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: web}, world.preview(t, "guardrails", web))
+		preview := world.preview(t, "guardrails", web)
+		// evs refuses the request at first
+		asked := qualification.disturb(t, world.World, tmplRefusedPush(world.laptop.core, 1))
+		_, shown := world.ask(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: web}, preview)
+		asked()
+		// her no is one too where her phone sends it twice
+		denied := qualification.disturb(t, world.World, tmplLostPush(world.phone.core, 1))
 		s12SdkResult(ctx, t, "turn the request down", func(callback sdk.SidecarResultCallback) {
 			world.phone.app.GetApprovals().Decide(shown.ApprovalId, sdk.SidecarDecisionDeny, callback)
 		})
-		qualification.checkpoint(t, world.World)
+		if err := world.answers.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		denied()
 		tmpl18Agent(ctx, t, dana)
 		if len(world.git.Pushes()) != pushes || len(tmplChecksPulls(t, world.tmplChecksWorld, web)) != 0 {
 			t.Fatalf("a request Dana turned down reached %s", web)

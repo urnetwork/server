@@ -1,5 +1,8 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// The search authorization route on the wire, called without the shipped client: whom the broker signs a payment for
+// and whom it refuses.
+
 package sidecare2e
 
 import (

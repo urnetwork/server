@@ -41,11 +41,13 @@ func TestE2eUserTool3SdkCalendarLinks(t *testing.T) {
 		awaitPassiveVaultT3(t, ctx, "both devices' format-2 admission", func(context.Context) (bool, error) {
 			return owner.Sidecar().EvsClient().Format2Admitted() && reader.EvsClient().Format2Admitted(), nil
 		})
-		qualification.checkpoint(t, world)
 		store, err := owner.Sidecar().CalendarLinkStore()
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Under chaos evs keeps the first link and its answer is lost: the laptop asks again, the save stands and one link is
+		// one repo, which the statements at the close count.
+		kept := qualification.losesLink(t, world, owner)
 		caldav, err := store.Save(ctx, &sidecar.CalendarLinkSaveArgs{
 			Confirmed: true, Label: "personal", Form: sidecar.CalendarLinkFormCaldav,
 			Url: "https://cal.invalid/dav/private-collection/", Account: "https://cal.invalid/dav/private-principal/",
@@ -55,6 +57,7 @@ func TestE2eUserTool3SdkCalendarLinks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("save the fixture CalDAV link in EVS: %v", err)
 		}
+		kept()
 		feed, err := store.Save(ctx, &sidecar.CalendarLinkSaveArgs{
 			Confirmed: true, Label: "holidays", Form: sidecar.CalendarLinkFormIcs,
 			Secret:   []byte("webcal://feeds.invalid/private-feed/calendar.ics?key=private-feed-key"),
@@ -63,7 +66,6 @@ func TestE2eUserTool3SdkCalendarLinks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("save the fixture read-only feed in EVS: %v", err)
 		}
-		qualification.checkpoint(t, world)
 		if err := reader.ConfigFollower().Client().CatchUp(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -85,6 +87,8 @@ func TestE2eUserTool3SdkCalendarLinks(t *testing.T) {
 		}
 		want := fmt.Sprintf(`[{"repo_id":"%s","label":"holidays","form":"ics","host":"feeds.invalid","calendar":"Holidays","writable":false,"default":false,"egress":"auto","time_zone":"UTC"},`+
 			`{"repo_id":"%s","label":"personal","form":"caldav","host":"cal.invalid","calendar":"Personal","writable":true,"default":true,"egress":"auto","time_zone":"America/New_York"}]`, feed.RepoId, caldav.RepoId)
+		// or what evs reads the phone of one link is lost, and the list she asks for again has both
+		qualification.losesLinks(t, world, caldav.RepoId, phone.app.Calendar().Links)
 		got, err := phone.app.Calendar().Links()
 		if err != nil || got != want {
 			t.Fatalf("the phone did not show exactly the two signed links' display fields, only %s: %v", got, err)

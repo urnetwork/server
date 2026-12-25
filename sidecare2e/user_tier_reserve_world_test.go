@@ -48,7 +48,7 @@ const tierReserveGb = int64(1_000_000)
 
 // More than the count moves by a case's few push records, which it holds beside the segments: a push adds one of a few
 // KiB and evacuation packs them again.
-const tierReserveRecordByteCount = int64(64 << 10)
+const tierReserveRecordByteCount = int64(64 * 1024)
 
 // How long evs gathers what a network stored and deleted before it reports it: short, so a case reads the count soon.
 const tierReserveUsageWindow = 2 * time.Second
@@ -67,6 +67,7 @@ const (
 	tierReserveRefused = "refused file"
 )
 
+// What a case sets of the storage reserve's world.
 type tierReserveArgs struct {
 	closing       *caseClose
 	qualification *tierQualification
@@ -172,6 +173,7 @@ type tierReserveHour struct {
 	settled   int64
 }
 
+// The network's storage reserve and its credits, read in one transaction.
 func (self *tierReserveWorld) storageHour(ctx context.Context, networkId server.Id) tierReserveHour {
 	self.t.Helper()
 	db, err := self.env.Db()
@@ -479,6 +481,7 @@ func (self *tierReserveJobClock) Now() time.Time {
 	return self.RealClock.Now().Add(time.Duration(self.offset.Load()))
 }
 
+// Evs's jobs over what is stored, as taskworker runs them, on a clock of the case's own.
 func newTierReserveEvsJobs(ctx context.Context, t testing.TB, world *World) (_ *tierReserveEvsJobs, returnErr error) {
 	t.Helper()
 	clock := &tierReserveJobClock{}

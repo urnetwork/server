@@ -48,6 +48,7 @@ const (
 	userOffDataQuestion   = "Also delete ur's data on this computer? [y/N] "
 )
 
+// A variant's world with a release of ur beside it, from which the person's computers install and remove it.
 type userOffWorld struct {
 	*userVariantWorld
 	kit     *releaseKit

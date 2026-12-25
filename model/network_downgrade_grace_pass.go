@@ -132,15 +132,22 @@ type DowngradeGracePassResult struct {
 	ClearedCount int
 	// where the next run starts when this one stopped short; nil at the end
 	LastNetworkId *server.Id
+	// networks whose step failed, which the next run takes again
+	FailedCount int
 }
 
 // The warning's fields, as the template renders them: the kind, the lead, the hosted count and the deletion day,
 // never a repo name.
 type StorageGraceWarning struct {
-	Kind            string    `json:"kind"`
-	LeadDays        int       `json:"lead_days"`
-	HostedByteCount int64     `json:"hosted_byte_count"`
-	DeletionTime    time.Time `json:"deletion_time"`
+	Kind     string `json:"kind"`
+	LeadDays int    `json:"lead_days"`
+	// the days left at the warning's send, set only on one that goes out late with the end unmoved, whose lead no
+	// longer says when the copies go; 0 otherwise
+	DaysLeft        int   `json:"days_left,omitempty"`
+	HostedByteCount int64 `json:"hosted_byte_count"`
+	// when the copies go at the earliest: the grace's end, or for a late warning the end of the shortest lead from
+	// its send where that is later, since the deletion waits for it
+	DeletionTime time.Time `json:"deletion_time"`
 	// the tier the network fell from: pro or team
 	FromTier string `json:"from_tier,omitempty"`
 	// the market said that the payment failed, which the mail to the billing contacts may name; false for every other
@@ -194,13 +201,16 @@ const (
 	downgradeGraceOverdueWarnings = "warnings"
 	downgradeGraceOverdueMode     = "mode"
 	downgradeGraceOverdueQueue    = "queue"
+	downgradeGraceOverdueFailed   = "failed"
 
 	downgradeGraceWarningSent        = "sent"
 	downgradeGraceWarningObserved    = "observed"
 	downgradeGraceWarningNoRecipient = "no_recipient"
 )
 
-// One run of the pass at now, from after in network order. Gauges count the networks this run looked at.
+// One run of the pass at now, from after in network order. Gauges count the networks this run looked at. A network
+// whose step fails is counted and left to the next run, so it never keeps the networks after it from their warnings;
+// a run whose ctx ended, or whose every step failed, as with no database, answers the error for the task's own retry.
 func RunDowngradeGracePass(
 	ctx context.Context,
 	now time.Time,
@@ -224,7 +234,18 @@ func RunDowngradeGracePass(
 	overdue := map[string]int{}
 	for _, networkId := range networkIds {
 		result.LookedCount += 1
-		step := runDowngradeGraceStep(ctx, now, networkId, settings, deps)
+		var step downgradeGraceStepResult
+		if r := server.HandleError(func() {
+			step = runDowngradeGraceStep(ctx, now, networkId, settings, deps)
+		}); r != nil {
+			result.FailedCount += 1
+			step = downgradeGraceStepResult{overdue: downgradeGraceOverdueFailed}
+			glog.Errorf("[quota][grace]%s not taken this run: %v\n", networkId, r)
+			if ctx.Err() != nil {
+				return result, ctx.Err()
+			}
+			returnErr = fmt.Errorf("downgrade grace: %s: %v", networkId, r)
+		}
 		result.StartedCount += step.started
 		result.KindCount += step.kind
 		result.WarnedCount += step.warned
@@ -241,14 +262,17 @@ func RunDowngradeGracePass(
 	for _, state := range []string{downgradeGraceStateUnknown, downgradeGraceStateLapse, downgradeGraceStateChosen, NetworkDowngradeGraceKindChange, downgradeGraceStateQueued} {
 		downgradeGraceNetworksGauge.WithLabelValues(state).Set(float64(states[state]))
 	}
-	for _, reason := range []string{downgradeGraceOverdueWarnings, downgradeGraceOverdueMode, downgradeGraceOverdueQueue} {
+	for _, reason := range []string{downgradeGraceOverdueWarnings, downgradeGraceOverdueMode, downgradeGraceOverdueQueue, downgradeGraceOverdueFailed} {
 		downgradeGraceOverdueGauge.WithLabelValues(reason).Set(float64(overdue[reason]))
+	}
+	if result.FailedCount < result.LookedCount {
+		returnErr = nil
 	}
 	if pageSize <= len(networkIds) {
 		last := networkIds[len(networkIds)-1]
 		result.LastNetworkId = &last
 	}
-	return result, nil
+	return result, returnErr
 }
 
 // The networks the pass looks at, from after: those that keep a hosted log, a network_acl_head row, and hold an ended
@@ -576,6 +600,14 @@ func runDowngradeGraceStep(
 			if tier.tier != NetworkTierPro || networkStorageOnCreditsInTx(ctx, tx, networkId) {
 				return
 			}
+			if row.endTime != nil && row.kind != NetworkDowngradeGraceKindChange {
+				// Pro whose window opened with no write: the fall's grace ends as a payment ends one, its log kept with
+				// the network's own store, before any window of the plan change starts
+				if _, cleared := clearPaidNetworkDowngradeGraceInTx(ctx, tx, networkId); cleared {
+					step.cleared = 1
+				}
+				row = loadDowngradeGraceRowInTx(ctx, tx, networkId)
+			}
 			if row.storedByteCount <= 0 || !networkKeepsHostedLogInTx(ctx, tx, networkId) {
 				if row.kind == NetworkDowngradeGraceKindChange && clearDowngradeGraceInTx(ctx, tx, networkId) {
 					step.cleared = 1
@@ -704,11 +736,13 @@ func runDowngradeGraceStep(
 						glog.Infof("[quota][grace]%s first warning late: end moved to %s\n", networkId, deletionTime.Format(time.RFC3339))
 						endTime = deletionTime
 					}
+					daysLeft, deletedTime := storageGraceWarningTimes(now, endTime, dueLead, leads[len(leads)-1], settings.WarningLateAfter)
 					warning := &StorageGraceWarning{
 						Kind:            row.kind,
 						LeadDays:        dueLead,
+						DaysLeft:        daysLeft,
 						HostedByteCount: row.storedByteCount,
-						DeletionTime:    endTime,
+						DeletionTime:    deletedTime,
 						FromTier:        string(fromTier),
 						PaymentFailed:   row.reason == NetworkDowngradeGraceReasonPaymentFailed,
 					}
@@ -770,6 +804,22 @@ func runDowngradeGraceStep(
 		}
 	})
 	return
+}
+
+// What a warning sent at now with leadDays, for a grace ending at endTime, says of the deletion. On time, or once the
+// end moved for a late first warning, its lead and the end. Later than lateAfter past its due time, the end stands
+// where it was, so the lead is no longer the time left: the days left, rounded up, and the earliest the deletion can
+// run, which waits shortestLeadDays from the last warning.
+func storageGraceWarningTimes(now time.Time, endTime time.Time, leadDays int, shortestLeadDays int, lateAfter time.Duration) (daysLeft int, deletionTime time.Time) {
+	day := 24 * time.Hour
+	if now.Sub(endTime.Add(-time.Duration(leadDays)*day)) <= lateAfter {
+		return 0, endTime
+	}
+	deletionTime = endTime
+	if earliest := now.Add(time.Duration(max(shortestLeadDays, 1)) * day); deletionTime.Before(earliest) {
+		deletionTime = earliest
+	}
+	return int((deletionTime.Sub(now) + day - 1) / day), deletionTime
 }
 
 // Whether the network keeps a hosted log, a network_acl_head row, read in tx: what a grace holds and its end deletes

@@ -16,7 +16,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -255,10 +254,11 @@ func (self *userTeam6Terminals) ask(ctx context.Context, t testing.TB, qualifica
 	self.closing.Effects().Read(userTeam6ReadEffect, func(ctx context.Context) ([]string, error) {
 		return self.grants(ctx, watch, self.benId)
 	})
-	no := userLostPush(1)
-	pushes, hers := no.Match, userAskedBy(self.anaTerminal.Binding.ClientId)
-	no.Match = func(request *http.Request) bool { return pushes(request) && hers(request) }
-	denying := qualification.disturb(t, self.world, no)
+	directoryIds, err := worldTeamReposOf(self.benLaptop.Follower().Client().State(), protocol.RepoKind_REPO_KIND_DIRECTORY)
+	if err != nil || len(directoryIds) != 1 {
+		t.Fatalf("the team's directories are %v: %v", directoryIds, err)
+	}
+	denying := qualification.disturb(t, self.world, userLostPushBy(self.anaTerminal.Binding.ClientId, directoryIds[0]))
 	self.confirm(ctx, t, self.anaTerminal, fmt.Sprintf("Deny request %s?", writeId), "deny", writeId, "--note="+userTeam6TerminalNote)
 	denying()
 

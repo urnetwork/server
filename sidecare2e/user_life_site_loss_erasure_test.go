@@ -41,8 +41,8 @@ const (
 	// A write's objects are looked for in pieces of this many bytes, one after another.
 	life5ErasurePieceByteCount = 32
 	// Of an object past this size, a segment, one piece in every life5ErasureLargeStep bytes is looked for.
-	life5ErasureLargeByteCount = 64 << 10
-	life5ErasureLargeStep      = 1 << 10
+	life5ErasureLargeByteCount = 64 * 1024
+	life5ErasureLargeStep      = 1024
 )
 
 // How far apart the pieces of byteCount bytes are looked for.
@@ -117,6 +117,7 @@ type life5ErasureRepo struct {
 	note *life5Write
 }
 
+// Writes the repo's files, and keeps what each write put in the store.
 func (self *life5ErasureRepo) fill(ctx context.Context, t testing.TB, site *life5Site, device *life5Device) {
 	t.Helper()
 	write := func(path string, seed byte, size int) *life5ErasureWrite {
@@ -228,6 +229,7 @@ func (self *life5ErasureRepo) collect(ctx context.Context, t testing.TB, retenti
 	}
 }
 
+// See the file's comment.
 func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 	run := newUserVariantRun(t, "LIFE-5", userVariantHosted)
 	closing := newCaseClose(t, "LIFE-5", nil)

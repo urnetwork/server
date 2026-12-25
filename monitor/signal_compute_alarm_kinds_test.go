@@ -34,16 +34,10 @@ type computeAlarmWithoutRule struct {
 }
 
 var computeAlarmsWithoutRule = map[string]*computeAlarmWithoutRule{
-	"search_screen_stale":     {reason: "the lists' age gauge pages as compute-search-screen-stale"},
-	"search_signer_day_check": {reason: "the unbalanced day's gauge pages as compute-search-unattributed"},
-	"search_unattributed": {
-		reason:      "the reconciliation's gauges page as compute-search-unattributed, and no process installs the job",
-		uninstalled: "NewComputeSearchReconcileDay",
-	},
-	"search_day_gap": {
-		reason:      "the reconciliation's gauges page as compute-search-unattributed, and no process installs the job",
-		uninstalled: "NewComputeSearchReconcileDay",
-	},
+	"search_screen_stale":      {reason: "the lists' age gauge pages as compute-search-screen-stale"},
+	"search_signer_day_check":  {reason: "the unbalanced day's gauge pages as compute-search-unattributed"},
+	"search_unattributed":      {reason: "the day's gauges page as compute-search-unattributed"},
+	"search_day_gap":           {reason: "the day's gauges page as compute-search-unattributed"},
 	"search_volume_review":     {reason: "no process installs the volume review", uninstalled: "NewComputeSearchVolumeReview"},
 	"abuse_hold_listener":      {reason: "no process registers a listener of abuse holds", uninstalled: "RegisterComputeAbuseHoldListener"},
 	"direct_usd_topup":         {reason: "no process installs Partner P's dollar account", uninstalled: "NewComputeDirectUsdTopUpJob"},

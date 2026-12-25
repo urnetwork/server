@@ -244,7 +244,7 @@ func (self *userPickBench) open(ctx context.Context) *par16Host {
 	}
 	if self.host == nil {
 		worker, spare := computetest.ScriptedManifestModel(userPickBenchModel), computetest.ScriptedManifestModel("spare")
-		worker.ContextWindow, worker.MaxOutput = 1<<20, 1<<16
+		worker.ContextWindow, worker.MaxOutput = 1024*1024, 64*1024
 		worker.HarnessStrength = sidecar.HarnessStrengthStrong
 		self.host = newPar16Host(self.t, ctx, par16Strong, harnessbench.ProfileLocal, worker, spare)
 		self.host.worker = self.infer

@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// PAY-1's statement: two calls of a paid model and a web search, read on two devices.
+
 package sidecare2e
 
 import (
@@ -170,7 +172,7 @@ func (self *userPay1Pricing) Line(context.Context) (*sidecar.WebSearchPolicyLine
 
 func (self *userPay1Pricing) Price(ctx context.Context, _ string, _ string) (*sidecar.WebSearchPrice, error) {
 	catalog := &protocol.InferCatalogAnswer{}
-	if err := self.client.Get(ctx, "/v1/catalog", catalog, 1<<20); err != nil {
+	if err := self.client.Get(ctx, "/v1/catalog", catalog, 1024*1024); err != nil {
 		return nil, err
 	}
 	return &sidecar.WebSearchPrice{CatalogVersion: catalog.Version, NanoUsdPerSearch: userPay7SearchPrice}, nil

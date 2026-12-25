@@ -83,6 +83,7 @@ type userPayOperators struct {
 	keys  map[string]*userPayOperatorKeys
 }
 
+// One operator's two private keys.
 type userPayOperatorKeys struct {
 	ssh   ssh.Signer
 	mldsa *mldsa.PrivateKey

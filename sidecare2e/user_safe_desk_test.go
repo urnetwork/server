@@ -728,6 +728,7 @@ func (self *safeDeskCheck) Load(path string) (int64, error) {
 	return 1, nil
 }
 
+// Scores each window of a text as the phone's classifier would, or fails where the case says so.
 func (self *safeDeskCheck) Classify(_ int64, input string) (string, error) {
 	var windows [][]int64
 	if err := json.Unmarshal([]byte(input), &windows); err != nil {

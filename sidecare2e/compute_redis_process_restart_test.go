@@ -359,7 +359,7 @@ func (self *computeRestartRedis) ready(ctx context.Context) map[string]string {
 	return identity
 }
 
-// Restart ends the process, sees that nothing answers where it was while the coordinator still does, and starts another
+// Ends the process, sees that nothing answers where it was while the coordinator still does, and starts another
 // that holds nothing.
 func (self *computeRestartRedis) Restart(ctx context.Context) {
 	self.t.Helper()

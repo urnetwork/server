@@ -157,6 +157,7 @@ func (self *tmplChecksWorld) installAgent(repository, template string, runs ...[
 	return agent
 }
 
+// Changes the tree as this run's try is scripted, and notes what the agent was told.
 func (self *tmplInstallAgent) fix(ctx context.Context, request sidecar.ProgramTemplateFixRequest, tree map[string]string) (map[string]string, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

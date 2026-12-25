@@ -35,6 +35,7 @@ const userWeb2Host = "app"
 // Dana's route table: who each page is for.
 var userWeb2Routes = []sidecar.TlsSignInRoute{{Prefix: "/", Mode: "optional"}, {Prefix: "/admin", Mode: "required"}, {Prefix: "/health", Mode: "public"}}
 
+// See the file's comment.
 func TestE2eUserWeb2(t *testing.T) {
 	runUserWeb2(t, func(ctx context.Context, t testing.TB, world *userWeb2World) {
 		site := world.open(ctx, t, userWeb2Host, sidecar.TlsPublishAudienceMembers)

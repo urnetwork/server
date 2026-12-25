@@ -211,6 +211,7 @@ func buyUserTierPlanPro(ctx context.Context, t testing.TB, network *userVariantW
 	}
 }
 
+// See the file's comment.
 func runUserTier22Harness(t testing.TB, closing *caseClose, executable, git string, run *userTierStorageQualification) {
 	t.Helper()
 	privacy := newUserVariantPrivacy(t)

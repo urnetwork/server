@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// The world the cases of ur doctor run in, INST-21 to INST-27, and what each hands the shared close of what it did
+// there.
+
 package sidecare2e
 
 import (

@@ -330,7 +330,7 @@ func TestE2eUserScope15Fixture(t *testing.T) {
 			return read, nil
 		})
 		for _, surface := range []*userScope15Surface{app, tab} {
-			closing.Screens().Showed(userScope15Laptop, "the "+surface.name, surface.agent.desk.events.tail(1<<20))
+			closing.Screens().Showed(userScope15Laptop, "the "+surface.name, surface.agent.desk.events.tail(1024*1024))
 			closing.Screens().Says(userScope15Laptop, "the "+surface.name, userScope15GuideCanary, userScope15NoticeCanary)
 		}
 		closing.Screens().Says(userScope15Laptop, "the tab", string(sidecar.InferErrorModelRefused))

@@ -35,7 +35,7 @@ func TestE2eUserTier21StoreIndexer(t *testing.T) {
 	closing := newTierClose(t, "TIER-21", false)
 	run := readUserTierStorageQualification(t, "TIER-21")
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		const fileCount, fileByteCount = 8, 1 << 20
+		const fileCount, fileByteCount = 8, 1024 * 1024
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Laptop = false
@@ -58,6 +58,7 @@ func TestE2eUserTier21StoreIndexer(t *testing.T) {
 		sums := make([][sha256.Size]byte, 0, fileCount)
 		for index := range fileCount {
 			body := make([]byte, fileByteCount)
+			// seeded, so a run repeats byte for byte, and no compression shrinks it
 			if _, err := rand.NewChaCha8([32]byte{21, 3, byte(index)}).Read(body); err != nil {
 				t.Fatal(err)
 			}

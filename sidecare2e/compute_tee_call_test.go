@@ -299,11 +299,11 @@ func TestComputeTeeAttestationFailureRefuses(t *testing.T) {
 			faults *computetest.FakeTeeInstanceFaults
 			check  string
 		}{
-			{string(computetest.FakeTeeFaultDebug), &computetest.FakeTeeInstanceFaults{Cpu: []computetest.FakeTeeFault{computetest.FakeTeeFaultDebug}}, sidecar.AttestTeeCheckDebug},
-			{string(computetest.FakeInstanceFaultReplay), wrapper(computetest.FakeInstanceFaultReplay), sidecar.AttestCheckBody},
-			{string(computetest.FakeInstanceFaultKey), wrapper(computetest.FakeInstanceFaultKey), sidecar.AttestTeeCheckBinding},
-			{string(computetest.FakeInstanceFaultRoot), wrapper(computetest.FakeInstanceFaultRoot), sidecar.AttestCheckCertificate},
-			{string(computetest.FakeInstanceFaultFailed), wrapper(computetest.FakeInstanceFaultFailed), sidecar.AttestCheckInstance},
+			{fault: string(computetest.FakeTeeFaultDebug), faults: &computetest.FakeTeeInstanceFaults{Cpu: []computetest.FakeTeeFault{computetest.FakeTeeFaultDebug}}, check: sidecar.AttestTeeCheckDebug},
+			{fault: string(computetest.FakeInstanceFaultReplay), faults: wrapper(computetest.FakeInstanceFaultReplay), check: sidecar.AttestCheckBody},
+			{fault: string(computetest.FakeInstanceFaultKey), faults: wrapper(computetest.FakeInstanceFaultKey), check: sidecar.AttestTeeCheckBinding},
+			{fault: string(computetest.FakeInstanceFaultRoot), faults: wrapper(computetest.FakeInstanceFaultRoot), check: sidecar.AttestCheckCertificate},
+			{fault: string(computetest.FakeInstanceFaultFailed), faults: wrapper(computetest.FakeInstanceFaultFailed), check: sidecar.AttestCheckInstance},
 		} {
 			setFaults(failing.faults, instances...)
 			refusesAt("every machine with "+failing.fault, 0, failing.check)

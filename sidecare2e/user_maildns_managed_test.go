@@ -472,6 +472,7 @@ type maildnsManagedGrid struct {
 	cells []*maildnsManagedCell
 }
 
+// One domain of the grid, and the policy the dns edge answers for it.
 type maildnsManagedCell struct {
 	domain string
 	own    string

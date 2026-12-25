@@ -125,7 +125,8 @@ func TestE2eUserSite6(t *testing.T) {
 		sam := &site6Sam{}
 		pageSettings := DefaultSitePageSettings()
 		// the platform admits no browser's socket here, as connect.yml's default has it and as a proxy may between, so the
-		// page hears no hint and follows by itself. The network whose store is on the NAS below has the socket
+		// page hears no hint and asks api every 15 s which topics moved while Sam looks at it (6.8). The network whose
+		// store is on the NAS below has the socket
 		settings := DefaultUserVariantSettings(userVariantHosted)
 		settings.PhoneComponents = append(settings.PhoneComponents, sdk.SidecarComponentMail)
 		settings.Configure = append(settings.Configure, closing.join)
@@ -194,6 +195,15 @@ func TestE2eUserSite6(t *testing.T) {
 		}) {
 			t.Errorf("ur devices does not name the page a burner: %v\n%s", err, said)
 		}
+
+		// he asks the site for another code with the page open in front of him, and reads it there as it comes
+		again := privacy.Canary("second subject")
+		sam.deliver(ctx, t, again, "Your verification code is "+site6Code+". "+words)
+		latest, err := sam.world.World.AwaitMailMessage(ctx, sam.world.Owner, sam.mail, again, nil, nil)
+		if err != nil {
+			t.Fatalf("the site's second mail in Sam's mailbox: %v", err)
+		}
+		sam.requireLetter(ctx, t, "burner", latest, words)
 		keep(sam.page)
 		if len(sam.usable(ctx, t)) == 0 {
 			t.Fatal("api takes no credential the page showed it")
@@ -238,6 +248,7 @@ func TestE2eUserSite6(t *testing.T) {
 		screens.Showed(userVariantPhone, "the inbox", inbox)
 		screens.Says(userVariantPhone, "the inbox", next, subject, site6Code)
 		closing.Effects().Did("message", subject)
+		closing.Effects().Did("message", again)
 		closing.Effects().Did("message", next)
 		closing.Effects().Read("message", func(ctx context.Context) ([]string, error) { return site6Subjects(ctx, sam.mail) })
 		record := holdSiteNetwork(closing, network, sam.world.Owner.Follower().Client(), map[sidecar.Id]string{

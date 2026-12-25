@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MODEL-1 with neither the vault nor the models' host in reach.
+
 package sidecare2e
 
 import (

@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// TIER-4: when the plan sheet opens by itself, and when it stays away.
+
 package sidecare2e
 
 import (

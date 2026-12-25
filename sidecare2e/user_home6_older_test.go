@@ -79,6 +79,12 @@ func TestE2eUserHome6OlderThanTheLaptopRead(t *testing.T) {
 		defer func() {
 			if t.Failed() {
 				t.Logf("ur indexer add --store on the laptop said %q", named)
+				readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+				defer cancel()
+				for _, command := range [][]string{{"status"}, {"storage", "status"}, {"indexer", "ls"}} {
+					printed, err := laptop.run(readCtx, command...)
+					t.Logf("ur %s on the laptop, %v:\n%s", strings.Join(command, " "), err, printed)
+				}
 			}
 		}()
 		usesHome4Store(ctx, t, laptop, laptop)

@@ -253,11 +253,14 @@ func (self *rec6Window) Call(tool string, args map[string]any) *rec6Reply {
 	return reply
 }
 
-// Call where ur may refuse, which the reply then says.
+// Call where ur may refuse an outward tool, which the reply then says. The record holds the ask of a refused one and no
+// tool_call: its harness reports only the calls that went through, and ur's daemon only those a person's yes covered.
 func (self *rec6Window) Try(tool string, args map[string]any) *rec6Reply {
 	self.t.Helper()
 	reply := self.move(&rec6Move{Op: rec6OpCall, Tool: tool, Args: args, Allow: true, MayRefuse: true})
-	self.calls = append(self.calls, "ur/"+tool)
+	if reply.Refused == "" {
+		self.calls = append(self.calls, "ur/"+tool)
+	}
 	return reply
 }
 

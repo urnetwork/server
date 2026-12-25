@@ -14,8 +14,9 @@ package model
 // actions may not decide its appeal, every action must be reviewed first, and a decision states its reasons, which
 // the appellant reads in GET /abuse/cases. A denial upholds the case and closes it again; a grant answers the actions
 // still standing, each for controller.LiftAbuseAction as lifted_wrong, review having found them wrong, which takes
-// them out of every count. The decision commits before the lifts, so a grant whose lifts are cut short is decided
-// again by the same decision, which answers the actions still standing.
+// them out of every count, and an action lifted before the decision becomes one lifted as wrong with it. The decision
+// commits before the lifts, so a grant whose lifts are cut short is decided again by the same decision, which answers
+// the actions still standing that the appeal decided, and none taken since.
 //
 // Nothing here reads or writes the tables unless the binary links MG5 (server.SidecarMg5Linked).
 
@@ -203,8 +204,11 @@ type AbuseAppealDecision struct {
 	Recorded bool
 }
 
-// The case's actions neither lifted nor lifts themselves, oldest first.
-func getStandingAbuseCaseActionIdsInTx(ctx context.Context, tx server.PgTx, caseId server.Id) []server.Id {
+// The case's actions neither lifted nor lifts themselves, oldest first, and for a decision made before only those
+// taken by its decideTime. A later one is no part of what the appeal decided: a report may join the case, and act on
+// it, between a grant and its last lift. A reviewer's screen_allow is none of them: it withholds nothing, and lifting it
+// for a granted appeal would take from the network the name it was allowed.
+func getStandingAbuseCaseActionIdsInTx(ctx context.Context, tx server.PgTx, caseId server.Id, decideTime *time.Time) []server.Id {
 	actionIds := []server.Id{}
 	result, err := tx.Query(
 		ctx,
@@ -213,11 +217,13 @@ func getStandingAbuseCaseActionIdsInTx(ctx context.Context, tx server.PgTx, case
 			FROM abuse_action
 			WHERE
 				abuse_action.case_id = $1 AND
-				abuse_action.kind <> 'lift' AND
-				abuse_action.review_state NOT IN ('lifted', 'lifted_wrong')
+				abuse_action.kind NOT IN ('lift', 'screen_allow') AND
+				abuse_action.review_state NOT IN ('lifted', 'lifted_wrong') AND
+				($2::timestamp IS NULL OR abuse_action.create_time <= $2)
 			ORDER BY abuse_action.create_time, abuse_action.action_id
 		`,
 		caseId,
+		decideTime,
 	)
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
@@ -278,7 +284,7 @@ func DecideAbuseAppeal(ctx context.Context, args *AbuseAppealDecisionArgs, now t
 			// the same decision again: a grant answers what still stands, for lifts a cut-short run left
 			decision = &AbuseAppealDecision{Appeal: appeal, Case: abuseCase, LiftActionIds: []server.Id{}}
 			if appeal.State == AbuseAppealStateGranted {
-				decision.LiftActionIds = getStandingAbuseCaseActionIdsInTx(ctx, tx, appeal.CaseId)
+				decision.LiftActionIds = getStandingAbuseCaseActionIdsInTx(ctx, tx, appeal.CaseId, appeal.DecideTime)
 			}
 			return
 		}
@@ -327,7 +333,24 @@ func DecideAbuseAppeal(ctx context.Context, args *AbuseAppealDecisionArgs, now t
 		))
 		liftActionIds := []server.Id{}
 		if args.State == AbuseAppealStateGranted {
-			liftActionIds = getStandingAbuseCaseActionIdsInTx(ctx, tx, appeal.CaseId)
+			liftActionIds = getStandingAbuseCaseActionIdsInTx(ctx, tx, appeal.CaseId, nil)
+			// an action lifted before the decision, as one the network fixed, still counts as a strike and still
+			// restricts its network, which is what the granted appeal found wrong
+			tag := server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+					UPDATE abuse_action
+					SET review_state = 'lifted_wrong'
+					WHERE
+						abuse_action.case_id = $1 AND
+						abuse_action.kind <> 'lift' AND
+						abuse_action.review_state = 'lifted'
+				`,
+				appeal.CaseId,
+			))
+			if 0 < tag.RowsAffected() {
+				ReevaluateNetworkAbuseStateInTx(ctx, tx, appeal.NetworkId, now, settings)
+			}
 		}
 		if len(liftActionIds) == 0 {
 			// nothing left for a lift to close the case on

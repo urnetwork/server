@@ -20,6 +20,10 @@ func TestQuotaLeaseSpendHoldsItsBudget(t *testing.T) {
 		t.Fatal("budgets.yml has no row for Spend")
 	}
 	result := testing.Benchmark(BenchmarkQuotaLeaseSpend)
+	if result.N == 0 {
+		// a benchmark that fails answers an empty result, which allocates nothing
+		t.Fatal("the benchmark stopped before it measured a spend")
+	}
 	report := sidecartest.CheckBudget(ledger, []*sidecartest.BenchResult{{
 		Package: budget.ImportPath(), Name: budget.Name, Iterations: int64(result.N),
 		AllocsPerOp: result.AllocsPerOp(), BytesPerOp: result.AllocedBytesPerOp(),

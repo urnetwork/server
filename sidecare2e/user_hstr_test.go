@@ -1539,7 +1539,7 @@ func TestE2eUserHstr7Later(t *testing.T) {
 // Dana gives one plan of five steps to a weak and to a strong model on her enclave of four cores. The weak one orders and
 // hands out its work itself and the host only holds it back, and the strong one's steps start slow ones first.
 func TestE2eUserHstr8(t *testing.T) {
-	const gib = int64(1) << 30
+	const gib = int64(1024 * 1024 * 1024)
 	qualification := readDueCapacityQualification(t, "HSTR-8")
 	// the bench needs nothing of Dana's devices, so it reports even where her runs fail
 	report := measureUserHstr8Helpers(t)
@@ -1552,7 +1552,7 @@ func TestE2eUserHstr8(t *testing.T) {
 	settings := defaultDueHostWorldSettings("dana-hstr8")
 	settings.Closing = closing
 	settings.Hosts = append(settings.Hosts, build)
-	settings.ContextWindow, settings.Models = 1<<20, userHstr8Models()
+	settings.ContextWindow, settings.Models = 1024*1024, userHstr8Models()
 	settings.Configure = func(host string, settings *sidecar.SidecarSettings) {
 		if host == build.Name {
 			if err := settings.Harness.SetContainerForTest(shell); err != nil {

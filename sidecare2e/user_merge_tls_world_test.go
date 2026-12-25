@@ -402,6 +402,7 @@ type mergeTlsIssuer struct {
 	forge func(*mergeTlsTokens)
 }
 
+// The token endpoint's answer to a visitor's sign-in.
 type mergeTlsTokens struct {
 	IdToken     string `json:"id_token"`
 	ChargeGrant string `json:"charge_grant"`
@@ -804,6 +805,7 @@ type mergeTlsRequest struct {
 	visitor *sidecar.TlsVisitorToken
 }
 
+// The web service behind a published site, which notes each request it is asked.
 func startMergeTlsService(t testing.TB) *mergeTlsService {
 	t.Helper()
 	self := &mergeTlsService{clock: time.Now}
@@ -1029,7 +1031,7 @@ func (self *mergeTlsBrowser) send(ctx context.Context, method, address string, a
 		return nil, err
 	}
 	defer answer.Body.Close()
-	if answer.body, err = io.ReadAll(io.LimitReader(answer.Body, 4<<20)); err != nil {
+	if answer.body, err = io.ReadAll(io.LimitReader(answer.Body, 4*1024*1024)); err != nil {
 		return nil, err
 	}
 	head, err := httputil.DumpResponse(answer.Response, false)

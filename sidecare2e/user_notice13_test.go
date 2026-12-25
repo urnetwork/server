@@ -58,7 +58,7 @@ type notice13Reads struct {
 	count    atomic.Int64
 }
 
-// ServeHTTP counts a read and passes every request on.
+// Counts a read and passes every request on.
 func (self *notice13Reads) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if request.Method == http.MethodPost && request.URL.Path == self.path {
 		if claims := evsConcurrencyBearerClaims(request); claims != nil && claims.SidecarId == self.deviceId {
@@ -663,7 +663,7 @@ func TestE2eUserNotice13(t *testing.T) {
 // Answers a GetOneTimeCodes call.
 type notice13Codes func(*sdk.SidecarOneTimeCodes, error)
 
-// Result hands the app's answer on.
+// Hands the app's answer on.
 func (self notice13Codes) Result(answer *sdk.SidecarOneTimeCodes, err error) {
 	self(answer, err)
 }

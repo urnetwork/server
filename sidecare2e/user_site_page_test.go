@@ -50,6 +50,7 @@ const (
 	sitePageKeyOrigin = "https://sidecar.ur.io"
 )
 
+// What a case sets of the browser that opens ur.io's page.
 type sitePageSettings struct {
 	// The browser's name as a device, in the front's log and faults.
 	Name string
@@ -157,6 +158,7 @@ type sitePageStorage struct {
 	}
 }
 
+// ur.io's page in a real browser, which a script on its standard input and output drives.
 type sitePage struct {
 	settings *sitePageSettings
 	world    *userVariantWorld
@@ -173,6 +175,9 @@ type sitePage struct {
 
 	stdin io.WriteCloser
 	done  chan struct{}
+	// one line to the browser at a time. The browser reads no further while its output waits to be read, and its reader
+	// takes stateLock, so nothing writes while it holds that
+	writeLock sync.Mutex
 
 	stateLock sync.Mutex
 	asked     int
@@ -301,7 +306,7 @@ func newSitePage(ctx context.Context, t testing.TB, world *userVariantWorld, set
 		self.stateLock.Unlock()
 	}()
 	userVariantCleanup(t, func() {
-		_, _ = io.WriteString(self.stdin, "{\"end\":true}\n")
+		_ = self.write([]byte(`{"end":true}`))
 		self.stdin.Close()
 		select {
 		case <-self.done:
@@ -384,6 +389,8 @@ func (self *sitePageSettings) keepCredentials(settings *userVariantSettings) fun
 	}
 }
 
+// Reads the browser's lines until its output ends: answers to who asked, and its console and its calls for a model
+// besides.
 func (self *sitePage) read(stdout io.Reader, ready chan<- *sitePageLine) {
 	lines := bufio.NewReader(stdout)
 	for {
@@ -444,10 +451,8 @@ func (self *sitePage) askModelWithLock(asked *sitePageModelAsk) {
 			encoded = []byte(`{"error":{"code":"engine_failed","message":"the script's answer does not encode"}}`)
 		}
 		text, _ := json.Marshal(map[string]any{"model": map[string]any{"worker": asked.Worker, "call": asked.Call, "line": string(encoded)}})
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
 		// the browser may have ended, which its reader tells
-		_, _ = self.stdin.Write(append(text, '\n'))
+		_ = self.write(text)
 	}
 	go func() {
 		call := &sidecar.InferCall{}
@@ -485,18 +490,28 @@ func (self *sitePage) diagnosis() string {
 		self.told(4), strings.Join(events, "\n"), strings.Join(shown, "\n"), self.exit, self.world.recentCalls(self.settings.Name))
 }
 
+// Writes the browser one line. The caller holds no lock.
+func (self *sitePage) write(line []byte) error {
+	self.writeLock.Lock()
+	defer self.writeLock.Unlock()
+	_, err := self.stdin.Write(append(line, '\n'))
+	return err
+}
+
 // Sends the browser one request and answers its reply.
 func (self *sitePage) ask(ctx context.Context, request map[string]any) (json.RawMessage, error) {
 	answer := make(chan *sitePageLine, 1)
-	self.stateLock.Lock()
-	self.asked += 1
-	request["id"] = self.asked
-	self.waiting[self.asked] = answer
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.asked += 1
+		request["id"] = self.asked
+		self.waiting[self.asked] = answer
+	}()
 	text, err := json.Marshal(request)
 	if err == nil {
-		_, err = self.stdin.Write(append(text, '\n'))
+		err = self.write(text)
 	}
-	self.stateLock.Unlock()
 	if err != nil {
 		return nil, err
 	}
