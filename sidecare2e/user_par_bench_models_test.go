@@ -325,8 +325,9 @@ func (self par16Style) builds(script *par16Script, arm par16Arm, trial *par16Tri
 		}
 		polls.got("build", poll("poll-1"))
 		polls.got("poll-1", poll("poll-2"))
-		// the checks end during its second look, and it hears so first
-		polls.told(par16Checks, list)
+		// the checks end during its second look, which gives their result, so the note after it only names job_read
+		// (DESIGN-COMPUTE 34.6)
+		polls.told(`"given_by":"job_read"`, list)
 		polls.says(computetest.ScriptedMatch{ToolCallId: "list"}, "Done.")
 		return polls.turns
 	}
