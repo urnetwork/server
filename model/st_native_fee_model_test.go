@@ -2,16 +2,19 @@ package model
 
 import (
 	"errors"
+	"math/big"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/server"
 )
 
 // The rows of a recorded actual fee and of a recorded conflict keep their
-// effect on the operator's gas allowance, though nothing writes them any more:
-// a recorded fee takes the place of its nonce's full ceiling and closes the
-// nonce, and a conflict restores the ceiling and holds the whole scope.
+// effect, though nothing writes them any more: a recorded fee takes the place
+// of its nonce's full ceiling in the operator's gas allowance and in what the
+// signer was charged, and closes the nonce to another signature and to another
+// send. A conflict restores the ceiling and holds the whole scope.
 func TestStNativeFeeRecordedRowsKeepTheirEffect(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := tb.Context()
@@ -37,9 +40,26 @@ func TestStNativeFeeRecordedRowsKeepTheirEffect(t *testing.T) {
 				tb.Fatalf("budget = %+v, want charge %s paid %s outstanding %s settled %d held %d", budget, charge, paid, outstanding, settled, held)
 			}
 		}
+		// what another operation may still use, and what the signer was charged
+		requireLeftAndCharged := func(left int64, charged int64) {
+			tb.Helper()
+			_, lifetime, err := StOperatorGasRemainingLiability(ctx, gas, "synthetic-native-fee-other", server.Id{})
+			if err != nil || lifetime.Cmp(big.NewInt(left)) != 0 {
+				tb.Fatalf("left = %v, %v, want %d", lifetime, err, left)
+			}
+			total, err := StSignerGasChargedSince(ctx, intent.ChainId, intent.FromAddress, intent.CreateTime.Add(-time.Minute))
+			if err != nil || total.Cmp(big.NewInt(charged)) != 0 {
+				tb.Fatalf("charged = %v, %v, want %d", total, err, charged)
+			}
+		}
+		MarkStTransactionBroadcast(ctx, intent.IntentId, 1)
 		requireBudget("600000", "0", "600000", 0, 0)
+		requireLeftAndCharged(1_800_000, 600_000)
 		if err := RequireStTransactionGasUnsettled(ctx, intent.IntentId); err != nil {
 			tb.Fatalf("a nonce without a recorded fee: %v", err)
+		}
+		if err := ValidateStTransactionGasBroadcast(ctx, gas, gasRoot, intent.IntentId, attempt); err != nil {
+			tb.Fatalf("a send of a nonce without a recorded fee: %v", err)
 		}
 
 		policySha256 := strings.Repeat("d", 64)
@@ -56,9 +76,18 @@ func TestStNativeFeeRecordedRowsKeepTheirEffect(t *testing.T) {
 			`, intent.IntentId, policySha256, attempt.TxHash, statementSha256, server.NowUtc()))
 		})
 		requireBudget("1000", "1000", "0", 1, 0)
+		requireLeftAndCharged(2_399_000, 1_000)
 		if err := RequireStTransactionGasUnsettled(ctx, intent.IntentId); !errors.Is(err, ErrStOperatorGasAllowance) {
 			tb.Fatalf("a nonce with a recorded fee: %v, want a refusal", err)
 		}
+		// within every limit, so only the recorded fee can refuse it
+		if _, err := ReserveStTransactionGasAttempt(ctx, gas, gasRoot, intent.IntentId, 2, StTxAttemptExecution, stGasModelTransaction(intent, 60_000, 20)); !errors.Is(err, ErrStOperatorGasAllowance) {
+			tb.Fatalf("another signature of a nonce with a recorded fee: %v, want a refusal", err)
+		}
+		if err := ValidateStTransactionGasBroadcast(ctx, gas, gasRoot, intent.IntentId, attempt); !errors.Is(err, ErrStOperatorGasAllowance) {
+			tb.Fatalf("another send of a nonce with a recorded fee: %v, want a refusal", err)
+		}
+		requireBudget("1000", "1000", "0", 1, 0)
 		if err := AdmitStOperatorGasPolicy(ctx, gas, gasRoot); err != nil {
 			tb.Fatalf("a recorded fee closed the scope: %v", err)
 		}
