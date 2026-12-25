@@ -679,19 +679,30 @@ func userBot4Turn(model, prompt, reply string) *computetest.ScriptedTurn {
 // Checks each local attempt so a retry cannot hide a failed or mismatched scripted turn.
 func userBot4ModelCalls(t testing.TB, phase string, model *computetest.ScriptedModel, want int) []*computetest.ScriptedCall {
 	t.Helper()
+	return userBot4ModelCallsEnding(t, phase, model, make([]error, want)...)
+}
+
+// The same where the script itself ends some of the attempts: each ends as its place in ends says, nil for one that was
+// answered whole.
+func userBot4ModelCallsEnding(t testing.TB, phase string, model *computetest.ScriptedModel, ends ...error) []*computetest.ScriptedCall {
+	t.Helper()
 	calls := model.Calls()
-	if len(calls) != want {
-		t.Errorf("%s made %d model attempts, wanted %d, with %d scripted turns remaining", phase, len(calls), want, model.Remaining())
+	if len(calls) != len(ends) {
+		t.Errorf("%s made %d model attempts, wanted %d, with %d scripted turns remaining", phase, len(calls), len(ends), model.Remaining())
 	}
 	for i, call := range calls {
+		var end error
+		if i < len(ends) {
+			end = ends[i]
+		}
 		last := userBot4LastModelMessage(call)
-		if call.Err != nil || i != call.Turn || last == nil {
+		if !errors.Is(call.Err, end) || i != call.Turn || last == nil {
 			var role sidecar.InferRole
 			text := ""
 			if last != nil {
 				role, text = last.Role, last.Text()
 			}
-			t.Errorf("%s model attempt %d matched turn %d, last role %q, error %v, last message: %.2000s", phase, i+1, call.Turn, role, call.Err, text)
+			t.Errorf("%s model attempt %d matched turn %d, last role %q, error %v, wanted %v, last message: %.2000s", phase, i+1, call.Turn, role, call.Err, end, text)
 		}
 	}
 	if t.Failed() {

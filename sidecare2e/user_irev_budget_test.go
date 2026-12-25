@@ -272,8 +272,8 @@ func TestE2eUserIrev9(t *testing.T) {
 		// the new price restarted the broker, and callers read its new projection
 		world.awaitBroker(ctx)
 		turns, charges, files := userReviewBudgetScript(t)
-		// what one run more needs, whose reviewer is not heard
-		unheardCalls := 0
+		// how each call of one run more ends, whose reviewer is not heard
+		unheardCalls := []error{}
 		evidence := newUserModelTeePathOf(t, ctx, world.clock, len(turns)+2)
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{})
 		if err != nil {
@@ -364,7 +364,7 @@ func TestE2eUserIrev9(t *testing.T) {
 		qualification.losesVerdict(t, model, costs(userReviewSays(userPolicyTee, irevPass), 40_000_000), 0,
 			[]*computetest.ScriptedTurn{costs(userReviewSays(userPolicyTee, irevTotal), irevCallMost)}, func() *userReviewTurn {
 				const unheard = "dana-unheard"
-				path.charges, unheardCalls = []uint64{irevCallMost}, 2
+				path.charges, unheardCalls = []uint64{irevCallMost}, []error{nil, computetest.ErrScriptedStreamCut}
 				agent := open(unheard, 4_550_000_000, "$0.45")
 				ask := func() *userReviewTurn {
 					if err := desk.view.Prompt(agent.Id().String(), irevGoal); err != nil {
@@ -415,11 +415,12 @@ func TestE2eUserIrev9(t *testing.T) {
 		// $5.00 less $3.00, the run's $1.70 and the one check's $0.04: the unused
 		// twenty-six cents of the two holds came back
 		desk.agentDay(t, ctx, exact, "$0.26")
-		userBot4ModelCalls(t, "the worker and the paid check", model, len(turns)+unheardCalls)
+		// the lost verdict alone broke off, and nothing was asked again for it
+		userBot4ModelCallsEnding(t, "the worker and the paid check", model, append(unheardCalls, make([]error, len(turns))...)...)
 		if model.Remaining() != 0 {
 			t.Fatal("unconsumed review reply")
 		}
-		checkUserModel4EvidenceTrace(t, evidence, int32(len(turns)+unheardCalls), make([]error, len(turns)+unheardCalls)...)
+		checkUserModel4EvidenceTrace(t, evidence, int32(len(turns)+len(unheardCalls)), make([]error, len(turns)+len(unheardCalls))...)
 		requireUserDirectCalls(t, world, 0)
 		closing.Screens().Showed("dana's laptop", "ur harness", output)
 		closing.Screens().Says("dana's laptop", "ur harness", irevTotal, "reviewer 1 check, $0.04")
