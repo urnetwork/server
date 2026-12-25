@@ -244,6 +244,11 @@ func userTeam9HostedHandoffAndClose(t *testing.T, qualification *userTeamQualifi
 		if err := team.AwaitServerRole(ctx, ana, model.NetworkMemberRoleMember); err != nil {
 			t.Fatal(err)
 		}
+		// Ana's laptop, which made the Team's record, lets Ben's in as an Owner's
+		recordKey, err := worldKeysAwaitGeneration(ctx, benDevice, team.RecordId(), 1, defaultWorldKeysSettings())
+		if err != nil {
+			t.Fatalf("Ben became an Owner with no key to the Team's record: %v", err)
+		}
 		removed, err := team.RemoveMember(ctx, ben, benDevice, ana)
 		if err != nil {
 			t.Fatalf("Ben could not file and apply Ana's departure: %v", err)
@@ -267,6 +272,7 @@ func userTeam9HostedHandoffAndClose(t *testing.T, qualification *userTeamQualifi
 			t.Fatalf("Ben's returning device did not verify the signed handoff and Ana's revocation: %v", err)
 		}
 		userTeam9VerifyOwnership(t, ana.MemberId, ben.MemberId, anaId, promoted, soleOwner, removed, benDevice, offline)
+		userTeam9VerifyRecord(ctx, t, world.World, team, recordKey.Generation(), benDevice, offline)
 		offlineEvs, err := offline.EvsClient()
 		if err != nil {
 			t.Fatal(err)
@@ -568,6 +574,42 @@ func userTeam9VerifyOwnership(t testing.TB, anaMemberId, benMemberId, anaId side
 			t.Fatalf("%s did not independently verify Ana's signed departure: %v", device.Name, err)
 		}
 	}
+}
+
+// The Team's record outlives the laptop that made it, though nobody named another admin of it: Ben's devices give it a key
+// Ana's laptop never had, and delete and restore it.
+func userTeam9VerifyRecord(ctx context.Context, t testing.TB, world *World, team *WorldTeam, anaGeneration uint64, devices ...*sidecart3.T3Device) {
+	t.Helper()
+	for _, device := range devices {
+		if _, err := worldKeysAwaitGeneration(ctx, device, team.RecordId(), anaGeneration+1, defaultWorldKeysSettings()); err != nil {
+			t.Fatalf("the Team's record keeps the key Ana's laptop holds: %v", err)
+		}
+	}
+	requireState := func(when string, want protocol.EvsRepoState) {
+		t.Helper()
+		if state, err := worldEvsRepoState(ctx, world, team.RecordId()); err != nil || state != want {
+			t.Fatalf("the Team's record is %s at evs once %s: %v", state, when, err)
+		}
+	}
+	deleter, err := team.RecordRepo(devices[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := deleter.Delete(ctx, false); err != nil {
+		t.Fatalf("Ben deletes the Team's record: %v", err)
+	}
+	requireState("Ben deleted it", protocol.EvsRepoState_EVS_REPO_DELETED)
+	restorer, err := team.RecordRepo(devices[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devices[1].Follower().Client().WaitFor(ctx, devices[0].Follower().Client().Pin().GetVersion()); err != nil {
+		t.Fatal(err)
+	}
+	if err := restorer.Restore(ctx); err != nil {
+		t.Fatalf("Ben restores the Team's record from his other laptop: %v", err)
+	}
+	requireState("Ben restored it", protocol.EvsRepoState_EVS_REPO_ACTIVE)
 }
 
 // The returning device creates a new signed version of Ana's file and the online device verifies the whole lineage.
