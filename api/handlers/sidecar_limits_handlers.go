@@ -20,7 +20,7 @@ func GetSidecarLimits(w http.ResponseWriter, r *http.Request) {
 	impl := func(clientSession *session.ClientSession) (*sidecar.QuotaLimits, error) {
 		networkId := clientSession.ByJwt.NetworkId
 		limits := model.NetworkStorageLimits(clientSession.Ctx, networkId, model.NetworkQuotaLimits(clientSession.Ctx, networkId))
-		return model.NetworkBilledLimits(clientSession.Ctx, networkId, limits), nil
+		return model.NetworkLogMoveLimits(model.NetworkBilledLimits(clientSession.Ctx, networkId, limits)), nil
 	}
 	router.WrapRequireAuth(router.PrivateErrors(impl), w, r)
 }
