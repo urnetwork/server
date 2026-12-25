@@ -106,7 +106,8 @@ func startScrubPrivacy(ctx context.Context, t testing.TB, view *sdk.SidecarPriva
 	}
 }
 
-// Holds that the one row of rows says where the token went, as want has it.
+// Holds that the one row of rows says where the token went, as want has it. The row names no run, so what two runs sent to
+// one place at one time reads the same there and is said once, where want has it for each run.
 func checkScrubRow(t testing.TB, name string, rows *sdk.SidecarPrivacyRowList, state sidecar.RedactionState, want []sidecar.RedactionCaveat) {
 	t.Helper()
 	if rows.Len() != 1 {
@@ -120,7 +121,10 @@ func checkScrubRow(t testing.TB, name string, rows *sdk.SidecarPrivacyRowList, s
 	expected := []sdk.SidecarPrivacyCaveat{}
 	for _, caveat := range want {
 		sent := caveat.Sent
-		expected = append(expected, sdk.SidecarPrivacyCaveat{Kind: sent.Kind, Provider: sent.Provider, Model: sent.Model, Label: sent.Label, AtMs: sent.AtMs, Possible: caveat.Possible, Rotate: true})
+		said := sdk.SidecarPrivacyCaveat{Kind: sent.Kind, Provider: sent.Provider, Model: sent.Model, Label: sent.Label, AtMs: sent.AtMs, Possible: caveat.Possible, Rotate: true}
+		if !slices.Contains(expected, said) {
+			expected = append(expected, said)
+		}
 	}
 	if row.Kind != scrubTokenRule || row.State != string(state) || !slices.Equal(shown, expected) {
 		t.Errorf("%s shows a %s, %s, that went to %+v, not to %+v", name, row.Kind, row.State, shown, expected)
