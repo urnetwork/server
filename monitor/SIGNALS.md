@@ -51734,7 +51734,8 @@ Every minute, eight bounded Mimir range reads end at the evaluation clock
 days. Each range evaluates a 30-minute rate at one-minute steps. The numerator
 is the change in a cumulative counter and the denominator is the elapsed time
 between the gateway receipts of its two process pushes. The eight reads share
-a 50-second budget. Each response is bounded to 1 MiB and 4,096 range points. The default policy requires 16 qualifying endpoints for WARN
+a budget of two minutes, the sum of their own limits; it also covers the waits
+for a run slot and the host. Each response is bounded to 1 MiB and 4,096 range points. The default policy requires 16 qualifying endpoints for WARN
 and 11 for PAGE. Recovery requires all 16 endpoints at or above the WARN
 floor. Mixed history holds the incident open. A complete PAGE interval can
 still alert beside an earlier gap in the longer WARN interval.
@@ -51745,7 +51746,8 @@ independently of its bytes. An extra observed historical slot, an excluded
 or absent configured slot, overlapping publishers or a process change within
 a half-hour disqualifies that service's interval. A matching nonce and start
 and fresh, co-stamped counter endpoints must cover every expected cell. Each
-Connect socket process exposes 18 current cells and local delivery exposes
+Connect socket process exposes 54 current cells (operation, direction, frame
+kind and peer) and local delivery exposes
 12, including the eagerly initialized zeros. The proxy requires all four
 HTTP/SOCKS direction cells. A counter reset, lazy or older schema, partial
 reference or zero reference median leaves the comparison unknown. A measured
