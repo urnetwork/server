@@ -356,7 +356,9 @@ var moneyTestStripeKeyPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0
 // then sent again after its record was lost: Stripe makes the objects of one
 // run (want), every answer is the first answer, and every object was made
 // with a provider key of its own, derived from the request's, so the run
-// again got the first run's objects from Stripe. Then its second operations
+// again got the first run's objects from Stripe. The customer is the one
+// object that is the network's and not the request's: its key is the
+// network's, so two requests get one customer too. Then its second operations
 // make what second declares, counted in objects of secondKind.
 func moneyTestStripeStartsOnce(t testing.TB, ctx context.Context, f *moneyRouteFixture, stripe *moneyTestStripe, path string, authorization string, body any, want moneyTestStripeMade, secondKind string, second moneyTestSecondEffect) {
 	t.Helper()
@@ -381,6 +383,12 @@ func moneyTestStripeStartsOnce(t testing.TB, ctx context.Context, f *moneyRouteF
 	}
 	stripe.requireMade(t, path+" run again", want)
 	for _, write := range stripe.received() {
+		if write.route == "POST /v1/customers" {
+			if want := "network-customer/" + f.networkId.String(); write.key != want {
+				t.Errorf("%s: %s was made with idempotency key %q, not the network's %q", path, write.route, write.key, want)
+			}
+			continue
+		}
 		if !moneyTestStripeKeyPattern.MatchString(write.key) {
 			t.Errorf("%s: %s was made with idempotency key %q, not one derived from the request's", path, write.route, write.key)
 		}
