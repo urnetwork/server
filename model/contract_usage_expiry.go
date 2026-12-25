@@ -83,11 +83,23 @@ func prepareContractExpiryInTx(ctx context.Context, tx server.PgTx, contractId s
 	return inspectContractExpiryInTx(ctx, tx, contractId, cutoff, true)
 }
 
+// The expiry's statements, bound to the contract's day (contract_id_day_bound.go).
+var (
+	contractExpiryHeaderSql = boundContractIdEqualities(`
+		SELECT source_id, destination_id, dispute, outcome, create_time,
+			usage_origin_is_source, usage_unverified, provider_usage, transfer_byte_count, expiration_time
+		FROM transfer_contract WHERE contract_id=$1
+	`, "contract_id=$1", 1)
+	contractExpiryHeaderLockSql  = contractExpiryHeaderSql + " FOR UPDATE"
+	contractExpiryClosesSql      = boundContractIdEqualities(`SELECT party, used_transfer_byte_count, checkpoint, close_time FROM contract_close WHERE contract_id=$1`, "contract_id=$1", 1)
+	contractExpiryRetainProofSql = boundContractIdEqualities(`UPDATE transfer_contract SET usage_unverified=true,provider_usage=$2 WHERE contract_id=$1 AND outcome IS NULL`, "contract_id=$1", 1)
+)
+
 // A read-only preview uses the same report/proof validation in a consistent snapshot.
 func inspectContractExpiryInTx(ctx context.Context, tx server.PgTx, contractId server.Id, cutoff time.Time, writeProof bool) (*contractExpiryState, error) {
-	lock := ""
+	headerSql := contractExpiryHeaderSql
 	if writeProof {
-		lock = " FOR UPDATE"
+		headerSql = contractExpiryHeaderLockSql
 	}
 	state := &contractExpiryState{contractId: contractId}
 	var outcome *ContractOutcome
@@ -97,11 +109,7 @@ func inspectContractExpiryInTx(ctx context.Context, tx server.PgTx, contractId s
 	var unverified bool
 	var retained []byte
 	proof := &contractUsageExpiry{Reports: map[ContractParty]contractUsageClose{}}
-	if err := tx.QueryRow(ctx, `
-		SELECT source_id, destination_id, dispute, outcome, create_time,
-			usage_origin_is_source, usage_unverified, provider_usage, transfer_byte_count, expiration_time
-		FROM transfer_contract WHERE contract_id=$1
-	`+lock, contractId).Scan(&state.sourceId, &state.destinationId, &state.dispute, &outcome, &created,
+	if err := tx.QueryRow(ctx, renderContractIdDays(headerSql, contractId), contractId).Scan(&state.sourceId, &state.destinationId, &state.dispute, &outcome, &created,
 		&originIsSource, &unverified, &retained, &proof.Capacity, &expirationTime); err != nil {
 		return nil, fmt.Errorf("lock expiring contract: %w", err)
 	}
@@ -112,7 +120,7 @@ func inspectContractExpiryInTx(ctx context.Context, tx server.PgTx, contractId s
 		return nil, fmt.Errorf("contract already closed with outcome %s", *outcome)
 	}
 	lastReport := created
-	rows, err := tx.Query(ctx, `SELECT party, used_transfer_byte_count, checkpoint, close_time FROM contract_close WHERE contract_id=$1`, contractId)
+	rows, err := tx.Query(ctx, renderContractIdDays(contractExpiryClosesSql, contractId), contractId)
 	if err != nil {
 		return nil, fmt.Errorf("read original expiry reports: %w", err)
 	}
@@ -175,7 +183,7 @@ func inspectContractExpiryInTx(ctx context.Context, tx server.PgTx, contractId s
 		}
 	}
 	if writeProof {
-		result, err := tx.Exec(ctx, `UPDATE transfer_contract SET usage_unverified=true,provider_usage=$2 WHERE contract_id=$1 AND outcome IS NULL`, contractId, snapshot)
+		result, err := tx.Exec(ctx, renderContractIdDays(contractExpiryRetainProofSql, contractId), contractId, snapshot)
 		if err != nil {
 			return nil, fmt.Errorf("retain original expiry proof: %w", err)
 		}

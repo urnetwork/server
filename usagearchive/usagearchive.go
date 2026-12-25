@@ -17,6 +17,16 @@
 // bounds, the counts, the row digest, and the SHA-256 of the COPY stream and of
 // the file.
 //
+// Since 2026-12-21 a week is copied in parts (export_parts.go): each part holds
+// the rows of one contract id range of the week, read in consecutive batches
+// by one run, as a zstd file of its own. A run that stops at its deadline
+// keeps the parts it finished, and the next run reads on after the last one
+// instead of from the week's first batch. The parts concatenated in order are
+// the week's copy (`cat <name>.part*.copy.zst | zstd -dc` restores it), and
+// the manifest (PartsManifestFormat) lists them with their own counts and
+// digests, which sum to the week's. Copies written before then are one file
+// (ManifestFormat); they still verify, register and restore.
+//
 // # The row digest
 //
 // Each line of the COPY stream, without its newline, is hashed with MD5; the
@@ -52,8 +62,15 @@ const (
 	LedgerTable  = "st_provider_usage_archive_export"
 )
 
-// The manifest format this package writes and reads.
-const ManifestFormat = "st_provider_usage_archive_export/v1"
+// The manifest formats this package reads: a copy that is one file, as
+// exports wrote until 2026-12-21, and a copy in parts, as they write since.
+const (
+	ManifestFormat      = "st_provider_usage_archive_export/v1"
+	PartsManifestFormat = "st_provider_usage_archive_export/v2"
+)
+
+// The format of an unfinished export's progress file (export_parts.go).
+const ProgressFormat = "st_provider_usage_archive_export_progress/v1"
 
 // The columns of the archive, in the order a copy holds them.
 const archiveColumns = "contract_id, outcome, close_time, provider_usage"
@@ -123,6 +140,12 @@ func StatsRangeSql(table string, from string, to string) string {
 // The row digest of a table with the archive's columns.
 func DigestSql(table string) string {
 	return fmt.Sprintf(`SELECT count(*), %s FROM %s`, digestExpressionSql, table)
+}
+
+// The row count of the rows in [from, to): a slice of the exporter's count of
+// a week (countWeekRows). from and to must match contractIdPattern.
+func CountRangeSql(table string, from string, to string) string {
+	return fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s`, table, rangePredicateSql(from, to))
 }
 
 // The row count and row digest of the rows in [from, to): a batch of the drop

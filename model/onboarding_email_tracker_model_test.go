@@ -127,7 +127,8 @@ func TestOnboardingEmailTrackerAttribution(t *testing.T) {
 // The rebuild as it was before feedback and subscription starts moved to semi
 // joins, kept verbatim as the oracle for that rewrite. It probes
 // account_feedback and subscription_renewal once per send, and again inside
-// engaged because classified is inlined.
+// engaged because classified is inlined. Since 2026-12-16 both count a
+// connect.day on the send's own day, as it keeps only its day.
 const onboardingEmailTrackerReferenceRebuildSql = `
 	WITH candidate_sends AS MATERIALIZED (
 		SELECT
@@ -248,7 +249,7 @@ const onboardingEmailTrackerReferenceRebuildSql = `
 					) AS legacy_ambiguous
 				FROM network_onboarding_event AS raw
 				WHERE raw.network_id = sends.network_id
-					AND raw.at >= sends.sent_at
+					AND (raw.at >= sends.sent_at OR (raw.name = 'connect.day' AND raw.at >= date_trunc('day', sends.sent_at)))
 					AND raw.at < sends.sent_at + INTERVAL '30 days'
 					AND raw.name IN (
 						'email.delivered', 'email.opened', 'email.clicked',

@@ -112,6 +112,7 @@ func giftTestWithinSecond(a time.Time, b time.Time) bool {
 // Pro marker of no data over the same window, and the first cycle's Pro grant. The
 // code's window is the year; its redeem-by stays the order's.
 func TestRedeemGiftCodeStartsNow(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		defer Testing_SetGiftConfig(Testing_GiftConfig())()
@@ -151,10 +152,8 @@ func TestRedeemGiftCodeStartsNow(t *testing.T) {
 		if !markerPro || byteCount != 0 || markerNetworkId != networkId || !startTime.Equal(renewal.startTime) || !endTime.Equal(renewal.endTime) {
 			t.Fatalf("the marker is %s-%s %d bytes pro %t", startTime, endTime, byteCount, markerPro)
 		}
-		if 0 < Pro().DataAmount(true) {
-			if count := giftTestRunningCycleGrants(t, ctx, networkId, server.NowUtc()); count != 1 {
-				t.Fatalf("the gift granted %d running cycles", count)
-			}
+		if count := giftTestRunningCycleGrants(t, ctx, networkId, server.NowUtc()); count != 1 {
+			t.Fatalf("the gift granted %d running cycles", count)
 		}
 
 		listed := GetGiftOrderCodes(ctx, order.GiftOrderId)
@@ -374,6 +373,7 @@ func giftTestReferrer(t testing.TB, ctx context.Context, networkId server.Id) *s
 // years are refused on the giver's network); and never past the giver's
 // referral cap.
 func TestRedeemGiftCodeLinksTheGiversReferral(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		defer Testing_SetGiftConfig(Testing_GiftConfig())()
@@ -415,10 +415,6 @@ func TestRedeemGiftCodeLinksTheGiversReferral(t *testing.T) {
 		}
 
 		// capped
-		if Pro().MaxReferrals <= 0 {
-			t.Log("pro.yml has no referral cap here; the capped case is skipped")
-			return
-		}
 		cappedGiverNetworkId := giftTestNetwork(t, ctx, "synthetic-gift-capped")
 		CreateNetworkReferralCode(ctx, cappedGiverNetworkId)
 		server.Tx(ctx, func(tx server.PgTx) {
@@ -517,6 +513,7 @@ func TestNetworkCreateWithGiftCode(t *testing.T) {
 // nothing. A queued gift refunded while a paid period runs ends alone: the
 // period keeps its cycle grant and the network stays Pro.
 func TestGiftClawbackEndsTheYear(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		defer Testing_SetGiftConfig(Testing_GiftConfig())()
@@ -538,8 +535,7 @@ func TestGiftClawbackEndsTheYear(t *testing.T) {
 		if result.Error != nil {
 			t.Fatalf("redeem answered %+v", result)
 		}
-		granted := 0 < Pro().DataAmount(true)
-		if granted && giftTestRunningCycleGrants(t, ctx, networkId, server.NowUtc()) != 1 {
+		if giftTestRunningCycleGrants(t, ctx, networkId, server.NowUtc()) != 1 {
 			t.Fatal("the gift granted no cycle")
 		}
 
@@ -568,12 +564,10 @@ func TestGiftClawbackEndsTheYear(t *testing.T) {
 		if IsProNetwork(ctx, networkId) {
 			t.Fatal("the network is Pro after the refund")
 		}
-		if granted {
-			grantedIds, _ := Testing_GrantDueProCycles(ctx, now.Add(2*time.Hour))
-			for _, grantedId := range grantedIds {
-				if grantedId == networkId {
-					t.Fatal("the sweep granted a refunded year a cycle")
-				}
+		grantedIds, _ := Testing_GrantDueProCycles(ctx, now.Add(2*time.Hour))
+		for _, grantedId := range grantedIds {
+			if grantedId == networkId {
+				t.Fatal("the sweep granted a refunded year a cycle")
 			}
 		}
 		if found, voided, ended := clawback(order.StripeSessionId, now.Add(time.Minute)); !found || voided != 0 || len(ended) != 0 {

@@ -4,7 +4,7 @@ package controller
 // test database (model/crypto_address_sweep_model.go,
 // model/crypto_payment_model.go).
 //
-// Needs the test database (server.DefaultTestEnv) and pro.yml.
+// Needs the test database (server.DefaultTestEnv).
 
 import (
 	"context"
@@ -24,7 +24,7 @@ import (
 // The cursor and the position are written back as given. The issued address
 // probe and lookup see every invoice of the coin, with its time.
 func TestCryptoAddressSweepTablesReadAndWrite(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		networkId, _, _ := cryptoDbTestNetwork(t, ctx, "sweeptables")

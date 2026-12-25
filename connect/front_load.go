@@ -90,7 +90,54 @@ func newFrontServerFromEnv() (*frontServer, error) {
 		glog.Infof("[front]ech: %d keys, %d advertised, for public names %s\n", keyCount, retryKeyCount, strings.Join(echKeySet.PublicNames(), ", "))
 	}
 	settings.Front.Tls.Ech = echKeySet
+	echSplit, err := loadFrontEchSplit()
+	if err != nil {
+		return nil, err
+	}
+	if echSplit != nil {
+		settings.EchSplit = echSplit
+		settings.Front.Tls.EchSplit = echSplit.Keys
+	}
 	return newFrontServer(load, settings)
+}
+
+// The environment that turns the ECH split step on, with the vault's
+// ech/enclave.yml: tlsedge's address on the lb host, and the user roots
+// whose mcp.<net>.<root> names are MCP enclave endpoints (sidecar
+// DESIGN-MCP.md §51.10).
+const (
+	frontEchSplitTlsEdgeEnvName = "WARP_LBALT_TLSEDGE_ADDRESS"
+	frontEchSplitRootsEnvName   = "WARP_LBALT_USER_ROOTS"
+)
+
+// The ECH split step's settings, or nil while gate G-ECH-enclave is closed:
+// without the vault's ech/enclave.yml, or without tlsedge's address and the
+// user roots. Each missing part is logged once, by name only. A key file the
+// front can't use fails connect's start, as ech.yml's does.
+func loadFrontEchSplit() (*nginx.EchSplitSettings, error) {
+	keyFilePath, err := server.Vault.ResourcePath(nginx.EchSplitKeyFileResource)
+	if errors.Is(err, server.ErrResourceNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", nginx.EchSplitKeyFileResource, err)
+	}
+	keySet, err := nginx.LoadEchSplitKeySet(keyFilePath)
+	if err != nil {
+		return nil, err
+	}
+	tlsEdgeAddress := os.Getenv(frontEchSplitTlsEdgeEnvName)
+	roots := strings.Fields(strings.ReplaceAll(os.Getenv(frontEchSplitRootsEnvName), ",", " "))
+	if tlsEdgeAddress == "" || len(roots) == 0 {
+		glog.Infof("[front]ech split: %s is there but %s or %s is not set; the split stays off\n", nginx.EchSplitKeyFileResource, frontEchSplitTlsEdgeEnvName, frontEchSplitRootsEnvName)
+		return nil, nil
+	}
+	keyCount, retryKeyCount := keySet.KeyCounts()
+	glog.Infof("[front]ech split: %d keys, %d advertised, for public names %s\n", keyCount, retryKeyCount, strings.Join(keySet.PublicNames(), ", "))
+	settings := nginx.DefaultEchSplitSettings()
+	settings.Keys = keySet
+	settings.Route = nginx.NewEchSplitTlsEdgeRoute(tlsEdgeAddress, roots, nil)
+	return settings, nil
 }
 
 // The front's ECH keys from the vault's ech/ech.yml and their public names'

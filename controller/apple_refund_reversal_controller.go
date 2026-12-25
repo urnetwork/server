@@ -113,8 +113,22 @@ func (self *appleRefundReversalDbTx) Restore(transaction *validatedAppleTransact
 		transaction.expiresTime.Add(SubscriptionGracePeriod),
 		now,
 	)
-	if err != nil || restored == nil {
-		return restored, err
+	if err != nil {
+		return nil, err
+	}
+	if restored == nil {
+		// the window of a credit from before the ledger does not name the
+		// transaction, and the credit gate's own step gives back its rest
+		if !appleWindowCutInTx(self.tx, self.ctx, transaction) ||
+			!appleGiveBackWindowRestInTx(self.tx, self.ctx, server.NewId(), transaction, now) {
+			return nil, nil
+		}
+		return &model.ReconcileSubscriptionRenewal{
+			NetworkId:     transaction.networkId,
+			StartTime:     now,
+			EndTime:       transaction.expiresTime.Add(SubscriptionGracePeriod),
+			TransactionId: transaction.transactionId,
+		}, nil
 	}
 	// the cycle due now, when the refund's cycle did not come back with the
 	// window (a credit path's step; the hourly sweep would grant it within the

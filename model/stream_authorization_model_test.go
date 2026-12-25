@@ -27,10 +27,10 @@ func TestStreamAuthorizationRemoteRevokeWithoutNotifications(t *testing.T) {
 			}
 		}
 		genA, genB, streamId := server.NewId(), server.NewId(), server.NewId()
-		if err := session.PublishConnectionAuthority(ctx, a, genA, 1, now.Add(90*time.Second)); err != nil {
+		if err := session.PublishConnectionAuthority(ctx, a, genA, 1, now.Add(90*time.Second), time.Time{}); err != nil {
 			t.Fatal(err)
 		}
-		if err := session.PublishConnectionAuthority(ctx, b, genB, 1, now.Add(90*time.Second)); err != nil {
+		if err := session.PublishConnectionAuthority(ctx, b, genB, 1, now.Add(90*time.Second), time.Time{}); err != nil {
 			t.Fatal(err)
 		}
 		if err := storeStreamParticipants(ctx, streamId, newStreamKey(clientA, clientB, nil)); err != nil {
@@ -54,7 +54,7 @@ func TestStreamAuthorizationRemoteRevokeWithoutNotifications(t *testing.T) {
 		if err != nil || !latest.Allowed {
 			t.Fatal("valid in-flight endpoint lease changed", latest, err)
 		}
-		if err = session.PublishConnectionAuthority(ctx, b, genB, 1, now.Add(180*time.Second)); err != nil {
+		if err = session.PublishConnectionAuthority(ctx, b, genB, 1, now.Add(180*time.Second), time.Time{}); err != nil {
 			t.Fatal(err)
 		}
 		retired, err := AuthorizeStream(ctx, streamId, now.Add(90*time.Second))
@@ -64,7 +64,7 @@ func TestStreamAuthorizationRemoteRevokeWithoutNotifications(t *testing.T) {
 		// Even a newer independent sign-in on the same client cannot resurrect the
 		// revoked endpoint's stream across an exchange/resident migration.
 		a.SessionId = &sidB
-		if err = session.PublishConnectionAuthority(ctx, a, server.NewId(), 1, now.Add(180*time.Second)); err != nil {
+		if err = session.PublishConnectionAuthority(ctx, a, server.NewId(), 1, now.Add(180*time.Second), time.Time{}); err != nil {
 			t.Fatal(err)
 		}
 		replay, err := AuthorizeStream(ctx, streamId, now.Add(91*time.Second))
@@ -82,11 +82,11 @@ func TestTaggedStreamRequiresBothEndpointLeaseSupport(t *testing.T) {
 		sid := server.NewId()
 		credential := session.NewByJwt(network, user, "compat", false, false).Client(server.NewId(), a)
 		credential.SessionId = &sid
-		if err := session.PublishConnectionAuthority(ctx, credential, server.NewId(), 1, now.Add(time.Minute)); err != nil {
+		if err := session.PublishConnectionAuthority(ctx, credential, server.NewId(), 1, now.Add(time.Minute), time.Time{}); err != nil {
 			t.Fatal(err)
 		}
 		legacy := session.NewByJwt(network, user, "compat", false, false).Client(server.NewId(), b)
-		if err := session.PublishConnectionAuthority(ctx, legacy, server.NewId(), 0, now.Add(time.Minute)); err != nil {
+		if err := session.PublishConnectionAuthority(ctx, legacy, server.NewId(), 0, now.Add(time.Minute), time.Time{}); err != nil {
 			t.Fatal(err)
 		}
 		id := server.NewId()

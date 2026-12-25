@@ -56,6 +56,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/api"
 	connectserver "github.com/urnetwork/server/connect"
+	"github.com/urnetwork/server/internal/loopbackexittest"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
@@ -776,7 +777,11 @@ func setupMcStack(ctx context.Context, label string) (*mcStack, func()) {
 		connect.DefaultPlatformTransportSettings(),
 	)
 
-	providerLocalNat := connect.NewLocalUserNatWithDefaults(providerClient.Ctx(), providerClientId.String())
+	// the echo and stream servers are on loopback: the multi client's probes of
+	// public resolvers and sites are refused at the exit
+	providerLocalNatSettings := connect.DefaultLocalUserNatSettings()
+	loopbackexittest.Restrict(providerLocalNatSettings)
+	providerLocalNat := connect.NewLocalUserNat(providerClient.Ctx(), providerClientId.String(), providerLocalNatSettings)
 	providerRemoteNat := connect.NewRemoteUserNatProviderWithDefaults(providerClient, providerLocalNat)
 
 	providerClient.ContractManager().SetProvideModesWithReturnTraffic(map[protocol.ProvideMode]bool{

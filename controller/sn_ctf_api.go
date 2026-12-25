@@ -15,10 +15,11 @@ package controller
 //
 // Configured before the pool starts (snCtfView.NotStarted: vault2 has not
 // registered it, or its first epoch is still to come while st.yml names no
-// carry), GET /sn/ctf/client answers as before the pool's first root, no
+// live carry), GET /sn/ctf/client answers as before the pool's first root, no
 // epochs and no wins, since nothing has been drawn or won. The routes that
 // describe the pool, its first epoch, its carry and its draws, answer 503 until
-// vault2 has registered it and st.yml names its carry.
+// vault2 has registered it and st.yml names its carry in live mode: a shadow
+// block's carry is never named.
 //
 // The same switch, with st.yml's ctf block on, has the ledger route and the
 // claim relay read the operator's capture the flag pool (stCtfPoolOn); while

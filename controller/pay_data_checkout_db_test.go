@@ -15,12 +15,13 @@ import (
 
 // Database-backed tests for the buy-data flow: network name resolution and the
 // webhook apply paths (Stripe, the legacy Coinbase metadata). These need the
-// test database (server.DefaultTestEnv) and pro.yml. The USDC on Solana data
+// test database (server.DefaultTestEnv). The USDC on Solana data
 // pack credit is pay_data_solana_db_test.go.
 
 // TestFindNetworkByName pins the resolution the buy-data page relies on:
 // case-insensitive, exact, and NOT the sign-up similarity check.
 func TestFindNetworkByName(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		networkId := server.NewId()
@@ -135,7 +136,7 @@ func payDataMessageTestEnv(t testing.TB) <-chan Template {
 // from a buy-data checkout made FOR a network lands the data on that network,
 // and a retry of the same event does not land it twice.
 func TestStripeWebhookAppliesDataToNamedNetwork(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	sessionId := "cs_test_buydata_1"
 	stripeBuyDataTestEnv(t, map[string][]*StripeLineItem{
 		sessionId: {
@@ -211,7 +212,7 @@ func TestStripeWebhookAppliesDataToNamedNetwork(t *testing.T) {
 // such charges (crypto moved to USDC on Solana), but the webhook still honors
 // the metadata for any charge that carries it.
 func TestCoinbaseWebhookAppliesDataToNamedNetwork(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	coinbaseBuyDataTestEnv(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {

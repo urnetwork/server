@@ -494,6 +494,12 @@ func TestDefaultNetworkCreateSourceLimitSettings(t *testing.T) {
 		LongWindow:       24 * time.Hour,
 		LongLimit:        50,
 		AsnWindow:        time.Hour,
+
+		// 20 times the five a day of an address, and ten times that
+		ExtenderAddressLimit: 100,
+		ExtenderShortLimit:   100,
+		ExtenderLongLimit:    100,
+		ExtenderOwnerLimit:   1000,
 	}
 	if *settings != want {
 		t.Fatalf("default settings %+v, want %+v", *settings, want)

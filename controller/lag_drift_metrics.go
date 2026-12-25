@@ -69,15 +69,26 @@ var lagDriftVerdictReasonsCounter = prometheus.NewCounterVec(
 
 // How long the visitor waits for a verdict once the frame has finished its
 // run: its reports, at once from a current extender (E4), and the processing.
-var lagDriftProcessingHistogram = prometheus.NewHistogram(
-	prometheus.HistogramOpts{
-		Namespace: "urnetwork",
-		Subsystem: "lag",
-		Name:      "drift_processing_seconds",
-		Help:      "From a drift run's finish to its completion (E5), for runs the frame finished",
-		Buckets:   []float64{0.5, 1, 2, 5, 10, 15, 20, 25, 35, 60, 120},
-	},
-)
+//
+// No labels: a process exports the histogram from its first finished run on.
+// Every service that links the controller registers it, about 160 processes,
+// and few of them ever complete a run; a plain histogram exported 12 zero
+// buckets from each, and the lag-dev latency panel read all of them. The
+// panel reads a series that began within its hour whole.
+var lagDriftProcessingHistogram = newLagDriftProcessingHistogram()
+
+func newLagDriftProcessingHistogram() *prometheus.HistogramVec {
+	return prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Namespace: "urnetwork",
+			Subsystem: "lag",
+			Name:      "drift_processing_seconds",
+			Help:      "From a drift run's finish to its completion (E5), for runs the frame finished",
+			Buckets:   []float64{0.5, 1, 2, 5, 10, 15, 20, 25, 35, 60, 120},
+		},
+		[]string{},
+	)
+}
 
 // Set by the drift sweep at the end of each pass, so an alert can read only
 // the newest pass and see a sweep that stopped.
@@ -211,9 +222,17 @@ func countLagDriftRunCompleted(outcome string, stop string, finishToComplete *ti
 		stop = "none"
 	}
 	lagDriftRunOutcomesCounter.WithLabelValues(outcome, stop).Inc()
-	if finishToComplete != nil {
-		lagDriftProcessingHistogram.Observe(max(finishToComplete.Seconds(), 0))
+	observeLagDriftProcessing(lagDriftProcessingHistogram, finishToComplete)
+}
+
+// Observes a run's time from its finish to its completion, for a run the
+// frame finished. A run without a finish observes nothing, so it starts no
+// series either.
+func observeLagDriftProcessing(histogram *prometheus.HistogramVec, finishToComplete *time.Duration) {
+	if finishToComplete == nil {
+		return
 	}
+	histogram.WithLabelValues().Observe(max(finishToComplete.Seconds(), 0))
 }
 
 // Counts a verdict computed for a network's drift test, by the network and

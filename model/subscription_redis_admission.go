@@ -672,12 +672,20 @@ func createRedisTransferEscrowInTx(ctx context.Context, tx server.PgTx, admissio
 	if err := reservation.requirePublishable(); err != nil {
 		return nil, nil, err
 	}
-	var published bool
-	server.Raise(tx.QueryRow(ctx, renderContractIdDays(redisAdmissionPublishedSql, admission.contractId), admission.contractId).Scan(&published))
-	if published {
-		// This attempt's pending tokens are not the published contract's,
-		// whose tokens are no longer pending. Compensation releases them.
-		return nil, nil, errors.New("Redis reservation request already has SQL custody; reconcile its original contract")
+	// Only an attempt of this request writes its contract id, and it notes the
+	// publication first, under this same fence. Without a note there is no
+	// contract to find, so a first attempt sends no read. The read would land on
+	// the newest page of the contract id index, which every insert of the day
+	// writes. The contract's primary key still refuses a second insert.
+	if admission.publicationHasStarted() {
+		var published bool
+		server.Raise(tx.QueryRow(ctx, renderContractIdDays(redisAdmissionPublishedSql, admission.contractId), admission.contractId).Scan(&published))
+		if published {
+			// This attempt's pending tokens are not the published contract's,
+			// whose tokens are no longer pending. Retained recovery decides
+			// them against the contract.
+			return nil, nil, errors.New("Redis reservation request already has SQL custody; reconcile its original contract")
+		}
 	}
 	deadline, err := validateProberShardPayerInTx(ctx, tx, sourceNetworkId, destinationNetworkId, payerNetworkId)
 	if err != nil {
@@ -727,6 +735,7 @@ func createRedisTransferEscrowInTx(ctx context.Context, tx server.PgTx, admissio
 	admission.notePublication()
 	var expirationTime time.Time
 	var completedAt *time.Time
+	var extenders *contractExtenderEndpoints
 	server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
 		for _, b := range selected {
 			batch.Queue(`INSERT INTO transfer_escrow(contract_id,balance_id,balance_byte_count,redis_reserved) VALUES($1,$2,$3,true)`, admission.contractId, b.BalanceId, b.BalanceByteCount)
@@ -743,9 +752,10 @@ func createRedisTransferEscrowInTx(ctx context.Context, tx server.PgTx, admissio
 			// usage origin (subscription_network_escrow.go)
 			contractUsageOriginInsertArg(ctx, sourceNetworkId, destinationNetworkId, companionId),
 		).QueryRow(func(row pgx.Row) error { return row.Scan(&expirationTime) })
-		completedAt = queueContractExtenderPublication(batch, admission.contractId, sourceId, destinationId, deadline)
+		extenders, completedAt = queueContractExtenderPublication(batch, admission.contractId, sourceId, destinationId, deadline)
 	})
 	requireContractPublicationDeadline(deadline, completedAt)
+	extenders.insertInTx(ctx, tx, admission.contractId)
 	server.AddTxCommitCount(tx, &contractOpenedCounter, 1)
 	providerWorkRetainReservationInTx(ctx, tx, admission.contractId)
 	contractHoleEventInTx(ctx, tx, admission.contractId, sourceId, destinationId, "create", expirationTime)

@@ -16,7 +16,7 @@ import (
 // Execute the reviewed sibling's real signing, recipient/census refusal and
 // empty-prior controls; absent or skipped capability tests cannot pass the lock.
 func TestReleaseSourceGraphAdmitsHeadSummaryV2(t *testing.T) {
-	requireReviewedCheckout(t, "sn", "urfoundation/sn")
+	requireReviewedCheckout(t, "sn", "urfoundation/sn", "./protocol/headsummary")
 	requiredTestNames := []string{
 		"TestEvidenceSummarySignsExactCutAndCensus",
 		"TestEvidenceSummaryRejectsMissingDuplicateOrUnscopedEvidence",

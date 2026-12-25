@@ -179,7 +179,7 @@ func TestMigrationsParentCompletionPreservesPositiveAndUnknownControls(t *testin
 				wantClass, wantSeverity, wantSustain := "migration-schema-drift", SeverityPage, 1
 				switch kind {
 				case "artifact-fault":
-					source.artifactRows = []Row{syntheticMigrationMissingArtifactRow(t, server.MigrationCount(), "transfer_escrow_balance_contract")}
+					source.artifactRows = []Row{syntheticMigrationMissingArtifactRow(t, server.MigrationCount(), "account_payment_contract_retention_pending")}
 				case "identity-fault":
 					source.catalogRows[0][1] = strings.Repeat("0", 64)
 				case "unknown-successor":
@@ -218,7 +218,7 @@ func TestMigrationsParentCompletionPreservesPositiveAndUnknownControls(t *testin
 
 func TestMigrationsParentCompletionInterruptedPositiveHasNoHealthySentinel(t *testing.T) {
 	source := newMigrationsCompletionSource(t)
-	source.artifactRows = []Row{syntheticMigrationMissingArtifactRow(t, server.MigrationCount(), "transfer_escrow_balance_contract")}
+	source.artifactRows = []Row{syntheticMigrationMissingArtifactRow(t, server.MigrationCount(), "account_payment_contract_retention_pending")}
 	ctx, cancel := context.WithCancel(context.Background())
 	source.catalogReturn = func(sourceCtx context.Context) ([]Row, error) {
 		cancel()

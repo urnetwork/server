@@ -15,7 +15,6 @@ import (
 	"github.com/urnetwork/server/session"
 
 	"github.com/stripe/stripe-go/v85"
-	stripecheckout "github.com/stripe/stripe-go/v85/checkout/session"
 )
 
 // Buy data without signing in.
@@ -219,11 +218,8 @@ func PayDataCheckout(
 	networkNameArg := strings.TrimSpace(args.NetworkName)
 	if networkNameArg != "" {
 		networkId, storedName := model.FindNetworkByName(clientSession.Ctx, networkNameArg)
-		if networkId == nil {
+		if networkId == nil || expiringDestination(clientSession.Ctx, *networkId) {
 			return payDataCheckoutError(PurchaseErrorCodeNetworkNotFound, fmt.Sprintf("No network named %s", networkNameArg)), nil
-		}
-		if refuseGuestDestination(clientSession.Ctx, *networkId) {
-			return payDataCheckoutError(PurchaseErrorCodeGuestSignInRequired, purchaseGuestNetworkMessage), nil
 		}
 		target.NetworkId = networkId
 		target.NetworkName = storedName
@@ -382,8 +378,7 @@ func payDataStripeCheckout(ctx context.Context, target payDataTarget) (checkoutU
 	params := payDataStripeSessionParams(target, urls, lineItems)
 	stripeSetIdempotencyKey(ctx, params, "checkout-session")
 
-	stripe.Key = stripeApiTokenFunc()
-	checkoutSession, err := stripecheckout.New(params)
+	checkoutSession, err := stripeClientForToken(stripeApiTokenFunc()).CheckoutSessions.New(params)
 	if err != nil {
 		glog.Errorf("[paydata]could not create stripe checkout session for %s: %s\n", target.ItemId, err)
 		return "", "", PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again."

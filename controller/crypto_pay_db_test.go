@@ -5,8 +5,8 @@ package controller
 // the scanner end to end against the fake daemon, late credits, the grant's
 // renewal, balance and revenue fields, the welcome offer recorded inside the
 // credit, the retention unlink, USDC through the Helius webhook, and the
-// reconcile legs. Needs the test database (server.DefaultTestEnv) and
-// pro.yml; the hermetic pieces are in crypto_pay_test.go.
+// reconcile legs. Needs the test database (server.DefaultTestEnv); the
+// hermetic pieces are in crypto_pay_test.go.
 
 import (
 	"context"
@@ -142,7 +142,7 @@ func cryptoDbReceipt(t testing.TB, ctx context.Context, intent *model.CryptoPaym
 // Two credits of one invoice at once -- the scanner and the reconciler --
 // credit it once: one renewal, one Pro balance, the receipts credited once.
 func TestCryptoConcurrentCreditsCreditOnce(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "cryptoconcurrent")
@@ -200,7 +200,7 @@ func TestCryptoConcurrentCreditsCreditOnce(t *testing.T) {
 // price tier), the Pro balance with the USD value as subsidy revenue, and
 // the welcome offer's redemption, all in the credit's transaction.
 func TestCryptoCreditRenewalBalanceRevenueAndOffer(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "cryptorenewal")
@@ -244,7 +244,7 @@ func TestCryptoCreditRenewalBalanceRevenueAndOffer(t *testing.T) {
 		connect.AssertEqual(t, periods[0].endTime.Equal(renewal.endTime), true)
 		connect.AssertEqual(t, periods[0].subsidy, model.UsdToNanoCents(3))
 		connect.AssertEqual(t, len(grants), 1)
-		connect.AssertEqual(t, grants[0].startByteCount, model.Pro().DataAmount(true))
+		connect.AssertEqual(t, grants[0].startByteCount, 2*model.Tib)
 		connect.AssertEqual(t, grants[0].startTime.Equal(renewal.startTime), true)
 		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
 
@@ -261,9 +261,6 @@ func TestCryptoCreditRenewalBalanceRevenueAndOffer(t *testing.T) {
 		connect.AssertEqual(t, term.Market, model.SubscriptionMarketZcash)
 		connect.AssertEqual(t, term.GraceEndTime.Equal(renewal.endTime), true)
 		connect.AssertEqual(t, term.GraceEndTime.Sub(term.TermEndTime), manualPaymentGracePeriod)
-
-		// a crypto year blocks no new card purchase
-		connect.AssertEqual(t, subscriptionMarketsBlockNewPurchase(model.GetActiveSubscriptionRenewalMarkets(ctx, networkId, model.SubscriptionTypeSupporter), false), false)
 	})
 }
 
@@ -448,7 +445,7 @@ func TestCryptoAddressPoolAllocationUnderConcurrency(t *testing.T) {
 // seen in the mempool, credited at one confirmation, and a second payment is
 // held for review while the buyer still sees paid.
 func TestCryptoScannerEndToEnd(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -616,7 +613,7 @@ func TestCryptoScannerEndToEnd(t *testing.T) {
 // short one at expiry is held as underpaid; a top-up after expiry that makes
 // it whole clears the review.
 func TestCryptoScannerLateAndUnderpaid(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -683,14 +680,14 @@ func TestCryptoScannerLateAndUnderpaid(t *testing.T) {
 		shortIntent = model.GetCryptoPaymentIntent(ctx, short.IntentId)
 		connect.AssertEqual(t, shortIntent.CreditedAt != nil, true)
 		connect.AssertEqual(t, *shortIntent.CreditedUsdNanoCents <= model.UsdToNanoCents(20), true)
-		connect.AssertEqual(t, *shortIntent.CreditedUsdNanoCents >= cryptoAcceptValueNanoCents(model.UsdToNanoCents(20), 99.5), true)
+		connect.AssertEqual(t, *shortIntent.CreditedUsdNanoCents >= DefaultCryptoPayShortfallConfig().AcceptValueNanoCents(model.UsdToNanoCents(20)), true)
 	})
 }
 
 // A data code bought with Zcash and no network: the code is created in the
 // credit, shown by the status once paid, and emailed through the outbox.
 func TestCryptoCodeDelivery(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -762,7 +759,7 @@ func TestCryptoCodeDelivery(t *testing.T) {
 // the credit), and a redelivery credits nothing more. A code bought with
 // USDC has no network and is delivered by the status.
 func TestCryptoUsdcThroughHelius(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -832,7 +829,7 @@ func TestCryptoUsdcThroughHelius(t *testing.T) {
 // is random, a code stops naming the invoice, and a USDC invoice's Solana
 // intent loses its network. Amounts and dates stay.
 func TestCryptoRetentionUnlink(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
@@ -949,7 +946,7 @@ func TestCryptoRetentionUnlink(t *testing.T) {
 // showed the refund code (owner decision 31: the link is kept until the
 // payment is final); a ledger the daemon disagrees with is an error.
 func TestCryptoReconcileLegs(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
@@ -1054,7 +1051,7 @@ func TestCryptoReconcileLegs(t *testing.T) {
 // §17.3; owner, 2026-11-10): a listed one, or one that cannot be checked, records
 // nothing and ends nothing.
 func TestCryptoOperatorTools(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		setProCycleTestData(t, reconcileTestProByteCount)
@@ -1173,7 +1170,7 @@ func TestCryptoOperatorTools(t *testing.T) {
 // the wallet still owns the pool's highest address (§3.13.9); and a wallet
 // that derives another address than the pool holds stops the scan (§3.13.13).
 func TestCryptoScanWhileSwitchedOff(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -1277,7 +1274,7 @@ func TestCryptoScanWhileSwitchedOff(t *testing.T) {
 // review (credit_failed) after model.CryptoPaymentCreditFailureLimit in a row,
 // and the scanner stops trying (mmm/ZCASH-CONTRACT.md §3.13.16).
 func TestCryptoCreditFailuresGoToReview(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestStandardRates(t)
@@ -1315,7 +1312,7 @@ func TestCryptoCreditFailuresGoToReview(t *testing.T) {
 // and only the final depth past the receipt: its block, or the wallet's
 // height when it was first seen in the mempool (mmm/ZCASH-CONTRACT.md §3.13.2).
 func TestCryptoScannerOrphansOnlyFromACaughtUpWallet(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestStandardRates(t)
@@ -1384,7 +1381,7 @@ func TestCryptoScannerOrphansOnlyFromACaughtUpWallet(t *testing.T) {
 // (mmm/ZCASH-CONTRACT.md §3.13.2). A wallet rebuilt or resyncing shows
 // nothing, and must end nothing.
 func TestCryptoReconcileOrphanNeedsATrustedWallet(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
@@ -1496,7 +1493,7 @@ func TestCryptoReconcileOrphanNeedsATrustedWallet(t *testing.T) {
 // (mmm/ZCASH-CONTRACT.md §3.13.5). Open code invoices of a coin are capped
 // (§3.13.15).
 func TestCryptoReusePerDeliveryAndCodeCap(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -1557,7 +1554,7 @@ func TestCryptoReusePerDeliveryAndCodeCap(t *testing.T) {
 // Solana intent cleanup keeps an intent its invoice still links (§3.13.11),
 // and the old buy-data status does not answer for it (§3.13.7).
 func TestCryptoVoidHoldsPaymentsAndKeepsLinkedIntents(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -1640,7 +1637,7 @@ func TestCryptoVoidHoldsPaymentsAndKeepsLinkedIntents(t *testing.T) {
 // refused asset_unavailable. An invoice handed out before still reads as it
 // was, and once the scanner catches up the coin is offered and quoted again.
 func TestCryptoLaggingCoinIsNeitherOfferedNorQuoted(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()

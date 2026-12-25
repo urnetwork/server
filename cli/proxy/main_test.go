@@ -3,14 +3,21 @@ package main
 import (
 	"bytes"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/netip"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/internal/loopbackpprof"
+	"github.com/urnetwork/server/internal/loopbackpprof/loopbackpproftest"
 	"github.com/urnetwork/server/proxy"
 )
 
@@ -228,6 +235,63 @@ func TestProxyMainAppliesTheHostGoMemoryLimit(t *testing.T) {
 	}
 }
 
+// main sets the collector from the host's Go memory limit once that limit is
+// in place, and before the process builds its device manager and its working
+// set (proxy.TestApplyHostGcPercentFollowsTheHostGoMemoryLimit tests what it
+// sets). Before 2026-12-21 main set none, and every proxy process ran GOGC
+// 100 (server CPUOPT21.md, do now 1).
+func TestProxyMainAppliesTheHostGcPercentAfterTheGoMemoryLimit(t *testing.T) {
+	source, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainStart := strings.Index(string(source), "func main()")
+	if mainStart < 0 {
+		t.Fatal("main function not found")
+	}
+	mainSource := string(source[mainStart:])
+	limitIndex := strings.Index(mainSource, "proxy.ApplyHostGoMemoryLimit()")
+	gcPercentIndex := strings.Index(mainSource, "proxy.ApplyHostGcPercent()")
+	if gcPercentIndex < 0 {
+		t.Fatal("production main does not set the collector from the host's memory limit")
+	}
+	if limitIndex < 0 || gcPercentIndex < limitIndex {
+		t.Fatal("production main sets the collector before it applies the host's Go memory limit")
+	}
+	if managerIndex := strings.Index(mainSource, "proxy.NewProxyDeviceManager("); managerIndex < 0 || managerIndex < gcPercentIndex {
+		t.Fatal("production main builds its device manager before it sets the collector")
+	}
+}
+
+// main sizes the score page cache from the host's Go memory limit once that
+// limit is in place, and before the process builds its device manager, whose
+// devices search for providers
+// (proxy.TestApplyHostScorePageCacheOnlyAtALargeMemoryLimit tests the
+// decision). Before 2026-12-22 main left it at the model's 64 MiB (server
+// CPUOPT21.md, do now 4).
+func TestProxyMainAppliesTheHostScorePageCacheAfterTheGoMemoryLimit(t *testing.T) {
+	source, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainStart := strings.Index(string(source), "func main()")
+	if mainStart < 0 {
+		t.Fatal("main function not found")
+	}
+	mainSource := string(source[mainStart:])
+	limitIndex := strings.Index(mainSource, "proxy.ApplyHostGoMemoryLimit()")
+	cacheIndex := strings.Index(mainSource, "proxy.ApplyHostScorePageCache()")
+	if cacheIndex < 0 {
+		t.Fatal("production main does not size the score page cache")
+	}
+	if limitIndex < 0 || cacheIndex < limitIndex {
+		t.Fatal("production main sizes the score page cache before it applies the host's Go memory limit")
+	}
+	if managerIndex := strings.Index(mainSource, "proxy.NewProxyDeviceManager("); managerIndex < 0 || managerIndex < cacheIndex {
+		t.Fatal("production main builds its device manager before it sizes the score page cache")
+	}
+}
+
 // The environment variable that makes this test binary run the proxy's main
 // with the arguments it holds, as the proxy binary would.
 const proxyMainTestArgsEnvironment = "URNETWORK_PROXY_MAIN_TEST_ARGS"
@@ -276,5 +340,76 @@ func TestProxyMainExitsKeepTheirOutput(t *testing.T) {
 		if code != 2 || !strings.Contains(stderr, "panic: WARP_VERSION not set") {
 			t.Fatalf("a panic in main ended with %d and printed %q", code, stderr)
 		}
+	}
+}
+
+// The proxy's listener serves pprof on the loopback and publishes its port
+// in the default registry the stats push gathers, until it closes; with
+// PROXY_PPROF=0 it binds and publishes nothing.
+func TestProxyLoopbackPprofServesUntilClosed(t *testing.T) {
+	t.Setenv(loopbackpprof.Proxy.EnvName(), "")
+	pprofListener := startProxyLoopbackPprof()
+	if pprofListener == nil {
+		t.Fatal("the proxy started no loopback pprof listener")
+	}
+	port := pprofListener.Port()
+	if published := loopbackpproftest.Port(t, loopbackpprof.Proxy, prometheus.DefaultGatherer); published == 0 || published != port {
+		t.Fatalf("published port %d, bound %d", published, port)
+	}
+	if !loopbackpproftest.ServesHeapProfile(port) {
+		t.Fatal("no heap profile was served")
+	}
+	pprofListener.Close()
+	if published := loopbackpproftest.Port(t, loopbackpprof.Proxy, prometheus.DefaultGatherer); published != 0 || loopbackpproftest.Accepts(port) {
+		t.Fatalf("the port %d is still published (%d) or accepts after the listener closed", port, published)
+	}
+
+	t.Setenv(loopbackpprof.Proxy.EnvName(), "0")
+	if pprofListener := startProxyLoopbackPprof(); pprofListener != nil {
+		pprofListener.Close()
+		t.Fatal("PROXY_PPROF=0 started a listener")
+	}
+	if published := loopbackpproftest.Port(t, loopbackpprof.Proxy, prometheus.DefaultGatherer); published != 0 {
+		t.Fatalf("PROXY_PPROF=0 published port %d", published)
+	}
+}
+
+// main starts the listener once, before the readiness that gates /status, so
+// a start that never gets ready can be profiled.
+func TestProxyMainServesLoopbackPprofBeforeReadiness(t *testing.T) {
+	fileSet := token.NewFileSet()
+	file, err := parser.ParseFile(fileSet, "main.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startCount := 0
+	startLine, readinessLine := 0, 0
+	ast.Inspect(file, func(node ast.Node) bool {
+		function, ok := node.(*ast.FuncDecl)
+		if !ok || function.Name.Name != "main" {
+			return true
+		}
+		ast.Inspect(function.Body, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			switch fun := call.Fun.(type) {
+			case *ast.Ident:
+				if fun.Name == "startProxyLoopbackPprof" {
+					startCount++
+					startLine = fileSet.Position(call.Pos()).Line
+				}
+			case *ast.SelectorExpr:
+				if receiver, ok := fun.X.(*ast.Ident); ok && receiver.Name == "proxy" && fun.Sel.Name == "NewReadiness" {
+					readinessLine = fileSet.Position(call.Pos()).Line
+				}
+			}
+			return true
+		})
+		return false
+	})
+	if startCount != 1 || readinessLine == 0 || readinessLine < startLine {
+		t.Fatalf("main starts the listener %d times (line %d), readiness at line %d; want once, before readiness", startCount, startLine, readinessLine)
 	}
 }

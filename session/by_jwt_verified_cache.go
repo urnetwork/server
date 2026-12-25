@@ -19,7 +19,8 @@
 //
 // The rules of an entry:
 //   - Key: SHA-256 of the whole token as presented, so two tokens that differ
-//     in any byte, a signature byte among them, never share an entry.
+//     in any byte, a signature byte among them, never share an entry. It is
+//     hashed without copying the token to the heap (newByJwtVerifiedCacheKey).
 //   - Successes only: a malformed token, a bad signature, a refused signing
 //     method or an unknown kid is never remembered, so a retry verifies again
 //     (and verifies once a reread gains its key).
@@ -114,8 +115,23 @@ func newByJwtVerifiedCache(settings *byJwtKeyringSettings) *byJwtVerifiedCache {
 	return cache
 }
 
-func newByJwtVerifiedCacheKey(jwtSigned string) byJwtVerifiedCacheKey {
-	return sha256.Sum256([]byte(jwtSigned))
+// The bytes of a token copied to the stack at a time to hash it: a multiple of
+// the SHA-256 block size, so the digest hashes whole blocks from it.
+const byJwtVerifiedCacheKeyChunkSize = 8 * sha256.BlockSize
+
+// SHA-256 of the whole token, every byte of it in order. The token is hashed
+// from a chunk on the stack, so a lookup does not copy the token (about
+// 1 KiB) to the heap, as converting it to a byte slice did.
+func newByJwtVerifiedCacheKey(jwtSigned string) (key byJwtVerifiedCacheKey) {
+	digest := sha256.New()
+	var chunk [byJwtVerifiedCacheKeyChunkSize]byte
+	for remaining := jwtSigned; 0 < len(remaining); {
+		n := copy(chunk[:], remaining)
+		digest.Write(chunk[:n])
+		remaining = remaining[n:]
+	}
+	digest.Sum(key[:0])
+	return key
 }
 
 func (self *byJwtVerifiedCache) shard(key byJwtVerifiedCacheKey) *byJwtVerifiedCacheShard {

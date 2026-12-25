@@ -71,7 +71,7 @@ func testProOnlyProxyPlans(t testing.TB, enforceFeatures bool) {
 // signing in is told SOCKS stopped. A credential that is not a proxy's signed
 // id, or a malformed caller, notes nothing.
 func TestSocksSignInNotesSocksUseWhateverThePlanAnswers(t *testing.T) {
-	// only the signing secret: the plan is read through the manager's reader
+	// only the signing secret: the plan is read through the manager's readers
 	// below, so this test never parses pro.yml for the process
 	t.Cleanup(server.Vault.PushSimpleResource("proxy.yml", []byte("secrets:\n  - synthetic-feature-use-secret\n")))
 	manager := newHttpConnectTestManager(t)
@@ -87,6 +87,10 @@ func TestSocksSignInNotesSocksUseWhateverThePlanAnswers(t *testing.T) {
 		planLock.Lock()
 		defer planLock.Unlock()
 		return planAllows
+	}
+	// a refused sign-in also asks whether the plan has hosted proxies at all
+	manager.proxyHostedReader = func(context.Context, server.Id) bool {
+		return true
 	}
 	setPlanAllows := func(allows bool) {
 		planLock.Lock()

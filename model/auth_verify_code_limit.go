@@ -61,7 +61,11 @@ const AccountActionVerifyCodeKilled = "verify_code_killed"
 // count toward its lockouts.
 const VerifyCodeStrikeWindow = 7 * 24 * time.Hour
 
-// The wrong tries of one client network (a /29 or /56) across every address.
+// The wrong tries of one client network (a /29 or /56) across every address. A
+// client network's known extenders are allowed server.ExtenderLimitFanOut times
+// as many between them (signInExtenderBudget): the people behind one extender's
+// address mistype their codes too. A code, an email or phone and a signed-in
+// network take no more tries than elsewhere.
 const (
 	VerifyCodeSourceWrongTryLimit  = 20
 	VerifyCodeSourceWrongTryWindow = time.Hour
@@ -278,16 +282,19 @@ func (self verifyCodeAddress) clear(ctx context.Context) {
 
 // Holds a place for a try in a caller's budget of wrong tries, a sliding window
 // whose members are scored by when they leave it, unless the budget is spent.
-// A refusal adds nothing. Returns 1 and 0, or 0 and the milliseconds until the
-// oldest place leaves the window. ARGV: now, when this place leaves the window,
-// the place's member, the limit, the window (milliseconds).
+// A refusal adds nothing. Returns 1 and 0, or 0 and the milliseconds until
+// enough places have left the window for one more: the oldest, or more where a
+// known extender's tries filled the budget past this limit. ARGV: now, when this
+// place leaves the window, the place's member, the limit, the window
+// (milliseconds).
 var verifyCodeBudgetScript = redis.NewScript(`
 local key = KEYS[1]
 redis.call('ZREMRANGEBYSCORE', key, '-inf', ARGV[1])
 local count = redis.call('ZCARD', key)
 if tonumber(ARGV[4]) <= count then
-    local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
-    return {0, tonumber(oldest[2]) - tonumber(ARGV[1])}
+    local last = count - tonumber(ARGV[4])
+    local leaving = redis.call('ZRANGE', key, last, last, 'WITHSCORES')
+    return {0, tonumber(leaving[2]) - tonumber(ARGV[1])}
 end
 redis.call('ZADD', key, ARGV[2], ARGV[3])
 redis.call('PEXPIRE', key, ARGV[5])
@@ -333,6 +340,10 @@ type verifyCodeTryLimits struct {
 	// infrastructure address, no token).
 	sourceKey  string
 	networkKey string
+	// the higher budget of the client network's known extenders, which decides
+	// instead of sourceKey's for one of them; "" for any other caller
+	extenderKey   string
+	extenderLimit int
 	// this try's place in the budgets it holds
 	member string
 	held   []string
@@ -352,8 +363,12 @@ func newVerifyCodeTryLimits(clientSession *session.ClientSession, userAuth strin
 		// the fixture's tries count in no history, as in UserAuthAttempt
 		return self
 	}
-	if sourceHashHex := verifyCodeSourceHashHex(clientSession); sourceHashHex != "" {
-		self.sourceKey = fmt.Sprintf("%s{address_%s}.wrong", verifyCodeLimitKeyPrefix, sourceHashHex)
+	if source := verifyCodeSource(clientSession); source != nil {
+		self.sourceKey = fmt.Sprintf("%s{address_%s}.wrong", verifyCodeLimitKeyPrefix, source.IpHashHex())
+		if budget := signInExtenderBudget(server.ExtenderLimitFanOut()); budget.applies(source) {
+			self.extenderKey = fmt.Sprintf("%s%s{address_%s}.wrong", verifyCodeLimitKeyPrefix, budget.keyPrefix, source.IpHashHex())
+			self.extenderLimit = budget.factor * VerifyCodeSourceWrongTryLimit
+		}
 	}
 	if networkId := verifyCodeCallerNetworkId(clientSession); networkId != nil {
 		self.networkKey = fmt.Sprintf("%s{network_%s}.wrong", verifyCodeLimitKeyPrefix, *networkId)
@@ -361,23 +376,23 @@ func newVerifyCodeTryLimits(clientSession *session.ClientSession, userAuth strin
 	return self
 }
 
-// The keyed hash of the caller's client network (the /29 or /56) its budget is
-// kept under, as the auth attempt limits key it, or "" for an excluded
+// The caller whose client network (the /29 or /56) a budget is kept for, under
+// its keyed hash as the auth attempt limits key it, or nil for an excluded
 // infrastructure address or a request with no address.
-func verifyCodeSourceHashHex(clientSession *session.ClientSession) string {
+func verifyCodeSource(clientSession *session.ClientSession) *server.RateLimitClient {
 	rateLimitClient, err := server.NewRateLimitClient(clientSession.ClientAddress)
 	if err != nil {
 		// a deferred session carries only its address's hash
 		clientAddressHash, _, err := clientSession.ClientAddressHashPort()
 		if err != nil {
-			return ""
+			return nil
 		}
 		rateLimitClient = server.NewStoredRateLimitClient(clientAddressHash)
 	}
 	if rateLimitClient.Excluded() {
-		return ""
+		return nil
 	}
-	return rateLimitClient.IpHashHex()
+	return rateLimitClient
 }
 
 // The network of the token the caller presents, a network or client token
@@ -408,18 +423,36 @@ func (self *verifyCodeTryLimits) admit() error {
 		return err
 	}
 	if self.sourceKey != "" {
+		key, limit := self.sourceKey, VerifyCodeSourceWrongTryLimit
+		if self.extenderKey != "" {
+			key, limit = self.extenderKey, self.extenderLimit
+		}
 		allowed, retryAfter := holdVerifyCodeBudget(
 			self.ctx,
-			self.sourceKey,
+			key,
 			self.member,
 			self.now,
-			VerifyCodeSourceWrongTryLimit,
+			limit,
 			VerifyCodeSourceWrongTryWindow,
 		)
 		if !allowed {
 			return verifyCodeSourceRefusedError(retryAfter)
 		}
-		self.held = append(self.held, self.sourceKey)
+		self.held = append(self.held, key)
+		if self.extenderKey != "" {
+			// counted in the ordinary budget too, which refuses the try
+			// nothing while the address is an extender's (authExtenderBudget)
+			if recorded, _ := holdVerifyCodeBudget(
+				self.ctx,
+				self.sourceKey,
+				self.member,
+				self.now,
+				limit,
+				VerifyCodeSourceWrongTryWindow,
+			); recorded {
+				self.held = append(self.held, self.sourceKey)
+			}
+		}
 	}
 	if self.networkKey != "" {
 		allowed, retryAfter := holdVerifyCodeBudget(

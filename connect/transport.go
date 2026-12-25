@@ -100,6 +100,22 @@ var connectQuicUnvalidatedHandshakesGauge = prometheus.NewGauge(
 	},
 )
 
+// The packets of the process's QUIC connections that the system had no room to
+// send at that moment. Each is lost to its connection, which goes on
+// (quic-go's SendNoRoomCount). Linux drops such a packet without an error, so
+// this moves on macOS, the BSDs and Windows.
+var connectQuicSendNoRoomCounter = prometheus.NewCounterFunc(
+	prometheus.CounterOpts{
+		Namespace: "urnetwork",
+		Subsystem: "connect",
+		Name:      "quic_send_no_room_packets_total",
+		Help:      "QUIC packets lost because the system had no room to send them at that moment",
+	},
+	func() float64 {
+		return float64(quic.SendNoRoomCount())
+	},
+)
+
 var defaultConnectH3DatagramStats = &connect.H3DatagramStats{}
 
 // connectH3DatagramCollector exports the shared candidate-carrier counters
@@ -488,6 +504,7 @@ func init() {
 	prometheus.MustRegister(h3ListenerRestartsCounter)
 	prometheus.MustRegister(h3ListenerFailuresCounter)
 	prometheus.MustRegister(connectQuicUnvalidatedHandshakesGauge)
+	prometheus.MustRegister(connectQuicSendNoRoomCounter)
 	prometheus.MustRegister(newConnectH3DatagramCollector(defaultConnectH3DatagramStats))
 }
 
@@ -569,6 +586,9 @@ type ConnectHandlerSettings struct {
 	// lease runs under, so a test can order a cancellation before the lease.
 	testingBeforeAuthorizationLease func(context.Context, *session.ByJwt)
 	testingAfterAuthorizationLease  func(*session.ByJwt, *session.AuthorizationLease)
+	// Nil outside package tests. Runs last as a registered connection's handler
+	// returns, after its authority is retired and the connection unregistered.
+	testingConnectionEnded func(clientId server.Id)
 	// Accepts the custom H1+ carrier (connect/H1PLUS.md) in addition to
 	// WebSocket. On by default; false opts out, and clients fall back to
 	// WebSocket.
@@ -1664,6 +1684,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 	err, disconnect := rateLimit.Admit()
 	defer disconnect()
 	noteConnectRateLimitOpen(connectTransportH1, rateLimit.OpenErr())
+	noteConnectExtenderAdmission(connectTransportH1, rateLimit, err)
 	if authCtx.Err() != nil {
 		if connectRequestCanceled(authCtx) {
 			// the client left while its counters were charged; no one reads
@@ -1982,12 +2003,10 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 		handleCancel()
 	})
 	self.exchange.registerConnectionAuthorizationClose(connectionId, closeAuthorization)
+	if self.settings.testingConnectionEnded != nil {
+		defer self.settings.testingConnectionEnded(clientId)
+	}
 	defer self.exchange.unregisterConnection(clientId, connectionId)
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = session.RetireConnectionAuthority(ctx, clientId, connectionId)
-	}()
 	if self.settings.testingBeforeAuthorizationLease != nil {
 		self.settings.testingBeforeAuthorizationLease(handleCtx, byJwt)
 	}
@@ -2007,6 +2026,8 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 	if self.settings.testingAfterAuthorizationLease != nil {
 		self.settings.testingAfterAuthorizationLease(byJwt, lease)
 	}
+	// the lease publishes the connection's authority; its Close stops the
+	// renewals and then retires it (session.StartConnectionAuthorizationLease)
 	defer lease.Close()
 	if self.exchange.keyEventSubscriber != nil {
 		remove := self.exchange.keyEventSubscriber.AddSessionListener(byJwt.NetworkId, lease.Recheck, nil)
@@ -2981,6 +3002,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	err, disconnect := rateLimit.Admit()
 	defer disconnect()
 	noteConnectRateLimitOpen(connectTransportH3, rateLimit.OpenErr())
+	noteConnectExtenderAdmission(connectTransportH3, rateLimit, err)
 	if err != nil {
 		var limitErr *server.ConnectionRateLimitError
 		if errors.As(err, &limitErr) {
@@ -3026,6 +3048,11 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	// set only when the credential itself was refused, not a check failed
 	var refusalErr error
 	refusalAppVersion := ""
+	defer func() {
+		if connectionRegistered && self.settings.testingConnectionEnded != nil {
+			self.settings.testingConnectionEnded(clientId)
+		}
+	}()
 	defer func() {
 		if lease != nil {
 			lease.Close()
@@ -3154,12 +3181,9 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	if self.settings.testingAfterAuthorizationLease != nil {
 		self.settings.testingAfterAuthorizationLease(byJwt, lease)
 	}
+	// the lease publishes the connection's authority; its Close stops the
+	// renewals and then retires it (session.StartConnectionAuthorizationLease)
 	defer lease.Close()
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = session.RetireConnectionAuthority(ctx, clientId, connectionId)
-	}()
 	if self.exchange.keyEventSubscriber != nil {
 		remove := self.exchange.keyEventSubscriber.AddSessionListener(byJwt.NetworkId, lease.Recheck, nil)
 		defer remove()

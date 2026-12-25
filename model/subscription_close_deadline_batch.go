@@ -51,13 +51,14 @@ func forceCloseOwnerBatchSlotWait(ctx context.Context) {
 
 // Open rows with a stored deadline, with up to two of their balances, enough
 // to tell one balance from several. The lateral probes keep each contract's
-// estimate exact, as the deadline custody read does.
-const forceCloseDeadlineOwnerSql = `SELECT contract.contract_id,contract.expiration_time,escrow.balance_id
+// estimate exact, as the deadline custody read does. Both tables are bound to
+// the days of the page's contracts (contract_id_day_bound.go).
+var forceCloseDeadlineOwnerSql = `SELECT contract.contract_id,contract.expiration_time,escrow.balance_id
 	FROM unnest($1::uuid[]) AS requested(contract_id)
 	CROSS JOIN LATERAL (SELECT contract_id,expiration_time FROM transfer_contract
-		WHERE contract_id=requested.contract_id AND outcome IS NULL AND expiration_time IS NOT NULL OFFSET 0) AS contract
+		WHERE contract_id=requested.contract_id AND ` + contractIdDaysBoundSql("contract_id") + ` AND outcome IS NULL AND expiration_time IS NOT NULL OFFSET 0) AS contract
 	CROSS JOIN LATERAL (SELECT balance_id FROM transfer_escrow
-		WHERE contract_id=contract.contract_id ORDER BY balance_id LIMIT 2) AS escrow`
+		WHERE contract_id=contract.contract_id AND ` + contractIdDaysBoundSql("contract_id") + ` ORDER BY balance_id LIMIT 2) AS escrow`
 
 // Rows of one balance in page order. The first row leads the batch; members
 // carry the stored deadlines in contract order, the order their rows lock.
@@ -131,7 +132,7 @@ func forceCloseDeadlineOwnerBatches(ctx context.Context, openContracts []*contra
 	readOk := false
 	server.HandleError(func() {
 		server.Db(ctx, func(conn server.PgConn) {
-			rows, err := conn.Query(ctx, forceCloseDeadlineOwnerSql, contractIds)
+			rows, err := conn.Query(ctx, renderContractIdDays(forceCloseDeadlineOwnerSql, contractIds...), contractIds)
 			server.WithPgResult(rows, err, func() {
 				for rows.Next() {
 					var contractId, balanceId server.Id

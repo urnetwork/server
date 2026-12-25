@@ -22,7 +22,7 @@ func TestProxyFeatureAllowedFailsOpen(t *testing.T) {
 
 		// enforcement is dark in config, so force the path we actually want to test by
 		// checking the layer underneath: an unresolvable proxy yields no network.
-		_, ok := networkIdForProxy(ctx, server.NewId())
+		_, ok := networkForProxy(ctx, server.NewId())
 		connect.AssertEqual(t, ok, false)
 
 		// and the gate lets it through rather than denying

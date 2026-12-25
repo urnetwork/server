@@ -15,6 +15,8 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/urnetwork/connect/protocol"
@@ -33,12 +35,21 @@ var errMoveInventoryNotLoaded = errors.New("the edge inventory is not loaded")
 type exchangeMoveDependencies struct {
 	exchange *Exchange
 	dbWait   *moveDbPoolWait
+
+	// the snapshot storage MoveCandidates reuses every tick; held while a
+	// snapshot is read into the mover's candidates
+	residentCandidatesLock    sync.Mutex
+	residentCandidatesScratch ResidentMoveCandidateScratch
 }
 
 // The local residents, from the exchange's snapshot. Probes leave themselves
-// out: they declare no move capability (qualityprobe/providertunnel).
+// out: they declare no move capability (qualityprobe/providertunnel). The
+// candidates copy what they need from the snapshot, so the snapshot's storage
+// is reused by the next call.
 func (self *exchangeMoveDependencies) MoveCandidates() []*MoveCandidate {
-	residentCandidates := self.exchange.ResidentMoveCandidates()
+	self.residentCandidatesLock.Lock()
+	defer self.residentCandidatesLock.Unlock()
+	residentCandidates := self.exchange.ResidentMoveCandidatesInto(&self.residentCandidatesScratch)
 	candidates := make([]*MoveCandidate, 0, len(residentCandidates))
 	for _, residentCandidate := range residentCandidates {
 		ipv4, ipv6 := residentCandidate.IpFamilies()
@@ -157,10 +168,12 @@ func (self *exchangeMoveDependencies) PoolAcquireWait() time.Duration {
 }
 
 // Starts the mover and the load publisher beside the connect service's
-// exchange, hears its arrivals for arrival-time moves (D9), and makes the
-// Redis move control the drain's switch for drain moves (D14). A drain that
-// cannot read the control keeps the code switches, since its clients must
-// still leave.
+// exchange, hears its arrivals for arrival-time moves (D9), makes the Redis
+// move control the drain's switch for drain moves (D14), and gives the drain
+// the fleet's pool acquire wait from the load table for its back-pressure
+// (drainFleetPoolAcquireWait). A drain that cannot read the control keeps the
+// code switches, since its clients must still leave; one that cannot read the
+// load table does not pause.
 //
 // The mover and the publisher start once the edge inventory's first load
 // ends, so the process keys its load record by its inventory host name
@@ -169,12 +182,14 @@ func (self *exchangeMoveDependencies) PoolAcquireWait() time.Duration {
 // record as it ends. The connect service stops them only after its drain, so
 // through the drain the fleet reads this process as draining.
 func StartExchangeMover(ctx context.Context, exchange *Exchange) func() {
-	return startExchangeMover(ctx, exchange, newProcMoveCpuSampler())
+	return startExchangeMover(ctx, exchange, newProcMoveCpuSampler(), nil)
 }
 
 // StartExchangeMover with the publisher's CPU sampler. Tests fix the sampler,
 // since a host without /proc/stat measures no host CPU and is never a target.
-func startExchangeMover(ctx context.Context, exchange *Exchange, sampler moveCpuSampler) func() {
+// started, when not nil, gets the mover once it runs, so a test can wait on
+// its ticks (Mover.ticks).
+func startExchangeMover(ctx context.Context, exchange *Exchange, sampler moveCpuSampler, started func(*Mover)) func() {
 	settings := exchange.settings
 	moverCtx, moverCancel := context.WithCancel(ctx)
 	dependencies := &exchangeMoveDependencies{
@@ -190,6 +205,16 @@ func startExchangeMover(ctx context.Context, exchange *Exchange, sampler moveCpu
 			return true
 		}
 		return control.DrainMoves
+	})
+	exchange.SetDrainFleetPoolAcquireWait(func(ctx context.Context) (time.Duration, bool) {
+		loads, nodeTime, err := moveModelStore{}.getLoads(ctx)
+		if err != nil {
+			if glog.V(1) {
+				glog.Infof("[move]drain pool wait read failed; the drain does not pause (%s)\n", err)
+			}
+			return 0, false
+		}
+		return drainFleetPoolAcquireWait(loads, nodeTime, settings.MoveLoadStaleTimeout)
 	})
 	go server.HandleError(func() {
 		if edgeInventory := exchange.EdgeInventory(); edgeInventory != nil {
@@ -226,9 +251,36 @@ func startExchangeMover(ctx context.Context, exchange *Exchange, sampler moveCpu
 		default:
 			exchange.SetResidentArrivalListener(mover.OnResidentArrival)
 		}
+		if started != nil {
+			started(mover)
+		}
 	})
 	return func() {
 		exchange.SetResidentArrivalListener(nil)
 		moverCancel()
 	}
+}
+
+// The fleet's Postgres pool acquire wait a drain pauses on
+// (DrainDbWaitPauseThreshold): the median of the waits in the records, fresh
+// within staleTimeout of nodeTime, of the processes that are not draining. The
+// median, so one hot process or a few new ones that read no wait yet do not
+// decide it. On 2026-12-21 the processes' one-minute mean waits had a median
+// of 2-9 ms in ordinary hours and 100-460 ms while a block's drain stalled the
+// database. False when no such record carries a wait (builds before the field,
+// or a non-positive staleTimeout, which leaves every record out, as the
+// mover's fleet load does).
+func drainFleetPoolAcquireWait(loads []*model.ConnectMoveLoad, nodeTime time.Time, staleTimeout time.Duration) (time.Duration, bool) {
+	waits := []time.Duration{}
+	for _, load := range loads {
+		if load.Draining || load.PoolAcquireWait < 0 || staleTimeout <= 0 || staleTimeout < nodeTime.Sub(load.Time) {
+			continue
+		}
+		waits = append(waits, load.PoolAcquireWait)
+	}
+	if len(waits) == 0 {
+		return 0, false
+	}
+	slices.Sort(waits)
+	return waits[len(waits)/2], true
 }

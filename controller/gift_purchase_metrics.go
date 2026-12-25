@@ -66,7 +66,6 @@ var giftPurchaseRefusalCodes = []string{
 	PurchaseErrorCodeCheckoutUnavailable,
 	PurchaseErrorCodeAssetUnavailable,
 	PurchaseErrorCodeItemUnavailable,
-	PurchaseErrorCodeGuestSignInRequired,
 	PurchaseErrorCodeAlreadySubscribed,
 	PurchaseErrorCodePlanUnavailable,
 	PurchaseErrorCodeOfferUnavailable,

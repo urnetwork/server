@@ -83,7 +83,7 @@ type openVpnApiTestEnv struct {
 
 // The vault's OpenVPN files from a new trust, one proxy host block that serves
 // OpenVPN on a loopback port for udp and tcp, the bridge serving there on the
-// vault's openvpn.yml, and a network without UR Pro.
+// vault's openvpn.yml, and a network with UR Pro.
 func newOpenVpnApiTestEnv(t testing.TB, ctx context.Context) *openVpnApiTestEnv {
 	t.Helper()
 	now := time.Now()
@@ -153,7 +153,7 @@ func newOpenVpnApiTestEnv(t testing.TB, ctx context.Context) *openVpnApiTestEnv 
 		_ = s.openVpnProxy.Serve([]*net.UDPConn{udpConn}, []net.Listener{tcpListener})
 	}()
 	t.Cleanup(func() {
-		_ = s.openVpnProxy.Close()
+		_ = s.openVpnProxy.CloseAndWait()
 	})
 
 	networkId := server.NewId()
@@ -163,7 +163,44 @@ func newOpenVpnApiTestEnv(t testing.TB, ctx context.Context) *openVpnApiTestEnv 
 		NetworkId: networkId,
 		UserId:    userId,
 	})
+	now = server.NowUtc()
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.Raise(model.AddProTransferBalanceInTx(tx, ctx, networkId, 0, now.Add(-time.Hour), now.Add(24*time.Hour)))
+	})
+	if !model.UpdateProNetwork(ctx, networkId) {
+		t.Fatal("the network has no UR Pro after its Pro marker")
+	}
 	return env
+}
+
+// Has the plans enforced, with OpenVPN in UR Pro alone, until the test ends. The
+// server's sessions read them at every key, so a test calls it before
+// newOpenVpnApiTestEnv: what was there comes back once its sessions have ended.
+func enforceOpenVpnApiTestPlan(t testing.TB) {
+	plan := model.Pro()
+	free, pro := plan.Free.OpenVpnProxy, plan.Pro.OpenVpnProxy
+	t.Cleanup(func() {
+		plan.Free.OpenVpnProxy, plan.Pro.OpenVpnProxy = free, pro
+	})
+	plan.Free.OpenVpnProxy, plan.Pro.OpenVpnProxy = false, true
+	t.Cleanup(model.Testing_SetEnforceFeatures(true))
+}
+
+// Ends the network's UR Pro, as at the end of its paid time.
+func (self *openVpnApiTestEnv) endPro(t testing.TB) {
+	t.Helper()
+	networkId := self.userSession.ByJwt.NetworkId
+	server.Tx(self.ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(
+			self.ctx,
+			`UPDATE transfer_balance SET end_time = $2 WHERE network_id = $1 AND pro = true`,
+			networkId,
+			server.NowUtc().Add(-time.Second),
+		))
+	})
+	if model.UpdateProNetwork(self.ctx, networkId) {
+		t.Fatal("the network still has UR Pro after its end")
+	}
 }
 
 // A loopback port open for both udp and tcp, as the bridge serves one number.
@@ -268,7 +305,7 @@ func TestOpenVpnServerServesTheApiProfiles(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		defer model.Testing_SetEnforceFeatures(false)()
+		enforceOpenVpnApiTestPlan(t)
 		defer model.Testing_LiftProxyClientLimits()()
 		ctx := context.Background()
 		e := newOpenVpnApiTestEnv(t, ctx)
@@ -359,24 +396,22 @@ func TestOpenVpnServerServesTheApiProfiles(t *testing.T) {
 			t.Fatalf("the removed proxy's client did not stop:\n%s", tcpClient.output())
 		}
 
-		// UR Pro: a network without it, once features are enforced, is
-		// refused at the next key of a live session and at a new connection
+		// UR Pro: a network whose Pro ends is refused at the next key of a live
+		// session and at a new connection
 		created = e.createProxy(t, proxy.OpenVpnTransportUdp)
 		e.deliver(t)
 		liveClient := runOpenVpnApiTestClient(t, binary, created.OpenVpnProfile.Ovpn, "--reneg-sec", "3")
 		liveClient.waitFor(t, "Initialization Sequence Completed", 30*time.Second)
-		func() {
-			defer model.Testing_SetEnforceFeatures(true)()
-			liveClient.waitFor(t, "AUTH_FAILED,OpenVPN is a UR Pro feature", 20*time.Second)
-			if !liveClient.waitExit(10 * time.Second) {
-				t.Fatalf("the client without UR Pro did not stop:\n%s", liveClient.output())
-			}
-			newClient := runOpenVpnApiTestClient(t, binary, created.OpenVpnProfile.Ovpn)
-			newClient.waitFor(t, "AUTH_FAILED,OpenVPN is a UR Pro feature", 30*time.Second)
-			if strings.Contains(newClient.output(), "Initialization Sequence Completed") {
-				t.Fatalf("a client without UR Pro completed:\n%s", newClient.output())
-			}
-		}()
+		e.endPro(t)
+		liveClient.waitFor(t, "AUTH_FAILED,OpenVPN is a UR Pro feature", 20*time.Second)
+		if !liveClient.waitExit(10 * time.Second) {
+			t.Fatalf("the client without UR Pro did not stop:\n%s", liveClient.output())
+		}
+		newClient := runOpenVpnApiTestClient(t, binary, created.OpenVpnProfile.Ovpn)
+		newClient.waitFor(t, "AUTH_FAILED,OpenVPN is a UR Pro feature", 30*time.Second)
+		if strings.Contains(newClient.output(), "Initialization Sequence Completed") {
+			t.Fatalf("a client without UR Pro completed:\n%s", newClient.output())
+		}
 		if refusals := e.s.openVpnProxy.Stats().Refusals["authorize"]; refusals < 2 {
 			t.Fatalf("authorize refusals = %d", refusals)
 		}

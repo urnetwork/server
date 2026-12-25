@@ -27,6 +27,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -39,6 +40,8 @@ import (
 
 	"github.com/urnetwork/server"
 
+	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/session"
 )
@@ -60,14 +63,22 @@ func ProtectedResourceMetadataUrl() string {
 // satisfy this check. The scopes come back on the TokenInfo for the per-tool
 // gate below, without those the server's scope settings retire, so no tool
 // sees a retired scope a token still carries.
+//
+// A refusal is the bare auth.ErrInvalidToken. The sdk writes the error's text
+// as the 401 body, and the verifier's reason, which can quote the token's own
+// header, is for this log and never for the caller.
 func verifyAccessToken(ctx context.Context, tokenStr string, req *http.Request, settings *McpServerSettings) (*auth.TokenInfo, error) {
-	claims, err := oauth.VerifyAccessToken(tokenStr, McpResource)
-	if err != nil {
+	refuse := func(reason error) (*auth.TokenInfo, error) {
 		if glog.V(1) {
-			glog.Infof("[mcp]token rejected = %s\n", err)
+			glog.Infof("[mcp]token rejected = %s\n", reason)
 		}
 		// the sdk maps this to a 401 with the resource metadata challenge
-		return nil, fmt.Errorf("%w: %s", auth.ErrInvalidToken, err)
+		return nil, auth.ErrInvalidToken
+	}
+
+	claims, err := oauth.VerifyAccessToken(tokenStr, McpResource)
+	if err != nil {
+		return refuse(err)
 	}
 
 	// a person can disconnect the application while its token still lives
@@ -76,12 +87,18 @@ func verifyAccessToken(ctx context.Context, tokenStr string, req *http.Request, 
 		glog.Infof("[mcp]token refused for now = %s\n", err)
 		unread = true
 	} else if err != nil {
-		return nil, fmt.Errorf("%w: %s", auth.ErrInvalidToken, err)
+		return refuse(err)
 	}
 
 	expiry, err := claims.GetExpirationTime()
 	if err != nil || expiry == nil {
-		return nil, fmt.Errorf("%w: no expiry", auth.ErrInvalidToken)
+		return refuse(fmt.Errorf("no expiry"))
+	}
+
+	// a token minted for an agent key ends with the key: its revoke or expiry
+	// reaches here within ApiKeyUsableCacheTtl (sidecar DESIGN-MCP.md §51.5)
+	if claims.ApiKeyId != nil && !model.ApiKeyUsable(ctx, *claims.ApiKeyId) {
+		return refuse(fmt.Errorf("the agent key %s is revoked or expired", *claims.ApiKeyId))
 	}
 
 	return &auth.TokenInfo{
@@ -96,6 +113,7 @@ func verifyAccessToken(ctx context.Context, tokenStr string, req *http.Request, 
 			"roles":      claims.Roles,
 			"client_id":  claims.ClientId,
 			unreadExtra:  unread,
+			"api_key_id": claims.ApiKeyId,
 		},
 	}, nil
 }
@@ -138,14 +156,40 @@ func requireAccessToken(handler http.Handler, settings *McpServerSettings) http.
 // Serves the rfc 9728 document that points clients at our authorization
 // server. This is what turns a 401 into a discoverable login. Its scopes are
 // those the server takes, under its own scope settings.
+//
+// The document is public, so any origin may read it, with exactly one
+// Access-Control-Allow-Origin: the load balancer answers for the origins on
+// its allowlist, and this handler answers "*" for every other origin
+// (controller.PublicDocumentCors). The sdk's handler
+// (auth.ProtectedResourceMetadataHandler) sends "*" to every origin, which
+// beside the load balancer's made two values, and a browser refuses an answer
+// with two; so the document is served here, as the sdk serves it otherwise.
 func protectedResourceMetadataHandler(settings *McpServerSettings) http.Handler {
 	metadata := oauth.McpProtectedResourceMetadata(McpResource)
-
-	return auth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
+	document := &oauthex.ProtectedResourceMetadata{
 		Resource:               metadata.Resource,
 		AuthorizationServers:   metadata.AuthorizationServers,
 		ScopesSupported:        settings.Scopes.LiveScopes(metadata.ScopesSupported),
 		BearerMethodsSupported: metadata.BearerMethodsSupported,
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if controller.PublicDocumentCors(w, r) {
+			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		}
+
+		switch r.Method {
+		case http.MethodOptions:
+			w.WriteHeader(http.StatusNoContent)
+		case http.MethodGet:
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(document); err != nil {
+				http.Error(w, "Failed to encode metadata", http.StatusInternalServerError)
+			}
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		}
 	})
 }
 
@@ -192,6 +236,10 @@ func clientSessionFromToken(ctx context.Context, req *mcpsdk.CallToolRequest) (*
 	byJwt.Roles = roles
 	clientSession.ByJwt = byJwt
 	clientSession.UnsignedIdentity = true
+	// an agent key's token: the key's caps hold what the call opens and buys
+	if apiKeyId, _ := tokenInfo.Extra["api_key_id"].(*server.Id); apiKeyId != nil {
+		clientSession.ApiKeyId = apiKeyId
+	}
 
 	return clientSession, nil
 }

@@ -11,7 +11,7 @@ package controller
 // database, with a facilitator that answers as it does for a payment it
 // settled already.
 //
-// Needs the test database (server.DefaultTestEnv) and pro.yml.
+// Needs the test database (server.DefaultTestEnv).
 
 import (
 	"bytes"
@@ -123,7 +123,7 @@ func x402SettleOnceRenewals(tb testing.TB, ctx context.Context, networkId server
 // balance, and the first network's retry is still its one purchase. Before,
 // the second network was answered 200 and granted a second pack.
 func TestX402DataPaymentPresentedByAnotherNetworkBuysNothing(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	// the reconciler's events, the Stripe record and the grants are the real ones
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
@@ -156,11 +156,12 @@ func TestX402DataPaymentPresentedByAnotherNetworkBuysNothing(t *testing.T) {
 	})
 }
 
-// The inline Pro month (an agent's paid retry of a refused request, Pro's
-// renewal shape) settled once and presented again by another network
-// upgrades nothing there. Before, the second network got its own month.
+// The inline Pro month (an agent's paid retry of a request an earlier version
+// refused with its terms, Pro's renewal shape) settled once and presented again
+// by another network upgrades nothing there. Before, the second network got its
+// own month.
 func TestX402InlineProMonthPresentedByAnotherNetworkGrantsNothing(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
 		x402ErrorTextConfig(tb, x402SettleOnceTestFacilitator(tb, x402SettleOnceSuccess))
@@ -196,7 +197,7 @@ func TestX402InlineProMonthPresentedByAnotherNetworkGrantsNothing(t *testing.T) 
 // Before, the second network was granted, and the first network's later
 // grant (its retry or the reconciler's) made it two.
 func TestX402PendingSettlementBelongsToTheNetworkThatPresentedIt(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
 		pending := true
@@ -240,7 +241,7 @@ func TestX402PendingSettlementBelongsToTheNetworkThatPresentedIt(t *testing.T) {
 // network), which resolves the event. Before, it granted the payment a
 // second time.
 func TestX402ReconcileGrantsNoSecondNetwork(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
 		x402ErrorTextConfig(tb, x402SettleOnceTestFacilitator(tb, x402SettleOnceSuccess))

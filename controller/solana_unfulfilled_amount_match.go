@@ -32,13 +32,14 @@ package controller
 //     A payment off the quote by an exchange's fee or a mistyped suffix never
 //     matches;
 //   - a payment whose network was credited again after it was sent is left
-//     too: a supporter renewal that started at or after its on-chain time
-//     means the customer paid again by another route (or support already
-//     granted the term), and crediting this payment as well would give two
-//     terms for one purchase. Whether it goes back to the customer or buys a
-//     longer term is support's decision (the owner's, for a duplicate USDC
-//     payment). A renewal that started before the payment holds nothing back:
-//     buying another term while Pro is not a duplicate;
+//     too: a supporter renewal credited at or after its on-chain time means
+//     the customer paid again by another route (or support already granted the
+//     term), and crediting this payment as well would give two terms for one
+//     purchase. Whether it goes back to the customer or buys a longer term is
+//     support's decision (the owner's, for a duplicate USDC payment). A renewal
+//     credited before the payment holds nothing back, also one that waits for
+//     paid days and starts after it: buying another term while Pro is not a
+//     duplicate;
 //   - otherwise the transaction is read from the chain (finalized) and put
 //     through the webhook's own decision past the grace
 //     (solanaDecidePaymentPastMemoGrace): its reference first, then its exact

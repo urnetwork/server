@@ -52,14 +52,18 @@ const (
 	// The provider apps call these with their client token, and the model
 	// limits the writes to its own client. A client token of a network that hands its tokens to a third
 	// party (the Embed plan) is refused: what the network's clients provide is
-	// the network's to be paid for, not its users' (AUTHZ1.md, decision 3).
+	// the network's to be paid for, not its users' (AUTHZ1.md, decision 3). So
+	// is the token of a client an agent key opened, on any network.
 	// Unlike the app admin routes, these stay open to an ordinary network's
-	// client tokens
+	// client tokens. An adopted device's client token is refused on every
+	// network (§14)
 	routeAccessOwnClientPayout
 	// network or account administration that the URnetwork apps call with
 	// their client token today. A client token of a network that hands its
-	// tokens to a third party (the Embed plan) is refused; for every other
-	// network this waits on the owner (AUTHZ1.md, decision 1). Account
+	// tokens to a third party (the Embed plan) is refused, and so are the token
+	// of a client an agent key opened and an adopted device's client token, on
+	// any network (§13, §14); for every other client token this waits on the
+	// owner (AUTHZ1.md, decision 1). Account
 	// deletion and the sign-in method routes left this class for network only
 	// (decision 1, step 1)
 	routeAccessAppAdmin
@@ -93,31 +97,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /clock":                                    routeAccessPublic,
 	"GET /health":                                   routeAccessPublic,
 	"GET /blocker/update":                           routeAccessPublic, // a signed public file, the same for every caller
-	"GET /competition/healthz":                      routeAccessPublic,
-	"GET /competition/readyz":                       routeAccessPublic,
-	"GET /competition/info":                         routeAccessPublic,
-	"GET /competition/leaderboard":                  routeAccessPublic,
-	"GET /competition/round/([^/]+)/providers.yml":  routeAccessPublic,
-	"POST /competition/generate-staging-round":      routeAccessPublic,
-	"POST /competition/close-staging-round":         routeAccessPublic,
-	"POST /competition/generate-round":              routeAccessPublic,
-	"POST /competition/score":                       routeAccessPublic,
-	"GET /competition/score/([^/]+)":                routeAccessPublic,
-	"POST /competition/v2/score":                    routeAccessPublic,
-	"POST /competition/v2/score/preflight":          routeAccessPublic,
-	"GET /competition/v2/score/([^/]+)":             routeAccessPublic,
 	"GET /competition/v2/rounds/([^/]+)/result":     routeAccessPublic,
 	"GET /competition/v2/rounds/([^/]+)/decisions":  routeAccessPublic,
-	"POST /competition/v2/rounds/([^/]+)/seal":      routeAccessPublic,
-	"POST /competition/v2/rounds/([^/]+)/reviews":   routeAccessPublic,
-	"GET /competition/v2/events":                    routeAccessPublic,
-	"POST /competition/v2/receipts":                 routeAccessPublic,
-	"POST /competition/v2/source/([^/]+)/readiness": routeAccessPublic,
-	"POST /competition/v2/holds":                    routeAccessPublic,
-	"POST /competition/v2/source-handoffs":          routeAccessPublic,
-	"POST /competition/v2/review-handoff-imports":   routeAccessPublic,
-	"POST /competition/v2/official-review-imports":  routeAccessPublic,
-	"POST /competition/v2/rounds/([^/]+)/incidents": routeAccessPublic,
 	"GET /stats/last-90":                            routeAccessPublic,
 	"GET /stats/providers-map":                      routeAccessPublic,
 	"GET /stats/providers":                          routeAccessNetwork, // the network's provider earnings (account read)
@@ -132,7 +113,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /auth/wallet-nonce":                       routeAccessPublic,
 	"POST /auth/login-with-password":                routeAccessPublic,
 	"POST /auth/verify":                             routeAccessPublic, // optional bearer: a live network token of the verified network renews its own session; any other bearer is served signed out (model.AuthVerify)
-	"POST /auth/wallet-challenge":                   routeAccessPublic,
+	"POST /auth/wallet-challenge":                   routeAccessPublic, // a sign-in challenge reads no bearer; a payout wallet challenge (purpose connect) is issued to the bearer's network, and POST /sn/wallet gates the set itself
 	"GET /auth/refresh":                             routeAccessClient,
 	"POST /auth/network-refresh":                    routeAccessNetwork, // renews the network credential: a client token must never obtain one (3b48aa3d made /auth/refresh client only for that reason)
 	"POST /auth/verify-send":                        routeAccessPublic,
@@ -288,6 +269,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /admin/reengagement/results":               routeAccessPublic,
 	"POST /subscription/stripe/payment-sheet":       routeAccessAppAdmin, // an ephemeral key of the network's Stripe customer
 	"GET /subscription/stripe/prices":               routeAccessClient,
+	"POST /subscription/stripe/plan-change/preview": routeAccessNetwork, // subscription and billing details
+	"POST /subscription/stripe/plan-change":         routeAccessNetwork, // charges the subscription's card
 	"GET /subscription/details":                     routeAccessNetwork, // subscription and billing details
 	"POST /subscription/cancel":                     routeAccessNetwork, // cancels the subscription
 	"POST /subscription/resume":                     routeAccessNetwork, // resumes the subscription
@@ -299,6 +282,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /subscription/verify-stripe-checkout":     routeAccessClient,
 	"GET /x402/skus":                                routeAccessPublic,
 	"POST /x402/purchase":                           routeAccessClient,
+	"POST /x402/agent/([^/]+)":                      routeAccessClient,  // an agent sku: 402 before sign-in, or bought signed in
+	"GET /\\.well-known/x402":                       routeAccessPublic,  // the agents' sku routes, for discovery
 	"POST /device/add":                              routeAccessNetwork, // device sharing/adoption into the network
 	"POST /device/create-share-code":                routeAccessNetwork, // device sharing/adoption into the network
 	"GET /device/share-code/([^/]+)/qr.png":         routeAccessNetwork, // device sharing/adoption into the network
@@ -374,6 +359,9 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /sn/evidence":                             routeAccessPublic,
 	"GET /sn/evidence/history":                      routeAccessPublic,
 	"GET /hello":                                    routeAccessPublic,
+	"POST /account/api-key/revoke":                  routeAccessNetwork, // one-switch revoke of an agent key, its clients removed
+	"POST /account/api-key/policy":                  routeAccessNetwork, // an agent key's caps (never from a key: the model refuses)
+	"GET /account/usage":                            routeAccessNetwork, // per-key day usage; a key sees its own
 	"POST /account/api-key":                         routeAccessNetwork, // creates an API key = a full network credential (escalation)
 	"POST /account/api-key/remove":                  routeAccessNetwork, // revokes an API key
 	"GET /account/api-keys":                         routeAccessNetwork, // lists API keys
@@ -798,6 +786,32 @@ var strictExpProofRoutes = map[string]bool{
 	"POST /network/auth-client":  true,
 }
 
+// The only routes an agent key authenticates on (session/agent_key_route.go).
+// An agent key is an API key with a policy (model/agent_key_model.go) that
+// the network hands to an agent: on every other route its authentication
+// fails, 403, whatever the route's class or handler, and so on any route
+// added later until it is listed here. A route is listed only when the key's
+// caps bound what it does there, or it reads only the key's own state. None
+// may mint, exchange or widen a credential: no sign-in code, session, key,
+// key policy, billing portal or payout change.
+var agentKeyRoutes = map[string]bool{
+	// opens a client or a proxy within the key's caps and locations, recorded
+	// so the key's revoke removes it (model/agent_key_client.go)
+	"POST /network/auth-client": true,
+	// removes a client the key opened, and no other (model.RemoveNetworkClient)
+	"POST /network/remove-client": true,
+	// the providers its clients may use, read only; its credential picks the
+	// network's pool
+	"POST /network/find-providers2": true,
+	// x402 purchases within the key's payment cap and spend caps
+	"POST /x402/purchase":      true,
+	"POST /x402/agent/([^/]+)": true,
+	// the key's own usage (model.GetApiKeyUsage)
+	"GET /account/usage": true,
+	// the key revokes itself, and no other key (model.RevokeApiKey)
+	"POST /account/api-key/revoke": true,
+}
+
 func routeAccessKey(route *router.Route) string {
 	return route.Method() + " " + route.Pattern()
 }
@@ -813,9 +827,9 @@ func routeAccessFor(route *router.Route) routeAccess {
 	return routeAccessNetwork
 }
 
-// networkRefusesClientAdmin decides whether a network's client tokens are
-// refused on the app admin and own client payout routes too. Tests replace it.
-var networkRefusesClientAdmin = model.NetworkRefusesClientAdmin
+// clientCredentialRefusesAdmin decides whether a client token is refused on
+// the app admin and own client payout routes too. Tests replace it.
+var clientCredentialRefusesAdmin = model.ClientCredentialRefusesAdmin
 
 // Decides whether one client's tokens are, wherever its network stands (§7.4).
 // Tests replace it.
@@ -862,12 +876,13 @@ func refuseP0Call(routeKey string, refusal string, byJwt *session.ByJwt) bool {
 	return true
 }
 
-// §7.4's check: networkRefusesClientAdmin || clientRefusesAdmin. An Embed
-// network's client tokens are refused outright, and are not stage 1's to count;
-// stage 1 adds any network's child and admin_refused clients, and a client whose
+// §7.4's check: clientCredentialRefusesAdmin || clientRefusesAdmin. An Embed
+// network's client tokens, and those of a client an agent key or a device
+// adoption opened, are refused outright, and are not stage 1's to count; stage 1
+// adds any network's child and admin_refused clients, and a client whose
 // marks cannot be read (D-TEAM-1).
 func refuseClientAdmin(ctx context.Context, routeKey string, byJwt *session.ByJwt) bool {
-	if networkRefusesClientAdmin(ctx, byJwt.NetworkId) {
+	if clientCredentialRefusesAdmin(ctx, byJwt) {
 		return true
 	}
 	if clientRefusesAdmin(ctx, byJwt.NetworkId, *byJwt.ClientId) {
@@ -912,7 +927,8 @@ func strictExpProofHolds(r *http.Request, bearerToken string, byJwt *session.ByJ
 	return true
 }
 
-// applyRouteAccess puts the client token gate in front of every admin route and
+// applyRouteAccess marks the agent key routes as routes an agent key
+// authenticates on, puts the client token gate in front of every admin route and
 // every own client payout route, the strict_exp gate in front of every route off
 // a sidecar's allowlist and the proof gate in front of the routes where a sidecar
 // renews or mints, the lag.dev guest gate in front of every route but the guest's
@@ -929,6 +945,9 @@ func strictExpProofHolds(r *http.Request, bearerToken string, byJwt *session.ByJ
 func applyRouteAccess(routes []*router.Route) []*router.Route {
 	applied := make([]*router.Route, 0, len(routes))
 	for _, route := range routes {
+		if agentKeyRoutes[routeAccessKey(route)] {
+			route = router.AllowAgentKeys(route)
+		}
 		access := routeAccessFor(route)
 		routeKey := routeAccessKey(route)
 		if strictExpProofRoutes[routeKey] {

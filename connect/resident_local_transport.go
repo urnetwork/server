@@ -725,7 +725,7 @@ func (self *Exchange) attachLocalTransport(ctx context.Context, header ExchangeH
 	if beforeAttach := self.beforeLocalTransportAttachForTest; beforeAttach != nil {
 		beforeAttach(resident)
 	}
-	return self.attachLocalTransportRoutes(ctx, localTransport, resident, header, func() (chan []byte, chan []byte, func(), error) {
+	return self.attachLocalTransportRoutes(ctx, localTransport, resident, header, func() (pooledMessageQueue, pooledMessageQueue, func(), error) {
 		return resident.addTransportWithEdge(
 			header.transferCarrierProperties(),
 			header.transportEdge(),
@@ -742,7 +742,7 @@ func (self *Exchange) attachLocalTransportRoutes(
 	localTransport *exchangeLocalTransport,
 	resident *Resident,
 	header ExchangeHeader,
-	publish func() (routeSend chan []byte, routeReceive chan []byte, closeTransport func(), err error),
+	publish func() (routeSend pooledMessageQueue, routeReceive pooledMessageQueue, closeTransport func(), err error),
 ) *localTransportLink {
 	// The link's owner is an exchange worker until its detach completes, so
 	// WaitForIdle covers the resident's side as it covers an accepted socket.
@@ -813,8 +813,8 @@ type localTransportLink struct {
 	// the resident's routes for this link and their removal. A forward link
 	// has no send route: its receive route is the resident's forward queue,
 	// and its removal closes that queue (Resident.AddForward).
-	routeSend      chan []byte
-	routeReceive   chan []byte
+	routeSend      pooledMessageQueue
+	routeReceive   pooledMessageQueue
 	closeTransport func()
 	// stops the resident's done edge
 	stopResidentDone func() bool
@@ -845,8 +845,10 @@ func (self *localTransportLink) close(pumps *sync.WaitGroup) localTransportDetac
 	self.closeTransport()
 	self.cancel()
 	pumps.Wait()
-	returnReadyPooledMessages(self.routeSend)
-	returnReadyPooledMessages(self.routeReceive)
+	if self.routeSend != nil {
+		returnQueuedPooledMessages(self.routeSend)
+	}
+	returnQueuedPooledMessages(self.routeReceive)
 	// The link was activity up to now, as an idle socket's last ping was at
 	// most ExchangePingTimeout before it closed.
 	self.resident.UpdateActivity()
@@ -1096,7 +1098,7 @@ func (self *ResidentTransport) runLocal(link *localTransportLink) (reason localT
 	residentPump := &localTransportPump{
 		link:         link,
 		direction:    localTransportDirectionResident,
-		source:       pooledMessageChannel(link.routeSend),
+		source:       link.routeSend,
 		destination:  self.receive,
 		dropBoundary: receiveQueueBoundaryLocalTransportReceive,
 		sourceClosed: func() {
@@ -1113,7 +1115,7 @@ func (self *ResidentTransport) runLocal(link *localTransportLink) (reason localT
 		link:         link,
 		direction:    localTransportDirectionClient,
 		source:       self.send,
-		destination:  pooledMessageChannel(link.routeReceive),
+		destination:  link.routeReceive,
 		dropBoundary: receiveQueueBoundaryLocalTransportSend,
 		sourceClosed: func() {
 			// a closed send queue closes the transport, as it does an

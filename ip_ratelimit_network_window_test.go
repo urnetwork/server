@@ -8,7 +8,9 @@ import (
 
 // Stored account-attempt clocks are UTC timestamp-without-time-zone values.
 // Exercise the real window query against different session zones: changing a
-// connection's presentation zone must not change admission or Retry-After.
+// connection's presentation zone must not change admission or Retry-After. A
+// caller over a limit that was higher before waits until the attempts over it
+// have left the window: with five a minute apart and a limit of two, the fourth.
 func TestNetworkCreateRateLimitWindowUsesUTC(t *testing.T) {
 	DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -24,14 +26,16 @@ func TestNetworkCreateRateLimitWindowUsesUTC(t *testing.T) {
 							VALUES ($1, $2, (now() AT TIME ZONE 'UTC') - interval '1 second' * $3 + interval '1 minute' * $4)`,
 							NewId(), hash[:], int(age/time.Second), i))
 					}
-					var count, retry int
-					Raise(tx.QueryRow(ctx, networkCreateIpRateLimitWindowSQL, hash[:], int(24*time.Hour/time.Second)).Scan(&count, &retry))
-					wantCount, wantRetry := 5, int((24*time.Hour-age)/time.Second)
-					if age == 26*time.Hour {
-						wantCount, wantRetry = 0, 0
-					}
-					if count != wantCount || retry != wantRetry {
-						t.Errorf("zone=%s age=%s: count/retry=%d/%d, want %d/%d", zone, age, count, retry, wantCount, wantRetry)
+					for limit, over := range map[int]time.Duration{100: 0, 5: 0, 2: 3 * time.Minute} {
+						var count, retry int
+						Raise(tx.QueryRow(ctx, networkCreateIpRateLimitWindowSQL, hash[:], int(24*time.Hour/time.Second), limit).Scan(&count, &retry))
+						wantCount, wantRetry := 5, int((24*time.Hour-age+over)/time.Second)
+						if age == 26*time.Hour {
+							wantCount, wantRetry = 0, 0
+						}
+						if count != wantCount || retry != wantRetry {
+							t.Errorf("zone=%s age=%s limit=%d: count/retry=%d/%d, want %d/%d", zone, age, limit, count, retry, wantCount, wantRetry)
+						}
 					}
 				})
 			}

@@ -363,12 +363,31 @@ func (self *testExtenderFixture) clientAddress(loopbackIp string) string {
 	return net.JoinHostPort(loopbackIp, "54321")
 }
 
+// The public key of an extender that serves nothing, for a test of what an
+// activation or a report is refused for besides its key. It is generated: a key
+// of zeros is of small order, which is refused before anything else is read.
+func newTestExtenderPublicKeyHex(t testing.TB) string {
+	t.Helper()
+	publicKey, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(publicKey)
+}
+
 // Installs an `extender.yml` naming this fixture's api and a fresh root key,
 // and points the forward probe at the fixture roots. The restore is
 // registered as test cleanup, so the process configuration never leaks to the
 // next test.
+//
+// An activation looks its caller's address up. The fixtures' addresses are
+// placed nowhere, and a config home without a GeoLite2 database
+// (local/throwaway) has nothing to look them up in, which ends the process
+// when the activation runs in a goroutine. So the lookups read the
+// repository's synthetic database.
 func installTestExtenderConfig(t testing.TB, api *testExtenderApi) ed25519.PrivateKey {
 	t.Helper()
+	server.UseIpDbFileForTest(t, syntheticGeoLite2Database)
 	rootKeySeed, err := connect.NewExtenderKeySeed()
 	if err != nil {
 		t.Fatal(err)

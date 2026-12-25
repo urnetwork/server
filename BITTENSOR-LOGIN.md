@@ -23,6 +23,8 @@ THE FLOW (three calls)
 
    `wallet_address` is optional but recommended: when given, the challenge is bound to that address and any other address is rejected with `400 challenge wallet address mismatch`. The challenge lives 5 minutes (`expires_in`, honoured end to end) and is single use. Failed requests are rate limited per client address (`429` after too many).
 
+   `purpose` (added 2026-12-18) says what the challenge is for. `"add"` asks for a challenge that adds the wallet as a sign-in method to the signed-in network (POST /auth/add-auth), and `"connect"` for one that sets the network's subnet payout wallet (POST /sn/wallet). Each is issued only with the network's bearer (`Authorization: Bearer <by_jwt>`; a request without one is refused `403`), is bound to that network, and is used only by it, only for its purpose: add-auth and the payout wallet set refuse any other challenge, and a sign-in or network create refuses both. Any other `purpose`, or none, is a sign-in challenge, issued without a bearer as before.
+
    `operator` (added 2026-12-09) binds the challenge to this operator, so a key that signs in to several operators, such as a miner's hotkey, cannot have one operator's challenge passed on and signed for another. It names the operator the client means to sign in to: its domain (`bringyour.com`) or the API host it reached (`api.bringyour.com`). A domain outside this operator's is refused with `400 this operator is bringyour.com, not …`; an address or `localhost` says nothing and is bound like the rest. The challenge line then names the operator, the response carries `"operator": "bringyour.com"`, and the message stays three lines:
 
    "message_template": "Sign in to URnetwork\nChallenge: <challenge> for bringyour.com\nTimestamp: 1757340000"
@@ -50,7 +52,7 @@ THE FLOW (three calls)
 
    - `POST /auth/login` with `{"wallet_auth": …}` → `{"network": {"by_jwt": …}}` when the wallet is bound to a network; `{"wallet_auth": …}` (echo, no network) when it is not yet bound, meaning the client should continue to network creation.
    - `POST /auth/network-create` with `{"network_name": …, "terms": true, "wallet_auth": …}` (a fresh challenge; the login one was consumed) → creates the network and the user with auth type `bittensor` and returns `by_jwt`.
-   - `POST /auth/add-auth` (bearer JWT) with `{"wallet_auth": …}` → binds the wallet as an additional sign-in method of the calling user. Since 2026-09-09 this also requires the issued challenge; a signature over any other text is rejected (`400 invalid message format`).
+   - `POST /auth/add-auth` (bearer JWT) with `{"wallet_auth": …}` → binds the wallet as an additional sign-in method of the calling user. Since 2026-09-09 this also requires the issued challenge; a signature over any other text is rejected (`400 invalid message format`). Since 2026-12-18 the challenge must be an add challenge (`purpose: "add"`, asked for with the same network's bearer); a sign-in challenge or another network's is refused with "Update the app to add a wallet sign-in" and left unused.
    - `POST /auth/remove-auth` (bearer JWT) with `{"auth_type": "bittensor"}` removes the wallet method (the last remaining method cannot be removed: `cannot remove your last auth method`). Accepted values: `email`, `phone`, `apple`, `google`, `solana`, `bittensor`, `seedphrase`.
 
    `blockchain` accepts `tao` or `bittensor` (case-insensitive; the server canonicalizes to `TAO`). Solana uses `solana`/`sol` with a base64 ed25519 signature; the challenge and message format are identical.

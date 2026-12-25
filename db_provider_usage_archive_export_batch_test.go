@@ -1,8 +1,9 @@
 // The usage archive export's batches (usagearchive/export_batch.go): each
 // batch of a week is read in a transaction of its own, the export holds no
 // transaction between batches, pauses after a slow batch, and stops at its
-// deadline, leaving no file; and each batch's statements read the batch from
-// the key's index, not the rest of the week. These run against PostgreSQL.
+// deadline, keeping what it read as a part for the next run; and each batch's
+// statements read the batch from the key's index, not the rest of the week.
+// These run against PostgreSQL.
 package server
 
 import (
@@ -228,8 +229,11 @@ func TestProviderUsageArchiveExportPausesAfterASlowBatch(t *testing.T) {
 }
 
 // The export starts no batch at or past its deadline: it stops at the batch
-// boundary and leaves no file, so the week waits for the next run. A pause
-// that would run past the deadline stops it too.
+// boundary and keeps the batch it read as a part, recorded in the export's
+// progress file, for the next run to read on from. No manifest is written, so
+// nothing of the week is verified or registered. A pause that would run past
+// the deadline stops it too. Until 2026-12-21 a stop kept no file, and the
+// next run read the week from its first batch again.
 func TestProviderUsageArchiveExportStopsAtItsDeadline(t *testing.T) {
 	DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -266,13 +270,25 @@ func TestProviderUsageArchiveExportStopsAtItsDeadline(t *testing.T) {
 					},
 				}
 			})
-			if !errors.Is(err, usagearchive.ErrExportDeadline) {
+			var stopped *usagearchive.ExportStopped
+			if !errors.Is(err, usagearchive.ErrExportDeadline) || !errors.As(err, &stopped) {
 				t.Fatalf("slow %t: the export did not stop at its deadline: %v", slow, err)
 			}
 			connect.AssertEqual(t, batches, 1)
+			connect.AssertEqual(t, stopped.PartsThisRun, 1)
+			connect.AssertEqual(t, stopped.Rows, int64(2))
 			entries, err := os.ReadDir(dir)
 			connect.AssertEqual(t, err, nil)
-			connect.AssertEqual(t, len(entries), 0)
+			names := []string{}
+			for _, entry := range entries {
+				names = append(names, entry.Name())
+			}
+			if len(names) != 2 || !strings.HasSuffix(names[0], ".part000001.copy.zst") || !strings.HasSuffix(names[1], ".progress.json") {
+				t.Fatalf("slow %t: the stopped export kept %v", slow, names)
+			}
+			manifests, err := usagearchive.ListManifests(dir)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, len(manifests), 0)
 		}
 	})
 }

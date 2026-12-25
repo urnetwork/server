@@ -726,7 +726,7 @@ func TestNetworkPeerStaleAddAfterProvideUpdateIsRejected(t *testing.T) {
 
 		provideModes := map[ProvideMode]bool{ProvideModeStream: true}
 		updateNetworkPeerProvideModes(ctx, networkId, clientId, provideModes)
-		added := addNetworkPeerAtMutationVersion(
+		added, _ := addNetworkPeerAtMutationVersion(
 			ctx,
 			networkId,
 			&NetworkPeer{
@@ -1029,7 +1029,7 @@ func TestNetworkPeerMutationReceiptsPreventDuplicateEffects(t *testing.T) {
 		expectedMutationVersion := prepareNetworkPeerMutation(ctx, networkId, clientId)
 		addOperationId := server.NewId()
 		addPruneOperationId := server.NewId()
-		if !addNetworkPeerAtMutationVersion(
+		if added, _ := addNetworkPeerAtMutationVersion(
 			ctx,
 			networkId,
 			peer,
@@ -1038,12 +1038,12 @@ func TestNetworkPeerMutationReceiptsPreventDuplicateEffects(t *testing.T) {
 			expectedMutationVersion,
 			addOperationId,
 			addPruneOperationId,
-		) {
+		); !added {
 			t.Fatal("initial Add did not commit")
 		}
 		eventIdAfterAdd := GetNetworkPeerEventId(ctx, networkId)
 		mutationVersionAfterAdd := readMutationVersion(clientId)
-		if !addNetworkPeerAtMutationVersion(
+		if added, _ := addNetworkPeerAtMutationVersion(
 			ctx,
 			networkId,
 			peer,
@@ -1052,7 +1052,7 @@ func TestNetworkPeerMutationReceiptsPreventDuplicateEffects(t *testing.T) {
 			expectedMutationVersion,
 			addOperationId,
 			addPruneOperationId,
-		) {
+		); !added {
 			t.Fatal("Add replay did not return its recorded success")
 		}
 		assertVersionsUnchanged(eventIdAfterAdd, mutationVersionAfterAdd, clientId)

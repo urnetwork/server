@@ -7,6 +7,8 @@ package model
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +32,9 @@ const (
 	streamTestBind      = "bind"
 	streamTestRetire    = "retire"
 	streamTestPublish   = "publish"
+	// a connection's lease publishing or retiring its authority
+	streamTestPublishAuthority = "publish authority"
+	streamTestRetireAuthority  = "retire authority"
 )
 
 // One stored record and the millisecond it expires at.
@@ -52,7 +57,12 @@ type streamTestRedis struct {
 	records   map[string]streamTestRecord
 	// client id -> generation -> its authority
 	clientConnections map[server.Id]map[string]streamTestConnection
-	commandCounts     map[string]int
+	// client id -> the generations retired, which are never published again
+	retiredConnections map[server.Id]map[string]bool
+	commandCounts      map[string]int
+	// the script cache, as a node keeps one: the text of each script sent as
+	// EVAL, by its SHA1 digest (server.RedisScript sends EVALSHA first)
+	scripts sync.Map
 
 	// runs before a command takes effect; an error fails the command
 	before func(command string) error
@@ -66,9 +76,10 @@ func newStreamTestRedis(t testing.TB) *streamTestRedis {
 	_, pop := server.Testing_StallAuthRedisDials(1)
 	t.Cleanup(pop)
 	standIn := &streamTestRedis{
-		records:           map[string]streamTestRecord{},
-		clientConnections: map[server.Id]map[string]streamTestConnection{},
-		commandCounts:     map[string]int{},
+		records:            map[string]streamTestRecord{},
+		clientConnections:  map[server.Id]map[string]streamTestConnection{},
+		retiredConnections: map[server.Id]map[string]bool{},
+		commandCounts:      map[string]int{},
 	}
 	if err := server.RedisAuth(context.Background(), func(_ context.Context, r server.RedisClient) error {
 		r.AddHook(standIn)
@@ -90,6 +101,12 @@ func (self *streamTestRedis) ProcessPipelineHook(redis.ProcessPipelineHook) redi
 // The next hook would dial, so it is never called.
 func (self *streamTestRedis) ProcessHook(redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
+		if cmd.Name() == "evalsha" {
+			// a digest never sent as text is not cached, and runs nothing
+			if _, ok := self.scripts.Load(cmd.Args()[1].(string)); !ok {
+				return streamTestRedisError("NOSCRIPT No matching script. Please use EVAL.")
+			}
+		}
 		command, run := self.command(cmd)
 		if run == nil {
 			return fmt.Errorf("the stand-in has no command %v", cmd.Args())
@@ -112,6 +129,12 @@ func (self *streamTestRedis) ProcessHook(redis.ProcessHook) redis.ProcessHook {
 	}
 }
 
+// A refusal in Redis's own error type, as a node answers.
+type streamTestRedisError string
+
+func (self streamTestRedisError) Error() string { return string(self) }
+func (self streamTestRedisError) RedisError()   {}
+
 // The command and what it does, which the caller runs under the lock.
 func (self *streamTestRedis) command(cmd redis.Cmder) (string, func()) {
 	args := cmd.Args()
@@ -132,10 +155,20 @@ func (self *streamTestRedis) command(cmd redis.Cmder) (string, func()) {
 			typed.SetVal(values)
 		}
 	case *redis.Cmd:
-		if cmd.Name() != "eval" {
+		script, keyCount := args[1].(string), args[2].(int)
+		switch cmd.Name() {
+		case "eval":
+			digest := sha1.Sum([]byte(script))
+			self.scripts.Store(hex.EncodeToString(digest[:]), script)
+		case "evalsha":
+			text, ok := self.scripts.Load(script)
+			if !ok {
+				return "", nil
+			}
+			script = text.(string)
+		default:
 			return "", nil
 		}
-		script, keyCount := args[1].(string), args[2].(int)
 		keys := []string{}
 		for _, key := range args[3 : 3+keyCount] {
 			keys = append(keys, key.(string))
@@ -156,6 +189,15 @@ func (self *streamTestRedis) command(cmd redis.Cmder) (string, func()) {
 		case strings.Contains(script, "redis.call('PEXPIREAT', KEYS[1], deadline)"):
 			return streamTestPublish, func() {
 				typed.SetVal(self.publish(keys[0], keys[1], keys[2], string(values[0].([]byte)), values[1].(int64)))
+			}
+		case strings.Contains(script, "if redis.call('ZSCORE',KEYS[3],ARGV[2]) then return 0 end"):
+			return streamTestPublishAuthority, func() {
+				typed.SetVal(self.publishAuthority(keys[0], values[1].(string), values[2].(int64), values[3].(string)))
+			}
+		case strings.Contains(script, "redis.call('ZADD',KEYS[3],tonumber(ARGV[3]),ARGV[1])"):
+			return streamTestRetireAuthority, func() {
+				self.retireAuthority(keys[0], values[0].(string))
+				typed.SetVal(int64(1))
 			}
 		}
 	}
@@ -236,6 +278,35 @@ func (self *streamTestRedis) publish(participantsKey string, bindingKey string, 
 		}
 	}
 	return 1
+}
+
+// The client of a connection authority key, {ca_<client>}<suffix>.
+func streamTestAuthorityClient(key string) server.Id {
+	return server.RequireParseId(key[len("{ca_"):strings.Index(key, "}")])
+}
+
+// As the connection authority's publication: a retired generation publishes
+// nothing, nor does a deadline already past. The lock is held.
+func (self *streamTestRedis) publishAuthority(key string, generation string, deadlineMillis int64, raw string) int64 {
+	clientId := streamTestAuthorityClient(key)
+	if self.retiredConnections[clientId][generation] || deadlineMillis <= time.Now().UnixMilli() {
+		return 0
+	}
+	if self.clientConnections[clientId] == nil {
+		self.clientConnections[clientId] = map[string]streamTestConnection{}
+	}
+	self.clientConnections[clientId][generation] = streamTestConnection{raw, deadlineMillis}
+	return 1
+}
+
+// As the connection authority's retirement, for good. The lock is held.
+func (self *streamTestRedis) retireAuthority(key string, generation string) {
+	clientId := streamTestAuthorityClient(key)
+	delete(self.clientConnections[clientId], generation)
+	if self.retiredConnections[clientId] == nil {
+		self.retiredConnections[clientId] = map[string]bool{}
+	}
+	self.retiredConnections[clientId][generation] = true
 }
 
 func (self *streamTestRedis) set(key string, value string, ttl time.Duration) {

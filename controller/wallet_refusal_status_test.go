@@ -126,7 +126,13 @@ func TestPayDataLookupsRefuseAnExhaustedAddressAsTooManyRequests(t *testing.T) {
 		clientSession.ClientAddress = "192.0.2.61:4500"
 		_, err := PayDataNetworkLookup(&PayDataNetworkLookupArgs{NetworkName: "synthetic-network"}, clientSession)
 		requireRefusalAnswer(tb, err, http.StatusTooManyRequests, "Too many lookups from this address. Try again in a minute.")
-		_, err = PayDataSolanaStatus(&PayDataSolanaStatusArgs{Reference: "synthetic-reference"}, clientSession)
+		_, err = PayDataSolanaStatus(&PayDataSolanaStatusArgs{Reference: solanaSyntheticReference("exhausted address")}, clientSession)
 		requireRefusalAnswer(tb, err, http.StatusTooManyRequests, "Too many status checks from this address. Try again in a minute.")
+		// a reference no intent can have is answered before the limit: it is
+		// looked up nowhere
+		status, err := PayDataSolanaStatus(&PayDataSolanaStatusArgs{Reference: "synthetic-reference"}, clientSession)
+		if err != nil || status.Status != PayDataSolanaStatusUnknown {
+			tb.Fatalf("an impossible reference is answered %+v, %v", status, err)
+		}
 	})
 }

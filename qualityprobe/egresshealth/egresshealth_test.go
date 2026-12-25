@@ -85,6 +85,9 @@ func hangs(done <-chan struct{}) handler {
 		case <-r.Context().Done():
 		case <-done:
 		}
+		// a return would answer 200, and a client that is closing its
+		// connection can still read it
+		panic(http.ErrAbortHandler)
 	}
 }
 

@@ -148,7 +148,7 @@ release_gate_service_resources() (
     printf 'export WARP_TEST_ENV_PORTABLE_REDIS_AUTHORITY=%q\n' "$release_gate_redis_endpoint"
     printf 'export BRINGYOUR_POSTGRES_HOSTNAME=127.0.0.1\nexport BRINGYOUR_REDIS_HOSTNAME=127.0.0.1\n'
     printf 'export WARP_SITE_HOME=%q\n' "$root/site"
-    printf 'unset WARP_TEST_ENV_SUITE_PROXY_STATE_DIR WARP_TEST_ENV_TCP_PROBE WARP_TEST_ENV_TEST_HOSTS_FILE WARP_TEST_ENV_TEST_RUN_LOCAL_LOCK_DIR\n'
+    printf 'unset WARP_TEST_ENV_SUITE_PROXY_STATE_DIR WARP_TEST_ENV_TCP_PROBE WARP_TEST_ENV_TEST_HOSTS_FILE WARP_TEST_ENV_TEST_PROCESS_TABLE WARP_TEST_ENV_TEST_RUN_LOCAL_LOCK_DIR\n'
   } > "$release_gate_service_root/environment.sh" || return 1
 )
 

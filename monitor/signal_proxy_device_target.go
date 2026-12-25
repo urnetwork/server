@@ -36,6 +36,11 @@ const (
 	proxyDeviceTargetMaxSeries = 1024
 	proxyDeviceTargetSource    = "__source_timestamp"
 	proxyDeviceLegacyBudget    = "urnetwork_proxy_device_memory_budget_bytes"
+	// the part of the tracked use that no device's target covers: the
+	// process's pools and its spaces' extender directories. Absent from a
+	// process that does not report it, whose tracked use is then taken as the
+	// devices' own.
+	proxyDeviceTrackedShared = "urnetwork_proxy_device_memory_tracked_shared_bytes"
 )
 
 var proxyDeviceTargetMetrics = []string{
@@ -52,8 +57,8 @@ type proxyDeviceTargetProcess struct {
 }
 
 func proxyDeviceTargetQuery(environment string) string {
-	parts := make([]string, 0, 2*(len(proxyDeviceTargetMetrics)+1))
-	for _, metric := range append(append([]string{}, proxyDeviceTargetMetrics...), proxyDeviceLegacyBudget) {
+	parts := make([]string, 0, 2*(len(proxyDeviceTargetMetrics)+2))
+	for _, metric := range append(append([]string{}, proxyDeviceTargetMetrics...), proxyDeviceLegacyBudget, proxyDeviceTrackedShared) {
 		series := fmt.Sprintf(`%s{env=%s,job="proxy",instance!=""}`, metric, strconv.Quote(environment))
 		fresh := fmt.Sprintf(`timestamp(%s) >= time() - %d`, series, int64(proxyDeviceTargetFreshness/time.Second))
 		parts = append(parts,
@@ -133,8 +138,10 @@ func parseProxyDeviceTargetResponse(out string, now time.Time, expected map[stri
 		allowed[metric] = true
 		allowed[metric+proxyDeviceTargetSource] = true
 	}
-	allowed[proxyDeviceLegacyBudget] = true
-	allowed[proxyDeviceLegacyBudget+proxyDeviceTargetSource] = true
+	for _, metric := range []string{proxyDeviceLegacyBudget, proxyDeviceTrackedShared} {
+		allowed[metric] = true
+		allowed[metric+proxyDeviceTargetSource] = true
+	}
 	processes := map[string]*proxyDeviceTargetProcess{}
 	for _, series := range response.Data.Result {
 		metric := series.Metric["monitor_metric"]
@@ -233,11 +240,17 @@ func assessProxyDeviceTargets(processes map[string]*proxyDeviceTargetProcess, ex
 		devices := values[proxyDeviceTargetMetrics[1]]
 		target := values[proxyDeviceTargetMetrics[2]]
 		used := values[proxyDeviceTargetMetrics[3]]
+		trackedShared, present := proxyDeviceTargetValue(process, proxyDeviceTrackedShared, now)
+		if !present {
+			trackedShared = 0
+		}
 		if !proxyDeviceTargetWholeNonnegative(devices) || !proxyDeviceTargetWholeNonnegative(target) || !proxyDeviceTargetWholeNonnegative(used) ||
+			!proxyDeviceTargetWholeNonnegative(trackedShared) || used < trackedShared ||
 			target != devices*proxyDeviceTargetBytes || devices == 0 && used != 0 {
-			invalid = append(invalid, fmt.Sprintf("%s[devices=%.0f target=%.0f used=%.0f]", label, devices, target, used))
-		} else if target > 0 && used > target {
-			pressure = append(pressure, fmt.Sprintf("%s[devices=%.0f tracked_used=%.0f target=%.0f]", label, devices, used, target))
+			invalid = append(invalid, fmt.Sprintf("%s[devices=%.0f target=%.0f used=%.0f shared=%.0f]", label, devices, target, used, trackedShared))
+		} else if target > 0 && used-trackedShared > target {
+			// the targets cover the devices' own memory, not what they share
+			pressure = append(pressure, fmt.Sprintf("%s[devices=%.0f tracked_used=%.0f tracked_shared=%.0f target=%.0f]", label, devices, used, trackedShared, target))
 		}
 	}
 	sort.Strings(missing)

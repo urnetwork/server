@@ -5,7 +5,7 @@ package controller
 // refund past the 30-day unlink through the invoice's unlink pointer, a
 // refund of the old Solana Pay endpoints' payments by their reference, and the
 // guard that never credits a refunded invoice again. Needs the test database
-// (server.DefaultTestEnv) and pro.yml.
+// (server.DefaultTestEnv).
 
 import (
 	"context"
@@ -84,7 +84,7 @@ func cryptoRefundTestBalanceEnd(t testing.TB, ctx context.Context, balanceId ser
 // ended: the balance keeps its own end. It used to be refused as ending
 // nothing, recorded nothing, and kept counting.
 func TestCryptoOperatorRefundAfterTheGrantEnded(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
@@ -126,7 +126,7 @@ func TestCryptoOperatorRefundAfterTheGrantEnded(t *testing.T) {
 // the plan's window marked under its pointer. It used to be refused (refund by
 // hand), and the unlink's random ids left nothing to find the renewal by.
 func TestCryptoOperatorRefundPastTheUnlink(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		setProCycleTestData(t, reconcileTestProByteCount)
@@ -161,8 +161,7 @@ func TestCryptoOperatorRefundPastTheUnlink(t *testing.T) {
 		refund, err := CryptoOperatorRefund(clientSession, first.IntentId, cryptoRefundTestPayout)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, refund.EndedNetworkIds, []server.Id{networkId})
-		// exactly the first year ended; the second runs to its own end, and
-		// keeps the network Pro
+		// exactly the first year ended; the second, which waited for it, is whole
 		firstEnd, count := cryptoRefundTestRenewalEnd(t, ctx, model.SubscriptionMarketMonero, firstPointer)
 		connect.AssertEqual(t, count, 1)
 		connect.AssertEqual(t, firstEnd.Before(beforeRefund.Truncate(time.Microsecond)), false)
@@ -170,6 +169,11 @@ func TestCryptoOperatorRefundPastTheUnlink(t *testing.T) {
 		keptEnd, count := cryptoRefundTestRenewalEnd(t, ctx, model.SubscriptionMarketMonero, secondPointer)
 		connect.AssertEqual(t, count, 1)
 		connect.AssertEqual(t, keptEnd, secondEnd)
+		// the hourly task starts the second year now, though its invoice no longer
+		// knows the network
+		moved, err := RebaseQueuedGiftYears(&RebaseQueuedGiftYearsArgs{}, clientSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, moved.NetworkCount, 1)
 		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
 		// recorded once, past the unlink: the refund's day, its event naming no
 		// network, its window marked under its pointer
@@ -209,7 +213,7 @@ func TestCryptoOperatorRefundPastTheUnlink(t *testing.T) {
 // with a marker of what it covered; a stale digest writes nothing. There was
 // no entry point: no crypto invoice names these payments.
 func TestCryptoOperatorRefundBySolanaReference(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -347,7 +351,7 @@ func TestCryptoOperatorRefundBySolanaReference(t *testing.T) {
 // its code, has its receipt marked orphaned, and the reconcile records the
 // transaction once for an operator.
 func TestCryptoOperatorCreditRefusesARefundedInvoice(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
@@ -451,7 +455,7 @@ func TestCryptoOperatorCreditRefusesARefundedInvoice(t *testing.T) {
 // credited, a destination that is not an address, an outgoing transaction that
 // is not one, and a Solana Pay reference nothing paid or no intent has.
 func TestCryptoOperatorRefundRefusals(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})

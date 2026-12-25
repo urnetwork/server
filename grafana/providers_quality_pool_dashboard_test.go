@@ -26,7 +26,8 @@ func TestProvidersDashboardShowsTheQualityLookupsByPlan(t *testing.T) {
 				continue
 			}
 			reads = true
-			if target.Expr != read {
+			// a recorded read stands for the raw query it records
+			if rawEquivalent(target.Expr) != read {
 				t.Errorf("panel %q reads the quality lookups as %s, want %s", panel.Title, target.Expr, read)
 			}
 		}

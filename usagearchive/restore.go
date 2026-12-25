@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 
@@ -25,10 +24,11 @@ type RestoreReport struct {
 }
 
 // Restores the export a manifest describes into a new table of the archive's
-// shape, in one transaction: the stored copy is verified first, the table is
-// created LIKE the archive (columns, defaults, NOT NULL and the outcome
-// check), the copy is loaded with COPY FROM, and the loaded rows' count and
-// digest must equal the manifest's, or nothing is kept. The table is not
+// shape, in one transaction: the stored copy (one file, or its parts in
+// order) is verified first, the table is created LIKE the archive (columns,
+// defaults, NOT NULL and the outcome check), the copy is loaded with COPY
+// FROM, and the loaded rows' count and digest must equal the manifest's, or
+// nothing is kept. The table is not
 // attached: AttachSql gives the statements that make it the week's partition
 // again, which the owner runs.
 func Restore(ctx context.Context, conn *pgx.Conn, manifestPath string, table string) (*RestoreReport, error) {
@@ -42,12 +42,13 @@ func Restore(ctx context.Context, conn *pgx.Conn, manifestPath string, table str
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.Open(filepath.Join(filepath.Dir(manifestPath), manifest.File))
+	// the one file, or the parts in order
+	stored, err := openStoredCopy(filepath.Dir(manifestPath), manifest)
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
-	decoder, err := zstd.NewReader(bufio.NewReaderSize(file, 1<<20), zstd.WithDecoderConcurrency(1))
+	defer stored.Close()
+	decoder, err := zstd.NewReader(bufio.NewReaderSize(stored, 1<<20), zstd.WithDecoderConcurrency(1))
 	if err != nil {
 		return nil, err
 	}

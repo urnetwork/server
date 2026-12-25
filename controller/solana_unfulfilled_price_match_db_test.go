@@ -5,8 +5,8 @@ package controller
 // price, without the sub-cent suffix its quote added, sent with no memo
 // minutes after one network's intent of that price was quoted. The webhook
 // records it no_intent ("no intent was quoted 3.000000 USDC") and nothing
-// credited it: the reference path takes a payment up to a cent short of its
-// quote, the amount path took none. Past the memo grace the reconcile credits
+// credited it: the reference path takes a payment a little short of its quote
+// (crypto_pay_shortfall.go), the amount path took none. Past the memo grace the reconcile credits
 // it when exactly one intent of the price was open when it was sent, leaves it
 // for support otherwise, and still leaves it when the network paid again by
 // another route.

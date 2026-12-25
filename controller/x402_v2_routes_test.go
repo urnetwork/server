@@ -82,6 +82,7 @@ func TestX402V2RoutesAnswerInTheirVersion(t *testing.T) {
 		facilitator := newX402CdpTestFacilitator(tb, key)
 		SetX402Config(x402CdpTestConfig(tb, x402CdpTestDocument(facilitator.url, key, "base")))
 		tb.Cleanup(func() { SetX402Config(nil) })
+		x402SellTeamMonth(tb)
 		setup := &x402V2TestSetup{facilitator: facilitator, answers: answers, grants: grants}
 
 		transactions := 0
@@ -110,7 +111,7 @@ func TestX402V2RoutesAnswerInTheirVersion(t *testing.T) {
 				X402PurchaseHandler(w, r)
 				return true
 			}},
-			{"inline upgrade", "/network/auth-client", `{}`, X402SkuProMonth, x402AuthClientResource, X402SettleInlineUpgrade},
+			{"inline upgrade", "/network/auth-client", `{}`, model.TeamX402SkuMonth, x402AuthClientResource, X402SettleInlineUpgrade},
 		} {
 			terms, err := X402TermsFor(entry.resource, entry.skuId, "")
 			if err != nil {

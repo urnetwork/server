@@ -11,7 +11,8 @@ package mcp
 //   - a real api server (the full api.Routes()) on a plain http port
 //   - a local provider built from connect primitives (client strategy, out of
 //     band control, client, platform transport, local user nat, remote user
-//     nat provider) that egresses through the host network stack
+//     nat provider) that egresses through the host network stack, to loopback
+//     only
 //   - a proxy device config + proxy client, and the real proxy http/https
 //     ingress servers
 //   - an httptest web server on 127.0.0.1 serving a small page with static
@@ -25,7 +26,9 @@ package mcp
 // destinations for public provide relationships, so 127.0.0.1 would be an
 // incident on both the client egress inspection and the provider ingress
 // inspection. Both sides are therefore wired to
-// connect.DisableSecurityPolicyWithStats here (see setupFetchTestStack).
+// connect.DisableSecurityPolicyWithStats here (see setupFetchTestStack). The
+// exit itself dials nothing outside loopback (loopbackexittest.Restrict): the
+// proxy device probes public resolvers and sites through every exit.
 //
 // Like proxy_test, this expects the standard local test environment
 // (WARP_ENV=local plus the local postgres/redis and vault, e.g. via test.sh).
@@ -50,6 +53,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/api"
 	connectserver "github.com/urnetwork/server/connect"
+	"github.com/urnetwork/server/internal/loopbackexittest"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/proxy"
 	"github.com/urnetwork/server/router"
@@ -515,7 +519,11 @@ func setupFetchTestStackWithOptions(t testing.TB, options *fetchTestStackOptions
 		// unicast destinations for a public provide relationship, which would make
 		// the loopback web server an incident on the provider's ingress
 		// inspection, so the policy is disabled here.
-		providerLocalUserNat := connect.NewLocalUserNatWithDefaults(providerClient.Ctx(), providerClientId.String())
+		// The web server is the only destination: the proxy device's own probes
+		// of public hosts are refused at the exit.
+		providerLocalUserNatSettings := connect.DefaultLocalUserNatSettings()
+		loopbackexittest.Restrict(providerLocalUserNatSettings)
+		providerLocalUserNat := connect.NewLocalUserNat(providerClient.Ctx(), providerClientId.String(), providerLocalUserNatSettings)
 		stack.lifecycle.provider.localNat = providerLocalUserNat
 		providerNatSettings := connect.DefaultRemoteUserNatProviderSettings()
 		if options.disableSecurityPolicies {

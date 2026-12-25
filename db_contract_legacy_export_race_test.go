@@ -109,7 +109,8 @@ type testLegacyExportRace struct {
 	live     map[Id]bool
 	archived map[Id]string
 	gone     map[Id]bool
-	// legacy contracts a writer may still take, and those it settled
+	// legacy contracts a writer may still take, and those it settled; churn is
+	// what the reaper deletes, some of it of zero bytes
 	open    []Id
 	churn   []Id
 	planned []Id
@@ -377,6 +378,8 @@ func TestContractLegacyExportRacesEveryWriter(t *testing.T) {
 		world := self.populate()
 		self.churn = self.fill(self.fromWeek.Add(time.Hour), self.cutover.Add(-time.Hour), 1_200, "settled")
 		self.open = self.fill(self.fromWeek.Add(2*time.Hour), self.cutover.Add(-2*time.Hour), 60, "open")
+		// of zero bytes, and so gone in the end: reaped, or left out by the export
+		zeroByte := self.fill(self.fromWeek.Add(30*time.Minute), self.cutover.Add(-30*time.Minute), 200, "zero_byte")
 		planned := self.fill(self.fromWeek.Add(90*time.Minute), self.cutover.Add(-90*time.Minute), 200, "settled")
 		// a sweep each: every other contract of a fill has one
 		self.planned = nil
@@ -391,7 +394,8 @@ func TestContractLegacyExportRacesEveryWriter(t *testing.T) {
 		for id, usage := range self.usage(archivable) {
 			self.archived[id] = usage
 		}
-		for _, id := range world.gone {
+		self.churn = append(self.churn, zeroByte...)
+		for _, id := range append(append([]Id{}, world.gone...), zeroByte...) {
 			self.gone[id] = true
 		}
 		for _, id := range append(append([]Id{}, self.open...), world.days...) {
@@ -476,7 +480,7 @@ func TestContractLegacyExportRacesEveryWriter(t *testing.T) {
 		}
 		for id := range self.gone {
 			if places[id] != (testLegacyExportPlace{}) {
-				t.Errorf("a canceled contract %s is %+v", id, places[id])
+				t.Errorf("a canceled or zero-byte contract %s is %+v", id, places[id])
 			}
 		}
 		connect.AssertEqual(t, len(places), len(self.archived)+len(self.live))
@@ -591,7 +595,7 @@ func TestContractLegacyExportRehearsal(t *testing.T) {
 		usageSql := `
 			SELECT count(*) || ' ' || coalesce(sum(hashtextextended(ROW(contract_id, outcome, close_time, provider_usage)::text, 0)::numeric), 0)
 			FROM (
-				SELECT contract_id, outcome, close_time, provider_usage FROM transfer_contract WHERE outcome IN ('settled', 'dispute_resolved_to_source', 'dispute_resolved_to_destination')
+				SELECT contract_id, outcome, close_time, provider_usage FROM transfer_contract WHERE ` + ProviderUsageArchiveKeepsSql("transfer_contract") + `
 				UNION ALL
 				SELECT contract_id, outcome, close_time, provider_usage FROM st_provider_usage_archive
 			) AS usage`

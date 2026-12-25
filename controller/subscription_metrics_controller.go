@@ -214,6 +214,27 @@ var subscriptionMetricsFamilyGrantsDesc = prometheus.NewDesc(
 	nil,
 )
 
+var subscriptionMetricsFreeGrantDayStartDesc = prometheus.NewDesc(
+	"urnetwork_free_grant_complete_day_start_timestamp_seconds",
+	"Unix timestamp at which the latest complete day of the daily free grant starts: every network was granted that day, and read again.",
+	nil,
+	nil,
+)
+
+var subscriptionMetricsFreeGrantDelayDesc = prometheus.NewDesc(
+	"urnetwork_free_grant_complete_delay_seconds",
+	"How long after its start the latest complete day of the daily free grant was complete.",
+	nil,
+	nil,
+)
+
+var subscriptionMetricsFreeGrantNetworksDesc = prometheus.NewDesc(
+	"urnetwork_free_grant_networks",
+	"Networks in the latest complete day of the daily free grant, by result: granted by the granting pass, or repaired, granted only by a later pass (expected zero).",
+	[]string{"result"},
+	nil,
+)
+
 var subscriptionMetricsDescs = []*prometheus.Desc{
 	subscriptionMetricsActiveAccountsDesc,
 	subscriptionMetricsInGraceAccountsDesc,
@@ -240,6 +261,9 @@ var subscriptionMetricsDescs = []*prometheus.Desc{
 	subscriptionMetricsRevenueRefreshFailuresDesc,
 	subscriptionMetricsFamilyGrantAccountsDesc,
 	subscriptionMetricsFamilyGrantsDesc,
+	subscriptionMetricsFreeGrantDayStartDesc,
+	subscriptionMetricsFreeGrantDelayDesc,
+	subscriptionMetricsFreeGrantNetworksDesc,
 }
 
 // One immutable sample slice makes every Prometheus collection a coherent
@@ -527,6 +551,22 @@ func (self *subscriptionMetricsCollector) set(snapshot *model.SubscriptionMetric
 		}
 	}
 
+	// no series before the first complete day
+	if day := snapshot.FreeGrantDay; day != nil && day.CompleteTime != nil {
+		for _, sample := range []struct {
+			desc   *prometheus.Desc
+			value  float64
+			labels []string
+		}{
+			{desc: subscriptionMetricsFreeGrantDayStartDesc, value: float64(day.StartTime.Unix())},
+			{desc: subscriptionMetricsFreeGrantDelayDesc, value: day.CompleteTime.Sub(day.StartTime).Seconds()},
+			{desc: subscriptionMetricsFreeGrantNetworksDesc, value: float64(day.GrantedCount), labels: []string{"granted"}},
+			{desc: subscriptionMetricsFreeGrantNetworksDesc, value: float64(day.RepairedCount), labels: []string{"repaired"}},
+		} {
+			metrics = append(metrics, prometheus.MustNewConstMetric(sample.desc, prometheus.GaugeValue, sample.value, sample.labels...))
+		}
+	}
+
 	// the revenue is its own step of the snapshot: when it failed, no revenue
 	// series (no data, never a false zero), and the failure counted
 	if snapshot.RevenueLoaded {
@@ -643,9 +683,10 @@ func SubscriptionMetricsSync(
 	snapshot := model.LoadSubscriptionMetricsSnapshotWithSettings(clientSession.Ctx, startedAt, subscriptionMetricsSettings())
 	completedAt := server.NowUtc()
 	subscriptionMetrics.set(snapshot, completedAt)
-	// the campaigns dashboard, after the subscription snapshot is published:
-	// its failure is counted and never fails this task
+	// the campaigns and Embed partners dashboards, after the subscription
+	// snapshot is published: each failure is counted and never fails this task
 	refreshCampaignMetrics(clientSession.Ctx)
+	refreshEmbedPartnerMetrics(clientSession.Ctx)
 	return &SubscriptionMetricsSyncResult{
 		DurationSeconds:  completedAt.Sub(startedAt).Seconds(),
 		SnapshotUnixTime: completedAt.Unix(),

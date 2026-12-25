@@ -103,7 +103,12 @@ func stClientKeyBatchTestEndpoint(t testing.TB) *httptest.Server {
 			if err != nil {
 				return nil, err
 			}
-			result, err := SnClientKeyObservations(&request, clientSession)
+			// as the handler selects the contract
+			observe := SnClientKeyObservations
+			if r.Header.Get(protocol.ClientKeyObservationMembersHeader) == protocol.ClientKeyObservationMembersV1 {
+				observe = SnClientKeyObservationMembers
+			}
+			result, err := observe(&request, clientSession)
 			if errors.Is(err, stabi.ErrClientKeyAuthorityRpcWork) {
 				w.Header().Set("X-Ur-Client-Key-Batch-Admission", "work")
 				return nil, errors.New("413 Client-key batch work admission refused.")

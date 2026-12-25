@@ -4,7 +4,7 @@ package controller
 // 2026-12-10: "Add them"): a held receipt and an unfulfilled USDC payment the
 // owner sent back by hand are recorded as returned, and then neither counts
 // as uncredited nor can be credited. Needs the test database
-// (server.DefaultTestEnv) and pro.yml.
+// (server.DefaultTestEnv).
 
 import (
 	"context"
@@ -26,7 +26,7 @@ import (
 // second return is refused. `crypto credit` used to credit the returned
 // coins.
 func TestCryptoOperatorReturnOfAHeldReceipt(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
@@ -87,7 +87,7 @@ func TestCryptoOperatorReturnOfAHeldReceipt(t *testing.T) {
 // a credited one is refunded instead, one the scanner may still credit waits
 // for its invoice's void, and a sanctions hold needs counsel's clearance.
 func TestCryptoOperatorReturnRefusals(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
@@ -131,7 +131,7 @@ func TestCryptoOperatorReturnRefusals(t *testing.T) {
 // redelivery does not record it again, no reconcile leg lists it, and a second
 // return is refused. Nothing but a credit used to clear it.
 func TestCryptoOperatorReturnOfAnUnfulfilledUsdcPayment(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestSanctions(t, map[string]bool{}, nil)

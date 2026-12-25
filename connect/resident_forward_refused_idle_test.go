@@ -61,7 +61,8 @@ func TestResidentForwardAcceptedTrafficRenewsDeadlineWithNativeACKs(t *testing.T
 		}
 		var peers []*clientconnect.Client
 		var detach []func()
-		var routeQueues []chan []byte
+		var routeQueues []*messageQueue
+		var stopPeerSends []func()
 		for i, resident := range residents {
 			clientSettings := clientconnect.DefaultClientSettingsWithBufferSize(settings.ExchangeBufferSize)
 			clientSettings.EncryptionSettings.Mode = clientconnect.EncryptionModeOff
@@ -74,8 +75,11 @@ func TestResidentForwardAcceptedTrafficRenewsDeadlineWithNativeACKs(t *testing.T
 			}
 			outbound := clientconnect.NewSendGatewayTransportWithType(clientconnect.TransportTypeH1)
 			inbound := clientconnect.NewReceiveGatewayTransport()
-			peer.RouteManager().UpdateTransport(outbound, []clientconnect.Route{receive})
-			peer.RouteManager().UpdateTransportWithProperties(inbound, []clientconnect.Route{send}, clientconnect.TransferCarrierProperties{ReceiveReliability: clientconnect.CarrierReliabilityReliable})
+			outboundRoute, stopOutbound := receive.peerSendRouteForTest()
+			inboundRoute, inboundQueue := send.peerReceiveRouteForTest()
+			peer.RouteManager().UpdateTransport(outbound, []clientconnect.Route{outboundRoute})
+			peer.RouteManager().UpdateTransportWithProperties(inbound, []clientconnect.Route{inboundRoute}, clientconnect.TransferCarrierProperties{ReceiveReliability: clientconnect.CarrierReliabilityReliable, RouteQueue: inboundQueue})
+			stopPeerSends = append(stopPeerSends, stopOutbound)
 			peers = append(peers, peer)
 			detach = append(detach, remove)
 			routeQueues = append(routeQueues, send, receive)
@@ -100,8 +104,11 @@ func TestResidentForwardAcceptedTrafficRenewsDeadlineWithNativeACKs(t *testing.T
 				<-idleDone[i]
 			}
 			socketWorkers.Wait()
+			for _, stop := range stopPeerSends {
+				stop()
+			}
 			for _, queue := range routeQueues {
-				returnReadyPooledMessages(queue)
+				returnQueuedPooledMessages(queue)
 			}
 		}()
 		var delivered atomic.Int64

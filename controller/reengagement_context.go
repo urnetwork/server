@@ -127,26 +127,8 @@ func resolveReengagementContextReader(s reengagementContextSources) (Reengagemen
 		if platform := reengagementEventPlatform(onb.Platform); platform != "" {
 			c.Platform, c.PlatformSource = platform, reengagement.ContextSourceOnboarding
 		}
-		if onb.Outcomes != nil {
-			c.Outcomes, c.PriceTier, c.OutcomesSource = onb.Outcomes, onb.PriceTier, reengagement.ContextSourceOnboarding
-		}
 	}
-	if c.Outcomes == nil {
-		for _, candidate := range []struct {
-			purchase *model.PurchaseOutcomes
-			source   string
-		}{
-			{s.AppStore, reengagement.ContextSourceAppStore},
-			{s.Play, reengagement.ContextSourcePlay},
-			{s.Stripe, reengagement.ContextSourceStripe},
-		} {
-			if candidate.purchase != nil && candidate.purchase.Outcomes != nil {
-				c.Outcomes, c.PriceTier = candidate.purchase.Outcomes, candidate.purchase.PriceTier
-				c.OutcomesSource = candidate.source
-				break
-			}
-		}
-	}
+	c.Outcomes, c.PriceTier, c.OutcomesSource = resolveKeptOutcomes(s.Onboarding, s.AppStore, s.Play, s.Stripe)
 	if client := s.Client; client != nil && c.Platform == "" {
 		c.Platform, c.PlatformSource = newestClientPlatform(client)
 	}
@@ -157,6 +139,52 @@ func resolveReengagementContextReader(s reengagementContextSources) (Reengagemen
 		c.Locale, c.LocaleSource = locale, source
 	}
 	return c, reader
+}
+
+// resolveKeptOutcomes are the mail policy's outcomes a network kept in place
+// of its country, the price tier, and where they came from: the onboarding
+// row's (onb, nil for none), else those the App Store storefront, the Google
+// Play region or the Stripe card's billing country resolved to, in that order
+// (nil for a purchase not read or without one); nil, "" and "" when none is
+// known.
+func resolveKeptOutcomes(onb *model.NetworkOnboarding, appStore *model.PurchaseOutcomes, play *model.PurchaseOutcomes, stripe *model.PurchaseOutcomes) (outcomes *onboarding.MailOutcomes, priceTier string, source string) {
+	if onb != nil && onb.Outcomes != nil {
+		return onb.Outcomes, onb.PriceTier, reengagement.ContextSourceOnboarding
+	}
+	for _, candidate := range []struct {
+		purchase *model.PurchaseOutcomes
+		source   string
+	}{
+		{appStore, reengagement.ContextSourceAppStore},
+		{play, reengagement.ContextSourcePlay},
+		{stripe, reengagement.ContextSourceStripe},
+	} {
+		if candidate.purchase != nil && candidate.purchase.Outcomes != nil {
+			return candidate.purchase.Outcomes, candidate.purchase.PriceTier, candidate.source
+		}
+	}
+	return nil, "", ""
+}
+
+// networkKeptOutcomes are the outcomes the network kept, as
+// reengagementContextReader reads them for its context (resolveKeptOutcomes):
+// the purchases only when the onboarding row kept none, and the Stripe card
+// only when neither store row has one. nil when none is known: a network
+// older than the onboarding program (no row) that never bought through a
+// store or a card that recorded a country, or one whose every country was
+// unknown. Never an address lookup.
+func networkKeptOutcomes(ctx context.Context, networkId server.Id) *onboarding.MailOutcomes {
+	onb := model.GetNetworkOnboarding(ctx, networkId)
+	if onb != nil && onb.Outcomes != nil {
+		return onb.Outcomes
+	}
+	appStore, play := model.NetworkStoreOutcomes(ctx, networkId)
+	var stripe *model.PurchaseOutcomes
+	if appStore == nil && play == nil {
+		stripe = model.NetworkStripeBillingOutcomes(ctx, networkId)
+	}
+	outcomes, _, _ := resolveKeptOutcomes(onb, appStore, play, stripe)
+	return outcomes
 }
 
 // reengagementEventPlatform is the platform as the events and the highlights

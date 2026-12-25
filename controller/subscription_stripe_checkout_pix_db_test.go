@@ -7,8 +7,7 @@ package controller
 // unpaid lands nothing and is recorded once for support. Each way a data pack
 // is bought: signed in, for a named network, and as a code by email. The
 // hermetic counterparts are in subscription_stripe_checkout_pix_test.go. Needs
-// the test database and redis (server.DefaultTestEnv), and pro.yml for the
-// data codes' duration.
+// the test database and redis (server.DefaultTestEnv).
 
 import (
 	"context"
@@ -45,7 +44,7 @@ func stripePixTestMessageCode(t testing.TB, destination stripePixTestDestination
 }
 
 func TestStripePixDataPackLandsOnceThePixClears(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()

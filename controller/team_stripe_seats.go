@@ -11,8 +11,6 @@ import (
 	"github.com/urnetwork/glog"
 
 	"github.com/stripe/stripe-go/v85"
-	stripeinvoice "github.com/stripe/stripe-go/v85/invoice"
-	stripesub "github.com/stripe/stripe-go/v85/subscription"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -315,8 +313,7 @@ func stripeTeamSeatsPreview(ctx context.Context, plan *teamSeatsPlan, prorationT
 		},
 	}
 	params.Context = ctx
-	client := stripeinvoice.Client{B: stripe.GetBackend(stripe.APIBackend), Key: stripeApiToken()}
-	preview, err := client.CreatePreview(params)
+	preview, err := stripeClient().Invoices.CreatePreview(params)
 	if err != nil {
 		return 0, "", err
 	}
@@ -491,7 +488,7 @@ func changeTeamSeats(args *TeamSeatsArgs, clientSession *session.ClientSession) 
 // changes nothing when that fails. Each request's key names the change and its step, so a repeat
 // charges once.
 func stripeSetTeamSeats(ctx context.Context, plan *teamSeatsPlan, change *model.TeamSeatChange, sub *stripeDunningSubscription, prorationTime int64) error {
-	client := stripesub.Client{B: stripe.GetBackend(stripe.APIBackend), Key: stripeApiToken()}
+	stripeApi := stripeClient()
 	base := plan.stripe.BaseSeatCount
 	item, priceId := stripeTeamSeatItem(sub, plan.stripe.YearTerm)
 	if priceId == "" {
@@ -531,7 +528,7 @@ func stripeSetTeamSeats(ctx context.Context, plan *teamSeatsPlan, change *model.
 				params.PaymentBehavior = stripe.String("error_if_incomplete")
 			}
 		}
-		updated, err := client.Update(sub.Id, params)
+		updated, err := stripeApi.Subscriptions.Update(sub.Id, params)
 		if err != nil {
 			return err
 		}

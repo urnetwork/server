@@ -9,6 +9,8 @@ import (
 	"net/netip"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/server"
 )
 
 // A limiter over a hand-moved clock, with no sweep.
@@ -29,7 +31,7 @@ func newTestLimitInterface(name string, requestsPerMinute float64, burst int, ne
 			NetConnections:    netConnections,
 			ExcludeSubnets:    excludeSubnets,
 		},
-	})
+	}, server.DefaultExtenderLimitFanOut)
 }
 
 // nginx's limit_req for one key (ngx_http_limit_req_lookup), the reference:
@@ -604,7 +606,7 @@ func newTestIdentityLimitInterface(name string, requestsPerMinute float64, burst
 			IdentityBurst:             identityBurst,
 			IdentityAddressFactor:     identityAddressFactor,
 		},
-	})
+	}, server.DefaultExtenderLimitFanOut)
 }
 
 // A client's identity, from a fixed byte so a test can name several.

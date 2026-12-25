@@ -27,6 +27,7 @@ import (
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 )
 
@@ -163,16 +164,29 @@ func TokenHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if r.PostFormValue("grant_type") == ExchangeGrantType {
+	grantType := r.PostFormValue("grant_type")
+	// rfc 6749 5.2: a request that leaves out a required parameter is
+	// invalid_request; unsupported_grant_type names a grant type this server
+	// does not support
+	if grantType == "" {
+		writeOauthError(w, http.StatusBadRequest, "invalid_request", "grant_type is required.")
+		return
+	}
+	if grantType == ExchangeGrantType {
 		ExchangeHandler(w, r)
 		return
 	}
-	if r.PostFormValue("grant_type") == ClientCredentialsGrantType {
+	if grantType == ClientCredentialsGrantType {
 		// a network OAuth client's credentials, in the form or HTTP Basic
-		// (client_credentials.go)
+		// (client_credentials.go), or an agent key's confidential client
+		// (agent_client_credentials.go), which answers every other client id
 		clientId, clientSecret, basic := r.BasicAuth()
 		if !basic {
 			clientId, clientSecret = r.PostFormValue("client_id"), r.PostFormValue("client_secret")
+		}
+		if !strings.HasPrefix(clientId, model.NetworkOauthClientIdPrefix) {
+			AgentClientCredentialsHandler(w, r)
+			return
 		}
 		response, err := ExchangeClientCredentials(r.Context(), &ClientCredentialsArgs{
 			ClientId:     clientId,
@@ -200,7 +214,7 @@ func TokenHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	clientId := client.ClientId
 
-	switch r.PostFormValue("grant_type") {
+	switch grantType {
 	case "authorization_code":
 		// the network an exact resend must come from to be answered with
 		// the exchange's answer (code_replay.go); unknown on an error, which
@@ -386,11 +400,17 @@ func RegisterHandler(w http.ResponseWriter, r *http.Request) {
 	writeJson(w, http.StatusCreated, response)
 }
 
-// Token revocation (rfc 7009). Always answers 200: per the rfc, a client must
-// not be able to distinguish an unknown token from a revoked one.
+// Token revocation (rfc 7009). Answers 200 for any token: per the rfc, a
+// client must not be able to distinguish an unknown token from a revoked one.
+// A request without a token is invalid_request (rfc 7009 2.1 requires it).
 func RevokeHandler(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		writeOauthError(w, http.StatusBadRequest, "invalid_request", "The form could not be parsed.")
+		return
+	}
+	token := r.PostFormValue("token")
+	if token == "" {
+		writeOauthError(w, http.StatusBadRequest, "invalid_request", "token is required.")
 		return
 	}
 
@@ -405,9 +425,7 @@ func RevokeHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if token := r.PostFormValue("token"); token != "" {
-		RevokeRefreshToken(r.Context(), token)
-	}
+	RevokeRefreshToken(r.Context(), token)
 
 	w.WriteHeader(http.StatusOK)
 }
@@ -558,6 +576,12 @@ type ConsentResult struct {
 // request never reaches a screen that could be used to phish approval. An
 // invalid request is reported to the USER rather than redirected: a redirect
 // uri is only trustworthy once it has matched the registered set.
+//
+// The request is validated before the sign-in is checked, so the page shows a
+// request that can never be approved (an unknown client, an unregistered
+// redirect_uri, no S256 challenge) as its error and does not ask a signed out
+// visitor to sign in first. A valid request without a sign-in is answered
+// login_required, and nothing about the account is read until then.
 func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 	clientSession, err := session.NewClientSessionFromRequest(r)
 	if err != nil {
@@ -565,15 +589,6 @@ func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer clientSession.Cancel()
-
-	if err := clientSession.Auth(r); err != nil {
-		writeOauthError(w, http.StatusUnauthorized, "login_required", "Sign in to continue.")
-		return
-	}
-	if !signedInUser(clientSession) {
-		writeOauthError(w, http.StatusForbidden, "access_denied", signInRequiredDescription)
-		return
-	}
 
 	var consentRequest ConsentRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, DefaultOauthHandlerSettings().ConsentRequestMaxByteCount)).Decode(&consentRequest); err != nil {
@@ -586,6 +601,9 @@ func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 	if origin, edge, err := resolveEdgeOrigin(clientSession.Ctx, authorizationRequest.ClientId); edge || err != nil {
 		if err != nil {
 			writeGrantError(w, err)
+			return
+		}
+		if !requireSignedInUser(w, r, clientSession) {
 			return
 		}
 		// asked only where the endpoint's audience or its visitor_pays calls
@@ -603,6 +621,10 @@ func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 	client, err := ValidateAuthorizationRequest(withCimdFetchCaller(clientSession.Ctx, clientSession.ClientAddress), authorizationRequest)
 	if err != nil {
 		writeGrantError(w, err)
+		return
+	}
+
+	if !requireSignedInUser(w, r, clientSession) {
 		return
 	}
 
@@ -647,6 +669,31 @@ func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 	writeJson(w, http.StatusOK, result)
 }
 
+// Signs the consent page's request in, or answers it with the sign-in's refusal
+// and returns false.
+func requireSignedInUser(w http.ResponseWriter, r *http.Request, clientSession *session.ClientSession) bool {
+	if err := clientSession.Auth(r); err != nil {
+		writeSignInRequired(w, err)
+		return false
+	}
+	if !signedInUser(clientSession) {
+		writeOauthError(w, http.StatusForbidden, "access_denied", signInRequiredDescription)
+		return false
+	}
+	return true
+}
+
+// Answers a request to the consent page's routes that did not authenticate. An
+// agent key is a credential, and no signed-in user: 403, as signedInUser's
+// refusal of an API key is.
+func writeSignInRequired(w http.ResponseWriter, err error) {
+	if errors.Is(err, session.ErrAgentKeyRouteRefused) {
+		writeOauthError(w, http.StatusForbidden, "access_denied", signInRequiredDescription)
+		return
+	}
+	writeOauthError(w, http.StatusUnauthorized, "login_required", "Sign in to continue.")
+}
+
 type AuthorizeResult struct {
 	// where the consent page should send the user agent
 	RedirectUri string `json:"redirect_uri"`
@@ -667,7 +714,7 @@ func AuthorizeHandler(w http.ResponseWriter, r *http.Request) {
 	defer clientSession.Cancel()
 
 	if err := clientSession.Auth(r); err != nil {
-		writeOauthError(w, http.StatusUnauthorized, "login_required", "Sign in to continue.")
+		writeSignInRequired(w, err)
 		return
 	}
 	if !signedInUser(clientSession) {

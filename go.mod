@@ -3,6 +3,7 @@ module github.com/urnetwork/server
 go 1.27.5
 
 require (
+	filippo.io/edwards25519 v1.2.0
 	github.com/ChainSafe/go-schnorrkel v1.1.0
 	github.com/TwiN/go-away v1.8.1
 	github.com/anishathalye/porcupine v1.3.1
@@ -13,6 +14,7 @@ require (
 	github.com/coinbase/cdp-sdk/go v0.0.0-20261201184644-b770a9774720
 	github.com/coreos/go-semver v0.3.1
 	github.com/creack/pty v1.1.24
+	github.com/decred/base58 v1.0.6
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1
 	github.com/docopt/docopt-go v0.0.0-20180111231733-ee0de3bc6815
 	github.com/emersion/go-imap/v2 v2.0.0-beta.9
@@ -42,6 +44,7 @@ require (
 	github.com/mr-tron/base58 v1.3.1
 	github.com/multiformats/go-multiaddr v0.16.1
 	github.com/nyaruka/phonenumbers/v2 v2.1.0
+	github.com/oasisprotocol/curve25519-voi v0.0.0-20261124131029-91a58be5f96f
 	github.com/oschwald/maxminddb-golang/v2 v2.9.1
 	github.com/pion/ice/v4 v4.4.10
 	github.com/pion/logging v0.2.4
@@ -84,7 +87,6 @@ require (
 )
 
 require (
-	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/Microsoft/go-winio v0.6.4 // indirect
 	github.com/ProjectZKM/Ziren/crates/go-runtime/zkvm_runtime v0.0.0-20261129081121-7400c2472ab8 // indirect
 	github.com/andybalholm/brotli v1.3.0 // indirect
@@ -103,7 +105,6 @@ require (
 	github.com/davidlazar/go-crypto v0.0.0-20200604182044-b73af7476f6c // indirect
 	github.com/deckarep/golang-set v1.8.0 // indirect
 	github.com/deckarep/golang-set/v2 v2.9.0 // indirect
-	github.com/decred/base58 v1.0.6 // indirect
 	github.com/decred/dcrd/crypto/blake256 v1.1.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/ebitengine/purego v0.11.3 // indirect
@@ -180,7 +181,6 @@ require (
 	github.com/multiformats/go-multistream v0.6.1 // indirect
 	github.com/multiformats/go-varint v0.1.0 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
-	github.com/oasisprotocol/curve25519-voi v0.0.0-20261124131029-91a58be5f96f // indirect
 	github.com/pandatix/go-abnf v0.5.5 // indirect
 	github.com/pbnjay/memory v0.0.0-20210728143218-7b4eea64cf58 // indirect
 	github.com/philhofer/fwd v1.2.1 // indirect
@@ -264,6 +264,11 @@ replace github.com/urnetwork/operator-core => ../operator-core
 replace github.com/urnetwork/operator-core/coretest => ../operator-core/coretest
 
 replace github.com/pion/sctp => ../connect/sctp
+
+// go-yamux v5.1.0 with a refused memory reservation failing only its stream
+// (connect/yamux/URNETWORK.md). A dependency's replacements are ignored, so
+// select connect's copy here too, or the gossip node builds with v5.1.0.
+replace github.com/libp2p/go-yamux/v5 => ../connect/yamux
 
 replace github.com/urnetwork/proxy => ../proxy
 

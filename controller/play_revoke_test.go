@@ -168,6 +168,7 @@ func TestPlayWebhookRevokedEndsEntitlement(t *testing.T) {
 // paid period -- the already-granted window (expiry + grace) stays, nothing
 // is clawed back, no revoked event is recorded.
 func TestPlayWebhookExpiredLapseDoesNotClawBack(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 

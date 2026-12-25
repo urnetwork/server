@@ -6,6 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/urnetwork/glog"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/probeverdict"
@@ -249,7 +252,51 @@ func SubmitProviderEgressLocation(
 		model.SetProviderEgressKeyClassAndCarrier(ctx, args.ClientId, addr, egressClass, classDatabaseBuildEpoch, carrier, args.ObservedAt)
 	}
 
+	// a live connection listed in another country than the exit's moves to
+	// the exit now, not at its next connect (owner decision 2026-12-18)
+	relocateConnectionsToProbedEgress(ctx, args.ClientId)
+
 	return &SubmitProviderEgressLocationResult{LocationId: exit.Location.LocationId}, nil
+}
+
+var providerConnectionRelocations = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "urnetwork_provider_connection_relocations",
+	Help: "Live provider connections an egress probe moved to its exit's country, by the country the connection was listed in (unknown when its listing named none), the probe's country, and stability: unstable when the probe changed the provider's country within a day of the probe before it (probeverdict suspect/unstable), else stable",
+}, []string{"from_country", "to_country", "stability"})
+
+func init() {
+	prometheus.MustRegister(providerConnectionRelocations)
+}
+
+// Moves each live connection of the client that is listed in another country
+// than its fresh probe observed its exit in to the probe's place
+// (model.RelocateConnectionsToProbedEgress), and counts and logs each move.
+// It follows the stored probe, the newest: a submission the monotonic upsert
+// dropped as older than it moves nothing the stored probe would not.
+func relocateConnectionsToProbedEgress(ctx context.Context, clientId server.Id) {
+	relocation := model.RelocateConnectionsToProbedEgress(ctx, clientId)
+	if relocation == nil {
+		return
+	}
+	stability := "stable"
+	if relocation.Probe.Unstable() {
+		stability = "unstable"
+	}
+	for _, moved := range relocation.Relocations {
+		fromCountryCode := moved.FromCountryCode
+		if fromCountryCode == "" {
+			fromCountryCode = "unknown"
+		}
+		providerConnectionRelocations.WithLabelValues(fromCountryCode, moved.ToCountryCode, stability).Inc()
+		glog.Infof(
+			"[egress][%s]connection %s relocated from %s to %s: the egress probe observed its exit there (%s)\n",
+			clientId,
+			moved.ConnectionId,
+			fromCountryCode,
+			moved.ToCountryCode,
+			stability,
+		)
+	}
 }
 
 // classifyProviderEgress is the ARIN class of a probed exit address, read

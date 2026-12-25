@@ -419,7 +419,7 @@ func createRelayedContractInTx(
 		return nil, err
 	}
 	var published bool
-	server.Raise(tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM transfer_contract WHERE contract_id=$1)`, admission.contractId).Scan(&published))
+	server.Raise(tx.QueryRow(ctx, renderContractIdDays(relayedContractPublishedSql, admission.contractId), admission.contractId).Scan(&published))
 	if published {
 		return nil, errors.New("Redis reservation request already has SQL custody; reconcile its original contract")
 	}

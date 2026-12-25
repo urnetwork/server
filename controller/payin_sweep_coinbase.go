@@ -248,10 +248,11 @@ func (self *payinCoinbaseClient) v2AccountId(ctx context.Context, currency strin
 }
 
 type payinCoinbaseTransaction struct {
-	Id     string `json:"id"`
-	Type   string `json:"type"`
-	Status string `json:"status"`
-	Amount struct {
+	CreatedAt time.Time `json:"created_at"`
+	Id        string    `json:"id"`
+	Type      string    `json:"type"`
+	Status    string    `json:"status"`
+	Amount    struct {
 		Amount   string `json:"amount"`
 		Currency string `json:"currency"`
 	} `json:"amount"`
@@ -381,7 +382,7 @@ func (self *payinCoinbaseClient) Deposits(ctx context.Context, currency string, 
 		if transaction.Amount.Currency == currency && !strings.HasPrefix(amount, "-") {
 			deposits = append(deposits, &payinSweepDeposit{
 				Id: transaction.Id, NetworkHash: transaction.Network.Hash, Amount: strings.TrimPrefix(amount, "+"),
-				Completed: transaction.Status == "completed",
+				Completed: transaction.Status == "completed", CreatedAt: transaction.CreatedAt,
 			})
 		}
 		return false

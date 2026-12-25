@@ -218,7 +218,7 @@ func TestSubscribeKeyEventsTtlRefreshFloodKeepsEpoch(t *testing.T) {
 
 		prefix := fmt.Sprintf("test:kes:{%s}", NewId())
 		pattern := fmt.Sprintf("__keyspace@%d__:%s:*", RedisDb(), prefix)
-		refreshCount := 3 * DefaultRedisKeyEventSubscriptionSettings().MessageBufferSize
+		refreshCount := 3 * DefaultRedisKeyEventSubscriptionSettings().MergeBufferSize
 		key := fmt.Sprintf("%s:refreshed", prefix)
 		changedKey := fmt.Sprintf("%s:changed", prefix)
 		Redis(ctx, func(r RedisClient) {

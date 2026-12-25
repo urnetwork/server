@@ -113,10 +113,15 @@ func TestAsyncOnboardingAndSubscriptionSnapshots(t *testing.T) {
 				testutil.ToFloat64(onboardingEmailTrackerNetworks.WithLabelValues(onboarding.StepE1, onboarding.EmailOutcomeSent)) != 1 {
 				t.Fatal("email tracker failed to publish its source", tracker)
 			}
-			rollup := runControllerAuditTask(t, owner, OnboardingResultsRollup, OnboardingResultsRollupPost,
-				&OnboardingResultsRollupArgs{From: day, To: day})
+			rollup, err := RunOnboardingResultsRollup(ctx, day, day)
+			server.Raise(err)
 			if rollup.CohortNetworks != 1 || rollup.Rows == 0 {
 				t.Fatal("cohort rollup lost or duplicated a network", rollup)
+			}
+			// the nightly rollup's task schedules its next step at every hour
+			step := runControllerAuditTask(t, owner, OnboardingResultsStep, OnboardingResultsStepPost, &OnboardingResultsStepArgs{})
+			if step.Did == "" || step.NextAt.IsZero() {
+				t.Fatal("results step did not say what it did and when it goes on", step)
 			}
 			metrics := runControllerAuditTask(t, owner, SubscriptionMetricsSync, SubscriptionMetricsSyncPost, &SubscriptionMetricsSyncArgs{})
 			families := gatherSubscriptionMetricFamilies(t, subscriptionMetrics)
@@ -128,7 +133,7 @@ func TestAsyncOnboardingAndSubscriptionSnapshots(t *testing.T) {
 		if _, err := OnboardingEmailTrackerSync(&OnboardingEmailTrackerSyncArgs{From: now, To: day}, owner); err == nil {
 			t.Fatal("invalid tracker window acknowledged")
 		}
-		if _, err := OnboardingResultsRollup(&OnboardingResultsRollupArgs{From: now, To: day}, owner); err == nil {
+		if _, err := RunOnboardingResultsRollup(ctx, now, day); err == nil {
 			t.Fatal("invalid cohort window acknowledged")
 		}
 	})

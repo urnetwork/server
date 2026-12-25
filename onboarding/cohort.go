@@ -16,14 +16,31 @@ package onboarding
 //     email sign-ups recorded as web with no language, 5,367, none redeemed
 //     an offer or saw one in the app; of the 1,738 web sign-ups with a
 //     language, 73 redeemed);
-//   - a burst (SignatureBursts, at rollup time): at least BurstThreshold email
-//     sign-ups in one UTC hour with the same platform, language and country.
-//     Before the wave, 4,175 of 4,219 such hours held at most 4 sign-ups (the
-//     99th percentile was 5); the wave's held up to 387.
+//   - a burst (SignatureBursts, at rollup time): many email sign-ups in one
+//     UTC hour with the same platform, language and price tier. Before the
+//     wave, 4,175 of 4,219 such hours held at most 4 sign-ups (the 99th
+//     percentile was 5); the wave's held up to 387.
 // A burst outranks a request's human label. A sign-up recorded before the
 // request labels existed is likely bot when it bursts or when a browser
 // signed up without a language (the web platform with no locale), and
 // otherwise unknown: it was never classified.
+//
+// The burst was calibrated on the sign-up's country and reported language.
+// Since 2026-12-10 the sign-up keeps neither (owner: "Rule outcomes only"),
+// so a burst keys on the price tier (three values) and the template locale in
+// their place, and an hour of one key now holds a whole tier of countries. At
+// 10 a key-hour, as calibrated, the 2026-11-19..25 email sign-ups put 30,343
+// networks the request labelled human in a burst; of the 3,368 mailed, 49
+// unsubscribed (1.45%), more than the human cohort it left (25 of 2,114,
+// 1.18%), while of the 3,117 mailed that the request labelled bot none did.
+// Only the API's bursts (no platform, where no request signal exists) held
+// farm-like sign-ups: 385 mailed, 1 unsubscribed. So the threshold is per kind
+// of sign-up (SignupCohortSettings): the API's keeps 10; an app's is 200,
+// twice the busiest app key-hour before the wave (90), which still catches
+// the farms that sign up through an app build hundreds an hour; and a
+// browser's never bursts, since its request label (the Accept-Language rule)
+// already separates the farms (no unsubscribes) from people (who unsubscribe
+// in a browser burst as often as outside one).
 
 import (
 	"strings"
@@ -58,19 +75,40 @@ type SignupCohortSettings struct {
 	FarmUserAgentMarks []string
 	// lower-case prefixes a farm's user agent starts with
 	FarmUserAgentPrefixes []string
-	// email sign-ups in one UTC hour with the same platform, language and
-	// country from which all of them are likely bot
+	// email sign-ups with no platform (the API's) in one UTC hour with the
+	// same language and price tier from which all of them are likely bot.
+	// Non-positive: the API's sign-ups never burst.
 	BurstThreshold int
+	// the same for one app platform's email sign-ups (every platform but the
+	// web and the API). Non-positive: an app's sign-ups never burst. A
+	// browser's sign-ups never burst: their request label decides.
+	AppBurstThreshold int
 }
 
 // DefaultSignupCohortSettings: the farm agents of the 2026-11-14 wave
-// (`urnet/1.1 (+…reformboss…/ur-network-farm)`, `synx/1.0`, `urnet-safe/1.0`)
-// and a burst of 10, twice the busiest normal hour's 99th percentile.
+// (`urnet/1.1 (+…reformboss…/ur-network-farm)`, `synx/1.0`, `urnet-safe/1.0`);
+// an API burst of 10, twice the busiest normal hour's 99th percentile; and an
+// app burst of 200, twice the busiest app key-hour before the wave under the
+// price tier key.
 func DefaultSignupCohortSettings() *SignupCohortSettings {
 	return &SignupCohortSettings{
 		FarmUserAgentMarks:    []string{"ur-network-farm", "reformboss"},
 		FarmUserAgentPrefixes: []string{"urnet/", "urnet-safe/", "synx/"},
 		BurstThreshold:        10,
+		AppBurstThreshold:     200,
+	}
+}
+
+// The burst threshold of a sign-up's platform: the API's (no platform), an
+// app's, or none for a browser's. Non-positive: no burst.
+func (self *SignupCohortSettings) burstThreshold(platform string) int {
+	switch platform {
+	case "":
+		return self.BurstThreshold
+	case PlatformWeb:
+		return 0
+	default:
+		return self.AppBurstThreshold
 	}
 }
 
@@ -130,9 +168,12 @@ func signatureOf(s CohortSignup) signatureHour {
 }
 
 // SignatureBursts counts the email sign-ups per signature hour and returns, by
-// index into signups, those in a signature hour with at least BurstThreshold:
-// every one of them, the first included. Sign-ups without an email are not
-// counted (the experiments' population is the email sign-ups).
+// index into signups, those in a signature hour with at least their
+// platform's burst threshold (SignupCohortSettings): every one of them, the
+// first included. Sign-ups without an email are not counted (the
+// experiments' population is the email sign-ups), and a browser's never
+// bursts. A signature hour is within one UTC day, so one cohort day's
+// sign-ups decide its bursts alone.
 func SignatureBursts(signups []CohortSignup, settings *SignupCohortSettings) map[int]bool {
 	counts := map[signatureHour]int{}
 	for _, s := range signups {
@@ -141,11 +182,9 @@ func SignatureBursts(signups []CohortSignup, settings *SignupCohortSettings) map
 		}
 	}
 	bursts := map[int]bool{}
-	if settings.BurstThreshold <= 0 {
-		return bursts
-	}
 	for i, s := range signups {
-		if s.Email && settings.BurstThreshold <= counts[signatureOf(s)] {
+		threshold := settings.burstThreshold(s.Platform)
+		if s.Email && 0 < threshold && threshold <= counts[signatureOf(s)] {
 			bursts[i] = true
 		}
 	}

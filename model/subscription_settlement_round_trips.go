@@ -149,7 +149,7 @@ func readSettlementRowsInTx(ctx context.Context, tx server.PgTx, contractId serv
 		return result.Err()
 	})
 	// behind the escrow_draw_order gate, in DESIGN.md 20.9's draw order
-	batch.Queue(settlementEscrowReadSqlFor(EscrowDrawOrderEnabled()), contractId).Query(func(result pgx.Rows) error {
+	batch.Queue(renderContractIdDays(settlementEscrowReadSqlFor(EscrowDrawOrderEnabled()), contractId), contractId).Query(func(result pgx.Rows) error {
 		for result.Next() {
 			var escrow contractSettlementEscrow
 			if err := result.Scan(&escrow.balanceId, &escrow.amount, &escrow.start, &escrow.revenue); err != nil {
@@ -171,7 +171,7 @@ func readSettlementRowsInTx(ctx context.Context, tx server.PgTx, contractId serv
 // their rows to retained.
 func queueContractParticipantRows(batch *pgx.Batch, contractId server.Id, owner contractParticipantOwner, retained *[]ContractParticipant) {
 	read := func(query string) {
-		batch.Queue(query, contractId).Query(func(rows pgx.Rows) error {
+		batch.Queue(renderContractIdDays(query, contractId), contractId).Query(func(rows pgx.Rows) error {
 			for rows.Next() {
 				var participant ContractParticipant
 				if err := rows.Scan(&participant.ClientId, &participant.NetworkId); err != nil {
@@ -212,6 +212,9 @@ type nativeSettlementOutcome struct {
 // With a provider work source the claim's work after its write reads and
 // signs the outcome's evidence, so the claim keeps its own statements and only
 // the journal and payouts share a round trip.
+//
+// A zero-usage contract is then deleted with its rows, last
+// (deleteZeroUsageContractInTx).
 func claimNativeSettlementOutcomeInTx(ctx context.Context, tx server.PgTx, settlement nativeSettlementOutcome) (posts []func() any, closed bool, returnErr error) {
 	contractId := settlement.contractId
 	// claimContractOutcomeWithUsageValueInTx pins the source the same way
@@ -276,6 +279,12 @@ func claimNativeSettlementOutcomeInTx(ctx context.Context, tx server.PgTx, settl
 		}
 	}
 	closed = true
+	if settlement.usage != nil && settlement.usage.ByteCount == 0 && settlement.usedTransferByteCount == 0 {
+		// A zero-usage contract goes with its rows in this transaction, after
+		// every write of its close (contract_zero_usage_close.go). Its debit
+		// journal rows, all zero, release its reservations.
+		deleteZeroUsageContractInTx(ctx, tx, contractId)
+	}
 
 	// The outcome claim runs once per contract, so the paying client's billable
 	// bytes are metered once (network_client_data_cap_model.go): a redis

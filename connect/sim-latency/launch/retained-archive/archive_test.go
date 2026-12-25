@@ -54,9 +54,14 @@ func writeSyntheticJson(t *testing.T, value string, document any) filePin {
 }
 
 // The synthetic slot uses a temporary real flock inode, never a live lock.
+// TempDir's leaf is made with 0777 less the umask, group-writable under 0002,
+// so the fixture sets its anchor to 0700 rather than inheriting that.
 func newArchiveFixture(t *testing.T) *archiveFixture {
 	t.Helper()
 	anchor := t.TempDir()
+	if err := os.Chmod(anchor, 0700); err != nil {
+		t.Fatal(err)
+	}
 	source := filepath.Join(anchor, "synthetic-source")
 	if err := os.Mkdir(source, 0700); err != nil {
 		t.Fatal(err)

@@ -935,6 +935,7 @@ func TestX402PaymentResponseHeaderIsTheSettlementResponse(t *testing.T) {
 		c := x402CdpTestConfig(tb, x402CdpTestDocument(facilitator.url, key, "base"))
 		SetX402Config(c)
 		tb.Cleanup(func() { SetX402Config(nil) })
+		x402SellTeamMonth(tb)
 
 		for _, entry := range []struct {
 			name        string
@@ -947,7 +948,7 @@ func TestX402PaymentResponseHeaderIsTheSettlementResponse(t *testing.T) {
 				X402PurchaseHandler(w, r)
 				return true
 			}},
-			{"inline upgrade", X402SkuProMonth, "0x" + strings.Repeat("b2", 32), X402SettleInlineUpgrade},
+			{"inline upgrade", model.TeamX402SkuMonth, "0x" + strings.Repeat("b2", 32), X402SettleInlineUpgrade},
 		} {
 			quote, err := X402PaymentRequiredFor("/x402/purchase", entry.skuId, "")
 			if err != nil {

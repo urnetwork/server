@@ -14,7 +14,7 @@ import (
 // A compiling older pin can refuse healthy heads minted during observer reads.
 // Require the locked dependency's actual refresh and admission regressions.
 func TestReleaseSourceGraphChecksUploadObservationClock(t *testing.T) {
-	requireReviewedCheckout(t, "sn", "urfoundation/sn")
+	requireReviewedCheckout(t, "sn", "urfoundation/sn", "./validator")
 	command := exec.CommandContext(t.Context(), "go", "test", "-mod=readonly", "-p", "2", "-json", "./validator", "-run", "^TestValidatorUploadAdmission(UsesClockAfterObserverReads|ObserverClockKeepsFreshnessAndCancellation)$", "-count=1", "-timeout=5m")
 	command.Dir = filepath.Join(serverDirectory(t), "..", "sn")
 	command.Env = append(os.Environ(), "GOWORK=off", "GOTOOLCHAIN=local", "GOENV=off", "CGO_ENABLED=0", "GOFLAGS=-mod=readonly", "GOPROXY=off", "GOSUMDB=off")

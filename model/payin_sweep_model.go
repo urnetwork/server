@@ -131,11 +131,23 @@ type PayinCreditedTotal struct {
 	Count             int64
 }
 
-// GetPayinCreditedTotals sums the credited crypto pay-in receipts of each asset
-// first seen at or after since and, with until nonzero, before until. Only
-// credited receipts count: one still being confirmed, under review, orphaned
-// or ignored is never sold. Every asset asked for is in the answer, at zero
-// when it has none.
+// GetPayinCreditedTotals sums the credited crypto pay-ins of each asset at or
+// after since and, with until nonzero, before until. Only credited payments
+// count: one still being confirmed, under review, orphaned or ignored is never
+// sold. Every asset asked for is in the answer, at zero when it has none.
+//
+//   - A coin's pay-ins are its credited receipts, by when each was first seen.
+//   - USDC's are the credited USDC invoices, by their credit: the rail records
+//     a USDC payment (the Helius webhook's, the reconcile's or an operator's
+//     credit) on its invoice and keeps no receipt of it. Each counts at its
+//     quoted amount, which the rail takes as received (the refund reads the
+//     same; a credited payment is never short of it by more than the
+//     webhook's cent of float tolerance), and at the USD value it was
+//     credited at. A USDC receipt, which the rail never writes, is not read,
+//     so nothing counts twice.
+//
+// Both times are kept to the day once the invoice is unlinked, so a window
+// that starts at midnight UTC keeps every pay-in it took in.
 func GetPayinCreditedTotals(ctx context.Context, assets []string, since time.Time, until time.Time) map[string]*PayinCreditedTotal {
 	totals := map[string]*PayinCreditedTotal{}
 	for _, asset := range assets {
@@ -151,13 +163,25 @@ func GetPayinCreditedTotals(ctx context.Context, assets []string, since time.Tim
 				COALESCE(SUM(amount_atomic), 0)::text,
 				COALESCE(SUM(usd_value_nano_cents), 0)::text,
 				COUNT(*)
-			FROM crypto_payment_receipt
-			WHERE state = $1
-				AND asset = ANY($2)
-				AND $3 <= first_seen_at
-				AND ($4::timestamp IS NULL OR first_seen_at < $4::timestamp)
+			FROM (
+				SELECT asset, amount_atomic, usd_value_nano_cents
+				FROM crypto_payment_receipt
+				WHERE state = $1
+					AND asset = ANY($2)
+					AND asset <> $5
+					AND $3 <= first_seen_at
+					AND ($4::timestamp IS NULL OR first_seen_at < $4::timestamp)
+				UNION ALL
+				SELECT asset, amount_atomic, credited_usd_nano_cents
+				FROM crypto_payment_intent
+				WHERE asset = $5
+					AND asset = ANY($2)
+					AND credited_at IS NOT NULL
+					AND $3 <= credited_at
+					AND ($4::timestamp IS NULL OR credited_at < $4::timestamp)
+			) payin
 			GROUP BY asset
-		`, CryptoReceiptStateCredited, assets, since, payinOptionalTime(until))
+		`, CryptoReceiptStateCredited, assets, since, payinOptionalTime(until), CryptoAssetUsdcSolana)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				var asset, amount, usd string

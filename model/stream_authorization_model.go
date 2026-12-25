@@ -115,6 +115,8 @@ func storeStreamParticipantsUntil(ctx context.Context, streamId server.Id, key s
 
 // Grants arrive only on platform control. Losing either endpoint authority
 // retires this binding permanently; a newer login cannot renew the old stream.
+// A grant runs session.AuthorizationLeaseDuration from now, and never past an
+// endpoint credential's horizon (session.ConnectionAuthority.CapGrantDeadline).
 func AuthorizeStream(ctx context.Context, streamId server.Id, now time.Time) (result StreamAuthorization, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -215,6 +217,7 @@ func AuthorizeStream(ctx context.Context, streamId server.Id, now time.Time) (re
 	if participants == "" {
 		return retireStreamAuthorization(ctx, streamId, result)
 	}
+	deadlineMillis := now.Add(session.AuthorizationLeaseDuration).UnixMilli()
 	for _, endpoint := range binding.Endpoints {
 		authority, readErr := session.ReadConnectionAuthority(ctx, endpoint.ClientId, &endpoint.Generation, now)
 		if readErr != nil {
@@ -226,13 +229,15 @@ func AuthorizeStream(ctx context.Context, streamId server.Id, now time.Time) (re
 		if !binding.Legacy && authority.LeaseVersion < 1 {
 			return retireStreamAuthorization(ctx, streamId, result)
 		}
+		deadlineMillis = authority.CapGrantDeadline(deadlineMillis)
 	}
 	result.Allowed = true
 	result.Outcome = StreamAuthorizationOutcomeLive
 	result.HasIntermediaries = len(binding.Endpoints) > 2
 	if !binding.Legacy {
-		result.LeaseMillis = uint32(session.AuthorizationLeaseDuration / time.Millisecond)
-		result.DeadlineUnixMillis = now.Add(session.AuthorizationLeaseDuration).UnixMilli()
+		// at least a millisecond: a read answers only before every horizon
+		result.LeaseMillis = uint32(deadlineMillis - now.UnixMilli())
+		result.DeadlineUnixMillis = deadlineMillis
 	}
 	return
 }

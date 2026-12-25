@@ -12,7 +12,7 @@ import (
 )
 
 func TestNetworkReferral(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 
@@ -99,7 +99,7 @@ func TestNetworkReferral(t *testing.T) {
 // does not skew the assertion. The referred networks have qualified by their app use
 // (network_referral_terms.go), which a link made under the referral terms needs.
 func TestAddReferralBonusesGrantsBothSides(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()

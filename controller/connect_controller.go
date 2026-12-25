@@ -253,7 +253,9 @@ func controlFrameErrorClass(err error) string {
 // spam the logs; the counter is the lossless signal. Watch the `other` class
 // for causes that are not yet classified. A ClientKey failure is counted
 // under its own class (clientKeyFailureClass), and a line per class is
-// sampled into the default log (clientKeyFailureLog).
+// sampled into the default log (clientKeyFailureLog). A close of a contract
+// that already has its outcome is also counted by who sent it and when
+// (recordResolvedContractClose).
 func recordControlFrameFailure(ctx context.Context, message any, err error) {
 	cause := controlFrameErrorClass(err)
 	_, clientKey := message.(*protocol.ClientKey)
@@ -264,6 +266,9 @@ func recordControlFrameFailure(ctx context.Context, message any, err error) {
 	controlFrameFailureCounter.WithLabelValues(messageLabel, cause).Inc()
 	if clientKey {
 		defaultClientKeyFailureLog.record(controlFrameIngress(ctx), cause, err)
+	}
+	if closeContract, ok := message.(*protocol.CloseContract); ok {
+		recordResolvedContractClose(ctx, closeContract, err)
 	}
 	if glog.V(1) {
 		glog.Infof("[control][error] message=%s class=%s err = %v\n", messageLabel, cause, err)
@@ -2332,6 +2337,13 @@ func SetClientKey(
 	}
 	if len(clientKey.PublicKey) != 0 && len(clientKey.PublicKey) != ed25519.PublicKeySize {
 		return newClientKeyFailure(clientKeyFailureInvalidMessage, fmt.Errorf("Invalid client public key length: %d (expected %d)", len(clientKey.PublicKey), ed25519.PublicKeySize))
+	}
+	// a small-order or non-canonical key signs for no one: anyone can forge
+	// under it (connect/protocol/ed25519_public_key.go)
+	if len(clientKey.PublicKey) != 0 {
+		if err := protocol.CheckEd25519PublicKey(clientKey.PublicKey); err != nil {
+			return newClientKeyFailure(clientKeyFailureInvalidMessage, fmt.Errorf("Invalid client public key: %w", err))
+		}
 	}
 	if len(clientKey.HistoryDomainHash) != 0 && len(clientKey.HistoryDomainHash) != 32 {
 		return ErrStClientKeyDomain

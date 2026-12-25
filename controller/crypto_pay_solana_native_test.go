@@ -365,7 +365,7 @@ func TestSolanaParsedUsdcTransferFeedsTheWebhookDecision(t *testing.T) {
 	connect.AssertEqual(t, decision.tokenAmountUsd, solanaFixtureUsdcAmount)
 
 	// quoted more than arrived: recorded underpaid, as the webhook does
-	lookups.intents[solanaFixtureUsdcReference].ExpectedAmountUsd = solanaFixtureUsdcAmount + 1
+	lookups.intents[solanaFixtureUsdcReference].ExpectedAmountUsd = solanaFixtureUsdcAmount * 1.05
 	decision = solanaDecidePayment(transaction, lookups)
 	connect.AssertEqual(t, decision.action, solanaPaymentActionRecord)
 	connect.AssertEqual(t, decision.unfulfilled.Reason, model.SolanaUnfulfilledReasonUnderpaid)
@@ -659,7 +659,7 @@ func TestSolanaChainLegDecisions(t *testing.T) {
 
 	// underpaid: recorded, not credited
 	underpaid := newSolanaChainLegTest(t)
-	underpaid.intent().ExpectedAmountUsd = solanaFixtureUsdcAmount + 1
+	underpaid.intent().ExpectedAmountUsd = solanaFixtureUsdcAmount * 1.05
 	complete, err = reconcileSolanaChainReferences(solanaChainLegTestRun(false))
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, complete, true)

@@ -404,13 +404,11 @@ func TestStream(t *testing.T) {
 			}
 		}
 
+		// the hop callbacks write nothing to stdout: progress output with no
+		// trailing newline ran into this test's own "--- PASS" line
 		c := NewStreamHopAccumulator(
-			func(hop StreamHop) {
-				fmt.Printf("+")
-			},
-			func(hop StreamHop) {
-				fmt.Printf("-")
-			},
+			func(hop StreamHop) {},
+			func(hop StreamHop) {},
 		)
 		l := newStreamHopListener(ctx, clientId, c.Event, 200*time.Millisecond, 5, GetStreamHops, nil)
 		defer l.CloseAndWait()
@@ -487,11 +485,9 @@ func TestStream(t *testing.T) {
 		var removeCount atomic.Uint64
 		c2 := NewStreamHopAccumulator(
 			func(hop StreamHop) {
-				fmt.Printf("+")
 				addCount.Add(1)
 			},
 			func(hop StreamHop) {
-				fmt.Printf("-")
 				removeCount.Add(1)
 			},
 		)

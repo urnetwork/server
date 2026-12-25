@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/urnetwork/glog"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
@@ -269,6 +271,7 @@ func SetNetworkTopLevelClientLimit(ctx context.Context, networkId server.Id, lim
 	if returnErr == nil {
 		// this process enforces the change at once; others within the cache ttl
 		networkClientLimitLocal.Remove(networkId)
+		embedAllowances.Reset()
 	}
 	return returnErr
 }
@@ -279,6 +282,7 @@ func ClearNetworkTopLevelClientLimit(ctx context.Context, networkId server.Id) {
 		deleteNetworkTopLevelClientLimitInTx(ctx, tx, networkId)
 	})
 	networkClientLimitLocal.Remove(networkId)
+	embedAllowances.Reset()
 }
 
 // The concurrent gates read the override on every connection activation while
@@ -345,6 +349,7 @@ var networkClientLimitLocal = newNetworkClientLimitLocalCache()
 // so a test observes a row written directly to the db.
 func Testing_ClearNetworkClientLimitCache() {
 	networkClientLimitLocal.Clear()
+	embedAllowances.Reset()
 }
 
 // Testing_NetworkClientLimitCached returns the Embed plan override this
@@ -432,6 +437,46 @@ func networkConcurrentClientLimitRefusal(ctx context.Context, networkId server.I
 	return concurrentClientLimitRefusal(override, isPro, Pro().MaxConcurrentClients(true), connectedCount)
 }
 
+// addProxyClientLimitToClientList marks each listed hosted proxy that the
+// connection-activation gate refuses now (CanConnectNetworkPeer): the
+// network's connected top-level clients fill its limit, and the proxy is not
+// one of them. Its device is then closed with the client limit close when it
+// goes active, holds off for at least 15 minutes (connect
+// transport_client_limit.go), and its traffic waits; the extension's health
+// check sees only a proxy that does not answer, and showed the wait for a
+// provider. Each such proxy carries the refusal client creation gives at the
+// limit (networkConcurrentClientLimitRefusal), so a client says what the
+// apps say for a held device: Get Pro when upgrade_required, otherwise free a
+// slot. Nothing changes who is refused or when. A network with room, with its
+// peers off, or with enforcement dark marks none, and only a network at its
+// limit reads which proxies are connected. Read best effort: a list that
+// cannot reach it still lists the proxies, with no marks.
+func addProxyClientLimitToClientList(ctx context.Context, networkId server.Id, result *NetworkClientsResult) {
+	err := server.HandleError(func() {
+		refusal := networkConcurrentClientLimitRefusal(ctx, networkId)
+		if refusal == nil || len(result.Clients) == 0 {
+			return
+		}
+		clientIds := make([]server.Id, 0, len(result.Clients))
+		for _, client := range result.Clients {
+			clientIds = append(clientIds, client.ClientId)
+		}
+		connected := networkPeersConnected(ctx, networkId, clientIds)
+		for _, client := range result.Clients {
+			if !connected[client.ClientId] {
+				clientRefusal := *refusal
+				client.ClientLimit = &clientRefusal
+			}
+		}
+	})
+	if err != nil {
+		glog.Infof("[nc][%s]proxy client limit unread, listed without it: %v\n", networkId, err)
+		for _, client := range result.Clients {
+			client.ClientLimit = nil
+		}
+	}
+}
+
 // ClientLimitUpgradeClaim is the client_limit_upgrade claim of a client token
 // of the network (session.ByJwt.ClientLimitUpgrade): whether UR Pro raises the
 // network's concurrent client limit. The apps' sdk offers the upgrade for a
@@ -490,14 +535,16 @@ func concurrentLimitCreationExempt(authClient *AuthNetworkClientArgs, clientSess
 // unlimited). A Pro network at the Pro tier's limit, and a network whose
 // allowance is an Embed plan row that no plan changes, are told to free a slot
 // instead. The apps show the upgrade flow only for upgrade_required, and the
-// auth-client handler quotes an x402 Pro month only for it, so neither sells a
-// Pro plan that would not let the client connect.
+// auth-client handler quotes an agent an x402 Team month, whose clients are
+// Pro's, only for it, so neither sells a plan that would not let the client
+// connect.
 func concurrentClientLimitRefusal(override bool, isPro bool, proLimit int, connectedCount int) *AuthNetworkClientError {
 	if !override && !isPro && (proLimit <= 0 || connectedCount < proLimit) {
 		return &AuthNetworkClientError{
 			ClientLimitExceeded: true,
 			UpgradeRequired:     true,
 			Message:             "Your plan's concurrent client limit is reached. Upgrade to UR Pro to connect more clients.",
+			agentMessage:        "Your plan's concurrent client limit is reached. Remove or disconnect another client to connect this one. For more, a person can add a plan at " + agentPlanUrl + ".",
 		}
 	}
 	return &AuthNetworkClientError{

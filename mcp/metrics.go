@@ -258,6 +258,13 @@ func boundedMcpTarget(method string, request mcpsdk.Request) (string, string) {
 			tool = callParams.Name
 		default:
 			tool = "unknown"
+			// a listed catalog row: a control-plane tool by name, the rest
+			// as needs_enclave (catalog.go)
+			if McpCatalogListed() {
+				if catalogTool, ok := catalogMetricsTool(callParams.Name); ok {
+					tool = catalogTool
+				}
+			}
 		}
 	}
 	return method, tool

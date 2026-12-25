@@ -7,7 +7,7 @@ package controller
 // money arrived, and kept when the payment failed. Each case below runs
 // through the public webhook and the balance-code ledger, and each fulfilment
 // happens exactly once however often Stripe delivers. Needs the test database
-// and redis (server.DefaultTestEnv), and pro.yml for the data codes' duration.
+// and redis (server.DefaultTestEnv).
 
 import (
 	"context"
@@ -38,7 +38,7 @@ func stripeCheckoutTestFulfilment(ctx context.Context, sessionId string, network
 // delivers it once, and every redelivery of either event, and the client's
 // report, delivers nothing more.
 func TestStripeDataPackPaidLaterIsFulfilledOnceItClears(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -76,7 +76,7 @@ func TestStripeDataPackPaidLaterIsFulfilledOnceItClears(t *testing.T) {
 // the failure delivers anything, and the failure is recorded once for
 // support.
 func TestStripeDataPackWhosePaymentFailsIsNeverFulfilled(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -109,7 +109,7 @@ func TestStripeDataPackWhosePaymentFailsIsNeverFulfilled(t *testing.T) {
 // A data pack paid by card clears at once: the completed checkout delivers it
 // once, and its redeliveries deliver nothing more.
 func TestStripeDataPackPaidAtOnceIsFulfilledOnce(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()

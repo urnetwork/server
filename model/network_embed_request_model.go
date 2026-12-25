@@ -1012,7 +1012,10 @@ func CommitNetworkEmbedDecisionAt(ctx context.Context, args NetworkEmbedDecision
 // /network/embed/accept). Only the network's sign-in token may accept, only
 // while the status is approved, and only the terms version the offer names.
 // In one ReadCommitted transaction under the network's lifecycle lock it
-// records the acceptance and starts the pack from the offer as bringyourctl
+// records the acceptance (who, when, and the exact terms; never the caller's
+// address: the server stores no user IP, owner 2026-10-13, and
+// embed_terms_acceptance_address_schema.go blanks the column) and starts the
+// pack from the offer as bringyourctl
 // network embed-starter does, with an accepted term
 // (NetworkEmbedAcceptedTermEnd); a refusal writes nothing. It answers GET
 // /network/embed's body, with `error` when it refused.
@@ -1029,10 +1032,6 @@ func acceptNetworkEmbedTerms(args *NetworkEmbedAcceptArgs, clientSession *sessio
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
 	userId := clientSession.ByJwt.UserId
-	clientIp, _, err := clientSession.ClientIpPort()
-	if err != nil {
-		clientIp = ""
-	}
 	var refusal *NetworkEmbedError
 	committed := false
 	server.Tx(ctx, func(tx server.PgTx) {
@@ -1085,10 +1084,9 @@ func acceptNetworkEmbedTerms(args *NetworkEmbedAcceptArgs, clientSession *sessio
 					user_id,
 					terms_version,
 					terms_sha256,
-					accept_time,
-					client_ip
+					accept_time
 				)
-				VALUES ($1, $2, $3, $4, $5, $6, $7)
+				VALUES ($1, $2, $3, $4, $5, $6)
 			`,
 			server.NewId(),
 			networkId,
@@ -1096,7 +1094,6 @@ func acceptNetworkEmbedTerms(args *NetworkEmbedAcceptArgs, clientSession *sessio
 			offer.TermsVersion,
 			EmbedTermsSha256(markdown),
 			now,
-			clientIp,
 		))
 		server.RaisePgResult(tx.Exec(
 			ctx,

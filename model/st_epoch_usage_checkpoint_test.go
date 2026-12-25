@@ -33,32 +33,37 @@ func newStEpochUsageMemoryStore() *stEpochUsageMemoryStore {
 	return &stEpochUsageMemoryStore{saved: map[string][]stEpochUsageMemoryCheckpoint{}}
 }
 
-func (self *stEpochUsageMemoryStore) newest(key string) (stEpochUsageMemoryCheckpoint, bool) {
+func (self *stEpochUsageMemoryStore) Throughs(ctx context.Context, key string) ([]time.Time, error) {
 	self.lock.Lock()
 	defer self.lock.Unlock()
-	var newest stEpochUsageMemoryCheckpoint
-	found := false
+	throughs := []time.Time{}
 	for _, checkpoint := range self.saved[key] {
-		if !found || newest.through.Before(checkpoint.through) {
-			newest, found = checkpoint, true
+		throughs = append(throughs, checkpoint.through)
+	}
+	slices.SortFunc(throughs, func(a, b time.Time) int { return b.Compare(a) })
+	return throughs, nil
+}
+
+func (self *stEpochUsageMemoryStore) Read(ctx context.Context, key string, through time.Time) ([]byte, bool, error) {
+	self.lock.Lock()
+	defer self.lock.Unlock()
+	for _, checkpoint := range self.saved[key] {
+		if checkpoint.through.Equal(through) {
+			return bytes.Clone(checkpoint.data), true, nil
 		}
 	}
-	return newest, found
+	return nil, false, nil
 }
 
-func (self *stEpochUsageMemoryStore) Newest(ctx context.Context, key string) (time.Time, []byte, bool, error) {
-	checkpoint, ok := self.newest(key)
-	return checkpoint.through, checkpoint.data, ok, nil
-}
-
-func (self *stEpochUsageMemoryStore) NewestThrough(ctx context.Context, key string) (time.Time, bool, error) {
-	checkpoint, ok := self.newest(key)
-	return checkpoint.through, ok, nil
-}
-
-func (self *stEpochUsageMemoryStore) Put(ctx context.Context, key string, through time.Time, data []byte) error {
+func (self *stEpochUsageMemoryStore) Put(ctx context.Context, key string, through time.Time, data []byte, replace bool) error {
 	self.lock.Lock()
 	defer self.lock.Unlock()
+	if at := slices.IndexFunc(self.saved[key], func(checkpoint stEpochUsageMemoryCheckpoint) bool { return checkpoint.through.Equal(through) }); 0 <= at {
+		if replace {
+			self.saved[key][at].data = bytes.Clone(data)
+		}
+		return nil
+	}
 	self.saved[key] = append(self.saved[key], stEpochUsageMemoryCheckpoint{through: through, data: bytes.Clone(data)})
 	return nil
 }

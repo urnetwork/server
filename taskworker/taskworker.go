@@ -11,7 +11,6 @@ import (
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/controller/giftcardassets"
 	"github.com/urnetwork/server/model"
-	"github.com/urnetwork/server/onboarding"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/task"
 	"github.com/urnetwork/server/taskworker/work"
@@ -103,7 +102,7 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleMaintainNetworkSessions(clientSession, tx)
 		work.ScheduleSampleSessionLevels(clientSession, tx)
 		controller.ScheduleAppleOfferCodeTopUp(clientSession, tx, server.NowUtc().Add(1*time.Hour))
-		controller.ScheduleOnboardingResultsRollup(clientSession, tx, onboarding.NextRollupAt(server.NowUtc()))
+		controller.ScheduleOnboardingResultsStep(clientSession, tx)
 		controller.ScheduleOnboardingEmailTrackerSync(clientSession, tx, server.NowUtc())
 		// the onboarding campaign sweep: its first run repairs the rows whose E1
 		// was lost before E1 committed with the row
@@ -166,6 +165,9 @@ func initTaskSchedule(ctx context.Context) {
 		// the Services form's requests past their 12 months
 		// (model/services_retention_model.go)
 		work.ScheduleRemoveExpiredServicesRequests(clientSession, tx)
+		// the clients of the agent keys that ended, or will, that no
+		// transaction scheduled (model/agent_key_end.go)
+		model.ScheduleAgentKeyEnds(clientSession, tx)
 		work.ScheduleSweepOrphanNetworkClientData(clientSession, tx)
 		// the location, latency and speed rows of closed connections, every
 		// 30 s (owner decision 65; model/network_client_connection_dependents_sweep.go)
@@ -178,6 +180,8 @@ func initTaskSchedule(ctx context.Context) {
 		// daily, pro at each network's own subscription cycle (granted at
 		// renewal, swept hourly), referral every referral period
 		controller.ScheduleRefreshFreeTransferBalances(clientSession, tx)
+		// half an hour into the day, a day that stopped is finished
+		controller.ScheduleCheckFreeTransferBalances(clientSession, tx)
 		controller.ScheduleRefreshProCycleTransferBalances(clientSession, tx)
 		// each Embed allowance's month (hourly, and at the start of each
 		// month; model/network_embed_grant_model.go)
@@ -194,6 +198,9 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleRemoveCompletedContracts(clientSession, tx)
 		// idle until the runtime control `{contract_horizon}control` sets a mode
 		work.ScheduleRemoveContractsPastHorizon(clientSession, tx)
+		// idle until the runtime control `{contract_origin_unlink}control`
+		// sets a mode
+		work.ScheduleUnlinkContractOrigins(clientSession, tx)
 		// the prober shard generations past their retention; idle until the
 		// runtime control `{prober_retention}control` sets a mode
 		work.ScheduleRemoveProberShardGenerations(clientSession, tx)
@@ -420,6 +427,7 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleSyncInitialProductUpdates(clientSession, tx)
 		work.ScheduleUpdateClientLocations(clientSession, tx)
 		work.ScheduleUpdateReliabilities(clientSession, tx, server.NowUtc().Add(-1*time.Hour))
+		work.ScheduleUpdateNetworkReliabilities(clientSession, tx)
 		work.ScheduleCleanupExpiredPaymentIntents(clientSession, tx)
 		work.ScheduleSweepVerifyTrails(clientSession, tx)
 		work.ScheduleRollupVerifyProviderStats(clientSession, tx)
@@ -635,6 +643,22 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			controller.RebaseQueuedGiftYears,
 			controller.RebaseQueuedGiftYearsPost,
 		),
+		// after a coin plan's credit: the other plans that renew
+		// (crypto_other_plan.go)
+		task.NewTaskTargetWithPost(
+			controller.TurnOffOtherRenewals,
+			controller.TurnOffOtherRenewalsPost,
+		),
+		// after the credit of a plan paid with gamma or by card: the same
+		task.NewTaskTargetWithPost(
+			controller.TurnOffRenewalsBesidePlan,
+			controller.TurnOffRenewalsBesidePlanPost,
+		),
+		// after the credit of a card plan that starts later: its next charge
+		task.NewTaskTargetWithPost(
+			controller.MoveStripeRenewal,
+			controller.MoveStripeRenewalPost,
+		),
 		task.NewTaskTargetWithPost(
 			controller.SweepStripeDunning,
 			controller.SweepStripeDunningPost,
@@ -747,6 +771,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			model.RemoveNetworkClientsTaskPost,
 		),
 		task.NewTaskTargetWithPost(
+			model.RemoveEndedAgentKeyClients,
+			model.RemoveEndedAgentKeyClientsPost,
+		),
+		task.NewTaskTargetWithPost(
 			work.SweepOrphanContractData,
 			work.SweepOrphanContractDataPost,
 		),
@@ -760,6 +788,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			controller.RefreshFreeTransferBalances,
 			controller.RefreshFreeTransferBalancesPost,
 			"bringyour.com/bringyour/controller.RefreshFreeTransferBalances",
+		),
+		task.NewTaskTargetWithPost(
+			controller.CheckFreeTransferBalances,
+			controller.CheckFreeTransferBalancesPost,
 		),
 		task.NewTaskTargetWithPost(
 			controller.RebuildPointsLeaderboard,
@@ -814,6 +846,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.RemoveContractsPastHorizon,
 			work.RemoveContractsPastHorizonPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.UnlinkContractOrigins,
+			work.UnlinkContractOriginsPost,
 		),
 		task.NewTaskTargetWithPost(
 			work.RemoveProberShardGenerations,
@@ -1315,12 +1351,14 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			controller.AppleOfferCodeTopUp,
 			controller.AppleOfferCodeTopUpPost,
 		),
-		// the nightly onboarding results rollup (02:00 UTC): outcome events,
-		// the trial backstop, onboarding_results_daily, guardrails
+		// the nightly onboarding results rollup, in steps: outcome events, the
+		// trial backstop, onboarding_results_daily, guardrails
 		task.NewTaskTargetWithPost(
-			controller.OnboardingResultsRollup,
-			controller.OnboardingResultsRollupPost,
+			controller.OnboardingResultsStep,
+			controller.OnboardingResultsStepPost,
 		),
+		// the task the steps replaced: ends a row an earlier release scheduled
+		task.NewTaskTarget(controller.OnboardingResultsRollup),
 		task.NewTaskTargetWithPost(
 			controller.OnboardingEmailTrackerSync,
 			controller.OnboardingEmailTrackerSyncPost,
@@ -1370,6 +1408,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.UpdateReliabilities,
 			work.UpdateReliabilitiesPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.UpdateNetworkReliabilities,
+			work.UpdateNetworkReliabilitiesPost,
 		),
 		task.NewTaskTargetWithPost(
 			work.CleanupExpiredPaymentIntents,

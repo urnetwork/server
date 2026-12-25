@@ -1741,6 +1741,47 @@
           "legendFormat": "{{service}} {{route}} {{reason}}"
         }
       ]
+    },
+    {
+      "id": 30,
+      "type": "timeseries",
+      "title": "late replies taken / s by service",
+      "description": "Redis socket reads that met their deadline with nothing read and then read their reply within the 2 ms late-read grace (server redis_late_read.go). Each is a reply that arrived on time but that a stalled process (garbage collection mark assists) read late: before 2026-12-17 go-redis closed that connection and the next caller dialed again, the redial storms behind AppRedisPoolTimeouts. A rise here with flat pool misses is the fix working; pool misses rising with it is a node that answers late.",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 92
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (service) (rate(urnetwork_redis_late_replies_taken_total{env=\"$env\"}[$__rate_interval]))",
+          "legendFormat": "{{service}}"
+        }
+      ]
     }
   ]
 }

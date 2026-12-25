@@ -5,17 +5,13 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"go/version"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"testing"
-
-	"golang.org/x/mod/modfile"
 )
 
 // Zero is explicit staging only; production retains the finite positive cap.
@@ -229,26 +225,10 @@ func TestEvaluatorBaseRecordRequiresExplicitMatchingStagingMode(t *testing.T) {
 	}
 }
 
-// Reads the exact Go policy from a pinned Git object, not a moving worktree,
-// then compares it with the digest-pinned Docker toolchain used for new builds.
-func evaluatorGoPinSupportsModule(moduleBytes, dockerfileBytes []byte) bool {
-	module, err := modfile.Parse("go.mod", moduleBytes, nil)
-	if err != nil || module.Go == nil {
-		return false
-	}
-	match := regexp.MustCompile(`(?m)^ARG GO_IMAGE=golang:([0-9]+\.[0-9]+(?:\.[0-9]+)?)-[a-z0-9]+@sha256:[0-9a-f]{64}$`).FindSubmatch(dockerfileBytes)
-	if len(match) != 2 {
-		return false
-	}
-	actual, required := "go"+string(match[1]), "go"+module.Go.Version
-	if module.Toolchain != nil && version.Compare(module.Toolchain.Name, required) > 0 {
-		required = module.Toolchain.Name
-	}
-	return version.IsValid(actual) && version.IsValid(required) && version.Compare(actual, required) >= 0
-}
-
 // The old 1.26.5 image could not build a server frozen with go 1.27.2. Synthetic
 // fixtures prove the guard catches that root cause without downloading images.
+// The committed server's own pin is asserted only while a round is being
+// prepared (competitionRoundPreparationOpen).
 func TestEvaluatorBaseGoPinSupportsFrozenServerModule(t *testing.T) {
 	module := []byte("module synthetic.example/server\n\ngo 1.27.2\n")
 	oldImage := []byte("ARG GO_IMAGE=golang:1.26.5-bookworm@sha256:" + strings.Repeat("a", 64) + "\n")
@@ -259,6 +239,7 @@ func TestEvaluatorBaseGoPinSupportsFrozenServerModule(t *testing.T) {
 	if evaluatorGoPinSupportsModule(append(module, []byte("toolchain go1.27.3\n")...), newImage) {
 		t.Fatal("newer explicitly pinned toolchain was ignored")
 	}
+	skipUnlessCompetitionRoundPreparation(t)
 	repositoryRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -318,7 +299,8 @@ func TestEvaluatorBaseGoPinSupportsFrozenServerModule(t *testing.T) {
 
 // Patch releases also change the minimum toolchain: the old digest-pinned
 // 1.27.3 image, whose net/http has GO-2026-6859, must not satisfy a module
-// that now requires 1.27.4.
+// that now requires 1.27.4. The working server's own pin is asserted only
+// while a round is being prepared (competitionRoundPreparationOpen).
 func TestEvaluatorGoPinRejectsPreviousPatchRelease(t *testing.T) {
 	module := []byte("module synthetic.example/server\n\ngo 1.27.4\n")
 	stale := []byte("ARG GO_IMAGE=golang:1.27.3-bookworm@sha256:" + strings.Repeat("a", 64) + "\n")
@@ -326,6 +308,7 @@ func TestEvaluatorGoPinRejectsPreviousPatchRelease(t *testing.T) {
 	if evaluatorGoPinSupportsModule(module, stale) || !evaluatorGoPinSupportsModule(module, current) {
 		t.Fatal("patch-level module requirement did not reject the previous compiler")
 	}
+	skipUnlessCompetitionRoundPreparation(t)
 	workingModule, err := os.ReadFile(filepath.Join("..", "..", "go.mod"))
 	if err != nil {
 		t.Fatal(err)

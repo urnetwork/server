@@ -42,7 +42,7 @@ func paymentGuardWriteCounts(ctx context.Context, transactionId string) (renewal
 // TestSolanaCreditsRefuseDeletedNetworkBeforeIntent proves both the supporter
 // and data-pack paths leave an open intent unconsumed after owner deletion.
 func TestSolanaCreditsRefuseDeletedNetworkBeforeIntent(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -107,7 +107,7 @@ func TestSolanaCreditsRefuseDeletedNetworkBeforeIntent(t *testing.T) {
 // TestX402GrantsRefuseDeletedNetwork proves both x402 product branches reject
 // after settlement without persisting a grant for a deleted owner.
 func TestX402GrantsRefuseDeletedNetwork(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -157,7 +157,7 @@ func TestX402GrantsRefuseDeletedNetwork(t *testing.T) {
 // writer returns the refusal; the scheduled poll's entry,
 // PlaySubscriptionRenewal, ends on it (play_precharge_extension_test.go).
 func TestPlayCreditRefusesDeletedNetworkBeforeGrant(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()

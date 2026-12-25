@@ -9,6 +9,7 @@ package main
 //	payins approve-config  the hash a live config needs in approved_config_sha256
 //	payins release         the owner's go for what a coin's week held over its cap
 //	payins settle          a wallet send whose outcome the wallet's history never showed
+//	payins settle-swap     a verified venue withdrawal for a sent xmr transfer
 
 import (
 	"context"
@@ -86,6 +87,17 @@ func payinsCommand(opts docopt.Opts, out io.Writer) int {
 		}
 		return 0
 	}
-	fmt.Fprintln(out, "payins: status, approve-config, release or settle")
+	if swap, _ := opts.Bool("settle-swap"); swap {
+		transferId, _ := opts.String("--transfer")
+		txId, _ := opts.String("--btc-tx")
+		amount, _ := opts.String("--btc-amount")
+		if err := controller.SettlePayinSweepSwap(ctx, strings.TrimSpace(transferId), strings.TrimSpace(txId), strings.TrimSpace(amount)); err != nil {
+			fmt.Fprintf(out, "payins settle-swap: %s\n", err)
+			return 1
+		}
+		fmt.Fprintln(out, "Recorded the swap withdrawal. The sweep will wait for its matching completed BTC deposit.")
+		return 0
+	}
+	fmt.Fprintln(out, "payins: status, approve-config, release, settle or settle-swap")
 	return 1
 }

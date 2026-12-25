@@ -20,8 +20,8 @@ import (
 // read; provider_egress_health_history_partition_db_test.go runs the rest.
 
 // The family is registered daily by measured_at, 7 days, out of the REINDEX
-// rotation, with the days back to the ingest's oldest in its creation window
-// and the cutover's tables declared.
+// rotation, with a vacuum every 50,000 new rows, the days back to the ingest's
+// oldest in its creation window and the cutover's tables declared.
 func TestProviderEgressHealthHistoryFamilyDeclaration(t *testing.T) {
 	family := server.GetPartitionFamily(providerEgressHealthHistoryTable)
 	if family == nil || family != providerEgressHealthHistoryPartitionFamily {
@@ -33,6 +33,9 @@ func TestProviderEgressHealthHistoryFamilyDeclaration(t *testing.T) {
 		family.Retention != 7*24*time.Hour || family.AheadRanges != settings.AheadDays || !family.ReindexExempt ||
 		family.RetireByOwnTask || family.AnalyzeByOwnTask || family.DropPrecondition != nil || family.RunwaySignal != "" || family.RetentionSignal != "" {
 		t.Fatalf("the history's family is not declared as decided: %+v", family)
+	}
+	if !slices.Equal(family.LeafReloptions, []string{"autovacuum_vacuum_insert_scale_factor=0", "autovacuum_vacuum_insert_threshold=50000"}) {
+		t.Fatalf("the days' storage settings %v", family.LeafReloptions)
 	}
 	if !slices.Equal(family.CutoverTables, []string{providerEgressHealthHistoryStagedTable, providerEgressHealthHistoryOldTable}) {
 		t.Fatalf("cutover tables %v", family.CutoverTables)

@@ -172,6 +172,7 @@ func TestPaymentReconcileStripeRefundLegEndsOnlyWhatWasGivenBack(t *testing.T) {
 // A refunded Stripe invoice ends only its own window: a make-good year the
 // network holds (market manual) keeps it Pro.
 func TestPaymentReconcileStripeRefundLegKeepsMakeGood(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()

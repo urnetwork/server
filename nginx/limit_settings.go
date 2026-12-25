@@ -8,7 +8,10 @@ package nginx
 
 import (
 	"net/http"
+	"net/netip"
 	"time"
+
+	"github.com/urnetwork/server"
 )
 
 // How long limit state lives, and how much of it there may be. State is
@@ -59,9 +62,19 @@ type LimitSettings struct {
 	// must be safe for concurrent use and must not keep r. Nil leaves the
 	// identity limit off whatever the route file says.
 	IdentifyRequest func(r *http.Request, upstream NameClass) (identity LimitIdentity, ok bool)
+	// whether an address is a known extender's, which is held to
+	// ExtenderLimitFanOut times the limits of one address (the header of
+	// limit.go). The front asks it for each request and QUIC connection, with
+	// the address its state is keyed by, so it must be safe for concurrent use
+	// and must not wait. Nil knows none.
+	KnownExtender func(addr netip.Addr) bool
+	// how many times the limits of one address a known extender's is allowed
+	// (server.ExtenderLimitFanOut); at most one leaves it the ordinary limits
+	ExtenderLimitFanOut int
 }
 
-// A new instance on every call, with nginx's expiry and no identification.
+// A new instance on every call, with nginx's expiry, no identification and no
+// known extender.
 func DefaultLimitSettings() *LimitSettings {
 	return &LimitSettings{
 		StateIdleTimeout:  60 * time.Second,
@@ -69,5 +82,7 @@ func DefaultLimitSettings() *LimitSettings {
 		PruneBatchSize:    256,
 		MaxAddressStates:  1024 * 1024,
 		MaxIdentityStates: 1024 * 1024,
+
+		ExtenderLimitFanOut: server.DefaultExtenderLimitFanOut,
 	}
 }

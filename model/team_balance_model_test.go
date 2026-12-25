@@ -250,11 +250,9 @@ func TestTeamDrawsNeitherFreeNorProGrant(t *testing.T) {
 		Testing_CreateNetwork(ctx, freeNetworkId, "free-"+freeNetworkId.String(), server.NewId())
 
 		freeStart, freeEnd := FreeGrantWindow(server.NowUtc())
-		free := AddFreeTransferBalanceToAllNetworks(ctx, freeStart, freeEnd, 30*Gib)
-		_, teamGotFree := free[networkId]
-		connect.AssertEqual(t, teamGotFree, false)
-		_, freeGotFree := free[freeNetworkId]
-		connect.AssertEqual(t, freeGotFree, true)
+		AddFreeTransferBalanceToAllNetworks(ctx, freeStart, freeEnd, 30*Gib)
+		connect.AssertEqual(t, len(freeGrantTestByteCounts(ctx, networkId, freeStart)), 0)
+		connect.AssertEqual(t, len(freeGrantTestByteCounts(ctx, freeNetworkId, freeStart)), 1)
 
 		proGranted, _ := Testing_GrantDueProCycles(ctx, server.NowUtc())
 		connect.AssertEqual(t, slices.Contains(proGranted, networkId), false)

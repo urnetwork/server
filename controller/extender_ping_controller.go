@@ -286,11 +286,32 @@ func extenderPingReport(
 	if replays := len(pings) - accepted; 0 < replays {
 		refusals[pingReportRefusalReplay] += replays
 	}
+	// A provider's pings outlive its connection, whose lookup a disconnect
+	// deletes within a minute, so the lookup they were measured from is
+	// recorded beside them for as long as they are kept: the genesis the
+	// derivation solves a departed provider from (B9,
+	// model.RecordPingerGenesis). A failure to record costs that fallback,
+	// never the report.
+	if 0 < accepted && pingReportHasProviderPing(pings, reporterClientId) {
+		server.HandleError(func() {
+			model.RecordPingerGenesis(clientSession.Ctx, reporterClientId, now, settings.KeepTimeout())
+		})
+	}
 	metrics.observe(refusals)
 	return &ExtenderPingReportResult{
 		Accepted: accepted,
 		Rejected: refusals.total(),
 	}, nil
+}
+
+// Whether a report's verified pings include one the reporting provider made.
+func pingReportHasProviderPing(pings []*model.NetworkPing, reporterClientId server.Id) bool {
+	for _, ping := range pings {
+		if ping.PingerKind == model.NetworkPingPingerKindProvider && ping.PingerId == reporterClientId {
+			return true
+		}
+	}
+	return false
 }
 
 // The keys a report's claims are verified under. The endpoint's read the key

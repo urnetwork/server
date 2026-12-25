@@ -239,9 +239,23 @@ func TestTransportTlsWildcardFallsBackFromPartialRotations(t *testing.T) {
 	requireTestTlsLeaf(t, transportTls, hostName, completePair.certificateDerBytes)
 }
 
+// The configured hosts are served from the vault and no other is, without self
+// signing. The release gate's generated portable root brings the pair and the
+// setting; on any other resources the test brings its own.
 func TestTransportTls(t *testing.T) {
 	if os.Getenv("WARP_TEST_ENV_USE_PORTABLE_RESOURCES") != "1" {
-		t.Skip("requires the portable synthetic TLS fixture")
+		vaultRoot := t.TempDir()
+		t.Setenv("WARP_ENV", "local")
+		t.Setenv("WARP_VAULT_HOME", vaultRoot)
+		t.Cleanup(Config.PushSimpleResource("tls.yml", []byte("allowed_hosts:\n  - fixture.example\n")))
+		writeTestTlsPairLocation(
+			t,
+			filepath.Join(vaultRoot, "all", "tls", "1.0.0", "fixture.example"),
+			"fixture.example",
+			newTestTlsPair(t, "fixture.example"),
+			true,
+			true,
+		)
 	}
 
 	settings := &TransportTlsSettings{

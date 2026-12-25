@@ -79,7 +79,9 @@ func TestFindProviders2AnswersPastAnOperatorThatOwnsACountry(t *testing.T) {
 			deClientIds[payoutLevelTestConnect(ctx, t, handlerId, 1+i, operatorNetworkId, berlin)] = true
 			usClientIds[payoutLevelTestConnect(ctx, t, handlerId, 11+i, server.NewId(), paloAlto)] = true
 		}
-		UpdateClientReliabilityScores(ctx, server.NowUtc().Add(time.Hour), true)
+		// up to now: the hour lookback of a score an hour from now would begin at
+		// this minute, and leave out a provider recorded before the minute turned
+		UpdateClientReliabilityScores(ctx, server.NowUtc(), true)
 		allClientIds := slices.Collect(maps.Keys(deClientIds))
 		allClientIds = append(allClientIds, slices.Collect(maps.Keys(usClientIds))...)
 		testing_providerReliabilityPasses(ctx, allClientIds...)
@@ -148,7 +150,9 @@ func TestFindProviders2ClimbsPastAnOperatorThatOwnsACity(t *testing.T) {
 			cityClientIds[payoutLevelTestConnect(ctx, t, handlerId, 21+i, operatorNetworkId, city)] = true
 			townClientIds[payoutLevelTestConnect(ctx, t, handlerId, 31+i, server.NewId(), town)] = true
 		}
-		UpdateClientReliabilityScores(ctx, server.NowUtc().Add(time.Hour), true)
+		// up to now: the hour lookback of a score an hour from now would begin at
+		// this minute, and leave out a provider recorded before the minute turned
+		UpdateClientReliabilityScores(ctx, server.NowUtc(), true)
 		allClientIds := slices.Collect(maps.Keys(cityClientIds))
 		allClientIds = append(allClientIds, slices.Collect(maps.Keys(townClientIds))...)
 		testing_providerReliabilityPasses(ctx, allClientIds...)

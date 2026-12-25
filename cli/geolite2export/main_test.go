@@ -4,21 +4,20 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/geo"
 )
 
 // Tests of the export command: a full export of a real GeoLite2-City database
 // when one is at hand, the refusal of another file, and the atomic write.
 
-// Finds the GeoLite2-City database to test against: the one $GEOLITE2_MMDB
-// names, or the newest dated copy in the sibling config checkout
-// (config/all/mmdb/<version>/geolite2.mmdb). The export walks the whole
-// database, so the test is skipped when neither exists or under -short.
+// The newest GeoLite2-City database of the config checkout
+// (server.Testing_ConfigCheckoutMmdb), or the one $GEOLITE2_MMDB names. The
+// export walks the whole database, so the test is skipped under -short, and
+// when there is no checkout.
 func geoLite2Database(t *testing.T) string {
 	t.Helper()
 	if testing.Short() {
@@ -27,22 +26,7 @@ func geoLite2Database(t *testing.T) string {
 	if path := os.Getenv("GEOLITE2_MMDB"); path != "" {
 		return path
 	}
-	paths, _ := filepath.Glob(filepath.Join("..", "..", "..", "config", "all", "mmdb", "*", "geolite2.mmdb"))
-	if len(paths) == 0 {
-		t.Skip("no GeoLite2 database: set GEOLITE2_MMDB or check out config beside server")
-	}
-	// the dated directories are versions (2026.9.23), so compare them as such
-	version := func(path string) []int {
-		parts := []int{}
-		for _, part := range strings.Split(filepath.Base(filepath.Dir(path)), ".") {
-			n, _ := strconv.Atoi(part)
-			parts = append(parts, n)
-		}
-		return parts
-	}
-	return slices.MaxFunc(paths, func(a string, b string) int {
-		return slices.Compare(version(a), version(b))
-	})
+	return server.Testing_ConfigCheckoutMmdb(t, "geolite2.mmdb")
 }
 
 // A full export loads, holds every country its places name, places known

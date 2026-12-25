@@ -838,6 +838,112 @@ func TestContractLegacyExportCaptureCrossesTheReapersDeletes(t *testing.T) {
 	})
 }
 
+// A settled contract of exactly zero bytes is archived by nobody: the capture
+// trigger skips it at its delete (ProviderUsageArchiveKeepsSql), and the export
+// leaves it out. The export once staged it by its outcome alone. Deleted
+// between its capture and the swap, it then came into the archive with no
+// contract and no archived row behind it, and verify refused the export at
+// every run (here "holds 21 rows, not the 18 rows", by the three deleted in
+// between). One with a provider-work reservation is archived by both, once.
+func TestContractLegacyExportLeavesOutWhatTheTriggerDoesNotArchive(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLegacyExport(t, t.Context())
+		world := self.populate()
+		// each in an hour of its own, away from the world's
+		zeroByte := self.fill(self.fromWeek.Add(50*time.Hour+10*time.Minute), self.fromWeek.Add(56*time.Hour), 6, "zero_byte")
+		world.gone = append(world.gone, zeroByte...)
+		reserved := self.fill(self.fromWeek.Add(57*time.Hour), self.fromWeek.Add(59*time.Hour), 2, "zero_byte")
+		self.exec(`
+			INSERT INTO provider_work_reservation_original (contract_id, source_id, source_sequence, destination_id, destination_sequence, receipt_hash, original)
+			SELECT contract_id, gen_random_uuid(), 1, gen_random_uuid(), 1, sha256(convert_to(contract_id::text, 'UTF8')), '\x01'
+			FROM unnest($1::uuid[]) AS reserved (contract_id)`, reserved)
+		world.captured = append(world.captured, reserved[0])
+		reap := func(id Id) {
+			world.gone = slices.DeleteFunc(world.gone, func(gone Id) bool { return gone == id })
+			testReapContract(t, self.ctx, id)
+		}
+		self.analyze()
+		self.must("prepare")
+		reap(zeroByte[0])
+		self.must("capture")
+		// the first the capture has passed, the others at each step after it
+		reap(zeroByte[1])
+		testReapContract(t, self.ctx, reserved[1])
+		world.reaped = append(world.reaped, reserved[1])
+		self.must("keep")
+		reap(zeroByte[2])
+		self.must("check")
+		self.settings.Hooks.BeforeLock = func(ctx context.Context, step string, attempt int) {
+			if attempt == 1 {
+				reap(zeroByte[3])
+			}
+		}
+		self.must("swap")
+		self.settings.Hooks.BeforeLock = nil
+		self.check(world, true)
+		self.must("verify", "drop", "finish")
+		self.check(world, true)
+		places := self.places()
+		for _, id := range zeroByte {
+			connect.AssertEqual(t, places[id], testLegacyExportPlace{})
+		}
+	})
+}
+
+// A run that verify refuses for good is undone with nothing lost. This is the
+// state the export's former rule left: a zero-byte contract staged by its
+// outcome and deleted before the swap. The first undo takes the swap back, with
+// what was archived since; the second removes the captured rows, the stray one
+// with them. A new run then goes to its end.
+func TestContractLegacyExportUndoesARunThatVerifyRefuses(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLegacyExport(t, t.Context())
+		world := self.populate()
+		before := self.shape()
+		stray := world.gone[len(world.gone)-1]
+		self.must("prepare", "capture")
+		// staged with its week's record, as the former capture did
+		leaf := testLegacyExportQuery[string](self, `SELECT leaf FROM contract_legacy_export.week WHERE lower_id <= $1 AND $1 < upper_id`, stray)
+		self.exec(fmt.Sprintf(`
+			WITH staged AS (
+				INSERT INTO contract_legacy_export.%[1]s SELECT contract_id, outcome, close_time, provider_usage FROM transfer_contract WHERE contract_id = $1
+				RETURNING contract_id, outcome, close_time, provider_usage
+			)
+			UPDATE contract_legacy_export.week SET captured_rows = captured_rows + 1, captured_digest = captured_digest + (SELECT %[2]s FROM staged) WHERE leaf = '%[1]s'`,
+			leaf, contractLegacyExportArchiveDigestSql("staged")), stray)
+		world.gone = world.gone[:len(world.gone)-1]
+		testReapContract(t, self.ctx, stray)
+		self.must("keep", "check", "swap")
+		connect.AssertEqual(t, self.places()[stray], testLegacyExportPlace{archived: 1})
+		for range 2 {
+			if err := self.run("verify"); !errors.Is(err, errContractLegacyExportMismatch) {
+				t.Fatalf("verify over a row with no contract behind it: %v", err)
+			}
+		}
+		connect.AssertEqual(t, self.stepNow(), contractLegacyExportSwapped)
+		// archived while the run is blocked
+		blocked := world.kept["payment_hold"]
+		testReapContract(t, self.ctx, blocked)
+		delete(world.kept, "payment_hold")
+		world.reaped = append(world.reaped, blocked)
+
+		undos := 0
+		for self.stepNow() != "" {
+			undos += 1
+			self.must("undo")
+			self.check(world, false)
+			connect.AssertEqual(t, self.places()[stray], testLegacyExportPlace{})
+		}
+		connect.AssertEqual(t, undos, 2)
+		if diff := testLegacyExportDiff(before, self.shape()); 0 < len(diff) {
+			t.Errorf("the undo left the shape changed:\n%s", strings.Join(diff, "\n"))
+		}
+		self.must("prepare", "capture", "keep", "check", "swap", "verify", "drop", "finish")
+		self.check(world, true)
+		connect.AssertEqual(t, self.places()[stray], testLegacyExportPlace{})
+	})
+}
+
 // The capture's check of an archive batch (differSql) finds the archived
 // contracts still live by one key probe of the legacy each. With the batch's
 // range on the legacy side too, the planner scanned that range of the legacy's

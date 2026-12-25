@@ -350,7 +350,8 @@ func scaleProblemBytes(problem *problem) (int64, int64) {
 // at the target its memory. The speed-up across this host's cores, each read
 // against the parallelism the host gave a kernel with no serial part at the
 // time, is reported, and must reach the budget's efficiency whenever the host
-// is quiet enough to measure it.
+// is quiet enough to measure it. The race detector multiplies the time, so
+// under it the time is only reported; test.sh runs this test once without.
 func TestSolveScaleExtrapolatesWithinBudget(t *testing.T) {
 	budget := defaultScaleBudget()
 	settings := DefaultSettings()
@@ -437,7 +438,9 @@ func TestSolveScaleExtrapolatesWithinBudget(t *testing.T) {
 	t.Logf("target (%d terms, %d nodes): %.1f s a sweep on one worker, %.2f s on %d cores; a typical run of %d sweeps %.0f s and the worst of %d %.0f s, with the setup %.0f s; %.2f GiB",
 		targetTerms, targetNodes, targetSweepSeconds, targetSweepSeconds/budgetSpeedUp, budget.cores, typicalSweeps, typicalSeconds,
 		settings.ReputationRounds*settings.MaxIterations, worstSeconds, targetSetupSeconds, targetBytes/(1024*1024*1024))
-	if !(typicalSeconds < budget.seconds) {
+	if solveRaceEnabled {
+		t.Logf("the race detector is on, so the %.0f s are not held to the %.0f s budget", typicalSeconds, budget.seconds)
+	} else if !(typicalSeconds < budget.seconds) {
 		t.Fatalf("a typical target run is %.0f s on %d cores, over the %.0f s budget", typicalSeconds, budget.cores, budget.seconds)
 	}
 	// The budget's efficiency, checked on this host's own cores: only when

@@ -46,7 +46,11 @@ func CreateSeedphraseAuthInTx(
 		 VALUES ($1, $2, $3, $4)`,
 		userId, lookup, hash, salt,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	lockSignInUserInTx(ctx, tx, userId)
+	return nil
 }
 
 func LoginWithSeedphrase(

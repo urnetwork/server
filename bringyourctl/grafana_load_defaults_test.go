@@ -1,4 +1,4 @@
-// Dashboard-loading fixtures separate dashboard ownership from fail-closed native alert routing and never model an unconfigured receiver as a successful full load.
+// Dashboard-loading fixtures separate dashboard ownership from native alert routing.
 package main
 
 import (
@@ -179,21 +179,23 @@ func TestGrafanaLoadDefaultsDashboardsOnlyLeavesAlertRoutingUntouched(t *testing
 	}
 }
 
-// An unconfigured full load can update dashboards before routing refuses, but cannot mutate a contact or policy or report routing success.
-func TestGrafanaLoadDefaultsUnconfiguredRoutingRefusesPolicyWrites(t *testing.T) {
+// A full load without the webhook writes no contact point: only the policy
+// tree, which drops the ended competition's route, and it warns that the
+// default receiver reaches no one.
+func TestGrafanaLoadDefaultsWithoutWebhookWritesOnlyThePolicy(t *testing.T) {
 	fake, grafanaUrl := newGrafanaLoadDefaultsFake(t)
 	var out bytes.Buffer
-	if err := grafanaLoadDefaultsTo(context.Background(), &out, grafanaUrl, "secret", true, grafana.AlertRoutingSettings{}); err == nil {
-		t.Fatal("unconfigured full-load routing was accepted")
+	if err := grafanaLoadDefaultsTo(context.Background(), &out, grafanaUrl, "secret", true, grafana.AlertRoutingSettings{}); err != nil {
+		t.Fatal(err)
 	}
 	if fake.dashboardPostCount() == 0 {
 		t.Fatal("fixture did not reach routing after the existing dashboard-upsert phase")
 	}
-	if got := fake.provisioningWriteCount(); got != 0 {
-		t.Fatalf("unconfigured full load mutated alerting %d times", got)
+	if got := fake.provisioningWriteCount(); got != 1 {
+		t.Fatalf("full load without a webhook wrote alerting %d times, want the policy once", got)
 	}
-	if strings.Contains(out.String(), "Competition warn/page") {
-		t.Fatalf("unconfigured full load reported routing success: %q", out.String())
+	if !strings.Contains(out.String(), "WARNING: the default receiver empty has no integrations") || strings.Contains(out.String(), "Competition") {
+		t.Fatalf("full load output = %q", out.String())
 	}
 }
 

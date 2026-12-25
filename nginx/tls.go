@@ -526,6 +526,23 @@ func newTlsConfigs(
 		quicH3NameTlsConfigs[match.name] = newNameTlsConfig(match.name, certificate, []string{tlsNextProtoH3})
 		quicRawNameTlsConfigs[match.name] = newNameTlsConfig(match.name, certificate, nil)
 	}
+	// The ECH enclave set's public names (ech_split.go) are served names:
+	// the hosted MCP answers there. A hello under one that the split step
+	// couldn't open reaches TLS as a hello for the name itself, so the
+	// name's TCP configs hold the set's keys, whose advertised configs
+	// crypto/tls sends as the retry configs where ECH was offered. Only the
+	// retry configs come from them: crypto/tls opens a hello with the base
+	// config's keys, the edge set's.
+	if settings.EchSplit != nil {
+		for _, publicName := range settings.EchSplit.PublicNames() {
+			if nameTlsConfig, ok := tcpNameTlsConfigs[publicName]; ok {
+				nameTlsConfig.EncryptedClientHelloKeys = settings.EchSplit.retryClientHelloKeys()
+			}
+			if nameTlsConfig, ok := tcpNoTicketNameTlsConfigs[publicName]; ok {
+				nameTlsConfig.EncryptedClientHelloKeys = settings.EchSplit.retryClientHelloKeys()
+			}
+		}
+	}
 	var defaultTlsConfig *tls.Config
 	var defaultNoTicketTlsConfig *tls.Config
 	if certificate, ok := certificateStore.certificate(defaultName); ok {

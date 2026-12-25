@@ -96,13 +96,20 @@ func TestProviderHardExclusionsEmptyPublicationIsObservable(t *testing.T) {
 			t.Fatal(err)
 		}
 		server.Redis(ctx, func(r server.RedisClient) {
-			members, err := r.SMembers(ctx, providerHardExclusionsKey).Result()
-			if err != nil || len(members) != 1 || members[0] != providerHardExclusionsCohortReadyMember {
-				t.Fatalf("empty publication is indistinguishable from missing: members=%d err=%v", len(members), err)
+			for _, key := range providerHardExclusionsShardKeys {
+				members, err := r.SMembers(ctx, key.setKey).Result()
+				if err != nil || len(members) != 1 || members[0] != providerHardExclusionsCohortReadyMember {
+					t.Fatalf("empty publication is indistinguishable from missing: %s members=%d err=%v", key.setKey, len(members), err)
+				}
+				for _, shardKey := range []string{key.setKey, key.generationKey} {
+					ttl, err := r.TTL(ctx, shardKey).Result()
+					if err != nil || ttl <= 0 || time.Hour < ttl {
+						t.Fatalf("empty publication lost its bounded expiry: %s ttl=%s err=%v", shardKey, ttl, err)
+					}
+				}
 			}
-			ttl, err := r.TTL(ctx, providerHardExclusionsKey).Result()
-			if err != nil || ttl <= 0 || time.Hour < ttl {
-				t.Fatalf("empty publication lost its bounded expiry: ttl=%s err=%v", ttl, err)
+			if count, err := r.Exists(ctx, providerHardExclusionsKey).Result(); err != nil || count != 0 {
+				t.Fatalf("the export wrote the single key: exists=%d err=%v", count, err)
 			}
 		})
 	})

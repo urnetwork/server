@@ -56,7 +56,7 @@ func captureControllerStderr(t testing.TB, run func()) string {
 // item's json and its stripe ids (owner 2026-12-08: "Make no logs true - logs
 // should not include unhashed ids").
 func TestStripeBalanceCodeLineLogsNoBuyerIdentifier(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()

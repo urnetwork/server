@@ -416,9 +416,9 @@ func TestCloseRetiresANeverConnectedTunnelWithoutAcknowledging(t *testing.T) {
 	}
 }
 
-// Probe tunnels never upgrade to a direct connection, although their
-// window's Network provide mode would force it on: their clients are hosted,
-// and a direct stream outlives the measurement.
+// Probe tunnels never upgrade to a direct connection, whatever the window's
+// profile allows: their clients are hosted, and a direct stream outlives the
+// measurement.
 func TestProviderTunnelMultiClientSettingsDisallowDirect(t *testing.T) {
 	for _, cfg := range []Config{
 		{},

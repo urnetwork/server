@@ -366,26 +366,6 @@ func cryptoQuoteAmountAtomicAt(priceUsd float64, rateUsd float64, bufferPercent 
 	return atomic.Int64(), true
 }
 
-// cryptoAcceptThresholdAtomic is the least a payment of amountAtomic may be
-// to count as paid: acceptPercent of it, rounded up (a payment of 99.5% of the
-// quote is the rounding of a wallet, not an underpayment).
-func cryptoAcceptThresholdAtomic(amountAtomic int64, acceptPercent float64) int64 {
-	if amountAtomic <= 0 {
-		return 0
-	}
-	accept := new(big.Rat).SetFloat64(acceptPercent)
-	if accept == nil {
-		return amountAtomic
-	}
-	threshold := new(big.Rat).Mul(new(big.Rat).SetInt64(amountAtomic), accept)
-	threshold.Quo(threshold, big.NewRat(100, 1))
-	ceil := ratCeil(threshold)
-	if !ceil.IsInt64() {
-		return amountAtomic
-	}
-	return min(ceil.Int64(), amountAtomic)
-}
-
 // cryptoFormatAtomic prints an atomic amount as an exact decimal string in
 // coin units, without trailing zeros: 72386000000 piconero is "0.072386".
 func cryptoFormatAtomic(amountAtomic int64, decimals int) string {

@@ -121,6 +121,7 @@ func TestUrlCompletedPriority100kGenericClaimPlans(t *testing.T) {
 				server.RaisePgResult(tx.Exec(ctx, `UPDATE provider_egress_probe_cycle SET completed_priority_ready=next_attempt_at<=$1`, now))
 			})
 			server.Db(ctx, func(conn server.PgConn) {
+				testingWaitToVacuum(t, ctx)
 				server.RaisePgResult(conn.Exec(ctx, `VACUUM (ANALYZE) provider_egress_probe_cycle`))
 				server.RaisePgResult(conn.Exec(ctx, `ANALYZE provider_url_probe_run`))
 			})
@@ -162,6 +163,7 @@ func TestUrlCompletedPriority100kGenericMaintenancePlans(t *testing.T) {
 				completed_next_expiry_at=$1::timestamp+interval '1 hour',completed_priority_ready=false`, now))
 		})
 		server.Db(ctx, func(conn server.PgConn) {
+			testingWaitToVacuum(t, ctx)
 			server.RaisePgResult(conn.Exec(ctx, `VACUUM (ANALYZE) provider_egress_probe_cycle`))
 		})
 		for _, shardCount := range []int{1, 3, 4, 256} {
@@ -256,6 +258,7 @@ func TestUrlCompletedPriority100kGenericPopulatedMaintenance(t *testing.T) {
 					next_attempt_at=$1,completed_priority_ready=false`, now))
 			})
 			server.Db(ctx, func(conn server.PgConn) {
+				testingWaitToVacuum(t, ctx)
 				server.RaisePgResult(conn.Exec(ctx, `VACUUM (ANALYZE) provider_egress_probe_cycle`))
 				server.RaisePgResult(conn.Exec(ctx, `VACUUM (ANALYZE) provider_url_probe_run`))
 			})
@@ -283,6 +286,7 @@ func TestUrlCompletedPriority100kGenericPopulatedMaintenance(t *testing.T) {
 					completed_next_expiry_at=$1::timestamp+interval '1 hour',completed_priority_ready=false`, now))
 			})
 			server.Db(ctx, func(conn server.PgConn) {
+				testingWaitToVacuum(t, ctx)
 				server.RaisePgResult(conn.Exec(ctx, `VACUUM (ANALYZE) provider_egress_probe_cycle`))
 			})
 			name = fmt.Sprintf("promotion_populated_shards%d", shardCount)

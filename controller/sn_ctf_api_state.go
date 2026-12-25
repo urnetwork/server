@@ -250,11 +250,17 @@ type snCtfView struct {
 	PageUrl string
 	// NotStarted: capture the flag is configured, but its pool has not
 	// started. vault2 has not registered the pool, or its first epoch is
-	// still to come while st.yml names no carry. No root of the pool exists
-	// before its first epoch ends, so the view has no root, no covered epoch
-	// and no pending draw, and the pool's first epoch and carry may be
+	// still to come while st.yml names no live carry. No root of the pool
+	// exists before its first epoch ends, so the view has no root, no covered
+	// epoch and no pending draw, and the pool's first epoch and carry may be
 	// unknown (zero).
 	NotStarted bool
+	// AwardCap is the next draw's award cap, this epoch's amendment entry's
+	// (a version 3 entry's; CAPTURETHEFLAG-DRAW-MIX.md), zero for none: a
+	// winner takes at most it. AwardCapUnknown: the entry in force could not
+	// be read, so no win estimate is given.
+	AwardCap        uint256.Int
+	AwardCapUnknown bool
 }
 
 // The latest covered epoch: last epoch, nil before the pool's first root.
@@ -448,7 +454,7 @@ func (self *snCtfView) pendingDrawAnswer() *SnCtfPendingDraw {
 func snCtfDefinitions() SnCtfDefinitions {
 	return SnCtfDefinitions{
 		ChanceToWin: "A newcomer's chance to win one of a role's five slots in the next draw: min(1, 5 / entries), the draw's exact odds, where entries are last epoch's eligible units in the role plus the newcomer. 1 means a newcomer who meets the presence rule wins by default. Null without a draw last epoch.",
-		WinEstimate: "What a newcomer who wins a slot of the role in the next draw would take: one slot at last epoch's slot amount plus a fifth of the role's pot, rounded down to the rao.",
+		WinEstimate: "What a newcomer who wins a slot of the role in the next draw would take: one slot at last epoch's slot amount plus a fifth of the role's pot, rounded down to the rao, and at most the draw's award cap.",
 		Available:   "An estimate of what a country's next draw holds: its provider and extender pots plus ten slots at last epoch's slot amount.",
 		Eligibility: "Online, passing the operator's checks and in the country for at least half of the epoch, and active at its end.",
 	}
@@ -482,11 +488,17 @@ func (self *snCtfView) roleState(index int, country *snCtfCountry, role int) SnC
 	}
 	pot := last.pot(index, role)
 	awarded := last.awarded(country.Code, role)
-	fifth := new(uint256.Int).Div(&pot.Out, uint256.NewInt(snCtfRanks))
 	state := SnCtfRoleState{
-		Pot:         snCtfAmountOf(&pot.Out),
-		Awarded:     snCtfAmountOf(awarded),
-		WinEstimate: snCtfAmountPointer(snCtfSum(&last.SlotBase, fifth)),
+		Pot:     snCtfAmountOf(&pot.Out),
+		Awarded: snCtfAmountOf(awarded),
+	}
+	if !self.AwardCapUnknown {
+		// a winner takes a slot and a fifth of the pot, at most the cap
+		estimate := snCtfSum(&last.SlotBase, new(uint256.Int).Div(&pot.Out, uint256.NewInt(snCtfRanks)))
+		if !self.AwardCap.IsZero() && self.AwardCap.Lt(estimate) {
+			estimate.Set(&self.AwardCap)
+		}
+		state.WinEstimate = snCtfAmountPointer(estimate)
 	}
 	if last.Drawn {
 		slots := snCtfSlotsOf(pot.Winners, snCtfRanks)

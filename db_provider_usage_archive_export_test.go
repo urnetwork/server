@@ -270,8 +270,9 @@ func TestProviderUsageArchiveExportMatchesTheRows(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, reread.FileSha256, manifest.FileSha256)
 
-		// one byte changed, then the file cut short
-		copyPath := filepath.Join(dir, manifest.File)
+		// one byte of its part changed, then the part cut short
+		connect.AssertEqual(t, len(manifest.Parts), 1)
+		copyPath := filepath.Join(dir, manifest.Parts[0].File)
 		original, err := os.ReadFile(copyPath)
 		connect.AssertEqual(t, err, nil)
 		changed := slices.Clone(original)
@@ -627,10 +628,12 @@ func TestProviderUsageArchiveExportRegistersStoredCopies(t *testing.T) {
 		dir := t.TempDir()
 		clock := testExportClock()
 		files := []string{}
+		parts := []string{}
 		for i := range 3 {
 			testExportArchiveContract(t, ctx, week.Lower.Add(time.Duration(i+1)*time.Hour), &closeTime, testArchiveUsage(int64(i+1)))
 			manifest, _ := testExportWeek(t, ctx, leaf, dir, clock)
 			files = append(files, manifest.File)
+			parts = append(parts, manifest.Parts[len(manifest.Parts)-1].File)
 		}
 		register := func() ([]string, error) {
 			var written []string
@@ -644,7 +647,7 @@ func TestProviderUsageArchiveExportRegistersStoredCopies(t *testing.T) {
 			return testContractPartitionScalar[int64](t, ctx, `SELECT count(*) FROM st_provider_usage_archive_export`)
 		}
 		// the newest copy no longer verifies: the two before it are recorded
-		copyPath := filepath.Join(dir, files[2])
+		copyPath := filepath.Join(dir, parts[2])
 		data, err := os.ReadFile(copyPath)
 		connect.AssertEqual(t, err, nil)
 		data[len(data)/2] ^= 0x01

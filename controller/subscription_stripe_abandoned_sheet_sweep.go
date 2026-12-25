@@ -65,7 +65,6 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stripe/stripe-go/v85"
-	"github.com/stripe/stripe-go/v85/subscription"
 
 	"github.com/urnetwork/glog"
 
@@ -215,7 +214,6 @@ func SweepStripeAbandonedSheets(
 	if !stripeReconcileHasCredentials() {
 		return &SweepStripeAbandonedSheetsResult{Skip: "no Stripe credentials in this env"}, nil
 	}
-	stripe.Key = stripeApiToken()
 	return stripeSweepAbandonedSheets(clientSession, server.NowUtc(), stripeAbandonedSheetSettingsFunc())
 }
 
@@ -280,7 +278,6 @@ func stripePaymentSheetCompleted(sub *stripe.Subscription) bool {
 // One run of the sweep: every pending trialing sheet (found at any age, to
 // attach the completed ones), then the incomplete ones over a day old, each
 // found by Stripe's search; an abandoned one is read again and canceled.
-// stripe.Key must be set.
 func stripeSweepAbandonedSheets(
 	clientSession *session.ClientSession,
 	now time.Time,
@@ -350,6 +347,7 @@ func stripeSweepAbandonedSheets(
 		return true
 	}
 
+	stripeApi := stripeClient()
 	cutoff := now.Add(-stripeAbandonedPaymentSheetAge)
 	searches := []struct {
 		status stripe.SubscriptionStatus
@@ -380,7 +378,7 @@ func stripeSweepAbandonedSheets(
 				Limit:   stripe.Int64(stripeAbandonedSheetSearchPageSize),
 			},
 		}
-		iter := subscription.Search(params)
+		iter := stripeApi.Subscriptions.Search(params)
 		read := 0
 		for result.Stopped == "" {
 			// the next search page is a call to Stripe
@@ -426,7 +424,7 @@ func stripeSweepAbandonedSheets(
 			// subscription meanwhile goes the attach path instead
 			getParams := &stripe.SubscriptionParams{}
 			getParams.Context = ctx
-			sub, err := subscription.Get(found.ID, getParams)
+			sub, err := stripeApi.Subscriptions.Get(found.ID, getParams)
 			if err != nil {
 				glog.Warningf("[stripe]abandoned sheet sweep: could not read subscription %s: %s\n", found.ID, err)
 				if !failed() {
@@ -456,7 +454,7 @@ func stripeSweepAbandonedSheets(
 			}
 			cancelParams := &stripe.SubscriptionCancelParams{}
 			cancelParams.Context = ctx
-			if _, err := subscription.Cancel(sub.ID, cancelParams); err != nil {
+			if _, err := stripeApi.Subscriptions.Cancel(sub.ID, cancelParams); err != nil {
 				glog.Warningf("[stripe]abandoned sheet sweep: could not cancel subscription %s: %s\n", sub.ID, err)
 				if !failed() {
 					break

@@ -153,7 +153,7 @@ func TestGiftPurchasesCountCoinSuccess(t *testing.T) {
 
 // A Gamma purchase that records its intent counts as ok under the gamma rail.
 func TestGiftPurchasesCountGammaSuccess(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		giftPurchaseTestConfig(t)

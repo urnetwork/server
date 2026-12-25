@@ -463,6 +463,25 @@ func x402DecodePaymentV2(raw []byte) (*x402Payment, error) {
 	}, nil
 }
 
+// The amount a v1 EVM payment signed, in atomic units; false for any other
+// payment: a v2 one names the terms it accepted, and a Solana one holds its
+// amount in a transaction. It only picks the terms to check the payment
+// against, which the facilitator does.
+func x402SignedAmount(payment *x402Payment) (string, bool) {
+	if payment.v1 == nil {
+		return "", false
+	}
+	signed := struct {
+		Authorization struct {
+			Value string `json:"value"`
+		} `json:"authorization"`
+	}{}
+	if err := json.Unmarshal(payment.v1.Payload, &signed); err != nil || signed.Authorization.Value == "" {
+		return "", false
+	}
+	return signed.Authorization.Value, true
+}
+
 // x402JsonObject reports whether raw JSON is an object.
 func x402JsonObject(raw json.RawMessage) bool {
 	return bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{"))

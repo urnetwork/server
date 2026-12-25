@@ -45,9 +45,12 @@ func (self *testStrictSurface) carries(t testing.TB) bool {
 		conn.Close()
 	}
 	_, writeErr := self.conn.Write([]byte("x"))
-	packet := self.device.policeUniqueExitPacket("client_to_destination", 1)
+	packet, reason := self.device.policeUniqueExitPacket("client_to_destination", 1)
 	if (dialErr == nil) != (writeErr == nil) || (dialErr == nil) != packet {
 		t.Fatalf("the surface disagrees: dial %v, write %v, packet %v", dialErr, writeErr, packet)
+	}
+	if !packet && reason != wireGuardDropStrictGate {
+		t.Fatalf("a packet the gate stopped was dropped as %s", wireGuardDropReasonNames[reason])
 	}
 	if dialErr != nil && !errors.Is(dialErr, errUniqueExitGateClosed) {
 		t.Fatalf("dial refused with %v, want the gate's refusal", dialErr)

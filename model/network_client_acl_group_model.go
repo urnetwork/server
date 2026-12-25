@@ -253,6 +253,13 @@ func GetNetworkClientAclGroup(getAclGroup *GetNetworkClientAclGroupArgs, clientS
 // new group after the change commits, then retires the client's resident so
 // its next connection registers with the new group (a resident caches its peer
 // category for its life, and its poll closes it once its record is gone).
+//
+// A registration of the old group can still be on its way: the resident's
+// heartbeat polled its record before the retirement, or the connection's
+// announce read the old group before the commit. The move marks the old
+// group's registry as left by the client (networkPeerLeftAclGroupKey), so the
+// late registration adds nothing there and the client is not counted twice,
+// while the new group's registry takes it at once.
 func applyNetworkClientAclGroupChange(ctx context.Context, networkId server.Id, clientId server.Id, aclGroup string) {
 	// the valve count excludes isolated clients
 	networkPeersEnabledCache.Remove(networkId)
@@ -264,7 +271,7 @@ func applyNetworkClientAclGroupChange(ctx context.Context, networkId server.Id, 
 			// not reported as recently disconnected either
 			isolateNetworkPeer(ctx, networkId, clientId)
 		default:
-			RemoveNetworkIsolatedPeer(ctx, networkId, clientId)
+			returnNetworkPeerToDefault(ctx, networkId, clientId)
 		}
 
 		if resident := GetResidentForClient(ctx, clientId, 0); resident != nil {

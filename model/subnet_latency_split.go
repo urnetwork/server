@@ -389,6 +389,9 @@ type subnetLatencyBlockRow struct {
 	connectMillis *float64
 	// the newest measured throughput there, bytes per second; zero unknown
 	capacityBytesPerSecond float64
+	// the latency share the drain stored for the row, parts per billion; nil
+	// keeps 1/k (subnet_latency_split_ab.go)
+	storedSharePpb *int64
 }
 
 // The split's members of a subnet's rows, with the URL latencies and the

@@ -41,10 +41,11 @@ type SnSetWalletArgs struct {
 	ClientId *server.Id `json:"client_id,omitempty"`
 	// Signature is the coldkey's sr25519 signature (hex) over Message, and
 	// Message is the exact single-use challenge text issued by
-	// `POST /auth/wallet-challenge` for blockchain TAO (the ur.io wallet
-	// bridge signs it with purpose "connect"). Both are required unless the
-	// deployment keeps the CLI compatibility gate open (the selected st.yml
-	// wallet_allow_unsigned policy).
+	// `POST /auth/wallet-challenge` for blockchain TAO with purpose "connect"
+	// to the caller's network (the request carries the network's bearer). A
+	// sign-in challenge, or one issued to another network, is refused. Both
+	// are required unless the deployment keeps the CLI compatibility gate open
+	// (the selected st.yml wallet_allow_unsigned policy).
 	Signature string `json:"signature,omitempty"`
 	Message   string `json:"message,omitempty"`
 }
@@ -64,6 +65,10 @@ const (
 
 // the coded refusal's message, which clients that do not know the code show
 const snSetWalletSignatureMismatchMessage = "The signature does not match this coldkey address. Sign the challenge with this address."
+
+// the refusal of a challenge that was not issued to this network for a payout
+// wallet: a sign-in challenge, or another network's
+const snSetWalletChallengeNotIssuedMessage = "This wallet challenge was not issued to this account for a payout wallet. Update the app, then connect the wallet again."
 
 type SnSetWalletError struct {
 	// one of the `SnSetWalletErrorCode*` values. Added after `Message`; older
@@ -123,9 +128,11 @@ func SnSetWallet(
 	if SnWalletBanned(coldkeyPubkey) {
 		return fail("This wallet address cannot be used.")
 	}
-	// proof of key possession: the coldkey signs the single-use login
-	// challenge, so a pasted address alone can never redirect a payout and
-	// a captured signature cannot be replayed
+	// proof of key possession: the coldkey signs a single-use challenge issued
+	// to this network for a payout wallet, so a pasted address alone can never
+	// redirect a payout, and neither a captured signature nor a challenge
+	// signed for a sign-in or for another network can set this network's
+	// wallet
 	if strings.TrimSpace(setWallet.Signature) == "" || setWallet.Message == "" {
 		if !snUnsignedWalletSetAllowed() {
 			return fail("A coldkey signature over the wallet challenge is required.")
@@ -137,6 +144,8 @@ func SnSetWallet(
 			PublicKey:  coldkeySs58,
 			Message:    setWallet.Message,
 			Signature:  setWallet.Signature,
+			Purpose:    model.WalletAuthChallengePurposeSnWallet,
+			NetworkId:  &clientSession.ByJwt.NetworkId,
 		}, clientSession.Ctx)
 		if useErr != nil {
 			return nil, useErr
@@ -149,7 +158,12 @@ func SnSetWallet(
 				}}, nil
 			}
 			message := "Invalid wallet signature."
-			if use.Error != nil {
+			switch {
+			case use.NotIssuedForThisUse:
+				// an app from before payout wallet challenges asks for a
+				// sign-in challenge, which sets no payout wallet
+				message = snSetWalletChallengeNotIssuedMessage
+			case use.Error != nil:
 				message = use.Error.Message
 			}
 			return fail(message)

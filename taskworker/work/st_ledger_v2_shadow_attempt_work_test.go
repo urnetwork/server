@@ -285,3 +285,46 @@ func TestStLedgerV2UsageSyncRaisesAQueuedShadowRowsBound(t *testing.T) {
 		}
 	})
 }
+
+// A scheduled shadow close whose task the drain cancels mid run (2026-12-17:
+// a roll canceled epoch 10's B-72h run 90 s in) returns the controller's
+// canceled outcome, which asks for a retry. The step is neither a timeout nor
+// concluded: its Post schedules the next attempt RetryDelay later, with the
+// shadow close's bound, so a live process runs it again within seconds.
+func TestStLedgerV2UsageStepRunsACanceledShadowCloseAgain(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(tb testing.TB) {
+		ctx := tb.Context()
+		cfg := ledgerV2WorkConfig()
+		controller.SetStConfig(cfg)
+		controller.SetStClient(&ledgerV2WorkV1Chain{})
+		defer func() {
+			controller.SetStConfig(nil)
+			controller.SetStClient(nil)
+		}()
+		settings := DefaultStLedgerV2UsageStepSettings()
+		// the draining process's task session
+		draining := session.NewLocalClientSession(ctx, "", nil)
+		defer draining.Cancel()
+		canceledByTheDrain := func(ctx context.Context, step *controller.StLedgerV2UsageStep) (*controller.StPublishOutcome, error) {
+			draining.Cancel()
+			<-ctx.Done()
+			return &controller.StPublishOutcome{Status: model.StPublishStatusSkipped, Retry: true, Reason: "the run's task was canceled before it concluded"}, nil
+		}
+		args := &StLedgerV2UsageStepArgs{DeploymentKey: string(cfg.DeploymentKey()), Kind: controller.StLedgerV2UsageStepShadowCloseB72h, Epoch: 10, Attempt: 5}
+		result, err := runStLedgerV2UsageStep(args, draining, settings, canceledByTheDrain)
+		if err != nil || !result.Retry || result.TimedOut {
+			tb.Fatalf("the canceled run: %+v, %v", result, err)
+		}
+		// the framework runs the Post detached from the canceled session
+		finisher := session.NewLocalClientSession(ctx, "", nil)
+		defer finisher.Cancel()
+		stUsageStepFinish(tb, ctx, finisher, args, result, settings)
+		rows := stUsageStepPendingRows(tb, ctx)
+		if len(rows) != 1 || rows[0].args.Kind != controller.StLedgerV2UsageStepShadowCloseB72h || rows[0].args.Attempt != 6 || rows[0].args.Timeouts != 0 ||
+			rows[0].maxTime != int(settings.ShadowCloseMaxTime/time.Second) || settings.RetryDelay+time.Minute < time.Until(rows[0].runAt) {
+			tb.Fatalf("the next attempt %+v", rows)
+		}
+	})
+}

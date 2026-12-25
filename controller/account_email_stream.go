@@ -40,7 +40,8 @@ const (
 	accountEmailClassSecurity accountEmailClass = "security"
 	// receipts and notices about the network's own purchases and plans
 	accountEmailClassBilling accountEmailClass = "billing"
-	// one-off notices about the account (the welcome, a confirmation)
+	// one-off notices about the account (the welcome, a confirmation, the
+	// hosted proxy port 25 warning)
 	accountEmailClassNotice accountEmailClass = "notice"
 	// the recurring earnings notice: subscribed, so unsubscribable
 	accountEmailClassEarnings accountEmailClass = "earnings"
@@ -128,6 +129,7 @@ func init() {
 		(&EmbedRequestTemplate{}).Name(),
 		(&ProviderUpgradeNoticeTemplate{}).Name(),
 		(&AbuseActionNoticeTemplate{}).Name(),
+		(&HostedProxySmtpWarningTemplate{}).Name(),
 	)
 	registerAccountEmailStreams(accountEmailClassEarnings, EmailUnsubscribeStreamEpochEarnings,
 		(&EpochEarningsTemplate{}).Name(),

@@ -1698,12 +1698,16 @@ func TestStLedgerV2UsageSync(t *testing.T) {
 		stExtenderShadowConcluded.Clear()
 		tb.Cleanup(stExtenderShadowConcluded.Clear)
 		key := cfg.DeploymentKey()
-		previousCfg := stConfigInstance
+		previousCfg, previousClient := stConfigInstance, stClientInstance
 		SetStConfig(cfg)
 		chain := newFakeLedgerV2Chain(&[]string{})
 		SetStLedgerV2Client(chain)
+		// the chain client too: the default one is built once per process, and is
+		// none for good when an earlier test asked for it without a config
+		SetStClient(newStubStClient(&StEpochState{}))
 		stLedgerV2Alerted.Clear()
 		tb.Cleanup(func() {
+			SetStClient(previousClient)
 			stConfigInstance = previousCfg
 			SetStLedgerV2Client(nil)
 			stLedgerV2Pools.Clear()

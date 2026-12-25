@@ -134,8 +134,8 @@ const cryptoBitcoinRpcNotFound = -5
 // nothing on average, and a payer who waits for a fall before sending gains an
 // option worth about 0.4% of the price, under the 0.5% buffer every quote
 // carries; the $100 invoice cap bounds even a 10% crash at $10 an invoice.
-// The buffer and the 99.5% underpaid tolerance (judged in BTC, so the grace
-// does not move it) stay as they are.
+// The shortfall a payment is allowed (crypto_pay_shortfall.go) is judged in BTC,
+// so the grace does not move it.
 const cryptoBitcoinConfirmationGrace = 3 * time.Hour
 
 type bitcoinWallet struct {

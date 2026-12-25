@@ -458,15 +458,68 @@ func providerTunnelMultiClientSettingsForConfig(cfg Config) *connect.MultiClient
 	settings.FixedDestinationRetryMin = 0
 	cfg.CapabilityObservation.paceRedial(settings)
 	// A probe's derived client runs on a platform host, so connect's rule for
-	// hosted clients applies even though the window's Network provide mode
-	// would force direct mode on: no direct connection, whose setup shows the
+	// hosted clients applies: no direct connection, whose setup shows the
 	// provider the host's addresses and lets it tell a probe from a user. A
 	// direct stream also outlives the measurement. When the window closes, the
 	// provider re-offers it to the derived client being revoked, and retries
 	// that offer against an inactive destination until its ack timeout.
 	allowDirect := false
 	settings.OverrideAllowDirect = &allowDirect
+	// the probe's own packets keep the verdicts they had under the Network
+	// relationship (providerTunnelRelationship)
+	settings.SecurityPolicyGenerator = newProviderTunnelSecurityPolicy
 	return settings
+}
+
+// The tunnel's relationship to the provider it probes: a public exit of
+// another network, as it is to the user windows a probe stands for (sdk
+// device_local.go), never a same-network peer.
+//
+// The tunnel used to declare the Network relationship, copied from the
+// proxy's socks construction. connect reads that as the app's explicit choice
+// of a trusted same-network peer (NetworkPeerDestination), so every send of
+// the window client was a network-peer send, whose sequence requests its next
+// contract the moment it takes one (successorContractEagerForKey). A probe
+// never fills its opening 1 MiB contract (on Main on 12-16 the largest carried
+// 74 KB), so every probe opened a second contract of 32.75 MiB and closed it
+// unused: half of the prober's origin contracts, about 5.6M a day. Under the
+// Public relationship the successor is requested once the contract is
+// projected to run out (ContractPrefetchLeadTime), as for every user window.
+//
+// The contracts never depended on it: the platform signs each one for the
+// provider's own provide mode, and a probe and its provider are in different
+// networks.
+const providerTunnelRelationship = protocol.ProvideMode_Public
+
+// The security policy of the tunnel's multi-client: connect's default policy,
+// with the probe's own packets inspected under the Network relationship.
+//
+// connect inspects a send under the relationship of the multi-client
+// (egressRelationship), and under the Network relationship it allows every
+// packet without the public rules. A probe measures the provider's egress and
+// the provider applies its own public rules, so the probe's packets keep
+// exactly that verdict now that the tunnel's relationship is Public
+// (providerTunnelRelationship): what reaches the provider, and so every
+// measurement, is unchanged. Returns are inspected as before, under the
+// provide mode of the contract they arrive on.
+//
+// connect drives a policy of another package through the public
+// SecurityPolicy methods alone. Safe for concurrent use as the default policy
+// is.
+type providerTunnelSecurityPolicy struct {
+	connect.SecurityPolicy
+}
+
+func newProviderTunnelSecurityPolicy(ctx context.Context, stats *connect.SecurityPolicyStatsCollector) connect.SecurityPolicy {
+	return &providerTunnelSecurityPolicy{
+		SecurityPolicy: connect.DefaultSecurityPolicyWithStats(ctx, stats),
+	}
+}
+
+// Inspects a probe packet as the Network relationship always did, whatever
+// relationship connect passes.
+func (self *providerTunnelSecurityPolicy) InspectEgress(_ protocol.ProvideMode, ipPath *connect.IpPath, payload []byte) (connect.SecurityPolicyResult, error) {
+	return self.SecurityPolicy.InspectEgress(protocol.ProvideMode_Network, ipPath, payload)
 }
 
 // newProviderTunnelClientSettings builds the settings of each client the
@@ -775,7 +828,7 @@ func Open(ctx context.Context, cfg Config, providerClientId connect.Id) (*Tunnel
 		dataCtx,
 		&providerRegistrationGenerator{ApiMultiClientGenerator: generator, registration: registration, setup: setup},
 		providerReturnReceiver(tun.Write, returns, dnsWire),
-		protocol.ProvideMode_Network,
+		providerTunnelRelationship,
 		multiClientSettings,
 	)
 	unwatchAdded := watchProviderAdded(multiClient.Monitor(), providerAdded)

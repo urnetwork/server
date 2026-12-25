@@ -119,6 +119,35 @@ func AddPaymentGoodwillInTx(
 	return nil
 }
 
+// movePaymentGoodwillsInTx lets the markers that still hold at now follow a purchase
+// that moves to toNetworkId, whose window there names toTransactionId ("" for Google
+// Play, whose markers name the purchase and its order). The operator gave the days to
+// the person, for this plan, so they go where the plan goes: each marker is written
+// again for toNetworkId, and lifted on the network it was written for, whose window
+// can then end. A window is never kept on both.
+func movePaymentGoodwillsInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	goodwills []*PaymentGoodwill,
+	toNetworkId server.Id,
+	toTransactionId string,
+	now time.Time,
+) {
+	runId := server.NewId()
+	for _, goodwill := range goodwills {
+		if !now.Before(goodwill.Until) {
+			continue
+		}
+		moved := *goodwill
+		moved.NetworkId = toNetworkId
+		moved.TransactionId = toTransactionId
+		server.Raise(AddPaymentGoodwillInTx(tx, ctx, runId, &moved))
+		lifted := *goodwill
+		lifted.Until = now
+		server.Raise(AddPaymentGoodwillInTx(tx, ctx, runId, &lifted))
+	}
+}
+
 // The latest goodwill marker of each (network, transaction) among
 // transactionIds in store: on networkId's renewals, or on any network's when
 // networkId is nil. For Google Play the transaction ids are order ids, and each

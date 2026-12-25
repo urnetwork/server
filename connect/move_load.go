@@ -5,9 +5,11 @@
 // (model/connect_move_load.go) every MoveLoadPublishInterval, from the moment
 // it starts until it stops, in every mover mode: the table feeds the load
 // gauges before anything moves. A record holds the process's resident,
-// provider resident and transport counts, whether it drains, the cores it used
-// and the host's CPU busy fraction over the publisher's last interval, and the
-// host's core count. Host CPU comes from /proc/stat, which is host-wide inside
+// provider resident and transport counts, whether it drains, the cores it used,
+// the host's CPU busy fraction and the mean wait of its Postgres pool acquires
+// over the publisher's last interval, and the host's core count. Draining
+// processes read the others' pool waits to pause their migrations
+// (drainFleetPoolAcquireWait). Host CPU comes from /proc/stat, which is host-wide inside
 // the container; cores from runtime.NumCPU(). A process whose publisher stops
 // removes its record, and a record its process never removed goes stale and is
 // ignored, then deleted by the movers.
@@ -300,6 +302,9 @@ type MoveLoadPublisher struct {
 	source   MoveLoadSource
 	sampler  moveCpuSampler
 	store    moveLoadStore
+	// the process's pool, read once a publish: its own reading, apart from the
+	// mover's, so each reads the mean over its own interval
+	dbWait MoveDbWait
 }
 
 // Starts publishing the process's record until ctx ends or Close, then
@@ -339,6 +344,7 @@ func newMoveLoadPublisherWithStore(
 		source:   source,
 		sampler:  sampler,
 		store:    store,
+		dbWait:   newMoveDbPoolWait(),
 	}
 }
 
@@ -390,6 +396,7 @@ func (self *MoveLoadPublisher) publish() error {
 		HostCpuBusy:       sample.hostCpuBusy,
 		HostCores:         sample.hostCores,
 		Draining:          counts.Draining,
+		PoolAcquireWait:   self.dbWait.PoolAcquireWait(),
 	})
 	if err != nil {
 		moveLoadPublishesCounter.WithLabelValues(moveLoadPublishFailed).Inc()

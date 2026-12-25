@@ -19,7 +19,7 @@ import (
 type idleForwardFixture struct {
 	forward                       *ResidentForward
 	destination                   *Resident
-	send                          chan []byte
+	send                          *messageQueue
 	remove                        func()
 	runDone, idleDone, socketDone <-chan struct{}
 	dials                         *atomic.Int64
@@ -98,7 +98,8 @@ func (f *idleForwardFixture) deliver(t *testing.T, marker string) {
 	}
 	f.forward.send.sendForTest(message)
 	select {
-	case got := <-f.send:
+	case got := <-f.send.head():
+		f.send.received()
 		if !bytes.Equal(got, body) {
 			t.Error("framed payload changed")
 		}
@@ -217,7 +218,8 @@ func TestResidentForwardIdleQueuedTrafficCrossesOldDeadline(t *testing.T) {
 		}
 		for i, body := range bodies {
 			select {
-			case got := <-f.send:
+			case got := <-f.send.head():
+				f.send.received()
 				if !bytes.Equal(got, body) {
 					t.Errorf("queued packet %d lost FIFO or payload", i)
 				}

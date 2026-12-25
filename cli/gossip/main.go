@@ -45,9 +45,16 @@ Options:
 	if err != nil {
 		panic(err)
 	}
+	// 8 processors and GOGC 400 under a 4 GiB soft limit, unless the service's
+	// environment names its own (gossip/runtime_settings.go)
+	gossipserver.ApplyRuntimeSettings()
 	// the PgBouncer instances directly on the blocks the rollout lists, nginx's
 	// single port on the rest (server db_pgbouncer_path_rollout.go)
 	server.SetServicePgBouncerPath("gossip")
+	// one 256 MiB free-list allowance for the message pools, a ceiling the
+	// free lists grow to only as buffers come back to them, instead of the
+	// library's 2 MiB (server.ServiceMessagePoolByteCount)
+	server.ResizeServiceMessagePools(server.ServiceMessagePoolByteCount)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGQUIT, syscall.SIGTERM)
 	defer stop()
 	// the process's Env, operator's global one (QD-1027), set before anything

@@ -12,10 +12,13 @@ import (
 // it is defined for:
 //
 //   - scatter, the RMS residual d(p_s, p_t) − d̂_st over the terms the node is
-//     the source of;
+//     the source of, as the loss sees it (problem.lossResidual: by default
+//     only the distance by which the geometry breaks a ping's upper bound);
 //   - bias, the mean signed residual over the same terms: whether its round
 //     trips run systematically long (negative) or short against the geometry
-//     the rest of the graph agrees on;
+//     the rest of the graph agrees on -- with the default upper-bound loss,
+//     whether they run short, since a round trip that only overstates is no
+//     error;
 //   - coverage, the share of the peers it was expected to measure that it has
 //     terms with (D26): its distinct targets over Node.ExpectedPeers, capped
 //     at 1, since every pinger samples its peers by design and must never be
@@ -182,7 +185,7 @@ func (self *problem) score() *scoreSet {
 		var sumSquares float64
 		for k := start; k < end; k += 1 {
 			term := &self.terms[k]
-			residual := surfaceKm(self.positions[i], self.positions[term.target]) - self.impliedKm(term)
+			residual := self.lossResidual(surfaceKm(self.positions[i], self.positions[term.target]) - self.impliedKm(term))
 			sum += residual
 			sumSquares += residual * residual
 		}

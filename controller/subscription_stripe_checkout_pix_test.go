@@ -89,7 +89,6 @@ func newStripePixCheckoutTestApi(t testing.TB) *stripePixCheckoutTestApi {
 	testServer := httptest.NewServer(mux)
 
 	dataPackTestInstall(t, dataPackTestSkus()...)
-	cryptoTestHasAuthMethod(t, true)
 
 	previousToken := stripeApiToken
 	previousTokenFunc := stripeApiTokenFunc

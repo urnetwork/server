@@ -102,7 +102,7 @@ type GetClientKeyHistoryResult struct {
 // history and the observation routes count here.
 var clientKeyHistoryChildRefusalCounter = prometheus.NewCounter(prometheus.CounterOpts{
 	Name: "urnetwork_client_key_history_child_refusals_total",
-	Help: "Reads of a child client's key history (network_client.source_client_id) answered 404: GET /key/<client_id>/history, and POST /sn/client-key/observation(s) by any client other than the child itself",
+	Help: "Reads of a child client's key history (network_client.source_client_id) refused: answered 404 by GET /key/<client_id>/history and by POST /sn/client-key/observation(s) for any client other than the child itself, or, in a batch whose reader takes every member form, answered without the history",
 })
 
 func init() {
@@ -116,7 +116,9 @@ func init() {
 // observation routes, so a party that sees a window client id could look up
 // the user's account. A client may observe itself. Validators observe bound
 // providers, which are top-level clients, and their own client. A failed read
-// is unavailable, never served.
+// is unavailable, never served. A batch whose reader takes every member form is
+// not refused: the child alone gets a result without its history
+// (keylessChildClientKeyObservations).
 func refuseChildClientKeyObservations(ctx context.Context, callerClientId server.Id, clientIds []server.Id) error {
 	children, err := model.ChildNetworkClients(ctx, clientIds)
 	if err != nil {

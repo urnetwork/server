@@ -35,6 +35,9 @@ const (
 	// a change of where the network's payouts go, with who made it
 	// (security_payout_wallet_trail.go)
 	AuditEventTypePayoutWalletChanged AuditEventType = "payout_wallet_changed"
+	// a change of the network's other account settings, with who made it
+	// (account_change_trail.go)
+	AuditEventTypeAccountChanged AuditEventType = "account_changed"
 )
 
 // Removed series (2026-08, see STATS3.md): packets (all_packets_*), extenders

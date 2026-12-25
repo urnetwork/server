@@ -16,6 +16,10 @@ import (
 func TestComputeEpisodeOutcomesDecisionMetrics(t *testing.T) {
 	step := time.Date(2026, 12, 3, 16, 0, 0, 0, time.UTC)
 	d := func(days float64) time.Time { return step.Add(time.Duration(days * 24 * float64(time.Hour))) }
+	// a connection day as connect.day keeps it: the day's start
+	day := func(days int) time.Time {
+		return step.Truncate(24 * time.Hour).Add(time.Duration(days) * 24 * time.Hour)
+	}
 	matured := d(36)
 	for _, c := range []struct {
 		name        string
@@ -27,10 +31,11 @@ func TestComputeEpisodeOutcomesDecisionMetrics(t *testing.T) {
 		trialToPaid bool
 	}{
 		{name: "nothing", now: matured},
-		{name: "a connection exactly 14 days after", connect: []time.Time{d(14)}, now: matured, react14: true},
-		{name: "a connection just past 14 days", connect: []time.Time{d(14).Add(time.Second)}, now: matured},
-		{name: "a connection at the step itself", connect: []time.Time{step}, now: matured},
-		{name: "a day-3 connection before 14 days closed", connect: []time.Time{d(3)}, now: d(14).Add(-time.Second)},
+		{name: "a connection on the day 14 days after", connect: []time.Time{day(14)}, now: matured, react14: true},
+		{name: "a connection on day 15", connect: []time.Time{day(15)}, now: matured},
+		{name: "a connection the day before the step", connect: []time.Time{day(-1)}, now: matured},
+		{name: "a connection on the step's day", connect: []time.Time{day(0)}, now: matured, react14: true},
+		{name: "a day-3 connection before 14 days closed", connect: []time.Time{day(3)}, now: d(14).Add(-time.Second)},
 		{name: "a paid period exactly 35 days after", paidPeriods: []time.Time{d(35)}, now: matured, trialToPaid: true},
 		{name: "a paid period just past 35 days", paidPeriods: []time.Time{d(35).Add(time.Second)}, now: matured},
 		{name: "a paid period at the step itself", paidPeriods: []time.Time{step}, now: matured},

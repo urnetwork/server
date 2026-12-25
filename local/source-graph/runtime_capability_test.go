@@ -15,7 +15,7 @@ import (
 // A compiling old SN pin can still refuse the current runtime. Run the locked
 // dependency's actual capability tests and require their execution explicitly.
 func TestReleaseSourceGraphAdmitsReviewedRuntime486(t *testing.T) {
-	requireReviewedCheckout(t, "sn", "urfoundation/sn")
+	requireReviewedCheckout(t, "sn", "urfoundation/sn", "./crv4")
 	command := exec.CommandContext(t.Context(), "go", "test", "-mod=readonly", "-p", "2", "-json", "./crv4", "-run", "^TestRuntime(481|482|483|484|486)", "-count=1", "-timeout=10m")
 	command.Dir = filepath.Join(serverDirectory(t), "..", "sn")
 	command.Env = append(os.Environ(), "GOWORK=off", "GOTOOLCHAIN=local", "GOENV=off", "CGO_ENABLED=0", "GOFLAGS=-mod=readonly", "GOPROXY=off", "GOSUMDB=off")

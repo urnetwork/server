@@ -56,6 +56,9 @@ func TestRedisAdmissionBatchCustodySnapshotFollowsRequestFence(t *testing.T) {
 		result, stop := startRedisBatchAdmission(reserved, f)
 		defer stop()
 		requireContractLifecycleBlockedBy(t, ctx, held, heldPid)
+		// The publisher notes itself under the fence before it writes. This
+		// request waits for that fence, so it reads the note after the wait.
+		owner.notePublication()
 		server.RaisePgResult(held.Exec(ctx, `INSERT INTO transfer_escrow(contract_id,balance_id,balance_byte_count,redis_reserved) VALUES($1,$2,23,true)`, owner.contractId, f.balanceId))
 		server.RaisePgResult(held.Exec(ctx, `INSERT INTO transfer_contract(contract_id,source_network_id,source_id,destination_network_id,destination_id,payer_network_id,transfer_byte_count,expiration_time) VALUES($1,$2,$3,$4,$5,$2,23,$6)`, owner.contractId, f.sourceNetworkId, f.sourceId, f.destinationNetworkId, f.destinationId, server.NowUtc().Add(time.Hour)))
 		server.Raise(finish(true))

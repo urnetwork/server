@@ -55,7 +55,8 @@ func maxNetworkCreateAttemptsError(retryAfterSeconds int) error {
 //
 // An email or phone sign-up with a password spends the same budgets
 // (CheckPasswordNetworkCreateRateLimit), and so does a wallet sign-up
-// (CheckWalletNetworkCreateRateLimit).
+// (CheckWalletNetworkCreateRateLimit). A known extender's address has higher
+// ones (network_create_extender_limit.go).
 func CheckNetworkCreateRateLimit(
 	ctx context.Context,
 	session *session.ClientSession,
@@ -157,14 +158,19 @@ func checkNetworkCreateRateLimit(
 		noteAdmission(seedphraseSignupUnscoped, family)
 		return nil
 	}
+	addressLimit := NetworkCreateDailyLimit
+	extenderOwnerNetworkId, extender := sourceSettings.extenderOwner(rateLimitClient)
+	if extender {
+		addressLimit = sourceSettings.ExtenderAddressLimit
+	}
 	result := server.CheckNetworkCreateIpRateLimit(
 		ctx,
 		rateLimitClient,
-		NetworkCreateDailyLimit,
+		addressLimit,
 		NetworkCreateDailyWindow,
 	)
 
-	if result.Count >= NetworkCreateDailyLimit {
+	if result.Count >= addressLimit {
 		// clamp: a clock skew or a just-expired row must never produce a
 		// nonsensical hint, and the wait can never exceed the window itself
 		if result.RetryAfterSeconds < 1 {
@@ -174,6 +180,9 @@ func checkNetworkCreateRateLimit(
 			result.RetryAfterSeconds = maxSeconds
 		}
 		noteAdmission(seedphraseSignupLimitedAddress, family)
+		if extender {
+			noteExtenderSignup(extenderSignupRefusedAddress)
+		}
 		return maxNetworkCreateAttemptsError(result.RetryAfterSeconds)
 	}
 
@@ -184,7 +193,23 @@ func checkNetworkCreateRateLimit(
 		return nil
 	}
 
-	decision, err := checkNetworkCreateSourceLimit(ctx, addr, now, sourceSettings)
+	var decision networkCreateSourceDecision
+	extenderResult := ""
+	if extender {
+		decision, extenderResult, err = checkNetworkCreateExtenderLimit(
+			ctx,
+			addr,
+			extenderOwnerNetworkId,
+			NetworkCreateDailyLimit <= result.Count,
+			now,
+			sourceSettings,
+		)
+		if extenderResult == "" && result.Count+1 == addressLimit {
+			noteExtenderSignupLimitReached(extenderSignupLimitAddress, extenderOwnerNetworkId, addressLimit)
+		}
+	} else {
+		decision, err = checkNetworkCreateSourceLimit(ctx, addr, now, sourceSettings)
+	}
 	if err != nil {
 		glog.Warningf("[signup]%s source network budget not counted; the sign-up goes ahead: %s\n", signupKind, err)
 		observeSource(seedphraseSignupScopeAddress, family, int64(result.Count)+1)
@@ -200,6 +225,14 @@ func checkNetworkCreateRateLimit(
 		}, func(err error) {
 			glog.Warningf("[signup]a %s sign-up refused by its source network stays counted in its address budget: %s\n", signupKind, err)
 		})
+		if extender {
+			noteExtenderSignup(extenderResult)
+		}
+		if extenderResult == extenderSignupRefusedOwner {
+			// the address is at the ordinary address budget
+			noteAdmission(seedphraseSignupLimitedAddress, family)
+			return maxNetworkCreateAttemptsError(decision.retryAfterSeconds)
+		}
 		if decision.limited == networkCreateSourceBudgetShort {
 			noteAdmission(seedphraseSignupLimitedNetworkShort, family)
 		} else {

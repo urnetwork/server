@@ -4,7 +4,7 @@ package controller
 // database, over the recorded mainnet blocks of crypto_pay_bitcoin_test.go's
 // fake node: every scan builds its reader afresh, as each scan on any
 // taskworker does, and starts from the chain the last complete scan kept with
-// the cursor. Needs the test database (server.DefaultTestEnv) and pro.yml.
+// the cursor. Needs the test database (server.DefaultTestEnv).
 
 import (
 	"context"
@@ -78,7 +78,7 @@ func cryptoDbBitcoinStatus(t testing.TB, ctx context.Context, intentId server.Id
 // depth (2), final at 6. Each scan reads only the blocks after the chain the
 // last one kept with the cursor; a scan with no new block makes one call.
 func TestCryptoBitcoinScannerCreditsAtDepth(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		node := newCryptoTestBitcoinNode(t, 975400)
@@ -161,7 +161,7 @@ func TestCryptoBitcoinScannerCreditsAtDepth(t *testing.T) {
 // deep enough. The P2SH invoice address is the kind Coinbase issued for BTC
 // on 2026-11-11.
 func TestCryptoBitcoinReorgKeepsCreditsAndJudgesTheRestAgain(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
@@ -258,7 +258,7 @@ func TestCryptoBitcoinReorgKeepsCreditsAndJudgesTheRestAgain(t *testing.T) {
 // since a payment sent within its quote may be unmined; past the grace it
 // reads expired and is re-quoted, for the same address.
 func TestCryptoBitcoinScannerCreditsAPaymentMinedInTheGrace(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -379,7 +379,7 @@ func TestCryptoBitcoinScannerCreditsAPaymentMinedInTheGrace(t *testing.T) {
 // play as of the block (open, or closed within watch_after), so a payment to
 // an invoice closed longer ago was never recorded.
 func TestCryptoBitcoinInvoiceAddressesAreEveryIssuedAddress(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoDbBitcoinScanner(t, newCryptoTestBitcoinNode(t, 975402))

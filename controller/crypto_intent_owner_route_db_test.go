@@ -12,7 +12,7 @@ package controller_test
 // network's credential, which may serve many people (an Embed network's app
 // users): it now comes without its refund code, which only the creator's
 // token reads. Served through the api's real route table (api.Routes()), as
-// a client calls it. Needs the test database and pro.yml.
+// a client calls it. Needs the test database.
 
 import (
 	"bytes"
@@ -67,7 +67,7 @@ func cryptoOwnerTestPostAs(ctx context.Context, f *moneyRouteFixture, remoteAddr
 }
 
 func TestDataCryptoIntentForANamedNetworkIsNeverAnotherCallersInvoice(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -132,7 +132,7 @@ func TestDataCryptoIntentForANamedNetworkIsNeverAnotherCallersInvoice(t *testing
 }
 
 func TestCryptoIntentHandedOutAgainNeverCarriesItsRefundCode(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {

@@ -49,11 +49,10 @@ func TestRecordConnectDayConcurrentClientsPersistOnce(t *testing.T) {
 		for _, clientId := range clientIds {
 			writers = append(writers, func(writeCtx context.Context) {
 				recordConnectDayWrite(connectDayWriteJob{
-					ctx:         writeCtx,
-					networkId:   networkId,
-					clientId:    clientId,
-					connectTime: connectAt,
-					day:         day,
+					ctx:       writeCtx,
+					networkId: networkId,
+					clientId:  clientId,
+					day:       day,
 				})
 			})
 		}
@@ -136,7 +135,7 @@ func TestUnlockedConnectDayInsertsStoreDuplicate(t *testing.T) {
 		for _, clientId := range clientIds {
 			writers = append(writers, func(writeCtx context.Context) {
 				server.Tx(writeCtx, func(tx server.PgTx) {
-					insertConnectDayInTx(tx, writeCtx, clientId, networkId, connectAt, day)
+					insertConnectDayInTx(tx, writeCtx, clientId, networkId, day)
 				}, server.TxReadCommitted)
 			})
 		}

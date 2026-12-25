@@ -35,6 +35,19 @@ END
 \$\$;
 SQL
 
+# TestNetEscrowRevisionTriggerUsesContractKeyAfterUpgrade reads the plans of a
+# trigger's statements with auto_explain, which only a superuser may LOAD and
+# set. The role's sessions preload it, and the role may set the parameters the
+# test sets. Its default (log_min_duration -1) explains nothing.
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres <<SQL
+ALTER ROLE "${APP_DB_USER}" SET session_preload_libraries = 'auto_explain';
+GRANT SET ON PARAMETER
+  auto_explain.log_min_duration, auto_explain.log_nested_statements,
+  auto_explain.log_analyze, auto_explain.log_buffers, auto_explain.log_timing,
+  auto_explain.log_format, auto_explain.log_level
+  TO "${APP_DB_USER}";
+SQL
+
 # Create the base application database if it doesn't already exist.
 # template0 + explicit UTF8/en_US.UTF-8 mirrors how the test harness creates its
 # per-test databases (en_US.UTF-8 is present in the debian postgres image).

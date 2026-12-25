@@ -254,7 +254,7 @@ func (self *migrationPingDatabaseSource) PostgreSQL(ctx context.Context, query s
 				queryErr = err
 				return
 			}
-			rows, queryErr = migrationCensusFixtureInTx(ctx, tx, query, observation, func() error { return tx.Commit(ctx) })
+			rows, queryErr = migrationCensusFixtureInTx(ctx, tx, query, observation, nil, func() error { return tx.Commit(ctx) })
 			return
 		}
 		result, err := conn.Query(ctx, query, pgx.QueryExecModeSimpleProtocol)

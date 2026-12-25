@@ -6,7 +6,7 @@ package controller
 // while the first copy still runs, without an idempotency key, or two copies
 // sent together) recorded two intents, and the biller charged both to the
 // deposit. The open purchase now holds its purchase's reuse slot
-// (purchase_reuse_schema.go). Needs the test database and pro.yml.
+// (purchase_reuse_schema.go). Needs the test database.
 
 import (
 	"testing"
@@ -54,7 +54,7 @@ func gammaReuseTestChargedOnce(t testing.TB, f *gammaDbFixture, clientSession *s
 // The second copy finds the first's intent when it looks again in its
 // recording transaction, and hands it out, and the deposit pays once.
 func TestGammaPurchaseCopiesThatLookedTogetherRecordOneIntent(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {

@@ -1,8 +1,10 @@
-// Effective competition delivery must not be shadowed by earlier manual routes; failures preserve all operator-owned state rather than reordering it.
+// ValidateCompetitionAlertRouting stays only for the competition developer's
+// launch preflight (connect/sim-latency/launch_tools.go). The competition ended
+// on 2026-12-21 and reconciliation no longer writes its route, so that
+// preflight now fails closed; these tests keep the validator itself honest.
 package grafana
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 )
@@ -27,52 +29,6 @@ func TestCompetitionRoutingRejectsShadowingManualBeforeCanonical(t *testing.T) {
 	manual["group_wait"] = "5s"
 	if err := competitionRoutingProof(t, manual); err == nil {
 		t.Fatal("earlier consuming email route qualified unreachable canonical main routing")
-	}
-}
-
-// Validation precedes every policy and contact write, including the normal native webhook upsert path.
-func TestCompetitionReconcileRefusesShadowingBeforeAnyMutation(t *testing.T) {
-	for _, withWebhook := range []bool{false, true} {
-		contacts := existingCompetitionReceiverContacts()
-		settings := AlertRoutingSettings{}
-		if withWebhook {
-			withoutMain := []grafanaContactPoint{}
-			for _, contact := range contacts {
-				if contact.Uid != DefaultAlertContactUid {
-					withoutMain = append(withoutMain, contact)
-				}
-			}
-			contacts = withoutMain
-			settings.SlackWebhookUrl = syntheticSlackWebhookUrl
-		}
-		manual := competitionCanonicalRoute(CompetitionAlertContactName)
-		manual["group_by"] = []any{"synthetic-team"}
-		policy := map[string]any{"receiver": "empty", "routes": []any{manual, competitionCanonicalRoute(CompetitionAlertContactName)}}
-		beforeContacts, err := json.Marshal(contacts)
-		if err != nil {
-			t.Fatal(err)
-		}
-		beforePolicy, err := json.Marshal(policy)
-		if err != nil {
-			t.Fatal(err)
-		}
-		fake, server := newFakeAlertingGrafana(t, contacts, policy)
-		_, err = ReconcileAlertRouting(context.Background(), server.URL, "admin", "secret", settings)
-		if err == nil {
-			t.Errorf("webhook=%v: shadowed policy reported success", withWebhook)
-		}
-		storedContacts, storedPolicy, _ := fake.snapshot()
-		afterContacts, marshalErr := json.Marshal(storedContacts)
-		if marshalErr != nil {
-			t.Fatal(marshalErr)
-		}
-		afterPolicy, marshalErr := json.Marshal(storedPolicy)
-		if marshalErr != nil {
-			t.Fatal(marshalErr)
-		}
-		if len(fake.recordedWrites()) != 0 || string(beforeContacts) != string(afterContacts) || string(beforePolicy) != string(afterPolicy) {
-			t.Errorf("webhook=%v: refused routing changed operator state", withWebhook)
-		}
 	}
 }
 

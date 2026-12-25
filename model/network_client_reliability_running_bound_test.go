@@ -284,7 +284,7 @@ func TestReliabilityRunningScoreTransactionLeavesOptionalReanchor(t *testing.T) 
 					degraded_classification_write_token = gen_random_uuid(),
 					observation_write_token = gen_random_uuid()
 				`,
-				ReliabilityRunningRecomputeBlocks,
+				networkReliabilityRunningLookback().reanchorBlockCount,
 			))
 		})
 		before := map[int]reliabilityRunningWindow{}

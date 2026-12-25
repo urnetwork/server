@@ -23,6 +23,7 @@ type testingUrlCompletedPlanNode struct {
 	RowsRechecked float64                       `json:"Rows Removed by Index Recheck"`
 	SharedHits    float64                       `json:"Shared Hit Blocks"`
 	SharedReads   float64                       `json:"Shared Read Blocks"`
+	HeapFetches   float64                       `json:"Heap Fetches"`
 	Plans         []testingUrlCompletedPlanNode `json:"Plans"`
 }
 
@@ -220,6 +221,7 @@ func TestUrlCompletedPriority100kBoundedPromotionAndClaimPlans(t *testing.T) {
 			// Distinguish live routing cost from dead-tuple cleanup after this
 			// fixture's whole-table rewrites; production must monitor both.
 			server.Db(ctx, func(conn server.PgConn) {
+				testingWaitToVacuum(t, ctx)
 				server.RaisePgResult(conn.Exec(ctx, `VACUUM (ANALYZE) provider_egress_probe_cycle`))
 				server.RaisePgResult(conn.Exec(ctx, `ANALYZE provider_url_probe_run`))
 			})

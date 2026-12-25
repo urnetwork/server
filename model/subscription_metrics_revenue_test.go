@@ -136,7 +136,7 @@ func TestSubscriptionMetricsRevenueQueriesKeepContracts(t *testing.T) {
 		// payment times
 		"COALESCE(sw.invoice_process_time, sw.start_time)",
 		"COALESCE(credit.previous_expiry_time, credit.start_time)",
-		"COALESCE(sw.intent_credited_at, sw.start_time)",
+		"COALESCE(sw.intent_credited_at, " + renewalCreditTimeSql("sw") + ")",
 	} {
 		if !strings.Contains(rows, required) {
 			t.Errorf("revenue rows are missing %q", required)

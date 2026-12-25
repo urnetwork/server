@@ -27,10 +27,22 @@ func patchRetryCredentialScopeForTest() (credentialScope, time.Time) {
 		RoundId: server.NewId(), JobId: server.NewId(), ExpiresAt: time.Date(9999, time.January, 1, 0, 0, 0, 0, time.UTC)}, now
 }
 
+// A private output directory, mode 0700 under any umask. TempDir's leaf is made
+// with 0777 less the umask, so under 0002 it is group-writable and the issuer
+// refuses it before the check a test means to reach.
+func patchRetryCredentialDirectoryForTest(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
 // Real issuer bytes, registration parsing and real controller authentication
 // compose without touching a vault, API process, database or hidden evidence.
 func TestPatchRetryCredentialIssuerProducesExactPrivateLocalAuthentication(t *testing.T) {
-	root := t.TempDir()
+	root := patchRetryCredentialDirectoryForTest(t)
 	directory, err := os.Open(root)
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +101,7 @@ func TestPatchRetryCredentialIssuerProducesExactPrivateLocalAuthentication(t *te
 // Partial scope and elapsed expiry fail before entropy or output creation.
 // Other roles cannot advertise these job claims as an unenforced restriction.
 func TestPatchRetryCredentialIssuerRejectsScopeBeforeEntropyOrFiles(t *testing.T) {
-	root := t.TempDir()
+	root := patchRetryCredentialDirectoryForTest(t)
 	directory, err := os.Open(root)
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +138,7 @@ func TestPatchRetryCredentialIssuerRejectsScopeBeforeEntropyOrFiles(t *testing.T
 // A short entropy source fails before either leaf is opened. Recovery never
 // treats a partially generated secret or registration as an issued capability.
 func TestPatchRetryCredentialIssuerEntropyFailureCreatesNoOutputs(t *testing.T) {
-	root := t.TempDir()
+	root := patchRetryCredentialDirectoryForTest(t)
 	directory, err := os.Open(root)
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +160,7 @@ func TestPatchRetryCredentialIssuerEntropyFailureCreatesNoOutputs(t *testing.T) 
 func TestPatchRetryCredentialIssuerRejectsOverwriteAliasesAndUnprotectedOwnership(t *testing.T) {
 	scope, now := patchRetryCredentialScopeForTest()
 	for _, existing := range []string{"registration", "token", "symlink", "hardlink"} {
-		root := t.TempDir()
+		root := patchRetryCredentialDirectoryForTest(t)
 		marker := []byte("synthetic-existing-private-file")
 		if err := os.WriteFile(filepath.Join(root, "original"), marker, 0o600); err != nil {
 			t.Fatal(err)
@@ -191,7 +203,7 @@ func TestPatchRetryCredentialIssuerRejectsOverwriteAliasesAndUnprotectedOwnershi
 			}
 		}
 	}
-	root := t.TempDir()
+	root := patchRetryCredentialDirectoryForTest(t)
 	directory, err := os.Open(root)
 	if err != nil {
 		t.Fatal(err)

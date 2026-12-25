@@ -99,34 +99,11 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/health", handlers.Health),
 		// the blocker's signed list for the apps' network updates
 		router.NewRoute("GET", "/blocker/update", handlers.BlockerUpdate),
-		// The sim-latency competition is a separate, fail-closed security
-		// domain served by this API process. Its health and published policy
-		// are public; round control and scoring use role-scoped opaque tokens.
-		router.NewRoute("GET", "/competition/healthz", handlers.CompetitionHealth),
-		router.NewRoute("GET", "/competition/readyz", handlers.CompetitionReady),
-		router.NewRoute("GET", "/competition/info", handlers.CompetitionInfo),
-		router.NewRoute("GET", "/competition/leaderboard", handlers.CompetitionLeaderboard),
-		router.NewRoute("GET", "/competition/round/([^/]+)/providers.yml", handlers.CompetitionGetRoundWorkload),
-		router.NewRoute("POST", "/competition/generate-staging-round", handlers.CompetitionGenerateStagingRound),
-		router.NewRoute("POST", "/competition/close-staging-round", handlers.CompetitionCloseStagingRound),
-		router.NewRoute("POST", "/competition/generate-round", handlers.CompetitionGenerateRound),
-		router.NewRoute("POST", "/competition/score", handlers.CompetitionSubmitScore),
-		router.NewRoute("GET", "/competition/score/([^/]+)", handlers.CompetitionGetScore),
-		router.NewRoute("POST", "/competition/v2/score", handlers.CompetitionV2SubmitScore),
-		router.NewRoute("POST", "/competition/v2/score/preflight", handlers.CompetitionV2Preflight),
-		router.NewRoute("GET", "/competition/v2/score/([^/]+)", handlers.CompetitionV2GetScore),
+		// The sim-latency competition ended on 2026-12-21. Only its published
+		// v2 round results stay, read-only and public, because the ur.xyz
+		// research page links them; /decisions is the same view's alias.
 		router.NewRoute("GET", "/competition/v2/rounds/([^/]+)/result", handlers.CompetitionV2RoundResult),
 		router.NewRoute("GET", "/competition/v2/rounds/([^/]+)/decisions", handlers.CompetitionV2Decisions),
-		router.NewRoute("POST", "/competition/v2/rounds/([^/]+)/seal", handlers.CompetitionV2Seal),
-		router.NewRoute("POST", "/competition/v2/rounds/([^/]+)/reviews", handlers.CompetitionV2Review),
-		router.NewRoute("GET", "/competition/v2/events", handlers.CompetitionV2Events),
-		router.NewRoute("POST", "/competition/v2/receipts", handlers.CompetitionV2Receipt),
-		router.NewRoute("POST", "/competition/v2/source/([^/]+)/readiness", handlers.CompetitionV2SourceReadiness),
-		router.NewRoute("POST", "/competition/v2/holds", handlers.CompetitionV2Hold),
-		router.NewRoute("POST", "/competition/v2/source-handoffs", handlers.CompetitionV2SourceHandoff),
-		router.NewRoute("POST", "/competition/v2/review-handoff-imports", handlers.CompetitionV2ReviewHandoffImport),
-		router.NewRoute("POST", "/competition/v2/official-review-imports", handlers.CompetitionV2OfficialReviewImport),
-		router.NewRoute("POST", "/competition/v2/rounds/([^/]+)/incidents", handlers.CompetitionV2Incident),
 		// /stats/last-90 stays up: it serves a redis-exported blob and does not
 		// touch the db.
 		router.NewRoute("GET", "/stats/last-90", handlers.StatsLast90),
@@ -415,6 +392,10 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/admin/reengagement/results", handlers.AdminReengagementResults),
 		router.NewRoute("POST", "/subscription/stripe/payment-sheet", handlers.StripePaymentSheet),
 		router.NewRoute("GET", "/subscription/stripe/prices", handlers.StripePrices),
+		// the monthly card plan changes to yearly: the exact amount, then the
+		// charge
+		router.NewRoute("POST", "/subscription/stripe/plan-change/preview", handlers.StripePlanChangePreview),
+		router.NewRoute("POST", "/subscription/stripe/plan-change", handlers.StripePlanChange),
 		// the "Manage subscription" screen: every store billing the network with
 		// its paid-through date and auto-renew state; cancel/resume act on
 		// Stripe, the other stores are cancelled on the store itself
@@ -439,6 +420,10 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/x402/skus", handlers.X402Skus),
 		router.NewRoute("POST", "/x402/purchase", handlers.X402Purchase),
 		router.NewRoute("POST", "/compute/credits/x402", computeApiWithLedger(handlers.X402ComputeCredits)),
+		// the agents' skus, one route each, 402 before sign-in, and their
+		// discovery (controller/x402_agent_purchase.go)
+		router.NewRoute("POST", "/x402/agent/([^/]+)", handlers.X402AgentPurchase),
+		router.NewRoute("GET", "/\\.well-known/x402", handlers.X402WellKnown),
 		router.NewRoute("POST", "/device/add", handlers.DeviceAdd),
 		router.NewRoute("POST", "/device/create-share-code", handlers.DeviceCreateShareCode),
 		router.NewRoute("GET", "/device/share-code/([^/]+)/qr.png", handlers.DeviceShareCodeQR),
@@ -526,6 +511,11 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/account/api-key", handlers.CreateApiKey),
 		router.NewRoute("POST", "/account/api-key/remove", handlers.DeleteApiKey),
 		router.NewRoute("GET", "/account/api-keys", handlers.GetApiKeys),
+		// agent keys: one-switch revoke, caps and usage (sidecar DESIGN-MCP.md
+		// §51.5, §51.12)
+		router.NewRoute("POST", "/account/api-key/revoke", handlers.RevokeApiKey),
+		router.NewRoute("POST", "/account/api-key/policy", handlers.SetApiKeyPolicy),
+		router.NewRoute("GET", "/account/usage", handlers.GetApiKeyUsage),
 		// §7.8's enrollment of a sidecar's client by an auth key (TEAM-M1-04)
 		router.NewRoute("POST", "/network/enroll", handlers.NetworkEnroll),
 		// §7.8's auth keys, which enroll devices (TEAM-M1-03)

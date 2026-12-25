@@ -116,7 +116,9 @@ func TestFindProviders2IpFamily(t *testing.T) {
 			)
 		}
 
-		UpdateClientReliabilityScores(ctx, server.NowUtc().Add(time.Hour), true)
+		// up to now: the hour lookback of a score an hour from now would begin at
+		// this minute, and leave out a provider recorded before the minute turned
+		UpdateClientReliabilityScores(ctx, server.NowUtc(), true)
 		testing_providerReliabilityPasses(ctx, slices.Collect(maps.Values(clientIds))...)
 		err := UpdateClientScores(ctx, 5*time.Minute, 1)
 		connect.AssertEqual(t, err, nil)

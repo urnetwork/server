@@ -34,6 +34,7 @@ var testFreeProxyCapRefusal = AuthNetworkClientError{
 	ClientLimitExceeded: true,
 	UpgradeRequired:     true,
 	Message:             "Your plan's limit of 1 active proxy is reached. Remove proxies you no longer use at https://ur.io/app/proxies to create another, or upgrade to UR Pro for more.",
+	agentMessage:        "Your plan's limit of 1 active proxy is reached. Remove proxies you no longer use at https://ur.io/app/proxies to create another. For more, a person can add a plan at https://ur.io.",
 }
 
 // The Pro cap's refusal, word for word as before the recount: no upgrade lifts

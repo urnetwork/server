@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/urnetwork/server"
@@ -135,6 +136,51 @@ func waitClientRemovedTestSubscribed(t testing.TB, broker *redisshardtest.Broker
 	}
 }
 
+// Lets a process that holds devices of clientCount clients subscribe, on a
+// broker that refused it so far, and waits until its first subscriptions'
+// checks have read each client's flag. A check runs beside its subscription, so
+// one that is still to read finds a flag set after the channels are lost, and
+// closes the client's devices before the channels are back.
+func startClientRemovedTestSubscriptions(t testing.TB, broker *redisshardtest.Broker, clientCount int) {
+	t.Helper()
+	wantReads := clientRemovedTestCheckReads(t) + float64(clientCount)
+	broker.SetFailOpen(false)
+	waitClientRemovedTestSubscribed(t, broker)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		reads := clientRemovedTestCheckReads(t)
+		if wantReads <= reads {
+			return
+		}
+		if deadline.Before(time.Now()) {
+			t.Fatalf("the first checks have %v of %d flags left to read", wantReads-reads, clientCount)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// The flag reads of the process's checks that are over, the failed ones too.
+func clientRemovedTestCheckReads(t testing.TB) (reads float64) {
+	t.Helper()
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() != "urnetwork_client_removed_notices_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				if event := label.GetValue(); event == "check_read" || event == "check_failed" {
+					reads += metric.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return
+}
+
 // One removal reported by its notice, a check and an install check, at once and
 // many times over. Each device is canceled once, by one of them, and the others
 // find it canceled. Under -race this pins their synchronization.
@@ -204,13 +250,13 @@ func TestClientRemovedReportsCancelADeviceOnce(t *testing.T) {
 // the removed ones. Devices of clients that were not removed stay.
 func TestClientRemovedNoticeResubscribeClosesDevicesRemovedMeanwhile(t *testing.T) {
 	broker := redisshardtest.NewBroker()
+	broker.SetFailOpen(true)
 	flags := newClientRemovedTestFlags()
 	settings := clientRemovedTestSettings(broker, flags)
 	settings.Notices.Subscription.MinReconnectTimeout = 10 * time.Millisecond
 	settings.Notices.Subscription.MaxReconnectTimeout = 10 * time.Millisecond
 	fixture := newClientRemovedTestFixture(t, t.Context(), settings)
 	defer fixture.close()
-	waitClientRemovedTestSubscribed(t, broker)
 	removedDevices, liveDevices := []*ProxyDevice{}, []*ProxyDevice{}
 	removedClientIds := []server.Id{}
 	for range 40 {
@@ -219,6 +265,7 @@ func TestClientRemovedNoticeResubscribeClosesDevicesRemovedMeanwhile(t *testing.
 		removedDevices = append(removedDevices, fixture.install(server.NewId(), clientId))
 		liveDevices = append(liveDevices, fixture.install(server.NewId(), server.NewId()))
 	}
+	startClientRemovedTestSubscriptions(t, broker, len(removedDevices)+len(liveDevices))
 
 	// the cluster refuses every subscription while the clients are removed
 	broker.SetFailOpen(true)

@@ -12,8 +12,8 @@ import (
 // (data_pack_rails.go), against packs set here rather than the environment's
 // pro.yml.
 
-// dataPackTestSkus are the packs as config/all/pro.yml sells them: 1 TiB and
-// 10 TiB on every rail, and 256 GiB over x402 and with Gamma only.
+// dataPackTestSkus are the packs these tests sell, whatever pro.yml sells: 1 TiB
+// and 10 TiB on every rail, and 256 GiB over x402 and with Gamma only.
 func dataPackTestSkus() []model.ProDataCodeSku {
 	every := []string{model.DataRailCard, model.DataRailCrypto, model.DataRailX402, model.DataRailGamma}
 	return []model.ProDataCodeSku{

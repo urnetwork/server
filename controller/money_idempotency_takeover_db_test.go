@@ -20,7 +20,7 @@ import (
 // did not meet. It answers a server error, so the client asks again with its
 // key and gets the purchase. Before, it answered the rate-limit refusal.
 func TestGammaCodeIntentCopyTakenOverAnswersNoRefusal(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {

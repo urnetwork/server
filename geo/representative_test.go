@@ -3,13 +3,13 @@ package geo
 import (
 	"math"
 	"os"
-	"path/filepath"
-	"slices"
 	"testing"
+
+	"github.com/urnetwork/server"
 )
 
 // Tests of the region and country representatives, on a hand-built list and
-// on the deployment's place list when the checkout has one.
+// on the deployment's newest place list when there is a config checkout.
 
 // A region of three cities along one parallel, a region of two cities placed
 // symmetrically, a region of one city, and a country across the antimeridian,
@@ -117,17 +117,12 @@ func TestRepresentatives(t *testing.T) {
 	}
 }
 
-// On the deployment's place list, when this checkout has one: every
+// On the deployment's place list, when there is a config checkout: every
 // representative is a city of its own country (and region), and a large
 // country is far wider than a city's accuracy radius, which is why a genesis
 // placed only in its country cannot be anchored at a city's width.
 func TestRepresentativesOfThePlaceList(t *testing.T) {
-	paths, _ := filepath.Glob(filepath.Join("..", "..", "config", "all", "mmdb", "*", "places.yml"))
-	if len(paths) == 0 {
-		t.Skip("no places.yml in this checkout")
-	}
-	slices.Sort(paths)
-	placesBytes, err := os.ReadFile(paths[len(paths)-1])
+	placesBytes, err := os.ReadFile(server.Testing_ConfigCheckoutMmdb(t, "places.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}

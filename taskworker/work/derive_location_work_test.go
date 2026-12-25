@@ -82,9 +82,12 @@ func deriveTestSettings() *solve.Settings {
 	return settings
 }
 
-// The whole-millisecond round trip the settings imply between two points.
+// The whole-millisecond round trip the settings imply between two points,
+// rounded up as the wire rounds it (connect's extenderProbeRttMs), so a
+// stored round trip is never shorter than the one measured and stays an upper
+// bound on the distance.
 func deriveTestRttMs(settings *solve.Settings, from solve.LatLon, to solve.LatLon) int {
-	return int(math.Round(solve.DistanceKm(from, to)/settings.KmPerMs + settings.OverheadMs))
+	return int(math.Ceil(solve.DistanceKm(from, to)/settings.KmPerMs + settings.OverheadMs))
 }
 
 // A place's coordinates as the solver takes them.
@@ -205,7 +208,8 @@ func TestDeriveRefusalReasonsCountAgainstTheirParties(t *testing.T) {
 }
 
 // Samples aggregate per ordered pair (§5.1): the two directions of a pair are
-// two terms, each the median of its own source's samples.
+// two terms, each the least of its own source's samples (the default
+// aggregate, the tightest bound the pair's samples give).
 func TestDeriveInputsAggregatePerOrderedPair(t *testing.T) {
 	settings := solve.DefaultSettings()
 	provider := server.NewId()
@@ -240,10 +244,9 @@ func TestDeriveInputsAggregatePerOrderedPair(t *testing.T) {
 		terms[[2]string{term.Source, term.Target}] = term
 	}
 	connect.AssertEqual(t, len(terms), 3)
-	connect.AssertEqual(t, terms[[2]string{a, b}], solve.Term{Source: a, Target: b, RttMs: 12, Samples: 3})
+	connect.AssertEqual(t, terms[[2]string{a, b}], solve.Term{Source: a, Target: b, RttMs: 10, Samples: 3})
 	connect.AssertEqual(t, terms[[2]string{b, a}], solve.Term{Source: b, Target: a, RttMs: 20, Samples: 1})
-	// the median of an even count is the mean of the middle two
-	connect.AssertEqual(t, terms[[2]string{p, a}], solve.Term{Source: p, Target: a, RttMs: 6.5, Samples: 2})
+	connect.AssertEqual(t, terms[[2]string{p, a}], solve.Term{Source: p, Target: a, RttMs: 5, Samples: 2})
 
 	connect.AssertEqual(t, inputs.cosignedPings, 7)
 	connect.AssertEqual(t, inputs.droppedPings, 2)
@@ -616,8 +619,14 @@ func TestDeriveLongitudeDelta(t *testing.T) {
 // The synthetic graph the plan and the job are tested on:
 // four extenders at West, East, North and South, anchored where they are, and
 // two providers whose geneses are wrong -- one a region west of where it is,
-// one a country south -- with the wide radius of a lookup that could not place
-// them well. Every source pings every extender, `samples` times a pair.
+// one a country south -- by more than the radius of the lookup that placed
+// them (deriveTestGraphRadiusKm), so the correction is a move beyond what the
+// lookup allowed and not a relabel inside it (mapDerivedPosition). Every
+// source pings every extender, `samples` times a pair; at
+// deriveTestGraphSamples the pings outweigh the anchors enough to put both
+// providers within a few km of where they are. The "country" provider has no
+// fresh probe, so the listing's country rule refuses its crossing unless a
+// test gives it one.
 type deriveTestGraph struct {
 	settings  *solve.Settings
 	places    *geo.Places
@@ -626,6 +635,14 @@ type deriveTestGraph struct {
 	truth     map[string]solve.LatLon
 	geneses   map[string]*deriveGenesis
 }
+
+// The accuracy radius of the graph providers' lookups, in km: under their
+// true shifts of 250 and 389 km.
+const deriveTestGraphRadiusKm = 200
+
+// The samples a pair that place the graph providers within a few km of where
+// they are against deriveTestGraphRadiusKm.
+const deriveTestGraphSamples = 32
 
 // The graph, with fresh ids and the geneses described on the type.
 func newDeriveTestGraph(t testing.TB, settings *solve.Settings) *deriveTestGraph {
@@ -652,6 +669,7 @@ func newDeriveTestGraph(t testing.TB, settings *solve.Settings) *deriveTestGraph
 			countryCode:     place.CountryCode,
 			region:          place.Region,
 			regionGeonameId: place.RegionGeonameId,
+			place:           place,
 		}
 	}
 	for name, cities := range map[string][2]uint32{
@@ -670,10 +688,11 @@ func newDeriveTestGraph(t testing.TB, settings *solve.Settings) *deriveTestGraph
 			source:          deriveGenesisSourceConnection,
 			level:           solve.GenesisLevelCity,
 			position:        deriveTestLatLon(genesis),
-			radiusKm:        1000,
+			radiusKm:        deriveTestGraphRadiusKm,
 			countryCode:     genesis.CountryCode,
 			region:          genesis.Region,
 			regionGeonameId: genesis.RegionGeonameId,
+			place:           genesis,
 		}
 	}
 	return graph
@@ -734,17 +753,22 @@ func derivePublicationFor(plan *derivePlan, nodeId string) *derivePublication {
 }
 
 // The plan on the synthetic graph: the two providers whose geneses were wrong
-// are placed where their pings say, mapped to their true cities, and reported
+// are placed where their pings say -- within the room their bounds leave the
+// truth -- mapped to their true cities, and reported
 // as crossing the region and the country lines; a warm start from the plan's
 // own rows reaches the same answer. With the containment terms on, the same
-// crossing costs the solve (§5.2) and the providers stop short of it.
+// crossing costs the solve (§5.2) and the providers stop short of it. The
+// "country" provider is listed in cm here, by a fresh probe whose own row the
+// job could not read (so its genesis stays the lookup in ga): the listing's
+// country rule then admits its crossing.
 func TestPlanDerivationOnASyntheticGraph(t *testing.T) {
 	settings := deriveTestSettings()
 	// let the crossings through, so the report of them is what is tested
 	settings.LambdaRegion = 0
 	settings.LambdaCountry = 0
 	graph := newDeriveTestGraph(t, settings)
-	inputs := graph.inputs(8)
+	graph.geneses[deriveNodeId(model.DerivedLocationNodeKindProvider, graph.providers["country"])].probeCountryCode = "cm"
+	inputs := graph.inputs(deriveTestGraphSamples)
 	plan := planDerivation(inputs, graph.geneses, map[string]*model.DerivedLocation{}, graph.places, settings)
 
 	connect.AssertEqual(t, len(plan.result.Nodes), 6)
@@ -774,9 +798,12 @@ func TestPlanDerivationOnASyntheticGraph(t *testing.T) {
 		}
 		errorKm := solve.DistanceKm(publication.nodeResult.Position, graph.truth[nodeId])
 		genesisErrorKm := solve.DistanceKm(graph.geneses[nodeId].position, graph.truth[nodeId])
-		t.Logf("%s: genesis %.1f km off, derived %.2f km off; mapped to %s", name, genesisErrorKm, errorKm, publication.mapping.place.City)
-		if !(errorKm < 10) {
-			t.Fatalf("%s: derived %.2f km from the truth", name, errorKm)
+		t.Logf("%s: genesis %.1f km off, derived %.2f km off, uncertainty %.2f km; mapped to %s", name, genesisErrorKm, errorKm, publication.nodeResult.UncertaintyKm, publication.mapping.place.City)
+		// each ping an upper bound (the default loss), the node stops where
+		// its bounds first hold, on the side of its genesis: the truth is
+		// within the room the bounds leave it
+		if !(errorKm <= publication.nodeResult.UncertaintyKm) || !(publication.nodeResult.UncertaintyKm < 50) {
+			t.Fatalf("%s: derived %.2f km from the truth, uncertainty %.2f km", name, errorKm, publication.nodeResult.UncertaintyKm)
 		}
 		connect.AssertEqual(t, publication.mapping.place.City, want.city)
 		connect.AssertEqual(t, publication.mapping.crossedRegion, want.crossedRegion)
@@ -787,12 +814,12 @@ func TestPlanDerivationOnASyntheticGraph(t *testing.T) {
 		row := publication.derivedLocation(&model.Location{LocationId: server.NewId()}, server.NowUtc())
 		connect.AssertEqual(t, row.NodeKind, model.DerivedLocationNodeKindProvider)
 		connect.AssertEqual(t, row.NodeId, graph.providers[name])
-		connect.AssertEqual(t, float64(row.GenesisAccuracyKm), 1000.0)
+		connect.AssertEqual(t, float64(row.GenesisAccuracyKm), float64(deriveTestGraphRadiusKm))
 		if 1e-9 < math.Abs(row.GenesisLatitude+row.DeltaLatitude-row.Latitude) ||
 			1e-9 < math.Abs(deriveLongitudeDelta(row.GenesisLongitude+row.DeltaLongitude, row.Longitude)) {
 			t.Fatalf("%s: genesis ⊕ delta is not the point: %+v", name, row)
 		}
-		if !(0 < row.Reputation && row.Reputation <= 1) || row.PeerCount != 4 || row.PingCount != 4*8 {
+		if !(0 < row.Reputation && row.Reputation <= 1) || row.PeerCount != 4 || row.PingCount != 4*deriveTestGraphSamples {
 			t.Fatalf("%s: row %+v", name, row)
 		}
 	}
@@ -803,7 +830,7 @@ func TestPlanDerivationOnASyntheticGraph(t *testing.T) {
 		row := publication.derivedLocation(&model.Location{LocationId: server.NewId()}, server.NowUtc())
 		previous[publication.nodeResult.Id] = row
 	}
-	warm := planDerivation(graph.inputs(8), graph.geneses, previous, graph.places, settings)
+	warm := planDerivation(graph.inputs(deriveTestGraphSamples), graph.geneses, previous, graph.places, settings)
 	for _, publication := range plan.publications {
 		warmResult := warm.result.Node(publication.nodeResult.Id)
 		if 0.1 < solve.DistanceKm(warmResult.Position, publication.nodeResult.Position) {
@@ -815,7 +842,7 @@ func TestPlanDerivationOnASyntheticGraph(t *testing.T) {
 	// the containment prices the same crossings: the providers stop short of
 	// them, nearer their genesis regions than the pings alone would put them
 	contained := deriveTestSettings()
-	containedPlan := planDerivation(graph.inputs(8), graph.geneses, map[string]*model.DerivedLocation{}, graph.places, contained)
+	containedPlan := planDerivation(graph.inputs(deriveTestGraphSamples), graph.geneses, map[string]*model.DerivedLocation{}, graph.places, contained)
 	for name, providerId := range graph.providers {
 		nodeId := deriveNodeId(model.DerivedLocationNodeKindProvider, providerId)
 		free := plan.result.Node(nodeId)
@@ -960,10 +987,12 @@ func seedDeriveTestGraph(t testing.TB, ctx context.Context, graph *deriveTestGra
 }
 
 // The job on a seeded graph: nodes from activations and connection locations,
-// terms from network_ping. The providers whose geneses were wrong are
-// published at their true cities with their crossings, a row the derivation
-// did not publish is removed, the run is recorded for the dashboard, and a
-// second run warm starts from the first to the same rows.
+// terms from network_ping. The region provider, whose genesis was wrong, is
+// published at its true city with its crossing; the country provider, which
+// has no fresh probe, is refused its crossing out of its lookup's country, as
+// the listing would refuse it; a row the derivation did not publish is
+// removed, the run is recorded for the dashboard, and a second run warm starts
+// from the first to the same rows.
 func TestDeriveLocationsOnASeededGraph(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -979,7 +1008,7 @@ func TestDeriveLocationsOnASeededGraph(t *testing.T) {
 		graph := newDeriveTestGraph(t, settings)
 		graph.places = places
 		now := server.NowUtc()
-		locations := seedDeriveTestGraph(t, ctx, graph, 8, now)
+		locations := seedDeriveTestGraph(t, ctx, graph, deriveTestGraphSamples, now)
 
 		// a provider that pings but was never located has no genesis
 		unlocated := server.NewId()
@@ -1061,14 +1090,19 @@ func TestDeriveLocationsOnASeededGraph(t *testing.T) {
 			t.Fatal("the row of a node the derivation did not publish is still there")
 		}
 
+		connect.AssertEqual(t, result.RefusedLookupCountry, 1)
+		connect.AssertEqual(t, result.RefusedProbeCountry, 0)
+		connect.AssertEqual(t, result.CrossedCountry, 0)
+		if model.GetDerivedLocation(ctx, model.DerivedLocationNodeKindProvider, graph.providers["country"]) != nil {
+			t.Fatal("an unprobed crossing out of the lookup's country was published")
+		}
 		for name, want := range map[string]struct {
 			geonameId      uint32
 			genesisId      uint32
 			crossedRegion  bool
 			crossedCountry bool
 		}{
-			"region":  {geonameId: 9002, genesisId: 9001, crossedRegion: true},
-			"country": {geonameId: 9009, genesisId: 9002, crossedRegion: true, crossedCountry: true},
+			"region": {geonameId: 9002, genesisId: 9001, crossedRegion: true},
 		} {
 			row := model.GetDerivedLocation(ctx, model.DerivedLocationNodeKindProvider, graph.providers[name])
 			if row == nil {
@@ -1087,13 +1121,16 @@ func TestDeriveLocationsOnASeededGraph(t *testing.T) {
 			genesis := deriveTestCity(t, places, want.genesisId)
 			connect.AssertEqual(t, row.GenesisLatitude, genesis.Latitude)
 			connect.AssertEqual(t, row.GenesisLongitude, genesis.Longitude)
-			connect.AssertEqual(t, row.GenesisAccuracyKm, float32(1000))
+			connect.AssertEqual(t, row.GenesisAccuracyKm, float32(deriveTestGraphRadiusKm))
 			connect.AssertEqual(t, row.PeerCount, 4)
 			connect.AssertEqual(t, row.UpdateTime.Unix(), now.Unix())
 			truth := deriveTestCity(t, places, want.geonameId)
 			errorKm := geo.DistanceKm(row.Latitude, row.Longitude, truth.Latitude, truth.Longitude)
 			t.Logf("%s: derived %.2f km from its true city", name, errorKm)
-			if !(errorKm < 10) {
+			// each ping an upper bound, the node stops where its bounds
+			// first hold, short of its city by up to the room they leave
+			// (about 36 km here, TestPlanDerivationOnASyntheticGraph)
+			if !(errorKm < 50) {
 				t.Fatalf("%s: derived %.2f km from its city", name, errorKm)
 			}
 		}
@@ -1146,15 +1183,18 @@ func TestDeriveLocationsOnASeededGraph(t *testing.T) {
 		// providers at the same places. The anchored extenders sit at their
 		// genesis to within the rounding either way, so whether a run publishes
 		// one of them is not asserted.
+		published := map[string]server.Id{"region": graph.providers["region"]}
 		firsts := map[string]*model.DerivedLocation{}
-		for name, clientId := range graph.providers {
+		for name, clientId := range published {
 			firsts[name] = model.GetDerivedLocation(ctx, model.DerivedLocationNodeKindProvider, clientId)
 		}
 		second, err := deriveLocations(ctx, places, settings, DefaultDeriveLocationsSettings(), now.Add(time.Minute))
 		if err != nil {
 			t.Fatal(err)
 		}
-		for name, clientId := range graph.providers {
+		// the same rows, so no listing follows them
+		connect.AssertEqual(t, second.Relisted, 0)
+		for name, clientId := range published {
 			first := firsts[name]
 			again := model.GetDerivedLocation(ctx, model.DerivedLocationNodeKindProvider, clientId)
 			if again == nil {
@@ -1184,8 +1224,10 @@ func TestDeriveLocationsOnASeededGraph(t *testing.T) {
 // gate of two publishes both -- the first at the mirror image of Middle
 // across the line through its two peers, which only the gate stood between --
 // and the first run under the default gate of three refuses the first as few
-// peers, removes the row the old gate left it, and publishes the other at
-// Middle, the one node resting on exactly the gate.
+// peers, removes the row the old gate left it, and publishes the other with
+// its point at Middle, the one node resting on exactly the gate. Its lookup
+// allowed it 1000 km, so its 273 km correction keeps the lookup's city,
+// Westport (mapDerivedPosition).
 func TestDeriveLocationsRefusesTwoPeers(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -1200,6 +1242,11 @@ func TestDeriveLocationsRefusesTwoPeers(t *testing.T) {
 		// let the providers cross from Estuaire into Moyen, where they are
 		settings.LambdaRegion = 0
 		settings.LambdaCountry = 0
+		// the mirror of two peers is the symmetric loss's, which reads each
+		// round trip as the distance itself; under the default upper bounds
+		// a genesis its two peers' bounds allow does not move at all
+		settings.Asymmetric = false
+		settings.EdgeAggregate = solve.EdgeAggregateMedian
 		graph := newDeriveTestGraph(t, settings)
 		graph.places = places
 		now := server.NowUtc()
@@ -1277,7 +1324,8 @@ func TestDeriveLocationsRefusesTwoPeers(t *testing.T) {
 			t.Fatal("the provider with three peers was not published")
 		}
 		connect.AssertEqual(t, row.PeerCount, 3)
-		connect.AssertEqual(t, row.CityLocationId, locations[9002].CityLocationId)
+		connect.AssertEqual(t, row.CityLocationId, locations[9006].CityLocationId)
+		connect.AssertEqual(t, row.CrossedRegion, false)
 		errorKm := geo.DistanceKm(row.Latitude, row.Longitude, middle.Latitude, middle.Longitude)
 		t.Logf("the provider with three peers derived %.2f km from Middle", errorKm)
 		if !(errorKm < 10) {

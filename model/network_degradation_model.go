@@ -362,10 +362,13 @@ func MeasureContractDegradation(ctx context.Context, now time.Time) (openCount i
 	windowStart := now.Add(-ContractDegradationWindow)
 	lowerId, upperId := ContractIdCreateTimeRange(windowStart, now)
 	server.HandleError(func() {
+		// the close set or the previous closed-usage partial, decided before
+		// the transaction acquires its connection
+		closeCountSql := contractDegradationCloseCountStatement(ctx, windowStart)
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, fmt.Sprintf(`SET LOCAL statement_timeout = '%dms'`, contractDegradationStatementTimeout.Milliseconds())))
 			server.Raise(tx.QueryRow(ctx, contractDegradationOpenCountSql, windowStart, now, lowerId, upperId).Scan(&openCount))
-			server.Raise(tx.QueryRow(ctx, contractDegradationCloseCountSql, windowStart, now).Scan(&closeCount))
+			server.Raise(tx.QueryRow(ctx, closeCountSql, windowStart, now).Scan(&closeCount))
 		}, pgx.ReadOnly, server.OptNoRetry())
 	}, func(err error) {
 		openCount, closeCount, returnErr = 0, 0, err

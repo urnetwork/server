@@ -117,7 +117,7 @@ func (self *x402FakeEventTable) count(action string, evidence string, dryRun boo
 	return n
 }
 
-// x402FakeGrants stands in for the two grant functions and the granted check
+// x402FakeGrants stands in for the grant functions and the granted check
 type x402FakeGrants struct {
 	err error
 	// settle transaction -> what was granted
@@ -125,7 +125,7 @@ type x402FakeGrants struct {
 	calls   int
 }
 
-// Stands in for both grant functions; the receipt is not modeled.
+// Stands in for every grant function; the receipt is not modeled.
 func (self *x402FakeGrants) grant(_ context.Context, _ server.Id, sku *X402Sku, _ model.NanoCents, settleResponse *X402SettleResponse, _ *x402Receipt) error {
 	self.calls += 1
 	if self.err != nil {
@@ -154,6 +154,7 @@ func installX402SettledNotGrantedFakes(t *testing.T) (*x402FakeEventTable, *x402
 	prevAddOnce := addPaymentReconciliationEventOnce
 	prevProMonth := x402GrantProMonthFunc
 	prevData := x402GrantDataFunc
+	prevAgentSku := x402GrantAgentSkuFunc
 	prevList := x402ListUnresolvedSettledNotGranted
 	prevListPending := x402ListUnresolvedSettlementPending
 	prevGranted := x402ReconcileTransactionGranted
@@ -164,6 +165,7 @@ func installX402SettledNotGrantedFakes(t *testing.T) (*x402FakeEventTable, *x402
 		addPaymentReconciliationEventOnce = prevAddOnce
 		x402GrantProMonthFunc = prevProMonth
 		x402GrantDataFunc = prevData
+		x402GrantAgentSkuFunc = prevAgentSku
 		x402ListUnresolvedSettledNotGranted = prevList
 		x402ListUnresolvedSettlementPending = prevListPending
 		x402ReconcileTransactionGranted = prevGranted
@@ -182,6 +184,7 @@ func installX402SettledNotGrantedFakes(t *testing.T) (*x402FakeEventTable, *x402
 	}
 	x402GrantProMonthFunc = grant
 	x402GrantDataFunc = grant
+	x402GrantAgentSkuFunc = grant
 	x402ListUnresolvedSettledNotGranted = func(_ server.PgConn, ctx context.Context, limit int) []*model.PaymentReconciliationEvent {
 		return table.unresolved(ctx, limit)
 	}

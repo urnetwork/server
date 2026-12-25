@@ -20,9 +20,18 @@
 // rename. check loads the vault's file and certificates exactly as a front
 // starts from them, since a front that can't use them fails connect's start.
 //
+// The same commands keep the ECH enclave set, the vault's ech/enclave.yml, for
+// ECH split mode on enclave endpoints (nginx/ech_split.go; sidecar
+// DESIGN-MCP.md §51.10): --file=<vault>/main/ech/enclave.yml
+// --public-name=mcp.bringyour.com. Its list offers the hybrid first and
+// X25519 second (Q-AG-21): generate one key of each kem, then publish
+// --newest --each-kem advertises the newest key of each. A key generated
+// into enclave.yml takes a config id the edge's ech.yml beside it doesn't
+// use, so a hello's config id names one set. check checks both files.
+//
 //	echctl generate    --file=<ech.yml> --public-name=<name> [--maximum-name-length=32] [--kem=mlkem768x25519|x25519]
 //	echctl certificate --file=<ech.yml> --public-name=<name> --from=<dir>
-//	echctl publish     --file=<ech.yml> (--config-id=<id> | --newest)
+//	echctl publish     --file=<ech.yml> (--config-id=<id> | --newest [--each-kem])
 //	echctl retire      --file=<ech.yml> (--config-id=<id> | --older | --all)
 //	echctl status      --file=<ech.yml>
 //	echctl check       --vault=<vault home> --env=<env>
@@ -122,6 +131,7 @@ func runCommand(ctx context.Context, args []string, output io.Writer, dependenci
 	encodedConfigList := flags.String("config-list", "", "the config list to probe with, standard base64")
 	probeQuic := flags.Bool("quic", false, "probe over quic instead of tcp")
 	newest := flags.Bool("newest", false, "publish the key created last, in place of --config-id")
+	eachKem := flags.Bool("each-kem", false, "with --newest: publish the key created last of each kem, the enclave set's hybrid and x25519 pair")
 	older := flags.Bool("older", false, "retire every key accepted only that was created before the advertised one, in place of --config-id")
 	all := flags.Bool("all", false, "retire every key, the advertised one included, keeping the public names: the rollback")
 	from := flags.String("from", "", "a folder holding <name>.pem and .key, or a tls tree of <version>/<name>/<name>.pem and .key")
@@ -149,6 +159,21 @@ func runCommand(ctx context.Context, args []string, output io.Writer, dependenci
 			switch {
 			case *newest && *configId != -1:
 				return errors.New("publish: --newest or --config-id, not both")
+			case *eachKem && !*newest:
+				return errors.New("publish: --each-kem goes with --newest")
+			case *eachKem:
+				indexes, err := newestKeyIndexEachKem(contents)
+				if err != nil {
+					return err
+				}
+				for i := range file.Keys {
+					file.Keys[i].Retry = slices.Contains(indexes, i)
+				}
+				for _, i := range indexes {
+					fmt.Fprintf(output, "key %d, kem %s, is advertised\n", contents.Keys[i].Config.ConfigId, kemName(contents.Keys[i].Config.KemId))
+				}
+				fmt.Fprintf(output, "every other key is accepted only; the list offers the hybrid first\n")
+				return nil
 			case *newest:
 				index, err = newestKeyIndex(contents)
 			default:
@@ -381,6 +406,32 @@ func newestKeyIndex(contents *nginx.EchKeyFileContents) (int, error) {
 	return index, nil
 }
 
+// The index of the key created last of each kem, the hybrid's first: the
+// enclave set's advertised pair. The hybrid must be among them.
+func newestKeyIndexEachKem(contents *nginx.EchKeyFileContents) ([]int, error) {
+	indexes := []int{}
+	for _, kemId := range []uint16{connect.EchKemMlkem768X25519, connect.EchKemX25519HkdfSha256} {
+		index := -1
+		for i, key := range contents.Keys {
+			if key.Config.KemId != kemId {
+				continue
+			}
+			if index < 0 || key.Created.After(contents.Keys[index].Created) {
+				index = i
+			} else if key.Created.Equal(contents.Keys[index].Created) {
+				return nil, fmt.Errorf("two %s keys were created last, at the same time", kemName(kemId))
+			}
+		}
+		if 0 <= index {
+			indexes = append(indexes, index)
+		}
+	}
+	if len(indexes) == 0 || contents.Keys[indexes[0]].Config.KemId != connect.EchKemMlkem768X25519 {
+		return nil, errors.New("the file has no hybrid key: generate one first")
+	}
+	return indexes, nil
+}
+
 // Removes every key accepted only that was created before the advertised
 // one: the end of a rotation's overlap, once every client has had the new
 // list for a week. A key created after it, the next rotation's, stays.
@@ -462,6 +513,19 @@ func generateKey(path string, publicName string, maximumNameLength uint, kemId u
 	}
 	if !slices.Contains(file.PublicNames, publicName) {
 		file.PublicNames = append(file.PublicNames, publicName)
+	}
+	// the enclave set takes no config id of the edge's set beside it
+	if filepath.Base(path) == filepath.Base(nginx.EchSplitKeyFileResource) {
+		edgePath := filepath.Join(filepath.Dir(path), filepath.Base(nginx.EchKeyFileResource))
+		if _, err := os.Stat(edgePath); err == nil {
+			edgeContents, _, err := readKeyFile(edgePath)
+			if err != nil {
+				return err
+			}
+			for _, key := range edgeContents.Keys {
+				usedConfigIds = append(usedConfigIds, key.Config.ConfigId)
+			}
+		}
 	}
 	configId, err := connect.NewEchConfigId(usedConfigIds)
 	if err != nil {
@@ -669,7 +733,7 @@ func checkVault(vaultHome string, env string, output io.Writer, now func() time.
 	keyFilePath, err := resolve(nginx.EchKeyFileResource)
 	if errors.Is(err, server.ErrResourceNotFound) {
 		fmt.Fprintf(output, "no %s for %s: its fronts serve no ECH\n", nginx.EchKeyFileResource, env)
-		return nil
+		return checkSplitVault(resolve, nil, output)
 	}
 	if err != nil {
 		return fmt.Errorf("check: %w", err)
@@ -701,7 +765,55 @@ func checkVault(vaultHome string, env string, output io.Writer, now func() time.
 		fmt.Fprintf(output, "warning: under %d days, EchCertificateExpiring fires: renew it (echctl certificate) before a deploy\n", certificateExpiringDays)
 	}
 	keyCount, retryKeyCount := keySet.KeyCounts()
+	if err := checkSplitVault(resolve, keySet, output); err != nil {
+		return err
+	}
 	fmt.Fprintf(output, "ok: a front of %s starts with %d keys, %d advertised\n", env, keyCount, retryKeyCount)
+	return nil
+}
+
+// Checks the enclave set, ech/enclave.yml, when the vault holds one, as a
+// front loads it beside the edge's set: its advertised list (the hybrid
+// first) and no config id of the edge's. Its public names must also be
+// names the route table serves, which a front checks at start.
+func checkSplitVault(resolve func(string) (string, error), edge *nginx.EchKeySet, output io.Writer) error {
+	splitPath, err := resolve(nginx.EchSplitKeyFileResource)
+	if errors.Is(err, server.ErrResourceNotFound) {
+		fmt.Fprintf(output, "no %s: the ECH split step stays off (G-ECH-enclave)\n", nginx.EchSplitKeyFileResource)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check: %w", err)
+	}
+	splitKeySet, err := nginx.LoadEchSplitKeySet(splitPath)
+	if err != nil {
+		return fmt.Errorf("check: a front would fail to start: %w", err)
+	}
+	contents, _, err := readKeyFile(splitPath)
+	if err != nil {
+		return err
+	}
+	edgeContents := []uint8{}
+	if edge != nil {
+		if edgePath, err := resolve(nginx.EchKeyFileResource); err == nil {
+			if parsed, _, err := readKeyFile(edgePath); err == nil {
+				for _, key := range parsed.Keys {
+					edgeContents = append(edgeContents, key.Config.ConfigId)
+				}
+			}
+		}
+	}
+	for _, key := range contents.Keys {
+		if slices.Contains(edgeContents, key.Config.ConfigId) {
+			return fmt.Errorf("check: a front would fail to start: %s key %d has a config id of %s's", nginx.EchSplitKeyFileResource, key.Config.ConfigId, nginx.EchKeyFileResource)
+		}
+	}
+	fmt.Fprintf(output, "enclave set %s\n", splitPath)
+	if err := printStatus(contents, output); err != nil {
+		return err
+	}
+	keyCount, retryKeyCount := splitKeySet.KeyCounts()
+	fmt.Fprintf(output, "enclave set: %d keys, %d advertised, for public names %s (each must be a name the route table serves)\n", keyCount, retryKeyCount, strings.Join(splitKeySet.PublicNames(), ", "))
 	return nil
 }
 
@@ -726,9 +838,13 @@ func printStatus(contents *nginx.EchKeyFileContents, output io.Writer) error {
 // The advertised keys' config list in standard base64.
 func advertisedConfigList(contents *nginx.EchKeyFileContents) (string, error) {
 	configs := [][]byte{}
-	for _, key := range contents.Keys {
-		if key.Retry {
-			configs = append(configs, key.Config.Raw)
+	// the hybrid's configs first, as the enclave set's list offers them
+	// (Q-AG-21); the edge set advertises one key
+	for _, hybrid := range []bool{true, false} {
+		for _, key := range contents.Keys {
+			if key.Retry && (key.Config.KemId == connect.EchKemMlkem768X25519) == hybrid {
+				configs = append(configs, key.Config.Raw)
+			}
 		}
 	}
 	if len(configs) == 0 {

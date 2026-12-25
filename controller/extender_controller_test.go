@@ -735,7 +735,7 @@ func TestExtenderActivateRateLimitIsCappedPerAccount(t *testing.T) {
 // Argument validation refuses before anything is probed or stored, and before
 // any rate limit budget is spent, so a malformed request costs nothing.
 func TestExtenderActivateValidatesArguments(t *testing.T) {
-	publicKeyHex := hex.EncodeToString(make([]byte, ed25519.PublicKeySize))
+	publicKeyHex := newTestExtenderPublicKeyHex(t)
 	cases := []struct {
 		name      string
 		args      *ExtenderActivateArgs
@@ -749,6 +749,12 @@ func TestExtenderActivateValidatesArguments(t *testing.T) {
 		{
 			name:      "public key of the wrong length",
 			args:      &ExtenderActivateArgs{PublicKeyHex: "aabb", Carriers: []string{"tcp"}},
+			wantError: "public key",
+		},
+		{
+			// under which anyone can sign, so it names no extender
+			name:      "public key of small order",
+			args:      &ExtenderActivateArgs{PublicKeyHex: hex.EncodeToString(make([]byte, ed25519.PublicKeySize)), Carriers: []string{"tcp"}},
 			wantError: "public key",
 		},
 		{
@@ -928,7 +934,7 @@ func TestExtenderActivateNormalizesTheCarrierList(t *testing.T) {
 // the caller's own address, so a session without either is refused before any
 // configuration is read, any budget is spent and any dial is made.
 func TestExtenderActivateRefusesACallerItCannotAttribute(t *testing.T) {
-	publicKeyHex := hex.EncodeToString(make([]byte, ed25519.PublicKeySize))
+	publicKeyHex := newTestExtenderPublicKeyHex(t)
 	validArgs := func() *ExtenderActivateArgs {
 		return &ExtenderActivateArgs{
 			PublicKeyHex: publicKeyHex,
@@ -957,13 +963,13 @@ func TestExtenderActivateRefusesACallerItCannotAttribute(t *testing.T) {
 			name:          "an address that is not an address",
 			byJwt:         &session.ByJwt{ClientId: &server.Id{}},
 			clientAddress: "not-an-address.example:54321",
-			wantError:     "not readable",
+			wantError:     "the caller address is not readable",
 		},
 		{
 			name:          "no address at all",
 			byJwt:         &session.ByJwt{ClientId: &server.Id{}},
 			clientAddress: "",
-			wantError:     "not readable",
+			wantError:     "the caller address is not readable",
 		},
 	}
 	for _, c := range cases {

@@ -223,6 +223,7 @@ func TestPaymentReconcileStripeIncompleteDestinationEvidencePinsWatermark(t *tes
 // an account is not a destination (S11): it is credit_unfulfillable, with the
 // identities support needs, and nothing is credited.
 func TestPaymentReconcileStripeLegacyDestinationResolutionMatchesDryRun(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()

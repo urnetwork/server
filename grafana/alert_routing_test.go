@@ -295,7 +295,7 @@ func (self *fakeAlertingGrafana) respondToTests(body string) {
 }
 
 // Synthetic unmatched alerts have no integration; the unrelated team route
-// explicitly excludes competition so readiness need not invent team labels.
+// still carries the ended competition's service exclusion, as live trees may.
 func unroutedToNobodyPolicy() map[string]any {
 	return map[string]any{
 		"receiver": "empty",
@@ -315,7 +315,9 @@ func teamCoreContacts() []grafanaContactPoint {
 	}
 }
 
-func TestCompetitionAlertRoutingPreservesTheMainPolicyTree(t *testing.T) {
+// The root receiver, the grouping and an unrelated route are kept as they
+// are, and no route for the ended competition is added.
+func TestAlertRoutingPreservesTheMainPolicyTree(t *testing.T) {
 	contacts := []grafanaContactPoint{
 		{Uid: "main-on-call", Name: "main-on-call", Type: "webhook", Settings: map[string]any{"url": "https://alerts.invalid/main"}},
 		{Uid: DefaultAlertContactUid, Name: DefaultAlertContactName, Type: "slack", Settings: map[string]any{"url": syntheticSlackWebhookUrl}},
@@ -360,26 +362,22 @@ func TestCompetitionAlertRoutingPreservesTheMainPolicyTree(t *testing.T) {
 		t.Fatalf("contacts = %+v", storedContacts)
 	}
 	routes, ok := storedPolicy["routes"].([]any)
-	if !ok || len(routes) != 2 {
+	if !ok || len(routes) != 1 {
 		t.Fatalf("policy routes = %#v", storedPolicy["routes"])
 	}
 	unrelated, _ := routes[0].(map[string]any)
-	managed, _ := routes[1].(map[string]any)
-	if unrelated["receiver"] != "main-on-call" || managed["receiver"] != DefaultAlertContactName ||
-		storedPolicy["receiver"] != "main-on-call" {
+	if unrelated["receiver"] != "main-on-call" || storedPolicy["receiver"] != "main-on-call" {
 		t.Fatalf("policy = %#v", storedPolicy)
 	}
-	encoded, err := json.Marshal(managed["object_matchers"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(encoded) != `[["service","=","sim-latency"],["severity","=~","warn|page"]]` {
-		t.Fatalf("managed matchers = %s", encoded)
+	group, _ := json.Marshal(storedPolicy["group_by"])
+	if string(group) != `["grafana_folder","alertname"]` {
+		t.Fatalf("policy grouping = %s", group)
 	}
 }
 
-// The retired email name is no longer managed; an operator-owned integration remains untouched.
-func TestCompetitionAlertRoutingPreservesLegacyNameCollision(t *testing.T) {
+// The ended competition's historical email name is not managed; an
+// operator-owned integration under it remains untouched.
+func TestAlertRoutingPreservesTheHistoricalCompetitionContactName(t *testing.T) {
 	contacts := []grafanaContactPoint{
 		{Uid: "synthetic-other-integration", Name: CompetitionAlertContactName, Type: "email", Settings: map[string]any{"addresses": "operator@notify.example"}},
 		{Uid: DefaultAlertContactUid, Name: DefaultAlertContactName, Type: "slack", Settings: map[string]any{"url": syntheticSlackWebhookUrl}},
@@ -399,7 +397,7 @@ func TestCompetitionAlertRoutingPreservesLegacyNameCollision(t *testing.T) {
 	}
 }
 
-func TestCompetitionAlertRoutingRejectsInsecureRemoteEndpointsAndRedirects(t *testing.T) {
+func TestAlertRoutingRejectsInsecureRemoteEndpointsAndRedirects(t *testing.T) {
 	if _, err := newGrafanaProvisioningClient("http://grafana.example.com", "admin", "secret"); err == nil || !strings.Contains(err.Error(), "requires HTTPS") {
 		t.Fatalf("insecure Grafana endpoint error = %v", err)
 	}
@@ -459,13 +457,13 @@ func TestAlertRoutingRoutesUnmatchedAlertsToSlack(t *testing.T) {
 		t.Fatalf("default integration = %+v", slack)
 	}
 
-	// The rest of the tree is preserved: grouping, the unrelated route, and
-	// the managed competition route after it, behind the settlement pages'.
+	// The rest of the tree is preserved: grouping and the unrelated route,
+	// behind the settlement pages'.
 	_, storedPolicy, _ := fake.snapshot()
 	group, _ := json.Marshal(storedPolicy["group_by"])
 	routes, _ := json.Marshal(storedPolicy["routes"])
 	if string(group) != `["grafana_folder","alertname"]` ||
-		string(routes) != `[`+settlementPageRouteJson+`,`+validatorPageRouteJson+`,{"object_matchers":[["team","=","core"],["service","!=","sim-latency"]],"receiver":"team-core"},{"object_matchers":[["service","=","sim-latency"],["severity","=~","warn|page"]],"receiver":"urnetwork-default"}]` {
+		string(routes) != `[`+settlementPageRouteJson+`,`+validatorPageRouteJson+`,{"object_matchers":[["team","=","core"],["service","!=","sim-latency"]],"receiver":"team-core"}]` {
 		t.Fatalf("policy = %#v", storedPolicy)
 	}
 
@@ -794,8 +792,7 @@ func TestAlertRoutingSendsTheWatchdogOnlyToItsHeartbeat(t *testing.T) {
 	_, storedPolicy, _ := fake.snapshot()
 	routes, _ := json.Marshal(storedPolicy["routes"])
 	if string(routes) != `[{"group_by":["alertname"],"group_interval":"1m","group_wait":"30s","object_matchers":[["alertname","=","Watchdog"],["service","=","watchdog"]],"receiver":"urnetwork-watchdog","repeat_interval":"5m"},`+
-		`{"object_matchers":[["team","=","core"],["service","!=","sim-latency"]],"receiver":"team-core"},`+
-		`{"object_matchers":[["service","=","sim-latency"],["severity","=~","warn|page"]],"receiver":"urnetwork-default"}]` {
+		`{"object_matchers":[["team","=","core"],["service","!=","sim-latency"]],"receiver":"team-core"}]` {
 		t.Fatalf("routes = %s", routes)
 	}
 
@@ -983,8 +980,7 @@ func TestAlertRoutingPagesSettlementWithAChannelMention(t *testing.T) {
 	routes, _ := json.Marshal(storedPolicy["routes"])
 	if string(routes) != `[{"group_by":["alertname"],"group_interval":"1m","group_wait":"30s","object_matchers":[["alertname","=","Watchdog"],["service","=","watchdog"]],"receiver":"urnetwork-watchdog","repeat_interval":"5m"},`+
 		settlementPageRouteJson+`,`+validatorPageRouteJson+`,`+
-		`{"object_matchers":[["team","=","core"],["service","!=","sim-latency"]],"receiver":"team-core"},`+
-		`{"object_matchers":[["service","=","sim-latency"],["severity","=~","warn|page"]],"receiver":"urnetwork-default"}]` {
+		`{"object_matchers":[["team","=","core"],["service","!=","sim-latency"]],"receiver":"team-core"}]` {
 		t.Fatalf("routes = %s", routes)
 	}
 

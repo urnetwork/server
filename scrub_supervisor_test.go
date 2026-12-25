@@ -580,7 +580,18 @@ func TestScrubbingParentDeliversASystemdStopSafely(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := child.Start(); err != nil {
+	// a child that never says what is awaited below fails the test
+	if err := stderr.(*os.File).SetReadDeadline(time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	// the parent leaves alone a signal that was ignored when it started, as
+	// SIGHUP is below nohup and tests/run-all.sh. A child starts with the
+	// default action of each signal that this process catches
+	caught := make(chan os.Signal, 1)
+	signal.Notify(caught, syscall.SIGHUP)
+	err = child.Start()
+	signal.Stop(caught)
+	if err != nil {
 		t.Fatal(err)
 	}
 	mainPid := 0

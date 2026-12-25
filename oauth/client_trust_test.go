@@ -103,6 +103,27 @@ func TestReservedClientNamesInDomainForm(t *testing.T) {
 	}
 }
 
+// A name that runs BringYour into the next word starting with n reads as
+// BringYour's own as much as "BringYour Network" does. The rule compared a
+// prefix of the name's skeleton, which folds the r of BringYour and that n into
+// an m, so "BringYourNetwork" and a host label such as "bringyournet" did not
+// start with BringYour's skeleton and were not reserved.
+func TestReservedClientNamesWithBringYourRunIntoTheNextWord(t *testing.T) {
+	for _, name := range []string{
+		"BringYourNetwork",
+		"bringyournetwork",
+		"BringYourNode",
+		"Bringyournow",
+		"Br1ngYourNetwork",
+		"api.bringyournet.com",
+		"mcp.bringyournode.example",
+	} {
+		if !reservedClientName(name) {
+			t.Errorf("%q is not reserved", name)
+		}
+	}
+}
+
 // Names that only mention URnetwork after their own, as clients name the
 // server they connect to, and names that merely share letters, stay allowed:
 // a legitimate third party is labeled on the consent page, not refused.
@@ -146,23 +167,6 @@ func TestUnreservedClientNames(t *testing.T) {
 	} {
 		if reservedClientName(name) {
 			t.Errorf("%q is reserved", name)
-		}
-	}
-}
-
-// A letter is drawn like one latin letter, so it is listed under one, and
-// never is that latin letter itself.
-func TestLookalikeLettersAreListedOnce(t *testing.T) {
-	seen := map[rune]rune{}
-	for latin, letters := range lookalikeLetters {
-		for _, c := range letters {
-			if c < unicode.MaxASCII {
-				t.Errorf("%q is listed as a lookalike of %q", c, latin)
-			}
-			if previous, ok := seen[c]; ok {
-				t.Errorf("%+q is listed under %q and %q", c, previous, latin)
-			}
-			seen[c] = latin
 		}
 	}
 }

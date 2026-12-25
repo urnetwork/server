@@ -22,7 +22,7 @@ import (
 // A supporter renewal written earlier in the same tx, not yet committed, makes the
 // refresh grant the Pro grant.
 func TestAddRefreshTransferBalanceInTxSeesItsOwnRenewal(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -64,7 +64,7 @@ func TestAddRefreshTransferBalanceInTxSeesItsOwnRenewal(t *testing.T) {
 // grant. A read on any other pooled connection would wait for it until the deadline
 // and fail the grant.
 func TestAddRefreshTransferBalanceInTxHoldsOneConnection(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()

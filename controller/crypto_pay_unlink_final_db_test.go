@@ -6,7 +6,7 @@ package controller
 // refund code and that leaves the chain before its coin's final depth still
 // loses what it bought, as before refund codes, and one that reaches the depth
 // is unlinked in the scan that sees it. Needs the test database
-// (server.DefaultTestEnv) and pro.yml.
+// (server.DefaultTestEnv).
 
 import (
 	"context"
@@ -25,7 +25,7 @@ import (
 // payment leaves the chain before then, the reconcile follows the link,
 // takes the credit back and ends its Pro, holding the payment for review.
 func TestCryptoPaymentLeavingTheChainBeforeItIsFinalLosesItsGrant(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
@@ -83,7 +83,7 @@ func TestCryptoPaymentLeavingTheChainBeforeItIsFinalLosesItsGrant(t *testing.T) 
 // the invoice keeps only the code's hash, and its receipts' times are days.
 // Its Pro stays.
 func TestCryptoPaymentIsUnlinkedOnceItsChainIsFinal(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		wallet, taskSession := cryptoUnlinkTestRail(t, ctx)
@@ -133,7 +133,7 @@ func TestCryptoPaymentIsUnlinkedOnceItsChainIsFinal(t *testing.T) {
 // reference: an underpayment of its quote, recorded with the network, no
 // longer names it.
 func TestCryptoUnlinkForgetsAUsdcInvoicesRecordedPayments(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		_, taskSession := cryptoUnlinkTestRail(t, ctx)
@@ -174,7 +174,7 @@ func TestCryptoUnlinkForgetsAUsdcInvoicesRecordedPayments(t *testing.T) {
 // an amount stay, as the launch notes say; an exact time would join the
 // payment to the renewal or the code it bought.
 func TestCryptoUnlinkLeavesOnlyDays(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		wallet, taskSession := cryptoUnlinkTestRail(t, ctx)
@@ -242,7 +242,7 @@ func TestCryptoUnlinkLeavesOnlyDays(t *testing.T) {
 // keep, so no equality of amounts joins the network's renewal or balance to
 // the payment.
 func TestSolanaPayRevenueIsWholeCents(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoUnlinkTestRail(t, ctx)
@@ -281,7 +281,7 @@ func TestSolanaPayRevenueIsWholeCents(t *testing.T) {
 // one-shot no longer takes an account's invoice without its network, so no
 // renewal is written under the invoice's id, which no unlink would rename.
 func TestCryptoCreditAfterTheUnlinkOfAnInvoiceNeverCreditedMakesNothing(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		// the rail without its address pool refill: cryptoDbCreateIntent
@@ -398,7 +398,7 @@ func TestGiftRetentionKeepsAPaidOrdersAddressUntilItsCardsAreOwed(t *testing.T) 
 // supporter for the winback offers: the refund's event names no network, but
 // its marker names the renewal it ended, which is the network's.
 func TestCryptoRefundByCodeBlocksTheWinbackOffer(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		wallet, taskSession := cryptoUnlinkTestRail(t, ctx)

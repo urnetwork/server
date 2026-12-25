@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -412,4 +413,123 @@ func TestProviderEgressHealthHistoryAbortBeforeTheSwap(t *testing.T) {
 		connect.AssertEqual(t, testEgressHistoryCount(t, ctx, providerEgressHealthHistoryTable, clientId), 1)
 		connect.AssertEqual(t, MigrateProviderEgressHealthHistoryToPartitions(ctx, now, ProviderEgressHealthHistoryCutoverOptions{Abort: true, Logf: t.Logf}), nil)
 	})
+}
+
+// Autovacuum takes a day after a fixed number of new rows, however many the day
+// holds, so the URL probe census, which reads the last four hours through an
+// index only, fetches at most that many of a day's rows from the heap. With
+// PostgreSQL's default a day of 6.5 million rows waits for 1.3 million new
+// ones, more than the census reads, so it can fetch every row it reads.
+//
+// Each day, one from the cutover and one from the runway, has the statistics of
+// 6.5 million rows, and its last four hours arrive in ten steps. After each
+// step PostgreSQL's rule on the day's settings says whether autovacuum is due,
+// and the test then vacuums the day itself. When autovacuum really runs does
+// not matter: it can only vacuum sooner.
+func TestProviderEgressHealthHistoryDayVacuumsByRowCount(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		const providerCount = 15000
+		threshold := float64(DefaultProviderEgressHealthHistorySettings().VacuumInsertThreshold)
+		cutoverDay := server.PartitionGranularityDaily.RangeStart(server.NowUtc())
+		testEgressHistoryCutover(t, ctx, cutoverDay)
+		runwayDay := cutoverDay.AddDate(0, 0, DefaultProviderEgressHealthHistoryCutoverSettings().StagedAheadDays+2)
+		runway := providerEgressHealthHistoryPartitionFamily.EnsureRunway(ctx, runwayDay)
+		connect.AssertEqual(t, len(runway.Errors), 0)
+		testingSeedUrlProbeFleet(t, cutoverDay, providerCount)
+
+		for _, day := range []time.Time{cutoverDay, runwayDay} {
+			leaf := testEgressHistoryLeafName(day)
+			now := day.AddDate(0, 0, 1).Add(-time.Microsecond)
+			testEgressHistoryFullDayStatistics(t, ctx, leaf)
+			newRows := 0
+			for i := range ProviderUrlProbeRunTarget {
+				measuredAt := now.Add(-time.Duration(ProviderUrlProbeRunTarget-1-i) * 20 * time.Minute)
+				server.Tx(ctx, func(tx server.PgTx) {
+					server.RaisePgResult(tx.Exec(ctx, `INSERT INTO provider_egress_health_history
+						(run_id,client_id,measured_at,ok_count,total_count,class_results,tls_authentication_failure,url_probe,url_probe_policy_version)
+						SELECT gen_random_uuid(),client_id,$1,1,1,'{}'::jsonb,false,true,1
+						FROM provider_egress_probe_cycle`, measuredAt))
+				})
+				newRows += providerCount
+				if testEgressHistoryVacuumTrigger(t, ctx, leaf) < float64(newRows) {
+					testingWaitToVacuum(t, ctx)
+					server.MaintenanceDb(ctx, func(conn server.PgConn) {
+						server.RaisePgResult(conn.Exec(ctx, "VACUUM public."+leaf))
+					})
+					testEgressHistoryFullDayStatistics(t, ctx, leaf)
+					newRows = 0
+				}
+			}
+
+			read, fetched := testEgressHistoryCensusFetches(t, ctx, now, leaf)
+			t.Logf("%s: the census read %.0f rows and fetched %.0f from the heap", leaf, read, fetched)
+			if read != float64(providerCount*ProviderUrlProbeRunTarget) {
+				t.Fatalf("the census read %.0f rows of %s through an index only", read, leaf)
+			}
+			if threshold < fetched {
+				t.Fatalf("the census fetched %.0f of the %.0f rows of %s from the heap, more than the %.0f a day takes before a vacuum", fetched, read, leaf, threshold)
+			}
+		}
+	})
+}
+
+// Gives the leaf the statistics of a full day: 6.5 million rows, about what a
+// day held in November 2026, on vacuumed pages that are not frozen.
+func testEgressHistoryFullDayStatistics(t testing.TB, ctx context.Context, leaf string) {
+	t.Helper()
+	server.MaintenanceDb(ctx, func(conn server.PgConn) {
+		var restored bool
+		server.Raise(conn.QueryRow(ctx, `SELECT pg_restore_relation_stats('schemaname', 'public', 'relname', $1::text,
+			'relpages', 68000, 'reltuples', 6500000::real, 'relallvisible', 68000, 'relallfrozen', 0)`, leaf).Scan(&restored))
+		connect.AssertEqual(t, restored, true)
+	}, server.OptReadWrite())
+}
+
+// How many new rows autovacuum waits for on the leaf, by PostgreSQL 18's rule
+// (relation_needs_vacanalyze): the insert threshold plus the insert scale
+// factor of the rows on pages not frozen, from the leaf's own settings or else
+// the server's.
+func testEgressHistoryVacuumTrigger(t testing.TB, ctx context.Context, leaf string) (trigger float64) {
+	t.Helper()
+	server.MaintenanceDb(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `
+			SELECT
+				COALESCE(
+					(SELECT option_value FROM pg_options_to_table(reloptions) WHERE option_name = 'autovacuum_vacuum_insert_threshold'),
+					current_setting('autovacuum_vacuum_insert_threshold')
+				)::float8 +
+				COALESCE(
+					(SELECT option_value FROM pg_options_to_table(reloptions) WHERE option_name = 'autovacuum_vacuum_insert_scale_factor'),
+					current_setting('autovacuum_vacuum_insert_scale_factor')
+				)::float8 * GREATEST(reltuples, 0) *
+				CASE WHEN 0 < relpages THEN 1 - LEAST(relallfrozen, relpages)::float8 / relpages ELSE 1 END
+			FROM pg_class
+			WHERE oid = to_regclass($1)
+			`, "public."+leaf).Scan(&trigger))
+	})
+	return
+}
+
+// The leaf's rows the census reads at now through an index only, and how many
+// of them it fetches from the heap, from its own plan.
+func testEgressHistoryCensusFetches(t testing.TB, ctx context.Context, now time.Time, leaf string) (read float64, fetched float64) {
+	t.Helper()
+	var plans []testingUrlCompletedPlan
+	server.Db(ctx, func(conn server.PgConn) {
+		providerUrlProbeFleetRead(ctx, conn, func(tx server.PgTx) {
+			var raw []byte
+			server.Raise(tx.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+providerUrlProbeFleetSql(SelectedProviderUrlProbePolicyVersion()),
+				now, ProvideModePublic, ProviderUrlProbeRunTarget, now.Add(-ProviderEgressProbeRefreshAge)).Scan(&raw))
+			server.Raise(json.Unmarshal(raw, &plans))
+		})
+	})
+	connect.AssertEqual(t, len(plans), 1)
+	testingWalkUrlCompletedPlan(plans[0].Plan, func(node testingUrlCompletedPlanNode) {
+		if node.RelationName == leaf && node.NodeType == "Index Only Scan" {
+			read += node.ActualRows * node.ActualLoops
+			fetched += node.HeapFetches
+		}
+	})
+	return
 }

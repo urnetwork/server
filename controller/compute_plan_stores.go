@@ -64,8 +64,6 @@ const (
 	// "The renewal-date extension is for customer satisfaction."
 	computeAppleExtendReasonSatisfaction = 1
 	computeAppleStatusActive             = 1
-	// Play's words for a cancel its user asked for, which they can undo.
-	playCancellationTypeUserStopRenewals = "USER_REQUESTED_STOP_RENEWALS"
 )
 
 // The stores' subscriptions (see the file header). Safe for concurrent use.

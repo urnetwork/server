@@ -7,6 +7,7 @@ import (
 	"math/bits"
 	"strings"
 
+	"filippo.io/edwards25519"
 	"golang.org/x/crypto/sha3"
 )
 
@@ -33,8 +34,9 @@ var moneroTags = map[byte]bool{
 }
 
 // A standard or subaddress (95 characters) or an integrated address (106): a
-// network tag, the spend and view keys, an integrated address's payment id,
-// and the first four bytes of the Keccak-256 of all of that.
+// network tag, the spend and view keys, which must be points of the curve, an
+// integrated address's payment id, and the first four bytes of the Keccak-256
+// of all of that.
 func normalizeMonero(address string) (string, error) {
 	if len(address) != 95 && len(address) != 106 {
 		return "", fmt.Errorf("%d characters, want 95 or 106", len(address))
@@ -60,7 +62,19 @@ func normalizeMonero(address string) (string, error) {
 	if !bytes.Equal(hash.Sum(nil)[:4], sum) {
 		return "", errors.New("bad Monero checksum")
 	}
+	// the spend and view keys, after the tag
+	if !moneroPoint(payload[1:33]) || !moneroPoint(payload[33:65]) {
+		return "", errors.New("a Monero key that is not a point of the curve")
+	}
 	return address, nil
+}
+
+// Whether key encodes a point of ed25519's curve, as Monero's own decoder
+// requires of both keys of an address (crypto::check_key). The encoding must be
+// the point's own: y below the field's prime, and no sign on x = 0.
+func moneroPoint(key []byte) bool {
+	point, err := new(edwards25519.Point).SetBytes(key)
+	return err == nil && bytes.Equal(point.Bytes(), key)
 }
 
 func moneroBase58Decode(s string) ([]byte, error) {

@@ -44,7 +44,13 @@ func TestPayinsUsageParses(t *testing.T) {
 	if notSent, _ := opts.Bool("--not-sent"); !notSent {
 		t.Fatalf("payins settle --not-sent: %v", opts)
 	}
+	opts = parse("payins", "settle-swap", "--transfer=xmr/test", "--btc-tx=withdrawal", "--btc-amount=0.0119")
+	if swap, _ := opts.Bool("settle-swap"); !swap || opts["--transfer"] != "xmr/test" || opts["--btc-tx"] != "withdrawal" || opts["--btc-amount"] != "0.0119" {
+		t.Fatalf("payins settle-swap parsed as %v", opts)
+	}
 	for _, args := range [][]string{
+		{"payins", "settle-swap", "--transfer=xmr/test", "--btc-tx=withdrawal"},
+		{"payins", "settle-swap", "--transfer=xmr/test", "--btc-amount=0.0119"},
 		{"payins", "settle", "--transfer=zec/2027-01-11/1799625660"},
 		{"payins", "settle", "--transfer=zec/2027-01-11/1799625660", "--sent=zec-tx-1", "--not-sent"},
 	} {

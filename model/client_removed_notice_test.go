@@ -379,9 +379,16 @@ func TestPublishClientRemovedNoticesResendsOnlyMoved(t *testing.T) {
 		start := time.Now()
 		callTimes := []time.Duration{}
 		calls := [][]server.Id{}
-		publishClientRemovedNotices(t.Context(), clientIds, settings, func(_ context.Context, clientIds []server.Id) []clientRemovedPublication {
+		publishClientRemovedNotices(t.Context(), clientRemovedBucketNotices(clientIds), settings, func(_ context.Context, notices []clientRemovedNotice) []clientRemovedPublication {
 			callTimes = append(callTimes, time.Since(start))
-			calls = append(calls, slices.Clone(clientIds))
+			clientIds := []server.Id{}
+			for _, notice := range notices {
+				if notice.channel != clientRemovedNoticeChannel(notice.clientId) {
+					t.Fatalf("a notice went on %s, not its bucket channel", notice.channel)
+				}
+				clientIds = append(clientIds, notice.clientId)
+			}
+			calls = append(calls, clientIds)
 			publications := make([]clientRemovedPublication, len(clientIds))
 			for i, clientId := range clientIds {
 				switch {
@@ -432,9 +439,9 @@ func TestPublishClientRemovedNoticesEndsAtItsDeadline(t *testing.T) {
 		defer cancel()
 		start := time.Now()
 		callCount := 0
-		publishClientRemovedNotices(ctx, clientIds, settings, func(_ context.Context, clientIds []server.Id) []clientRemovedPublication {
+		publishClientRemovedNotices(ctx, clientRemovedBucketNotices(clientIds), settings, func(_ context.Context, notices []clientRemovedNotice) []clientRemovedPublication {
 			callCount += 1
-			publications := make([]clientRemovedPublication, len(clientIds))
+			publications := make([]clientRemovedPublication, len(notices))
 			for i := range publications {
 				publications[i].err = errors.New("MOVED 512 192.0.2.1:6379")
 			}

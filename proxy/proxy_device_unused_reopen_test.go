@@ -322,6 +322,63 @@ func TestUnusedReopenScheduledOpensBuildOncePerProbeInterval(t *testing.T) {
 	})
 }
 
+// A single close expires even before the first refusal. An internal open
+// that skips client admission must not carry an old count forward either.
+func TestUnusedReopenExpiresBeforeAdmissionAndBeforeRecording(t *testing.T) {
+	settings := DefaultUnusedReopenSettings()
+	now := time.Unix(1_800_000_000, 0)
+	for _, admitFirst := range []bool{true, false} {
+		reopens := newUnusedReopens(settings)
+		proxyId := server.NewId()
+		reopens.closedUnused(proxyId, now)
+		expiry := now.Add(settings.Memory)
+		if admitFirst {
+			if err := reopens.admit(proxyId, proxyDevicePathWarmup, expiry); err != nil || reopens.len() != 0 {
+				t.Fatalf("expired single close at admission, err %v, records %d", err, reopens.len())
+			}
+		}
+		recent := expiry.Add(time.Minute)
+		reopens.closedUnused(proxyId, recent)
+		if err := reopens.admit(proxyId, proxyDevicePathWarmup, recent); err != nil {
+			t.Fatalf("one recent close after admission %t was refused, %v", admitFirst, err)
+		}
+		reopens.closedUnused(proxyId, recent.Add(time.Minute))
+		var refusal *proxyDeviceUnusedReopenRefusal
+		if err := reopens.admit(proxyId, proxyDevicePathWarmup, recent.Add(time.Minute)); !errors.As(err, &refusal) || refusal.retryAfter != settings.RetryAfter {
+			t.Fatalf("two recent closes after admission %t, want a refusal, got %v", admitFirst, err)
+		}
+	}
+}
+
+// A fresh, full history may reject new records. It must accept them again
+// once the old records expire, even if no old proxy opens again.
+func TestUnusedReopenFullHistoryRecoversWithoutGrowth(t *testing.T) {
+	settings := DefaultUnusedReopenSettings()
+	now := time.Unix(1_800_000_000, 0)
+	for _, capacity := range []int{4, settings.MaxEntries} {
+		settings.MaxEntries = capacity
+		reopens := newUnusedReopens(settings)
+		for range capacity {
+			reopens.closedUnused(server.NewId(), now)
+		}
+		proxyId := server.NewId()
+		for range settings.Limit {
+			reopens.closedUnused(proxyId, now.Add(time.Minute))
+		}
+		if err := reopens.admit(proxyId, proxyDevicePathHttp, now.Add(time.Minute)); err != nil || reopens.len() != capacity {
+			t.Fatalf("fresh history at capacity %d, err %v, records %d", capacity, err, reopens.len())
+		}
+		later := now.Add(settings.Memory + time.Minute)
+		for range settings.Limit {
+			reopens.closedUnused(proxyId, later)
+		}
+		var refusal *proxyDeviceUnusedReopenRefusal
+		if err := reopens.admit(proxyId, proxyDevicePathHttp, later); !errors.As(err, &refusal) {
+			t.Fatalf("a full history at capacity %d stopped tracking new proxies, got %v", capacity, err)
+		}
+	}
+}
+
 // The hold is bounded: whatever the number of unused devices in a row, the
 // refusal asks for a retry in RetryAfter, and an open is admitted at most
 // MaxProbeAfter after the last unused close. A proxy with no unused close for
@@ -363,7 +420,7 @@ func TestUnusedReopenHoldIsBounded(t *testing.T) {
 	}
 
 	// a sweep forgets the proxies with no unused close for Memory
-	for range unusedReopenSweepMinEntries {
+	for range 1024 {
 		reopens.closedUnused(server.NewId(), now)
 	}
 	reopens.closedUnused(server.NewId(), now.Add(settings.Memory))

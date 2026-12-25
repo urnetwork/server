@@ -1,0 +1,1417 @@
+{
+  "uid": "urnetwork-embed-partners",
+  "title": "urnetwork / embed partners",
+  "tags": [
+    "urnetwork",
+    "embed"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5m",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "graphTooltip": 1,
+  "editable": true,
+  "description": "Authenticated. How many Embed partners there are, and each partner's installations, users (24h / 7d / 30d) and billable data (24h / 7d / 30d, this and last UTC month), from one fleet-wide Taskworker snapshot every 15 minutes (server controller/embed_partner_metrics_controller.go, model/network_embed_partner_stats.go). A partner is a network that was ever Embed-enabled; users are its installations (the Embed client allowance population) that paid for a contract in the window; data is the billable bytes its clients paid for. Partners are companies: each series carries the partner's network id and network name, read at runtime; this document names none.",
+  "annotations": {
+    "list": []
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "env",
+        "label": "env",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "warp-mimir"
+        },
+        "query": "label_values(urnetwork_embed_snapshot_timestamp_seconds, env)",
+        "definition": "label_values(urnetwork_embed_snapshot_timestamp_seconds, env)",
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": false,
+        "multi": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "text",
+      "title": "what these numbers mean",
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "**Partners** are networks that were ever Embed-enabled (`network_embed`, server EMBED1.md §5): **enabled** while Embed is on, **disabled** after the team turned it off. A self-serve request (ur.io → Account → Embed) is not a partner until its pack starts; requests are counted by status. **Paying**: an enabled partner holding a paid balance that covers now (a Pro subscription or a data purchase); the Embed pack itself is a free monthly grant, so it never counts. **Pack**: an Embed monthly grant term covers now.\n\n**Installations** are what the Embed client allowance counts: the partner network's active top-level clients that are neither provider installs nor hosted proxies, one per running copy of the partner's app (idle for 30 days, an installation is deactivated and stops counting). **Users** in a window are the installations that paid for a contract inside it (the last-seen contract marker, stamped at most hourly). A partner is **active** in a window when at least one installation is a user in it.\n\n**Data** is billable bytes: the used bytes of settled contracts with escrow that the partner network's clients paid for (the bytes the per-client data caps meter), every top-level client of the network, hosted proxies included. **This month** and **last month** are exact UTC-month totals. The **24h / 7d / 30d** values are differences of a running total the refresh keeps per partner (one reading every 15 minutes, kept 31 days): a window is shown only once the readings reach back to its start, or to the partner's first enable. Until then, or after a history restart, the cell is empty and the partner is counted under *unknown*; the totals of a window appear only when every partner's is known.\n\nOne series per partner, labelled by its network id and network name (the 200 partners with the most users; `other` holds the rest). Refreshed every 15 minutes with the subscription snapshot on one taskworker; panels go empty after 20 minutes without a fresh snapshot."
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "snapshot age",
+      "description": "Age of the newest complete Embed partner snapshot. It disappears after 20 minutes or when its clock is more than 30 seconds in the future.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 900
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "time() - topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "refresh failures in a row",
+      "description": "Embed partner refreshes in a row that failed. The previous snapshot stays published until it is 20 minutes old.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 2
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_refresh_failures{env=\"$env\",service=\"taskworker\"})",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Embed partners",
+      "description": "Networks with Embed enabled now, and those that had it and were disabled.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_partners{env=\"$env\",service=\"taskworker\",state=\"enabled\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "legendFormat": "enabled"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_partners{env=\"$env\",service=\"taskworker\",state=\"disabled\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "B",
+          "instant": true,
+          "range": false,
+          "legendFormat": "disabled"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "active partners",
+      "description": "Enabled partners with at least one installation that paid for a contract inside the window.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_active_partners{env=\"$env\",service=\"taskworker\",window=\"24h\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "legendFormat": "24h"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_active_partners{env=\"$env\",service=\"taskworker\",window=\"7d\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "B",
+          "instant": true,
+          "range": false,
+          "legendFormat": "7d"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_active_partners{env=\"$env\",service=\"taskworker\",window=\"30d\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "C",
+          "instant": true,
+          "range": false,
+          "legendFormat": "30d"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "paying partners",
+      "description": "Enabled partners holding a paid balance that covers now (Pro or a data purchase). The Embed pack is a free grant and never counts.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_paying_partners{env=\"$env\",service=\"taskworker\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Embed requests",
+      "description": "Self-serve requests waiting for the owner (pending), and approved ones whose offer is not accepted yet.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_requests{env=\"$env\",service=\"taskworker\",status=\"pending\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "legendFormat": "pending"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_requests{env=\"$env\",service=\"taskworker\",status=\"approved\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "B",
+          "instant": true,
+          "range": false,
+          "legendFormat": "approved"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "installations (all partners)",
+      "description": "Every partner's installations, the Embed client allowance population.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 13
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum(max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_installations{env=\"$env\",service=\"taskworker\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "stat",
+      "title": "users (all partners)",
+      "description": "Installations that paid for a contract inside the window, every partner.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 4,
+        "y": 13
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum(max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_users{env=\"$env\",service=\"taskworker\",window=\"24h\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "legendFormat": "24h"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum(max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_users{env=\"$env\",service=\"taskworker\",window=\"7d\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "B",
+          "instant": true,
+          "range": false,
+          "legendFormat": "7d"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum(max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_users{env=\"$env\",service=\"taskworker\",window=\"30d\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "C",
+          "instant": true,
+          "range": false,
+          "legendFormat": "30d"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "stat",
+      "title": "data (all partners)",
+      "description": "Billable bytes of every partner inside the window. A window is empty while any partner's is unknown (see the next panels).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 10,
+        "y": 13
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decbytes",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_bytes{env=\"$env\",service=\"taskworker\",window=\"24h\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "legendFormat": "24h"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_bytes{env=\"$env\",service=\"taskworker\",window=\"7d\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "B",
+          "instant": true,
+          "range": false,
+          "legendFormat": "7d"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_bytes{env=\"$env\",service=\"taskworker\",window=\"30d\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "C",
+          "instant": true,
+          "range": false,
+          "legendFormat": "30d"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "stat",
+      "title": "data by UTC month (all partners)",
+      "description": "Exact billable bytes of every partner in the current and the previous UTC month.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 13
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decbytes",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_bytes{env=\"$env\",service=\"taskworker\",window=\"month\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "legendFormat": "this month"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_bytes{env=\"$env\",service=\"taskworker\",window=\"previous_month\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "B",
+          "instant": true,
+          "range": false,
+          "legendFormat": "last month"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "partners with unknown data",
+      "description": "Partners whose usage history does not reach back to the window's start yet, so their window and the totals are not shown.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 13
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_bytes_unknown_partners{env=\"$env\",service=\"taskworker\",window=\"24h\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "legendFormat": "24h"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_bytes_unknown_partners{env=\"$env\",service=\"taskworker\",window=\"7d\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "B",
+          "instant": true,
+          "range": false,
+          "legendFormat": "7d"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_bytes_unknown_partners{env=\"$env\",service=\"taskworker\",window=\"30d\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "C",
+          "instant": true,
+          "range": false,
+          "legendFormat": "30d"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "table",
+      "title": "users and data per partner",
+      "description": "One row per partner (network id and network name come from the metric labels at runtime). Users: installations that paid for a contract inside the window. Data: billable bytes; an empty 24h / 7d / 30d cell is a window whose history is not known yet.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 12,
+        "w": 24,
+        "x": 0,
+        "y": 17
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "data 24h"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "decbytes"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "data 7d"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "decbytes"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "data 30d"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "decbytes"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "data this month"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "decbytes"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "data last month"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "decbytes"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "enabled"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "no",
+                        "index": 0
+                      },
+                      "1": {
+                        "text": "yes",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "paying"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "no",
+                        "index": 0
+                      },
+                      "1": {
+                        "text": "yes",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "pack"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "no",
+                        "index": 0
+                      },
+                      "1": {
+                        "text": "yes",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "users 30d",
+            "desc": true
+          }
+        ],
+        "footer": {
+          "show": true,
+          "reducer": [
+            "sum"
+          ],
+          "fields": [
+            "installations",
+            "users 24h",
+            "users 7d",
+            "users 30d",
+            "data 24h",
+            "data 7d",
+            "data 30d",
+            "data this month",
+            "data last month"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_installations{env=\"$env\",service=\"taskworker\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_users{env=\"$env\",service=\"taskworker\",window=\"24h\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))",
+          "refId": "B",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_users{env=\"$env\",service=\"taskworker\",window=\"7d\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))",
+          "refId": "C",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_users{env=\"$env\",service=\"taskworker\",window=\"30d\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))",
+          "refId": "D",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_bytes{env=\"$env\",service=\"taskworker\",window=\"24h\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))",
+          "refId": "E",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_bytes{env=\"$env\",service=\"taskworker\",window=\"7d\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))",
+          "refId": "F",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_bytes{env=\"$env\",service=\"taskworker\",window=\"30d\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))",
+          "refId": "G",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_bytes{env=\"$env\",service=\"taskworker\",window=\"month\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))",
+          "refId": "H",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_bytes{env=\"$env\",service=\"taskworker\",window=\"previous_month\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))",
+          "refId": "I",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_flags{env=\"$env\",service=\"taskworker\",flag=\"enabled\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))",
+          "refId": "J",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_flags{env=\"$env\",service=\"taskworker\",flag=\"paying\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))",
+          "refId": "K",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_flags{env=\"$env\",service=\"taskworker\",flag=\"pack\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))",
+          "refId": "L",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "env": true,
+              "service": true,
+              "block": true,
+              "host": true,
+              "instance": true
+            },
+            "indexByName": {
+              "name": 0,
+              "network_id": 1,
+              "Value #J": 2,
+              "Value #K": 3,
+              "Value #L": 4,
+              "Value #A": 5,
+              "Value #B": 6,
+              "Value #C": 7,
+              "Value #D": 8,
+              "Value #E": 9,
+              "Value #F": 10,
+              "Value #G": 11,
+              "Value #H": 12,
+              "Value #I": 13
+            },
+            "renameByName": {
+              "Value #A": "installations",
+              "Value #B": "users 24h",
+              "Value #C": "users 7d",
+              "Value #D": "users 30d",
+              "Value #E": "data 24h",
+              "Value #F": "data 7d",
+              "Value #G": "data 30d",
+              "Value #H": "data this month",
+              "Value #I": "data last month",
+              "Value #J": "enabled",
+              "Value #K": "paying",
+              "Value #L": "pack"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "users in the last 24h by partner (top 10)",
+      "description": "Each partner's installations that paid for a contract in the 24 hours before each point, as the snapshots saw them.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 0,
+        "y": 29
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "topk(10, max by (network_id,name) (max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_users{env=\"$env\",service=\"taskworker\",window=\"24h\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))))",
+          "refId": "A",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{name}}"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "data in the last 24h by partner (top 10)",
+      "description": "Each partner's billable bytes in the 24 hours before each point, as the snapshots saw them. A gap is a window whose history was not known.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 12,
+        "y": 29
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decbytes",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "topk(10, max by (network_id,name) (max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_bytes{env=\"$env\",service=\"taskworker\",window=\"24h\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))))",
+          "refId": "A",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{name}}"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "partners over time",
+      "description": "Enabled partners, those active in the last 24 hours and 30 days, and those paying.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 8,
+        "x": 0,
+        "y": 39
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_partners{env=\"$env\",service=\"taskworker\",state=\"enabled\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "A",
+          "instant": false,
+          "range": true,
+          "legendFormat": "enabled"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_active_partners{env=\"$env\",service=\"taskworker\",window=\"24h\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "B",
+          "instant": false,
+          "range": true,
+          "legendFormat": "active 24h"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_active_partners{env=\"$env\",service=\"taskworker\",window=\"30d\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "C",
+          "instant": false,
+          "range": true,
+          "legendFormat": "active 30d"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_paying_partners{env=\"$env\",service=\"taskworker\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "D",
+          "instant": false,
+          "range": true,
+          "legendFormat": "paying"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "installations and users over time (all partners)",
+      "description": "Every partner's installations, and the users inside each window.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 8,
+        "x": 8,
+        "y": 39
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum(max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_installations{env=\"$env\",service=\"taskworker\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "A",
+          "instant": false,
+          "range": true,
+          "legendFormat": "installations"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum(max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_users{env=\"$env\",service=\"taskworker\",window=\"24h\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "B",
+          "instant": false,
+          "range": true,
+          "legendFormat": "users 24h"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum(max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_users{env=\"$env\",service=\"taskworker\",window=\"7d\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "C",
+          "instant": false,
+          "range": true,
+          "legendFormat": "users 7d"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum(max by (network_id,name,env,service,block,host,instance) (urnetwork_embed_partner_users{env=\"$env\",service=\"taskworker\",window=\"30d\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "D",
+          "instant": false,
+          "range": true,
+          "legendFormat": "users 30d"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "data over time (all partners)",
+      "description": "Every partner's billable bytes in the last 24 hours and so far this UTC month.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 8,
+        "x": 16,
+        "y": 39
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decbytes",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_bytes{env=\"$env\",service=\"taskworker\",window=\"24h\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "A",
+          "instant": false,
+          "range": true,
+          "legendFormat": "data 24h"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_embed_bytes{env=\"$env\",service=\"taskworker\",window=\"month\"} and on(env,service,block,host,instance) topk(1, (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_embed_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "B",
+          "instant": false,
+          "range": true,
+          "legendFormat": "data this month"
+        }
+      ]
+    }
+  ]
+}

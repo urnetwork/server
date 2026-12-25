@@ -85,6 +85,19 @@ package nginx
 // held to the ceiling a verified address is held to. Where the identity limit
 // is off, they are charged to the shared zone, as before.
 //
+// A known extender's address (LimitSettings.KnownExtender) carries many
+// people's traffic, so every limit of an address is
+// LimitSettings.ExtenderLimitFanOut times as high for it: the shared zone's and
+// a route zone's rate and burst, and the caps of requests in flight and of QUIC
+// connections. The identity limit's
+// ceiling and the key lookup zone, which are already identity_address_factor
+// addresses', are the larger of the two factors. An identity's own limits are
+// the same behind an extender. An address is asked about each time it is
+// charged, in the state it has: one that stops being a known extender's is held
+// to the ordinary limits from its next request, counting what it still has in
+// flight, with its buckets as full as an ordinary address could have left them,
+// so it is refused no longer than one that reached its limits.
+//
 // State is bounded: idle state is swept once its buckets refill, and at
 // LimitSettings.MaxAddressStates the least recently used idle address state
 // makes room; identity state is bounded the same way by MaxIdentityStates.
@@ -121,26 +134,46 @@ type limitInterface struct {
 	netConnections int
 	// addresses exempt from every limit
 	excludePrefixes []netip.Prefix
+	// how many times a route zone's rate and burst an address is allowed: one,
+	// and LimitSettings.ExtenderLimitFanOut in extender
+	addressFactor int
+	// the limits of a known extender's address on the same interface; nil in
+	// those limits themselves, and where they are the ordinary ones
+	extender *limitInterface
 
 	// the identity limit's own rate in milli-requests per second, per
 	// identity; non-positive means the identity limit is off, and every
 	// identity field is zero
 	identityMilliRequestsPerSecond float64
 	// requests one identity's bucket admits above its rate at once, nodelay:
-	// identity_burst, and never fewer than burst
+	// identity_burst, and never fewer than the burst of an ordinary address
 	identityBurst int
+	// the most requests in flight per identity: the interface's
+	// net_connections, whichever address they come from
+	identityNetConnections int
 	// an address's ceiling for requests whose credential verified: the
 	// shared zone's rate, burst and concurrency cap times
-	// identity_address_factor, where non-positive means no limit, as for the
-	// shared zone
+	// identity_address_factor, or times addressFactor where that is larger,
+	// where non-positive means no limit, as for the shared zone
 	ceilingMilliRequestsPerSecond float64
 	ceilingBurst                  int
 	ceilingNetConnections         int
 }
 
-// The limits of one route file interface. Its exclude_subnets and identity
-// fields were checked when the table was parsed.
-func newLimitInterface(routeInterface *RouteInterface) *limitInterface {
+// The limits of one route file interface, with those of a known extender's
+// address on it, extenderFanOut times an address's. Its exclude_subnets and
+// identity fields were checked when the table was parsed.
+func newLimitInterface(routeInterface *RouteInterface, extenderFanOut int) *limitInterface {
+	limits := newAddressLimitInterface(routeInterface, 1)
+	if 1 < extenderFanOut {
+		limits.extender = newAddressLimitInterface(routeInterface, extenderFanOut)
+	}
+	return limits
+}
+
+// The limits of an address that is allowed addressFactor times the interface's
+// rate_limit.
+func newAddressLimitInterface(routeInterface *RouteInterface, addressFactor int) *limitInterface {
 	rateLimit := routeInterface.RateLimit
 	excludePrefixes := []netip.Prefix{}
 	for _, excludeSubnet := range rateLimit.ExcludeSubnets {
@@ -153,17 +186,19 @@ func newLimitInterface(routeInterface *RouteInterface) *limitInterface {
 	}
 	limits := &limitInterface{
 		name:                   routeInterface.Name,
-		milliRequestsPerSecond: limitMilliRequestsPerSecond(rateLimit.RequestsPerMinute),
-		burst:                  rateLimit.Burst,
-		netConnections:         rateLimit.NetConnections,
+		milliRequestsPerSecond: limitMilliRequestsPerSecond(rateLimit.RequestsPerMinute) * float64(addressFactor),
+		burst:                  rateLimit.Burst * addressFactor,
+		netConnections:         rateLimit.NetConnections * addressFactor,
 		excludePrefixes:        excludePrefixes,
+		addressFactor:          addressFactor,
 	}
 	if 0 < rateLimit.IdentityRequestsPerMinute {
-		factor := max(1, rateLimit.IdentityAddressFactor)
+		factor := max(addressFactor, rateLimit.IdentityAddressFactor)
 		limits.identityMilliRequestsPerSecond = limitMilliRequestsPerSecond(rateLimit.IdentityRequestsPerMinute)
 		// never below one address's burst (the file header)
 		limits.identityBurst = max(rateLimit.IdentityBurst, rateLimit.Burst)
-		limits.ceilingMilliRequestsPerSecond = limits.milliRequestsPerSecond * float64(factor)
+		limits.identityNetConnections = rateLimit.NetConnections
+		limits.ceilingMilliRequestsPerSecond = limitMilliRequestsPerSecond(rateLimit.RequestsPerMinute) * float64(factor)
 		limits.ceilingBurst = rateLimit.Burst * factor
 		limits.ceilingNetConnections = rateLimit.NetConnections * factor
 	}
@@ -235,13 +270,13 @@ func newLimitKeyLookupZone(serviceName string) *limitRouteZone {
 	}
 }
 
-// The rate and burst of the zone's bucket on an interface: its own, or the
-// interface's ceiling's for the key lookup zone.
+// The rate and burst of the zone's bucket on an interface: its own, times the
+// address's factor, or the interface's ceiling's for the key lookup zone.
 func (self *limitRouteZone) bucketLimits(limitInterface *limitInterface) (milliRequestsPerSecond float64, burst int) {
 	if self.keyLookup {
 		return limitInterface.ceilingMilliRequestsPerSecond, limitInterface.ceilingBurst
 	}
-	return self.milliRequestsPerSecond, self.burst
+	return self.milliRequestsPerSecond * float64(limitInterface.addressFactor), self.burst * limitInterface.addressFactor
 }
 
 // The zone a request of a location with routeZone is charged to on the
@@ -451,6 +486,15 @@ func (self *limitBucket) takeWithLock(rate float64, burst int, nowMs int64) bool
 	return true
 }
 
+// Changes what the bucket is limited by from now on, from fromRate to a lower
+// or higher rate and burst. It keeps what it holds, and no more than the lower
+// limits would have let it hold, so it admits again after one request's decay
+// at most.
+func (self *limitBucket) relimitWithLock(fromRate float64, burst int, nowMs int64) {
+	self.charged = min(self.remainingWithLock(fromRate, nowMs), float64(burst+1)*1000)
+	self.lastMs = nowMs
+}
+
 // The wait from nowMs until the bucket would admit one more request: zero
 // while it admits, otherwise the least whole milliseconds of decay, counted
 // from its last charge as remainingWithLock counts them, that bring it
@@ -500,6 +544,9 @@ type LimitIdentity struct {
 const (
 	limitRateClassDefault   = "default"
 	limitRateClassValidator = "validator"
+	// a refusal of a known extender's address, or of a client behind it, that
+	// is not a validator's
+	limitRateClassExtender = "extender"
 )
 
 // The SN25 validator rate class: an admitted validator's requests, charged to
@@ -518,7 +565,7 @@ func (self *limitInterface) identityLimits(identity LimitIdentity) (milliRequest
 	if identity.Validator {
 		return limitMilliRequestsPerSecond(validatorClassRequestsPerMinute), validatorClassBurst, validatorClassNetConnections
 	}
-	return self.identityMilliRequestsPerSecond, self.identityBurst, self.netConnections
+	return self.identityMilliRequestsPerSecond, self.identityBurst, self.identityNetConnections
 }
 
 // Whether the identity is none.
@@ -674,7 +721,9 @@ type limitAddrKey struct {
 // stateLock.
 type limitAddrState struct {
 	limitStateNode
-	key            limitAddrKey
+	key limitAddrKey
+	// the limits it was last charged under: its interface's, or a known
+	// extender's on it (relimitWithLock)
 	limitInterface *limitInterface
 	sharedBucket   limitBucket
 	// the identity limit's ceiling, which requests with an identity charge
@@ -772,6 +821,23 @@ func (self *limitIdentityState) idleWithLock() bool {
 func (self *limitIdentityState) fullWithLock(nowMs int64) bool {
 	milliRequestsPerSecond, _, _ := self.limitInterface.identityLimits(self.key.identity)
 	return self.bucket.remainingWithLock(milliRequestsPerSecond, nowMs) <= 0
+}
+
+// Holds the state to other limits of its interface from now on, when its address
+// became or stopped being a known extender's.
+func (self *limitAddrState) relimitWithLock(limitInterface *limitInterface, nowMs int64) {
+	from := self.limitInterface
+	if from == limitInterface {
+		return
+	}
+	self.limitInterface = limitInterface
+	self.sharedBucket.relimitWithLock(from.milliRequestsPerSecond, limitInterface.burst, nowMs)
+	self.ceilingBucket.relimitWithLock(from.ceilingMilliRequestsPerSecond, limitInterface.ceilingBurst, nowMs)
+	for routeZone, routeBucket := range self.routeBuckets {
+		fromRate, _ := routeZone.bucketLimits(from)
+		_, burst := routeZone.bucketLimits(limitInterface)
+		routeBucket.relimitWithLock(fromRate, burst, nowMs)
+	}
 }
 
 // The front's limit state, for every interface. Safe for concurrent use.
@@ -883,6 +949,7 @@ func (self *frontLimits) acquireRequest(limitInterface *limitInterface, addr net
 	if limitInterface.excluded(addr) {
 		return func() {}, limitOutcomeAdmitted, 0
 	}
+	limitInterface = self.addressLimits(limitInterface, addr)
 	routeZone = limitInterface.chargedRouteZone(routeZone)
 	if routeZone != nil || !limitInterface.identityEnabled() {
 		identity = LimitIdentity{}
@@ -1052,6 +1119,7 @@ func (self *frontLimits) acquireRouteOverflow(limitInterface *limitInterface, ad
 	if limitInterface.excluded(addr) {
 		return func() {}, limitOutcomeAdmitted
 	}
+	limitInterface = self.addressLimits(limitInterface, addr)
 
 	var addrState *limitAddrState
 	var identityState *limitIdentityState
@@ -1108,6 +1176,7 @@ func (self *frontLimits) acquireQuicConnection(limitInterface *limitInterface, a
 	if limitInterface.excluded(addr) || limitInterface.netConnections <= 0 {
 		return func() {}, limitOutcomeAdmitted
 	}
+	limitInterface = self.addressLimits(limitInterface, addr)
 
 	var addrState *limitAddrState
 	outcome := func() limitOutcome {
@@ -1147,15 +1216,40 @@ func (self *frontLimits) acquireQuicConnection(limitInterface *limitInterface, a
 	}, limitOutcomeAdmitted
 }
 
-// The state of (interface, addr), created full when absent. At
-// MaxAddressStates the least recently used idle state is dropped to make
-// room; false when every state has something in flight.
+// Whether a normalized address is a known extender's (the file header).
+func (self *frontLimits) knownExtender(addr netip.Addr) bool {
+	return self.settings.KnownExtender != nil && self.settings.KnownExtender(addr)
+}
+
+// The limits a normalized address is held to on the interface.
+func (self *frontLimits) addressLimits(limitInterface *limitInterface, addr netip.Addr) *limitInterface {
+	if limitInterface.extender != nil && self.knownExtender(addr) {
+		return limitInterface.extender
+	}
+	return limitInterface
+}
+
+// The rate_class label of a refusal of addr on the interface, of a request that
+// is not a validator's.
+func (self *frontLimits) refusalRateClass(limitInterface *limitInterface, addr netip.Addr) string {
+	addr = normalizeLimitAddr(addr)
+	if !limitInterface.excluded(addr) && self.knownExtender(addr) {
+		return limitRateClassExtender
+	}
+	return limitRateClassDefault
+}
+
+// The state of (interface, addr), created full when absent, held to
+// limitInterface from now on. At MaxAddressStates the least recently used idle
+// state is dropped to make room; false when every state has something in
+// flight.
 func (self *frontLimits) addrStateWithLock(limitInterface *limitInterface, addr netip.Addr, now time.Time) (*limitAddrState, bool) {
 	key := limitAddrKey{
 		interfaceName: limitInterface.name,
 		addr:          addr,
 	}
 	if addrState, ok := self.addrStates.lookupWithLock(key); ok {
+		addrState.relimitWithLock(limitInterface, self.nowMs(now))
 		return addrState, true
 	}
 	addrState := &limitAddrState{

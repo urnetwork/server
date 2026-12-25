@@ -274,7 +274,16 @@ func claimProviderUrlProbeDue(ctx context.Context, now time.Time, limit, shardIn
 						ordinaryExpiryComplete = ordinaryExpiry && expired < providerUrlProbeExpiryClients
 					}
 					observation.measure(ProviderUrlProbeDueClaimQueryRows, func() {
-						rows, err := tx.Query(ctx, providerUrlProbeDueSql(shardIndex, shardCount, result.CompletedRunPriorityReady),
+						claimSql := providerUrlProbeDueSql(shardIndex, shardCount, result.CompletedRunPriorityReady)
+						// only the sharded statement, one branch per owned slot,
+						// costs more to plan than to run
+						genericPlan := 1 < shardCount
+						if genericPlan {
+							for _, setting := range providerUrlProbeClaimPlanSettings {
+								server.RaisePgResult(tx.Exec(ctx, setting))
+							}
+						}
+						rows, err := tx.Query(ctx, claimSql,
 							now.UTC(), ProvideModePublic, limit, shardCount, shardIndex,
 							ProviderUrlProbeRunTarget, now.Add(ProviderEgressProbeAttemptBackoff).UTC())
 						server.WithPgResult(rows, err, func() {
@@ -294,6 +303,14 @@ func claimProviderUrlProbeDue(ctx context.Context, now time.Time, limit, shardIn
 								result.Providers = append(result.Providers, provider)
 							}
 						})
+						if genericPlan {
+							for _, setting := range providerUrlProbeClaimPlanRestore {
+								server.RaisePgResult(tx.Exec(ctx, setting))
+							}
+						}
+						if Testing_ProviderUrlProbeClaimSession != nil {
+							Testing_ProviderUrlProbeClaimSession(ctx, tx, claimSql)
+						}
 					})
 					if pass != 0 || len(result.Providers) != 0 || repairProviderUrlProbeLegacyDeadlines(ctx, tx, now, limit, shardIndex, shardCount) == 0 {
 						return
@@ -316,6 +333,38 @@ func claimProviderUrlProbeDue(ctx context.Context, now time.Time, limit, shardIn
 	// ordinary admission reads neither completed counts nor their expiry.
 	return result
 }
+
+// A sharded claim runs on one generic plan, built once for each session that
+// prepares it and reused by every later claim there. The sharded statement is
+// a union of one ordered branch per owned slot (256 at the production 4
+// shards), and planning it takes 30-55 ms on Main (12-18), against 0.3 ms to
+// reuse a built plan; on a 100k local fleet, custom planning took 8-10 ms and
+// ran longer than the executor's own start and end (2-4 ms), and the generic
+// plan executed as fast as the custom one (10-27 ms both). Each execution that
+// planned a custom plan paid that, and the claims spent about one backend of
+// Main's CPU (15-17 ms a call) outside their executions. The generic plan is
+// the one the 100k-fleet plan tests check for the ordinary and the priority
+// claim at 3, 4 and 256 shards (TestUrlProbeDueEmptyShardPlan,
+// TestUrlCompletedPriority100kGenericClaimPlans), and on Main its estimated
+// cost is below the custom plan's. The single-shard claim keeps the planner's
+// choice: it plans in 1-2.5 ms, and its generic plan executed 5-7 times slower
+// than its custom one on the same fleet. The setting is transaction-local and
+// is put back after the claim, so the transaction's other statements
+// (maintenance, the legacy repair) plan as before.
+var providerUrlProbeClaimPlanSettings = []string{
+	`SET LOCAL plan_cache_mode = force_generic_plan`,
+}
+
+// Back to the session's own setting for the rest of the claim's transaction.
+var providerUrlProbeClaimPlanRestore = []string{
+	`SET LOCAL plan_cache_mode = DEFAULT`,
+}
+
+// Testing_ProviderUrlProbeClaimSession, when set, runs right after the claim's
+// statement (claimSql) on the session that ran it, inside the claim's
+// transaction, so a test can read how the session planned it. Test only, and
+// never set in production.
+var Testing_ProviderUrlProbeClaimSession func(ctx context.Context, query server.PgCanQuery, claimSql string)
 
 // One shared statement is exercised by admission and its query-plan regression.
 func providerUrlProbeDueSql(shardIndex, shardCount int, priorities ...bool) string {

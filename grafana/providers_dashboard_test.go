@@ -50,7 +50,7 @@ func providersPerProcessMetric(metric string) bool {
 // fleet, is scoped to the env and is documented.
 func TestProvidersDashboardShowsTheEgressBuckets(t *testing.T) {
 	dashboard := readTestDashboard(t, "providers.json")
-	expressions := dashboardExpressions(dashboard)
+	expressions := dashboardRawExpressions(dashboard)
 	joined := strings.Join(expressions, "\n")
 
 	// each question the row answers, and the read that answers it

@@ -3530,6 +3530,243 @@
    "description": "Each derivation's peak heap over its read of the day and its solve, the planner's projection of the next, and MaxSolveBytes, over time (GEOMAP \u00a75.3, \"Scale\"). The aggregation keeps a bounded reservoir of samples per ordered pair, so the heap follows the pairs, not the pings. A projection climbing toward the budget is the fleet outgrowing the host's memory; SIGNALS.md \u00a72.19c finds it at 80 %."
   },
   {
+   "id": 195,
+   "type": "timeseries",
+   "title": "providers flagged by light speed",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "warp-mimir"
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 24,
+    "x": 0,
+    "y": 127
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "decimals": 0,
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 12,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "warp-mimir"
+     },
+     "expr": "max by (listed, closest) (urnetwork_stats_derive_light_bound_falsified{env=\"$env\"})",
+     "refId": "A",
+     "legendFormat": "listed {{listed}}, closest {{closest}}"
+    }
+   ],
+   "description": "Providers each derivation flagged as listed in a country that light speed rules out (\u00a75.9): at least two independent extenders they pinged are farther from every city of that country than light travels in the round trip, past the extender's genesis radius and 300 km of slack, and none of those extenders rules out so many providers that it is suspect itself. By the listed country and the country of the provider's closest extender; at most 20 pairs, the rest as other/other. A flag moves and excludes nothing (owner, 2026-12-21): a rising pair is a fleet listed where it cannot be, or an egress that leaves elsewhere than the device sits, for an operator to look at."
+  },
+  {
+   "id": 196,
+   "type": "timeseries",
+   "title": "providers by what their pings say about their country",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "warp-mimir"
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 0,
+    "y": 135
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "decimals": 0,
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 12,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "warp-mimir"
+     },
+     "expr": "max by (verdict) (urnetwork_stats_derive_country_check_providers{env=\"$env\"})",
+     "refId": "A",
+     "legendFormat": "{{verdict}}"
+    }
+   ],
+   "description": "Pinged providers by what each derivation's country check says about the country they are listed in. One rule for every provider: the differences between a provider's round trips to several proven extenders, which do not hold the delay its own line or a tunnel adds. moved: the pings place it in another country. dropped: the pings only rule the listed country out. The confirmed ones lasted two runs in a row, or three days when many came at once. unexplained: the pings fit no country, so they say nothing. unmeasured: pinged, but fewer than three proven extenders near the listed country; a provider that pings no extender is not counted here. Counted only: no provider is moved or dropped (owner, 2026-12-23)."
+  },
+  {
+   "id": 197,
+   "type": "timeseries",
+   "title": "providers whose pings disagree with their country",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "warp-mimir"
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 135
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "decimals": 0,
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 12,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "warp-mimir"
+     },
+     "expr": "max by (listed, measured) (urnetwork_stats_derive_country_check_disagreements{env=\"$env\"})",
+     "refId": "A",
+     "legendFormat": "listed {{listed}}, measured {{measured}}"
+    }
+   ],
+   "description": "The providers of the country check that disagree, by the country they are listed in and the one their pings place them in; none when the pings only rule the listed one out. At most 20 pairs, the rest as other/other. Counted only."
+  },
+  {
+   "id": 198,
+   "type": "timeseries",
+   "title": "extenders the country check can judge with",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "warp-mimir"
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 135
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "decimals": 0,
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 12,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "warp-mimir"
+     },
+     "expr": "max by (state) (urnetwork_stats_derive_country_check_extenders{env=\"$env\"})",
+     "refId": "A",
+     "legendFormat": "{{state}}"
+    },
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "warp-mimir"
+     },
+     "expr": "max(urnetwork_stats_derive_country_check_held{env=\"$env\"})",
+     "refId": "B",
+     "legendFormat": "verdicts held (1 = yes)"
+    }
+   ],
+   "description": "The pinged extenders by whether nodes of other networks near them prove the place they are listed at; only proven ones judge. A fall takes the measured providers with it. held is 1 while verdicts wait that came with too many others at once (more than 20 and more than 1 % of the measured newly disagreed in one run); they are confirmed after three days, so look for a carrier outage or a bad place list before then."
+  },
+  {
    "id": 62,
    "type": "row",
    "title": "activations",
@@ -3538,7 +3775,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 127
+    "y": 143
    },
    "panels": []
   },
@@ -3554,7 +3791,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 128
+    "y": 144
    },
    "fieldConfig": {
     "defaults": {
@@ -3611,7 +3848,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 128
+    "y": 144
    },
    "fieldConfig": {
     "defaults": {
@@ -3660,6 +3897,7 @@
    "id": 65,
    "type": "timeseries",
    "title": "probe step time, p95",
+   "interval": "1m",
    "datasource": {
     "type": "prometheus",
     "uid": "warp-mimir"
@@ -3668,7 +3906,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 136
+    "y": 152
    },
    "fieldConfig": {
     "defaults": {
@@ -3706,12 +3944,12 @@
       "type": "prometheus",
       "uid": "warp-mimir"
      },
-     "expr": "histogram_quantile(0.95, sum by (le, step) (rate(urnetwork_extender_activation_step_seconds_bucket{env=\"$env\",service=\"api\"}[$__rate_interval])))",
+     "expr": "histogram_quantile(0.95, sum by (le, step) (avg_over_time(env_service_le_step:urnetwork_extender_activation_step_seconds_bucket:rate75s{env=\"$env\",service=\"api\"}[$__interval])))",
      "refId": "A",
      "legendFormat": "{{step}}"
     }
    ],
-   "description": "The 95th percentile of how long each activation probe step ran: the tcp challenge, the forward through it, each dns port, quic. The steps share one 10 s budget, in that order, and a dns port has 3 s of its own, so a tcp challenge near 10 s leaves the forward nothing; the buckets end at 10 s."
+   "description": "The 95th percentile of how long each activation probe step ran: the tcp challenge, the forward through it, each dns port, quic. The steps share one 10 s budget, in that order, and a dns port has 3 s of its own, so a tcp challenge near 10 s leaves the forward nothing; the buckets end at 10 s. Reads the recorded series env_service_le_step:urnetwork_extender_activation_step_seconds_bucket:rate75s (warp grafana/recording), which the Mimir ruler evaluates every minute and stamps a minute back, so the newest minute or two fill in late; its values are the raw counters' at the same step."
   },
   {
    "id": 66,
@@ -3725,7 +3963,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 136
+    "y": 152
    },
    "fieldConfig": {
     "defaults": {
@@ -3782,7 +4020,7 @@
     "h": 8,
     "w": 24,
     "x": 0,
-    "y": 144
+    "y": 160
    },
    "fieldConfig": {
     "defaults": {
@@ -3836,7 +4074,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 152
+    "y": 168
    },
    "panels": []
   },
@@ -3852,7 +4090,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 153
+    "y": 169
    },
    "fieldConfig": {
     "defaults": {
@@ -3909,7 +4147,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 153
+    "y": 169
    },
    "fieldConfig": {
     "defaults": {
@@ -3966,7 +4204,7 @@
     "h": 9,
     "w": 12,
     "x": 0,
-    "y": 161
+    "y": 177
    },
    "fieldConfig": {
     "defaults": {
@@ -4014,7 +4252,7 @@
     "h": 9,
     "w": 12,
     "x": 12,
-    "y": 161
+    "y": 177
    },
    "fieldConfig": {
     "defaults": {
@@ -4071,7 +4309,7 @@
     "h": 8,
     "w": 8,
     "x": 0,
-    "y": 170
+    "y": 186
    },
    "fieldConfig": {
     "defaults": {
@@ -4128,7 +4366,7 @@
     "h": 8,
     "w": 8,
     "x": 8,
-    "y": 170
+    "y": 186
    },
    "fieldConfig": {
     "defaults": {
@@ -4185,7 +4423,7 @@
     "h": 8,
     "w": 8,
     "x": 16,
-    "y": 170
+    "y": 186
    },
    "fieldConfig": {
     "defaults": {
@@ -4239,7 +4477,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 178
+    "y": 194
    },
    "panels": []
   },
@@ -4255,7 +4493,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 179
+    "y": 195
    },
    "fieldConfig": {
     "defaults": {
@@ -4318,7 +4556,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 187
+    "y": 203
    },
    "panels": []
   },
@@ -4334,7 +4572,7 @@
     "h": 5,
     "w": 6,
     "x": 0,
-    "y": 188
+    "y": 204
    },
    "fieldConfig": {
     "defaults": {
@@ -4388,7 +4626,7 @@
     "h": 5,
     "w": 6,
     "x": 6,
-    "y": 188
+    "y": 204
    },
    "fieldConfig": {
     "defaults": {
@@ -4442,7 +4680,7 @@
     "h": 5,
     "w": 6,
     "x": 12,
-    "y": 188
+    "y": 204
    },
    "fieldConfig": {
     "defaults": {
@@ -4496,7 +4734,7 @@
     "h": 5,
     "w": 6,
     "x": 18,
-    "y": 188
+    "y": 204
    },
    "fieldConfig": {
     "defaults": {
@@ -4550,7 +4788,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 193
+    "y": 209
    },
    "fieldConfig": {
     "defaults": {
@@ -4607,7 +4845,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 193
+    "y": 209
    },
    "fieldConfig": {
     "defaults": {
@@ -4664,7 +4902,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 201
+    "y": 217
    },
    "fieldConfig": {
     "defaults": {
@@ -4739,7 +4977,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 201
+    "y": 217
    },
    "fieldConfig": {
     "defaults": {
@@ -4805,7 +5043,7 @@
     "h": 8,
     "w": 24,
     "x": 0,
-    "y": 209
+    "y": 225
    },
    "fieldConfig": {
     "defaults": {
@@ -4859,7 +5097,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 217
+    "y": 233
    },
    "panels": []
   },
@@ -4875,7 +5113,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 218
+    "y": 234
    },
    "fieldConfig": {
     "defaults": {
@@ -4932,7 +5170,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 218
+    "y": 234
    },
    "fieldConfig": {
     "defaults": {
@@ -5004,7 +5242,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 226
+    "y": 242
    },
    "panels": []
   },
@@ -5020,7 +5258,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 227
+    "y": 243
    },
    "fieldConfig": {
     "defaults": {
@@ -5086,7 +5324,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 227
+    "y": 243
    },
    "fieldConfig": {
     "defaults": {

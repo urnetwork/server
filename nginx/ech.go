@@ -113,69 +113,75 @@ type EchKeyFileContents struct {
 // Parses and checks ech.yml's content. Errors name the field and the key's
 // index, never a value.
 func ParseEchKeyFile(raw []byte) (*EchKeyFileContents, error) {
+	return parseEchKeyFile(raw, EchKeyFileResource)
+}
+
+// Parses and checks a key file in ech.yml's format, its errors naming
+// resource.
+func parseEchKeyFile(raw []byte, resource string) (*EchKeyFileContents, error) {
 	if echKeyFileMaxBytes < len(raw) {
-		return nil, fmt.Errorf("%s: over %d bytes", EchKeyFileResource, echKeyFileMaxBytes)
+		return nil, fmt.Errorf("%s: over %d bytes", resource, echKeyFileMaxBytes)
 	}
 	var file EchKeyFile
 	decoder := yaml.NewDecoder(bytes.NewReader(raw))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&file); err != nil && err != io.EOF {
 		// a yaml error can quote the content
-		return nil, fmt.Errorf("%s: not the expected fields", EchKeyFileResource)
+		return nil, fmt.Errorf("%s: not the expected fields", resource)
 	}
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
-		return nil, fmt.Errorf("%s: more than one document", EchKeyFileResource)
+		return nil, fmt.Errorf("%s: more than one document", resource)
 	}
 
 	if len(file.PublicNames) == 0 {
-		return nil, fmt.Errorf("%s: no public names", EchKeyFileResource)
+		return nil, fmt.Errorf("%s: no public names", resource)
 	}
 	if echPublicNameMaxCount < len(file.PublicNames) {
-		return nil, fmt.Errorf("%s: more than %d public names", EchKeyFileResource, echPublicNameMaxCount)
+		return nil, fmt.Errorf("%s: more than %d public names", resource, echPublicNameMaxCount)
 	}
 	contents := &EchKeyFileContents{}
 	for i, publicName := range file.PublicNames {
 		if !connect.EchPublicNameValid(publicName) || publicName != strings.ToLower(publicName) {
-			return nil, fmt.Errorf("%s: public name %d is not a lowercase dotted dns name", EchKeyFileResource, i)
+			return nil, fmt.Errorf("%s: public name %d is not a lowercase dotted dns name", resource, i)
 		}
 		if slices.Contains(contents.PublicNames, publicName) {
-			return nil, fmt.Errorf("%s: public name %d is listed twice", EchKeyFileResource, i)
+			return nil, fmt.Errorf("%s: public name %d is listed twice", resource, i)
 		}
 		contents.PublicNames = append(contents.PublicNames, publicName)
 	}
 	if echKeyMaxCount < len(file.Keys) {
-		return nil, fmt.Errorf("%s: more than %d keys", EchKeyFileResource, echKeyMaxCount)
+		return nil, fmt.Errorf("%s: more than %d keys", resource, echKeyMaxCount)
 	}
 	configIds := []uint8{}
 	for i, fileKey := range file.Keys {
 		configBytes, err := base64.StdEncoding.DecodeString(fileKey.Config)
 		if err != nil {
-			return nil, fmt.Errorf("%s: key %d config is not standard base64", EchKeyFileResource, i)
+			return nil, fmt.Errorf("%s: key %d config is not standard base64", resource, i)
 		}
 		config, err := connect.ParseEchConfig(configBytes)
 		if err != nil {
-			return nil, fmt.Errorf("%s: key %d config: %w", EchKeyFileResource, i, err)
+			return nil, fmt.Errorf("%s: key %d config: %w", resource, i, err)
 		}
 		if err := config.Usable(); err != nil {
-			return nil, fmt.Errorf("%s: key %d config is not usable: %w", EchKeyFileResource, i, err)
+			return nil, fmt.Errorf("%s: key %d config is not usable: %w", resource, i, err)
 		}
 		if !slices.Contains(contents.PublicNames, config.PublicName) {
-			return nil, fmt.Errorf("%s: key %d config's public name is not listed", EchKeyFileResource, i)
+			return nil, fmt.Errorf("%s: key %d config's public name is not listed", resource, i)
 		}
 		if slices.Contains(configIds, config.ConfigId) {
-			return nil, fmt.Errorf("%s: key %d config id %d is another key's", EchKeyFileResource, i, config.ConfigId)
+			return nil, fmt.Errorf("%s: key %d config id %d is another key's", resource, i, config.ConfigId)
 		}
 		configIds = append(configIds, config.ConfigId)
 		privateKey, err := base64.StdEncoding.DecodeString(fileKey.PrivateKey)
 		if err != nil {
-			return nil, fmt.Errorf("%s: key %d private key is not standard base64", EchKeyFileResource, i)
+			return nil, fmt.Errorf("%s: key %d private key is not standard base64", resource, i)
 		}
 		if err := connect.EchKeyMatchesConfig(config, privateKey); err != nil {
-			return nil, fmt.Errorf("%s: key %d private key is not its config's", EchKeyFileResource, i)
+			return nil, fmt.Errorf("%s: key %d private key is not its config's", resource, i)
 		}
 		if fileKey.Created.IsZero() {
-			return nil, fmt.Errorf("%s: key %d has no created time", EchKeyFileResource, i)
+			return nil, fmt.Errorf("%s: key %d has no created time", resource, i)
 		}
 		contents.Keys = append(contents.Keys, &EchKey{
 			Config:     config,

@@ -20,6 +20,13 @@
 // An attempt with no user auth (an SSO, wallet or seed phrase sign-in or
 // sign-up, a password set) names no address to look up, and is counted per
 // caller subnet bucket alone.
+//
+// A known extender carries many people's sign-ins from one address, so the
+// budgets kept for an address alone, the lookup budget and that of the attempts
+// with no user auth, are server.ExtenderLimitFanOut times as high for it
+// (authExtenderBudget). An account's limits are the same from every address. An
+// attempt that creates an account (userAuthCreateAttempt) has the same fan-out in
+// budgets of its own, which the sign-ins there don't spend.
 package model
 
 import (
@@ -29,6 +36,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"time"
+
+	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -133,6 +142,11 @@ type userAuthAttemptSettings struct {
 	// one IPv6 host chooses its addresses from.
 	lookupIpv4PrefixBits int
 	lookupIpv6PrefixBits int
+
+	// What a known extender's address is allowed in place of the budgets of an
+	// address alone (lookupLimit, and addressLimit for an attempt with no user
+	// auth). The zero value allows it the same as any other.
+	extenderBudget authExtenderBudget
 }
 
 // Returns the production attempt limits, a new instance on every call.
@@ -146,7 +160,71 @@ func defaultUserAuthAttemptSettings() userAuthAttemptSettings {
 		lookupLimit:          20,
 		lookupIpv4PrefixBits: 32,
 		lookupIpv6PrefixBits: 64,
+		extenderBudget:       signInExtenderBudget(server.ExtenderLimitFanOut()),
 	}
+}
+
+// The budget of a known extender's address (KnownExtenderAddressLoaded), beside
+// an address's ordinary one. The zero value is no such budget: the address is
+// limited as any other.
+//
+// What such a caller spends is counted twice. The extender's budget, in a
+// history of its own, decides. The ordinary history is kept as for any caller
+// and decides nothing meanwhile: an address that stops being a known extender's
+// is held to the ordinary budget at once, with what it spent in the running
+// window. The known extenders of one caller network share the histories that
+// are kept by caller network.
+type authExtenderBudget struct {
+	// put after the prefix of the ordinary history's name
+	keyPrefix string
+	// how many times the ordinary budget; zero for none
+	factor int
+}
+
+// A known extender's budget for signing in and for codes, fanOut times an
+// address's. None when there is no fan-out.
+func signInExtenderBudget(fanOut int) authExtenderBudget {
+	if fanOut <= 1 {
+		return authExtenderBudget{}
+	}
+	return authExtenderBudget{keyPrefix: "extender.", factor: fanOut}
+}
+
+// A known extender's budget for creating accounts, fanOut times an address's
+// (owner, 2026-12-22) and spent by nothing else, so that the many sign-ins of an
+// extender leave it whole. How many accounts an extender makes in a day is
+// checkNetworkCreateRateLimit's.
+func createExtenderBudget(fanOut int) authExtenderBudget {
+	if fanOut <= 1 {
+		return authExtenderBudget{}
+	}
+	return authExtenderBudget{keyPrefix: "extender_create.", factor: fanOut}
+}
+
+// Whether the budget is the caller's. A caller known only by a stored hash, and
+// an excluded one, which has no budget, are never an extender's.
+func (self authExtenderBudget) applies(rateLimitClient *server.RateLimitClient) bool {
+	return 0 < self.factor && !rateLimitClient.Excluded() && KnownExtenderAddressLoaded(rateLimitClient.Addr())
+}
+
+// Charges a lookup of identity to the caller ip's budget (settings), and to
+// extenderBudget where that is the caller's. Returns the history that decided
+// and whether the lookup is within it.
+func checkAuthAddressLookup(
+	ctx context.Context,
+	rateLimitClient *server.RateLimitClient,
+	extenderBudget authExtenderBudget,
+	identity string,
+	now time.Time,
+	settings server.IpRateLimitLookupSettings,
+) (redisKey string, allowed bool, returnErr error) {
+	redisKey, allowed, returnErr = server.CheckIpRateLimitLookup(ctx, rateLimitClient, identity, now, settings)
+	if returnErr != nil || !extenderBudget.applies(rateLimitClient) {
+		return
+	}
+	settings.KeyPrefix += extenderBudget.keyPrefix
+	settings.Limit *= extenderBudget.factor
+	return server.CheckIpRateLimitLookup(ctx, rateLimitClient, identity, now, settings)
 }
 
 // UserAuthAttemptId is an opaque handle to the Redis histories changed by an
@@ -155,6 +233,9 @@ func defaultUserAuthAttemptSettings() userAuthAttemptSettings {
 type UserAuthAttemptId struct {
 	addressRedisKey string
 	globalRedisKey  string
+	// the history of a known extender's attempts with no user auth, beside
+	// addressRedisKey; empty otherwise
+	extenderRedisKey string
 	// the caller ip's lookup history, which a success never clears
 	lookupRedisKey string
 	// the refusal of an attempt the lookup budget refused; nil otherwise
@@ -201,6 +282,29 @@ func UserAuthAttempt(
 	userAuth *string,
 	clientSession *session.ClientSession,
 ) (userAuthAttemptId UserAuthAttemptId, allow bool) {
+	return userAuthAttempt(userAuth, clientSession, defaultUserAuthAttemptSettings())
+}
+
+// UserAuthAttempt for an attempt that creates an account
+// (createExtenderBudget).
+func userAuthCreateAttempt(
+	userAuth *string,
+	clientSession *session.ClientSession,
+) (userAuthAttemptId UserAuthAttemptId, allow bool) {
+	settings := defaultUserAuthAttemptSettings()
+	settings.extenderBudget = createExtenderBudget(server.ExtenderLimitFanOut())
+	userAuthAttemptId, allow = userAuthAttempt(userAuth, clientSession, settings)
+	if !allow {
+		noteExtenderSignupOf(clientSession, extenderSignupRefusedAttempts)
+	}
+	return
+}
+
+func userAuthAttempt(
+	userAuth *string,
+	clientSession *session.ClientSession,
+	settings userAuthAttemptSettings,
+) (userAuthAttemptId UserAuthAttemptId, allow bool) {
 	// The fixed acceptance phone is intentionally exercised repeatedly in
 	// immediate reruns. Its tests.yml policy requires both the exact normalized
 	// phone and a configured fixture password, so only that phone skips
@@ -213,7 +317,7 @@ func UserAuthAttempt(
 		userAuth,
 		clientSession,
 		server.NowUtc(),
-		defaultUserAuthAttemptSettings(),
+		settings,
 	)
 }
 
@@ -277,9 +381,10 @@ func userAuthAttemptAtForClient(
 	if globalHashTag != "" {
 		var lookupAllowed bool
 		var err error
-		lookupRedisKey, lookupAllowed, err = server.CheckIpRateLimitLookup(
+		lookupRedisKey, lookupAllowed, err = checkAuthAddressLookup(
 			clientSession.Ctx,
 			rateLimitClient,
+			settings.extenderBudget,
 			globalHashTag,
 			now,
 			server.IpRateLimitLookupSettings{
@@ -299,24 +404,40 @@ func userAuthAttemptAtForClient(
 		}
 	}
 
+	attemptSettings := server.IpRateLimitAttemptSettings{
+		KeyPrefix:       userAuthAttemptRedisKeyPrefix,
+		AddressLookback: settings.addressLookback,
+		AddressLimit:    settings.addressLimit,
+		GlobalLookback:  settings.globalLookback,
+		GlobalLimit:     settings.globalLimit,
+	}
 	attemptId, allow, err := server.CheckIpRateLimitAttempt(
 		clientSession.Ctx,
 		rateLimitClient,
 		globalHashTag,
 		now,
-		server.IpRateLimitAttemptSettings{
-			KeyPrefix:       userAuthAttemptRedisKeyPrefix,
-			AddressLookback: settings.addressLookback,
-			AddressLimit:    settings.addressLimit,
-			GlobalLookback:  settings.globalLookback,
-			GlobalLimit:     settings.globalLimit,
-		},
+		attemptSettings,
 	)
 	server.Raise(err)
 	userAuthAttemptId = UserAuthAttemptId{
 		addressRedisKey: attemptId.AddressRedisKey,
 		globalRedisKey:  attemptId.GlobalRedisKey,
 		lookupRedisKey:  lookupRedisKey,
+	}
+	// With a user auth the address history is the account's at this address,
+	// and an account's limits are the same everywhere.
+	if globalHashTag == "" && settings.extenderBudget.applies(rateLimitClient) {
+		attemptSettings.KeyPrefix += settings.extenderBudget.keyPrefix
+		attemptSettings.AddressLimit *= settings.extenderBudget.factor
+		attemptId, allow, err = server.CheckIpRateLimitAttempt(
+			clientSession.Ctx,
+			rateLimitClient,
+			globalHashTag,
+			now,
+			attemptSettings,
+		)
+		server.Raise(err)
+		userAuthAttemptId.extenderRedisKey = attemptId.AddressRedisKey
 	}
 	return userAuthAttemptId, allow
 }
@@ -339,4 +460,46 @@ func SetUserAuthAttemptSuccess(
 			GlobalRedisKey:  userAuthAttemptId.globalRedisKey,
 		},
 	))
+	server.Raise(server.ClearIpRateLimitAttempt(
+		ctx,
+		server.IpRateLimitAttemptId{
+			AddressRedisKey: userAuthAttemptId.extenderRedisKey,
+		},
+	))
+}
+
+// Clears the histories of `userAuths`, every email and phone one account signs
+// in with, at the caller's address and from anywhere, after a password reset
+// that proved the account's address (AuthPasswordSet): the failed sign-ins and
+// the reset sends before it no longer count, as they would not after a
+// successful sign-in. Before this a person who reached the limit, reset the
+// password and signed in at once was refused again for the limit's lookback
+// (support inbox 10236). The caller ip's lookup budget stays, as after a
+// sign-in. The password has changed by then, so a store that cannot clear is
+// logged and the reset still succeeds.
+func setUserAuthAttemptsResetSuccess(
+	clientSession *session.ClientSession,
+	userAuths []string,
+) {
+	rateLimitClient, ok := userAuthRateLimitClient(clientSession)
+	if !ok {
+		return
+	}
+	for _, userAuth := range userAuths {
+		addressRedisKey, globalRedisKey := userAuthAttemptRedisKeys(&userAuth, rateLimitClient.IpHashHex())
+		if rateLimitClient.Excluded() {
+			// as CheckIpRateLimitAttempt: an excluded caller has no address history
+			addressRedisKey = ""
+		}
+		err := server.ClearIpRateLimitAttempt(
+			clientSession.Ctx,
+			server.IpRateLimitAttemptId{
+				AddressRedisKey: addressRedisKey,
+				GlobalRedisKey:  globalRedisKey,
+			},
+		)
+		if err != nil {
+			glog.Infof("[auth]password set: attempt histories not cleared: %s\n", err)
+		}
+	}
 }

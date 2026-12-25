@@ -52,6 +52,7 @@ func TestSubnetOperatorWorkloadKeepsRequiredTargets(t *testing.T) {
 		task.NewTaskTarget(work.ReconcileNetEscrow), work.NewTransferDebitTaskTarget(),
 		task.NewTaskTarget(work.RefreshContractHoles),
 		task.NewTaskTarget(model.RemoveNetworkClientsTask),
+		task.NewTaskTarget(model.RemoveEndedAgentKeyClients),
 		task.NewTaskTarget(work.DbMaintenance), task.NewTaskTarget(work.BackfillClock),
 		task.NewTaskTarget(work.UpdateClientLocations), task.NewTaskTarget(work.UpdateClientScores),
 		task.NewTaskTarget(work.RollupTransferAuditEvents), task.NewTaskTarget(work.ExportStats),

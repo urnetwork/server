@@ -102,6 +102,18 @@ func addStEpochPoolBytes(total *ByteCount, bytes ByteCount) error {
 	return nil
 }
 
+// The contract origin unlink (contract_origin_unlink.go) replaced the row's
+// usage origin or payer with the zero id: it ran past the SN floor, which
+// keeps every contract an epoch build can still read. The build refuses the
+// epoch rather than classify the shares by an origin the row no longer holds.
+func stEpochUnlinkedOriginError(row *stEpochUsageRow) error {
+	if (row.originNetworkId != nil && *row.originNetworkId == (server.Id{})) ||
+		(row.payerNetworkId != nil && *row.payerNetworkId == (server.Id{})) {
+		return fmt.Errorf("subnet contract %s lost its usage origin to the contract origin unlink before its epoch was recorded", row.contractId)
+	}
+	return nil
+}
+
 // Adds one contract of the epoch's earning window. A contract's shares are
 // read once (stContractSharesForEpoch): each provider share is added to its
 // provider's usage, and the pooled shares to one part of the pool by the
@@ -120,6 +132,9 @@ func (self *stEpochAmendedUsage) add(row *stEpochUsageRow, snapshot *contractUsa
 	}
 	if row.originNetworkId == nil {
 		return fmt.Errorf("subnet contract %s has usage shares but no usage origin", row.contractId)
+	}
+	if err := stEpochUnlinkedOriginError(row); err != nil {
+		return err
 	}
 	if row.createTime == nil {
 		return fmt.Errorf("subnet contract %s has usage shares but no create time", row.contractId)

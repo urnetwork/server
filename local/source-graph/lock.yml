@@ -4,18 +4,25 @@
 # complete source revisions makes one server commit select one reproducible
 # graph. Bump the refs together after compiling the service commands. The tests
 # in this directory read the refs from here.
-go: 1.27.4
+#
+# The nightly builder does not read this file: it builds each sibling's main
+# head and tags each repository v<release> on a version commit. After a
+# nightly, bump the refs to the heads it built, each tag's commit less the
+# version commits. A hand or hotfix build kit runs nightly-lock-check.sh with
+# the running nightly's tag first, so that a build from this lock never rolls
+# that nightly back.
+go: 1.27.5
 siblings:
   # Connect's tracked sctp/ directory supplies the SCTP fork from the same
   # revision.
   - repository: urnetwork/connect
     path: connect
-    ref: bf5db9ebff77efa5479088607dbd1c3a965c61b5
+    ref: 5effb9f7df2404330d50c98ebf10fc956f72b61a
   # URnetwork's quic-go, its own module: connect and the server import
   # github.com/urnetwork/quic-go from this sibling (QD-1462).
   - repository: urnetwork/quic-go
     path: quic-go
-    ref: dea870c3e5e6f20e98f0ff2ba38c06d877d1e521
+    ref: 54763069ee715c05c9285b08366105a1d1d1d9e0
   # Server and the SDK require this module, and server its nested smtpproof
   # module from the same revision. Build's sidecar gitlink pins this commit too.
   - repository: urnetwork/sidecar
@@ -29,13 +36,13 @@ siblings:
     ref: 007253ea9029730e6cbfa61f36b798dc4e605f17
   - repository: urnetwork/glog
     path: glog
-    ref: 558c4ce3f36671f72aad851170b4f0a2cbc41e78
+    ref: 6c0b43c96301719f5de7ab5b954b9c27935788c7
   - repository: urnetwork/sdk
     path: sdk
-    ref: 8913df99aad67121de712d4afdb75a33d58d104c
+    ref: 059ffd674e1296e4f7fbdd4f97746bd57b2e6f65
   - repository: urnetwork/proxy
     path: proxy
-    ref: f8be96b4faf4e665775984e24eeadb26f7b22630
+    ref: cbe20fbc155d31017f6ba8f859745e5969663bfe
   - repository: urnetwork/goidenticons
     path: goidenticons
     ref: 6fad29428ad9f5a82d1fd05b4a231b217d54a752
@@ -44,10 +51,10 @@ siblings:
     ref: a195364e1a82ca6d399d30150deeae61199c451f
   - repository: urnetwork/warp
     path: warp
-    ref: 10854ec03da4fc1e0b370aed625ea6016cb7d11f
+    ref: ea4f141291be0858ac0c477803ac0841284c15a5
   - repository: urfoundation/sn
     path: sn
-    ref: a36f7ed64db1a89f583a167d9a58e681a3d7ee21
+    ref: 3cf2a3ffba20c10b3f4078784074b8a7d4c6f776
   # Server and SN's fixture generator use this same reviewed fork. Published
   # release modules receive an immutable replacement from the builder.
   - repository: urnetwork/gvisor

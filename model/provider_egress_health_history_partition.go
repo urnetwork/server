@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/urnetwork/server"
@@ -37,14 +38,33 @@ type ProviderEgressHealthHistorySettings struct {
 	// under Retention, so a replay is refused or meets its row, and the
 	// registry creates the days back to it
 	MaxIngestAge time.Duration
+	// autovacuum takes a day once this many rows are new to it, however many
+	// it holds. The URL probe census reads the last four hours through an
+	// index only, about a million rows at 6.5 million a day, and fetches from
+	// the heap each row that no vacuum has seen. PostgreSQL's default waits
+	// for a fifth of the day, which late in the day is more than the census
+	// reads, so it can fetch every row. Across midnight it reads two days, so
+	// at most twice this many of its rows are new
+	VacuumInsertThreshold int
 }
 
-// Three days ahead, 7 days of retention, and a day of ingest delay.
+// Three days ahead, 7 days of retention, a day of ingest delay, and a vacuum
+// every 50,000 rows, which is 130 a day at 6.5 million rows.
 func DefaultProviderEgressHealthHistorySettings() *ProviderEgressHealthHistorySettings {
 	return &ProviderEgressHealthHistorySettings{
-		AheadDays:    3,
-		Retention:    7 * 24 * time.Hour,
-		MaxIngestAge: 24 * time.Hour,
+		AheadDays:             3,
+		Retention:             7 * 24 * time.Hour,
+		MaxIngestAge:          24 * time.Hour,
+		VacuumInsertThreshold: 50000,
+	}
+}
+
+// The storage settings of every day, from the runway and from the cutover. A
+// day made before them keeps PostgreSQL's defaults until it is dropped.
+func (self *ProviderEgressHealthHistorySettings) leafReloptions() []string {
+	return []string{
+		"autovacuum_vacuum_insert_scale_factor=0",
+		fmt.Sprintf("autovacuum_vacuum_insert_threshold=%d", self.VacuumInsertThreshold),
 	}
 }
 
@@ -64,6 +84,7 @@ func newProviderEgressHealthHistoryPartitionFamily(settings *ProviderEgressHealt
 		Retention:           settings.Retention,
 		ReindexExempt:       true,
 		MonitorRunwayRanges: 2,
+		LeafReloptions:      settings.leafReloptions(),
 		// a day made before a migration added columns to the history (as
 		// url_source and url_probation were, db_provider_egress_url_source.go)
 		// still attaches with them

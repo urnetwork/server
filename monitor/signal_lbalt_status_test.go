@@ -340,8 +340,8 @@ func TestLbAltProbeAddressesAreOwnedByTheirLbInterfaceHost(t *testing.T) {
 	requireAlertClass(t, alerts, "monitor-host-scope-partial")
 }
 
-// monitor.yml lbalt_status and services.yml lb_hidden_prefixes reach the
-// loaded settings, and from them the matrix: pinned to the inventory
+// monitor.yml lbalt_status, and services.yml lb_hidden_prefixes and
+// lb_status_tokens, reach the loaded settings, and from them the matrix: pinned to the inventory
 // addresses, under the first prefix, for the active blocks.
 func TestLbAltStatusSettingsLoadFromMonitorAndServicesYaml(t *testing.T) {
 	t.Setenv("WARP_ENV", "synthetic")
@@ -371,6 +371,7 @@ lbalt_status:
 	defer popMonitor()
 	popServices := server.Vault.PushSimpleResource("services.yml", []byte(`domain: edge.example
 lb_hidden_prefixes: [`+lbAltStatusTestPrefix+`, synthetic-second]
+lb_status_tokens: [`+lbAltStatusTestToken+`, synthetic-second-status-token]
 versions:
   - lb:
       interfaces:
@@ -399,6 +400,7 @@ versions:
 		BlockService:   "connect",
 		ExpectedBlocks: 2,
 		routePrefix:    "/" + lbAltStatusTestPrefix,
+		statusToken:    lbAltStatusTestToken,
 	}
 	if !lbAltStatusTestSettingsEqual(settings.LbAltStatus, want) {
 		t.Fatalf("loaded %+v, want %+v", settings.LbAltStatus, want)
@@ -412,13 +414,17 @@ versions:
 			request.Address != "198.51.100.10" && request.Address != "2001:db8:10::10" {
 			t.Fatalf("the loaded matrix requested %+v", request)
 		}
+		if wantToken := request.Route == lbAltStatusRouteBlock; wantToken != (request.StatusToken == lbAltStatusTestToken) || !wantToken && request.StatusToken != "" {
+			t.Fatalf("the loaded matrix's %s route carries the wrong status token", request.Route)
+		}
 	}
 }
 
-// Whether two enrollments are the same, the private route prefix included.
+// Whether two enrollments are the same, the private route prefix and status
+// token included.
 func lbAltStatusTestSettingsEqual(a LbAltStatusSettings, b LbAltStatusSettings) bool {
 	if a.Enabled != b.Enabled || a.ExpectedTargets != b.ExpectedTargets || a.BlockService != b.BlockService ||
-		a.ExpectedBlocks != b.ExpectedBlocks || a.Invalid != b.Invalid || a.routePrefix != b.routePrefix || len(a.Targets) != len(b.Targets) {
+		a.ExpectedBlocks != b.ExpectedBlocks || a.Invalid != b.Invalid || a.routePrefix != b.routePrefix || a.statusToken != b.statusToken || len(a.Targets) != len(b.Targets) {
 		return false
 	}
 	for index := range a.Targets {

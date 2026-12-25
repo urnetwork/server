@@ -85,6 +85,12 @@ func testExchangeStreamP2pPeerTraffic(t *testing.T, delivery localDeliveryTestMo
 			protocol.ProvideMode_Network: true,
 		})
 
+		// A forward that looks up its destination between the resident's record
+		// and its publish dials instead of attaching in process, and the
+		// in-process count below fails it. So no message is sent before both
+		// residents are published.
+		awaitPublishedResidents(t, env.exchange, nil, clientIdA, clientIdB)
+
 		// force a stream for the a->b pair. the contract creation adds the pair
 		// to a stream, and the residents deliver StreamOpen to both endpoints
 		fmt.Printf("[progress]stream p2p: force stream message\n")

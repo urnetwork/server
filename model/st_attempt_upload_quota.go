@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/urnetwork/server"
@@ -71,6 +72,13 @@ func (self StAttemptUploadBudget) Validate() error {
 // admitted requests, including bad bodies and retries, consume both budgets.
 // A lost response is an uncertain consumed reservation, never permission to
 // retry the non-idempotent Redis command. HTTP clients may make a new request.
+//
+// Keys after the first two name the members of a batch, one charge each. The
+// batch is charged whole or not at all. A member's charge covers its further
+// attempts, up to ARGV[7] in all, for an hour: each covered attempt uses one up
+// and leaves both counters alone. Nothing is ever given back to the counters,
+// so an hour still admits no more charges, and no more than ARGV[7] times that
+// many attempts.
 const stAttemptUploadQuotaScript = `
 local now = tonumber(ARGV[6])
 if now == -1 then
@@ -78,29 +86,57 @@ if now == -1 then
     now = tonumber(tm[1])
 end
 local bucket = math.floor(now / 3600)
-local size = tonumber(ARGV[1])
+local covered = {}
+local charges = 1
+if #KEYS > 2 then
+    charges = 0
+    for i = 3, #KEYS do
+        local left = redis.call('GET', KEYS[i])
+        if left then
+            local attempts = tonumber(left)
+            if not attempts or attempts < 1 or attempts % 1 ~= 0 or attempts >= tonumber(ARGV[7]) then
+                return redis.error_reply('invalid attempt upload member state')
+            end
+            covered[i] = attempts
+        else
+            charges = charges + 1
+        end
+    end
+end
+local size = tonumber(ARGV[1]) * charges
 local limits = {{tonumber(ARGV[2]), tonumber(ARGV[3])}, {tonumber(ARGV[4]), tonumber(ARGV[5])}}
 local values = {}
-for i = 1, 2 do
-    local old = redis.call('HMGET', KEYS[i], 'bucket', 'requests', 'bytes')
-    local count, bytes = 0, 0
-    if old[1] or old[2] or old[3] then
-        local prior = tonumber(old[1])
-        count, bytes = tonumber(old[2]), tonumber(old[3])
-        if not prior or not count or not bytes or prior < 0 or prior % 1 ~= 0 or count < 0 or count % 1 ~= 0 or bytes < 0 or bytes % 1 ~= 0 or count > 9007199254740991 or bytes > 9007199254740991 then
-            return redis.error_reply('invalid attempt upload quota state')
+if charges > 0 then
+    for i = 1, 2 do
+        local old = redis.call('HMGET', KEYS[i], 'bucket', 'requests', 'bytes')
+        local count, bytes = 0, 0
+        if old[1] or old[2] or old[3] then
+            local prior = tonumber(old[1])
+            count, bytes = tonumber(old[2]), tonumber(old[3])
+            if not prior or not count or not bytes or prior < 0 or prior % 1 ~= 0 or count < 0 or count % 1 ~= 0 or bytes < 0 or bytes % 1 ~= 0 or count > 9007199254740991 or bytes > 9007199254740991 then
+                return redis.error_reply('invalid attempt upload quota state')
+            end
+            if prior > bucket then return redis.error_reply('attempt upload quota clock moved backward') end
+            if prior < bucket then count, bytes = 0, 0 end
         end
-        if prior > bucket then return redis.error_reply('attempt upload quota clock moved backward') end
-        if prior < bucket then count, bytes = 0, 0 end
+        if count >= limits[i][1] or charges > limits[i][1] - count or bytes > limits[i][2] or size > limits[i][2] - bytes then
+            return {0, 3600 - (now % 3600)}
+        end
+        values[i] = {count + charges, bytes + size}
     end
-    if count >= limits[i][1] or bytes > limits[i][2] or size > limits[i][2] - bytes then
-        return {0, 3600 - (now % 3600)}
+    for i = 1, 2 do
+        redis.call('HSET', KEYS[i], 'bucket', bucket, 'requests', values[i][1], 'bytes', values[i][2])
+        redis.call('EXPIRE', KEYS[i], 7200)
     end
-    values[i] = {count + 1, bytes + size}
 end
-for i = 1, 2 do
-    redis.call('HSET', KEYS[i], 'bucket', bucket, 'requests', values[i][1], 'bytes', values[i][2])
-    redis.call('EXPIRE', KEYS[i], 7200)
+for i = 3, #KEYS do
+    if not covered[i] then
+        if tonumber(ARGV[7]) > 1 then redis.call('SET', KEYS[i], tonumber(ARGV[7]) - 1, 'EX', 3600) end
+    elseif covered[i] == 1 then
+        redis.call('DEL', KEYS[i])
+    else
+        redis.call('DECR', KEYS[i])
+    end
 end
 return {1, 0}
 `
@@ -114,9 +150,45 @@ func stAttemptUploadQuotaKeys(deployment StDeploymentKey, accountId server.Id) [
 	return []string{prefix + ":global", prefix + ":account:" + accountId.String()}
 }
 
+// One key per batch member, in the counters' own cluster hash slot. The account
+// is part of it, so no account's attempt is covered by another's charge.
+func stAttemptUploadMemberKeys(deployment StDeploymentKey, accountId server.Id, members [][sha256.Size]byte) []string {
+	identity := sha256.Sum256([]byte(deployment))
+	keys := make([]string, len(members))
+	for index, member := range members {
+		keys[index] = fmt.Sprintf("{st_attempt_upload:%x}:member:%s:%x", identity, accountId, member)
+	}
+	return keys
+}
+
 // Uses the real no-retry client. Redis failure fails closed before body or
 // storage work; only this infrastructure call's panic contract is translated.
 func ReserveStAttemptUpload(ctx context.Context, deployment StDeploymentKey, accountId server.Id, size uint64, budget StAttemptUploadBudget) (resultErr error) {
+	return reserveStAttemptUpload(ctx, deployment, accountId, nil, 1, size, budget)
+}
+
+// StAttemptUploadMaximumMembers is the most members one batch reservation
+// takes. It bounds the script's work.
+const StAttemptUploadMaximumMembers = 512
+
+// ReserveStAttemptUploadMembers reserves size for each member of a batch, or
+// refuses the batch and charges nothing. A member is the hash of its exact
+// request. Its charge covers attempts attempts at that same request, so a batch
+// that fails and is sent again, whole or in smaller parts, is charged once per
+// member. A failed attempt gives nothing back.
+func ReserveStAttemptUploadMembers(ctx context.Context, deployment StDeploymentKey, accountId server.Id, members [][sha256.Size]byte, attempts int, size uint64, budget StAttemptUploadBudget) error {
+	if len(members) == 0 || len(members) > StAttemptUploadMaximumMembers || attempts < 1 {
+		return errors.New("attempt upload quota batch is invalid")
+	}
+	ordered := slices.Clone(members)
+	slices.SortFunc(ordered, func(a [sha256.Size]byte, b [sha256.Size]byte) int { return slices.Compare(a[:], b[:]) })
+	if len(slices.Compact(ordered)) != len(members) {
+		return errors.New("attempt upload quota batch names one member twice")
+	}
+	return reserveStAttemptUpload(ctx, deployment, accountId, members, attempts, size, budget)
+}
+
+func reserveStAttemptUpload(ctx context.Context, deployment StDeploymentKey, accountId server.Id, members [][sha256.Size]byte, attempts int, size uint64, budget StAttemptUploadBudget) (resultErr error) {
 	if ctx == nil || deployment == "" || accountId == (server.Id{}) || size == 0 || size > budget.AccountBytesPerHour {
 		return errors.New("attempt upload quota identity or byte count is invalid")
 	}
@@ -135,7 +207,7 @@ func ReserveStAttemptUpload(ctx context.Context, deployment StDeploymentKey, acc
 	}()
 	completed := false
 	server.RedisDoOnce(ctx, func(client server.RedisClient) {
-		resultErr = reserveStAttemptUploadWithClient(ctx, client, stAttemptUploadQuotaKeys(deployment, accountId), size, budget, -1)
+		resultErr = reserveStAttemptUploadMembersWithClient(ctx, client, stAttemptUploadQuotaKeys(deployment, accountId), stAttemptUploadMemberKeys(deployment, accountId, members), attempts, size, budget, -1)
 		completed = true
 	})
 	if !completed {
@@ -144,17 +216,21 @@ func ReserveStAttemptUpload(ctx context.Context, deployment StDeploymentKey, acc
 	return resultErr
 }
 
+func reserveStAttemptUploadWithClient(ctx context.Context, client server.RedisClient, keys []string, size uint64, budget StAttemptUploadBudget, nowSeconds int64) error {
+	return reserveStAttemptUploadMembersWithClient(ctx, client, keys, nil, 1, size, budget, nowSeconds)
+}
+
 // The shared script is tested against real Redis, not an in-memory counter.
 // Production always passes -1 for Redis TIME; a private explicit clock seam
 // makes bucket rollover/rollback controls independent of wall-clock timing.
-func reserveStAttemptUploadWithClient(ctx context.Context, client server.RedisClient, keys []string, size uint64, budget StAttemptUploadBudget, nowSeconds int64) error {
-	if ctx == nil || client == nil || len(keys) != 2 || keys[0] == "" || keys[1] == "" || keys[0] == keys[1] || size == 0 || size > budget.AccountBytesPerHour || nowSeconds < -1 || nowSeconds > 9007199254740991 {
+func reserveStAttemptUploadMembersWithClient(ctx context.Context, client server.RedisClient, keys []string, memberKeys []string, attempts int, size uint64, budget StAttemptUploadBudget, nowSeconds int64) error {
+	if ctx == nil || client == nil || len(keys) != 2 || keys[0] == "" || keys[1] == "" || keys[0] == keys[1] || attempts < 1 || size == 0 || size > budget.AccountBytesPerHour || nowSeconds < -1 || nowSeconds > 9007199254740991 {
 		return errors.New("attempt upload quota owner is invalid")
 	}
 	if err := errors.Join(ctx.Err(), budget.Validate()); err != nil {
 		return err
 	}
-	values, err := client.Eval(ctx, stAttemptUploadQuotaScript, keys, size, budget.RequestsPerHour, budget.BytesPerHour, budget.AccountRequestsPerHour, budget.AccountBytesPerHour, nowSeconds).Slice()
+	values, err := client.Eval(ctx, stAttemptUploadQuotaScript, slices.Concat(keys, memberKeys), size, budget.RequestsPerHour, budget.BytesPerHour, budget.AccountRequestsPerHour, budget.AccountBytesPerHour, nowSeconds, attempts).Slice()
 	if err != nil {
 		return err
 	}

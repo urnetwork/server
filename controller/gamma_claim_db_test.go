@@ -5,7 +5,7 @@ package controller
 // (gamma_sim_chain_test.go). A direct payment, a hotkey's spend at our service
 // from its own deposit, is recorded once and credited only to the network
 // that proves it holds the hotkey, from the chain's own total, once. Needs the
-// test database and pro.yml.
+// test database.
 
 import (
 	"sync"
@@ -53,7 +53,7 @@ func gammaClaimTestClaim(t testing.TB, clientSession *session.ClientSession, arg
 // network that signs the challenge with that hotkey claims it, and the biller
 // credits the data it buys, once: a second claim finds nothing to claim.
 func TestGammaDirectPaymentIsRecordedAndClaimedOnce(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -127,13 +127,19 @@ func TestGammaDirectPaymentIsRecordedAndClaimedOnce(t *testing.T) {
 
 // A payment from before anything recorded it (it is in the chain's total, not
 // in any block the watcher read) is claimable; a claim can buy Pro when it
-// covers the price, and leaves the rest claimable as data.
+// covers the price, and leaves the rest claimable as data. The account has a card
+// plan that renews: the claimed month starts after its paid days, and its renewal
+// is turned off. Before, the claim was refused.
 func TestGammaClaimIsRetroactiveAndCanBuyAPlan(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
 		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "gammaclaimplan")
+		stripe := installOtherPlanStripe(t)
+		cardPaidEnd := f.now.Add(20 * runningPlanTestDay)
+		cardHandle := runningPlanWindow(t, ctx, networkId, model.SubscriptionMarketStripe, f.now.Add(-10*runningPlanTestDay), cardPaidEnd, manualPaymentGracePeriod, model.UsdToNanoCents(5))
+		card := stripe.set(cardHandle, otherPlanTestSub("active", cardPaidEnd, nil))
 		f.run()
 		keypair, payer := gammaTestPayer(t)
 		f.sim.directPayment(gammaTestAccount(t, payer), 12_000_000_000, false)
@@ -155,7 +161,11 @@ func TestGammaClaimIsRetroactiveAndCanBuyAPlan(t *testing.T) {
 		connect.AssertEqual(t, monthly.RemainingGamma, "7")
 		f.run()
 		connect.AssertEqual(t, model.IsProNetworkFresh(ctx, networkId), true)
-		connect.AssertEqual(t, cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketGamma).count, 1)
+		claimed := cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketGamma)
+		connect.AssertEqual(t, claimed.count, 1)
+		connect.AssertEqual(t, claimed.startTime, cardPaidEnd)
+		besidePlanTestRun(t, ctx, networkId, model.SubscriptionMarketGamma)
+		connect.AssertEqual(t, stripe.changes(), []string{card + " period end"})
 
 		rest := gammaClaimTestClaim(t, clientSession, &GammaClaimArgs{Hotkey: payer, Message: challenge.Message, Signature: signature})
 		if rest.Error != nil {
@@ -173,7 +183,7 @@ func TestGammaClaimIsRetroactiveAndCanBuyAPlan(t *testing.T) {
 // Two networks that both hold the hotkey claim at once: one gets it, and the
 // other finds nothing to claim.
 func TestGammaConcurrentClaimsTakeTheGammaOnce(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -224,7 +234,7 @@ func TestGammaConcurrentClaimsTakeTheGammaOnce(t *testing.T) {
 // account or an expired one, one of our own deposit hotkeys, Gamma not
 // selling, or a chain read that fails, each claims nothing.
 func TestGammaClaimFailsClosed(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -288,7 +298,7 @@ func TestGammaClaimFailsClosed(t *testing.T) {
 // its status says how long the cap takes to refill, nothing is sent, and the
 // charge goes once the cap allows it.
 func TestGammaChargeWaitsForTheDailyCapToRefill(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx

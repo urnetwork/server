@@ -8,7 +8,7 @@ package controller
 // (crypto_pay_coins_db_test.go). These tests name only what existed before
 // the fix, so they also run, and fail, against the code before it.
 //
-// Needs the test database (server.DefaultTestEnv) and pro.yml.
+// Needs the test database (server.DefaultTestEnv).
 
 import (
 	"context"
@@ -43,7 +43,7 @@ type cryptoOldInvoiceFlow struct {
 }
 
 func runCryptoOldInvoiceFlow(t *testing.T, flow *cryptoOldInvoiceFlow) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -238,7 +238,7 @@ func TestCryptoPaymentToAnOldBittensorInvoiceIsRecorded(t *testing.T) {
 // unlink passed (its network forgotten), is held by the scan as unlinked at
 // once: no credit is tried, none fails, and payment-received-held reports it.
 func TestCryptoLatePaymentToAnUnlinkedInvoiceIsHeldByTheScan(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()

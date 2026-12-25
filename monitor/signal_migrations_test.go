@@ -170,7 +170,7 @@ func TestMigrationsSignalReportsRecordedVersionWithoutArtifact(t *testing.T) {
 		if strings.Contains(query, "FROM migration_catalog") {
 			return syntheticMigrationCatalogRows(head), nil
 		}
-		return []Row{syntheticMigrationMissingArtifactRow(t, head, "transfer_escrow_balance_contract")}, nil
+		return []Row{syntheticMigrationMissingArtifactRow(t, head, "account_payment_contract_retention_pending")}, nil
 	}}
 	alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source))
 	if err != nil {
@@ -184,7 +184,7 @@ func TestMigrationsSignalReportsRecordedVersionWithoutArtifact(t *testing.T) {
 		t.Fatalf("schema drift severity = %q, want page", alert.Severity)
 	}
 	markdown := alert.Markdown()
-	for _, want := range []string{fmt.Sprintf("version %d", head), "transfer_escrow_balance_contract@v594", "original index", "Do not edit migration_audit"} {
+	for _, want := range []string{fmt.Sprintf("version %d", head), "account_payment_contract_retention_pending@v596", "original index", "Do not edit migration_audit"} {
 		if !strings.Contains(markdown, want) {
 			t.Fatalf("migration-schema-drift Markdown missing %q:\n%s", want, markdown)
 		}

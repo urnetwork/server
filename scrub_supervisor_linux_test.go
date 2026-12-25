@@ -118,18 +118,24 @@ func TestScrubbingParentOrphanChild(t *testing.T) {
 // As a container's first process, the scrubbing parent reaps each orphan
 // that ends under it, so that none stays a zombie (the monitor's census reads
 // every child of the first process), and still exits with the main's code.
-// Here the parent is the first process of a PID namespace of its own. It used
-// to reap only the main.
+// Here the parent is the first process of a PID namespace of its own, inside a
+// user namespace that this process maps, so that the test needs no privilege,
+// and no AppArmor profile on Ubuntu: only a host that refuses its user the
+// namespaces skips it. The parent used to reap only the main.
 func TestScrubbingParentReapsOrphans(t *testing.T) {
 	child := testingScrubChild(t, "TestScrubbingParentOrphanChild", true, "URNETWORK_SCRUB_PARENT_ORPHAN=1")
-	child.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID}
+	child.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWPID,
+		UidMappings: []syscall.SysProcIDMap{{ContainerID: os.Geteuid(), HostID: os.Geteuid(), Size: 1}},
+		GidMappings: []syscall.SysProcIDMap{{ContainerID: os.Getegid(), HostID: os.Getegid(), Size: 1}},
+	}
 	stderr, err := child.StderrPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := child.Start(); err != nil {
 		if errors.Is(err, syscall.EPERM) {
-			t.Skip("a PID namespace needs CAP_SYS_ADMIN")
+			t.Skip("this host lets its user make no user and PID namespaces")
 		}
 		t.Fatal(err)
 	}

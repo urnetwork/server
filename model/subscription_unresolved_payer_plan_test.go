@@ -101,6 +101,7 @@ func buildDrainedOpenSet(t testing.TB, ctx context.Context) {
 			drainedOpenSetPayers, drainedOpenSetOpenEvery,
 			drainedOpenSetPayers*drainedOpenSetRowsPerPayer-1,
 		)))
+		testingWaitToVacuum(t, ctx)
 		server.RaisePgResult(conn.Exec(ctx, `VACUUM transfer_contract`))
 	}, server.OptReadWrite(), server.OptNoRetry())
 

@@ -482,6 +482,15 @@ drop-escrow-balance-index [--dry-run]` drops it;
 an insert, settle or reconcile plan and that no reader by balance reads a
 day's leaf in full.
 
+Main, 2026-12-17 00:22 UTC: dropped on the first try, 25 leaves and 284 GB.
+The tool printed a hold of 16.7 s, but that is LOCK TABLE to the commit's
+return, and PostgreSQL removes a dropped relation's files and scans shared
+buffers for its pages after it releases the transaction's locks. Sampled
+`pg_stat_activity` showed the table's queue at 642 waiting backends, the
+oldest 0.24 s, and one waiter 0.76 s later; no application statement hit its
+lock timeout. The index diet's `IndexDietEscrowBalanceIndexDrop` records the
+drop.
+
 ## Order of work
 
 1. **Decide** the retention horizon R and the granularity (weekly

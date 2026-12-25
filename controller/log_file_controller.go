@@ -32,7 +32,8 @@ import (
 // Either way the metadata row and the rate limit are the same, and a
 // feedback's log file is uploaded once: its retries are answered as done once
 // an upload of it finished (UploadLogFile). Apps upload logs only when the
-// user sends feedback with logs.
+// user sends feedback with logs. bringyourctl feedback-logs lists and fetches
+// the stored files, read only.
 //
 // What is stored is a scrubbed copy, never the body as uploaded
 // (scrubFeedbackLog): every identifier hashed and every address scrubbed as in
@@ -59,8 +60,9 @@ const feedbackLogContentType = "application/zip"
 // alone. The feedback's row (account_feedback) links it to its network for
 // support, so nothing in the bucket names a network (owner, 2026-12-08: "By
 // feedback id only"). Keys stored before named the network
-// (logs/network_<network_id>/feedback_<feedback_id>.zip); nothing reads them,
-// and the retention rule over logs/ expires them with the rest.
+// (logs/network_<network_id>/feedback_<feedback_id>.zip); bringyourctl
+// feedback-logs still finds them, and the retention rule over logs/ expires
+// them with the rest.
 func FeedbackLogKey(feedbackId server.Id) string {
 	return fmt.Sprintf(
 		"%s/feedback_%s.zip",

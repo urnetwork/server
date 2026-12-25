@@ -128,7 +128,8 @@ const providerStatsTransferBytesSQL = `
 const providerStatsProviderArraySql = `(SELECT $1::uuid[] AS destination_ids OFFSET 0) provider`
 
 // Contracts opened in the window and the distinct clients they served, per
-// provider. The window start bounds the contract id as well ($3,
+// provider. A contract whose origin was unlinked (contract_origin_unlink.go)
+// counts as a contract and adds no client. The window start bounds the contract id as well ($3,
 // providerStatsCreatedFromContractId), so the partitions minted before it are
 // not read: a contract created in the window has an id of its creation
 // millisecond, within ContractIdCreateTimeMargin.
@@ -141,7 +142,7 @@ const providerStatsProviderArraySql = `(SELECT $1::uuid[] AS destination_ids OFF
 // primary key entry the new day had made
 // (TestProviderStatsReadsReadANewDaysUnanalyzedLeafByTheirEndpoints).
 const providerStatsContractsSQL = `
-	SELECT contract.destination_id, COUNT(*), COUNT(DISTINCT contract.source_id)
+	SELECT contract.destination_id, COUNT(*), COUNT(DISTINCT NULLIF(contract.source_id, '00000000-0000-0000-0000-000000000000'::uuid))
 	FROM ` + providerStatsProviderArraySql + `
 	CROSS JOIN LATERAL (
 		SELECT destination_id, source_id
@@ -172,7 +173,7 @@ const providerStatsOverviewTransferBytesSQL = `
 // The network overview's contracts opened per day and the distinct clients
 // they served, bounded as providerStatsContractsSQL is.
 const providerStatsOverviewContractsSQL = `
-	SELECT to_char(contract.create_time, 'YYYY-MM-DD') AS day, COUNT(*), COUNT(DISTINCT contract.source_id)
+	SELECT to_char(contract.create_time, 'YYYY-MM-DD') AS day, COUNT(*), COUNT(DISTINCT NULLIF(contract.source_id, '00000000-0000-0000-0000-000000000000'::uuid))
 	FROM ` + providerStatsProviderArraySql + `
 	CROSS JOIN LATERAL (
 		SELECT create_time, source_id
@@ -198,20 +199,22 @@ const providerStatsClientTransferBytesSql = `
 // A provider's contracts opened per day and the distinct clients they served
 // (StatsProvider), read as providerStatsClientTransferBytesSql is.
 const providerStatsClientContractsSql = `
-			SELECT to_char(create_time, 'YYYY-MM-DD') AS day, COUNT(*), COUNT(DISTINCT source_id)
+			SELECT to_char(create_time, 'YYYY-MM-DD') AS day, COUNT(*), COUNT(DISTINCT NULLIF(source_id, '00000000-0000-0000-0000-000000000000'::uuid))
 			FROM transfer_contract
 			WHERE destination_id = $1 AND create_time >= $2
 			GROUP BY day
 			`
 
 // A provider's settled transfer bytes per served client and close day
-// (StatsProvider), read as providerStatsClientTransferBytesSql is.
+// (StatsProvider), read as providerStatsClientTransferBytesSql is. A contract
+// whose origin was unlinked (contract_origin_unlink.go) has no client to
+// list; its bytes stay in the provider's totals.
 const providerStatsClientDetailsSql = `
 			SELECT tc.source_id, to_char(tc.close_time, 'YYYY-MM-DD') AS day, COALESCE(SUM(cc.used_transfer_byte_count), 0)
 			FROM transfer_contract tc
 			INNER JOIN contract_close cc ON
 				cc.contract_id = tc.contract_id AND cc.party = 'destination'
-			WHERE tc.destination_id = $1 AND tc.close_time >= $2
+			WHERE tc.destination_id = $1 AND tc.close_time >= $2 AND tc.source_id <> '00000000-0000-0000-0000-000000000000'::uuid
 			GROUP BY tc.source_id, day
 			`
 
@@ -362,12 +365,15 @@ func statsProviders(
 	// the providers' contracts closed in the window, which for the largest
 	// networks took 66 to 118 s at the 2026-12-11 peak.
 	transferBytes := map[server.Id]int64{}
+	// the close set or the previous destination close-time index, decided
+	// before the read acquires its connection
+	closeStatements := providerStatsCloseStatementsFor(ctx, windowStart)
 	server.Db(ctx, func(conn server.PgConn) {
 		if rolledBytes, ok := readProviderTransferRollup(ctx, conn, ids, now.Sub(windowStart), now, rollupSettings); ok {
 			transferBytes = rolledBytes
 			return
 		}
-		result, err := conn.Query(ctx, providerStatsTransferBytesSQL, ids, windowStart)
+		result, err := conn.Query(ctx, closeStatements.transferBytes, ids, windowStart)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				var clientId server.Id
@@ -586,6 +592,9 @@ func StatsProvider(
 
 	found := false
 	var returnErr error
+	// the close set or the previous destination close-time index, decided
+	// before the read acquires its connection
+	closeStatements := providerStatsCloseStatementsFor(clientSession.Ctx, windowStart)
 	// Keep payout-boundary authority on the same primary owner as its metrics.
 	server.Db(clientSession.Ctx, func(conn server.PgConn) {
 		// ownership: the client must belong to the caller's network
@@ -612,7 +621,7 @@ func StatsProvider(
 		// transfer data (settled) per day
 		result, err = conn.Query(
 			clientSession.Ctx,
-			providerStatsClientTransferBytesSql,
+			closeStatements.clientTransferBytes,
 			clientId,
 			windowStart,
 		)
@@ -685,7 +694,7 @@ func StatsProvider(
 		detailOrder := []server.Id{}
 		result, err = conn.Query(
 			clientSession.Ctx,
-			providerStatsClientDetailsSql,
+			closeStatements.clientDetails,
 			clientId,
 			windowStart,
 		)
@@ -788,6 +797,9 @@ func StatsProvidersOverview(
 	clients := gapFilledIntDays(days)
 	var returnErr error
 
+	// the close set or the previous destination close-time index, decided
+	// before the read acquires its connection
+	closeStatements := providerStatsCloseStatementsFor(clientSession.Ctx, windowStart)
 	// Keep payout-boundary authority on the same primary owner as its metrics.
 	server.Db(clientSession.Ctx, func(conn server.PgConn) {
 		// enumerate the network's active top-level provider clients
@@ -812,7 +824,7 @@ func StatsProvidersOverview(
 		// transfer bytes per day (summed across providers)
 		result, err = conn.Query(
 			clientSession.Ctx,
-			providerStatsOverviewTransferBytesSQL,
+			closeStatements.overviewTransferBytes,
 			ids,
 			windowStart,
 		)

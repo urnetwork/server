@@ -86,7 +86,7 @@ func TestDailyFreeGrantReachesEveryAccount(t *testing.T) {
 		lagGuest := CreateLagGuestNetwork(ctx, now, now.Add(24*time.Hour))
 
 		startTime, endTime := FreeGrantWindow(now)
-		added := AddFreeTransferBalanceToAllNetworks(ctx, startTime, endTime, 1*Gib)
+		AddFreeTransferBalanceToAllNetworks(ctx, startTime, endTime, 1*Gib)
 		for _, granted := range []struct {
 			name      string
 			networkId server.Id
@@ -99,21 +99,19 @@ func TestDailyFreeGrantReachesEveryAccount(t *testing.T) {
 			{"a legacy guest network", legacyGuest},
 			{"a Pro network", pro},
 		} {
-			if added[granted.networkId] != 1*Gib {
-				t.Errorf("%s: daily free grant %d, want %d", granted.name, added[granted.networkId], 1*Gib)
-			}
 			grants := 0
 			for _, balance := range GetActiveTransferBalances(ctx, granted.networkId) {
 				if balance.GrantKind == GrantKindFree {
 					grants += 1
 					connect.AssertEqual(t, balance.Pro, false)
+					connect.AssertEqual(t, balance.StartBalanceByteCount, 1*Gib)
 				}
 			}
 			if grants != 1 {
 				t.Errorf("%s: %d active daily free grants, want 1", granted.name, grants)
 			}
 		}
-		if _, ok := added[lagGuest.NetworkId]; ok {
+		if byteCounts := freeGrantTestByteCounts(ctx, lagGuest.NetworkId, startTime); len(byteCounts) != 0 {
 			t.Errorf("a lag.dev guest got the daily free grant")
 		}
 	})

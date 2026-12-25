@@ -4,11 +4,13 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server"
 )
@@ -247,6 +249,76 @@ func TestNetworkPeerProvideUpdateCannotResurrectMember(t *testing.T) {
 			got, _ := r.HGet(ctx, metaKey, member).Bytes()
 			connect.AssertEqual(t, got, registeredMeta)
 		})
+	})
+}
+
+// Main 12-17 (CPUOPT20 round 2, data 3): connect discarded about 900 keyspace
+// expire events a second per process, ttl changes on the keys it subscribes.
+// A provide-mode update rewrote a member key with SET PX of its own remaining
+// ttl, which keeps the expiry but also sends an expire event to every connect
+// process. The update keeps the ttl with KEEPTTL: one set event, no expire,
+// and the member's expiry unchanged.
+func TestNetworkPeerProvideUpdateSendsNoExpireEvent(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		server.Testing_EnableKeyspaceNotifications(ctx)
+
+		networkId := server.NewId()
+		clientId := server.NewId()
+		residentId := server.NewId()
+		memberKey := networkPeerMemberKey(networkId, clientId)
+		AddNetworkPeer(ctx, networkId, &NetworkPeer{
+			ClientId: clientId,
+		}, residentId, time.Minute)
+
+		var subscription *redis.PubSub
+		server.Redis(ctx, func(r server.RedisClient) {
+			subscription = r.PSubscribe(ctx, fmt.Sprintf("__keyspace@%d__:%s", server.RedisDb(), memberKey))
+		})
+		defer subscription.Close()
+		if _, err := subscription.Receive(ctx); err != nil {
+			t.Fatalf("subscribe: %v", err)
+		}
+		// the member's absolute expiry, in unix milliseconds
+		memberExpireTime := func() time.Duration {
+			var expireTime time.Duration
+			server.Redis(ctx, func(r server.RedisClient) {
+				expireTime = r.PExpireTime(ctx, memberKey).Val()
+			})
+			if expireTime <= 0 {
+				t.Fatalf("member key has no expiry: %d", expireTime)
+			}
+			return expireTime
+		}
+		before := memberExpireTime()
+
+		updateNetworkPeerProvideModes(
+			ctx,
+			networkId,
+			clientId,
+			map[ProvideMode]bool{ProvideModePublic: true},
+		)
+		connect.AssertEqual(t, memberExpireTime(), before)
+		// the remove's del ends the events of the update
+		RemoveNetworkPeer(ctx, networkId, clientId, residentId)
+
+		events := []string{}
+		for {
+			event, err := subscription.Receive(ctx)
+			if err != nil {
+				t.Fatalf("receive after %v: %v", events, err)
+			}
+			message, ok := event.(*redis.Message)
+			if !ok {
+				t.Fatalf("subscribed again after %v", events)
+			}
+			events = append(events, message.Payload)
+			if message.Payload == "del" {
+				break
+			}
+		}
+		connect.AssertEqual(t, events, []string{"set", "del"})
 	})
 }
 

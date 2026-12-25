@@ -15,7 +15,8 @@ func TestDataOnlyProbeSettingsAreExplicit(t *testing.T) {
 		want.FixedDestinationRetryMin = 0
 		allowDirect := false
 		want.OverrideAllowDirect = &allowDirect
-		if reflect.ValueOf(got.SecurityPolicyGenerator).Pointer() != reflect.ValueOf(want.SecurityPolicyGenerator).Pointer() {
+		// the probe's egress verdicts (TestProviderTunnelSecurityPolicyKeepsTheNetworkVerdicts)
+		if reflect.ValueOf(got.SecurityPolicyGenerator).Pointer() != reflect.ValueOf(newProviderTunnelSecurityPolicy).Pointer() {
 			t.Fatal("security generator changed")
 		}
 		got.SecurityPolicyGenerator = nil

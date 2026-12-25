@@ -8,8 +8,8 @@ package controller
 // crypto_pay_reconcile_btc_kept_db_test.go. The chain is the in-memory wallet
 // of crypto_pay_fake_test.go as a Bitcoin reader: its credits stand over a
 // reorg, and each payment names its senders for the sanctions screen (whose
-// list is a fake). Needs the test database (server.DefaultTestEnv) and
-// pro.yml. Every address, sender and transaction is synthetic.
+// list is a fake). Needs the test database (server.DefaultTestEnv). Every
+// address, sender and transaction is synthetic.
 
 import (
 	"context"
@@ -148,7 +148,7 @@ func cryptoReconcileTestReceiptStates(ctx context.Context, intentId server.Id) [
 // not read (it waits: cryptoScreenRetry) was credited unscreened by the next
 // hourly run.
 func TestCryptoReconcileScreensACoveredBitcoinReviewBeforeItsCredit(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()

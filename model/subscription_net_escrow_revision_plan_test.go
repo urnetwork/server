@@ -65,12 +65,18 @@ func TestNetEscrowRevisionTriggerUsesContractKeyAfterUpgrade(t *testing.T) {
 			conn, err := pgx.ConnectConfig(ctx, config)
 			server.Raise(err)
 			defer conn.Close(context.WithoutCancel(ctx))
-			if _, err := conn.Exec(ctx, `LOAD 'auto_explain'`); err != nil {
-				var pgErr *pgconn.PgError
-				if errors.As(err, &pgErr) && (pgErr.Code == "58P01" || pgErr.Code == "42501") {
-					t.Skip("actual nested plan test requires auto_explain and permission to load it")
+			// the local environment's role preloads it (local/postgres/initdb), and
+			// a superuser may load it
+			var preloaded bool
+			server.Raise(conn.QueryRow(ctx, `SELECT current_setting('auto_explain.log_min_duration', true) IS NOT NULL`).Scan(&preloaded))
+			if !preloaded {
+				if _, err := conn.Exec(ctx, `LOAD 'auto_explain'`); err != nil {
+					var pgErr *pgconn.PgError
+					if errors.As(err, &pgErr) && (pgErr.Code == "58P01" || pgErr.Code == "42501") {
+						t.Skip("actual nested plan test requires auto_explain and permission to load it")
+					}
+					server.Raise(err)
 				}
-				server.Raise(err)
 			}
 			server.RaisePgResult(conn.Exec(ctx, `SET auto_explain.log_min_duration=0;
 				SET auto_explain.log_nested_statements=on;

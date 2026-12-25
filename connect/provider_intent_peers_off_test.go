@@ -86,8 +86,8 @@ func TestConnectProvideIntentCountsFailedProvidersWithPeersOff(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		defer model.Testing_SetEnforceConcurrentClients(true)()
-		defer model.Testing_SetConcurrentClientsLimit(2, 2)()
+		t.Cleanup(model.Testing_SetEnforceConcurrentClients(true))
+		t.Cleanup(model.Testing_SetConcurrentClientsLimit(2, 2))
 		testServer := newProviderIntentPeersOffTestServer(t, ctx)
 
 		normalCount, exemptCount := model.GetNetworkConnectedClientCounts(ctx, testServer.networkId)
@@ -108,8 +108,8 @@ func TestConnectProvideIntentQualifiedProviderStaysWithPeersOff(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		defer model.Testing_SetEnforceConcurrentClients(true)()
-		defer model.Testing_SetConcurrentClientsLimit(2, 2)()
+		t.Cleanup(model.Testing_SetEnforceConcurrentClients(true))
+		t.Cleanup(model.Testing_SetConcurrentClientsLimit(2, 2))
 		testServer := newProviderIntentPeersOffTestServer(t, ctx)
 
 		clientId, byJwt := testServer.createClient()
@@ -136,8 +136,8 @@ func TestConnectProvideIntentPendingProviderStaysExemptWithPeersOff(t *testing.T
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		defer model.Testing_SetEnforceConcurrentClients(true)()
-		defer model.Testing_SetConcurrentClientsLimit(2, 2)()
+		t.Cleanup(model.Testing_SetEnforceConcurrentClients(true))
+		t.Cleanup(model.Testing_SetConcurrentClientsLimit(2, 2))
 		testServer := newProviderIntentPeersOffTestServer(t, ctx)
 
 		clientId, byJwt := testServer.createClient()
@@ -158,8 +158,8 @@ func TestConnectOrdinaryClientUncountedWithPeersOff(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		defer model.Testing_SetEnforceConcurrentClients(true)()
-		defer model.Testing_SetConcurrentClientsLimit(2, 2)()
+		t.Cleanup(model.Testing_SetEnforceConcurrentClients(true))
+		t.Cleanup(model.Testing_SetConcurrentClientsLimit(2, 2))
 		testServer := newProviderIntentPeersOffTestServer(t, ctx)
 
 		normalCountBefore, exemptCountBefore := model.GetNetworkConnectedClientCounts(ctx, testServer.networkId)

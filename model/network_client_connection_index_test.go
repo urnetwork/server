@@ -99,6 +99,13 @@ func TestNetworkClientConnectionReadersUsePartialIndexes(t *testing.T) {
 				allowed:  []string{testingOpenClientConnectionIndex},
 			},
 			{
+				name:     "contract creation endpoint extenders",
+				query:    contractExtenderEndpointsReadSql,
+				args:     []any{clientId, clientId, "source", "destination"},
+				required: []string{testingOpenClientConnectionIndex},
+				allowed:  []string{testingOpenClientConnectionIndex},
+			},
+			{
 				name:     "address exit",
 				query:    networkClientAddressExitSql,
 				args:     []any{clientAddressHash, []ProvideMode{ProvideModePublic, ProvideModeNetwork}},

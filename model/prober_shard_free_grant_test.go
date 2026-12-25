@@ -23,11 +23,11 @@ func TestProberShardNetworksGetNoFreeGrant(t *testing.T) {
 		Testing_CreateNetwork(ctx, ordinaryId, "shard-grant-"+ordinaryId.String()[:8], server.NewId())
 
 		startTime, endTime := FreeGrantWindow(server.NowUtc())
-		added := AddFreeTransferBalanceToAllNetworks(ctx, startTime, endTime, ByteCount(1024))
-		connect.AssertEqual(t, added[ordinaryId], ByteCount(1024))
+		day := AddFreeTransferBalanceToAllNetworks(ctx, startTime, endTime, ByteCount(1024))
+		connect.AssertEqual(t, day.Complete(), true)
+		assertFreeGrantDay(t, ctx, []server.Id{ordinaryId}, startTime, ByteCount(1024))
 		for _, owner := range []*ProberShardOwner{live, drained} {
-			_, granted := added[owner.NetworkId]
-			connect.AssertEqual(t, granted, false)
+			connect.AssertEqual(t, len(freeGrantTestByteCounts(ctx, owner.NetworkId, startTime)), 0)
 			if _, _, balances := shardTestRows(t, ctx, owner); balances != 1 {
 				t.Fatalf("shard network %s holds %d balances, want only its own credit", owner.NetworkId, balances)
 			}

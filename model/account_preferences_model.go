@@ -50,7 +50,26 @@ func AccountPreferencesSet(
 	session *session.ClientSession,
 ) (*AccountPreferencesSetResult, error) {
 	server.Tx(session.Ctx, func(tx server.PgTx) {
-		_, err := tx.Exec(
+		// a network with no preferences row reads as off
+		wasOn := false
+		preferencesResult, err := tx.Query(
+			session.Ctx,
+			`SELECT product_updates FROM account_preferences WHERE network_id = $1 FOR UPDATE`,
+			session.ByJwt.NetworkId,
+		)
+		server.WithPgResult(preferencesResult, err, func() {
+			if preferencesResult.Next() {
+				server.Raise(preferencesResult.Scan(&wasOn))
+			}
+		})
+		if wasOn != preferencesSet.ProductUpdates {
+			recordAccountChangeInTx(session.Ctx, tx, session.ByJwt.NetworkId, AccountChangeTrail{
+				Change:   AccountChangeProductUpdatesEmail,
+				Previous: accountChangeSwitch(wasOn),
+				New:      accountChangeSwitch(preferencesSet.ProductUpdates),
+			})
+		}
+		_, err = tx.Exec(
 			session.Ctx,
 			`
 				INSERT INTO account_preferences (network_id, product_updates)

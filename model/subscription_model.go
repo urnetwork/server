@@ -172,12 +172,24 @@ func ParseByteCount(humanReadable string) (ByteCount, error) {
 // server's money unit, 10^9 to the US dollar: operator-core's, an alias of int64 (owner decision 251).
 type NanoCents = operator.NanoCents
 
+// One USD is 1e9 nano cents, and 1e6 micro-USD (USDC's atomic unit).
+const (
+	nanoCentsPerUsd NanoCents = 1_000_000_000
+	microUsdPerUsd  int64     = 1_000_000
+)
+
 func UsdToNanoCents(usd float64) NanoCents {
-	return NanoCents(math.Round(usd * float64(1000000000)))
+	return NanoCents(math.Round(usd * float64(nanoCentsPerUsd)))
 }
 
 func NanoCentsToUsd(nanoCents NanoCents) float64 {
-	return float64(nanoCents) / float64(1000000000)
+	return float64(nanoCents) / float64(nanoCentsPerUsd)
+}
+
+// NanoCentsToMicroUsd is an amount in micro-USD, exact in integers and
+// rounded toward zero.
+func NanoCentsToMicroUsd(nanoCents NanoCents) int64 {
+	return nanoCents / (nanoCentsPerUsd / microUsdPerUsd)
 }
 
 type NanoPoints = int64
@@ -1026,7 +1038,9 @@ type overlappingBalanceQuerier interface {
 // A credit for the expiry, from any balance of the purchase token that covers it.
 // A grace period's hold (HasPlayGraceHoldInTx) covers an expiry without having
 // credited it: the charge that recovers the subscription can land an expiry
-// inside the hold's window, and it is owed its credit.
+// inside the hold's window, and it is owed its credit. The window a purchase moved
+// with (RehomePlayPurchaseEntitlementInTx) records no revenue either, but its paid
+// end says that its period was credited.
 func getOverlappingTransferBalance(conn overlappingBalanceQuerier, ctx context.Context, purchaseToken string, expiryTime time.Time) (balanceId server.Id, returnErr error) {
 	result, err := conn.Query(
 		ctx,
@@ -1048,7 +1062,8 @@ func getOverlappingTransferBalance(conn overlappingBalanceQuerier, ctx context.C
                                 renewal.purchase_token = balance.purchase_token AND
                                 renewal.start_time = balance.start_time AND
                                 renewal.end_time = balance.end_time AND
-                                renewal.net_revenue_nano_cents = 0
+                                renewal.net_revenue_nano_cents = 0 AND
+                                renewal.paid_end_time IS NULL
                         )
                     )
                 ORDER BY balance.end_time DESC
@@ -1971,7 +1986,16 @@ func SetContractStream(
 //
 // The join of the contract is bound to its day (contract_id_day_bound.go);
 // callers render it with the contract's id.
-var contractExtenderInsertSql = boundContractIdEqualities(`
+//
+// Nearly every contract has no such endpoint and gets no row, so a creation
+// first asks for the endpoints alone and sends the insert only for those it
+// was given (contract_extender_endpoints.go). A prober shard's creation sends
+// this statement, whose reply carries its completion clock.
+var contractExtenderInsertSql = contractExtenderInsertFromSql(contractExtenderEndpointsSql("$2", "$3", "$4", "$5"), "$4")
+
+// The insert for the endpoints (extender_id, party, client_id) a query names.
+func contractExtenderInsertFromSql(endpointsSql string, sourceParty string) string {
+	return boundContractIdEqualities(`
 	INSERT INTO contract_extender (
 		contract_id,
 		extender_id,
@@ -1987,23 +2011,7 @@ var contractExtenderInsertSql = boundContractIdEqualities(`
 		network_extender.client_id,
 		network_extender.network_id,
 		transfer_contract.create_time
-	FROM (
-		SELECT DISTINCT extender_id, $4::varchar AS party, client_id
-		FROM network_client_connection
-		WHERE
-			client_id = $2 AND
-			connected AND
-			extender_id IS NOT NULL
-
-		UNION ALL
-
-		SELECT DISTINCT extender_id, $5::varchar AS party, client_id
-		FROM network_client_connection
-		WHERE
-			client_id = $3 AND
-			connected AND
-			extender_id IS NOT NULL
-	) AS endpoint
+	FROM (`+endpointsSql+`) AS endpoint
 	INNER JOIN network_extender ON
 		network_extender.extender_id = endpoint.extender_id AND
 		network_extender.active
@@ -2013,7 +2021,7 @@ var contractExtenderInsertSql = boundContractIdEqualities(`
 		-- the extender's own network relays nothing to itself: its own
 		-- provider client, and the clients of its network behind its address
 		network_extender.network_id <> CASE
-			WHEN endpoint.party = $4::varchar THEN transfer_contract.source_network_id
+			WHEN endpoint.party = `+sourceParty+`::varchar THEN transfer_contract.source_network_id
 			ELSE transfer_contract.destination_network_id
 		END AND
 		-- a public provider dials the platform directly (J4)
@@ -2062,6 +2070,7 @@ var contractExtenderInsertSql = boundContractIdEqualities(`
 			)
 		)
 `, "transfer_contract.contract_id = $1", 1)
+}
 
 // The ProvideModePublic key that marks a public provider in
 // contractExtenderInsertSql, as the literal the statement compares
@@ -2292,6 +2301,7 @@ func createTransferEscrowInTx(
 	streamId := bindContractStreamAtInsert(ctx, contractId)
 	var expirationTime time.Time
 	var completedAt *time.Time
+	var extenders *contractExtenderEndpoints
 	server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
 		for _, balanceId := range balanceIds {
 			escrow := balanceEscrows[balanceId]
@@ -2355,16 +2365,22 @@ func createTransferEscrowInTx(
 		).QueryRow(func(row pgx.Row) error { return row.Scan(&expirationTime) })
 
 		if 0 < contractTransferByteCount {
-			batch.Queue(renderContractIdDays(contractExtenderInsertSql, contractId), contractId, sourceId, destinationId, ContractPartySource, ContractPartyDestination)
+			if shardDeadline == nil {
+				extenders = queueContractExtenderEndpoints(batch, sourceId, destinationId)
+			} else {
+				// before the statement below, whose reply is the completion clock
+				batch.Queue(renderContractIdDays(contractExtenderInsertSql, contractId), contractId, sourceId, destinationId, ContractPartySource, ContractPartyDestination)
+			}
 			// The same commit publishes only the exact expected revision. A
 			// legacy or concurrent writer leaves a miss rather than stale credit.
 			completedAt = queueContractPublicationClock(batch, netEscrowPublishAdmissionCacheSQL, netEscrowPublishAdmissionCacheCompletionClockSql,
 				shardDeadline, netEscrowAdmissionCacheArgs(pending, balanceIds)...)
 		} else {
-			completedAt = queueContractExtenderPublication(batch, contractId, sourceId, destinationId, shardDeadline)
+			extenders, completedAt = queueContractExtenderPublication(batch, contractId, sourceId, destinationId, shardDeadline)
 		}
 	})
 	requireContractPublicationDeadline(shardDeadline, completedAt)
+	extenders.insertInTx(ctx, tx, contractId)
 	server.AddTxCommitCount(tx, &contractOpenedCounter, 1)
 	providerWorkRetainReservationInTx(ctx, tx, contractId)
 	contractHoleEventInTx(ctx, tx, contractId, sourceId, destinationId, "create", expirationTime)
@@ -3380,15 +3396,7 @@ func createContractNoEscrowInTx(
 		streamId,
 		deadline,
 	).Scan(&expirationTime))
-	server.RaisePgResult(tx.Exec(
-		ctx,
-		renderContractIdDays(contractExtenderInsertSql, contractId),
-		contractId,
-		sourceId,
-		destinationId,
-		ContractPartySource,
-		ContractPartyDestination,
-	))
+	readContractExtenderEndpointsInTx(ctx, tx, sourceId, destinationId).insertInTx(ctx, tx, contractId)
 	server.AddTxCommitCount(tx, &contractOpenedCounter, 1)
 	providerWorkRetainReservationInTx(ctx, tx, contractId)
 	contractHoleEventInTx(ctx, tx, contractId, sourceId, destinationId, "create", expirationTime)
@@ -3581,7 +3589,8 @@ var lockContractForCloseReportOrderSql = `
 		source_id,
 		destination_id,
 		outcome,
-		dispute
+		dispute,
+		close_time
 	FROM transfer_contract
 	WHERE
 		contract_id = $1 AND
@@ -3626,6 +3635,7 @@ func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
 	var destinationId server.Id
 	var outcome *ContractOutcome
 	var dispute bool
+	var closeTime *time.Time
 	var party ContractParty
 
 	result, err := tx.Query(
@@ -3636,7 +3646,7 @@ func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
 			found = true
-			server.Raise(result.Scan(&sourceId, &destinationId, &outcome, &dispute))
+			server.Raise(result.Scan(&sourceId, &destinationId, &outcome, &dispute, &closeTime))
 			switch {
 			case requestedParty == ContractPartySource && clientId == sourceId:
 				party = ContractPartySource
@@ -3683,11 +3693,8 @@ func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
 		}
 	}
 	if outcome != nil {
-		if *outcome == ContractOutcomeSettled {
-			returnErr = fmt.Errorf("%w: %s %s %s->%s", errContractAlreadySettled, contractId.String(), clientId.String(), sourceId.String(), destinationId.String())
-		} else {
-			returnErr = fmt.Errorf("Contract already closed with outcome %s: %s %s %s->%s", *outcome, contractId.String(), clientId.String(), sourceId.String(), destinationId.String())
-		}
+		returnErr = newContractResolvedCloseError(party, *outcome, closeTime,
+			fmt.Sprintf("%s %s %s->%s", contractId.String(), clientId.String(), sourceId.String(), destinationId.String()))
 		return
 	}
 	if dispute && expiry == nil {
@@ -4190,6 +4197,11 @@ func settleContractWithOptions(ctx context.Context, contractId server.Id, scope 
 				closed, returnErr = claimContractOutcomeInTx(ctx, tx, contractId, ContractOutcomeSettled)
 				if closed {
 					clockTransferByteCount = destinationUsedTransferByteCount
+					if returnErr == nil && sourceUsedTransferByteCount == 0 && destinationUsedTransferByteCount == 0 {
+						// a zero-usage free contract goes with its rows
+						// (contract_zero_usage_close.go)
+						deleteZeroUsageContractInTx(ctx, tx, contractId)
+					}
 				}
 			}
 		}
@@ -4402,18 +4414,7 @@ func contractParticipantsWithUsageOriginInTx(
 
 	result, err := tx.Query(
 		ctx,
-		`
-			SELECT
-				source_network_id,
-				source_id,
-				destination_network_id,
-				destination_id,
-				payer_network_id,
-				companion_contract_id,
-				stream_id
-			FROM transfer_contract
-			WHERE contract_id = $1
-		`,
+		renderContractIdDays(contractParticipantOwnerSql, contractId),
 		contractId,
 	)
 	server.WithPgResult(result, err, func() {
@@ -4441,14 +4442,30 @@ func contractParticipantsWithUsageOriginInTx(
 	}, usageOriginIsSource)
 }
 
+// A contract's parties, payer and stream, bound to its day
+// (contract_id_day_bound.go).
+var contractParticipantOwnerSql = boundContractIdEqualities(`
+			SELECT
+				source_network_id,
+				source_id,
+				destination_network_id,
+				destination_id,
+				payer_network_id,
+				companion_contract_id,
+				stream_id
+			FROM transfer_contract
+			WHERE contract_id = $1
+		`, "contract_id = $1", 1)
+
 // The retained participants of a contract: its stream's members, read only
-// when the contract has a stream, then its extenders.
-const (
-	contractParticipantStreamSql = `SELECT contract_participant.client_id,contract_participant.network_id
+// when the contract has a stream, then its extenders. Both are bound to the
+// contract's day.
+var (
+	contractParticipantStreamSql = boundContractIdEqualities(`SELECT contract_participant.client_id,contract_participant.network_id
             FROM transfer_contract INNER JOIN contract_participant ON
                 contract_participant.stream_id=transfer_contract.stream_id
-            WHERE transfer_contract.contract_id=$1`
-	contractParticipantExtenderSql = `SELECT client_id,network_id FROM contract_extender WHERE contract_id=$1`
+            WHERE transfer_contract.contract_id=$1`, "transfer_contract.contract_id=$1", 1)
+	contractParticipantExtenderSql = boundContractIdEqualities(`SELECT client_id,network_id FROM contract_extender WHERE contract_id=$1`, "contract_id=$1", 1)
 )
 
 // Reuse only the locked contract's header. Shared stream membership is not
@@ -4456,7 +4473,7 @@ const (
 func contractParticipantsFromOwnerInTx(ctx context.Context, tx server.PgTx, contractId server.Id, owner contractParticipantOwner, usageOriginIsSource *bool) ([]ContractParticipant, server.Id, error) {
 	retained := []ContractParticipant{}
 	read := func(query string) {
-		rows, err := tx.Query(ctx, query, contractId)
+		rows, err := tx.Query(ctx, renderContractIdDays(query, contractId), contractId)
 		server.WithPgResult(rows, err, func() {
 			for rows.Next() {
 				var participant ContractParticipant
@@ -4583,7 +4600,10 @@ func allocateContractParticipantPayouts(
 // The escrows are charged in the funding order (transfer_balance_funding_order.go):
 // a contract that a paid Pro grant and a later grant funded together charges the
 // paid Pro grant first, as admission reserved it first.
-const settlementEscrowReadSql = `
+// The escrow read is bound to the contract's day (contract_id_day_bound.go), as
+// settlementReservationRowsSQL's: its contract id is the outer row's, so
+// without the bound even a custom plan keeps every escrow partition.
+var settlementEscrowReadSql = `
     SELECT
         selected_escrow.balance_id,
         selected_escrow.balance_byte_count,
@@ -4593,7 +4613,7 @@ const settlementEscrowReadSql = `
     CROSS JOIN LATERAL (
         SELECT balance_id, balance_byte_count
         FROM transfer_escrow
-        WHERE contract_id = requested_contract.contract_id
+        WHERE contract_id = requested_contract.contract_id AND ` + contractIdDaysBoundSql("contract_id") + `
         OFFSET 0
     ) AS selected_escrow
     CROSS JOIN LATERAL (
@@ -5465,6 +5485,9 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
 	// cannot occupy every future selection. The existing row-level proof
 	// still owns every mutation.
 	rawOpen, rawDisputed := 0, 0
+	// the open set or the previous partial indexes, decided before either
+	// page acquires its connection
+	openPageSql, disputedPageSql := forceCloseContractPageStatements(ctx)
 	if !next.OpenDone {
 		position := ContractExpiryPosition{}
 		if next.Open != nil {
@@ -5472,7 +5495,7 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
 		}
 		seen := 0
 		server.Db(ctx, func(conn server.PgConn) {
-			rows, queryErr := conn.Query(ctx, forceCloseOpenContractPageSql, ContractPartySource, ContractPartyDestination, minTime.UTC(), maxCount, position.CreateTime, position.ContractId, next.ScanBefore)
+			rows, queryErr := conn.Query(ctx, openPageSql, ContractPartySource, ContractPartyDestination, minTime.UTC(), maxCount, position.CreateTime, position.ContractId, next.ScanBefore)
 			server.WithPgResult(rows, queryErr, func() {
 				for rows.Next() {
 					c := &OpenContract{}
@@ -5506,7 +5529,7 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
 		}
 		seen := 0
 		server.Db(ctx, func(conn server.PgConn) {
-			rows, queryErr := conn.Query(ctx, forceCloseDisputedContractPageSql, minTime.UTC(), maxCount, position.CreateTime, position.ContractId, next.ScanBefore)
+			rows, queryErr := conn.Query(ctx, disputedPageSql, minTime.UTC(), maxCount, position.CreateTime, position.ContractId, next.ScanBefore)
 			server.WithPgResult(rows, queryErr, func() {
 				for rows.Next() {
 					c := &OpenContract{dispute: true}
@@ -5678,7 +5701,11 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
 			readState()
 		}
 		if !found {
-			return fmt.Errorf("contract disappeared before force-close verification")
+			// A live report settled the contract after the sweep selected it
+			// and deleted it as zero-usage (contract_zero_usage_close.go), or a
+			// reaper removed it: nothing is left open.
+			RemoveFromStream(ctx, openContract.contractId)
+			return nil
 		}
 		if !finalized {
 			return &forceCloseNonfinalError{disputed: disputed}
@@ -6553,11 +6580,12 @@ func HasSubscriptionRenewalInTx(
 }
 
 // HasSupporterRenewalStartedSinceInConn reports whether the network has a
-// supporter renewal, of any market, paid or not, that started at or after
-// since: a term the network got after a payment sent at since (it paid again,
-// or was granted the term), which the reconcile does not credit a second time
-// on its own (controller/solana_unfulfilled_amount_match.go). Reuse the
-// caller's PostgreSQL session; nil selects the outer acquisition boundary.
+// supporter renewal, of any market, paid or not, that started and was credited
+// at or after since: a term the network got after a payment sent at since (it
+// paid again, or was granted the term), which the reconcile does not credit a
+// second time on its own (controller/solana_unfulfilled_amount_match.go). A term
+// it got before since that waits for paid days and starts later is none. Reuse
+// the caller's PostgreSQL session; nil selects the outer acquisition boundary.
 func HasSupporterRenewalStartedSinceInConn(
 	connOwner server.PgConn,
 	ctx context.Context,
@@ -6570,11 +6598,12 @@ func HasSupporterRenewalStartedSinceInConn(
 			`
 				SELECT EXISTS (
 					SELECT 1
-					FROM subscription_renewal
+					FROM subscription_renewal renewal
 					WHERE
-						network_id = $1 AND
-						subscription_type = $2 AND
-						$3 <= start_time
+						renewal.network_id = $1 AND
+						renewal.subscription_type = $2 AND
+						$3 <= renewal.start_time AND
+						$3 <= `+renewalCreditTimeSql("renewal")+`
 				)
 			`,
 			networkId,
@@ -6711,137 +6740,6 @@ func IsProFresh(
 // The monthly Pro grant to every subscriber (AddProTransferBalanceToAllNetworks, on
 // the 1st of each month) is retired: each network's Pro grant now comes at the start
 // of each of its own subscription cycles (GrantProCycleInTx, PRO-GRANT-CYCLE.md).
-
-// AddFreeTransferBalanceToAllNetworks grants the free-tier data allowance to every
-// network, Pro included, for the window [startTime, endTime). The owner,
-// 2026-11-11: "pro should get the 1tib per month plus the 30gb per day" (the
-// monthly amount is pro.yml's 10 TiB), and "extend daily data in grace". So a
-// network in a billing-grace hold or in a manual-payment grace, which keeps Pro
-// but starts no cycle (PRO-GRANT-CYCLE.md), still gets the day's free data after
-// its last cycle grant expires. Only a lag.dev guest and a prober shard's private
-// network are left out.
-//
-// The balance is unpaid and carries pro = false, so the free grant can never
-// confer Pro. A Pro network spends it only after its paid Pro grants: paid Pro
-// data funds first (transfer_balance_funding_order.go).
-// A supplied task run id commits a replay receipt with all grants; omit it for
-// an intentional independent refresh.
-func AddFreeTransferBalanceToAllNetworks(
-	ctx context.Context,
-	startTime time.Time,
-	endTime time.Time,
-	balanceByteCount ByteCount,
-	runIds ...server.Id,
-) (addedTransferBalances map[server.Id]ByteCount) {
-	addedTransferBalances = map[server.Id]ByteCount{}
-
-	// Seeker/Saga holders get their free daily data scaled (pro.yml seeker.data_multiplier).
-	seekers := GetAllSeekerHolders(ctx)
-	seekerMultiplier := Pro().SeekerDataMultiplier()
-
-	server.Tx(ctx, func(tx server.PgTx) {
-		addedTransferBalances = map[server.Id]ByteCount{}
-		if !claimTransferGrantRunInTx(ctx, tx, GrantKindFree, startTime, endTime, runIds) {
-			return
-		}
-		networkIds := []server.Id{}
-
-		freeNetworkSql := `
-				SELECT
-					network.network_id
-				FROM network
-
-				WHERE
-					-- a lag.dev guest gets no free data (lag.dev/PLAN.md A1)
-					NOT EXISTS (
-						SELECT 1 FROM lag_guest
-						WHERE lag_guest.network_id = network.network_id
-					) AND
-					-- a prober shard's private network is funded only by its
-					-- own credit (BeginProberShard). A free grant there would
-					-- be data no user owns, and the shard's cleanup refuses to
-					-- remove a network that holds a second balance
-					NOT EXISTS (
-						SELECT 1 FROM prober_shard_run
-						WHERE prober_shard_run.network_id = network.network_id
-					)
-			`
-		freeNetworkArgs := []any{}
-		if server.SidecarMg6Linked() {
-			// A Team draws no free grant while its period's grant is in window
-			// (QUOTA-M6-01): its grant is written before its invoice is paid
-			// (RefreshTeamTransferBalances), so a Team is excluded by its
-			// in-window team grant, read only for the few networks with a
-			// network_team row (DESIGN.md 20.5). Main's free grant to Pro
-			// networks (owner, 2026-11-11) does not reach a Team. A lapsed
-			// Team's grant has ended, so it draws free grants as any network
-			// does.
-			freeNetworkSql += ` AND
-					NOT EXISTS (
-						SELECT 1
-						FROM network_team
-						INNER JOIN transfer_balance team_balance ON
-							team_balance.network_id = network_team.network_id AND
-							team_balance.pro AND
-							team_balance.tier = 'team' AND
-							team_balance.start_time <= $1 AND
-							$1 < team_balance.end_time
-						WHERE network_team.network_id = network.network_id
-					)
-			`
-			freeNetworkArgs = append(freeNetworkArgs, server.NowUtc())
-		}
-		result, err := tx.Query(
-			ctx,
-			freeNetworkSql,
-			freeNetworkArgs...,
-		)
-		server.WithPgResult(result, err, func() {
-			for result.Next() {
-				var networkId server.Id
-				server.Raise(result.Scan(&networkId))
-				networkIds = append(networkIds, networkId)
-			}
-		})
-
-		server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
-			for _, networkId := range networkIds {
-				byteCount := balanceByteCount
-				if seekerMultiplier != 1.0 && seekers[networkId] {
-					byteCount = ByteCount(float64(balanceByteCount) * seekerMultiplier)
-				}
-				batch.Queue(
-					`
-		                INSERT INTO transfer_balance (
-		                    balance_id,
-		                    network_id,
-		                    start_time,
-		                    end_time,
-		                    start_balance_byte_count,
-		                    net_revenue_nano_cents,
-		                    subsidy_net_revenue_nano_cents,
-		                    balance_byte_count,
-		                    pro,
-		                    grant_kind
-		                )
-		                VALUES ($1, $2, $3, $4, $5, $6, $7, $5, false, $8)
-		            `,
-					server.NewId(),
-					networkId,
-					startTime,
-					endTime,
-					byteCount,
-					NanoCents(0),
-					NanoCents(0),
-					GrantKindFree,
-				)
-				addedTransferBalances[networkId] = byteCount
-			}
-		})
-	})
-
-	return
-}
 
 func RemoveCompletedContracts(ctx context.Context, minTime time.Time) {
 	// The delete pass, last, starts no batch past this, so the run returns
@@ -7412,6 +7310,33 @@ func BackfillSweepDestinationIds(ctx context.Context, limit int) (backfilledCoun
 // payment uncovered.
 const completedReapBackfillPaymentLookback = StragglerContractExpiration + 7*24*time.Hour
 
+// One batch of a completed payment's unstamped contracts ($1 the payment, $2
+// the batch's row bound), reached through the sweeps' payment index; interval
+// '7 days' mirrors CompletedContractExpiration.
+const completedReapBackfillBatchSql = `
+	WITH batch AS (
+		SELECT
+			transfer_escrow_sweep.contract_id,
+			account_payment.complete_time
+		FROM account_payment
+		INNER JOIN transfer_escrow_sweep ON
+			transfer_escrow_sweep.payment_id = account_payment.payment_id
+		INNER JOIN transfer_contract ON
+			transfer_contract.contract_id = transfer_escrow_sweep.contract_id
+		WHERE
+			account_payment.payment_id = $1 AND
+			account_payment.completed AND
+			transfer_contract.reap_time IS NULL
+		LIMIT $2
+	)
+	UPDATE transfer_contract
+	SET reap_time = batch.complete_time + interval '7 days'
+	FROM batch
+	WHERE
+		transfer_contract.contract_id = batch.contract_id AND
+		transfer_contract.reap_time IS NULL
+`
+
 // BackfillCompletedContractReapTime seeds reap_time on existing contracts whose
 // payment already completed, so the indexed reaper can retire them on the normal
 // completed-payout window. New completions are handled by the recurring bounded
@@ -7472,32 +7397,9 @@ func BackfillCompletedContractReapTime(ctx context.Context, rowLimit int, progre
 		for {
 			var batchCount int64
 			server.MaintenanceTx(ctx, func(tx server.PgTx) {
-				// interval '7 days' mirrors CompletedContractExpiration
 				tag := server.RaisePgResult(tx.Exec(
 					ctx,
-					`
-					WITH batch AS (
-						SELECT
-							transfer_escrow_sweep.contract_id,
-							account_payment.complete_time
-						FROM account_payment
-						INNER JOIN transfer_escrow_sweep ON
-							transfer_escrow_sweep.payment_id = account_payment.payment_id
-						INNER JOIN transfer_contract ON
-							transfer_contract.contract_id = transfer_escrow_sweep.contract_id
-						WHERE
-							account_payment.payment_id = $1 AND
-							account_payment.completed AND
-							transfer_contract.reap_time IS NULL
-						LIMIT $2
-					)
-					UPDATE transfer_contract
-					SET reap_time = batch.complete_time + interval '7 days'
-					FROM batch
-					WHERE
-						transfer_contract.contract_id = batch.contract_id AND
-						transfer_contract.reap_time IS NULL
-					`,
+					completedReapBackfillBatchSql,
 					paymentId,
 					rowLimit,
 				))
@@ -7560,11 +7462,17 @@ func GetOpenTransferByteCount(
 
 	var openTransferByteCount ByteCount = 0
 
+	// the open set or the previous payer partial, decided before the
+	// transaction acquires its connection
+	statement := openTransferByteCountSql
+	if contractHotCloseReads.openSetReady(ctx) {
+		statement = openTransferByteCountSideSql
+	}
 	server.Tx(ctx, func(tx server.PgTx) {
 
 		result, err := tx.Query(
 			ctx,
-			openTransferByteCountSql,
+			statement,
 			payerNetworkId,
 		)
 		server.WithPgResult(result, err, func() {

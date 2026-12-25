@@ -997,3 +997,11 @@ func TestTestingSetSidecarLimitsRefusesAnUnknownKey(t *testing.T) {
 	}()
 	connect.AssertEqual(t, true, panicValue != nil)
 }
+
+// Skips a test that asserts the configured product spec's sidecar and Team
+// lines where this environment has no pro.yml (see TestProAbsent).
+func skipWithoutProYml(t testing.TB) {
+	if Pro().MaxConcurrentClients(true) == 0 {
+		t.Skip("pro.yml is not present in this environment; see TestProAbsent")
+	}
+}

@@ -14,9 +14,7 @@ import (
 	"github.com/urnetwork/glog"
 
 	"github.com/stripe/stripe-go/v85"
-	stripecheckout "github.com/stripe/stripe-go/v85/checkout/session"
-	stripeprice "github.com/stripe/stripe-go/v85/price"
-	stripesub "github.com/stripe/stripe-go/v85/subscription"
+	stripeclient "github.com/stripe/stripe-go/v85/client"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -371,12 +369,12 @@ func stripeTeamPriceMismatch(item stripeTeamItem, price *stripe.Price, config *m
 // Reads each item's price from Stripe and returns why the first that differs from pro.yml does,
 // "" when none does. An error means Stripe could not be read.
 func stripeTeamVerifyPrices(ctx context.Context, key string, items []*stripeTeamCheckoutItem, config *model.ProTeamConfig, year bool) (string, error) {
-	client := stripeprice.Client{B: stripe.GetBackend(stripe.APIBackend), Key: key}
+	stripeApi := stripeClientForToken(key)
 	for _, item := range items {
 		params := &stripe.PriceParams{}
 		params.Context = ctx
 		params.AddExpand("tiers")
-		price, err := client.Get(item.priceId, params)
+		price, err := stripeApi.Prices.Get(item.priceId, params)
 		if err != nil {
 			return "", fmt.Errorf("price %s: %w", item.priceId, err)
 		}
@@ -520,10 +518,10 @@ func startTeamCheckout(args *TeamCheckoutArgs, clientSession *session.ClientSess
 		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
 	}
 	// A completed purchase can precede the webhook that writes its first renewal.
-	customerSubscriptions := stripesub.Client{B: stripe.GetBackend(stripe.APIBackend), Key: key}
+	stripeApi := stripeClientForToken(key)
 	subParams := &stripe.SubscriptionListParams{Customer: stripe.String(customerId), Status: stripe.String("all")}
 	subParams.Context = stripeCtx
-	subs := customerSubscriptions.List(subParams)
+	subs := stripeApi.Subscriptions.List(subParams)
 	for subs.Next() {
 		if proCredit != "" && subs.Subscription().ID == proCredit {
 			// the Pro subscription the Team credits
@@ -536,21 +534,20 @@ func startTeamCheckout(args *TeamCheckoutArgs, clientSession *session.ClientSess
 	if subs.Err() != nil {
 		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
 	}
-	checkouts := stripecheckout.Client{B: stripe.GetBackend(stripe.APIBackend), Key: key}
-	current, previousId, err := stripeTeamCheckoutHistory(stripeCtx, checkouts, customerId, networkId)
+	current, previousId, err := stripeTeamCheckoutHistory(stripeCtx, stripeApi, customerId, networkId)
 	if err != nil {
 		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
 	}
 	if current != nil && stripeTeamSessionOtherOffer(current, offer) {
 		// the person changed the term or the seats: the page they left open sells nothing any more
-		expired, err := stripeExpireTeamCheckout(stripeCtx, checkouts, current.ID)
+		expired, err := stripeExpireTeamCheckout(stripeCtx, stripeApi, current.ID)
 		if err != nil || !expired {
 			return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
 		}
 		current, previousId = nil, current.ID
 	}
 	if current != nil {
-		return teamCheckoutFromSession(stripeCtx, checkouts, current, uiMode, redirectNever)
+		return teamCheckoutFromSession(stripeCtx, stripeApi, current, uiMode, redirectNever)
 	}
 	if previousId == "" {
 		// Early checkouts without an existing customer let Stripe assign one at
@@ -558,19 +555,19 @@ func startTeamCheckout(args *TeamCheckoutArgs, clientSession *session.ClientSess
 		recent := &stripe.CheckoutSessionListParams{CreatedRange: &stripe.RangeQueryParams{
 			GreaterThanOrEqual: teamCheckoutNow().Add(-settings.SessionTimeout).Unix(),
 		}}
-		pending, _, err := stripeNetworkCheckoutSessions(stripeCtx, checkouts, recent, networkId)
+		pending, _, err := stripeNetworkCheckoutSessions(stripeCtx, stripeApi, recent, networkId)
 		if err != nil {
 			return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
 		}
 		if pending != nil && stripeTeamSessionOtherOffer(pending, offer) {
 			// the next request finds it closed, as its customer's own, or finds none
-			if _, err := stripeExpireTeamCheckout(stripeCtx, checkouts, pending.ID); err != nil {
+			if _, err := stripeExpireTeamCheckout(stripeCtx, stripeApi, pending.ID); err != nil {
 				return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
 			}
 			return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again.")
 		}
 		if pending != nil {
-			return teamCheckoutFromSession(stripeCtx, checkouts, pending, uiMode, redirectNever)
+			return teamCheckoutFromSession(stripeCtx, stripeApi, pending, uiMode, redirectNever)
 		}
 		// An older completed checkout may also be missing its first paid webhook.
 		legacy, err := stripeSearchNetworkSubscriptions(stripeCtx, networkId)
@@ -632,11 +629,11 @@ func startTeamCheckout(args *TeamCheckoutArgs, clientSession *session.ClientSess
 		params.SubscriptionData.Metadata[stripeMetadataTeamProCredit] = proCredit
 	}
 
-	checkoutSession, err := checkouts.New(params)
+	checkoutSession, err := stripeApi.CheckoutSessions.New(params)
 	if err != nil {
 		// A concurrent request can have the same predecessor but different parameters.
-		if pending, _, lookupErr := stripeTeamCheckoutHistory(stripeCtx, checkouts, customerId, networkId); lookupErr == nil && pending != nil && !stripeTeamSessionOtherOffer(pending, offer) {
-			return teamCheckoutFromSession(stripeCtx, checkouts, pending, uiMode, redirectNever)
+		if pending, _, lookupErr := stripeTeamCheckoutHistory(stripeCtx, stripeApi, customerId, networkId); lookupErr == nil && pending != nil && !stripeTeamSessionOtherOffer(pending, offer) {
+			return teamCheckoutFromSession(stripeCtx, stripeApi, pending, uiMode, redirectNever)
 		}
 		glog.Errorf("[stripe][team]could not create a checkout session for network %s: %s\n", networkId, err)
 		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again.")
@@ -646,7 +643,7 @@ func startTeamCheckout(args *TeamCheckoutArgs, clientSession *session.ClientSess
 		checkoutSession.ID, networkId, uiMode, offer.seats(), offer.term(),
 	)
 
-	return teamCheckoutFromSession(stripeCtx, checkouts, checkoutSession, uiMode, redirectNever)
+	return teamCheckoutFromSession(stripeCtx, stripeApi, checkoutSession, uiMode, redirectNever)
 }
 
 // What a checkout asked for sells the team, or why it can't: the first price and the seats past it,
@@ -726,10 +723,10 @@ func stripeTeamSessionOtherOffer(checkoutSession *stripe.CheckoutSession, offer 
 
 // Closes an open session, so that it can never be paid beside its successor. expired is false when
 // Stripe says it is closed otherwise, by a payment that came first.
-func stripeExpireTeamCheckout(ctx context.Context, client stripecheckout.Client, sessionId string) (expired bool, err error) {
+func stripeExpireTeamCheckout(ctx context.Context, stripeApi *stripeclient.API, sessionId string) (expired bool, err error) {
 	params := &stripe.CheckoutSessionExpireParams{}
 	params.Context = ctx
-	checkoutSession, err := client.Expire(sessionId, params)
+	checkoutSession, err := stripeApi.CheckoutSessions.Expire(sessionId, params)
 	if err != nil {
 		return false, err
 	}
@@ -739,14 +736,14 @@ func stripeExpireTeamCheckout(ctx context.Context, client stripecheckout.Client,
 // A subscription checkout remains pending until Stripe closes it. For a completed
 // checkout, only a terminal subscription permits a successor. Earlier builds set
 // the network reference on subscription checkouts but only marked the subscription.
-func stripeTeamCheckoutHistory(ctx context.Context, client stripecheckout.Client, customerId string, networkId server.Id) (current *stripe.CheckoutSession, previousId string, err error) {
-	return stripeNetworkCheckoutSessions(ctx, client, &stripe.CheckoutSessionListParams{Customer: stripe.String(customerId)}, networkId)
+func stripeTeamCheckoutHistory(ctx context.Context, stripeApi *stripeclient.API, customerId string, networkId server.Id) (current *stripe.CheckoutSession, previousId string, err error) {
+	return stripeNetworkCheckoutSessions(ctx, stripeApi, &stripe.CheckoutSessionListParams{Customer: stripe.String(customerId)}, networkId)
 }
 
-func stripeNetworkCheckoutSessions(ctx context.Context, client stripecheckout.Client, params *stripe.CheckoutSessionListParams, networkId server.Id) (current *stripe.CheckoutSession, previousId string, err error) {
+func stripeNetworkCheckoutSessions(ctx context.Context, stripeApi *stripeclient.API, params *stripe.CheckoutSessionListParams, networkId server.Id) (current *stripe.CheckoutSession, previousId string, err error) {
 	params.Context = ctx
 	params.AddExpand("data.subscription")
-	sessions := client.List(params)
+	sessions := stripeApi.CheckoutSessions.List(params)
 	for sessions.Next() {
 		s := sessions.CheckoutSession()
 		if s.Mode != stripe.CheckoutSessionModeSubscription || s.ClientReferenceID != networkId.String() {
@@ -786,12 +783,12 @@ func stripeCheckoutSessionUiMode(checkoutSession *stripe.CheckoutSession) string
 }
 
 // Returns an existing session only through its own UI, with its original redirect behavior.
-func teamCheckoutFromSession(ctx context.Context, client stripecheckout.Client, checkoutSession *stripe.CheckoutSession, uiMode string, redirectNever bool) (*TeamCheckoutResult, error) {
+func teamCheckoutFromSession(ctx context.Context, stripeApi *stripeclient.API, checkoutSession *stripe.CheckoutSession, uiMode string, redirectNever bool) (*TeamCheckoutResult, error) {
 	if checkoutSession.Status == stripe.CheckoutSessionStatusOpen && stripeTeamMarked(checkoutSession.Metadata) && stripeCheckoutSessionUiMode(checkoutSession) == uiMode &&
 		(uiMode == StripeUiModeHosted && checkoutSession.URL == "" || uiMode == StripeUiModeEmbedded && checkoutSession.ClientSecret == "") {
 		params := &stripe.CheckoutSessionParams{}
 		params.Context = ctx
-		full, err := client.Get(checkoutSession.ID, params)
+		full, err := stripeApi.CheckoutSessions.Get(checkoutSession.ID, params)
 		if err != nil || full.ID != checkoutSession.ID || full.ClientReferenceID != checkoutSession.ClientReferenceID {
 			return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
 		}
@@ -824,9 +821,32 @@ func teamCheckoutFromSession(ctx context.Context, client stripecheckout.Client, 
 	return result, nil
 }
 
-// The Stripe Pro subscription the network's Team checkout credits (the file header), and Pro's
-// refusal of a new purchase where the network pays for Pro some other way, as
-// stripeNewSubscriptionRefusal refuses it: a renewing Pro of any market but Stripe and the stores,
+// shown when the only thing in a Team checkout's way is the network's plan paid with Gamma, which
+// renews from its deposit
+const teamCheckoutGammaRenewsMessage = "Your Pro plan paid with Gamma renews from your Gamma deposit, so no new payment was made. To pay by card instead, turn its renewal off with POST /pay/gamma/settings and auto_renew false (see " + gammaManageUrl + "), then try again."
+
+// Whether the network's active Pro markets hold a plan that renews by itself, which a Team
+// checkout doesn't credit. Manual grants, x402 payments, gift years and the one-time crypto
+// payments never renew; a plan paid with Gamma renews while its automatic renewal is on
+// (gammaRenews). A new Pro purchase isn't refused for one (subscription_stripe_paid_ahead.go):
+// it turns that renewal off and starts where the paid days end, which a Team doesn't.
+func teamCheckoutRenewingPro(markets []model.SubscriptionMarket, gammaRenews bool) bool {
+	return slices.ContainsFunc(markets, func(market model.SubscriptionMarket) bool {
+		switch market {
+		case model.SubscriptionMarketManual, model.SubscriptionMarketX402,
+			model.SubscriptionMarketSolana, model.SubscriptionMarketMonero, model.SubscriptionMarketZcash,
+			model.SubscriptionMarketBittensor, model.SubscriptionMarketBitcoin, model.SubscriptionMarketEthereum,
+			model.SubscriptionMarketGift:
+			return false
+		case model.SubscriptionMarketGamma:
+			return gammaRenews
+		}
+		return true
+	})
+}
+
+// The Stripe Pro subscription the network's Team checkout credits (the file header), and its
+// refusal where the network pays for Pro some other way: a renewing Pro of any market but Stripe and the stores,
 // Gamma's renewing plan among them, refuses, and a Stripe Pro window whose subscription Stripe still bills
 // is credited, its subscription's id answered. err is Stripe's failure to say.
 func stripeTeamProCredit(ctx context.Context, clientSession *session.ClientSession) (proCredit string, refusal string, err error) {
@@ -837,10 +857,10 @@ func stripeTeamProCredit(ctx context.Context, clientSession *session.ClientSessi
 	})
 	gammaRenews := slices.Contains(others, model.SubscriptionMarketGamma) &&
 		gammaAccountRenews(model.GetGammaAccount(ctx, networkId))
-	if subscriptionMarketsBlockNewPurchase(others, gammaRenews) {
-		if gammaRenews && !subscriptionMarketsBlockNewPurchase(others, false) {
+	if teamCheckoutRenewingPro(others, gammaRenews) {
+		if gammaRenews && !teamCheckoutRenewingPro(others, false) {
 			// the renewing plan paid with gamma is all that is in the way
-			return "", stripeGammaRenewsMessage, nil
+			return "", teamCheckoutGammaRenewsMessage, nil
 		}
 		return "", stripeAlreadySubscribedMessage, nil
 	}

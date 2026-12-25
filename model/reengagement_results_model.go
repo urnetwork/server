@@ -432,7 +432,7 @@ type ReengagementCohortEpisode struct {
 // episode's first step when no other send of the network falls between that
 // start and it. The episode's own events run from the first step, less the
 // webhook's one-second rounding, to the next episode's start.
-const reengagementCohortSql = `
+var reengagementCohortSql = `
 	WITH step AS MATERIALIZED (
 		SELECT
 			s.network_id,
@@ -554,22 +554,28 @@ const reengagementCohortSql = `
 		FROM network_onboarding_event e
 		WHERE
 			e.network_id = episode.network_id AND
-			(e.network_id, e.at) >= (episode.network_id, episode.at) AND
+			(e.network_id, e.at) >= (episode.network_id, date_trunc('day', episode.at)) AND
 			(e.network_id, e.at) <= (episode.network_id, episode.at + make_interval(secs => $15)) AND
 			e.name = $13
 	) connects
 	CROSS JOIN LATERAL (
 		-- the network's own purchases: a redeemed gift year carries its
-		-- giver's payment, not a purchase of the network's
-		SELECT array_agg(renewal.start_time ORDER BY renewal.start_time) AS starts
-		FROM subscription_renewal renewal
+		-- giver's payment, not a purchase of the network's. A plan counts from
+		-- its payment, since it can start later
+		SELECT array_agg(purchase.credit_time ORDER BY purchase.credit_time) AS starts
+		FROM (
+			SELECT ` + renewalCreditTimeSql("renewal") + ` AS credit_time
+			FROM subscription_renewal renewal
+			WHERE
+				renewal.network_id = episode.network_id AND
+				renewal.subscription_type = $17 AND
+				renewal.start_time >= episode.at AND
+				0 < renewal.net_revenue_nano_cents AND
+				renewal.market <> $18
+		) purchase
 		WHERE
-			renewal.network_id = episode.network_id AND
-			renewal.subscription_type = $17 AND
-			renewal.start_time >= episode.at AND
-			renewal.start_time <= episode.at + make_interval(secs => $16) AND
-			0 < renewal.net_revenue_nano_cents AND
-			renewal.market <> $18
+			episode.at <= purchase.credit_time AND
+			purchase.credit_time <= episode.at + make_interval(secs => $16)
 	) paid
 	CROSS JOIN LATERAL (
 		-- when the network's paid periods began, by the subscription metrics'

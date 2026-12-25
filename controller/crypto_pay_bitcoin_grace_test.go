@@ -56,8 +56,8 @@ func cryptoTestMined(intent *model.CryptoPaymentIntent, txId string, amountAtomi
 // The root cause, reproduced: a payment of exactly the quoted amount, sent as
 // the quote expired and mined 2 hours 50 minutes after the expiry, while the
 // price fell 5%. Bitcoin's block scan first sees it at its block, so the rail
-// judged it late and valued it at the fallen rate ($38.19 of a $40 year, under
-// the 99.5% that pays): review, late_underpaid, an honest payment not
+// judged it late and valued it at the fallen rate ($38.19 of a $40 year, short by
+// more than is allowed): review, late_underpaid, an honest payment not
 // credited. It counts as sent within the quote now: credited at the price.
 func TestCryptoBitcoinPaymentMinedInTheGraceIsCreditedAtTheQuote(t *testing.T) {
 	quotedAt := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
@@ -143,7 +143,8 @@ func TestCryptoBitcoinScannedPaymentMinedInTheGraceIsCreditedAtTheQuote(t *testi
 
 // Past the grace a Bitcoin payment takes the late path every coin has: valued
 // at its first-seen rate, credited at that value capped at the price when it
-// covers 99.5% of the price, else held for review (late_underpaid); without a
+// is enough for the price (crypto_pay_shortfall.go), else held for review
+// (late_underpaid); without a
 // recorded rate the scanner records one first. The grace's end is inclusive,
 // as the quote's expiry is.
 func TestCryptoBitcoinPaymentMinedAfterTheGraceIsLate(t *testing.T) {

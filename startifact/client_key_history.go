@@ -21,6 +21,8 @@ import (
 const (
 	ClientKeyRegistrationEvidenceKind = "client-key-registration-v1"
 	ClientKeyObservationEvidenceKind  = "client-key-observation-v1"
+	ClientKeyAbsenceEvidenceKind      = protocol.ClientKeyAbsenceEvidenceKind
+	ClientKeyUnservedEvidenceKind     = protocol.ClientKeyUnservedEvidenceKind
 	MaxClientKeyEvidenceBytes         = 16 * 1024
 )
 
@@ -32,7 +34,7 @@ const (
 // routes, and /sn/evidence serves them by content hash. Since 2026-12-08 a
 // registration is stored only when an observation route answers with it, not
 // when it is registered (controller.StRegisterClientKey).
-var evidenceHistoryUnindexedKinds = []string{ClientKeyRegistrationEvidenceKind, ClientKeyRegistrationV2EvidenceKind, ClientKeyObservationEvidenceKind}
+var evidenceHistoryUnindexedKinds = []string{ClientKeyRegistrationEvidenceKind, ClientKeyRegistrationV2EvidenceKind, ClientKeyObservationEvidenceKind, ClientKeyAbsenceEvidenceKind, ClientKeyUnservedEvidenceKind}
 
 // EvidenceHistoryIndexed reports whether evidence of this kind is also written
 // under its history key. Kinds that are not are refused by the history routes.
@@ -67,6 +69,26 @@ func SealClientKeyObservationEvidence(deploymentID string, observation protocol.
 		return nil, "", err
 	}
 	return sealClientKeyEvidence(deploymentID, observation.Domain, ClientKeyObservationEvidenceKind, encoded, key, createdAt)
+}
+
+// The signed statement that a client has no key in one decision
+// (sn protocol/client_key_absence.go), wrapped as an observation is.
+func SealClientKeyAbsenceEvidence(deploymentID string, absence protocol.ClientKeyAbsenceObservation, key *ecdsa.PrivateKey, createdAt time.Time) ([]byte, string, error) {
+	encoded, err := absence.Bytes()
+	if err != nil {
+		return nil, "", err
+	}
+	return sealClientKeyEvidence(deploymentID, absence.Domain, ClientKeyAbsenceEvidenceKind, encoded, key, createdAt)
+}
+
+// The signed statement that a client with a key has no history the operator
+// serves for one decision (sn protocol/client_key_unserved.go).
+func SealClientKeyUnservedEvidence(deploymentID string, unserved protocol.ClientKeyUnservedObservation, key *ecdsa.PrivateKey, createdAt time.Time) ([]byte, string, error) {
+	encoded, err := unserved.Bytes()
+	if err != nil {
+		return nil, "", err
+	}
+	return sealClientKeyEvidence(deploymentID, unserved.Domain, ClientKeyUnservedEvidenceKind, encoded, key, createdAt)
 }
 
 // CreatedAt remains descriptive envelope metadata, not a historical clock proof.
@@ -151,6 +173,18 @@ func PrepareClientKeyEvidence(encoded []byte, contentHash string) (*PreparedClie
 			return nil, err
 		}
 		domain = observation.Domain
+	case ClientKeyAbsenceEvidenceKind:
+		absence, err := protocol.DecodeClientKeyAbsenceObservation(envelope.Payload)
+		if err != nil {
+			return nil, err
+		}
+		domain = absence.Domain
+	case ClientKeyUnservedEvidenceKind:
+		unserved, err := protocol.DecodeClientKeyUnservedObservation(envelope.Payload)
+		if err != nil {
+			return nil, err
+		}
+		domain = unserved.Domain
 	default:
 		return nil, errors.New("client-key publication has an unrelated evidence kind")
 	}

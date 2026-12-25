@@ -20,9 +20,27 @@ var statsDeviceVersionsObservedGauge = newStatsGauge(
 	"Database snapshot time of the connected device version distribution",
 )
 
+// The distribution as the fleet shares it (stats_shared_read.go), with the
+// database's own snapshot time.
+type statsDeviceVersions struct {
+	Counts     []model.DeviceVersionCount
+	ObservedAt time.Time
+}
+
+var statsDeviceVersionsRead = newStatsSharedRead[statsDeviceVersions]("device_versions:v1")
+
 func statsRefreshDeviceVersions(ctx context.Context) {
-	counts, observedAt, err := model.ReadDeviceVersionStats(ctx)
-	statsPublishDeviceVersions(statsDeviceVersionsGauge, statsDeviceVersionsObservedGauge, counts, observedAt, err)
+	snapshot, err := statsDeviceVersionsRead.get(ctx, statsSharedReadFleetScope, func(ctx context.Context, _ time.Time) (versions statsDeviceVersions, err error) {
+		versions.Counts, versions.ObservedAt, err = model.ReadDeviceVersionStats(ctx)
+		return
+	})
+	if err != nil {
+		if !statsDeviceVersionsRead.holds(err) {
+			statsPublishDeviceVersions(statsDeviceVersionsGauge, statsDeviceVersionsObservedGauge, nil, time.Time{}, err)
+		}
+		return
+	}
+	statsPublishDeviceVersions(statsDeviceVersionsGauge, statsDeviceVersionsObservedGauge, snapshot.Value.Counts, snapshot.Value.ObservedAt, nil)
 }
 
 func statsPublishDeviceVersions(versions *statsGaugeVec, observed *statsGauge, counts []model.DeviceVersionCount, observedAt time.Time, err error) {

@@ -129,10 +129,11 @@ const (
 	// session; written once per session, for support.
 	PaymentReconcileActionPaymentFailed = "payment_failed"
 	// A verified App Store restore moved a subscription whose account is
-	// deleted to the restoring account (apple_subscription_move_model.go).
-	// Evidence is the subscription's original transaction id; network_id is
-	// the account it moved to, and details name the deleted one, the restored
-	// transaction and whether a paid window credited to the deleted account
+	// deleted, or is a guest that nobody can reach, to the restoring account
+	// (apple_subscription_move_model.go). Evidence is the subscription's
+	// original transaction id; network_id is the account it moved to, and
+	// details name the account it moved from and which of the two it is, the
+	// restored transaction and whether a paid window credited to that account
 	// moved with it.
 	PaymentReconcileActionSubscriptionMoved = "subscription_moved"
 	// Apple reversed a refund (REFUND_REVERSED), the way a won dispute gives
@@ -149,6 +150,24 @@ const (
 	// dispute. Written once per invoice by the credit path, for the webhook and
 	// the reconciler alike (controller stripeCreditInvoicePaidInTx), for support.
 	PaymentReconcileActionCreditWithheld = "credit_withheld"
+	// A new Stripe subscription's free trial was credited while another one
+	// covered the network, so the customer will pay twice. The checkout
+	// refuses that when it is made, but two checkouts opened before either was
+	// finished can both be. One that is paid records nothing: the other's renewal
+	// is turned off. Evidence is the new subscription's first invoice;
+	// network_id is the network; details name the new subscription and the
+	// market of the other one. Written once per invoice by the credit
+	// (controller stripeCreditInvoicePaidInTx). Nothing is refunded or canceled:
+	// an operator settles it with the customer.
+	PaymentReconcileActionSecondSubscription = "second_subscription"
+	// PaymentReconcileActionOtherRenewalLeftOn: a plan was credited while a
+	// Stripe, Google Play or Gamma plan of the network renewed, and the server
+	// could not turn that renewal off for an hour, or could not move a new card
+	// plan's next charge after the days it paid for, so the customer may be
+	// charged again. Evidence is the network and the day of the credit; written
+	// once per day and store (controller TurnOffOtherRenewals,
+	// MoveStripeRenewal), which goes on trying.
+	PaymentReconcileActionOtherRenewalLeftOn = "other_renewal_left_on"
 )
 
 // PaymentReconcileStoreAll is the store label for run-level rows (heartbeat).
@@ -890,6 +909,63 @@ func GetReconcileSubscriptionRenewalsInConn(connOwner server.PgConn,
 		})
 	})
 	return renewals
+}
+
+// renewalCreditTimeSql is when the payment of the aliased supporter renewal was
+// credited. A term bought while paid days are still running starts after them
+// (PaidProCoverEndInTx), so its start can be long after its payment. The term's
+// Pro balance is inserted with the renewal, and a balance id leads with the
+// millisecond it was made (server.ContractIdTime). A renewal without the
+// balance of its window has its start.
+func renewalCreditTimeSql(renewal string) string {
+	return fmt.Sprintf(`LEAST(%[1]s.start_time, (
+		SELECT min(to_timestamp(
+			('x' || substr(replace(credit_balance.balance_id::text, '-', ''), 1, 12))::bit(48)::bigint / 1000.0
+		) AT TIME ZONE 'UTC')
+		FROM transfer_balance credit_balance
+		WHERE credit_balance.network_id = %[1]s.network_id
+		  AND credit_balance.pro
+		  AND credit_balance.start_time = %[1]s.start_time
+		  AND credit_balance.end_time = %[1]s.end_time
+	))`, renewal)
+}
+
+// GetRenewalCreditTimeInConn is when the renewal's payment was credited, at
+// most its start (renewalCreditTimeSql).
+func GetRenewalCreditTimeInConn(
+	connOwner server.PgConn,
+	ctx context.Context,
+	market SubscriptionMarket,
+	renewal *ReconcileSubscriptionRenewal,
+) time.Time {
+	creditTime := renewal.StartTime
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+			SELECT `+renewalCreditTimeSql("renewal")+`
+			FROM subscription_renewal renewal
+			WHERE renewal.network_id = $1
+			  AND renewal.subscription_type = $2
+			  AND renewal.market = $3
+			  AND renewal.transaction_id = $4
+			  AND renewal.start_time = $5
+			  AND renewal.end_time = $6
+			`,
+			renewal.NetworkId,
+			SubscriptionTypeSupporter,
+			market,
+			renewal.TransactionId,
+			renewal.StartTime,
+			renewal.EndTime,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&creditTime))
+			}
+		})
+	})
+	return creditTime
 }
 
 // GetOpenReconcileSubscriptionRenewalsForNetworkInConn is the network's
@@ -1715,9 +1791,7 @@ func endReconciledEntitlementInTx(
 		server.Raise(errTransferBalanceOwnershipBusy)
 	}
 	for _, endedNetworkId := range endedNetworkIds {
-		if stackedAfter, ok := makeGoodStackedAfter[endedNetworkId]; ok {
-			slideStackedMakeGoodsInTx(tx, ctx, endedNetworkId, stackedAfter, now)
-		}
+		slideMakeGoodsAfterEndInTx(tx, ctx, endedNetworkId, makeGoodStackedAfter, now)
 	}
 	return endedNetworkIds
 }
@@ -1916,5 +1990,98 @@ func HasPreLedgerAppleRenewalInTx(
 			server.Raise(result.Scan(&exists))
 		}
 	})
+	return
+}
+
+// How long after a purchase the handler that predates the ledger can have credited
+// it: the App Store sends a refused notification again 1, 12, 24, 48 and 72 hours
+// after the attempt before.
+const preLedgerAppleCreditDelay = 7 * 24 * time.Hour
+
+// HasCutPreLedgerAppleRenewalInTx reports whether the network holds a window that
+// the notification handler from before the ledger credited for the purchase and that
+// was ended early: HasPreLedgerAppleRenewalInTx knows such a window by its end, which
+// is gone. The window started when the purchase was handled, so soon after it. That
+// handler wrote ends in whole seconds, and an end that cuts a window writes the time
+// it ran, with its fraction; a window of another purchase that ran to its own end is
+// not this one. endTime is the ledger path's end, as above.
+func HasCutPreLedgerAppleRenewalInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	networkId server.Id,
+	purchaseTime time.Time,
+	endTime time.Time,
+) (cut bool) {
+	result, err := tx.Query(
+		ctx,
+		`
+		SELECT EXISTS (
+			SELECT 1
+			FROM subscription_renewal renewal
+			WHERE renewal.network_id = $1
+			  AND renewal.subscription_type = $2
+			  AND renewal.market = $3
+			  AND $4 <= renewal.start_time
+			  AND renewal.start_time < $5
+			  AND renewal.end_time <= $6
+			  AND renewal.end_time <> date_trunc('second', renewal.end_time)
+			  AND NOT EXISTS (
+				SELECT 1
+				FROM apple_subscription_transaction ledger
+				WHERE ledger.transaction_id = renewal.transaction_id
+			  )
+		)
+		`,
+		networkId,
+		SubscriptionTypeSupporter,
+		SubscriptionMarketApple,
+		purchaseTime.UTC(),
+		purchaseTime.Add(preLedgerAppleCreditDelay).UTC(),
+		endTime.Add(-1*time.Second).UTC(),
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&cut))
+		}
+	})
+	return
+}
+
+// EndPreLedgerAppleEntitlementInTx ends the network's open window that the handler
+// from before the ledger credited for the transaction, as
+// EndReconciledEntitlementForTransactionsInTx ends a window that names it. That
+// window names the app transaction and is known by its end alone
+// (GetOpenAppleTransactionWindowsInTx). The same rules hold: OptNoRetry, and the
+// caller refreshes the pro cache of each returned network after the commit.
+func EndPreLedgerAppleEntitlementInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	networkId server.Id,
+	transactionId string,
+	endTime time.Time,
+	now time.Time,
+) []server.Id {
+	transactionIds := []string{}
+	for _, window := range GetOpenAppleTransactionWindowsInTx(tx, ctx, []server.Id{networkId}, transactionId, endTime, now) {
+		if window.TransactionId != transactionId {
+			transactionIds = append(transactionIds, window.TransactionId)
+		}
+	}
+	if len(transactionIds) == 0 {
+		return nil
+	}
+	return endReconciledEntitlementInTx(tx, ctx, &networkId, SubscriptionMarketApple, transactionIds, "", now)
+}
+
+// AppleLedgerKeptAtInTx reports whether the apple_subscription_transaction ledger
+// was kept at the time: it has a row that is at least as old. A transaction bought
+// then has a ledger row when it was credited, wherever that was. One bought before
+// may have been credited without one.
+func AppleLedgerKeptAtInTx(tx server.PgTx, ctx context.Context, at time.Time) (kept bool) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`SELECT EXISTS (SELECT 1 FROM apple_subscription_transaction WHERE process_time <= $1)`,
+		at.UTC(),
+	).Scan(&kept))
 	return
 }

@@ -54,7 +54,7 @@ func TestGammaSubscriptionDetailsReportTheRenewal(t *testing.T) {
 // spec where ur.io publishes it (/openapi.yml; /api/bringyour.yml is a 404),
 // our endpoint, and the publisher from gamma.yml.
 func TestGammaServicesDocumentPointsAtThePublishedSpec(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	settings := gammaTestSettings(t)
 	defer setGammaSettingsForTest(settings, nil)()
 	document, err := GammaServices(nil)

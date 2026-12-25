@@ -316,7 +316,7 @@ func dialKeyExchange(
 	clientTls := &tls.Config{InsecureSkipVerify: true, ServerName: "127.0.0.1", CurvePreferences: []tls.CurveID{group}}
 
 	if carrier == "h3" {
-		conn, err := quic.DialAddr(ctx, fmt.Sprintf("127.0.0.1:%d", env.h3Port), clientTls, &quic.Config{MaxIdleTimeout: 20 * time.Second})
+		conn, err := dialLoopbackQuic(ctx, fmt.Sprintf("127.0.0.1:%d", env.h3Port), clientTls, &quic.Config{MaxIdleTimeout: 20 * time.Second})
 		if err != nil {
 			t.Fatalf("h3: %v", err)
 		}

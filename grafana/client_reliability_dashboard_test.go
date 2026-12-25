@@ -34,7 +34,7 @@ func TestClientReliabilityPanelsReadTheNewestPass(t *testing.T) {
 		172: {`max by (state) (urnetwork_client_score_pool_providers` + selector + `}` + newestExport + `)`},
 		173: {`max by (lookback, kind) (urnetwork_client_reliability_window_blocks` + selector + `,kind=~"window|covered|degraded|returning"}` + newestPass + `)`},
 		174: {`time() - max(urnetwork_client_reliability_pass_timestamp_seconds` + selector + `})`},
-		175: {`sum(increase(urnetwork_update_reliabilities_network_deferrals_total` + selector + `}[1h]))`},
+		175: {`sum(increase(urnetwork_update_reliabilities_disrupted_runs_total` + selector + `}[1h]))`},
 	}
 	for panelId, expressions := range want {
 		panel := dashboardPanelById(dashboard, panelId)

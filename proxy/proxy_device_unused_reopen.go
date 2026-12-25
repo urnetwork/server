@@ -38,6 +38,7 @@ package proxy
 // which answers it at once, and dial_failed for SOCKS, which dials once.
 
 import (
+	"container/list"
 	"fmt"
 	"sync"
 	"time"
@@ -102,10 +103,6 @@ func (self UnusedReopenSettings) probeAfter(unusedCount int) time.Duration {
 	return max(self.ProbeAfter, min(probeAfter, self.MaxProbeAfter))
 }
 
-// The entry count at which an insert first sweeps forgotten proxies; later
-// sweeps follow the map's growth.
-const unusedReopenSweepMinEntries = 1024
-
 // Saturates a proxy's count, which only lengthens its probe interval.
 const unusedReopenMaxCount = 1 << 16
 
@@ -143,6 +140,8 @@ func (self *proxyDeviceUnusedReopenRefusal) retryAfterSeconds() int {
 
 // One proxy's record.
 type unusedReopenEntry struct {
+	// position in close order, oldest first
+	position *list.Element
 	// devices in a row closed idle without carrying user traffic
 	unusedCount int
 	// the last of them
@@ -156,9 +155,9 @@ type unusedReopenEntry struct {
 type unusedReopens struct {
 	settings UnusedReopenSettings
 
-	stateLock sync.Mutex
-	entries   map[server.Id]unusedReopenEntry
-	sweepLen  int
+	stateLock  sync.Mutex
+	entries    map[server.Id]*unusedReopenEntry
+	closeOrder list.List
 }
 
 func newUnusedReopens(settings UnusedReopenSettings) *unusedReopens {
@@ -167,8 +166,7 @@ func newUnusedReopens(settings UnusedReopenSettings) *unusedReopens {
 	}
 	return &unusedReopens{
 		settings: settings,
-		entries:  map[server.Id]unusedReopenEntry{},
-		sweepLen: unusedReopenSweepMinEntries,
+		entries:  map[server.Id]*unusedReopenEntry{},
 	}
 }
 
@@ -181,18 +179,13 @@ func (self *unusedReopens) admit(proxyId server.Id, path string, now time.Time) 
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	entry, ok := self.entries[proxyId]
-	if !ok || entry.unusedCount < self.settings.Limit {
+	entry := self.currentWithLock(proxyId, now)
+	if entry == nil || entry.unusedCount < self.settings.Limit {
 		return nil
 	}
 	sinceUnusedClose := now.Sub(entry.lastUnusedClose)
-	if self.settings.Memory <= sinceUnusedClose && 0 < self.settings.Memory {
-		self.forgetWithLock(proxyId)
-		return nil
-	}
 	if self.settings.probeAfter(entry.unusedCount) <= sinceUnusedClose {
 		entry.refusedAt = time.Time{}
-		self.entries[proxyId] = entry
 		return nil
 	}
 	if !entry.refusedAt.IsZero() {
@@ -205,12 +198,10 @@ func (self *unusedReopens) admit(proxyId server.Id, path string, now time.Time) 
 		}
 		if sinceRefusal <= self.settings.RetryAfter+self.settings.RetryWindow {
 			entry.refusedAt = time.Time{}
-			self.entries[proxyId] = entry
 			return nil
 		}
 	}
 	entry.refusedAt = now
-	self.entries[proxyId] = entry
 	return &proxyDeviceUnusedReopenRefusal{
 		unusedCount: entry.unusedCount,
 		retryAfter:  self.settings.RetryAfter,
@@ -225,13 +216,33 @@ func (self *unusedReopens) closedUnused(proxyId server.Id, now time.Time) {
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	entry, ok := self.entries[proxyId]
-	if !ok && !self.makeRoomWithLock(now) {
-		return
+	// Close times are sampled before the lock. Keep the queue ordered
+	// even when another close acquired the lock first.
+	if newest := self.closeOrder.Back(); newest != nil {
+		last := self.entries[newest.Value.(server.Id)].lastUnusedClose
+		if now.Before(last) {
+			now = last
+		}
+	}
+	entry := self.currentWithLock(proxyId, now)
+	if entry == nil {
+		// Each expired record leaves the queue once. Even at capacity a
+		// rejected insert only needs to check the oldest fresh record.
+		for oldest := self.closeOrder.Front(); oldest != nil; oldest = self.closeOrder.Front() {
+			if self.currentWithLock(oldest.Value.(server.Id), now) != nil {
+				break
+			}
+		}
+		if 0 < self.settings.MaxEntries && self.settings.MaxEntries <= len(self.entries) {
+			return
+		}
+		entry = &unusedReopenEntry{position: self.closeOrder.PushBack(proxyId)}
+		self.entries[proxyId] = entry
+	} else {
+		self.closeOrder.MoveToBack(entry.position)
 	}
 	entry.unusedCount = min(entry.unusedCount+1, unusedReopenMaxCount)
 	entry.lastUnusedClose = now
-	self.entries[proxyId] = entry
 }
 
 // Forgets the proxy's record: a device of it carried user traffic.
@@ -244,24 +255,22 @@ func (self *unusedReopens) carriedTraffic(proxyId server.Id) {
 	self.forgetWithLock(proxyId)
 }
 
+// The map and close order always contain the same proxies.
 func (self *unusedReopens) forgetWithLock(proxyId server.Id) {
-	delete(self.entries, proxyId)
+	if entry := self.entries[proxyId]; entry != nil {
+		self.closeOrder.Remove(entry.position)
+		delete(self.entries, proxyId)
+	}
 }
 
-// Whether a new proxy may be remembered, after sweeping the forgotten ones
-// once the map has grown to the sweep length.
-func (self *unusedReopens) makeRoomWithLock(now time.Time) bool {
-	if self.sweepLen <= len(self.entries) {
-		if 0 < self.settings.Memory {
-			for proxyId, entry := range self.entries {
-				if self.settings.Memory <= now.Sub(entry.lastUnusedClose) {
-					delete(self.entries, proxyId)
-				}
-			}
-		}
-		self.sweepLen = max(unusedReopenSweepMinEntries, 2*len(self.entries))
+// Expire before reading or incrementing the count, including below the limit.
+func (self *unusedReopens) currentWithLock(proxyId server.Id, now time.Time) *unusedReopenEntry {
+	entry := self.entries[proxyId]
+	if entry != nil && 0 < self.settings.Memory && self.settings.Memory <= now.Sub(entry.lastUnusedClose) {
+		self.forgetWithLock(proxyId)
+		return nil
 	}
-	return self.settings.MaxEntries <= 0 || len(self.entries) < self.settings.MaxEntries
+	return entry
 }
 
 // The number of proxies remembered.

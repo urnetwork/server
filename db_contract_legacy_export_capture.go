@@ -1,8 +1,8 @@
 // The legacy export's capture (db_contract_legacy_export.go): the legacy's
 // credit-bearing contracts, what the reaper's capture trigger would archive at
-// each delete, copied into the staged leaves in id-range batches; then the rows
-// the captured weeks' own leaves hold; then the rows added to them since, from
-// the log.
+// each delete (ProviderUsageArchiveKeepsSql, the trigger's own condition),
+// copied into the staged leaves in id-range batches; then the rows the captured
+// weeks' own leaves hold; then the rows added to them since, from the log.
 //
 // A batch commits its rows with its record. The records of a week form a chain
 // from its first id to its last: a capture that stops, however it stops, goes
@@ -80,14 +80,16 @@ func contractLegacyExportBatchEndSql(relation string) string {
 // once); from the week's leaf it is a contract captured and then reaped, whose
 // two copies must be equal.
 func (self *contractLegacyExportPlan) batchSql(source string, leaf *ContractLegacyExportLeaf) string {
-	outcomes := ""
+	archives := ""
 	if source == contractLegacyExportSourceLegacy {
-		outcomes = " AND outcome IN " + contractCreditOutcomesSql
+		// a contract the trigger would not archive leaves no word in the log when
+		// it is deleted: staged, it would outlive its contract
+		archives = " AND " + ProviderUsageArchiveKeepsSql("source")
 	}
 	return fmt.Sprintf(`
 		WITH source AS MATERIALIZED (
 			SELECT contract_id, outcome, close_time, provider_usage
-			FROM %[1]s
+			FROM %[1]s AS source
 			WHERE $1 <= contract_id AND contract_id < $2%[2]s
 			ORDER BY contract_id
 		), staged AS (
@@ -101,7 +103,7 @@ func (self *contractLegacyExportPlan) batchSql(source string, leaf *ContractLega
 			(SELECT count(*) FROM source WHERE close_time IS NULL),
 			(SELECT count(*) FROM staged),
 			(SELECT coalesce(sum(%[4]s), 0)::text FROM staged)`,
-		self.batchRelation(source, leaf), outcomes, self.stage(leaf), contractLegacyExportArchiveDigestSql("staged"),
+		self.batchRelation(source, leaf), archives, self.stage(leaf), contractLegacyExportArchiveDigestSql("staged"),
 	)
 }
 

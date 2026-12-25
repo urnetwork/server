@@ -99,10 +99,21 @@ func EpochEarningsEmailSet(
 	state := "off"
 	if args.EpochEarningsEmail {
 		state = "on"
-		model.RemoveEmailUnsubscribe(ctx, address, stream)
-	} else {
-		model.AddEmailUnsubscribe(ctx, address, stream, server.NowUtc())
 	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		changed := false
+		if args.EpochEarningsEmail {
+			changed = model.RemoveEmailUnsubscribeInTx(tx, ctx, address, stream)
+		} else {
+			changed = model.AddEmailUnsubscribeInTx(tx, ctx, address, stream, server.NowUtc())
+		}
+		if changed {
+			model.RecordAccountChangeInTx(tx, ctx, networkId, model.AccountChangeTrail{
+				Change: model.AccountChangeEpochEarningsEmail,
+				New:    state,
+			})
+		}
+	})
 	// the line names the network, never the address
 	glog.Infof("[email]network %s turned the epoch earnings email %s in settings\n", networkId, state)
 

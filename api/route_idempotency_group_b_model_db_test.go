@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -422,6 +423,7 @@ func TestProxyExitRotationsSentTogetherMoveOnce(t *testing.T) {
 
 // Two rotations of a device's unique exit sent together move it once.
 func TestClientExitRotationsSentTogetherMoveOnce(t *testing.T) {
+	server.UseIpDbFileForTest(t, filepath.Join("..", "local", "testdata", "config", "local", "mmdb", "geolite2.mmdb"))
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {

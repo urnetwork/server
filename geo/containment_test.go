@@ -109,6 +109,52 @@ func TestContainmentCountryHinge(t *testing.T) {
 	assertHinge(t, "nil containment", nilContainment.CountryHinge(at(-17.0, 179.95), "ga"), 0)
 }
 
+// The distance to a country is to its nearest city, in either case of the
+// code, across the antimeridian too; a country with no city, or a point that
+// is not finite, has none.
+func TestContainmentCountryDistanceKm(t *testing.T) {
+	containment := loadContainment(t, fivePlaces)
+	at := func(latitude float64, longitude float64) LatLon {
+		return LatLon{Latitude: latitude, Longitude: longitude}
+	}
+	nearestGabonKm := func(latitude float64, longitude float64) float64 {
+		return min(DistanceKm(latitude, longitude, 1.01, 10.5), DistanceKm(latitude, longitude, 0.1, 10.5))
+	}
+	for _, test := range []struct {
+		name        string
+		p           LatLon
+		countryCode string
+		wantKm      float64
+	}{
+		{name: "on Cellside", p: at(1.01, 10.5), countryCode: "ga", wantKm: 0},
+		{name: "between the Gabonese cities", p: at(0.5, 10.6), countryCode: "GA", wantKm: nearestGabonKm(0.5, 10.6)},
+		{name: "Gabon from Fiji", p: at(-17.0, 179.95), countryCode: "ga", wantKm: nearestGabonKm(-17.0, 179.95)},
+		{name: "Fiji across the antimeridian", p: at(-17.0, -179.95), countryCode: "fj", wantKm: DistanceKm(-17.0, -179.95, -17.0, 179.95)},
+	} {
+		gotKm, ok := containment.CountryDistanceKm(test.p, test.countryCode)
+		if !ok || 1e-9 < math.Abs(gotKm-test.wantKm) {
+			t.Fatalf("%s: %.9f km (%t), want %.9f km", test.name, gotKm, ok, test.wantKm)
+		}
+	}
+	for _, test := range []struct {
+		name        string
+		p           LatLon
+		countryCode string
+	}{
+		{name: "unknown country", p: at(0.5, 10.6), countryCode: "zz"},
+		{name: "NaN latitude", p: at(math.NaN(), 10.6), countryCode: "fj"},
+		{name: "infinite longitude", p: at(0.5, math.Inf(1)), countryCode: "fj"},
+	} {
+		if _, ok := containment.CountryDistanceKm(test.p, test.countryCode); ok {
+			t.Fatalf("%s: a distance", test.name)
+		}
+	}
+	var nilContainment *PlaceContainment
+	if _, ok := nilContainment.CountryDistanceKm(at(0.5, 10.6), "ga"); ok {
+		t.Fatal("nil containment: a distance")
+	}
+}
+
 // The region hinge is zero inside, grows continuously past the bisector, and
 // finds a region by either form of its key.
 func TestContainmentRegionHinge(t *testing.T) {

@@ -22,7 +22,8 @@ package proxy
 //
 // The series carry no proxy, client or network id; the scrape adds the host
 // and block. Every histogram shares proxySetupBuckets, so their cardinality is
-// fixed: 13 buckets for each of 18 label sets per process.
+// fixed: 13 buckets for each of 30 label sets per process, 12 of them the stages
+// of connect_stages.go.
 
 import (
 	"context"
@@ -241,28 +242,51 @@ func (self *proxyDeviceSetup) observeDial(elapsed time.Duration, err error) {
 }
 
 // The first-byte observation of one CONNECT, which the connection's relay
-// makes on the destination's first byte.
-func (self *proxyDeviceSetup) connectSetup(protocol string, connectStart time.Time) *proxyConnectFirstByte {
-	return &proxyConnectFirstByte{
-		start:    connectStart,
-		observer: proxyConnectSetupSeconds.WithLabelValues(boundedProxyProtocol(protocol), self.connectOpenKind(connectStart)),
+// makes on the destination's first byte. A warm CONNECT's setup is also
+// divided into its stages (connect_stages.go).
+func (self *proxyDeviceSetup) connectSetup(protocol string, connectStages *proxyConnectStages) *proxyConnectFirstByte {
+	protocol = boundedProxyProtocol(protocol)
+	openKind := self.connectOpenKind(connectStages.start)
+	firstByte := &proxyConnectFirstByte{
+		protocol: protocol,
+		start:    connectStages.start,
+		observer: proxyConnectSetupSeconds.WithLabelValues(protocol, openKind),
 	}
+	if openKind == proxyOpenWarm {
+		firstByte.stages = connectStages
+	}
+	return firstByte
 }
 
 // Observes the time from a CONNECT's start to the destination's first byte,
 // once. The relay calls observe on every read that returned bytes, so after
 // the first it costs one atomic load.
 type proxyConnectFirstByte struct {
+	protocol string
 	start    time.Time
 	observer prometheus.Observer
+	// the stages of a warm CONNECT; nil divides nothing
+	stages   *proxyConnectStages
 	observed atomic.Bool
+}
+
+// The client's bytes are about to go to the destination. The relay calls it on
+// every write, so after the first it costs one atomic load.
+func (self *proxyConnectFirstByte) clientBytes() {
+	if self.stages != nil {
+		self.stages.end(proxyConnectStageClient)
+	}
 }
 
 func (self *proxyConnectFirstByte) observe() {
 	if self.observed.Load() || !self.observed.CompareAndSwap(false, true) {
 		return
 	}
-	self.observer.Observe(time.Since(self.start).Seconds())
+	setup := time.Since(self.start)
+	self.observer.Observe(setup.Seconds())
+	if self.stages != nil {
+		self.stages.observe(self.protocol, setup)
+	}
 }
 
 // Waits for a device's window to hold its first exit, as WaitForRoute does,

@@ -326,15 +326,15 @@ type stLedgerV2ShadowCheckpointStore struct {
 	shadow *stLedgerV2Shadow
 }
 
-func (self stLedgerV2ShadowCheckpointStore) Newest(ctx context.Context, key string) (time.Time, []byte, bool, error) {
-	return self.inner.Newest(ctx, key)
+func (self stLedgerV2ShadowCheckpointStore) Throughs(ctx context.Context, key string) ([]time.Time, error) {
+	return self.inner.Throughs(ctx, key)
 }
 
-func (self stLedgerV2ShadowCheckpointStore) NewestThrough(ctx context.Context, key string) (time.Time, bool, error) {
-	return self.inner.NewestThrough(ctx, key)
+func (self stLedgerV2ShadowCheckpointStore) Read(ctx context.Context, key string, through time.Time) ([]byte, bool, error) {
+	return self.inner.Read(ctx, key, through)
 }
 
-func (self stLedgerV2ShadowCheckpointStore) Put(ctx context.Context, key string, through time.Time, data []byte) error {
+func (self stLedgerV2ShadowCheckpointStore) Put(ctx context.Context, key string, through time.Time, data []byte, replace bool) error {
 	self.shadow.skippedSave()
 	return nil
 }

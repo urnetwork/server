@@ -24,6 +24,7 @@ import (
 	"github.com/urnetwork/server/session"
 
 	"github.com/solana-foundation/solana-go/v2"
+	"github.com/urnetwork/connect/protocol"
 	// "github.com/urnetwork/server/ulid"
 )
 
@@ -979,12 +980,10 @@ func VerifySolanaSignature(publicKeyStr string, message string, signatureStr str
 		return false, fmt.Errorf("%w: signature must be 64 bytes", ErrWalletSignatureEncoding)
 	}
 
-	// Convert signature bytes to the expected format
-	var signature solana.Signature
-	copy(signature[:], signatureBytes)
-
-	// Verify the signature against the message and public key
-	return solana.SignatureFromBytes(signature[:]).Verify(publicKey, []byte(message)), nil
+	// Verify the signature against the message and public key. A small-order
+	// or non-canonical key, whose private key no one holds, never verifies
+	// (connect/protocol/ed25519_public_key.go).
+	return protocol.VerifyEd25519(publicKey[:], []byte(message), signatureBytes), nil
 }
 
 type AuthLoginWithPasswordArgs struct {
@@ -2053,6 +2052,8 @@ func AuthPasswordSet(
 	// is the team its own converted into in place (NetworkOfOwnSignInSql), where
 	// the reset is of the person's own account alone (QD-1716)
 	var admin bool
+	// the account's emails and phones, whose attempt histories the reset clears
+	var passwordUserAuths []string
 
 	server.Db(clientSession.Ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
@@ -2181,9 +2182,30 @@ func AuthPasswordSet(
 
 		// the password-changed notice commits with the change
 		addPasswordSetNoticeInTx(clientSession.Ctx, tx, networkId, admin, userId, *userAuthResetId)
+
+		// a rerun starts over
+		passwordUserAuths = nil
+		result, err := tx.Query(
+			clientSession.Ctx,
+			`
+				SELECT user_auth FROM network_user_auth_password
+				WHERE user_id = $1
+			`,
+			userId,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var userAuth string
+				server.Raise(result.Scan(&userAuth))
+				passwordUserAuths = append(passwordUserAuths, userAuth)
+			}
+		})
 	}, server.TxReadCommitted)
 
 	SetUserAuthAttemptSuccess(clientSession.Ctx, userAuthAttemptId, true)
+	// the reset proved the account's address: its earlier failed sign-ins and
+	// reset sends no longer refuse the sign-in that follows
+	setUserAuthAttemptsResetSuccess(clientSession, passwordUserAuths)
 
 	result := &AuthPasswordSetResult{
 		NetworkId: networkId,
@@ -2253,6 +2275,13 @@ func AuthCodeCreate(
 	// 	}
 	// 	return
 	// }
+
+	// the code signs in as the network (AuthCodeLogin), with none of an agent
+	// key's caps: a key the network handed an agent never gets one
+	// (agent_key_model.go)
+	if agentKeySession(clientSession) {
+		return nil, errAgentKeyCreatesNoAuthCode
+	}
 
 	roles, principal, message := validateClientIdentityArgs(codeCreate.Roles, codeCreate.Principal, clientSession)
 	if message != "" {
@@ -2459,24 +2488,22 @@ func RemoveExpiredAuthCodes(ctx context.Context, minTime time.Time) (authCodeCou
 				return
 			}
 
-			server.CreateTempTableInTx(ctx, tx, "temp_auth_code_id(auth_code_id uuid)", authCodeIds...)
-
 			server.RaisePgResult(tx.Exec(
 				ctx,
 				`
 				DELETE FROM auth_code
-				USING temp_auth_code_id
-				WHERE auth_code.auth_code_id = temp_auth_code_id.auth_code_id
+				WHERE auth_code_id = ANY($1::uuid[])
 				`,
+				authCodeIds,
 			))
 
 			server.RaisePgResult(tx.Exec(
 				ctx,
 				`
 				DELETE FROM auth_code_role
-				USING temp_auth_code_id
-				WHERE auth_code_role.auth_code_id = temp_auth_code_id.auth_code_id
+				WHERE auth_code_id = ANY($1::uuid[])
 				`,
+				authCodeIds,
 			))
 		})
 

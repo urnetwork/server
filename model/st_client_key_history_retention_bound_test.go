@@ -188,7 +188,7 @@ func TestGoneStClientKeyHistoryBatchPlanReadsOnlyItsPage(t *testing.T) {
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		buildGoneKeyHistoryPlanFixture(t, ctx)
-		settings := DefaultStClientKeyHistoryRetentionSettings()
+		settings := goneKeyHistoryTestSettings()
 		pageCount := settings.DeleteBatchCount
 		minGoneTime := goneKeyHistoryTestDbNow(t, ctx).Add(-settings.horizon())
 		// a record in the middle, inside its tie group
@@ -332,7 +332,7 @@ func TestGoneStClientKeyHistoryBatchStopsAtItsBounds(t *testing.T) {
 				},
 			},
 		} {
-			settings := DefaultStClientKeyHistoryRetentionSettings()
+			settings := goneKeyHistoryTestSettings()
 			bound.bound(settings)
 			now := goneKeyHistoryTestDbNow(t, ctx)
 			// a discovery pass is due, so a bounded run that went on would
@@ -358,7 +358,7 @@ func TestGoneStClientKeyHistoryBatchStopsAtItsBounds(t *testing.T) {
 		}
 
 		now := goneKeyHistoryTestDbNow(t, ctx)
-		report, _ := RemoveGoneStClientKeyHistory(ctx, now, goneKeyHistoryTestDeleteOnly(now), DefaultStClientKeyHistoryRetentionSettings())
+		report, _ := RemoveGoneStClientKeyHistory(ctx, now, goneKeyHistoryTestDeleteOnly(now), goneKeyHistoryTestSettings())
 		if report.RemovedClientCount != 1 || report.ExaminedRecordCount != 1 || report.DeleteStop != StClientKeyHistoryRetentionStopDue {
 			t.Fatalf("with the lock gone the run = %+v, want the client removed", report)
 		}
@@ -374,7 +374,7 @@ func TestGoneStClientKeyHistoryDiscoveryStopsAtItsBound(t *testing.T) {
 		ctx := t.Context()
 		goneId := server.NewId()
 		insertGoneKeyHistoryTestRows(t, ctx, goneId, server.NewId())
-		settings := DefaultStClientKeyHistoryRetentionSettings()
+		settings := goneKeyHistoryTestSettings()
 		settings.BatchLockTimeout = 0
 		settings.BatchStatementTimeout = 200 * time.Millisecond
 		// the deletes stop at the brake, and the discovery runs either way

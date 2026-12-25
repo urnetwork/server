@@ -387,13 +387,16 @@ func walkProviderTransferHour(ctx context.Context, hourStart time.Time) *provide
 	resume := false
 	for {
 		var chunkContracts []*chunkContract
+		// the close set or the previous close-time partials, decided before
+		// the transaction acquires its connection
+		statement := providerTransferRollupChunkStatement(ctx, hourStart, resume)
 		server.Tx(ctx, func(tx server.PgTx) {
 			// a retried transaction reads the chunk again
 			chunkContracts = []*chunkContract{}
 			server.RaisePgResult(tx.Exec(ctx, transferCloseByteChunkJitSql))
 			result, err := tx.Query(
 				ctx,
-				providerTransferRollupChunkSql(resume),
+				statement,
 				afterCloseTime,
 				afterContractId,
 				hourEnd,

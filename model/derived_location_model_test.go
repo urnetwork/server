@@ -266,6 +266,7 @@ func TestDeriveGenesisReaders(t *testing.T) {
 		extenderId := activated.Extender.ExtenderId
 		geneses := GetNetworkExtenderGeneses(ctx, []server.Id{extenderId, server.NewId()})
 		connect.AssertEqual(t, len(geneses), 1)
+		connect.AssertEqual(t, geneses[extenderId].NetworkId, activated.Extender.NetworkId)
 		connect.AssertEqual(t, *geneses[extenderId].LocationId, tokyo.LocationId)
 		connect.AssertEqual(t, *geneses[extenderId].AccuracyKm, secondAccuracyKm)
 		connect.AssertEqual(t, len(GetNetworkExtenderGeneses(ctx, nil)), 0)
@@ -296,7 +297,8 @@ func TestDeriveGenesisReaders(t *testing.T) {
 		// a provider connected twice: the connection that is connected is its
 		// genesis, whichever is newer
 		clientId := server.NewId()
-		Testing_CreateDevice(ctx, server.NewId(), server.NewId(), clientId, "", "")
+		networkId := server.NewId()
+		Testing_CreateDevice(ctx, networkId, server.NewId(), clientId, "", "")
 		handlerId := CreateNetworkClientHandler(ctx)
 		connectedId, _, _, _, err := ConnectNetworkClient(ctx, clientId, "192.0.2.81:0", handlerId)
 		connect.AssertEqual(t, err, nil)
@@ -313,10 +315,17 @@ func TestDeriveGenesisReaders(t *testing.T) {
 		connections := GetConnectionGenesisLocations(ctx, []server.Id{clientId, server.NewId()})
 		connect.AssertEqual(t, len(connections), 1)
 		connection := connections[clientId]
+		connect.AssertEqual(t, *connection.NetworkId, networkId)
 		connect.AssertEqual(t, connection.CityLocationId, sydney.CityLocationId)
 		connect.AssertEqual(t, connection.CountryLocationId, sydney.CountryLocationId)
 		connect.AssertEqual(t, *connection.GenesisLocationId, sydney.LocationId)
 		connect.AssertEqual(t, *connection.AccuracyKm, accuracyKm)
+
+		// the lookup recorded with its pings, for after it has left, is the same
+		connect.AssertEqual(t, RecordPingerGenesis(ctx, clientId, now, time.Hour), true)
+		connect.AssertEqual(t, GetRecordedPingerGeneses(ctx, []server.Id{clientId, server.NewId()}), map[server.Id]*ConnectionGenesisLocation{
+			clientId: connection,
+		})
 
 		// the rows they name, with their hierarchy, in one read
 		locations := GetLocations(ctx, []server.Id{sydney.LocationId, tokyo.CountryLocationId, server.NewId()})
@@ -327,6 +336,49 @@ func TestDeriveGenesisReaders(t *testing.T) {
 		connect.AssertEqual(t, locations[tokyo.CountryLocationId].LocationType, LocationTypeCountry)
 		connect.AssertEqual(t, locations[tokyo.CountryLocationId].Region, "")
 		connect.AssertEqual(t, len(GetLocations(ctx, nil)), 0)
+	})
+}
+
+// B9: the genesis fallbacks for a node its live rows no longer place. An
+// extender whose latest activation placed it nowhere -- which empties its
+// directory row's place -- stands at the country of its latest activation
+// that had one, the place its history keeps; a provider's reliability row
+// gives its country.
+func TestDeriveGenesisFallbackReaders(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		sydney := testStatsCityLocation(ctx, "Sydney", "New South Wales", "Australia", "au")
+		sign, _ := testRecordSigner()
+
+		publicKey := []byte("derive-genesis-extender-key-0002")
+		placed := testExtenderActivation(publicKey, 4, "192.0.2.83")
+		activated := ActivateNetworkExtender(ctx, placed.WithLocation(sydney), sign)
+		ActivateNetworkExtender(ctx, testExtenderActivation(publicKey, 6, "2001:db8::83"), sign)
+		extenderId := activated.Extender.ExtenderId
+		geneses := GetNetworkExtenderGeneses(ctx, []server.Id{extenderId})
+		connect.AssertEqual(t, len(geneses), 1)
+		// the history keeps an activation's country, and that alone
+		connect.AssertEqual(t, geneses[extenderId].FromActivationHistory, true)
+		connect.AssertEqual(t, geneses[extenderId].NetworkId, activated.Extender.NetworkId)
+		connect.AssertEqual(t, geneses[extenderId].LocationId, (*server.Id)(nil))
+		connect.AssertEqual(t, geneses[extenderId].CityLocationId, (*server.Id)(nil))
+		connect.AssertEqual(t, *geneses[extenderId].CountryLocationId, sydney.CountryLocationId)
+
+		clientId := server.NewId()
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+				INSERT INTO network_client_location_reliability (client_id, update_block_number, country_location_id)
+				VALUES ($1, 1, $2)
+				`,
+				clientId,
+				sydney.CountryLocationId,
+			))
+		})
+		countries := GetLastLookupCountryLocationIds(ctx, []server.Id{clientId, server.NewId()})
+		connect.AssertEqual(t, countries, map[server.Id]server.Id{clientId: sydney.CountryLocationId})
+		connect.AssertEqual(t, len(GetLastLookupCountryLocationIds(ctx, nil)), 0)
 	})
 }
 
@@ -439,6 +491,37 @@ func TestDeriveLocationsRunHistory(t *testing.T) {
 		// trimmed to the history, however many are asked for
 		connect.AssertEqual(t, len(GetDeriveLocationsRuns(ctx, 2*DeriveLocationsRunHistory)), DeriveLocationsRunHistory)
 		connect.AssertEqual(t, len(GetDeriveLocationsRuns(ctx, 0)), 0)
+	})
+}
+
+// The light-speed flags (GEOMAP §5.9) are the last run's whole list: none
+// before any run, a run's list as stored, and the next run's list in its
+// place, an empty one included.
+func TestDeriveLightBoundFlagsAreTheLastRuns(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		if _, _, ok := GetDeriveLightBoundFlags(ctx); ok {
+			t.Fatal("flags are stored before any derivation")
+		}
+		first := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+		flag := &DeriveLightBoundFlag{ClientId: server.NewId(), Listed: "bd", Closest: "us", Extenders: 2, LeastRttMs: 64}
+		SetDeriveLightBoundFlags(ctx, first, []*DeriveLightBoundFlag{flag})
+		runTime, flags, ok := GetDeriveLightBoundFlags(ctx)
+		if !ok {
+			t.Fatal("the flags were not stored")
+		}
+		connect.AssertEqual(t, runTime, first)
+		connect.AssertEqual(t, len(flags), 1)
+		connect.AssertEqual(t, *flags[0], *flag)
+
+		second := first.Add(8 * time.Hour)
+		SetDeriveLightBoundFlags(ctx, second, nil)
+		runTime, flags, ok = GetDeriveLightBoundFlags(ctx)
+		if !ok {
+			t.Fatal("the empty list was not stored")
+		}
+		connect.AssertEqual(t, runTime, second)
+		connect.AssertEqual(t, len(flags), 0)
 	})
 }
 

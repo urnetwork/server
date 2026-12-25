@@ -30,10 +30,9 @@ func TestLagGuestsGetNoAutomaticGrant(t *testing.T) {
 
 		// the daily free grant
 		startTime, endTime := FreeGrantWindow(now)
-		added := AddFreeTransferBalanceToAllNetworks(ctx, startTime, endTime, ByteCount(1024))
-		connect.AssertEqual(t, added[ordinaryId], ByteCount(1024))
-		_, granted := added[guest.NetworkId]
-		connect.AssertEqual(t, granted, false)
+		AddFreeTransferBalanceToAllNetworks(ctx, startTime, endTime, ByteCount(1024))
+		assertFreeGrantDay(t, ctx, []server.Id{ordinaryId}, startTime, ByteCount(1024))
+		connect.AssertEqual(t, len(freeGrantTestByteCounts(ctx, guest.NetworkId, startTime)), 0)
 
 		// referrals: the guest referred by a referrer that has one ordinary
 		// referral besides, both links from before the referral terms, which
@@ -53,8 +52,8 @@ func TestLagGuestsGetNoAutomaticGrant(t *testing.T) {
 			}
 		})
 		startTime, endTime = ReferralGrantWindow(now)
-		added = AddReferralBonusesToAllNetworks(ctx, startTime, endTime, ByteCount(100), ByteCount(10))
-		_, granted = added[guest.NetworkId]
+		added := AddReferralBonusesToAllNetworks(ctx, startTime, endTime, ByteCount(100), ByteCount(10))
+		_, granted := added[guest.NetworkId]
 		connect.AssertEqual(t, granted, false)
 		connect.AssertEqual(t, added[refereeId], ByteCount(10))
 		// the referrer is paid for its ordinary referral alone

@@ -3,10 +3,10 @@
 //
 // Verify reads the detached leaves, which nothing writes: every contract is
 // counted and is either kept, or archived with the same digest in the week's
-// leaf, or of an outcome the capture trigger archives nothing for; every
-// dependent row is counted; every row of a replaced week's leaf is in its
-// replacement. A drop needs all of that, the owner's go and the table's name
-// and verified row count, typed.
+// leaf, or one the capture trigger archives nothing for; every dependent row is
+// counted; every row of a replaced week's leaf is in its replacement. A drop
+// needs all of that, the owner's go and the table's name and verified row
+// count, typed.
 package server
 
 import (
@@ -56,7 +56,8 @@ func contractLegacyExportOldName(name string) string {
 // time, $4 the keep id (the zero id for none).
 var contractLegacyExportVerifySql = fmt.Sprintf(`
 	WITH source AS MATERIALIZED (
-		SELECT contract.contract_id, contract.outcome, contract.close_time, contract.provider_usage, kept.contract_id IS NOT NULL AS kept
+		SELECT contract.contract_id, contract.outcome, contract.close_time, contract.provider_usage, kept.contract_id IS NOT NULL AS kept,
+			(%[1]s) IS TRUE AS archives
 		FROM ONLY contract_legacy_export_old.transfer_contract_legacy AS contract
 		LEFT JOIN contract_legacy_export.keep_contract AS kept ON kept.contract_id = contract.contract_id
 		WHERE $1 <= contract.contract_id AND contract.contract_id < $2
@@ -64,12 +65,12 @@ var contractLegacyExportVerifySql = fmt.Sprintf(`
 	SELECT
 		count(*),
 		count(*) FILTER (WHERE kept),
-		count(*) FILTER (WHERE NOT kept AND outcome IN %[1]s),
-		(coalesce(sum(%[2]s) FILTER (WHERE NOT kept AND outcome IN %[1]s), 0))::text,
-		count(*) FILTER (WHERE NOT kept AND outcome IS NOT NULL AND outcome NOT IN %[1]s),
+		count(*) FILTER (WHERE NOT kept AND archives),
+		(coalesce(sum(%[2]s) FILTER (WHERE NOT kept AND archives), 0))::text,
+		count(*) FILTER (WHERE NOT kept AND outcome IS NOT NULL AND NOT archives),
 		count(*) FILTER (WHERE NOT kept AND outcome IS NULL),
 		count(*) FILTER (WHERE NOT kept AND (close_time IS NULL OR $3 <= close_time OR ($4::uuid <> '00000000-0000-0000-0000-000000000000'::uuid AND $4::uuid <= contract_id)))
-	FROM source`, contractCreditOutcomesSql, contractLegacyExportArchiveDigestSql("source"))
+	FROM source`, ProviderUsageArchiveKeepsSql("contract"), contractLegacyExportArchiveDigestSql("source"))
 
 // Verify: see the file comment. Resumable: each window's counts commit with it,
 // and the next run goes on from the last.
@@ -219,8 +220,8 @@ func (self *contractLegacyExportPlan) countWindows(ctx context.Context, tallied 
 }
 
 // The detached contracts, window by window: every one kept, archived or
-// unarchived by its outcome, and the week's leaf equal to its archived ones and
-// its replaced leaf's rows.
+// unarchived by the capture trigger's rule, and the week's leaf equal to its
+// archived ones and its replaced leaf's rows.
 func (self *contractLegacyExportPlan) verifyContracts(ctx context.Context, run *contractLegacyExportRun) error {
 	// below the first captured week every contract is kept
 	if err := self.verifyRange(ctx, run, nil, self.lower()); err != nil {
@@ -326,7 +327,7 @@ func (self *contractLegacyExportPlan) logVerified(ctx context.Context) error {
 				var leaf string
 				var rows, captured, kept, unarchived int64
 				Raise(result.Scan(&leaf, &rows, &captured, &kept, &unarchived))
-				settings.logf("week %s: %d contracts of the legacy, %d archived, %d kept, %d of an outcome nothing archives", leaf, rows, captured, kept, unarchived)
+				settings.logf("week %s: %d contracts of the legacy, %d archived, %d kept, %d that nothing archives", leaf, rows, captured, kept, unarchived)
 			}
 		})
 		result, err = conn.Query(ctx, `SELECT relation, row_count, coalesce(pg_total_relation_size(to_regclass(relation)), 0), dropped_time IS NOT NULL FROM contract_legacy_export.verified ORDER BY relation`)

@@ -587,7 +587,11 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 			refusedReason = proxyDialReasonPlanCheck
 			if errors.Is(err, errCallerNotAuthorized) {
 				refusedReason = proxyDialReasonNotInPlan
-				glog.Infof("[socks]refused %s: socks is not included in the plan\n", proxyId)
+				// a refused client signs in again and again, so as on the
+				// https proxy only the admission outcome counts each refusal
+				if glog.V(1) {
+					glog.Infof("[socks]refused %s: socks is not included in the plan\n", proxyId)
+				}
 			}
 			return false
 		}
@@ -613,6 +617,7 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 	connectDial := func(ctx context.Context, r proxy.SocksRequest, network string, addr string) (net.Conn, error) {
 		// the library dials a SOCKS CONNECT once, as the request comes
 		connectStart := time.Now()
+		connectStages := newProxyConnectStages(connectStart)
 		ctx, cancel := context.WithTimeout(ctx, connectBudget)
 		defer cancel()
 		username := r.AuthContext.Payload["username"]
@@ -641,7 +646,9 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 		if err != nil {
 			// a proxy whose last devices relayed nothing is refused as
 			// unused_reopen (proxy_device_unused_reopen.go), answered host
-			// unreachable
+			// unreachable; one whose one provider is offline as
+			// pinned_exit_offline (proxy_device_pinned_exit.go), answered
+			// network unreachable
 			return nil, newProxyDialError(proxyDeviceOpenReason(err), err)
 		}
 
@@ -656,6 +663,7 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 		// every provider, drops the dial's SYNs and its DoH queries, and the
 		// dial would wait out the stack's backoff, missing a provider that
 		// joins late in the budget. Wait for the first one, within ctx.
+		connectStages.end(proxyConnectStageOpen)
 		routeWaitStart := time.Now()
 		routed := pd.WaitForRoute(ctx, connectBudget)
 		pd.setup.observeRouteWait(connectStart, routed, time.Since(routeWaitStart))
@@ -665,15 +673,17 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 			}
 			return nil, newProxyDialError(proxyDialReasonNoRoute, errProxyDeviceNoRoute)
 		}
+		connectStages.end(proxyConnectStageExitWait)
 
 		dialStart := time.Now()
-		conn, err := pd.DialContext(ctx, network, addr)
+		conn, err := pd.DialContext(connectStages.dialContext(ctx), network, addr)
 		pd.setup.observeDial(time.Since(dialStart), err)
 		if err != nil {
-			return nil, newProxyDialError(proxyTunDialReason(err), err)
+			return nil, newProxyDialError(proxyTunDialReason(err, connectStages.connecting()), err)
 		}
+		connectStages.end(proxyConnectStageConnect)
 		pd.recordFlowTraceDial("socks", conn)
-		return observeConnectFirstByte(instrumentProxyConnection("socks", conn, pd.UpdateActivity), pd.setup.connectSetup("socks", connectStart)), nil
+		return observeConnectFirstByte(instrumentProxyConnection("socks", conn, pd.UpdateActivity), pd.setup.connectSetup("socks", connectStages)), nil
 	}
 
 	socksSettings := proxy.DefaultSocksProxySettings()
@@ -683,9 +693,12 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 	socksProxy := proxy.NewSocksProxy(socksSettings)
 	socksProxy.ConnectDialWithRequest = connectDial
 	socksProxy.ValidUser = validUser
-	// each CONNECT's and each UDP flow's one outcome (admission_outcome.go)
+	// each CONNECT's and each UDP flow's one outcome (admission_outcome.go),
+	// and its payer's part of the failed dials (dial_payer_metrics.go)
 	socksProxy.ReportDialOutcome = func(r proxy.SocksRequest, network string, outcome proxy.DialOutcome) {
-		recordProxyDialOutcome("socks", outcome)
+		admissionOutcome := recordProxyDialOutcome("socks", outcome)
+		proxyId := model.RequireEncodedProxyId(r.AuthContext.Payload["username"])
+		self.proxyDeviceManager.recordDialPayer("socks", proxyId, admissionOutcome)
 	}
 	return socksProxy
 }
@@ -813,6 +826,7 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 		// the library's budget is the same, from the same settings, so this
 		// attempt's CONNECT began one budget before its dial deadline
 		connectStart := proxyConnectStart(ctx, connectBudget, time.Now())
+		connectStages := newProxyConnectStages(connectStart)
 		// CONNECT already supplies its total budget. Ordinary forwarding also
 		// needs a finite setup deadline for admission's Redis socket reads.
 		ctx, cancel := context.WithTimeout(ctx, connectBudget)
@@ -842,11 +856,14 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 		}
 
 		// the same per-connection plan check as SOCKS. Both tiers include the https
-		// proxy today, so this does not bite -- but the gate belongs on the path, not
-		// on an assumption about what the plan happens to contain.
+		// proxy, so this refuses only a network whose plan has no hosted proxies
+		// (hosted_proxy_plan.go). Its browser asks again for every page, so a
+		// refusal is logged only at V(1); the admission outcome counts each one.
 		if err := self.proxyDeviceManager.checkFeature(ctx, proxyId, model.FeatureHttpsProxy); err != nil {
 			if errors.Is(err, errCallerNotAuthorized) {
-				glog.Infof("[http]refused %s: the https proxy is not included in the plan\n", proxyId)
+				if glog.V(1) {
+					glog.Infof("[http]refused %s: %s\n", proxyId, err)
+				}
 				return nil, newProxyDialError(proxyDialReasonNotInPlan, proxy.NewConnectRefusal(proxy.ConnectRefusalForbidden, err))
 			}
 			return nil, newProxyDialError(proxyDialReasonPlanCheck, err)
@@ -867,6 +884,12 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 			if errors.As(err, &unusedReopen) {
 				return nil, newProxyDialError(proxyDialReasonUnusedReopen, proxy.NewConnectRefusal(proxy.ConnectRefusalReset, err))
 			}
+			// answered 503 at once, with the reason in the body: the proxy's
+			// one provider is offline, and a retry within the budget would
+			// wait for it to its 504 (proxy_device_pinned_exit.go)
+			if proxyPinnedExitOffline(err) {
+				return nil, newProxyDialError(proxyDialReasonPinnedExitOffline, proxy.NewConnectRefusal(proxy.ConnectRefusalUnavailable, err))
+			}
 			return nil, newProxyDialError(proxyDeviceOpenReason(err), err)
 		}
 
@@ -880,6 +903,7 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 		// A window still forming has no provider to carry the dial. Wait for its
 		// first one, within ctx, rather than dial into it and be retried on a
 		// timer.
+		connectStages.end(proxyConnectStageOpen)
 		routeWaitStart := time.Now()
 		routed := pd.WaitForRoute(ctx, self.settings.ProxyConnectBudget)
 		pd.setup.observeRouteWait(connectStart, routed, time.Since(routeWaitStart))
@@ -889,15 +913,17 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 			}
 			return nil, newProxyDialError(proxyDialReasonNoRoute, errProxyDeviceNoRoute)
 		}
+		connectStages.end(proxyConnectStageExitWait)
 
 		dialStart := time.Now()
-		conn, err := pd.DialContext(ctx, network, addr)
+		conn, err := pd.DialContext(connectStages.dialContext(ctx), network, addr)
 		pd.setup.observeDial(time.Since(dialStart), err)
 		if err != nil {
-			return nil, newProxyDialError(proxyTunDialReason(err), connectDialRefusal(err))
+			return nil, newProxyDialError(proxyTunDialReason(err, connectStages.connecting()), connectDialRefusal(err))
 		}
+		connectStages.end(proxyConnectStageConnect)
 		pd.recordFlowTraceDial("http", conn)
-		return observeConnectFirstByte(instrumentProxyConnection("http", conn, pd.UpdateActivity), pd.setup.connectSetup("http", connectStart)), nil
+		return observeConnectFirstByte(instrumentProxyConnection("http", conn, pd.UpdateActivity), pd.setup.connectSetup("http", connectStages)), nil
 	}
 
 	httpSettings := proxy.DefaultHttpProxySettings()
@@ -913,9 +939,13 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 	httpProxy.GetTlsConfigForClient = self.transportTls.GetTlsConfigForClient
 	httpProxy.ConnectDialContextWithRequest = connectDial
 	// each CONNECT's and each forwarded request's one outcome
-	// (admission_outcome.go)
+	// (admission_outcome.go), and its payer's part of the failed dials
+	// (dial_payer_metrics.go)
 	httpProxy.ReportDialOutcome = func(r *http.Request, outcome proxy.DialOutcome) {
-		recordProxyDialOutcome("http", outcome)
+		admissionOutcome := recordProxyDialOutcome("http", outcome)
+		if proxyId, err := authProxyId(r); err == nil {
+			self.proxyDeviceManager.recordDialPayer("http", proxyId, admissionOutcome)
+		}
 	}
 	return httpProxy
 }

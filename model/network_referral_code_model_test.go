@@ -10,6 +10,8 @@ import (
 )
 
 func TestNetworkReferralCode(t *testing.T) {
+	installSyntheticPro(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 
 		ctx := context.Background()
@@ -41,14 +43,6 @@ func TestNetworkReferralCode(t *testing.T) {
 		// check capped status. The cap comes from pro.yml (referral.max_referrals);
 		// never hardcode it here, or this test rots the next time the cap changes.
 		maxReferrals := Pro().MaxReferrals
-
-		// The rest of this test asserts the CONFIGURED cap, so it needs pro.yml. In the
-		// stripped harness (WARP_CONFIG_HOME with no pro.yml) the cap is 0 -- correctly, an
-		// absent spec means UNCAPPED -- and the indexing below would run off the front of
-		// the slice. TestProAbsent owns the absent case.
-		if maxReferrals <= 0 {
-			t.Skip("pro.yml is not present in this environment; see TestProAbsent")
-		}
 
 		referredNetworkIds := []server.Id{}
 		for i := 0; i < maxReferrals; i += 1 {

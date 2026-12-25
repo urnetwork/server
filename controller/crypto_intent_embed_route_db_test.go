@@ -6,7 +6,7 @@ package controller_test
 // its own every time, and its invoice is never handed out again, to another
 // user or to the network's own credential, which still gets its own open
 // invoice back. Served through the api's real route table (api.Routes()), as
-// a client calls it. Needs the test database and pro.yml.
+// a client calls it. Needs the test database.
 
 import (
 	"testing"
@@ -18,7 +18,7 @@ import (
 )
 
 func TestEmbedClientTokenIsNeverHandedAnotherAppUsersInvoice(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {

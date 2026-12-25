@@ -824,3 +824,86 @@ func TestKemSwitchFromX25519IsARotation(t *testing.T) {
 		t.Fatalf("after retire --all and generate: %+v", contents)
 	}
 }
+
+// The ECH enclave set (nginx/ech_split.go; sidecar DESIGN-MCP.md §51.10):
+// generate into ech/enclave.yml takes no config id of the edge's ech.yml
+// beside it, publish --newest --each-kem advertises the newest key of each
+// kem, the list offers the hybrid first and X25519 second (Q-AG-21), and
+// check loads it as a front does, even with no edge set.
+func TestEnclaveSetOffersTheHybridFirstWithItsOwnConfigIds(t *testing.T) {
+	vault := t.TempDir()
+	edgePath := filepath.Join(vault, "main", "ech", "ech.yml")
+	splitPath := filepath.Join(vault, "main", "ech", "enclave.yml")
+	output, err := runTestCommand(t, nil, "check", "--vault="+vault, "--env=main")
+	if err != nil || !strings.Contains(output, "the ECH split step stays off") {
+		t.Fatalf("a vault without either file: %q, %v", output, err)
+	}
+	for i := 0; i < 3; i += 1 {
+		if _, err := runTestCommand(t, nil, "generate", "--file="+edgePath, "--public-name="+testPublicName); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := runTestCommand(t, nil, "generate", "--file="+splitPath, "--public-name=mcp.bringyour.com", "--kem=x25519"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runTestCommand(t, nil, "publish", "--file="+splitPath, "--newest", "--each-kem"); err == nil || !strings.Contains(err.Error(), "no hybrid key") {
+		t.Fatalf("x25519 alone: %v, want the hybrid asked for", err)
+	}
+	if _, err := runTestCommand(t, nil, "generate", "--file="+splitPath, "--public-name=mcp.bringyour.com"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runTestCommand(t, nil, "publish", "--file="+splitPath, "--each-kem"); err == nil {
+		t.Fatal("--each-kem without --newest was taken")
+	}
+	output, err = runTestCommand(t, nil, "publish", "--file="+splitPath, "--newest", "--each-kem")
+	if err != nil || !strings.Contains(output, "kem mlkem768x25519, is advertised") || !strings.Contains(output, "kem x25519, is advertised") {
+		t.Fatalf("publish --each-kem: %q, %v", output, err)
+	}
+	assertNoPrivateKey(t, splitPath, output)
+
+	edgeIds := []uint8{}
+	for _, key := range testKeyFile(t, edgePath).Keys {
+		edgeIds = append(edgeIds, key.Config.ConfigId)
+	}
+	raw, err := os.ReadFile(splitPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents, err := nginx.ParseEchSplitKeyFile(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range contents.Keys {
+		for _, edgeId := range edgeIds {
+			if key.Config.ConfigId == edgeId {
+				t.Fatalf("enclave key %d takes an edge config id", edgeId)
+			}
+		}
+	}
+	keySet, err := nginx.NewEchSplitKeySet(contents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configs, err := connect.ParseEchConfigList(keySet.ConfigList())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(configs) != 2 || configs[0].KemId != connect.EchKemMlkem768X25519 || configs[1].KemId != connect.EchKemX25519HkdfSha256 {
+		t.Fatal("the enclave list is not the hybrid then x25519")
+	}
+	output, err = runTestCommand(t, nil, "records", "--file="+splitPath, "--host=mcp.netx.ur.network")
+	if err != nil || !strings.Contains(output, keySet.EncodedConfigList()) {
+		t.Fatalf("records: %q, %v; want the hybrid-first list", output, err)
+	}
+
+	// check: the edge set without a certificate fails as before, so check
+	// the enclave set alone
+	if err := os.Remove(edgePath); err != nil {
+		t.Fatal(err)
+	}
+	output, err = runTestCommand(t, nil, "check", "--vault="+vault, "--env=main")
+	if err != nil || !strings.Contains(output, "enclave set: 2 keys, 2 advertised, for public names mcp.bringyour.com") {
+		t.Fatalf("check of the enclave set: %q, %v", output, err)
+	}
+	assertNoPrivateKey(t, splitPath, output)
+}

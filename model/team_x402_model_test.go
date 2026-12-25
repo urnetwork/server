@@ -242,3 +242,30 @@ func TestTeamX402Refusals(t *testing.T) {
 		connect.AssertEqual(t, NetworkTierOf(ctx, cardNetworkId), NetworkTierTeam)
 	})
 }
+
+// CheckTeamX402Purchase, which is asked before any payment, refuses what the grant would refuse
+// after the payment settled, and nothing else.
+func TestCheckTeamX402PurchaseRefusesWhatTheGrantWould(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer testingSetTeamX402Config()()
+		pop := Testing_SetEscrowDrawOrder(true)
+		defer pop()
+
+		personNetworkId, _, _, _ := testTeamPersonalNetwork(t, ctx, "person")
+		agentNetworkId, _, _, _ := testTeamPersonalNetwork(t, ctx, "agent")
+		defer testingTeamX402AgentOnly(agentNetworkId)()
+
+		now := server.NowUtc()
+		connect.AssertEqual(t, CheckTeamX402Purchase(ctx, personNetworkId, false, now), ErrTeamX402NotTeam)
+		for _, networkId := range []server.Id{personNetworkId, agentNetworkId} {
+			connect.AssertEqual(t, CheckTeamX402Purchase(ctx, networkId, true, now), ErrTeamX402NotLive)
+		}
+
+		connect.AssertEqual(t, CheckTeamX402Purchase(ctx, agentNetworkId, false, now), nil)
+		_, _, err := testingGrantTeamX402Month(t, ctx, agentNetworkId, "x402-tx-checked-month", now)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, CheckTeamX402Purchase(ctx, agentNetworkId, false, now), nil)
+		connect.AssertEqual(t, CheckTeamX402Purchase(ctx, agentNetworkId, true, now), nil)
+	})
+}

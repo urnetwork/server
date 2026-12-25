@@ -54,6 +54,7 @@ func TestSolanaReferenceCandidatesLeaveOutSignersAndWritableKeys(t *testing.T) {
 // The refusal comes before any lookup: the network name is left empty, which
 // the route refused next, before this fix, for every one of these.
 func TestPayDataSolanaIntentRefusesRoleAccountReferences(t *testing.T) {
+	installSyntheticPro(t)
 	clientSession := session.Testing_CreateClientSession(context.Background(), nil)
 	key := solanaSyntheticReference("refused-route")
 	refused := []string{
@@ -208,6 +209,7 @@ var solanaTestPaymentProgramReferences = []string{
 // empty, which the route refused next, before this fix, for every one of
 // these.
 func TestPayDataSolanaIntentRefusesPaymentProgramReferences(t *testing.T) {
+	installSyntheticPro(t)
 	clientSession := session.Testing_CreateClientSession(context.Background(), nil)
 	for _, reference := range solanaTestPaymentProgramReferences {
 		result, err := PayDataSolanaIntent(&PayDataSolanaIntentArgs{

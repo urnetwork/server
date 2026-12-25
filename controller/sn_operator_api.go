@@ -148,18 +148,40 @@ var snOperatorCorsOrigins = func() (origins []string, known bool) {
 	return cache.origins, cache.known
 }
 
-// SnOperatorCors sets the answer's one Access-Control-Allow-Origin: "*",
-// unless the load balancer answers for the request's origin itself, which it
-// does for the origins on its allowlist (and for every origin when the list
-// holds "*"). Two values would make a browser refuse the answer, so while the
-// allowlist is unknown the api sends none: the operator's own sites still read
-// the answer through the load balancer's.
+// SnOperatorCors sets the answer's one Access-Control-Allow-Origin
+// (PublicDocumentCors).
 func SnOperatorCors(w http.ResponseWriter, r *http.Request) {
+	PublicDocumentCors(w, r)
+}
+
+// PublicDocumentCors sets the one Access-Control-Allow-Origin of a document
+// any origin may read: "*", unless the load balancer answers for the request's
+// origin itself, which it does for the origins on its allowlist (and for every
+// origin when the list holds "*"). Two values would make a browser refuse the
+// answer, so while the allowlist is unknown the service sends none: the
+// allowlisted sites still read the answer through the load balancer's.
+// Returns whether it set the header. Every service behind the load balancer
+// that answers a public document cross origin sets the header here and never
+// unconditionally.
+func PublicDocumentCors(w http.ResponseWriter, r *http.Request) bool {
 	origins, known := snOperatorCorsOrigins()
 	if !known || snOperatorOriginAnsweredByLb(r.Header.Get("Origin"), origins) {
-		return
+		return false
 	}
 	w.Header().Set("Access-Control-Allow-Origin", "*")
+	return true
+}
+
+// Testing_SetLbCorsOrigins replaces the load balancer's origin allowlist that
+// PublicDocumentCors reads, for a test in another package. It returns a
+// function that restores the previous one. Tests that use it must not run in
+// parallel.
+func Testing_SetLbCorsOrigins(origins []string, known bool) (restore func()) {
+	previous := snOperatorCorsOrigins
+	snOperatorCorsOrigins = func() ([]string, bool) { return origins, known }
+	return func() {
+		snOperatorCorsOrigins = previous
+	}
 }
 
 func snOperatorOriginAnsweredByLb(origin string, allowlist []string) bool {

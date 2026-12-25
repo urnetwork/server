@@ -236,7 +236,7 @@ The confirm echo dials the tunnel directly and passes.
 
 Before the change of 2026-12-04, every open strict device confirmed once a minute. `auto` and `manual` devices confirm every 30 minutes, as before. A pinned address that comes back reopens the proxy within a poll.
 
-**A held exit reopens only when the sweep would not hold it again.** A check that sees the pinned address answers two failures by itself, through the proxy's own tunnel: the address (`ip_changed`) and that the device reaches the exit (`unreachable`). Before it reopens the exit, the model reads the sweep's other reasons, with the sweep's own reads (`strictProxyExitFailure`):
+**A held exit reopens only when the sweep would not hold it again.** A check that sees the pinned address answers two failures by itself, through the proxy's own tunnel: the address (`ip_changed`) and that the device reaches the exit (`unreachable`). Before it reopens the exit, the model reads the sweep's other reasons, with the sweep's own reads (`heldProxyExitFailure`):
 - the provider has no bad verdict (`verdict`);
 - with a lock, the provider is still residential (`exit_class`);
 - the provider is not offline (`offline`);
@@ -292,7 +292,7 @@ A read that fails leaves the exit held. The reads hold no database connection an
 - `IsPro` (cached) for `exit_class` on the http find-providers2 route, for the network of the request's credential (§3.1).
 
 **Caps:**
-- unchanged hosted proxy caps (Pro: 1,000 active, 20 creates a minute);
+- unchanged hosted proxy caps (UR Pro: 20 active, Pro (Founder): 1,000 active; 20 creates a minute);
 - K = 3 pins per provider;
 - the unique-exit replacement caps (6 an hour per proxy, 10% of the network an hour), with `exit_class` counted as a failure;
 - rotate at most once a minute and 60 times a day;

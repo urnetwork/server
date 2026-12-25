@@ -103,17 +103,26 @@ func x402ComputeSkuForConfig(c *X402Config, quantity int64) *X402Sku {
 }
 
 // The sku purchase names, a compute credits purchase's checked for networkId (x402ComputePurchaseSku); every other sku
-// is sold one at a time.
+// is sold one at a time. An agent key buys compute credit as its own skus (x402_agent_skus.go), whose record its spend
+// caps count.
 func x402PurchaseSku(ctx context.Context, networkId server.Id, purchase *X402PurchaseArgs) (*X402Sku, error) {
 	if purchase.SkuId == X402SkuComputeCredits {
+		if purchase.ApiKeyId != nil {
+			return nil, &X402PaymentError{Status: http.StatusBadRequest, Message: fmt.Sprintf("An agent key buys compute credit as %s to %s, in steps of $%d.",
+				X402ComputeCreditSkuId(1), X402ComputeCreditSkuId(ComputeCreditStepsMax), int(ComputeCreditStepUsd))}
+		}
 		return x402ComputePurchaseSku(ctx, networkId, purchase.Quantity)
 	}
 	if purchase.Quantity != 0 && purchase.Quantity != 1 {
 		return nil, &X402PaymentError{Status: http.StatusBadRequest, Message: fmt.Sprintf("x402 sku %s is sold one at a time", purchase.SkuId)}
 	}
-	sku := X402SkuById(purchase.SkuId)
+	sku := x402PaymentSkuById(purchase.SkuId, server.NowUtc())
 	if sku == nil {
-		return nil, &X402PaymentError{Status: http.StatusBadRequest, Message: fmt.Sprintf("unknown x402 sku: %s", purchase.SkuId)}
+		message := fmt.Sprintf("unknown x402 sku: %s", purchase.SkuId)
+		if purchase.SkuId == X402SkuProMonth {
+			message = x402NotSoldMessage() + " Nothing was charged."
+		}
+		return nil, &X402PaymentError{Status: http.StatusBadRequest, Message: message}
 	}
 	return sku, nil
 }

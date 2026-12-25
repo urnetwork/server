@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -66,6 +68,27 @@ func TestExportFloor(t *testing.T) {
 	for _, value := range []string{"", "Rolling", "2026-11-05T00:00:00Z", "11/05/2026"} {
 		if _, _, err := exportFloor(value, now); err == nil {
 			t.Fatalf("--floor=%q was accepted", value)
+		}
+	}
+}
+
+// A run that stopped at --max-duration inside a week succeeds when it kept
+// parts of the week, which the next run resumes after: a week bigger than one
+// run's time takes several runs, and each must not fail (UsageArchiveExportFailed)
+// or leave the last success to age into a page (UsageArchiveExportStale). One
+// that kept nothing fails, as does any other error.
+func TestKeptPartsAtDeadline(t *testing.T) {
+	kept := fmt.Errorf("export st_provider_usage_archive_w20261116: %w", &usagearchive.ExportStopped{Parts: 3, PartsThisRun: 2})
+	if !keptPartsAtDeadline(kept) {
+		t.Fatal("a run that kept parts at its deadline failed")
+	}
+	none := fmt.Errorf("export st_provider_usage_archive_w20261116: %w", &usagearchive.ExportStopped{Parts: 3, PartsThisRun: 0})
+	if keptPartsAtDeadline(none) {
+		t.Fatal("a run that kept no part at its deadline succeeded")
+	}
+	for _, err := range []error{nil, usagearchive.ErrExportDeadline, errors.New("the batch's lock timed out")} {
+		if keptPartsAtDeadline(err) {
+			t.Fatalf("%v counted as parts kept", err)
 		}
 	}
 }

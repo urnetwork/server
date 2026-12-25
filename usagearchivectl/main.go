@@ -17,7 +17,13 @@
 //
 // An export reads each week in batches of rows, each in a snapshot of its own
 // that PostgreSQL ends within minutes, pauses while Main reads slowly, and
-// starts no batch past --max-duration (usagearchive/export_batch.go).
+// starts no batch past --max-duration (usagearchive/export_batch.go). It
+// writes a week in parts and keeps the parts it finished when it stops, so a
+// week too big for one run finishes over several: each run resumes the week
+// after its last verified part (usagearchive/export_parts.go). A run that
+// stops at --max-duration having kept at least one part succeeds; one that
+// keeps none, or that had to start an unfinished week again from its first
+// batch because its progress file or a part did not verify, fails.
 //
 //	usagearchivectl export --pg=<yml> --dir=<dir> [--floor=<date>|rolling] [--max-weeks=<n>] [--max-duration=<d>] [--week=<date>] [--register] [--location=<where>] [--threads=<n>] [--plan]
 //	usagearchivectl verify --dir=<dir> [--manifest=<path>]
@@ -208,7 +214,7 @@ func runExport(ctx context.Context, args []string) error {
 	freePath := flags.String("free-path", "", "the filesystem whose free space --min-free-bytes guards (default --dir)")
 	requireMountpoint := flags.Bool("require-mountpoint", false, "refuse to run unless --dir is a mount point of its own, such as a dataset that must be mounted")
 	plan := flags.Bool("plan", false, "print what would be exported and export nothing")
-	maxDuration := flags.Duration("max-duration", 3*time.Hour, "the run starts no week and no batch after this long; a week it stops inside leaves no file and waits for the next run")
+	maxDuration := flags.Duration("max-duration", 3*time.Hour, "the run starts no week and no batch after this long; a week it stops inside keeps the parts it finished, and the next run resumes it after them")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -276,6 +282,15 @@ func runExport(ctx context.Context, args []string) error {
 		}
 	}
 	exported := 0
+	// unfinished exports that could not be resumed: their weeks started again
+	// from their first batch, and the run fails once it has done its work
+	abandoned := []string{}
+	abandonedErr := func() error {
+		if len(abandoned) == 0 {
+			return nil
+		}
+		return fmt.Errorf("%d unfinished exports could not be resumed, and their weeks started again from their first batch: %s", len(abandoned), strings.Join(abandoned, "; "))
+	}
 	for _, leaf := range leaves {
 		if 0 < len(weeks) && !containsString(weeks, leaf.WeekStart.Format(time.DateOnly)) {
 			continue
@@ -320,16 +335,28 @@ func runExport(ctx context.Context, args []string) error {
 			Logf: func(format string, args ...any) {
 				fmt.Printf(format, args...)
 			},
+			Abandoned: func(progressPath string, reason error) {
+				abandoned = append(abandoned, fmt.Sprintf("%s: %s", filepath.Base(progressPath), reason))
+			},
 		})
+		if keptPartsAtDeadline(err) {
+			// the week's parts so far are kept: the next run resumes it
+			fmt.Printf("%s: stopped at --max-duration %s, %s into the week: %s\n", leaf.Leaf, *maxDuration, time.Since(start).Round(time.Second), err)
+			return abandonedErr()
+		}
 		if errors.Is(err, usagearchive.ErrExportDeadline) {
-			return fmt.Errorf("stopped at --max-duration %s, %s into %s: %w; it left no file, and the week waits for the next run", *maxDuration, time.Since(start).Round(time.Second), leaf.Leaf, err)
+			return fmt.Errorf("stopped at --max-duration %s, %s into %s with no part kept: %w", *maxDuration, time.Since(start).Round(time.Second), leaf.Leaf, err)
 		}
 		if err != nil {
+			if abandonedErr := abandonedErr(); abandonedErr != nil {
+				return fmt.Errorf("%w; and %w", err, abandonedErr)
+			}
 			return err
 		}
 		exported++
 		fmt.Printf("%s: exported and verified %d rows, %d bytes as %s (%d bytes, sha256 %s) in %s\n",
 			leaf.Leaf, manifest.Rows, manifest.CopyBytes, manifest.File, manifest.FileBytes, manifest.FileSha256, time.Since(start).Round(time.Second))
+		fmt.Printf("%s: the copy is %d parts, %s.part000001%s to .part%06d%s\n", leaf.Leaf, len(manifest.Parts), strings.TrimSuffix(manifest.File, ".copy.zst"), ".copy.zst", len(manifest.Parts), ".copy.zst")
 		if *register && ledgerExists {
 			manifestPath := filepath.Join(*dir, strings.TrimSuffix(manifest.File, ".copy.zst")+".manifest.json")
 			if _, registered, err := usagearchive.Register(ctx, conn, manifestPath, *location); err != nil {
@@ -339,7 +366,16 @@ func runExport(ctx context.Context, args []string) error {
 			}
 		}
 	}
-	return nil
+	return abandonedErr()
+}
+
+// Whether a week's export stopped at --max-duration having kept parts in this
+// run: the run succeeds, as a week bigger than one run's time is copied over
+// several (UsageArchiveExportStale pages 30 hours after the last success). A
+// stop that kept none fails.
+func keptPartsAtDeadline(err error) bool {
+	var stopped *usagearchive.ExportStopped
+	return errors.As(err, &stopped) && 0 < stopped.PartsThisRun
 }
 
 // The --floor an export runs under, and the floor in force at now: a date,

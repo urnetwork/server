@@ -49,3 +49,12 @@ func TestReleaseSourceGraphBuildsSidecarPackages(t *testing.T) {
 		t.Fatalf("compile sidecar's packages from the reviewed source graph: %v\n%s", err, output)
 	}
 }
+
+// The services above reach about half of server's packages and no test. Every
+// other program, every test and every file only Linux compiles must build from
+// the lock as well, or main has no source graph a landing check can compile.
+func TestReleaseSourceGraphChecksEveryPackage(t *testing.T) {
+	if err := checkWithLockedSiblings(t.Context(), serverDirectory(t), readSourceLock(t), t.TempDir(), "./..."); err != nil {
+		t.Fatal(err)
+	}
+}

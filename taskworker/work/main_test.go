@@ -7,9 +7,11 @@ package work
 import (
 	"os"
 	"testing"
+
+	"github.com/urnetwork/server"
 )
 
 func TestMain(m *testing.M) {
 	os.Unsetenv("WARP_CONFIG_VERSION")
-	os.Exit(m.Run())
+	os.Exit(server.RunTests(m))
 }

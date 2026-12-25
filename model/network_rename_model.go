@@ -317,6 +317,11 @@ func (self *networkRenamer) rename(clientSession *session.ClientSession, args *R
 			name,
 		))
 		if tag.RowsAffected() == 1 {
+			recordAccountChangeInTx(ctx, tx, networkId, AccountChangeTrail{
+				Change:   AccountChangeNetworkName,
+				Previous: oldName,
+				New:      name,
+			})
 			posts = append(posts, IndexNetworkNameInTx(ctx, tx, networkId, name))
 			addAdminEventInTxAt(
 				ctx,

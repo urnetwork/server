@@ -4,6 +4,8 @@ package perfvar
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"net"
 	"net/netip"
@@ -31,9 +33,14 @@ func sendFullTunBridgeBatch(
 	}
 	bridgeEntries := bridgeSends.startPacketBatch(packets)
 	var pureAckInputs [64]bool
+	var segments []fullTunBridgeTcpSegment
 	if bridgeSends.observeAdmission {
+		segments = make([]fullTunBridgeTcpSegment, len(packets))
 		for index, packet := range packets {
 			pureAckInputs[index] = clientconnect.IsTcpAckOnlyPacket(packet)
+			if !pureAckInputs[index] {
+				segments[index] = fullTunBridgeTcpSegmentOf(packet)
+			}
 		}
 	}
 	if 0 < appDelay {
@@ -60,8 +67,14 @@ func sendFullTunBridgeBatch(
 		if accepted[index] {
 			acceptedPacketCount++
 			bridgeSends.admissionAccepted[class].Add(1)
+			if segments[index].valid {
+				bridgeSends.acceptedSegments[segments[index]] = struct{}{}
+			}
 		} else {
 			bridgeSends.admissionRefused[class].Add(1)
+			if _, copied := bridgeSends.acceptedSegments[segments[index]]; copied {
+				bridgeSends.admissionRefusedCopies.Add(1)
+			}
 		}
 	}
 	if bridgeSends.observeAdmission && (sentPacketCount < 0 || len(packets) < sentPacketCount || acceptedPacketCount != sentPacketCount) {
@@ -75,6 +88,24 @@ func sendFullTunBridgeBatch(
 		bridgeSends.terminal(bridgeEntry, consistent && accepted[packetIndex])
 	}
 	return sentPacketCount
+}
+
+// What a retransmission repeats of a TCP segment. Its IP identification and
+// TCP timestamp may differ. The zero value is no segment.
+type fullTunBridgeTcpSegment struct {
+	valid   bool
+	header  nativeDuplicateAckTcpHeader
+	payload [sha256.Size]byte
+}
+
+// The sender takes the packet, so this is read before the send.
+func fullTunBridgeTcpSegmentOf(packet []byte) fullTunBridgeTcpSegment {
+	header, ok := nativeDuplicateAckHeader(packet)
+	if !ok {
+		return fullTunBridgeTcpSegment{}
+	}
+	end := int(binary.BigEndian.Uint16(packet[2:4]))
+	return fullTunBridgeTcpSegment{valid: true, header: header, payload: sha256.Sum256(packet[end-header.payloadByteCount : end])}
 }
 
 const (
@@ -138,6 +169,7 @@ type fullTunBridgeBatchSnapshot struct {
 	delayDuration                                         time.Duration
 	sendDuration                                          time.Duration
 	admissionOffered, admissionAccepted, admissionRefused [2]uint64
+	admissionRefusedCopies                                uint64
 	admissionInvalidCount                                 uint64
 }
 
@@ -152,7 +184,9 @@ type fullTunBridgeBatchObservation struct {
 	AdmissionOffered        [2]uint64     `json:"admission_offered_pure_ack_other"`
 	AdmissionAccepted       [2]uint64     `json:"admission_accepted_pure_ack_other"`
 	AdmissionRefused        [2]uint64     `json:"admission_refused_pure_ack_other"`
-	AdmissionInvalid        bool          `json:"admission_invalid"`
+	// The refused others that repeat a segment accepted before.
+	AdmissionRefusedCopies uint64 `json:"admission_refused_copies"`
+	AdmissionInvalid       bool   `json:"admission_invalid"`
 }
 
 // Concurrent bridge publication and workload boundaries share one short
@@ -171,7 +205,11 @@ type fullTunBridgeSendTracker struct {
 	sendDurationNanoseconds                               atomic.Uint64
 	admissionOffered, admissionAccepted, admissionRefused [2]atomic.Uint64
 	// Set only during construction before the bridge goroutine starts.
-	observeAdmission             bool
+	observeAdmission       bool
+	admissionRefusedCopies atomic.Uint64
+	// Every segment but the pure ACKs that the sender accepted, with
+	// observeAdmission. The bridge goroutine's own.
+	acceptedSegments             map[fullTunBridgeTcpSegment]struct{}
 	admissionInvalidCount        atomic.Uint64
 	progress                     chan struct{}
 	beforeStartPublishForTest    atomic.Pointer[fullTunBridgeStartTestHook]
@@ -203,18 +241,20 @@ type fullTunBridgeLifecycleBoundary struct {
 // Construction initializes the coalesced waiter notification.
 func newFullTunBridgeSendTracker() *fullTunBridgeSendTracker {
 	return &fullTunBridgeSendTracker{
-		liveEntries: map[*fullTunBridgeSendEntry]struct{}{},
-		progress:    make(chan struct{}, 1),
-		now:         time.Now,
+		liveEntries:      map[*fullTunBridgeSendEntry]struct{}{},
+		acceptedSegments: map[fullTunBridgeTcpSegment]struct{}{},
+		progress:         make(chan struct{}, 1),
+		now:              time.Now,
 	}
 }
 
 // Point-in-time monotonic counters are safe to subtract at carrier boundaries.
 func (self *fullTunBridgeSendTracker) batchSnapshot() fullTunBridgeBatchSnapshot {
 	snapshot := fullTunBridgeBatchSnapshot{
-		delayDuration:         time.Duration(self.delayDurationNanoseconds.Load()),
-		sendDuration:          time.Duration(self.sendDurationNanoseconds.Load()),
-		admissionInvalidCount: self.admissionInvalidCount.Load(),
+		delayDuration:          time.Duration(self.delayDurationNanoseconds.Load()),
+		sendDuration:           time.Duration(self.sendDurationNanoseconds.Load()),
+		admissionRefusedCopies: self.admissionRefusedCopies.Load(),
+		admissionInvalidCount:  self.admissionInvalidCount.Load(),
 	}
 	for packetCount := range snapshot.packetCountByBatchSize {
 		snapshot.packetCountByBatchSize[packetCount] =
@@ -237,6 +277,7 @@ func observeFullTunBridgeBatches(
 	observation.DelayDuration = after.delayDuration - before.delayDuration
 	observation.SendDuration = after.sendDuration - before.sendDuration
 	observation.AdmissionInvalid = before.admissionInvalidCount != after.admissionInvalidCount
+	observation.AdmissionRefusedCopies = after.admissionRefusedCopies - before.admissionRefusedCopies
 	for class := range after.admissionOffered {
 		if after.admissionOffered[class] < before.admissionOffered[class] ||
 			after.admissionAccepted[class] < before.admissionAccepted[class] ||

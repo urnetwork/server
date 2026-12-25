@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -46,6 +48,9 @@ func TestExchangeDrainTrackA(t *testing.T) {
 			settings,
 		)
 		defer exchange.Close()
+
+		// a rollout reads the drain's pace from the running process
+		connect.AssertEqual(t, float64(settings.DrainMigratePerSecond), testutil.ToFloat64(drainMigrationsPerSecondGauge))
 
 		// markers are written exactly once per resident
 		clientId := server.NewId()
@@ -103,8 +108,12 @@ func TestExchangeDrainTrackA(t *testing.T) {
 		// draining refuses new nominations before any model work
 		connect.AssertEqual(t, false, exchange.NominateLocalResident(server.NewId(), server.NewId(), nil))
 
-		// draining refuses new connections at the handler
-		handler := NewConnectHandler(ctx, server.NewId(), exchange, DefaultConnectHandlerSettings())
+		// draining refuses new connections at the handler. It binds no listener
+		// of its own: the defaults bind UDP 443 and 4053 on every address
+		handlerSettings := DefaultConnectHandlerSettings()
+		handlerSettings.ListenH3Port = 0
+		handlerSettings.ListenDnsPort = 0
+		handler := NewConnectHandler(ctx, server.NewId(), exchange, handlerSettings)
 		recorder := httptest.NewRecorder()
 		handler.Connect(recorder, httptest.NewRequest("GET", "/", nil))
 		connect.AssertEqual(t, http.StatusServiceUnavailable, recorder.Code)

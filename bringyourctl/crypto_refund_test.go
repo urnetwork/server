@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -380,11 +381,52 @@ func TestRunCryptoReturnOutput(t *testing.T) {
 	}
 }
 
+// Gives the test a config home with the OFAC address table of
+// cryptosanctions/testdata and everything else as it was. A refund to an
+// address that cannot be screened is refused, and a config home without a
+// table (a portable fixture's, or the checked-in one) screens none.
+func useSyntheticSanctionsTable(t testing.TB) {
+	t.Helper()
+	home, err := filepath.Abs(server.ConfigHomeRoot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "all"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := func(from string, to string, except string) {
+		entries, err := os.ReadDir(from)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if entry.Name() == except {
+				continue
+			}
+			if err := os.Symlink(filepath.Join(from, entry.Name()), filepath.Join(to, entry.Name())); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	link(home, root, "all")
+	link(filepath.Join(home, "all"), filepath.Join(root, "all"), "crypto")
+	table, err := filepath.Abs(filepath.Join("..", "cryptosanctions", "testdata", "config", "all", "crypto"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(table, filepath.Join(root, "all", "crypto")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WARP_CONFIG_HOME", root)
+}
+
 // The refund by reference end to end on the test database, for a plan bought
 // through POST /solana/payment-intent: the dry run in a read-only process, the
 // commit with the digest it printed, which ends the plan, and the same commit
 // again, refused.
 func TestCryptoRefundCommandBySolanaReference(t *testing.T) {
+	useSyntheticSanctionsTable(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		networkId := server.NewId()

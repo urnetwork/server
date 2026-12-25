@@ -12,8 +12,10 @@ import (
 type proxyDeviceTargetFixture struct {
 	devices, target, used float64
 	legacyBudget          float64
-	omit                  string
-	stale                 bool
+	// the shared part of used; zero reports none
+	shared float64
+	omit   string
+	stale  bool
 }
 
 func TestProxyDeviceTargetSignalSyntheticHealthy(t *testing.T) {
@@ -59,6 +61,29 @@ func TestProxyDeviceTargetSignalSyntheticOverTarget(t *testing.T) {
 	alert := requireAlertClass(t, alerts, "proxy-device-target-pressure")
 	if !strings.Contains(alert.Markdown(), "not total RSS") {
 		t.Fatal("pressure alert confuses device target with physical memory")
+	}
+}
+
+// What the devices of a process share, its buffer pools among it, is no
+// device's: however much a process of few devices holds of it, its devices are
+// within their targets. Root cause: the signal compared the whole tracked use,
+// so a process whose pools held more than its devices' targets warned of
+// private use its devices did not have.
+func TestProxyDeviceTargetSignalSyntheticSharedMemoryIsNoDevicesUse(t *testing.T) {
+	now := time.Date(2099, 1, 2, 3, 0, 0, 0, time.UTC)
+	const pools = 1024 * 1024 * 1024
+	alerts := runProxyDeviceTargetFixture(t, now, proxyDeviceTargetFixture{
+		devices: 2, target: 2 * proxyDeviceTargetBytes, used: pools + proxyDeviceTargetBytes, shared: pools,
+	})
+	if len(alerts) != 0 {
+		t.Fatalf("PROXY_TARGET_CHARGES_SHARED_MEMORY: devices within their targets alerted: %+v", alerts)
+	}
+	alerts = runProxyDeviceTargetFixture(t, now, proxyDeviceTargetFixture{
+		devices: 2, target: 2 * proxyDeviceTargetBytes, used: pools + 2*proxyDeviceTargetBytes + 1, shared: pools,
+	})
+	alert := requireAlertClass(t, alerts, "proxy-device-target-pressure")
+	if !strings.Contains(alert.Observed, "tracked_shared=1073741824") {
+		t.Fatalf("the pressure alert omits the shared part: %s", alert.Observed)
 	}
 }
 
@@ -136,11 +161,17 @@ func runProxyDeviceTargetFixture(t *testing.T, now time.Time, fixture proxyDevic
 			})
 		}
 	}
-	if fixture.legacyBudget > 0 {
+	for _, optional := range []struct {
+		metric string
+		value  float64
+	}{{proxyDeviceLegacyBudget, fixture.legacyBudget}, {"urnetwork_proxy_device_memory_tracked_shared_bytes", fixture.shared}} {
+		if optional.value <= 0 {
+			continue
+		}
 		for _, sample := range []struct {
 			name  string
 			value float64
-		}{{proxyDeviceLegacyBudget, fixture.legacyBudget}, {proxyDeviceLegacyBudget + proxyDeviceTargetSource, float64(now.Unix())}} {
+		}{{optional.metric, optional.value}, {optional.metric + proxyDeviceTargetSource, float64(now.Unix())}} {
 			result = append(result, map[string]any{
 				"metric": map[string]string{
 					"host": "proxy.example.test", "block": "lane-a", "instance": "generation-a",

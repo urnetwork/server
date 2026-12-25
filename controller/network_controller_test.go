@@ -16,7 +16,7 @@ import (
 )
 
 func TestNetworkCreate(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -87,12 +87,12 @@ func TestNetworkCreate(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, terms.HasReferralNetwork, true)
 		connect.AssertEqual(t, terms.TotalReferrals, 0)
-		connect.AssertEqual(t, terms.ReferredBonusBytes, model.Pro().ReferredBonus)
+		connect.AssertEqual(t, terms.ReferredBonusBytes, 1*model.Gib)
 
 		transferBalances := model.GetActiveTransferBalances(ctx, result.Network.NetworkId)
 		connect.AssertEqual(t, 1, len(transferBalances))
 		transferBalance := transferBalances[0]
-		connect.AssertEqual(t, transferBalance.BalanceByteCount, model.Pro().DataAmount(false))
+		connect.AssertEqual(t, transferBalance.BalanceByteCount, 20*model.Gib)
 		connect.AssertEqual(t, !transferBalance.StartTime.After(time.Now()), true)
 		connect.AssertEqual(t, time.Now().Before(transferBalance.EndTime), true)
 	})

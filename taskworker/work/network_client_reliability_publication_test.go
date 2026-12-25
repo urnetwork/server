@@ -1,4 +1,4 @@
-// Actual recurring-task transactions must publish client scores before unrelated network work.
+// Actual recurring-task transactions must publish client scores whatever the network chain does.
 package work
 
 import (
@@ -75,8 +75,17 @@ func (self *testingReliabilityPublication) installFailure(t testing.TB, table st
 	}
 }
 
-// The real evaluator reports SQL failure by panic; preserve the specific causal error.
+// The client chain's run must reach the injected failure.
 func (self *testingReliabilityPublication) runFailure(t testing.TB) {
+	t.Helper()
+	self.runTaskFailure(t, func() error {
+		_, err := UpdateReliabilities(&UpdateReliabilitiesArgs{MinTime: self.oldEnd}, self.clientSession)
+		return err
+	})
+}
+
+// The real evaluator reports SQL failure by panic; preserve the specific causal error.
+func (self *testingReliabilityPublication) runTaskFailure(t testing.TB, run func() error) {
 	t.Helper()
 	failed := false
 	func() {
@@ -88,8 +97,7 @@ func (self *testingReliabilityPublication) runFailure(t testing.TB) {
 				}
 			}
 		}()
-		_, err := UpdateReliabilities(&UpdateReliabilitiesArgs{MinTime: self.oldEnd}, self.clientSession)
-		if err != nil {
+		if err := run(); err != nil {
 			t.Fatalf("unexpected returned task error: %v", err)
 		}
 	}()
@@ -164,34 +172,37 @@ func (self *testingReliabilityPublication) assertRunning(t testing.TB, freshIndi
 	}
 }
 
-// The seven-day checkpoint may fail after the three client windows have durably published.
-func TestUpdateReliabilitiesPublishesBeforeNetworkCheckpointFailure(t *testing.T) {
+// Client scores publish in a run that completes while no write of the network
+// chain can succeed: neither the seven-day checkpoint nor the network scores.
+// The network chain fails alone, leaves the client scores as they are, and
+// catches up once it can write.
+func TestUpdateReliabilitiesCompletesWithoutTheNetworkReliabilities(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		fixture := newTestingReliabilityPublication(t)
 		defer fixture.clientSession.Cancel()
+		updateNetworkReliabilities := func() error {
+			_, err := UpdateNetworkReliabilities(&UpdateNetworkReliabilitiesArgs{MinTime: fixture.oldEnd}, fixture.clientSession)
+			return err
+		}
 		remove := fixture.installFailure(t, "client_reliability_running_window", "WHEN (NEW.lookback_index=1000)")
-		defer remove()
-		fixture.runFailure(t)
-		fixture.assertRunning(t, map[int]bool{0: true, 1: true, 2: true})
-		fixture.assertScores(t, true)
-		remove()
+		defer func() { remove() }()
 		if _, err := UpdateReliabilities(&UpdateReliabilitiesArgs{MinTime: fixture.oldEnd}, fixture.clientSession); err != nil {
 			t.Fatal(err)
 		}
+		fixture.assertRunning(t, map[int]bool{0: true, 1: true, 2: true})
 		fixture.assertScores(t, true)
-		fixture.assertRunning(t, map[int]bool{0: true, 1: true, 2: true, 1000: true})
-	})
-}
+		fixture.runTaskFailure(t, updateNetworkReliabilities)
+		fixture.assertRunning(t, map[int]bool{0: true, 1: true, 2: true})
+		remove()
 
-// A later network-score write must not roll back or delay independent client score publication.
-func TestUpdateReliabilitiesPublishesBeforeNetworkScoreFailure(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		fixture := newTestingReliabilityPublication(t)
-		defer fixture.clientSession.Cancel()
-		remove := fixture.installFailure(t, "network_connection_reliability_window_score", "")
-		defer remove()
-		fixture.runFailure(t)
+		remove = fixture.installFailure(t, "network_connection_reliability_window_score", "")
+		fixture.runTaskFailure(t, updateNetworkReliabilities)
 		fixture.assertRunning(t, map[int]bool{0: true, 1: true, 2: true, 1000: true})
+		fixture.assertScores(t, true)
+		remove()
+		if err := updateNetworkReliabilities(); err != nil {
+			t.Fatal(err)
+		}
 		fixture.assertScores(t, true)
 	})
 }

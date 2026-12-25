@@ -212,9 +212,6 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"ApplyNetworkNameIndexBackfill": {count: 1, class: adminUserIdOwner, why: "the backfill rechecks the owning account and its sign-in kind before indexing a name"},
 		"CensusNetworkNameIndex":        {count: 1, class: adminUserIdOwner, why: "the census classifies names by the owning account's presence and sign-in kind"},
 	},
-	"model/network_sign_in_model.go": {
-		"NetworkHasAnyAuthMethod": {count: 1, class: adminUserIdOwner, why: "main's guest purchase guard: whether the account a purchase is named for can sign in; a team's owner of record never does, so for a team it is whether one of its live Owners can, read from network_member"},
-	},
 	"model/network_rename_model.go": {
 		"networkRenamer.rename": {count: 1, class: adminUserIdMember, why: "a personal network's owner renames it; in a team, whose owner of record no member's user is, a live member whose role holds the Admin permission does, read from network_member"},
 	},

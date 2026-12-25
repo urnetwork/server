@@ -9,7 +9,6 @@ import (
 	"github.com/urnetwork/glog"
 
 	"github.com/stripe/stripe-go/v85"
-	stripebalance "github.com/stripe/stripe-go/v85/customerbalancetransaction"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -79,11 +78,11 @@ func stripeCreditTeamProPurchase(ctx context.Context, networkId server.Id, custo
 	defer cancel()
 	// the purchase's period too: Play renews under one token
 	reference := string(purchase.Market) + "/" + strconv.FormatInt(purchase.EndTime.Unix(), 10) + "/" + purchase.TransactionId
-	client := stripebalance.Client{B: stripe.GetBackend(stripe.APIBackend), Key: stripeApiToken()}
+	stripeApi := stripeClient()
 	listParams := &stripe.CustomerBalanceTransactionListParams{Customer: stripe.String(customerId)}
 	listParams.Context = creditCtx
 	listParams.Limit = stripe.Int64(teamProCreditPageSize)
-	list := client.List(listParams)
+	list := stripeApi.CustomerBalanceTransactions.List(listParams)
 	for list.Next() {
 		held := list.CustomerBalanceTransaction()
 		if held.Metadata[stripeMetadataTeamProPurchase] == reference {
@@ -104,7 +103,7 @@ func stripeCreditTeamProPurchase(ctx context.Context, networkId server.Id, custo
 	params.AddMetadata(stripeMetadataTeamProPurchase, reference)
 	params.AddMetadata(stripeMetadataNetworkId, networkId.String())
 	params.SetIdempotencyKey("team-pro-credit/" + networkId.String() + "/" + reference)
-	credit, err := client.New(params)
+	credit, err := stripeApi.CustomerBalanceTransactions.New(params)
 	if err != nil {
 		return "", 0, fmt.Errorf("the credit for network %s's Pro: %w", networkId, err)
 	}

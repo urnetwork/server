@@ -88,6 +88,7 @@ func stripeTestRenewalEnd(ctx context.Context, networkId server.Id, invoiceId st
 // cut it to the run's time, and the network went Free with eleven paid months
 // left (server#450).
 func TestPaymentReconcileStripeCancelKeepsPaidPeriod(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()

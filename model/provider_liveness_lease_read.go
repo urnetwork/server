@@ -1091,6 +1091,21 @@ func getProviderLivenessExclusions(ctx context.Context, request *providerLivenes
 	return defaultProviderLivenessReader.exclusions(ctx, request, clientIds, now)
 }
 
+// ProviderLivenessOffline reports whether the lease knows clientId offline
+// now: no lease, or one older than the window, in a shard that is current.
+// It is false whenever the lease cannot tell (coverage short, a failed or
+// stale read, a breaker), as find-providers2 then admits the provider. The
+// error is the context's alone. A hosted proxy pinned to one provider reads it
+// before it holds a request for that provider (proxy
+// proxy_device_pinned_exit.go).
+func ProviderLivenessOffline(ctx context.Context, clientId server.Id) (bool, error) {
+	offline, _, err := getProviderLivenessExclusions(ctx, nil, []server.Id{clientId}, server.NowUtc())
+	if err != nil {
+		return false, err
+	}
+	return offline[clientId], nil
+}
+
 // The lease's verdicts on clientIds at now. offline holds the providers with
 // no lease, or one older than the window, in a shard that is current; unknown
 // holds the rest that are not live: every one while writer coverage is short,

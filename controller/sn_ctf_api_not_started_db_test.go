@@ -8,10 +8,13 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/ethereum/go-ethereum/common"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -162,5 +165,59 @@ func TestDbSnCtfClientBeforeThePoolStarts(t *testing.T) {
 		f.reset()
 		requireClientUnavailable()
 		requireStateUnavailable()
+	})
+}
+
+// snCtfTestSourceWithCtf is newSnCtfNotStartedTestSource's source over st.yml
+// with the given ctf block.
+func snCtfTestSourceWithCtf(t testing.TB, ctfConfig StCtfConfig, registered bool, firstEpoch uint64, epoch uint64) snCtfSource {
+	t.Helper()
+	newSnCtfNotStartedTestSource(t, registered, firstEpoch, epoch)
+	cfg := ledgerV2TestConfig()
+	cfg.Netuid = 25
+	cfg.Ctf = ctfConfig
+	SetStConfig(cfg)
+	source, err := newSnCtfCoreSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return source
+}
+
+// A shadow block's carry is checked against no signed amendment entry and may
+// stand in for a carry not created yet, so the routes never name it. Before
+// the pool's first epoch the view is not started, without a carry, and the
+// routes that describe the pool answer 503; once the first epoch has begun
+// under a shadow block they are unavailable. A live block's carry, which the
+// driver requires to equal the signed entry's, is named.
+func TestSnCtfViewNeverNamesAShadowCarry(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		shadow := StCtfConfig{Mode: StCtfModeShadow, CarryAddress: ctfTestCarry}
+
+		// registered from epoch 13, in epoch 12, with a shadow block
+		source := snCtfTestSourceWithCtf(t, shadow, true, 13, 12)
+		view, err := source.View(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !view.NotStarted || view.Pool.CarryContract != (common.Address{}) || view.Pool.FirstEpoch != 13 || len(view.Roots) != 0 {
+			t.Fatalf("a shadow carry before the first epoch: not started %t, carry %s", view.NotStarted, view.Pool.CarryContract.Hex())
+		}
+		withSnCtfTestSource(t, source)
+		requireSnProblem(t, serveSnCtf(SnCtf, "/sn/ctf"), http.StatusServiceUnavailable, SnProblemUnavailable)
+		requireSnProblem(t, serveSnCtf(SnCtfTop, "/sn/ctf/top"), http.StatusServiceUnavailable, SnProblemUnavailable)
+
+		// the first epoch has begun, still under a shadow block
+		source = snCtfTestSourceWithCtf(t, shadow, true, 13, 13)
+		if view, err := source.View(ctx); !errors.Is(err, errSnCtfNotConfigured) {
+			t.Fatalf("a shadow carry from the first epoch: %+v %v", view, err)
+		}
+
+		// a live block names its carry, before the first epoch too
+		source = snCtfTestSourceWithCtf(t, StCtfConfig{Mode: StCtfModeLive, CarryAddress: ctfTestCarry}, true, 13, 12)
+		if view, err := source.View(ctx); err != nil || view.NotStarted || view.Pool.CarryContract != ctfTestCarry {
+			t.Fatalf("a live carry: %+v %v", view, err)
+		}
 	})
 }

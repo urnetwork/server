@@ -454,8 +454,11 @@ func testFullTunNativeDownloadDuplicateAckRecoveryMode(t *testing.T, loss bool, 
 		if measureErr != nil {
 			t.Fatal(measureErr)
 		}
-		if observation.Carrier.BridgeBatches.AdmissionInvalid || observation.Carrier.BridgeBatches.AdmissionRefused[1] != 0 {
-			t.Fatal("native bridge reported invalid accounting or refused a non-pure-ACK input")
+		// The app's TCP may send a segment again, such as its FIN on duplicate
+		// ACKs. TCP collapse prevention refuses that copy while Transfer owns
+		// the first, so a refused copy of an accepted segment is no loss.
+		if bridge := observation.Carrier.BridgeBatches; bridge.AdmissionInvalid || bridge.AdmissionRefused[1] != bridge.AdmissionRefusedCopies {
+			t.Fatal("native bridge reported invalid accounting or refused a non-pure-ACK input which is no copy of an accepted one")
 		}
 		result := observation.Result
 		if result.UsefulByteCount != bulkByteCount || result.ContentHash != deterministicPayloadHash(bulkByteCount) ||

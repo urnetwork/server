@@ -16,6 +16,16 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// The code's settings for a run against the database. A run that cannot read its
+// control in time stops and removes nothing, as it should; these tests are not
+// about that, and on a busy host the read can take longer than the code's two
+// seconds.
+func sessionStateRetentionTestSettings() *SessionStateRetentionSettings {
+	settings := DefaultSessionStateRetentionSettings()
+	settings.ControlTimeout = 30 * time.Second
+	return settings
+}
+
 // Sets the brake, or removes it with nil fields.
 func setSessionStateRetentionTestBrake(t testing.TB, ctx context.Context, fields map[string]string) {
 	t.Helper()
@@ -117,7 +127,7 @@ func TestSessionStateRetentionRemovesHeadsOnceTheirEventsAreGone(t *testing.T) {
 			}
 		}, server.TxReadCommitted)
 
-		settings := DefaultSessionStateRetentionSettings()
+		settings := sessionStateRetentionTestSettings()
 		report, cursor := RemoveExpiredSessionState(ctx, now, SessionStateRetentionCursor{}, settings)
 		if report.Head.Stop != SessionStateRetentionStopPass || report.Head.RemovedCount != 1 || report.Head.ExaminedCount != 4 {
 			t.Fatalf("the first head pass %+v, want 1 of 4 removed", report.Head)
@@ -156,7 +166,7 @@ func TestSessionStateRetentionRemovesOfflineDeviceStatesAfterADay(t *testing.T) 
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		settings := DefaultSessionStateRetentionSettings()
+		settings := sessionStateRetentionTestSettings()
 		now := server.NowUtc()
 		cutoff := now.Add(-settings.DeviceStateRetention)
 		due, atCutoff, recent, online := server.NewId(), server.NewId(), server.NewId(), server.NewId()
@@ -197,7 +207,7 @@ func TestSessionStateRetentionResumesFromItsCursorAtItsPace(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		settings := DefaultSessionStateRetentionSettings()
+		settings := sessionStateRetentionTestSettings()
 		settings.DeviceStateBatchCount = 2
 		settings.RunBudget = time.Second
 		now := server.NowUtc()
@@ -258,7 +268,7 @@ func TestSessionStateRetentionBrake(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		settings := DefaultSessionStateRetentionSettings()
+		settings := sessionStateRetentionTestSettings()
 		now := server.NowUtc()
 		head, deviceState := server.NewId(), server.NewId()
 		insertSessionStateRetentionTestHead(t, ctx, head, 2)
@@ -296,7 +306,7 @@ func TestSessionStateRetentionFailedBatchKeepsItsCursor(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		settings := DefaultSessionStateRetentionSettings()
+		settings := sessionStateRetentionTestSettings()
 		now := server.NowUtc()
 		head, deviceState := server.NewId(), server.NewId()
 		insertSessionStateRetentionTestHead(t, ctx, head, 2)

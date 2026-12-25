@@ -160,6 +160,28 @@ func (self *PlaceContainment) CountryHinge(p LatLon, countryKey string) float64 
 	return self.hinge(p, self.countryCities[ContainmentCountryKey(countryKey)])
 }
 
+// The distance from p to the nearest city of a country, in km, and false for
+// a country the list has no city for or a point that is not finite. The
+// derive job's light-speed check (GEOMAP §5.9) measures how far an extender is
+// from every place a provider could be listed in the country at: a provider
+// in the country is at least this far from the extender, give or take how far
+// it is from its own nearest city.
+func (self *PlaceContainment) CountryDistanceKm(p LatLon, countryCode string) (float64, bool) {
+	if self == nil {
+		return 0, false
+	}
+	inside := self.countryCities[ContainmentCountryKey(countryCode)]
+	if len(inside) == 0 {
+		return 0, false
+	}
+	if math.IsNaN(p.Latitude) || math.IsInf(p.Latitude, 0) || math.IsNaN(p.Longitude) || math.IsInf(p.Longitude, 0) {
+		return 0, false
+	}
+	query := newContainmentCity(min(90, max(-90, p.Latitude)), normalizeLongitude(p.Longitude))
+	city, _ := nearestInLatitudeOrder(inside, query)
+	return query.surfaceKm(city), true
+}
+
 // The hinge at p for the cities inside one region or country, d_in −
 // d_nearest (see the type); 0 when there is no inside city or p is not finite.
 func (self *PlaceContainment) hinge(p LatLon, inside []containmentCity) float64 {

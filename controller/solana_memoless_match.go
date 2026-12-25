@@ -50,8 +50,9 @@ import (
 // paid the price and left off the suffix the quote added. On Main a buyer sent
 // exactly a plan's price minutes after one intent of that price was quoted
 // the price plus its suffix, and bought nothing; the reference path takes a
-// payment up to a cent short of its quote, the amount path took none. It is credited only when it is unambiguous: exactly one intent, open
-// or consumed, was quoted the price plus a sub-cent suffix with a window
+// payment a little short of its quote (crypto_pay_shortfall.go), the amount
+// path took none. It is credited only when it is unambiguous: exactly one
+// intent, open or consumed, was quoted the price plus a sub-cent suffix with a window
 // [created_at - skew, expires_at] covering the payment time, and that intent
 // is open, has a network, and its crypto invoice, if any, can take the credit.
 // This window ends at the quote's expiry, not the hold's: many quotes share a

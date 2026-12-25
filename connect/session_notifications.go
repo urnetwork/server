@@ -25,6 +25,14 @@ type sessionNotificationGroup struct {
 	// the revision each hint listener last received, so an unchanged
 	// revision is not sent again (S1 W11)
 	delivered map[int64]string
+	// the hint of the last revision read and its key; nil before one
+	lastHint *protocol.NetworkSessionsChanged
+	lastKey  string
+	// counts the kicks that can find a new revision (an inventory event, a
+	// resync). The last read is current while this is still the count its
+	// read started at, lastChanges
+	changes     uint64
+	lastChanges uint64
 }
 
 // The inventory revision (eid) changes on every session created, revoked or
@@ -59,7 +67,13 @@ func parseSessionKeyEvent(channel string, suffix string) (server.Id, bool) {
 // changes no other listener's authorization: rechecking the whole network
 // here made every connection cost one authoritative PostgreSQL check per
 // connection of its network on the process, quadratic in a reconnect wave.
+//
+// A new hint listener gets its group's last revision when nothing that could
+// change it arrived since that read (CPUOPT20 connect 2, item 7); otherwise,
+// or before the group's first read, it kicks the coalesced revision read. A
+// listener without hints kicks nothing: the read only makes hints.
 func (self *keyEventSubscriber) AddSessionListener(networkId server.Id, recheck func(), hint func(*protocol.NetworkSessionsChanged)) func() {
+	var reused *protocol.NetworkSessionsChanged
 	self.stateLock.Lock()
 	if self.sessionListeners == nil {
 		self.sessionListeners = map[server.Id]*sessionNotificationGroup{}
@@ -74,12 +88,22 @@ func (self *keyEventSubscriber) AddSessionListener(networkId server.Id, recheck 
 	id := self.nextListenerId
 	self.nextListenerId++
 	group.listeners[id] = sessionNotificationListener{recheck, hint}
-	// the coalesced revision read delivers the new listener its first hint
-	select {
-	case group.kick <- struct{}{}:
-	default:
+	if hint != nil {
+		if group.lastHint != nil && group.lastChanges == group.changes {
+			reused = group.lastHint
+			group.delivered[id] = group.lastKey
+		} else {
+			// the coalesced revision read delivers the new listener its first hint
+			select {
+			case group.kick <- struct{}{}:
+			default:
+			}
+		}
 	}
 	self.stateLock.Unlock()
+	if reused != nil {
+		hint(reused)
+	}
 	if recheck != nil {
 		recheck()
 	}
@@ -102,6 +126,7 @@ func (self *keyEventSubscriber) kickSessionHints(networkId server.Id) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	if group := self.sessionListeners[networkId]; group != nil {
+		group.changes += 1
 		select {
 		case group.kick <- struct{}{}:
 		default:
@@ -128,33 +153,27 @@ func (self *keyEventSubscriber) recheckSessionListeners(networkId server.Id) {
 	}
 }
 
-// One recheck per session listener of every network, for a resync to trickle
-// with the other registrations over its spread window. Each group's revision
-// read is nudged now, so hint listeners converge without waiting.
-func (self *keyEventSubscriber) resyncSessionRechecks() []func() {
+// A resync nudges each group's revision read, so hint listeners converge
+// without waiting: an inventory event in the gap reached no group.
+func (self *keyEventSubscriber) kickSessionGroups() {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	rechecks := []func(){}
 	for _, group := range self.sessionListeners {
-		for _, listener := range group.listeners {
-			if listener.recheck != nil {
-				rechecks = append(rechecks, listener.recheck)
-			}
-		}
+		group.changes += 1
 		select {
 		case group.kick <- struct{}{}:
 		default:
 		}
 	}
-	return rechecks
 }
 
 // The group re-reads the revision once per corrective period of the key-event
 // delivery (KeyEventDeliverySettings.CorrectivePollInterval, 5 minutes) after
 // its last read, the bound every other key-event listener has on a lost event.
-// A change kicks the read at once through the network's eid event, and a
-// registration and every resync (resubscribe and the subscriber's own
-// corrective poll) kick every group, so the period only bounds a lost event.
+// A change kicks the read at once through the network's eid event, every
+// resync (resubscribe and the subscriber's own corrective poll) kicks every
+// group, and a hint listener's registration kicks its group unless the last
+// read is still current, so the period only bounds a lost event.
 // It was a fixed 60 s ticker, which made about 5k revision reads a second over
 // the fleet that found nothing new (CPUOPT20 connect 4).
 func (self *keyEventSubscriber) runSessionNotifications(networkId server.Id, group *sessionNotificationGroup) {
@@ -212,6 +231,11 @@ func (self *keyEventSubscriber) runSessionNotifications(networkId server.Id, gro
 		if revision == nil {
 			revision = session.ReadNetworkSessionRevision
 		}
+		readChanges := func() uint64 {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			return group.changes
+		}()
 		ctx, cancel := context.WithTimeout(group.ctx, 100*time.Millisecond)
 		generation, eventId, err := revision(ctx, networkId)
 		cancel()
@@ -224,6 +248,9 @@ func (self *keyEventSubscriber) runSessionNotifications(networkId server.Id, gro
 		// a new listener, or a change, still gets it at once.
 		key := fmt.Sprintf("%s/%d", generation, eventId)
 		self.stateLock.Lock()
+		group.lastHint = hint
+		group.lastKey = key
+		group.lastChanges = readChanges
 		hints := []func(*protocol.NetworkSessionsChanged){}
 		for id, listener := range group.listeners {
 			if listener.hint != nil && group.delivered[id] != key {

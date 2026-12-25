@@ -27,6 +27,7 @@ import (
 // invoice made inside the window is the invoice listing's, and its event is
 // passed over.
 func TestPaymentReconcileStripeCreditsLatePaidInvoice(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()

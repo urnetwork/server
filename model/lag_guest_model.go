@@ -250,34 +250,7 @@ func removeExpiredLagGuest(
 			// token. A guest someone paid for is kept, unmarked, rather than
 			// deleting what was paid for: account deletion refuses an active
 			// renewal for the same reason.
-			paid := false
-			rows, err = tx.Query(
-				ctx,
-				`
-				SELECT
-					EXISTS (
-						SELECT 1
-						FROM subscription_renewal
-						WHERE network_id = $1 AND $2 < end_time
-					) OR EXISTS (
-						SELECT 1
-						FROM transfer_balance
-						WHERE
-							network_id = $1 AND
-							active AND
-							$2 < end_time AND
-							0 < net_revenue_nano_cents
-					)
-				`,
-				networkId,
-				now.UTC(),
-			)
-			server.WithPgResult(rows, err, func() {
-				if rows.Next() {
-					server.Raise(rows.Scan(&paid))
-				}
-			})
-			if paid {
+			if paidNetworkIdsInTx(ctx, tx, []server.Id{networkId}, now)[networkId] {
 				server.RaisePgResult(tx.Exec(
 					ctx,
 					`DELETE FROM lag_guest WHERE network_id = $1`,

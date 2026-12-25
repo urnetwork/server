@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -220,6 +221,9 @@ type proRenewalRow struct {
 	market        SubscriptionMarket
 	netRevenue    NanoCents
 	purchaseToken string
+	transactionId string
+	// an App Store transaction with a price of zero: its row carries a cent
+	storeFree bool
 	// For a row with no paid end, written before the column: whether it
 	// credited a period. A market without billing grace holds always did. An
 	// App Store or Play row did when it carries revenue, or when its
@@ -247,6 +251,54 @@ func (self proRenewalRow) paidEnd() (paidEndTime time.Time, paid bool) {
 		return time.Time{}, false
 	}
 	return paidEndTime, self.startTime.Before(paidEndTime)
+}
+
+// The prefix of the transaction id of a make-good that gives back days somebody
+// paid for and didn't get.
+const makeGoodTransactionPrefix = "makegood:"
+
+// The transaction id of the rest of a charged Google Play period that moved to another
+// account (RehomePlayPurchaseEntitlementInTx). A Play row is known by its purchase
+// token, and has no transaction id otherwise.
+const playPaidRestTransactionId = "paidrest"
+
+// The shortest period Google Play charges for, a day less than a February month.
+// A purchase's first window that is shorter is a free trial.
+const PlayShortestPaidPeriod = 27 * 24 * time.Hour
+
+func (self proRenewalRow) playPaidRest() bool {
+	return self.market == SubscriptionMarketGoogle && self.transactionId == playPaidRestTransactionId
+}
+
+// Whether somebody paid for the row's days: it carries revenue, is a gift year,
+// or gives back days that were paid for. A free trial, a free grant and a billing
+// hold are none. A store's trial carries revenue all the same: the App Store's a
+// cent, and Google Play's the plan's price. Play's is told by its length, since
+// Play's rows start at the purchase's start.
+//
+// The rest of an App Store period that moved to another account, or was given back
+// after its window was cut (OpenAppleTransactionRestInTx), carries no revenue: the
+// credit that opened the window recorded it. Its paid end tells it from a hold. A test
+// purchase, which only an internal tester is credited for, reads the same. The rest of
+// a Google Play period says itself that it was charged for (playPaidRestTransactionId):
+// it can be as short as a trial.
+//
+// Everything that asks whether days are paid for asks here, a gift year's start and the
+// hourly re-base too.
+func (self proRenewalRow) paidFor() bool {
+	switch {
+	case self.market == SubscriptionMarketGift, strings.HasPrefix(self.transactionId, makeGoodTransactionPrefix):
+		return true
+	case self.storeFree:
+		return false
+	case self.netRevenue <= 0:
+		return self.market == SubscriptionMarketApple && self.paidEndTime != nil || self.playPaidRest()
+	case self.market == SubscriptionMarketGoogle:
+		paidEndTime, paid := self.paidEnd()
+		return !paid || PlayShortestPaidPeriod <= paidEndTime.Sub(self.startTime)
+	default:
+		return true
+	}
 }
 
 // The grace a renewal row's end carries past its paid period, for a row
@@ -404,6 +456,14 @@ func readProRenewalRowsInTx(tx server.PgTx, ctx context.Context, networkId serve
 				COALESCE(renewal.market, ''),
 				renewal.net_revenue_nano_cents,
 				COALESCE(renewal.purchase_token, ''),
+				COALESCE(renewal.transaction_id, ''),
+				COALESCE(renewal.market, '') = $3 AND EXISTS (
+					SELECT 1
+					FROM apple_subscription_transaction purchase
+					WHERE
+						purchase.transaction_id = renewal.transaction_id AND
+						purchase.price_milliunits = 0
+				),
 				(
 					renewal.paid_end_time IS NULL AND (
 						COALESCE(renewal.market, '') NOT IN ($3, $4) OR
@@ -443,6 +503,8 @@ func readProRenewalRowsInTx(tx server.PgTx, ctx context.Context, networkId serve
 				&row.market,
 				&row.netRevenue,
 				&row.purchaseToken,
+				&row.transactionId,
+				&row.storeFree,
 				&row.legacyCredit,
 			))
 			rows = append(rows, row)

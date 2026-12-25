@@ -663,13 +663,11 @@ func fetchTestSettings(fetchEnabled bool) *McpServerSettings {
 	return settings
 }
 
-// The names of the tools the server lists.
-func listedToolNames(t testing.TB, ctx context.Context, clientSession *mcpsdk.ClientSession) map[string]bool {
-	toolsResult, err := clientSession.ListTools(ctx, nil)
-	connect.AssertEqual(t, err, nil)
+// The names of the tools the server lists, as a set.
+func listedToolSet(t testing.TB, clientSession *mcpsdk.ClientSession) map[string]bool {
 	toolNames := map[string]bool{}
-	for _, tool := range toolsResult.Tools {
-		toolNames[tool.Name] = true
+	for _, name := range listedToolNames(t, clientSession) {
+		toolNames[name] = true
 	}
 	return toolNames
 }
@@ -706,7 +704,7 @@ func TestLiveFetchToolAndScopeAreUnchanged(t *testing.T) {
 		clientSession := connectTestClientWithToken(t, ctx, serverUrl, accessToken)
 		defer clientSession.Close()
 
-		connect.AssertEqual(t, listedToolNames(t, ctx, clientSession), map[string]bool{
+		connect.AssertEqual(t, listedToolSet(t, clientSession), map[string]bool{
 			"providerLocations": true,
 			"fetch":             true,
 			"enclave_status":    true,
@@ -737,7 +735,7 @@ func TestRetiredFetchIsNotListed(t *testing.T) {
 		clientSession := connectAuthedTestClient(t, ctx, serverUrl, []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch})
 		defer clientSession.Close()
 
-		connect.AssertEqual(t, listedToolNames(t, ctx, clientSession), map[string]bool{
+		connect.AssertEqual(t, listedToolSet(t, clientSession), map[string]bool{
 			"providerLocations": true,
 			"enclave_status":    true,
 			"enclave_create":    true,

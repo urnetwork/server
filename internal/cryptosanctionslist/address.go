@@ -13,7 +13,8 @@
 //     checksum.
 //   - sol and usdc_solana: base58 of a 32-byte public key, as given. USDC on
 //     Solana is paid from a Solana wallet, so both take the Solana addresses.
-//   - xmr: Monero's block base58, as given, with the Keccak checksum verified.
+//   - xmr: Monero's block base58, as given, with the Keccak checksum verified
+//     and both keys points of the curve.
 //   - zec: base58check transparent addresses as given; Sapling (bech32),
 //     unified and TEX (bech32m) addresses in lowercase.
 //   - tao: the 32-byte account of an SS58 address under any network prefix,
@@ -229,6 +230,9 @@ func normalizeSolana(address string) (string, error) {
 // mainnet, tm and t2 on testnet.
 var zcashTransparentVersions = [][]byte{{0x1c, 0xb8}, {0x1c, 0xbd}, {0x1d, 0x25}, {0x1c, 0xba}}
 
+// An address's form is told by the characters it begins with. Bech32 ends the
+// human-readable part at the last "1", not the first, so each form also checks
+// the decoded part: "zs11..." begins as a Sapling address and is none.
 func normalizeZcash(address string) (string, error) {
 	lower := strings.ToLower(address)
 	switch {
@@ -236,6 +240,9 @@ func normalizeZcash(address string) (string, error) {
 		// Sapling: bech32 of an 11-byte diversifier and a 32-byte key
 		decoded, err := bech32Decode(address, bech32MaxLength)
 		if err != nil {
+			return "", err
+		}
+		if err := checkBech32Hrp(decoded, "zs", "ztestsapling"); err != nil {
 			return "", err
 		}
 		if decoded.variant != bech32Variant {
@@ -253,6 +260,9 @@ func normalizeZcash(address string) (string, error) {
 		// unified (ZIP 316): bech32m without bech32's length limit
 		decoded, err := bech32Decode(address, unifiedMaxLength)
 		if err != nil {
+			return "", err
+		}
+		if err := checkBech32Hrp(decoded, "u", "utest"); err != nil {
 			return "", err
 		}
 		if decoded.variant != bech32mVariant {
@@ -273,6 +283,9 @@ func normalizeZcash(address string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		if err := checkBech32Hrp(decoded, "tex", "textest"); err != nil {
+			return "", err
+		}
 		if decoded.variant != bech32mVariant {
 			return "", errors.New("TEX address needs a bech32m checksum")
 		}
@@ -289,6 +302,14 @@ func normalizeZcash(address string) (string, error) {
 		return "", err
 	}
 	return address, nil
+}
+
+// Refuses a human-readable part other than hrps.
+func checkBech32Hrp(decoded bech32Decoded, hrps ...string) error {
+	if !slices.Contains(hrps, decoded.hrp) {
+		return fmt.Errorf("human-readable part %q, want one of %q", decoded.hrp, hrps)
+	}
+	return nil
 }
 
 func normalizeBittensor(address string) (string, error) {

@@ -163,7 +163,7 @@ func TestGoneStClientKeyHistoryHeavyPageProgressesUnderItsBounds(t *testing.T) {
 		slowGoneKeyHistoryTestDeletes(t, ctx)
 		// Main's bounds: a page of 500 records, 5 s a statement, 10 s a
 		// transaction; one batch a run
-		settings := DefaultStClientKeyHistoryRetentionSettings()
+		settings := goneKeyHistoryTestSettings()
 		settings.RunBudget = 0
 
 		now := goneKeyHistoryTestDbNow(t, ctx)
@@ -232,7 +232,7 @@ func TestGoneStClientKeyHistoryReachesRecordsWrittenBehindItsCursor(t *testing.T
 			setGoneKeyHistoryTestAgo(t, ctx, aheadId, 20*24*time.Hour-time.Duration(i)*time.Minute)
 			aheadIds = append(aheadIds, aheadId)
 		}
-		settings := DefaultStClientKeyHistoryRetentionSettings()
+		settings := goneKeyHistoryTestSettings()
 		settings.DeleteBatchCount = 2
 		// one batch a run
 		settings.RunBudget = 0
@@ -375,7 +375,7 @@ func TestGoneStClientKeyHistoryBatchRowsReadOnlyByKey(t *testing.T) {
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		buildGoneKeyHistoryPlanFixture(t, ctx)
-		settings := DefaultStClientKeyHistoryRetentionSettings()
+		settings := goneKeyHistoryTestSettings()
 		heavyId := server.RequireParseId("a0000000-0000-4000-8000-000000000000")
 		dueIds := []server.Id{heavyId}
 		server.MaintenanceDb(ctx, func(conn server.PgConn) {
@@ -525,7 +525,7 @@ func TestGoneStClientKeyHistoryCountsRunsAndDueRecords(t *testing.T) {
 			seconds := testutil.ToFloat64(retentionDueRowsTimestampGauge.WithLabelValues(RetentionTableStClientKeyGone))
 			return count, time.UnixMilli(int64(seconds * 1000))
 		}
-		settings := DefaultStClientKeyHistoryRetentionSettings()
+		settings := goneKeyHistoryTestSettings()
 
 		setGoneKeyHistoryTestBrake(t, ctx, map[string]string{StClientKeyHistoryRetentionControlFieldMode: "off"})
 		before := runs(StClientKeyHistoryRetentionStopBrakeOff)
@@ -560,7 +560,7 @@ func TestGoneStClientKeyHistoryCountsRunsAndDueRecords(t *testing.T) {
 			t.Fatalf("a probe that did not complete moved the due gauge to %v", count)
 		}
 
-		settings = DefaultStClientKeyHistoryRetentionSettings()
+		settings = goneKeyHistoryTestSettings()
 		report, _ = RemoveGoneStClientKeyHistory(ctx, now, goneKeyHistoryTestDeleteOnly(now), settings)
 		if report.RemovedClientCount != 3 || report.DeleteStop != StClientKeyHistoryRetentionStopDue || report.DueRecordCount != 0 || report.Bounded() {
 			t.Fatalf("the run = %+v, want the 3 due clients removed and none due", report)

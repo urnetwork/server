@@ -194,6 +194,7 @@ func TestStripeDataPackRefundedBeforeFulfilmentIsNeverFulfilled(t *testing.T) {
 // its fulfilment: a delivery of the paid checkout makes no code and no
 // record, and the dispute's close fulfils it, once, when it is won.
 func TestStripeDataPackDisputedBeforeFulfilmentWaitsForTheClose(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		pack := newStripeDataPackChargeTestPack(t, "pack_dispute_first")
 
@@ -224,6 +225,7 @@ func TestStripeDataPackDisputedBeforeFulfilmentWaitsForTheClose(t *testing.T) {
 // A dispute lost before the data pack was fulfilled: never fulfilled, and
 // recorded once; an inquiry withdraws nothing, so its data pack is fulfilled.
 func TestStripeDataPackDisputeLostBeforeFulfilmentIsNeverFulfilled(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		lost := newStripeDataPackChargeTestPack(t, "pack_dispute_lost")
 		lost.setDispute("needs_response")

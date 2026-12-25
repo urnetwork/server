@@ -56,6 +56,11 @@ package controller
 //	urnetwork_stats_derive_excluded_sources          sources the last derivation excluded on reputation (redis, written by the derivation)
 //	urnetwork_stats_derive_residual_km               the last derivation's RMS ping residual {at} (redis, written by the derivation)
 //	urnetwork_stats_derive_last_run_seconds          unix time of the last derivation (redis, written by the derivation)
+//	urnetwork_stats_derive_light_bound_falsified     providers the last derivation flagged as listed in a country light speed rules out {listed, closest} (redis, written by the derivation)
+//	urnetwork_stats_derive_country_check_providers   pinged providers by what their pings say about the country they are listed in {verdict} (redis, written by the derivation)
+//	urnetwork_stats_derive_country_check_disagreements  of those, the ones that disagree {listed, measured} (redis, written by the derivation)
+//	urnetwork_stats_derive_country_check_extenders   extenders the check tried, by whether others prove their place {state} (redis, written by the derivation)
+//	urnetwork_stats_derive_country_check_held        1 while verdicts wait for days because too many came at once (redis, written by the derivation)
 //
 // the extender restart gauges are internal (connect/EXTENDER.md G3) and are
 // read only by grafana/dashboards/extenders.json:
@@ -135,13 +140,16 @@ package controller
 //
 // StartStatsCollector is called only by the taskworker
 // (cli/taskworker/main.go), so only taskworker registries export these
-// series. Most values are recomputed on each host's own clock; provider-egress
-// and hourly-contract aggregates share completed snapshots across hosts. The feed reads each
-// gauge with max across hosts. The per-extender counters are not that: each hour
-// is in one process, and a reader sums them. a gauge
-// registers with the default registry (pushed by server.StartStatsPusher)
-// on its first set, so a stat that never has a value here (st disabled,
-// no netuid) is never exported at all rather than exported as 0.
+// series. The database reads that cost the most are made by one host for all:
+// the provider-egress and hourly-contract aggregates, and the networks,
+// providers by country, users, device versions and capability census of
+// stats_shared_read.go. The other values are recomputed on each host's own
+// clock. The feed reads each gauge with max across hosts. The per-extender
+// counters are not that: each hour is in one process, and a reader sums them.
+// a gauge registers with the default registry (pushed by
+// server.StartStatsPusher) on its first set, so a stat that never has a value
+// here (st disabled, no netuid) is never exported at all rather than exported
+// as 0.
 //
 // the epoch here is the SN25 settlement epoch, from the epoch clock in
 // stats_epoch_clock.go: the coordinator's schedule of chain blocks, with
@@ -641,6 +649,46 @@ var statsDeriveLastRunSecondsGauge = newStatsGauge(
 	"Unix time of the last derivation",
 )
 
+// The providers the last derivation flagged as listed in a country light
+// speed rules out (GEOMAP §5.9; taskworker/work derive_location_light_bound.go),
+// by the country they are listed in and the country of the extender they
+// measured the least round trip to. The run names at most
+// LightBoundMaxLabelPairs pairs and adds the rest into other/other, so the
+// label set stays bounded. A flag moves and excludes nothing.
+var statsDeriveLightBoundFalsifiedGauge = newStatsGaugeVec(
+	"derive_light_bound_falsified",
+	"Providers the last derivation flagged as listed in a country that light speed rules out from at least two independent extenders, by listed country and the country of their closest extender (flagged only, never moved or excluded); past the run's bound on pairs, other/other",
+	"listed",
+	"closest",
+)
+
+// The country check of the last derivation (taskworker/work
+// derive_location_country_check.go). It is counted only: no provider is moved
+// or dropped by it. The verdicts moved and dropped include their confirmed
+// ones; unexplained are the providers whose pings fit no country at all, and
+// unmeasured those with a ping but too few proven extenders near the country
+// they are listed in.
+var statsDeriveCountryCheckProvidersGauge = newStatsGaugeVec(
+	"derive_country_check_providers",
+	"Providers with a ping by what the last derivation's country check says about the country they are listed in: agrees, moved (their pings place them in another country), dropped (their pings only rule the listed country out), moved_confirmed and dropped_confirmed (of those, the ones that lasted), unexplained (their pings fit no country), unmeasured (counted only, never moved or dropped)",
+	"verdict",
+)
+var statsDeriveCountryCheckDisagreementsGauge = newStatsGaugeVec(
+	"derive_country_check_disagreements",
+	"Providers whose pings disagree with the country they are listed in, by listed country and the country the pings place them in, none when they only rule the listed one out (counted only); past the run's bound on pairs, other/other",
+	"listed",
+	"measured",
+)
+var statsDeriveCountryCheckExtendersGauge = newStatsGaugeVec(
+	"derive_country_check_extenders",
+	"Extenders the last derivation's country check tried, by whether nodes of other networks prove their place: proven, unproven",
+	"state",
+)
+var statsDeriveCountryCheckHeldGauge = newStatsGauge(
+	"derive_country_check_held",
+	"1 while verdicts of the country check are held, because so many providers newly disagreed in one derivation that they are confirmed only after days, else 0",
+)
+
 // The derive job's capacity (GEOMAP §5.3, "Scale"; SIGNALS.md §2.19c,
 // "capacity"): what the last run's solve took, what the planner projects for
 // the next at the taskworker host's cores, and the budget the projection is
@@ -833,23 +881,23 @@ func StartStatsCollector(ctx context.Context) <-chan struct{} {
 			// an hour of the per-extender counters takes two ticks, and no other
 			// refresh's failure holds it up
 			statsRefreshExtenderCounters(ctx, now)
+			// The reads one process makes for the fleet are asked on every tick: a
+			// stored value is one Redis read, and a process that found another
+			// one reading picks the value up a minute later rather than five.
+			server.HandleError(func() {
+				statsRefreshDeviceVersions(ctx)
+			})
+			server.HandleError(func() {
+				statsRefreshProviderCapabilities(ctx)
+			})
 			if dbTick == 0 {
-				server.HandleError(func() {
-					statsRefreshDeviceVersions(ctx)
-				})
-				server.HandleError(func() {
-					statsRefreshProviderCapabilities(ctx)
-				})
 				statsRefreshDbIsolated(ctx, window)
 			} else {
-				if !statsEpochUsersState.attempted || statsEpochUsersState.epoch != window.Epoch {
-					// a new epoch publishes its users, and the finished epoch's
-					// final count, on its first tick rather than up to a db
-					// tick later
-					server.HandleError(func() {
-						statsRefreshEpochUsers(ctx, window)
-					})
-				}
+				// a new epoch has a value of its own, so its users, and the
+				// finished epoch's final count, are read on its first tick
+				server.HandleError(func() {
+					statsRefreshSharedCounts(ctx, window)
+				})
 				// A cold follower must pick up the completed shared snapshot on
 				// a later minute tick instead of racing the next five-minute fill.
 				server.HandleError(func() {
@@ -939,30 +987,80 @@ var statsEpochModelSource = statsEpochSource{
 	claims:                 model.SumStMinerClaimedInBlockRange,
 }
 
-// the epoch the users gauges were last refreshed for
-var statsEpochUsersState struct {
-	attempted bool
-	epoch     uint64
+// The counts one process reads for the fleet (stats_shared_read.go).
+var (
+	statsNetworksRead          = newStatsSharedRead[int64]("networks:v1")
+	statsProviderCountriesRead = newStatsSharedRead[[]model.ProviderCountryCount]("provider_countries:v1")
+	statsUsers24hRead          = newStatsSharedRead[int64]("users_24h:v1")
+	// scoped by epoch
+	statsEpochUsersRead = newStatsSharedRead[int64]("epoch_users:v1")
+)
+
+// The value of a shared count, ok false when there is none yet: the gauges
+// keep their last values. A read of this process that failed is raised, as the
+// read itself would.
+func statsSharedCount[T any](ctx context.Context, shared *statsSharedRead[T], scope string, read func(ctx context.Context, startedAt time.Time) T) (value T, ok bool) {
+	snapshot, err := shared.get(ctx, scope, func(ctx context.Context, startedAt time.Time) (T, error) {
+		return read(ctx, startedAt), nil
+	})
+	if isStatsSharedReadError(err) {
+		server.Raise(err)
+	}
+	if err != nil {
+		return value, false
+	}
+	return snapshot.Value, true
+}
+
+// The shared counts alone, between two db refreshes. The first read that fails
+// ends it, like a db refresh. The epoch's users go first, so a rollover waits
+// for nothing.
+func statsRefreshSharedCounts(ctx context.Context, window statsEpochWindow) {
+	statsRefreshEpochUsers(ctx, window)
+	statsRefreshNetworks(ctx)
+	statsRefreshProviderCountries(ctx)
+	statsRefreshUsers24h(ctx)
+}
+
+func statsRefreshNetworks(ctx context.Context) {
+	if networks, ok := statsSharedCount(ctx, statsNetworksRead, statsSharedReadFleetScope, func(ctx context.Context, _ time.Time) int64 {
+		return model.CountNetworks(ctx)
+	}); ok {
+		statsTotalNetworksGauge.set(float64(networks))
+	}
+}
+
+func statsRefreshUsers24h(ctx context.Context) {
+	if users, ok := statsSharedCount(ctx, statsUsers24hRead, statsSharedReadFleetScope, func(ctx context.Context, startedAt time.Time) int64 {
+		return model.CountTopLevelClientsWithContractSince(ctx, startedAt.Add(-24*time.Hour))
+	}); ok {
+		statsUsers24hGauge.set(float64(users))
+	}
 }
 
 func statsRefreshEpochUsers(ctx context.Context, window statsEpochWindow) {
-	// recorded before the read, so a read that fails waits for the next db
-	// tick instead of rescanning network_client on every tick
-	statsEpochUsersState.attempted = true
-	statsEpochUsersState.epoch = window.Epoch
-	statsPublishEpochUsers(ctx, window, statsEpochModelSource)
+	statsPublishEpochUsers(ctx, window, statsEpochUsersRead, statsEpochModelSource)
 }
 
 // statsPublishEpochUsers publishes the users of the current epoch and of the
-// last finished one. the running count is frozen forward into the epoch's
-// snapshot, so the last write before the rollover is the finished epoch's
-// final count; the previous epoch's users are published only from its own
-// snapshot, so they start at the first rollover after deploy and are
-// withdrawn when that snapshot is missing
-func statsPublishEpochUsers(ctx context.Context, window statsEpochWindow, source statsEpochSource) {
-	users := source.countUsersSince(ctx, window.Start)
-	statsEpochUsersGauge.set(float64(users))
-	source.setUsersSnapshot(ctx, window.Epoch, users)
+// last finished one. the process that reads the running count freezes it
+// forward into the epoch's snapshot, so the last write before the rollover is
+// the finished epoch's final count; the previous epoch's users are published
+// only from its own snapshot, so they start at the first rollover after deploy
+// and are withdrawn when that snapshot is missing
+func statsPublishEpochUsers(ctx context.Context, window statsEpochWindow, shared *statsSharedRead[int64], source statsEpochSource) {
+	scope := strconv.FormatUint(window.Epoch, 10)
+	if !shared.got(scope) {
+		// the gauge holds another epoch's users, which are not this one's
+		statsEpochUsersGauge.unset()
+	}
+	if users, ok := statsSharedCount(ctx, shared, scope, func(ctx context.Context, _ time.Time) int64 {
+		users := source.countUsersSince(ctx, window.Start)
+		source.setUsersSnapshot(ctx, window.Epoch, users)
+		return users
+	}); ok {
+		statsEpochUsersGauge.set(float64(users))
+	}
 	if !window.HasPrev {
 		statsPrevEpochUsersGauge.unset()
 		return
@@ -1032,43 +1130,9 @@ func statsRefreshDbIsolated(ctx context.Context, window statsEpochWindow) {
 func statsRefreshDb(ctx context.Context, window statsEpochWindow) {
 	now := time.Now()
 
-	statsTotalNetworksGauge.set(float64(model.CountNetworks(ctx)))
+	statsRefreshNetworks(ctx)
 	statsRefreshMcpEnclaves(ctx)
-
-	// one scan of the connected valid public provider population gives the
-	// per-country counts, the country count, and the region and city reach
-	providerCountries := model.CountProvidersByCountry(ctx)
-	byCountry := make([]statsLabeledValue, 0, len(providerCountries))
-	var providers int64
-	var regions int64
-	var cities int64
-	var providersIpv4 int64
-	var providersIpv6 int64
-	var providersDualstack int64
-	for _, providerCountry := range providerCountries {
-		byCountry = append(byCountry, statsLabeledValue{
-			labelValues: []string{providerCountry.CountryCode, providerCountry.Country},
-			value:       float64(providerCountry.Count),
-		})
-		providers += providerCountry.Count
-		regions += providerCountry.RegionCount
-		cities += providerCountry.CityCount
-		providersIpv4 += providerCountry.Ipv4Count
-		providersIpv6 += providerCountry.Ipv6Count
-		providersDualstack += providerCountry.DualstackCount
-	}
-	statsCountriesGauge.set(float64(len(providerCountries)))
-	statsOnlineProvidersGauge.set(float64(providers))
-	statsOnlineProvidersByCountryGauge.replace(byCountry)
-	statsProviderRegionsGauge.set(float64(regions))
-	statsProviderCitiesGauge.set(float64(cities))
-	// the family split comes from the same per-country scan, so the population
-	// is never counted twice (M4)
-	statsOnlineProvidersByIpFamilyGauge.replace(statsIpFamilyValues(
-		providersIpv4,
-		providersIpv6,
-		providersDualstack,
-	))
+	statsRefreshProviderCountries(ctx)
 
 	// isolated, so an egress read that fails -- a database the migration has
 	// not reached -- costs these gauges one refresh and never the ones after
@@ -1131,9 +1195,51 @@ func statsRefreshDb(ctx context.Context, window statsEpochWindow) {
 	statsRefreshOpenContracts(ctx)
 	statsRefreshContractHourWindow(ctx)
 
-	statsUsers24hGauge.set(float64(model.CountTopLevelClientsWithContractSince(ctx, now.Add(-24*time.Hour))))
+	statsRefreshUsers24h(ctx)
 
 	statsRefreshEpochUsers(ctx, window)
+}
+
+// one scan of the connected valid public provider population gives the
+// per-country counts, the country count, and the region and city reach
+func statsRefreshProviderCountries(ctx context.Context) {
+	providerCountries, ok := statsSharedCount(ctx, statsProviderCountriesRead, statsSharedReadFleetScope, func(ctx context.Context, _ time.Time) []model.ProviderCountryCount {
+		return model.CountProvidersByCountry(ctx)
+	})
+	if !ok {
+		return
+	}
+	byCountry := make([]statsLabeledValue, 0, len(providerCountries))
+	var providers int64
+	var regions int64
+	var cities int64
+	var providersIpv4 int64
+	var providersIpv6 int64
+	var providersDualstack int64
+	for _, providerCountry := range providerCountries {
+		byCountry = append(byCountry, statsLabeledValue{
+			labelValues: []string{providerCountry.CountryCode, providerCountry.Country},
+			value:       float64(providerCountry.Count),
+		})
+		providers += providerCountry.Count
+		regions += providerCountry.RegionCount
+		cities += providerCountry.CityCount
+		providersIpv4 += providerCountry.Ipv4Count
+		providersIpv6 += providerCountry.Ipv6Count
+		providersDualstack += providerCountry.DualstackCount
+	}
+	statsCountriesGauge.set(float64(len(providerCountries)))
+	statsOnlineProvidersGauge.set(float64(providers))
+	statsOnlineProvidersByCountryGauge.replace(byCountry)
+	statsProviderRegionsGauge.set(float64(regions))
+	statsProviderCitiesGauge.set(float64(cities))
+	// the family split comes from the same per-country scan, so the population
+	// is never counted twice (M4)
+	statsOnlineProvidersByIpFamilyGauge.replace(statsIpFamilyValues(
+		providersIpv4,
+		providersIpv6,
+		providersDualstack,
+	))
 }
 
 // Publishes the pool as the egress rules decide it, with the rollout flag as
@@ -1488,7 +1594,56 @@ func statsRefreshDerivedLocations(ctx context.Context) {
 			{labelValues: []string{"budget"}, value: float64(run.MaxSolveBytes)},
 		})
 		statsDeriveIngestSecondsGauge.set(run.IngestSeconds)
+		statsDeriveLightBoundFalsifiedGauge.replace(statsDeriveLightBoundValues(run.LightBoundFalsified))
+		statsDeriveCountryCheckProvidersGauge.replace([]statsLabeledValue{
+			{labelValues: []string{"agrees"}, value: float64(run.CountryCheckAgreed)},
+			{labelValues: []string{"moved"}, value: float64(run.CountryCheckMoved)},
+			{labelValues: []string{"dropped"}, value: float64(run.CountryCheckDropped)},
+			{labelValues: []string{"moved_confirmed"}, value: float64(run.CountryCheckMovedConfirmed)},
+			{labelValues: []string{"dropped_confirmed"}, value: float64(run.CountryCheckDroppedConfirmed)},
+			{labelValues: []string{"unexplained"}, value: float64(run.CountryCheckUnexplained)},
+			{labelValues: []string{"unmeasured"}, value: float64(run.CountryCheckTested - run.CountryCheckMeasured)},
+		})
+		disagreements := []statsLabeledValue{}
+		for _, count := range run.CountryCheckDisagreements {
+			disagreements = append(disagreements, statsLabeledValue{
+				labelValues: []string{count.Listed, count.Measured},
+				value:       float64(count.Count),
+			})
+		}
+		statsDeriveCountryCheckDisagreementsGauge.replace(disagreements)
+		statsDeriveCountryCheckExtendersGauge.replace([]statsLabeledValue{
+			{labelValues: []string{"proven"}, value: float64(run.CountryCheckProvenExtenders)},
+			{labelValues: []string{"unproven"}, value: float64(run.CountryCheckExtenders - run.CountryCheckProvenExtenders)},
+		})
+		held := 0.0
+		if run.CountryCheckHeld {
+			held = 1
+		}
+		statsDeriveCountryCheckHeldGauge.set(held)
 	}
+}
+
+// The light-speed gauge's series from a run's counts: one per (listed,
+// closest) pair the run named, a pair named twice added up. A run before the
+// check names none, which leaves the gauge with no series. Pure.
+func statsDeriveLightBoundValues(counts []model.DeriveLightBoundCount) []statsLabeledValue {
+	values := []statsLabeledValue{}
+	keyIndexes := map[string]int{}
+	for _, count := range counts {
+		labelValues := []string{count.Listed, count.Closest}
+		key := statsLabelKey(labelValues)
+		if index, ok := keyIndexes[key]; ok {
+			values[index].value += float64(count.Count)
+			continue
+		}
+		keyIndexes[key] = len(values)
+		values = append(values, statsLabeledValue{
+			labelValues: labelValues,
+			value:       float64(count.Count),
+		})
+	}
+	return values
 }
 
 // statsRefreshChain publishes the epoch's alpha accumulators and the staked

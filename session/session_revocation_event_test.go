@@ -94,8 +94,59 @@ func TestSessionRevocationEventFollowsEveryRecordTombstone(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if count != 1 || ttl <= 0 || sessionRevocationEventTtl < ttl {
+		if count != 1 || ttl <= 0 || SessionRevocationEventTtl < ttl {
 			t.Fatalf("the revocation event key holds %d with ttl %s", count, ttl)
+		}
+	})
+}
+
+// A connect process whose key-event subscription had a gap reads whether each
+// network's revocation event key exists instead of rechecking every lease
+// (connect/key_event_resync.go): after a real revocation its network's key
+// exists, for the event's ttl, and a network without one has none.
+func TestSessionRevocationEventsReadAfterARevocation(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		defer Testing_SetRevocationRecordEnabled(true)()
+		actor := recoverySessionActor(t)
+		ctx := actor.Ctx
+		networkId := actor.ByJwt.NetworkId
+		otherNetworkId := server.NewId()
+		present, err := ReadSessionRevocationEvents(ctx, []server.Id{networkId, otherNetworkId})
+		if err != nil || len(present) != 2 || present[0] || present[1] {
+			t.Fatalf("before a revocation the event keys read %v, %v", present, err)
+		}
+
+		target := NewByJwt(networkId, actor.ByJwt.UserId, "revocation-event-read", false, false)
+		sid := server.NewId()
+		target.SessionId = &sid
+		if _, err := RegisterNetworkSession(ctx, target, "password", nil, false, server.NowUtc()); err != nil {
+			t.Fatal(err)
+		}
+		op := server.NewId()
+		if err := prepareSessionOperation(actor, op, "single", &sid, nil); err != nil {
+			t.Fatal(err)
+		}
+		result, err := EnforceSessionOperation(ctx, networkId, op)
+		if err != nil || result.State != "enforced" {
+			t.Fatal("the revocation was not enforced", result, err)
+		}
+
+		present, err = ReadSessionRevocationEvents(ctx, []server.Id{networkId, otherNetworkId})
+		if err != nil || len(present) != 2 || !present[0] || present[1] {
+			t.Fatalf("after a revocation the event keys read %v, %v; want [true false]", present, err)
+		}
+		var ttl time.Duration
+		if err := server.RedisAuth(ctx, func(ctx context.Context, r server.RedisClient) error {
+			var err error
+			ttl, err = r.PTTL(ctx, SessionRevocationEventKey(networkId)).Result()
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if ttl <= SessionRevocationEventTtl/2 {
+			t.Fatalf("the revocation event key lives %s; the sweep relies on more than half of %s", ttl, SessionRevocationEventTtl)
 		}
 	})
 }

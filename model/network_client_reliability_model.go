@@ -574,7 +574,7 @@ func upsertClientReliabilityStatsBlock(
 				continue
 			}
 			key = rowKey{
-				clientAddressHashHex: parts[0],
+				clientAddressHashHex: strings.ToLower(parts[0]),
 				networkIdStr:         parts[1],
 				clientIdStr:          parts[2],
 			}
@@ -600,11 +600,59 @@ func upsertClientReliabilityStatsBlock(
 		return strings.Compare(a.clientIdStr, b.clientIdStr)
 	})
 
-	rollupChunkCount := 5000
-	for chunk := range slices.Chunk(orderedKeys, rollupChunkCount) {
+	// the latency split's stored shares (subnet_latency_split_ab.go), for the
+	// block's valid rows of the subnets it applies to; every other row keeps
+	// 1/k. The block is final, so its valid rows are all here.
+	keySharePpbs := map[rowKey]int64{}
+	settings := DefaultSubnetLatencySplitAbSettings()
+	func() {
+		drainRows := []subnetLatencyDrainRow{}
+		drainKeys := []rowKey{}
+		for _, key := range orderedKeys {
+			counters := rows[key]
+			if !subnetLatencyRowValid(counters) {
+				continue
+			}
+			if _, err := server.ParseId(key.networkIdStr); err != nil {
+				continue
+			}
+			clientAddressHash, err := hex.DecodeString(key.clientAddressHashHex)
+			if err != nil || len(clientAddressHash) != 32 {
+				continue
+			}
+			clientId, err := server.ParseId(key.clientIdStr)
+			if err != nil {
+				continue
+			}
+			drainRows = append(drainRows, subnetLatencyDrainRow{
+				clientId:          clientId,
+				clientAddressHash: clientAddressHash,
+				byteCount:         max(counters[reliabilityCounterSendByte], counters[reliabilityCounterReceiveByte]),
+			})
+			drainKeys = append(drainKeys, key)
+		}
+		blockTime := reliabilityBlockTime(blockNumber)
+		snapshot := subnetLatencySplitSnapshots.current(ctx, server.NowUtc(), settings)
+		sharePpbs, outcome := subnetLatencySplitDrainShares(drainRows, blockTime, snapshot, settings.Split)
+		for i, ppb := range sharePpbs {
+			keySharePpbs[drainKeys[i]] = ppb
+		}
+		observeSubnetLatencySplitDrain(snapshot, outcome)
+	}()
+
+	// The split is one decision per subnet. Never expose half of it if
+	// the worker stops between commits and retries with another snapshot.
+	for 0 < len(orderedKeys) {
+		end := min(len(orderedKeys), settings.DrainBatchRows)
+		for end < len(orderedKeys) && orderedKeys[end].clientAddressHashHex == orderedKeys[end-1].clientAddressHashHex {
+			end++
+		}
+		chunk := orderedKeys[:end]
+		orderedKeys = orderedKeys[end:]
 		clientAddressHashes := [][]byte{}
 		networkIdStrs := []string{}
 		clientIdStrs := []string{}
+		latencySharePpbs := []*int64{}
 		counterColumns := [clientReliabilityCounterCount][]int64{}
 		for i := range counterColumns {
 			counterColumns[i] = []int64{}
@@ -630,6 +678,11 @@ func upsertClientReliabilityStatsBlock(
 			clientAddressHashes = append(clientAddressHashes, clientAddressHash)
 			networkIdStrs = append(networkIdStrs, key.networkIdStr)
 			clientIdStrs = append(clientIdStrs, key.clientIdStr)
+			if ppb, ok := keySharePpbs[key]; ok {
+				latencySharePpbs = append(latencySharePpbs, &ppb)
+			} else {
+				latencySharePpbs = append(latencySharePpbs, nil)
+			}
 			counters := rows[key]
 			for i := range counterColumns {
 				counterColumns[i] = append(counterColumns[i], counters[i])
@@ -657,7 +710,8 @@ func upsertClientReliabilityStatsBlock(
 					send_message_count,
 					send_byte_count,
 					connection_excused_new_count,
-					valid
+					valid,
+					latency_share_ppb
 				)
 				SELECT
 					$1,
@@ -680,7 +734,8 @@ func upsertClientReliabilityStatsBlock(
 						t.provide_changed_count,
 						t.receive_message_count,
 						$14
-					)
+					),
+					t.latency_share_ppb
 				FROM unnest(
 					$2::bytea[],
 					$3::uuid[],
@@ -693,7 +748,8 @@ func upsertClientReliabilityStatsBlock(
 					$10::bigint[],
 					$11::bigint[],
 					$12::bigint[],
-					$13::bigint[]
+					$13::bigint[],
+					$15::bigint[]
 				) AS t(
 					client_address_hash,
 					network_id,
@@ -706,7 +762,8 @@ func upsertClientReliabilityStatsBlock(
 					receive_byte_count,
 					send_message_count,
 					send_byte_count,
-					connection_excused_new_count
+					connection_excused_new_count,
+					latency_share_ppb
 				)
 				ON CONFLICT (block_number, client_address_hash, client_id) DO UPDATE
 				SET
@@ -720,7 +777,22 @@ func upsertClientReliabilityStatsBlock(
 					send_message_count = EXCLUDED.send_message_count,
 					send_byte_count = EXCLUDED.send_byte_count,
 					connection_excused_new_count = EXCLUDED.connection_excused_new_count,
-					valid = EXCLUDED.valid
+					valid = EXCLUDED.valid,
+					-- Preserve a completed allocation, including a NULL equal
+					-- split. An old worker may have committed just a prefix
+					-- before the high water mark advanced. Only if this subnet
+					-- lacked members at statement start, replace that prefix
+					-- with the same allocation as its newly inserted rows.
+					latency_share_ppb = CASE WHEN EXCLUDED.client_address_hash IN (
+						SELECT incoming.address_hash
+						FROM unnest($2::bytea[], $4::uuid[]) AS incoming(address_hash, client_id)
+						WHERE NOT EXISTS (
+							SELECT 1 FROM client_reliability AS stored
+							WHERE stored.block_number = $1
+								AND stored.client_address_hash = incoming.address_hash
+								AND stored.client_id = incoming.client_id
+						)
+					) THEN EXCLUDED.latency_share_ppb ELSE client_reliability.latency_share_ppb END
 				`,
 				blockNumber,
 				clientAddressHashes,
@@ -736,6 +808,7 @@ func upsertClientReliabilityStatsBlock(
 				counterColumns[reliabilityCounterSendByte],
 				counterColumns[reliabilityCounterConnectionExcusedNew],
 				ReliabilityAllowDisconnectCountPerBlock,
+				latencySharePpbs,
 			))
 		})
 	}
@@ -1028,26 +1101,6 @@ func ClientReliabilityRollupSynced(ctx context.Context, now time.Time) (synced b
 	return
 }
 
-// ReliabilityRunningRecomputeBlocks is how many blocks the running window may
-// advance by rolling before the sums are re-anchored by a full recompute. The
-// rolling add-on-entry / subtract-on-exit cancels exactly except for float
-// associativity AND except when a block's degraded classification shifts after
-// it entered the window (the classification depends on a reference median that
-// evolves).
-//
-// Re-anchor every four hours. UpdateReliabilities runs every 30 minutes, so a
-// 20-minute threshold forced a full scan on every cycle. On 2026-08-30 that
-// repeatedly scanned the 3.16B-row client_reliability history; the 7-day
-// statement has a modest median but an observed 12,392-second tail, and one
-// attempt hit its exact 7,200-second task deadline. The task now checkpoints
-// each lookback in its own transaction, so a slow later lookback cannot roll
-// back completed earlier work. Optional cadence re-anchors are also deferred
-// while a long VACUUM, concurrent index build, or logical backup occupies the
-// maintenance path. Missing state, a degraded-classification schema change,
-// and a backward window still re-anchor immediately because there is no
-// correct rolling alternative.
-var ReliabilityRunningRecomputeBlocks = int64(4 * time.Hour / ReliabilityBlockDuration)
-
 // Version 1 classifies each block against its own immutable trailing
 // neighborhood. Version 0 running sums were built with a median that depended
 // on the caller's whole moving lookback: when that median adapted after a
@@ -1065,11 +1118,11 @@ const reliabilityDegradedClassificationVersion = 2
 // half-hour cycle reconsider the anchor.
 const reliabilityRunningMaintenanceDeferralAfter = 5 * time.Minute
 
-// The UpdateReliabilities evaluator has a two-hour MaxTime, but that client-side
+// The reliability tasks have a MaxTime of two and four hours, but that client-side
 // context disappears during an abrupt host loss. PostgreSQL can continue a
 // compute-heavy statement without reading the dead socket, retain its
 // transaction, and block the replacement task after the five-minute lease is
-// reclaimed. Keep the same ceiling inside each checkpoint transaction so the
+// reclaimed. Keep a two-hour ceiling inside each checkpoint transaction so the
 // server eventually cancels and rolls back an orphan even when no worker
 // remains to send a cancel request. SET LOCAL keeps unrelated maintenance and
 // later pooled sessions unchanged.
@@ -1100,10 +1153,13 @@ func boundReliabilityTransactionInTx(ctx context.Context, tx server.PgCanExec) {
 	server.SetTransactionTimeoutInTx(ctx, tx, reliabilityRunningCheckpointStatementTimeout)
 }
 
-// reliabilityRunningLookback pairs a lookback_index with its window width.
+// A running window: its lookback_index, its width, and the blocks it advances by
+// rolling before a pass outside maintenance re-anchors it
+// (ClientReliabilitySettings). A non-positive count never re-anchors for age.
 type reliabilityRunningLookback struct {
-	lookbackIndex int
-	lookback      time.Duration
+	lookbackIndex      int
+	lookback           time.Duration
+	reanchorBlockCount int64
 }
 
 // reliabilityRunningLookbacks is the unified list of running windows maintained
@@ -1112,15 +1168,28 @@ type reliabilityRunningLookback struct {
 // networkWindowLookbackIndex). One client_reliability_running_window row is
 // kept per entry.
 func reliabilityRunningLookbacks() []reliabilityRunningLookback {
-	lookbacks := clientReliabilityRunningLookbacks()
-	return append(lookbacks, reliabilityRunningLookback{lookbackIndex: networkWindowLookbackIndex, lookback: NetworkWindowLookback})
+	return append(clientReliabilityRunningLookbacks(), networkReliabilityRunningLookback())
+}
+
+// The seven-day network window alone.
+func networkReliabilityRunningLookback() reliabilityRunningLookback {
+	return reliabilityRunningLookback{
+		lookbackIndex:      networkWindowLookbackIndex,
+		lookback:           NetworkWindowLookback,
+		reanchorBlockCount: int64(DefaultClientReliabilitySettings().NetworkReanchorInterval / ReliabilityBlockDuration),
+	}
 }
 
 // Client admission and ranking depend only on these windows, not the seven-day network score.
 func clientReliabilityRunningLookbacks() []reliabilityRunningLookback {
+	reanchorBlockCount := int64(DefaultClientReliabilitySettings().ClientReanchorInterval / ReliabilityBlockDuration)
 	lookbacks := make([]reliabilityRunningLookback, 0, len(ClientLookbacks)+1)
 	for lookbackIndex, lookback := range ClientLookbacks {
-		lookbacks = append(lookbacks, reliabilityRunningLookback{lookbackIndex: lookbackIndex, lookback: lookback})
+		lookbacks = append(lookbacks, reliabilityRunningLookback{
+			lookbackIndex:      lookbackIndex,
+			lookback:           lookback,
+			reanchorBlockCount: reanchorBlockCount,
+		})
 	}
 	return lookbacks
 }
@@ -1147,6 +1216,7 @@ func reliabilityRunningNeedsRecompute(
 	prev reliabilityRunningWindow,
 	newMin int64,
 	newMax int64,
+	reanchorBlockCount int64,
 	periodicReanchorAllowed bool,
 ) (recompute bool, deferred bool) {
 	// Bootstrap, a classification-generation transition (version or token),
@@ -1168,7 +1238,7 @@ func reliabilityRunningNeedsRecompute(
 	if prev.maxBlockNumber <= newMin {
 		return true, false
 	}
-	if ReliabilityRunningRecomputeBlocks <= newMax-prev.lastRecomputeBlock {
+	if 0 < reanchorBlockCount && reanchorBlockCount <= newMax-prev.lastRecomputeBlock {
 		if periodicReanchorAllowed {
 			return true, false
 		}
@@ -1228,6 +1298,9 @@ func reliabilityRunningReanchorAllowedForMaintenance(establishedVacuum bool, ind
 // Migrations 603 and 740 install the required legacy-writer invalidation
 // triggers. Migration/audit owners verify them; lookbacks read only the durable
 // versions and write tokens those triggers maintain in the caller's snapshot.
+// Locks the marker, as the staged step's apply does: a step planned from it adds
+// blocks to the stored sums, so a second writer that read the marker before the
+// first one's commit would add them again.
 func readReliabilityRunningWindow(ctx context.Context, tx server.PgTx, lookbackIndex int) (w reliabilityRunningWindow) {
 	result, err := tx.Query(
 		ctx,
@@ -1242,6 +1315,7 @@ func readReliabilityRunningWindow(ctx context.Context, tx server.PgTx, lookbackI
 			observation_write_token IS NOT NULL
 		FROM client_reliability_running_window
 		WHERE lookback_index = $1
+		FOR UPDATE
 		`,
 		lookbackIndex,
 	)
@@ -1305,9 +1379,12 @@ func writeReliabilityRunningWindow(
 
 // reliabilityRunningAggSql is the per-(network_id, client_id) location-INDEPENDENT
 // reliability aggregate over the block range [$1, $2) excluding degraded blocks
-// $3: ind = COUNT of the client's valid rows, rel = SUM(1/valid_client_count),
+// $3: ind = COUNT of the client's valid rows, rel = SUM of each row's share of
+// its subnet's block: the latency share the drain stored for it
+// (latency_share_ppb, subnet_latency_split_ab.go), else 1/valid_client_count,
 // where valid_client_count is the number of valid clients sharing the row's
-// (block_number, client_address_hash). This is the SAME inner aggregation #1/#3
+// (block_number, client_address_hash). A stored share is written once, so it is
+// as immutable as the block's counts. This is the SAME inner aggregation #1/#3
 // used to run over the full window; here it is restricted to a block set so it
 // can be applied to just the blocks entering or leaving the window.
 //
@@ -1331,11 +1408,12 @@ const reliabilityRunningAggSql = `
 		network_id,
 		client_id,
 		COUNT(*)::float8 AS ind,
-		SUM(1.0/valid_client_count)::float8 AS rel
+		SUM(COALESCE(latency_share_ppb / 1000000000.0, 1.0/valid_client_count))::float8 AS rel
 	FROM (
 		SELECT
 			network_id,
 			client_id,
+			latency_share_ppb,
 			COUNT(*) OVER (PARTITION BY block_number, client_address_hash) AS valid_client_count
 		FROM client_reliability
 		WHERE
@@ -1415,6 +1493,7 @@ func newReliabilityRunningStep(
 		prev,
 		newMin,
 		newMax,
+		lb.reanchorBlockCount,
 		periodicReanchorAllowed,
 	)
 	step.reliabilityRunningShape = newReliabilityRunningShape(lb)
@@ -1626,9 +1705,7 @@ func UpdateClientReliabilityScoresCheckpointed(ctx context.Context, maxTime time
 
 // Keep the long network checkpoint durable without repeating unrelated client maintenance.
 func UpdateNetworkReliabilityRunningCheckpointed(ctx context.Context, maxTime time.Time) {
-	updateClientReliabilityRunningCheckpointed(ctx, maxTime, []reliabilityRunningLookback{
-		{lookbackIndex: networkWindowLookbackIndex, lookback: NetworkWindowLookback},
-	}, nil)
+	updateClientReliabilityRunningCheckpointed(ctx, maxTime, []reliabilityRunningLookback{networkReliabilityRunningLookback()}, nil)
 }
 
 // this should run regulalry to keep the client scores up to date. A lookback
@@ -2161,7 +2238,7 @@ func UpdateNetworkReliabilityWindow(ctx context.Context, minTime time.Time, maxT
 			SELECT
 			    valid_counts.network_id,
 			    valid_counts.block_number / $3 AS bucket_number,
-			    SUM(CASE WHEN valid_counts.valid = true THEN 1.0/valid_counts.valid_client_count ELSE 0 END) / COALESCE(NULLIF(MAX(covered.covered_block_count), 0), $3) AS reliability_weight,
+			    SUM(CASE WHEN valid_counts.valid = true THEN COALESCE(valid_counts.latency_share_ppb / 1000000000.0, 1.0/valid_counts.valid_client_count) ELSE 0 END) / COALESCE(NULLIF(MAX(covered.covered_block_count), 0), $3) AS reliability_weight,
 			    COUNT(DISTINCT valid_counts.client_id) FILTER (WHERE valid_counts.valid = true) AS client_count,
 			    COUNT(DISTINCT valid_counts.client_id) AS total_client_count
 			FROM (
@@ -2177,6 +2254,7 @@ func UpdateNetworkReliabilityWindow(ctx context.Context, minTime time.Time, maxT
 					block_number,
 					client_id,
 					valid,
+					latency_share_ppb,
 					COUNT(*) FILTER (WHERE valid = true) OVER (
 						PARTITION BY block_number, client_address_hash
 					) AS valid_client_count
@@ -2271,9 +2349,7 @@ func UpdateNetworkReliabilityWindowScoresInTx(tx server.PgTx, ctx context.Contex
 	// advance the running per-(client, network-window) sums, then aggregate the
 	// per-(network, country) window score below from the running table joined to
 	// the query-time location. Replaces the per-run 7-day full-window re-scan.
-	shift := updateClientReliabilityRunningInTx(tx, ctx, maxTime, []reliabilityRunningLookback{
-		{lookbackIndex: networkWindowLookbackIndex, lookback: NetworkWindowLookback},
-	})
+	shift := updateClientReliabilityRunningInTx(tx, ctx, maxTime, []reliabilityRunningLookback{networkReliabilityRunningLookback()})
 
 	minBlockNumber := minTime.UTC().UnixMilli()/int64(ReliabilityBlockDuration/time.Millisecond) - shift
 	maxBlockNumber := (maxTime.UTC().UnixMilli()/int64(ReliabilityBlockDuration/time.Millisecond) + 1) - shift
@@ -2837,6 +2913,38 @@ func UpdateClientLocationReliabilitiesInTx(tx server.PgTx, ctx context.Context, 
 	updateClientLocationReliabilityCohortInTx(ctx, tx, nil, minTime, maxTime, liveStaleHandlerIds, nil)
 }
 
+// Each folded client and the values of its location reliability row
+// (clientLocationReliability.Values), for server.JoinRows.
+const clientLocationReliabilityRowsSpec = `
+	refreshed(
+		client_id uuid ->
+		network_id uuid,
+		city_location_id uuid NULL,
+		region_location_id uuid NULL,
+		country_location_id uuid NULL,
+		client_address_hash_count int,
+		location_count int,
+		max_net_type_score smallint,
+		max_net_type_score_speed smallint,
+		max_bytes_per_second bigint,
+		min_relative_latency_ms integer,
+		has_speed_test bool,
+		has_latency_test bool,
+		connected bool,
+		ipv4_proven bool,
+		ipv6_proven bool,
+		egress_index smallint NULL,
+		egress_quality bool NULL,
+		egress_evidence_time timestamp NULL,
+		arin_risk bool,
+		arin_non_quality bool,
+		arin_old_risk bool,
+		arin_old_non_quality bool,
+		arin_epoch bigint,
+		arin_old_epoch bigint
+	)
+`
+
 // Nil scope retains the caller-owned atomic publication. A cohort always folds
 // every connection of its selected clients and preserves the current hint fence.
 func updateClientLocationReliabilityCohortInTx(ctx context.Context, tx server.PgTx, clientIds []server.Id, minTime, maxTime time.Time, liveStaleHandlerIds []server.Id, refresh *clientLocationReliabilityRefresh) {
@@ -2867,7 +2975,7 @@ func updateClientLocationReliabilityCohortInTx(ctx context.Context, tx server.Pg
 		healthScope = " AND client_id = ANY($3::uuid[])"
 		observedScope = " WHERE client_id = ANY($1::uuid[])"
 		observedArgs = []any{clientIds}
-		missingScope = " AND network_client_location_reliability.client_id = ANY($1::uuid[])"
+		missingScope = " AND network_client_location_reliability.client_id = ANY($2::uuid[])"
 		missingArgs = []any{clientIds}
 	}
 
@@ -3024,42 +3132,12 @@ func updateClientLocationReliabilityCohortInTx(ctx context.Context, tx server.Pg
 		reliability.egressEvidenceTime = egressEvidenceTime(healthRun, observedTime)
 	}
 
-	server.CreateTempJoinTableInTx(
-		ctx,
-		tx,
-		`
-			temp_network_client_location_reliability(
-				client_id uuid ->
-				network_id uuid,
-				city_location_id uuid NULL,
-	            region_location_id uuid NULL,
-	            country_location_id uuid NULL,
-	            client_address_hash_count int,
-	            location_count int,
-	            max_net_type_score smallint,
-	            max_net_type_score_speed smallint,
-	            max_bytes_per_second bigint,
-	            min_relative_latency_ms integer,
-			    has_speed_test bool,
-			    has_latency_test bool,
-			    connected bool,
-			    ipv4_proven bool,
-			    ipv6_proven bool,
-			    egress_index smallint NULL,
-			    egress_quality bool NULL,
-			    egress_evidence_time timestamp NULL,
-			    arin_risk bool,
-			    arin_non_quality bool,
-			    arin_old_risk bool,
-			    arin_old_non_quality bool,
-			    arin_epoch bigint,
-			    arin_old_epoch bigint
-	        )
-	    `,
-		clientLocationReliabilities,
-	)
+	// The folded clients travel with each statement: a pass commits page after
+	// page, and a temporary table for each would cost CPU in every open session
+	// (server.JoinRows).
+	refreshedClientIds := slices.Collect(maps.Keys(clientLocationReliabilities))
 
-	probeEligibilityTime := prepareLocationProbeEligibilityForClients(ctx, tx, clientIds, refresh)
+	probeEligibility := prepareLocationProbeEligibilityForClients(ctx, tx, clientLocationReliabilities, clientIds, refresh)
 
 	// A client's row is rewritten only when one of its values changed, or to
 	// refresh update_block_number once it is
@@ -3069,6 +3147,7 @@ func updateClientLocationReliabilityCohortInTx(ctx context.Context, tx server.Pg
 	// client per pass. The block number only ages out disconnected clients
 	// (RemoveOldClientLocationReliabilities), whose cutoffs allow for the
 	// refresh lag, and it never moves back.
+	refreshedRows, refreshedArgs := server.JoinRows(clientLocationReliabilityRowsSpec, 3, clientLocationReliabilities)
 	upsertTag := server.RaisePgResult(tx.Exec(
 		ctx,
 		`
@@ -3127,7 +3206,7 @@ func updateClientLocationReliabilityCohortInTx(ctx context.Context, tx server.Pg
 	        arin_old_non_quality,
 	        arin_epoch,
 	        arin_old_epoch
-	    FROM temp_network_client_location_reliability
+	    FROM `+refreshedRows+`
 	    ORDER BY client_id
 	    ON CONFLICT (client_id) DO UPDATE
 	    SET
@@ -3213,8 +3292,7 @@ func updateClientLocationReliabilityCohortInTx(ctx context.Context, tx server.Pg
 	    		EXCLUDED.arin_old_epoch
 	    	)
 	    `,
-		updateBlockNumber,
-		clientLocationReliabilityRefreshBlocks,
+		append([]any{updateBlockNumber, clientLocationReliabilityRefreshBlocks}, refreshedArgs...)...,
 	))
 	if refresh == nil {
 		recordClientLocationReliabilityPass(clientLocationReliabilities, upsertTag.RowsAffected())
@@ -3240,18 +3318,18 @@ func updateClientLocationReliabilityCohortInTx(ctx context.Context, tx server.Pg
 	    	SELECT
 	    		network_client_location_reliability.client_id
 	    	FROM network_client_location_reliability
-	    	LEFT JOIN temp_network_client_location_reliability ON
-	    		temp_network_client_location_reliability.client_id = network_client_location_reliability.client_id
-		WHERE temp_network_client_location_reliability.client_id IS NULL`+missingScope+`
+	    	LEFT JOIN unnest($1::uuid[]) AS refreshed(client_id) ON
+	    		refreshed.client_id = network_client_location_reliability.client_id
+		WHERE refreshed.client_id IS NULL`+missingScope+`
 	    ) t
 	    WHERE
 	    	network_client_location_reliability.client_id = t.client_id AND
 	    	network_client_location_reliability.connected = true
 	    `,
-		missingArgs...,
+		append([]any{refreshedClientIds}, missingArgs...)...,
 	))
 
-	publishLocationProbeEligibility(ctx, tx, probeEligibilityTime)
+	publishLocationProbeEligibility(ctx, tx, probeEligibility)
 
 	// result, err = tx.Query(
 	// 	ctx,
