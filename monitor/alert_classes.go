@@ -129,6 +129,7 @@ var alertClassKinds = map[string]alertClassKind{
 	// SIGNALS.md §31's other sidecar service findings; a blind signal holds the rest open
 	"slo-burn-warn":                        incidentAlertClass,
 	"slo-unobservable":                     visibilityAlertClass,
+	"sidecar-service-alarm":                incidentAlertClass,
 	"sidecar-service-failure":              incidentAlertClass,
 	"sidecar-service-failure-unobservable": visibilityAlertClass,
 	// SIGNALS.md §30's other storage findings; a blind signal holds the rest open

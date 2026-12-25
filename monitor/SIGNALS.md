@@ -52493,15 +52493,27 @@ Probe: `sidecar-service-failures`
 
 Each minute, from Mimir, for each listed service: its requests and 5xx answers
 over the last 5 minutes from `urnetwork_<svc>_http_requests_total`, every route
-and block summed.
+and block summed. The push sender (`wake`) answers no requests, so its row
+reads `urnetwork_wake_settled_total` instead: of the wakes it owed a vendor,
+those refused, given up, expired, malformed or with no vendor to take them.
+A wake that needed no send (acknowledged, coalesced, capped, without a token,
+or with the switch off) counts for neither.
 
 Classes:
 
 - `sidecar-service-failure` **WARN**, sustained 2 runs: past 1% of the
-  service's requests answered 5xx, once the window holds 100.
+  service's requests answered 5xx, or of the push sender's wakes failed, once
+  the window holds 100.
 - `sidecar-service-failure-unobservable` (visibility): no current series, or
-  failures not published as http requests yet (the push sender, the edges,
-  dns and certs, until their owners publish theirs).
+  failures not published yet (the edges, dns and certs, until their owners
+  publish theirs).
+- `sidecar-service-alarm` **WARN**, from the §1.5 log tail at one line: evs,
+  gkm or one of their jobs in taskworker logged `[evs] alarm <kind>` or
+  `[gkm] alarm <kind>`, a fault §10 or §11 says alarms, such as a stored
+  object that breaks its form, a key holding other bytes than its writer's or
+  a batch evacuation cannot settle. The frame names the engine and the kind,
+  one alert for each. Read the line in the service's log for the repo, ref or
+  key, and delete nothing it names.
 
 ### 31.3 PostgreSQL primary serving
 
