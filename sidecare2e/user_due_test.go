@@ -326,7 +326,8 @@ func TestE2eUserDue1Phone(t *testing.T) {
 		phone := (&due6Desk{core: stack.laptop.Sidecar(), view: agent.view}).reachFrom(ctx, t, stack.device)
 		shown := &dueEvents{changed: make(chan struct{})}
 		subscription := phone.view.AddListener(shown)
-		stack.keeps(due26Phone, due26RunView, shown.shown)
+		// under the name by which due6Phone hands the close each card it reads
+		stack.keeps(thrClosePhone, due26RunView, shown.shown)
 		defer func() {
 			if received, _, err := shown.read(); t.Failed() {
 				t.Logf("what the phone was shown, %v:\n%s", err, dueTrail(received))
@@ -337,7 +338,7 @@ func TestE2eUserDue1Phone(t *testing.T) {
 		opened := time.Now()
 		connected := func() { dueConnected(ctx, t, phone, run) }
 		card := phone.card(t, run)
-		stack.keepsText(due26Phone, dueCardView, strings.Join(card.Lines(), "\n"))
+		stack.keepsText(thrClosePhone, dueCardView, strings.Join(card.Lines(), "\n"))
 		if !card.Clock.Due.Equal(asked) || !strings.Contains(card.Clock.CardLine(card.At), "first pass in about 9 min · due 3:20 pm") {
 			t.Fatalf("the phone's card reads %q", card.Clock.CardLine(card.At))
 		}
@@ -398,9 +399,9 @@ func TestE2eUserDue1Phone(t *testing.T) {
 			})
 		}
 		t.Logf("the run ended %s after the phone opened it, and the phone had shown each change after %s", tapped, time.Since(opened))
-		stack.says(t, due26Phone, dueCardView, "first pass in about 9 min · due 3:20 pm")
+		stack.says(t, thrClosePhone, dueCardView, "first pass in about 9 min · due 3:20 pm")
 		due := func(at time.Time) string { return `"due":"` + at.Local().Format("2006-01-02T15:04") }
-		stack.says(t, due26Phone, due26RunView, `"type":"`+string(sidecar.HarnessEventDeadline)+`"`, due(extended), due(later))
+		stack.says(t, thrClosePhone, due26RunView, `"type":"`+string(sidecar.HarnessEventDeadline)+`"`, due(extended), due(later))
 	})
 }
 
