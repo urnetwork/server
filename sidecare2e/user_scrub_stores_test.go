@@ -2,7 +2,8 @@
 
 // SCRUB-8 (INTEGRATION.md; DESIGN-COMPUTE 37.13): what an attached harness's transcript held is sealed as its marker and
 // asked about once, and each file the harness keeps itself is named, asked about each time and changed only where Dana
-// says so, one that is still open once its session ends.
+// says so, one that is still open once its session ends. Claude Code's session is a long chat, of more turns than one
+// CUT of the search index lists, so the erasure of what the token stood in goes out in parts (DESIGN-DETAILS 15.2.13).
 package sidecare2e
 
 import (
@@ -42,6 +43,19 @@ const (
 `
 	scrubCodexSnapshot = "# Snapshot file\nexport DEPLOY_TOKEN=%s\n"
 )
+
+// How many turns Dana's long chat had before the token was printed: more than the 256 documents one CUT lists.
+const scrubLongChatTurnCount = 300
+
+// What Claude Code writes of a session of turnCount turns.
+func scrubLongChat(id, repo string, turnCount int) string {
+	lines := strings.Builder{}
+	for turn := range turnCount {
+		fmt.Fprintf(&lines, `{"parentUuid":null,"isSidechain":false,"userType":"external","cwd":%q,"sessionId":%q,"version":"2.1.334","type":"user","message":{"role":"user","content":"What does step %d of the deploy do?"},"uuid":"asked-%d"}`+"\n", repo, id, turn, turn)
+		fmt.Fprintf(&lines, `{"parentUuid":"asked-%d","isSidechain":false,"cwd":%q,"sessionId":%q,"version":"2.1.334","type":"assistant","message":{"id":"msg_old_%d","type":"message","role":"assistant","content":[{"type":"text","text":"Step %d copies one folder."}]},"uuid":"told-%d"}`+"\n", turn, repo, id, turn, turn, turn)
+	}
+	return lines.String()
+}
 
 // One file a harness keeps itself: what it is, and what the harness wrote there.
 type scrubStore struct {
@@ -212,7 +226,8 @@ func TestE2eUserScrub8(t *testing.T) {
 		}
 
 		claude := attached.startPrinting(ctx, t, repo, sidecartest.FakeHarnessClaudeCode, "Claude Code", "claude-prints",
-			store(sidecar.RedactionStoreTranscript, ".claude/projects/app/claude-prints.jsonl", scrubClaudeTurns, "claude-prints", repo, false, scrubPrintedToken),
+			store(sidecar.RedactionStoreTranscript, ".claude/projects/app/claude-prints.jsonl", "%s%s",
+				scrubLongChat("claude-prints", repo, scrubLongChatTurnCount), fmt.Sprintf(scrubClaudeTurns, "claude-prints", repo, false, scrubPrintedToken)),
 			store(sidecar.RedactionStoreSubagent, ".claude/projects/app/claude-prints/subagents/agent-1.jsonl", scrubClaudeTurns, "claude-prints", repo, true, scrubPrintedToken),
 			store(sidecar.RedactionStoreHistory, ".claude/history.jsonl", scrubClaudeAsked, scrubPrintedToken, repo, "claude-prints"))
 		codex := attached.startPrinting(ctx, t, repo, sidecartest.FakeHarnessCodex, "Codex", "codex-prints",
@@ -267,6 +282,7 @@ func TestE2eUserScrub8(t *testing.T) {
 
 		desk.awaitRewritten(ctx, t, entry.Id)
 		desk.checkTranscripts(ctx, t, audit, marker, claude, codex)
+		desk.checkIndexErased(ctx, t)
 
 		run.pass(t, desk.world, 2)
 		// 3. she says yes for Claude Code's three. Codex's two stay, are named, and are asked about again in the terminal,
@@ -428,6 +444,42 @@ func (self *scrubDesk) redactions(ctx context.Context, t testing.TB) string {
 		t.Fatalf("ur redactions: %v\n%s", err, listed)
 	}
 	return string(listed)
+}
+
+// Holds that the vault's search index was told what the redaction took, the long chat in more than one CUT, and that each
+// of its erasures is listed once, as done: the parts are no erasures of their own.
+func (self *scrubDesk) checkIndexErased(ctx context.Context, t testing.TB) {
+	t.Helper()
+	client, err := self.laptop.EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault := client.Repo(self.vaultId)
+	files, err := sidecar.ReadRecordIndexTestFiles(ctx, vault)
+	if err != nil {
+		t.Fatalf("read the vault's index: %v", err)
+	}
+	if !slices.ContainsFunc(files, func(file *sidecar.RecordIndexTestFile) bool { return file.Path == "x" }) {
+		t.Fatal("the vault's index lists nothing the redaction erased")
+	}
+	// each CUT writes the erasure set once
+	cuts, err := vault.History(ctx, &sidecar.EvsReadArgs{RefName: []byte("ur/index"), Path: "x", Fresh: true})
+	if err != nil {
+		t.Fatalf("read the CUTs of the vault's index: %v", err)
+	}
+	erasures, err := vault.Erasures(ctx)
+	if err != nil || len(erasures) == 0 {
+		t.Fatalf("%d erasures of the vault: %v", len(erasures), err)
+	}
+	for _, erasure := range erasures {
+		if erasure.State != sidecar.SidecarErasureDone {
+			t.Errorf("the redaction is done and its erasure %s is %q", erasure.ErasureId, erasure.State)
+		}
+	}
+	if len(cuts.Versions) <= len(erasures) {
+		t.Errorf("%d CUTs for %d erasures: the long chat's did not go out in parts", len(cuts.Versions), len(erasures))
+	}
+	t.Logf("SCRUB-8: %d erasures in %d CUTs", len(erasures), len(cuts.Versions))
 }
 
 // Holds that the record keeps each session's transcript, in one entry for each time it is named, with text where its
