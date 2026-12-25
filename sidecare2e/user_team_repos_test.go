@@ -68,15 +68,20 @@ func TestE2eUserTeam1FilesItsRepos(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// or its answer to the deletion, which the laptop then calls pending. The log holds it once, and evs follows it once
+		// or its answer to the deletion, which the laptop then calls pending: filed as the act Ana confirmed, which the
+		// product keeps, and not by the world's poster, which keeps nothing. The log holds it once, and evs follows it once
 		// Ana asks again
 		if qualification.falls() {
 			lost := qualification.put(t, world, userLostStatement(ana.Sidecar().Identity().ClientId))
-			if err := record.Delete(ctx, false); !errors.Is(err, sidecar.ErrSidecarActPending) {
+			if err := record.FiledBy(ana.Sidecar().ConfirmedStatements(nil)).Delete(ctx, false); !errors.Is(err, sidecar.ErrSidecarActPending) {
 				t.Fatalf("Ana deletes the team record and no answer comes: %v", err)
 			}
 			lost()
 			userPostAgain(ctx, t, ana.Sidecar())
+			// the laptop reads its own deletion in the log, so it files no second one
+			if err := team.Sync(ctx, userTeamTip(ctx, t, ana)); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if err := record.Delete(ctx, false); err != nil {
 			t.Fatalf("Ana deletes the team record: %v", err)
