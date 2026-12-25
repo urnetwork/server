@@ -1,7 +1,7 @@
 package controller
 
 // The payments that say whether a network is billed outside the EEA and the UK (model/network_billed_region.go): the
-// App Store's and Play's for Pro and for compute's tiers, Stripe's for Pro, a Team, and compute's credits, top-ups and
+// App Store's and Play's for Pro, a Team and compute's tiers, Stripe's for Pro, a Team, and compute's credits, top-ups and
 // tiers. A free trial, a tester's purchase, a family member's copy, a crypto payment and a promotion say nothing. What
 // is kept never holds up or fails the payment's own credit.
 
@@ -62,6 +62,14 @@ func appleSetBilledRegionInTx(tx server.PgTx, ctx context.Context, transaction *
 		return
 	}
 	setBilledRegionInTx(tx, ctx, transaction.networkId, transaction.purchaseTime, model.CountryCodeFromStorefront(transaction.storefront))
+}
+
+// A credited App Store transaction of a Team's.
+func teamAppleSetBilledRegion(ctx context.Context, networkId server.Id, transaction *teamAppleTransaction) {
+	if transaction.sandbox || transaction.shared {
+		return
+	}
+	setBilledRegion(ctx, networkId, transaction.purchaseTime, model.CountryCodeFromStorefront(transaction.storefront))
 }
 
 // A credited Play window of Pro's or of data. Play names no time of the charge, so it is now.

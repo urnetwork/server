@@ -90,6 +90,7 @@ func TestTeamFromTheAppStore(t *testing.T) {
 		now := start.Add(time.Minute)
 		restore := testSetTeamStoreNow(now)
 		claims := testTeamAppleClaims(networkId, "team.seats3.monthly", "apple_team_1", "apple_team_1", start, end)
+		claims["storefront"] = "USA"
 
 		report := func(claims map[string]any, clientSession *session.ClientSession) string {
 			t.Helper()
@@ -97,7 +98,9 @@ func TestTeamFromTheAppStore(t *testing.T) {
 			connect.AssertEqual(t, err, nil)
 			return result.Status
 		}
+		connect.AssertEqual(t, testBilledOutside(ctx, networkId), false)
 		connect.AssertEqual(t, report(claims, clientSession), VerifyPurchaseStatusCredited)
+		connect.AssertEqual(t, testBilledOutside(ctx, networkId), true)
 		connect.AssertEqual(t, report(claims, clientSession), VerifyPurchaseStatusAlreadyCredited)
 		processed, err := ProcessAppleNotification(ctx, testTeamAppleNotification("SUBSCRIBED", "INITIAL_BUY", claims, nil), []string{"pro"})
 		connect.AssertEqual(t, err, nil)
@@ -306,7 +309,16 @@ func TestTeamFromGooglePlay(t *testing.T) {
 
 		fake.subscription("token_team_month", "team.seats3.monthly", "GPA.7000", start, start.AddDate(0, 1, 0), networkId.String(), "")
 		fake.renewal("token_team_month", "SUBSCRIPTION_STATE_ACTIVE", true)
+		fake.stateLock.Lock()
+		fake.subscriptions["token_team_month"]["regionCode"] = "US"
+		fake.stateLock.Unlock()
 		connect.AssertEqual(t, report("team.seats3.monthly", "token_team_month"), VerifyPurchaseStatusCredited)
+		// the payment came from outside the EEA and the UK
+		var outsideTime *time.Time
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(ctx, `SELECT outside_time FROM network_billed_region WHERE network_id = $1 AND inside_time IS NULL`, networkId).Scan(&outsideTime))
+		})
+		connect.AssertEqual(t, outsideTime != nil && outsideTime.Equal(start), true)
 		connect.AssertEqual(t, report("team.seats3.monthly", "token_team_month"), VerifyPurchaseStatusAlreadyCredited)
 		notice("team.seats3.monthly", "token_team_month", computePlaySubscriptionPurchased)
 		connect.AssertEqual(t, team.seats(ctx, now).Paid, int64(3))
