@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	sidecarmodel "github.com/urnetwork/sidecar/model"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 )
@@ -681,7 +683,9 @@ func TestDowngradeGraceSignalFollowsThePass(t *testing.T) {
 		check(end.Add(day), downgradeGraceClassDeletionLate)
 		// the network pays: the payment's own transaction ends the grace (every writer of a Pro balance clears it at its
 		// commit, owner decision of 2026-12-08), so the network is out of every row at once and the pass then finds no
-		// grace to look at or clear
+		// grace to look at or clear. It pays for a compute plan, whose storage is here: on Pro alone the copy left here
+		// would get a window of its own (QD-1933), which the pass starts
+		model.Testing_SetNetworkComputePlan(ctx, lapseId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, server.NowUtc().Add(-time.Minute))
 		addProBalance(lapseId, server.NowUtc().Add(-time.Minute), end.Add(400*day))
 		if grace, err := model.GetNetworkDowngradeGrace(ctx, lapseId); err != nil || grace != nil {
 			t.Fatalf("the grace after the payment: %+v, %v", grace, err)
