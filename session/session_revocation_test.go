@@ -134,6 +134,7 @@ func TestSessionRedisCapacityHorizonAndAtomicRevoke(t *testing.T) {
 		}
 	})
 }
+
 // A desktop app keeps no sign-in on disk: its device works by an earlier
 // sign-in's session and the account's pages by a new one. Signing out everything
 // else from there keeps both and ends the rest, and a retry finds the same.
