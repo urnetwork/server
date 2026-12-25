@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// PAY-3's schedule: a program of Dana's that her laptop's daemon runs every hour with nobody at it, in the suspension and
-// after the top-up.
+// PAY-3's schedule: a program of Dana's that her laptop's daemon runs every hour with nobody at it, before the suspension,
+// in it and after the top-up.
 
 package sidecare2e
 
@@ -20,6 +20,7 @@ import (
 
 const (
 	userPay3HourlyTask   = "Look up when the harbor lanterns are lit, then read the visitor guide."
+	userPay3HourlyBefore = "The guide opens at ten."
 	userPay3HourlyAnswer = "The guide opens as before. The search is out of credit."
 	// longer than the hours the case's clock moves, since a step ends a claim no awake laptop would let lapse
 	userPay3SessionClaim = 24 * time.Hour
