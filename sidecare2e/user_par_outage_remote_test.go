@@ -45,18 +45,25 @@ type par15Way struct {
 	conns     []net.Conn
 }
 
-// One connection, as the bridge hands it over: the desktop's end served by its own endpoint.
-func (self *par15Way) dial(ctx context.Context, _, device sidecar.Id) (net.Conn, error) {
+// Keeps a connection's two ends for as long as the desktop is there. False when it is away, which the test is told.
+func (self *par15Way) keep(conns ...net.Conn) bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if device != self.desktop {
-		return nil, errPar15LinkAway
+	if !self.away {
+		self.conns = append(self.conns, conns...)
+		return true
 	}
-	if self.away {
-		select {
-		case self.missed <- struct{}{}:
-		default:
-		}
+	select {
+	case self.missed <- struct{}{}:
+	default:
+	}
+	return false
+}
+
+// One connection, as the bridge hands it over: the desktop's end served by its own endpoint. The way may be taken away
+// while it is made, and then it goes with the others.
+func (self *par15Way) dial(ctx context.Context, _, device sidecar.Id) (net.Conn, error) {
+	if device != self.desktop || !self.keep() {
 		return nil, errPar15LinkAway
 	}
 	near, err := (&net.Dialer{}).DialContext(ctx, "tcp", self.listener.Addr().String())
@@ -68,7 +75,9 @@ func (self *par15Way) dial(ctx context.Context, _, device sidecar.Id) (net.Conn,
 		near.Close()
 		return nil, err
 	}
-	self.conns = append(self.conns, near, far)
+	if !self.keep(near, far) {
+		return nil, errors.Join(errPar15LinkAway, near.Close(), far.Close())
+	}
 	// the endpoint closes its end when the session is over
 	go self.endpoint.Serve(context.WithoutCancel(ctx), far)
 	return near, nil
