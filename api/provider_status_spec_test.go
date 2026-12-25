@@ -6,6 +6,7 @@ package api
 // reasons and reason codes a status gives. Pure: no database or redis.
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"sort"
@@ -55,8 +56,9 @@ func undocumentedJsonFields(spec *specDoc, prefix string, specSchema map[string]
 	return missing
 }
 
-// The query takes an optional client_id and an optional format, full or
-// compact, and the answer is one of the two result forms.
+// The query takes an optional client_id, an optional format, full or compact,
+// an optional page (limit within the bounds the route takes, and cursor) and
+// an optional counts, and the answer is one of the two result forms.
 func TestProviderStatusSpecDocumentsTheQuery(t *testing.T) {
 	spec := loadSpec(t)
 	parameters := specQueryParameters(spec, "get", "/network/provider-status")
@@ -79,7 +81,23 @@ func TestProviderStatusSpecDocumentsTheQuery(t *testing.T) {
 	if format["required"] == true || !slices.Equal(formats, []string{controller.ProviderStatusFormatFull, controller.ProviderStatusFormatCompact}) {
 		t.Fatalf("format = %v, want optional full or compact", format)
 	}
-	if len(parameters) != 2 {
+	limit := parameters["limit"]
+	limitSchema := asMap(limit["schema"])
+	for name, value := range map[string]int{"minimum": 1, "maximum": model.MaxProviderStatusPageLimit, "default": model.DefaultListPageLimit} {
+		if fmt.Sprint(limitSchema[name]) != fmt.Sprint(value) {
+			t.Fatalf("limit = %v, want the %s %d", limit, name, value)
+		}
+	}
+	if limit["required"] == true || limitSchema["type"] != "integer" {
+		t.Fatalf("limit = %v, want an optional integer", limit)
+	}
+	if cursor := parameters["cursor"]; cursor["required"] == true || asMap(cursor["schema"])["type"] != "string" {
+		t.Fatalf("cursor = %v, want an optional string", cursor)
+	}
+	if counts := parameters["counts"]; counts["required"] == true || asMap(counts["schema"])["type"] != "boolean" {
+		t.Fatalf("counts = %v, want an optional boolean", counts)
+	}
+	if len(parameters) != 5 {
 		t.Fatalf("query parameters = %v", parameters)
 	}
 

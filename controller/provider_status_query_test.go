@@ -109,7 +109,13 @@ type providerStatusQueryTestReads struct {
 	networkResult *GetProviderStatusResult
 	networkReads  int
 	// the settled epoch's rows the answers read, nil for none
-	providedIndex  *providerStatusProvidedIndex
+	providedIndex *providerStatusProvidedIndex
+	// every page's answer, and the counts' answer
+	page           *model.ProviderStatusesPage
+	pageReads      []providerStatusPageArgs
+	counts         *model.ProviderStatusCounts
+	countsErr      error
+	countReads     int
 	clientReads    []server.Id
 	statusReads    []server.Id
 	histogramReads [][]server.Id
@@ -127,13 +133,25 @@ func newProviderStatusQueryTestReads(t *testing.T) *providerStatusQueryTestReads
 	savedStatus := getCachedClientProviderStatus
 	savedHistograms := getProviderAppearanceHistograms
 	savedProvided := getProviderStatusProvidedIndex
+	savedPage := getProviderStatusesPage
+	savedCounts := getCachedProviderStatusCounts
 	t.Cleanup(func() {
 		getNetworkProviderStatus = savedNetwork
 		getProviderStatusClient = savedClient
 		getCachedClientProviderStatus = savedStatus
 		getProviderAppearanceHistograms = savedHistograms
 		getProviderStatusProvidedIndex = savedProvided
+		getProviderStatusesPage = savedPage
+		getCachedProviderStatusCounts = savedCounts
 	})
+	getProviderStatusesPage = func(ctx context.Context, networkId server.Id, afterClientId server.Id, limit int) *model.ProviderStatusesPage {
+		reads.pageReads = append(reads.pageReads, providerStatusPageArgs{AfterClientId: afterClientId, Limit: limit})
+		return reads.page
+	}
+	getCachedProviderStatusCounts = func(clientSession *session.ClientSession) (*model.ProviderStatusCounts, error) {
+		reads.countReads += 1
+		return reads.counts, reads.countsErr
+	}
 	// no settled epoch read, unless a test installs one
 	getProviderStatusProvidedIndex = func() *providerStatusProvidedIndex {
 		return reads.providedIndex
@@ -540,8 +558,8 @@ func TestProviderStatusDefaultAnswerCompatible(t *testing.T) {
 			}
 		}
 	}
-	if len(reads.clientReads) != 0 || len(reads.statusReads) != 0 {
-		t.Fatalf("the network's answer read clients %v, statuses %v", reads.clientReads, reads.statusReads)
+	if len(reads.clientReads) != 0 || len(reads.statusReads) != 0 || len(reads.pageReads) != 0 || reads.countReads != 0 {
+		t.Fatalf("the network's answer read clients %v, statuses %v, pages %v, counts %d times", reads.clientReads, reads.statusReads, reads.pageReads, reads.countReads)
 	}
 
 	networkReads := reads.networkReads

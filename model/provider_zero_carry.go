@@ -770,11 +770,16 @@ func providerZeroCarryContractIdFloor(from time.Time) server.Id {
 // clientIds is nil. The filter reads it with its other evidence
 // (providerCountFilter.zeroCarry).
 func getProviderZeroCarryClientIds(ctx context.Context, clientIds []server.Id, now time.Time) map[server.Id]bool {
+	return getProviderZeroCarryClientIdsIn(ctx, providerEvidenceOwnDb, clientIds, now)
+}
+
+// The same read on db.
+func getProviderZeroCarryClientIdsIn(ctx context.Context, db providerEvidenceDb, clientIds []server.Id, now time.Time) map[server.Id]bool {
 	zeroCarry := map[server.Id]bool{}
 	if clientIds != nil && len(clientIds) == 0 {
 		return zeroCarry
 	}
-	server.Db(ctx, func(conn server.PgConn) {
+	db(ctx, func(conn server.PgCanQuery) {
 		read := func(query string, args ...any) {
 			rows, err := conn.Query(ctx, query, args...)
 			server.WithPgResult(rows, err, func() {

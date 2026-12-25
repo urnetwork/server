@@ -175,6 +175,7 @@ type providerStatusRouteAnswer struct {
 	Providers    []map[string]any `json:"providers"`
 	Truncated    *bool            `json:"truncated"`
 	TotalClients *int             `json:"total_clients"`
+	NextCursor   *string          `json:"next_cursor"`
 	Error        *struct {
 		Message string `json:"message"`
 	} `json:"error"`
@@ -622,6 +623,113 @@ func TestProviderStatusRouteTotalClients(t *testing.T) {
 		}
 		if body := fixture.get(t, "/network/provider-status?client_id="+idleClientId.String(), rootToken); body != providerStatusRouteNotFound {
 			t.Fatalf("a client that is not a provider: %s", body)
+		}
+	})
+}
+
+// limit and cursor walk every provider client of the caller's network through
+// the route, past the ones the network's answer decides: each once, in client
+// id order, with a full status and its own ETag, in both forms, whichever
+// token asks. A cursor of the network's walk is refused for another network.
+func TestProviderStatusRouteWalksThePages(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		fixture := newProviderStatusRouteFixture(t, ctx)
+		wantClientIds := []string{}
+		for _, clientId := range fixture.providerClientIds {
+			wantClientIds = append(wantClientIds, clientId.String())
+		}
+
+		for _, token := range []string{fixture.rootToken, fixture.callerToken} {
+			for _, format := range []string{"", "&format=compact"} {
+				clientIds := []string{}
+				tags := map[string]bool{}
+				path := "/network/provider-status?limit=2" + format
+				cursors := []string{}
+				for page := 0; ; page += 1 {
+					body, etag := fixture.getTagged(t, path, token)
+					if tags[etag] {
+						t.Fatalf("%s has another page's tag %s", path, etag)
+					}
+					tags[etag] = true
+					answer := decodeProviderStatusRouteAnswer(t, body)
+					if answer.Error != nil || answer.Truncated != nil || answer.TotalClients != nil {
+						t.Fatalf("%s: %s", path, body)
+					}
+					for _, status := range answer.Providers {
+						if status["reason_code"] != model.ProviderStatusCodeNotConnected || status["appearances"] == nil || (status["reason_text"] == nil) != (format != "") {
+							t.Fatalf("%s: status %v", path, status)
+						}
+					}
+					clientIds = append(clientIds, providerStatusRouteClientIds(answer)...)
+					if answer.NextCursor == nil {
+						if page != 1 {
+							t.Fatalf("%d pages of 2 for 3 provider clients", page+1)
+						}
+						break
+					}
+					cursors = append(cursors, *answer.NextCursor)
+					path = "/network/provider-status?limit=2&cursor=" + *answer.NextCursor + format
+				}
+				if !slices.Equal(clientIds, wantClientIds) {
+					t.Fatalf("a walk read %v, want %v", clientIds, wantClientIds)
+				}
+				if body := fixture.get(t, "/network/provider-status?cursor="+cursors[0]+format, fixture.otherRootToken); body != `{"providers":[],"error":{"message":"Invalid cursor."}}` {
+					t.Fatalf("another network with the cursor: %s", body)
+				}
+			}
+		}
+	})
+}
+
+// counts=true answers how many of the network's provider clients have each
+// reason code, beside the network's answer and beside a page however short,
+// in both forms. The network is counted once for all of them: a provider that
+// stops providing is in the same count until it lapses.
+func TestProviderStatusRouteCounts(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		fixture := newProviderStatusRouteFixture(t, ctx)
+		type counts struct {
+			Providers    int            `json:"providers"`
+			Truncated    *bool          `json:"truncated"`
+			ReasonCodes  map[string]int `json:"reason_codes"`
+			EvaluateTime string         `json:"evaluate_time"`
+		}
+		evaluateTime := ""
+		for i, query := range []string{"counts=true", "counts=true&limit=1", "counts=true&format=compact", "counts=true&limit=1&format=compact"} {
+			if i == 1 {
+				model.SetProvide(ctx, fixture.providerClientIds[0], map[model.ProvideMode][]byte{})
+			}
+			body := fixture.get(t, "/network/provider-status?"+query, fixture.rootToken)
+			answer := &struct {
+				Providers []map[string]any `json:"providers"`
+				Counts    *counts          `json:"counts"`
+			}{}
+			if err := json.Unmarshal([]byte(body), answer); err != nil {
+				t.Fatal(err)
+			}
+			if answer.Counts == nil || len(answer.Providers) == 0 {
+				t.Fatalf("%s: %s", query, body)
+			}
+			if answer.Counts.Providers != 3 || answer.Counts.Truncated == nil || *answer.Counts.Truncated || len(answer.Counts.ReasonCodes) != len(model.ProviderStatusCodes) {
+				t.Fatalf("%s: %s", query, body)
+			}
+			for _, code := range model.ProviderStatusCodes {
+				want := 0
+				if code == model.ProviderStatusCodeNotConnected {
+					want = 3
+				}
+				if count, ok := answer.Counts.ReasonCodes[code]; !ok || count != want {
+					t.Fatalf("%s: %s is %d (%t), want %d", query, code, count, ok, want)
+				}
+			}
+			if evaluateTime == "" {
+				evaluateTime = answer.Counts.EvaluateTime
+			}
+			if answer.Counts.EvaluateTime == "" || answer.Counts.EvaluateTime != evaluateTime {
+				t.Fatalf("%s: counted at %q, first at %q", query, answer.Counts.EvaluateTime, evaluateTime)
+			}
 		}
 	})
 }
