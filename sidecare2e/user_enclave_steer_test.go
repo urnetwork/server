@@ -444,7 +444,8 @@ func TestE2eUserEnc2(t *testing.T) {
 		}
 
 		think(relay("relay-again", passMore, again)...)
-		think(userEncReviewed(passMore))
+		// the bot is tainted by now, so the helper's reviewer reads whose words these are too (DESIGN-COMPUTE 49.5)
+		think(userEncReviewed(sidecar.HarnessUntrustedBegin + " (from a tainted run of agent " + scout.Id().String() + `)\n` + passMore))
 		think(parDeskText(&computetest.ScriptedMatch{AfterUserText: again}, found))
 		world.answerCard(ctx, t, card, sdk.SidecarDecisionApprove)
 		turn = desk.awaitTurn(ctx, scout, turn.next)
