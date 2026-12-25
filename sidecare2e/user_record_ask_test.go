@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// REC-2: what an agent asks its person for, on every variant, with the ur a person installs.
+
 package sidecare2e
 
 import (

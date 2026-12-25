@@ -42,6 +42,7 @@ type life1Publisher struct {
 	visitors map[string]*lifeReportVisitor
 }
 
+// Dana with a verified network that serves pages at hosts.
 func newLife1Publisher(ctx context.Context, t testing.TB, world *World, hosts ...string) *life1Publisher {
 	t.Helper()
 	network, err := world.AddNetwork(ctx, "life-dana", 1, nil)
@@ -362,6 +363,7 @@ type life1MailWorld struct {
 	ctx      context.Context
 }
 
+// LIFE-1's mail world, for networkCount networks. The test's end closes it.
 func newLife1MailWorld(t testing.TB, closing *caseClose, networkCount int) *life1MailWorld {
 	t.Helper()
 	settings := defaultMailReportSealSettings()

@@ -695,6 +695,7 @@ func (self *safeForgerFront) watch(see func(request *http.Request, body []byte))
 	self.see = see
 }
 
+// Passes a device's requests on, and has the case see or change them on the way.
 func (self *safeForgerFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	self.stateLock.Lock()
 	change, see := self.change, self.see
@@ -982,6 +983,7 @@ func (self *safeForgerCase) relay(ctx context.Context, t testing.TB, core *sidec
 	return nil
 }
 
+// Connects under a device's own keys, with a session proof by prove in place of the device's.
 func (self *safeForgerCase) standIn(ctx context.Context, t testing.TB, relay *safeForgerRelay, prove func(body []byte) ([]byte, error)) *safeForgerStandIn {
 	t.Helper()
 	world, identity := self.world.T3(), relay.identity
@@ -1169,6 +1171,7 @@ type safeForgerKeyFetcher struct {
 	bearer string
 }
 
+// The key api publishes under a hash.
 func (self *safeForgerKeyFetcher) GetSigningKey(ctx context.Context, keyHash [bridge.SigningKeyHashSize]byte) ([]byte, error) {
 	status, answer, err := self.api.Call(ctx, http.MethodGet, "/sidecar/signing-key/"+hex.EncodeToString(keyHash[:]), self.bearer, nil)
 	if err != nil {

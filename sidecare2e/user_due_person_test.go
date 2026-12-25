@@ -30,9 +30,9 @@ const (
 	// How long one search of the repo keeps a core busy on this machine.
 	due22Search = 6 * time.Second
 	// The most rg reads in one call.
-	due22RepoBytes = 64 << 20
+	due22RepoBytes = 64 * 1024 * 1024
 	// The most of a file rg reads.
-	due22FileBytes = 16 << 20
+	due22FileBytes = 16 * 1024 * 1024
 	due22Line      = "the old harbour keeps a needle beside the quiet wall and waits there\n"
 	due22Pattern   = "([a-z]+ )+needle$"
 )
@@ -296,7 +296,7 @@ func TestE2eUserDue22(t *testing.T) {
 	settings.Closing = closing
 	settings.Agents = true
 	// Only an agent that holds the tool to launch helpers has its plan's steps started.
-	settings.ContextWindow = 1 << 20
+	settings.ContextWindow = 1024 * 1024
 	desktop := defaultDueHostSettings("desktop")
 	desktop.Physical, desktop.Logical = 8, 16
 	settings.Hosts = append(settings.Hosts, desktop)
@@ -394,7 +394,7 @@ func (self *due22Case) checkConsole(ctx context.Context, t testing.TB, desk *due
 	console.press(t, prompt+dueConsoleEnter)
 	planned.await(ctx, t, "its plan")
 	workspace := self.workspace(t, self.laptop, map[string]bool{})
-	const smallBytes = 1 << 20
+	const smallBytes = 1024 * 1024
 	due22Write(t, filepath.Join(workspace, "small"), smallBytes)
 	planned.release()
 	small.await(ctx, t, "its first search")

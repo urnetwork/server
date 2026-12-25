@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -741,19 +742,22 @@ func (self *dueHostLinks) join(t testing.TB, core *sidecar.Sidecar) {
 // A sleeping device drops its connections and takes no new one. The answer is
 // how many it dropped.
 func (self *dueHostLinks) sleep(device sidecar.Id, asleep bool) int {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	endpoint := self.endpoints[device]
-	endpoint.asleep = asleep
-	if !asleep {
-		return 0
-	}
-	dropped := len(endpoint.conns)
-	for conn := range endpoint.conns {
+	conns := func() []net.Conn {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		endpoint := self.endpoints[device]
+		endpoint.asleep = asleep
+		if !asleep {
+			return nil
+		}
+		conns := slices.Collect(maps.Keys(endpoint.conns))
+		clear(endpoint.conns)
+		return conns
+	}()
+	for _, conn := range conns {
 		conn.Close()
-		delete(endpoint.conns, conn)
 	}
-	return dropped
+	return len(conns)
 }
 
 // Refuse the next dial to device, and close the returned channel once it was.

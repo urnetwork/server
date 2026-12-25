@@ -54,6 +54,7 @@ type pageIslandSessions struct {
 	Incomplete bool `json:"incomplete"`
 }
 
+// One run in the page's list.
 type pageIslandRun struct {
 	Run   string `json:"run"`
 	Label string `json:"agent_label"`

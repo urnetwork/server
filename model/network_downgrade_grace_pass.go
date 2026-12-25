@@ -600,6 +600,14 @@ func runDowngradeGraceStep(
 			if tier.tier != NetworkTierPro || networkStorageOnCreditsInTx(ctx, tx, networkId) {
 				return
 			}
+			if row.endTime != nil && row.kind != NetworkDowngradeGraceKindChange {
+				// Pro whose window opened with no write: the fall's grace ends as a payment ends one, its log kept with
+				// the network's own store, before any window of the plan change starts
+				if _, cleared := clearPaidNetworkDowngradeGraceInTx(ctx, tx, networkId); cleared {
+					step.cleared = 1
+				}
+				row = loadDowngradeGraceRowInTx(ctx, tx, networkId)
+			}
 			if row.storedByteCount <= 0 || !networkKeepsHostedLogInTx(ctx, tx, networkId) {
 				if row.kind == NetworkDowngradeGraceKindChange && clearDowngradeGraceInTx(ctx, tx, networkId) {
 					step.cleared = 1

@@ -45,6 +45,8 @@ func withParSubscriptions(t *testing.T, closing *caseClose, run func(ctx context
 	})
 }
 
+// PAR-9 for a person whose one plan has one provider: its model takes no alternate, and at its limit they are offered
+// to wait.
 func parPlanAlone(ctx context.Context, plans *userPlanWorld, executable string, qualification *userPlanQualification, closing *caseClose) {
 	t := plans.t
 	t.Helper()

@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MAIL-2 on the hosted store: a category's address, label and password for a shop's sign-up, and what the shop's mail
+// does.
+
 package sidecare2e
 
 import (

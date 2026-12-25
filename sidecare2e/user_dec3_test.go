@@ -487,7 +487,7 @@ func addUserDec3SeatBuyer(ctx context.Context, world *computeLedgerStripeFixture
 	for device, screen := range map[string]struct {
 		app  *sdk.Sidecar
 		mine bool
-	}{"Ana's phone": {anaApp, true}, "Ben's phone": {benApp, false}} {
+	}{"Ana's phone": {app: anaApp, mine: true}, "Ben's phone": {app: benApp, mine: false}} {
 		answer, err := screen.app.Team().Seats()
 		shown := readUserDecSeatScreen(t, device+"'s seats", answer, err)
 		if !shown.Ok || shown.Seats == nil || shown.Seats.Paid != userPay6IncludedSeats || shown.Seats.WaitingCount != 1 || len(shown.Seats.Waiting) != 1 ||

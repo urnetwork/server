@@ -525,8 +525,14 @@ func (self *rec7World) awaitOpenRun(ctx context.Context, t testing.TB, vm *rec7V
 	defer cancel()
 	calls := vm.window.calls
 	var found *inst1Run
-	if err := s5Wait(waitCtx, func() error {
+	var last error
+	if err := s5Wait(waitCtx, func() (err error) {
 		runs, err := self.runs(waitCtx)
+		if err != nil && waitCtx.Err() != nil {
+			// the read the wait's end cut short says nothing: what the one before it found does
+			return errors.Join(last, err)
+		}
+		defer func() { last = err }()
 		if err != nil {
 			return err
 		}

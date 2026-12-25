@@ -53,6 +53,7 @@ type tmplWeeklyJob struct {
 	told []string
 }
 
+// The checks' world for the templates that run each week, with the jobs they leave at the git host.
 type tmplWeeklyWorld struct {
 	*tmplChecksWorld
 	jobsLock sync.Mutex
@@ -142,6 +143,7 @@ func (self *tmplWeeklyWorld) jobOf(repository string) (*tmplWeeklyJob, error) {
 	return job, nil
 }
 
+// Has the job of the repository the tree is of answer the fix.
 func (self *tmplWeeklyWorld) fix(ctx context.Context, request sidecar.ProgramTemplateFixRequest, tree map[string]string) (map[string]string, error) {
 	repository := ""
 	for file, name := range tmplWeeklyFiles {

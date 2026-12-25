@@ -168,6 +168,7 @@ func (self *userPay6SeatStore) preview(w http.ResponseWriter, r *http.Request) {
 	writeUserPay6Stripe(w, http.StatusOK, map[string]any{"object": "invoice", "currency": "usd", "total": charge.cents, "amount_due": charge.cents})
 }
 
+// Stripe's change of a subscription's seats. A key asked again answers as it did the first time.
 func (self *userPay6SeatStore) update(w http.ResponseWriter, r *http.Request) {
 	r.ParseForm()
 	self.stateLock.Lock()

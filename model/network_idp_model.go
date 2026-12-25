@@ -595,8 +595,15 @@ func ResolveNetworkSsoLoginInTx(
 			// recorded for that and never read as an identity
 			email = &identity.Email
 		}
+		var scimUserId *server.Id
+		if email != nil {
+			// the id the same IdP was answered when it provisioned the person,
+			// so that its active=false finds them
+			scimUserId = takeNetworkScimUserIdInTx(ctx, tx, idp.NetworkId, strings.TrimSpace(*email), nil, now)
+		}
 		var err error
 		member, err = AddNetworkMemberInTx(ctx, tx, &AddNetworkMemberArgs{
+			MemberId:  scimUserId,
 			NetworkId: idp.NetworkId,
 			UserId:    login.UserId,
 			Email:     email,

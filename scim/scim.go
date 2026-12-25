@@ -9,14 +9,16 @@
 //
 //	users     a SCIM User is a member of the team, id its member_id, userName its email. Unsigned SCIM data adds no
 //	          reader (§7.6): POST /Users of a person who is no member queues a user_create for an admin device to
-//	          invite, its id the change's, and a member is never made here. active=false, by PATCH or PUT, or a
+//	          invite, its id the change's, and a member is never made here. The IdP keeps that id for good, so the
+//	          person's join takes it as its member_id, whenever it comes. active=false, by PATCH or PUT, or a
 //	          DELETE, denies the member at once (model.DenyNetworkMemberInTx: its row, its untagged clients, the
 //	          auth keys and API keys its user made in the team, its rev/ object; QD-1211, QD-1214) and queues its
 //	          MemberRevoke, which is
 //	          the removal only once an admin device, or for a member outside the AdminSet the indexer
 //	          ServiceSettings.scim_signer names, signs it (D-TEAM-25); until then members still encrypt to its
 //	          devices, which the console lists. The deactivated user reads active=false while its queued change
-//	          lasts. Of a queued create, active=false or a DELETE withdraws it
+//	          lasts. Of a queued create, active=false or a DELETE withdraws it, and denies a member who came in
+//	          under its address otherwise: a first IdP sign-in made theirs before the IdP provisioned them
 //	groups    groups live in the config repo (owner decision 46), so every group request queues a group change for
 //	          an admin device, and reads answer from the queue: a group the queue no longer holds is unknown here
 //	roles     never sync (§7.6): no attribute here sets one
@@ -562,6 +564,19 @@ func (self *scimRequest) deactivateInTx(ctx context.Context, tx server.PgTx, mem
 	return change, nil
 }
 
+// Denies the members who hold an address of the queued create, in tx: the IdP names each by the create's id, and by no
+// other. A join that knew the address as it was made took the id, and is no queued create any more.
+func (self *scimRequest) deactivateCreatedInTx(ctx context.Context, tx server.PgTx, change *model.NetworkScimChange) {
+	detail := &model.NetworkScimUserCreateDetail{}
+	server.Raise(json.Unmarshal(change.Detail, detail))
+	for _, email := range append([]string{detail.UserName}, detail.Emails...) {
+		for _, member := range model.GetNetworkMembersByEmailInTx(ctx, tx, self.networkId, email) {
+			_, err := self.deactivateInTx(ctx, tx, member)
+			server.Raise(err)
+		}
+	}
+}
+
 // Withdraws a queued create, in tx.
 func (self *scimRequest) withdrawInTx(ctx context.Context, tx server.PgTx, change *model.NetworkScimChange) {
 	if model.RemoveNetworkScimChangeInTx(ctx, tx, self.networkId, change.ChangeId) {
@@ -785,6 +800,7 @@ func (self *scimRequest) createUser(w http.ResponseWriter) {
 		}, self.service.now())
 		server.Raise(err)
 		changeId := change.ChangeId
+		model.RememberNetworkScimUserInTx(ctx, tx, self.networkId, changeId, append([]string{userName}, emails...))
 		model.AddAdminEventInTx(ctx, tx, self.adminEvent(model.AdminEventActionScimUserCreate, model.AdminEventTargetScimChange, &changeId))
 		created = change
 	})
@@ -897,7 +913,8 @@ func UserHandler(w http.ResponseWriter, r *http.Request) {
 	request.actOnUser(w, id, active)
 }
 
-// Reads a User, or sets its active: false denies a member and queues its MemberRevoke, or withdraws a queued create;
+// Reads a User, or sets its active: false denies a member and queues its MemberRevoke, or withdraws a queued create,
+// denying whoever is a member under its address;
 // true changes nothing, and is refused for a membership that ended, which only a new invite makes again.
 func (self *scimRequest) actOnUser(w http.ResponseWriter, id server.Id, active *bool) {
 	ctx := self.clientSession.Ctx
@@ -925,6 +942,7 @@ func (self *scimRequest) actOnUser(w http.ResponseWriter, id server.Id, active *
 			server.Raise(err)
 			user = self.deactivatedUser(change)
 		case target.created != nil:
+			self.deactivateCreatedInTx(ctx, tx, target.created)
 			self.withdrawInTx(ctx, tx, target.created)
 			user = self.createdUser(target.created)
 			user.Active = false

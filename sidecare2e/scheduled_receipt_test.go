@@ -1,5 +1,8 @@
 //go:build !sidecar_e2e
 
+// Reads the suite's own source to hold that every scheduled case prints the qualification line that run.py takes as
+// its proof. It builds without the end-to-end tags, so it runs with the ordinary tests.
+
 package sidecare2e
 
 import (

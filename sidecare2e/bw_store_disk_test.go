@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// The disk under a Community laptop's store, which a case can hold up as if it had stopped answering. What the laptop
+// still answers then, it answers without reading its store.
+
 package sidecare2e
 
 import (

@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// STORE-1's bound on the hint: when evs answered each push, and when an app heard of it.
+
 package sidecare2e
 
 import (

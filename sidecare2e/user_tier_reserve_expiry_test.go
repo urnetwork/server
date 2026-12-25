@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// TIER-30: the one date a network's free credit lapses at, moved by a clock of the case's own.
+
 package sidecare2e
 
 import (

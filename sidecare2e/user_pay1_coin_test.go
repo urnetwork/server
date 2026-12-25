@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// PAY-1's purchase in Monero, through an invoice, a scan and a reorganization of the chain.
+
 package sidecare2e
 
 import (

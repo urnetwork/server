@@ -108,7 +108,7 @@ func (self *userImportRoomPrivateProcess) closeWriters() {
 	}
 }
 
-// Wait ends with no value still held for the command.
+// Ends with no value still held for the command.
 func (self *userImportRoomPrivateProcess) Wait() (int, error) {
 	code, err := self.userParProcess.Wait()
 	self.closeWriters()

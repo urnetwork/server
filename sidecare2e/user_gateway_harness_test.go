@@ -169,10 +169,14 @@ type userGateHarnessProcess struct {
 	client *http.Client
 
 	stateLock sync.Mutex
-	token     string
 	cancels   map[int]context.CancelFunc
 	// One value for each keepalive a call read.
 	pings map[int]chan struct{}
+
+	// Held while the credential command runs, so calls that need a token at once run it once. It is a lock of its own, for
+	// a cancel or the harness's end waits for no command.
+	credentialLock sync.Mutex
+	token          string
 
 	outputLock sync.Mutex
 
@@ -210,8 +214,8 @@ func (self *userGateHarnessProcess) reply(reply *userGateHarnessReply) {
 
 // The harness's token, from its credential command the first time and again after stale was refused.
 func (self *userGateHarnessProcess) credential(stale string) (string, error) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
+	self.credentialLock.Lock()
+	defer self.credentialLock.Unlock()
 	if self.token != "" && self.token != stale {
 		return self.token, nil
 	}
@@ -449,6 +453,10 @@ type userGateHarness struct {
 	stateLock sync.Mutex
 	nextId    int
 	waiting   map[int]chan *userGateHarnessReply
+
+	// Held while an order is written. The replies' reader takes stateLock alone, so it drains the harness's output while an
+	// order waits for room in its input.
+	inputLock sync.Mutex
 }
 
 // Puts codex, claude and opencode on the CLI's PATH, as Dana has them, each this fixture.
@@ -551,19 +559,26 @@ type userGateHarnessWait struct {
 func (self *userGateHarness) start(order *userGateHarnessOrder) *userGateHarnessWait {
 	self.t.Helper()
 	wait := &userGateHarnessWait{harness: self, replies: make(chan *userGateHarnessReply, 1)}
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.nextId++
-	wait.id = self.nextId
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.nextId++
+		wait.id = self.nextId
+		self.waiting[wait.id] = wait.replies
+	}()
 	sent := *order
 	sent.Id = wait.id
 	if sent.Op == "" {
 		sent.Op = "call"
 	}
-	self.waiting[wait.id] = wait.replies
 	data, err := json.Marshal(&sent)
 	if err == nil {
-		_, err = self.input.Write(append(data, '\n'))
+		err = func() error {
+			self.inputLock.Lock()
+			defer self.inputLock.Unlock()
+			_, err := self.input.Write(append(data, '\n'))
+			return err
+		}()
 	}
 	if err != nil {
 		self.t.Fatalf("give %s an order: %v\n%s", self.name, err, self.stderr)
@@ -648,7 +663,7 @@ func parseUserGatewayProfile(path string) (*userGatewayProfile, error) {
 	for _, field := range []struct {
 		key   string
 		value *string
-	}{{"model", &profile.model}, {"base_url", &profile.baseUrl}, {"wire_api", &profile.wireApi}, {"web_search", &profile.webSearch}, {"command", &profile.command}} {
+	}{{key: "model", value: &profile.model}, {key: "base_url", value: &profile.baseUrl}, {key: "wire_api", value: &profile.wireApi}, {key: "web_search", value: &profile.webSearch}, {key: "command", value: &profile.command}} {
 		value, err := strconv.Unquote(values[field.key])
 		if err != nil {
 			return nil, fmt.Errorf("read %s from the installed profile: %w", field.key, err)

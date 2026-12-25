@@ -140,8 +140,18 @@ func userBot7Newest(request *sidecar.InferRequest) (callId, result, all string) 
 	return callId, result, all
 }
 
-// Answers a call from the next step. A request the step does not expect fails the test and ends the run.
+// Answers a call from the next step, which acts once the script's state is free. A request the step does not expect fails
+// the test and ends the run.
 func (self *userBot7Script) answer(request *sidecar.InferRequest) (*userBot7Step, *sidecar.InferUsage) {
+	step, usage := self.take(request)
+	if step.act != nil {
+		step.act()
+	}
+	return step, usage
+}
+
+// The step that answers request, and what its answer costs.
+func (self *userBot7Script) take(request *sidecar.InferRequest) (*userBot7Step, *sidecar.InferUsage) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	index := self.taken
@@ -182,9 +192,6 @@ func (self *userBot7Script) answer(request *sidecar.InferRequest) (*userBot7Step
 		self.t.Errorf("%s, call %d: %v, having read\n%s", self.name, index+1, err, all[:min(len(all), 3000)])
 		step = &userBot7Step{text: "The script stopped."}
 		self.steps, self.tail = nil, nil
-	}
-	if step.act != nil {
-		step.act()
 	}
 	usage := &sidecar.InferUsage{InputTokens: userBot7InputTokens + 8*uint64(len(self.usages)), CachedTokens: userBot7CachedTokens, OutputTokens: userBot7OutputTokens}
 	if len(self.usages) == 0 {

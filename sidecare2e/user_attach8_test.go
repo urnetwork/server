@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// ATTACH-8 (INTEGRATION.md): permissions answered from the phone, sends that only their person approves, and how an
+// idle session hears of its next task.
+
 package sidecare2e
 
 import (

@@ -55,6 +55,7 @@ func life2AdjustWorld(settings *mailReportSealSettings) func(*WorldSettings) {
 	}
 }
 
+// The mail world of LIFE-2's reports, with its networks set up. The test's end closes it.
 func newLife2ReportWorld(t testing.TB, configure ...func(*WorldSettings)) *life2ReportWorld {
 	t.Helper()
 	settings := defaultMailReportSealSettings()

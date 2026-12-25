@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// HELP-1 with the workspace's optional model (INTEGRATION.md): what a provider may read, by the notice each message
+// was sent under.
+
 package sidecare2e
 
 import (

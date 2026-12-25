@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MODEL-1's interruptions: a full phone, an app put away halfway through an answer, and an engine that crashes.
+
 package sidecare2e
 
 import (
@@ -27,6 +29,7 @@ type userInterruptedEngine struct {
 	reply func(call int32, request *sidecar.InferRequest, emit func(*sidecar.InferEvent)) error
 }
 
+// Streams the script's answer piece by piece, as the phone's bundled engine does.
 func (self *userInterruptedEngine) Generate(handle int64, requestJson string, listener sdk.SidecarLocalInferenceListener) error {
 	request := &sidecar.InferRequest{}
 	if err := json.Unmarshal([]byte(requestJson), request); err != nil || handle != 1 || len(request.Messages) == 0 {

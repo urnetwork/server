@@ -138,6 +138,7 @@ func (self *userWeb2World) open(ctx context.Context, t testing.TB, host, audienc
 	return self.publishAt(ctx, t, service, address, host, audience, flags...)
 }
 
+// Publishes what listens at address as host from the laptop, and tells service whom it may trust for its visitors.
 func (self *userWeb2World) publishAt(ctx context.Context, t testing.TB, service *mergeTlsService, address, host, audience string, flags ...string) *userWeb2Site {
 	t.Helper()
 	_, target, err := net.SplitHostPort(address)
@@ -663,6 +664,7 @@ func (self *userWeb2World) openAccount(ctx context.Context, t testing.TB, visito
 	return &userWeb2Account{apps: apps}
 }
 
+// Waits until the visitor's app shows the site at origin as done asks, and answers it.
 func (self *userWeb2Account) site(ctx context.Context, t testing.TB, origin, when string, done func(site *merge12Site) bool) *merge12Site {
 	t.Helper()
 	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)

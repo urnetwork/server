@@ -69,6 +69,7 @@ func (self *userPlanNasStore) requireAway(t testing.TB, err error) {
 	}
 }
 
+// See the file's comment.
 func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLocalEngine, qualification *userPlanQualification, closing *userModelClose) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {

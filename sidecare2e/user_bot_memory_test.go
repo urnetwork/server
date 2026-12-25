@@ -341,7 +341,7 @@ func (self *userBot12Dana) testJobs(ctx context.Context, t testing.TB, public *u
 		t.Fatalf("the error-and-repair note holds %+v", note)
 	}
 
-	for index, job := range []struct{ prompt, path, text string }{{userBot12Hours, "hours.md", "Dana: 12 hours.\n"}, {userBot12Jars, "jars.md", "There are 31 jars.\n"}} {
+	for index, job := range []struct{ prompt, path, text string }{{prompt: userBot12Hours, path: "hours.md", text: "Dana: 12 hours.\n"}, {prompt: userBot12Jars, path: "jars.md", text: "There are 31 jars.\n"}} {
 		planId, writeId := fmt.Sprintf("plan-job-%d", index), fmt.Sprintf("job-%d", index)
 		self.desk.script(t, plan(planId, job.prompt), jobs.after(planId, userBot12Does(write(writeId, job.path, job.text))), jobs.after(writeId, userBot12Said("It is done.")))
 		self.checkEntry(ctx, t, self.ask(t, jobs, job.prompt, "files parse ("+job.path+")"), "success", "files parse ("+job.path+")", "Verified 1 workspace files.\n"+job.path)
@@ -390,8 +390,8 @@ func (self *userBot12Dana) testMentor(ctx context.Context, t testing.TB) {
 		prompt, checked string
 		mentor          *computetest.ScriptedTurn
 	}{
-		{"Write up the rainfall for June.", "files parse (rain.md)", review},
-		{"Write the rain report for June.", "files parse (rain.md), verified 6 criteria against the cited evidence", userBot12Grade(t, userBot12Mentor, total, "\nHOW\n"+written)},
+		{prompt: "Write up the rainfall for June.", checked: "files parse (rain.md)", mentor: review},
+		{prompt: "Write the rain report for June.", checked: "files parse (rain.md), verified 6 criteria against the cited evidence", mentor: userBot12Grade(t, userBot12Mentor, total, "\nHOW\n"+written)},
 	} {
 		name := fmt.Sprintf("dana-rain-%d", index)
 		if err := self.desk.laptop.view.SetMentor(name, mentor, true, true); err != nil {
@@ -417,7 +417,7 @@ func (self *userBot12Dana) testApproved(ctx context.Context, t testing.TB) {
 	for index, job := range []struct {
 		wish     string
 		approves bool
-	}{{"Give each month with its number", false}, {"Give each day with its weekday", true}} {
+	}{{wish: "Give each month with its number", approves: false}, {wish: "Give each day with its weekday", approves: true}} {
 		prompt, noteId := job.wish+". Which month has the most frost?", fmt.Sprintf("note-%d", index)
 		before := userBot12Memory(t, laptop.view)
 		self.desk.planned(t, agent.prompted(prompt, userBot9Call(t, noteId, sidecar.HarnessToolMemoryNote, map[string]any{

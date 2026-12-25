@@ -212,7 +212,7 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		if err := phoneAgent.WaitForIdle(ctx); err != nil {
 			t.Fatal(err)
 		}
-		phoneRecordTurns := []userBotFileTurn{{phonePrompt, phoneAnswer, phoneSteps, phoneTurn}}
+		phoneRecordTurns := []userBotFileTurn{{prompt: phonePrompt, answer: phoneAnswer, steps: phoneSteps, events: phoneTurn}}
 		if verifyRecord {
 			if err := phoneView.Prompt(phoneAgentId, userBot1HostPrompt); err != nil {
 				t.Fatal(err)
@@ -355,7 +355,7 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 				desktopAgent.Id(), phoneTip, desktopCommit, desktopText)
 		}
 		desktopTip, desktopWrite := verifyDesktop()
-		desktopRecordTurns := []userBotFileTurn{{desktopPrompt, desktopAnswer, desktopSteps, desktopTurn}}
+		desktopRecordTurns := []userBotFileTurn{{prompt: desktopPrompt, answer: desktopAnswer, steps: desktopSteps, events: desktopTurn}}
 		if verifyRecord {
 			if !strings.Contains(output, desktopTip[:7]) {
 				t.Fatal("the terminal did not show the pushed merge's commit in its tool result")

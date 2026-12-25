@@ -20,6 +20,7 @@ import (
 	"github.com/urnetwork/sidecar"
 )
 
+// See the file's comment.
 func TestE2eUserMaildns13(t *testing.T) {
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "MAILDNS-13", nil)
