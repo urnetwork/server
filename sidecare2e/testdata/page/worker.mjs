@@ -9,6 +9,8 @@ const {keyOrigin, address, connect, storageBlocked, files, workerScript, indexed
 const refused = (what) => parentPort.postMessage({host: "refused", what});
 globalThis.fetch = browserFetch({origin: keyOrigin, address, connect, refused});
 globalThis.WebSocket = browserWebSocket({origin: keyOrigin, connect, refused});
+// A Worker's location is its script's, from whose origin the page's build fetches the compute policy.
+Object.defineProperty(globalThis, "location", {value: {origin: keyOrigin, href: keyOrigin + "/v1/worker.js"}, configurable: true});
 // Go takes a host named node for one with no Fetch.
 globalThis.process = Object.create(process, {argv0: {value: "page-worker"}});
 for (const level of ["log", "info", "warn", "error", "debug"]) {

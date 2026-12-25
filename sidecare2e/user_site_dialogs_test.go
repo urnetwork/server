@@ -44,13 +44,15 @@ const (
 // The release a case signs for the page's test build, which reads it as testPageRelease: the policy with its signature
 // and the key both stand on, and featured.json with what its names are reserved for.
 type sitePageRelease struct {
-	Key        []byte                                      `json:"key"`
-	Policy     []byte                                      `json:"policy"`
-	Signature  []byte                                      `json:"signature"`
-	PlanSignIn bool                                        `json:"plan_sign_in"`
-	Featured   []byte                                      `json:"featured"`
-	Identities map[string]computetest.FakeFeaturedIdentity `json:"identities"`
-	Manifest   *sidecar.InferManifest                      `json:"manifest"`
+	Key        []byte `json:"key"`
+	Policy     []byte `json:"policy"`
+	Signature  []byte `json:"signature"`
+	PlanSignIn bool   `json:"plan_sign_in"`
+	// How often the page asks for the policies the case publishes after this one (sitePage.PublishPolicy). Zero never asks.
+	FetchIntervalMs int64                                       `json:"fetch_interval_ms"`
+	Featured        []byte                                      `json:"featured"`
+	Identities      map[string]computetest.FakeFeaturedIdentity `json:"identities"`
+	Manifest        *sidecar.InferManifest                      `json:"manifest"`
 }
 
 // The window of the page's model in a release of its own. An agent gets the profile's whole set of tools only where a
