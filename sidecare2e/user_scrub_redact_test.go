@@ -14,7 +14,9 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -639,13 +641,13 @@ func TestE2eUserScrub13(t *testing.T) {
 
 // SCRUB-14 has the Team's admins and Sam told of the entries Dana's string stands in.
 func TestE2eUserScrub14(t *testing.T) {
-	t.Skip("SCRUB-14 requires a flag that reaches the Team's admins and Sam: each is prepared on Dana's device alone and waits for an authenticated " +
-		"route the design does not define yet (DESIGN-COMPUTE 37.9, QD-2051)")
+	t.Skip("SCRUB-14 requires the Admin's and Sam's own lists to show each flag and lose it with its entry: the flags travel now (DESIGN-COMPUTE " +
+		"37.21), and no step reads them where they arrive yet; TestE2eUserScrub14Lists holds the rest")
 }
 
-// What the case holds without the flags' delivery: Dana's vault is rewritten without the string, ur says the Team's
-// notices wait, the Admin erases both entries of the Team's record, which an Auditor sees with who and when, and no
-// list, key or value of Dana's reaches Sam, who is asked about a value she kept as his own run meets it.
+// What the case holds without a look at the flags where they arrive: Dana's vault is rewritten without the string, ur
+// says how many entries of the Team's record are flagged, the Admin erases both, which an Auditor sees with who and
+// when, and no list, key or value of Dana's reaches Sam, who is asked about a value she kept as his own run meets it.
 func TestE2eUserScrub14Lists(t *testing.T) {
 	closing := newUserScrubDeskClose(t, "SCRUB-14")
 	closing.settings.Privacy.UnshownKindReasons["a private title"] = "a deposit leaves a run's title out of the Team's record, and no step opens the run"
@@ -689,7 +691,7 @@ func TestE2eUserScrub14Lists(t *testing.T) {
 			}
 		}
 
-		// 1. her vault is rewritten, on both her computers and her phone, and the notices wait
+		// 1. her vault is rewritten, on both her computers and her phone, and both entries are flagged
 		signed := forms.held(ctx, t, laptop.writer, desk.vaultId)
 		if len(signed) == 0 {
 			t.Fatal("Dana's vault holds no entry with the string")
@@ -716,10 +718,11 @@ func TestE2eUserScrub14Lists(t *testing.T) {
 			}
 			forms.checkReplaced(ctx, t, where, device.record, desk.vaultId, signed, userRedactMarker)
 		}
-		const pending = "Team notices are pending. No notice has been sent."
-		awaitNotices := func(want bool) {
+		// how many entries of the Team's record are flagged, whether everyone who is to know was told by then or not
+		flagged := regexp.MustCompile(`(?:Team notices are pending: |The Team was told of )(\d+) entries of`)
+		awaitFlagged := func(count int) {
 			t.Helper()
-			awaitPassiveVaultT3(t, ctx, fmt.Sprintf("the Team's notices pending: %t", want), func(ctx context.Context) (bool, error) {
+			awaitPassiveVaultT3(t, ctx, fmt.Sprintf("%d entries of the Team's record flagged", count), func(ctx context.Context) (bool, error) {
 				if err := laptop.writer.Reader().Sync(ctx, record.logId); err != nil {
 					return false, err
 				}
@@ -727,19 +730,21 @@ func TestE2eUserScrub14Lists(t *testing.T) {
 				if held := forms.in(encoded); len(held) != 0 {
 					return false, fmt.Errorf("Dana's list holds the string %v", held)
 				}
-				return listed.TeamDeliveryPending == want, nil
+				return listed.TeamNoticeCount == count && (count != 0 || !listed.TeamDeliveryPending), nil
 			})
-			if shown := userRedactTerminal(ctx, t, laptop.cli, "redactions"); strings.Contains(shown, pending) != want || len(forms.in(shown)) != 0 {
-				t.Errorf("ur redactions with notices pending=%t:\n%s", want, shown)
+			shown := userRedactTerminal(ctx, t, laptop.cli, "redactions")
+			said := flagged.FindAllStringSubmatch(shown, -1)
+			if len(said) != min(count, 1) || count != 0 && said[0][1] != strconv.Itoa(count) || len(forms.in(shown)) != 0 {
+				t.Errorf("ur redactions with %d entries flagged:\n%s", count, shown)
 			}
 		}
-		awaitNotices(true)
+		awaitFlagged(2)
 
-		// 3. the Admin erases the two, and the notices end with the last of them
+		// 3. the Admin erases the two, and each flag ends with its entry
 		first := record.erase(ctx, t, danaEntry)
-		awaitNotices(true)
+		awaitFlagged(1)
 		last := record.erase(ctx, t, samEntry)
-		awaitNotices(false)
+		awaitFlagged(0)
 
 		// Holds: the Auditor sees both erased, by whom and when, and no redaction of Dana's
 		record.checkAudit(ctx, t, forms, map[sidecar.Id]*sidecar.RecordEraseResult{danaEntry: first, samEntry: last})
