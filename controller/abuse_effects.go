@@ -215,6 +215,12 @@ func DefaultAbuseEffectsDeps() *AbuseEffectsDeps {
 		StandingActions: model.GetNetworkStandingAbuseActions,
 		ResolveLabel: func(ctx context.Context, root string, label string) (server.Id, error) {
 			networkId, _, err := model.ResolveNetworkLabel(ctx, root, label, false)
+			if errors.Is(err, sidecar.ErrNetworkLabelUnknown) {
+				// an action names the host as it was reported, and its lift may come after the alias has retired for good
+				if holderId, found := model.TombstonedDnsAliasNetwork(ctx, root, label); found {
+					return holderId, nil
+				}
+			}
 			return networkId, err
 		},
 		RootNames: func() []string {

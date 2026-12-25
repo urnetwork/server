@@ -192,6 +192,46 @@ func TestResolveNetworkLabelOrder(t *testing.T) {
 	})
 }
 
+// A tombstoned alias still names the network that held it while that network has its label, and no other state or kind
+// of row answers.
+func TestTombstonedDnsAliasNetwork(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		root := "tombstoned-" + server.NewId().String()[:8] + ".example."
+		networkId, goneNetworkId := server.NewId(), server.NewId()
+		server.Tx(ctx, func(tx server.PgTx) {
+			for _, row := range []struct {
+				label     string
+				networkId *server.Id
+				kind      string
+				state     string
+			}{
+				{label: "abcdefghij", networkId: &networkId, kind: DnsLabelKindLabel, state: DnsLabelStateLive},
+				{label: "past-alias", networkId: &networkId, kind: DnsLabelKindAlias, state: DnsLabelStateTombstoned},
+				{label: "live-alias", networkId: &networkId, kind: DnsLabelKindAlias, state: DnsLabelStateLive},
+				// a deleted network's names, and one no network claimed after a restore
+				{label: "klmnopqrst", networkId: &goneNetworkId, kind: DnsLabelKindLabel, state: DnsLabelStateTombstoned},
+				{label: "gone-alias", networkId: &goneNetworkId, kind: DnsLabelKindAlias, state: DnsLabelStateTombstoned},
+				{label: "ownerless", networkId: nil, kind: DnsLabelKindAlias, state: DnsLabelStateTombstoned},
+			} {
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO dns_label (root, label, network_id, kind, state, state_time) VALUES ($1, $2, $3, $4, $5, now())
+				`, root, row.label, row.networkId, row.kind, row.state))
+			}
+		})
+		for _, text := range []string{"past-alias", "PAST-ALIAS", "past-alias." + root} {
+			if holderId, found := TombstonedDnsAliasNetwork(ctx, root, text); !found || holderId != networkId {
+				t.Errorf("%q: %s, %t", text, holderId, found)
+			}
+		}
+		for _, text := range []string{"abcdefghij", "live-alias", "klmnopqrst", "gone-alias", "ownerless", "nothing-here"} {
+			if holderId, found := TombstonedDnsAliasNetwork(ctx, root, text); found {
+				t.Errorf("%q names %s", text, holderId)
+			}
+		}
+	})
+}
+
 // A name dns_label holds in any state is held, and an alias cannot take a label's name, nor the
 // reverse, live or not.
 func TestDnsNameHeldAcrossStates(t *testing.T) {

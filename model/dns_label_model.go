@@ -396,6 +396,47 @@ func ResolveNetworkLabel(ctx context.Context, root string, text string, interact
 	return
 }
 
+// The network that held a tombstoned alias of root, for as long as that network
+// has a live label there. A tombstone routes nothing and resolves for no caller
+// that would, but the name is never given again, so what was recorded under it,
+// as an abuse action's host, stays that network's. found is false for any other
+// name and in a binary that does not link MG2.
+func TombstonedDnsAliasNetwork(ctx context.Context, root string, text string) (networkId server.Id, found bool) {
+	if !server.SidecarMg2Linked() {
+		return
+	}
+	root = dnsLabelRoot(root)
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT alias.network_id
+				FROM dns_label AS alias
+				INNER JOIN dns_label AS live ON
+					live.network_id = alias.network_id AND
+					live.root = alias.root AND
+					live.kind = $4 AND
+					live.state = $6
+				WHERE alias.root = $1 AND alias.label = $2 AND alias.kind = $3 AND alias.state = $5
+				LIMIT 1
+			`,
+			root,
+			dnsLabelText(root, text),
+			DnsLabelKindAlias,
+			DnsLabelKindLabel,
+			DnsLabelStateTombstoned,
+			DnsLabelStateLive,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&networkId))
+				found = true
+			}
+		})
+	})
+	return
+}
+
 // Whether any dns_label row holds name, as a label or an alias, live, retiring
 // or tombstoned, in any root (§12.5): what RenameNetwork, alias claims and a new
 // network's name refuse. False in a binary that does not link MG2, which holds

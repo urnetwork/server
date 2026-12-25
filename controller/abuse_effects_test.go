@@ -1331,6 +1331,72 @@ func TestAbuseEffectsOnTheRealModels(t *testing.T) {
 	})
 }
 
+// A kill of a host reported under the network's alias is lifted after the alias was released and has retired for good,
+// and until then another kill's lift frees nothing of it.
+func TestAbuseEffectsLiftAKillUnderATombstonedAlias(t *testing.T) {
+	requireAbuseTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		newTestAbuseDeps(t)
+
+		id := server.NewId().String()
+		rootName := fmt.Sprintf("t%s.example", strings.ReplaceAll(id[len(id)-12:], "-", ""))
+		root := rootName + "."
+		if err := model.EnsureDnsRoot(ctx, root); err != nil {
+			t.Fatal(err)
+		}
+		networkId, _, caseId := newTestAbuseCase(t, ctx, false)
+		if _, err := model.EnsureNetworkLabel(ctx, networkId, root); err != nil {
+			t.Fatal(err)
+		}
+		alias := "past-" + id[len(id)-6:]
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`INSERT INTO dns_label (root, label, network_id, kind, state, state_time) VALUES ($1, $2, $3, $4, $5, now())`,
+				root, alias, networkId, model.DnsLabelKindAlias, model.DnsLabelStateLive,
+			))
+		})
+		deps := DefaultAbuseEffectsDeps()
+		deps.RootNames = func() []string { return []string{rootName} }
+		defer SetAbuseEffects(NewAbuseEffects(deps, nil))()
+
+		take := func(target string) *model.AbuseActionArgs {
+			t.Helper()
+			args := &model.AbuseActionArgs{ActionId: server.NewId(), CaseId: caseId, Kind: model.AbuseActionKindHostKill, Target: target}
+			if result, err := ApplyAbuseAction(ctx, args); err != nil || !result.Applied {
+				t.Fatalf("the kill: %+v, %v", result, err)
+			}
+			return args
+		}
+		lift := func(args *model.AbuseActionArgs) *AbuseActionResult {
+			t.Helper()
+			result, err := LiftAbuseAction(ctx, &model.AbuseLiftArgs{
+				ActionId: server.NewId(), CaseId: caseId, LiftedActionId: args.ActionId, ReviewState: model.AbuseReviewStateLiftedWrong,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result
+		}
+		aliasKill := take("shop." + alias + "." + rootName)
+		otherKill := take("shop")
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`UPDATE dns_label SET state = $3 WHERE root = $1 AND label = $2`,
+				root, alias, model.DnsLabelStateTombstoned,
+			))
+		})
+		if result := lift(otherKill); !result.Applied || len(testAbuseTlsKills(t, ctx, networkId)) != 1 {
+			t.Fatalf("the other kill's lift: %+v, and the kills are %v", result, testAbuseTlsKills(t, ctx, networkId))
+		}
+		if result := lift(aliasKill); !result.Applied || len(testAbuseTlsKills(t, ctx, networkId)) != 0 {
+			t.Fatalf("the lift under the alias: %+v, and the kills are %v", result, testAbuseTlsKills(t, ctx, networkId))
+		}
+	})
+}
+
 // A lift of a revocation tells the reviewer that the revocation stands.
 func TestLiftAbuseActionSaysARevocationStands(t *testing.T) {
 	requireAbuseTables(t)
