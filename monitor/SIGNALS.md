@@ -52912,11 +52912,20 @@ Classes:
 
 Probe: `compute-enclaves`
 
-Liveness: `urnetwork_compute_enclaves`. §14.7 names no enclave page, so the
-family reports only whether the orchestrator publishes its states.
+Liveness: `urnetwork_compute_enclaves`, which the orchestrator publishes by
+state.
 
 Classes:
 
+- `compute-enclave-room-unknown` **PAGE** (`enclave_room_unknown`): a room at
+  the enclave provider that no enclave owns has stood for 10 minutes (§10.5).
+  The broker's log names it. A create whose answer was lost made it, or
+  somebody with the account's key did. It is on URnetwork's account and guest,
+  and is billed to it. Compare its creation time with the failed rows of
+  `compute_enclave` that have no `provider_vm_id`, and with who used the key.
+  Delete it at the provider once nobody claims it, and rotate the key if
+  nobody can say who made it. The broker never deletes it. An enclave whose
+  create was lost starts again by itself after that.
 - `compute-enclaves-unobservable` (visibility).
 
 ## 34. Sidecar DNS — §12.6's monitor
