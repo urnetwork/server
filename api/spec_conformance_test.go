@@ -390,6 +390,8 @@ func registry() []specEndpoint {
 		{"GET", "/abuse/cases", nil, rt(model.AbuseNetworkCasesResult{})},
 		{"POST", "/abuse/appeal", rt(model.AbuseAppealArgs{}), rt(model.AbuseAppealResult{})},
 		{"GET", "/abuse/status", nil, rt(sidecar.AbuseStatus{})},
+		// §15.9's deleted Burner addresses, refused in DNS
+		{"POST", "/mail/burned", rt(sidecar.MailBurnedArgs{}), rt(sidecar.MailBurnedResult{})},
 		// §14.14's smtpedge routes (SMTP-M9-19)
 		{"POST", "/smtp/dkim-keys", rt(sidecar.SmtpDkimKeysArgs{}), rt(sidecar.SmtpDkimKeysResult{})},
 		{"GET", "/smtp/status", nil, rt(model.SmtpStatusResult{})},
