@@ -127,9 +127,10 @@ func runUserTierNeeded(t *testing.T) {
 		if held.RetryAtMs <= asked.UnixMilli() || held.RetryAtMs > asked.Add(time.Hour).UnixMilli() {
 			t.Fatalf("the held call's retry time is %d, asked at %d", held.RetryAtMs, asked.UnixMilli())
 		}
-		// the gateway's caller waits too, and is offered nothing
+		// the gateway's caller is told to wait too, never that credit ran out, and is offered nothing (D-GW-4)
 		status, body := gateway.ask(ctx, t, directFixtureModel, "Summarize the synthetic notes.")
-		if status != http.StatusTooManyRequests || !strings.Contains(body, string(sidecar.InferErrorInsufficientQuota)) ||
+		if status != http.StatusTooManyRequests || !strings.Contains(body, `"code":"`+sidecar.GatewayErrorCodeRateLimitExceeded+`"`) ||
+			!strings.Contains(body, "Please try again in ") || strings.Contains(body, string(sidecar.InferErrorInsufficientQuota)) ||
 			strings.Contains(body, "Compute Pro") || strings.Contains(body, "$") {
 			t.Fatalf("the gateway answered a held call %d %s", status, body)
 		}
