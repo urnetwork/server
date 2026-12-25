@@ -321,14 +321,19 @@ func net7OwnedExit(t *testing.T, run *userVariantRun) {
 			t.Log("the required exit stayed pending while the verified policy still held auto")
 		})
 		awaitNet7Exit(t, ctx, laptop, exit, true)
-		setAgent := func(host *itBridgeDevice) {
+		// The agent's egress names host, and leaves through it only where the agent's rule lets it.
+		setAgent := func(host *itBridgeDevice, lets bool) {
 			t.Helper()
 			net7File(t, world, world.owner, laptop, func(origin *sidecar.BridgeFileOrigin) (*sidecar.BridgeFiling, error) {
 				return world.owner.filer.SetEgress(ctx, origin, &sidecar.BridgeEgressRequest{
 					Subject: agent.SidecarId(), Mode: bridge.BridgeEgressMode_BRIDGE_EGRESS_MODE_EXITS, ExitSidecarIds: []sidecar.Id{host.SidecarId()},
 				})
 			}, nil)
-			awaitNet7Exit(t, ctx, agent, host, false)
+			if lets {
+				awaitNet7Exit(t, ctx, agent, host, false)
+			} else {
+				awaitNet7NoExit(t, ctx, agent)
+			}
 		}
 
 		devices := []*itBridgeDevice{laptop, agent}
@@ -353,12 +358,12 @@ func net7OwnedExit(t *testing.T, run *userVariantRun) {
 			}
 		}
 
-		// The agent's egress may name another exit. Its rule requires this one, so nothing of it leaves there.
-		setAgent(spare)
+		// The agent's egress may name another exit. Its rule requires this one, so its default route goes nowhere.
+		setAgent(spare, false)
 		net7RefuseTcp(t, ctx, wires[agent], "tcp4", publicSite)
 		resolver.refuse(t, ctx, agent)
 		requireNoLeak("with an exit its rule leaves out")
-		setAgent(exit)
+		setAgent(exit, true)
 
 		ipv6Site := netip.AddrPortFrom(netip.MustParseAddr("2001:db8:7::71"), publicSite.Port())
 		for _, device := range devices {
@@ -463,6 +468,22 @@ func awaitNet7Exit(t testing.TB, ctx context.Context, device *itBridgeDevice, ex
 		status := device.currentWire().bridge.Status()
 		return status.DefaultEgressRequired == required && status.EgressExitCount == 1 && egress.GetRequireDefaultEgress() == required &&
 			len(links) == 1 && bytes.Equal(links[0].GetTargetSidecarId(), exit.SidecarId().Bytes()), nil
+	})
+}
+
+// Waits until device's compiled rules and bridge hold its egress to exits of which none may let it out: a subject's
+// default route goes to an approved exit, or nowhere (DESIGN 17.9), so it links to none, and does not fall back to auto.
+func awaitNet7NoExit(t testing.TB, ctx context.Context, device *itBridgeDevice) {
+	t.Helper()
+	const exits = bridge.BridgeEgressMode_BRIDGE_EGRESS_MODE_EXITS
+	awaitPassiveVaultT3(t, ctx, device.name+"'s verified egress through no exit", func(context.Context) (bool, error) {
+		rules, err := compiledBridgeRules(device)
+		if err != nil || rules == nil {
+			return false, nil
+		}
+		status := device.currentWire().bridge.Status()
+		return status.EgressMode == exits && status.EgressExitCount == 0 &&
+			rules.GetEgress().GetMode() == exits && len(rules.GetEgress().GetExits()) == 0, nil
 	})
 }
 
