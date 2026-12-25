@@ -30,6 +30,7 @@ import (
 //	  certs: {enabled: false}
 //	  dnsedge: {enabled: false}
 //	  own_storage: {enabled: false}
+//	  storage_move: {enabled: false}
 //	  reseed: false
 //	  place_new: meta-1
 //	  drained: []
@@ -76,6 +77,11 @@ import (
 // (model/network_log_rule_follow.go). So it is turned on only once the apps that
 // keep a network's storage are out. A network our servers hold storage of keeps
 // it there. It is the server's own, never listed to a client.
+// storage_move lets a device move its network's log and storage to our servers
+// (owner decision 1322; model/network_log_arrival.go), and so lets such a
+// network buy a Team. Off, api reserves no log; one it reserved already is
+// taken all the same, since its device has stopped. It is the server's own,
+// never listed to a client: the routes say what is open.
 // evs's blocks is QD-639's (question quota-m2-10-evs-block-count), which §19.4's
 // evs row carries (owner decision 500): how many evs blocks serve the env,
 // set by the operator with services.yml's evs block count, as tlsedge.yml's
@@ -133,6 +139,15 @@ const SidecarSwitchOwnStorage = "own_storage"
 // read asking for nothing. Whether it holds is the database's to say.
 func (self *SidecarConfig) OwnStorage() bool {
 	return self.Switch(SidecarSwitchOwnStorage)
+}
+
+// The move of a network's log and storage from its own devices to our servers.
+const SidecarSwitchStorageMove = "storage_move"
+
+// Whether api takes a device's log over: off, absent or unreadable on a first
+// read taking none.
+func (self *SidecarConfig) StorageMove() bool {
+	return self.Switch(SidecarSwitchStorageMove)
 }
 
 // Settings of the reader.
@@ -199,6 +214,7 @@ type sidecarConfigYaml struct {
 		Certs             *sidecarSwitchYaml `yaml:"certs"`
 		Dnsedge           *sidecarSwitchYaml `yaml:"dnsedge"`
 		OwnStorage        *sidecarSwitchYaml `yaml:"own_storage"`
+		StorageMove       *sidecarSwitchYaml `yaml:"storage_move"`
 		DowngradeGrace    *sidecarModeYaml   `yaml:"downgrade_grace"`
 		Reseed            bool               `yaml:"reseed"`
 		RestoreHold       bool               `yaml:"restore_hold"`
@@ -360,6 +376,7 @@ func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 		SidecarSwitchCerts:           y.Sidecar.Certs,
 		SidecarSwitchDnsedge:         y.Sidecar.Dnsedge,
 		SidecarSwitchOwnStorage:      y.Sidecar.OwnStorage,
+		SidecarSwitchStorageMove:     y.Sidecar.StorageMove,
 	} {
 		config.switches[name] = value != nil && value.Enabled
 	}

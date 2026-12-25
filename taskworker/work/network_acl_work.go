@@ -57,6 +57,11 @@ func RemoveOldNetworkAclAcks(
 	if 0 < removedCount {
 		glog.Infof("[acl]removed %d acks past their retention\n", removedCount)
 	}
+	// the last reports of storage that moved to our servers, on the same run
+	moveMinTime := server.NowUtc().Add(-model.DefaultNetworkStorageMoveSettings().DoneRetention)
+	if removedCount := model.RemoveOldNetworkStorageMoves(clientSession.Ctx, moveMinTime); 0 < removedCount {
+		glog.Infof("[acl]removed %d reports of finished moves\n", removedCount)
+	}
 	return &RemoveOldNetworkAclAcksResult{}, nil
 }
 

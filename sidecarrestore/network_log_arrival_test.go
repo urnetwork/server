@@ -1,0 +1,82 @@
+//go:build sidecar_pending
+
+package sidecarrestore
+
+// What a half written log leaves on our servers once its move ended (deleted_network_storage.go's arrival stage): it
+// goes, and only then does the move's row let another log come. A log that is being written, that is ours, or whose move
+// ended with nothing written stays whatever a request says.
+
+import (
+	"testing"
+	"time"
+
+	"github.com/urnetwork/connect"
+
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
+)
+
+func TestDeletedNetworkStorageClearsOnlyAnEndedMovesLog(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestDeletedWorld(t, t.Context())
+		other := self.account("other")
+		untouched := other.snapshot()
+
+		networkId, ownerId, moveId := server.NewId(), server.NewId(), server.NewId()
+		model.Testing_CreateNetwork(self.ctx, networkId, "arrival"+networkId.String()[:8], ownerId)
+		log := newTestLogWorld(t, self.ctx, self.first, networkId, ownerId)
+		arrival := &model.NetworkLogArrival{NetworkId: networkId, MoveId: moveId, State: model.NetworkLogArrivalEnded, Tip: log.tip, StateTime: self.clock.Now()}
+		put := func(state model.NetworkLogArrivalState, written bool) {
+			var version *int64
+			var chain []byte
+			if written {
+				count := int64(log.tip.GetVersion())
+				version, chain = &count, log.tip.GetChain()
+			}
+			server.Tx(self.ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(self.ctx, `
+					INSERT INTO network_log_arrival (network_id, move_id, state, sidecar_id, genesis_sha256, version, chain, state_time)
+					VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+					ON CONFLICT (network_id) DO UPDATE SET state = EXCLUDED.state, version = EXCLUDED.version, chain = EXCLUDED.chain
+				`, networkId, moveId, int16(state), server.NewId(), make([]byte, 32), version, chain, arrival.StateTime))
+			})
+		}
+		tip := func() uint64 {
+			t.Helper()
+			pin, err := self.storageDeps().Sequencer.Tip(self.ctx, networkId)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return pin.GetVersion()
+		}
+		request := model.NetworkLogArrivalClearRequest(arrival)
+		run := func() {
+			t.Helper()
+			connect.AssertEqual(t, self.host.Tasks.Schedule(self.ctx, request), nil)
+			self.clock.AdvanceTo(request.RunAt.Add(time.Second))
+			self.run()
+		}
+
+		for _, state := range []model.NetworkLogArrivalState{model.NetworkLogArrivalReserved, model.NetworkLogArrivalWriting, model.NetworkLogArrivalAdopted} {
+			put(state, true)
+			run()
+			connect.AssertEqual(t, tip(), log.tip.GetVersion())
+		}
+		put(model.NetworkLogArrivalEnded, false)
+		run()
+		connect.AssertEqual(t, tip(), log.tip.GetVersion())
+
+		put(model.NetworkLogArrivalEnded, true)
+		run()
+		connect.AssertEqual(t, tip(), uint64(0))
+		after, err := model.GetNetworkLogArrival(self.ctx, networkId)
+		if err != nil || after.State != model.NetworkLogArrivalEnded || after.MoveId != moveId || after.Clearing() {
+			t.Errorf("the ended move after its log went: %+v %v", after, err)
+		}
+		if err := model.NetworkLogMoveStands(self.ctx, networkId); err != nil {
+			t.Errorf("another log may not come: %v", err)
+		}
+		connect.AssertEqual(t, len(self.host.Tasks.Pending()), 0)
+		other.assertUnchanged(untouched)
+	})
+}

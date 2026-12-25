@@ -265,6 +265,9 @@ var sidecarAllowlist = []string{
 	"POST /network/config/reseed",
 	// §7.9's upgrade and renewal: a local store's log handed to api (owner decision 816)
 	"POST /network/config/adopt",
+	// a device's storage on its way to our servers (owner decision 1322)
+	"POST /network/storage/move",
+	"GET /network/storage/move",
 	// DESIGN-COMPUTE §14.3's api/compute routes (CSRV-M12-04)
 	"GET /compute/balance",
 	"POST /compute/checkout",
