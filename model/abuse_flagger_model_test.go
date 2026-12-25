@@ -164,8 +164,9 @@ func TestAbuseFlaggerSourceReloads(t *testing.T) {
 	}
 }
 
-// A flagger's reports take its class until its machine kills in the day reach the cap, then §21.8's report row; a
-// cap of 0 lets none kill.
+// A flagger's reports take its class until the machine kills that name it in the day reach the cap, then §21.8's
+// report row; a cap of 0 lets none kill. A kill from before actions named their flagger counts for the one whose
+// report opened its case, and one on that case that a later writer recorded with no flagger behind it counts for none.
 func TestAbuseFlaggerKillCap(t *testing.T) {
 	requireLegalHoldTables(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -175,7 +176,8 @@ func TestAbuseFlaggerKillCap(t *testing.T) {
 		networkId := server.NewId()
 		Testing_CreateNetwork(ctx, networkId, "flagger-cap-network", server.NewId())
 		now := server.NowUtc()
-		kill := func(at time.Time, host string) {
+		kill := func(at time.Time, host string, flaggerId string) (actionId server.Id) {
+			actionId = server.NewId()
 			server.Tx(ctx, func(tx server.PgTx) {
 				caseId, _, err := OpenAbuseCaseInTx(ctx, tx, &AbuseCaseArgs{
 					NetworkId:     &networkId,
@@ -188,21 +190,32 @@ func TestAbuseFlaggerKillCap(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, _, _, err := RecordAbuseActionInTx(ctx, tx, &AbuseActionArgs{ActionId: server.NewId(), CaseId: caseId, Kind: AbuseActionKindHostKill, Target: host}, at, DefaultAbuseSettings()); err != nil {
+				if _, _, _, err := RecordAbuseActionInTx(ctx, tx, &AbuseActionArgs{ActionId: actionId, CaseId: caseId, Kind: AbuseActionKindHostKill, Target: host, FlaggerId: flaggerId}, at, DefaultAbuseSettings()); err != nil {
 					t.Fatal(err)
 				}
 			})
+			return
 		}
 		classOf := func() AbuseReporterClass {
 			class, _ := AbuseFlaggerReportClass(ctx, "flagger-a", now, settings)
 			return class
 		}
-		kill(now.Add(-30*time.Hour), "old.flagger.example")
-		kill(now.Add(-time.Hour), "one.flagger.example")
+		kill(now.Add(-30*time.Hour), "old.flagger.example", "flagger-a")
+		legacyId := kill(now.Add(-time.Hour), "one.flagger.example", "flagger-a")
+		if server.SidecarAbuseFlaggerAttributionLinked() {
+			// as a writer from before the column left it
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE abuse_action SET flagger_id = NULL WHERE action_id = $1`, legacyId))
+			})
+			kill(now.Add(-time.Hour), "unnamed.flagger.example", "")
+		}
+		if count := AbuseFlaggerKillsSince(ctx, "flagger-a", now.Add(-settings.KillWindow)); count != 1 {
+			t.Fatalf("%d kills in the window, want the legacy one alone", count)
+		}
 		if class := classOf(); class != AbuseReporterClassTrustedFlagger {
 			t.Fatalf("under the cap: %s", class)
 		}
-		kill(now.Add(-time.Minute), "two.flagger.example")
+		kill(now.Add(-time.Minute), "two.flagger.example", "flagger-a")
 		if class, flaggerId := AbuseFlaggerReportClass(ctx, "flagger-a", now, settings); class != AbuseReporterClassPublic || flaggerId != "" {
 			t.Fatalf("at the cap: %s %q", class, flaggerId)
 		}

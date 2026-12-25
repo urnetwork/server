@@ -272,7 +272,10 @@ func TestDnsCommunityEdgeRecordsOutliveProOnceTheLogIsHome(t *testing.T) {
 		home := network(true, false)
 		lapsed := network(false, false)
 		hosted := network(true, true)
-		connect.AssertEqual(t, NetworkTierOfFresh(ctx, home), NetworkTierFree)
+		// read without NetworkTierOfFresh's refresh of network_verified, which writes a Community zone itself
+		_, tier := loadNetworkTierInConn(nil, ctx, home)
+		connect.AssertEqual(t, tier.tier, NetworkTierFree)
+		testDnsCommunityRequireFlags(t, ctx, root, home, true, true)
 
 		asked := []server.Id{}
 		defer SetDnsEdgePublishedSource(func(ctx context.Context, networkId server.Id, sourceNow time.Time) (*DnsEdgePublished, error) {

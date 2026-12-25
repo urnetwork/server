@@ -223,7 +223,8 @@ func Testing_SetAbuseClosureBytesToday(read func(ctx context.Context, networkId 
 
 // One closure-growth pass at now (see the file header): every network with storage_over set whose closure bytes
 // today are above zero and whose stored count is past its storage limit gets one case, no action, unless such a case
-// is open; until ClosureGrowthPassMaxTime has passed. A binary that does not link MG2 and MG5 does nothing.
+// is open; until ClosureGrowthPassMaxTime has passed. A network with no storage limit, as Community has none
+// (D-QUOTA-13), is never past it. A binary that does not link MG2 and MG5 does nothing.
 func RunAbuseClosureGrowth(ctx context.Context, now time.Time, settings *AbuseSettings) *AbuseClosureGrowthResult {
 	result := &AbuseClosureGrowthResult{}
 	if !server.SidecarMg5Linked() || !server.SidecarMg2Linked() {
@@ -243,7 +244,9 @@ func RunAbuseClosureGrowth(ctx context.Context, now time.Time, settings *AbuseSe
 		cursor = networkIds[len(networkIds)-1]
 		for i, networkId := range networkIds {
 			result.CheckedCount += 1
-			if storedByteCounts[i] <= NetworkStorageLimitByteCount(ctx, networkId) {
+			limitByteCount := NetworkStorageLimitByteCount(ctx, networkId)
+			if limitByteCount == proSidecarLimitNone || storedByteCounts[i] <= limitByteCount {
+				// under its limit, or with none to be past whatever an earlier count left in storage_over
 				continue
 			}
 			closureBytes, err := abuseClosureBytesToday(ctx, networkId, now)
