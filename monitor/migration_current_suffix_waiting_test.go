@@ -23,32 +23,28 @@ type migrationSuffixWaitingGroup struct {
 	places string
 }
 
-// The pending groups in the order they apply.
+// The pending groups in the order they apply. None waits: each version has its contract by hand or among the rows made
+// from the database (migration_group_schema_rows.go), which have to be made again after a group grew.
 var migrationSuffixWaitingGroups = []migrationSuffixWaitingGroup{
-	// 5 widens the competition's source guards
-	{markerId: "sidecar_mg0", places: "1-4, 6"},
-	{markerId: "sidecar_mg1", places: "1-18"},
-	{markerId: "sidecar_mg2", places: "1-25"},
-	{markerId: "sidecar_mg5", places: "1-106"},
-	{markerId: "sidecar_mg6", places: "1-40"},
-	{markerId: "sidecar_mg7", places: "1-10"},
-	{markerId: "sidecar_mg8", places: "1-6"},
-	{markerId: "sidecar_mg9", places: "1-14"},
-	// metered billing and the direct providers' overruns have theirs
-	{markerId: "sidecar_mg_c1", places: "1-41, 43-46, 55-60"},
-	// so have the TEE grants, the direct accounts and the payment stop
-	{markerId: "sidecar_mg_c2", places: "1-5, 9-21, 27-31"},
-	// and the enclaves' balance stop
-	{markerId: "sidecar_mg_c3", places: "1-8, 10"},
-	{markerId: "sidecar_abuse_flagger_attribution", places: "1-5"},
-	// from here on one contract at the marker holds the whole group
-	{markerId: "sidecar_mail_dns", places: "1-10"},
-	{markerId: "sidecar_mg_f1", places: "1-19"},
-	{markerId: "sidecar_feedback_triage", places: "1-2"},
-	{markerId: "sidecar_mail_dns_policy", places: "1"},
-	{markerId: "sidecar_mail_dns_observation", places: "1-2"},
-	{markerId: "sidecar_team_charges", places: "1"},
-	{markerId: "services_inquiry", places: "1"},
+	{markerId: "sidecar_mg0"},
+	{markerId: "sidecar_mg1"},
+	{markerId: "sidecar_mg2"},
+	{markerId: "sidecar_mg5"},
+	{markerId: "sidecar_mg6"},
+	{markerId: "sidecar_mg7"},
+	{markerId: "sidecar_mg8"},
+	{markerId: "sidecar_mg9"},
+	{markerId: "sidecar_mg_c1"},
+	{markerId: "sidecar_mg_c2"},
+	{markerId: "sidecar_mg_c3"},
+	{markerId: "sidecar_abuse_flagger_attribution"},
+	{markerId: "sidecar_mail_dns"},
+	{markerId: "sidecar_mg_f1"},
+	{markerId: "sidecar_feedback_triage"},
+	{markerId: "sidecar_mail_dns_policy"},
+	{markerId: "sidecar_mail_dns_observation"},
+	{markerId: "sidecar_team_charges"},
+	{markerId: "services_inquiry"},
 }
 
 // Places in ascending order as migrationSuffixWaitingGroup writes them.
