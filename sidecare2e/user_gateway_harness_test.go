@@ -451,8 +451,9 @@ type userGateHarness struct {
 	baseUrl string
 	input   io.WriteCloser
 	command *exec.Cmd
-	stderr  *bytes.Buffer
-	ended   chan struct{}
+	// What it writes to stderr, which a failure prints while it may still be running.
+	stderr *userParSyncBuffer
+	ended  chan struct{}
 
 	stateLock sync.Mutex
 	nextId    int
@@ -493,7 +494,7 @@ func startUserGateHarness(t testing.TB, ctx context.Context, cli *userGatewayCli
 		t.Fatal(err)
 	}
 	settings := make(chan *userGateHarnessReply, 1)
-	harness := &userGateHarness{t: t, ctx: ctx, name: name, input: input, command: started, stderr: &bytes.Buffer{},
+	harness := &userGateHarness{t: t, ctx: ctx, name: name, input: input, command: started, stderr: &userParSyncBuffer{},
 		ended: make(chan struct{}), waiting: map[int]chan *userGateHarnessReply{0: settings}}
 	started.Stderr = harness.stderr
 	if err := started.Start(); err != nil {
