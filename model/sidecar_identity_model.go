@@ -333,8 +333,8 @@ type SidecarIdentityView struct {
 // §17.9's status active (network_bridge_share, api-9), whichever of them
 // shares, and stops binding them when its row goes, at its revocation or
 // either network's deletion. A refused accept binds nothing, and nor does an
-// invite (network_acl_share), whose row goes once its uses run out while the
-// share it filed stands. Without MG6 linked no share is read, so only the
+// invite (network_acl_share), whose row goes with its window while the share it
+// filed stands. Without MG6 linked no share is read, so only the
 // caller's own network is served.
 func sidecarIdentityReadable(ctx context.Context, conn server.PgConn, callerNetworkId server.Id, networkId server.Id) bool {
 	if networkId == callerNetworkId {
