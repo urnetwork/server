@@ -222,13 +222,25 @@ func (self *userNetTeam) nameDevices(ctx context.Context, t testing.TB, natives 
 	if err != nil {
 		t.Fatal(err)
 	}
-	pin, err := self.desk().Follower().Client().ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
-		return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
-	})
+	client := self.desk().Follower().Client()
+	save := func() (*bridge.AuthPin, error) {
+		return client.ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+			return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
+		})
+	}
+	pin, err := save()
+	for errors.Is(err, sidecar.ErrConfigHeadConflict) {
+		// another device's head landed first, as a laptop's does that renews its share's signer right after a removal: the
+		// names go on top of that one
+		if err := client.CatchUp(ctx); err != nil {
+			t.Fatalf("read the head that landed before the Team's names: %v", err)
+		}
+		pin, err = save()
+	}
 	if err != nil {
 		t.Fatalf("name the Team's devices: %v", err)
 	}
-	hearUserNetLog(ctx, t, self.closing, self.desk().Follower().Client())
+	hearUserNetLog(ctx, t, self.closing, client)
 	for _, native := range natives {
 		native.AwaitConfig(ctx, t, pin.GetVersion())
 	}
