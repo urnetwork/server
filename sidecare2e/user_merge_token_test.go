@@ -33,7 +33,7 @@ import (
 // Each site learns who came from its own front alone, by a token made for it; an invitation, a token or a key of one
 // site is worth nothing at another, and nothing a visitor writes passes for what the front says.
 func TestE2eUserMerge9(t *testing.T) {
-	runMergeTls(t, "MERGE-9", 3, nil, func(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
+	runMergeTls(t, "MERGE-9", 2, nil, func(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
 		team, dana := world.team(ctx, t, "dana-sites", worldAclPolicy(
 			mergeTlsRule("room", sidecar.TlsPublishAudienceInvited, `"open_routes":true`),
 			mergeTlsRule("den", sidecar.TlsPublishAudienceInvited),
@@ -56,18 +56,15 @@ func TestE2eUserMerge9(t *testing.T) {
 			sites[host].routes(ctx, t, sidecar.TlsSignInRoute{Prefix: "/", Mode: "required"}, sidecar.TlsSignInRoute{Prefix: "/news", Mode: "optional"}, sidecar.TlsSignInRoute{Prefix: "/open", Mode: "public"})
 		}
 		ann := world.visitor(ctx, t, "ann", 1<<40)
-		world.checkpoint(t)
 
 		browser := merge9Invites(ctx, t, world, sites["room"], sites["den"], ann)
 		merge9Headers(ctx, t, sites["room"], browser, ann)
 		merge9Charge(ctx, t, world, sites["tips"], ann)
-		world.checkpoint(t)
 		merge9Handoff(ctx, t, world, sites["room"], sites["tips"], browser)
 		merge9Listener(ctx, t, world, dana, sites["tips"], ann)
 		merge9ClockCase(ctx, t)
 		merge9Members(ctx, t, world, dana, sites["desk"], sites["safe"], cleo, devices[0])
 		merge9Secrets(ctx, t, world, sites)
-		world.checkpoint(t)
 	})
 }
 
@@ -146,7 +143,7 @@ func merge9Invites(ctx context.Context, t testing.TB, world *mergeTlsWorld, room
 		}
 	}
 	refused("a site that invites nobody", login(room))
-	room.invite(ctx, t, work, guest)
+	world.qualification.savesOnce(ctx, t, world.World, room.publisher.device, func() { room.invite(ctx, t, work, guest) })
 	den.invite(ctx, t, guest)
 	roomLogin, denLogin := login(room, work, guest), login(den, guest)
 	refused("a site that invites others", denLogin)
@@ -156,6 +153,7 @@ func merge9Invites(ctx context.Context, t testing.TB, world *mergeTlsWorld, room
 	}
 	stolen["ur_invite"] = roomLogin["ur_invite"]
 	refused("a site shown another site's invitation", stolen)
+	roomLogin = browser.losesRedemption(ctx, t, roomLogin, "/", nil)
 	browser.returned(t, browser.approve(ctx, t, roomLogin, nil), "/")
 	requireMergeTlsServed(t, "the site that invites Ann", browser.visit(ctx, t, room.origin+"/"))
 

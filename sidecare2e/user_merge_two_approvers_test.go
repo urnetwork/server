@@ -35,13 +35,11 @@ func TestE2eUserMerge8TwoApprovers(t *testing.T) {
 		world.closing.Plant(world.T3().Net().Capture(), "the note in each private vault", merge8PairNote)
 		cleo, devices := joinMergeTeam(ctx, t, team, "cleo", 2, world.configure)
 		desk := newMerge8PairDesk(ctx, t, world, team, dana, cleo, devices)
-		world.checkpoint(t)
 
 		desk.publishBoth(ctx, t, "cafe", desk.member, desk.admin)
 		desk.publishBoth(ctx, t, "till", desk.admin, desk.member)
 		desk.refuses(ctx, t, "kiosk")
 		desk.expectPair()
-		world.checkpoint(t)
 	})
 }
 
@@ -203,13 +201,25 @@ func (self *merge8Desk) publishBoth(ctx context.Context, t testing.TB, host stri
 		screens.Says(who.name, "the request for "+host, "host: "+host)
 	}
 	self.requireUnpublished(ctx, t, "before anyone answered", host)
+	answered := func() {}
+	if host == "cafe" {
+		// evs took the first yes, and the device that sent it hears nothing
+		answered = self.world.disturb(t, userLostPushOf(first.device))
+	}
 	self.answer(ctx, t, first, id, host)
+	answered()
 	if again := self.ask(ctx, t, settings); again != id {
 		t.Fatalf("%s: %s's approval filed another request, %s beside %s", host, first.name, again, id)
 	}
 	self.requireUnpublished(ctx, t, "on the word of "+first.name+" alone", host)
+	opened := func() {}
+	if host == "till" {
+		// what both let is in the network's log, and Dana's desktop, which put it there, hears nothing of it
+		opened = self.world.disturb(t, userLostConfigDelta())
+	}
 	self.answer(ctx, t, last, id, host)
 	self.opens(ctx, t, id, settings, service)
+	opened()
 }
 
 // Dana declines the request to publish host on the card her app shows. Cleo's laptop hears it from the network's log, since

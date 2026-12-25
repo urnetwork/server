@@ -27,7 +27,7 @@ import (
 // From another address family the asking site pays for her and the other stays shut, as it does with an empty balance,
 // an edge that does not answer and an answer the front does not know.
 func TestE2eUserMerge11(t *testing.T) {
-	runMergeTls(t, "MERGE-11", 3, nil, func(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
+	runMergeTls(t, "MERGE-11", 2, nil, func(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
 		dana := world.owner(ctx, t, "dana",
 			mergeTlsRule("paid", sidecar.TlsPublishAudienceAccounts, `"visitor_pays":"required"`),
 			mergeTlsRule("tips", sidecar.TlsPublishAudienceAccounts, `"visitor_pays":"ask"`))
@@ -35,14 +35,11 @@ func TestE2eUserMerge11(t *testing.T) {
 		tips := dana.publish(ctx, t, &sidecar.TlsPublishSettings{Host: "tips", SignIn: true, VisitorPays: "ask"})
 		ann := world.visitor(ctx, t, "ann", 1<<40)
 		bob := world.visitor(ctx, t, "bob", 1<<40)
-		world.checkpoint(t)
 
 		merge11SamePrefix(ctx, t, world, paid, ann, bob)
-		world.checkpoint(t)
 		merge11OtherFamily(ctx, t, world, paid, tips, ann)
 		merge11NoAnswer(ctx, t, world, paid, tips, ann)
 		merge11EmptyBalance(ctx, t, world, paid)
-		world.checkpoint(t)
 	})
 }
 
@@ -69,6 +66,7 @@ func merge11SamePrefix(ctx context.Context, t testing.TB, world *mergeTlsWorld, 
 			t.Fatalf("%s: the grant names prefix %s, network %s and host %s", place.family, grant.Prefix, grant.NetworkId, grant.Host)
 		}
 		paid.service.requireNone(t, "before the sign-in ended")
+		binds := browser.losesBind(ctx, t, paid, "/first")
 		for _, path := range []string{"/first", "/second"} {
 			requireMergeTlsServed(t, place.family+" "+path, browser.visit(ctx, t, paid.origin+path))
 			request := paid.service.only(t, place.family)
@@ -76,8 +74,8 @@ func merge11SamePrefix(ctx context.Context, t testing.TB, world *mergeTlsWorld, 
 				t.Fatalf("%s: the service was told %+v", place.family, request.visitor)
 			}
 		}
-		if count := mergeTlsBinds(t, "bound") - bound; count != 1 {
-			t.Errorf("%s: two requests of one connection bound %d times", place.family, count)
+		if count := mergeTlsBinds(t, "bound") - bound; count != binds {
+			t.Errorf("%s: the requests of one connection bound %d times, want %d", place.family, count, binds)
 		}
 
 		// Bob signs in on a connection of his own, and may not send a request on the one Ann pays for
