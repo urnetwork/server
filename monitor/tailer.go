@@ -421,6 +421,19 @@ var logClasses = []logClass{
 		action:    "Compare the edges' serials and their answers for one network's records at each name server, then have the edge that differs reload.",
 		verify:    "Require the next check of the records to read ok at every name server.",
 	},
+	// Sidecar's engines and their jobs name these faults themselves, so the line
+	// is classified before its error's text can match a transport class.
+	{name: "sidecar-service-alarm", services: []string{"evs", "gkm", "taskworker"},
+		re:            sidecarServiceAlarmRe,
+		sample:        sidecarServiceAlarmSample,
+		groupBy:       sidecarServiceAlarmGroup,
+		rateThreshold: 1, tier: tierWarn, playbook: "SIGNALS.md §31.2",
+		meaning:   "evs, gkm or one of their jobs met a fault their design says alarms. The frame names the engine and the kind.",
+		mechanism: "A stored object breaks its form, a key holds other bytes than its writer's, a rule of the log is broken, or a job cannot settle what it found. The process keeps what stands and refuses or passes over the rest.",
+		context:   "Most of these answer no 5xx, so the failure share does not show them. A job repeats its line at each run while the fault stands. The count measures lines, not repos.",
+		action:    "Read the line in the service's log for the repo, ref or key, all opaque, and §10, §11 for the kind. Delete nothing it names. A kind that repeats for many repos points at a release: roll it back.",
+		verify:    "Require the service's next runs without the line, and the repo's pushes and reads answering.",
+	},
 	// The fixed webhook refusal header owns classification before arbitrary
 	// loader-error details can match a generic resource or transport class.
 	{name: "payment-webhook-refused", re: paymentWebhookRefusedRe,
