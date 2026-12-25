@@ -298,6 +298,7 @@ func TestE2eUserImp2(t *testing.T) {
 			unofficial = "Claude Code on " + userPolicyTee + ": not supported by Anthropic; sidecar tests it each release."
 		)
 		desk := &userImportDesk{userImportWorld: world, closing: closing}
+		world.public.expectImportWindows(closing)
 		market := world.packs[computetest.FakePackMarketplace]
 		desk.requireStaysHome(market.Name)
 		digest, err := market.Files.Digest()
