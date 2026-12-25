@@ -21,6 +21,8 @@ package controller
 //	  start: 2026-12-14T00:00:00Z   # optional, midnight UTC: pay-ins before this are never swept
 //	  coins:                        # optional: every exchange coin is on unless enabled: false
 //	    btc: {enabled: false}       # e.g. to leave BTC out
+//	    eth: {weekly_cap_usd: 50}   # optional: the most a live week commits of the coin, in
+//	                                # whole USD; absent: twice the shadow week
 //	    zec:                        # a wallet coin's block turns it on
 //	      coinbase_deposit_address: <our Coinbase ZEC deposit address>
 //	      wallet: {rpc_url: ..., user: ..., password: ...}   # the spending zecd
@@ -64,6 +66,10 @@ const (
 	payinSweepCoinbaseVaultResource = "coinbase_payins.yml"
 	payinSweepDemandVaultResource   = "demand.yml"
 )
+
+// The largest weekly cap a coin's block may name: a slip of a few digits is
+// refused, not approved.
+const payinSweepMaxWeeklyCapUsd = 1_000_000
 
 // errPayinSweepNotConfigured: payins.yml is missing.
 var errPayinSweepNotConfigured = errors.New("payin sweep is not configured")
@@ -113,7 +119,10 @@ type payinSweepAsbYaml struct {
 type payinSweepCoinYaml struct {
 	// absent: on, for an exchange coin, and for a wallet coin whose block is
 	// there
-	Enabled                *bool              `yaml:"enabled"`
+	Enabled *bool `yaml:"enabled"`
+	// the most a live week commits of the coin, whole USD; absent: CapMultiple
+	// times the shadow week
+	WeeklyCapUsd           *int64             `yaml:"weekly_cap_usd"`
 	CoinbaseDepositAddress string             `yaml:"coinbase_deposit_address"`
 	Wallet                 *payinSweepRpcYaml `yaml:"wallet"`
 	Venue                  *struct {
@@ -154,6 +163,9 @@ type payinSweepConfig struct {
 	StartAutomatic bool
 	// the coins swept, by name
 	Enabled map[string]bool
+	// the weekly caps payins.yml names, micro-USD, by coin; a coin without one
+	// has the shadow week's (loadCaps)
+	WeeklyCapMicro map[string]int64
 	// zec's Coinbase deposit address, the one place its sweep pays
 	ZecDepositAddress string
 	ZecWallet         *payinSweepRpc
@@ -177,7 +189,7 @@ func parsePayinSweepConfig(payinsRaw []byte, coinbaseRaw []byte, demandRaw []byt
 		return nil, fmt.Errorf("%s does not parse, or has a field it should not", payinSweepVaultResource)
 	}
 	p := y.Payins
-	cfg := &payinSweepConfig{Enabled: map[string]bool{}}
+	cfg := &payinSweepConfig{Enabled: map[string]bool{}, WeeklyCapMicro: map[string]int64{}}
 	switch p.Mode {
 	case "", model.PayinSweepModeShadow:
 		cfg.Mode = model.PayinSweepModeShadow
@@ -223,6 +235,12 @@ func parsePayinSweepConfig(payinsRaw []byte, coinbaseRaw []byte, demandRaw []byt
 			coin = &payinSweepCoinYaml{}
 		}
 		cfg.Enabled[name] = true
+		if coin.WeeklyCapUsd != nil {
+			if *coin.WeeklyCapUsd <= 0 || payinSweepMaxWeeklyCapUsd < *coin.WeeklyCapUsd {
+				return nil, fmt.Errorf("%s: payins.coins.%s.weekly_cap_usd is not between 1 and %d", payinSweepVaultResource, name, payinSweepMaxWeeklyCapUsd)
+			}
+			cfg.WeeklyCapMicro[name] = *coin.WeeklyCapUsd * 1_000_000
+		}
 		rpc := func(field string, r *payinSweepRpcYaml) (*payinSweepRpc, error) {
 			if r == nil {
 				return nil, nil
@@ -257,7 +275,7 @@ func parsePayinSweepConfig(payinsRaw []byte, coinbaseRaw []byte, demandRaw []byt
 			}
 		default:
 			if coin.CoinbaseDepositAddress != "" || coin.Wallet != nil || coin.Venue != nil {
-				return nil, fmt.Errorf("%s: payins.coins.%s takes only enabled", payinSweepVaultResource, name)
+				return nil, fmt.Errorf("%s: payins.coins.%s takes only enabled and weekly_cap_usd", payinSweepVaultResource, name)
 			}
 		}
 	}
@@ -291,9 +309,9 @@ func parsePayinSweepConfig(payinsRaw []byte, coinbaseRaw []byte, demandRaw []byt
 	return cfg, nil
 }
 
-// approvalHash is the SHA-256 of what decides where money goes: the start,
-// the coins, the pinned addresses, the venue, the destination and the key's
-// name. Wallet RPCs and secrets are not in it. A live run needs payins.yml's
+// approvalHash is the SHA-256 of what decides where money goes and how much:
+// the start, the coins, the weekly caps payins.yml names, the pinned
+// addresses, the venue, the destination and the key's name. Wallet RPCs and secrets are not in it. A live run needs payins.yml's
 // approved_config_sha256 to equal it, so any change to these is a new review.
 func (self *payinSweepConfig) approvalHash() string {
 	coins := []string{}
@@ -307,6 +325,9 @@ func (self *payinSweepConfig) approvalHash() string {
 		"coins":               coins,
 		"zec_deposit_address": self.ZecDepositAddress,
 		"destination":         self.Destination,
+	}
+	if len(self.WeeklyCapMicro) != 0 {
+		canonical["weekly_cap_micro"] = self.WeeklyCapMicro
 	}
 	if self.XmrAsb != nil {
 		canonical["xmr_asb_monero_address"] = self.XmrAsb.MoneroAddress

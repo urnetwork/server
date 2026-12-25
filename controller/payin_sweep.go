@@ -36,8 +36,11 @@ package controller
 //   - Every write is journaled in the state, saved, before it is made: orders
 //     carry a UUIDv5 client order id from the slice, sends a key from the week.
 //   - Caps (owner 2026-12-10): the first full week from the start is the shadow
-//     week, whatever the mode. A coin's weekly cap is CapMultiple times the
-//     credited value of its pay-ins in that week. Live, a coin's week commits
+//     week, whatever the mode. A coin's weekly cap is the one its block in
+//     payins.yml names, else CapMultiple times the credited value of its
+//     pay-ins in that week. A coin with few pay-ins needs a named one: after a
+//     shadow week with none its cap is zero, and one below a slice's minimum
+//     never sells. Live, a coin's week commits
 //     (a batch, a wallet transfer, a USDC credit) at most its cap; the rest is
 //     held, and later weeks never take it in: it moves only when the owner
 //     releases it (bringyourctl payins release), and then goes uncapped.
@@ -762,8 +765,8 @@ func (self *payinSweepJob) attribute(ctx context.Context, now time.Time) {
 	}
 }
 
-// loadCaps reads each coin's cap from the shadow week's credited value, once
-// the shadow week is over. Before it, no coin has a cap: live does not run.
+// loadCaps reads each coin's cap, once the shadow week is over: the one
+// payins.yml names, else from that week's credited value. Before it, no coin has a cap: live does not run.
 func (self *payinSweepJob) loadCaps(ctx context.Context, now time.Time) {
 	shadowStart, shadowEnd := payinSweepShadowWeek(self.cfg.Start)
 	self.caps = map[string]int64{}
@@ -784,6 +787,9 @@ func (self *payinSweepJob) loadCaps(ctx context.Context, now time.Time) {
 			value = model.NanoCentsToMicroUsd(total.UsdValueNanoCents.Int64())
 		}
 		self.caps[coin.Name] = value * self.settings.CapMultiple
+		if named, ok := self.cfg.WeeklyCapMicro[coin.Name]; ok {
+			self.caps[coin.Name] = named
+		}
 	}
 }
 

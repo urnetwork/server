@@ -817,6 +817,57 @@ func TestPayinSweepCapHoldsAboveTwiceTheShadowWeek(t *testing.T) {
 	}
 }
 
+// A coin with no pay-ins in the shadow week has a cap of zero from it, so a
+// live week would hold all of the coin until the owner releases it, every
+// week. A cap its block names is its cap instead: that much of a live week
+// sells and the rest is held. The other coins keep the shadow week's.
+func TestPayinSweepNamedCapReplacesTheShadowWeeks(t *testing.T) {
+	yaml := strings.Replace(payinTestYaml("shadow", "", ""), "btc: {enabled: true}", "btc: {enabled: true, weekly_cap_usd: 60}", 1)
+	h := newPayinTestHarness(t, yaml, true)
+	h.cfg.Enabled = map[string]bool{"btc": true, "usdc": true}
+	h.approved()
+	_, shadowEnd := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetUsdcSolana, 10_000_000, 10, payinTestStart.Add(time.Hour))
+	// $100, all of it after the shadow week
+	h.receipt(model.CryptoAssetBtc, 200_000, 100, shadowEnd.Add(time.Minute))
+	h.run(shadowEnd.Add(2 * time.Minute))
+	state := h.state(model.PayinSweepModeLive)
+	week := payinSweepWeek(shadowEnd)
+	if len(state.Slices) != 1 || state.Slices[0].SizeBase8 != 120_000 || state.HeldBase8[week+"/btc"] != 80_000 || state.CommittedMicro[week+"/btc"] != 60_000_000 {
+		t.Fatalf("slices %d, held %v, committed %v", len(state.Slices), state.HeldBase8, state.CommittedMicro)
+	}
+	job := &payinSweepJob{cfg: h.cfg, settings: h.settings, mode: model.PayinSweepModeLive, deps: payinSweepDeps{store: h.store}}
+	job.loadCaps(context.Background(), shadowEnd)
+	if job.caps["btc"] != 60_000_000 || job.caps["usdc"] != 20_000_000 {
+		t.Fatalf("caps %v", job.caps)
+	}
+}
+
+// A named cap is part of what the owner approves: another number is another
+// config. A config that names none keeps the hash it had. A cap that is no
+// sensible number of dollars is refused.
+func TestPayinSweepNamedCapIsApproved(t *testing.T) {
+	parse := func(block string) (*payinSweepConfig, error) {
+		return parsePayinSweepConfig([]byte("payins:\n  start: 2027-01-04T00:00:00Z\n  coins:\n    btc: "+block+"\n"), nil, []byte(payinTestDemandYaml))
+	}
+	hashes := map[string]bool{}
+	for _, block := range []string{"{enabled: true}", "{weekly_cap_usd: 60}", "{weekly_cap_usd: 61}"} {
+		cfg, err := parse(block)
+		if err != nil {
+			t.Fatalf("%s: %v", block, err)
+		}
+		hashes[cfg.approvalHash()] = true
+	}
+	if len(hashes) != 3 {
+		t.Fatalf("%d hashes for three caps", len(hashes))
+	}
+	for _, block := range []string{"{weekly_cap_usd: 0}", "{weekly_cap_usd: -5}", "{weekly_cap_usd: 1000001}", "{weekly_cap_usd: 12.5}"} {
+		if _, err := parse(block); err == nil {
+			t.Fatalf("%s parsed", block)
+		}
+	}
+}
+
 // An unavailable balance cannot postpone the decision to hold receipts
 // over the cap. The second week receives nothing new.
 func TestPayinSweepCapHoldsBeforeBalanceLimits(t *testing.T) {
