@@ -219,6 +219,7 @@ func (self *userBot1VariantJourney) checkpoint(ctx context.Context, t testing.TB
 	phone := self.world.Phone
 	before := self.read(ctx, t, phone.app.Core(), content, nil)
 	if self.world.Nas != nil {
+		held := strings.TrimSuffix(self.laptop.run(ctx, t, "ls-remote", "origin", "refs/heads/main"), "\trefs/heads/main")
 		self.world.Nas.Stop()
 		repo := phone.app.Core().EvsClient().Repo(self.repoId)
 		// only the holder answers a fresh read, and one that did not ask not to wait would wait until the NAS is back
@@ -229,6 +230,20 @@ func (self *userBot1VariantJourney) checkpoint(ctx context.Context, t testing.TB
 			}
 			return errors.Is(err, sidecar.ErrEvsHolderOffline), nil
 		})
+		// Meanwhile git on the laptop goes through on what the laptop holds and says nothing of it: that this may be old
+		// is what `ur status` there says, by the NAS that is offline (DESIGN 11.11).
+		awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the laptop to say that the NAS is off", func(ctx context.Context) (bool, error) {
+			// a call may still go out on a stream the NAS left, and ends once that is given up
+			if shown, err := self.laptop.try(ctx, "ls-remote", "origin", "refs/heads/main"); err == nil && strings.TrimSpace(shown) != held+"\trefs/heads/main" {
+				return false, fmt.Errorf("with the NAS off git on the laptop is served main at %q, which held %s", shown, held)
+			}
+			words, err := self.world.Laptop.run(ctx, "status")
+			return err == nil && strings.HasSuffix(userBot1StorageLine(words), ", offline"), nil
+		})
+		self.laptop.run(ctx, t, "pull", "--quiet", "--ff-only", "origin", "main")
+		if head := self.laptop.head(ctx, t); head != held {
+			t.Fatalf("a pull with the NAS off left the laptop at %s, which held main at %s", head, held)
+		}
 		self.world.Nas.Start(ctx, t)
 		self.world.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 		// Until a device has reached the NAS again it reads what it holds, git on it is served that, and what needs the
@@ -244,6 +259,10 @@ func (self *userBot1VariantJourney) checkpoint(ctx context.Context, t testing.TB
 		if shown := self.laptop.run(ctx, t, "ls-remote", "origin", "refs/heads/main"); strings.TrimSpace(shown) != tip+"\trefs/heads/main" {
 			t.Fatalf("git on the laptop is served main at %q with the NAS back, which holds %s", shown, tip)
 		}
+		if words, err := self.world.Laptop.run(ctx, "status"); err != nil ||
+			!strings.Contains(userBot1StorageLine(words), "network on ") || strings.Contains(userBot1StorageLine(words), "offline") {
+			t.Fatalf("with the NAS back ur status on the laptop says, %v:\n%s", err, words)
+		}
 	} else {
 		id := phone.app.Core().Identity().SidecarId
 		if err := phone.app.CloseAndWait(ctx); err != nil {
@@ -257,6 +276,16 @@ func (self *userBot1VariantJourney) checkpoint(ctx context.Context, t testing.TB
 		t.Fatalf("the plan changed while its holder was away: %+v, then %+v", before, after)
 	}
 	self.run.AddFaults(1)
+}
+
+// The line of `ur status` that says where a device's network keeps its content.
+func userBot1StorageLine(words string) string {
+	for line := range strings.Lines(words) {
+		if strings.HasPrefix(line, "storage:") {
+			return strings.TrimSpace(line)
+		}
+	}
+	return ""
 }
 
 // Stock git on what the phone exports from the signed repo: a sound history whose tip merges both changes.

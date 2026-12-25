@@ -367,3 +367,20 @@ func TestUserVariantIngressBoundsItsLog(t *testing.T) {
 		t.Fatalf("%+v, %d dropped", calls, ingress.droppedCalls)
 	}
 }
+
+// What a fault that meets each request once takes for one request: whatever id a path names, by a number, a UUID, an evs
+// key's hex or a longer token, with a digit or a letter first.
+func TestUserVariantPathNamesNoId(t *testing.T) {
+	for path, want := range map[string]string{
+		"/evs/v1/repos/90de114e708926702bdfde56abc3cfd9/log":                   "/evs/v1/repos/*/log",
+		"/evs/v1/repos/ab0de114e708926702bdfde56abc3cfd/push/17/lease":         "/evs/v1/repos/*/push/*/lease",
+		"/sidecar/01a2ab0c-0284-5e3d-0447-e91d9e304069":                        "/sidecar/*",
+		"/token/zyxwvutsrqponmlkjihgfedcbazyxwvutsrqponmlkjihgfedcba/redeemed": "/token/*/redeemed",
+		"/network/config/delta":                                                "/network/config/delta",
+		"/3d/models":                                                           "/3d/models",
+	} {
+		if named := userVariantPathId.ReplaceAllString(path, "/*"); named != want {
+			t.Errorf("%s is named %s, not %s", path, named, want)
+		}
+	}
+}

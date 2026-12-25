@@ -4,11 +4,13 @@ package sidecare2e
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -19,7 +21,7 @@ import (
 // Dee opens it again.
 func TestE2eUserTeam1DesktopJoins(t *testing.T) {
 	requireUserSdkFixture(t)
-	qualification := qualifyUserTeam(t, "TEAM-1", 1, "")
+	qualification := qualifyUserTeam(t, "TEAM-1", 2, "")
 	closing := newCaseClose(t, "TEAM-1", nil)
 	closing.leaveOut("the case enrolls one device and moves no file", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the case reads the admission in the network's own log", sidecartest.CaseCheckRecord)
@@ -73,6 +75,15 @@ func TestE2eUserTeam1DesktopJoins(t *testing.T) {
 		}
 		keys := &s12SdkKeyStore{values: map[string]string{}}
 		app.SetTeamJoinStore(keys)
+		// api takes her yes and its answer is lost: the app says so, keeps no link, and she opens it once more
+		if qualification.falls() {
+			lost := qualification.put(t, world, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/member-invite-accept", Count: 1})
+			unanswered := acceptUserTeam1Link(t, app, invite.Link)
+			lost()
+			if unanswered.Ok || unanswered.InviteKept || unanswered.Message == "" || userTeam1KeepsLink(keys, invite.Link) {
+				t.Fatalf("Dee opens the link and no answer comes: ok %t, kept %t, %q", unanswered.Ok, unanswered.InviteKept, unanswered.Message)
+			}
+		}
 		accepted := acceptUserTeam1Link(t, app, invite.Link)
 		if !accepted.Ok || !accepted.InviteKept || accepted.NetworkId != team.NetworkId || !userTeam1KeepsLink(keys, invite.Link) {
 			t.Fatalf("Dee opens the link again: ok %t, kept %t, %s", accepted.Ok, accepted.InviteKept, accepted.Message)
@@ -102,9 +113,15 @@ func TestE2eUserTeam1DesktopJoins(t *testing.T) {
 		if state := observer.State(); state.Member(sidecar.Id(accepted.MemberId)) != nil || state.SidecarRow(joinedId) != nil {
 			t.Fatal("Dee is in the team with nobody's yes")
 		}
-		// api, which holds the devices that wait, starts again before Ana answers
-		qualification.checkpoint(t, world, userTeamApi)
-		approveUserTeam1OnLaptop(ctx, t, ana.Sidecar(), number, joinedId)
+		// or api's answer to Ana's yes is lost: her laptop says that it is pending and posts it again, and it admits once
+		if qualification.falls() {
+			lost := qualification.put(t, world, userLostStatement(ana.Sidecar().Identity().ClientId))
+			decideUserTeam1OnLaptop(ctx, t, ana.Sidecar(), number, joinedId, sidecar.ErrSidecarActPending)
+			lost()
+			userPostAgain(ctx, t, ana.Sidecar())
+		} else {
+			approveUserTeam1OnLaptop(ctx, t, ana.Sidecar(), number, joinedId)
+		}
 		userRecoveryWait(ctx, t, "Dee's desktop to find itself in the team", func() (bool, error) {
 			return readUserTeam1Admission(t, app).Admitted, nil
 		})

@@ -477,7 +477,7 @@ type computeT3TimedEnv struct {
 }
 
 type computeT3TimedDb struct {
-	operator.Db
+	db  operator.Db
 	env *computeT3TimedEnv
 }
 
@@ -486,7 +486,7 @@ func (self *computeT3TimedEnv) Db() (operator.Db, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &computeT3TimedDb{Db: db, env: self}, nil
+	return &computeT3TimedDb{db: db, env: self}, nil
 }
 
 func (self *computeT3TimedEnv) lastTx() time.Time {
@@ -495,11 +495,15 @@ func (self *computeT3TimedEnv) lastTx() time.Time {
 	return self.last
 }
 
+func (self *computeT3TimedDb) Db(ctx context.Context, callback func(conn operator.DbConn) error, options ...operator.DbOption) error {
+	return self.db.Db(ctx, callback, options...)
+}
+
 func (self *computeT3TimedDb) Tx(ctx context.Context, callback func(tx operator.DbTx) error, options ...operator.DbOption) error {
 	self.env.stateLock.Lock()
 	self.env.last = time.Now()
 	self.env.stateLock.Unlock()
-	return self.Db.Tx(ctx, callback, options...)
+	return self.db.Tx(ctx, callback, options...)
 }
 
 // Two devices change the plan at once: the second asks Stripe only once what Stripe did for the first is recorded, so

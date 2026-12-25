@@ -22,6 +22,7 @@ import (
 
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -50,10 +51,8 @@ func TestE2eUserAttach13(t *testing.T) {
 		world.public.expectWindowEnds(closing, 8)
 		closing.Plant(world.T3().Net().Capture(), "connection label", attach13Label)
 		services := openUserTool4(ctx, t, world)
-		attach13Issuers(ctx, t, world, services, closing)
-		qualification.checkpoint(t, world.World)
-		attach13Declarations(ctx, t, world, closing)
-		qualification.checkpoint(t, world.World)
+		attach13Issuers(ctx, t, world, services, closing, qualification)
+		attach13Declarations(ctx, t, world, closing, qualification)
 
 		services.requireNoSecret()
 		qualification.finish(t)
@@ -62,7 +61,7 @@ func TestE2eUserAttach13(t *testing.T) {
 }
 
 // Step 1: the employer's server first publishes OAuth metadata alone, then OpenID discovery.
-func attach13Issuers(ctx context.Context, t testing.TB, world *userToolWorld, services *userToolServices, closing *caseClose) {
+func attach13Issuers(ctx context.Context, t testing.TB, world *userToolWorld, services *userToolServices, closing *caseClose, qualification *userReviewQualification) {
 	t.Helper()
 	desk, phone := world.desk, world.phone.app
 	connect := []string{
@@ -114,6 +113,8 @@ func attach13Issuers(ctx context.Context, t testing.TB, world *userToolWorld, se
 		return services.employer.DialContext(ctx, "tcp", net.JoinHostPort(userToolEmployerHost, "443"))
 	})
 	before := len(plain.Requests())
+	// her vault took the connection and the answer to it is lost: she has one, by one sign-in
+	saved := qualification.disturb(t, world.World, userLostPush(1, world.vaultId))
 	screen, err := services.signInAtDesk(ctx, desk, services.browser(&computetest.FakeOauthConsent{User: "dana"}), connect...)
 	closing.Screens().Showed("laptop", "the connected service", screen)
 	closing.Screens().Says("laptop", "the connected service", "Sign in at:", "connected   "+attach13Label+": ")
@@ -129,6 +130,7 @@ func attach13Issuers(ctx context.Context, t testing.TB, world *userToolWorld, se
 		closing.Screens().Showed(device, "her connections", view.Label+" "+string(view.State))
 		closing.Screens().Says(device, "her connections", attach13Label, string(sidecar.ConnectionStateActive))
 	}
+	saved()
 	closing.Effects().Did(attach13Connections, attach13Label)
 	closing.Effects().Read(attach13Connections, func(ctx context.Context) ([]string, error) {
 		views, err := sidecar.SettledConnectionRead(ctx, phone.Core(), phone.Core().ConnectionViews)
@@ -144,7 +146,7 @@ func attach13Issuers(ctx context.Context, t testing.TB, world *userToolWorld, se
 }
 
 // Step 2: a top-level client that serves no egress, declared without strict expiry and then with it.
-func attach13Declarations(ctx context.Context, t testing.TB, world *userToolWorld, closing *caseClose) {
+func attach13Declarations(ctx context.Context, t testing.TB, world *userToolWorld, closing *caseClose, qualification *userReviewQualification) {
 	t.Helper()
 	defer session.Testing_SetSessionCreationEnabled(true)()
 	network := newMerge5Network(ctx, t, world.World)
@@ -183,6 +185,15 @@ func attach13Declarations(ctx context.Context, t testing.TB, world *userToolWorl
 	home, err := network.clients.start(ctx, "home")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if qualification.falls() {
+		// refused at the lb while it asks, it has no client and no place, and asks again
+		refused := qualification.put(t, world.World, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/auth-client", Status: http.StatusServiceUnavailable, Count: 1})
+		if err := network.enroll(ctx, t, home, false); err == nil {
+			t.Error("the client is told that it enrolled, and the lb refused it")
+		}
+		refused()
+		network.requireSessions(ctx, t, "after the refused enrollment", 1, 0, 0)
 	}
 	if err := network.enroll(ctx, t, home, false); err != nil {
 		t.Fatalf("enroll the client that serves no egress, the cap full: %v", err)

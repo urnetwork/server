@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -337,7 +339,6 @@ func TestE2eUserDec1(t *testing.T) {
 		defer clear(words)
 		home.write(ctx, t)
 		work.write(ctx, t)
-		qualification.checkpoint(t, world)
 
 		// 1. Nothing is lost while the network opens, and nothing says so while the phone is locked.
 		home.refuseStartOver(ctx, t, true, sdk.SidecarCodeStartOverNothingLost)
@@ -448,9 +449,20 @@ func TestE2eUserDec1(t *testing.T) {
 		home.requireWaiting(t)
 		home.requireRetained(t, sealed)
 		work.reopen(ctx, t)
-		qualification.checkpoint(t, world)
 
 		// 3. The new device's enrollment is what removes the old one's files, and it removes nothing of the network.
+		if qualification.falls() {
+			// api bound the new device and the phone hears nothing of it: it still waits, with the old device's files
+			over := qualification.put(t, world, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/sidecar/bind", Count: 1})
+			result := userDecAnswer(ctx, t, "the enrollment whose answer was lost", func(callback sdk.SidecarResultCallback) {
+				home.app.EnrollWithDevice(home.device, callback)
+			})
+			over()
+			if result.Ok {
+				t.Fatal("the phone says it enrolled with no answer to its enrollment")
+			}
+			home.requireRetained(t, sealed)
+		}
 		enrollUserSdkPhone(ctx, t, home.userSdkPhone)
 		replacement := home.app.Core().Identity()
 		if replacement.SidecarId == home.sidecarId {
@@ -479,7 +491,24 @@ func TestE2eUserDec1(t *testing.T) {
 		if _, err := home.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
 			t.Fatalf("the approved phone did not verify its network: %v", err)
 		}
-		position := userLifeRevokePhone(ctx, t, second.app, home.sidecarId)
+		position := uint64(0)
+		if qualification.falls() {
+			// the revocation is in the network's log, and the phone that signed it hears nothing: Dana is told that it goes
+			// again until it lands, and the log holds it once
+			over := qualification.put(t, world, userLostConfigDelta())
+			result := askUserLifeRevocation(ctx, t, second.app, home.sidecarId)
+			over()
+			if result.Value != "" || !strings.Contains(result.Message, "its post goes again") {
+				t.Fatalf("a revocation that had no answer: %+v", result)
+			}
+			client := second.app.Core().ConfigFollower().Client()
+			if err := client.CatchUp(ctx); err != nil {
+				t.Fatal(err)
+			}
+			position = client.Pin().GetVersion()
+		} else {
+			position = userLifeRevokePhone(ctx, t, second.app, home.sidecarId)
+		}
 		if err := networks[0].Sync(ctx, position); err != nil {
 			t.Fatalf("follow the old device's revocation: %v", err)
 		}

@@ -35,15 +35,12 @@ func TestE2eUserMerge8(t *testing.T) {
 		team, dana := world.team(ctx, t, "dana-gate", mergeTlsRequests(t, "autogroup:member", "cafe", "till", "shop", "wiki"))
 		cleo, devices := joinMergeTeam(ctx, t, team, "cleo", 2, world.configure)
 		desk := newMerge8Desk(ctx, t, world, team, dana, cleo, devices)
-		world.checkpoint(t)
 
 		cafe, wiki := desk.publish(ctx, t)
-		world.checkpoint(t)
 		desk.rules(ctx, t, cafe, wiki)
 		desk.routes(ctx, t, cafe, wiki)
 		merge8Standalone(ctx, t, world)
 		desk.expect()
-		world.checkpoint(t)
 	})
 }
 
@@ -62,7 +59,9 @@ type merge8Desk struct {
 	world  *mergeTlsWorld
 	dana   *mergeTlsPublisher
 	laptop *mergeTlsPublisher
-	record *sidecar.SidecarRecord
+	// the Team's record, as the laptop writes and reads it where Cleo may
+	recordId sidecar.Id
+	record   *sidecar.SidecarRecord
 	// Cleo's own phone, and Dana's desktop
 	member, admin *merge8Approver
 	// Cleo's other approving device, where she has one
@@ -121,7 +120,7 @@ func newMerge8Desk(ctx context.Context, t testing.TB, world *mergeTlsWorld, team
 		}
 		return &merge8Approver{name: name, device: device, record: record, approver: approver, approvals: sdk.NewSidecarApprovalsForTest(t, device.Sidecar())}
 	}
-	self := &merge8Desk{world: world, dana: dana, record: open(devices[0])}
+	self := &merge8Desk{world: world, dana: dana, recordId: recordId, record: open(devices[0])}
 	self.laptop = world.publisher(ctx, t, team.WorldNetwork, devices[0])
 	self.member, self.admin = approver("Cleo's phone", devices[1]), approver("Dana's desktop", dana.device)
 	self.older = sidecar.NewApprovalApprover(dana.device.Sidecar(), merge8OlderLog{RecordApprovals: self.admin.record.Approvals()})
@@ -305,7 +304,23 @@ func (self *merge8Desk) publish(ctx context.Context, t testing.TB) (cafe, wiki *
 			}
 			self.approve(ctx, t, self.admin, id, host)
 		} else {
+			answered := func() {}
+			if host == "cafe" {
+				// Cleo's yes is in the Team's record, and her phone hears nothing of it
+				answered = self.world.disturb(t, mergeLostPushOf(self.member.device))
+			}
 			self.approve(ctx, t, self.member, id, host)
+			answered()
+		}
+		requireUserDecidedOnce(ctx, t, self.record, self.recordId, id, map[bool]int{false: 1, true: 2}[row.admin])
+		if host == "till" && self.world.qualification.falls() {
+			// the publish the approval lets through is in the network's log, and the laptop, which hears nothing of it, asks
+			// Cleo to publish again: that sends the statements she signed once more, and uses no second approval
+			published := self.world.qualification.put(t, self.world.World, userLostConfigDelta())
+			if result, err := self.laptop.publishTls(ctx, row.settings); !errors.Is(err, sidecar.ErrSidecarActPending) {
+				t.Fatalf("a publish that had no answer: %+v, %v", result, err)
+			}
+			published()
 		}
 		result, err := self.laptop.publishTls(ctx, row.settings)
 		if err != nil || len(result.GrantId) == 0 {
@@ -444,7 +459,16 @@ func (self *merge8Desk) rules(ctx context.Context, t testing.TB, cafe, wiki *mer
 		{args: table(cafe.host, "/api=public"), closed: true},
 		{args: guests},
 	} {
-		output := terminal.confirm(t, ctx, question, "y", row.args...)
+		output := ""
+		if row.closed {
+			self.world.qualification.savesOnce(ctx, t, self.world.World, self.dana.device, func() error {
+				printed, err := answerUserCliPrompt(t, terminal.terminal.command(ctx, terminal.terminal.executable, row.args...), question, "[y/N] ", "y", nil)
+				output = string(printed)
+				return err
+			})
+		} else {
+			output = terminal.confirm(t, ctx, question, "y", row.args...)
+		}
 		self.world.closing.Screens().Showed("Dana's terminal", "the rules", output)
 		if !strings.Contains(output, "saved in the network's config") || strings.Contains(output, "carries no open routes") != row.closed {
 			t.Errorf("ur %s: %s", strings.Join(row.args, " "), output)

@@ -68,8 +68,17 @@ func (self *userImportDesk) finishClose(ctx context.Context, t testing.TB) {
 		})
 	}
 	self.closing.leaveOut("a review and a declined import cost nothing: no room opens and no model is asked", sidecartest.CaseCheckMoney)
-	self.closing.leaveOut("the case writes each request and its decision, which the daemon reads back from the signed log before the Get ends",
-		sidecartest.CaseCheckRecord)
+	// a review, a declined import and one never asked for leave the network's log as the setup and the case's own statements
+	// made it
+	deviceNames := map[sidecar.Id]string{
+		self.network.Owner().Sidecar().Identity().SidecarId: userToolLaptop, self.phone.app.Core().Identity().SidecarId: userToolPhone,
+	}
+	record := self.closing.authorityRecord("Dana's network", self.network.Owner().Follower().Client(), deviceNames)
+	record.Holds("sidecar_admit", "by "+userToolLaptop)
+	for _, statement := range append(userToolVaultStatements(ctx, t, self.userToolWorld, deviceNames), self.statements...) {
+		kind, by, _ := strings.Cut(statement, " ")
+		record.Holds(kind, by)
+	}
 	self.closing.finish(ctx, t)
 }
 

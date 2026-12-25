@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -115,6 +116,11 @@ func newUserSdkWorldAt(t testing.TB, port int, configure ...func(*WorldSettings)
 	settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 	for _, adjust := range configure {
 		adjust(settings)
+	}
+	// a device asks the compute service for its catalog now and then, and for its network's policy before it fetches: where
+	// the world runs no block of it, what the device sends there is still that service's, not api's
+	if !slices.Contains(settings.T3.Sidecar.ServiceNames, worldBlockComputeLedger) {
+		settings.T3.Sidecar.ServiceNames = append(settings.T3.Sidecar.ServiceNames, worldBlockComputeLedger)
 	}
 	settings.T3.Domain = domain
 	settings.T3.Sidecar.ApiOrigin = "https://api." + domain

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/tlsedgeservice"
 )
@@ -59,7 +61,7 @@ var merge12Addresses = []string{"203.0.113.120", "2001:db8:120:1::120"}
 // site she stays signed in to asks before it charges her again; she forgets it, and it is gone; the other goes by
 // itself 90 days after she last used it.
 func TestE2eUserMerge12(t *testing.T) {
-	runMergeTls(t, "MERGE-12", 3, nil, func(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
+	runMergeTls(t, "MERGE-12", 2, nil, func(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
 		dana := world.owner(ctx, t, "dana",
 			mergeTlsRule("tips", sidecar.TlsPublishAudienceAccounts, `"visitor_pays":"ask"`),
 			mergeTlsRule("plain", sidecar.TlsPublishAudienceAccounts))
@@ -76,7 +78,6 @@ func TestE2eUserMerge12(t *testing.T) {
 		api.SetByJwt(ann.credential)
 		apps := phone.app.ConnectedApps()
 		apps.SetApi(api)
-		world.checkpoint(t)
 
 		// one site she pays for, over each family, and one she does not
 		accept, bound, paid := true, int64(0), map[sidecar.Id]bool{}
@@ -140,11 +141,9 @@ func TestE2eUserMerge12(t *testing.T) {
 		listed("after the hour retired", bound)
 		charge.months(ctx, t, now, bound)
 		merge12NoAddress(ctx, t, grant.GrantId)
-		world.checkpoint(t)
 
 		merge12Revoke(ctx, t, world, apps, ann, tips, plain, last, grant)
-		merge12Expire(ctx, t, apps, ann, tips, plain)
-		world.checkpoint(t)
+		merge12Expire(ctx, t, world, apps, ann, tips, plain)
 	})
 }
 
@@ -326,6 +325,24 @@ func merge12NoAddress(ctx context.Context, t testing.TB, grantId sidecar.Id) {
 	}
 }
 
+// The next point of the case, one of Ann's taps in the app. Where a chaos run loses the issuer's answer to it the app
+// says that it could not reach the issuer, and claims nothing; she taps again, and what the first tap ended stays ended.
+func merge12Tap(t testing.TB, world *mergeTlsWorld, what string, tap func() (string, error)) {
+	t.Helper()
+	if world.qualification.falls() {
+		over := world.qualification.put(t, world.World, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/oauth/charge-grant-revoke", Count: 1})
+		raw, err := tap()
+		over()
+		if answer := userReviewJson[sdk.SidecarResult](t, raw, err); answer.Ok || answer.Code != "unavailable" {
+			t.Fatalf("%s, whose answer was lost: %s", what, raw)
+		}
+	}
+	raw, err := tap()
+	if answer := userReviewJson[sdk.SidecarResult](t, raw, err); !answer.Ok {
+		t.Fatalf("%s: %s", what, raw)
+	}
+}
+
 // Ann stops paying in the app: the site stays hers, and asks her again before it charges her.
 func merge12Revoke(ctx context.Context, t testing.TB, world *mergeTlsWorld, apps *sdk.SidecarConnectedApps, ann *mergeTlsVisitor, tips, plain *mergeTlsSite, browser *mergeTlsBrowser, grant *sidecar.TlsChargeGrantClaims) {
 	t.Helper()
@@ -336,10 +353,7 @@ func merge12Revoke(ctx context.Context, t testing.TB, world *mergeTlsWorld, apps
 		t.Fatalf("a remembered site asks Ann again: %+v", shown)
 	}
 
-	raw, err := apps.Revoke(grant.GrantId.String())
-	if answer := userReviewJson[sdk.SidecarResult](t, raw, err); !answer.Ok {
-		t.Fatalf("stop paying: %s", raw)
-	}
+	merge12Tap(t, world, "stop paying", func() (string, error) { return apps.Revoke(grant.GrantId.String()) })
 	state := merge12Await(ctx, t, apps, "after Ann stopped paying", func(state *merge12Apps) bool {
 		site := state.site(tips.origin)
 		return len(state.Sites) == 2 && site != nil && site.Charge != nil && site.Charge.Revoked && !site.Refreshing && !site.AcceptCharge
@@ -382,12 +396,9 @@ func merge12Revoke(ctx context.Context, t testing.TB, world *mergeTlsWorld, apps
 }
 
 // Ann forgets one site in the app, and the other goes 90 days after she last used it.
-func merge12Expire(ctx context.Context, t testing.TB, apps *sdk.SidecarConnectedApps, ann *mergeTlsVisitor, tips, plain *mergeTlsSite) {
+func merge12Expire(ctx context.Context, t testing.TB, world *mergeTlsWorld, apps *sdk.SidecarConnectedApps, ann *mergeTlsVisitor, tips, plain *mergeTlsSite) {
 	t.Helper()
-	raw, err := apps.Forget(tips.origin)
-	if answer := userReviewJson[sdk.SidecarResult](t, raw, err); !answer.Ok {
-		t.Fatalf("forget the site: %s", raw)
-	}
+	merge12Tap(t, world, "forget the site", func() (string, error) { return apps.Forget(tips.origin) })
 	state := merge12Await(ctx, t, apps, "after Ann forgot a site", func(state *merge12Apps) bool { return state.site(tips.origin) == nil })
 	if len(state.Sites) != 1 || state.site(plain.origin) == nil {
 		t.Fatalf("after Ann forgot a site the app lists %+v", state.Sites)

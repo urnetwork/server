@@ -36,6 +36,8 @@ import (
 	"time"
 
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/urnetwork/sidecar/mcp"
 )
 
 // Its value is the session's rec6Start.
@@ -239,6 +241,8 @@ type rec6Move struct {
 	Args map[string]any `json:"args,omitempty"`
 	// The person's answer where the harness asks before the call.
 	Allow bool `json:"allow,omitempty"`
+	// The server may refuse the call, which the reply then says. It fails the session otherwise.
+	MayRefuse bool `json:"may_refuse,omitempty"`
 }
 
 // What a session tells after it opened and after each move.
@@ -256,6 +260,8 @@ type rec6Reply struct {
 	Asked string `json:"asked,omitempty"`
 	// The server's answer, absent where the person declined.
 	Result json.RawMessage `json:"result,omitempty"`
+	// What the server said as it refused the call, "" where it answered.
+	Refused string `json:"refused,omitempty"`
 	// What the hooks of the session's start or of a told event printed for the harness, and what they said was wrong with
 	// the event.
 	Printed   []string `json:"printed,omitempty"`
@@ -667,6 +673,11 @@ func (self *rec6Session) callTool(ctx context.Context, move *rec6Move, reply *re
 		}
 	}
 	result, err := self.relay.CallTool(ctx, &mcpclient.CallToolParams{Name: move.Tool, Arguments: args})
+	if code, _, ok := mcp.McpErrorCode(err); ok && code == mcp.McpCodeRefused && move.MayRefuse {
+		// a harness has no hook of ur's for a call that failed
+		reply.Refused = err.Error()
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("call %s: %w", move.Tool, err)
 	}

@@ -42,7 +42,7 @@ func TestE2eUserInst13(t *testing.T) {
 			}
 		}
 
-		disturbed := world.disturb(t)
+		disturbed := world.disturbRecord(t)
 		session := laptop.open(ctx, t, userFlClaude, "dana-agent-session", laptop.project(t, "site"))
 		session.prompt(t, prompt)
 
