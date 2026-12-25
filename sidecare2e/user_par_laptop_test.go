@@ -428,7 +428,13 @@ func newUserParMachine(ctx context.Context, t testing.TB, desk *userParDesk, dev
 // Starts the machine's daemon with Git and the Harness, and opens the app and the CLI over it.
 func (self *userParMachine) serve(ctx context.Context, t testing.TB, gitBinary, executable string) {
 	t.Helper()
-	self.git = newUserStoreGitDevice(ctx, t, self.device, gitBinary, filepath.Dir(executable))
+	self.serveOver(t, newUserStoreGitDevice(ctx, t, self.device, gitBinary, filepath.Dir(executable)), executable)
+}
+
+// serve over git, whose daemon runs already: a device that asks another root for its network's label waits for none.
+func (self *userParMachine) serveOver(t testing.TB, git *userStoreGitDevice, executable string) {
+	t.Helper()
+	self.git = git
 	for _, method := range slices.Concat(self.git.daemon.HarnessMethods(), sidecar.ProgramDaemonMethods(self.git.daemon)) {
 		if err := self.git.daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
