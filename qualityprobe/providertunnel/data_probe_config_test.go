@@ -13,6 +13,7 @@ func TestDataOnlyProbeSettingsAreExplicit(t *testing.T) {
 		want.ProviderProbe = false
 		want.DataOnlyProviderProbe = enabled
 		want.FixedDestinationRetryMin = 0
+		want.DownloadStartWindowByteCount = 0
 		allowDirect := false
 		want.OverrideAllowDirect = &allowDirect
 		// the probe's egress verdicts (TestProviderTunnelSecurityPolicyKeepsTheNetworkVerdicts)
