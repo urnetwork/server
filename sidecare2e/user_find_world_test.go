@@ -94,8 +94,9 @@ type userFindWorld struct {
 	// the release of the ripgrep that every rg call is held to
 	oracle  string
 	vaultId sidecar.Id
-	// the agent in the laptop's app, which holds the text of what it pushes
-	desk *userFindAgent
+	// the laptop's app, and the agent in it, which holds the text of what it pushes
+	deskPhone *userSdkPhone
+	desk      *userFindAgent
 	// the agent in the phone's app
 	phone *userFindAgent
 }
@@ -186,22 +187,22 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 	self.oracle, _, _ = strings.Cut(string(version), "\n")
 	t.Logf("the oracle is %s", self.oracle)
 
-	deskPhone := self.AddPhone(ctx, t)
+	self.deskPhone = self.AddPhone(ctx, t)
 	owner := self.Phone.app.Core()
 	if self.Nas != nil {
 		// an index is storage format 2's, which a Community store takes from when its person turns it on (§11.12)
 		self.Nas.TurnOnFormat2(ctx, t)
 		awaitUserFormat2(ctx, t, userVariantPhone, owner)
-		awaitUserFormat2(ctx, t, userFindDeskName, deskPhone.app.Core())
+		awaitUserFormat2(ctx, t, userFindDeskName, self.deskPhone.app.Core())
 	}
 	self.vaultId = openUserFindVault(ctx, t, owner, owner.EvsClient(), owner.ConfigFollower().Client(), self.Network.MemberId())
-	for _, app := range []*sdk.Sidecar{deskPhone.app, self.Phone.app} {
+	for _, app := range []*sdk.Sidecar{self.deskPhone.app, self.Phone.app} {
 		self.awaitKey(ctx, t, app.Core(), self.vaultId)
 		// Dana has the app open, on Wi-Fi and power
 		app.GetSearch().SetConditions(true, true, false)
 		app.GetSearch().SetForeground(true)
 	}
-	self.desk = openUserFindAgent(ctx, t, "laptop", userFindDeskName, deskPhone.app, false)
+	self.desk = openUserFindAgent(ctx, t, "laptop", userFindDeskName, self.deskPhone.app, false)
 	self.phone = openUserFindAgent(ctx, t, "phone", userVariantPhone, self.Phone.app, true)
 	return ctx, self
 }
@@ -239,15 +240,28 @@ func (self *userFindWorld) loseStore(ctx context.Context, t testing.TB, repo *us
 		}); err != nil {
 			t.Fatalf("the hosted services away from Dana's apps: %v", err)
 		}
-		self.Ingress.SetOffline(userVariantPhone, false)
+		self.returnOnline()
 	}
 	self.awaitOnline(ctx, t, repo)
 	self.run.AddFaults(1)
 }
 
+// The network of both apps is back, which the system of each tells its app, as it does when flight mode ends. An app that
+// nothing tells tries again within ReconnectMaxTimeout.
+func (self *userFindWorld) returnOnline() {
+	self.Ingress.SetOffline(userVariantPhone, false)
+	for _, phone := range []*userSdkPhone{self.Phone, self.deskPhone} {
+		phone.device.NetworkChanged()
+	}
+}
+
 // Waits until both apps reach the store again, and starts anew the agent of one whose session ended meanwhile.
 func (self *userFindWorld) awaitOnline(ctx context.Context, t testing.TB, repo *userFindRepo) {
 	t.Helper()
+	start := time.Now()
+	defer func() {
+		t.Logf("both apps reached their store %s after it was back", time.Since(start).Round(time.Millisecond))
+	}()
 	for _, agent := range []*userFindAgent{self.phone, self.desk} {
 		if err := waitUserFind(ctx, t, func() error {
 			evs := agent.core.EvsClient()

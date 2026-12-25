@@ -404,7 +404,7 @@ func (self *userFind4Journey) changeWhileAway(ctx context.Context, t testing.TB)
 		repo.searchAway(ctx, t, older[repo], search...)
 	}
 
-	self.Ingress.SetOffline(userVariantPhone, false)
+	self.returnOnline()
 	self.awaitOnline(ctx, t, self.docs)
 	for _, repo := range []*userFindRepo{docs, code} {
 		if notices := repo.searchOn(ctx, t, self.phone, nil, nil, search); len(notices) != 0 {
