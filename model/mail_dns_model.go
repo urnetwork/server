@@ -62,6 +62,10 @@ type MailDnsSettings struct {
 	SecondRetry   time.Duration
 	Daily         time.Duration
 	RepairMinimum int
+	// How often in a row a pass tries a network whose check or repair fails, before it goes on without it, and how many
+	// such networks it goes past: with more, the fault is not a network's own.
+	NetworkTries   int
+	FailedNetworks int
 	// Current UTC calendar window and transition limit, shared with the enrolled reader.
 	HistoryDays      int
 	ObservationLimit int
@@ -109,7 +113,7 @@ func DefaultMailDnsSettings() *MailDnsSettings {
 		BatchSize: 64, CheckTimeout: 10 * time.Second, StaleAfter: 10 * time.Minute,
 		NowInterval: time.Minute, PollInterval: 30 * time.Second, PollDuration: 10 * time.Minute,
 		GraceLimit: 24 * time.Hour, FirstRetry: time.Hour, SecondRetry: 6 * time.Hour,
-		Daily: 24 * time.Hour, RepairMinimum: 50,
+		Daily: 24 * time.Hour, RepairMinimum: 50, NetworkTries: 4, FailedNetworks: 16,
 		HistoryDays: history.HistoryDays, ObservationLimit: history.ObservationLimit, DepartureDays: 90,
 		WorkerTimeout: 15 * time.Minute, MonitorInterval: time.Hour, ResolverTimeout: 2 * time.Second,
 		SharedFaultTimeout: 3 * time.Hour,

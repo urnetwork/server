@@ -656,6 +656,9 @@ func (self *MailDnsJob) settleMailDmarc(ctx context.Context, networkId server.Id
 // The domain row can be gone for 90 days before the last managed target
 // expires. Only the network's own token owner can be removed, through the
 // normal journal, and a reverified domain is rechecked under the zone lock.
+// A suspended zone takes no write, so a domain of its network stays until the
+// suspension is lifted, out of the page, and one that fails stands in no
+// other's way: the errors are answered together once every domain was tried.
 func removeDepartedMailDomains(ctx context.Context, root string, now time.Time, limit int) error {
 	type departed struct {
 		networkId server.Id
@@ -667,8 +670,10 @@ func removeDepartedMailDomains(ctx context.Context, root string, now time.Time, 
 		result, err := conn.Query(ctx, `
 			SELECT DISTINCT c.network_id, c.domain FROM mail_dns_check c
 			WHERE c.depart_time <= $1 AND `+smtpRetentionNotHeld("c")+`
+				AND NOT EXISTS (SELECT 1 FROM network_dns_zone z
+					WHERE z.network_id = c.network_id AND z.root = $4 AND z.suspend_reason IS NOT NULL)
 			ORDER BY c.network_id, c.domain LIMIT $3
-		`, cutoff, now, limit)
+		`, cutoff, now, limit, root)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				var entry departed
@@ -677,8 +682,8 @@ func removeDepartedMailDomains(ctx context.Context, root string, now time.Time, 
 			}
 		})
 	})
-	return dnsCatchRefusal(func() {
-		for _, entry := range page {
+	remove := func(entry departed) error {
+		return dnsCatchRefusal(func() {
 			server.Tx(ctx, func(tx server.PgTx) {
 				lockNetworkDomainInTx(ctx, tx, entry.domain)
 				var eligible bool
@@ -702,8 +707,21 @@ func removeDepartedMailDomains(ctx context.Context, root string, now time.Time, 
 				`, entry.networkId, entry.domain, cutoff))
 				countRetentionDeletedRows(RetentionTableMailDnsCheck, tag.RowsAffected())
 			}, server.TxReadCommitted)
+		})
+	}
+	errs := []error{}
+	for _, entry := range page {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
 		}
-	})
+		server.HandleError(func() {
+			errs = append(errs, remove(entry))
+		}, func(raised error) {
+			errs = append(errs, raised)
+		})
+	}
+	return errors.Join(errs...)
 }
 
 // Takes the managed policies that the network's rows of domain name out of its zone, in tx, for the rows that departed
