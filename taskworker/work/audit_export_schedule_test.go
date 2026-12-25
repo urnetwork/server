@@ -10,21 +10,16 @@ import (
 	"github.com/urnetwork/server/task"
 )
 
-// The stats export loop was re-enabled 2026-08-08 after being gated for load:
-// the old loop recomputed seven 90-day aggregation passes every 30 SECONDS on
-// the primary. This pins both halves of that decision: the loop is enabled
-// (a pending_task row is scheduled), and it runs at exportStatsInterval
-// (hourly), not the old 30s cadence — so neither a re-gate nor a cadence
-// regression can land silently.
+// The stats export loop was stopped for its load once: it recomputed seven
+// 90-day aggregation passes every 30 SECONDS on the primary. This pins that it
+// runs (a pending_task row is scheduled) and runs at exportStatsInterval
+// (hourly), not the old 30s cadence.
 func TestExportStatsScheduledAtHourlyCadence(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		clientSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
 		defer clientSession.Cancel()
 
-		if exportStatsDisabled {
-			t.Fatal("export loop must be enabled (user decision 2026-08-08)")
-		}
 		if exportStatsInterval < 15*time.Minute {
 			t.Fatalf("export cadence %v is under 15m — the 30s-loop load problem returns", exportStatsInterval)
 		}
@@ -43,7 +38,7 @@ func TestExportStatsScheduledAtHourlyCadence(t *testing.T) {
 			)
 			server.WithPgResult(result, err, func() {
 				if !result.Next() {
-					t.Fatal("ScheduleExportStats scheduled nothing while enabled")
+					t.Fatal("ScheduleExportStats scheduled nothing")
 				}
 				var runAt time.Time
 				server.Raise(result.Scan(&taskId, &runAt))

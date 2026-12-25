@@ -25,6 +25,8 @@ var removedNames = []removedName{
 	// an exchange setting nothing had read since packet allowance became
 	// Redis-only
 	{name: "ContractHoleCompatibilityFallback"},
+	// a constant false that kept a branch for a stopped stats export
+	{name: "exportStatsDisabled"},
 }
 
 // No Go source outside tests holds a removed name as a word of its own, in
