@@ -215,7 +215,8 @@ type testGraceNetwork struct {
 func (self *testGraceWorld) network(label string, endBefore time.Duration, states ...protocol.EvsRepoState) *testGraceNetwork {
 	self.t.Helper()
 	networkId, ownerId := server.NewId(), server.NewId()
-	model.Testing_CreateNetwork(self.ctx, networkId, label+networkId.String()[:8], ownerId)
+	// by the id's random end: ids of one minute begin alike, and a test may give two networks one label
+	model.Testing_CreateNetwork(self.ctx, networkId, label+networkId.String()[24:], ownerId)
 	now := server.NowUtc()
 	model.AddTransferBalance(self.ctx, &model.TransferBalance{
 		NetworkId:             networkId,
