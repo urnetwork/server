@@ -905,9 +905,30 @@ func PeekAuthKey(ctx context.Context, bearer string) (authKey *NetworkAuthKey, r
 	return
 }
 
+// The bearer's key, its row locked in the caller's transaction, when its secret
+// matches and it is unexpired, whether or not it has a use left. It spends
+// nothing: what an enrollment asked again needs, whose first try spent the use
+// (networkClientEnrollment.stand). Every refusal wraps ErrAuthKeyRefused and
+// holds none of the bearer's text.
+func lockAuthKeyInTx(ctx context.Context, tx server.PgTx, bearer string) (*NetworkAuthKey, error) {
+	return readStandingAuthKeyBearer(ctx, tx, bearer, authKeyNow(), true)
+}
+
 // The bearer's key when its secret matches, it is unexpired at now and it has
 // a use left; with forUpdate, its row locked in the caller's transaction.
 func readAuthKeyBearer(ctx context.Context, conn server.PgCanQuery, bearer string, now time.Time, forUpdate bool) (*NetworkAuthKey, error) {
+	authKey, err := readStandingAuthKeyBearer(ctx, conn, bearer, now, forUpdate)
+	if err != nil {
+		return nil, err
+	}
+	if authKey.MaxUses <= authKey.UseCount {
+		return nil, ErrAuthKeySpent
+	}
+	return authKey, nil
+}
+
+// As readAuthKeyBearer, a key whose uses are spent included.
+func readStandingAuthKeyBearer(ctx context.Context, conn server.PgCanQuery, bearer string, now time.Time, forUpdate bool) (*NetworkAuthKey, error) {
 	authKeyId, secret, err := ParseAuthKeyBearer(bearer)
 	if err != nil {
 		return nil, err
@@ -969,9 +990,6 @@ func readAuthKeyBearer(ctx context.Context, conn server.PgCanQuery, bearer strin
 	}
 	if !now.Before(authKey.ExpireTime) {
 		return nil, ErrAuthKeyExpired
-	}
-	if authKey.MaxUses <= authKey.UseCount {
-		return nil, ErrAuthKeySpent
 	}
 	return authKey, nil
 }
