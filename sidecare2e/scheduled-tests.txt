@@ -951,6 +951,7 @@ user stack default sidecare2e TestE2eUserTmpl6Notes
 user stack default sidecare2e TestE2eUserTmpl7Pins
 user stack default sidecare2e TestE2eUserTmpl8
 user stack default sidecare2e TestE2eUserTmpl8Attempts
+user stack default sidecare2e TestE2eUserTmpl8ToolFixes
 user stack default sidecare2e TestE2eUserTmpl9
 user stack default sidecare2e TestE2eUserTmpl9Marks
 user stack default sidecare2e TestE2eUserTmpl10Guardrails
