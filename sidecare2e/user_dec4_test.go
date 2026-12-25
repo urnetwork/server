@@ -68,9 +68,11 @@ func openUserDecExit(t testing.TB, app *sdk.Sidecar) *userDecExit {
 		if err := request.ParseMultipartForm(4096); err == nil {
 			taken.form, taken.files = request.MultipartForm.Value, len(request.MultipartForm.File)
 		}
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		self.requests = append(self.requests, taken)
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.requests = append(self.requests, taken)
+		}()
 		writer.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(self.list.Close)
