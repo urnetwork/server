@@ -16,7 +16,9 @@ package work
 // Each root's cursor for each source rides the task's args, CT's own public ids, so a restart resumes where the last
 // run stopped. A cursor moves only past a batch every refused name of which reached §21.8, so a batch that fails is
 // read again. A source that cannot be read warns and acts on nothing, its cursor kept; one that fails partway has what it
-// gave before that screened, and the next run goes on from there. The cursors hold under one version of the screen's
+// gave before that screened, and the next run goes on from there. So has one still answering when its share of RunMaxTime
+// ends, which is no failure: the task runner drops the result, and so the cursors, of a run it stops at TaskMaxTime, so a
+// run ends itself first. The cursors hold under one version of the screen's
 // brand list, by its SHA-256: a release that changes the list reads CT again from the start, so every live name meets
 // the current lists. No log names a host or a network (I-13).
 
@@ -43,11 +45,13 @@ import (
 type AbuseCtWatchSettings struct {
 	// How often the watch reads CT.
 	Interval time.Duration
-	// How soon a run that used CallMaxCount with more to read continues.
+	// How soon a run that used CallMaxCount or its time with more to read continues.
 	ContinueDelay time.Duration
 	// How soon a failed run is tried again.
 	RetryInterval time.Duration
-	// The task runner's bound on one run.
+	// The longest one run reads CT, split evenly over every root's sources, so a slow one holds up no other.
+	RunMaxTime time.Duration
+	// The task runner's bound on one run, past RunMaxTime and the screening of what was read last.
 	TaskMaxTime time.Duration
 	// The most calls one run makes to one source for one root: a backlog, such as the first run's or a list
 	// change's whole history, drains over runs.
@@ -64,6 +68,7 @@ func DefaultAbuseCtWatchSettings() *AbuseCtWatchSettings {
 		Interval:      time.Hour,
 		ContinueDelay: time.Minute,
 		RetryInterval: 10 * time.Minute,
+		RunMaxTime:    20 * time.Minute,
 		TaskMaxTime:   30 * time.Minute,
 		CallMaxCount:  8,
 		Client:        client,
@@ -83,7 +88,7 @@ type AbuseCtWatchResult struct {
 	Idle bool `json:"idle"`
 	// a source could not be read, or a refused name could not reach §21.8
 	Failed bool `json:"failed"`
-	// a source used CallMaxCount with more to read
+	// a source used CallMaxCount, or its share of RunMaxTime, with more to read
 	More        bool              `json:"more"`
 	Cursors     map[string]string `json:"cursors,omitempty"`
 	ListsSha256 string            `json:"lists_sha256,omitempty"`
@@ -198,6 +203,7 @@ func (self *abuseCtWatch) run(ctx context.Context, args *AbuseCtWatchArgs) (resu
 	networkIdFacts := map[server.Id]*model.NetworkScreenFacts{}
 	reportedNames := map[string]bool{}
 	watchedKeys := map[string]bool{}
+	sourceMaxTime := self.settings.RunMaxTime / time.Duration(len(rootNames)*len(sources))
 	for _, rootName := range rootNames {
 		root := model.AbuseName(rootName)
 		if root == "" {
@@ -207,9 +213,14 @@ func (self *abuseCtWatch) run(ctx context.Context, args *AbuseCtWatchArgs) (resu
 			key := root + " " + source.Name()
 			watchedKeys[key] = true
 			cursor := result.Cursors[key]
+			// bounds the source's answers alone: what it gave by then is still screened, under ctx
+			sourceCtx, sourceCancel := context.WithTimeout(ctx, sourceMaxTime)
 			for call := range self.settings.CallMaxCount {
-				certificates, next, sourceErr := source.Issuances(ctx, root, cursor)
-				if sourceErr != nil {
+				certificates, next, sourceErr := source.Issuances(sourceCtx, root, cursor)
+				if sourceErr != nil && sourceCtx.Err() != nil {
+					// its time ended, which says nothing of the source
+					result.More = true
+				} else if sourceErr != nil {
 					glog.Warningf("[abuse]the ct watch could not read %s to its end, so it acts on %d certificates of this batch: %v\n", source.Name(), len(certificates), sourceErr)
 					result.Failed = true
 				}
@@ -230,6 +241,7 @@ func (self *abuseCtWatch) run(ctx context.Context, args *AbuseCtWatchArgs) (resu
 					result.More = true
 				}
 			}
+			sourceCancel()
 		}
 	}
 	// a root or source no longer watched takes its cursor with it

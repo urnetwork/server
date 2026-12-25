@@ -147,14 +147,17 @@ func redisClientIdsOnDatabase(list string, database int) ([]int64, error) {
 
 // What a Postgres restart runs with.
 type PostgresRestartSettings struct {
-	// How long each backend's termination may take to show, as pg_terminate_backend waits for it: past this the
-	// restart fails, since a backend that outlived it did not go down.
+	// How long the backends' termination may take to show: past this the restart fails, since a backend that outlived it
+	// did not go down.
 	TerminateTimeout time.Duration
+	// How often the restart looks whether all are gone.
+	TerminatePollInterval time.Duration
 }
 
 func DefaultPostgresRestartSettings() *PostgresRestartSettings {
 	return &PostgresRestartSettings{
-		TerminateTimeout: 5 * time.Second,
+		TerminateTimeout:      5 * time.Second,
+		TerminatePollInterval: 10 * time.Millisecond,
 	}
 }
 
@@ -176,7 +179,9 @@ func (self *PostgresRestart) String() string {
 }
 
 // Terminates every other backend of the current database and answers once each is gone. A transaction open on one rolls
-// back, and its pool connection fails at its next use.
+// back, and its pool connection fails at its next use. All are told at the same moment, as by a server that goes down: told
+// one by one with a wait for each, a backend's end would free its locks to another that still runs, and that one's
+// transaction would commit in the middle of the restart.
 func (self *PostgresRestart) Disrupt(ctx context.Context) (returnErr error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -186,26 +191,53 @@ func (self *PostgresRestart) Disrupt(ctx context.Context) (returnErr error) {
 	server.MaintenanceDb(ctx, func(conn server.PgConn) {
 		rows, err := conn.Query(
 			ctx,
-			`SELECT pg_terminate_backend(pid, $1) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend'`,
-			self.settings.TerminateTimeout.Milliseconds(),
+			`SELECT pid, backend_start, pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend'`,
 		)
 		if err != nil {
 			returnErr = err
 			return
 		}
-		defer rows.Close()
+		pids, starts := []int32{}, []time.Time{}
 		for rows.Next() {
-			terminated := false
-			if err := rows.Scan(&terminated); err != nil {
+			var pid int32
+			var start time.Time
+			// false is a backend that ended by itself before it was told
+			var told bool
+			if err := rows.Scan(&pid, &start, &told); err != nil {
+				rows.Close()
 				returnErr = err
 				return
 			}
-			if !terminated {
-				returnErr = fmt.Errorf("postgres restart: a backend outlived its termination's %s", self.settings.TerminateTimeout)
+			pids, starts = append(pids, pid), append(starts, start)
+		}
+		rows.Close()
+		if returnErr = rows.Err(); returnErr != nil {
+			return
+		}
+		waitCtx, cancel := context.WithTimeout(ctx, self.settings.TerminateTimeout)
+		defer cancel()
+		tick := time.NewTicker(self.settings.TerminatePollInterval)
+		defer tick.Stop()
+		for {
+			var left int
+			// a pid alone may be a later backend's
+			if returnErr = conn.QueryRow(
+				ctx,
+				`SELECT count(*) FROM pg_stat_activity JOIN unnest($1::int[], $2::timestamptz[]) AS told (pid, backend_start) USING (pid, backend_start)`,
+				pids,
+				starts,
+			).Scan(&left); returnErr != nil || left == 0 {
+				return
+			}
+			select {
+			case <-tick.C:
+			case <-waitCtx.Done():
+				if returnErr = ctx.Err(); returnErr == nil {
+					returnErr = fmt.Errorf("postgres restart: %d backends outlived their termination's %s", left, self.settings.TerminateTimeout)
+				}
 				return
 			}
 		}
-		returnErr = rows.Err()
 	})
 	return returnErr
 }
