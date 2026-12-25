@@ -174,10 +174,11 @@ func dnsScopeStateFromRows(state *DnsScopeState, rows []*dnsStoredRow) {
 	}
 }
 
-// Whether rows hold the scope's system set: its apex's system MX, which every set writes.
+// Whether rows hold the scope's system set: its wildcard's system MX, which every set writes and nothing else does
+// (dnsZoneWrittenScopes).
 func dnsScopeWritten(scopeApex string, rows []*dnsStoredRow) bool {
 	return slices.ContainsFunc(rows, func(row *dnsStoredRow) bool {
-		return row.set.Owner == scopeApex && row.set.Type == dns.TypeMX && row.set.Kind == dnsservice.DnsRecordKindSystem
+		return row.set.Owner == "*."+scopeApex && row.set.Type == dns.TypeMX && row.set.Kind == dnsservice.DnsRecordKindSystem
 	})
 }
 
