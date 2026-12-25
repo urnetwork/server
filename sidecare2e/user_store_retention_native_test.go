@@ -31,7 +31,7 @@ const (
 	// the file that held a secret, which goes whole
 	userStore4SecretPath = "keep/secret.bin"
 	// past what a commit carries inline, so each version has objects a drop frees
-	userStore4FileByteCount = 64 << 10
+	userStore4FileByteCount = 64 * 1024
 )
 
 // STORE-4 with a stock `ur` on both laptops, beside TestE2eUserStore4's apps: Ana drops a folder's old history at her

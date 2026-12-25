@@ -588,7 +588,7 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 
 // The most SITE-4's three devices may draw of the store's meter: they keep Sam's mail and vault there, and the meter
 // counts each request's head, some 6 KB with its proof and token, over about a thousand requests.
-const siteVaultByteCount = 32 << 20
+const siteVaultByteCount = 32 * 1024 * 1024
 
 // The label of each burner the app's mail lists.
 func siteBurners(ctx context.Context, app *sdk.Sidecar) ([]string, error) {

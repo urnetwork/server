@@ -35,12 +35,16 @@ func (self *StorageGraceWarningTemplate) DeletionDay() string {
 	return self.DeletionTime.UTC().Format("January 2, 2006")
 }
 
-// The lead as the warning says it.
+// The time left as the warning says it: the lead, or the days a late warning has left.
 func (self *StorageGraceWarningTemplate) LeadText() string {
-	if self.LeadDays == 1 {
+	days := self.LeadDays
+	if 0 < self.DaysLeft {
+		days = self.DaysLeft
+	}
+	if days == 1 {
 		return "tomorrow"
 	}
-	return fmt.Sprintf("in %d days", self.LeadDays)
+	return fmt.Sprintf("in %d days", days)
 }
 
 // The hosted count as the warning says it.
