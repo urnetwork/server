@@ -102,6 +102,7 @@ type cacheTeeWire struct {
 	sends     []*cacheTeeSend
 }
 
+// Puts each request's address and body before the capture, which looks for Dana's words in them, and sends it on.
 func (self *cacheTeeWire) RoundTrip(request *http.Request) (*http.Response, error) {
 	forwarded := request.Clone(request.Context())
 	if request.Body != nil {
@@ -394,6 +395,7 @@ type cacheTeeRequest struct {
 	tools    json.RawMessage
 }
 
+// Reads a request that an instance opened. The response key, which is new in every call, is left out of the body.
 func readCacheTeeRequest(opened []byte) (*cacheTeeRequest, error) {
 	end := bytes.LastIndex(opened, []byte(`,"e2e_response_pk":`))
 	if end < 0 {

@@ -37,6 +37,7 @@ type userPickReadClasses struct {
 	Output     int64 `json:"output"`
 }
 
+// The tokens of every class together.
 func (self *userPickReadClasses) all() int64 {
 	return self.Fresh + self.CacheWrite + self.CacheRead + self.Output
 }
@@ -177,6 +178,7 @@ type userPickReader struct {
 	results *userPickReadResults
 }
 
+// Reads the published projections, and the results where there are some, as an outsider would.
 func newUserPickReader(t testing.TB, projections, results []byte) *userPickReader {
 	t.Helper()
 	reader := &userPickReader{release: readUserPickFile[userPickReadRelease](t, "projections", projections), results: &userPickReadResults{}}
@@ -186,6 +188,7 @@ func newUserPickReader(t testing.TB, projections, results []byte) *userPickReade
 	return reader
 }
 
+// The model of id, nil without one.
 func (self *userPickReader) model(id string) *userPickReadModel {
 	for _, model := range self.release.Models {
 		if model.Id == id {
@@ -195,6 +198,7 @@ func (self *userPickReader) model(id string) *userPickReadModel {
 	return nil
 }
 
+// The result of a combination at a task, nil without one.
 func (self *userPickReader) cell(task sidecar.PickerTask, combination string) *userPickReadCell {
 	for _, cell := range self.results.Cells {
 		if cell.Task == task && cell.Combination == combination {
@@ -204,6 +208,7 @@ func (self *userPickReader) cell(task sidecar.PickerTask, combination string) *u
 	return nil
 }
 
+// The projection for a combination at a task, nil without one.
 func (self *userPickReader) projection(task sidecar.PickerTask, combination string) *userPickReadProjection {
 	for _, projection := range self.release.Projections {
 		if projection.Task == task && projection.Combination == combination {

@@ -262,6 +262,7 @@ type userHome8Network struct {
 	freed bool
 }
 
+// One warning before a store's end, as the mail states it.
 type userHome8Warning struct {
 	kind     string
 	reason   string
@@ -283,6 +284,7 @@ type userHome8Journey struct {
 	looked time.Time
 }
 
+// A journey on the case's clock, with the mails that api would send kept in place of going out.
 func newUserHome8Journey(ctx context.Context, t testing.TB, world *World, closing *caseClose) *userHome8Journey {
 	t.Helper()
 	clock := newCaseWorldClock(t, closing)
@@ -571,6 +573,7 @@ func (self *userHome8Journey) awaitPhone(ctx context.Context, app *sdk.Sidecar, 
 	return status
 }
 
+// A time as the wire has it, zero for none.
 func userHome8Millis(at time.Time) int64 {
 	if at.IsZero() {
 		return 0
@@ -594,6 +597,7 @@ func (self *userHome8Journey) requireReadOnly(ctx context.Context, network *user
 	self.requireRead(ctx, network)
 }
 
+// Holds that the network still reads its file, which the grace leaves alone.
 func (self *userHome8Journey) requireRead(ctx context.Context, network *userHome8Network) {
 	self.t.Helper()
 	requireUserHomeDowngradeRead(ctx, self.t, network.repo, userHome8FilePath, network.text, network.ack, network.Owner().Sidecar().Identity().SidecarId)
@@ -682,6 +686,7 @@ type userHome8Store struct {
 	settings *computetest.FakeAppStoreSettings
 }
 
+// The App Store and its notices, on a clock that the case moves.
 func openUserHome8Store(t testing.TB, world *World) *userHome8Store {
 	t.Helper()
 	settings := computetest.DefaultFakeStoresSettings()
@@ -832,6 +837,7 @@ type userHome8Mailbox struct {
 	mails map[string][]*userHome8Mail
 }
 
+// One warning with its mail as it was sent.
 type userHome8Mail struct {
 	warning model.StorageGraceWarning
 	subject string
@@ -962,6 +968,7 @@ func (self *userHome8Jobs) evacuate(ctx context.Context, args []byte) error {
 	return usage.Drain(ctx)
 }
 
+// Registers a job, and keeps the error of a run that fails.
 func (self *userHome8Jobs) register(name string, run sidecar.TaskFunction) {
 	self.tasks.Register(name, func(ctx context.Context, args []byte) error {
 		err := run(ctx, args)
@@ -972,6 +979,7 @@ func (self *userHome8Jobs) register(name string, run sidecar.TaskFunction) {
 	})
 }
 
+// Ends what the jobs opened, and then their worker.
 func (self *userHome8Jobs) close() {
 	for _, end := range self.closes {
 		end()

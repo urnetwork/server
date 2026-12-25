@@ -44,6 +44,7 @@ type userEncOutside struct {
 	repo   string
 }
 
+// Stands up the mirror and the git host, and gives the image a package manager that reads this mirror alone.
 func newUserEncOutside(ctx context.Context, t testing.TB, room *userImportRoom) *userEncOutside {
 	t.Helper()
 	self := &userEncOutside{mirror: filepath.Join(t.TempDir(), "mirror"), repo: filepath.Join(t.TempDir(), "harbor.git")}
@@ -73,6 +74,7 @@ func newUserEncOutside(ctx context.Context, t testing.TB, room *userImportRoom) 
 	return self
 }
 
+// Runs git as Dana, outside of every enclave.
 func (self *userEncOutside) git(ctx context.Context, t testing.TB, dir string, args ...string) string {
 	t.Helper()
 	command := exec.CommandContext(ctx, "git", append([]string{"-c", "user.name=Dana", "-c", "user.email=dana@mail.example"}, args...)...)

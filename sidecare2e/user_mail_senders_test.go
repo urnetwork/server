@@ -43,23 +43,27 @@ type userMail1Names struct {
 	names     map[string]int
 }
 
+// Counts one look for name.
 func (self *userMail1Names) note(name string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.names[strings.TrimSuffix(strings.ToLower(name), ".")]++
 }
 
+// How often name was looked for.
 func (self *userMail1Names) count(name string) int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.names[name]
 }
 
+// Counts the look, and answers as the base does.
 func (self *userMail1Names) Forward(ctx context.Context, qType dnsmessage.Type, name string) ([]byte, bool) {
 	self.note(name)
 	return self.base.Forward(ctx, qType, name)
 }
 
+// Counts the look, and answers as the base does.
 func (self *userMail1Names) ForwardDnssec(ctx context.Context, qType dnsmessage.Type, name string) ([]byte, bool) {
 	self.note(name)
 	return self.base.ForwardDnssec(ctx, qType, name)

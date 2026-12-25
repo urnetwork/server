@@ -41,6 +41,7 @@ type merge9ClockPolicy struct {
 	expires time.Time
 }
 
+// The one grant, until it ends.
 func (self *merge9ClockPolicy) PublishGrant(name string, host string, now time.Time) *sidecar.TlsPublishGrant {
 	if !now.Before(self.expires) {
 		return nil
@@ -51,14 +52,18 @@ func (self *merge9ClockPolicy) PublishGrant(name string, host string, now time.T
 	}
 }
 
+// No signer has a grant of its own.
 func (self *merge9ClockPolicy) PublishGrantOf(signerId sidecar.Id, grantId []byte, name string, host string, now time.Time) *sidecar.TlsPublishGrant {
 	return nil
 }
 
+// The policy knows no member.
 func (self *merge9ClockPolicy) MemberActive(memberId sidecar.Id, now time.Time) bool { return false }
 
+// The policy knows no device's key.
 func (self *merge9ClockPolicy) IdentityKey(sidecarId sidecar.Id) []byte { return nil }
 
+// The policy knows no device's consent.
 func (self *merge9ClockPolicy) DeviceConsented(sidecarId sidecar.Id, memberId sidecar.Id, now time.Time) bool {
 	return false
 }
@@ -68,6 +73,7 @@ type merge9ClockSecrets struct {
 	values sync.Map
 }
 
+// The value kept under name, or ErrSidecarStoreAbsent.
 func (self *merge9ClockSecrets) Get(name string) ([]byte, error) {
 	value, ok := self.values.Load(name)
 	if !ok {
@@ -76,16 +82,19 @@ func (self *merge9ClockSecrets) Get(name string) ([]byte, error) {
 	return []byte(value.(string)), nil
 }
 
+// Keeps the value in memory.
 func (self *merge9ClockSecrets) Put(name string, value []byte) error {
 	self.values.Store(name, string(value))
 	return nil
 }
 
+// A name that is absent is no error.
 func (self *merge9ClockSecrets) Delete(name string) error {
 	self.values.Delete(name)
 	return nil
 }
 
+// The names that begin with prefix.
 func (self *merge9ClockSecrets) List(prefix string) ([]string, error) {
 	names := []string{}
 	self.values.Range(func(name, _ any) bool {
@@ -102,6 +111,7 @@ type merge9ClockStream struct {
 	*net.TCPConn
 }
 
+// Drops the connection at once, as a reset stream does.
 func (self *merge9ClockStream) Reset(protocol.StreamResetCode) error {
 	return errors.Join(self.TCPConn.SetLinger(0), self.TCPConn.Close())
 }
@@ -109,6 +119,7 @@ func (self *merge9ClockStream) Reset(protocol.StreamResetCode) error {
 // The issuer, as the front's own client reaches it.
 type merge9ClockTransport func(*http.Request) (*http.Response, error)
 
+// See http.RoundTripper.
 func (self merge9ClockTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	return self(request)
 }
@@ -257,6 +268,7 @@ func (self *merge9Clock) visitor(t testing.TB, client sidecar.Id) *merge9ClockVi
 	}}
 }
 
+// Opens a page as the visitor's browser navigates to it.
 func (self *merge9Clock) get(ctx context.Context, visitor *merge9ClockVisitor, path string) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, self.origin.String()+path, nil)
 	if err != nil {

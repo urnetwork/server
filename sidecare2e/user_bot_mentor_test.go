@@ -191,6 +191,7 @@ type userBot11Args struct {
 	Close *userParDeskClose
 }
 
+// Opens Sam's desk with the release's models and one scripted model behind all of them, runs the case, and closes it.
 func withUserBot11Args(t *testing.T, which *userBot11Args, run func(ctx context.Context, t testing.TB, sam *userBot11Desk)) {
 	t.Helper()
 	args := &userParDeskArgs{Who: which.Who, Variant: which.Variant, Compute: true, Close: which.Close, Device: func(settings *sidecar.SidecarSettings) {

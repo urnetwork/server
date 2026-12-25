@@ -41,6 +41,7 @@ const (
 	userPay1CoinAtomicUnits = 1_000_000_000_000
 )
 
+// Gives this build Dana's purchase in Monero. See the file's comment.
 func init() {
 	newUserPay1Coin = func(t *testing.T) func(context.Context, *computeLedgerStripeFixture, *sidecar.ComputeClient, *sidecar.ComputeClient, func() *sidecar.ComputeInvoice) {
 		t.Cleanup(server.Config.PushSimpleResource("crypto_pay.yml", []byte(userPay1CoinPolicy)))

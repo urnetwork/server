@@ -6,6 +6,8 @@ package sidecare2e
 
 import "testing"
 
+// See the file's comment.
 func runUserLife3Store(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
 
+// See the file's comment.
 func runUserLife4Store(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }

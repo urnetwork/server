@@ -29,6 +29,7 @@ type merge1Settings struct {
 	StepTimeout time.Duration
 }
 
+// The values the cases run with.
 func defaultMerge1Settings() *merge1Settings {
 	return &merge1Settings{StepTimeout: 30 * time.Second}
 }

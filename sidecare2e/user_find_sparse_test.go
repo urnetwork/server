@@ -32,6 +32,7 @@ const (
 	userFindSparseSkipped = "src/skipped.rs"
 )
 
+// FIND-3 in a sparse worktree: a search covers the files that were never fetched, and fetches its candidates alone.
 func runUserFind3SparseWorktree(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	closing := newCaseClose(t, "FIND-3", nil)
@@ -57,6 +58,7 @@ func runUserFind3SparseWorktree(t *testing.T, run *userVariantRun) {
 	})
 }
 
+// The repo whose worktree is sparse.
 type userFind3SparseJourney struct {
 	*userFindWorld
 	// a repo that git pushes to

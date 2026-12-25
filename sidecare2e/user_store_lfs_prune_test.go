@@ -134,6 +134,7 @@ type userStore3PruneClock struct {
 	offset atomic.Int64
 }
 
+// See sidecar.Clock.
 func (self *userStore3PruneClock) Now() time.Time {
 	return self.RealClock.Now().Add(time.Duration(self.offset.Load()))
 }
@@ -209,6 +210,7 @@ func (self *userStore3Prune) requireFile(t testing.TB, what string, dir string, 
 	}
 }
 
+// The repo's address for Git.
 func (self *userStore3Prune) url() string {
 	return "ur://" + self.world.NetworkId().String() + "/id:" + self.repoId.String()
 }

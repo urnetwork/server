@@ -46,6 +46,7 @@ func configureUserMail3World(settings *WorldSettings) {
 	settings.T3.SidecarLimits.LimitKeyValues["mail_burner_creates_per_day"] = 10
 }
 
+// A home that takes and sends mail, and keeps a rotated key for only a short time.
 func userMail3Home() *userMailHomeSettings {
 	return &userMailHomeSettings{Receives: true, Sends: true, RotationKeep: userMail3ShortKeep}
 }

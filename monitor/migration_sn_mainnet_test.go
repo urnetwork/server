@@ -49,6 +49,16 @@ func (self *publishedMigrationTestEnv) Run(t *testing.T, callback func(t testing
 	})
 }
 
+// A run that asks for a partitioned layout stands on it in a pending build too.
+func TestPublishedMigrationTestEnvKeepsThePartitionSwitches(t *testing.T) {
+	t.Setenv("URNETWORK_TEST_FINISHED_TASK_PARTITIONS", "1")
+	snMainnetMigrationTestEnv().Run(t, func(t testing.TB) {
+		if !server.IsFinishedTaskPartitioned(t.Context()) {
+			t.Fatal("URNETWORK_TEST_FINISHED_TASK_PARTITIONS left finished_task plain")
+		}
+	})
+}
+
 // Every registered migration and none of a pending build's tail.
 func applyPublishedMigrations(ctx context.Context) {
 	server.ApplyDbMigrationsUpTo(ctx, server.RegisteredMigrationCount())

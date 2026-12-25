@@ -267,6 +267,7 @@ type himp12Link struct {
 	ended  chan error
 }
 
+// A link from one device to the enclave's own Harness, which refuses every other peer.
 func openHimp12Link(ctx context.Context, t testing.TB, enclave *sidecar.Sidecar, device sidecar.Id) *himp12Link {
 	t.Helper()
 	harness, err := enclave.Harness()
@@ -350,6 +351,7 @@ func himp12Events(t testing.TB, shown string) []json.RawMessage {
 	return events
 }
 
+// HIMP-12 from the image's recipe to agents opened in the enclave from Dana's terminal and her app.
 func TestE2eUserHimp12(t *testing.T) {
 	qualification := readUserToolQualification(t, "HIMP-12")
 	source := himp12Source(t)

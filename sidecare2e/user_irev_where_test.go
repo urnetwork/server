@@ -48,6 +48,7 @@ type userReviewTemplateHost struct {
 	pulls     []*sidecar.ProgramTemplateDelivery
 }
 
+// A host that has approved and delivered nothing yet.
 func newUserReviewTemplateHost() *userReviewTemplateHost {
 	return &userReviewTemplateHost{approved: map[sidecar.Id][]byte{}, receipts: map[sidecar.Id]sidecar.ProgramTemplateResult{}}
 }
@@ -63,6 +64,7 @@ func (self *userReviewTemplateHost) configure(settings *sidecar.SidecarSettings)
 	settings.Program = program
 }
 
+// Names the one runner the host answers.
 func (self *userReviewTemplateHost) use(runnerId sidecar.Id) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -76,12 +78,14 @@ func (self *userReviewTemplateHost) approve(approvalId sidecar.Id, action []byte
 	self.approved[approvalId] = bytes.Clone(action)
 }
 
+// The pull requests delivered so far.
 func (self *userReviewTemplateHost) opened() []*sidecar.ProgramTemplateDelivery {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return slices.Clone(self.pulls)
 }
 
+// The approved action, for the host's own runner alone.
 func (self *userReviewTemplateHost) TemplateDecision(ctx context.Context, runner, entry, approval sidecar.Id) ([]byte, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -92,6 +96,7 @@ func (self *userReviewTemplateHost) TemplateDecision(ctx context.Context, runner
 	return bytes.Clone(action), ctx.Err()
 }
 
+// The one repository the host has.
 func (self *userReviewTemplateHost) TemplateRepository(ctx context.Context, repository, task string) (*sidecar.ProgramTemplateRepository, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -106,6 +111,7 @@ func (self *userReviewTemplateHost) TemplateRepository(ctx context.Context, repo
 	}, ctx.Err()
 }
 
+// A checkout of the repository's base, for the host's own runner alone.
 func (self *userReviewTemplateHost) TemplateWorkspace(ctx context.Context, runner sidecar.Id, repository, base string, entry sidecar.Id) (sidecar.ProgramTemplateWorkspace, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -122,6 +128,7 @@ type userReviewCheckout struct {
 	files      map[string]string
 }
 
+// What was delivered for this entry, nil before.
 func (self *userReviewCheckout) Receipt(ctx context.Context) (*sidecar.ProgramTemplateResult, error) {
 	self.repository.stateLock.Lock()
 	defer self.repository.stateLock.Unlock()
@@ -131,16 +138,19 @@ func (self *userReviewCheckout) Receipt(ctx context.Context) (*sidecar.ProgramTe
 	return nil, ctx.Err()
 }
 
+// A stand-in for the tool: its own name and version.
 func (self *userReviewCheckout) Tool(ctx context.Context, tool, version string) (io.ReadCloser, sidecar.ProgramSha256, error) {
 	name := tool + " " + version
 	return io.NopCloser(strings.NewReader(name)), sha256.Sum256([]byte(name)), ctx.Err()
 }
 
+// Keeps the files that would be written.
 func (self *userReviewCheckout) Prepare(ctx context.Context, files map[string]string) error {
 	self.files = maps.Clone(files)
 	return ctx.Err()
 }
 
+// Passes a check that reads test2json and names the tool's own digest.
 func (self *userReviewCheckout) Check(ctx context.Context, check sidecar.ProgramTemplateCheck, verified sidecar.ProgramSha256, environment map[string]string) ([]byte, int, error) {
 	if check.Reader != "test2json" || verified != sha256.Sum256([]byte(check.Tool+" "+check.Version)) {
 		return nil, 1, sidecar.ErrProgramTemplateUnavailable
@@ -148,10 +158,12 @@ func (self *userReviewCheckout) Check(ctx context.Context, check sidecar.Program
 	return []byte(`{"Action":"pass","Package":"fixture.example","Test":"TestFixture"}`), 0, ctx.Err()
 }
 
+// What was prepared.
 func (self *userReviewCheckout) Changes(ctx context.Context) (map[string]string, error) {
 	return maps.Clone(self.files), ctx.Err()
 }
 
+// Delivers once for an entry.
 func (self *userReviewCheckout) Deliver(ctx context.Context, delivery *sidecar.ProgramTemplateDelivery) error {
 	self.repository.stateLock.Lock()
 	defer self.repository.stateLock.Unlock()
@@ -163,6 +175,7 @@ func (self *userReviewCheckout) Deliver(ctx context.Context, delivery *sidecar.P
 	return ctx.Err()
 }
 
+// Nothing is held open.
 func (self *userReviewCheckout) Close() error { return nil }
 
 // Dana's phone shows one kind 29 approval and she says yes. Answers the

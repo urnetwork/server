@@ -343,6 +343,7 @@ func maildns7TextOf(ctx context.Context, t testing.TB, networkId server.Id, owne
 	return maildnsFixText(values)
 }
 
+// The version that a network's zone stands at in the database.
 func maildns7Version(ctx context.Context, t testing.TB, root string, networkId server.Id) uint64 {
 	t.Helper()
 	version, err := model.GetDnsZoneVersion(ctx, root, networkId)

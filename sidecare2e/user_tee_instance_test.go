@@ -535,6 +535,7 @@ func (self *userTeePerson) openGateway(ctx context.Context) *userTeeGateway {
 		client: &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: userTeeCodexCount}}}
 }
 
+// Closes the gateway, its fronts and their connections.
 func (self *userTeeGateway) close() {
 	self.client.CloseIdleConnections()
 	self.fronts.Close()

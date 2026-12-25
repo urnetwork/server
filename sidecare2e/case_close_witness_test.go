@@ -68,6 +68,7 @@ func (self *caseWitnessed) relays(ctx context.Context) (bool, error) {
 // Two clients of a network, the lower id first.
 type caseClientPair [2]server.Id
 
+// Both orders of two clients give the same pair.
 func caseClientPairOf(a server.Id, b server.Id) caseClientPair {
 	if 0 < bytes.Compare(a[:], b[:]) {
 		a, b = b, a
@@ -180,6 +181,7 @@ func (self *caseClose) countConnection(request *http.Request) {
 	self.countStart(byJwt)
 }
 
+// Counts a connection to the platform by its network and client, before anything can relay for it.
 func (self *caseClose) countStart(byJwt *connect.ByJwt) {
 	networkId, clientId := server.Id(byJwt.NetworkId), server.Id(byJwt.ClientId)
 	self.stateLock.Lock()

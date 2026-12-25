@@ -700,6 +700,7 @@ func himpPins(model, version string) harnessbench.Provenance {
 		FixtureVersion: "himp-" + himpMeasured, Milestone: harnessbench.MilestoneM11, Billing: harnessbench.BillingMetered}
 }
 
+// Closes every agent's Harness, the improver's too.
 func (self *himpBench) close() {
 	for key, host := range self.hosts {
 		host.harness.Close()

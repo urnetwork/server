@@ -34,6 +34,7 @@ type userTeeOffer struct {
 	model   *computetest.FakeInferenceModel
 }
 
+// The offer's name for its model.
 func (self *userTeeOffer) name() string {
 	return userTeeSlug + "-" + self.part + "-off"
 }

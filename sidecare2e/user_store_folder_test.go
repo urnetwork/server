@@ -231,6 +231,7 @@ var userStore2HttpAddress = regexp.MustCompile(`over http on this computer it is
 // The pin `ur mount share` gives for another computer on the LAN.
 var userStore2LanPin = regexp.MustCompile(`another computer reaches it over https on this one's address and the same port and path; its certificate's pin is (sha256//\S+)`)
 
+// The repo's address for Git.
 func (self *userStore2Folder) url() string {
 	return "ur://" + self.world.NetworkId().String() + "/id:" + self.repoId.String()
 }
@@ -417,6 +418,7 @@ func (self *userStore2Folder) requireHistory(ctx context.Context, t testing.TB) 
 	return history.Versions.Get(history.Versions.Len() - 1).Version
 }
 
+// The desktop's id, or the laptop's.
 func (self *userStore2Folder) deviceId(name string) sidecar.Id {
 	if name == self.desktop.Name {
 		return self.desktop.Binding.SidecarId

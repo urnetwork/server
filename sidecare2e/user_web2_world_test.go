@@ -313,6 +313,7 @@ type userWeb2Visitor struct {
 	account *mergeTlsVisitor
 }
 
+// A visitor's browser, with the account they sign in by.
 func (self *userWeb2World) visitor(t testing.TB, name string, account *mergeTlsVisitor, address string) *userWeb2Visitor {
 	t.Helper()
 	return &userWeb2Visitor{userWeb1Browser: self.browserAt(t, name, netip.MustParseAddr(address)), world: self, account: account}
@@ -426,6 +427,7 @@ func (self *userWeb2Page) byteCount() int64 {
 	return int64(len(up) + len(down))
 }
 
+// Opens the site over a connection that stays the page's own.
 func (self *userWeb2Visitor) page(ctx context.Context, t testing.TB, site *userWeb2Site) *userWeb2Page {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, self.world.settings.VisitTimeout)
@@ -652,6 +654,7 @@ type userWeb2Account struct {
 	apps *sdk.SidecarConnectedApps
 }
 
+// The visitor's account in an app, on a phone of its own where the variant is hosted.
 func (self *userWeb2World) openAccount(ctx context.Context, t testing.TB, visitor *mergeTlsVisitor) *userWeb2Account {
 	t.Helper()
 	phone := self.Phone

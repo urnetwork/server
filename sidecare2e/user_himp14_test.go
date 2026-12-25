@@ -594,6 +594,7 @@ func (self *himp14Desk) session(ctx context.Context, runId sidecar.Id, last stri
 	return session
 }
 
+// HIMP-14 from the switch Dana turns to the calendar entry she approves on her phone.
 func TestE2eUserHimp14(t *testing.T) {
 	qualification := readUserToolQualification(t, "HIMP-14")
 	workerModel, worker := dueNamedModel("release-writer", nil)

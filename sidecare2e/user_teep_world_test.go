@@ -132,6 +132,7 @@ type userTeepSalts struct {
 	count int
 }
 
+// A log of salt lines that has seen none yet.
 func newUserTeepSalts(world *userTeeWorld) *userTeepSalts {
 	return &userTeepSalts{world: world, lines: map[string]string{}, owners: map[string]string{}}
 }

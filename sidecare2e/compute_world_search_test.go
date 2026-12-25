@@ -470,6 +470,7 @@ func (self *computeSearchWorld) awaitStanding(ctx context.Context, phase string,
 	self.awaitSearch(ctx, phase, func() {}, check)
 }
 
+// Runs step until check holds or ctx ends, for searches that move on only as something is done.
 func (self *computeSearchWorld) awaitSearch(ctx context.Context, phase string, step func(), check func() (bool, error)) {
 	self.t.Helper()
 	interval := time.NewTicker(100 * time.Millisecond)
@@ -1081,6 +1082,7 @@ type searchFixtureEgress struct {
 	parallel *computetest.FakeParallel
 }
 
+// One way out to the search provider, by the exit it takes.
 type searchFixtureSession struct {
 	parallel *computetest.FakeParallel
 	exit     string

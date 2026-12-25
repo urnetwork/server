@@ -320,6 +320,7 @@ type userModelPageTextsReply struct {
 	Disclosures *sidecar.DisclosurePageList `json:"disclosures"`
 }
 
+// Asks for the page's texts as the page itself does.
 func (self *userModelPageTexts) ask(ctx context.Context, t testing.TB, args map[string]any) *userModelPageTextsReply {
 	t.Helper()
 	args["id"] = "page-text"

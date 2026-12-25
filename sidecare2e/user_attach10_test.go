@@ -45,6 +45,8 @@ const (
 // How a source reads in program_history's answer.
 var userAttach10Word = regexp.MustCompile(`\{"id":"([0-9a-f]{64})","agent":"([^"]+)","untrusted":(true|false),"text":"((?:[^"\\]|\\.)*)"\}`)
 
+// Dana edits her one program from an outside editor over the gateway, and the file header's rules hold after every
+// step.
 func TestE2eUserAttach10(t *testing.T) {
 	stock := readCacheStackRun(t, "ATTACH-10")
 	// the line follows what the close finds, and is withheld by any of it
@@ -122,6 +124,7 @@ type userAttach10Editor struct {
 	cited []string
 }
 
+// Changes what the editor does next, between two of its calls.
 func (self *userAttach10Editor) set(change func()) {
 	self.lock.Lock()
 	defer self.lock.Unlock()
@@ -179,6 +182,7 @@ func userAttach10Words(content json.RawMessage) string {
 	return text
 }
 
+// The editor's model: its next step, by the tools offered and the answers it has had.
 func (self *userAttach10Editor) respond(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
 	offered, called, answers, err := readUserAttach10(call)
 	if err != nil {
@@ -255,6 +259,8 @@ type userAttach10 struct {
 	files string
 }
 
+// Opens Dana's repo with her notes and a page written by a run that had read the web, and the gateway the editor
+// calls.
 func (self *userAttach10) open(ctx context.Context, executable string) {
 	t, running := self.t, self.caller.device.Sidecar()
 	t.Helper()
@@ -294,6 +300,7 @@ func (self *userAttach10) open(ctx context.Context, executable string) {
 	self.flush(ctx)
 }
 
+// Uploads what Dana's record holds, for the case to read it back.
 func (self *userAttach10) flush(ctx context.Context) {
 	self.t.Helper()
 	if err := self.record.Flush(ctx); err != nil {

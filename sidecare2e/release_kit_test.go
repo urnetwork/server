@@ -84,6 +84,7 @@ func newReleaseKit(t *testing.T, host int) *releaseKit {
 	return kit
 }
 
+// A pair of release keys, the same for a number on every run of a seed.
 func (self *releaseKit) pair(t *testing.T, number int) *computetest.FakeReleasePair {
 	t.Helper()
 	pair, err := computetest.NewFakeReleasePair(self.Seed, number)
@@ -143,6 +144,7 @@ func (self *releaseKit) releaseBy(t *testing.T, pair *computetest.FakeReleasePai
 	return release
 }
 
+// Makes release the one that ur.io's stand-in names as the latest.
 func (self *releaseKit) promote(t *testing.T, release *computetest.FakeRelease) *computetest.FakeRelease {
 	t.Helper()
 	if err := self.Site.Promote(release); err != nil {
@@ -217,6 +219,7 @@ func releaseKitUr(t *testing.T, on *computetest.FakeReleaseComputer, exit int, a
 	return result.Stdout + result.Stderr
 }
 
+// What is installed on a computer, each path with what it holds.
 func releaseKitInstalled(t *testing.T, on *computetest.FakeReleaseComputer) map[string]string {
 	t.Helper()
 	installed, err := on.Installed()

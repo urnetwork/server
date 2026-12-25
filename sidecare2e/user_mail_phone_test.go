@@ -235,6 +235,7 @@ type userMailMove struct {
 	archived, trashed bool
 }
 
+// What a person does to a message on the phone, and the folders it goes between.
 func userMailMoves() []*userMailMove {
 	return []*userMailMove{
 		{act: `"seen":true,"flagged":true`, to: sidecar.MailFolderInbox, toName: "inbox"},

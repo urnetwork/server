@@ -491,6 +491,7 @@ func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdk
 	return phone
 }
 
+// Has the app join the network as the variant has it.
 func (self *userVariantWorld) settleApp(ctx context.Context, t testing.TB, phone *userSdkPhone) {
 	t.Helper()
 	enrollUserSdkPhone(ctx, t, phone)
@@ -509,6 +510,7 @@ func (self *userVariantWorld) StandPhone(ctx context.Context, t testing.TB) {
 	self.standApp(ctx, t, self.Phone)
 }
 
+// Has the app stand as the world's own mode has it. See standAppOn.
 func (self *userVariantWorld) standApp(ctx context.Context, t testing.TB, phone *userSdkPhone) {
 	t.Helper()
 	self.standAppOn(ctx, t, phone, self.mode())
@@ -930,6 +932,7 @@ func (self *userVariantTerminal) read() {
 	}
 }
 
+// What the terminal has shown.
 func (self *userVariantTerminal) screen() string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

@@ -128,6 +128,7 @@ func (self *userParPhone) leave() {
 	self.view.Unmanage(self.laptop)
 }
 
+// Leaves what the phone follows, then closes it.
 func (self *userParPhone) close(t testing.TB) {
 	t.Helper()
 	self.leave()

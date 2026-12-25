@@ -197,6 +197,7 @@ type userImportRoomWorld struct {
 	people []*userImportRoomWorld
 }
 
+// What a case runs with unless it says otherwise.
 func defaultUserImportRoomWorldSettings() *userImportRoomWorldSettings {
 	return &userImportRoomWorldSettings{Name: "dana", Packs: []string{computetest.FakePackStack}, Timeout: 6 * time.Minute,
 		GetTimeout: 3 * time.Minute}
@@ -272,6 +273,7 @@ func (self *userImportRoomWorld) newDirectory(prefix string) (string, error) {
 	return directory, nil
 }
 
+// Removes the rooms' disks.
 func (self *userImportRoomWorld) removeDirectories(t testing.TB) {
 	t.Helper()
 	directories := func() []string {
@@ -501,6 +503,7 @@ type userImportRoomRegion struct {
 	sockets computeservice.ComputeRegionLookup
 }
 
+// The fixture's region for an address, and the one of the test's sockets for the rest.
 func (self userImportRoomRegion) Region(addr netip.Addr) (*computeservice.ComputeRegion, error) {
 	if region, err := self.fixture.Region(addr); err == nil {
 		return region, nil
@@ -514,6 +517,7 @@ type userImportRoomTransport struct {
 	other http.RoundTripper
 }
 
+// Sends what is for the rooms' api to the rooms, and the rest to the other transport.
 func (self userImportRoomTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	if request.URL.Host == enclaveWorldApiHost {
 		return self.rooms.RoundTrip(request)
@@ -907,12 +911,14 @@ func (self *userImportRoomWorld) finishClose(ctx context.Context, t testing.TB, 
 	closing.finish(ctx, t)
 }
 
+// Whether a room made now is this world's own.
 func (self *userImportRoomWorld) ownRooms() bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.own
 }
 
+// The import's side of an enclave's room.
 func (self *userImportRoomWorld) roomOf(room *enclaveRoom) *userImportRoom {
 	self = self.root()
 	self.stateLock.Lock()
@@ -935,6 +941,7 @@ func (self *userImportRoomWorld) roomAt(target sidecar.EnclaveLifecycleTarget) *
 	return self.roomOf(room)
 }
 
+// The name of the import the enclave is for.
 func (self *userImportRoomWorld) importName(enclaveId sidecar.Id) string {
 	self = self.root()
 	self.stateLock.Lock()
@@ -1040,6 +1047,7 @@ func (self *userImportRoomSource) Decide(ctx context.Context, canonical []byte) 
 
 var _ sidecar.ProgramImportRoomsForTest = (*userImportRoomWorld)(nil)
 
+// The rooms' image, with the skills and switches it holds.
 func (self *userImportRoomWorld) ImportImage() *sidecar.ProgramImportImageForTest {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -1047,6 +1055,7 @@ func (self *userImportRoomWorld) ImportImage() *sidecar.ProgramImportImageForTes
 		Skills: slices.Sorted(maps.Keys(self.imageSkills)), Switches: slices.Clone(self.switches)}
 }
 
+// Notes which import the enclave is for, and leases it a room.
 func (self *userImportRoomWorld) ReserveImport(ctx context.Context, claim sidecar.ProgramImportClaimForTest) (sidecar.ProgramImportLeaseForTest, error) {
 	name := func() string {
 		self.stateLock.Lock()
@@ -1067,6 +1076,7 @@ type userImportRoomLease struct {
 	target sidecar.EnclaveLifecycleTarget
 }
 
+// The guest of the room that was made for this lease.
 func (self *userImportRoomLease) SetupGuest(ctx context.Context, target sidecar.EnclaveLifecycleTarget) (sidecar.ProgramImportEnclave, error) {
 	room := self.world.roomAt(target)
 	if room == nil || target.EnclaveId != self.claim.EnclaveId {
@@ -1092,6 +1102,7 @@ func (self *userImportRoomLease) Rollback(ctx context.Context) error {
 	return lifecycle.ConfirmChange(ctx, *review, sidecar.SidecarActConfirmed)
 }
 
+// The import as seen from inside its room, once it is up.
 func (self *userImportRoomWorld) ImportGuest(ctx context.Context, target sidecar.EnclaveLifecycleTarget, _ sidecar.Id) (sidecar.ProgramImportEnclave, error) {
 	room := self.roomAt(target)
 	if room == nil {
@@ -1117,10 +1128,12 @@ func (self *userImportRoomWorld) ObserveImport(ctx context.Context, target sidec
 	return seen, ctx.Err()
 }
 
+// Hands the payments to the import's room.
 func (self *userImportRoomWorld) BindImportPayments(ctx context.Context, binding sidecar.ProgramImportBindingForTest, payments sidecar.ProgramImportPaymentsForTest) error {
 	return self.bind(ctx, binding, func(room *userImportRoom) { room.payments = &payments })
 }
 
+// Hands the settings to the import's room, and its billing to the remote model.
 func (self *userImportRoomWorld) BindImportRuntime(ctx context.Context, binding sidecar.ProgramImportBindingForTest, settings *sidecar.ProgramSettings) error {
 	if err := self.bind(ctx, binding, func(room *userImportRoom) { room.runtime = settings }); err != nil {
 		return err
@@ -1147,6 +1160,7 @@ func (self *userImportRoomWorld) bind(ctx context.Context, binding sidecar.Progr
 // What a case may ask of a room that none here has built.
 var errUserImportRoomUnbuilt = errors.New("this world's rooms do not do that")
 
+// No case here has the import make a repository.
 func (self *userImportRoomWorld) ImportRepository(context.Context, sidecar.ProgramImportBindingForTest, sidecar.Id) (sidecar.ProgramImportRepositoryForTest, error) {
 	return nil, errUserImportRoomUnbuilt
 }

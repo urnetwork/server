@@ -416,6 +416,7 @@ type noticeBearer struct {
 	base   http.RoundTripper
 }
 
+// Sends the request with the bearer's token.
 func (self *noticeBearer) RoundTrip(request *http.Request) (*http.Response, error) {
 	request = request.Clone(request.Context())
 	request.Header.Set("Authorization", "Bearer "+self.access)

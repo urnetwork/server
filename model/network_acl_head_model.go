@@ -166,8 +166,9 @@ func getNetworkAclHeadIn(ctx context.Context, conn server.PgQuerier, networkId s
 // the network as Community's, one with no config repo, with api's local_store
 // marker on the internal route beside it. The grace is network_quota_state's
 // grace_end_time (network_downgrade_grace_model.go), read in the same query, so
-// a network shows here as in a grace only once the grace pass has started it,
-// enforcing its stale policy until then, the closed direction. A network that
+// a network shows here as in a grace only once the grace pass has started it;
+// the contract gate judges it by membership alone from the tier's change on
+// (sidecar.AclGateLocalStore), whatever its head here says. A network that
 // pays again for a plan that hosts its store is here from its payment's commit:
 // the transaction that writes the balance making it so clears its grace
 // (endPaidNetworkDowngradeGraceInTx). One whose log waits for its hand-back
