@@ -563,12 +563,24 @@ func stripeSetTeamSeats(ctx context.Context, plan *teamSeatsPlan, change *model.
 	if wanted <= paid {
 		return update("set", wanted, false)
 	}
-	if item != nil && item.Quantity < paid || item == nil && 0 < paid || sub.CancelAtPeriodEnd && base == 0 {
+	held := stripeTeamSeatItemQuantity(item)
+	if sub.CancelAtPeriodEnd && base == 0 {
+		// it ends with the period
+		held = 0
+	}
+	if held < paid {
 		if err := update("paid", paid, false); err != nil {
 			return err
 		}
 	}
-	return update("add", wanted, true)
+	err := update("add", wanted, true)
+	if held < paid && stripePaymentRefused(err) {
+		// the seats removed before stay removed, or the next period would charge for them
+		if undoErr := update("undo", held, false); undoErr != nil {
+			return fmt.Errorf("the seats removed before are back after a refused payment (%v): %v", err, undoErr)
+		}
+	}
+	return err
 }
 
 // Writes what Stripe holds after a change, and ends it. An error leaves the change open.
