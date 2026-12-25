@@ -86,12 +86,13 @@ type capturedBlindCluster struct {
 	sidecar.BlobCluster
 }
 
+// See sidecar.BlobCluster: every object is gone.
 func (self *capturedBlindCluster) Get(context.Context, string) (*sidecar.BlobObject, error) {
 	return nil, sidecar.ErrBlobNotFound
 }
 
-// An object a block deleted between the listing and its read is its key alone (MODEL-7, whose scan met an index page a
-// newer one had replaced). One that stands and isn't read fails the scan.
+// An object a block deleted between the listing and its read is its key alone (MODEL-7), as an index page is that a
+// newer one replaces. One that stands and isn't read fails the scan.
 func TestCaptureObjectGoneSinceTheListingIsItsKey(t *testing.T) {
 	ctx, clock := t.Context(), sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
 	cluster, err := sidecartest.NewFakeBlobs(clock, nil, nil, nil).FirstCluster()

@@ -197,6 +197,7 @@ type computeRule struct {
 	action  string
 }
 
+// The tier the rule's finding is raised at.
 func (self *computeRule) findingTier() string {
 	if self.tier == "" {
 		return tierPage

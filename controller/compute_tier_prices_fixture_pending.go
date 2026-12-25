@@ -2,13 +2,15 @@
 
 package controller
 
+// The compute providers a test's price list and tier grants name.
+
 import (
 	"testing"
 
 	"github.com/urnetwork/sidecar/computeservice"
 )
 
-// Testing_UseComputeTierProviders enables ids' adapters here for the price list and the tiers' grants until the
+// Enables ids' adapters here for the price list and the tiers' grants until the
 // returned func runs. Each provider's gate and price reads are still the ledger host's own rows, which the test
 // writes: with none, its shapes stay unpriced.
 func Testing_UseComputeTierProviders(t testing.TB, ids ...computeservice.ComputeProviderId) func() {
