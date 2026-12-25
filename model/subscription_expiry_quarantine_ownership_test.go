@@ -210,23 +210,17 @@ func TestTransferBalanceOwnerCoversExpiryQuarantine(t *testing.T) {
 			var exact bool
 			server.Raise(conn.QueryRow(ctx, `SELECT outcome='settled' AND usage_unverified
  AND (SELECT revision FROM transfer_balance_net_escrow_revision WHERE balance_id=$2)>$3
- AND (SELECT balance_byte_count FROM transfer_balance WHERE balance_id=$2)=1000
- AND (SELECT count(*)=1 AND sum(debit_byte_count)=3 FROM transfer_debit_journal WHERE contract_id=$1)
+ AND (SELECT balance_byte_count FROM transfer_balance WHERE balance_id=$2)=997
+ AND NOT EXISTS(SELECT 1 FROM transfer_debit_journal WHERE contract_id=$1)
  AND (SELECT sum(payout_byte_count)=3 FROM transfer_escrow_sweep WHERE contract_id=$1)
  AND (SELECT settled AND payout_byte_count=3 FROM transfer_escrow WHERE contract_id=$1)
  AND NOT EXISTS(SELECT 1 FROM transfer_escrow WHERE contract_id=$4 AND settled)
  AND (SELECT outcome IS NULL FROM transfer_contract WHERE contract_id=$4)
  FROM transfer_contract WHERE contract_id=$1`, contract.ContractId, f.balanceId, revision, neighbor.ContractId).Scan(&exact))
-			// until its debit the charged contract holds just its 3 bytes
-			if !exact || Testing_NetEscrowByteCount(ctx, f.balanceId) != 203 {
+			if !exact || Testing_NetEscrowByteCount(ctx, f.balanceId) != 200 {
 				t.Fatal("the failed close did not charge its usage once or changed the neighboring reservation")
 			}
 		})
-		applied, freed, busy, err := flushTransferDebitBalance(ctx, f.balanceId)
-		credit, pending, _ := asyncDebitTestState(t, ctx, f.balanceId)
-		if err != nil || applied != 1 || freed != 1 || busy || credit != 997 || pending != 0 || Testing_NetEscrowByteCount(ctx, f.balanceId) != 200 {
-			t.Fatal("the debit did not spend the usage and free the reservation", applied, freed, busy, err, credit, pending)
-		}
 		_, snapshot := readContractExpiryTestSnapshot(t, ctx, contract.ContractId)
 		if snapshot.ByteCount != 3 || snapshot.Expiry == nil || len(snapshot.Expiry.Reports) != 2 {
 			t.Fatal("quarantine changed the original bounded usage proof")

@@ -75,6 +75,11 @@ func closeContractChargeTest(t testing.TB, ctx context.Context, f netEscrowOrder
 			t.Fatal(err)
 		}
 	}
+	if way == chargeTestByReports && max(source, destination)-min(source, destination) <= AcceptableTransfersByteDifference {
+		if result := readContractChargeTestResult(ctx, f, contractId); result.outcome != ContractOutcomeSettled {
+			t.Errorf("two agreeing final reports %d and %d did not close a contract of %d bytes", source, destination, size)
+		}
+	}
 	if way != chargeTestByDeadline && readContractChargeTestResult(ctx, f, contractId).outcome == "" {
 		createTime := time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC)
 		server.Tx(ctx, func(tx server.PgTx) {
