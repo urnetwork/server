@@ -207,7 +207,8 @@ type AbuseAppealDecision struct {
 
 // The case's actions neither lifted nor lifts themselves, oldest first, and for a decision made before only those
 // taken by its decideTime. A later one is no part of what the appeal decided: a report may join the case, and act on
-// it, between a grant and its last lift.
+// it, between a grant and its last lift. A reviewer's screen_allow is none of them: it withholds nothing, and lifting it
+// for a granted appeal would take from the network the name it was allowed.
 func getStandingAbuseCaseActionIdsInTx(ctx context.Context, tx server.PgTx, caseId server.Id, decideTime *time.Time) []server.Id {
 	actionIds := []server.Id{}
 	result, err := tx.Query(
@@ -217,7 +218,7 @@ func getStandingAbuseCaseActionIdsInTx(ctx context.Context, tx server.PgTx, case
 			FROM abuse_action
 			WHERE
 				abuse_action.case_id = $1 AND
-				abuse_action.kind <> 'lift' AND
+				abuse_action.kind NOT IN ('lift', 'screen_allow') AND
 				abuse_action.review_state NOT IN ('lifted', 'lifted_wrong') AND
 				($2::timestamp IS NULL OR abuse_action.create_time <= $2)
 			ORDER BY abuse_action.create_time, abuse_action.action_id
