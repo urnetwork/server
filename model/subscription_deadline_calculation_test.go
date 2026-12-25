@@ -17,22 +17,27 @@ func TestDeadlineReportAmountsReconcileOriginalEvidence(t *testing.T) {
 		reports []contractSettlementReport
 		outcome ContractOutcome
 		used    ByteCount
+		clock   ByteCount
 	}{
 		{name: "absent"},
-		{name: "one checkpoint", reports: []contractSettlementReport{{party: ContractPartySource, byteCount: 17, checkpoint: true}}, used: 17},
-		{name: "one final", reports: []contractSettlementReport{{party: ContractPartyDestination, byteCount: 19}}, used: 19},
-		{name: "unequal originals", reports: []contractSettlementReport{{party: ContractPartySource, byteCount: 17}, {party: ContractPartyDestination, byteCount: 20}}, used: 18},
-		{name: "bad peer", reports: []contractSettlementReport{{party: ContractPartySource, byteCount: -1}, {party: ContractPartyDestination, byteCount: 20}}, used: 20},
-		{name: "unknown peer", reports: []contractSettlementReport{{party: ContractParty("invalid"), byteCount: 1000}, {party: ContractPartyDestination, byteCount: 20}}, used: 20},
-		{name: "overflow-safe mean", reports: []contractSettlementReport{{party: ContractPartySource, byteCount: math.MaxInt64}, {party: ContractPartyDestination, byteCount: math.MaxInt64}}, used: math.MaxInt64},
-		{name: "source adjudication", reports: []contractSettlementReport{{party: ContractPartySource, byteCount: 17}, {party: ContractPartyDestination, byteCount: 20}}, outcome: ContractOutcomeDisputeResolvedToSource, used: 17},
+		{name: "one checkpoint", reports: []contractSettlementReport{{party: ContractPartySource, byteCount: 17, checkpoint: true}}, used: 17, clock: 17},
+		{name: "one final", reports: []contractSettlementReport{{party: ContractPartyDestination, byteCount: 19}}, used: 19, clock: 19},
+		{name: "unequal originals", reports: []contractSettlementReport{{party: ContractPartySource, byteCount: 17}, {party: ContractPartyDestination, byteCount: 20}}, used: 18, clock: 20},
+		{name: "bad peer", reports: []contractSettlementReport{{party: ContractPartySource, byteCount: -1}, {party: ContractPartyDestination, byteCount: 20}}, used: 20, clock: 20},
+		{name: "unknown peer", reports: []contractSettlementReport{{party: ContractParty("invalid"), byteCount: 1000}, {party: ContractPartyDestination, byteCount: 20}}, used: 20, clock: 20},
+		{name: "overflow-safe mean", reports: []contractSettlementReport{{party: ContractPartySource, byteCount: math.MaxInt64}, {party: ContractPartyDestination, byteCount: math.MaxInt64}}, used: math.MaxInt64, clock: math.MaxInt64},
+		{name: "source adjudication", reports: []contractSettlementReport{{party: ContractPartySource, byteCount: 17}, {party: ContractPartyDestination, byteCount: 20}}, outcome: ContractOutcomeDisputeResolvedToSource, used: 17, clock: 20},
 		{name: "missing adjudicated peer", reports: []contractSettlementReport{{party: ContractPartySource, byteCount: 17}}, outcome: ContractOutcomeDisputeResolvedToDestination},
 	} {
 		original := slices.Clone(sample.reports)
 		adjustments := []string{}
-		used, _ := deadlineReportAmounts(sample.reports, sample.outcome, &adjustments)
+		used, clock := deadlineReportAmounts(sample.reports, sample.outcome, &adjustments)
 		if used != sample.used || !slices.Equal(original, sample.reports) {
 			t.Fatal("reconciliation changed evidence or billed unsupported bytes", sample.name, used, sample.used)
+		}
+		// the receiver's report, or the sender's when it is billed alone
+		if clock != sample.clock {
+			t.Fatal("the clock counts another report", sample.name, clock, sample.clock)
 		}
 	}
 }

@@ -277,12 +277,13 @@ func TestContractLifecycleCountersMalformedQuarantineClosesOnce(t *testing.T) {
 		}
 		quarantined := fixture.state(t, ctx)
 		if quarantined.outcome != ContractOutcomeSettled || quarantined.dispute || quarantined.open || quarantined.streamFound ||
-			quarantined.escrowSettled || quarantined.escrowPayoutByteCount != original.escrowPayoutByteCount ||
+			!quarantined.escrowSettled || quarantined.escrowPayoutByteCount != escrow ||
 			quarantined.payerBalanceByteCount != original.payerBalanceByteCount ||
-			quarantined.providerEarnedByteCount != original.providerEarnedByteCount ||
-			quarantined.providerPayoutByteCount != original.providerPayoutByteCount || quarantined.netEscrowByteCount != 0 {
-			t.Fatal("terminal quarantine changed its no-payout accounting policy")
+			quarantined.providerEarnedByteCount != original.providerEarnedByteCount+escrow ||
+			quarantined.providerPayoutByteCount != original.providerPayoutByteCount || quarantined.netEscrowByteCount != escrow {
+			t.Fatal("the refused close did not charge its reservation", quarantined)
 		}
+		requireForceCloseDebitJournal(t, ctx, fixture, 1, escrow)
 		requireContractLifecycleCounterTestDelta(t, before, 1, 1)
 		selected, err = ForceCloseOpenContractIds(ctx, fixture.cutoff, 10, 1, 1, 0)
 		if selected != 0 || err != nil || fixture.state(t, ctx) != quarantined {

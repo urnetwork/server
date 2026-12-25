@@ -346,9 +346,14 @@ func TestContractCloseUsageDeltaSurvivesSettlementError(t *testing.T) {
 		for _, identified := range []bool{false, true} {
 			f := asyncPayoutRecoveryFixture(t, ctx)
 			id := createRedisAdmissionTest(ctx, f, 600).ContractId
+			// the reservation does not cover the contract
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET transfer_byte_count=800 WHERE contract_id=$1`, id))
+			})
 			server.Raise(CloseContract(ctx, id, f.sourceId, 500, false))
 			report := ContractCloseReport{ReportId: server.NewId(), ContractId: id, ClientId: f.destinationId, AckedByteCount: 900}
-			for _, want := range []ByteCount{900, 0} {
+			// the metric's increment stays within the contract's size
+			for _, want := range []ByteCount{800, 0} {
 				var added ByteCount
 				var err error
 				if identified {

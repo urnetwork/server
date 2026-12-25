@@ -2021,7 +2021,11 @@ func TestForceCloseMalformedContractRemovesStreamAndReturnsError(t *testing.T) {
 		connect.AssertEqual(t, nil, err)
 		AddToStream(ctx, contractId, clientIdA, clientIdB, nil)
 
+		// The contract is larger than its reservation, which cannot pay for it.
 		const impossibleUsage = ByteCount(2 * escrowByteCount)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET transfer_byte_count = $2 WHERE contract_id = $1`, contractId, impossibleUsage))
+		}, server.TxReadCommitted)
 		connect.AssertEqual(t, nil, CloseContract(ctx, contractId, clientIdA, impossibleUsage, false))
 		err = CloseContract(ctx, contractId, clientIdB, impossibleUsage, false)
 		connect.AssertNotEqual(t, nil, err)
@@ -2044,7 +2048,7 @@ func TestForceCloseMalformedContractRemovesStreamAndReturnsError(t *testing.T) {
 			server.Raise(conn.QueryRow(ctx, `SELECT provider_usage FROM transfer_contract WHERE contract_id=$1`, contractId).Scan(&usageData))
 		})
 		snapshot, usageErr := decodeContractUsageSnapshot(usageData)
-		if usageErr != nil || snapshot.ByteCount != escrowByteCount || snapshot.Expiry == nil || snapshot.ExcludedReason != "" {
+		if usageErr != nil || snapshot.ByteCount != impossibleUsage || snapshot.Expiry == nil || snapshot.ExcludedReason != "" {
 			t.Fatalf("billing quarantine changed bounded original usage: %s, %v", usageData, usageErr)
 		}
 	})
