@@ -243,6 +243,26 @@ func TestMailDnsPassGoesPastAFailingNetwork(t *testing.T) {
 		if failedCount := run(now.Add(job.Settings.FirstRetry)); failedCount != 0 || len(alarms) != 0 || !written(refusedId) {
 			t.Fatalf("after the fault the pass failed %d times, raised %v and left the record written %t", failedCount, alarms, written(refusedId))
 		}
+
+		// nor does any other wait for one whose zone's row takes no write, so that its next check cannot be put off either
+		for _, networkId := range networkIds {
+			sql(`DELETE FROM network_dns_record WHERE network_id=$1 AND owner=$2 AND rrtype=$3`, networkId, owners[networkId], dns.TypeTXT)
+		}
+		now = now.Add(4 * time.Hour)
+		sql(`UPDATE network_dns_zone SET mail_records_due=$2 WHERE root=$1`, root, now)
+		sql(`CREATE TRIGGER test_refuse_dns_network BEFORE UPDATE ON network_dns_zone FOR EACH ROW EXECUTE FUNCTION test_refuse_dns_network()`)
+		if failedCount := run(now); failedCount != job.Settings.NetworkTries {
+			t.Fatalf("with a zone's row that takes no write the pass failed %d times", failedCount)
+		}
+		for _, networkId := range networkIds {
+			if written(networkId) != (networkId != refusedId) {
+				t.Fatalf("after that pass the record of %s, of whom %s is refused: %t", networkId, refusedId, written(networkId))
+			}
+		}
+		sql(`DROP TRIGGER test_refuse_dns_network ON network_dns_zone`)
+		if failedCount := run(now.Add(job.Settings.PollInterval)); failedCount != 0 || !written(refusedId) {
+			t.Fatalf("after that fault the pass failed %d times and left the record written %t", failedCount, written(refusedId))
+		}
 	})
 }
 
