@@ -428,18 +428,26 @@ var agentKeyRoutes = map[string]bool{
 }
 
 // The routes whose authenticated requests are counted by kind of credential
-// (session/account_call_credential.go): the calls that add a way to sign in,
-// delete the network or set where it is paid.
+// (session/account_call_credential.go): the calls that add a way to sign in or
+// end one, delete the network, set where it is paid, or move or spend its money.
 var countedAccountRoutes = map[string]bool{
 	"POST /auth/add-auth":               true,
 	"POST /auth/generate-seedphrase":    true,
 	"POST /auth/regenerate-seedphrase":  true,
 	"POST /auth/code-create":            true,
 	"POST /auth/network-delete":         true,
+	"POST /account/api-key":             true,
+	"POST /network/revoke-session":      true,
+	"POST /account/wallet":              true,
+	"POST /account/payout-wallet":       true,
 	"POST /sn/wallet":                   true,
 	"POST /sn/wallet/network-consent":   true,
 	"POST /sn/wallet/hotkey-consent":    true,
 	"POST /sn/wallet/hotkey-delegation": true,
+	"POST /pay/gamma/intent":            true,
+	"POST /pay/gift/gamma-intent":       true,
+	"POST /wallet/circle-transfer-out":  true,
+	"POST /stripe/customer-portal":      true,
 }
 
 func routeAccessKey(route *router.Route) string {
