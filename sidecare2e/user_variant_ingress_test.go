@@ -63,6 +63,8 @@ type userVariantFault struct {
 	Service    string
 	Method     string
 	PathPrefix string
+	// what the path ends with, for one route of any repo's
+	PathSuffix string
 	Status     int
 	Hangs      bool
 	// how many calls it acts on, 0 for every one until it is stopped
@@ -77,7 +79,8 @@ var userVariantPathId = regexp.MustCompile(`/([0-9]+|[0-9a-fA-F-]{16,}|[^/]{40,}
 
 func (self *userVariantFault) matches(call *userVariantCall) bool {
 	return (self.Device == "" || self.Device == call.Device) && (self.Service == "" || self.Service == call.Service) &&
-		(self.Method == "" || self.Method == call.Method) && strings.HasPrefix(call.Path, self.PathPrefix)
+		(self.Method == "" || self.Method == call.Method) && strings.HasPrefix(call.Path, self.PathPrefix) &&
+		strings.HasSuffix(call.Path, self.PathSuffix)
 }
 
 // A fault put on the front.
@@ -471,7 +474,7 @@ func (self *userVariantRun) DisturbFront(t testing.TB, front *userVariantIngress
 			t.Fatalf("%s: no call met the fault at point %d: %+v", self.Case, point, fault)
 		}
 		self.AddFaults(acted)
-		t.Logf("%s: %d calls of %q (%s %s%s) met the fault at point %d", self.Case, acted, fault.Device, fault.Method, fault.Service, fault.PathPrefix, point)
+		t.Logf("%s: %d calls of %q (%s %s%s%s) met the fault at point %d", self.Case, acted, fault.Device, fault.Method, fault.Service, fault.PathPrefix, fault.PathSuffix, point)
 	}
 }
 
