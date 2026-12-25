@@ -128,6 +128,7 @@ func TestE2eUserHome6OlderThanTheLaptopRead(t *testing.T) {
 			t.Fatalf("ur storage left lists %q, %v", listed, err)
 		}
 		closing.Screens().Showed("laptop", "ur storage left", listed)
+		closing.Screens().Says("laptop", "ur storage left", "git push of main in "+notes.name)
 		kept := t.TempDir()
 		writing := laptop.Terminal(ctx, t, "storage", "left", kept)
 		writing.Await("[y/N] ")
@@ -161,6 +162,8 @@ func TestE2eUserHome6OlderThanTheLaptopRead(t *testing.T) {
 		again := notes.journey.clone(ctx, t, laptop)
 		closing.Screens().Showed("laptop", "git log", again.run(ctx, t, "log", "--format=%s"))
 		closing.Screens().Says("laptop", "git log", "Go on after the export", "Start the notes")
+		closing.Screens().Showed("laptop", "the notes", again.run(ctx, t, "show", "HEAD:notes.txt"))
+		closing.Screens().Says("laptop", "the notes", strings.TrimSpace(notes.text))
 
 		(&home3Store{world: world, run: run, laptop: laptop, repoId: notes.journey.repoId}).serversHoldNothing(ctx, t)
 		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, disk)
