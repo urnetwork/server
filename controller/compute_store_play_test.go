@@ -396,7 +396,8 @@ func TestPlayReplacementReckonsAShortMonth(t *testing.T) {
 
 // The month a replacement falls in is the one Play charges a part of: one that ends on March 31 began on February 28; a
 // second replacement in a plan's first month is still in the month the first plan began; and a plan that took a month of
-// its own as it replaced another began that month itself.
+// its own as it replaced another began that month itself. Plans changed a minute apart in one sitting are all in the month
+// the first of them began.
 func TestPlayReplacementFindsTheMonthItFallsIn(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		store := newTestComputeStoreEnv(tb)
@@ -435,6 +436,21 @@ func TestPlayReplacementFindsTheMonthItFallsIn(t *testing.T) {
 				{productId: testComputePro, start: day(time.January, 31), end: day(time.February, 14)},
 				{productId: testComputeUltra, start: day(time.February, 14), end: day(time.February, 28)},
 			}, want: (ultra - pro) / 2},
+			{name: "that is the second in one sitting", plans: []plan{
+				{productId: testComputeMini, start: day(time.May, 5), end: day(time.May, 5).Add(time.Minute)},
+				{productId: testComputePro, start: day(time.May, 5).Add(time.Minute), end: day(time.May, 5).Add(2 * time.Minute)},
+				{productId: testComputeUltra, start: day(time.May, 5).Add(2 * time.Minute), end: day(time.June, 5)},
+			}, want: (ultra - pro) * (31*24*60 - 2) / (31 * 24 * 60)},
+			{name: "of a plan changed in the minute it was bought, on the 31st", plans: []plan{
+				{productId: testComputeMini, start: day(time.January, 31), end: day(time.January, 31).Add(30 * time.Second)},
+				{productId: testComputePro, start: day(time.January, 31).Add(30 * time.Second), end: day(time.February, 14)},
+				{productId: testComputeUltra, start: day(time.February, 14), end: day(time.February, 28)},
+			}, want: (ultra - pro) / 2},
+			{name: "of a plan that began its own month in the sitting", plans: []plan{
+				{productId: testComputeMini, start: day(time.May, 5), end: day(time.May, 5).Add(time.Minute)},
+				{productId: testComputePro, start: day(time.May, 5).Add(time.Minute), end: day(time.May, 20)},
+				{productId: testComputeUltra, start: day(time.May, 20), end: day(time.June, 5).Add(time.Minute)},
+			}, want: (ultra - pro) * (16*24*60 + 1) / (31 * 24 * 60)},
 		} {
 			token, orderId := "", ""
 			for planIndex, plan := range test.plans {
