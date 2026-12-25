@@ -718,13 +718,13 @@ func AdvanceTeamSeatPeriods(ctx context.Context, now time.Time) (grants []*TeamG
 					return
 				}
 				seat := seats[0]
-				paid := NanoCents(0)
-				if !seat.YearTerm {
-					paid = teamSeatPeriodRevenueInTx(ctx, tx, seat)
-				}
+				paid := teamSeatPeriodRevenueInTx(ctx, tx, seat)
 				periodStart := seat.PeriodEndTime
 				periodEnd := addProCycleMonths(periodStart, 1)
-				if !seat.YearTerm {
+				if seat.YearTerm {
+					// the month's share of the last year's, as each later month takes its own
+					paid = NanoCents(float64(paid) * float64(periodEnd.Sub(periodStart)) / float64(periodStart.Sub(seat.PeriodStartTime)))
+				} else {
 					anchorDay := periodStart.Day()
 					if subscription := GetTeamSubscriptionInTx(ctx, tx, seat.NetworkId, seat.SubscriptionRef); subscription != nil {
 						anchorDay = subscription.AnchorTime.Day()

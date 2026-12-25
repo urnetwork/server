@@ -63,8 +63,8 @@ import (
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/smtpedgeservice"
-	"github.com/urnetwork/sidecar/smtpedgeservice/proofprocess"
 	"github.com/urnetwork/sidecar/smtpproof"
+	"github.com/urnetwork/sidecar/smtpproof/proofprocess"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"

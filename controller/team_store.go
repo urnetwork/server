@@ -344,8 +344,11 @@ func teamPlayPeriod(ctx context.Context, store *ComputePlayStore, purchaseToken 
 		return VerifyPurchaseStatusPending, nil
 	}
 	networkId, err := store.networkOf(ctx, computePlayAccountIdOf(sub), purchaseToken, sub.LinkedPurchaseToken, reporter)
-	if err != nil {
+	if errors.Is(err, errComputePlayNoNetwork) {
 		return VerifyPurchaseStatusInvalid, nil
+	}
+	if err != nil {
+		return "", err
 	}
 	if networkId == nil {
 		return "", errors.New("team play: a subscription no account id or binding names")
