@@ -172,8 +172,10 @@ func TestProviderLivenessLeaseRefreshAndRelease(t *testing.T) {
 			t.Fatalf("the lease is scored %s, outside the node's clock during the refresh [%s, %s]", refreshTime, before, after)
 		}
 
-		// the node's clock moves on by at least a millisecond
-		for !before.Add(time.Millisecond).Before(livenessTestNodeTime(ctx, t)) {
+		// the node's clock moves on to a millisecond after the first score. The time
+		// before the refresh says nothing of that: a refresh that took longer than a
+		// millisecond let the next one score the same millisecond
+		for !refreshTime.Before(livenessTestNodeTime(ctx, t).Truncate(time.Millisecond)) {
 		}
 		if err := RefreshProviderLivenessLease(ctx, clientId); err != nil {
 			t.Fatal(err)

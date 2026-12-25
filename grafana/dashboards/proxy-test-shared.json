@@ -1,7 +1,7 @@
 {
   "uid": "urnetwork-proxy-test-shared",
   "title": "urnetwork / proxy test (shared)",
-  "description": "A shared copy of the proxy test dashboard, over all countries and with fixed queries. The proxy test runner measures hosted proxies on main the way a customer sees them. As a Pro test account it creates a hosted proxy in a country, requests cloudflare.com/cdn-cgi/trace through it, opens a random well-known site through it in a fresh headless Chrome, and removes it, over every available country in a shuffled round-robin. setup is the create call to the first successful request through the proxy; connect is Chrome's navigation start to the page's first byte; load is navigation start to loadEventEnd. Percentiles come from the runner's in-memory windows (1 h for all countries, 24 h per country), which start empty after a restart. Counters are read with increase(), which absorbs restarts, and every query deduplicates with max, so a duplicate scrape or a second host never double-counts. The providers section shows how many providers each country has in the public provider-locations list, the list the apps' location picker shows, which the runner reads every minute. The lanes section reads the runner's count windows: the last 100 setups of each lane (round_robin, the Chrome runs over every country; us_probe, a hosted proxy pinned to the US every 3-4 minutes, probed until ready and removed, without a browser), over every country and per country, with ready timeouts counted as their wait, so the US p90 rests on 100 setups and failures raise it.",
+  "description": "A shared copy of the proxy test dashboard, over all countries and with fixed queries. The proxy test runner measures hosted proxies on main the way a customer sees them. As a Pro test account it creates a hosted proxy in a country, requests cloudflare.com/cdn-cgi/trace through it, opens a random well-known site through it in a fresh headless Chrome, and removes it, over every available country in a shuffled round-robin. setup is the create call to the first successful request through the proxy; connect is Chrome's navigation start to the page's first byte; load is navigation start to loadEventEnd. Since December 24, 2026, a run counts only if cloudflare.com/cdn-cgi/trace, requested without a proxy just before and just after it, answered at normal speed. Otherwise the test machine or its connection was slow, and the run is left out. Percentiles come from the runner's in-memory windows (1 h for all countries, 24 h per country), which start empty after a restart. Counters are read with increase(), which absorbs restarts, and every query deduplicates with max, so a duplicate scrape or a second host never double-counts. The providers section shows how many providers each country has in the public provider-locations list, the list the apps' location picker shows, which the runner reads every minute. The lanes section reads the runner's count windows: the last 100 setups of each lane (round_robin, the Chrome runs over every country; us_probe, a hosted proxy pinned to the US about once a minute, probed until ready and removed, without a browser), over every country and per country, with ready timeouts counted as their wait, so the US p90 rests on 100 setups and failures raise it.",
   "tags": [
     "urnetwork",
     "proxy",
@@ -23,6 +23,22 @@
   },
   "panels": [
     {
+      "id": 52,
+      "type": "text",
+      "title": "",
+      "transparent": true,
+      "gridPos": {
+        "h": 2,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "Since December 24, 2026, these measurements come from a different place, with a different internet connection. Values before and after that day aren't directly comparable."
+      }
+    },
+    {
       "id": 1,
       "type": "row",
       "title": "runner health",
@@ -31,7 +47,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 0
+        "y": 2
       },
       "panels": []
     },
@@ -44,7 +60,7 @@
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 1
+        "y": 3
       },
       "datasource": {
         "type": "prometheus",
@@ -134,7 +150,7 @@
         "h": 4,
         "w": 4,
         "x": 4,
-        "y": 1
+        "y": 3
       },
       "datasource": {
         "type": "prometheus",
@@ -203,7 +219,7 @@
         "h": 4,
         "w": 6,
         "x": 8,
-        "y": 1
+        "y": 3
       },
       "datasource": {
         "type": "prometheus",
@@ -256,7 +272,7 @@
         "h": 4,
         "w": 5,
         "x": 14,
-        "y": 1
+        "y": 3
       },
       "datasource": {
         "type": "prometheus",
@@ -321,7 +337,7 @@
         "h": 4,
         "w": 5,
         "x": 19,
-        "y": 1
+        "y": 3
       },
       "datasource": {
         "type": "prometheus",
@@ -386,7 +402,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 5
+        "y": 7
       },
       "panels": []
     },
@@ -399,7 +415,7 @@
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 6
+        "y": 8
       },
       "datasource": {
         "type": "prometheus",
@@ -468,7 +484,7 @@
         "h": 4,
         "w": 4,
         "x": 4,
-        "y": 6
+        "y": 8
       },
       "datasource": {
         "type": "prometheus",
@@ -537,7 +553,7 @@
         "h": 4,
         "w": 4,
         "x": 8,
-        "y": 6
+        "y": 8
       },
       "datasource": {
         "type": "prometheus",
@@ -606,7 +622,7 @@
         "h": 4,
         "w": 4,
         "x": 12,
-        "y": 6
+        "y": 8
       },
       "datasource": {
         "type": "prometheus",
@@ -675,7 +691,7 @@
         "h": 4,
         "w": 4,
         "x": 16,
-        "y": 6
+        "y": 8
       },
       "datasource": {
         "type": "prometheus",
@@ -746,7 +762,7 @@
         "h": 4,
         "w": 4,
         "x": 20,
-        "y": 6
+        "y": 8
       },
       "datasource": {
         "type": "prometheus",
@@ -817,7 +833,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 10
+        "y": 12
       },
       "panels": []
     },
@@ -830,7 +846,7 @@
         "h": 4,
         "w": 3,
         "x": 0,
-        "y": 11
+        "y": 13
       },
       "datasource": {
         "type": "prometheus",
@@ -899,7 +915,7 @@
         "h": 4,
         "w": 3,
         "x": 3,
-        "y": 11
+        "y": 13
       },
       "datasource": {
         "type": "prometheus",
@@ -959,7 +975,7 @@
         "h": 4,
         "w": 3,
         "x": 6,
-        "y": 11
+        "y": 13
       },
       "datasource": {
         "type": "prometheus",
@@ -1027,7 +1043,7 @@
         "h": 4,
         "w": 3,
         "x": 9,
-        "y": 11
+        "y": 13
       },
       "datasource": {
         "type": "prometheus",
@@ -1082,12 +1098,12 @@
       "id": 40,
       "type": "stat",
       "title": "US probe setup p90, last 100",
-      "description": "Nearest-rank p90 of setup over the last 100 US probe setups (urnetwork_proxy_test_all_setup_window_seconds, lane us_probe), the US probe lane: a hosted proxy pinned to the US every 3-4 minutes, probed until ready and removed, without a browser. A ready_timeout enters at its wait, at least the 60 s ready timeout, so failures raise the p90 instead of leaving it. Blank while the window holds fewer than 50 setups. Orange from 15 s, red from 30 s.",
+      "description": "Nearest-rank p90 of setup over the last 100 US probe setups (urnetwork_proxy_test_all_setup_window_seconds, lane us_probe), the US probe lane: a hosted proxy pinned to the US about once a minute, probed until ready and removed, without a browser. A ready_timeout enters at its wait, at least the 60 s ready timeout, so failures raise the p90 instead of leaving it. Blank while the window holds fewer than 50 setups. Orange from 15 s, red from 30 s.",
       "gridPos": {
         "h": 4,
         "w": 3,
         "x": 12,
-        "y": 11
+        "y": 13
       },
       "datasource": {
         "type": "prometheus",
@@ -1156,7 +1172,7 @@
         "h": 4,
         "w": 3,
         "x": 15,
-        "y": 11
+        "y": 13
       },
       "datasource": {
         "type": "prometheus",
@@ -1216,7 +1232,7 @@
         "h": 4,
         "w": 3,
         "x": 18,
-        "y": 11
+        "y": 13
       },
       "datasource": {
         "type": "prometheus",
@@ -1284,7 +1300,7 @@
         "h": 4,
         "w": 3,
         "x": 21,
-        "y": 11
+        "y": 13
       },
       "datasource": {
         "type": "prometheus",
@@ -1339,12 +1355,12 @@
       "id": 44,
       "type": "timeseries",
       "title": "setup p50 and p90 by lane, last 100 setups (ready timeouts counted)",
-      "description": "Nearest-rank p50 and p90 over each lane's last 100 setups (urnetwork_proxy_test_all_setup_window_seconds). round_robin: the Chrome runs over every country in turn; us_probe: the probe-only US lane every 3-4 minutes. A ready_timeout counts as its wait, at least 60 s. A lane is hidden while its window holds fewer than 50 setups.",
+      "description": "Nearest-rank p50 and p90 over each lane's last 100 setups (urnetwork_proxy_test_all_setup_window_seconds). round_robin: the Chrome runs over every country in turn; us_probe: the probe-only US lane about once a minute. A ready_timeout counts as its wait, at least 60 s. A lane is hidden while its window holds fewer than 50 setups.",
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 15
+        "y": 17
       },
       "datasource": {
         "type": "prometheus",
@@ -1406,7 +1422,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 15
+        "y": 17
       },
       "datasource": {
         "type": "prometheus",
@@ -1463,12 +1479,12 @@
       "id": 46,
       "type": "table",
       "title": "setup by lane and country, last 100 setups (all countries)",
-      "description": "One row per lane and country: the nearest-rank p50, p90 and max over the country's last 100 setups in the lane (urnetwork_proxy_test_setup_window_seconds), how many setups that is, how many of them timed out (a timeout counts as its wait, at least 60 s), and how far back the window reaches. A round-robin country gets about 17 runs a day, so its window reaches back days; the US probe lane fills its window in about 6 hours. Sorted by p90, slowest first.",
+      "description": "One row per lane and country: the nearest-rank p50, p90 and max over the country's last 100 setups in the lane (urnetwork_proxy_test_setup_window_seconds), how many setups that is, how many of them timed out (a timeout counts as its wait, at least 60 s), and how far back the window reaches. A round-robin country gets about 10 runs a day, so its window reaches back days; the US probe lane fills its window in about 2 hours. Sorted by p90, slowest first.",
       "gridPos": {
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 23
+        "y": 25
       },
       "datasource": {
         "type": "prometheus",
@@ -1719,7 +1735,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 52
+        "y": 54
       },
       "panels": []
     },
@@ -1732,7 +1748,7 @@
         "h": 4,
         "w": 8,
         "x": 0,
-        "y": 53
+        "y": 55
       },
       "datasource": {
         "type": "prometheus",
@@ -1797,7 +1813,7 @@
         "h": 4,
         "w": 8,
         "x": 8,
-        "y": 53
+        "y": 55
       },
       "datasource": {
         "type": "prometheus",
@@ -1861,7 +1877,7 @@
         "h": 4,
         "w": 8,
         "x": 16,
-        "y": 53
+        "y": 55
       },
       "datasource": {
         "type": "prometheus",
@@ -1932,7 +1948,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 57
+        "y": 59
       },
       "panels": []
     },
@@ -1945,7 +1961,7 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 58
+        "y": 60
       },
       "datasource": {
         "type": "prometheus",
@@ -2010,7 +2026,7 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 62
+        "y": 64
       },
       "datasource": {
         "type": "prometheus",
@@ -2079,7 +2095,7 @@
         "h": 8,
         "w": 18,
         "x": 6,
-        "y": 58
+        "y": 60
       },
       "datasource": {
         "type": "prometheus",
@@ -2144,7 +2160,7 @@
         "h": 20,
         "w": 24,
         "x": 0,
-        "y": 66
+        "y": 68
       },
       "datasource": {
         "type": "prometheus",
@@ -2381,7 +2397,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 86
+        "y": 88
       },
       "panels": []
     },
@@ -2394,7 +2410,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 87
+        "y": 89
       },
       "datasource": {
         "type": "prometheus",
@@ -2456,7 +2472,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 87
+        "y": 89
       },
       "datasource": {
         "type": "prometheus",
@@ -2610,7 +2626,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 95
+        "y": 97
       },
       "datasource": {
         "type": "prometheus",
@@ -2674,7 +2690,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 95
+        "y": 97
       },
       "datasource": {
         "type": "prometheus",
@@ -2746,7 +2762,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 103
+        "y": 105
       },
       "panels": []
     },
@@ -2759,7 +2775,7 @@
         "h": 12,
         "w": 24,
         "x": 0,
-        "y": 104
+        "y": 106
       },
       "datasource": {
         "type": "prometheus",
@@ -3385,7 +3401,7 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 116
+        "y": 118
       },
       "datasource": {
         "type": "prometheus",
@@ -3460,7 +3476,7 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 116
+        "y": 118
       },
       "datasource": {
         "type": "prometheus",
@@ -3536,7 +3552,7 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 126
+        "y": 128
       },
       "datasource": {
         "type": "prometheus",
@@ -3611,7 +3627,7 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 126
+        "y": 128
       },
       "datasource": {
         "type": "prometheus",
@@ -3687,7 +3703,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 136
+        "y": 138
       },
       "datasource": {
         "type": "prometheus",
