@@ -1123,7 +1123,8 @@ func (self *ComputeServerStripe) payerHashOf(intent *stripe.PaymentIntent) ([]by
 	return payerHash, err
 }
 
-// Refunds intent's payment of a closed account, which credits nothing (§9.5), under a key of its id.
+// Refunds intent's payment of a closed account, which credits nothing (§9.5), under a key of its id. A charge that has
+// gone back to its payer already is done with: failed, its event would come again until Stripe gives it up.
 func (self *ComputeServerStripe) refundClosed(ctx context.Context, client *stripe.Client, intentId string) error {
 	sidecarcontroller.ComputeRaiseAlarm(self.deps.Env(), ComputeAlarmPurchaseClosedRefunded)
 	params := &stripe.RefundCreateParams{
@@ -1131,7 +1132,7 @@ func (self *ComputeServerStripe) refundClosed(ctx context.Context, client *strip
 		Metadata:      map[string]string{ComputeStripeMetadataRefund: "closed"},
 	}
 	params.SetIdempotencyKey("compute_refund_closed_" + intentId)
-	if _, err := client.V1Refunds.Create(ctx, params); err != nil {
+	if _, err := client.V1Refunds.Create(ctx, params); err != nil && !computeStripeGivenBack(err) {
 		return fmt.Errorf("compute stripe: the refund of %s: %w", intentId, err)
 	}
 	return nil

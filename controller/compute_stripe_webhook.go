@@ -429,16 +429,7 @@ func (self *ComputeServerStripe) credit(ctx context.Context, client *stripe.Clie
 	})
 	if errors.Is(err, sidecarcontroller.ErrComputeAccountClosed) {
 		// a deleted network credits nothing; the card gets its money back (§9.5)
-		sidecarcontroller.ComputeRaiseAlarm(env, ComputeAlarmPurchaseClosedRefunded)
-		params := &stripe.RefundCreateParams{
-			PaymentIntent: stripe.String(intent.ID),
-			Metadata:      map[string]string{ComputeStripeMetadataRefund: "closed"},
-		}
-		params.SetIdempotencyKey("compute_refund_closed_" + intent.ID)
-		if _, err := client.V1Refunds.Create(ctx, params); err != nil {
-			return fmt.Errorf("compute stripe: the refund of %s: %w", intent.ID, err)
-		}
-		return nil
+		return self.refundClosed(ctx, client, intent.ID)
 	}
 	if err != nil {
 		return err
