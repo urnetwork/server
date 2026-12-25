@@ -22,8 +22,8 @@ import (
 )
 
 // The P0 auth fix's route gates (route_authz.go; §7.4's stage 1, D-TEAM-14;
-// §22.5's §7 row). Pure except where a test says: tokens are signed with the
-// local vault key, the model's decisions are replaced, and no request reaches a
+// §22.5's §7 row). Pure except where a test says: tokens are signed with a
+// key of the test's own, the model's decisions are replaced, and no request reaches a
 // handler.
 
 // sidecar.yml as an environment may hold it: absent, and, as files an old
@@ -101,6 +101,7 @@ func childAdminCallCount(routeKey string, refusal string, result string) float64
 // on each of the 37 routes, before its handler, and each refusal is counted,
 // whatever sidecar.yml says about M0's switch or whether it is there at all.
 func TestClientAdminRefusalIsEnforcedWhateverTheConfigSays(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newRouteAccessTokens()
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
 		return false
@@ -141,6 +142,7 @@ func TestClientAdminRefusalIsEnforcedWhateverTheConfigSays(t *testing.T) {
 // A legacy client keeps the routes: the shipped apps call them with such
 // a token until stage 3, so it is neither refused nor counted.
 func TestEnforcementLeavesALegacyClientItsAdminRoutes(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newRouteAccessTokens()
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
 		return false
@@ -162,6 +164,7 @@ func TestEnforcementLeavesALegacyClientItsAdminRoutes(t *testing.T) {
 // What an Embed network already refuses it refuses on its own, and is not one of
 // stage 1's refusals, so the count stays a measure of what stage 1 refuses.
 func TestEmbedRefusalIsNotCountedAsStageOne(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newRouteAccessTokens()
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
 		return true
@@ -443,6 +446,7 @@ func TestSidecarTokenRoutes(t *testing.T) {
 // account, stats, provider or extender route. The families are spelled out here so
 // a route that moved onto the list by mistake fails by name.
 func TestStrictExpTokenIsRefusedOnEveryPaymentRoute(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newStrictExpTokens()
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
 		return false
@@ -482,6 +486,7 @@ func TestStrictExpTokenIsRefusedOnEveryPaymentRoute(t *testing.T) {
 // says about M0's switch, on a route any client token reaches and on one that
 // refuses every client token alike: the sidecar refusal is what it hears.
 func TestStrictExpGateRefusesWhateverTheConfigSays(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newStrictExpTokens()
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
 		return false
@@ -513,6 +518,7 @@ func TestStrictExpGateRefusesWhateverTheConfigSays(t *testing.T) {
 // the client token in its form, never as a bearer, so a strict_exp bearer is
 // refused there on every grant, the exchange's included.
 func TestStrictExpTokenIsRefusedOnTheTokenRoute(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newStrictExpTokens()
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
 		return false
@@ -713,6 +719,7 @@ func TestStrictExpProofGateAsksAgainWhereTheKeyIsUnread(t *testing.T) {
 // counted, whatever sidecar.yml says. The network credential and an ordinary
 // client token are never asked for a proof.
 func TestStrictExpProofGateRefusesAClientWithNoBoundKey(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newStrictExpTokens()
 	ordinaryProofClient(t, tokens)
 	strictExpProofStub(t)

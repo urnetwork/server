@@ -210,7 +210,7 @@ func (self *inst7Gateway) converse(t testing.TB, ctx context.Context, answers []
 // The runs of every session, as Dana's second device reads them.
 func (self *inst7Gateway) runs(t testing.TB, ctx context.Context) map[string]*sidecar.SessionRunView {
 	t.Helper()
-	if err := self.records[0].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.records[0]); err != nil {
 		t.Fatalf("upload the laptop's record: %v", err)
 	}
 	reader := self.records[1].Reader()

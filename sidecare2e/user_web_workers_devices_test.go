@@ -44,6 +44,7 @@ const (
 	userWeb4Stranger = "stranger"
 )
 
+// How many jobs the case gives out and what its workers weigh, and how long each step may take.
 type userWeb4DevicesSettings struct {
 	JobCount int
 	// How many of the jobs are given out before a worker drains, which the workers' weights are read from.
@@ -69,6 +70,7 @@ type userWeb4DevicesSettings struct {
 	StoreTimeout time.Duration
 }
 
+// Long enough for a loaded machine.
 func defaultUserWeb4DevicesSettings() *userWeb4DevicesSettings {
 	return &userWeb4DevicesSettings{
 		JobCount:        100,
@@ -208,6 +210,7 @@ func runUserWeb4Native(t *testing.T, run *userVariantRun) {
 	})
 }
 
+// One run of the case: the queue's workers, the laptop that gives the jobs out, the agent on it, and who took what.
 type userWeb4Journey struct {
 	world    *userVariantWorld
 	run      *userVariantRun
@@ -305,6 +308,7 @@ func (self *userWeb4Journey) serve(worker string, stream io.ReadWriteCloser) {
 	}
 }
 
+// How many jobs a worker took so far.
 func (self *userWeb4Journey) count(worker string) int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -316,6 +320,7 @@ type userWeb4AppStream struct {
 	socket *sdk.Socket
 }
 
+// See io.Reader. A message that is empty and the last ends the stream.
 func (self *userWeb4AppStream) Read(data []byte) (int, error) {
 	read, err := self.socket.Read(min(len(data), 32*1024))
 	if err != nil {
@@ -327,8 +332,10 @@ func (self *userWeb4AppStream) Read(data []byte) (int, error) {
 	return copy(data, read.Data), nil
 }
 
+// See io.Writer.
 func (self *userWeb4AppStream) Write(data []byte) (int, error) { return self.socket.Write(data) }
 
+// See io.Closer.
 func (self *userWeb4AppStream) Close() error { return self.socket.Close() }
 
 // An app listens on name through the sdk, 0 taking the default weight, and serves each stream as worker.
@@ -382,13 +389,16 @@ func (self *userWeb4Journey) openProgram(t testing.TB, worker string) string {
 	return program.Addr().String()
 }
 
+// A program's connection whose first bytes its reader already holds.
 type userWeb4ProgramStream struct {
 	net.Conn
 	reader *bufio.Reader
 }
 
+// See io.Reader.
 func (self *userWeb4ProgramStream) Read(data []byte) (int, error) { return self.reader.Read(data) }
 
+// Has a stock device listen on a name for a program beside it, which works as the device's worker.
 func (self *userWeb4Journey) listenNative(ctx context.Context, t testing.TB, native *userVariantNative, name string) {
 	t.Helper()
 	target := self.openProgram(t, native.Name)
@@ -481,6 +491,7 @@ func (self *userWeb4Journey) dial(ctx context.Context, t testing.TB) *userWeb4Jo
 	return job
 }
 
+// Gives out the next job on conn, and waits for the worker that takes it.
 func (self *userWeb4Journey) give(t testing.TB, conn io.ReadWriteCloser) *userWeb4Job {
 	t.Helper()
 	job := &userWeb4Job{
@@ -501,6 +512,7 @@ func (self *userWeb4Journey) give(t testing.TB, conn io.ReadWriteCloser) *userWe
 	return job
 }
 
+// The job's worker still answers on the stream it took the job on.
 func (self *userWeb4Job) ping(t testing.TB) {
 	t.Helper()
 	if _, err := io.WriteString(self.conn, "ping\n"); err != nil {
@@ -511,6 +523,7 @@ func (self *userWeb4Job) ping(t testing.TB) {
 	}
 }
 
+// Ends the job by closing its stream.
 func (self *userWeb4Job) finish(t testing.TB) {
 	t.Helper()
 	if err := self.conn.Close(); err != nil {

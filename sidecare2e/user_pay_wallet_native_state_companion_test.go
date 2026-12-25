@@ -78,6 +78,8 @@ func TestE2eUserPay3NativeWallet(t *testing.T) {
 	run.qualify(t, child, true)
 }
 
+// Takes a wallet from active through low to suspended by metered charges, and back by a purchase, and reads each state
+// in the app, at the terminal and from the api.
 func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStripeFixture, run *userPayRun, closing *caseClose, binary string, clientSettings *sidecar.SidecarSettings) {
 	t := world.t
 	t.Helper()

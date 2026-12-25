@@ -340,13 +340,18 @@ func EndTeamStorePaymentInConn(connOwner server.PgConn, ctx context.Context, net
 // Gives back what EndTeamStorePayment ended, for a store that reversed its refund: the period and each month's grant
 // to the ends they had, with the data they had left. A payment never credited is credited here.
 func RestoreTeamStorePayment(ctx context.Context, period *TeamStorePeriod, now time.Time) (restored bool, returnErr error) {
-	if restored, returnErr = addTeamStorePeriodInConn(nil, ctx, period, true, now); restored || returnErr != nil {
+	return RestoreTeamStorePaymentInConn(nil, ctx, period, now)
+}
+
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func RestoreTeamStorePaymentInConn(connOwner server.PgConn, ctx context.Context, period *TeamStorePeriod, now time.Time) (restored bool, returnErr error) {
+	if restored, returnErr = addTeamStorePeriodInConn(connOwner, ctx, period, true, now); restored || returnErr != nil {
 		return
 	}
 	now = now.UTC()
 	grace, _ := grantGrace(GrantKindTeam)
 	endTime := period.PaidEndTime.UTC().Add(grace)
-	returnErr = changeTeamStoreInConn(nil, ctx, period.NetworkId, func(tx server.PgTx) error {
+	returnErr = changeTeamStoreInConn(connOwner, ctx, period.NetworkId, func(tx server.PgTx) error {
 		if !now.Before(endTime) {
 			return nil
 		}
@@ -384,7 +389,7 @@ func RestoreTeamStorePayment(ctx context.Context, period *TeamStorePeriod, now t
 		return false, returnErr
 	}
 	if restored {
-		UpdateProNetwork(ctx, period.NetworkId)
+		UpdateProNetworkInConn(connOwner, ctx, period.NetworkId)
 		glog.Infof("[quota][team]%s %s Team payment restored\n", period.NetworkId, period.Market)
 	}
 	return
@@ -410,6 +415,21 @@ func LiveTeamStorePaymentNetworkIdInConn(connOwner server.PgConn, ctx context.Co
 				server.Raise(rows.Scan(&networkId))
 			}
 		})
+	})
+	return
+}
+
+// Whether networkId was ever credited the store's payment, whatever ended it since. The renewal stands for good, where
+// the grants LiveTeamStorePaymentNetworkIdInConn reads are deleted a while past their end.
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func TeamStorePaymentCreditedInConn(connOwner server.PgConn, ctx context.Context, networkId server.Id, market SubscriptionMarket, paymentId string) (credited bool) {
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		scanTeamSeatRow(ctx, conn, `
+			SELECT EXISTS (
+				SELECT 1 FROM subscription_renewal
+				WHERE network_id = $1 AND subscription_type = $2 AND market = $3 AND transaction_id = $4 AND paid_end_time IS NOT NULL
+			)
+		`, []any{networkId, SubscriptionTypeTeam, market, paymentId}, &credited)
 	})
 	return
 }

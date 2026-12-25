@@ -32,6 +32,8 @@ func TestE2eUserLife5(t *testing.T) {
 	runUserLife5HostedRepoReseed(t, qualification)
 }
 
+// Takes a private repo's objects out of the hosted store, restores them from what two mirrors agree on, and has the
+// device that was away sign the next version, which the others verify.
 func runUserLife5HostedRepoReseed(t *testing.T, qualification *userLife5Qualification) {
 	t.Helper()
 	closing := newCaseClose(t, "LIFE-5", nil)

@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
@@ -78,6 +79,11 @@ func TestSidecarLimitsRouteAnswersEnforcedBesideThePlan(t *testing.T) {
 		connect.AssertEqual(t, dark.Limits["tls_endpoints"], int64(1))
 		// the field is written while off too, so a daemon never reads its absence as this api's answer
 		connect.AssertEqual(t, string(darkFields["enforced"]), "false")
+		// and when the stored bytes were counted, in this call or the snapshot before it (QD-1240)
+		counted := time.Time{}
+		if err := json.Unmarshal(darkFields["stored_byte_time"], &counted); err != nil || time.Since(counted) < 0 || time.Minute < time.Since(counted) {
+			t.Errorf("the stored bytes were counted at %s: %v", darkFields["stored_byte_time"], err)
+		}
 
 		model.Testing_SetEnforceSidecarLimits(true)
 		status, enforced, enforcedFields := testSidecarLimitsCall(t, ctx, clientBearer)

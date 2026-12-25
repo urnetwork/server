@@ -251,6 +251,7 @@ func TestComputeModelRoutesServeTheMirror(t *testing.T) {
 // client's, the network's, an API key, a malformed bearer and a cookie are each answered byte for byte as a request
 // with none, no forwarding mark is looked up, and each request is counted by the same address.
 func TestComputeModelTokenNotRead(t *testing.T) {
+	useRouteAccessTestKey(t)
 	server.UseLocalBlobStoreForTest(t, t.TempDir(), "blob", 64*1024*1024)
 	counted := setTestComputeModelAddressCount(t)
 	file := putTestComputeModelFile(t, bytes.Repeat([]byte("model bytes "), 9), 50, handler.ComputeModelFileStateServed)

@@ -265,6 +265,14 @@ func TestApiStepAdvancesHeadsAndReappliesRemovalsOnce(t *testing.T) {
 		_, err = model.AdvanceNetworkAclHead(ctx, deletedId, 1, restored.chainAt(1), false)
 		connect.AssertEqual(t, err, nil)
 
+		// a network that kept its account when its hosted store's grace ended after the dump: its head came back
+		graceId := server.NewId()
+		model.Testing_CreateNetwork(ctx, graceId, "restore-grace", server.NewId())
+		_, err = model.AdvanceNetworkAclHead(ctx, graceId, 1, restored.chainAt(1), false)
+		connect.AssertEqual(t, err, nil)
+		graceEndTime := server.NowUtc().Add(-time.Hour).Truncate(time.Second)
+		model.Testing_SetNetworkDowngradeGraceDue(ctx, graceId, model.NetworkDowngradeGraceKindLapse, graceEndTime, 1, graceEndTime.Add(-24*time.Hour))
+
 		// a network newer than both dumps: a log and no row
 		orphanId := server.NewId()
 		orphan := newTestLogWorld(t, ctx, cluster, orphanId, server.NewId())
@@ -287,10 +295,14 @@ func TestApiStepAdvancesHeadsAndReappliesRemovalsOnce(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, head == nil, true)
 
-		// the deleted network is named to the operator, and no other; its head stands as the dump held it
-		connect.AssertEqual(t, testListDetail(t, incident, ListKindNetworkLogGone, deletedId), "head 1, no log: the account or its hosted store was deleted after the dump")
-		connect.AssertEqual(t, len(incident.RowsOfKind(ListKindNetworkLogGone)), 1)
-		connect.AssertEqual(t, strings.Contains(out.String(), "network remove"), true)
+		// the deleted network is named to the operator as one to delete again, the one whose store alone went as one to
+		// keep, and no other; the deleted one's head stands as the dump held it
+		connect.AssertEqual(t, testListDetail(t, incident, ListKindNetworkLogGone, deletedId), "head 1, no log: the account was deleted after the dump")
+		connect.AssertEqual(t, testListDetail(t, incident, ListKindNetworkLogGone, graceId),
+			"head 1, no log: the hosted store's grace ends "+graceEndTime.Format(time.RFC3339)+", so the store alone may have been deleted after the dump, and the account stays")
+		connect.AssertEqual(t, len(incident.RowsOfKind(ListKindNetworkLogGone)), 2)
+		connect.AssertEqual(t, strings.Contains(out.String(), "so 1 of those networks' accounts were deleted after the dump"), true)
+		connect.AssertEqual(t, strings.Contains(out.String(), "\n1 of those networks were in the grace of their hosted store"), true)
 		head, err = model.GetNetworkAclHead(ctx, deletedId)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, head.Version, uint64(1))

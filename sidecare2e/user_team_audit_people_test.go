@@ -87,6 +87,7 @@ type userTeam8Mailbox struct {
 	notices   []*userTeam8Notice
 }
 
+// Keeps the two security notices as their reader sees them. Any other mail is taken and forgotten.
 func (self *userTeam8Mailbox) SendAccountMessageTemplate(recipient string, template controller.Template, _ ...any) error {
 	if name := template.Name(); name != model.SecurityAuthKeyTemplateName && name != model.SecurityNetworkAuthorityTemplateName {
 		return nil
@@ -262,10 +263,12 @@ func (self *userTeam8People) did(ctx context.Context, t testing.TB, act *userTea
 	})
 }
 
+// What the admin log must hold of something Ana did.
 func (self *userTeam8People) byAna(what, action string, targetId *server.Id) *userTeam8Act {
 	return &userTeam8Act{what: what, action: action, actorKind: model.AdminEventActorUser, actorId: self.team.Owner.UserId, targetId: targetId}
 }
 
+// What the admin log must hold of something Ben did.
 func (self *userTeam8People) byBen(what, action string, targetId *server.Id) *userTeam8Act {
 	return &userTeam8Act{what: what, action: action, actorKind: model.AdminEventActorUser, actorId: self.ben.UserId, targetId: targetId}
 }
