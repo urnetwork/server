@@ -124,7 +124,6 @@ func TestE2eUserTeam8HostedSharedSessionReceipts(t *testing.T) {
 		refuse(benVault)
 		refuse(anaVault)
 		t.Log("Gil's verified Auditor device was refused both private sessions")
-		qualification.checkpoint(t, world, WorldBlockEvs)
 
 		vaultId := benVault.vault.RepoId()
 		share, err := team.FileStatement(ctx, benDevice, bridge.SignedType_SIGNED_EVS_SHARE, &protocol.EvsShare{
@@ -166,7 +165,11 @@ func TestE2eUserTeam8HostedSharedSessionReceipts(t *testing.T) {
 		}
 		headerReceipts := userTeam8ReadSessionReceipts(ctx, t, benConfig, benVault, gilId, share, benVault.headers)
 
+		// evs's answer to Gil's receipt for the body is lost: he deposits the same one again before he is shown it, and Ben's
+		// vault holds one for each object
+		receipting := qualification.disturb(t, world, userLostPush(1, vaultId))
 		opened, err := gilRecord.SessionReader().Open(ctx, vaultId, benVault.runId)
+		receipting()
 		if err != nil || opened == nil || opened.LogId != vaultId || opened.RunId != benVault.runId || len(opened.Nodes) != 1 || opened.Fetched != 1 {
 			t.Fatalf("read Ben's hosted session through the production session reader: %v", err)
 		}
@@ -466,7 +469,7 @@ func userTeam8ReadSessionReceipts(ctx context.Context, t testing.TB, config *sid
 // Auditor-to-Member change. An Owner can still see the same next event.
 func TestE2eUserTeam8HostedAuditCursorRoleRevocation(t *testing.T) {
 	userTeam8RequirePrivateNamespace(t)
-	qualification := qualifyUserTeam(t, "TEAM-8", 1, "")
+	qualification := qualifyUserTeam(t, "TEAM-8", 2, "")
 	closing := newCaseClose(t, "TEAM-8", nil)
 	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: Gil reads the log of what Ana did to the Team"
 	closing.leaveOut("the case changes one role and moves no metered file", sidecartest.CaseCheckMoney)
@@ -502,18 +505,29 @@ func TestE2eUserTeam8HostedAuditCursorRoleRevocation(t *testing.T) {
 			model.VerifyNetworkAdminEventResults(team.NetworkId, append(slices.Clone(first.Events), exported.Events...)) != nil {
 			t.Fatal("Gil's two export pages did not join along the verified chain")
 		}
-		// the api that starts again knows Gil's session and his cursor, and both end with his role
-		qualification.checkpoint(t, world, userTeamApi)
-		if resumed := page(next, bearer); resumed.Events[0].ChainSha256 != exported.Events[0].ChainSha256 {
-			t.Fatal("Gil's cursor reads another event after api started again")
-		}
-		pin, err := team.ChangeRole(ctx, ana, gil, bridge.MemberRole_MEMBER_ROLE_MEMBER)
-		if err != nil {
+		// api's answer to the role Ana signs is lost: her laptop says that it is pending and posts it again, and Gil's role ends
+		// once, as the log and api both have it
+		if qualification.falls() {
+			lost := qualification.put(t, world, userLostStatement(ana.Sidecar().Identity().ClientId))
+			_, err := team.ChangeRole(ctx, ana, gil, bridge.MemberRole_MEMBER_ROLE_MEMBER)
+			lost()
+			if !errors.Is(err, sidecar.ErrSidecarActPending) {
+				t.Fatalf("Ana takes Gil's role back and no answer comes: %v", err)
+			}
+			userPostAgain(ctx, t, ana.Sidecar())
+			if err := team.Sync(ctx, userTeamTip(ctx, t, ana)); err != nil {
+				t.Fatal(err)
+			}
+		} else if _, err := team.ChangeRole(ctx, ana, gil, bridge.MemberRole_MEMBER_ROLE_MEMBER); err != nil {
 			t.Fatal(err)
 		}
+		pin := ana.Follower().Client().Pin()
 		if err := team.AwaitServerRole(ctx, gil, model.NetworkMemberRoleMember); err != nil {
 			t.Fatal(err)
 		}
+		// or the api that ended his role starts again. State: Gil's row at api and what his session may read, which the new
+		// process takes from the stores and must not give back to the bearer and the cursor he still holds
+		qualification.checkpoint(t, world, userTeamApi)
 		state, err := gil.Devices()[0].Follower().Client().WaitFor(ctx, pin.GetVersion())
 		if err != nil || !state.OnChain(pin) || state.Member(gil.MemberId).GetRole() != bridge.MemberRole_MEMBER_ROLE_MEMBER {
 			t.Fatalf("Gil's admitted replica did not verify the signed role downgrade: %v", err)

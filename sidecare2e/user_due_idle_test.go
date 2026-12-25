@@ -473,7 +473,8 @@ func TestE2eUserDue21(t *testing.T) {
 			}
 			// One stopped as it started never said that it began.
 			if name := fmt.Sprintf("docs-%02d", i); state.Ended[name] != 1 || starts != 1+stops || state.Begun[name] < 1 || state.Begun[name] > starts {
-				t.Errorf("%s was started %d times, began %d times, was stopped %d times and ended %d times", name, starts, state.Begun[name], stops, state.Ended[name])
+				t.Errorf("%s was started %d times, began %d times, was stopped %d times and ended %d times: %s", name, starts, state.Begun[name], stops, state.Ended[name],
+					self.jobHistory(pages.calls[i].Id))
 			}
 		}
 
@@ -548,6 +549,21 @@ func (self *due21Case) hostWaits(ctx context.Context, t testing.TB, turn *dueCap
 		return dueHostWait(event, "host "+self.build1.id().String()+": CPU") &&
 			slices.ContainsFunc(turn.calls, func(call *computetest.ScriptedToolCall) bool { return call.Id == event.Wait().CallId })
 	}, count)
+}
+
+// What Dana's laptop showed of one job, in order.
+func (self *due21Case) jobHistory(callId string) string {
+	var shown []string
+	for _, kind := range []sidecar.HarnessEventType{sidecar.HarnessEventJobStart, sidecar.HarnessEventJobUpdate, sidecar.HarnessEventJobEnd} {
+		for _, event := range self.app.eventsOf(kind) {
+			var call string
+			if event.Decode("call", &call) && call == callId {
+				text, _ := json.Marshal(event)
+				shown = append(shown, string(text))
+			}
+		}
+	}
+	return strings.Join(shown, " ")
 }
 
 // Only the later commands may have been stopped, count of them unless it is

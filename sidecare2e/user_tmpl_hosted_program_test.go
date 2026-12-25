@@ -40,14 +40,14 @@ func TestE2eUserTmpl7(t *testing.T) {
 			t.Fatalf("Guardrails runs no Biome on %s: %+v", web, preview.Checks)
 		}
 		biome := preview.Checks[index]
-		serve := func(body []byte) {
+		serve := func(page *computetest.FakeWebPage) {
 			t.Helper()
-			if !world.own.web.SetPage(tmplOwnTools, "/"+biome.Command[0]+"-"+biome.Version, &computetest.FakeWebPage{ContentType: "application/octet-stream", Body: body}) {
+			if !world.own.web.SetPage(tmplOwnTools, "/"+biome.Command[0]+"-"+biome.Version, page) {
 				t.Fatal("the tools' host took no Biome")
 			}
 		}
 		genuine := tmplHostedQuiet(biome.Tool, biome.Version)
-		serve(append(slices.Clone(genuine), "\n# another build\n"...))
+		serve(&computetest.FakeWebPage{ContentType: "application/octet-stream", Body: append(slices.Clone(genuine), "\n# another build\n"...)})
 		request := world.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: web}, preview)
 		world.awaitOutcome(ctx, t, world.asked[[2]string{web, "guardrails"}].Program, sidecar.ProgramScheduleStopped)
 		if answer, err := world.laptop.app.Programs().Install(request); err == nil || !strings.Contains(err.Error(), "Biome "+biome.Version+": checksum doesn't match the lockfile") {
@@ -56,19 +56,26 @@ func TestE2eUserTmpl7(t *testing.T) {
 		if pulls := tmplChecksPulls(t, world.tmplChecksWorld, web); len(pulls) != 0 || len(world.git.Pushes()) != 0 {
 			t.Fatalf("a tampered Biome opened %v and pushed %d times", pulls, len(world.git.Pushes()))
 		}
-		qualification.checkpoint(t, world.World)
 
 		// with the lockfile's own build Dana installs it again
 		world.reports.awaitStopped(ctx, t, "checksum doesn't match")
 		world.reports.forget()
-		serve(genuine)
+		// a chaos run's tools' host breaks off half of it at first: that is no other build, and the first run asks again
+		page, broke := qualification.disturbTool(t, genuine)
+		serve(page)
 		preview = world.preview(t, "guardrails", web)
-		qualification.checkpoint(t, world.World)
 		again := world.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: web, Again: true}, preview)
 		installed := world.installed(ctx, t, again, "guardrails", web, "ur/guardrails/install", 1)
+		broke()
 		world.merge(ctx, t, web, world.installPull(t, web, installed).Number, tmplChecksDana)
 		plan := world.preview(t, "guardrails", engine)
+		// or the git host's answer to a first run's push is lost: the next try finds the branch there and opens its one draft
+		pushed := qualification.disturbGit(t, world.git, tmplLostGit("git.push", engine))
 		world.installs(ctx, t, plan)
+		pushed()
+		if pushes := slices.DeleteFunc(world.git.Pushes(), func(push *computetest.FakeGitPush) bool { return push.Repository != engine }); len(pushes) != 1 {
+			t.Fatalf("one first run made %d pushes", len(pushes))
+		}
 		evals := world.preview(t, "evals", web)
 		world.installs(ctx, t, evals)
 		if text := world.files(ctx, t, web)[".ur/evals/env"]; !strings.Contains(text, "DO_NOT_TRACK=1\n") {
@@ -112,11 +119,19 @@ func TestE2eUserTmpl10(t *testing.T) {
 	}
 	withTmplHostedClose(t, closing, "dana-hosted-guard", repositories, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		for i, row := range guarded {
-			if i == len(guarded)/2 || i == len(guarded)-1 {
-				qualification.checkpoint(t, world.World)
+			// a chaos run's git host doesn't hand out one repository's files at first, or doesn't say how the CI of another's
+			// first run stands: build1 asks again, and each has one push and one pull request
+			over := func() {}
+			switch i {
+			case len(guarded) / 2:
+				over = qualification.disturbGit(t, world.git, tmplUnreadFiles("acme/"+row.name))
+			case len(guarded) - 1:
+				over = qualification.disturbGit(t, world.git, tmplUnreadCi("acme/"+row.name))
 			}
 			guardTmplRepository(ctx, t, world.tmplChecksWorld, row, func(preview *sidecar.ProgramTemplatePreview) *sidecar.ProgramTemplateResult {
-				return world.installs(ctx, t, preview)
+				installed := world.installs(ctx, t, preview)
+				over()
+				return installed
 			})
 		}
 		// one push of build1's for each repository, beside the change that Cleo proposed there

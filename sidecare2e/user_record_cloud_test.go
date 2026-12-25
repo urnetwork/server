@@ -621,6 +621,36 @@ func (self *rec7World) allow(ctx context.Context, t testing.TB, vm *rec7Vm, port
 	}
 }
 
+// Dana says no on her phone, which tells the session so (owner decision 447): its next call for the port is refused, and
+// none before gave it one.
+func (self *rec7World) refuse(ctx context.Context, t testing.TB, vm *rec7Vm, port *rec7Port) {
+	t.Helper()
+	self.dana.decline(ctx, t, "phone", self.Phone.app, self.card(vm, port))
+	self.statements = append(self.statements, [2]string{"approval_delivery", "by phone"})
+	waitCtx, cancel := context.WithTimeout(ctx, self.Settings.ArriveTimeout)
+	defer cancel()
+	poll := time.NewTicker(self.limits.AskInterval)
+	defer poll.Stop()
+	for {
+		reply, filing := vm.window.Try("bridge_forward", port.args), &userNetMcpFiling{}
+		if reply.Refused != "" {
+			if !strings.Contains(reply.Refused, "no approval of this could be spent: it was denied") {
+				t.Fatalf("after Dana's no the session's port is refused with %q", reply.Refused)
+			}
+			return
+		}
+		vm.window.data(reply, filing)
+		if filing.Status != "approval_pending" || filing.GrantId != "" || filing.ForwardId != "" {
+			t.Fatalf("the session has a port Dana declined: %+v", filing)
+		}
+		select {
+		case <-poll.C:
+		case <-waitCtx.Done():
+			t.Fatalf("Dana's no did not reach %s: %+v\n%s", vm.Name, filing, self.recentCalls(vm.Name))
+		}
+	}
+}
+
 // Fails unless the grants that let the VM reach the laptop are those of ports, each until its own end and not a moment
 // longer than the clocks may differ, as the phone verified them.
 func (self *rec7World) checkGrants(ctx context.Context, t testing.TB, vm *rec7Vm, ports ...*rec7Port) {
@@ -719,10 +749,7 @@ func TestE2eUserRec7(t *testing.T) {
 
 		// its yes is for that port alone: another needs its own, and one Dana declines stays shut
 		declined := world.ask(ctx, t, second, notes, time.Now().Add(world.limits.PortLife).Truncate(time.Second))
-		world.dana.decline(ctx, t, "phone", world.Phone.app, world.card(second, declined))
-		if filing := world.forward(t, second, declined); filing.Status == "forwarding" || filing.GrantId != "" {
-			t.Errorf("the session has a port Dana declined: %+v", filing)
-		}
+		world.refuse(ctx, t, second, declined)
 		world.checkShut(ctx, t, declined, "after Dana's no")
 		// a grant ends with the connection it carries, minutes here for an hour
 		short := world.ask(ctx, t, second, logs, time.Now().Add(sidecar.DefaultAclEngineSettings().ClockSkew+world.limits.ShortPortLife).Truncate(time.Second))

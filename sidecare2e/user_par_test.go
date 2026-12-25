@@ -356,11 +356,13 @@ func TestE2eUserPar9(t *testing.T) {
 	withParSellers(t, closing, 9*time.Minute, func(t testing.TB, ctx context.Context, sellers *parSellers) {
 		parSellerNames(ctx, t, sellers)
 		agent := sellers.open(t, "observatory", `,"tools":["read"]`)
-		run.checkpoint(ctx, t, sellers.parStack, func() { parSellerMoves(ctx, t, sellers, agent) })
+		// the broker's answer to a call's charge is lost: the laptop asks again, and the call is charged once
+		run.disturb(t, sellers.parStack, userLostBrokerAnswer(1, "/v1/infer/settle"), func() { parSellerMoves(ctx, t, sellers, agent) })
 		parSellerRemoved(ctx, t, sellers, agent)
 		parSellerHedges(ctx, t, sellers, agent)
 		archive := sellers.open(t, "archive", "")
-		run.checkpoint(ctx, t, sellers.parStack, func() { parSellerLongPrompt(ctx, t, sellers, archive) })
+		// the broker refuses to let the long call go, and lets it at the next asking: it is made, and waited for, as any other
+		run.disturb(t, sellers.parStack, userRefusedAuthorization(), func() { parSellerLongPrompt(ctx, t, sellers, archive) })
 		unhedged := sellers.open(t, "readings", `,"tools":["read"],"hedge":"off"`)
 		parSellerAlone(ctx, t, sellers, unhedged)
 		parSellerMeasured(ctx, t, sellers, agent, unhedged)

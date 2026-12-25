@@ -139,9 +139,9 @@ func TestApplyBlobRetentionAddsClientKeyEvidenceHistoryRules(t *testing.T) {
 	}
 	before, _ := xml.Marshal(foreign)
 	after, _ := xml.Marshal(rules[foreign.ID])
-	// the foreign rule, the stream's, the evidence history's, the feedback
-	// logs' and the crash reports'
-	if !bytes.Equal(before, after) || len(rules) != 6 || rules["urnetwork-ttl-crash"].RuleFilter.Prefix != "crash/" {
+	// the foreign rule, the stream's, the feedback logs' and the crash
+	// reports', beside one for each unindexed kind of the evidence history
+	if !bytes.Equal(before, after) || len(rules) != 4+len(startifact.EvidenceHistoryUnindexedKinds()) || rules["urnetwork-ttl-crash"].RuleFilter.Prefix != "crash/" {
 		t.Fatalf("the write changed the foreign rule or carried an unexpected rule: %d rules", len(rules))
 	}
 }

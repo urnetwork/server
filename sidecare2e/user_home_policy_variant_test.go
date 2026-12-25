@@ -180,7 +180,7 @@ func expectUserHome10Unanswered(t testing.TB, closing *caseClose, removed sideca
 			{"was still opening a session with", `\[tls\]` + sender.String() + ` client c=false ` + removed.String() + ` completeHandshake failed: tls handshake timeout after 1m0s$`},
 			{"still had something to send", `\[s\]` + sender.String() + `->\[\]\.\.\.` + removed.String() + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
 		} {
-			if err := closing.Surprises().Expect(name+" "+end[0]+" the tablet that Sam removed", sidecartest.CaseSurpriseError, end[1], 0, 2); err != nil {
+			if err := closing.Surprises().Expect(name+" "+end[0]+" the device that Sam removed", sidecartest.CaseSurpriseError, end[1], 0, 2); err != nil {
 				t.Fatal(err)
 			}
 		}

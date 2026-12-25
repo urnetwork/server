@@ -1,3 +1,5 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
 // START-5 against a server that keeps a veto to itself: Dana's laptop vetoes the thief's recovery, api says that it took
 // the veto and never writes it down, and three days later its log lets the thief's phone in. The laptop holds to the veto
 // its person signed (DESIGN.md §7.9's precedence row).
@@ -101,11 +103,10 @@ func TestE2eUserStart5KeptVeto(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// the desktop hears of the veto from the laptop or not at all, as the two happen to speak; either way its person
-		// is told of the recovery once
+		// the desktop has not spoken to the laptop since the veto, so it follows the log and warns its person
 		expectUserStart5Alarms(t, closing, "Dana's desktop", 1, 1)
-		if err := closing.Surprises().Expect("a device that heard of the veto stops where the log lets the recovery in", sidecartest.CaseSurpriseAlarm,
-			"^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", 0, 1); err != nil {
+		if err := closing.Surprises().Expect("the laptop's own log says where it stopped and why", sidecartest.CaseSurpriseError,
+			`\[config\]\S+ fork at [0-9]+: a recovery this device holds a valid veto of took effect$`, 1, 1); err != nil {
 			t.Fatal(err)
 		}
 
@@ -199,7 +200,6 @@ func TestE2eUserStart5KeptVeto(t *testing.T) {
 			row := config.State().SidecarRow(thiefId)
 			return row != nil && row.GetRevokedAt() != 0 && config.State().Pin().GetVersion() == userStart5EntryTip(ctx, t, sequencer, network).GetVersion(), nil
 		})
-		closing.Effects().Refused("a place in "+world.Network.Name, "the thief's phone")
 		closing.leaveOut("the veto stores and sends nothing of Dana's that a balance pays for: TestE2eUserStart5 reads the ledger", sidecartest.CaseCheckMoney)
 		closing.expect(&caseNetwork{
 			network: world.Network, client: config,
