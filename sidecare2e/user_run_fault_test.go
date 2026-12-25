@@ -5,10 +5,12 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 
@@ -67,6 +69,50 @@ func (self *userVariantRun) TakeDown(t testing.TB, world *World, point, count ui
 	}
 	self.AddFaults(1)
 	t.Logf("%s: with %s down (%d requests refused) the act was told: %v", self.Case, name, refused, told)
+}
+
+// Takes evs down and brings it back on the stores it had. While it is down a device of the world's reads its person's vault
+// and must be told to come again, so that the outage met somebody.
+func userEvsOutage(t testing.TB, world *World) {
+	t.Helper()
+	ctx, cancel := world.StepContext(t.Context(), time.Minute)
+	defer cancel()
+	var device *sidecart3.T3Device
+	var vaultId sidecar.Id
+	for _, network := range world.T3().Networks() {
+		for _, each := range network.Devices() {
+			follower := each.Follower()
+			if device != nil || follower == nil {
+				continue
+			}
+			if id, ok := sidecar.NewRecordAuthView(follower.Client().State()).Vault(each.MemberId); ok {
+				device, vaultId = each, id
+			}
+		}
+	}
+	if device == nil {
+		t.Fatal("no device of the world holds a vault to read while evs is down")
+	}
+	evs := world.Block(WorldBlockEvs)
+	runs, refusals := evs.RunCount(), evs.RefusalCount()
+	if err := world.Stop(WorldBlockEvs); err != nil {
+		t.Fatalf("stop evs: %v", err)
+	}
+	var body bytes.Buffer
+	_, err := device.Sidecar().EvsClient().Repo(vaultId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: "absent", Fresh: true, NoWait: true}, &body)
+	refusal, ok := sidecar.EvsErrorOf(err)
+	if !ok || refusal.Status != http.StatusServiceUnavailable || !refusal.RefusesNothing() || body.Len() != 0 || evs.RefusalCount() == refusals {
+		t.Fatalf("%s read %d bytes with evs down and heard %v", device.Name, body.Len(), err)
+	}
+	if _, available := evs.Status(); available || evs.RunCount() != runs {
+		t.Fatal("evs did not stay down until its device had asked")
+	}
+	if err := world.Start(WorldBlockEvs); err != nil {
+		t.Fatalf("start evs on the stores it had: %v", err)
+	}
+	if evs.RunCount() != runs+1 {
+		t.Fatalf("evs runs for the %d. time after one outage, not the %d.", evs.RunCount(), runs+1)
+	}
 }
 
 // Loses the answer of one push that evs took, the nth from now to one of repoIds (any repo for none), so its sender

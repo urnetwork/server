@@ -42,7 +42,9 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// An Owner's reauth_deadline was cleared by the operator. The target is the member.
+// A reauth_deadline was cleared: an Owner's by the operator, the target that
+// member, or those that waited for an IdP an Owner took away, the target that IdP
+// (network_idp_remove_model.go).
 const AdminEventActionMemberReauthClear = "member.reauth_clear"
 
 // Why a team was not let out of its gone IdP. Each leaves everything as it was.
@@ -185,7 +187,7 @@ func (self *NetworkIdpGone) End(ctx context.Context, args *NetworkIdpGoneArgs) (
 		if returnErr != nil {
 			return
 		}
-		clearNetworkOwnersReauthInTx(ctx, tx, change.FreedMemberIds)
+		clearNetworkMembersReauthInTx(ctx, tx, change.FreedMemberIds)
 		for _, memberId := range change.FreedMemberIds {
 			AddAdminEventInTx(ctx, tx, &AdminEvent{
 				NetworkId:  args.NetworkId,

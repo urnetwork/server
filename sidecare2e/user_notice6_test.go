@@ -228,11 +228,29 @@ func deleteNoticeAccount(ctx context.Context, t testing.TB, api *sidecart3.T3Api
 	return result
 }
 
-// Deletes the account and requires its three rows to outlast it, closed and otherwise as they were.
-func (self *notice6World) deleteAccount(ctx context.Context, t testing.TB, account *notice6Account) {
+// The next point of the case, a deletion at path that root asks for. Where a chaos run loses its answer the app asks again,
+// and must hear that the sign-in went with what it deleted. Answers whether that was this run's fault.
+func (self *userReviewQualification) losesDeletion(ctx context.Context, t testing.TB, world *World, networkId server.Id, root string, path string, request any) bool {
+	t.Helper()
+	defer serveNoticeStripe(t, networkId)()
+	status, body, lost := self.loseAnswer(t, world, path, func() (int, []byte, error) {
+		return world.T3().Api().Call(ctx, http.MethodPost, path, root, request)
+	})
+	if lost && status != http.StatusUnauthorized && status != http.StatusForbidden {
+		t.Errorf("asked again after its lost answer, %s answered HTTP %d %s, want the sign-in to be gone", path, status, body)
+	}
+	return lost
+}
+
+// Deletes the account, at a point of the case where qualification names one, and requires its three rows to outlast it,
+// closed and otherwise as they were.
+func (self *notice6World) deleteAccount(ctx context.Context, t testing.TB, account *notice6Account, qualification *userReviewQualification) {
 	t.Helper()
 	before := notice6Rows(ctx, account.networkId)
-	result := deleteNoticeAccount(ctx, t, self.T3().Api(), account.PersonalNetworkId, account.PersonalRoot)
+	result := &controller.NetworkRemoveResult{}
+	if qualification == nil || !qualification.losesDeletion(ctx, t, self.World, account.PersonalNetworkId, account.PersonalRoot, "/auth/network-delete", nil) {
+		result = deleteNoticeAccount(ctx, t, self.T3().Api(), account.PersonalNetworkId, account.PersonalRoot)
+	}
 	if result.Error != nil || !model.IsNetworkDeleted(ctx, account.PersonalNetworkId) || model.GetNetworkUser(ctx, account.UserId) != nil {
 		t.Fatalf("%s could not delete the account: %+v", account.Name, result.Error)
 	}
@@ -349,7 +367,6 @@ func TestE2eUserNotice6(t *testing.T) {
 			requireNotice6Rows(ctx, t, account.Name, account.networkId, 1, 1)
 			world.requireTotal(ctx, t, account.Name, account.networkId, 2*computeLedgerCredit, 2)
 		}
-		qualification.checkpoint(t, world.World)
 
 		// 1. Nothing has closed Cyd's account, so the deletion's transaction refuses and leaves everything.
 		cydBefore := notice6Rows(ctx, cyd.networkId)
@@ -377,8 +394,8 @@ func TestE2eUserNotice6(t *testing.T) {
 			t.Errorf("Cyd's balance after the refusal: %+v, %v, want %d", balance, err, 8*computeLedgerCredit)
 		}
 
-		world.deleteAccount(ctx, t, ana)
-		world.deleteAccount(ctx, t, ida)
+		world.deleteAccount(ctx, t, ana, qualification)
+		world.deleteAccount(ctx, t, ida, nil)
 
 		// A webhook that comes late cannot credit a closed account, nor reopen it.
 		anaClosed, lots := notice6Rows(ctx, ana.networkId), notice6LotCount(ctx, ana.networkId)
@@ -414,9 +431,8 @@ func TestE2eUserNotice6(t *testing.T) {
 		// Hal's order comes while his last day is still kept, and he deletes his account under it.
 		world.clock.AdvanceTo(lastDay.Add(330*24*time.Hour + 2*time.Hour))
 		hold := world.hold(ctx, t, hal)
-		world.deleteAccount(ctx, t, hal)
+		world.deleteAccount(ctx, t, hal, qualification)
 		halHeld := notice6Rows(ctx, hal.networkId)
-		qualification.checkpoint(t, world.World)
 
 		// 2. At 400 days the last daily row is still there, on every account.
 		world.clock.AdvanceTo(lastDay.Add(400*24*time.Hour + 2*time.Hour))

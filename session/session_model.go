@@ -396,10 +396,19 @@ func sessionMemberKeys(networkId, sid server.Id) []string {
 
 const NetworkSsoSessionKind = "sso"
 
-// AuthenticatedWithTeamIdp checks the original Team sign-in. Older tracked sessions
-// predate the signed claim and retain the method of their first mint in Redis.
+// AuthenticatedWithTeamIdp checks the original Team sign-in, and that the team
+// still has an IdP that knows the user (teamIdpKnowsWithQuery). Older tracked
+// sessions predate the signed claim and retain the method of their first mint in
+// Redis.
 func (credential *ByJwt) AuthenticatedWithTeamIdp(ctx context.Context) (bool, error) {
-	if credential == nil || credential.MemberId == nil {
+	if credential == nil || credential.MemberId == nil || !server.SidecarMg6Linked() {
+		return false, nil
+	}
+	known := false
+	server.Db(ctx, func(conn server.PgConn) {
+		known = teamIdpKnowsWithQuery(ctx, conn, credential.NetworkId, credential.UserId)
+	})
+	if !known {
 		return false, nil
 	}
 	if credential.TeamSso {

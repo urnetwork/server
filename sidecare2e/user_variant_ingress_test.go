@@ -41,6 +41,9 @@ var errUserVariantOrigin = errors.New("the variant world serves no such origin")
 // One call the front took. It keeps no query, header or body, which may carry a credential.
 type userVariantCall struct {
 	Device string
+	// when the front took it and when it was over, a platform's socket once it closed
+	At   time.Time
+	Over time.Time
 	// api, auth, evs, gkm, sockets, dns or platform, "" for an origin the front does not serve
 	Service string
 	// the host and port an origin the front does not serve was asked for, "" for a service's
@@ -508,6 +511,10 @@ func (self *userVariantIngress) Calls(device string, service string, pathPrefix 
 func (self *userVariantIngress) keep(call *userVariantCall) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	call.Over = time.Now()
+	if call.At.IsZero() {
+		call.At = call.Over
+	}
 	if over := len(self.calls) + 1 - self.settings.CallMaxCount; 0 < over {
 		self.calls = append([]userVariantCall{}, self.calls[over:]...)
 		self.droppedCalls += over
@@ -520,7 +527,7 @@ func (self *userVariantIngress) ServeHTTP(writer http.ResponseWriter, request *h
 	if name, _, err := net.SplitHostPort(host); err == nil {
 		host = name
 	}
-	call := &userVariantCall{Service: self.services[host], Method: request.Method, Path: request.URL.Path, ByteCount: request.ContentLength}
+	call := &userVariantCall{At: time.Now(), Service: self.services[host], Method: request.Method, Path: request.URL.Path, ByteCount: request.ContentLength}
 	defer self.keep(call)
 	self.addBalancerHeaders(writer, request)
 	api, platform, fault := func() (http.RoundTripper, http.Handler, *userVariantFault) {
