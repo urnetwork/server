@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -43,7 +44,8 @@ const (
 // Ana connects the provider on her phone and may require it only once she herself comes in through it. Dee's first
 // sign-in leaves her waiting; Ana invites the email the provider vouched for, reads Dee's safety number and admits her.
 // The directory moves Dee between two groups, and Ana's signature changes the role. It deletes Ed, and his sign-in,
-// client, listener and reads end, and his laptop says that it is out.
+// client, listener and reads end, and his laptop says that it is out. Then the company leaves its provider: Ana reads on
+// her phone whose access stays open without it before she takes it away.
 func TestE2eUserTeam2MovesDeeAndCutsOffEd(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := qualifyUserTeam(t, "TEAM-2", 2, "")
@@ -89,6 +91,7 @@ func TestE2eUserTeam2MovesDeeAndCutsOffEd(t *testing.T) {
 		qualification.checkpoint(t, world, WorldBlockEvs)
 		leaver.deleteEd(ctx, t, dee, ed)
 		leaver.replaceBearer(ctx, t)
+		leaver.leaveProvider(ctx, t, dee)
 
 		closing.expect(&caseNetwork{
 			network: team.T3Network, client: leaver.ana.Follower().Client(), deviceNames: map[sidecar.Id]string{
@@ -112,6 +115,7 @@ type userTeam2Leaver struct {
 	phone *sdk.Sidecar
 
 	oidc     *userTeamIdp
+	idpId    string
 	scim     *sidecartest.ScimClient
 	staff    *sidecartest.ScimGroup
 	auditors *sidecartest.ScimGroup
@@ -162,9 +166,11 @@ func (self *userTeam2Leaver) connect(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	answer, err := self.phone.Team().AddIdp(string(request))
-	if added := userTeam2Act(t, "connecting the provider", answer, err); !added.Ok || added.IdpId == "" {
+	added := userTeam2Act(t, "connecting the provider", answer, err)
+	if !added.Ok || added.IdpId == "" {
 		t.Fatalf("Ana connects the provider: %q, %s", added.Code, added.Message)
 	}
+	self.idpId = added.IdpId
 	self.oidc.verifyDomain(ctx, t, self.team)
 	// Ana hands api the secret in this one request, and nothing else may hold it
 	capture := self.closing.currentCapture()
@@ -570,4 +576,105 @@ func (self *userTeam2Leaver) replaceBearer(ctx context.Context, t testing.TB) {
 	if err != nil || slices.ContainsFunc(users, func(user *sidecartest.ScimUser) bool { return strings.HasPrefix(user.UserName, "ed") && user.IsActive }) {
 		t.Errorf("the directory under its new bearer: %d users, %v", len(users), err)
 	}
+}
+
+// What the Team screen answers of a provider's removal, before it and after.
+type userTeam2Removal struct {
+	userDecTeamAnswer
+	Removed     bool              `json:"removed"`
+	Providers   []json.RawMessage `json:"providers"`
+	ScimRemoved bool              `json:"scim_removed"`
+	OpenCount   int               `json:"open_count"`
+	Members     []struct {
+		MemberId             server.Id `json:"member_id"`
+		Email                string    `json:"email"`
+		Access               string    `json:"access"`
+		ReauthDeadlineMillis int64     `json:"reauth_deadline_millis"`
+	} `json:"members"`
+}
+
+// The company leaves its provider, and no other takes its place. The team requires it, so it stays until Ana stops that,
+// and Dee can't take it away at all. Its removal leaves nothing that would end Dee's access, had the provider ended her
+// unseen: the plan names her to Ana, with the end she had, and changes nothing. The removal names her again, and so does
+// the team's log, for an Owner whose answer was lost. The directory's bearer goes with it.
+func (self *userTeam2Leaver) leaveProvider(ctx context.Context, t testing.TB, dee *userTeam1AppPerson) {
+	t.Helper()
+	request := fmt.Sprintf(`{"idp_id":%q}`, self.idpId)
+	act := func(what string, run func(requestJson string) (string, error)) *userTeam2Removal {
+		t.Helper()
+		answer, err := run(request)
+		decoded := &userTeam2Removal{}
+		if err != nil || json.Unmarshal([]byte(answer), decoded) != nil {
+			t.Fatalf("%s was answered by %d bytes: %v", what, len(answer), err)
+		}
+		return decoded
+	}
+	deeId := server.Id(dee.member.MemberId)
+	bound := model.GetNetworkMember(ctx, deeId)
+	if bound == nil || bound.ReauthDeadline == nil {
+		t.Fatal("Dee's sign-in at the provider has no end")
+	}
+	for what, run := range map[string]func(string) (string, error){"Ana's plan": self.phone.Team().PlanRemoveIdp, "Ana's removal": self.phone.Team().RemoveIdp} {
+		if refused := act(what, run); refused.Ok || refused.Removed || !strings.HasPrefix(refused.Message, "The team signs in only through this IdP.") || len(refused.Providers) != 1 {
+			t.Errorf("%s of a provider the team requires: %+v", what, refused)
+		}
+	}
+	answer, err := self.phone.Team().SetSsoRequired(`{"required":false}`)
+	if stopped := userTeam2Act(t, "stopping the rule", answer, err); !stopped.Ok || stopped.SsoRequired {
+		t.Fatalf("Ana stops requiring the provider: %q, %s", stopped.Code, stopped.Message)
+	}
+	if refused := act("Dee's removal", dee.phone.app.Team().RemoveIdp); refused.Ok || refused.Code != "role" {
+		t.Errorf("Dee takes the team's provider away: %+v", refused)
+	}
+
+	named := func(what string, answer *userTeam2Removal, removed bool) {
+		t.Helper()
+		if !answer.Ok || answer.Removed != removed || (len(answer.Providers) == 0) != removed || !answer.ScimRemoved || answer.OpenCount != 1 || len(answer.Members) != 1 ||
+			answer.Members[0].MemberId != deeId || !strings.EqualFold(answer.Members[0].Email, dee.Email) || answer.Members[0].Access != model.NetworkIdpRemoveAccessOpen ||
+			answer.Members[0].ReauthDeadlineMillis != bound.ReauthDeadline.UnixMilli() {
+			t.Fatalf("%s: %+v", what, answer)
+		}
+	}
+	named("Ana's plan", act("Ana's plan", self.phone.Team().PlanRemoveIdp), false)
+	if _, err := self.scim.Users(ctx); err != nil {
+		t.Errorf("the directory after a plan: %v", err)
+	}
+	if held := model.GetNetworkMember(ctx, deeId); held == nil || held.ReauthDeadline == nil || !held.ReauthDeadline.Equal(*bound.ReauthDeadline) {
+		t.Error("a plan moved the end of Dee's access")
+	}
+	named("Ana's removal", act("Ana's removal", self.phone.Team().RemoveIdp), true)
+	if _, err := self.scim.Users(ctx); sidecartest.ScimStatusOf(err) != http.StatusUnauthorized {
+		t.Errorf("the directory's bearer after the provider's removal: %v", err)
+	}
+	if held := model.GetNetworkMember(ctx, deeId); held == nil || held.ReauthDeadline != nil {
+		t.Error("Dee's access still ends with a provider nobody can sign in at")
+	}
+	if again := act("Ana's second removal", self.phone.Team().RemoveIdp); again.Ok || !strings.Contains(again.Message, "the team's log says") {
+		t.Errorf("Ana's second removal: %+v", again)
+	}
+
+	shown := ""
+	awaitUserDecTeam(ctx, t, self.phone, "that the team has no provider", func(*userDecTeam) bool {
+		shown, err = self.phone.Team().State()
+		return err == nil && strings.Contains(shown, `"connected":false`) && !strings.Contains(shown, self.idpId)
+	})
+	log, err := self.phone.Team().AdminEvents(`{"after":0,"limit":100}`)
+	page := &struct {
+		userDecTeamAnswer
+		Events []*struct {
+			Action   string    `json:"action"`
+			TargetId server.Id `json:"target_id"`
+		} `json:"events"`
+		More bool `json:"more"`
+	}{}
+	if err != nil || json.Unmarshal([]byte(log), page) != nil || !page.Ok || page.More {
+		t.Fatalf("Ana's app does not read the team's log: %d bytes, %v", len(log), err)
+	}
+	last := page.Events[max(len(page.Events)-3, 0):]
+	if len(last) != 3 || last[0].Action != model.AdminEventActionIdpRemove || last[1].Action != model.AdminEventActionScimTokenRemove ||
+		last[2].Action != model.AdminEventActionMemberReauthClear || last[2].TargetId != deeId {
+		t.Errorf("the team's log does not end with the removal, the bearer's end and Dee's name: %+v", last)
+	}
+	self.closing.Screens().Showed("ana's phone", "the team's log", log)
+	self.closing.Screens().Says("ana's phone", "the team's log", model.AdminEventActionIdpRemove)
 }
