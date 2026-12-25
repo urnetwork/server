@@ -295,7 +295,7 @@ func (self *userReviewRepository) run(t testing.TB, ctx context.Context, desk *u
 	turn := desk.turn(t, ctx, agent)
 	calls := self.model.Calls()[start:]
 	for i, call := range calls {
-		if call.Err != nil || call.Request == nil || i < len(turns) && call.Name != turns[i].Match.Model {
+		if lost := i < len(turns) && turns[i].Cut != nil; lost != (call.Err != nil) || call.Request == nil || i < len(turns) && call.Name != turns[i].Match.Model {
 			t.Fatalf("call %d of %s went to %s: %v", i+1, agent.Name(), call.Name, call.Err)
 		}
 	}
@@ -308,7 +308,7 @@ func (self *userReviewRepository) run(t testing.TB, ctx context.Context, desk *u
 // Dana's agent repairs the test on the build machine with two mentor
 // consults on the way. Its reviewer reads the request, the change and what
 // the test printed.
-func (self *userReviewRepository) repair(t testing.TB, ctx context.Context) {
+func (self *userReviewRepository) repair(t testing.TB, ctx context.Context, qualification *userReviewQualification) {
 	t.Helper()
 	const (
 		name      = "repair"
@@ -324,6 +324,13 @@ func (self *userReviewRepository) repair(t testing.TB, ctx context.Context) {
 	agent := self.open(t, ctx, self.build, &sidecar.HarnessAgentSpec{Name: name, Model: irevQwen, Mentor: irevGrok, Profile: sidecar.HarnessProfileEnclave,
 		Tools: []string{"bash", sidecar.AgentToolWorkPlan}})
 	defer agent.Close()
+	// What the reviewer said of her question before it is lost. The repair is reviewed on its own, with nothing of that.
+	qualification.losesVerdict(t, self.model, userReviewSays(irevGemma, irevPass), 0, []*computetest.ScriptedTurn{userReviewSays(irevQwen, "It counts one April row.")}, func() *userReviewTurn {
+		if err := self.build.view.Prompt(agent.Id().String(), "How many April rows does the check count?"); err != nil {
+			t.Fatal(err)
+		}
+		return self.build.turn(t, ctx, agent)
+	})
 	worker := func(after string, calls []*computetest.ScriptedToolCall) *computetest.ScriptedTurn {
 		return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevQwen, ToolCallId: after}, Reasoning: []string{self.private["reasoning"]}, ToolCalls: calls}
 	}
@@ -478,7 +485,7 @@ func (self *userReviewRepository) remembers(t testing.TB, ctx context.Context) {
 // kept once the reviewer has passed the file again. The second would change it
 // too, and the prompt's checks are spent, so Dana keeps the reviewed file and
 // the change waits on its own branch (§49.6).
-func (self *userReviewRepository) revises(t testing.TB, ctx context.Context) {
+func (self *userReviewRepository) revises(t testing.TB, ctx context.Context, qualification *userReviewQualification) {
 	t.Helper()
 	const (
 		name    = "roster"
@@ -507,16 +514,26 @@ func (self *userReviewRepository) revises(t testing.TB, ctx context.Context) {
 	write := func(id, content string) []*computetest.ScriptedToolCall {
 		return userReviewCall(t, id, "write", map[string]any{"path": "roster.json", "content": content})
 	}
+	// Under chaos what the reviewer said of the first later item is lost. It counts for one of the prompt's two checks, so
+	// the delivery that passed stands, and both items wait on branches of their own.
+	checks, kept, again := 2, sorted, irevJudges(irevPass)
+	stages := []string{"kept", "tried, not kept"}
+	details := []string{"", "No check was left to review it."}
+	unheard := qualification.falls()
+	if unheard {
+		checks, kept, again.Cut = 1, written, &computetest.ScriptedCut{AfterDeltas: 1}
+		stages[0], details[0] = "tried, not kept", "The reviewer gave no verdict on it."
+	}
 	turn, calls := self.run(t, ctx, self.laptop, agent, irevRosterTask, []*computetest.ScriptedTurn{
 		self.asked(irevRosterTask, plan("roster-plan", sidecar.AgentWorkDoing)),
 		self.works("roster-plan", write("roster-write", written)),
 		self.works("roster-write", plan("roster-written", sidecar.AgentWorkDone)),
 		self.says("roster-written", irevRosterAnswer), irevJudges(irevPass),
-		self.asked(sort, write("roster-sort", sorted)), self.says("roster-sort", "The names are in order."), irevJudges(irevPass),
+		self.asked(sort, write("roster-sort", sorted)), self.says("roster-sort", "The names are in order."), again,
 		self.asked(trim, write("roster-trim", trimmed)), self.says("roster-trim", "The backup is gone."),
 	})
-	if turn.checks != 2 {
-		t.Fatalf("the roster and what changed it later were reviewed %d times", turn.checks)
+	if turn.checks != checks {
+		t.Fatalf("the roster and what changed it later were reviewed %d times, want %d", turn.checks, checks)
 	}
 	for i, content := range map[int]string{4: written, 7: sorted} {
 		review := self.reviewed(t, calls[i].Request)
@@ -526,16 +543,24 @@ func (self *userReviewRepository) revises(t testing.TB, ctx context.Context) {
 	}
 	raw, err := self.laptop.view.RunCard(agent.Id().String())
 	card := userReviewJson[sidecar.HarnessRunCard](t, raw, err)
-	if results := card.Results; len(results) != 3 || results[0].Stage != "delivered" || results[1].Stage != "kept" || results[2].Stage != "tried, not kept" ||
-		results[2].Detail != "No check was left to review it." || !strings.Contains(results[2].Branch, "/tried/") {
+	results := card.Results
+	if len(results) != 3 || results[0].Stage != "delivered" {
 		t.Fatalf("the roster's card shows %+v", results)
+	}
+	for i, result := range results[1:] {
+		if result.Stage != stages[i] || details[i] != "" && (result.Detail != details[i] || !strings.Contains(result.Branch, "/tried/")) {
+			t.Fatalf("the roster's card shows its later item %d as %+v, want %s: %s", i+1, result, stages[i], details[i])
+		}
 	}
 	files, err := filepath.Glob(filepath.Join(self.desk, "*", "roster.json"))
 	if err != nil || len(files) != 1 {
 		t.Fatalf("the roster is in %d of the laptop's workspaces, %v", len(files), err)
 	}
-	if kept, err := os.ReadFile(files[0]); err != nil || string(kept) != sorted {
-		t.Fatalf("Dana's roster reads %q, %v", kept, err)
+	if roster, err := os.ReadFile(files[0]); err != nil || string(roster) != kept {
+		t.Fatalf("Dana's roster reads %q, %v", roster, err)
+	}
+	if unheard {
+		qualification.faults++
 	}
 }
 

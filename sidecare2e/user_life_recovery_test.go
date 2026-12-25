@@ -53,7 +53,7 @@ func runUserLife5HostedRepoReseed(t *testing.T, qualification *userLife5Qualific
 		if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
 			t.Fatalf("prepare the hosted plan: %v", err)
 		}
-		repoID, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+		repoId, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -63,7 +63,7 @@ func runUserLife5HostedRepoReseed(t *testing.T, qualification *userLife5Qualific
 		peer := network.Clients[1]
 		otherMirror := evsFileModeEvs(t, peer)
 		verifier := evsFileModeEvs(t, network.Clients[2])
-		repo := primary.Repo(repoID)
+		repo := primary.Repo(repoId)
 
 		segment := make([]byte, 192<<10)
 		payload := rand.NewChaCha8([32]byte{5, 19, 10})
@@ -77,33 +77,33 @@ func runUserLife5HostedRepoReseed(t *testing.T, qualification *userLife5Qualific
 		inlineAck := writeLifeRecoveryFile(t, ctx, repo, journal, inline)
 		segmentAck := writeLifeRecoveryFile(t, ctx, repo, attachment, segment)
 		before := readLifeRecoveryFile(t, ctx, repo, attachment, segment, segmentAck, writerID)
-		refID := before.RefId
+		refId := before.RefId
 		if inlineAck.Version >= segmentAck.Version {
 			t.Fatal("the two writes did not advance the signed ref")
 		}
 
 		var trustedHead *sidecar.EvsMirrorRef
 		for _, device := range []*sidecar.EvsClient{primary, otherMirror} {
-			mirror, err := sidecar.NewEvsMirror(device, repoID, nil)
+			mirror, err := sidecar.NewEvsMirror(device, repoId, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			head, _ := syncLifeRecoveryMirror(t, ctx, mirror, refID, segmentAck.Version)
+			head, _ := syncLifeRecoveryMirror(t, ctx, mirror, refId, segmentAck.Version)
 			if trustedHead != nil && trustedHead.Chain != head.Chain {
 				t.Fatal("the independent signed mirrors disagree")
 			}
 			trustedHead = head
 		}
-		returningPin, pinned, err := otherMirror.Pins().Pin(repoID, refID)
+		returningPin, pinned, err := otherMirror.Pins().Pin(repoId, refId)
 		if err != nil || !pinned || returningPin == nil || returningPin.Version != trustedHead.Version || returningPin.Chain != trustedHead.Chain {
 			t.Fatalf("the returning device did not pin the pre-loss signed head: %+v, %v", returningPin, err)
 		}
 		// A mirror can verify sealed objects before its device receives the repo key.
-		writerKey, err := writer.Gkm.CurrentRepoKey(ctx, repoID)
+		writerKey, err := writer.Gkm.CurrentRepoKey(ctx, repoId)
 		if err != nil || writerKey == nil {
 			t.Fatalf("check the writer's repo generation: %v", err)
 		}
-		peerKey, err := worldKeysAwaitGeneration(ctx, peer, repoID, writerKey.Generation(), defaultWorldKeysSettings())
+		peerKey, err := worldKeysAwaitGeneration(ctx, peer, repoId, writerKey.Generation(), defaultWorldKeysSettings())
 		if err != nil {
 			t.Fatalf("the returning device did not receive its authorized repo key: %v", err)
 		}
@@ -111,7 +111,7 @@ func runUserLife5HostedRepoReseed(t *testing.T, qualification *userLife5Qualific
 			t.Fatal("the two mirrors disagree on the pre-loss repo generation")
 		}
 
-		if _, pinned, err := verifier.Pins().Pin(repoID, refID); err != nil || pinned {
+		if _, pinned, err := verifier.Pins().Pin(repoId, refId); err != nil || pinned {
 			t.Fatalf("the independent verifier already holds a repo pin (pinned=%t): %v", pinned, err)
 		}
 		host := world.T3().Host()
@@ -119,7 +119,7 @@ func runUserLife5HostedRepoReseed(t *testing.T, qualification *userLife5Qualific
 		if err != nil {
 			t.Fatal(err)
 		}
-		placement, err := sidecar.ReadEvsRepoPlace(ctx, first, repoID)
+		placement, err := sidecar.ReadEvsRepoPlace(ctx, first, repoId)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -134,8 +134,8 @@ func runUserLife5HostedRepoReseed(t *testing.T, qualification *userLife5Qualific
 		if err := world.Stop(WorldBlockEvs); err != nil {
 			t.Fatal(err)
 		}
-		repoKey := sidecar.EvsKeyId(repoID) + "/"
-		if removed := clearLifeRecoveryObjects(t, ctx, metadata, evsservice.HeadRepoPrefix(repoID)); removed != 1 {
+		repoKey := sidecar.EvsKeyId(repoId) + "/"
+		if removed := clearLifeRecoveryObjects(t, ctx, metadata, evsservice.HeadRepoPrefix(repoId)); removed != 1 {
 			t.Fatalf("the loss removed %d heads from the test repo, want one", removed)
 		}
 		logPages := clearLifeRecoveryObjects(t, ctx, metadata, "log/"+repoKey)
@@ -146,7 +146,7 @@ func runUserLife5HostedRepoReseed(t *testing.T, qualification *userLife5Qualific
 		if lostSegments == 0 {
 			t.Fatal("the loss removed no encrypted segments")
 		}
-		for _, key := range []string{evsservice.HeadCacheKey(repoID), evsservice.PushSequenceKey(repoID)} {
+		for _, key := range []string{evsservice.HeadCacheKey(repoId), evsservice.PushSequenceKey(repoId)} {
 			if err := host.Redis.Delete(ctx, []string{key}); err != nil {
 				t.Fatal(err)
 			}
@@ -155,9 +155,9 @@ func runUserLife5HostedRepoReseed(t *testing.T, qualification *userLife5Qualific
 			t.Fatal(err)
 		}
 
-		recovered := verifier.Repo(repoID)
+		recovered := verifier.Repo(repoId)
 		var absent bytes.Buffer
-		info, err := recovered.ReadHead(ctx, &sidecar.EvsReadArgs{Path: attachment, RefId: &refID, Fresh: true}, &absent)
+		info, err := recovered.ReadHead(ctx, &sidecar.EvsReadArgs{Path: attachment, RefId: &refId, Fresh: true}, &absent)
 		if !errors.Is(err, sidecar.ErrEvsPathAbsent) || info != nil || absent.Len() != 0 {
 			t.Fatalf("the restarted service did not confirm the attachment was absent: %+v, %v", info, err)
 		}
@@ -180,7 +180,7 @@ func runUserLife5HostedRepoReseed(t *testing.T, qualification *userLife5Qualific
 			t.Fatalf("reseed from the enrolled device: %+v, %v", result, err)
 		}
 		returned := result.Refs[0]
-		if !returned.Filed || returned.RefId != refID || returned.Version != trustedHead.Version || returned.Chain != trustedHead.Chain {
+		if !returned.Filed || returned.RefId != refId || returned.Version != trustedHead.Version || returned.Chain != trustedHead.Chain {
 			t.Fatalf("reseed did not return the agreed signed head: %+v", returned)
 		}
 		if result.SegmentCount < lostSegments {
@@ -190,7 +190,7 @@ func runUserLife5HostedRepoReseed(t *testing.T, qualification *userLife5Qualific
 		// This enrolled verifier had no successful read or mirror before the restore.
 		qualification.read(t, ctx, world, life5RestoredJournal, recovered, journal, inline, inlineAck, writerID)
 		qualification.read(t, ctx, world, life5RestoredAttachment, recovered, attachment, segment, segmentAck, writerID)
-		pin, pinned, err := verifier.Pins().Pin(repoID, refID)
+		pin, pinned, err := verifier.Pins().Pin(repoId, refId)
 		if err != nil || !pinned || pin.Version != trustedHead.Version || pin.Chain != trustedHead.Chain {
 			t.Fatalf("the verifier did not pin the original signed chain: %+v, %v", pin, err)
 		}
@@ -222,7 +222,7 @@ func runUserLife5HostedRepoReseed(t *testing.T, qualification *userLife5Qualific
 			closing.finish(ctx, t)
 		}
 
-		returning := otherMirror.Repo(repoID)
+		returning := otherMirror.Repo(repoId)
 		readLifeRecoveryFile(t, ctx, returning, resumed, extended, extension, writerID)
 		peerId := peer.Sidecar().Identity().SidecarId
 		verifierId := network.Clients[2].Sidecar().Identity().SidecarId
@@ -237,18 +237,18 @@ func runUserLife5HostedRepoReseed(t *testing.T, qualification *userLife5Qualific
 
 		var continuedHead *sidecar.EvsPin
 		for _, device := range []*sidecar.EvsClient{primary, verifier} {
-			reader := device.Repo(repoID)
+			reader := device.Repo(repoId)
 			latest := readLifeRecoveryFile(t, ctx, reader, journal, revision, peerAck, peerId)
 			original := readLifeRecoveryFileAt(t, ctx, reader, &sidecar.EvsReadArgs{
-				Path: journal, RefId: &refID, Version: inlineAck.PathVersion, Fresh: true,
+				Path: journal, RefId: &refId, Version: inlineAck.PathVersion, Fresh: true,
 			}, inline, inlineAck, writerID)
 			retained := readLifeRecoveryFile(t, ctx, reader, attachment, segment, segmentAck, writerID)
 			for _, file := range []*sidecar.EvsFileInfo{latest, original, retained} {
-				if file.RefId != refID || file.HeadVersion != peerAck.Version {
+				if file.RefId != refId || file.HeadVersion != peerAck.Version {
 					t.Fatalf("the signed read of %s did not reach ref version %d: %+v", file.Path, peerAck.Version, file)
 				}
 			}
-			pin, pinned, err := device.Pins().Pin(repoID, refID)
+			pin, pinned, err := device.Pins().Pin(repoId, refId)
 			if err != nil || !pinned || pin == nil || pin.Version != peerAck.Version || pin.Loss != nil || pin.Chain == trustedHead.Chain {
 				t.Fatalf("the reader did not pin the continued signed history: %+v, %v", pin, err)
 			}
@@ -258,11 +258,11 @@ func runUserLife5HostedRepoReseed(t *testing.T, qualification *userLife5Qualific
 			continuedHead = pin
 		}
 
-		mirror, err := sidecar.NewEvsMirror(verifier, repoID, nil)
+		mirror, err := sidecar.NewEvsMirror(verifier, repoId, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		finalHead, synced := syncLifeRecoveryMirror(t, ctx, mirror, refID, peerAck.Version)
+		finalHead, synced := syncLifeRecoveryMirror(t, ctx, mirror, refId, peerAck.Version)
 		if finalHead.Chain != continuedHead.Chain || uint64(synced.VersionCount) != peerAck.Version || len(synced.LowerRefIds) != 0 {
 			t.Fatalf("the independent verifier did not rebuild the complete continued mirror: %+v, %+v", finalHead, synced)
 		}

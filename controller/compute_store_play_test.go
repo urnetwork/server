@@ -326,6 +326,53 @@ func TestPlayReplacementGrantsTheDifference(t *testing.T) {
 	})
 }
 
+// A plan bought on the 31st has a first month of 28 days in February. A replacement within it is credited for its part of
+// those 28 days, which is what Play charges, not of the 31 a calendar month before its end has; and one that begins a
+// month of its own on the 31st is no replacement that keeps the old plan's.
+func TestPlayReplacementReckonsAShortMonth(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		store := newTestComputeStoreEnv(tb)
+		fake := newTestComputePlayFake(tb)
+		play := newTestComputePlayStore(store, fake)
+		account := server.NewId().String()
+		day := func(month time.Month, day int) time.Time {
+			return time.Date(2027, month, day, 12, 0, 0, 0, time.UTC)
+		}
+		mini := testComputeTierGrantNanoUsd(sidecar.ComputeTierMini, testComputeCpu1HourNanoUsd)
+		ultra := testComputeTierGrantNanoUsd(sidecar.ComputeTierUltra, testComputeCpu1HourNanoUsd)
+		product, _ := sidecar.ComputeStoreProductOfTier(nil, sidecar.ComputeTierUltra)
+		for index, test := range []struct {
+			name string
+			// the replaced plan's start and end, and the replacement's
+			oldStart time.Time
+			oldEnd   time.Time
+			start    time.Time
+			end      time.Time
+			want     int64
+		}{
+			{name: "in a first month of 28 days", oldStart: day(time.January, 31), oldEnd: day(time.February, 14), start: day(time.February, 14), end: day(time.February, 28),
+				want: (ultra - mini) / 2},
+			{name: "in a later month", oldStart: day(time.January, 10), oldEnd: day(time.March, 27), start: day(time.March, 27), end: day(time.April, 10),
+				want: (ultra - mini) * 14 / 31},
+			{name: "with a month of its own from the 31st", oldStart: day(time.January, 10), oldEnd: day(time.February, 10), start: day(time.January, 31), end: day(time.February, 28),
+				want: ultra - mini*10/31},
+		} {
+			oldToken, token := fmt.Sprintf("token_synthetic_short_old_%d", index), fmt.Sprintf("token_synthetic_short_%d", index)
+			orderId := fmt.Sprintf("GPA.5555-5555-5555-5555%d", index)
+			fake.subscription(oldToken, testComputeMini, orderId+"0", test.oldStart, test.oldEnd, account, "")
+			fake.subscription(token, testComputeUltra, orderId, test.start, test.end, account, oldToken)
+			sub, err := play.subscription(store.ctx, token)
+			if err != nil {
+				tb.Fatal(err)
+			}
+			// each division rounds down to the nano-USD
+			if got, err := play.periodGrant(store.ctx, product, sub, orderId); err != nil || got < test.want-1 || test.want+1 < got {
+				tb.Errorf("a replacement %s credits %d nano-USD, %v, want %d", test.name, got, err, test.want)
+			}
+		}
+	})
+}
+
 // A voided purchase reverses its order's lot; a voided order compute never credited is left to Pro's paths.
 func TestPlayVoidedPurchaseReversesTheLot(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {

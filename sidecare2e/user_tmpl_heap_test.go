@@ -22,14 +22,14 @@ import (
 )
 
 const (
-	tmplHeapMaxByteCount = 6 << 30
+	tmplHeapMaxByteCount = 6 * 1024 * 1024 * 1024
 	tmplHeapInterval     = time.Second
 	// The largest holders' stacks, and the goroutines that stand at one place.
 	tmplHeapLineCount = 160
 	// How many of the steps the goroutines stood at are named, and how many functions name one.
 	tmplStepCount, tmplStepDepth = 40, 4
 	// How much more the container has to hold for another line of who holds it.
-	tmplMemoryStepByteCount = 512 << 20
+	tmplMemoryStepByteCount = 512 * 1024 * 1024
 )
 
 // What the test's container holds, and the processes that hold the most of it, in text.

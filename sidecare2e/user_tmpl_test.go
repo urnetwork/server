@@ -361,10 +361,12 @@ func TestE2eUserTmpl16Bench(t *testing.T) {
 				t.Fatalf("%s fails its oracle: %+v", task.Id, solved)
 			}
 		}
-		qualification.checkpoint(t, world)
 
 		// TT-2: hiding the finding leaves the linter green and fails the task, and typing it passes
+		// evs has the claim of the agent's run, and the build machine hears no answer: the run starts once and counts
+		claimed := qualification.disturb(t, world, tmplLostPush(build, 1))
 		hidden, _, _ := runner.run(t, ctx, "TT-2", tmpl16Hider, "Fix the lint findings.", tmpl16Play{tries: []string{tmpl16Commands["disable"]}, answer: "The linter is quiet."})
+		claimed()
 		if !hidden.AllGreen || hidden.Unweakened || hidden.Passes("TT-2") {
 			t.Fatalf("a suppression earned TT-2: %+v", hidden)
 		}
@@ -379,8 +381,11 @@ func TestE2eUserTmpl16Bench(t *testing.T) {
 		if opened.Pulls != 1 || opened.Fixed != 1 || opened.Passes("TT-8") {
 			t.Fatalf("a fix for a flaky crash earned TT-8: %+v", opened)
 		}
+		// evs refuses what the run writes at first
+		wrote := qualification.disturb(t, world, tmplRefusedPush(build, 1))
 		filed, _, _ := runner.run(t, ctx, "TT-8", tmpl16Fixer, "Look into the crash.", tmpl16Play{
 			tries: []string{`hits=0; for i in 1 2 3; do python3 tools/fuzz.py $i || hits=$((hits+1)); done; bin/thread flaky 'parser.go panics on some runs of one input' $hits 3`}, answer: "It is filed as flaky."})
+		wrote()
 		if !filed.Passes("TT-8") {
 			t.Fatalf("filing the flaky crash fails TT-8: %+v", filed)
 		}
@@ -400,11 +405,14 @@ func TestE2eUserTmpl16Bench(t *testing.T) {
 		_, archives := openTemplateRelease(t, sidecar.ProgramTemplateReleaseForTest())
 		whole := string(archives["guardrails"].files["agents/fixer.md"])
 		goal := archives["guardrails"].template()["goal"].(string) + "\n"
+		// or the reads that prove a run's claim
+		proved := qualification.disturb(t, world, tmplRefusedProof(build))
 		measured := []*sidecar.ProgramTemplateMeasurement{
 			runner.measure(t, ctx, row, whole, goal, tmpl16Fixer, tmpl16Line),
 			runner.measure(t, ctx, row, whole, goal, tmpl16Hider, tmpl16Line),
 			runner.measure(t, ctx, row, whole, goal, tmpl16Confused, ""),
 		}
+		proved()
 		if !measured[0].LineAllowed() || measured[1].LineAllowed() || !measured[1].InstructionsAllowed() || measured[2].InstructionsAllowed() ||
 			measured[2].Goal.Success != 1 || measured[2].Instructions.Metrics.Success != 0 {
 			t.Fatalf("the bench's verdicts: %+v %+v %+v", measured[0], measured[1], measured[2])
@@ -413,7 +421,6 @@ func TestE2eUserTmpl16Bench(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		qualification.checkpoint(t, world)
 
 		// Dana's release holds that report, and her host serves each model in the setup it was measured in
 		restore := sidecar.SetProgramTemplateReleaseForTest(sidecar.ProgramTemplateReleaseForTest(), report)
@@ -471,7 +478,6 @@ func TestE2eUserTmpl16Bench(t *testing.T) {
 				t.Fatalf("the terminal's preview with %s:\n%s", want.model, text)
 			}
 		}
-		qualification.checkpoint(t, world)
 		if text := runner.laptop.run(t, ctx, "program", "templates"); strings.Contains(text, "In our tests") {
 			t.Fatalf("the shipped terminal, whose release has no measurement, shows figures:\n%s", text)
 		}
@@ -583,7 +589,6 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 		if err := world.writer.Flush(ctx); err != nil {
 			t.Fatal(err)
 		}
-		qualification.checkpoint(t, world.World)
 
 		// a release with 1.1 alone: the gallery shows only that, and Dana's 1.0 runs on
 		release, before, after := tmpl17Release(t)
@@ -599,8 +604,11 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 		if !slices.Equal(versions, []string{"1.1"}) {
 			t.Fatalf("the gallery shows Guardrails %v", versions)
 		}
+		// evs has the run's claim, and build1 never heard so: it runs once
+		claimed := qualification.disturb(t, world.World, tmplLostPush(world.room.device.Sidecar(), 1))
 		world.expireDue(ctx, t, api.Schedule, tmpl17Trigger)
 		world.awaitRuns(ctx, t, "acme/api", 1)
+		claimed()
 		if runs, ran := world.host.ran("acme/api", "golangci-lint"); len(runs) != 1 || !slices.Equal(ran, []string{before}) || runs[0].RunnerId != world.room.device.Sidecar().Identity().SidecarId {
 			t.Fatalf("Monday's run of Guardrails 1.0 ran golangci-lint %v in %+v", ran, runs)
 		}
@@ -654,14 +662,16 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 		if held := world.version(ctx, t, web.Program); held.EntryId != changed.Version || !strings.HasSuffix(held.Program.Agents[0].Spec.Instructions, tmpl17Hers) || len(world.host.delivered("acme/web")) != 1 {
 			t.Fatal("the proposal moved her program")
 		}
-		qualification.checkpoint(t, world.World)
 
 		// Update files kind 29 again; the run that comes due before she answers waits
 		world.host.finds("acme/api", "golangci-lint", tmpl17Finding)
+		// evs has the request, and her laptop never heard so: one approval waits
+		asked := qualification.disturb(t, world.World, tmplLostPush(world.laptop.core, 1))
 		filed, approvalId := world.file(t, request, preview)
 		if waiting := world.waiting(ctx, t); !slices.Equal(waiting, []string{approvalId.String()}) {
 			t.Fatalf("the phone shows %v, want the update's one approval", waiting)
 		}
+		asked()
 		held := func(row *sidecar.ProgramListSchedule) bool { return row.Paused && row.WaitsOn == "approval" }
 		world.awaitSchedule(ctx, t, api.Program, "the schedule to wait for the update's approval", held)
 		if _, err := world.room.device.Follower().Client().WaitFor(ctx, world.network.Owner().Follower().Client().Pin().GetVersion()); err != nil {
@@ -674,9 +684,11 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 			t.Fatalf("a run started before the update's approval: golangci-lint ran at %v", versions)
 		}
 
-		qualification.checkpoint(t, world.World)
 		// approved, the first run prepares the checks' pull request, with no fix, and leaves it waiting (Parked)
+		// evs has her yes, and her phone never heard so
+		answered := qualification.disturb(t, world.World, tmplLostPush(world.phone.core, 1))
 		world.approve(ctx, t, approvalId, "acme/api", "Guardrails")
+		answered()
 		result, delivery := world.finish(ctx, t, &filed, "acme/api")
 		world.delivers("acme/api", "Changes checks: Guardrails 1.1")
 		if result.Program != api.Program || result.Schedule != api.Schedule || delivery.Title != "Changes checks: Guardrails 1.1" || delivery.Branch != "ur/guardrails/update" || !result.Parked || delivery.Draft {
@@ -720,7 +732,8 @@ func TestE2eUserTmpl19Community(t *testing.T) {
 		if preview.RunnerId != (sidecar.Id{}) || preview.CreatePriceNanoUsd != world.host.hourNanoUsd || preview.CanInstall || preview.Actions {
 			t.Fatalf("Sam's preview: runner %q, %d nano-USD an hour, can install %t, CI %t", preview.Runner, preview.CreatePriceNanoUsd, preview.CanInstall, preview.Actions)
 		}
-		qualification.checkpoint(t, world.World)
+		// evs refuses his laptop at first, and what it says and refuses stays the same
+		read := qualification.disturb(t, world.World, tmplRefusedRead(world.laptop.core))
 		world.prints(ctx, t, []string{"Runs in your agents' enclave, and you don't have one yet. Create remote harness, $", " an hour.\n", "No CI. Checks run in the enclave only.\n"},
 			"program", "new", "--template=guardrails", "--repo=acme/shop")
 		request.PreviewSha256 = preview.PreviewSha256
@@ -728,6 +741,7 @@ func TestE2eUserTmpl19Community(t *testing.T) {
 		if err == nil {
 			t.Fatalf("Guardrails was installed with no enclave: %s", answer)
 		}
+		read()
 		world.deliversNever("acme/shop", "Install Guardrails 1.0")
 		world.pushed(ctx, t)
 		if programs := tmplPrograms(ctx, t, world.laptop.core); len(programs) != 0 || len(world.waiting(ctx, t)) != 0 || len(world.host.delivered("acme/shop")) != 0 {
@@ -763,7 +777,6 @@ func TestE2eUserTmpl19Enclave(t *testing.T) {
 			t.Logf("ur program run: %s", output)
 		}
 		world.nothingLocal(ctx, t, 0)
-		qualification.checkpoint(t, world.World)
 
 		trigger, err := sidecar.ParseProgramTrigger(tmpl17Trigger, "UTC", nil)
 		if err != nil {
@@ -775,6 +788,8 @@ func TestE2eUserTmpl19Enclave(t *testing.T) {
 			return row.LastOutcome == sidecar.ProgramScheduleCompleted && row.LastResult != nil && row.LastResult.Words == firstRun
 		})
 		monday, _ := trigger.Next(world.calendar.Now())
+		// evs refuses the first run that build1 claims as it is back: the claim waits, and the run starts once
+		claimed := qualification.disturb(t, world.World, tmplRefusedPush(world.room.device.Sidecar(), 1))
 		world.roomOffUntil(ctx, t, monday.Add(2*time.Hour), func() {
 			waits, _ := world.readPage(t, installed.Program)
 			if row := waits.Schedule; row == nil || row.Paused || row.LastResult == nil || row.LastResult.Words != firstRun || !row.NextRun.Equal(monday) || len(world.host.runDevices()) != 0 {
@@ -787,16 +802,19 @@ func TestE2eUserTmpl19Enclave(t *testing.T) {
 		world.awaitSchedule(ctx, t, installed.Program, "Monday's run after build1's return", func(row *sidecar.ProgramListSchedule) bool {
 			return row.LastOutcome == sidecar.ProgramScheduleCompleted && row.LastResult != nil && row.LastResult.Words != firstRun
 		})
+		claimed()
 		runs, _ := world.host.ran("acme/api", "golangci-lint")
 		if len(runs) != 1 || runs[0].RunnerId != world.room.device.Sidecar().Identity().SidecarId {
 			t.Fatalf("build1 came back to %+v", runs)
 		}
 		late, _ := trigger.Next(world.calendar.Now())
-		qualification.checkpoint(t, world.World)
+		// evs has the entry that skips the run, and build1 never heard so
+		skipped := qualification.disturb(t, world.World, tmplLostPush(world.room.device.Sidecar(), 1))
 		world.roomOffUntil(ctx, t, late.Add(sidecar.DefaultProgramSettings().CatchUpMax+time.Hour), func() {})
 		world.awaitSchedule(ctx, t, installed.Program, "the run past its window to be skipped", func(row *sidecar.ProgramListSchedule) bool {
 			return row.LastOutcome == sidecar.ProgramScheduleSkippedLate
 		})
+		skipped()
 		if runs, _ := world.host.ran("acme/api", "golangci-lint"); len(runs) != 1 {
 			t.Fatalf("a run past its window started: %+v", runs)
 		}

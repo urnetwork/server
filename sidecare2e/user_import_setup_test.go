@@ -472,6 +472,8 @@ func TestE2eImp5Limits(t *testing.T) {
 		limits.EnclaveMaxCount, limits.IncarnationMaxCountPerDay = running, starts
 		broker.Enclave.Tiers.Pro = &limits
 	}
+	// the broker counts the starts of one UTC day, so all of them have to fall on it
+	awaitUserUtcDay(t, 5*time.Minute)
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		skills, docs, stack := world.pack(t, computetest.FakePackSkills), world.pack(t, computetest.FakePackDocs), world.pack(t, computetest.FakePackStack)
 		stop := func(name string, room *userImportRoom) {

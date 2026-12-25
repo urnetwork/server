@@ -82,12 +82,40 @@ func applyAbuseLimitTightenEffect(ctx context.Context, action *model.AbuseAction
 	return model.SetAbuseLimitRow(ctx, *action.NetworkId, action.CaseId, action.Target)
 }
 
-// The effect of a tightening's lift: its row goes, while it still cites the case.
+// The effect of a tightening's lift: its row goes, while it still cites the case. A network has one row a key, so a
+// later tightening of the same key wrote over an earlier one's: where another still stands, its value takes the row
+// back rather than the tier's.
 func liftAbuseLimitTightenEffect(ctx context.Context, lifted *model.AbuseAction) error {
 	if lifted.NetworkId == nil {
 		return fmt.Errorf("%w: a tightening with no network", ErrAbuseEffectTarget)
 	}
-	_, err := model.ClearAbuseLimitRow(ctx, *lifted.NetworkId, lifted.CaseId, lifted.Target)
+	limitKey, _, err := model.ParseAbuseLimitTightenTarget(lifted.Target)
+	if err != nil {
+		return err
+	}
+	var standing *model.AbuseAction
+	for _, other := range model.GetNetworkStandingAbuseActions(ctx, *lifted.NetworkId, server.NowUtc()) {
+		if other.ActionId == lifted.ActionId || other.Kind != model.AbuseActionKindLimitTighten {
+			continue
+		}
+		if otherKey, _, err := model.ParseAbuseLimitTightenTarget(other.Target); err == nil && otherKey == limitKey {
+			// oldest first, so the newest is the last
+			standing = other
+		}
+	}
+	if standing != nil {
+		rows, err := model.GetNetworkSidecarLimitRows(ctx, *lifted.NetworkId)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.LimitKey == limitKey && row.Reason == model.AbuseLimitReason(lifted.CaseId) {
+				return model.SetAbuseLimitRow(ctx, *standing.NetworkId, standing.CaseId, standing.Target)
+			}
+		}
+		return nil
+	}
+	_, err = model.ClearAbuseLimitRow(ctx, *lifted.NetworkId, lifted.CaseId, lifted.Target)
 	return err
 }
 

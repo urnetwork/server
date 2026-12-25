@@ -1029,7 +1029,7 @@ func (self *mergeTlsBrowser) send(ctx context.Context, method, address string, a
 		return nil, err
 	}
 	defer answer.Body.Close()
-	if answer.body, err = io.ReadAll(io.LimitReader(answer.Body, 4<<20)); err != nil {
+	if answer.body, err = io.ReadAll(io.LimitReader(answer.Body, 4*1024*1024)); err != nil {
 		return nil, err
 	}
 	head, err := httputil.DumpResponse(answer.Response, false)

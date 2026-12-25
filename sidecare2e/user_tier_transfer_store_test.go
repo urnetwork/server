@@ -35,7 +35,7 @@ func TestE2eUserTier21StoreIndexer(t *testing.T) {
 	closing := newTierClose(t, "TIER-21", false)
 	run := readUserTierStorageQualification(t, "TIER-21")
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		const fileCount, fileByteCount = 8, 1 << 20
+		const fileCount, fileByteCount = 8, 1024 * 1024
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Laptop = false

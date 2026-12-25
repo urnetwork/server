@@ -791,7 +791,7 @@ func (self *userImportRoomWorld) productArchives(ctx context.Context, enclave st
 	archives := map[string][]byte{}
 	for _, name := range []string{"snapshot.tar.zst", "pack.tar.gz"} {
 		out := &strings.Builder{}
-		_, err := client.Repo(self.vaultId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: path.Join("imports", enclave, name), Fresh: true, MaxByteCount: 256 << 20}, out)
+		_, err := client.Repo(self.vaultId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: path.Join("imports", enclave, name), Fresh: true, MaxByteCount: 256 * 1024 * 1024}, out)
 		if errors.Is(err, sidecar.ErrEvsPathAbsent) {
 			continue
 		}

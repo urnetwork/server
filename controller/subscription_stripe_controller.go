@@ -430,10 +430,20 @@ func StripeWebhook(
 			stripeDunningNow(),
 		)
 
-		return stripeHandleInvoicePaidWithOnboarding(
+		result, err := stripeHandleInvoicePaidWithOnboarding(
 			&invoiceObject,
 			clientSession,
 		)
+		if err != nil {
+			return result, err
+		}
+		// a compute tier on Stripe includes Pro, so Pro paid beside one, on a
+		// checkout page left open, is given back once it is credited
+		// (compute_stripe_renew.go; DESIGN-COMPUTE §48.6)
+		if err := ComputeStripeProPaid(stripeWebhook, clientSession); err != nil {
+			return nil, err
+		}
+		return result, nil
 
 	} else if stripeWebhook.Type == "invoice.payment_failed" && stripeWebhook.Data != nil {
 

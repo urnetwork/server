@@ -27,7 +27,7 @@ import (
 
 const (
 	// a large file of the case, past what a commit carries inline, so each one has objects of its own in the store
-	userStore3PruneByteCount = 256 << 10
+	userStore3PruneByteCount = 256 * 1024
 	// The prune's window, 30 days in place of which the case has to wait out: the machine that prunes takes it, and every
 	// other device of hers is a stock `ur` with the shipped one.
 	userStore3PruneWindow = 2 * time.Minute

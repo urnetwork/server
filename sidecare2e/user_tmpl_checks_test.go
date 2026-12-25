@@ -155,8 +155,8 @@ func TestE2eUserTmpl6Notes(t *testing.T) {
 			return tree, nil
 		}
 		pushes, pulls := len(world.git.Pushes()), tmplChecksPulls(t, world, repository)
-		// or evs turns build1 away as the three are due, and each still runs once
-		due := qualification.disturb(t, world.World, world.turnedAway(world.room.Sidecar(), 6))
+		// or evs refuses build1's first claim as the three are due, and each still runs once
+		due := qualification.disturb(t, world.World, world.refusedWrite(world.room.Sidecar()))
 		world.runDue(ctx, t, tmplChecksTrigger, 3)
 		world.awaitOutcome(ctx, t, guardrails.Program, sidecar.ProgramScheduleCompleted)
 		due()
@@ -579,8 +579,8 @@ func TestE2eUserTmpl9Marks(t *testing.T) {
 		}
 
 		world.commit(ctx, t, repository, "One more gate", map[string]string{"more.go": tmplChecksCritic(21, 1)})
-		// a chaos run has evs turn build1 away as the run is due, which then runs once
-		due := qualification.disturb(t, world.World, world.turnedAway(world.room.Sidecar(), 6))
+		// a chaos run has evs refuse build1's claim of the run, which then runs once
+		due := qualification.disturb(t, world.World, world.refusedWrite(world.room.Sidecar()))
 		second := run(2)
 		due()
 		if second.Review.Fixed != 1 || len(second.Review.Paused) != 0 {
@@ -881,8 +881,8 @@ func TestE2eUserTmpl10Guardrails(t *testing.T) {
 			return tree, nil
 		}
 		pushes := len(world.git.Pushes())
-		// or evs turns build1 away as all six are due, and each still runs once
-		due := qualification.disturb(t, world.World, world.turnedAway(world.room.Sidecar(), 12))
+		// or evs refuses build1's first claim as all six are due, and each still runs once
+		due := qualification.disturb(t, world.World, world.refusedWrite(world.room.Sidecar()))
 		world.runDue(ctx, t, tmplChecksTrigger, len(guarded))
 		for _, row := range guarded {
 			world.awaitOutcome(ctx, t, programs["acme/"+row.name], sidecar.ProgramScheduleCompleted)
