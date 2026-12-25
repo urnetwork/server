@@ -16,12 +16,14 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// One command line's exit code, standard output and standard error.
 func runTestSidecarctl(args ...string) (int, string, string) {
 	stdout, stderr := &bytes.Buffer{}, &bytes.Buffer{}
 	code := sidecarctlCommands.run(args, stdout, stderr)
 	return code, stdout.String(), stderr.String()
 }
 
+// The command is found by its three words.
 func TestComputeModelsCheckIsRegistered(t *testing.T) {
 	command, _ := sidecarctlCommands.find([]string{"compute", "models", "check"})
 	if command == nil || command.words != "compute models check" {
@@ -44,6 +46,7 @@ func TestComputeModelsCheckRefusesBadLines(t *testing.T) {
 	}
 }
 
+// The check reads a config checkout as the api reads its config.
 func TestComputeModelsCheckReadsACheckout(t *testing.T) {
 	settings := server.DefaultComputeModelConfigStoreSettings()
 	settings.Infer.ModelChunkMinByteCount = 1

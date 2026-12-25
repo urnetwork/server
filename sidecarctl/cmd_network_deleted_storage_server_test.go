@@ -30,18 +30,22 @@ type deletedStorageTestSequencer struct {
 	sequencer *model.ConfigLogSequencer
 }
 
+// The sequencer's, by the server's id.
 func (self deletedStorageTestSequencer) AppendStatement(ctx context.Context, networkId sidecar.Id, signed []byte) (*bridge.AuthPin, error) {
 	return self.sequencer.AppendStatement(ctx, server.Id(networkId), signed)
 }
 
+// The sequencer's, by the server's id.
 func (self deletedStorageTestSequencer) AppendBase(ctx context.Context, networkId sidecar.Id, signedHeader []byte, rows []byte, genesis []byte, configPushes [][]byte) (*bridge.AuthPin, error) {
 	return self.sequencer.AppendBase(ctx, server.Id(networkId), &model.ConfigLogBase{SignedHeader: signedHeader, Rows: rows, Genesis: genesis, ConfigPushes: configPushes})
 }
 
+// The sequencer's, by the server's id.
 func (self deletedStorageTestSequencer) AppendTick(ctx context.Context, networkId sidecar.Id, tick *bridge.ApiTick) (*bridge.AuthPin, error) {
 	return self.sequencer.AppendTick(ctx, server.Id(networkId), tick)
 }
 
+// A run counts and changes nothing, and queues only when it is told the number it counted.
 func TestNetworkDeletedStorageCountsFirstAndQueuesOnlyTheCount(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := tb.Context()

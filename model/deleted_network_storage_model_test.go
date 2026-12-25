@@ -54,6 +54,32 @@ func TestDeletedNetworkStorageRequests(t *testing.T) {
 		connect.AssertEqual(t, len(requestsOf(server.NewId())), 0)
 		connect.AssertEqual(t, len(requestsOf(server.Id{})), 0)
 
+		// a log half written on its way here goes alone, and with the objects of its devices where the network stored
+		// here once before
+		moving := server.NewId()
+		admit(moving, 3)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO network_log_arrival (network_id, move_id, state, sidecar_id, genesis_sha256, version, chain, state_time)
+				VALUES ($1, $2, $3, $4, $5, 2, $5, $6)
+			`, moving, server.NewId(), int16(NetworkLogArrivalWriting), server.NewId(), make([]byte, 32), server.NowUtc()))
+		})
+		stagesOf := func(networkId server.Id) (stages []string) {
+			for _, request := range requestsOf(networkId) {
+				args, err := ParseDeletedNetworkStorageArgs(request.Args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stages = append(stages, args.Stage)
+			}
+			return
+		}
+		connect.AssertEqual(t, stagesOf(moving), []string{DeletedNetworkStorageStageLog})
+		if err := SetNetworkStoredByteCount(ctx, moving, 1000); err != nil {
+			t.Fatal(err)
+		}
+		connect.AssertEqual(t, stagesOf(moving), []string{DeletedNetworkStorageStageLog, DeletedNetworkStorageStageSidecars, DeletedNetworkStorageStageSidecars})
+
 		hosted := server.NewId()
 		admit(hosted, 5)
 		chain := make([]byte, 32)

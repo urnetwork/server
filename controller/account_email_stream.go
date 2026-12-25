@@ -98,6 +98,7 @@ func init() {
 		(&SecurityAuthKeyChangedTemplate{}).Name(),
 		(&SecurityNetworkAuthorityChangedTemplate{}).Name(),
 		(&SecurityPayoutWalletChangedTemplate{}).Name(),
+		(&SecurityRecoveryCodeUsedTemplate{}).Name(),
 		(&SecuritySignInChangedTemplate{}).Name(),
 	)
 	registerAccountEmailStreams(accountEmailClassBilling, "",

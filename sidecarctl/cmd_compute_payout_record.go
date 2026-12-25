@@ -36,6 +36,7 @@ import (
 
 const computePayoutRecordWords = "compute payout record"
 
+// The command's registration.
 func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   computePayoutRecordWords,

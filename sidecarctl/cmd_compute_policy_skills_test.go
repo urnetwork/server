@@ -1,3 +1,5 @@
+// compute policy review-skills' tests, over a made up release.
+
 package main
 
 import (
@@ -31,6 +33,7 @@ func testFeaturedScan(t *testing.T) (sidecar.ProgramFeaturedSource, featuredObse
 	return pin, entry, day
 }
 
+// A day's scan names what changed since the pin, and nothing where nothing did.
 func TestFeaturedScanDailyDiff(t *testing.T) {
 	pin, entry, day := testFeaturedScan(t)
 	run := func() []featuredReviewItem {

@@ -42,6 +42,8 @@ func TestEmailTemplatesRender(t *testing.T) {
 		{&SubscriptionEndedTemplate{}, true},
 		{&SubscriptionEndedTemplate{DataOnly: true}, true},
 		{&ProviderUpgradeNoticeTemplate{NetworkName: "Synthetic network"}, false},
+		{&SecurityRecoveryCodeUsedTemplate{SecurityRecoveryCodeNotice: model.SecurityRecoveryCodeNotice{ActivateTime: server.NowUtc()}}, false},
+		{&SecurityRecoveryCodeUsedTemplate{SecurityRecoveryCodeNotice: model.SecurityRecoveryCodeNotice{ActivateTime: server.NowUtc(), NeedsSignature: true}}, false},
 		// support's notification of an Embed request, email only
 		{&EmbedRequestTemplate{EmbedRequestNotice: model.EmbedRequestNotice{
 			NetworkId:            server.NewId(),

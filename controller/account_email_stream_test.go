@@ -115,6 +115,7 @@ func TestNetworkNoticesUseTransactionalStreams(t *testing.T) {
 	want := map[string]accountEmailClass{
 		"security_auth_key_changed":          accountEmailClassSecurity,
 		"security_network_authority_changed": accountEmailClassSecurity,
+		"security_recovery_code_used":        accountEmailClassSecurity,
 		"compute_notice":                     accountEmailClassBilling,
 		"storage_grace_warning":              accountEmailClassBilling,
 		"team_seat_wait":                     accountEmailClassBilling,
