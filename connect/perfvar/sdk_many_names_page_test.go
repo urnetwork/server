@@ -70,6 +70,11 @@ const (
 	manyNamesPageDownloadRequest   = "GET download"
 	// a page that has not loaded by then is given up
 	manyNamesPagePatience = 60 * time.Second
+	// What may wait for the rate of the phone's link and of an exit's, as the time
+	// it takes to send. Real routers and hosts take a burst of that length. With
+	// 20 ms the network's own TCP lost packets of its bursts, and a page beside
+	// downloads waited for them to come again.
+	manyNamesPageLinkQueue = 100 * time.Millisecond
 	// The link's round trip, and what a page may take on it.
 	//
 	// The document needs four: its name, the connection, the TLS handshake and
@@ -484,7 +489,7 @@ func manyNamesPageAccessLink(loss float64, queue time.Duration) linkProfile {
 // Opens the pages one after the other, on a device in this process or, with a
 // configuration, in one of its own.
 func runManyNamesPages(t *testing.T, processConfig *sdkDeviceProcessConfig, pages []manyNamesPage) {
-	runWithManyNamesPageFixture(t, processConfig, manyNamesPageAccessLink(0, 20*time.Millisecond), func(t testing.TB, fixture *syntheticFastNativeFixture, clientTls *tls.Config) {
+	runWithManyNamesPageFixture(t, processConfig, manyNamesPageAccessLink(0, manyNamesPageLinkQueue), func(t testing.TB, fixture *syntheticFastNativeFixture, clientTls *tls.Config) {
 		medianStartTimes := []time.Duration{}
 		for pageIndex, page := range pages {
 			result, err := openManyNamesPageBesideDownloads(fixture.ctx, fixture.appTun, clientTls, page, pageIndex)
@@ -566,7 +571,7 @@ func runWithManyNamesPageFixture(t *testing.T, processConfig *sdkDeviceProcessCo
 	profile.Forward = accessLink
 	profile.Reverse = profile.Forward
 	providerProfile := initialNetworkProfiles(7927)["clean-lan"]
-	providerProfile.Forward = newLinkProfile(200_000_000, manyNamesPageRoundTripTime/10, 0, 0, 20*time.Millisecond)
+	providerProfile.Forward = newLinkProfile(200_000_000, manyNamesPageRoundTripTime/10, 0, 0, manyNamesPageLinkQueue)
 	providerProfile.Reverse = providerProfile.Forward
 	environment := &server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}
 	environment.Run(t, func(t testing.TB) {
