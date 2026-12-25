@@ -63,7 +63,7 @@ func (self *paymentReconcileRun) reconcileAppleHistoryProduct(claims map[string]
 				seenIds[transactionId] = true
 				return true
 			}
-		} else if self.appleHistoryComputeSettled(transactionId, refund) {
+		} else if self.appleHistoryComputeSettled(claims, transactionId, refund) {
 			seenIds[transactionId] = true
 			return true
 		}
@@ -258,18 +258,72 @@ func (self *paymentReconcileRun) appleHistoryTeamRefund(transactionId string, cl
 
 // ----- the compute tiers -----
 
-// Whether nothing is left to do for a compute transaction: a sale with its lot, and a refund of one that was never
-// credited or is reversed. Read on the run's session, from the ledger's table in this same database.
-func (self *paymentReconcileRun) appleHistoryComputeSettled(transactionId string, refund bool) bool {
+// Whether nothing is left to do for a compute transaction: a sale with its lot and its period's Pro, and a refund of one
+// that was never credited, or whose lot is reversed and whose Pro and tier ended. The lot, the Pro and the tier's end
+// are writes of their own, in that order, so one that stopped halfway shows its lot alone, and its notice may be the
+// lost one. Read on the run's session, from the ledger's tables in this same database.
+func (self *paymentReconcileRun) appleHistoryComputeSettled(claims map[string]any, transactionId string, refund bool) bool {
 	if !server.SidecarMgC1Linked() {
 		// this binary has no compute ledger, so another one settles it
 		return true
 	}
 	networkId, reversed := computeStoreLotInConn(self.connOwner, self.clientSession.Ctx, sidecarmodel.ComputeMarketAppStore, transactionId)
-	if refund {
-		return networkId == nil || reversed
+	if networkId == nil {
+		return refund
 	}
-	return networkId != nil
+	if refund {
+		return reversed && !self.appleHistoryComputeStands(claims, transactionId, *networkId)
+	}
+	return reversed || self.appleHistoryPeriodEnded(claims) || self.appleHistoryComputeHasPro(transactionId, *networkId)
+}
+
+// Whether the Pro of a credited compute transaction's period was written, whatever ended it since, or its network is a
+// Team, which takes none.
+func (self *paymentReconcileRun) appleHistoryComputeHasPro(transactionId string, networkId server.Id) (has bool) {
+	ctx := self.clientSession.Ctx
+	server.TxInConn(ctx, self.connOwner, func(tx server.PgTx) {
+		has = false
+		rows, err := tx.Query(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM subscription_renewal
+				WHERE network_id = $1 AND subscription_type = $2 AND market = $3 AND transaction_id = $4
+			)
+		`, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketComputeTier, transactionId)
+		server.WithPgResult(rows, err, func() {
+			if rows.Next() {
+				server.Raise(rows.Scan(&has))
+			}
+		})
+		if !has {
+			has = computeTierProTeamInTx(ctx, tx, networkId)
+		}
+	}, server.TxReadCommitted)
+	return
+}
+
+// Whether a refunded compute transaction still gives the network its period's Pro, or its tier.
+func (self *paymentReconcileRun) appleHistoryComputeStands(claims map[string]any, transactionId string, networkId server.Id) (stands bool) {
+	ctx := self.clientSession.Ctx
+	originalTransactionId, _ := appleControllerStringClaim(claims, "originalTransactionId")
+	expiresMillis, _ := appleControllerInt64Claim(claims, "expiresDate")
+	server.DbInConn(ctx, self.connOwner, func(conn server.PgConn) {
+		rows, err := conn.Query(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM subscription_renewal
+				WHERE network_id = $1 AND subscription_type = $2 AND market = $3 AND transaction_id = $4 AND $5 < end_time
+			) OR EXISTS (
+				SELECT 1 FROM compute_tier
+				WHERE network_id = $1 AND market = $6 AND market_ref = $7 AND period_end = $8 AND state <> $9
+			)
+		`, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketComputeTier, transactionId, self.now,
+			int16(sidecarmodel.ComputeMarketAppStore), originalTransactionId, time.UnixMilli(expiresMillis).UTC(), int16(sidecarmodel.ComputeTierStateEnded))
+		server.WithPgResult(rows, err, func() {
+			if rows.Next() {
+				server.Raise(rows.Scan(&stands))
+			}
+		})
+	})
+	return
 }
 
 // The network a store's compute payment was credited to, nil for one that no lot stands for or in a binary without the
