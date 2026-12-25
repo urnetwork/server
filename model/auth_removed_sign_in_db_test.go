@@ -410,8 +410,6 @@ func TestAccountWithoutASignInRowKeepsItsAddress(t *testing.T) {
 	})
 }
 
-// An account's last sign-in is not removed, and its address goes on signing
-// in, as does one that another row of the account still has.
 // An account whose first sign-in never got a row removes another one: its own
 // address still signs in, also after a second removal.
 func TestAccountWithoutASignInRowKeepsItsAddressPastARemoval(t *testing.T) {
@@ -437,6 +435,8 @@ func TestAccountWithoutASignInRowKeepsItsAddressPastARemoval(t *testing.T) {
 	})
 }
 
+// An account's last sign-in is not removed, and its address goes on signing
+// in, as does one that another row of the account still has.
 func TestSignInAddressTheAccountStillHasStays(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		test := &removedSignInTest{t: t, ctx: context.Background()}
