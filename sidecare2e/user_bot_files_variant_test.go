@@ -44,6 +44,9 @@ type userBot1VariantJourney struct {
 	host    *userBot1Host
 	closing *caseClose
 	devices map[sidecar.Id]string
+	// on store, the app beside the phone's, and stock git on the laptop
+	desk   *userSdkPhone
+	laptop *userStore1Clone
 }
 
 // One of Dana's runs in one app: its script, its agent and what the app shows.
@@ -228,6 +231,19 @@ func (self *userBot1VariantJourney) checkpoint(ctx context.Context, t testing.TB
 		})
 		self.world.Nas.Start(ctx, t)
 		self.world.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+		// Until a device has reached the NAS again it reads what it holds, git on it is served that, and what needs the
+		// NAS is refused (DESIGN 11.11). A fresh read waits for the NAS, so each app's shows it is back for that app.
+		self.read(ctx, t, phone.app.Core(), content, nil)
+		self.read(ctx, t, self.desk.app.Core(), content, nil)
+		_, tip := exportUserBotFileTip(ctx, t, repo)
+		// the versions of a file are read from the NAS alone; without it the laptop's next push would only be queued
+		awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the laptop to reach the NAS again", func(ctx context.Context) (bool, error) {
+			_, err := self.world.Laptop.run(ctx, "evs", "log", self.repoId.String(), userBotFilePath)
+			return err == nil, nil
+		})
+		if shown := self.laptop.run(ctx, t, "ls-remote", "origin", "refs/heads/main"); strings.TrimSpace(shown) != tip+"\trefs/heads/main" {
+			t.Fatalf("git on the laptop is served main at %q with the NAS back, which holds %s", shown, tip)
+		}
 	} else {
 		id := phone.app.Core().Identity().SidecarId
 		if err := phone.app.CloseAndWait(ctx); err != nil {
@@ -302,6 +318,7 @@ func runUserBot1Variant(t *testing.T, run *userVariantRun) {
 		if onStore {
 			journey.devices[world.Nas.Binding.SidecarId], journey.devices[world.Laptop.Binding.SidecarId] = "nas", "laptop"
 			journey.devices[desk.app.Core().Identity().SidecarId] = "desk"
+			journey.desk = desk
 			statements = slices.Concat([]string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas"},
 				statements, []string{"repo_grant by phone"})
 		}
@@ -320,7 +337,10 @@ func runUserBot1Variant(t *testing.T, run *userVariantRun) {
 		if onStore {
 			stock := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Dana",
 				fileName: userBotFilePath, repoId: sdkRepoId, holder: world.Nas}
+			// the phone signed the repo and its grant, which reach the laptop and the NAS a moment later
+			stock.awaitRepo(ctx, t, world.Laptop)
 			laptop = stock.clone(ctx, t, world.Laptop)
+			journey.laptop = laptop
 			if err := os.Symlink(journey.host.path, filepath.Join(laptop.dir, userBot1LinkPath)); err != nil {
 				t.Fatal(err)
 			}

@@ -765,6 +765,13 @@ func (self *userStore1Journey) checkpoint(ctx context.Context, t testing.TB, at 
 	if !self.run.Chaos || self.run.Seed%3 != at {
 		return
 	}
+	self.loseStore(ctx, t)
+	t.Logf("%s lost its store at point %d of seed %d and had it back", self.run.Case, at, self.run.Seed)
+}
+
+// The holder of the store goes away, nothing reads the store meanwhile, and it comes back. A fault of the run's.
+func (self *userStore1Journey) loseStore(ctx context.Context, t testing.TB) {
+	t.Helper()
 	read := func() error {
 		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
@@ -791,5 +798,4 @@ func (self *userStore1Journey) checkpoint(ctx context.Context, t testing.TB, at 
 	}
 	restore()
 	self.run.AddFaults(1)
-	t.Logf("%s lost its store at point %d of seed %d and had it back", self.run.Case, at, self.run.Seed)
 }

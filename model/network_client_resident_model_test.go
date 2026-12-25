@@ -108,6 +108,30 @@ func TestNominateResident(t *testing.T) {
 	})
 }
 
+// Only an answer that the key is not there reads as absent: a record is present, and a read that got no answer says
+// nothing, where GetResidentForClient returns nil for it too.
+func TestResidentRecordAbsent(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		clientId := server.NewId()
+		if !ResidentRecordAbsent(ctx, clientId) {
+			t.Fatal("a client that has no record has one")
+		}
+		if !NominateResident(ctx, nil, &NetworkClientResident{ClientId: clientId, InstanceId: server.NewId(), ResidentId: server.NewId(), ResidentHost: "host"}, time.Minute) {
+			t.Fatal("not nominated")
+		}
+		if ResidentRecordAbsent(ctx, clientId) {
+			t.Fatal("a record that is there reads as absent")
+		}
+		endedCtx, end := context.WithCancel(ctx)
+		end()
+		if ResidentRecordAbsent(endedCtx, server.NewId()) {
+			t.Fatal("a read without an answer reads as absent")
+		}
+	})
+}
+
 func TestResidentTtl(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		// nominate a resident

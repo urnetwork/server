@@ -12,8 +12,9 @@ package model
 //	          the owner's decision of 2026-12-22 gives it Community's rules, a first device enrolled on Pro included.
 //	          api holds no entry 0 of it and takes none, base 1 or an adoption
 //	moved     it is such a Pro network, and api stopped the log it holds for the store that takes it over (POST
-//	          /network/config/release, config_log_handback.go; QD-1933), or a payment inside a grace found that log
-//	          (recordConfigLogHandbackInTx): its rules are a downgrade's grace's, api serving its copy while it keeps it
+//	          /network/config/release, config_log_handback.go; QD-1933), or a payment inside a grace, or after its end,
+//	          found that log (recordConfigLogHandbackInTx): its rules are a downgrade's grace's, api serving its copy
+//	          while it keeps it
 //	upgrade   api holds no entry 0 of it, its plan hosts its store now, and one of its sidecars enrolled while its store was its own devices':
 //	          its log stays theirs until the upgrade's first migration adopts it (POST /network/config/adopt,
 //	          config_log_adopt.go), which brings entry 0 with it (question storage-plan-upgrade-before-adoption,

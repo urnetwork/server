@@ -419,7 +419,7 @@ func endPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, netwo
 }
 
 // Answers whether the transaction reads the network as paid, and whether it ended a grace. A payment inside a
-// grace records the hosted log's pin when it restores hosting. Pro renewals alone keep a plan change window.
+// grace records the hosted log's pin, as does Pro's after its end. Pro renewals alone keep a plan change window.
 func clearPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (paid, ended bool) {
 	if !server.SidecarMg2Linked() {
 		return false, false
@@ -428,8 +428,6 @@ func clearPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, net
 	if tierEntitlement.tier == NetworkTierFree {
 		return false, false
 	}
-	// the holder hands the log back only where the hosted store is current again: a compute plan's or a Team's under
-	// entry 23, whose Pro keeps its store local (§48.11)
 	hosting := loadNetworkStorageHostingWithQuery(ctx, tx, networkId)
 	hosted := networkStorageHostedOf(tierEntitlement.tier, hosting)
 	var inGrace bool
@@ -450,7 +448,11 @@ func clearPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, net
 	if kind != nil && *kind == NetworkDowngradeGraceKindChange && !networkStorageOnCreditsOf(tierEntitlement.tier, hosting) {
 		return true, false
 	}
-	if graceEnd != nil && server.NowUtc().Before(*graceEnd) && configLogHandbackEnabled() && hosted {
+	// The log went on at the network's own store in the grace. A plan that hosts the store, a compute plan's or a Team's
+	// under entry 23, waits for it to come back. Pro, whose store stays local (§48.11), keeps it there (NetworkLogLocal's
+	// moved row), also when it pays after the end with api's copy not yet deleted, so api never takes that stale copy up
+	// again.
+	if graceEnd != nil && configLogHandbackEnabled() && (!hosted || server.NowUtc().Before(*graceEnd)) {
 		recordConfigLogHandbackInTx(ctx, tx, networkId)
 	}
 	ended = inGrace && clearDowngradeGraceInTx(ctx, tx, networkId)

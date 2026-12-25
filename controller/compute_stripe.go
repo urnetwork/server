@@ -27,6 +27,7 @@ package controller
 // (CSRV-M12-04's mount calls it beside InstallComputeLedgerSecrets).
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -254,6 +255,52 @@ func (self *ComputeServerStripe) now() (time.Time, error) {
 	return clock.Now().UTC(), nil
 }
 
+// Stripe's refusal of a compute call. Stripe's own error prints whole, and one of a payment holds the payer's name, address
+// and card, so wherever this one is logged or kept, only its kind and the id of the request stand, by which Stripe's
+// dashboard shows the rest. What it wraps is the whole one.
+type computeStripeRefusal struct{ refusal *stripe.Error }
+
+// The kind of the refusal and its request's id.
+func (self *computeStripeRefusal) Error() string {
+	return fmt.Sprintf("stripe %d %s %s %s %s",
+		self.refusal.HTTPStatusCode, self.refusal.Type, self.refusal.Code, self.refusal.DeclineCode, self.refusal.RequestID)
+}
+
+// Stripe's own error.
+func (self *computeStripeRefusal) Unwrap() error { return self.refusal }
+
+// err with Stripe's own error in it held to what a log may say of it.
+func computeStripeError(err error) error {
+	var refusal *stripe.Error
+	if errors.As(err, &refusal) {
+		return &computeStripeRefusal{refusal: refusal}
+	}
+	return err
+}
+
+// A backend whose errors hold nothing of a payer once they are printed.
+type computeStripeBackend struct{ stripe.Backend }
+
+// stripe.Backend's call, its error held to what a log may say.
+func (self *computeStripeBackend) Call(method, path, key string, params stripe.ParamsContainer, v stripe.LastResponseSetter) error {
+	return computeStripeError(self.Backend.Call(method, path, key, params, v))
+}
+
+// stripe.Backend's streaming call, its error held to what a log may say.
+func (self *computeStripeBackend) CallStreaming(method, path, key string, params stripe.ParamsContainer, v stripe.StreamingLastResponseSetter) error {
+	return computeStripeError(self.Backend.CallStreaming(method, path, key, params, v))
+}
+
+// stripe.Backend's raw call, its error held to what a log may say.
+func (self *computeStripeBackend) CallRaw(method, path, key string, body []byte, params *stripe.Params, v stripe.LastResponseSetter) error {
+	return computeStripeError(self.Backend.CallRaw(method, path, key, body, params, v))
+}
+
+// stripe.Backend's multipart call, its error held to what a log may say.
+func (self *computeStripeBackend) CallMultipart(method, path, key, boundary string, body *bytes.Buffer, params *stripe.Params, v stripe.LastResponseSetter) error {
+	return computeStripeError(self.Backend.CallMultipart(method, path, key, boundary, body, params, v))
+}
+
 // A Stripe client of this instance's own, at its url and timeout, with the vault's key now.
 func (self *ComputeServerStripe) client() (*stripe.Client, error) {
 	key, err := self.deps.ApiKey()
@@ -262,7 +309,11 @@ func (self *ComputeServerStripe) client() (*stripe.Client, error) {
 	}
 	httpClient := &http.Client{Timeout: self.settings.RequestTimeout}
 	backend := func(backendType stripe.SupportedBackend, url string) stripe.Backend {
-		return stripe.GetBackendWithConfig(backendType, &stripe.BackendConfig{URL: stripe.String(url), HTTPClient: httpClient})
+		return &computeStripeBackend{Backend: stripe.GetBackendWithConfig(backendType, &stripe.BackendConfig{
+			URL: stripe.String(url), HTTPClient: httpClient,
+			// stripe-go logs each refusal whole, the payer's card and address with it: the caller logs what may be said
+			LeveledLogger: &stripe.LeveledLogger{Level: stripe.LevelNull},
+		})}
 	}
 	return stripe.NewClient(key, stripe.WithBackends(&stripe.Backends{
 		API:         backend(stripe.APIBackend, self.settings.ApiUrl),
