@@ -17,8 +17,8 @@ package model
 //	            volunteer (§14.8). Rows that name no such repo give no sidecar read, since no copy has an audience
 //	            then; a network the cache has not loaded answers unavailable
 //
-//	burn        POST /mail/burned (mail_burned_model.go): AclGateView.MayBurnMailAddress, with the standing and the
-//	            unavailable answers of mail_send
+//	burn        POST /mail/burned (mail_burned_model.go), which takes a burn back too: AclGateView.MayBurnMailAddress,
+//	            with the standing and the unavailable answers of mail_send
 //
 // No check reads an alias, a recipient or a client IP (I-13). Safe for concurrent use.
 

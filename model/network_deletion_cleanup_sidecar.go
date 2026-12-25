@@ -105,6 +105,7 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "smtp_dmarc_source", linked: server.SidecarMailDnsLinked, end: deletedNetworkSidecarGone},
 	{table: "network_dns_zone", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
 	{table: "network_dns_record", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
+	{table: "network_dns_burned_label", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
 	// QD-1621 (the file header): "withdrawn at once when their network is deleted" (dns-1), "the account row with its
 	// domain" (cert-1), and "deleted with the network" or "while set" (compute-1, compute-2, compute-3, compute-6)
 	{table: "network_dns_custom_host", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},

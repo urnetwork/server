@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/urnetwork/server"
@@ -133,6 +134,11 @@ func TestComputeTiersPlansAtProYmlsPrices(t *testing.T) {
 	}
 
 	defer model.Testing_SetProPriceTiers(model.Testing_ProPriceTier("t1", 5, 40))()
+	// Pro's storage lies on its own devices until one can move it here (sidecar.yml's storage_move)
+	if pro := plans()["network_pro"]; strings.Contains(pro, "storage_byte_count") {
+		t.Errorf("Pro names storage with us while none can move here: %s", pro)
+	}
+	defer server.Testing_PushSidecarConfig("sidecar:\n  storage_move: {enabled: true}\n")()
 	restoreTeam := model.Testing_SetTeamPrices(model.Testing_TeamPrices{BaseUsd: 10, BaseYearUsd: 80, SeatUsd: 10, SeatYearUsd: 80, IncludedSeats: 3, TransferTibUsd: 3, SeatQuotas: []string{"data", "storage"}, StorageByteCount: 10_000_000_000})
 	check(`{"plan":"network_pro","name":"Pro","month_nano_usd":5000000000,"year_nano_usd":40000000000,"storage_byte_count":10000000000}`,
 		`{"plan":"team","name":"Team","month_nano_usd":10000000000,"year_nano_usd":80000000000,"included_seats":3,"seat_month_nano_usd":10000000000,"seat_year_nano_usd":80000000000,"transfer_tib_nano_usd":3000000000,"storage_byte_count":10000000000}`)

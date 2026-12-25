@@ -130,6 +130,9 @@ type worldInternetSenderSettings struct {
 	// /24, the one documentation prefix the world's smtpedge dials (runSmtpedge's MxRefusedPrefixes).
 	MxHost    string
 	MxAddress netip.Addr
+	// What the MX offers and says, and its TLS. Nil is sidecartest's defaults.
+	MxScript *sidecartest.MxScript
+	MxTls    *sidecartest.ScriptedMxSettings
 	// The SOA's serial and its minimum, the TTL of the zones' denials (RFC 2308), which a receiver's stub caches.
 	SoaSerial   uint32
 	NegativeTtl uint32
@@ -742,7 +745,7 @@ func newWorldInternetSender(settings *worldInternetSenderSettings) (*worldIntern
 	if err != nil {
 		return nil, err
 	}
-	mx, err := sidecartest.NewScriptedMx(settings.MxHost, nil, nil)
+	mx, err := sidecartest.NewScriptedMx(settings.MxHost, settings.MxScript, settings.MxTls)
 	if err != nil {
 		return nil, err
 	}

@@ -92,10 +92,8 @@ require (
 	github.com/benbjohnson/clock v1.3.5 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.30.0 // indirect
-	github.com/blang/semver/v4 v4.0.0 // indirect
 	github.com/blendle/zapdriver v1.3.1 // indirect
 	github.com/cloudflare/circl v1.6.5 // indirect
-	github.com/consensys/gnark v0.15.0 // indirect
 	github.com/consensys/gnark-crypto v0.22.0 // indirect
 	github.com/cosmos/go-bip39 v1.0.0 // indirect
 	github.com/crate-crypto/go-eth-kzg v1.5.0 // indirect
@@ -204,10 +202,8 @@ require (
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/refraction-networking/utls v1.8.2 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
-	github.com/ronanh/intcomp v1.1.1 // indirect
 	github.com/rs/cors v1.11.1 // indirect
 	github.com/rs/xid v1.6.0 // indirect
-	github.com/rs/zerolog v1.35.1 // indirect
 	github.com/russellhaering/goxmldsig v1.6.1 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
@@ -329,9 +325,3 @@ replace github.com/redis/go-redis/v9 => ./third_party/go-redis
 // loop, so a write allocates no defer record (third_party/utls/URNETWORK.md;
 // CPUOPT7 P3).
 replace github.com/refraction-networking/utls => ./third_party/utls
-
-// gnark's go.mod names this tool, and nothing here builds it. Its module cannot be
-// fetched, from the proxy or its origin, so go list -m all could not load the complete
-// graph. A dependency's exclude does not reach this module, so each main module that
-// reaches gnark repeats this one.
-exclude github.com/consensys/gnark-solidity-checker v0.2.0

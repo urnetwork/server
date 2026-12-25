@@ -5,17 +5,23 @@ package model
 // MX of its own, <blabel>.<net>.<root> MX 0 ., which answers before the wildcard's MX does, and a sender bounces at once.
 //
 //   - A device signs the labels (sidecar.VerifyMailBurned) and §8 lets it write the network's burner records
-//     (MailBurnedGate); of a network whose log is at home, any of its devices passes. Whose label it is stands in a
-//     sealed mailcfg record, so nothing here can check it.
+//     (MailBurnedGate). Of a network whose log is at home §8 passes any device, so a tagged or temporary client is
+//     refused by its own row too, wherever the log is: no agent's device burns that the server can tell from a person's.
+//     Whose label it is stands in a sealed mailcfg record, so nothing here can check it.
+//   - The network's devices check it instead: one of the member's whose address it is, or an Owner's, takes back a burn
+//     that mailcfg doesn't hold (sidecar.MailClient.TakeBackUnburnedLabels), with the same statement saying so. The
+//     record goes and the label answers what * does. Whoever may burn may take back, since whose it is can't be told
+//     here either: at worst a deleted address is refused by the network's devices alone again.
+//   - network_dns_burned_label remembers which device had each label refused, when, and when that was taken back. A
+//     device whose burn was taken back can't burn the label again, so no two devices go back and forth over one.
 //   - The body holds labels of a burner's shape alone, ^[a-z]+-[0-9]{4}$, and the record is made here, so the route
 //     writes no other name, type or value.
-//   - The row's kind is system: free of dns_entries (§12.7), never a person's to change, and no admin event, so nothing
-//     kept says which device or member burned it. The statement is not kept or logged, and no log names a label (I-13).
-//   - It stays for good: mail turned off and on again, a downgrade and a device's removal leave it, and no route takes
-//     it back. One written by mistake is an operator's to delete.
-//   - Pace: at most LabelsPerWindowMaxCount new labels a network in LabelsWindow, counted by the rows' own create_time.
-//     A statement past it is published as far as there is room, the rest left to the device's next call, and one with no
-//     room answers 429 with how long to wait. LabelsMaxCount bounds what one zone carries.
+//   - The row's kind is system: free of dns_entries (§12.7), never a person's to change, and no admin event. The
+//     statement is not kept or logged, and no log names a label (I-13).
+//   - It stays for good: mail turned off and on again, a downgrade and a device's removal leave it.
+//   - Pace: at most LabelsPerWindowMaxCount new burns a network in LabelsWindow, taken back or not. A statement past it
+//     is published as far as there is room, the rest left to the device's next call, and one with no room answers 429
+//     with how long to wait. LabelsMaxCount bounds the burns kept for a network, so also what its zone carries.
 //
 // A zone answers a name it doesn't hold without naming its neighbours (§12.6), so the labels can't be listed from
 // outside. One journal write per call, through §12.6's path.
@@ -42,7 +48,7 @@ type MailBurnedSettings struct {
 	// The most labels a network publishes newly in LabelsWindow.
 	LabelsPerWindowMaxCount int
 	LabelsWindow            time.Duration
-	// The most burned labels one zone holds. A burned label past it still refuses mail while a device is on.
+	// The most burns kept for a network. A burned label past it still refuses mail while a device is on.
 	LabelsMaxCount int
 }
 
@@ -101,10 +107,11 @@ type MailBurnedGate interface {
 type MailBurnedCaller struct {
 	NetworkId server.Id
 	SidecarId server.Id
+	ClientId  server.Id
 }
 
-// Publishes the null MX of the statement's labels, as the file header says, and answers those DNS refuses mail at once
-// it commits, those it did before among them.
+// Publishes the null MX of the statement's labels, or takes it back, as the file header says, and answers those DNS
+// refuses mail at once it commits, those it did before among them, and those whose burn was taken back.
 func PublishMailBurned(
 	ctx context.Context,
 	caller *MailBurnedCaller,
@@ -124,18 +131,25 @@ func PublishMailBurned(
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrMailBurnedUnavailable, err)
 	}
+	if allowed {
+		taggedOrEphemeral, err := ClientTaggedOrEphemeral(ctx, caller.ClientId)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrMailBurnedUnavailable, err)
+		}
+		allowed = !taggedOrEphemeral
+	}
 	if !allowed {
 		return nil, &MailBurnedError{Status: http.StatusForbidden, Code: MailBurnedCodeRefused, Message: "The device may not delete the network's addresses."}
 	}
 	root = dnsLabelRoot(root)
-	result := &sidecar.MailBurnedResult{}
+	var result *sidecar.MailBurnedResult
 	err = dnsCatchRefusal(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
-			published, err := publishMailBurnedInTx(ctx, tx, caller, statement, root, now, settings)
+			var err error
+			result, err = publishMailBurnedInTx(ctx, tx, caller, statement, root, now, settings)
 			if err != nil {
 				panic(dnsWriteRefusal{err: err})
 			}
-			result.Published = published
 		}, server.TxReadCommitted)
 	})
 	if err != nil {
@@ -152,12 +166,12 @@ func publishMailBurnedInTx(
 	root string,
 	now time.Time,
 	settings *MailBurnedSettings,
-) ([]string, error) {
+) (*sidecar.MailBurnedResult, error) {
 	identityPublicKey := getActiveSidecarIdentityKeyInTx(ctx, tx, caller.NetworkId, caller.SidecarId)
 	if identityPublicKey == nil {
 		return nil, &MailBurnedError{Status: http.StatusForbidden, Code: MailBurnedCodeNoSidecar, Message: "The caller is no sidecar of the network."}
 	}
-	labels, err := sidecar.VerifyMailBurned(statement, identityPublicKey, sidecar.Id(caller.NetworkId), sidecar.Id(caller.SidecarId))
+	labels, takenBack, err := sidecar.VerifyMailBurned(statement, identityPublicKey, sidecar.Id(caller.NetworkId), sidecar.Id(caller.SidecarId))
 	if err != nil {
 		return nil, &MailBurnedError{Status: http.StatusBadRequest, Code: MailBurnedCodeStatement, Message: "The statement is not this device's, or names no deleted address's label."}
 	}
@@ -171,23 +185,21 @@ func publishMailBurnedInTx(
 	lockDnsZoneInTx(ctx, tx, root, caller.NetworkId)
 
 	held := getMailBurnedLabelsInTx(ctx, tx, root, caller.NetworkId, apex)
-	windowStart := now.Add(-settings.LabelsWindow)
-	windowCount := 0
-	oldestTime := now
-	for _, createTime := range held {
-		if windowStart.Before(createTime) {
-			windowCount += 1
-			if createTime.Before(oldestTime) {
-				oldestTime = createTime
-			}
-		}
+	if takenBack {
+		return takeBackMailBurnedInTx(ctx, tx, caller, labels, held, root, apex, now)
 	}
-	room := min(settings.LabelsPerWindowMaxCount-windowCount, settings.LabelsMaxCount-len(held))
+	burns := getMailBurnsInTx(ctx, tx, caller, labels, now.Add(-settings.LabelsWindow))
+	room := min(settings.LabelsPerWindowMaxCount-burns.windowCount, settings.LabelsMaxCount-burns.count)
 
-	published := []string{}
+	result := &sidecar.MailBurnedResult{Published: []string{}}
+	burned := []string{}
 	args := &DnsWriteArgs{Root: root, NetworkId: caller.NetworkId}
 	for _, label := range labels {
-		if _, ok := held[label]; !ok {
+		if !held[label] {
+			if burns.takenBack[label] {
+				result.TakenBack = append(result.TakenBack, label)
+				continue
+			}
 			if room <= len(args.Upserts) {
 				continue
 			}
@@ -198,37 +210,133 @@ func publishMailBurnedInTx(
 				Kind:  dnsservice.DnsRecordKindSystem,
 				Rdata: []string{dnsNullMx},
 			})
+			burned = append(burned, label)
 		}
-		published = append(published, label)
+		result.Published = append(result.Published, label)
 	}
-	if len(published) == 0 {
-		if settings.LabelsMaxCount <= len(held) {
+	if len(result.Published) == 0 && len(result.TakenBack) == 0 {
+		if settings.LabelsMaxCount <= burns.count {
 			return nil, &MailBurnedError{Status: http.StatusConflict, Code: MailBurnedCodeFull, Message: "The network's zone holds no more deleted addresses."}
 		}
 		return nil, &MailBurnedError{
 			Status:     http.StatusTooManyRequests,
 			Code:       MailBurnedCodePace,
 			Message:    "Too many addresses were deleted in a short time.",
-			RetryAfter: max(oldestTime.Add(settings.LabelsWindow).Sub(now), time.Second),
+			RetryAfter: max(burns.windowOldestTime.Add(settings.LabelsWindow).Sub(now), time.Second),
 		}
 	}
 	if len(args.Upserts) == 0 {
-		return published, nil
+		return result, nil
 	}
 	if _, err := DnsWriteInTx(ctx, tx, args); err != nil && !errors.Is(err, dnsservice.ErrDnsWriteEmpty) {
 		return nil, err
 	}
-	return published, nil
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO network_dns_burned_label (network_id, label, sidecar_id, burn_time)
+			SELECT $1, label, $3, $4 FROM unnest($2::text[]) AS burned(label)
+			ON CONFLICT (network_id, label, sidecar_id) DO UPDATE SET burn_time = $4
+		`,
+		caller.NetworkId,
+		burned,
+		caller.SidecarId,
+		now,
+	))
+	return result, nil
 }
 
-// When each burned label the zone serves was published, by label. A row a suspension withholds is not served, so it is
-// none.
-func getMailBurnedLabelsInTx(ctx context.Context, tx server.PgTx, root string, networkId server.Id, apex string) map[string]time.Time {
-	createTimes := map[string]time.Time{}
+// Takes back the null MX of labels, and remembers of each device that burned one that it did so wrongly. A label DNS
+// doesn't refuse, or no longer, is answered as taken back too.
+func takeBackMailBurnedInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	caller *MailBurnedCaller,
+	labels []string,
+	held map[string]bool,
+	root string,
+	apex string,
+	now time.Time,
+) (*sidecar.MailBurnedResult, error) {
+	result := &sidecar.MailBurnedResult{Published: []string{}, TakenBack: labels}
+	args := &DnsWriteArgs{Root: root, NetworkId: caller.NetworkId}
+	for _, label := range labels {
+		if held[label] {
+			args.Deletes = append(args.Deletes, dnsservice.DnsRecordKey{Owner: label + "." + apex, Type: dns.TypeMX})
+		}
+	}
+	if len(args.Deletes) == 0 {
+		return result, nil
+	}
+	if _, err := DnsWriteInTx(ctx, tx, args); err != nil && !errors.Is(err, dnsservice.ErrDnsWriteEmpty) {
+		return nil, err
+	}
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE network_dns_burned_label SET taken_back_time = $3
+			WHERE network_id = $1 AND label = ANY($2) AND taken_back_time IS NULL
+		`,
+		caller.NetworkId,
+		labels,
+		now,
+	))
+	return result, nil
+}
+
+// What network_dns_burned_label says before a burn.
+type mailBurns struct {
+	// The burns kept, and those of the window with the oldest one's time.
+	count            int
+	windowCount      int
+	windowOldestTime time.Time
+	// Of the labels asked for, those the caller burned before and had taken back.
+	takenBack map[string]bool
+}
+
+func getMailBurnsInTx(ctx context.Context, tx server.PgTx, caller *MailBurnedCaller, labels []string, windowStart time.Time) *mailBurns {
+	burns := &mailBurns{takenBack: map[string]bool{}}
+	var windowOldestTime *time.Time
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT count(*), count(*) FILTER (WHERE $2 < burn_time), min(burn_time) FILTER (WHERE $2 < burn_time)
+			FROM network_dns_burned_label
+			WHERE network_id = $1
+		`,
+		caller.NetworkId,
+		windowStart,
+	).Scan(&burns.count, &burns.windowCount, &windowOldestTime))
+	if windowOldestTime != nil {
+		burns.windowOldestTime = *windowOldestTime
+	}
 	result, err := tx.Query(
 		ctx,
 		`
-			SELECT owner, rdata, create_time
+			SELECT label FROM network_dns_burned_label
+			WHERE network_id = $1 AND label = ANY($2) AND sidecar_id = $3 AND taken_back_time IS NOT NULL
+		`,
+		caller.NetworkId,
+		labels,
+		caller.SidecarId,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var label string
+			server.Raise(result.Scan(&label))
+			burns.takenBack[label] = true
+		}
+	})
+	return burns
+}
+
+// The burned labels the zone serves. A row a suspension withholds is not served, so it is none.
+func getMailBurnedLabelsInTx(ctx context.Context, tx server.PgTx, root string, networkId server.Id, apex string) map[string]bool {
+	labels := map[string]bool{}
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT owner, rdata
 			FROM network_dns_record
 			WHERE network_id = $1 AND root = $2 AND rrtype = $3 AND kind = $4 AND withheld_time IS NULL
 		`,
@@ -241,13 +349,12 @@ func getMailBurnedLabelsInTx(ctx context.Context, tx server.PgTx, root string, n
 		for result.Next() {
 			var owner string
 			var rdata []string
-			var createTime time.Time
-			server.Raise(result.Scan(&owner, &rdata, &createTime))
+			server.Raise(result.Scan(&owner, &rdata))
 			label, ok := strings.CutSuffix(owner, "."+apex)
 			if ok && sidecar.IsWordNumberDnsLabel(label) && slices.Equal(rdata, []string{dnsNullMx}) {
-				createTimes[label] = createTime
+				labels[label] = true
 			}
 		}
 	})
-	return createTimes
+	return labels
 }

@@ -176,6 +176,8 @@ type ConfigLogError struct {
 	Code   string
 	Tip    *bridge.AuthPin
 	Err    error
+	// The clients a refused move names (ConfigLogCodeMoveDevices).
+	MissingClientIds []server.Id
 }
 
 // The status and a fixed message, which the router turns into the answer: the
@@ -215,11 +217,13 @@ type ConfigLogRefusal struct {
 	Error string        `json:"error"`
 	Code  string        `json:"code"`
 	Tip   *ConfigLogPin `json:"tip,omitempty"`
+	// the devices that do not stand in a log that would move here, by their current clients
+	Missing []server.Id `json:"missing,omitempty"`
 }
 
 // The 4xx body RaiseHttpError answers with.
 func (self *ConfigLogError) HttpErrorResultBody() any {
-	refusal := &ConfigLogRefusal{Code: self.Code, Tip: configLogPinJson(self.Tip)}
+	refusal := &ConfigLogRefusal{Code: self.Code, Tip: configLogPinJson(self.Tip), Missing: self.MissingClientIds}
 	switch self.Status {
 	case http.StatusForbidden:
 		refusal.Error = "The statement fails at the tip."
@@ -753,7 +757,9 @@ func (self *ConfigLogSequencer) coreHooks() *sidecar.ConfigSequencerHooks {
 			}
 		},
 		Answered: func(ctx context.Context, networkId sidecar.Id, pin *bridge.AuthPin, state *sidecar.ConfigState, base bool) error {
-			self.answered(ctx, server.Id(networkId), pin, state, base)
+			if err := self.answered(ctx, server.Id(networkId), pin, state, base); err != nil {
+				return err
+			}
 			if fixture.Answered != nil {
 				return fixture.Answered(ctx, networkId, pin, state, base)
 			}
@@ -800,13 +806,21 @@ func (self *ConfigLogSequencer) published(ctx context.Context, networkId server.
 
 // After an append answers pin, a new entry or a retry's, state the log there:
 // network_acl_head, a base's resumed marker, and the activations the entry
-// moved, each best effort.
-func (self *ConfigLogSequencer) answered(ctx context.Context, networkId server.Id, pin *bridge.AuthPin, state *sidecar.ConfigState, base bool) {
-	self.advance(ctx, networkId, pin, state)
+// moved, each best effort. An adoption's head is its own to raise, and an
+// error where it doesn't rise: nothing else runs on a log that isn't here yet.
+func (self *ConfigLogSequencer) answered(ctx context.Context, networkId server.Id, pin *bridge.AuthPin, state *sidecar.ConfigState, base bool) error {
+	if finish, ok := ctx.Value(configLogAdoptionKey{}).(configLogAdoptionFinish); ok {
+		if err := finish(ctx, pin, configLogHasDocument(state)); err != nil {
+			return err
+		}
+	} else {
+		self.advance(ctx, networkId, pin, state)
+	}
 	if base && self.settings.BaseLanded != nil {
 		self.settings.BaseLanded(ctx, networkId, pin)
 	}
 	self.scheduleActivations(ctx, networkId, state, pin.GetVersion())
+	return nil
 }
 
 // Raises network_acl_head to pin, with whether the rows there hold a document
@@ -814,16 +828,36 @@ func (self *ConfigLogSequencer) answered(ctx context.Context, networkId server.I
 // readers and the restore step read, so a failure here is logged and the head
 // catches up at the next append.
 func (self *ConfigLogSequencer) advance(ctx context.Context, networkId server.Id, pin *bridge.AuthPin, state *sidecar.ConfigState) {
-	if self.advanceHead == nil || state == nil {
+	if state == nil {
 		return
 	}
-	hasDocument := false
-	if acl, err := state.Acl(); err == nil {
-		hasDocument = acl.HasDocument()
-	}
-	if _, err := self.advanceHead(ctx, networkId, pin.GetVersion(), pin.GetChain(), hasDocument); err != nil && !errors.Is(err, ErrNetworkAclHeadUnavailable) {
+	if err := self.raiseHead(ctx, networkId, pin, configLogHasDocument(state)); err != nil {
 		glog.Warningf("[config]%s network_acl_head stays below %d: %v\n", networkId, pin.GetVersion(), err)
 	}
+}
+
+// Raises network_acl_head to pin; nil too where this sequencer advances none.
+func (self *ConfigLogSequencer) raiseHead(ctx context.Context, networkId server.Id, pin *bridge.AuthPin, hasDocument bool) error {
+	if self.advanceHead == nil {
+		return nil
+	}
+	if r := server.HandleError(func() {
+		if _, err := self.advanceHead(ctx, networkId, pin.GetVersion(), pin.GetChain(), hasDocument); err != nil && !errors.Is(err, ErrNetworkAclHeadUnavailable) {
+			server.Raise(err)
+		}
+	}); r != nil {
+		return &ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: fmt.Errorf("network_acl_head did not rise: %v", r)}
+	}
+	return nil
+}
+
+// Whether state's rows hold a document (§8.17).
+func configLogHasDocument(state *sidecar.ConfigState) bool {
+	if state == nil {
+		return false
+	}
+	acl, err := state.Acl()
+	return err == nil && acl.HasDocument()
 }
 
 // Counts an append by its kind and outcome.
