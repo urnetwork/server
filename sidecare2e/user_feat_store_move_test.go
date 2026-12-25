@@ -275,20 +275,29 @@ func awaitFeatStated(ctx context.Context, t testing.TB, natives []*userVariantNa
 		func() {
 			reading, read := context.WithTimeout(ctx, 30*time.Second)
 			defer read()
+			// the last ask, and what the one before it was answered
+			var asked time.Time
+			var answered error
+			askCount := 0
 			if err := s5Wait(reading, func() error {
+				asked = time.Now()
+				askCount += 1
 				held, err := featStatements(reading, native)
-				if err != nil {
-					return err
+				if at := slices.IndexFunc(stated, func(entryId sidecar.Id) bool { return !slices.Contains(held, entryId) }); err == nil && 0 <= at {
+					err = fmt.Errorf("statement %d of %d is not among the %d it reads", at+1, len(stated), len(held))
 				}
-				if at := slices.IndexFunc(stated, func(entryId sidecar.Id) bool { return !slices.Contains(held, entryId) }); 0 <= at {
-					return fmt.Errorf("statement %d of %d is not among the %d it reads", at+1, len(stated), len(held))
+				if reading.Err() == nil {
+					answered = err
 				}
-				return nil
+				return err
 			}); err != nil {
+				waited := time.Since(asked).Round(time.Millisecond)
 				for _, device := range natives {
 					t.Logf("the %s's daemon:\n%s", device.Name, device.recentLog())
 				}
-				t.Fatalf("the %s doesn't read the person's statements in their record: %v", native.Name, err)
+				logFeatStacks(t, native, "recordWriter", "RecordExport", "RecordReader", "RecordEvsStreams", "evsQueue", "storageRemoteTransport")
+				t.Fatalf("the %s doesn't read the person's statements in their record: %v; its ask %d took %s, and the one before was answered %v",
+					native.Name, err, askCount, waited, answered)
 			}
 		}()
 	}
@@ -296,6 +305,14 @@ func awaitFeatStated(ctx context.Context, t testing.TB, natives []*userVariantNa
 
 // Ends a daemon whose move did not end in time, and logs what the move's own goroutines waited for.
 func logFeatMoveStacks(t testing.TB, native *userVariantNative) {
+	t.Helper()
+	// the run, the job around it, which may wait once the run has ended, and the calls that ask after either
+	logFeatStacks(t, native,
+		"storageMigrationRun", "StorageMigrationJobs", "StorageMigrationEngine", "StorageChanged", "reconcile", "daemonStorage", "takeQueueLeft", "evsservice")
+}
+
+// Ends native's daemon and logs what each goroutine waited for whose stack holds one of names.
+func logFeatStacks(t testing.TB, native *userVariantNative, names ...string) {
 	t.Helper()
 	if err := native.s5NativeUr.process.Signal(syscall.SIGQUIT); err != nil {
 		t.Logf("the %s's daemon has ended: %v", native.Name, err)
@@ -306,10 +323,7 @@ func logFeatMoveStacks(t testing.TB, native *userVariantNative) {
 	}
 	kept, _ := os.ReadFile(native.profile.log)
 	for _, stack := range strings.Split(string(kept), "\n\n") {
-		if strings.HasPrefix(stack, "goroutine ") && slices.ContainsFunc([]string{
-			// the run, the job around it, which may wait once the run has ended, and the calls that ask after either
-			"storageMigrationRun", "StorageMigrationJobs", "StorageMigrationEngine", "StorageChanged", "reconcile", "daemonStorage", "takeQueueLeft", "evsservice",
-		}, func(name string) bool { return strings.Contains(stack, name) }) {
+		if strings.HasPrefix(stack, "goroutine ") && slices.ContainsFunc(names, func(name string) bool { return strings.Contains(stack, name) }) {
 			t.Logf("%s", stack)
 		}
 	}
