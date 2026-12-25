@@ -984,7 +984,7 @@ user stack default sidecare2e TestE2eUserDec9
 user stack default sidecare2e TestE2eUserDec10
 user stack default sidecare2e TestE2eUserDec10Island
 user stack default sidecare2e TestE2eUserDec10Browser tags=sidecar_native_s5
-# Not scheduled: TestE2eUserDec10BrowserPolicy, for ur.io's page cannot fetch a newer policy, and which origin serves it one is for the owner to decide (DESIGN-COMPUTE.md 5.4).
+user stack default sidecare2e TestE2eUserDec10BrowserPolicy tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserDec11
 user stack default sidecare2e TestE2eUserTee6
 # Not scheduled: TestE2eUserTee6AnonymousCreate, for nothing creates an enclave at Hippius: the broker takes Cathedral's provider alone (CO-143, CO-145).
