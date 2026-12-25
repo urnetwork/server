@@ -312,6 +312,7 @@ type tierStorageMember struct {
 	mayBuy bool
 }
 
+// A member with their laptop, whose app counts the days by the ledger.
 func openTierStorageMember(ctx context.Context, t testing.TB, world *userTierStorageWorld, member *WorldTeamMember, name string, mayBuy bool) *tierStorageMember {
 	t.Helper()
 	device := member.Devices()[0]

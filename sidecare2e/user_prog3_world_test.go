@@ -59,6 +59,7 @@ type prog3Settings struct {
 	Poll, LongPoll time.Duration
 }
 
+// The values the case runs with.
 func defaultProg3Settings() *prog3Settings {
 	return &prog3Settings{CaseTimeout: 8 * time.Minute, StatusRefresh: time.Minute, OfflineAfter: 2 * time.Minute,
 		StatusTravel: 15 * time.Second, LiveTravel: 5 * time.Second, SessionClaim: 24 * time.Hour,
@@ -104,14 +105,18 @@ type prog3World struct {
 	names map[sidecar.Id]string
 }
 
+// The laptop's own sidecar.
 func (self *prog3World) laptopCore() *sidecar.Sidecar { return self.laptop.app.Core() }
-func (self *prog3World) phoneCore() *sidecar.Sidecar  { return self.Phone.app.Core() }
+
+// The phone's own sidecar.
+func (self *prog3World) phoneCore() *sidecar.Sidecar { return self.Phone.app.Core() }
 
 // The address of a device of Dana's on her private links.
 func prog3Where(core *sidecar.Sidecar) string {
 	return "device:" + core.Identity().SidecarId.String()
 }
 
+// A scripted model with room for every tool.
 func newProg3Model(t testing.TB) *computetest.ScriptedModel {
 	t.Helper()
 	served := computetest.ScriptedManifestModel(computetest.ScriptedModelDefault)

@@ -193,7 +193,8 @@ type AbuseActionResult struct {
 	Mailed bool
 	// for a lift of a revocation: the revocation stands, since nothing returns
 	// a revoked certificate, so the network's devices order new ones (§21.6).
-	// What the reviewer is told.
+	// What the reviewer is told. false where the revocation was still owed at
+	// the lift: it never runs then, and the certificates stay good.
 	RevocationStands bool
 }
 
@@ -255,10 +256,17 @@ func LiftAbuseAction(ctx context.Context, args *model.AbuseLiftArgs) (*AbuseActi
 	result := &AbuseActionResult{
 		Action:           lift,
 		Inserted:         inserted,
-		RevocationStands: lifted.Kind == model.AbuseActionKindCertRevoke,
+		RevocationStands: abuseRevocationStands(lifted),
 	}
 	result.Applied, result.Mailed, _, _ = completeAbuseAction(ctx, abuseCase.Barred, lift, lifted, true, true)
 	return result, nil
+}
+
+// Whether a lifted action is a revocation that ran before its lift. The pass
+// marks one that was owed then applied too, once it has nothing to return.
+func abuseRevocationStands(lifted *model.AbuseAction) bool {
+	return lifted.Kind == model.AbuseActionKindCertRevoke && lifted.AppliedTime != nil &&
+		(lifted.ReviewTime == nil || !lifted.AppliedTime.After(*lifted.ReviewTime))
 }
 
 // Re-derives the network's §21.7 restricted row in the action's or lift's own

@@ -116,6 +116,7 @@ type cache20Reading struct {
 	rows map[string][]string
 }
 
+// The model's row of the list, nil where there is none.
 func (self *cache20Reading) model(id string) *computemodel.ComputePriceListModel {
 	index := slices.IndexFunc(self.list.Models, func(row *computemodel.ComputePriceListModel) bool { return row.ProviderModelId == id })
 	if index < 0 {

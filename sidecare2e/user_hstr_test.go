@@ -597,6 +597,7 @@ func TestE2eUserHstr2(t *testing.T) {
 // apps; the case reads what its own screens and requests say.
 var userHstrFormerNames = regexp.MustCompile(`(?i)\b(guided|lean)\b`)
 
+// Fails for each former name of a strength in a text that a person reads.
 func checkUserHstrWords(t testing.TB, where, text string) {
 	t.Helper()
 	for _, place := range userHstrFormerNames.FindAllStringIndex(text, -1) {

@@ -103,6 +103,7 @@ func (self *safeDesk) ledger(ctx context.Context, t testing.TB) *safeDeskLedger 
 	return ledger
 }
 
+// The id in raw bytes.
 func safeId(t testing.TB, raw []byte) sidecar.Id {
 	t.Helper()
 	id, err := sidecar.IdFromBytes(raw)

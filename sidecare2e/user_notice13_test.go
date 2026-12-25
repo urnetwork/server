@@ -118,6 +118,7 @@ type notice13Agent struct {
 	leave     func()
 }
 
+// An agent on the desk, with a session over MCP and a line to the daemon.
 func openNotice13Agent(ctx context.Context, t testing.TB, desk *sidecart3.T3Device) *notice13Agent {
 	t.Helper()
 	networkId := desk.Sidecar().Identity().NetworkId

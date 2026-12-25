@@ -192,12 +192,15 @@ func (self *userParMachine) clone(ctx context.Context, t testing.TB, repoId side
 	self.git.run("clone", "--quiet", "ur://"+self.git.label+"/id:"+repoId.String(), root)
 }
 
+// Any kernel will do.
 func (self *userParContainer) CheckKernel() error { return nil }
 
+// The root is there already.
 func (self *userParContainer) PrepareRoot(context.Context, *sidecar.EnclaveContainerPlan) error {
 	return nil
 }
 
+// The test's end removes the root.
 func (self *userParContainer) ReleaseRoot(*sidecar.EnclaveContainerPlan) error { return nil }
 
 // The container's first process: it runs until the daemon stops the container.
@@ -207,18 +210,23 @@ func (self *userParContainer) Start(context.Context, *sidecar.EnclaveContainerCo
 	return process, nil
 }
 
+// The test process leads the container.
 func (self *userParContainer) Leader(*sidecar.EnclaveContainerPlan) (int, error) {
 	return os.Getpid(), nil
 }
 
+// The commands stay in the test's own cgroup.
 func (self *userParContainer) PrepareExecCgroup(*sidecar.EnclaveContainerPlan) error { return nil }
 
+// The container has the test's own network.
 func (self *userParContainer) ConfigureNetwork(context.Context, int, *sidecar.EnclaveContainerNetwork) error {
 	return nil
 }
 
+// The one root, whichever container asks.
 func (self *userParContainer) OpenRoot(int) (*os.File, error) { return os.Open(self.root) }
 
+// A copy that no started process inherits.
 func (self *userParContainer) Dup(file *os.File) (*os.File, error) {
 	descriptor, err := syscall.Dup(int(file.Fd()))
 	if err != nil {
@@ -228,16 +236,20 @@ func (self *userParContainer) Dup(file *os.File) (*os.File, error) {
 	return os.NewFile(uintptr(descriptor), file.Name()), nil
 }
 
+// Nothing listens inside this container.
 func (self *userParContainer) Listen(int, string, string) (net.Listener, error) {
 	return nil, errors.New("nothing listens inside this container")
 }
 
+// The container has no pid namespace of its own.
 func (self *userParContainer) NamespacePid(int, int) (int, bool) { return 0, false }
 
+// Any container may use the network.
 func (self *userParContainer) AdmitContainer(context.Context, *sidecar.EnclaveContainerNetwork) error {
 	return nil
 }
 
+// Admitting a container left nothing to undo.
 func (self *userParContainer) WithdrawContainer(context.Context, *sidecar.EnclaveContainerNetwork) error {
 	return nil
 }
@@ -282,20 +294,25 @@ type userParSupervisor struct {
 	end  func()
 }
 
+// The test process stands for the supervisor.
 func (self *userParSupervisor) Pid() int { return os.Getpid() }
 
+// Waits until the supervisor was ended.
 func (self *userParSupervisor) Wait() (int, error) {
 	<-self.done
 	return 0, nil
 }
 
+// A signal changes nothing.
 func (self *userParSupervisor) Signal(os.Signal) error { return nil }
 
+// Ends the supervisor.
 func (self *userParSupervisor) Terminate() error {
 	self.end()
 	return nil
 }
 
+// Ends the supervisor.
 func (self *userParSupervisor) Kill() error {
 	self.end()
 	return nil
@@ -307,8 +324,10 @@ type userParProcess struct {
 	run *userParRun
 }
 
+// The command's own process.
 func (self *userParProcess) Pid() int { return self.run.process }
 
+// The exit code, once the command has ended.
 func (self *userParProcess) Wait() (int, error) {
 	err := self.cmd.Wait()
 	close(self.run.done)
@@ -319,12 +338,15 @@ func (self *userParProcess) Wait() (int, error) {
 	return self.cmd.ProcessState.ExitCode(), nil
 }
 
+// Signals the command and all it started.
 func (self *userParProcess) Signal(signal os.Signal) error {
 	return syscall.Kill(-self.run.process, signal.(syscall.Signal))
 }
 
+// Asks the command and all it started to end.
 func (self *userParProcess) Terminate() error { return self.Signal(syscall.SIGTERM) }
 
+// Kills the command and all it started. One that has ended is no error.
 func (self *userParProcess) Kill() error {
 	if err := self.Signal(syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return err

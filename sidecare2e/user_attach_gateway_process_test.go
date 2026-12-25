@@ -48,6 +48,7 @@ type attachStream struct {
 	starts int
 }
 
+// One tool call of a stream, its arguments as they arrive.
 type attachStreamCall struct {
 	Id    string `json:"id"`
 	Name  string `json:"name"`
@@ -177,6 +178,7 @@ func (self *userFlHarness) sendMessages(ctx context.Context, body []byte) (*http
 	return response, nil
 }
 
+// Sends body and answers the stream while it is still open, for a case that cuts it.
 func (self *userFlHarness) openStream(ctx context.Context, body []byte) (*attachStream, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	response, err := self.sendMessages(ctx, body)

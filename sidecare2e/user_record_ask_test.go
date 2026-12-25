@@ -673,6 +673,7 @@ func (self *userRec2) awaitState(ctx context.Context, t testing.TB, session *use
 	return row
 }
 
+// Waits until the approval stands at state.
 func (self *userRec2) awaitStatus(ctx context.Context, t testing.TB, session *userFlSession, approvalId, state string, unnamed ...string) {
 	t.Helper()
 	self.awaitState(ctx, t, session, approvalId, []string{state}, unnamed...)

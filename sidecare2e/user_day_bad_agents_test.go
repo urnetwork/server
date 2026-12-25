@@ -22,6 +22,7 @@ type userDay4Agent struct {
 	directory *sidecar.DirectoryClient
 }
 
+// Two people's agents on the Team's files, over the day.
 type userDay4Agents struct {
 	repoId sidecar.Id
 	// leaving's person is removed from the Team later in the day, and staying's goes on
@@ -31,6 +32,7 @@ type userDay4Agents struct {
 	claimText string
 }
 
+// Opens an agent on each person's device and publishes its run.
 func startUserDay4Agents(ctx context.Context, t testing.TB, repoId sidecar.Id, leaving, staying *userDay4Person) *userDay4Agents {
 	t.Helper()
 	open := func(person *userDay4Person, name string) *userDay4Agent {

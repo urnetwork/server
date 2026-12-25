@@ -70,6 +70,7 @@ type userOverrunBroker struct {
 	maxByteCount int
 }
 
+// Settles at the broker over HTTP.
 func (self *userOverrunBroker) Settle(ctx context.Context, request *protocol.InferSettleRequest) (*protocol.InferSettleAnswer, error) {
 	answer := &protocol.InferSettleAnswer{}
 	if err := self.client.Post(ctx, "/v1/infer/settle", request, answer, self.maxByteCount); err != nil {
@@ -84,6 +85,7 @@ type userOverrunEnv struct {
 	clock operator.Clock
 }
 
+// The case's clock.
 func (self *userOverrunEnv) Clock() (operator.Clock, error) {
 	return self.clock, nil
 }

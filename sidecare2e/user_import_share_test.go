@@ -30,27 +30,33 @@ type userImportShareReader struct {
 	files computetest.FakePackFiles
 }
 
+// Every ref names the one commit that is shared.
 func (self *userImportShareReader) ResolvePublicRef(ctx context.Context, repository string, ref string) (string, error) {
 	return userImportShareCommit, nil
 }
 
+// The shared files, as the forge archives the commit.
 func (self *userImportShareReader) PublicArchive(ctx context.Context, repository string, commit string, limit int64) ([]byte, string, string, error) {
 	data, err := self.files.TarGz("pack-" + commit)
 	return data, "pack-" + commit, userImportForgeArchive, err
 }
 
+// Nothing else is public.
 func (self *userImportShareReader) PublicResource(ctx context.Context, address string, limit int64) ([]byte, error) {
 	return nil, sidecar.ErrProgramImportUnavailable
 }
 
+// One model for every task.
 func (self *userImportShareReader) GatewayModel(ctx context.Context, harness string, task string, model string) (string, error) {
 	return irevWorker, nil
 }
 
+// Every program is allowed.
 func (self *userImportShareReader) AllowProgram(ctx context.Context, name string, repo string, budget uint64) error {
 	return nil
 }
 
+// The image holds none.
 func (self *userImportShareReader) ImageSkills(ctx context.Context) []string { return nil }
 
 // The rest of a member's import backend, which a review never asks.
@@ -64,6 +70,7 @@ type userImportShareHost struct {
 	*userImportShareReader
 }
 
+// No provider offers an enclave.
 func (self *userImportShareHost) EnclaveOffer(ctx context.Context, size string) (*protocol.CanonicalAction, error) {
 	return nil, sidecar.ErrEnclaveNoProvider
 }

@@ -4,10 +4,13 @@ package controller
 // FS-87): POST /network/member-remove {member_id} denies a team's member at
 // once and leaves its removal owed to an admin device's signature.
 //
-//	caller   a network credential of an Owner or Admin of a team on the team
-//	         tier, or a one-command admin token with the all scope whose use
-//	         the removal's transaction spends; never a client token or an API
-//	         key. A member of the AdminSet (§7.5's first four roles) is
+//	caller   a network credential of an Owner or Admin of a team, or a
+//	         one-command admin token with the all scope whose use the removal's
+//	         transaction spends; never a client token or an API key. No tier is
+//	         asked: a lapsed team keeps its members and their sign-ins (§20.7's
+//	         downgrade row), and one who has to go must not stay for it (§7.6's
+//	         "an Owner removes whoever it had", on every tier). A member of the
+//	         AdminSet (§7.5's first four roles) is
 //	         removed only by an Owner, since the admin set is the Owner's
 //	         (§7.5's table), and the team keeps at least one Owner, one who has
 //	         signed in through the IdP where it takes no other sign-in (§7.6)
@@ -110,14 +113,15 @@ type RemoveNetworkMemberResult struct {
 
 // What removals depend on apart from the database, so tests can replace it.
 type networkMemberRemovals struct {
-	now         func() time.Time
-	requireTier func(ctx context.Context, networkId server.Id) error
+	now func() time.Time
+	// the refusal of a network that is no team
+	requireTeam func(ctx context.Context, networkId server.Id) error
 }
 
 func newNetworkMemberRemovals() *networkMemberRemovals {
 	return &networkMemberRemovals{
 		now:         server.NowUtc,
-		requireTier: model.RequireTeamTier,
+		requireTeam: model.RequireTeam,
 	}
 }
 
@@ -142,7 +146,7 @@ func (self *networkMemberRemovals) remove(args *RemoveNetworkMemberArgs, clientS
 	if clientSession.UnsignedIdentity && adminCommand == nil {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkMemberRemoveRefusedMessage)
 	}
-	if err := self.requireTier(ctx, byJwt.NetworkId); err != nil {
+	if err := self.requireTeam(ctx, byJwt.NetworkId); err != nil {
 		return nil, err
 	}
 	now := self.now().UTC().Truncate(time.Microsecond)

@@ -20,6 +20,8 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// ENC-3's held versions: what an untrusted run wrote stays out of the container until Dana releases exactly that
+// version.
 func TestE2eUserEnc3Held(t *testing.T) {
 	qualification := newUserVariantRun(t, "ENC-3", "default")
 	closing := newCaseClose(t, "ENC-3", nil)

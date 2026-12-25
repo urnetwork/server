@@ -46,6 +46,8 @@ const (
 	userBot12Servers = "List both servers beside the app."
 )
 
+// The models of the case: a cheap worker, its mentor, and two of a weak harness, of which the second gains from
+// memory.
 func userBot12Models() []*sidecar.InferManifestModel {
 	cheap := userParDeskModel(userBot12Cheap, sidecar.HarnessStrengthStrong)
 	// a broken file is caught at the end of its run and not at the write, as BOT-10's cheap model has it

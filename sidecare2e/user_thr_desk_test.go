@@ -562,6 +562,7 @@ const (
 	thrClear = "\x03"
 )
 
+// Opens the agent's console at the desk, that many columns wide.
 func (self *thrDesk) openConsole(ctx context.Context, agent string, columns uint16) *thrConsole {
 	self.t.Helper()
 	command := self.desk.cli.command(ctx, self.desk.cli.executable, "harness", "--agent", agent, "--model", computetest.ScriptedModelDefaultName)

@@ -56,6 +56,7 @@ type userDec10PagePlans struct {
 	} `json:"plans"`
 }
 
+// DEC-10 at ur.io: which of Dana's plans a page may call, and what it says of the ones it can't.
 func TestE2eUserDec10Browser(t *testing.T) {
 	run := newUserVariantRun(t, "DEC-10", "default")
 	closing := newCaseClose(t, "DEC-10", nil)
@@ -66,6 +67,7 @@ func TestE2eUserDec10Browser(t *testing.T) {
 	run.Complete()
 }
 
+// Dana signs in on her phone and at the page, and the page keeps to the policy at each step.
 func runUserDec10Browser(t testing.TB, run *userVariantRun, closing *caseClose) {
 	self, ctx, settings, keep := openUserDec10Browser(t, closing)
 	self.openPage(ctx, t, settings)

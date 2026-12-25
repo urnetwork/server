@@ -53,6 +53,7 @@ var userFile9Offline = regexp.MustCompile(`^Offline: (.+)$`)
 // The time in it, after the day where that is not today.
 var userFile9AsOf = regexp.MustCompile(`^(\S+) as of (?:[A-Z][a-z]{2} \d{1,2} )?(\d\d:\d\d)$`)
 
+// FILE-9: finds on the laptop, the phone and the enclave, with names there and names left out, online and off.
 func TestE2eUserFile9(t *testing.T) {
 	closing := newCaseClose(t, "FILE-9", nil)
 	closing.leaveOut("build1's model is its own and no step of the case spends", sidecartest.CaseCheckMoney)

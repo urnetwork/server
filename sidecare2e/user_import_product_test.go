@@ -35,6 +35,7 @@ type userImportManagedSettings struct {
 	Hooks       map[string][]json.RawMessage `json:"hooks"`
 }
 
+// Claude Code's managed settings as the room's disk has them.
 func (self *userImportRoom) managedSettings(t testing.TB) *userImportManagedSettings {
 	t.Helper()
 	data, err := os.ReadFile(self.path("etc/claude-code/managed-settings.json"))

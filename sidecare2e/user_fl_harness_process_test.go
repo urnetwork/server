@@ -472,6 +472,7 @@ func (self *userFlHarness) readPluginServers() error {
 	return nil
 }
 
+// One hook, as a harness's settings have it.
 type userFlHook struct {
 	Command string `json:"command"`
 	Timeout int    `json:"timeout"`
@@ -775,11 +776,13 @@ type userFlAside struct {
 	answered chan *userFlAsideAnswer
 }
 
+// What a subagent's call was answered.
 type userFlAsideAnswer struct {
 	result *mcpclient.CallToolResult
 	err    error
 }
 
+// Starts a subagent's call, which stays open while the session goes on. A session has one at a time.
 func (self *userFlHarness) startAside(ctx context.Context, call *userFlHarnessCall) error {
 	if self.aside != nil {
 		return errors.New("the subagent has a call already")
@@ -803,6 +806,7 @@ func (self *userFlHarness) startAside(ctx context.Context, call *userFlHarnessCa
 	return nil
 }
 
+// Waits for the subagent's call and runs the hook after it.
 func (self *userFlHarness) answerAside(ctx context.Context, reply *userFlHarnessReply) error {
 	aside := self.aside
 	if aside == nil {

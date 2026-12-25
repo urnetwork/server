@@ -944,9 +944,19 @@ func (self *downgradeGraceDeleteRun) finishIfDone(due *model.DowngradeGraceDue, 
 	return nil
 }
 
+// Whether the config repo a suspended network keeps stands where its bytes can be counted for good: active, or moved
+// home with the store, whose last bytes its own frees take. One that a move has stopped is decided by that move.
+func suspensionConfigSettled(retained *EvsRepoRead) bool {
+	state := retained.Object.GetState()
+	return retained.Object.GetKind() == protocol.RepoKind_REPO_KIND_CONFIG &&
+		(state == protocol.EvsRepoState_EVS_REPO_ACTIVE || state == protocol.EvsRepoState_EVS_REPO_MOVED)
+}
+
 // A suspended network keeps its log and config repo. Refresh the count only
 // after all other repos are gone or irreversibly held. No placement means
 // the config payload was never created, so there are no retained bytes.
+// A config repo that is not settled leaves the network due, and no error of
+// the run: the chain would start over at each, and never reach a later network.
 func (self *downgradeGraceDeleteRun) finishStorageSuspension(due *model.DowngradeGraceDue) error {
 	if !self.suspension || self.configRepoId == (sidecar.Id{}) || due.Suspension == nil {
 		return ErrDowngradeGraceDeleteDeps
@@ -958,9 +968,10 @@ func (self *downgradeGraceDeleteRun) finishStorageSuspension(due *model.Downgrad
 	}
 	var remaining int64
 	if retained.Cluster != nil {
-		if retained.Object == nil || retained.Object.GetState() != protocol.EvsRepoState_EVS_REPO_ACTIVE ||
-			retained.Object.GetKind() != protocol.RepoKind_REPO_KIND_CONFIG {
-			return errors.New("storage suspension: retained config repo is not active")
+		if !suspensionConfigSettled(retained) {
+			glog.Errorf("[quota][grace]%s's suspension stays open: its config repo is %s and of kind %s: the chain goes on, and the next look reads it again\n",
+				due.NetworkId, retained.Object.GetState(), retained.Object.GetKind())
+			return nil
 		}
 		counter, err := evsservice.NewNightlyPass(deps.Host, &evsservice.NightlyPassDeps{EvsSettings: deps.Evs})
 		if err != nil {

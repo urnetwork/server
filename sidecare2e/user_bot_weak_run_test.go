@@ -107,6 +107,7 @@ func (self *userBot7Script) read() ([]string, []*sidecar.InferUsage, []int) {
 	return slices.Clone(self.results), slices.Clone(self.usages), slices.Clone(self.toolTurns)
 }
 
+// The first and the newest request the model had.
 func (self *userBot7Script) requests() (first, last *sidecar.InferRequest) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -256,6 +257,7 @@ const (
 	userBot7Compacted = "Dana's ledger lists the workshop's visitors."
 )
 
+// How many compactions asked for a summary so far.
 func (self *userBot7Dana) summaries() int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

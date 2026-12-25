@@ -20,6 +20,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
+// How a device's process is put to sleep and woken.
 type caseComputerSettings struct {
 	// How long the kernel may take to stop or resume the process, and how often its state, which has no event, is
 	// read.
@@ -76,6 +77,8 @@ func (self *caseComputer) state() (byte, error) {
 	return stat[end+2], nil
 }
 
+// Sends the process signal and waits until the kernel shows it asleep or awake. A process that already is, or that has
+// ended, fails the step.
 func (self *caseComputer) signal(ctx context.Context, call string, signal syscall.Signal, asleep bool) error {
 	err := func() error {
 		if self.asleep == asleep {

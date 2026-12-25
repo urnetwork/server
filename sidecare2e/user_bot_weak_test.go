@@ -74,6 +74,7 @@ func userBot7Line(index int, name string) string {
 	return fmt.Sprintf("var orbit%03d = %s(%d)\n", index, name, index)
 }
 
+// A file of the repo. The first ones call the function that Dana has renamed.
 func userBot7Text(index int) string {
 	text := fmt.Sprintf("package orbit\n\n// Dana's fixture file %03d.\n", index)
 	if index <= userBot7CallerCount {
@@ -135,17 +136,20 @@ func userBot7Call(t testing.TB, id, name string, args map[string]any) *computete
 	return userToolScriptedCall(t, id, name, args)
 }
 
+// A command of ur, as the scripted model runs it.
 func userBot7Ur(t testing.TB, id, command string) *computetest.ScriptedToolCall {
 	t.Helper()
 	return userBot7Call(t, id, "ur", map[string]any{"command": command})
 }
 
+// The rename in the index'th file.
 func userBot7Rename(t testing.TB, index int) *computetest.ScriptedToolCall {
 	t.Helper()
 	return userBot7Call(t, fmt.Sprintf("edit-%03d", index), "edit", map[string]any{"path": userBot7Path(index),
 		"edits": []map[string]any{{"oldText": userBot7Line(index, userBot7Old), "newText": userBot7Line(index, userBot7New)}}})
 }
 
+// A page fetched as text.
 func userBot7Fetch(t testing.TB, id, url string) *computetest.ScriptedToolCall {
 	t.Helper()
 	return userBot7Call(t, id, sidecar.WebFetchToolName, map[string]any{"url": url, "parts": []string{sidecar.WebFetchPartText}})
@@ -166,6 +170,7 @@ func userBot7Holds(request *sidecar.InferRequest, text string) bool {
 	return slices.ContainsFunc(request.Messages, func(message *sidecar.InferMessage) bool { return strings.Contains(message.Text(), text) })
 }
 
+// The long rename from Dana's prompt to her answer, on a weak model's tools, through compactions and slips.
 func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, schedule *userBotSchedule) {
 	t.Helper()
 	desk, closing := dana.desk, dana.closing

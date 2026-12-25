@@ -59,6 +59,7 @@ type userAttach9Ledger struct {
 	ben    *sidecar.SidecarRecord
 }
 
+// Has Ana's device take the members' deposits into the team's record, and Ben, an Admin, read it.
 func openUserAttach9Ledger(ctx context.Context, t testing.TB, desk *userAttachDesk) *userAttach9Ledger {
 	t.Helper()
 	team, ana := desk.team.WorldTeam, desk.team.ana.t3

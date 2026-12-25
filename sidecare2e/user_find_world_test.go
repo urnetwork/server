@@ -57,6 +57,7 @@ type userFindOpened struct {
 	barriers *sidecartest.BarrierDriver
 }
 
+// The keys that passed a barrier, in their order.
 func (self *userFindOpened) keysAt(barrier string) []string {
 	keys := []string{}
 	for _, event := range self.barriers.Trace() {
@@ -136,6 +137,7 @@ func userFindTools() []string {
 	return tools
 }
 
+// What a FIND case's world is made of.
 type userFindSettings struct {
 	// The stack variant of the devices, the run's own where empty.
 	Variant string
@@ -714,6 +716,7 @@ func (self *userFindRepo) writeCall(path string, content string) *userFindCall {
 	}}
 }
 
+// A deletion of the version the case knows, as an agent calls it.
 func (self *userFindRepo) deleteCall(path string) *userFindCall {
 	return &userFindCall{name: sidecar.HarnessToolEvsDelete, writes: true, args: map[string]any{
 		"repo": self.id.String(), "path": path, "base_version": self.versions[path],
@@ -732,6 +735,7 @@ type userFindWritten struct {
 // Whether the store's device had not taken the change yet when the tool answered.
 func (self *userFindWritten) queued() bool { return self.Data.Status == "queued" }
 
+// Reads what a change answered.
 func readUserFindWritten(t testing.TB, call *userToolCall) *userFindWritten {
 	t.Helper()
 	written := &userFindWritten{}
@@ -754,6 +758,7 @@ func (self *userFindRepo) wrote(ctx context.Context, t testing.TB, call *userToo
 	self.took(userFindDeskName, path, content, version)
 }
 
+// Forgets a file that was deleted, and keeps the deletion as a version for the close.
 func (self *userFindRepo) removed(path string) {
 	delete(self.files, path)
 	delete(self.versions, path)
@@ -789,6 +794,7 @@ func (self *userFindRepo) checkout(ctx context.Context, t testing.TB) string {
 	return dir
 }
 
+// Writes one file of the folder that the stock tools read.
 func writeUserFindFile(t testing.TB, dir string, path string, content string) {
 	t.Helper()
 	name := filepath.Join(dir, filepath.FromSlash(path))
@@ -909,6 +915,7 @@ func (self *userFindRepo) searchCall(query string) *userFindCall {
 	return &userFindCall{name: sidecar.HarnessToolSearch, args: map[string]any{"query": query, "repos": []string{self.id.String()}}}
 }
 
+// Reads a search's answer, each hit by the file it opens and its line.
 func (self *userFindRepo) searched(t testing.TB, call *userToolCall) *userFindSearched {
 	t.Helper()
 	var answer struct{ Data *sidecar.SearchToolResult }

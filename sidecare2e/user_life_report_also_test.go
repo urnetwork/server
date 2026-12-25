@@ -402,10 +402,12 @@ func (self *life1MailWorld) message(local string, subject string, rest ...string
 	return []byte(strings.Join(lines, "\r\n") + "\r\n")
 }
 
+// The address that abuse is reported to.
 func (self *life1MailWorld) role() string {
 	return "abuse@" + strings.TrimSuffix(self.world.HostsSettings().SmtpRoot, ".")
 }
 
+// Signs a report as the outside sender's domain does.
 func (self *life1MailWorld) sign(t testing.TB, local string, message []byte) []byte {
 	t.Helper()
 	signed, err := signWorldMailReport(self.ctx, self.world.dnssec.sender, local, message)
@@ -514,6 +516,7 @@ type life1Pager struct {
 
 var _ pager.Sink = (*life1Pager)(nil)
 
+// Opens a page once for each key.
 func (self *life1Pager) Trigger(_ context.Context, page pager.Page) error {
 	if err := page.Validate(); err != nil {
 		return err
@@ -526,8 +529,10 @@ func (self *life1Pager) Trigger(_ context.Context, page pager.Page) error {
 	return nil
 }
 
+// The page stays for the case to read.
 func (self *life1Pager) Resolve(context.Context, string) error { return nil }
 
+// The pages opened so far.
 func (self *life1Pager) opened() []pager.Page {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

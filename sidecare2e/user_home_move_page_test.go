@@ -43,6 +43,7 @@ type home4PageMove struct {
 	Clashes []*home4PageClash `json:"clashes"`
 }
 
+// Two stores that both have something under one name, and what the person may choose.
 type home4PageClash struct {
 	Clash   string   `json:"clash"`
 	Reason  string   `json:"reason"`

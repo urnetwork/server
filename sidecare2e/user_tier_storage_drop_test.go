@@ -61,6 +61,7 @@ func newUserTierStorageRetention(ctx context.Context, t testing.TB, world *userT
 	return self
 }
 
+// Ends the gate, the jobs and their worker.
 func (self *userTierStorageRetention) close() {
 	self.closeGate()
 	self.stop()

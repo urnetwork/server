@@ -502,6 +502,7 @@ func (self *maildnsFix) served(ctx context.Context, t testing.TB, name string) m
 	return answers
 }
 
+// Asks the name server at address for the TXT records of name.
 func (self *maildnsFix) askNs(ctx context.Context, address string, name string) (*dns.Msg, error) {
 	conn, err := self.world.dnssec.As("case").DialAuthority(ctx, "tcp", net.JoinHostPort(address, "53"))
 	if err != nil {
@@ -710,6 +711,7 @@ type maildnsFixHold struct {
 	handles []*sidecartest.FakeDnsFaultHandle
 }
 
+// Has the domain's two name servers fail each question about owner.
 func (self *maildnsFixNetwork) holdLaptop(owner string) *maildnsFixHold {
 	hold := &maildnsFixHold{}
 	for _, name := range []string{"ns1", "ns2"} {
@@ -720,6 +722,7 @@ func (self *maildnsFixNetwork) holdLaptop(owner string) *maildnsFixHold {
 	return hold
 }
 
+// How often it made a question fail.
 func (self *maildnsFixHold) acted() int {
 	count := 0
 	for _, handle := range self.handles {
@@ -741,6 +744,7 @@ func (self *maildnsFixHold) awaitLook(ctx context.Context, t testing.TB, since i
 	})
 }
 
+// Has the questions answered again.
 func (self *maildnsFixHold) release() {
 	for _, handle := range self.handles {
 		handle.Remove()
@@ -777,6 +781,7 @@ func (self *maildnsFix) screen(ctx context.Context, t testing.TB, device string,
 	return records
 }
 
+// Keeps what a device's app showed, for the case's close.
 func (self *maildnsFix) showed(t testing.TB, device string, records any) string {
 	t.Helper()
 	text, err := json.Marshal(records)

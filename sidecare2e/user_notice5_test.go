@@ -132,6 +132,7 @@ type noticeTunnelConn struct {
 	end    *noticeTunnelEnd
 }
 
+// Counts the bytes that came down the tunnel.
 func (self *noticeTunnelConn) Read(data []byte) (int, error) {
 	n, err := self.Conn.Read(data)
 	self.dialer.stateLock.Lock()
@@ -140,6 +141,7 @@ func (self *noticeTunnelConn) Read(data []byte) (int, error) {
 	return n, err
 }
 
+// Counts the bytes that went up the tunnel.
 func (self *noticeTunnelConn) Write(data []byte) (int, error) {
 	n, err := self.Conn.Write(data)
 	self.dialer.stateLock.Lock()

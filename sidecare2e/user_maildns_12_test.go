@@ -419,6 +419,7 @@ func (self *userMaildnsWorld) recordLines(t testing.TB, host *sidecartest.FakeDn
 	return records
 }
 
+// The phone's own id.
 func (self *userMaildnsApp) sidecarId() sidecar.Id {
 	return self.phone.app.Core().Identity().SidecarId
 }

@@ -133,6 +133,7 @@ func (self *tmplWeeklyWorld) work(repository string, job *tmplWeeklyJob) *tmplWe
 	return job
 }
 
+// The work an agent does on a repository.
 func (self *tmplWeeklyWorld) jobOf(repository string) (*tmplWeeklyJob, error) {
 	self.jobsLock.Lock()
 	defer self.jobsLock.Unlock()
@@ -163,6 +164,7 @@ func (self *tmplWeeklyWorld) fix(ctx context.Context, request sidecar.ProgramTem
 	return tree, ctx.Err()
 }
 
+// A repository's work, and the worker of this try at it.
 func (self *tmplWeeklyWorld) workerOf(run *tmplChecksChecker, base, candidate map[string]string) (*tmplWeeklyJob, *tmplWeeklyWorker, error) {
 	job, err := self.jobOf(run.target.Scope.Repository)
 	if err != nil {
@@ -190,6 +192,7 @@ func (self *tmplWeeklyWorld) witness(ctx context.Context, run *tmplChecksChecker
 	return failed, nil
 }
 
+// What the repository's worker measured to prove its work.
 func (self *tmplWeeklyWorld) evidence(ctx context.Context, run *tmplChecksChecker, base, candidate map[string]string) (sidecar.ProgramTemplateFinishEvidence, error) {
 	job, worker, err := self.workerOf(run, base, candidate)
 	if err != nil {
