@@ -330,7 +330,7 @@ func keepsHome4Waiting(ctx context.Context, t testing.TB, journey *userStore1Jou
 	}
 
 	words, err := native.run(ctx, "storage", "status")
-	if err != nil || !strings.Contains(words, "made for the storage that left this device") {
+	if err != nil || !strings.Contains(words, "made for storage this device used before, which the storage it uses now does not hold") {
 		t.Errorf("ur storage status on the %s does not say what stays: %q, %v", native.Name, words, err)
 	}
 	words, err = native.run(ctx, "storage", "left")
