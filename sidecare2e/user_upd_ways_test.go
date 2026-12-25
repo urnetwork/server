@@ -427,7 +427,7 @@ func TestE2eUserUpd6(t *testing.T) {
 				on: shell(world.NewComputer(ctx, tb, "snap", computetest.FakeInstallBySnap, nil))},
 			{name: "homebrew", check: 2, line: "This ur came by Homebrew. brew updates it: brew upgrade ur",
 				on: shell(world.NewComputer(ctx, tb, "homebrew", computetest.FakeInstallByHomebrew, nil))},
-			{name: "indexer", check: 2, line: "This ur came with a cloud image (/etc/ur/image). The apps' cloud wizard updates it, by a planned move to the newest release's image.",
+			{name: "indexer", check: 2, line: "This ur came with a cloud image (/etc/ur/image). The apps' cloud wizard updates it by making a new one: make an indexer there, which gets the newest release's image, and delete this one once the new one serves the network.",
 				on: shell(world.NewComputer(ctx, tb, "indexer", computetest.FakeInstallByImage, nil))},
 		}
 		mac, _ := world.NewMac(ctx, tb, "mac", "")
