@@ -1062,6 +1062,54 @@ func TestAuthVerifyCodeInvalidation(t *testing.T) {
 	})
 }
 
+// A code sent to the person's address is a sign-in: it answers a full one also to
+// a caller that presents a limited sign-in. One limited by the claim keeps its
+// session. One limited by its age starts another, since a renewal would keep the
+// time that limits it.
+func TestAuthVerifyAnswersALimitedSignInWithAFullOne(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		claim bool
+	}{
+		{"by the claim", true},
+		{"by its age", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server.DefaultTestEnv().Run(t, func(t testing.TB) {
+				ctx := context.Background()
+				networkId := server.NewId()
+				userId := server.NewId()
+				userAuth := Testing_CreateNetwork(ctx, networkId, "test", userId)
+
+				since := server.NowUtc().Add(-time.Hour).Truncate(time.Second)
+				defer server.Testing_PushSidecarConfig("sidecar:\n  full_sign_ins_since: " + since.Format(time.RFC3339) + "\n")()
+				createTime := since.Add(-time.Minute)
+				if test.claim {
+					createTime = since.Add(time.Minute)
+				}
+				presented := session.NewByJwtWithCreateTime(networkId, userId, "test", createTime, false, false)
+				presented.Limited = test.claim
+				connect.AssertEqual(t, presented.LimitedSignIn(), true)
+				clientSession := session.Testing_CreateClientSession(ctx, nil)
+				defer clientSession.Cancel()
+				clientSession.Header = map[string][]string{"Authorization": {"Bearer " + presented.Testing_Sign()}}
+
+				code, err := AuthVerifyCreateCode(AuthVerifyCreateCodeArgs{UserAuth: userAuth}, clientSession)
+				connect.AssertEqual(t, err, nil)
+				connect.AssertNotEqual(t, code.VerifyCode, nil)
+				verified, err := AuthVerify(AuthVerifyArgs{UserAuth: userAuth, VerifyCode: *code.VerifyCode}, clientSession)
+				connect.AssertEqual(t, err, nil)
+				connect.AssertEqual(t, verified.Error, nil)
+				byJwt, err := session.ParseByJwt(ctx, verified.Network.ByJwt)
+				connect.AssertEqual(t, err, nil)
+				connect.AssertEqual(t, byJwt.Limited, false)
+				connect.AssertEqual(t, byJwt.LimitedSignIn(), false)
+				connect.AssertEqual(t, byJwt.CreateTime.Equal(presented.CreateTime), test.claim)
+			})
+		})
+	}
+}
+
 // An email or phone sign-in added after the account was created lives only in
 // network_user_auth_password (network_user.user_auth keeps the original
 // identity). Logging in with it asks for verification, so a code must be

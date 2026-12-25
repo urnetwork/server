@@ -788,11 +788,13 @@ type Consent struct {
 // client. Any scope outside the remembered set re-prompts.
 func ConsentSatisfies(ctx context.Context, userId server.Id, clientId string, requestedScopes []string) bool {
 	consent := GetConsent(ctx, userId, clientId)
-	if consent == nil {
-		return false
-	}
+	return consent != nil && consent.covers(requestedScopes)
+}
+
+// Whether every requested scope was approved.
+func (self *Consent) covers(requestedScopes []string) bool {
 	for _, requested := range requestedScopes {
-		if !HasScope(consent.Scopes, requested) {
+		if !HasScope(self.Scopes, requested) {
 			return false
 		}
 	}

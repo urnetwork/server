@@ -104,11 +104,14 @@ func sidecarMg0Migrations() []any {
 				ADD COLUMN creator_user_id uuid NULL
 		`),
 
-		// §7.4: the key a code descends from, NULL for a code a key had no part in.
-		// Bounded as above.
+		// §7.4: the key a code descends from, NULL for a code a key had no part in,
+		// and whether a limited sign-in made it (session/limited_sign_in.go), NULL
+		// for no. Bounded as above.
 		newSqlMigration(`
 			SET LOCAL lock_timeout = '2s';
-			ALTER TABLE auth_code ADD COLUMN api_key_id uuid NULL
+			ALTER TABLE auth_code
+				ADD COLUMN api_key_id uuid NULL,
+				ADD COLUMN limited bool NULL
 		`),
 		// removing a key deletes its codes (§2.8 api-11)
 		newRestartableOnlineSqlMigration(

@@ -58,6 +58,9 @@ type Route struct {
 	// set by RequireRolePermission: decides which requests the route refuses
 	// for their credential's role before its handler runs; nil asks none
 	rolePermissionRefusal RolePermissionRefusal
+	// set by RefuseLimitedSignIns: decides which limited sign-ins the route
+	// refuses before its handler runs; nil refuses none
+	limitedSignInRefusal ClientCredentialRefusal
 	// set by RefuseWhileRestoreHeld: whether §19.10's restore hold holds the
 	// route now, and the Retry-After it answers with; nil never holds it
 	restoreHeld           func() bool

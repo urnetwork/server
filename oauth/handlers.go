@@ -730,6 +730,10 @@ func AuthorizeHandler(w http.ResponseWriter, r *http.Request) {
 
 	authorizationRequest := consentRequest.authorizationRequest()
 
+	if refuseLimitedSignInApproval(w, clientSession, authorizationRequest) {
+		return
+	}
+
 	byJwt := clientSession.ByJwt
 	var code string
 	if authorizationRequest.ClientId == UrcliClientId {

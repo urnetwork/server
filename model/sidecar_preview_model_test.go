@@ -90,6 +90,18 @@ func TestSidecarPreviewOpensOnceStage2IsLive(t *testing.T) {
 			t.Fatal("an unlisted network is refused once stage 2 is live")
 		}
 	}()
+	// the build's own state again: closed until sidecar.yml says since when
+	// sign-ins are full ones
+	if SidecarStage2Live() {
+		t.Fatal("stage 2 is live with no full_sign_ins_since")
+	}
+	func() {
+		defer server.Testing_PushSidecarConfig("sidecar:\n  full_sign_ins_since: 2999-01-01T00:00:00Z\n")()
+		if SidecarStage2Live() {
+			t.Fatal("stage 2 is live with a full_sign_ins_since still to come")
+		}
+	}()
+	defer server.Testing_PushSidecarConfig("sidecar:\n  full_sign_ins_since: 2026-01-01T00:00:00Z\n")()
 	if SidecarStage2Live() != sidecarStage2Build {
 		t.Fatal("the build's stage 2 state did not come back")
 	}
