@@ -555,6 +555,75 @@ func TestDnsRecordsUnavailableWithoutStanding(t *testing.T) {
 	})
 }
 
+// The wait before a write has the gate itself read a network that nobody asked for, so the write judges by what it read. With
+// no store.
+func TestAwaitDnsStandingLoadsTheNetwork(t *testing.T) {
+	clock := newTestAbuseClock()
+	snapshot := testAbuseHardDenySnapshot(t, &testAbuseHardDenySource{}, clock)
+	load := newTestAbuseGateLoad()
+	networkId := server.NewId()
+	load.put(networkId, testAbuseFacts(clock.Now(), 30*testAbuseDay, nil, true))
+	gate, _ := testAbuseGate(t, snapshot, load, clock, nil)
+	t.Cleanup(SetDnsRecordsAbuseGate(gate))
+	awaitDnsStanding(t.Context(), networkId)
+	standing, standingLoaded := gate.Standing(connect.Id(networkId))
+	verified, verifiedLoaded := gate.Verified(connect.Id(networkId))
+	if !standingLoaded || standing != AbuseStandingStandard || !verifiedLoaded || !verified {
+		t.Fatalf("after the wait: standing %q loaded %t, verified %t loaded %t", standing, standingLoaded, verified, verifiedLoaded)
+	}
+}
+
+// A gate that has loaded no network until a request waits for one, as NetworkAbuseGate after its process started.
+type testDnsLoadingGate struct {
+	*sidecartest.FakeAbuseGate
+	loads bool
+}
+
+func (self *testDnsLoadingGate) AwaitStanding(ctx context.Context, networkId connect.Id) (sidecar.AbuseStanding, bool) {
+	if self.loads {
+		self.Set(networkId, sidecar.AbuseStandingStandard, true)
+		return self.Standing(networkId)
+	}
+	<-ctx.Done()
+	return "", false
+}
+
+// A network's first write, and its first claim of an alias, wait for the standing that they made the gate load, and land.
+// Where the load does not end they answer unavailable once StandingWait has passed.
+func TestDnsRecordsFirstWriteWaitsForTheStanding(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		for _, loads := range []bool{true, false} {
+			for _, claims := range []bool{false, true} {
+				world := newTestDnsRecordsWorld(t, ctx, sidecar.AbuseStandingStandard, true)
+				gate := &testDnsLoadingGate{FakeAbuseGate: sidecartest.NewFakeAbuseGate(), loads: loads}
+				restoreGate := SetDnsRecordsAbuseGate(gate)
+				settings := DefaultDnsRecordsSettings()
+				if !loads {
+					settings.StandingWait = 20 * time.Millisecond
+				}
+				restoreSettings := Testing_SetDnsRecordsSettings(settings)
+				var err error
+				if claims {
+					_, err = world.claimAlias(ctx, getTestNetworkName(t, ctx, world.networkId))
+				} else {
+					_, err = world.write(ctx, testDnsUpsert("alpha."+world.apex, "TXT", `"a"`))
+				}
+				restoreSettings()
+				restoreGate()
+				if loads && err != nil {
+					t.Fatalf("claims %t: the first request was refused: %v", claims, err)
+				}
+				if !loads {
+					if apiError := testDnsApiError(t, err); apiError.Status != http.StatusServiceUnavailable {
+						t.Fatalf("claims %t: %+v, want unavailable", claims, apiError)
+					}
+				}
+			}
+		}
+	})
+}
+
 // Two writers each adding one RRset when the network holds its limit less one: the per-network lock lets one count
 // at a time, so one lands and the other is refused, whichever runs first.
 func TestDnsRecordsEntriesAtTheLimitUnderTwoWriters(t *testing.T) {
