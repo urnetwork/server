@@ -131,7 +131,7 @@ func TestE2eUserTmpl19(t *testing.T) {
 			t.Fatalf("%d installs were delivered", len(delivered))
 		}
 		// she merges once the first run ended, which proves its checkout again after it delivered
-		awaitPassiveVaultT3(t, ctx, name+" to end its first run", func(step context.Context) (bool, error) {
+		awaitPassiveVaultWithinT3(t, ctx, tmplChecksRunWait, name+" to end its first run", func(step context.Context) (bool, error) {
 			words, _ := hosted.reported(sidecar.Id{})
 			if strings.Contains(words, ": "+sidecar.ProgramScheduleStopped+" due ") {
 				return false, fmt.Errorf("it ended as %s", words)

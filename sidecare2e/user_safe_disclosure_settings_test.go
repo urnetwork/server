@@ -106,6 +106,7 @@ func readSafetyDisclosures(t *testing.T) []*sidecar.ComputePolicyDisclosure {
 	return fixture
 }
 
+// The authored disclosures but for the search ones, which have to be these, in this order.
 func readSafetySettingsDisclosureFixture(t *testing.T) []*sidecar.ComputePolicyDisclosure {
 	t.Helper()
 	var disclosures []*sidecar.ComputePolicyDisclosure

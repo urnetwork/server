@@ -29,6 +29,18 @@ type configLogHandback struct {
 	adopted       *bridge.AuthPin
 }
 
+// Whether a hand-back of the log api holds waits for the network, the statement's argument $1: api appends nothing.
+const networkConfigHandbackWaitsSql = `EXISTS (SELECT 1 FROM network_config_handback WHERE network_id = $1 AND adopted_version IS NULL)`
+
+// Whether a fall's grace stands for the network, the statement's argument $1: its log went on at its own store. For a
+// network that pays it is a hand-back not recorded yet: a balance written ahead of its window opens with no write, so
+// the grace stands until the pass's next run or endPaidFallGrace, whichever is first. A Pro plan change's window
+// (QD-1933) is no fall: api goes on with the log through it.
+const networkFallGraceSql = `EXISTS (
+	SELECT 1 FROM network_quota_state
+	WHERE network_id = $1 AND grace_end_time IS NOT NULL AND grace_kind IS DISTINCT FROM '` + NetworkDowngradeGraceKindChange + `'
+)`
+
 // Whether hand-backs are kept: while Community's local rules hold, and while this process does not know whether they do,
 // since a hosted log that waits for a hand-back it did not need only waits, and one that reopens without it forks.
 func configLogHandbackEnabled() bool {
@@ -210,34 +222,59 @@ func waitConfigLogSettled(ctx context.Context, stopId server.Id, timeout time.Du
 	}
 }
 
+// The network's hand-back, nil with none. Where a paid network still stands in a fall's grace the grace is ended first,
+// which records the one that is due: without it api would take an entry after its stale copy of a log that went on at
+// the network's own store, and no continuation could follow it.
 func readConfigLogHandback(ctx context.Context, networkId server.Id) (handback *configLogHandback, returnErr error) {
 	if !configLogHandbackEnabled() {
 		return nil, nil
 	}
 	server.HandleError(func() {
-		server.Db(ctx, func(conn server.PgConn) {
-			row := &configLogHandback{}
-			var baseVersion int64
-			var configVersion, adoptedVersion *int64
-			var baseChain, adoptedChain []byte
-			err := conn.QueryRow(ctx, `
-				SELECT handback_id, base_version, base_chain, request_sha256, config_version, adopted_version, adopted_chain
-				FROM network_config_handback WHERE network_id = $1
-			`, networkId).Scan(&row.id, &baseVersion, &baseChain, &row.request, &configVersion, &adoptedVersion, &adoptedChain)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return
-			}
-			server.Raise(err)
-			row.base = &bridge.AuthPin{Version: uint64(baseVersion), Chain: baseChain}
-			if configVersion != nil {
-				row.configVersion = uint64(*configVersion)
-			}
-			if adoptedVersion != nil {
-				row.adopted = &bridge.AuthPin{Version: uint64(*adoptedVersion), Chain: adoptedChain}
-			}
-			handback = row
-		})
+		var inFallGrace bool
+		handback, inFallGrace = loadConfigLogHandback(ctx, networkId)
+		if inFallGrace && (handback == nil || handback.adopted != nil) && endPaidFallGrace(ctx, networkId) {
+			handback, _ = loadConfigLogHandback(ctx, networkId)
+		}
 	}, func(err error) { returnErr = err })
+	return
+}
+
+// The network's hand-back as its row has it, and whether a fall's grace stands (networkFallGraceSql).
+func loadConfigLogHandback(ctx context.Context, networkId server.Id) (handback *configLogHandback, inFallGrace bool) {
+	server.Db(ctx, func(conn server.PgConn) {
+		handback, inFallGrace = nil, false
+		server.Raise(conn.QueryRow(ctx, `SELECT `+networkFallGraceSql, networkId).Scan(&inFallGrace))
+		row := &configLogHandback{}
+		var baseVersion int64
+		var configVersion, adoptedVersion *int64
+		var baseChain, adoptedChain []byte
+		err := conn.QueryRow(ctx, `
+			SELECT handback_id, base_version, base_chain, request_sha256, config_version, adopted_version, adopted_chain
+			FROM network_config_handback WHERE network_id = $1
+		`, networkId).Scan(&row.id, &baseVersion, &baseChain, &row.request, &configVersion, &adoptedVersion, &adoptedChain)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return
+		}
+		server.Raise(err)
+		row.base = &bridge.AuthPin{Version: uint64(baseVersion), Chain: baseChain}
+		if configVersion != nil {
+			row.configVersion = uint64(*configVersion)
+		}
+		if adoptedVersion != nil {
+			row.adopted = &bridge.AuthPin{Version: uint64(*adoptedVersion), Chain: adoptedChain}
+		}
+		handback = row
+	})
+	return
+}
+
+// Ends the grace of a network that pays, as its payment's transaction ends one (endPaidNetworkDowngradeGraceInTx), and
+// answers whether it did. A free network's stands, with no lock taken. The grace pass, which would do the same within
+// the hour, writes the same row, so one of them records the hand-back.
+func endPaidFallGrace(ctx context.Context, networkId server.Id) (ended bool) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		_, ended = clearPaidNetworkDowngradeGraceInTx(ctx, tx, networkId)
+	})
 	return
 }
 

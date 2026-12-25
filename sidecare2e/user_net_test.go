@@ -21,6 +21,9 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 )
 
 // NET-3's world: Dana's laptop, the one whose ports she asks for, and the phone that person answers on. In a Team that
@@ -503,14 +506,21 @@ func TestE2eUserNet2(t *testing.T) {
 		office2.Start(ctx, t)
 		awaitUserNetListing(ctx, t, office2, []string{"route      " + lan + " by this host (active), " + second})
 
-		// An agent there asks for one more network, and Ana declines. It may withdraw what its own host exposed.
+		// An agent there asks for one more network, and Ana declines while evs takes nothing from her phone: the agent
+		// waits on until her answer went out. It may withdraw what its own host exposed.
 		session, endSession := openUserBot3LaptopMcp(ctx, t, office2.s5NativeUr)
 		defer endSession()
-		asked := callUserNetMcp(ctx, t, session, "bridge_expose", map[string]any{"cidrs": []string{"192.168.60.0/24"}})
+		annex := map[string]any{"cidrs": []string{"192.168.60.0/24"}}
+		asked := callUserNetMcp(ctx, t, session, "bridge_expose", annex)
 		if asked.Status != "approval_pending" || asked.ApprovalId == "" {
 			t.Fatalf("the agent's exposure did not wait for a person: %+v", asked)
 		}
-		ana.decline(ctx, t, "phone", ana.Phone.app, net2Card(office2, "192.168.60.0/24"))
+		ana.answersUnsent(ctx, t, world.World, "phone", ana.Phone.app, net2Card(office2, "192.168.60.0/24"), sdk.SidecarDecisionDeny, func() {
+			if waiting := callUserNetMcp(ctx, t, session, "bridge_expose", annex); waiting.Status != "approval_pending" || waiting.ApprovalId != asked.ApprovalId {
+				t.Fatalf("before Ana's answer went out the agent reads %+v, not that %s waits", waiting, asked.ApprovalId)
+			}
+		})
+		awaitUserNetMcpRefusal(ctx, t, session, "bridge_expose", annex, "it was denied")
 		closed := callUserNetMcp(ctx, t, session, "bridge_close", map[string]any{"id": wingRule})
 		if closed.Status != "closed" || closed.RuleId != wingRule {
 			t.Fatalf("the agent withdraws the wing: %+v", closed)
@@ -683,6 +693,10 @@ func TestE2eUserNet4(t *testing.T) {
 			t.Fatalf("Hal accepted a spent invite: %q", words)
 		}
 
+		if model.GetSidecarIdentity(ctx, globex.team.NetworkId, server.Id(build.Binding.SidecarId), 0) == nil {
+			t.Fatal("Globex cannot read the identity of the device it was given")
+		}
+
 		// 2. Hal loses his other laptop and removes it on his phone. The next save of Globex's configuration, which drops
 		// its name, takes a new key, and his laptop certifies a fresh signer of the share under it, so the lost one's copy
 		// ends with the key.
@@ -700,6 +714,12 @@ func TestE2eUserNet4(t *testing.T) {
 		words, err = net4Yes(ctx, t, laptop, ends, "bridge", "close", shareId)
 		if err != nil || !strings.Contains(words, "revoking grant "+activated[3]) {
 			t.Fatalf("Ana ends the share: %v %q\n%s", err, words, laptop.recentLogs())
+		}
+		// From then on api binds the two networks by nothing: Globex reads no identity of Acme's devices, nor Acme of
+		// Globex's.
+		if model.GetSidecarIdentity(ctx, globex.team.NetworkId, server.Id(build.Binding.SidecarId), 0) != nil ||
+			model.GetSidecarIdentity(ctx, acme.team.NetworkId, server.Id(hals.Binding.SidecarId), 0) != nil {
+			t.Fatal("a share that ended still shows one network the other's devices")
 		}
 		words, err = net4Yes(ctx, t, hals, ends, "bridge", "close", shareId)
 		if err != nil || !strings.Contains(words, "releasing its aliases (1)") {

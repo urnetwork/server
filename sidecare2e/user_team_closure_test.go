@@ -48,6 +48,7 @@ func TestE2eUserTeam9(t *testing.T) {
 	userTeam9HostedHandoffAndClose(t, qualifyUserTeam(t, "TEAM-9", 1, computeLedgerStripeChildEnv))
 }
 
+// See the file's comment.
 func userTeam9HostedHandoffAndClose(t *testing.T, qualification *userTeamQualification) {
 	t.Helper()
 	requireLoopbackOnly(t, "the Team closure fixture")

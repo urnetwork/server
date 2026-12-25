@@ -132,6 +132,7 @@ user stack store sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserNet1PhoneJoinsAnotherStore tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserNet1Desktop tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Tun tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Names
@@ -665,6 +666,7 @@ user stack hosted sidecare2e TestE2eUserModel9TwoNetworks
 user stack default sidecare2e TestE2eUserModel10
 user stack default sidecare2e TestE2eUserFile1
 user stack default sidecare2e TestE2eUserFile1Restart
+user stack default sidecare2e TestE2eUserFile1IndexedAfterLongAway
 user stack default sidecare2e TestE2eUserFile2
 user stack default sidecare2e TestE2eUserFile3
 user stack default sidecare2e TestE2eUserFile4

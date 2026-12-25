@@ -8,6 +8,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -322,7 +323,8 @@ func (self *tmplDeliveryWorld) connect(ctx context.Context, t testing.TB) {
 	self.link.connection = result.Entry.RepoId
 }
 
-// The next request that waits on Dana's phone with line, which build1's program made.
+// The next request that waits on Dana's phone with line, which build1's program made. The program makes it after its
+// checks, once it proved its schedule again, so this waits as long as for any run.
 func (self *tmplDeliveryWorld) waiting(ctx context.Context, t testing.TB, line string) *sdk.SidecarApprovalItem {
 	t.Helper()
 	var found *sdk.SidecarApprovalItem
@@ -333,12 +335,16 @@ func (self *tmplDeliveryWorld) waiting(ctx context.Context, t testing.TB, line s
 			t.Logf("the phone showed %q, and %s reported:\n%s", seen, tmplChecksRunner, words)
 		}
 	}()
-	awaitPassiveVaultT3(t, ctx, "the phone to ask "+line, func(step context.Context) (bool, error) {
+	awaitPassiveVaultWithinT3(t, ctx, cmp.Or(self.runWait, tmplChecksRunWait), "the phone to ask "+line, func(step context.Context) (bool, error) {
 		if err := self.roomRecord.Flush(step); err != nil && churnLoadTransient(err) == "" {
 			return false, err
 		}
-		seen = seen[:0]
 		pending := self.phone.app.GetApprovals().GetPending()
+		if pending == nil {
+			// the app could not read them this time
+			return false, nil
+		}
+		seen = seen[:0]
 		for i := range pending.Len() {
 			item := pending.Get(i)
 			seen = append(seen, item.Action+": "+item.Text)

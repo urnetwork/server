@@ -471,14 +471,17 @@ func clearPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, net
 		networkId,
 	).Scan(&inGrace, &graceEnd, &kind))
 	// Renewing Pro keeps the same migration window. Only taking hosted storage or finishing the move ends it.
-	if kind != nil && *kind == NetworkDowngradeGraceKindChange && !networkStorageOnCreditsOf(tierEntitlement.tier, hosting) {
+	change := kind != nil && *kind == NetworkDowngradeGraceKindChange
+	if change && !networkStorageOnCreditsOf(tierEntitlement.tier, hosting) {
 		return true, false
 	}
 	// The log went on at the network's own store in the grace. A plan that hosts the store, a compute plan's or a Team's
 	// under entry 23, waits for it to come back. Pro, whose store stays local (§48.11), keeps it there (NetworkLogLocal's
 	// moved row), also when it pays after the end with api's copy not yet deleted, so api never takes that stale copy up
-	// again.
-	if graceEnd != nil && configLogHandbackEnabled() && (!hosted || server.NowUtc().Before(*graceEnd)) {
+	// again. Through a Pro plan change's window the log stayed api's, up to a stop that records its own hand-back
+	// (Release), so a plan that hosts the store ends that window with nothing to wait for: a stop recorded here would
+	// refuse every device's entries until an Owner's came to hand back a log nobody took.
+	if graceEnd != nil && !change && configLogHandbackEnabled() && (!hosted || server.NowUtc().Before(*graceEnd)) {
 		recordConfigLogHandbackInTx(ctx, tx, networkId)
 	}
 	ended = inGrace && clearDowngradeGraceInTx(ctx, tx, networkId)
