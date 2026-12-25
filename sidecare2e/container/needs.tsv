@@ -248,6 +248,7 @@ TestE2eUserNet7TunStrict	host-table	store5
 TestE2eUserNet7TunStrict	tun	/dev/net/tun
 TestE2eUserNet1	host-table	store5
 TestE2eUserProg3	host-table	store5
+TestE2eUserNet1Desktop	host-table	store5
 TestE2eUserNet1Phone	host-table	store5
 TestE2eUserNet1Tun	host-table	store5
 TestE2eUserNet1Tun	tun	/dev/net/tun
