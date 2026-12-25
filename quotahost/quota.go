@@ -169,9 +169,16 @@ func newHostQuota(ctx context.Context, source QuotaSource, redis model.QuotaRate
 	return quota, nil
 }
 
-// A caller's own copy, enforce_sidecar_limits's state with it, which a host's engines may follow.
+// A caller's own copy of the whole answer: enforce_sidecar_limits's state, which a host's engines may follow, and the
+// stored bytes and grace beside it, so a host never reads a network in a grace as one in none.
 func cloneQuotaLimits(limits *sidecar.QuotaLimits) *sidecar.QuotaLimits {
-	return &sidecar.QuotaLimits{Tier: limits.Tier, Limits: maps.Clone(limits.Limits), Enforced: limits.Enforced}
+	clone := *limits
+	clone.Limits = maps.Clone(limits.Limits)
+	if limits.GraceEndTime != nil {
+		graceEndTime := *limits.GraceEndTime
+		clone.GraceEndTime = &graceEndTime
+	}
+	return &clone
 }
 
 func (self *HostQuota) Limits(ctx context.Context, networkId connect.Id) (*sidecar.QuotaLimits, error) {
