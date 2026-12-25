@@ -1,3 +1,6 @@
+// The payout status command: the provider payments an env recorded, uncredited first, with each provider's last balance and
+// the days it lasts at the current spend. It reads the env's database and config, and writes nothing.
+
 package main
 
 import (
@@ -22,6 +25,7 @@ import (
 
 const computePayoutStatusWords = "compute payout status"
 
+// Registers the command under its words.
 func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   computePayoutStatusWords,
@@ -35,6 +39,7 @@ func init() {
 	})
 }
 
+// What the command runs with; a test replaces the read and the clock.
 type computePayoutStatusSettings struct {
 	timeout      time.Duration
 	paymentLimit int
@@ -42,6 +47,7 @@ type computePayoutStatusSettings struct {
 	read         func(context.Context, string, time.Time, int) (*computePayoutStatus, error)
 }
 
+// The settings an operator's call runs with, reading the env of this process.
 func defaultComputePayoutStatusSettings() *computePayoutStatusSettings {
 	return &computePayoutStatusSettings{
 		timeout:      30 * time.Second,
@@ -51,6 +57,8 @@ func defaultComputePayoutStatusSettings() *computePayoutStatusSettings {
 	}
 }
 
+// What one read found: the recorded payments, each provider's last balance and forecast, and the providers the treasury's
+// config names.
 type computePayoutStatus struct {
 	payments   []*model.ComputePayment
 	balances   map[int16]*model.ComputeProviderLedgerEntry
@@ -58,6 +66,7 @@ type computePayoutStatus struct {
 	configured []computeservice.ComputeProviderId
 }
 
+// Parses the command line, reads the env it names once, and prints what the read found.
 func runComputePayoutStatus(args []string, settings *computePayoutStatusSettings, out io.Writer) error {
 	flags := flag.NewFlagSet(computePayoutStatusWords, flag.ContinueOnError)
 	positionals, err := parseSidecarctlArgs(flags, args)
@@ -80,6 +89,8 @@ func runComputePayoutStatus(args []string, settings *computePayoutStatusSettings
 	return writeComputePayoutStatus(out, env, status, settings.paymentLimit)
 }
 
+// Reads the status of the env this process runs in, over a read-only database, refusing another env's name and a binary that
+// does not link the tables. An absent treasury config leaves the forecasts without its providers.
 func readServerComputePayoutStatus(ctx context.Context, envName string, now time.Time, paymentLimit int) (*computePayoutStatus, error) {
 	processEnv, err := sidecarctlProcessEnv()
 	if err != nil {
@@ -126,6 +137,7 @@ func computeTreasuryEnclaveRates() computeservice.ComputeTreasuryEnclaveRates {
 	return computeservice.EnclaveProviderRates{}
 }
 
+// Reads the payments, the balances and the forecasts of env, with one payment more than the limit where there are more.
 func readComputePayoutStatus(ctx context.Context, env operator.Env, rates computeservice.ComputeTreasuryEnclaveRates, now time.Time, paymentLimit int,
 	config *computeservice.GammaTreasuryConfig, settings *computeservice.GammaTreasurySettings) (*computePayoutStatus, error) {
 	// An extra row tells the operator that more payments exist. The model orders the entire history before limiting it.
@@ -148,6 +160,8 @@ func readComputePayoutStatus(ctx context.Context, env operator.Env, rates comput
 	return status, nil
 }
 
+// Prints the payments, uncredited first and cut at the limit with a word that there are more, then each provider's balance
+// and the days it lasts.
 func writeComputePayoutStatus(out io.Writer, env string, status *computePayoutStatus, paymentLimit int) error {
 	var text strings.Builder
 	providers := make(map[int16]struct{})
@@ -210,6 +224,7 @@ func writeComputePayoutStatus(out io.Writer, env string, status *computePayoutSt
 	return err
 }
 
+// A provider's name by the code its rows hold.
 func computePayoutStatusProvider(code int16) string {
 	if id, ok := computeservice.ComputeProviderIdOf(computeservice.ComputeProviderCode(code)); ok {
 		return string(id)
@@ -217,6 +232,7 @@ func computePayoutStatusProvider(code int16) string {
 	return fmt.Sprintf("provider-%d", code)
 }
 
+// An amount in dollars, with every nano-dollar shown.
 func computePayoutStatusUsd(nanoUsd int64) string {
 	const scale = model.ComputeCreditNanoUsd
 	return fmt.Sprintf("%d.%09d", nanoUsd/scale, nanoUsd%scale)

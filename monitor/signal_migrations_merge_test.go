@@ -56,7 +56,7 @@ func TestMigrationsSignalMergedCatalogUsesExactColumns(t *testing.T) {
 	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		retirement := server.LegacySettlementIntentRetirementMigrationVersion()
-		for version := 741; version <= server.MigrationCount(); version++ {
+		for version := 741; version <= server.RegisteredMigrationCount(); version++ {
 			server.ApplyDbMigrationsUpTo(ctx, version)
 			_, drift := migrationPingDatabaseCheck(t, ctx)
 			if drift != "" {

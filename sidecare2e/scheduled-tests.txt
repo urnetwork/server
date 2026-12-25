@@ -385,6 +385,7 @@ user stack hosted sidecare2e TestE2eUserStart4DevicesAgreeAtEachStart
 user stack hosted sidecare2e TestE2eUserStart5 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserStart5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5ForkedLog tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart5KeptVeto tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5Team tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5Terminal tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5Thief tags=sidecar_native_s5
@@ -468,6 +469,7 @@ user stack island sidecare2e TestE2eUserHome6ExportComesBack tags=sidecar_native
 user stack store sidecare2e TestE2eUserHome6ExportIntoTheStore tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome6ThroughTheHolder tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome6Restore tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome6OlderThanTheLaptopRead tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome6SignedHistoryRestore
 user stack store sidecare2e TestE2eUserHome5MailWaitsWhileFull tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome5MailWaitsWhileFull tags=sidecar_native_s5
@@ -1223,6 +1225,7 @@ user stack default sidecare2e TestE2eUserDec13
 user stack default sidecare2e TestE2eUserDec14
 user stack default sidecare2e TestE2eUserMerge7
 user stack default sidecare2e TestE2eUserMerge8
+user stack default sidecare2e TestE2eUserMerge8ApproverGone
 user stack default sidecare2e TestE2eUserMerge8TwoApprovers
 user stack default sidecare2e TestE2eUserMerge9
 user stack default sidecare2e TestE2eUserMerge10

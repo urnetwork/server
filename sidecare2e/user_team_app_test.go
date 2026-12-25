@@ -116,7 +116,7 @@ func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture
 	reopenUserTeam1Link(ctx, t, world.World, closing, team, cleo, mail[cleo.Email].Link)
 	refuseUserTeam1Link(ctx, t, world.World, closing, eli, mail[cleo.Email].Link, "the link used again", "The invite is not valid.")
 
-	qualification.checkpoint(t, world.World)
+	qualification.checkpoint(t, world.World, userTeamApi)
 
 	// 3. Three people for one seat's price, on both admins' screens and on the invoice.
 	admins := map[string]*sdk.Sidecar{"Ana's phone": ana.phone.app, "Ben's phone": ben.phone.app}
@@ -142,7 +142,7 @@ func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture
 	changeUserTeam1RoleInTheApp(ctx, t, closing, team, ben, cleo, "auditor", "member", false, 2, model.NetworkMemberRoleAuditor)
 	requireUserTeam1Table(ctx, t, admins, closing, map[*userTeam1AppPerson]string{ana: "owner", ben: "admin", cleo: "auditor"})
 
-	qualification.checkpoint(t, world.World)
+	qualification.checkpoint(t, world.World, userTeamApi)
 
 	// Also: Ben removes Cleo on his phone, reading first what that does, and Ana invites her again.
 	left, oldPhone := cleo.member, cleo.phone.app.Core().Identity()

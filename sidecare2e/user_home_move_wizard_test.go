@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -786,9 +787,9 @@ func TestE2eUserHome4RoomRunsOut(t *testing.T) {
 // HOME-4 into the plan's storage. Sam's NAS holds her network's store, with a git repo of her laptop's and her phone's
 // photos. She starts a compute plan, and each of her devices shows the one move that waits, with the same count. She
 // starts it on her phone, lets the NAS move what the phone and the laptop made, and her app is then killed; the NAS goes
-// on by itself. It restarts under the move, and she goes
-// on from the laptop; it loses its network, and she goes on at the NAS. The laptop pushes meanwhile, and what it
-// pushed is in the hosted store with the rest. No device's bar is left.
+// on by itself. It restarts under the move, and she goes on from the laptop; it loses its network, and she goes on at the
+// NAS. With chaos evs then leaves one repo's cut-over unconfirmed, which the NAS repeats. The laptop pushes meanwhile, and
+// what it pushed is in the hosted store with the rest. No device's bar is left.
 func moveHome4IntoPlan(t *testing.T, run *userVariantRun, closing *caseClose) {
 	git, err := exec.LookPath("git")
 	if err != nil {
@@ -944,10 +945,15 @@ func moveHome4IntoPlan(t *testing.T, run *userVariantRun, closing *caseClose) {
 		})
 		notOver("without a network")
 		world.Ingress.SetOffline(userVariantNas, false)
+		// with chaos evs refuses the next repo's cut-over once, or makes it and its answer is lost: the NAS asks again by
+		// itself, and the move does not stop
+		disturbed := run.DisturbDevice(t, world, 0, 1, userVariantFault{
+			Device: userVariantNas, Service: "evs", Method: http.MethodPost, PathPrefix: "/evs/v1/repos/", PathSuffix: "/activate"})
 		goesOn(newHome4Walk(ctx, t, "nas", func() *sdk.Sidecar { return apps["nas"] }))
 		awaitHome4NasMove(ctx, t, nas, home4MoveTimeout, "the NAS's store to be moved", func(state *sidecar.DaemonStorageState) bool {
 			return state.Migration == string(sidecar.SidecarMigrationDone)
 		})
+		disturbed()
 
 		// the phone's app, open again, finds the hosted store. Before its log is there a phone that starts has none to stand
 		// on: it keeps the tail of a log alone and reads the rest again from its store

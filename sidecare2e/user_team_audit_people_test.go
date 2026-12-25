@@ -168,7 +168,7 @@ func TestE2eUserTeam8GilReadsEveryAct(t *testing.T) {
 		defer cancel()
 
 		defer people.open(ctx, t, base)()
-		qualification.checkpoint(t, people.world)
+		qualification.checkpoint(t, people.world, WorldBlockEvs)
 
 		clock := sidecartest.NewFakeClock(server.NowUtc())
 		sink := openWorldAuditSink(t, clock)
@@ -178,7 +178,7 @@ func TestE2eUserTeam8GilReadsEveryAct(t *testing.T) {
 		rules, settings := people.changeWhatIsSigned(ctx, t)
 		people.readSignedAsGil(ctx, t, rules, settings)
 		people.revokeSpare(ctx, t)
-		qualification.checkpoint(t, people.world)
+		qualification.checkpoint(t, people.world, userTeamApi)
 
 		events := people.readAsGil(ctx, t)
 		people.checkSink(ctx, t, clock, sink, webhookId, events)

@@ -11,18 +11,24 @@ import (
 
 // Keep the fixture young to real sweepers; a synthetic future cutoff makes it
 // eligible only to the test's own reaper. Cleanup names only this database.
-func newTestPgDbReaperFixture(ctx context.Context) (string, int64, func()) {
+//
+// The create and the drop are bounded on their own, not by the test's time: a
+// DROP DATABASE waits for a checkpoint and for every other backend of the
+// server, so on a shared one it can take longer than what the test checks.
+func newTestPgDbReaperFixture() (string, int64, func()) {
 	created := NowUtc()
 	datname := fmt.Sprintf("test_%d_%x", created.UnixMilli(), NewId().Bytes())
-	Db(ctx, func(conn PgConn) {
-		_, err := conn.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s`, datname))
-		Raise(err)
-	}, OptReadWrite())
-	return datname, created.Add(testPgDbOrphanAge).UnixMilli(), func() {
+	exec := func(statement string) {
+		ctx, cancel := context.WithTimeout(context.Background(), testEnvTeardownBound())
+		defer cancel()
 		Db(ctx, func(conn PgConn) {
-			_, err := conn.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s`, datname))
+			_, err := conn.Exec(ctx, statement)
 			Raise(err)
 		}, OptReadWrite())
+	}
+	exec(fmt.Sprintf(`CREATE DATABASE %s`, datname))
+	return datname, created.Add(testPgDbOrphanAge).UnixMilli(), func() {
+		exec(fmt.Sprintf(`DROP DATABASE IF EXISTS %s`, datname))
 	}
 }
 
@@ -30,10 +36,10 @@ func newTestPgDbReaperFixture(ctx context.Context) (string, int64, func()) {
 // owner connects. The old forced drop destroyed that owner and its database.
 func TestTestPgDbReaperPreservesLiveOldDatabase(t *testing.T) {
 	(&TestEnv{}).Run(t, func(t testing.TB) {
+		datname, cutoffMillis, cleanup := newTestPgDbReaperFixture()
+		defer cleanup()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		datname, cutoffMillis, cleanup := newTestPgDbReaperFixture(ctx)
-		defer cleanup()
 		owner := acquireTestPgDbLease(ctx, datname)
 		defer closePgConnection(ctx, owner)
 		if dropOrphanedTestPgDb(ctx, datname, cutoffMillis) {
@@ -49,10 +55,10 @@ func TestTestPgDbReaperPreservesLiveOldDatabase(t *testing.T) {
 // does not make its database look abandoned, and releasing it permits cleanup.
 func TestTestPgDbReaperReapsReleasedDatabase(t *testing.T) {
 	(&TestEnv{}).Run(t, func(t testing.TB) {
+		datname, cutoffMillis, cleanup := newTestPgDbReaperFixture()
+		defer cleanup()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		datname, cutoffMillis, cleanup := newTestPgDbReaperFixture(ctx)
-		defer cleanup()
 		owner := acquireTestPgDbLease(ctx, datname)
 		defer closePgConnection(ctx, owner)
 		PgReset()
@@ -77,9 +83,7 @@ func TestTestPgDbReaperReapsReleasedDatabase(t *testing.T) {
 // window; only its synthetic future cutoff admits it to the test operation.
 func TestTestPgDbReaperFixtureIsYoungToRealSweepers(t *testing.T) {
 	(&TestEnv{}).Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		datname, cutoffMillis, cleanup := newTestPgDbReaperFixture(ctx)
+		datname, cutoffMillis, cleanup := newTestPgDbReaperFixture()
 		defer cleanup()
 		createdMillis, ok := parseTestPgDbName(datname)
 		if !ok || createdMillis < NowUtc().Add(-testPgDbOrphanAge).UnixMilli() || cutoffMillis <= createdMillis {

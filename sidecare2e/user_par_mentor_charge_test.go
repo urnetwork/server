@@ -211,7 +211,7 @@ func runPar17Charges(t *testing.T, stock *parDeskStock) {
 			parDeskAwait(t, ctx, "a step review", reviews[index].Reached())
 			parDeskAwait(t, ctx, "the request beside it", next[index].Reached())
 			if stock.cutsAt(uint64(index), uint64(len(reviews))) {
-				restartParBroker(t, ctx, world, sam.device, stock)
+				restartParBroker(t, ctx, world, sam.device, stock, nil)
 			}
 			reviews[index].Release()
 			events.until(t, "the review's charge", func(event *sidecar.HarnessEvent) bool {

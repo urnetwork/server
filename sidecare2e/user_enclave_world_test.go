@@ -845,6 +845,21 @@ func (self *userEncWorld) answerHeard(ctx context.Context, t testing.TB, room *u
 	}
 }
 
+// The last userEncPublisherSteps steps of a client's publisher, oldest first: its live key written, a read of the hints
+// written since, a reset, and an ack its client gave. It logs none of them.
+func (self *userEncWorld) publisherSteps(clientId string) []string {
+	steps := []string{}
+	for _, event := range self.T3().Net().Barriers().Trace() {
+		step, isPublisher := strings.CutPrefix(event.Name, "pushservice.publisher.")
+		if step, isBefore := strings.CutSuffix(step, ".before"); isPublisher && isBefore && event.Key == clientId {
+			steps = append(steps, step)
+		}
+	}
+	return steps[max(0, len(steps)-userEncPublisherSteps):]
+}
+
+const userEncPublisherSteps = 40
+
 // Prints how far the hint of Dana's answer came: the vault's topic as the push service last wrote it for the enclave, the
 // newest hint in the enclave's stream, and the one its client acknowledged.
 func (self *userEncWorld) tellHints(ctx context.Context, t testing.TB, room *userImportRoom) {
@@ -858,6 +873,11 @@ func (self *userEncWorld) tellHints(ctx context.Context, t testing.TB, room *use
 		value, held, err := redis.Get(ctx, key)
 		t.Logf("the enclave's %s holds %q, %t (%v)", key, value, held, err)
 	}
+	t.Logf("the enclave's publisher did %q", self.publisherSteps(clientId.String()))
+	t.Logf("the enclave's subscriptions: %s", room.room.guest.Sidecar().EvsClient().SubscriptionsForTest())
+	phoneId := connect.Id(self.phone.app.Core().Identity().ClientId)
+	t.Logf("the phone's did %q", self.publisherSteps(phoneId.String()))
+	t.Logf("the phone's subscriptions: %s", self.phone.app.Core().EvsClient().SubscriptionsForTest())
 }
 
 // Waits for the phone's card of a call that waits for Dana, and answers each card once. what is on the card.

@@ -146,6 +146,10 @@ func TestNetworkMemberHoldsOnlyUsersEmailsAndRoles(t *testing.T) {
 			})
 		})
 		want := []string{"email", "invited_role", "member_id", "network_id", "pending", "reauth_deadline", "role", "user_id"}
+		if server.SidecarInviteJoinLinked() {
+			// the id of the invite the member came by, and nothing the invite says
+			want = slices.Insert(want, 1, "invite_id")
+		}
 		if !slices.Equal(columns, want) {
 			t.Fatalf("network_member holds %v, want %v", columns, want)
 		}

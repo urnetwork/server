@@ -40,7 +40,8 @@ type userTeam5Lies struct {
 	withheldGroupId sidecar.Id
 	// serves the second device's ReaderKey wherever the first's is read
 	replay map[sidecar.Id]sidecar.Id
-	// tells these devices their claim of a generation stands, and passes it to nobody
+	// tells these devices their claim of a generation stands, and passes it to nobody. Every other device's claim finds
+	// the service unavailable meanwhile, for a generation that stands already would leave these nothing to claim
 	split []sidecar.Id
 }
 
@@ -119,6 +120,8 @@ func (self *userTeam5LyingKeys) ServeHTTP(w http.ResponseWriter, r *http.Request
 		}
 		self.liesLock.Unlock()
 		w.WriteHeader(http.StatusCreated)
+	case request.kind == gkmConcurrencyRequestClaim && 0 < len(lies.split):
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	case 0 < len(lies.replay) && r.Method == http.MethodPost && r.URL.Path == "/gkm/reader-keys":
 		asked := &protocol.GkmReaderKeysRequest{}
 		if err := proto.Unmarshal(request.body, asked); err != nil {
@@ -318,7 +321,7 @@ func TestE2eUserTeam5LyingKeyServer(t *testing.T) {
 		readUserTeam5Version(ctx, t, tabletEvs.Repo(repoId), userTeam5Version{path: path, ack: first, content: content, signer: anaId})
 		closing.Screens().Showed("cleo's tablet", "the ledger", content)
 		t.Log("the tablet opened nothing while its delivery was withheld, and read the ledger once it was shown")
-		qualification.checkpoint(t, world)
+		qualification.checkpoint(t, world, WorldBlockEvs)
 
 		// Ana removes Cleo, and the service offers Cleo's old key as Ben's.
 		before, err := ana.Gkm.CurrentRepoKey(ctx, repoId)
@@ -350,7 +353,7 @@ func TestE2eUserTeam5LyingKeyServer(t *testing.T) {
 		readUserTeam5Version(ctx, t, repos[benId], userTeam5Version{path: path, ack: second, content: afterCleo, signer: anaId})
 		requireNoUserTeam5DeliveryTo(t, liar, covering.Generation(), cleoReaderKey, cleoId, tabletId)
 		t.Log("no key of the generation after Cleo's removal was sealed to the replayed ReaderKey")
-		qualification.checkpoint(t, world)
+		qualification.checkpoint(t, world, WorldBlockEvs)
 
 		// A short-lived reader leaves, which asks each writer for a new generation: the service tells Ben his stands.
 		agents, err := team.AddTagged(ctx, ana, userTeam5AgentTag, 1)
@@ -372,11 +375,12 @@ func TestE2eUserTeam5LyingKeyServer(t *testing.T) {
 			return pin
 		}
 		alarms := watchUserTeam5Alarms(t, ben.Sidecar(), repoId)
+		// the lie stands before the reader leaves, since any writer's device makes the new generation by itself
+		liar.tell(userTeam5Lies{split: []sidecar.Id{benId}})
 		left := remove()
 		if _, err := ben.Follower().Client().WaitFor(ctx, left.GetVersion()); err != nil {
 			t.Fatal(err)
 		}
-		liar.tell(userTeam5Lies{split: []sidecar.Id{benId}})
 		benKey, err := ben.Gkm.EnsureWritable(ctx, repoId)
 		if err != nil || benKey.Generation() != covering.Generation()+1 {
 			t.Fatalf("Ben's device did not take the generation it was told stands: %v", err)

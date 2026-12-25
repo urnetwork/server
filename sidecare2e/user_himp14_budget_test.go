@@ -94,8 +94,8 @@ func decideHimp14Raise(ctx context.Context, t testing.TB, devices *userPay4Devic
 
 func TestE2eUserHimp14Budget(t *testing.T) {
 	requireUserSdkFixture(t)
-	directory := userReviewRuntimeDirectory(t)
 	closing := newPayBudgetClose(t, "HIMP-14")
+	directory := userReviewRuntimeDirectory(t)
 	runUserPayDevices(t, "HIMP-14", 2, 200*computeLedgerCredit, nil, func(ctx context.Context, run *userPayRun, devices *userPay4Devices) {
 		t := devices.t
 		core := devices.laptop.device.Sidecar()
@@ -262,6 +262,8 @@ func TestE2eUserHimp14Budget(t *testing.T) {
 		}
 		requireComputeBudgetRaiseCount(ctx, t, devices.env, devices.networkId, 1)
 		checkUserPayPrivacy(t, devices.World, devices.serviceLog, himp14PlainAnswer, himp14RefinedAnswer, himp14CopyAnswer, himp14Lesson)
+		// the worker books what the settled calls cost
+		devices.computeLedgerWorld.book(ctx, devices.networkId, len(calls))
 		closing.plantPayWords("Oil the garden gate", himp14PlainAnswer, himp14RefinedAnswer, himp14CopyAnswer, himp14Lesson)
 		closing.finishPayWallet(ctx, t, devices.laptop.network, 200*computeLedgerCredit,
 			map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: int64(len(calls)) * userPay4AgentCharge}, "repo_create(agents)", "repo_create(agent)")

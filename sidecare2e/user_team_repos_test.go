@@ -59,7 +59,7 @@ func TestE2eUserTeam1FilesItsRepos(t *testing.T) {
 		if team.DirectoryId() != first[0] {
 			t.Fatalf("the directory is %s, and %s before the stop", team.DirectoryId(), first[0])
 		}
-		qualification.checkpoint(t, world)
+		qualification.checkpoint(t, world, WorldBlockEvs)
 
 		record, err := team.RecordRepo(ana)
 		if err != nil {
@@ -151,7 +151,7 @@ func TestE2eUserTeam1TwoDevicesFileAtOnce(t *testing.T) {
 		if err := team.awaitTeamRepos(ctx, laptop); err != nil {
 			t.Fatal(err)
 		}
-		qualification.checkpoint(t, world)
+		qualification.checkpoint(t, world, WorldBlockEvs)
 
 		for _, device := range []*sidecart3.T3Device{laptop, desk} {
 			if err := device.Restart(ctx); err != nil {

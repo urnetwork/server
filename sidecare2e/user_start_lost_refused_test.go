@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -61,8 +62,8 @@ func (self *userStart4Refusals) said() [][]byte {
 
 // Dana removes her lost phone on her laptop. The phone's credential ends before the phone read of it, and the phone still
 // says that it was removed, by the signed entry its refusal carries. The refusal gives it that entry and nothing else: what
-// Dana does next stays unread, also when somebody asks with the phone's credential for the whole log. With chaos the first
-// answers to the phone from the removal on never arrive.
+// Dana does next stays unread, also when somebody asks with the phone's credential for the whole log. The phone can still
+// be signed out, which wipes it. With chaos the first answers to the phone from the removal on never arrive.
 func TestE2eUserStart4RefusedBeforeItHears(t *testing.T) {
 	run := newUserVariantRun(t, "START-4", userVariantHosted)
 	requireUserSdkFixture(t)
@@ -150,6 +151,17 @@ func TestE2eUserStart4RefusedBeforeItHears(t *testing.T) {
 		}
 		t.Logf("the phone, whose log ended at %d, was refused before it read of its removal at %d, and %d refusals named it",
 			held.GetVersion(), removed.GetVersion(), named)
+
+		// whoever has the phone now can sign it out, which alone takes its keys, though api takes its credential no more
+		review := reviewUserDecSignOut(ctx, t, phone.app)
+		if result := userDecAnswer(ctx, t, "the removed phone's sign-out", func(callback sdk.SidecarResultCallback) {
+			phone.app.SignOutDevice(review.Review, callback)
+		}); !result.Ok {
+			t.Errorf("the removed phone's sign-out answered %+v", result)
+		}
+		if left := userDecFiles(t, filepath.Join(phone.settings.StateDir, "net")); core.Identity() != nil || len(left) != 0 {
+			t.Errorf("the signed-out phone still holds its device and %d of its network's files", len(left))
+		}
 
 		closing.expect(&caseNetwork{
 			network: network.T3Network, client: laptop.Follower().Client(),

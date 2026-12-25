@@ -323,6 +323,8 @@ type userPlanStore interface {
 	requireAway(t testing.TB, err error)
 	// Whether a device reads its own content all the same, from a store of its own.
 	readsOn() bool
+	// The time a device's one read has for its answer, whether the store is there, gone or just back.
+	answerLimit() time.Duration
 }
 
 // The hosted store: api's evs block.
@@ -353,6 +355,11 @@ func (self *userPlanHostedStore) start(t testing.TB, ctx context.Context) {
 // See userPlanStore.
 func (self *userPlanHostedStore) readsOn() bool {
 	return false
+}
+
+// See userPlanStore. evs answers for itself that its storage is away.
+func (self *userPlanHostedStore) answerLimit() time.Duration {
+	return 20 * time.Second
 }
 
 // See userPlanStore.

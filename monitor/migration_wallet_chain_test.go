@@ -187,7 +187,7 @@ func TestMigrationsWalletChainKeyBackingIndexReadiness(t *testing.T) {
 		}
 		for _, state := range states {
 			source := newMigrationWalletIndexProjectionSource(state.valid, state.ready)
-			alerts, err := NewMigrationsSignal().Run(t.Context(), syntheticSettings(source))
+			alerts, err := newPublishedMigrationsSignal().Run(t.Context(), syntheticSettings(source))
 			if err != nil {
 				t.Fatal(err)
 			}

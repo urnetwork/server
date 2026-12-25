@@ -31,8 +31,9 @@ const (
 	userStore1CloneCount = 8
 	// the file whose push loses its network half way
 	userStore1CutFileByteCount = 6 << 20
-	// how many answers in a row the network cuts in their middle as the other device reads that file
-	userStore1CutAnswerCount = 2
+	// how many answers the network cuts in their middle as the other device reads that file: more than the tries of a read
+	// that keeps nothing of a cut answer (EvsSettings.ReadRetryCount)
+	userStore1CutAnswerCount = 5
 	// how long a push may take to reach the other device's app
 	userStore1HintLimit = 2 * time.Second
 	// how many pushes at least the hint is held to: the ones before the clones' and each clone's own
@@ -764,6 +765,13 @@ func (self *userStore1Journey) checkpoint(ctx context.Context, t testing.TB, at 
 	if !self.run.Chaos || self.run.Seed%3 != at {
 		return
 	}
+	self.loseStore(ctx, t)
+	t.Logf("%s lost its store at point %d of seed %d and had it back", self.run.Case, at, self.run.Seed)
+}
+
+// The holder of the store goes away, nothing reads the store meanwhile, and it comes back. A fault of the run's.
+func (self *userStore1Journey) loseStore(ctx context.Context, t testing.TB) {
+	t.Helper()
 	read := func() error {
 		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
@@ -790,5 +798,4 @@ func (self *userStore1Journey) checkpoint(ctx context.Context, t testing.TB, at 
 	}
 	restore()
 	self.run.AddFaults(1)
-	t.Logf("%s lost its store at point %d of seed %d and had it back", self.run.Case, at, self.run.Seed)
 }
