@@ -409,29 +409,9 @@ var parsedAuthJwtLoginDb = parsedAuthJwtLoginStore{
 		return
 	},
 	legacyUsersByUserAuth: func(ctx context.Context, normalUserAuth string) ([]legacyNetworkUser, error) {
-		legacyUsers := []legacyNetworkUser{}
+		var legacyUsers []legacyNetworkUser
 		server.Db(ctx, func(conn server.PgConn) {
-			result, err := conn.Query(
-				ctx,
-				`
-					SELECT
-						user_id,
-						auth_type
-					FROM network_user
-					WHERE user_auth = $1
-				`,
-				normalUserAuth,
-			)
-			server.WithPgResult(result, err, func() {
-				for result.Next() {
-					var legacyUser legacyNetworkUser
-					server.Raise(result.Scan(
-						&legacyUser.UserId,
-						&legacyUser.AuthType,
-					))
-					legacyUsers = append(legacyUsers, legacyUser)
-				}
-			})
+			legacyUsers = accountsCreatedWithUserAuth(ctx, conn, normalUserAuth)
 		})
 		return legacyUsers, nil
 	},
@@ -1426,6 +1406,9 @@ func AuthVerify(
 
 		outcome = decideAuthVerify(hold, accountProven, proof)
 		switch outcome {
+		case authVerifyNotHeld:
+			invalid = true
+			return
 		case authVerifyRefuse:
 			return
 		case authVerifyRelease:
@@ -1627,7 +1610,8 @@ type userAuthUserIdLookup interface {
 	// and phone sign-in lives, including ones added later with AddAuth.
 	passwordAuthUserId(userAuth string) *server.Id
 	// legacyUserAuthUserId reads network_user.user_auth, which only holds the
-	// identity the account was created with.
+	// identity the account was created with, of accounts that still have it as
+	// a sign-in (auth_account_user_auth.go).
 	legacyUserAuthUserId(userAuth string) *server.Id
 }
 
@@ -1666,10 +1650,11 @@ func (self *pgUserAuthUserIdLookup) passwordAuthUserId(userAuth string) *server.
 }
 
 func (self *pgUserAuthUserIdLookup) legacyUserAuthUserId(userAuth string) *server.Id {
-	return self.queryUserId(
-		`SELECT user_id FROM network_user WHERE user_auth = $1 LIMIT 1`,
-		userAuth,
-	)
+	legacyUsers := accountsCreatedWithUserAuth(self.ctx, self.conn, userAuth)
+	if len(legacyUsers) == 0 {
+		return nil
+	}
+	return &legacyUsers[0].UserId
 }
 
 type AuthVerifyCreateCodeArgs struct {
@@ -1905,6 +1890,10 @@ func AuthPasswordResetCreateCode(
 		// replaces the password whoever signed up set and ends every
 		// credential (AuthPasswordSet). Signing in then verifies the address.
 		hold, _, _ := authVerifyHoldInTx(clientSession.Ctx, tx, *userId, *userAuth)
+		if !hold.held() {
+			// removed since the lookup: no account for the user auth
+			return
+		}
 		if hold.pending() && !(hold.signUp() && hold.stale(server.NowUtc())) {
 			sendErr = errors.New("400 " + AuthPasswordResetUnverifiedMessage)
 			return

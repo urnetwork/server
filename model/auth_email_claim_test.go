@@ -15,7 +15,8 @@ import (
 // owner. These tests pin the decisions alone, without a database.
 
 // A pending hold rests on an unverified row alone; one the account also holds
-// by a proof is not pending, nor is a legacy identity without a row.
+// by a proof is not pending, nor is a legacy identity without a row. A
+// sign-in the account removed holds nothing and yields to any claim.
 func TestUserAuthHoldPending(t *testing.T) {
 	now := server.NowUtc()
 	fresh := now.Add(-time.Hour)
@@ -73,6 +74,20 @@ func TestUserAuthHoldStaleBoundary(t *testing.T) {
 	}
 }
 
+// The address of a sign-in the account removed.
+func TestUserAuthHoldRemoved(t *testing.T) {
+	now := server.NowUtc()
+	for _, createAuthType := range []string{AuthTypePassword, AuthTypeApple, AuthTypeSolana} {
+		hold := userAuthHold{removed: true, createAuthType: createAuthType}
+		if hold.held() || hold.proven() || hold.pending() || hold.signUp() {
+			t.Errorf("%s: held %t, proven %t, pending %t, signUp %t, want none", createAuthType, hold.held(), hold.proven(), hold.pending(), hold.signUp())
+		}
+		if !hold.yields(false, now) || !hold.yields(true, now) {
+			t.Errorf("%s: a removed sign-in refuses a claim", createAuthType)
+		}
+	}
+}
+
 // What a valid code does, for every hold and proof: a verified address signs
 // in; a pending one is verified only for a caller who controls the account
 // (signed in, or proved its password on this network) or when the account
@@ -100,6 +115,9 @@ func TestDecideAuthVerify(t *testing.T) {
 		proof         authVerifyProof
 		want          authVerifyOutcome
 	}{
+		{"not held, stranger", userAuthHold{createAuthType: AuthTypeGoogle}, false, none, authVerifyNotHeld},
+		{"removed, signed in", userAuthHold{removed: true, createAuthType: AuthTypeSolana}, true, signedIn, authVerifyNotHeld},
+
 		{"verified, stranger", verified, false, none, authVerifySignIn},
 		{"legacy identity, stranger", legacyIdentity, false, none, authVerifySignIn},
 

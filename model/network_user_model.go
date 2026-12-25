@@ -1833,6 +1833,26 @@ func RemoveAuth(ctx context.Context, userId server.Id, authType string) error {
 		}
 		var removedChange *SecuritySignInChange
 
+		// Deletes an email, phone or SSO sign-in, and what else the account
+		// has of its address: the account's own address (network_user
+		// .user_auth) and the codes sent to it
+		// (auth_account_user_auth.go).
+		removeUserAuth := func(sql string, args ...any) {
+			removedUserAuths := []string{}
+			result, err := tx.Query(ctx, sql, args...)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var userAuth string
+					server.Raise(result.Scan(&userAuth))
+					removedUserAuths = append(removedUserAuths, userAuth)
+				}
+			})
+			for _, userAuth := range removedUserAuths {
+				releaseAccountUserAuthInTx(ctx, tx, userId, userAuth)
+			}
+			endUserAuthCodesInTx(ctx, tx, userId)
+		}
+
 		// The wallets this account has bound -- at most one per chain, oldest
 		// first -- each named the way auth_types[] names it. Read before the
 		// switch because two things need them: the wallet branch below, and
@@ -1904,12 +1924,12 @@ func RemoveAuth(ctx context.Context, userId server.Id, authType string) error {
 				`SELECT user_auth FROM network_user_auth_password WHERE user_id = $1 AND auth_type = $2`,
 				userId, authType,
 			)
-			server.RaisePgResult(tx.Exec(
-				ctx,
+			removeUserAuth(
 				`DELETE FROM network_user_auth_password
-				 WHERE user_id = $1 AND auth_type = $2`,
+				 WHERE user_id = $1 AND auth_type = $2
+				 RETURNING user_auth`,
 				userId, authType,
-			))
+			)
 			removedChange = newSecuritySignInChange(ctx, SecuritySignInRemoved, authType, identity)
 		case "apple", "google", "microsoft", "x":
 			if !removeAuthMethodIsBound(
@@ -1924,12 +1944,12 @@ func RemoveAuth(ctx context.Context, userId server.Id, authType string) error {
 				`SELECT user_auth FROM network_user_auth_sso WHERE user_id = $1 AND auth_type = $2`,
 				userId, authType,
 			)
-			server.RaisePgResult(tx.Exec(
-				ctx,
+			removeUserAuth(
 				`DELETE FROM network_user_auth_sso
-				 WHERE user_id = $1 AND auth_type = $2`,
+				 WHERE user_id = $1 AND auth_type = $2
+				 RETURNING user_auth`,
 				userId, authType,
-			))
+			)
 			removedChange = newSecuritySignInChange(ctx, SecuritySignInRemoved, authType, identity)
 		case "solana", "bittensor":
 			var removed *boundWallet
