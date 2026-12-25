@@ -1051,11 +1051,10 @@ func approveUserBot5Management(ctx context.Context, t testing.TB, phone *sdk.Sid
 	return request, shown.Text
 }
 
-// In a Team another member tries. The Team's document replaces the default that lets a person's own devices in
-// (DESIGN-COMPUTE 7.10, QD-2006), so the desktop answers no device, Dana's phone and Ben's laptop alike. Once a rule
-// lets members ask, Ben asks with ur harness request, which opens nothing until Dana, whose desktop it is, approves it on
-// her phone. Then Ben sees
-// the agents' ids and states and may launch nothing and attach to nothing (QD-2083), until Dana takes it back.
+// In a Team another member tries. The Team's document leaves Dana's own devices to one another until it turns that off
+// (DESIGN-COMPUTE 7.10, QD-2006): her desktop answers her phone, and Ben's laptop never. Once a rule lets members ask, Ben
+// asks with ur harness request, which opens nothing until Dana, whose desktop it is, approves it on her phone. Then Ben
+// sees the agents' ids and states and may launch nothing and attach to nothing (QD-2083), until Dana takes it back.
 func TestE2eUserBot5OtherMember(t *testing.T) {
 	run := newUserVariantRun(t, "BOT-5", "node")
 	requireUserSdkFixture(t)

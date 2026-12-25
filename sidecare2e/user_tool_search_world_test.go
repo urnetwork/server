@@ -75,6 +75,7 @@ const (
 	userToolSearchTerms      = "Searches made by this network are paid for by URnetwork.\nThis is a synthetic clause for a private test."
 	// $0.012: Parallel's $0.01 and the compute markup
 	userToolSearchPrice         = int64(12_000_000)
+	userToolSearchAdmissionPath = "/v1/search/admission"
 	userToolSearchAuthorizePath = "/v1/search/authorize"
 )
 
@@ -891,7 +892,16 @@ func (self *userToolSearchExchange) authorize(t testing.TB) *protocol.ComputeSea
 
 // The exchanges of the authorization's path.
 func (self *userToolSearchWire) authorizations() []*userToolSearchExchange {
-	return slices.DeleteFunc(self.exchanges(), func(exchange *userToolSearchExchange) bool { return exchange.path != userToolSearchAuthorizePath })
+	return self.exchangesOf(userToolSearchAuthorizePath)
+}
+
+// The device's questions whether the broker takes its searches, asked before a query leaves.
+func (self *userToolSearchWire) admissions() []*userToolSearchExchange {
+	return self.exchangesOf(userToolSearchAdmissionPath)
+}
+
+func (self *userToolSearchWire) exchangesOf(path string) []*userToolSearchExchange {
+	return slices.DeleteFunc(self.exchanges(), func(exchange *userToolSearchExchange) bool { return exchange.path != path })
 }
 
 // Passes the broker's requests on to the block at address, and keeps each with its answer.

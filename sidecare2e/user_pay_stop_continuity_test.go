@@ -342,6 +342,11 @@ func (self *directComputeWorld) requireStoppedAuthorizations(ctx context.Context
 	}
 	assertPaused("/v1/infer/authorize", inference, &protocol.InferAuthorizeAnswer{})
 	assertPaused("/v1/search/authorize", search, &protocol.ComputeSearchAuthorizeResponse{})
+	// a device asks this before a query leaves
+	var refusal *sidecar.ComputeServiceError
+	if err := caller.Broker.Get(ctx, "/v1/search/admission", nil, 0); !errors.As(err, &refusal) || refusal.Code != string(computeservice.ComputeRefusalPaused) {
+		t.Fatalf("the question before a search was answered %v under the stop, want paused", err)
+	}
 	self.ledger.stateLock.Lock()
 	holds := len(self.ledger.holds)
 	self.ledger.stateLock.Unlock()
