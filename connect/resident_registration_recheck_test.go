@@ -20,6 +20,8 @@ type residentRecheckFixture struct {
 	exchange  *Exchange
 	residents []*Resident
 	start     time.Time
+	// the client that all of addResidents' share, which end with it: one each would be thousands
+	addedClient *clientconnect.Client
 
 	stateLock sync.Mutex
 	// clients whose record is gone, and whether the registry answers at all
@@ -86,10 +88,13 @@ func runResidentRecheckFixture(t *testing.T, configure func(settings *ExchangeSe
 			fixture.exchange.stateLock.Unlock()
 			loops.Go(func() { fixture.exchange.runResidentRegistrationRefresh(resident) })
 		}
+		clientOwner := newResidentCallbackLifecycleFixture(t, parent, settings)
+		clientOwner.exchange = fixture.exchange
+		fixture.addedClient = clientOwner.client
 		defer func() {
 			cancel()
 			loops.Wait()
-			for _, resident := range fixture.residents {
+			for _, resident := range append([]*Resident{clientOwner}, fixture.residents...) {
 				if err := resident.CloseAndWait(context.Background()); err != nil {
 					t.Error(err)
 				}
@@ -136,7 +141,7 @@ func (self *residentRecheckFixture) addResidents(parent context.Context, loops *
 	added := make([]*Resident, count)
 	for i := range added {
 		ctx, cancel := context.WithCancel(parent)
-		added[i] = &Resident{ctx: ctx, cancel: cancel, exchange: self.exchange, clientId: server.NewId()}
+		added[i] = &Resident{ctx: ctx, cancel: cancel, exchange: self.exchange, clientId: server.NewId(), client: self.addedClient}
 	}
 	func() {
 		self.exchange.stateLock.Lock()
@@ -362,6 +367,37 @@ func TestResidentRecheckCostIsBounded(t *testing.T) {
 			if count := len(fixture.refreshes[resident.clientId]); count != int(elapsed/interval)-1 && count != int(elapsed/interval) {
 				t.Fatalf("%d refreshes in %s, want one each %s", count, elapsed, interval)
 			}
+		}
+	})
+}
+
+// Clients whose records are taken away together, as an ACL group's change takes its members', end at their refreshes, and
+// the process follows that sign once and not once for each of them.
+func TestResidentsThatEndTogetherShareOneSample(t *testing.T) {
+	const endedCount = 50
+	// no others in the sample: one that ends too would start a recheck
+	configure := func(settings *ExchangeSettings) { settings.ResidentRecheckSampleCount = 0 }
+	runResidentRecheckFixture(t, configure, func(t *testing.T, fixture *residentRecheckFixture) {
+		parent, cancel := context.WithCancel(context.Background())
+		var loops sync.WaitGroup
+		defer func() {
+			cancel()
+			loops.Wait()
+		}()
+		due := time.Since(fixture.start) + fixture.exchange.settings.ExchangeResidentTtl/4
+		ended := fixture.addResidents(parent, &loops, endedCount, true)
+		fixture.lose(false, ended...)
+		fixture.sleepUntil(due - time.Second)
+		reads := fixture.readCount()
+		// well within the time after which another sample may be read
+		fixture.sleepUntil(due + fixture.exchange.settings.ResidentRecheckSampleInterval/2)
+		for i, resident := range ended {
+			if resident.ctx.Err() == nil {
+				t.Fatalf("resident %d serves on without a record", i)
+			}
+		}
+		if count := fixture.readCount() - reads; count != 1 {
+			t.Errorf("%d reads for %d residents that ended together, want the first one's own record", count, endedCount)
 		}
 	})
 }
