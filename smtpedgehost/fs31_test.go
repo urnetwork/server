@@ -177,7 +177,7 @@ func t3Fs31MessageReplyIndex(cell *t3Fs31Cell) int {
 // A header block's lines that cut a field's name at its first record's end.
 func t3Fs31SplitNameLines(cell *t3Fs31Cell, networkDomain string) string {
 	before := len(t3Fs31HeaderBlock("1."+strings.Repeat("a", 34), "n:p:"+strings.Repeat("a", 26)+":urnetwork", networkDomain, "")) - len("\r\n")
-	return smtpproof.RelationSplitNameLines(cell.suite, before)
+	return smtpproof.RelationSplitNameLines(before)
 }
 
 func t3Fs31RefusesCarol(script *sidecartest.MxScript) {

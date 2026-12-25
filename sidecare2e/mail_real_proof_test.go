@@ -35,6 +35,9 @@ import (
 func e2eProofVerifier(t *testing.T) func(ctx context.Context) sidecar.SmtpProofVerifier {
 	t.Helper()
 	check := os.Getenv(userTerminalProofCheckEnv)
+	if check == "" {
+		t.Skip("set " + userTerminalProofCheckEnv + " to a built smtpproofcheck")
+	}
 	if !filepath.IsAbs(check) {
 		t.Fatal(userTerminalProofCheckEnv + " must be the absolute path of a built smtpproofcheck")
 	}
