@@ -789,6 +789,63 @@ func (self *home3Store) caseNetwork(files []*caseRepoFile, statements ...string)
 	}
 }
 
+// HOME-3 with the phone's VPN on. Sam's phone enforces its own store's log until it joins the store her NAS holds. Its
+// component then goes by that store's log with nothing started again: a page her laptop serves there opens on the phone,
+// and the laptop's name answers.
+func TestE2eUserHome3PhoneVpnFollows(t *testing.T) {
+	run := newUserVariantRun(t, "HOME-3", userVariantStore)
+	closing := newCaseClose(t, "HOME-3", nil)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		settings := home3Settings()
+		settings.Configure = append(settings.Configure, closing.join, allowUserNetSaves)
+		world := newUserVariantBase(t, settings)
+		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
+		defer cancel()
+		world.SignUp(ctx, t)
+		openHome3Islands(ctx, t, world)
+		laptop, networkId := world.Laptop, world.NetworkId()
+		path := startNet1PhonePath(ctx, t, world)
+		path.awaitEnforcing(ctx, t, networkId)
+
+		designateHome3Nas(ctx, t, world)
+		world.JoinNative(ctx, t, laptop)
+		joinHome3Phone(ctx, t, world)
+		world.NameDevice(ctx, t, world.Nas.Binding.SidecarId, "nas")
+		laptop.AwaitConfig(ctx, t, world.NameDevice(ctx, t, laptop.Binding.SidecarId, laptop.Name))
+		served := startNet1Server(ctx, t, world.World.T3().Net().Capture().CanaryText("the laptop's page in the NAS's store"))
+		address := exposeNet1(ctx, t, laptop, served)
+		opens := func(when string) {
+			t.Helper()
+			if err := s5Wait(ctx, func() error {
+				openCtx, cancel := context.WithTimeout(ctx, defaultUserNetSettings().DialTimeout)
+				defer cancel()
+				body, err := served.get(openCtx, path.tun.DialContext, "http://"+address.String()+"/")
+				if err == nil && string(body) != served.page {
+					err = fmt.Errorf("the page has %d bytes that are not the laptop's", len(body))
+				}
+				return err
+			}); err != nil {
+				t.Fatalf("%s the phone opens the laptop's page: %v, with the VPN component at %+v\n%s", when, err, path.status(networkId), laptop.recentLogs())
+			}
+		}
+		opens("in the NAS's store")
+		path.awaitEnforcing(ctx, t, networkId)
+		holdNet1Names(ctx, t, path.tun.DialContext, laptop.Name+"."+net1Zone(ctx, t, world.Phone), address)
+		if run.Chaos {
+			if world.Ingress.SetOffline(userVariantPhone, true) == 0 {
+				t.Fatal("the phone had no connection for the cut to end")
+			}
+			world.Ingress.SetOffline(userVariantPhone, false)
+			opens("after its network came back")
+			run.AddFaults(1)
+		}
+		showUserNet(closing, userVariantPhone, "the laptop's page", served.page, served.page)
+		path.close()
+		closeNet1Pair(ctx, t, world, closing, []string{"delegation by phone"}, laptop)
+	})
+	run.Complete()
+}
+
 // HOME-3's "the NAS answers with an older or forked head". Sam puts an old copy of its disk back into the NAS, whose own
 // agent then writes on: neither her laptop nor her phone shows the old version or the forked one, and both apps alarm.
 func TestE2eUserHome3OlderHead(t *testing.T) {

@@ -120,6 +120,19 @@ func (self *net1PhonePath) status(networkId sidecar.Id) *sdk.BridgeNetworkStatus
 	return nil
 }
 
+// Waits until the component enforces the network's log.
+func (self *net1PhonePath) awaitEnforcing(ctx context.Context, t testing.TB, networkId sidecar.Id) {
+	t.Helper()
+	if err := s5Wait(ctx, func() error {
+		if status := self.status(networkId); status == nil || status.Posture != "enforcing_doc" && status.Posture != "enforcing_nodoc" {
+			return fmt.Errorf("the VPN component's network is %+v", status)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type net1Dial func(ctx context.Context, network, address string) (net.Conn, error)
 
 // Asks the block's resolver for name over dial.
@@ -152,10 +165,11 @@ func askNet1Name(ctx context.Context, dial net1Dial, resolver netip.Addr, name s
 
 // The server's name answers its address and nothing of any other type. A name nobody has is not the zone's to answer
 // (BridgeZone.Answer): it goes on to the device's own resolver, which the world has none of, so no address comes back.
-func holdNet1Names(ctx context.Context, t testing.TB, dial net1Dial, zone string, address netip.Addr) {
+func holdNet1Names(ctx context.Context, t testing.TB, dial net1Dial, name string, address netip.Addr) {
 	t.Helper()
 	block, _ := address.Prefix(16)
-	resolver, name := net1AddressAt(block, 53), "server."+zone
+	_, zone, _ := strings.Cut(name, ".")
+	resolver := net1AddressAt(block, 53)
 	if err := s5Wait(ctx, func() error {
 		answer, err := askNet1Name(ctx, dial, resolver, name, dns.TypeA)
 		if err != nil {
@@ -270,15 +284,8 @@ func TestE2eUserNet1Phone(t *testing.T) {
 			fault = world.Ingress.AddFault(disturbed)
 		}
 		path := startNet1PhonePath(ctx, t, world)
-		if err := s5Wait(ctx, func() error {
-			if status := path.status(networkId); status == nil || status.Posture != "enforcing_doc" && status.Posture != "enforcing_nodoc" {
-				return fmt.Errorf("the VPN component's network is %+v", status)
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		holdNet1Names(ctx, t, path.tun.DialContext, net1Zone(ctx, t, world.Phone), address)
+		path.awaitEnforcing(ctx, t, networkId)
+		holdNet1Names(ctx, t, path.tun.DialContext, server.Name+"."+net1Zone(ctx, t, world.Phone), address)
 		page := "http://" + address.String()
 		if err := s5Wait(ctx, func() error {
 			openCtx, cancel := context.WithTimeout(ctx, defaultUserNetSettings().DialTimeout)
@@ -435,7 +442,7 @@ func TestE2eUserNet1Tun(t *testing.T) {
 		}
 		disturbed()
 		showUserNet(closing, laptop.Name, "the server's page", served.page, served.page)
-		holdNet1Names(ctx, t, dial, net1Zone(ctx, t, world.Phone), address)
+		holdNet1Names(ctx, t, dial, server.Name+"."+net1Zone(ctx, t, world.Phone), address)
 		word := world.World.T3().Net().Capture().CanaryText("net1 tun login")
 		if err := served.awaitLogin(ctx, net.JoinHostPort(address.String(), strconv.Itoa(net1LoginPort)), word); err != nil {
 			t.Fatalf("log in to the server: %v\n%s", err, laptop.recentLogs())
