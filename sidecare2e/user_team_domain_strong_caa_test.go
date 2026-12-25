@@ -270,7 +270,8 @@ func TestE2eUserTeam7HostedStrongCaaConfiguration(t *testing.T) {
 			t.Fatalf("the native map has anything but the CAA-approved host: %+v (%v)", m, err)
 		}
 		checkTeam7CaaAudit(t, ctx, world, team, beforeAudit)
-		// an edge that starts again must not bring the worker's canary back
+		// State: the zone's records of the owner name, which an edge that starts again reads from the store, where the canary
+		// the worker removed must not stand for it to serve again
 		qualification.checkpoint(t, world, WorldBlockDnsedge)
 		_, err = world.AwaitDnsAnswer(ctx, goodOwner, dns.TypeCAA, func(response *dns.Msg) bool {
 			if response == nil || !response.Authoritative || response.Rcode != dns.RcodeSuccess || len(response.Answer) != 0 {

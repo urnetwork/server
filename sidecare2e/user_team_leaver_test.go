@@ -48,7 +48,7 @@ const (
 // her phone whose access stays open without it before she takes it away.
 func TestE2eUserTeam2MovesDeeAndCutsOffEd(t *testing.T) {
 	requireUserSdkFixture(t)
-	qualification := qualifyUserTeam(t, "TEAM-2", 2, "")
+	qualification := qualifyUserTeam(t, "TEAM-2", 3, "")
 	closing := newCaseClose(t, "TEAM-2", nil)
 	closing.leaveOut("the case moves people and reads one small file", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the case reads each signature in the network's own log", sidecartest.CaseCheckRecord)
@@ -85,11 +85,9 @@ func TestE2eUserTeam2MovesDeeAndCutsOffEd(t *testing.T) {
 		leaver.connect(ctx, t)
 		dee := leaver.admitDee(ctx, t)
 		defer dee.close()
-		qualification.checkpoint(t, world, userTeamApi)
-		leaver.moveDee(ctx, t, dee)
+		leaver.moveDee(ctx, t, dee, qualification)
 		ed := leaver.startEd(ctx, t)
-		qualification.checkpoint(t, world, WorldBlockEvs)
-		leaver.deleteEd(ctx, t, dee, ed)
+		leaver.deleteEd(ctx, t, dee, ed, qualification)
 		leaver.replaceBearer(ctx, t)
 		leaver.leaveProvider(ctx, t, dee)
 
@@ -325,7 +323,7 @@ func (self *userTeam2Leaver) admitDee(ctx context.Context, t testing.TB) *userTe
 }
 
 // The directory moves Dee from one group to the other. Nothing of hers changes until an admin signs the role.
-func (self *userTeam2Leaver) moveDee(ctx context.Context, t testing.TB, dee *userTeam1AppPerson) {
+func (self *userTeam2Leaver) moveDee(ctx context.Context, t testing.TB, dee *userTeam1AppPerson, qualification *userTeamQualification) {
 	t.Helper()
 	if err := self.scim.AddMembers(ctx, self.staff.Id, dee.member.MemberId.String()); err != nil {
 		t.Fatalf("the directory puts Dee in %s: %v", self.staff.DisplayName, err)
@@ -355,19 +353,31 @@ func (self *userTeam2Leaver) moveDee(ctx context.Context, t testing.TB, dee *use
 	}
 	self.closing.Screens().Showed("ana's phone", "the role change", shown)
 	self.closing.Screens().Says("ana's phone", "the role change", `"new_role":"auditor"`)
+	// api's answer to the role she signed is lost: her phone says that it is pending, names no entry and posts it again
+	pending := qualification.falls()
+	lost := func() {}
+	if pending {
+		lost = qualification.put(t, self.world, userLostStatement(self.phone.Core().Identity().ClientId))
+	}
 	changed, text := askUserTeam1Role(t, self.phone.Team().ChangeRole, dee.member.MemberId, "auditor")
-	if !changed.Ok || changed.Change == nil || changed.Change.EntryVersion == 0 || changed.Change.ProposalId != "" || changed.Change.Pending {
-		t.Fatalf("Ana makes Dee an auditor: %s", text)
+	lost()
+	if !changed.Ok || changed.Change == nil || pending != (changed.Change.EntryVersion == 0) || changed.Change.ProposalId != "" || changed.Change.Pending != pending {
+		t.Fatalf("Ana makes Dee an auditor with the answer lost %t: %s", pending, text)
+	}
+	entryVersion := changed.Change.EntryVersion
+	if pending {
+		userPostAgain(ctx, t, self.phone.Core())
+		entryVersion = userTeamTip(ctx, t, self.ana)
 	}
 	dee.member.Role = bridge.MemberRole_MEMBER_ROLE_AUDITOR
 	self.signed("member_admit by Ana's phone")
-	if err := self.team.Sync(ctx, changed.Change.EntryVersion); err != nil {
+	if err := self.team.Sync(ctx, entryVersion); err != nil {
 		t.Fatalf("the team's laptops follow Dee's new role: %v", err)
 	}
 	if err := self.team.AwaitServerRole(ctx, dee.member, model.NetworkMemberRoleAuditor); err != nil {
 		t.Error(err)
 	}
-	state, err := dee.config.WaitFor(ctx, changed.Change.EntryVersion)
+	state, err := dee.config.WaitFor(ctx, entryVersion)
 	if err != nil {
 		t.Fatalf("Dee's phone follows her new role: %v", err)
 	}
@@ -457,13 +467,29 @@ func (self *userTeam2Ed) read(ctx context.Context) (string, error) {
 }
 
 // The directory deletes Ed. The server refuses him from that answer on; the signature Ana's laptop makes by itself
-// follows, ends what he had open and tells his laptop.
-func (self *userTeam2Leaver) deleteEd(ctx context.Context, t testing.TB, dee *userTeam1AppPerson, ed *userTeam2Ed) {
+// follows, ends what he had open and tells his laptop. A chaos run loses the answer to the one or the other: either way
+// Ed is out from that request on, and the second one changes nothing more.
+func (self *userTeam2Leaver) deleteEd(ctx context.Context, t testing.TB, dee *userTeam1AppPerson, ed *userTeam2Ed, qualification *userTeamQualification) {
 	t.Helper()
 	identity := ed.device.Sidecar().Identity()
 	self.team.Retire(ed.device)
 	self.expectEdGone(t, ed)
-	if err := self.scim.DeleteUser(ctx, ed.member.MemberId.String()); err != nil {
+	asksAgain := func() {}
+	if qualification.falls() {
+		lost := qualification.put(t, self.world, sidecart3.T3ApiFault{Method: http.MethodDelete, Count: 1})
+		err := self.scim.DeleteUser(ctx, ed.member.MemberId.String())
+		var refused *sidecartest.ScimError
+		if err == nil || errors.As(err, &refused) {
+			t.Fatalf("the directory deletes Ed and hears %v, and the answer was lost", err)
+		}
+		lost()
+		asksAgain = func() {
+			// a directory takes the user it deletes for deleted where nobody knows him
+			if err := self.scim.DeleteUser(ctx, ed.member.MemberId.String()); !errors.As(err, &refused) || refused.Status != http.StatusNotFound {
+				t.Errorf("the directory deletes Ed again: %v", err)
+			}
+		}
+	} else if err := self.scim.DeleteUser(ctx, ed.member.MemberId.String()); err != nil {
 		t.Fatalf("the directory deletes Ed: %v", err)
 	}
 	userTeamIdpApi(t, ctx, self.world, http.MethodGet, "/network/user", ed.member.Root, nil, http.StatusForbidden, nil)
@@ -474,15 +500,19 @@ func (self *userTeam2Leaver) deleteEd(ctx context.Context, t testing.TB, dee *us
 	if again.ByJwt != "" {
 		t.Error("the provider signed Ed in again after the directory deleted him")
 	}
+	asksAgain()
 
 	signSettings := sidecar.DefaultConfigScimSignerSettings()
 	signSettings.PollInterval = 0
 	signer := sidecar.NewConfigScimSigner(ctx, self.ana.Sidecar(), self.ana.Sidecar().NewScimChangeSource(signSettings), signSettings)
 	defer signer.Close()
+	signing := qualification.disturb(t, self.world, userLostStatement(self.ana.Sidecar().Identity().ClientId))
 	pass, err := signer.Pass(ctx)
+	signing()
 	if err != nil || pass == nil || !pass.Designated || !slices.Equal(pass.Signed, []sidecar.Id{ed.member.MemberId}) {
 		t.Fatalf("Ana's laptop did not sign Ed's removal: %+v, %v", pass, err)
 	}
+	userPostAgain(ctx, t, self.ana.Sidecar())
 	self.signed("member_revoke by Ana's laptop")
 	signedAt := time.Now()
 	log := self.ana.Follower().Client()
