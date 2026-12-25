@@ -112,7 +112,7 @@ func x402ChainRpcUrlFromVault(network string) (string, error) {
 type x402ChainReader struct {
 	rpcUrl   func(network string) (string, error)
 	settings *CryptoRpcSettings
-	clients  map[string]*cryptoRpcClient
+	clients  map[string]cryptoRpcCaller
 	// the Base source was checked to serve Base mainnet
 	baseChainChecked bool
 	// the Base finalized block, once read
@@ -124,12 +124,12 @@ func newX402ChainReader(rpcUrl func(network string) (string, error), settings *C
 	return &x402ChainReader{
 		rpcUrl:   rpcUrl,
 		settings: settings,
-		clients:  map[string]*cryptoRpcClient{},
+		clients:  map[string]cryptoRpcCaller{},
 	}
 }
 
 // The client of a network's chain source, made at its first read.
-func (self *x402ChainReader) client(network string) (*cryptoRpcClient, error) {
+func (self *x402ChainReader) client(network string) (cryptoRpcCaller, error) {
 	if client, ok := self.clients[network]; ok {
 		return client, nil
 	}
@@ -137,8 +137,12 @@ func (self *x402ChainReader) client(network string) (*cryptoRpcClient, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s chain source: %w", network, err)
 	}
-	// the providers' urls carry their keys: no Authorization header
-	client := newCryptoRpcClient(rpcUrl, "", "", cryptoRpcAuthNone, "2.0", self.settings)
+	// the providers' urls carry their keys: no Authorization header. A read
+	// answered with 429 is sent again (crypto_rpc_pace.go)
+	client := newPacedCryptoRpc(
+		newCryptoRpcClient(rpcUrl, "", "", cryptoRpcAuthNone, "2.0", self.settings),
+		newCryptoRpcPace(cryptoRpcPaceSettingsFunc()),
+	)
 	self.clients[network] = client
 	return client, nil
 }
