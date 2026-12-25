@@ -1427,6 +1427,40 @@ func TestLiftAbuseActionSaysARevocationStands(t *testing.T) {
 	})
 }
 
+// A revocation still owed when it is lifted never runs, so the reviewer is not told that it stands, nor once the pass has
+// marked it.
+func TestLiftOfAnOwedRevocationLeavesNoneStanding(t *testing.T) {
+	requireAbuseTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		effects, _ := newTestAbuseDeps(t)
+		effects.err = errors.New("synthetic effect failure")
+		_, _, caseId := newTestAbuseCase(t, ctx, false)
+		revoke := &model.AbuseActionArgs{ActionId: server.NewId(), CaseId: caseId, Kind: model.AbuseActionKindCertRevoke, Target: "shop.root.example"}
+		if result, err := ApplyAbuseAction(ctx, revoke); err != nil || result.Applied {
+			t.Fatalf("the revocation: %+v, %v", result, err)
+		}
+		effects.err = nil
+		args := &model.AbuseLiftArgs{
+			ActionId: server.NewId(), CaseId: caseId, LiftedActionId: revoke.ActionId, ReviewState: model.AbuseReviewStateLiftedWrong,
+		}
+		if lift, err := LiftAbuseAction(ctx, args); err != nil || lift.RevocationStands {
+			t.Fatalf("the lift: %+v, %v", lift, err)
+		}
+		if pass := testRunAbuseActionPass(ctx); pass.OwedCount != 0 || model.GetAbuseAction(ctx, revoke.ActionId).AppliedTime == nil {
+			t.Fatalf("the pass: %+v", pass)
+		}
+		if lift, err := LiftAbuseAction(ctx, args); err != nil || lift.Inserted || lift.RevocationStands {
+			t.Fatalf("the lift sent again: %+v, %v", lift, err)
+		}
+		for _, effect := range effects.effects {
+			if effect.Action.Kind == model.AbuseActionKindCertRevoke {
+				t.Fatal("the lifted revocation ran")
+			}
+		}
+	})
+}
+
 // A binary that does not link MG5 installs no effects, so every action stays
 // owed; one that does installs the real ones.
 func TestInstallAbuseEffects(t *testing.T) {
