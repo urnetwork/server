@@ -304,7 +304,9 @@ func TestProxyTestDashboardIdentity(t *testing.T) {
 	}
 
 	for index, panel := range document.Panels {
-		if panel.Type == "row" {
+		// a text panel reads nothing
+		// (TestProxyTestDashboardsSayThatTheMeasuringPlaceChanged)
+		if panel.Type == "row" || panel.Type == "text" {
 			continue
 		}
 		if panel.Datasource == nil || *panel.Datasource != mimir {

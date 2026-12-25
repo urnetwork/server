@@ -124,13 +124,12 @@ func requirePayerDueContractsRetired(t testing.TB, ctx context.Context, contract
 	})
 }
 
-// Production shape (kayceleow, sparkmindsgoldlion and primary, October 2026):
-// contracts that killed clients left open stayed open for days on daily
-// grants that had ended, and the apps showed their bytes as Pending. A
-// balance read that shows Pending no current grant reserves now asks for the
-// payer's drain, and the production worker retires the contracts at their
-// stored deadlines and releases their escrow. On the unchanged server the
-// read asked for nothing and the contracts stayed open.
+// Production shape (several networks): contracts that killed clients left open
+// stayed open for days on daily grants that had ended, and the apps showed
+// their bytes as Pending. A balance read that shows Pending no current grant
+// reserves now asks for the payer's drain, and the production worker retires
+// the contracts at their stored deadlines and releases their escrow. On the
+// unchanged server the read asked for nothing and the contracts stayed open.
 func TestBalanceReadRetiresPendingStrandedOnAnEndedGrant(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0

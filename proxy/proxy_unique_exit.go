@@ -522,12 +522,10 @@ func (self *ProxyDevice) newUniqueExitLoop(apiUrl string, initialProviderClientI
 		self.uniqueExitGate = gate
 	}
 	return &proxyUniqueExit{
-		clientId: self.clientId,
-		settings: model.GetUniqueExitSettings(),
-		source:   modelProxyUniqueExitSource{},
-		setLocation: func(location *sdk.ConnectLocation) {
-			self.deviceLocal.SetConnectLocation(location)
-		},
+		clientId:    self.clientId,
+		settings:    model.GetUniqueExitSettings(),
+		source:      modelProxyUniqueExitSource{},
+		setLocation: self.setConnectLocation,
 		echo: func(ctx context.Context) (netip.Addr, error) {
 			return self.uniqueExitEcho(ctx, apiUrl, uniqueExitEchoTimeout)
 		},

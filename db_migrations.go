@@ -12564,6 +12564,13 @@ var migrations = []any{
 	// taskworker that read the table.
 	newSqlMigration(playPurchaseMoveSchemaSql),
 
+	// The ids of the merged location rows, each with the row it was merged into
+	// (location_merge_schema.go): one new empty table, created only when absent,
+	// under a five-second lock bound. Nothing existing is locked or rewritten. The
+	// running taskworker merges no locations until it is replaced. Apply before
+	// deploying the api and the taskworker that read and write it.
+	newSqlMigration(locationMergeSchemaSql),
+
 	// The day a guest account with a store plan was last used (guest_use_day_schema.go):
 	// one new, empty table. A running release does not read it. Apply before deploying
 	// the taskworker, the api and connect, which use it.

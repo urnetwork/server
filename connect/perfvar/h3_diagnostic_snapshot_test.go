@@ -53,6 +53,7 @@ func TestH3DiagnosticReceiveHoldPromiseCounterDeltas(t *testing.T) {
 // Recovery gauges describe end state rather than monotonic interval counts.
 func TestH3DiagnosticRecoveryCounterDeltasCoverEveryField(t *testing.T) {
 	testH3DiagnosticCounterDeltas(t, subtractH3FullTunRecovery, map[string]bool{
+		"PeerNotAskableCount":                 true,
 		"UnreliableFlightMaximumWaitDuration": true,
 		"UnreliableFlightMaximumByteCount":    true, "UnreliableFlightMaximumLimitByteCount": true,
 		"UnreliableFlightMaximumMessageCount": true, "UnreliableFlightMaximumMessageLimit": true,

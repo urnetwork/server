@@ -240,8 +240,8 @@ func TestLocationReferenceWalkStatementsReadByPrimaryKey(t *testing.T) {
 				checkedCount += 1
 			}
 		}
-		// the inventory's walked columns: 12 for regions, 12 for cities
-		connect.AssertEqual(t, checkedCount, 24)
+		// the inventory's walked columns: 13 for regions, 13 for cities
+		connect.AssertEqual(t, checkedCount, 26)
 	})
 }
 

@@ -4,14 +4,13 @@
 // (subscription_payer_due_close.go) retires a payer's due contracts, but only
 // the payer's own activity requests it: a balance read in the app or a contract
 // its balance refused. A payer with neither waited for the contract-ordered
-// passes, which a backlog can hold back for weeks. On Main on 2026-10-29 the
-// proxy network of support inbox 7830 held 5,334 contracts a day or more past
-// their deadline, on daily grants that ended from 10-20 to 10-29. Its
-// contracts came from the hosted proxy, its app's clients last authenticated
-// on 10-20, and its current grants had room, so no drain was ever requested.
+// passes, which a backlog can hold back for weeks. In support inbox 7830 such a
+// payer's contracts stayed open long past their deadline, on daily grants that
+// had ended. They came from the hosted proxy, its apps had not signed in for
+// days, and its current grants had room, so no drain was ever requested.
 // Meanwhile the deadline pass's retry span walked down through contracts
-// minted on 10-22 at about a sixth of real time, and the expiry sweep read
-// contracts minted on 10-18 at about a fifth.
+// minted a week before at about a sixth of real time, and the expiry sweep read
+// contracts minted eleven days before at about a fifth.
 //
 // The stranded-grant pass finds those payers from their grants instead. It
 // walks grant end times and, for each grant that ended Settle ago and still
