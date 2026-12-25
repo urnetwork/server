@@ -1,21 +1,16 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack
 
-// Mail to an outside mail server with real Groth16 proofs on the production circuits, the whole way: a network's
-// device assembles and signs a message, smtpproof's Prover proves each part and speaks TLS to the outside server
-// through smtpedge, smtpproof's Verifier, made from an smtpedge.yml that lists the key set, checks each part before
-// anything it covers goes on, and the outside server, the world's own (world_mail_dns_test.go), takes the message.
-// Beside it, a sender whose proofs were made for something else: the outside server reads none of its commands.
-//
-// The keys are a throwaway set, which one process made and could forge under, so it says nothing of a real set's
-// secrecy. smtpproof's TestMakeThrowawayKeySet makes one in half an hour or more, and these tests run where
-// UR_E2E_THROWAWAY_KEYS names its directory.
+// Mail to an outside mail server with real proofs, the whole way: a network's device assembles and signs a message,
+// smtpproof's Prover proves each part and speaks TLS to the outside server through smtpedge, smtpedge checks each part
+// with the program its image holds, in a process of its own (UR_E2E_PROOF_CHECK), before anything the part covers goes
+// on, and the outside server, the world's own (world_mail_dns_test.go), takes the message. Beside it, a sender whose
+// proofs were made for something else: the outside server reads none of its commands.
 
 package sidecare2e
 
 import (
 	"context"
 	"crypto/tls"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -36,48 +31,20 @@ import (
 	"github.com/urnetwork/server/smtpedgehost"
 )
 
-const e2eThrowawayKeysEnv = "UR_E2E_THROWAWAY_KEYS"
-
-// The throwaway key set's directory and id.
-func e2eThrowawayKeys(t *testing.T) (string, []byte) {
+// The edge's verifier as a block makes it, over the built check program.
+func e2eProofVerifier(t *testing.T) func(ctx context.Context) sidecar.SmtpProofVerifier {
 	t.Helper()
-	directory := os.Getenv(e2eThrowawayKeysEnv)
-	if directory == "" {
-		t.Skipf("set %s to a directory smtpproof's TestMakeThrowawayKeySet filled", e2eThrowawayKeysEnv)
+	check := os.Getenv(userTerminalProofCheckEnv)
+	if !filepath.IsAbs(check) {
+		t.Fatal(userTerminalProofCheckEnv + " must be the absolute path of a built smtpproofcheck")
 	}
-	encoded, err := os.ReadFile(filepath.Join(directory, "throwaway-key-set-id"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, err := hex.DecodeString(strings.TrimSpace(string(encoded)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return directory, id
-}
-
-// The edge's verifier as a block makes it: from an smtpedge.yml that lists the key set.
-func e2eProofVerifier(directory string, id []byte) (*smtpproof.Verifier, error) {
-	config, err := smtpedgeservice.LoadSmtpEdgeConfig([]byte(fmt.Sprintf(
-		"root: root.example\nreport_host: rpt.report.example\nhelo_domain: out.report.example\nsending_addresses:\n  - {address: 192.0.2.10, helo: o1.out.report.example}\nproof_key_sets:\n  - {id: %x, directory: %s}\n",
-		id, filepath.Join(directory, "keys", hex.EncodeToString(id)))), 0)
-	if err != nil {
-		return nil, err
-	}
-	return smtpedgehost.NewProofVerifier(config, directory, time.Now())
-}
-
-// The prover of a release that pins the set, every shape checked against this build's circuits and its speed measured.
-func e2eProver(ctx context.Context, directory string, id []byte) (*smtpproof.Prover, error) {
-	prover := smtpproof.NewProver(smtpproof.DefaultProverSettings(), smtpproof.DefaultKeySettings(), [][]byte{id}, directory)
-	for {
-		readiness, err := prover.PrepareKeys(ctx)
+	return func(ctx context.Context) sidecar.SmtpProofVerifier {
+		config := &smtpedgeservice.SmtpEdgeConfig{Settings: smtpedgeservice.DefaultSmtpEdgeSettings()}
+		verifier, err := smtpedgehost.NewProofVerifier(ctx, config, check)
 		if err != nil {
-			return nil, err
+			panic(err)
 		}
-		if readiness.Done {
-			return prover, nil
-		}
+		return verifier
 	}
 }
 
@@ -158,32 +125,19 @@ func TestE2eMailUnderRealProofsToAServerOnTls12WithDataAlone(t *testing.T) {
 }
 
 func testE2eMailUnderRealProofs(t *testing.T, mode sidecar.SmtpMode, script *sidecartest.MxScript, mxTls *sidecartest.ScriptedMxSettings) {
-	directory, id := e2eThrowawayKeys(t)
+	verifier := e2eProofVerifier(t)
 	settings := defaultWorldSmokeSettings()
 	mailSettings := *settings.Mail.Mail
 	// a part takes from seconds to a minute, and a DATA message several
 	mailSettings.Timeout = 20 * time.Minute
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		started := time.Now()
-		real, err := e2eProver(t.Context(), directory, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("the prover checked the key set's shapes in %s", time.Since(started).Round(time.Second))
-		prover := &e2eWatchedProver{SmtpProver: real}
+		prover := &e2eWatchedProver{SmtpProver: smtpproof.NewProverF2(smtpproof.DefaultProverSettings(), nil)}
 
 		worldSettings := DefaultWorldSettings()
 		worldSettings.NetworkCount = 1
 		worldSettings.ClientsPerNetwork = 1
 		worldSettings.Dnssec.Sender.MxScript, worldSettings.Dnssec.Sender.MxTls = script, mxTls
-		worldSettings.SmtpFixtureVerifier = func(context.Context) sidecar.SmtpProofVerifier {
-			verifier, err := e2eProofVerifier(directory, id)
-			if err != nil {
-				t.Errorf("the edge's verifier: %v", err)
-				return sidecartest.NewFakeSmtpProofVerifier(nil)
-			}
-			return verifier
-		}
+		worldSettings.SmtpFixtureVerifier = verifier
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Minute)

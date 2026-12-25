@@ -8,7 +8,8 @@ package sidecarrestore
 // changes. Under a legal hold the keys go the same day, and the ciphertext and the log are kept until it ends. A network
 // that is there, or missing with no record of a deletion, keeps everything, and a restore hold stops the job where it
 // is. Accounts deleted before the job existed are counted with nothing changed, and only those whose deletion is on
-// record are queued. A repo a create, a move or a merge left open goes with the rest. The world's clock times the job
+// record are queued. A repo a create, a move or a merge left open goes with the rest, and so does what is left here of
+// one that moved home. The world's clock times the job
 // and the shreds; the deletion itself is timed by the database host's.
 
 import (
@@ -207,17 +208,23 @@ func (self *testDeletedAccount) rowCount(table string) int {
 	return count
 }
 
-// All that is left of it: its repos' tombstones and their places, and no key, row or count.
+// All that is left of it: its repos' tombstones, shredded, and their places, and no key, row or count.
 func (self *testDeletedAccount) assertGone() {
+	self.world.t.Helper()
+	self.assertOnlyTombstones()
+	for _, state := range self.states() {
+		connect.AssertEqual(self.world.t, state, protocol.EvsRepoState_EVS_REPO_SHREDDED)
+	}
+}
+
+// The same, whatever its repos' tombstones say.
+func (self *testDeletedAccount) assertOnlyTombstones() {
 	self.world.t.Helper()
 	for key := range self.objects() {
 		_, rest, _ := strings.Cut(key, "/")
 		if !strings.HasPrefix(rest, "repo/") && !strings.HasPrefix(rest, "place/") {
 			self.world.t.Fatalf("%s is left of the deleted account", key)
 		}
-	}
-	for _, state := range self.states() {
-		connect.AssertEqual(self.world.t, state, protocol.EvsRepoState_EVS_REPO_SHREDDED)
 	}
 	connect.AssertEqual(self.world.t, self.redisKeyCount(), 0)
 	for _, table := range []string{"network", "network_acl_head", "network_quota_state", "sidecar_identity"} {
@@ -382,6 +389,80 @@ func TestDeletedAccountsHostedStorageGoesAndAnothersStays(t *testing.T) {
 		self.run()
 		account.assertGone()
 		other.assertUnchanged(otherBefore)
+	})
+}
+
+// Repos that moved home before the account's deletion: evs queues a moved repo's frees only once repo/ says moved, and
+// here nothing ever did. The deletion queues them, the log stays until nothing of the repo is left, the tombstone stays
+// moved, and a repo freed long ago gets no job.
+func TestDeletedAccountsMovedRepoIsFreedBeforeItsLogGoes(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		active, moved := protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_MOVED
+		self := newTestDeletedWorld(t, t.Context())
+		account := self.account("moved", active, moved, moved)
+		leftId, freedId := account.repoIds[1], account.repoIds[2]
+		for key := range self.host.Blobs.Dump() {
+			clusterId, objectKey, _ := strings.Cut(key, "/")
+			if !strings.Contains(objectKey, sidecar.EvsKeyId(freedId)) || strings.HasPrefix(objectKey, "repo/") || strings.HasPrefix(objectKey, "place/") {
+				continue
+			}
+			cluster, err := self.host.Blobs.Cluster(clusterId)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cluster.Delete(self.ctx, objectKey); err != nil {
+				t.Fatal(err)
+			}
+		}
+		object, _ := self.repoObject(leftId)
+		frees := evsservice.EvsShredArgs(leftId, sidecar.Id(object.GetMigrationId()), false)
+
+		self.clock.AdvanceTo(account.delete())
+		self.run()
+		connect.AssertEqual(t, slices.ContainsFunc(self.host.Tasks.AllRequests(), func(request *sidecar.TaskRequest) bool {
+			return request.Name == evsservice.EvsShredTaskName && bytes.Equal(request.Args, frees)
+		}), true)
+		connect.AssertEqual(t, 0 < testKeyCount(t, self.ctx, self.host.Blobs, sidecar.ConfigEntryKeyPrefix(sidecar.Id(account.networkId))), true)
+		connect.AssertEqual(t, account.pending(model.DeletedNetworkStorageStageLog) == nil, true)
+		self.runShredsAndLookAgain(account)
+		account.assertOnlyTombstones()
+		connect.AssertEqual(t, account.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDED, moved, moved})
+		connect.AssertEqual(t, self.shredRuns[freedId], 0)
+	})
+}
+
+// The same under a hold: the moved repo's keys go the same day, and the rest of it and the log wait for the hold's end,
+// as any repo's do.
+func TestDeletedAccountsMovedRepoLosesItsKeysUnderALegalHold(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		if !server.SidecarMg5Linked() {
+			t.Skip("holds are MG5's")
+		}
+		moved := protocol.EvsRepoState_EVS_REPO_MOVED
+		self := newTestDeletedWorld(t, t.Context())
+		held := self.account("held", moved)
+		holdEnd := self.clock.Now().Add(30 * 24 * time.Hour).Truncate(time.Millisecond)
+		holdKey := held.hold(holdEnd)
+		self.clock.AdvanceTo(held.delete())
+		self.run()
+		self.clock.Advance(10 * time.Minute)
+		self.run()
+		self.clock.Advance(DefaultDeletedNetworkStorageJobSettings().RecheckInterval)
+		self.run()
+		repoKey := sidecar.EvsKeyId(held.repoIds[0])
+		connect.AssertEqual(t, testKeyCount(t, self.ctx, self.host.Blobs, "slot/"+repoKey+"/"), 0)
+		connect.AssertEqual(t, 0 < testKeyCount(t, self.ctx, self.host.Blobs, "idx/"+repoKey+"/"), true)
+		connect.AssertEqual(t, held.pending(model.DeletedNetworkStorageStageLog) != nil, true)
+
+		self.clock.AdvanceTo(holdEnd.Add(2 * time.Hour))
+		self.run()
+		self.clock.Advance(10 * time.Minute)
+		self.run()
+		if err := self.first.Delete(self.ctx, holdKey); err != nil {
+			t.Fatal(err)
+		}
+		held.assertOnlyTombstones()
+		connect.AssertEqual(t, held.states(), []protocol.EvsRepoState{moved})
 	})
 }
 

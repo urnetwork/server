@@ -14,6 +14,8 @@ package controller
 //
 //	abuse            §21's effects, record mailers, notice pager and standing, which taskworker runs on as well
 //	                 (AbuseInstallParts)
+//	own storage      the rule that a new network whose plan keeps its own storage keeps its log itself, which
+//	                 connect's exchange and taskworker's tasks read as well (OwnStorageRuleInstallPart)
 //	hold dispatch    a hold's placement handed to the worker, whose cluster user reads GroupForms
 //	                 (InstallLegalHoldDispatch)
 //	authorization    rev/'s store, hold/'s writer that renewal writes through (installApiLegalHolds; QD-1399) and the
@@ -64,6 +66,7 @@ func ApiRoutesInstallParts(host *sidecar.ServiceHost, deps *ApiRoutesInstallDeps
 	}
 	// §21's first: standing before certs, whose gate reads the hard deny standing installs
 	return slices.Concat(AbuseInstallParts(), []ProcessInstallPart{
+		OwnStorageRuleInstallPart(),
 		{Name: InstallPartLegalHoldDispatch, Install: func(context.Context) func() {
 			return InstallLegalHoldDispatch()
 		}},

@@ -344,6 +344,7 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"GET /network/auth-keys":                  {path: "/network/auth-keys"},
 		"POST /network/auth-keys":                 {path: "/network/auth-keys", body: map[string]any{"duration_seconds": 300, "max_uses": 1}},
 		"POST /network/auth-key-revoke":           {path: "/network/auth-key-revoke", body: map[string]any{"auth_key_id": server.NewId()}},
+		"POST /network/auth-key-name":             {path: "/network/auth-key-name", body: map[string]any{"auth_key_id": server.NewId(), "sealed_name": []byte("sealed")}},
 		"POST /oauth/authorize":                   {path: "/oauth/authorize", body: oauthRequest},
 		"POST /oauth/consent":                     {path: "/oauth/consent", body: oauthRequest},
 		"GET /oauth/charge-grants":                {path: "/oauth/charge-grants"},
@@ -370,6 +371,10 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /network/team-delete":          {path: "/network/team-delete", body: map[string]any{"network_id": self.networkId, "network_name": self.networkName, "member_id": server.NewId()}},
 		"GET /network/members":               {path: "/network/members"},
 		"POST /network/team-checkout":        {path: "/network/team-checkout", body: map[string]any{}},
+		// what bills the team and who waits for a seat; a change would charge its card
+		"GET /network/team-billing":      {path: "/network/team-billing"},
+		"POST /network/team-seats-quote": {path: "/network/team-seats-quote", body: map[string]any{"seats": 9}},
+		"POST /network/team-seats":       {path: "/network/team-seats", body: map[string]any{"seats": 9, "from_seats": 3, "from_next_seats": 3, "amount_now": 6000, "currency": "usd"}},
 		// AN-12's reads: the person's networks, a team's IdP, SCIM, domains and seats
 		"GET /account/networks":      {path: "/account/networks"},
 		"GET /network/team-settings": {path: "/network/team-settings"},
@@ -401,6 +406,7 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /mail/direct-mx":            {path: "/mail/direct-mx", body: map[string]any{"receivers": []any{map[string]any{"receiver_sidecar_id": server.NewId(), "address": "192.0.2.1"}}}},
 		"DELETE /mail/direct-mx":          {path: "/mail/direct-mx"},
 		"POST /mail/disable":              {path: "/mail/disable"},
+		"POST /mail/enable-again":         {path: "/mail/enable-again"},
 		"POST /smtp/appeal":               {path: "/smtp/appeal", body: map[string]any{"halt_id": server.NewId()}},
 		"POST /compute/paygo":             {path: "/compute/paygo", body: map[string]any{"on": true}},
 		"GET /auth/email-change":          {path: "/auth/email-change"},

@@ -323,6 +323,10 @@ func TestTeamEnrollmentCarriesItsCurrentMembershipIntoBrowserApproval(t *testing
 			var err error
 			member, err = model.AddNetworkMemberInTx(f.ctx, tx, &model.AddNetworkMemberArgs{NetworkId: f.networkId, UserId: creatorId, Role: model.NetworkMemberRoleAdmin})
 			server.Raise(err)
+			// a team takes its first device once it is paid
+			now := server.NowUtc()
+			_, err = model.AddTeamGrantInTx(f.ctx, tx, f.networkId, now.Add(-time.Hour), now.Add(30*24*time.Hour), 0)
+			server.Raise(err)
 		})
 		signIn := model.ResolveNetworkSignIn(f.ctx, creatorId, f.networkId, server.NowUtc())
 		if signIn == nil || signIn.MemberId == nil || *signIn.MemberId != member.MemberId {
@@ -598,6 +602,14 @@ func TestIdentityNameEndsWithTheMembership(t *testing.T) {
 			return byJwt, keys
 		}
 		_, ownerKeys := device(model.NetworkMemberRoleOwner)
+		// signing in asks for the person's own row, which the fixture's members don't have
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				self.ctx,
+				`INSERT INTO network_user (user_id, user_name, auth_type) VALUES ($1, 'member', $2)`,
+				self.members[model.NetworkMemberRoleMember].UserId, string(model.AuthTypePassword),
+			))
+		})
 		memberJwt, memberKeys := device(model.NetworkMemberRoleMember)
 		// the member's reads, each signed in as a request to the api is
 		signedIn := func() (*session.ClientSession, error) {

@@ -52649,8 +52649,6 @@ The metrics:
   `urnetwork_compute_signer_max_unsettled_nano_usd`;
   `urnetwork_compute_search_float_days`;
   `urnetwork_compute_search_screen_age_seconds`.
-- `urnetwork_compute_policy_expiry_seconds` and
-  `urnetwork_compute_ticket_horizon_seconds`, the seconds left to each.
 - `urnetwork_compute_reconcile_gap_ratio{provider}`,
   `urnetwork_compute_canary_gap_ratio{provider}`,
   `urnetwork_compute_margin_ratio{provider}` and
@@ -52716,13 +52714,27 @@ Classes:
 
 Probe: `compute-policy`
 
-Liveness: `urnetwork_compute_policy_expiry_seconds`.
+Source: `https://apt.ur.io/compute/policy/v1`, read over HTTPS, no metric.
+`go run . compute-policy` in factury/release signs the policy and its tickets,
+on the release Mac by hand and on the build Mac every night, and writes the
+ends into `due.json` there. `due.json` is not signed. The tickets are, so the
+signal fetches `tickets/<day>.bin` for today and the three days before, and
+verifies each as a device does: what `due.json` says never quiets
+`compute-ticket-unpublished`. `sidecarctl compute policy status` prints the
+same ends, and the nightly release's plan warns there too.
 
 Classes:
 
 - `compute-policy-expiring` **PAGE**: the policy within 14 days of `not_after`.
-- `compute-ticket-horizon` **PAGE**: the newest signed ticket within 7 days of
-  its horizon.
+- `compute-ticket-unpublished` **PAGE**: the newest published ticket within 36
+  hours of its end. A ticket lasts 72 hours and one is published each day, so
+  one is 12 hours late: the Mac is off, or its job failed.
+- `compute-ticket-horizon` **PAGE**: the owner's newest signed ticket within 10
+  days of its horizon, and no current ticket is the build Mac's.
+- `compute-policy-held` **PAGE**: the build Mac signs nothing, because the
+  sidecar repository, or an earlier night, showed it a newer policy than the
+  storage does. Somebody who holds the storage's access key may be hiding a
+  removal. The build Mac says so in Slack at once, without the storage.
 - `compute-policy-unobservable` (visibility).
 
 ### 33.4 Compute web search

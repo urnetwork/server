@@ -121,9 +121,12 @@ func TestSidecarWaitingListsTheMembersOwnWaitingDevices(t *testing.T) {
 		rows.device(t, ctx, networkId, owner.UserId, &owner.MemberId, "Tagged server", true, false)
 		rows.device(t, ctx, networkId, owner.UserId, &owner.MemberId, "Burner page", false, true)
 
-		// another network of the same person, whose clients name no member
+		// another network of the same person, whose clients name no member. The person exists, so only the network is made
 		otherNetworkId := server.NewId()
-		model.Testing_CreateNetwork(ctx, otherNetworkId, "waiting-"+strings.ToLower(otherNetworkId.String()[:8]), owner.UserId)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network (network_id, network_name, admin_user_id) VALUES ($1, $2, $3)`,
+				otherNetworkId, "waiting-"+strings.ToLower(otherNetworkId.String()[:8]), owner.UserId))
+		})
 		otherComputer, otherComputerId := rows.device(t, ctx, otherNetworkId, owner.UserId, nil, "Other computer", false, false)
 		rows.admit(otherNetworkId, otherComputerId, owner.UserId)
 		rows.device(t, ctx, otherNetworkId, owner.UserId, nil, "Other phone", false, false)

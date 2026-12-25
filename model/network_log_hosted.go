@@ -25,7 +25,9 @@ package model
 //	gone     with the head row (removeNetworkAclHeadInTx); the move alone is forgotten when a hand-back makes the hosted
 //	         log current again (finishConfigLogHandback), so after a later fall it stays until it is moved again
 //
-// A network whose hosted bytes are on credits takes no grace at all, moved or not (§48.11, Q-TIER-36).
+// A network whose hosted bytes are on credits takes no grace at all, moved or not (§48.11, Q-TIER-36). What it holds is
+// deleted for a suspension alone, 30 days after its credits ran out, and that too only while the move is on
+// (network_storage_suspension.go; owner decision 1203).
 
 import (
 	"context"
@@ -63,6 +65,36 @@ func networkLogStays(ctx context.Context, networkId server.Id) (stays bool, retu
 		return false, errors.New("network log hosted: who holds the log did not read")
 	}
 	return
+}
+
+// Whether the log of the network $1 is with its own devices, as SQL: a sidecar of it that lives enrolled while its plan
+// kept its own storage, or took the place of one that did (NetworkHasCommunityEnrolledSidecar), and our servers hold no log of it, marked or by its head
+// row, nor a copy it left here as it moved home. It is NetworkLogLocal's answer for a network whose plan came with
+// hosted storage later, on Postgres alone. api cannot see whether such a device ever wrote the log: one that could not
+// hold it answers true too. False in a binary that does not link what it reads.
+func networkLogAtHomeSql() string {
+	if !server.SidecarMg1Linked() || !server.SidecarMg2Linked() {
+		return `false`
+	}
+	return `(
+		NOT ` + networkLogStaysSql(`$1`) + ` AND
+		NOT EXISTS (SELECT 1 FROM network_acl_head WHERE network_acl_head.network_id = $1) AND
+		CASE
+		WHEN EXISTS (
+			SELECT 1 FROM network_sidecar_limit WHERE network_id = $1 AND limit_key = '` + quotaStorageLimitKey + `' AND limit_value <> 0
+		) THEN ` + networkCommunityEnrolledSidecarSql(true) + `
+		ELSE ` + networkCommunityEnrolledSidecarSql(!networkStoragePlanRulesLinked()) + `
+		END
+	)`
+}
+
+// networkLogAtHomeSql while the rule that a network's own devices hold its log is on in this process
+// (NetworkLogLocalSettings.CommunityLocal), and false before: without it every gate asks for the log our servers hold.
+func networkOwnStorageLogAtHomeSql() string {
+	if !GetNetworkLogLocalSettings().CommunityLocal {
+		return `false`
+	}
+	return networkLogAtHomeSql()
 }
 
 // Marks in tx that our servers hold the network's log since now, once.
@@ -139,11 +171,11 @@ func ClaimNetworkLogHosted(ctx context.Context, networkId server.Id) error {
 	return nil
 }
 
-// Turns on, at now, the rule that a network whose plan keeps its own storage keeps its log itself, for every network our
-// servers hold no log of; each one they hold is marked in the same transaction, and stays (the file header). Then this
-// process follows it (NetworkLogLocalSettings.CommunityLocal). The first start stands, and a process started later calls
-// it to follow. Answers whether this call started it. There is no turning it off: the logs written since are on
-// people's own devices.
+// Turns on, at now, the rule that a network whose plan keeps its own storage keeps its log itself, for every network
+// our servers hold no log of; each one they hold is marked in the same transaction, and stays (the file header). Then
+// this process follows it (NetworkLogLocalSettings.CommunityLocal). The first start stands, and every other process
+// follows the row (network_log_rule_follow.go, whose switch in sidecar.yml calls it). Answers whether this call started
+// it. There is no turning it off: the logs written since are on people's own devices.
 func StartNetworkOwnStorageRule(ctx context.Context, now time.Time) (started bool, returnErr error) {
 	if !server.SidecarMg2Linked() {
 		return false, ErrNetworkAclHeadUnavailable
@@ -177,10 +209,7 @@ func StartNetworkOwnStorageRule(ctx context.Context, now time.Time) (started boo
 	}); r != nil {
 		return false, errors.New("network log hosted: the rule for new networks was not turned on")
 	}
-	settings := *GetNetworkLogLocalSettings()
-	settings.CommunityLocal = true
-	networkLogLocalSettings.Store(&settings)
-	networkDowngradeGraceSnapshotLocal.clear()
+	followNetworkOwnStorageRule()
 	return
 }
 

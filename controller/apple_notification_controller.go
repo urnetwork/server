@@ -193,6 +193,10 @@ func ProcessAppleNotification(
 	if computeAppleNotificationOf(notification) {
 		return computeAppleStoreProcess().Notification(ctx, notification)
 	}
+	// and a team.* product's to the Team's (team_store.go)
+	if teamAppleNotificationOf(notification) {
+		return teamAppleNotification(ctx, notification)
+	}
 	notificationId, err := server.ParseId(notification.NotificationUUID)
 	if err != nil {
 		return false, errors.New("invalid notification UUID")

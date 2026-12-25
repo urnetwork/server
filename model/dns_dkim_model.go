@@ -14,11 +14,10 @@ package model
 //     records, health drops included, never copied addresses (D-DNS-11). _domainkey.<blabel>, an empty
 //     non-terminal too, and each selector, which holds no address of its own (QD-1190), take one by the same
 //     rule.
-//   - These are the only writers allowed a word-number owner: the record API refuses one (§12.7), and the
-//     burner writers take nothing else.
+//   - The record API refuses a word-number owner (§12.7), and the burner writers take nothing else.
 //
-// A burn changes DNS only when a replying burner's selector retires, and a receive-only burner creates no
-// child. §14.6's cut-over after the PSL listing is Later, and needs only DnsDeleteBurnerSelectorInTx. Each
+// A burn retires a replying burner's selector here, and its label's null MX, which stays, is
+// mail_burned_model.go's, the one other writer of a word-number owner. §14.6's cut-over after the PSL listing is Later, and needs only DnsDeleteBurnerSelectorInTx. Each
 // writer is one journal write in the caller's transaction, which must be read committed, and needs MG2 and
 // MG5.
 

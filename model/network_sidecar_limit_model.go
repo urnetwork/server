@@ -150,13 +150,14 @@ func NetworkSidecarLimitsInTx(ctx context.Context, tx server.PgTx, networkId ser
 
 // The network's tier and its limits, through tx when tx is not nil.
 func networkSidecarLimitsWithTier(ctx context.Context, tx server.PgTx, networkId server.Id) (NetworkTier, *ProSidecarLimits) {
-	var tier NetworkTier
+	var entitlement networkTierEntitlement
 	if tx != nil {
-		tier = NetworkTierOfInTx(ctx, tx, networkId)
+		entitlement = networkTierEntitlementOfWithQuery(ctx, tx, networkId)
 	} else {
-		tier = NetworkTierOf(ctx, networkId)
+		entitlement = networkTierEntitlementOf(ctx, networkId)
 	}
-	limits := Pro().TierFor(tier).Sidecar
+	tier := entitlement.tier
+	limits := Pro().tierForSeats(tier, entitlement.seatCount).Sidecar
 	for limitKey, limitValue := range networkSidecarLimitSnapshotLocal.keyValues(ctx, tx, networkId) {
 		limits = limits.withLimit(limitKey, limitValue)
 	}

@@ -54,6 +54,7 @@ func TestValidNetworkIdpIssuer(t *testing.T) {
 func newTestIdpTeam(t testing.TB, ctx context.Context) (networkId server.Id, ownerSession *session.ClientSession) {
 	t.Helper()
 	networkId, _ = newTestSignInTeam(t, ctx, false)
+	testPutTeamTier(ctx, networkId, server.NowUtc())
 	ownerUserId := server.NewId()
 	Testing_CreateNetwork(ctx, server.NewId(), "owner", ownerUserId)
 	member := addTestSignInMember(t, ctx, networkId, ownerUserId, NetworkMemberRoleOwner, false)

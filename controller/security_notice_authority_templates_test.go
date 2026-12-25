@@ -69,6 +69,20 @@ func TestSecurityNetworkAuthorityNoticeIsNeverSentBySms(t *testing.T) {
 	}
 }
 
+// A change of what a person may manage by one of the network's own roles has its own words, and names neither the role,
+// the right nor the person.
+func TestSecurityNetworkAuthorityNoticeSaysWhoMayManageChanged(t *testing.T) {
+	notice := &SecurityNetworkAuthorityChangedTemplate{}
+	notice.Changes = []*model.SecurityNetworkAuthorityChange{
+		{ChangeTime: time.Date(2026, 11, 15, 9, 30, 0, 0, time.UTC), Action: model.SecurityNetworkAuthorityRoleRights},
+	}
+	_, bodyHtml, bodyText := securityNoticeText(t, notice)
+	want := "Who may manage the network through one of its own roles changed"
+	if !strings.Contains(bodyText, "Change: "+want+"\n") || !strings.Contains(bodyHtml, html.EscapeString(want)) {
+		t.Fatalf("the notice does not say it:\n%s", bodyText)
+	}
+}
+
 // A new SCIM bearer (QD-828): the notice says one was issued and that the earlier one stopped working, and names no
 // bearer, IdP or member.
 func TestSecurityNetworkAuthorityNoticeSaysAScimTokenWasIssued(t *testing.T) {

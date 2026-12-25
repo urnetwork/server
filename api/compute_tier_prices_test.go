@@ -133,7 +133,13 @@ func TestComputeTiersPlansAtProYmlsPrices(t *testing.T) {
 	}
 
 	defer model.Testing_SetProPriceTiers(model.Testing_ProPriceTier("t1", 5, 40))()
-	restoreTeam := model.Testing_SetTeamPrices(model.Testing_TeamPrices{BaseUsd: 10, SeatUsd: 10, IncludedSeats: 3})
+	restoreTeam := model.Testing_SetTeamPrices(model.Testing_TeamPrices{BaseUsd: 10, BaseYearUsd: 80, SeatUsd: 10, SeatYearUsd: 80, IncludedSeats: 3, TransferTibUsd: 3})
+	check(`{"plan":"network_pro","name":"Pro","month_nano_usd":5000000000,"year_nano_usd":40000000000}`,
+		`{"plan":"team","name":"Team","month_nano_usd":10000000000,"year_nano_usd":80000000000,"included_seats":3,"seat_month_nano_usd":10000000000,"seat_year_nano_usd":80000000000,"transfer_tib_nano_usd":3000000000}`)
+	restoreTeam()
+
+	// a year with no price for a further seat is not sold, and the month stays
+	restoreTeam = model.Testing_SetTeamPrices(model.Testing_TeamPrices{BaseUsd: 10, BaseYearUsd: 80, SeatUsd: 10, IncludedSeats: 3})
 	check(`{"plan":"network_pro","name":"Pro","month_nano_usd":5000000000,"year_nano_usd":40000000000}`,
 		`{"plan":"team","name":"Team","month_nano_usd":10000000000,"included_seats":3,"seat_month_nano_usd":10000000000}`)
 	restoreTeam()

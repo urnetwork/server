@@ -3,8 +3,8 @@
 package model
 
 // §7.5's invitations (network_invite_model.go; TEAM-M6-04), which need MG6: an Owner's invite, its acceptance by the
-// invited email's person, and every refusal the route owes, with the team tier stubbed on, since QUOTA-M6-01's tier is
-// not in transfer_balance yet.
+// invited email's person, and every refusal the route owes, with the team tier stubbed on for the invites and a Team
+// grant for the seats, which are counted by the tier the database holds.
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sidecar"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -45,6 +46,7 @@ func newInviteFixture(t testing.TB) *inviteFixture {
 		ownerMemberId: *created.MemberId,
 		now:           server.NowUtc(),
 	}
+	testPutTeamTier(ctx, self.teamNetworkId, self.now)
 	self.owner = session.Testing_CreateClientSession(ctx, &session.ByJwt{
 		NetworkId:   self.teamNetworkId,
 		UserId:      ownerUserId,
@@ -57,6 +59,8 @@ func newInviteFixture(t testing.TB) *inviteFixture {
 		tierOf: func(ctx context.Context, networkId server.Id) NetworkTier {
 			return NetworkTierTeam
 		},
+		// the team's log has not begun
+		tipState: func(ctx context.Context, networkId server.Id) (*sidecar.ConfigState, error) { return nil, nil },
 	}
 	return self
 }

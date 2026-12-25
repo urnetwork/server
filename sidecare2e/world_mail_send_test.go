@@ -5,8 +5,8 @@
 // NewSidecarSmtpEdgeDialer, which Finds ur/smtpedge in urnetwork-edge through sockets and opens the Service-mode stream
 // to smtpedge's platform client, its SmtpDkimKeys publishing through POST /smtp/dkim-keys, and its SmtpOutboxRunner
 // taking the member's o/ entries, each over the member's own mailbox (MailClient.SmtpMailbox). Its prover is
-// sidecartest's FakeSmtpProver, a plain crypto/tls client, since smtpproof's keys come from a setup that has not run
-// (smtpproof's SPEC.md section 12), and smtpedge verifies its parts with FakeSmtpProofVerifier (the World's header).
+// sidecartest's FakeSmtpProver, a plain crypto/tls client, since a real proof costs seconds of a core for each part, and
+// smtpedge verifies its parts with FakeSmtpProofVerifier (the World's header).
 //
 // Three parts a desktop's composition takes from the internet stand in, each named in the package header: TL1's DANE
 // validates under the world's own DNS anchor (world_mail_dns_test.go) rather than IANA's root keys, which sign no path
@@ -54,7 +54,7 @@ type WorldMailSenderSettings struct {
 	// Optional controls for the private MX fixture and the scripted proof engine.
 	FixtureRoots *x509.CertPool
 	Prover       func(settings *sidecartest.FakeSmtpProverSettings)
-	// The prover in place of the scripted one: smtpproof's own over a throwaway key set (mail_real_proof_test.go).
+	// The prover in place of the scripted one: smtpproof's own (mail_real_proof_test.go).
 	// WorldMailSender.Prover is then nil.
 	Proofs sidecar.SmtpProver
 }

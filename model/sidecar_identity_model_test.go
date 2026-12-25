@@ -579,14 +579,13 @@ func TestIdentitySaysItsClientsAreGoneToItsOwnNetworkAlone(t *testing.T) {
 		setActive := func(active bool) {
 			t.Helper()
 			server.Tx(ctx, func(tx server.PgTx) {
-				tag := server.RaisePgResult(tx.Exec(
+				// the side's session names a client that has no row of its own yet
+				server.RaisePgResult(tx.Exec(
 					ctx,
-					`UPDATE network_client SET active = $2 WHERE client_id = $1`,
-					*x.clientSession.ByJwt.ClientId, active,
+					`INSERT INTO network_client (client_id, network_id, active) VALUES ($1, $2, $3)
+						ON CONFLICT (client_id) DO UPDATE SET active = EXCLUDED.active`,
+					*x.clientSession.ByJwt.ClientId, x.networkId, active,
 				))
-				if tag.RowsAffected() != 1 {
-					t.Fatalf("the client has %d rows", tag.RowsAffected())
-				}
 			})
 		}
 		gone := func(reader *bridgeShareTestSide) bool {

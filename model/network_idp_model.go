@@ -576,16 +576,24 @@ func ResolveNetworkSsoLoginInTx(
 			// recorded for that and never read as an identity
 			email = &identity.Email
 		}
+		var waiting bool
 		var err error
-		member, err = AddNetworkMemberInTx(ctx, tx, &AddNetworkMemberArgs{
+		member, waiting, err = addJoiningTeamMemberInTx(ctx, tx, &AddNetworkMemberArgs{
 			NetworkId: idp.NetworkId,
 			UserId:    login.UserId,
 			Email:     email,
 			Role:      NetworkMemberRoleMember,
 			Pending:   true,
-		})
+		}, NetworkMemberRoleMember, now)
 		if err != nil {
 			return nil, err
+		}
+		if waiting {
+			address := ""
+			if email != nil {
+				address = *email
+			}
+			addTeamSeatWaitNoticeInTx(ctx, tx, idp.NetworkId, member.MemberId, address, now)
 		}
 		// a membership the server made, pending, is an admin action in the
 		// team's log (§7.11): by the user that signed in, of its own membership

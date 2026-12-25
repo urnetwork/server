@@ -295,7 +295,13 @@ func networkDowngradeCandidates(ctx context.Context, now time.Time, after *serve
 // The network's limits at tier after its network_sidecar_limit rows, as NetworkSidecarLimits reads them, for a
 // tier read from the source of truth.
 func networkSidecarLimitsOfTier(ctx context.Context, networkId server.Id, tier NetworkTier) *ProSidecarLimits {
-	limits := Pro().TierFor(tier).Sidecar
+	seatCount := TeamSeatsFixed
+	if tier == NetworkTierTeam {
+		server.Db(ctx, func(conn server.PgConn) {
+			seatCount = paidTeamSeatCountWithQuery(ctx, conn, networkId, server.NowUtc())
+		})
+	}
+	limits := Pro().tierForSeats(tier, seatCount).Sidecar
 	for limitKey, limitValue := range networkSidecarLimitSnapshotLocal.keyValues(ctx, nil, networkId) {
 		limits = limits.withLimit(limitKey, limitValue)
 	}

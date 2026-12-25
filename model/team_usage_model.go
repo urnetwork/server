@@ -237,6 +237,12 @@ func teamStoredByteCountInTx(ctx context.Context, tx server.PgTx, networkId serv
 	return
 }
 
+// Whether Stripe meters the network's seats at at: a plan made before seats were bought up front
+// (DESIGN.md 20.9), whose seats follow its members.
+func teamSeatsMeteredInTx(ctx context.Context, tx server.PgTx, networkId server.Id, at time.Time) bool {
+	return paidTeamSeatCountWithQuery(ctx, tx, networkId, at) == TeamSeatsFixed
+}
+
 // Computes the network's rows for the closed day day, reading balances as they are now. It writes
 // nothing.
 func computeTeamUsageDayInTx(ctx context.Context, tx server.PgTx, networkId server.Id, day time.Time) *TeamUsageDay {
@@ -250,7 +256,9 @@ func computeTeamUsageDayInTx(ctx context.Context, tx server.PgTx, networkId serv
 	}
 
 	usage.SeatCount = CountTeamSeatsInTx(ctx, tx, networkId, close)
-	usage.MeterValues[TeamMeterSeats] = usage.SeatCount
+	if teamSeatsMeteredInTx(ctx, tx, networkId, close) {
+		usage.MeterValues[TeamMeterSeats] = usage.SeatCount
+	}
 
 	// QD-090's running sum
 	usage.CreditWindowByteCount = teamCreditUsedInTx(ctx, tx, networkId, close, close.Add(-settings.CreditWindowMargin))

@@ -179,6 +179,32 @@ tables:
     columns:
       own_storage_time: api-7
       rule_id: api-7
+  network_log_arrival:
+    group: MG2
+    columns:
+      chain: api-7
+      genesis_sha256: api-7
+      move_id: api-7
+      network_id: api-7
+      sidecar_id: api-7
+      state: api-7
+      state_time: api-7
+      version: api-7
+  network_storage_move:
+    group: MG2
+    columns:
+      byte_count: api-7
+      client_id: api-7
+      done_time: api-7
+      heard_time: api-7
+      move_id: api-7
+      moved_byte_count: api-7
+      moved_repo_count: api-7
+      network_id: api-7
+      repo_count: api-7
+      sidecar_id: api-7
+      state: api-7
+      waits_for: api-7
   network_acl_ack:
     group: MG2
     columns:
@@ -671,11 +697,14 @@ tables:
     group: MG6
     columns:
       email: api-3
+      invited_role: api-3
       member_id: api-3
       network_id: api-3
       pending: api-3
       reauth_deadline: api-3
       role: api-3
+      seat_wait_pending: api-3
+      seat_wait_time: api-3
       user_id: api-3
   network_invite:
     group: MG6
@@ -806,6 +835,42 @@ tables:
       network_id: api-13
       start_time: api-13
       subscription_id: api-13
+  team_seat:
+    group: MG6
+    columns:
+      base_seat_count: api-13
+      end_time: api-13
+      market: api-13
+      network_id: api-13
+      next_seat_count: api-13
+      period_end_time: api-13
+      period_start_time: api-13
+      product_id: api-13
+      renews: api-13
+      seat_count: api-13
+      start_time: api-13
+      subscription_ref: api-13
+      year_term: api-13
+  team_seat_change:
+    group: MG6
+    columns:
+      change_id: api-13
+      create_time: api-13
+      finish_time: api-13
+      from_seat_count: api-13
+      network_id: api-13
+      subscription_ref: api-13
+      to_seat_count: api-13
+      user_id: api-13
+  team_seat_grant:
+    group: MG6
+    columns:
+      balance_id: api-13
+      grant_ref: api-13
+      market: api-13
+      network_id: api-13
+      seat_count: api-13
+      subscription_ref: api-13
   mail_network:
     group: MG7
     columns:
@@ -1464,6 +1529,9 @@ tables:
       balance_stop_time: compute-4
       bootstrap_sha256: compute-4
       catalog_out: compute-4
+      catalog_version: compute-4
+      chip_id: compute-4
+      cost_per_hour_nano_usd: compute-4
       create_time: compute-4
       effect_key: compute-4
       egress_mode: compute-4
@@ -1472,8 +1540,10 @@ tables:
       label: compute-4
       last_seen_time: compute-4
       lease_fence: compute-4
+      member_id: compute-4
       network_id: compute-4
       price_per_hour_nano_usd: compute-4
+      price_read: compute-4
       provider: compute-4
       provider_vm_id: compute-4
       removed_time: compute-4

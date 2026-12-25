@@ -199,6 +199,8 @@ var sidecarAllowlist = []string{
 	"GET /sidecar/signing-key/([^/]+)",
 	// §7.5's proof of an invited person's first device
 	"POST /network/member-invite-join",
+	// and what `ur`'s daemon reads of the proofs for its member's invites
+	"GET /network/member-invite-joins",
 	// §8.9's (ACL-M2-12)
 	"POST /acl/ack",
 	// §8.11's invites (ACL-M6-03)
@@ -211,6 +213,7 @@ var sidecarAllowlist = []string{
 	"POST /mail/records/check",
 	"POST /mail/records/repair",
 	"POST /mail/enable",
+	"POST /mail/burned",
 	"GET /mail/status",
 	// §14.14's Client routes (SMTP-M9-19)
 	"POST /smtp/dkim-keys",
@@ -310,6 +313,7 @@ var sidecarRouteFamilyRefusals = []string{
 	"GET /sidecar/availability",
 	"POST /smtp/appeal",
 	"POST /mail/disable",
+	"POST /mail/enable-again",
 	"POST /mail/direct-mx",
 	"DELETE /mail/direct-mx",
 	"POST /compute/paygo",

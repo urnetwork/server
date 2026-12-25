@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/computehost"
 	"github.com/urnetwork/server/core"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecarhost"
 )
 
@@ -46,6 +47,9 @@ func main() {
 	if _, err := core.SetProcessEnv("compute", sidecarhost.NewServiceHost(ctx, &sidecarhost.ServiceHostOptions{Postgres: true})); err != nil {
 		panic(err)
 	}
+	// which networks keep their log themselves, which the payer and the authorization state read
+	// (model/network_log_rule_follow.go)
+	defer model.FollowNetworkOwnStorageRule(ctx, nil)()
 	// the block's own stores for the rest; what server has no implementation of yet keeps it not ready (computehost's
 	// header)
 	if err := computehost.RunHost(ctx, computehost.DefaultHostSettings(), nil, *port); err != nil {

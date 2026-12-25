@@ -77,6 +77,8 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "network_acl_head", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
 	{table: "network_config_handback", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
 	{table: "network_log_hosted", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
+	{table: "network_log_arrival", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
+	{table: "network_storage_move", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
 	{table: "network_quota_state", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
 	{table: "network_acl_share", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_bridge_share", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
@@ -91,9 +93,15 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "network_scim_change", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_audit_webhook", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "team_subscription", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	{table: "team_seat", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	{table: "team_seat_grant", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	{table: "team_seat_change", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_network", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
+	{table: "mail_network_off", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_direct_mx", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_dns_check", linked: server.SidecarMailDnsLinked, end: deletedNetworkSidecarGone},
+	// a check's history cascades with it, after a live hold has copied it
+	{table: "mail_dns_observation", linked: server.SidecarMailObservationLinked, end: deletedNetworkSidecarGone},
 	{table: "smtp_dmarc_source", linked: server.SidecarMailDnsLinked, end: deletedNetworkSidecarGone},
 	{table: "network_dns_zone", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
 	{table: "network_dns_record", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
@@ -164,9 +172,9 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "compute_dispute", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
 	{table: "compute_budget_raise", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
 	{table: "compute_search_flag", linked: server.SidecarMgC2Linked, end: deletedNetworkSidecarRetained},
-	// the enclave's life and 90 days (compute-4): the orchestrator's sweep (computeservice's SweepRemoved, not yet
-	// scheduled) deletes an incarnation 90 days after its removal, and its events with it. The deletion does not yet
-	// retire a deleted network's enclaves (ENC-M14-24), so until it does their rows wait for that removal
+	// the enclave's life and 90 days (compute-4): the compute block's upkeep (computeservice's enclave_upkeep.go) removes
+	// each enclave of a network whose compute account is closed, its room with it, within minutes of the deletion, and
+	// deletes an enclave's rows and events 90 days after its removal
 	{table: "compute_enclave", linked: server.SidecarMgC3Linked, end: deletedNetworkSidecarRetained},
 	// a reserve 400 days (compute-4 as entry 23 of DESIGN-SECOND-PASS.md amends it, §48.17): an enclave's months and a
 	// network's storage retention, each with what it drew and returned; the closure returns what an open one has yet to
@@ -245,6 +253,12 @@ func deletedNetworkSidecarHoldTables() []*holdDeletionTable {
 				"grace_until", "cache_seconds", "depart_time", "repair_kind", "repair_pass",
 			},
 			linked: server.SidecarMailDnsLinked,
+		},
+		{
+			table:     "mail_dns_observation",
+			keyColumn: "network_id",
+			columns:   []string{"network_id", "domain", "owner", "rrtype", "checked_at", "result"},
+			linked:    server.SidecarMailObservationLinked,
 		},
 		{
 			table:     "smtp_dmarc_source",

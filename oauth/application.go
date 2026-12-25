@@ -119,7 +119,7 @@ func applicationCaller(clientSession *session.ClientSession) (user *AuthorizingU
 
 // Owners and Admins, who alone manage the team's members (§7.5).
 func applicationsOfAllMembers(member *model.NetworkMember) bool {
-	return !member.Pending && member.Role.Permits(model.RolePermissionMembers)
+	return !member.Pending && member.Access().Permits(model.RolePermissionMembers)
 }
 
 // GET /oauth/applications (see the file header).

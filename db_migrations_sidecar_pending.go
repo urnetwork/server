@@ -196,7 +196,9 @@ func sidecarMg1TeamMigrations() []any {
 	return []any{
 		// §7.8's auth keys (§2.8 api-11): the bearer ur-authkey-<id>-<secret> is
 		// stored as the SHA-256 of its secret, never in the clear. tag_ids holds
-		// the opaque ids of §7.9's tags, never names. A row goes when its key is
+		// the opaque ids of §7.9's tags, never names. sealed_name is the name a
+		// person gave the key, sealed on their device, which the server can't
+		// read; empty for none. A row goes when its key is
 		// revoked, or once it expires (the hourly account expiry), so it lives at
 		// most the 90 days a key may.
 		newSqlMigration(`
@@ -212,6 +214,7 @@ func sidecarMg1TeamMigrations() []any {
 				use_count integer NOT NULL DEFAULT 0,
 				ephemeral bool NOT NULL DEFAULT false,
 				pre_approved bool NOT NULL DEFAULT false,
+				sealed_name bytea NOT NULL DEFAULT '',
 
 				PRIMARY KEY (auth_key_id)
 			)
@@ -374,6 +377,46 @@ func sidecarMg2Migrations() []any {
 					own_storage_time timestamp NULL
 				);
 				INSERT INTO network_log_rule (rule_id) VALUES (1)
+			`),
+			// Owner decision 1322: the move of a network's log from the device that holds it to our servers, one row a
+			// network (model/network_log_arrival.go): 1 reserved, 2 writing, 3 adopted, 4 ended. The row of a move
+			// that was given up before its reservation came names no device and no tip. It goes with the head.
+			newSqlMigration(`
+				CREATE TABLE network_log_arrival (
+					network_id uuid PRIMARY KEY,
+					move_id uuid NOT NULL,
+					state smallint NOT NULL CHECK (state BETWEEN 1 AND 4),
+					sidecar_id uuid NULL,
+					genesis_sha256 bytea NULL,
+					version bigint NULL,
+					chain bytea NULL,
+					state_time timestamp NOT NULL
+				)
+			`),
+			// How far the storage of each device has moved, as that device last told it: counts and sizes alone, never a
+			// repo's name or id (model/network_storage_move.go). It goes 30 days after the move is done, or with the
+			// network.
+			newSqlMigration(`
+				CREATE TABLE network_storage_move (
+					network_id uuid NOT NULL,
+					sidecar_id uuid NOT NULL,
+					client_id uuid NOT NULL,
+					move_id uuid NOT NULL,
+					state varchar(16) NOT NULL,
+					waits_for varchar(16) NOT NULL,
+					repo_count bigint NOT NULL,
+					moved_repo_count bigint NOT NULL,
+					byte_count bigint NOT NULL,
+					moved_byte_count bigint NOT NULL,
+					heard_time timestamp NOT NULL,
+					done_time timestamp NULL,
+
+					PRIMARY KEY (network_id, sidecar_id)
+				)
+			`),
+			newSqlMigration(`
+				CREATE INDEX network_storage_move_done_time ON network_storage_move (done_time)
+				WHERE done_time IS NOT NULL
 			`),
 			// the group's marker (SidecarMg2Linked); it changes nothing
 			newCodeMigration(sidecarMg2MigrationId, func(ctx context.Context) {}),
@@ -1648,7 +1691,9 @@ func sidecarMg6TeamMigrations() []any {
 		// rev/ objects, so a re-invite never revives an old token. One live
 		// membership per user and network; a removal deletes the row. pending
 		// is §7.6's JIT state, and reauth_deadline bounds access after an IdP
-		// disables the user where no SCIM runs
+		// disables the user where no SCIM runs. rights holds the management
+		// rights the team's own roles give the member, as sidecar.MemberRights'
+		// bits, mirrored from the config repo as the role is
 		newSqlMigration(`
 			CREATE TABLE network_member (
 				member_id uuid NOT NULL,
@@ -1656,6 +1701,7 @@ func sidecarMg6TeamMigrations() []any {
 				user_id uuid NOT NULL,
 				email varchar(256) NULL,
 				role varchar(32) NOT NULL,
+				rights integer NOT NULL DEFAULT 0,
 				pending bool NOT NULL DEFAULT false,
 				reauth_deadline timestamp NULL,
 
@@ -2041,6 +2087,83 @@ func sidecarMg6QuotaMigrations() []any {
 		newSqlMigration(`
 			CREATE UNIQUE INDEX team_subscription_live ON team_subscription (network_id) WHERE end_time IS NULL
 		`),
+		// §20.9's seats (owner decisions 911, 922, 930): what each subscription pays for, whoever
+		// bills it. seat_count is paid now, next_seat_count from the next period on, so a removed
+		// seat stays until then; a Team's seats are the sum of its rows in window. end_time is NULL
+		// while Stripe renews it, and the paid period's end with its grace for a store's, moved on
+		// by each renewal. A Team with no row was made before seats were sold and keeps its terms.
+		// subscription_ref is Stripe's subscription, the App Store's original transaction, the
+		// SHA-256 of Play's purchase token, or an x402 settlement
+		newSqlMigration(`
+			CREATE TABLE team_seat (
+				market varchar(32) NOT NULL,
+				subscription_ref varchar(256) NOT NULL,
+				network_id uuid NOT NULL,
+				product_id varchar(128) NULL,
+				base_seat_count integer NOT NULL CHECK (base_seat_count >= 0),
+				seat_count integer NOT NULL CHECK (seat_count >= 1),
+				next_seat_count integer NOT NULL CHECK (next_seat_count >= 0),
+				year_term bool NOT NULL,
+				renews bool NOT NULL,
+				start_time timestamp NOT NULL,
+				period_start_time timestamp NOT NULL,
+				period_end_time timestamp NOT NULL,
+				end_time timestamp NULL,
+
+				PRIMARY KEY (market, subscription_ref)
+			)
+		`),
+		newSqlMigration(`
+			CREATE INDEX team_seat_network_id ON team_seat (network_id, start_time)
+		`),
+		// one row per data grant of those seats, so a renewal, the daily job and a redelivered
+		// event grant a month once: grant_ref is the month's start, or 'seat:' and the change that
+		// added seats inside it
+		newSqlMigration(`
+			CREATE TABLE team_seat_grant (
+				network_id uuid NOT NULL,
+				market varchar(32) NOT NULL,
+				subscription_ref varchar(256) NOT NULL,
+				grant_ref varchar(64) NOT NULL,
+				balance_id uuid NOT NULL,
+				seat_count integer NOT NULL,
+
+				PRIMARY KEY (network_id, market, subscription_ref, grant_ref)
+			)
+		`),
+		// a change of the seats Stripe bills, claimed before Stripe is asked, so two admins never
+		// both change it and a crash is finished from what Stripe holds
+		newSqlMigration(`
+			CREATE TABLE team_seat_change (
+				change_id uuid NOT NULL,
+				network_id uuid NOT NULL,
+				subscription_ref varchar(256) NOT NULL,
+				from_seat_count integer NOT NULL,
+				to_seat_count integer NOT NULL,
+				user_id uuid NOT NULL,
+				create_time timestamp NOT NULL,
+				finish_time timestamp NULL,
+
+				PRIMARY KEY (change_id)
+			)
+		`),
+		newSqlMigration(`
+			CREATE UNIQUE INDEX team_seat_change_open ON team_seat_change (network_id) WHERE finish_time IS NULL
+		`),
+		// owner decision 929: a member who joined while every paid seat was taken waits
+		// for one, with no access; invited_role is the role the invite named, until the config repo
+		// gives the member its role, so an invited Auditor never takes a seat; seat_wait_pending is
+		// what pending becomes when the seat comes. It may change while the member waits, as an
+		// admin's admission clears it, so it is read then and never copied
+		newSqlMigration(`
+			ALTER TABLE network_member
+				ADD COLUMN seat_wait_time timestamp NULL,
+				ADD COLUMN seat_wait_pending bool NOT NULL DEFAULT false,
+				ADD COLUMN invited_role varchar(32) NULL
+		`),
+		newSqlMigration(`
+			CREATE INDEX network_member_seat_wait_time ON network_member (network_id, seat_wait_time, member_id) WHERE seat_wait_time IS NOT NULL
+		`),
 	}
 }
 
@@ -2055,9 +2178,9 @@ func sidecarMg7Migrations() []any {
 	)
 }
 
-// MG7's §15 part: mail_network, mail_host_key, mail_direct_mx and the hourly
-// partitioned mail_connection_record (MAIL-M7-21), §15.15's four tables
-// exactly. Every column is one of §2.8's mx-2 or mx-3 (I-18); states and
+// MG7's §15 part: mail_network, mail_network_off, mail_host_key, mail_direct_mx
+// and the hourly partitioned mail_connection_record (MAIL-M7-21), §15.15's five
+// tables exactly. Every column is one of §2.8's mx-2 or mx-3 (I-18); states and
 // results are varchar, never ENUM. No column holds a sender's address, a
 // burner label or any per-network mail address (owner decisions 32, 34); the
 // one address here is a Team's own direct-MX receiver, which mx-3 names and
@@ -2072,6 +2195,21 @@ func sidecarMg7MailMigrations() []any {
 			CREATE TABLE mail_network (
 				network_id uuid NOT NULL,
 				create_time timestamp NOT NULL,
+
+				PRIMARY KEY (network_id)
+			)
+		`),
+
+		// networks whose mail an Owner or Admin turned off for everybody
+		// (mx-3; owner decision 1257): who and when, so that only an Owner's or
+		// Admin's own act turns it on again. A network has this row or
+		// mail_network's, never both. It goes when mail is turned on again or
+		// the network is deleted; who goes with that person's account.
+		newSqlMigration(`
+			CREATE TABLE mail_network_off (
+				network_id uuid NOT NULL,
+				user_id uuid NULL,
+				off_time timestamp NOT NULL,
 
 				PRIMARY KEY (network_id)
 			)

@@ -21,6 +21,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/core"
 	"github.com/urnetwork/server/dnshost"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecarhost"
 )
 
@@ -62,6 +63,9 @@ func main() {
 		ApiUrl:          apiUrl.Url(),
 	}
 	setProcessEnv(ctx)
+	// which networks keep their log themselves, which a reclaimed label's zone reads
+	// (model/network_log_rule_follow.go)
+	defer model.FollowNetworkOwnStorageRule(ctx, nil)()
 	// the API releases each root's DNSKEY windows from its secret_files; a root with no window file
 	// feeds no edge a window, so none of them is ready
 	if err := dnshost.RunHost(ctx, dnshost.HostRoleApi, hostSettings, nil, &dnshost.HostPorts{Status: *port}); err != nil {

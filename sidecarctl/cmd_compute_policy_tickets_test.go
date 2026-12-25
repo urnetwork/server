@@ -1,4 +1,4 @@
-// `sidecarctl compute policy tickets sign|release` on software test keys and a fake clock (ATTEST-M12-02; §5.4's
+// `sidecarctl compute policy tickets release`, and a sitting's batch, on software test keys and a fake clock (ATTEST-M12-02; §5.4's
 // freshness tickets): a sitting's batch written whole into the store, a revocation's starting at the sitting; and the
 // ticket host's release, which publishes only what has started, deletes every older batch's unreleased tickets once a
 // newer sitting's batch arrives and keeps none it published, lets a revocation's batch bind at once, holds a ticket
@@ -8,6 +8,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -57,17 +58,25 @@ func testComputePolicyDays(first time.Time, count int) []string {
 	return names
 }
 
-// Signs a batch naming version at the clock's now, and answers its directory in the store.
+// Signs a batch naming version at the clock's now, the build machine's with --nightly, and answers its directory in the
+// store.
 func (self *testComputePolicyWorld) signBatch(t *testing.T, version string, flags ...string) string {
 	t.Helper()
 	before := self.storeBatches(t)
-	self.must(t, "tickets sign", append([]string{"--store=" + self.store, "--key=" + self.policyCertificate, "--policy=" + version}, flags...)...)
+	directory := filepath.Join(t.TempDir(), "sitting")
+	self.must(t, "sitting", append([]string{directory, "--tickets=" + version}, flags...)...)
+	keys := self.releaseKeys
+	if slices.Contains(flags, "--nightly") {
+		keys = self.builderKeys
+	}
+	self.signStatement(t, directory, keys)
+	self.must(t, "attach", directory, "--store="+self.store)
 	for _, name := range self.storeBatches(t) {
 		if !slices.Contains(before, name) {
 			return filepath.Join(self.store, name)
 		}
 	}
-	t.Fatal("tickets sign wrote no batch")
+	t.Fatal("attach wrote no batch")
 	return ""
 }
 
@@ -76,18 +85,18 @@ func testComputePolicyDecember(day int) time.Time {
 	return time.Date(2026, time.December, day, 0, 0, 0, 0, time.UTC)
 }
 
-// A sitting's batch is written whole into the store: 14 tickets named for their days, from the day after the sitting,
-// each verifying as a device verifies it, and no temporary directory left; a revocation's holds 15, the first for
-// the sitting's own day. A batch past 14 days, one with no version, and one whose certificate ends first are refused.
-func TestComputePolicyTicketsSignWritesTheBatchWhole(t *testing.T) {
+// A sitting's batch is written whole into the store: 35 tickets named for their days, from the day after the sitting,
+// each verifying as a device verifies it, and no temporary directory left; a revocation's holds 36, the first for
+// the sitting's own day. A batch past 35 days is refused.
+func TestComputePolicyAttachWritesTheBatchWhole(t *testing.T) {
 	world := newTestComputePolicyWorld(t)
 	batch := world.signBatch(t, "1")
-	if names := testComputePolicyNames(t, batch); !slices.Equal(names, testComputePolicyDays(testComputePolicyDecember(2), 14)) {
+	if names := testComputePolicyNames(t, batch); !slices.Equal(names, testComputePolicyDays(testComputePolicyDecember(2), 35)) {
 		t.Errorf("the batch's files %q", names)
 	}
 	builder := newComputePolicyCommandBuilder(world.settings, false)
 	tickets, refusals, err := readComputePolicyTicketFiles(builder, batch, world.settings)
-	if err != nil || len(refusals) != 0 || len(tickets) != 14 {
+	if err != nil || len(refusals) != 0 || len(tickets) != 35 {
 		t.Fatalf("%d tickets, %q, %v", len(tickets), refusals, err)
 	}
 	for _, entry := range tickets {
@@ -98,7 +107,7 @@ func TestComputePolicyTicketsSignWritesTheBatchWhole(t *testing.T) {
 	}
 	revocation := world.signBatch(t, "2", "--revocation")
 	names := testComputePolicyNames(t, revocation)
-	if len(names) != 15 || names[0] != "2026-12-01.bin" || names[14] != "2026-12-15.bin" {
+	if len(names) != 36 || names[0] != "2026-12-01.bin" || names[35] != "2027-01-05.bin" {
 		t.Errorf("the revocation's files %q", names)
 	}
 	for _, name := range world.storeBatches(t) {
@@ -106,18 +115,9 @@ func TestComputePolicyTicketsSignWritesTheBatchWhole(t *testing.T) {
 			t.Errorf("a temporary directory was left: %s", name)
 		}
 	}
-	late := testComputePolicySitting.Add(15 * 24 * time.Hour).Format(time.RFC3339)
-	if _, err := world.run("tickets sign", "--store="+world.store, "--key="+world.policyCertificate, "--policy=1", "--expires="+late); err == nil {
-		t.Error("a batch past 14 days")
-	}
-	if _, err := world.run("tickets sign", "--store="+world.store, "--key="+world.policyCertificate); err == nil {
-		t.Error("a batch naming no version")
-	}
-	_, shortKey := testComputePolicyKey(t, "short")
-	short := world.writeCertificate(t, "short", testComputePolicyCertify(t, shortKey, world.releaseKey, sidecar.ComputePolicyNamespace,
-		testComputePolicySitting.Add(-24*time.Hour), testComputePolicySitting.Add(10*24*time.Hour)))
-	if _, err := world.run("tickets sign", "--store="+world.store, "--key="+short, "--policy=1"); err == nil || !strings.Contains(err.Error(), "before") {
-		t.Errorf("a certificate ending before the batch: %v", err)
+	late := testComputePolicySitting.Add(36 * 24 * time.Hour).Format(time.RFC3339)
+	if _, err := world.run("sitting", filepath.Join(world.directory, "late"), "--tickets=1", "--expires="+late); err == nil {
+		t.Error("a batch past 35 days")
 	}
 	if len(world.storeBatches(t)) != 2 {
 		t.Errorf("a refused batch was written: %q", world.storeBatches(t))
@@ -141,11 +141,11 @@ func TestTicketReleasePublishesOnlyStarted(t *testing.T) {
 	if released := world.released(t); !slices.Equal(released, []string{"2026-12-02.bin"}) {
 		t.Fatalf("released %q\n%s", released, out)
 	}
-	if names := testComputePolicyNames(t, batch); len(names) != 13 || slices.Contains(names, "2026-12-02.bin") {
+	if names := testComputePolicyNames(t, batch); len(names) != 34 || slices.Contains(names, "2026-12-02.bin") {
 		t.Errorf("the store after the release: %q", names)
 	}
 	builder := newComputePolicyCommandBuilder(world.settings, false)
-	ticket, err := builder.VerifyTicket(testComputePolicyRead(t, filepath.Join(world.tree, "tickets", "2026-12-02.bin")), nil)
+	ticket, err := builder.VerifyTicket(testComputePolicyRead(t, filepath.Join(world.tree, "tickets", "2026-12-02.bin")))
 	if err != nil || !ticket.NotBefore.Equal(testComputePolicyDecember(2)) {
 		t.Fatalf("the released ticket: %v", err)
 	}
@@ -169,20 +169,20 @@ func TestTicketReleaseDeletesOlderUnreleased(t *testing.T) {
 	if released := world.released(t); !slices.Equal(released, testComputePolicyDays(testComputePolicyDecember(2), 7)) {
 		t.Fatalf("a week of releases: %q", released)
 	}
-	if names := testComputePolicyNames(t, first); len(names) != 7 {
+	if names := testComputePolicyNames(t, first); len(names) != 28 {
 		t.Fatalf("the first batch's unreleased: %q", names)
 	}
 	world.clock.AdvanceTo(testComputePolicyDecember(8).Add(10 * time.Hour))
 	second := world.signBatch(t, "1")
 	world.clock.AdvanceTo(testComputePolicyDecember(8).Add(10*time.Hour + time.Minute))
 	out := world.must(t, "tickets release", "--store="+world.store, "--tree="+world.tree)
-	if !strings.Contains(out, "deleted 7 unreleased tickets of batch "+filepath.Base(first)) {
+	if !strings.Contains(out, "deleted 28 unreleased tickets of batch "+filepath.Base(first)) {
 		t.Errorf("the release printed:\n%s", out)
 	}
 	if testComputePolicyExists(first) {
 		t.Errorf("the superseded batch's tickets are still held: %q", testComputePolicyNames(t, first))
 	}
-	if names := testComputePolicyNames(t, second); !slices.Equal(names, testComputePolicyDays(testComputePolicyDecember(9), 14)) {
+	if names := testComputePolicyNames(t, second); !slices.Equal(names, testComputePolicyDays(testComputePolicyDecember(9), 35)) {
 		t.Errorf("the newest batch: %q", names)
 	}
 	if released := world.released(t); !slices.Equal(released, testComputePolicyDays(testComputePolicyDecember(2), 7)) {
@@ -191,7 +191,7 @@ func TestTicketReleaseDeletesOlderUnreleased(t *testing.T) {
 	world.clock.AdvanceTo(testComputePolicyDecember(9))
 	world.must(t, "tickets release", "--store="+world.store, "--tree="+world.tree)
 	builder := newComputePolicyCommandBuilder(world.settings, false)
-	ticket, err := builder.VerifyTicket(testComputePolicyRead(t, filepath.Join(world.tree, "tickets", "2026-12-09.bin")), nil)
+	ticket, err := builder.VerifyTicket(testComputePolicyRead(t, filepath.Join(world.tree, "tickets", "2026-12-09.bin")))
 	if err != nil || ticket.Batch.Id.String() != filepath.Base(second) {
 		t.Errorf("December 9's ticket is of batch %s: %v", ticket.Batch.Id, err)
 	}
@@ -210,7 +210,7 @@ func TestTicketReleaseRevocationBindsAtOnce(t *testing.T) {
 	second := filepath.Join(world.directory, "work-2.json")
 	world.must(t, "build", second, "--previous="+filepath.Join(world.tree, "1.json"), "--changes="+world.writeChanges(t, "revoke.json",
 		`{"revoke": {"profiles": ["teetest-2026.12.1"], "chips": [], "gpu_serials": []}}`))
-	world.must(t, "sign", second, "--key="+world.policyCertificate)
+	world.mustSign(t, second)
 	world.must(t, "publish", second, "--tree="+world.tree)
 	revocation := world.signBatch(t, "2", "--revocation")
 	world.must(t, "tickets release", "--store="+world.store, "--tree="+world.tree)
@@ -218,7 +218,7 @@ func TestTicketReleaseRevocationBindsAtOnce(t *testing.T) {
 		t.Errorf("the store holds %q", batches)
 	}
 	builder := newComputePolicyCommandBuilder(world.settings, false)
-	ticket, err := builder.VerifyTicket(testComputePolicyRead(t, filepath.Join(world.tree, "tickets", "2026-12-03.bin")), nil)
+	ticket, err := builder.VerifyTicket(testComputePolicyRead(t, filepath.Join(world.tree, "tickets", "2026-12-03.bin")))
 	if err != nil || ticket.PolicyVersion != 2 || !ticket.NotBefore.Equal(revokedAt) || !ticket.Current(revokedAt, world.settings.build.Attest) {
 		t.Errorf("December 3's ticket after the revocation: %+v, %v", ticket, err)
 	}
@@ -238,12 +238,12 @@ func TestTicketReleaseHoldsATicketWhosePolicyIsNotServed(t *testing.T) {
 	if err == nil || !strings.Contains(out, "names version 2, which the tree does not serve") || len(world.released(t)) != 0 {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if names := testComputePolicyNames(t, batch); len(names) != 14 {
+	if names := testComputePolicyNames(t, batch); len(names) != 35 {
 		t.Errorf("the held ticket left the store: %q", names)
 	}
 	second := filepath.Join(world.directory, "work-2.json")
 	world.must(t, "build", second, "--previous="+filepath.Join(world.tree, "1.json"))
-	world.must(t, "sign", second, "--key="+world.policyCertificate)
+	world.mustSign(t, second)
 	world.must(t, "publish", second, "--tree="+world.tree)
 	world.must(t, "tickets release", "--store="+world.store, "--tree="+world.tree)
 	if released := world.released(t); !slices.Equal(released, []string{"2026-12-02.bin"}) {
@@ -281,5 +281,84 @@ func TestTicketReleaseNeverReplacesANewerBatchsTicket(t *testing.T) {
 	}
 	if !bytes.Equal(testComputePolicyRead(t, filepath.Join(world.tree, "tickets", "2026-12-02.bin")), served) {
 		t.Error("the newer batch's ticket was replaced")
+	}
+}
+
+// The build machine's nightly sitting is one ticket from now for 72 hours, released at once; status reads its end and
+// pages once it is 12 hours late, not at 10 days, and verify says whose it is.
+func TestComputePolicyNightlyTicket(t *testing.T) {
+	world := newTestComputePolicyWorld(t)
+	world.publishFirst(t)
+	batch := world.signBatch(t, "1", "--nightly")
+	if names := testComputePolicyNames(t, batch); !slices.Equal(names, []string{"2026-12-01.bin"}) {
+		t.Fatalf("the nightly batch's files %q", names)
+	}
+	world.must(t, "tickets release", "--store="+world.store, "--tree="+world.tree)
+	if released := world.released(t); !slices.Equal(released, []string{"2026-12-01.bin"}) || len(world.storeBatches(t)) != 0 {
+		t.Fatalf("released %q, and the store keeps %q", released, world.storeBatches(t))
+	}
+	path := filepath.Join(world.tree, "tickets", "2026-12-01.bin")
+	out := world.must(t, "verify", path)
+	if !strings.HasPrefix(out, "ticket for version 1 from 2026-12-01T10:00:00Z until 2026-12-04T10:00:00Z, signed by the build machine's keys ") {
+		t.Errorf("verify printed:\n%s", out)
+	}
+	out = world.must(t, "status", world.tree, "--store="+world.store)
+	if !strings.Contains(out, "published until: 2026-12-04T10:00:00Z\n") || strings.Contains(out, "page:") {
+		t.Errorf("status after the nightly ticket:\n%s", out)
+	}
+	world.clock.AdvanceTo(testComputePolicySitting.Add(37 * time.Hour))
+	if out = world.must(t, "status", world.tree, "--store="+world.store); !strings.Contains(out, "page: the build machine's last ticket") {
+		t.Errorf("status 13 hours late:\n%s", out)
+	}
+	world.clock.AdvanceTo(testComputePolicySitting.Add(72 * time.Hour))
+	if out, err := world.run("verify", path); err == nil || !strings.Contains(err.Error(), "is not current") {
+		t.Errorf("verify at its end: %v\n%s", err, out)
+	}
+	for _, flags := range [][]string{{"--revocation"}, {"--expires=2026-12-03T00:00:00Z"}} {
+		if _, err := world.run("sitting", append([]string{filepath.Join(world.directory, "both"), "--tickets=1", "--nightly"}, flags...)...); err == nil {
+			t.Errorf("--nightly with %q", flags)
+		}
+	}
+}
+
+// attach takes both signatures of the owner or both of the build machine, and writes nothing for one of each, nor for
+// the build machine's over the owner's 35 days.
+func TestComputePolicyAttachTakesEitherSignerNeverOneOfEach(t *testing.T) {
+	world := newTestComputePolicyWorld(t)
+	world.publishFirst(t)
+	sitting := func(name string, flags ...string) string {
+		directory := filepath.Join(world.directory, name)
+		world.must(t, "sitting", append([]string{directory, "--tickets=1"}, flags...)...)
+		return directory
+	}
+	for name, keys := range map[string]*sidecar.ComputePolicySigningKeys{
+		"the owner's Ed25519 with the build machine's ML-DSA-87": {Ed25519: world.releaseKeys.Ed25519, MlDsa87: world.builderKeys.MlDsa87, MlDsa87Context: sidecar.ComputePolicyBuilderContext},
+		"the build machine's Ed25519 with the owner's ML-DSA-87": {Ed25519: world.builderKeys.Ed25519, MlDsa87: world.releaseKeys.MlDsa87},
+		"the build machine's under a release's label":            {Ed25519: world.builderKeys.Ed25519, MlDsa87: world.builderKeys.MlDsa87},
+	} {
+		directory := sitting(strings.ReplaceAll(name, " ", "-"), "--nightly")
+		world.signStatement(t, directory, keys)
+		if _, err := world.run("attach", directory, "--store="+world.store); !errors.Is(err, sidecar.ErrComputePolicyRefused) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	month := sitting("month")
+	world.signStatement(t, month, world.builderKeys)
+	if _, err := world.run("attach", month, "--store="+world.store); !errors.Is(err, sidecar.ErrComputePolicyRefused) {
+		t.Errorf("35 days by the build machine: %v", err)
+	}
+	if batches := world.storeBatches(t); len(batches) != 0 {
+		t.Fatalf("a refused batch was written: %q", batches)
+	}
+	// the build machine renews the policy unchanged, and a device of both pins takes it
+	second := filepath.Join(world.directory, "work-2.json")
+	world.must(t, "build", second, "--previous="+filepath.Join(world.tree, "1.json"))
+	directory := filepath.Join(world.directory, "renewal")
+	world.must(t, "sitting", directory, "--policy="+second, "--tickets=2", "--nightly")
+	world.signStatement(t, directory, world.builderKeys)
+	world.must(t, "attach", directory, "--store="+world.store)
+	out := world.must(t, "publish", filepath.Join(directory, "2.json"), "--tree="+world.tree)
+	if out += world.must(t, "verify", filepath.Join(world.tree, "2.json")); !strings.Contains(out, "version 2 verifies") || !strings.Contains(out, "signed by the build machine's keys ") {
+		t.Errorf("the renewal:\n%s", out)
 	}
 }

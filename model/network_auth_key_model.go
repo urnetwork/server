@@ -49,6 +49,10 @@ package model
 // re-joined, or within the hour after it expires (RemoveExpiredNetworkAuthKeys),
 // so none outlives the 90 days §2.8 publishes.
 //
+// A key may have a name, which a person's device seals so that only the team's
+// devices read it (sidecar's sealed auth key names). The server keeps the sealed
+// bytes beside the key and never looks into them; nothing is decided by one.
+//
 // Nothing here reads or writes network_auth_key unless MG1 is linked
 // (server.SidecarMg1Linked); until then each route answers that auth keys are
 // not available, and nothing is consumed.
@@ -92,6 +96,8 @@ type NetworkAuthKeySettings struct {
 	// The longest lifetime of a new API key, and the lifetime of one created
 	// without an expiry: 365 days (§7.8; §2.8 api-11 publishes it).
 	ApiKeyMaxLifetime time.Duration
+	// The most bytes a key's sealed name may have.
+	SealedNameMaxByteCount int
 	// The longest lifetime of a key a network OAuth client's token creates: an
 	// hour (§7.8's "auth_keys' ≤1 h keys", D-TEAM-6), so CI's keys pair with its
 	// Delegation and never outlive a run.
@@ -107,6 +113,7 @@ func DefaultNetworkAuthKeySettings() *NetworkAuthKeySettings {
 		MaxTagCount:            64,
 		ApiKeyMaxLifetime:      365 * 24 * time.Hour,
 		OauthClientMaxLifetime: time.Hour,
+		SealedNameMaxByteCount: 560,
 	}
 }
 
@@ -300,12 +307,12 @@ func authKeyReachOf(clientSession *session.ClientSession) authKeyReach {
 		return ScopesPermit(scopes, permission)
 	}
 	if byJwt.MemberId != nil {
-		role, ok := MemberRole(clientSession.Ctx, byJwt.NetworkId, *byJwt.MemberId)
+		access, ok := MemberRole(clientSession.Ctx, byJwt.NetworkId, *byJwt.MemberId)
 		if !ok {
 			return authKeyReachNone
 		}
 		permits = func(permission RolePermission) bool {
-			return RoleAndScopesPermit(role, scopes, permission)
+			return AccessAndScopesPermit(access, scopes, permission)
 		}
 	}
 	switch {
@@ -673,6 +680,8 @@ type PublicNetworkAuthKey struct {
 	MaxUses     int       `json:"max_uses"`
 	Ephemeral   bool      `json:"ephemeral"`
 	PreApproved bool      `json:"pre_approved"`
+	// the key's name as a device sealed it, base64, left out for none
+	SealedName []byte `json:"sealed_name,omitempty"`
 }
 
 type GetNetworkAuthKeysResult struct {
@@ -711,7 +720,8 @@ func GetNetworkAuthKeys(clientSession *session.ClientSession) (*GetNetworkAuthKe
 					use_count,
 					max_uses,
 					ephemeral,
-					pre_approved
+					pre_approved,
+					sealed_name
 				FROM network_auth_key
 				WHERE network_id = $1 AND $2 < expire_time `+creatorClause+`
 				ORDER BY auth_key_id
@@ -732,6 +742,7 @@ func GetNetworkAuthKeys(clientSession *session.ClientSession) (*GetNetworkAuthKe
 					&authKey.MaxUses,
 					&authKey.Ephemeral,
 					&authKey.PreApproved,
+					&authKey.SealedName,
 				))
 				authKey.Tags = []string{}
 				for _, tagId := range tagIds {
@@ -744,6 +755,67 @@ func GetNetworkAuthKeys(clientSession *session.ClientSession) (*GetNetworkAuthKe
 	return &GetNetworkAuthKeysResult{
 		AuthKeys: authKeys,
 	}, nil
+}
+
+type NameAuthKeyArgs struct {
+	AuthKeyId server.Id `json:"auth_key_id"`
+	// the name as a device of the network sealed it, base64; empty takes it away
+	SealedName []byte `json:"sealed_name"`
+}
+
+type NameAuthKeyError struct {
+	Message string `json:"message"`
+}
+
+type NameAuthKeyResult struct {
+	Error *NameAuthKeyError `json:"error,omitempty"`
+}
+
+// Keeps the sealed name of one of the session's network's unexpired keys, in
+// place of any earlier one: for whoever may revoke the key, the network's every
+// key or only their own, another's answering as no such key
+// (authKeyCreatorFilterOf). The bytes are never read, logged or judged but for
+// their count, and no notice or admin event is owed, since a name changes
+// nothing a key does.
+func NameAuthKey(nameAuthKey *NameAuthKeyArgs, clientSession *session.ClientSession) (*NameAuthKeyResult, error) {
+	if !server.SidecarMg1Linked() {
+		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, authKeysUnavailableMessage)
+	}
+	creatorUserId, ok := authKeyCreatorFilterOf(clientSession)
+	if !ok {
+		return nil, fmt.Errorf("%d %s", http.StatusForbidden, authKeyRoleRefusedMessage)
+	}
+	if maxByteCount := DefaultNetworkAuthKeySettings().SealedNameMaxByteCount; maxByteCount < len(nameAuthKey.SealedName) {
+		return &NameAuthKeyResult{Error: &NameAuthKeyError{
+			Message: fmt.Sprintf("An auth key's sealed name has at most %d bytes.", maxByteCount),
+		}}, nil
+	}
+	named := false
+	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
+		tag := server.RaisePgResult(tx.Exec(
+			clientSession.Ctx,
+			`
+				UPDATE network_auth_key
+				SET sealed_name = $5
+				WHERE
+					auth_key_id = $1 AND
+					network_id = $2 AND
+					$3 < expire_time AND
+					($4::uuid IS NULL OR creator_user_id = $4::uuid)
+			`,
+			nameAuthKey.AuthKeyId,
+			clientSession.ByJwt.NetworkId,
+			authKeyNow(),
+			creatorUserId,
+			// never nil, which would be no value for the column
+			append([]byte{}, nameAuthKey.SealedName...),
+		))
+		named = tag.RowsAffected() == 1
+	})
+	if !named {
+		return &NameAuthKeyResult{Error: &NameAuthKeyError{Message: "No such auth key."}}, nil
+	}
+	return &NameAuthKeyResult{}, nil
 }
 
 type RevokeAuthKeyArgs struct {

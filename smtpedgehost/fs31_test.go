@@ -14,7 +14,7 @@ package smtpedgehost
 //     sidecar_testhooks build's), since no setup has run (SMTP-M9-27), so every session is smtpproof's edgeSession
 //     and every part is held to the reference relation;
 //   - the sender is smtpproof's Prover under that set, each stream reaching the engine as the ur/smtpedge listener
-//     hands one over and its parts through the root's own channel (sidecar.NewSmtpProofTestChannel);
+//     hands one over, its parts records of that stream (sidecar.NewSmtpProofStream);
 //   - the world is sidecartest's MxWorld with one ScriptedMx or RecordMx at the recipient domain, and the sending
 //     address's FCrDNS.
 //
@@ -715,15 +715,6 @@ func (self *t3Fs31Block) stream() net.Conn {
 	return sidecarEnd
 }
 
-// See sidecar.SmtpProofTestCaller: a call to the ticket's listener lands on the engine's handler from the device's
-// client.
-func (self *t3Fs31Block) Call(ctx context.Context, clientId sidecar.Id, messageType protocol.MessageType, body []byte, options *sidecar.CallOptions) ([]byte, error) {
-	if clientId != self.edgeClientId {
-		return nil, errT3SendCallClient
-	}
-	return self.listener.Call(ctx, self.clientId, messageType, body)
-}
-
 // The channel as a sender submits its parts, through rewrite where the row has one, the parts the edge took and the
 // first it refused kept.
 type t3Fs31Channel struct {
@@ -877,12 +868,13 @@ func t3Fs31RunCell(t testing.TB, row *t3Fs31Row, cell *t3Fs31Cell) {
 	settings := smtpproof.DefaultProverSettings()
 	settings.SuiteOrder = []uint16{cell.suite}
 	settings.ForceData = cell.data && !row.unforced
-	channel := &t3Fs31Channel{inner: sidecar.NewSmtpProofTestChannel(block, block.edgeClientId, answer.GetSendId(), sidecar.DefaultSmtpSenderSettings()), rewrite: row.part}
+	stream := sidecar.NewSmtpProofStream(conn, answer.GetSendId(), sidecar.DefaultSmtpSenderSettings(), nil)
+	channel := &t3Fs31Channel{inner: stream, rewrite: row.part}
 	ctx, cancel := context.WithTimeout(context.Background(), t3SendGuardTimeout)
 	defer cancel()
-	prover, senderConn, senderChannel := sidecar.SmtpProver(nil), conn, sidecar.SmtpProofChannel(channel)
+	prover, senderConn, senderChannel := sidecar.SmtpProver(nil), net.Conn(stream), sidecar.SmtpProofChannel(channel)
 	if attack != nil {
-		prover, senderConn, senderChannel = attack.NewProver(settings), attack.Conn(conn), attack.Channel(channel)
+		prover, senderConn, senderChannel = attack.NewProver(settings), attack.Conn(stream), attack.Channel(channel)
 	} else {
 		prover = block.keySet.NewProver(settings)
 	}
@@ -924,7 +916,7 @@ func t3Fs31RunCell(t testing.TB, row *t3Fs31Row, cell *t3Fs31Cell) {
 			t.Errorf("%s: the connection did not end after QUIT", name)
 		}
 	}
-	conn.Close()
+	stream.Close()
 	block.close()
 
 	transactions := mx.Transactions()

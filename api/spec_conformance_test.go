@@ -241,6 +241,7 @@ func registry() []specEndpoint {
 		{"GET", "/network/auth-keys", nil, rt(model.GetNetworkAuthKeysResult{})},
 		{"POST", "/network/auth-keys", rt(model.CreateAuthKeyArgs{}), rt(model.CreateAuthKeyResult{})},
 		{"POST", "/network/auth-key-revoke", rt(model.RevokeAuthKeyArgs{}), rt(model.RevokeAuthKeyResult{})},
+		{"POST", "/network/auth-key-name", rt(model.NameAuthKeyArgs{}), rt(model.NameAuthKeyResult{})},
 		{"POST", "/network/team-create", rt(model.CreateNetworkTeamArgs{}), rt(model.CreateNetworkTeamResult{})},
 		{"POST", "/network/team-delete", rt(model.DeleteNetworkTeamArgs{}), rt(controller.NetworkRemoveResult{})},
 		{"GET", "/network/members", nil, rt(model.GetNetworkMembersResult{})},
@@ -264,6 +265,9 @@ func registry() []specEndpoint {
 		{"GET", "/oauth/applications", nil, rt(oauth.GetApplicationsResult{})},
 		{"POST", "/oauth/application-revoke", rt(oauth.RevokeApplicationArgs{}), rt(oauth.RevokeApplicationResult{})},
 		{"POST", "/network/team-checkout", rt(controller.TeamCheckoutArgs{}), rt(controller.TeamCheckoutResult{})},
+		{"GET", "/network/team-billing", nil, rt(controller.NetworkTeamBillingResult{})},
+		{"POST", "/network/team-seats-quote", rt(controller.TeamSeatsQuoteArgs{}), rt(controller.TeamSeatsQuoteResult{})},
+		{"POST", "/network/team-seats", rt(controller.TeamSeatsArgs{}), rt(controller.TeamSeatsResult{})},
 		{"POST", "/acl/ack", rt(model.AclAckArgs{}), rt(model.AclAckResult{})},
 		{"POST", "/acl/invite", rt(model.AclInviteArgs{}), rt(model.AclInviteResult{})},
 		{"POST", "/acl/accept-invite", rt(model.AclAcceptInviteArgs{}), rt(model.NetworkBridgeShareResult{})},
@@ -386,6 +390,8 @@ func registry() []specEndpoint {
 		{"GET", "/abuse/cases", nil, rt(model.AbuseNetworkCasesResult{})},
 		{"POST", "/abuse/appeal", rt(model.AbuseAppealArgs{}), rt(model.AbuseAppealResult{})},
 		{"GET", "/abuse/status", nil, rt(sidecar.AbuseStatus{})},
+		// §15.9's deleted Burner addresses, refused in DNS
+		{"POST", "/mail/burned", rt(sidecar.MailBurnedArgs{}), rt(sidecar.MailBurnedResult{})},
 		// §14.14's smtpedge routes (SMTP-M9-19)
 		{"POST", "/smtp/dkim-keys", rt(sidecar.SmtpDkimKeysArgs{}), rt(sidecar.SmtpDkimKeysResult{})},
 		{"GET", "/smtp/status", nil, rt(model.SmtpStatusResult{})},

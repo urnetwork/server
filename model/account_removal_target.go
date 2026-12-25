@@ -84,10 +84,10 @@ func (self *AccountRemoval) resolveInTx(ctx context.Context, tx server.PgTx) boo
 			return false
 		}
 		var name string
-		var role NetworkMemberRole
+		var access NetworkMemberAccess
 		found := false
 		result, err := tx.Query(ctx, `
-			SELECT n.network_name, m.role
+			SELECT n.network_name, m.role, m.rights
 			FROM network_member m
 			JOIN network_team t ON t.network_id = m.network_id
 			JOIN network n ON n.network_id = t.network_id
@@ -99,16 +99,16 @@ func (self *AccountRemoval) resolveInTx(ctx context.Context, tx server.PgTx) boo
 		`, credential.NetworkId, *credential.MemberId, credential.UserId, AuthTypeTeamOwnerOfRecord, server.NowUtc())
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
-				server.Raise(result.Scan(&name, &role))
+				server.Raise(result.Scan(&name, &access.Role, &access.Rights))
 				found = true
 			}
 		})
-		if !found || !role.Permits(RolePermissionAccount) {
+		if !found || !access.Permits(RolePermissionAccount) {
 			return false
 		}
 		if self.team {
 			self.networkId, self.networkName = credential.NetworkId, name
-			return role.Permits(RolePermissionOwner)
+			return access.Permits(RolePermissionOwner)
 		}
 	} else if self.team {
 		return false
@@ -269,6 +269,10 @@ func removeAccountUserInTx(ctx context.Context, tx server.PgTx, networkId server
 		batch.Queue(`DELETE FROM network_user_auth_password WHERE user_id = $1`, userId)
 		batch.Queue(`DELETE FROM network_user_auth_sso WHERE user_id = $1`, userId)
 		batch.Queue(`DELETE FROM network_user_auth_seedphrase WHERE user_id = $1`, userId)
+		if server.SidecarMg7Linked() {
+			// a Team's mail that this person turned off stays off, by nobody
+			batch.Queue(`UPDATE mail_network_off SET user_id = NULL WHERE user_id = $1`, userId)
+		}
 	})
 	removeNetworkMembershipsOfUserInTx(ctx, tx, userId)
 	return auths

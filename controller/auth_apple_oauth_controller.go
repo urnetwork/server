@@ -9,7 +9,8 @@ import (
 )
 
 // Sign in with Apple for the apps that have no native Apple flow (android,
-// windows, linux). Apple has no SDK for those platforms, so the app opens
+// windows, linux) and for ur.io, whose /app runs no script of Apple's. Apple
+// has no SDK for those platforms, so the app opens
 // Apple's authorize page in the system browser (a Custom Tab on android):
 //
 //	https://appleid.apple.com/auth/authorize?client_id=<services id>
@@ -21,6 +22,8 @@ import (
 //
 //	<scheme>://oauth/apple?state=<state>&id_token=<jwt>&code=<code>&user=<json>
 //	<scheme>://oauth/apple?state=<state>&error=<message>
+//	https://ur.io/auth/apple/callback#state=<state>&id_token=<jwt>    (platform "web")
+//	https://ur.io/auth/apple/callback#state=<state>&error=<message>   (platform "web")
 //
 // Nothing is stored or verified here beyond the shape: the app checks that
 // `state` is the attempt it started and that the identity token carries the
@@ -34,10 +37,21 @@ import (
 //
 //	android (default)           ur://oauth/apple
 //	windows, linux, macos, ios  urnetwork://oauth/apple
+//	web                         https://ur.io/auth/apple/callback
+//
+// ur.io's page gets the result in the fragment, which never reaches a server,
+// and only what it signs in with: the identity token, not the code and not the
+// name. The page's address is fixed here, so a state cannot name another one.
 
 const appleOAuthCallbackMaxBodyBytes = 64 * 1024
 
 const appleOAuthReturnPath = "oauth/apple"
+
+// the state claim of an attempt that returns to ur.io's callback page, and
+// that page
+const appleOAuthWebPlatform = "web"
+
+const appleOAuthWebReturnUrl = "https://ur.io/auth/apple/callback"
 
 // oauthSchemes is the app redirect scheme per platform claim, for every
 // provider callback that hands a browser flow back to an app.
@@ -84,14 +98,14 @@ func AppleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, location, http.StatusFound)
 }
 
-// AppleOAuthReturnLocation builds the app redirect for Apple's callback
-// parameters. False when there is no state to hand back.
+// AppleOAuthReturnLocation builds the redirect to the app, or to ur.io's
+// callback page, for Apple's callback parameters. False when there is no state to hand back.
 func AppleOAuthReturnLocation(params url.Values) (string, bool) {
 	state := strings.TrimSpace(params.Get("state"))
 	if state == "" {
 		return "", false
 	}
-	scheme := oauthSchemeForState(state)
+	web := oauthPlatformForState(state) == appleOAuthWebPlatform
 
 	values := url.Values{}
 	values.Set("state", state)
@@ -101,18 +115,21 @@ func AppleOAuthReturnLocation(params url.Values) (string, bool) {
 		if idToken := strings.TrimSpace(params.Get("id_token")); idToken != "" {
 			values.Set("id_token", idToken)
 		}
-		if code := strings.TrimSpace(params.Get("code")); code != "" {
+		if code := strings.TrimSpace(params.Get("code")); code != "" && !web {
 			values.Set("code", code)
 		}
 		// the name and email Apple sends on the first authorization only
-		if user := strings.TrimSpace(params.Get("user")); user != "" {
+		if user := strings.TrimSpace(params.Get("user")); user != "" && !web {
 			values.Set("user", user)
 		}
 		if !values.Has("id_token") {
 			values.Set("error", "Apple did not return an identity token.")
 		}
 	}
-	return scheme + "://" + appleOAuthReturnPath + "?" + values.Encode(), true
+	if web {
+		return appleOAuthWebReturnUrl + "#" + values.Encode(), true
+	}
+	return oauthSchemeForState(state) + "://" + appleOAuthReturnPath + "?" + values.Encode(), true
 }
 
 // oauthSchemeForState reads the optional `platform` claim of an attempt's

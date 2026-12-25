@@ -525,6 +525,7 @@ func TestRejectsNonOauthCredentials(t *testing.T) {
 // rfc 8707 audience binding.
 func TestRejectsTokenForAnotherResource(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer installMcpTestIssuer(t)()
 		serverURL, cleanup := startTestServer(t)
 		defer cleanup()
 
@@ -573,6 +574,7 @@ func TestProtectedResourceMetadataIsPublic(t *testing.T) {
 // the scope to request, rather than a blanket failure.
 func TestToolScopeIsEnforced(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer installMcpTestIssuer(t)()
 		serverURL, cleanup := startTestServer(t)
 		defer cleanup()
 
@@ -689,8 +691,8 @@ func TestMcpServerSettingsFollowTheProcessScopeSettings(t *testing.T) {
 	connect.AssertEqual(t, DefaultMcpServerSettings().fetchLive(), true)
 }
 
-// With the setting on, the server lists fetch beside providerLocations and
-// gives the fetch instructions, as before the Bot launch; a token's mcp:fetch
+// With the setting on, the server lists fetch beside providerLocations and the
+// enclave tools, and gives the fetch instructions, as before the Bot launch; a token's mcp:fetch
 // is taken, and the metadata names it.
 func TestLiveFetchToolAndScopeAreUnchanged(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -707,6 +709,11 @@ func TestLiveFetchToolAndScopeAreUnchanged(t *testing.T) {
 		connect.AssertEqual(t, listedToolNames(t, ctx, clientSession), map[string]bool{
 			"providerLocations": true,
 			"fetch":             true,
+			"enclave_status":    true,
+			"enclave_create":    true,
+			"enclave_stop":      true,
+			"disclosure_ack":    true,
+			"ur":                true,
 		})
 		connect.AssertEqual(t, clientSession.InitializeResult().Instructions, McpInstructions)
 
@@ -714,12 +721,12 @@ func TestLiveFetchToolAndScopeAreUnchanged(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, tokenInfo.Scopes, []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch})
 
-		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch})
+		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch, oauth.ScopeMcpEnclave})
 	})
 }
 
 // With fetch retired, tools/list lacks fetch, even for a token that carries
-// mcp:fetch, and keeps providerLocations; the instructions say fetch went.
+// mcp:fetch, and keeps providerLocations and the enclave tools; the instructions say fetch went.
 func TestRetiredFetchIsNotListed(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		defer installMcpTestIssuer(t)()
@@ -732,6 +739,11 @@ func TestRetiredFetchIsNotListed(t *testing.T) {
 
 		connect.AssertEqual(t, listedToolNames(t, ctx, clientSession), map[string]bool{
 			"providerLocations": true,
+			"enclave_status":    true,
+			"enclave_create":    true,
+			"enclave_stop":      true,
+			"disclosure_ack":    true,
+			"ur":                true,
 		})
 		instructions := clientSession.InitializeResult().Instructions
 		connect.AssertEqual(t, instructions, McpInstructionsWithoutFetch)
@@ -754,7 +766,7 @@ func TestRetiredFetchScopeIsReadAsAbsent(t *testing.T) {
 		connect.AssertEqual(t, tokenInfo.Scopes, []string{oauth.ScopeMcpRead})
 		connect.AssertEqual(t, oauth.HasScope(tokenInfo.Scopes, oauth.ScopeMcpFetch), false)
 
-		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead})
+		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead, oauth.ScopeMcpEnclave})
 	})
 }
 
