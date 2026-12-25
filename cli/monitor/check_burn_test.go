@@ -106,7 +106,7 @@ func TestCheckBurnTakesTheRolloutFlagsForConnectAlone(t *testing.T) {
 // The stop rule for connect's waves (owner decisions 808, 810; QD-1458's twelfth answer): every NS answers over TCP
 // and UDP at one serial, each exchange's fresh signed denial, and after the canary its signed TXT, confirmed by some
 // listed block from its own signatures; every listed block reads ready as connect, at least one at the release, before
-// the canary and after it. Here ns1's answers come from block 0 and ns2's from block 1, each confirming only what it
+// the canary and after it, and each one at the release serves the zone at the public serial. Here ns1's answers come from block 0 and ns2's from block 1, each confirming only what it
 // served.
 func TestCheckBurnHoldsConnectOnEveryNsThroughTheListedBlocks(t *testing.T) {
 	const root = "zone.example."
@@ -125,8 +125,10 @@ func TestCheckBurnHoldsConnectOnEveryNsThroughTheListedBlocks(t *testing.T) {
 		otherCanaryUdp               bool
 		changedSignature             bool
 		staleCanary                  bool
-		wantChecks                   int
-		clear                        bool
+		// what a block answers for the serial it serves, in place of the public one
+		serials    map[int]string
+		wantChecks int
+		clear      bool
 	}
 	midRollout := [2]string{ready("g1", "new"), ready("beta", "old")}
 	var active atomic.Pointer[rolloutCase]
@@ -235,7 +237,13 @@ func TestCheckBurnHoldsConnectOnEveryNsThroughTheListedBlocks(t *testing.T) {
 				http.NotFound(w, r)
 				return
 			}
-			if probe := r.Header.Get(dnsservice.DnsRolloutProofHeader); probe != "" {
+			if probe := r.Header.Get(dnsservice.DnsRolloutProofHeader); probe == "serial "+root {
+				serial, ok := active.Load().serials[block]
+				if !ok {
+					serial = "7"
+				}
+				w.Header().Set(dnsservice.DnsRolloutProofHeader, serial)
+			} else if probe != "" {
 				if value, ok := receipts[block].LoadAndDelete(probe); ok {
 					w.Header().Set(dnsservice.DnsRolloutProofHeader, value.(string))
 				}
@@ -256,6 +264,9 @@ func TestCheckBurnHoldsConnectOnEveryNsThroughTheListedBlocks(t *testing.T) {
 		{label: "a listed block starting", start: [2]string{ready("g1", "new"), strings.Replace(ready("beta", "old"), "ok", "error not ready", 1)}, end: midRollout},
 		{label: "a listed block of another service", start: [2]string{ready("g1", "new"), strings.Replace(ready("beta", "old"), "connect", "dnsedge-1", 1)}, end: midRollout},
 		{label: "an answer from a block not listed", start: midRollout, end: midRollout, listed: []int{0}},
+		{label: "the restarted block's zone has not loaded", start: midRollout, end: midRollout, serials: map[int]string{0: ""}},
+		{label: "the restarted block serves an old zone", start: midRollout, end: midRollout, serials: map[int]string{0: "6"}},
+		{label: "the restarted block is ahead, and one of the release before knows no such question", start: midRollout, end: midRollout, serials: map[int]string{0: "8", 1: ""}, wantChecks: 1, clear: true},
 		{label: "old public DNS", start: midRollout, end: midRollout, unknownAtStart: "tcp udp"},
 		{label: "old public UDP", start: midRollout, end: midRollout, unknownAtStart: "udp"},
 		{label: "old public TCP", start: midRollout, end: midRollout, unknownAtStart: "tcp"},
