@@ -500,7 +500,7 @@ func TestE2eUserNet2(t *testing.T) {
 		awaitUserNetListing(ctx, t, home, []string{route(lan, office1, "active") + third, route(lan, office2, "active") + second})
 
 		// office2 sleeps and wakes: its rules are the log's, and it serves them again.
-		expectUserNetUnsent(t, closing, "office2 while it slept", office2)
+		expectUserNetUnsent(ctx, t, closing, "office2 while it slept", office2, acme.team.NetworkId)
 		office2.Stop()
 		awaitUserNetListing(ctx, t, home, []string{route(lan, office2, "active") + second})
 		office2.Start(ctx, t)
@@ -528,7 +528,7 @@ func TestE2eUserNet2(t *testing.T) {
 		awaitUserNetListing(ctx, t, home, []string{route(lan, office2, "active") + second}, route(wing, office2, "active"), "192.168.60.0/24")
 
 		// Ana revokes office1: its rule goes with the device, on every other one.
-		expectUserNetUnsent(t, closing, "office1 once revoked", office1)
+		expectUserNetUnsent(ctx, t, closing, "office1 once revoked", office1, acme.team.NetworkId)
 		revokeUserNetDevice(ctx, t, ana, office1.Binding.SidecarId)
 		awaitUserNetListing(ctx, t, home, []string{route(lan, office2, "active") + second}, route(lan, office1, "active"))
 		awaitUserNetListing(ctx, t, office2, []string{second}, route(lan, office1, "active"))
@@ -704,7 +704,8 @@ func TestE2eUserNet4(t *testing.T) {
 		// own or the one that drops its name, takes a new key, and his laptop certifies a fresh signer of the share under
 		// it, so the lost one's copy ends with the key.
 		first := globex.shareSigner(ctx, t, hals, shareId, 0)
-		expectUserNetUnsent(t, closing, "the lost laptop once revoked", lost)
+		// the share still binds the two networks here
+		expectUserNetUnsent(ctx, t, closing, "the lost laptop once revoked", lost, globex.team.NetworkId, acme.team.NetworkId)
 		revokeUserNetDevice(ctx, t, hal, lost.Binding.SidecarId)
 		globex.nameDevices(ctx, t, hals)
 		if renewed := globex.shareSigner(ctx, t, hals, shareId, first.Generation); bytes.Equal(renewed.CertSigned, first.CertSigned) {

@@ -337,7 +337,7 @@ func TestE2eUserNet1Phone(t *testing.T) {
 		// Dana takes the server out of her network on the phone. Nothing else happens there, and its name goes as well as
 		// its page (DESIGN.md 12.9).
 		zone := net1Zone(ctx, t, world.Phone)
-		expectUserNetUnsent(t, closing, "the server once removed", server)
+		expectUserNetUnsent(ctx, t, closing, "the server once removed", server, world.Network.NetworkId)
 		// the removal saves the configuration again, and the phone lets go of the entries before the save it had
 		hearUserNetLog(ctx, t, closing, world.Phone.app.Core().ConfigFollower().Client())
 		removeUserHomeDevice(ctx, t, world.Phone.app, server.Binding.SidecarId)
