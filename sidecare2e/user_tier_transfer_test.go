@@ -445,7 +445,7 @@ type userTierTransferPaid struct {
 	count userTierTransferCount
 	// what every meter debited, evs's among them
 	debited int64
-	// what the network's live balances are down by
+	// what the network's live balances are down by, what its open contracts only hold reserved left out
 	fell int64
 }
 
@@ -481,7 +481,7 @@ func (self *userTierStorageWorld) settledTransfer(ctx context.Context, meter *us
 		if err != nil {
 			self.t.Fatal(err)
 		}
-		after, err := worldNetworkLedger(settleCtx, networkId)
+		fell, err := userTierBalanceFall(settleCtx, networkId)
 		if err != nil {
 			self.t.Fatal(err)
 		}
@@ -499,7 +499,7 @@ func (self *userTierStorageWorld) settledTransfer(ctx context.Context, meter *us
 			for _, byteCount := range debited {
 				total += byteCount
 			}
-			return &userTierTransferPaid{count: count, debited: total, fell: after.DebitedByteCount()}
+			return &userTierTransferPaid{count: count, debited: total, fell: fell}
 		}
 		select {
 		case <-tick.C:
@@ -507,6 +507,29 @@ func (self *userTierStorageWorld) settledTransfer(ctx context.Context, meter *us
 			self.t.Fatalf("the usage batches debited %d of the %d bytes that crossed, %v waiting: %v", evs, count.total(), waiting, settleCtx.Err())
 		}
 	}
+}
+
+// What the debits took from networkId's in-window balances, as the rows hold them. worldNetworkLedger reads what the
+// network may still spend, which a contract between two of its devices lowers by all it reserves for as long as it is
+// open, and which pays only what crossed, by a debit of its own (§20.6's relay meter).
+func userTierBalanceFall(ctx context.Context, networkId server.Id) (fell int64, returnErr error) {
+	server.HandleError(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			result, err := conn.Query(ctx, `
+				SELECT COALESCE(SUM(start_balance_byte_count - balance_byte_count), 0)::bigint
+				FROM transfer_balance
+				WHERE network_id = $1 AND active = true AND start_time <= $2 AND $2 < end_time
+			`, networkId, server.NowUtc())
+			server.WithPgResult(result, err, func() {
+				if result.Next() {
+					server.Raise(result.Scan(&fell))
+				}
+			})
+		})
+	}, func(err error) {
+		returnErr = err
+	})
+	return fell, returnErr
 }
 
 // A file the team shares, and the member's device that may read it.
