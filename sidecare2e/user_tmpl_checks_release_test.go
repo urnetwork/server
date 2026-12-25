@@ -66,12 +66,22 @@ func TestE2eUserTmpl7Refused(t *testing.T) {
 			t.Fatalf("the true release's Guardrails: %s %v", raw, err)
 		}
 		world.shows(tmplLaptop, "the app's preview", raw, "acme/web")
+		preview := world.preview(t, "guardrails", "acme/web")
+		if !preview.CanInstall || preview.Runner != tmplChecksRunner || len(preview.Unsupported) != 0 {
+			t.Fatalf("the true release's preview: runner %q, unsupported %v, can install %t", preview.Runner, preview.Unsupported, preview.CanInstall)
+		}
 		// a chaos run loses evs's answer to what she files then, which asks her once and installs once
 		filed := qualification.disturb(t, world.World, world.lostWrite(world.laptop.core))
-		world.install(ctx, t, "guardrails", "acme/web")
+		asked, card := world.ask(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: "acme/web"}, preview)
 		filed()
-		if after := world.installCounts(ctx, t); after.programs != before.programs+1 || after.requests != before.requests+1 {
-			t.Fatalf("one install changed %+v to %+v", before, after)
+		if waiting := world.installCounts(ctx, t); waiting.programs != before.programs+1 || waiting.requests != before.requests+1 || waiting.writes != before.writes {
+			t.Fatalf("one install that waits for her yes changed %+v to %+v", before, waiting)
+		}
+		world.allow(ctx, t, card)
+		world.finish(ctx, t, asked, preview)
+		// her yes answered the one request, nothing asks her again, and the install pushed once
+		if after := world.installCounts(ctx, t); after.programs != before.programs+1 || after.requests != before.requests || len(world.git.Pushes()) != 1 {
+			t.Fatalf("one approved install changed %+v to %+v, with %d pushes", before, after, len(world.git.Pushes()))
 		}
 		world.unshown("finding")
 		world.closes(ctx, t, 0, tmplApproved, map[string]string{"source": tmplChecksCanary, "repository": "acme/web", "finding": "noExplicitAny"})
