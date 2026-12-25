@@ -397,7 +397,9 @@ func (self *thr6Work) start(ctx context.Context, t testing.TB) {
 	given := session.begin(ctx, "startup")
 	lines := regexp.MustCompile(`(?m)^[0-9a-f]{32} \| .*$`).FindAllString(given, -1)
 	if len(lines) != 3 {
-		t.Fatalf("the session starts with %d threads:\n%s", len(lines), given)
+		// ur status names the model rule that keeps a session's threads from it
+		status := self.claude.cli.converse(ctx, nil, "status")
+		t.Fatalf("the session starts with %d threads:\n%s\nur status: %v\n%s", len(lines), given, status.err, status.output)
 	}
 	for _, name := range []string{thr6Rounding, thr6Receipts, thr6Coupons} {
 		index := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, self.threads[name]+" ") })
