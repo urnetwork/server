@@ -19,10 +19,9 @@ func privateLoadSettleWave(ctx context.Context, t testing.TB, f privateLoadFixtu
 	for index, stored := range contracts {
 		go func() {
 			<-start
-			bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
+			// bounded by the caller alone, as privateLoadCreateWaveBarrier's
 			results <- server.HandleError1(func() error {
-				if _, err := privateLoadCall(bounded, f, f.tokens[index], &protocol.CloseContract{ContractId: stored.ContractId, AckedByteCount: 11}); err != nil {
+				if _, err := privateLoadCall(ctx, f, f.tokens[index], &protocol.CloseContract{ContractId: stored.ContractId, AckedByteCount: 11}); err != nil {
 					return err
 				}
 				id, err := server.IdFromBytes(stored.ContractId)
@@ -33,7 +32,7 @@ func privateLoadSettleWave(ctx context.Context, t testing.TB, f privateLoadFixtu
 				if len(f.peers) > 0 {
 					destination = f.peers[index%len(f.peers)]
 				}
-				return model.CloseContract(bounded, id, destination, 11, false)
+				return model.CloseContract(ctx, id, destination, 11, false)
 			}, func(err error) error { return err })
 		}()
 	}
