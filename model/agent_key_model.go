@@ -652,16 +652,14 @@ const (
 // Whether location is one the key's policy allows. A key with no locations
 // allows any. With locations, only a location the server resolves by its id
 // can be checked, so a location group, a device or the best available is
-// refused: the key could not tell where it would leave.
+// refused, beside a location id too: the key could not tell where it would
+// leave.
 func agentKeyLocationAllowed(ctx context.Context, policy *AgentKeyPolicy, location *sdk.ConnectLocation) bool {
 	if policy == nil || len(policy.Locations) == 0 {
 		return true
 	}
-	if location == nil || location.ConnectLocationId == nil || location.ConnectLocationId.LocationId == nil {
-		return false
-	}
-	locationId, err := server.IdFromBytes(location.ConnectLocationId.LocationId.Bytes())
-	if err != nil {
+	locationId, ok := onlyLocationId(location)
+	if !ok {
 		return false
 	}
 	resolved := GetLocation(ctx, locationId)
@@ -669,6 +667,21 @@ func agentKeyLocationAllowed(ctx context.Context, policy *AgentKeyPolicy, locati
 		return false
 	}
 	return agentKeyLocationMatches(policy.Locations, resolved)
+}
+
+// Pure: the location id of a location that names a location id and nothing
+// else to connect to.
+func onlyLocationId(location *sdk.ConnectLocation) (locationId server.Id, ok bool) {
+	if location == nil || location.ConnectLocationId == nil || location.NetworkPeer {
+		return server.Id{}, false
+	}
+	connectLocationId := location.ConnectLocationId
+	if connectLocationId.LocationId == nil || connectLocationId.ClientId != nil ||
+		connectLocationId.LocationGroupId != nil || connectLocationId.BestAvailable {
+		return server.Id{}, false
+	}
+	locationId, err := server.IdFromBytes(connectLocationId.LocationId.Bytes())
+	return locationId, err == nil
 }
 
 // Pure: whether the resolved location, or a place it is filed under, is one of

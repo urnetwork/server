@@ -29,20 +29,6 @@ func recordFixtureProviderModernEvidence(ctx context.Context, clientId server.Id
 	})
 }
 
-// Each request owns the same authenticated context-bound API path as the SDK.
-type sdkBrowsingSetupApiDiscovery struct {
-	strategy *clientconnect.ClientStrategy
-	apiUrl   string
-}
-
-// No platform result, eligibility decision or credential is synthesized.
-func (self *sdkBrowsingSetupApiDiscovery) FindProviders2(ctx context.Context, token string, args *clientconnect.FindProviders2Args) (*clientconnect.FindProviders2Result, error) {
-	api := clientconnect.NewBringYourApi(ctx, self.strategy, self.apiUrl)
-	defer api.Close()
-	api.SetByJwt(token)
-	return api.FindProviders2SyncWithCtx(ctx, args)
-}
-
 // Scalars identify an actual successful API response, not pending-owner absence.
 type sdkBrowsingSetupEmptyReceipt struct {
 	QualityCall        int   `json:"quality_call"`

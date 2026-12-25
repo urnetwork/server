@@ -354,8 +354,11 @@ func (self *nativeBrowsingHttp2Witness) afterFetch(target string, result nativeB
 	}
 	self.validatedHtml++
 	if page != 0 {
+		// Both take their origin's one session once (GotConn). The first of them
+		// to take it is not a reuse, and when the navigation comes while the
+		// session opens, that is the HTML.
 		prior, current := self.requests[page-1][1], self.requests[page][nativeBrowsingAssetCount]
-		if prior.clientAcquisitions != 1 || prior.serverAttempts != 1 || current.clientAcquisitions != 1 || current.serverAttempts != 1 || !current.reused {
+		if prior.clientAcquisitions != 1 || prior.serverAttempts != 1 || current.clientAcquisitions != 1 || current.serverAttempts != 1 || !prior.reused && !current.reused {
 			if self.firstErr == nil {
 				self.firstErr = errors.New("HTTP/2 next HTML lacks exact original-session reuse")
 			}

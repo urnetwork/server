@@ -487,6 +487,36 @@ func GetSnFleetBindingVersions(ctx context.Context, deploymentKey StDeploymentKe
 	return versions
 }
 
+// The binding versions of one network's clients, by client and then in bind
+// order.
+func GetSnFleetBindingVersionsForNetwork(ctx context.Context, deploymentKey StDeploymentKey, networkId server.Id) []*SnFleetBindingVersion {
+	key := requireStDeploymentKey(deploymentKey)
+	chainId, coordinator, _ := stDeploymentIdentity(deploymentKey)
+	versions := []*SnFleetBindingVersion{}
+	server.Db(ctx, func(conn server.PgConn) {
+		rows, err := conn.Query(
+			ctx,
+			`
+				SELECT `+snFleetBindingVersionColumns+` FROM sn_fleet_binding
+				WHERE deployment_key = $1 AND EXISTS (
+					SELECT 1 FROM network_client
+					WHERE network_client.client_id = sn_fleet_binding.client_id AND network_client.network_id = $2
+				)
+				ORDER BY client_id, bound_block, bound_log_index
+			`,
+			key, networkId,
+		)
+		server.WithPgResult(rows, err, func() {
+			for rows.Next() {
+				version := scanSnFleetBindingVersion(rows)
+				version.Epoch8Window = protocol.Epoch8LateBindingLanded(chainId, coordinator, version.ValidFromEpoch, version.BoundBlock)
+				versions = append(versions, version)
+			}
+		})
+	})
+	return versions
+}
+
 // SnFleetBindingsAt is bindingAt for every client without the live UID test:
 // each client's latest version already valid at epoch, kept when it is active
 // there. For epoch 8, a client with no version active there has its newest
@@ -683,6 +713,19 @@ func SnClaimedFleetsAt(versions []*SnFleetBindingVersion, epoch uint64, holders 
 		return a.Key.compare(b.Key)
 	})
 	return claimed
+}
+
+// The epochs after epoch at which a binding version on record starts, ascending.
+// The contract takes any later start, so it can be far off.
+func SnFleetBindingStarts(versions []*SnFleetBindingVersion, epoch uint64) []uint64 {
+	starts := []uint64{}
+	for _, version := range versions {
+		if epoch < version.ValidFromEpoch && version.activeAt(version.ValidFromEpoch) {
+			starts = append(starts, version.ValidFromEpoch)
+		}
+	}
+	slices.Sort(starts)
+	return slices.Compact(starts)
 }
 
 // The client ids of every binding version, for the network_client join.
