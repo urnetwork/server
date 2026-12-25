@@ -23,6 +23,8 @@ import (
 type manyNamesPage struct {
 	label     string
 	nameCount int
+	// downloads that run as the page opens
+	downloadCount int
 }
 
 type manyNamesPageResult struct {
@@ -43,6 +45,8 @@ type manyNamesPageResult struct {
 	unfetchedCount  int
 	// from the tap until every name and file was there
 	loaded time.Duration
+	// how long each download beside the page took that came whole, sorted
+	downloadTimes []time.Duration
 }
 
 const (
@@ -50,6 +54,9 @@ const (
 	manyNamesPageOpenCount = 64
 	// the file that a page loads from each of its names
 	manyNamesPageFileByteCount = 8 * 1024
+	// what a download beside a page fetches, and its request
+	manyNamesPageDownloadByteCount = 5 * 1024 * 1024
+	manyNamesPageDownloadRequest   = "GET download"
 	// a page that has not loaded by then is given up
 	manyNamesPagePatience = 60 * time.Second
 	// The link's round trip, and what a page may take on it.
@@ -151,6 +158,64 @@ func fetchManyNamesPageFile(ctx context.Context, tun *clientconnect.Tun, clientT
 	return connect, secure, request, err
 }
 
+// Fetches one large file over a connection of its own; begun is called with its
+// first byte, or when it fails before that.
+func downloadManyNamesPageFile(ctx context.Context, tun *clientconnect.Tun, clientTls *tls.Config, begun func()) error {
+	defer begun()
+	raw, err := tun.DialContext(ctx, "tcp", manyNamesPageAddress)
+	if err != nil {
+		return err
+	}
+	defer raw.Close()
+	stop := context.AfterFunc(ctx, func() { raw.Close() })
+	defer stop()
+	connection := tls.Client(raw, clientTls)
+	if err := connection.HandshakeContext(ctx); err != nil {
+		return err
+	}
+	if _, err := connection.Write([]byte(manyNamesPageDownloadRequest)); err != nil {
+		return err
+	}
+	if _, err := io.CopyN(io.Discard, connection, 1); err != nil {
+		return err
+	}
+	begun()
+	_, err = io.CopyN(io.Discard, connection, manyNamesPageDownloadByteCount-1)
+	return err
+}
+
+// Opens a page beside its downloads, once each of them runs, and returns when
+// the page and the downloads have come or been given up.
+func openManyNamesPageBesideDownloads(ctx context.Context, tun *clientconnect.Tun, clientTls *tls.Config, page manyNamesPage, pageIndex int) (*manyNamesPageResult, error) {
+	downloadCtx, cancel := context.WithTimeout(ctx, manyNamesPagePatience)
+	defer cancel()
+	var stateLock sync.Mutex
+	downloadTimes := []time.Duration{}
+	var running, downloads sync.WaitGroup
+	for range page.downloadCount {
+		running.Add(1)
+		downloads.Add(1)
+		go func() {
+			defer downloads.Done()
+			startTime := time.Now()
+			if err := downloadManyNamesPageFile(downloadCtx, tun, clientTls, sync.OnceFunc(running.Done)); err == nil {
+				stateLock.Lock()
+				defer stateLock.Unlock()
+				downloadTimes = append(downloadTimes, time.Since(startTime))
+			}
+		}()
+	}
+	running.Wait()
+	result, err := openManyNamesPage(ctx, tun, clientTls, page, pageIndex)
+	downloads.Wait()
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(downloadTimes)
+	result.downloadTimes = downloadTimes
+	return result, nil
+}
+
 // Opens a page, and returns when it has loaded or been given up.
 func openManyNamesPage(ctx context.Context, tun *clientconnect.Tun, clientTls *tls.Config, page manyNamesPage, pageIndex int) (*manyNamesPageResult, error) {
 	pageCtx, cancel := context.WithTimeout(ctx, manyNamesPagePatience)
@@ -221,7 +286,8 @@ func openManyNamesPage(ctx context.Context, tun *clientconnect.Tun, clientTls *t
 	return result, nil
 }
 
-// The document's and the files' origin: a small file for each request.
+// The document's and the files' origin: a small file for each request, or a
+// large one for a download's.
 func serveManyNamesPageFiles(listener net.Listener, serverTls *tls.Config) {
 	file := make([]byte, manyNamesPageFileByteCount)
 	for {
@@ -233,11 +299,18 @@ func serveManyNamesPageFiles(listener net.Listener, serverTls *tls.Config) {
 			defer connection.Close()
 			secure := tls.Server(connection, serverTls)
 			request := make([]byte, 64)
-			if _, err := secure.Read(request); err != nil {
+			n, err := secure.Read(request)
+			if err != nil {
 				return
 			}
-			if _, err := secure.Write(file); err != nil {
-				return
+			byteCount := len(file)
+			if string(request[:n]) == manyNamesPageDownloadRequest {
+				byteCount = manyNamesPageDownloadByteCount
+			}
+			for ; 0 < byteCount; byteCount -= len(file) {
+				if _, err := secure.Write(file); err != nil {
+					return
+				}
 			}
 			// until the reader has it all and closes
 			_, _ = secure.Read(request)
@@ -259,7 +332,7 @@ func serveManyNamesPageFiles(listener net.Listener, serverTls *tls.Config) {
 // TestMemoryTargetConcurrentReclaimsGiveWayOnce, and the sdk's
 // TestDeviceLocalFlowOpenerLeavesDnsQuestionsToTheUpgradeMux.
 func TestFullTunH1Sdk32PagesAroundAPageWithManyNames(t *testing.T) {
-	runManyNamesPages(t, nil)
+	runManyNamesPages(t, nil, manyNamesPagesInTurn())
 }
 
 // The same pages with the device in a process of its own (perfvardevice) that
@@ -269,30 +342,41 @@ func TestFullTunH1Sdk32PagesAroundAPageWithManyNames(t *testing.T) {
 // back under it. How near a page comes to that limit, and how often the process
 // collects its garbage for it, is in the log.
 func TestFullTunH1Sdk32PagesInADeviceProcessWithIosMemory(t *testing.T) {
-	runManyNamesPages(t, &sdkDeviceProcessConfig{Config: perfvardevice.Config{TransportMode: sdk.TransportModeH1, IosMemory: true}})
+	runManyNamesPages(t, &sdkDeviceProcessConfig{Config: perfvardevice.Config{TransportMode: sdk.TransportModeH1, IosMemory: true}}, manyNamesPagesInTurn())
 }
 
 // The device's process without a limit: against the pages with the device in
 // the test's process, what the sockets between the two processes add.
 func TestFullTunH1Sdk32PagesInADeviceProcessWithoutAMemoryLimit(t *testing.T) {
-	runManyNamesPages(t, &sdkDeviceProcessConfig{Config: perfvardevice.Config{TransportMode: sdk.TransportModeH1}})
+	runManyNamesPages(t, &sdkDeviceProcessConfig{Config: perfvardevice.Config{TransportMode: sdk.TransportModeH1}}, manyNamesPagesInTurn())
 }
 
 // As TestFullTunH1Sdk32PagesInADeviceProcessWithIosMemory, with the transports
 // most phones have: the device chooses its carrier.
 func TestFullTunAutoSdk32PagesInADeviceProcessWithIosMemory(t *testing.T) {
-	runManyNamesPages(t, &sdkDeviceProcessConfig{Config: perfvardevice.Config{TransportMode: sdk.TransportModeAuto, IosMemory: true}})
+	runManyNamesPages(t, &sdkDeviceProcessConfig{Config: perfvardevice.Config{TransportMode: sdk.TransportModeAuto, IosMemory: true}}, manyNamesPagesInTurn())
 }
 
-// Opens the pages one after the other, on a device in this process or, with a
-// configuration, in one of its own.
-func runManyNamesPages(t *testing.T, processConfig *sdkDeviceProcessConfig) {
-	if testing.Short() {
-		t.Skip("full native page fixture requires TestEnv services")
+// The page of many names while four downloads run, on a device in a process of
+// its own with the iOS packet tunnel's memory, four times with ordinary pages
+// between. The downloads fill the memory that the device keeps for messages it
+// has received, and the page's answers and files need some of it too. What the
+// test holds: every name is answered before the resolver gives up asking after
+// 15 s, every file comes, and so do the downloads; the device drops no new name
+// or connection for its memory; and the ordinary pages between keep all their
+// times. How long the page takes beside the downloads is only in the log.
+func TestFullTunH1Sdk32PagesBesideDownloadsWithIosMemory(t *testing.T) {
+	pages := []manyNamesPage{{label: "ordinary", nameCount: 8}}
+	for range 4 {
+		pages = append(pages,
+			manyNamesPage{label: "beside downloads", nameCount: 250, downloadCount: 4},
+			manyNamesPage{label: "ordinary", nameCount: 8},
+		)
 	}
-	if processConfig != nil {
-		processConfig.program = buildSdkDeviceProgram(t)
-	}
+	runManyNamesPages(t, &sdkDeviceProcessConfig{Config: perfvardevice.Config{TransportMode: sdk.TransportModeH1, IosMemory: true}}, pages)
+}
+
+func manyNamesPagesInTurn() []manyNamesPage {
 	pages := []manyNamesPage{
 		{label: "ordinary", nameCount: 8},
 		{label: "ordinary", nameCount: 8},
@@ -304,6 +388,18 @@ func runManyNamesPages(t *testing.T, processConfig *sdkDeviceProcessConfig) {
 			manyNamesPage{label: "right after", nameCount: 8},
 			manyNamesPage{label: "ordinary", nameCount: 8},
 		)
+	}
+	return pages
+}
+
+// Opens the pages one after the other, on a device in this process or, with a
+// configuration, in one of its own.
+func runManyNamesPages(t *testing.T, processConfig *sdkDeviceProcessConfig, pages []manyNamesPage) {
+	if testing.Short() {
+		t.Skip("full native page fixture requires TestEnv services")
+	}
+	if processConfig != nil {
+		processConfig.program = buildSdkDeviceProgram(t)
 	}
 	profile := initialNetworkProfiles(7919)["clean-lan"]
 	profile.Name = "many-names-access"
@@ -346,7 +442,7 @@ func runManyNamesPages(t *testing.T, processConfig *sdkDeviceProcessConfig) {
 			t.Fatal("the tunnel's resolver answered nothing in 30 s")
 		}
 		for pageIndex, page := range pages {
-			result, err := openManyNamesPage(fixture.ctx, fixture.appTun, clientTls, page, pageIndex)
+			result, err := openManyNamesPageBesideDownloads(fixture.ctx, fixture.appTun, clientTls, page, pageIndex)
 			if err != nil {
 				t.Errorf("page %d (%s): %v", pageIndex, page.label, err)
 				continue
@@ -380,6 +476,13 @@ func runManyNamesPages(t *testing.T, processConfig *sdkDeviceProcessConfig) {
 			slowestNameTime := result.nameTimes[len(result.nameTimes)-1]
 			if 0 < result.unansweredCount || 0 < result.unfetchedCount {
 				t.Errorf("page %d (%s): %d questions had no answer and %d files did not come", pageIndex, page.label, result.unansweredCount, result.unfetchedCount)
+			}
+			if 0 < page.downloadCount {
+				t.Logf("page %2d %-11s downloads: %d of %d came, in %v", pageIndex, page.label, len(result.downloadTimes), page.downloadCount, result.downloadTimes)
+				if len(result.downloadTimes) < page.downloadCount {
+					t.Errorf("page %d (%s): %d of %d downloads did not come in %v", pageIndex, page.label, page.downloadCount-len(result.downloadTimes), page.downloadCount, manyNamesPagePatience)
+				}
+				continue
 			}
 			if manyNamesPageStartTime < result.firstByte {
 				t.Errorf("page %d (%s): the document's first byte took %v, want %v at most", pageIndex, page.label, result.firstByte, manyNamesPageStartTime)
