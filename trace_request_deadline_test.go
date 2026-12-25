@@ -76,6 +76,22 @@ func TestHandleRequestErrorCountsTheRequestsDeadline(t *testing.T) {
 	if result := HandleRequestError1(ended, func() int { return 1 }); result != 1 {
 		t.Errorf("work that raised nothing returned %d, want 1", result)
 	}
+
+	// a pair of results takes the same path
+	for value, wantReports := range map[error]int{context.DeadlineExceeded: 0, other: 1} {
+		reports = nil
+		counted := testutil.ToFloat64(requestDeadlineRecoveredCounter)
+		result, err := HandleRequestError2(ended, func() (int, error) { raiseRequestDeadlineTest(value); return 1, nil }, func(err error) (int, error) { return 2, err })
+		if result != 2 || !errors.Is(err, value) {
+			t.Errorf("a pair after %v: %d, %v; want the handler's 2 with the cause", value, result, err)
+		}
+		if delta := testutil.ToFloat64(requestDeadlineRecoveredCounter) - counted; int(delta) != 1-wantReports || len(reports) != wantReports {
+			t.Errorf("a pair after %v: counted %v and reported %d, want %d reports", value, delta, len(reports), wantReports)
+		}
+	}
+	if result, err := HandleRequestError2(ended, func() (int, error) { return 1, nil }); result != 1 || err != nil {
+		t.Errorf("a pair of work that raised nothing returned %d, %v, want 1", result, err)
+	}
 }
 
 // Raises value from a frame of its own.
