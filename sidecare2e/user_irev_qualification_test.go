@@ -6,10 +6,13 @@
 package sidecare2e
 
 import (
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/urnetwork/server/sidecart3"
 )
 
 // One scheduled run of a case. Outside the runner it injects nothing and
@@ -107,4 +110,53 @@ func (self *userReviewQualification) report(t *testing.T) {
 	name, _, _ := strings.Cut(self.name, " ")
 	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":%q,"seed":%q,"chaos":%t,"faults":%d}`,
 		name, self.variant, self.seed, self.chaos, self.faults)
+}
+
+// Whether the run's fault falls on the next point of the journey, for a case that makes its own there.
+func (self *userReviewQualification) falls() bool {
+	index := self.reached
+	self.reached++
+	return self.chaos && index == self.at
+}
+
+// The next point of the journey, as checkpoint, where the run's fault meets a request of the case's own instead of the
+// vault host. The func it returns ends the fault, which must have acted by then.
+func (self *userReviewQualification) disturb(t testing.TB, world *World, fault sidecart3.T3ApiFault) (over func()) {
+	t.Helper()
+	if !self.falls() {
+		return func() {}
+	}
+	return self.put(t, world, fault)
+}
+
+// Puts the run's one fault on the world's requests from now on.
+func (self *userReviewQualification) put(t testing.TB, world *World, fault sidecart3.T3ApiFault) (over func()) {
+	t.Helper()
+	run := &userVariantRun{Case: self.name, Chaos: true}
+	ended := run.Disturb(t, world, 0, 1, fault)
+	return func() {
+		t.Helper()
+		ended()
+		self.faults++
+	}
+}
+
+// The next point of the journey, as checkpoint, where the run's fault loses the answer to ask, a request to path that api
+// serves whole. Whoever sent it heard nothing and asks again: status and body are what they are told then. Without the fault
+// here lost is false and nothing was asked.
+func (self *userReviewQualification) loseAnswer(t testing.TB, world *World, path string, ask func() (status int, body []byte, err error)) (status int, body []byte, lost bool) {
+	t.Helper()
+	if !self.falls() {
+		return 0, nil, false
+	}
+	over := self.put(t, world, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: path, Count: 1})
+	if status, _, err := ask(); err == nil {
+		t.Fatalf("%s: POST %s was answered HTTP %d, and the fault loses that answer", self.name, path, status)
+	}
+	over()
+	status, body, err := ask()
+	if err != nil {
+		t.Fatalf("%s: POST %s asked again: %v", self.name, path, err)
+	}
+	return status, body, true
 }

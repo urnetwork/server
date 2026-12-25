@@ -16,6 +16,9 @@ package model
 //	gone      the IdP itself is gone for good while the domain still verifies:
 //	          the operator ends the rule for a team that proves the domain
 //	          afresh (network_idp_gone_model.go)
+//	next      an Owner takes the IdP away while another is left
+//	          (network_idp_remove_model.go): the rule goes on for that one, or
+//	          the IdP stays
 //
 // The rule stands only with a way in. A sign-in reaches the IdP through a
 // verified domain alone (NetworkSsoIdpOfEmail), so requiring is refused while
@@ -106,21 +109,12 @@ func (self *networkTeams) setSsoRequired(args *NetworkSsoRequiredArgs, clientSes
 	if !server.SidecarMg6Linked() {
 		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkTeamsUnavailableMessage)
 	}
-	ctx := clientSession.Ctx
-	byJwt := clientSession.ByJwt
-	// as the SCIM bearer's route: a person's own sign-in, and no client token,
-	// API key or OAuth client
-	if byJwt == nil || byJwt.ClientId != nil || clientSession.ApiKeyAuthenticated || clientSession.OauthClient != nil {
-		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkSsoRequiredRefusedMessage)
-	}
-	if err := requireAdminCommandTeamScope(clientSession); err != nil {
+	if err := requireTeamOwnerCredential(clientSession, networkSsoRequiredRefusedMessage); err != nil {
 		return nil, err
 	}
+	ctx := clientSession.Ctx
 	adminCommand := clientSession.AdminCommand
-	if clientSession.UnsignedIdentity && adminCommand == nil {
-		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkSsoRequiredRefusedMessage)
-	}
-	networkId := byJwt.NetworkId
+	networkId := clientSession.ByJwt.NetworkId
 	if args.Required {
 		// never asked to stop: a lapsed team keeps the way out of its rule
 		if err := self.requireTeamTier(ctx, networkId); err != nil {
@@ -157,6 +151,24 @@ func (self *networkTeams) setSsoRequired(args *NetworkSsoRequiredArgs, clientSes
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkSsoRequiredRefusedMessage)
 	}
 	return answer, nil
+}
+
+// The credentials that change how a team signs in, as they issue its SCIM bearer:
+// a person's own sign-in, or an admin token's command with the all scope, and no
+// client token, API key or OAuth client. Whether the person is an Owner is the
+// caller's transaction's to ask. refusal is the route's text.
+func requireTeamOwnerCredential(clientSession *session.ClientSession, refusal string) error {
+	byJwt := clientSession.ByJwt
+	if byJwt == nil || byJwt.ClientId != nil || clientSession.ApiKeyAuthenticated || clientSession.OauthClient != nil {
+		return fmt.Errorf("%d %s", http.StatusForbidden, refusal)
+	}
+	if err := requireAdminCommandTeamScope(clientSession); err != nil {
+		return err
+	}
+	if clientSession.UnsignedIdentity && clientSession.AdminCommand == nil {
+		return fmt.Errorf("%d %s", http.StatusForbidden, refusal)
+	}
+	return nil
 }
 
 // Writes the rule in tx for an Owner setSsoRequired has checked.
@@ -298,10 +310,10 @@ func endNetworkSsoRuleInTx(ctx context.Context, tx server.PgTx, networkId server
 // Clears the reauth_deadline of the team's Owners who stand at now, so their
 // own sign-ins go on taking them in (networkOwnersOfReauth.freed).
 func freeNetworkOwnersOfReauthInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) {
-	clearNetworkOwnersReauthInTx(ctx, tx, networkOwnersOfReauthWithQuery(ctx, tx, networkId, now, true).freed())
+	clearNetworkMembersReauthInTx(ctx, tx, networkOwnersOfReauthWithQuery(ctx, tx, networkId, now, true).freed())
 }
 
-func clearNetworkOwnersReauthInTx(ctx context.Context, tx server.PgTx, memberIds []server.Id) {
+func clearNetworkMembersReauthInTx(ctx context.Context, tx server.PgTx, memberIds []server.Id) {
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`UPDATE network_member SET reauth_deadline = NULL WHERE member_id = ANY($1)`,

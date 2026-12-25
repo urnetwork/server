@@ -204,7 +204,7 @@ func TestE2eUserImp3(t *testing.T) {
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Product, settings.Shares, settings.Timeout = "dana-imp3", true, true, 9*time.Minute
 	settings.Packs = []string{computetest.FakePackSkills}
-	closing := newCaseClose(t, "IMP-3", nil)
+	closing := newCaseClose(t, "IMP-3", defaultPebbleCaseCloseSettings("IMP-3"))
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		defer installUserImportIssuer(t)()

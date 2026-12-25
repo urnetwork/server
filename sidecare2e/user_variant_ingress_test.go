@@ -41,6 +41,9 @@ var errUserVariantOrigin = errors.New("the variant world serves no such origin")
 // One call the front took. It keeps no query, header or body, which may carry a credential.
 type userVariantCall struct {
 	Device string
+	// when the front took it and when it was over, a platform's socket once it closed
+	At   time.Time
+	Over time.Time
 	// api, auth, evs, gkm, sockets, dns or platform, "" for an origin the front does not serve
 	Service string
 	// the host and port an origin the front does not serve was asked for, "" for a service's
@@ -332,13 +335,22 @@ func (self *userVariantIngress) SetOffline(device string, offline bool) (closed 
 type userVariantCut struct {
 	left int64
 	done chan struct{}
+	// Whether the transfer to cut is under way: what the device sends before that is not counted. Nil once it is.
+	begun func() bool
 }
 
 // Takes device offline once it has sent byteCount more bytes, so a transfer under way stops half way through. The answer
 // closes then, and SetOffline lets the device back. It counts what a `ur` device sends through its own proxy; the sdk's
 // app has none.
 func (self *userVariantIngress) CutAfter(device string, byteCount int64) <-chan struct{} {
-	cut := &userVariantCut{left: byteCount, done: make(chan struct{})}
+	return self.CutAfterBegun(device, byteCount, nil)
+}
+
+// CutAfter, counted from the device's first write that finds the transfer under way. A device back from an outage first
+// sends again what it had not heard of, up to its resend queue, which would spend the count of a cut set by then. Asked
+// at each write of the device until it says so.
+func (self *userVariantIngress) CutAfterBegun(device string, byteCount int64, begun func() bool) <-chan struct{} {
+	cut := &userVariantCut{left: byteCount, done: make(chan struct{}), begun: begun}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.cuts[device] = cut
@@ -423,17 +435,24 @@ func (self *userVariantIngress) sent(device string, byteCount int64) {
 	self.stateLock.Lock()
 	self.sentByteCounts[device] += byteCount
 	cut := self.cuts[device]
+	var begun func() bool
 	if cut != nil {
-		cut.left -= byteCount
-		if 0 < cut.left {
-			cut = nil
-		} else {
-			delete(self.cuts, device)
-			self.offline[device] = true
-		}
+		begun = cut.begun
 	}
 	self.stateLock.Unlock()
-	if cut != nil {
+	if cut == nil || begun != nil && !begun() {
+		return
+	}
+	self.stateLock.Lock()
+	cut.begun = nil
+	cut.left -= byteCount
+	ended := cut.left <= 0 && self.cuts[device] == cut
+	if ended {
+		delete(self.cuts, device)
+		self.offline[device] = true
+	}
+	self.stateLock.Unlock()
+	if ended {
 		self.closeConns(func(other string) bool { return other == device })
 		close(cut.done)
 	}
@@ -495,6 +514,10 @@ func (self *userVariantIngress) Calls(device string, service string, pathPrefix 
 func (self *userVariantIngress) keep(call *userVariantCall) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	call.Over = time.Now()
+	if call.At.IsZero() {
+		call.At = call.Over
+	}
 	if over := len(self.calls) + 1 - self.settings.CallMaxCount; 0 < over {
 		self.calls = append([]userVariantCall{}, self.calls[over:]...)
 		self.droppedCalls += over
@@ -507,7 +530,7 @@ func (self *userVariantIngress) ServeHTTP(writer http.ResponseWriter, request *h
 	if name, _, err := net.SplitHostPort(host); err == nil {
 		host = name
 	}
-	call := &userVariantCall{Service: self.services[host], Method: request.Method, Path: request.URL.Path, ByteCount: request.ContentLength}
+	call := &userVariantCall{At: time.Now(), Service: self.services[host], Method: request.Method, Path: request.URL.Path, ByteCount: request.ContentLength}
 	defer self.keep(call)
 	self.addBalancerHeaders(writer, request)
 	api, platform, fault := func() (http.RoundTripper, http.Handler, *userVariantFault) {

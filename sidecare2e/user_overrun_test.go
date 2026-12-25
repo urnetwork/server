@@ -656,6 +656,8 @@ func TestE2eUserOvr2Holds(t *testing.T) {
 			t.Errorf("the search told the local model %s", told)
 		}
 		world.payer.requirePaid(ctx, 1)
+		// no block has settled the payment, so the search is still held at all it may cost
+		desk.checkBalance(ctx, "while the search is open", funding-hold, userPay7SearchPrice)
 		world.payer.settle(ctx, 1)
 		userRecoveryWait(ctx, t, "the search's charge", func() (bool, error) {
 			balance, err := world.client(dana.laptop.device).Balance(ctx)

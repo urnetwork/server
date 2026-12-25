@@ -398,8 +398,8 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
 				"admin_set by Ana's laptop",
 				"repo_create by Ana's laptop", "repo_grant by Ana's laptop",
-				// the two repos of her own that nobody else may read
-				"repo_create(vault) by Cleo's first phone", "repo_create(mailbox) by Cleo's first phone",
+				// a repo of her own that nobody else may read, beside the vault her phone made
+				"repo_create(mailbox) by Cleo's first phone",
 				// Ben makes her an Auditor, and Ana removes her
 				"member_admit by ben's phone", "member_revoke by Ana's laptop",
 				// she joins again by Ben's link
@@ -613,11 +613,22 @@ func userTeam1PrivateRepos(ctx context.Context, t testing.TB, ana *sidecart3.T3D
 	if cleoEvs == nil || benEvs == nil {
 		t.Fatal("the admitted phones have no verified EVS replicas")
 	}
-	for _, kind := range []protocol.RepoKind{protocol.RepoKind_REPO_KIND_VAULT, protocol.RepoKind_REPO_KIND_MAILBOX} {
-		repo, err := cleoEvs.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: kind, OwnerMemberId: &cleo.MemberId, Confirmed: true})
-		if err != nil {
-			t.Fatalf("Cleo creates her %s: %v", kind, err)
-		}
+	// her phone makes her vault by itself once she is in
+	core := phone.app.Core()
+	vaultId := awaitWorldMemberVault(ctx, t, core.ConfigFollower(), cleo.MemberId)
+	if err := s5Wait(ctx, func() error {
+		_, err := cleoEvs.Repo(vaultId).RefIdOf(ctx, sidecar.RecordStreamRefName(core.Identity().SidecarId))
+		return err
+	}); err != nil {
+		t.Fatalf("wait for the key of Cleo's vault on her phone: %v", err)
+	}
+	mailbox, err := cleoEvs.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_MAILBOX, OwnerMemberId: &cleo.MemberId, Confirmed: true})
+	if err != nil {
+		t.Fatalf("Cleo creates her mailbox: %v", err)
+	}
+	for kind, repo := range map[protocol.RepoKind]*sidecar.EvsRepo{
+		protocol.RepoKind_REPO_KIND_VAULT: cleoEvs.Repo(vaultId), protocol.RepoKind_REPO_KIND_MAILBOX: mailbox,
+	} {
 		const path, body = "private/example.txt", "Private to the member's consented device."
 		written, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(body), Size: int64(len(body))})
 		if err != nil || written == nil {

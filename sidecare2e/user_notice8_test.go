@@ -28,6 +28,7 @@ import (
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecart3"
 )
 
 const (
@@ -332,7 +333,6 @@ func TestE2eUserNotice8(t *testing.T) {
 		if _, calls := phone.keys.held(); calls == 0 {
 			t.Log("The VPN component asked its key store nothing before a setup.")
 		}
-		qualification.checkpoint(t, world)
 
 		// 2. The answer changes: in the preview, to a network outside it, then to this one. The app opens and shows each area
 		// open, or why it is not. None of what it can call turns forwarding on.
@@ -349,7 +349,15 @@ func TestE2eUserNotice8(t *testing.T) {
 		s12SdkResult(ctx, t, "unlock", func(callback sdk.SidecarResultCallback) { phone.app.Unlock("", callback) })
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateUnenrolled, "")
 		enrollUserSdkPhone(ctx, t, phone.userSdkPhone)
-		userFindAdmitPhone(ctx, t, laptop, phone.app)
+		// a chaos run loses api's answer to the laptop's admission of the phone: the laptop says that it is pending and posts
+		// the same statements again, and the log holds them once
+		if qualification.falls() {
+			admitted := qualification.put(t, world, userLostConfigDelta())
+			userAdmitCoreTold(ctx, t, laptop, phone.app.Core(), sidecar.ErrSidecarActPending)
+			admitted()
+		} else {
+			userFindAdmitPhone(ctx, t, laptop, phone.app)
+		}
 		phoneId := phone.app.Core().Identity().SidecarId
 		text, err := phone.app.Areas()
 		view := &sidecar.SidecarAreasView{}
@@ -379,6 +387,8 @@ func TestE2eUserNotice8(t *testing.T) {
 		// the open app is a whole one: Dana saves a note in it and reads it back
 		repoId := userStoreCreateRepo(ctx, t, network, phone.app.GetEvs(), "notes")
 		userStoreCatchUp(ctx, t, phone.userSdkPhone)
+		// or evs's answer to the note's push, which is one version of it
+		saved := qualification.disturb(t, world, userLostPush(1, sidecar.Id(repoId.Bytes())))
 		s12SdkResult(ctx, t, "save a note", func(callback sdk.SidecarResultCallback) {
 			phone.app.GetEvs().Write(repoId, notice8NotePath, []byte(notice8Note), "", callback)
 		})
@@ -386,6 +396,8 @@ func TestE2eUserNotice8(t *testing.T) {
 		if string(note.Data) != notice8Note {
 			t.Errorf("the open app shows another note than Dana saved: %d bytes", len(note.Data))
 		}
+		userRecoveryWait(ctx, t, "the note's push", func() (bool, error) { return phone.app.Core().EvsClient().QueueCount() == 0, nil })
+		saved()
 		screens.Showed(notice8Phone, "her note", string(note.Data))
 		screens.Says(notice8Phone, "her note", notice8Note)
 		phone.app.SetForwardingDevice(phone.device)
@@ -401,7 +413,6 @@ func TestE2eUserNotice8(t *testing.T) {
 		}
 		phone.requireNoForwarding(t, "with the app open and the SDK's switch off,")
 		t.Log("The app opened on api's answer and set no forwarding up: the SDK's switch was off.")
-		qualification.checkpoint(t, world)
 
 		// 3. With the SDK's switch on the configured phone forwards. Closing the app's gate closes the app and leaves the
 		// phone's forwarding as it was, over a restart of its VPN component too. Only the SDK's switch turns it off.
@@ -429,8 +440,15 @@ func TestE2eUserNotice8(t *testing.T) {
 		if after := phone.device.GetBridgeStatus().State; after == notice8Legacy {
 			t.Error("closing the app's gate ended the phone's forwarding")
 		}
+		// or the first answer its component waits for as it starts again, and it forwards all the same
+		componentId, err := sidecar.ParseId(phone.device.GetClientId().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		restarted := qualification.disturb(t, world, sidecart3.T3ApiFault{Match: userAskedBy(componentId), Count: 1})
 		phone.startDevice(ctx, t, true)
 		phone.awaitForwarding(ctx, t, "restarted with the app's gate closed")
+		restarted()
 
 		phone.stopDevice(ctx, t)
 		files := phone.forwardFiles(t)
@@ -444,7 +462,6 @@ func TestE2eUserNotice8(t *testing.T) {
 			t.Error("with the SDK's switch off the phone's forwarding keys or files moved")
 		}
 		t.Log("The gate closed the app and left forwarding running. The SDK's switch alone turned it off.")
-		qualification.checkpoint(t, world)
 
 		capture := world.T3().Net().Capture()
 		closing.Plant(capture, "note", notice8Note)

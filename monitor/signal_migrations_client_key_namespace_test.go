@@ -49,7 +49,7 @@ func TestMigrationsSignalClientKeyNamespaceLifetime(t *testing.T) {
 func TestMigrationsSignalClientKeyNamespaceExecutesActualSchema(t *testing.T) {
 	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		for _, version := range []int{743, 744, server.MigrationCount()} {
+		for _, version := range []int{743, 744, server.RegisteredMigrationCount()} {
 			server.ApplyDbMigrationsUpTo(ctx, version)
 			_, drift := migrationPingDatabaseCheck(t, ctx)
 			if drift != "" {
