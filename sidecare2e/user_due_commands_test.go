@@ -21,7 +21,9 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -387,9 +389,29 @@ func (self *dueCommandAgent) told() string {
 	defer self.stateLock.Unlock()
 	lines := []string{fmt.Sprintf("result %+v, failure %q, said %q", self.result, self.failure, self.said)}
 	for _, record := range self.waits {
-		lines = append(lines, fmt.Sprintf("%s %s %s", record.Phase, record.Row, record.On))
+		line := fmt.Sprintf("%s %s %s", record.Phase, record.Row, record.On)
+		if record.Phase == sidecar.HarnessWaitPhaseEnd {
+			line += fmt.Sprintf(", %s after %d ms", record.Ended, record.DurationMs)
+		}
+		lines = append(lines, line)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// What the laptop's log says of the enclaves its commands may run in, for a
+// failure: each report that did not come, and what its connections met.
+func (self *dueCommandWorld) hostLogs() string {
+	desk, lines := self.desk.device.T3Sidecar, []string{}
+	for _, body := range self.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+desk.Name) {
+		if line := strings.TrimSpace(string(body)); strings.Contains(line, "gave no report") || strings.Contains(line, "host report") {
+			lines = append(lines, desk.Name+" "+line)
+		}
+	}
+	ends := []*sidecart3.T3Sidecar{desk}
+	for _, place := range self.rooms {
+		ends = append(ends, place.room.room.guest)
+	}
+	return strings.Join(append(lines, par15SshLogs(self.userImportRoomWorld, ends...)), "\n")
 }
 
 // The enclave the job started in, nil before that.
@@ -409,14 +431,14 @@ func (self *dueCommandAgent) awaitAnyStart(ctx context.Context, t testing.TB, pl
 	for {
 		if place := self.place(); place != nil {
 			if !slices.Contains(places, place) {
-				t.Fatalf("job %s ran in %s\n%s", self.job, place.name, self.told())
+				t.Fatalf("job %s ran in %s\n%s\n%s", self.job, place.name, self.told(), self.world.hostLogs())
 			}
 			return
 		}
 		select {
 		case <-time.After(20 * time.Millisecond):
 		case <-bound:
-			t.Fatalf("job %s never started\n%s", self.job, self.told())
+			t.Fatalf("job %s never started\n%s\n%s", self.job, self.told(), self.world.hostLogs())
 		case <-ctx.Done():
 			t.Fatalf("job %s: %v\n%s", self.job, ctx.Err(), self.told())
 		}
