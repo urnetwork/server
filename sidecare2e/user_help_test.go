@@ -396,6 +396,10 @@ func TestE2eUserHelp1(t *testing.T) {
 			t.Fatal("an agent's message left after Sam turned agents off")
 		}
 
+		// Sam ends the builder's run, and the output it wrote goes with it: a run still open keeps its files for the
+		// laptop's next start (DESIGN-COMPUTE 7.5)
+		builder.harness.Close()
+
 		for _, message := range support.Messages() {
 			help1Private(t, "a message at the workspace", message.Raw)
 		}
