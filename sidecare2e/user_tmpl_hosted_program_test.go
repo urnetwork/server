@@ -119,16 +119,16 @@ func TestE2eUserTmpl10(t *testing.T) {
 	}
 	withTmplHostedClose(t, closing, "dana-hosted-guard", repositories, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		for i, row := range guarded {
-			// a chaos run's git host doesn't hand out one repository's files at first, or doesn't say how the CI of another's
-			// first run stands: build1 asks again, and each has one push and one pull request
-			over := func() {}
-			switch i {
-			case len(guarded) / 2:
-				over = qualification.disturbGit(t, world.git, tmplUnreadFiles("acme/"+row.name))
-			case len(guarded) - 1:
-				over = qualification.disturbGit(t, world.git, tmplUnreadCi("acme/"+row.name))
-			}
 			guardTmplRepository(ctx, t, world.tmplChecksWorld, row, func(preview *sidecar.ProgramTemplatePreview) *sidecar.ProgramTemplateResult {
+				// a chaos run's git host doesn't hand out one repository's files to its first run at first, or doesn't say how
+				// the CI of another's stands: build1 asks again, and each has one push and one pull request
+				over := func() {}
+				switch i {
+				case len(guarded) / 2:
+					over = qualification.disturbGit(t, world.git, tmplUnreadFiles(preview.Repository))
+				case len(guarded) - 1:
+					over = qualification.disturbGit(t, world.git, tmplUnreadCi(preview.Repository))
+				}
 				installed := world.installs(ctx, t, preview)
 				over()
 				return installed
