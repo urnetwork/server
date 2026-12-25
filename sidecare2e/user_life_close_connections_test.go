@@ -56,6 +56,7 @@ func TestE2eUserLife4ConnectionsEnd(t *testing.T) {
 		defer server.Vault.PushSimpleResource("stripe.yml", []byte("api:\n  token: "+userLife4CloseStripeToken+"\n"))()
 		closing, desk, app := world.closing, world.desk, world.phone.app
 		lifeLeaveOutLife4(closing.caseClose)
+		closing.plant(map[string]string{"her account": "dana@oauth.example"})
 		services := openUserTool4(ctx, t, world)
 		browser := services.browser(&computetest.FakeOauthConsent{User: "dana"})
 
@@ -65,10 +66,19 @@ func TestE2eUserLife4ConnectionsEnd(t *testing.T) {
 			t.Fatalf("Google ended as %s in the app", signedIn)
 		}
 		disturbed()
-		for _, args := range [][]string{userTool4ConnectStudio(services), {"connect", "microsoft", "--feature=notes"}} {
-			if screen, err := services.signInAtDesk(ctx, desk, browser, args...); err != nil {
-				t.Fatalf("ur %s: %v\n%s", args[0], err, screen)
+		for _, signIn := range []struct {
+			label string
+			args  []string
+			says  string
+		}{
+			{label: userTool4Studio, args: userTool4ConnectStudio(services), says: ": " + sidecar.ServiceCustomId + " as dana@oauth.example"},
+			{label: "microsoft", args: []string{"connect", "microsoft", "--feature=notes"}, says: ": microsoft as dana@oauth.example"},
+		} {
+			screen, err := services.signInAtDesk(ctx, desk, browser, signIn.args...)
+			if err != nil {
+				t.Fatalf("ur %s: %v\n%s", signIn.args[0], err, screen)
 			}
+			closing.shows(userToolLaptop, userToolTerminalShown, screen, "connected   "+signIn.label+signIn.says)
 		}
 		for _, label := range []string{"google", "microsoft", userTool4Studio} {
 			services.awaitConnection(ctx, app.Core(), label, nil)
@@ -141,6 +151,8 @@ func TestE2eUserLife4ConnectionsEnd(t *testing.T) {
 			return app.GetState() == string(sidecar.SidecarStateUnenrolled) &&
 				desk.core.Status().State == sidecar.SidecarStateUnenrolled, nil
 		})
+		signedOut := desk.core.Status()
+		closing.shows(userToolLaptop, "status", string(signedOut.State)+" "+string(signedOut.Reason), string(sidecar.SidecarStateUnenrolled))
 		for _, issuer := range services.issuers() {
 			if count := len(issuer.Requests()); count != asked[issuer] {
 				t.Errorf("%s was asked %d times after the account was deleted", issuer.Mode(), count-asked[issuer])
