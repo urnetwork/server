@@ -60,7 +60,8 @@ const PgPingTimeout = 5 * time.Second
 // minutes, the config repository's db.yml). A socket that dies within the
 // threshold was cut by a restart or an outage; a statement on it fails before
 // writing anything, and Db and Tx rerun the callback on a fresh connection
-// (`rerunOnConnectionError`).
+// (`rerunOnConnectionError`). A session reserved for its caller is asked at
+// every checkout, and an ended one is replaced (`acquirePgPoolConn`).
 const PgIdlePingThreshold = 30 * time.Second
 
 // Bounds best-effort disposal of an unusable PostgreSQL connection.
@@ -804,18 +805,30 @@ func AcquireMaintenanceDbConn(ctx context.Context) (PgConn, error) {
 }
 
 // Reserves one session of pool, validated within PgPingTimeout, until the
-// caller releases or discards it.
+// caller releases or discards it. A restart or a failover ends every idle
+// session, and the pool's own checkout asks none that sat idle for less than
+// PgIdlePingThreshold. A session that the ping finds ended did nothing for this
+// caller, so it is discarded and the next one is taken, at most once more than
+// the pool holds sessions, which leaves the last try a fresh one, as in the
+// pool's own Acquire. A ping that ran out of time, or whose caller stopped,
+// says nothing of the other sessions and is answered at once.
 func acquirePgPoolConn(ctx context.Context, pool *safePgPool) (PgConn, error) {
 	checkPostgresAllowed(ctx)
-	conn, err := pool.open().Acquire(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if err := pingPgConnection(ctx, conn); err != nil {
+	pgPool := pool.open()
+	for spareCount := pgPool.Stat().MaxConns(); ; spareCount -= 1 {
+		conn, err := pgPool.Acquire(ctx)
+		if err != nil {
+			return nil, err
+		}
+		err = pingPgConnection(ctx, conn)
+		if err == nil {
+			return conn, nil
+		}
 		discardPgConnection(ctx, conn)
-		return nil, err
+		if spareCount <= 0 || ctx.Err() != nil || pgconn.Timeout(err) {
+			return nil, err
+		}
 	}
-	return conn, nil
 }
 
 func Db(ctx context.Context, callback func(PgConn), options ...any) {

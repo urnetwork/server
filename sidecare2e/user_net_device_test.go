@@ -33,6 +33,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -445,13 +446,34 @@ func TestE2eUserNet1(t *testing.T) {
 	run.Complete()
 }
 
-// Accounts for the devices that still had something to send gone, with which no contract is made any more: a session or
-// two from each.
-func expectUserNetUnsent(t testing.TB, closing *caseClose, who string, gone *userVariantNative) {
+// Accounts for what each other device of the networks was still sending gone, with which no contract is made any more:
+// each sequence gives up after its 30 seconds. A device holds up to three to another, for what it asks, what it answers
+// and its session's own controls, and the one that opens the session's handshake needs it for a second 30 seconds, so
+// four from each. The bound is each sender's, as START-4's is: a Team has more devices than four.
+func expectUserNetUnsent(ctx context.Context, t testing.TB, closing *caseClose, who string, gone *userVariantNative, networkIds ...server.Id) {
 	t.Helper()
-	if err := closing.Surprises().Expect("there was still something to send "+who, sidecartest.CaseSurpriseError,
-		`\[s\]`+caseRedisId+`->\[\]\.\.\.`+gone.Binding.ClientId.String()+` s\([0-9a-f-]+\) exit could not create contract\.$`, 0, 4); err != nil {
-		t.Fatal(err)
+	const sequenceEnds = 4
+	goneId, senders := gone.Binding.ClientId.String(), []string{}
+	for _, networkId := range networkIds {
+		clientIds, err := worldNetworkActiveClientIds(ctx, networkId)
+		if err != nil {
+			t.Fatalf("who may still have something to send %s: %v", who, err)
+		}
+		for clientId := range clientIds {
+			if clientId.String() != goneId {
+				senders = append(senders, clientId.String())
+			}
+		}
+	}
+	if len(senders) == 0 {
+		t.Fatalf("no other device could have something to send %s", who)
+	}
+	slices.Sort(senders)
+	for _, sender := range senders {
+		if err := closing.Surprises().Expect("the device "+sender+" still had something to send "+who, sidecartest.CaseSurpriseError,
+			`\[s\]`+sender+`->\[\]\.\.\.`+goneId+` s\([0-9a-f-]+\) exit could not create contract\.$`, 0, sequenceEnds); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -566,7 +588,7 @@ func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, c
 	}
 
 	// The server sleeps and wakes at the address it had.
-	expectUserNetUnsent(t, closing, "the server while it slept", server)
+	expectUserNetUnsent(ctx, t, closing, "the server while it slept", server, world.Network.NetworkId)
 	server.Stop()
 	if err := served.open(ctx, web, settings.DialTimeout); err == nil {
 		t.Fatal("a server that sleeps answers")
@@ -614,7 +636,7 @@ func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, c
 	}
 	awaitUserNetListing(ctx, t, laptop, []string{"  name       " + joined.String() + " tablet"})
 	hearUserNetLog(ctx, t, closing, reader)
-	expectUserNetUnsent(t, closing, "the tablet that left", tablet)
+	expectUserNetUnsent(ctx, t, closing, "the tablet that left", tablet, world.Network.NetworkId)
 	leaving := tablet.Terminal(ctx, t, "logout")
 	leaving.Await("delete its keys for the network?")
 	leaving.Answer("y")
