@@ -13,7 +13,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1039,8 +1041,14 @@ func (self *userRedactTeam) serveBen(ctx context.Context, t testing.TB) *userPar
 	if err != nil {
 		t.Fatal(err)
 	}
+	state, err := os.MkdirTemp("", "ur-ben-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(state) })
+	executable := self.desk.laptop.cli.executable
 	ben := &userParMachine{desk: self.desk, device: device, core: device.Sidecar(), writer: self.ben}
-	ben.serve(ctx, t, gitBinary, self.desk.laptop.cli.executable)
+	ben.serveOver(t, openUserStoreGitDeviceNamed(ctx, t, device, gitBinary, filepath.Dir(executable), state, ""), executable)
 	t.Cleanup(ben.app.Close)
 	return ben
 }
