@@ -19,7 +19,6 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/glog"

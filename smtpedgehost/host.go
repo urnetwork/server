@@ -54,7 +54,6 @@ package smtpedgehost
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"slices"
 	"strings"
