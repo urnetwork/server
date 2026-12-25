@@ -615,6 +615,9 @@ func (self *ComputeServerStripe) tierStepBack(ctx context.Context, client *strip
 		return err
 	}
 	defer unlock()
+	// over before the lock lets another change in
+	ctx, stop := context.WithTimeout(ctx, self.deps.Ledger.TierChangeTimeout)
+	defer stop()
 	subscription, err := client.V1Subscriptions.Retrieve(ctx, subscriptionId, nil)
 	if err != nil {
 		return fmt.Errorf("compute stripe: the tier's subscription %s: %w", subscriptionId, err)
