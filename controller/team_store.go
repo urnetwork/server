@@ -134,6 +134,7 @@ func teamAppleTransactionOf(claims map[string]any) (*teamAppleTransaction, error
 	transaction.sandbox = transaction.environment == appleEnvironmentSandbox
 	ownership, _ := appleControllerStringClaim(claims, "inAppOwnershipType")
 	transaction.shared = ownership == computeAppleOwnershipShared
+	transaction.storefront, _ = appleControllerStringClaim(claims, "storefront")
 	return transaction, nil
 }
 
@@ -197,6 +198,9 @@ func teamAppleVerifyTransaction(ctx context.Context, claims map[string]any, sess
 	status, _, err := teamStoreCreditStatus(ctx, period)
 	if err != nil && !errors.Is(err, model.ErrTeamStoreNotTeam) {
 		return nil, err
+	}
+	if err == nil {
+		teamAppleSetBilledRegion(ctx, *networkId, transaction)
 	}
 	return verifyStatusResult(status), nil
 }
@@ -283,6 +287,9 @@ func teamAppleNotification(ctx context.Context, notification AppleNotificationDe
 	}
 	// a network that is no Team yet is an error too, and Apple sends the notice again
 	_, credited, err := teamStoreCreditStatus(ctx, transaction.period(*networkId, renews))
+	if err == nil {
+		teamAppleSetBilledRegion(ctx, *networkId, transaction)
+	}
 	return credited, err
 }
 
@@ -384,6 +391,9 @@ func teamPlayPeriod(ctx context.Context, store *ComputePlayStore, purchaseToken 
 			return "", err
 		}
 		return status, nil
+	}
+	if sub.TestPurchase == nil {
+		setBilledRegion(ctx, *networkId, start, sub.RegionCode)
 	}
 	if err := store.acknowledge(ctx, product.ProductId, purchaseToken, sub); err != nil {
 		return "", err
