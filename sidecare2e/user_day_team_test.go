@@ -380,9 +380,8 @@ func userDayTeamRecord(ctx context.Context, t testing.TB, device *sidecart3.T3De
 	if err := record.BindMemberReplica(config, evs); err != nil {
 		t.Fatal(err)
 	}
-	if err := record.PrepareDirectWrites(ctx); err != nil {
-		t.Fatal(err)
-	}
+	// a member's new device gets the keys of the Team's logs a moment after its admission
+	awaitUserBotRecordWriter(ctx, t, record)
 	return record, bindUserTeam1Directory(t, core, evs, config)
 }
 

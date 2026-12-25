@@ -33,8 +33,8 @@ func TestE2eUserMerge11(t *testing.T) {
 			mergeTlsRule("tips", sidecar.TlsPublishAudienceAccounts, `"visitor_pays":"ask"`))
 		paid := dana.publish(ctx, t, &sidecar.TlsPublishSettings{Host: "paid", SignIn: true, VisitorPays: "required"})
 		tips := dana.publish(ctx, t, &sidecar.TlsPublishSettings{Host: "tips", SignIn: true, VisitorPays: "ask"})
-		ann := world.visitor(ctx, t, "ann", 1<<40)
-		bob := world.visitor(ctx, t, "bob", 1<<40)
+		ann := world.visitor(ctx, t, "ann", 1024*1024*1024*1024)
+		bob := world.visitor(ctx, t, "bob", 1024*1024*1024*1024)
 
 		merge11SamePrefix(ctx, t, world, paid, ann, bob)
 		merge11OtherFamily(ctx, t, world, paid, tips, ann)
@@ -224,7 +224,7 @@ func merge11EmptyBalance(ctx context.Context, t testing.TB, world *mergeTlsWorld
 	world.closing.Screens().Showed("Cleo's browser", "the site she cannot pay for", string(answer.body))
 	world.closing.Screens().SaysError("Cleo's browser", "the site she cannot pay for", "Right now it is empty", "Top up your data balance")
 	now := server.NowUtc()
-	if err := model.AddBasicTransferBalance(ctx, cleo.networkId, 1<<40, now, now.Add(24*time.Hour)); err != nil {
+	if err := model.AddBasicTransferBalance(ctx, cleo.networkId, 1024*1024*1024*1024, now, now.Add(24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	// the edge asks for her balance again once its last reading is a few seconds old

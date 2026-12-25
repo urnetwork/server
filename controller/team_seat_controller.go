@@ -53,13 +53,18 @@ type TeamSeatControllerSettings struct {
 	// How long an order whose answer was lost stays pending before Stripe's quantity decides it: 2 minutes. No write of
 	// it begins in the last StripeTimeout of them, so none is still under way then.
 	PendingTimeout time.Duration
-	Seats          *model.TeamSeatSettings
+	// Bounds recording what Stripe answered to an order, whose person may have left by then: 5 seconds. Past it the
+	// order waits for its approval sent again, the invoice's event or the reconciler.
+	RecordTimeout time.Duration
+	Seats         *model.TeamSeatSettings
 }
 
+// The defaults, the only place one is set.
 func DefaultTeamSeatControllerSettings() *TeamSeatControllerSettings {
 	return &TeamSeatControllerSettings{
 		StripeTimeout:  15 * time.Second,
 		PendingTimeout: 2 * time.Minute,
+		RecordTimeout:  5 * time.Second,
 		Seats:          model.DefaultTeamSeatSettings(),
 	}
 }
@@ -88,16 +93,19 @@ const (
 	TeamSeatErrorCodeNoQuote = "no_quote"
 )
 
+// A seat route's refusal, as its answer carries it.
 type TeamSeatError struct {
 	// a TeamSeatErrorCode* or a PurchaseErrorCode*
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
 
+// A refusal of its code and text.
 func teamSeatError(code string, message string) *TeamSeatError {
 	return &TeamSeatError{Code: code, Message: message}
 }
 
+// The refusals' fixed text, which names no id.
 const teamSeatNotSoldMessage = "This team's plan has no seats to add here."
 const teamSeatCheckoutMessage = "A store bills this team's first seats. Buy its first further seat at ur.io's checkout."
 const teamSeatChangedMessage = "The team's seats changed. Read them again."
@@ -180,6 +188,7 @@ func teamSeatCaller(clientSession *session.ClientSession) (*model.TeamSeatCaller
 	return model.GetTeamSeatCaller(clientSession)
 }
 
+// teamSeatCaller of a person who may buy and remove seats, 403 for any other role.
 func teamSeatPayer(clientSession *session.ClientSession) (*model.TeamSeatCaller, error) {
 	caller, err := teamSeatCaller(clientSession)
 	if err == nil && !caller.Billing {
@@ -190,6 +199,7 @@ func teamSeatPayer(clientSession *session.ClientSession) (*model.TeamSeatCaller,
 
 // ----- GET /network/team-seats -----
 
+// The Team's seats as the caller's role reads them.
 type GetNetworkTeamSeatsResult struct {
 	Seats *model.TeamSeatsState `json:"seats"`
 	// What one further seat costs, in USD a month, and whether this Team can buy one here now.
@@ -235,11 +245,13 @@ const (
 	teamSeatPaymentOrNothing = "error_if_incomplete"
 )
 
+// What a person asks the price of.
 type QuoteTeamSeatsArgs struct {
 	// The further seats to add, 1 or more.
 	Seats int64 `json:"seats"`
 }
 
+// A quote, or why there is none.
 type QuoteTeamSeatsResult struct {
 	// What an approval names, and until when it may.
 	OrderId    *server.Id `json:"order_id,omitempty"`
@@ -320,6 +332,7 @@ func teamSeatReadStripe(ctx context.Context, networkId server.Id, subscriptionId
 	return sub, reading, nil
 }
 
+// The route's answer (see the file header). A refusal is a 200 with Error, and so are the next two routes'.
 func QuoteTeamSeats(args *QuoteTeamSeatsArgs, clientSession *session.ClientSession) (*QuoteTeamSeatsResult, error) {
 	caller, err := teamSeatPayer(clientSession)
 	if err != nil {
@@ -401,11 +414,13 @@ func QuoteTeamSeats(args *QuoteTeamSeatsArgs, clientSession *session.ClientSessi
 
 // ----- POST /network/team-seat-approve -----
 
+// The approval of a quote.
 type ApproveTeamSeatsArgs struct {
 	// The quote the person read.
 	OrderId server.Id `json:"order_id"`
 }
 
+// What the approval bought, or why nothing.
 type ApproveTeamSeatsResult struct {
 	// The seats are the Team's.
 	Paid bool `json:"paid"`
@@ -415,6 +430,8 @@ type ApproveTeamSeatsResult struct {
 	Error      *TeamSeatError        `json:"error,omitempty"`
 }
 
+// The route's answer. The same approval sent again finds the order as its first copy left it, so it charges nothing twice,
+// and what Stripe did is recorded even where the person who approved is gone by then.
 func ApproveTeamSeats(args *ApproveTeamSeatsArgs, clientSession *session.ClientSession) (*ApproveTeamSeatsResult, error) {
 	caller, err := teamSeatPayer(clientSession)
 	if err != nil {
@@ -472,6 +489,8 @@ func ApproveTeamSeats(args *ApproveTeamSeatsArgs, clientSession *session.ClientS
 		return refuse(unknown)
 	}
 	sub, err = teamSeatSetQuantity(ctx, order, reading.ItemId)
+	recordCtx, endRecord := teamSeatRecordContext(clientSession, settings)
+	defer endRecord()
 	if err != nil {
 		stripeErr, refused := teamSeatRefusal(err)
 		if !refused {
@@ -480,7 +499,7 @@ func ApproveTeamSeats(args *ApproveTeamSeatsArgs, clientSession *session.ClientS
 			glog.Errorf("[stripe][team]seat order %s of network %s has no answer\n", order.OrderId, order.NetworkId)
 			return refuse(unknown)
 		}
-		model.DeclineTeamSeatOrder(clientSession.Ctx, order, teamSeatNow())
+		model.DeclineTeamSeatOrder(recordCtx, order, teamSeatNow())
 		glog.Infof("[stripe][team]seat order %s of network %s refused (%d %s)\n", order.OrderId, order.NetworkId, stripeErr.HTTPStatusCode, stripeErr.Code)
 		return refuse(declined)
 	}
@@ -489,7 +508,7 @@ func ApproveTeamSeats(args *ApproveTeamSeatsArgs, clientSession *session.ClientS
 		glog.Errorf("[stripe][team]seat order %s of network %s: Stripe's answer is not the order's\n", order.OrderId, order.NetworkId)
 		return refuse(unknown)
 	}
-	letInMemberIds := model.RecordTeamSeatReading(clientSession.Ctx, reading, teamSeatNow())
+	letInMemberIds := model.RecordTeamSeatReading(recordCtx, reading, teamSeatNow())
 	glog.Infof("[stripe][team]network %s has %d further seat(s)\n", order.NetworkId, order.ToSeatCount)
 	return paid(len(letInMemberIds))
 }
@@ -507,10 +526,26 @@ func teamSeatRefusal(err error) (stripeErr *stripe.Error, refused bool) {
 	return stripeErr, false
 }
 
+// The time what Stripe answered to an order has to be recorded in, whether or not the person who sent it still waits: a
+// charged seat is the Team's, and a refused order is over.
+func teamSeatRecordContext(clientSession *session.ClientSession, settings *TeamSeatControllerSettings) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(clientSession.Ctx), settings.RecordTimeout)
+}
+
 // Sets the seats' quantity at Stripe to the order's, under the order's own idempotency key: new seats are charged at
 // once, prorated as they were quoted, and seats kept or removed cost and refund nothing. itemId is the seats' item, or
-// empty where the subscription has none yet.
+// empty where the subscription has none yet. Once begun, the write is the order's and not the request's: it ends at
+// ctx's deadline, and not with the connection of a person who left.
 func teamSeatSetQuantity(ctx context.Context, order *model.TeamSeatOrder, itemId string) (*stripe.Subscription, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	writeCtx := context.WithoutCancel(ctx)
+	if deadline, bounded := ctx.Deadline(); bounded {
+		var cancel context.CancelFunc
+		writeCtx, cancel = context.WithDeadline(writeCtx, deadline)
+		defer cancel()
+	}
 	item := &stripe.SubscriptionItemsParams{Quantity: stripe.Int64(order.ToSeatCount)}
 	if itemId != "" {
 		item.ID = stripe.String(itemId)
@@ -526,7 +561,7 @@ func teamSeatSetQuantity(ctx context.Context, order *model.TeamSeatOrder, itemId
 		params.ProrationDate = stripe.Int64(order.ProrationTime.Unix())
 		params.PaymentBehavior = stripe.String(teamSeatPaymentOrNothing)
 	}
-	params.Context = ctx
+	params.Context = writeCtx
 	params.SetIdempotencyKey("team-seat/" + order.OrderId.String())
 	client := stripesub.Client{B: stripe.GetBackend(stripe.APIBackend), Key: stripeApiToken()}
 	sub, err := client.Update(order.SubscriptionId, params)
@@ -538,6 +573,7 @@ func teamSeatSetQuantity(ctx context.Context, order *model.TeamSeatOrder, itemId
 
 // ----- POST /network/team-seat-remove -----
 
+// Which seats stop renewing.
 type RemoveTeamSeatsArgs struct {
 	// The further seats that stop renewing, 1 or more.
 	Seats int64 `json:"seats"`
@@ -545,12 +581,14 @@ type RemoveTeamSeatsArgs struct {
 	Renews int64 `json:"renews"`
 }
 
+// Whether they do, and the Team's seats after it.
 type RemoveTeamSeatsResult struct {
 	Removed bool                  `json:"removed"`
 	Seats   *model.TeamSeatsState `json:"seats,omitempty"`
 	Error   *TeamSeatError        `json:"error,omitempty"`
 }
 
+// The route's answer. A copy of a removal that was made reads other renewing seats than its person did, and removes none.
 func RemoveTeamSeats(args *RemoveTeamSeatsArgs, clientSession *session.ClientSession) (*RemoveTeamSeatsResult, error) {
 	caller, err := teamSeatPayer(clientSession)
 	if err != nil {
@@ -585,17 +623,19 @@ func RemoveTeamSeats(args *RemoveTeamSeatsArgs, clientSession *session.ClientSes
 		return refuse(teamSeatError(TeamSeatErrorCodeBusy, model.ErrTeamSeatOrderBusy.Error()))
 	}
 	sub, err := teamSeatSetQuantity(ctx, order, reading.ItemId)
+	recordCtx, endRecord := teamSeatRecordContext(clientSession, settings)
+	defer endRecord()
 	if err != nil {
 		glog.Errorf("[stripe][team]seats: could not lower the seats of network %s\n", caller.NetworkId)
 		if _, refused := teamSeatRefusal(err); refused {
 			// nothing changed at Stripe, so what renewed still does
-			model.DeclineTeamSeatOrder(clientSession.Ctx, order, teamSeatNow())
-			model.RecordTeamSeatReading(clientSession.Ctx, reading, teamSeatNow())
+			model.DeclineTeamSeatOrder(recordCtx, order, teamSeatNow())
+			model.RecordTeamSeatReading(recordCtx, reading, teamSeatNow())
 		}
 		return refuse(teamSeatError(PurchaseErrorCodeStartFailed, teamSeatStripeMessage))
 	}
 	if after := teamSeatReadingOfSubscription(caller.NetworkId, sub); after != nil {
-		model.RecordTeamSeatReading(clientSession.Ctx, after, teamSeatNow())
+		model.RecordTeamSeatReading(recordCtx, after, teamSeatNow())
 	}
 	glog.Infof("[stripe][team]network %s keeps %d further seat(s) at its renewal\n", caller.NetworkId, order.ToSeatCount)
 	return &RemoveTeamSeatsResult{

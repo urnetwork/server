@@ -383,7 +383,7 @@ func (self *downgradeGraceProbe) graceFinding(class string, target string, sympt
 	}
 	switch class {
 	case downgradeGraceClassDeletionLate:
-		finding.action = "Read taskworker's quota_downgrade_grace_pass logs and urnetwork_downgrade_grace_overdue{reason}: warnings means a lead is unsent (see downgrade-grace-warning-late) or the last lead's day is not over, mode that taskworker reads a downgrade_grace other than on, and queue that the deletion did not queue; with none, the deletion is queued, waits its cluster's turn or is shredding. Nothing is deleted while a lead is owed; never delete by hand."
+		finding.action = "Read taskworker's quota_downgrade_grace_pass logs and urnetwork_downgrade_grace_overdue{reason}: warnings means a lead is unsent (see downgrade-grace-warning-late) or the last lead's day is not over, mode that taskworker reads a downgrade_grace other than on, queue that the deletion did not queue, and failed that the network's own step raised, as the pass's log line for it says; with none, the deletion is queued, waits its cluster's turn or is shredding. Nothing is deleted while a lead is owed; never delete by hand."
 	case downgradeGraceClassWarningLate:
 		finding.action = "Read urnetwork_downgrade_grace_warnings_total{result} and the account message outbox: no_recipient means the network has no billing address. The deletion waits for every lead, so a late warning delays it and loses nothing."
 	case downgradeGraceClassKindUnknown:

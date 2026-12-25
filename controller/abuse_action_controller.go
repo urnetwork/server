@@ -18,6 +18,14 @@ package controller
 // what a restore needs. No step holds a Postgres transaction across the effect
 // or the mail (CODESTYLE's Locking).
 //
+// An effect follows the row as it stands when it runs, not as it was read: an
+// action lifted while its effect was owed, or while it ran, withholds nothing,
+// whichever of the two finished first (applyAbuseActionEffect). An action a
+// person gave an end returns what it withheld once that end has passed, as a
+// machine's lift on the same path (LiftEndedAbuseActions), since DNS's host
+// suspension, the network's state and a tightened limit have no end of their
+// own.
+//
 // A barred case (a sealing order or CSAM, §21.8) writes no notice, no admin
 // event and no hint, and an action on it reveals nothing beyond the deny itself:
 // AbuseEffect.Barred carries that to the effects. No statement is signed: a
@@ -293,7 +301,7 @@ func completeAbuseAction(
 		if abuseEffectIsItsRow(action, lifted) {
 			effectErr = nil
 		} else {
-			effectErr = effects.ApplyAbuseEffect(ctx, &AbuseEffect{Action: action, Lifted: lifted, Barred: barred})
+			effectErr = applyAbuseActionEffect(ctx, effects, barred, action, lifted)
 		}
 		if effectErr == nil {
 			model.SetAbuseActionApplied(ctx, action.ActionId, server.NowUtc())
@@ -315,6 +323,41 @@ func completeAbuseAction(
 		abuseActionStep(AbuseActionStepMailAfter, action.ActionId)
 	}
 	return
+}
+
+// Runs one action's or lift's effect, for an action as its row stands now. The
+// pass takes an owed action long after it was committed, and a lift may have
+// come between: that lift found nothing to return, so an effect run after it
+// would withhold what no one returns again. A lifted action's effect is
+// therefore its lift's, which also returns what a run cut short had set. A lift
+// that commits while the effect runs is read once it has, for the same reason:
+// each row commits before its effect, so one of the two sees the other.
+func applyAbuseActionEffect(ctx context.Context, effects AbuseEffects, barred bool, action *model.AbuseAction, lifted *model.AbuseAction) error {
+	if action.Kind == model.AbuseActionKindLift {
+		return effects.ApplyAbuseEffect(ctx, &AbuseEffect{Action: action, Lifted: lifted, Barred: barred})
+	}
+	if lift := abuseLiftEffectOf(ctx, action.ActionId, barred); lift != nil {
+		return effects.ApplyAbuseEffect(ctx, lift)
+	}
+	if err := effects.ApplyAbuseEffect(ctx, &AbuseEffect{Action: action, Barred: barred}); err != nil {
+		return err
+	}
+	if lift := abuseLiftEffectOf(ctx, action.ActionId, barred); lift != nil {
+		return effects.ApplyAbuseEffect(ctx, lift)
+	}
+	return nil
+}
+
+// The effect of the action's lift, or nil while no review has lifted it.
+func abuseLiftEffectOf(ctx context.Context, actionId server.Id, barred bool) *AbuseEffect {
+	lifted := model.GetAbuseAction(ctx, actionId)
+	if lifted == nil || (lifted.ReviewState != model.AbuseReviewStateLifted && lifted.ReviewState != model.AbuseReviewStateLiftedWrong) {
+		return nil
+	}
+	lift := *lifted
+	lift.Kind = model.AbuseActionKindLift
+	lift.Target = lifted.ActionId.String()
+	return &AbuseEffect{Action: &lift, Lifted: lifted, Barred: barred}
 }
 
 // Whether the action's row is its whole effect, so that no owner's hook is asked: §21.5's breaker rows and their
@@ -492,6 +535,52 @@ func RetryOwedAbuseActions(ctx context.Context, now time.Time, settings *model.A
 			}
 			if errors.Is(mailErr, ErrAbuseRecordMailerUnavailable) {
 				mailerUnavailable = true
+			}
+		}
+	}
+}
+
+// The review reason of the lift an action's own end takes: fixed words.
+const abuseActionEndedLiftReason = "the action's own end passed"
+
+// Lifts each action a person gave an end once now has reached it, in end
+// order, until none is left, ActionPassMaxTime has passed or ctx ends, and
+// answers how many. The kill switch and a zone's suspension end by themselves,
+// but a host's withheld records, a suspended network's state and a tightened
+// limit do not, so without this the network stays withheld past the end the
+// person chose and its notice named. The lift is a machine's and no review: the
+// action stays a strike, and keeps the person who took it as its reviewer. One
+// that fails is taken again by the next pass. A binary that does not link MG5
+// does nothing.
+func LiftEndedAbuseActions(ctx context.Context, now time.Time, settings *model.AbuseSettings) (liftedCount int) {
+	if !server.SidecarMg5Linked() {
+		return 0
+	}
+	startTime := time.Now()
+	cursor := model.AbuseEndedActionCursor{}
+	for {
+		actions, next := model.ListEndedAbuseActions(ctx, now, cursor, settings.ActionPassBatchSize)
+		if len(actions) == 0 {
+			return liftedCount
+		}
+		cursor = next
+		for _, action := range actions {
+			if ctx.Err() != nil || settings.ActionPassMaxTime <= time.Since(startTime) {
+				return liftedCount
+			}
+			result, err := LiftAbuseAction(ctx, &model.AbuseLiftArgs{
+				ActionId:       server.NewId(),
+				CaseId:         action.CaseId,
+				LiftedActionId: action.ActionId,
+				ReviewState:    model.AbuseReviewStateLifted,
+				ReviewReason:   abuseActionEndedLiftReason,
+			})
+			if err != nil {
+				// a person's lift took it first, or its case is gone
+				continue
+			}
+			if result.Inserted {
+				liftedCount += 1
 			}
 		}
 	}
