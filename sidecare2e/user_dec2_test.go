@@ -172,14 +172,23 @@ func TestE2eUserDec2(t *testing.T) {
 			t.Errorf("a sign-out with no review answered %+v", result)
 		}
 		phone.read(ctx, t)
-		// the sign-out is in the network's log, and the phone hears nothing of it: it is out, and the log says so once
-		signedOut := qualification.disturb(t, world, userLostConfigDelta())
+		if qualification.falls() {
+			// the sign-out is in the network's log and the phone hears nothing of it: it says that the sign-out is signed and
+			// waits, and to do it again, which ends it. The log says so once
+			over := qualification.put(t, world, userLostConfigDelta())
+			result := userDecAnswer(ctx, t, "the sign-out whose answer was lost", func(callback sdk.SidecarResultCallback) {
+				phone.app.SignOutDevice(review.Review, callback)
+			})
+			over()
+			if result.Ok || result.Code != sdk.SidecarCodeSignOutPending {
+				t.Fatalf("a sign-out that had no answer: %+v", result)
+			}
+		}
 		if result := userDecAnswer(ctx, t, "the phone's sign-out", func(callback sdk.SidecarResultCallback) {
 			phone.app.SignOutDevice(review.Review, callback)
 		}); !result.Ok {
 			t.Fatalf("the confirmed sign-out answered %+v", result)
 		}
-		signedOut()
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateUnenrolled, "")
 		if phone.app.GetSidecarId() != nil {
 			t.Error("the signed out phone still names its device")
