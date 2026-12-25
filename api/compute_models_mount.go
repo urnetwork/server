@@ -1,8 +1,8 @@
 package api
 
 // The api's model routes (DESIGN-COMPUTE §14.3, §6.5; CO-49; CSRV-M11-01), sidecar/handler's ComputeModelRoutes
-// mounted outside the session: a local model file's chunk index and its chunks, from the mirror in the blob store
-// (server.ComputeModelBlobStore), each request counted against its caller address's peppered /29 or /56 hash
+// mounted outside the session: a local model file's chunk index and its chunks, from the files config holds
+// (server.ComputeModelConfigStore; owner, 1278), each request counted against its caller address's peppered /29 or /56 hash
 // (server.CountComputeModelRouteAddress), the index route's and the chunk route's apart.
 //
 //	GET|HEAD /compute/models/{sha256}/index
@@ -16,6 +16,7 @@ package api
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"time"
 
@@ -27,6 +28,21 @@ import (
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
 )
+
+// The model files of this process's config, asked at each request.
+type computeModelConfigStore struct{}
+
+func (self computeModelConfigStore) IndexSha256(ctx context.Context, sha256 string) (string, error) {
+	return server.ConfigComputeModelStore().IndexSha256(ctx, sha256)
+}
+
+func (self computeModelConfigStore) OpenIndex(ctx context.Context, sha256 string) (io.ReadCloser, error) {
+	return server.ConfigComputeModelStore().OpenIndex(ctx, sha256)
+}
+
+func (self computeModelConfigStore) OpenChunk(ctx context.Context, sha256 string, n int) (io.ReadCloser, error) {
+	return server.ConfigComputeModelStore().OpenChunk(ctx, sha256, n)
+}
 
 // Counts a model route's request against its caller's address. Tests replace it.
 var computeModelAddressCount = server.CountComputeModelRouteAddress
@@ -99,7 +115,7 @@ func (self computeModelVerbose) Infof(format string, args ...any) {
 // The four routes, over one handler and so one set of served files kept in memory.
 func computeModelRoutes() []*router.Route {
 	routes := handler.NewComputeModelRoutes(
-		server.NewComputeModelBlobStore(server.DefaultComputeModelBlobStoreSettings()),
+		computeModelConfigStore{},
 		computeModelAddressLimiter{},
 		handler.DefaultComputeModelRouteSettings(),
 		computeModelClock{},
