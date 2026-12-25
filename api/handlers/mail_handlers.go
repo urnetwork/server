@@ -153,7 +153,8 @@ func MailDisable(w http.ResponseWriter, r *http.Request) {
 
 // POST /mail/burned: a device's sidecar.MailBurnedArgs; answers sidecar.MailBurnedResult. Has DNS refuse mail at the
 // labels of deleted Burner addresses for good (model.PublishMailBurned; §15.9), so mail to them bounces with every device
-// of the network off. Idempotent. The mxedge gate isn't asked: an address is deleted whatever it says.
+// of the network off, or take it again at those the statement says are not deleted. Idempotent. The mxedge gate isn't
+// asked: an address is deleted whatever it says.
 func MailBurned(w http.ResponseWriter, r *http.Request) {
 	if !mailRoutesOpen() {
 		server.WriteGateClosed(w, 0)
@@ -168,7 +169,7 @@ func MailBurned(w http.ResponseWriter, r *http.Request) {
 		}
 		// api installs its §8 checks as one gate (model.SmtpApiGateOf); one without this check leaves the route unavailable
 		gate, _ := model.CurrentSmtpApiGate().(model.MailBurnedGate)
-		caller := &model.MailBurnedCaller{NetworkId: networkId, SidecarId: sidecarId}
+		caller := &model.MailBurnedCaller{NetworkId: networkId, SidecarId: sidecarId, ClientId: *clientSession.ByJwt.ClientId}
 		result, err := model.PublishMailBurned(ctx, caller, args.Statement, gate, model.DnsUserRoot(), server.NowUtc(), model.DefaultMailBurnedSettings())
 		switch {
 		case err == nil:
