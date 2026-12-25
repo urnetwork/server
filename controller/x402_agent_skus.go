@@ -305,12 +305,12 @@ func x402GrantAgentSkuInConn(
 		switch sku.Kind {
 		case X402SkuKindTeam:
 			prices := &model.TeamX402Prices{MonthUsd: sku.PriceUsd, IncludedSeats: sku.Seats}
-			if _, _, err := model.GrantTeamX402MonthInTx(ctx, tx, networkId, settleResponse.Transaction, prices, netRevenue, now); err != nil {
+			if _, _, err := model.GrantSettledTeamX402MonthInTx(ctx, tx, networkId, settleResponse.Transaction, prices, netRevenue, now); err != nil {
 				returnErr = err
 				return
 			}
 		case X402SkuKindTeamSeat:
-			if _, _, err := model.GrantTeamX402SeatInTx(ctx, tx, networkId, settleResponse.Transaction, now); err != nil {
+			if _, _, err := model.GrantSettledTeamX402SeatInTx(ctx, tx, networkId, settleResponse.Transaction, now); err != nil {
 				returnErr = err
 				return
 			}
