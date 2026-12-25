@@ -39,10 +39,12 @@ type mailT3Case struct {
 	cleanups []func()
 }
 
+// The case's own context, which ends before its Net does.
 func (self *mailT3Case) Context() context.Context {
 	return self.ctx
 }
 
+// Keeps cleanup for the case's end, which comes before the test's.
 func (self *mailT3Case) Cleanup(cleanup func()) {
 	self.cleanups = append(self.cleanups, cleanup)
 }

@@ -113,6 +113,9 @@ type MailRouteSettings struct {
 	PageNetworkCount int
 	// One Redis call's bound.
 	CallTimeout time.Duration
+	// Bounds what follows a committed change (followMailChange), whose request
+	// may have ended.
+	ChangeTimeout time.Duration
 }
 
 // An hour's expiry over a pass that renews within minutes.
@@ -122,6 +125,7 @@ func DefaultMailRouteSettings() *MailRouteSettings {
 		ReceiverMaxCount: 64,
 		PageNetworkCount: 500,
 		CallTimeout:      5 * time.Second,
+		ChangeTimeout:    30 * time.Second,
 	}
 }
 
@@ -468,6 +472,27 @@ func projectMailRoutes(ctx context.Context, networkId server.Id, root string, se
 	return projection, nil
 }
 
+// What follows a change of networkId's mail that has committed: its routes, and
+// with edgeRecords §12.7's edge records before them. The change stands whether
+// or not its caller still waits, so this ends with ChangeTimeout and not with
+// ctx, and a failure, a read's panic among them, is logged as waits and is
+// never the change's answer: the passes catch up.
+func followMailChange(ctx context.Context, networkId server.Id, root string, edgeRecords bool, waits string) {
+	settings := DefaultMailRouteSettings()
+	followCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settings.ChangeTimeout)
+	defer cancel()
+	if edgeRecords {
+		SyncDnsEdgeRecordsInProcess(followCtx, networkId, root)
+	}
+	var err error
+	if server.HandleError(func() { _, err = projectMailRoutes(followCtx, networkId, root, settings) }) != nil {
+		err = errors.New("their rows could not be read")
+	}
+	if err != nil {
+		glog.Warningf("[mail]%s: %v\n", waits, err)
+	}
+}
+
 // Where the pass stands between runs: carried in its task's arguments.
 type MailRouteCursor struct {
 	// The label map's serial the pass followed through, and the root's restore
@@ -648,12 +673,9 @@ func EnableMail(ctx context.Context, networkId server.Id, root string) (*MailNet
 	if err != nil {
 		return nil, err
 	}
-	// the system publish's * reads the row just committed; a sync that fails waits for the hourly pass
-	SyncDnsEdgeRecordsInProcess(ctx, networkId, root)
-	if _, err := ProjectMailRoutes(ctx, networkId, root); err != nil {
-		// the pass writes it within its round
-		glog.Warningf("[mail]routes of a network enabled just now wait for the pass: %v\n", err)
-	}
+	// the system publish's * reads the row just committed; a sync that fails waits for the hourly pass, and the routes
+	// for theirs
+	followMailChange(ctx, networkId, root, true, "routes of a network enabled just now wait for the pass")
 	return mailNetwork, nil
 }
 

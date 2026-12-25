@@ -199,11 +199,13 @@ func (self *due30Engine) Generate(ctx context.Context, call *sidecar.InferCall, 
 	emit(&sidecar.InferEvent{Kind: sidecar.InferEventStart})
 	next, step := running.start, due30FirstToken
 	for count := 1; ; count++ {
-		self.stateLock.Lock()
-		if len(self.active) > 2 {
-			step = time.Duration(float64(step) * due30Slowdown)
-		}
-		self.stateLock.Unlock()
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			if len(self.active) > 2 {
+				step = time.Duration(float64(step) * due30Slowdown)
+			}
+		}()
 		next = next.Add(step)
 		timer := time.NewTimer(time.Until(next))
 		select {
@@ -213,10 +215,12 @@ func (self *due30Engine) Generate(ctx context.Context, call *sidecar.InferCall, 
 			return ctx.Err()
 		}
 		step = due30Token
-		self.stateLock.Lock()
-		running.tokens = append(running.tokens, time.Now())
-		self.changedWithLock()
-		self.stateLock.Unlock()
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			running.tokens = append(running.tokens, time.Now())
+			self.changedWithLock()
+		}()
 		if held != nil {
 			select {
 			case <-held:

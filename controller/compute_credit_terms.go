@@ -1,5 +1,7 @@
 package controller
 
+// The credit terms compute's ledger runs by, as sidecar.yml dates them.
+
 import (
 	"time"
 

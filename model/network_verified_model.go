@@ -369,6 +369,17 @@ func UpdateNetworkVerifiedInConn(connOwner server.PgConn, ctx context.Context, n
 	return verified
 }
 
+// UpdateNetworkVerified for a caller whose change has committed and is answered whatever the refresh does: it goes on
+// though the request behind ctx has ended, within server.TxPostCommitTimeout, and one that fails leaves the entry to
+// lapse by itself.
+func refreshCommittedNetworkVerified(ctx context.Context, networkId server.Id) {
+	refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), server.TxPostCommitTimeout)
+	defer cancel()
+	server.HandleError(func() {
+		UpdateNetworkVerified(refreshCtx, networkId)
+	})
+}
+
 // Both tiers of the network's entry, without loading or filling either, for tests that pin when a writer refreshes
 // the cache. An ok is false when that tier holds no live entry.
 func Testing_NetworkVerifiedCacheEntries(ctx context.Context, networkId server.Id) (localVerified bool, localOk bool, cachedVerified bool, cachedOk bool) {

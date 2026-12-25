@@ -33,6 +33,7 @@ type testSeatTeam struct {
 	payer          *session.ClientSession
 }
 
+// The Team, its second month paid, and its three people signed in.
 func newTestSeatTeam(t testing.TB, ctx context.Context, name string) *testSeatTeam {
 	t.Helper()
 	env := newTeamStripeTestEnv(t)
@@ -83,6 +84,7 @@ func (self *testSeatTeam) join(t testing.TB, ctx context.Context, label string) 
 	return accepted
 }
 
+// GET /network/team-seats, which must answer.
 func (self *testSeatTeam) seats(t testing.TB, clientSession *session.ClientSession) *GetNetworkTeamSeatsResult {
 	t.Helper()
 	result, err := GetNetworkTeamSeats(clientSession)
@@ -92,6 +94,7 @@ func (self *testSeatTeam) seats(t testing.TB, clientSession *session.ClientSessi
 	return result
 }
 
+// POST /network/team-seat-quote, which must quote count seats.
 func (self *testSeatTeam) quote(t testing.TB, clientSession *session.ClientSession, count int64) *QuoteTeamSeatsResult {
 	t.Helper()
 	result, err := QuoteTeamSeats(&QuoteTeamSeatsArgs{Seats: count}, clientSession)
@@ -101,6 +104,7 @@ func (self *testSeatTeam) quote(t testing.TB, clientSession *session.ClientSessi
 	return result
 }
 
+// POST /network/team-seat-approve, whose answer may be a refusal.
 func (self *testSeatTeam) approve(t testing.TB, clientSession *session.ClientSession, orderId server.Id) *ApproveTeamSeatsResult {
 	t.Helper()
 	result, err := ApproveTeamSeats(&ApproveTeamSeatsArgs{OrderId: orderId}, clientSession)
@@ -117,6 +121,7 @@ func testSetTeamSeatNow(t testing.TB, now func() time.Time) {
 	t.Cleanup(func() { teamSeatNow = previous })
 }
 
+// Fails the case where refusal is not code with words for the person.
 func requireTeamSeatError(t testing.TB, refusal *TeamSeatError, code string) {
 	t.Helper()
 	if refusal == nil || refusal.Code != code || refusal.Message == "" {

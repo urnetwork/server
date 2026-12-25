@@ -26,6 +26,7 @@ type teamSeatFixture struct {
 	periodEndTime  time.Time
 }
 
+// The Team a day into its period, which ends in 20 days, its Owner in the first seat.
 func newTeamSeatFixture(t testing.TB) *teamSeatFixture {
 	t.Helper()
 	self := &teamSeatFixture{inviteFixture: newInviteFixture(t)}
@@ -44,6 +45,7 @@ func (self *teamSeatFixture) reading(quantity int64) *TeamSeatReading {
 	}
 }
 
+// The Team's seats now.
 func (self *teamSeatFixture) seats() *TeamSeats {
 	return GetTeamSeats(self.ctx, self.teamNetworkId, self.now)
 }
@@ -66,6 +68,7 @@ func (self *teamSeatFixture) join(t testing.TB, label string, role NetworkMember
 	return accepted
 }
 
+// Whether the member still waits for an admission or a seat.
 func (self *teamSeatFixture) pending(t testing.TB, memberId server.Id) (pending bool) {
 	t.Helper()
 	server.Db(self.ctx, func(conn server.PgConn) {
@@ -74,6 +77,7 @@ func (self *teamSeatFixture) pending(t testing.TB, memberId server.Id) (pending 
 	return
 }
 
+// The Owner takes the member out of the Team.
 func (self *teamSeatFixture) remove(t testing.TB, memberId server.Id) {
 	t.Helper()
 	server.Tx(self.ctx, func(tx server.PgTx) {
@@ -98,6 +102,7 @@ func (self *teamSeatFixture) quote(t testing.TB, count int64) *TeamSeatOrder {
 	return order
 }
 
+// The Owner approves the quote, 15 minutes after it at the latest.
 func (self *teamSeatFixture) begin(orderId server.Id) (*TeamSeatOrder, error) {
 	return BeginTeamSeatOrder(self.ctx, self.teamNetworkId, orderId, self.ownerUserId, 15*time.Minute, self.now)
 }
@@ -179,7 +184,9 @@ func TestTeamSeatLastSeatHasOneTaker(t *testing.T) {
 			group.Add(1)
 			go func() {
 				defer group.Done()
-				results[i], errs[i] = self.invites.accept(args[i], callers[i])
+				server.HandleError(func() {
+					results[i], errs[i] = self.invites.accept(args[i], callers[i])
+				}, func(err error) { errs[i] = err })
 			}()
 		}
 		group.Wait()
