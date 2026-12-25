@@ -17,8 +17,11 @@
 //	          the removal only once an admin device, or for a member outside the AdminSet the indexer
 //	          ServiceSettings.scim_signer names, signs it (D-TEAM-25); until then members still encrypt to its
 //	          devices, which the console lists. The deactivated user reads active=false while its queued change
-//	          lasts. Of a queued create, active=false or a DELETE withdraws it, and denies a member who came in
-//	          under its address otherwise: a first IdP sign-in made theirs before the IdP provisioned them
+//	          lasts. Of a person who has not joined, active=false or a DELETE withdraws the queued create, ends
+//	          the invitations that keep its id, and denies a member who came in under its address otherwise: a
+//	          first IdP sign-in made theirs before the IdP provisioned them. The invitations answer for the
+//	          person's id once the queue has forgotten the create; lists and their filters read members and the
+//	          queue alone
 //	groups    groups live in the config repo (owner decision 46), so every group request queues a group change for
 //	          an admin device, and reads answer from the queue: a group the queue no longer holds is unknown here
 //	roles     never sync (§7.6): no attribute here sets one
@@ -519,24 +522,48 @@ func (self *scimRequest) createdUser(change *model.NetworkScimChange) *scimUser 
 	return user
 }
 
-// What a User id names: a member, a deactivated member's queued revoke, a queued create, or nothing.
+// The User of a person whose invitations alone still name them: id the provisioning's, userName the newest one's email,
+// active true. What else the IdP sent of them left with the queue.
+func (self *scimRequest) invitedUser(id server.Id, invites []*model.NetworkScimUserInvite) *scimUser {
+	user := &scimUser{
+		Schemas:  []string{schemaUser},
+		Id:       id.String(),
+		UserName: invites[0].Email,
+		Active:   true,
+		Meta:     scimMeta{ResourceType: "User", Location: self.location("Users", id.String())},
+	}
+	for _, invite := range invites {
+		if !slices.ContainsFunc(user.Emails, func(email scimEmail) bool { return email.Value == invite.Email }) {
+			user.Emails = append(user.Emails, scimEmail{Value: invite.Email, Primary: len(user.Emails) == 0})
+		}
+	}
+	return user
+}
+
+// What a User id names: a member, a deactivated member's queued revoke, a queued create, the invitations of a person
+// whose create the queue holds no longer, or nothing.
 type scimUserTarget struct {
+	id          server.Id
 	member      *model.NetworkMember
 	deactivated *model.NetworkScimChange
 	created     *model.NetworkScimChange
+	invites     []*model.NetworkScimUserInvite
 }
 
 func (self *scimRequest) userTargetInTx(ctx context.Context, tx server.PgTx, id server.Id) *scimUserTarget {
 	if member := model.GetNetworkMemberInTx(ctx, tx, id); member != nil && member.NetworkId == self.networkId {
-		return &scimUserTarget{member: member}
+		return &scimUserTarget{id: id, member: member}
 	}
 	if change := model.GetNetworkScimChangeInTx(ctx, tx, self.networkId, id, self.minCreateTime()); change != nil && change.Kind == model.NetworkScimChangeKindUserCreate {
-		return &scimUserTarget{created: change}
+		return &scimUserTarget{id: id, created: change}
 	}
 	for _, change := range model.GetNetworkScimChangesInTx(ctx, tx, self.networkId, self.minCreateTime(), model.NetworkScimChangeKindMemberRevoke) {
 		if change.MemberId != nil && *change.MemberId == id {
-			return &scimUserTarget{deactivated: change}
+			return &scimUserTarget{id: id, deactivated: change}
 		}
+	}
+	if invites := model.GetNetworkScimUserInvitesInTx(ctx, tx, self.networkId, id, self.service.now()); 0 < len(invites) {
+		return &scimUserTarget{id: id, invites: invites}
 	}
 	return nil
 }
@@ -547,8 +574,10 @@ func (self *scimRequest) targetUser(target *scimUserTarget) *scimUser {
 		return self.memberUser(target.member)
 	case target.deactivated != nil:
 		return self.deactivatedUser(target.deactivated)
-	default:
+	case target.created != nil:
 		return self.createdUser(target.created)
+	default:
+		return self.invitedUser(target.id, target.invites)
 	}
 }
 
@@ -580,12 +609,10 @@ func (self *scimRequest) deactivateInTx(ctx context.Context, tx server.PgTx, mem
 	return change, nil
 }
 
-// Denies the members who hold an address of the queued create, in tx: the IdP names each by the create's id, and by no
-// other. A join that knew the address as it was made took the id, and is no queued create any more.
-func (self *scimRequest) deactivateCreatedInTx(ctx context.Context, tx server.PgTx, change *model.NetworkScimChange) {
-	detail := &model.NetworkScimUserCreateDetail{}
-	server.Raise(json.Unmarshal(change.Detail, detail))
-	for _, email := range append([]string{detail.UserName}, detail.Emails...) {
+// Denies the members who hold one of emails, a provisioning's addresses, in tx: the IdP names each by the provisioning's
+// id, and by no other. A join that knew the address as it was made took the id, and is its member.
+func (self *scimRequest) deactivateEmailsInTx(ctx context.Context, tx server.PgTx, emails []string) {
+	for _, email := range emails {
 		for _, member := range model.GetNetworkMembersByEmailInTx(ctx, tx, self.networkId, email) {
 			_, err := self.deactivateInTx(ctx, tx, member)
 			server.Raise(err)
@@ -593,12 +620,26 @@ func (self *scimRequest) deactivateCreatedInTx(ctx context.Context, tx server.Pg
 	}
 }
 
-// Withdraws a queued create, in tx.
-func (self *scimRequest) withdrawInTx(ctx context.Context, tx server.PgTx, change *model.NetworkScimChange) {
-	if model.RemoveNetworkScimChangeInTx(ctx, tx, self.networkId, change.ChangeId) {
-		changeId := change.ChangeId
-		model.AddAdminEventInTx(ctx, tx, self.adminEvent(model.AdminEventActionScimUserWithdraw, model.AdminEventTargetScimChange, &changeId))
+// Ends what the provisioning of a person who has not joined under its id left, in tx: the queued create, where the queue
+// holds it still, the invitations that keep its id, which would let the person in after the IdP ended them, and a
+// membership under one of its addresses.
+func (self *scimRequest) withdrawInTx(ctx context.Context, tx server.PgTx, target *scimUserTarget) {
+	emails := []string{}
+	if target.created != nil {
+		detail := &model.NetworkScimUserCreateDetail{}
+		server.Raise(json.Unmarshal(target.created.Detail, detail))
+		emails = append(emails, detail.UserName)
+		emails = append(emails, detail.Emails...)
+		if model.RemoveNetworkScimChangeInTx(ctx, tx, self.networkId, target.id) {
+			changeId := target.id
+			model.AddAdminEventInTx(ctx, tx, self.adminEvent(model.AdminEventActionScimUserWithdraw, model.AdminEventTargetScimChange, &changeId))
+		}
 	}
+	for _, invite := range model.EndNetworkScimUserInvitesInTx(ctx, tx, self.networkId, target.id) {
+		emails = append(emails, invite.Email)
+		model.AddAdminEventInTx(ctx, tx, self.adminEvent(model.AdminEventActionScimUserWithdraw, model.AdminEventTargetMemberInvite, &invite.InviteId))
+	}
+	self.deactivateEmailsInTx(ctx, tx, emails)
 }
 
 // RFC 7644 §3.4.2.2's filters this server answers: attribute eq "value" on userName, emails (emails.value or
@@ -940,8 +981,8 @@ func UserHandler(w http.ResponseWriter, r *http.Request) {
 	request.actOnUser(w, id, active)
 }
 
-// Reads a User, or sets its active: false denies a member and queues its MemberRevoke, or withdraws a queued create,
-// denying whoever is a member under its address;
+// Reads a User, or sets its active: false denies a member and queues its MemberRevoke, or withdraws the provisioning of a
+// person who has not joined, their invitations with it, denying whoever is a member under its address;
 // true changes nothing, and is refused for a membership that ended, which only a new invite makes again.
 func (self *scimRequest) actOnUser(w http.ResponseWriter, id server.Id, active *bool) {
 	ctx := self.clientSession.Ctx
@@ -968,10 +1009,9 @@ func (self *scimRequest) actOnUser(w http.ResponseWriter, id server.Id, active *
 			}
 			server.Raise(err)
 			user = self.deactivatedUser(change)
-		case target.created != nil:
-			self.deactivateCreatedInTx(ctx, tx, target.created)
-			self.withdrawInTx(ctx, tx, target.created)
-			user = self.createdUser(target.created)
+		case target.created != nil || 0 < len(target.invites):
+			self.withdrawInTx(ctx, tx, target)
+			user = self.targetUser(target)
 			user.Active = false
 		default:
 			user = self.targetUser(target)
@@ -1214,6 +1254,18 @@ func (self *scimRequest) scimGroupPatch(request *scimPatchRequest, groupId serve
 		}
 		return self.groupMemberIds(members)
 	}
+	// an attribute written null has no value (RFC 7643 §2.5)
+	noValue := func(raw json.RawMessage) bool {
+		return len(raw) == 0 || string(raw) == "null"
+	}
+	readDisplayName := func(raw json.RawMessage) (*string, error) {
+		var displayName string
+		if err := json.Unmarshal(raw, &displayName); err != nil {
+			return nil, errors.New("displayName is not a name")
+		}
+		displayName = strings.TrimSpace(displayName)
+		return &displayName, nil
+	}
 	for _, operation := range request.Operations {
 		op := strings.ToLower(operation.Op)
 		path := scimPatchPath(operation.Path, schemaGroup)
@@ -1229,7 +1281,7 @@ func (self *scimRequest) scimGroupPatch(request *scimPatchRequest, groupId serve
 				add(memberIds)
 			}
 		case op == "remove" && strings.EqualFold(path, "members"):
-			if len(operation.Value) == 0 {
+			if noValue(operation.Value) {
 				replace([]server.Id{})
 				continue
 			}
@@ -1244,36 +1296,47 @@ func (self *scimRequest) scimGroupPatch(request *scimPatchRequest, groupId serve
 				return nil, err
 			}
 			remove([]server.Id{memberId})
-		case op == "replace" && strings.EqualFold(path, "displayName"):
-			var displayName string
-			if err := json.Unmarshal(operation.Value, &displayName); err != nil || strings.TrimSpace(displayName) == "" {
-				return nil, errors.New("displayName is not a name")
-			}
-			displayName = strings.TrimSpace(displayName)
-			detail.DisplayName = &displayName
-		case (op == "add" || op == "replace") && path == "":
-			// the value holds the attributes themselves, its members among them where it names any
-			fields := &struct {
-				DisplayName string          `json:"displayName"`
-				Members     json.RawMessage `json:"members"`
-			}{}
-			if err := json.Unmarshal(operation.Value, fields); err != nil {
-				return nil, err
-			}
-			if displayName := strings.TrimSpace(fields.DisplayName); displayName != "" {
-				detail.DisplayName = &displayName
-			}
-			if len(fields.Members) == 0 || string(fields.Members) == "null" {
-				continue
-			}
-			memberIds, err := readMembers(fields.Members)
+		case (op == "add" || op == "replace") && strings.EqualFold(path, "displayName"):
+			// an add to an attribute of one value replaces it (RFC 7644 §3.5.2.1)
+			displayName, err := readDisplayName(operation.Value)
 			if err != nil {
 				return nil, err
 			}
-			if op == "replace" {
-				replace(memberIds)
-			} else {
-				add(memberIds)
+			if *displayName == "" {
+				return nil, errors.New("displayName is not a name")
+			}
+			detail.DisplayName = displayName
+		case (op == "add" || op == "replace") && path == "":
+			// the value holds the attributes themselves, its members among them where it names any, each under its name
+			// or its name behind the schema's URN
+			fields := map[string]json.RawMessage{}
+			if err := json.Unmarshal(operation.Value, &fields); err != nil {
+				return nil, err
+			}
+			for name, raw := range fields {
+				if noValue(raw) {
+					continue
+				}
+				switch strings.ToLower(scimPatchPath(name, schemaGroup)) {
+				case "displayname":
+					displayName, err := readDisplayName(raw)
+					if err != nil {
+						return nil, err
+					}
+					if *displayName != "" {
+						detail.DisplayName = displayName
+					}
+				case "members":
+					memberIds, err := readMembers(raw)
+					if err != nil {
+						return nil, err
+					}
+					if op == "replace" {
+						replace(memberIds)
+					} else {
+						add(memberIds)
+					}
+				}
 			}
 		default:
 			return nil, errors.New("an operation this server does not answer")

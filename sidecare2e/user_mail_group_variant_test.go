@@ -1070,7 +1070,8 @@ type userMail5Held struct {
 }
 
 // Ana keeps a group she alone reads. The app Cleo would remove her with names that inbox, and not the one Cleo reads
-// too, and holds the removal with the server asked for nothing, since nobody could read Ana's group again.
+// too, and holds the removal with the server asked for nothing, since nobody could read Ana's group again. `ur admin
+// members remove` on Ana's laptop holds it alike.
 func (self *userMail5Team) holdForLastReader(ctx context.Context, t testing.TB, cleo *userMail5Person) {
 	t.Helper()
 	self.makeGroup(ctx, t, userMail5Keepsake, false)
@@ -1097,6 +1098,24 @@ func (self *userMail5Team) holdForLastReader(ctx context.Context, t testing.TB, 
 	if !named {
 		t.Errorf("the removal does not name the group Ana alone reads: %s", answer)
 	}
+	// Ana types her own removal on her laptop, whose ur names the same inbox and asks nothing
+	const command = "ur admin members remove"
+	leaving := self.Laptop.Terminal(ctx, t, "admin", "members", "remove", self.team.Owner.MemberId.String())
+	words, err := leaving.End()
+	if err == nil || strings.Contains(words, "[y/N]") {
+		t.Fatalf("%s of a group's last reader: %v\n%s", command, err, words)
+	}
+	notice := (&sidecar.InboxKeys{RepoId: keepsakeId, Inbox: protocol.RepoInbox_REPO_INBOX_GROUP, Keys: sidecar.InboxKeysNobody}).Notice()
+	for _, want := range []string{notice, "nothing changed: a shared inbox named above would lose its keys", "--lose-inboxes"} {
+		if !strings.Contains(words, want) {
+			t.Errorf("%s does not say %q:\n%s", command, want, words)
+		}
+	}
+	if strings.Contains(words, self.GroupId.String()+": nobody else reads it") {
+		t.Errorf("%s says that nobody but Ana reads the group Cleo reads:\n%s", command, words)
+	}
+	self.closing.Screens().Showed("Ana's laptop", command, words)
+	self.closing.Screens().Says("Ana's laptop", command, keepsakeId.String())
 	if model.GetNetworkMember(ctx, server.Id(self.team.Owner.MemberId)) == nil {
 		t.Fatal("a held removal ended Ana's membership at the server")
 	}

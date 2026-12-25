@@ -485,9 +485,10 @@ type AbuseActionPassResult struct {
 
 // One pass over actions whose effect or record is owed: those older than
 // ActionPassGrace, oldest first, by a cursor in batches of ActionPassBatchSize,
-// until none is left, ActionPassMaxTime has passed or ctx ends. An effect or
-// mail that answers unavailable stops that step for the rest of the pass, since
-// each further try would fail the same way. A binary that does not link MG5
+// until none is left, ActionPassMaxTime has passed or ctx ends, both asked
+// before each action, so that slow effects leave the pass's other half its
+// time. An effect or mail that answers unavailable stops that step for the rest
+// of the pass, since each further try would fail the same way. A binary that does not link MG5
 // does nothing.
 func RetryOwedAbuseActions(ctx context.Context, now time.Time, settings *model.AbuseSettings) *AbuseActionPassResult {
 	result := &AbuseActionPassResult{}
@@ -509,7 +510,7 @@ func RetryOwedAbuseActions(ctx context.Context, now time.Time, settings *model.A
 		}
 		cursor = next
 		for _, action := range actions {
-			if ctx.Err() != nil || (effectsUnavailable && mailerUnavailable) {
+			if ctx.Err() != nil || settings.ActionPassMaxTime <= time.Since(startTime) || (effectsUnavailable && mailerUnavailable) {
 				return result
 			}
 			abuseCase := model.GetAbuseCase(ctx, action.CaseId)
