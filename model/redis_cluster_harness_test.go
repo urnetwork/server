@@ -5,7 +5,7 @@ package model
 // What FS-36's and FS-120's schedules run on (SDK-M8-12; §22.4's T3, Q-TEST-2, §18.7's steps 0 to 6).
 //
 // The cluster harness. A 3-master Redis Cluster at 8.10.2 with no replicas, as production's masters run
-// (§18.7's step 5), in Docker containers named sidecar-test-redis-cluster-*: one container holds the
+// (§18.7's step 5), in Docker containers named sidecar-test-redis-harness-*: one container holds the
 // network namespace and publishes each master's port on 127.0.0.1, above 50000 and off the production
 // tunnel ports, and each master is a container of its own in that namespace, so the masters reach each
 // other and announce themselves on loopback, and one master is killed and restarted while the others
@@ -13,7 +13,8 @@ package model
 // master's data as it stands and sets the file aside, kill puts a held dump, or none, where the master
 // loads from and ends the process with no chance to save, and start brings it back, with a new run_id,
 // from that dump or empty, serving the slots its nodes.conf names. The harness drives the containers by
-// docker and redis-cli inside them, and pulls nothing: the image must be on the machine. It runs only
+// docker and redis-cli inside them, and pulls nothing: the image must be on the machine, and
+// SIDECAR_TEST_REDIS_CLUSTER_IMAGE names another 8.10 image where the pinned tag is not. It runs only
 // where SIDECAR_TEST_REDIS_CLUSTER_HARNESS says so, "run" to start a cluster and remove it at the end,
 // "keep" to leave it up for a run that names it to server/test-env.sh.
 //
@@ -59,9 +60,17 @@ import (
 // Names the harness's mode: "run" or "keep". Anything else starts nothing.
 const testRedisClusterHarnessEnvName = "SIDECAR_TEST_REDIS_CLUSTER_HARNESS"
 
+// Names the image the harness runs where the machine lacks §22.4's own, and with it another Redis 8.10
+// build: the harness pulls nothing, so a machine without the pinned tag could not run it at all.
+const testRedisClusterImageEnvName = "SIDECAR_TEST_REDIS_CLUSTER_IMAGE"
+
+// The Redis release line of §22.4's 8.10.2, which another image must be of to stand in for it.
+const testRedisClusterReleaseLine = "8.10."
+
 // What the harness builds its cluster from.
 type testRedisClusterSettings struct {
-	// The image, which must already be on this machine: §22.4's Redis 8.10.2.
+	// The image, which must already be on this machine: §22.4's Redis 8.10.2, or the one
+	// SIDECAR_TEST_REDIS_CLUSTER_IMAGE names.
 	Image string
 	// What every container's name begins with; the brief's sidecar-test- prefix.
 	NamePrefix string
@@ -81,9 +90,18 @@ type testRedisClusterSettings struct {
 }
 
 func defaultTestRedisClusterSettings() *testRedisClusterSettings {
+	return testRedisClusterSettingsOf(os.Getenv)
+}
+
+// The defaults, with the image getenv names in the place of §22.4's.
+func testRedisClusterSettingsOf(getenv func(string) string) *testRedisClusterSettings {
+	image := strings.TrimSpace(getenv(testRedisClusterImageEnvName))
+	if image == "" {
+		image = "redis:8.10.2"
+	}
 	return &testRedisClusterSettings{
-		Image:             "redis:8.10.2",
-		NamePrefix:        "sidecar-test-redis-cluster",
+		Image:             image,
+		NamePrefix:        "sidecar-test-redis-harness",
 		MasterCount:       3,
 		BasePort:          58731,
 		BusBasePort:       48731,
@@ -94,11 +112,18 @@ func defaultTestRedisClusterSettings() *testRedisClusterSettings {
 	}
 }
 
-// Refuses a cluster the brief does not allow: a name outside sidecar-test-, or a port at or under 50000
-// or one a production data tunnel may hold.
+// The names of the local stack's own Redis Cluster (sidecar/local/docker-compose.yml): up and remove
+// delete every container under the harness's prefix, so that prefix must take in none of these.
+const testRedisLocalStackNamePrefix = "sidecar-test-redis-cluster-"
+
+// Refuses a cluster the brief does not allow: a name outside sidecar-test- or among the local stack's,
+// or a port at or under 50000 or one a production data tunnel may hold.
 func (self *testRedisClusterSettings) validate() error {
 	if !strings.HasPrefix(self.NamePrefix, "sidecar-test-") {
 		return fmt.Errorf("redis cluster harness: container names must begin sidecar-test-, not %q", self.NamePrefix)
+	}
+	if ownPrefix := self.NamePrefix + "-"; strings.HasPrefix(testRedisLocalStackNamePrefix, ownPrefix) || strings.HasPrefix(ownPrefix, testRedisLocalStackNamePrefix) {
+		return fmt.Errorf("redis cluster harness: containers named %s* are the local stack's Redis Cluster, which the harness would delete", testRedisLocalStackNamePrefix)
 	}
 	if self.MasterCount < 3 {
 		return fmt.Errorf("redis cluster harness: %d masters, under a cluster's 3", self.MasterCount)
@@ -274,6 +299,11 @@ func (self *testRedisCluster) up() {
 		)
 	}
 	self.awaitAnswering()
+	for _, master := range self.masters {
+		if version := self.infoValue(master, "redis_version"); !strings.HasPrefix(version, testRedisClusterReleaseLine) {
+			self.t.Fatalf("redis cluster harness: %s runs Redis %s, not %sx", self.settings.Image, version, testRedisClusterReleaseLine)
+		}
+	}
 	create := []string{"exec", self.masters[0].container, "redis-cli", "-p", strconv.Itoa(self.masters[0].port), "--cluster", "create"}
 	for _, master := range self.masters {
 		create = append(create, master.address())
@@ -402,13 +432,19 @@ func (self *testRedisCluster) masterOf(slot int) *testRedisClusterMaster {
 // master's run_id, random at each start of its process.
 func (self *testRedisCluster) runId(master *testRedisClusterMaster) string {
 	self.t.Helper()
+	return self.infoValue(master, "run_id")
+}
+
+// What master's INFO server says of name, failing the test where it says nothing.
+func (self *testRedisCluster) infoValue(master *testRedisClusterMaster, name string) string {
+	self.t.Helper()
 	info := self.mustCli(master, "info", "server")
 	for _, line := range strings.Split(info, "\n") {
-		if runId, found := strings.CutPrefix(strings.TrimSpace(line), "run_id:"); found && runId != "" {
-			return runId
+		if value, found := strings.CutPrefix(strings.TrimSpace(line), name+":"); found && value != "" {
+			return value
 		}
 	}
-	self.t.Fatalf("redis cluster harness: %s has no run_id", master.container)
+	self.t.Fatalf("redis cluster harness: %s has no %s", master.container, name)
 	return ""
 }
 
@@ -446,6 +482,37 @@ func (self *testRedisCluster) start(master *testRedisClusterMaster) {
 	self.mustDocker("start", master.container)
 	self.awaitAnswering()
 	self.awaitReady()
+}
+
+// The harness runs §22.4's pinned image unless the environment names one that is on the machine.
+func TestRedisClusterHarnessTakesTheImageTheMachineHas(t *testing.T) {
+	named := map[string]string{}
+	settings := testRedisClusterSettingsOf(func(name string) string { return named[name] })
+	if settings.Image != "redis:8.10.2" {
+		t.Fatalf("with no image named the harness runs %q", settings.Image)
+	}
+	named[testRedisClusterImageEnvName] = " redis:8-alpine "
+	settings = testRedisClusterSettingsOf(func(name string) string { return named[name] })
+	if settings.Image != "redis:8-alpine" {
+		t.Fatalf("with redis:8-alpine named the harness runs %q", settings.Image)
+	}
+	if err := settings.validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The harness deletes what runs under its names, so it takes none that the local stack's cluster has.
+func TestRedisClusterHarnessLeavesTheLocalStackAlone(t *testing.T) {
+	settings := defaultTestRedisClusterSettings()
+	if err := settings.validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, prefix := range []string{"sidecar-test-redis-cluster", "sidecar-test-redis", "sidecar-test-redis-cluster-0"} {
+		settings.NamePrefix = prefix
+		if err := settings.validate(); err == nil || !strings.Contains(err.Error(), "local stack") {
+			t.Errorf("containers named %s-*: %v", prefix, err)
+		}
+	}
 }
 
 // The harness's own proof (SDK-M8-12's Provides): a 3-master cluster comes up on loopback ports above
