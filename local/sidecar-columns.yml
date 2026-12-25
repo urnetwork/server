@@ -206,6 +206,12 @@ tables:
       sidecar_id: api-7
       state: api-7
       waits_for: api-7
+  network_billed_region:
+    group: MG2
+    columns:
+      inside_time: api-13
+      network_id: api-13
+      outside_time: api-13
   network_acl_ack:
     group: MG2
     columns:

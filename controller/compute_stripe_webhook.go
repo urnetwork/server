@@ -432,6 +432,7 @@ func (self *ComputeServerStripe) credit(ctx context.Context, client *stripe.Clie
 	if err != nil {
 		return err
 	}
+	computeStripeSetBilledRegion(ctx, purchase.networkId, intent)
 	if _, err := sidecarcontroller.ComputeRecordPurchaseTerms(env, ctx, purchase.networkId, purchase.memberId); err != nil {
 		return err
 	}

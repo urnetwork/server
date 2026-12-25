@@ -140,6 +140,8 @@ type computeAppleTransaction struct {
 	shared            bool
 	transactionReason string
 	environment       string
+	// The storefront the claims name, whose country the payment came from.
+	storefront string
 }
 
 // The compute transaction claims name, refused where they are not one of the compute products whole.
@@ -195,6 +197,7 @@ func (self *ComputeAppleStore) transactionOf(claims map[string]any) (*computeApp
 	ownership, _ := appleControllerStringClaim(claims, "inAppOwnershipType")
 	transaction.shared = ownership == computeAppleOwnershipShared
 	transaction.transactionReason, _ = appleControllerStringClaim(claims, "transactionReason")
+	transaction.storefront, _ = appleControllerStringClaim(claims, "storefront")
 	return transaction, nil
 }
 
@@ -266,6 +269,9 @@ func (self *ComputeAppleStore) credit(ctx context.Context, transaction *computeA
 	})
 	if err != nil || answer.Gone {
 		return answer, err
+	}
+	if !transaction.sandbox && !transaction.shared {
+		setBilledRegion(ctx, networkId, transaction.purchaseTime, model.CountryCodeFromStorefront(transaction.storefront))
 	}
 	// the period's Pro, after its grant, once by its transaction id: a replay that finds the grant credited still
 	// grants a Pro an earlier attempt failed to write

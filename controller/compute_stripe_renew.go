@@ -697,6 +697,9 @@ func (self *ComputeServerStripe) topUpSucceeded(ctx context.Context, intentId st
 	if errors.Is(err, sidecarcontroller.ErrComputeAccountClosed) {
 		return self.refundClosed(ctx, client, intent.ID)
 	}
+	if err == nil {
+		computeStripeSetBilledRegion(ctx, renewal.networkId, intent)
+	}
 	return err
 }
 
@@ -848,6 +851,8 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 	creditPaid := invoice.Status == "paid" && invoice.AmountDue != nil && *invoice.AmountDue == 0 && invoice.AmountPaid != nil && *invoice.AmountPaid == 0
 	paymentRef := invoice.Id
 	var payerHash []byte
+	// nil where credit paid the whole invoice, which says nothing of where the money came from
+	var paid *stripe.PaymentIntent
 	if !creditPaid {
 		paymentRef, err = self.invoiceIntent(ctx, client, invoice.Id)
 		if err != nil {
@@ -864,6 +869,7 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 		if err != nil {
 			return err
 		}
+		paid = intent
 	}
 	if fromPro {
 		// There is no checkout.session.completed for a move. The paid invoice
@@ -899,6 +905,7 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 	if err != nil {
 		return err
 	}
+	computeStripeSetBilledRegion(ctx, renewal.networkId, paid)
 	// the period's Pro, after its grant, once by the invoice's id; an upgrade's invoice keeps the period its renewal
 	// granted, which already holds Pro
 	if upgrade {

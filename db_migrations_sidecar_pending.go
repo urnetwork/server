@@ -418,6 +418,15 @@ func sidecarMg2Migrations() []any {
 				CREATE INDEX network_storage_move_done_time ON network_storage_move (done_time)
 				WHERE done_time IS NOT NULL
 			`),
+			// When a payment of the network last came from inside the EEA and the UK and when from outside, never which
+			// country (model/network_billed_region.go). It goes with the network.
+			newSqlMigration(`
+				CREATE TABLE network_billed_region (
+					network_id uuid PRIMARY KEY,
+					inside_time timestamp NULL,
+					outside_time timestamp NULL
+				)
+			`),
 			// the group's marker (SidecarMg2Linked); it changes nothing
 			newCodeMigration(sidecarMg2MigrationId, func(ctx context.Context) {}),
 		},
