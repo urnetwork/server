@@ -916,6 +916,7 @@ user stack default sidecare2e TestE2eUserTee1
 user stack default sidecare2e TestE2eUserTee2
 # Not scheduled: TestE2eUserTee2NamedCustodians, for no device names the custodian of a seller's machine yet: the custody verifier is held (DESIGN-COMPUTE.md 19, attest-m15-02).
 user stack default sidecare2e TestE2eUserTee2ThreeMachines
+user stack default sidecare2e TestE2eUserTee2ColdBroker
 user stack default sidecare2e TestE2eUserTee3
 user stack default sidecare2e TestE2eUserTee3CreateSheet
 user stack default sidecare2e TestE2eUserTee3OwnCloudEnclave
