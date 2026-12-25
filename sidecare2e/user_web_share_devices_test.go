@@ -627,17 +627,18 @@ func (self *userWeb5Journey) requireMovedOnce(ctx context.Context, t testing.TB)
 		if err != nil {
 			t.Fatal(err)
 		}
-		moved, open := int64(0), 0
+		moved, open := int64(0), []string{}
 		for _, contract := range contracts {
 			if connect.Id(contract.SourceId) != laptopId {
 				continue
 			}
 			if contract.Open {
-				open += 1
+				open = append(open, fmt.Sprintf("%s to %s of %d bytes, close reports %v, checkpoints %v", contract.ContractId,
+					contract.DestinationId, contract.TransferByteCount, contract.CloseReports, contract.CheckpointReports))
 			}
 			moved += contract.SettledByteCount()
 		}
-		if want <= moved && open == 0 {
+		if want <= moved && len(open) == 0 {
 			if most < moved {
 				t.Errorf("the laptop moved %d bytes for %d gets of %d, over %d", moved, self.gotCount, self.settings.ReportByteCount, most)
 			}
@@ -647,7 +648,8 @@ func (self *userWeb5Journey) requireMovedOnce(ctx context.Context, t testing.TB)
 		select {
 		case <-tick.C:
 		case <-settleCtx.Done():
-			t.Fatalf("the laptop's contracts settle %d bytes with %d open, for %d gets of %d", moved, open, self.gotCount, self.settings.ReportByteCount)
+			t.Fatalf("the laptop's contracts settle %d bytes with %d open, for %d gets of %d; open, Cleo's client being %s:\n%s", moved, len(open),
+				self.gotCount, self.settings.ReportByteCount, self.cleo.Binding.ClientId, strings.Join(open, "\n"))
 		}
 	}
 }
