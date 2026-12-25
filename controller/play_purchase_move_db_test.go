@@ -123,10 +123,10 @@ func (self *playMoveDbEnv) gone(deleted bool, purchaseToken string, before func(
 	networkId, _ := appleMoveDbGuest(self.ctx, server.NowUtc())
 	before(networkId)
 	if deleted {
-		outcome, _ := model.RemoveNetworkWithStoreSnapshot(self.ctx, networkId, nil, &model.RemoveNetworkStoreSnapshot{
+		removal := model.RemoveNetworkWithStoreSnapshot(self.ctx, networkId, nil, &model.RemoveNetworkStoreSnapshot{
 			PlayPurchaseTokens: []string{purchaseToken},
 		})
-		connect.AssertEqual(self.t, outcome, model.RemoveNetworkRemoved)
+		connect.AssertEqual(self.t, removal.Outcome, model.RemoveNetworkRemoved)
 		self.subscriptions[purchaseToken].SubscriptionState = "SUBSCRIPTION_STATE_CANCELED"
 	}
 	return networkId

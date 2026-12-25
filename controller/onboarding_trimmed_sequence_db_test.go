@@ -135,7 +135,7 @@ func TestOnboardingTrimmedSequenceSteps(t *testing.T) {
 			ExpiresAt: now.Add(30 * 24 * time.Hour).Unix(),
 		})
 		connect.AssertEqual(tb, err, nil)
-		tap, err := OnboardingFeedbackToken(token, "", onboarding.ReasonNotWorking, session.Testing_CreateClientSession(ctx, nil))
+		tap, err := OnboardingFeedbackToken(token, "", onboarding.ReasonNotWorking, "", session.Testing_CreateClientSession(ctx, nil))
 		connect.AssertEqual(tb, err, nil)
 		connect.AssertEqual(tb, tap.Ok, true)
 		connect.AssertEqual(tb, tap.Step, onboarding.SlugFeedback)

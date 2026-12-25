@@ -132,10 +132,10 @@ func TestAppleMovedPlanBesidePaidDaysAddsThemDb(t *testing.T) {
 			TransactionInfo:  claims,
 		}, products)
 		connect.AssertEqual(t, err, nil)
-		outcome, _ := model.RemoveNetworkWithStoreSnapshot(ctx, deletedNetworkId, nil, &model.RemoveNetworkStoreSnapshot{
+		removal := model.RemoveNetworkWithStoreSnapshot(ctx, deletedNetworkId, nil, &model.RemoveNetworkStoreSnapshot{
 			AppleTransactionIds: []string{claims["transactionId"].(string)},
 		})
-		connect.AssertEqual(t, outcome, model.RemoveNetworkRemoved)
+		connect.AssertEqual(t, removal.Outcome, model.RemoveNetworkRemoved)
 
 		clientSession, networkId := verifyTestSession(ctx, t, "synthetic-moved-overlap")
 		runningPlanWindow(t, ctx, networkId, model.SubscriptionMarketMonero, now.Add(-10*runningPlanTestDay), coinEnd, manualPaymentGracePeriod, model.UsdToNanoCents(40))
@@ -185,10 +185,10 @@ func TestAppleMovedPlanIsPaidForDb(t *testing.T) {
 				TransactionInfo:  claims,
 			}, products)
 			connect.AssertEqual(t, err, nil)
-			outcome, _ := model.RemoveNetworkWithStoreSnapshot(ctx, deletedNetworkId, nil, &model.RemoveNetworkStoreSnapshot{
+			removal := model.RemoveNetworkWithStoreSnapshot(ctx, deletedNetworkId, nil, &model.RemoveNetworkStoreSnapshot{
 				AppleTransactionIds: []string{claims["transactionId"].(string)},
 			})
-			connect.AssertEqual(t, outcome, model.RemoveNetworkRemoved)
+			connect.AssertEqual(t, removal.Outcome, model.RemoveNetworkRemoved)
 
 			clientSession, networkId := verifyTestSession(ctx, t, "synthetic-moved-to-"+name)
 			if test.coinYear {
