@@ -231,6 +231,8 @@ type publishedMigrationMonitorSource struct {
 	artifacts Row
 }
 
+// Runs the monitor's query in the test's transaction and keeps the census row it answers. The whole census as one
+// statement is refused.
 func (self *publishedMigrationMonitorSource) PostgreSQL(ctx context.Context, query string) ([]Row, error) {
 	census := strings.Contains(query, "FROM migration_audit")
 	if census && migrationCensusFromContext(ctx) == nil {

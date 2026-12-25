@@ -245,6 +245,7 @@ type configLogHeldCluster struct {
 	hold      func()
 }
 
+// See sidecar.BlobCluster. hold runs once, before the first object under proj/ is written.
 func (self *configLogHeldCluster) PutIfNoneMatch(ctx context.Context, key string, body []byte, options *sidecar.BlobPutOptions) (string, error) {
 	self.stateLock.Lock()
 	hold := self.hold

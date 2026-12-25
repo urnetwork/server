@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// What the census may cost the database, and how far it may grow before this test says so.
 type migrationCensusBoundsSettings struct {
 	// What the planner may allocate for one part, by its own count. The largest
 	// part took 74 MiB on 2026-12-24, and the undivided census over 9 GiB.
@@ -30,6 +31,7 @@ type migrationCensusBoundsSettings struct {
 	unregisteredSteps int
 }
 
+// The defaults, the only place one is set.
 func defaultMigrationCensusBoundsSettings() migrationCensusBoundsSettings {
 	return migrationCensusBoundsSettings{
 		partPlanMiB: 256, part: DefaultPostgreSQLSettings().StatementTimeout, whole: 60 * time.Second,
@@ -43,6 +45,7 @@ type migrationCensusWholeSource struct {
 	queries []string
 }
 
+// Keeps the query and answers a migrated database.
 func (self *migrationCensusWholeSource) PostgreSQL(_ context.Context, query string) ([]Row, error) {
 	self.queries = append(self.queries, query)
 	return []Row{syntheticMigrationArtifactRow(server.RegisteredMigrationCount())}, nil

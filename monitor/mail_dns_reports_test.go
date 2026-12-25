@@ -18,6 +18,7 @@ type mailDnsTypeReader struct {
 	states map[string]string
 }
 
+// See model.MailDnsReader: the authority and both validators agree.
 func (self *mailDnsTypeReader) ReadMailRecord(ctx context.Context, q model.MailDnsQuestion) model.MailDnsEvidence {
 	observation := model.MailDnsObservation{State: "ok"}
 	if state := self.states[q.Type]; state != "" {
