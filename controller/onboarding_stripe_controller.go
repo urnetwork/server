@@ -847,6 +847,7 @@ func stripeCreditInvoiceWithOnboarding(
 			return stripeCardCheckRefusalError(read.Metadata[stripeMetadataCardCheck]), stripeRevokeRefusedTrialCredit(ctx, read, invoice.Id)
 		}
 	}
+	stripeSetBilledRegion(ctx, sub, invoice)
 	// a Team subscription has no onboarding offer, trial or win-back
 	if sub != nil && !stripeTeamMarked(sub.Metadata) {
 		stripeRecordOnboardingForInvoice(clientSession, sub, invoice.Id)

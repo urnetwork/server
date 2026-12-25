@@ -449,6 +449,9 @@ func (self *ComputePlayStore) period(ctx context.Context, purchaseToken string, 
 	if err != nil {
 		return nil, err
 	}
+	if sub.TestPurchase == nil {
+		setBilledRegion(ctx, *networkId, periodStart, sub.RegionCode)
+	}
 	err = computeStoreGrantPro(ctx, &self.deps, &ComputeTierProPeriod{
 		NetworkId: *networkId, Tier: product.Tier, StartTime: periodStart, PaidEndTime: paidEnd,
 		TransactionId: orderId, PurchaseToken: purchaseToken,

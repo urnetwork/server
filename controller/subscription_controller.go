@@ -2045,6 +2045,7 @@ func playCreditWindowInTx(
 		}
 		return playWindowChargePending, held, nil
 	}
+	playSetBilledRegionInTx(tx, clientSession.Ctx, playSubscriptionRenewal.NetworkId, sub, credit)
 
 	if sku.Supporter {
 
