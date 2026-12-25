@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -231,9 +232,11 @@ func (self *tmplChecksHost) kept() []*tmplChecksRun {
 	return slices.Clone(self.runs)
 }
 
-// Waits until count scheduled runs have ended, or says what the runner reported in their place.
+// Waits until count scheduled runs have ended, or says what the runner reported in their place. A wait shorter than
+// tmplChecksRunWait was cut off by the end of the case's or of the whole test's own time, not by a run that is too slow.
 func (self *tmplChecksHost) awaitEnded(ctx context.Context, count int, reported func() string) {
 	self.t.Helper()
+	began := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, tmplChecksRunWait)
 	defer cancel()
 	for {
@@ -246,7 +249,7 @@ func (self *tmplChecksHost) awaitEnded(ctx context.Context, count int, reported 
 		select {
 		case <-wake:
 		case <-ctx.Done():
-			self.t.Fatalf("%d of %d scheduled runs ended: %v\n%s", ended, count, ctx.Err(), reported())
+			self.t.Fatalf("%d of %d scheduled runs ended in %s: %v\n%s", ended, count, time.Since(began).Round(time.Second), ctx.Err(), reported())
 		}
 	}
 }
