@@ -61,6 +61,9 @@ type manyNamesPageResult struct {
 }
 
 const (
+	// How the platform of the page tests sends. In production it sends with bbr,
+	// which the test network's stack does not have.
+	manyNamesPagePlatformCongestionControl = "cubic"
 	// how many of a page's names a browser resolves and fetches from at once
 	manyNamesPageOpenCount = 64
 	// the file that a page loads from each of its names
@@ -573,6 +576,10 @@ func runWithManyNamesPageFixture(t *testing.T, processConfig *sdkDeviceProcessCo
 	providerProfile := initialNetworkProfiles(7927)["clean-lan"]
 	providerProfile.Forward = newLinkProfile(200_000_000, manyNamesPageRoundTripTime/10, 0, 0, manyNamesPageLinkQueue)
 	providerProfile.Reverse = providerProfile.Forward
+	// Phones and exits send with cubic. Unlike Linux's, this cubic's window also
+	// grows while the receiver's limit holds the sender.
+	profile.TcpCongestionControl, providerProfile.TcpCongestionControl = "cubic", "cubic"
+	profile.PlatformTcpCongestionControl = manyNamesPagePlatformCongestionControl
 	environment := &server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}
 	environment.Run(t, func(t testing.TB) {
 		fixture, err := newSyntheticFastNativeFixtureWithDeviceProcess(t, 32*1024*1024, profile, providerProfile, t.Cleanup, processConfig)
