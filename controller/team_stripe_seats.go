@@ -212,6 +212,15 @@ func stripeTeamSeatItem(sub *stripeDunningSubscription, year bool) (item *stripe
 	return nil, prices.SeatMonth
 }
 
+// The further seats the item bills: none where every one was removed, since Stripe keeps no item of
+// quantity 0.
+func stripeTeamSeatItemQuantity(item *stripeDunningSubscriptionItem) int64 {
+	if item == nil {
+		return 0
+	}
+	return item.Quantity
+}
+
 // The seats Stripe bills in the subscription, as its items say.
 func stripeTeamSubscriptionSeats(sub *stripeDunningSubscription, baseSeatCount int64) (seatCount int64) {
 	prices := stripeTeamPrices()
@@ -321,11 +330,12 @@ func stripeTeamSeatsPreview(ctx context.Context, plan *teamSeatsPlan, prorationT
 		return 0, "", err
 	}
 	paidQuantity := plan.stripe.SeatCount - plan.stripe.BaseSeatCount
-	if item != nil && item.Quantity < paidQuantity {
+	heldQuantity := stripeTeamSeatItemQuantity(item)
+	if heldQuantity < paidQuantity {
 		// Stripe's quantity already is the next period's, so its preview counts seats that are paid
 		// for: the share of the new ones is what the change will charge
 		added := plan.stripeSeats - plan.stripe.SeatCount
-		counted := plan.stripeSeats - plan.stripe.BaseSeatCount - item.Quantity
+		counted := plan.stripeSeats - plan.stripe.BaseSeatCount - heldQuantity
 		return (preview.Total*added + counted/2) / counted, string(preview.Currency), nil
 	}
 	return preview.Total, string(preview.Currency), nil
