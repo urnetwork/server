@@ -23,7 +23,7 @@ import (
 // /oauth/device_consent) serve a limited sign-in as any other.
 
 // Whether the request asks a limited sign-in for more than it may approve.
-func limitedSignInMustSignInAgain(ctx context.Context, request *AuthorizationRequest, byJwt *session.ByJwt) (bool, error) {
+func limitedSignInMustSignInAgain(ctx context.Context, clientAddress string, request *AuthorizationRequest, byJwt *session.ByJwt) (bool, error) {
 	if request.ClientId == UrcliClientId {
 		return true, nil
 	}
@@ -32,7 +32,13 @@ func limitedSignInMustSignInAgain(ctx context.Context, request *AuthorizationReq
 		return false, err
 	}
 	if !edge {
-		return !ConsentSatisfies(ctx, byJwt.UserId, request.ClientId, FilterSupportedScopes(request.Scopes)), nil
+		// read as the consent page read it: a request without a scope asks the
+		// client's own, and a client id may name a metadata document
+		client, err := ValidateAuthorizationRequest(withCimdFetchCaller(ctx, clientAddress), request)
+		if err != nil {
+			return false, err
+		}
+		return !ConsentSatisfies(ctx, byJwt.UserId, client.ClientId, FilterSupportedScopes(request.Scopes)), nil
 	}
 	if request.AcceptCharge == nil || !*request.AcceptCharge {
 		return false, nil
@@ -47,7 +53,7 @@ func refuseLimitedSignInApproval(w http.ResponseWriter, clientSession *session.C
 	if !clientSession.LimitedSignIn() {
 		return false
 	}
-	refused, err := limitedSignInMustSignInAgain(clientSession.Ctx, request, clientSession.ByJwt)
+	refused, err := limitedSignInMustSignInAgain(clientSession.Ctx, clientSession.ClientAddress, request, clientSession.ByJwt)
 	if err != nil {
 		writeGrantError(w, err)
 		return true

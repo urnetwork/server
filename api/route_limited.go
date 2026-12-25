@@ -1,10 +1,13 @@
 package api
 
 import (
+	"context"
+
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/urnetwork/glog"
 
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 )
 
@@ -26,6 +29,10 @@ import (
 // limitedSignInRoutes opens it, so a new one is refused until somebody writes it
 // there with a reason. TestEveryAdminRouteStandsOnOneSideForALimitedSignIn holds
 // both sides.
+//
+// An account with no way to sign in at all, a legacy guest network's, cannot sign
+// in again. Its limited sign-in may add its first way (POST /auth/add-auth), and
+// is refused the rest until it has one.
 //
 // Three acts are decided further in, since the route serves others too. A mint of
 // a sidecar's client on POST /network/auth-client is refused by the model
@@ -203,9 +210,15 @@ func init() {
 	prometheus.MustRegister(limitedSignInRefusalCounter)
 }
 
-// Counts the refusal, and refuses. It is driven by client input, so its detail is
-// logged at V(1) only.
-func refuseLimitedSignIn(routeKey string, byJwt *session.ByJwt) bool {
+// Whether a user has a way to sign in, read live. Tests replace it.
+var userHasAnyAuthMethod = model.HasAnyAuthMethod
+
+// Whether the route is refused to the limited sign-in, which it then counts. A
+// refusal is driven by client input, so its detail is logged at V(1) only.
+func refuseLimitedSignIn(ctx context.Context, routeKey string, byJwt *session.ByJwt) bool {
+	if routeKey == "POST /auth/add-auth" && !userHasAnyAuthMethod(ctx, byJwt.UserId) {
+		return false
+	}
 	cause := "age"
 	if byJwt.Limited {
 		cause = "claim"

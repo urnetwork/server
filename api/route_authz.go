@@ -950,7 +950,7 @@ func applyRouteAccess(routes []*router.Route) []*router.Route {
 			// proof's, so nobody is asked to sign in again for what their role or
 			// their kind of credential is refused anyway
 			route = router.RefuseLimitedSignIns(route, func(ctx context.Context, byJwt *session.ByJwt) bool {
-				return refuseLimitedSignIn(routeKey, byJwt)
+				return refuseLimitedSignIn(ctx, routeKey, byJwt)
 			})
 		}
 		switch access {
