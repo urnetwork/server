@@ -37,10 +37,12 @@ type payoutServerTestProvider struct {
 	reads   int
 }
 
+// How the provider is paid, as the test set it.
 func (self *payoutServerTestProvider) Payment() computeservice.ComputeProviderPayment {
 	return self.payment
 }
 
+// The test's balance, each read counted.
 func (self *payoutServerTestProvider) Balance(ctx context.Context) (operator.NanoCents, error) {
 	self.reads++
 	return operator.NanoCents(self.balance), nil
@@ -51,10 +53,12 @@ type payoutServerTestRegistry struct {
 	provider *payoutServerTestProvider
 }
 
+// None: the command asks for one provider by its id.
 func (self *payoutServerTestRegistry) EnabledProviders(ctx context.Context) ([]computeservice.ComputeProvider, error) {
 	return nil, nil
 }
 
+// The test's one provider, any other as disabled.
 func (self *payoutServerTestRegistry) Reachable(ctx context.Context, id computeservice.ComputeProviderId) (computeservice.ComputeProvider, error) {
 	if id != self.provider.Id() {
 		return nil, computeservice.ErrComputeProviderDisabled

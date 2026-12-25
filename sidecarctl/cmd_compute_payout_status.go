@@ -1,3 +1,5 @@
+// compute payout status: what the env's compute_payout records, and the days each provider's balance lasts.
+
 package main
 
 import (
@@ -22,6 +24,7 @@ import (
 
 const computePayoutStatusWords = "compute payout status"
 
+// The command's registration.
 func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   computePayoutStatusWords,
@@ -35,6 +38,7 @@ func init() {
 	})
 }
 
+// What the command runs with. A test replaces the read and the clock.
 type computePayoutStatusSettings struct {
 	timeout      time.Duration
 	paymentLimit int
@@ -42,6 +46,7 @@ type computePayoutStatusSettings struct {
 	read         func(context.Context, string, time.Time, int) (*computePayoutStatus, error)
 }
 
+// The defaults, against the env as server reaches it. A caller changes its own copy.
 func defaultComputePayoutStatusSettings() *computePayoutStatusSettings {
 	return &computePayoutStatusSettings{
 		timeout:      30 * time.Second,
@@ -51,6 +56,7 @@ func defaultComputePayoutStatusSettings() *computePayoutStatusSettings {
 	}
 }
 
+// What one read found.
 type computePayoutStatus struct {
 	payments   []*model.ComputePayment
 	balances   map[int16]*model.ComputeProviderLedgerEntry
@@ -58,6 +64,7 @@ type computePayoutStatus struct {
 	configured []computeservice.ComputeProviderId
 }
 
+// Parses args, reads the env and prints the payments and the balances.
 func runComputePayoutStatus(args []string, settings *computePayoutStatusSettings, out io.Writer) error {
 	flags := flag.NewFlagSet(computePayoutStatusWords, flag.ContinueOnError)
 	positionals, err := parseSidecarctlArgs(flags, args)
@@ -80,6 +87,7 @@ func runComputePayoutStatus(args []string, settings *computePayoutStatusSettings
 	return writeComputePayoutStatus(out, env, status, settings.paymentLimit)
 }
 
+// The status of the env WARP_ENV names, which must be envName.
 func readServerComputePayoutStatus(ctx context.Context, envName string, now time.Time, paymentLimit int) (*computePayoutStatus, error) {
 	processEnv, err := sidecarctlProcessEnv()
 	if err != nil {
@@ -117,6 +125,7 @@ func readServerComputePayoutStatus(ctx context.Context, envName string, now time
 	return readComputePayoutStatus(ctx, env, now, paymentLimit, config, settings)
 }
 
+// The payments, one more than paymentLimit where there are more, and each provider's last observed balance and forecast.
 func readComputePayoutStatus(ctx context.Context, env operator.Env, now time.Time, paymentLimit int,
 	config *computeservice.GammaTreasuryConfig, settings *computeservice.GammaTreasurySettings) (*computePayoutStatus, error) {
 	// An extra row tells the operator that more payments exist. The model orders the entire history before limiting it.
@@ -139,6 +148,7 @@ func readComputePayoutStatus(ctx context.Context, env operator.Env, now time.Tim
 	return status, nil
 }
 
+// Prints the status: the payments with the uncredited ones first, then a line a provider.
 func writeComputePayoutStatus(out io.Writer, env string, status *computePayoutStatus, paymentLimit int) error {
 	var text strings.Builder
 	providers := make(map[int16]struct{})
@@ -201,6 +211,7 @@ func writeComputePayoutStatus(out io.Writer, env string, status *computePayoutSt
 	return err
 }
 
+// A provider's name, or its code where this build knows none.
 func computePayoutStatusProvider(code int16) string {
 	if id, ok := computeservice.ComputeProviderIdOf(computeservice.ComputeProviderCode(code)); ok {
 		return string(id)
@@ -208,6 +219,7 @@ func computePayoutStatusProvider(code int16) string {
 	return fmt.Sprintf("provider-%d", code)
 }
 
+// Nano dollars as dollars with all nine places.
 func computePayoutStatusUsd(nanoUsd int64) string {
 	const scale = model.ComputeCreditNanoUsd
 	return fmt.Sprintf("%d.%09d", nanoUsd/scale, nanoUsd%scale)

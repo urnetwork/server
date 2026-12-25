@@ -61,11 +61,11 @@ func TestMemberRemoveEndsWhatTheTeamPaysForTheMember(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newMemberRemoveFixture(t, "remove-charges")
 		member, other := self.members[model.NetworkMemberRoleMember], self.members[model.NetworkMemberRoleAuditor]
-		first := testAddChargeGrant(self.ctx, member.UserId, self.teamNetworkId, "shop.example.ur.network")
-		second := testAddChargeGrant(self.ctx, member.UserId, self.teamNetworkId, "news.example.ur.network")
+		first := testAddChargeGrant(self.ctx, member.UserId, self.teamNetworkId, "shop.example.user.example")
+		second := testAddChargeGrant(self.ctx, member.UserId, self.teamNetworkId, "news.example.user.example")
 		kept := map[string]server.Id{
-			"its own network's":      testAddChargeGrant(self.ctx, member.UserId, server.NewId(), "own.example.ur.network"),
-			"another member's grant": testAddChargeGrant(self.ctx, other.UserId, self.teamNetworkId, "shop.example.ur.network"),
+			"its own network's":      testAddChargeGrant(self.ctx, member.UserId, server.NewId(), "own.example.user.example"),
+			"another member's grant": testAddChargeGrant(self.ctx, other.UserId, self.teamNetworkId, "shop.example.user.example"),
 		}
 
 		result, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: member.MemberId}, self.sessions[model.NetworkMemberRoleOwner])

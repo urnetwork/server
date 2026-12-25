@@ -28,6 +28,7 @@ import (
 	"github.com/urnetwork/server/sidecarrestore"
 )
 
+// The command names the logs whose replay is refused, and leaves every object and row as it was.
 func TestNetworkCheckLogsNamesWhatWouldBeRefusedAndWritesNothing(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := tb.Context()

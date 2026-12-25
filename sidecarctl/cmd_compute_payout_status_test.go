@@ -1,3 +1,5 @@
+// compute payout status's tests, over rows in memory.
+
 package main
 
 import (
@@ -16,42 +18,51 @@ import (
 	"github.com/urnetwork/sidecar/model"
 )
 
+// An env with a database alone.
 type payoutStatusTestEnv struct {
 	operator.Env
 	store operator.Db
 }
 
+// The database, or a read on it.
 func (self payoutStatusTestEnv) Db() (operator.Db, error) {
 	return self.store, nil
 }
 
+// A database that answers each query with the test's rows.
 type payoutStatusTestStore struct {
 	operator.DbConn
 	query func(string, []any) [][]any
 }
 
+// The database, or a read on it.
 func (self *payoutStatusTestStore) Db(_ context.Context, read func(operator.DbConn) error, _ ...operator.DbOption) error {
 	return read(self)
 }
 
+// Refused: the command writes nothing.
 func (self *payoutStatusTestStore) Tx(context.Context, func(operator.DbTx) error, ...operator.DbOption) error {
 	return errors.New("unexpected transaction")
 }
 
+// The test's rows for the statement.
 func (self *payoutStatusTestStore) Query(_ context.Context, sql string, args ...any) (operator.DbRows, error) {
 	return &payoutStatusTestRows{values: self.query(strings.Join(strings.Fields(sql), " "), args)}, nil
 }
 
+// Rows in memory.
 type payoutStatusTestRows struct {
 	values [][]any
 	index  int
 }
 
+// Steps to the next row.
 func (self *payoutStatusTestRows) Next() bool {
 	self.index++
 	return self.index <= len(self.values)
 }
 
+// Copies the row into the destinations.
 func (self *payoutStatusTestRows) Scan(dest ...any) error {
 	row := self.values[self.index-1]
 	if len(dest) != len(row) {
@@ -68,9 +79,13 @@ func (self *payoutStatusTestRows) Scan(dest ...any) error {
 	return nil
 }
 
+// No read fails.
 func (self *payoutStatusTestRows) Err() error { return nil }
-func (self *payoutStatusTestRows) Close()     {}
 
+// Nothing to close.
+func (self *payoutStatusTestRows) Close() {}
+
+// A payment without its credit comes first, and each provider's days follow from its last balance.
 func TestPayoutStatusListsUncreditedFirst(t *testing.T) {
 	const dollar = model.ComputeCreditNanoUsd
 	now := time.Date(2026, 12, 8, 14, 0, 0, 0, time.UTC)
@@ -153,6 +168,7 @@ func TestPayoutStatusListsUncreditedFirst(t *testing.T) {
 	}
 }
 
+// A usage error opens nothing.
 func TestPayoutStatusRefusesBadArgumentsBeforeReading(t *testing.T) {
 	settings := defaultComputePayoutStatusSettings()
 	settings.read = func(context.Context, string, time.Time, int) (*computePayoutStatus, error) {
@@ -167,6 +183,7 @@ func TestPayoutStatusRefusesBadArgumentsBeforeReading(t *testing.T) {
 	}
 }
 
+// The env on the command line has to be the one WARP_ENV names.
 func TestPayoutStatusRequiresExactEnvironment(t *testing.T) {
 	for _, warpEnv := range []string{"", "elsewhere"} {
 		t.Setenv("WARP_ENV", warpEnv)

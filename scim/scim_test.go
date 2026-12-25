@@ -315,8 +315,8 @@ func (self *scimFixture) addConnectedMember(t testing.TB, label string) *scimCon
 		}, server.TxReadCommitted)
 		return
 	}
-	connected.teamCharge = addCharge(self.teamNetworkId, "shop.example.ur.network")
-	connected.ownCharge = addCharge(personalNetworkId, "own.example.ur.network")
+	connected.teamCharge = addCharge(self.teamNetworkId, "shop.example.user.example")
+	connected.ownCharge = addCharge(personalNetworkId, "own.example.user.example")
 	return connected
 }
 
