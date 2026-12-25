@@ -183,6 +183,29 @@ func holdNet1Names(ctx context.Context, t testing.TB, dial net1Dial, zone string
 	}
 }
 
+// Waits until the phone's VPN component gives no address for name, which answered address while its device stood.
+func awaitNet1NameGone(ctx context.Context, t testing.TB, path *net1PhonePath, networkId sidecar.Id, name string, address netip.Addr) {
+	t.Helper()
+	block, err := address.Prefix(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, defaultUserNetSettings().StepTimeout)
+	defer cancel()
+	if err := s5Wait(waitCtx, func() error {
+		answer, err := askNet1Name(waitCtx, path.tun.DialContext, net1AddressAt(block, 53), name, dns.TypeA)
+		if err != nil {
+			return err
+		}
+		if len(answer.Answer) != 0 {
+			return fmt.Errorf("it answers %v", answer.Answer)
+		}
+		return nil
+	}); err != nil {
+		t.Errorf("the name of a device Dana removed stays on her phone: %v, with the VPN component at %+v", err, path.status(networkId))
+	}
+}
+
 // The zone Dana's devices have their names in.
 func net1Zone(ctx context.Context, t testing.TB, phone *userSdkPhone) string {
 	t.Helper()
@@ -291,8 +314,20 @@ func TestE2eUserNet1Phone(t *testing.T) {
 			}
 			run.AddFaults(acted)
 		}
+
+		// Dana takes the server out of her network on the phone. Nothing else happens there, and its name goes as well as
+		// its page (DESIGN.md 12.9).
+		zone := net1Zone(ctx, t, world.Phone)
+		expectUserNetUnsent(t, closing, "the server once removed", server)
+		removeUserHomeDevice(ctx, t, world.Phone.app, server.Binding.SidecarId)
+		awaitNet1NameGone(ctx, t, path, networkId, server.Name+"."+zone, address)
+		goneCtx, cancelGone := context.WithTimeout(ctx, defaultUserNetSettings().DialTimeout)
+		defer cancelGone()
+		if body, err := served.get(goneCtx, path.tun.DialContext, page+"/"); err == nil {
+			t.Errorf("the phone still opens the removed server's page: %d bytes", len(body))
+		}
 		path.close()
-		closeNet1Pair(ctx, t, world, closing, []string{"delegation by phone"}, server)
+		closeNet1Pair(ctx, t, world, closing, []string{"delegation by phone", "sidecar_revoke by phone"}, server)
 	})
 	run.Complete()
 }
