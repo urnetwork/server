@@ -893,9 +893,15 @@ func TestPayinSweepPauseStopsEverything(t *testing.T) {
 	if result := h.run(start.Add(time.Minute)); len(h.ex.cancels) != 1 || !result.Active {
 		t.Fatalf("the resting order: cancels %v, %+v", h.ex.cancels, result)
 	}
+	if open := h.state(model.PayinSweepModeLive).summary().OpenOrders; open != 1 {
+		t.Fatalf("%d open orders while the cancel is under way", open)
+	}
 	order := h.ex.orders["order-1"]
 	order.Status, order.FilledSize, order.FilledValue, order.TotalFees = "CANCELLED", "0.0006", "30", "0.1"
 	h.run(start.Add(2 * time.Minute))
+	if open := h.state(model.PayinSweepModeLive).summary().OpenOrders; open != 0 {
+		t.Fatalf("%d open orders after the cancel", open)
+	}
 	writes := h.ex.writes
 	next := start.AddDate(0, 0, 7)
 	h.receipt(model.CryptoAssetBtc, 100_000, 50, next.Add(-time.Hour))
@@ -933,13 +939,16 @@ func TestPayinSweepPauseMakesNoSend(t *testing.T) {
 	delete(h.ex.found, idem)
 	h.setPaused(true)
 	h.run(start.Add(time.Minute))
+	if open := h.state(model.PayinSweepModeLive).summary().OpenSends; open != 1 {
+		t.Fatalf("%d open sends while one's outcome is unknown", open)
+	}
 	if len(h.ex.sends) != 1 || h.harnessJob().owedMicro() != 0 {
 		t.Fatalf("paused: %d sends, owed %d", len(h.ex.sends), h.harnessJob().owedMicro())
 	}
 	h.ex.found[idem] = result
 	result.Status = "completed"
 	h.run(start.Add(2 * time.Minute))
-	if state := h.state(model.PayinSweepModeLive); len(h.ex.sends) != 1 || state.Sends[0].Stage != payinSweepSendCompleted || state.SentMicro != 50_000_000 {
+	if state := h.state(model.PayinSweepModeLive); len(h.ex.sends) != 1 || state.Sends[0].Stage != payinSweepSendCompleted || state.SentMicro != 50_000_000 || state.summary().OpenSends != 0 {
 		t.Fatalf("a send that was out: %+v", state.Sends[0])
 	}
 }

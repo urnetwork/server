@@ -135,6 +135,10 @@ type PayinSweepStateSummary struct {
 	Stopped        map[string]string                 `json:"stopped,omitempty"`
 	// payins pause: nothing starts
 	Paused bool `json:"paused,omitempty"`
+	// orders and USDC sends that are out, or may be, and not over yet: paused,
+	// both come to 0, and then the exchange has nothing left to follow
+	OpenOrders int `json:"open_orders"`
+	OpenSends  int `json:"open_sends"`
 	// the last look at the pay-ins key
 	KeyCheck *PayinSweepKeyCheck `json:"key_check,omitempty"`
 }
@@ -203,6 +207,9 @@ func (self *payinSweepState) summary() *PayinSweepStateSummary {
 		if send.Stage == payinSweepSendCanceled {
 			summary.CanceledSendsMicro[send.Week] = send.Micro
 		}
+		if send.Stage == payinSweepSendSending || send.Stage == payinSweepSendSent {
+			summary.OpenSends++
+		}
 	}
 	for _, transfer := range self.Transfers {
 		if transfer.Coin == "xmr" && transfer.Stage == payinSweepTransferSent {
@@ -216,6 +223,11 @@ func (self *payinSweepState) summary() *PayinSweepStateSummary {
 		}
 	}
 	for _, slice := range self.Slices {
+		for _, order := range slice.Orders {
+			if !order.Settled {
+				summary.OpenOrders++
+			}
+		}
 		if slice.Review {
 			summary.ReviewSlices = append(summary.ReviewSlices, slice.Id)
 		}
