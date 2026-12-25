@@ -61,6 +61,9 @@ type manyNamesPageResult struct {
 }
 
 const (
+	// How the platform of the page tests sends. In production it sends with bbr,
+	// which the test network's stack does not have.
+	manyNamesPagePlatformCongestionControl = "cubic"
 	// how many of a page's names a browser resolves and fetches from at once
 	manyNamesPageOpenCount = 64
 	// the file that a page loads from each of its names
@@ -70,6 +73,11 @@ const (
 	manyNamesPageDownloadRequest   = "GET download"
 	// a page that has not loaded by then is given up
 	manyNamesPagePatience = 60 * time.Second
+	// What may wait for the rate of the phone's link and of an exit's, as the time
+	// it takes to send. Real routers and hosts take a burst of that length. With
+	// 20 ms the network's own TCP lost packets of its bursts, and a page beside
+	// downloads waited for them to come again.
+	manyNamesPageLinkQueue = 100 * time.Millisecond
 	// The link's round trip, and what a page may take on it.
 	//
 	// The document needs four: its name, the connection, the TLS handshake and
@@ -484,7 +492,7 @@ func manyNamesPageAccessLink(loss float64, queue time.Duration) linkProfile {
 // Opens the pages one after the other, on a device in this process or, with a
 // configuration, in one of its own.
 func runManyNamesPages(t *testing.T, processConfig *sdkDeviceProcessConfig, pages []manyNamesPage) {
-	runWithManyNamesPageFixture(t, processConfig, manyNamesPageAccessLink(0, 20*time.Millisecond), func(t testing.TB, fixture *syntheticFastNativeFixture, clientTls *tls.Config) {
+	runWithManyNamesPageFixture(t, processConfig, manyNamesPageAccessLink(0, manyNamesPageLinkQueue), func(t testing.TB, fixture *syntheticFastNativeFixture, clientTls *tls.Config) {
 		medianStartTimes := []time.Duration{}
 		for pageIndex, page := range pages {
 			result, err := openManyNamesPageBesideDownloads(fixture.ctx, fixture.appTun, clientTls, page, pageIndex)
@@ -566,8 +574,12 @@ func runWithManyNamesPageFixture(t *testing.T, processConfig *sdkDeviceProcessCo
 	profile.Forward = accessLink
 	profile.Reverse = profile.Forward
 	providerProfile := initialNetworkProfiles(7927)["clean-lan"]
-	providerProfile.Forward = newLinkProfile(200_000_000, manyNamesPageRoundTripTime/10, 0, 0, 20*time.Millisecond)
+	providerProfile.Forward = newLinkProfile(200_000_000, manyNamesPageRoundTripTime/10, 0, 0, manyNamesPageLinkQueue)
 	providerProfile.Reverse = providerProfile.Forward
+	// Phones and exits send with cubic. Unlike Linux's, this cubic's window also
+	// grows while the receiver's limit holds the sender.
+	profile.TcpCongestionControl, providerProfile.TcpCongestionControl = "cubic", "cubic"
+	profile.PlatformTcpCongestionControl = manyNamesPagePlatformCongestionControl
 	environment := &server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}
 	environment.Run(t, func(t testing.TB) {
 		fixture, err := newSyntheticFastNativeFixtureWithDeviceProcess(t, 32*1024*1024, profile, providerProfile, t.Cleanup, processConfig)
@@ -601,6 +613,7 @@ func runWithManyNamesPageFixture(t *testing.T, processConfig *sdkDeviceProcessCo
 		case <-time.After(30 * time.Second):
 			t.Fatal("the tunnel's resolver answered nothing in 30 s")
 		}
+		defer fixture.exitChecks.log(t, fixture.deviceProcess.exitCheckLog(), time.Now())
 		run(t, fixture, clientTls)
 	})
 }
