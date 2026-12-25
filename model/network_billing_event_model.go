@@ -1,5 +1,8 @@
 package model
 
+// The admin event of a checkout of the network's plan (§7.11): one a checkout, which names it by a hash of the
+// processor's id.
+
 import (
 	"crypto/sha256"
 
@@ -16,6 +19,7 @@ const AdminEventTargetCheckout = "checkout"
 // The domain of the id a checkout's event names, so no other hash in the server can pass for one.
 const billingCheckoutIdDomain = "urnetwork billing checkout v1\x00"
 
+// The id a checkout's event names: a hash of the processor's session id, the same for each of its answers.
 func billingCheckoutId(checkoutSessionId string) server.Id {
 	digest := sha256.Sum256([]byte(billingCheckoutIdDomain + checkoutSessionId))
 	return server.RequireIdFromBytes(digest[:len(server.Id{})])

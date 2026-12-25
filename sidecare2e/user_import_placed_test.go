@@ -88,6 +88,7 @@ func userImportSkillsBesideSidecar(t testing.TB, skills map[string]string) map[s
 	return all
 }
 
+// Requires the room to hold exactly the skills of want.
 func requireUserImportSkills(t testing.TB, room *userImportRoom, want map[string]string) {
 	t.Helper()
 	if placed := room.skills(t); !maps.Equal(placed, want) {

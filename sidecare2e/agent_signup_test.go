@@ -61,6 +61,7 @@ type agentSignupComputer struct {
 	state string
 }
 
+// A computer of the agent's with nothing of URnetwork's on it, in a home folder of its own.
 func newAgentSignupComputer(t testing.TB, world *userVariantWorld, name string) *agentSignupComputer {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "ur-agent-")
@@ -82,6 +83,8 @@ func (self *agentSignupComputer) walletPath() string {
 	return filepath.Join(self.state, "agent", "wallet.json")
 }
 
+// The wallet file the sign-up left, and the secret key in it. A key that went to the computer's key store instead
+// fails the case.
 func (self *agentSignupComputer) wallet(t testing.TB) (*agentSignupWallet, ed25519.PrivateKey) {
 	t.Helper()
 	content, err := os.ReadFile(self.walletPath())
@@ -263,6 +266,8 @@ func agentSignupWalletRows(ctx context.Context, t testing.TB, address string) (n
 	return
 }
 
+// The wallet and its double key from the sign-up on one computer to the same network on another, and what Mallory gets
+// with the wallet alone.
 func TestE2eAgentSignsUpWithTwoSignatures(t *testing.T) {
 	requireLoopbackOnly(t, "AGENT-1")
 	closing := newCaseClose(t, "AGENT-1", nil)

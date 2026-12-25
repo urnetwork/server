@@ -832,6 +832,7 @@ type userRedactTeam struct {
 	gil   *sidecar.SidecarRecord
 }
 
+// The Team's record, with Sam who writes to it, Gil who audits it, and who else may read it.
 func newUserRedactTeam(ctx context.Context, t testing.TB, desk *userParDesk) *userRedactTeam {
 	t.Helper()
 	side := desk.team

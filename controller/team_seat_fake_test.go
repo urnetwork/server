@@ -38,6 +38,7 @@ const (
 	fakeStripeSeatPersonLeaves fakeStripeSeatPlan = "person leaves"
 )
 
+// The fake Stripe's further seats. The environment's stateLock guards it.
 type fakeStripeTeamSeats struct {
 	env  *teamStripeTestEnv
 	plan fakeStripeSeatPlan
@@ -52,6 +53,7 @@ type fakeStripeTeamSeats struct {
 	previewCount int
 }
 
+// Serves the preview and the change of a subscription's quantity on mux.
 func newFakeStripeTeamSeats(env *teamStripeTestEnv, mux *http.ServeMux, writeJson func(w http.ResponseWriter, status int, object any)) *fakeStripeTeamSeats {
 	self := &fakeStripeTeamSeats{env: env, keys: map[string]url.Values{}}
 	stripeError := func(w http.ResponseWriter, status int, errorType string) {
@@ -159,6 +161,7 @@ func testTeamSeatProration(count int64, start int64, end int64, at int64) int64 
 	return int64(math.Round(float64(count*testTeamSeatCents) * float64(end-at) / float64(end-start)))
 }
 
+// One item of a subscription as Stripe answers it.
 func testTeamSubscriptionItem(itemId string, priceId string, quantity int64, start int64, end int64) map[string]any {
 	return map[string]any{
 		"id": itemId, "object": "subscription_item", "price": map[string]any{"id": priceId, "object": "price"}, "quantity": quantity,
@@ -189,6 +192,7 @@ func (self *fakeStripeTeamSeats) setSeatsOnly(subscriptionId string, networkId s
 	}}
 }
 
+// What becomes of the next changes of quantity.
 func (self *fakeStripeTeamSeats) setPlan(plan fakeStripeSeatPlan) {
 	self.env.stateLock.Lock()
 	defer self.env.stateLock.Unlock()

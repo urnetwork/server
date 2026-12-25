@@ -91,6 +91,7 @@ func (self *userTeamQualification) checkpoint(t testing.TB, world *World, servic
 	t.Logf("%s seed %s: %s restarted at checkpoint %d", self.name, self.seed, service, index)
 }
 
+// One fault under chaos, none otherwise.
 func (self *userTeamQualification) wantFaults() int {
 	if self.chaos {
 		return 1

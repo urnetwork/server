@@ -47,6 +47,7 @@ func (self *thr8Listener) OnChange(reviewJson string) {
 	self.last = review
 }
 
+// The last review that was heard.
 func (self *thr8Listener) review() *sidecar.ThreadReview {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -66,6 +67,7 @@ type thr8Places struct {
 	printed string
 }
 
+// See the file's comment.
 func TestE2eUserThr8(t *testing.T) {
 	runThrCase(t, "THR-8", "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
 		places := openThr8Places(ctx, t, desk)

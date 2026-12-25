@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// INST-20: ur.io's uninstall guide in a real browser, for each language a visitor asks for.
+
 package sidecare2e
 
 import (
@@ -53,6 +55,7 @@ type inst20Part struct {
 	Seen *bool
 }
 
+// One script the guide offers for download, as the browser got it.
 type inst20Script struct {
 	Status      int
 	Type        string
@@ -63,6 +66,7 @@ type inst20Script struct {
 	Downloads   []string
 }
 
+// All that the browser's script saw of the guide: its pages, its scripts and each language.
 type inst20Visit struct {
 	Guide   *inst20Part
 	Scripts map[string]*inst20Script

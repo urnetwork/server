@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// PAY-1's purchase in Monero, through an invoice, a scan and a reorganization of the chain.
+
 package sidecare2e
 
 import (
@@ -39,6 +41,7 @@ const (
 	userPay1CoinAtomicUnits = 1_000_000_000_000
 )
 
+// Gives this build Dana's purchase in Monero. See the file's comment.
 func init() {
 	newUserPay1Coin = func(t *testing.T) func(context.Context, *computeLedgerStripeFixture, *sidecar.ComputeClient, *sidecar.ComputeClient, func() *sidecar.ComputeInvoice) {
 		t.Cleanup(server.Config.PushSimpleResource("crypto_pay.yml", []byte(userPay1CoinPolicy)))

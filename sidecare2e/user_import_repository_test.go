@@ -222,6 +222,7 @@ type userImportWork struct {
 	oneCommand bool
 }
 
+// The branch this work is on.
 func (self *userImportWork) branch() string { return userImportBranches + self.topic }
 
 // What the stand-in harness's commits end with, as Claude Code's do.

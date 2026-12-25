@@ -185,6 +185,7 @@ func (self *userBot10Night) tests() int {
 	return count
 }
 
+// An edit of one place in a file, as the scripted model calls it.
 func (self *userBot10Night) edit(t testing.TB, id, path, from, to string) *computetest.ScriptedToolCall {
 	t.Helper()
 	return userBot9Call(t, id, "edit", map[string]any{"path": path, "edits": []map[string]string{{"oldText": from, "newText": to}}})

@@ -288,7 +288,7 @@ func TestE2eUserDue12(t *testing.T) {
 			args    []string
 			minutes int
 			source  string
-		}{{nil, 45, sidecar.HarnessDeadlineProgram}, {[]string{"--deadline=" + clockTime(0, 6, 25).Format(time.RFC3339)}, 25, sidecar.HarnessDeadlinePerson}} {
+		}{{args: nil, minutes: 45, source: sidecar.HarnessDeadlineProgram}, {args: []string{"--deadline=" + clockTime(0, 6, 25).Format(time.RFC3339)}, minutes: 25, source: sidecar.HarnessDeadlinePerson}} {
 			turns := role.due12Short(t)
 			before := desk.clock.Now()
 			if manual.args != nil {
@@ -486,7 +486,7 @@ func TestE2eUserDue12(t *testing.T) {
 			agent   sidecar.HarnessAgent
 			start   time.Time
 			minutes int
-		}{{agent, clockTime(0, 7, 0), 30}, {again, clockTime(1, 7, 0), 20}} {
+		}{{agent: agent, start: clockTime(0, 7, 0), minutes: 30}, {agent: again, start: clockTime(1, 7, 0), minutes: 20}} {
 			record := desk.recordedDeadline(ctx, t, run.agent)
 			due12WantWindow(t, "the record of "+run.agent.Name(), record, run.start, run.minutes)
 			if record.FirstReady.IsZero() || !record.FirstReady.Before(record.Due) {

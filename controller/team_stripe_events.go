@@ -590,6 +590,7 @@ func reconcileStripeTeamSubscriptions(run *paymentReconcileRun) (complete bool, 
 	return reconcileStripeTeamSeatsOnly(run, stripeTeamReconcileSettingsFunc().PageCount), nil
 }
 
+// The leg over the team_subscription rows, a page at a time; complete is false when the budget ran out first.
 func reconcileStripeTeamBases(run *paymentReconcileRun) (complete bool, returnErr error) {
 	if !server.SidecarMg6Linked() {
 		return true, nil

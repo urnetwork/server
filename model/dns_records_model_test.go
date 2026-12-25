@@ -129,6 +129,26 @@ func testDnsApiError(t testing.TB, err error) *sidecar.DnsApiError {
 	return apiError
 }
 
+// A value the zone would hold only a part of, as a DKIM key given with no quotes, is refused before anything is written,
+// and the same text between quotes is kept whole.
+func TestDnsRecordsRefuseAValueTheZoneWouldCut(t *testing.T) {
+	root, owner := "root.example.", "mail._domainkey.lbl0000001.root.example."
+	settings := DefaultDnsRecordsSettings()
+	for _, value := range []string{"v=DKIM1; k=rsa; p=AAAA", `"v=DMARC1" ; p=reject`, "( one )"} {
+		_, err := parseDnsRecordsRequest(root, testDnsUpsert(owner, "TXT", value), 300, settings)
+		if err == nil {
+			t.Fatalf("%s was taken", value)
+		}
+		if apiError := testDnsApiError(t, err); apiError.Status != http.StatusBadRequest || apiError.Code != sidecar.DnsApiCodeInvalid {
+			t.Errorf("%s: %+v", value, apiError)
+		}
+	}
+	parsed, err := parseDnsRecordsRequest(root, testDnsUpsert(owner, "TXT", `"v=DKIM1; k=rsa; p=AAAA"`), 300, settings)
+	if err != nil || len(parsed.upserts) != 1 || !slices.Equal(parsed.upserts[0].Rdata, []string{`"v=DKIM1; k=rsa; p=AAAA"`}) {
+		t.Errorf("a quoted value: %+v, %v", parsed, err)
+	}
+}
+
 // A write lands its RRsets in one serial with one admin event, the zone's set made on first need, the answer naming
 // the version; GET /network/dns shows them with dns_entries' count; a delete removes one and a write of what the zone
 // holds takes no serial.

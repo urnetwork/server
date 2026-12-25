@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MAILDNS-7: what the platform writes again of a zone by itself, and when it writes nothing and pages instead.
+
 package sidecare2e
 
 import (
@@ -341,6 +343,7 @@ func maildns7TextOf(ctx context.Context, t testing.TB, networkId server.Id, owne
 	return maildnsFixText(values)
 }
 
+// The version that a network's zone stands at in the database.
 func maildns7Version(ctx context.Context, t testing.TB, root string, networkId server.Id) uint64 {
 	t.Helper()
 	version, err := model.GetDnsZoneVersion(ctx, root, networkId)

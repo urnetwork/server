@@ -54,6 +54,7 @@ type pageIslandSessions struct {
 	Incomplete bool `json:"incomplete"`
 }
 
+// One run in the page's list.
 type pageIslandRun struct {
 	Run   string `json:"run"`
 	Label string `json:"agent_label"`
@@ -259,6 +260,7 @@ func (self *pageIsland) check(ctx context.Context, t testing.TB, tab string, fro
 	return self.page.reply(t, "import", self.page.mustAsk(ctx, t, "import", map[string]any{"tab": tab, "import": map[string]any{"from": from, "parts": parts}}))
 }
 
+// The files a page's answer shows, which must be some.
 func pageIslandFilesOf(t testing.TB, what string, reply *sitePageReply) *pageIslandFiles {
 	t.Helper()
 	view := struct {

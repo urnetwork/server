@@ -54,16 +54,18 @@ func sourceGraphPolicyCases() []struct {
 // Version-one controls must still authenticate: the programs of the ten
 // repositories and the pins that name them are the bytes they were sealed at.
 // Each producer's pin is its file in this tree, the bytes its preparation
-// program checks. The work-coverage entry had been left at 484a9e2e when its
-// file and program moved; the owner corrected it to the tree's file (QD-875).
+// program checks, but for work-coverage: the tree's pair is the protected
+// producer that the explicit releases name (roundBaselinePrivateProbeV2Release),
+// and a release named by no kind keeps the pin the owner corrected (QD-875),
+// which authenticates the hosts' installed release and never the tree's file.
 func TestSourceGraphHistoricalProducersAndPinsAreUnchanged(t *testing.T) {
 	for name, digest := range map[string]string{
 		"evaluator.sh":                            "0cccda1d1dcc227f30fda800ddb9bbb28e29dd48cc62885da637fcd4eb4eb00b",
 		"evaluator-minimum-work.sh":               "7780930d44ebc1df5d8f775a75c37aadb2048fc1b9386027615f3ce6b5fe56d4",
-		"evaluator-work-coverage.sh":              "d2ad9dc8d6fcbb41f74ea5b1fb3746bb45447ffb25d4030c925516f7b46a8c72",
+		"evaluator-work-coverage.sh":              "5d2d9bef902944eb6db166628dd8bc8adc57ce668f118efd493319af63aa8802",
 		"prepare-round-baseline.sh":               "c3a7474685eb6e5aba141fa460c5ada2f5cfc8d8cbc543f2fe309720cb9e5428",
 		"prepare-round-baseline-minimum-work.sh":  "ef49fbae0d821e5a72620d18c00a1ce422891e2a3962a0a13415c3c21573df9f",
-		"prepare-round-baseline-work-coverage.sh": "9bf0bba8308f718ba225b0c50c13822113be7956bfd2d90694d075a5aa66048a",
+		"prepare-round-baseline-work-coverage.sh": "82b77832b964b15ea696bc1d062b31f00d81b32c15939d00680ab781a3a8de14",
 	} {
 		if actual := sourceGraphContainerFileSha256(t, name); actual != digest {
 			t.Errorf("historical program %s changed: %s", name, actual)
@@ -106,15 +108,24 @@ func TestSourceGraphHistoricalProducersAndPinsAreUnchanged(t *testing.T) {
 		if program != want[0] || selected[want[1]] != want[2] || len(selected) != len(sealed)+1 {
 			t.Errorf("%s: historical release is %s with %s=%s over %d files", c.name, program, want[1], selected[want[1]], len(selected))
 		}
-		if actual := sourceGraphContainerFileSha256(t, want[1]); selected[want[1]] != actual {
-			t.Errorf("%s: %s is %s in this tree, pinned %s", c.name, want[1], actual, selected[want[1]])
+		current := selected[want[1]]
+		if c.coverage != nil {
+			explicit, explicitProgram, err := roundBaselinePreparationConfiguredDependencies(roundBaselinePreparationConfig{
+				ReleaseKind: roundBaselinePrivateProbeV2Release, G2VolumePolicy: c.policy, WorkCoveragePolicy: c.coverage})
+			if err != nil || explicitProgram != program || explicit[want[1]] == current {
+				t.Fatalf("%s: the protected producer has no release of its own: %v", c.name, err)
+			}
+			current = explicit[want[1]]
+		}
+		if actual := sourceGraphContainerFileSha256(t, want[1]); current != actual {
+			t.Errorf("%s: %s is %s in this tree, pinned %s", c.name, want[1], actual, current)
 		}
 		content, err := os.ReadFile(filepath.Join("..", "connect", "sim-latency", "evaluator", "container", program))
 		if err != nil {
 			t.Fatal(err)
 		}
 		matches := sourceGraphProducerPinPattern.FindAllSubmatch(content, -1)
-		if len(matches) != 1 || string(matches[0][1]) != selected[want[1]] {
+		if len(matches) != 1 || string(matches[0][1]) != current {
 			t.Errorf("%s: %s does not check the producer bytes the controller pins", c.name, program)
 		}
 		for name, digest := range sealed {

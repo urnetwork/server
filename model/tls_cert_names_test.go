@@ -8,8 +8,11 @@ package model
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
+
+	"github.com/urnetwork/sidecar/dnsservice"
 
 	"github.com/urnetwork/server"
 )
@@ -69,6 +72,56 @@ func TestGetNetworkTlsCertNames(t *testing.T) {
 			if !slices.Equal(aliases, []string{"also-" + suffix, "live-" + suffix}) {
 				t.Fatalf("allocate %t: the aliases are %v", allocate, aliases)
 			}
+		}
+	})
+}
+
+// An order's draw whose zone write is refused, the root set restoring while the draw ran, leaves no label behind: one
+// left without its zone would route nowhere, and every later draw would find it and write none. The next order draws
+// the label and its zone together, in the map's serial order.
+func TestGetNetworkTlsCertNamesRefusedDrawLeavesNoLabel(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		if !server.SidecarMg2Linked() || !server.SidecarMg5Linked() {
+			return
+		}
+		ctx := context.Background()
+		root := testDnsRoot(t, ctx)
+		networkId, _ := testDnsLabelNetwork(t, ctx)
+		restoringCount := 0
+		Testing_DnsWriteBarrier = func(name string, barrierRoot string) {
+			if name == DnsWriteBarrierBefore && barrierRoot == root && restoringCount == 0 {
+				restoringCount += 1
+				if err := SetDnsRestoring(ctx, root, true); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		defer func() { Testing_DnsWriteBarrier = nil }()
+
+		if label, _, err := GetNetworkTlsCertNames(ctx, networkId, root, true); !errors.Is(err, dnsservice.ErrDnsRestoring) || label != "" {
+			t.Fatalf("a draw under a restore: %q, %v", label, err)
+		}
+		if restoringCount != 1 {
+			t.Fatal("the draw never reached its zone's write")
+		}
+		if label := GetNetworkLabel(ctx, networkId, root); label != "" {
+			t.Fatalf("the refused draw left the label %q with no zone", label)
+		}
+
+		Testing_DnsWriteBarrier = nil
+		if err := SetDnsRestoring(ctx, root, false); err != nil {
+			t.Fatal(err)
+		}
+		label, _, err := GetNetworkTlsCertNames(ctx, networkId, root, true)
+		if err != nil || label == "" {
+			t.Fatalf("the draw after the restore: %q, %v", label, err)
+		}
+		labelMap, err := DnsLabelMapSnapshot(ctx, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if entries := testDnsLabelMapEntries(labelMap, networkId); len(entries) != 1 || entries[0].Label != label || entries[0].ChangeSerial == 0 {
+			t.Fatalf("the label drawn with its zone reads %+v", entries)
 		}
 	})
 }

@@ -56,6 +56,7 @@ type userDec10PagePlans struct {
 	} `json:"plans"`
 }
 
+// DEC-10 at ur.io: which of Dana's plans a page may call, and what it says of the ones it can't.
 func TestE2eUserDec10Browser(t *testing.T) {
 	run := newUserVariantRun(t, "DEC-10", "default")
 	closing := newCaseClose(t, "DEC-10", nil)
@@ -66,6 +67,7 @@ func TestE2eUserDec10Browser(t *testing.T) {
 	run.Complete()
 }
 
+// Dana signs in on her phone and at the page, and the page keeps to the policy at each step.
 func runUserDec10Browser(t testing.TB, run *userVariantRun, closing *caseClose) {
 	self, ctx, settings, keep := openUserDec10Browser(t, closing)
 	self.openPage(ctx, t, settings)
@@ -324,11 +326,11 @@ func (self *userDec10Browser) requireRefused(ctx context.Context, t testing.TB) 
 		operation string
 		fields    map[string]any
 	}{
-		{"plan_device_code", map[string]any{"plan": sidecar.PlanIdChatGpt, "confirmed": true, "notice": sidecar.PlanGrokNotice}},
-		{"plan_browser", map[string]any{"plan": sidecar.PlanIdChatGpt, "confirmed": true}},
-		{"plan_redirect", map[string]any{"plan": sidecar.PlanIdChatGpt, "confirmed": true}},
-		{"plan_device_code", map[string]any{"plan": sidecar.PlanIdGrok, "confirmed": true}},
-		{"plan_device_code", map[string]any{"plan": sidecar.PlanIdGrok, "notice": sidecar.PlanGrokNotice}},
+		{operation: "plan_device_code", fields: map[string]any{"plan": sidecar.PlanIdChatGpt, "confirmed": true, "notice": sidecar.PlanGrokNotice}},
+		{operation: "plan_browser", fields: map[string]any{"plan": sidecar.PlanIdChatGpt, "confirmed": true}},
+		{operation: "plan_redirect", fields: map[string]any{"plan": sidecar.PlanIdChatGpt, "confirmed": true}},
+		{operation: "plan_device_code", fields: map[string]any{"plan": sidecar.PlanIdGrok, "confirmed": true}},
+		{operation: "plan_device_code", fields: map[string]any{"plan": sidecar.PlanIdGrok, "notice": sidecar.PlanGrokNotice}},
 	} {
 		reply := self.page.Request(ctx, t, userDec10PageTab, asked.operation, asked.fields)
 		answer := map[string]json.RawMessage{}

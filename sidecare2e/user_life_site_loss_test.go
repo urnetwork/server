@@ -52,6 +52,7 @@ type life5SiteSettings struct {
 	KeyMargin time.Duration
 }
 
+// The values the case runs with.
 func defaultLife5SiteSettings() *life5SiteSettings {
 	return &life5SiteSettings{
 		Timeout:       9 * time.Minute,
@@ -72,6 +73,7 @@ type life5Database struct {
 	closes   []func()
 }
 
+// The test's own Postgres server and where its dump goes. A server on a port others share is refused.
 func newLife5Database(t testing.TB) *life5Database {
 	t.Helper()
 	resource := server.Vault.RequireSimpleResource(server.DefaultPgVaultResourceName)
@@ -95,6 +97,7 @@ func newLife5Database(t testing.TB) *life5Database {
 	return self
 }
 
+// Runs one of Postgres's commands.
 func (self *life5Database) run(ctx context.Context, t testing.TB, name string, args ...string) {
 	t.Helper()
 	command := exec.CommandContext(ctx, name, args...)
@@ -147,6 +150,7 @@ func (self *life5Database) restore(ctx context.Context, t testing.TB, incidentId
 	})
 }
 
+// Undoes what was opened, the last first.
 func (self *life5Database) close() {
 	for index := len(self.closes) - 1; 0 <= index; index -= 1 {
 		self.closes[index]()
@@ -318,6 +322,7 @@ func (self *life5Site) newFrame(t testing.TB) {
 	})
 }
 
+// Runs a step of the incident.
 func (self *life5Site) step(ctx context.Context, t testing.TB, name string) {
 	t.Helper()
 	if err := self.frame.RunStep(ctx, self.incident, name, &self.out, ""); err != nil {
@@ -325,6 +330,7 @@ func (self *life5Site) step(ctx context.Context, t testing.TB, name string) {
 	}
 }
 
+// Ends a step that a person did, by their statement.
 func (self *life5Site) byHand(t testing.TB, name string, statement string) {
 	t.Helper()
 	if err := self.frame.EndStepByHand(self.incident, name, statement); err != nil {
@@ -341,6 +347,7 @@ type life5Device struct {
 	screens *sidecartest.CaseScreens
 }
 
+// The device with its client of evs, and no mirror yet.
 func openLife5Device(t testing.TB, device *sidecart3.T3Device) *life5Device {
 	t.Helper()
 	evs, err := device.EvsClient()
@@ -439,6 +446,7 @@ type life5Write struct {
 	signer  sidecar.Id
 }
 
+// Writes a file, and keeps how evs acknowledged it.
 func (self *life5Device) write(ctx context.Context, t testing.TB, repoId sidecar.Id, path string, content string) *life5Write {
 	t.Helper()
 	return &life5Write{
@@ -447,6 +455,7 @@ func (self *life5Device) write(ctx context.Context, t testing.TB, repoId sidecar
 	}
 }
 
+// Holds that the device reads each write as it was acknowledged.
 func (self *life5Device) reads(ctx context.Context, t testing.TB, writes ...*life5Write) {
 	t.Helper()
 	for _, write := range writes {
@@ -467,6 +476,7 @@ type life5Garden struct {
 	screens *sidecartest.CaseScreens
 }
 
+// A network on Community whose phone keeps its own store.
 func openLife5Garden(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, closing *caseClose) *life5Garden {
 	t.Helper()
 	network, err := world.T3().AddNetwork(ctx, "garden")
@@ -496,6 +506,7 @@ func openLife5Garden(ctx context.Context, t testing.TB, world *World, space *sdk
 	return &life5Garden{network: network, phone: phone, repo: repo, notes: map[string]string{}}
 }
 
+// Writes a file in the garden, and reads all of it again.
 func (self *life5Garden) write(ctx context.Context, t testing.TB, path string, content string) {
 	t.Helper()
 	life5SdkValue(ctx, t, "write "+path+" in the garden", func(callback sdk.SidecarResultCallback) {
@@ -505,6 +516,7 @@ func (self *life5Garden) write(ctx context.Context, t testing.TB, path string, c
 	self.reads(ctx, t)
 }
 
+// Holds that the phone reads each note as it was written.
 func (self *life5Garden) reads(ctx context.Context, t testing.TB) {
 	t.Helper()
 	for path, content := range self.notes {

@@ -83,11 +83,13 @@ type dueHelpedPlan struct {
 	Steps []dueHelpedStep `json:"steps"`
 }
 
+// A step with the helper that does it, where it has one.
 type dueHelpedStep struct {
 	dueStep
 	Agent *dueHelpedAgent `json:"agent,omitempty"`
 }
 
+// The helper as the plan names it.
 type dueHelpedAgent struct {
 	Model        string   `json:"model"`
 	Instructions string   `json:"instructions"`

@@ -107,7 +107,7 @@ func TestMemberRemoveWaitsForAnAccountDeletionOfTheOtherOwner(t *testing.T) {
 		second.join(t, ctx, teamNetworkId, teamName, model.NetworkMemberRoleOwner)
 		removals := &networkMemberRemovals{
 			now:         server.NowUtc,
-			requireTier: func(ctx context.Context, networkId server.Id) error { return nil },
+			requireTeam: model.RequireTeam,
 		}
 
 		// the holder keeps the first owner's user row, which its deletion

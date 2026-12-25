@@ -64,6 +64,7 @@ type safeForgerSettings struct {
 	StandInBudgetByteCount int64
 }
 
+// The values the cases run with.
 func defaultSafeForgerSettings() *safeForgerSettings {
 	return &safeForgerSettings{
 		AttemptTimeout:         20 * time.Second,
@@ -695,6 +696,7 @@ func (self *safeForgerFront) watch(see func(request *http.Request, body []byte))
 	self.see = see
 }
 
+// Passes a device's requests on, and has the case see or change them on the way.
 func (self *safeForgerFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	self.stateLock.Lock()
 	change, see := self.change, self.see
@@ -941,6 +943,7 @@ type safeForgerStandIn struct {
 	settings    *safeForgerSettings
 }
 
+// Ends the session and its transport.
 func (self *safeForgerStandIn) close() {
 	if self.subprotocol != nil {
 		self.subprotocol.Close()
@@ -982,6 +985,7 @@ func (self *safeForgerCase) relay(ctx context.Context, t testing.TB, core *sidec
 	return nil
 }
 
+// Connects under a device's own keys, with a session proof by prove in place of the device's.
 func (self *safeForgerCase) standIn(ctx context.Context, t testing.TB, relay *safeForgerRelay, prove func(body []byte) ([]byte, error)) *safeForgerStandIn {
 	t.Helper()
 	world, identity := self.world.T3(), relay.identity
@@ -1169,6 +1173,7 @@ type safeForgerKeyFetcher struct {
 	bearer string
 }
 
+// The key api publishes under a hash.
 func (self *safeForgerKeyFetcher) GetSigningKey(ctx context.Context, keyHash [bridge.SigningKeyHashSize]byte) ([]byte, error) {
 	status, answer, err := self.api.Call(ctx, http.MethodGet, "/sidecar/signing-key/"+hex.EncodeToString(keyHash[:]), self.bearer, nil)
 	if err != nil {
@@ -1366,10 +1371,12 @@ type safeForgerSecrets struct {
 	values    map[string][]byte
 }
 
+// A store of secrets in memory.
 func newSafeForgerSecrets() *safeForgerSecrets {
 	return &safeForgerSecrets{values: map[string][]byte{}}
 }
 
+// The value kept under name, or ErrSidecarStoreAbsent.
 func (self *safeForgerSecrets) Get(name string) ([]byte, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -1380,6 +1387,7 @@ func (self *safeForgerSecrets) Get(name string) ([]byte, error) {
 	return bytes.Clone(value), nil
 }
 
+// Keeps the value in memory.
 func (self *safeForgerSecrets) Put(name string, value []byte) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -1387,6 +1395,7 @@ func (self *safeForgerSecrets) Put(name string, value []byte) error {
 	return nil
 }
 
+// A name that is absent is no error.
 func (self *safeForgerSecrets) Delete(name string) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -1394,6 +1403,7 @@ func (self *safeForgerSecrets) Delete(name string) error {
 	return nil
 }
 
+// The names that begin with prefix, in order.
 func (self *safeForgerSecrets) List(prefix string) ([]string, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

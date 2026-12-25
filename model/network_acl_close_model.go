@@ -13,8 +13,9 @@ package model
 //	            a request already there a no-op
 //
 // Each step is idempotent, so a retried run closes nothing twice and a run killed half way is finished by the next.
-// Contracts a narrowed rule no longer allows are not closed here: they lapse within 60 minutes (§8.6). A Suspend also
-// owes the subject's rev/ object, WriteAclSuspendRevocationInTx, in the transaction that appends it (§7.8).
+// Contracts a narrowed rule no longer allows are not closed here: they lapse within 60 minutes (§8.6). The entry's
+// effects call it (config_log_effects.go), which owe a Suspend's subject its rev/ object beside it,
+// WriteAclSuspendRevocationInTx (§7.8).
 //
 // Reads Postgres for the clients and contracts and holds no connection across Redis.
 
@@ -155,12 +156,13 @@ func CloseAclSubjectContracts(ctx context.Context, networkId server.Id, subjectI
 	return closed, closeErr
 }
 
-// Owes a Suspend's rev/ object for its subject in tx (§7.8): evs and gkm refuse the subject's tokens issued before its
-// not_before, so a suspended sidecar's 15-minute tokens end at once; tokens issued after an Unsuspend pass.
-func WriteAclSuspendRevocationInTx(ctx context.Context, tx server.PgTx, networkId server.Id, subjectId server.Id, at time.Time) {
+// Owes a Suspend's rev/ object for its subject, a sidecar or a client, in tx (§7.8): evs and gkm refuse the subject's
+// tokens issued before its not_before, so a suspended sidecar's 15-minute tokens end at once; tokens issued after an
+// Unsuspend pass.
+func WriteAclSuspendRevocationInTx(ctx context.Context, tx server.PgTx, networkId server.Id, kind sidecar.RevocationKind, subjectId server.Id, at time.Time) {
 	WriteRevocations(ctx, tx, []*SidecarRevocation{{
 		NetworkId: networkId,
-		Kind:      sidecar.RevocationKindSidecar,
+		Kind:      kind,
 		SubjectId: subjectId,
 		NotBefore: SidecarRevocationNotBefore(at, DefaultSidecarRevSettings()),
 		Reason:    sidecar.RevocationReasonSuspended,

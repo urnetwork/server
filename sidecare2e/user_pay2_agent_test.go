@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// PAY-2: an agent that types a person's code and yes, in a process of its own under ur's hook.
+
 package sidecare2e
 
 import (
@@ -76,12 +78,14 @@ func checkUserPay2AgentRedeem(ctx context.Context, t testing.TB, native *s5Nativ
 		"a promotion code is redeemed by a person, never under a harness process", "redeem", code)
 }
 
+// Holds that an agent cannot accept the web search terms in its person's place.
 func checkUserPay2AgentTerms(ctx context.Context, t testing.TB, native *s5NativeUr, text, prompt string) {
 	t.Helper()
 	agent := &userPay2Agent{native: native, calls: 1}
 	agent.refused(ctx, t, text, prompt, "the web search clause is accepted by a person, never under a harness process", "terms", "accept")
 }
 
+// Holds that an agent cannot refund a lot.
 func checkUserPay2AgentRefund(ctx context.Context, t testing.TB, native *s5NativeUr, lotId sidecar.Id) {
 	t.Helper()
 	agent := &userPay2Agent{native: native, calls: 2}

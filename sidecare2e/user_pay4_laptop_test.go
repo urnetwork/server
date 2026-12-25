@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// PAY-4 on Dana's laptop: the budgets ur lists, and a raise that waits for her yes on the phone.
+
 package sidecare2e
 
 import (
@@ -185,6 +187,7 @@ func requireUserPay4Budgets(ctx context.Context, laptop *userPayDoors, want map[
 	}
 }
 
+// What ur printed of a raise that waited for a yes.
 type userPay4RaiseResult struct {
 	output string
 	err    error

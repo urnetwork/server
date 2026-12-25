@@ -2,9 +2,11 @@
 
 package controller
 
+// The local model's release data a test puts in place of this build's.
+
 import "testing"
 
-// Testing_UseComputeTierLocalRelease draws the price list's local row from another release's data, in the form the
+// Draws the price list's local row from another release's data, in the form the
 // release cut exports, until the returned func runs.
 func Testing_UseComputeTierLocalRelease(t testing.TB, release []byte) func() {
 	t.Helper()

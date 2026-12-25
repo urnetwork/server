@@ -27,9 +27,11 @@ package model
 // holds, which the route's role gate asks too, signed in as a person
 // (requirePersonNetworkSignIn): any other role, a JIT pending member and a
 // personal network's owner are refused 403, as are a client token, an API key,
-// an admin token and a network OAuth client's token. A network outside the team
-// tier is refused with the Team routes' QuotaRefusal, upgrade set (402), and a
-// binary that does not link MG6 answers 503.
+// an admin token and a network OAuth client's token. A team reads them on every
+// tier, since its Owners may stop its sign-in rule and take its IdP away on every
+// one; any other network outside the team tier is refused with the Team routes'
+// QuotaRefusal, upgrade set (402), and a binary that does not link MG6 answers
+// 503.
 //
 // The caller's membership and every row are read in one transaction, which
 // writes nothing. The answer names no person: no member, email or user.
@@ -149,7 +151,7 @@ func (self *networkTeamSettingsReader) get(clientSession *session.ClientSession)
 	}
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
-	if err := requireTeamTierOf(self.tierOf(ctx, networkId)); err != nil {
+	if err := allowTeamOffTier(ctx, networkId, requireTeamTierOf(self.tierOf(ctx, networkId))); err != nil {
 		return nil, err
 	}
 

@@ -31,7 +31,7 @@ const (
 // A save of Dana's as her record holds it, by its file and its place among her saves of that file.
 const open6SaveEffect = "a save of Dana's in her record"
 
-// open6Case is one of the cases with its qualification and its close.
+// One of the cases with its qualification and its close.
 type open6Case struct {
 	*caseClose
 	qualification *userParQualification
@@ -119,8 +119,10 @@ func (self *open6Case) privateUnshown(t testing.TB, text, reason string) {
 	self.settings.Privacy.UnshownKindReasons[open6PrivateKind(text)] = reason
 }
 
+// The name a text of Dana's goes by in the check of what stays private.
 func open6PrivateKind(text string) string { return fmt.Sprintf("Dana's %.40q", text) }
 
+// The key a file's save is counted under.
 func open6SaveKey(path string, index int) string { return fmt.Sprintf("%s, save %d", path, index+1) }
 
 // The case's last step.

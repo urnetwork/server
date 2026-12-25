@@ -44,6 +44,7 @@ type userScope4Source struct {
 	held atomic.Bool
 }
 
+// Gives out no ticket while it is held.
 func (self *userScope4Source) Ticket(ctx context.Context, day time.Time) ([]byte, error) {
 	if self.held.Load() {
 		return nil, sidecar.ErrComputePolicySourceAbsent
@@ -59,6 +60,7 @@ type userScope4Quoter struct {
 	silent atomic.Bool
 }
 
+// Counts the question, and gives no report while it is silent.
 func (self *userScope4Quoter) Quote(ctx context.Context, reportData [64]byte) (*sidecar.EnclaveGuestQuote, error) {
 	self.asked.Add(1)
 	if self.silent.Load() {
@@ -67,6 +69,7 @@ func (self *userScope4Quoter) Quote(ctx context.Context, reportData [64]byte) (*
 	return self.EnclaveGuestQuoter.Quote(ctx, reportData)
 }
 
+// SCOPE-4's enclaves, each reached over a relay whose next dial the case can lose.
 type userScope4 struct {
 	*userEncWorld
 	// The desk's way to each room, by the room's device.
@@ -95,10 +98,12 @@ const (
 	userScope4NoEvidence = ": it gave no valid evidence for this session"
 )
 
+// The question whether to connect, answered with yes.
 func userScope4Connect() userFlAnswer {
 	return userFlAnswer{question: "Connect as agent to", reply: "y"}
 }
 
+// Holds that the connection opens and reads what is behind it.
 func (self *userScope4) requireOpens(ctx context.Context, t testing.TB, what string, name string) {
 	t.Helper()
 	if ended := self.run(ctx, name, userScope4Connect()); ended.err != nil || !strings.Contains(ended.output, "orchid-42") {
@@ -192,6 +197,7 @@ func (self *userScope4) takeReports(ctx context.Context, t testing.TB) {
 	}
 }
 
+// The id of a profile once it is Cathedral's.
 func userScope4Profile(id string) string { return "cathedral-" + id }
 
 // Moves the room to a machine that gives reports, with the desk's record as a

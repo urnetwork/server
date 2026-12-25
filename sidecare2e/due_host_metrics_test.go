@@ -47,11 +47,11 @@ type dueHostSettings struct {
 
 // A plain eight-thread laptop on mains power, with room for work.
 func defaultDueHostSettings(name string) *dueHostSettings {
-	const gib = int64(1) << 30
+	const gib = int64(1024 * 1024 * 1024)
 	return &dueHostSettings{
 		Name: name, Model: "Synthetic " + name + " CPU", Physical: 4, Logical: 8,
 		Memory: 32 * gib, Available: 24 * gib,
-		Storage: 512 * gib, Free: 384 * gib, BytesPerSecond: 512 << 20,
+		Storage: 512 * gib, Free: 384 * gib, BytesPerSecond: 512 * 1024 * 1024,
 		Battery: 1, Thermal: "nominal", CallCount: 4096,
 	}
 }
@@ -172,9 +172,11 @@ func (self *dueHost) Measure(ctx context.Context, sample *sidecar.HarnessHostSam
 	// Run the test's own reading first, so it may take its own locks.
 	followed := sidecar.HarnessHostSample{Load: -1, Available: -1}
 	if follow != nil {
-		self.stateLock.Lock()
-		followed = self.copyWithLock()
-		self.stateLock.Unlock()
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			followed = self.copyWithLock()
+		}()
 		follow(&followed)
 	}
 	self.stateLock.Lock()

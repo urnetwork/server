@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// REC-3: an agent's edits are put back, beside those its person made by hand meanwhile.
+
 package sidecare2e
 
 import (

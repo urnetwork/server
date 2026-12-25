@@ -35,6 +35,7 @@ type net1PhoneKeys struct {
 	values    map[string]string
 }
 
+// Keeps the value in memory.
 func (self *net1PhoneKeys) PutSecret(name string, valueBase64 string) int32 {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -42,6 +43,7 @@ func (self *net1PhoneKeys) PutSecret(name string, valueBase64 string) int32 {
 	return sdk.SidecarForwardKeyStoreOk
 }
 
+// The value kept under name, or that there is none.
 func (self *net1PhoneKeys) GetSecret(name string) *sdk.SidecarForwardSecret {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -52,6 +54,7 @@ func (self *net1PhoneKeys) GetSecret(name string) *sdk.SidecarForwardSecret {
 	return &sdk.SidecarForwardSecret{Status: sdk.SidecarForwardSecretPresent, ValueBase64: value}
 }
 
+// A name that is absent is no error.
 func (self *net1PhoneKeys) DeleteSecret(name string) int32 {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -141,6 +144,7 @@ func (self *net1PhonePath) status(networkId sidecar.Id) *sdk.BridgeNetworkStatus
 	return nil
 }
 
+// How a device of NET-1 opens a connection.
 type net1Dial func(ctx context.Context, network, address string) (net.Conn, error)
 
 // Asks the block's resolver for name over dial.
@@ -201,6 +205,29 @@ func holdNet1Names(ctx context.Context, t testing.TB, dial net1Dial, zone string
 	if answer, err := askNet1Name(ctx, dial, resolver, "nobody."+zone, dns.TypeA); err != nil || len(answer.Answer) != 0 ||
 		answer.Rcode != dns.RcodeNameError && answer.Rcode != dns.RcodeServerFailure {
 		t.Errorf("a name nobody has answers %v, %v", answer, err)
+	}
+}
+
+// Waits until the phone's VPN component gives no address for name, which answered address while its device stood.
+func awaitNet1NameGone(ctx context.Context, t testing.TB, path *net1PhonePath, networkId sidecar.Id, name string, address netip.Addr) {
+	t.Helper()
+	block, err := address.Prefix(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, defaultUserNetSettings().StepTimeout)
+	defer cancel()
+	if err := s5Wait(waitCtx, func() error {
+		answer, err := askNet1Name(waitCtx, path.tun.DialContext, net1AddressAt(block, 53), name, dns.TypeA)
+		if err != nil {
+			return err
+		}
+		if len(answer.Answer) != 0 {
+			return fmt.Errorf("it answers %v", answer.Answer)
+		}
+		return nil
+	}); err != nil {
+		t.Errorf("the name of a device Dana removed stays on her phone: %v, with the VPN component at %+v", err, path.status(networkId))
 	}
 }
 
@@ -305,8 +332,20 @@ func TestE2eUserNet1Phone(t *testing.T) {
 			}
 			run.AddFaults(acted)
 		}
+
+		// Dana takes the server out of her network on the phone. Nothing else happens there, and its name goes as well as
+		// its page (DESIGN.md 12.9).
+		zone := net1Zone(ctx, t, world.Phone)
+		expectUserNetUnsent(t, closing, "the server once removed", server)
+		removeUserHomeDevice(ctx, t, world.Phone.app, server.Binding.SidecarId)
+		awaitNet1NameGone(ctx, t, path, networkId, server.Name+"."+zone, address)
+		goneCtx, cancelGone := context.WithTimeout(ctx, defaultUserNetSettings().DialTimeout)
+		defer cancelGone()
+		if body, err := served.get(goneCtx, path.tun.DialContext, page+"/"); err == nil {
+			t.Errorf("the phone still opens the removed server's page: %d bytes", len(body))
+		}
 		path.close()
-		closeNet1Pair(ctx, t, world, closing, []string{"delegation by phone"}, server)
+		closeNet1Pair(ctx, t, world, closing, []string{"delegation by phone", "sidecar_revoke by phone"}, server)
 	})
 	run.Complete()
 }

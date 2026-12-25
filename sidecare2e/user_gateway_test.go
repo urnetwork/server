@@ -149,6 +149,7 @@ type userGateDay struct {
 	spent                 int64
 }
 
+// One answered call, as the record and the ledger must have it.
 type userGateAnswered struct {
 	id, model, route string
 	chargeNanoUsd    int64
@@ -159,6 +160,7 @@ type userGateAnswered struct {
 	machine string
 }
 
+// Notes an answered call for the day's end, when the record and the spend are held to it.
 func (self *userGateDay) note(t testing.TB, reply *userGateHarnessReply, answer *userGateAnswered) *userGateResponseAnswer {
 	t.Helper()
 	response := reply.response(t)
@@ -168,6 +170,7 @@ func (self *userGateDay) note(t testing.TB, reply *userGateHarnessReply, answer 
 	return response
 }
 
+// A provider's answer with the case's own counts.
 func userGateDirectTurn(match string, deltas ...string) *computetest.FakeInferenceTurn {
 	return &computetest.FakeInferenceTurn{Match: match, Deltas: deltas,
 		Usage: &computetest.FakeInferenceUsage{InputTokens: userGateTurnInput, OutputTokens: userGateTurnOutput}}
@@ -498,7 +501,7 @@ func TestE2eUserGate1LongSession(t *testing.T) {
 		codex := startUserGateHarness(t, ctx, desk.cli, "codex", "codex", "--profile", "ur")
 		const prompt, line = "Find the last encore.", "Season note 0000000: the quartet played an encore.\n"
 		var history strings.Builder
-		for index := 0; history.Len() < 30<<20-len(line); index++ {
+		for index := 0; history.Len() < 30*1024*1024-len(line); index++ {
 			fmt.Fprintf(&history, "Season note %07d: the quartet played an encore.\n", index)
 		}
 		if err := desk.local.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: prompt}, Text: []string{"In the last note."},
@@ -524,7 +527,7 @@ func TestE2eUserGate1LongSession(t *testing.T) {
 			t.Fatalf("the long session's record holds %d bytes and not the whole session", len(recorded))
 		}
 		disturbed()
-		past := &userGateResponse{model: userGateLocalModel, prompt: prompt, history: history.String() + strings.Repeat("x", 2<<20)}
+		past := &userGateResponse{model: userGateLocalModel, prompt: prompt, history: history.String() + strings.Repeat("x", 2*1024*1024)}
 		if err := os.WriteFile(path, []byte(past.body(t)), 0o600); err != nil {
 			t.Fatal(err)
 		}

@@ -3,18 +3,20 @@
 package controller
 
 // The orders a payment of a compute tier can come apart in (DESIGN-COMPUTE §48.6, D-BAL-8; TIER-2, TIER-8), each against
-// the fake Stripe: Redis emptied while a page is open or a move under way, an ended plan's events come late or again, a
-// move cut between its two updates, a change between a month's begin and its charge, and a move made in the month's last
-// hour.
+// the fake Stripe: Redis emptied while a page is open or a move under way, an ended plan's events come late or again, its
+// payment's word come after its end or beside it, a move cut between its two updates, a change between a month's begin
+// and its charge, and a move made in the month's last hour.
 
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +26,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
 	"github.com/urnetwork/server"
+	servermodel "github.com/urnetwork/server/model"
 )
 
 // Loses everything Redis keeps of the network's changes of tier.
@@ -59,6 +62,58 @@ func (self *testComputePayOnce) buy(tier sidecar.ComputeTier) string {
 		self.t.Fatalf("the plan bought: %+v %v", row, err)
 	}
 	return row.MarketRef
+}
+
+// The payer pays for tier at a Checkout, and no event of it has come: the subscription.
+func (self *testComputePayOnce) pay(tier sidecar.ComputeTier) string {
+	self.t.Helper()
+	answer := self.ask(self.payerId, tier, "")
+	if answer.Session == nil {
+		self.t.Fatalf("buying %s: %+v, want a page to pay", tier.Name(), answer)
+	}
+	if _, err := self.rail.CompleteCheckout(answer.Session.SessionId, testComputePayOnceCard("pays", computetest.FakeStripeCardSucceeds)); err != nil {
+		self.t.Fatal(err)
+	}
+	event := &StripeWebhookArgs{}
+	checkout := &struct {
+		Subscription json.RawMessage `json:"subscription"`
+	}{}
+	if err := json.Unmarshal(self.rail.Events().Last("checkout.session.completed").Body, event); err != nil {
+		self.t.Fatal(err)
+	}
+	if err := json.Unmarshal(event.Data.Object, checkout); err != nil {
+		self.t.Fatal(err)
+	}
+	return stripeIdFromRaw(checkout.Subscription)
+}
+
+// No plan of the ended subscriptionId stands, renews or keeps the network's hosted store, and months of those it paid on
+// tier are credited, each once.
+func (self *testComputePayOnce) requireEnded(step string, subscriptionId string, tier sidecar.ComputeTier, months int) {
+	self.t.Helper()
+	row, err := model.ComputeTierGet(self.env, self.ctx, self.networkId)
+	if err != nil || row != nil && row.State != model.ComputeTierStateEnded {
+		self.t.Fatalf("%s: the ended plan stands as %+v, %v", step, row, err)
+	}
+	servermodel.Testing_ExpireNetworkStorageHosting(self.networkId)
+	if servermodel.GetNetworkStoragePlan(self.ctx, self.networkId).Hosted {
+		self.t.Fatalf("%s: the ended plan keeps the network's hosted store", step)
+	}
+	if renews, err := sidecarcontroller.ComputeAutoRenew(self.env, self.ctx, self.instance.deps.Ledger, self.networkId); err != nil || renews.Monthly.On {
+		self.t.Fatalf("%s: the ended plan renews as %+v, %v", step, renews, err)
+	}
+	grant, grants := testComputeTierGrantNanoUsd(tier, testComputeCpu1HourNanoUsd), self.granted(subscriptionId)
+	credited := 0
+	for _, amount := range grants {
+		if amount == grant {
+			credited += 1
+		} else if amount != 0 {
+			self.t.Fatalf("%s: the paid months credited %v, want %d each", step, grants, grant)
+		}
+	}
+	if credited != months {
+		self.t.Fatalf("%s: the paid months credited %v, want %d of them", step, grants, months)
+	}
 }
 
 // The network's plan and its state are tier's and state's, renewing as next.
@@ -99,6 +154,27 @@ func (self *testComputePayOnce) cutRequests(cut func(form url.Values) bool) {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		pass.ServeHTTP(w, r)
 	}))
+	self.t.Cleanup(proxy.Close)
+	self.instance.settings.ApiUrl = proxy.URL
+}
+
+// Stripe as the instance reaches it from here on, with then run once, between Stripe's first answer to a read of path and
+// its coming to the instance.
+func (self *testComputePayOnce) afterRead(path string, then func()) {
+	self.t.Helper()
+	target, err := url.Parse(self.rail.Url())
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	ran := atomic.Bool{}
+	pass := httputil.NewSingleHostReverseProxy(target)
+	pass.ModifyResponse = func(r *http.Response) error {
+		if r.Request.Method == http.MethodGet && r.Request.URL.Path == path && ran.CompareAndSwap(false, true) {
+			then()
+		}
+		return nil
+	}
+	proxy := httptest.NewServer(pass)
 	self.t.Cleanup(proxy.Close)
 	self.instance.settings.ApiUrl = proxy.URL
 }
@@ -185,6 +261,91 @@ func TestComputeTierEventsOfAnEndedPlanChangeNothing(t *testing.T) {
 			if after := len(self.granted(ended)) + len(self.granted(bought)); after != before {
 				tb.Fatalf("%d payments before, %d after", before, after)
 			}
+		}
+	})
+}
+
+// A plan may end before Stripe's word of its payment comes, or of its Checkout. The month paid is credited, once, in
+// whatever order they come, and no plan stands: nothing would end it again, and the network would keep its hosted store.
+func TestComputeTierPaidLateOfAnEndedPlanIsNoPlan(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		const completed, paid, deleted = "checkout.session.completed", "invoice.paid", "customer.subscription.deleted"
+		for i, order := range []struct {
+			name string
+			// what came before the end, and what came after it, in turn
+			before []string
+			after  []string
+			months int
+		}{
+			{"all after the end", nil, []string{deleted, completed, paid}, 1},
+			{"the payment after the end", []string{completed}, []string{deleted, paid}, 1},
+			{"the checkout after the end", []string{paid}, []string{deleted, completed}, 1},
+			{"the renewal after the end", []string{completed, paid}, []string{deleted, paid}, 2},
+		} {
+			self := newTestComputePayOnce(tb, fmt.Sprintf("ended-late-%d", i))
+			subscriptionId := self.pay(sidecar.ComputeTierMini)
+			for _, kind := range order.before {
+				self.deliver(false, kind)
+			}
+			if order.months == 2 {
+				self.advanceToEnd(subscriptionId, 0)
+				if _, err := self.rail.RenewSubscription(subscriptionId); err != nil {
+					tb.Fatal(err)
+				}
+			}
+			self.clock.Advance(time.Hour)
+			if err := self.instance.CancelSubscription(self.ctx, subscriptionId); err != nil {
+				tb.Fatal(err)
+			}
+			for _, kind := range order.after {
+				self.deliver(false, kind)
+			}
+			self.requireEnded(order.name+", told once", subscriptionId, sidecar.ComputeTierMini, order.months)
+			self.delivered = map[string]bool{}
+			self.deliver(true, completed, paid, "customer.subscription.updated", deleted)
+			self.requireEnded(order.name+", told again", subscriptionId, sidecar.ComputeTierMini, order.months)
+		}
+	})
+}
+
+// The end of a plan may be heard of while its Checkout's completion or its payment is being recorded: after that event
+// saw the subscription run, and before it recorded the plan. The end finds nothing to end then, and the event itself ends
+// what it recorded.
+func TestComputeTierEndedWhileItIsRecordedIsNoPlan(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		const completed, paid, deleted = "checkout.session.completed", "invoice.paid", "customer.subscription.deleted"
+		for i, recording := range []struct {
+			kind   string
+			months int
+		}{{completed, 0}, {paid, 1}} {
+			self := newTestComputePayOnce(tb, fmt.Sprintf("ended-meanwhile-%d", i))
+			subscriptionId := self.pay(sidecar.ComputeTierMini)
+			ended := make(chan error, 1)
+			self.afterRead("/v1/subscriptions/"+subscriptionId, func() {
+				ended <- func() error {
+					if err := self.instance.CancelSubscription(self.ctx, subscriptionId); err != nil {
+						return err
+					}
+					event := &StripeWebhookArgs{}
+					if err := json.Unmarshal(self.rail.Events().Last(deleted).Body, event); err != nil {
+						return err
+					}
+					_, _, err := self.instance.Webhook(self.ctx, event)
+					return err
+				}()
+			})
+			self.deliver(false, recording.kind)
+			select {
+			case err := <-ended:
+				if err != nil {
+					tb.Fatalf("%s: the end heard of meanwhile: %v", recording.kind, err)
+				}
+			default:
+				tb.Fatalf("%s: recorded without a look at the subscription", recording.kind)
+			}
+			self.requireEnded(recording.kind, subscriptionId, sidecar.ComputeTierMini, recording.months)
+			self.deliver(false, completed, paid, "customer.subscription.updated", deleted)
+			self.requireEnded(recording.kind+", then the others", subscriptionId, sidecar.ComputeTierMini, 1)
 		}
 	})
 }

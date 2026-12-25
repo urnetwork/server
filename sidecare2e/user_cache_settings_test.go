@@ -569,6 +569,7 @@ func (self *cache16World) checkCharges(ctx context.Context) {
 	}
 }
 
+// CACHE-16: the same runs under Auto and then Off, and what the provider received under each.
 func TestE2eUserCache16(t *testing.T) {
 	qualification := cacheQualificationFor(t, "CACHE-16")
 	closing := qualification.close(t, &cacheRunChecks{

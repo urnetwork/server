@@ -194,11 +194,16 @@ func (self *userCacheSeller) answersTake(clock *directFixtureClock, times ...tim
 
 // Moves the clock as far as the answer to one of the run's turns takes.
 func (self *userCacheSeller) takeAnswerTime() {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	if len(self.answerTimes) != 0 {
-		self.clock.Advance(self.answerTimes[0])
-		self.answerTimes = self.answerTimes[1:]
+	clock, times := func() (*directFixtureClock, []time.Duration) {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		next := self.answerTimes[:min(1, len(self.answerTimes))]
+		self.answerTimes = self.answerTimes[len(next):]
+		return self.clock, next
+	}()
+	// the timers it passes run what waits on them, so the seller's state is free by then
+	for _, took := range times {
+		clock.Advance(took)
 	}
 }
 
@@ -371,9 +376,11 @@ func (self *userCachePath) Infer(ctx context.Context, call *sidecar.InferCall, e
 		return err
 	}
 	read.Usage = usage
-	self.seller.stateLock.Lock()
-	self.seller.calls = append(self.seller.calls, read)
-	self.seller.stateLock.Unlock()
+	func() {
+		self.seller.stateLock.Lock()
+		defer self.seller.stateLock.Unlock()
+		self.seller.calls = append(self.seller.calls, read)
+	}()
 
 	profile := provider.Profiles[0]
 	providerModelId := provider.ProviderModelId(call.Entry.Model)
@@ -396,9 +403,11 @@ func (self *userCachePath) Infer(ctx context.Context, call *sidecar.InferCall, e
 	}
 	answer, err := self.answer(ctx, model, call, providerModelId, usage)
 	if err != nil {
-		self.seller.stateLock.Lock()
-		read.Err = err
-		self.seller.stateLock.Unlock()
+		func() {
+			self.seller.stateLock.Lock()
+			defer self.seller.stateLock.Unlock()
+			read.Err = err
+		}()
 		return err
 	}
 	end, err := self.half.ReadStream(ctx, &sidecar.InferProviderAnswer{

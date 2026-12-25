@@ -178,12 +178,12 @@ func TestE2eUserDue1LocalTime(t *testing.T) {
 			name, model, prompt string
 			due                 func(requested time.Time) time.Time
 		}{
-			{"dana-by-five", dueWorker, "Fix the login bug by 5 pm.", func(requested time.Time) time.Time {
+			{name: "dana-by-five", model: dueWorker, prompt: "Fix the login bug by 5 pm.", due: func(requested time.Time) time.Time {
 				day := requested.In(zone)
 				return time.Date(day.Year(), day.Month(), day.Day(), 17, 0, 0, 0, zone)
 			}},
-			{"dana-in-an-hour", dueWorker, "Fix the login bug in an hour.", func(requested time.Time) time.Time { return requested.Add(time.Hour) }},
-			{"dana-weak", dueWeak, "Fix the login bug in 20 minutes.", func(requested time.Time) time.Time { return requested.Add(20 * time.Minute) }},
+			{name: "dana-in-an-hour", model: dueWorker, prompt: "Fix the login bug in an hour.", due: func(requested time.Time) time.Time { return requested.Add(time.Hour) }},
+			{name: "dana-weak", model: dueWeak, prompt: "Fix the login bug in 20 minutes.", due: func(requested time.Time) time.Time { return requested.Add(20 * time.Minute) }},
 		} {
 			agent, closeAgent := stack.openPhoneAgent(ctx, t, each.name, each.model, "read", "write", "work_plan")
 			script := stack.script(each.model)
@@ -1638,7 +1638,7 @@ func TestE2eUserDue5Offered(t *testing.T) {
 		script, plan := stack.script(dueWorker), dueBuildPlan()
 		docsItem, docsStep := plan.Later[1], plan.Steps[2]
 		plan.Later, plan.Steps = nil, plan.Steps[:1]
-		for _, item := range []struct{ id, title string }{{"names", "Name the arguments"}, {"guard", "Refuse an empty password at once"}} {
+		for _, item := range []struct{ id, title string }{{id: "names", title: "Name the arguments"}, {id: "guard", title: "Refuse an empty password at once"}} {
 			plan.Later = append(plan.Later, dueLater{Text: item.title, Why: "Easier to read.", Kind: "do"})
 			plan.Steps = append(plan.Steps, dueStep{Id: item.id, Title: item.title, State: "todo", Pass: "later", Estimate: 2, Makes: []string{dueBuildLogin}})
 		}
@@ -2818,7 +2818,7 @@ func (self *dueHostWorld) checkHostStatusPlace(ctx context.Context, t testing.TB
 // links, her apps show them, each keeps its latest sample in her vault, and
 // no server is told a figure.
 func TestE2eUserDue17(t *testing.T) {
-	const gib = int64(1) << 30
+	const gib = int64(1024 * 1024 * 1024)
 	qualification := readDueCapacityQualification(t, "DUE-17")
 	closing := newDueCaseClose(t, "DUE-17")
 	settings := defaultDueHostWorldSettings("dana-due17")
@@ -2826,7 +2826,7 @@ func TestE2eUserDue17(t *testing.T) {
 	settings.Timeout = 9 * time.Minute
 	settings.Agents = true
 	// Every tool fits the model, those that launch and await helpers among them.
-	settings.ContextWindow = 1 << 20
+	settings.ContextWindow = 1024 * 1024
 	desktop, build := defaultDueHostSettings("desktop"), defaultDueHostSettings("build1")
 	desktop.Physical, desktop.Logical = 8, 8
 	desktop.Memory, desktop.Available = 64*gib, 40*gib
@@ -3221,7 +3221,7 @@ func (self *dueHostWorld) fundWrites(t testing.TB) {
 // starts, each wait says what it is for, and the fixed counts only cap it. Its
 // 500 helpers are in TestE2eUserDue18Helpers.
 func TestE2eUserDue18(t *testing.T) {
-	const gib = int64(1) << 30
+	const gib = int64(1024 * 1024 * 1024)
 	const cores, shardCount, targetCount = 32, 200, 64
 	qualification := readDueCapacityQualification(t, "DUE-18")
 	closing := newDueCaseClose(t, "DUE-18")
@@ -3236,7 +3236,7 @@ func TestE2eUserDue18(t *testing.T) {
 	// in its log.
 	settings.Timeout = 9 * time.Minute
 	settings.Hosts = append(settings.Hosts, build)
-	settings.ContextWindow = 1 << 20
+	settings.ContextWindow = 1024 * 1024
 	settings.Configure = func(host string, settings *sidecar.SidecarSettings) {
 		if host == build.Name {
 			if err := settings.Harness.SetContainerForTest(shell); err != nil {
@@ -3495,7 +3495,7 @@ func TestE2eUserDue18(t *testing.T) {
 // DUE-18, step 5. An agent on build1 launches 500 helpers at once. As many work
 // as build1 has cores, and the others wait for a free agent.
 func TestE2eUserDue18Helpers(t *testing.T) {
-	const gib = int64(1) << 30
+	const gib = int64(1024 * 1024 * 1024)
 	const cores, helperCount = 32, 500
 	qualification := readDueCapacityQualification(t, "DUE-18")
 	closing := newDueCaseClose(t, "DUE-18")
@@ -3507,7 +3507,7 @@ func TestE2eUserDue18Helpers(t *testing.T) {
 	// The close holds the case to a P0 test's five minutes, as in TestE2eUserDue18.
 	settings.Timeout = 9 * time.Minute
 	settings.Hosts = append(settings.Hosts, build)
-	settings.ContextWindow = 1 << 20
+	settings.ContextWindow = 1024 * 1024
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
 		// each helper's device reads its paths again after hundreds of pushes, and is answered all of them again
 		world.privacy.HoldChunks()
@@ -3845,7 +3845,7 @@ func TestE2eUserDue19(t *testing.T) {
 	settings.Closing = closing
 	settings.Agents = true
 	// Only an agent that holds the tool to launch helpers has its plan's steps started.
-	settings.ContextWindow = 1 << 20
+	settings.ContextWindow = 1024 * 1024
 	build1, build2 := defaultDueHostSettings("build1"), defaultDueHostSettings("build2")
 	for _, host := range []*dueHostSettings{build1, build2} {
 		host.Physical, host.Logical, host.Speed = 16, 16, 1
@@ -3988,7 +3988,7 @@ func TestE2eUserDue20(t *testing.T) {
 	settings.Closing = closing
 	settings.Agents = true
 	// Only an agent that holds the tool to launch helpers has its plan's steps started.
-	settings.ContextWindow = 1 << 20
+	settings.ContextWindow = 1024 * 1024
 	settings.Hosts = nil
 	for _, name := range []string{"build1", "build2", "build3"} {
 		host := defaultDueHostSettings(name)

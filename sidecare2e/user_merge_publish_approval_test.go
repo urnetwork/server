@@ -315,12 +315,15 @@ func (self *merge8Desk) publish(ctx context.Context, t testing.TB) (cafe, wiki *
 		requireUserDecidedOnce(ctx, t, self.record, self.recordId, id, map[bool]int{false: 1, true: 2}[row.admin])
 		if host == "till" && self.world.qualification.falls() {
 			// the publish the approval lets through is in the network's log, and the laptop, which hears nothing of it, asks
-			// Cleo to publish again: that sends the statements she signed once more, and uses no second approval
+			// Cleo to publish again: once the laptop has read the log, that finds the grant there and uses no second approval
 			published := self.world.qualification.put(t, self.world.World, userLostConfigDelta())
 			if result, err := self.laptop.publishTls(ctx, row.settings); !errors.Is(err, sidecar.ErrSidecarActPending) {
 				t.Fatalf("a publish that had no answer: %+v, %v", result, err)
 			}
 			published()
+			if err := self.laptop.device.Follower().Client().CatchUp(ctx); err != nil {
+				t.Fatalf("the laptop reads the network's log: %v", err)
+			}
 		}
 		result, err := self.laptop.publishTls(ctx, row.settings)
 		if err != nil || len(result.GrantId) == 0 {

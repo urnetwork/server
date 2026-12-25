@@ -36,6 +36,7 @@ type userBot6Guarded struct {
 	answer *userBot6HookAnswer
 }
 
+// What a hook's process printed, and how it ended.
 type userBot6HookAnswer struct {
 	printed string
 	err     error
@@ -159,6 +160,7 @@ type userBot6ChannelTransport struct {
 	pushed chan string
 }
 
+// Connects as the harness does, with the channel's pushes taken out of what the client reads.
 func (self *userBot6ChannelTransport) Connect(ctx context.Context) (mcpclient.Connection, error) {
 	connection, err := self.Transport.Connect(ctx)
 	if err != nil {
@@ -167,11 +169,13 @@ func (self *userBot6ChannelTransport) Connect(ctx context.Context) (mcpclient.Co
 	return &userBot6ChannelConnection{Connection: connection, pushed: self.pushed}, nil
 }
 
+// A connection that hands the channel's pushes to the case, since the client knows no such message.
 type userBot6ChannelConnection struct {
 	mcpclient.Connection
 	pushed chan string
 }
 
+// The next message that is no push. A push without text fails the read.
 func (self *userBot6ChannelConnection) Read(ctx context.Context) (jsonrpc.Message, error) {
 	for {
 		message, err := self.Connection.Read(ctx)

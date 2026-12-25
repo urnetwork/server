@@ -31,7 +31,7 @@ const (
 // The shortest text the close looks for.
 const parWaitPrivateMinByteCount = 12
 
-// parWaitCase is a test of PAR-11 to PAR-14, with its qualification and its close.
+// A test of PAR-11 to PAR-14, with its qualification and its close.
 type parWaitCase struct {
 	*caseClose
 	qualification *userParQualification
@@ -88,7 +88,7 @@ func (self *parWaitCase) plant(texts ...string) {
 	}
 }
 
-// parWaitRun is a run that a busy desk's session took: the session, its task and its answer.
+// A run that a busy desk's session took: the session, its task and its answer.
 type parWaitRun struct{ session, task, answer string }
 
 // Closes a test of a busy desk with its runs: the session shows each one's task and answer on the laptop, and the

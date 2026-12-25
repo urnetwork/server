@@ -28,6 +28,7 @@ func (self *userImportDesk) reads(ctx context.Context, t testing.TB, source stri
 	return text
 }
 
+// Requires each of lines to stand whole in text.
 func requireUserImportLines(t testing.TB, text string, lines ...string) {
 	t.Helper()
 	shown := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")

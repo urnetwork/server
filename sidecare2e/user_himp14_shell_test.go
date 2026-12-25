@@ -17,6 +17,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// Dana's agent tries to turn refined runs on from its shell, and her program stays as she saved it.
 func TestE2eUserHimp14Shell(t *testing.T) {
 	qualification := readUserToolQualification(t, "HIMP-14")
 	settings := newUserEncSettings("dana-himp14")

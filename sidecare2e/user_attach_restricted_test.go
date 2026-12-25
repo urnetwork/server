@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// ATTACH-6 (INTEGRATION.md) on one member's laptop: agents ask his open session for work, and none may once it has
+// read from a connected service.
+
 package sidecare2e
 
 import (

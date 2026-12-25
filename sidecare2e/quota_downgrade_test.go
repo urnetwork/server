@@ -113,6 +113,7 @@ func newQuotaDowngradeNames(t testing.TB, name string, deviceCount int, closing 
 	return self
 }
 
+// Ends what the case opened, the newest first.
 func (self *quotaDowngradeNames) close() {
 	for _, end := range slices.Backward(self.closes) {
 		end()
@@ -152,6 +153,7 @@ func (self *quotaDowngradeNames) savePolicy(more string, hosts ...string) {
 	self.zone = zone
 }
 
+// Writes host's TXT record from the device.
 func (self *quotaDowngradeNames) setRecord(host string) error {
 	_, err := self.world.SetDnsRecord(self.ctx, self.device, &sidecar.DnsRecordUpsert{
 		Name: dns.Fqdn(self.serverName(host)), Type: "TXT", Values: []string{"quota-" + host},
@@ -195,6 +197,7 @@ func (self *quotaDowngradeNames) publish() {
 	self.spki = spki
 }
 
+// Waits until host's record is public and a visitor reaches the device under that name.
 func (self *quotaDowngradeNames) awaitPublic(host string) {
 	t, name, request := self.t, self.serverName(host), []byte("fixture visitor")
 	t.Helper()

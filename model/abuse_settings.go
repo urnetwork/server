@@ -75,10 +75,12 @@ type AbuseSettings struct {
 	ActionPassGrace time.Duration
 	// The most owed actions one pass takes, oldest first, by a cursor.
 	ActionPassBatchSize int
-	// One pass's bound; a pass that runs out leaves the rest to the next.
+	// The bound of each half of a pass, the owed actions and then the ended
+	// ones; a half that runs out leaves the rest to the next pass.
 	ActionPassMaxTime time.Duration
-	// The task runner's bound on one pass, past ActionPassMaxTime, so a pass
-	// ends itself before the runner ends it.
+	// The task runner's bound on one pass, past both halves' ActionPassMaxTime
+	// and the action each is at then, so a pass ends itself before the runner
+	// ends it.
 	ActionPassTaskMaxTime time.Duration
 	// The least time between two default-level log reports of a failed
 	// effect, record mail, hint or intake action: a minute, so an outage
@@ -180,7 +182,7 @@ func DefaultAbuseSettings() *AbuseSettings {
 		ActionPassGrace:          time.Minute,
 		ActionPassBatchSize:      100,
 		ActionPassMaxTime:        5 * time.Minute,
-		ActionPassTaskMaxTime:    10 * time.Minute,
+		ActionPassTaskMaxTime:    15 * time.Minute,
 		ActionReportInterval:     time.Minute,
 		ClockPassInterval:        time.Minute,
 		ClockPassMaxTime:         time.Minute,

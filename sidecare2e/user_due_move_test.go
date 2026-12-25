@@ -28,7 +28,7 @@ func TestE2eUserDue22Moves(t *testing.T) {
 	settings.Closing = closing
 	settings.Agents = true
 	// Only an agent that holds the tool to launch helpers has its plan's steps started.
-	settings.ContextWindow = 1 << 20
+	settings.ContextWindow = 1024 * 1024
 	desktop := defaultDueHostSettings("desktop")
 	desktop.Physical, desktop.Logical = 8, 16
 	settings.Hosts = append(settings.Hosts, desktop)

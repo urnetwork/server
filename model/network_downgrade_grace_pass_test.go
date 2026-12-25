@@ -318,7 +318,8 @@ func TestDowngradeGraceLateWarningNamesTheTimeLeft(t *testing.T) {
 }
 
 // A network whose step fails costs only itself its run: the networks after it still get their kind and warnings. A
-// run whose every step fails answers the error, so its task tries again.
+// run from the start whose every step fails answers the error, so its task tries again. One of a later page does not,
+// or its task would try that page again for ever and never come to the first.
 func TestDowngradeGracePassGoesOnPastANetworkThatFails(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -362,6 +363,21 @@ func TestDowngradeGracePassGoesOnPastANetworkThatFails(t *testing.T) {
 		settings.PageSize = 1
 		result, err = RunDowngradeGracePass(ctx, server.NowUtc(), &after, settings, deps)
 		connect.AssertEqual(t, result.LookedCount, 1)
+		connect.AssertEqual(t, result.FailedCount, 1)
+		connect.AssertEqual(t, err, nil)
+
+		failing = map[server.Id]bool{first: true, second: true, third: true}
+		for _, networkId := range []server.Id{first, second} {
+			// a grace whose kind is known asks the market nothing more
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `
+					UPDATE network_quota_state SET grace_kind = NULL, grace_end_time = NULL WHERE network_id = $1
+				`, networkId))
+			})
+		}
+		result, err = RunDowngradeGracePass(ctx, server.NowUtc(), nil, DefaultDowngradeGraceSettings(), deps)
+		connect.AssertEqual(t, result.LookedCount, 3)
+		connect.AssertEqual(t, result.FailedCount, 3)
 		connect.AssertEqual(t, err == nil, false)
 	})
 }

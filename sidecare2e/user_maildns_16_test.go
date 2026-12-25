@@ -63,6 +63,8 @@ func (self *userMaildnsMta) try(ctx context.Context, t testing.TB, subject strin
 	return self.Mail(ids[0])
 }
 
+// Acme with its domain in use: the DNS host has every record, the policy is enforced, and two mail servers have read
+// it. The caller ends it.
 func newUserMaildnsLeaving(t testing.TB, closing *caseClose) (leaving *userMaildnsLeaving, ctx context.Context) {
 	t.Helper()
 	settings := defaultUserMaildnsSettings()
@@ -150,12 +152,14 @@ func newUserMaildnsLeaving(t testing.TB, closing *caseClose) (leaving *userMaild
 	return self, ctx
 }
 
+// The MTA-STS records served for the domain, which hold its policy's id.
 func (self *userMaildnsLeaving) policyId(ctx context.Context, t testing.TB) []string {
 	t.Helper()
 	values, _ := self.resolve(ctx, t, "_mta-sts."+userMaildnsLabsDomain, dns.TypeTXT)
 	return values
 }
 
+// The DKIM keys served under the network's selector.
 func (self *userMaildnsLeaving) selectorKeys(ctx context.Context, t testing.TB) []string {
 	t.Helper()
 	values, _ := self.resolve(ctx, t, self.selector+".ur._domainkey."+userMaildnsLabsDomain, dns.TypeTXT)
@@ -287,6 +291,7 @@ func (self *userMaildnsLeaving) moveMail(ctx context.Context, t testing.TB) {
 	}
 }
 
+// See the file's comment.
 func TestE2eUserMaildns16(t *testing.T) {
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "MAILDNS-16", defaultPebbleCaseCloseSettings("MAILDNS-16"))

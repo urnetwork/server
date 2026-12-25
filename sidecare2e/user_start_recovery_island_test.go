@@ -227,6 +227,7 @@ func readUserStart5Island(ctx context.Context, t testing.TB, app *sdk.Sidecar, d
 	return file
 }
 
+// The id as the sdk has it.
 func userStart5SdkId(t testing.TB, id sidecar.Id) *sdk.Id {
 	t.Helper()
 	sdkId, err := sdk.ParseId(id.String())

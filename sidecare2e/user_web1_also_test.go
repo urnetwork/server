@@ -332,6 +332,7 @@ type userWeb1CtLog struct {
 	down      bool
 }
 
+// A certificate log on loopback, which the test's end closes.
 func newUserWeb1CtLog(t testing.TB) *userWeb1CtLog {
 	t.Helper()
 	log := &userWeb1CtLog{}
@@ -347,12 +348,14 @@ func (self *userWeb1CtLog) add(certificate *x509.Certificate) {
 	self.logged = append(self.logged, certificate)
 }
 
+// Takes the log down, or brings it back.
 func (self *userWeb1CtLog) setDown(down bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.down = down
 }
 
+// The log's pages, as a person's browser looks a certificate up there, or nothing while it is down.
 func (self *userWeb1CtLog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	self.stateLock.Lock()
 	logged, down := slices.Clone(self.logged), self.down

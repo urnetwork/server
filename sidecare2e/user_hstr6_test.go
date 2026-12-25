@@ -75,6 +75,7 @@ type userHstr6Desk struct {
 	first string
 }
 
+// A desk whose container has a `go` of the case's own, and the repo whose test fails.
 func newUserHstr6Desk(ctx context.Context, t testing.TB, dana *userBot11Desk) *userHstr6Desk {
 	t.Helper()
 	desk, container := dana.desk, dana.container
@@ -123,6 +124,7 @@ func (self *userHstr6Desk) ran(command string) int {
 	return count
 }
 
+// An edit of the function that the test calls, as the scripted model calls it.
 func userHstr6Edit(t testing.TB, id, from, to string) *computetest.ScriptedToolCall {
 	t.Helper()
 	return userBot9Call(t, id, "edit", map[string]any{"path": "sum.go", "edits": []map[string]string{{"oldText": from, "newText": to}}})
@@ -430,6 +432,7 @@ func (self *userHstr6Long) step(ctx context.Context, t testing.TB, match *comput
 	return nil
 }
 
+// The long run's plan of two steps, in these states.
 func userHstr6LongPlan(t testing.TB, id string, states ...sidecar.AgentWorkState) *computetest.ScriptedToolCall {
 	t.Helper()
 	return userBot9Call(t, id, sidecar.AgentToolWorkPlan, map[string]any{"goal": "Sum up the log", "done": "Both halves are read", "open_ended": true, "steps": []map[string]any{
@@ -456,6 +459,7 @@ func openUserHstr6Long(ctx context.Context, t testing.TB, dana *userBot11Desk, n
 	return run
 }
 
+// A read of the log's index'th page.
 func (self *userHstr6Long) page(t testing.TB, index int) *computetest.ScriptedToolCall {
 	t.Helper()
 	return userBot9Call(t, fmt.Sprintf("page-%d", index), "read", map[string]any{"path": "log.txt", "offset": 1 + index*240, "limit": 240})

@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// TIER-1: a person with no compute plan meets three things the balance cannot cover.
+
 package sidecare2e
 
 import (

@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// REC-2: what an agent asks its person for, on every variant, with the ur a person installs.
+
 package sidecare2e
 
 import (
@@ -671,6 +673,7 @@ func (self *userRec2) awaitState(ctx context.Context, t testing.TB, session *use
 	return row
 }
 
+// Waits until the approval stands at state.
 func (self *userRec2) awaitStatus(ctx context.Context, t testing.TB, session *userFlSession, approvalId, state string, unnamed ...string) {
 	t.Helper()
 	self.awaitState(ctx, t, session, approvalId, []string{state}, unnamed...)

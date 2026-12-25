@@ -39,6 +39,7 @@ func userMaildnsDelegated(domain string) []string {
 	}
 }
 
+// See the file's comment.
 func TestE2eUserMaildns12(t *testing.T) {
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "MAILDNS-12", defaultPebbleCaseCloseSettings("MAILDNS-12"))
@@ -418,6 +419,7 @@ func (self *userMaildnsWorld) recordLines(t testing.TB, host *sidecartest.FakeDn
 	return records
 }
 
+// The phone's own id.
 func (self *userMaildnsApp) sidecarId() sidecar.Id {
 	return self.phone.app.Core().Identity().SidecarId
 }

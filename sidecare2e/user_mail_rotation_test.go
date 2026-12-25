@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MAIL-3: a category's address is replaced, for a shop that moves over and a spammer who does not, on the hosted
+// store.
+
 package sidecare2e
 
 import (
@@ -43,6 +46,7 @@ func configureUserMail3World(settings *WorldSettings) {
 	settings.T3.SidecarLimits.LimitKeyValues["mail_burner_creates_per_day"] = 10
 }
 
+// A home that takes and sends mail, and keeps a rotated key for only a short time.
 func userMail3Home() *userMailHomeSettings {
 	return &userMailHomeSettings{Receives: true, Sends: true, RotationKeep: userMail3ShortKeep}
 }

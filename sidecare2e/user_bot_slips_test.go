@@ -130,6 +130,7 @@ func (self *userBot9Repo) large() []string {
 	return paths
 }
 
+// A tool call of the scripted model, by its arguments.
 func userBot9Call(t testing.TB, id, tool string, arguments map[string]any) *computetest.ScriptedToolCall {
 	t.Helper()
 	encoded, err := json.Marshal(arguments)
@@ -377,6 +378,7 @@ func (self *userBot9Reader) call(t testing.TB, tool string, arguments map[string
 	return userBot9Call(t, self.lastId, tool, arguments)
 }
 
+// Holds the reader's next answer until the case, or its end, lets it go.
 func (self *userBot9Reader) hold() *computetest.ScriptedStall {
 	stall := computetest.NewScriptedStall(0)
 	self.release = append(self.release, stall.Release)

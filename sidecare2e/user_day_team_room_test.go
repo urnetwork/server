@@ -262,7 +262,7 @@ func (self *userDayTeamShare) fetch(ctx context.Context, address netip.AddrPort)
 		return "", err
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<16))
+	body, err := io.ReadAll(io.LimitReader(response.Body, 64*1024))
 	if err == nil && response.StatusCode != http.StatusOK {
 		err = fmt.Errorf("HTTP %d", response.StatusCode)
 	}

@@ -1,5 +1,7 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack
 
+// TEAM-7's domain at every lb interface, each with the map loader warp runs beside its nginx.
+
 package sidecare2e
 
 import (

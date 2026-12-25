@@ -58,6 +58,7 @@ func userWeb3Policy(t testing.TB) func(policy string) string {
 	}
 }
 
+// See the file's comment.
 func TestE2eUserWeb3Machines(t *testing.T) {
 	settings := defaultUserWeb1Settings()
 	settings.PhoneComponents = []string{sdk.SidecarComponentSockets, sdk.SidecarComponentTls}
@@ -274,6 +275,7 @@ type userWeb3Writer struct {
 	version uint64
 }
 
+// The writer of the blog, on a device of Dana's that holds the repo's key.
 func newUserWeb3Writer(ctx context.Context, t testing.TB, world *userWeb1World, server *userWeb3AppServer) *userWeb3Writer {
 	t.Helper()
 	evs, err := world.Owner.EvsClient()
@@ -429,6 +431,7 @@ func (self *userWeb3AppServer) listen(ctx context.Context, t testing.TB, world *
 	})
 }
 
+// Serves the article the app keeps, one it reads from evs where it keeps none, and its other pages.
 func (self *userWeb3AppServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := userWeb3Article
 	switch r.URL.Path {
@@ -522,6 +525,7 @@ type userWeb3SdkListener struct {
 	listener *sdk.SidecarSocketListener
 }
 
+// See net.Listener.
 func (self *userWeb3SdkListener) Accept() (net.Conn, error) {
 	socket, err := self.listener.Accept(0)
 	if err != nil {
@@ -530,10 +534,12 @@ func (self *userWeb3SdkListener) Accept() (net.Conn, error) {
 	return &userWeb3SdkConn{socket: socket}, nil
 }
 
+// See net.Listener.
 func (self *userWeb3SdkListener) Close() error {
 	return self.listener.Close()
 }
 
+// See net.Listener.
 func (self *userWeb3SdkListener) Addr() net.Addr {
 	return userWeb3SdkAddr(self.listener.GetAddr())
 }
@@ -541,8 +547,10 @@ func (self *userWeb3SdkListener) Addr() net.Addr {
 // An address as the sdk words it.
 type userWeb3SdkAddr string
 
+// See net.Addr.
 func (self userWeb3SdkAddr) Network() string { return "ur" }
 
+// See net.Addr.
 func (self userWeb3SdkAddr) String() string { return string(self) }
 
 // One accepted socket of the sdk's as net/http reads and writes a connection.
@@ -550,6 +558,7 @@ type userWeb3SdkConn struct {
 	socket *sdk.Socket
 }
 
+// See net.Conn.
 func (self *userWeb3SdkConn) Read(b []byte) (int, error) {
 	if len(b) == 0 {
 		return 0, nil
@@ -564,12 +573,16 @@ func (self *userWeb3SdkConn) Read(b []byte) (int, error) {
 	return copy(b, read.Data), err
 }
 
+// See net.Conn.
 func (self *userWeb3SdkConn) Write(b []byte) (int, error) { return self.socket.Write(b) }
 
+// See net.Conn.
 func (self *userWeb3SdkConn) Close() error { return self.socket.Close() }
 
+// See net.Conn.
 func (self *userWeb3SdkConn) LocalAddr() net.Addr { return userWeb3SdkAddr(self.socket.GetLocalAddr()) }
 
+// See net.Conn.
 func (self *userWeb3SdkConn) RemoteAddr() net.Addr {
 	return userWeb3SdkAddr(self.socket.GetRemoteAddr())
 }
@@ -582,14 +595,17 @@ func userWeb3Millis(deadline time.Time) int64 {
 	return max(deadline.UnixMilli(), 1)
 }
 
+// See net.Conn.
 func (self *userWeb3SdkConn) SetDeadline(deadline time.Time) error {
 	return self.socket.SetDeadlineMillis(userWeb3Millis(deadline))
 }
 
+// See net.Conn.
 func (self *userWeb3SdkConn) SetReadDeadline(deadline time.Time) error {
 	return self.socket.SetReadDeadlineMillis(userWeb3Millis(deadline))
 }
 
+// See net.Conn.
 func (self *userWeb3SdkConn) SetWriteDeadline(deadline time.Time) error {
 	return self.socket.SetWriteDeadlineMillis(userWeb3Millis(deadline))
 }

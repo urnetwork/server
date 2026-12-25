@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// PAY-3 on Dana's laptop: pay as you go, a failed invoice, an empty balance and a purchase.
+
 package sidecare2e
 
 import (
@@ -121,6 +123,7 @@ func TestE2eUserPay3Laptop(t *testing.T) {
 	run.qualify(t, childOutput, ranChild)
 }
 
+// Dana's laptop in PAY-3, and each state of her credit that its app heard.
 type userPay3Laptop struct {
 	*userPayDoors
 	world *computeLedgerStripeFixture
@@ -135,6 +138,7 @@ type userPay3Laptop struct {
 	heard     chan struct{}
 }
 
+// Keeps each state of a low balance, and wakes who waits for one.
 func (self *userPay3Laptop) hear(event *sdk.SidecarEvent) {
 	if event.Kind != string(sidecar.SidecarEventComputeLow) {
 		return

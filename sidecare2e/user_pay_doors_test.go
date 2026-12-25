@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// The laptop of the PAY cases with its three doors: the stock CLI, its MCP server and the desktop app.
+
 package sidecare2e
 
 import (
@@ -140,8 +142,10 @@ func newUserPayDoors(ctx context.Context, world *computeLedgerStripeFixture, bin
 	return self
 }
 
+// The device behind the doors.
 func (self *userPayDoors) deviceId() sidecar.Id { return self.binding.SidecarId }
 
+// Closes the doors, the last first.
 func (self *userPayDoors) close() {
 	for _, close := range slices.Backward(self.closes) {
 		close()

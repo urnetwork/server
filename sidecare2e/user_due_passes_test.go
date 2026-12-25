@@ -647,7 +647,7 @@ func checkDue29Release(t testing.TB, closing *caseClose, stock *due26StockRun, z
 	for _, shows := range []struct {
 		name      string
 		countdown bool
-	}{{"local-steady-off", true}, {"local-small-off", false}} {
+	}{{name: "local-steady-off", countdown: true}, {name: "local-small-off", countdown: false}} {
 		checkDue29Clock(ctx, t, closing, desk, model, shows.name, shows.countdown, due26Secret(closing, shows.name+" prompt"))
 	}
 	if model.Remaining() != 0 {
@@ -722,7 +722,7 @@ func TestE2eUserDue30(t *testing.T) {
 		world, space := openDue26World(t, closing)
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
-		host := &due30Host{engine: desktop, total: 64 << 30}
+		host := &due30Host{engine: desktop, total: 64 * 1024 * 1024 * 1024}
 		network, err := world.AddNetwork(ctx, "dana-local-model", 1, func(_ string, settings *sidecar.SidecarSettings) {
 			settings.Attest.FetchBaseUrls = nil
 			settings.Harness.SetHostMeterForTest(host)
@@ -766,7 +766,7 @@ func TestE2eUserDue30(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		host = &due30Host{engine: phoneEngine, total: 12 << 30}
+		host = &due30Host{engine: phoneEngine, total: 12 * 1024 * 1024 * 1024}
 		sidecar.UseHarnessPhoneHostForTest(t, harness, host)
 		requireDue30Model(t, phone.app)
 		checkDue30Phone(ctx, t, closing, core, view, phoneEngine, host, due30Ask+" The order is "+due26Secret(closing, "phone prompt")+".", outage)

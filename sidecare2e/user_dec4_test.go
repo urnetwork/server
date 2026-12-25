@@ -60,6 +60,7 @@ type userDecExit struct {
 	requests  []*userDecListRequest
 }
 
+// Stands up the list's server, and gives the app an exit that reaches it and nothing else.
 func openUserDecExit(t testing.TB, app *sdk.Sidecar) *userDecExit {
 	t.Helper()
 	self := &userDecExit{}
@@ -68,9 +69,11 @@ func openUserDecExit(t testing.TB, app *sdk.Sidecar) *userDecExit {
 		if err := request.ParseMultipartForm(4096); err == nil {
 			taken.form, taken.files = request.MultipartForm.Value, len(request.MultipartForm.File)
 		}
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		self.requests = append(self.requests, taken)
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.requests = append(self.requests, taken)
+		}()
 		writer.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(self.list.Close)
@@ -94,6 +97,7 @@ func (self *userDecExit) used() (sessions int, dials int, requests []*userDecLis
 	return self.sessions, len(self.dials), slices.Clone(self.requests)
 }
 
+// One way out of the exit, by its id.
 type userDecExitSession struct {
 	exit *userDecExit
 	id   sidecar.Id
@@ -109,9 +113,11 @@ func (self *userDecExitSession) Resolve(ctx context.Context, host string) ([]net
 
 // See sidecar.FetchSession.
 func (self *userDecExitSession) DialPinned(ctx context.Context, host string, port uint16, addrs []netip.Addr) (net.Conn, error) {
-	self.exit.stateLock.Lock()
-	self.exit.dials = append(self.exit.dials, host)
-	self.exit.stateLock.Unlock()
+	func() {
+		self.exit.stateLock.Lock()
+		defer self.exit.stateLock.Unlock()
+		self.exit.dials = append(self.exit.dials, host)
+	}()
 	return (&net.Dialer{}).DialContext(ctx, "tcp", self.exit.list.Listener.Addr().String())
 }
 
@@ -132,6 +138,7 @@ type userDecInbox struct {
 	} `json:"unsubscribe"`
 }
 
+// Reads what the inbox answered. A refusal is an answer too.
 func readUserDecInbox(t testing.TB, what string, answer string, err error) *userDecInbox {
 	t.Helper()
 	decoded := &userDecInbox{}
@@ -276,15 +283,19 @@ type userDecReports struct {
 	taken     []string
 }
 
+// Notes a request to a report route, and lets every one through.
 func (self *userDecReports) hook(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
 	if path := request.URL.Path; strings.HasPrefix(path, "/abuse/") || strings.Contains(path, "report") || strings.Contains(path, "spam") {
-		self.stateLock.Lock()
-		self.taken = append(self.taken, request.Method+" "+path)
-		self.stateLock.Unlock()
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.taken = append(self.taken, request.Method+" "+path)
+		}()
 	}
 	return serve()
 }
 
+// What was noted so far.
 func (self *userDecReports) all() []string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -476,13 +487,13 @@ func TestE2eUserDec4(t *testing.T) {
 			message *sidecar.MailInboxMessage
 			code    string
 		}{
-			{"a list that signed nothing", deliver("chess", "The chess club meets on Monday", unsigned), "MAIL_UNSUBSCRIBE_SIGNATURE"},
-			{"a destination its signature leaves out", deliver("garden", "Seeds for the spring",
-				list("garden", "Seeds for the spring", listHost+"/garden/ana", "List-Unsubscribe-Post")), "MAIL_UNSUBSCRIBE_SIGNATURE"},
-			{"a one-click field its signature leaves out", deliver("allotment", "The plots are dug",
-				list("allotment", "The plots are dug", listHost+"/allotment/ana", "List-Unsubscribe")), "MAIL_UNSUBSCRIBE_SIGNATURE"},
-			{"a destination changed after it was signed", deliver("choir", "The choir's winter dates", moved), "MAIL_UNSUBSCRIBE_SIGNATURE"},
-			{"a destination the list has since changed", firstNews, "MAIL_UNSUBSCRIBE_TARGET"},
+			{name: "a list that signed nothing", message: deliver("chess", "The chess club meets on Monday", unsigned), code: "MAIL_UNSUBSCRIBE_SIGNATURE"},
+			{name: "a destination its signature leaves out", message: deliver("garden", "Seeds for the spring",
+				list("garden", "Seeds for the spring", listHost+"/garden/ana", "List-Unsubscribe-Post")), code: "MAIL_UNSUBSCRIBE_SIGNATURE"},
+			{name: "a one-click field its signature leaves out", message: deliver("allotment", "The plots are dug",
+				list("allotment", "The plots are dug", listHost+"/allotment/ana", "List-Unsubscribe")), code: "MAIL_UNSUBSCRIBE_SIGNATURE"},
+			{name: "a destination changed after it was signed", message: deliver("choir", "The choir's winter dates", moved), code: "MAIL_UNSUBSCRIBE_SIGNATURE"},
+			{name: "a destination the list has since changed", message: firstNews, code: "MAIL_UNSUBSCRIBE_TARGET"},
 		} {
 			refused := tapUserDecUnsubscribe(ctx, phone.app, tap.message.Id).answer(ctx, t, "Unsubscribe on "+tap.name)
 			if refused.Ok || refused.Code != tap.code || refused.Value != "" {
@@ -606,7 +617,7 @@ func TestE2eUserDec4(t *testing.T) {
 			},
 			files: []*caseRepoFile{{
 				repo: core.EvsClient().Repo(mailboxId), path: sidecar.MailInboxPreferencesPath,
-				versions: []*caseFileWrite{{"Ana's phone", 1}, {"Ana's laptop", 1}},
+				versions: []*caseFileWrite{{deviceName: "Ana's phone", byteCount: 1}, {deviceName: "Ana's laptop", byteCount: 1}},
 			}},
 			draws: map[string]int64{sidecar.QuotaMeterMx: int64(7 * len(newsBody)), sidecar.QuotaMeterEvs: int64(7 * len(newsBody))},
 			// a member's vault, which the close takes on its own, is in no line
@@ -636,6 +647,7 @@ type userDecReportBodies struct {
 	taken     []*userDecReportRequest
 }
 
+// Keeps a report whole, puts its body back and lets it through.
 func (self *userDecReportBodies) hook(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
 	if request.Method != http.MethodGet && strings.HasPrefix(request.URL.Path, "/abuse/") {
 		taken := &userDecReportRequest{route: request.Method + " " + request.URL.Path}
@@ -646,13 +658,16 @@ func (self *userDecReportBodies) hook(request *http.Request, serve func() (*http
 			}
 			taken.body, request.Body = body, io.NopCloser(bytes.NewReader(body))
 		}
-		self.stateLock.Lock()
-		self.taken = append(self.taken, taken)
-		self.stateLock.Unlock()
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.taken = append(self.taken, taken)
+		}()
 	}
 	return serve()
 }
 
+// The reports kept so far.
 func (self *userDecReportBodies) all() []*userDecReportRequest {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -1157,6 +1172,7 @@ func requireUserDecProviderReport(t testing.TB, message []byte, original []byte,
 	}
 }
 
+// How many abuse cases the platform has open or closed.
 func userDecAbuseCaseCount(ctx context.Context) (count int) {
 	server.Db(ctx, func(conn server.PgConn) {
 		server.Raise(conn.QueryRow(ctx, `SELECT COUNT(*) FROM abuse_case`).Scan(&count))

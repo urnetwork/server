@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// CACHE-17 (INTEGRATION.md): a private run's calls stay on one instance and its cache, and what moves them to another.
+
 package sidecare2e
 
 import (
