@@ -199,6 +199,8 @@ var sidecarAllowlist = []string{
 	"GET /sidecar/signing-key/([^/]+)",
 	// §7.5's proof of an invited person's first device
 	"POST /network/member-invite-join",
+	// and what `ur`'s daemon reads of the proofs for its member's invites
+	"GET /network/member-invite-joins",
 	// §8.9's (ACL-M2-12)
 	"POST /acl/ack",
 	// §8.11's invites (ACL-M6-03)

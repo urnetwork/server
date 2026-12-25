@@ -1,11 +1,13 @@
 // `sidecarctl network check-logs <env>` replays every hosted log once and prints which of them the apps would refuse
 // (sidecarrestore/check_logs.go). It writes nothing: no object, no row, no request.
 //
-// It is run before the first Team goes live, and again when a build judges a log by a new rule. It exits 0 only when
-// every log of an account that exists replays to its end. Each other one gets a line:
+// It is run before the first Team goes live, once every api host compares bases with the log (an older api still takes a
+// false one after the check), and again when a build judges a log by a new rule. It exits 0 only when it found logs and
+// every one of an account that exists replays from its first entry to its end. Each other one gets a line:
 //
 //	would be refused   the entry, why, and the device that signed a refused base. The network's apps stop there for good,
 //	                   and api takes no more entries for it
+//	from a later base  the entries before that base are gone, so nothing here shows whether what it claims is true
 //	not judged         the network turned on a feature this build lacks: run a newer build's command
 //	did not read       an object that is missing or is no entry, or a store that did not answer: run it again
 //
@@ -16,6 +18,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -109,6 +112,9 @@ func runNetworkCheckLogsWithSettings(ctx context.Context, args []string, setting
 		if err != nil {
 			return fmt.Errorf("the check did not finish, so it clears no log it doesn't count: %w", err)
 		}
+		if checked.LogCount == 0 {
+			return errors.New("no log was found, so nothing was checked: is this the storage the networks' logs are in?")
+		}
 		if openCount := checked.OpenCount(); 0 < openCount {
 			return fmt.Errorf("%d logs did not pass: no Team goes live before each of them is settled", openCount)
 		}
@@ -120,7 +126,10 @@ func runNetworkCheckLogsWithSettings(ctx context.Context, args []string, setting
 func printLogsCheck(out io.Writer, checked *sidecarrestore.LogsCheck) {
 	fmt.Fprintf(out, "%d hosted logs, %d of them of accounts that are gone, which are not replayed\n", checked.LogCount, checked.GoneCount)
 	fmt.Fprintf(out, "%d replayed whole, from their first entry to their last\n", checked.WholeCount)
-	fmt.Fprintf(out, "%d replayed from a later base, taken as found: the entries before it are gone\n", checked.CutCount)
+	fmt.Fprintf(out, "%d replayed only from a later base, taken as found: the entries before it are gone\n", len(checked.Cut))
+	for _, check := range checked.Cut {
+		fmt.Fprintf(out, "  %s  from %d to %d\n", check.NetworkId, check.From, check.Tip)
+	}
 	fmt.Fprintf(out, "%d would be refused\n", len(checked.Refused))
 	for _, check := range checked.Refused {
 		fmt.Fprintf(out, "  %s  at %d: %s", check.NetworkId, check.Refused.N, check.Refused.Reason)

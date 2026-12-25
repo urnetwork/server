@@ -41,6 +41,8 @@ type inviteJoinDevice struct {
 func newInviteJoinFixture(t testing.TB) *inviteJoinFixture {
 	t.Helper()
 	self := &inviteJoinFixture{inviteFixture: newInviteFixture(t)}
+	// a device's client is made for a network of the preview alone
+	t.Cleanup(server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", self.teamNetworkId)))
 	self.joins = newNetworkInviteJoins()
 	self.joins.now = func() time.Time { return self.now }
 	self.joins.tierOf = self.invites.tierOf
@@ -64,7 +66,7 @@ func (self *inviteJoinFixture) bind(t testing.TB, device *inviteJoinDevice, gene
 	t.Helper()
 	authResult, err := AuthNetworkClient(&AuthNetworkClientArgs{Description: "synthetic", DeviceSpec: "synthetic", StrictExp: true}, device.person)
 	if err != nil || authResult.Error != nil || authResult.ByClientJwt == nil {
-		t.Fatalf("the device's client: %v %+v", err, authResult)
+		t.Fatalf("the device's client: %v %+v %+v", err, authResult, authResult.Error)
 	}
 	byJwt, err := session.ParseByJwt(self.ctx, *authResult.ByClientJwt)
 	if err != nil {
