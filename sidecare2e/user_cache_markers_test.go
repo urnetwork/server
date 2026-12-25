@@ -211,15 +211,11 @@ func TestE2eUserCache10(t *testing.T) {
 			t.Fatalf("the seller answered %d calls and %d are of the runs", len(made), total)
 		}
 		world.checkCharges(ctx, map[*userCacheFormsDevice][]*computetest.FakeInferenceCall{dana: made})
-		kept, uncharged := uint64(0), int64(0)
 		for _, call := range made {
-			model := script.models[call.DeclaredModel]
-			if missing := model.priceNanoUsd(model.units(call.Usage)) - model.charge(call.Usage).amountNanoUsd; missing != 0 {
-				kept += call.Usage.CacheLongWriteTokens
-				uncharged += missing
+			if model := script.models[call.DeclaredModel]; model.api == sidecar.InferApiResponses && call.Usage.CacheLongWriteTokens != 0 {
+				t.Fatalf("%s wrote %d tokens for 12 hours, which its usage does not tell from its shorter writes", model.id, call.Usage.CacheLongWriteTokens)
 			}
 		}
-		t.Logf("%d tokens were written for 12 hours on Responses, for which the seller bills %d nano-USD more than Dana was charged", kept, uncharged)
 		// each run's turns and its summary; a review is in its verdict, and a classifier is no run's
 		dana.requireRecord(t, ctx, len(models)*(userCache10Turns+1))
 		closing.Screens().Says(userTeeLaptop, userTeeView, userCache10Summary, fmt.Sprintf("The total after turn %d is %d.", userCache10Turns, userCache10Turns))
@@ -228,16 +224,6 @@ func TestE2eUserCache10(t *testing.T) {
 		closing.finish(ctx, t)
 		stock.finish(t)
 	})
-}
-
-// CACHE-10's writes at Responses' longer lifetime, charged as the seller bills them (DESIGN-COMPUTE §50.11).
-func TestE2eUserCache10LongerWrites(t *testing.T) {
-	t.Skip("not run: nothing tells the broker which of a Responses call's cache writes were bought for 12 hours. The Harness buys that " +
-		"lifetime for a head where it pays (sidecar/infer_provider_cache_form.go, D-CACHE-13), Responses' usage gives one count of all its " +
-		"writes, InferResponsesUsage.Counts can call only all or none of them long while a request's later breakpoints stay at 30 minutes, and " +
-		"neither InferSettleRequest nor a receipt names a lifetime, so each such write is charged at the 30-minute price and URnetwork pays the " +
-		"rest. No half that ships speaks Responses yet (entry 20's frontier routes); how the broker learns the split, without taking the " +
-		"device's word for its own bill, is the owner's to decide")
 }
 
 // Classifies a page on model through the device's router, as §27's classifier ends the one conversation it has.
@@ -362,7 +348,8 @@ func checkUserCache10Run(t testing.TB, model *userCacheFormsModel, turns []*comp
 	if fourth != 1 {
 		t.Fatalf("%s marked a previous tail %d times, want once", model.id, fourth)
 	}
-	if sellsLonger := 1 < len(model.cache.Lifetimes); sellsLonger != (0 < longHeads) {
+	// a dearer lifetime is bought where the provider's usage counts what was written at it, which Responses' does not
+	if paysLonger := model.api == sidecar.InferApiMessages && 1 < len(model.cache.Lifetimes); paysLonger != (0 < longHeads) {
 		t.Fatalf("%s's head took the longer lifetime %d times", model.id, longHeads)
 	}
 	// the summary's own call forks the run's last request, so it reads it, and marks the same places

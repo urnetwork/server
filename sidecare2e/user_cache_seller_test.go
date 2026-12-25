@@ -61,7 +61,8 @@ func (self *userCacheFormsModel) writeNanoUsd() (int64, int64) {
 	return prices[0], prices[1]
 }
 
-// The seller's own counts of a call, its writes by lifetime.
+// The seller's own counts of a call, its writes by lifetime. Responses' usage gives one count for both, which stands for
+// the shorter one alone: the device buys no other there (checkUserCache10Run).
 func (self *userCacheFormsModel) units(usage *computetest.FakeInferenceUsage) sidecar.ComputeUnits {
 	units := sidecar.ComputeUnits{InputTokens: int64(usage.InputTokens), OutputTokens: int64(usage.OutputTokens), CachedTokens: int64(usage.CachedInputTokens)}
 	if 0 < len(self.cache.Lifetimes) {
@@ -84,11 +85,6 @@ func (self *userCacheFormsModel) priceNanoUsd(units sidecar.ComputeUnits) int64 
 // What a call of the seller's counts is charged its network.
 func (self *userCacheFormsModel) charge(usage *computetest.FakeInferenceUsage) userCacheFormsCharge {
 	units := self.units(usage)
-	if self.api == sidecar.InferApiResponses {
-		// Responses' usage names no lifetime, so its longer writes are charged as the shorter ones: less than the seller
-		// bills for them (TestE2eUserCache10LongerWrites)
-		units.CacheWriteLongTokens = 0
-	}
 	// a charge names the model without the effort it was asked at
 	return userCacheFormsCharge{catalogId: strings.TrimSuffix(self.name(), "-off"), units: units, amountNanoUsd: self.priceNanoUsd(units)}
 }
