@@ -24,7 +24,7 @@ import (
 func TestE2eUserTeam9OwnerThroughIdp(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := qualifyUserTeam(t, "TEAM-9", 1, "")
-	closing := newCaseClose(t, "TEAM-9 through the IdP", nil)
+	closing := newCaseClose(t, "TEAM-9", nil)
 	closing.leaveOut("the case signs people in and ends an account; what the team's own setup sends is no step of it", sidecartest.CaseCheckMoney)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {

@@ -168,6 +168,7 @@ TestE2eUserDec10Browser	host-table	store5
 TestE2eUserDec10BrowserPolicy	host-table	store5
 TestE2eUserCache2	module-test	sidecar	sidecar_testhooks
 TestE2eReleaseKitChecksRootsCopyAgain	release-ur	store5
+TestE2eReleaseKitCopiesNoFileALinkNames	release-ur	store5
 TestE2eReleaseKitGoesBack	release-ur	store5
 TestE2eReleaseKitBoundsEveryDownload	release-ur	store5
 TestE2eReleaseKitAsksAtATerminal	release-ur	store5
