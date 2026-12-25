@@ -268,11 +268,15 @@ func (self *sdkDeviceProcess) servePackets(connection net.Conn) {
 		}
 	}()
 	packets := make([][]byte, defaultTunResourceProfile().BatchSize)
+	receiveWindow := newLinuxReceiveWindow()
 	b := []byte{}
 	for {
 		count, err := self.fixture.appTun.ReadBatch(packets)
 		if err != nil {
 			break
+		}
+		for _, packet := range packets[:count] {
+			receiveWindow.apply(packet)
 		}
 		b = perfvardevice.AppendBatch(b[:0], packets[:count])
 		for index, packet := range packets[:count] {
