@@ -272,10 +272,25 @@ func stateFeatReview(ctx context.Context, t testing.TB, native *userVariantNativ
 func awaitFeatStated(ctx context.Context, t testing.TB, natives []*userVariantNative, stated []sidecar.Id) {
 	t.Helper()
 	for _, native := range natives {
-		awaitPassiveVaultT3(t, ctx, "the "+native.Name+" to read the person's statements in their record", func(ctx context.Context) (bool, error) {
-			held, err := featStatements(ctx, native)
-			return err == nil && !slices.ContainsFunc(stated, func(entryId sidecar.Id) bool { return !slices.Contains(held, entryId) }), nil
-		})
+		func() {
+			reading, read := context.WithTimeout(ctx, 30*time.Second)
+			defer read()
+			if err := s5Wait(reading, func() error {
+				held, err := featStatements(reading, native)
+				if err != nil {
+					return err
+				}
+				if at := slices.IndexFunc(stated, func(entryId sidecar.Id) bool { return !slices.Contains(held, entryId) }); 0 <= at {
+					return fmt.Errorf("statement %d of %d is not among the %d it reads", at+1, len(stated), len(held))
+				}
+				return nil
+			}); err != nil {
+				for _, device := range natives {
+					t.Logf("the %s's daemon:\n%s", device.Name, device.recentLog())
+				}
+				t.Fatalf("the %s doesn't read the person's statements in their record: %v", native.Name, err)
+			}
+		}()
 	}
 }
 
@@ -467,8 +482,36 @@ func TestE2eUserHome3IslandsMoveIn(t *testing.T) {
 			{repo: core.EvsClient().Repo(sidecar.Id(phoneRepoId.Bytes())), path: "note.txt", versions: featVersions("phone", first, second, third)},
 		}, "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_create by laptop"))
 		closing.finish(ctx, t)
+		store.losePhone(ctx, t, "note.txt", third)
 		run.Complete()
 	})
+}
+
+// Sam loses the phone that moved the notes in. The laptop says yes to its removal, which names nothing that would be
+// lost, and signs for what the phone moved in; a name the laptop gives the NAS then lands a base past all of it. The
+// desktop she buys next starts there, takes no removed device's word, and reads the notes whole.
+func (self *home3Store) losePhone(ctx context.Context, t testing.TB, path string, text string) {
+	t.Helper()
+	phoneId := self.core().Identity().SidecarId.String()
+	revoking := self.laptop.Terminal(ctx, t, "devices", "revoke", phoneId)
+	if plan := revoking.Await("Revoke it? [y/N] "); strings.Contains(plan, "loses ") {
+		t.Errorf("the laptop can sign for what the phone moved in, and its plan says %q", plan)
+	}
+	revoking.Answer("yes")
+	if words := revoking.Finish(); !strings.Contains(words, "device "+phoneId+" revoked at entry ") {
+		t.Fatalf("the laptop answers Sam's yes with %q", words)
+	}
+	naming := self.laptop.Terminal(ctx, t, "devices", "name", self.world.Nas.Binding.SidecarId.String(), "attic")
+	naming.Await("[y/N] ")
+	naming.Answer("yes")
+	if words := naming.Finish(); !strings.Contains(words, " is attic now") {
+		t.Fatalf("the laptop names the NAS with %q", words)
+	}
+	desktop := self.world.AddNative(ctx, t, "desktop")
+	self.awaitRead(ctx, t, desktop, path, text)
+	self.laptop.Stop()
+	self.laptop.Start(ctx, t)
+	self.awaitRead(ctx, t, self.laptop, path, text)
 }
 
 // HOME-7's "the NAS's store moves up". Sam's NAS holds the network's store and a repo with its history, and her laptop

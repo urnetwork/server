@@ -1,3 +1,6 @@
+// Tests of the payout record command over compute_payout in memory: the row it writes, the credit of a top-up's spend, and
+// what it refuses to record.
+
 package main
 
 import (
@@ -22,10 +25,12 @@ type payoutRecordTestStore struct {
 	statements []string
 }
 
+// Runs read on the store itself, which answers a connection's queries.
 func (self *payoutRecordTestStore) Db(_ context.Context, read func(operator.DbConn) error, _ ...operator.DbOption) error {
 	return read(self)
 }
 
+// Runs write on a transaction over the store, whose changes stand whatever write answers.
 func (self *payoutRecordTestStore) Tx(_ context.Context, write func(operator.DbTx) error, _ ...operator.DbOption) error {
 	return write(&payoutRecordTestTx{store: self})
 }
@@ -40,6 +45,7 @@ func (self *payoutRecordTestStore) byId(id any) *model.ComputePayment {
 	return nil
 }
 
+// Answers the payments the statement asks for, and refuses a statement the command has no use for.
 func (self *payoutRecordTestStore) Query(_ context.Context, sql string, args ...any) (operator.DbRows, error) {
 	sql = strings.Join(strings.Fields(sql), " ")
 	self.statements = append(self.statements, sql)
@@ -78,6 +84,7 @@ type payoutRecordTestTx struct {
 	store *payoutRecordTestStore
 }
 
+// Applies the insert or the credit the statement holds to the store's payments.
 func (self *payoutRecordTestTx) Exec(_ context.Context, sql string, args ...any) (operator.DbResult, error) {
 	sql = strings.Join(strings.Fields(sql), " ")
 	self.store.statements = append(self.store.statements, sql)
@@ -106,6 +113,7 @@ func (self *payoutRecordTestTx) Exec(_ context.Context, sql string, args ...any)
 	return operator.DbResult{}, errors.New("unexpected statement")
 }
 
+// Answers as the store does, inside the transaction.
 func (self *payoutRecordTestTx) Query(ctx context.Context, sql string, args ...any) (operator.DbRows, error) {
 	return self.store.Query(ctx, sql, args...)
 }
@@ -147,6 +155,7 @@ type payoutRecordTestWorld struct {
 	opened int
 }
 
+// An empty store, the treasury's config and a fixed time.
 func newPayoutRecordTestWorld(t *testing.T) *payoutRecordTestWorld {
 	return &payoutRecordTestWorld{
 		store:  &payoutRecordTestStore{},

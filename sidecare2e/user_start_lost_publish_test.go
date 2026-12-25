@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 )
 
@@ -72,12 +74,16 @@ func TestE2eUserStart4EndsWhatTheDesktopServed(t *testing.T) {
 			t.Fatalf("the laptop does not show which device goes: %q", shown)
 		}
 		// with chaos api takes the removal and its answer is lost: the laptop says so, and sends the same statements again,
-		// of which the log holds one
-		signed := "device " + desktopId + " revoked at entry "
-		if run.Picks(0, 1) {
+		// of which the log holds one. On a store of Dana's own the removal is in that store's log at once, and api, which ends
+		// what the desktop served, is away as the laptop tells it: the laptop has to tell it again
+		signed, fault := "device "+desktopId+" revoked at entry ", userLostConfigDelta()
+		switch {
+		case run.Variant == userVariantStore:
+			fault = sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/remove-client", Status: http.StatusServiceUnavailable, Count: 1}
+		case run.Picks(0, 1):
 			signed = "the network's answer was lost, so the same statements are sent again until they land"
 		}
-		disturbed := run.Disturb(t, world.World, 0, 1, userLostConfigDelta())
+		disturbed := run.Disturb(t, world.World, 0, 1, fault)
 		removing.Answer("yes")
 		words := removing.Finish()
 		if !strings.Contains(words, signed) {

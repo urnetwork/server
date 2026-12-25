@@ -236,7 +236,7 @@ func NetworkSsoCallback(callback *NetworkSsoCallbackArgs, clientSession *session
 	}
 	idp := model.GetNetworkIdp(clientSession.Ctx, flow.IdpId)
 	if idp == nil || idp.NetworkId != flow.NetworkId {
-		return refuse("The IdP is gone.")
+		return refuse(model.ErrNetworkIdpGone.Error())
 	}
 	identity, err := currentNetworkOidcClient().Exchange(clientSession.Ctx, idp, flow, callback.Code)
 	if err != nil {
@@ -252,7 +252,7 @@ func NetworkSsoCallback(callback *NetworkSsoCallbackArgs, clientSession *session
 		login, loginErr = model.ResolveNetworkSsoLoginInTx(clientSession.Ctx, tx, idp, identity, flow.LinkingUserId, server.NowUtc(), settings)
 	})
 	switch {
-	case errors.Is(loginErr, model.ErrNetworkSsoLinkRequired), errors.Is(loginErr, model.ErrIdpIdentityLinkedElsewhere):
+	case errors.Is(loginErr, model.ErrNetworkSsoLinkRequired), errors.Is(loginErr, model.ErrIdpIdentityLinkedElsewhere), errors.Is(loginErr, model.ErrNetworkIdpGone):
 		return refuse(loginErr.Error())
 	case loginErr != nil:
 		return nil, loginErr

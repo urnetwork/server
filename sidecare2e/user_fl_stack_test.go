@@ -97,7 +97,7 @@ func (self *userFlQualification) at(t testing.TB, ctx context.Context, store use
 	}
 	repo := device.Sidecar().EvsClient().Repo(repoId)
 	read := func(version uint64) (*sidecar.EvsFileInfo, string, error) {
-		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, store.answerLimit())
 		defer cancel()
 		var body strings.Builder
 		if version == 0 {

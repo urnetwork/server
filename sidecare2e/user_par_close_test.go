@@ -7,8 +7,11 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -72,12 +75,23 @@ func sessionRunText(view *sidecar.SessionRunView) string {
 	return text.String()
 }
 
-// The case's one fault: the compute broker restarts, and reads device's network again before the case goes on.
-func restartParBroker(t testing.TB, ctx context.Context, world *directComputeWorld, device *sidecart3.T3Device, stock *parDeskStock) {
+// The case's one fault: the compute broker goes down, refuses device what it asks, comes back and reads device's network
+// again before the case goes on. meanwhile is what the case does with it down, nil for nothing.
+func restartParBroker(t testing.TB, ctx context.Context, world *directComputeWorld, device *sidecart3.T3Device, stock *parDeskStock, meanwhile func()) {
 	t.Helper()
-	if err := world.Restart(worldBlockComputeLedger); err != nil {
-		t.Fatal(err)
-	}
+	run := &userVariantRun{Case: stock.name, Chaos: true}
+	run.TakeDown(t, world.World, 0, 1, worldBlockComputeLedger, func() error {
+		if meanwhile != nil {
+			meanwhile()
+		}
+		asking, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		status, _ := world.catalog(asking, device, worldBlockComputeLedger)
+		if status == http.StatusOK {
+			return nil
+		}
+		return fmt.Errorf("the catalog was answered HTTP %d", status)
+	})
 	world.awaitBroker(ctx)
 	world.awaitCaller(ctx, device)
 	stock.faults++

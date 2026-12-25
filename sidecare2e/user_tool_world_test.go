@@ -107,6 +107,8 @@ type userToolWorld struct {
 	mail *userToolMail
 	// nil where settings.Close is empty
 	closing *userToolClose
+	// nil where settings.Case is empty, and for a run no schedule started
+	qualification *userToolQualification
 }
 
 // Runs a case in its world, which closes behind it.
@@ -128,7 +130,7 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, manifest.Manifest())
-		self := &userToolWorld{public: newUserPublicNet(t, settings.Public), closing: closing}
+		self := &userToolWorld{public: newUserPublicNet(t, settings.Public), closing: closing, qualification: qualification}
 		configure := []func(*WorldSettings){self.public.configureWorld, func(world *WorldSettings) {
 			configureComputeLedgerWorld(world, "")
 			// what evs has yet to purge as it stops, over a minute's wait, is nothing a case here reads

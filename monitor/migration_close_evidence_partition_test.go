@@ -102,7 +102,7 @@ func TestMigrationsCloseEvidenceWindowGuardContract(t *testing.T) {
 func TestMigrationsCloseEvidencePartitionedCatalog(t *testing.T) {
 	migrationContractTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		server.ApplyDbMigrations(ctx)
+		applyPublishedMigrations(ctx)
 		week := server.PartitionGranularityWeekly.RangeStart(server.NowUtc())
 		server.Testing_PartitionCloseEvidence(ctx, week)
 		if !server.IsCloseEvidencePartitioned(ctx) {
@@ -112,9 +112,9 @@ func TestMigrationsCloseEvidencePartitionedCatalog(t *testing.T) {
 		if drift != "" {
 			t.Fatalf("partitioned close evidence reports drift at the head: %s", drift)
 		}
-		head := server.MigrationCount()
+		head := server.RegisteredMigrationCount()
 		for _, artifact := range migrationArtifacts() {
-			if artifact.removedVersion != 0 && artifact.removedVersion <= head {
+			if head < artifact.requiredVersion || artifact.removedVersion != 0 && artifact.removedVersion <= head {
 				continue
 			}
 			if !migrationBool(row[artifact.rowColumn]) {

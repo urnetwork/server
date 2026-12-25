@@ -304,6 +304,8 @@ func TestE2eUserHome9Wake(t *testing.T) {
 				`\] \[tls\]` + clientId(laptop) + ` client c=false ` + apps + caseHandshakeUnanswered},
 			{"an app Sam opened again came into the middle of what the laptop was sending",
 				`\] \[r\]` + apps + `<-` + clientId(laptop) + ` s\([0-9a-f-]+\) exit gap timeout expected=0 `},
+			{"an app Sam opened again refuses the end of a handshake its last run began",
+				`\] \[tls\]` + apps + ` (server|client) c=(true|false) ` + clientId(laptop) + ` completeHandshake failed: local error: tls: bad record MAC$`},
 		} {
 			if err := closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, 4); err != nil {
 				t.Fatal(err)
@@ -632,6 +634,17 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 		if run.Chaos {
 			// the desktop is opened and closed once more while its store is away, and what waits on it waits on
 			desktop.Start(ctx, t)
+			// its mail opens moments after the app does, and the message has reached no prover
+			home.await(ctx, t, "the waiting message on the desktop that started again", func() error {
+				result, err := desktop.Mail(ctx, t).SendResult(ctx, sendId)
+				if err != nil {
+					return err
+				}
+				if len(result.Domains) != 1 || result.Domains[0].Outcome != sidecar.SmtpOutcomeQueued {
+					return fmt.Errorf("its outcome is %+v", result)
+				}
+				return nil
+			})
 			if still := waiting(); len(still) != 1 || still[0].QueueId != entries[0].QueueId {
 				t.Errorf("on the desktop that started again with the store away %d changes wait, not the one message", len(still))
 			}

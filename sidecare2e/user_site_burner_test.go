@@ -124,6 +124,8 @@ func TestE2eUserSite6(t *testing.T) {
 		privacy := newUserVariantPrivacy(t)
 		sam := &site6Sam{}
 		pageSettings := DefaultSitePageSettings()
+		// the platform admits no browser's socket here, as connect.yml's default has it and as a proxy may between, so the
+		// page hears no hint and follows by itself. The network whose store is on the NAS below has the socket
 		settings := DefaultUserVariantSettings(userVariantHosted)
 		settings.PhoneComponents = append(settings.PhoneComponents, sdk.SidecarComponentMail)
 		settings.Configure = append(settings.Configure, closing.join)
@@ -306,9 +308,6 @@ func TestE2eUserSite6Community(t *testing.T) {
 			t.Fatal(err)
 		}
 		nas.stopKeeper(ctx, t)
-		if run.Chaos {
-			run.AddFaults(1)
-		}
 		sam.page = newSitePage(ctx, t, world, pageSettings)
 		sam.page.SignIn(ctx, t, world.mailbox.address, world.mailbox.password)
 		sam.start(ctx, t, "burner")
@@ -334,6 +333,12 @@ func TestE2eUserSite6Community(t *testing.T) {
 
 		// his yes on both opens his mailbox to the page, and nothing else
 		sam.join(ctx, t, "burner", first)
+		if run.Chaos {
+			// the NAS goes away again right after his yes, and the page that was let in finds it once it is back
+			nas.stopKeeper(ctx, t)
+			nas.startKeeper(ctx, t)
+			run.AddFaults(1)
+		}
 		sam.requireGrant(ctx, t, first.SidecarId)
 		shown := sam.requireLetter(ctx, t, "burner", letter, words)
 		sam.requireSearch(ctx, t, "burner", subject)
@@ -829,9 +834,11 @@ func (self *site6Sam) requireGrant(ctx context.Context, t testing.TB, shown stri
 	// an ephemeral device's ceiling (D-ACL-19): the config, which every admitted device reads, and what its member's own
 	// repos let any device of theirs drop there, and its own file among the network's listed services, which every device
 	// reads (DESIGN-COMPUTE 26.6). The share adds the mailbox's read, and nothing adds a write of Sam's content
+	vaultCount := 0
 	for _, repoId := range acl.RepoIds() {
 		want := sidecar.AclEvsRights(0)
-		switch acl.Repo(repoId).GetKind() {
+		kind, deletion := acl.Repo(repoId).GetKind(), acl.Repo(repoId).GetDeletion()
+		switch kind {
 		case protocol.RepoKind_REPO_KIND_CONFIG:
 			want = sidecar.AclEvsRead
 		case protocol.RepoKind_REPO_KIND_VAULT, protocol.RepoKind_REPO_KIND_MAILBOX:
@@ -842,14 +849,21 @@ func (self *site6Sam) requireGrant(ctx context.Context, t testing.TB, shown stri
 		if repoId == self.mailbox {
 			want |= sidecar.AclEvsRead
 		}
-		// two of Sam's devices that make his vault at once leave one: the other is deleted, empty, by the device that made
-		// it (sidecar record_vault.go), and nothing of a deleted repo is open to anyone
-		if deletion := acl.Repo(repoId).GetDeletion(); deletion.GetDeletedAt() != 0 && deletion.GetRestoredAt() == 0 {
-			want = 0
+		if kind == protocol.RepoKind_REPO_KIND_VAULT {
+			// two of Sam's devices that make his vault at once leave one: the other is deleted, empty, by the device that
+			// made it (sidecar record_vault.go), and nothing of a deleted repo is open to anyone
+			if deletion.GetDeletedAt() != 0 && deletion.GetRestoredAt() == 0 {
+				want = 0
+			} else {
+				vaultCount++
+			}
 		}
 		if access := acl.EvsAccess(sidecar.AclSidecarSubject(burner), repoId, sidecar.AclTokenAudienceEvs, time.Now()); access.Rights != want {
-			t.Errorf("the page holds %b on %s of kind %s, want %b", access.Rights, repoId, acl.Repo(repoId).GetKind(), want)
+			t.Errorf("the page holds %b on %s of kind %s, want %b", access.Rights, repoId, kind, want)
 		}
+	}
+	if vaultCount == 0 {
+		t.Error("Sam has no vault for the page to drop its record in")
 	}
 }
 

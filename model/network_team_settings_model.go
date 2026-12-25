@@ -189,34 +189,8 @@ func (self *networkTeamSettingsReader) get(clientSession *session.ClientSession)
 			return
 		}
 
-		idp := &NetworkTeamIdpState{
-			SsoRequired: ssoRequired,
-			Providers:   []*NetworkTeamIdpProvider{},
-		}
-		// never client_secret_ciphertext
-		rows, err = tx.Query(
-			ctx,
-			`
-				SELECT idp_id, issuer, client_id, client_auth
-				FROM network_idp
-				WHERE network_id = $1
-				ORDER BY idp_id
-				LIMIT $2
-			`,
-			networkId,
-			idpReadLimit+1,
-		)
-		server.WithPgResult(rows, err, func() {
-			for rows.Next() {
-				provider := &NetworkTeamIdpProvider{}
-				server.Raise(rows.Scan(&provider.IdpId, &provider.Issuer, &provider.ClientId, &provider.ClientAuth))
-				if idpReadLimit <= len(idp.Providers) {
-					idp.More = true
-					continue
-				}
-				idp.Providers = append(idp.Providers, provider)
-			}
-		})
+		idp := &NetworkTeamIdpState{SsoRequired: ssoRequired}
+		idp.Providers, idp.More = networkIdpProvidersWithQuery(ctx, tx, networkId, idpReadLimit)
 		idp.Connected = 0 < len(idp.Providers)
 
 		domains := []*NetworkDomainState{}
@@ -271,6 +245,36 @@ func (self *networkTeamSettingsReader) get(clientSession *session.ClientSession)
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkTeamSettingsRefusedMessage)
 	}
 	return result, nil
+}
+
+// The team's first limit IdPs, oldest first, and whether more follow: never a
+// client_secret_ciphertext.
+func networkIdpProvidersWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, limit int) (providers []*NetworkTeamIdpProvider, more bool) {
+	providers = []*NetworkTeamIdpProvider{}
+	result, err := query.Query(
+		ctx,
+		`
+			SELECT idp_id, issuer, client_id, client_auth
+			FROM network_idp
+			WHERE network_id = $1
+			ORDER BY idp_id
+			LIMIT $2
+		`,
+		networkId,
+		limit+1,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			provider := &NetworkTeamIdpProvider{}
+			server.Raise(result.Scan(&provider.IdpId, &provider.Issuer, &provider.ClientId, &provider.ClientAuth))
+			if limit <= len(providers) {
+				more = true
+				continue
+			}
+			providers = append(providers, provider)
+		}
+	})
+	return
 }
 
 // GET /network/team-settings with the test's settings, clock, tier and included

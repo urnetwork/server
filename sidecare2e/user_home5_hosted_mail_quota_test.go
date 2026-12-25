@@ -253,12 +253,23 @@ func closeUserHome5HostedMail(ctx context.Context, t testing.TB, closing *caseCl
 		}
 		return named
 	}
+	// the first of a network's three devices admits the others, and makes its mail's repos
+	signed := func(network *mailNetwork, more ...string) []string {
+		said := []string{}
+		for _, statement := range append([]string{"sidecar_admit", "sidecar_admit", "repo_create(mailcfg)", "repo_create(mailbox)"}, more...) {
+			said = append(said, statement+" by "+network.Owner().Name)
+		}
+		return said
+	}
 	closing.expect(&caseNetwork{
 		network: from.T3Network, client: from.Owner().Follower().Client(), deviceNames: names(from),
-		draws: map[string]int64{sidecar.QuotaMeterEvs: 1, sidecar.QuotaMeterSmtp: 1},
+		draws:      map[string]int64{sidecar.QuotaMeterEvs: 1, sidecar.QuotaMeterSmtp: 1},
+		statements: signed(from),
 	}, &caseNetwork{
 		network: target.T3Network, client: target.Owner().Follower().Client(), deviceNames: names(target),
 		draws: map[string]int64{sidecar.QuotaMeterEvs: filled, sidecar.QuotaMeterMx: 1},
+		// the repo that filled its storage, made and then shredded
+		statements: signed(target, "repo_create", "repo_delete"),
 	})
 	closing.finish(ctx, t)
 }

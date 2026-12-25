@@ -65,6 +65,8 @@ type merge8Desk struct {
 	record *sidecar.SidecarRecord
 	// Cleo's own phone, and Dana's desktop
 	member, admin *merge8Approver
+	// Cleo's other approving device, where she has one
+	tablet *merge8Approver
 	// Dana's desktop as a release before the sign-in fields reads the same requests
 	older *sidecar.ApprovalApprover
 }

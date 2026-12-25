@@ -385,6 +385,7 @@ user stack hosted sidecare2e TestE2eUserStart4DevicesAgreeAtEachStart
 user stack hosted sidecare2e TestE2eUserStart5 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserStart5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5ForkedLog tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart5KeptVeto tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5Team tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5Terminal tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5Thief tags=sidecar_native_s5
@@ -419,6 +420,7 @@ user stack hosted sidecare2e TestE2eUserHome4Page tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4StoreMovesToAnotherComputer tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4StoreMovesPastAnErasure tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4StopsHoldingStorage tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome4RemovalGivenUp tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserHome4StopsHoldingStorage tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4ReposOfOneName tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserHome4 tags=sidecar_native_s5
@@ -467,6 +469,7 @@ user stack island sidecare2e TestE2eUserHome6ExportComesBack tags=sidecar_native
 user stack store sidecare2e TestE2eUserHome6ExportIntoTheStore tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome6ThroughTheHolder tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome6Restore tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome6OlderThanTheLaptopRead tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome6SignedHistoryRestore
 user stack store sidecare2e TestE2eUserHome5MailWaitsWhileFull tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome5MailWaitsWhileFull tags=sidecar_native_s5
@@ -1222,6 +1225,7 @@ user stack default sidecare2e TestE2eUserDec13
 user stack default sidecare2e TestE2eUserDec14
 user stack default sidecare2e TestE2eUserMerge7
 user stack default sidecare2e TestE2eUserMerge8
+user stack default sidecare2e TestE2eUserMerge8ApproverGone
 user stack default sidecare2e TestE2eUserMerge8TwoApprovers
 user stack default sidecare2e TestE2eUserMerge9
 user stack default sidecare2e TestE2eUserMerge10
@@ -1239,6 +1243,7 @@ user stack default sidecare2e TestE2eUserSafe4
 user stack default sidecare2e TestE2eUserOvr1 TestE2eUserOvr1Midnight
 user stack hosted sidecare2e TestE2eUserTeam1InTheApp TestE2eUserTeam2MovesDeeAndCutsOffEd TestE2eUserTeam3EnclaveJoinsUnderBen TestE2eUserTeam1FilesItsRepos TestE2eUserTeam1TwoDevicesFileAtOnce
 user stack hosted sidecare2e TestE2eUserTeam3EveryWayInWaitsForBen tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserTeam3OwnRole tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam1DesktopJoins tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam4NarrowsAContractor tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScope1

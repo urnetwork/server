@@ -217,15 +217,17 @@ func TestE2eUserBw6(t *testing.T) {
 				t.Errorf("the block set's file holds %q", secret)
 			}
 		}
-		// the set refuses its senders, through an edge that has just started too
-		bw.Chaos(t)
-		bw.AwaitRefused(ctx, t, lists[0].From)
 		if team != nil {
 			checkBw6Team(ctx, t, team, indexer, last, file, blocked)
 		} else {
 			if !slices.Equal(readers, []sidecar.Id{laptop.sidecarId}) {
 				t.Errorf("a Community block set is sealed to %v, not to the store's laptop alone", readers)
 			}
+		}
+		// the set refuses what it blocks, through an edge that has just started too
+		bw.Chaos(t)
+		if answer := sendBw5Mail(ctx, t, bw.World, bw.Dns, bw.settings.Sender, newBw5ListDelivery(lists[0], bw.Address, lists[0].Name+", issue 4")); !answer.blocked() {
+			t.Errorf("%s was answered %q", lists[0].Name, answer.Reply)
 		}
 
 		entries, texts := bwEntries(t, phone.History(ctx, t)), []string{}

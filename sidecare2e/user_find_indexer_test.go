@@ -73,18 +73,22 @@ func runUserFind2(t *testing.T, run *userVariantRun) {
 		journey := &userFind2Journey{userFindWorld: world, farm: world.makeRepo(ctx, t, "farm")}
 		journey.fillArchive(ctx, t)
 		journey.designateIndexers(ctx, t)
-		journey.searchOlder(ctx, t)
-		journey.loseIndexers(ctx, t)
-		world.loseStore(ctx, t, journey.farm, func() {
-			// the phone's own index answers with the store away
-			typed := searchUserFindRemote(ctx, t, world.phone.app, &sdk.SidecarSearchQuery{
-				Text: userFindWord, RepoIds: journey.repoIds(t), Scope: sdk.SidecarSearchScopeLatest,
-			})
-			if !slices.Equal(typed.names, []string{userFindSpringPath}) {
-				t.Fatalf("with its store away the phone shows %s", typed)
+		// with chaos, the seed picks the step that the store's outage comes before: the phone then has to find its indexers
+		// again, to download from the store that is back, or to join another network
+		for index, step := range []func(context.Context, testing.TB){journey.searchOlder, journey.loseIndexers, journey.searchAcme} {
+			if index == int(run.Seed%3) {
+				world.loseStore(ctx, t, journey.farm, func() {
+					// the phone's own index answers with the store away
+					typed := searchUserFindRemote(ctx, t, world.phone.app, &sdk.SidecarSearchQuery{
+						Text: userFindWord, RepoIds: journey.repoIds(t), Scope: sdk.SidecarSearchScopeLatest,
+					})
+					if !slices.Equal(typed.names, []string{userFindSpringPath}) {
+						t.Fatalf("with its store away the phone shows %s", typed)
+					}
+				})
 			}
-		})
-		journey.searchAcme(ctx, t)
+			step(ctx, t)
+		}
 		if run.Variant == userVariantStore {
 			// acme is hosted; Dana's own network asks the hosted services nothing
 			for _, call := range append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...) {
@@ -105,8 +109,10 @@ func runUserFind2(t *testing.T, run *userVariantRun) {
 		}
 		world.finish(ctx, t, closing, &userFindClose{
 			repos: []*userFindRepo{journey.farm}, natives: slices.Collect(maps.Values(journey.indexers)), reached: true,
-			others:     []*caseNetwork{journey.acme},
-			statements: append(statements, "repo_admin by laptop", "indexer_set by laptop", "repo_admin by attic", "indexer_set by attic"),
+			others: []*caseNetwork{journey.acme},
+			// the laptop and the attic each make themselves an admin of Dana's mailbox on their own time (DESIGN 15.7), which
+			// the close takes once from each and nothing here waits for
+			statements: append(statements, "indexer_set by laptop", "indexer_set by attic"),
 		})
 		run.Complete()
 	})

@@ -106,11 +106,28 @@ func runUserFlStore(t *testing.T, closing *caseClose, texts []*sidecar.ComputePo
 	})
 }
 
+// Dana's NAS as the store the case takes away, with her devices beside it.
+type userFlNasStore struct {
+	*userPlanNasStore
+	member *userFlMember
+}
+
+// See userPlanStore. Each device found the NAS away and asks for it again on its own time (§11.11), the phone that only
+// lay there too, and what she makes on one is refused until then.
+func (self *userFlNasStore) start(t testing.TB, ctx context.Context) {
+	t.Helper()
+	self.userPlanNasStore.start(t, ctx)
+	for _, device := range self.member.devices {
+		awaitUserParStoreBack(ctx, t, device.Sidecar(), self.member.vaultId, self.home.Nas)
+	}
+}
+
 // Where the case runs, once her devices hold her vault.
 func (self *userFlStoreHome) place(t testing.TB, ctx context.Context) *userFlPlace {
 	t.Helper()
-	return &userFlPlace{world: self.compute, store: &userPlanNasStore{home: self.userVariantWorld}, networkId: self.NetworkId(),
-		member: setUpUserFlMember(t, ctx, self.compute, nil, self.laptop, self.phone),
+	member := setUpUserFlMember(t, ctx, self.compute, nil, self.laptop, self.phone)
+	return &userFlPlace{world: self.compute, networkId: self.NetworkId(), member: member,
+		store: &userFlNasStore{userPlanNasStore: &userPlanNasStore{home: self.userVariantWorld}, member: member},
 		share: func(t testing.TB, ctx context.Context) sidecar.Id {
 			t.Helper()
 			created := userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {

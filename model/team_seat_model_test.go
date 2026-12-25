@@ -232,7 +232,7 @@ func TestTeamSeatIdpSignInWaitsForBoth(t *testing.T) {
 		self.join(t, "second", NetworkMemberRoleMember)
 		self.join(t, "third", NetworkMemberRoleMember)
 		_, userId, email, person := testTeamPersonalNetwork(t, self.ctx, "employee")
-		idp := &NetworkIdp{IdpId: server.NewId(), NetworkId: self.teamNetworkId, Issuer: "https://idp.example", ClientId: "c", ClientAuth: NetworkIdpClientAuthClientSecret}
+		idp := &NetworkIdp{IdpId: testSsoRequiredIdp(self.ctx, self.teamNetworkId), NetworkId: self.teamNetworkId, Issuer: "https://idp.example", ClientId: "c", ClientAuth: NetworkIdpClientAuthClientSecret}
 		var login *NetworkSsoLogin
 		server.Tx(self.ctx, func(tx server.PgTx) {
 			var err error

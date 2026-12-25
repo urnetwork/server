@@ -558,7 +558,6 @@ func TestE2eUserBw1TwoDevices(t *testing.T) {
 		for _, device := range devices {
 			device.AwaitMessages(ctx, t, len(deliveries), 0)
 		}
-		bw.Chaos(t)
 		both := func(ask func(device *bwApp) *sdk.SidecarBlockBatch) []*sdk.SidecarBlockBatch {
 			answers := make([]*sdk.SidecarBlockBatch, len(devices))
 			var group sync.WaitGroup
@@ -629,6 +628,28 @@ func TestE2eUserBw1TwoDevices(t *testing.T) {
 		}
 		bw.closing.Screens().Says("phone", "history", senders[0].name)
 		bw.closing.Screens().Says("laptop", "history", senders[0].name)
+
+		// what either of them blocked is refused, through an edge that has just started too
+		bw.Chaos(t)
+		bw.await(ctx, t, "the laptop to hold the set of that Done", func() error {
+			publication, err := bw.Handset.Mail(ctx, t).BlockPublicationForTest(ctx)
+			if err != nil {
+				return err
+			}
+			set := bw.Receiver.Mail(ctx, t).BlockSetForTest(bw.Handset.MailboxId(t))
+			if publication == nil || set == nil || set.Version < publication.Version {
+				return fmt.Errorf("the phone published %+v and the laptop holds %+v", publication, set)
+			}
+			return nil
+		})
+		for _, sender := range senders {
+			if choices[sender.key()] != "block" {
+				continue
+			}
+			if answer := sendBw5Mail(ctx, t, bw.World, bw.Dns, bw.settings.Sender, newBw5ListDelivery(sender.list, bw.Address, sender.name+" again")); !answer.blocked() {
+				t.Errorf("%s was answered %q", sender.name, answer.Reply)
+			}
+		}
 		bw.statements = append(bw.statements, userBwSecretBy(t, bw))
 	}, "harbor.example")
 }

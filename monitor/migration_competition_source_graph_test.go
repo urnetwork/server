@@ -330,7 +330,8 @@ func TestMigrationsSourceGuardPublishedOwnerTransfers(t *testing.T) {
 		{head: server.CompetitionOfficialReviewEpochTwoMigrationVersion(), removedAt: server.CompetitionOfficialReviewEpochTwoAstra62MigrationVersion(), owner: competitionSourceGuardsEpochTwoOfficialOwner()},
 		{head: server.CompetitionOfficialReviewEpochTwoAstra62MigrationVersion(), removedAt: server.CompetitionSilleStorageRecoveryMigrationVersion(), owner: competitionSourceGuardsEpochTwoAstra62Owner()},
 		{head: server.CompetitionSilleStorageRecoveryMigrationVersion(), removedAt: server.CompetitionEpochThreeSourceRecoveryMigrationVersion(), owner: competitionSourceGuardsStorageRecoveryOwner()},
-		{head: server.CompetitionEpochThreeSourceRecoveryMigrationVersion(), removedAt: 0, owner: currentOwner},
+		// 0 in a release's build, which links no successor
+		{head: server.CompetitionEpochThreeSourceRecoveryMigrationVersion(), removedAt: server.CompetitionSidecarSourceMigrationVersion(), owner: currentOwner},
 	}
 	faults := []struct {
 		name string
