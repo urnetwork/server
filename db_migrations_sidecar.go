@@ -55,6 +55,7 @@ const (
 	sidecarTeamSeatMigrationId                = "sidecar_team_seat"
 	sidecarMemberInviteMigrationId            = "sidecar_member_invite"
 	sidecarWalletDoubleKeyMigrationId         = "sidecar_wallet_double_key"
+	sidecarInviteScimUserMigrationId          = "sidecar_invite_scim_user"
 )
 
 // RegisteredMigrationCount counts the release migrations, including promoted
@@ -92,6 +93,7 @@ var (
 	sidecarTeamSeatLinked                = sidecarGroupLinked(sidecarTeamSeatMigrationId)
 	sidecarMemberInviteLinked            = sidecarGroupLinked(sidecarMemberInviteMigrationId)
 	sidecarWalletDoubleKeyLinked         = sidecarGroupLinked(sidecarWalletDoubleKeyMigrationId)
+	sidecarInviteScimUserLinked          = sidecarGroupLinked(sidecarInviteScimUserMigrationId)
 )
 
 // Whether this binary links MG0, §7's P0: network_client_owner, and the altered
@@ -275,4 +277,10 @@ func SidecarInviteJoinLinked() bool {
 // write the column while it is false, and api then refuses a sign-up that sends one, so none believes it holds one.
 func SidecarWalletDoubleKeyLinked() bool {
 	return sidecarWalletDoubleKeyLinked()
+}
+
+// Whether an invitation's row can hold the SCIM user id the team's IdP knows the invited person by (§7.6). Nothing may
+// read or write the column while it is false: only a provisioning still queued then gives a join its id.
+func SidecarInviteScimUserLinked() bool {
+	return SidecarMg6Linked() && sidecarInviteScimUserLinked()
 }
