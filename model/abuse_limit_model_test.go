@@ -134,13 +134,15 @@ func testAbuseClosureGrowthCases(t testing.TB, ctx context.Context, networkId se
 }
 
 // FS-47's §21 case at the row level: a network whose closures today take it past its storage limit gets one case,
-// no action, and no second while it is open; one under its limit, one not over, and one that took no closure bytes
-// today get none.
+// no action, and no second while it is open; one under its limit, one not over, one that took no closure bytes
+// today, and one with no limit whose storage_over an earlier count left get none.
 func TestAbuseClosureGrowthOpensOneCaseAndNoAction(t *testing.T) {
 	requireLegalHoldTables(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		testAbuseLimitSetup(t)
+		restoreLimited := Testing_SetCommunityStorageLimited(true)
+		defer restoreLimited()
 		limit := int64(8 * 1024 * 1024)
 		network := func(name string) server.Id {
 			networkId := server.NewId()
@@ -182,6 +184,19 @@ func TestAbuseClosureGrowthOpensOneCaseAndNoAction(t *testing.T) {
 		}
 		if count, _ := testAbuseClosureGrowthCases(t, ctx, growing); count != 1 {
 			t.Fatalf("%d cases after the second pass", count)
+		}
+
+		// Community as it is, with no storage limit (D-QUOTA-13): the same rows open nothing, a new network's neither
+		restoreLimited()
+		unlimited := network("unlimited-")
+		testAbuseQuotaState(t, ctx, unlimited, limit+1024, true)
+		if result := RunAbuseClosureGrowth(ctx, now, settings); result.CheckedCount != 4 || result.OpenedCount != 0 || result.FailedCount != 0 {
+			t.Fatalf("a pass over networks with no limit did %+v", result)
+		}
+		for _, networkId := range []server.Id{unlimited, underLimit} {
+			if count, _ := testAbuseClosureGrowthCases(t, ctx, networkId); count != 0 {
+				t.Fatalf("a case for a network with no storage limit")
+			}
 		}
 	})
 }
