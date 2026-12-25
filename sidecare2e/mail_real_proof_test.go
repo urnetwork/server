@@ -31,15 +31,18 @@ import (
 	"github.com/urnetwork/server/smtpedgehost"
 )
 
+// The built check program's path, as the terminal's mail tests take it.
+const e2eProofCheckEnv = "UR_E2E_PROOF_CHECK"
+
 // The edge's verifier as a block makes it, over the built check program.
 func e2eProofVerifier(t *testing.T) func(ctx context.Context) sidecar.SmtpProofVerifier {
 	t.Helper()
-	check := os.Getenv(userTerminalProofCheckEnv)
+	check := os.Getenv(e2eProofCheckEnv)
 	if check == "" {
-		t.Skip("set " + userTerminalProofCheckEnv + " to a built smtpproofcheck")
+		t.Skip("set " + e2eProofCheckEnv + " to a built smtpproofcheck")
 	}
 	if !filepath.IsAbs(check) {
-		t.Fatal(userTerminalProofCheckEnv + " must be the absolute path of a built smtpproofcheck")
+		t.Fatal(e2eProofCheckEnv + " must be the absolute path of a built smtpproofcheck")
 	}
 	return func(ctx context.Context) sidecar.SmtpProofVerifier {
 		config := &smtpedgeservice.SmtpEdgeConfig{Settings: smtpedgeservice.DefaultSmtpEdgeSettings()}
