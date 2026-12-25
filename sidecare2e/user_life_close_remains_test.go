@@ -108,9 +108,3 @@ func TestE2eUserLife4EnclavesEnd(t *testing.T) {
 		run.Complete()
 	})
 }
-
-// LIFE-4's connections, which must be revoked at their providers when their account ends.
-func TestE2eUserLife4ConnectionsEnd(t *testing.T) {
-	t.Skip("not run: nothing revokes a deleted account's connections at their providers. Their credentials are on the " +
-		"network's devices, and only a member's own Disconnect, Replace or Leave there revokes one")
-}

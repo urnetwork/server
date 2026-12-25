@@ -60,10 +60,15 @@ func lifeCloseNoDevice(closing *caseClose, reason string) {
 func newLife4Close(t *testing.T) *caseClose {
 	t.Helper()
 	closing := newCaseClose(t, "LIFE-4", nil)
+	lifeLeaveOutLife4(closing)
+	return closing
+}
+
+// What every world of LIFE-4 leaves out of its close.
+func lifeLeaveOutLife4(closing *caseClose) {
 	closing.leaveOut("the case counts the closed account's clients and the kept Team's seats after each step", sidecartest.CaseCheckOnce)
 	closing.leaveOut("a deleted account's balance goes with it, and the case holds a Team that stays to the balance it had", sidecartest.CaseCheckMoney)
 	closing.leaveOut("a deleted account's log goes with it, and the case verifies the signed statements it kept by an export or a Team's reader", sidecartest.CaseCheckRecord)
-	return closing
 }
 
 // Staff's bearers, which the staff file holds as digests and nothing else of ours may hold.
