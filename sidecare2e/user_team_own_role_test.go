@@ -489,6 +489,29 @@ func (self *userTeam3Role) dial(ctx context.Context, t testing.TB, name string, 
 	return conn, reader
 }
 
+// name's open connection to build1's port is at its end: what she sends next reaches nobody and is answered with a
+// reset, by her own device where that took the change first (DESIGN.md D-BRIDGE-7), and build1's reset, where it
+// was the first, has ended it already. An idle end hears of the change only so.
+func (self *userTeam3Role) requireEnded(t testing.TB, name string, conn net.Conn, reader *bufio.Reader, port uint16) {
+	t.Helper()
+	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	arrivals := len(self.services[port].Arrivals())
+	address := netip.AddrPortFrom(self.addresses[self.wires["build1"]], port)
+	_, err := conn.Write(itBridgeRequest(name, self.bridges.nonce(), address.String()))
+	if err == nil {
+		_, err = reader.ReadByte()
+	}
+	var timeout net.Error
+	if err == nil || errors.As(err, &timeout) && timeout.Timeout() {
+		t.Errorf("%s's open connection outlives the role: %v", name, err)
+	}
+	if len(self.services[port].Arrivals()) != arrivals {
+		t.Errorf("a line %s sent after the role went reached build1's port %d", name, port)
+	}
+}
+
 // name's device reaches build1's port, or has its connection refused at the first try.
 func (self *userTeam3Role) requireReach(ctx context.Context, t testing.TB, name string, port uint16, reaches bool) {
 	t.Helper()
