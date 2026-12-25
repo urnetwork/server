@@ -7,6 +7,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,6 +92,21 @@ func TestBrevoUnsubscribeOfAnAddressWithSeveralSignIns(t *testing.T) {
 		if !model.GetNetworkMailState(ctx, otherNetworkId).ProductUpdates {
 			t.Fatal("another address was unsubscribed")
 		}
+	})
+}
+
+// Brevo's report finds the network whatever the letter case of its address.
+func TestBrevoUnsubscribeOfAnAddressInAnotherLetterCase(t *testing.T) {
+	pushBrevoWebhookTestUsers(t)
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		networkId, _, userAuth := unsubscribeTestNetwork(t, ctx, "unsubscribe-letter-case")
+		if err := postUnsubscribeTestReport(ctx, " "+strings.ToUpper(userAuth)); err != nil {
+			t.Fatal(err)
+		}
+		requireUnsubscribed(t, ctx, networkId)
 	})
 }
 
