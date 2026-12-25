@@ -497,7 +497,7 @@ func (self *userModel4Person) checkRecord(ctx context.Context, sent int, faulty 
 	if len(entries) != sent {
 		t.Fatalf("Dana's other device reads %d model calls, want %d.\n%s", len(entries), sent, self.describeRecord())
 	}
-	machines := map[uint64]string{}
+	machines, requested := map[uint64]string{}, map[string]bool{}
 	for _, call := range self.world.chutes.Calls() {
 		machines[call.Usage.OutputTokens] = call.InstanceId
 	}
@@ -513,6 +513,7 @@ func (self *userModel4Person) checkRecord(ctx context.Context, sent int, faulty 
 		}
 		self.checkAttestation("the record", body.GetAttestation(), machine)
 		delete(machines, body.GetOutputTokens())
+		requested[body.GetRequestId()] = true
 	}
 
 	networkId := self.caller.device.Sidecar().Identity().NetworkId
@@ -526,6 +527,12 @@ func (self *userModel4Person) checkRecord(ctx context.Context, sent int, faulty 
 		want = append(want, int64(usage.InputTokens*1000+usage.OutputTokens*2000))
 	}
 	for _, row := range charges.Charges {
+		// each charge names the request her record names, so either leads her to the other
+		if id := row.Charge.SubjectRef.String(); !requested[id] {
+			t.Errorf("the charge for request %s is of no call in Dana's record: %v", id, requested)
+		} else {
+			delete(requested, id)
+		}
 		booked = append(booked, row.Charge.AmountNanoUsd)
 		self.spentNanoUsd += row.Charge.AmountNanoUsd
 	}

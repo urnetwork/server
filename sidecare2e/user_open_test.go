@@ -481,6 +481,9 @@ func TestE2eUserOpen3(t *testing.T) {
 			window.await(ctx, t, what, func(screen *userPar12Screen) bool { return screen.prompt() == "> " && screen.holds(what) })
 		}
 
+		app := desk.screen(ctx, t)
+		defer app.close(t)
+
 		// Two agents are at work, each in the middle of an answer.
 		everyone := newUserParFeed(ctx, desk.settings, "")
 		defer desk.laptop.view.AddListener(everyone).Close()
@@ -510,6 +513,10 @@ func TestE2eUserOpen3(t *testing.T) {
 		if run.Path != file || string(run.Before) != list || !run.Cooked || !slices.Equal(run.Options, []string{"--wait"}) {
 			t.Fatalf("$VISUAL ran as %+v", run)
 		}
+		// Meanwhile the file's card in her app says where it is open (DESIGN-COMPUTE 39.14).
+		if shown := app.card(ctx, t, userOpenPath, lead.id); shown.OpenIn != userOpenVisual || shown.OpenOn == "" {
+			t.Errorf("the card of a file her editor has says open in %q on %q", shown.OpenIn, shown.OpenOn)
+		}
 		adding.Release()
 		everyone.await(t, "the helper to finish", func(events []*sidecar.HarnessEvent) bool {
 			return slices.ContainsFunc(events, func(event *sidecar.HarnessEvent) bool {
@@ -534,6 +541,9 @@ func TestE2eUserOpen3(t *testing.T) {
 		})
 		list += "Water the plants\n"
 		kept()
+		if shown := app.card(ctx, t, userOpenPath, lead.id); shown.OpenIn != "" || shown.OpenOn != "" {
+			t.Errorf("the card still says open in %q on %q once the editor is gone", shown.OpenIn, shown.OpenOn)
+		}
 		lead.awaitFiles(t, 0, "Opened notes/123.md", saved)
 		window.leave(ctx, t)
 
@@ -1129,7 +1139,12 @@ func TestE2eUserOpen5(t *testing.T) {
 				t.Errorf("%s opened an editor: %s", path, tapped)
 				screen.back(ctx, t)
 			}
+			// ur reads no more of the log than its card says, so it hands over the picture alone
+			if card.HandOver != (path == picture) {
+				t.Errorf("the card of %s offers Share and Export: %t", path, card.HandOver)
+			}
 		}
+		desk.handOver(ctx, t, screen, repoId, picture, pathTexts[picture], agent.id)
 
 		// 3. UTF-16 reads as the text it is, and a stray byte as no text at all. Neither can be changed.
 		for path, text := range map[string]string{legacy: "Grüße aus Köln\nBis bald\n", broken: ""} {
@@ -2121,9 +2136,9 @@ func TestE2eUserOpen10(t *testing.T) {
 			t.Fatalf("the phone opened %+v", view)
 		}
 		place.qualification.at(t, stack.world, open10BeforeShare)
-		// a sheet she closes sends nothing, so the vault's first entry is the next one's
+		// a sheet she closes sends nothing, so the vault's first entry is the next one's, and her app shows no failure
 		screen.view.Export(true)
-		screen.await(ctx, t, "the end of the closed sheet", func(view *open6View) bool { return !view.Busy })
+		screen.settle(ctx, t, "a Share whose sheet she closed")
 		sheet.pick("share", "Mail", "")
 		screen.view.Export(true)
 		screen.settle(ctx, t, "Share")
