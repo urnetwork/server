@@ -206,6 +206,16 @@ func (self *home3Store) awaitRead(ctx context.Context, t testing.TB, native *use
 	defer func() {
 		if t.Failed() {
 			t.Logf("the %s reads %s as %+v, %+v, and before the wait ended %+v\n%s", native.Name, path, file, refusal, answered, native.recentLogs())
+			if self.laptop != nil && self.laptop != native {
+				t.Logf("the %s's daemon:\n%s", self.laptop.Name, self.laptop.recentLog())
+			}
+			// an agent is told no more than that its tool failed; the person's own commands say why
+			asking, asked := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer asked()
+			for _, args := range [][]string{{"evs", "log", self.repoId.String(), path}, {"evs", "export", self.repoId.String(), t.TempDir()}, {"evs", "status", self.repoId.String()}} {
+				words, err := native.run(asking, args...)
+				t.Logf("the %s's ur %s %s: %v\n%s", native.Name, args[0], args[1], err, words)
+			}
 		}
 	}()
 	awaitPassiveVaultWithinT3(t, ctx, home3Redial, path+" on the "+native.Name, func(ctx context.Context) (bool, error) {

@@ -408,6 +408,22 @@ type userFlSession struct {
 	asks     int
 	tools    []string
 	answered []string
+	// Its calls of the tools that the daemon records itself, in order, as the
+	// record names them: those refused too.
+	observed []string
+}
+
+// ur's tools that may change something, of those the recorded sessions call.
+// The daemon records each call of one itself, with its outcome, and the hooks
+// record the answers of the others.
+var userFlObservedTools = []string{"evs_write", "enclave_exec"}
+
+// An observed call as a test names it, by its tool and whether it was refused.
+func userFlObserved(name string, refused bool) string {
+	if refused {
+		return name + " refused"
+	}
+	return name
 }
 
 // Starts a harness as the person types its command, in the project folder.
@@ -507,13 +523,18 @@ func (self *userFlSession) tool(t testing.TB, name string, args map[string]any) 
 	var result struct {
 		IsError bool `json:"isError"`
 	}
-	if reply.Refusal == "" {
+	refused := reply.Refusal != ""
+	if !refused {
 		if err := json.Unmarshal(reply.Result, &result); err != nil {
 			t.Fatalf("read the answer of %s: %v", name, err)
 		}
-		if !result.IsError {
-			self.answered = append(self.answered, name)
-		}
+		refused = result.IsError
+	}
+	if !refused {
+		self.answered = append(self.answered, name)
+	}
+	if slices.Contains(userFlObservedTools, name) {
+		self.observed = append(self.observed, userFlObserved(name, refused))
 	}
 	return reply
 }

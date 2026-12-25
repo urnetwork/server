@@ -200,14 +200,18 @@ func (self *userPick14Ingress) since(t testing.TB) []userPick14Request {
 }
 
 // Waits until no service was asked anything for longer than what a device's start owes by itself may take: it reads a repo
-// again once it leased it, and any other holder of a repo's key answers its ask for the key after a random wait, even
-// where a quicker one delivered it. What is asked after that, a person's act asked for.
+// again once it leased it; any other holder of a repo's key answers its ask for the key after a random wait, even where a
+// quicker one delivered it; and a writer that was told of a member still without the key looks once more after its own
+// wait, the longest of the three. What is asked after that, a person's act asked for. The last of these may come a whole
+// wait after the start, and what it delivers may owe one more, before the quiet begins.
 func (self *userPick14Ingress) settle(t testing.TB, ctx context.Context) {
 	t.Helper()
-	quiet, begun := max(sidecar.DefaultEvsSettings().SubscribeRereadDelay, sidecar.DefaultGkmSettings().LateDeliverJitter)+2*time.Second, time.Now()
+	keys := sidecar.DefaultGkmSettings()
+	quiet := max(sidecar.DefaultEvsSettings().SubscribeRereadDelay, keys.LateDeliverJitter, keys.PendingCommitDelay+keys.PendingCommitJitter) + 2*time.Second
+	begun := time.Now()
 	asked := begun
 	lately := []string{}
-	userRecoveryWait(ctx, t, "the devices to ask nothing more", func() (bool, error) {
+	userRecoveryWaitWithin(ctx, t, 3*quiet, "the devices to ask nothing more", func() (bool, error) {
 		if requests := self.since(t); len(requests) != 0 {
 			asked = time.Now()
 			lately = append(lately, fmt.Sprintf("%.1f s in: %v", asked.Sub(begun).Seconds(), requests))
