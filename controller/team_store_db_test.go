@@ -83,7 +83,8 @@ func TestTeamFromTheAppStore(t *testing.T) {
 		defer testKeepTeamClocks()()
 		newTeamStripeTestEnv(t)
 		networkId, clientSession := newTeamStripeTestNetwork(t, ctx)
-		_, billingEmail := testAddTeamMember(t, ctx, networkId, model.NetworkMemberRoleBillingAdmin, 0)
+		billingMemberId, _ := testAddTeamMember(t, ctx, networkId, model.NetworkMemberRoleBillingAdmin, 0)
+		billingEmail := testTeamMemberSignInEmail(t, ctx, billingMemberId)
 		team := &testPaidSeats{networkId: networkId, clientSession: clientSession}
 		start := testTeamMonthStart()
 		end := start.AddDate(0, 1, 0)
@@ -247,6 +248,25 @@ func TestTeamOfTheAppStoreKeepsWhatAppleSaidLast(t *testing.T) {
 		connect.AssertEqual(t, renews(), false)
 		connect.AssertEqual(t, len(testTeamRenewals(t, ctx, networkId, model.SubscriptionTypeTeam)), 1)
 	})
+}
+
+// The address a member signs in with, which a team's billing mail goes to, whatever address its
+// invite went to.
+func testTeamMemberSignInEmail(t testing.TB, ctx context.Context, memberId server.Id) (email string) {
+	t.Helper()
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(
+			ctx,
+			`
+				SELECT network_user.user_auth
+				FROM network_member
+				INNER JOIN network_user ON network_user.user_id = network_member.user_id
+				WHERE network_member.member_id = $1
+			`,
+			memberId,
+		).Scan(&email))
+	})
+	return
 }
 
 // The Team's mails to the address, by template.
