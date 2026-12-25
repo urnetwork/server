@@ -44,7 +44,9 @@ package controller
 //	                                       charged (ComputeTierRestOfMonth), and the invoice's period recorded in
 //	                                       compute_tier; then the period's Pro through Pro's cycle chain
 //	                                       (ComputeTierGrantPro), and the end of the Pro the tier replaced
-//	                                       (endReplacedPro); a closed account's refunded and its tier cancelled
+//	                                       (endReplacedPro); a closed account's refunded and its tier cancelled. One of a
+//	                                       subscription that has ended by then credits what it paid and records no plan,
+//	                                       which nothing would end again
 //	invoice.payment_failed of a plan       the billing contacts told and the tier in its retry
 //	                                       (ComputeMonthlyPaymentFailed), or as Stripe holds it now, since a late one
 //	                                       may be paid; Stripe's billing retry follows. A move its card did not pay,
@@ -57,7 +59,8 @@ package controller
 //	                                       delivered before the tier is recorded finds nothing to say it on, so the
 //	                                       completion and the paid invoice, which record it, read the same at their end.
 //	                                       A move cut between its two updates is put back (tierStepBack)
-//	customer.subscription.deleted          monthly off and the tier ended (ComputeMonthlyEnded)
+//	customer.subscription.deleted          monthly off and the tier ended (ComputeMonthlyEnded), also one its paid invoice
+//	                                       recorded before its Checkout's completion was heard of (tierEnded)
 //	invoice.paid of Pro                    Pro's own handler's to credit; then, where the network's tier renews on
 //	                                       Stripe, Pro bought beside it is cancelled and refunded (proPaid)
 //
@@ -916,9 +919,35 @@ func (self *ComputeServerStripe) renewWebhook(ctx context.Context, event *Stripe
 		if event.Type == "customer.subscription.updated" {
 			return true, self.tierUpdated(ctx, subscription.Id)
 		}
-		return true, sidecarcontroller.ComputeMonthlyEnded(self.deps.Env(), ctx, self.deps.Ledger, subscription.Id)
+		return true, self.tierEnded(ctx, subscription.Id, subscription.Metadata[computeStripeMetadataNetwork])
 	}
 	return false, nil
+}
+
+// customer.subscription.deleted of a tier: the network's plan ends, and the tier it holds with it. A paid invoice records
+// the tier before the Checkout's completion makes the plan's row, and that completion records nothing once the
+// subscription has ended, so a tier no plan names is ended here, or the network would keep it for good.
+func (self *ComputeServerStripe) tierEnded(ctx context.Context, subscriptionId string, networkIdText string) error {
+	env := self.deps.Env()
+	if err := sidecarcontroller.ComputeMonthlyEnded(env, ctx, self.deps.Ledger, subscriptionId); err != nil {
+		return err
+	}
+	networkId, err := server.ParseId(networkIdText)
+	if err != nil {
+		// no network of ours holds it
+		return nil
+	}
+	tier, err := sidecarmodel.ComputeTierGet(env, ctx, networkId)
+	if err != nil {
+		return fmt.Errorf("compute stripe: the tier of the ended %s: %w", subscriptionId, err)
+	}
+	if tier == nil || tier.Market != sidecarmodel.ComputeMarketStripe || tier.MarketRef != subscriptionId || tier.State == sidecarmodel.ComputeTierStateEnded {
+		return nil
+	}
+	return sidecarcontroller.ComputeTierChanged(env, ctx, self.deps.Ledger, &sidecarcontroller.ComputeTierChange{
+		NetworkId: networkId, Market: tier.Market, MarketRef: tier.MarketRef, Tier: sidecarcontroller.ComputeTierOfLevel(tier.Tier),
+		PeriodStart: tier.PeriodStart, PeriodEnd: tier.PeriodEnd, State: sidecarmodel.ComputeTierStateEnded,
+	})
 }
 
 // The state of a tier's subscription as Stripe holds it, 0 for one that runs no more or not yet, whose own events say
@@ -1402,16 +1431,16 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 			return err
 		}
 	}
+	ended, err := computeStripeTierEnded(ctx, client, subscriptionId)
+	if err != nil {
+		return err
+	}
 	if fromPro {
 		// There is no checkout.session.completed for a move. The paid invoice
 		// carries the same customer and the subscription's new payer metadata.
 		customer := stripeIdFromRaw(invoice.Customer)
 		if customer == "" || subscriptionId == "" {
 			return errors.New("compute stripe: Pro change has no customer or subscription")
-		}
-		ended, err := computeStripeTierEnded(ctx, client, subscriptionId)
-		if err != nil {
-			return err
 		}
 		if !ended {
 			err := sidecarcontroller.ComputeMonthlySubscribed(env, ctx, self.deps.Ledger, &sidecarcontroller.ComputeMonthlySubscription{
@@ -1423,11 +1452,16 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 			}
 		}
 	}
-	_, _, err = sidecarcontroller.ComputeMonthlyGrant(env, ctx, self.deps.Ledger, &sidecarcontroller.ComputeMonthlyGrantRequest{
+	grant := &sidecarcontroller.ComputeMonthlyGrantRequest{
 		NetworkId: renewal.networkId, PaymentIntentId: paymentRef, Tier: renewal.tier, AmountNanoUsd: amount, PayerHash: payerHash,
 		SubscriptionId: subscriptionId, PeriodStart: periodStart, PeriodEnd: periodEnd,
 		GrantSettings: self.deps.TierGrant, EnclavePrice: self.deps.TierEnclavePrice,
-	})
+	}
+	if ended {
+		// its end has come and gone: the period would stand as the network's plan with nothing left to end it
+		grant.SubscriptionId, grant.PeriodStart, grant.PeriodEnd = "", time.Time{}, time.Time{}
+	}
+	_, _, err = sidecarcontroller.ComputeMonthlyGrant(env, ctx, self.deps.Ledger, grant)
 	if errors.Is(err, sidecarcontroller.ErrComputeAccountClosed) {
 		if subscriptionId != "" {
 			if err := self.CancelSubscription(ctx, subscriptionId); err != nil {
@@ -1479,7 +1513,7 @@ func (self *ComputeServerStripe) tierUpgradeGrant(env operator.Env, ctx context.
 	periodStart := renewal.periodStart
 	if periodStart.IsZero() {
 		// a change that wrote none: a calendar month, which one ending on a short month's last day can miss by days
-		periodStart = computeStoreMonthBefore(periodEnd)
+		periodStart = computePlayMonths(periodEnd, -1)
 	}
 	return sidecarcontroller.ComputeTierRestOfMonth(grant.GrantNanoUsd, fromGrant.GrantNanoUsd, int64(periodEnd.Sub(periodStart)), int64(periodEnd.Sub(renewal.changed))), nil
 }

@@ -273,7 +273,8 @@ func TestPlayRenewalsCreditedOnceEachUnderOneToken(t *testing.T) {
 // Replacements, upgrades Play prorates, grant the new tier's grant less the old tier's for the part of its period
 // Play gives back, so two changes in a sitting grant about the largest tier's grant (TIER-2); one that keeps the old
 // plan's billing date, as the app asks Play for, the part of the difference it is charged, an hour's in the last hour;
-// a replacement of Pro's own subscription, none of compute's, grants the whole.
+// a tier bought again for a whole month grants the whole, and so does a replacement of Pro's own subscription, none of
+// compute's.
 func TestPlayReplacementGrantsTheDifference(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		store := newTestComputeStoreEnv(tb)
@@ -299,7 +300,7 @@ func TestPlayReplacementGrantsTheDifference(t *testing.T) {
 		kept := store.network()
 		changed := start.Truncate(time.Second)
 		end := changed.Add(time.Hour)
-		begin := end.AddDate(0, -1, 0)
+		begin := computePlayMonths(end, -1)
 		fake.subscription("token_synthetic_kept_mini", testComputeMini, "GPA.2222-2222-2222-22226", begin, end, kept.String(), "")
 		if result := testPlayReport(store.ctx, play, kept, testComputeMini, "token_synthetic_kept_mini"); result.Status != VerifyPurchaseStatusCredited {
 			tb.Fatalf("the plan before the last hour: %s", result.Status)
@@ -313,6 +314,21 @@ func TestPlayReplacementGrantsTheDifference(t *testing.T) {
 		part := float64(time.Hour) / float64(end.Sub(begin))
 		if want := (ultra - testComputeTierGrantCredits(sidecar.ComputeTierMini, testComputeCpu1HourNanoUsd)) * part; !testComputeCreditedIs(store.credited(kept)-before, want) || 1 < want {
 			tb.Fatalf("a replacement an hour before the renewal credited %v, want %v", store.credited(kept)-before, want)
+		}
+		// a plan cancelled and bought again, a whole month charged: Play may end it seconds short of the calendar's
+		again := store.network()
+		fake.subscription("token_synthetic_before", testComputeMini, "GPA.2222-2222-2222-22224", changed.Add(-20*24*time.Hour), changed.Add(10*24*time.Hour), again.String(), "")
+		if result := testPlayReport(store.ctx, play, again, testComputeMini, "token_synthetic_before"); result.Status != VerifyPurchaseStatusCredited {
+			tb.Fatalf("the plan before it was bought again: %s", result.Status)
+		}
+		before = store.credited(again)
+		fake.subscription("token_synthetic_before", testComputeMini, "GPA.2222-2222-2222-22224", changed.Add(-20*24*time.Hour), changed, again.String(), "")
+		fake.subscription("token_synthetic_again", testComputeMini, "GPA.2222-2222-2222-22225", changed, computePlayMonths(changed, 1).Add(-2*time.Second), again.String(), "token_synthetic_before")
+		if result := testPlayReport(store.ctx, play, again, testComputeMini, "token_synthetic_again"); result.Status != VerifyPurchaseStatusCredited {
+			tb.Fatalf("the plan bought again: %s", result.Status)
+		}
+		if mini := testComputeTierGrantCredits(sidecar.ComputeTierMini, testComputeCpu1HourNanoUsd); !testComputeCreditedIs(store.credited(again)-before, mini) {
+			tb.Fatalf("a month paid whole credited %v, want %v", store.credited(again)-before, mini)
 		}
 		fromPro := store.network()
 		fake.subscription("token_synthetic_pro_plan", "supporter_monthly_26", "GPA.2222-2222-2222-22229", start, start.AddDate(0, 1, 0), fromPro.String(), "")
