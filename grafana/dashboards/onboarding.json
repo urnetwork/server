@@ -1135,7 +1135,7 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
+        "w": 8,
         "x": 0,
         "y": 64
       },
@@ -1188,8 +1188,8 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 12,
+        "w": 8,
+        "x": 8,
         "y": 64
       },
       "fieldConfig": {
@@ -1237,6 +1237,59 @@
           "expr": "sum(increase(urnetwork_brevo_webhook_requests_total{env=\"$env\",result!=\"accepted\"}[1h]))",
           "refId": "B",
           "legendFormat": "refused"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "addresses Brevo takes no contact for / h",
+      "description": "Add-contact calls Brevo refused because of the address (400 invalid_parameter), by the service that sent them. The hourly pass of the initial product-updates sync asks once for each such address, so an even line is about their number. They stay pending, and everybody else's address goes on. If most new addresses are refused, the sync's task fails: look at the key, the account and the contacts API.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 64
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (service) (increase(urnetwork_brevo_refused_contacts_total{env=\"$env\"}[1h]))",
+          "refId": "A",
+          "legendFormat": "{{service}}"
         }
       ]
     },

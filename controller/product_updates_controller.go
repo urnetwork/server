@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
@@ -379,6 +381,40 @@ func (self *brevoRateLimitError) wait(now time.Time) (wait time.Duration, ok boo
 	return 0, false
 }
 
+// brevoRefusedContactError is Brevo's answer that it takes no contact with the
+// address: a 400 with the code invalid_parameter to an add-contact, which
+// sends nothing else that varies. The answer says nothing about any other
+// address, so a sync goes on with the others and asks for this one again later.
+// It renders like every Brevo error.
+type brevoRefusedContactError struct{}
+
+func (self *brevoRefusedContactError) Error() string {
+	return brevoProductUpdatesError(
+		brevoOperationAddContact,
+		&server.Status{Code: http.StatusBadRequest},
+		"invalid_parameter",
+		brevoFailureProviderRejection,
+	).Error()
+}
+
+func isBrevoRefusedContact(err error) bool {
+	var refused *brevoRefusedContactError
+	return errors.As(err, &refused)
+}
+
+var brevoRefusedContactCount = prometheus.NewCounter(prometheus.CounterOpts{
+	Namespace: "urnetwork",
+	Subsystem: "brevo",
+	Name:      "refused_contacts_total",
+	Help:      "The add-contact calls Brevo refused because of the address. The syncs go on with the other addresses and ask for it again later, the initial product-updates sync once a pass.",
+})
+
+func init() {
+	prometheus.MustRegister(brevoRefusedContactCount)
+}
+
+// BrevoAddContact makes the address a contact. One that is a contact already
+// is done; one Brevo takes no contact for returns a brevoRefusedContactError.
 func BrevoAddContact(ctx context.Context, userEmail string) error {
 	url := brevoApiUrl("contacts")
 	/*
@@ -413,6 +449,10 @@ func BrevoAddContact(ctx context.Context, userEmail string) error {
 	if r.Code == "duplicate_parameter" {
 		// "Unable to create contact, email is already associated with another Contact"
 		return nil
+	}
+	if status.Code == http.StatusBadRequest && r.Code == "invalid_parameter" {
+		brevoRefusedContactCount.Inc()
+		return &brevoRefusedContactError{}
 	}
 	return brevoProductUpdatesError(brevoOperationAddContact, status, r.Code, brevoFailureProviderRejection)
 }
@@ -628,7 +668,8 @@ func (self *productUpdatesSyncPacer) next() time.Time {
 // marketing (the mail policy's no_marketing_countries), and on neither list
 // otherwise. Every Brevo call is idempotent, so a replay or a successor
 // converges on the same lists; a provider failure fails the task, which
-// retries.
+// retries. An address Brevo takes no contact for fails the task only once every
+// other address was added.
 func SyncProductUpdatesForUser(
 	syncProductUpdatesForUser *SyncProductUpdatesForUserArgs,
 	clientSession *session.ClientSession,
@@ -646,10 +687,16 @@ func SyncProductUpdatesForUser(
 		clientSession.Ctx,
 		userId,
 	)
+	// the last refusal of an address Brevo takes no contact for: the others go
+	// first, then it fails the task, which asks again
+	var refusedErr error
 	// the network's confirmed product-updates address, for a network with no
 	// email login (product_updates_email_controller.go), follows the same rule
 	if networkId, ok := model.GetAdminNetworkId(clientSession.Ctx, userId); ok {
-		if err := syncProductUpdatesEmail(clientSession, networkId, productUpdates && !marketingSuppressed && !noMarketingCountry); err != nil {
+		err := syncProductUpdatesEmail(clientSession, networkId, productUpdates && !marketingSuppressed && !noMarketingCountry)
+		if isBrevoRefusedContact(err) {
+			refusedErr = err
+		} else if err != nil {
 			return nil, err
 		}
 	}
@@ -657,6 +704,10 @@ func SyncProductUpdatesForUser(
 		for i, userEmail := range userEmails {
 			glog.Infof("[product_updates][%d/%d]add to product updates %s\n", i+1, len(userEmails), maskEmail(userEmail))
 			err := BrevoAddToList(clientSession.Ctx, userEmail, productUpdatesListId())
+			if isBrevoRefusedContact(err) {
+				refusedErr = err
+				continue
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -685,6 +736,9 @@ func SyncProductUpdatesForUser(
 		}
 	}
 
+	if refusedErr != nil {
+		return nil, refusedErr
+	}
 	return &SyncProductUpdatesForUserResult{}, nil
 }
 
