@@ -138,6 +138,7 @@ type userPay3Laptop struct {
 	heard     chan struct{}
 }
 
+// Keeps each state of a low balance, and wakes who waits for one.
 func (self *userPay3Laptop) hear(event *sdk.SidecarEvent) {
 	if event.Kind != string(sidecar.SidecarEventComputeLow) {
 		return

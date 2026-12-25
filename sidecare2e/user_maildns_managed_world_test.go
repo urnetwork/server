@@ -70,6 +70,7 @@ type maildnsManagedSettings struct {
 	People []string
 }
 
+// The values the cases run with.
 func defaultMaildnsManagedSettings() *maildnsManagedSettings {
 	return &maildnsManagedSettings{
 		CaseTimeout:      9 * time.Minute,
@@ -242,6 +243,7 @@ func (self *maildnsManaged) openOutside(ctx context.Context, t testing.TB) {
 	self.today = maildnsManagedUtcDay()
 }
 
+// Closes each person's phone and space.
 func (self *maildnsManaged) close(t testing.TB) {
 	for _, person := range []*maildnsManagedPerson{self.cleo, self.ben, self.ana} {
 		if person != nil {
@@ -337,6 +339,7 @@ func (self *maildnsManaged) addDomain(ctx context.Context, t testing.TB, domain 
 // Lets a func take the app's answer about the mail records.
 type maildnsManagedRecordsCallback func(records *sdk.SidecarMailRecords, err error)
 
+// Hands the records to the function.
 func (self maildnsManagedRecordsCallback) Result(records *sdk.SidecarMailRecords, err error) {
 	self(records, err)
 }
@@ -434,6 +437,7 @@ func (self *maildnsManagedCard) lines() []string {
 	return lines
 }
 
+// The card as text, for a failure's words.
 func (self *maildnsManagedCard) String() string {
 	text := fmt.Sprintf("%s in %s's app: management %q, stage %q, hold %q, prompt %q, departed %d, history %v",
 		self.Domain, self.reader, self.Management, self.Stage, self.Hold, self.Prompt, self.Departed, self.lines())
@@ -563,6 +567,7 @@ func (self *maildnsManagedPerson) fixes(ctx context.Context, t testing.TB) []str
 	return fixes
 }
 
+// The start of today in UTC.
 func maildnsManagedUtcDay() time.Time {
 	return time.Now().UTC().Truncate(maildnsManagedDay)
 }

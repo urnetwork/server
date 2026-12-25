@@ -96,6 +96,7 @@ type mergeTlsWire struct {
 	receivedByteCount atomic.Int64
 }
 
+// Counts what was received.
 func (self *mergeTlsWire) Read(p []byte) (int, error) {
 	n, err := self.Conn.Read(p)
 	self.receivedByteCount.Add(int64(n))
@@ -316,6 +317,7 @@ type mergeTlsMount struct {
 	clients   []*sidecar.SocketEdgeClient
 }
 
+// Puts a new document in place, which nobody has read yet.
 func (self *mergeTlsMount) write(document []byte) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -461,6 +463,7 @@ func (self *mergeTlsIssuer) last(t testing.TB) *mergeTlsTokens {
 	return self.answers[len(self.answers)-1]
 }
 
+// Has forge change the tokens the issuer makes next.
 func (self *mergeTlsIssuer) forgeNext(forge func(*mergeTlsTokens)) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -837,6 +840,7 @@ func startMergeTlsService(t testing.TB) *mergeTlsService {
 	return self
 }
 
+// Names who verifies the service's visitors.
 func (self *mergeTlsService) verifyWith(visitors *sidecar.TlsVisitorService) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

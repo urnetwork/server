@@ -174,6 +174,7 @@ func (self *userOvrWorld) chargeKeys(ctx context.Context, networkId sidecar.Id) 
 	return keys, err
 }
 
+// The key a charge is counted under, by its number since two may be alike.
 func userOvrChargeKey(model string, amount int64, number int) string {
 	return fmt.Sprintf("%s at %d nanodollars, number %d", model, amount, number+1)
 }

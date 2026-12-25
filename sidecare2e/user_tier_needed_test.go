@@ -325,6 +325,7 @@ type userTierGateway struct {
 	count int
 }
 
+// The gateway of the device, through the stock command.
 func (self *userTierSheets) openGateway(ctx context.Context, executable string, device *userTierDevice) *userTierGateway {
 	t := self.t
 	t.Helper()

@@ -103,6 +103,7 @@ type userTeeTimer struct {
 	call func()
 }
 
+// A clock at the machine's time, with no timer.
 func newUserTeeClock() *userTeeClock {
 	return &userTeeClock{timers: map[*userTeeTimer]bool{}}
 }
@@ -114,6 +115,7 @@ func (self *userTeeClock) Now() time.Time {
 	return self.nowWithLock()
 }
 
+// The machine's time moved by the offset. The caller holds the state lock.
 func (self *userTeeClock) nowWithLock() time.Time {
 	return time.Now().UTC().Add(self.offset)
 }
@@ -136,6 +138,7 @@ func (self *userTeeClock) AfterFunc(timeout time.Duration, function func()) (sto
 	return func() bool { return self.take(timer) }
 }
 
+// Has the timer called at its time, unless it was taken before. The caller holds the state lock.
 func (self *userTeeClock) armWithLock(timer *userTeeTimer) {
 	timer.wait = time.AfterFunc(max(0, timer.at.Sub(self.nowWithLock())), func() {
 		if self.take(timer) {
@@ -242,6 +245,7 @@ func userTeeMachines(count int) []*computetest.FakeTeeInstanceArgs {
 	return userTeeMachinesIn(count, userTeeRegion)
 }
 
+// That many machines of one region.
 func userTeeMachinesIn(count int, region string) []*computetest.FakeTeeInstanceArgs {
 	machines := make([]*computetest.FakeTeeInstanceArgs, 0, count)
 	for index := range count {
@@ -404,6 +408,7 @@ type userTeeIngress struct {
 	front    func(http.Handler) http.Handler
 }
 
+// A TLS front before the seller, which keeps what crosses it.
 func newUserTeeIngress(t testing.TB, seller *userTeeSeller) *userTeeIngress {
 	t.Helper()
 	self := &userTeeIngress{capture: sidecartest.NewPrivacyCapture()}
@@ -567,6 +572,7 @@ func (self *userTeeAuthority) model(modelId string) *computetest.FakeInferenceMo
 	return nil
 }
 
+// The seller's account, which may sell until the authority's own time.
 func (self *userTeeAuthority) eligibility() computeservice.ComputeTeeEligibility {
 	return computeservice.ComputeTeeEligibility{AccountId: userTeeAccount, UnitId: userTeeUnit, Until: self.until}
 }
@@ -635,6 +641,7 @@ func (self *userTeeAuthority) units(usage *computeservice.ComputeUsage) int64 {
 	return (pico + 999) / 1000
 }
 
+// The seller's record of a call, as the broker reads it.
 func userTeeUsage(record *computetest.FakeUsageRecord) *computeservice.ComputeUsage {
 	return &computeservice.ComputeUsage{
 		State: computeservice.ComputeUsageFinished, RequestId: record.ProviderRequestId, ModelId: record.ModelId,
@@ -983,6 +990,7 @@ func (self *userTeeWorld) runBroker(ctx context.Context, listeners *worldBlockLi
 // Lets a func answer the requests of an HTTP client.
 type userTeeRoundTripper func(*http.Request) (*http.Response, error)
 
+// See http.RoundTripper.
 func (self userTeeRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
 	return self(request)
 }
@@ -1384,6 +1392,7 @@ func (self *userTeePerson) newAgent(name string, model string, hedge sidecar.Har
 	return &userTeeAgent{person: self, id: id, runId: agent.Run().Id(), agent: agent, workspace: filepath.Join(self.workspace, added[0])}
 }
 
+// What stands in the person's workspace.
 func (self *userTeePerson) workspaces() []string {
 	self.world.t.Helper()
 	entries, err := os.ReadDir(self.workspace)
@@ -1421,6 +1430,7 @@ func (self *userTeePerson) pair(runId sidecar.Id) (*sidecar.InferTeePairForTest,
 	return nil, false
 }
 
+// The person's pairings with TEE instances.
 func (self *userTeePerson) pairs() []*sidecar.InferTeePairForTest {
 	self.world.t.Helper()
 	pairs, err := sidecar.InferTeePairsForTest(self.running)
@@ -1651,6 +1661,7 @@ type userTeeEvents struct {
 	changed   chan struct{}
 }
 
+// A log of the laptop's events that has heard none yet.
 func newUserTeeEvents(t testing.TB) *userTeeEvents {
 	return &userTeeEvents{t: t, device: userTeeLaptop, agents: map[string][]*sidecar.HarnessEvent{}, changed: make(chan struct{})}
 }
@@ -1676,12 +1687,14 @@ func (self *userTeeEvents) OnEvent(line string) {
 	self.changed = make(chan struct{})
 }
 
+// How many events the agent has had.
 func (self *userTeeEvents) count(agent string) int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return len(self.agents[agent])
 }
 
+// The agent's events after the first ones, once it has settled.
 func (self *userTeeEvents) settled(ctx context.Context, agent string, after int) []*sidecar.HarnessEvent {
 	self.t.Helper()
 	return self.until(ctx, agent, after, sidecar.HarnessEventAgentSettled)
@@ -1816,6 +1829,7 @@ func (self *userTeeQualification) finish(t testing.TB, world *userTeeWorld) {
 	self.faults, self.completed = world.faults, true
 }
 
+// Prints the line the schedule reads, once the run has passed.
 func (self *userTeeQualification) report(t *testing.T) {
 	t.Helper()
 	if self == nil || t.Failed() || t.Skipped() {

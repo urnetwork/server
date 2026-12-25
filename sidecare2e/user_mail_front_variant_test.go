@@ -67,6 +67,7 @@ type userMail8Settings struct {
 	PrivateAddresses []netip.Addr
 }
 
+// The values the case runs with.
 func defaultUserMail8Settings() *userMail8Settings {
 	return &userMail8Settings{
 		ProbeInterval: 2 * time.Second, StatusInterval: 2 * time.Second, CertificateLifetime: 40 * time.Second, StopTimeout: 30 * time.Second,
@@ -775,6 +776,7 @@ type userMail8Internet struct {
 	listeners map[netip.Addr]*userMail8Listener
 }
 
+// An internet whose addresses nobody holds yet.
 func newUserMail8Internet() *userMail8Internet {
 	return &userMail8Internet{holders: map[netip.Addr]string{}, listeners: map[netip.Addr]*userMail8Listener{}}
 }
@@ -848,6 +850,7 @@ type userMail8Listener struct {
 	address  netip.Addr
 }
 
+// Frees the address for another to listen on.
 func (self *userMail8Listener) Close() error {
 	func() {
 		self.internet.stateLock.Lock()

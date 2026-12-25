@@ -100,12 +100,14 @@ func (self *noticeBrevo) counts() (mailCount int, refusedCount int) {
 	return len(self.mails), self.refused
 }
 
+// Has Brevo refuse the next count requests.
 func (self *noticeBrevo) refuseNext(count int) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.refuseCount = self.refused + count
 }
 
+// Holds that the campaigns asked for nothing the stand-in does not know.
 func (self *noticeBrevo) requireNothingStrange(t testing.TB) {
 	t.Helper()
 	self.stateLock.Lock()

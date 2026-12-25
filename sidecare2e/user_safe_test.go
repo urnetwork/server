@@ -778,18 +778,21 @@ type safeChangingPages struct {
 	served    map[string]int
 }
 
+// Changes a page's text.
 func (self *safeChangingPages) set(path string, text string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.pages[path] = text
 }
 
+// How often path was served.
 func (self *safeChangingPages) count(path string) int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.served[path]
 }
 
+// Serves the page as it stands now, and counts it.
 func (self *safeChangingPages) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -1659,6 +1662,7 @@ func askSafeAction(ctx context.Context, t testing.TB, device *sidecart3.T3Device
 	return asked
 }
 
+// Asks for the action again, which only an approval lets through.
 func (self *safeAlias) try(ctx context.Context) error {
 	return self.device.Authorize(ctx, self.action, nil)
 }

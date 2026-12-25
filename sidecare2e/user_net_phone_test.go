@@ -34,6 +34,7 @@ type net1PhoneKeys struct {
 	values    map[string]string
 }
 
+// Keeps the value in memory.
 func (self *net1PhoneKeys) PutSecret(name string, valueBase64 string) int32 {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -41,6 +42,7 @@ func (self *net1PhoneKeys) PutSecret(name string, valueBase64 string) int32 {
 	return sdk.SidecarForwardKeyStoreOk
 }
 
+// The value kept under name, or that there is none.
 func (self *net1PhoneKeys) GetSecret(name string) *sdk.SidecarForwardSecret {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -51,6 +53,7 @@ func (self *net1PhoneKeys) GetSecret(name string) *sdk.SidecarForwardSecret {
 	return &sdk.SidecarForwardSecret{Status: sdk.SidecarForwardSecretPresent, ValueBase64: value}
 }
 
+// A name that is absent is no error.
 func (self *net1PhoneKeys) DeleteSecret(name string) int32 {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

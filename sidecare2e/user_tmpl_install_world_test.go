@@ -74,6 +74,7 @@ func countTmplInstall(ctx context.Context, t testing.TB, core *sidecar.Sidecar, 
 	return counts
 }
 
+// What has been written so far, everywhere an install writes.
 func (self *tmplChecksWorld) installCounts(ctx context.Context, t testing.TB) tmplInstallCounts {
 	t.Helper()
 	return countTmplInstall(ctx, t, self.laptop.core, self.vault, self.writer, self.model, self.git)

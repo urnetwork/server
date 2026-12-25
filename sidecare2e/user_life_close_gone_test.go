@@ -217,6 +217,7 @@ func life4IsPushBatch(held string) bool {
 	return strings.Contains(held, ", a batch holding a record of repo ")
 }
 
+// Keeps each run's error for the case to read.
 func (self *life4Stores) register(name string, run sidecar.TaskFunction) {
 	self.tasks.Register(name, func(ctx context.Context, args []byte) error {
 		err := run(ctx, args)
@@ -227,6 +228,7 @@ func (self *life4Stores) register(name string, run sidecar.TaskFunction) {
 	})
 }
 
+// Ends the budget and the jobs' worker.
 func (self *life4Stores) close() {
 	self.stopBudget()
 	self.worker.close()
@@ -288,6 +290,7 @@ func (self *life4Stores) run(ctx context.Context, t testing.TB, requests []*side
 	}
 }
 
+// The state of an account's repo as the cluster's blobs have it.
 func (self *life4Stores) repoState(ctx context.Context, t testing.TB, account *life4HostedAccount) protocol.EvsRepoState {
 	t.Helper()
 	first, err := self.host.Blobs.FirstCluster()

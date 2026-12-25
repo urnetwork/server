@@ -96,6 +96,7 @@ type userStore5Settings struct {
 	ReturnTimeout time.Duration
 }
 
+// The values the case runs with.
 func defaultUserStore5Settings() *userStore5Settings {
 	return &userStore5Settings{ReturnTimeout: 90 * time.Second}
 }
@@ -159,6 +160,7 @@ type userStore5Notices struct {
 	changed   chan struct{}
 }
 
+// Keeps the change and when it came, and wakes who waits for one.
 func (self *userStore5Notices) RepoChanged(change *sdk.SidecarRepoChange) {
 	self.stateLock.Lock()
 	self.heard = append(self.heard, userStoreRepoNotice{change: change, at: time.Now()})

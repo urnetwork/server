@@ -88,6 +88,7 @@ type tier19StripeRoute struct {
 	other     http.RoundTripper
 }
 
+// Sends Stripe's calls to the processor, and the rest on.
 func (self *tier19StripeRoute) RoundTrip(request *http.Request) (*http.Response, error) {
 	if request.URL.Scheme == self.processor.api.Scheme && request.URL.Host == self.processor.api.Host {
 		return self.processor.RoundTrip(request)

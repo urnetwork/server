@@ -41,6 +41,7 @@ type userNetSettings struct {
 	DialTimeout time.Duration
 }
 
+// The values the cases run with.
 func defaultUserNetSettings() *userNetSettings {
 	return &userNetSettings{StepTimeout: 90 * time.Second, DialTimeout: 15 * time.Second}
 }
@@ -97,6 +98,7 @@ func (self *userNetTeam) desk() *sidecart3.T3Device {
 	return self.team.Owner.Devices()[0]
 }
 
+// The Team's network.
 func (self *userNetTeam) networkId() sidecar.Id {
 	return sidecar.Id(self.team.NetworkId)
 }
@@ -292,6 +294,7 @@ type userNetService struct {
 	taken     int
 }
 
+// A teammate's service on loopback, which the test's end closes.
 func newUserNetService(t testing.TB, name string, row string) *userNetService {
 	t.Helper()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -334,6 +337,7 @@ func (self *userNetService) accept() {
 	}
 }
 
+// Ends the listener and each connection, and waits for them.
 func (self *userNetService) close() {
 	self.listener.Close()
 	func() {
@@ -423,6 +427,7 @@ func (self *userNetConn) awaitEnd(timeout time.Duration) (time.Time, error) {
 	return time.Now(), nil
 }
 
+// Ends the connection, and with it the reads on it.
 func (self *userNetConn) close() {
 	self.conn.Close()
 }
@@ -653,6 +658,7 @@ type userNetMcpFiling struct {
 	LocalPort  int    `json:"local_port"`
 }
 
+// Calls a tool over MCP, and reads what it filed.
 func callUserNetMcp(ctx context.Context, t testing.TB, session *mcpclient.ClientSession, tool string, arguments map[string]any) *userNetMcpFiling {
 	t.Helper()
 	filing := &userNetMcpFiling{}
@@ -699,6 +705,7 @@ type userNetMcpList struct {
 	Forwards      []*userNetMcpHeldForward `json:"forwards"`
 }
 
+// The bridges as the MCP tool lists them.
 func listUserNetMcp(ctx context.Context, t testing.TB, session *mcpclient.ClientSession) *userNetMcpList {
 	t.Helper()
 	list := &userNetMcpList{}

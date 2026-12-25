@@ -148,6 +148,7 @@ func (self *tierReserveWorld) release() {
 	self.space.Close()
 }
 
+// Closes the jobs and the phone's space, then the world.
 func (self *tierReserveWorld) close() {
 	self.release()
 	self.Close()
@@ -311,6 +312,7 @@ func (self *tierReserveWorld) added(ctx context.Context, repoId sidecar.Id, act 
 	return after
 }
 
+// The bytes of every segment together.
 func tierReserveByteCount(segments map[string]int64) int64 {
 	sum := int64(0)
 	for _, byteCount := range segments {
@@ -387,6 +389,7 @@ func (self *tierReserveWorld) upload(ctx context.Context, repo *sidecar.EvsRepo,
 	return body, written, err
 }
 
+// New content of size bytes, different for each write.
 func (self *tierReserveWorld) content(kind string, size int64) []byte {
 	self.writeCount += 1
 	var seed [32]byte
@@ -477,6 +480,7 @@ type tierReserveJobClock struct {
 	offset atomic.Int64
 }
 
+// See sidecar.Clock.
 func (self *tierReserveJobClock) Now() time.Time {
 	return self.RealClock.Now().Add(time.Duration(self.offset.Load()))
 }
@@ -620,6 +624,7 @@ func (self *tierReserveEvsJobs) runTo(ctx context.Context, at time.Time) {
 	}
 }
 
+// Closes the jobs, the last first.
 func (self *tierReserveEvsJobs) close() {
 	for _, close := range slices.Backward(self.closes) {
 		close()
@@ -771,6 +776,7 @@ func requireTierReserveUnfunded(t testing.TB, written *sidecar.EvsWriteResult, e
 	}
 }
 
+// The balance as the client reads it.
 func readTierReserveBalance(ctx context.Context, t testing.TB, client *sidecar.ComputeClient) *sidecar.ComputeBalance {
 	t.Helper()
 	balance, err := client.BalanceView(ctx)

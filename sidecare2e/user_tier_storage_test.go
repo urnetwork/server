@@ -80,6 +80,7 @@ type userTierStorageSettings struct {
 	Configure func(*WorldSettings)
 }
 
+// The values the cases run with.
 func defaultUserTierStorageSettings() *userTierStorageSettings {
 	return &userTierStorageSettings{
 		FileByteCount:   8 * 1024 * 1024,
@@ -441,6 +442,7 @@ func (self *userTierStorageWorld) hourPrice(bytes int64) int64 {
 	return userTierStorageNanoUsd(bytes, self.settings.StorageGbByteCount, 1)
 }
 
+// What keeping that many bytes costs for the hours that are set aside.
 func (self *userTierStorageWorld) reservePrice(bytes int64) int64 {
 	return userTierStorageNanoUsd(bytes, self.settings.StorageGbByteCount, userTierStorageReserveHours)
 }
