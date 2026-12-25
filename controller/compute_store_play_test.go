@@ -344,7 +344,8 @@ func TestPlayReplacementGrantsTheDifference(t *testing.T) {
 
 // A plan bought on the 31st has a first month of 28 days in February. A replacement within it is credited for its part of
 // those 28 days, which is what Play charges, not of the 31 a calendar month before its end has; and one that begins a
-// month of its own on the 31st is no replacement that keeps the old plan's.
+// month of its own on the 31st is no replacement that keeps the old plan's. One with a month of its own gives back the
+// rest of the month the old plan was in, as long as that one was.
 func TestPlayReplacementReckonsAShortMonth(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		store := newTestComputeStoreEnv(tb)
@@ -372,6 +373,10 @@ func TestPlayReplacementReckonsAShortMonth(t *testing.T) {
 				want: (ultra - mini) * 14 / 31},
 			{name: "with a month of its own from the 31st", oldStart: day(time.January, 10), oldEnd: day(time.February, 10), start: day(time.January, 31), end: day(time.February, 28),
 				want: ultra - mini*10/31},
+			{name: "with a month of its own, in the old one's first of 28 days", oldStart: day(time.January, 31), oldEnd: day(time.February, 28), start: day(time.February, 14), end: day(time.March, 14),
+				want: ultra - mini*14/28},
+			{name: "with a month of its own, in the old one's second", oldStart: day(time.January, 31), oldEnd: day(time.March, 31), start: day(time.March, 10), end: day(time.April, 10),
+				want: ultra - mini*21/31},
 		} {
 			oldToken, token := fmt.Sprintf("token_synthetic_short_old_%d", index), fmt.Sprintf("token_synthetic_short_%d", index)
 			orderId := fmt.Sprintf("GPA.5555-5555-5555-5555%d", index)
