@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 const brevoProtocolFixtureApiKey = "fixture-brevo-api-key"
@@ -287,6 +289,40 @@ func TestBrevoAddContactReportsOnlySafeProviderCode(t *testing.T) {
 		"service.example.invalid",
 		brevoProtocolFixtureApiKey,
 	)
+}
+
+// Only a 400 with the code invalid_parameter is about the address. Any other
+// refusal may pass, so a sync must not leave the address out for it.
+func TestBrevoAddContactTellsARefusedAddressApart(t *testing.T) {
+	for _, c := range []struct {
+		statusCode int
+		code       string
+		refused    bool
+	}{
+		{statusCode: http.StatusBadRequest, code: "invalid_parameter", refused: true},
+		{statusCode: http.StatusBadRequest, code: "synthetic_code"},
+		{statusCode: http.StatusForbidden, code: "invalid_parameter"},
+		{statusCode: http.StatusServiceUnavailable, code: "synthetic_unavailable"},
+	} {
+		newBrevoProtocolTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeBrevoFixtureJson(w, c.statusCode, BrevoContactResult{Code: c.code})
+		}))
+		counted := testutil.ToFloat64(brevoRefusedContactCount)
+		err := BrevoAddContact(context.Background(), "member@example.invalid")
+		if err == nil {
+			t.Fatalf("%d %s was taken as added", c.statusCode, c.code)
+		}
+		if refused := isBrevoRefusedContact(err); refused != c.refused {
+			t.Fatalf("%d %s is about the address: %t, want %t", c.statusCode, c.code, refused, c.refused)
+		}
+		want := counted
+		if c.refused {
+			want += 1
+		}
+		if now := testutil.ToFloat64(brevoRefusedContactCount); now != want {
+			t.Fatalf("%d %s: counted %g refused addresses, want %g", c.statusCode, c.code, now-counted, want-counted)
+		}
+	}
 }
 
 func TestBrevoAddContactRedactsUntrustedProviderFields(t *testing.T) {

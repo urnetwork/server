@@ -126,6 +126,9 @@ func initTaskSchedule(ctx context.Context) {
 		// the hourly Stripe dunning sweep: owes the payment-failed notices a
 		// webhook missed (controller/subscription_stripe_dunning_sweep.go)
 		controller.ScheduleSweepStripeDunning(clientSession, tx)
+		// the daily pass over the unsubscribes Brevo keeps
+		// (controller/brevo_unsubscribe_sync.go)
+		controller.ScheduleBrevoUnsubscribeSyncAtStart(clientSession, tx)
 		// the hourly abandoned payment sheet sweep: cancels the sheets left
 		// without a card for over a day
 		// (controller/subscription_stripe_abandoned_sheet_sweep.go)
@@ -1367,6 +1370,11 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			controller.OnboardingCampaignSweep,
 			controller.OnboardingCampaignSweepPost,
+		),
+		// the daily pass over the unsubscribes Brevo keeps
+		task.NewTaskTargetWithPost(
+			controller.BrevoUnsubscribeSync,
+			controller.BrevoUnsubscribeSyncPost,
 		),
 		// the re-engagement program: the daily scan that opens episodes, and
 		// one task per network, episode and step

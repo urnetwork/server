@@ -27,6 +27,7 @@ type SyncInitialProductUpdatesResult struct {
 	NextRunAt time.Time                                `json:"next_run_at"`
 	Synced    int                                      `json:"synced"`
 	Failed    int                                      `json:"failed"`
+	Refused   int                                      `json:"refused"`
 	Skipped   int                                      `json:"skipped"`
 	Calls     int                                      `json:"calls"`
 }
@@ -69,6 +70,7 @@ func SyncInitialProductUpdates(
 		NextRunAt: server.NowUtc().Add(run.NextRunDelay),
 		Synced:    run.Synced,
 		Failed:    run.Failed,
+		Refused:   run.Refused,
 		Skipped:   run.Skipped,
 		Calls:     run.Calls,
 	}, nil

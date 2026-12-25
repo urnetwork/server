@@ -721,6 +721,8 @@ func subtractH3FullTunRecovery(
 	end clientconnect.ClientSendRecoveryStatsSnapshot,
 ) clientconnect.ClientSendRecoveryStatsSnapshot {
 	result := clientconnect.ClientSendRecoveryStatsSnapshot{
+		PeerAskableCount:                            end.PeerAskableCount - start.PeerAskableCount,
+		PeerNotAskableCount:                         end.PeerNotAskableCount,
 		InitialWriteCount:                           end.InitialWriteCount - start.InitialWriteCount,
 		InitialFrameCount:                           end.InitialFrameCount - start.InitialFrameCount,
 		InitialMessageByteCount:                     end.InitialMessageByteCount - start.InitialMessageByteCount,

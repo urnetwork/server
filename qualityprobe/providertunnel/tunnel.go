@@ -457,6 +457,12 @@ func providerTunnelMultiClientSettingsForConfig(cfg Config) *connect.MultiClient
 	// it at about its own timeout instead.
 	settings.FixedDestinationRetryMin = 0
 	cfg.CapabilityObservation.paceRedial(settings)
+	// A probe measures what the provider can carry, so its connections ask for
+	// their whole window from the start. The gentle start of a user's download
+	// lets a connection have on the way only what it received so far, and a
+	// transfer that ends within a few round trips would then be timed by its
+	// round trips, not by the provider.
+	settings.DownloadStartWindowByteCount = 0
 	// A probe's derived client runs on a platform host, so connect's rule for
 	// hosted clients applies: no direct connection, whose setup shows the
 	// provider the host's addresses and lets it tell a probe from a user. A

@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -64,8 +65,9 @@ func TestSnHeadBindingRefusesAFarStartDb(t *testing.T) {
 			model.SetClientPublicKey(ctx, clientId, clientPublic)
 			return clientId
 		}
-		first, renewing := device(), device()
+		first, renewing, mistaken := device(), device(), device()
 		fixture.bind(t, renewing, 71, snTopDbEpoch-1, snTopDbEpoch+4)
+		fixture.bind(t, mistaken, 72, 40_001, 40_012)
 		for _, c := range []struct {
 			name     string
 			clientId server.Id
@@ -79,6 +81,7 @@ func TestSnHeadBindingRefusesAFarStartDb(t *testing.T) {
 			{name: "another device's renewal", clientId: first, from: snTopDbEpoch + 5, refused: true},
 			{name: "its own renewal", clientId: renewing, from: snTopDbEpoch + 5},
 			{name: "past its own renewal", clientId: renewing, from: snTopDbEpoch + 6, refused: true},
+			{name: "the next epoch, before its own far binding", clientId: mistaken, from: snTopDbEpoch + 1, refused: true},
 		} {
 			result := sign(c.clientId, c.from)
 			if !c.refused {
@@ -120,8 +123,13 @@ func TestSnFleetBindingStartRefusal(t *testing.T) {
 	// a day, ten hours and just less before epoch 12
 	early, runway, late := uint64(7_200), uint64(3_000), uint64(2_999)
 	const next = "It has to start with epoch 12, which begins around Jan 3, 2026 03:00 UTC. Sign it again with 12 as its first epoch."
+	const far = "40001. Revoke it first"
+	const right = "13. There is nothing more to do. To replace it, revoke it first"
+	revoke := func(advice string, first int) string {
+		return fmt.Sprintf("This device already has a binding, which starts with epoch %s: run provider fleet revoke with the manifest it was made with, of generation 4, and --effective_epoch=12. Then publish a manifest of a higher generation and sign this device again with %d as its first epoch.", advice, first)
+	}
 	version := func(from uint64, to uint64) *model.SnFleetBindingVersion {
-		return &model.SnFleetBindingVersion{ValidFromEpoch: from, ValidToEpoch: to}
+		return &model.SnFleetBindingVersion{Generation: 4, ValidFromEpoch: from, ValidToEpoch: to}
 	}
 	for _, c := range []struct {
 		name       string
@@ -138,7 +146,12 @@ func TestSnFleetBindingStartRefusal(t *testing.T) {
 		{name: "after a running binding", blocksLeft: early, versions: []*model.SnFleetBindingVersion{version(8, 14)}, from: 15},
 		{name: "after a renewal on record", blocksLeft: early, versions: []*model.SnFleetBindingVersion{version(15, 26), version(8, 14)}, from: 27},
 		{name: "between a binding and its renewal", blocksLeft: early, versions: []*model.SnFleetBindingVersion{version(15, 26), version(8, 14)}, from: 15, refusal: "This binding starts with epoch 15. It has to start with epoch 27, which begins around Apr 18, 2026 03:00 UTC. Sign it again with 27 as its first epoch."},
-		{name: "after a far binding", blocksLeft: early, versions: []*model.SnFleetBindingVersion{version(40_001, 40_012)}, from: 40_013, refusal: "This binding starts with epoch 40013. " + next},
+		{name: "after a far binding", blocksLeft: early, versions: []*model.SnFleetBindingVersion{version(40_001, 40_012)}, from: 40_013, refusal: revoke(far, 12)},
+		{name: "the next, before a far binding", blocksLeft: early, versions: []*model.SnFleetBindingVersion{version(40_001, 40_012)}, from: 12, refusal: revoke(far, 12)},
+		{name: "between a running binding and a far one", blocksLeft: early, versions: []*model.SnFleetBindingVersion{version(8, 14), version(40_001, 40_012)}, from: 15, refusal: revoke(far, 15)},
+		{name: "the next, with a binding made close to it", blocksLeft: late, versions: []*model.SnFleetBindingVersion{version(13, 24)}, from: 12, refusal: revoke(right, 12)},
+		{name: "a binding made close to the next, once more", blocksLeft: late, versions: []*model.SnFleetBindingVersion{version(13, 24)}, from: 13, refusal: revoke(right, 12)},
+		{name: "the next, before a far binding that was cleaned up", blocksLeft: early, versions: []*model.SnFleetBindingVersion{{ValidFromEpoch: 40_001, ValidToEpoch: 40_012, Cleaned: true, CleanedAtEpoch: 11}}, from: 12},
 		{name: "after a far binding that was revoked", blocksLeft: early, versions: []*model.SnFleetBindingVersion{version(40_001, 11)}, from: 12},
 		{name: "after a binding that ended", blocksLeft: early, versions: []*model.SnFleetBindingVersion{version(2, 8)}, from: 9, refusal: "This binding starts with epoch 9. " + next},
 		{name: "after a binding that was cleaned up", blocksLeft: early, versions: []*model.SnFleetBindingVersion{{ValidFromEpoch: 8, ValidToEpoch: 19, Cleaned: true, CleanedAtEpoch: 10}}, from: 20, refusal: "This binding starts with epoch 20. " + next},
