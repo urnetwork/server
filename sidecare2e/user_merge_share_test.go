@@ -177,7 +177,13 @@ func (self *merge14Team) setShare(ctx context.Context, t testing.TB, shares *pro
 	if err != nil {
 		t.Fatalf("set programs.share to %s: %v", share, err)
 	}
-	if _, err := shares.desk.app.Core().ConfigFollower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+	self.awaitShare(ctx, t, shares, share, pin.GetVersion())
+}
+
+// Waits until Dana's phone and the desktops follow the log to version, where the policy says share.
+func (self *merge14Team) awaitShare(ctx context.Context, t testing.TB, shares *programShareWorld, share string, version uint64) {
+	t.Helper()
+	if _, err := shares.desk.app.Core().ConfigFollower().Client().WaitFor(ctx, version); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]protocol.ProgramsShareMode{
@@ -497,7 +503,10 @@ func TestE2eUserMerge14(t *testing.T) {
 		})
 		team.checkUnserved(ctx, t, world, name, first.spkiSha256, request, tlsSettings)
 
+		// the share asks for Dana's yes and is published by it: whichever answer of evs is lost, she is asked and it is shared once
+		published := qualification.disturb(t, world, userLostPush(1, shares.desk.vault))
 		program, review := shares.share(ctx, t)
+		published()
 		if shares.origin != "https://"+name || shares.host() != host {
 			t.Fatalf("Dana's link is at %s, want %s", shares.origin, name)
 		}
@@ -540,7 +549,6 @@ func TestE2eUserMerge14(t *testing.T) {
 		}
 		team.downgrade(ctx, t, lapse.Add(merge14LapseGrace))
 		requireQuotaDowngradeSuspension(t, ctx, world, team.NetworkId, "")
-		qualification.checkpoint(t, world)
 
 		anonymous.reconnect()
 		shares.checkPublic(ctx, t, anonymous)
@@ -555,7 +563,22 @@ func TestE2eUserMerge14(t *testing.T) {
 		shares.checkSignedIn(ctx, t, outsider, review)
 
 		// under team the same account is turned away at the issuer too, and the Team's admin gets in as a member
-		team.setShare(ctx, t, shares, "team")
+		// api takes the policy and its admin is told that no answer came: it is in force all the same
+		if qualification.falls() {
+			saved := qualification.put(t, world, userLostConfigBase())
+			admin := team.Owner.Devices()[0]
+			if pin, err := team.SaveAclPolicy(ctx, admin, merge14Policy("team")); err == nil {
+				t.Fatalf("a save that had no answer says that it was made at %d", pin.GetVersion())
+			}
+			saved()
+			client := admin.Follower().Client()
+			if err := client.CatchUp(ctx); err != nil {
+				t.Fatal(err)
+			}
+			team.awaitShare(ctx, t, shares, "team", client.Pin().GetVersion())
+		} else {
+			team.setShare(ctx, t, shares, "team")
+		}
 		for _, desktop := range shares.desktops {
 			desktop.server.Refresh()
 		}
@@ -609,14 +632,19 @@ func TestE2eUserMerge14(t *testing.T) {
 		}, shares.stack.settings.Dns); err != nil {
 			t.Fatal(err)
 		}
-		qualification.checkpoint(t, world)
 
 		// a new share the policy allows again, up on one desktop, is in the check's list by its lease alone
 		team.setShare(ctx, t, shares, "anyone")
+		// the vault's share is withdrawn, and the desktop that withdrew it hears nothing of it
+		withdrawn := qualification.disturb(t, world, userLostPush(1, shares.desk.vault))
 		revoked, err := component.Unshare(ctx, review.ShareId, true)
 		if err != nil || !slices.Equal(revoked.Revoked, []string{review.ShareId}) {
 			t.Fatalf("revoke the first share: %+v, %v", revoked, err)
 		}
+		if err := shares.desk.writer.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		withdrawn()
 		closing.Effects().Undid(progShareEffect, review.ShareId)
 		for _, desktop := range shares.desktops {
 			shares.stop(t, desktop)
@@ -633,7 +661,6 @@ func TestE2eUserMerge14(t *testing.T) {
 		team.checkLeases(ctx, t, host, shares.desktops[:1])
 		merge14Scan(ctx, t, world, team, host, name)
 		awaitQuotaDowngradeTlsRefusal(t, ctx, world, name, first.spkiSha256, request, tlsSettings)
-		qualification.checkpoint(t, world)
 
 		// each share and the one kill are there once, and Dana's vault holds the two approvals of her shares
 		closing.Effects().Did(merge14Kill, host)
