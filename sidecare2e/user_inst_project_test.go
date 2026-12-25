@@ -69,6 +69,9 @@ func (self *inst7Laptop) install(ctx context.Context, t testing.TB, arguments ..
 	}
 }
 
+// One yes takes ur out of the project Dana stands in and drops the record of the one whose folder is gone. The other
+// project and her own install stay, and her own still records in the project she took ur out of. Without --project it
+// is the other way round: her own install goes, and the projects are only listed.
 func TestE2eUserInst12(t *testing.T) {
 	runInst7World(t, "INST-12", func(ctx context.Context, t testing.TB, world *inst7World) {
 		laptop := world.newLaptop(t, inst7Claude())

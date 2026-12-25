@@ -276,6 +276,19 @@ func (self verifyCodeAddress) clear(ctx context.Context) {
 	})
 }
 
+// clear for a verification that has committed and is answered whatever the
+// clear does: it goes on though the request behind ctx has ended, within
+// server.TxPostCommitTimeout, and where Redis fails the strikes and the lockout
+// end by themselves. The code is used by then, so a failure here would answer a
+// person who proved the address with one no retry gets past.
+func (self verifyCodeAddress) clearCommitted(ctx context.Context) {
+	clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), server.TxPostCommitTimeout)
+	defer cancel()
+	server.HandleError(func() {
+		self.clear(clearCtx)
+	})
+}
+
 // Holds a place for a try in a caller's budget of wrong tries, a sliding window
 // whose members are scored by when they leave it, unless the budget is spent.
 // A refusal adds nothing. Returns 1 and 0, or 0 and the milliseconds until the

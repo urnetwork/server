@@ -811,7 +811,8 @@ func (self *tmplChecksWorld) runDue(ctx context.Context, t testing.TB, trigger s
 	})
 }
 
-// The schedule as Dana's app shows it, once its last run came to outcome.
+// The schedule as Dana's app shows it, once its last run came to outcome. That run may be a first run that has only begun,
+// so this waits as long as for any run.
 func (self *tmplChecksWorld) awaitOutcome(ctx context.Context, t testing.TB, program sidecar.Id, outcome string) {
 	t.Helper()
 	last := ""
@@ -821,7 +822,7 @@ func (self *tmplChecksWorld) awaitOutcome(ctx context.Context, t testing.TB, pro
 			t.Logf("the last run shows as %q, and %s reported:\n%s", last, tmplChecksRunner, words)
 		}
 	}()
-	awaitPassiveVaultT3(t, ctx, "the run to show as "+outcome, func(context.Context) (bool, error) {
+	awaitPassiveVaultWithinT3(t, ctx, cmp.Or(self.runWait, tmplChecksRunWait), "the run to show as "+outcome, func(context.Context) (bool, error) {
 		raw, err := self.laptop.app.Programs().Show(program.String())
 		if err != nil {
 			return false, err

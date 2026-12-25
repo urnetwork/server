@@ -112,6 +112,7 @@ type inst1Scope struct {
 	cleanups  []func()
 }
 
+// Adds a cleanup to those that run before the stores go.
 func (self *inst1Scope) Cleanup(cleanup func()) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -427,6 +428,7 @@ func (self *inst1Laptop) Path(name string) string {
 	return filepath.Join(self.Home.Home, filepath.FromSlash(name))
 }
 
+// The text of one of the laptop's files, which has to be there.
 func (self *inst1Laptop) Read(t testing.TB, name string) string {
 	t.Helper()
 	body, err := os.ReadFile(self.Path(name))
@@ -436,6 +438,7 @@ func (self *inst1Laptop) Read(t testing.TB, name string) string {
 	return string(body)
 }
 
+// Writes one of the laptop's files, and makes the folders above it.
 func (self *inst1Laptop) Write(t testing.TB, name string, body string) {
 	t.Helper()
 	path := self.Path(name)
@@ -834,6 +837,8 @@ type inst1Terminal struct {
 	ended func(shown string)
 }
 
+// Starts `ur` in the project on a terminal of its own, which ends with the test at the latest. The close reads what it
+// showed once the command has finished.
 func (self *inst1Laptop) Terminal(ctx context.Context, t testing.TB, arguments ...string) *inst1Terminal {
 	t.Helper()
 	callCtx, cancel := context.WithTimeout(ctx, self.settings.CommandTimeout)

@@ -79,6 +79,7 @@ const userTool2CalendarPage = `<!doctype html>
 <script src="calendar-main.js"></script><script src="calendar-view.js"></script>
 <script src="calendar-dates.js"></script></body></html>`
 
+// A page of HTML.
 func userTool2Page(body string) *computetest.FakeWebPage {
 	return &computetest.FakeWebPage{ContentType: "text/html; charset=utf-8", Body: []byte(body)}
 }
@@ -113,6 +114,7 @@ func runUserToolFetchWorld(t *testing.T, settings *userToolWorldSettings, run fu
 	})
 }
 
+// See the file's comment.
 func runUserTool2(t *testing.T, qualification *userToolQualification) {
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.Close = "dana-observatory", "TOOL-2"

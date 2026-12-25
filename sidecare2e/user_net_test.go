@@ -503,14 +503,21 @@ func TestE2eUserNet2(t *testing.T) {
 		office2.Start(ctx, t)
 		awaitUserNetListing(ctx, t, office2, []string{"route      " + lan + " by this host (active), " + second})
 
-		// An agent there asks for one more network, and Ana declines. It may withdraw what its own host exposed.
+		// An agent there asks for one more network, and Ana declines while evs takes nothing from her phone: the agent
+		// waits on until her answer went out. It may withdraw what its own host exposed.
 		session, endSession := openUserBot3LaptopMcp(ctx, t, office2.s5NativeUr)
 		defer endSession()
-		asked := callUserNetMcp(ctx, t, session, "bridge_expose", map[string]any{"cidrs": []string{"192.168.60.0/24"}})
+		annex := map[string]any{"cidrs": []string{"192.168.60.0/24"}}
+		asked := callUserNetMcp(ctx, t, session, "bridge_expose", annex)
 		if asked.Status != "approval_pending" || asked.ApprovalId == "" {
 			t.Fatalf("the agent's exposure did not wait for a person: %+v", asked)
 		}
-		ana.decline(ctx, t, "phone", ana.Phone.app, net2Card(office2, "192.168.60.0/24"))
+		ana.answersUnsent(ctx, t, world.World, "phone", ana.Phone.app, net2Card(office2, "192.168.60.0/24"), sdk.SidecarDecisionDeny, func() {
+			if waiting := callUserNetMcp(ctx, t, session, "bridge_expose", annex); waiting.Status != "approval_pending" || waiting.ApprovalId != asked.ApprovalId {
+				t.Fatalf("before Ana's answer went out the agent reads %+v, not that %s waits", waiting, asked.ApprovalId)
+			}
+		})
+		awaitUserNetMcpRefusal(ctx, t, session, "bridge_expose", annex, "it was denied")
 		closed := callUserNetMcp(ctx, t, session, "bridge_close", map[string]any{"id": wingRule})
 		if closed.Status != "closed" || closed.RuleId != wingRule {
 			t.Fatalf("the agent withdraws the wing: %+v", closed)

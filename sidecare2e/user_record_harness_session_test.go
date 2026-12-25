@@ -234,6 +234,7 @@ const (
 	rec6OpTell = "tell"
 )
 
+// One thing the test has a session do, as it is sent to the session's process.
 type rec6Move struct {
 	Op   string         `json:"op"`
 	Text string         `json:"text,omitempty"`
@@ -534,6 +535,8 @@ func (self *rec6Session) trustFile() string {
 	return filepath.Join(self.home, ".codex", "config.toml")
 }
 
+// Whether the harness's own file trusts these hooks as they read now. Without that file, or without hooks, none is
+// trusted.
 func (self *rec6Session) trustedHooks(hooks string) (bool, error) {
 	header, line, err := inst1TrustLine(hooks)
 	if errors.Is(err, os.ErrNotExist) {
@@ -579,6 +582,7 @@ func (self *rec6Session) trustHooks() error {
 	return nil
 }
 
+// Makes one move, with the hooks and the calls it has in this harness.
 func (self *rec6Session) move(ctx context.Context, move *rec6Move, reply *rec6Reply) error {
 	wire := self.harness.wire
 	switch move.Op {

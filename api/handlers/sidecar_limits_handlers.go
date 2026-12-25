@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 
@@ -10,9 +11,12 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// GET /sidecar/limits's body: QuotaLimits, whose fields every device reads, and what only some may.
+// GET /sidecar/limits's body: QuotaLimits, whose fields every device reads, when its stored bytes were counted, and what
+// only some devices may read.
 type sidecarLimitsResult struct {
 	*sidecar.QuotaLimits
+	// When stored_byte_count was counted (QD-1240); left out where api keeps no count.
+	StoredByteTime *time.Time `json:"stored_byte_time,omitempty"`
 	// payment_failed in a lapse a failed payment began, to a device of the network's Owner or of a Billing admin
 	// (model.NetworkGraceReasonForClient); left out for every other caller and reason.
 	GraceReason string `json:"grace_reason,omitempty"`
@@ -27,10 +31,11 @@ type sidecarLimitsResult struct {
 func GetSidecarLimits(w http.ResponseWriter, r *http.Request) {
 	impl := func(clientSession *session.ClientSession) (*sidecarLimitsResult, error) {
 		networkId := clientSession.ByJwt.NetworkId
-		limits := model.NetworkQuotaLimits(clientSession.Ctx, networkId)
+		limits, storedByteTime := model.NetworkQuotaLimitsCounted(clientSession.Ctx, networkId)
 		return &sidecarLimitsResult{
-			QuotaLimits: limits,
-			GraceReason: model.NetworkGraceReasonForClient(clientSession.Ctx, networkId, limits.GraceKind, clientSession.ByJwt.ClientId),
+			QuotaLimits:    limits,
+			StoredByteTime: storedByteTime,
+			GraceReason:    model.NetworkGraceReasonForClient(clientSession.Ctx, networkId, limits.GraceKind, clientSession.ByJwt.ClientId),
 		}, nil
 	}
 	router.WrapRequireAuth(router.PrivateErrors(impl), w, r)
