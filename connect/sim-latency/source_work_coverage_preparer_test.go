@@ -152,7 +152,8 @@ func TestEvaluatorCoverageBaselinePrefixPinsUpdatedProtectedProducer(t *testing.
 	function := g2ScriptFunction(t, filepath.Join("evaluator", "container", "prepare-round-baseline-work-coverage.sh"), "round_baseline_control_prefix")
 	run := func(function string, path string) ([]byte, error) {
 		command := exec.CommandContext(t.Context(), "/bin/bash", "-c", "set -Eeuo pipefail\n"+function+"\nround_baseline_control_prefix \"$1\"\n", "synthetic-coverage-prefix", path)
-		command.Env = []string{"PATH=/usr/bin:/bin"}
+		// macOS keeps sha256sum in /sbin
+		command.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
 		return command.CombinedOutput()
 	}
 	prefix, err := run(function, path)
