@@ -676,13 +676,15 @@ func reconcileDnsZoneMailPolicyInTx(ctx context.Context, tx server.PgTx, network
 // Reads network_verified and whether it controls the zone's edge addresses.
 // Community eligibility requires no hosted head, and no active Pro balance or
 // a log that is the network's own devices' all the same (networkLogLocalOf's
-// rule, in SQL). Team balances imply Pro. One statement and timestamp keep the
-// decision on a single snapshot when adoption and payment change concurrently.
+// rule, in SQL). Pro whose own store took over the log api holds is eligible
+// beside the head api keeps; a Community grace's head is not. Team balances
+// imply Pro. One statement and timestamp keep the decision on a single
+// snapshot when adoption and payment change concurrently.
 func dnsZoneVerificationWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (verified, community bool) {
 	if !GetNetworkLogLocalSettings().CommunityLocal || !server.SidecarMg2Linked() {
 		return isNetworkVerifiedWithQuery(ctx, query, networkId, now), false
 	}
-	localPaid := `false`
+	localPaid, movedPaid := `false`, `false`
 	if networkStoragePlanRulesLinked() {
 		hosted := `EXISTS (SELECT 1 FROM compute_tier WHERE network_id = $1 AND state = ANY(` + networkStorageHostedTierStatesSql() + `))`
 		if server.SidecarMg6Linked() {
@@ -692,6 +694,9 @@ func dnsZoneVerificationWithQuery(ctx context.Context, query server.PgCanQuery, 
 			)`
 		}
 		localPaid = `NOT (` + hosted + `)`
+		movedPaid = `EXISTS (
+			SELECT 1 FROM network_config_handback WHERE network_id = $1 AND adopted_version IS NULL
+		) AND ` + localPaid
 		if server.SidecarMg1Linked() {
 			localPaid += ` OR ` + networkLocalEnrolledSql()
 		}
@@ -703,11 +708,16 @@ func dnsZoneVerificationWithQuery(ctx context.Context, query server.PgCanQuery, 
 				FROM network
 				WHERE network.network_id = $1
 			), false),
-			NOT EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1) AND
-			(NOT EXISTS (
+			CASE
+				WHEN EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1) THEN paid.active AND `+movedPaid+`
+				ELSE NOT paid.active OR `+localPaid+`
+			END
+		FROM (
+			SELECT EXISTS (
 				SELECT 1 FROM transfer_balance
 				WHERE network_id = $1 AND pro = true AND start_time <= $2 AND $2 < end_time
-			) OR `+localPaid+`)
+			) AS active
+		) paid
 	`, networkId, now.UTC())
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
