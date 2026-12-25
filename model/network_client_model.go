@@ -969,6 +969,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			if enrollment != nil {
 				enrollment.authKey = nil
 				enrollment.refusal = nil
+				enrollment.mintedClientId = nil
 			}
 
 			if !validateParent {
@@ -1175,6 +1176,11 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 						hook()
 					}
 					authKey, err := enrollment.consume(clientSession.Ctx, tx, clientSession.ByJwt)
+					if errors.Is(err, errEnrollmentMinted) {
+						// an earlier try of it made its client, which
+						// EnrollNetworkClient reissues; nothing is written here
+						return
+					}
 					if errors.Is(err, ErrAuthKeyRefused) {
 						enrollment.refusal = err
 						authClientResult = &AuthNetworkClientResult{
@@ -1595,9 +1601,9 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			}
 			return
 		}
-		// an enrollment always mints a new client
-		if enrollment != nil {
-			authClientError = errors.New("an enrollment reissues no client")
+		// an enrollment reissues only the client its own earlier try minted
+		if enrollment != nil && (enrollment.mintedClientId == nil || *enrollment.mintedClientId != *authClient.ClientId) {
+			authClientError = errors.New("an enrollment reissues no other client")
 			return
 		}
 
@@ -1610,10 +1616,39 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		// important: must check `network_id = session network_id`
 		server.Tx(clientSession.Ctx, func(tx server.PgTx) {
 			server.Raise(session.LockSessionLifecycle(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, false))
-			server.Raise(session.ValidateByJwtStateInTx(clientSession.Ctx, tx, clientSession.ByJwt, false))
+			if enrollment != nil {
+				// each try of the transaction decides again
+				enrollment.authKey = nil
+				enrollment.refusal = nil
+			}
+			refuseEnrollment := func(err error) {
+				enrollment.refusal = err
+				authClientResult = &AuthNetworkClientResult{
+					Error: &AuthNetworkClientError{
+						Message: networkEnrollAuthKeyInvalidMessage,
+					},
+				}
+			}
+			if err := session.ValidateByJwtStateInTx(clientSession.Ctx, tx, clientSession.ByJwt, false); err != nil {
+				// as the mint's: an enrollment's credential is its key
+				// creator's sign-in, whose end refuses the key
+				if enrollment == nil || errors.Is(err, session.ErrAuthUnavailable) {
+					server.Raise(err)
+				}
+				refuseEnrollment(ErrAuthKeyRefused)
+				return
+			}
 			if err := lockProberShardClientAdmissionInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId); err != nil {
 				authClientError = err
 				return
+			}
+			if enrollment != nil {
+				err := enrollment.stand(clientSession.Ctx, tx, clientSession.ByJwt)
+				if errors.Is(err, ErrAuthKeyRefused) {
+					refuseEnrollment(err)
+					return
+				}
+				server.Raise(err)
 			}
 			// the client and its device are checked before either is written,
 			// so a refusal writes nothing. The client row is still locked
@@ -1819,14 +1854,21 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			byJwtWithClientId.AdminRefused = marks.adminRefused
 			byJwtWithClientId.DeclaresNoEgress = marks.declaresNoEgress
 			byJwtWithClientId.EgressWindow = authClient.EgressWindow
-			if clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity {
+			if clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity || enrollment != nil {
 				// an API key reissuing its client keeps the client's own
-				// session rather than starting another (owner decision 1)
+				// session rather than starting another (owner decision 1), and
+				// so does an enrollment asked again: the answers of both its
+				// tries hold, whichever the device hears
 				server.Raise(session.ReuseClientSessionInTx(clientSession.Ctx, tx, byJwtWithClientId))
 			}
 			server.Raise(session.AssociateSessionClientInTx(clientSession.Ctx, tx, byJwtWithClientId, clientSession.ByJwt.ClientId == nil))
 			byClientJwtSigned, mintErr := mint(clientSession.Ctx, tx, byJwtWithClientId)
 			server.Raise(mintErr)
+			closeCapability := ""
+			if enrollment != nil && enrollment.authKey.Ephemeral {
+				// the lost answer held the first
+				closeCapability = replaceClientLeaseCapabilityInTx(clientSession.Ctx, tx, *authClient.ClientId, server.NowUtc())
+			}
 			authClientResult = &AuthNetworkClientResult{
 				ByClientJwt:      &byClientJwtSigned,
 				ClientId:         authClient.ClientId,
@@ -1836,6 +1878,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				AclEnforcing:     marks.aclEnforcing,
 				EgressWindow:     authClient.EgressWindow,
 				ForwardOnly:      marks.forwardOnly,
+				Close:            closeCapability,
 			}
 		}, server.TxReadCommitted)
 	}
