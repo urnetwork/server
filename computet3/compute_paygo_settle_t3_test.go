@@ -283,3 +283,30 @@ func TestComputeUnpaidBlockOpensNoPaymentGate(t *testing.T) {
 		}
 	})
 }
+
+// A block written off and paid after all is money the network paid: the lot that credits it again opens the gates of a
+// first payment as a block paid in time does, while the written-off lot stays reversed.
+func TestComputeBlockPaidAfterItsWriteOffOpensThePaymentGate(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		n, setup, meter := testPaygoNetworkOf(t3, false)
+		// $45 paid, so one paid block of $5 reaches the GPU shapes' $50
+		t3.mustExec(`UPDATE compute_lot SET amount_nano_usd = $2 WHERE network_id = $1`, n.networkId, computeT3Usd(45))
+		n.spend(computeT3Usd(6))
+		n.paygoStep(meter)
+		for _, event := range []struct {
+			paid  bool
+			final bool
+			opens bool
+		}{{false, true, false}, {true, false, true}} {
+			n.paygoInvoice(setup, "in_late", 1, event.paid, event.final)
+			allowance, err := controller.ComputeEnclaveAllowanceOf(n.env, t3.ctx, n.settings, n.networkId)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if allowance.GpuShapes != event.opens {
+				t.Fatalf("the block's invoice paid %t, given up %t: the GPU shapes are open %t", event.paid, event.final, allowance.GpuShapes)
+			}
+		}
+	})
+}
