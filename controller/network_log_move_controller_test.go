@@ -467,8 +467,8 @@ func TestNetworkLogMoveOfARemovedDeviceEnds(t *testing.T) {
 	})
 }
 
-// The network becomes a Team between the reservation and the adoption: what the device reserved is taken, and the plan
-// is not asked, paid or not.
+// No Team is made of a network while its log is still on its way here, since a Team needs it with us (3295b97fa). The
+// refusal leaves the move as it was: the log arrives, unpaid as the network is, and the network becomes a Team then.
 func TestNetworkLogMoveAcrossTheConversionToATeam(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -476,12 +476,17 @@ func TestNetworkLogMoveAcrossTheConversionToATeam(t *testing.T) {
 		move.designate()
 		move.must(move.run(NetworkLogMoveStepReserve))
 		ownerSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: move.networkId, UserId: move.userId, NetworkName: "log-move-team"})
+		early, err := model.CreateNetworkTeam(&model.CreateNetworkTeamArgs{}, ownerSession)
+		if err != nil || early.Error == nil || early.Error.Code != model.CreateNetworkTeamRefusalOwnStorage {
+			t.Fatalf("the conversion while the log is on its way: %+v %v", early, err)
+		}
+		connect.AssertEqual(t, move.must(move.run("")).N, uint64(3))
+		move.state("adopted")
+		move.requireServed(true)
 		converted, err := model.CreateNetworkTeam(&model.CreateNetworkTeamArgs{}, ownerSession)
 		if err != nil || converted.Error != nil {
 			t.Fatalf("the conversion: %+v %v", converted, err)
 		}
-		connect.AssertEqual(t, move.must(move.run("")).N, uint64(3))
-		move.state("adopted")
 		move.requireServed(true)
 	})
 }
