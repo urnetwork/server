@@ -216,6 +216,15 @@ func (self *home3Store) awaitRead(ctx context.Context, t testing.TB, native *use
 				words, err := native.run(asking, args...)
 				t.Logf("the %s's ur %s %s: %v\n%s", native.Name, args[0], args[1], err, words)
 			}
+			// who should have vouched for keys a removed device moved in, and what it waits for: last, since it ends their daemons
+			for _, other := range []*userVariantNative{self.laptop, self.world.Nas} {
+				if other == nil || other == native {
+					continue
+				}
+				words, err := other.run(asking, "evs", "log", self.repoId.String(), path)
+				t.Logf("the %s's ur evs log: %v\n%s", other.Name, err, words)
+				logFeatStacks(t, other, "runMovedAgain", "gkmGroupManager", "GkmGroupClient", "storageRemoteTransport")
+			}
 		}
 	}()
 	awaitPassiveVaultWithinT3(t, ctx, home3Redial, path+" on the "+native.Name, func(ctx context.Context) (bool, error) {
