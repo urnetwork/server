@@ -26,7 +26,8 @@ import (
 //	                   (POST /network/team-create). A report of a network that is no Team yet answers
 //	                   pending, so the app keeps the purchase and reports it again
 //	the notices        a renewal is credited as its report would be, a refund ends the period it paid
-//	                   for, and a failed payment tells the Owners and Billing admins
+//	                   for, a refund the store takes back gives it again, and a failed payment tells the
+//	                   Owners and Billing admins
 //
 // Further seats are Stripe's alone (team_stripe_seats.go), which bills them beside the store's.
 
@@ -191,7 +192,9 @@ func teamAppleVerifyTransaction(ctx context.Context, claims map[string]any, sess
 	if transaction.refusedSandbox(*networkId) {
 		return appleSandboxPurchaseRefusal(), nil
 	}
-	status, _, err := teamStoreCreditStatus(ctx, transaction.period(*networkId, true))
+	period := transaction.period(*networkId, true)
+	period.RenewsUnknown = true
+	status, _, err := teamStoreCreditStatus(ctx, period)
 	if err != nil && !errors.Is(err, model.ErrTeamStoreNotTeam) {
 		return nil, err
 	}
@@ -223,6 +226,7 @@ func teamAppleNotification(ctx context.Context, notification AppleNotificationDe
 	case "DID_CHANGE_RENEWAL_STATUS", "DID_FAIL_TO_RENEW", "GRACE_PERIOD_EXPIRED", "EXPIRED":
 	case "REFUND", "REVOKE":
 	case "REFUND_REVERSED":
+		// what the refund ended runs again; a purchase that was never credited here is credited now
 		credits = true
 	default:
 		return false, nil
@@ -271,6 +275,11 @@ func teamAppleNotification(ctx context.Context, notification AppleNotificationDe
 	}
 	if transaction.refusedSandbox(*networkId) {
 		return false, nil
+	}
+	if notification.NotificationType == "REFUND_REVERSED" {
+		if restored, err := model.RestoreTeamStoreTransaction(ctx, model.SubscriptionMarketApple, transaction.transactionId, renews, now); err != nil || restored {
+			return restored, err
+		}
 	}
 	// a network that is no Team yet is an error too, and Apple sends the notice again
 	_, credited, err := teamStoreCreditStatus(ctx, transaction.period(*networkId, renews))
