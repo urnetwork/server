@@ -726,13 +726,12 @@ func GetFreshProviderEgressLocationForConnection(
 	return e
 }
 
-// GetLocation returns the canonical location row, the one it was merged into
-// for an id whose row was merged away, or nil, with the city,
+// GetLocation returns the canonical location row, or nil, with the city,
 // region and country rows it is filed under: their ids, names and GeoNames ids
 // (connect/GEOMAP.md §4.2), and the row's own coordinates. The ids of a
 // granularity the row does not reach stay zero -- a country row has no city.
 func GetLocation(ctx context.Context, locationId server.Id) *Location {
-	return GetLocations(ctx, []server.Id{locationId})[locationId]
+	return getLocationWhere(ctx, "location.location_id = $1", locationId)
 }
 
 // The attempt backoff over the provider_egress_probe_attempt row named alias:

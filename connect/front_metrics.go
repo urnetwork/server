@@ -221,9 +221,6 @@ const (
 	// the client closed or reset the connection during the handshake, or
 	// before its ClientHello
 	frontTlsHandshakeReasonClosed = "closed"
-	// the client had closed by the time the front came to its ClientHello, so
-	// the front did no key exchange or signature for it
-	frontTlsHandshakeReasonClosedWaiting = "closed_waiting"
 	// the handshake outlasted the client header timeout, which bounds it
 	frontTlsHandshakeReasonTimeout = "timeout"
 	// the client offers only versions the front doesn't speak, or refuses the
@@ -251,7 +248,7 @@ var frontHttpServerErrorsCounter = prometheus.NewCounterVec(
 		Namespace: "urnetwork",
 		Subsystem: "connect",
 		Name:      "front_http_server_errors_total",
-		Help:      "Messages the public lb_alt HTTP servers logged, counted instead of logged since they quote client addresses, by port kind, kind (tls_handshake, panic, accept, other) and, for tls_handshake, the reason (closed, closed_waiting, timeout, version, cipher, certificate, unknown_name, alpn, not_tls, client_alert, other; - for the other kinds)",
+		Help:      "Messages the public lb_alt HTTP servers logged, counted instead of logged since they quote client addresses, by port kind, kind (tls_handshake, panic, accept, other) and, for tls_handshake, the reason (closed, timeout, version, cipher, certificate, unknown_name, alpn, not_tls, client_alert, other; - for the other kinds)",
 	},
 	[]string{"port", "kind", "reason"},
 )

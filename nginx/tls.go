@@ -616,9 +616,6 @@ func newTlsConfigs(
 		CurvePreferences:         slices.Clone(settings.CurvePreferences),
 		EncryptedClientHelloKeys: slices.Clone(echKeys),
 		GetConfigForClient: func(clientHello *tls.ClientHelloInfo) (*tls.Config, error) {
-			if tlsClientClosed(clientHello.Conn) {
-				return nil, ErrTlsClientClosed
-			}
 			nameTlsConfigs := tcpNameTlsConfigs
 			serverDefaultTlsConfig := defaultTlsConfig
 			publicNameTlsConfigs := tcpPublicNameTlsConfigs

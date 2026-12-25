@@ -581,13 +581,6 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 			sql: `ALTER TABLE play_purchase_move DROP CONSTRAINT play_purchase_move_pkey`},
 		{name: "uncredited Play purchase reads as credited", version: server.PlayPurchaseMoveSchemaMigrationVersion(),
 			sql: `ALTER TABLE play_purchase_move ALTER COLUMN credited_expiry_time SET DEFAULT now()`},
-		// A merged location id leads to one row.
-		{name: "missing merged location ids", version: server.LocationMergeSchemaMigrationVersion(),
-			sql: `DROP TABLE location_merge`},
-		{name: "merged location id led to two rows", version: server.LocationMergeSchemaMigrationVersion(),
-			sql: `ALTER TABLE location_merge DROP CONSTRAINT location_merge_pkey`},
-		{name: "merged location id without its row", version: server.LocationMergeSchemaMigrationVersion(),
-			sql: `ALTER TABLE location_merge ALTER COLUMN location_id DROP NOT NULL`},
 	}
 	// Current-head fault expectations must name a custodian still active at
 	// that head; inherited guards transfer with the published contract.

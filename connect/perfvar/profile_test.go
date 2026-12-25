@@ -81,12 +81,6 @@ type networkProfile struct {
 	Forward    linkProfile `json:"forward"`
 	Reverse    linkProfile `json:"reverse"`
 	SourceNote string      `json:"source_note"`
-	// How the hosts at both ends of the link send TCP (connect's
-	// TunSettings.TcpCongestionControl). Empty is the network stack's default.
-	TcpCongestionControl string `json:"tcp_congestion_control,omitempty"`
-	// How the platform sends, where it does so in another way than the host at
-	// its link's other end. Empty is as TcpCongestionControl.
-	PlatformTcpCongestionControl string `json:"platform_tcp_congestion_control,omitempty"`
 }
 
 // A live event changes one or both directions after time or byte progress.

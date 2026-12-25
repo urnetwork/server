@@ -878,15 +878,11 @@ type locationDirectoryEntry struct {
 	// row's granularity: a country row has no region.
 	RegionLocationId  *server.Id
 	CountryLocationId *server.Id
-	// the ids of the rows merged into this one (location_merge_model.go)
-	MergedLocationIds []server.Id
 }
 
 type locationDirectorySnapshot struct {
-	entries map[server.Id]*locationDirectoryEntry
-	// the entry each merged id leads to, from the entries' MergedLocationIds
-	keptLocationIds map[server.Id]server.Id
-	loadTime        time.Time
+	entries  map[server.Id]*locationDirectoryEntry
+	loadTime time.Time
 }
 
 // Each reset installs a unique non-zero-sized token. A loader may publish only
@@ -964,13 +960,6 @@ func (self *locationDirectoryState) publish(
 	generation *locationDirectoryGeneration,
 	entries map[server.Id]*locationDirectoryEntry,
 ) bool {
-	keptLocationIds := map[server.Id]server.Id{}
-	for locationId, entry := range entries {
-		for _, mergedLocationId := range entry.MergedLocationIds {
-			keptLocationIds[mergedLocationId] = locationId
-		}
-	}
-
 	self.publishLock.Lock()
 	defer self.publishLock.Unlock()
 
@@ -978,9 +967,8 @@ func (self *locationDirectoryState) publish(
 		return false
 	}
 	self.snapshot.Store(&locationDirectorySnapshot{
-		entries:         entries,
-		keptLocationIds: keptLocationIds,
-		loadTime:        server.NowUtc(),
+		entries:  entries,
+		loadTime: server.NowUtc(),
 	})
 	return true
 }
@@ -1022,11 +1010,10 @@ func locationDirectory() map[server.Id]*locationDirectoryEntry {
 // just paid once per window for the fleet instead of once per process.
 //
 // v2 rows carry each location's region and country, which the location
-// fallback climbs to, and v3 rows the ids that were merged into each location.
-// The key changed with them, so a process from before them, which shares the
-// old key, cannot publish a window of rows without them that the processes
-// after read. The old key lapses with its ttl.
-const locationDirectoryRedisKey = "location_directory_v3"
+// fallback climbs to. The key changed with them, so a process from before
+// them, which shares the old key, cannot publish a window of rows without
+// them that the processes after read. The old key lapses with its ttl.
+const locationDirectoryRedisKey = "location_directory_v2"
 
 // locationDirectoryRow is the wire form of one directory entry. The directory is
 // keyed by location id in memory, but server.Id implements MarshalJSON and not
@@ -1041,7 +1028,6 @@ type locationDirectoryRow struct {
 	Longitude         *float64     `json:"longitude,omitempty"`
 	RegionLocationId  *server.Id   `json:"region_location_id,omitempty"`
 	CountryLocationId *server.Id   `json:"country_location_id,omitempty"`
-	MergedLocationIds []server.Id  `json:"merged_location_ids,omitempty"`
 }
 
 // getLocationDirectoryCache reads the fleet-shared directory, or nil on miss.
@@ -1070,7 +1056,6 @@ func getLocationDirectoryCache(ctx context.Context) map[server.Id]*locationDirec
 				Longitude:         row.Longitude,
 				RegionLocationId:  row.RegionLocationId,
 				CountryLocationId: row.CountryLocationId,
-				MergedLocationIds: row.MergedLocationIds,
 			}
 		}
 	})
@@ -1093,7 +1078,6 @@ func setLocationDirectoryCache(
 			Longitude:         entry.Longitude,
 			RegionLocationId:  entry.RegionLocationId,
 			CountryLocationId: entry.CountryLocationId,
-			MergedLocationIds: entry.MergedLocationIds,
 		})
 	}
 	rowsJson, err := json.Marshal(rows)
@@ -1226,7 +1210,6 @@ func queryLocationDirectory(ctx context.Context) map[server.Id]*locationDirector
 				entries[locationId] = entry
 			}
 		})
-		addMergedLocationIds(ctx, conn, entries)
 	})
 
 	return entries
@@ -3483,30 +3466,8 @@ func scanLocationHierarchy(result server.PgResult) *Location {
 }
 
 // Reads many location rows at once, with the hierarchy GetLocation reads for
-// one, keyed by location id. An id whose row was merged away answers the row it
-// was merged into (location_merge_model.go), and an id with no row is absent.
+// one, keyed by location id. An id with no row is absent.
 func GetLocations(ctx context.Context, locationIds []server.Id) map[server.Id]*Location {
-	locations := getStoredLocations(ctx, locationIds)
-	missingIds := []server.Id{}
-	for _, locationId := range locationIds {
-		if locations[locationId] == nil {
-			missingIds = append(missingIds, locationId)
-		}
-	}
-	if len(missingIds) == 0 {
-		return locations
-	}
-	keptLocationIds := getKeptLocationIds(ctx, missingIds)
-	keptLocations := getStoredLocations(ctx, slices.Collect(maps.Values(keptLocationIds)))
-	for mergedId, locationId := range keptLocationIds {
-		if location := keptLocations[locationId]; location != nil {
-			locations[mergedId] = location
-		}
-	}
-	return locations
-}
-
-func getStoredLocations(ctx context.Context, locationIds []server.Id) map[server.Id]*Location {
 	locations := map[server.Id]*Location{}
 	if len(locationIds) == 0 {
 		return locations
@@ -7009,9 +6970,6 @@ func findProviders2Answer(
 	if err != nil {
 		return nil, err
 	}
-	// a location that was merged away is the one it was merged into, in either
-	// mode
-	findProviders2 = findProviders2WithKeptLocations(findProviders2)
 	// a request that names capabilities is selector mode (FP2-PROTOCOL.md
 	// §6.2); every other request is answered below exactly as before
 	if findProviders2.Select != nil {
