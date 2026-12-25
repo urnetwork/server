@@ -49,6 +49,9 @@ const (
 	DeletedNetworkStorageStageRepos    = "repos"
 	DeletedNetworkStorageStageLog      = "log"
 	DeletedNetworkStorageStageSidecars = "sidecars"
+	// what a move of a log to our servers left half written, on a network that lives (network_log_arrival.go): its log's
+	// objects alone, and only while the move reads so
+	DeletedNetworkStorageStageArrival = "arrival"
 )
 
 // The deletion each repo of a deleted network is shredded under, the same on every run.
@@ -74,6 +77,9 @@ type DeletedNetworkStorageArgs struct {
 func (self *DeletedNetworkStorageArgs) OnceKey() string {
 	if self.Stage == DeletedNetworkStorageStageSidecars {
 		return fmt.Sprintf("%s.%s.%s.%d", DeletedNetworkStorageJobName, self.Stage, self.NetworkId, self.Page)
+	}
+	if self.Stage == DeletedNetworkStorageStageArrival {
+		return fmt.Sprintf("%s.%s.%s", DeletedNetworkStorageJobName, self.Stage, self.NetworkId)
 	}
 	// one key for the repos and the log stage: the second follows the first in the transaction that ends it, so neither
 	// a kill between them nor the operator's request can run the first again beside the second
@@ -109,7 +115,7 @@ func (self *DeletedNetworkStorageArgs) Check() error {
 		return fmt.Errorf("a head with a chain of %d bytes", len(self.HeadChain))
 	}
 	switch self.Stage {
-	case DeletedNetworkStorageStageRepos, DeletedNetworkStorageStageLog:
+	case DeletedNetworkStorageStageRepos, DeletedNetworkStorageStageLog, DeletedNetworkStorageStageArrival:
 		return nil
 	case DeletedNetworkStorageStageSidecars:
 		if len(self.SidecarIds) == 0 {

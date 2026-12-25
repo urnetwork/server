@@ -405,6 +405,7 @@ func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.Cli
 			return nil, model.NewConfigLogLocalStoreError("the log of a network that keeps its own storage stays with its local store")
 		}
 		if err := model.NetworkLogMoveStands(ctx, networkId); err != nil {
+			networkLogMoveClear(ctx, networkId)
 			return nil, err
 		}
 	}

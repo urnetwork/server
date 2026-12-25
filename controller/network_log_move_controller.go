@@ -15,10 +15,13 @@ package controller
 // (network_log_arrival.go, network_storage_move.go).
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
+
+	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/sidecar"
 	coremodel "github.com/urnetwork/sidecar/model"
@@ -27,6 +30,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecarhost"
 )
 
 // The steps of NetworkConfigAdoptArgs.Step.
@@ -68,7 +72,35 @@ func networkLogMoveUnavailable(err error) error {
 	return &model.ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
 }
 
-func networkLogMoveStep(args *NetworkConfigAdoptArgs, clientSession *session.ClientSession) (*NetworkConfigAdoptResult, error) {
+// Queues the deletion of what a half written move left, where one ended so: its device was removed. Asked again after
+// each call that such a move is in the way of, so a queue that failed once is made up for.
+func networkLogMoveClear(ctx context.Context, networkId server.Id) {
+	arrival, err := model.GetNetworkLogArrival(ctx, networkId)
+	if err != nil {
+		glog.Warningf("[config]%s: the move did not read: %v\n", networkId, err)
+		return
+	}
+	request := model.NetworkLogArrivalClearRequest(arrival)
+	if request == nil {
+		return
+	}
+	if r := server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.Raise(sidecarhost.ScheduleInTx(ctx, tx, request))
+		})
+	}); r != nil {
+		glog.Errorf("[config]%s: what an ended move left is not queued for deletion: %v\n", networkId, r)
+	}
+}
+
+func networkLogMoveStep(args *NetworkConfigAdoptArgs, clientSession *session.ClientSession) (result *NetworkConfigAdoptResult, returnErr error) {
+	if args.Step != NetworkLogMoveStepState {
+		defer func() {
+			if returnErr != nil || args.Step == NetworkLogMoveStepCancel {
+				networkLogMoveClear(clientSession.Ctx, clientSession.ByJwt.NetworkId)
+			}
+		}()
+	}
 	switch args.Step {
 	case NetworkLogMoveStepCheck:
 		return networkLogMoveCheck(args, clientSession)
@@ -205,9 +237,9 @@ func networkLogMoveState(args *NetworkConfigAdoptArgs, clientSession *session.Cl
 		return nil, networkLogMoveUnavailable(err)
 	}
 	// after the head: a move adopted in between reads adopted
-	arrival, err := model.GetNetworkLogArrival(ctx, networkId)
+	arrival, err := model.NetworkLogArrivalNow(ctx, networkId)
 	if err != nil {
-		return nil, networkLogMoveUnavailable(err)
+		return nil, err
 	}
 	if head == nil && arrival == nil || head == nil && args.MoveId != nil && arrival.MoveId != *args.MoveId {
 		return &NetworkConfigAdoptResult{}, nil

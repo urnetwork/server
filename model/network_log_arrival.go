@@ -14,7 +14,12 @@ package model
 //	          process takes the log for ours. Until then each answers 409 local_store to an append and a read
 //	          (networkLogArriving)
 //	ended     the move was given up while it was reserved, or before its reservation came. A reservation or an
-//	          adoption of that move that comes later is refused, so a device that was told yes may append again
+//	          adoption of that move that comes later is refused, so a device that was told yes may append again.
+//	          With a tip, what was written of the log lies here still: a job deletes it (NetworkLogArrivalClear), and
+//	          until then nothing new is reserved
+//
+// Only the device of a move can end what it is writing, so a move whose device the person removed stands in nobody's
+// way: each step first ends it, a reserved one at once and a half written one with its objects deleted.
 //
 // The row goes with the network's head (removeNetworkAclHeadInTx). Every transaction here locks the network's row
 // first, so it takes its turn with the network's deletion and its conversion to a Team.
@@ -25,6 +30,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -89,9 +95,15 @@ type NetworkLogArrival struct {
 	SidecarId     server.Id
 	GenesisSha256 []byte
 	Tip           *bridge.AuthPin
+	StateTime     time.Time
 }
 
-const networkLogArrivalColumns = `move_id, state, sidecar_id, genesis_sha256, version, chain`
+// Whether a move that ended half written has objects here still.
+func (self *NetworkLogArrival) Clearing() bool {
+	return self != nil && self.State == NetworkLogArrivalEnded && self.Tip != nil
+}
+
+const networkLogArrivalColumns = `move_id, state, sidecar_id, genesis_sha256, version, chain, state_time`
 
 func scanNetworkLogArrival(row pgx.Row, networkId server.Id) (*NetworkLogArrival, error) {
 	arrival := &NetworkLogArrival{NetworkId: networkId}
@@ -99,7 +111,7 @@ func scanNetworkLogArrival(row pgx.Row, networkId server.Id) (*NetworkLogArrival
 	var sidecarId *server.Id
 	var version *int64
 	var chain []byte
-	err := row.Scan(&arrival.MoveId, &state, &sidecarId, &arrival.GenesisSha256, &version, &chain)
+	err := row.Scan(&arrival.MoveId, &state, &sidecarId, &arrival.GenesisSha256, &version, &chain, &arrival.StateTime)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -140,20 +152,78 @@ func GetNetworkLogArrival(ctx context.Context, networkId server.Id) (arrival *Ne
 // Whether the network's log is on its way here and not here yet: api takes nothing of it and serves nothing of it.
 func networkLogArriving(ctx context.Context, networkId server.Id) (bool, error) {
 	arrival, err := GetNetworkLogArrival(ctx, networkId)
-	return arrival != nil && (arrival.State == NetworkLogArrivalReserved || arrival.State == NetworkLogArrivalWriting), err
+	return arrival != nil && (arrival.State == NetworkLogArrivalReserved || arrival.State == NetworkLogArrivalWriting || arrival.Clearing()), err
 }
 
 // Refuses an adoption that names no move while one stands: the device of the move stops at its own tip, and two logs
 // would meet here.
 func NetworkLogMoveStands(ctx context.Context, networkId server.Id) error {
-	arriving, err := networkLogArriving(ctx, networkId)
-	if err != nil {
-		return configLogHandbackUnavailable(nil, err)
+	if !server.SidecarMg2Linked() {
+		return nil
 	}
-	if arriving {
-		return networkLogArrivalConflict(ConfigLogCodeMoveOther, nil, "a move of the network's log stands")
+	return networkLogArrivalStep(ctx, networkId, func(tx server.PgTx, arrival *NetworkLogArrival, hosted bool) error {
+		switch {
+		case arrival.Clearing():
+			return networkLogArrivalClearing()
+		case arrival != nil && (arrival.State == NetworkLogArrivalReserved || arrival.State == NetworkLogArrivalWriting):
+			return networkLogArrivalConflict(ConfigLogCodeMoveOther, nil, "a move of the network's log stands")
+		}
+		return nil
+	})
+}
+
+// The network's move as each step finds it, a removed device's ended; nil without one.
+func NetworkLogArrivalNow(ctx context.Context, networkId server.Id) (now *NetworkLogArrival, returnErr error) {
+	if !server.SidecarMg2Linked() {
+		return nil, nil
 	}
-	return nil
+	returnErr = networkLogArrivalStep(ctx, networkId, func(tx server.PgTx, arrival *NetworkLogArrival, hosted bool) error {
+		now = arrival
+		return nil
+	})
+	return
+}
+
+func networkLogArrivalClearing() *ConfigLogError {
+	return &ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: errors.New("what an ended move left is being deleted")}
+}
+
+// The network's devices: each identity that is not revoked, with the client it is bound to now where that lives.
+const networkLogDeviceFrom = `
+	FROM sidecar_identity
+	INNER JOIN LATERAL (
+		SELECT sidecar_identity_binding.client_id
+		FROM sidecar_identity_binding
+		WHERE sidecar_identity_binding.sidecar_id = sidecar_identity.sidecar_id
+		ORDER BY sidecar_identity_binding.generation DESC
+		LIMIT 1
+	) current ON true
+	INNER JOIN network_client ON network_client.client_id = current.client_id AND network_client.active = true
+	WHERE sidecar_identity.network_id = $1 AND sidecar_identity.revoke_time IS NULL
+`
+
+// arrival, or what it is once its device is gone from the network: ended, its tip kept where objects of it lie here.
+func networkLogArrivalOfLivingDeviceInTx(ctx context.Context, tx server.PgTx, arrival *NetworkLogArrival) *NetworkLogArrival {
+	if arrival == nil || arrival.State != NetworkLogArrivalReserved && arrival.State != NetworkLogArrivalWriting {
+		return arrival
+	}
+	lives := false
+	server.Raise(tx.QueryRow(
+		ctx,
+		`SELECT EXISTS (SELECT 1 `+networkLogDeviceFrom+` AND sidecar_identity.sidecar_id = $2)`,
+		arrival.NetworkId,
+		arrival.SidecarId,
+	).Scan(&lives))
+	if lives {
+		return arrival
+	}
+	ended := *arrival
+	ended.State = NetworkLogArrivalEnded
+	if arrival.State == NetworkLogArrivalReserved {
+		ended.SidecarId, ended.GenesisSha256, ended.Tip = server.Id{}, nil, nil
+	}
+	writeNetworkLogArrivalInTx(ctx, tx, &ended)
+	return &ended
 }
 
 // Runs step in one transaction with the network's row locked and its move read, whether our servers hold its log
@@ -189,7 +259,7 @@ func networkLogArrivalStep(ctx context.Context, networkId server.Id, step func(t
 				`,
 				networkId,
 			).Scan(&hosted))
-			if err := step(tx, arrival, hosted); !errors.As(err, &refused) {
+			if err := step(tx, networkLogArrivalOfLivingDeviceInTx(ctx, tx, arrival), hosted); !errors.As(err, &refused) {
 				server.Raise(err)
 			}
 		}, server.TxReadCommitted)
@@ -203,6 +273,7 @@ func networkLogArrivalStep(ctx context.Context, networkId server.Id, step func(t
 }
 
 func writeNetworkLogArrivalInTx(ctx context.Context, tx server.PgTx, arrival *NetworkLogArrival) {
+	arrival.StateTime = server.NowUtc()
 	var sidecarId *server.Id
 	var version *int64
 	var chain []byte
@@ -230,7 +301,7 @@ func writeNetworkLogArrivalInTx(ctx context.Context, tx server.PgTx, arrival *Ne
 		arrival.GenesisSha256,
 		version,
 		chain,
-		server.NowUtc(),
+		arrival.StateTime,
 	))
 }
 
@@ -257,6 +328,8 @@ func networkLogArrivalReservable(arrival *NetworkLogArrival, hosted bool, moveId
 		return networkLogArrivalConflict(ConfigLogCodeAdopted, nil, "our servers hold a log of the network")
 	case arrival == nil:
 		return nil
+	case arrival.Clearing() && (moveId != server.Id{}):
+		return networkLogArrivalClearing()
 	case arrival.State == NetworkLogArrivalEnded:
 		if arrival.MoveId == moveId {
 			return networkLogArrivalConflict(ConfigLogCodeMoveEnded, nil, "the move was given up")
@@ -348,19 +421,48 @@ func EndNetworkLogArrival(ctx context.Context, networkId server.Id, moveId *serv
 			return networkLogArrivalConflict(ConfigLogCodeMoveWriting, arrival.Tip, "the log is being written")
 		case arrival == nil && moveId == nil:
 			return nil
+		case arrival.Clearing():
+			// its row says what is left to delete
+			if moveId != nil && arrival.MoveId != *moveId {
+				return networkLogArrivalClearing()
+			}
+			return nil
 		case arrival != nil && arrival.State == NetworkLogArrivalReserved && moveId != nil && arrival.MoveId != *moveId:
 			return networkLogArrivalConflict(ConfigLogCodeMoveOther, nil, "another move of the network stands")
 		}
-		ended := &NetworkLogArrival{NetworkId: networkId}
-		if arrival != nil {
-			*ended = *arrival
-		}
-		if moveId != nil && ended.MoveId != *moveId {
+		ended := &NetworkLogArrival{NetworkId: networkId, State: NetworkLogArrivalEnded}
+		if moveId != nil {
 			// its reservation may still be on its way
-			ended = &NetworkLogArrival{NetworkId: networkId, MoveId: *moveId}
+			ended.MoveId = *moveId
+		} else {
+			ended.MoveId = arrival.MoveId
 		}
-		ended.State = NetworkLogArrivalEnded
 		writeNetworkLogArrivalInTx(ctx, tx, ended)
+		return nil
+	})
+}
+
+// How long after a half written move ended its objects are deleted: past the longest a write of it can still run
+// (configLogAdoptWriteMaxTime), which then finds the move ended and writes no head.
+const networkLogArrivalClearAfter = 2*configLogAdoptWriteMaxTime + time.Minute
+
+// The job that deletes what a half written move left, nil where nothing is left: the same request each time, so a second
+// one coalesces with the first.
+func NetworkLogArrivalClearRequest(arrival *NetworkLogArrival) *sidecar.TaskRequest {
+	if !arrival.Clearing() {
+		return nil
+	}
+	startTime := arrival.StateTime.Add(networkLogArrivalClearAfter)
+	args := &DeletedNetworkStorageArgs{Stage: DeletedNetworkStorageStageArrival, NetworkId: arrival.NetworkId, StartMs: startTime.UnixMilli()}
+	return args.Request(startTime, DefaultDeletedNetworkStorageSettings().RunMaxTime)
+}
+
+// Says that nothing of the ended move moveId lies here any more, so another log may come.
+func NetworkLogArrivalCleared(ctx context.Context, networkId server.Id, moveId server.Id) error {
+	return networkLogArrivalStep(ctx, networkId, func(tx server.PgTx, arrival *NetworkLogArrival, hosted bool) error {
+		if arrival.Clearing() && arrival.MoveId == moveId {
+			writeNetworkLogArrivalInTx(ctx, tx, &NetworkLogArrival{NetworkId: networkId, MoveId: moveId, State: NetworkLogArrivalEnded})
+		}
 		return nil
 	})
 }
@@ -374,7 +476,7 @@ func networkLogArrivalWritingInTx(ctx context.Context, tx server.PgTx, networkId
 		networkId,
 	), networkId)
 	server.Raise(err)
-	return arrival != nil && arrival.State == NetworkLogArrivalWriting
+	return arrival != nil && arrival.State == NetworkLogArrivalWriting || arrival.Clearing()
 }
 
 // Whether a move of a log to our servers can be made now: sidecar.yml's storage_move is on, and the network's devices
@@ -558,16 +660,7 @@ func GetNetworkLogDevices(ctx context.Context, networkId server.Id) (devices []*
 				ctx,
 				`
 					SELECT sidecar_identity.sidecar_id, sidecar_identity.identity_public_key, current.client_id
-					FROM sidecar_identity
-					INNER JOIN LATERAL (
-						SELECT sidecar_identity_binding.client_id
-						FROM sidecar_identity_binding
-						WHERE sidecar_identity_binding.sidecar_id = sidecar_identity.sidecar_id
-						ORDER BY sidecar_identity_binding.generation DESC
-						LIMIT 1
-					) current ON true
-					INNER JOIN network_client ON network_client.client_id = current.client_id AND network_client.active = true
-					WHERE sidecar_identity.network_id = $1 AND sidecar_identity.revoke_time IS NULL`+owner+`
+				`+networkLogDeviceFrom+owner+`
 					ORDER BY sidecar_identity.create_time, sidecar_identity.sidecar_id
 				`,
 				networkId,
