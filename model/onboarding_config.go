@@ -512,10 +512,8 @@ const (
 	ExperimentSurfaceOfferIntroStep   = "offer.intro_step"
 	ExperimentSurfaceOfferFinalScreen = "offer.final_screen"
 	ExperimentSurfaceOfferEmail       = "offer.email"
-	ExperimentSurfaceOfferAccount     = "offer.account"
 	// the onboarding mail sequence E1..E5 as a whole
 	ExperimentSurfaceEmailSequence = "email.sequence"
-	ExperimentSurfaceCadence       = "cadence"
 	// which card form the Windows and Linux apps open first when a card
 	// purchase starts: the in-app pay sheet (ur.io /app/pay-sheet in a web
 	// view, the control) or Stripe's hosted Checkout in the system browser

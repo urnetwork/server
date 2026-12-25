@@ -72,6 +72,10 @@ var removedNames = []removedName{
 	{name: "apple_offer_code_batch_prefix"},
 	{name: "apple_custom_offer_code"},
 	{name: "ParseAppleOfferCodeCsv"},
+	// two places for an experiment that no code asks for a variant: one set up
+	// there would assign networks and show them nothing
+	{name: "ExperimentSurfaceOfferAccount"},
+	{name: "ExperimentSurfaceCadence"},
 }
 
 // No Go source outside tests holds a removed name as a word of its own, in

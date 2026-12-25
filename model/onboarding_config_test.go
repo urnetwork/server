@@ -162,7 +162,7 @@ func TestAssignExperiments(t *testing.T) {
 	connect.AssertEqual(t, "offer_screen", c.AssignmentForSurface(networkId, ExperimentSurfaceOfferFinalScreen, now).ExperimentId)
 	connect.AssertEqual(t, "email_sequence", c.AssignmentForSurface(networkId, "email.e1_connect", now).ExperimentId)
 	connect.AssertEqual(t, true, c.AssignmentForSurface(networkId, ExperimentSurfaceOfferEmail, now) == nil)
-	connect.AssertEqual(t, true, c.AssignmentForSurface(networkId, ExperimentSurfaceCadence, now) == nil)
+	connect.AssertEqual(t, true, c.AssignmentForSurface(networkId, "stranger", now) == nil)
 
 	// nothing assigns before the start
 	connect.AssertEqual(t, 0, len(c.AssignExperiments(networkId, time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC))))
