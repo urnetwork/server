@@ -48,4 +48,4 @@ siblings:
   # release modules receive an immutable replacement from the builder.
   - repository: urnetwork/gvisor
     path: gvisor
-    ref: 0e19706f06fbe57278ddc24a88f07a7c3169a7a4
+    ref: ab27c3d7c86a95c2cbf5abe0a3a1982c14693dda
