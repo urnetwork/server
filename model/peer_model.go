@@ -1292,7 +1292,13 @@ func RemoveNetworkPeer(
 // active client. A hosted proxy or provider heartbeat that raced the removal can
 // add its registration back until the transport close stops its resident's
 // heartbeats; it then expires on its own, as every registration did before.
+//
+// The removal has committed, so the slot is freed whatever becomes of the
+// caller: a request that ended as its answer was on its way would otherwise
+// leave it taken until the registration expires.
 func releaseRemovedClientSlot(ctx context.Context, networkId server.Id, clientId server.Id) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), server.TxPostCommitTimeout)
+	defer cancel()
 	operationId := server.NewId()
 	retryNetworkPeerMutation(ctx, func() bool {
 		state := getNetworkPeerMutationState(ctx, networkId, clientId)
