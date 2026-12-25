@@ -41,8 +41,8 @@ const (
 	// A write's objects are looked for in pieces of this many bytes, one after another.
 	life5ErasurePieceByteCount = 32
 	// Of an object past this size, a segment, one piece in every life5ErasureLargeStep bytes is looked for.
-	life5ErasureLargeByteCount = 64 << 10
-	life5ErasureLargeStep      = 1 << 10
+	life5ErasureLargeByteCount = 64 * 1024
+	life5ErasureLargeStep      = 1024
 )
 
 // How far apart the pieces of byteCount bytes are looked for.

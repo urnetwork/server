@@ -602,12 +602,15 @@ type ExchangeSettings struct {
 	// own next refresh up to ExchangeResidentTtl/4 later
 	// (resident_registration_recheck.go). The spread stays well under the 45 s
 	// after which the clients' streams give a silent peer up. A nonpositive
-	// spread leaves each resident to its own refresh. Refused messages have
-	// the sample read at most once every ResidentRecheckSampleInterval.
+	// spread leaves each resident to its own refresh. The process has the
+	// sample read at most once every ResidentRecheckSampleInterval, and at
+	// most ResidentRecheckMaxReadCount of its looks wait for Redis at once,
+	// which leaves a slow Redis to the packets' own reads.
 	ResidentRecheckSpread         time.Duration
 	ResidentRecheckInterval       time.Duration
 	ResidentRecheckSampleCount    int
 	ResidentRecheckSampleInterval time.Duration
+	ResidentRecheckMaxReadCount   int
 	// How long a nomination abandoned after its writes may spend removing them:
 	// its resident record, and the client's concurrent client hold and sidecar
 	// entry its gates added. Past it, each lapses by its own ttl
@@ -830,6 +833,7 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		ResidentRecheckInterval:            5 * time.Millisecond,
 		ResidentRecheckSampleCount:         2,
 		ResidentRecheckSampleInterval:      time.Second,
+		ResidentRecheckMaxReadCount:        32,
 		AbandonedNominationCleanupTimeout:  time.Second,
 		// network peers re-enabled on the PEERS2 poll architecture (PEERS2.md) —
 		// the pubsub delivery that caused the 2026-07-15 outage is gone (no
@@ -1731,15 +1735,17 @@ func residentReplaced(ctx context.Context, clientId server.Id, residentId server
 // registration every ExchangeResidentTtl/4 after the last refresh ends, until
 // the resident ends or a refresh finds it replaced. The wait is on the
 // exchange's timer sweep, so a refresh may come one sweep tick late, against a
-// registration ttl four refreshes long (LBALTOPT2.md §8.1). A refresh comes
-// early when another resident found that the registry lost records
-// (resident_registration_recheck.go).
+// registration ttl four refreshes long (LBALTOPT2.md §8.1). Between two of them
+// the resident looks whether its record is there, when another found that the
+// registry lost records (resident_registration_recheck.go).
 func (self *Exchange) runResidentRegistrationRefresh(resident *Resident) {
 	defer resident.Cancel()
 	recheck := self.residentRecheck.next()
 	refreshTimer := self.timerSweep.NewTimer(self.settings.ExchangeResidentTtl / 4)
 	defer refreshTimer.Stop()
 	refreshTime := time.Now().Add(self.settings.ExchangeResidentTtl / 4)
+	// the timer is set for a look before refreshTime
+	looking := false
 	for {
 		select {
 		case <-resident.Done():
@@ -1747,12 +1753,23 @@ func (self *Exchange) runResidentRegistrationRefresh(resident *Resident) {
 		case <-recheck:
 			recheck = self.residentRecheck.next()
 			delay := self.residentRecheck.delay()
-			if recheckTime := time.Now().Add(delay); recheckTime.Before(refreshTime) {
-				refreshTime = recheckTime
+			if !looking && time.Now().Add(delay).Before(refreshTime) {
+				looking = true
 				refreshTimer.Reset(delay)
 			}
 			continue
 		case <-refreshTimer.C:
+		}
+		if looking {
+			looking = false
+			refreshTimer.Reset(time.Until(refreshTime))
+			gone, due := self.lookAtResidentRecord(resident, refreshTimer.C)
+			if gone {
+				return
+			}
+			if !due {
+				continue
+			}
 		}
 
 		refresh := self.refreshResidentRegistration
@@ -5969,7 +5986,7 @@ func (self *Resident) processClientForward(path connect.TransferPath, transferFr
 					glog.Infof("[rf]abuse no active contract %s->%s\n", sourceId, destinationId)
 				}
 				abuseDroppedCounter.Inc()
-				self.exchange.recheckAfterRefusedForward(self)
+				self.exchange.recheckAfterRefusedForward()
 				return nil
 			}
 		}

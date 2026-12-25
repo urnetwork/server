@@ -117,7 +117,7 @@ func readSafetySettingsDisclosureFixture(t *testing.T) []*sidecar.ComputePolicyD
 		disclosures = append(disclosures, entry)
 		ids = append(ids, entry.Id)
 	}
-	wantIDs := []string{
+	wantIds := []string{
 		"inference:local", "inference:chutes", "inference:engy", "inference:saygm",
 		"harness:claude", "harness:codex", "harness:grok", "harness:agy", "harness:gemini", "harness:copilot",
 		"enclave:hippius", "enclave:lium", "enclave:cathedral", "enclave:gcp", "enclave:aws",
@@ -128,11 +128,11 @@ func readSafetySettingsDisclosureFixture(t *testing.T) []*sidecar.ComputePolicyD
 	// Pin the additional entry to the paired registry, independently of
 	// the JSON. Without that entry the earlier registry must still match.
 	if _, err := sidecar.ParseComputeDisclosureId("plan:google", sidecar.DefaultComputeDisclosureSettings()); err == nil {
-		wantIDs = append(wantIDs, "plan:google")
+		wantIds = append(wantIds, "plan:google")
 	}
-	wantIDs = append(wantIDs, "import:enclave")
-	if !slices.Equal(ids, wantIDs) {
-		t.Fatalf("authored non-search disclosure IDs: got %v, want %v", ids, wantIDs)
+	wantIds = append(wantIds, "import:enclave")
+	if !slices.Equal(ids, wantIds) {
+		t.Fatalf("authored non-search disclosure IDs: got %v, want %v", ids, wantIds)
 	}
 	return disclosures
 }

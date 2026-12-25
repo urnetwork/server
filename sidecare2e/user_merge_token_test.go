@@ -82,16 +82,16 @@ func (self *mergeTlsSite) routes(ctx context.Context, t testing.TB, routes ...si
 // Sets the site's invite list as its owner does on the desktop.
 func (self *mergeTlsSite) invite(ctx context.Context, t testing.TB, emails ...string) {
 	t.Helper()
-	if err := self.saveInvites(ctx, emails...); err != nil {
+	if err := self.saveInvites(ctx, sidecar.TlsSignInRulesSaved, emails...); err != nil {
 		t.Fatal(err)
 	}
 	self.follow(ctx, t)
 }
 
-// Asks once for emails to be the site's invitations.
-func (self *mergeTlsSite) saveInvites(ctx context.Context, emails ...string) error {
+// Asks once for emails to be the site's invitations, which must come to rules.
+func (self *mergeTlsSite) saveInvites(ctx context.Context, rules string, emails ...string) error {
 	result, err := self.publisher.device.Sidecar().SetTlsInvites(ctx, sidecar.Id(self.publisher.network.NetworkId), self.name(), emails, sidecar.SidecarActConfirmed)
-	if err != nil || result.Rules != sidecar.TlsSignInRulesSaved {
+	if err != nil || result.Rules != rules {
 		return fmt.Errorf("invite to %s: %+v, %v", self.host, result, err)
 	}
 	return nil
@@ -150,7 +150,12 @@ func merge9Invites(ctx context.Context, t testing.TB, world *mergeTlsWorld, room
 		}
 	}
 	refused("a site that invites nobody", login(room))
-	world.qualification.savesOnce(ctx, t, world.World, room.publisher.device, func() error { return room.saveInvites(ctx, work, guest) })
+	world.qualification.savesOnce(ctx, t, world.World, room.publisher.device, func(again bool) error {
+		if again {
+			return room.saveInvites(ctx, sidecar.TlsSignInRulesUnchanged, work, guest)
+		}
+		return room.saveInvites(ctx, sidecar.TlsSignInRulesSaved, work, guest)
+	})
 	room.follow(ctx, t)
 	den.invite(ctx, t, guest)
 	roomLogin, denLogin := login(room, work, guest), login(den, guest)

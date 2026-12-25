@@ -443,7 +443,8 @@ func (self *merge5Network) removeLosing(ctx context.Context, t testing.TB, clien
 		t.Helper()
 		if err := controlPlaneAwait(ctx, merge5ScreenTimeout, 20*time.Millisecond, func() (bool, error) {
 			snapshot := devices.GetSnapshot()
-			if snapshot.ErrorId != sdk.ManageDevicesErrorNone {
+			// the screen says what the last try came to until this one ends
+			if snapshot.ErrorId != sdk.ManageDevicesErrorNone && snapshot.RemovingClientId == nil {
 				return false, fmt.Errorf("the screen says %q", snapshot.ErrorId)
 			}
 			found := false

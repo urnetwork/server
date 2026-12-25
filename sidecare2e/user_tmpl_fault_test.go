@@ -22,6 +22,9 @@ import (
 // Build1 asks a host or a store that gave it no answer again after this, not after the product's minute.
 const tmplFaultAgain = 5 * time.Second
 
+// How often evs refuses a write in a row, well under the tries a push has (EvsSettings.PushRetryCount).
+const tmplFaultRefusals = 3
+
 // Loses evs's answer to the next entries that core writes in Dana's vault. Evs has them, so core has to ask again and they
 // must stand there once.
 func (self *tmplChecksWorld) lostWrite(core *sidecar.Sidecar) sidecart3.T3ApiFault {
@@ -31,9 +34,12 @@ func (self *tmplChecksWorld) lostWrite(core *sidecar.Sidecar) sidecart3.T3ApiFau
 	return fault
 }
 
-// Has evs turn core's next count requests away, whatever they are for, as while it starts again.
-func (self *tmplChecksWorld) turnedAway(core *sidecar.Sidecar, count int) sidecart3.T3ApiFault {
-	return sidecart3.T3ApiFault{Service: WorldBlockEvs, Match: userAskedBy(core.Identity().ClientId), Status: http.StatusServiceUnavailable, Count: count}
+// Has evs refuse the next entries that core writes in Dana's vault, as while it starts again. Core asks again a second apart
+// and they must stand there once. Only those: core's own reads would use the refusals up before its write.
+func (self *tmplChecksWorld) refusedWrite(core *sidecar.Sidecar) sidecart3.T3ApiFault {
+	fault := self.lostWrite(core)
+	fault.Status, fault.Count = http.StatusServiceUnavailable, tmplFaultRefusals
+	return fault
 }
 
 // The next point of the journey, as disturb, where the run's fault meets what the product asks of the git host.

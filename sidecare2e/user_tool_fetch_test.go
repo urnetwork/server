@@ -710,7 +710,7 @@ func TestE2eUserTool2HostilePages(t *testing.T) {
 				t.Fatalf("the bomb at %s was read past its caps: truncated %t, %d wire bytes, %d of text, %v", path, page.Truncated, page.Bytes, len(page.Text), err)
 			}
 		}
-		qualification.checkpoint(t, world.World)
+		qualification.seversPage(ctx, t, world)
 		output, errorOutput, err := desk.run(ctx, "fetch", "https://"+host+"/endless", "--json")
 		if err != nil {
 			if !strings.Contains(errorOutput, sidecar.FetchCodeTimeout) {
@@ -737,8 +737,8 @@ func TestE2eUserTool2HostilePages(t *testing.T) {
 		if output := desk.mustRun(ctx, "fetch", "https://"+host+"/after"); !strings.Contains(output, "opens at noon") {
 			t.Fatalf("the device read no page after the hostile ones:\n%s", output)
 		}
+		qualification.seversRobots(ctx, t, world)
 		checkUserTool2Requests(t, public)
-		qualification.checkpoint(t, world.World)
 
 		closing := world.closing
 		closing.plant(map[string]string{"a site she reads": host, "a page's text": "The information desk can list the times of"})
