@@ -65,6 +65,7 @@ var tmplCiReports = map[string]string{
 	"Gremlins": "mutants.json", "cargo-mutants": "mutants.out/outcomes.json", "PIT": "build/reports/pitest/mutations.xml", "StrykerJS": "reports/mutation/mutation.json",
 }
 
+// The world of the templates that work in a CI enclave: Dana's laptop and phone, the git host and the enclave.
 type tmplCiWorld struct {
 	*computeEnclaveWorld
 	laptop, phone *enclaveSponsor

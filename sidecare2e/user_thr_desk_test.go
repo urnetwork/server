@@ -41,6 +41,7 @@ const (
 	thrReadEvery = 250 * time.Millisecond
 )
 
+// The desk of the THR cases: the person's repositories, their Harness and the clock it reads.
 type thrDesk struct {
 	*userToolWorld
 	t     testing.TB

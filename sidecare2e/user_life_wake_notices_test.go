@@ -392,6 +392,7 @@ func (self *life7DeskTransport) RoundTrip(request *http.Request) (*http.Response
 	return transport.RoundTrip(request)
 }
 
+// Lets a func hear the app's notifications.
 type life7NotificationListener func(notification string)
 
 func (self life7NotificationListener) OnNotification(notificationJson string) { self(notificationJson) }
@@ -433,6 +434,7 @@ func (self *life7Help) write(ctx context.Context, t testing.TB, phone *life7Phon
 	return entry
 }
 
+// Lets a func take the one answer of a send.
 type life7SendCallback func(answer string, err error)
 
 func (self life7SendCallback) Result(answerJson string, err error) { self(answerJson, err) }

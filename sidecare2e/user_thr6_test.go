@@ -64,6 +64,7 @@ type thr6Session struct {
 	closed bool
 }
 
+// THR-6's day: three harnesses at work on one desk, and the threads they left.
 type thr6Work struct {
 	*thrDesk
 	till, site, poster  string

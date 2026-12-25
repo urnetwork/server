@@ -43,6 +43,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
+// How soon a list of listeners shows elsewhere, and how the case waits for it.
 type net6HomeSettings struct {
 	// How soon another device shows a change of a list, INTEGRATION.md's minute.
 	ShowTimeout time.Duration

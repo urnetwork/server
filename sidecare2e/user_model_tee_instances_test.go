@@ -536,6 +536,7 @@ func (self *userModel4Person) checkRecord(ctx context.Context, sent int, faulty 
 	}
 }
 
+// One scheduled run of MODEL-4, and the faults it added.
 type userModel4Qualification struct {
 	seed      string
 	chaos     bool

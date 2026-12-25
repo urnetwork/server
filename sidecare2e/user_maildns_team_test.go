@@ -48,6 +48,7 @@ const (
 	userMaildnsConnectNs2 = "ns2.examplehost.example."
 )
 
+// What a case of a Team's mail records sets of its world.
 type userMaildnsSettings struct {
 	CaseTimeout time.Duration
 	// The services a case needs past the three every device does.

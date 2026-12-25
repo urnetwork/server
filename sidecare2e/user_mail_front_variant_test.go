@@ -51,6 +51,7 @@ const (
 	userMail8StrictWords = "could not redirect a DANE-validating sender's mail"
 )
 
+// What a case sets of the servers and the internet in front of a Team's own mail servers.
 type userMail8Settings struct {
 	// How often the edge probes a server and a server reads its assignment, minutes in production.
 	ProbeInterval  time.Duration
@@ -72,6 +73,7 @@ func defaultUserMail8Settings() *userMail8Settings {
 	}
 }
 
+// A Team that runs mail servers of its own, and what senders on the internet wrote to it.
 type userMail8Team struct {
 	*userMail5Team
 	front    *userMail8Settings

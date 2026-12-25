@@ -52,6 +52,7 @@ const (
 //go:embed testdata/notice/team_answer.json
 var noticeAnswerCatalog []byte
 
+// What the page behind a notice's link says in one language, as its catalog has it.
 type noticeAnswerCopy struct {
 	Bill, Purpose, Save, Saved, Ask, Asked, Support string
 	Person, Agent                                   string
@@ -149,6 +150,7 @@ const noticeReadPage = `(async () => {
 	}
 })()`
 
+// The page behind a notice's link, open in a browser.
 type noticeAnswerPage struct {
 	*tierPage
 }

@@ -53,6 +53,7 @@ type tmplWeeklyJob struct {
 	told []string
 }
 
+// The checks' world for the templates that run each week, with the jobs they leave at the git host.
 type tmplWeeklyWorld struct {
 	*tmplChecksWorld
 	jobsLock sync.Mutex

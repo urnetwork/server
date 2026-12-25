@@ -627,6 +627,7 @@ func readUserTeam1Proposals(t testing.TB, app *sdk.Sidecar) ([]*userTeam1Proposa
 	return answer.Proposals, text
 }
 
+// A decision's answer where the Team asks for a second Admin.
 type userTeam1Cosigned struct {
 	userDecTeamAnswer
 	Cosign *struct {

@@ -35,6 +35,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench/record"
 )
 
+// How the model of a run ends its work: it files each thread that is left, or leaves some without a word.
 type thr17Style string
 
 const (

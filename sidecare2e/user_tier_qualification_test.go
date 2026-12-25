@@ -31,6 +31,7 @@ type userTierSheetQualification struct {
 	evidence    userTierSheetEvidence
 }
 
+// What a Stripe child tells its parent of the run.
 type userTierSheetEvidence struct {
 	Case   string   `json:"case"`
 	Seed   string   `json:"seed"`

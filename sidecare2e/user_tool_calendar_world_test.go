@@ -99,6 +99,7 @@ func userTool3Ics(method string, events ...*userTool3Event) string {
 	return strings.Join(append(lines, "END:VCALENDAR", ""), "\r\n")
 }
 
+// TOOL-3 with its calendars, and all that must stay out of an agent's sight.
 type userTool3 struct {
 	t        testing.TB
 	world    *userToolWorld

@@ -92,6 +92,7 @@ func (self *notice7Mailbox) take(template string) []string {
 	return taken
 }
 
+// NOTICE-7's world with its mailbox, and the notices already read.
 type notice7World struct {
 	*World
 	api     *sidecart3.T3Api

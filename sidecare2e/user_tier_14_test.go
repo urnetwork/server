@@ -243,6 +243,7 @@ func TestE2eUserTier14Open(t *testing.T) {
 	run.report(t)
 }
 
+// The gateway's answer to a harness's request, as the harness got it.
 type tier14Answer struct {
 	Status int    `json:"status"`
 	Body   string `json:"body"`

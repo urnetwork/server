@@ -251,6 +251,7 @@ type userModelPage struct {
 	shown func(line string)
 }
 
+// One answer of the page Worker to the bot tab.
 type userModelPageReply struct {
 	Id      string          `json:"id"`
 	Ok      bool            `json:"ok"`
@@ -310,6 +311,7 @@ func openUserModelPageTexts(t testing.TB, running *sidecar.Sidecar) *userModelPa
 	return &userModelPageTexts{DisclosurePageHost: host}
 }
 
+// The page Worker's answer to a look at the provider's text.
 type userModelPageTextsReply struct {
 	Ok          bool                        `json:"ok"`
 	Code        string                      `json:"code"`

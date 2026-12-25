@@ -49,6 +49,7 @@ const (
 	userImportRoomModelName = computetest.ScriptedModelDefaultName
 )
 
+// What a case sets of the world whose imports run in enclaves of this test's host.
 type userImportRoomWorldSettings struct {
 	// The person's network name.
 	Name string
@@ -139,6 +140,7 @@ type userImportRoomWorldSettings struct {
 	HostsRepository bool
 }
 
+// A person's network whose imports run in enclaves of this test's host, each with the room's own daemon.
 type userImportRoomWorld struct {
 	*userToolWorld
 	t        testing.TB
@@ -1054,6 +1056,7 @@ func (self *userImportRoomWorld) ReserveImport(ctx context.Context, claim sideca
 	return &userImportRoomLease{world: self, claim: claim}, ctx.Err()
 }
 
+// The enclave one import holds, by the claim it was made under.
 type userImportRoomLease struct {
 	world  *userImportRoomWorld
 	claim  sidecar.ProgramImportClaimForTest

@@ -123,6 +123,7 @@ func TestE2eUserPay3Laptop(t *testing.T) {
 	run.qualify(t, childOutput, ranChild)
 }
 
+// Dana's laptop in PAY-3, and each state of her credit that its app heard.
 type userPay3Laptop struct {
 	*userPayDoors
 	world *computeLedgerStripeFixture

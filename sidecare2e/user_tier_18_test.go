@@ -260,6 +260,7 @@ func (self *tierPage) requireStack(t testing.TB) {
 	}
 }
 
+// What the browser's script measured of the page's moving picture.
 type tierBeam struct {
 	Labels   []struct{ Key, Words string }
 	Devices  int
@@ -301,6 +302,7 @@ func (self *tierPage) requireBeam(t testing.TB) {
 	}
 }
 
+// What the browser's script saw of the picture where the person asks for less motion.
 type tierStill struct {
 	Selected []string
 	Scrub    string

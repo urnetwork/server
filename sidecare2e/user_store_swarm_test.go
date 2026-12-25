@@ -108,6 +108,7 @@ type userStore5Swarm struct {
 	note *caseRepoFile
 }
 
+// One agent of the swarm, with its machine, its clone and its own branch.
 type userStore5Agent struct {
 	index  int
 	native *userVariantNative

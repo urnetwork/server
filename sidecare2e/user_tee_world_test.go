@@ -978,6 +978,7 @@ func (self *userTeeWorld) runBroker(ctx context.Context, listeners *worldBlockLi
 	return nil
 }
 
+// Lets a func answer the requests of an HTTP client.
 type userTeeRoundTripper func(*http.Request) (*http.Response, error)
 
 func (self userTeeRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {

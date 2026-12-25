@@ -759,6 +759,7 @@ type userStore2Scratch struct {
 	written []*userStore2Stored
 }
 
+// One version of the scratch file as the store keeps it.
 type userStore2Stored struct {
 	version int64
 	body    []byte

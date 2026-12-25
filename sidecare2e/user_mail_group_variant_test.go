@@ -73,6 +73,7 @@ type userMail5Receiver struct {
 	SpkiSha256 []byte
 }
 
+// A Team with its own mail domain, the devices that receive its mail and the people who read it.
 type userMail5Team struct {
 	*userVariantWorld
 	settings *bwHomeSettings

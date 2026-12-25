@@ -50,6 +50,7 @@ const (
 	sitePageKeyOrigin = "https://sidecar.ur.io"
 )
 
+// What a case sets of the browser that opens ur.io's page.
 type sitePageSettings struct {
 	// The browser's name as a device, in the front's log and faults.
 	Name string
@@ -157,6 +158,7 @@ type sitePageStorage struct {
 	}
 }
 
+// ur.io's page in a real browser, which a script on its standard input and output drives.
 type sitePage struct {
 	settings *sitePageSettings
 	world    *userVariantWorld

@@ -41,6 +41,7 @@ const (
 	maildnsPrivateWatch  = "sam's laptop's zone watch"
 )
 
+// What MAILDNS-18 sets beside the managed world's own settings.
 type maildnsPrivateSettings struct {
 	*maildnsManagedSettings
 	// how often the zone watch passes, for its six hours
@@ -561,6 +562,7 @@ func (self *maildnsPrivateCanary) check(t testing.TB) {
 	}
 }
 
+// One report the platform took of a message, and the day and the route it may be counted under.
 type maildnsPrivateReceipt struct {
 	canary *maildnsPrivateCanary
 	day    string

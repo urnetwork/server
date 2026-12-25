@@ -322,6 +322,7 @@ func (self *userStore1Journey) arrangeClose(ctx context.Context, t testing.TB, c
 	})
 }
 
+// One repo and its devices as STORE-1 goes on with them.
 type userStore1Journey struct {
 	world  *userVariantWorld
 	run    *userVariantRun

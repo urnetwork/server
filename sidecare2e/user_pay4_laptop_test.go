@@ -187,6 +187,7 @@ func requireUserPay4Budgets(ctx context.Context, laptop *userPayDoors, want map[
 	}
 }
 
+// What ur printed of a raise that waited for a yes.
 type userPay4RaiseResult struct {
 	output string
 	err    error

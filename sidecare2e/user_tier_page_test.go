@@ -295,6 +295,7 @@ func (self *tierPage) close() {
 	self.site.browser.call(t, "", "Target.closeTarget", map[string]string{"targetId": self.targetId}, nil)
 }
 
+// One row of a table of the page.
 type tierPageRow struct {
 	Name  string
 	Cells []string
@@ -318,6 +319,7 @@ type tierPagePlans struct {
 	Words       string
 }
 
+// One model as the page lists it.
 type tierPageModel struct {
 	Name  string
 	Words string

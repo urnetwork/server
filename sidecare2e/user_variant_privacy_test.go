@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
+// What the servers of a variant's world may not hold: the case's own words, looked for in requests, stores and logs.
 type userVariantPrivacy struct {
 	Capture *sidecartest.PrivacyCapture
 	logged  *userVariantLog

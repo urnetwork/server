@@ -67,6 +67,7 @@ const (
 	tierReserveRefused = "refused file"
 )
 
+// What a case sets of the storage reserve's world.
 type tierReserveArgs struct {
 	closing       *caseClose
 	qualification *tierQualification

@@ -402,6 +402,7 @@ type mergeTlsIssuer struct {
 	forge func(*mergeTlsTokens)
 }
 
+// The token endpoint's answer to a visitor's sign-in.
 type mergeTlsTokens struct {
 	IdToken     string `json:"id_token"`
 	ChargeGrant string `json:"charge_grant"`

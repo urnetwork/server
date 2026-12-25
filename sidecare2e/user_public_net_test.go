@@ -69,6 +69,7 @@ const userPublicNetSeed = "user public net"
 
 var errUserPublicNetUnserved = errors.New("the public net serves nothing at that address")
 
+// What a case sets of its stand-in for the public internet.
 type userPublicNetSettings struct {
 	// How many volunteers provide an exit. A search leaves by another exit than
 	// the one before it, and waits for one where a single exit is on offer.
@@ -104,6 +105,8 @@ type userPublicNetDial struct {
 	Served   bool
 }
 
+// A stand-in for the public internet: its names, its hosts and the exits a search leaves by. Its methods may be called
+// from any goroutine.
 type userPublicNet struct {
 	t        testing.TB
 	settings *userPublicNetSettings
@@ -563,6 +566,7 @@ var userPublicNetRoots struct {
 	resolver *userPublicNetAuthority
 }
 
+// The certificate authority the stand-in's hosts are trusted by.
 type userPublicNetAuthority struct {
 	root *x509.Certificate
 	key  *ecdsa.PrivateKey

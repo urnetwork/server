@@ -49,6 +49,7 @@ var userToolCalendarTools = []string{
 	sidecar.CalendarToolList, sidecar.CalendarToolAdd, sidecar.CalendarToolUpdate, sidecar.CalendarToolDelete,
 }
 
+// The companies a person connects accounts of: Google, Microsoft, a studio and an employer, each a stand-in.
 type userToolServices struct {
 	t      testing.TB
 	public *userPublicNet
@@ -581,6 +582,7 @@ func (self *userToolSignedIn) String() string {
 	return string(text)
 }
 
+// Passes on the address the app opens for a sign-in.
 type userToolConnectListener chan string
 
 // See sdk.SidecarConnectListener.
@@ -708,6 +710,7 @@ type userToolServiceApi struct {
 	calls     []*userToolServiceCall
 }
 
+// One note of the studio's.
 type userToolNote struct {
 	Id    string `json:"id"`
 	Title string `json:"title"`

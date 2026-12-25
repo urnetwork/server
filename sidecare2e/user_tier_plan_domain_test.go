@@ -466,6 +466,7 @@ func (self *userTierPlanSite) checkMailRecords(ctx context.Context, t testing.TB
 	}
 }
 
+// Lets a func take the app's answer about the mail records.
 type userTierPlanRecordsCallback func(records *sdk.SidecarMailRecords, err error)
 
 func (self userTierPlanRecordsCallback) Result(records *sdk.SidecarMailRecords, err error) {

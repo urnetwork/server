@@ -49,6 +49,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 )
 
+// What a case of a network's own mail records sets beside the managed world's own settings.
 type maildnsSetSettings struct {
 	*maildnsManagedSettings
 	// the blocks beside evs, gkm, sockets, mxedge, dns and dnsedge
@@ -550,6 +551,7 @@ type maildnsSetNetwork struct {
 	device string
 }
 
+// What a new network of the case is: whether it receives mail, what it paid and what its document grants.
 type maildnsSetNetworkArgs struct {
 	// the laptop receives mail
 	Receive bool

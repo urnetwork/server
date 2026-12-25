@@ -114,6 +114,8 @@ type userTeeRelayed struct {
 	size int
 }
 
+// One connection through the relay, and each record of the enclave's that crossed it. The relay's goroutines add to it
+// while the test reads.
 type userTeeRelayFlow struct {
 	stateLock sync.Mutex
 	seen      []userTeeRelayed

@@ -39,6 +39,7 @@ const (
 // An age as a row begins with it.
 var thr9Age = regexp.MustCompile(`^(• )?[0-9]+[mhd] · `)
 
+// THR-9's review: two agents at work, one of which waits for an answer.
 type thr9Review struct {
 	*thrDesk
 	app string

@@ -33,6 +33,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
+// How long the steps of a NET case may take.
 type userNetSettings struct {
 	// How long one step of a case may take: a device's start, a decision's way back, a rule's to every device.
 	StepTimeout time.Duration
@@ -657,11 +658,13 @@ func callUserNetMcp(ctx context.Context, t testing.TB, session *mcpclient.Client
 	return filing
 }
 
+// One private name as an agent's tool lists it.
 type userNetMcpName struct {
 	Name    string `json:"name"`
 	Address string `json:"address"`
 }
 
+// One rule of the network as an agent's tool lists it.
 type userNetMcpRule struct {
 	RuleId   string   `json:"rule_id"`
 	Kind     string   `json:"kind"`
@@ -672,6 +675,7 @@ type userNetMcpRule struct {
 	Ports    []string `json:"ports"`
 }
 
+// One forward the laptop holds, as an agent's tool lists it.
 type userNetMcpHeldForward struct {
 	ForwardId  string `json:"forward_id"`
 	Target     string `json:"target"`

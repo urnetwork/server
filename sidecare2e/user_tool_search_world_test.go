@@ -84,6 +84,7 @@ var userToolSearchSignerTables = []string{
 	"search_signer_screen", "search_signer_operator_stop",
 }
 
+// What a case sets of paid web search.
 type userToolSearchSettings struct {
 	// How soon the broker asks the signer for final authorizations, and the
 	// signer's own jobs run.
@@ -105,6 +106,7 @@ func defaultUserToolSearchSettings() *userToolSearchSettings {
 	}
 }
 
+// Paid web search with all that stands behind it: the chain, the search provider and the broker's signed price.
 type userToolSearch struct {
 	t        testing.TB
 	settings *userToolSearchSettings
@@ -848,6 +850,7 @@ type userToolSearchWire struct {
 	losing    int
 }
 
+// One request the compute block was sent, and its answer.
 type userToolSearchExchange struct {
 	path    string
 	status  int

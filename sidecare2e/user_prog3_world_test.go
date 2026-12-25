@@ -70,6 +70,7 @@ func (self *prog3Settings) statusLimit() time.Duration {
 	return sidecar.DefaultSkillSettings().StatusMinInterval + self.StatusTravel
 }
 
+// PROG-3's world: a program that moves from the laptop to an enclave of its own, and what each side runs it on.
 type prog3World struct {
 	*userVariantWorld
 	settings *prog3Settings

@@ -62,6 +62,7 @@ const (
 	userVariantNas    = "nas"
 )
 
+// What a case sets of a variant's world.
 type userVariantSettings struct {
 	// hosted, store or island
 	Variant string
@@ -147,6 +148,7 @@ type userVariantNative struct {
 	profile *s5NativeUr
 }
 
+// Dana's network on one variant: hosted, or with its store on a device of hers.
 type userVariantWorld struct {
 	World    *World
 	Space    *sdk.NetworkSpace
