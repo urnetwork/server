@@ -556,6 +556,9 @@ type enclaveRooms struct {
 	rooms     map[string]*enclaveRoom
 	// The idempotency key each room was made under.
 	created []*enclaveRoom
+	// The number of the newest room. A room joins created only once its guest's Sidecar started, and by then another
+	// person's create may have come, whose room is another one.
+	number int
 	// The next rooms to be made whose guests answer with another room's identity, and then those whose guests never boot.
 	impostors, silent int
 	// The calls that were none of those the product makes of a room, its exec channel's among them.
@@ -680,6 +683,25 @@ func (self *enclaveRooms) silence(count int) {
 	self.silent = count
 }
 
+// The room made under key, or a new one with an id that no other room has, whose guest is still to be started.
+func (self *enclaveRooms) take(key string, body []byte, enclaveId string) (*enclaveRoom, bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if index := slices.IndexFunc(self.created, func(room *enclaveRoom) bool { return room.key == key }); 0 <= index {
+		return self.created[index], false
+	}
+	self.number += 1
+	room := &enclaveRoom{
+		id: fmt.Sprintf("room-%d", self.number), key: key, body: body, status: "running", enclaveId: enclaveId,
+		impostor: 0 < self.impostors, silent: self.impostors == 0 && 0 < self.silent, done: make(chan struct{}),
+	}
+	if room.silent {
+		self.silent -= 1
+	}
+	self.impostors = max(self.impostors-1, 0)
+	return room, true
+}
+
 // Makes one room under its idempotency key and boots its guest from the environment the broker gave it.
 func (self *enclaveRooms) create(request *http.Request) (*enclaveRoom, error) {
 	body, err := io.ReadAll(request.Body)
@@ -705,23 +727,7 @@ func (self *enclaveRooms) create(request *http.Request) (*enclaveRoom, error) {
 	if key == "" {
 		return nil, errors.New("a create with no idempotency key")
 	}
-	room, made := func() (*enclaveRoom, bool) {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		if index := slices.IndexFunc(self.created, func(room *enclaveRoom) bool { return room.key == key }); 0 <= index {
-			return self.created[index], false
-		}
-		room := &enclaveRoom{
-			id: fmt.Sprintf("room-%d", len(self.created)+1), key: key, body: body, status: "running",
-			enclaveId: asked.EnvVars[sidecar.EnclaveLaunchEnclaveIdVariable], impostor: 0 < self.impostors,
-			silent: self.impostors == 0 && 0 < self.silent, done: make(chan struct{}),
-		}
-		if room.silent {
-			self.silent -= 1
-		}
-		self.impostors = max(self.impostors-1, 0)
-		return room, true
-	}()
+	room, made := self.take(key, body, asked.EnvVars[sidecar.EnclaveLaunchEnclaveIdVariable])
 	if !made {
 		return room, nil
 	}

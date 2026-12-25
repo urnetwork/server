@@ -250,3 +250,21 @@ func TestComputeEnclaveResumedByAnotherDevice(t *testing.T) {
 		}
 	})
 }
+
+// Two creates at once get a room each: the second may come while the guest of the first is still being started, before
+// its room is among those made.
+func TestComputeEnclaveRoomsAtOnce(t *testing.T) {
+	rooms := &enclaveRooms{rooms: map[string]*enclaveRoom{}}
+	first, made := rooms.take("dana", nil, "dana-1")
+	if !made {
+		t.Fatal("the first create made no room")
+	}
+	second, made := rooms.take("erin", nil, "erin-1")
+	if !made || second.id == first.id {
+		t.Fatalf("the second create made %t the room %q beside %q", made, second.id, first.id)
+	}
+	rooms.created = append(rooms.created, first)
+	if again, made := rooms.take("dana", nil, "dana-1"); made || again != first {
+		t.Errorf("the first create asked again made %t the room %q", made, again.id)
+	}
+}
