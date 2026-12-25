@@ -307,9 +307,9 @@ func deletedNetworkSidecarHoldTables() []*holdDeletionTable {
 // (cert-1); last, any custom host of the network that no domain row stands for, so none outlives it.
 //
 // The order a domain's removal and §12.6's write path take: the domain rows locked first, as a domain's removal takes
-// its row first; then the network's zones, before the dns_root row the map's raise takes, as every zone write takes
-// them. The zone withdrawal after (DnsWithdrawNetworkInTx) takes those zone locks again without a wait. A no-op while
-// the binary does not link what custom hosts read.
+// its row first; then the network's label lock and its zones', before the dns_root row the map's raise takes, as every
+// zone write takes them. The zone withdrawal after (DnsWithdrawNetworkInTx) takes those locks again without a wait. A
+// no-op while the binary does not link what custom hosts read.
 func removeDeletedNetworkDomainRowsInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
 	if !dnsCustomHostLinked() {
 		return
@@ -327,6 +327,7 @@ func removeDeletedNetworkDomainRowsInTx(ctx context.Context, tx server.PgTx, net
 			domains = append(domains, domain)
 		}
 	})
+	lockDnsLabelInTx(ctx, tx, networkId)
 	roots := getNetworkDnsRootsInTx(ctx, tx, networkId)
 	slices.Sort(roots)
 	for _, root := range roots {

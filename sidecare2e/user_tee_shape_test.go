@@ -89,7 +89,7 @@ func (self *userTeeSpeaker) give(answer *userTeeSpoken) {
 	self.answers = append(self.answers, answer)
 }
 
-// How many answers were spoken.
+// How many tokens were spoken.
 func (self *userTeeSpeaker) spokenCount() int {
 	self.speakLock.Lock()
 	defer self.speakLock.Unlock()

@@ -8,7 +8,9 @@ package scim
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,8 +148,7 @@ func TestScimDeactivationEndsAPersonWhoJoinsAfterTheQueue(t *testing.T) {
 		earlyBearer := self.invite(t, early, 30)
 		earlyScimUserId := self.provision(t, early)
 
-		self.advance(9 * 24 * time.Hour)
-		model.RemoveExpiredNetworkScimChanges(self.ctx, self.clock().Add(-self.settings.Queue.ChangeRetention))
+		self.forgetTheQueue()
 		for _, joiner := range []struct {
 			person       *scimPerson
 			scimUserId   server.Id
@@ -195,6 +196,127 @@ func TestScimDeactivationEndsAPersonWhoSignedInThroughTheIdp(t *testing.T) {
 		member := self.accept(t, person, self.invite(t, person, 7))
 		connect.AssertEqual(t, member.MemberId, scimUserId)
 		self.deactivate(t, person, scimUserId, member.MemberId, self.addClient(t, member))
+	})
+}
+
+// The first IdP sign-in of a person whose provisioning the queue has forgotten, and whose invitation still waits, leaves
+// them pending under the id the IdP holds.
+func TestScimDeactivationEndsAPersonWhoSignedInThroughTheIdpAfterTheQueue(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newScimFixture(t, "scim-jit-late")
+		person := self.newPerson(t, "scim-jit-late-person")
+		scimUserId := self.provision(t, person)
+		inviteBearer := self.invite(t, person, 30)
+		self.forgetTheQueue()
+		login := self.signInThroughIdp(t, person, true)
+		connect.AssertEqual(t, login.MemberId, scimUserId)
+		member := self.accept(t, person, inviteBearer)
+		connect.AssertEqual(t, member.MemberId, scimUserId)
+		self.deactivate(t, person, scimUserId, member.MemberId, self.addClient(t, member))
+	})
+}
+
+// A person the Owner invites again once the queue has forgotten their provisioning joins by the new invitation, which
+// keeps no id of its own, under the id the first one kept.
+func TestScimDeactivationEndsAPersonInvitedAgainAfterTheQueue(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newScimFixture(t, "scim-again")
+		person := self.newPerson(t, "scim-again-person")
+		scimUserId := self.provision(t, person)
+		self.invite(t, person, 30)
+		self.forgetTheQueue()
+		member := self.accept(t, person, self.invite(t, person, 7))
+		connect.AssertEqual(t, member.MemberId, scimUserId)
+		self.deactivate(t, person, scimUserId, member.MemberId, self.addClient(t, member))
+	})
+}
+
+// Nine days pass, and the sweep has run: the queue holds no provisioning made before them.
+func (self *scimFixture) forgetTheQueue() {
+	self.advance(9 * 24 * time.Hour)
+	model.RemoveExpiredNetworkScimChanges(self.ctx, self.clock().Add(-self.settings.Queue.ChangeRetention))
+}
+
+// Whether the invitation still lets the person in.
+func (self *scimFixture) accepts(t testing.TB, person *scimPerson, inviteBearer string) bool {
+	t.Helper()
+	accepted, err := model.Testing_AcceptNetworkMemberInvite(&model.AcceptNetworkMemberInviteArgs{InviteBearer: inviteBearer}, person.session, self.clock, scimTestTeamTier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return accepted.Error == nil
+}
+
+// The IdP ends a person who was invited and has not joined, by active=false or a DELETE, while the queue holds their
+// provisioning and after it has forgotten it: the id reads as the person until then, none of their invitations lets them
+// in after, and another person's still does.
+func TestScimDeactivationEndsAnInvitedPersonBeforeTheyJoin(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		for _, late := range []bool{false, true} {
+			for _, method := range []string{"PATCH", "DELETE"} {
+				self := newScimFixture(t, "scim-unjoined")
+				// a name is told apart by its label within a minute
+				label := fmt.Sprintf("scim-%s-%t", strings.ToLower(method), late)
+				person := self.newPerson(t, label+"-person")
+				before := self.invite(t, person, 30)
+				scimUserId := self.provision(t, person)
+				after := self.invite(t, person, 30)
+				bystander := self.newPerson(t, label+"-bystander")
+				self.provision(t, bystander)
+				bystanderBearer := self.invite(t, bystander, 30)
+				if late {
+					self.forgetTheQueue()
+				}
+
+				user := self.path("/Users/" + scimUserId.String())
+				status, answer, _ := self.do(t, "GET", user, nil)
+				if status != http.StatusOK || answer["active"] != true || answer["userName"] != person.email || answer["id"] != scimUserId.String() {
+					t.Fatalf("%s, late %t: the invited person reads %d %v", method, late, status, answer)
+				}
+				if method == "DELETE" {
+					status, _, _ = self.do(t, method, user, nil)
+					connect.AssertEqual(t, status, http.StatusNoContent)
+				} else {
+					status, answer, _ = self.do(t, method, user, map[string]any{
+						"schemas":    []string{schemaPatchOp},
+						"Operations": []map[string]any{{"op": "replace", "path": "active", "value": false}},
+					})
+					if status != http.StatusOK || answer["active"] != false || answer["id"] != scimUserId.String() {
+						t.Fatalf("late %t: the deactivation: %d %v", late, status, answer)
+					}
+				}
+				status, _, _ = self.do(t, "GET", user, nil)
+				connect.AssertEqual(t, status, http.StatusNotFound)
+				for _, inviteBearer := range []string{before, after} {
+					if self.accepts(t, person, inviteBearer) {
+						t.Fatalf("%s, late %t: the person joined after the IdP ended them", method, late)
+					}
+				}
+				if member := model.GetNetworkMemberOfUser(self.ctx, self.teamNetworkId, person.userId); member != nil {
+					t.Fatalf("%s, late %t: %+v", method, late, member)
+				}
+				connect.AssertEqual(t, self.accepts(t, bystander, bystanderBearer), true)
+				// the Owner's word after the IdP's: a new invitation lets the person in again
+				connect.AssertEqual(t, self.accepts(t, person, self.invite(t, person, 7)), true)
+			}
+		}
+	})
+}
+
+// A person admitted under another id than the IdP holds, whose provisioning the queue has forgotten: an invitation of
+// theirs that nobody accepted keeps the IdP's id, and its active=false ends the membership with it.
+func TestScimDeactivationEndsAMemberUnderAnotherIdAfterTheQueue(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newScimFixture(t, "scim-apart-late")
+		person := self.newPerson(t, "scim-apart-late-person")
+		login := self.signInThroughIdp(t, person, false)
+		scimUserId := self.provision(t, person)
+		spare := self.invite(t, person, 30)
+		member := self.accept(t, person, self.invite(t, person, 7))
+		connect.AssertEqual(t, member.MemberId, login.MemberId)
+		self.forgetTheQueue()
+		self.deactivate(t, person, scimUserId, member.MemberId, self.addClient(t, member))
+		connect.AssertEqual(t, self.accepts(t, person, spare), false)
 	})
 }
 

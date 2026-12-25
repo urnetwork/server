@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stripe/stripe-go/v85"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
@@ -317,6 +319,46 @@ func TestComputePaygoMarketRefundsAPaidBlockOnItsInvoice(t *testing.T) {
 			tb.Fatalf("the ledger's own refund moved the balance to %d", got)
 		}
 	})
+}
+
+// The market takes what it owes a customer off a block's invoice first, and charges the card for the rest. The block is
+// given back the way it was paid: to the card what it paid, the rest to the customer's balance, and each once.
+func TestComputePaygoMarketRefundsABlockPaidFromCredit(t *testing.T) {
+	const part = 400
+	for _, test := range []struct {
+		// what the market owes the customer before the block, and what its refund gives the card
+		owed int64
+		card int64
+	}{{300, 200}, {500, 0}} {
+		server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+			market := newTestComputePaygoMarket(tb, 0, 1, computetest.FakeStripeCardSucceeds)
+			customer := market.billing().CustomerId
+			client, err := market.instance.client()
+			if err != nil {
+				tb.Fatal(err)
+			}
+			if _, err := client.V1CustomerBalanceTransactions.Create(market.ctx, &stripe.CustomerBalanceTransactionCreateParams{
+				Customer: stripe.String(customer), Amount: stripe.Int64(-test.owed), Currency: stripe.String(computeStripeCurrency),
+			}); err != nil {
+				tb.Fatal(err)
+			}
+			market.step()
+			market.deliver("invoice.paid", true)
+			invoice := market.account.Invoices()[0]
+			if invoice.Amount != 500 || invoice.AmountDue != 500-test.owed {
+				tb.Fatalf("a block billed with %d cents owed: %+v", test.owed, invoice)
+			}
+			lotId := server.NewId()
+			market.refundBlock(lotId, invoice.Id, true, part)
+			balance, err := market.stripe.CustomerBalance(customer)
+			if err != nil {
+				tb.Fatal(err)
+			}
+			if card := testComputeLotRefunded(tb, market.stripe, lotId); card != test.card || balance != test.card-part {
+				tb.Fatalf("a block billed with %d cents owed gave back %d to the card and %d to the balance, want %d and %d", test.owed, card, -balance, test.card, part-test.card)
+			}
+		})
+	}
 }
 
 // A payer whose subscription ended at the market sets pay as you go up again and gets a new one, which bills.

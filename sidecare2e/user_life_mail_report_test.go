@@ -837,6 +837,7 @@ func life2Status(ctx context.Context, t testing.TB, world *World, network *mailN
 	return &status
 }
 
+// Calls the api, which has to answer with wantStatus, and decodes the answer into result where there is one.
 func life2Json(t testing.TB, ctx context.Context, world *World, method string, path string, bearer string, wantStatus int, request any, result any) {
 	t.Helper()
 	status, body, err := world.T3().Api().Call(ctx, method, path, bearer, request)

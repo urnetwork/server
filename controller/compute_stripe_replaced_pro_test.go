@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"testing"
 	"time"
@@ -278,12 +280,18 @@ func TestComputeTierGivesBackProPaidBesideIt(t *testing.T) {
 		self.requirePlan("Pro paid beside the tier", tierId, sidecar.ComputeTierMini, sidecarmodel.ComputeTierStateActive, sidecar.ComputeTierMini)
 		self.requirePaid(tierId, "Pro paid beside the tier", testComputePayOnceCents(sidecar.ComputeTierMini))
 
-		if err := sidecarcontroller.ComputeMonthlyStateChanged(self.env, self.ctx, self.instance.deps.Ledger, tierId, sidecarmodel.ComputeTierStateEnding, 0); err != nil {
-			tb.Fatal(err)
-		}
+		self.endAtPeriodEnd(tierId)
 		after, afterEvent := self.payPro(0)
 		self.tellPro(afterEvent)
 		self.requirePro("Pro paid beside a tier that is ending", after, "active", 1, 1)
+
+		// the tier is chosen again and renews, so that year of Pro would pay for what it includes
+		self.change(sidecar.ComputeTierMini, tierId)
+		self.requirePro("a tier renewing again, before Stripe says so", after, "active", 1, 1)
+		self.deliver(false, "customer.subscription.updated")
+		self.requirePro("Pro that was to follow a tier renewing again", after, "canceled", 2, 0)
+		self.requirePlan("a tier renewing again", tierId, sidecar.ComputeTierMini, sidecarmodel.ComputeTierStateActive, sidecar.ComputeTierMini)
+		self.requirePaid(tierId, "a tier renewing again", testComputePayOnceCents(sidecar.ComputeTierMini))
 	})
 }
 
@@ -373,6 +381,42 @@ func TestComputeTierGivesBackProPaidFromCredit(t *testing.T) {
 		if made := self.rail.RequestCount(posts); made != 2 {
 			tb.Fatalf("the credit was given back in %d requests", made-1)
 		}
+	})
+}
+
+// A payer may dispute the payment of a Pro page before its refund is made, and Stripe refunds no disputed charge: their
+// bank gives it back. That Pro's window ends all the same, and the tier's events beside it are no failure for good.
+func TestComputeTierEndsProWhosePaymentIsDisputed(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		self := newTestComputeBesidePro(tb, "pro-disputed")
+		tierId := self.buy(sidecar.ComputeTierMini)
+		proId, event := self.payPro(0)
+		target, err := url.Parse(self.rail.Url())
+		if err != nil {
+			tb.Fatal(err)
+		}
+		pass := httputil.NewSingleHostReverseProxy(target)
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && r.URL.Path == "/v1/refunds" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				w.Write([]byte(`{"error":{"type":"invalid_request_error","code":"charge_disputed","message":"synthetic"}}`))
+				return
+			}
+			pass.ServeHTTP(w, r)
+		}))
+		defer proxy.Close()
+		self.instance.settings.ApiUrl = proxy.URL
+		for range 2 {
+			self.tellPro(event)
+			self.requirePro("Pro whose payment is disputed", proId, "canceled", 0, 0)
+		}
+		self.advanceToEnd(tierId, 0)
+		if _, err := self.rail.RenewSubscription(tierId); err != nil {
+			tb.Fatal(err)
+		}
+		self.deliver(false, "invoice.paid")
+		self.requirePlan("renewed beside the disputed Pro", tierId, sidecar.ComputeTierMini, sidecarmodel.ComputeTierStateActive, sidecar.ComputeTierMini)
 	})
 }
 

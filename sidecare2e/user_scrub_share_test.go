@@ -316,7 +316,7 @@ func checkUserRedactRebuilt(ctx context.Context, t testing.TB, record *sidecar.S
 	}
 }
 
-// The runs a search for query finds in the app of a phone of the device's member, once it reads the vault, and the runs it could not look into.
+// The runs a search for query finds in an app of the device's member, once it reads the vault, and the runs it could not look into.
 func userRedactSearch(ctx context.Context, t testing.TB, view *sdk.SidecarHarness, device *sidecart3.T3Device, query string) (runIds, unread []sidecar.Id) {
 	t.Helper()
 	networkId, memberId := device.Sidecar().Identity().NetworkId.String(), device.MemberId.String()
@@ -343,6 +343,22 @@ func userRedactSearch(ctx context.Context, t testing.TB, view *sdk.SidecarHarnes
 		unread = found.Incomplete.NotSearched
 	}
 	return runIds, unread
+}
+
+// The Harness of app, the machine's desktop app on the person's network, whose search of the runs the machine's daemon
+// serves as `ur daemon` does: to the person, never to a harness's own process.
+func userRedactDesktopSearch(t testing.TB, machine *userParMachine, app *sdk.Sidecar) *sdk.SidecarHarness {
+	t.Helper()
+	if err := machine.git.daemon.RegisterMethod(sidecar.HarnessRunsSearchMemberDaemonMethod(func(ctx context.Context, call *sidecar.DaemonCall) bool {
+		return machine.core.HarnessAncestor(ctx, int(call.Hello.PeerPid))
+	})); err != nil {
+		t.Fatal(err)
+	}
+	view, err := app.NewHarness(`{}`)
+	if err != nil {
+		t.Fatalf("open the machine's Harness from the desktop app: %v", err)
+	}
+	return view
 }
 
 // Dana's phone, with her record on it.
@@ -499,6 +515,15 @@ func TestE2eUserScrub4Devices(t *testing.T) {
 		if found, unread := userRedactSearch(ctx, t, userBot4PhoneView(t, phone.app), laptop.device, token); !slices.Contains(found, weekly.id) {
 			t.Errorf("a search on the phone for the token Dana kept finds the runs %v and could not look into %v, want the weekly run %s", found, unread, weekly.id)
 		}
+		// the laptop's desktop app has its Harness in ur daemon, which searches for it
+		desktop := userRedactDesktopSearch(t, laptop, app)
+		if found, unread := userRedactSearch(ctx, t, desktop, laptop.device, token); !slices.Contains(found, weekly.id) {
+			t.Errorf("a search in the desktop app for the token Dana kept finds the runs %v and could not look into %v, want the weekly run %s", found, unread, weekly.id)
+		}
+		// and searches for Dana alone, whoever the app says it is for
+		if answer, err := desktop.SearchRunsForMember(laptop.core.Identity().NetworkId.String(), sidecar.NewId().String(), userBot4Json(t, map[string]string{"query": token})); err == nil {
+			t.Errorf("the laptop's daemon searched for a member who is not enrolled on it: %d bytes", len(answer))
+		}
 		desk.outage(ctx, t, repoId, rules)
 		phone.leave(ctx, t)
 		callCount := len(desk.model.Calls())
@@ -570,9 +595,12 @@ func TestE2eUserScrub4Devices(t *testing.T) {
 			t.Errorf("the memory's version with the token in it still opens to %d bytes: %v", old.Len(), err)
 		}
 
-		// 2. a search on the phone finds the token nowhere, and each run is drawn from what replaced it, and rebuilds without an alarm
+		// 2. a search on the phone and in the desktop app finds the token nowhere, and each run is drawn from what replaced it, and rebuilds without an alarm
 		if found, unread := userRedactSearch(ctx, t, userBot4PhoneView(t, phone.app), laptop.device, token); len(found) != 0 || len(unread) != 0 {
 			t.Errorf("a search on the phone for the redacted token finds the runs %v and could not look into %v", found, unread)
+		}
+		if found, unread := userRedactSearch(ctx, t, desktop, laptop.device, token); len(found) != 0 || slices.Contains(unread, weekly.id) {
+			t.Errorf("a search in the desktop app for the redacted token finds the runs %v and could not look into %v", found, unread)
 		}
 		forms.checkMasked(t, "the weekly run at the terminal", userRedactTerminal(ctx, t, laptop.cli, "harness", "show", weekly.id.String()))
 		checkUserRedactRebuilt(ctx, t, laptop.writer, desk.vaultId, runs[0])

@@ -583,5 +583,9 @@ func TestE2eUserHimp7Keeps(t *testing.T) {
 		world.closes(ctx, t, 2+2+2*world.agents, slices.Concat(tmplApproved, tmplApproved, progApproval(tmplChecksRunner)), map[string]string{"the source": tmplChecksCanary, "the repository": himp7Repository,
 			"the rule": "before you finish", "a task": himp7Part(7).title(), "the plan": "Smallest detectable effect"})
 		qualification.finish(t)
+	}, func(t testing.TB, world *tmplChecksWorld) {
+		// twice 72 agents have the case's five minutes. They wait on the vault, not for a processor, and each batch for its
+		// last agent, so an arm's 24 work in one
+		world.parallel = 24
 	})
 }

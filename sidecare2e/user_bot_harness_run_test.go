@@ -189,7 +189,7 @@ func (self *userBot6Desk) shows(t testing.TB, ctx context.Context, what string, 
 // and her agent's, which read other writers' words first, from her laptop.
 func (self *userBot6Desk) checkOrigins(t testing.TB, ctx context.Context) {
 	t.Helper()
-	if err := self.dana.records[1].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.dana.records[1]); err != nil {
 		t.Fatalf("upload the laptop's record: %v", err)
 	}
 	origins, err := self.dana.attachedOrigins(ctx, self.dana.records[0])
@@ -585,7 +585,7 @@ func userBot6AtTheLaptop(t testing.TB, ctx context.Context, desk *userBot6Desk, 
 	if handed := claude.finish(t); handed != "" {
 		t.Errorf("the session received a task Dana has not approved: %q", handed)
 	}
-	if err := desk.dana.records[1].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.dana.records[1]); err != nil {
 		t.Fatal(err)
 	}
 	approvalId, err := sidecar.ParseId(asked.Data.ApprovalId)

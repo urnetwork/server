@@ -46,6 +46,7 @@ func TestE2eSafe2CustomConnectorDisclosure(t *testing.T) {
 	})
 }
 
+// Runs a case in the direct compute world, with nothing added to it but these lines of sidecar.yml.
 func runSafetyDisclosureWorld(t *testing.T, run func(context.Context, testing.TB, *directComputeWorld), sidecarYamlLines ...string) {
 	t.Helper()
 	runExtendedSafetyDisclosureWorld(t, &directComputeExtension{}, run, sidecarYamlLines...)

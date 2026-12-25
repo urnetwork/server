@@ -851,3 +851,81 @@ func TestAnActivationKeepsToConfigAdmissions(t *testing.T) {
 		net.CheckAgreement()
 	})
 }
+
+// A recovery whose activation was never scheduled, as after a kill between its entry and the schedule or a database
+// away for that moment (QD-745): no other signature may ever come, in a network of one person none can, so the effects
+// task the append owes schedules it, at its window's end. A run that already walked the entry schedules nothing more; a
+// fresh process's does, and makes no second task; and a proposal that closed meanwhile is scheduled by nobody.
+func TestTheEffectsScheduleAnActivationTheAppendLost(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		ctx := tb.Context()
+		net := newTestConfigLogActivationNet(t)
+		networkId := server.Id(net.NetworkId())
+		owner := net.Owner()
+		key := net.ownerKey()
+		phoneId := net.ProposeByRecovery(key, net.Device("owner phone", owner.MemberId))
+		// the append's own schedule goes nowhere
+		due := net.mustSchedule(phoneId)
+		functionName := task.NewTaskTarget(AppendConfigLogActivationTask).TargetFunctionName()
+		read := func() map[string]time.Time {
+			tasks := map[string]time.Time{}
+			server.Db(ctx, func(conn server.PgConn) {
+				result, err := conn.Query(ctx, `SELECT run_once_key, run_at FROM pending_task WHERE function_name = $1`, functionName)
+				server.WithPgResult(result, err, func() {
+					for result.Next() {
+						var key string
+						var runAt time.Time
+						server.Raise(result.Scan(&key, &runAt))
+						tasks[key] = runAt
+					}
+				})
+			})
+			return tasks
+		}
+		taskKey := func(proposalId []byte) string {
+			return task.RunOnce("config_log_activation", networkId, hex.EncodeToString(proposalId)).String()
+		}
+		apply := func(sequencer *ConfigLogSequencer) {
+			t.Helper()
+			result, err := ApplyConfigLogEffects(ctx, sequencer, networkId, DefaultConfigLogEffectsSettings())
+			if err != nil || result.Through != net.Tip().GetVersion() {
+				t.Fatalf("the effects: %+v, %v", result, err)
+			}
+		}
+		fresh := func() *ConfigLogSequencer {
+			settings := DefaultConfigLogSettings()
+			settings.Clock = net.Clock()
+			return NewConfigLogSequencer(net.cluster, settings, nil)
+		}
+		if tasks := read(); len(tasks) != 0 {
+			t.Fatalf("before the effects: %v", tasks)
+		}
+		worker := fresh()
+		apply(worker)
+		if tasks := read(); len(tasks) != 1 || !tasks[taskKey(phoneId)].Equal(due) {
+			t.Fatalf("after the effects: %v, not one at %s", tasks, due)
+		}
+
+		// the task went and the worker walked the entry: it owes nothing more, a fresh process schedules it once
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM pending_task WHERE function_name = $1`, functionName))
+		})
+		apply(worker)
+		if tasks := read(); len(tasks) != 0 {
+			t.Fatalf("a run that walked nothing scheduled %v", tasks)
+		}
+		apply(fresh())
+		apply(fresh())
+		if tasks := read(); len(tasks) != 1 || !tasks[taskKey(phoneId)].Equal(due) {
+			t.Fatalf("after two fresh processes: %v", tasks)
+		}
+
+		// a second one, vetoed before any run saw it
+		tabletId := net.ProposeByRecovery(key, net.Device("owner tablet", owner.MemberId))
+		net.MustLand(net.Sign(owner, bridge.SignedType_SIGNED_RECOVERY_VETO, net.RecoveryVeto(tabletId)))
+		apply(worker)
+		if tasks := read(); len(tasks) != 1 {
+			t.Fatalf("a vetoed proposal is scheduled: %v", tasks)
+		}
+	})
+}

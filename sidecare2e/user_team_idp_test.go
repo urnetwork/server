@@ -102,6 +102,8 @@ func newUserTeam2StockRun(t *testing.T) *userTeam2StockRun {
 // Ed's device, as TEAM-2's close names it.
 const userTeam2EdLaptop = "Ed's laptop"
 
+// Runs the Team's IdP through its people's stay: sign-in by subject and not by address, a move of group that gives the
+// Auditor's read, and a removal that ends every access. stock is nil where no scheduled row asked for the run.
 func runUserTeam2HostedIdpLifecycle(t *testing.T, stock *userTeam2StockRun) {
 	t.Setenv("WARP_DOMAIN", userTeamIdpDomain)
 	closing := newCaseClose(t, "TEAM-2", nil)

@@ -18,14 +18,7 @@ import (
 // network is no fork of either, so nothing of it reads as an alarm.
 func awaitHome3Vpn(ctx context.Context, t testing.TB, path *net1PhonePath, networkId sidecar.Id, where string) {
 	t.Helper()
-	if err := s5Wait(ctx, func() error {
-		if status := path.status(networkId); status == nil || status.Posture != "enforcing_doc" && status.Posture != "enforcing_nodoc" {
-			return fmt.Errorf("the VPN component's network is %+v", status)
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("the phone's VPN component on %s: %v", where, err)
-	}
+	path.awaitEnforcing(ctx, t, networkId)
 	if status := path.status(networkId); status.HeadAlarm != "" {
 		t.Errorf("the phone's VPN component on %s raised %+v", where, status)
 	}
@@ -33,7 +26,8 @@ func awaitHome3Vpn(ctx context.Context, t testing.TB, path *net1PhonePath, netwo
 
 // Sam's phone has its VPN on while it is alone on its island, where it reaches nothing of her laptop's. Her NAS becomes
 // the store, the laptop joins it and serves a page there, and the phone joins with its VPN on: the phone's programs open
-// the page by its address and find the laptop by its name, and with chaos they still do while the NAS is off.
+// the page by its address and find the laptop by its name, and with chaos they still do while the NAS is off and once the
+// phone's own network was cut.
 func TestE2eUserHome3PhoneVpnMovesOver(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-3", userVariantStore)
 	closing := newCaseClose(t, "HOME-3", nil)
@@ -94,6 +88,12 @@ func TestE2eUserHome3PhoneVpnMovesOver(t *testing.T) {
 			world.Nas.Start(ctx, t)
 			run.AddFaults(1)
 			opens("with the NAS back")
+			if world.Ingress.SetOffline(userVariantPhone, true) == 0 {
+				t.Fatal("the phone had no connection for the cut to end")
+			}
+			world.Ingress.SetOffline(userVariantPhone, false)
+			opens("after its own network came back")
+			run.AddFaults(1)
 		}
 		path.close()
 
