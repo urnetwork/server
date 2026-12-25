@@ -446,6 +446,7 @@ type userLifeApprovalEvents struct {
 	counts    map[string]int
 }
 
+// Counts the notices of an approval that waits. Every other event is left alone.
 func (self *userLifeApprovalEvents) SidecarEvent(event *sdk.SidecarEvent) {
 	if event.Kind != string(sidecar.SidecarEventApprovalPending) || event.ApprovalId == nil {
 		return
@@ -455,6 +456,7 @@ func (self *userLifeApprovalEvents) SidecarEvent(event *sdk.SidecarEvent) {
 	self.counts[event.ApprovalId.String()] += 1
 }
 
+// How often the app was told that this approval waits.
 func (self *userLifeApprovalEvents) count(approvalId sidecar.Id) int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

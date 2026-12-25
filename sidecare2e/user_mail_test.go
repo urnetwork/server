@@ -32,6 +32,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 )
 
+// A world with the blocks that mail needs, as the case changes it.
 func newUserMailWorld(t testing.TB, configure ...func(*WorldSettings)) *World {
 	t.Helper()
 	settings := DefaultWorldSettings()

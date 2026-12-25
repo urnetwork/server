@@ -51,19 +51,28 @@ type tmpl15Part struct {
 	module, function string
 }
 
-func (self tmpl15Part) file() string     { return self.module + "/" + self.function + ".go" }
+// The path of the function's file.
+func (self tmpl15Part) file() string { return self.module + "/" + self.function + ".go" }
+
+// The path of its test's file.
 func (self tmpl15Part) testFile() string { return self.module + "/" + self.function + "_test.go" }
+
+// The name of its test.
 func (self tmpl15Part) testName() string {
 	return "TestPart" + strings.TrimPrefix(self.function, "part")
 }
+
+// The title of the pull request that adds it.
 func (self tmpl15Part) title() string {
 	return "Add " + self.function + " to " + self.module + ", as the others are"
 }
 
+// What the function's file holds.
 func (self tmpl15Part) source() string {
 	return "package " + self.module + "\n\nfunc " + self.function + "() int { return 1 }\n"
 }
 
+// What the test's file holds.
 func (self tmpl15Part) test() string {
 	return "package " + self.module + "\n\nimport \"testing\"\n\nfunc " + self.testName() + "(t *testing.T) {\n\tif " + self.function + "() != 1 {\n\t\tt.Fail()\n\t}\n}\n"
 }
@@ -82,6 +91,7 @@ func (self *tmplHostedWorld) mergeParts(ctx context.Context, t testing.TB, from,
 	}
 }
 
+// Merges a pull request of Cleo's into the history, by turns squashed and with a merge commit.
 func (self *tmplHostedWorld) mergePart(ctx context.Context, t testing.TB, index int, title string, files map[string]string) {
 	t.Helper()
 	method := computetest.FakeGitMergeSquash
