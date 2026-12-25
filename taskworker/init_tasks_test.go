@@ -162,14 +162,19 @@ func TestInitTasksReapsRemovedTargets(t *testing.T) {
 			// provider payouts, under both of its names
 			"github.com/urnetwork/server/controller.AdvancePayment",
 			"bringyour.com/bringyour/controller.AdvancePayment",
+			// the drain of the provider totals rows, retired once none was left
+			"github.com/urnetwork/server/model.DrainLegacyProviderTotals",
 		}
+		// A provider totals row held a credit. It has no reader any more, and it
+		// stays where it can be counted instead of being removed with its drain.
+		const keptTarget = "github.com/urnetwork/server/model.ApplyLegacyProviderTotals"
 
 		clientSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
 		defer clientSession.Cancel()
 
 		// seed an orphan the way production got one: a normally scheduled
 		// task whose function later ceased to exist
-		for _, removedTarget := range removedTargets {
+		for _, removedTarget := range append([]string{keptTarget}, removedTargets...) {
 			server.Tx(ctx, func(tx server.PgTx) {
 				taskId := task.ScheduleTaskInTx(tx, orphanSeedTask, &orphanSeedArgs{}, clientSession)
 				server.RaisePgResult(tx.Exec(
@@ -198,6 +203,7 @@ func TestInitTasksReapsRemovedTargets(t *testing.T) {
 		for _, removedTarget := range removedTargets {
 			connect.AssertEqual(t, countForFunction(removedTarget), 1)
 		}
+		connect.AssertEqual(t, countForFunction(keptTarget), 1)
 
 		InitTasks(ctx)
 
@@ -205,6 +211,7 @@ func TestInitTasksReapsRemovedTargets(t *testing.T) {
 		for _, removedTarget := range removedTargets {
 			connect.AssertEqual(t, countForFunction(removedTarget), 0)
 		}
+		connect.AssertEqual(t, countForFunction(keptTarget), 1)
 
 		// ...while the normal seeding happened
 		var pendingCount int
