@@ -544,7 +544,8 @@ func (self *tierMonth) deliverMail(ctx context.Context) []pay3BillingMail {
 // keeper. A new machine draws the same month. When the balance can't cover the
 // next one, everybody who can add credit hears of it once, three days before.
 // With no credit it runs on what is left, then on its grace, and a top-up
-// reserves the month again.
+// reserves the month again. A keeper whose computer ur is taken off says so
+// first and stops being one.
 func TestE2eUserTier10(t *testing.T) {
 	runTierDesk(t, "TIER-10", nil, func(ctx context.Context, world *tierDesk) {
 		t := world.t
@@ -756,6 +757,27 @@ func TestE2eUserTier10(t *testing.T) {
 			if count := watch.count.Load(); count != 1 {
 				t.Fatalf("%s said %d times that a next month needs credit, want once", watch.label, count)
 			}
+		}
+
+		// She takes ur off the laptop that keeps the mail enclave. The command
+		// says what follows for the enclave and asks once. The enclave runs on,
+		// and each device of hers says that nothing keeps it and what does.
+		output, err = home.confirm(ctx, "End its keeping and remove its daemon? [y/N] ",
+			"This computer keeps the enclave "+name+": once its daemon is gone nothing here watches it, so after a loss or a suspension it waits for you.\n",
+			"uninstall-daemon")
+		if err != nil || !strings.Contains(output, "The enclave "+name+" has no keeper now. To appoint another: ur enclave keeper "+name+" <device>\n") {
+			t.Fatalf("ur uninstall-daemon on the keeper: %v\n%s", err, output)
+		}
+		for label, device := range map[string]*sidecart3.T3Device{"laptop": home.device, "phone": home.phone} {
+			cards, err := device.Sidecar().EnclaveSummaries(ctx, name, "en")
+			if err != nil || len(cards) != 1 || cards[0].Keeper != nil || !strings.Contains(cards[0].KeeperHint, "`ur enclave keeper "+name+" <device>`") {
+				t.Fatalf("the mail enclave on her %s with its keeper gone: %+v, %v", label, cards, err)
+			}
+		}
+		home.requireRunning(ctx, "with its keeper gone", room)
+		// Nothing is left to end, so a second time asks nothing.
+		if output, err := home.laptop.ur(ctx, "uninstall-daemon"); err != nil || strings.Contains(output, "keep") {
+			t.Fatalf("ur uninstall-daemon again: %v\n%s", err, output)
 		}
 		checkUserPayPrivacy(t, world.World, home.direct.serviceLog, name, "task-room")
 		home.expect()

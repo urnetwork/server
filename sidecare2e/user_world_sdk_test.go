@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -74,13 +75,24 @@ func signInUserSdkDevice(ctx context.Context, t testing.TB, space *sdk.NetworkSp
 func signInUserSdkDeviceWith(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string, deviceSettings *sdk.DeviceLocalSettings) *sdk.DeviceLocal {
 	t.Helper()
 	phoneApi := space.GetApi()
-	previous := phoneApi.GetByJwt()
+	signedIn := phoneApi.GetByJwt() != ""
+	if signedIn {
+		// The space already serves a device. Its api refreshes a token put back after another's at once, and a refresh
+		// that lands while the next device opens ends that open. So the person signs in through an app of their own.
+		strategy := connect.DefaultClientStrategySettings()
+		strategy.EnableResilient = false
+		own := sdk.NewNetworkSpaceWithUrls(ctx, space.GetApiUrl(), space.GetPlatformUrl(), strategy)
+		defer own.Close()
+		phoneApi = own.GetApi()
+	}
 	phoneApi.SetByJwt(root)
 	parent, err := phoneApi.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{
 		DeviceDescription: "Dana's phone",
 		DeviceSpec:        "synthetic phone",
 	})
-	phoneApi.SetByJwt(previous)
+	if !signedIn {
+		phoneApi.SetByJwt("")
+	}
 	if err != nil || parent == nil || parent.Error != nil || parent.ByClientJwt == "" {
 		t.Fatalf("the SDK could not register the phone's parent client: %v", err)
 	}
