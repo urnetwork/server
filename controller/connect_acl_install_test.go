@@ -11,6 +11,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/sidecar"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
@@ -45,26 +46,31 @@ func TestContractGateRolloutWaitsForItsVerifiedHost(t *testing.T) {
 }
 
 // The tier fact beside api's local_store marker (owner decision of 2026-12-08; storage-community-gates, D-ACL-26):
-// connect's source reads the network's tier from Postgres (model.AclGateCommunityTier), so api's marker for a
-// Community network loads it as a local store, where the marker failed every load before. The marker for a Pro
-// network, a misanswer, still fails the load. A network whose log api holds loads through the same source as before
-// (TestConnectHostLoadsTheSignedProjectionFromTheInternalApi).
+// connect's source reads from Postgres whether the network keeps its own storage (model.AclGateCommunityTier), so api's
+// marker for a Community network, or a Pro one without a compute plan, loads it as a local store, where the marker failed
+// every load before. The marker for a compute plan's network, a misanswer, still fails the load; so does Pro's in a
+// binary that links no compute ledger, where Pro is hosted. A network whose log api holds loads through the same source
+// as before (TestConnectHostLoadsTheSignedProjectionFromTheInternalApi).
 func TestConnectSourceReadsACommunityNetworkAsALocalStore(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := tb.Context()
 		communityId := server.NewId()
 		proId := server.NewId()
+		computeId := server.NewId()
 		now := server.NowUtc()
-		model.AddTransferBalance(ctx, &model.TransferBalance{
-			NetworkId:             proId,
-			StartTime:             now.Add(-time.Hour),
-			EndTime:               now.Add(30 * 24 * time.Hour),
-			StartBalanceByteCount: model.Gib,
-			BalanceByteCount:      model.Gib,
-			NetRevenue:            model.UsdToNanoCents(5),
-			Paid:                  true,
-			Pro:                   true,
-		})
+		for _, networkId := range []server.Id{proId, computeId} {
+			model.AddTransferBalance(ctx, &model.TransferBalance{
+				NetworkId:             networkId,
+				StartTime:             now.Add(-time.Hour),
+				EndTime:               now.Add(30 * 24 * time.Hour),
+				StartBalanceByteCount: model.Gib,
+				BalanceByteCount:      model.Gib,
+				NetRevenue:            model.UsdToNanoCents(5),
+				Paid:                  true,
+				Pro:                   true,
+			})
+		}
+		model.Testing_SetNetworkComputePlan(ctx, computeId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now.Add(-time.Hour))
 		bearer := "a test bearer"
 		// api's marker for every network, as it answers a Community network's
 		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -118,8 +124,11 @@ func TestConnectSourceReadsACommunityNetworkAsALocalStore(t *testing.T) {
 		if status, err := load(communityId); err != nil || status != sidecar.AclGateLocalStore {
 			t.Fatalf("the Community network: %v, %v", status, err)
 		}
-		if status, err := load(proId); !errors.Is(err, sidecar.ErrAclGateApiReply) || status == sidecar.AclGateLocalStore {
+		if status, err := load(proId); (err == nil && status == sidecar.AclGateLocalStore) != server.SidecarMgC1Linked() {
 			t.Fatalf("the Pro network: %v, %v", status, err)
+		}
+		if status, err := load(computeId); !errors.Is(err, sidecar.ErrAclGateApiReply) || status == sidecar.AclGateLocalStore {
+			t.Fatalf("the compute plan's network: %v, %v", status, err)
 		}
 	})
 }

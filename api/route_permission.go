@@ -123,9 +123,7 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"GET /network/members":        model.RolePermissionMembers,
 	"POST /network/member-invite": model.RolePermissionMembers,
 	"POST /network/member-remove": model.RolePermissionMembers,
-	// who may invite reads who asks to join
-	"GET /network/member-invite-joins": model.RolePermissionMembers,
-	"GET /network/scim-changes":        model.RolePermissionMembers,
+	"GET /network/scim-changes":   model.RolePermissionMembers,
 	// how people come into the team: its IdP, SCIM, domains and seats (AN-12)
 	"GET /network/team-settings": model.RolePermissionMembers,
 	// whether the team pays at other networks' sites: every member reads it, and

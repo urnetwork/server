@@ -404,9 +404,20 @@ func TestAbuseCustomerReadsAreTheSameForAHeldNetwork(t *testing.T) {
 
 		heldNetworkId := testAbuseCustomerNetwork(t, ctx)
 		twinNetworkId := testAbuseCustomerNetwork(t, ctx)
+		// the twin is made a moment after the held network, and a new network's internet_mail_time_ms follows from its
+		// creation: one creation time for both, so the twin differs from the held network by the hold alone
+		testAbuseExec(
+			t, ctx,
+			`UPDATE network SET create_time = (SELECT create_time FROM network WHERE network_id = $1) WHERE network_id = $2`,
+			heldNetworkId, twinNetworkId,
+		)
 		heldCaseId, heldActionId := testNoticedAbuseCase(t, ctx, heldNetworkId, "shop.twin.example", actionTime)
 		twinCaseId, twinActionId := testNoticedAbuseCase(t, ctx, twinNetworkId, "shop.twin.example", actionTime)
 		before := read(heldNetworkId)
+		// a new network waits for internet mail, so the reads hold the field a hold must not change
+		if !strings.Contains(before, `"internet_mail_time_ms":`) {
+			t.Fatalf("a new network's status names no internet mail time, so a hold's effect on it can't show:\n%s", before)
+		}
 
 		// a sealed order's case, its hold and its legal request
 		holdCaseId, _ := testOpenAbuseCase(t, ctx, &AbuseCaseArgs{

@@ -1,14 +1,13 @@
-// The end-to-end test's own cli/smtp_prover.go (sidecare2e's user_terminal_mail_internet_test.go), which go build
-// -overlay lays over ur's: no build of ur without that option holds it. The key sets the real prover needs come from a
-// production setup that has not run, and the test's DNS and mail servers are not the internet's, so this ur
+// A file go build -overlay adds to ur's package for the end-to-end test (sidecare2e's
+// user_terminal_mail_internet_test.go): no build of ur without that option holds it. The test's DNS and mail servers are
+// not the internet's, so this ur
 //
-//	proves    with sidecartest's FakeSmtpProver, which speaks SMTP and TLS to the real edge and sends placeholder proofs
 //	asks DNS  at the test's own DoH address, and trusts the test's own root
 //	receives  on a key published for a second, not ten minutes
 //
-// Everything else is ur as it is released.
+// Everything else is ur as it is released, its prover too: each mail to the internet is really proven.
 
-package main
+package cli
 
 import (
 	"bytes"
@@ -24,7 +23,6 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -49,15 +47,6 @@ func init() {
 		}
 		return settings
 	}
-}
-
-func newSmtpProver(directory string, keysUrl string) sidecar.SmtpProver {
-	settings := sidecartest.DefaultFakeSmtpProverSettings()
-	settings.Measure = &sidecar.SmtpProverMeasure{
-		DataProofBytes: settings.DataProofByteCount, DataBytesPerSecond: 512, MeasureTime: time.Now(), UnitTime: 5 * time.Second,
-		HeadByteCount: 831, HeaderRecordByteCount: 1199, EnvelopeGroupCount: 13,
-	}
-	return sidecartest.NewFakeSmtpProver(settings)
 }
 
 func terminalMailAnchors() (*sidecar.SmtpDnssecAnchors, error) {

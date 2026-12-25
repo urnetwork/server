@@ -160,7 +160,7 @@ func TestDeletedNetworkSidecarTablesAreNamedOnce(t *testing.T) {
 // keeps until compute_rollup_day can retire it (QD-1700).
 var (
 	deletedNetworkOwedGoneTables = []string{
-		"network_dns_custom_host", "network_tls_account", "mail_dns_check", "smtp_dmarc_source", "feedback_pause",
+		"network_dns_custom_host", "network_tls_account", "mail_dns_check", "mail_dns_observation", "smtp_dmarc_source", "feedback_pause",
 		"compute_terms", "compute_auto_renew", "compute_other_plan", "compute_abuse_hold", "compute_overrun_question", "compute_direct_mismatch",
 	}
 	deletedNetworkOwedKeptTables = []string{"compute_account", "compute_charge_total", "compute_charge_pruned",
@@ -317,6 +317,16 @@ func addDeletedNetworkMailRows(t testing.TB, ctx context.Context, networkId serv
 			domain:     domain, kind: "custom", lastCheck: now, lastPass: &now,
 		}
 		check.store(ctx, tx, networkId)
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO mail_dns_observation (network_id, domain, owner, rrtype, checked_at, result)
+				SELECT network_id, domain, owner, rrtype, $2, 'missing' FROM mail_dns_check WHERE network_id = $1
+				ON CONFLICT DO NOTHING
+			`,
+			networkId,
+			now,
+		))
 		testMailDnsSourceRow(ctx, tx, networkId, domain, now)
 	})
 }
