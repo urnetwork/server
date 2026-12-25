@@ -109,7 +109,7 @@ func TestE2eUserProg1(t *testing.T) {
 		if err := desktop.app.Programs().Favorite(program.Id.String(), true); err != nil {
 			t.Fatalf("star the program: %v", err)
 		}
-		if err := shares.desk.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, shares.desk.writer); err != nil {
 			t.Fatal(err)
 		}
 		awaitPassiveVaultT3(t, ctx, "the star on Dana's laptop", func(context.Context) (bool, error) {
@@ -201,7 +201,7 @@ func TestE2eUserProg1(t *testing.T) {
 		if remaining := engine.Remaining(); remaining != 0 {
 			t.Errorf("%d scripted turns were never asked for", remaining)
 		}
-		if err := shares.desk.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, shares.desk.writer); err != nil {
 			t.Fatal(err)
 		}
 		withdrawn()
@@ -297,7 +297,7 @@ func prog1Save(ctx context.Context, t testing.TB, shares *programShareWorld, pro
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 		t.Fatalf("save Dana's program: %v", err)
 	}
-	if err := shares.desk.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, shares.desk.writer); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -343,7 +343,7 @@ func prog1Run(ctx context.Context, t testing.TB, shares *programShareWorld, desk
 	if remaining := engine.Remaining(); remaining != 0 {
 		t.Fatalf("Dana's run left %d scripted turns:\n%s", remaining, dueModelTrail(engine))
 	}
-	if err := shares.desk.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, shares.desk.writer); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -494,7 +494,7 @@ func prog1Share(ctx context.Context, t testing.TB, shares *programShareWorld, de
 	if !ok || shareId == "" || !strings.HasPrefix(host, "programs-") || !strings.Contains(sheet, "Link: "+link) || !strings.Contains(shown.Text, link) {
 		t.Fatalf("the sheet, the phone and the terminal name different links than %s", link)
 	}
-	if err := shares.desk.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, shares.desk.writer); err != nil {
 		t.Fatal(err)
 	}
 	shares.origin, shares.page = "https://"+host, "/"+shareId
@@ -684,7 +684,7 @@ func (self *prog1Cleo) importPiece(ctx context.Context, t testing.TB, file []byt
 	sayUserReview(prog1CleoDesktop, "ur program import", ended.output, words...)
 	self.imports(file, true)
 	imported := tmpl18Imported(t, ended.output)
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	version := self.version(ctx, t, imported)
@@ -810,7 +810,7 @@ func (self *prog1Cleo) trust(ctx context.Context, t testing.TB, program sidecar.
 		}
 	}
 	sayUserReview(prog1CleoDesktop, "ur program trust", ended.output, words...)
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	if !self.page(t, program).Program.Trusted {
@@ -944,7 +944,7 @@ func (self *prog1Cleo) importChanged(ctx context.Context, t testing.TB, file []b
 		t.Fatalf("the changed file came in as %+v", imported)
 	}
 	self.imports(changed, true)
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	if row := self.page(t, imported.ProgramId).Program; row.Trusted {
