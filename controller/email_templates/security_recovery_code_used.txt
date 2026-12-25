@@ -1,0 +1,10 @@
+{{define "headline"}}{{.TextHeadline}}{{end}}
+{{define "why"}}{{end}}
+{{define "content"}}
+{{- range $index, $paragraph := .Paragraphs}}
+{{- if $index}}
+
+{{end}}
+{{- $paragraph}}
+{{- end}}
+{{- end}}
