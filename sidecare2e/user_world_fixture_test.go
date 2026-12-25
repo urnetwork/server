@@ -179,6 +179,7 @@ func s12SdkCertificate(t testing.TB, hosts map[string]bool) (tls.Certificate, st
 	return signS12SdkCertificate(t, hosts, root, rootKey)
 }
 
+// A certificate authority of the test's own, on P-384, good for lifetime from now.
 func newS12SdkAuthority(subject pkix.Name, lifetime time.Duration) (*x509.Certificate, *ecdsa.PrivateKey, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {

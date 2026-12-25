@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// STORE-3: what stops a prune between its reading and its first removal, and that it comes to it again.
+
 package sidecare2e
 
 import (

@@ -34,7 +34,7 @@ import (
 )
 
 // The most bytes a test reads of one vault file.
-const userProgramMaxBytes = 512 << 10
+const userProgramMaxBytes = 512 * 1024
 
 const (
 	prog1Name        = "Rehearsal handoff"
