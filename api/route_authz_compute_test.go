@@ -98,6 +98,7 @@ func TestComputeApiRoutesAreClassified(t *testing.T) {
 // token, which the mount then resolves or refuses; a forwarding client's token, its mark read, and a lag.dev guest's
 // are refused before the handler, the first counted as the forwarding refusal.
 func TestComputeApiRoutesFromAStrictExpToken(t *testing.T) {
+	useRouteAccessTestKey(t)
 	byKey := computeApiRoutesByKey(t)
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
 		return false

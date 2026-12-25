@@ -1926,7 +1926,7 @@ func TestE2eUserTier21(t *testing.T) {
 	installLifeGitHelper(t, binDir, binary)
 	qualification := readUserTierStorageQualification(t, "TIER-21")
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		const fileCount, fileByteCount = 56, 200<<20/56 + 1
+		const fileCount, fileByteCount = 56, 200*1024*1024/56 + 1
 		meter := newUserTierTransferMeter()
 		settings := defaultUserTierStorageSettings()
 		settings.FileByteCount = fileByteCount
@@ -1956,6 +1956,7 @@ func TestE2eUserTier21(t *testing.T) {
 		sums := make([][sha256.Size]byte, 0, fileCount)
 		for index := range fileCount {
 			body := make([]byte, fileByteCount)
+			// seeded, so a run repeats byte for byte, and no compression shrinks it
 			if _, err := rand.NewChaCha8([32]byte{21, byte(index)}).Read(body); err != nil {
 				t.Fatal(err)
 			}
@@ -1973,7 +1974,7 @@ func TestE2eUserTier21(t *testing.T) {
 		storedBefore := world.count(ctx, danaId)
 		beforePush := front.settled(ctx, meter, danaId)
 		unreadBefore := front.unreadOf(danaId)
-		const cutAfter = 1 << 20
+		const cutAfter = 1024 * 1024
 		front.cutNextUpload(cutAfter)
 		if output, err := laptop.command("-C", laptop.cloneDir, "push", "origin", "HEAD:refs/heads/main").CombinedOutput(); err != nil {
 			t.Logf("the push stopped with its connection, so Dana pushed again: %v, %s", err, output)
@@ -2025,7 +2026,7 @@ func TestE2eUserTier21(t *testing.T) {
 			t.Fatal(err)
 		}
 		acmeId := acme.NetworkId
-		file := newUserTierTeamFile(ctx, t, world, acme, 1<<20)
+		file := newUserTierTeamFile(ctx, t, world, acme, 1024*1024)
 		defer file.phone.close(t)
 		beforeDownload := front.settled(ctx, meter, acmeId)
 		danaCount, _ := meter.of(danaId)

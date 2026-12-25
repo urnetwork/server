@@ -248,6 +248,10 @@ func reclaimDnsLabelInTx(ctx context.Context, tx server.PgTx, root string, label
 		`SELECT pg_advisory_xact_lock(hashtextextended('dns_label:' || $1::uuid::text, 0))`,
 		networkId,
 	))
+	if isDnsNetworkDeletedInTx(ctx, tx, networkId) {
+		// its deletion withdrew its names for good, and nothing would withdraw this one again
+		return nil, dnsRecordsRefused("the network is deleted")
+	}
 	var holderId *server.Id
 	var state string
 	found := false
@@ -326,16 +330,20 @@ func reclaimDnsLabelInTx(ctx context.Context, tx server.PgTx, root string, label
 	if kind == DnsLabelKindAlias {
 		// a zone that stood already takes no write above: the alias's own row, as a claim writes it
 		// (claimDnsAliasInTx), takes the serial that brings the name into the label map, by which tlsedge and
-		// mxedge route it. A suspended zone takes none, and its Restore moves the map for all the network's names
+		// mxedge route it. A suspended zone takes none: the row is stored withheld, as the suspension keeps the zone's
+		// others, and the Restore serves it with them and moves the map for all the network's names
+		aliasSet := dnsAliasRecordSet(root, label, "")
 		result, err := DnsWriteInTx(ctx, tx, &DnsWriteArgs{
 			Root:      root,
 			NetworkId: networkId,
-			Upserts:   []dnsservice.DnsRecordSet{dnsAliasRecordSet(root, label, "")},
+			Upserts:   []dnsservice.DnsRecordSet{aliasSet},
 		})
 		switch {
 		case err == nil:
 			touchDnsLabelMapInTx(ctx, tx, root, networkId, result.Serial)
-		case !errors.Is(err, ErrDnsZoneSuspended):
+		case errors.Is(err, ErrDnsZoneSuspended):
+			insertWithheldDnsRowInTx(ctx, tx, root, networkId, &aliasSet, server.NowUtc())
+		default:
 			return nil, err
 		}
 	}

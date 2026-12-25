@@ -42,6 +42,42 @@ func TestComputeRareCountersCountTheirFirstEvent(t *testing.T) {
 	}
 }
 
+// The page of a provider's disputes is a share of its calls, so both are counted alike: calls whose series were born in
+// the window, as a provider's called now and then are, would be left out by increase(), and an honest share page.
+func TestComputeDisputeRateCountsItsCallsAsItsDisputes(t *testing.T) {
+	settings := computeTestSettings()
+	rules := 0
+	for _, rule := range computeProvidersFamily().rules {
+		if rule.class != "compute-dispute-rate" {
+			continue
+		}
+		rules += 1
+		expressions := rule.expressions("synthetic", settings)
+		counted := strings.ReplaceAll(expressions["disputes"], computeMetricDisputes+"{", computeMetricProviderCalls+"{")
+		if expressions["calls"] != counted {
+			t.Errorf("calls are counted as %s, disputes as %s", expressions["calls"], expressions["disputes"])
+		}
+	}
+	if rules != 1 {
+		t.Fatalf("%d rules", rules)
+	}
+}
+
+// A counted series is taken from its last value before the window, looked for over a day: at the window's start alone,
+// a pause of the pushes there reads as a series born in the window, and pages again for all it ever counted.
+func TestCountedSeriesLookBackPastAPauseOfThePushes(t *testing.T) {
+	want := `sum(max_over_time(urnetwork_compute_alarms_total{env="synthetic",kind="a"}[600s]) - ` +
+		`(last_over_time(urnetwork_compute_alarms_total{env="synthetic",kind="a"}[86400s] offset 600s) or ` +
+		`max_over_time(urnetwork_compute_alarms_total{env="synthetic",kind="a"}[600s]) * 0))`
+	settings := computeTestSettings()
+	if got := computeCounted("synthetic", settings, computeMetricAlarms, settings.AlarmWindow, "", `kind="a"`); got != want {
+		t.Errorf("the alarms are counted by %s", got)
+	}
+	if storage := DefaultSidecarStorageSettings(); storage.CountedStartLookback < 5*time.Minute || settings.CountedStartLookback < 5*time.Minute {
+		t.Errorf("a start within Mimir's own five minutes: %s, %s", storage.CountedStartLookback, settings.CountedStartLookback)
+	}
+}
+
 // The settings with families enabled.
 func computeTestSettings(families ...string) *ComputeMonitorSettings {
 	settings := DefaultComputeMonitorSettings()

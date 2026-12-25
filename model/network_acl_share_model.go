@@ -47,7 +47,9 @@ import (
 // Neither call grants anything. Each network activates the share by a
 // GrantActivate in its own log, which an admin approves (owner decision 74),
 // and the contract gate reads only those projections (AclShareBetween), never
-// these rows, which go long before a share ends.
+// these rows, which go long before a share ends. Where the policy of either
+// network is its own devices', which api holds none of, the gate reads the
+// share's own row for that half (NetworkBridgeShareBinds; owner decision 816).
 //
 // Every route refuses a bearer that is no sidecar of its network, and
 // acl_network_shares refuses a network whose plan does not include shares,
@@ -541,7 +543,8 @@ func removeNetworkAclSharesInTx(ctx context.Context, tx server.PgTx, networkId s
 // Public), and §8.10's gate found a share covering both subjects in both
 // networks' verified projections (sidecar.AclContractVerdict.Shared, acl_share.go):
 // the dialer's network granting it network:X, and X's granting network:Y the
-// destination. With no gate on there is no share, so the contract stays Public.
+// destination, or, for a network whose policy is its own devices', the active
+// row of its share (NetworkBridgeShareBinds). With no gate on there is no share, so the contract stays Public.
 func AclShareBetween(details *ProvideRelationshipDetails, verdict sidecar.AclContractVerdict) bool {
 	return details.Mode == ProvideModePublic && details.DestinationStrictExp && verdict.Shared()
 }

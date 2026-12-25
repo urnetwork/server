@@ -66,8 +66,10 @@ type testComputeStripeFake struct {
 	detaches     []string
 	refunds      map[string][]map[string]any
 	refundForms  []url.Values
-	calls        map[string]int
-	server       *httptest.Server
+	// the code each refund is refused with, "" for none
+	refundError string
+	calls       map[string]int
+	server      *httptest.Server
 }
 
 func newTestComputeStripeFake(t testing.TB) *testComputeStripeFake {
@@ -240,6 +242,10 @@ func newTestComputeStripeFake(t testing.TB) *testComputeStripeFake {
 		values := form(r)
 		fake.stateLock.Lock()
 		defer fake.stateLock.Unlock()
+		if fake.refundError != "" {
+			writeJson(w, http.StatusBadRequest, map[string]any{"error": map[string]any{"type": "invalid_request_error", "code": fake.refundError, "message": "synthetic"}})
+			return
+		}
 		fake.refundForms = append(fake.refundForms, values)
 		writeJson(w, http.StatusOK, map[string]any{"id": fmt.Sprintf("re_synthetic_%d", len(fake.refundForms)), "object": "refund", "metadata": metadataOf(values, "metadata")})
 	})

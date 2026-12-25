@@ -643,6 +643,7 @@ func userNet5List(t testing.TB, ctx context.Context, discovery *sdk.SidecarDisco
 	return nil
 }
 
+// Shares the phone in the app, and returns the state that the app then gives.
 func userNet5Share(t testing.TB, ctx context.Context, discovery *sdk.SidecarDiscovery) string {
 	t.Helper()
 	callback, answer := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)

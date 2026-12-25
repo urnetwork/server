@@ -15,9 +15,10 @@ package work
 //
 // Each root's cursor for each source rides the task's args, CT's own public ids, so a restart resumes where the last
 // run stopped. A cursor moves only past a batch every refused name of which reached §21.8, so a batch that fails is
-// read again. A source that cannot be read warns and acts on nothing, its cursor kept. The cursors hold under one
-// version of the screen's brand list, by its SHA-256: a release that changes the list reads CT again from the
-// start, so every live name meets the current lists. No log names a host or a network (I-13).
+// read again. A source that cannot be read warns and acts on nothing, its cursor kept; one that fails partway has what it
+// gave before that screened, and the next run goes on from there. The cursors hold under one version of the screen's
+// brand list, by its SHA-256: a release that changes the list reads CT again from the start, so every live name meets
+// the current lists. No log names a host or a network (I-13).
 
 import (
 	"context"
@@ -207,11 +208,10 @@ func (self *abuseCtWatch) run(ctx context.Context, args *AbuseCtWatchArgs) (resu
 			watchedKeys[key] = true
 			cursor := result.Cursors[key]
 			for call := range self.settings.CallMaxCount {
-				certificates, next, err := source.Issuances(ctx, root, cursor)
-				if err != nil {
-					glog.Warningf("[abuse]the ct watch could not read %s, so it acts on nothing from it this pass: %v\n", source.Name(), err)
+				certificates, next, sourceErr := source.Issuances(ctx, root, cursor)
+				if sourceErr != nil {
+					glog.Warningf("[abuse]the ct watch could not read %s to its end, so it acts on %d certificates of this batch: %v\n", source.Name(), len(certificates), sourceErr)
 					result.Failed = true
-					break
 				}
 				if err := self.screen(ctx, root, certificates, now, networkIdFacts, reportedNames, result); err != nil {
 					glog.Warningf("[abuse]a name the ct watch refused could not reach intake, so its batch is read again: %v\n", err)
@@ -223,6 +223,9 @@ func (self *abuseCtWatch) run(ctx context.Context, args *AbuseCtWatchArgs) (resu
 				}
 				cursor = next
 				result.Cursors[key] = next
+				if sourceErr != nil {
+					break
+				}
 				if call == self.settings.CallMaxCount-1 {
 					result.More = true
 				}

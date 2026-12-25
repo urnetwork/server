@@ -3,7 +3,7 @@ package api
 // The model routes' classification (CSRV-M11-01; DESIGN-COMPUTE §14.3, CO-49): four public routes that read no
 // credential at all, so no gate in front of them reads a bearer, and a sidecar's token, a forwarding client's, a
 // guest's, any other and none reach the handler alike. Pure, as the other route table tests: tokens are signed with
-// the local vault key and the handler is stubbed.
+// a key of the test's own and the handler is stubbed.
 
 import (
 	"context"
@@ -30,6 +30,7 @@ var computeModelRouteKeys = []string{
 // credential and none reach the handler alike, a forwarding client's mark is never looked up, and no sidecar
 // refusal is counted.
 func TestComputeModelRoutesArePublic(t *testing.T) {
+	useRouteAccessTestKey(t)
 	routes := Routes()
 	if problems := routeAccessProblems(routes, routeAccessByRoute); 0 < len(problems) {
 		t.Fatalf("classify every route by credential:\n%s", strings.Join(problems, "\n"))

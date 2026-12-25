@@ -94,6 +94,8 @@ func (self *life6Qualification) report(t *testing.T) {
 		self.seed, self.chaos, self.faults)
 }
 
+// Rolls the two builds of ur's Git helper over Dana's devices and back again, with evs and gkm restarted between the
+// steps, and reads all of the signed work on a device admitted after that.
 func runLifeGitHelperRollout(t *testing.T) {
 	t.Helper()
 	requireUserSdkFixture(t)

@@ -48,9 +48,9 @@ package model
 //	          a log, rewriting one whose flags no longer follow, so a verification that ended with no writer loses its
 //	          records within the hour. The pass makes no zone for it: its label's first need does (§12.5). Such a Pro
 //	          network is one too from when its own store takes the log over, beside the head row api keeps with its
-//	          stopped copy, whose projection the source is not asked for. A downgrade's grace, its head row standing,
-//	          stays grant-driven from the frozen projection the source reads; a hosted plan's network before its
-//	          base 1 is left as it stands
+//	          stopped copy, whose projection the source is not asked for, and stays one when its Pro lapses. A
+//	          downgrade's grace whose log no store took, its head row standing, stays grant-driven from the frozen
+//	          projection the source reads; a hosted plan's network before its base 1 is left as it stands
 //
 // Two syncs of one network may race, each from the state it read, so the later commit may carry the older state;
 // the next entry's sync or the hourly pass brings it back, the lag §12.7 accepts. A scope's mail is read under the
