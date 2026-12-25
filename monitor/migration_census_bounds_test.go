@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -126,6 +127,58 @@ func TestMigrationCensusOverABoundNamesTheBound(t *testing.T) {
 			t.Fatalf("a census over its %s bound was published: %+v", bound, rows)
 		}
 		requireMigrationCensusBoundTold(t, visibilityAlert(syntheticSettings(nil), newPublishedMigrationsSignal(), err), bound)
+	}
+}
+
+// Whoever watches is told of a check that stays blind, and once: the drift it
+// had found keeps its page, since a check that was not made is no pass. Both
+// clear only when the census is read again.
+func TestMigrationCensusOverABoundForManyRunsIsNoPass(t *testing.T) {
+	const blindRuns = 30
+	head := server.RegisteredMigrationCount()
+	catalogRows := syntheticMigrationCatalogRows(head)
+	drifted := syntheticMigrationMissingArtifactRow(t, head, "transfer_escrow_balance_contract")
+	restored := syntheticMigrationArtifactRow(head)
+	var run atomic.Int32
+	source := &syntheticSource{postgresFn: func(query string) ([]Row, error) {
+		if strings.Contains(query, "FROM migration_catalog") {
+			return catalogRows, nil
+		}
+		switch at := run.Load(); {
+		case at == 0:
+			return []Row{drifted}, nil
+		case at <= blindRuns:
+			outgrown := DefaultMigrationCensusSettings()
+			outgrown.MaximumInputBytes = len(query) - 1
+			_, err := planMigrationCensus(query, outgrown)
+			return nil, err
+		default:
+			return []Row{restored}, nil
+		}
+	}}
+	drift := "pg/migration-coherence · migration-schema-drift"
+	blind := "monitor/visibility · cannot-observe · pg/migration-coherence"
+	for _, phase := range []struct {
+		runs    int
+		cleared int
+	}{
+		{runs: 1 + blindRuns, cleared: 0},
+		// the notifier clears after two complete runs
+		{runs: 1 + blindRuns + 2, cleared: 1},
+	} {
+		webhook, webhookUrl := newFakeSlackWebhook(t)
+		notifier := NewSlackAlertNotifier(newSlackTestHarness().settings(webhookUrl))
+		postSignalRunsThroughTheGate(t, newPublishedMigrationsSignal(), syntheticSettings(source), phase.runs, func(at int) { run.Store(int32(at)) }, notifier)
+		closeSlackNotifier(t, notifier)
+
+		texts := webhook.posted()
+		if countSlackPosts(texts, "[PAGE] raised", drift) != 1 || countSlackPosts(texts, "[WARN] raised", blind) != 1 ||
+			countSlackPosts(texts, "[WARN] raised", "error_class="+observationErrorClassBoundExceeded) != 1 {
+			t.Fatalf("after %d runs the drift or the blind check was not raised exactly once:\n%s", phase.runs, strings.Join(texts, "\n---\n"))
+		}
+		if countSlackPosts(texts, "[CLEARED]", drift) != phase.cleared || countSlackPosts(texts, "[CLEARED]", blind) != phase.cleared || len(texts) != 2+2*phase.cleared {
+			t.Fatalf("after %d runs want %d clears of each:\n%s", phase.runs, phase.cleared, strings.Join(texts, "\n---\n"))
+		}
 	}
 }
 
