@@ -28,7 +28,15 @@ type nativeBrowsingHttp2Control struct {
 	tailOnce           sync.Once
 	serverCanceled     chan struct{}
 	serverCanceledOnce sync.Once
-	handlerWorkers     sync.WaitGroup
+	// closed once the origin has written the asset's first part, before its tail
+	firstPartWritten     chan struct{}
+	firstPartWrittenOnce sync.Once
+	// The origin writes only the bytes that let the child pause, and the rest of
+	// the first part once the request is canceled.
+	writesAfterCancel atomic.Bool
+	// a write of the origin that failed although nobody canceled its request
+	serverWriteError chan error
+	handlerWorkers   sync.WaitGroup
 }
 
 // Both synthetic names still use ordinary certificate hostname verification.
@@ -36,7 +44,8 @@ type nativeBrowsingHttp2Control struct {
 func newNativeBrowsingHttp2Control(t *testing.T, serverHttp2 bool, trustRoot bool) *nativeBrowsingHttp2Control {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), sdk.DefaultDeviceLocalSettings().SendTimeout)
-	self := &nativeBrowsingHttp2Control{ctx: ctx, cancel: cancel, tail: make(chan struct{}), serverCanceled: make(chan struct{})}
+	self := &nativeBrowsingHttp2Control{ctx: ctx, cancel: cancel, tail: make(chan struct{}), serverCanceled: make(chan struct{}),
+		firstPartWritten: make(chan struct{}), serverWriteError: make(chan error, 1)}
 	serverTls, clientTls, err := nativeBrowsingTlsConfigs()
 	if err != nil {
 		cancel()
@@ -62,14 +71,41 @@ func newNativeBrowsingHttp2Control(t *testing.T, serverHttp2 bool, trustRoot boo
 			_, _ = writer.Write(nativeBrowsingHTML(1))
 			return
 		}
+		canceled := func() { self.serverCanceledOnce.Do(func() { close(self.serverCanceled) }) }
+		// A canceled stream can end a write before the handler gets to wait for
+		// the cancellation.
+		write := func(part []byte) bool {
+			_, err := writer.Write(part)
+			if err == nil {
+				writer.(http.Flusher).Flush()
+				return true
+			}
+			if request.Context().Err() != nil {
+				canceled()
+			} else {
+				select {
+				case self.serverWriteError <- err:
+				default:
+				}
+			}
+			return false
+		}
 		body := nativeBrowsingAsset(0, 1)
-		if _, err := writer.Write(body[:len(body)-nativeBrowsingHeldPrefixBytes]); err != nil {
+		firstPart := body[:len(body)-nativeBrowsingHeldPrefixBytes]
+		if self.writesAfterCancel.Load() {
+			if !write(firstPart[:nativeBrowsingHeldPrefixBytes]) {
+				return
+			}
+			<-request.Context().Done()
+			firstPart = firstPart[nativeBrowsingHeldPrefixBytes:]
+		}
+		if !write(firstPart) {
 			return
 		}
-		writer.(http.Flusher).Flush()
+		self.firstPartWrittenOnce.Do(func() { close(self.firstPartWritten) })
 		select {
 		case <-request.Context().Done():
-			self.serverCanceledOnce.Do(func() { close(self.serverCanceled) })
+			canceled()
 			return
 		case <-self.tail:
 			_, _ = writer.Write(body[len(body)-nativeBrowsingHeldPrefixBytes:])
@@ -198,8 +234,22 @@ func TestNativeBrowsingHttp2HeldBodyAllowsSameSessionHtml(t *testing.T) {
 
 // A canceled child wakes its own paused reader. The real origin observes
 // cancellation, and a later HTML still acquires the original TLS/TCP session.
+// Here the origin has written the first part and waits when the child is
+// canceled.
 func TestNativeBrowsingHttp2CanceledBodyKeepsSameSessionHtml(t *testing.T) {
+	testNativeBrowsingHttp2CanceledBody(t, false)
+}
+
+// The same with a child that is canceled before the origin has written the
+// first part: the origin observes the cancellation in its write.
+func TestNativeBrowsingHttp2BodyCanceledInAWriteKeepsSameSessionHtml(t *testing.T) {
+	testNativeBrowsingHttp2CanceledBody(t, true)
+}
+
+func testNativeBrowsingHttp2CanceledBody(t *testing.T, writesAfterCancel bool) {
+	t.Helper()
 	self := newNativeBrowsingHttp2Control(t, true, true)
+	self.writesAfterCancel.Store(writesAfterCancel)
 	gate := newNativeBrowsingHttp2BodyGate()
 	jsCtx, cancelJs := context.WithCancel(self.ctx)
 	var jsSession *tls.Conn
@@ -225,6 +275,15 @@ func TestNativeBrowsingHttp2CanceledBodyKeepsSameSessionHtml(t *testing.T) {
 	case <-self.ctx.Done():
 		t.Fatal("HTTP/2 JS body never paused")
 	}
+	if !writesAfterCancel {
+		select {
+		case <-self.firstPartWritten:
+		case err := <-self.serverWriteError:
+			t.Fatalf("origin failed to write before any cancellation: %v", err)
+		case <-self.ctx.Done():
+			t.Fatal("origin did not write the first part")
+		}
+	}
 	cancelJs()
 	select {
 	case result := <-jsResult:
@@ -241,8 +300,17 @@ func TestNativeBrowsingHttp2CanceledBodyKeepsSameSessionHtml(t *testing.T) {
 	}
 	select {
 	case <-self.serverCanceled:
+	case err := <-self.serverWriteError:
+		t.Fatalf("origin failed to write without a cancellation: %v", err)
 	case <-self.ctx.Done():
 		t.Fatal("origin did not observe stream cancellation")
+	}
+	select {
+	case <-self.firstPartWritten:
+		if writesAfterCancel {
+			t.Fatal("origin wrote the whole first part to a canceled child")
+		}
+	default:
 	}
 	var htmlSession *tls.Conn
 	html := self.fetch(self.ctx, "https://origin1.test/page/1", nativeBrowsingHTML(1), nil, &htmlSession)
