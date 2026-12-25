@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -134,14 +135,14 @@ func TestAccountNetworksThroughTheApiRoutes(t *testing.T) {
 				t.Fatalf("%s: %v", credential.what, err)
 			}
 			want := map[server.Id]model.AccountNetworkMembership{
-				person.networkId: {NetworkId: person.networkId, NetworkName: person.networkName, Role: model.NetworkMemberRoleOwner, Tier: model.NetworkTierFree},
-				teamId:           {NetworkId: teamId, NetworkName: "team-" + teamId.String(), Role: model.NetworkMemberRoleMember, Tier: model.NetworkTierTeam},
+				person.networkId: {NetworkId: person.networkId, NetworkName: person.networkName, Role: model.NetworkMemberRoleOwner, Rights: []string{}, Tier: model.NetworkTierFree},
+				teamId:           {NetworkId: teamId, NetworkName: "team-" + teamId.String(), Role: model.NetworkMemberRoleMember, Rights: []string{}, Tier: model.NetworkTierTeam},
 			}
 			if len(result.Networks) != len(want) || result.More {
 				t.Fatalf("%s: %d networks, more %t", credential.what, len(result.Networks), result.More)
 			}
 			for _, network := range result.Networks {
-				if network != want[network.NetworkId] {
+				if !reflect.DeepEqual(network, want[network.NetworkId]) {
 					t.Fatalf("%s: unexpected network %+v", credential.what, network)
 				}
 			}

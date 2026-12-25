@@ -442,8 +442,8 @@ func (self *ComputeServerStripe) DetachCard(ctx context.Context, paymentMethodId
 	return nil
 }
 
-// Whether a payer may still buy, as server's roles hold them (§9.10): a Team's Owner or Billing admin, as the frame
-// lets buy until CACL's compute:buy grant lands; in a personal network its one person, the Owner, whose member the
+// Whether a payer may still buy, as server's roles hold them (§9.10): a Team's Owner or Billing admin, or a member whose
+// own role gives billing, as the frame lets buy until CACL's compute:buy grant lands; in a personal network its one person, the Owner, whose member the
 // network's own devices name. A role that does not read is an error, and the job charges nothing that run.
 type ComputeServerPayers struct{}
 
@@ -458,8 +458,8 @@ func (self ComputeServerPayers) MayBuy(env operator.Env, ctx context.Context, ne
 			mayBuy = true
 			return
 		}
-		role, ok := model.MemberRole(ctx, networkId, memberId)
-		mayBuy = ok && (role == model.NetworkMemberRoleOwner || role == model.NetworkMemberRoleBillingAdmin)
+		access, ok := model.MemberRole(ctx, networkId, memberId)
+		mayBuy = ok && access.Permits(model.RolePermissionBilling)
 	}, func(err error) {
 		readErr = err
 	})

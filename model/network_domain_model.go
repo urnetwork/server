@@ -327,8 +327,8 @@ func GetNetworkVerifiedDomains(ctx context.Context, networkId server.Id) []strin
 	return domains
 }
 
-// Whether the session's caller stands in its network with a role that holds
-// permission: a member that is not pending, by the credential's user, which
+// Whether the session's caller stands in its network with a role or a right that
+// holds permission: a member that is not pending, by the credential's user, which
 // every team credential names (TEAM-M6-02). A personal network has no members,
 // so its owner is refused: the routes that ask are Team routes.
 func teamCallerPermitsWithQuery(ctx context.Context, query server.PgCanQuery, clientSession *session.ClientSession, permission RolePermission) bool {
@@ -337,7 +337,7 @@ func teamCallerPermitsWithQuery(ctx context.Context, query server.PgCanQuery, cl
 		return false
 	}
 	caller := getNetworkMemberOfUserWithQuery(ctx, query, byJwt.NetworkId, byJwt.UserId)
-	return caller != nil && !caller.Pending && caller.Role.Permits(permission)
+	return caller != nil && !caller.Pending && caller.Access().Permits(permission)
 }
 
 // Domains use owner authority on every plan. Do not extend the personal owner path to team administration.

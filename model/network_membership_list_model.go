@@ -88,6 +88,9 @@ type AccountNetworkMembership struct {
 	NetworkName string    `json:"network_name"`
 	// the person's role there; a personal network's owner is its Owner
 	Role NetworkMemberRole `json:"role"`
+	// what the team's own roles let the person do beside it, by name: read,
+	// policy, devices, people, keys, billing
+	Rights []string `json:"rights"`
 	// free, pro or team
 	Tier NetworkTier `json:"tier"`
 }
@@ -123,6 +126,7 @@ func getAccountNetworks(clientSession *session.ClientSession, settings *AccountN
 				NetworkId:   signIn.NetworkId,
 				NetworkName: signIn.NetworkName,
 				Role:        signIn.Role,
+				Rights:      signIn.Access().RightNames(),
 				Tier:        tier.tier,
 			}
 		}
@@ -141,7 +145,7 @@ func getAccountNetworks(clientSession *session.ClientSession, settings *AccountN
 //	          order: its Owner, naming no member
 //	team      then each team the user holds a membership of, neither JIT
 //	          pending nor past its reauth_deadline, in network id order: that
-//	          membership and its role. A team's admin_user_id is its owner of
+//	          membership, its role and its rights. A team's admin_user_id is its owner of
 //	          record, which never signs in, and a network converted in place
 //	          moved its own to one (owner decision 854), so a team is listed
 //	          only by a membership, as ResolveNetworkSignIn finds it
@@ -168,6 +172,7 @@ func getNetworkSignInsOfUserWithQuery(ctx context.Context, query server.PgCanQue
 			network.network_name,
 			NULL::uuid AS member_id,
 			$2::varchar AS role,
+			0 AS rights,
 			false AS sso_required
 		FROM network
 		WHERE network.admin_user_id = $1` + notTeamSql + `
@@ -183,6 +188,7 @@ func getNetworkSignInsOfUserWithQuery(ctx context.Context, query server.PgCanQue
 				network.network_name,
 				network_member.member_id,
 				network_member.role,
+				network_member.rights,
 				network_team.sso_required
 			FROM network_member
 			INNER JOIN network_team ON network_team.network_id = network_member.network_id
@@ -205,6 +211,7 @@ func getNetworkSignInsOfUserWithQuery(ctx context.Context, query server.PgCanQue
 				sign_in.network_name,
 				sign_in.member_id,
 				sign_in.role,
+				sign_in.rights,
 				sign_in.sso_required
 			FROM (`+signInSql+`) sign_in
 			ORDER BY sign_in.kind, sign_in.network_id
@@ -221,6 +228,7 @@ func getNetworkSignInsOfUserWithQuery(ctx context.Context, query server.PgCanQue
 				&signIn.NetworkName,
 				&signIn.MemberId,
 				&role,
+				&signIn.Rights,
 				&signIn.SsoRequired,
 			))
 			signIn.Role = NetworkMemberRole(role)

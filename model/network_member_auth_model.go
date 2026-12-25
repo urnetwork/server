@@ -29,6 +29,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/urnetwork/sidecar"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
@@ -44,8 +46,16 @@ type NetworkSignIn struct {
 	// the member's role, mirrored from the config repo (TEAM-M6-03); a
 	// personal network's owner is its Owner
 	Role NetworkMemberRole
+	// what the team's own roles let the member do beside it, none for a personal
+	// network's owner
+	Rights sidecar.MemberRights
 	// the team refuses every sign-in but its IdP's (§7.6)
 	SsoRequired bool
+}
+
+// What the person may do in the network they sign in to.
+func (self *NetworkSignIn) Access() NetworkMemberAccess {
+	return NetworkMemberAccess{Role: self.Role, Rights: self.Rights}
 }
 
 // The user's sign-in to networkId at now, nil when it has none there: the
@@ -113,6 +123,7 @@ func ResolveNetworkSignIn(ctx context.Context, userId server.Id, networkId serve
 			UserId:      userId,
 			MemberId:    &memberId,
 			Role:        member.Role,
+			Rights:      member.Rights,
 			SsoRequired: ssoRequired,
 		}
 	})

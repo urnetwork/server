@@ -550,15 +550,14 @@ func (self *scimRequest) deactivateInTx(ctx context.Context, tx server.PgTx, mem
 		return nil, err
 	}
 	change, err := model.AddNetworkScimChangeInTx(ctx, tx, self.networkId, &memberId, model.NetworkScimChangeKindMemberRevoke, &model.NetworkScimMemberRevokeDetail{
-		Email: denied.Member.Email,
-		Role:  denied.Member.Role,
+		Email:  denied.Member.Email,
+		Role:   denied.Member.Role,
+		Rights: denied.Member.Access().RightNames(),
 	}, now)
 	if err != nil {
 		return nil, err
 	}
-	if denied.Member.Role.AdminSet() {
-		model.OweNetworkMemberDeniedNoticeInTx(ctx, tx, self.networkId, now)
-	}
+	model.OweNetworkMemberDeniedNoticeInTx(ctx, tx, self.networkId, denied.Member.Access(), now)
 	return change, nil
 }
 
@@ -898,14 +897,17 @@ func UserHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // Reads a User, or sets its active: false denies a member and queues its MemberRevoke, or withdraws a queued create;
-// true changes nothing, and is refused for a membership that ended, which only a new invite makes again.
+// true changes nothing, and is refused for a membership that ended, which only a new invite makes again. The team's last
+// Owner isn't denied, as POST /network/member-remove refuses it too: only an Owner's signature makes another one, so
+// nobody could manage the team's money or its Owners any more.
 func (self *scimRequest) actOnUser(w http.ResponseWriter, id server.Id, active *bool) {
 	ctx := self.clientSession.Ctx
 	var user *scimUser
 	found := true
 	ended := false
+	lastOwner := false
 	server.Tx(ctx, func(tx server.PgTx) {
-		user, found, ended = nil, true, false
+		user, found, ended, lastOwner = nil, true, false, false
 		target := self.userTargetInTx(ctx, tx, id)
 		if target == nil {
 			found = false
@@ -916,6 +918,9 @@ func (self *scimRequest) actOnUser(w http.ResponseWriter, id server.Id, active *
 			user = self.targetUser(target)
 		case *active:
 			ended = true
+		case target.member != nil && target.member.Role == model.NetworkMemberRoleOwner && !target.member.Pending &&
+			model.CountNetworkOwnersInTx(ctx, tx, self.networkId) <= 1:
+			lastOwner = true
 		case target.member != nil:
 			change, err := self.deactivateInTx(ctx, tx, target.member)
 			if errors.Is(err, model.ErrNetworkMemberNotFound) {
@@ -937,6 +942,8 @@ func (self *scimRequest) actOnUser(w http.ResponseWriter, id server.Id, active *
 		writeScimError(w, http.StatusNotFound, "", "Not found.")
 	case ended:
 		writeScimError(w, http.StatusBadRequest, scimTypeInvalidValue, "The membership ended: the person joins again by invite.")
+	case lastOwner:
+		writeScimError(w, http.StatusConflict, "", "This person is the team's last Owner. Make another member an Owner first.")
 	case self.r.Method == http.MethodDelete:
 		writeScim(w, http.StatusNoContent, nil)
 	default:
