@@ -118,12 +118,13 @@ func TestOperatorBlockSweepsLookUpTheirContracts(t *testing.T) {
 			server.RaisePgResult(conn.Exec(ctx, `
 				INSERT INTO transfer_contract (
 					contract_id, source_network_id, source_id, destination_network_id, destination_id,
-					transfer_byte_count, create_time, close_time, payer_network_id, outcome
+					transfer_byte_count, create_time, close_time, payer_network_id, outcome, provider_usage
 				)
 				SELECT
 					(lpad(to_hex($1::bigint + i), 12, '0') || lpad(to_hex(i), 20, '0'))::uuid,
 					gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(),
-					1, $2::timestamp, $2::timestamp + interval '2 minutes', gen_random_uuid(), 'settled'
+					1, $2::timestamp, $2::timestamp + interval '2 minutes', gen_random_uuid(), 'settled',
+					'{"version":1,"byte_count":0,"providers":[]}'::jsonb
 				FROM generate_series(0, $3::bigint - 1) AS i
 			`, day.UnixMilli(), day, sweepPlanTestDayContracts))
 		}
@@ -138,6 +139,15 @@ func TestOperatorBlockSweepsLookUpTheirContracts(t *testing.T) {
 				1024, 0, $2::timestamp + make_interval(secs => i)
 			FROM generate_series(0, $3::bigint - 1) AS i
 		`, newDay.UnixMilli(), windowStart, sweepPlanTestSweeps))
+		var contractCount, sweptCount int64
+		server.Raise(conn.QueryRow(ctx, `
+			SELECT
+				(SELECT COUNT(*) FROM transfer_contract),
+				(SELECT COUNT(*) FROM transfer_escrow_sweep AS sweep INNER JOIN transfer_contract AS contract ON contract.contract_id = sweep.contract_id)
+		`).Scan(&contractCount, &sweptCount))
+		if contractCount != sweepPlanTestDays*sweepPlanTestDayContracts || sweptCount != sweepPlanTestSweeps {
+			t.Fatalf("the test holds %d contracts and %d sweeps of them, want %d and %d", contractCount, sweptCount, sweepPlanTestDays*sweepPlanTestDayContracts, sweepPlanTestSweeps)
+		}
 		server.RaisePgResult(conn.Exec(ctx, `ANALYZE transfer_contract, transfer_escrow_sweep`))
 
 		explain := func(sql string) []string {
