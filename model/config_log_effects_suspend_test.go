@@ -239,7 +239,7 @@ func TestARestoreVoidsASuspendedSubjectsTokensAgain(t *testing.T) {
 				Testing_CreateDevice(self.ctx, self.networkId, server.NewId(), subjectId, "", "")
 			}
 			self.suspend(t, subjectId)
-			suspendedAt := self.world.Clock().Now()
+			appliedAt := server.NowUtc()
 			connect.AssertEqual(t, self.run(t), 1)
 
 			subject := &SidecarRevocation{NetworkId: self.networkId, Kind: kind, SubjectId: subjectId}
@@ -249,7 +249,7 @@ func TestARestoreVoidsASuspendedSubjectsTokensAgain(t *testing.T) {
 				t.Fatal(err)
 			}
 			record := restored.held(t, subject)
-			if record == nil || record.Reason != sidecar.RevocationReasonSuspended || record.NotBefore.Before(suspendedAt) {
+			if record == nil || record.Reason != sidecar.RevocationReasonSuspended || record.NotBefore.Before(appliedAt) {
 				t.Fatalf("the suspended %s's rev/ object after a site loss: %+v", kind, record)
 			}
 
