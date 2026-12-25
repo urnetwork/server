@@ -30,10 +30,10 @@ const (
 	// The repository's size, a tenth of the case's commits, and two large files past what a laptop may hold in memory in
 	// place of its 6 GB: the container's disk is 3 GB, and each byte is on it four times.
 	userStore3CommitCount    = 4000
-	userStore3LargeByteCount = 128 << 20
+	userStore3LargeByteCount = 128 * 1024 * 1024
 	// the pushes the import is cut into, and the plain file each one brings beside its commits
 	userStore3PushCount      = 5
-	userStore3PhotoByteCount = 1 << 20
+	userStore3PhotoByteCount = 1024 * 1024
 	// How much more a daemon may keep in memory while large files pass through it: a quarter of one file, so a daemon
 	// that held one, or its sealed segments, is past it.
 	userStore3GrowthByteCount = userStore3LargeByteCount / 4
