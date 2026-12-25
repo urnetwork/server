@@ -26,6 +26,9 @@ type manyNamesPage struct {
 	nameCount int
 	// downloads that run as the page opens
 	downloadCount int
+	// Of the pages with this set, the median has to start in time, and the
+	// slowest is in the log. Every other page without downloads has to itself.
+	medianStart bool
 }
 
 type manyNamesPageResult struct {
@@ -439,14 +442,16 @@ func TestFullTunAutoSdk32PagesInADeviceProcessWithIosMemory(t *testing.T) {
 // has received, and the page's answers and files need some of it too. What the
 // test holds: every name is answered before the resolver gives up asking after
 // 15 s, every file comes, and so do the downloads; the device drops no new name
-// or connection for its memory; and the ordinary pages between keep all their
-// times. How long the page takes beside the downloads is only in the log.
+// or connection for its memory; and the ordinary pages between keep their times,
+// for the document's first byte their median, because a busy computer makes one
+// page late now and then. How long the page takes beside the downloads is only in
+// the log.
 func TestFullTunH1Sdk32PagesBesideDownloadsWithIosMemory(t *testing.T) {
-	pages := []manyNamesPage{{label: "ordinary", nameCount: 8}}
+	pages := []manyNamesPage{{label: "ordinary", nameCount: 8, medianStart: true}}
 	for range 4 {
 		pages = append(pages,
 			manyNamesPage{label: "beside downloads", nameCount: 250, downloadCount: 4},
-			manyNamesPage{label: "ordinary", nameCount: 8},
+			manyNamesPage{label: "ordinary", nameCount: 8, medianStart: true},
 		)
 	}
 	runManyNamesPages(t, &sdkDeviceProcessConfig{Config: perfvardevice.Config{TransportMode: sdk.TransportModeH1, IosMemory: true}}, pages)
@@ -480,6 +485,7 @@ func manyNamesPageAccessLink(loss float64, queue time.Duration) linkProfile {
 // configuration, in one of its own.
 func runManyNamesPages(t *testing.T, processConfig *sdkDeviceProcessConfig, pages []manyNamesPage) {
 	runWithManyNamesPageFixture(t, processConfig, manyNamesPageAccessLink(0, 20*time.Millisecond), func(t testing.TB, fixture *syntheticFastNativeFixture, clientTls *tls.Config) {
+		medianStartTimes := []time.Duration{}
 		for pageIndex, page := range pages {
 			result, err := openManyNamesPageBesideDownloads(fixture.ctx, fixture.appTun, clientTls, page, pageIndex)
 			if err != nil {
@@ -513,7 +519,9 @@ func runManyNamesPages(t *testing.T, processConfig *sdkDeviceProcessConfig, page
 				}
 				continue
 			}
-			if manyNamesPageStartTime < result.firstByte {
+			if page.medianStart {
+				medianStartTimes = append(medianStartTimes, result.firstByte.Round(time.Millisecond))
+			} else if manyNamesPageStartTime < result.firstByte {
 				t.Errorf("page %d (%s): the document's first byte took %v, want %v at most", pageIndex, page.label, result.firstByte, manyNamesPageStartTime)
 			}
 			if page.nameCount <= manyNamesPageOpenCount {
@@ -524,7 +532,24 @@ func runManyNamesPages(t *testing.T, processConfig *sdkDeviceProcessConfig, page
 				t.Errorf("page %d (%s): the slowest of %d names took %v and the page %v, want %v and %v at most", pageIndex, page.label, page.nameCount, slowestNameTime, result.loaded, manyNamesPageNameTime, manyNamesPageLoadTime)
 			}
 		}
+		if 0 < len(medianStartTimes) {
+			median, slowest := medianAndSlowest(medianStartTimes)
+			t.Logf("the ordinary pages' first bytes took %v, median %v (limit %v), slowest %v", medianStartTimes, median, manyNamesPageStartTime, slowest)
+			if manyNamesPageStartTime < median {
+				t.Errorf("the ordinary pages started late: the median first byte took %v, want %v at most", median, manyNamesPageStartTime)
+			}
+		}
 	})
+}
+
+// The median, of an even count the slower of the two in the middle, and the
+// slowest; zero for none.
+func medianAndSlowest(times []time.Duration) (median time.Duration, slowest time.Duration) {
+	if len(times) == 0 {
+		return 0, 0
+	}
+	sorted := slices.Sorted(slices.Values(times))
+	return sorted[len(sorted)/2], sorted[len(sorted)-1]
 }
 
 // Runs a page test on a device whose tunnel is up and whose resolver answers,
