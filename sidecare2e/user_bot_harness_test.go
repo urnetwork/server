@@ -101,6 +101,9 @@ func TestE2eUserBot6HostedRecorded(t *testing.T) {
 		const policyPath, before, after = "retry-policy.txt", "retry=0\n", "retry=2\n"
 		const shell = `printf 'retry=2\n' > retry-policy.txt && printf 'retry policy updated\n'`
 		harness := newUserRecordHarness(ctx, t, executable, "", gitPath, laptop)
+		// ur holds each hook to its own bound and says when the daemon missed it, which fails the hook here; how fast this
+		// host starts ur is REC-1's to time
+		harness.startAllowance = userRecordHarnessStart
 		privacy.Forbid("Claude's telemetry token", []byte(harness.telemetryToken))
 		authorization.Forbid("Claude's telemetry token", []byte(harness.telemetryToken))
 		for _, scenario := range []userBotHarnessScenario{

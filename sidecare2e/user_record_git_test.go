@@ -178,6 +178,9 @@ func testUserRecordGitJourney(t *testing.T, directCheckout bool, qualification *
 		}
 
 		harness := newUserRecordHarness(ctx, t, executable, t.TempDir(), gitBinary, laptop)
+		// ur holds each hook to its own bound and says when the daemon missed it, which fails the hook here; how fast this
+		// host starts ur is REC-1's to time
+		harness.startAllowance = userRecordHarnessStart
 		harness.install(ctx, t)
 		privacy.Forbid("the fixture telemetry token", []byte(harness.telemetryToken))
 		authorization.Forbid("the fixture telemetry token", []byte(harness.telemetryToken))

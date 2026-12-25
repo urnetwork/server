@@ -420,6 +420,9 @@ func userMail2SearchState(ctx context.Context, home *userMailHome, phone *sideca
 func checkUserMail2Agent(ctx context.Context, t testing.TB, home *userMailHome, executable, project, git, codeMessageId string, entryIds []string, secrets map[string]string) {
 	t.Helper()
 	harness := newUserRecordHarness(ctx, t, executable, project, git, home.laptop)
+	// ur holds each hook to its own bound and says when the daemon missed it, which fails the hook here; how fast this
+	// host starts ur is REC-1's to time
+	harness.startAllowance = userRecordHarnessStart
 	harness.install(ctx, t)
 	const sessionId = "sam-orders"
 	harness.writeTranscript(t, sessionId, "I will look for your order.")

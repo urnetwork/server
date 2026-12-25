@@ -496,6 +496,9 @@ func captureUserRecordEvs(t testing.TB, world *World, privacy, authorization *si
 	}
 }
 
+// How long a crowded host may take to start ur, for a case that times no hook (userRecordHarness.startAllowance).
+const userRecordHarnessStart = time.Minute
+
 // The scripted harness uses the actual installed command lines from its two user files.
 type userRecordHarness struct {
 	cli            *userGatewayCli
