@@ -56,17 +56,19 @@ type configLogOwnerRecovery struct {
 }
 
 // The Owner's own recovery that starts between before and after, the states around one entry: a proposal that their code
-// signed, or theirs from now on since the code signed it too or they became an Owner. What decides it is read at tip,
-// the state the network is in now; nil where it is over or closed there, and for every other entry.
+// signed, or theirs from now on since the code signed it too or they became an Owner. Whether the code alone lets it in
+// is read at its start: a newer one by the same code takes that away only until it is stopped, so the older one's notice
+// must not say that nothing happens while nobody signs. nil where tip, the state the network is in now, holds it over or
+// closed, and for every other entry.
 func configLogOwnerRecoveryStarted(before *sidecar.ConfigState, after *sidecar.ConfigState, tip *sidecar.ConfigState, window time.Duration, now time.Time) *configLogOwnerRecovery {
 	for _, row := range after.PendingProposals() {
 		proposalId := row.GetProposalId()
-		if before.RecoveryRule(proposalId).StopBy == sidecar.SidecarStopByOwner || after.RecoveryRule(proposalId).StopBy != sidecar.SidecarStopByOwner {
+		rule := after.RecoveryRule(proposalId)
+		if rule.StopBy != sidecar.SidecarStopByOwner || before.RecoveryRule(proposalId).StopBy == sidecar.SidecarStopByOwner {
 			continue
 		}
-		rule := tip.RecoveryRule(proposalId)
 		held, ok := tip.RecoveryWindow(proposalId)
-		if !ok || held.ClosedAt != 0 || held.Expired || rule.StopBy != sidecar.SidecarStopByOwner {
+		if !ok || held.ClosedAt != 0 || held.Expired || tip.RecoveryRule(proposalId).StopBy != sidecar.SidecarStopByOwner {
 			continue
 		}
 		// whose device it lets in: another member's code may have signed it first
@@ -83,8 +85,8 @@ func configLogOwnerRecoveryStarted(before *sidecar.ConfigState, after *sidecar.C
 			continue
 		}
 		// a network from before the Team's newer rules counts the code as one of its k signatures
-		k, _ := tip.Threshold()
-		alone := rule.Alone || !tip.AuthFeatureOn(sidecar.AuthFeatureTeamRoles) && k <= 1
+		k, _ := after.Threshold()
+		alone := rule.Alone || !after.AuthFeatureOn(sidecar.AuthFeatureTeamRoles) && k <= 1
 		return &configLogOwnerRecovery{
 			proposalId: proposalId,
 			memberId:   memberId,
