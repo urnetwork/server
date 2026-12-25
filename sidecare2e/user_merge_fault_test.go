@@ -172,9 +172,9 @@ func mergeLostPushBy(clientId sidecar.Id) sidecart3.T3ApiFault {
 	return fault
 }
 
-// The next point of the case, one save of the network's config by a person, which save makes. Where a chaos run loses
-// api's answer to it, the save is still told as made and stands once.
-func (self *userReviewQualification) savesOnce(ctx context.Context, t testing.TB, world *World, reader *sidecart3.T3Device, save func()) {
+// The next point of the case, one save of the network's config by a person. Where a chaos run loses api's answer to it, the
+// person is told that it was not made and saves again, which finds their own save in force: the config moves once.
+func (self *userReviewQualification) savesOnce(ctx context.Context, t testing.TB, world *World, reader *sidecart3.T3Device, save func() error) {
 	t.Helper()
 	version := func() uint64 {
 		t.Helper()
@@ -184,11 +184,22 @@ func (self *userReviewQualification) savesOnce(ctx context.Context, t testing.TB
 		return reader.Follower().VerifiedState().Base().GetConfigVersion()
 	}
 	before := version()
-	over := self.disturb(t, world, userLostConfigBase())
-	save()
-	over()
+	if self.falls() {
+		over := self.put(t, world, userLostConfigBase())
+		err := save()
+		over()
+		if err == nil {
+			t.Fatal("a save that had no answer says that it was made")
+		}
+		if after := version(); after != before+1 {
+			t.Fatalf("the save whose answer was lost took the config from version %d to %d: %v", before, after, err)
+		}
+	}
+	if err := save(); err != nil {
+		t.Fatalf("save the network's config: %v", err)
+	}
 	if after := version(); after != before+1 {
-		t.Errorf("one save took the network's config from version %d to %d", before, after)
+		t.Errorf("one person's one save took the config from version %d to %d", before, after)
 	}
 }
 

@@ -436,16 +436,17 @@ func TestE2eUserDec5(t *testing.T) {
 		})
 		saveTags(inventory)
 		// the Owner's one decision is one save of the config, also where its answer is lost
-		qualification.savesOnce(ctx, t, world, laptop, func() {
+		qualification.savesOnce(ctx, t, world, laptop, func() (activated error) {
 			userRecoveryWait(ctx, t, "the activation of the inventory the Owner reviewed", func() (bool, error) {
 				if ok, err := preview(); !ok {
 					return false, err
 				}
-				_, err := core.ActivateImplicitTagOwners(ctx, &sidecar.ImplicitTagActivationArgs{
+				_, activated = core.ActivateImplicitTagOwners(ctx, &sidecar.ImplicitTagActivationArgs{
 					NetworkId: networkId, ReviewSha256: review.ReviewSha256, Confirmed: true,
 				})
-				return err == nil, err
+				return !errors.Is(activated, sidecar.ErrImplicitTagReviewStale), activated
 			})
+			return activated
 		})
 		if err := client.CatchUp(ctx); err != nil {
 			t.Fatal(err)

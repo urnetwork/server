@@ -177,7 +177,13 @@ func (self *merge14Team) setShare(ctx context.Context, t testing.TB, shares *pro
 	if err != nil {
 		t.Fatalf("set programs.share to %s: %v", share, err)
 	}
-	if _, err := shares.desk.app.Core().ConfigFollower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+	self.awaitShare(ctx, t, shares, share, pin.GetVersion())
+}
+
+// Waits until Dana's phone and the desktops follow the log to version, where the policy says share.
+func (self *merge14Team) awaitShare(ctx context.Context, t testing.TB, shares *programShareWorld, share string, version uint64) {
+	t.Helper()
+	if _, err := shares.desk.app.Core().ConfigFollower().Client().WaitFor(ctx, version); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]protocol.ProgramsShareMode{
@@ -557,9 +563,22 @@ func TestE2eUserMerge14(t *testing.T) {
 		shares.checkSignedIn(ctx, t, outsider, review)
 
 		// under team the same account is turned away at the issuer too, and the Team's admin gets in as a member
-		saved := qualification.disturb(t, world, userLostConfigBase())
-		team.setShare(ctx, t, shares, "team")
-		saved()
+		// api takes the policy and its admin is told that no answer came: it is in force all the same
+		if qualification.falls() {
+			saved := qualification.put(t, world, userLostConfigBase())
+			admin := team.Owner.Devices()[0]
+			if pin, err := team.SaveAclPolicy(ctx, admin, merge14Policy("team")); err == nil {
+				t.Fatalf("a save that had no answer says that it was made at %d", pin.GetVersion())
+			}
+			saved()
+			client := admin.Follower().Client()
+			if err := client.CatchUp(ctx); err != nil {
+				t.Fatal(err)
+			}
+			team.awaitShare(ctx, t, shares, "team", client.Pin().GetVersion())
+		} else {
+			team.setShare(ctx, t, shares, "team")
+		}
 		for _, desktop := range shares.desktops {
 			desktop.server.Refresh()
 		}

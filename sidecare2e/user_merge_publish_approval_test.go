@@ -457,11 +457,14 @@ func (self *merge8Desk) rules(ctx context.Context, t testing.TB, cafe, wiki *mer
 		{args: guests},
 	} {
 		output := ""
-		confirm := func() { output = terminal.confirm(t, ctx, question, "y", row.args...) }
 		if row.closed {
-			self.world.qualification.savesOnce(ctx, t, self.world.World, self.dana.device, confirm)
+			self.world.qualification.savesOnce(ctx, t, self.world.World, self.dana.device, func() error {
+				printed, err := answerUserCliPrompt(t, terminal.terminal.command(ctx, terminal.terminal.executable, row.args...), question, "[y/N] ", "y", nil)
+				output = string(printed)
+				return err
+			})
 		} else {
-			confirm()
+			output = terminal.confirm(t, ctx, question, "y", row.args...)
 		}
 		self.world.closing.Screens().Showed("Dana's terminal", "the rules", output)
 		if !strings.Contains(output, "saved in the network's config") || strings.Contains(output, "carries no open routes") != row.closed {
