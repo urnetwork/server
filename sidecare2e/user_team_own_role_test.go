@@ -42,9 +42,11 @@ const (
 )
 
 // Cleo and Eli stand in the role's range and reach the one port its rule allows, Eli once Ana's phone put him in it.
-// Fay, in no role, stands outside the range and reaches nothing. When Ana takes the role away an open connection of
-// Cleo's ends, nobody reaches the port, and every device keeps the address it holds. Under chaos api's answer to one of
-// the two saves is lost: Ana is told so, and finds the change in force once.
+// Fay, in no role, stands outside the range and reaches nothing, until Ana puts Fay and herself in it: Fay's laptop and
+// build1 move into the range, build1's port is reached there and no more at its old address, and an open connection of
+// Cleo's ends. When Ana takes the role away the next one ends, nobody reaches the port, and every device keeps the
+// address it holds. Under chaos api's answer to one of the two saves is lost: Ana is told so, and finds the change in
+// force once.
 func TestE2eUserTeam3OwnRole(t *testing.T) {
 	requireUserSdkFixture(t)
 	run := newUserVariantRun(t, "TEAM-3", userVariantHosted)
