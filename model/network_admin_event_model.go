@@ -328,6 +328,7 @@ func nextAdminEventInTx(ctx context.Context, tx server.PgTx, event *AdminEvent, 
 		EventTime:  now.UTC().Truncate(time.Microsecond),
 		PrevSha256: adminEventGenesisSha256,
 	}
+	first := true
 	result, err := tx.Query(
 		ctx,
 		`
@@ -341,6 +342,7 @@ func nextAdminEventInTx(ctx context.Context, tx server.PgTx, event *AdminEvent, 
 	)
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
+			first = false
 			var seq int64
 			var eventTime time.Time
 			var chainSha256 []byte
@@ -352,6 +354,9 @@ func nextAdminEventInTx(ctx context.Context, tx server.PgTx, event *AdminEvent, 
 			}
 		}
 	})
+	if first {
+		restartNetworkAuditWebhooksInTx(ctx, tx, event.NetworkId)
+	}
 	return stored
 }
 
