@@ -47,6 +47,34 @@ func insertSessionStateRetentionTestHead(t testing.TB, ctx context.Context, clie
 	})
 }
 
+// A client's journal as the append left it: a head, and the admit and the
+// retire of one connection.
+func insertSessionStateRetentionTestSession(t testing.TB, ctx context.Context, clientId server.Id, observedTime time.Time) {
+	t.Helper()
+	insertSessionStateRetentionTestHead(t, ctx, clientId, 2)
+	networkId, connectionId := server.NewId(), horizonTestContractId(observedTime)
+	server.Tx(ctx, func(tx server.PgTx) {
+		for index, kind := range []string{"admit", "retire"} {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+					INSERT INTO provider_work_session_event (
+						client_id, sequence, network_id, connection_id, kind,
+						observed_at, transaction_id
+					)
+					VALUES ($1, $2, $3, $4, $5, $6, txid_current())
+				`,
+				clientId,
+				index+1,
+				networkId,
+				connectionId,
+				kind,
+				observedTime,
+			))
+		}
+	}, server.TxReadCommitted)
+}
+
 func sessionStateRetentionTestHeadExists(t testing.TB, ctx context.Context, clientId server.Id) (exists bool) {
 	t.Helper()
 	server.Db(ctx, func(conn server.PgConn) {
@@ -108,24 +136,18 @@ func TestSessionStateRetentionRemovesHeadsOnceTheirEventsAreGone(t *testing.T) {
 		idle := server.NewId()
 		insertSessionStateRetentionTestHead(t, ctx, idle, 2)
 
-		connected, _, connectedHandlerId := newProviderWorkSessionProvidersClient(t, ctx)
+		connected, connectedNetworkId := server.NewId(), server.NewId()
+		addContractPayoutTestClients(ctx, map[server.Id]server.Id{connected: connectedNetworkId})
+		waitConnectDayWrites(recordConnectDayForTest(ctx, connectedNetworkId, connected, now))
 		insertSessionStateRetentionTestHead(t, ctx, connected, 2)
-		if _, _, _, _, err := ConnectNetworkClientWithIpFamily(ctx, connected, "192.0.2.60:10001", connectedHandlerId, 4); err != nil {
+		if _, _, _, _, err := ConnectNetworkClientWithIpFamily(ctx, connected, "192.0.2.60:10001", CreateNetworkClientHandler(ctx), 4); err != nil {
 			t.Fatal(err)
 		}
 
-		journaled, _, journaledHandlerId := newProviderWorkSessionProvidersClient(t, ctx)
-		addProviderWorkSessionTestProvideKeys(ctx, journaled)
-		connectAndDisconnectProviderWorkSessionClient(t, ctx, journaled, journaledHandlerId, "192.0.2.61:10001")
-
-		expiring, expiringNetworkId := server.NewId(), server.NewId()
-		insertSessionStateRetentionTestHead(t, ctx, expiring, 2)
-		server.Tx(ctx, func(tx server.PgTx) {
-			for sequence, kind := range []string{"admit", "retire"} {
-				server.RaisePgResult(tx.Exec(ctx, `INSERT INTO provider_work_session_event (client_id, sequence, network_id, connection_id, kind, observed_at, transaction_id)
-					VALUES ($1, $2, $3, $4, $5, $6, txid_current())`, expiring, sequence+1, expiringNetworkId, horizonTestContractId(oldWeek), kind, oldWeek.Add(time.Duration(sequence+1)*time.Hour)))
-			}
-		}, server.TxReadCommitted)
+		journaled := server.NewId()
+		insertSessionStateRetentionTestSession(t, ctx, journaled, now)
+		expiring := server.NewId()
+		insertSessionStateRetentionTestSession(t, ctx, expiring, oldWeek.Add(time.Hour))
 
 		settings := sessionStateRetentionTestSettings()
 		report, cursor := RemoveExpiredSessionState(ctx, now, SessionStateRetentionCursor{}, settings)
