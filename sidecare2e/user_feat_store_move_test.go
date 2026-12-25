@@ -482,15 +482,15 @@ func TestE2eUserHome3IslandsMoveIn(t *testing.T) {
 			{repo: core.EvsClient().Repo(sidecar.Id(phoneRepoId.Bytes())), path: "note.txt", versions: featVersions("phone", first, second, third)},
 		}, "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_create by laptop"))
 		closing.finish(ctx, t)
-		store.losePhone(ctx, t, "note.txt", third)
+		store.losePhone(ctx, t, closing, "note.txt", third)
 		run.Complete()
 	})
 }
 
 // Sam loses the phone that moved the notes in. The laptop says yes to its removal, which names nothing that would be
-// lost, and signs for what the phone moved in; a name the laptop gives the NAS then lands a base past all of it. The
+// lost, signs for what the phone moved in and turns the key that the phone turned last; a name the laptop gives the NAS then lands a base past all of it. The
 // desktop she buys next starts there, takes no removed device's word, and reads the notes whole.
-func (self *home3Store) losePhone(ctx context.Context, t testing.TB, path string, text string) {
+func (self *home3Store) losePhone(ctx context.Context, t testing.TB, closing *caseClose, path string, text string) {
 	t.Helper()
 	phoneId := self.core().Identity().SidecarId.String()
 	revoking := self.laptop.Terminal(ctx, t, "devices", "revoke", phoneId)
@@ -501,6 +501,9 @@ func (self *home3Store) losePhone(ctx context.Context, t testing.TB, path string
 	if words := revoking.Finish(); !strings.Contains(words, "device "+phoneId+" revoked at entry ") {
 		t.Fatalf("the laptop answers Sam's yes with %q", words)
 	}
+	expectUserHome10Unanswered(t, closing, self.core().Identity().ClientId, map[string]sidecar.Id{
+		"the NAS": self.world.Nas.Binding.ClientId, "the laptop": self.laptop.Binding.ClientId,
+	})
 	naming := self.laptop.Terminal(ctx, t, "devices", "name", self.world.Nas.Binding.SidecarId.String(), "attic")
 	naming.Await("[y/N] ")
 	naming.Answer("yes")
