@@ -51,6 +51,9 @@ type networkStorageHosting struct {
 	teamEver bool
 	// our servers hold the network's log and the person has not moved it home (network_log_hosted.go)
 	logStays bool
+	// the network's own devices hold its log since before its plan came with hosted storage, and nothing moved it to
+	// our servers yet (networkLogAtHomeSql); false while the rule that lets them hold it is off
+	logAtHome bool
 }
 
 // The compute tier states in which a network's compute plan keeps the hosted store current: every state but ended.
@@ -139,15 +142,16 @@ func loadNetworkStorageHostingWithQuery(ctx context.Context, query server.PgCanQ
 				EXISTS (SELECT 1 FROM compute_tier WHERE network_id = $1 AND state = ANY($2::smallint[])),
 				EXISTS (SELECT 1 FROM compute_tier WHERE network_id = $1),
 				%s,
+				%s,
 				%s
-		`, team, networkLogStaysSql(`$1`)),
+		`, team, networkLogStaysSql(`$1`), networkOwnStorageLogAtHomeSql()),
 		networkId,
 		networkStorageHostedTierStates,
 		server.NowUtc(),
 	)
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
-			server.Raise(result.Scan(&hosting.computePlan, &hosting.computePlanEver, &hosting.teamEver, &hosting.logStays))
+			server.Raise(result.Scan(&hosting.computePlan, &hosting.computePlanEver, &hosting.teamEver, &hosting.logStays, &hosting.logAtHome))
 		}
 	})
 	return hosting
@@ -232,14 +236,22 @@ func networkStorageHostedInTx(ctx context.Context, tx server.PgTx, networkId ser
 // the TLS listen facts, holds and productions, and none of them compares a tier: Pro keeps its own storage as
 // Community does, and a compute plan's network, whose tier reads pro too, does not.
 //
-// A network whose log our servers hold already does not either, whatever its plan, until the person moved it home (owner
-// decision 1188; network_log_hosted.go).
+// Who holds the log decides before the plan does. A network whose log our servers hold already does not keep its own,
+// whatever its plan, until the person moved it home (owner decision 1188; network_log_hosted.go). One whose own devices
+// hold its log goes on keeping its own after it buys a compute plan, until its log is adopted here: a purchase moves
+// nothing, and every answer that asked for a log our servers do not have would be a refusal. A Team is not such a
+// network: its roles and seats are judged here, by a log our servers hold, and no Team is sold to a network that holds
+// its own (NetworkPlanSaleCheck).
 func networkKeepsOwnStorageOf(tier NetworkTier, hosting *networkStorageHosting, storageRow *int64) bool {
-	return networkPlanKeepsOwnStorageOf(tier, hosting, storageRow) && (hosting == nil || !hosting.logStays)
+	if hosting != nil && hosting.logStays {
+		return false
+	}
+	return networkPlanKeepsOwnStorageOf(tier, hosting, storageRow) ||
+		hosting != nil && hosting.logAtHome && tier != NetworkTierTeam
 }
 
 // networkKeepsOwnStorageOf by the plan alone: what holds for a new network, and what a moved one comes to. Only what
-// decides about the move itself asks this.
+// decides about the move itself asks this, an adoption among it.
 //
 // storageRow is the network's own `storage` row, nil without one. On Pro it stands in the QuotaLimits its devices read
 // where their store is by (sidecar.QuotaLimitsKeepOwnStorage), so it decides here too: any quota but 0 keeps the
@@ -279,6 +291,14 @@ func NetworkKeepsOwnStorageFresh(ctx context.Context, networkId server.Id) bool 
 	)
 }
 
+// Whether the plan alone leaves the network's log with its own devices, from the source of truth: api adopts no such
+// log. A compute plan's or a Team's is adopted while the network still keeps its own storage (networkKeepsOwnStorageOf).
+func NetworkPlanLeavesLogAtHomeFresh(ctx context.Context, networkId server.Id) bool {
+	hosting := loadNetworkStorageHosting(ctx, networkId)
+	return networkPlanKeepsOwnStorageOf(NetworkTierOfFresh(ctx, networkId), hosting, networkStorageRowOf(ctx, nil, networkId)) &&
+		(hosting == nil || !hosting.logStays)
+}
+
 // What networkKeepsOwnStorageOf decides by, read in one statement, so on one snapshot (networkOwnStorageFactsSql).
 type networkOwnStorageFacts struct {
 	// a Pro balance's window, and a Team's, cover the time read
@@ -290,6 +310,8 @@ type networkOwnStorageFacts struct {
 	storageRow *int64
 	// our servers hold the network's log and the person has not moved it home
 	logStays bool
+	// the network's own devices hold its log (networkStorageHosting.logAtHome)
+	logAtHome bool
 }
 
 // The facts as the columns scanArgs takes, for a statement whose $1 is the network and $2 the time, a timestamp
@@ -301,7 +323,7 @@ func networkOwnStorageFactsSql() string {
 		FROM transfer_balance
 		WHERE network_id = $1 AND pro = true AND start_time <= $2 AND $2 < end_time%s
 	)`
-	team, computePlan, storageRow, logStays := `false`, `false`, `NULL::bigint`, `false`
+	team, computePlan, storageRow, logStays, logAtHome := `false`, `false`, `NULL::bigint`, `false`, `false`
 	if server.SidecarMg6Linked() {
 		team = fmt.Sprintf(inWindow, ` AND tier = 'team'`)
 	}
@@ -312,15 +334,16 @@ func networkOwnStorageFactsSql() string {
 		}
 		computePlan = `EXISTS (SELECT 1 FROM compute_tier WHERE network_id = $1 AND state IN (` + strings.Join(states, `, `) + `))`
 		logStays = networkLogStaysSql(`$1`)
+		logAtHome = networkOwnStorageLogAtHomeSql()
 	}
 	if server.SidecarMg1Linked() {
 		storageRow = `(SELECT limit_value FROM network_sidecar_limit WHERE network_id = $1 AND limit_key = '` + quotaStorageLimitKey + `')`
 	}
-	return fmt.Sprintf(inWindow, ``) + `, ` + team + `, ` + computePlan + `, ` + storageRow + `, ` + logStays
+	return fmt.Sprintf(inWindow, ``) + `, ` + team + `, ` + computePlan + `, ` + storageRow + `, ` + logStays + `, ` + logAtHome
 }
 
 func (self *networkOwnStorageFacts) scanArgs() []any {
-	return []any{&self.pro, &self.team, &self.computePlan, &self.storageRow, &self.logStays}
+	return []any{&self.pro, &self.team, &self.computePlan, &self.storageRow, &self.logStays, &self.logAtHome}
 }
 
 // networkKeepsOwnStorageOf by the facts.
@@ -339,7 +362,7 @@ func (self *networkOwnStorageFacts) plan() (NetworkTier, *networkStorageHosting,
 	}
 	var hosting *networkStorageHosting
 	if networkStoragePlanRulesLinked() {
-		hosting = &networkStorageHosting{computePlan: self.computePlan, logStays: self.logStays}
+		hosting = &networkStorageHosting{computePlan: self.computePlan, logStays: self.logStays, logAtHome: self.logAtHome}
 	}
 	storageRow := self.storageRow
 	if storageRow != nil && !usableNetworkSidecarLimitRow(quotaStorageLimitKey, *storageRow) {
