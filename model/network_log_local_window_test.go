@@ -10,10 +10,15 @@ package model
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/connect"
+
+	"github.com/urnetwork/sidecar"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
 )
@@ -96,6 +101,9 @@ func TestNetworkLogLocalFromTheWindowThatOpensWithNoWrite(t *testing.T) {
 				if !isNetworkLogLocalWithQuery(ctx, conn, networkId) {
 					t.Errorf("%s: its published names come from api's stale copy", c.name)
 				}
+				if _, community := dnsZoneVerificationWithQuery(ctx, conn, networkId, server.NowUtc()); !community {
+					t.Errorf("%s: its zone follows api's stale copy", c.name)
+				}
 			})
 			connect.AssertEqual(t, testingWaitingHandback(ctx, networkId), int64(0))
 
@@ -113,5 +121,60 @@ func TestNetworkLogLocalFromTheWindowThatOpensWithNoWrite(t *testing.T) {
 			connect.AssertEqual(t, testingWaitingHandback(ctx, networkId), int64(testGraceHeadVersion))
 			testingRequireNoAppend(t, c.name+", after the pass", ConfigLogAppendLocalCheck(ctx, networkId))
 		}
+	})
+}
+
+// A network whose own store took its log over keeps its zone on its verification when its Pro lapses, beside the head
+// row of api's stopped copy: the hourly pass asks nobody what that copy published. A lapse whose log no store took goes
+// on by its grants, as does one a compute plan hosts.
+func TestDnsCommunityEdgeRecordsOutliveProOnceTheLogIsHome(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer testDnsCommunityOn()()
+		root := testDnsRoot(t, ctx)
+		defer Testing_SetDnsUserRoot(strings.TrimSuffix(root, "."))()
+		now := server.NowUtc()
+		// each published web and its apex while its log was api's, and is not verified
+		network := func(home bool, plan bool) server.Id {
+			networkId, _ := testVerifiedNetwork(t, ctx, now)
+			testDnsCommunityHead(ctx, networkId)
+			testNetworkLogLocalPro(ctx, networkId, now.Add(-2*time.Hour), now.Add(-time.Hour))
+			if plan {
+				testingStoragePlanComputeTier(t, ctx, networkId, sidecarmodel.ComputeTierStateActive)
+			}
+			if _, err := EnsureNetworkLabel(ctx, networkId, root); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := SyncDnsEdgeRecords(ctx, networkId, root, DnsEdgeGrants{Wildcard: true, Apex: true}); err != nil {
+				t.Fatal(err)
+			}
+			if home {
+				server.Tx(ctx, func(tx server.PgTx) {
+					recordConfigLogHandbackInTx(ctx, tx, networkId)
+				})
+			}
+			testDnsCommunityRequireFlags(t, ctx, root, networkId, true, true)
+			return networkId
+		}
+		home := network(true, false)
+		lapsed := network(false, false)
+		hosted := network(true, true)
+		connect.AssertEqual(t, NetworkTierOfFresh(ctx, home), NetworkTierFree)
+
+		asked := []server.Id{}
+		defer SetDnsEdgePublishedSource(func(ctx context.Context, networkId server.Id, sourceNow time.Time) (*DnsEdgePublished, error) {
+			asked = append(asked, networkId)
+			return &DnsEdgePublished{Names: []*sidecar.AclPublishedName{{Host: "web", Port: 443}, {Host: "@", Port: 443}}}, nil
+		})()
+		result, err := ReconcileDnsEdgeRecords(ctx, now, nil, DefaultDnsEdgeRecordsReconcileSettings())
+		if err != nil || result.NetworkCount != 3 || result.WriteCount != 1 || result.FailedCount != 0 {
+			t.Errorf("the pass did %+v, %v, want one write of three networks", result, err)
+		}
+		if slices.Contains(asked, home) || !slices.Contains(asked, lapsed) || !slices.Contains(asked, hosted) || len(asked) != 2 {
+			t.Errorf("the source was asked for %v, want all but %s", asked, home)
+		}
+		testDnsCommunityRequireFlags(t, ctx, root, home, false, false)
+		testDnsCommunityRequireFlags(t, ctx, root, lapsed, true, true)
+		testDnsCommunityRequireFlags(t, ctx, root, hosted, true, true)
 	})
 }
