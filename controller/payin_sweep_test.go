@@ -178,6 +178,14 @@ type fakePayinExchange struct {
 	// orders the exchange refuses
 	refuseOrders bool
 	writes       int
+	// what the key may not do, and how often it was asked
+	keyMayNot payinSweepKeyPermissions
+	keyChecks int
+}
+
+func (self *fakePayinExchange) KeyPermissions(ctx context.Context) (*payinSweepKeyPermissions, error) {
+	self.keyChecks += 1
+	return &payinSweepKeyPermissions{View: !self.keyMayNot.View, Trade: !self.keyMayNot.Trade, Transfer: !self.keyMayNot.Transfer}, nil
 }
 
 func newFakePayinExchange(store *fakePayinStore) *fakePayinExchange {
@@ -812,6 +820,49 @@ func TestPayinSweepSellsOnlyNearTheRate(t *testing.T) {
 	h.rates.rates[model.CryptoAssetBtc] = 30000
 	if step(); len(h.ex.created) != 2 || h.ex.created[1].kind != "ioc" || h.ex.created[1].price != "29910" {
 		t.Fatalf("a fallen market: %+v", h.ex.created[1:])
+	}
+}
+
+// A new key is tried in shadow, with reads alone: one that may not trade or
+// send, or that belongs to another account than the pay-ins arrive at, is told
+// before a live run needs it. Shadow made no signed request at all, so its week
+// proved nothing about the key.
+func TestPayinSweepShadowLooksAtTheKey(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"btc": true, "usdc": true}
+	h.receipt(model.CryptoAssetBtc, 100_000, 50, payinTestStart.Add(time.Hour))
+	h.ex.keyMayNot.Trade = true
+	h.ex.available["BTC"] = "0.0005"
+	h.ex.owned = map[string]bool{}
+	at := payinTestStart.Add(2 * time.Hour)
+	h.run(at)
+	check := h.state(model.PayinSweepModeShadow).summary().KeyCheck
+	if check == nil || check.Ok || len(check.Problems) != 3 {
+		t.Fatalf("the wrong key: %+v", check)
+	}
+	h.ex.keyMayNot = payinSweepKeyPermissions{}
+	h.ex.available["BTC"] = "0.001"
+	h.ex.owned["USDC/"+payinTestUsdcReceiver] = true
+	h.run(at.Add(time.Minute))
+	if h.ex.keyChecks != 1 {
+		t.Fatalf("looked %d times within the recheck interval", h.ex.keyChecks)
+	}
+	at = at.Add(h.settings.KeyRecheckInterval)
+	h.run(at)
+	h.run(at.Add(h.settings.KeyCheckInterval - time.Minute))
+	if check := h.state(model.PayinSweepModeShadow).summary().KeyCheck; h.ex.keyChecks != 2 || check == nil || !check.Ok || h.ex.writes != 0 {
+		t.Fatalf("the right key: %d looks, %d writes, %+v", h.ex.keyChecks, h.ex.writes, check)
+	}
+	// another key is looked at right away; without one there is nothing to say
+	h.cfg.Coinbase.KeyName += "-next"
+	h.run(at.Add(h.settings.KeyCheckInterval - time.Second))
+	if h.ex.keyChecks != 3 {
+		t.Fatalf("another key: %d looks", h.ex.keyChecks)
+	}
+	h.cfg.Coinbase = nil
+	h.run(at.Add(h.settings.KeyCheckInterval))
+	if check := h.state(model.PayinSweepModeShadow).KeyCheck; check != nil || h.ex.keyChecks != 3 {
+		t.Fatalf("without a key: %+v", check)
 	}
 }
 
@@ -1641,6 +1692,8 @@ func TestPayinCoinbaseClientTellsARefusedSend(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case r.URL.Path == "/api/v3/brokerage/key_permissions":
+			w.Write([]byte(`{"can_view":true,"can_trade":true,"can_transfer":false,"portfolio_uuid":"p-1","portfolio_type":"DEFAULT"}`))
 		case r.URL.Path == "/v2/accounts/USDC":
 			w.Write([]byte(`{"data":{"id":"usdc-account"}}`))
 		case r.Method == http.MethodPost && status != http.StatusOK:
@@ -1656,6 +1709,9 @@ func TestPayinCoinbaseClientTellsARefusedSend(t *testing.T) {
 	defer func() { payinCoinbaseBaseUrl = previous }()
 	client := newPayinCoinbaseClient(&cryptoCoinbaseSettings{Host: "coinbase.example", KeyName: "organizations/example/apiKeys/refusal-example",
 		PrivateKey: string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}))})
+	if permissions, err := client.KeyPermissions(context.Background()); err != nil || *permissions != (payinSweepKeyPermissions{View: true, Trade: true}) {
+		t.Fatalf("the key's permissions: %+v %v", permissions, err)
+	}
 	send := func() (*payinSweepSendResult, error) {
 		return client.SendUsdc(context.Background(), payinTestDestination, "12.5", "00000000-0000-4000-8000-000000000000")
 	}

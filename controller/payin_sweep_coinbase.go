@@ -9,6 +9,7 @@ package controller
 //
 //	GET  /api/v3/brokerage/market/products/<id>              public: increments and minimum
 //	GET  /api/v3/brokerage/market/product_book?product_id=   public: best bid and ask
+//	GET  /api/v3/brokerage/key_permissions                   what the key may do
 //	GET  /api/v3/brokerage/accounts                          available balances
 //	GET  /api/v3/brokerage/orders/historical/<order_id>      one order
 //	GET  /api/v3/brokerage/orders/historical/batch           orders since a time, to find a client order id
@@ -196,6 +197,18 @@ func (self *payinCoinbaseClient) Book(ctx context.Context, productId string) (*p
 		return nil, fmt.Errorf("coinbase book: %s has an empty side", productId)
 	}
 	return &payinSweepBook{Bid: answer.Pricebook.Bids[0].Price, Ask: answer.Pricebook.Asks[0].Price}, nil
+}
+
+func (self *payinCoinbaseClient) KeyPermissions(ctx context.Context) (*payinSweepKeyPermissions, error) {
+	var answer struct {
+		CanView     bool `json:"can_view"`
+		CanTrade    bool `json:"can_trade"`
+		CanTransfer bool `json:"can_transfer"`
+	}
+	if err := self.do(ctx, "key permissions", http.MethodGet, "/api/v3/brokerage/key_permissions", nil, nil, true, &answer); err != nil {
+		return nil, err
+	}
+	return &payinSweepKeyPermissions{View: answer.CanView, Trade: answer.CanTrade, Transfer: answer.CanTransfer}, nil
 }
 
 func (self *payinCoinbaseClient) Available(ctx context.Context, currency string) (string, error) {

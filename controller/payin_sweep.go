@@ -53,6 +53,10 @@ package controller
 //     live, an approved config whose hash is the config's own, the shadow week
 //     behind it and the pay-ins key.
 //
+//   - The pay-ins key, once it is there, is looked at in either mode, about once
+//     a day and with reads alone: what it may do, and whether its account is the
+//     one the pay-ins arrive at. The status shows the answer, so a wrong key
+//     shows before live needs it.
 //   - Paused (bringyourctl payins pause), the live sweep starts nothing: no
 //     batch, order, transfer or send. It cancels the order that rests and
 //     follows what is already out to its end. Pay-ins are still counted, and
@@ -157,8 +161,16 @@ func (self *errPayinSweepOrderRefused) Error() string {
 	return "order refused: " + self.Reason
 }
 
+// What the exchange says the pay-ins key may do.
+type payinSweepKeyPermissions struct {
+	View     bool
+	Trade    bool
+	Transfer bool
+}
+
 // The exchange calls the sweep makes. Its writes are made only live.
 type payinSweepExchange interface {
+	KeyPermissions(ctx context.Context) (*payinSweepKeyPermissions, error)
 	Product(ctx context.Context, productId string) (*payinSweepProduct, error)
 	Book(ctx context.Context, productId string) (*payinSweepBook, error)
 	// the currency's available balance, a decimal
@@ -360,6 +372,15 @@ type payinSweepSend struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+// One look at the pay-ins key (checkKey).
+type PayinSweepKeyCheck struct {
+	At time.Time `json:"at"`
+	// a digest of the key's name: another key is looked at right away
+	Key      string   `json:"key"`
+	Ok       bool     `json:"ok"`
+	Problems []string `json:"problems,omitempty"`
+}
+
 // An owner's release of what a coin's week held over its cap.
 type payinSweepRelease struct {
 	Week  string    `json:"week"`
@@ -418,6 +439,8 @@ type payinSweepState struct {
 	Stopped map[string]string `json:"stopped"`
 	// the owner's stop (payins pause): nothing starts until payins resume
 	Paused bool `json:"paused,omitempty"`
+	// the last look at the pay-ins key; nil without one
+	KeyCheck *PayinSweepKeyCheck `json:"key_check,omitempty"`
 	// the shadow state's only: the start the sweep set at its first run, when
 	// payins.yml names none
 	AutoStart time.Time `json:"auto_start,omitzero"`
@@ -775,6 +798,86 @@ func (self *payinSweepJob) attribute(ctx context.Context, now time.Time) {
 		}
 		self.event(ctx, now, "attributed", map[string]any{"coin": coin.Name, "atomic_delta": delta.String(), "receipts": total.Count})
 	}
+}
+
+// checkKey looks at the pay-ins key with reads alone: that it may view, trade
+// and transfer, that the account holds the pay-ins credited since the start (in
+// shadow all of them, live what still waits), and that the USDC pay-ins'
+// receiver is the account's. Without this, the first signed request a new key
+// makes would be a live one. A key that passed is looked at once a day, one
+// that did not once an hour.
+func (self *payinSweepJob) checkKey(ctx context.Context, now time.Time) {
+	if self.deps.exchange == nil || self.cfg.Coinbase == nil {
+		self.state.KeyCheck = nil
+		return
+	}
+	digest := sha256.Sum256([]byte(self.cfg.Coinbase.KeyName))
+	key := hex.EncodeToString(digest[:8])
+	if last := self.state.KeyCheck; last != nil && last.Key == key {
+		interval := self.settings.KeyCheckInterval
+		if !last.Ok {
+			interval = self.settings.KeyRecheckInterval
+		}
+		if now.Sub(last.At) < interval {
+			return
+		}
+	}
+	problems := []string{}
+	permissions, err := self.ex.KeyPermissions(ctx)
+	switch {
+	case err != nil:
+		problems = append(problems, "its permissions cannot be read: "+err.Error())
+	default:
+		for _, permission := range []struct {
+			name    string
+			granted bool
+		}{{"view", permissions.View}, {"trade", permissions.Trade}, {"transfer", permissions.Transfer}} {
+			if !permission.granted {
+				problems = append(problems, "it may not "+permission.name)
+			}
+		}
+	}
+	for _, coin := range payinSweepCoins {
+		if !self.cfg.Enabled[coin.Name] || coin.Wallet {
+			continue
+		}
+		available, err := self.ex.Available(ctx, coin.Currency)
+		units := uint64(0)
+		if err == nil {
+			units, err = payinSweepUnits8(available)
+		}
+		if err != nil {
+			problems = append(problems, coin.Name+"'s balance cannot be read: "+err.Error())
+		} else if units < self.expectedBase8(coin) {
+			problems = append(problems, "its account holds less "+coin.Name+" than the pay-ins that should be there: check that it is the account they arrive at")
+		}
+	}
+	if receiver := self.usdcReceiverAddress(); self.cfg.Enabled["usdc"] && receiver != "" && receiver != self.cfg.Destination {
+		owns, err := self.ex.OwnsAddress(ctx, "USDC", receiver)
+		if err != nil {
+			problems = append(problems, "the USDC addresses cannot be read: "+err.Error())
+		} else if !owns {
+			problems = append(problems, "the USDC pay-ins' receiver is not one of its account's addresses")
+		}
+	}
+	self.state.KeyCheck = &PayinSweepKeyCheck{At: now, Key: key, Ok: len(problems) == 0, Problems: problems}
+	self.event(ctx, now, "key_checked", map[string]any{"ok": len(problems) == 0, "problems": problems})
+}
+
+// expectedBase8 is how much of a coin's pay-ins the exchange's account should
+// still hold, 1e-8 units: nothing was sold in shadow; live, what waits.
+func (self *payinSweepJob) expectedBase8(coin payinSweepCoin) uint64 {
+	if self.live() {
+		if coin.Name == "usdc" {
+			return uint64(max(0, self.state.UsdcPendingMicro)) * 100
+		}
+		return self.state.PendingBase8[coin.Name]
+	}
+	attributed, ok := new(big.Int).SetString(self.state.AttributedAtomic[coin.Name], 10)
+	if !ok {
+		return 0
+	}
+	return payinSweepAtomicToBase8(attributed, cryptoAssetDecimals(coin.Asset))
 }
 
 // loadCaps reads each coin's cap, once the shadow week is over: the one
@@ -1475,11 +1578,17 @@ const (
 
 const payinSweepUsdcElsewhereReason = "the USDC pay-ins' receiver is neither the destination nor one of the exchange's USDC deposit addresses: the sweep cannot send them"
 
-func (self *payinSweepJob) usdcLocation(ctx context.Context) (string, error) {
-	receiver := ""
-	if self.deps.usdcReceiver != nil {
-		receiver = strings.TrimSpace(self.deps.usdcReceiver())
+// usdcReceiverAddress is where the rail's USDC pay-ins land; "" when it names
+// none.
+func (self *payinSweepJob) usdcReceiverAddress() string {
+	if self.deps.usdcReceiver == nil {
+		return ""
 	}
+	return strings.TrimSpace(self.deps.usdcReceiver())
+}
+
+func (self *payinSweepJob) usdcLocation(ctx context.Context) (string, error) {
+	receiver := self.usdcReceiverAddress()
 	switch {
 	case receiver == "":
 		return payinSweepUsdcElsewhere, nil
@@ -2052,6 +2161,7 @@ func (self *payinSweepJob) send(ctx context.Context, now time.Time) (bool, error
 // sell, send the week's USDC, and save.
 func (self *payinSweepJob) step(ctx context.Context, now time.Time) (active bool, returnErr error) {
 	self.attribute(ctx, now)
+	self.checkKey(ctx, now)
 	if self.live() {
 		self.loadCaps(ctx, now)
 	}

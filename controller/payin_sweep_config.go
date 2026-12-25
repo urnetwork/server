@@ -33,15 +33,17 @@ package controller
 //	          monero_address: <the swap maker's Monero address>
 //	          coinbase_btc_deposit_address: <our Coinbase BTC deposit address for its BTC>
 //
-//	vault/<env>/coinbase_payins.yml   # the pay-ins CDP key, scoped to view, trade and one send destination
+//	vault/<env>/coinbase_payins.yml   # the pay-ins CDP key: view, trade and transfer
 //	api:
 //	  host: api.coinbase.com
 //	  key_name: organizations/.../apiKeys/...
 //	  private_key: -----BEGIN EC PRIVATE KEY-----...
 //
 // A missing payins.yml leaves the sweep idle. A missing coinbase_payins.yml
-// keeps it in shadow, reading only what needs no key. Errors name a field,
-// never its value.
+// keeps it in shadow, reading only what needs no key; with it, shadow also looks
+// at the key (checkKey). The exchange cannot bind a key to one destination: the
+// account's own address allowlist does, and it holds for every key. Errors name
+// a field, never its value.
 
 import (
 	"bytes"
@@ -419,6 +421,9 @@ type payinSweepSettings struct {
 	// how long an order whose acceptance is unknown is looked for by its
 	// client order id before the slice is planned afresh
 	OrderRecoverAfter time.Duration
+	// how often the pay-ins key is looked at once it passed, and until then
+	KeyCheckInterval   time.Duration
+	KeyRecheckInterval time.Duration
 	// how a week's cap per coin relates to the shadow week's credited value
 	CapMultiple int64
 	// the run interval while an order or a send is in flight, and otherwise
@@ -449,6 +454,8 @@ func defaultPayinSweepSettings() *payinSweepSettings {
 		SendFeeReserveMicro: 1_000_000,
 		SendRefusedAfter:    time.Hour,
 		OrderRecoverAfter:   10 * time.Minute,
+		KeyCheckInterval:    24 * time.Hour,
+		KeyRecheckInterval:  time.Hour,
 		// the owner's 2026-12-10 rule: twice the shadow week
 		CapMultiple:    2,
 		ActiveInterval: 30 * time.Second,

@@ -135,6 +135,8 @@ type PayinSweepStateSummary struct {
 	Stopped        map[string]string                 `json:"stopped,omitempty"`
 	// payins pause: nothing starts
 	Paused bool `json:"paused,omitempty"`
+	// the last look at the pay-ins key
+	KeyCheck *PayinSweepKeyCheck `json:"key_check,omitempty"`
 }
 
 // GetPayinSweepStatus is the sweep's state in both modes and what the config
@@ -193,7 +195,7 @@ func (self *payinSweepState) summary() *PayinSweepStateSummary {
 	summary := &PayinSweepStateSummary{
 		PendingBase8: self.PendingBase8, WalletBase8: self.WalletBase8, UsdcPendingMicro: self.UsdcPendingMicro,
 		ProceedsMicro: self.ProceedsMicro, UsdcPayinMicro: self.UsdcPayinMicro, UsdcInPlaceMicro: self.UsdcInPlaceMicro, SentMicro: self.SentMicro,
-		HeldMicro: self.HeldMicro, ReleasedBase8: self.ReleasedBase8, Stopped: self.Stopped, Paused: self.Paused,
+		HeldMicro: self.HeldMicro, ReleasedBase8: self.ReleasedBase8, Stopped: self.Stopped, Paused: self.Paused, KeyCheck: self.KeyCheck,
 		OwedMicro: (&payinSweepJob{state: self}).owedMicro(), CanceledSendsMicro: map[string]int64{},
 		PendingSwaps: map[string]*PayinSweepSwapSummary{}, ReviewBtcBase8: self.ReviewBtcBase8,
 	}
