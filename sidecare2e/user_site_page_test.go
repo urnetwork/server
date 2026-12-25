@@ -163,6 +163,8 @@ type sitePageStorage struct {
 type sitePage struct {
 	settings *sitePageSettings
 	world    *userVariantWorld
+	// ur.io's Nginx, which serves the key origin
+	site *siteServer
 	// The origins of the services it may reach, staged in the key origin's loader.
 	Config struct {
 		Origins    []string          `json:"origins"`
@@ -254,9 +256,10 @@ func newSitePage(ctx context.Context, t testing.TB, world *userVariantWorld, set
 		keyOrigin = filepath.Join(work, "v1")
 		stageSitePage(ctx, t, inputs, settings.wasm(inputs), keyOrigin)
 	}
-	(&siteServer{Rules: inputs, Address: settings.Address, KeyOrigin: keyOrigin}).serve(t)
+	site := &siteServer{Rules: inputs, Address: settings.Address, KeyOrigin: keyOrigin}
+	site.serve(t)
 
-	self := &sitePage{settings: settings, world: world, work: work, done: make(chan struct{}), waiting: map[int]chan *sitePageLine{}, changed: make(chan struct{}),
+	self := &sitePage{settings: settings, world: world, site: site, work: work, done: make(chan struct{}), waiting: map[int]chan *sitePageLine{}, changed: make(chan struct{}),
 		credentials: map[string]bool{}, calls: map[[2]int]context.CancelFunc{}}
 	host := map[string]any{"page_origin": sitePageOrigin, "key_origin": sitePageKeyOrigin, "address": settings.Address, "work": work,
 		"client": filepath.Join(inputs, "sidecar.ur.io", "client", "sidecar-client.js"), "indexed_db": filepath.Join(inputs, "fake_indexeddb.mjs")}
@@ -339,6 +342,15 @@ func newSitePage(ctx context.Context, t testing.TB, world *userVariantWorld, set
 		t.Fatalf("the browser did not start: %v", ctx.Err())
 	}
 	return self
+}
+
+// Publishes a signed policy in ur.io's tree, from which the key origin serves it to the page's Worker. A device that finds
+// a policy asks for its signature next, so the signature goes first.
+func (self *sitePage) PublishPolicy(t testing.TB, signed *computetest.FakeSignedPolicy) {
+	t.Helper()
+	const place = "compute/policy/v1/"
+	self.site.publish(t, place+sidecar.ComputePolicySignatureFileName(signed.Version), signed.Signature)
+	self.site.publish(t, place+sidecar.ComputePolicyFileName(signed.Version), signed.Document)
 }
 
 // Whether the page's inputs hold the file at path, which an older build of them may not.

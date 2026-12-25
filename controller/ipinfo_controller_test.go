@@ -154,15 +154,24 @@ func assertMyIpInfoJsonShape(t testing.TB, resultJson []byte) {
 	}
 }
 
-// Skips a test that asserts the geography the deployed GeoLite2 City build
-// gives a public address. The portable fixture has no GeoLite2 database, and
-// the repository's synthetic one places no address, so such a test runs only
-// where the config home deploys the build.
+// Gives a test the geography the deployed GeoLite2 City build and ARIN pair
+// give a public address. The config home answers where it deploys both. The
+// portable fixtures do not: one has no database, and the other the
+// repository's synthetic one, which places no address, so there the newest
+// builds of the config checkout beside this one stand in, and without a
+// checkout the test skips. The test cannot be parallel.
 func requireGeoLite2Database(t testing.TB) {
 	t.Helper()
-	if _, err := server.Config.ResourcePath("mmdb/geolite2.mmdb"); err != nil {
-		t.Skipf("requires the GeoLite2 City database: %s", err)
+	if server.IpInfoDatabaseDeployed() {
+		// every build places it (testEgressCityExitIp)
+		ipInfo, err := server.GetIpInfoFromString(testEgressCityExitIp)
+		if err == nil && ipInfo.City == "Montreal" {
+			if _, _, err := server.ArinDatabaseIdentities(); err == nil {
+				return
+			}
+		}
 	}
+	server.UseNewestIpDatabasesForTest(t, filepath.Join("..", "..", "config"))
 }
 
 // Makes every address resolve to no location for the rest of the test, as the
@@ -177,12 +186,13 @@ func useGeolocationThatPlacesNothing(t testing.TB) {
 }
 
 // No GeoLite2 test can take this test binary down on a config home without
-// the GeoLite2 database, as the portable fixture's is. A lookup outside a
-// TestEnv panics past the test that made it and ends the process, so every
-// test that asserts the deployed build's geography skips first. A fresh
-// process of this binary runs each of them on an empty config home: the ones
-// whose first statement requires the database, and the three that ended the
-// process before they did. Each must skip.
+// the GeoLite2 database, as the release gate's fixture is, with no config
+// checkout beside it. A lookup outside a TestEnv panics past the test that made
+// it and ends the process, so every test that asserts the deployed build's
+// geography skips first. A fresh process of this binary runs each of them on an
+// empty config home, in a folder with no checkout beside it: the ones whose
+// first statement requires the database, and the three that ended the process
+// before they did. Each must skip.
 func TestGeoLite2TestsSkipWithoutTheDatabase(t *testing.T) {
 	testNames := []string{
 		"TestGetLocationForIpCarriesTheAccuracyRadius",
@@ -206,7 +216,16 @@ func TestGeoLite2TestsSkipWithoutTheDatabase(t *testing.T) {
 		}
 	}
 
-	command := exec.Command(os.Args[0], "-test.run=^("+strings.Join(testNames, "|")+")$", "-test.count=1", "-test.v")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(executable, "-test.run=^("+strings.Join(testNames, "|")+")$", "-test.count=1", "-test.v")
+	// ../../config stays inside the temporary folder
+	command.Dir = filepath.Join(t.TempDir(), "server", "controller")
+	if err := os.MkdirAll(command.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, "WARP_CONFIG_HOME=") {
 			command.Env = append(command.Env, entry)
@@ -232,24 +251,26 @@ func TestGetMyIpInfo(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 
-		// a long-lived hosting network in the US. Only the facts that do not
-		// move between GeoLite2 builds are asserted (server/ip_geolite2_test.go
-		// pins exact records against one build)
-		clientIp := "65.19.157.62"
+		// a cable network's address in Montreal, whose record is the same in
+		// every GeoLite2 build of config (server/ip_geolite2_test.go pins it).
+		// An address that builds move, as a hosting network's, is located only
+		// to its country in some of them, with no region to assert
+		clientIp := "24.48.0.1"
 		clientSession := session.NewLocalClientSession(ctx, clientIp+":12345", nil)
 
 		result, err := GetMyIpInfo(clientSession)
 		connect.AssertEqual(t, err, nil)
 
 		connect.AssertEqual(t, result.Info.IP, clientIp)
-		connect.AssertEqual(t, result.Info.Location.Country.Code, "us")
-		connect.AssertEqual(t, result.Info.Location.Country.Name, "United States")
+		connect.AssertEqual(t, result.Info.Location.Country.Code, "ca")
+		connect.AssertEqual(t, result.Info.Location.Country.Name, "Canada")
 		connect.AssertEqual(t, result.Info.Location.Continent.Code, "na")
 		connect.AssertEqual(t, result.Info.Location.Continent.Name, "North America")
-		connect.AssertNotEqual(t, result.Info.Location.Region, "")
-		connect.AssertEqual(t, strings.HasPrefix(result.Info.Location.Timezone, "America/"), true)
-		connect.AssertNotEqual(t, result.Info.Location.Coordinates.Latitude, float64(0.0))
-		connect.AssertNotEqual(t, result.Info.Location.Coordinates.Longitude, float64(0.0))
+		connect.AssertEqual(t, result.Info.Location.Region, "Quebec")
+		connect.AssertEqual(t, result.Info.Location.City, "Montreal")
+		connect.AssertEqual(t, result.Info.Location.Timezone, "America/Toronto")
+		connect.AssertEqual(t, result.Info.Location.Coordinates.Latitude, 45.6085)
+		connect.AssertEqual(t, result.Info.Location.Coordinates.Longitude, -73.5493)
 		connect.AssertEqual(t, result.ConnectedToNetwork, false)
 
 		resultJson, err := json.Marshal(result)

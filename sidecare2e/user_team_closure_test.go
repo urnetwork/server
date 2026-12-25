@@ -238,17 +238,19 @@ func userTeam9HostedHandoffAndClose(t *testing.T, qualification *userTeamQualifi
 			t.Fatal(err)
 		}
 		ben.Root = userTeam9NetworkSwitch(ctx, t, api, team, ben)
+		// Ana's laptop, which made the Team's record, lets Ben's in as an Owner's. Its own admin row ends with her role
+		// (§8.8), so nobody could hand Ben the key once she is a member again, and his act waits for it (§7.5). The
+		// generation is read here, since the end of her reading makes the next
+		recordKey, err := worldKeysAwaitGeneration(ctx, benDevice, team.RecordId(), 1, defaultWorldKeysSettings())
+		if err != nil {
+			t.Fatalf("Ben became an Owner with no key to the Team's record: %v", err)
+		}
 		soleOwner, err := team.ChangeRole(ctx, benDevice, ana, bridge.MemberRole_MEMBER_ROLE_MEMBER)
 		if err != nil {
 			t.Fatalf("Ben could not take Ana's Owner role: %v", err)
 		}
 		if err := team.AwaitServerRole(ctx, ana, model.NetworkMemberRoleMember); err != nil {
 			t.Fatal(err)
-		}
-		// Ana's laptop, which made the Team's record, lets Ben's in as an Owner's
-		recordKey, err := worldKeysAwaitGeneration(ctx, benDevice, team.RecordId(), 1, defaultWorldKeysSettings())
-		if err != nil {
-			t.Fatalf("Ben became an Owner with no key to the Team's record: %v", err)
 		}
 		removed, err := team.RemoveMember(ctx, ben, benDevice, ana)
 		if err != nil {

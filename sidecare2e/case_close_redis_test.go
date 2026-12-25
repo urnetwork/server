@@ -93,6 +93,8 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier("ip_ratelimit.go and model/connect_control_limit.go: connections from an address",
 		`\{connect_`+caseRedisHash+`\}(burst_[0-9]+|total_.+)|\{connect_control_limit_[^}]+\}`)
 	earlier("model/connect_move_load.go and its budget: the exchange's load", `\{connect_load\}.*|\{connect_move\}.*`)
+	earlier("model/subscription_payer_due_close.go: that a network asked in the last two minutes to have its overdue contracts closed, "+
+		"by its id", `payer_due_contract_close_`+caseRedisId)
 	// the platform's main has each of these three and none of Sidecar
 	earlier("router/idempotency_store.go: an answer, sealed, under a peppered digest of its caller and key until the key expires",
 		`http_idempotency:\{`+caseRedisHash+`\}`)

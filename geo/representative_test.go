@@ -5,7 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/coreos/go-semver/semver"
 )
 
 // Tests of the region and country representatives, on a hand-built list and
@@ -117,6 +120,40 @@ func TestRepresentatives(t *testing.T) {
 	}
 }
 
+// Orders <version>/places.yml paths as the server resolves the versions: by
+// the date's numbers, then by the build number behind the plus, which semver
+// leaves out of its order. A directory that is no version sorts first.
+func compareBuildPaths(a string, b string) int {
+	version := func(path string) semver.Version {
+		parsed, err := semver.NewVersion(filepath.Base(filepath.Dir(path)))
+		if err != nil {
+			return semver.Version{}
+		}
+		return *parsed
+	}
+	aVersion, bVersion := version(a), version(b)
+	if order := aVersion.Compare(bVersion); order != 0 {
+		return order
+	}
+	return strings.Compare(aVersion.Metadata, bVersion.Metadata)
+}
+
+// The names of the versions sort in another order than the builds: 2026.12.3
+// after 2026.12.16, and 2026.9.23 after both.
+func TestCompareBuildPaths(t *testing.T) {
+	want := []string{"notes", "2026.9.23", "2026.10.18+1075514170", "2026.12.3+1115054630", "2026.12.16+1126462690", "2026.12.16+1126789500"}
+	paths := []string{}
+	for _, version := range want {
+		paths = append(paths, filepath.Join("mmdb", version, "places.yml"))
+	}
+	sorted := slices.Clone(paths)
+	slices.Sort(sorted)
+	slices.SortFunc(sorted, compareBuildPaths)
+	if !slices.Equal(sorted, paths) {
+		t.Fatalf("sorted %q, want %q", sorted, paths)
+	}
+}
+
 // On the deployment's place list, when this checkout has one: every
 // representative is a city of its own country (and region), and a large
 // country is far wider than a city's accuracy radius, which is why a genesis
@@ -126,8 +163,7 @@ func TestRepresentativesOfThePlaceList(t *testing.T) {
 	if len(paths) == 0 {
 		t.Skip("no places.yml in this checkout")
 	}
-	slices.Sort(paths)
-	placesBytes, err := os.ReadFile(paths[len(paths)-1])
+	placesBytes, err := os.ReadFile(slices.MaxFunc(paths, compareBuildPaths))
 	if err != nil {
 		t.Fatal(err)
 	}

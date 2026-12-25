@@ -279,6 +279,7 @@ func TestAuditWebhookUrlMustBePublicHttps(t *testing.T) {
 		"https://[fe80::1]/hook",
 		"https://[::ffff:10.0.0.1]/hook",
 		"https://[64:ff9b::a9fe:a9fe]/latest/meta-data",
+		"https://[64:ff9b::a9fe:a9fe%25eth0]/latest/meta-data",
 		"https://[2002:a00:1::1]/hook",
 		"https://198.18.0.1/hook",
 		"https://localhost/hook",

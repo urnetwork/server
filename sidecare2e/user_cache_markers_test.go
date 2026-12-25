@@ -211,15 +211,6 @@ func TestE2eUserCache10(t *testing.T) {
 			t.Fatalf("the seller answered %d calls and %d are of the runs", len(made), total)
 		}
 		world.checkCharges(ctx, map[*userCacheFormsDevice][]*computetest.FakeInferenceCall{dana: made})
-		kept, uncharged := uint64(0), int64(0)
-		for _, call := range made {
-			model := script.models[call.DeclaredModel]
-			if missing := model.priceNanoUsd(model.units(call.Usage)) - model.charge(call.Usage).amountNanoUsd; missing != 0 {
-				kept += call.Usage.CacheLongWriteTokens
-				uncharged += missing
-			}
-		}
-		t.Logf("%d tokens were written for 12 hours on Responses, for which the seller bills %d nano-USD more than Dana was charged", kept, uncharged)
 		// each run's turns and its summary; a review is in its verdict, and a classifier is no run's
 		dana.requireRecord(t, ctx, len(models)*(userCache10Turns+1))
 		closing.Screens().Says(userTeeLaptop, userTeeView, userCache10Summary, fmt.Sprintf("The total after turn %d is %d.", userCache10Turns, userCache10Turns))
@@ -230,14 +221,116 @@ func TestE2eUserCache10(t *testing.T) {
 	})
 }
 
-// CACHE-10's writes at Responses' longer lifetime, charged as the seller bills them (DESIGN-COMPUTE §50.11).
+// The turns of a run whose every pause outlasts the short lifetime of its cache.
+const userCache10PausedTurns = 5
+
+// CACHE-10's writes at the longer lifetime, charged as the seller bills them (DESIGN-COMPUTE §50.9). Dana's agents, one
+// on Messages and one on Responses, come back to their seller past the short lifetime after every turn, so a head kept
+// longer would save money on either. On Messages, whose usage counts each lifetime's writes, it is. On Responses, whose
+// usage gives one count for all of them, nobody could tell the broker what it cost, so no request asks for its 12 hours.
+// Both are charged to the nano-USD what the seller bills.
 func TestE2eUserCache10LongerWrites(t *testing.T) {
-	t.Skip("not run: nothing tells the broker which of a Responses call's cache writes were bought for 12 hours. The Harness buys that " +
-		"lifetime for a head where it pays (sidecar/infer_provider_cache_form.go, D-CACHE-13), Responses' usage gives one count of all its " +
-		"writes, InferResponsesUsage.Counts can call only all or none of them long while a request's later breakpoints stay at 30 minutes, and " +
-		"neither InferSettleRequest nor a receipt names a lifetime, so each such write is charged at the 30-minute price and URnetwork pays the " +
-		"rest. No half that ships speaks Responses yet (entry 20's frontier routes); how the broker learns the split, without taking the " +
-		"device's word for its own bill, is the owner's to decide")
+	requireUserSdkFixture(t)
+	stock := readUserCacheStockRun(t, "CACHE-10")
+	closing := newUserCacheClose(t, stock)
+	messages := &userCacheFormsModel{id: "fixture-messages", family: "synthetic-m", api: sidecar.InferApiMessages,
+		cache: userCacheFormsMarked(map[time.Duration]int64{5 * time.Minute: 125, time.Hour: 200})}
+	responses := &userCacheFormsModel{id: "fixture-responses", family: "synthetic-r", api: sidecar.InferApiResponses,
+		cache: userCacheFormsMarked(map[time.Duration]int64{30 * time.Minute: 125, 12 * time.Hour: 250})}
+	models := []*userCacheFormsModel{messages, responses}
+	reviewers := map[*userCacheFormsModel]*userCacheFormsModel{messages: responses, responses: messages}
+
+	files := map[string]string{}
+	for part := range userCache10PausedTurns {
+		files[userCache10Part(part+1)] = fmt.Sprintf("The fixture tide log, part %d: high water at pier %d.\n", part+1, part%7)
+	}
+	last := fmt.Sprintf("The total after turn %d is %d.", userCache10PausedTurns, userCache10PausedTurns)
+	var advance func(time.Duration)
+	var stateLock sync.Mutex
+	turns := map[string]int{}
+	respond := func(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
+		answer := &computetest.FakeInferenceTurn{Usage: &computetest.FakeInferenceUsage{OutputTokens: 16}}
+		if userCache10KindOf(call.Body) == userCache10Review {
+			answer.Deltas = []string{irevPass}
+			return answer
+		}
+		turn := func() int {
+			stateLock.Lock()
+			defer stateLock.Unlock()
+			turns[call.DeclaredModel] += 1
+			return turns[call.DeclaredModel]
+		}()
+		if turn == userCache10PausedTurns {
+			answer.Deltas = []string{last}
+			return answer
+		}
+		answer.ToolCalls = []*computetest.ScriptedToolCall{{
+			Id: fmt.Sprintf("read-%d", turn), Name: "read", Arguments: fmt.Sprintf(`{"path":%q}`, userCache10Part(turn)),
+		}}
+		for _, model := range models {
+			if model.id == call.DeclaredModel {
+				advance(model.lifetime() + 5*time.Minute)
+			}
+		}
+		return answer
+	}
+	runUserCacheFormsCase(t, newUserCacheFormsSeller(models, respond), time.Time{}, func(ctx context.Context, world *userCacheFormsWorld) {
+		t := world.t
+		advance = world.clock.Advance
+		dana := newUserCacheFormsDevice(t, ctx, world, "dana-cache-longer-writes")
+		for index, model := range models {
+			name := "dana-" + model.id
+			dana.reviewBy(t, name, reviewers[model])
+			agent := dana.newAgent(t, name, model, nil, files)
+			stock.at(uint64(index), uint64(len(models)), func() { world.cut(ctx, name+"'s delivery", dana) })
+			if reason, verdicts := dana.deliver(t, ctx, agent, userCache10Task); reason != sidecar.HarnessStopEnded || !slices.Equal(verdicts, []bool{true}) {
+				t.Fatalf("%s's delivery ended as %q with the verdicts %v", name, reason, verdicts)
+			}
+			agent.Close()
+		}
+
+		made := world.provider.Calls()
+		if refused := world.provider.Refusals(); len(refused) != 0 {
+			t.Fatalf("the seller refused %d requests, the first %+v", len(refused), refused[0])
+		}
+		for _, model := range models {
+			run, longHeads, longTokens := []*computetest.FakeInferenceCall{}, 0, uint64(0)
+			for _, call := range made {
+				if call.DeclaredModel == model.id && userCache10KindOf(call.Body) == userCache10Turn {
+					run = append(run, call)
+				}
+			}
+			if len(run) != userCache10PausedTurns {
+				t.Fatalf("%s answered %d turns, want %d", model.id, len(run), userCache10PausedTurns)
+			}
+			for index, call := range run {
+				request := readUserCacheFormsRequest(t, model.api, call.Body)
+				requireUserCache10Mode(t, model, request)
+				if model.lifetime() < request.marks[request.head] {
+					longHeads += 1
+				}
+				longTokens += call.Usage.CacheLongWriteTokens
+				for at, lifetime := range request.marks {
+					if at != request.head && lifetime != model.lifetime() || !model.keepsLonger() && lifetime != model.lifetime() {
+						t.Fatalf("%s's turn %d keeps block %d for %s", model.id, index+1, at, lifetime)
+					}
+				}
+				// past the short lifetime only a head kept longer is still there
+				if read := call.Usage.CachedInputTokens; !model.keepsLonger() && read != 0 {
+					t.Fatalf("%s's turn %d read %d tokens past the lifetime of what the one before wrote", model.id, index+1, read)
+				}
+			}
+			if model.keepsLonger() != (0 < longHeads) || model.keepsLonger() != (0 < longTokens) {
+				t.Fatalf("%s's head took the longer lifetime %d times and wrote %d tokens at it", model.id, longHeads, longTokens)
+			}
+		}
+		world.checkCharges(ctx, map[*userCacheFormsDevice][]*computetest.FakeInferenceCall{dana: made})
+		dana.requireRecord(t, ctx, len(models)*userCache10PausedTurns)
+		closing.Screens().Says(userTeeLaptop, userTeeView, last)
+		world.requirePrivate(closing, map[string]string{"a task": userCache10Task, "an answer": "The total after turn"}, nil)
+		closing.finish(ctx, t)
+		stock.finish(t)
+	})
 }
 
 // Classifies a page on model through the device's router, as §27's classifier ends the one conversation it has.
@@ -362,7 +455,7 @@ func checkUserCache10Run(t testing.TB, model *userCacheFormsModel, turns []*comp
 	if fourth != 1 {
 		t.Fatalf("%s marked a previous tail %d times, want once", model.id, fourth)
 	}
-	if sellsLonger := 1 < len(model.cache.Lifetimes); sellsLonger != (0 < longHeads) {
+	if model.keepsLonger() != (0 < longHeads) {
 		t.Fatalf("%s's head took the longer lifetime %d times", model.id, longHeads)
 	}
 	// the summary's own call forks the run's last request, so it reads it, and marks the same places
