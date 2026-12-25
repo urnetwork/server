@@ -27,12 +27,17 @@ const (
 	open6CopyPath = "notes/123 (my copy).md"
 )
 
-// The bound on what an editor owes at once, and on what it owes at its next look for a store that was away, which it
-// takes every minute.
-const (
-	open6Wait      = 30 * time.Second
-	open6StoreWait = 100 * time.Second
-)
+// How a case waits for what an editor's screen owes.
+type open6Settings struct {
+	// The bound on what it owes at once.
+	ShowTimeout time.Duration
+	// The bound on what it owes at its next look for a store that was away, which it takes every minute.
+	StoreTimeout time.Duration
+}
+
+func defaultOpen6Settings() *open6Settings {
+	return &open6Settings{ShowTimeout: 30 * time.Second, StoreTimeout: 100 * time.Second}
+}
 
 // The general repo Dana's notes are in, and the address the network gives it.
 type open6Notes struct {
@@ -356,7 +361,8 @@ type open6View struct {
 // The file editor on an app's screen: the controller both apps draw, driven by what a person taps and
 // types on it. The app asks it for a checkpoint every few seconds.
 type open6Screen struct {
-	device string
+	settings *open6Settings
+	device   string
 	// the session the file is opened from, "" for none
 	agent   string
 	app     *sdk.Sidecar
@@ -380,7 +386,7 @@ func (self *open6Screen) OnFileEditorChanged() {
 // Opens the editor's screen on the phone's app as it runs now. host is the platform's share sheet and folder picker.
 func openOpen6Screen(t testing.TB, device string, phone *userSdkPhone, host sdk.SidecarFileHost) *open6Screen {
 	t.Helper()
-	screen := &open6Screen{device: device, app: phone.app, view: phone.device.OpenFileEditorViewController(), changed: make(chan struct{}, 1)}
+	screen := &open6Screen{settings: defaultOpen6Settings(), device: device, app: phone.app, view: phone.device.OpenFileEditorViewController(), changed: make(chan struct{}, 1)}
 	if !phone.app.Files().AttachEditorWithHost(screen.view, open6Member{}, host) {
 		t.Fatalf("the %s's app refused its file editor", device)
 	}
@@ -411,7 +417,7 @@ func (self *open6Screen) awaitWithin(ctx context.Context, t testing.TB, limit ti
 // The same for what the editor owes at once.
 func (self *open6Screen) await(ctx context.Context, t testing.TB, what string, holds func(*open6View) bool) *open6View {
 	t.Helper()
-	return self.awaitWithin(ctx, t, open6Wait, what, holds)
+	return self.awaitWithin(ctx, t, self.settings.ShowTimeout, what, holds)
 }
 
 // Waits for the last tap's work, and fails where the screen says it did not succeed.

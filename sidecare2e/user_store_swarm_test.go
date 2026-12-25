@@ -42,8 +42,6 @@ const (
 	userStore5RelayMostByteCount = 1024 * 1024 * 1024
 	// what another program leaves of the NAS's disk, under the 1 GiB a store keeps free
 	userStore5DiskLeftByteCount = 512 * 1024 * 1024
-	// how long a device that lost its store may take to find it again and send what waited
-	userStore5ReturnLimit = 90 * time.Second
 )
 
 // STORE-5 over Dana's NAS, every agent a stock `ur` of its own with stock git, beside TestE2eUserStore5's hosted run.
@@ -63,7 +61,7 @@ func runUserStore5Swarm(t *testing.T, run *userVariantRun) {
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
-		swarm := &userStore5Swarm{closing: closing, notices: &userStore5Notices{changed: make(chan struct{}, 1)},
+		swarm := &userStore5Swarm{settings: defaultUserStore5Settings(), closing: closing, notices: &userStore5Notices{changed: make(chan struct{}, 1)},
 			userStore1Journey: &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), holder: world.Nas,
 				author: privacy.Capture.CanaryText("commit author"), fileName: "start.txt"}}
 		swarm.open(ctx, t, privacy.Capture.CanaryText("repo name"))
@@ -92,10 +90,21 @@ func runUserStore5Swarm(t *testing.T, run *userVariantRun) {
 	})
 }
 
+// How the swarm waits.
+type userStore5Settings struct {
+	// How long a device that lost its store may take to find it again and send what waited.
+	ReturnTimeout time.Duration
+}
+
+func defaultUserStore5Settings() *userStore5Settings {
+	return &userStore5Settings{ReturnTimeout: 90 * time.Second}
+}
+
 // Dana's repo on her NAS and the agents that work in it.
 type userStore5Swarm struct {
 	*userStore1Journey
-	closing *caseClose
+	settings *userStore5Settings
+	closing  *caseClose
 	// Dana's own clone, on her laptop
 	onLaptop *userStore1Clone
 	agents   []*userStore5Agent
@@ -291,7 +300,7 @@ func (self *userStore5Swarm) remoteRefs(ctx context.Context, t testing.TB) map[s
 // Waits until Dana's laptop sees every agent's newest commit on its branch, and answers when it first saw each.
 func (self *userStore5Swarm) awaitBranches(ctx context.Context, t testing.TB, agents []*userStore5Agent) []time.Time {
 	t.Helper()
-	waitCtx, cancel := context.WithTimeout(ctx, userStore5ReturnLimit)
+	waitCtx, cancel := context.WithTimeout(ctx, self.settings.ReturnTimeout)
 	defer cancel()
 	look := time.NewTicker(250 * time.Millisecond)
 	defer look.Stop()
@@ -689,7 +698,7 @@ func (self *userStore5Swarm) fillNas(ctx context.Context, t testing.TB) {
 	// the app asks a NAS it took for full again a minute later
 	awaitFull := func(want bool) {
 		t.Helper()
-		waitCtx, cancel := context.WithTimeout(ctx, userStore5ReturnLimit)
+		waitCtx, cancel := context.WithTimeout(ctx, self.settings.ReturnTimeout)
 		defer cancel()
 		if err := s5Wait(waitCtx, func() error {
 			callback, result := connect.NewBlockingApiCallback[*sdk.SidecarStorageStatus](ctx)

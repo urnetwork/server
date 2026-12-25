@@ -58,6 +58,8 @@ type userMail8Settings struct {
 	StatusInterval time.Duration
 	// How long a server's own certificate lasts, a month in production.
 	CertificateLifetime time.Duration
+	// The bound on a daemon's end.
+	StopTimeout time.Duration
 	// The addresses the internet reaches the servers at, public ones as the edge asks. Nothing outside the case's own
 	// loopback is ever dialed.
 	Addresses []netip.Addr
@@ -67,7 +69,7 @@ type userMail8Settings struct {
 
 func defaultUserMail8Settings() *userMail8Settings {
 	return &userMail8Settings{
-		ProbeInterval: 2 * time.Second, StatusInterval: 2 * time.Second, CertificateLifetime: 40 * time.Second,
+		ProbeInterval: 2 * time.Second, StatusInterval: 2 * time.Second, CertificateLifetime: 40 * time.Second, StopTimeout: 30 * time.Second,
 		Addresses:        []netip.Addr{netip.MustParseAddr("11.22.33.4"), netip.MustParseAddr("11.22.33.5")},
 		PrivateAddresses: []netip.Addr{netip.MustParseAddr("100.64.7.9"), netip.MustParseAddr("192.168.7.9")},
 	}
@@ -615,15 +617,12 @@ func (self *userMail8Team) loseBoth(ctx context.Context, t testing.TB) {
 // Ends a server's daemon.
 func (self *userMail8Team) stop(ctx context.Context, t testing.TB, receiver *userMail5Receiver) {
 	t.Helper()
-	wait, cancel := context.WithTimeout(ctx, userMail8StopTimeout)
+	wait, cancel := context.WithTimeout(ctx, self.front.StopTimeout)
 	defer cancel()
 	if err := receiver.Device.Sidecar().CloseAndWait(wait); err != nil {
 		t.Fatalf("stop %s: %v", receiver.Name, err)
 	}
 }
-
-// The bound on a daemon's end.
-const userMail8StopTimeout = 30 * time.Second
 
 // Starts a server's daemon again on what it kept, on the key it had.
 func (self *userMail8Team) start(ctx context.Context, t testing.TB, receiver *userMail5Receiver) {

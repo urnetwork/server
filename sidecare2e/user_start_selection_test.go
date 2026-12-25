@@ -231,14 +231,15 @@ func runUserStartSelection(t *testing.T, end userStart7End, qualification *userS
 		personalProject := userStartSelectionProject(t, home, "personal", personalLabel)
 		workProject := userStartSelectionProject(t, home, "work", workLabel)
 		neutralProject := userStartSelectionProject(t, home, "neutral", "")
+		sideSettings := defaultUserStart7Settings()
 		personalSide := &userStart7Side{
-			name: "her own network", reader: personalDevices[0], writer: personalDevices[0], networkId: personal.NetworkId, repo: personalRepo, key: personalKey,
+			settings: sideSettings, name: "her own network", reader: personalDevices[0], writer: personalDevices[0], networkId: personal.NetworkId, repo: personalRepo, key: personalKey,
 			label: personalLabel, domain: personalLabel + "." + strings.TrimSuffix(clientSettings.UserRoot, "."), project: personalProject,
 			path: path, body: personalBody, note: "The boots order is personalheather.", log: sidecar.RecordProjectionLogVault,
 		}
 		// a note a harness makes at a team goes to the team's directory
 		workSide := &userStart7Side{
-			name: "acme", reader: workDevices[0], writer: work.WorldNetwork.Owner(), networkId: work.NetworkId, repo: workRepo, key: workKey,
+			settings: sideSettings, name: "acme", reader: workDevices[0], writer: work.WorldNetwork.Owner(), networkId: work.NetworkId, repo: workRepo, key: workKey,
 			label: workLabel, domain: workLabel + "." + strings.TrimSuffix(clientSettings.UserRoot, "."), project: workProject,
 			path: path, body: workBody, note: "The review figures are workplaceslate.", log: sidecar.RecordProjectionLogDirectory,
 		}
