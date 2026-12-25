@@ -242,16 +242,29 @@ func TestARecoveryThatTakesASecondSignatureSaysSo(t *testing.T) {
 	})
 }
 
-// Where two signatures are needed, an Owner's code that signs beside an admin's device completes them: the notice doesn't
-// say that somebody still has to sign. One that the code began itself says so.
+// Where an Owner's new code isn't enough alone, since two admins reported the device that made it (owner decision 1392),
+// the code that signs beside an admin's device completes the two signatures: the notice doesn't say that somebody still
+// has to sign. One that the code began itself says so.
 func TestARecoveryThatAnAdminSignedNeedsNoSignature(t *testing.T) {
 	net := newTestConfigLogActivationNet(t)
-	owner, key := net.Owner(), net.ownerKey()
+	owner := net.Owner()
+	key := net.RecoveryKey(owner.MemberId, "owner")
 	memberB := net.AdmitMember(owner, "admin b", bridge.MemberRole_MEMBER_ROLE_MEMBER)
 	memberC := net.AdmitMember(owner, "admin c", bridge.MemberRole_MEMBER_ROLE_MEMBER)
-	adminB := net.Device("admin b laptop", memberB)
+	adminB, adminC := net.Device("admin b laptop", memberB), net.Device("admin c laptop", memberC)
 	net.AdmitDevice(owner, adminB, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED))
+	net.AdmitDevice(owner, adminC, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED))
 	net.MustLand(net.Sign(owner, bridge.SignedType_SIGNED_ADMIN_SET, net.AdminSet([]sidecar.Id{owner.MemberId}, []sidecar.Id{memberB, memberC}, 0)))
+	signedByTwo := func(first *sidecartest.AdmissionDevice, second *sidecartest.AdmissionDevice, signedType bridge.SignedType, body proto.Message) {
+		t.Helper()
+		proposalId, _ := net.Propose(first, signedType, body)
+		if verdict := net.MustLand(net.Sign(second, bridge.SignedType_SIGNED_AUTHORITY_COSIGN, net.Cosign(proposalId))); !verdict.Completed() {
+			t.Fatalf("two signatures did not complete the %s", signedType)
+		}
+	}
+	codeN := net.Tip().GetVersion() + 1
+	signedByTwo(owner, adminB, bridge.SignedType_SIGNED_RECOVERY_BIND, net.RecoveryBind(key))
+	signedByTwo(adminB, adminC, bridge.SignedType_SIGNED_SIDECAR_REVOKE, net.Revocation(owner, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_COMPROMISE, codeN))
 
 	signedId, _ := net.Propose(adminB, bridge.SignedType_SIGNED_SIDECAR_ADMIT, net.Admission(net.Device("owner tablet", owner.MemberId), nil, false, 0, 0))
 	net.MustLand(net.SignByRecovery(key, bridge.SignedType_SIGNED_AUTHORITY_COSIGN, net.Cosign(signedId)))

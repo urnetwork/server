@@ -689,10 +689,12 @@ func TestMcpServerSettingsFollowTheProcessScopeSettings(t *testing.T) {
 	connect.AssertEqual(t, DefaultMcpServerSettings().fetchLive(), true)
 }
 
-// With the setting on, the server lists fetch beside providerLocations and the
-// enclave tools, and gives the fetch instructions, as before the Bot launch; a token's mcp:fetch
-// is taken, and the metadata names it.
+// With the setting on and the catalog's gate off, the server lists fetch beside
+// providerLocations alone and gives the fetch instructions, as before the Bot
+// launch; a token's mcp:fetch is taken, and the metadata names it. The
+// enclave's tools are listed with the catalog (TestCatalogGateOnListsEveryRow).
 func TestLiveFetchToolAndScopeAreUnchanged(t *testing.T) {
+	defer Testing_SetMcpCatalogListed(false)()
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		defer installMcpTestIssuer(t)()
 		settings := fetchTestSettings(true)
@@ -707,11 +709,6 @@ func TestLiveFetchToolAndScopeAreUnchanged(t *testing.T) {
 		connect.AssertEqual(t, listedToolSet(t, clientSession), map[string]bool{
 			"providerLocations": true,
 			"fetch":             true,
-			"enclave_status":    true,
-			"enclave_create":    true,
-			"enclave_stop":      true,
-			"disclosure_ack":    true,
-			"ur":                true,
 		})
 		connect.AssertEqual(t, clientSession.InitializeResult().Instructions, McpInstructions)
 
@@ -724,8 +721,9 @@ func TestLiveFetchToolAndScopeAreUnchanged(t *testing.T) {
 }
 
 // With fetch retired, tools/list lacks fetch, even for a token that carries
-// mcp:fetch, and keeps providerLocations and the enclave tools; the instructions say fetch went.
+// mcp:fetch, and keeps providerLocations; the instructions say fetch went.
 func TestRetiredFetchIsNotListed(t *testing.T) {
+	defer Testing_SetMcpCatalogListed(false)()
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		defer installMcpTestIssuer(t)()
 		serverUrl, cleanup := startTestServerWithSettings(t, fetchTestSettings(false))
@@ -737,11 +735,6 @@ func TestRetiredFetchIsNotListed(t *testing.T) {
 
 		connect.AssertEqual(t, listedToolSet(t, clientSession), map[string]bool{
 			"providerLocations": true,
-			"enclave_status":    true,
-			"enclave_create":    true,
-			"enclave_stop":      true,
-			"disclosure_ack":    true,
-			"ur":                true,
 		})
 		instructions := clientSession.InitializeResult().Instructions
 		connect.AssertEqual(t, instructions, McpInstructionsWithoutFetch)

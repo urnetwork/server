@@ -17,6 +17,7 @@
 package server_test
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -669,8 +670,9 @@ func checkEdgeRoleReachLists(t testing.TB, block *edgeRoleBlock, reach *edgeRole
 
 // The private test stack's Postgres container, where each role file runs through psql as the cluster's superuser,
 // as the owner runs it as an admin: the platform's test role may not create roles. sidecarrestore's FS-42 fixture
-// reaches the private server the same way, and nothing here reaches any other.
-const edgeRoleServerContainer = "sidecar-test-pg"
+// reaches the private server the same way, and nothing here reaches any other. A run on stores of its own names its
+// container in SIDECAR_TEST_PG_CONTAINER.
+var edgeRoleServerContainer = cmp.Or(os.Getenv("SIDECAR_TEST_PG_CONTAINER"), "sidecar-test-pg")
 
 // The longest one psql run here may take.
 const edgeRolePsqlTimeout = 2 * time.Minute
