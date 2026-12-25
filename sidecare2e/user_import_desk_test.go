@@ -35,6 +35,7 @@ var userImportImageSkills = []string{"browse", "review"}
 
 var errUserImportNoRoom = errors.New("this desk's provider opens no room")
 
+// The review world with this file's provider in it, and what the case expects of Dana and of her network's log.
 type userImportDesk struct {
 	*userImportWorld
 	provider *userImportProvider
@@ -274,6 +275,8 @@ type userImportProvider struct {
 	reserved []sidecar.ProgramImportClaimForTest
 }
 
+// Makes the provider the device's own for the length of the test. What needs a running room answers that this desk
+// opens none.
 func installUserImportProvider(ctx context.Context, t testing.TB, desk *userToolDesk) *userImportProvider {
 	t.Helper()
 	self := &userImportProvider{desk: desk, root: sidecar.ProgramSha256{0: 0x1e, 31: 0x15}, skills: userImportImageSkills}
@@ -307,6 +310,7 @@ func (self *userImportProvider) reviewed(switches sidecar.ProgramImportSwitchesF
 	self.switches = append(self.switches, switches)
 }
 
+// The requests filed so far, in order.
 func (self *userImportProvider) requests() []sidecar.Id {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -320,6 +324,7 @@ func (self *userImportProvider) rooms() int {
 	return len(self.reserved)
 }
 
+// Three sizes, each at the world's one price.
 func (self *userImportProvider) EnclaveShapes(ctx context.Context) ([]*sidecar.EnclaveShape, error) {
 	shapes := []*sidecar.EnclaveShape{}
 	for _, shape := range []string{"cpu-2", "cpu-4", "cpu-8"} {
@@ -328,32 +333,39 @@ func (self *userImportProvider) EnclaveShapes(ctx context.Context) ([]*sidecar.E
 	return shapes, ctx.Err()
 }
 
+// This provider sells no indexer.
 func (self *userImportProvider) QuoteIndexer(context.Context, sidecar.Id, bool) (sidecar.EnclaveIndexerQuote, error) {
 	return sidecar.EnclaveIndexerQuote{}, sidecar.ErrEnclaveIndexerUnavailable
 }
 
+// The world's one price, whatever room the review asks for.
 func (self *userImportProvider) Quote(ctx context.Context, review sidecar.EnclaveLaunchReview) (sidecar.EnclaveLaunchQuote, error) {
 	return sidecar.EnclaveLaunchQuote{Provider: sidecar.EnclaveProviderCathedral, HourNanoUsd: enclaveWorldHourNanoUsd,
 		StoppedIncarnation: review.Incarnation - 1, Store: review.Store}, ctx.Err()
 }
 
+// The world's image under this provider's root, with a profile that lasts a month.
 func (self *userImportProvider) RoomImage(ctx context.Context, review sidecar.EnclaveLaunchReview) (sidecar.EnclaveRoomImage, error) {
 	return sidecar.EnclaveRoomImage{Version: enclaveWorldImage, PayloadRootSha256: self.root,
 		ProfileExpiresMs: time.Now().Add(30 * 24 * time.Hour).UnixMilli()}, ctx.Err()
 }
 
+// No room runs here, so none has a peer.
 func (self *userImportProvider) RoomPeer(context.Context, sidecar.EnclaveLifecycleTarget) (*sidecar.Subprotocol, sidecar.Id, error) {
 	return nil, sidecar.Id{}, errUserImportNoRoom
 }
 
+// No room runs here, so none has a host key.
 func (self *userImportProvider) RoomHostKey(context.Context, sidecar.EnclaveLifecycleTarget) ([]byte, error) {
 	return nil, errUserImportNoRoom
 }
 
+// No room runs here, so none has a harness to configure.
 func (self *userImportProvider) RoomHarnessConfig(context.Context, sidecar.EnclaveLaunchReview) ([]byte, error) {
 	return nil, errUserImportNoRoom
 }
 
+// No room runs here to take a command.
 func (self *userImportProvider) RunAdminCommand(context.Context, *sidecar.AdminCommand) ([]byte, error) {
 	return nil, errUserImportNoRoom
 }
@@ -401,12 +413,14 @@ func (self *userImportProvider) Decide(ctx context.Context, canonical []byte) (*
 	}
 }
 
+// What the room image holds, with every switch the release has read so far.
 func (self *userImportProvider) ImportImage() *sidecar.ProgramImportImageForTest {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return &sidecar.ProgramImportImageForTest{Root: self.root, Skills: slices.Clone(self.skills), Switches: slices.Clone(self.switches)}
 }
 
+// Notes the room a yes asked for, and opens none.
 func (self *userImportProvider) ReserveImport(ctx context.Context, claim sidecar.ProgramImportClaimForTest) (sidecar.ProgramImportLeaseForTest, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -414,34 +428,42 @@ func (self *userImportProvider) ReserveImport(ctx context.Context, claim sidecar
 	return nil, errUserImportNoRoom
 }
 
+// No room runs here, so no import has a guest in one.
 func (self *userImportProvider) ImportGuest(context.Context, sidecar.EnclaveLifecycleTarget, sidecar.Id) (sidecar.ProgramImportEnclave, error) {
 	return nil, errUserImportNoRoom
 }
 
+// No room runs here to look at.
 func (self *userImportProvider) ObserveImport(context.Context, sidecar.EnclaveLifecycleTarget, string) (*sidecar.ProgramImportObservationForTest, error) {
 	return nil, errUserImportNoRoom
 }
 
+// No room runs here to take an archive from.
 func (self *userImportProvider) ImportArchive(context.Context, sidecar.EnclaveLifecycleTarget, sidecar.Id, sidecar.ProgramSha256, int64) ([]byte, error) {
 	return nil, errUserImportNoRoom
 }
 
+// No room runs here to restore an import in.
 func (self *userImportProvider) RestoreImport(context.Context, sidecar.EnclaveLifecycleTarget, sidecar.ProgramSha256) (sidecar.ProgramSha256, error) {
 	return sidecar.ProgramSha256{}, errUserImportNoRoom
 }
 
+// No room runs here to erase an import in.
 func (self *userImportProvider) EraseImport(context.Context, sidecar.EnclaveLifecycleTarget, sidecar.ProgramSha256) error {
 	return errUserImportNoRoom
 }
 
+// No room runs here to pay for.
 func (self *userImportProvider) BindImportPayments(context.Context, sidecar.ProgramImportBindingForTest, sidecar.ProgramImportPaymentsForTest) error {
 	return errUserImportNoRoom
 }
 
+// No room runs here to run a program in.
 func (self *userImportProvider) BindImportRuntime(context.Context, sidecar.ProgramImportBindingForTest, *sidecar.ProgramSettings) error {
 	return errUserImportNoRoom
 }
 
+// No room runs here to hold a repository.
 func (self *userImportProvider) ImportRepository(context.Context, sidecar.ProgramImportBindingForTest, sidecar.Id) (sidecar.ProgramImportRepositoryForTest, error) {
 	return nil, errUserImportNoRoom
 }

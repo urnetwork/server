@@ -172,8 +172,9 @@ before the second.
 
 **`browser_origins` in `config/<env>/connect.yml`.** The platform admits a browser's
 WebSocket only from an origin listed here. Without it the page works, but hears no
-change as it happens and reads its config log once an hour, and a Community network's
-browser cannot reach a store another device holds.
+change as it happens: it asks for what changed every 15 seconds while a tab of it is
+looked at, and once an hour otherwise. A Community network's browser cannot reach a
+store another device holds.
 
 ```yaml
 browser_origins:

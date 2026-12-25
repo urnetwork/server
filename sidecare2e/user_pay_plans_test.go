@@ -466,6 +466,7 @@ func userPay6MeteredTransfer(ctx context.Context, t testing.TB, network *WorldNe
 	return model.ByteCount(metered)
 }
 
+// Has a device send connect one control message, and returns the frames of the answer.
 func callUserPay6Control(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, message proto.Message) []*connectprotocol.Frame {
 	t.Helper()
 	frame, err := connect.ToFrame(message, connect.DefaultProtocolVersion)
@@ -1031,6 +1032,7 @@ func requireUserPay6SeatMeter(ctx context.Context, t testing.TB, networkId serve
 	}
 }
 
+// How many of a Team's seats are in use at a time.
 func userPay6HeldSeats(ctx context.Context, networkId server.Id, at time.Time) (held int64) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		held = model.GetTeamSeatsWithQuery(ctx, tx, networkId, at).UsedCount

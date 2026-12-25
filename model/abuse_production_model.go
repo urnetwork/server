@@ -381,7 +381,7 @@ func (self *abuseProductionKept) mark(section *AbuseProductionSection) {
 	case copied:
 		section.Reason = "a hold of the network keeps copies of these rows as they stood at its placement or when they were deleted, which no production reader opens yet"
 	case self.accountGone && held.goesWithAccount && len(section.Records) == 0:
-		section.Reason = "the account is deleted, and no hold kept these rows"
+		section.Reason = "the account is deleted, and no hold in force keeps these rows"
 	}
 	if self.accountGone && held.goesWithAccount && len(section.Records) == 0 {
 		section.State = AbuseProductionStateUnavailable

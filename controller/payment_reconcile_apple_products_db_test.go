@@ -135,6 +135,149 @@ func TestTeamStoreAppleLostNoticeWaitsForItsNetwork(t *testing.T) {
 	})
 }
 
+// A Team's refund the App Store took back, that notice lost too, gives the month back in the hourly run: one that was
+// credited and ended, and one that was refunded before anything credited it. A refund that stands gives nothing back.
+func TestTeamStoreAppleLostReversalGivesTheMonthBack(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestStoreTeam(t, ctx)
+		self.convert(t, ctx)
+		defer disableAllReconcileStores(t)()
+		env := newAppleHistoryTestEnv(t)
+		start := self.now.Add(-3 * time.Hour)
+		run := func(dryRun bool, credited int, seats int64) {
+			t.Helper()
+			result, err := RunPaymentReconciliationWithOptions(reconcileTestSession(t, ctx),
+				&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketApple}, DryRun: dryRun})
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, []int{result.Errors, result.Credited, result.Ended}, []int{0, credited, 0})
+			connect.AssertEqual(t, self.paid(ctx), []int64{seats, 0})
+		}
+		for i, transactionId := range []string{"team-reversed-credited", "team-reversed-never"} {
+			// two renewals of one window are one row
+			sold := self.apple(transactionId, start.Add(time.Duration(i)*time.Minute))
+			if i == 0 {
+				connect.AssertEqual(t, self.verifyApple(t, ctx, sold, self.networkId), VerifyPurchaseStatusCredited)
+			}
+			refunded := testAppleRefunded(sold, self.now)
+			self.notifyApple(t, ctx, "REFUND", "", refunded)
+			connect.AssertEqual(t, self.paid(ctx), []int64{0, 0})
+			env.add(t, "REFUND_REVERSED", start.Add(time.Hour), sold)
+			// the money went back again since: the reversal the list holds gives nothing back
+			env.setCurrent(transactionId, refunded)
+			run(false, 0, 0)
+			env.setCurrent(transactionId, sold)
+			run(true, 1, 0)
+			run(false, 1, 5)
+			reads := env.infoReadCount(transactionId)
+			run(false, 0, 5)
+			connect.AssertEqual(t, env.infoReadCount(transactionId), reads)
+
+			// the refund that comes next ends it for the next round
+			self.notifyApple(t, ctx, "REFUND", "", refunded)
+			env.setCurrent(transactionId, refunded)
+			run(false, 0, 0)
+		}
+	})
+}
+
+// A Team's month that was credited and is over is on nobody's list once its grants are deleted: the App Store's list goes
+// months back at the first run, and each such month was on file as paid for nothing.
+func TestTeamStoreAppleMonthHadAndOverIsNotOnFile(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestStoreTeam(t, ctx)
+		self.convert(t, ctx)
+		defer disableAllReconcileStores(t)()
+		env := newAppleHistoryTestEnv(t)
+		now := self.now
+		start := now.AddDate(0, -2, 0)
+		had := self.apple("team-had", start)
+		self.now = start.Add(time.Hour)
+		connect.AssertEqual(t, self.verifyApple(t, ctx, had, self.networkId), VerifyPurchaseStatusCredited)
+		self.now = now
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM transfer_balance WHERE network_id = $1`, self.networkId))
+		})
+		env.add(t, "DID_RENEW", now.Add(-3*time.Hour), had)
+		missed := self.apple("team-missed", start)
+		env.add(t, "DID_RENEW", now.Add(-3*time.Hour), missed)
+
+		result, err := RunPaymentReconciliationWithOptions(reconcileTestSession(t, ctx),
+			&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketApple}})
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, []int{result.Errors, result.Credited}, []int{0, 0})
+		events := model.GetPaymentReconciliationEvents(ctx, result.RunId)
+		connect.AssertEqual(t, len(appleHistoryTestEvents(events, model.PaymentReconcileActionCreditUnfulfillable, "team-had")), 0)
+		connect.AssertEqual(t, len(appleHistoryTestEvents(events, model.PaymentReconcileActionCreditUnfulfillable, "team-missed")), 1)
+	})
+}
+
+// A compute tier's month whose lot was credited and whose Pro was not, as a process that stopped between the two leaves
+// it, gets its Pro from the hourly run, and a refund that reversed the lot alone ends the Pro and the tier: the lot said
+// that both were settled.
+func TestComputeAppleNoticesStoppedHalfwayAreReconciled(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		store := newTestComputeStoreEnv(t)
+		apple, _ := newTestComputeAppleStore(store)
+		previous := computeAppleStoreProcess
+		computeAppleStoreProcess = func() *ComputeAppleStore { return apple }
+		defer func() { computeAppleStoreProcess = previous }()
+		setProCycleTestData(t, 10*model.Tib)
+		defer disableAllReconcileStores(t)()
+		env := newAppleHistoryTestEnv(t)
+		networkId := store.network()
+		model.Testing_CreateNetwork(store.ctx, networkId, "synthetic-compute-halfway", server.NewId())
+		start := server.NowUtc().Add(-3 * time.Hour).Truncate(time.Second)
+		const transactionId = "9100000000000003"
+		sold := (&testAppleTransaction{transactionId: transactionId, productId: testComputeMini, networkId: &networkId, purchase: start}).claims()
+		env.add(t, "SUBSCRIBED", start, sold)
+		run := func(ended int) {
+			t.Helper()
+			result, err := RunPaymentReconciliationWithOptions(reconcileTestSession(t, store.ctx),
+				&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketApple}})
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, result.Errors, 0)
+			events := model.GetPaymentReconciliationEvents(store.ctx, result.RunId)
+			connect.AssertEqual(t, len(appleHistoryTestEvents(events, model.PaymentReconcileActionError, transactionId)), 0)
+			connect.AssertEqual(t, len(appleHistoryTestEvents(events, model.PaymentReconcileActionEnded, transactionId)), ended)
+		}
+		exec := func(sql string, args ...any) {
+			server.Tx(store.ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(store.ctx, sql, args...))
+			})
+		}
+		renewals := func(open bool) int64 {
+			return store.count(`SELECT count(*) FROM subscription_renewal WHERE network_id = $1 AND market = $2 AND transaction_id = $3 AND ($4 < end_time) = $5`,
+				networkId, model.SubscriptionMarketComputeTier, transactionId, server.NowUtc(), open)
+		}
+		run(0)
+		connect.AssertEqual(t, renewals(true), int64(1))
+
+		exec(`DELETE FROM subscription_renewal WHERE network_id = $1 AND transaction_id = $2`, networkId, transactionId)
+		run(0)
+		connect.AssertEqual(t, renewals(true), int64(1))
+		connect.AssertEqual(t, store.count(`SELECT count(*) FROM compute_lot WHERE market_ref = $1`, transactionId), int64(1))
+		// settled: the run asks the App Store no more about it
+		reads := env.infoReadCount(transactionId)
+		run(0)
+		connect.AssertEqual(t, env.infoReadCount(transactionId), reads)
+
+		env.add(t, "REFUND", start.Add(time.Hour), testAppleRefunded(sold, start.Add(time.Hour)))
+		run(1)
+		connect.AssertEqual(t, []int64{renewals(true), renewals(false)}, []int64{0, 1})
+		connect.AssertEqual(t, store.tier(networkId).State, sidecarmodel.ComputeTierStateEnded)
+		run(0)
+		exec(`UPDATE subscription_renewal SET end_time = $3 WHERE network_id = $1 AND transaction_id = $2`, networkId, transactionId, start.AddDate(0, 1, 0))
+		run(1)
+		connect.AssertEqual(t, []int64{renewals(true), renewals(false)}, []int64{0, 1})
+		exec(`UPDATE compute_tier SET state = $2 WHERE network_id = $1`, networkId, int16(sidecarmodel.ComputeTierStateActive))
+		run(1)
+		connect.AssertEqual(t, store.tier(networkId).State, sidecarmodel.ComputeTierStateEnded)
+		run(0)
+	})
+}
+
 // A compute tier's month whose notice was lost gets its grant from the hourly run, once, and a lost refund reverses
 // it: neither is a purchase Pro does not sell. A dry run says what it would do, and a month that is over is on file.
 func TestComputeAppleLostNoticesAreReconciled(t *testing.T) {

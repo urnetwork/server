@@ -6,11 +6,15 @@ package controller
 //	RefundLot                   a lot's money back as a partial refund on its PaymentIntent, a self-serve refund's or a
 //	                            closure's, once a lot: a refund of the PaymentIntent whose metadata names the lot is
 //	                            the one asked before, and no second is made, whenever a retry comes; a new one goes
-//	                            under an idempotency key of the lot. Its metadata names it the ledger's
+//	                            under an idempotency key of the lot and its amount. Its metadata names it the ledger's
 //	                            (compute_refund), so its charge.refunded books nothing more (compute_stripe_webhook.go).
 //	                            A pay-as-you-go block has no PaymentIntent of its own (§48.9): its part goes back on
 //	                            the one that paid its invoice, or, while no invoice bills it, as a credit on its
-//	                            customer's balance, which its next invoice takes off
+//	                            customer's balance, which its next invoice takes off.
+//	                            Stripe pays an invoice from what it owes the customer first, such as the rest of a Pro
+//	                            that a tier replaced, and charges the card for what is left. So a tier's month or a
+//	                            block goes back to the card as far as the card paid it, and what the credit paid is
+//	                            the customer's credit again
 //	networkRemoveCloseCompute   the closure step of network removal (network_remove_providers.go), before the network
 //	                            is removed while its billing contacts still read: a network with a compute account has
 //	                            it closed (sidecar/controller's ComputeCloseNetwork), its unspent Stripe credit within
@@ -25,6 +29,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/stripe/stripe-go/v85"
@@ -40,6 +45,9 @@ import (
 // On a refund the ledger makes of a lot: the lot it returns, by which a retry finds the refund made before.
 const computeStripeMetadataRefundLot = "compute_refund_lot"
 
+// How the id of a Stripe invoice begins: a tier's month that took nothing from a card is credited under it.
+const computeStripeInvoicePrefix = "in_"
+
 var _ sidecarcontroller.ComputeStripeRefunds = (*ComputeServerStripe)(nil)
 
 // See sidecarcontroller.ComputeStripeRefunds (and the file header).
@@ -51,47 +59,83 @@ func (self *ComputeServerStripe) RefundLot(ctx context.Context, request *sidecar
 	if err != nil {
 		return err
 	}
-	if request.Block != nil {
-		return self.refundBlock(ctx, client, request)
+	intentId, customerId := request.PaymentIntentId, ""
+	switch block := request.Block; {
+	case block != nil:
+		if block.CustomerId == "" || block.Paid && block.InvoiceId == "" {
+			return fmt.Errorf("%w: a block's refund names its customer, and a paid block its invoice", sidecarcontroller.ErrComputeRefundArgs)
+		}
+		intentId, customerId = "", block.CustomerId
+		if block.Paid {
+			// none for an invoice the customer's credit paid, which took nothing from a card
+			if intentId, err = self.invoiceIntent(ctx, client, block.InvoiceId); err != nil {
+				return err
+			}
+		}
+	case strings.HasPrefix(intentId, computeStripeInvoicePrefix):
+		// a tier's month with nothing due, whose lot names its invoice: the customer's credit paid all of it
+		invoice, err := client.V1Invoices.Retrieve(ctx, intentId, nil)
+		if err != nil {
+			return fmt.Errorf("compute stripe: the invoice of a refund %s: %w", intentId, err)
+		}
+		if invoice.Customer != nil {
+			customerId = invoice.Customer.ID
+		}
+		intentId = ""
 	}
-	return self.refundIntent(ctx, client, request.PaymentIntentId, request)
+	if intentId == "" {
+		return self.refundParts(ctx, client, customerId, nil, request)
+	}
+	intent, err := self.intent(ctx, client, intentId)
+	if err != nil {
+		return err
+	}
+	if customerId == "" && intent.Customer != nil {
+		customerId = intent.Customer.ID
+	}
+	return self.refundParts(ctx, client, customerId, intent, request)
 }
 
-// Gives back a block's unspent part (see the file header). A credit an earlier ask left on the customer's balance is
-// found by its lot, so a retry after the block's invoice was paid gives nothing back twice.
-func (self *ComputeServerStripe) refundBlock(ctx context.Context, client *stripe.Client, request *sidecarcontroller.ComputeStripeLotRefund) error {
-	block := request.Block
-	if block.CustomerId == "" || block.Paid && block.InvoiceId == "" {
-		return fmt.Errorf("%w: a block's refund names its customer, and a paid block its invoice", sidecarcontroller.ErrComputeRefundArgs)
-	}
-	params := &stripe.CustomerBalanceTransactionListParams{Customer: stripe.String(block.CustomerId)}
-	params.Limit = stripe.Int64(self.settings.RefundListMaxCount)
-	read := int64(0)
-	for credit, err := range client.V1CustomerBalanceTransactions.List(ctx, params).All(ctx) {
-		if err != nil {
-			return fmt.Errorf("compute stripe: the balance of %s: %w", block.CustomerId, err)
-		}
-		if credit.Metadata[computeStripeMetadataRefundLot] == request.LotId.String() {
-			return nil
-		}
-		read += 1
-		if self.settings.RefundListMaxCount <= read {
-			break
-		}
-	}
-	if block.Paid {
-		intentId, err := self.invoiceIntent(ctx, client, block.InvoiceId)
+// Gives back request's amount, once a lot: on intent's charge as far as that took it, and the rest, or all of it with a
+// nil intent, as a credit on customerId's balance. What an earlier ask gave back is found by the lot, whichever way it
+// went and whatever has paid since, so a retry gives back what is still missing and nothing twice.
+func (self *ComputeServerStripe) refundParts(ctx context.Context, client *stripe.Client, customerId string, intent *stripe.PaymentIntent, request *sidecarcontroller.ComputeStripeLotRefund) error {
+	rest := request.AmountCents
+	if customerId != "" {
+		credited, err := self.refundCredited(ctx, client, customerId, request.LotId)
 		if err != nil {
 			return err
 		}
-		if intentId != "" {
-			return self.refundIntent(ctx, client, intentId, request)
+		rest -= credited
+	}
+	if 0 < rest && intent != nil {
+		refunded, outside, err := self.refundRefunded(ctx, client, intent.ID, request.LotId)
+		if err != nil {
+			return err
 		}
-		// an invoice the customer's balance paid took nothing from a card: its part goes back to that balance
+		rest -= refunded
+		card := rest
+		if customerId != "" && intent.LatestCharge != nil {
+			// What the charge does not hold of the lot, the customer's credit paid; but for what was refunded outside the
+			// ledger, which has gone back: asked for again Stripe refuses it, and a person settles it
+			card -= max(0, rest-max(0, intent.LatestCharge.Amount-intent.LatestCharge.AmountRefunded)-outside)
+		}
+		if refunded == 0 && 0 < card {
+			if err := self.refundIntent(ctx, client, intent.ID, card, request); err != nil {
+				return err
+			}
+			rest -= card
+		}
+	}
+	if rest <= 0 {
+		return nil
+	}
+	if customerId == "" {
+		return fmt.Errorf("compute stripe: %d cents of %s are left to refund, with no customer to credit", rest, request.PaymentIntentId)
 	}
 	create := &stripe.CustomerBalanceTransactionCreateParams{
-		Customer: stripe.String(block.CustomerId),
-		Amount:   stripe.Int64(-request.AmountCents),
+		Customer: stripe.String(customerId),
+		Amount:   stripe.Int64(-rest),
 		Currency: stripe.String(computeStripeCurrency),
 		Metadata: map[string]string{
 			ComputeStripeMetadataRefund:    request.Reason,
@@ -100,37 +144,66 @@ func (self *ComputeServerStripe) refundBlock(ctx context.Context, client *stripe
 	}
 	create.SetIdempotencyKey("compute_refund_block_" + request.LotId.String())
 	if _, err := client.V1CustomerBalanceTransactions.Create(ctx, create); err != nil {
-		return fmt.Errorf("compute stripe: the credit to %s: %w", block.CustomerId, err)
+		return fmt.Errorf("compute stripe: the credit to %s: %w", customerId, err)
 	}
 	return nil
 }
 
-// Refunds request's part of intentId, once a lot (see the file header).
-func (self *ComputeServerStripe) refundIntent(ctx context.Context, client *stripe.Client, intentId string, request *sidecarcontroller.ComputeStripeLotRefund) error {
-	params := &stripe.RefundListParams{PaymentIntent: stripe.String(intentId)}
+// The cents of lotId that earlier asks credited to customerId's balance.
+func (self *ComputeServerStripe) refundCredited(ctx context.Context, client *stripe.Client, customerId string, lotId operator.Id) (int64, error) {
+	params := &stripe.CustomerBalanceTransactionListParams{Customer: stripe.String(customerId)}
 	params.Limit = stripe.Int64(self.settings.RefundListMaxCount)
-	read := int64(0)
-	for refund, err := range client.V1Refunds.List(ctx, params).All(ctx) {
+	read, credited := int64(0), int64(0)
+	for credit, err := range client.V1CustomerBalanceTransactions.List(ctx, params).All(ctx) {
 		if err != nil {
-			return fmt.Errorf("compute stripe: the refunds of %s: %w", intentId, err)
+			return 0, fmt.Errorf("compute stripe: the balance of %s: %w", customerId, err)
 		}
-		if refund.Metadata[computeStripeMetadataRefundLot] == request.LotId.String() {
-			return nil
+		if credit.Metadata[computeStripeMetadataRefundLot] == lotId.String() {
+			credited -= credit.Amount
 		}
 		read += 1
 		if self.settings.RefundListMaxCount <= read {
 			break
 		}
 	}
+	return credited, nil
+}
+
+// The cents of lotId that earlier asks refunded on intentId, and those refunded there outside the ledger.
+func (self *ComputeServerStripe) refundRefunded(ctx context.Context, client *stripe.Client, intentId string, lotId operator.Id) (refunded int64, outside int64, returnErr error) {
+	params := &stripe.RefundListParams{PaymentIntent: stripe.String(intentId)}
+	params.Limit = stripe.Int64(self.settings.RefundListMaxCount)
+	read := int64(0)
+	for refund, err := range client.V1Refunds.List(ctx, params).All(ctx) {
+		if err != nil {
+			return 0, 0, fmt.Errorf("compute stripe: the refunds of %s: %w", intentId, err)
+		}
+		switch {
+		case refund.Metadata[computeStripeMetadataRefundLot] == lotId.String():
+			refunded += refund.Amount
+		case refund.Metadata[ComputeStripeMetadataRefund] == "":
+			outside += refund.Amount
+		}
+		read += 1
+		if self.settings.RefundListMaxCount <= read {
+			break
+		}
+	}
+	return refunded, outside, nil
+}
+
+// Refunds amountCents of request's lot on intentId. The key names the amount too: Stripe keeps a refusal under its key, and
+// an ask made beside another lot's refund of the same charge may be refused where the next one, for less, is not.
+func (self *ComputeServerStripe) refundIntent(ctx context.Context, client *stripe.Client, intentId string, amountCents int64, request *sidecarcontroller.ComputeStripeLotRefund) error {
 	create := &stripe.RefundCreateParams{
 		PaymentIntent: stripe.String(intentId),
-		Amount:        stripe.Int64(request.AmountCents),
+		Amount:        stripe.Int64(amountCents),
 		Metadata: map[string]string{
 			ComputeStripeMetadataRefund:    request.Reason,
 			computeStripeMetadataRefundLot: request.LotId.String(),
 		},
 	}
-	create.SetIdempotencyKey("compute_refund_lot_" + request.LotId.String())
+	create.SetIdempotencyKey(fmt.Sprintf("compute_refund_lot_%s_%d", request.LotId, amountCents))
 	if _, err := client.V1Refunds.Create(ctx, create); err != nil {
 		return fmt.Errorf("compute stripe: the refund of %s: %w", intentId, err)
 	}

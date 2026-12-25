@@ -166,6 +166,7 @@ func (self *userTeam5People) write(ctx context.Context, t testing.TB, path strin
 	return version
 }
 
+// Notes a version that evs took, where it is one of the notes.
 func (self *userTeam5People) landed(version userTeam5Version) {
 	if version.path == userTeam5NotesPath {
 		self.notes = append(self.notes, version)

@@ -55,7 +55,7 @@ func TestE2eUserMerge9(t *testing.T) {
 		for _, host := range []string{"room", "desk", "safe"} {
 			sites[host].routes(ctx, t, sidecar.TlsSignInRoute{Prefix: "/", Mode: "required"}, sidecar.TlsSignInRoute{Prefix: "/news", Mode: "optional"}, sidecar.TlsSignInRoute{Prefix: "/open", Mode: "public"})
 		}
-		ann := world.visitor(ctx, t, "ann", 1<<40)
+		ann := world.visitor(ctx, t, "ann", 1024*1024*1024*1024)
 
 		browser := merge9Invites(ctx, t, world, sites["room"], sites["den"], ann)
 		merge9Headers(ctx, t, sites["room"], browser, ann)
