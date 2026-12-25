@@ -101,6 +101,31 @@ type userScope14Service struct {
 	stateLock sync.Mutex
 	// every request that reached the listener, by the host it named
 	hostCounts map[string]int
+	// What the path of the next POST to be served whole and not heard ends with, empty for none, and how many were.
+	unheard      string
+	unheardCount int
+}
+
+// The next point of the journey, as disturb, where the service takes the next POST whose path ends with suffix and its
+// answer is lost.
+func (self *userReviewQualification) loseSupportAnswer(t testing.TB, service *userScope14Service, suffix string) (over func()) {
+	t.Helper()
+	if !self.falls() {
+		return func() {}
+	}
+	service.stateLock.Lock()
+	defer service.stateLock.Unlock()
+	service.unheard = suffix
+	return func() {
+		t.Helper()
+		service.stateLock.Lock()
+		defer service.stateLock.Unlock()
+		if service.unheardCount != 1 {
+			t.Fatalf("%s: the answers to %d posts of %s were lost, want 1", self.name, service.unheardCount, suffix)
+		}
+		self.faults++
+		t.Logf("%s: the answer to a post of %s was lost", self.name, suffix)
+	}
 }
 
 func openUserScope14Service(ctx context.Context, t testing.TB, world *World) *userScope14Service {
@@ -154,10 +179,16 @@ func (self *userScope14Service) close() {
 
 // The ingress: it answers for the named host alone, and overwrites the forwarded address with the caller's own.
 func (self *userScope14Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	func() {
+	unheard := func() bool {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.hostCounts[r.Host]++
+		if self.unheard == "" || r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, self.unheard) {
+			return false
+		}
+		self.unheard = ""
+		self.unheardCount++
+		return true
 	}()
 	source := r.Header.Get(userScope14SourceHeader)
 	r.Header.Del(userScope14SourceHeader)
@@ -167,6 +198,10 @@ func (self *userScope14Service) ServeHTTP(w http.ResponseWriter, r *http.Request
 	}
 	if source != "" {
 		r.Header.Set("X-UR-Forwarded-For", net.JoinHostPort(source, "50123"))
+	}
+	if unheard {
+		self.service.Handler().ServeHTTP(httptest.NewRecorder(), r)
+		panic(http.ErrAbortHandler)
 	}
 	self.service.Handler().ServeHTTP(w, r)
 }
@@ -584,11 +619,15 @@ func TestE2eUserScope14(t *testing.T) {
 		if line, err := policy.store.SupportLine(); err != nil || line.Host != service.host || len(line.Subprocessors) != 0 {
 			t.Fatalf("the signed support line reads %+v: %v", line, err)
 		}
+		// the service took it and its answer is lost: her phone asks whether it arrived, and it is one entry
+		arrived := qualification.loseSupportAnswer(t, service, "/entries")
 		awaitUserHelp(t, ctx, "Cleo's waiting message at the named host", func() bool {
 			_ = phone.client.Wake(ctx)
 			listed, _ := service.list(ctx, t)
-			return len(listed) == 1
+			waiting, err := phone.client.Outbox(ctx)
+			return len(listed) == 1 && err == nil && len(waiting) == 0
 		})
+		arrived()
 		listed, _ := service.list(ctx, t)
 		entry := listed[0].Id
 		awaitUserHelp(t, ctx, "the conversation on the laptop", func() bool {
@@ -639,15 +678,18 @@ func TestE2eUserScope14(t *testing.T) {
 		}
 		screens.Showed("Cleo's phone", "the agent's request", card.Text)
 		screens.Says("Cleo's phone", "the agent's request", userScope14Agent, hex.EncodeToString(manifest.Sha256))
+		// the service took the log and its answer is lost: the laptop sends it again, and the entry has it once
+		taken := qualification.loseSupportAnswer(t, service, "/attachments")
 		approveUserRecordAction(ctx, t, approvals, phoneRecord, writer, gate, approvalId, sdk.SidecarDecisionApprove, devices[1].Sidecar().Identity().SidecarId, pending.Request)
 		awaitUserHelp(t, ctx, "the approved message and its log", func() bool {
 			_ = laptop.client.Wake(ctx)
-			return service.show(ctx, t, entry).Seq == 3
+			waiting, err := laptop.client.Outbox(ctx)
+			return service.show(ctx, t, entry).Seq == 3 && err == nil && len(waiting) == 0
 		})
+		taken()
 		if requests := service.requests(); len(requests) != 1 || requests[service.host] == 0 {
 			t.Fatalf("support's messages reached %v, want %s alone", requests, service.host)
 		}
-		qualification.checkpoint(t, world)
 
 		// 2. The operator lists, reads, answers and moves the entry, each write under the sequence last read.
 		listed, listing := service.list(ctx, t)
@@ -757,7 +799,6 @@ func TestE2eUserScope14(t *testing.T) {
 		if err := laptop.client.Wake(ctx); err != nil {
 			t.Fatal(err)
 		}
-		qualification.checkpoint(t, world)
 
 		// 3. The Team's record has a row for each message and none of their words.
 		for _, record := range []*sidecar.SidecarRecord{writer, phoneRecord} {

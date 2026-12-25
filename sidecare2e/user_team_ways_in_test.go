@@ -119,8 +119,6 @@ func TestE2eUserTeam3EveryWayInWaitsForBen(t *testing.T) {
 		})
 		rack.Binding = readUserStartSelectionBinding(ctx, t, rack.s5NativeUr, team.NetworkId, "the team")
 
-		qualification.checkpoint(t, world, userTeamApi)
-
 		// 2. Ben's phone lists each device that waits. Nothing in the team changes before he answers.
 		numbers := map[string]string{}
 		for name, device := range waiting {
@@ -148,8 +146,16 @@ func TestE2eUserTeam3EveryWayInWaitsForBen(t *testing.T) {
 		card := func(name string) *casePersonCard {
 			return &casePersonCard{Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{numbers[name]}}
 		}
+		// A chaos run loses api's answer to the first yes, or to one of the three after it. His phone tells him that it is
+		// signed and goes again, and each device is let in once.
+		first := userLostStatement(phone.app.Core().Identity().ClientId)
+		one := qualification.disturb(t, world, first)
 		person.approve(ctx, t, "ben's phone", phone.app, card("the new phone"))
+		one()
 		together := []string{"the first laptop", "the second laptop", "the server"}
+		second := first
+		second.Nth = 2
+		among := qualification.disturb(t, world, second)
 		answers := make(chan error, len(together))
 		for _, name := range together {
 			go func() {
@@ -165,6 +171,11 @@ func TestE2eUserTeam3EveryWayInWaitsForBen(t *testing.T) {
 				t.Errorf("Ben admits several at one go: %v", err)
 			}
 		}
+		among()
+		if told := person.heard(); len(told) != qualification.wantFaults() || slices.ContainsFunc(told, func(words string) bool { return !strings.Contains(words, "its post goes again until it lands") }) {
+			t.Errorf("Ben's phone tells him %q of his four answers, and api lost %d", told, qualification.wantFaults())
+		}
+		userPostAgain(ctx, t, phone.app.Core())
 		person.decline(ctx, t, "ben's phone", phone.app, card("the unmanaged machine"))
 		if t.Failed() {
 			t.FailNow()
@@ -188,8 +199,6 @@ func TestE2eUserTeam3EveryWayInWaitsForBen(t *testing.T) {
 		if words := rack.Terminal(ctx, t, "admin", "delegations").Finish(); !strings.Contains(words, "no Delegation") {
 			t.Errorf("ur admin delegations in a team that delegated nothing: %q", words)
 		}
-
-		qualification.checkpoint(t, world, userTeamApi)
 
 		// 5. The unmanaged machine keeps a client that reaches nothing, and the spent profile and QR code enroll nobody.
 		userTeam3HoldsNothing(ctx, t, world, observer, waiting["the unmanaged machine"])
@@ -319,7 +328,7 @@ func userTeam3HoldsNothing(ctx context.Context, t testing.TB, world *World, obse
 // team as a device of his own: admitted by his laptop's signature, on his account, with none of his authority, at an
 // address beside the services'.
 func TestE2eUserTeam3EnclaveJoinsUnderBen(t *testing.T) {
-	qualification := qualifyUserTeam(t, "TEAM-3", 1, computeBudgetChildEnv)
+	qualification := qualifyUserTeam(t, "TEAM-3", 2, computeBudgetChildEnv)
 	// the child has the world, and the parent nothing to close
 	if os.Getenv(computeBudgetChildEnv) == strconv.Itoa(os.Getppid()) {
 		closing := newCaseClose(t, "TEAM-3", nil)
@@ -357,15 +366,17 @@ func TestE2eUserTeam3EnclaveJoinsUnderBen(t *testing.T) {
 		}
 		laptop := newUserTeam3Sponsor(ctx, world, team, devices)
 
-		qualification.checkpoint(t, world.World, userTeamApi)
-
 		// the provider's disclosure comes first, on the laptop Ben launches from
 		spec := laptop.newSpec("ben-bench")
 		if _, err := laptop.launch(ctx, spec); !errors.Is(err, sidecar.ErrDisclosureRequired) {
 			t.Fatalf("a launch before the provider's disclosure: %v", err)
 		}
 		laptop.acknowledge(ctx)
+		// api's answer to the admission Ben's laptop signs is lost: it posts the same one again, and one enclave joins by it
+		admitting := qualification.disturb(t, world.World, userLostStatement(devices[0].Sidecar().Identity().ClientId))
 		target := laptop.mustLaunch(ctx, spec)
+		admitting()
+		userPostAgain(ctx, t, devices[0].Sidecar())
 
 		observer := ana.Follower().Client()
 		if err := observer.CatchUp(ctx); err != nil {
@@ -394,9 +405,7 @@ func TestE2eUserTeam3EnclaveJoinsUnderBen(t *testing.T) {
 		}
 
 		// leaving ends it as any device of Ben's: Ana's signed removal of him takes the enclave with his devices
-		if _, err := team.RemoveMember(ctx, team.Owner, ana, ben); err != nil {
-			t.Fatal(err)
-		}
+		qualification.removeMember(ctx, t, world.World, team, team.Owner, ana, ben)
 		if err := observer.CatchUp(ctx); err != nil {
 			t.Fatal(err)
 		}

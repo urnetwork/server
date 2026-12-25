@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -76,10 +77,8 @@ func TestE2eUserTeam6Terminals(t *testing.T) {
 
 		terminals.open(ctx, t, base)
 		terminals.announce(ctx, t)
-		qualification.checkpoint(t, terminals.world, WorldBlockEvs)
-		terminals.ask(ctx, t)
+		terminals.ask(ctx, t, qualification)
 		terminals.optOut(ctx, t)
-		qualification.checkpoint(t, terminals.world, WorldBlockEvs)
 
 		closing.finish(ctx, t)
 		qualification.finish(t)
@@ -236,7 +235,7 @@ func (self *userTeam6Terminals) request(ctx context.Context, t testing.TB, role 
 
 // Ben asks to read the repo and to write it. Ana finds both with his words, lets him read and declines the rest with a
 // note, which he reads. His laptop opens her file, and he may still not write.
-func (self *userTeam6Terminals) ask(ctx context.Context, t testing.TB) {
+func (self *userTeam6Terminals) ask(ctx context.Context, t testing.TB, qualification *userTeamQualification) {
 	t.Helper()
 	readId, writeId := self.request(ctx, t, "reader").String(), self.request(ctx, t, "writer").String()
 	screens := self.closing.Screens()
@@ -247,13 +246,21 @@ func (self *userTeam6Terminals) ask(ctx context.Context, t testing.TB) {
 	self.shows(ctx, t, self.anaTerminal, []string{readId + " pending", writeId + " pending", fmt.Sprintf("untrusted reason: %q", userTeam6TerminalReason)}, incoming...)
 	self.piped(ctx, t, self.anaTerminal, readId+" pending", userTeam6TerminalReason, incoming...)
 	watch := watchUserTeam6Grant(t, self.benLaptop.Follower().Client())
+	// a chaos run loses api's answer to the grant she signs, or evs's to the push of her no: neither is done twice
+	granting := qualification.disturb(t, self.world, userLostStatement(self.anaTerminal.Binding.ClientId))
 	self.confirm(ctx, t, self.anaTerminal, fmt.Sprintf("Approve request %s?", readId), "approve", readId)
+	granting()
 	// her one yes grants Ben once, on all his devices as he asked in person, and her no nothing: the network's log says so
 	self.closing.Effects().Did(userTeam6ReadEffect, self.benId.String()+" reader")
 	self.closing.Effects().Read(userTeam6ReadEffect, func(ctx context.Context) ([]string, error) {
 		return self.grants(ctx, watch, self.benId)
 	})
+	no := userLostPush(1)
+	pushes, hers := no.Match, userAskedBy(self.anaTerminal.Binding.ClientId)
+	no.Match = func(request *http.Request) bool { return pushes(request) && hers(request) }
+	denying := qualification.disturb(t, self.world, no)
 	self.confirm(ctx, t, self.anaTerminal, fmt.Sprintf("Deny request %s?", writeId), "deny", writeId, "--note="+userTeam6TerminalNote)
+	denying()
 
 	self.shows(ctx, t, self.benTerminal, []string{readId + " approved", writeId + " denied", fmt.Sprintf("untrusted note: %q", userTeam6TerminalNote)},
 		"requests", "--mine")

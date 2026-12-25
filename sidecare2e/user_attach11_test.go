@@ -61,7 +61,6 @@ func TestE2eUserAttach11(t *testing.T) {
 		base := userAttach11Sha256(t, reviewed)
 		dana.schedule(ctx, base)
 		dana.requireSchedule(ctx, "the reviewed program", false)
-		qualification.checkpoint(t, world)
 
 		// Dana turns the graph around, renames the program and rewrites what the
 		// page says of it, then stars it in the app
@@ -69,7 +68,10 @@ func TestE2eUserAttach11(t *testing.T) {
 		slices.Reverse(shown.Agents)
 		slices.Reverse(shown.Edges)
 		shown.Name, shown.Description = "Evening shelf count", "Counts the shelf after closing."
+		// the answer to the push of her edit is lost, and the program has one version of it
+		saved := qualification.disturb(t, world, userLostPush(1, shares.desk.vault))
 		dana.save(ctx, shown)
+		saved()
 		if err := laptop.app.Programs().Favorite(dana.programId.String(), true); err != nil {
 			t.Fatalf("star the program in the app: %v", err)
 		}
@@ -85,13 +87,12 @@ func TestE2eUserAttach11(t *testing.T) {
 			return version.Program.Name == shown.Name && version.Program.Favorite
 		})
 		dana.requireSchedule(ctx, "the renamed program", false)
-		qualification.checkpoint(t, world)
 
 		// Each edit starts from the reviewed program under an approval that
 		// stands. What an edit ended stays ended when Dana takes the edit back
 		// (section 29.4), so she approves the reviewed program again.
 		seen, last := map[string]string{base: "the reviewed program"}, ""
-		for _, edit := range []struct {
+		for index, edit := range []struct {
 			name string
 			make func(program *sidecar.Program)
 		}{
@@ -110,13 +111,25 @@ func TestE2eUserAttach11(t *testing.T) {
 			if last != "" {
 				dana.save(ctx, dana.program())
 				dana.requireSchedule(ctx, last+" put back", true)
+				approved := func() {}
+				if index == 1 {
+					// one yes on her phone, whose answer is lost, approves the program once
+					approved = qualification.disturb(t, world, userLostPushBy(shares.desk.app.Core().Identity().ClientId, shares.desk.vault))
+				}
 				dana.schedule(ctx, base)
+				approved()
 				dana.requireSchedule(ctx, last+" put back and approved again", false)
 			}
 			last = edit.name
 			changed := dana.program()
 			edit.make(changed)
+			ended := func() {}
+			if index == 0 {
+				// the edit ends the approval, though the answer to the push of it is lost
+				ended = qualification.disturb(t, world, userLostPush(1, shares.desk.vault))
+			}
 			dana.save(ctx, changed)
+			ended()
 			want := userAttach11Sha256(t, changed)
 			if other, repeated := seen[want]; repeated {
 				t.Fatalf("%s hashes as %s does", edit.name, other)
@@ -152,7 +165,6 @@ func TestE2eUserAttach11(t *testing.T) {
 		if page := dana.page(); len(page.Shares) != 0 {
 			t.Errorf("two sheets nobody confirmed left %d shares", len(page.Shares))
 		}
-		qualification.checkpoint(t, world)
 
 		// she approved the reviewed program, and once more after each edit but the last
 		approvals := slices.Repeat(tmplApproved, len(seen)-1)
