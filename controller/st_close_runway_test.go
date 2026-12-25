@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"maps"
 	"math"
 	"math/big"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/urnetwork/server"
@@ -156,6 +158,11 @@ func TestStCloseRunwayFullPrefundReadsGreen(t *testing.T) {
 	}
 }
 
+func stCloseRunwayTestReport() *stCloseHorizonReport {
+	return &stCloseHorizonReport{runway: map[string]float64{}, highestFeeRunway: map[string]float64{}}
+}
+
+// Each signer sent one transaction, signed for 1.6 TAO, that paid 0.4.
 func stCloseRunwayTestSources(funder *stCloseRunwayFunder) *stCloseRunwaySources {
 	root := common.HexToAddress("0x" + strings.Repeat("11", 20))
 	deposit := common.HexToAddress("0x" + strings.Repeat("22", 20))
@@ -171,8 +178,11 @@ func stCloseRunwayTestSources(funder *stCloseRunwayFunder) *stCloseRunwaySources
 			}
 			return stCloseRunwayTestTao(0.5), nil
 		},
-		chargedSinceWei: func(common.Address, time.Time) (*big.Int, error) { return stCloseRunwayTestTao(0.4), nil },
-		epochDuration:   7 * 24 * time.Hour,
+		transactionsSince: func(common.Address, time.Time) ([]model.StSignerTransactionGas, error) {
+			return []model.StSignerTransactionGas{{HighestFeeWei: stCloseRunwayTestTao(1.6), TxHash: "0x01"}}, nil
+		},
+		paidFeeWei:    func(string) (*big.Int, error) { return stCloseRunwayTestTao(0.4), nil },
+		epochDuration: 7 * 24 * time.Hour,
 	}
 }
 
@@ -183,12 +193,12 @@ func TestStCloseRunwayRead(t *testing.T) {
 	now := time.Unix(1_797_000_000, 0).UTC()
 	sources := stCloseRunwayTestSources(stCloseRunwayTestFunder(12_000, 0.06+0.057, 3_000))
 	var since time.Time
-	charged := sources.chargedSinceWei
-	sources.chargedSinceWei = func(address common.Address, at time.Time) (*big.Int, error) {
+	transactionsSince := sources.transactionsSince
+	sources.transactionsSince = func(address common.Address, at time.Time) ([]model.StSignerTransactionGas, error) {
 		since = at
-		return charged(address, at)
+		return transactionsSince(address, at)
 	}
-	report := &stCloseHorizonReport{runway: map[string]float64{}}
+	report := stCloseRunwayTestReport()
 	if err := stCloseRunwayRead(report, now, sources, stCloseHorizonTestAlpha(3_000)); err != nil {
 		t.Fatal(err)
 	}
@@ -199,12 +209,17 @@ func TestStCloseRunwayRead(t *testing.T) {
 			t.Errorf("%s: %v, want %v", wallet, got, epochs)
 		}
 	}
+	// at the highest fees, 1.6 TAO over 4 epochs: 1 TAO is 2.5 epochs, 0.5 TAO
+	// 1.25, and the funder has no such figure
+	if len(report.highestFeeRunway) != 2 || !stCloseRunwayTestNear(report.highestFeeRunway[StCloseRunwayRootSignerTao], 2.5) || !stCloseRunwayTestNear(report.highestFeeRunway[StCloseRunwayDepositSignerTao], 1.25) {
+		t.Errorf("at the highest fees: %v", report.highestFeeRunway)
+	}
 	if !since.Equal(now.Add(-4 * 7 * 24 * time.Hour)) {
 		t.Errorf("burn read since %s", since)
 	}
 
 	// the epoch cap unread: no USDC runway, but SOL and the signers are served
-	report = &stCloseHorizonReport{runway: map[string]float64{}}
+	report = stCloseRunwayTestReport()
 	err := stCloseRunwayRead(report, now, sources, nil)
 	if err == nil || !strings.Contains(err.Error(), "funder_usdc") {
 		t.Fatal(err)
@@ -223,7 +238,7 @@ func TestStCloseRunwayRead(t *testing.T) {
 		}
 		return balance(address)
 	}
-	report = &stCloseHorizonReport{runway: map[string]float64{}}
+	report = stCloseRunwayTestReport()
 	err = stCloseRunwayRead(report, now, sources, stCloseHorizonTestAlpha(3_000))
 	if err == nil || !strings.Contains(err.Error(), "solana rpc unavailable") || !strings.Contains(err.Error(), "rpc client panicked") {
 		t.Fatal(err)
@@ -234,9 +249,143 @@ func TestStCloseRunwayRead(t *testing.T) {
 
 	// no funder configured: only the signers, and no error
 	sources = stCloseRunwayTestSources(nil)
-	report = &stCloseHorizonReport{runway: map[string]float64{}}
+	report = stCloseRunwayTestReport()
 	if err := stCloseRunwayRead(report, now, sources, stCloseHorizonTestAlpha(3_000)); err != nil || len(report.runway) != 2 {
 		t.Fatalf("%v %v", report.runway, err)
+	}
+}
+
+// Four epochs of four transactions, each signed for 0.05 TAO and paid 0.005. At
+// 0.5 TAO a signer is covered on both figures. Below one epoch's highest fees
+// only that figure says so: the balance still pays for many epochs.
+func TestStCloseRunwaySignerCoversAnEpochsHighestFees(t *testing.T) {
+	for _, c := range []struct {
+		balance          float64
+		epochs           float64
+		highestFeeEpochs float64
+	}{
+		{0.5, 25, 2.5},
+		{0.2, 10, 1},
+		{0.19, 9.5, 0.95},
+	} {
+		sources := stCloseRunwayTestSources(nil)
+		sources.signers = sources.signers[1:]
+		sources.balanceWei = func(common.Address) (*big.Int, error) { return stCloseRunwayTestTao(c.balance), nil }
+		sources.transactionsSince = func(common.Address, time.Time) ([]model.StSignerTransactionGas, error) {
+			return slices.Repeat([]model.StSignerTransactionGas{{HighestFeeWei: stCloseRunwayTestTao(0.05), TxHash: "0x01"}}, 16), nil
+		}
+		sources.paidFeeWei = func(string) (*big.Int, error) { return stCloseRunwayTestTao(0.005), nil }
+		report := stCloseRunwayTestReport()
+		if err := stCloseRunwayRead(report, time.Unix(1_797_000_000, 0), sources, nil); err != nil {
+			t.Fatal(err)
+		}
+		epochs, highestFeeEpochs := report.runway[StCloseRunwayDepositSignerTao], report.highestFeeRunway[StCloseRunwayDepositSignerTao]
+		if !stCloseRunwayTestNear(epochs, c.epochs) || !stCloseRunwayTestNear(highestFeeEpochs, c.highestFeeEpochs) {
+			t.Errorf("%v TAO: %v epochs, %v at the highest fees, want %v and %v", c.balance, epochs, highestFeeEpochs, c.epochs, c.highestFeeEpochs)
+		}
+	}
+}
+
+// A transaction costs its recorded fee, else its receipt's, else its highest:
+// one that is not final has no receipt to read, and one whose receipt cannot be
+// read is served at its highest fee with the error.
+func TestStCloseRunwaySignerGas(t *testing.T) {
+	wei := func(value int64) *big.Int { return big.NewInt(value) }
+	reads := []string{}
+	paid := func(txHash string) (*big.Int, error) {
+		reads = append(reads, txHash)
+		if txHash == "0x02" {
+			return wei(20), nil
+		}
+		return nil, errors.New("no final receipt")
+	}
+	transactions := []model.StSignerTransactionGas{
+		{RecordedFeeWei: wei(1), HighestFeeWei: wei(1000), TxHash: "0x01"},
+		{HighestFeeWei: wei(1000), TxHash: "0x02"},
+		{HighestFeeWei: wei(1000)},
+	}
+	cost, highest, err := stCloseRunwaySignerGas(transactions, paid)
+	if err != nil || cost.Int64() != 1021 || highest.Int64() != 3000 || !slices.Equal(reads, []string{"0x02"}) {
+		t.Fatalf("cost %v, highest %v, reads %v: %v", cost, highest, reads, err)
+	}
+	transactions = append(transactions, model.StSignerTransactionGas{HighestFeeWei: wei(1000), TxHash: "0x03"}, model.StSignerTransactionGas{HighestFeeWei: wei(1000), TxHash: "0x04"})
+	cost, highest, err = stCloseRunwaySignerGas(transactions, paid)
+	if cost.Int64() != 3021 || highest.Int64() != 5000 || err == nil || !strings.Contains(err.Error(), "2 of 5 transactions") || !strings.Contains(err.Error(), "no final receipt") {
+		t.Fatalf("cost %v, highest %v: %v", cost, highest, err)
+	}
+	if cost, highest, err := stCloseRunwaySignerGas(nil, paid); err != nil || cost.Sign() != 0 || highest.Sign() != 0 {
+		t.Fatalf("cost %v, highest %v without transactions: %v", cost, highest, err)
+	}
+}
+
+// A process reads each receipt once, asks again for one it could not read, and
+// gives a report's receipts one time limit together.
+func TestStCloseRunwayPaidFeesAreReadOnce(t *testing.T) {
+	fees := &stCloseRunwayPaidFees{txHashFeeWeis: map[string]*big.Int{}}
+	readCounts := map[string]int{}
+	deadlines := []time.Time{}
+	unread := true
+	read := func(ctx context.Context, txHash string) (*big.Int, error) {
+		readCounts[txHash] += 1
+		deadline, ok := ctx.Deadline()
+		if !ok || stCloseRunwayReceiptsTimeout < time.Until(deadline) {
+			t.Errorf("%s is read until %v", txHash, deadline)
+		}
+		deadlines = append(deadlines, deadline)
+		if txHash == "0x02" && unread {
+			return nil, errors.New("endpoint unavailable")
+		}
+		return big.NewInt(int64(len(txHash))), nil
+	}
+	report := fees.reader(t.Context(), read)
+	for _, txHash := range []string{"0x01", "0x02", "0x01"} {
+		if _, err := report(txHash); (err != nil) != (txHash == "0x02") {
+			t.Fatalf("%s: %v", txHash, err)
+		}
+	}
+	if len(deadlines) != 2 || !deadlines[0].Equal(deadlines[1]) {
+		t.Errorf("one report reads until %v", deadlines)
+	}
+	unread = false
+	report = fees.reader(t.Context(), read)
+	for _, txHash := range []string{"0x01", "0x02", "0x02"} {
+		if feeWei, err := report(txHash); err != nil || feeWei.Int64() != 4 {
+			t.Fatalf("%s: %v %v", txHash, feeWei, err)
+		}
+	}
+	if readCounts["0x01"] != 1 || readCounts["0x02"] != 2 {
+		t.Errorf("reads: %v", readCounts)
+	}
+	// nothing is read once the report has ended, but a kept fee is served
+	ended, end := context.WithCancel(t.Context())
+	end()
+	report = fees.reader(ended, read)
+	if _, err := report("0x03"); err == nil || readCounts["0x03"] != 0 {
+		t.Errorf("a receipt was read after the report: %v", err)
+	}
+	if feeWei, err := report("0x01"); err != nil || feeWei.Int64() != 4 {
+		t.Errorf("a kept fee: %v %v", feeWei, err)
+	}
+}
+
+// The fee is the gas used at the price paid. An endpoint that no longer has the
+// receipt passes the read on, and with none that has it there is no fee.
+func TestStCloseRunwayPaidFeeAsksTheNextEndpoint(t *testing.T) {
+	txHash := "0x" + strings.Repeat("7", 64)
+	receipt := &types.Receipt{
+		Type: types.DynamicFeeTxType, TxHash: common.HexToHash(txHash), BlockHash: stTransactionReconcileBlockHash(99),
+		BlockNumber: big.NewInt(99), Status: types.ReceiptStatusFailed, CumulativeGasUsed: 200_000, GasUsed: 200_000,
+		EffectiveGasPrice: big.NewInt(25_000_000_000), Logs: []*types.Log{},
+	}
+	pruned, _ := newStTransactionReconcileClient(t, &stTransactionReconcileRPC{t: t, finalizedBlock: 100}, stTransactionReconcileConfig())
+	archive, _ := newStTransactionReconcileClient(t, &stTransactionReconcileRPC{t: t, finalizedBlock: 100, receipts: map[string]*types.Receipt{txHash: receipt}}, stTransactionReconcileConfig())
+	if feeWei, err := pruned.readTransactionPaidFeeWei(t.Context(), txHash); err == nil {
+		t.Fatalf("a missing receipt has the fee %v", feeWei)
+	}
+	pruned.cfg.RpcUrls = append(pruned.cfg.RpcUrls, archive.cfg.RpcUrls...)
+	maps.Copy(pruned.clients, archive.clients)
+	if feeWei, err := pruned.readTransactionPaidFeeWei(t.Context(), txHash); err != nil || feeWei.Int64() != 5_000_000_000_000_000 {
+		t.Fatalf("the next endpoint's fee: %v %v", feeWei, err)
 	}
 }
 
@@ -316,6 +465,8 @@ func TestStCloseHorizonReportNeverHoldsTheSyncTurn(t *testing.T) {
 	want := []string{
 		"urnetwork_st_close_runway_epochs{wallet=deposit_signer_tao,} 5",
 		"urnetwork_st_close_runway_epochs{wallet=root_signer_tao,} 10",
+		"urnetwork_st_close_runway_highest_fee_epochs{wallet=deposit_signer_tao,} 1.25",
+		"urnetwork_st_close_runway_highest_fee_epochs{wallet=root_signer_tao,} 2.5",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("served\n  %q\nwant\n  %q", got, want)
