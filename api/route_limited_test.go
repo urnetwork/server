@@ -398,6 +398,20 @@ func TestALimitedSignInApprovesOnlyWhatIsRemembered(t *testing.T) {
 		}
 		requireSignInAgain(t, "an application that wants more", self.serve(http.MethodPost, "/oauth/authorize", limitedAuthorization, request))
 		requireSignInAgain(t, "ur-cli's command", self.serve(http.MethodPost, "/oauth/authorize", limitedAuthorization, oauthApprovalTestRequest("ur-cli", "http://127.0.0.1/callback")))
+
+		// an MCP enclave is a device of the network, also for an application
+		// that the person let start one before
+		enclave := oauthApprovalTestRequest(clientId, redirectUri)
+		enclave["scope"] = "mcp:read mcp:enclave"
+		if w := self.serve(http.MethodPost, "/oauth/authorize", self.root(), enclave); w.Code == http.StatusForbidden {
+			t.Fatalf("a full sign-in approves an enclave's scope: %d %s", w.Code, w.Body.String())
+		}
+		requireSignInAgain(t, "an enclave's scope", self.serve(http.MethodPost, "/oauth/authorize", limitedAuthorization, enclave))
+		// what was approved for another network of the person is not remembered here
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE oauth_consent SET network_id = $2 WHERE client_id = $1`, clientId, server.NewId()))
+		})
+		requireSignInAgain(t, "an approval for another network", self.serve(http.MethodPost, "/oauth/authorize", limitedAuthorization, narrow))
 	})
 }
 
