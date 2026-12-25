@@ -8,6 +8,7 @@ package model
 // entry, whatever else happened to the process or to the subject since.
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -259,6 +260,43 @@ func TestARestoreVoidsASuspendedSubjectsTokensAgain(t *testing.T) {
 			}
 			if record := later.held(t, subject); record != nil {
 				t.Fatalf("a %s suspended before any live token owes an object: %+v", kind, record)
+			}
+		}
+	})
+}
+
+// A tick activates every proposal whose window ran, so one entry may suspend two
+// subjects: each has its event, and a restore owes each its rev/ object again.
+func TestARestoreVoidsEverySubjectOneEntrySuspended(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestSuspendEffects(t)
+		effect := &configLogEntryEffect{
+			n:      7,
+			chain:  sha256.Sum256([]byte("synthetic tick")),
+			timeMs: self.world.Clock().Now().UnixMilli(),
+			action: AdminEventActionConfigPrefix + "tick",
+			suspendedSubjects: []configLogSuspendedSubject{
+				{kind: sidecar.RevocationKindSidecar, subjectId: self.removal.sidecarId},
+				{kind: sidecar.RevocationKindClient, subjectId: self.counterparty},
+			},
+		}
+		for i := range 2 {
+			server.Tx(self.ctx, func(tx server.PgTx) {
+				applied, err := applyConfigLogEntryEffectInTx(self.ctx, tx, self.networkId, effect)
+				server.Raise(err)
+				connect.AssertEqual(t, applied, i == 0)
+			})
+		}
+		connect.AssertEqual(t, len(testEffectsEvents(t, self.ctx, self.networkId)), len(effect.suspendedSubjects))
+
+		restored := installTestRevStore(t)
+		if _, err := RecreateRecentRevocations(self.ctx, server.NowUtc(), DefaultSidecarRevSettings()); err != nil {
+			t.Fatal(err)
+		}
+		for _, subject := range effect.suspendedSubjects {
+			record := restored.held(t, &SidecarRevocation{NetworkId: self.networkId, Kind: subject.kind, SubjectId: subject.subjectId})
+			if record == nil || record.Reason != sidecar.RevocationReasonSuspended {
+				t.Fatalf("the %s one tick suspended has no rev/ object after a site loss: %+v", subject.kind, record)
 			}
 		}
 	})

@@ -21,7 +21,7 @@ package model
 //	rev      RecreateRecentRevocations: rev/ objects for every client and sidecar
 //	         the restored rows record as removed less than rev/'s 20 minutes
 //	         ago, and for every one a Suspend named since then, by its entry's
-//	         admin event, since a site loss took the objects and a service
+//	         admin events, since a site loss took the objects and a service
 //	         token issued before them may still live (§7.8's life row)
 //
 // None of these reads a request or writes a log entry.
