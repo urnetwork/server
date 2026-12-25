@@ -267,7 +267,6 @@ func (self *p2OriginFixture) setup() {
 	self.settings = DefaultExchangeSettings()
 	self.settings.EnableNetworkPeers = false
 	self.settings.KeyEventDelivery.Enabled = false
-	self.settings.ContractHoleCompatibilityFallback = true
 	self.ledger = &residentPayloadLedger{}
 	self.sdkLedger = &clientconnect.TransferPayloadOwnerLedger{}
 	self.settings.payloadOwnerLedger = self.ledger

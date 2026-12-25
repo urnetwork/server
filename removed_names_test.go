@@ -1,0 +1,82 @@
+package server
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// A setting, switch or function that was removed, and why it may not return
+// under the same name: a deployment, a stored row or an older release can
+// still carry the name with its old meaning.
+type removedName struct {
+	name string
+	// every directory but these, slash separated from the repository root, is
+	// checked: a migration's text and a retired task's name stay as they were
+	allowedPaths []string
+}
+
+// Add a name here in the change that removes it.
+var removedNames = []removedName{
+	// an exchange setting nothing had read since packet allowance became
+	// Redis-only
+	{name: "ContractHoleCompatibilityFallback"},
+}
+
+// No Go source outside tests holds a removed name as a word of its own, in
+// code, in a string or in a comment.
+func TestRemovedNamesStayRemoved(t *testing.T) {
+	if len(removedNames) == 0 {
+		t.Fatal("no removed name is listed")
+	}
+	quotedNames := []string{}
+	for _, removed := range removedNames {
+		quotedNames = append(quotedNames, regexp.QuoteMeta(removed.name))
+	}
+	word := regexp.MustCompile(`(?:^|[^A-Za-z0-9_])(` + strings.Join(quotedNames, "|") + `)(?:[^A-Za-z0-9_]|$)`)
+	sourceCount := 0
+	err := filepath.WalkDir(".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			switch entry.Name() {
+			case ".git", "third_party", "node_modules", "sim-latency":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		source, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		sourceCount += 1
+		slashPath := filepath.ToSlash(path)
+		for i, line := range strings.Split(string(source), "\n") {
+			for _, match := range word.FindAllStringSubmatch(line, -1) {
+				removedIndex := slices.IndexFunc(removedNames, func(removed removedName) bool {
+					return removed.name == match[1]
+				})
+				if slices.Contains(removedNames[removedIndex].allowedPaths, slashPath) {
+					continue
+				}
+				t.Errorf("%s:%d names %s, which was removed", slashPath, i+1, match[1])
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the walk read this repository, not an empty directory
+	if sourceCount < 1000 {
+		t.Fatalf("only %d Go sources were read", sourceCount)
+	}
+}
