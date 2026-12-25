@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -491,7 +492,9 @@ func TestE2eUserDec7(t *testing.T) {
 			t.Fatalf("a refused erasure left %d of %d entries", count, liveCount)
 		}
 		// the first piece of the erasure is done and the phone hears nothing of it: the erasure goes on to its end
-		erased := qualification.disturb(t, world, userLostPush(1, cleo.vault))
+		erased := qualification.disturb(t, world, sidecart3.T3ApiFault{
+			Service: WorldBlockEvs, Method: http.MethodPost, PathPrefix: "/evs/v1/repos/" + sidecar.EvsKeyId(cleo.vault) + "/slots/delete", Count: 1,
+		})
 		erasure := userDec7Erasure(t, func() (string, error) { return support.EraseRecord(userHelpEntry) })
 		if erasure.EntryCount != liveCount || erasure.LogId != cleo.vault || !erasure.TeamKeepsRow || erasure.UnreadCount != 0 {
 			t.Fatalf("the erasure of %d entries answered %+v", liveCount, erasure)

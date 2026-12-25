@@ -352,12 +352,16 @@ func (self *merge7Team) designate(ctx context.Context, t testing.TB) {
 
 	merge7State(ctx, t, self.desktop)
 	before := time.Now()
-	designated := self.qualification.disturb(t, self.world, userLostConfigDelta())
+	// where api's answer is lost Dana is told that her decision stands and is posted again, and the log holds it once
+	lost, designated := self.qualification.falls(), func() {}
+	if lost {
+		designated = self.qualification.put(t, self.world, userLostConfigDelta())
+	}
 	if err := self.desktop.Sidecar().DesignateIndexerSidecar(ctx, &sidecar.IndexerDesignation{
 		EnclaveId: &self.indexerId, Scope: protocol.IndexerScope_INDEXER_SCOPE_NETWORK, ConfigKey: self.desktop.Follower().CurrentConfigKey,
 		Services: []protocol.IndexerService{protocol.IndexerService_INDEXER_SERVICE_MAIL, protocol.IndexerService_INDEXER_SERVICE_SEARCH},
-	}, sidecar.SidecarActConfirmed, nil); err != nil {
-		t.Fatalf("Dana designates the indexer: %v", err)
+	}, sidecar.SidecarActConfirmed, nil); lost != errors.Is(err, sidecar.ErrSidecarActPending) || !lost && err != nil {
+		t.Fatalf("Dana designates the indexer, its answer lost %t: %v", lost, err)
 	}
 	designated()
 	pin := merge7State(ctx, t, self.desktop).Pin()
