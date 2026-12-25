@@ -72,8 +72,6 @@ type AnalyticsSiteConfig struct {
 type AnalyticsSiteProperties struct {
 	GoogleSearchConsole string `yaml:"google_search_console"`
 	BingWebmaster       string `yaml:"bing_webmaster"`
-	YandexHostID        string `yaml:"yandex_host_id"`
-	BaiduSite           string `yaml:"baidu_site"`
 }
 
 type AnalyticsWebViewsConfig struct {
@@ -82,20 +80,17 @@ type AnalyticsWebViewsConfig struct {
 }
 
 type AnalyticsProviderConfig struct {
-	Enabled      bool     `yaml:"enabled"`
-	Mode         string   `yaml:"mode"`
-	Interval     string   `yaml:"interval"`
-	Protocol     string   `yaml:"protocol"`
-	Endpoint     string   `yaml:"endpoint"`
-	ImportPrefix string   `yaml:"import_prefix"`
-	SearchTypes  []string `yaml:"search_types"`
+	Enabled     bool     `yaml:"enabled"`
+	Mode        string   `yaml:"mode"`
+	Interval    string   `yaml:"interval"`
+	Protocol    string   `yaml:"protocol"`
+	Endpoint    string   `yaml:"endpoint"`
+	SearchTypes []string `yaml:"search_types"`
 }
 
 type AnalyticsProvidersConfig struct {
 	Google AnalyticsProviderConfig `yaml:"google_search_console"`
 	Bing   AnalyticsProviderConfig `yaml:"bing_webmaster"`
-	Yandex AnalyticsProviderConfig `yaml:"yandex_webmaster"`
-	Baidu  AnalyticsProviderConfig `yaml:"baidu_search_resource_platform"`
 }
 
 func NewDefaultAnalyticsConfig() *AnalyticsConfig {
@@ -159,17 +154,8 @@ func (config *AnalyticsConfig) applyDefaults() {
 	if config.Providers.Bing.Interval == "" {
 		config.Providers.Bing.Interval = "24h"
 	}
-	if config.Providers.Yandex.Interval == "" {
-		config.Providers.Yandex.Interval = "24h"
-	}
-	if config.Providers.Baidu.Interval == "" {
-		config.Providers.Baidu.Interval = "24h"
-	}
 	if config.Providers.Bing.Endpoint == "" {
 		config.Providers.Bing.Endpoint = "https://ssl.bing.com/webmaster/api.svc/json"
-	}
-	if config.Providers.Baidu.ImportPrefix == "" {
-		config.Providers.Baidu.ImportPrefix = "analytics/search/baidu/"
 	}
 	if len(config.Providers.Google.SearchTypes) == 0 {
 		config.Providers.Google.SearchTypes = []string{"web"}
@@ -195,8 +181,6 @@ func (config *AnalyticsConfig) Validate() error {
 		"search.retain":               config.Search.Retain,
 		"providers.google.interval":   config.Providers.Google.Interval,
 		"providers.bing.interval":     config.Providers.Bing.Interval,
-		"providers.yandex.interval":   config.Providers.Yandex.Interval,
-		"providers.baidu.interval":    config.Providers.Baidu.Interval,
 	}
 	for name, value := range durations {
 		duration, err := server.ParseDurationExtended(value)
@@ -604,45 +588,6 @@ func MarkWebSearchAnalyticsIngestError(ctx context.Context, provider string, sit
 			stream,
 			now.UTC(),
 			truncateWebSearchAnalyticsRunes(code, 64),
-		))
-	})
-}
-
-func WebSearchAnalyticsManualObjectProcessed(ctx context.Context, provider string, objectKey string, contentSHA256 string) bool {
-	processed := false
-	server.Db(ctx, func(conn server.PgConn) {
-		var value int
-		err := conn.QueryRow(
-			ctx,
-			`SELECT 1 FROM web_search_manual_import
-			 WHERE provider = $1 AND object_key = $2 AND content_sha256 = $3`,
-			provider,
-			objectKey,
-			contentSHA256,
-		).Scan(&value)
-		if err == nil {
-			processed = true
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			panic(err)
-		}
-	})
-	return processed
-}
-
-func MarkWebSearchAnalyticsManualObjectProcessed(ctx context.Context, provider string, objectKey string, contentSHA256 string, rowsAccepted int, rowsRejected int) {
-	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`INSERT INTO web_search_manual_import (
-				provider, object_key, content_sha256, rows_accepted, rows_rejected, process_time
-			 ) VALUES ($1, $2, $3, $4, $5, $6)
-			 ON CONFLICT (provider, object_key, content_sha256) DO NOTHING`,
-			provider,
-			objectKey,
-			contentSHA256,
-			rowsAccepted,
-			rowsRejected,
-			server.NowUtc(),
 		))
 	})
 }

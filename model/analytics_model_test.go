@@ -177,7 +177,7 @@ func TestWebSearchAnalyticsIngestStateReadsStreamsWithoutSuccess(t *testing.T) {
 			server.RaisePgResult(tx.Exec(
 				ctx,
 				`INSERT INTO web_search_ingest_state (provider, site, stream, update_time)
-				 VALUES ('yandex', 'ur.io', 'web', $1)`,
+				 VALUES ('bing', 'ur.xyz', 'web', $1)`,
 				errorTime,
 			))
 		})
@@ -191,9 +191,9 @@ func TestWebSearchAnalyticsIngestStateReadsStreamsWithoutSuccess(t *testing.T) {
 			{"google", "ur.io", "web", attemptTime},
 			{"google", "ur.io", "image", errorTime},
 			{"bing", "ur.io", "web", errorTime},
-			{"yandex", "ur.io", "web", time.Time{}},
+			{"bing", "ur.xyz", "web", time.Time{}},
 			// no row: a new stream
-			{"baidu", "*", "manual", time.Time{}},
+			{"google", "ur.xyz", "web", time.Time{}},
 		} {
 			state := GetWebSearchAnalyticsIngestState(ctx, stream.provider, stream.site, stream.stream)
 			if !state.LastAttempt.Equal(stream.lastAttempt) || !state.LastSuccess.IsZero() || !state.CursorTime.IsZero() {

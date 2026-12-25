@@ -76,6 +76,10 @@ var removedNames = []removedName{
 	// there would assign networks and show them nothing
 	{name: "ExperimentSurfaceOfferAccount"},
 	{name: "ExperimentSurfaceCadence"},
+	// two sources of search numbers, one without an account and one that
+	// waited for files uploaded by hand
+	{name: "yandex_webmaster"},
+	{name: "baidu_search_resource_platform"},
 }
 
 // No Go source outside tests holds a removed name as a word of its own, in
