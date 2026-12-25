@@ -561,6 +561,8 @@ func (self *userDec16) checkFiles(t testing.TB) {
 	for _, run := range self.runs {
 		if had, err := os.ReadFile(filepath.Join(run.folder, userDec16File)); err != nil || string(had) != userDec16Chairs(run) {
 			t.Errorf("%s was taken up again without its file: %q, %v", run.name, had, err)
+		} else {
+			self.closing.Screens().Showed("laptop", run.name+"'s folder", string(had))
 		}
 	}
 }

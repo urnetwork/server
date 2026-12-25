@@ -725,6 +725,7 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 		}
 		// How often the deletion ended with nobody able to say whether it was done, before the one time it was.
 		unansweredDeletes := 0
+		toolCounts := map[string]int{}
 		apply := func(tool string, args map[string]string, expectedValue string, currentVersion uint64, runOffline func(sidecar.Id, func())) (uint64, sidecar.Id) {
 			t.Helper()
 			pending := userWebDnsMcpCall[writeReply](t, ctx, mcpSession, tool, "dns:records", args)
@@ -748,7 +749,8 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 				words = append(words, expectedValue)
 			}
 			closing.Screens().Says("phone", tool+" request", words...)
-			closing.Effects().Did(web6AgentEffect, tool)
+			toolCounts[tool] += 1
+			closing.Effects().Did(web6AgentEffect, web6AgentChange(tool, toolCounts[tool]))
 			if err := approveRecord.Flush(ctx); err != nil {
 				t.Fatalf("publish Dana's signed decision: %v", err)
 			}
