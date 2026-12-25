@@ -18,6 +18,8 @@ package model
 //	                (compute-1, compute-2, compute-3, compute-6), through sidecar/model's ComputeDeleteNetworkInTx after
 //	                the account's closure, the removal's step before this transaction; an account not closed fails the
 //	                deletion for a retry
+//	MCP enclave     the row that names the network's one MCP enclave (compute-4). The enclave itself goes by
+//	                compute_enclave, which the compute block's upkeep reads, never by this row
 //
 // A live hold copies each first: its tables are deletedNetworkSidecarHoldTables, which the deletion's copy at its start
 // takes with main's (copyHeldNetworkRowsBeforeRemovalInTx). The closed compute account, its lifetime totals and its
@@ -117,6 +119,7 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "compute_abuse_hold", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
 	{table: "compute_overrun_question", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
 	{table: "compute_direct_mismatch", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
+	{table: "compute_mcp_enclave", linked: server.SidecarMgC3Linked, end: deletedNetworkSidecarGone},
 
 	// 400 days (api-8)
 	{table: "network_admin_event", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarRetained},
@@ -302,6 +305,15 @@ func deletedNetworkSidecarHoldTables() []*holdDeletionTable {
 			linked:    server.SidecarMgC1Linked,
 		})
 	}
+	tables = append(tables, &holdDeletionTable{
+		table:     "compute_mcp_enclave",
+		keyColumn: "network_id",
+		columns: []string{
+			"network_id", "enclave_id", "incarnation", "sidecar_id", "agent_only", "idle_stopped", "successor_enclave_id",
+			"successor_sidecar_id", "birth_key", "last_session_time", "create_time",
+		},
+		linked: server.SidecarMgC3Linked,
+	})
 	return tables
 }
 
@@ -380,6 +392,7 @@ func removeNetworkDomainTlsAccountInTx(ctx context.Context, tx server.PgTx, netw
 //     An account not closed raises sidecarmodel.ErrComputeNetworkOpen, which fails the deletion with nothing deleted:
 //     the account deletion's retry closes it first, and `bringyourctl network remove`, which runs no closure, is
 //     refused for a network with an open account, as for an active store renewal
+//   - the row of its MCP enclave (compute-4), whose enclave the compute block's upkeep removes with the others
 //
 // A live hold's copy of them was written at the deletion's start (deletedNetworkSidecarHoldTables).
 func removeDeletedNetworkSidecarRowsInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
@@ -393,5 +406,8 @@ func removeDeletedNetworkSidecarRowsInTx(ctx context.Context, tx server.PgTx, ne
 	if server.SidecarMgC1Linked() {
 		_, err := sidecarmodel.ComputeDeleteNetworkInTx(operator.GlobalEnv(), ctx, core.DbTxOf(tx), networkId)
 		server.Raise(err)
+	}
+	if server.SidecarMgC3Linked() {
+		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM compute_mcp_enclave WHERE network_id = $1`, networkId))
 	}
 }
