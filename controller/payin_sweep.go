@@ -71,9 +71,11 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// Older workers must refuse the new journal. They would otherwise treat
-// every deposit at the swap address as approved proceeds on the next run.
-const payinSweepStateVersion = 2
+// Older workers must refuse the new journal. Version 2 came with the swap
+// attribution: before it, every deposit at the swap address was taken for
+// approved proceeds. Version 3 books the network fees of the sends: an older
+// worker would drop them on its next save.
+const payinSweepStateVersion = 3
 
 // What the exchange tells about a product.
 type payinSweepProduct struct {
@@ -110,6 +112,19 @@ type payinSweepSendResult struct {
 	Id          string
 	Status      string
 	NetworkHash string
+	// what the exchange charged on top of the amount, micro-USDC; zero until
+	// it tells
+	FeeMicro int64
+}
+
+// errPayinSweepSendRefused: the exchange answered a send with a refusal, so
+// that request sent nothing. An earlier request under the same key may have.
+type errPayinSweepSendRefused struct {
+	Reason string
+}
+
+func (self *errPayinSweepSendRefused) Error() string {
+	return "send refused: " + self.Reason
 }
 
 // errPayinSweepWalletRefused: the wallet answered a send with an error, so
@@ -301,12 +316,20 @@ type payinSweepTransfer struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
+// The sends are whole cents.
+const payinSweepCentMicro = 10_000
+
 const (
 	payinSweepSendSending   = "sending"
 	payinSweepSendSent      = "sent"
 	payinSweepSendCompleted = "completed"
-	payinSweepSendCanceled  = "canceled"
+	// ended without sending: canceled, failed, expired or refused. Its amount
+	// goes with the next week's send, under that week's key
+	payinSweepSendCanceled = "canceled"
 )
+
+// The status of a send the exchange refused, beside the exchange's own.
+const payinSweepSendStatusRefused = "refused"
 
 // One week's send of USDC to the destination.
 type payinSweepSend struct {
@@ -318,6 +341,8 @@ type payinSweepSend struct {
 	Id          string    `json:"id,omitempty"`
 	NetworkHash string    `json:"network_hash,omitempty"`
 	Status      string    `json:"status,omitempty"`
+	FeeMicro    int64     `json:"fee_micro,omitempty"`
+	Error       string    `json:"error,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
@@ -359,6 +384,8 @@ type payinSweepState struct {
 	// USDC pay-ins that landed at the destination itself, micro-USDC
 	UsdcInPlaceMicro int64 `json:"usdc_in_place_micro"`
 	SentMicro        int64 `json:"sent_micro"`
+	// the network fees the exchange charged on top of the sends, micro-USDC
+	SendFeesMicro int64 `json:"send_fees_micro,omitempty"`
 	// what each coin committed in a week, micro-USD, against its cap: key week/coin
 	CommittedMicro map[string]int64 `json:"committed_micro"`
 	// what a coin's week held over its cap, until the owner releases it, key
@@ -430,6 +457,10 @@ func decodePayinSweepState(raw []byte, mode string) (*payinSweepState, error) {
 				}
 			}
 		}
+		state.Version = 2
+	}
+	if state.Version == 2 {
+		// no send had a fee booked
 		state.Version = payinSweepStateVersion
 	}
 	if state.Version != payinSweepStateVersion || state.Mode != mode {
@@ -1789,7 +1820,7 @@ func (self *payinSweepJob) arrivals(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-// Only a confirmed cancellation releases an unresolved send's reservation.
+// Only a send that ended without sending releases its reservation.
 func (self *payinSweepJob) owedMicro() int64 {
 	inflight := int64(0)
 	for _, send := range self.state.Sends {
@@ -1797,7 +1828,7 @@ func (self *payinSweepJob) owedMicro() int64 {
 			inflight += send.Micro
 		}
 	}
-	return self.state.ProceedsMicro + self.state.UsdcPayinMicro - self.state.SentMicro - inflight
+	return self.state.ProceedsMicro + self.state.UsdcPayinMicro - self.state.SentMicro - self.state.SendFeesMicro - inflight
 }
 
 // Creation, recovery and polling can all deliver a terminal outcome.
@@ -1809,19 +1840,33 @@ func (self *payinSweepJob) observeSend(ctx context.Context, send *payinSweepSend
 	send.Stage, send.Id, send.Status, send.NetworkHash, send.UpdatedAt = payinSweepSendSent, result.Id, result.Status, result.NetworkHash, now
 	switch result.Status {
 	case "completed":
-		send.Stage = payinSweepSendCompleted
+		send.Stage, send.FeeMicro = payinSweepSendCompleted, result.FeeMicro
 		self.state.SentMicro += send.Micro
-		self.event(ctx, now, "send_completed", map[string]any{"week": send.Week, "usdc_micro": send.Micro, "network_hash": result.NetworkHash})
-	case "canceled":
+		self.state.SendFeesMicro += send.FeeMicro
+		self.event(ctx, now, "send_completed", map[string]any{"week": send.Week, "usdc_micro": send.Micro, "fee_micro": send.FeeMicro, "network_hash": result.NetworkHash})
+	case "canceled", "failed", "expired":
+		// the exchange's documented ends of a send that did not go out
 		send.Stage = payinSweepSendCanceled
-		self.event(ctx, now, "send_canceled", map[string]any{"week": send.Week, "usdc_micro": send.Micro, "send_id": send.Id})
+		glog.Warningf("[payinsweep]the %s send ended %s: its amount goes with the next week's\n", send.Week, result.Status)
+		self.event(ctx, now, "send_canceled", map[string]any{"week": send.Week, "usdc_micro": send.Micro, "send_id": send.Id, "status": result.Status})
 	}
 	return nil
 }
 
+// refuseSend ends a send the exchange refused: nothing left, and its amount
+// goes with the next week's send.
+func (self *payinSweepJob) refuseSend(ctx context.Context, send *payinSweepSend, refused *errPayinSweepSendRefused, now time.Time) {
+	send.Stage, send.Status, send.Error, send.UpdatedAt = payinSweepSendCanceled, payinSweepSendStatusRefused, refused.Reason, now
+	glog.Warningf("[payinsweep]the %s send was refused: %s\n", send.Week, refused.Reason)
+	self.event(ctx, now, "send_refused", map[string]any{"week": send.Week, "usdc_micro": send.Micro, "reason": refused.Reason})
+}
+
 // send journals, then makes, the week's one send of USDC to the destination,
-// keyed by the week, and follows it to completion. A send whose outcome is
-// unknown is looked up by its key, never made again under a new one.
+// keyed by the week, and follows it to its end. A send whose outcome is
+// unknown is looked up by its key, never made again under a new one. The
+// exchange charges its network fee on top of the amount, so the send leaves
+// room for it, and one the exchange refuses waits for the next week instead of
+// holding every later week up.
 func (self *payinSweepJob) send(ctx context.Context, now time.Time) (bool, error) {
 	week := payinSweepWeek(now)
 	for _, send := range self.state.Sends {
@@ -1835,6 +1880,13 @@ func (self *payinSweepJob) send(ctx context.Context, now time.Time) (bool, error
 			// Resume that request only under its original idempotency key.
 			if found == nil {
 				found, err = self.ex.SendUsdc(ctx, send.To, payinSweepDecimal(uint64(send.Micro)*100), send.Idem)
+				var refused *errPayinSweepSendRefused
+				if errors.As(err, &refused) && self.settings.SendRefusedAfter <= now.Sub(send.CreatedAt) {
+					// An earlier request may have gone out, so a refusal alone
+					// ends nothing: after this long its list would show it.
+					self.refuseSend(ctx, send, refused, now)
+					return false, nil
+				}
 				if err != nil {
 					return true, err
 				}
@@ -1864,10 +1916,11 @@ func (self *payinSweepJob) send(ctx context.Context, now time.Time) (bool, error
 		if err != nil {
 			return false, err
 		}
-		owed = min(owed, availableMicro)
-		if owed < self.settings.MinSendMicro {
-			return false, nil
-		}
+		owed = min(owed, availableMicro-self.settings.SendFeeReserveMicro)
+	}
+	owed -= owed % payinSweepCentMicro
+	if owed < self.settings.MinSendMicro {
+		return false, nil
 	}
 	send := &payinSweepSend{Week: week, To: self.cfg.Destination, Micro: owed, Idem: payinSweepIdem(self.state.Instance, week), Stage: payinSweepSendSending, CreatedAt: now, UpdatedAt: now}
 	self.state.Sends = append(self.state.Sends, send)
@@ -1881,6 +1934,12 @@ func (self *payinSweepJob) send(ctx context.Context, now time.Time) (bool, error
 		return true, err
 	}
 	result, err := self.ex.SendUsdc(ctx, send.To, payinSweepDecimal(uint64(send.Micro)*100), send.Idem)
+	var refused *errPayinSweepSendRefused
+	if errors.As(err, &refused) {
+		// the key's first request, so nothing went out under it
+		self.refuseSend(ctx, send, refused, now)
+		return false, nil
+	}
 	if err != nil {
 		// unknown: looked up by its key next run
 		return true, err

@@ -257,9 +257,25 @@ type payinCoinbaseTransaction struct {
 		Currency string `json:"currency"`
 	} `json:"amount"`
 	Network struct {
-		Hash string `json:"hash"`
+		Hash           string `json:"hash"`
+		TransactionFee struct {
+			Amount   string `json:"amount"`
+			Currency string `json:"currency"`
+		} `json:"transaction_fee"`
 	} `json:"network"`
 	Idem string `json:"idem"`
+}
+
+// sendResult is a send's entry as the sweep reads it. A fee in another
+// currency, or one that does not read, is not booked.
+func (self *payinCoinbaseTransaction) sendResult() *payinSweepSendResult {
+	result := &payinSweepSendResult{Id: self.Id, Status: self.Status, NetworkHash: self.Network.Hash}
+	if fee := self.Network.TransactionFee; fee.Currency == "USDC" {
+		if micro, err := payinSweepMicro(strings.TrimPrefix(strings.TrimSpace(fee.Amount), "-")); err == nil {
+			result.FeeMicro = micro
+		}
+	}
+	return result
 }
 
 // The most a v2 list returns in a page.
@@ -535,10 +551,25 @@ func (self *payinCoinbaseClient) SendUsdc(ctx context.Context, to string, amount
 	var answer struct {
 		Data payinCoinbaseTransaction `json:"data"`
 	}
-	if err := self.do(ctx, "send", http.MethodPost, "/v2/accounts/"+url.PathEscape(accountId)+"/transactions", nil, body, true, &answer); err != nil {
+	err = self.do(ctx, "send", http.MethodPost, "/v2/accounts/"+url.PathEscape(accountId)+"/transactions", nil, body, true, &answer)
+	var answered *payinCoinbaseHttpError
+	if errors.As(err, &answered) && payinCoinbaseSendRefusal(answered.Status) {
+		return nil, &errPayinSweepSendRefused{Reason: strings.TrimSpace(fmt.Sprintf("http %d %s", answered.Status, answered.Reason))}
+	}
+	if err != nil {
 		return nil, err
 	}
-	return &payinSweepSendResult{Id: answer.Data.Id, Status: answer.Data.Status, NetworkHash: answer.Data.Network.Hash}, nil
+	return answer.Data.sendResult(), nil
+}
+
+// payinCoinbaseSendRefusal is whether an answer to a send is its refusal. A
+// timeout, a conflict and a rate limit say nothing about the send.
+func payinCoinbaseSendRefusal(status int) bool {
+	switch status {
+	case http.StatusRequestTimeout, http.StatusConflict, http.StatusTooEarly, http.StatusTooManyRequests:
+		return false
+	}
+	return 400 <= status && status < 500
 }
 
 func (self *payinCoinbaseClient) SendStatus(ctx context.Context, sendId string) (*payinSweepSendResult, error) {
@@ -552,7 +583,7 @@ func (self *payinCoinbaseClient) SendStatus(ctx context.Context, sendId string) 
 	if err := self.do(ctx, "send status", http.MethodGet, "/v2/accounts/"+url.PathEscape(accountId)+"/transactions/"+url.PathEscape(sendId), nil, nil, true, &answer); err != nil {
 		return nil, err
 	}
-	return &payinSweepSendResult{Id: answer.Data.Id, Status: answer.Data.Status, NetworkHash: answer.Data.Network.Hash}, nil
+	return answer.Data.sendResult(), nil
 }
 
 func (self *payinCoinbaseClient) FindSend(ctx context.Context, idem string) (*payinSweepSendResult, error) {
@@ -564,7 +595,7 @@ func (self *payinCoinbaseClient) FindSend(ctx context.Context, idem string) (*pa
 	// a send is looked up within hours of being made: the newest pages hold it
 	err = self.transactions(ctx, "/v2/accounts/"+url.PathEscape(accountId)+"/transactions", 5, func(transaction *payinCoinbaseTransaction) bool {
 		if transaction.Type == "send" && transaction.Idem == idem {
-			found = &payinSweepSendResult{Id: transaction.Id, Status: transaction.Status, NetworkHash: transaction.Network.Hash}
+			found = transaction.sendResult()
 			return true
 		}
 		return false

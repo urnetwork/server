@@ -168,6 +168,11 @@ type fakePayinExchange struct {
 	found     map[string]*payinSweepSendResult
 	// the next send fails in transport, with its outcome unknown
 	sendUnknown bool
+	// the network fee charged on top of each send, micro-USDC: a send the
+	// available balance cannot carry with it is refused, as the exchange does
+	sendFeeMicro int64
+	// the sends the exchange refuses
+	refuseSends bool
 	// how many book reads fail before one answers
 	bookFailures int
 	// orders the exchange refuses
@@ -281,7 +286,15 @@ func (self *fakePayinExchange) CancelOrder(ctx context.Context, orderId string) 
 func (self *fakePayinExchange) SendUsdc(ctx context.Context, to string, amount string, idem string) (*payinSweepSendResult, error) {
 	self.writes += 1
 	self.sends = append(self.sends, &payinTestSend{to: to, amount: amount, idem: idem, journaled: self.store.journaled(model.PayinSweepModeLive, idem)})
-	result := &payinSweepSendResult{Id: fmt.Sprintf("send-%d", len(self.sends)), Status: "pending"}
+	micro, err1 := payinSweepMicro(amount)
+	availableMicro, err2 := payinSweepMicro(self.available["USDC"])
+	if err := errors.Join(err1, err2); err != nil {
+		return nil, err
+	}
+	if self.refuseSends || availableMicro < micro+self.sendFeeMicro {
+		return nil, &errPayinSweepSendRefused{Reason: "http 400 validation_error"}
+	}
+	result := &payinSweepSendResult{Id: fmt.Sprintf("send-%d", len(self.sends)), Status: "pending", FeeMicro: self.sendFeeMicro}
 	self.found[idem] = result
 	if self.sendUnknown {
 		self.sendUnknown = false
@@ -1060,6 +1073,109 @@ func TestPayinSweepResumesJournaledSendBeforeSubmission(t *testing.T) {
 	}
 }
 
+// The exchange charges its network fee on top of a send. With nothing in the
+// account but the week's own USDC, a send of all of it is refused, so the send
+// leaves room for the fee, goes out in whole cents, and books what was charged.
+func TestPayinSweepWeeklySendLeavesRoomForItsFee(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"usdc": true}
+	h.approved()
+	_, start := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetUsdcSolana, 50_123_456, 50.123456, payinTestStart.Add(time.Hour))
+	h.ex.available["USDC"] = "50.123456"
+	h.ex.sendFeeMicro = 235_500
+	h.run(start)
+	if len(h.ex.sends) != 1 || h.ex.sends[0].amount != "49.12" {
+		t.Fatalf("sends %+v", h.ex.sends)
+	}
+	h.ex.found[h.ex.sends[0].idem].Status = "completed"
+	h.run(start.Add(time.Minute))
+	h.run(start.Add(2 * time.Minute))
+	state := h.state(model.PayinSweepModeLive)
+	if state.Sends[0].Stage != payinSweepSendCompleted || state.SentMicro != 49_120_000 || state.SendFeesMicro != 235_500 ||
+		h.harnessJob().owedMicro() != 50_123_456-49_120_000-235_500 {
+		t.Fatalf("send %+v, sent %d, fees %d, owed %d", state.Sends[0], state.SentMicro, state.SendFeesMicro, h.harnessJob().owedMicro())
+	}
+}
+
+// A send the exchange refuses sent nothing. It does not fail the run or hold
+// the later weeks up: the next week's send carries its amount, under its own
+// key.
+func TestPayinSweepRefusedSendWaitsForTheNextWeek(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"usdc": true}
+	h.approved()
+	_, start := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetUsdcSolana, 50_000_000, 50, payinTestStart.Add(time.Hour))
+	h.ex.refuseSends = true
+	h.run(start)
+	h.run(start.Add(time.Minute))
+	state := h.state(model.PayinSweepModeLive)
+	if len(h.ex.sends) != 1 || state.Sends[0].Stage != payinSweepSendCanceled || state.Sends[0].Status != payinSweepSendStatusRefused ||
+		state.Sends[0].Error == "" || h.harnessJob().owedMicro() != 50_000_000 || state.summary().CanceledSendsMicro[payinSweepWeek(start)] != 50_000_000 {
+		t.Fatalf("after the refusal: %d sends, %+v, owed %d", len(h.ex.sends), state.Sends[0], h.harnessJob().owedMicro())
+	}
+	h.ex.refuseSends = false
+	h.run(start.AddDate(0, 0, 7))
+	if len(h.ex.sends) != 2 || h.ex.sends[1].amount != "50" || h.ex.sends[1].idem == h.ex.sends[0].idem {
+		t.Fatalf("the next week's send: %+v", h.ex.sends[1:])
+	}
+}
+
+// A refusal after an unknown outcome is no proof that the first request sent
+// nothing. The send keeps its key and its reservation until the exchange's list
+// has not shown it for SendRefusedAfter, and ends then.
+func TestPayinSweepRefusalAfterAnUnknownSendKeepsItsReservation(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"usdc": true}
+	h.approved()
+	_, start := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetUsdcSolana, 50_000_000, 50, payinTestStart.Add(time.Hour))
+	h.ex.sendUnknown = true
+	if _, err := h.runErr(start); err == nil {
+		t.Fatal("a send with an unknown outcome did not fail the run")
+	}
+	idem := h.ex.sends[0].idem
+	delete(h.ex.found, idem)
+	h.ex.refuseSends = true
+	if _, err := h.runErr(start.Add(h.settings.SendRefusedAfter - time.Second)); err == nil || h.harnessJob().owedMicro() != 0 {
+		t.Fatalf("the reservation went with the refusal: %v, owed %d", err, h.harnessJob().owedMicro())
+	}
+	h.run(start.Add(h.settings.SendRefusedAfter))
+	if state := h.state(model.PayinSweepModeLive); state.Sends[0].Stage != payinSweepSendCanceled || h.harnessJob().owedMicro() != 50_000_000 {
+		t.Fatalf("after the wait: %+v, owed %d", state.Sends[0], h.harnessJob().owedMicro())
+	}
+	for _, send := range h.ex.sends {
+		if send.idem != idem {
+			t.Fatalf("a second key in the same week: %+v", send)
+		}
+	}
+}
+
+// Every end of a send that did not go out releases its amount once. Only
+// canceled did: a failed or expired send was followed forever, and no later
+// week sent.
+func TestPayinSweepEndedSendReleasesItsReservation(t *testing.T) {
+	for _, status := range []string{"canceled", "failed", "expired"} {
+		h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+		h.cfg.Enabled = map[string]bool{"usdc": true}
+		h.approved()
+		_, start := payinSweepShadowWeek(payinTestStart)
+		h.receipt(model.CryptoAssetUsdcSolana, 50_000_000, 50, payinTestStart.Add(time.Hour))
+		h.run(start)
+		h.ex.found[h.ex.sends[0].idem].Status = status
+		h.run(start.Add(time.Minute))
+		h.run(start.Add(2 * time.Minute))
+		if state := h.state(model.PayinSweepModeLive); state.Sends[0].Stage != payinSweepSendCanceled || state.SentMicro != 0 || h.harnessJob().owedMicro() != 50_000_000 {
+			t.Fatalf("%s: %+v, sent %d, owed %d", status, state.Sends[0], state.SentMicro, h.harnessJob().owedMicro())
+		}
+		h.run(start.AddDate(0, 0, 7))
+		if len(h.ex.sends) != 2 || h.ex.sends[1].amount != "50" {
+			t.Fatalf("%s: the next week sent %+v", status, h.ex.sends[1:])
+		}
+	}
+}
+
 // USDC pay-ins go only from the exchange: landed at the destination they are
 // delivered in place, and landed anywhere else the sweep cannot spend from
 // they are held and said so; neither sends.
@@ -1320,6 +1436,57 @@ func TestPayinCoinbaseClientRequestShapes(t *testing.T) {
 	if !send.auth || send.body["type"] != "send" || send.body["to"] != payinTestDestination || send.body["currency"] != "USDC" || send.body["network"] != "solana" ||
 		send.body["idem"] != "00000000-0000-4000-8000-000000000000" || send.body["amount"] != "12.5" {
 		t.Fatalf("the send: %+v", send)
+	}
+}
+
+// An answer that refuses a send is a refusal, one that says nothing about it
+// leaves its outcome unknown, and a completed send reads its network fee.
+func TestPayinCoinbaseClientTellsARefusedSend(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), deterministicPayinReader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := http.StatusOK
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/v2/accounts/USDC":
+			w.Write([]byte(`{"data":{"id":"usdc-account"}}`))
+		case r.Method == http.MethodPost && status != http.StatusOK:
+			w.WriteHeader(status)
+			w.Write([]byte(`{"errors":[{"id":"validation_error","message":"not enough funds"}]}`))
+		default:
+			w.Write([]byte(`{"data":{"id":"t-1","status":"completed","network":{"hash":"h-1","transaction_fee":{"amount":"0.2355","currency":"USDC"}}}}`))
+		}
+	}))
+	defer server.Close()
+	previous := payinCoinbaseBaseUrl
+	payinCoinbaseBaseUrl = func(host string) string { return server.URL }
+	defer func() { payinCoinbaseBaseUrl = previous }()
+	client := newPayinCoinbaseClient(&cryptoCoinbaseSettings{Host: "coinbase.example", KeyName: "organizations/example/apiKeys/refusal-example",
+		PrivateKey: string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}))})
+	send := func() (*payinSweepSendResult, error) {
+		return client.SendUsdc(context.Background(), payinTestDestination, "12.5", "00000000-0000-4000-8000-000000000000")
+	}
+	if result, err := send(); err != nil || result.Status != "completed" || result.FeeMicro != 235_500 {
+		t.Fatalf("a completed send: %+v %v", result, err)
+	}
+	for _, c := range []struct {
+		status  int
+		refused bool
+	}{
+		{http.StatusBadRequest, true}, {http.StatusForbidden, true},
+		{http.StatusRequestTimeout, false}, {http.StatusConflict, false}, {http.StatusTooManyRequests, false}, {http.StatusBadGateway, false},
+	} {
+		status = c.status
+		var refused *errPayinSweepSendRefused
+		if _, err := send(); err == nil || errors.As(err, &refused) != c.refused {
+			t.Fatalf("http %d: %v", c.status, err)
+		}
 	}
 }
 

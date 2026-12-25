@@ -387,6 +387,11 @@ type payinSweepSettings struct {
 	MaxRefusals int
 	// the least one weekly send carries; less waits for the next week
 	MinSendMicro int64
+	// left at the exchange beside a send, for the network fee it charges on top
+	SendFeeReserveMicro int64
+	// a journaled send that a later run finds nowhere, and that the exchange
+	// then refuses, ends after this long
+	SendRefusedAfter time.Duration
 	// how long an order whose acceptance is unknown is looked for by its
 	// client order id before the slice is planned afresh
 	OrderRecoverAfter time.Duration
@@ -408,14 +413,17 @@ func defaultPayinSweepSettings() *payinSweepSettings {
 		// a slice may start anywhere in the first half of its share
 		SliceJitterFraction: 0.5,
 		// half the even interval of 14 slices a week
-		MinSliceGap:       6 * time.Hour,
-		RepriceInterval:   30 * time.Second,
-		MakerTimeout:      15 * time.Minute,
-		TakerTolerance:    0.003,
-		MaxIocAttempts:    3,
-		MaxRefusals:       5,
-		MinSendMicro:      25 * 1_000_000,
-		OrderRecoverAfter: 10 * time.Minute,
+		MinSliceGap:     6 * time.Hour,
+		RepriceInterval: 30 * time.Second,
+		MakerTimeout:    15 * time.Minute,
+		TakerTolerance:  0.003,
+		MaxIocAttempts:  3,
+		MaxRefusals:     5,
+		MinSendMicro:    25 * 1_000_000,
+		// several times what a send on this network costs
+		SendFeeReserveMicro: 1_000_000,
+		SendRefusedAfter:    time.Hour,
+		OrderRecoverAfter:   10 * time.Minute,
 		// the owner's 2026-12-10 rule: twice the shadow week
 		CapMultiple:    2,
 		ActiveInterval: 30 * time.Second,
