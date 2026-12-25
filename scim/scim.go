@@ -88,7 +88,7 @@ type ScimSettings struct {
 	// The most members one group request names: 1,000.
 	GroupMaxMemberCount int
 	// When an IdP is asked to try again a change the full queue refused: 1 h, as changes leave the queue by a person's
-	// join or an admin's hand.
+	// join, by the IdP's own withdrawal of one or by their age.
 	QueueFullRetryAfter time.Duration
 	// The queue's tunables, its 7-day retention among them.
 	Queue *model.NetworkScimSettings
@@ -1120,7 +1120,10 @@ func (self *scimRequest) groupsInTx(ctx context.Context, tx server.PgTx) (map[se
 // Refuses a change past the queue's bound: an IdP tries a 429 again once Retry-After passed (RFC 6585 §4).
 func (self *scimRequest) writeQueueFull(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", strconv.Itoa(max(int(self.service.settings.QueueFullRetryAfter/time.Second), 1)))
-	writeScimError(w, http.StatusTooManyRequests, "", "Too many changes wait for an admin of the team. Invite the people and apply the groups that wait, then try again.")
+	// a group's change stays its days whether or not an admin applied it, as the queue's reads answer the groups
+	days := max(int(self.service.settings.Queue.ChangeRetention/(24*time.Hour)), 1)
+	writeScimError(w, http.StatusTooManyRequests, "", fmt.Sprintf("Too many changes wait for an admin of the team. "+
+		"A person's leaves as they join, and each one after %d days. Have the people who wait invited, then try again.", days))
 }
 
 // Queues a group change in tx, with its admin event; false where the queue has no room for it.
