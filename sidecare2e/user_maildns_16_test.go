@@ -152,12 +152,14 @@ func newUserMaildnsLeaving(t testing.TB, closing *caseClose) (leaving *userMaild
 	return self, ctx
 }
 
+// The MTA-STS records served for the domain, which hold its policy's id.
 func (self *userMaildnsLeaving) policyId(ctx context.Context, t testing.TB) []string {
 	t.Helper()
 	values, _ := self.resolve(ctx, t, "_mta-sts."+userMaildnsLabsDomain, dns.TypeTXT)
 	return values
 }
 
+// The DKIM keys served under the network's selector.
 func (self *userMaildnsLeaving) selectorKeys(ctx context.Context, t testing.TB) []string {
 	t.Helper()
 	values, _ := self.resolve(ctx, t, self.selector+".ur._domainkey."+userMaildnsLabsDomain, dns.TypeTXT)

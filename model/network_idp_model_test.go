@@ -19,8 +19,8 @@ import (
 )
 
 // An issuer is an https URL whose host is public, with no user, query or
-// fragment; an address is public unless loopback, private, link-local, shared
-// or unspecified.
+// fragment; an address is public unless loopback, private, link-local, shared,
+// unspecified, reserved, or one that carries an ipv4 address to translate to.
 func TestValidNetworkIdpIssuer(t *testing.T) {
 	connect.AssertEqual(t, ValidNetworkIdpIssuer("https://idp.example"), nil)
 	connect.AssertEqual(t, ValidNetworkIdpIssuer("https://idp.example/tenant/v2"), nil)
@@ -43,7 +43,9 @@ func TestValidNetworkIdpIssuer(t *testing.T) {
 	}
 	connect.AssertEqual(t, NetworkIdpPublicAddress(netip.MustParseAddr("203.0.113.9")), true)
 	connect.AssertEqual(t, NetworkIdpPublicAddress(netip.MustParseAddr("2001:db8::9")), true)
-	for _, address := range []string{"127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.1.1", "::1", "fe80::1", "0.0.0.0", "::ffff:10.0.0.1"} {
+	for _, address := range []string{"127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.1.1", "::1", "fe80::1", "0.0.0.0", "::ffff:10.0.0.1",
+		"0.1.2.3", "192.0.0.8", "198.18.0.1", "240.0.0.1", "255.255.255.255", "::7f00:1", "64:ff9b::a9fe:a9fe", "64:ff9b:1::a00:1", "2002:a00:1::1", "2001:0:a00:1::1", "fec0::1",
+		"64:ff9b::a9fe:a9fe%eth0", "2002:a00:1::1%eth0", "fec0::1%1", "::%lo", "2001:db8::9%eth0"} {
 		if NetworkIdpPublicAddress(netip.MustParseAddr(address)) {
 			t.Errorf("address %s is public", address)
 		}

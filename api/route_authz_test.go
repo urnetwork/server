@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha512"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +17,7 @@ import (
 )
 
 // The route table guard (route_authz.go, AUTHZ1.md). Pure: tokens are signed
-// with the local vault key, and no request reaches a handler that would read
+// with a key of the test's own, and no request reaches a handler that would read
 // the database or redis.
 
 // routeAccessProblems lists every route with no classification, every route
@@ -130,6 +131,15 @@ func routeAccessTestPath(pattern string) string {
 	return strings.ReplaceAll(path, `\.`, ".")
 }
 
+// Signs and verifies this test's tokens with a secret of its own rather than the
+// vault's key. The gates verify a token and never ask which key signed it, so
+// they are tested on a machine whose vault holds none.
+func useRouteAccessTestKey(t *testing.T) {
+	t.Helper()
+	secret := sha512.Sum512([]byte("urnetwork synthetic test secret: the api's route gates"))
+	t.Cleanup(session.Testing_UseByJwtSharedSecret(secret[:]))
+}
+
 type routeAccessTokens struct {
 	networkId    server.Id
 	networkToken string
@@ -187,6 +197,7 @@ func setClientRefusesAdmin(t *testing.T, refuses func(ctx context.Context, netwo
 // own client payout route for a network whose client tokens are refused (the
 // Embed plan).
 func TestAdminRoutesRefuseAClientTokenThroughTheRouter(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newRouteAccessTokens()
 	refusedNetworks := map[server.Id]bool{}
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
@@ -267,6 +278,7 @@ func TestAdminRoutesServeTheNetworkCredential(t *testing.T) {
 // serving the provider apps', while the network-only routes refuse every
 // client token.
 func TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newRouteAccessTokens()
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
 		return false
@@ -301,6 +313,7 @@ func TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork(t *testing.T) {
 // Every other route serves a client token: the model limits the own-client
 // routes, and the rest act for the caller or need no credential.
 func TestNonAdminRoutesServeAClientToken(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newRouteAccessTokens()
 	for _, route := range Routes() {
 		access := routeAccessFor(route)
@@ -367,6 +380,7 @@ func TestCredentialMintingRoutesAreAdminRoutes(t *testing.T) {
 // on a device (apple BTEASY.md, Claim relay). The network-wide payout routes
 // stay network only, and the network credential reaches every one.
 func TestOwnClientPayoutRoutesRefuseOnlyAnEmbedNetworksClientToken(t *testing.T) {
+	useRouteAccessTestKey(t)
 	payoutRoutes := []string{
 		"POST /sn/wallet",
 		"POST /sn/wallet/consent",
@@ -652,6 +666,7 @@ func TestForwardOnlyTokenRoutes(t *testing.T) {
 // refusing it; the staff route is Public,
 // its own bearer checked by its handler alone.
 func TestAbuseRoutesTakeTheirClasses(t *testing.T) {
+	useRouteAccessTestKey(t)
 	want := map[string]routeAccess{
 		"POST /abuse/report":      routeAccessPublic,
 		"POST /abuse/mail-report": routeAccessClient,
@@ -727,6 +742,7 @@ func TestAbuseRoutesTakeTheirClasses(t *testing.T) {
 // the route was unclassified, so the router refused every client token with
 // 403 before the mint, and no validator could ever get its class.
 func TestValidatorClassRouteServesTheValidatorsClientToken(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newRouteAccessTokens()
 	var route *router.Route
 	for _, candidate := range Routes() {

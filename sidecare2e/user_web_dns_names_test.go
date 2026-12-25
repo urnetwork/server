@@ -52,6 +52,7 @@ type web6NamesSettings struct {
 	QuietPassCount int64
 }
 
+// The values the case runs with.
 func defaultWeb6NamesSettings() *web6NamesSettings {
 	return &web6NamesSettings{
 		CaseTimeout:    6 * time.Minute,

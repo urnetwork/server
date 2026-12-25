@@ -376,9 +376,11 @@ func (self *userCachePath) Infer(ctx context.Context, call *sidecar.InferCall, e
 		return err
 	}
 	read.Usage = usage
-	self.seller.stateLock.Lock()
-	self.seller.calls = append(self.seller.calls, read)
-	self.seller.stateLock.Unlock()
+	func() {
+		self.seller.stateLock.Lock()
+		defer self.seller.stateLock.Unlock()
+		self.seller.calls = append(self.seller.calls, read)
+	}()
 
 	profile := provider.Profiles[0]
 	providerModelId := provider.ProviderModelId(call.Entry.Model)
@@ -401,9 +403,11 @@ func (self *userCachePath) Infer(ctx context.Context, call *sidecar.InferCall, e
 	}
 	answer, err := self.answer(ctx, model, call, providerModelId, usage)
 	if err != nil {
-		self.seller.stateLock.Lock()
-		read.Err = err
-		self.seller.stateLock.Unlock()
+		func() {
+			self.seller.stateLock.Lock()
+			defer self.seller.stateLock.Unlock()
+			read.Err = err
+		}()
 		return err
 	}
 	end, err := self.half.ReadStream(ctx, &sidecar.InferProviderAnswer{

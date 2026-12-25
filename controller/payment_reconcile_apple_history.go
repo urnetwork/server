@@ -39,6 +39,9 @@ package controller
 //     keep Pro. The end records the revocation, which a later
 //     REFUND_REVERSED reads to give the window back.
 //
+// A Team's included seats and the compute tiers are products of their own,
+// which this leg alone repairs (payment_reconcile_apple_products.go).
+//
 // A notification carries the transaction as it was when the App Store signed
 // it, and a refund, a revocation or an upgrade can come later. So before the
 // leg credits or records a transaction it reads the transaction's current
@@ -96,6 +99,10 @@ var appleHistoryTransactionTypes = map[string]bool{
 
 // The notification of a refund the App Store granted.
 const appleHistoryRefundType = "REFUND"
+
+// The notification of a refund the App Store took back, which the leg reads
+// for a Team's payment alone (payment_reconcile_apple_products.go).
+const appleHistoryRefundReversedType = "REFUND_REVERSED"
 
 // The reason a credit_unfulfillable records for a sale whose period ended
 // before anything credited it.
@@ -229,6 +236,7 @@ func (self *paymentReconcileRun) reconcileAppleHistory(creds *appleServerApiCred
 
 	seenTransactionIds := map[string]bool{}
 	seenRefundIds := map[string]bool{}
+	seenReversalIds := map[string]bool{}
 	paginationToken := ""
 	complete := false
 	for {
@@ -258,7 +266,7 @@ func (self *paymentReconcileRun) reconcileAppleHistory(creds *appleServerApiCred
 			if item == nil || item.SignedPayload == "" {
 				continue
 			}
-			if !self.reconcileAppleHistoryNotification(creds, item.SignedPayload, seenTransactionIds, seenRefundIds) {
+			if !self.reconcileAppleHistoryNotification(creds, item.SignedPayload, seenTransactionIds, seenRefundIds, seenReversalIds) {
 				// the budget ran out before a transaction's current state was
 				// read: the pass is incomplete, and the next run reads it again
 				spent = false
@@ -295,6 +303,7 @@ func (self *paymentReconcileRun) reconcileAppleHistoryNotification(
 	signedPayload string,
 	seenTransactionIds map[string]bool,
 	seenRefundIds map[string]bool,
+	seenReversalIds map[string]bool,
 ) bool {
 	ctx := self.clientSession.Ctx
 	store := model.SubscriptionMarketApple
@@ -306,7 +315,8 @@ func (self *paymentReconcileRun) reconcileAppleHistoryNotification(
 	}
 	notificationType, _ := appleControllerStringClaim(payload, "notificationType")
 	refund := notificationType == appleHistoryRefundType
-	if !appleHistoryTransactionTypes[notificationType] && !refund {
+	reversal := notificationType == appleHistoryRefundReversedType
+	if !appleHistoryTransactionTypes[notificationType] && !refund && !reversal {
 		return true
 	}
 	// a notification still within the grace is the webhook's; a later pass
@@ -326,6 +336,18 @@ func (self *paymentReconcileRun) reconcileAppleHistoryNotification(
 		return true
 	}
 	transactionId, _ := appleControllerStringClaim(claims, "transactionId")
+	if reversal {
+		return self.reconcileAppleHistoryReversal(claims, transactionId, seenReversalIds)
+	}
+	seenIds := seenTransactionIds
+	if refund {
+		seenIds = seenRefundIds
+	}
+	if ours, more := self.reconcileAppleHistoryProduct(claims, transactionId, refund, seenIds); ours {
+		// a Team's seats and a compute tier, which are no Pro
+		// (payment_reconcile_apple_products.go)
+		return more
+	}
 	if refund {
 		return self.reconcileAppleHistoryRefund(claims, transactionId, seenRefundIds)
 	}

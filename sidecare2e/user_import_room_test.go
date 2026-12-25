@@ -91,6 +91,7 @@ func (self *userImportRoom) configure(settings *sidecar.SidecarSettings) error {
 	return nil
 }
 
+// The session the harness runs in now.
 func (self *userImportRoom) current() *userImportRoomSession {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -117,6 +118,7 @@ type userImportRoomGuest struct {
 
 var _ sidecar.ProgramImportEnclave = (*userImportRoomGuest)(nil)
 
+// The import as seen from inside the room, once the room is up.
 func (self *userImportRoom) guest(ctx context.Context) (sidecar.ProgramImportEnclave, error) {
 	if err := self.await(ctx); err != nil {
 		return nil, err
@@ -503,6 +505,7 @@ func (self *userImportRoom) observe(target sidecar.EnclaveLifecycleTarget, perio
 	}, nil
 }
 
+// Writes a file of the room's disk, with its folders.
 func writeUserImportRoomFile(name string, data []byte, mode fs.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
 		return err
@@ -521,6 +524,7 @@ type userImportRoomModel struct {
 	text string
 }
 
+// A model that answers whatever it is asked with one text.
 func newUserImportRoomModel() (*userImportRoomModel, error) {
 	device, err := computetest.NewScriptedModel(nil)
 	if err != nil {
@@ -549,6 +553,7 @@ func (self *userImportRoomModel) says(text string) {
 	self.text = text
 }
 
+// The text it answers with, a plain one unless the case names another.
 func (self *userImportRoomModel) answer() string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

@@ -86,6 +86,7 @@ func createUserToolVault(ctx context.Context, network *WorldNetwork) (sidecar.Id
 	return vaultId, nil
 }
 
+// What a case runs with unless it says otherwise.
 func defaultUserToolWorldSettings() *userToolWorldSettings {
 	return &userToolWorldSettings{
 		Name:            "dana-tool",

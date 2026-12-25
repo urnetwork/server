@@ -30,6 +30,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/urnetwork/glog"
@@ -64,16 +65,20 @@ var abuseMailReportLadderFailures = newBoundedReport(abuseActionReportInterval)
 // What a report answers whose complaint is kept and not judged: sent again, it is.
 var errAbuseMailReportLadder = errors.New("abuse mail report: the halt ladder did not answer")
 
-// Whether a person's complaint kept earlier may still be owed its judgment at now. It is not where it has had one, and
-// where that cannot be told, since a halt that ended or that a review lifted must not begin again because the same
-// message was reported once more:
+// Whether a person's complaint kept earlier, against label or against the network's own name where label is "", may still
+// be owed its judgment at now. It is not where it has had one, and where that cannot be told, since a halt that ended or
+// that a review lifted must not begin again because the same message was reported once more:
 //
 //   - its halt would have ended by now
-//   - a halt of the network held at its arrival or began since: its own, or one that left it nothing to set
+//   - a halt of the whole network held at its arrival or began since: its own, or one that left it nothing to set
+//   - one of its own label did, and has ended
 //   - §21 recorded such a halt, which stays on record when a lift takes the halt's row
 //
-// A complaint that was judged and halted nothing is judged once more, on the network's rates at the time.
-func abuseMailReportOwed(ctx context.Context, complaint *smtpedgeservice.SmtpComplaint, now time.Time) (bool, error) {
+// A halt holds one burner label or the whole network, so another label's says nothing of this complaint. Its own label's
+// that still holds may be all that a ladder cut short set, before a second halted label's halt of the network: it is
+// judged once more, which sets only what no halt holds yet, as is one that was judged and halted nothing, on the
+// network's rates at the time.
+func abuseMailReportOwed(ctx context.Context, complaint *smtpedgeservice.SmtpComplaint, label string, now time.Time) (bool, error) {
 	if !now.Before(complaint.ArrivalTime.Add(smtpedgeservice.SmtpHaltDuration)) {
 		return false, nil
 	}
@@ -82,19 +87,32 @@ func abuseMailReportOwed(ctx context.Context, complaint *smtpedgeservice.SmtpCom
 	if err != nil {
 		return false, err
 	}
-	if slices.ContainsFunc(halts, func(halt *smtpedgeservice.SmtpHalt) bool {
-		return halt.ActiveAt(complaint.ArrivalTime)
-	}) {
-		return false, nil
-	}
-	recorded := slices.ContainsFunc(model.GetNetworkAbuseHistory(ctx, server.Id(complaint.NetworkId)), func(action model.AbuseHistoryAction) bool {
-		switch action.Kind {
-		case model.AbuseActionKindMailHalt, model.AbuseActionKindMailLabelHalt:
-			return !action.CreateTime.Before(since)
+	labelHolds := false
+	for _, halt := range halts {
+		if !halt.ActiveAt(complaint.ArrivalTime) || halt.Label != "" && halt.Label != label {
+			continue
 		}
-		return false
-	})
-	return !recorded, nil
+		if halt.Label == "" || !halt.ActiveAt(now) {
+			return false, nil
+		}
+		labelHolds = true
+	}
+	for _, action := range model.GetNetworkAbuseHistory(ctx, server.Id(complaint.NetworkId)) {
+		// a halt may be recorded late, so its end says whether it held at the arrival, not when it was recorded
+		if !action.UntilTime.IsZero() && !complaint.ArrivalTime.Before(action.UntilTime) || action.UntilTime.IsZero() && action.CreateTime.Before(since) {
+			continue
+		}
+		switch action.Kind {
+		case model.AbuseActionKindMailHalt:
+			return false, nil
+		case model.AbuseActionKindMailLabelHalt:
+			// its target begins with the label (RecordAbuseSmtpHalt)
+			if halted, _, _ := strings.Cut(model.AbuseName(action.Target), "."); halted == label && !labelHolds {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
 }
 
 // Has §14.8's ladder judge a kept complaint as of its arrival. The error is errAbuseMailReportLadder: the complaint
@@ -163,7 +181,7 @@ func AcceptAbuseMailReport(ctx context.Context, headerBlock []byte, deps *AbuseM
 	signal := model.AbuseSignalMailJoinHigh
 	now := abuseIntakeDeps.now()
 	if index := slices.IndexFunc(earlier, model.SmtpPersonReportComplaint); 0 <= index {
-		owed, err := abuseMailReportOwed(ctx, earlier[index], now)
+		owed, err := abuseMailReportOwed(ctx, earlier[index], joined.Label, now)
 		if err != nil {
 			return nil, errors.New("abuse mail report: the halts did not answer")
 		}

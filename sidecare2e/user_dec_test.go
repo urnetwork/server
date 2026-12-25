@@ -84,6 +84,7 @@ func (self *userDec6Phone) holders(t testing.TB) []string {
 	return sizes.Runs[at].ClaimedBy
 }
 
+// What the phone offers for going on with the session elsewhere.
 func (self *userDec6Phone) plan(t testing.TB) *sidecar.SessionContinuePlan {
 	t.Helper()
 	return userBot4Decode[sidecar.SessionContinuePlan](t, func() (string, error) { return self.view.ContinuePlan(userBot4Json(t, self.spec)) })

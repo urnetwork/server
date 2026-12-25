@@ -359,6 +359,12 @@ func parseDnsRecordsRequest(root string, request *sidecar.DnsRecordsRequest, use
 		if ttl == 0 {
 			ttl = userTtl
 		}
+		for _, value := range upsert.Values {
+			// the parser below drops what follows a ; outside quotes, and the zone would hold less than was asked for
+			if err := sidecar.CheckDnsRecordValue(value); err != nil {
+				return nil, dnsRecordsInvalid("%s %s: %v", owner, upsert.Type, err)
+			}
+		}
 		set := dnsservice.DnsRecordSet{Owner: owner, Type: rrType, Ttl: ttl, Kind: dnsservice.DnsRecordKindUser, Rdata: slices.Clone(upsert.Values)}
 		records, err := set.Records()
 		if err != nil {

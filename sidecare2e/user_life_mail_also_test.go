@@ -231,6 +231,7 @@ type life2SendEvents struct {
 	changed   chan struct{}
 }
 
+// Keeps the id of each send, and wakes who waits for one.
 func (self *life2SendEvents) add(event *sdk.SidecarEvent) {
 	if event.Kind != string(sidecar.SidecarEventMailSend) || event.SendId == nil {
 		return

@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -138,6 +139,7 @@ type tmplChecksHost struct {
 	cell sidecar.ProgramTemplateCell
 }
 
+// A host of templates over the Git host, with nothing installed.
 func newTmplChecksHost(t testing.TB, git *computetest.FakeGitHost, person *computetest.FakeGitClient) *tmplChecksHost {
 	t.Helper()
 	self := &tmplChecksHost{t: t, git: git, person: person, dir: t.TempDir(), model: tmplChecksModel,
@@ -230,9 +232,11 @@ func (self *tmplChecksHost) kept() []*tmplChecksRun {
 	return slices.Clone(self.runs)
 }
 
-// Waits until count scheduled runs have ended, or says what the runner reported in their place.
+// Waits until count scheduled runs have ended, or says what the runner reported in their place. A wait shorter than
+// tmplChecksRunWait was cut off by the end of the case's or of the whole test's own time, not by a run that is too slow.
 func (self *tmplChecksHost) awaitEnded(ctx context.Context, count int, reported func() string) {
 	self.t.Helper()
+	began := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, tmplChecksRunWait)
 	defer cancel()
 	for {
@@ -245,7 +249,7 @@ func (self *tmplChecksHost) awaitEnded(ctx context.Context, count int, reported 
 		select {
 		case <-wake:
 		case <-ctx.Done():
-			self.t.Fatalf("%d of %d scheduled runs ended: %v\n%s", ended, count, ctx.Err(), reported())
+			self.t.Fatalf("%d of %d scheduled runs ended in %s: %v\n%s", ended, count, time.Since(began).Round(time.Second), ctx.Err(), reported())
 		}
 	}
 }
@@ -312,10 +316,12 @@ type tmplChecksProvider struct {
 	device sidecar.Id
 }
 
+// Offers the host's templates.
 func (self *tmplChecksProvider) TemplateOffer(ctx context.Context, owner sidecar.ProgramTemplateOwner, repository, task string) (*sidecar.ProgramTemplateOffer, error) {
 	return self.host.offer(ctx, owner, repository, task)
 }
 
+// The receipt of the template installed as program and schedule.
 func (self *tmplChecksProvider) TemplateInstalled(ctx context.Context, owner sidecar.ProgramTemplateOwner, revision sidecar.Id, repository string, program, schedule sidecar.Id, release string) (*sidecar.ProgramTemplateResult, error) {
 	self.host.stateLock.Lock()
 	defer self.host.stateLock.Unlock()
@@ -343,6 +349,7 @@ func (self *tmplChecksProvider) OpenTemplateInstall(ctx context.Context, checkou
 	return &tmplChecksInstaller{tmplChecksGuest: guest}, nil
 }
 
+// Checks the run's tree out, and answers who checks it.
 func (self *tmplChecksProvider) OpenTemplateRun(ctx context.Context, checkout sidecar.ProgramTemplateCheckout) (sidecar.ProgramTemplateChecker, error) {
 	guest, err := self.host.open(ctx, checkout, "run")
 	if err != nil {
@@ -423,6 +430,7 @@ func (self *tmplChecksHost) open(ctx context.Context, target sidecar.ProgramTemp
 	return &tmplChecksGuest{host: self, target: target, phase: phase, dir: dir, base: files, tools: map[string]string{}}, nil
 }
 
+// Holds that the checkout is open and that its base is still where main stands.
 func (self *tmplChecksGuest) Current(ctx context.Context, target sidecar.ProgramTemplateCheckout) error {
 	if self.closed || target != self.target {
 		return sidecar.ErrProgramStandingNotCovered
@@ -437,6 +445,7 @@ func (self *tmplChecksGuest) Current(ctx context.Context, target sidecar.Program
 	return ctx.Err()
 }
 
+// Removes the checkout.
 func (self *tmplChecksGuest) Close() error {
 	self.closed = true
 	return os.RemoveAll(self.dir)
@@ -553,6 +562,7 @@ type tmplChecksInstaller struct {
 	planned map[string]string
 }
 
+// What this install delivered, nil before.
 func (self *tmplChecksInstaller) Receipt(ctx context.Context) (*sidecar.ProgramTemplateResult, error) {
 	self.host.stateLock.Lock()
 	defer self.host.stateLock.Unlock()
@@ -605,11 +615,13 @@ func (self *tmplChecksHost) installed(result *sidecar.ProgramScheduleResult, err
 	return true
 }
 
+// Keeps the files for the checks.
 func (self *tmplChecksInstaller) Prepare(ctx context.Context, files map[string]string) error {
 	self.planned = maps.Clone(files)
 	return ctx.Err()
 }
 
+// Runs a check on the base with the prepared files in it.
 func (self *tmplChecksInstaller) Check(ctx context.Context, check sidecar.ProgramTemplateCheck, pin sidecar.ProgramSha256, env map[string]string) ([]byte, int, error) {
 	tree := maps.Clone(self.base)
 	maps.Copy(tree, self.planned)
@@ -695,6 +707,7 @@ type tmplChecksChecker struct {
 	findings  map[string][]tmplChecksPlace
 }
 
+// The run's base, with its target's own template and model.
 func (self *tmplChecksChecker) Base(ctx context.Context) (*sidecar.ProgramTemplateRunBase, error) {
 	self.host.stateLock.Lock()
 	cell := self.host.cell
@@ -703,10 +716,12 @@ func (self *tmplChecksChecker) Base(ctx context.Context) (*sidecar.ProgramTempla
 	return &sidecar.ProgramTemplateRunBase{Scope: self.target.Scope, Files: maps.Clone(self.base), Cell: cell}, ctx.Err()
 }
 
+// The run's own limits.
 func (self *tmplChecksChecker) Meter(ctx context.Context) (uint64, int, error) {
 	return self.limit, self.turns, ctx.Err()
 }
 
+// Runs a check, and keeps what it found while there is no candidate.
 func (self *tmplChecksChecker) CheckTree(ctx context.Context, tree map[string]string, check sidecar.ProgramTemplateCheck, pin sidecar.ProgramSha256, env map[string]string) ([]byte, int, error) {
 	data, exit, err := self.run(ctx, tree, check, pin, env)
 	if err == nil && self.candidate == nil {
@@ -829,6 +844,7 @@ func (self *tmplChecksChecker) Close() error {
 	return self.tmplChecksGuest.Close()
 }
 
+// What the case's witness says, or that no test failed before the fix.
 func (self *tmplChecksChecker) RegressionFailures(ctx context.Context, base, candidate map[string]string) (map[string]bool, error) {
 	if self.host.witness != nil {
 		return self.host.witness(ctx, self, base, candidate)
@@ -837,6 +853,7 @@ func (self *tmplChecksChecker) RegressionFailures(ctx context.Context, base, can
 	return map[string]bool{}, ctx.Err()
 }
 
+// What the case says proves the work, or nothing.
 func (self *tmplChecksChecker) FinishEvidence(ctx context.Context, base, candidate map[string]string) (sidecar.ProgramTemplateFinishEvidence, error) {
 	if self.host.finish != nil {
 		return self.host.finish(ctx, self, base, candidate)
@@ -870,6 +887,7 @@ func (self *tmplChecksChecker) ReviewWork(ctx context.Context, work *sidecar.Pro
 	return &sidecar.HarnessReview{Model: tmplChecksReviewer, Verdict: verdict}, ctx.Err()
 }
 
+// Keeps the run's review and findings for the case to read.
 func (self *tmplChecksChecker) Retain(ctx context.Context, target sidecar.ProgramTemplateCheckout, review *sidecar.ProgramTemplateRunReview) error {
 	self.host.stateLock.Lock()
 	defer self.host.stateLock.Unlock()

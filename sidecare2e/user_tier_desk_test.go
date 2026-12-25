@@ -136,7 +136,8 @@ func (self *tierDesk) seedSeller(ctx context.Context, shapeHours map[string]int6
 // Makes networks Community ones that never had a plan. A T3 device holds no
 // store of its own, so each network joins its devices on the hosted store, under
 // the plan the shared fixture gives it. This takes that plan away with the Pro
-// and the data it brought, before the case begins.
+// and the data it brought, before the case begins. Its data stays as a grant
+// that ended years ago, for the debits still on their way to it.
 func (self *tierDesk) leaveFixturePlan(ctx context.Context, networks ...*WorldNetwork) {
 	t := self.t
 	t.Helper()
@@ -152,8 +153,8 @@ func (self *tierDesk) leaveFixturePlan(ctx context.Context, networks ...*WorldNe
 			}
 			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM pro_grant_cycle WHERE network_id = $1`, networkId))
 			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM subscription_renewal WHERE network_id = $1`, networkId))
-			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM transfer_balance WHERE network_id = $1 AND pro`, networkId))
-		})
+			worldEndPlanBalancesInTx(ctx, tx, networkId, "")
+		}, server.TxReadCommitted)
 		model.Testing_ExpireNetworkTierCache(ctx, networkId)
 		if tier := model.NetworkTierOf(ctx, networkId); tier != model.NetworkTierFree {
 			t.Fatalf("%s is on %s without its fixture plan", network.Name, tier)

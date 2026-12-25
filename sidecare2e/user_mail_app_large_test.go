@@ -48,6 +48,7 @@ func userMail7LargeSubject(number int) string {
 	return fmt.Sprintf(userMail7LargeSubjectPrefix+"%05d", number)
 }
 
+// The body of one message of the large mailbox, which its number alone decides.
 func userMail7LargeBody(number int) string {
 	return fmt.Sprintf("Entry %05d of the reading log.\r\nPages read: %d.", number, number*7%311)
 }
@@ -109,6 +110,7 @@ type userMail7Download struct {
 	repeats   int
 }
 
+// Keeps a message's text, and counts one that came again.
 func (self *userMail7Download) add(uid int, text string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

@@ -59,6 +59,7 @@ type userAttach9Ledger struct {
 	ben    *sidecar.SidecarRecord
 }
 
+// Has Ana's device take the members' deposits into the team's record, and Ben, an Admin, read it.
 func openUserAttach9Ledger(ctx context.Context, t testing.TB, desk *userAttachDesk) *userAttach9Ledger {
 	t.Helper()
 	team, ana := desk.team.WorldTeam, desk.team.ana.t3
@@ -238,7 +239,7 @@ func userAttach9Runs(ctx context.Context, t testing.TB, desk *userAttachDesk) []
 	if err != nil || asked.Data.Outcome != "approval_pending" {
 		t.Fatalf("the agent's task did not wait for Dana: %+v, %v", asked.Data, err)
 	}
-	if err := desk.dana.records[1].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.dana.records[1]); err != nil {
 		t.Fatal(err)
 	}
 	item := awaitUserRecordApprovalItem(ctx, t, desk.phone.app.GetApprovals(), approvalId)
@@ -277,7 +278,7 @@ func userAttach9Runs(ctx context.Context, t testing.TB, desk *userAttachDesk) []
 // entry there tells of a task but the approval of the agent's.
 func userAttach9Disclosed(ctx context.Context, t testing.TB, desk *userAttachDesk, ledger *userAttach9Ledger, tasks []*userAttach9Task) {
 	t.Helper()
-	if err := desk.dana.records[1].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.dana.records[1]); err != nil {
 		t.Fatalf("upload the laptop's record: %v", err)
 	}
 	reader := desk.dana.records[0].Reader()
@@ -330,7 +331,7 @@ func userAttach9Disclosed(ctx context.Context, t testing.TB, desk *userAttachDes
 		if err := ledger.ana.Ingester().Ingest(ctx, ledger.repoId); err != nil {
 			t.Fatalf("Ana's device takes in the laptop's deposits: %v", err)
 		}
-		if err := ledger.ana.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, ledger.ana); err != nil {
 			t.Fatalf("land the laptop's deposits: %v", err)
 		}
 		if err := ledger.ben.Reader().Sync(ctx, ledger.repoId); err != nil {

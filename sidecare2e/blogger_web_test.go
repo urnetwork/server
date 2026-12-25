@@ -351,6 +351,7 @@ type bloggerDeviceListener struct {
 	clock sidecar.Clock
 }
 
+// Puts the clock on each connection taken, where the listener has one.
 func (self *bloggerDeviceListener) Accept() (net.Conn, error) {
 	conn, err := self.Listener.Accept()
 	if err != nil || self.clock == nil {
@@ -359,6 +360,7 @@ func (self *bloggerDeviceListener) Accept() (net.Conn, error) {
 	return &bloggerDeviceConn{Conn: conn, clock: self.clock}, nil
 }
 
+// A connection whose deadlines are read by clock.
 type bloggerDeviceConn struct {
 	net.Conn
 	clock sidecar.Clock

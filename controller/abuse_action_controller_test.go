@@ -283,6 +283,50 @@ func TestAbuseActionCrashBeforeTheEffectRerunsOnThePass(t *testing.T) {
 	})
 }
 
+// Effects that each take wait.
+type testAbuseSlowEffects struct {
+	testAbuseEffects
+	wait time.Duration
+}
+
+func (self *testAbuseSlowEffects) ApplyAbuseEffect(ctx context.Context, effect *AbuseEffect) error {
+	waitCtx, cancel := context.WithTimeout(ctx, self.wait)
+	defer cancel()
+	<-waitCtx.Done()
+	return self.testAbuseEffects.ApplyAbuseEffect(ctx, effect)
+}
+
+// A pass whose effects take all of ActionPassMaxTime ends with the action it is
+// at, whatever its batch still holds, so the ended actions get their half of
+// the task; the next pass takes the rest.
+func TestAbuseActionPassEndsAtItsTimeWithinABatch(t *testing.T) {
+	requireAbuseTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		newTestAbuseDeps(t)
+		settings := model.DefaultAbuseSettings()
+		settings.ActionPassGrace = 0
+		settings.ActionPassMaxTime = 200 * time.Millisecond
+		slow := &testAbuseSlowEffects{wait: settings.ActionPassMaxTime}
+		defer SetAbuseEffects(slow)()
+		for range 3 {
+			_, _, caseId := newTestAbuseCase(t, ctx, false)
+			testApplyAbuseActionCrashingAt(t, ctx, testAbuseKillArgs(caseId), AbuseActionStepEffectBefore)
+		}
+
+		result := RetryOwedAbuseActions(ctx, server.NowUtc().Add(time.Second), settings)
+		// none on a machine that took the pass's time to list them
+		if applied := len(slow.applied()); 1 < applied || result.AppliedCount != applied {
+			t.Fatalf("a pass of one effect's time ran %d: %+v", applied, result)
+		}
+		slow.wait = 0
+		testRunAbuseActionPass(ctx)
+		if applied := len(slow.applied()); applied != 3 {
+			t.Fatalf("%d effects ran after the next pass", applied)
+		}
+	})
+}
+
 // A crash after the effect and before the mail mails once on the pass, and runs
 // no second effect.
 func TestAbuseActionCrashBeforeTheMailMailsOnce(t *testing.T) {

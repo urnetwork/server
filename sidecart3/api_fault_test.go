@@ -1,12 +1,15 @@
 package sidecart3
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/urnetwork/connect"
@@ -133,4 +136,60 @@ func TestAFaultMeetsAServicesOwnFront(t *testing.T) {
 	if _, err := api.WithFaults("nowhere", http.NotFoundHandler()); err == nil {
 		t.Fatal("a front of no service was taken")
 	}
+}
+
+// An answer that a fault loses fails its request as a connection does that the peer reset once it had the request: a
+// client that asks again for a read lost so asks again for both.
+func TestALostAnswerFailsAsAResetConnection(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	took := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			took <- err
+			return
+		}
+		// the whole request first, so that the reset meets the read of its answer
+		_, err = http.ReadRequest(bufio.NewReader(conn))
+		// what closes now is reset
+		took <- errors.Join(err, conn.(*net.TCPConn).SetLinger(0), conn.Close())
+	}()
+	api := &T3Api{ctx: t.Context(), settings: DefaultT3SidecarSettings(), handler: http.NotFoundHandler(), capture: sidecartest.NewPrivacyCapture(),
+		secrets: map[string]bool{}, clientIdTokens: map[server.Id]string{}, serviceHostHandlers: map[string]http.Handler{}}
+	lost, err := api.AddFault(T3ApiFault{Method: http.MethodGet, PathPrefix: "/read", Count: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reset := &http.Transport{}
+	defer reset.CloseIdleConnections()
+	for _, test := range []struct {
+		name      string
+		transport http.RoundTripper
+		origin    string
+	}{
+		{name: "a connection its peer reset", transport: reset, origin: "http://" + listener.Addr().String()},
+		{name: "a fault's lost answer", transport: api.Transport(), origin: api.settings.ApiOrigin},
+	} {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, test.origin+"/read", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := test.transport.RoundTrip(request)
+		if err == nil {
+			response.Body.Close()
+			t.Fatalf("%s: answered %d", test.name, response.StatusCode)
+		}
+		var operation *net.OpError
+		if !errors.As(err, &operation) || operation.Op != "read" || operation.Net != "tcp" || operation.Timeout() || !errors.Is(err, syscall.ECONNRESET) {
+			t.Errorf("%s: %v", test.name, err)
+		}
+	}
+	if err := <-took; err != nil {
+		t.Fatal(err)
+	}
+	connect.AssertEqual(t, lost.Stop(), 1)
 }

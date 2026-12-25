@@ -134,6 +134,7 @@ TestE2eUserInst15	host-table	store5
 TestE2eUserInst17	host-table	store5
 TestE2eUserTier19Local	host-table	store5
 TestE2eUserBot4Terminal	host-table	web1-browser
+TestE2eUserBot4DesktopApp	host-table	web1-browser
 TestE2eUserBot5Terminal	host-table	web1-browser
 TestE2eUserBot5Page	host-table	store5
 TestE2eUserBot5Page	model-ur	store5
@@ -164,6 +165,7 @@ TestE2eUserImp23Signature	release-ur	store5
 TestE2eUserModel7Island	host-table	store5
 TestE2eUserDec10Island	host-table	store5
 TestE2eUserDec10Browser	host-table	store5
+TestE2eUserDec10BrowserPolicy	host-table	store5
 TestE2eUserCache2	module-test	sidecar	sidecar_testhooks
 TestE2eReleaseKitChecksRootsCopyAgain	release-ur	store5
 TestE2eReleaseKitGoesBack	release-ur	store5
@@ -249,7 +251,9 @@ TestE2eUserNet7TunStrict	host-table	store5
 TestE2eUserNet7TunStrict	tun	/dev/net/tun
 TestE2eUserNet1	host-table	store5
 TestE2eUserProg3	host-table	store5
+TestE2eUserNet1Desktop	host-table	store5
 TestE2eUserNet1Phone	host-table	store5
+TestE2eUserNet1PhoneJoinsAnotherStore	host-table	store5
 TestE2eUserNet1Tun	host-table	store5
 TestE2eUserNet1Tun	tun	/dev/net/tun
 TestE2eUserNet2	host-table	store5
@@ -313,6 +317,7 @@ TestE2eUserHome2	host-table	store5
 TestE2eUserHome2NothingAdmitted	host-table	store5
 TestE2eUserTeam1DesktopJoins	host-table	store5
 TestE2eUserTeam3EveryWayInWaitsForBen	host-table	store5
+TestE2eUserTeam3OwnRole	host-table	store5
 TestE2eUserTeam4NarrowsAContractor	host-table	store5
 TestE2eUserHome3	host-table	store5
 TestE2eUserHome3OlderHead	host-table	store5

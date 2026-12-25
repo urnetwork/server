@@ -40,8 +40,10 @@ func stripeTeamSeatsOnly(metadata map[string]string) bool {
 	return stripeTeamMarked(metadata) && metadata[stripeMetadataTeamSeatsOnly] == stripeTeamMark
 }
 
+// What a checkout answers while the payment of an earlier one is being confirmed.
 const teamSeatConfirmingMessage = "A payment for this team's seats is being confirmed. Read the seats again."
 
+// POST /network/team-seat-checkout's body.
 type CheckoutTeamSeatsArgs struct {
 	// The further seats to buy, 1 or more.
 	Seats int64 `json:"seats"`
@@ -50,7 +52,7 @@ type CheckoutTeamSeatsArgs struct {
 	RedirectOnCompletion string `json:"redirect_on_completion,omitempty"`
 }
 
-// CheckoutTeamSeats is POST /network/team-seat-checkout. Each refusal is a 200 with `error`, its code a
+// POST /network/team-seat-checkout. Each refusal is a 200 with `error`, its code a
 // TeamSeatErrorCode* or a PurchaseErrorCode*.
 func CheckoutTeamSeats(args *CheckoutTeamSeatsArgs, clientSession *session.ClientSession) (*TeamCheckoutResult, error) {
 	caller, err := teamSeatPayer(clientSession)
@@ -94,7 +96,7 @@ func CheckoutTeamSeats(args *CheckoutTeamSeatsArgs, clientSession *session.Clien
 		return teamCheckoutRefusal(PurchaseErrorCodeCheckoutUnavailable, "Checkout is not configured.")
 	}
 	failed := func(what string, err error) (*TeamCheckoutResult, error) {
-		glog.Errorf("[stripe][team]seat checkout of network %s: %s: %v\n", networkId, what, err)
+		glog.Errorf("[stripe][team]seat checkout of network %s: %s: %v\n", networkId, what, computeStripeError(err))
 		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, teamSeatStripeMessage)
 	}
 	// a purchase another person of the Team paid, whose invoice has not come yet
@@ -112,7 +114,7 @@ func CheckoutTeamSeats(args *CheckoutTeamSeatsArgs, clientSession *session.Clien
 	if err != nil {
 		return failed("could not read the customer", err)
 	}
-	checkouts := stripecheckout.Client{B: stripe.GetBackend(stripe.APIBackend), Key: key}
+	checkouts := stripecheckout.Client{B: teamSeatStripeBackend(), Key: key}
 	history := &stripe.CheckoutSessionListParams{Customer: stripe.String(customerId)}
 	history.Context = ctx
 	history.AddExpand("data.subscription")

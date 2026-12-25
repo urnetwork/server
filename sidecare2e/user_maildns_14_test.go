@@ -112,6 +112,7 @@ func (self *userMaildnsPolicies) apply(ctx context.Context, t testing.TB, domain
 	return consent.Screen
 }
 
+// The DMARC records served for domain.
 func (self *userMaildnsPolicies) policyAt(ctx context.Context, t testing.TB, domain string) []string {
 	t.Helper()
 	values, _ := self.resolve(ctx, t, "_dmarc."+domain, dns.TypeTXT)

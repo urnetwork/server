@@ -163,6 +163,7 @@ func requireCaseAuthKeys(ctx context.Context, t testing.TB, capture *sidecartest
 	}
 }
 
+// What the ledger holds of the auth keys that the case made and nobody spent.
 func (self *caseClose) readKeptAuthKeys(ctx context.Context) (*sidecartest.CaseReading, error) {
 	unspent := func() []*caseUnspentAuthKeys {
 		self.stateLock.Lock()

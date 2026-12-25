@@ -40,10 +40,12 @@ type userTierTransferCount struct {
 	responseBody int64
 }
 
+// Every byte of the calls together.
 func (self *userTierTransferCount) total() int64 {
 	return self.requestHead + self.requestBody + self.responseHead + self.responseBody
 }
 
+// What was added since earlier.
 func (self userTierTransferCount) minus(earlier userTierTransferCount) userTierTransferCount {
 	return userTierTransferCount{
 		requestHead: self.requestHead - earlier.requestHead, requestBody: self.requestBody - earlier.requestBody,
@@ -56,6 +58,7 @@ type userTierTransferMeter struct {
 	*sidecart3.EvsUsageRecorder
 }
 
+// A meter that has recorded nothing yet.
 func newUserTierTransferMeter() *userTierTransferMeter {
 	return &userTierTransferMeter{EvsUsageRecorder: sidecart3.NewEvsUsageRecorder(nil)}
 }
@@ -114,6 +117,7 @@ type userTierTransferSettings struct {
 	MeterInterval time.Duration
 }
 
+// The values the cases run with.
 func defaultUserTierTransferSettings() *userTierTransferSettings {
 	return &userTierTransferSettings{MeterTimeout: time.Minute, MeterInterval: 50 * time.Millisecond}
 }
@@ -291,6 +295,7 @@ func (self *userTierTransferCrossing) dropped() bool {
 	return self.wasCut
 }
 
+// Keeps the status, and searches the head for what must not cross.
 func (self *userTierTransferCrossing) WriteHeader(status int) {
 	self.status = status
 	head := &bytes.Buffer{}
@@ -299,6 +304,7 @@ func (self *userTierTransferCrossing) WriteHeader(status int) {
 	self.ResponseWriter.WriteHeader(status)
 }
 
+// Counts the body, and searches it for what must not cross.
 func (self *userTierTransferCrossing) Write(body []byte) (int, error) {
 	n, err := self.ResponseWriter.Write(body)
 	self.response.check(body)
@@ -311,10 +317,12 @@ func (self *userTierTransferCrossing) Write(body []byte) (int, error) {
 	return n, err
 }
 
+// See http.ResponseController.
 func (self *userTierTransferCrossing) Unwrap() http.ResponseWriter {
 	return self.ResponseWriter
 }
 
+// See http.Flusher.
 func (self *userTierTransferCrossing) Flush() {
 	if flusher, ok := self.ResponseWriter.(http.Flusher); ok {
 		flusher.Flush()
@@ -359,6 +367,7 @@ type userTierTransferScan struct {
 	tail  []byte
 }
 
+// Fails on a forbidden value in what crosses, also where two chunks share it.
 func (self *userTierTransferScan) check(chunk []byte) {
 	self.front.stateLock.Lock()
 	defer self.front.stateLock.Unlock()
@@ -593,6 +602,7 @@ func (self *userTierStorageWorld) checkSignedInStorageSpend(ctx context.Context,
 	}
 }
 
+// Holds the view of what was spent to one line of storage, of amount.
 func (self *userTierStorageWorld) checkStorageSpendView(raw []byte, err error, amount int64) {
 	self.t.Helper()
 	view := &sidecar.ComputeSpendView{}

@@ -197,6 +197,7 @@ func keepUserVariantLog(t testing.TB) *userVariantLog {
 	return self
 }
 
+// What was logged so far.
 func (self *userVariantLog) Bytes() []byte {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -41,6 +42,7 @@ type userNetSettings struct {
 	DialTimeout time.Duration
 }
 
+// The values the cases run with.
 func defaultUserNetSettings() *userNetSettings {
 	return &userNetSettings{StepTimeout: 90 * time.Second, DialTimeout: 15 * time.Second}
 }
@@ -97,6 +99,7 @@ func (self *userNetTeam) desk() *sidecart3.T3Device {
 	return self.team.Owner.Devices()[0]
 }
 
+// The Team's network.
 func (self *userNetTeam) networkId() sidecar.Id {
 	return sidecar.Id(self.team.NetworkId)
 }
@@ -292,6 +295,7 @@ type userNetService struct {
 	taken     int
 }
 
+// A teammate's service on loopback, which the test's end closes.
 func newUserNetService(t testing.TB, name string, row string) *userNetService {
 	t.Helper()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -334,6 +338,7 @@ func (self *userNetService) accept() {
 	}
 }
 
+// Ends the listener and each connection, and waits for them.
 func (self *userNetService) close() {
 	self.listener.Close()
 	func() {
@@ -423,6 +428,7 @@ func (self *userNetConn) awaitEnd(timeout time.Duration) (time.Time, error) {
 	return time.Now(), nil
 }
 
+// Ends the connection, and with it the reads on it.
 func (self *userNetConn) close() {
 	self.conn.Close()
 }
@@ -441,8 +447,9 @@ func userNetReach(ctx context.Context, t testing.TB, service *userNetService, ad
 	return conn
 }
 
-// userNetReach where the way was opened a moment ago: the host resets a connection until its own state holds the grant or
-// the map that allows it, and the person's program connects again.
+// userNetReach after another grant of the same two computers ended: the host then resets every connection between them
+// (DESIGN-DETAILS 12.2.2), so the first may end once more, and the person's program connects again. A way that was just
+// opened needs no such patience: the person's daemon waits for the host to hold the grant.
 func awaitUserNetReach(ctx context.Context, t testing.TB, service *userNetService, address string, line string, timeout time.Duration) *userNetConn {
 	t.Helper()
 	var reached *userNetConn
@@ -653,11 +660,25 @@ type userNetMcpFiling struct {
 	LocalPort  int    `json:"local_port"`
 }
 
+// Calls a tool over MCP, and reads what it filed.
 func callUserNetMcp(ctx context.Context, t testing.TB, session *mcpclient.ClientSession, tool string, arguments map[string]any) *userNetMcpFiling {
 	t.Helper()
 	filing := &userNetMcpFiling{}
 	readUserRecordMcp(ctx, t, session, tool, arguments, filing)
 	return filing
+}
+
+// Waits until the tool answers the same call with a refusal that says why.
+func awaitUserNetMcpRefusal(ctx context.Context, t testing.TB, session *mcpclient.ClientSession, tool string, arguments map[string]any, why string) {
+	t.Helper()
+	userRevokeWait(ctx, t, tool+" to be refused", func() (bool, error) {
+		reply, err := session.CallTool(ctx, &mcpclient.CallToolParams{Name: tool, Arguments: arguments})
+		if err != nil || reply == nil {
+			return false, err
+		}
+		said, err := json.Marshal(reply.Content)
+		return err == nil && reply.IsError && strings.Contains(string(said), why), fmt.Errorf("it answers %s: %v", said, err)
+	})
 }
 
 // One private name as an agent's tool lists it.
@@ -699,6 +720,7 @@ type userNetMcpList struct {
 	Forwards      []*userNetMcpHeldForward `json:"forwards"`
 }
 
+// The bridges as the MCP tool lists them.
 func listUserNetMcp(ctx context.Context, t testing.TB, session *mcpclient.ClientSession) *userNetMcpList {
 	t.Helper()
 	list := &userNetMcpList{}

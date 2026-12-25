@@ -22,6 +22,9 @@ settings = json.load(open(path))
 del settings["hooks"]["PostToolUse"]
 json.dump(settings, open(path, "w"), indent=2)'`
 
+// The agent's yes to uninstall, install and doctor is refused with one reason and changes nothing, while the dry runs
+// answer it. Dana reads all of it on her phone, and at her own terminal the same yes is hers. An edit the agent makes
+// by hand is told in the next run, and ur doctor names it.
 func TestE2eUserInst13(t *testing.T) {
 	runInst7World(t, "INST-13", func(ctx context.Context, t testing.TB, world *inst7World) {
 		prompt := "Take ur out of my coding agents. " + world.privacy.Canary("what Dana asked her agent")

@@ -213,6 +213,7 @@ func (self *maildns11Canary) arrived(mailbox string) *sidecartest.MxTransaction 
 	return nil
 }
 
+// The route's provider, and whether its sender is a burner or the network.
 func maildns11Route(route monitor.MailAuthRoute) string {
 	from := "network"
 	if route.Burner {

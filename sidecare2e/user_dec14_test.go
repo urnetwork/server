@@ -212,6 +212,7 @@ type userDec14Operator struct {
 	policy *sidecar.ComputePolicy
 }
 
+// The operator with a registry of three names and a release that approves every name the fixture's policy shows.
 func newUserDec14Operator(world *userTeeWorld) *userDec14Operator {
 	self := &userDec14Operator{world: world, marker: "Heron Fixture " + sidecar.NewId().String()[:8], policy: world.verified.Load()}
 	self.registry = []string{"Alder Fixture Name", self.marker, "Cedar Fixture Name"}

@@ -65,6 +65,7 @@ type userScope14Bucket struct {
 	objects   map[string][]byte
 }
 
+// Keeps a copy of the object under its key.
 func (self *userScope14Bucket) Put(_ context.Context, key string, data []byte, _ string) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -72,6 +73,7 @@ func (self *userScope14Bucket) Put(_ context.Context, key string, data []byte, _
 	return nil
 }
 
+// Takes the object away. One that is not there is no error.
 func (self *userScope14Bucket) Delete(_ context.Context, key string) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -79,6 +81,7 @@ func (self *userScope14Bucket) Delete(_ context.Context, key string) error {
 	return nil
 }
 
+// Every object the bucket holds, in no order.
 func (self *userScope14Bucket) contents() [][]byte {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -128,6 +131,7 @@ func (self *userReviewQualification) loseSupportAnswer(t testing.TB, service *us
 	}
 }
 
+// Starts the service with its own bucket and Redis, and a credential for the operator that is drawn for this run.
 func openUserScope14Service(ctx context.Context, t testing.TB, world *World) *userScope14Service {
 	t.Helper()
 	host := world.T3().Host()
@@ -169,6 +173,7 @@ func openUserScope14Service(ctx context.Context, t testing.TB, world *World) *us
 	return self
 }
 
+// Ends the service as its process does: no new request, then those under way, then its stores.
 func (self *userScope14Service) close() {
 	self.transport.CloseIdleConnections()
 	self.listener.Close()
@@ -206,14 +211,17 @@ func (self *userScope14Service) ServeHTTP(w http.ResponseWriter, r *http.Request
 	self.service.Handler().ServeHTTP(w, r)
 }
 
+// How many requests reached the listener so far, by the host each named.
 func (self *userScope14Service) requests() map[string]int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return maps.Clone(self.hostCounts)
 }
 
+// Lets a func be a transport.
 type userScope14RoundTrip func(*http.Request) (*http.Response, error)
 
+// See http.RoundTripper.
 func (self userScope14RoundTrip) RoundTrip(request *http.Request) (*http.Response, error) {
 	return self(request)
 }
@@ -266,6 +274,7 @@ func (self *userScope14Service) triage(ctx context.Context, t testing.TB, method
 	return self.call(ctx, t, method, "/v1/triage/entries"+path, feedback.TriageAuthorizationPrefix+self.credential, writeId, input)
 }
 
+// A new Id for one write of the operator's.
 func userScope14WriteId(t testing.TB) string {
 	t.Helper()
 	id := sidecar.NewId()
@@ -294,6 +303,7 @@ type userScope14Entry struct {
 	} `json:"events"`
 }
 
+// What the operator's show says of an entry.
 func (self *userScope14Service) show(ctx context.Context, t testing.TB, entry string) *userScope14Entry {
 	t.Helper()
 	status, answer := self.triage(ctx, t, http.MethodGet, "/"+entry, "", nil)
@@ -323,6 +333,7 @@ type userScope14Token struct {
 	domain string
 }
 
+// Asks for every scope a device's support client may hold. An exchange that grants none is an error.
 func (self *userScope14Token) SupportToken(ctx context.Context) (string, error) {
 	token, granted, err := self.core.GrantedServiceToken(ctx, "https://feedback."+self.domain, []string{
 		sidecar.AclFeedbackScopeSend, sidecar.AclFeedbackScopeAuto, sidecar.AclFeedbackScopeReadOwn, sidecar.AclFeedbackScopeReadMember,
@@ -339,6 +350,7 @@ type userScope14Device struct {
 	log *sidecar.SupportLog
 }
 
+// Opens a device's support client, whose requests come from source, and the app over it.
 func openUserScope14Device(ctx context.Context, t testing.TB, service *userScope14Service, policy *userFlSupportPolicy, device *sidecart3.T3Device, source string) *userScope14Device {
 	t.Helper()
 	core := device.Sidecar()

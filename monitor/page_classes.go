@@ -75,9 +75,9 @@ type pageClass struct {
 	hours pageHours
 }
 
-// §19.8 gives a set at risk and a cluster refusing writes one row, and its
-// business row gives a cluster's projected exhaustion and its cohort limit one
-// clause.
+// §19.8 gives a set at risk and a cluster refusing writes one row, a refused
+// drop job and a late mark past its bounds one, and its business row gives a
+// cluster's projected exhaustion and its cohort limit one clause.
 const (
 	pageRowClusterAtRisk    = "a set at_risk, or a cluster refusing writes"
 	pageActionClusterAtRisk = "the cold spare within 1 h of the page (19.10); restored within 4 h"
@@ -85,6 +85,8 @@ const (
 	pageActionCohort        = "19.9's cohorts row: date the move tool by the earliest projection, and confirm deletions and erasures pass"
 	pageRowLbMap            = "an interface map-stale, or a custom host pending past 20 min (W1)"
 	pageActionLbMap         = "that interface's lbmap and reload logs; else drain it (W1), naming its hosts"
+	pageRowDropIntegrity    = "a drop job refused {verify} or {mismatch}, or a late mark of a candidate whose bounds the horizon had passed (storage integrity)"
+	pageActionDropIntegrity = "19.10's drop rows: on {verify} or a late mark, format2's drop to observe (19.11)"
 )
 
 var pageClasses = []pageClass{
@@ -164,9 +166,21 @@ var pageClasses = []pageClass{
 	},
 	{
 		class:          "evs-drop-refused",
-		row:            "a drop job refused {verify} or {mismatch} (storage integrity)",
+		row:            pageRowDropIntegrity,
 		firstMilestone: "M10",
-		action:         "19.10's drop rows: on {verify}, format2's drop to observe (19.11)",
+		action:         pageActionDropIntegrity,
+	},
+	{
+		class:          "evs-drop-late-mark",
+		row:            pageRowDropIntegrity,
+		firstMilestone: "M10",
+		action:         pageActionDropIntegrity,
+	},
+	{
+		class:          "evs-drop-index-corrupt",
+		row:            "a drop job's list file failing its trailer or layout",
+		firstMilestone: "M10",
+		action:         "`sidecarctl evs drop-reindex <repo_id> <job_id>` rewrites the job's list files from its snap-0, kept for the repo's life",
 	},
 	{
 		// pager.NoticePageClass, named here as every class is named, by its literal
@@ -321,6 +335,12 @@ var pageClasses = []pageClass{
 		row:            "a network's suspension or resumption its enclaves did not take",
 		firstMilestone: "M14",
 		action:         computeSuspendMissedAction,
+	},
+	{
+		class:          "compute-enclave-room-unknown",
+		row:            "a room at the enclave provider that belongs to no enclave",
+		firstMilestone: "M14",
+		action:         computeEnclaveRoomUnknownAction,
 	},
 	{
 		class:          "compute-notice-unowed",

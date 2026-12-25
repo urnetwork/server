@@ -109,10 +109,12 @@ type RemoveNetworkIdpMember struct {
 	ReauthDeadline time.Time `json:"reauth_deadline"`
 }
 
+// Why no IdP was removed, in the words a person reads.
 type RemoveNetworkIdpError struct {
 	Message string `json:"message"`
 }
 
+// The answer of POST /network/idp-remove, a plan's included.
 type RemoveNetworkIdpResult struct {
 	Removed bool `json:"removed"`
 	// the team's IdPs after the call, oldest first: its domains lead to the
@@ -148,6 +150,7 @@ func RemoveNetworkIdp(args *RemoveNetworkIdpArgs, clientSession *session.ClientS
 	return newNetworkTeams().removeIdp(args, clientSession)
 }
 
+// RemoveNetworkIdp on this env's clock and stores.
 func (self *networkTeams) removeIdp(args *RemoveNetworkIdpArgs, clientSession *session.ClientSession) (*RemoveNetworkIdpResult, error) {
 	if !server.SidecarMg6Linked() {
 		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkTeamsUnavailableMessage)
@@ -295,6 +298,7 @@ type networkIdpRemoveSettled struct {
 	pendingMemberIds []server.Id
 }
 
+// The members no deadline ends any more.
 func (self *networkIdpRemoveSettled) openMemberIds() []server.Id {
 	memberIds := []server.Id{}
 	for _, member := range self.open {

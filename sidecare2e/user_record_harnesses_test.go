@@ -36,6 +36,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// What bounds a case of the six harnesses, and the releases its laptop runs.
 type rec6Settings struct {
 	// The whole case: six harnesses, each in several sessions.
 	CaseTimeout time.Duration
@@ -47,6 +48,7 @@ type rec6Settings struct {
 	Update  string
 }
 
+// Long enough for all six harnesses on a loaded machine.
 func defaultRec6Settings() *rec6Settings {
 	return &rec6Settings{CaseTimeout: 9 * time.Minute, ListenDuration: 20 * time.Minute, ApprovalInterval: time.Second, Release: "0.4.2-1", Update: "0.4.3-1"}
 }
@@ -85,11 +87,14 @@ type rec6Case struct {
 	Policy    func(t testing.TB, harnesses []*rec6Harness) []byte
 }
 
+// Runs one of REC-6's cases on a laptop where these harnesses are installed.
 func runRec6(t *testing.T, installed []*computetest.FakeHomeHarness, run func(ctx context.Context, t testing.TB, world *rec6World)) {
 	t.Helper()
 	runRec6Case(t, &rec6Case{Id: "REC-6", Variant: "recorded", Settings: defaultRec6Settings(), Harnesses: rec6Harnesses(), Policy: rec6Policy}, installed, run)
 }
 
+// Runs a case on a laptop where these harnesses are installed, its programs in place and the case's policy in force,
+// and ends it with the shared close.
 func runRec6Case(t *testing.T, about *rec6Case, installed []*computetest.FakeHomeHarness, run func(ctx context.Context, t testing.TB, world *rec6World)) {
 	t.Helper()
 	settings := about.Settings
@@ -231,6 +236,7 @@ func (self *rec6Window) reply(what string) *rec6Reply {
 	return reply
 }
 
+// Has the session make one move, and waits for its reply.
 func (self *rec6Window) move(move *rec6Move) *rec6Reply {
 	self.t.Helper()
 	if err := json.NewEncoder(self.input).Encode(move); err != nil {
@@ -239,6 +245,7 @@ func (self *rec6Window) move(move *rec6Move) *rec6Reply {
 	return self.reply(move.Op + " " + move.Tool)
 }
 
+// Dana types a prompt, which her record has to hold.
 func (self *rec6Window) Prompt(text string) {
 	self.t.Helper()
 	self.move(&rec6Move{Op: rec6OpPrompt, Text: text})
@@ -320,6 +327,7 @@ func (self *rec6World) TrustHooks(ctx context.Context, t testing.TB) string {
 	return added
 }
 
+// The recorded harness of that name.
 func (self *rec6World) named(t testing.TB, name string) *rec6Harness {
 	t.Helper()
 	at := slices.IndexFunc(self.harness, func(harness *rec6Harness) bool { return harness.name == name })

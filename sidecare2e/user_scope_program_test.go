@@ -576,6 +576,7 @@ func (self *scope10Desk) agent(t testing.TB, name string) sidecar.HarnessAgent {
 	return nil
 }
 
+// The programs this device keeps.
 func (self *scope10Desk) store(t testing.TB) *sidecar.ProgramStore {
 	t.Helper()
 	store, err := self.terminal.core.ProgramStore()

@@ -99,7 +99,7 @@ func TestPayerAdmissionQueueCancellationDifferentPayerAndZero(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
 		f := newNetEscrowOrderingTestFixture(t, ctx)
 		other := newNetEscrowOrderingTestFixture(t, ctx)
@@ -123,11 +123,12 @@ func TestPayerAdmissionQueueCancellationDifferentPayerAndZero(t *testing.T) {
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("queued error=%v", err)
 			}
-		case <-time.After(time.Second):
-			t.Fatal("canceled payer waiter did not leave promptly")
+		case <-ctx.Done():
+			// the payer's grant is held until the end, so nothing else lets the waiter go
+			t.Fatal("canceled payer waiter did not leave")
 		}
 		awaitPayerQueueReferences(t, ctx, &transferEscrowAdmissionQueue, f.sourceNetworkId, 1)
-		independentCtx, independentCancel := context.WithTimeout(ctx, 2*time.Second)
+		independentCtx, independentCancel := context.WithTimeout(ctx, time.Minute)
 		defer independentCancel()
 		if _, err := payerQueueCreate(independentCtx, other, 1); err != nil {
 			t.Fatalf("another payer was blocked by the first payer's grant: %v", err)

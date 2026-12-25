@@ -39,6 +39,7 @@ func (self *tmpl15Worker) Admit(ctx context.Context, task sidecar.ProgramEvalTas
 		Egress: "none", Tainted: true}, ctx.Err()
 }
 
+// Counts one more run of the arm at the task.
 func (self *tmpl15Worker) Work(ctx context.Context, snapshot sidecar.ProgramEvalSnapshot, name, text string) error {
 	if self.runs == nil {
 		self.runs = map[string]map[string]int{}
@@ -51,6 +52,7 @@ func (self *tmpl15Worker) Work(ctx context.Context, snapshot sidecar.ProgramEval
 	return ctx.Err()
 }
 
+// Passes the first runs of an arm at a task, as many as its script says, and has each run spend what the script says.
 func (self *tmpl15Worker) Grade(ctx context.Context, snapshot sidecar.ProgramEvalSnapshot) (sidecar.PickerCounts, error) {
 	index := 0
 	if _, err := fmt.Sscanf(self.task, "pull-%d", &index); err != nil {

@@ -7,6 +7,7 @@ nightly stack - sidecare2e TestE2eEveryHostRunsInOneProcessAndStopsClean
 nightly stack - sidecare2e TestE2eWorldSmokeUnderTheContractGate
 nightly stack - sidecare2e TestE2eWorldRecordsEvsUsage tags=sidecar_testhooks
 nightly stack - sidecare2e TestE2eOutsidePartiesTeam TestE2eOutsidePartiesSupport TestE2eOutsidePartiesMonitor tags=sidecar_testhooks
+nightly stack - sidecare2e TestE2eWorldTakesBackAPlanWithADebitWaiting TestE2eCaseRedisFamiliesNameAPayersOverdueClose
 nightly stack - sidecare2e TestE2eWorldGitHost
 nightly stack - sidecare2e TestE2eWorldGitHostConnection tags=sidecar_testhooks
 nightly stack - sidecare2e TestE2eControlPlaneConcurrencyQuota
@@ -132,6 +133,8 @@ user stack store sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserNet1PhoneJoinsAnotherStore tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserNet1Desktop tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Tun tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Names
 user stack hosted sidecare2e TestE2eUserFind1 tags=sidecar_native_s5
@@ -260,6 +263,7 @@ user stack hosted sidecare2e TestE2eUserRec3HostedInterruptions
 user stack hosted sidecare2e TestE2eUserBot4
 user stack hosted sidecare2e TestE2eUserBot4Shared
 user stack hosted sidecare2e TestE2eUserBot4Terminal
+user stack hosted sidecare2e TestE2eUserBot4DesktopApp
 user stack hosted sidecare2e TestE2eUserBot4Storage
 user stack hosted sidecare2e TestE2eUserBot4OtherWriter
 user stack store sidecare2e TestE2eUserBot4 tags=sidecar_native_s5
@@ -414,6 +418,7 @@ user stack store sidecare2e TestE2eUserHome3OlderHead tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3StoreFull tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3TwoClaimants tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3IslandsMoveIn tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome3PhoneVpnMovesOver tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4RoomRunsOut tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4MailMerges tags=sidecar_native_s5
@@ -662,6 +667,7 @@ user stack hosted sidecare2e TestE2eUserModel9TwoNetworks
 user stack default sidecare2e TestE2eUserModel10
 user stack default sidecare2e TestE2eUserFile1
 user stack default sidecare2e TestE2eUserFile1Restart
+user stack default sidecare2e TestE2eUserFile1IndexedAfterLongAway
 user stack default sidecare2e TestE2eUserFile2
 user stack default sidecare2e TestE2eUserFile3
 user stack default sidecare2e TestE2eUserFile4
@@ -760,9 +766,9 @@ user stack default sidecare2e TestE2eUserCache8
 user stack default sidecare2e TestE2eUserCache8Direct
 user stack default sidecare2e TestE2eUserCache9
 user stack default sidecare2e TestE2eUserCache9Direct
-# Not scheduled: TestE2eUserCache10LongerWrites, for nothing tells the broker which cache writes were bought for 12 hours, and how it learns that is for the owner to decide (D-CACHE-13).
 user stack default sidecare2e TestE2eUserCache10
 user stack default sidecare2e TestE2eUserCache10Gemini
+user stack default sidecare2e TestE2eUserCache10LongerWrites
 user stack default sidecare2e TestE2eUserDue1
 user stack default sidecare2e TestE2eUserDue1LocalTime
 user stack default sidecare2e TestE2eUserDue1Terminal
@@ -911,6 +917,7 @@ user stack default sidecare2e TestE2eUserTee1
 user stack default sidecare2e TestE2eUserTee2
 # Not scheduled: TestE2eUserTee2NamedCustodians, for no device names the custodian of a seller's machine yet: the custody verifier is held (DESIGN-COMPUTE.md 19, attest-m15-02).
 user stack default sidecare2e TestE2eUserTee2ThreeMachines
+user stack default sidecare2e TestE2eUserTee2ColdBroker
 user stack default sidecare2e TestE2eUserTee3
 user stack default sidecare2e TestE2eUserTee3CreateSheet
 user stack default sidecare2e TestE2eUserTee3OwnCloudEnclave
@@ -951,6 +958,7 @@ user stack default sidecare2e TestE2eUserTmpl6Notes
 user stack default sidecare2e TestE2eUserTmpl7Pins
 user stack default sidecare2e TestE2eUserTmpl8
 user stack default sidecare2e TestE2eUserTmpl8Attempts
+user stack default sidecare2e TestE2eUserTmpl8ToolFixes
 user stack default sidecare2e TestE2eUserTmpl9
 user stack default sidecare2e TestE2eUserTmpl9Marks
 user stack default sidecare2e TestE2eUserTmpl10Guardrails
@@ -979,7 +987,7 @@ user stack default sidecare2e TestE2eUserDec9
 user stack default sidecare2e TestE2eUserDec10
 user stack default sidecare2e TestE2eUserDec10Island
 user stack default sidecare2e TestE2eUserDec10Browser tags=sidecar_native_s5
-# Not scheduled: TestE2eUserDec10BrowserPolicy, for ur.io's page cannot fetch a newer policy, and which origin serves it one is for the owner to decide (DESIGN-COMPUTE.md 5.4).
+user stack default sidecare2e TestE2eUserDec10BrowserPolicy tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserDec11
 user stack default sidecare2e TestE2eUserTee6
 # Not scheduled: TestE2eUserTee6AnonymousCreate, for nothing creates an enclave at Hippius: the broker takes Cathedral's provider alone (CO-143, CO-145).

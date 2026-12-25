@@ -129,10 +129,12 @@ type userStore3Sent struct {
 	pushes        int
 }
 
+// Where evs serves the repo.
 func (self *userStore3Drops) repoPath() string {
 	return "/evs/v1/repos/" + sidecar.EvsKeyId(sidecar.Id(self.repoId.Bytes()))
 }
 
+// The laptop's calls for the repo.
 func (self *userStore3Drops) calls() []userVariantCall {
 	return self.world.Ingress.Calls(self.world.Laptop.Name, "evs", self.repoPath())
 }

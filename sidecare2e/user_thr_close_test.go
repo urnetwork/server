@@ -59,6 +59,7 @@ func (self *due6Run) closeThr(t testing.TB, questions ...string) {
 	self.close(t)
 }
 
+// The key a run's thread is counted under.
 func thrCloseKey(title string, runId sidecar.Id) string {
 	return title + " of the run " + runId.String()
 }

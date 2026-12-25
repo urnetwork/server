@@ -35,6 +35,7 @@ type open6Settings struct {
 	StoreTimeout time.Duration
 }
 
+// The values the cases run with.
 func defaultOpen6Settings() *open6Settings {
 	return &open6Settings{ShowTimeout: 30 * time.Second, StoreTimeout: 100 * time.Second}
 }
@@ -373,6 +374,7 @@ type open6Screen struct {
 // The app's own check that the person is still signed in to this network.
 type open6Member struct{}
 
+// See sdk.FileEditorGuard.
 func (self open6Member) VerifyFileMember() bool { return true }
 
 // Tells the screen to draw again.

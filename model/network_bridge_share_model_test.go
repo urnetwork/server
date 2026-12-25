@@ -11,6 +11,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -348,6 +349,87 @@ func TestNetworkBridgeShareGoesWithItsRevocationAndItsNetworks(t *testing.T) {
 		}
 		if _, err := GetNetworkBridgeShare(ctx, kept); err != nil {
 			t.Fatalf("another network's share: %v", err)
+		}
+	})
+}
+
+// A share ends for both networks by either's act (§8.11): its row goes, so neither
+// reads the other's identities through it and nobody takes up what is left of
+// its code. A network that is no side of it and a tagged sidecar end nothing.
+func TestEndingABridgeShareUnbindsBothNetworks(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		bridgeShareTestAllowOutbound(t)
+		x := newBridgeShareTestSide(t, ctx)
+		y := newBridgeShareTestSide(t, ctx)
+		z := newBridgeShareTestSide(t, ctx)
+		bound := func() bool {
+			return GetSidecarIdentity(ctx, y.networkId, x.sidecarId, 0) != nil || GetSidecarIdentity(ctx, x.networkId, y.sidecarId, 0) != nil ||
+				NetworkBridgeShareBinds(ctx, x.networkId, y.networkId)
+		}
+		for name, side := range map[string]*bridgeShareTestSide{"the sharing network": x, "the invited network": y} {
+			shareId, _, _ := bridgeShareTestAccepted(t, ctx, x, y, NetworkBridgeShareAcceptStatusActive)
+			// a code for one more network, filed with the share
+			_, codeHash := aclShareTestCode(t)
+			now := server.NowUtc()
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					`
+						INSERT INTO network_acl_share (code_hash, network_id, share_id, use_count, create_time, expire_time)
+						VALUES ($1, $2, $3, 1, $4, $5)
+					`,
+					codeHash,
+					x.networkId,
+					shareId,
+					now,
+					now.Add(time.Hour),
+				))
+			})
+			if !bound() || NetworkBridgeShareBinds(ctx, y.networkId, x.networkId) {
+				t.Fatalf("%s: before the end, the share binds x to y alone", name)
+			}
+			if _, err := EndNetworkBridgeShareForSidecar(shareId, z.clientSession); bridgeShareTestStatus(err) != "404" {
+				t.Fatalf("%s: a third network's end: %v", name, err)
+			}
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					`INSERT INTO network_client_owner (client_id, tagged) VALUES ($1, true)`,
+					side.clientSession.ByJwt.ClientId,
+				))
+			})
+			if _, err := EndNetworkBridgeShareForSidecar(shareId, side.clientSession); bridgeShareTestStatus(err) != "403" {
+				t.Fatalf("%s: a tagged sidecar's end: %v", name, err)
+			}
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					`DELETE FROM network_client_owner WHERE client_id = $1`,
+					side.clientSession.ByJwt.ClientId,
+				))
+			})
+			if !bound() || GetNetworkAclInvite(ctx, codeHash) == nil {
+				t.Fatalf("%s: a refused end took the share or its invite", name)
+			}
+			result, err := EndNetworkBridgeShareForSidecar(shareId, side.clientSession)
+			if err != nil || result.ShareId != shareId {
+				t.Fatalf("%s: the end: %+v, %v", name, result, err)
+			}
+			if bound() {
+				t.Fatalf("%s: an ended share still binds the networks", name)
+			}
+			for _, reader := range []*bridgeShareTestSide{x, y} {
+				if _, err := GetNetworkBridgeShareForSidecar(shareId, reader.clientSession); bridgeShareTestStatus(err) != "404" {
+					t.Fatalf("%s: an ended share read %v", name, err)
+				}
+				if _, err := EndNetworkBridgeShareForSidecar(shareId, reader.clientSession); bridgeShareTestStatus(err) != "404" {
+					t.Fatalf("%s: a second end: %v", name, err)
+				}
+			}
+			if GetNetworkAclInvite(ctx, codeHash) != nil {
+				t.Fatalf("%s: the ended share's code still admits a network", name)
+			}
 		}
 	})
 }

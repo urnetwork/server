@@ -22,6 +22,7 @@ type due6Privacy struct {
 	authorization *sidecartest.PrivacyCapture
 }
 
+// Has both captures hear all that the record's store is sent, with hold's reads held back.
 func newDue6Privacy(t testing.TB, world *World, hold *due6Hold) *due6Privacy {
 	t.Helper()
 	privacy := &due6Privacy{services: world.T3().Net().Capture(), authorization: sidecartest.NewPrivacyCapture()}

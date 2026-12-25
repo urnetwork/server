@@ -161,6 +161,7 @@ func userMailPairing(ctx context.Context, t testing.TB, app *sdk.Sidecar, peerId
 // A callback of the app's that hands its one answer to a func.
 type userMailCallback[T any] func(result T, err error)
 
+// Hands the answer to the function.
 func (self userMailCallback[T]) Result(result T, err error) {
 	self(result, err)
 }

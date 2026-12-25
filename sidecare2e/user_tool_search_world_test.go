@@ -98,6 +98,7 @@ type userToolSearchSettings struct {
 	DayRemaining time.Duration
 }
 
+// The values the cases run with.
 func defaultUserToolSearchSettings() *userToolSearchSettings {
 	return &userToolSearchSettings{
 		JobInterval:   200 * time.Millisecond,
@@ -613,6 +614,7 @@ func (self *userToolSearch) book(ctx context.Context, networkId sidecar.Id, want
 	self.world.book(ctx, networkId, want)
 }
 
+// Brings the ledger's clock up to the case's.
 func (self *userToolSearch) bringLedger() {
 	if now := self.clock.Now(); self.world.clock.Now().Before(now) {
 		self.world.clock.AdvanceTo(now)
@@ -683,6 +685,7 @@ type userToolSearchDisks struct {
 	backends  map[string]sidecar.SidecarStoreBackend
 }
 
+// A store in memory, kept under name for the case to read.
 func (self *userToolSearchDisks) open(name string) (sidecar.SidecarStoreBackend, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -870,6 +873,7 @@ func (self *userToolSearchWire) lose(count int) {
 	self.losing = count
 }
 
+// What crossed the wire so far.
 func (self *userToolSearchWire) exchanges() []*userToolSearchExchange {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -948,6 +952,7 @@ func (self *userToolSearchWire) handler(address string) http.Handler {
 	})
 }
 
+// A loopback listener on a free port.
 func userToolSearchListen(t testing.TB) net.Listener {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

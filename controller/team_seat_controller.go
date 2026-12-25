@@ -214,6 +214,7 @@ type GetNetworkTeamSeatsResult struct {
 	ApproverRoles []model.NetworkMemberRole `json:"approver_roles"`
 }
 
+// GET /network/team-seats. It reads Postgres alone, and asks Stripe nothing.
 func GetNetworkTeamSeats(clientSession *session.ClientSession) (*GetNetworkTeamSeatsResult, error) {
 	caller, err := teamSeatCaller(clientSession)
 	if err != nil {
@@ -306,12 +307,24 @@ func teamSeatPriceRefusal(ctx context.Context) *TeamSeatError {
 	return nil
 }
 
+// This process's Stripe API for a Team's seats, whose refusals hold nothing of the payer once they are printed. One of a
+// card can name its holder, so stripe-go's own log, which writes a refusal itself, is off here.
+func teamSeatStripeBackend() stripe.Backend {
+	backend := stripe.GetBackend(stripe.APIBackend)
+	if shared, ok := backend.(*stripe.BackendImplementation); ok {
+		silent := *shared
+		silent.LeveledLogger = &stripe.LeveledLogger{Level: stripe.LevelNull}
+		backend = &silent
+	}
+	return &computeStripeBackend{Backend: backend}
+}
+
 // The Team's subscription at Stripe and its seats, or why neither can be read or changed now. refusal is start_failed
 // where Stripe did not answer, and says nothing of the subscription then.
 func teamSeatReadStripe(ctx context.Context, networkId server.Id, subscriptionId string) (*stripe.Subscription, *model.TeamSeatReading, *TeamSeatError) {
 	params := &stripe.SubscriptionParams{}
 	params.Context = ctx
-	client := stripesub.Client{B: stripe.GetBackend(stripe.APIBackend), Key: stripeApiToken()}
+	client := stripesub.Client{B: teamSeatStripeBackend(), Key: stripeApiToken()}
 	sub, err := client.Get(subscriptionId, params)
 	if err != nil || sub.ID != subscriptionId || !stripeTeamMarked(sub.Metadata) || sub.Metadata[stripeMetadataNetworkId] != networkId.String() {
 		glog.Errorf("[stripe][team]seats: could not read the subscription of network %s: %v\n", networkId, err)
@@ -392,7 +405,7 @@ func QuoteTeamSeats(args *QuoteTeamSeatsArgs, clientSession *session.ClientSessi
 			},
 		}
 		params.Context = ctx
-		client := stripeinvoice.Client{B: stripe.GetBackend(stripe.APIBackend), Key: stripeApiToken()}
+		client := stripeinvoice.Client{B: teamSeatStripeBackend(), Key: stripeApiToken()}
 		preview, err := client.CreatePreview(params)
 		if err != nil || preview.Currency != stripe.CurrencyUSD || preview.Total < 0 {
 			glog.Errorf("[stripe][team]seats: could not preview a seat of network %s: %v\n", caller.NetworkId, err)
@@ -563,7 +576,7 @@ func teamSeatSetQuantity(ctx context.Context, order *model.TeamSeatOrder, itemId
 	}
 	params.Context = writeCtx
 	params.SetIdempotencyKey("team-seat/" + order.OrderId.String())
-	client := stripesub.Client{B: stripe.GetBackend(stripe.APIBackend), Key: stripeApiToken()}
+	client := stripesub.Client{B: teamSeatStripeBackend(), Key: stripeApiToken()}
 	sub, err := client.Update(order.SubscriptionId, params)
 	if err == nil && sub.ID != order.SubscriptionId {
 		err = errors.New("Stripe answered another subscription")

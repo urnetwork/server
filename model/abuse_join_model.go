@@ -633,12 +633,19 @@ func GetAbuseTargetCaseIds(ctx context.Context, history []AbuseHistoryAction, ta
 }
 
 // One network's recorded actions as the ladders read them (NextAbuseStep),
-// oldest first. Nothing in a binary that does not link MG5.
+// oldest first. An action that a person took or upheld and that its own end
+// lifted reads upheld, as it was: that lift is no review, and copyright's
+// ladder counts the upheld cases of 12 months (owner decision 528). Nothing in
+// a binary that does not link MG5.
 func GetNetworkAbuseHistory(ctx context.Context, networkId server.Id) (history []AbuseHistoryAction) {
 	history = []AbuseHistoryAction{}
 	if !server.SidecarMg5Linked() {
 		return
 	}
+	// what a machine lifted, by the lift's target
+	machineLiftedIds := map[string]bool{}
+	// the actions reviewed by a person and lifted at or past their own end, by index in history
+	endedIds := map[int]string{}
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
@@ -664,9 +671,21 @@ func GetNetworkAbuseHistory(ctx context.Context, networkId server.Id) (history [
 				if action.UntilTime != nil {
 					historyAction.UntilTime = *action.UntilTime
 				}
+				if action.Kind == AbuseActionKindLift && action.ByMachine {
+					machineLiftedIds[action.Target] = true
+				}
+				if action.ReviewState == AbuseReviewStateLifted && action.ReviewerId != nil && action.UntilTime != nil &&
+					action.ReviewTime != nil && !action.ReviewTime.Before(*action.UntilTime) {
+					endedIds[len(history)] = action.ActionId.String()
+				}
 				history = append(history, historyAction)
 			}
 		})
 	})
+	for index, actionId := range endedIds {
+		if machineLiftedIds[actionId] {
+			history[index].ReviewState = AbuseReviewStateUpheld
+		}
+	}
 	return
 }

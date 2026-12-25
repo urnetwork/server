@@ -327,6 +327,7 @@ func (self *due14Bench) host(ctx context.Context, setting, arm string, profile h
 	return self.hosts[key]
 }
 
+// Closes every agent's Harness.
 func (self *due14Bench) close() {
 	for key, host := range self.hosts {
 		host.harness.Close()

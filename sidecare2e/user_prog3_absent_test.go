@@ -5,4 +5,5 @@ package sidecare2e
 
 import "testing"
 
+// See the file's comment.
 func runUserProg3(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }

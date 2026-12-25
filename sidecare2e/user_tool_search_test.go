@@ -178,6 +178,7 @@ func checkUserTool1Card(t testing.TB, details *sidecar.WebSearchDetails) {
 	}
 }
 
+// What the search's card shows.
 func userTool1Card(t testing.TB, call *userToolCall) *sidecar.WebSearchDetails {
 	t.Helper()
 	details := &sidecar.WebSearchDetails{}

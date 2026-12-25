@@ -40,6 +40,7 @@ type MailDnsNetwork struct {
 	Roots *x509.CertPool
 }
 
+// The test stack's network (Testing_SetMailDnsNetwork), nil for the internet.
 var mailDnsNetworkOverride atomic.Pointer[MailDnsNetwork]
 
 // Every reader made until restore reaches its servers through network.

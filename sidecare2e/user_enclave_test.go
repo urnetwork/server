@@ -169,9 +169,11 @@ func (self *userEnc5Sam) pagesApproved(t testing.TB, devices []*userEnc5Device) 
 	t.Helper()
 	pages := 0
 	for _, device := range devices {
-		device.browser.stateLock.Lock()
-		pages += len(device.browser.returns)
-		device.browser.stateLock.Unlock()
+		func() {
+			device.browser.stateLock.Lock()
+			defer device.browser.stateLock.Unlock()
+			pages += len(device.browser.returns)
+		}()
 	}
 	return pages
 }

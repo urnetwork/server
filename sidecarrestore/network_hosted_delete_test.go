@@ -253,6 +253,75 @@ func TestNetworkHostedDeleteKeepsARestoredNetworksStore(t *testing.T) {
 	})
 }
 
+// A restore that begins after the store stage's start, or a row that came back since, stops the stage before its next
+// move, which nothing undoes: the repo moved before it shreds on, and no other goes shredding. After a restore begun the
+// stage looks again an interval on, and with the row back it ends.
+func TestNetworkHostedDeleteMovesNothingOnceARestoreBeginsMidRun(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		for _, c := range []struct {
+			// what the third read of sidecar.yml, the one before the second repo's move, finds
+			paused      bool
+			rowReturned bool
+		}{
+			{paused: true},
+			{rowReturned: true},
+		} {
+			self := newTestHostedDelete(t, ctx, false)
+			network := self.network("hosted-midrun", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_DELETED)
+			store := self.remove(network.networkId)[0]
+			readCount := 0
+			deps := self.hostedDeps()
+			deps.Paused = func() bool {
+				readCount += 1
+				if readCount < 3 {
+					return false
+				}
+				if c.rowReturned {
+					server.Tx(ctx, func(tx server.PgTx) {
+						server.RaisePgResult(tx.Exec(ctx, `
+							INSERT INTO network (network_id, network_name, admin_user_id, contains_profanity)
+							VALUES ($1, $2, $3, false)
+						`, network.networkId, "midrun"+network.networkId.String(), server.NewId()))
+					})
+				}
+				return c.paused
+			}
+			offeredCount := len(self.host.Tasks.AllRequests())
+			connect.AssertEqual(t, RunNetworkHostedDeleteJob(ctx, deps, store.Args), nil)
+			connect.AssertEqual(t, readCount, 3)
+			movedCount := 0
+			for _, state := range network.states() {
+				if state == protocol.EvsRepoState_EVS_REPO_SHREDDING {
+					movedCount += 1
+				}
+			}
+			connect.AssertEqual(t, movedCount, 1)
+
+			shredCount := 0
+			again := []*sidecar.TaskRequest{}
+			for _, request := range self.host.Tasks.AllRequests()[offeredCount:] {
+				switch request.Name {
+				case evsservice.EvsShredTaskName:
+					shredCount += 1
+				case model.NetworkHostedDeleteJobName:
+					again = append(again, request)
+				default:
+					t.Fatalf("the run queued %s", request.Name)
+				}
+			}
+			connect.AssertEqual(t, shredCount, 1)
+			if c.paused {
+				connect.AssertEqual(t, len(again), 1)
+				connect.AssertEqual(t, again[0].OnceKey, store.OnceKey)
+				connect.AssertEqual(t, again[0].RunAt.Equal(self.clock.Now().Add(DefaultNetworkHostedDeleteSettings().PausedRecheckInterval)), true)
+			} else {
+				connect.AssertEqual(t, len(again), 0)
+			}
+		}
+	})
+}
+
 // A log that ends before the deleted head may have lost the entries that name repos, and a repo still being made has
 // no state to shred from: neither lets the log, which names what is left, go.
 func TestNetworkHostedDeleteKeepsTheLogWhileARepoMayBeLeft(t *testing.T) {

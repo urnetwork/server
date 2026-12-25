@@ -284,6 +284,7 @@ func (self *userWeb1Broker) serve(conn net.Conn) {
 	}
 }
 
+// The lines so far.
 func (self *userWeb1Broker) heard() []string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

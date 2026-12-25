@@ -157,6 +157,7 @@ func TestE2eUserPay7Search(t *testing.T) {
 	qualification.finish(t)
 }
 
+// A search that names nothing real.
 func userPay7Query() *sidecar.WebSearchQuery {
 	return &sidecar.WebSearchQuery{Objective: "synthetic objective for the payment stop", Queries: []string{"synthetic observatory hours"}}
 }
@@ -474,6 +475,7 @@ func (self *userPay7Payer) Sign(ctx context.Context, request *protocol.SearchSig
 	return signer.Sign(ctx, request)
 }
 
+// Asks the signer over the link.
 func (self *userPay7Payer) Reports(ctx context.Context) (*protocol.SearchSignerReports, error) {
 	signer, err := self.link()
 	if err != nil {
@@ -482,6 +484,7 @@ func (self *userPay7Payer) Reports(ctx context.Context) (*protocol.SearchSignerR
 	return signer.Reports(ctx)
 }
 
+// Answers the signer over the link.
 func (self *userPay7Payer) Answer(ctx context.Context, answers *protocol.SearchSignerAnswers) error {
 	signer, err := self.link()
 	if err != nil {
@@ -490,6 +493,7 @@ func (self *userPay7Payer) Answer(ctx context.Context, answers *protocol.SearchS
 	return signer.Answer(ctx, answers)
 }
 
+// Asks the signer over the link.
 func (self *userPay7Payer) Day(ctx context.Context, request *protocol.SearchSignerDayRequest) (*protocol.SearchSignerDay, error) {
 	signer, err := self.link()
 	if err != nil {
@@ -498,6 +502,7 @@ func (self *userPay7Payer) Day(ctx context.Context, request *protocol.SearchSign
 	return signer.Day(ctx, request)
 }
 
+// Asks the signer over the link.
 func (self *userPay7Payer) OperatorStop(ctx context.Context, revision int64) (*protocol.SearchSignerOperatorAnswer, error) {
 	signer, err := self.link()
 	if err != nil {
@@ -509,6 +514,7 @@ func (self *userPay7Payer) OperatorStop(ctx context.Context, revision int64) (*p
 // Passes every payee: the lists are outside parties of their own.
 type userPay7Screen struct{}
 
+// Every address passes.
 func (userPay7Screen) Check(context.Context, sidecar.WebSearchAddress, bool) (searchsigner.SearchSignerScreenAnswer, error) {
 	return searchsigner.SearchSignerScreenPass, nil
 }
@@ -516,14 +522,17 @@ func (userPay7Screen) Check(context.Context, sidecar.WebSearchAddress, bool) (se
 // The catalog's price as the device's catalog would list it. The device reads the line from its verified policy.
 type userPay7Pricing struct{}
 
+// The device reads the line from its verified policy, so this is never asked.
 func (userPay7Pricing) Line(context.Context) (*sidecar.WebSearchPolicyLine, error) {
 	return nil, errors.New("the device reads the line from its verified policy")
 }
 
+// One price for every search.
 func (userPay7Pricing) Price(context.Context, string, string) (*sidecar.WebSearchPrice, error) {
 	return &sidecar.WebSearchPrice{CatalogVersion: 2, NanoUsdPerSearch: userPay7SearchPrice}, nil
 }
 
+// The price never changes.
 func (userPay7Pricing) RefreshCatalog(context.Context) error { return nil }
 
 // The broker's search routes with the device's own credentials.
@@ -531,10 +540,12 @@ type userPay7SearchBroker struct {
 	client *sidecar.ComputeServiceClient
 }
 
+// Asks whether a search may run, before its query leaves.
 func (self userPay7SearchBroker) CheckAdmission(ctx context.Context) error {
 	return self.client.Get(ctx, "/v1/search/admission", nil, 0)
 }
 
+// Asks the broker as a device does.
 func (self userPay7SearchBroker) Authorize(ctx context.Context, request *protocol.ComputeSearchAuthorizeRequest) (*protocol.ComputeSearchAuthorizeResponse, error) {
 	response := &protocol.ComputeSearchAuthorizeResponse{}
 	if err := self.client.Post(ctx, "/v1/search/authorize", request, response, 0); err != nil {
@@ -543,6 +554,7 @@ func (self userPay7SearchBroker) Authorize(ctx context.Context, request *protoco
 	return response, nil
 }
 
+// Tells the broker as a device does.
 func (self userPay7SearchBroker) ReportOutcomes(ctx context.Context, request *protocol.ComputeSearchOutcomesRequest) error {
 	return self.client.Post(ctx, "/v1/search/outcomes", request, nil, 0)
 }
@@ -552,14 +564,18 @@ type userPay7Egress struct {
 	parallel *computetest.FakeParallel
 }
 
+// One session for every search.
 func (self userPay7Egress) Session(context.Context, *sidecar.WebSearchSessionArgs) (sidecar.WebSearchSession, error) {
 	return self, nil
 }
 
+// The one exit's name.
 func (self userPay7Egress) Exit() string { return "synthetic-exit" }
 
+// Every address leads to the stand-in for the search's seller.
 func (self userPay7Egress) DialContext(ctx context.Context, network string, address string) (net.Conn, error) {
 	return self.parallel.DialContext(ctx, network, address)
 }
 
+// Nothing is held open.
 func (self userPay7Egress) Close() error { return nil }
