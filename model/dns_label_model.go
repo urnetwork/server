@@ -36,6 +36,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -426,7 +428,7 @@ func (dnsLabelHolder) HoldsNameInTx(ctx context.Context, query server.PgCanQuery
 	return DnsNameHeldInTx(ctx, query, name)
 }
 
-// Every root the network has a zone or a name in.
+// Every root the network has a zone or a name in, in name order.
 func getNetworkDnsRootsInTx(ctx context.Context, query server.PgCanQuery, networkId server.Id) []string {
 	roots := map[string]bool{}
 	if server.SidecarMg2Linked() {
@@ -449,11 +451,9 @@ func getNetworkDnsRootsInTx(ctx context.Context, query server.PgCanQuery, networ
 			}
 		})
 	}
-	ordered := make([]string, 0, len(roots))
-	for root := range roots {
-		ordered = append(ordered, root)
-	}
-	return ordered
+	// one order for every caller, since each takes these zones' locks in it and holds them to its commit: two of
+	// one network, a deletion and a suspension say, would otherwise wait on each other
+	return slices.Sorted(maps.Keys(roots))
 }
 
 // Moves the label map's cursor for the network's names in root to serial, in

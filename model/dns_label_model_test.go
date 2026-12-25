@@ -7,8 +7,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"sync"
 	"testing"
+
+	"github.com/miekg/dns"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
@@ -276,6 +279,117 @@ func TestDeletingANetworkWithdrawsItsRecords(t *testing.T) {
 				t.Fatal("the deletion freed the label")
 			}
 		})
+	})
+}
+
+// A writer that waited on the zone, or that read its list of networks before the deletion, writes nothing into a
+// deleted network's zone: nothing would ever withdraw it again, and the name would go on answering for a network that
+// is gone. The zone's set, its edge rows, a record and a suspension each leave the root at the withdrawal's serial,
+// with no zone row and no record.
+func TestADeletedNetworksZoneNeverComesBack(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		root := testDnsRoot(t, ctx)
+		networkId, userId := testDnsLabelNetwork(t, ctx)
+		label, err := EnsureNetworkLabel(ctx, networkId, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		apex := label + "." + root
+		if _, err := EnsureNetworkZone(ctx, networkId, root); err != nil {
+			t.Fatal(err)
+		}
+		if success, _ := RemoveNetwork(ctx, networkId, &userId); !success {
+			t.Fatal("the network was not removed")
+		}
+		withdrawn, err := GetDnsRootState(ctx, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		writes := []struct {
+			name  string
+			write func() error
+		}{
+			{name: "the zone's set", write: func() error {
+				_, err := EnsureNetworkZone(ctx, networkId, root)
+				return err
+			}},
+			{name: "its edge rows", write: func() error {
+				_, err := DnsSyncEdgeRecords(ctx, networkId, root, true, true)
+				return err
+			}},
+			{name: "its mail rows", write: func() error {
+				_, err := DnsSetMailRecords(ctx, networkId, root, true)
+				return err
+			}},
+			{name: "a record", write: func() error {
+				_, err := DnsWrite(ctx, &DnsWriteArgs{Root: root, NetworkId: networkId, Upserts: []dnsservice.DnsRecordSet{testDnsTxt("late."+apex, "late")}})
+				return err
+			}},
+		}
+		for _, write := range writes {
+			if err := write.write(); !errors.Is(err, ErrDnsZoneUnlabeled) {
+				t.Errorf("%s: %v", write.name, err)
+			}
+		}
+		// a suspension of what is gone has nothing to withhold and succeeds, as a second one does
+		if err := SuspendZone(ctx, networkId, "case", nil); err != nil {
+			t.Errorf("a suspension: %v", err)
+		}
+		if err := SuspendHost(ctx, networkId, "shop"); err != nil {
+			t.Errorf("a host's suspension: %v", err)
+		}
+		// a delete finds nothing, which every pass that only removes takes as done
+		late := dnsservice.DnsRecordKey{Owner: "late." + apex, Type: dns.TypeTXT}
+		if _, err := DnsWrite(ctx, &DnsWriteArgs{Root: root, NetworkId: networkId, Deletes: []dnsservice.DnsRecordKey{late}}); !errors.Is(err, dnsservice.ErrDnsWriteEmpty) {
+			t.Errorf("a delete: %v", err)
+		}
+
+		for _, row := range testDnsJournal(t, ctx, root, withdrawn.Serial) {
+			if len(row.Upserts) != 0 || len(row.Deletes) != 0 {
+				t.Errorf("a write after the withdrawal: %+v", row)
+			}
+		}
+		if rows := testDnsSnapshotRows(t, ctx, root); len(rows) != 0 {
+			t.Errorf("a deleted network's zone serves %+v", rows)
+		}
+		server.Db(ctx, func(conn server.PgConn) {
+			if state := getDnsZoneStateInTx(ctx, conn, root, networkId); state != nil {
+				t.Errorf("a deleted network holds a zone row: %+v", state)
+			}
+			if rows := getDnsZoneRowsInTx(ctx, conn, root, networkId); len(rows) != 0 {
+				t.Errorf("a deleted network holds %d records", len(rows))
+			}
+		})
+	})
+}
+
+// Every caller takes a network's roots in one order, name order, so two that lock them all, a deletion and a mail
+// route's read say, never wait on each other in a ring.
+func TestNetworkDnsRootsComeInNameOrder(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		networkId, _ := testDnsLabelNetwork(t, ctx)
+		roots := []string{}
+		for range 8 {
+			root := testDnsRoot(t, ctx)
+			if _, err := EnsureNetworkLabel(ctx, networkId, root); err != nil {
+				t.Fatal(err)
+			}
+			roots = append(roots, root)
+		}
+		slices.Sort(roots)
+		// a map's order moves from one read to the next, so eight roots in name order twice are no chance
+		for range 2 {
+			var got []string
+			server.Db(ctx, func(conn server.PgConn) {
+				got = getNetworkDnsRootsInTx(ctx, conn, networkId)
+			})
+			if !slices.Equal(got, roots) {
+				t.Fatalf("the network's roots %v, want %v", got, roots)
+			}
+		}
 	})
 }
 
