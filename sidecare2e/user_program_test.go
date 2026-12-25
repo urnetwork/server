@@ -209,7 +209,10 @@ func TestE2eUserProg1(t *testing.T) {
 		prog1Closes(t, closing, shares, cleo, laptop, piece)
 		closing.finish(ctx, t)
 		qualification.finish(t)
-	}, closing.join)
+	}, closing.join, func(settings *WorldSettings) {
+		// a network saves one settings snapshot a minute, and Dana's and Cleo's each save their policy just after it is made
+		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+	})
 }
 
 // Requires that nothing the capture forbids is in what the servers sent, logged or keep, whose stores each scan reads.
