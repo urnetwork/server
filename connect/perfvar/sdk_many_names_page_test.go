@@ -286,6 +286,26 @@ func openManyNamesPage(ctx context.Context, tun *clientconnect.Tun, clientTls *t
 	return result, nil
 }
 
+// What a page took, and what the device's transfers held after it.
+func (self *manyNamesPageResult) log(t testing.TB, pageIndex int, page manyNamesPage, rootUsedByteCount int64, rootBudgetByteCount int64) {
+	for typeIndex, times := range self.questionTimes {
+		if 0 < len(times) {
+			t.Logf("page %2d %-11s type %d: min %d median %d max %d ms", pageIndex, page.label, typeIndex, times[0].Milliseconds(), times[len(times)/2].Milliseconds(), times[len(times)-1].Milliseconds())
+		}
+	}
+	t.Logf("page %2d %-11s first byte %5d ms (lookup %d connect %d tls %d request %d), names %3d median %5d p90 %5d max %5d ms, asked again %d, unanswered %d, unfetched %d, loaded %5d ms, root %d of %d KiB",
+		pageIndex, page.label, self.firstByte.Milliseconds(), self.lookup.Milliseconds(), self.connect.Milliseconds(), self.secure.Milliseconds(), self.request.Milliseconds(),
+		len(self.nameTimes), self.nameTimes[len(self.nameTimes)/2].Milliseconds(), self.nameTimes[len(self.nameTimes)*9/10].Milliseconds(), self.nameTimes[len(self.nameTimes)-1].Milliseconds(),
+		self.askedAgainCount, self.unansweredCount, self.unfetchedCount, self.loaded.Milliseconds(),
+		rootUsedByteCount/1024, rootBudgetByteCount/1024)
+}
+
+// What the device's process held during a page.
+func logManyNamesPageDevice(t testing.TB, pageIndex int, page manyNamesPage, report *perfvardevice.Report) {
+	t.Logf("page %2d %-11s the device's process: heap and stacks %.1f MiB at most, Go total %.1f MiB at most, %d collections, %d packets refused",
+		pageIndex, page.label, sdkDeviceProcessMib(report.HighestByteCount), sdkDeviceProcessMib(report.HighestGoTotalByteCount), report.CollectionCount, report.RefusedPacketCount)
+}
+
 // The document's and the files' origin: a small file for each request, or a
 // large one for a download's.
 func serveManyNamesPageFiles(listener net.Listener, serverTls *tls.Config) {
@@ -392,9 +412,68 @@ func manyNamesPagesInTurn() []manyNamesPage {
 	return pages
 }
 
+// The phone's link of the page tests, the same in both directions. Loss is each
+// packet's chance to be lost, drawn from the profile's fixed seed, so a run can
+// be repeated. The queue is what may wait for the link's rate, as the time it
+// takes to send; packets already on their way take no room in it.
+func manyNamesPageAccessLink(loss float64, queue time.Duration) linkProfile {
+	return newLinkProfile(50_000_000, manyNamesPageRoundTripTime*2/5, 0, loss, queue)
+}
+
 // Opens the pages one after the other, on a device in this process or, with a
 // configuration, in one of its own.
 func runManyNamesPages(t *testing.T, processConfig *sdkDeviceProcessConfig, pages []manyNamesPage) {
+	runWithManyNamesPageFixture(t, processConfig, manyNamesPageAccessLink(0, 20*time.Millisecond), func(t testing.TB, fixture *syntheticFastNativeFixture, clientTls *tls.Config) {
+		for pageIndex, page := range pages {
+			result, err := openManyNamesPageBesideDownloads(fixture.ctx, fixture.appTun, clientTls, page, pageIndex)
+			if err != nil {
+				t.Errorf("page %d (%s): %v", pageIndex, page.label, err)
+				continue
+			}
+			var rootUsedByteCount, rootBudgetByteCount int64
+			if fixture.device != nil {
+				usage := fixture.device.MemoryUsed()
+				rootUsedByteCount, rootBudgetByteCount = usage.TransferRootUsedByteCount, usage.TransferRootBudgetByteCount
+			} else {
+				report, err := fixture.deviceProcess.report()
+				if err != nil {
+					t.Fatalf("page %d (%s): %v", pageIndex, page.label, err)
+				}
+				rootUsedByteCount, rootBudgetByteCount = report.RootUsedByteCount, report.RootBudgetByteCount
+				logManyNamesPageDevice(t, pageIndex, page, report)
+				if 0 < len(report.MemoryDropLines) {
+					t.Errorf("page %d (%s): the device dropped new names and connections for its memory: %q", pageIndex, page.label, report.MemoryDropLines)
+				}
+			}
+			result.log(t, pageIndex, page, rootUsedByteCount, rootBudgetByteCount)
+			slowestNameTime := result.nameTimes[len(result.nameTimes)-1]
+			if 0 < result.unansweredCount || 0 < result.unfetchedCount {
+				t.Errorf("page %d (%s): %d questions had no answer and %d files did not come", pageIndex, page.label, result.unansweredCount, result.unfetchedCount)
+			}
+			if 0 < page.downloadCount {
+				t.Logf("page %2d %-11s downloads: %d of %d came, in %v", pageIndex, page.label, len(result.downloadTimes), page.downloadCount, result.downloadTimes)
+				if len(result.downloadTimes) < page.downloadCount {
+					t.Errorf("page %d (%s): %d of %d downloads did not come in %v", pageIndex, page.label, page.downloadCount-len(result.downloadTimes), page.downloadCount, manyNamesPagePatience)
+				}
+				continue
+			}
+			if manyNamesPageStartTime < result.firstByte {
+				t.Errorf("page %d (%s): the document's first byte took %v, want %v at most", pageIndex, page.label, result.firstByte, manyNamesPageStartTime)
+			}
+			if page.nameCount <= manyNamesPageOpenCount {
+				if 0 < result.askedAgainCount || manyNamesPageOrdinaryNameTime < slowestNameTime {
+					t.Errorf("page %d (%s): the slowest of %d names took %v and %d questions were asked again, want %v at most and none", pageIndex, page.label, page.nameCount, slowestNameTime, result.askedAgainCount, manyNamesPageOrdinaryNameTime)
+				}
+			} else if manyNamesPageNameTime < slowestNameTime || manyNamesPageLoadTime < result.loaded {
+				t.Errorf("page %d (%s): the slowest of %d names took %v and the page %v, want %v and %v at most", pageIndex, page.label, page.nameCount, slowestNameTime, result.loaded, manyNamesPageNameTime, manyNamesPageLoadTime)
+			}
+		}
+	})
+}
+
+// Runs a page test on a device whose tunnel is up and whose resolver answers,
+// with the pages' origin and the TLS configuration its pages are fetched with.
+func runWithManyNamesPageFixture(t *testing.T, processConfig *sdkDeviceProcessConfig, accessLink linkProfile, run func(t testing.TB, fixture *syntheticFastNativeFixture, clientTls *tls.Config)) {
 	if testing.Short() {
 		t.Skip("full native page fixture requires TestEnv services")
 	}
@@ -403,7 +482,7 @@ func runManyNamesPages(t *testing.T, processConfig *sdkDeviceProcessConfig, page
 	}
 	profile := initialNetworkProfiles(7919)["clean-lan"]
 	profile.Name = "many-names-access"
-	profile.Forward = newLinkProfile(50_000_000, manyNamesPageRoundTripTime*2/5, 0, 0, 20*time.Millisecond)
+	profile.Forward = accessLink
 	profile.Reverse = profile.Forward
 	providerProfile := initialNetworkProfiles(7927)["clean-lan"]
 	providerProfile.Forward = newLinkProfile(200_000_000, manyNamesPageRoundTripTime/10, 0, 0, 20*time.Millisecond)
@@ -441,59 +520,6 @@ func runManyNamesPages(t *testing.T, processConfig *sdkDeviceProcessConfig, page
 		case <-time.After(30 * time.Second):
 			t.Fatal("the tunnel's resolver answered nothing in 30 s")
 		}
-		for pageIndex, page := range pages {
-			result, err := openManyNamesPageBesideDownloads(fixture.ctx, fixture.appTun, clientTls, page, pageIndex)
-			if err != nil {
-				t.Errorf("page %d (%s): %v", pageIndex, page.label, err)
-				continue
-			}
-			var rootUsedByteCount, rootBudgetByteCount int64
-			if fixture.device != nil {
-				usage := fixture.device.MemoryUsed()
-				rootUsedByteCount, rootBudgetByteCount = usage.TransferRootUsedByteCount, usage.TransferRootBudgetByteCount
-			} else {
-				report, err := fixture.deviceProcess.report()
-				if err != nil {
-					t.Fatalf("page %d (%s): %v", pageIndex, page.label, err)
-				}
-				rootUsedByteCount, rootBudgetByteCount = report.RootUsedByteCount, report.RootBudgetByteCount
-				t.Logf("page %2d %-11s the device's process: heap and stacks %.1f MiB at most, Go total %.1f MiB at most, %d collections, %d packets refused",
-					pageIndex, page.label, sdkDeviceProcessMib(report.HighestByteCount), sdkDeviceProcessMib(report.HighestGoTotalByteCount), report.CollectionCount, report.RefusedPacketCount)
-				if 0 < len(report.MemoryDropLines) {
-					t.Errorf("page %d (%s): the device dropped new names and connections for its memory: %q", pageIndex, page.label, report.MemoryDropLines)
-				}
-			}
-			for typeIndex, times := range result.questionTimes {
-				if 0 < len(times) {
-					t.Logf("page %2d %-11s type %d: min %d median %d max %d ms", pageIndex, page.label, typeIndex, times[0].Milliseconds(), times[len(times)/2].Milliseconds(), times[len(times)-1].Milliseconds())
-				}
-			}
-			t.Logf("page %2d %-11s first byte %5d ms (lookup %d connect %d tls %d request %d), names %3d median %5d p90 %5d max %5d ms, asked again %d, unanswered %d, unfetched %d, loaded %5d ms, root %d of %d KiB",
-				pageIndex, page.label, result.firstByte.Milliseconds(), result.lookup.Milliseconds(), result.connect.Milliseconds(), result.secure.Milliseconds(), result.request.Milliseconds(),
-				len(result.nameTimes), result.nameTimes[len(result.nameTimes)/2].Milliseconds(), result.nameTimes[len(result.nameTimes)*9/10].Milliseconds(), result.nameTimes[len(result.nameTimes)-1].Milliseconds(),
-				result.askedAgainCount, result.unansweredCount, result.unfetchedCount, result.loaded.Milliseconds(),
-				rootUsedByteCount/1024, rootBudgetByteCount/1024)
-			slowestNameTime := result.nameTimes[len(result.nameTimes)-1]
-			if 0 < result.unansweredCount || 0 < result.unfetchedCount {
-				t.Errorf("page %d (%s): %d questions had no answer and %d files did not come", pageIndex, page.label, result.unansweredCount, result.unfetchedCount)
-			}
-			if 0 < page.downloadCount {
-				t.Logf("page %2d %-11s downloads: %d of %d came, in %v", pageIndex, page.label, len(result.downloadTimes), page.downloadCount, result.downloadTimes)
-				if len(result.downloadTimes) < page.downloadCount {
-					t.Errorf("page %d (%s): %d of %d downloads did not come in %v", pageIndex, page.label, page.downloadCount-len(result.downloadTimes), page.downloadCount, manyNamesPagePatience)
-				}
-				continue
-			}
-			if manyNamesPageStartTime < result.firstByte {
-				t.Errorf("page %d (%s): the document's first byte took %v, want %v at most", pageIndex, page.label, result.firstByte, manyNamesPageStartTime)
-			}
-			if page.nameCount <= manyNamesPageOpenCount {
-				if 0 < result.askedAgainCount || manyNamesPageOrdinaryNameTime < slowestNameTime {
-					t.Errorf("page %d (%s): the slowest of %d names took %v and %d questions were asked again, want %v at most and none", pageIndex, page.label, page.nameCount, slowestNameTime, result.askedAgainCount, manyNamesPageOrdinaryNameTime)
-				}
-			} else if manyNamesPageNameTime < slowestNameTime || manyNamesPageLoadTime < result.loaded {
-				t.Errorf("page %d (%s): the slowest of %d names took %v and the page %v, want %v and %v at most", pageIndex, page.label, page.nameCount, slowestNameTime, result.loaded, manyNamesPageNameTime, manyNamesPageLoadTime)
-			}
-		}
+		run(t, fixture, clientTls)
 	})
 }
