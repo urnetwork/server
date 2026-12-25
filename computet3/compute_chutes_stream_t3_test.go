@@ -128,7 +128,8 @@ func TestComputeTeeChutesStreamHost(t *testing.T) {
 			t.Fatalf("a whole answer: %v %+v, %d held, %d unreflected", err, reply, held(), unreflected())
 		}
 
-		// an answer that broke off costs what was made of it
+		// an answer that Chutes itself broke off costs nothing (ComputeTeeBrokerSettings.ChargeBrokenOff), and both holds go
+		// back at once
 		forgetGrants()
 		args = call()
 		if err := prepare(args); err != nil {
@@ -136,7 +137,7 @@ func TestComputeTeeChutesStreamHost(t *testing.T) {
 		}
 		chutes.text, chutes.breaks = computeT3ChutesAnswer(7), true
 		reply, err = client.Invoke(t3.ctx, args)
-		if err != nil || reply.ChargeId == nil || reply.Usage.OutputTokens != 7 || reply.Usage.ChargeNanoUsd != 114 || held() != 0 || unreflected() != 150+95 {
+		if err != nil || reply.Refused != 0 || string(reply.Answer) != chutes.text || reply.ChargeId != nil || reply.Usage != nil || held() != 0 || unreflected() != 150 {
 			t.Fatalf("a broken answer: %v %+v, %d held, %d unreflected", err, reply, held(), unreflected())
 		}
 
