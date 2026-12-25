@@ -509,6 +509,7 @@ func (self *userPay7Payer) OperatorStop(ctx context.Context, revision int64) (*p
 // Passes every payee: the lists are outside parties of their own.
 type userPay7Screen struct{}
 
+// Every address passes.
 func (userPay7Screen) Check(context.Context, sidecar.WebSearchAddress, bool) (searchsigner.SearchSignerScreenAnswer, error) {
 	return searchsigner.SearchSignerScreenPass, nil
 }
@@ -516,14 +517,17 @@ func (userPay7Screen) Check(context.Context, sidecar.WebSearchAddress, bool) (se
 // The catalog's price as the device's catalog would list it. The device reads the line from its verified policy.
 type userPay7Pricing struct{}
 
+// The device reads the line from its verified policy, so this is never asked.
 func (userPay7Pricing) Line(context.Context) (*sidecar.WebSearchPolicyLine, error) {
 	return nil, errors.New("the device reads the line from its verified policy")
 }
 
+// One price for every search.
 func (userPay7Pricing) Price(context.Context, string, string) (*sidecar.WebSearchPrice, error) {
 	return &sidecar.WebSearchPrice{CatalogVersion: 2, NanoUsdPerSearch: userPay7SearchPrice}, nil
 }
 
+// The price never changes.
 func (userPay7Pricing) RefreshCatalog(context.Context) error { return nil }
 
 // The broker's two search routes with the device's own credentials.

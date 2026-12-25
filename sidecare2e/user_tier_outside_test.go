@@ -167,18 +167,22 @@ type userTierNoSigner struct{}
 
 var errUserTierNoSigner = errors.New("no search in this case is paid for")
 
+// No signer is there to sign.
 func (userTierNoSigner) Sign(context.Context, *protocol.SearchSignRequest) (*protocol.SearchSignResponse, error) {
 	return nil, errUserTierNoSigner
 }
 
+// No signer is there to ask.
 func (userTierNoSigner) Reports(context.Context) (*protocol.SearchSignerReports, error) {
 	return nil, errUserTierNoSigner
 }
 
+// No signer is there to answer.
 func (userTierNoSigner) Answer(context.Context, *protocol.SearchSignerAnswers) error {
 	return errUserTierNoSigner
 }
 
+// No signer is there to ask.
 func (userTierNoSigner) Day(context.Context, *protocol.SearchSignerDayRequest) (*protocol.SearchSignerDay, error) {
 	return nil, errUserTierNoSigner
 }

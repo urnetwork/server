@@ -635,6 +635,7 @@ func (self *tierReserveEvsJobs) close() {
 // The nightly closing job's counts, as taskworker writes them.
 type tierReserveNightlyCounts struct{}
 
+// Keeps the count in the model's own table, whose panics come back as errors.
 func (tierReserveNightlyCounts) SetStoredByteCount(ctx context.Context, networkId sidecar.Id, storedByteCount int64) (returnErr error) {
 	server.HandleError(func() {
 		returnErr = model.SetNetworkStoredByteCount(ctx, server.Id(networkId), storedByteCount)
@@ -642,6 +643,7 @@ func (tierReserveNightlyCounts) SetStoredByteCount(ctx context.Context, networkI
 	return
 }
 
+// One page of the networks with a count, those past after.
 func (tierReserveNightlyCounts) NetworkIdsWithStoredByteCount(ctx context.Context, after *sidecar.Id, limit int) (networkIds []sidecar.Id, returnErr error) {
 	server.HandleError(func() {
 		var serverAfter *server.Id

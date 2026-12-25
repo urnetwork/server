@@ -141,6 +141,7 @@ func (self *userTierStorageWorld) close() {
 // The hourly sample as taskworker reads it for compute_storage, over the same statement of server's quota model.
 type userTierStorageSampler struct{}
 
+// One page of what the networks store, those past after.
 func (userTierStorageSampler) StorageSample(ctx context.Context, after *operator.Id, limit int) (samples []*computeledger.ComputeStorageSample, returnErr error) {
 	server.HandleError(func() {
 		var serverAfter *server.Id
