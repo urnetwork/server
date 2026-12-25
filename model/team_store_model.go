@@ -414,6 +414,21 @@ func LiveTeamStorePaymentNetworkIdInConn(connOwner server.PgConn, ctx context.Co
 	return
 }
 
+// Whether networkId was ever credited the store's payment, whatever ended it since. The renewal stands for good, where
+// the grants LiveTeamStorePaymentNetworkIdInConn reads are deleted a while past their end.
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func TeamStorePaymentCreditedInConn(connOwner server.PgConn, ctx context.Context, networkId server.Id, market SubscriptionMarket, paymentId string) (credited bool) {
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		scanTeamSeatRow(ctx, conn, `
+			SELECT EXISTS (
+				SELECT 1 FROM subscription_renewal
+				WHERE network_id = $1 AND subscription_type = $2 AND market = $3 AND transaction_id = $4 AND paid_end_time IS NOT NULL
+			)
+		`, []any{networkId, SubscriptionTypeTeam, market, paymentId}, &credited)
+	})
+	return
+}
+
 // Whether a store bills the Team's included seats at now.
 func TeamStoreLiveWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (live bool) {
 	if !server.SidecarMg6Linked() {

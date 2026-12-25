@@ -155,8 +155,12 @@ func (self *paymentReconcileRun) appleHistoryTeamSale(transactionId string, clai
 		return
 	}
 	if self.appleHistoryPeriodEnded(claims) {
-		details["reason"] = appleHistoryPeriodEndedReason
-		self.recordCreditUnfulfillableOnce(store, &networkId, transactionId, details)
+		// the first pass reads months back, and what a payment gave is deleted a while past its end: a month the network
+		// had is no payment for support
+		if !model.TeamStorePaymentCreditedInConn(self.connOwner, ctx, networkId, store, transactionId) {
+			details["reason"] = appleHistoryPeriodEndedReason
+			self.recordCreditUnfulfillableOnce(store, &networkId, transactionId, details)
+		}
 		return
 	}
 	if self.dryRun {

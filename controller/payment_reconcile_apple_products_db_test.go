@@ -135,6 +135,38 @@ func TestTeamStoreAppleLostNoticeWaitsForItsNetwork(t *testing.T) {
 	})
 }
 
+// A Team's month that was credited and is over is on nobody's list once its grants are deleted: the App Store's list goes
+// months back at the first run, and each such month was on file as paid for nothing.
+func TestTeamStoreAppleMonthHadAndOverIsNotOnFile(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestStoreTeam(t, ctx)
+		self.convert(t, ctx)
+		defer disableAllReconcileStores(t)()
+		env := newAppleHistoryTestEnv(t)
+		now := self.now
+		start := now.AddDate(0, -2, 0)
+		had := self.apple("team-had", start)
+		self.now = start.Add(time.Hour)
+		connect.AssertEqual(t, self.verifyApple(t, ctx, had, self.networkId), VerifyPurchaseStatusCredited)
+		self.now = now
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM transfer_balance WHERE network_id = $1`, self.networkId))
+		})
+		env.add(t, "DID_RENEW", now.Add(-3*time.Hour), had)
+		missed := self.apple("team-missed", start)
+		env.add(t, "DID_RENEW", now.Add(-3*time.Hour), missed)
+
+		result, err := RunPaymentReconciliationWithOptions(reconcileTestSession(t, ctx),
+			&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketApple}})
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, []int{result.Errors, result.Credited}, []int{0, 0})
+		events := model.GetPaymentReconciliationEvents(ctx, result.RunId)
+		connect.AssertEqual(t, len(appleHistoryTestEvents(events, model.PaymentReconcileActionCreditUnfulfillable, "team-had")), 0)
+		connect.AssertEqual(t, len(appleHistoryTestEvents(events, model.PaymentReconcileActionCreditUnfulfillable, "team-missed")), 1)
+	})
+}
+
 // A compute tier's month whose notice was lost gets its grant from the hourly run, once, and a lost refund reverses
 // it: neither is a purchase Pro does not sell. A dry run says what it would do, and a month that is over is on file.
 func TestComputeAppleLostNoticesAreReconciled(t *testing.T) {
