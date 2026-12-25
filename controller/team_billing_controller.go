@@ -44,6 +44,9 @@ type NetworkTeamBillingResult struct {
 	// why there is no offer, where it is for this network alone: own_storage, its own devices hold its log
 	// (model.NetworkPlanSaleCheck). A store's purchase starts from the offer too, so none is taken
 	NotForSale string `json:"not_for_sale,omitempty"`
+	// beside own_storage, a device can move the network's log and files here (network_log_move_controller.go): the offer
+	// then says what the Team costs once they are here, and no purchase is taken before
+	Move bool `json:"move,omitempty"`
 	// each Pro that runs, and what becomes of it when the Team is bought
 	Pro []*NetworkTeamPro `json:"pro,omitempty"`
 }
@@ -213,7 +216,10 @@ func readNetworkTeamBilling(clientSession *session.ClientSession) (*NetworkTeamB
 	if !result.hasFirstSeats() {
 		result.Pro = networkTeamProOf(ctx, networkId, now)
 		if err := model.NetworkPlanSaleCheck(ctx, networkId, model.NetworkPlanSaleTeam); errors.Is(err, model.ErrNetworkPlanSaleOwnStorage) {
-			result.Offer, result.NotForSale = nil, model.NetworkPlanSaleRefusalOwnStorage
+			result.NotForSale = model.NetworkPlanSaleRefusalOwnStorage
+			if result.Move = model.NetworkLogMoveOpen(); !result.Move {
+				result.Offer = nil
+			}
 		} else if err != nil {
 			return nil, err
 		}

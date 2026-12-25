@@ -24,6 +24,9 @@ package model
 // A network that never had a hosted log queues nothing: a Community or Pro network keeps its storage on its own
 // devices (DESIGN-COMPUTE §48.11). It is one with neither a head row nor a quota state, the row that outlives the head
 // where a plan's end removed the log and its objects may still be going.
+//
+// A log that was on its way here as the account was deleted (network_log_arrival.go) may lie here in part, with no head
+// that says so. None of its repos came yet, since they follow the log, so its log stage runs at once and no other.
 
 import (
 	"context"
@@ -162,14 +165,18 @@ func DeletedNetworkStorageRequestsInTx(ctx context.Context, tx server.PgTx, netw
 	if err != nil {
 		return nil, err
 	}
+	startTime := deleteTime.Add(max(settings.StartAfter, 0)).UTC()
 	if head == nil {
+		if networkLogArrivalWritingInTx(ctx, tx, networkId) {
+			log := &DeletedNetworkStorageArgs{Stage: DeletedNetworkStorageStageLog, NetworkId: networkId, StartMs: startTime.UnixMilli()}
+			return []*sidecar.TaskRequest{log.Request(startTime, settings.RunMaxTime)}, nil
+		}
 		hosted := false
 		server.Raise(tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM network_quota_state WHERE network_id = $1)`, networkId).Scan(&hosted))
 		if !hosted {
 			return nil, nil
 		}
 	}
-	startTime := deleteTime.Add(max(settings.StartAfter, 0)).UTC()
 	repos := &DeletedNetworkStorageArgs{Stage: DeletedNetworkStorageStageRepos, NetworkId: networkId, StartMs: startTime.UnixMilli()}
 	if head != nil {
 		repos.HeadVersion, repos.HeadChain = head.Version, head.Chain

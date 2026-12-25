@@ -69,7 +69,7 @@ func requireSidecarConfigOpensNothing(t *testing.T, name string, config *Sidecar
 			t.Errorf("%s: format2 admits %s", name, networkId)
 		}
 	}
-	for _, switchName := range []string{SidecarSwitchPush, SidecarSwitchWake, SidecarSwitchBridge, SidecarSwitchEscrowDrawOrder, SidecarSwitchAclContractGate, SidecarSwitchCerts, SidecarSwitchDnsedge, SidecarSwitchOwnStorage} {
+	for _, switchName := range []string{SidecarSwitchPush, SidecarSwitchWake, SidecarSwitchBridge, SidecarSwitchEscrowDrawOrder, SidecarSwitchAclContractGate, SidecarSwitchCerts, SidecarSwitchDnsedge, SidecarSwitchOwnStorage, SidecarSwitchStorageMove} {
 		if config.Switch(switchName) {
 			t.Errorf("%s: %s is on", name, switchName)
 		}
@@ -574,6 +574,29 @@ func TestSidecarConfigReadsTheOwnStorageSwitch(t *testing.T) {
 			}
 			if slices.Contains(config.GatesFor(networkId), SidecarSwitchOwnStorage) {
 				t.Errorf("%q: own_storage is listed to a client", yaml)
+			}
+		}()
+	}
+}
+
+// storage_move is on only where the file says enabled: true, apart from own_storage, and never listed to a client.
+func TestSidecarConfigReadsTheStorageMoveSwitch(t *testing.T) {
+	networkId := NewId()
+	for yaml, want := range map[string]bool{
+		"sidecar:\n  storage_move: {enabled: true}\n":  true,
+		"sidecar:\n  storage_move: {enabled: false}\n": false,
+		"sidecar:\n  storage_move: {}\n":               false,
+		"sidecar:\n  own_storage: {enabled: true}\n":   false,
+		"sidecar:\n  storage_move: {enabled: true\n":   false,
+	} {
+		func() {
+			defer Testing_PushSidecarConfig(yaml)()
+			config := CurrentSidecarConfig()
+			if config.StorageMove() != want {
+				t.Errorf("%q: storage_move %t, want %t", yaml, config.StorageMove(), want)
+			}
+			if slices.Contains(config.GatesFor(networkId), SidecarSwitchStorageMove) {
+				t.Errorf("%q: storage_move is listed to a client", yaml)
 			}
 		}()
 	}
