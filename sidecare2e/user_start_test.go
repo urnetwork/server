@@ -82,6 +82,10 @@ func runUserStart1Enrollment(t *testing.T, signedOnboarding bool, qualification 
 		if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
 			t.Fatalf("give Dana's fixture its hosted plan: %v", err)
 		}
+		// Pro alone keeps the log on the person's own devices, and the first device here may be the phone
+		if err := network.HoldLog(ctx); err != nil {
+			t.Fatal(err)
+		}
 		requireUserEnrollmentCount(ctx, t, network.NetworkId, userEnrollmentCount{})
 
 		var first *sidecart3.T3Device

@@ -1016,6 +1016,18 @@ func (self *T3Network) AddSidecars(ctx context.Context, count int, settings func
 	return self.AddSidecarsWith(ctx, &T3EnrollArgs{Count: count, Settings: settings})
 }
 
+// Marks the network as one whose log our servers hold, as api marks it before its first base (ClaimNetworkLogHosted),
+// whatever its plan. A Community network's devices, and a Pro one's without a compute plan, otherwise read from their
+// limits that the log is on their own storage (DESIGN.md §20.7, §11.13.1), and a world's sidecars hold none: a Pro
+// balance alone doesn't change that. AddSidecarsWith calls it before the first device reads them; a test whose first
+// device is not the world's own calls it itself. Refused, 409 local_store, once the rule for new networks is on.
+func (self *T3Network) HoldLog(ctx context.Context) error {
+	if err := model.ClaimNetworkLogHosted(ctx, self.NetworkId); err != nil {
+		return fmt.Errorf("%s's log at our servers: %w", self.Name, err)
+	}
+	return nil
+}
+
 // How AddSidecarsWith enrolls: whose credential makes each one-use auth key, the member its devices are, and the
 // key's tags.
 type T3EnrollArgs struct {
@@ -1040,6 +1052,9 @@ type T3EnrollArgs struct {
 // team's member enrolls its own devices and a tag owner its tagged ones. One call at a time per network, unless each
 // names a prefix of its own (T3EnrollArgs.Name).
 func (self *T3Network) AddSidecarsWith(ctx context.Context, args *T3EnrollArgs) ([]*T3Device, error) {
+	if err := self.HoldLog(ctx); err != nil {
+		return nil, err
+	}
 	count, settings := args.Count, args.Settings
 	root := args.Root
 	if root == "" {
