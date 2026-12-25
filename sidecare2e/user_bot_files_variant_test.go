@@ -44,6 +44,9 @@ type userBot1VariantJourney struct {
 	host    *userBot1Host
 	closing *caseClose
 	devices map[sidecar.Id]string
+	// on store, the app beside the phone's, and stock git on the laptop
+	desk   *userSdkPhone
+	laptop *userStore1Clone
 }
 
 // One of Dana's runs in one app: its script, its agent and what the app shows.
@@ -228,6 +231,13 @@ func (self *userBot1VariantJourney) checkpoint(ctx context.Context, t testing.TB
 		})
 		self.world.Nas.Start(ctx, t)
 		self.world.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+		// until a device has reached the NAS again it reads what it holds, and git on it is served that (DESIGN 11.11)
+		self.read(ctx, t, self.desk.app.Core(), content, nil)
+		_, tip := exportUserBotFileTip(ctx, t, repo)
+		awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the laptop's git to be served main as the NAS holds it", func(ctx context.Context) (bool, error) {
+			shown, err := self.laptop.try(ctx, "ls-remote", "origin", "refs/heads/main")
+			return err == nil && strings.TrimSpace(shown) == tip+"\trefs/heads/main", nil
+		})
 	} else {
 		id := phone.app.Core().Identity().SidecarId
 		if err := phone.app.CloseAndWait(ctx); err != nil {
@@ -302,6 +312,7 @@ func runUserBot1Variant(t *testing.T, run *userVariantRun) {
 		if onStore {
 			journey.devices[world.Nas.Binding.SidecarId], journey.devices[world.Laptop.Binding.SidecarId] = "nas", "laptop"
 			journey.devices[desk.app.Core().Identity().SidecarId] = "desk"
+			journey.desk = desk
 			statements = slices.Concat([]string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas"},
 				statements, []string{"repo_grant by phone"})
 		}
@@ -321,6 +332,7 @@ func runUserBot1Variant(t *testing.T, run *userVariantRun) {
 			stock := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Dana",
 				fileName: userBotFilePath, repoId: sdkRepoId, holder: world.Nas}
 			laptop = stock.clone(ctx, t, world.Laptop)
+			journey.laptop = laptop
 			if err := os.Symlink(journey.host.path, filepath.Join(laptop.dir, userBot1LinkPath)); err != nil {
 				t.Fatal(err)
 			}
