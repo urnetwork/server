@@ -267,9 +267,10 @@ func runE2eMailBurnerReadAfterRestart(t *testing.T, receiverStart mailReceiverSt
 		if !errors.As(err, &reply) || reply.Code != 550 || !strings.HasPrefix(err.Error(), "RCPT:") {
 			t.Fatalf("burned address was not refused at RCPT with 550: %v", err)
 		}
-		if after := version(); after != beforeBurn {
-			t.Fatalf("burning the receive-only address advanced DNS from %d to %d", beforeBurn, after)
+		if after := version(); after != beforeBurn+1 {
+			t.Fatalf("burning the receive-only address moved DNS from %d to %d, not by its null MX alone", beforeBurn, after)
 		}
+		awaitBurnedNullMx(ctx, t, world, burnerDomain)
 		requireOfflineMailCount(t, ctx, readerMail, 1)
 	})
 }
