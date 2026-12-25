@@ -36205,7 +36205,13 @@ Listener and build-info acquisition must finish successfully before identifying
 or excluding a child. Native `ss`, its selector, and sorting have independent
 completion checks; a failed empty census is `cannot-observe`, not
 `mimir-child-missing`. A nonzero build-info curl with a valid application prefix
-leaves discovery incomplete. Complete known children retain their per-process
+leaves discovery incomplete. A failed read whose bytes don't name Mimir is not a
+gap: the bundle's gRPC and gossip ports listen on loopback too and never answer
+HTTP. If no port names itself as Mimir, whether it is mute or absent, the host
+pages `mimir-child-missing`. Build info is a small fixed answer, so a Mimir that
+needs more than two seconds for it in two rounds counts as mute; after a host's
+restart that can be one that is still starting. Not covered: a mute child beside an answering one,
+which only an overlap of two generations has. Complete known children retain their per-process
 gateway findings, but unknown discovery cannot establish empty/healthy shared
 writer state or an authoritative fleet maximum. Successful empty discovery
 retains the existing child-missing finding. False-positive qualifier: failure to observe is not proof of child absence or
@@ -36375,7 +36381,14 @@ Listener discovery requires successful native `ss`, listener selection, and
 sorting before either an empty or nonempty census can be used. A failed empty
 read is `cannot-observe`, never `loki-tail-child-missing`. Each metrics curl and
 its projection must also finish successfully: a valid gauge prefix followed by
-nonzero curl status supplies no measurement. Incomplete per-port discovery
+nonzero curl status supplies no measurement. Loki is identified by
+`loki_build_info`, which comes early in its answer; the tail gauges come late. A
+failed read without it is not a gap, because the bundle's gRPC and gossip ports
+listen on loopback too and never answer HTTP. A complete answer without the tail
+gauges, as while Loki starts, is `loki-tail-accounting-invalid`. If no port shows
+the build info, whether Loki is mute or absent, the host pages
+`loki-tail-child-missing`. Not covered: a mute
+child beside an answering one. Incomplete per-port discovery
 emits `cannot-observe`, withholds host health and child-absence claims, and keeps
 independently completed negative-gauge observations on the same host. A complete
 empty census still reports the existing child-missing finding; complete finite
