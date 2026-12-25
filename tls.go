@@ -34,6 +34,8 @@ import (
 // What is kept is by certificate, not by server name: one config per
 // certificate, shared by every name it serves, and the names the vault has a
 // directory for, so a name without one is answered from memory.
+// A pair is read when the first of its names is asked for and kept until the
+// process ends, so a renewed certificate takes a restart.
 //
 // The TLS that services terminate themselves, without the lb_alt front: the
 // proxy service's https proxy and proxy api, and connect's own QUIC
