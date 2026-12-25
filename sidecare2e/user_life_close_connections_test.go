@@ -66,12 +66,17 @@ func TestE2eUserLife4ConnectionsEnd(t *testing.T) {
 			t.Fatalf("Google ended as %s in the app", signedIn)
 		}
 		disturbed()
+		// a service that Dana defined names its account by the token's subject, since no claim of its issuer's is known
+		studioUser, ok := services.employer.User("dana")
+		if !ok {
+			t.Fatal("the studio's issuer does not know Dana")
+		}
 		for _, signIn := range []struct {
 			label string
 			args  []string
 			says  string
 		}{
-			{label: userTool4Studio, args: userTool4ConnectStudio(services), says: ": " + sidecar.ServiceCustomId + " as dana@oauth.example"},
+			{label: userTool4Studio, args: userTool4ConnectStudio(services), says: ": " + sidecar.ServiceCustomId + " as " + studioUser.Subject},
 			{label: "microsoft", args: []string{"connect", "microsoft", "--feature=notes"}, says: ": microsoft as dana@oauth.example"},
 		} {
 			screen, err := services.signInAtDesk(ctx, desk, browser, signIn.args...)
