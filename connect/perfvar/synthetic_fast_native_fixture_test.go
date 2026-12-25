@@ -265,10 +265,14 @@ func (self *syntheticFastNativeFixture) startDeviceProcess(t testing.TB, process
 	config.PlatformUrl = fmt.Sprintf("wss://%s:%d", self.environment.edgeAddress, self.environment.h1Port)
 	config.PlatformCertificate = self.environment.platformTrust[self.environment.deviceEdgeName].h1Certificate
 	config.ResolverCertificate = self.ownedDoh.rootCertificate
+	providers := self.providers
 	config.QualityCount = self.quality
+	if config.OneExit {
+		providers, config.QualityCount = providers[:1], 1
+	}
 	config.PageOrigin = "203.0.113.10"
-	for index := range self.providers {
-		config.ProviderIds = append(config.ProviderIds, self.providers[index].id.String())
+	for index := range providers {
+		config.ProviderIds = append(config.ProviderIds, providers[index].id.String())
 	}
 	for _, address := range appTun.LocalAddresses() {
 		config.TunAddresses = append(config.TunAddresses, address.String())
