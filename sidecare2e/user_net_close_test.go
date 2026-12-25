@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack
 
+// What the NET cases tell the shared close, on a bridge world and on the variant worlds alike.
+
 package sidecare2e
 
 import (

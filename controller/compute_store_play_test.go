@@ -273,7 +273,8 @@ func TestPlayRenewalsCreditedOnceEachUnderOneToken(t *testing.T) {
 // Replacements, upgrades Play prorates, grant the new tier's grant less the old tier's for the part of its period
 // Play gives back, so two changes in a sitting grant about the largest tier's grant (TIER-2); one that keeps the old
 // plan's billing date, as the app asks Play for, the part of the difference it is charged, an hour's in the last hour;
-// a replacement of Pro's own subscription, none of compute's, grants the whole.
+// a tier bought again for a whole month grants the whole, and so does a replacement of Pro's own subscription, none of
+// compute's.
 func TestPlayReplacementGrantsTheDifference(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		store := newTestComputeStoreEnv(tb)
@@ -299,7 +300,7 @@ func TestPlayReplacementGrantsTheDifference(t *testing.T) {
 		kept := store.network()
 		changed := start.Truncate(time.Second)
 		end := changed.Add(time.Hour)
-		begin := end.AddDate(0, -1, 0)
+		begin := computePlayMonths(end, -1)
 		fake.subscription("token_synthetic_kept_mini", testComputeMini, "GPA.2222-2222-2222-22226", begin, end, kept.String(), "")
 		if result := testPlayReport(store.ctx, play, kept, testComputeMini, "token_synthetic_kept_mini"); result.Status != VerifyPurchaseStatusCredited {
 			tb.Fatalf("the plan before the last hour: %s", result.Status)
@@ -314,6 +315,21 @@ func TestPlayReplacementGrantsTheDifference(t *testing.T) {
 		if want := (ultra - testComputeTierGrantCredits(sidecar.ComputeTierMini, testComputeCpu1HourNanoUsd)) * part; !testComputeCreditedIs(store.credited(kept)-before, want) || 1 < want {
 			tb.Fatalf("a replacement an hour before the renewal credited %v, want %v", store.credited(kept)-before, want)
 		}
+		// a plan cancelled and bought again, a whole month charged: Play may end it seconds short of the calendar's
+		again := store.network()
+		fake.subscription("token_synthetic_before", testComputeMini, "GPA.2222-2222-2222-22224", changed.Add(-20*24*time.Hour), changed.Add(10*24*time.Hour), again.String(), "")
+		if result := testPlayReport(store.ctx, play, again, testComputeMini, "token_synthetic_before"); result.Status != VerifyPurchaseStatusCredited {
+			tb.Fatalf("the plan before it was bought again: %s", result.Status)
+		}
+		before = store.credited(again)
+		fake.subscription("token_synthetic_before", testComputeMini, "GPA.2222-2222-2222-22224", changed.Add(-20*24*time.Hour), changed, again.String(), "")
+		fake.subscription("token_synthetic_again", testComputeMini, "GPA.2222-2222-2222-22225", changed, computePlayMonths(changed, 1).Add(-2*time.Second), again.String(), "token_synthetic_before")
+		if result := testPlayReport(store.ctx, play, again, testComputeMini, "token_synthetic_again"); result.Status != VerifyPurchaseStatusCredited {
+			tb.Fatalf("the plan bought again: %s", result.Status)
+		}
+		if mini := testComputeTierGrantCredits(sidecar.ComputeTierMini, testComputeCpu1HourNanoUsd); !testComputeCreditedIs(store.credited(again)-before, mini) {
+			tb.Fatalf("a month paid whole credited %v, want %v", store.credited(again)-before, mini)
+		}
 		fromPro := store.network()
 		fake.subscription("token_synthetic_pro_plan", "supporter_monthly_26", "GPA.2222-2222-2222-22229", start, start.AddDate(0, 1, 0), fromPro.String(), "")
 		fake.subscription("token_synthetic_from_pro", testComputeMini, "GPA.2222-2222-2222-22228", start.Add(time.Minute), start.Add(time.Minute).AddDate(0, 1, 0), fromPro.String(), "token_synthetic_pro_plan")
@@ -322,6 +338,124 @@ func TestPlayReplacementGrantsTheDifference(t *testing.T) {
 		}
 		if mini := testComputeTierGrantCredits(sidecar.ComputeTierMini, testComputeCpu1HourNanoUsd); !testComputeCreditedIs(store.credited(fromPro), mini) {
 			tb.Fatalf("the replacement of Pro credited %v, not the whole grant %v", store.credited(fromPro), mini)
+		}
+	})
+}
+
+// A plan bought on the 31st has a first month of 28 days in February. A replacement within it is credited for its part of
+// those 28 days, which is what Play charges, not of the 31 a calendar month before its end has; and one that begins a
+// month of its own on the 31st is no replacement that keeps the old plan's.
+func TestPlayReplacementReckonsAShortMonth(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		store := newTestComputeStoreEnv(tb)
+		fake := newTestComputePlayFake(tb)
+		play := newTestComputePlayStore(store, fake)
+		account := server.NewId().String()
+		day := func(month time.Month, day int) time.Time {
+			return time.Date(2027, month, day, 12, 0, 0, 0, time.UTC)
+		}
+		mini := testComputeTierGrantNanoUsd(sidecar.ComputeTierMini, testComputeCpu1HourNanoUsd)
+		ultra := testComputeTierGrantNanoUsd(sidecar.ComputeTierUltra, testComputeCpu1HourNanoUsd)
+		product, _ := sidecar.ComputeStoreProductOfTier(nil, sidecar.ComputeTierUltra)
+		for index, test := range []struct {
+			name string
+			// the replaced plan's start and end, and the replacement's
+			oldStart time.Time
+			oldEnd   time.Time
+			start    time.Time
+			end      time.Time
+			want     int64
+		}{
+			{name: "in a first month of 28 days", oldStart: day(time.January, 31), oldEnd: day(time.February, 14), start: day(time.February, 14), end: day(time.February, 28),
+				want: (ultra - mini) / 2},
+			{name: "in a later month", oldStart: day(time.January, 10), oldEnd: day(time.March, 27), start: day(time.March, 27), end: day(time.April, 10),
+				want: (ultra - mini) * 14 / 31},
+			{name: "with a month of its own from the 31st", oldStart: day(time.January, 10), oldEnd: day(time.February, 10), start: day(time.January, 31), end: day(time.February, 28),
+				want: ultra - mini*10/31},
+		} {
+			oldToken, token := fmt.Sprintf("token_synthetic_short_old_%d", index), fmt.Sprintf("token_synthetic_short_%d", index)
+			orderId := fmt.Sprintf("GPA.5555-5555-5555-5555%d", index)
+			fake.subscription(oldToken, testComputeMini, orderId+"0", test.oldStart, test.oldEnd, account, "")
+			fake.subscription(token, testComputeUltra, orderId, test.start, test.end, account, oldToken)
+			sub, err := play.subscription(store.ctx, token)
+			if err != nil {
+				tb.Fatal(err)
+			}
+			// each division rounds down to the nano-USD
+			if got, err := play.periodGrant(store.ctx, product, sub, orderId); err != nil || got < test.want-1 || test.want+1 < got {
+				tb.Errorf("a replacement %s credits %d nano-USD, %v, want %d", test.name, got, err, test.want)
+			}
+		}
+	})
+}
+
+// The month a replacement falls in is the one Play charges a part of: one that ends on March 31 began on February 28; a
+// second replacement in a plan's first month is still in the month the first plan began; and a plan that took a month of
+// its own as it replaced another began that month itself.
+func TestPlayReplacementFindsTheMonthItFallsIn(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		store := newTestComputeStoreEnv(tb)
+		fake := newTestComputePlayFake(tb)
+		play := newTestComputePlayStore(store, fake)
+		account := server.NewId().String()
+		day := func(month time.Month, day int) time.Time {
+			return time.Date(2027, month, day, 12, 0, 0, 0, time.UTC)
+		}
+		mini := testComputeTierGrantNanoUsd(sidecar.ComputeTierMini, testComputeCpu1HourNanoUsd)
+		pro := testComputeTierGrantNanoUsd(sidecar.ComputeTierPro, testComputeCpu1HourNanoUsd)
+		ultra := testComputeTierGrantNanoUsd(sidecar.ComputeTierUltra, testComputeCpu1HourNanoUsd)
+		product, _ := sidecar.ComputeStoreProductOfTier(nil, sidecar.ComputeTierUltra)
+		type plan struct {
+			productId string
+			start     time.Time
+			end       time.Time
+		}
+		for index, test := range []struct {
+			name string
+			// each plan replaces the one before it, and the last one's first period is credited
+			plans []plan
+			want  int64
+		}{
+			{name: "in a month that ends on the 31st", plans: []plan{
+				{productId: testComputeMini, start: day(time.January, 31), end: day(time.March, 17)},
+				{productId: testComputeUltra, start: day(time.March, 17), end: day(time.March, 31)},
+			}, want: (ultra - mini) * 14 / 31},
+			{name: "that is the second in a first month of 28 days", plans: []plan{
+				{productId: testComputeMini, start: day(time.January, 31), end: day(time.February, 7)},
+				{productId: testComputePro, start: day(time.February, 7), end: day(time.February, 14)},
+				{productId: testComputeUltra, start: day(time.February, 14), end: day(time.February, 28)},
+			}, want: (ultra - pro) / 2},
+			{name: "of a plan that began its own month on the 31st", plans: []plan{
+				{productId: testComputeMini, start: day(time.January, 10), end: day(time.January, 31)},
+				{productId: testComputePro, start: day(time.January, 31), end: day(time.February, 14)},
+				{productId: testComputeUltra, start: day(time.February, 14), end: day(time.February, 28)},
+			}, want: (ultra - pro) / 2},
+		} {
+			token, orderId := "", ""
+			for planIndex, plan := range test.plans {
+				linked := token
+				token = fmt.Sprintf("token_synthetic_month_%d_%d", index, planIndex)
+				orderId = fmt.Sprintf("GPA.6666-6666-6666-666%d%d", index, planIndex)
+				fake.subscription(token, plan.productId, orderId, plan.start, plan.end, account, linked)
+			}
+			sub, err := play.subscription(store.ctx, token)
+			if err != nil {
+				tb.Fatal(err)
+			}
+			// each division rounds down to the nano-USD
+			if got, err := play.periodGrant(store.ctx, product, sub, orderId); err != nil || got < test.want-1 || test.want+1 < got {
+				tb.Errorf("a replacement %s credits %d nano-USD, %v, want %d", test.name, got, err, test.want)
+			}
+		}
+
+		// and a period's Pro begins where the last one ended
+		fake.subscription("token_synthetic_month_31", testComputeMini, "GPA.6666-6666-6666-66690", day(time.January, 31), day(time.March, 31), account, "")
+		sub, err := play.subscription(store.ctx, "token_synthetic_month_31")
+		if err != nil {
+			tb.Fatal(err)
+		}
+		if start, end, err := computePlayPaidPeriod(sub); err != nil || !start.Equal(day(time.February, 28)) || !end.Equal(day(time.March, 31)) {
+			tb.Errorf("the period that ends on March 31 is %s to %s, %v", start, end, err)
 		}
 	})
 }

@@ -146,7 +146,9 @@ var ErrNetworkMemberExists = errors.New("The user is already a member of the net
 type AddNetworkMemberArgs struct {
 	// nil for a member_id new to this join, as every join takes. A personal
 	// network's conversion into a team in place names its owner's user id,
-	// the member its personal network named (network_team_model.go)
+	// the member its personal network named (network_team_model.go), and the
+	// join of a person the team's IdP provisioned the id the IdP was answered,
+	// which no other join is given (takeNetworkScimUserIdInTx)
 	MemberId  *server.Id
 	NetworkId server.Id
 	UserId    server.Id
@@ -513,7 +515,7 @@ func NetworkMembersCommandArgs(body []byte) (*GetNetworkMembersArgs, error) {
 	return args, nil
 }
 
-// GET /network/members: the members of the session's network, a team on the team
+// GET /network/members: the members of the session's network, a team on any
 // tier, in member_id order, at most the settings' MemberReadLimit at a time.
 //
 // A member whose role holds RolePermissionMembers reads them, an Owner or an
@@ -535,7 +537,7 @@ func (self *networkTeams) getMembers(args *GetNetworkMembersArgs, clientSession 
 	if byJwt == nil || byJwt.ClientId != nil {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkMembersRefusedMessage)
 	}
-	if err := self.requireTeamTier(ctx, byJwt.NetworkId); err != nil {
+	if err := allowTeamOffTier(ctx, byJwt.NetworkId, self.requireTeamTier(ctx, byJwt.NetworkId)); err != nil {
 		return nil, err
 	}
 

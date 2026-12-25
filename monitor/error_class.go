@@ -154,6 +154,10 @@ func classifyObservationError(err error) string {
 	if errors.As(err, &logQueryError) {
 		return logQueryError.class
 	}
+	var censusBound *migrationCensusBoundError
+	if errors.As(err, &censusBound) {
+		return observationErrorClassBoundExceeded
+	}
 
 	var signupQualityFailure *signupQualityObservationError
 	if errors.As(err, &signupQualityFailure) && signupQualityFailure != nil {
@@ -233,6 +237,10 @@ func classifyObservationError(err error) string {
 func observationFailureAction(err error, errorClass, fallback string) string {
 	if sshAdmissionFailurePhases(err) != "" {
 		return "Inspect the private shared SSH queue and exact local owner generation. The phase markers identify local acquisition, release or unknown-phase failures in the returned error tree. Preserve active reservations until transport children join or the original owner cgroup is proved empty. Correlate native process evidence before inferring contact, completion or a host fault; keep the existing concurrency limits."
+	}
+	var censusBound *migrationCensusBoundError
+	if errors.As(err, &censusBound) {
+		return "The migration census is over the named bound of MigrationCensusSettings (undivided-statement: this monitor's source cannot read it in parts), so no published schema was checked. Every run fails the same way until the monitor changes; restoring database access does not help. Measure the census of this binary, qualify a larger bound against PostgreSQL's planner memory (MIGRATION-CENSUS.txt), and deploy that monitor. Until then compare the published schema by hand after each migration. Never send the census as one statement."
 	}
 	if errorClass == observationErrorClassSSHExit255 {
 		return "Determine whether status 255 came from SSH transport/authentication or the remote command. Correlate failures across independent targets with bounded observer route and intended VPN-session evidence before attributing local overlay loss. Restore the proved observation path and rerun every affected signal."

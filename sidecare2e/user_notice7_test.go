@@ -50,6 +50,7 @@ type notice7Mailbox struct {
 	sent      []string
 }
 
+// Keeps the codes that an account's mails bring, by their address.
 func (self *notice7Mailbox) SendAccountMessageTemplate(recipient string, template controller.Template, _ ...any) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -92,6 +93,7 @@ func (self *notice7Mailbox) take(template string) []string {
 	return taken
 }
 
+// NOTICE-7's world with its mailbox, and the notices already read.
 type notice7World struct {
 	*World
 	api     *sidecart3.T3Api
@@ -110,6 +112,7 @@ type notice7Team struct {
 	ownerOfRecord server.Id
 }
 
+// Makes a Team of Ana's with Ben in it.
 func (self *notice7World) newTeam(ctx context.Context, t testing.TB, name string, benDeviceCount int) *notice7Team {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
@@ -237,6 +240,7 @@ func (self *notice7World) signIn(ctx context.Context, t testing.TB, email string
 	return "Bearer " + *result.Network.ByJwt, signedIn
 }
 
+// Holds that the email and the password sign nobody in.
 func (self *notice7World) requireNoSignIn(ctx context.Context, t testing.TB, when string, email string, password string) {
 	t.Helper()
 	status, body, err := self.api.Call(ctx, http.MethodPost, "/auth/login-with-password", "",
@@ -448,6 +452,7 @@ type notice7Removal struct {
 	ask func(ctx context.Context, t testing.TB, world *notice7World, team *notice7Team) bool
 }
 
+// Every way a device's access to a network ends.
 func newNotice7Removals() []*notice7Removal {
 	return []*notice7Removal{{
 		how: "the Owner's removal",

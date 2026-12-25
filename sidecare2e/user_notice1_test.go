@@ -228,7 +228,7 @@ func (self *noticeReleases) shapes(ctx context.Context) []string {
 func noticeEngineManifest(platform string) *sidecar.InferManifest {
 	return &sidecar.InferManifest{Version: 1, Support: true, Models: []*sidecar.InferManifestModel{}, Engines: []*sidecar.InferManifestEngine{{
 		Platform: platform, Version: "v0.19.1", GpuPlugins: []*sidecar.InferManifestFile{},
-		Libraries: []*sidecar.InferManifestFile{{Name: "engine.bin", Url: "https://engines.example/engine.bin", ByteCount: 1 << 20, Sha256: strings.Repeat("a1", 32)}},
+		Libraries: []*sidecar.InferManifestFile{{Name: "engine.bin", Url: "https://engines.example/engine.bin", ByteCount: 1024 * 1024, Sha256: strings.Repeat("a1", 32)}},
 	}}}
 }
 
@@ -236,7 +236,7 @@ func noticeEngineManifest(platform string) *sidecar.InferManifest {
 func noticeClassifierManifest(platform string) *sidecar.SafetyManifest {
 	return &sidecar.SafetyManifest{Version: 1, Release: "2026.12.2-notice", Models: []*sidecar.SafetyManifestModel{}, Runtimes: []*sidecar.SafetyManifestRuntime{{
 		Platform: platform, Version: "1.22.0", ApiVersion: 22,
-		Library: &sidecar.SafetyManifestFile{Name: "runtime.bin", Url: "https://engines.example/runtime.bin", ByteCount: 1 << 20, Sha256: strings.Repeat("b2", 32)},
+		Library: &sidecar.SafetyManifestFile{Name: "runtime.bin", Url: "https://engines.example/runtime.bin", ByteCount: 1024 * 1024, Sha256: strings.Repeat("b2", 32)},
 	}}}
 }
 

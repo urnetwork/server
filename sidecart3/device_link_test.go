@@ -17,6 +17,7 @@ type linkTestTransport struct {
 	requestCount int
 }
 
+// Answers the first word of a stream that goes on until request ends.
 func (self *linkTestTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	self.requestCount += 1
 	reader, writer := io.Pipe()

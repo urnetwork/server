@@ -1,5 +1,7 @@
 package sidecart3
 
+// An app's own device in a T3 world, beside the devices the world starts itself.
+
 import (
 	"github.com/urnetwork/sidecar"
 )

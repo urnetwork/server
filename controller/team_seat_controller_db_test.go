@@ -33,6 +33,7 @@ type testSeatTeam struct {
 	payer          *session.ClientSession
 }
 
+// The Team, its second month paid, and its three people signed in.
 func newTestSeatTeam(t testing.TB, ctx context.Context, name string) *testSeatTeam {
 	t.Helper()
 	env := newTeamStripeTestEnv(t)
@@ -83,6 +84,7 @@ func (self *testSeatTeam) join(t testing.TB, ctx context.Context, label string) 
 	return accepted
 }
 
+// GET /network/team-seats, which must answer.
 func (self *testSeatTeam) seats(t testing.TB, clientSession *session.ClientSession) *GetNetworkTeamSeatsResult {
 	t.Helper()
 	result, err := GetNetworkTeamSeats(clientSession)
@@ -92,6 +94,7 @@ func (self *testSeatTeam) seats(t testing.TB, clientSession *session.ClientSessi
 	return result
 }
 
+// POST /network/team-seat-quote, which must quote count seats.
 func (self *testSeatTeam) quote(t testing.TB, clientSession *session.ClientSession, count int64) *QuoteTeamSeatsResult {
 	t.Helper()
 	result, err := QuoteTeamSeats(&QuoteTeamSeatsArgs{Seats: count}, clientSession)
@@ -101,6 +104,7 @@ func (self *testSeatTeam) quote(t testing.TB, clientSession *session.ClientSessi
 	return result
 }
 
+// POST /network/team-seat-approve, whose answer may be a refusal.
 func (self *testSeatTeam) approve(t testing.TB, clientSession *session.ClientSession, orderId server.Id) *ApproveTeamSeatsResult {
 	t.Helper()
 	result, err := ApproveTeamSeats(&ApproveTeamSeatsArgs{OrderId: orderId}, clientSession)
@@ -117,6 +121,7 @@ func testSetTeamSeatNow(t testing.TB, now func() time.Time) {
 	t.Cleanup(func() { teamSeatNow = previous })
 }
 
+// Fails the case where refusal is not code with words for the person.
 func requireTeamSeatError(t testing.TB, refusal *TeamSeatError, code string) {
 	t.Helper()
 	if refusal == nil || refusal.Code != code || refusal.Message == "" {
@@ -280,6 +285,50 @@ func TestTeamSeatApprovalsThatFail(t *testing.T) {
 	})
 }
 
+// The person who approved a seat, and the one who removed it, leaves while Stripe works on it. What Stripe did is the
+// Team's all the same: the seat lets in who waits for it, and then stops renewing, with no second request and no event.
+func TestTeamSeatIsRecordedThoughItsPersonLeft(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestSeatTeam(t, ctx, "left")
+		for _, label := range []string{"third", "fourth", "fifth"} {
+			self.join(t, ctx, label)
+		}
+		connect.AssertEqual(t, self.join(t, ctx, "sixth").WaitingForSeat, true)
+		// the answer finds nobody, whatever it is
+		leaving := func(send func(leavingSession *session.ClientSession)) {
+			t.Helper()
+			leavingCtx, leave := context.WithCancel(ctx)
+			defer leave()
+			self.env.seats.setPersonLeaves(leave)
+			server.HandleError(func() { send(session.Testing_CreateClientSession(leavingCtx, self.owner.ByJwt)) })
+			if leavingCtx.Err() == nil {
+				t.Fatal("the request never reached Stripe")
+			}
+		}
+
+		quote := self.quote(t, self.owner, 1)
+		leaving(func(leavingSession *session.ClientSession) {
+			ApproveTeamSeats(&ApproveTeamSeatsArgs{OrderId: *quote.OrderId}, leavingSession)
+		})
+		_, charges := self.env.seats.applied()
+		connect.AssertEqual(t, charges, []int64{quote.AmountCents})
+		connect.AssertEqual(t, model.GetPendingTeamSeatOrder(ctx, self.networkId) == nil, true)
+		seats := self.seats(t, self.owner).Seats
+		connect.AssertEqual(t, []int64{seats.Paid, seats.Renews, seats.Used, seats.WaitingCount}, []int64{6, 6, 6, 0})
+
+		// a seat nobody holds, to stop renewing
+		connect.AssertEqual(t, self.approve(t, self.owner, *self.quote(t, self.owner, 1).OrderId).Paid, true)
+		leaving(func(leavingSession *session.ClientSession) {
+			RemoveTeamSeats(&RemoveTeamSeatsArgs{Seats: 1, Renews: 7}, leavingSession)
+		})
+		connect.AssertEqual(t, self.env.seats.quantity(self.subscriptionId), int64(1))
+		connect.AssertEqual(t, model.GetPendingTeamSeatOrder(ctx, self.networkId) == nil, true)
+		seats = self.seats(t, self.owner).Seats
+		connect.AssertEqual(t, []int64{seats.Paid, seats.Renews, seats.Used}, []int64{7, 6, 6})
+	})
+}
+
 // The Owner and the Billing admin each read a price for one seat and approve at once: one seat is bought and charged,
 // and the other is told that the seats changed or are being bought.
 func TestTeamSeatTwoApproversBuyOneSeat(t *testing.T) {
@@ -295,7 +344,9 @@ func TestTeamSeatTwoApproversBuyOneSeat(t *testing.T) {
 			group.Add(1)
 			go func() {
 				defer group.Done()
-				results[i], errs[i] = ApproveTeamSeats(&ApproveTeamSeatsArgs{OrderId: orderIds[i]}, sessions[i])
+				server.HandleError(func() {
+					results[i], errs[i] = ApproveTeamSeats(&ApproveTeamSeatsArgs{OrderId: orderIds[i]}, sessions[i])
+				}, func(err error) { errs[i] = err })
 			}()
 		}
 		group.Wait()

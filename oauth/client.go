@@ -31,6 +31,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 )
 
 var (
@@ -494,52 +495,9 @@ func validateCimdUrl(documentUrl *url.URL) error {
 }
 
 // Reports whether an address is a public internet host a client id metadata
-// document may be fetched from. An ipv4-mapped address is judged as the ipv4
-// address it carries.
+// document may be fetched from (model.PublicInternetAddress).
 func publicAddr(addr netip.Addr) bool {
-	addr = addr.Unmap()
-	// global unicast leaves out loopback, link-local, multicast, unspecified
-	// and the ipv4 broadcast address
-	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
-		return false
-	}
-	for _, prefix := range nonPublicPrefixes {
-		if prefix.Contains(addr) {
-			return false
-		}
-	}
-	return true
-}
-
-// Global unicast ranges that are not public internet hosts (the iana
-// special-purpose registries), or that carry an ipv4 address a host
-// translates or tunnels to. The documentation ranges are left out: nothing is
-// reached at one.
-var nonPublicPrefixes = []netip.Prefix{
-	// "this network"
-	netip.MustParsePrefix("0.0.0.0/8"),
-	// shared address space: carrier-grade nat, and the overlay networks that
-	// number hosts from it
-	netip.MustParsePrefix("100.64.0.0/10"),
-	// ietf protocol assignments
-	netip.MustParsePrefix("192.0.0.0/24"),
-	// benchmarking
-	netip.MustParsePrefix("198.18.0.0/15"),
-	// reserved
-	netip.MustParsePrefix("240.0.0.0/4"),
-	// ipv4-compatible (deprecated): carries an ipv4 address
-	netip.MustParsePrefix("::/96"),
-	// nat64, well-known and local-use: carries an ipv4 address
-	netip.MustParsePrefix("64:ff9b::/96"),
-	netip.MustParsePrefix("64:ff9b:1::/48"),
-	// discard-only
-	netip.MustParsePrefix("100::/64"),
-	// ietf protocol assignments, teredo among them
-	netip.MustParsePrefix("2001::/23"),
-	// 6to4: carries an ipv4 address
-	netip.MustParsePrefix("2002::/16"),
-	// site-local (deprecated)
-	netip.MustParsePrefix("fec0::/10"),
+	return model.PublicInternetAddress(addr)
 }
 
 // The fetch's connections are checked at the address each one is made to,

@@ -55,6 +55,7 @@ type userEncSource struct {
 
 var _ sidecar.EnclaveEgressHost = (*userEncSource)(nil)
 
+// The source with its own egress acts, filed at the desk's gate as ur daemon files them.
 func newUserEncSource(source *userImportRoomSource) (*userEncSource, error) {
 	core := source.device.Sidecar()
 	follower := core.ConfigFollower()
@@ -103,18 +104,21 @@ func (self *userEncSource) countMeasured(enclaveId sidecar.Id, file *sidecar.Enc
 	self.measured[enclaveId] = file
 }
 
+// Gives an exit the name that Dana knows it by.
 func (self *userEncSource) nameExit(name string, id sidecar.Id) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.exits[name] = id
 }
 
+// Has the enclave's daemon report whether untrusted input came in while its internet was off.
 func (self *userEncSource) reportTainted(took bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.tookTainted = took
 }
 
+// Quotes the network's indexer from now on, for this many mailboxes. None ends the offer.
 func (self *userEncSource) offerIndexer(mailboxCount int) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -154,6 +158,7 @@ func (self *userEncSource) QuoteIndexer(ctx context.Context, _ sidecar.Id, reser
 	return quote, ctx.Err()
 }
 
+// A world with Dana's enclaves and the sources that provision them.
 type userEncWorld struct {
 	*userImportRoomWorld
 	source *userEncSource
@@ -163,6 +168,7 @@ type userEncWorld struct {
 	answered map[string]bool
 }
 
+// A room that runs commands, and one disclosure of its provider's that every step can accept.
 func newUserEncSettings(name string) *userImportRoomWorldSettings {
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Commands = name, true
@@ -284,12 +290,14 @@ func (self *userEncWorld) followLedger() {
 	self.computeLedgerWorld.clock.AdvanceTo(time.Now().Add(time.Minute))
 }
 
+// The params of a method that takes an enclave by its name.
 type userEncNamed struct {
 	Network string `json:"network"`
 	Locale  string `json:"locale"`
 	Name    string `json:"name"`
 }
 
+// The params of an act on one of an enclave's agents.
 type userEncAgentAct struct {
 	Agent      sidecar.Id       `json:"agent"`
 	Act        sidecar.AgentAct `json:"act"`
@@ -297,18 +305,21 @@ type userEncAgentAct struct {
 	SinceN     uint64           `json:"since_n"`
 }
 
+// The params of the list of enclaves.
 type userEncListed struct {
 	Network string `json:"network"`
 	Enclave string `json:"enclave"`
 	Live    bool   `json:"live"`
 }
 
+// The params of a launch, whose review is there once the person has read it.
 type userEncLaunch struct {
 	Network string                       `json:"network"`
 	Spec    sidecar.EnclaveLaunchSpec    `json:"spec"`
 	Review  *sidecar.EnclaveLaunchReview `json:"review"`
 }
 
+// The params of stopping or removing an enclave, with the review the person read.
 type userEncChange struct {
 	Network   string                          `json:"network"`
 	EnclaveId sidecar.Id                      `json:"enclave_id"`
@@ -316,6 +327,7 @@ type userEncChange struct {
 	Review    *sidecar.EnclaveLifecycleReview `json:"review"`
 }
 
+// The params of one setting: its choice to plan, or the plan to confirm.
 type userEncChoice[Review any] struct {
 	Network   string     `json:"network"`
 	EnclaveId sidecar.Id `json:"enclave_id"`
@@ -329,6 +341,7 @@ type userEncSetting[Review any] interface {
 	Confirm(context.Context, Review, sidecar.SidecarActOrigin) error
 }
 
+// A setting's two methods, as ur daemon serves them: plan reads, and save takes the person's yes to that same plan.
 func userEncSettingMethods[Review any, Setting userEncSetting[Review]](plan string, save string, open func() (Setting, error)) []*sidecar.DaemonMethod {
 	return []*sidecar.DaemonMethod{
 		userTeeOfferMethod(plan, false, func(ctx context.Context, params *userEncChoice[Review]) (any, error) {
@@ -351,6 +364,7 @@ func userEncSettingMethods[Review any, Setting userEncSetting[Review]](plan stri
 	}
 }
 
+// The params of releasing held versions, with the list the person read.
 type userEncReleased struct {
 	EnclaveId sidecar.Id                  `json:"enclave_id"`
 	List      *sidecar.HarnessReleaseList `json:"list"`
@@ -534,6 +548,7 @@ func (self *userEncWorld) running(ctx context.Context, t testing.TB, name string
 	return self.sponsor.requireRunning(ctx, file.EnclaveId, last.Incarnation)
 }
 
+// The desk's settings of the enclave that has this name.
 func (self *userEncWorld) file(ctx context.Context, t testing.TB, name string) *sidecar.EnclaveSettingsFile {
 	t.Helper()
 	store, err := self.desk.core.EnclaveSettingsStore()
@@ -945,6 +960,7 @@ type userEncPhone struct {
 	read map[string]uint64
 }
 
+// Opens the phone's link to the enclave's Harness, and says what its relay saw where that fails.
 func (self *userEncWorld) manage(ctx context.Context, t testing.TB, room *userImportRoom, name string) *userEncPhone {
 	t.Helper()
 	phone := self.phoneBy(ctx, t, room, name)
@@ -985,6 +1001,7 @@ func (self *userEncPhone) launch(ctx context.Context, t testing.TB, name string)
 	return agentId
 }
 
+// Follows each agent from the last event the phone has read of it.
 func (self *userEncPhone) follow(ctx context.Context, t testing.TB) {
 	t.Helper()
 	agents := []string{}
@@ -1057,12 +1074,15 @@ func (self *userEncPhone) awaitLongTurn(ctx context.Context, t testing.TB, agent
 	turn, from := &userToolTurn{calls: map[string]*userToolCall{}}, self.read[agentId]
 	var read []*sidecar.HarnessEvent
 	awaitPassiveVaultWithinT3(t, ctx, limit, "the turn of the enclave's agent", func(step context.Context) (bool, error) {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		if self.broken != nil {
-			return false, fmt.Errorf("%w; the enclave's model answered with these faults: %q", self.broken, self.modelFaults())
+		events, broken := func() ([]*sidecar.HarnessEvent, error) {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			return slices.Clone(self.events), self.broken
+		}()
+		if broken != nil {
+			return false, fmt.Errorf("%w; the enclave's model answered with these faults: %q", broken, self.modelFaults())
 		}
-		read = slices.DeleteFunc(slices.Clone(self.events), func(event *sidecar.HarnessEvent) bool { return event.Agent != agentId || event.Seq <= from })
+		read = slices.DeleteFunc(events, func(event *sidecar.HarnessEvent) bool { return event.Agent != agentId || event.Seq <= from })
 		return slices.ContainsFunc(read, func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventAgentSettled }), step.Err()
 	})
 	for _, event := range read {
@@ -1164,7 +1184,7 @@ func userEncUsers(room *userImportRoom, text string) []string {
 // Prints the goroutines whose stacks hold one of texts, for a wait whose parts log nothing.
 func tellUserEncStacks(t testing.TB, texts ...string) {
 	t.Helper()
-	stacks := make([]byte, 64<<20)
+	stacks := make([]byte, 64*1024*1024)
 	stacks = stacks[:runtime.Stack(stacks, true)]
 	for _, stack := range strings.Split(string(stacks), "\n\n") {
 		if slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(stack, text) }) {
@@ -1173,6 +1193,7 @@ func tellUserEncStacks(t testing.TB, texts ...string) {
 	}
 }
 
+// What a bash call of the turn came to. A failed call fails the case.
 func readUserEncShell(t testing.TB, turn *userToolTurn, id string) *userEncShell {
 	t.Helper()
 	call, shell := turn.call(t, id), &userEncShell{}

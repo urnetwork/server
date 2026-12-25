@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// The desk the SCOPE cases share: a laptop with a harness through the gateway, a phone, and a mailbox with a sign-in
+// code in it.
+
 package sidecare2e
 
 import (
@@ -83,6 +86,7 @@ type userScopeAgent struct {
 	next, count int
 }
 
+// Starts an agent on model that may read mail and nothing else.
 func (self *userScopeDesk) newAgent(ctx context.Context, t testing.TB, name, model string, script func(t testing.TB, callId string, arguments string)) *userScopeAgent {
 	t.Helper()
 	agent, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: model, Tools: []string{sidecar.HarnessToolMailRead}})

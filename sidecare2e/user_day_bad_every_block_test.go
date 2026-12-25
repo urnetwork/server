@@ -140,6 +140,7 @@ func loseUserDay4EveryBlock(churn *churnLoadCase, round int) {
 	t.Helper()
 	ctx, cancel := world.StepContext(t.Context(), settings.CheckTimeout)
 	defer cancel()
+	// the run's seed, so that a failed run can be made again as it was
 	random := rand.New(rand.NewPCG(settings.Seed, uint64(2000+round)))
 
 	// what each capability holds before

@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// STORE-4 with a stock ur: on two laptops of a Team, and over a person's NAS.
+
 package sidecare2e
 
 import (
@@ -31,7 +33,7 @@ const (
 	// the file that held a secret, which goes whole
 	userStore4SecretPath = "keep/secret.bin"
 	// past what a commit carries inline, so each version has objects a drop frees
-	userStore4FileByteCount = 64 << 10
+	userStore4FileByteCount = 64 * 1024
 )
 
 // STORE-4 with a stock `ur` on both laptops, beside TestE2eUserStore4's apps: Ana drops a folder's old history at her
@@ -97,6 +99,7 @@ type userStore4Laptops struct {
 	cancelled string
 }
 
+// Makes acme with its two people, enrolls their devices and shares the repo.
 func newUserStore4Laptops(ctx context.Context, t testing.TB, home *userVariantWorld, closing *caseClose) *userStore4Laptops {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
@@ -157,6 +160,7 @@ func newUserStore4Laptops(ctx context.Context, t testing.TB, home *userVariantWo
 	return self
 }
 
+// Writes the versions the case drops, once the repo takes format 2.
 func (self *userStore4Laptops) write(ctx context.Context, t testing.TB) {
 	t.Helper()
 	userRecoveryWait(ctx, t, "the repo's format 2 on Ana's device", func() (bool, error) {
@@ -489,6 +493,7 @@ func eraseUserStore4File(ctx context.Context, t testing.TB, closing *caseClose, 
 	away.AwaitStorage(ctx, t, mode)
 }
 
+// Hands the close the repo's files, each with the versions that are left.
 func (self *userStore4Laptops) arrangeClose(ctx context.Context, t testing.TB) {
 	t.Helper()
 	repo := self.phone.app.Core().EvsClient().Repo(self.repo.RepoId())

@@ -58,8 +58,8 @@ type EvsRepoRead struct {
 	// repo/ and its ETag, nil when the repo was never placed or its create never wrote repo/
 	Object *protocol.EvsRepoObject
 	Etag   string
-	// why a signerless move cannot take it, empty when it can: a state no such move takes (keying, or a migration's
-	// moving, arriving or moved), or an active or deleted repo/ naming another network
+	// why a signerless move cannot take it, empty when it can or when nothing is left for one: a state no such move
+	// takes (keying, or a migration's moving or arriving), or an active or deleted repo/ naming another network
 	Left string
 }
 
@@ -88,6 +88,11 @@ func (self *EvsRepoRead) MovedUnder(deletionId sidecar.Id) bool {
 	return err == nil && named == deletionId
 }
 
+// Whether its content moved to another store of the network's, leaving a tombstone that holds none (QD-1559).
+func (self *EvsRepoRead) MovedAway() bool {
+	return self.Object != nil && self.Object.GetState() == protocol.EvsRepoState_EVS_REPO_MOVED
+}
+
 // Whether nothing of it is left to shred: never placed, or shredded under any deletion.
 func (self *EvsRepoRead) Shredded() bool {
 	return self.Object == nil || self.Object.GetState() == protocol.EvsRepoState_EVS_REPO_SHREDDED
@@ -110,7 +115,7 @@ func ReadPlacedRepo(ctx context.Context, blobs sidecar.BlobStore, firstCluster s
 }
 
 // repo/ on the repo's cluster. No signerless move takes a keying repo, which no transition takes to shredding, nor an
-// active or deleted one whose repo/ names another network.
+// active or deleted one whose repo/ names another network. One that moved away needs none.
 func RereadRepo(ctx context.Context, cluster sidecar.BlobCluster, networkId server.Id, repoId sidecar.Id) (*EvsRepoRead, error) {
 	object, etag, err := sidecar.ReadEvsRepoObject(ctx, cluster, repoId)
 	if errors.Is(err, sidecar.ErrEvsRepoNotFound) {
@@ -125,7 +130,7 @@ func RereadRepo(ctx context.Context, cluster sidecar.BlobCluster, networkId serv
 		if len(object.GetNetworkId()) == 16 && sidecar.Id(object.GetNetworkId()) != sidecar.Id(networkId) {
 			read.Left = repoLeftAnotherNetwork
 		}
-	case protocol.EvsRepoState_EVS_REPO_SHREDDING, protocol.EvsRepoState_EVS_REPO_SHREDDED:
+	case protocol.EvsRepoState_EVS_REPO_SHREDDING, protocol.EvsRepoState_EVS_REPO_SHREDDED, protocol.EvsRepoState_EVS_REPO_MOVED:
 	default:
 		read.Left = object.GetState().String()
 	}
@@ -944,32 +949,61 @@ func (self *downgradeGraceDeleteRun) finishIfDone(due *model.DowngradeGraceDue, 
 	return nil
 }
 
+// Whether the config repo a suspended network keeps stands where its bytes can be counted for good: active, or moved
+// home with the store, whose last bytes its own frees take. One that a move has stopped is decided by that move.
+func suspensionConfigSettled(retained *EvsRepoRead) bool {
+	state := retained.Object.GetState()
+	return retained.Object.GetKind() == protocol.RepoKind_REPO_KIND_CONFIG &&
+		(state == protocol.EvsRepoState_EVS_REPO_ACTIVE || state == protocol.EvsRepoState_EVS_REPO_MOVED)
+}
+
+// The bytes the config repo a suspended network keeps still holds, false while it is not settled. No placement, or one
+// whose create never wrote repo/, means the config payload was never created, so there are none.
+func (self *downgradeGraceDeleteRun) retainedConfigByteCount(due *model.DowngradeGraceDue, counter *evsservice.NightlyPass) (byteCount int64, settled bool, returnErr error) {
+	retained, err := ReadPlacedRepo(self.ctx, self.deps.Blobs, self.firstCluster, due.NetworkId, self.configRepoId)
+	if err != nil {
+		return 0, false, err
+	}
+	if retained.Object == nil {
+		return 0, true, nil
+	}
+	if !suspensionConfigSettled(retained) {
+		glog.Errorf("[quota][grace]%s's suspension stays open: its config repo is %s and of kind %s: the chain goes on, and the next look reads it again\n",
+			due.NetworkId, retained.Object.GetState(), retained.Object.GetKind())
+		return 0, false, nil
+	}
+	byteCount, err = counter.StoredRepoBytes(self.ctx, retained.Cluster, self.configRepoId, sidecar.Id(due.NetworkId))
+	if err != nil {
+		return 0, false, err
+	}
+	return byteCount, true, nil
+}
+
 // A suspended network keeps its log and config repo. Refresh the count only
-// after all other repos are gone or irreversibly held. No placement means
-// the config payload was never created, so there are no retained bytes.
+// after all other repos are gone or irreversibly held.
+// A config repo that is not settled, or does not read, leaves the network due,
+// and no error of the run: the chain would start over at each, and never reach
+// a later network.
 func (self *downgradeGraceDeleteRun) finishStorageSuspension(due *model.DowngradeGraceDue) error {
 	if !self.suspension || self.configRepoId == (sidecar.Id{}) || due.Suspension == nil {
 		return ErrDowngradeGraceDeleteDeps
 	}
 	deps := self.deps.Storage
-	retained, err := ReadPlacedRepo(self.ctx, self.deps.Blobs, self.firstCluster, due.NetworkId, self.configRepoId)
+	counter, err := evsservice.NewNightlyPass(deps.Host, &evsservice.NightlyPassDeps{EvsSettings: deps.Evs})
 	if err != nil {
 		return err
 	}
-	var remaining int64
-	if retained.Cluster != nil {
-		if retained.Object == nil || retained.Object.GetState() != protocol.EvsRepoState_EVS_REPO_ACTIVE ||
-			retained.Object.GetKind() != protocol.RepoKind_REPO_KIND_CONFIG {
-			return errors.New("storage suspension: retained config repo is not active")
+	remaining, settled, err := self.retainedConfigByteCount(due, counter)
+	if err != nil {
+		if ctxErr := self.ctx.Err(); ctxErr != nil {
+			return ctxErr
 		}
-		counter, err := evsservice.NewNightlyPass(deps.Host, &evsservice.NightlyPassDeps{EvsSettings: deps.Evs})
-		if err != nil {
-			return err
-		}
-		remaining, err = counter.StoredRepoBytes(self.ctx, retained.Cluster, self.configRepoId, sidecar.Id(due.NetworkId))
-		if err != nil {
-			return err
-		}
+		// passed, as cluster passes a network whose other repos do not read
+		glog.Errorf("[quota][grace]%s's suspension stays open: its config repo did not read: the chain goes on, and the next look reads it again: %v\n", due.NetworkId, err)
+		return nil
+	}
+	if !settled {
+		return nil
 	}
 	if halted, wait := self.halted(); halted {
 		return &downgradeGraceHaltedError{wait: wait}

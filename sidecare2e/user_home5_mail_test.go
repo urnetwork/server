@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// HOME-5's mail (INTEGRATION.md): what a sender hears while the store is full, and that its own retry then brings the
+// message once.
+
 package sidecare2e
 
 import (

@@ -95,7 +95,7 @@ func TestSecurityNetworkAuthorityNoticeSaysTheSignInRuleChanged(t *testing.T) {
 			"the domain is dropped and the network no longer takes only its sign-in provider's sign-ins",
 		model.SecurityNetworkAuthorityOwnerReauth: "Owners of the network can sign in without its sign-in provider again",
 		model.SecurityNetworkAuthorityIdpRemoved: "A sign-in provider was removed. People who signed in through it now use the network's next provider, " +
-			"or their own account if there is none",
+			"or their own account if there is none. If that provider had ended somebody's access, remove them: the network's admin events name whose access stays open without it",
 	} {
 		notice := &SecurityNetworkAuthorityChangedTemplate{}
 		notice.Changes = []*model.SecurityNetworkAuthorityChange{

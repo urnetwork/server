@@ -989,3 +989,129 @@ func TestAbuseProductionProAndTeamReadAsBefore(t *testing.T) {
 		}
 	})
 }
+
+// A network with more clients than the bound has its contract section cut by client, and the section says so: no
+// contract it lacks is told apart from one that never was.
+func TestProduceLegalRequestContractsPastTheClientBoundSayTruncated(t *testing.T) {
+	requireLegalHoldTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world := newTestProductionWorld(t, ctx)
+		request := world.signedRequest(t, ctx, false)
+		reader, err := NewAbuseReader(server.NewId(), DefaultAbuseSettings())
+		if err != nil {
+			t.Fatal(err)
+		}
+		contracts := func(clientMaxCount int) *AbuseProductionSection {
+			t.Helper()
+			settings := DefaultAbuseProductionSettings()
+			settings.ClientMaxCount = clientMaxCount
+			production, err := reader.ProduceLegalRequest(ctx, request.RequestId, server.NowUtc(), settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return testProductionSection(t, production, "contracts")
+		}
+		// the world has one client, exactly the bound
+		if section := contracts(1); section.State != AbuseProductionStateExported {
+			t.Fatalf("at the bound: %+v", section)
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`INSERT INTO network_client (client_id, network_id, active, description) VALUES ($1, $2, true, 'second')`,
+				server.NewId(), world.networkId,
+			))
+		})
+		if section := contracts(1); section.State != AbuseProductionStateTruncated {
+			t.Fatalf("a client past the bound: %+v", section)
+		}
+		if section := contracts(2); section.State != AbuseProductionStateExported {
+			t.Fatalf("a bound over both: %+v", section)
+		}
+	})
+}
+
+// A production never looks whole when rows it reaches went elsewhere. An account deleted under a hold may still be named
+// by its order, and the sections whose rows the deletion moved into the hold say so; one deleted with no hold, between
+// the sign-offs and the production, says that; and a standing network's section a hold copied rows of keeps its records
+// and says the copies are not among them.
+func TestProduceLegalRequestSaysWhereADeletedAccountsRowsAre(t *testing.T) {
+	requireLegalHoldTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		_, restore := Testing_InMemoryNetworkNameSearch(ctx)
+		defer restore()
+		reader, err := NewAbuseReader(server.NewId(), DefaultAbuseSettings())
+		if err != nil {
+			t.Fatal(err)
+		}
+		produce := func(request *LegalRequest) *AbuseProduction {
+			t.Helper()
+			production, err := reader.ProduceLegalRequest(ctx, request.RequestId, server.NowUtc(), DefaultAbuseProductionSettings())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return production
+		}
+		now := server.NowUtc()
+		held := newTestProductionWorld(t, ctx)
+		caseId := testRetentionHold(t, ctx, held.networkId, now.Add(-time.Hour), now.Add(80*24*time.Hour))
+		body, err := encodeHoldCopyPart(&HoldCopyPartHeader{
+			Version:  holdCopyPartVersion,
+			CaseId:   caseId,
+			Kind:     HoldCopyPartKindRows,
+			Table:    tlsConnectionRecordTable,
+			Columns:  []string{"connection_id"},
+			Complete: true,
+			RowCount: 1,
+		}, [][]byte{[]byte(`["` + server.NewId().String() + `"]`)}, DefaultAbuseHoldCopySettings())
+		if err != nil {
+			t.Fatal(err)
+		}
+		testAbuseExec(t, ctx, `INSERT INTO abuse_legal_hold (network_id, case_id, part, copied_rows) VALUES ($1, $2, 1, $3)`, held.networkId, caseId, body)
+
+		standing := produce(held.signedRequest(t, ctx, true))
+		if section := testProductionSection(t, standing, "edge_connections"); section.State != AbuseProductionStateExported || !strings.Contains(section.Reason, "keeps copies") {
+			t.Errorf("a standing account's copied rows: %+v", section)
+		}
+		for _, name := range []string{"accounts", "identities", "contracts", "abuse_cases"} {
+			if section := testProductionSection(t, standing, name); section.State != AbuseProductionStateExported || section.Reason != "" {
+				t.Errorf("a standing account's %s: %+v", name, section)
+			}
+		}
+
+		unheld := newTestProductionWorld(t, ctx)
+		unheldRequest := unheld.signedRequest(t, ctx, false)
+		for _, networkId := range []server.Id{held.networkId, unheld.networkId} {
+			if removed, _ := RemoveNetwork(ctx, networkId, nil); !removed {
+				t.Fatal("the deletion was refused")
+			}
+		}
+
+		// the order that comes after the deletion still names the held account
+		deleted := produce(held.signedRequest(t, ctx, true))
+		for _, name := range []string{"accounts", "identities"} {
+			if section := testProductionSection(t, deleted, name); section.State != AbuseProductionStateUnavailable ||
+				!strings.Contains(section.Reason, "keeps copies") || len(section.Records) != 0 {
+				t.Errorf("the held account's %s: %+v", name, section)
+			}
+		}
+		if section := testProductionSection(t, deleted, "abuse_cases"); section.State != AbuseProductionStateExported || len(section.Records) == 0 {
+			t.Errorf("the held account's cases: %+v", section)
+		}
+		gone := produce(unheldRequest)
+		for _, name := range []string{"accounts", "identities"} {
+			if section := testProductionSection(t, gone, name); section.State != AbuseProductionStateUnavailable ||
+				!strings.Contains(section.Reason, "no hold in force") || len(section.Records) != 0 {
+				t.Errorf("the unheld account's %s: %+v", name, section)
+			}
+		}
+		// and an account that no hold keeps, or that never was, is no account an order can name
+		if _, _, err := FileLegalRequest(ctx, &LegalRequestArgs{
+			RequestId: server.NewId(), Instrument: LegalInstrumentSubpoena, Country: "US", NetworkIds: []server.Id{unheld.networkId},
+		}, now, DefaultLegalSettings()); !errors.Is(err, ErrLegalRequestInvalid) {
+			t.Fatalf("a request naming a deleted account no hold keeps: %v", err)
+		}
+	})
+}

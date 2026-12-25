@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// STORE-3's large files that no commit needs any more, and the daily prune that gives their room back.
+
 package sidecare2e
 
 import (
@@ -27,7 +29,7 @@ import (
 
 const (
 	// a large file of the case, past what a commit carries inline, so each one has objects of its own in the store
-	userStore3PruneByteCount = 256 << 10
+	userStore3PruneByteCount = 256 * 1024
 	// The prune's window, 30 days in place of which the case has to wait out: the machine that prunes takes it, and every
 	// other device of hers is a stock `ur` with the shipped one.
 	userStore3PruneWindow = 2 * time.Minute
@@ -132,6 +134,7 @@ type userStore3PruneClock struct {
 	offset atomic.Int64
 }
 
+// See sidecar.Clock.
 func (self *userStore3PruneClock) Now() time.Time {
 	return self.RealClock.Now().Add(time.Duration(self.offset.Load()))
 }
@@ -178,6 +181,7 @@ func (self *userStore3Prune) file(t testing.TB, part string) *userStore3PruneFil
 		return file
 	}
 	body := make([]byte, userStore3PruneByteCount)
+	// seeded, so a run repeats byte for byte, and no compression shrinks it
 	if _, err := rand.NewChaCha8([32]byte{38, byte(self.run.Seed), byte(len(self.files))}).Read(body); err != nil {
 		t.Fatal(err)
 	}
@@ -206,6 +210,7 @@ func (self *userStore3Prune) requireFile(t testing.TB, what string, dir string, 
 	}
 }
 
+// The repo's address for Git.
 func (self *userStore3Prune) url() string {
 	return "ur://" + self.world.NetworkId().String() + "/id:" + self.repoId.String()
 }

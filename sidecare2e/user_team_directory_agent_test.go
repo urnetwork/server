@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
-	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -713,10 +712,7 @@ func (self *userTeam6Agents) takeNameBack(ctx context.Context, t testing.TB, ses
 	}
 	answer := make(chan *sdk.SidecarResult, 1)
 	// evs's answer to the withdrawal is lost: her phone pushes the same one again and says hidden once evs has it
-	withdrawal := userLostPush(1, self.team.DirectoryId())
-	ofDirectory, ofPhone := withdrawal.Match, userAskedBy(self.anaPhone.app.Core().Identity().ClientId)
-	withdrawal.Match = func(request *http.Request) bool { return ofDirectory(request) && ofPhone(request) }
-	withdrawing := qualification.disturb(t, self.world, withdrawal)
+	withdrawing := qualification.disturb(t, self.world, userLostPushBy(self.anaPhone.app.Core().Identity().ClientId, self.team.DirectoryId()))
 	s12SdkResult(ctx, t, "take the repo's name back", func(callback sdk.SidecarResultCallback) {
 		directory.RevokeRepo(repoId, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
 			answer <- result

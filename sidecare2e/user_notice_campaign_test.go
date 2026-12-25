@@ -48,6 +48,7 @@ type noticeBrevo struct {
 	strange []string
 }
 
+// Brevo for the test: takes a campaign's messages, or refuses them where the case says so.
 func (self *noticeBrevo) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	response.Header().Set("Content-Type", "application/json")
 	body, err := io.ReadAll(request.Body)
@@ -99,12 +100,14 @@ func (self *noticeBrevo) counts() (mailCount int, refusedCount int) {
 	return len(self.mails), self.refused
 }
 
+// Has Brevo refuse the next count requests.
 func (self *noticeBrevo) refuseNext(count int) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.refuseCount = self.refused + count
 }
 
+// Holds that the campaigns asked for nothing the stand-in does not know.
 func (self *noticeBrevo) requireNothingStrange(t testing.TB) {
 	t.Helper()
 	self.stateLock.Lock()

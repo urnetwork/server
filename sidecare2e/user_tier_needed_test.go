@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// TIER-4: when the plan sheet opens by itself, and when it stays away.
+
 package sidecare2e
 
 import (
@@ -323,6 +325,7 @@ type userTierGateway struct {
 	count int
 }
 
+// The gateway of the device, through the stock command.
 func (self *userTierSheets) openGateway(ctx context.Context, executable string, device *userTierDevice) *userTierGateway {
 	t := self.t
 	t.Helper()

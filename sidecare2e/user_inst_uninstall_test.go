@@ -552,28 +552,29 @@ func userOffUnitAsked(write *computer.Write) bool {
 	return write.Kind == "open" && strings.HasPrefix(write.Path, "/run/user/1000/units/") && strings.HasSuffix(write.Path, ".lock")
 }
 
-// The programs of the units that run, by process id.
+// The programs of the units that run, a Mac's LaunchAgents among them, by process id.
 func (self *userOffComputer) daemons(t testing.TB) map[int]bool {
 	t.Helper()
-	const folder = "/run/user/1000/units"
-	units, err := os.ReadDir(self.Host(folder))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		t.Fatal(err)
-	}
 	pids := map[int]bool{}
-	for _, unit := range units {
-		if !strings.HasSuffix(unit.Name(), ".pid") {
-			continue
-		}
-		data, err := self.ReadFile(folder + "/" + unit.Name())
-		if err != nil {
+	for _, folder := range []string{"/run/user/1000/units", "/run/user/1000/launchd"} {
+		units, err := os.ReadDir(self.Host(folder))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
 		}
-		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-		if err != nil {
-			t.Fatalf("%s: %s names no process: %v", self.Name, unit.Name(), err)
+		for _, unit := range units {
+			if !strings.HasSuffix(unit.Name(), ".pid") {
+				continue
+			}
+			data, err := self.ReadFile(folder + "/" + unit.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+			if err != nil {
+				t.Fatalf("%s: %s names no process: %v", self.Name, unit.Name(), err)
+			}
+			pids[pid] = true
 		}
-		pids[pid] = true
 	}
 	return pids
 }

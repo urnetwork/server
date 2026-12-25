@@ -81,12 +81,14 @@ func (self *userTeam5LyingKeys) tell(lies userTeam5Lies) {
 	self.lies = lies
 }
 
+// What it withheld and replayed, the split claims it told, and what went wrong.
 func (self *userTeam5LyingKeys) told() (withheld int, replayed int, splitClaims []*protocol.GenRotate, err error) {
 	self.liesLock.Lock()
 	defer self.liesLock.Unlock()
 	return self.withheld, self.replayed, slices.Clone(self.splitClaims), errors.Join(self.failures...)
 }
 
+// See http.Handler.
 func (self *userTeam5LyingKeys) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	request := readGkmConcurrencyRequest(r)
 	self.liesLock.Lock()
@@ -172,6 +174,7 @@ type userTeam5Alarms struct {
 	heads     int
 }
 
+// Counts what the device refuses and warns of about one repo.
 func watchUserTeam5Alarms(t testing.TB, core *sidecar.Sidecar, repoId sidecar.Id) *userTeam5Alarms {
 	alarms := &userTeam5Alarms{repoId: repoId}
 	t.Cleanup(core.AddEventCallback(func(event sidecar.SidecarEvent) {
@@ -194,6 +197,7 @@ func watchUserTeam5Alarms(t testing.TB, core *sidecar.Sidecar, repoId sidecar.Id
 	return alarms
 }
 
+// The devices whose changes were refused, and how many alarms there were about heads.
 func (self *userTeam5Alarms) raised() ([]sidecar.Id, int) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

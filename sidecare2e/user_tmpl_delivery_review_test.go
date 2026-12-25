@@ -117,7 +117,9 @@ func TestE2eUserIrev10Template(t *testing.T) {
 		if works, _ := judged(); len(works) != 0 {
 			t.Fatal("the install's own work, which no model did, was judged")
 		}
-		qualification.checkpoint(t, world.World)
+		// Of the three answers Dana gives below, a chaos run loses evs' answer to one: her phone sends it again, and it
+		// counts once.
+		phone := world.phone.core.Identity().ClientId
 
 		// work that passes goes to her tap as before
 		branch := "ur/guardrails/" + world.monday(ctx, t, 1)
@@ -145,14 +147,15 @@ func TestE2eUserIrev10Template(t *testing.T) {
 			t.Fatal("the reviewer sees no change")
 		}
 		world.requireUnsent(ctx, t, repository, branch)
+		tapped := qualification.disturb(t, world.World, userLostPushOf(phone, sidecar.Id{}, nil))
 		world.answer(ctx, t, tap, sdk.SidecarDecisionApprove)
+		tapped()
 		world.delivers(repository, "Guardrails: 20 fixes")
 		first := requireTmplDelivery(t, "the reviewed Monday", world.result(ctx, t, installed, 1), sidecar.ProgramTemplateDeliveryReady, "")
 		if first.Review == nil || !first.Review.Verdict.Pass || first.SentAnyway {
 			t.Fatalf("the first Monday was sent with the review %+v", first.Review)
 		}
 		world.merge(ctx, t, repository, tmplDeliveryNumber(t, first), tmplChecksDana)
-		qualification.checkpoint(t, world.World)
 
 		// failing work gets one more attempt, which is given why, and then waits for her
 		func() {
@@ -174,7 +177,9 @@ func TestE2eUserIrev10Template(t *testing.T) {
 			t.Fatalf("the failing work was judged %d times over %d attempts", len(works), len(attempts))
 		}
 		world.requireUnsent(ctx, t, repository, branch)
+		released := qualification.disturb(t, world.World, userLostPushOf(phone, sidecar.Id{}, nil))
 		world.decideReview(ctx, t, card, sdk.SidecarDecisionApprove)
+		released()
 		// her word releases the review, and the pull request is still hers to open
 		tap = world.waiting(ctx, t, tmplDeliveryOpens)
 		if tap.Action == "delivery_review" {
@@ -188,11 +193,12 @@ func TestE2eUserIrev10Template(t *testing.T) {
 			t.Fatalf("the second Monday was sent as %+v", second)
 		}
 		world.merge(ctx, t, repository, tmplDeliveryNumber(t, second), tmplChecksDana)
-		qualification.checkpoint(t, world.World)
 
 		// off in its settings, the same work goes to her tap unjudged. A template's page names no reviewer (QD-2203), so
 		// the version she approved is read
+		switched := qualification.disturb(t, world.World, userLostPushOf(phone, sidecar.Id{}, nil))
 		world.reviewerOff(ctx, t, installed, approved, repository, preview.Name)
+		switched()
 		store, err := world.laptop.core.ProgramStore()
 		if err != nil {
 			t.Fatal(err)
@@ -213,8 +219,8 @@ func TestE2eUserIrev10Template(t *testing.T) {
 		}
 		world.unshown("the agent's words")
 		// the install, the first Monday's tap, the review she sent anyway and its tap, the reviewer's switch, the last tap
-		tapped := progApproval(tmplChecksRunner)
-		world.closes(ctx, t, 0, slices.Concat(tmplApproved, tapped, tapped, tapped, tmplApproved, tapped),
+		yes := progApproval(tmplChecksRunner)
+		world.closes(ctx, t, 0, slices.Concat(tmplApproved, yes, yes, yes, tmplApproved, yes),
 			map[string]string{"source": tmplInstallCanary, "repository": repository, "the reviewer's reason": reason, "the agent's words": answer})
 		qualification.finish(t)
 	})

@@ -5,6 +5,7 @@ package model
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -556,6 +557,66 @@ func TestGetNetworkAbuseHistory(t *testing.T) {
 		}
 		if got := GetNetworkAbuseHistory(ctx, server.NewId()); len(got) != 0 {
 			t.Fatalf("a network with no action has %d", len(got))
+		}
+	})
+}
+
+// Three copyright cases upheld with kills that a person gave an end still count toward the suspension once each kill has
+// ended by itself. One that a person lifted counts no more, whether before its end or after.
+func TestAbuseHistoryKeepsAnUpheldActionThatEnded(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		now := server.NowUtc().Truncate(time.Second)
+		networkId := server.NewId()
+		reviewerId := server.NewId()
+		// a kill of a case of its own, ended a day after it was taken, and lifted at liftTime by lifterId or, for nil, a machine
+		endedKill := func(host string, takeTime time.Time, liftTime time.Time, lifterId *server.Id) {
+			t.Helper()
+			args := testAbuseCaseArgs(networkId, host)
+			args.Category = AbuseCategoryCopyright
+			caseId, _ := testOpenAbuseCase(t, ctx, args, takeTime)
+			untilTime := takeTime.Add(24 * time.Hour)
+			kill := &AbuseActionArgs{
+				ActionId: server.NewId(), CaseId: caseId, Kind: AbuseActionKindHostKill, Target: host,
+				UntilTime: &untilTime, ReviewerId: &reviewerId, ReviewReason: "the notice holds",
+			}
+			if _, _, err := testRecordAbuseAction(t, ctx, kill, takeTime); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, _, err := testRecordAbuseLift(t, ctx, &AbuseLiftArgs{
+				ActionId: server.NewId(), CaseId: caseId, LiftedActionId: kill.ActionId, ReviewState: AbuseReviewStateLifted, ReviewerId: lifterId,
+			}, liftTime); err != nil {
+				t.Fatal(err)
+			}
+		}
+		upheldCount := func() (count int) {
+			for _, action := range GetNetworkAbuseHistory(ctx, networkId) {
+				if action.Kind == AbuseActionKindHostKill && action.ReviewState == AbuseReviewStateUpheld {
+					count += 1
+				}
+			}
+			return count
+		}
+		target := AbuseTarget{Kind: AbuseTargetKindHost, Name: "next.net.root.example"}
+		suspends := func() bool {
+			step, err := NextAbuseStep(AbuseCategoryCopyright, target, GetNetworkAbuseHistory(ctx, networkId), now, abuseTestSettings())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return slices.Contains(step.ActionKinds, AbuseActionKindNetworkSuspend)
+		}
+
+		day := 24 * time.Hour
+		endedKill("one.net.root.example", now.Add(-90*day), now.Add(-89*day), nil)
+		endedKill("two.net.root.example", now.Add(-60*day), now.Add(-59*day), nil)
+		endedKill("early.net.root.example", now.Add(-50*day), now.Add(-50*day+time.Hour), &reviewerId)
+		endedKill("late.net.root.example", now.Add(-40*day), now.Add(-38*day), &reviewerId)
+		if count := upheldCount(); count != 2 || suspends() {
+			t.Fatalf("%d upheld kills, suspended %t, want the two that ended by themselves and no suspension", count, suspends())
+		}
+		endedKill("three.net.root.example", now.Add(-30*day), now.Add(-29*day), nil)
+		if count := upheldCount(); count != 3 || !suspends() {
+			t.Fatalf("%d upheld kills, suspended %t, want a suspension at the third", count, suspends())
 		}
 	})
 }

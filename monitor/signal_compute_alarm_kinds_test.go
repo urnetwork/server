@@ -34,16 +34,10 @@ type computeAlarmWithoutRule struct {
 }
 
 var computeAlarmsWithoutRule = map[string]*computeAlarmWithoutRule{
-	"search_screen_stale":     {reason: "the lists' age gauge pages as compute-search-screen-stale"},
-	"search_signer_day_check": {reason: "the unbalanced day's gauge pages as compute-search-unattributed"},
-	"search_unattributed": {
-		reason:      "the reconciliation's gauges page as compute-search-unattributed, and no process installs the job",
-		uninstalled: "NewComputeSearchReconcileDay",
-	},
-	"search_day_gap": {
-		reason:      "the reconciliation's gauges page as compute-search-unattributed, and no process installs the job",
-		uninstalled: "NewComputeSearchReconcileDay",
-	},
+	"search_screen_stale":      {reason: "the lists' age gauge pages as compute-search-screen-stale"},
+	"search_signer_day_check":  {reason: "the unbalanced day's gauge pages as compute-search-unattributed"},
+	"search_unattributed":      {reason: "the day's gauges page as compute-search-unattributed"},
+	"search_day_gap":           {reason: "the day's gauges page as compute-search-unattributed"},
 	"search_volume_review":     {reason: "no process installs the volume review", uninstalled: "NewComputeSearchVolumeReview"},
 	"abuse_hold_listener":      {reason: "no process registers a listener of abuse holds", uninstalled: "RegisterComputeAbuseHoldListener"},
 	"direct_usd_topup":         {reason: "no process installs Partner P's dollar account", uninstalled: "NewComputeDirectUsdTopUpJob"},
@@ -138,7 +132,13 @@ func TestEveryComputeAlarmKindHasItsRule(t *testing.T) {
 	for _, family := range computeTestFamilies() {
 		for _, rule := range family.rules {
 			for _, expression := range rule.expressions("synthetic", settings) {
+				// a count names its selector at the window's end and at its start: one reading of the kinds
+				read := map[string]bool{}
 				for _, match := range selector.FindAllStringSubmatch(expression, -1) {
+					if read[match[1]] {
+						continue
+					}
+					read[match[1]] = true
 					for _, kind := range strings.Split(match[1], "|") {
 						if other := rules[kind]; other != "" {
 							t.Errorf("%s reaches %s and %s", kind, other, rule.class)
@@ -210,6 +210,7 @@ func TestComputeAlarmsReachTheirClass(t *testing.T) {
 		{family: computeFamilyLedger, class: "compute-broker-route-fault", kinds: []string{"refusal_code", "hijack_route", "stream_route", "stream_deadline"}},
 		{family: computeFamilyProviders, class: "compute-dispute-day", kinds: []string{"dispute_page"}, pages: true},
 		{family: computeFamilyProviders, class: "compute-provider-balance-unpaged", kinds: []string{"compute_provider_balance"}, pages: true},
+		{family: computeFamilyEnclaves, class: "compute-enclave-room-unknown", kinds: []string{"enclave_room_unknown"}, pages: true},
 		{family: computeFamilySearch, class: "compute-search-admissions-persistent", kinds: []string{"search_admissions_persistent"}, pages: true},
 		{family: computeFamilySearch, class: "compute-search-sanctions-unrecorded", kinds: []string{"search_sanctions_record_write", "search_out_of_band_unknown"}, pages: true},
 		{family: computeFamilySearch, class: "compute-search-report-conflict", kinds: []string{"search_report_conflict", "search_signer_report"}, pages: true},

@@ -43,6 +43,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
+// How soon a list of listeners shows elsewhere, and how the case waits for it.
 type net6HomeSettings struct {
 	// How soon another device shows a change of a list, INTEGRATION.md's minute.
 	ShowTimeout time.Duration
@@ -53,6 +54,7 @@ type net6HomeSettings struct {
 	Seed              uint64
 }
 
+// The values the case runs with.
 func defaultNet6HomeSettings() *net6HomeSettings {
 	return &net6HomeSettings{
 		ShowTimeout:       time.Minute,
@@ -97,6 +99,7 @@ type net6Sockets struct {
 	portPorts map[uint16]uint16
 }
 
+// The machine's listeners that belong to the case, each at the port its person knows it by.
 func (self *net6Sockets) Dump(ctx context.Context) ([]*sidecar.ListenersSocket, error) {
 	sockets, err := self.ListenersDiscoverer.Dump(ctx)
 	if err != nil {
@@ -114,6 +117,7 @@ func (self *net6Sockets) Dump(ctx context.Context) ([]*sidecar.ListenersSocket, 
 	return own, nil
 }
 
+// Has the port a program listens on shown as another.
 func (self *net6Sockets) hold(port uint16, shown uint16) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -126,6 +130,7 @@ type net6Endpoint struct {
 	port uint16
 }
 
+// A loopback address with the endpoint's port.
 func (self net6Endpoint) Addr() net.Addr {
 	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(self.port)}
 }
@@ -135,6 +140,7 @@ type net6Sink struct {
 	bridge *device.Bridge
 }
 
+// UDP's number in an IP packet, or TCP's.
 func net6IpProtocol(wire protocol.ListenersProtocol) uint32 {
 	if wire == net6Udp {
 		return 17
@@ -142,6 +148,7 @@ func net6IpProtocol(wire protocol.ListenersProtocol) uint32 {
 	return 6
 }
 
+// The ports as the device's bridge takes them.
 func net6DevicePorts(ports []sidecar.ListenersListedPort) []device.BridgeListedPort {
 	listed := make([]device.BridgeListedPort, 0, len(ports))
 	for _, port := range ports {
@@ -150,10 +157,12 @@ func net6DevicePorts(ports []sidecar.ListenersListedPort) []device.BridgeListedP
 	return listed
 }
 
+// Hands the listed ports to the bridge.
 func (self *net6Sink) SetListed(set *sidecar.ListenersListedSet, generation uint64) error {
 	return self.bridge.SetListedPorts(net6DevicePorts(set.Ports()), generation)
 }
 
+// Takes ports off the bridge.
 func (self *net6Sink) Remove(ports []sidecar.ListenersListedPort) error {
 	return self.bridge.RemoveListedPorts(net6DevicePorts(ports))
 }
@@ -243,6 +252,7 @@ func newNet6Home(t testing.TB, ctx context.Context, world *World, closing *caseC
 	bridgeSettings := DefaultItBridgeSettings()
 	bridgeSettings.Seed = home.settings.Seed
 	exchange := world.T3().Settings().Exchange
+	// the bridge's random choices come from its seed, so a failed run can be made again
 	bridges := &ItBridgeWorld{
 		t: t, settings: bridgeSettings, world: world, network: team.WorldNetwork,
 		random: rand.New(rand.NewPCG(bridgeSettings.Seed, 0)), exchangeSettings: exchange,
@@ -420,6 +430,7 @@ func (self *net6Machine) list(t testing.TB) *sidecar.ListenersAppList {
 	return list
 }
 
+// The listeners view as the app shows it, with its own device in it.
 func (self *net6Machine) listed() (*sidecar.ListenersAppList, error) {
 	raw, err := self.app.Listeners().List(`{"include_own_view":true}`)
 	if err != nil {
@@ -551,6 +562,7 @@ func net6ShownEntry(device *sidecar.ListenersAppDevice, wire string, port uint16
 	return nil
 }
 
+// The device's own entry for a port, nil without one.
 func net6OwnEntry(device *sidecar.ListenersAppDevice, wire string, port uint16) *sidecar.ListenersAppEntry {
 	for _, entry := range device.Entries {
 		if entry.Proto == wire && entry.Port == uint32(port) && net6OwnBadge(entry) {
@@ -581,6 +593,7 @@ func (self *net6Machine) open(t testing.TB, ctx context.Context, entry *sidecar.
 	return page
 }
 
+// Fetches url as a person's browser does from an address in the list.
 func (self *net6Machine) fetch(ctx context.Context, url string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -645,6 +658,7 @@ type net6Program struct {
 	stopOnce  sync.Once
 }
 
+// Starts a dev server on port, and waits until it listens. The test's end stops it.
 func startNet6Program(t testing.TB, ctx context.Context, name string, port uint16) *net6Program {
 	t.Helper()
 	self := &net6Program{name: name, port: port, changes: connect.NewMonitor(), read: make(chan struct{})}
@@ -691,6 +705,7 @@ func (self *net6Program) count(word string) int {
 	return len(self.linesOf(word))
 }
 
+// The program's lines that begin with word.
 func (self *net6Program) linesOf(word string) []string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -718,6 +733,7 @@ type net6Quiet struct {
 	touched atomic.Int64
 }
 
+// Holds that nobody has contacted it.
 func (self *net6Quiet) check(t testing.TB) {
 	t.Helper()
 	if count := self.touched.Load(); count != 0 {

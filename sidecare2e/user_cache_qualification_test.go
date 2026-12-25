@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// What CACHE-16 to CACHE-20 share: the scheduler's settings for a run, the case's shared close, and the qualification
+// line after it.
+
 package sidecare2e
 
 import (

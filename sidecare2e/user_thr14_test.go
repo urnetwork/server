@@ -257,7 +257,7 @@ func (self *thr14Work) ask(ctx context.Context, t testing.TB, console *userPar12
 	agents[0].Close()
 }
 
-// Also: Claude Code attached in the same repository is given the same by its SessionStart hook.
+// Also: Claude Code attached in the same repository is given the same by its SessionStart hook, but not under TEE only.
 func (self *thr14Work) attach(ctx context.Context, t testing.TB) {
 	t.Helper()
 	git, err := exec.LookPath("git")
@@ -284,6 +284,18 @@ func (self *thr14Work) attach(ctx context.Context, t testing.TB) {
 	}
 	attached.close(t)
 	self.check(t, "after the attached session's start")
+
+	// with TEE only on, a session whose model calls pass no gateway of ur's starts with none of it, as threads_list
+	// answers it nothing (DESIGN-COMPUTE 47.6), and its hook still brings the run in
+	self.desk.terminal.setModels(t, ctx, "--tee-only=on")
+	const held = "thr-14-tee-only"
+	refused := openThrFolderSession(ctx, t, harness, held, self.till.dir)
+	if printed := refused.hook(ctx, t, event, map[string]any{"source": "startup", "model": "recorded-model"}); printed != "" {
+		t.Errorf("under TEE only the %s hook of a session on the person's own plan printed %q", event, printed)
+	}
+	harness.run(ctx, t, held)
+	refused.close(t)
+	self.desk.terminal.setModels(t, ctx, "--tee-only=off")
 }
 
 // Step 3: a folder of 20 repositories with 14 branches from before today is one line and one group, dropped together

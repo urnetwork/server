@@ -82,12 +82,14 @@ func (self *userTeeSpeaker) Generate(ctx context.Context, _ *sidecar.InferCall, 
 	return ctx.Err()
 }
 
+// Queues an answer to speak.
 func (self *userTeeSpeaker) give(answer *userTeeSpoken) {
 	self.speakLock.Lock()
 	defer self.speakLock.Unlock()
 	self.answers = append(self.answers, answer)
 }
 
+// How many answers were spoken.
 func (self *userTeeSpeaker) spokenCount() int {
 	self.speakLock.Lock()
 	defer self.speakLock.Unlock()
@@ -114,6 +116,8 @@ type userTeeRelayed struct {
 	size int
 }
 
+// One connection through the relay, and each record of the enclave's that crossed it. The relay's goroutines add to it
+// while the test reads.
 type userTeeRelayFlow struct {
 	stateLock sync.Mutex
 	seen      []userTeeRelayed
@@ -200,6 +204,7 @@ func (self *userTeeRelay) link(ctx context.Context, t testing.TB) *userTeeRelayF
 	return link
 }
 
+// How many connections went through.
 func (self *userTeeRelay) count() int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -257,6 +262,7 @@ func (self *userTeeRelayFlow) carry(near io.Writer, enclave io.Reader) {
 	}
 }
 
+// How many records of the enclave's went through.
 func (self *userTeeRelayFlow) count() int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -320,6 +326,7 @@ type userTeeEnclaves struct {
 	net      *computetest.FakeEvidenceNet
 }
 
+// The agents' image and the evidence its enclaves give.
 func newUserTeeEnclaves(t testing.TB) *userTeeEnclaves {
 	t.Helper()
 	self := &userTeeEnclaves{image: &computetest.FakeEnclaveImage{Version: enclaveWorldImage, Payload: []byte("TEE-13's agents' image")}}
@@ -355,6 +362,7 @@ func newUserTeeEnclaves(t testing.TB) *userTeeEnclaves {
 // The machine's own quote of what the guest asks. See sidecar.EnclaveGuestQuoter.
 type userTeeEnclaveQuoter struct{ machine *computetest.FakeEnclaveGuest }
 
+// The machine's quote, as the guest reads it.
 func (self userTeeEnclaveQuoter) Quote(_ context.Context, reportData [64]byte) (*sidecar.EnclaveGuestQuote, error) {
 	quote, err := self.machine.Quote(reportData)
 	if err != nil {
@@ -466,12 +474,14 @@ type userTeeInside struct {
 	events    []*sidecar.HarnessEvent
 }
 
+// Keeps an event.
 func (self *userTeeInside) take(event *sidecar.HarnessEvent) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.events = append(self.events, event)
 }
 
+// Every event so far.
 func (self *userTeeInside) all() []*sidecar.HarnessEvent {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

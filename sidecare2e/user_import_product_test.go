@@ -35,6 +35,7 @@ type userImportManagedSettings struct {
 	Hooks       map[string][]json.RawMessage `json:"hooks"`
 }
 
+// Claude Code's managed settings as the room's disk has them.
 func (self *userImportRoom) managedSettings(t testing.TB) *userImportManagedSettings {
 	t.Helper()
 	data, err := os.ReadFile(self.path("etc/claude-code/managed-settings.json"))
@@ -531,6 +532,8 @@ func TestE2eUserImp5StartsAgain(t *testing.T) {
 	}
 	closing := newCaseClose(t, "IMP-5", nil)
 	settings.ConfigureWorld = closing.join
+	// the broker counts the starts of one UTC day, so all of them have to fall on it
+	awaitUserUtcDay(t, 8*time.Minute)
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		world.public.expectImportWindows(closing)
 		skills, docs, stack := world.pack(t, computetest.FakePackSkills), world.pack(t, computetest.FakePackDocs), world.pack(t, computetest.FakePackStack)

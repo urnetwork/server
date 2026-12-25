@@ -86,7 +86,7 @@ func TestE2eUserStart5Terminal(t *testing.T) {
 		defer cancel()
 		network := newUserRecoveryNetwork(ctx, t, world, "dana-native-recovery")
 		owner := network.Owner()
-		originalID := owner.Sidecar().Identity().SidecarId
+		originalId := owner.Sidecar().Identity().SidecarId
 
 		// Use the local account's real password login, not a fabricated JWT.
 		_, login, ok := model.GetNetworkAdminUserAuth(ctx, network.NetworkId)
@@ -110,7 +110,7 @@ func TestE2eUserStart5Terminal(t *testing.T) {
 		approveUserStartSelectionDevice(ctx, t, owner, lost, network.MemberId())
 		awaitUserStartSelectionNetworks(ctx, t, donor, lost)
 
-		repoID, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+		repoId, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -120,7 +120,7 @@ func TestE2eUserStart5Terminal(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		written, err := evs.Repo(repoID).Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(content), Size: int64(len(content))})
+		written, err := evs.Repo(repoId).Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(content), Size: int64(len(content))})
 		if err != nil {
 			t.Fatalf("write the pre-loss file: %v", err)
 		}
@@ -152,7 +152,7 @@ func TestE2eUserStart5Terminal(t *testing.T) {
 			t.Fatal(err)
 		}
 		replacement := enrollS5NativeUrAs(t, ctx, fresh, world, network, bearer)
-		if replacement.SidecarId == lost.SidecarId || replacement.SidecarId == originalID {
+		if replacement.SidecarId == lost.SidecarId || replacement.SidecarId == originalId {
 			t.Fatal("the replacement reused a lost identity")
 		}
 		userRecoveryWait(ctx, t, "rows-only joining by the replacement daemon", func() (bool, error) {
@@ -174,7 +174,7 @@ func TestE2eUserStart5Terminal(t *testing.T) {
 			t.Fatal(err)
 		}
 		destination := filepath.Join(t.TempDir(), "recovered.git")
-		assertUserStart5NativeReadHeld(ctx, t, fresh, repoID, destination)
+		assertUserStart5NativeReadHeld(ctx, t, fresh, repoId, destination)
 
 		before, err := sequencer.Tip(ctx, network.NetworkId)
 		if err != nil {
@@ -235,7 +235,7 @@ func TestE2eUserStart5Terminal(t *testing.T) {
 		if admitted, err := sequencer.Admitted(ctx, network.NetworkId, replacement.SidecarId); err != nil || admitted {
 			t.Fatalf("the replacement was admitted before the deadline: %v", err)
 		}
-		assertUserStart5NativeReadHeld(ctx, t, fresh, repoID, destination)
+		assertUserStart5NativeReadHeld(ctx, t, fresh, repoId, destination)
 
 		clock.advanceTo(*early.RunAt)
 		active := activateUserRecovery(ctx, t, network.NetworkId, proposal)
@@ -243,7 +243,7 @@ func TestE2eUserStart5Terminal(t *testing.T) {
 			t.Fatal("the original signed proposal did not activate at its deadline")
 		}
 		// Even a signed admission must not release recovered data before anchoring.
-		assertUserStart5NativeReadHeld(ctx, t, fresh, repoID, destination)
+		assertUserStart5NativeReadHeld(ctx, t, fresh, repoId, destination)
 		userRecoveryWait(ctx, t, "the stock daemon's recovery anchor", func() (bool, error) {
 			answer, err := enterUserStart5Native(t, ctx, fresh, words,
 				userStart5NativePrompt{"set a new recovery code now?", []byte("n"), false})
@@ -269,12 +269,12 @@ func TestE2eUserStart5Terminal(t *testing.T) {
 			anchor.NetworkID != sidecar.Id(network.NetworkId) || !bytes.Equal(anchor.GenesisSha256, genesis[:]) {
 			t.Fatalf("the recovered daemon did not report the pre-loss signed genesis: %v", err)
 		}
-		wantHistory := fmt.Sprintf("version %d at ref version %d by sidecar %s,", written.PathVersion, written.Version, originalID)
+		wantHistory := fmt.Sprintf("version %d at ref version %d by sidecar %s,", written.PathVersion, written.Version, originalId)
 		userRecoveryWait(ctx, t, "the replacement's native signed file history", func() (bool, error) {
-			history, err := fresh.run(ctx, "evs", "log", repoID.String(), path)
+			history, err := fresh.run(ctx, "evs", "log", repoId.String(), path)
 			return err == nil && strings.Contains(history, wantHistory), err
 		})
-		if report, err := fresh.run(ctx, "evs", "export", repoID.String(), destination); err != nil ||
+		if report, err := fresh.run(ctx, "evs", "export", repoId.String(), destination); err != nil ||
 			!strings.Contains(report, "refs/heads/main at ") || strings.Contains(report, " refused:") {
 			t.Fatalf("the replacement did not export the recovered signed history: %v", err)
 		}
@@ -290,7 +290,7 @@ func TestE2eUserStart5Terminal(t *testing.T) {
 		closing.Screens().Showed("recovered laptop", "recovery", string(pending))
 		closing.Screens().Says("recovered laptop", "recovery", "recovery filed as proposal "+hex.EncodeToString(proposal))
 
-		for _, id := range []sidecar.Id{lost.SidecarId, originalID} {
+		for _, id := range []sidecar.Id{lost.SidecarId, originalId} {
 			stdio, tty, err := runUserStart5NativeTerminal(ctx, t, fresh,
 				[]string{"devices", "revoke", id.String()}, userStart5NativePrompt{"Revoke it?", []byte("y"), false})
 			if err != nil || !bytes.Contains(tty, []byte(id.String())) || !bytes.Contains(stdio, []byte("device "+id.String()+" revoked at entry ")) {
@@ -301,14 +301,14 @@ func TestE2eUserStart5Terminal(t *testing.T) {
 			}
 		}
 		effects := closing.Effects()
-		for _, id := range []sidecar.Id{originalID, lost.SidecarId, replacement.SidecarId} {
+		for _, id := range []sidecar.Id{originalId, lost.SidecarId, replacement.SidecarId} {
 			effects.Did("enrollment", id.String())
 		}
 		effects.Read("enrollment", func(ctx context.Context) ([]string, error) { return caseEnrolledSidecars(ctx, network.NetworkId) })
-		historyLine := fmt.Sprintf("version %d at ref version %d by sidecar %s", written.PathVersion, written.Version, originalID)
+		historyLine := fmt.Sprintf("version %d at ref version %d by sidecar %s", written.PathVersion, written.Version, originalId)
 		effects.Did("file version", historyLine)
 		effects.Read("file version", func(ctx context.Context) ([]string, error) {
-			history, err := fresh.run(ctx, "evs", "log", repoID.String(), path)
+			history, err := fresh.run(ctx, "evs", "log", repoId.String(), path)
 			return userStart5NativeVersion.FindAllString(history, -1), err
 		})
 		closing.transferLedger(network.T3Network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+network.Name, network.Name, int64(len(content)))

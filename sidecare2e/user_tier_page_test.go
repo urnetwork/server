@@ -82,6 +82,7 @@ func openTierSite(t testing.TB, apiOrigin string, transport http.RoundTripper) *
 	return self
 }
 
+// The files of the site's build, by their path.
 func readTierSite(t testing.TB, bundle string) map[string][]byte {
 	t.Helper()
 	file, err := os.Open(bundle)
@@ -113,6 +114,7 @@ func readTierSite(t testing.TB, bundle string) map[string][]byte {
 	return files
 }
 
+// Serves ur.io from the build, and api's feed of the plans, whose answer the case can drop.
 func (self *tierSite) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	if request.Host == tierSiteApiHost {
 		if request.URL.Path == tierSiteFeed && self.drop() {
@@ -149,6 +151,7 @@ func (self *tierSite) ServeHTTP(response http.ResponseWriter, request *http.Requ
 	_, _ = response.Write(data)
 }
 
+// Whether the site is down and drops this read, which is counted either way.
 func (self *tierSite) drop() bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -233,6 +236,7 @@ func (self *tierSite) open(width int, height int, reducedMotion bool) *tierPage 
 	return page
 }
 
+// Calls the browser in the page's own session.
 func (self *tierPage) call(method string, params any, result any) {
 	self.site.t.Helper()
 	self.site.browser.call(self.site.t, self.sessionId, method, params, result)
@@ -295,6 +299,7 @@ func (self *tierPage) close() {
 	self.site.browser.call(t, "", "Target.closeTarget", map[string]string{"targetId": self.targetId}, nil)
 }
 
+// One row of a table of the page.
 type tierPageRow struct {
 	Name  string
 	Cells []string
@@ -318,6 +323,7 @@ type tierPagePlans struct {
 	Words       string
 }
 
+// One model as the page lists it.
 type tierPageModel struct {
 	Name  string
 	Words string
@@ -354,6 +360,7 @@ type tierPagePrices struct {
 	}
 }
 
+// The cells of a plan's row, nil without one.
 func (self *tierPagePlans) row(t testing.TB, name string) []string {
 	t.Helper()
 	for _, row := range self.Rows {

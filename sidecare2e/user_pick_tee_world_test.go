@@ -28,6 +28,7 @@ const (
 	userPickTeeMeasuredDate = "2027-01-14"
 )
 
+// The picker's world with a compute service whose rooms are TEEs.
 type userPickTeeWorld struct {
 	*userPickWorld
 	tee *teeComputeWorld

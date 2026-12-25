@@ -52,6 +52,7 @@ type userRedactForms struct {
 	ruled bool
 }
 
+// Each form the value may stand in: as it is, in JSON and in base64 with text around it.
 func newUserRedactForms(t testing.TB, value string) *userRedactForms {
 	t.Helper()
 	encoded, err := json.Marshal(value)

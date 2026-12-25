@@ -49,6 +49,7 @@ func TestE2eUserStart5(t *testing.T) {
 	runUserStart5Hosted(t, run)
 }
 
+// See the file's comment.
 func runUserStart5Hosted(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	closing := newCaseClose(t, "START-5", nil)
@@ -872,6 +873,7 @@ type userStart5Fork struct {
 	served    int
 }
 
+// Ends the fork, and answers how often it was served.
 func (self *userStart5Fork) end() int {
 	self.world.T3().Api().SetApiHook(nil)
 	self.stateLock.Lock()

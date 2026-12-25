@@ -45,7 +45,7 @@ const (
 	userPar11StoreDelay = 10 * time.Second
 )
 
-// userPar11Task is one of Dana's long tasks: a plan and then a card a turn, each
+// One of Dana's long tasks: a plan and then a card a turn, each
 // asked for once the call before has its result.
 type userPar11Task struct {
 	name   string
@@ -61,10 +61,12 @@ var (
 	userPar11SecondTask = userPar11Task{name: "index", prompt: "Write the index, a card for each letter.", turns: 20}
 )
 
+// The id of the task's tool call in one turn.
 func (self *userPar11Task) callId(turn int) string {
 	return fmt.Sprintf("%s-%02d", self.name, turn)
 }
 
+// The id of the task's plan.
 func (self *userPar11Task) planId() string {
 	return self.name + "-plan"
 }
@@ -83,6 +85,7 @@ func (self *userPar11Task) card(turn int) string {
 	return fmt.Sprintf("Card %d of the field guide's %s.", turn, self.name)
 }
 
+// What the model says once the task is done.
 func (self *userPar11Task) answer() string {
 	return "The " + self.name + " cards are all written."
 }
@@ -137,13 +140,14 @@ type userPar11Line struct {
 	At time.Time `json:"at,omitzero"`
 }
 
-// userPar11Keys is the laptop's platform keychain: each secret is on the disk
+// The laptop's platform keychain: each secret is on the disk
 // before its store answers, as a keychain's is, so a kill loses none.
 type userPar11Keys struct {
 	s12SdkKeyStore
 	path string
 }
 
+// The app's keys as the file at path has them.
 func openUserPar11Keys(path string) (*userPar11Keys, error) {
 	keys := &userPar11Keys{path: path}
 	data, err := os.ReadFile(path)
@@ -153,6 +157,7 @@ func openUserPar11Keys(path string) (*userPar11Keys, error) {
 	return keys, json.Unmarshal(data, &keys.values)
 }
 
+// Replaces the file whole, so that a killed process leaves the old one or the new one.
 func writeUserPar11Keys(path string, values map[string]string) error {
 	data, err := json.Marshal(values)
 	if err != nil {
@@ -164,6 +169,7 @@ func writeUserPar11Keys(path string, values map[string]string) error {
 	return os.Rename(path+".new", path)
 }
 
+// Writes the keys to the file.
 func (self *userPar11Keys) keep() int32 {
 	self.mu.Lock()
 	defer self.mu.Unlock()
@@ -173,11 +179,13 @@ func (self *userPar11Keys) keep() int32 {
 	return sdk.SidecarKeyStoreOk
 }
 
+// The value is on disk before the answer.
 func (self *userPar11Keys) PutSecret(name, value string) int32 {
 	self.s12SdkKeyStore.PutSecret(name, value)
 	return self.keep()
 }
 
+// The change is on disk before the answer.
 func (self *userPar11Keys) DeleteSecret(name string) int32 {
 	self.s12SdkKeyStore.DeleteSecret(name)
 	return self.keep()
@@ -331,7 +339,7 @@ func runUserPar11Laptop(t *testing.T) {
 	}
 }
 
-// userPar11Laptop is one run of the laptop's process, as the case holds it.
+// One run of the laptop's process, as the case holds it.
 type userPar11Laptop struct {
 	command *exec.Cmd
 	control io.WriteCloser
@@ -577,7 +585,7 @@ type userPar11Cut interface {
 	set(cut bool, delay time.Duration) (refused, slowed int)
 }
 
-// userPar11Rig is one person's devices and store as PAR-11 needs them: a laptop
+// One person's devices and store as PAR-11 needs them: a laptop
 // enrolled and ready to run in a process of its own, and a phone that reads.
 type userPar11Rig struct {
 	world    *World
@@ -607,7 +615,7 @@ func newUserPar11Rig(ctx context.Context, t testing.TB, world *World, laptop, ph
 	return rig
 }
 
-// userPar11Link stands between one device and the store's front: every other
+// Stands between one device and the store's front: every other
 // device's requests pass untouched.
 type userPar11Link struct {
 	store    http.Handler
@@ -645,18 +653,20 @@ func newUserPar11Link(t testing.TB, world *World, deviceId sidecar.Id, privacy *
 	return link
 }
 
-// userPar11Answer notes an answer's status and, of a refusal, its first bytes.
+// Notes an answer's status and, of a refusal, its first bytes.
 type userPar11Answer struct {
 	http.ResponseWriter
 	status  int
 	refusal []byte
 }
 
+// Keeps the status.
 func (self *userPar11Answer) WriteHeader(status int) {
 	self.status = status
 	self.ResponseWriter.WriteHeader(status)
 }
 
+// Keeps the start of a refusal's text.
 func (self *userPar11Answer) Write(data []byte) (int, error) {
 	if self.status == 0 {
 		self.status = http.StatusOK
@@ -672,6 +682,7 @@ func (self *userPar11Answer) Flush() {
 	http.NewResponseController(self.ResponseWriter).Flush()
 }
 
+// Keeps the last forty answers, for a failure's words.
 func (self *userPar11Link) note(r *http.Request, answer *userPar11Answer) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -700,6 +711,7 @@ func userPar11Device(request *http.Request) string {
 	return claims.SidecarId
 }
 
+// See http.Handler.
 func (self *userPar11Link) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if userPar11Device(r) != self.deviceId.String() {
 		self.store.ServeHTTP(w, r)
@@ -746,6 +758,7 @@ func (self *userPar11Link) refuse(repoId sidecar.Id) {
 	self.change(true, "/repos/"+hex.EncodeToString(repoId[:])+"/", 0)
 }
 
+// Sets what the link does from now on, and answers what it did until then.
 func (self *userPar11Link) change(cut bool, cutRepo string, delay time.Duration) (refused, slowed int) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -756,18 +769,20 @@ func (self *userPar11Link) change(cut bool, cutRepo string, delay time.Duration)
 	return refused, slowed
 }
 
-// userPar11SlowAnswer holds an answer's first byte back.
+// Holds an answer's first byte back.
 type userPar11SlowAnswer struct {
 	http.ResponseWriter
 	wait func()
 	once sync.Once
 }
 
+// Waits the link's delay before the answer begins.
 func (self *userPar11SlowAnswer) WriteHeader(status int) {
 	self.once.Do(self.wait)
 	self.ResponseWriter.WriteHeader(status)
 }
 
+// Waits the link's delay before the answer begins.
 func (self *userPar11SlowAnswer) Write(data []byte) (int, error) {
 	self.once.Do(self.wait)
 	return self.ResponseWriter.Write(data)
@@ -802,7 +817,7 @@ func checkUserPar11Turns(t testing.TB, task *userPar11Task, events []*sidecar.Ha
 	}
 }
 
-// userPar11Reading is what another device reads of a run.
+// What another device reads of a run.
 type userPar11Reading struct {
 	view *sidecar.SessionRunView
 	// the results it shows, by call, in the record's order

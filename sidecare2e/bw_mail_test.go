@@ -74,6 +74,7 @@ type bwMailSettings struct {
 	RetryTimeout  time.Duration
 }
 
+// A sender that signs and aligns its mail, and keeps trying as a real one does.
 func defaultBwMailSettings() *bwMailSettings {
 	settings := &bwMailSettings{
 		ForgedAddress: netip.MustParseAddr("198.51.100.200"),
@@ -220,6 +221,7 @@ type bwMessage struct {
 	Changed bool
 }
 
+// The message as it goes over SMTP. An empty MessageId is given one of its own.
 func (self *bwMessage) Bytes(ctx context.Context) ([]byte, error) {
 	messageId := self.MessageId
 	if messageId == "" {

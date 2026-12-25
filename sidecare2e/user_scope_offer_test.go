@@ -61,6 +61,7 @@ type scope7Desk struct {
 	sessions        map[string]*userPar12Session
 }
 
+// Runs a test on Dana's laptop and phone in Ana's Team and on her other network, on clocks the case moves.
 func withScope7Desk(t *testing.T, closing *caseClose, run func(context.Context, testing.TB, *scope7Desk)) {
 	t.Helper()
 	requireUserSdkFixture(t)

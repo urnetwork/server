@@ -39,6 +39,7 @@ type net3World struct {
 	reader *sidecar.ConfigClient
 }
 
+// NET-3's devices and its approver: on hosted two people of a Team, elsewhere one person alone.
 func newNet3World(ctx context.Context, t testing.TB, world *userVariantWorld, closing *caseClose) *net3World {
 	t.Helper()
 	self := &net3World{world: world, settings: defaultUserNetSettings()}
@@ -154,7 +155,8 @@ func TestE2eUserNet3(t *testing.T) {
 		if length := forward.Until.Sub(asked); length < 55*time.Minute || 65*time.Minute < length {
 			t.Fatalf("the grant ends %s after it was asked, not an hour", length)
 		}
-		client := awaitUserNetReach(ctx, t, database, loopback(local), "select 1", timeout)
+		// Ben's laptop may hear of his yes after hers does. Her daemon waits for it, so the first connection answers.
+		client := userNetReach(ctx, t, database, loopback(local), "select 1", timeout)
 		showUserNet(closing, laptop.Name, "forward", words, target.Binding.SidecarId.String(), "loopback only")
 		showUserNet(closing, laptop.Name, "the database's answer", row, row)
 
@@ -187,7 +189,7 @@ func TestE2eUserNet3(t *testing.T) {
 			!strings.Contains(shown, "warning: this forward serves every host that reaches the listener") {
 			t.Fatalf("the exposed port asked for a yes, or is open to her LAN unsaid: %q", shown)
 		}
-		awaitUserNetReach(ctx, t, page, loopback(pageLocal), "hello", timeout).close()
+		userNetReach(ctx, t, page, loopback(pageLocal), "hello", timeout).close()
 
 		// A port Ben says no to stays shut on both sides.
 		other := newUserNetService(t, "ben's notes", "notes")
@@ -230,7 +232,7 @@ func TestE2eUserNet3(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("the agent's forward after the yes: %v\n%s", err, laptop.recentLogs())
 		}
-		agentConn := awaitUserNetReach(ctx, t, logs, loopback(agentLocal), "tail", timeout)
+		agentConn := userNetReach(ctx, t, logs, loopback(agentLocal), "tail", timeout)
 
 		// Also: Dana and her agent hold the same forward at once, each on its own port. No hook binds this agent's session to
 		// a run, so it counts as tainted and Dana's own grant is not its to use: a person answers it too, for a grant of
@@ -266,7 +268,7 @@ func TestE2eUserNet3(t *testing.T) {
 		if len(grants) != 4 || len(held) != 3 || held[""] {
 			t.Fatalf("the agent's list is not the four forwards, three on a grant each: %+v", listed.Forwards)
 		}
-		dana, agent := userNetReach(ctx, t, database, loopback(local), "select 3", timeout), awaitUserNetReach(ctx, t, database, loopback(sharedLocal), "select 4", timeout)
+		dana, agent := userNetReach(ctx, t, database, loopback(local), "select 3", timeout), userNetReach(ctx, t, database, loopback(sharedLocal), "select 4", timeout)
 		if closed := callUserNetMcp(ctx, t, session, "bridge_close", map[string]any{"id": shared.ForwardId}); closed.Status != "forward_closed" {
 			t.Fatalf("the agent ends its forward: %+v", closed)
 		}

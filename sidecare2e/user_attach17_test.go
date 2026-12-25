@@ -114,6 +114,7 @@ type attach17Bench struct {
 	cases      []*attach17Case
 }
 
+// Signs a policy that pins the image's two profiles, and builds the verifiers over a cache whose answers are kept.
 func newAttach17Bench(t testing.TB) *attach17Bench {
 	t.Helper()
 	tee, err := computetest.NewFakeTeeEvidence(&computetest.FakeTeeEvidenceArgs{Seed: t.Name(), Clock: sidecar.RealClock{}})
@@ -377,6 +378,7 @@ type attach17Collateral struct {
 	answers   map[string]*attach17Answer
 }
 
+// Passes the request on, and keeps the answer.
 func (self *attach17Collateral) RoundTrip(request *http.Request) (*http.Response, error) {
 	response, err := self.next.RoundTrip(request)
 	if err != nil {

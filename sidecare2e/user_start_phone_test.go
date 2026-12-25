@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// START-1: a phone is a network's first device, on hosted and on Community.
+
 package sidecare2e
 
 import (
@@ -530,6 +532,7 @@ type userStart1States struct {
 	state chan string
 }
 
+// Hears each state of the app, from the one it is in.
 func watchUserStart1States(app *sdk.Sidecar) *userStart1States {
 	self := &userStart1States{app: app, state: make(chan string, 1024)}
 	self.state <- app.GetState()
@@ -544,6 +547,7 @@ func watchUserStart1States(app *sdk.Sidecar) *userStart1States {
 	return self
 }
 
+// Every state that was heard, each change once.
 func (self *userStart1States) end() []string {
 	self.sub.Close()
 	seen := []string{}
@@ -557,6 +561,7 @@ func (self *userStart1States) end() []string {
 	}
 }
 
+// Whether the state is one of an enrolled device.
 func userStart1Enrolled(state string) bool {
 	return state != string(sidecar.SidecarStateUnenrolled)
 }
@@ -717,6 +722,7 @@ func awaitUserStart1Approval(ctx context.Context, t testing.TB, app *sdk.Sidecar
 // The id of the approval an act of the app waits for.
 type userStart1Approvals chan string
 
+// Hands the id on, unless nobody has read the last ones.
 func (self userStart1Approvals) OnMailApproval(approvalId string) {
 	select {
 	case self <- approvalId:
@@ -724,6 +730,7 @@ func (self userStart1Approvals) OnMailApproval(approvalId string) {
 	}
 }
 
+// Whether the app lists the address as the person's.
 func userStart1HoldsAddress(app *sdk.Sidecar, address string) bool {
 	mail := app.GetMail()
 	if mail == nil {
@@ -741,6 +748,7 @@ func userStart1HoldsAddress(app *sdk.Sidecar, address string) bool {
 	return false
 }
 
+// Holds that api keeps the phone's push token.
 func requireUserStart1Push(ctx context.Context, t testing.TB, clientId server.Id, token string) {
 	t.Helper()
 	row, err := model.GetPushToken(ctx, clientId)

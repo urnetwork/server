@@ -10,7 +10,12 @@ package sidecarrestore
 //	heads    each network's proj/ entries past its restored network_acl_head are verified as §7.9's readers verify
 //	         them and the head advanced (n, A_n, has_document), so a first policy document filed after the dumps
 //	         holds: model.AdvanceAclHeadsAfterRestore for the restored heads, and model.AdvanceAclHeadAfterRestore for
-//	         a network with a log and a restored row but no head, whose log began after the sidecar dump
+//	         a network with a log and a restored row but no head, whose log began after the sidecar dump. A restored
+//	         head whose log the store does not hold is listed (network-log-gone): the network was deleted after the
+//	         dump, or its hosted store was at the end of its grace, and the restore brought its rows back. The row says
+//	         whether the restored rows hold such a grace, since the account of one may still be its owner's. Nothing is
+//	         deleted again here: the operator reads the list, and a site loss, whose logs its devices bring back,
+//	         lists the same rows
 //	effects  §7.10's effects again for every removal or revocation the log records past what the restored rows show,
 //	         behind the head too (model.ReapplyRemovalEffects), each applied once, by its admin event
 //	rev      rev/ objects owed again for every client and sidecar the restored rows record as removed within rev/'s
@@ -42,6 +47,9 @@ const (
 	ListKindAclHeadAdvanced = "acl-head-advanced"
 	// a head that could not move: detail why
 	ListKindAclHeadRefused = "acl-head-refused"
+	// a restored head whose log the store does not hold: table network_acl_head, row the network, detail the head and
+	// what it means under this incident
+	ListKindNetworkLogGone = "network-log-gone"
 	// effects applied again: table network, row the network, detail how many entries'
 	ListKindEffectsReapplied = "effects-reapplied"
 	// a network whose effects could not be applied: detail why
@@ -154,8 +162,34 @@ func RunApiStep(ctx context.Context, deps *ApiStepDeps, run *StepRun) error {
 		}
 		outcomes = append(outcomes, outcome)
 	}
+	incidentKind, _, err := incident.Kind()
+	if err != nil {
+		return err
+	}
+	inStore := map[server.Id]bool{}
+	for _, networkId := range logNetworkIds {
+		inStore[networkId] = true
+	}
 	advancedCount := 0
+	goneCount, graceCount := 0, 0
 	for _, outcome := range outcomes {
+		if 0 < outcome.From && !inStore[outcome.NetworkId] {
+			goneCount += 1
+			grace, err := restoredGrace(ctx, outcome.NetworkId)
+			if err != nil {
+				return err
+			}
+			if grace != nil {
+				graceCount += 1
+			}
+			if err := incident.Append(&ListRow{
+				Kind: ListKindNetworkLogGone, Table: "network_acl_head", RowId: outcome.NetworkId.String(), Detail: networkLogGoneDetail(incidentKind, outcome.From, grace),
+			}); err != nil {
+				return err
+			}
+			// its head has nowhere to go: refused or not, the row above says why
+			continue
+		}
 		var appendErr error
 		switch {
 		case outcome.Err != nil:
@@ -168,7 +202,15 @@ func RunApiStep(ctx context.Context, deps *ApiStepDeps, run *StepRun) error {
 			return appendErr
 		}
 	}
-	fmt.Fprintf(run.Out, "%d heads read, %d advanced\n", len(outcomes), advancedCount)
+	fmt.Fprintf(run.Out, "%d heads read, %d advanced, %d with no log in the store\n", len(outcomes), advancedCount, goneCount)
+	if deletedCount := goneCount - graceCount; 0 < deletedCount && incidentKind == IncidentKindPostgres {
+		fmt.Fprintf(run.Out, "the store lost nothing, so %d of those networks' accounts were deleted after the dump and are back: "+
+			"delete again each account that the list's %s rows call deleted (bringyourctl network remove)\n", deletedCount, ListKindNetworkLogGone)
+	}
+	if 0 < graceCount && incidentKind == IncidentKindPostgres {
+		fmt.Fprintf(run.Out, "%d of those networks were in the grace of their hosted store, whose end deletes the store and keeps the account: "+
+			"do not delete these accounts unless their owners say that they had\n", graceCount)
+	}
 
 	// effects, for every network with a log whose rows came back
 	effectNetworkIds := []server.Id{}
@@ -221,6 +263,29 @@ func RunApiStep(ctx context.Context, deps *ApiStepDeps, run *StepRun) error {
 	}
 	fmt.Fprintf(run.Out, "the api step is done: clear restore_hold in sidecar.yml to reopen api's routes, the token exchange and CreateContract\n")
 	return nil
+}
+
+// The grace the restored rows hold of networkId's hosted store (§20.7), nil for none.
+func restoredGrace(ctx context.Context, networkId server.Id) (grace *model.NetworkDowngradeGrace, returnErr error) {
+	if r := server.HandleError(func() {
+		grace, returnErr = model.GetNetworkDowngradeGrace(ctx, networkId)
+	}); r != nil {
+		return nil, fmt.Errorf("the grace of %s: %v", networkId, r)
+	}
+	return
+}
+
+// What a restored head of position with no log in the store means under the incident's kind. Only an account's deletion
+// and the end of its hosted store's grace delete a log, and only the first takes the account.
+func networkLogGoneDetail(kind IncidentKind, position uint64, grace *model.NetworkDowngradeGrace) string {
+	switch {
+	case kind == IncidentKindPostgres && grace != nil:
+		return fmt.Sprintf("head %d, no log: the hosted store's grace ends %s, so the store alone may have been deleted after the dump, and the account stays",
+			position, grace.EndTime.Format(time.RFC3339))
+	case kind == IncidentKindPostgres:
+		return fmt.Sprintf("head %d, no log: the account was deleted after the dump", position)
+	}
+	return fmt.Sprintf("head %d, no log: its devices bring it back, unless it was deleted after the dump", position)
 }
 
 // §19.10's raise (FS-42): every sidecar_push_token row's rev rises by 2^32 and its update_time becomes now, so §18.7's

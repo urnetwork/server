@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// START-2 on Community: a new laptop joins a network whose store is on a NAS.
+
 package sidecare2e
 
 import (
@@ -322,6 +324,7 @@ func openUserStart2Request(t testing.TB, world *userVariantWorld, sidecarId side
 	return nil
 }
 
+// Decides about the waiting device on the phone.
 func decideUserStart2(ctx context.Context, t testing.TB, world *userVariantWorld, item *sdk.SidecarApprovalItem, decision string) {
 	t.Helper()
 	userVariantResult(ctx, t, decision+" a waiting device", func(callback sdk.SidecarResultCallback) {

@@ -283,6 +283,50 @@ func TestAbuseActionCrashBeforeTheEffectRerunsOnThePass(t *testing.T) {
 	})
 }
 
+// Effects that each take wait.
+type testAbuseSlowEffects struct {
+	testAbuseEffects
+	wait time.Duration
+}
+
+func (self *testAbuseSlowEffects) ApplyAbuseEffect(ctx context.Context, effect *AbuseEffect) error {
+	waitCtx, cancel := context.WithTimeout(ctx, self.wait)
+	defer cancel()
+	<-waitCtx.Done()
+	return self.testAbuseEffects.ApplyAbuseEffect(ctx, effect)
+}
+
+// A pass whose effects take all of ActionPassMaxTime ends with the action it is
+// at, whatever its batch still holds, so the ended actions get their half of
+// the task; the next pass takes the rest.
+func TestAbuseActionPassEndsAtItsTimeWithinABatch(t *testing.T) {
+	requireAbuseTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		newTestAbuseDeps(t)
+		settings := model.DefaultAbuseSettings()
+		settings.ActionPassGrace = 0
+		settings.ActionPassMaxTime = 200 * time.Millisecond
+		slow := &testAbuseSlowEffects{wait: settings.ActionPassMaxTime}
+		defer SetAbuseEffects(slow)()
+		for range 3 {
+			_, _, caseId := newTestAbuseCase(t, ctx, false)
+			testApplyAbuseActionCrashingAt(t, ctx, testAbuseKillArgs(caseId), AbuseActionStepEffectBefore)
+		}
+
+		result := RetryOwedAbuseActions(ctx, server.NowUtc().Add(time.Second), settings)
+		// none on a machine that took the pass's time to list them
+		if applied := len(slow.applied()); 1 < applied || result.AppliedCount != applied {
+			t.Fatalf("a pass of one effect's time ran %d: %+v", applied, result)
+		}
+		slow.wait = 0
+		testRunAbuseActionPass(ctx)
+		if applied := len(slow.applied()); applied != 3 {
+			t.Fatalf("%d effects ran after the next pass", applied)
+		}
+	})
+}
+
 // A crash after the effect and before the mail mails once on the pass, and runs
 // no second effect.
 func TestAbuseActionCrashBeforeTheMailMailsOnce(t *testing.T) {
@@ -647,6 +691,149 @@ func TestAbuseEffectsEndSuspensionRederivesTheRow(t *testing.T) {
 		standing, _ := model.GetNetworkAbuseStanding(ctx, networkId, now.Add(8*24*time.Hour))
 		if standing.Standing != model.AbuseStandingRestricted || standing.CaseId == nil || *standing.CaseId != caseId {
 			t.Fatalf("after the suspension: %+v", standing)
+		}
+	})
+}
+
+// An action lifted while its effect was owed withholds nothing when the pass reaches it: the lift ran first and found
+// nothing to return, so the action's own effect would hold the host with no one left to return it. What a run cut short
+// had already set is returned.
+func TestAbuseActionLiftedWhileOwedWithholdsNothing(t *testing.T) {
+	requireAbuseTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		newTestAbuseDeps(t)
+		networkId, _, caseId := newTestAbuseCase(t, ctx, false)
+		owners := newTestAbuseOwners()
+		owners.networkId = networkId
+		deps := owners.deps()
+		deps.StandingActions = model.GetNetworkStandingAbuseActions
+		defer SetAbuseEffects(NewAbuseEffects(deps, nil))()
+
+		// the zone's write fails, so the kill's effect stays owed with its first half set
+		args := testAbuseKillArgs(caseId)
+		args.Target = "shop"
+		owners.failures["dns.host"] = errors.New("the zone's write failed")
+		result, err := ApplyAbuseAction(ctx, args)
+		if err != nil || result.Applied {
+			t.Fatalf("the kill: %+v, %v", result, err)
+		}
+		lift, err := LiftAbuseAction(ctx, &model.AbuseLiftArgs{
+			ActionId: server.NewId(), CaseId: caseId, LiftedActionId: args.ActionId, ReviewState: model.AbuseReviewStateLiftedWrong,
+		})
+		if err != nil || !lift.Applied {
+			t.Fatalf("the lift: %+v, %v", lift, err)
+		}
+
+		if pass := testRunAbuseActionPass(ctx); pass.AppliedCount != 1 || pass.OwedCount != 0 {
+			t.Fatalf("the pass %+v", pass)
+		}
+		if _, killed := owners.tlsKills["shop"]; killed || owners.dnsHosts["shop"] {
+			t.Fatalf("a lifted action's effect withheld again: %s", owners.held())
+		}
+		if action := model.GetAbuseAction(ctx, args.ActionId); action.AppliedTime == nil || action.ReviewState != model.AbuseReviewStateLiftedWrong {
+			t.Fatalf("the lifted action stays owed: %+v", action)
+		}
+	})
+}
+
+// A lift that commits and runs while its action's effect is still running leaves nothing withheld either: the effect
+// set its last unit after the lift had returned them all.
+func TestAbuseActionLiftedWhileItsEffectRunsWithholdsNothing(t *testing.T) {
+	requireAbuseTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		newTestAbuseDeps(t)
+		networkId, _, caseId := newTestAbuseCase(t, ctx, false)
+		owners := newTestAbuseOwners()
+		owners.networkId = networkId
+		deps := owners.deps()
+		deps.StandingActions = model.GetNetworkStandingAbuseActions
+		defer SetAbuseEffects(NewAbuseEffects(deps, nil))()
+
+		args := testAbuseKillArgs(caseId)
+		args.Target = "shop"
+		lifted := false
+		owners.step = func(step string, detail string) {
+			if step != AbuseEffectStepDns || lifted {
+				return
+			}
+			// between the kill and the zone's write
+			lifted = true
+			lift, err := LiftAbuseAction(ctx, &model.AbuseLiftArgs{
+				ActionId: server.NewId(), CaseId: caseId, LiftedActionId: args.ActionId, ReviewState: model.AbuseReviewStateLiftedWrong,
+			})
+			if err != nil || !lift.Applied {
+				t.Errorf("the lift: %+v, %v", lift, err)
+			}
+		}
+		result, err := ApplyAbuseAction(ctx, args)
+		if err != nil || !result.Applied || !lifted {
+			t.Fatalf("the kill: %+v, lifted %t, %v", result, lifted, err)
+		}
+		if _, killed := owners.tlsKills["shop"]; killed || owners.dnsHosts["shop"] {
+			t.Fatalf("the lifted action still withholds: %s", owners.held())
+		}
+	})
+}
+
+// An action a person gave an end returns everything it withheld once the end has passed, as a machine's lift with its
+// own notice and record, and stays a strike under the person who took it, who may not decide its appeal. Before the end,
+// and for an action with none, nothing is lifted.
+func TestAbuseActionEndsAtItsOwnUntil(t *testing.T) {
+	requireAbuseTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		_, mailer := newTestAbuseDeps(t)
+		networkId, _, caseId := newTestAbuseCase(t, ctx, false)
+		owners := newTestAbuseOwners()
+		owners.networkId = networkId
+		deps := owners.deps()
+		deps.StandingActions = model.GetNetworkStandingAbuseActions
+		deps.Now = server.NowUtc
+		defer SetAbuseEffects(NewAbuseEffects(deps, nil))()
+
+		reviewerId := server.NewId()
+		untilTime := server.NowUtc().Add(6 * time.Hour).Truncate(time.Millisecond)
+		take := func(kind model.AbuseActionKind, target string, untilTime *time.Time) server.Id {
+			t.Helper()
+			result, err := ApplyAbuseAction(ctx, &model.AbuseActionArgs{
+				ActionId: server.NewId(), CaseId: caseId, Kind: kind, Target: target, UntilTime: untilTime, ReviewerId: &reviewerId, ReviewReason: "confirmed",
+			})
+			if err != nil || !result.Applied {
+				t.Fatalf("%s: %+v, %v", kind, result, err)
+			}
+			return result.Action.ActionId
+		}
+		timedId := take(model.AbuseActionKindHostKill, "shop", &untilTime)
+		suspendId := take(model.AbuseActionKindNetworkSuspend, networkId.String(), &untilTime)
+		openId := take(model.AbuseActionKindHostKill, "blog", nil)
+		settings := model.DefaultAbuseSettings()
+
+		if count := LiftEndedAbuseActions(ctx, untilTime.Add(-time.Second), settings); count != 0 || !owners.dnsHosts["shop"] || owners.state != "suspended" {
+			t.Fatalf("before the end %d actions were lifted: %s", count, owners.held())
+		}
+		mailedCount := len(mailer.mailed())
+		if count := LiftEndedAbuseActions(ctx, untilTime, settings); count != 2 {
+			t.Fatalf("%d actions ended, want the timed kill and the suspension", count)
+		}
+		if owners.dnsHosts["shop"] || owners.state == "suspended" || owners.zoneSuspended || !owners.dnsHosts["blog"] || len(owners.tlsKills) != 1 {
+			t.Fatalf("after the end the owners hold %s", owners.held())
+		}
+		for _, actionId := range []server.Id{timedId, suspendId} {
+			action := model.GetAbuseAction(ctx, actionId)
+			if action.ReviewState != model.AbuseReviewStateLifted || action.ReviewerId == nil || *action.ReviewerId != reviewerId {
+				t.Fatalf("the ended action reads %+v", action)
+			}
+		}
+		if action := model.GetAbuseAction(ctx, openId); action.ReviewState != model.AbuseReviewStateUpheld {
+			t.Fatalf("an action with no end reads %+v", action)
+		}
+		if ended := len(mailer.mailed()) - mailedCount; ended != 2 {
+			t.Fatalf("%d records mailed for two ended actions", ended)
+		}
+		if count := LiftEndedAbuseActions(ctx, untilTime.Add(time.Hour), settings); count != 0 {
+			t.Fatalf("a second pass lifted %d", count)
 		}
 	})
 }

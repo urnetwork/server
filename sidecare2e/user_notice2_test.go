@@ -388,6 +388,7 @@ func (self *noticeMcpAgent) holdScope(name string, tokens *noticeTokens, want []
 	}
 }
 
+// One request at the token endpoint with form, and the tokens it answered.
 func (self *noticeMcpAgent) token(ctx context.Context, form url.Values) (int, *noticeTokens) {
 	t := self.t
 	t.Helper()
@@ -415,6 +416,7 @@ type noticeBearer struct {
 	base   http.RoundTripper
 }
 
+// Sends the request with the bearer's token.
 func (self *noticeBearer) RoundTrip(request *http.Request) (*http.Response, error) {
 	request = request.Clone(request.Context())
 	request.Header.Set("Authorization", "Bearer "+self.access)

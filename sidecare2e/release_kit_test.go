@@ -1,5 +1,9 @@
 //go:build sidecar_e2e && sidecar_pending && linux
 
+// The real ur, install.sh and uninstall.sh on the release kit's computers: every way people install and update them,
+// and the releases they have to refuse. What goes wrong with the downloads and at the terminal is in
+// release_kit_faults_test.go.
+
 package sidecare2e
 
 import (
@@ -80,6 +84,7 @@ func newReleaseKit(t *testing.T, host int) *releaseKit {
 	return kit
 }
 
+// A pair of release keys, the same for a number on every run of a seed.
 func (self *releaseKit) pair(t *testing.T, number int) *computetest.FakeReleasePair {
 	t.Helper()
 	pair, err := computetest.NewFakeReleasePair(self.Seed, number)
@@ -111,9 +116,9 @@ func (self *releaseKit) releaseBy(t *testing.T, pair *computetest.FakeReleasePai
 		goos string
 		form computetest.FakeReleaseForm
 	}{
-		{"linux", computetest.FakeReleaseTarGz}, {"linux", computetest.FakeReleaseDeb}, {"linux", computetest.FakeReleaseRpm}, {"linux", computetest.FakeReleasePacman},
+		{goos: "linux", form: computetest.FakeReleaseTarGz}, {goos: "linux", form: computetest.FakeReleaseDeb}, {goos: "linux", form: computetest.FakeReleaseRpm}, {goos: "linux", form: computetest.FakeReleasePacman},
 		// the bundle install.sh puts on a Mac, with this machine's ur in it
-		{"darwin", computetest.FakeReleaseTarGz},
+		{goos: "darwin", form: computetest.FakeReleaseTarGz},
 	} {
 		name := computetest.FakeReleaseArtifactName(version, artifact.form, artifact.goos, runtime.GOARCH)
 		key := fmt.Sprintf("%s %d", name, pair.Number)
@@ -139,6 +144,7 @@ func (self *releaseKit) releaseBy(t *testing.T, pair *computetest.FakeReleasePai
 	return release
 }
 
+// Makes release the one that ur.io's stand-in names as the latest.
 func (self *releaseKit) promote(t *testing.T, release *computetest.FakeRelease) *computetest.FakeRelease {
 	t.Helper()
 	if err := self.Site.Promote(release); err != nil {
@@ -213,6 +219,7 @@ func releaseKitUr(t *testing.T, on *computetest.FakeReleaseComputer, exit int, a
 	return result.Stdout + result.Stderr
 }
 
+// What is installed on a computer, each path with what it holds.
 func releaseKitInstalled(t *testing.T, on *computetest.FakeReleaseComputer) map[string]string {
 	t.Helper()
 	installed, err := on.Installed()
@@ -663,12 +670,12 @@ func TestE2eReleaseKitUninstallsWhatItInstalled(t *testing.T) {
 		left   []string
 		step   string
 	}{
-		{computetest.FakeInstallByScript, "", []string{"/usr/local/bin/ur", "/usr/local/bin/git-remote-ur", "/usr/local/bin/git-credential-ur", "/usr/local/lib/ur"}, "rm "},
-		{computetest.FakeInstallByApt, "", packaged, "apt-get remove"},
-		{computetest.FakeInstallByDnf, "", packaged, "dnf remove"},
-		{computetest.FakeInstallByRpm, "", packaged, "rpm -e"},
-		{computetest.FakeInstallByPacman, "", packaged, "pacman -R"},
-		{computetest.FakeInstallByScript, computer.Macos, []string{"/usr/local/bin/ur", "/usr/local/bin/git-remote-ur", "/usr/local/bin/git-credential-ur", "/usr/local/lib/ur"}, "rm "},
+		{method: computetest.FakeInstallByScript, family: "", left: []string{"/usr/local/bin/ur", "/usr/local/bin/git-remote-ur", "/usr/local/bin/git-credential-ur", "/usr/local/lib/ur"}, step: "rm "},
+		{method: computetest.FakeInstallByApt, family: "", left: packaged, step: "apt-get remove"},
+		{method: computetest.FakeInstallByDnf, family: "", left: packaged, step: "dnf remove"},
+		{method: computetest.FakeInstallByRpm, family: "", left: packaged, step: "rpm -e"},
+		{method: computetest.FakeInstallByPacman, family: "", left: packaged, step: "pacman -R"},
+		{method: computetest.FakeInstallByScript, family: computer.Macos, left: []string{"/usr/local/bin/ur", "/usr/local/bin/git-remote-ur", "/usr/local/bin/git-credential-ur", "/usr/local/lib/ur"}, step: "rm "},
 	} {
 		label := string(test.method) + " " + string(test.family)
 		on := kit.computer(t, test.method, &computer.Args{Family: test.family, Units: test.family != computer.Macos, Programs: map[string][]byte{

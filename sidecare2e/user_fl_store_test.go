@@ -206,6 +206,7 @@ func (self *userFlStoreHome) deliver(t testing.TB, ctx context.Context, address,
 	return newUserFlMail(t, found.RepoId, found.Entry, mcp.McpTrustMember)
 }
 
+// FL-4 on Community: Dana's own policy, saved from her phone, over a store of her own.
 func runUserFl4Store(t *testing.T, closing *caseClose, executable string, texts []*sidecar.ComputePolicyDisclosure, qualification *userFlQualification) {
 	t.Helper()
 	runUserFlStore(t, closing, texts, func(t testing.TB, ctx context.Context, home *userFlStoreHome) {
@@ -232,6 +233,7 @@ func runUserFl4Store(t *testing.T, closing *caseClose, executable string, texts 
 	})
 }
 
+// FL-5 on Community, where Dana sets the floor herself.
 func runUserFl5Store(t *testing.T, closing *caseClose, executable string, texts []*sidecar.ComputePolicyDisclosure, qualification *userFlQualification) {
 	t.Helper()
 	runUserFlStore(t, closing, texts, func(t testing.TB, ctx context.Context, home *userFlStoreHome) {

@@ -48,7 +48,7 @@ const tierReserveGb = int64(1_000_000)
 
 // More than the count moves by a case's few push records, which it holds beside the segments: a push adds one of a few
 // KiB and evacuation packs them again.
-const tierReserveRecordByteCount = int64(64 << 10)
+const tierReserveRecordByteCount = int64(64 * 1024)
 
 // How long evs gathers what a network stored and deleted before it reports it: short, so a case reads the count soon.
 const tierReserveUsageWindow = 2 * time.Second
@@ -67,6 +67,7 @@ const (
 	tierReserveRefused = "refused file"
 )
 
+// What a case sets of the storage reserve's world.
 type tierReserveArgs struct {
 	closing       *caseClose
 	qualification *tierQualification
@@ -147,6 +148,7 @@ func (self *tierReserveWorld) release() {
 	self.space.Close()
 }
 
+// Closes the jobs and the phone's space, then the world.
 func (self *tierReserveWorld) close() {
 	self.release()
 	self.Close()
@@ -172,6 +174,7 @@ type tierReserveHour struct {
 	settled   int64
 }
 
+// The network's storage reserve and its credits, read in one transaction.
 func (self *tierReserveWorld) storageHour(ctx context.Context, networkId server.Id) tierReserveHour {
 	self.t.Helper()
 	db, err := self.env.Db()
@@ -309,6 +312,7 @@ func (self *tierReserveWorld) added(ctx context.Context, repoId sidecar.Id, act 
 	return after
 }
 
+// The bytes of every segment together.
 func tierReserveByteCount(segments map[string]int64) int64 {
 	sum := int64(0)
 	for _, byteCount := range segments {
@@ -385,6 +389,7 @@ func (self *tierReserveWorld) upload(ctx context.Context, repo *sidecar.EvsRepo,
 	return body, written, err
 }
 
+// New content of size bytes, different for each write.
 func (self *tierReserveWorld) content(kind string, size int64) []byte {
 	self.writeCount += 1
 	var seed [32]byte
@@ -475,10 +480,12 @@ type tierReserveJobClock struct {
 	offset atomic.Int64
 }
 
+// See sidecar.Clock.
 func (self *tierReserveJobClock) Now() time.Time {
 	return self.RealClock.Now().Add(time.Duration(self.offset.Load()))
 }
 
+// Evs's jobs over what is stored, as taskworker runs them, on a clock of the case's own.
 func newTierReserveEvsJobs(ctx context.Context, t testing.TB, world *World) (_ *tierReserveEvsJobs, returnErr error) {
 	t.Helper()
 	clock := &tierReserveJobClock{}
@@ -617,6 +624,7 @@ func (self *tierReserveEvsJobs) runTo(ctx context.Context, at time.Time) {
 	}
 }
 
+// Closes the jobs, the last first.
 func (self *tierReserveEvsJobs) close() {
 	for _, close := range slices.Backward(self.closes) {
 		close()
@@ -627,6 +635,7 @@ func (self *tierReserveEvsJobs) close() {
 // The nightly closing job's counts, as taskworker writes them.
 type tierReserveNightlyCounts struct{}
 
+// Keeps the count in the model's own table, whose panics come back as errors.
 func (tierReserveNightlyCounts) SetStoredByteCount(ctx context.Context, networkId sidecar.Id, storedByteCount int64) (returnErr error) {
 	server.HandleError(func() {
 		returnErr = model.SetNetworkStoredByteCount(ctx, server.Id(networkId), storedByteCount)
@@ -634,6 +643,7 @@ func (tierReserveNightlyCounts) SetStoredByteCount(ctx context.Context, networkI
 	return
 }
 
+// One page of the networks with a count, those past after.
 func (tierReserveNightlyCounts) NetworkIdsWithStoredByteCount(ctx context.Context, after *sidecar.Id, limit int) (networkIds []sidecar.Id, returnErr error) {
 	server.HandleError(func() {
 		var serverAfter *server.Id
@@ -768,6 +778,7 @@ func requireTierReserveUnfunded(t testing.TB, written *sidecar.EvsWriteResult, e
 	}
 }
 
+// The balance as the client reads it.
 func readTierReserveBalance(ctx context.Context, t testing.TB, client *sidecar.ComputeClient) *sidecar.ComputeBalance {
 	t.Helper()
 	balance, err := client.BalanceView(ctx)

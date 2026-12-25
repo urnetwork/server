@@ -284,6 +284,7 @@ type merge17Sink struct {
 	bridge *device.Bridge
 }
 
+// The ports as the device's bridge takes them.
 func merge17Ports(ports []sidecar.ListenersListedPort) []device.BridgeListedPort {
 	listed := []device.BridgeListedPort{}
 	for _, port := range ports {
@@ -292,6 +293,7 @@ func merge17Ports(ports []sidecar.ListenersListedPort) []device.BridgeListedPort
 	return listed
 }
 
+// UDP's number in an IP packet, or TCP's.
 func merge17Protocol(listed protocol.ListenersProtocol) uint32 {
 	if listed == protocol.ListenersProtocol_LISTENERS_PROTOCOL_UDP {
 		return 17
@@ -299,10 +301,12 @@ func merge17Protocol(listed protocol.ListenersProtocol) uint32 {
 	return 6
 }
 
+// Hands the listed ports to the bridge.
 func (self *merge17Sink) SetListed(set *sidecar.ListenersListedSet, generation uint64) error {
 	return self.bridge.SetListedPorts(merge17Ports(set.Ports()), generation)
 }
 
+// Takes ports off the bridge.
 func (self *merge17Sink) Remove(ports []sidecar.ListenersListedPort) error {
 	return self.bridge.RemoveListedPorts(merge17Ports(ports))
 }

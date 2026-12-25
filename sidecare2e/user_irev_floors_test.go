@@ -128,6 +128,7 @@ func (self *userReviewTerminal) offers(t testing.TB, ctx context.Context, offere
 	}
 }
 
+// See the file's comment.
 func runUserReviewFloors(t *testing.T, closing *caseClose, directory string, qualification *userReviewQualification) {
 	t.Helper()
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {

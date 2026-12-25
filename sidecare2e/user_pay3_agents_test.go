@@ -25,6 +25,7 @@ import (
 	"github.com/urnetwork/sidecar/work"
 )
 
+// See the file's comment.
 func TestE2eUserPay3Agents(t *testing.T) {
 	const localAnswer, localGatewayAnswer = "The second shelf holds four boxes.", "The local model reads the same notes."
 	const secondShelf, localNotes = "Count the second shelf.", "Read the notes on this laptop."
@@ -241,6 +242,7 @@ type userPay3Editor struct {
 	asked   int
 }
 
+// An editor of Dana's that reaches models through ur's gateway, on a session of its own.
 func openUserPay3Editor(ctx context.Context, t testing.TB, settings *sidecar.SidecarSettings, core *sidecar.Sidecar) *userPay3Editor {
 	t.Helper()
 	router, err := core.InferRouter()
@@ -267,6 +269,7 @@ func openUserPay3Editor(ctx context.Context, t testing.TB, settings *sidecar.Sid
 	}
 }
 
+// Closes the editor's gateway and its connections.
 func (self *userPay3Editor) close() {
 	self.client.CloseIdleConnections()
 	self.fronts.Close()
@@ -285,6 +288,7 @@ func (self *userPay3Editor) ask(ctx context.Context, model string, prompt string
 	return replies
 }
 
+// Waits for the next reply, which must be whole and hold answer.
 func requireUserPay3Answer(t testing.TB, ctx context.Context, replies <-chan gatewaySessionReply, answer string) {
 	t.Helper()
 	select {

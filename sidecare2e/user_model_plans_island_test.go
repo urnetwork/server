@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// MODEL-7 on Community with no shared store: each device signs in to a plan for itself.
+
 package sidecare2e
 
 import (

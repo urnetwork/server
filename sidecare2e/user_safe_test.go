@@ -778,18 +778,21 @@ type safeChangingPages struct {
 	served    map[string]int
 }
 
+// Changes a page's text.
 func (self *safeChangingPages) set(path string, text string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.pages[path] = text
 }
 
+// How often path was served.
 func (self *safeChangingPages) count(path string) int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.served[path]
 }
 
+// Serves the page as it stands now, and counts it.
 func (self *safeChangingPages) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -1487,14 +1490,18 @@ func TestE2eUserSafe3(t *testing.T) {
 		// forger's: the device that was lied to stops with its alarm, ana takes it out, and the next key reaches
 		// everyone but the forger
 		victims := []*sidecart3.T3Device{cleoTablet, benTablet}
-		var headAlarmCount atomic.Int64
+		var headAlarmCount, refusedAlarmCount atomic.Int64
 		for i, forger := range forgers.forgers {
 			victim := victims[i]
 			victim.Sidecar().AddEventCallback(func(event sidecar.SidecarEvent) {
-				if event.Kind == sidecar.SidecarEventHeadAlarm {
+				switch {
+				case event.Kind == sidecar.SidecarEventHeadAlarm:
 					headAlarmCount.Add(1)
+				case event.Kind == sidecar.SidecarEventRefused && event.RepoId == nil:
+					refusedAlarmCount.Add(1)
 				}
 			})
+			refusedBefore := refusedAlarmCount.Load()
 			intruder := forger.admission(team.Owner.MemberId)
 			wire := forger.statement(t, anaPhone, bridge.SignedType_SIGNED_SIDECAR_ADMIT, intruder, sidecartest.ForgeHalfFromAnotherBody)
 			intruderId, err := sidecar.IdFromBytes(intruder.SidecarId)
@@ -1503,6 +1510,9 @@ func TestE2eUserSafe3(t *testing.T) {
 			}
 			team.Retire(victim)
 			forger.sequence(ctx, t, victim, wire, intruderId)
+			if refusedAlarmCount.Load() != refusedBefore {
+				t.Fatalf("%s says that acme refuses it, and ana has not taken it out", victim.Name)
+			}
 
 			before, err := ana.Gkm.CurrentRepoKey(ctx, repoId)
 			if err != nil {
@@ -1546,6 +1556,9 @@ func TestE2eUserSafe3(t *testing.T) {
 			if state := ana.Follower().Client().State(); state.SidecarRow(intruderId) != nil {
 				t.Fatalf("%s's device is in acme", forger.name)
 			}
+			if status := victim.Sidecar().Status(); status.State == sidecar.SidecarStateRevoked {
+				t.Fatalf("%s says that a signature took it out, which its stopped log cannot show it", victim.Name)
+			}
 			victim.T3Sidecar.Close()
 		}
 		// theirs are every head alarm of the case: a device nobody lied to raises none
@@ -1560,6 +1573,14 @@ func TestE2eUserSafe3(t *testing.T) {
 			`\[config\]`+regexp.QuoteMeta(team.NetworkId.String())+` run refused at \d+: (a second A_n at a position this log holds|prev_chain is not this log's A_n)$`,
 			headAlarms, headAlarms); err != nil {
 			t.Fatal(err)
+		}
+		// A device that ana took out may hear of it before it is switched off. Its log stopped where it was lied to and takes
+		// nothing further, her signature neither, so it says that it is refused (D-CORE-29).
+		if refusedAlarms := int(refusedAlarmCount.Load()); 0 < refusedAlarms {
+			if err := closing.Surprises().Expect("a device that was lied to is taken out, and its stopped log cannot show it the signature that did it",
+				sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventRefused)+"$", refusedAlarms, refusedAlarms); err != nil {
+				t.Fatal(err)
+			}
 		}
 
 		run.pass(t, world, 2)
@@ -1659,6 +1680,7 @@ func askSafeAction(ctx context.Context, t testing.TB, device *sidecart3.T3Device
 	return asked
 }
 
+// Asks for the action again, which only an approval lets through.
 func (self *safeAlias) try(ctx context.Context) error {
 	return self.device.Authorize(ctx, self.action, nil)
 }

@@ -25,12 +25,21 @@ import (
 	"github.com/urnetwork/sidecar/mcp"
 )
 
-// How long one of the laptop's answers may take to show what the network already holds.
-const userStart7ShowTimeout = 45 * time.Second
+// How START-7 waits.
+type userStart7Settings struct {
+	// How long one of the laptop's answers may take to show what the network already holds.
+	ShowTimeout time.Duration
+}
+
+// The values the case runs with.
+func defaultUserStart7Settings() *userStart7Settings {
+	return &userStart7Settings{ShowTimeout: 45 * time.Second}
+}
 
 // One of Cleo's two networks as she meets it on the laptop.
 type userStart7Side struct {
-	name string
+	settings *userStart7Settings
+	name     string
 	// another device of hers in it, which stands through the case
 	reader *sidecart3.T3Device
 	// the device that writes the notes there
@@ -66,6 +75,7 @@ func (self *userStart7Side) file() string {
 	return self.folder() + "/" + self.path
 }
 
+// The repo's address for Git.
 func (self *userStart7Side) folder() string {
 	return (&sidecar.GitRemoteUrl{Network: self.label, RepoId: self.repo.RepoId()}).String()
 }
@@ -159,7 +169,7 @@ func openUserStart7Mail(ctx context.Context, t testing.TB, world *World, persona
 	work.address, work.mail, work.mailboxId = to.Address, cleoMail, to.MailboxRepoId
 	work.subject, work.message = "The planning review moves to Thursday", "Bring the workplacebasalt figures to the review."
 	// Ana's laptop learns of the address and of the mailbox behind it from two logs, each at its own time
-	known, cancel := context.WithTimeout(ctx, userStart7ShowTimeout)
+	known, cancel := context.WithTimeout(ctx, work.settings.ShowTimeout)
 	defer cancel()
 	if err := s5Wait(known, func() error {
 		if !worldEvsAccess(ana, work.mailboxId).Rights.Has(sidecar.AclEvsDeposit) {
@@ -182,7 +192,7 @@ func openUserStart7Mail(ctx context.Context, t testing.TB, world *World, persona
 // name.
 func (self *userStart7Side) readApp(ctx context.Context, t testing.TB, closing *caseClose, other *userStart7Side) {
 	t.Helper()
-	wait, cancel := context.WithTimeout(ctx, userStart7ShowTimeout)
+	wait, cancel := context.WithTimeout(ctx, self.settings.ShowTimeout)
 	defer cancel()
 	inbox := self.app.GetMail().Inbox()
 	list := ""
@@ -359,6 +369,7 @@ type userStart7Refusal struct {
 	*userStartSelectionMcpError
 }
 
+// See error.
 func (self *userStart7Refusal) Error() string {
 	return fmt.Sprintf("%s refuses with %d: %s", self.tool, self.Code, self.Message)
 }
@@ -366,7 +377,7 @@ func (self *userStart7Refusal) Error() string {
 // tool, asked again for as long as its refusal says it may be. A daemon that has just started refuses its harness until
 // it holds its network's policy, whose file a vault host that has just started too answers late.
 func (self *userStart7Side) startedTool(ctx context.Context, native *s5NativeUr, name string, arguments map[string]any) (answer string, err error) {
-	wait, cancel := context.WithTimeout(ctx, userStart7ShowTimeout)
+	wait, cancel := context.WithTimeout(ctx, self.settings.ShowTimeout)
 	defer cancel()
 	if waited := s5Wait(wait, func() error {
 		answer, err = self.tool(wait, native, name, arguments)
@@ -405,7 +416,7 @@ func (self *userStart7Side) record(ctx context.Context, t testing.TB, native *s5
 // Reads the record of this network through the harness, which has its own note and none of the other's.
 func (self *userStart7Side) readRecord(ctx context.Context, t testing.TB, closing *caseClose, native *s5NativeUr, other *userStart7Side) {
 	t.Helper()
-	wait, cancel := context.WithTimeout(ctx, userStart7ShowTimeout)
+	wait, cancel := context.WithTimeout(ctx, self.settings.ShowTimeout)
 	defer cancel()
 	rows := ""
 	if err := s5Wait(wait, func() error {
@@ -521,7 +532,7 @@ func runUserStart7Removed(ctx context.Context, t testing.TB, closing *caseClose,
 		t.Fatalf("start the laptop's daemon again: %v", err)
 	}
 	runUserStartSelectionTerminal(ctx, t, restarted, neutral, "unlock", "pass: ", pass)
-	wait, cancel := context.WithTimeout(ctx, userStart7ShowTimeout)
+	wait, cancel := context.WithTimeout(ctx, work.settings.ShowTimeout)
 	defer cancel()
 	// one line for each network: its id, then its state and the reason
 	line := func(screen string, side *userStart7Side) string {

@@ -54,6 +54,7 @@ const (
 	userGateSearchJobs    = 200 * time.Millisecond
 )
 
+// What the search cases read: the ledger, the chain and the provider.
 type userGateSearch struct {
 	t        testing.TB
 	world    *directComputeWorld
@@ -270,6 +271,7 @@ func (self *userGateSearch) settle(ctx context.Context, want int64) {
 	}
 }
 
+// The one number that sql selects.
 func (self *userGateSearch) count(ctx context.Context, sql string) (value int64, returnErr error) {
 	returnErr = self.db.Db(ctx, func(conn operator.DbConn) error {
 		rows, err := conn.Query(ctx, sql)
@@ -326,6 +328,7 @@ type userGateSearchPki struct {
 	brokerCertificate, brokerKey string
 }
 
+// A root and a leaf for the search provider's host, which only the case's broker trusts.
 func newUserGateSearchPki(t testing.TB) *userGateSearchPki {
 	t.Helper()
 	now := time.Now()

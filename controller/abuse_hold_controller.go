@@ -587,7 +587,7 @@ type abuseStaffPlaceHoldArgs struct {
 	HoldKind string `json:"hold_kind"`
 	// "network" (the default when absent), or a list of repo ids
 	Scope json.RawMessage `json:"scope"`
-	// report_2258a: when the report reached NCMEC; 0 for now
+	// report_2258a: when the report reached NCMEC; 0 for now, or for the time of the case's hold on a retry
 	ReportTimeMs int64 `json:"report_time_ms"`
 }
 
@@ -604,7 +604,7 @@ type abuseStaffReportCsamArgs struct {
 	CaseId server.Id `json:"case_id"`
 	// the suspension's id, so a retry records it once; absent draws one
 	ActionId *server.Id `json:"action_id"`
-	// when the report reached NCMEC; 0 for now
+	// when the report reached NCMEC; 0 for now, or for the time of the case's hold on a retry
 	ReportTimeMs int64  `json:"report_time_ms"`
 	Reason       string `json:"reason"`
 }
@@ -633,13 +633,19 @@ func abuseStaffHoldScope(raw json.RawMessage) (sidecar.HoldScope, error) {
 	return scope, nil
 }
 
-// A report time in ms, or now for 0.
-func abuseStaffReportTime(reportTimeMs int64, now time.Time) *time.Time {
-	reportTime := now
+// The report's time of a report_2258a hold on the case: reportTimeMs, or for 0 the time of the hold the case has
+// already, placed or under way, and now when it has none. A retry whose first answer was lost names no other report, and
+// taking now again would ask for terms the standing hold does not have, which placing refuses as a conflict.
+func abuseStaffReportTime(ctx context.Context, networkId server.Id, caseId server.Id, reportTimeMs int64, now time.Time) *time.Time {
 	if 0 < reportTimeMs {
-		reportTime = time.UnixMilli(reportTimeMs).UTC()
+		reportTime := time.UnixMilli(reportTimeMs).UTC()
+		return &reportTime
 	}
-	return &reportTime
+	terms, err := model.LegalHoldPlacementTerms(ctx, networkId, caseId)
+	if err == nil && terms.Kind == sidecar.HoldKindReport2258a && terms.ReportTime != nil {
+		return terms.ReportTime
+	}
+	return &now
 }
 
 // Records a CSAM report for staff (§21.9): bars the case, suspends its network through §21's one path, and places
@@ -700,7 +706,7 @@ func abuseStaffReportCsam(ctx context.Context, staff *AbuseStaff, args *abuseSta
 		CaseId:     args.CaseId,
 		Kind:       sidecar.HoldKindReport2258a,
 		Scope:      sidecar.HoldScopeNetwork(),
-		ReportTime: abuseStaffReportTime(args.ReportTimeMs, now()),
+		ReportTime: abuseStaffReportTime(ctx, networkId, args.CaseId, args.ReportTimeMs, now()),
 	})
 	if err != nil {
 		result.HoldRefusal = err.Error()
@@ -736,7 +742,7 @@ func init() {
 			}
 			if holdArgs.Kind == sidecar.HoldKindReport2258a {
 				_, _, now := currentAbuseHoldDeps()
-				holdArgs.ReportTime = abuseStaffReportTime(args.ReportTimeMs, now())
+				holdArgs.ReportTime = abuseStaffReportTime(ctx, args.NetworkId, args.CaseId, args.ReportTimeMs, now())
 			} else if args.ReportTimeMs != 0 {
 				return nil, fmt.Errorf("%w: a report time for a hold that takes none", ErrAbuseStaffRequestInvalid)
 			}

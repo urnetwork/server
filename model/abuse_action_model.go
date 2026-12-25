@@ -397,7 +397,10 @@ func RecordAbuseActionInTx(
 // and the lifted action's review. Only an action of the same case, not itself a
 // lift and not lifted already, may be lifted. Once every action of the case is
 // lifted or upheld, the case closes (plan-ABUSE-small-readings #9). A second
-// call with the lift's id adds nothing and returns what is there.
+// call with the lift's id adds nothing and returns what is there. A machine's
+// lift leaves the action the person who took or reviewed it, whom an appeal of
+// its case may not have as its second reviewer, and that person's reason, which
+// the second reviewer reads; the machine's own words are in the lift's row.
 func RecordAbuseLiftInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -465,8 +468,11 @@ func RecordAbuseLiftInTx(
 			UPDATE abuse_action
 			SET
 				review_state = $2,
-				reviewer_id = $3,
-				review_reason = NULLIF($4, ''),
+				reviewer_id = COALESCE($3, abuse_action.reviewer_id),
+				review_reason = CASE
+					WHEN $3::uuid IS NULL AND abuse_action.reviewer_id IS NOT NULL THEN abuse_action.review_reason
+					ELSE NULLIF($4, '')
+				END,
 				review_time = $5
 			WHERE abuse_action.action_id = $1
 		`,
@@ -590,6 +596,77 @@ func ListOwedAbuseActions(
 	if 0 < len(actions) {
 		last := actions[len(actions)-1]
 		next = AbuseActionCursor{CreateTime: last.CreateTime, ActionId: last.ActionId}
+	}
+	return
+}
+
+// The kinds an action's own until does not end by itself: what each withholds,
+// or part of it, is held by an owner that keeps no end (DNS's host suspension,
+// network_abuse_state, network_sidecar_limit). A mail halt is SMTP's, which ends
+// it, and a revocation or a forwarded notice withholds nothing that returns.
+func abuseEndedByLiftKinds() []string {
+	return []string{
+		string(AbuseActionKindHostKill),
+		string(AbuseActionKindHostSuspend),
+		string(AbuseActionKindLabelKill),
+		string(AbuseActionKindZoneSuspend),
+		string(AbuseActionKindNetworkSuspend),
+		string(AbuseActionKindLimitTighten),
+	}
+}
+
+// Where a pass over ended actions stands: the last row it took, in until then
+// id order. The zero value starts at the oldest.
+type AbuseEndedActionCursor struct {
+	UntilTime time.Time
+	ActionId  server.Id
+}
+
+// Up to limit actions of abuseEndedByLiftKinds whose own until is at or before
+// now and which no review lifted, past cursor in until then id order, and the
+// cursor after them. Nothing in a binary that does not link MG5.
+func ListEndedAbuseActions(
+	ctx context.Context,
+	now time.Time,
+	cursor AbuseEndedActionCursor,
+	limit int,
+) (actions []*AbuseAction, next AbuseEndedActionCursor) {
+	actions = []*AbuseAction{}
+	next = cursor
+	if !server.SidecarMg5Linked() || limit <= 0 {
+		return
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT `+abuseActionColumns+`
+				FROM abuse_action
+				WHERE
+					abuse_action.kind = ANY($1::varchar[]) AND
+					abuse_action.until_time <= $2 AND
+					abuse_action.review_state NOT IN ($3, $4) AND
+					(abuse_action.until_time, abuse_action.action_id) > ($5, $6)
+				ORDER BY abuse_action.until_time, abuse_action.action_id
+				LIMIT $7
+			`,
+			abuseEndedByLiftKinds(),
+			now.UTC(),
+			string(AbuseReviewStateLifted),
+			string(AbuseReviewStateLiftedWrong),
+			cursor.UntilTime.UTC(),
+			cursor.ActionId,
+			limit,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				actions = append(actions, scanAbuseAction(result))
+			}
+		})
+	})
+	if 0 < len(actions) {
+		last := actions[len(actions)-1]
+		next = AbuseEndedActionCursor{UntilTime: *last.UntilTime, ActionId: last.ActionId}
 	}
 	return
 }

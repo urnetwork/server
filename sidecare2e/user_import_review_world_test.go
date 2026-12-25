@@ -49,6 +49,7 @@ const (
 	userImportLaunchDisclosure = "enclave:" + sidecar.EnclaveProviderCathedral
 )
 
+// What a case sets of the world its imports run in.
 type userImportWorldSettings struct {
 	// The person's network name.
 	Name string
@@ -62,6 +63,8 @@ type userImportWorldSettings struct {
 	ConfigureWorld func(*WorldSettings)
 }
 
+// A person's network whose devices import packs: the git host, the file site and the registry they come from, and the
+// enclaves they build in.
 type userImportWorld struct {
 	*userToolWorld
 	settings *userImportWorldSettings
@@ -304,18 +307,22 @@ func (self *userImportWorld) chooseModel(ctx context.Context, t testing.TB) {
 // The enclave provider as far as a review asks it: its price for the hour. No review starts, decides or looks up a room.
 type userImportQuotes int64
 
+// One price for every review.
 func (self userImportQuotes) Quote(ctx context.Context, review sidecar.EnclaveLaunchReview) (sidecar.EnclaveLaunchQuote, error) {
 	return sidecar.EnclaveLaunchQuote{Provider: sidecar.EnclaveProviderCathedral, HourNanoUsd: int64(self), StoppedIncarnation: review.Incarnation - 1}, ctx.Err()
 }
 
+// A review asks for no decision.
 func (self userImportQuotes) Decide(context.Context, []byte) (*bridge.Signed, error) {
 	return nil, errors.New("a review asked for a decision")
 }
 
+// A review starts no room.
 func (self userImportQuotes) Run(context.Context, sidecar.EnclaveLaunchReview, []byte, []byte) ([]byte, error) {
 	return nil, errors.New("a review started a room")
 }
 
+// A review looks up no room.
 func (self userImportQuotes) Lookup(context.Context, []byte, []byte) (*sidecar.SidecarOutcome, error) {
 	return nil, errors.New("a review looked up a room")
 }
@@ -326,6 +333,7 @@ func (self *userImportWorld) review(ctx context.Context, t testing.TB, source st
 	return readUserImportReview(t, self.desk.mustRun(ctx, append([]string{"import", source, "--dry-run", "--json"}, flags...)...))
 }
 
+// Reads a pack's review, which must name what its reference's fields are.
 func readUserImportReview(t testing.TB, text string) *sidecar.ProgramPackReview {
 	t.Helper()
 	review := &sidecar.ProgramPackReview{}

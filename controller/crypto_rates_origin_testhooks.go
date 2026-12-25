@@ -20,6 +20,7 @@ type loopbackCoinbaseRates struct {
 	origin string
 }
 
+// Coinbase's own page and form, over http.
 func (self *loopbackCoinbaseRates) FetchExchangeRates(ctx context.Context, currencyTicker string) (*CoinbaseExchangeRatesResults, error) {
 	response, err := server.HttpGetRequireStatusOk(ctx, fmt.Sprintf("%s/v2/exchange-rates?currency=%s", self.origin, url.QueryEscape(currencyTicker)),
 		func(header http.Header) { header.Set("Accept", "application/json") },

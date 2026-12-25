@@ -44,6 +44,7 @@ var userTool3Tools = append([]string{sidecar.HarnessToolMailList, sidecar.Harnes
 // The calendar's tools, and the plan an agent files before it writes.
 var userTool3Writes = append([]string{sidecar.AgentToolWorkPlan}, userToolCalendarTools...)
 
+// See the file's comment.
 func runUserTool3(t *testing.T, qualification *userToolQualification) {
 	settings := userTool3Settings("sam-calendar")
 	settings.Mail, settings.Close = true, "TOOL-3"
@@ -479,12 +480,12 @@ func planUserTool3OnGoogle(ctx context.Context, t testing.TB, sam *userTool3) si
 	uid := func(id string) string {
 		held, ok := services.calendar.GoogleEvent(userTool3WorkAccount, calendarId, id)
 		var event struct {
-			ICalUID string `json:"iCalUID"`
+			ICalUid string `json:"iCalUID"`
 		}
-		if !ok || json.Unmarshal(held, &event) != nil || event.ICalUID == "" {
+		if !ok || json.Unmarshal(held, &event) != nil || event.ICalUid == "" {
 			t.Fatalf("Google keeps no event %s", id)
 		}
-		return event.ICalUID
+		return event.ICalUid
 	}
 	agent := desk.newAgent(ctx, "planner", userTool3Tools...)
 	desk.script(userToolPlanned(t,

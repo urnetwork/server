@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// ATTACH-9 (INTEGRATION.md): the plugin for Claude Code, asked for by itself, and what the person's and the team's
+// records say of the tasks a session took.
+
 package sidecare2e
 
 import (
@@ -56,6 +59,7 @@ type userAttach9Ledger struct {
 	ben    *sidecar.SidecarRecord
 }
 
+// Has Ana's device take the members' deposits into the team's record, and Ben, an Admin, read it.
 func openUserAttach9Ledger(ctx context.Context, t testing.TB, desk *userAttachDesk) *userAttach9Ledger {
 	t.Helper()
 	team, ana := desk.team.WorldTeam, desk.team.ana.t3

@@ -33,6 +33,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
+// How long the steps of a NET case may take.
 type userNetSettings struct {
 	// How long one step of a case may take: a device's start, a decision's way back, a rule's to every device.
 	StepTimeout time.Duration
@@ -40,6 +41,7 @@ type userNetSettings struct {
 	DialTimeout time.Duration
 }
 
+// The values the cases run with.
 func defaultUserNetSettings() *userNetSettings {
 	return &userNetSettings{StepTimeout: 90 * time.Second, DialTimeout: 15 * time.Second}
 }
@@ -96,6 +98,7 @@ func (self *userNetTeam) desk() *sidecart3.T3Device {
 	return self.team.Owner.Devices()[0]
 }
 
+// The Team's network.
 func (self *userNetTeam) networkId() sidecar.Id {
 	return sidecar.Id(self.team.NetworkId)
 }
@@ -129,6 +132,7 @@ func (self *userNetTeam) owner(ctx context.Context, t testing.TB, name string) *
 	return self.person(ctx, t, name, self.team.Owner)
 }
 
+// One of the Team's people on a phone of theirs, admitted, able to approve and with a record of their own.
 func (self *userNetTeam) person(ctx context.Context, t testing.TB, name string, member *WorldTeamMember) *userNetPerson {
 	t.Helper()
 	side := *self.world
@@ -290,6 +294,7 @@ type userNetService struct {
 	taken     int
 }
 
+// A teammate's service on loopback, which the test's end closes.
 func newUserNetService(t testing.TB, name string, row string) *userNetService {
 	t.Helper()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -302,6 +307,7 @@ func newUserNetService(t testing.TB, name string, row string) *userNetService {
 	return self
 }
 
+// Takes connections until the service closes, and answers each line of one with its own name and row.
 func (self *userNetService) accept() {
 	for {
 		conn, err := self.listener.Accept()
@@ -331,6 +337,7 @@ func (self *userNetService) accept() {
 	}
 }
 
+// Ends the listener and each connection, and waits for them.
 func (self *userNetService) close() {
 	self.listener.Close()
 	func() {
@@ -420,6 +427,7 @@ func (self *userNetConn) awaitEnd(timeout time.Duration) (time.Time, error) {
 	return time.Now(), nil
 }
 
+// Ends the connection, and with it the reads on it.
 func (self *userNetConn) close() {
 	self.conn.Close()
 }
@@ -438,8 +446,9 @@ func userNetReach(ctx context.Context, t testing.TB, service *userNetService, ad
 	return conn
 }
 
-// userNetReach where the way was opened a moment ago: the host resets a connection until its own state holds the grant or
-// the map that allows it, and the person's program connects again.
+// userNetReach after another grant of the same two computers ended: the host then resets every connection between them
+// (DESIGN-DETAILS 12.2.2), so the first may end once more, and the person's program connects again. A way that was just
+// opened needs no such patience: the person's daemon waits for the host to hold the grant.
 func awaitUserNetReach(ctx context.Context, t testing.TB, service *userNetService, address string, line string, timeout time.Duration) *userNetConn {
 	t.Helper()
 	var reached *userNetConn
@@ -650,6 +659,7 @@ type userNetMcpFiling struct {
 	LocalPort  int    `json:"local_port"`
 }
 
+// Calls a tool over MCP, and reads what it filed.
 func callUserNetMcp(ctx context.Context, t testing.TB, session *mcpclient.ClientSession, tool string, arguments map[string]any) *userNetMcpFiling {
 	t.Helper()
 	filing := &userNetMcpFiling{}
@@ -657,11 +667,13 @@ func callUserNetMcp(ctx context.Context, t testing.TB, session *mcpclient.Client
 	return filing
 }
 
+// One private name as an agent's tool lists it.
 type userNetMcpName struct {
 	Name    string `json:"name"`
 	Address string `json:"address"`
 }
 
+// One rule of the network as an agent's tool lists it.
 type userNetMcpRule struct {
 	RuleId   string   `json:"rule_id"`
 	Kind     string   `json:"kind"`
@@ -672,6 +684,7 @@ type userNetMcpRule struct {
 	Ports    []string `json:"ports"`
 }
 
+// One forward the laptop holds, as an agent's tool lists it.
 type userNetMcpHeldForward struct {
 	ForwardId  string `json:"forward_id"`
 	Target     string `json:"target"`
@@ -693,6 +706,7 @@ type userNetMcpList struct {
 	Forwards      []*userNetMcpHeldForward `json:"forwards"`
 }
 
+// The bridges as the MCP tool lists them.
 func listUserNetMcp(ctx context.Context, t testing.TB, session *mcpclient.ClientSession) *userNetMcpList {
 	t.Helper()
 	list := &userNetMcpList{}

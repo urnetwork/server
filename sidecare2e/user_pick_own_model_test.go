@@ -194,6 +194,7 @@ func (self *userPickSeat) listedModels(t testing.TB, ctx context.Context, chat *
 	return readUserPickListed(t, self.world.toolResult(t, id))
 }
 
+// The models an agent's models_list answered.
 func readUserPickListed(t testing.TB, result string) []*userPickListed {
 	t.Helper()
 	from, to := strings.Index(result, "{"), strings.LastIndex(result, "}")

@@ -42,6 +42,7 @@ const (
 	userBot14First = "write what you understood first: work_plan's goal, done, first_pass and deadline"
 )
 
+// A strong model, a strong one with a small working budget, and a weak one.
 func userBot14Models() []*sidecar.InferManifestModel {
 	tight := userParDeskModel(userBot14Tight, sidecar.HarnessStrengthStrong)
 	tight.Amplifiers.WorkingBudget = userBot14Budget
@@ -57,6 +58,7 @@ func userBot14Intent(goal, done string, makes []string, more map[string]any) map
 	return intent
 }
 
+// An edit of one place in a file, as the scripted model calls it.
 func userBot14Edit(t testing.TB, id, path, from, to string) *computetest.ScriptedToolCall {
 	t.Helper()
 	return userBot9Call(t, id, "edit", map[string]any{"path": path, "edits": []map[string]string{{"oldText": from, "newText": to}}})

@@ -50,6 +50,7 @@ type testNetworkLogLocalQuota struct {
 	limits *sidecar.QuotaLimits
 }
 
+// See sidecar.Quota: the test's limits, for any network.
 func (self *testNetworkLogLocalQuota) Limits(ctx context.Context, networkId connect.Id) (*sidecar.QuotaLimits, error) {
 	return self.limits, nil
 }

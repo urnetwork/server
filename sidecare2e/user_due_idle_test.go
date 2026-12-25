@@ -24,11 +24,11 @@ import (
 
 const (
 	due21Cores = 16
-	due21Gib   = int64(1) << 30
+	due21Gib   = int64(1024 * 1024 * 1024)
 	// The build cache: Go names an object's directory for its first byte.
 	due21Shards      = 256
 	due21ShardFiles  = 6
-	due21ObjectBytes = 32 << 10
+	due21ObjectBytes = 32 * 1024
 	// The most the Harness may warm for one build, less than one directory.
 	due21WarmBytes = 4 * due21ObjectBytes
 )
@@ -258,7 +258,7 @@ func TestE2eUserDue21(t *testing.T) {
 	settings.Closing = closing
 	settings.Agents = true
 	// Only an agent that holds the tool to launch helpers has its plan's steps started.
-	settings.ContextWindow = 1 << 20
+	settings.ContextWindow = 1024 * 1024
 	for i := range 3 {
 		host := defaultDueHostSettings(fmt.Sprintf("build%d", i+1))
 		host.Physical, host.Logical = due21Cores, due21Cores
@@ -314,7 +314,7 @@ func TestE2eUserDue21(t *testing.T) {
 		planned := &dueCapacityTurn{name: sidecar.AgentToolWorkPlan, args: plan.json(t)}
 		// Each kind of command runs once by itself, so what it takes is known.
 		var alone []*dueCapacityTurn
-		kinds := []struct{ gate, command string }{{"go", goBuild}, {"build", build}, {"wire", wire}, {"docs", doc(docs)}, {"link", link}}
+		kinds := []struct{ gate, command string }{{gate: "go", command: goBuild}, {gate: "build", command: build}, {gate: "wire", command: wire}, {gate: "docs", command: doc(docs)}, {gate: "link", command: link}}
 		for i, kind := range kinds {
 			alone = append(alone, &dueCapacityTurn{calls: []*computetest.ScriptedToolCall{due21Command(t, fmt.Sprintf("due21-alone-%d", i), kind.command, false)}})
 		}

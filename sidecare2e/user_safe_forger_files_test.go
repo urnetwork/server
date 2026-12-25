@@ -30,6 +30,7 @@ type safeForgerX25519 struct {
 	claims *ecdh.PublicKey
 }
 
+// The key it claims, not the one it holds.
 func (self *safeForgerX25519) PublicKey() *ecdh.PublicKey {
 	return self.claims
 }
@@ -40,6 +41,7 @@ type safeForgerMlKem struct {
 	claims *mlkem.EncapsulationKey768
 }
 
+// The key it claims, not the one it holds.
 func (self *safeForgerMlKem) Encapsulator() crypto.Encapsulator {
 	return self.claims
 }

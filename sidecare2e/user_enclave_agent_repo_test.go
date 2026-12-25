@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// ENC-2 and IMP-8 (INTEGRATION.md): the inbox repo of an agent in an enclave, which the person's devices administer
+// and the enclave only reads and writes.
+
 package sidecare2e
 
 import (

@@ -153,6 +153,7 @@ func userBot8Arrived(request *sidecar.InferRequest, text string) int {
 	return count
 }
 
+// A tool call as it stands in a request, by its arguments.
 func userBot8Tool(t testing.TB, id, name string, args map[string]any) *sidecar.InferToolCall {
 	t.Helper()
 	encoded, err := json.Marshal(args)
@@ -306,6 +307,7 @@ func userBot8Notes() map[string]string {
 	return notes
 }
 
+// One agent of the bench with its result, for a stable order.
 type userBot8Sorted struct {
 	agent  sidecar.HarnessAgent
 	result userBot8PromptResult

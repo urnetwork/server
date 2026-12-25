@@ -73,6 +73,7 @@ func (self *userTierStorageOwner) tierIndexNotes(ctx context.Context, repoId sid
 	count := self.world.count(ctx, networkId)
 	note := func(path string, seed byte) int64 {
 		self.t.Helper()
+		// seeded, so a note reads the same on every run
 		words, text := rand.New(rand.NewChaCha8([32]byte{seed})), &strings.Builder{}
 		for index := range tierNoteWords {
 			for range 8 {
@@ -311,6 +312,7 @@ type tierStorageMember struct {
 	mayBuy bool
 }
 
+// A member with their laptop, whose app counts the days by the ledger.
 func openTierStorageMember(ctx context.Context, t testing.TB, world *userTierStorageWorld, member *WorldTeamMember, name string, mayBuy bool) *tierStorageMember {
 	t.Helper()
 	device := member.Devices()[0]

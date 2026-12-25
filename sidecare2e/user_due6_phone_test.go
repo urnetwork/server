@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/sidecar"
 )
 
+// Dana's phone, which follows the laptop's runs.
 type due6Phone struct {
 	desk   *due6Desk
 	phone  *userSdkPhone

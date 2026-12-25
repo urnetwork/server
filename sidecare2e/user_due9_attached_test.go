@@ -104,6 +104,8 @@ func (self *due6Run) sent(ctx context.Context, t testing.TB, callId string) stri
 	}
 }
 
+// Two tasks for the attached session as the plan's deadline comes: the one it works on is told to stop and keeps what
+// it has, and the one behind it is withdrawn before it starts.
 func due9StopsAttached(ctx context.Context, t testing.TB, desk *due6Desk, dana *userPar12Runs, claude *userPar12Session) {
 	t.Helper()
 	const (

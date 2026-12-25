@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// Which private models the API's plan and price list names, by the policy its process holds.
+
 package sidecare2e
 
 import (

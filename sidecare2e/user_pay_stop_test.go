@@ -201,6 +201,7 @@ type userPay7Treasury struct {
 	remove   func()
 }
 
+// The treasury over a stand-in chain, with the watch that stops it and the pages the watch sends.
 func newUserPay7Treasury(t testing.TB, world *computeLedgerStripeFixture) *userPay7Treasury {
 	t.Helper()
 	db, err := world.env.Db()
@@ -268,6 +269,7 @@ func (self *userPay7Treasury) interrupt(ctx context.Context, step computemodel.C
 	return incident
 }
 
+// Holds that the ledger has exactly these operations of a payment.
 func (self *userPay7Treasury) requireRecorded(ctx context.Context, paymentId sidecar.Id, want []computemodel.ComputeGammaOpKind) {
 	t := self.t
 	t.Helper()
@@ -362,6 +364,7 @@ type userPay7Surfaces struct {
 	cli *userGatewayCli
 }
 
+// Dana's terminal, her app and her MCP client on one device.
 func openUserPay7Surfaces(ctx context.Context, t testing.TB, executable string, running *sidecar.Sidecar) *userPay7Surfaces {
 	t.Helper()
 	cli := newUserPay2Cli(t, ctx, executable, running)
@@ -436,6 +439,7 @@ type userPay7Evidence struct {
 	Faults int    `json:"faults"`
 }
 
+// The run the schedule's environment names, nil for one no schedule started.
 func readUserPay7StockRun(t testing.TB) *userPay7StockRun {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
@@ -454,21 +458,21 @@ func readUserPay7StockRun(t testing.TB) *userPay7StockRun {
 }
 
 // The signature the stop races: the mint, the withdrawal or the buy.
-func (stock *userPay7StockRun) step() computemodel.ComputeGammaOpKind {
+func (self *userPay7StockRun) step() computemodel.ComputeGammaOpKind {
 	step := computemodel.ComputeGammaOpMint
-	if stock != nil {
-		seed, _ := strconv.ParseUint(stock.seed, 10, 64)
+	if self != nil {
+		seed, _ := strconv.ParseUint(self.seed, 10, 64)
 		step = [...]computemodel.ComputeGammaOpKind{
 			computemodel.ComputeGammaOpMint, computemodel.ComputeGammaOpWithdrawal, computemodel.ComputeGammaOpBuy,
 		}[seed%3]
-		stock.checked = userPay7Evidence{Seed: stock.seed, Step: fmt.Sprint(step)}
+		self.checked = userPay7Evidence{Seed: self.seed, Step: fmt.Sprint(step)}
 	}
 	return step
 }
 
 // Runs act with the private broker down under chaos, since a refund is the API's and the ledger's alone.
-func (stock *userPay7StockRun) cutBroker(world *computeLedgerStripeFixture, act func()) {
-	if stock == nil || !stock.chaos {
+func (self *userPay7StockRun) cutBroker(world *computeLedgerStripeFixture, act func()) {
+	if self == nil || !self.chaos {
 		act()
 		return
 	}
@@ -489,31 +493,32 @@ func (stock *userPay7StockRun) cutBroker(world *computeLedgerStripeFixture, act 
 	if broker.RunCount() != runs+1 {
 		t.Fatal("the private PAY-7 broker did not start exactly one replacement")
 	}
-	stock.checked.Faults++
+	self.checked.Faults++
 }
 
-func (stock *userPay7StockRun) finish() {
-	if stock != nil {
-		stock.completed = true
+// Marks the run as complete. A run by itself has nothing to mark.
+func (self *userPay7StockRun) finish() {
+	if self != nil {
+		self.completed = true
 	}
 }
 
 // The Stripe child reports only after its real routes and fixture checks succeed. Only the parent emits the stock
 // runner's marker.
-func (stock *userPay7StockRun) report(t *testing.T, childOutput []byte, ranChild bool) {
+func (self *userPay7StockRun) report(t *testing.T, childOutput []byte, ranChild bool) {
 	t.Helper()
-	if stock == nil || t.Failed() || t.Skipped() {
+	if self == nil || t.Failed() || t.Skipped() {
 		return
 	}
 	want := 0
-	if stock.chaos {
+	if self.chaos {
 		want = 1
 	}
 	if !ranChild {
-		if !stock.completed || stock.checked.Faults != want {
-			t.Fatalf("the PAY-7 Stripe child completed=%t with %d private broker outages, want %d", stock.completed, stock.checked.Faults, want)
+		if !self.completed || self.checked.Faults != want {
+			t.Fatalf("the PAY-7 Stripe child completed=%t with %d private broker outages, want %d", self.completed, self.checked.Faults, want)
 		}
-		payload, err := json.Marshal(stock.checked)
+		payload, err := json.Marshal(self.checked)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -533,10 +538,10 @@ func (stock *userPay7StockRun) report(t *testing.T, childOutput []byte, ranChild
 		}
 		found = append(found, evidence)
 	}
-	if len(found) != 1 || found[0].Seed != stock.seed || found[0].Faults != want || found[0].Step == "" {
+	if len(found) != 1 || found[0].Seed != self.seed || found[0].Faults != want || found[0].Step == "" {
 		t.Fatalf("the PAY-7 Stripe child returned the completion records %+v", found)
 	}
 	t.Logf("PAY-7 the stop raced the %s and held through a retry, a restart and Dana's refund", found[0].Step)
 	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":"PAY-7","leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
-		stock.seed, stock.chaos, found[0].Faults)
+		self.seed, self.chaos, found[0].Faults)
 }

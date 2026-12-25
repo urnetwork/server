@@ -136,7 +136,7 @@ func checkAgentsIdleWatch(t testing.TB, parent context.Context, world *World, ne
 		t.Fatalf("the owner's inbox holds %d leases before the daemon watch starts", len(leases))
 	}
 	first := readWatch("")
-	if first.Cursor != "0" || len(first.Messages) != 0 {
+	if first.Cursor == "" || len(first.Messages) != 0 {
 		t.Fatalf("the initial watch cursor was %+v", first)
 	}
 	initialLeases := waitForLeases(1)
@@ -149,14 +149,20 @@ func checkAgentsIdleWatch(t testing.TB, parent context.Context, world *World, ne
 	}
 	checkLease(readLeases(), initialLease)
 	// The preceding read was a new caller, so it starts a new idle interval. At that interval's deadline the next
-	// read opens a new watch at cursor zero. Its next notification is only the new message, using persisted marks.
+	// read opens a new watch with a cursor of its own. Its next notification is only the new message, using persisted
+	// marks.
 	clock.idle.Advance(idle)
 	waitForLeases(0)
-	if after := readWatch(""); after.Cursor != "0" || len(after.Messages) != 0 {
-		t.Fatalf("the watch did not reopen after the idle deadline: %+v", after)
+	after := readWatch("")
+	if after.Cursor == "" || after.Cursor == seen || len(after.Messages) != 0 {
+		t.Fatalf("the watch did not reopen after the idle deadline: %+v, prior cursor %s", after, seen)
 	}
 	checkLease(waitForLeases(1), initialLease)
-	readMessage("0", "The result has been checked.")
+	// An app that slept past the deadline holds the closed watch's cursor: it is told at once to read its views again.
+	if stale := readWatch(seen); !stale.Gap || !stale.Changed || len(stale.Messages) != 0 {
+		t.Fatalf("the closed watch's cursor %s reads as the new watch's: %+v", seen, stale)
+	}
+	readMessage(after.Cursor, "The result has been checked.")
 	clock.idle.Advance(idle)
 	waitForLeases(0)
 }

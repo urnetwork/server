@@ -34,11 +34,16 @@ const (
 	fakeStripeSeatLosesAnswer fakeStripeSeatPlan = "loses answer"
 	// it never arrives
 	fakeStripeSeatUnavailable fakeStripeSeatPlan = "unavailable"
+	// the person who sent it leaves while Stripe works on it: leave runs, then it is applied, charged and answered
+	fakeStripeSeatPersonLeaves fakeStripeSeatPlan = "person leaves"
 )
 
+// The fake Stripe's further seats. The environment's stateLock guards it.
 type fakeStripeTeamSeats struct {
 	env  *teamStripeTestEnv
 	plan fakeStripeSeatPlan
+	// what fakeStripeSeatPersonLeaves runs
+	leave func()
 	// each change that was applied, and the cents each one charged
 	forms   []url.Values
 	charges []int64
@@ -48,6 +53,7 @@ type fakeStripeTeamSeats struct {
 	previewCount int
 }
 
+// Serves the preview and the change of a subscription's quantity on mux.
 func newFakeStripeTeamSeats(env *teamStripeTestEnv, mux *http.ServeMux, writeJson func(w http.ResponseWriter, status int, object any)) *fakeStripeTeamSeats {
 	self := &fakeStripeTeamSeats{env: env, keys: map[string]url.Values{}}
 	stripeError := func(w http.ResponseWriter, status int, errorType string) {
@@ -74,6 +80,9 @@ func newFakeStripeTeamSeats(env *teamStripeTestEnv, mux *http.ServeMux, writeJso
 		if plan == fakeStripeSeatUnavailable {
 			stripeError(w, http.StatusServiceUnavailable, "api_error")
 			return
+		}
+		if plan == fakeStripeSeatPersonLeaves {
+			self.leave()
 		}
 		key := r.Header.Get("Idempotency-Key")
 		if form, ok := self.keys[key]; ok {
@@ -152,6 +161,7 @@ func testTeamSeatProration(count int64, start int64, end int64, at int64) int64 
 	return int64(math.Round(float64(count*testTeamSeatCents) * float64(end-at) / float64(end-start)))
 }
 
+// One item of a subscription as Stripe answers it.
 func testTeamSubscriptionItem(itemId string, priceId string, quantity int64, start int64, end int64) map[string]any {
 	return map[string]any{
 		"id": itemId, "object": "subscription_item", "price": map[string]any{"id": priceId, "object": "price"}, "quantity": quantity,
@@ -182,10 +192,18 @@ func (self *fakeStripeTeamSeats) setSeatsOnly(subscriptionId string, networkId s
 	}}
 }
 
+// What becomes of the next changes of quantity.
 func (self *fakeStripeTeamSeats) setPlan(plan fakeStripeSeatPlan) {
 	self.env.stateLock.Lock()
 	defer self.env.stateLock.Unlock()
 	self.plan = plan
+}
+
+// The next change of quantity finds its person gone once Stripe has it: leave ends their request.
+func (self *fakeStripeTeamSeats) setPersonLeaves(leave func()) {
+	self.env.stateLock.Lock()
+	defer self.env.stateLock.Unlock()
+	self.plan, self.leave = fakeStripeSeatPersonLeaves, leave
 }
 
 // The further seats Stripe holds.

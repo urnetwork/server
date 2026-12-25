@@ -380,6 +380,7 @@ func (self *s12SdkIndexer) lastRefusal() string {
 	return "nothing"
 }
 
+// Answers the member's one search, and refuses a request that is not exactly the one the case makes.
 func (self *s12SdkIndexer) reply(message *sidecar.SubprotocolRequest) ([]byte, error) {
 	request := &protocol.SearchRequest{}
 	wire := sidecar.DefaultSearchWireSettings()

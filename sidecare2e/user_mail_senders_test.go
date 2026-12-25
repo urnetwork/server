@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MAIL-1's senders: how each names, signs and builds its message, and what Sam reads of it.
+
 package sidecare2e
 
 import (
@@ -36,28 +38,32 @@ const (
 
 // The names a receiver's checks and a reader ask the sender's DNS for.
 type userMail1Names struct {
-	base  sidecar.MailReceiverDoh
-	lock  sync.Mutex
-	names map[string]int
+	base      sidecar.MailReceiverDoh
+	stateLock sync.Mutex
+	names     map[string]int
 }
 
+// Counts one look for name.
 func (self *userMail1Names) note(name string) {
-	self.lock.Lock()
-	defer self.lock.Unlock()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
 	self.names[strings.TrimSuffix(strings.ToLower(name), ".")]++
 }
 
+// How often name was looked for.
 func (self *userMail1Names) count(name string) int {
-	self.lock.Lock()
-	defer self.lock.Unlock()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
 	return self.names[name]
 }
 
+// Counts the look, and answers as the base does.
 func (self *userMail1Names) Forward(ctx context.Context, qType dnsmessage.Type, name string) ([]byte, bool) {
 	self.note(name)
 	return self.base.Forward(ctx, qType, name)
 }
 
+// Counts the look, and answers as the base does.
 func (self *userMail1Names) ForwardDnssec(ctx context.Context, qType dnsmessage.Type, name string) ([]byte, bool) {
 	self.note(name)
 	return self.base.ForwardDnssec(ctx, qType, name)
@@ -114,6 +120,7 @@ func userMail1AttachedBody(text, fileName string, file []byte) (headers []string
 	}, "\r\n")
 }
 
+// The message as sender puts it on the wire, its headers in the order it writes them.
 func (self *userMail1Mail) compose(ctx context.Context, t testing.TB, sender *worldInternetSender, to string) {
 	t.Helper()
 	contentType := []string{"Content-Type: text/plain; charset=utf-8"}
