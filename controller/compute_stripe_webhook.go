@@ -98,6 +98,12 @@ func ComputeStripeWebhook(event *StripeWebhookArgs, clientSession *session.Clien
 	return computeStripeProcess().Webhook(clientSession.Ctx, event)
 }
 
+// What the process's webhook asks once Pro's handler has credited a paid invoice, whose error has Stripe deliver the event
+// again (proPaid).
+func ComputeStripeProPaid(event *StripeWebhookArgs, clientSession *session.ClientSession) error {
+	return computeStripeProcess().proPaid(clientSession.Ctx, event)
+}
+
 // The branch over this instance (see the file header).
 func (self *ComputeServerStripe) Webhook(ctx context.Context, event *StripeWebhookArgs) (bool, *StripeWebhookResult, error) {
 	if event == nil || event.Data == nil || len(event.Data.Object) == 0 {

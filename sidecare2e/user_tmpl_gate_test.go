@@ -314,7 +314,6 @@ func TestE2eUserTmpl11Weekly(t *testing.T) {
 	withTmplWeeklyWorld(t, closing, "dana-gate-weekly", map[string]map[string]string{"engine": files}, func(ctx context.Context, t testing.TB, world *tmplWeeklyWorld) {
 		installed, _ := world.install(ctx, t, "ci-gate", repository)
 		world.merged(ctx, t, repository, "Fire on time", map[string]string{"src/timer.rs": tmpl11Timer("fires_on_time", " // fails its first 1 tries")})
-		qualification.checkpoint(t, world.World)
 
 		job := world.work(repository, &tmplWeeklyJob{measure: tmpl11Evidence(false), fix: func(attempt int, tree map[string]string) {
 			switch attempt {
@@ -326,9 +325,13 @@ func TestE2eUserTmpl11Weekly(t *testing.T) {
 				tree["src/timer.rs"] = tmpl11Timer("fires_on_time", "")
 			}
 		}})
-		qualification.checkpoint(t, world.World)
+		// the run goes on through what evs refuses it, and its end reaches Dana once evs takes it
+		proved := qualification.disturb(t, world.World, tmplRefusedProof(world.room.Sidecar()))
+		ended := qualification.disturb(t, world.World, tmplRefusedPush(world.room.Sidecar(), 2))
 		world.monday(ctx, t, []string{repository}, 1)
+		proved()
 		world.awaitOutcome(ctx, t, installed.Program, sidecar.ProgramScheduleCompleted)
+		ended()
 		requireTmplTold(t, job, []string{"cargo-nextest engine/fires_on_time"},
 			"Refused: your change removes the test engine/fires_on_time. Restore it and fix the finding, or leave it and say why.",
 			"test engine/fires_on_time failed the five shuffled runs")

@@ -34,11 +34,15 @@ const (
 	fakeStripeSeatLosesAnswer fakeStripeSeatPlan = "loses answer"
 	// it never arrives
 	fakeStripeSeatUnavailable fakeStripeSeatPlan = "unavailable"
+	// the person who sent it leaves while Stripe works on it: leave runs, then it is applied, charged and answered
+	fakeStripeSeatPersonLeaves fakeStripeSeatPlan = "person leaves"
 )
 
 type fakeStripeTeamSeats struct {
 	env  *teamStripeTestEnv
 	plan fakeStripeSeatPlan
+	// what fakeStripeSeatPersonLeaves runs
+	leave func()
 	// each change that was applied, and the cents each one charged
 	forms   []url.Values
 	charges []int64
@@ -74,6 +78,9 @@ func newFakeStripeTeamSeats(env *teamStripeTestEnv, mux *http.ServeMux, writeJso
 		if plan == fakeStripeSeatUnavailable {
 			stripeError(w, http.StatusServiceUnavailable, "api_error")
 			return
+		}
+		if plan == fakeStripeSeatPersonLeaves {
+			self.leave()
 		}
 		key := r.Header.Get("Idempotency-Key")
 		if form, ok := self.keys[key]; ok {
@@ -186,6 +193,13 @@ func (self *fakeStripeTeamSeats) setPlan(plan fakeStripeSeatPlan) {
 	self.env.stateLock.Lock()
 	defer self.env.stateLock.Unlock()
 	self.plan = plan
+}
+
+// The next change of quantity finds its person gone once Stripe has it: leave ends their request.
+func (self *fakeStripeTeamSeats) setPersonLeaves(leave func()) {
+	self.env.stateLock.Lock()
+	defer self.env.stateLock.Unlock()
+	self.plan, self.leave = fakeStripeSeatPersonLeaves, leave
 }
 
 // The further seats Stripe holds.

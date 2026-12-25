@@ -407,7 +407,7 @@ func (self *userTierTransferFront) leftOf(networkId server.Id) userTierTransferL
 }
 
 // The most evs may have written for a request whose reply never reached the front: a refusal, or a page of a log.
-const userTierTransferUnseenByteCount = 64 << 10
+const userTierTransferUnseenByteCount = 64 * 1024
 
 // How long evs may take to meter what the front carried, a watch that waits for news included, and how often it is
 // read.

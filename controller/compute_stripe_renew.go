@@ -58,6 +58,8 @@ package controller
 //	                                       completion and the paid invoice, which record it, read the same at their end.
 //	                                       A move cut between its two updates is put back (tierStepBack)
 //	customer.subscription.deleted          monthly off and the tier ended (ComputeMonthlyEnded)
+//	invoice.paid of Pro                    Pro's own handler's to credit; then, where the network's tier renews on
+//	                                       Stripe, Pro bought beside it is cancelled and refunded (proPaid)
 //
 // A plan's invoice names compute by its subscription's metadata, which Stripe snapshots onto it
 // (parent.subscription_details), never by amount; Pro's subscriptions carry none of compute's, so neither reaches the
@@ -113,6 +115,9 @@ const (
 	computeStripeFromPro = "urnetwork_pro"
 	// The cancellation's comment on a Pro subscription a tier's Checkout replaced.
 	computeStripeProReplaced = "replaced by a compute tier"
+	// What cancels Pro paid for while a tier that includes it runs: the cancellation's comment, which a delivery made
+	// again knows the refund it owes by.
+	computeStripeProBeside = "paid beside a compute tier"
 	// Stripe's words: a subscription's monthly interval, a session's subscription mode, an invoice's reason for a
 	// subscription's change, and the proration an upgrade invoices at once and a downgrade leaves to its renewal.
 	computeStripeIntervalMonth        = "month"
@@ -466,6 +471,8 @@ type computeStripeTierUpdate struct {
 // subscription that has moved below it since, first takes paid's price back with no proration; a card declined then puts
 // the lower price back, and nothing has changed. Between the two its metadata marks it and names the tier it renews as
 // still, so one cut there is put back by its own event (tierStepBack), and never renews at a price nobody asked for.
+// Changes are made in turn (ComputeTierLock), but Redis may lose the lock: the first update's answer says whether another
+// one landed meanwhile, which then stands and is not charged for again.
 //
 // The first compute month starts now when moving from Pro. Stripe credits the unused
 // Pro period and bills the full tier month, even for a yearly Pro subscription.
@@ -487,9 +494,8 @@ func (self *ComputeServerStripe) updateTier(ctx context.Context, client *stripe.
 	if err != nil {
 		return nil, err
 	}
-	send := func(update *computeStripeTierUpdate) error {
-		_, err := client.V1Subscriptions.Update(ctx, subscription.ID, self.tierUpdateParams(config, request, subscription, attempt, paid, update))
-		return err
+	send := func(update *computeStripeTierUpdate) (*stripe.Subscription, error) {
+		return client.V1Subscriptions.Update(ctx, subscription.ID, self.tierUpdateParams(config, request, subscription, attempt, paid, update))
 	}
 	// Stripe refused the change, so the next try is one of its own
 	end := func() {
@@ -506,20 +512,39 @@ func (self *ComputeServerStripe) updateTier(ctx context.Context, client *stripe.
 		if !ok {
 			return nil, fmt.Errorf("compute stripe: %s holds %s, a tier no longer sold", subscription.ID, from)
 		}
-		if err := send(&computeStripeTierUpdate{to: paid, priceAlone: true, step: strconv.FormatInt(attempt.TimeMs, 10), key: "_paid"}); err != nil {
+		between, err := send(&computeStripeTierUpdate{to: paid, priceAlone: true, step: strconv.FormatInt(attempt.TimeMs, 10), key: "_paid"})
+		if err != nil {
 			if _, refused := teamSeatRefusal(err); refused {
 				end()
 			}
 			return nil, fmt.Errorf("compute stripe: the tier change of %s, to what its month was paid at: %w", subscription.ID, err)
 		}
+		if between.Metadata[computeStripeMetadataTier] != from ||
+			between.Metadata[computeStripeMetadataTierChange] != subscription.Metadata[computeStripeMetadataTierChange] {
+			// another change landed since subscription was read, its turn beside this one's as Redis lost the lock: it
+			// stands as it was paid, its price put back, and the second update here would charge its difference again
+			moved, _ := sidecar.ParseComputeTier(between.Metadata[computeStripeMetadataTier])
+			movedProduct, ok := self.tierProduct(moved)
+			if !ok {
+				return nil, fmt.Errorf("compute stripe: %s was moved meanwhile to a tier no longer sold", subscription.ID)
+			}
+			if _, err := send(&computeStripeTierUpdate{to: movedProduct, priceAlone: true, key: "_undo"}); err != nil {
+				return nil, fmt.Errorf("compute stripe: %s, moved meanwhile, back to %s: %w", subscription.ID, moved.Name(), err)
+			}
+			end()
+			if moved != product.Tier {
+				return nil, fmt.Errorf("compute stripe: %s was moved meanwhile to %s", subscription.ID, moved.Name())
+			}
+			return &sidecarcontroller.ComputeStripeTierAnswer{Changed: true}, nil
+		}
 		last.from = paid.Tier.String()
 		back = &computeStripeTierUpdate{to: lowerProduct, priceAlone: true, key: "_back"}
 	}
-	if err := send(last); err != nil {
+	if _, err := send(last); err != nil {
 		stripeErr, refused := teamSeatRefusal(err)
 		if refused {
 			if back != nil {
-				if backErr := send(back); backErr != nil {
+				if _, backErr := send(back); backErr != nil {
 					return nil, fmt.Errorf("compute stripe: the refused tier change of %s, back to what it renewed as: %w", subscription.ID, errors.Join(err, backErr))
 				}
 			}
@@ -1101,26 +1126,114 @@ func (self *ComputeServerStripe) replacePro(ctx context.Context, networkId serve
 		if !computeStripeProSubscription(subscription, networkId) {
 			continue
 		}
-		current, err := client.V1Subscriptions.Retrieve(ctx, subscription.ID, nil)
-		if computeStripeGone(err) {
-			continue
+		if err := self.replaceProSubscription(ctx, client, networkId, subscription.ID); err != nil {
+			return err
 		}
-		if err != nil {
-			return fmt.Errorf("compute stripe: verify replaced Pro: %w", err)
-		}
-		if !computeStripeProSubscription(current, networkId) {
-			continue
-		}
-		cancel := &stripe.SubscriptionCancelParams{
-			InvoiceNow: stripe.Bool(true), Prorate: stripe.Bool(true),
-			CancellationDetails: &stripe.SubscriptionCancelCancellationDetailsParams{Comment: stripe.String(computeStripeProReplaced)},
-		}
-		if _, err := client.V1Subscriptions.Cancel(ctx, subscription.ID, cancel); err != nil && !computeStripeGone(err) {
-			return fmt.Errorf("compute stripe: the replaced Pro subscription %s: %w", subscription.ID, err)
-		}
-		glog.Infof("[compute]stripe: %s's tier replaced its Pro subscription %s, prorated\n", networkId, subscription.ID)
 	}
 	return nil
+}
+
+// Cancels subscriptionId as replacePro does, where Stripe holds it now as a live Pro of networkId's.
+func (self *ComputeServerStripe) replaceProSubscription(ctx context.Context, client *stripe.Client, networkId server.Id, subscriptionId string) error {
+	current, err := client.V1Subscriptions.Retrieve(ctx, subscriptionId, nil)
+	if computeStripeGone(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("compute stripe: verify replaced Pro: %w", err)
+	}
+	if !computeStripeProSubscription(current, networkId) {
+		return nil
+	}
+	cancel := &stripe.SubscriptionCancelParams{
+		InvoiceNow: stripe.Bool(true), Prorate: stripe.Bool(true),
+		CancellationDetails: &stripe.SubscriptionCancelCancellationDetailsParams{Comment: stripe.String(computeStripeProReplaced)},
+	}
+	if _, err := client.V1Subscriptions.Cancel(ctx, subscriptionId, cancel); err != nil && !computeStripeGone(err) {
+		return fmt.Errorf("compute stripe: the replaced Pro subscription %s: %w", subscriptionId, err)
+	}
+	glog.Infof("[compute]stripe: %s's tier replaced its Pro subscription %s, prorated\n", networkId, subscriptionId)
+	return nil
+}
+
+// invoice.paid of a Pro subscription, once Pro's own handler has credited it, where the network's tier renews on Stripe
+// (§48.6). Pro bought since the tier's month began, on a page of Pro's Checkout left open, is a payment for what the tier
+// includes: it is cancelled and refunded whole, on its own customer, whose credit would pay for nothing, and the window its
+// invoice opened ends. Pro from before that the tier missed is replaced as replacePro does, and one replaced before whose
+// invoice is credited late has its window ended. A tier that is ending leaves the Pro bought to follow it, and one a
+// store sells is beside a Pro its person cancels.
+func (self *ComputeServerStripe) proPaid(ctx context.Context, event *StripeWebhookArgs) error {
+	if event == nil || event.Data == nil || !self.deps.Active() {
+		return nil
+	}
+	invoice := &computeStripeInvoiceObject{}
+	if err := json.Unmarshal(event.Data.Object, invoice); err != nil || invoice.Parent == nil || invoice.Parent.SubscriptionDetails == nil {
+		return nil
+	}
+	details := invoice.Parent.SubscriptionDetails
+	networkId, err := server.ParseId(details.Metadata[stripeMetadataNetworkId])
+	subscriptionId := stripeIdFromRaw(details.Subscription)
+	if err != nil || subscriptionId == "" || computeStripeMarked(details.Metadata) || stripeTeamMarked(details.Metadata) {
+		return nil
+	}
+	tier, err := sidecarmodel.ComputeTierGet(self.deps.Env(), ctx, networkId)
+	if err != nil {
+		return fmt.Errorf("compute stripe: the tier beside a paid Pro: %w", err)
+	}
+	if tier == nil || tier.Market != sidecarmodel.ComputeMarketStripe ||
+		(tier.State != sidecarmodel.ComputeTierStateActive && tier.State != sidecarmodel.ComputeTierStateRetry) {
+		return nil
+	}
+	client, err := self.client()
+	if err != nil {
+		return err
+	}
+	pro, err := client.V1Subscriptions.Retrieve(ctx, subscriptionId, nil)
+	if computeStripeGone(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("compute stripe: the Pro paid beside a tier %s: %w", subscriptionId, err)
+	}
+	// cancelled by a delivery before this one, which may not have come to the refund
+	refund := pro.CancellationDetails != nil && pro.CancellationDetails.Comment == computeStripeProBeside
+	switch {
+	case !computeStripeProSubscription(pro, networkId):
+	case time.Unix(pro.Created, 0).Before(tier.PeriodStart):
+		if err := self.replaceProSubscription(ctx, client, networkId, subscriptionId); err != nil {
+			return err
+		}
+	default:
+		cancel := &stripe.SubscriptionCancelParams{
+			InvoiceNow: stripe.Bool(false), Prorate: stripe.Bool(false),
+			CancellationDetails: &stripe.SubscriptionCancelCancellationDetailsParams{Comment: stripe.String(computeStripeProBeside)},
+		}
+		if _, err := client.V1Subscriptions.Cancel(ctx, subscriptionId, cancel); err != nil {
+			return fmt.Errorf("compute stripe: the Pro paid beside a tier %s: %w", subscriptionId, err)
+		}
+		refund = true
+	}
+	// a trial's first invoice, or one the customer's credit paid, has nothing to give back
+	if refund && invoice.AmountPaid != nil && 0 < *invoice.AmountPaid {
+		intentId, err := self.invoiceIntent(ctx, client, invoice.Id)
+		if err != nil {
+			return err
+		}
+		if intentId == "" {
+			return fmt.Errorf("compute stripe: the paid invoice %s lists no payment yet", invoice.Id)
+		}
+		params := &stripe.RefundCreateParams{
+			PaymentIntent: stripe.String(intentId),
+			Metadata:      map[string]string{ComputeStripeMetadataRefund: "pro"},
+		}
+		params.SetIdempotencyKey("compute_refund_pro_" + intentId)
+		var stripeErr *stripe.Error
+		if _, err := client.V1Refunds.Create(ctx, params); err != nil && !(errors.As(err, &stripeErr) && stripeErr.Code == stripe.ErrorCodeChargeAlreadyRefunded) {
+			return fmt.Errorf("compute stripe: the refund of the Pro paid beside a tier %s: %w", intentId, err)
+		}
+		glog.Infof("[compute]stripe: Pro %s, paid beside %s's tier, is refunded\n", subscriptionId, networkId)
+	}
+	return self.endReplacedPro(ctx, networkId, tier.MarketRef)
 }
 
 // Ends the Pro networkId's tier replaced on Stripe, once the tier's own Pro is open, so there is no gap (§48.6). Its
@@ -1169,7 +1282,8 @@ func (self *ComputeServerStripe) endReplacedPro(ctx context.Context, networkId s
 			if err != nil {
 				return fmt.Errorf("compute stripe: the replaced Pro subscription %s: %w", proId, err)
 			}
-			if pro.CancellationDetails == nil || pro.CancellationDetails.Comment != computeStripeProReplaced {
+			if pro.CancellationDetails == nil ||
+				(pro.CancellationDetails.Comment != computeStripeProReplaced && pro.CancellationDetails.Comment != computeStripeProBeside) {
 				continue
 			}
 		}
