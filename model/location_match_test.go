@@ -6,8 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/urnetwork/connect"
@@ -477,34 +475,17 @@ func TestPlanLocationMergesByResolvedPlace(t *testing.T) {
 // them: by construction, a real place is never a misspelling of another.
 func TestGeoLite2CitiesAsLegacyRowsResolveToThemselves(t *testing.T) {
 	// the newest place list of the sibling config checkout ($PLACES_YML
-	// overrides), or "" when there is none or under -short
+	// overrides)
 	geoLite2PlacesFile := func() string {
 		if testing.Short() {
-			return ""
+			t.Skip("reads the whole GeoLite2 place list")
 		}
 		if path := os.Getenv("PLACES_YML"); path != "" {
 			return path
 		}
-		paths, _ := filepath.Glob(filepath.Join("..", "..", "config", "all", "mmdb", "*", "places.yml"))
-		if len(paths) == 0 {
-			return ""
-		}
-		version := func(path string) []int {
-			parts := []int{}
-			for _, part := range strings.Split(filepath.Base(filepath.Dir(path)), ".") {
-				n, _ := strconv.Atoi(part)
-				parts = append(parts, n)
-			}
-			return parts
-		}
-		return slices.MaxFunc(paths, func(a string, b string) int {
-			return slices.Compare(version(a), version(b))
-		})
+		return server.RequireNewestIpResourceForTest(t, filepath.Join("..", "..", "config"), "mmdb/places.yml")
 	}
 	path := geoLite2PlacesFile()
-	if path == "" {
-		t.Skip("no GeoLite2 place list: set PLACES_YML or check out config beside server")
-	}
 	placesBytes, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
