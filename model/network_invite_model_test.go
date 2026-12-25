@@ -170,7 +170,7 @@ func TestMemberInviteAdmitsAPendingMember(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newInviteFixture(t)
 		_, inviteeUserId, inviteeEmail, invitee := testTeamPersonalNetwork(t, self.ctx, "invitee")
-		idp := &NetworkIdp{IdpId: server.NewId(), NetworkId: self.teamNetworkId, Issuer: "https://idp.example", ClientId: "c", ClientAuth: NetworkIdpClientAuthClientSecret}
+		idp := &NetworkIdp{IdpId: testSsoRequiredIdp(self.ctx, self.teamNetworkId), NetworkId: self.teamNetworkId, Issuer: "https://idp.example", ClientId: "c", ClientAuth: NetworkIdpClientAuthClientSecret}
 		settings := DefaultNetworkIdpSettings()
 		login, err := func() (login *NetworkSsoLogin, err error) {
 			server.Tx(self.ctx, func(tx server.PgTx) {
