@@ -517,6 +517,8 @@ func TestE2eUserScrub4Devices(t *testing.T) {
 		}
 		// the laptop's desktop app has its Harness in ur daemon, which searches for it
 		desktop := userRedactDesktopSearch(t, laptop, app)
+		// a search reads what the laptop holds, and a run is held whole once it was opened there
+		userRedactTerminal(ctx, t, laptop.cli, "harness", "show", weekly.id.String())
 		if found, unread := userRedactSearch(ctx, t, desktop, laptop.device, token); !slices.Contains(found, weekly.id) {
 			t.Errorf("a search in the desktop app for the token Dana kept finds the runs %v and could not look into %v, want the weekly run %s", found, unread, weekly.id)
 		}
@@ -596,13 +598,14 @@ func TestE2eUserScrub4Devices(t *testing.T) {
 		}
 
 		// 2. a search on the phone and in the desktop app finds the token nowhere, and each run is drawn from what replaced it, and rebuilds without an alarm
+		// opened at the terminal first, which the desktop's search reads it by
+		forms.checkMasked(t, "the weekly run at the terminal", userRedactTerminal(ctx, t, laptop.cli, "harness", "show", weekly.id.String()))
 		if found, unread := userRedactSearch(ctx, t, userBot4PhoneView(t, phone.app), laptop.device, token); len(found) != 0 || len(unread) != 0 {
 			t.Errorf("a search on the phone for the redacted token finds the runs %v and could not look into %v", found, unread)
 		}
 		if found, unread := userRedactSearch(ctx, t, desktop, laptop.device, token); len(found) != 0 || slices.Contains(unread, weekly.id) {
 			t.Errorf("a search in the desktop app for the redacted token finds the runs %v and could not look into %v", found, unread)
 		}
-		forms.checkMasked(t, "the weekly run at the terminal", userRedactTerminal(ctx, t, laptop.cli, "harness", "show", weekly.id.String()))
 		checkUserRedactRebuilt(ctx, t, laptop.writer, desk.vaultId, runs[0])
 		checkUserRedactRebuilt(ctx, t, phone.record, desk.vaultId, weekly.id)
 		if calls := len(desk.model.Calls()); calls != callCount {
