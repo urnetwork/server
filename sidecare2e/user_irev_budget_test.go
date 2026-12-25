@@ -171,12 +171,14 @@ const irevRaise = "Room for the independent review"
 
 // The app's half of a budget raise: kind 21 filed for a person to decide on
 // another of their devices, which sees the whole raise and refuses it.
-func declineUserReviewRaise(t testing.TB, ctx context.Context, closing *caseClose, desk *userReviewTerminal, requester, approver *sidecart3.T3Device, day *sidecar.ComputeBudgetRow) {
+// Under chaos evs' answer to the push that files it, or to the one that refuses it, is lost: it is asked and answered once.
+func declineUserReviewRaise(t testing.TB, ctx context.Context, closing *caseClose, desk *userReviewTerminal, requester, approver *sidecart3.T3Device, day *sidecar.ComputeBudgetRow, world *World, qualification *userReviewQualification) {
 	t.Helper()
 	raw, err := json.Marshal(&sidecar.ComputeBudgetRaiseArgs{AgentId: &day.SubjectId, Period: "day", AmountNanoUsd: 10_000_000_000, CurrentNanoUsd: day.CapNanoUsd, Summary: irevRaise})
 	if err != nil {
 		t.Fatal(err)
 	}
+	filed := qualification.disturb(t, world, userLostPushOf(requester.Sidecar().Identity().ClientId, sidecar.Id{}, nil))
 	answer, err := desk.app.Compute().RaiseBudget(string(raw))
 	pending := userReviewJson[sidecar.ComputeBudgetRaiseResult](t, answer, err)
 	if pending.Outcome != sidecar.ComputeBudgetRaisePending || pending.ApprovalId == nil {
@@ -193,6 +195,7 @@ func declineUserReviewRaise(t testing.TB, ctx context.Context, closing *caseClos
 	if err := records[0].Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
+	filed()
 	approvals, err := approver.Sidecar().ApprovalApprover()
 	if err != nil {
 		t.Fatal(err)
@@ -202,6 +205,9 @@ func declineUserReviewRaise(t testing.TB, ctx context.Context, closing *caseClos
 		items, err := approvals.Pending(ctx)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if len(items) > 1 {
+			t.Fatalf("one raise filed %d requests", len(items))
 		}
 		if index := slices.IndexFunc(items, func(item *sidecar.SidecarRequestItem) bool { return item.ApprovalId == *pending.ApprovalId }); index >= 0 {
 			return items[index]
@@ -215,12 +221,14 @@ func declineUserReviewRaise(t testing.TB, ctx context.Context, closing *caseClos
 	closing.Plant(closing.currentCapture(), "a request's reason", irevRaise)
 	closing.Screens().Showed("dana's phone", "the raise", item.Render.Text())
 	closing.Screens().Says("dana's phone", "the raise", irevRaise, "$10.00")
+	refused := qualification.disturb(t, world, userLostPushOf(approver.Sidecar().Identity().ClientId, sidecar.Id{}, nil))
 	if err := approvals.Decide(ctx, *pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionDeny}, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("refuse the raise: %v", err)
 	}
 	if err := records[1].Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
+	refused()
 	if find() != nil {
 		t.Fatal("a refused raise still waits")
 	}
@@ -264,8 +272,10 @@ func TestE2eUserIrev9(t *testing.T) {
 		// the new price restarted the broker, and callers read its new projection
 		world.awaitBroker(ctx)
 		turns, charges, files := userReviewBudgetScript(t)
-		evidence := newUserModelTeePathOf(t, ctx, world.clock, len(turns))
-		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Turns: turns})
+		// what one run more needs, whose reviewer is not heard
+		unheardCalls := 0
+		evidence := newUserModelTeePathOf(t, ctx, world.clock, len(turns)+2)
+		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -319,19 +329,21 @@ func TestE2eUserIrev9(t *testing.T) {
 
 		const short, exact = "dana-short", "dana-exact"
 		agent := open(short, 4_900_000_000, "$0.10")
-		qualification.checkpoint(t, world.World)
 		if err := desk.view.Prompt(agent.Id().String(), irevGoal); err != nil {
 			t.Fatal(err)
 		}
-		turn := desk.turn(t, ctx, agent)
-		if turn.reason != sidecar.HarnessStopCheckFailed || turn.starts != 0 || turn.checks != 0 || path.calls.Load() != 0 ||
-			!strings.Contains(turn.message, "Raise the budget (kind 21) or turn off independent review") {
-			t.Fatalf("the short day started, or lost the choice: %s, %q, %d starts, %d checks", turn.reason, turn.message, turn.starts, turn.checks)
+		refusesStart := func(turn *userReviewTurn, calls int32) {
+			t.Helper()
+			if turn.reason != sidecar.HarnessStopCheckFailed || turn.starts != 0 || turn.checks != 0 || path.calls.Load() != calls ||
+				!strings.Contains(turn.message, "Raise the budget (kind 21) or turn off independent review") {
+				t.Fatalf("the short day started, or lost the choice: %s, %q, %d starts, %d checks", turn.reason, turn.message, turn.starts, turn.checks)
+			}
 		}
+		refusesStart(desk.turn(t, ctx, agent), 0)
 		// both things it offered are there to take: a raise a person decides, and
 		// the switch, and neither changed anything by itself
 		day := desk.agentDay(t, ctx, short, "$0.10")
-		declineUserReviewRaise(t, ctx, closing, desk, dana.device, phone, day)
+		declineUserReviewRaise(t, ctx, closing, desk, dana.device, phone, day, world.World, qualification)
 		desk.agentDay(t, ctx, short, "$0.10")
 		desk.confirm(t, ctx, `Turn off independent review for new runs of agent "`+short+`"?`, "y", "harness", "reviewer", "none", "--agent="+short)
 		raw, err := desk.view.Reviewers()
@@ -342,11 +354,42 @@ func TestE2eUserIrev9(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		qualification.checkpoint(t, world.World)
+		// One agent more has $0.45, a call and the two checks. What its reviewer said is lost once the model was asked, so
+		// that check is counted at the most it can cost, once, and the hold of the second comes back. Fifteen cents hold no two
+		// checks, so asking again starts nothing by itself.
+		costs := func(turn *computetest.ScriptedTurn, charge uint64) *computetest.ScriptedTurn {
+			turn.Usage = &sidecar.InferUsage{InputTokens: 13, OutputTokens: 5, ChargeNanoUsd: charge}
+			return turn
+		}
+		qualification.losesVerdict(t, model, costs(userReviewSays(userPolicyTee, irevPass), 40_000_000), 0,
+			[]*computetest.ScriptedTurn{costs(userReviewSays(userPolicyTee, irevTotal), irevCallMost)}, func() *userReviewTurn {
+				const unheard = "dana-unheard"
+				path.charges, unheardCalls = []uint64{irevCallMost}, 2
+				agent := open(unheard, 4_550_000_000, "$0.45")
+				ask := func() *userReviewTurn {
+					if err := desk.view.Prompt(agent.Id().String(), irevGoal); err != nil {
+						t.Fatal(err)
+					}
+					return desk.turn(t, ctx, agent)
+				}
+				lost := ask()
+				desk.agentDay(t, ctx, unheard, "$0.15")
+				refusesStart(ask(), 2)
+				desk.agentDay(t, ctx, unheard, "$0.15")
+				if err := desk.view.Close(agent.Id().String()); err != nil {
+					t.Fatal(err)
+				}
+				path.charges = charges
+				path.calls.Store(0)
+				return lost
+			})
+		if err := model.Script(turns...); err != nil {
+			t.Fatal(err)
+		}
 		agent = open(exact, 3_000_000_000, "$2.00")
 		// the terminal the prompt is typed in carries the reviewer's own line
 		output := desk.prompt(t, ctx, exact, irevGoal, irevTotal, "reviewer 1 check, $0.04")
-		turn = desk.turn(t, ctx, agent)
+		turn := desk.turn(t, ctx, agent)
 		var price uint64
 		var verdict sidecar.HarnessReviewVerdict
 		if turn.reason != sidecar.HarnessStopEnded || turn.starts != 1 || turn.checks != 1 || int(path.calls.Load()) != len(turns) {
@@ -371,13 +414,12 @@ func TestE2eUserIrev9(t *testing.T) {
 		}
 		// $5.00 less $3.00, the run's $1.70 and the one check's $0.04: the unused
 		// twenty-six cents of the two holds came back
-		qualification.checkpoint(t, world.World)
 		desk.agentDay(t, ctx, exact, "$0.26")
-		userBot4ModelCalls(t, "the worker and the paid check", model, len(turns))
+		userBot4ModelCalls(t, "the worker and the paid check", model, len(turns)+unheardCalls)
 		if model.Remaining() != 0 {
 			t.Fatal("unconsumed review reply")
 		}
-		checkUserModel4EvidenceTrace(t, evidence, int32(len(turns)), make([]error, len(turns))...)
+		checkUserModel4EvidenceTrace(t, evidence, int32(len(turns)+unheardCalls), make([]error, len(turns)+unheardCalls)...)
 		requireUserDirectCalls(t, world, 0)
 		closing.Screens().Showed("dana's laptop", "ur harness", output)
 		closing.Screens().Says("dana's laptop", "ur harness", irevTotal, "reviewer 1 check, $0.04")

@@ -34,7 +34,7 @@ func TestE2eUserMerge10(t *testing.T) {
 		tips := dana.publish(ctx, t, &sidecar.TlsPublishSettings{Host: "tips", SignIn: true, VisitorPays: "ask"})
 		paid := dana.publish(ctx, t, &sidecar.TlsPublishSettings{Host: "paid", SignIn: true, VisitorPays: "required"})
 		free := dana.publish(ctx, t, &sidecar.TlsPublishSettings{Host: "free", SignIn: true})
-		ann := world.visitor(ctx, t, "ann", 1<<40)
+		ann := world.visitor(ctx, t, "ann", 1024*1024*1024*1024)
 
 		merge10Stored(ctx, t, world, tips, paid, free, ann)
 		merge10Community(ctx, t, world)

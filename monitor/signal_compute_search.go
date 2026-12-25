@@ -159,7 +159,7 @@ func computeSearchFamily() *computeFamily {
 				"each ends by itself: a claim and the signer's ticket at its ttl, a hold through compute_search_tickets an hour past its window, a rate with its day; check the broker's Redis and Postgres, and searchsigner's Redis, where it goes on",
 			),
 			computeAlarmWarnRule("compute-search-report-pull", []string{"search_report_pull"},
-				"the broker could not pull or answer the search signer's reports",
+				"the broker could not pull or answer the search signer's reports, or read its totals of the day before",
 				"asked again every 10 seconds: check the signer's mTLS link, the broker's Redis and Postgres; charges wait meanwhile, and a hold left open pages as compute-op-stale",
 			),
 			computeAlarmWarnRule("compute-search-outcomes-lost", []string{"search_outcomes", "search_outcomes_lost", "search_outcomes_dropped"},

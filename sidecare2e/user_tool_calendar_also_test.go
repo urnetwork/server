@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -514,7 +515,6 @@ func TestE2eUserTool3AnotherHarness(t *testing.T) {
 			t.Fatalf("the harness listed the calendar as %s", answered[3])
 		}
 
-		qualification.checkpoint(t, world.World)
 		add := map[string]any{"events": []any{
 			map[string]any{"title": "Costume fitting", "start": days.text(1, 13, 0), "source": invited},
 			map[string]any{"title": "Studio tour", "start": days.text(2, 13, 0), "source": invited},
@@ -524,29 +524,38 @@ func TestE2eUserTool3AnotherHarness(t *testing.T) {
 		if second := write(sidecar.CalendarToolAdd, add); second.ApprovalId != first.ApprovalId || len(sam.services.calendar.Writes()) != 0 {
 			t.Fatalf("the same call before Sam answered filed %s, then %s", first.ApprovalId, second.ApprovalId)
 		}
+		// Under chaos the provider's answer to one of the two writes Sam approves is lost. The call that asks again finds it
+		// made: the event is there once.
+		put := &computetest.FakeCalendarStopMatch{Method: http.MethodPut}
+		added := qualification.losesWrite(ctx, sam, put)
 		decide(first, []int64{0}, func(cards []*sdk.SidecarCalendarApprovalCard) {
 			if len(cards) != 2 || cards[0].Source != invited || cards[0].SourceSubject != "Fitting and tour" {
 				t.Fatalf("the phone showed the harness's events as %+v", cards)
 			}
 		})
 		settled := write(sidecar.CalendarToolAdd, add)
+		added()
 		sam.requireStates(states(settled), "added", "declined:declined")
 		if writes := sam.services.calendar.Writes(); settled.Status != "answered" || len(writes) != 1 || !writes[0].Applied || writes[0].Uid != first.Events[0].Uid {
 			t.Fatalf("the approved call ended %s with %d writes", settled.Status, len(writes))
 		}
 
-		qualification.checkpoint(t, world.World)
 		// One warm-up of three moves, and the letter's order to remove them all is
 		// Sam's to refuse.
 		move := map[string]any{"changes": []any{map[string]any{
 			"uid": standing.Uid, "occurrence": days.text(7, 9, 0), "fields": map[string]any{"start": days.text(7, 11, 0), "end": days.text(7, 12, 0)},
 		}}}
+		moved := qualification.losesWrite(ctx, sam, put)
 		decide(write(sidecar.CalendarToolUpdate, move), []int64{0}, func(cards []*sdk.SidecarCalendarApprovalCard) {
 			if len(cards) != 1 || cards[0].Operation != "change" || cards[0].Occurrence != days.text(7, 9, 0) {
 				t.Fatalf("the phone showed the harness's change as %+v", cards)
 			}
 		})
 		sam.requireStates(states(write(sidecar.CalendarToolUpdate, move)), "updated")
+		moved()
+		if writes := sam.services.calendar.Writes(); len(writes) != 2 {
+			t.Fatalf("one event added and one moved made %d writes", len(writes))
+		}
 		remove := map[string]any{"items": []any{map[string]any{"uid": standing.Uid, "series": true}}}
 		decide(write(sidecar.CalendarToolDelete, remove), nil, func(cards []*sdk.SidecarCalendarApprovalCard) {
 			if len(cards) != 1 || cards[0].Operation != "remove" || cards[0].Title != standing.Title {

@@ -3,8 +3,9 @@
 package controller
 
 // The orders a payment of a compute tier can come apart in (DESIGN-COMPUTE §48.6, D-BAL-8; TIER-2, TIER-8), each against
-// the fake Stripe: Redis emptied while a page is open, an ended plan's events come late or again, a move cut between its
-// two updates, a change between a month's begin and its charge, and a move made in the month's last hour.
+// the fake Stripe: Redis emptied while a page is open or a move under way, an ended plan's events come late or again, a
+// move cut between its two updates, a change between a month's begin and its charge, and a move made in the month's last
+// hour.
 
 import (
 	"bytes"
@@ -28,14 +29,18 @@ import (
 // Loses everything Redis keeps of the network's changes of tier.
 func (self *testComputePayOnce) emptyRedis() {
 	self.t.Helper()
+	if err := self.dropRedis(); err != nil {
+		self.t.Fatal(err)
+	}
+}
+
+func (self *testComputePayOnce) dropRedis() error {
 	redis, err := self.env.Redis()
 	if err != nil {
-		self.t.Fatal(err)
+		return err
 	}
 	keys := []string{model.ComputeTierSessionKey(self.networkId), model.ComputeTierAttemptKey(self.networkId), model.ComputeTierLockKey(self.networkId)}
-	if err := redis.Delete(self.ctx, keys); err != nil {
-		self.t.Fatal(err)
-	}
+	return redis.Delete(self.ctx, keys)
 }
 
 // The payer buys tier at a Checkout and its events come: the subscription.
@@ -253,6 +258,68 @@ func TestComputeTierMoveCutShortIsPutBack(t *testing.T) {
 	})
 }
 
+// The network's changes are made in turn by a lock in Redis, which Redis may lose. A whole move of another device then
+// lands between what a move past the month's price read and its first update. The month's difference is charged once all
+// the same: the other device's tier stands, at its own price, and the first is told so, or that it is asked for again.
+func TestComputeTierMoveBesideAnotherIsPaidOnce(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		self := newTestComputePayOnce(tb, "beside")
+		const mini, pro, ultra = sidecar.ComputeTierMini, sidecar.ComputeTierPro, sidecar.ComputeTierUltra
+		subscriptionId, month := self.buy(pro), testComputePayOnceCents(pro)
+		self.clock.Advance(10 * 24 * time.Hour)
+		self.change(mini, subscriptionId)
+		settings := *self.instance.settings
+		other := NewComputeServerStripe(&settings, &self.instance.deps)
+		request := func(tier sidecar.ComputeTier) *sidecarcontroller.ComputeStripeTierRequest {
+			product, _ := sidecar.ComputeStoreProductOfTier(nil, tier)
+			return &sidecarcontroller.ComputeStripeTierRequest{
+				NetworkId: self.networkId, MemberId: self.payerId, Tier: tier, ProductId: product.ProductId, PriceNanoUsd: product.PriceNanoUsd,
+				ReplacesSubscriptionId: subscriptionId,
+			}
+		}
+		// the other device's move, made whole as the first one's first update is on its way
+		crossing := sidecar.ComputeTier(0)
+		var crossed *sidecarcontroller.ComputeStripeTierAnswer
+		var crossErr error
+		self.cutRequests(func(form url.Values) bool {
+			if crossing != 0 && form.Get("metadata["+computeStripeMetadataTierStep+"]") != "" {
+				tier := crossing
+				crossing = 0
+				if crossErr = self.dropRedis(); crossErr == nil {
+					crossed, crossErr = other.TierCheckout(self.ctx, request(tier))
+				}
+			}
+			return false
+		})
+		beside := func(tier sidecar.ComputeTier) (*sidecarcontroller.ComputeStripeTierAnswer, error) {
+			tb.Helper()
+			crossing, crossed, crossErr = tier, nil, nil
+			answer, err := self.instance.TierCheckout(self.ctx, request(ultra))
+			if crossing != 0 || crossErr != nil || crossed == nil || !crossed.Changed {
+				tb.Fatalf("the other device's move to %s: %+v, %v", tier.Name(), crossed, crossErr)
+			}
+			if step := self.rail.Subscription(subscriptionId)["metadata"].(map[string]string)[computeStripeMetadataTierStep]; step != "" {
+				tb.Fatalf("beside a move to %s the plan is left between two tiers since %s", tier.Name(), step)
+			}
+			self.requireRenews(subscriptionId, "beside a move to "+tier.Name(), tier)
+			return answer, err
+		}
+		if answer, err := beside(pro); err == nil {
+			tb.Fatalf("a move beside one to another tier: %+v, want it asked for again", answer)
+		}
+		self.requirePaid(subscriptionId, "beside a move that charges nothing", month)
+
+		self.change(mini, subscriptionId)
+		upgrade := self.difference(subscriptionId, pro, ultra)
+		if answer, err := beside(ultra); err != nil || !answer.Changed {
+			tb.Fatalf("a move beside the same one: %+v, %v", answer, err)
+		}
+		self.requirePaid(subscriptionId, "the same move by two devices", month, upgrade)
+		self.deliver(false, "invoice.paid", "customer.subscription.updated")
+		self.requirePlan("the same move by two devices", subscriptionId, ultra, model.ComputeTierStateActive, ultra)
+	})
+}
+
 // Stripe charges a renewal's invoice about an hour after the month begins, and copies the subscription's metadata then. A
 // change of tier within that hour is the new month's, and the month paid is credited as what it was paid for.
 func TestComputeTierRenewalIsCreditedAsWhatItPaid(t *testing.T) {
@@ -331,7 +398,22 @@ func TestComputeTierMoveUpCreditsWhatItCharges(t *testing.T) {
 // the renewal puts it in Stripe's retry, and the failure's event, come again once the month is paid, takes nothing back.
 func TestComputeTierFailedPaymentIsTheRenewals(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		InstallComputeNotices()
 		self := newTestComputePayOnce(tb, "failed-payment")
+		// the billing contact is told of want failed payments in all
+		requireTold := func(step string, want int) {
+			tb.Helper()
+			told := 0
+			server.Db(self.ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(self.ctx, `
+					SELECT count(*) FROM account_message_outbox
+					WHERE network_id = $1 AND template_name = 'compute_notice' AND template_json::jsonb->>'Kind' = $2
+				`, self.networkId, string(sidecarcontroller.ComputeNoticeMonthlyFailed)).Scan(&told))
+			})
+			if told != want {
+				tb.Fatalf("%s: the billing contact is told of %d failed payments, want %d", step, told, want)
+			}
+		}
 		const mini, ultra = sidecar.ComputeTierMini, sidecar.ComputeTierUltra
 		subscriptionId := self.buy(mini)
 		if err := self.rail.SetSubscriptionCard(subscriptionId, testComputePayOnceCard("declines", computetest.FakeStripeCardDeclines)); err != nil {
@@ -346,6 +428,7 @@ func TestComputeTierFailedPaymentIsTheRenewals(t *testing.T) {
 		}
 		self.deliver(false, "invoice.payment_failed")
 		self.requirePlan("a declined move up", subscriptionId, mini, model.ComputeTierStateActive, mini)
+		requireTold("a declined move up", 0)
 		self.advanceToEnd(subscriptionId, 0)
 		invoiceId, err := self.rail.RenewSubscription(subscriptionId)
 		if err != nil {
@@ -353,6 +436,7 @@ func TestComputeTierFailedPaymentIsTheRenewals(t *testing.T) {
 		}
 		self.deliver(false, "invoice.payment_failed", "customer.subscription.updated")
 		self.requirePlan("a declined renewal", subscriptionId, mini, model.ComputeTierStateRetry, mini)
+		requireTold("a declined renewal", 1)
 		if err := self.rail.RetryInvoice(invoiceId, testComputePayOnceCard("pays", computetest.FakeStripeCardSucceeds)); err != nil {
 			tb.Fatal(err)
 		}
@@ -361,5 +445,6 @@ func TestComputeTierFailedPaymentIsTheRenewals(t *testing.T) {
 		self.delivered = map[string]bool{}
 		self.deliver(true, "invoice.payment_failed")
 		self.requirePlan("the failure come again", subscriptionId, mini, model.ComputeTierStateActive, mini)
+		requireTold("the failure come again", 1)
 	})
 }

@@ -533,6 +533,60 @@ func TestRemoveNetworkIdpWaitsForASignInUnderWay(t *testing.T) {
 	})
 }
 
+// Two Owners at once, in a team that signs in only through its IdP: while one's removal of the first IdP is under way the
+// other takes the next one away, which no domain leads to yet and which would go freely. It waits, finds itself at the
+// only IdP the team has left, and is refused, so the rule never stands with no IdP to sign in through.
+func TestTwoOwnersRemovalsLeaveTheRuleAnIdp(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		networkId, ownerSession := newTestDomainTeam(t, ctx)
+		otherSession := newTestTeamMemberSession(t, ctx, networkId, NetworkMemberRoleOwner, false)
+		firstId, nextId := testIdpRemoveTwo(ctx, networkId)
+		testSsoRequiredDomain(ctx, networkId, "team.example", server.NowUtc())
+		for _, idpId := range []server.Id{firstId, nextId} {
+			for _, linkedSession := range []*session.ClientSession{ownerSession, otherSession} {
+				testSsoRequiredLink(ctx, idpId, linkedSession.ByJwt.UserId)
+			}
+		}
+		teams := testScimTokenTeams()
+		if result, err := teams.setSsoRequired(&NetworkSsoRequiredArgs{Required: true}, ownerSession); err != nil || !result.Changed {
+			t.Fatalf("requiring the IdP: %+v %v", result, err)
+		}
+		var remove sync.Once
+		var result, otherResult *RemoveNetworkIdpResult
+		var otherErr error
+		done := make(chan struct{})
+		server.Tx(ctx, func(tx server.PgTx) {
+			idpIds := lockNetworkIdpsInTx(ctx, tx, networkId)
+			ssoRequired := lockNetworkSsoRuleInTx(ctx, tx, networkId)
+			result = teams.removeIdpInTx(ownerSession, tx, idpIds, &RemoveNetworkIdpArgs{IdpId: &firstId}, ssoRequired, server.NowUtc())
+			var pid int32
+			server.Raise(tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid))
+			remove.Do(func() {
+				go func() {
+					defer close(done)
+					server.HandleError(func() {
+						otherResult, otherErr = testScimTokenTeams().removeIdp(&RemoveNetworkIdpArgs{IdpId: &nextId}, otherSession)
+					}, func(err error) { otherErr = err })
+				}()
+				_, err := waitForLastOwnerLockWaiter(ctx, pid)
+				server.Raise(err)
+			})
+		})
+		<-done
+		if !result.Removed || result.Error != nil {
+			t.Fatalf("the first Owner's removal: %+v %+v", result, result.Error)
+		}
+		if otherErr != nil || otherResult.Removed || otherResult.Error == nil || otherResult.Error.Message != networkIdpRemoveRequiredMessage || !otherResult.SsoRequired ||
+			!slices.Equal(testIdpRemoveProviderIds(otherResult), []server.Id{nextId}) {
+			t.Fatalf("the other Owner's removal: %+v %v", otherResult, otherErr)
+		}
+		if GetNetworkIdp(ctx, firstId) != nil || GetNetworkIdp(ctx, nextId) == nil {
+			t.Fatal("the team does not have the next IdP alone")
+		}
+	})
+}
+
 // Two Owners at once: one takes the first IdP away, let in by the next as the other Owner is not, while a removal of
 // that Owner has begun and still sees both linked at the first. It counts again, by the next IdP, and finds the one
 // Owner the rule leaves a way in.

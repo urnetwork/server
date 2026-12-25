@@ -436,7 +436,7 @@ func TestE2eUserDec5(t *testing.T) {
 		})
 		saveTags(inventory)
 		// the Owner's one decision is one save of the config, also where its answer is lost
-		qualification.savesOnce(ctx, t, world, laptop, func() (activated error) {
+		qualification.savesOnce(ctx, t, world, laptop, func(bool) (activated error) {
 			userRecoveryWait(ctx, t, "the activation of the inventory the Owner reviewed", func() (bool, error) {
 				if ok, err := preview(); !ok {
 					return false, err

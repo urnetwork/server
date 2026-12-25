@@ -259,11 +259,7 @@ func pairHome9MailPhone(t testing.TB, ctx context.Context, world *World, space *
 	if err != nil || signIn == nil || root == "" {
 		t.Fatalf("open Sam's synthetic account session: %v", err)
 	}
-	api := space.GetApi()
-	previous := api.GetByJwt()
-	api.SetByJwt(root)
-	parent, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "Sam's phone", DeviceSpec: "private mail fixture"})
-	api.SetByJwt(previous)
+	parent, err := signUserSdkClientIn(ctx, space, root, "Sam's phone", "private mail fixture")
 	if err != nil || parent == nil || parent.Error != nil || parent.ClientId == nil || parent.ByClientJwt == "" {
 		t.Fatalf("open Sam's SDK phone parent: %v", err)
 	}

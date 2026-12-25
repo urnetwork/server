@@ -394,7 +394,7 @@ func thrPaced(check func(context.Context) (bool, error)) func(context.Context) (
 // What the process has under way in the vault, a Finish, a git command or an answer of the world's: the stacks of a wait
 // that did not end. Equal ones are shown once.
 func thrRunning() string {
-	buffer := make([]byte, 64<<20)
+	buffer := make([]byte, 64*1024*1024)
 	buffer = buffer[:runtime.Stack(buffer, true)]
 	counts := map[string]int{}
 	stacks := []string{}

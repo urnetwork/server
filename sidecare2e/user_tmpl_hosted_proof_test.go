@@ -31,8 +31,8 @@ func tmplHostedWrites(name, text string) string {
 }
 
 // Runs the repository's Monday over the agent's two attempts, the first of which the run refuses with the words refused,
-// and answers what the second one delivered after Dana's tap. beforeYes runs while her phone holds the question.
-func (self *tmplHostedWorld) proves(ctx context.Context, t testing.TB, installed *sidecar.ProgramTemplateResult, repository, line string, commands [2]string, refused string, beforeYes func()) (*sidecar.ProgramTemplateRunResult, *sidecar.ProgramTemplateRunDelivery) {
+// and answers what the second one delivered after Dana's tap. yes runs while her phone holds the question, and over once build1 has her answer.
+func (self *tmplHostedWorld) proves(ctx context.Context, t testing.TB, installed *sidecar.ProgramTemplateResult, repository, line string, commands [2]string, refused string, yes func() (over func())) (*sidecar.ProgramTemplateRunResult, *sidecar.ProgramTemplateRunDelivery) {
 	t.Helper()
 	asked := len(self.model.Calls())
 	turns := tmplAgentAttempt(t, tmplAgentFirst, "first", commands[0], "The first try is in.")
@@ -50,8 +50,9 @@ func (self *tmplHostedWorld) proves(ctx context.Context, t testing.TB, installed
 	if told := tmplAgentTold(calls[2]); !strings.Contains(told, refused) {
 		t.Fatalf("the second attempt was not told %q:\n%s", refused, told)
 	}
-	beforeYes()
+	answered := yes()
 	self.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
+	answered()
 	if outcome, words := self.installEnd(ctx, t, installed.Schedule, 2); outcome != sidecar.ProgramScheduleCompleted {
 		t.Fatalf("Monday's run ended %s: %s", outcome, words)
 	}
@@ -78,13 +79,17 @@ func TestE2eUserTmpl12Own(t *testing.T) {
 		weekly := newTmplWeeklyWorld(t, world.tmplChecksWorld)
 		installed := world.installs(ctx, t, world.preview(t, "mutation", repository))
 		weekly.merged(ctx, t, repository, "Limit more", map[string]string{"api/limit.go": limits})
-		qualification.checkpoint(t, world.World)
 
 		blind := "\nfunc TestLimit01Edge(t *testing.T) {\n\tif Limit01(0) {\n\t\tt.Fatal(\"0 is over the limit\")\n\t}\n}\n"
 		edges := head + tmpl12Test(0, "") + tmpl12Test(1, "")
+		// evs refuses the reads that prove the run's approval at first, and the agent's two attempts stand
+		proved := qualification.disturb(t, world.World, tmplRefusedProof(world.room.Sidecar()))
 		run, fixes := world.proves(ctx, t, installed, repository, "Open pull request: Mutation testing, 2 fixes in "+repository,
 			[2]string{tmplHostedWrites(added, head+tmpl12Test(0, "")+blind), tmplHostedWrites(added, edges)}, "new test api.example/api/TestLimit01Edge has no mutant it fails on",
-			func() { qualification.checkpoint(t, world.World) })
+			func() func() {
+				proved()
+				return qualification.disturb(t, world.World, tmplLostPush(world.phone.core, 1))
+			})
 		if run.Fixed != 2 || run.Left != 0 || run.Score == nil || run.Score.Killed != 2 || run.Score.Covered != 2 {
 			t.Fatalf("Monday came to %+v with the score %+v", run, run.Score)
 		}
@@ -113,13 +118,17 @@ func TestE2eUserTmpl13Own(t *testing.T) {
 	withTmplHostedClose(t, closing, "dana-own-properties", map[string]map[string]string{"pipeline": files}, tmplHostedProver, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		newTmplWeeklyWorld(t, world.tmplChecksWorld)
 		installed := world.installs(ctx, t, world.preview(t, "properties", repository))
-		qualification.checkpoint(t, world.World)
 
 		fixed := tmpl13Property("@example([\"a,b\"])\n", "words") + old
+		// evs has the run's claim, and build1 never heard so: its agent works once
+		claimed := qualification.disturb(t, world.World, tmplLostPush(world.room.Sidecar(), 1))
 		run, fix := world.proves(ctx, t, installed, repository, "Open pull request: Property tests and fuzzing, 1 fix in "+repository, [2]string{
 			tmplHostedWrites(tmpl13File, tmpl13Property("", "words and \",\" not in \"\".join(words)")+old),
 			tmplHostedWrites(tmpl13File, fixed) + tmplHostedWrites("pipeline/encode.py", tmpl13Fixed),
-		}, "invalid property or missing regression: tests.test_encode/test_round_trip: it discarded 50 of 100 inputs, and fewer than one in ten may be", func() { qualification.checkpoint(t, world.World) })
+		}, "invalid property or missing regression: tests.test_encode/test_round_trip: it discarded 50 of 100 inputs, and fewer than one in ten may be", func() func() {
+			claimed()
+			return qualification.disturb(t, world.World, tmplRefusedPush(world.phone.core, 1))
+		})
 		world.delivers(repository, "Property tests and fuzzing: 1 fix")
 		if changed := world.delivered(ctx, t, repository, fix); !maps.Equal(changed, map[string]string{"pipeline/encode.py": tmpl13Fixed, tmpl13File: fixed}) {
 			t.Fatalf("the property's pull request changes %q in %+v", changed, run)
