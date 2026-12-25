@@ -38,8 +38,9 @@ const stripeMetadataTeamProPurchase = "ur_team_pro_purchase"
 const teamProCreditPageSize = 100
 
 // Credits every such Pro of the network. An error leaves the Team's invoice to Stripe's redelivery.
-func stripeCreditTeamProPurchases(ctx context.Context, networkId server.Id, customerId string, now time.Time) error {
-	purchases := model.GetTeamProPurchases(ctx, networkId, now)
+// connOwner is the reconciliation run's session, which holds its lock; nil takes one of the pool.
+func stripeCreditTeamProPurchasesInConn(connOwner server.PgConn, ctx context.Context, networkId server.Id, customerId string, now time.Time) error {
+	purchases := model.GetTeamProPurchasesInConn(connOwner, ctx, networkId, now)
 	if len(purchases) == 0 {
 		return nil
 	}
@@ -60,7 +61,7 @@ func stripeCreditTeamProPurchases(ctx context.Context, networkId server.Id, cust
 				return err
 			}
 		}
-		if _, err := model.EndTeamProPurchase(ctx, networkId, purchase, map[string]any{
+		if _, err := model.EndTeamProPurchaseInConn(connOwner, ctx, networkId, purchase, map[string]any{
 			"customer":            customerId,
 			"balance_transaction": balanceTransactionId,
 			"amount_cents":        amount,

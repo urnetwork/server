@@ -7,10 +7,10 @@ package sidecare2e
 // answer out through smtpedge to that server, a sender blocked and an address removed. No real mail server, address or
 // DNS takes part.
 //
-// ur is built with testdata/terminalmail laid over its prover, so the proof itself is not covered: the prover is
-// sidecartest's FakeSmtpProver and the edge checks with FakeSmtpProofVerifier, since the real key sets come from a
-// production setup that has not run. A new receiver's key is trusted at once here, not after ten minutes, and the account
-// and its mail are aged in the test's own database, not by waiting 7 days and 24 hours.
+// The answer out is proven as a person's is (owner decision 1214): ur's own prover makes the proofs, on the network's only
+// device, and smtpedge checks each part with the program its image holds, in a process of its own. ur is built with
+// testdata/terminalmail added, for the test's DNS. A new receiver's key is trusted at once here, not after ten minutes,
+// and the account and its mail are aged in the test's own database, not by waiting 7 days and 24 hours.
 
 import (
 	"context"
@@ -22,6 +22,8 @@ import (
 	"net/http/httptest"
 	"net/mail"
 	"net/textproto"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -42,68 +44,128 @@ func TestE2eUserTerminalMailWithTheInternetOnPro(t *testing.T) {
 func testE2eUserTerminalMailWithTheInternet(t *testing.T, settings *userTerminalSettings) {
 	binary, password := requireUserTerminal(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), 18*time.Minute)
 		defer cancel()
 		terminal := newUserTerminal(t, ctx, binary, password, settings)
 		shop := terminal.world.dnssec.sender
-		address := terminal.addMailAddress(t, ctx, "dana")
+
+		address := ""
+		if !terminal.step(t, ctx, "make an address", func(t testing.TB, ctx context.Context) {
+			address = terminal.addMailAddress(t, ctx, "dana")
+		}) {
+			// the address can stand though receiving was not approved
+			listed, _ := terminal.ur.run(ctx, "mail", "address", "ls")
+			for _, word := range strings.Fields(listed) {
+				if strings.HasPrefix(word, "dana@") {
+					address = word
+				}
+			}
+			if address == "" {
+				t.Fatalf("no later step can run without an address: %q", listed)
+			}
+		}
 		if err := worldAgeMailEnable(ctx, terminal.network.NetworkId, 2*24*time.Hour); err != nil {
 			t.Fatal(err)
 		}
-		terminal.awaitReceiving(t, ctx)
 
 		// In: the shop's server delivers a message with a file.
-		_, domain, _ := strings.Cut(address, "@")
-		mailDns, err := terminal.world.AwaitMailDns(ctx, domain, nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		var mailDns *WorldMailDns
 		mailSettings := *DefaultWorldMailSettings()
 		mailSettings.SenderAddress = shop.Source(worldSenderAligned)
+		mailSettings.SenderHelo = shop.settings.MtaHost
 		from := shop.Address("bookings")
 		delivery := func(subject string, body string) *WorldMailDelivery {
 			return &WorldMailDelivery{Dns: mailDns, From: from, To: []string{address}, Message: userTerminalLetter(from, address, subject, body)}
 		}
 		const subject, body = "Your booking", "Table for two at eight. The menu is attached."
-		if err := terminal.world.AwaitMailDelivery(ctx, delivery(subject, body), &mailSettings); err != nil {
-			t.Fatalf("the shop's server could not deliver: %v", err)
-		}
-		message := terminal.awaitMessage(t, ctx, subject)
-		read := terminal.mail(t, ctx, "read", message)
-		for _, want := range []string{from, subject, body, userTerminalFileName} {
-			if !strings.Contains(read, want) {
-				t.Fatalf("ur mail read lacks %q: %q", want, read)
+		message := ""
+		receives := terminal.step(t, ctx, "get ready to receive", func(t testing.TB, ctx context.Context) {
+			terminal.awaitReceiving(t, ctx)
+			_, domain, _ := strings.Cut(address, "@")
+			found, err := terminal.world.AwaitMailDns(ctx, domain, nil, nil)
+			if err != nil {
+				t.Fatal(err)
 			}
+			mailDns = found
+		})
+		if receives {
+			terminal.step(t, ctx, "receive a message", func(t testing.TB, ctx context.Context) {
+				if err := terminal.world.AwaitMailDelivery(ctx, delivery(subject, body), &mailSettings); err != nil {
+					t.Fatalf("the shop's server could not deliver: %v", err)
+				}
+				message = terminal.awaitMessage(t, ctx, subject)
+			})
 		}
-		if found := terminal.mail(t, ctx, "search", "table"); !strings.Contains(found, message) {
-			t.Fatalf("ur mail search doesn't find the message: %q", found)
+		if message != "" {
+			terminal.step(t, ctx, "read it", func(t testing.TB, ctx context.Context) {
+				read := terminal.mail(t, ctx, "read", message)
+				for _, want := range []string{from, subject, body, userTerminalFileName} {
+					if !strings.Contains(read, want) {
+						t.Errorf("ur mail read lacks %q: %q", want, read)
+					}
+				}
+			})
+			terminal.step(t, ctx, "save its file", func(t testing.TB, ctx context.Context) {
+				folder := filepath.Join(terminal.ur.dir, "saved")
+				if err := os.Mkdir(folder, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				shown := terminal.mail(t, ctx, "save", message, "--into="+folder)
+				saved, err := os.ReadFile(filepath.Join(folder, userTerminalFileName))
+				if err != nil || strings.TrimSpace(string(saved)) != strings.TrimSpace(userTerminalFileText) {
+					t.Fatalf("ur mail save printed %q and left %q (%v)", shown, saved, err)
+				}
+			})
+			terminal.step(t, ctx, "find it", func(t testing.TB, ctx context.Context) {
+				if found := terminal.mail(t, ctx, "search", "table"); !strings.Contains(found, message) {
+					t.Fatalf("ur mail search doesn't find the message: %q", found)
+				}
+			})
 		}
 
-		// Out: the answer waits for this computer's unlock, then goes to the shop's server.
+		// Out: the answer waits for this computer's unlock, then goes to the shop's server. With no message to answer the
+		// test has failed already, and a new one with the answer's subject still shows whether mail goes out.
 		const answer = "See you at eight."
 		answers := []userTerminalAnswer{{prompt: userTerminalConfirm, answer: "y"}, {prompt: userTerminalUnlock, answer: terminal.password}}
-		if _, shown := terminal.enter(t, ctx, answers, "mail", "reply", message, "--file="+terminal.file(t, "answer.txt", answer)); !strings.Contains(shown, "send this to "+from) {
-			t.Fatalf("ur mail reply doesn't name who gets it: %q", shown)
+		send := []string{"mail", "reply", message}
+		if message == "" {
+			send = []string{"mail", "send", "--to=" + from, "--subject=Re: " + subject}
 		}
-		if err := s5Wait(ctx, func() error { return userTerminalArrived(shop, address, from, "Re: "+subject, answer) }); err != nil {
-			t.Fatalf("%v; ur mail status: %s", err, terminal.mail(t, ctx, "status"))
-		}
-		if sent := terminal.mail(t, ctx, "ls", "--folder=sent"); !strings.Contains(sent, "Re: "+subject) {
-			t.Fatalf("ur mail ls --folder=sent lacks the answer: %q", sent)
+		if terminal.step(t, ctx, "send the answer", func(t testing.TB, ctx context.Context) {
+			if _, shown := terminal.enter(t, ctx, answers, append(send, "--file="+terminal.file(t, "answer.txt", answer))...); !strings.Contains(shown, "send this to "+from) {
+				t.Errorf("ur mail %s doesn't name who gets it: %q", send[1], shown)
+			}
+			if err := s5Wait(ctx, func() error { return userTerminalArrived(shop, address, from, "Re: "+subject, answer) }); err != nil {
+				t.Fatal(err)
+			}
+		}) {
+			terminal.step(t, ctx, "list what was sent", func(t testing.TB, ctx context.Context) {
+				if sent := terminal.mail(t, ctx, "ls", "--folder=sent"); !strings.Contains(sent, "Re: "+subject) {
+					t.Fatalf("ur mail ls --folder=sent lacks the answer: %q", sent)
+				}
+			})
 		}
 
 		// A blocked sender's next message is refused, and so is mail to a removed address.
-		confirm := []userTerminalAnswer{{prompt: userTerminalConfirm, answer: "y"}}
-		terminal.enter(t, ctx, confirm, "mail", "block", message)
-		terminal.awaitRefusal(t, ctx, delivery("Your next booking", "Again?"), &mailSettings)
-		if listed := terminal.mail(t, ctx, "ls", "--folder=all"); strings.Contains(listed, "Your next booking") {
-			t.Fatalf("a blocked sender's message arrived: %q", listed)
+		if message != "" {
+			terminal.step(t, ctx, "block its sender", func(t testing.TB, ctx context.Context) {
+				terminal.enter(t, ctx, []userTerminalAnswer{{prompt: userTerminalConfirm, answer: "y"}}, "mail", "block", message)
+				terminal.awaitRefusal(t, ctx, delivery("Your next booking", "Again?"), &mailSettings)
+				if listed := terminal.mail(t, ctx, "ls", "--folder=all"); strings.Contains(listed, "Your next booking") {
+					t.Fatalf("a blocked sender's message arrived: %q", listed)
+				}
+			})
 		}
-		terminal.enter(t, ctx, answers, "mail", "address", "rm", "dana")
-		other := delivery("Hello", "Anyone there?")
-		other.From = shop.Address("someone")
-		other.Message = userTerminalLetter(other.From, address, "Hello", "Anyone there?")
-		terminal.awaitRefusal(t, ctx, other, &mailSettings)
+		terminal.step(t, ctx, "remove the address", func(t testing.TB, ctx context.Context) {
+			terminal.enter(t, ctx, answers, "mail", "address", "rm", "dana")
+			if !receives {
+				return
+			}
+			other := delivery("Hello", "Anyone there?")
+			other.From = shop.Address("someone")
+			other.Message = userTerminalLetter(other.From, address, "Hello", "Anyone there?")
+			terminal.awaitRefusal(t, ctx, other, &mailSettings)
+		})
 	})
 }
 

@@ -598,6 +598,14 @@ func TestIdentityNameEndsWithTheMembership(t *testing.T) {
 			return byJwt, keys
 		}
 		_, ownerKeys := device(model.NetworkMemberRoleOwner)
+		// signing in asks for the person's own row, which the fixture's members don't have
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				self.ctx,
+				`INSERT INTO network_user (user_id, user_name, auth_type) VALUES ($1, 'member', $2)`,
+				self.members[model.NetworkMemberRoleMember].UserId, string(model.AuthTypePassword),
+			))
+		})
 		memberJwt, memberKeys := device(model.NetworkMemberRoleMember)
 		// the member's reads, each signed in as a request to the api is
 		signedIn := func() (*session.ClientSession, error) {

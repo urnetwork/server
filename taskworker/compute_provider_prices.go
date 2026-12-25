@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/sidecar/work"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/sidecarhost"
 )
 
@@ -51,6 +52,12 @@ func newComputeProviderPricesRun(env operator.Env) (func(context.Context) error,
 	}
 	providers := computeservice.DefaultComputeProviderSettings()
 	providers.Environment = environment
+	// a file that does not read leaves the providers it opens closed, and the others' prices are read regardless
+	treasury, err := controller.ReadComputeTreasuryConfig(nil)
+	if err != nil {
+		glog.Errorf("[computejobs]%s did not read, so Chutes' prices are not read: %v\n", computeservice.GammaTreasuryConfigFileName, err)
+	}
+	providers = providers.WithTreasury(treasury)
 	args := &computeservice.ComputeProviderPricesRunArgs{
 		Env: env, Policy: policies.Policy, Providers: providers, SecretFile: computeProvidersSecretFile,
 		Metrics: sidecarhost.NewMetrics(), Log: evsBudgetLogger{},
@@ -58,6 +65,15 @@ func newComputeProviderPricesRun(env operator.Env) (func(context.Context) error,
 	if engine := computeTeeRecovery.Load(); engine != nil {
 		// The approved account's own gate. With none installed no TEE model is listed.
 		args.TeeEligibility = engine.ChutesUsdcGateUntil
+	} else if treasury != nil {
+		// Chutes' gate as the compute hosts ask it, from the recorded gate and the balance they read: this process holds no
+		// signer of its own, and the hosts check everything again at each call.
+		gate, err := computeservice.NewChutesGammaAuthority(&computeservice.ChutesGammaAuthorityArgs{Env: env, Config: treasury, Providers: providers})
+		if err != nil {
+			glog.Infof("[computejobs]no private model of Chutes' is listed: %v\n", err)
+		} else {
+			args.TeeEligibility = gate.GateUntil
+		}
 	}
 	run, err := computeservice.NewComputeProviderPricesRun(args)
 	return run, policies, err

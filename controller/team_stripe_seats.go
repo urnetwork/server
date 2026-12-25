@@ -94,7 +94,7 @@ type TeamSeatsQuote struct {
 	FromSeats     int64 `json:"from_seats"`
 	FromNextSeats int64 `json:"from_next_seats"`
 	Seats         int64 `json:"seats"`
-	// what is charged now, tax included, in the currency's minor unit; 0 for a removal and for a
+	// what is charged now, in all, in the currency's minor unit; 0 for a removal and for a
 	// seat already paid for
 	AmountNow int64  `json:"amount_now"`
 	Currency  string `json:"currency"`
@@ -569,7 +569,7 @@ func stripeFinishTeamSeatChange(ctx context.Context, change *model.TeamSeatChang
 	if err != nil {
 		return err
 	}
-	_, err = stripeSyncTeamSeats(ctx, change.NetworkId, sub, change, now)
+	_, err = stripeSyncTeamSeatsInConn(nil, ctx, change.NetworkId, sub, change, now)
 	return err
 }
 
@@ -577,11 +577,12 @@ func stripeFinishTeamSeatChange(ctx context.Context, change *model.TeamSeatChang
 // paid now, since Stripe raises a quantity only once its charge went through, and add their share
 // of this month's data; fewer are the next period's. change, when there is one, ends with it. A
 // subscription with no seats row, whose first invoice is not credited yet, changes nothing.
-func stripeSyncTeamSeats(ctx context.Context, networkId server.Id, sub *stripeDunningSubscription, change *model.TeamSeatChange, now time.Time) (changed bool, _ error) {
+// connOwner is the reconciliation run's session, which holds its lock; nil takes one of the pool.
+func stripeSyncTeamSeatsInConn(connOwner server.PgConn, ctx context.Context, networkId server.Id, sub *stripeDunningSubscription, change *model.TeamSeatChange, now time.Time) (changed bool, _ error) {
 	if stripeSubscriptionTerminal(sub.Status) {
 		// customer.subscription.deleted ends it (team_stripe_events.go)
 		if change != nil {
-			server.Tx(ctx, func(tx server.PgTx) {
+			server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
 				model.FinishTeamSeatChangeInTx(ctx, tx, change.ChangeId, now)
 			}, server.TxReadCommitted)
 		}
@@ -589,7 +590,7 @@ func stripeSyncTeamSeats(ctx context.Context, networkId server.Id, sub *stripeDu
 	}
 	var returnErr error
 	if r := server.HandleError(func() {
-		server.Tx(ctx, func(tx server.PgTx) {
+		server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
 			changed = false
 			if returnErr = model.LockPaymentNetworkInTx(tx, ctx, networkId); returnErr != nil {
 				return
@@ -634,7 +635,7 @@ func stripeSyncTeamSeats(ctx context.Context, networkId server.Id, sub *stripeDu
 		return false, returnErr
 	}
 	if changed {
-		model.UpdateProNetwork(ctx, networkId)
+		model.UpdateProNetworkInConn(connOwner, ctx, networkId)
 		clearSubscriptionDetailsCached(ctx, networkId)
 	}
 	return changed, nil
@@ -668,6 +669,6 @@ func stripeHandleTeamSubscriptionUpdated(object json.RawMessage, clientSession *
 		glog.Errorf("[stripe][team]a subscription changed and names no team\n")
 		return nil
 	}
-	_, err = stripeSyncTeamSeats(ctx, networkId, sub, nil, teamSeatsNow().UTC())
+	_, err = stripeSyncTeamSeatsInConn(nil, ctx, networkId, sub, nil, teamSeatsNow().UTC())
 	return err
 }

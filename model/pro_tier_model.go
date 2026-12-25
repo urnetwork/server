@@ -292,7 +292,13 @@ func loadNetworkTierWithConn(ctx context.Context, query server.PgCanQuery, netwo
 		entitlement = loadProNetworkWithConn(ctx, query, networkId)
 		return entitlement, networkTierOfProEntitlement(entitlement)
 	}
-	now := server.NowUtc()
+	return loadNetworkTierAtWithConn(ctx, query, networkId, server.NowUtc())
+}
+
+// loadNetworkTierWithConn at now, where MG6 is linked: for an answer that is all of one time, as a
+// Team's seats are.
+func loadNetworkTierAtWithConn(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (entitlement proEntitlement, tierEntitlement networkTierEntitlement) {
+	now = now.UTC()
 	team := false
 	result, err := query.Query(
 		ctx,

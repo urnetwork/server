@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"google.golang.org/protobuf/proto"
-
 	"github.com/urnetwork/connect"
 	connectprotocol "github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/sidecar"
@@ -142,24 +140,16 @@ func TestHostGateAndMxResolverReachBlockReadiness(t *testing.T) {
 			t.Fatal("the registered block did not become ready")
 		}
 	}
-	// Registration and RPC handler installation run concurrently. The live engine answers a handshake
-	// naming no active send with its typed result once its handler has been installed.
+	// Registration and the listener's start run concurrently, and an open meets RETRY until the listener stands. From
+	// then on its ticket check answers one that carries no ticket.
 	for {
-		body, err := sender.Subprotocol().Call(ctx, edgeId, protocol.MessageType_SMTP_HANDSHAKE, nil, &sidecar.CallOptions{Edge: true})
-		var callError *sidecar.SubprotocolError
-		if errors.As(err, &callError) && callError.Code == protocol.ErrorCode_ERR_UNIMPLEMENTED && ctx.Err() == nil {
+		_, err = sender.Subprotocol().OpenStream(ctx, edgeId, &sidecar.StreamOpenRequest{Target: smtpedgeservice.SmtpEdgeSocketName, Edge: true})
+		var early *sidecar.StreamRejectError
+		if errors.As(err, &early) && early.Code == protocol.StreamRejectCode_SR_RETRY && ctx.Err() == nil {
 			continue
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		var reply protocol.SmtpHandshakeResult
-		if err := proto.Unmarshal(body, &reply); err != nil || reply.GetCode() != uint32(protocol.SmtpHandshakeCode_SMTP_HANDSHAKE_INVALID) {
-			t.Fatalf("the registered SMTP handler answered %v, %v", &reply, err)
 		}
 		break
 	}
-	_, err = sender.Subprotocol().OpenStream(ctx, edgeId, &sidecar.StreamOpenRequest{Target: smtpedgeservice.SmtpEdgeSocketName, Edge: true})
 	var rejection *sidecar.StreamRejectError
 	if !errors.As(err, &rejection) || rejection.Code != protocol.StreamRejectCode_SR_INVALID {
 		t.Fatalf("the SMTP listener's ticket check answered %v", err)

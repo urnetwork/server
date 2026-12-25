@@ -27,6 +27,10 @@ RUN --network=none --mount=from=runtime-packages,source=/runtime-packages,target
     && update-ca-certificates \
     && rm -f /var/cache/ldconfig/aux-cache /var/log/dpkg.log
 
+# The check of a part's proof, which the block starts for each part in a process of its own, under limits. It holds no
+# file capability: what it reads was chosen by a stranger.
+COPY build/$TARGETPLATFORM/smtpproofcheck /usr/local/sbin/bringyour-smtpproofcheck
+
 # The binary with its attribute, which the stage copy keeps; the check fails the build where it did not, so no
 # image without it is published. build/all/run.sh reads it again out of each published platform.
 COPY --from=file-capability /usr/local/sbin/bringyour-smtpedge /usr/local/sbin/bringyour-smtpedge

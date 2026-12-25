@@ -125,8 +125,9 @@ func TestARemovedPersonsOpenInvitesEndWithThem(t *testing.T) {
 			server.Tx(self.ctx, func(tx server.PgTx) {
 				server.RaisePgResult(tx.Exec(
 					self.ctx,
-					`INSERT INTO network_user_auth_password (user_id, auth_type, user_auth, password_hash, password_salt, verified) VALUES ($1, $2, $3, $4, $4, true)`,
-					userId, string(UserAuthTypeEmail), strings.ToUpper(work[:1])+work[1:], []byte("synthetic"),
+					// a person has one address with a password, so a second one comes with another sign-in
+					`INSERT INTO network_user_auth_sso (user_id, auth_type, auth_jwt, user_auth) VALUES ($1, $2, 'synthetic', $3)`,
+					userId, string(SsoAuthTypeGoogle), strings.ToUpper(work[:1])+work[1:],
 				))
 			})
 			first, second, toWork := self.inviteBy(t, self.owner, email), self.inviteBy(t, adminCaller, email), self.inviteBy(t, adminCaller, work)

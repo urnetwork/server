@@ -28,6 +28,9 @@ func migrationCurrentSuffixExpectedPresenceForTest(artifact migrationArtifact, h
 	if artifact.requiredVersion == 0 {
 		return false
 	}
+	if since, ok := migrationGroupSchemaSince(artifact.requiredVersion); ok {
+		return since <= head
+	}
 	switch artifact.requiredVersion {
 	case server.SidecarMailDnsMigrationVersion(), server.CodeMigrationVersion("sidecar_mg_f1"),
 		server.CodeMigrationVersion("sidecar_feedback_triage"), server.SidecarMailPolicyMigrationVersion(),

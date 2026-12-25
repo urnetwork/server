@@ -240,15 +240,27 @@ var pageClasses = []pageClass{
 	},
 	{
 		class:          "compute-policy-expiring",
-		row:            "the compute policy within 14 days of its not_after",
+		row:            computePolicyExpiringRow,
 		firstMilestone: "M12",
-		action:         "call a sitting of the compute-policy key's holders",
+		action:         computePolicyExpiringAction,
+	},
+	{
+		class:          "compute-ticket-unpublished",
+		row:            computeTicketUnpublishedRow,
+		firstMilestone: "M12",
+		action:         computeTicketUnpublishedAction,
 	},
 	{
 		class:          "compute-ticket-horizon",
-		row:            "the newest signed ticket within 7 days of its horizon",
+		row:            computeTicketHorizonRow,
 		firstMilestone: "M12",
-		action:         "call the tickets' sitting; past the horizon remote calls, enclave creates and searches stop",
+		action:         computeTicketHorizonAction,
+	},
+	{
+		class:          "compute-policy-held",
+		row:            computePolicyHeldRow,
+		firstMilestone: "M12",
+		action:         computePolicyHeldAction,
 	},
 	{
 		class:          "compute-reconcile-gap",

@@ -91,8 +91,10 @@ type ConfigLogSettings struct {
 	// NetworkTierOf's answer, team; a test passes its own.
 	TeamTier func(ctx context.Context, networkId server.Id) bool
 	// §16.6's spend check in each network's verifier, which every decision a GrantActivate carries must pass at
-	// api as at every reader (sidecar.ConfigLogSettings.AclSpendCheck; ACL-M2-07). nil installs none, so api refuses
-	// every GrantActivate as unbuilt, as it has until a process installs sidecar.NewSpendCheck here.
+	// api as at every reader (sidecar.ConfigLogSettings.AclSpendCheck; ACL-M2-07). nil is sidecar's default, the check
+	// every reader runs, so that whatever replays a stored log judges it as api did: a base names what each approval
+	// before it came to, and under other rules an honest one reads as forged and a false one passes. A test passes its
+	// own.
 	AclSpendCheck sidecar.AclSpendCheck
 	// The client-checked prefix rules' settings in each network's verifier (sidecar.ConfigLogSettings.AclPrefix),
 	// whose switch must be every reader's. nil is sidecar's defaults, the rules dark at launch (QD-1032), so api
@@ -626,11 +628,13 @@ func configLogVerifierSettings() *sidecar.ConfigLogSettings {
 	return settings
 }
 
-// The settings of a network's verifier at this sequencer: a rows-only log's, with the spend check and, where they name
-// them, the prefix rules' settings the sequencer's settings name.
+// The settings of a network's verifier at this sequencer: a rows-only log's, with the spend check and the prefix
+// rules' settings of the sequencer's settings where they name them.
 func (self *ConfigLogSequencer) verifierSettings() *sidecar.ConfigLogSettings {
 	settings := configLogVerifierSettings()
-	settings.AclSpendCheck = self.settings.AclSpendCheck
+	if self.settings.AclSpendCheck != nil {
+		settings.AclSpendCheck = self.settings.AclSpendCheck
+	}
 	if self.settings.AclPrefix != nil {
 		settings.AclPrefix = self.settings.AclPrefix
 	}

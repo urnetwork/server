@@ -82,7 +82,7 @@ func TestAppleTokenAgeAtEverySignInDb(t *testing.T) {
 		if result := login(old); result.Network != nil || result.Error == nil || result.Error.Message != appleSignInExpiredMessage || result.Error.Code != "" {
 			t.Fatalf("login answered a token 61 minutes old with %+v", result)
 		}
-		refused, err := create(mint("late", 61*time.Minute, true), "applate")
+		refused, err := create(mint("late", 61*time.Minute, true), "waitedtoolong")
 		if err != nil || refused.Network != nil || refused.Error == nil || refused.Error.Code != SignInErrorCodeExpired || refused.Error.Error() != "401 "+appleSignInExpiredMessage {
 			t.Fatalf("network create answered a token 61 minutes old with %+v, %v", refused, err)
 		}
