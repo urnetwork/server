@@ -53,6 +53,11 @@ package controller
 //     live, an approved config whose hash is the config's own, the shadow week
 //     behind it and the pay-ins key.
 //
+//   - Paused (bringyourctl payins pause), the live sweep starts nothing: no
+//     batch, order, transfer or send. It cancels the order that rests and
+//     follows what is already out to its end. Pay-ins are still counted, and
+//     payins resume goes on from there.
+//
 // One task chain (RunOnce "payin_sweep") drives the sweep; its state is not
 // safe for concurrent use. The state's version guards against a second writer.
 
@@ -79,8 +84,8 @@ import (
 
 // Older workers must refuse the new journal. Version 2 came with the swap
 // attribution: before it, every deposit at the swap address was taken for
-// approved proceeds. Version 3 books the network fees of the sends: an older
-// worker would drop them on its next save.
+// approved proceeds. Version 3 books the network fees of the sends and holds
+// the pause: an older worker would drop the fees and sell through a pause.
 const payinSweepStateVersion = 3
 
 // What the exchange tells about a product.
@@ -411,6 +416,8 @@ type payinSweepState struct {
 	ArrivedBase8 map[string]uint64 `json:"arrived_base8"`
 	// why a leg stopped for an operator, by coin
 	Stopped map[string]string `json:"stopped"`
+	// the owner's stop (payins pause): nothing starts until payins resume
+	Paused bool `json:"paused,omitempty"`
 	// the shadow state's only: the start the sweep set at its first run, when
 	// payins.yml names none
 	AutoStart time.Time `json:"auto_start,omitzero"`
@@ -1121,6 +1128,23 @@ func (self *payinSweepJob) advance(ctx context.Context, coin payinSweepCoin, now
 	return false, nil
 }
 
+// windDown is a paused run: it follows the selling slices to their orders'
+// ends, canceling what rests, and the sends that are out, and starts nothing.
+func (self *payinSweepJob) windDown(ctx context.Context, now time.Time) (active bool, returnErr error) {
+	for _, slice := range self.state.Slices {
+		if slice.Stage != payinSweepSliceSelling {
+			continue
+		}
+		returnErr = errors.Join(returnErr, self.manage(ctx, slice, now))
+		// an order that is over leaves nothing at the exchange to follow
+		if n := len(slice.Orders); slice.Stage == payinSweepSliceSelling && 0 < n && !slice.Orders[n-1].Settled {
+			active = true
+		}
+	}
+	moving, err := self.send(ctx, now)
+	return active || moving, errors.Join(returnErr, err)
+}
+
 // fairBid is whether the book is one to sell into now: its bid is at most
 // MaxRateGap below the rail's rate for what is sold. Without a rate it is not.
 // The slice says why it waits, and the ledger says so once; the next run looks
@@ -1293,7 +1317,7 @@ func (self *payinSweepJob) manage(ctx context.Context, slice *payinSweepSlice, n
 	if record.Kind != "maker" || record.Cancelling {
 		return nil
 	}
-	if slice.Review || now.Sub(record.CreatedAt) >= self.settings.MakerTimeout {
+	if slice.Review || self.state.Paused || now.Sub(record.CreatedAt) >= self.settings.MakerTimeout {
 		if err := self.ex.CancelOrder(ctx, record.OrderId); err != nil {
 			return err
 		}
@@ -1363,6 +1387,10 @@ func (self *payinSweepJob) nextOrder(ctx context.Context, slice *payinSweepSlice
 	// or automatic credit of its unverified proceeds.
 	if slice.Review {
 		slice.Stage = payinSweepSliceReview
+		return nil
+	}
+	// the rest of the slice waits for payins resume
+	if self.state.Paused {
 		return nil
 	}
 	product, err := self.product(ctx, slice.Product)
@@ -1941,6 +1969,10 @@ func (self *payinSweepJob) send(ctx context.Context, now time.Time) (bool, error
 			if err != nil {
 				return true, err
 			}
+			// the request that may never have left is not made while paused
+			if found == nil && self.state.Paused {
+				return true, nil
+			}
 			// A crash after saving the journal can precede the request.
 			// Resume that request only under its original idempotency key.
 			if found == nil {
@@ -1965,7 +1997,7 @@ func (self *payinSweepJob) send(ctx context.Context, now time.Time) (bool, error
 			return true, self.observeSend(ctx, send, found, now)
 		}
 	}
-	if slices.ContainsFunc(self.state.Sends, func(s *payinSweepSend) bool { return s.Week == week }) {
+	if self.state.Paused || slices.ContainsFunc(self.state.Sends, func(s *payinSweepSend) bool { return s.Week == week }) {
 		return false, nil
 	}
 	owed := self.owedMicro()
@@ -2029,6 +2061,12 @@ func (self *payinSweepJob) step(ctx context.Context, now time.Time) (active bool
 		}
 	}
 	collect(self.arrivals(ctx, now))
+	if self.state.Paused {
+		moving, err := self.windDown(ctx, now)
+		collect(err)
+		collect(self.save(ctx))
+		return moving, returnErr
+	}
 	for _, coin := range payinSweepCoins {
 		if !self.cfg.Enabled[coin.Name] {
 			continue

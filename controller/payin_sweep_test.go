@@ -815,6 +815,84 @@ func TestPayinSweepSellsOnlyNearTheRate(t *testing.T) {
 	}
 }
 
+// setPaused writes the owner's stop into the live state, as payins pause does.
+func (self *payinTestHarness) setPaused(paused bool) {
+	self.t.Helper()
+	state := self.state(model.PayinSweepModeLive)
+	state.Paused = paused
+	self.saveLive(state)
+}
+
+// The owner's stop: the order that rests is canceled and what it filled is
+// kept, and then nothing is planned, ordered or sent, whatever comes due.
+// Pay-ins are still counted. After the resume the rest of the slice sells and
+// the week's USDC goes out.
+func TestPayinSweepPauseStopsEverything(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"btc": true, "usdc": true}
+	h.cfg.WeeklyCapMicro = map[string]int64{"btc": 100_000_000, "usdc": 100_000_000}
+	h.approved()
+	_, start := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetBtc, 100_000, 50, payinTestStart.Add(time.Hour))
+	h.run(start)
+	if len(h.ex.created) != 1 || len(h.ex.sends) != 0 {
+		t.Fatalf("before the pause: %d orders, %d sends", len(h.ex.created), len(h.ex.sends))
+	}
+	h.setPaused(true)
+	if result := h.run(start.Add(time.Minute)); len(h.ex.cancels) != 1 || !result.Active {
+		t.Fatalf("the resting order: cancels %v, %+v", h.ex.cancels, result)
+	}
+	order := h.ex.orders["order-1"]
+	order.Status, order.FilledSize, order.FilledValue, order.TotalFees = "CANCELLED", "0.0006", "30", "0.1"
+	h.run(start.Add(2 * time.Minute))
+	writes := h.ex.writes
+	next := start.AddDate(0, 0, 7)
+	h.receipt(model.CryptoAssetBtc, 100_000, 50, next.Add(-time.Hour))
+	h.receipt(model.CryptoAssetUsdcSolana, 40_000_000, 40, next.Add(-time.Hour))
+	for hour := 0; hour < 24; hour += 1 {
+		if result := h.run(next.Add(time.Duration(hour) * time.Hour)); result.Active {
+			t.Fatalf("still active %d hours into a paused week", hour)
+		}
+	}
+	state := h.state(model.PayinSweepModeLive)
+	if h.ex.writes != writes || len(state.Slices) != 1 || state.Slices[0].SoldBase8 != 60_000 || state.PendingBase8["btc"] != 100_000 || !state.summary().Paused {
+		t.Fatalf("paused: %d writes, %d slices, sold %d, pending %v", h.ex.writes-writes, len(state.Slices), state.Slices[0].SoldBase8, state.PendingBase8)
+	}
+	h.setPaused(false)
+	h.run(next.Add(25 * time.Hour))
+	if len(h.ex.created) != 2 || h.ex.created[1].kind != "ioc" || h.ex.created[1].size != "0.0004" || len(h.ex.sends) != 1 || h.ex.sends[0].amount != "40" {
+		t.Fatalf("after the resume: %+v, %d sends", h.ex.created[1:], len(h.ex.sends))
+	}
+}
+
+// A send journaled before the pause, whose request may never have left, is
+// looked for but not made; one that is out is followed to its end.
+func TestPayinSweepPauseMakesNoSend(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"usdc": true}
+	h.approved()
+	_, start := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetUsdcSolana, 50_000_000, 50, payinTestStart.Add(time.Hour))
+	h.ex.sendUnknown = true
+	if _, err := h.runErr(start); err == nil {
+		t.Fatal("a send with an unknown outcome did not fail the run")
+	}
+	idem := h.ex.sends[0].idem
+	result := h.ex.found[idem]
+	delete(h.ex.found, idem)
+	h.setPaused(true)
+	h.run(start.Add(time.Minute))
+	if len(h.ex.sends) != 1 || h.harnessJob().owedMicro() != 0 {
+		t.Fatalf("paused: %d sends, owed %d", len(h.ex.sends), h.harnessJob().owedMicro())
+	}
+	h.ex.found[idem] = result
+	result.Status = "completed"
+	h.run(start.Add(2 * time.Minute))
+	if state := h.state(model.PayinSweepModeLive); len(h.ex.sends) != 1 || state.Sends[0].Stage != payinSweepSendCompleted || state.SentMicro != 50_000_000 {
+		t.Fatalf("a send that was out: %+v", state.Sends[0])
+	}
+}
+
 // harnessJob is a job over the harness's live state, for its derived ids.
 func (self *payinTestHarness) harnessJob() *payinSweepJob {
 	return &payinSweepJob{state: self.state(model.PayinSweepModeLive)}

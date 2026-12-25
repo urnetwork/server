@@ -6,8 +6,8 @@ import (
 	"github.com/docopt/docopt-go"
 )
 
-// The payins commands parse: release with its week and coin, settle with its
-// send and exactly one outcome.
+// The payins commands parse: pause and resume alone, release with its week and
+// coin, settle with its send and exactly one outcome.
 func TestPayinsUsageParses(t *testing.T) {
 	parse := func(args ...string) docopt.Opts {
 		opts, err := (&docopt.Parser{HelpHandler: docopt.NoHelpHandler}).ParseArgs(bringyourctlUsage, args, "test")
@@ -16,7 +16,7 @@ func TestPayinsUsageParses(t *testing.T) {
 		}
 		return opts
 	}
-	for _, command := range []string{"status", "approve-config"} {
+	for _, command := range []string{"status", "approve-config", "pause", "resume"} {
 		opts := parse("payins", command)
 		if on, _ := opts.Bool("payins"); !on {
 			t.Fatalf("payins %s did not parse as payins", command)

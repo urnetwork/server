@@ -8,6 +8,8 @@ package main
 //	payins status          what the config decides now, and each mode's state
 //	payins approve-config  the hash a live config needs in approved_config_sha256
 //	payins release         the owner's go for what a coin's week held over its cap
+//	payins pause           the owner's stop: the live sweep starts nothing and cancels what rests
+//	payins resume          the end of the pause
 //	payins settle          a wallet send whose outcome the wallet's history never showed
 //	payins settle-swap     a verified venue withdrawal for a sent xmr transfer
 
@@ -71,6 +73,27 @@ func payinsCommand(opts docopt.Opts, out io.Writer) int {
 		fmt.Fprintf(out, "released the %s week's %s held over its cap ($%d.%06d when held): the next run takes it uncapped\n", week, coin, micro/1_000_000, micro%1_000_000)
 		return 0
 	}
+	pause, _ := opts.Bool("pause")
+	if resume, _ := opts.Bool("resume"); pause || resume {
+		changed, err := controller.SetPayinSweepPaused(ctx, pause)
+		switch {
+		case err != nil && pause:
+			fmt.Fprintf(out, "payins pause: %s\nNOT paused. To stop it now, delete the pay-ins key at the exchange and cancel its open orders there.\n", err)
+			return 1
+		case err != nil:
+			fmt.Fprintf(out, "payins resume: %s\n", err)
+			return 1
+		case !changed && pause:
+			fmt.Fprintln(out, "the live sweep is paused already")
+		case !changed:
+			fmt.Fprintln(out, "the live sweep is not paused")
+		case pause:
+			fmt.Fprintln(out, "paused: the next run, within 5 minutes, cancels what rests at the exchange, and nothing new is sold or sent until payins resume")
+		default:
+			fmt.Fprintln(out, "resumed: the next run goes on from where the pause left it")
+		}
+		return 0
+	}
 	if settle, _ := opts.Bool("settle"); settle {
 		transferId, _ := opts.String("--transfer")
 		txId, _ := opts.String("--sent")
@@ -98,6 +121,6 @@ func payinsCommand(opts docopt.Opts, out io.Writer) int {
 		fmt.Fprintln(out, "Recorded the swap withdrawal. The sweep will wait for its matching completed BTC deposit.")
 		return 0
 	}
-	fmt.Fprintln(out, "payins: status, approve-config, release, settle or settle-swap")
+	fmt.Fprintln(out, "payins: status, approve-config, release, pause, resume, settle or settle-swap")
 	return 1
 }

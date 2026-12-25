@@ -2,8 +2,9 @@ package controller
 
 // The pay-in sweep's entry points (payin_sweep.go): the taskworker's run, and
 // the operator tools behind bringyourctl payins: the status, the approval hash
-// of the config, the owner's release of a coin's held value, and the settling
-// of a send whose outcome the wallet's history never showed.
+// of the config, the owner's release of a coin's held value, the owner's pause
+// of the live sweep, and the settling of a send whose outcome the wallet's
+// history never showed.
 
 import (
 	"context"
@@ -132,6 +133,8 @@ type PayinSweepStateSummary struct {
 	HeldMicro      map[string]int64                  `json:"held_micro"`
 	ReleasedBase8  map[string]uint64                 `json:"released_base8,omitempty"`
 	Stopped        map[string]string                 `json:"stopped,omitempty"`
+	// payins pause: nothing starts
+	Paused bool `json:"paused,omitempty"`
 }
 
 // GetPayinSweepStatus is the sweep's state in both modes and what the config
@@ -190,7 +193,7 @@ func (self *payinSweepState) summary() *PayinSweepStateSummary {
 	summary := &PayinSweepStateSummary{
 		PendingBase8: self.PendingBase8, WalletBase8: self.WalletBase8, UsdcPendingMicro: self.UsdcPendingMicro,
 		ProceedsMicro: self.ProceedsMicro, UsdcPayinMicro: self.UsdcPayinMicro, UsdcInPlaceMicro: self.UsdcInPlaceMicro, SentMicro: self.SentMicro,
-		HeldMicro: self.HeldMicro, ReleasedBase8: self.ReleasedBase8, Stopped: self.Stopped,
+		HeldMicro: self.HeldMicro, ReleasedBase8: self.ReleasedBase8, Stopped: self.Stopped, Paused: self.Paused,
 		OwedMicro: (&payinSweepJob{state: self}).owedMicro(), CanceledSendsMicro: map[string]int64{},
 		PendingSwaps: map[string]*PayinSweepSwapSummary{}, ReviewBtcBase8: self.ReviewBtcBase8,
 	}
@@ -265,6 +268,30 @@ func SettlePayinSweepSwap(ctx context.Context, transferId string, txId string, a
 		return settlePayinSweepSwap(state, transferId, txId, amount, now)
 	}, "swap_settled", map[string]any{"transfer": transferId, "by": "operator", "btc_tx_id": txId, "btc": amount})
 }
+
+// SetPayinSweepPaused is the owner's stop of the live sweep, and its end. It
+// is in the state itself, so the next run sees it, within the run interval, and
+// a run that is under way cannot save over it. False when it changes nothing.
+func SetPayinSweepPaused(ctx context.Context, paused bool) (changed bool, returnErr error) {
+	kind := "resumed"
+	if paused {
+		kind = "paused"
+	}
+	returnErr = updatePayinSweepSettlement(ctx, func(state *payinSweepState, now time.Time) error {
+		if state.Paused == paused {
+			return errPayinSweepUnchanged
+		}
+		state.Paused = paused
+		return nil
+	}, kind, map[string]any{"by": "operator"})
+	if errors.Is(returnErr, errPayinSweepUnchanged) {
+		return false, nil
+	}
+	return returnErr == nil, returnErr
+}
+
+// errPayinSweepUnchanged: an update that had nothing to write.
+var errPayinSweepUnchanged = errors.New("the live sweep's state is so already")
 
 // Recheck the settlement against each new journal version on contention.
 func updatePayinSweepSettlement(ctx context.Context, update func(*payinSweepState, time.Time) error, kind string, data map[string]any) error {

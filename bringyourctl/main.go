@@ -149,6 +149,7 @@ Usage:
     bringyourctl payins status
     bringyourctl payins approve-config
     bringyourctl payins release --week=<week> --coin=<coin>
+    bringyourctl payins (pause | resume)
     bringyourctl payins settle --transfer=<transfer> (--sent=<txid> | --not-sent)
     bringyourctl payins settle-swap --transfer=<transfer> --btc-tx=<txid> --btc-amount=<amount>
 		bringyourctl wallets sync-circle
