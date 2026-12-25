@@ -61,12 +61,16 @@ type ComputePlayStoreSettings struct {
 	// Credit a license tester's purchase (purchaseType test, or a subscription's testPurchase): false, since no money
 	// moves; a staging env whose test app adds credit in the sandbox sets it (§19's M12a exit).
 	TestCredit bool
+	// How many plans back a replaced plan's month is looked for: 8. Each replaced the one before it within one month,
+	// keeping its billing date; past them the month is taken for a calendar one.
+	ReplacedPlanMaxCount int
 }
 
 // The defaults, the only place one is set.
 func DefaultComputePlayStoreSettings() *ComputePlayStoreSettings {
 	return &ComputePlayStoreSettings{
-		TestCredit: false,
+		TestCredit:           false,
+		ReplacedPlanMaxCount: 8,
 	}
 }
 
@@ -359,10 +363,17 @@ func (self *ComputePlayStore) periodGrant(ctx context.Context, product *sidecar.
 	if end.Before(computePlayMonthEnd(start)) {
 		// Play keeps the old plan's billing date and charges the prices' difference up to it (CHARGE_PRORATED_PRICE,
 		// the app's mode between two tiers): the credits are that part's too, whatever the old plan's expiry now says
-		month := computePlayMonthStart(old, end)
+		month, err := self.monthStart(ctx, old, end)
+		if err != nil {
+			return 0, err
+		}
 		return sidecarcontroller.ComputeTierRestOfMonth(full, oldGrant, int64(end.Sub(month)), int64(end.Sub(start))), nil
 	}
-	return computeStorePlanChange(full, oldGrant, computePlayMonthStart(old, oldEnd), oldEnd, start), nil
+	month, err := self.monthStart(ctx, old, oldEnd)
+	if err != nil {
+		return 0, err
+	}
+	return computeStorePlanChange(full, oldGrant, month, oldEnd, start), nil
 }
 
 // The end of the month a plan bought at start is billed for: the same day a month on, or that month's last where it has
@@ -376,17 +387,32 @@ func computePlayMonthEnd(start time.Time) time.Time {
 }
 
 // The start of old's month that ends at end: a calendar month before it, or old's own start where that is later, as of a
-// plan bought on the 31st in the first month, which a short one ends. A plan that replaced another keeps the month it was
-// bought in, which its own start says nothing of.
-func computePlayMonthStart(old *computePlaySubscription, end time.Time) time.Time {
-	month := end.AddDate(0, -1, 0)
-	if old.LinkedPurchaseToken != "" {
-		return month
+// plan bought on the 31st in the first month, which a short one ends. A plan that replaced another within the month and
+// kept its billing date says nothing of when that month began, so Play is asked for the plan it replaced; only a month
+// that ends on a short month's last day may have begun on a later day than its own.
+func (self *ComputePlayStore) monthStart(ctx context.Context, old *computePlaySubscription, end time.Time) (time.Time, error) {
+	month := computeStoreMonthBefore(end)
+	endsShortMonth := end.Day() < 31 && end.AddDate(0, 0, 1).Day() == 1
+	for replacedCount := 0; ; replacedCount += 1 {
+		start, err := time.Parse(time.RFC3339, old.StartTime)
+		if err != nil || !month.Before(start) || !start.Before(end) {
+			return month, nil
+		}
+		if old.LinkedPurchaseToken == "" || !end.Before(computePlayMonthEnd(start)) {
+			return start, nil
+		}
+		if !endsShortMonth || self.settings.ReplacedPlanMaxCount <= replacedCount {
+			return month, nil
+		}
+		replaced, err := self.subscription(ctx, old.LinkedPurchaseToken)
+		if computePlayGone(err) {
+			return month, nil
+		}
+		if err != nil {
+			return time.Time{}, err
+		}
+		old = replaced
 	}
-	if start, err := time.Parse(time.RFC3339, old.StartTime); err == nil && month.Before(start) && start.Before(end) {
-		return start
-	}
-	return month
 }
 
 // The paid period of sub's current line item: from a month before its expiry, or the subscription's start where that
@@ -396,7 +422,7 @@ func computePlayPaidPeriod(sub *computePlaySubscription) (time.Time, time.Time, 
 	if err != nil {
 		return time.Time{}, time.Time{}, fmt.Errorf("compute play: the period's expiry: %w", err)
 	}
-	start := paidEnd.AddDate(0, -1, 0)
+	start := computeStoreMonthBefore(paidEnd)
 	if subscriptionStart, err := time.Parse(time.RFC3339, sub.StartTime); err == nil && start.Before(subscriptionStart) && subscriptionStart.Before(paidEnd) {
 		start = subscriptionStart
 	}

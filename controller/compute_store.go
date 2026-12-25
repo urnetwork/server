@@ -231,6 +231,16 @@ func computeStorePlanChange(newGrantNanoUsd int64, oldGrantNanoUsd int64, oldSta
 	return sidecarcontroller.ComputeTierPlanChange(newGrantNanoUsd, oldGrantNanoUsd, int64(oldEnd.Sub(oldStart)), int64(oldEnd.Sub(changeTime)))
 }
 
+// The calendar month before end: the same day a month back, or that month's last where it has none such, as of a month
+// that ends on March 31.
+func computeStoreMonthBefore(end time.Time) time.Time {
+	start := end.AddDate(0, -1, 0)
+	if start.Day() != end.Day() {
+		start = start.AddDate(0, 0, -start.Day())
+	}
+	return start
+}
+
 // Grants Pro for a store's tier period (ComputeTierGrantPro), the store's grace past its end.
 func computeStoreGrantPro(ctx context.Context, deps *ComputeStoreDeps, period *ComputeTierProPeriod) error {
 	period.Grace = deps.TierPro.StoreGrace

@@ -1478,8 +1478,8 @@ func (self *ComputeServerStripe) tierUpgradeGrant(env operator.Env, ctx context.
 	}
 	periodStart := renewal.periodStart
 	if periodStart.IsZero() {
-		// a change that wrote none: a calendar month, which one ending on the 28th to 31st can miss by days
-		periodStart = periodEnd.AddDate(0, -1, 0)
+		// a change that wrote none: a calendar month, which one ending on a short month's last day can miss by days
+		periodStart = computeStoreMonthBefore(periodEnd)
 	}
 	return sidecarcontroller.ComputeTierRestOfMonth(grant.GrantNanoUsd, fromGrant.GrantNanoUsd, int64(periodEnd.Sub(periodStart)), int64(periodEnd.Sub(renewal.changed))), nil
 }
