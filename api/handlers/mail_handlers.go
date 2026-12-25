@@ -15,7 +15,7 @@ import (
 )
 
 // §15.15's mail routes on api (MAIL-M7-22; R-MAIL-11, D-MAIL-1; QD-478): POST
-// /mail/enable and GET /mail/status, Client class on §7.4's strict_exp
+// /mail/enable, GET /mail/status and POST /mail/burned, Client class on §7.4's strict_exp
 // allowlist (api/route_authz.go), and POST /mail/disable, Network class, since
 // turning mail off is a person's act (owner decision 1166). All are dark, 503 with Retry-After before
 // the body is read or the caller authenticated, while the binary does not link
@@ -111,6 +111,39 @@ func MailDisable(w http.ResponseWriter, r *http.Request) {
 		return nil, err
 	}
 	router.WrapRequireAuth(router.PrivateErrors(impl), w, r)
+}
+
+// POST /mail/burned: a device's sidecar.MailBurnedArgs; answers sidecar.MailBurnedResult. Has DNS refuse mail at the
+// labels of deleted Burner addresses for good (model.PublishMailBurned; §15.9), so mail to them bounces with every device
+// of the network off. Idempotent. The mxedge gate isn't asked: an address is deleted whatever it says.
+func MailBurned(w http.ResponseWriter, r *http.Request) {
+	if !mailRoutesOpen() {
+		server.WriteGateClosed(w, 0)
+		return
+	}
+	impl := func(args sidecar.MailBurnedArgs, clientSession *session.ClientSession) (*sidecar.MailBurnedResult, error) {
+		ctx := clientSession.Ctx
+		networkId := clientSession.ByJwt.NetworkId
+		sidecarId, ok := smtpClientSidecar(ctx, networkId, *clientSession.ByJwt.ClientId)
+		if !ok {
+			return nil, &model.MailBurnedError{Status: http.StatusForbidden, Code: model.MailBurnedCodeNoSidecar, Message: "The caller is no sidecar of the network."}
+		}
+		// api installs its §8 checks as one gate (model.SmtpApiGateOf); one without this check leaves the route unavailable
+		gate, _ := model.CurrentSmtpApiGate().(model.MailBurnedGate)
+		caller := &model.MailBurnedCaller{NetworkId: networkId, SidecarId: sidecarId}
+		result, err := model.PublishMailBurned(ctx, caller, args.Statement, gate, model.DnsUserRoot(), server.NowUtc(), model.DefaultMailBurnedSettings())
+		switch {
+		case err == nil:
+			return result, nil
+		case errors.Is(err, model.ErrMailBurnedUnavailable), errors.Is(err, dnsservice.ErrDnsRestoring), errors.Is(err, model.ErrDnsUnlinked), model.IsDnsZoneWaiting(err):
+			return nil, router.PrivateCause(http.StatusServiceUnavailable, "The address cannot be refused in DNS right now.", err)
+		case errors.Is(err, model.ErrDnsHostSuspended):
+			// a suspended name takes no mail, and is asked for again once the suspension is over
+			return nil, router.PrivateCause(http.StatusForbidden, "The address's name is suspended.", err)
+		}
+		return nil, err
+	}
+	router.WrapWithInputRequireClient(router.PrivateErrorsWithInput(impl), w, r)
 }
 
 // GET /mail/status for the bearer's network (model.MailStatus). The current bound receiver gets its own direct MX

@@ -466,6 +466,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /sidecar/close":                           routeAccessPublic,   // an ephemeral client's close capability, its own credential (§18.8)
 	"POST /mail/enable":                             routeAccessClient,   // turns mail on for the bearer's network (§15.15)
 	"POST /mail/disable":                            routeAccessNetwork,  // the owner or a Team admin turns the network's mail off (§15.15), a person's act by the model
+	"POST /mail/burned":                             routeAccessClient,   // refuses mail in DNS at labels the bearer's own device burned (§15.9)
 	"GET /mail/status":                              routeAccessClient,   // the bearer's network's mail status (§15.15)
 	"POST /mail/direct-mx":                          routeAccessNetwork,  // a Team admin names its direct MX (§15.15), the Admin role by the model
 	"DELETE /mail/direct-mx":                        routeAccessNetwork,  // a Team admin takes its direct MX back (§15.15)
@@ -708,6 +709,7 @@ var strictExpRoutes = map[string]bool{
 	"POST /mail/records/check":  true,
 	"POST /mail/records/repair": true,
 	"POST /mail/enable":         true,
+	"POST /mail/burned":         true,
 	"GET /mail/status":          true,
 	// §14.14's three Client routes (SMTP-M9-19); POST /smtp/appeal is an admin's and stays off
 	"POST /smtp/dkim-keys": true,
