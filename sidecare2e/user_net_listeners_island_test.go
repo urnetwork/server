@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// NET-6 on Community, where each device keeps its own store and a list is asked for live.
+
 package sidecare2e
 
 import (

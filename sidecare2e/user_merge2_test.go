@@ -32,9 +32,6 @@ const (
 	merge2ProofByteCount = 32
 )
 
-// How long each wait of the case may take.
-const merge2StepTimeout = 30 * time.Second
-
 // See the file's comment.
 func TestE2eUserMerge2(t *testing.T) {
 	stock := newUserVariantRun(t, "MERGE-2", "default")
@@ -180,6 +177,8 @@ func (self *merge2Wire) SetDeadline(time.Time) error { return nil }
 
 // A receiver, a real client, and the peer that attempts sessions with it over its own carrier.
 type merge2Peer struct {
+	limits *merge1Settings
+
 	receiver  *connect.Client
 	peerId    connect.Id
 	key       ed25519.PrivateKey
@@ -209,7 +208,7 @@ func newMerge2Peer(ctx context.Context, t testing.TB) *merge2Peer {
 		t.Fatal(err)
 	}
 	self := &merge2Peer{
-		peerId: connect.NewId(), key: key, sequenceId: connect.NewId(), seen: map[string]bool{},
+		limits: defaultMerge1Settings(), peerId: connect.NewId(), key: key, sequenceId: connect.NewId(), seen: map[string]bool{},
 		toPeer: make(chan []byte), toClient: make(chan []byte), settled: make(chan string, 16),
 	}
 	settings := merge1ClientSettings()
@@ -248,7 +247,7 @@ func (self *merge2Peer) attempt(t testing.TB) *merge2Attempt {
 	case attempt.hello = <-wire.writes:
 	case err := <-attempt.done:
 		t.Fatalf("the peer's attempt ended before its ClientHello: %v", err)
-	case <-time.After(merge2StepTimeout):
+	case <-time.After(self.limits.StepTimeout):
 		t.Fatal("the peer made no ClientHello")
 	}
 	return attempt
@@ -339,7 +338,7 @@ func (self *merge2Peer) settle(ctx context.Context, t testing.TB, content string
 	t.Helper()
 	self.settles++
 	self.send(ctx, t, &connectprotocol.SimpleMessage{Content: content})
-	timeout := time.After(merge2StepTimeout)
+	timeout := time.After(self.limits.StepTimeout)
 	for {
 		select {
 		case wire := <-self.toPeer:
@@ -419,7 +418,7 @@ func (self *merge2Peer) answers(epochIds ...connect.Id) (answers []*connectproto
 // Waits for the receiver's first control of the attempt with this type, and answers its payload.
 func (self *merge2Peer) awaitAnswer(ctx context.Context, t testing.TB, epochId connect.Id, controlType connectprotocol.EncryptedControlType) []byte {
 	t.Helper()
-	timeout := time.After(merge2StepTimeout)
+	timeout := time.After(self.limits.StepTimeout)
 	for {
 		for _, control := range self.answers(epochId) {
 			if control.ControlType == controlType {
@@ -440,7 +439,7 @@ func (self *merge2Peer) awaitAnswer(ctx context.Context, t testing.TB, epochId c
 // Waits until the receiver seals to the peer.
 func (self *merge2Peer) awaitSealed(ctx context.Context, t testing.TB) {
 	t.Helper()
-	timeout := time.After(merge2StepTimeout)
+	timeout := time.After(self.limits.StepTimeout)
 	look := time.NewTicker(10 * time.Millisecond)
 	defer look.Stop()
 	for {
@@ -466,7 +465,7 @@ func (self *merge2Peer) awaitLive(ctx context.Context, t testing.TB, attempt *me
 	if err != nil {
 		t.Fatal(err)
 	}
-	timeout := time.After(merge2StepTimeout)
+	timeout := time.After(self.limits.StepTimeout)
 	look := time.NewTicker(10 * time.Millisecond)
 	defer look.Stop()
 	for {

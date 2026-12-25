@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// The world of the TIER sheet cases: one ledger behind Stripe, the stores and a broker that refuses.
+
 package sidecare2e
 
 import (

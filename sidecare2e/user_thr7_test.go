@@ -42,6 +42,7 @@ type thr7Work struct {
 	banner *computetest.FakeGitPull
 }
 
+// See the file's comment.
 func TestE2eUserThr7(t *testing.T) {
 	runThrCase(t, "THR-7", "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
 		work := openThr7Work(ctx, t, desk)

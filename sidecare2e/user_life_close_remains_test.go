@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// LIFE-4: the enclaves and the providers' connections of an account that is deleted.
+
 package sidecare2e
 
 import (

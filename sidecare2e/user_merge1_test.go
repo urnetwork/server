@@ -23,8 +23,15 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// How long each wait of the case may take.
-const merge1StepTimeout = 30 * time.Second
+// How MERGE-1 and MERGE-2 wait.
+type merge1Settings struct {
+	// How long each wait of the case may take.
+	StepTimeout time.Duration
+}
+
+func defaultMerge1Settings() *merge1Settings {
+	return &merge1Settings{StepTimeout: 30 * time.Second}
+}
 
 // The close of a case that runs no service and shows nobody a screen: how long it took, what it left in the process and
 // what a failure replays from. The case makes it before anything else, and calls the function it answers last.
@@ -48,9 +55,10 @@ func TestE2eUserMerge1(t *testing.T) {
 	finish := closeMerge1(t, "MERGE-1")
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	defer cancel()
+	limits := defaultMerge1Settings()
 	for _, mode := range []connect.P2pDataPlaneMode{connect.P2pDataPlaneModeLegacyOnly, connect.P2pDataPlaneModeFastOnly} {
 		for _, peerSourceOnly := range []bool{false, true} {
-			checkMerge1Lane(ctx, t, mode, peerSourceOnly)
+			checkMerge1Lane(ctx, t, limits, mode, peerSourceOnly)
 		}
 	}
 	// a chaos run loses, in one of the first two, the receiver's first answer to the peer's handshake
@@ -68,7 +76,7 @@ func TestE2eUserMerge1(t *testing.T) {
 		{name: "a plaintext item", expose: true, delivered: true, plaintext: true},
 	} {
 		delivery.loses = stock.Picks(uint64(index), 2)
-		stock.AddFaults(checkMerge1Delivery(ctx, t, delivery))
+		stock.AddFaults(checkMerge1Delivery(ctx, t, limits, delivery))
 	}
 	if _, hooked := any((*connect.EncryptionSessionManager)(nil)).(merge1SessionHooks); !hooked {
 		t.Skip("the connect of this build has no Testing_WithdrawPeerProof and Testing_RejectPeerKeyHistory, which sc/e2e-base's connect has: " +
@@ -83,7 +91,7 @@ func TestE2eUserMerge1(t *testing.T) {
 			return any(manager).(merge1SessionHooks).Testing_RejectPeerKeyHistory(peerId)
 		}},
 	} {
-		checkMerge1Delivery(ctx, t, delivery)
+		checkMerge1Delivery(ctx, t, limits, delivery)
 	}
 	finish()
 	stock.Complete()
@@ -202,7 +210,7 @@ type merge1End struct {
 }
 
 // Holds the source rule on one lane of a real association between a client and a hostile peer.
-func checkMerge1Lane(ctx context.Context, t testing.TB, mode connect.P2pDataPlaneMode, peerSourceOnly bool) {
+func checkMerge1Lane(ctx context.Context, t testing.TB, limits *merge1Settings, mode connect.P2pDataPlaneMode, peerSourceOnly bool) {
 	t.Helper()
 	lane := "the data channel's lane"
 	if mode == connect.P2pDataPlaneModeFastOnly {
@@ -275,7 +283,7 @@ func checkMerge1Lane(ctx context.Context, t testing.TB, mode connect.P2pDataPlan
 	}
 	select {
 	case <-ready:
-	case <-time.After(merge1StepTimeout):
+	case <-time.After(limits.StepTimeout):
 		t.Fatalf("%s: the association never carried a probe", lane)
 	}
 
@@ -283,7 +291,7 @@ func checkMerge1Lane(ctx context.Context, t testing.TB, mode connect.P2pDataPlan
 	send := func(content string) {
 		acked := make(chan error, 1)
 		frame := connect.RequireToFrameWithDefaultProtocolVersion(&connectprotocol.SimpleMessage{Content: content})
-		if !peer.client.SendWithTimeout(frame, clientId, func(err error) { acked <- err }, merge1StepTimeout) {
+		if !peer.client.SendWithTimeout(frame, clientId, func(err error) { acked <- err }, limits.StepTimeout) {
 			connect.MessagePoolReturn(frame.MessageBytes)
 			t.Fatalf("%s: the peer's own frame was not admitted", lane)
 		}
@@ -292,7 +300,7 @@ func checkMerge1Lane(ctx context.Context, t testing.TB, mode connect.P2pDataPlan
 			if err != nil {
 				t.Fatalf("%s: the peer's own frame was not acknowledged: %v", lane, err)
 			}
-		case <-time.After(merge1StepTimeout):
+		case <-time.After(limits.StepTimeout):
 			t.Fatalf("%s: the peer's own frame was not acknowledged", lane)
 		}
 		select {
@@ -300,7 +308,7 @@ func checkMerge1Lane(ctx context.Context, t testing.TB, mode connect.P2pDataPlan
 			if arrived != fmt.Sprintf("%s from %s", content, peerId) {
 				t.Fatalf("%s: the client received %q", lane, arrived)
 			}
-		case <-time.After(merge1StepTimeout):
+		case <-time.After(limits.StepTimeout):
 			t.Fatalf("%s: the peer's own frame never arrived", lane)
 		}
 	}
@@ -312,7 +320,7 @@ func checkMerge1Lane(ctx context.Context, t testing.TB, mode connect.P2pDataPlan
 		id   connect.Id
 	}{{name: "a third party", id: thirdId}, {name: "the platform", id: connect.ControlId}, {name: "the client itself", id: clientId}} {
 		wire := merge1Pack(t, source.id, clientId, connect.NewId(), 0, false, &connectprotocol.SimpleMessage{Content: "forged"})
-		if sent, err := writer.WriteDetailed(ctx, wire, merge1StepTimeout); err != nil || !sent {
+		if sent, err := writer.WriteDetailed(ctx, wire, limits.StepTimeout); err != nil || !sent {
 			connect.MessagePoolReturn(wire)
 			t.Fatalf("%s: write the frame that names %s: %v", lane, source.name, err)
 		}
@@ -321,7 +329,7 @@ func checkMerge1Lane(ctx context.Context, t testing.TB, mode connect.P2pDataPlan
 		if peerSourceOnly {
 			want = connect.ClientReceiveStatsSnapshot{P2pSourceDropCount: uint64(index + 1)}
 		}
-		if err := controlPlaneAwait(ctx, merge1StepTimeout, 5*time.Millisecond, func() (bool, error) {
+		if err := controlPlaneAwait(ctx, limits.StepTimeout, 5*time.Millisecond, func() (bool, error) {
 			stats := client.client.ReceiveStats()
 			return want.ForgedSourceDropCount+want.P2pSourceDropCount <= stats.ForgedSourceDropCount+stats.P2pSourceDropCount, nil
 		}); err != nil {
@@ -384,7 +392,7 @@ func merge1IsPack(wire []byte) bool {
 
 // Delivers one waiting frame of an admitted peer after the change delivery makes, and checks what its Peer carries.
 // Answers how many packs the carrier lost on the way.
-func checkMerge1Delivery(ctx context.Context, t testing.TB, delivery *merge1Delivery) (lost int) {
+func checkMerge1Delivery(ctx context.Context, t testing.TB, limits *merge1Settings, delivery *merge1Delivery) (lost int) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -482,7 +490,7 @@ func checkMerge1Delivery(ctx context.Context, t testing.TB, delivery *merge1Deli
 
 	await := func(content string) *merge1Arrival {
 		t.Helper()
-		timeout := time.After(merge1StepTimeout)
+		timeout := time.After(limits.StepTimeout)
 		for {
 			select {
 			case arrival := <-arrivals:
@@ -497,7 +505,7 @@ func checkMerge1Delivery(ctx context.Context, t testing.TB, delivery *merge1Deli
 	send := func(content string) {
 		t.Helper()
 		frame := connect.RequireToFrameWithDefaultProtocolVersion(&connectprotocol.SimpleMessage{Content: content})
-		if !peer.SendWithTimeout(frame, receiverId, func(error) {}, merge1StepTimeout) {
+		if !peer.SendWithTimeout(frame, receiverId, func(error) {}, limits.StepTimeout) {
 			connect.MessagePoolReturn(frame.MessageBytes)
 			t.Fatalf("%s: the peer's frame was not admitted", delivery.name)
 		}
@@ -506,7 +514,7 @@ func checkMerge1Delivery(ctx context.Context, t testing.TB, delivery *merge1Deli
 		t.Helper()
 		select {
 		case toReceiver <- wire:
-		case <-time.After(merge1StepTimeout):
+		case <-time.After(limits.StepTimeout):
 			t.Fatalf("%s: the receiver read nothing", delivery.name)
 		}
 	}
@@ -514,7 +522,7 @@ func checkMerge1Delivery(ctx context.Context, t testing.TB, delivery *merge1Deli
 	send("first")
 	select {
 	case <-first:
-	case <-time.After(merge1StepTimeout):
+	case <-time.After(limits.StepTimeout):
 		t.Fatalf("%s: the first sealed frame never arrived", delivery.name)
 	}
 	opened := await("first")
@@ -538,7 +546,7 @@ func checkMerge1Delivery(ctx context.Context, t testing.TB, delivery *merge1Deli
 			if readable {
 				t.Errorf("%s: the waiting frame crossed unsealed", delivery.name)
 			}
-		case <-time.After(merge1StepTimeout):
+		case <-time.After(limits.StepTimeout):
 			t.Fatalf("%s: the next frame was not sent", delivery.name)
 		}
 	}
@@ -563,7 +571,7 @@ func checkMerge1Delivery(ctx context.Context, t testing.TB, delivery *merge1Deli
 	close(resume)
 
 	if !delivery.delivered {
-		if err := controlPlaneAwait(ctx, merge1StepTimeout, 5*time.Millisecond, func() (bool, error) {
+		if err := controlPlaneAwait(ctx, limits.StepTimeout, 5*time.Millisecond, func() (bool, error) {
 			return dropped < receiver.ReceiveStats().ReceiveQueueDropCount, nil
 		}); err != nil {
 			t.Errorf("%s: the waiting frame was neither delivered nor dropped: %v", delivery.name, err)

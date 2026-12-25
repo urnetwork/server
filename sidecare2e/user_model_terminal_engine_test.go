@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MODEL-2's engine helper: this test binary started as ur-engine, and what its confinement lets it reach.
+
 package sidecare2e
 
 import (
@@ -43,6 +45,7 @@ type userModelEngineProbe struct {
 	Files   map[string]string `json:"files,omitempty"`
 }
 
+// Tries, from inside the confinement, what the engine must not be able to do.
 func (self *userModelEngineProbe) run(model string) {
 	said := func(err error) string {
 		switch {

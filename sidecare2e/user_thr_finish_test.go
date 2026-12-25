@@ -45,6 +45,7 @@ type thr10Work struct {
 	inApp, inApi, inNotes *thrSession
 }
 
+// See the file's comment.
 func TestE2eUserThr10(t *testing.T) {
 	openThrSessionPath(t)
 	settings := defaultUserToolWorldSettings()

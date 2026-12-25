@@ -1,5 +1,8 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// What the REC cases tell the shared close: what each device shows of the runs, and what the network's log holds of
+// the vault.
+
 package sidecare2e
 
 import (

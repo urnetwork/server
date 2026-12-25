@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// The App Store for the TIER cases, on the clock of the case's Stripe.
+
 package sidecare2e
 
 import (

@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack
 
+// What the PAY cases hold every service to: nothing a person typed or was told is in its requests, stores or logs.
+
 package sidecare2e
 
 import (

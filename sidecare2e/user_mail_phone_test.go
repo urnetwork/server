@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MAIL-1 with every device asleep: the MX holds the sender while the phone is woken.
+
 package sidecare2e
 
 import (

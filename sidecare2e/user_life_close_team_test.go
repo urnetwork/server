@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// LIFE-4: the deletion of a Team, which a second Owner stops the first time.
+
 package sidecare2e
 
 import (

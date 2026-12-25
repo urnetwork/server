@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MAIL-3: a category's address is replaced, for a shop that moves over and a spammer who does not, on the hosted
+// store.
+
 package sidecare2e
 
 import (

@@ -61,6 +61,7 @@ func startUserToolTerminalSized(t testing.TB, command *exec.Cmd, size *pty.Winsi
 	return self
 }
 
+// Keeps what the terminal shows until its last process has gone.
 func (self *userToolTerminal) readAll() {
 	buffer := make([]byte, 4096)
 	for {

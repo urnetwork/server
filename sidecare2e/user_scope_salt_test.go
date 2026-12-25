@@ -52,6 +52,7 @@ type scope8Head struct {
 	usage  *computetest.FakeInferenceUsage
 }
 
+// The start of a request to a model: its salt line, and the system text after it.
 func readScope8Head(t testing.TB, what string, call *computetest.FakeInferenceCall) *scope8Head {
 	t.Helper()
 	contents := []cache11Content{}
@@ -114,6 +115,7 @@ type scope8Job struct {
 	head    *scope8Head
 }
 
+// Dana's laptop with ur at a terminal, whose daemon is the test process.
 func openScope8Desk(ctx context.Context, t testing.TB, world *cacheStackWorld, executable string, dana *directComputeCaller, record *sidecar.SidecarRecord) *scope8Desk {
 	t.Helper()
 	directory, err := os.MkdirTemp("", "ur-scope-8-")

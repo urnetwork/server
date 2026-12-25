@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// START-2 on hosted: a new laptop joins by a yes on the phone. What a swapped key and a second machine come to is here
+// too.
+
 package sidecare2e
 
 import (

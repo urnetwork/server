@@ -67,6 +67,7 @@ func (self *userScope4Quoter) Quote(ctx context.Context, reportData [64]byte) (*
 	return self.EnclaveGuestQuoter.Quote(ctx, reportData)
 }
 
+// SCOPE-4's enclaves, each reached over a relay whose next dial the case can lose.
 type userScope4 struct {
 	*userEncWorld
 	// The desk's way to each room, by the room's device.

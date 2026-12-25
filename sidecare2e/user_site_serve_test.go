@@ -1,5 +1,7 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// ur.io as its image serves it, for the SITE cases: Nginx with the site's own rules over staged files.
+
 package sidecare2e
 
 import (

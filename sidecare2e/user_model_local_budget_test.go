@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MODEL-1 on a phone with a local model, once every budget for remote calls is spent.
+
 package sidecare2e
 
 import (

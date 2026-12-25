@@ -49,6 +49,7 @@ const (
 	maildnsManagedReportText = "Questions about this report reach Dorothea at the postmaster desk."
 )
 
+// The times and services of a case about a domain whose mail records URnetwork manages.
 type maildnsManagedSettings struct {
 	CaseTimeout time.Duration
 	// how long a resolver may keep an answer of a customer's DNS host, and a little more
@@ -93,6 +94,7 @@ type maildnsManagedPerson struct {
 	askedCount atomic.Int64
 }
 
+// A network whose mail records URnetwork manages at the customer's DNS host, with the people who may change them.
 type maildnsManaged struct {
 	settings *maildnsManagedSettings
 	run      *safeQualification
@@ -332,6 +334,7 @@ func (self *maildnsManaged) addDomain(ctx context.Context, t testing.TB, domain 
 	}
 }
 
+// Lets a func take the app's answer about the mail records.
 type maildnsManagedRecordsCallback func(records *sdk.SidecarMailRecords, err error)
 
 func (self maildnsManagedRecordsCallback) Result(records *sdk.SidecarMailRecords, err error) {

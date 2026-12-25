@@ -32,6 +32,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// One enclave of an import with the real room's daemon in it, as this test's host serves it.
 type userImportRoom struct {
 	world  *userImportRoomWorld
 	room   *enclaveRoom

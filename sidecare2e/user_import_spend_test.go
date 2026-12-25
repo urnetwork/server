@@ -35,6 +35,7 @@ type userImportMeter struct {
 	store *computeservice.EnclaveStore
 }
 
+// The broker's own meter of enclaves over the world's ledger, at the price of the world's one shape.
 func newUserImportMeter(t testing.TB, world *userImportRoomWorld) *userImportMeter {
 	t.Helper()
 	ledger := world.computeLedgerWorld
