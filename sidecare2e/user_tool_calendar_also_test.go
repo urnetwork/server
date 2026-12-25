@@ -262,7 +262,7 @@ func TestE2eUserTool3TwoDevicesApprove(t *testing.T) {
 		desk, app := world.desk, world.phone.app
 		computer := world.network.Clients[1]
 		laptop := openUserToolDesk(ctx, t, world.World, computer, desk.cli.executable,
-			append(userReviewApprovalMethods(computer.Sidecar()), sidecar.DaemonApprovalListMethod(computer.Sidecar().PendingApprovals))...)
+			append(userReviewApprovalMethods(computer.Sidecar()), sidecar.DaemonApprovalListMethod(userPendingApprovals(computer.Sidecar())))...)
 		laptop.printed = func(text string) { world.closing.shows(userToolLaptop+" 2", userToolTerminalShown, text) }
 		sam.saveOnPhone(userTool3Label, userCalendarPassword, "Personal")
 		sam.awaitLink(ctx, desk.core, userTool3Label)

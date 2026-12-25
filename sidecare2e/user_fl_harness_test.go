@@ -599,7 +599,7 @@ func newUserFlPhone(t testing.TB, ctx context.Context, executable string, device
 	return &userFlPhone{device: device,
 		// the app lists what waits for the person only where its daemon serves both the devices' and the runs' approvals
 		app: net6SdkApp(t, ctx, running, slices.Concat(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), userFlPersonMethods(),
-			[]*sidecar.DaemonMethod{sidecar.DaemonApprovalListMethod(running.PendingApprovals)}, sidecar.DaemonApprovalsAppMethods())),
+			[]*sidecar.DaemonMethod{sidecar.DaemonApprovalListMethod(userPendingApprovals(running))}, sidecar.DaemonApprovalsAppMethods())),
 		cli: newUserModelPolicyCli(t, ctx, executable, running, userFlPersonMethods()...)}
 }
 

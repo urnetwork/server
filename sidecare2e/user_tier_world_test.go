@@ -352,7 +352,7 @@ func openUserTierDeviceApp(ctx context.Context, t testing.TB, core *sidecar.Side
 			Personal: func(context.Context, *sidecar.DaemonCall) bool { return true },
 		}),
 		sidecar.DaemonInferMethods(nil), daemon.HarnessMethods(), userTierEnclaveMethods(core), sidecar.DaemonApprovalsAppMethods(),
-		[]*sidecar.DaemonMethod{sidecar.DaemonEventsMethod(daemon.Events()), sidecar.DaemonApprovalListMethod(core.PendingApprovals), {
+		[]*sidecar.DaemonMethod{sidecar.DaemonEventsMethod(daemon.Events()), sidecar.DaemonApprovalListMethod(userPendingApprovals(core)), {
 			Name: "status",
 			Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
 				status := core.Status()

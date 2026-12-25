@@ -197,23 +197,23 @@ func (self *userEncWorld) approveAtDesk(ctx context.Context, t testing.TB) *side
 		t.Fatalf("register Dana's touch at her computer: %v", err)
 	}
 	desk.daemon.SetPresenceProvider(touch)
-	methods := []*sidecar.DaemonMethod{sidecar.DaemonApprovalListMethod(desk.core.PendingApprovals)}
+	methods := []*sidecar.DaemonMethod{sidecar.DaemonApprovalListMethod(userPendingApprovals(desk.core))}
 	for _, method := range append(methods, sidecar.DaemonApprovalRequestMethods(&sidecar.DaemonApprovalRequests{
-		Pending: func(ctx context.Context) ([]*sidecar.SidecarRequestItem, error) {
+		Pending: func(ctx context.Context, _ string) ([]*sidecar.SidecarRequestItem, error) {
 			approver, err := desk.core.ApprovalApprover()
 			if err != nil {
 				return nil, err
 			}
 			return approver.Pending(ctx)
 		},
-		Decide: func(ctx context.Context, approvalId sidecar.Id, decision *sidecar.SidecarRequestDecision) error {
+		Decide: func(ctx context.Context, _ string, approvalId sidecar.Id, decision *sidecar.SidecarRequestDecision) error {
 			approver, err := desk.core.ApprovalApprover()
 			if err != nil {
 				return err
 			}
 			return approver.Decide(ctx, approvalId, decision, sidecar.SidecarActConfirmed, desk.daemon.PresencePrompt(desk.core))
 		},
-		Cancel: func(ctx context.Context, approvalId sidecar.Id) error {
+		Cancel: func(ctx context.Context, _ string, approvalId sidecar.Id) error {
 			approver, err := desk.core.ApprovalApprover()
 			if err != nil {
 				return err
