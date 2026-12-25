@@ -388,8 +388,12 @@ func TestComputeTierGivesBackProPaidFromCredit(t *testing.T) {
 			tb.Fatal(err)
 		}
 		const owed, posts = 1500, "POST /v1/customers/{id}/balance_transactions"
+		// as a pay-as-you-go block's unspent part is credited (§9.12), which is no Pro given back
 		if _, err := client.V1CustomerBalanceTransactions.Create(self.ctx, &stripe.CustomerBalanceTransactionCreateParams{
 			Customer: stripe.String(self.customerId), Amount: stripe.Int64(-owed), Currency: stripe.String(computeStripeCurrency),
+			Metadata: map[string]string{
+				ComputeStripeMetadataRefund: sidecarcontroller.ComputeRefundReasonSelfServe, computeStripeMetadataRefundLot: server.NewId().String(),
+			},
 		}); err != nil {
 			tb.Fatal(err)
 		}
@@ -406,6 +410,15 @@ func TestComputeTierGivesBackProPaidFromCredit(t *testing.T) {
 		}
 		if made := self.rail.RequestCount(posts); made != 2 {
 			tb.Fatalf("the credit was given back in %d requests", made-1)
+		}
+		pro, err := client.V1Subscriptions.Retrieve(self.ctx, proId, nil)
+		if err != nil || pro.LatestInvoice == nil {
+			tb.Fatalf("Pro's invoice: %+v, %v", pro, err)
+		}
+		credits := self.rail.BalanceCredits(self.customerId)
+		if len(credits) != 2 || credits[1].Amount != -owed || credits[1].Metadata[ComputeStripeMetadataRefund] != pro.LatestInvoice.ID ||
+			credits[1].Metadata[computeStripeMetadataRefundLot] != "" {
+			tb.Fatalf("the customer's credits: %+v", credits)
 		}
 	})
 }

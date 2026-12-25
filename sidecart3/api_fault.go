@@ -7,10 +7,12 @@ package sidecart3
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 // Which requests a fault meets, an empty field matching any, and what becomes of them.
@@ -159,5 +161,24 @@ func (self *T3ApiFault) carry(request *http.Request, serve func() (*http.Respons
 	// the service has done all of it once its answer has been read whole
 	io.Copy(io.Discard, response.Body)
 	response.Body.Close()
-	return nil, errTransport
+	return nil, errAnswerLost
+}
+
+// An answer lost on its way back, in the form net/http gives it of a connection that its peer reset. A client tells such
+// a loss from a host it never reached by that form, and asks again for a read lost so (sidecar's storeAnswerLost).
+var errAnswerLost error = &net.OpError{Op: "read", Net: "tcp", Err: resetByPlan{}}
+
+// The reset itself, which reads as errTransport and is ECONNRESET.
+type resetByPlan struct{}
+
+func (self resetByPlan) Error() string {
+	return errTransport.Error()
+}
+
+func (self resetByPlan) Is(target error) bool {
+	return target == errTransport
+}
+
+func (self resetByPlan) Unwrap() error {
+	return syscall.ECONNRESET
 }
