@@ -25,29 +25,37 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/creack/pty"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/server/smtpedgehost"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/smtpedgeservice"
 )
 
 const (
 	// The password of the account the test runs as, for the computer's unlock. It is made for one run.
 	userTerminalPasswordEnv = "UR_E2E_UNLOCK_PASSWORD"
-	userTerminalConfirm     = " [y/N] "
-	userTerminalUnlock      = "Password: "
+	// sidecar/smtpproof/cmd/smtpproofcheck, built: what smtpedge checks a proof with.
+	userTerminalProofCheckEnv = "UR_E2E_PROOF_CHECK"
+	userTerminalConfirm       = " [y/N] "
+	userTerminalUnlock        = "Password: "
 )
 
 type userTerminalSettings struct {
 	pro bool
-	// The account is as old as mail to the internet asks and has paid once, and ur is built with testdata/terminalmail.
+	// The account is as old as mail to the internet asks and has paid once, and ur is built with testdata/terminalmail
+	// added.
 	internet bool
 }
 
@@ -63,6 +71,8 @@ type userTerminal struct {
 type userTerminalAnswer struct {
 	prompt string
 	answer string
+	// the last ones alone: the command may end without this prompt
+	optional bool
 }
 
 func TestE2eUserTerminalMailInsideTheNetworkOnCommunity(t *testing.T) {
@@ -73,7 +83,7 @@ func TestE2eUserTerminalMailInsideTheNetworkOnPro(t *testing.T) {
 	testE2eUserTerminalMailInsideTheNetwork(t, &userTerminalSettings{pro: true})
 }
 
-// Makes an address, sends a message to it and reads, searches, answers and deletes it, with no prover on the computer.
+// Makes an address, sends a message to it and reads, searches, answers and deletes it, all inside the network.
 func testE2eUserTerminalMailInsideTheNetwork(t *testing.T, settings *userTerminalSettings) {
 	binary, password := requireUserTerminal(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -119,15 +129,15 @@ func testE2eUserTerminalMailInsideTheNetwork(t *testing.T, settings *userTermina
 			t.Fatalf("a deleted message is still listed: %q", listed)
 		}
 
-		// Nothing above went through the prover: this ur has no key set to prove with.
+		// The computer can send to the internet itself, with nothing fetched first (owner decision 1214).
 		status := &struct {
 			Enabled bool `json:"enabled"`
 			Sender  struct {
 				Running bool `json:"running"`
 			} `json:"sender"`
 		}{}
-		if err := json.Unmarshal([]byte(terminal.mail(t, ctx, "status", "--json")), status); err != nil || !status.Enabled || status.Sender.Running {
-			t.Fatalf("the network's mail should be on and no sender should run: %+v, %v", status, err)
+		if err := json.Unmarshal([]byte(terminal.mail(t, ctx, "status", "--json")), status); err != nil || !status.Enabled || !status.Sender.Running {
+			t.Fatalf("the network's mail should be on and its sender should run: %+v, %v", status, err)
 		}
 		// A new network can't mail the internet yet, and ur says from when it can.
 		if shown := terminal.mail(t, ctx, "status"); !strings.Contains(shown, "internet:   mail to addresses outside the network can go out ") {
@@ -152,8 +162,9 @@ func requireUserTerminal(t *testing.T) (binary string, password string) {
 	return binary, password
 }
 
-// A signed-up account with no device, and the one computer that joins it and so founds its network.
-func newUserTerminal(t testing.TB, ctx context.Context, binary string, password string, terminalSettings *userTerminalSettings) *userTerminal {
+// A server at the real ur's own addresses, with no network yet, and the listener of its one TLS ingress.
+// With terminalSettings.internet its smtpedge checks mail proofs with the real check program.
+func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) (*World, *sidecar.SidecarSettings, net.Listener) {
 	t.Helper()
 	table, err := sidecar.SidecarHostListV1()
 	if err != nil {
@@ -187,9 +198,34 @@ func newUserTerminal(t testing.TB, ctx context.Context, binary string, password 
 	settings.T3.Sidecar.ServiceOriginFormat = "https://%s." + settings.T3.Domain
 	// the host table's user root stands right under example.
 	settings.Dnssec.ParentZones = []string{".", "example."}
+	if terminalSettings.internet {
+		check := os.Getenv(userTerminalProofCheckEnv)
+		if !filepath.IsAbs(check) {
+			t.Fatal(userTerminalProofCheckEnv + " must be the absolute path of a built smtpproofcheck")
+		}
+		settings.SmtpFixtureVerifier = func(ctx context.Context) sidecar.SmtpProofVerifier {
+			config := &smtpedgeservice.SmtpEdgeConfig{Settings: smtpedgeservice.DefaultSmtpEdgeSettings()}
+			verifier, err := smtpedgehost.NewProofVerifier(ctx, config, check)
+			if err != nil {
+				panic(err)
+			}
+			return verifier
+		}
+	}
 	world := NewWorld(t, settings)
 	t.Cleanup(world.Close)
+	return world, client, listener
+}
 
+// A signed-up account with no device, and the one computer that joins it and so founds its network.
+func newUserTerminal(t testing.TB, ctx context.Context, binary string, password string, terminalSettings *userTerminalSettings) *userTerminal {
+	t.Helper()
+	world, client, listener := newUserTerminalWorld(t, terminalSettings)
+	// as the servers of a release have it: a network whose plan keeps its own storage holds its log on its own device
+	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(model.GetNetworkLogLocalSettings()))
+	if _, err := model.StartNetworkOwnStorageRule(ctx, server.NowUtc()); err != nil {
+		t.Fatal(err)
+	}
 	account, err := world.T3().AddNetwork(ctx, "dana")
 	if err != nil {
 		t.Fatal(err)
@@ -240,11 +276,77 @@ func newUserTerminal(t testing.TB, ctx context.Context, binary string, password 
 	return &userTerminal{world: world, network: network, ur: ur, password: password}
 }
 
-// ur mail address add, approved by this computer's unlock.
+// How long one step of a test may take. Its longest wait, a delivery's, ends within it.
+const userTerminalStepTimeout = 150 * time.Second
+
+// One step of a test: what fails in it is reported with its name and ends the step, not the test.
+type userTerminalStep struct {
+	testing.TB
+	name   string
+	failed atomic.Bool
+}
+
+func (self *userTerminalStep) Errorf(format string, args ...any) {
+	self.TB.Helper()
+	self.failed.Store(true)
+	self.TB.Errorf("%s: %s", self.name, fmt.Sprintf(format, args...))
+}
+
+func (self *userTerminalStep) Error(args ...any) {
+	self.TB.Helper()
+	self.Errorf("%s", strings.TrimSuffix(fmt.Sprintln(args...), "\n"))
+}
+
+func (self *userTerminalStep) FailNow() {
+	self.failed.Store(true)
+	self.TB.Fail()
+	runtime.Goexit()
+}
+
+func (self *userTerminalStep) Fatalf(format string, args ...any) {
+	self.TB.Helper()
+	self.Errorf(format, args...)
+	runtime.Goexit()
+}
+
+func (self *userTerminalStep) Fatal(args ...any) {
+	self.TB.Helper()
+	self.Error(args...)
+	runtime.Goexit()
+}
+
+// Runs one step within its own time and answers whether it passed. The test goes on after a step that failed, so that one
+// run shows more than its first fault.
+func (self *userTerminal) step(t testing.TB, ctx context.Context, name string, run func(t testing.TB, ctx context.Context)) bool {
+	t.Helper()
+	stepCtx, cancel := context.WithTimeout(ctx, userTerminalStepTimeout)
+	defer cancel()
+	step := &userTerminalStep{TB: t, name: name}
+	start := time.Now()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		run(step, stepCtx)
+	}()
+	<-done
+	took := time.Since(start).Round(time.Millisecond)
+	if !step.failed.Load() {
+		t.Logf("step passed: %s (%s)", name, took)
+		return true
+	}
+	statusCtx, cancelStatus := context.WithTimeout(ctx, 15*time.Second)
+	defer cancelStatus()
+	status, err := self.ur.run(statusCtx, "mail", "status")
+	t.Logf("step FAILED: %s (%s); ur mail status: %v\n%s", name, took, err, status)
+	return false
+}
+
+// ur mail address add on a network that has no mail yet, approved by this computer's unlock: once for the address, and
+// once for this computer to receive the network's mail.
 func (self *userTerminal) addMailAddress(t testing.TB, ctx context.Context, name string) string {
 	t.Helper()
-	unlock := []userTerminalAnswer{{prompt: userTerminalUnlock, answer: self.password}}
-	added, shown := self.enter(t, ctx, unlock, "mail", "address", "add", name)
+	unlock := userTerminalAnswer{prompt: userTerminalUnlock, answer: self.password}
+	added, shown := self.enter(t, ctx, []userTerminalAnswer{unlock, unlock}, "mail", "address", "add", name)
 	address := strings.TrimSuffix(added, "\n")
 	if localPart, domain, found := strings.Cut(address, "@"); !found || localPart != name || domain == "" || strings.ContainsAny(address, "\n ") {
 		t.Fatalf("ur mail address add printed %q after %q", added, shown)
@@ -265,12 +367,18 @@ func (self *userTerminal) file(t testing.TB, name string, text string) string {
 // One ur mail command that asks nothing, and what it prints.
 func (self *userTerminal) mail(t testing.TB, ctx context.Context, args ...string) string {
 	t.Helper()
-	command := self.ur.command(ctx, append([]string{"mail"}, args...)...)
+	return self.run(t, ctx, append([]string{"mail"}, args...)...)
+}
+
+// One ur command that asks nothing, and what it prints.
+func (self *userTerminal) run(t testing.TB, ctx context.Context, args ...string) string {
+	t.Helper()
+	command := self.ur.command(ctx, args...)
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	stdout, err := command.Output()
 	if err != nil {
-		t.Fatalf("ur mail %s: %v: %s", strings.Join(args, " "), err, stderr.String())
+		t.Fatalf("ur %s: %v: %s", strings.Join(args, " "), err, stderr.String())
 	}
 	return string(stdout)
 }
@@ -315,6 +423,8 @@ func (self *userTerminal) enter(t testing.TB, ctx context.Context, answers []use
 		t.Fatalf("open a terminal for ur %s: %v", strings.Join(args, " "), err)
 	}
 	defer screen.Close()
+	// a prompt's own program can keep the terminal open after ur was stopped
+	defer context.AfterFunc(ctx, func() { screen.Close() })()
 	var transcript bytes.Buffer
 	var buffer [4096]byte
 	answered, from := 0, 0
@@ -333,7 +443,7 @@ func (self *userTerminal) enter(t testing.TB, ctx context.Context, answers []use
 			answered += 1
 		}
 		if readErr != nil {
-			if !errors.Is(readErr, io.EOF) && !errors.Is(readErr, syscall.EIO) {
+			if !errors.Is(readErr, io.EOF) && !errors.Is(readErr, syscall.EIO) && ctx.Err() == nil {
 				t.Errorf("read the terminal of ur %s: %v", strings.Join(args, " "), readErr)
 			}
 			break
@@ -347,6 +457,9 @@ func (self *userTerminal) enter(t testing.TB, ctx context.Context, answers []use
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
 		t.Fatalf("run ur %s: %v", strings.Join(args, " "), err)
+	}
+	for answered < len(answers) && answers[answered].optional {
+		answered += 1
 	}
 	if err != nil || answered != len(answers) {
 		t.Fatalf("ur %s: %v, %d of %d prompts came: %q%q", strings.Join(args, " "), err, answered, len(answers), output.String(), shown)

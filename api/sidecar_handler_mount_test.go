@@ -8,6 +8,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -41,6 +42,7 @@ type testComputeApiState struct {
 	sidecars  map[sidecar.Id]*bridge.SidecarRow
 	members   map[sidecar.Id]*bridge.MemberRow
 	consented map[sidecar.Id]bool
+	rights    map[sidecar.Id]sidecar.MemberRights
 }
 
 func (self *testComputeApiState) SidecarRow(sidecarId sidecar.Id) *bridge.SidecarRow {
@@ -49,6 +51,11 @@ func (self *testComputeApiState) SidecarRow(sidecarId sidecar.Id) *bridge.Sideca
 
 func (self *testComputeApiState) Member(memberId sidecar.Id) *bridge.MemberRow {
 	return self.members[memberId]
+}
+
+// What the network's own roles give the member.
+func (self *testComputeApiState) GivenRights(memberId sidecar.Id) sidecar.MemberRights {
+	return self.rights[memberId]
 }
 
 func (self *testComputeApiState) Consented(sidecarId sidecar.Id) bool {
@@ -104,6 +111,7 @@ func TestComputeApiCallerResolvesTheSidecar(t *testing.T) {
 	sidecarId := server.NewId()
 	memberId := server.NewId()
 	adminMemberId := server.NewId()
+	billingMemberId := server.NewId()
 	state := &testComputeApiState{
 		sidecars: map[sidecar.Id]*bridge.SidecarRow{
 			sidecarId: {MemberId: memberId.Bytes()},
@@ -124,11 +132,14 @@ func TestComputeApiCallerResolvesTheSidecar(t *testing.T) {
 		}
 		return state, true
 	})
-	setComputeApiRead(t, &computeApiMemberRole, func(ctx context.Context, roleNetworkId server.Id, roleMemberId server.Id) (bridge.MemberRole, bool) {
+	setComputeApiRead(t, &computeApiMemberAccess, func(ctx context.Context, roleNetworkId server.Id, roleMemberId server.Id) (bridge.MemberRole, sidecar.MemberRights, bool) {
 		if roleNetworkId == networkId && roleMemberId == adminMemberId {
-			return bridge.MemberRole_MEMBER_ROLE_ADMIN, true
+			return bridge.MemberRole_MEMBER_ROLE_ADMIN, 0, true
 		}
-		return bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED, false
+		if roleNetworkId == networkId && roleMemberId == billingMemberId {
+			return bridge.MemberRole_MEMBER_ROLE_MEMBER, sidecar.MemberRightRead | sidecar.MemberRightBilling, true
+		}
+		return bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED, 0, false
 	})
 	setComputeApiRead(t, &computeApiNetworkBilling, func(ctx context.Context, billingNetworkId server.Id) model.ComputeNetworkBilling {
 		return model.ComputeNetworkBilling{Team: team}
@@ -175,6 +186,23 @@ func TestComputeApiCallerResolvesTheSidecar(t *testing.T) {
 	if caller, refusal := callerOf(network, nil); refusal != nil || caller.Role != bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED || caller.SeesNetwork() {
 		t.Fatalf("a team's credential naming no member: %+v, %+v", caller, refusal)
 	}
+	// a Member whose own role gives billing buys as a Billing admin does, by either credential
+	holder := session.NewByJwt(networkId, server.NewId(), "compute-api", false, false)
+	holder.MemberId = &billingMemberId
+	if caller, refusal := callerOf(holder, nil); refusal != nil || caller.Role != bridge.MemberRole_MEMBER_ROLE_MEMBER ||
+		caller.Rights != sidecar.MemberRightRead|sidecar.MemberRightBilling || !caller.MayBuy() || !caller.SeesNetwork() {
+		t.Fatalf("a Member with billing: %+v, %+v", caller, refusal)
+	}
+	state.members[memberId].Role = bridge.MemberRole_MEMBER_ROLE_MEMBER
+	if caller, refusal := callerOf(strict, nil); refusal != nil || caller.Rights != 0 || caller.MayBuy() {
+		t.Fatalf("the device of a Member without rights: %+v, %+v", caller, refusal)
+	}
+	state.rights = map[sidecar.Id]sidecar.MemberRights{memberId: sidecar.MemberRightRead | sidecar.MemberRightBilling}
+	if caller, refusal := callerOf(strict, nil); refusal != nil || caller.Rights != sidecar.MemberRightRead|sidecar.MemberRightBilling || !caller.MayBuy() {
+		t.Fatalf("the device of a Member with billing: %+v, %+v", caller, refusal)
+	}
+	state.members[memberId].Role, state.rights = bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN, nil
+
 	unknownMemberId := server.NewId()
 	unknown := session.NewByJwt(networkId, server.NewId(), "compute-api", false, false)
 	unknown.MemberId = &unknownMemberId
@@ -373,4 +401,65 @@ func TestComputeApiPaygoWebOrigin(t *testing.T) {
 			t.Fatalf("setup rights %+v %+v", test, caller)
 		}
 	}
+}
+
+// A compute plan is not sold to a network the check refuses, and nothing is where the check does not read: no checkout
+// starts, and the sheet's sales are closed, a store's among them, with the reason beside. Credits are sold all the same.
+func TestComputePlanSaleFollowsWhoHoldsTheLog(t *testing.T) {
+	for body, plan := range map[string]bool{
+		`{"tier":1}`: true, `{"credits":0,"tier": 2}`: true, `{"tier":"1"}`: true, `{"credits":25}`: false, `{"credits":25,"tier":0}`: false,
+		`{"tier":null}`: false, `{}`: false, ``: false, `[]`: false,
+	} {
+		if computeApiBuysPlan([]byte(body)) != plan {
+			t.Errorf("%s asks for a plan %t", body, !plan)
+		}
+	}
+	sheet := computeApiPlansNotForSale(&handler.ComputeApiAnswer{Status: http.StatusOK, Body: []byte(`{"sales_open":true,"may_buy":true,"plans":[{"plan":"mini","month_nano_usd":9007199254740993}]}`)}, "own_storage")
+	read := map[string]json.RawMessage{}
+	if err := json.Unmarshal(sheet.Body, &read); err != nil || sheet.Status != http.StatusOK || string(read["sales_open"]) != "false" ||
+		string(read["not_for_sale"]) != `"own_storage"` || string(read["may_buy"]) != "true" || string(read["plans"]) != `[{"plan":"mini","month_nano_usd":9007199254740993}]` {
+		t.Errorf("the sheet: %d %s, %v", sheet.Status, sheet.Body, err)
+	}
+	home := computeApiSheetWith(&handler.ComputeApiAnswer{Status: http.StatusOK, Body: []byte(`{"sales_open":true}`)}, map[string]any{"storage_stays": true})
+	if string(home.Body) != `{"sales_open":true,"storage_stays":true}` {
+		t.Errorf("the sheet of a network whose storage stays home: %s", home.Body)
+	}
+	if broken := computeApiPlansNotForSale(&handler.ComputeApiAnswer{Status: http.StatusOK, Body: []byte(`[]`)}, "own_storage"); broken.Status != http.StatusInternalServerError {
+		t.Errorf("a sheet that does not read: %d %s", broken.Status, broken.Body)
+	}
+
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		ctx := context.Background()
+		setComputeApiRead(t, &computeApiLedgerLinked, func() bool { return true })
+		setComputeApiRead(t, &computeApiBuyerIsGuest, func(*session.ClientSession) bool { return false })
+		self := newRouteAccessDbFixture(t, ctx)
+		var saleErr error
+		asked := 0
+		setComputeApiRead(t, &computeApiPlanSaleCheck, func(context.Context, server.Id) error {
+			asked += 1
+			return saleErr
+		})
+		for _, sale := range []struct {
+			err    error
+			body   string
+			status int
+			code   string
+			asked  int
+		}{
+			{err: model.ErrNetworkPlanSaleOwnStorage, body: `{"tier":1}`, status: http.StatusConflict, code: model.NetworkPlanSaleRefusalOwnStorage, asked: 1},
+			{err: errors.New("did not read"), body: `{"tier":1}`, status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, asked: 1},
+			{err: model.ErrNetworkPlanSaleOwnStorage, body: `{"credits":25}`},
+		} {
+			saleErr, asked = sale.err, 0
+			r := httptest.NewRequest(http.MethodPost, "/compute/checkout", strings.NewReader(sale.body))
+			r.RemoteAddr = "198.51.100.46:4000"
+			r.Header.Set("Authorization", self.root())
+			w := httptest.NewRecorder()
+			self.router.ServeHTTP(w, r)
+			code, _, _ := testComputeApiRefusalOf(t, w)
+			if asked != sale.asked || sale.code != "" && (w.Code != sale.status || code != sale.code) || sale.code == "" && code == model.NetworkPlanSaleRefusalOwnStorage {
+				t.Errorf("a checkout of %s with %v: %d %s, asked %d times", sale.body, sale.err, w.Code, w.Body.String(), asked)
+			}
+		}
+	})
 }

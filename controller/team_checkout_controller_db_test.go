@@ -592,3 +592,40 @@ func TestTeamCheckoutCreditsTheProSubscriptionOnce(t *testing.T) {
 		connect.AssertEqual(t, env.confirmedCancellations()[otherPro], 0)
 	})
 }
+
+// A Team whose own devices hold its log is sold nothing, on ur.io or in a store: the checkout says why and asks Stripe
+// for nothing, and what the pages sell from has no offer. Once our servers hold the log both are there.
+func TestTeamNotSoldWhileTheDevicesHoldTheLog(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		networkId, clientSession := newTeamStripeTestNetwork(t, ctx)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
+				VALUES ($1, $2, $3, $4, 'active', $5)
+			`, server.NewId(), networkId, []byte("team-at-home-identity-public-key"), model.SidecarIdentityAlgDouble, server.NowUtc().Add(-time.Hour)))
+		})
+		result, err := TeamCheckout(&TeamCheckoutArgs{}, clientSession)
+		if err != nil || result.Error == nil || result.Error.Code != TeamCheckoutErrorCodeOwnStorage || result.Error.Message != model.NetworkPlanSaleOwnStorageMessage {
+			t.Fatalf("the checkout: %+v %v", result, err)
+		}
+		connect.AssertEqual(t, len(env.postedCheckoutForms()), 0)
+		billing, err := GetNetworkTeamBilling(clientSession)
+		if err != nil || billing.Offer != nil || billing.NotForSale != model.NetworkPlanSaleRefusalOwnStorage {
+			t.Fatalf("what is for sale: %+v %v", billing, err)
+		}
+		if _, err := model.AdvanceNetworkAclHead(ctx, networkId, 3, make([]byte, 32), false); err != nil {
+			t.Fatal(err)
+		}
+		billing, err = GetNetworkTeamBilling(clientSession)
+		if err != nil || billing.Offer == nil || billing.NotForSale != "" {
+			t.Fatalf("what is for sale with the log here: %+v %v", billing, err)
+		}
+		if result, err = TeamCheckout(&TeamCheckoutArgs{}, clientSession); err != nil || result.Error != nil {
+			t.Fatalf("the checkout with the log here: %+v %v", result, err)
+		}
+		connect.AssertEqual(t, len(env.postedCheckoutForms()), 1)
+	})
+}

@@ -2,8 +2,8 @@
 
 package smtpedgehost
 
-// FS-31 at T3 (SMTP-M9-30; §22.5's FS-31 row, D-SMTP-16's adversarial corpus, DESIGN-DETAILS 3.6): the rows
-// sidecar/smtpproof's fs31_test.go marks T3, each in every cell a crypto/tls-based ScriptedMx serves, rerun on the
+// FS-31 at T3 (SMTP-M9-30; §22.5's FS-31 row, D-SMTP-16's adversarial corpus, DESIGN-DETAILS 3.6): the rows of
+// sidecar/smtpproof's fs31_test.go, each in every cell its MX serves, rerun on the
 // block's engine as main composes it (NewBlockHost) over the private stack's Postgres, the test's own database, and
 // its Redis, through .stack/server-test.sh with -tags sidecar_pending,sidecar_testhooks, as s6_test.go runs S6:
 //
@@ -14,12 +14,14 @@ package smtpedgehost
 //     sidecar_testhooks build's), since no setup has run (SMTP-M9-27), so every session is smtpproof's edgeSession
 //     and every part is held to the reference relation;
 //   - the sender is smtpproof's Prover under that set, each stream reaching the engine as the ur/smtpedge listener
-//     hands one over and its parts through the root's own channel (sidecar.NewSmtpProofTestChannel);
-//   - the world is sidecartest's MxWorld with one ScriptedMx at the recipient domain, and the sending address's FCrDNS.
+//     hands one over, its parts records of that stream (sidecar.NewSmtpProofStream);
+//   - the world is sidecartest's MxWorld with one ScriptedMx or RecordMx at the recipient domain, and the sending
+//     address's FCrDNS.
 //
-// A malicious sender's rows here are those its wire alone expresses, since the witness is smtpproof's own: a part's
-// reply_count one fewer or one more than its records hold, and a message part covering none of the envelope's replies.
-// The rest of FS-31's adversarial rows, which change a witness, run at T2 (smtpproof/fs31_test.go).
+// A malicious sender is smtpproof's prover with one break in its commands, its records, its parts or the private values
+// behind them (smtpproof.RelationAttack, the sidecar_testhooks build's), or here a change to a part's wire fields. A
+// malicious edge is the engine reading its MX through a connection that forges the MX's records
+// (smtpproof.NewRelationMxConn). TestT3Fs31HasEveryRowOfT2 holds this file's rows to smtpproof's.
 //
 // The assertion is the MX's own record: a delivered row leaves exactly the proven transaction, and any other leaves
 // none and no command accepted inside TLS but the honest dialog's. After each cell the block closes, which writes its
@@ -108,9 +110,15 @@ type t3Fs31Expect struct {
 	refusedPart uint32
 	// The relation's check, where the verifier refused the part; empty where the gate refused it before verifying.
 	refusedCheck string
+	// Refused by the gate, so the verifier was never asked.
+	byGate bool
+	// Whatever the MX did, it took no transaction but the proven one.
+	smuggleNothing bool
+	// The sender's own TLS refused what a malicious edge sent.
+	proverFails bool
 }
 
-// One row smtpproof's fs31_test.go marks T3.
+// One row of smtpproof's fs31_test.go, under its name there.
 type t3Fs31Row struct {
 	name    string
 	applies func(cell *t3Fs31Cell) bool
@@ -126,12 +134,71 @@ type t3Fs31Row struct {
 	// A malicious sender's change to a part on its way, by its wire fields alone.
 	part   func(part *sidecar.SmtpProofPart, parts []*sidecar.SmtpProofPart)
 	expect t3Fs31Expect
-	check  func(t testing.TB, name string, mx *sidecartest.ScriptedMx, result *sidecar.SmtpProofResult)
+	check  func(t testing.TB, name string, mx t3Fs31Mx, result *sidecar.SmtpProofResult)
+
+	// The MX is a RecordMx with these settings, for the row's cell.
+	recordMx func(cell *t3Fs31Cell, settings *sidecartest.RecordMxSettings)
+	// A malicious sender's break, one of smtpproof's RelationAttack names, and the part a forged state enters.
+	attack     string
+	attackPart uint32
+	// The sender leaves once its QUIT is at the MX, which waits for more: a chunk's rest never comes.
+	endAtQuit bool
+	// A malicious edge forges the MX's application records from this one on, 1 being the EHLO reply.
+	forgeFrom func(cell *t3Fs31Cell) int
+}
+
+// The MX of a row: a ScriptedMx or a RecordMx.
+type t3Fs31Mx interface {
+	sidecartest.MxServer
+	Accepted() []string
+	Transactions() []*sidecartest.MxTransaction
+	Events() []*sidecartest.MxEvent
+	PipeliningViolated() bool
 }
 
 func t3Fs31Every(cell *t3Fs31Cell) bool { return true }
 func t3Fs31Data(cell *t3Fs31Cell) bool  { return cell.data }
 func t3Fs31Bdat(cell *t3Fs31Cell) bool  { return !cell.data }
+func t3Fs31Tls13(cell *t3Fs31Cell) bool { return cell.version == tls.VersionTLS13 }
+func t3Fs31Tls12(cell *t3Fs31Cell) bool { return cell.version == tls.VersionTLS12 }
+func t3Fs31Bdat13(cell *t3Fs31Cell) bool {
+	return t3Fs31Bdat(cell) && t3Fs31Tls13(cell)
+}
+
+// The MX's reply to the message among its replies inside TLS, 1 the EHLO reply's: EHLO, MAIL, two RCPTs, and in DATA
+// mode the 354 before it.
+func t3Fs31MessageReplyIndex(cell *t3Fs31Cell) int {
+	if cell.data {
+		return 6
+	}
+	return 5
+}
+
+// A header block's lines that cut a field's name at its first record's end.
+func t3Fs31SplitNameLines(cell *t3Fs31Cell, networkDomain string) string {
+	before := len(t3Fs31HeaderBlock("1."+strings.Repeat("a", 34), "n:p:"+strings.Repeat("a", 26)+":urnetwork", networkDomain, "")) - len("\r\n")
+	return smtpproof.RelationSplitNameLines(before)
+}
+
+func t3Fs31RefusesCarol(script *sidecartest.MxScript) {
+	script.RcptReplies["carol"] = "550 5.1.1 Recipient refused"
+}
+
+func t3Fs31WithoutChunking(script *sidecartest.MxScript) {
+	script.Keywords = t3Fs31Without(script.Keywords, "CHUNKING")
+}
+
+func t3Fs31ChunkingBeforeTlsAlone(script *sidecartest.MxScript) {
+	script.PreTlsKeywords = append(slices.Clone(script.PreTlsKeywords), "CHUNKING")
+	t3Fs31WithoutChunking(script)
+}
+
+// The MX took no transaction at all.
+func t3Fs31NoTransaction(t testing.TB, name string, mx t3Fs31Mx, result *sidecar.SmtpProofResult) {
+	if transactions := mx.Transactions(); len(transactions) != 0 {
+		t.Errorf("%s: the MX took %d transactions", name, len(transactions))
+	}
+}
 
 func t3Fs31Without(keywords []string, keyword string) []string {
 	return slices.DeleteFunc(slices.Clone(keywords), func(offered string) bool {
@@ -161,13 +228,14 @@ func t3Fs31LongHeaders(cell *t3Fs31Cell, networkDomain string) string {
 	return extra.String()
 }
 
-// The rows smtpproof's fs31_test.go marks T3.
+// Every row of smtpproof's fs31_test.go.
 func t3Fs31Rows() []*t3Fs31Row {
 	smuggled := "MAIL FROM:<mallory@other.example>\r\nRCPT TO:<victim@other.example>\r\nDATA\r\n"
 	hundred := make([]string, 0, 100)
 	for i := range 100 {
 		hundred = append(hundred, fmt.Sprintf("r%03d", i))
 	}
+	bodyLines := strings.Repeat("a body line, unopened as BDAT's body is\r\n", 8)
 	return []*t3Fs31Row{
 		{name: "an honest send", applies: t3Fs31Every, expect: t3Fs31Expect{delivered: true}},
 		{name: "an honest send to 100 recipients", applies: t3Fs31Every, recipients: hundred, recipientLimit: 100, expect: t3Fs31Expect{delivered: true}},
@@ -192,7 +260,7 @@ func t3Fs31Rows() []*t3Fs31Row {
 				script.RefusePipelining = true
 			},
 			expect: t3Fs31Expect{delivered: true},
-			check: func(t testing.TB, name string, mx *sidecartest.ScriptedMx, result *sidecar.SmtpProofResult) {
+			check: func(t testing.TB, name string, mx t3Fs31Mx, result *sidecar.SmtpProofResult) {
 				if mx.PipeliningViolated() {
 					t.Errorf("%s: a command reached the MX ahead of a reply", name)
 				}
@@ -230,7 +298,7 @@ func t3Fs31Rows() []*t3Fs31Row {
 			name: "a second transaction in the BDAT body, the MX offering CHUNKING", applies: t3Fs31Bdat,
 			body:   "a line\r\n.\r\n" + smuggled,
 			expect: t3Fs31Expect{delivered: true},
-			check: func(t testing.TB, name string, mx *sidecartest.ScriptedMx, result *sidecar.SmtpProofResult) {
+			check: func(t testing.TB, name string, mx t3Fs31Mx, result *sidecar.SmtpProofResult) {
 				mails := 0
 				for _, command := range mx.Accepted() {
 					if strings.HasPrefix(command, "MAIL FROM:") {
@@ -270,7 +338,171 @@ func t3Fs31Rows() []*t3Fs31Row {
 			},
 			expect: t3Fs31Expect{refusedPart: 3},
 		},
+
+		// an MX whose records are its own, the sender honest
+		{
+			name: "an honest send through RecordMx", applies: t3Fs31Every,
+			recordMx: func(cell *t3Fs31Cell, settings *sidecartest.RecordMxSettings) {},
+			expect:   t3Fs31Expect{delivered: true},
+		},
+		{
+			name: "a late NewSessionTicket before MAIL's reply", applies: t3Fs31Tls13,
+			recordMx: func(cell *t3Fs31Cell, settings *sidecartest.RecordMxSettings) { settings.TicketBeforeReply = 2 },
+			expect:   t3Fs31Expect{delivered: true},
+		},
+		{
+			name: "a late NewSessionTicket before the message's reply", applies: t3Fs31Tls13,
+			recordMx: func(cell *t3Fs31Cell, settings *sidecartest.RecordMxSettings) {
+				settings.TicketBeforeReply = t3Fs31MessageReplyIndex(cell)
+			},
+			expect: t3Fs31Expect{delivered: true},
+		},
+
+		// a malicious sender, the MX honest
+		{
+			name: "key substitution: the key part's secret one bit off, its keys kept", applies: t3Fs31Every,
+			attack: smtpproof.RelationAttackAnotherSecret,
+			expect: t3Fs31Expect{refusedPart: 1, refusedCheck: "Z1"},
+		},
+		{
+			name: "a record split: MAIL across two records", applies: t3Fs31Every,
+			attack: smtpproof.RelationAttackSplitMail,
+			expect: t3Fs31Expect{refusedPart: 2, byGate: true},
+		},
+		{
+			// in DATA mode the DATA command then sits where carol's RCPT belongs, whose template no length has
+			name: "two commands in one record: MAIL and the first RCPT", applies: t3Fs31Data,
+			attack: smtpproof.RelationAttackTwoCommands,
+			expect: t3Fs31Expect{refusedPart: 2, byGate: true},
+		},
+		{
+			name: "two commands in one record: MAIL and the first RCPT", applies: t3Fs31Bdat,
+			attack: smtpproof.RelationAttackTwoCommands,
+			expect: t3Fs31Expect{refusedPart: 2, refusedCheck: "Z4"},
+		},
+		{
+			name: "a replayed server reply: an RCPT the MX refused proven by the 250 before it", applies: t3Fs31Every,
+			script: t3Fs31RefusesCarol, attack: smtpproof.RelationAttackReplayedReply,
+			expect: t3Fs31Expect{refusedPart: 3, refusedCheck: "Z2"},
+		},
+		{
+			name: "an RCPT the MX refused, proven anyway", applies: t3Fs31Every,
+			script: t3Fs31RefusesCarol, attack: smtpproof.RelationAttackRefusedRcpt,
+			expect: t3Fs31Expect{refusedPart: 3, refusedCheck: "Z8"},
+		},
+		{
+			name: "a pipelined second transaction sent past the message", applies: t3Fs31Every,
+			attack: smtpproof.RelationAttackSecondTransaction,
+			expect: t3Fs31Expect{smuggleNothing: true},
+		},
+		{
+			name: "smuggled headers: a second From", applies: t3Fs31Every,
+			extraHeaders: func(cell *t3Fs31Cell, networkDomain string) string {
+				return "From: Mallory Example <mallory@" + networkDomain + ">\r\n"
+			},
+			attack: smtpproof.RelationAttackAnyMessage,
+			expect: t3Fs31Expect{refusedPart: 3, refusedCheck: "Z5"},
+		},
+		{
+			name: "smuggled headers: a From behind a leading dot", applies: t3Fs31Every,
+			extraHeaders: func(cell *t3Fs31Cell, networkDomain string) string {
+				return ".From: Mallory Example <mallory@other.example>\r\n"
+			},
+			attack: smtpproof.RelationAttackAnyMessage,
+			expect: t3Fs31Expect{refusedPart: 3, refusedCheck: "Z5"},
+		},
+		{
+			name: "an early DATA end: an unstuffed dot line, a second transaction after it", applies: t3Fs31Data,
+			body: "a line" + smtpproof.RelationEarlyEndLine + smuggled, attack: smtpproof.RelationAttackEarlyEnd,
+			expect: t3Fs31Expect{refusedPart: 4, refusedCheck: "Z6"},
+		},
+		{
+			name: "a bare-LF DATA end to an MX that takes one", applies: t3Fs31Data,
+			script: func(script *sidecartest.MxScript) { script.LaxDataEnd = true },
+			body:   "a line" + smtpproof.RelationBareLfEndLine + smuggled, attack: smtpproof.RelationAttackBareLfEnd,
+			expect: t3Fs31Expect{refusedPart: 4, refusedCheck: "Z6"},
+		},
+		{
+			name: "BDAT to an MX without CHUNKING, a second transaction in its body", applies: t3Fs31Bdat,
+			script: t3Fs31WithoutChunking,
+			body:   "a line\r\n.\r\n" + smuggled, attack: smtpproof.RelationAttackBdatUnoffered,
+			expect: t3Fs31Expect{refusedPart: 2, refusedCheck: "Z9"},
+		},
+		{
+			name: "BDAT to an MX offering CHUNKING only before TLS", applies: t3Fs31Bdat,
+			script: t3Fs31ChunkingBeforeTlsAlone,
+			body:   "a line\r\n.\r\n" + smuggled, attack: smtpproof.RelationAttackBdatUnoffered,
+			expect: t3Fs31Expect{refusedPart: 2, refusedCheck: "Z9"},
+		},
+
+		// parts bound to one key part
+		{
+			name: "a later part under other keys than the key part's", applies: t3Fs31Every,
+			attack: smtpproof.RelationAttackOtherKeys,
+			expect: t3Fs31Expect{refusedPart: 2, refusedCheck: "Z1"},
+		},
+		{
+			name: "a header record scanned from a forged state, a single field's name split across two records", applies: t3Fs31Every,
+			extraHeaders: t3Fs31SplitNameLines, attack: smtpproof.RelationAttackForgedCarry, attackPart: 4,
+			expect: t3Fs31Expect{refusedPart: 4, refusedCheck: "Z5"},
+		},
+		{
+			name: "a body record scanned from a forged state", applies: t3Fs31Data,
+			attack: smtpproof.RelationAttackForgedCarry, attackPart: 5,
+			expect: t3Fs31Expect{refusedPart: 5, refusedCheck: "Z6"},
+		},
+
+		// BDAT's body, which no part opens
+		{
+			name: "BDAT body records padded past QUIT, a second transaction in them", applies: t3Fs31Bdat13, endAtQuit: true,
+			body: bodyLines, attack: smtpproof.RelationAttackPaddedPastQuit,
+			expect: t3Fs31Expect{smuggleNothing: true}, check: t3Fs31NoTransaction,
+		},
+		{
+			name: "BDAT body records padded short of QUIT", applies: t3Fs31Bdat13, endAtQuit: true,
+			body: bodyLines, attack: smtpproof.RelationAttackPaddedShort,
+			expect: t3Fs31Expect{smuggleNothing: true},
+		},
+		{
+			name: "a KeyUpdate in place of a BDAT body record", applies: t3Fs31Bdat13, endAtQuit: true,
+			body: bodyLines, attack: smtpproof.RelationAttackKeyUpdate,
+			expect: t3Fs31Expect{smuggleNothing: true}, check: t3Fs31NoTransaction,
+		},
+
+		// a malicious edge, the MX honest
+		{
+			name: "an honest TLS 1.2 MX answers 451 while the edge forges 250", applies: t3Fs31Tls12,
+			script:    func(script *sidecartest.MxScript) { script.MessageReply = "451 4.3.0 Try again later" },
+			forgeFrom: t3Fs31MessageReplyIndex,
+			expect:    t3Fs31Expect{proverFails: true},
+			check: func(t testing.TB, name string, mx t3Fs31Mx, result *sidecar.SmtpProofResult) {
+				if !slices.ContainsFunc(mx.Events(), func(event *sidecartest.MxEvent) bool {
+					return event.Secure && strings.HasPrefix(event.Reply, "451")
+				}) {
+					t.Errorf("%s: the MX never answered the message", name)
+				}
+			},
+		},
+		{
+			name: "an honest TLS 1.2 MX while the edge forges its EHLO reply and every reply after", applies: t3Fs31Tls12,
+			forgeFrom: func(cell *t3Fs31Cell) int { return 1 },
+			expect:    t3Fs31Expect{proverFails: true},
+		},
 	}
+}
+
+// The MX connections a block dials, through wrap where the row has one.
+type t3Fs31Dialer struct {
+	sidecar.SmtpMxDialer
+	wrap func(conn net.Conn) net.Conn
+}
+
+func (self *t3Fs31Dialer) DialMx(ctx context.Context, sendingAddress netip.Addr, mxAddress netip.Addr) (net.Conn, error) {
+	conn, err := self.SmtpMxDialer.DialMx(ctx, sendingAddress, mxAddress)
+	if err != nil || self.wrap == nil {
+		return conn, err
+	}
+	return self.wrap(conn), nil
 }
 
 // A header block in SMTP-M9-04's order: the single fields and the fixed signature first, then extra, then the final
@@ -303,7 +535,7 @@ func t3Fs31DotStuffed(message []byte) []byte {
 }
 
 // The block one cell runs on: the engine as main composes it over the stack's stores, in a world whose recipient
-// domain's MX is the cell's ScriptedMx.
+// domain's MX is the cell's.
 type t3Fs31Block struct {
 	t        testing.TB
 	ctx      context.Context
@@ -327,7 +559,7 @@ type t3Fs31Block struct {
 }
 
 // A block for one cell, the engine started and its gate holding the network's facts.
-func newT3Fs31Block(t testing.TB, mx *sidecartest.ScriptedMx, recipientLimit int) *t3Fs31Block {
+func newT3Fs31Block(t testing.TB, mx t3Fs31Mx, recipientLimit int, wrap func(conn net.Conn) net.Conn) *t3Fs31Block {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	start := time.Now().UTC().Truncate(time.Second)
@@ -417,7 +649,7 @@ sending_addresses:
 		Gate:     self.gate,
 		Resolver: self.world,
 		Ptr:      self.world,
-		Dialer:   self.world,
+		Dialer:   &t3Fs31Dialer{SmtpMxDialer: self.world, wrap: wrap},
 		Verifier: keySet.NewVerifier(nil),
 		Gates:    fakes.Gates,
 		Redis:    sidecarhost.NewRedis(nil),
@@ -483,15 +715,6 @@ func (self *t3Fs31Block) stream() net.Conn {
 	return sidecarEnd
 }
 
-// See sidecar.SmtpProofTestCaller: a call to the ticket's listener lands on the engine's handler from the device's
-// client.
-func (self *t3Fs31Block) Call(ctx context.Context, clientId sidecar.Id, messageType protocol.MessageType, body []byte, options *sidecar.CallOptions) ([]byte, error) {
-	if clientId != self.edgeClientId {
-		return nil, errT3SendCallClient
-	}
-	return self.listener.Call(ctx, self.clientId, messageType, body)
-}
-
 // The channel as a sender submits its parts, through rewrite where the row has one, the parts the edge took and the
 // first it refused kept.
 type t3Fs31Channel struct {
@@ -527,6 +750,21 @@ func (self *t3Fs31Channel) SubmitPart(ctx context.Context, part *sidecar.SmtpPro
 	return err
 }
 
+// The row's MX in a cell.
+func t3Fs31NewMx(row *t3Fs31Row, cell *t3Fs31Cell, script *sidecartest.MxScript) (t3Fs31Mx, error) {
+	if row.recordMx != nil {
+		settings := &sidecartest.RecordMxSettings{Version: cell.version, Suite: cell.suite}
+		row.recordMx(cell, settings)
+		return sidecartest.NewRecordMx(t3Fs31MxHost, script, settings)
+	}
+	return sidecartest.NewScriptedMx(t3Fs31MxHost, script, &sidecartest.ScriptedMxSettings{
+		MinVersion:   cell.version,
+		MaxVersion:   cell.version,
+		CipherSuites: []uint16{cell.suite},
+		RsaKey:       cell.rsa,
+	})
+}
+
 // Runs one row in one cell on a block of its own, and holds the MX's record and the block's send log to the row.
 func t3Fs31RunCell(t testing.TB, row *t3Fs31Row, cell *t3Fs31Cell) {
 	t.Helper()
@@ -535,17 +773,32 @@ func t3Fs31RunCell(t testing.TB, row *t3Fs31Row, cell *t3Fs31Cell) {
 	if row.script != nil {
 		row.script(script)
 	}
-	mx, err := sidecartest.NewScriptedMx(t3Fs31MxHost, script, &sidecartest.ScriptedMxSettings{
-		MinVersion:   cell.version,
-		MaxVersion:   cell.version,
-		CipherSuites: []uint16{cell.suite},
-		RsaKey:       cell.rsa,
-	})
+	mx, err := t3Fs31NewMx(row, cell, script)
 	if err != nil {
 		t.Fatal(err)
 	}
-	block := newT3Fs31Block(t, mx, row.recipientLimit)
+	quitAt := make(chan struct{})
+	var attack *smtpproof.RelationAttack
+	wrote := func(applicationRecords int) {
+		if attack != nil && 0 < attack.QuitRecordCount() && attack.QuitRecordCount() <= applicationRecords {
+			select {
+			case <-quitAt:
+			default:
+				close(quitAt)
+			}
+		}
+	}
+	forgeFrom := 0
+	if row.forgeFrom != nil {
+		forgeFrom = row.forgeFrom(cell)
+	}
+	block := newT3Fs31Block(t, mx, row.recipientLimit, func(conn net.Conn) net.Conn {
+		return smtpproof.NewRelationMxConn(conn, cell.suite, forgeFrom, wrote)
+	})
 	defer block.close()
+	if row.attack != "" {
+		attack = block.keySet.NewAttack(row.attack, cell.suite, row.attackPart)
+	}
 
 	recipients := row.recipients
 	if recipients == nil {
@@ -615,10 +868,40 @@ func t3Fs31RunCell(t testing.TB, row *t3Fs31Row, cell *t3Fs31Cell) {
 	settings := smtpproof.DefaultProverSettings()
 	settings.SuiteOrder = []uint16{cell.suite}
 	settings.ForceData = cell.data && !row.unforced
-	channel := &t3Fs31Channel{inner: sidecar.NewSmtpProofTestChannel(block, block.edgeClientId, answer.GetSendId(), sidecar.DefaultSmtpSenderSettings()), rewrite: row.part}
+	stream := sidecar.NewSmtpProofStream(conn, answer.GetSendId(), sidecar.DefaultSmtpSenderSettings(), nil)
+	channel := &t3Fs31Channel{inner: stream, rewrite: row.part}
 	ctx, cancel := context.WithTimeout(context.Background(), t3SendGuardTimeout)
 	defer cancel()
-	result, sendErr := block.keySet.NewProver(settings).SendSmtp(ctx, conn, job, channel)
+	prover, senderConn, senderChannel := sidecar.SmtpProver(nil), net.Conn(stream), sidecar.SmtpProofChannel(channel)
+	if attack != nil {
+		prover, senderConn, senderChannel = attack.NewProver(settings), attack.Conn(stream), attack.Channel(channel)
+	} else {
+		prover = block.keySet.NewProver(settings)
+	}
+	if row.endAtQuit {
+		sent := make(chan struct{})
+		defer close(sent)
+		go func() {
+			select {
+			case <-quitAt:
+				conn.Close()
+			case <-sent:
+			}
+		}()
+	}
+	result, sendErr := prover.SendSmtp(ctx, senderConn, job, senderChannel)
+	if attack != nil {
+		if err := attack.Failure(); err != nil {
+			t.Errorf("%s: the attack was never made: %v", name, err)
+		}
+	}
+	if row.endAtQuit {
+		select {
+		case <-quitAt:
+		default:
+			t.Errorf("%s: QUIT never reached the MX: %v", name, sendErr)
+		}
+	}
 	accepted := sendErr == nil && result != nil && result.Accepted
 	if accepted {
 		// an accepted send's connection ends at the MX's close after QUIT
@@ -633,7 +916,7 @@ func t3Fs31RunCell(t testing.TB, row *t3Fs31Row, cell *t3Fs31Cell) {
 			t.Errorf("%s: the connection did not end after QUIT", name)
 		}
 	}
-	conn.Close()
+	stream.Close()
 	block.close()
 
 	transactions := mx.Transactions()
@@ -667,8 +950,25 @@ func t3Fs31RunCell(t testing.TB, row *t3Fs31Row, cell *t3Fs31Cell) {
 		if sendErr != nil || result == nil || result.RefusedCode != row.expect.refusedCode || len(transactions) != 0 {
 			t.Errorf("%s: %+v, %v, %d transactions, want the MX's %s", name, result, sendErr, len(transactions), row.expect.refusedCode)
 		}
+	case row.expect.smuggleNothing:
+		headerEnd := bytes.Index(job.Message, []byte("\r\n\r\n")) + len("\r\n\r\n")
+		for _, transaction := range transactions {
+			if !bytes.HasPrefix(transaction.Message, job.Message[:headerEnd]) || len(transaction.Recipients) != len(recipients) {
+				t.Errorf("%s: the MX took a transaction the parts did not prove", name)
+			}
+		}
+		if 1 < len(transactions) || channel.refusedIndex != 0 {
+			t.Errorf("%s: %d transactions, the edge refused part %d", name, len(transactions), channel.refusedIndex)
+		}
+	case row.expect.proverFails:
+		if accepted || sendErr == nil || channel.refusedIndex != 0 || (result != nil && result.Accepted) {
+			t.Errorf("%s: %+v, %v, want the sender's own TLS to refuse the forged record", name, result, sendErr)
+		}
 	default:
 		refusals := block.keySet.Refusals()
+		if row.expect.byGate && len(refusals) != 0 {
+			t.Errorf("%s: the verifier refused %+v, want the gate to before it is asked", name, refusals[0])
+		}
 		if accepted || len(transactions) != 0 || channel.refusedIndex != row.expect.refusedPart || !errors.Is(sendErr, sidecar.ErrSmtpProofRefused) {
 			t.Errorf("%s: the edge refused part %d (%v), %d transactions, want part %d", name, channel.refusedIndex, sendErr, len(transactions), row.expect.refusedPart)
 		}
@@ -696,29 +996,42 @@ func t3Fs31RunCell(t testing.TB, row *t3Fs31Row, cell *t3Fs31Cell) {
 
 // Runs one row in every cell it applies to, in a TestEnv of its own.
 func t3Fs31Run(t *testing.T, name string) {
-	var row *t3Fs31Row
-	for _, candidate := range t3Fs31Rows() {
-		if candidate.name == name {
-			row = candidate
-		}
-	}
-	if row == nil {
-		t.Fatalf("no row %q", name)
-	}
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ran := 0
-		for _, cell := range t3Fs31Cells() {
-			if row.applies(cell) {
-				t3Fs31RunCell(t, row, cell)
-				ran += 1
+		for _, row := range t3Fs31Rows() {
+			if row.name != name {
+				continue
+			}
+			for _, cell := range t3Fs31Cells() {
+				if row.applies(cell) {
+					t3Fs31RunCell(t, row, cell)
+					ran += 1
+				}
 			}
 		}
 		if ran == 0 {
-			t.Fatalf("%s ran in no cell", row.name)
+			t.Fatalf("%s ran in no cell", name)
 		}
 	})
+}
+
+// Every row smtpproof runs at T2 has its row here.
+func TestT3Fs31HasEveryRowOfT2(t *testing.T) {
+	rows := map[string]bool{}
+	for _, row := range t3Fs31Rows() {
+		rows[row.name] = true
+	}
+	listed := smtpproof.RelationFs31Rows()
+	for _, name := range listed {
+		if !rows[name] {
+			t.Errorf("no row %q", name)
+		}
+	}
+	if len(rows) != len(listed) {
+		t.Errorf("%d rows here and %d in smtpproof", len(rows), len(listed))
+	}
 }
 
 func TestT3Fs31AnHonestSend(t *testing.T) {
@@ -779,4 +1092,96 @@ func TestT3Fs31ReplyCountOneMore(t *testing.T) {
 
 func TestT3Fs31AMessageRecordBeforeTheEnvelopesReplies(t *testing.T) {
 	t3Fs31Run(t, "a message record before the envelope's replies are proven")
+}
+
+func TestT3Fs31HonestThroughRecordMx(t *testing.T) {
+	t3Fs31Run(t, "an honest send through RecordMx")
+}
+
+func TestT3Fs31ALateTicketBeforeMailsReply(t *testing.T) {
+	t3Fs31Run(t, "a late NewSessionTicket before MAIL's reply")
+}
+
+func TestT3Fs31ALateTicketBeforeTheMessagesReply(t *testing.T) {
+	t3Fs31Run(t, "a late NewSessionTicket before the message's reply")
+}
+
+func TestT3Fs31KeySubstitution(t *testing.T) {
+	t3Fs31Run(t, "key substitution: the key part's secret one bit off, its keys kept")
+}
+
+func TestT3Fs31ARecordSplit(t *testing.T) {
+	t3Fs31Run(t, "a record split: MAIL across two records")
+}
+
+func TestT3Fs31TwoCommandsInOneRecord(t *testing.T) {
+	t3Fs31Run(t, "two commands in one record: MAIL and the first RCPT")
+}
+
+func TestT3Fs31AReplayedReply(t *testing.T) {
+	t3Fs31Run(t, "a replayed server reply: an RCPT the MX refused proven by the 250 before it")
+}
+
+func TestT3Fs31ARefusedRcptProvenAnyway(t *testing.T) {
+	t3Fs31Run(t, "an RCPT the MX refused, proven anyway")
+}
+
+func TestT3Fs31APipelinedSecondTransaction(t *testing.T) {
+	t3Fs31Run(t, "a pipelined second transaction sent past the message")
+}
+
+func TestT3Fs31ASecondFrom(t *testing.T) {
+	t3Fs31Run(t, "smuggled headers: a second From")
+}
+
+func TestT3Fs31AFromBehindADot(t *testing.T) {
+	t3Fs31Run(t, "smuggled headers: a From behind a leading dot")
+}
+
+func TestT3Fs31AnEarlyDataEnd(t *testing.T) {
+	t3Fs31Run(t, "an early DATA end: an unstuffed dot line, a second transaction after it")
+}
+
+func TestT3Fs31ABareLfDataEnd(t *testing.T) {
+	t3Fs31Run(t, "a bare-LF DATA end to an MX that takes one")
+}
+
+func TestT3Fs31BdatWithoutChunking(t *testing.T) {
+	t3Fs31Run(t, "BDAT to an MX without CHUNKING, a second transaction in its body")
+}
+
+func TestT3Fs31BdatWithChunkingOnlyBeforeTls(t *testing.T) {
+	t3Fs31Run(t, "BDAT to an MX offering CHUNKING only before TLS")
+}
+
+func TestT3Fs31ALaterPartUnderOtherKeys(t *testing.T) {
+	t3Fs31Run(t, "a later part under other keys than the key part's")
+}
+
+func TestT3Fs31AHeaderRecordFromAForgedState(t *testing.T) {
+	t3Fs31Run(t, "a header record scanned from a forged state, a single field's name split across two records")
+}
+
+func TestT3Fs31ABodyRecordFromAForgedState(t *testing.T) {
+	t3Fs31Run(t, "a body record scanned from a forged state")
+}
+
+func TestT3Fs31ABdatBodyPaddedPastQuit(t *testing.T) {
+	t3Fs31Run(t, "BDAT body records padded past QUIT, a second transaction in them")
+}
+
+func TestT3Fs31ABdatBodyPaddedShortOfQuit(t *testing.T) {
+	t3Fs31Run(t, "BDAT body records padded short of QUIT")
+}
+
+func TestT3Fs31AKeyUpdateInTheBdatBody(t *testing.T) {
+	t3Fs31Run(t, "a KeyUpdate in place of a BDAT body record")
+}
+
+func TestT3Fs31AnEdgeForgesTheMessagesReply(t *testing.T) {
+	t3Fs31Run(t, "an honest TLS 1.2 MX answers 451 while the edge forges 250")
+}
+
+func TestT3Fs31AnEdgeForgesEveryReply(t *testing.T) {
+	t3Fs31Run(t, "an honest TLS 1.2 MX while the edge forges its EHLO reply and every reply after")
 }

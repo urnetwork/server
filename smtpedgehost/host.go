@@ -31,10 +31,9 @@
 //     question sig-plan-chrome-hello (sidecar.DefaultServiceKeyExchangeSettings). The MXs it dials, and the DoH it
 //     finds them through, are not ours and keep their own rules;
 //   - the dialer: smtpedgeservice.SmtpMxNetDialer, SO_MARK per sending address;
-//   - the proof verifier: smtpproof.NewVerifier over smtpedge.yml's proof_key_sets (OPS-M9-02; DESIGN-DETAILS
-//     3.2.7; NewProofVerifier), each set's directory opened against its id, a set past its not_after dropped at
-//     start. A file that lists none gives a verifier that holds none, so every preamble answers KEYS; a listed set
-//     that does not open leaves the block with no verifier and not ready.
+//   - the proof verifier: smtpproof.NewPartVerifier (owner decision 1214; NewProofVerifier), each part of a send
+//     checked in a process of its own, the image's bringyour-smtpproofcheck, under processor and memory limits. No key
+//     set is read. A program that does not run leaves the block with no verifier and not ready.
 //
 // config/<env>/sidecar.yml's smtpedge gate is reread every 60 s through sidecarhost's Gates, and the engine
 // answers a preamble out of the gate TRY_LATER while the block stays ready: it stays off until D-SMTP-16 passes
@@ -42,8 +41,6 @@
 //
 // The dialing sidecar, the subject mail_send is judged for, needs no seam here: each stream's admitted ur/ ticket
 // names it in dialer_sidecar_id, which sockets filled at Find from the caller's token and signed (QD-989).
-//
-// A verifier without configured proof keys accepts no preambles.
 //
 // What stays the process's when several hosts run in one test process (e2e-hosts-in-process): the Redis key-event
 // subscriber and the metrics registry, which sidecarhost shares by design; server's Postgres pools, which the store,
@@ -57,7 +54,6 @@ package smtpedgehost
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"slices"
 	"strings"
@@ -68,6 +64,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/smtpedgeservice"
 	"github.com/urnetwork/sidecar/smtpproof"
+	"github.com/urnetwork/sidecar/smtpproof/proofprocess"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -86,9 +83,6 @@ const HostSettingsResourceName = "smtpedge.yml"
 type HostSettings struct {
 	// The engine's, from smtpedge.yml and the key file.
 	Config *smtpedgeservice.SmtpEdgeConfig
-	// The directory smtpedge.yml sits in, which a proof key set's relative directory is under. Empty when the
-	// file has none, and then only an absolute directory opens.
-	ConfigHome string
 	// The pool's: one client (§14.9).
 	Clients *sidecar.EdgeClientPoolSettings
 	Gate    *HostGateSettings
@@ -155,7 +149,7 @@ type HostDeps struct {
 	Resolver   sidecar.SmtpMxResolver
 	Ptr        smtpedgeservice.SmtpPtrResolver
 	Dialer     sidecar.SmtpMxDialer
-	// NewProofVerifier's over smtpedge.yml's proof_key_sets.
+	// NewProofVerifier's.
 	Verifier sidecar.SmtpProofVerifier
 	// Makes the block's client. Called again until it answers.
 	NewClients func(ctx context.Context) (HostClients, error)
@@ -242,7 +236,7 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 	need(deps.Resolver != nil, "a DNSSEC-validating MX resolver")
 	need(deps.Ptr != nil, "a PTR resolver for the sending addresses' FCrDNS")
 	need(deps.Dialer != nil, "the MX dialer")
-	need(deps.Verifier != nil, "the proof verifier (smtpproof.NewVerifier over smtpedge.yml's proof_key_sets)")
+	need(deps.Verifier != nil, "the proof verifier (smtpproof.NewPartVerifier over the image's check program)")
 	need(deps.NewClients != nil && deps.Registrations != nil, "the platform client, api's edge client route on the edge bearer (QD-812)")
 	var store smtpedgeservice.SmtpEdgeStore
 	engineDeps := &smtpedgeservice.SmtpEdgeDeps{
@@ -441,33 +435,24 @@ func (self *Host) Close() {
 	self.closeAfter = nil
 }
 
-// The verifier over smtpedge.yml's proof_key_sets (DESIGN-DETAILS 3.2.7): each set the file lists that is not
-// past its not_after at now, its directory checked against its id and opened, its verifying keys checked
-// against its keyset.json. A session verifies under the set its preamble names, and a preamble that names any
-// other set, an expired one included, answers KEYS. A file that lists none gives a verifier that holds none.
-// A listed set that does not open is an error and no verifier: the block then stays not ready, since a
-// verifier holding fewer sets than the file lists would answer KEYS to hosts the operator meant to accept.
-// The error names the entry by its place and the id it was listed under, which is public, and never a path.
-func NewProofVerifier(config *smtpedgeservice.SmtpEdgeConfig, configHome string, now time.Time) (*smtpproof.Verifier, error) {
-	verifierSettings := smtpproof.DefaultVerifierSettings()
-	verifierSettings.KeySetMaxCount = config.Settings.ProofKeySetMaxCount
-	keySets := []*smtpproof.VerifierKeySet{}
-	for _, proofKeySet := range config.ProofKeySetsAt(now) {
-		directory, err := config.ProofKeySetDirectory(proofKeySet, configHome)
-		if err != nil {
-			return nil, err
-		}
-		keySet, err := smtpproof.OpenKeySet(directory, proofKeySet.Id)
-		if err != nil {
-			return nil, fmt.Errorf("proof key set %x does not open", proofKeySet.Id)
-		}
-		keySets = append(keySets, &smtpproof.VerifierKeySet{KeySet: keySet, NotAfter: proofKeySet.NotAfter})
+// Where smtpedge's image holds the check of a part's proof (sidecar/smtpproof/cmd/smtpproofcheck): a program of its own,
+// with no file capability, beside the block's.
+const ProofCheckPath = "/usr/local/sbin/bringyour-smtpproofcheck"
+
+// The verifier of this release's one proof (owner decision 1214), which takes no key set: a preamble that names any other
+// proof version answers KEYS. It checks each part in a process of its own, the program at path, under processor and memory
+// limits (sidecar's proofprocess), since checking costs seconds of a core over octets a stranger chose and this process
+// holds every connection. The program is asked once here for a proof of nothing, which it must refuse: one that is
+// missing or can't run gives an error and no verifier, and the block then stays not ready.
+func NewProofVerifier(ctx context.Context, config *smtpedgeservice.SmtpEdgeConfig, path string) (*smtpproof.Verifier, error) {
+	checkSettings := proofprocess.DefaultSettings()
+	checkSettings.Path = path
+	checkSettings.ProofMaxByteCount = int64(config.Settings.ProofPartMaxByteCount)
+	checker := proofprocess.NewChecker(checkSettings)
+	if err := checker.Check(ctx, nil, nil); !errors.Is(err, proofprocess.ErrProofRefused) {
+		return nil, errors.New("the proof check's program does not run")
 	}
-	verifier, err := smtpproof.NewVerifier(verifierSettings, keySets)
-	if err != nil {
-		return nil, errors.New("the proof key sets' verifying keys do not load")
-	}
-	return verifier, nil
+	return smtpproof.NewPartVerifier(smtpproof.DefaultVerifierSettings(), checker.Check)
 }
 
 // The block's platform client: SMTP receives ticketed opens and the sender's protocol messages on each one.

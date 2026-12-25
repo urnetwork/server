@@ -68,6 +68,7 @@ var intendedNetworkReportedRoutes = []string{
 	"POST /account/api-key/remove",
 	"POST /network/auth-keys",
 	"POST /network/auth-key-revoke",
+	"POST /network/auth-key-name",
 	"POST /network/revoke-session",
 	"POST /network/revoke-other-sessions",
 	// OAuth authorize and consent

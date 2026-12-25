@@ -1,6 +1,6 @@
 package model
 
-// §14.14's two §8 checks (SmtpApiGate) over api's one gate cache (C-09), which api's process installs over the cache
+// §14.14's two §8 checks (SmtpApiGate), and POST /mail/burned's (MailBurnedGate), over api's one gate cache (C-09), which api's process installs over the cache
 // its projection publishes, beside the approval gate's states and the dns scopes' labels
 // (controller.installApiProjection; sidecart3's T3 world mirrors it):
 //
@@ -17,7 +17,10 @@ package model
 //	            volunteer (§14.8). Rows that name no such repo give no sidecar read, since no copy has an audience
 //	            then; a network the cache has not loaded answers unavailable
 //
-// Neither check reads an alias, a recipient or a client IP (I-13). Safe for concurrent use.
+//	burn        POST /mail/burned (mail_burned_model.go), which takes a burn back too: AclGateView.MayBurnMailAddress,
+//	            with the standing and the unavailable answers of mail_send
+//
+// No check reads an alias, a recipient or a client IP (I-13). Safe for concurrent use.
 
 import (
 	"context"
@@ -36,6 +39,7 @@ type smtpApiCacheGate struct {
 }
 
 var _ SmtpApiGate = (*smtpApiCacheGate)(nil)
+var _ MailBurnedGate = (*smtpApiCacheGate)(nil)
 
 // The routes' §8 checks over states, the process's AclGateCache (C-09), as api's process installs them
 // (SetSmtpApiGate). A nil states answers every check unavailable.
@@ -51,6 +55,22 @@ func (self *smtpApiCacheGate) MaySendMail(ctx context.Context, networkId server.
 	// a view of this one call: its standing is the asked network's, read at now
 	standing := &smtpApiNetworkStanding{ctx: ctx, networkId: networkId, now: now}
 	decision := sidecar.NewAclGateView(self.states, standing, nil).MaySendMail(sidecar.Id(networkId), sidecar.AclSidecarSubject(sidecar.Id(sidecarId)), now)
+	switch {
+	case decision.Allowed:
+		return true, nil
+	case decision.Reason == sidecar.AclReasonNoState:
+		return false, fmt.Errorf("%w: the network's verified state or standing is not loaded", ErrSmtpApiUnavailable)
+	}
+	return false, nil
+}
+
+// See MailBurnedGate.
+func (self *smtpApiCacheGate) MayBurnMailAddress(ctx context.Context, networkId server.Id, sidecarId server.Id, now time.Time) (bool, error) {
+	if self.states == nil {
+		return false, fmt.Errorf("%w: no gate cache", ErrSmtpApiUnavailable)
+	}
+	standing := &smtpApiNetworkStanding{ctx: ctx, networkId: networkId, now: now}
+	decision := sidecar.NewAclGateView(self.states, standing, nil).MayBurnMailAddress(sidecar.Id(networkId), sidecar.Id(sidecarId), now)
 	switch {
 	case decision.Allowed:
 		return true, nil

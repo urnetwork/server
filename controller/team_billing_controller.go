@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -40,6 +41,12 @@ type NetworkTeamBillingResult struct {
 	PaymentDue bool `json:"payment_due,omitempty"`
 	// what can be bought now; absent while the plan isn't for sale
 	Offer *NetworkTeamOffer `json:"offer,omitempty"`
+	// what each paid seat adds to the storage with us that no credit pays for, all seats together
+	// (owner decision 1341); absent while seats add none
+	SeatStorageByteCount int64 `json:"seat_storage_byte_count,omitempty"`
+	// why there is no offer, where it is for this network alone: own_storage, its own devices hold its log
+	// (model.NetworkPlanSaleCheck). A store's purchase starts from the offer too, so none is taken
+	NotForSale string `json:"not_for_sale,omitempty"`
 	// each Pro that runs, and what becomes of it when the Team is bought
 	Pro []*NetworkTeamPro `json:"pro,omitempty"`
 }
@@ -71,6 +78,8 @@ type NetworkTeamBillingSeats struct {
 	Most int64 `json:"most"`
 	// the plan is from before seats were sold: they follow its members
 	Fixed bool `json:"fixed,omitempty"`
+	// the storage with us that the seats paid now include, without credit
+	StorageByteCount int64 `json:"storage_byte_count"`
 	// who waits, the longest first
 	WaitingMembers []*model.WaitingTeamMember `json:"waiting_members,omitempty"`
 }
@@ -78,7 +87,7 @@ type NetworkTeamBillingSeats struct {
 type NetworkTeamOffer struct {
 	// the seats the first price buys together
 	FirstSeats int64 `json:"first_seats"`
-	// Stripe's, before tax; a term with no price is not for sale
+	// Stripe's, which no tax is added to; a term with no price is not for sale
 	Web []*NetworkTeamWebOffer `json:"web,omitempty"`
 	// the stores' products, whose prices the store names
 	StoreProducts []*NetworkTeamStoreOffer `json:"store_products,omitempty"`
@@ -170,7 +179,7 @@ func readNetworkTeamBilling(clientSession *session.ClientSession) (*NetworkTeamB
 	ctx := clientSession.Ctx
 	now := teamSeatsNow().UTC()
 	config := &model.Pro().Team
-	result := &NetworkTeamBillingResult{Offer: networkTeamOfferOf(config, stripeTeamPrices(), model.EscrowDrawOrderOpenForCredit())}
+	result := &NetworkTeamBillingResult{Offer: networkTeamOfferOf(config, stripeTeamPrices(), model.EscrowDrawOrderOpenForCredit()), SeatStorageByteCount: model.Pro().TeamSeatStorageByteCount()}
 	server.Tx(ctx, func(tx server.PgTx) {
 		result.Subscriptions = []*NetworkTeamSubscription{}
 		result.Seats = nil
@@ -186,6 +195,11 @@ func readNetworkTeamBilling(clientSession *session.ClientSession) (*NetworkTeamB
 			Fixed:          teamSeats.Fixed,
 			WaitingMembers: model.ListWaitingTeamMembersInTx(ctx, tx, networkId),
 		}
+		planSeats := seats.Paid
+		if seats.Fixed && 0 < seats.Paid {
+			planSeats = model.TeamSeatsFixed
+		}
+		seats.StorageByteCount = max(0, model.Pro().TeamTierFor(planSeats).Sidecar.Limit("storage"))
 		result.Seats = seats
 		for _, seat := range model.LiveTeamSeatsWithQuery(ctx, tx, networkId, now) {
 			subscription := &NetworkTeamSubscription{
@@ -208,6 +222,11 @@ func readNetworkTeamBilling(clientSession *session.ClientSession) (*NetworkTeamB
 	}, server.TxReadCommitted)
 	if !result.hasFirstSeats() {
 		result.Pro = networkTeamProOf(ctx, networkId, now)
+		if err := model.NetworkPlanSaleCheck(ctx, networkId, model.NetworkPlanSaleTeam); errors.Is(err, model.ErrNetworkPlanSaleOwnStorage) {
+			result.Offer, result.NotForSale = nil, model.NetworkPlanSaleRefusalOwnStorage
+		} else if err != nil {
+			return nil, err
+		}
 	}
 	return result, nil
 }

@@ -155,13 +155,13 @@ func TestNetworkCheckLogsNamesWhatWouldBeRefusedAndWritesNothing(t *testing.T) {
 
 		before := host.Blobs.Dump()
 		code, stdout, stderr := run("test-env")
-		if code == 0 || !strings.Contains(stderr, "3 logs did not pass") {
+		if code == 0 || !strings.Contains(stderr, "4 logs did not pass") {
 			tb.Fatalf("logs that did not pass exited %d: %s", code, stderr)
 		}
 		for _, want := range []string{
 			"6 hosted logs, 1 of them of accounts that are gone",
 			"1 replayed whole",
-			"1 replayed from a later base",
+			"1 replayed only from a later base, taken as found: the entries before it are gone\n  " + fmt.Sprintf("%s  from %d to %d\n", cutId, cutAt, cutAt),
 			"1 would be refused\n  " + fmt.Sprintf("%s  at %d: base: ", forgedId, forgedAt),
 			", a base signed by " + forged.OwnerSidecarId().String(),
 			"1 not judged: they use a feature this build lacks\n  " + fmt.Sprintf("%s  at %d: ", heldId, heldAt),
@@ -172,7 +172,7 @@ func TestNetworkCheckLogsNamesWhatWouldBeRefusedAndWritesNothing(t *testing.T) {
 				tb.Fatalf("the check does not say %q:\n%s", want, stdout)
 			}
 		}
-		for _, passedId := range []server.Id{wholeId, cutId, goneId} {
+		for _, passedId := range []server.Id{wholeId, goneId} {
 			if strings.Contains(stdout, passedId.String()) {
 				tb.Fatalf("the check names %s, which it has nothing to say of:\n%s", passedId, stdout)
 			}
@@ -194,16 +194,25 @@ func TestNetworkCheckLogsNamesWhatWouldBeRefusedAndWritesNothing(t *testing.T) {
 			tb.Fatalf("the check queued %d requests", len(requests))
 		}
 
-		// with the three gone it passes
-		for _, networkId := range []server.Id{forgedId, heldId, brokenId} {
+		// with the four gone it passes
+		remove := func(networkId server.Id) {
 			for n := uint64(0); n <= 3; n += 1 {
 				if err := first.Delete(ctx, sidecar.ConfigEntryKey(sidecar.Id(networkId), n)); err != nil {
 					tb.Fatal(err)
 				}
 			}
 		}
+		for _, networkId := range []server.Id{cutId, forgedId, heldId, brokenId} {
+			remove(networkId)
+		}
 		if code, stdout, stderr := run("test-env"); code != 0 || !strings.Contains(stdout, "0 would be refused") {
 			tb.Fatalf("logs that all replay exited %d: %s\n%s", code, stderr, stdout)
+		}
+		// and a storage with no log in it is no pass
+		remove(wholeId)
+		remove(goneId)
+		if code, _, stderr := run("test-env"); code == 0 || !strings.Contains(stderr, "no log was found") {
+			tb.Fatalf("a storage with no log exited %d: %s", code, stderr)
 		}
 		if openCount != 0 {
 			tb.Fatalf("%d opens of the env were not closed", openCount)

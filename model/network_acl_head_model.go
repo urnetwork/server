@@ -272,8 +272,9 @@ func NetworkAclLogFrozenInGrace(ctx context.Context, networkId server.Id) (froze
 // The gates' own fact beside api's local_store marker (sidecar.AclGateApiSource.CommunityTier;
 // storage-community-gates, D-ACL-26, §8.9), as a gate host that holds Postgres reads
 // it, connect's and dns's: whether the network keeps its own storage
-// (NetworkKeepsOwnStorage, its caches first), as Community does and Pro without a
-// compute plan (§11.13.1). So such a network's load ends as a local store, and a
+// (NetworkKeepsOwnStorage, its caches first), as Community does, Pro without a
+// compute plan (§11.13.1), and a compute plan whose log is still with its own
+// devices. So such a network's load ends as a local store, and a
 // marker for a hosted network fails the load as before. A read that fails answers an
 // error, which fails the load too, the closed direction.
 func AclGateCommunityTier(ctx context.Context, networkId server.Id) (community bool, returnErr error) {
@@ -384,7 +385,8 @@ func lockNetworkAclHeadInTx(ctx context.Context, tx server.PgTx, networkId serve
 // downgrade grace's end once the hosted log's repos are shredded or held
 // (storage-grace-delete; FinishDowngradeGraceDelete), the two ways the row goes.
 // Each copies the row into the network's live holds first. What is kept of a
-// hosted log's move (network_log_hosted) goes with it.
+// hosted log's move (network_log_hosted, network_log_arrival and
+// network_storage_move) goes with it.
 func removeNetworkAclHeadInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
 	server.RaisePgResult(tx.Exec(
 		ctx,
@@ -402,4 +404,6 @@ func removeNetworkAclHeadInTx(ctx context.Context, tx server.PgTx, networkId ser
 		`,
 		networkId,
 	))
+	server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_log_arrival WHERE network_id = $1`, networkId))
+	server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_storage_move WHERE network_id = $1`, networkId))
 }

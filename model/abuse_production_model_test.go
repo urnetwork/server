@@ -782,8 +782,16 @@ func TestAbuseProductionCommunityGraceAndItsHoldReadAsHosted(t *testing.T) {
 		if _, err := AdvanceNetworkAclHead(ctx, world.networkId, 1, chain[:], false); err != nil {
 			t.Fatal(err)
 		}
-		// as it was before the person moved it home, and in the grace after
-		checkHosted(produce(now, DefaultAbuseProductionSettings()))
+		// before the person moved it home the network is hosted, as a compute plan's is: the store's own rows are reached,
+		// and the sockets' row, which is a network's alone that keeps its own storage, isn't
+		production := produce(now, DefaultAbuseProductionSettings())
+		if section := testProductionSection(t, production, "push_history"); section.State != AbuseProductionStateExported || len(section.Records) != 1 {
+			t.Errorf("push_history before the move: %+v", section)
+		}
+		if section := testProductionSection(t, production, "socket_registrations"); section.State != AbuseProductionStateNotReached || len(section.Records) != 0 {
+			t.Errorf("socket_registrations before the move: %+v", section)
+		}
+		// in the grace after the move
 		server.Tx(ctx, func(tx server.PgTx) {
 			Testing_SetNetworkLogMovedInTx(ctx, tx, world.networkId, now.Add(-time.Hour))
 		})

@@ -668,3 +668,55 @@ func TestScimNetworkTeamBearerSource(t *testing.T) {
 		connect.AssertEqual(t, status, http.StatusOK)
 	})
 }
+
+// The team's last Owner isn't deactivated, by a DELETE or by active false, and stays an Owner with nothing queued: only
+// an Owner's signature makes another one. With a second Owner the first may go. The queue names the rights that a
+// deactivated person held.
+func TestScimKeepsTheLastOwner(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newScimFixture(t, "scim-last-owner")
+		owner := self.path("/Users/" + self.owner.MemberId.String())
+		for name, act := range map[string]func() int{
+			"DELETE": func() int {
+				status, _, _ := self.do(t, "DELETE", owner, nil)
+				return status
+			},
+			"PATCH": func() int {
+				status, _, _ := self.do(t, "PATCH", owner, map[string]any{
+					"schemas":    []string{schemaPatchOp},
+					"Operations": []map[string]any{{"op": "replace", "path": "active", "value": false}},
+				})
+				return status
+			},
+		} {
+			if status := act(); status != http.StatusConflict {
+				t.Errorf("%s of the last Owner answered %d", name, status)
+			}
+		}
+		connect.AssertEqual(t, model.GetNetworkMember(self.ctx, self.owner.MemberId) != nil, true)
+		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindMemberRevoke)), 0)
+
+		self.addMember(t, "second.owner@example.com", model.NetworkMemberRoleOwner)
+		status, _, _ := self.do(t, "DELETE", owner, nil)
+		connect.AssertEqual(t, status, http.StatusNoContent)
+		connect.AssertEqual(t, model.GetNetworkMember(self.ctx, self.owner.MemberId) == nil, true)
+
+		helper := self.addMember(t, "helper@example.com", model.NetworkMemberRoleMember)
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				self.ctx, `UPDATE network_member SET rights = $2 WHERE member_id = $1`,
+				helper.MemberId, int32(sidecar.MemberRightRead|sidecar.MemberRightPeople),
+			))
+		})
+		status, _, _ = self.do(t, "DELETE", self.path("/Users/"+helper.MemberId.String()), nil)
+		connect.AssertEqual(t, status, http.StatusNoContent)
+		for _, change := range self.queued(t, model.NetworkScimChangeKindMemberRevoke) {
+			if *change.MemberId != helper.MemberId {
+				continue
+			}
+			detail := &model.NetworkScimMemberRevokeDetail{}
+			connect.AssertEqual(t, json.Unmarshal(change.Detail, detail), nil)
+			connect.AssertEqual(t, detail.Rights, []string{"read", "people"})
+		}
+	})
+}

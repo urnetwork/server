@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -62,6 +63,8 @@ type teamStripeTestEnv struct {
 	// the next change's charge is refused, or its answer is lost after it was made
 	declineNextCharge      bool
 	loseNextUpdateResponse bool
+	// the next change whose key ends with this step is refused for another reason than the card
+	refuseUpdateStep string
 	// each customer's balance: credits are negative
 	balances map[string][]map[string]any
 
@@ -129,6 +132,13 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 			uiMode = StripeUiModeHosted
 		}
 		expiresAt, _ := strconv.ParseInt(form.Get("expires_at"), 10, 64)
+		// Stripe answers every key it was given
+		metadata := map[string]string{}
+		for name := range form {
+			if key, ok := strings.CutPrefix(name, "metadata["); ok {
+				metadata[strings.TrimSuffix(key, "]")] = form.Get(name)
+			}
+		}
 		s := map[string]any{
 			"id":                     sessionId,
 			"object":                 "checkout.session",
@@ -138,7 +148,7 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 			"status":                 "open",
 			"client_reference_id":    form.Get("client_reference_id"),
 			"redirect_on_completion": form.Get("redirect_on_completion"),
-			"metadata":               map[string]string{stripeMetadataTeam: form.Get("metadata[team]")},
+			"metadata":               metadata,
 			"expires_at":             expiresAt,
 			"created":                teamCheckoutNow().Unix(),
 			"url":                    "https://checkout.stripe.example/c/" + sessionId,
@@ -283,6 +293,11 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 				return
 			}
 			writeJson(w, http.StatusOK, sub)
+			return
+		}
+		if step := env.refuseUpdateStep; step != "" && strings.HasSuffix(key, "/"+step) {
+			env.refuseUpdateStep = ""
+			writeJson(w, http.StatusBadRequest, map[string]any{"error": map[string]any{"type": "invalid_request_error", "message": "refused"}})
 			return
 		}
 		items, charge := env.changedItemsWithLock(sub, "", r.PostForm)

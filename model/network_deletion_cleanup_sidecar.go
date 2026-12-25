@@ -77,6 +77,8 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "network_acl_head", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
 	{table: "network_config_handback", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
 	{table: "network_log_hosted", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
+	{table: "network_log_arrival", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
+	{table: "network_storage_move", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
 	{table: "network_quota_state", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
 	{table: "network_acl_share", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_bridge_share", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
@@ -95,6 +97,7 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "team_seat_grant", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "team_seat_change", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_network", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
+	{table: "mail_network_off", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_direct_mx", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_dns_check", linked: server.SidecarMailDnsLinked, end: deletedNetworkSidecarGone},
 	// a check's history cascades with it, after a live hold has copied it
@@ -102,6 +105,7 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "smtp_dmarc_source", linked: server.SidecarMailDnsLinked, end: deletedNetworkSidecarGone},
 	{table: "network_dns_zone", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
 	{table: "network_dns_record", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
+	{table: "network_dns_burned_label", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
 	// QD-1621 (the file header): "withdrawn at once when their network is deleted" (dns-1), "the account row with its
 	// domain" (cert-1), and "deleted with the network" or "while set" (compute-1, compute-2, compute-3, compute-6)
 	{table: "network_dns_custom_host", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},

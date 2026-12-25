@@ -705,10 +705,10 @@ func TestMigrationsCurrentSuffixConcurrentIndexReadiness(t *testing.T) {
 // the recorded head can distinguish missing columns from a later replacement.
 func TestMigrationsDeviceClientVersionPublicationBoundary(t *testing.T) {
 	const published = 852
-	known := server.RegisteredMigrationCount()
+	known := migrationCatalogAuthorityHead(migrationCurrentSuffixContracts())
 	head := server.MigrationCount()
 	if known < published || head < known {
-		t.Fatalf("device version %d requires a registered migration, got registered=%d linked=%d", published, known, head)
+		t.Fatalf("device version %d requires a known migration, got known=%d linked=%d", published, known, head)
 	}
 	artifact := migrationCurrentSuffixTestContract(t, published).artifact
 	observe := func(version int, present bool) Alerts {

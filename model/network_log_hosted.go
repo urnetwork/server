@@ -67,6 +67,36 @@ func networkLogStays(ctx context.Context, networkId server.Id) (stays bool, retu
 	return
 }
 
+// Whether the log of the network $1 is with its own devices, as SQL: a sidecar of it that lives enrolled while its plan
+// kept its own storage, or took the place of one that did (NetworkHasCommunityEnrolledSidecar), and our servers hold no log of it, marked or by its head
+// row, nor a copy it left here as it moved home. It is NetworkLogLocal's answer for a network whose plan came with
+// hosted storage later, on Postgres alone. api cannot see whether such a device ever wrote the log: one that could not
+// hold it answers true too. False in a binary that does not link what it reads.
+func networkLogAtHomeSql() string {
+	if !server.SidecarMg1Linked() || !server.SidecarMg2Linked() {
+		return `false`
+	}
+	return `(
+		NOT ` + networkLogStaysSql(`$1`) + ` AND
+		NOT EXISTS (SELECT 1 FROM network_acl_head WHERE network_acl_head.network_id = $1) AND
+		CASE
+		WHEN EXISTS (
+			SELECT 1 FROM network_sidecar_limit WHERE network_id = $1 AND limit_key = '` + quotaStorageLimitKey + `' AND limit_value <> 0
+		) THEN ` + networkCommunityEnrolledSidecarSql(true) + `
+		ELSE ` + networkCommunityEnrolledSidecarSql(!networkStoragePlanRulesLinked()) + `
+		END
+	)`
+}
+
+// networkLogAtHomeSql while the rule that a network's own devices hold its log is on in this process
+// (NetworkLogLocalSettings.CommunityLocal), and false before: without it every gate asks for the log our servers hold.
+func networkOwnStorageLogAtHomeSql() string {
+	if !GetNetworkLogLocalSettings().CommunityLocal {
+		return `false`
+	}
+	return networkLogAtHomeSql()
+}
+
 // Marks in tx that our servers hold the network's log since now, once.
 func holdNetworkLogInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) {
 	server.RaisePgResult(tx.Exec(

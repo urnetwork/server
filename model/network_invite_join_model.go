@@ -11,10 +11,10 @@ package model
 //	         one-time secret (sidecar's config_invite.go), which no request
 //	         carries. A device has one row, which a later post replaces
 //	list     GET /network/member-invite-joins?after=<sidecar_id>, a person's own
-//	         sign-in whose role may create an invite, never an API key's or an
+//	         sign-in whose role or rights may create an invite, never an API key's or an
 //	         admin token's (networkInviterInTx is both routes'). A device's own
 //	         credential, `ur`'s daemon's, reads the joins for the invites its
-//	         member made and no other, under the same role at that moment
+//	         member made and no other, under the same rule at that moment
 //
 // The proof itself is checked by no one here: the server never has the secret it
 // is made with. The answer calls the joins unverified, and only the device that
@@ -301,7 +301,7 @@ func (self *networkInviteJoins) get(args *GetNetworkMemberInviteJoinsArgs, clien
 	var result *GetNetworkMemberInviteJoinsResult
 	server.Tx(ctx, func(tx server.PgTx) {
 		result = nil
-		if !networkInviterInTx(ctx, tx, byJwt, now) ||
+		if _, permitted := networkInviterInTx(ctx, tx, byJwt, now); !permitted ||
 			(inviterMemberId != nil && !networkInviteJoinStandsInTx(ctx, tx, byJwt, deviceSidecarId)) {
 			return
 		}

@@ -22,12 +22,15 @@ func TestRefreshTeamSeatsGivesAFreedSeat(t *testing.T) {
 		networkId, clientSession := newTeamStripeTestNetwork(t, ctx)
 		now := server.NowUtc()
 		server.Tx(ctx, func(tx server.PgTx) {
+			_, err := model.AddTeamGrantInTx(ctx, tx, networkId, now.Add(-time.Hour), now.Add(30*24*time.Hour), 0)
+			server.Raise(err)
 			server.Raise(model.PutTeamSeatInTx(ctx, tx, &model.TeamSeat{
 				Market: model.SubscriptionMarketStripe, SubscriptionRef: "sub_synthetic_job", NetworkId: networkId,
 				BaseSeatCount: 3, SeatCount: 3, NextSeatCount: 3, Renews: true,
 				StartTime: now.Add(-time.Hour), PeriodStartTime: now.Add(-time.Hour), PeriodEndTime: now.Add(30 * 24 * time.Hour),
 			}))
 		})
+		model.UpdateProNetwork(ctx, networkId)
 		for index := range 3 {
 			testAddTeamMember(t, ctx, networkId, model.NetworkMemberRoleMember, index)
 		}

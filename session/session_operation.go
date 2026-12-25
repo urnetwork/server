@@ -47,6 +47,12 @@ type RevokeSessionArgs struct {
 }
 type RevokeOtherSessionsArgs struct {
 	OperationId server.Id `json:"operation_id"`
+	// The session of the caller's own device, where that is another one than the
+	// caller's: a desktop app keeps no sign-in on disk, so its device works by the
+	// client of an earlier sign-in, and the app asks for a new one for the
+	// account's pages (sidecar D-SDK-11, owner decision 1304). It is kept beside
+	// the caller's.
+	DeviceSessionId *server.Id `json:"device_session_id,omitempty"`
 }
 
 type storedSessionOperation struct {
@@ -232,7 +238,7 @@ func EnforceSessionOperation(ctx context.Context, networkId, operationId server.
 		}
 		// only now can a recheck read the refusal (session_revocation_event.go)
 		announceSessionRevocation(ctx, networkId)
-		receipt.SessionId = op.Target
+		receipt.SessionId = sessionOperationTarget(op.Action, op.Target)
 		receipt.KeptSessionId = op.Keep
 		receipt.State = "enforced"
 		result = receipt
@@ -276,12 +282,27 @@ func RevokeOtherNetworkSessions(args *RevokeOtherSessionsArgs, clientSession *Cl
 		}
 		return nil, sessionError("session_upgrade_required")
 	}
-	if err := prepareSessionOperation(clientSession, args.OperationId, "others", nil, clientSession.ByJwt.SessionId); err != nil {
+	// kept as the operation's target, which "others" has no other use for
+	deviceSessionId := args.DeviceSessionId
+	if deviceSessionId != nil && (*deviceSessionId == (server.Id{}) || *deviceSessionId == *clientSession.ByJwt.SessionId) {
+		deviceSessionId = nil
+	}
+	if err := prepareSessionOperation(clientSession, args.OperationId, "others", deviceSessionId, clientSession.ByJwt.SessionId); err != nil {
 		return nil, sessionOperationApiError(args.OperationId, err)
 	}
 	result, err := EnforceSessionOperation(clientSession.Ctx, clientSession.ByJwt.NetworkId, args.OperationId)
 	return result, sessionOperationApiError(args.OperationId, err)
 }
+
+// The session an operation of action ends, as its answer names it: the target
+// of "others" is one it keeps (RevokeOtherSessionsArgs.DeviceSessionId).
+func sessionOperationTarget(action string, target *server.Id) *server.Id {
+	if action == "others" {
+		return nil
+	}
+	return target
+}
+
 func GetSessionOperation(clientSession *ClientSession, operationId server.Id) (result *SessionOperationResult, err error) {
 	if clientSession.ByJwt.ClientId != nil {
 		return nil, sessionError("network_credential_required")
@@ -308,7 +329,7 @@ func GetSessionOperation(clientSession *ClientSession, operationId server.Id) (r
 					return err
 				}
 				announceSessionRevocation(clientSession.Ctx, clientSession.ByJwt.NetworkId)
-				receipt.SessionId = op.Target
+				receipt.SessionId = sessionOperationTarget(op.Action, op.Target)
 				receipt.KeptSessionId = op.Keep
 				receipt.State = "enforced"
 				result = receipt

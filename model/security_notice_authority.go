@@ -8,6 +8,8 @@ package model
 //	             admits agents until it ends (TEAM-M2-16's effects)
 //	admin_set    the AdminSet changed: its members' roles or its threshold
 //	             (TEAM-M2-16's effects)
+//	role_rights  what a team's own roles let somebody manage changed, or a
+//	             member who held such a right was removed
 //	idp          a team gained an OIDC IdP, which signs members in
 //	             (TEAM-M6-05)
 //	domain       a team added a domain to verify, and domain_verified when it
@@ -48,6 +50,7 @@ const SecurityNoticeNetworkAuthority = "network_authority"
 const (
 	SecurityNetworkAuthorityDelegation = "delegation"
 	SecurityNetworkAuthorityAdminSet   = "admin_set"
+	SecurityNetworkAuthorityRoleRights = "role_rights"
 	SecurityNetworkAuthorityIdp        = "idp"
 	SecurityNetworkAuthorityDomain     = "domain"
 	// the domain's TXT record was found

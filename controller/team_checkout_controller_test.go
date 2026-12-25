@@ -25,7 +25,9 @@ func testTeamPrices() model.Testing_TeamPrices {
 		SeatYearUsd:    80,
 		IncludedSeats:  3,
 		TransferTibUsd: 3,
-		SeatQuotas:     []string{"data", "smtp_connections_per_day", "dns_entries", "tls_endpoints"},
+		SeatQuotas:     []string{"data", "storage", "smtp_connections_per_day", "dns_entries", "tls_endpoints"},
+
+		StorageByteCount: 10_000_000_000,
 	}
 }
 

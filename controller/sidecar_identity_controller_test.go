@@ -323,6 +323,10 @@ func TestTeamEnrollmentCarriesItsCurrentMembershipIntoBrowserApproval(t *testing
 			var err error
 			member, err = model.AddNetworkMemberInTx(f.ctx, tx, &model.AddNetworkMemberArgs{NetworkId: f.networkId, UserId: creatorId, Role: model.NetworkMemberRoleAdmin})
 			server.Raise(err)
+			// a team takes its first device once it is paid
+			now := server.NowUtc()
+			_, err = model.AddTeamGrantInTx(f.ctx, tx, f.networkId, now.Add(-time.Hour), now.Add(30*24*time.Hour), 0)
+			server.Raise(err)
 		})
 		signIn := model.ResolveNetworkSignIn(f.ctx, creatorId, f.networkId, server.NowUtc())
 		if signIn == nil || signIn.MemberId == nil || *signIn.MemberId != member.MemberId {

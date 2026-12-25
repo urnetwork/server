@@ -28,15 +28,23 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// One call of the mail routes with authorization, its status and decoded body.
+// One call of the mail routes with authorization, its status and decoded body, a refusal's where it has one.
 func testMailCall(t testing.TB, ctx context.Context, method string, path string, authorization string) (int, map[string]any) {
+	t.Helper()
+	return testMailCallBody(t, ctx, method, path, authorization, "")
+}
+
+// The same with a body.
+func testMailCallBody(t testing.TB, ctx context.Context, method string, path string, authorization string, requestBody string) (int, map[string]any) {
 	t.Helper()
 	apiRouter := router.NewRouter(ctx, []*router.Route{
 		router.NewRoute("POST", "/mail/enable", MailEnable),
 		router.NewRoute("POST", "/mail/disable", MailDisable),
+		router.NewRoute("POST", "/mail/enable-again", MailEnableAgain),
 		router.NewRoute("GET", "/mail/status", GetMailStatus),
+		router.NewRoute("POST", "/mail/burned", MailBurned),
 	})
-	request := httptest.NewRequest(method, path, strings.NewReader(""))
+	request := httptest.NewRequest(method, path, strings.NewReader(requestBody))
 	request.RemoteAddr = "127.0.0.1:54321"
 	if authorization != "" {
 		request.Header.Set("Authorization", authorization)
@@ -47,6 +55,10 @@ func testMailCall(t testing.TB, ctx context.Context, method string, path string,
 	if w.Code == http.StatusOK {
 		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 			t.Fatalf("%s %s answered no json: %q", method, path, w.Body.String())
+		}
+	} else if strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s %s refused with no json: %q", method, path, w.Body.String())
 		}
 	}
 	return w.Code, body
@@ -162,7 +174,8 @@ func TestMailEnableAndStatusRoutes(t *testing.T) {
 }
 
 // POST /mail/disable takes the owner's own sign-in alone, whatever the mxedge gate says: a device's token, which may
-// turn mail on, may not turn it off, and turning it off twice answers that nothing changed.
+// turn mail on, may not turn it off, and turning it off twice answers that nothing changed. From then on a device's
+// enable is refused with the code mail_turned_off, and POST /mail/enable-again takes the owner's own sign-in too.
 func TestMailDisableRoute(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -211,8 +224,78 @@ func TestMailDisableRoute(t *testing.T) {
 				t.Fatalf("the owner's disable: %d %v, want %t", status, body, want)
 			}
 		}
-		if status, body := testMailCall(t, ctx, "GET", "/mail/status", clientBearer); status != http.StatusOK || body["enabled"] != false {
+		if status, body := testMailCall(t, ctx, "GET", "/mail/status", clientBearer); status != http.StatusOK || body["enabled"] != false || body["turned_off_time"] == nil {
 			t.Fatalf("the status a receiver reads: %d %v", status, body)
+		}
+
+		// on again: behind the mxedge gate as any enable, and the same person's act as off
+		if status, _ := testMailCall(t, ctx, "POST", "/mail/enable-again", ownerBearer); status != http.StatusServiceUnavailable {
+			t.Errorf("on again behind a closed gate answered %d", status)
+		}
+		defer server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  mxedge: {enabled: true, networks: [%q]}\n", networkId))()
+		if status, body := testMailCall(t, ctx, "POST", "/mail/enable", clientBearer); status != http.StatusForbidden || body["code"] != model.MailTurnedOffCode {
+			t.Errorf("a device's enable after the owner's off: %d %v", status, body)
+		}
+		for name, refused := range map[string]struct {
+			bearer string
+			status int
+		}{
+			"no bearer":        {bearer: "", status: http.StatusUnauthorized},
+			"a device's token": {bearer: clientBearer, status: http.StatusForbidden},
+		} {
+			if status, _ := testMailCall(t, ctx, "POST", "/mail/enable-again", refused.bearer); status != refused.status {
+				t.Errorf("on again by %s answered %d, want %d", name, status, refused.status)
+			}
+		}
+		if status, _ := testMailCall(t, ctx, "POST", "/mail/enable-again", strangerBearer); status == http.StatusOK {
+			t.Error("a token of a person who doesn't own the network turned mail on again")
+		}
+		if model.GetMailNetwork(ctx, networkId) != nil {
+			t.Fatal("a refused caller turned mail on again")
+		}
+		status, body := testMailCall(t, ctx, "POST", "/mail/enable-again", ownerBearer)
+		mailNetwork := model.GetMailNetwork(ctx, networkId)
+		if enabledTime, _ := body["enabled_time"].(float64); status != http.StatusOK || mailNetwork == nil || int64(enabledTime) != mailNetwork.CreateTime.UnixMilli() {
+			t.Fatalf("the owner's on again: %d %v, row %+v", status, body, mailNetwork)
+		}
+		if status, again := testMailCall(t, ctx, "POST", "/mail/enable", clientBearer); status != http.StatusOK || again["enabled_time"] != body["enabled_time"] {
+			t.Errorf("a device's enable once mail is on again: %d %v, first %v", status, again, body)
+		}
+		if status, body := testMailCall(t, ctx, "GET", "/mail/status", clientBearer); status != http.StatusOK || body["enabled"] != true || body["turned_off_time"] != nil {
+			t.Fatalf("the status a receiver reads once mail is on again: %d %v", status, body)
+		}
+	})
+}
+
+// POST /mail/burned's callers: dark with no dns root, then for a sidecar's own client alone, so neither a sign-in nor a
+// client that is no sidecar writes a record.
+func TestMailBurnedRouteIsASidecars(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		root := fmt.Sprintf("m%s.example.", strings.ReplaceAll(server.NewId().String()[24:], "-", ""))
+		if err := model.EnsureDnsRoot(ctx, root); err != nil {
+			t.Fatal(err)
+		}
+		networkId, userId, deviceId, clientId := server.NewId(), server.NewId(), server.NewId(), server.NewId()
+		model.Testing_CreateNetwork(ctx, networkId, "mail-"+strings.ReplaceAll(networkId.String()[24:], "-", ""), userId)
+		model.Testing_CreateDevice(ctx, networkId, deviceId, clientId, "phone", "mail")
+		byJwt := session.NewByJwt(networkId, userId, "mail", false, false)
+		clientBearer := "Bearer " + byJwt.Client(deviceId, clientId).Testing_Sign()
+		body := `{"statement":"AAAA"}`
+
+		restoreRoot := model.Testing_SetDnsUserRoot("")
+		if status, _ := testMailCallBody(t, ctx, "POST", "/mail/burned", clientBearer, body); status != http.StatusServiceUnavailable {
+			t.Errorf("with no root it answered %d", status)
+		}
+		restoreRoot()
+		defer model.Testing_SetDnsUserRoot(root)()
+		if status, _ := testMailCallBody(t, ctx, "POST", "/mail/burned", "", body); status != http.StatusUnauthorized {
+			t.Errorf("no bearer answered %d", status)
+		}
+		for name, bearer := range map[string]string{"a sign-in": "Bearer " + byJwt.Testing_Sign(), "a client that is no sidecar": clientBearer} {
+			if status, _ := testMailCallBody(t, ctx, "POST", "/mail/burned", bearer, body); status == http.StatusOK || http.StatusInternalServerError <= status {
+				t.Errorf("%s answered %d", name, status)
+			}
 		}
 	})
 }

@@ -27,6 +27,8 @@ import (
 func newStorageSuspensionWorld(t testing.TB, age time.Duration) (*testGraceWorld, *testGraceNetwork, time.Time) {
 	t.Helper()
 	ctx := t.Context()
+	// no plan includes storage, so what the network stores is all unpaid
+	t.Cleanup(model.Testing_SetNetworkStorageIncluded(0, 0))
 	world := newTestGraceWorld(t, ctx, true)
 	world.observe = true
 	world.storage = &StorageSuspensionDeps{
