@@ -23177,8 +23177,10 @@ establish:
   it could not tell a charge from history: for Google it is the note
   `deleted accounts with an in-window Google Play renewal` alone. A Play charge
   for a deleted account is recorded as `credit_unfulfillable`
-  (`destination_deleted`) and raises `payment-credit-unfulfillable`. The Apple
-  and Google store
+  (`destination_deleted`) and raises `payment-credit-unfulfillable`. That event
+  is written once per purchase token and read for 24 hours, so later charges
+  of the same purchase raise nothing, and it needs Google's notification: the
+  scheduled poll ends quietly for a deleted account. The Apple and Google store
   workflows remain separate from Stripe cancellation. A gamma plan renews
   through our own biller, not a store. Before server commit `57f98311f`,
   account deletion neither refused nor cancelled it, the account's
