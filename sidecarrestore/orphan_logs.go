@@ -17,11 +17,12 @@ package sidecarrestore
 //	         changed), it moves each repo the log names that is active, or still deleted under a RepoDelete of its
 //	         own, to shredding{deletion_id = the incident id} by If-Match, which needs no signer, as DELETE with now
 //	         does, and queues §11.12's shred for each repo shredding under the incident. A repo shredding or
-//	         shredded under another deletion is left to that deletion's shred. It looks again on an interval until
-//	         every repo is shredded, and only then deletes the log's projrows/ and then its proj/ objects. A hold
-//	         covering the network keeps the log to its end, read at the bound before each DELETE, as it keeps the
-//	         repos at their shreds' own step; and nothing runs while sidecar.yml's reseed or restore_hold is on,
-//	         when the network's rows may only not have been loaded yet
+//	         shredded under another deletion is left to that deletion's shred, and one the network moved to another
+//	         store left nothing here to shred. It looks again on an interval until every other repo is shredded,
+//	         and only then deletes the log's projrows/ and then its proj/ objects. A hold covering the network keeps
+//	         the log to its end, read at the bound before each DELETE, as it keeps the repos at their shreds' own
+//	         step; and nothing runs while sidecar.yml's reseed or restore_hold is on, when the network's rows may
+//	         only not have been loaded yet
 //
 // The incident's time is the step's first run under it: the list keeps when the orphans' repos go shredding
 // (orphan-shred-at), so a rerun lists every row as the first did and queues the same job, which the queue coalesces.
@@ -42,7 +43,6 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
-	"github.com/urnetwork/sidecar/protocol"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -71,7 +71,9 @@ const (
 	// followed by the time the job moves it, or moved it, to shredding under the incident
 	orphanRepoShreddingAtPrefix = "shredding at "
 	// shredding or shredded under another deletion, whose shred the job waits for
-	orphanRepoPast      = "already shredding or shredded"
+	orphanRepoPast = "already shredding or shredded"
+	// its content is in the store the network moved it to, and the tombstone left here holds none
+	orphanRepoMovedAway = "moved away"
 	orphanRepoNotPlaced = "never placed"
 	// an active or deleted repo of a held log: it stays as it is
 	orphanRepoKept = "kept with its held log"
@@ -237,6 +239,8 @@ func orphanRepoDetail(read *EvsRepoRead, incidentId sidecar.Id, held bool, shred
 		return orphanRepoNotPlaced
 	case read.Left != "":
 		return orphanRepoOtherPrefix + read.Left
+	case read.MovedAway():
+		return orphanRepoMovedAway
 	case read.Movable() && held:
 		return orphanRepoKept
 	case read.Movable(), read.MovedUnder(incidentId) && !held:
@@ -439,7 +443,7 @@ func RunOrphanLogJob(ctx context.Context, deps *OrphanLogDeps, args []byte) erro
 		switch {
 		case read.Left != "":
 			return fmt.Errorf("%w: repo %s: %s", ErrOrphanRepoLeft, repoId, read.Left)
-		case read.Shredded(), read.Object.GetState() == protocol.EvsRepoState_EVS_REPO_MOVED:
+		case read.Shredded(), read.MovedAway():
 			// nothing of it is left here to shred
 		case read.MovedUnder(incidentId):
 			// moved now or by a run before, which may have ended before it queued the shred: queued again, it

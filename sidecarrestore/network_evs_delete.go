@@ -58,8 +58,8 @@ type EvsRepoRead struct {
 	// repo/ and its ETag, nil when the repo was never placed or its create never wrote repo/
 	Object *protocol.EvsRepoObject
 	Etag   string
-	// why a signerless move cannot take it, empty when it can: a state no such move takes (keying, or a migration's
-	// moving, arriving or moved), or an active or deleted repo/ naming another network
+	// why a signerless move cannot take it, empty when it can or when nothing is left for one: a state no such move
+	// takes (keying, or a migration's moving or arriving), or an active or deleted repo/ naming another network
 	Left string
 }
 
@@ -88,6 +88,11 @@ func (self *EvsRepoRead) MovedUnder(deletionId sidecar.Id) bool {
 	return err == nil && named == deletionId
 }
 
+// Whether its content moved to another store of the network's, leaving a tombstone that holds none (QD-1559).
+func (self *EvsRepoRead) MovedAway() bool {
+	return self.Object != nil && self.Object.GetState() == protocol.EvsRepoState_EVS_REPO_MOVED
+}
+
 // Whether nothing of it is left to shred: never placed, or shredded under any deletion.
 func (self *EvsRepoRead) Shredded() bool {
 	return self.Object == nil || self.Object.GetState() == protocol.EvsRepoState_EVS_REPO_SHREDDED
@@ -110,7 +115,7 @@ func ReadPlacedRepo(ctx context.Context, blobs sidecar.BlobStore, firstCluster s
 }
 
 // repo/ on the repo's cluster. No signerless move takes a keying repo, which no transition takes to shredding, nor an
-// active or deleted one whose repo/ names another network.
+// active or deleted one whose repo/ names another network. One that moved away needs none.
 func RereadRepo(ctx context.Context, cluster sidecar.BlobCluster, networkId server.Id, repoId sidecar.Id) (*EvsRepoRead, error) {
 	object, etag, err := sidecar.ReadEvsRepoObject(ctx, cluster, repoId)
 	if errors.Is(err, sidecar.ErrEvsRepoNotFound) {
@@ -125,7 +130,7 @@ func RereadRepo(ctx context.Context, cluster sidecar.BlobCluster, networkId serv
 		if len(object.GetNetworkId()) == 16 && sidecar.Id(object.GetNetworkId()) != sidecar.Id(networkId) {
 			read.Left = repoLeftAnotherNetwork
 		}
-	case protocol.EvsRepoState_EVS_REPO_SHREDDING, protocol.EvsRepoState_EVS_REPO_SHREDDED:
+	case protocol.EvsRepoState_EVS_REPO_SHREDDING, protocol.EvsRepoState_EVS_REPO_SHREDDED, protocol.EvsRepoState_EVS_REPO_MOVED:
 	default:
 		read.Left = object.GetState().String()
 	}
