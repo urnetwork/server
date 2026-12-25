@@ -155,14 +155,17 @@ func TestBlockVerifierDropsASetPastItsNotAfter(t *testing.T) {
 	// the retired set's directory is gone: a set past its not_after needs none
 	retiredId := sha256.Sum256([]byte("a retired set's keyset.json"))
 	retired := hex.EncodeToString(retiredId[:])
+	// a verifier asks the clock at every session, so the days stand around the day the test runs
+	now := time.Now().UTC().Truncate(time.Second)
+	retiringNotAfter := now.AddDate(0, 0, 13)
 	config, err := smtpedgeservice.LoadSmtpEdgeConfig([]byte(testProofKeysConfig+"proof_key_sets:\n"+
 		"  - {id: "+kept+", directory: smtpproof-keys/kept}\n"+
-		"  - {id: "+retiring+", directory: smtpproof-keys/retiring, not_after: 2026-12-01T00:00:00Z}\n"+
-		"  - {id: "+retired+", directory: smtpproof-keys/removed, not_after: 2026-11-01T00:00:00Z}\n"), 0)
+		"  - {id: "+retiring+", directory: smtpproof-keys/retiring, not_after: "+retiringNotAfter.Format(time.RFC3339)+"}\n"+
+		"  - {id: "+retired+", directory: smtpproof-keys/removed, not_after: "+now.AddDate(0, 0, -17).Format(time.RFC3339)+"}\n"), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := NewProofVerifier(config, home, time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC))
+	verifier, err := NewProofVerifier(config, home, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +179,7 @@ func TestBlockVerifierDropsASetPastItsNotAfter(t *testing.T) {
 		}
 	}
 	// a block started after the retiring set's not_after holds the kept set alone
-	later, err := NewProofVerifier(config, home, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	later, err := NewProofVerifier(config, home, retiringNotAfter)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +191,7 @@ func TestBlockVerifierDropsASetPastItsNotAfter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	empty, err := NewProofVerifier(none, home, time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC))
+	empty, err := NewProofVerifier(none, home, now)
 	if err != nil || empty == nil {
 		t.Fatalf("a file with no proof_key_sets: %v", err)
 	}

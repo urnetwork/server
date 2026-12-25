@@ -549,13 +549,23 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §7.5's invitations and network switching (TEAM-M6-04)
 		router.NewRoute("POST", "/network/member-invite", handlers.CreateNetworkMemberInvite),
 		router.NewRoute("POST", "/network/member-invite-accept", handlers.AcceptNetworkMemberInvite),
+		// the proof an invited person's first device sends the device that invited them
+		router.NewRoute("POST", "/network/member-invite-join", handlers.NetworkMemberInviteJoin),
+		router.NewRoute("GET", "/network/member-invite-joins", handlers.GetNetworkMemberInviteJoins),
 		router.NewRoute("POST", "/auth/network-switch", handlers.NetworkSwitch),
 		// AN-12's reads: the person's networks for the switcher, and a team's IdP,
 		// SCIM, domains and seats for its Owners and Admins
 		router.NewRoute("GET", "/account/networks", handlers.GetAccountNetworks),
 		router.NewRoute("GET", "/network/team-settings", handlers.GetNetworkTeamSettings),
+		// owner decision 1145: whether the team pays for its members at other networks' sites
+		router.NewRoute("GET", "/network/team-charges", handlers.GetNetworkTeamCharges),
+		router.NewRoute("POST", "/network/team-charges", handlers.SetNetworkTeamCharges),
 		// §20.5's Becoming Team: the checkout that buys a team network its tier (QUOTA-M6-02)
 		router.NewRoute("POST", "/network/team-checkout", handlers.TeamCheckout),
+		// §20.9's seats: what bills a team, and adding and removing its seats
+		router.NewRoute("GET", "/network/team-billing", handlers.GetNetworkTeamBilling),
+		router.NewRoute("POST", "/network/team-seats-quote", handlers.TeamSeatsQuote),
+		router.NewRoute("POST", "/network/team-seats", handlers.TeamSeats),
 		router.NewRoute("POST", "/network/idp", handlers.CreateNetworkIdp),
 		router.NewRoute("GET", "/auth/sso/callback", handlers.NetworkSsoCallback),
 		// §7.6's verified domains and the discovery that routes them (TEAM-M6-06)
@@ -603,6 +613,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §6.16's summons of another admitted device of the caller's member, dark until MG1 and the wake switch
 		// (PROTO-M8-02)
 		router.NewRoute("POST", "/sidecar/wake", handlers.SidecarWake),
+		// the caller's own member's devices that wait to be let in, for `ur devices` (decision 1232)
+		router.NewRoute("GET", "/sidecar/waiting", handlers.GetSidecarWaiting),
 		// §6.8's Local stores: a Community store's holder asks for the content-free evs hints of its sleeping
 		// subscribers, dark until MG1 and the wake switch (D-PROTO-24; storage-hints-wake)
 		router.NewRoute("POST", "/sidecar/hint", handlers.SidecarHint),
@@ -610,6 +622,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/sidecar/close", handlers.SidecarClose),
 		// §15.15's mail routes: mail on for a network, and its status; dark until MG7 and a dns root (MAIL-M7-22)
 		router.NewRoute("POST", "/mail/enable", handlers.MailEnable),
+		router.NewRoute("POST", "/mail/disable", handlers.MailDisable),
 		router.NewRoute("GET", "/mail/records", handlers.GetMailRecords),
 		router.NewRoute("POST", "/mail/records/check", handlers.CheckMailRecords),
 		router.NewRoute("POST", "/mail/records/repair", handlers.RepairMailRecords),

@@ -265,7 +265,7 @@ func TestBridgeShareRefusalsThroughTheRoutesOnT3(t *testing.T) {
 				t.Fatal(err)
 			}
 			codeHash := sha256.Sum256(code)
-			hostKey := make([]byte, 32)
+			hostKey := make([]byte, bridge.SigningPublicKeyByteCount)
 			if _, err := rand.Read(hostKey); err != nil {
 				t.Fatal(err)
 			}

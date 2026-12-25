@@ -141,6 +141,20 @@ var accountMessageTemplates = map[string]func() Template{
 	(&StorageGraceWarningTemplate{}).Name(): func() Template {
 		return &StorageGraceWarningTemplate{}
 	},
+	// §20.9's mails of a Team's seats and plan (model/team_notice_model.go);
+	// email only
+	(&TeamSeatWaitTemplate{}).Name(): func() Template {
+		return &TeamSeatWaitTemplate{}
+	},
+	(&TeamSeatReadyTemplate{}).Name(): func() Template {
+		return &TeamSeatReadyTemplate{}
+	},
+	(&TeamStoreRenewalTemplate{}).Name(): func() Template {
+		return &TeamStoreRenewalTemplate{}
+	},
+	(&TeamPlanEndedTemplate{}).Name(): func() Template {
+		return &TeamPlanEndedTemplate{}
+	},
 }
 
 // Counts delivery outcomes by template and result (sent, retried, abandoned,

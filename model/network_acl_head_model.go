@@ -83,7 +83,7 @@ func AdvanceNetworkAclHeadInTx(ctx context.Context, tx server.PgTx, networkId se
 	if version == 0 || 1<<63 <= version || len(chain) != sha256.Size {
 		return false, ErrNetworkAclHeadInvalid
 	}
-	tag := server.RaisePgResult(tx.Exec(
+	result, err := tx.Query(
 		ctx,
 		`
 			INSERT INTO network_acl_head (
@@ -99,13 +99,25 @@ func AdvanceNetworkAclHeadInTx(ctx context.Context, tx server.PgTx, networkId se
 				chain = EXCLUDED.chain,
 				has_document = EXCLUDED.has_document
 			WHERE network_acl_head.version < EXCLUDED.version
+			RETURNING xmax = 0
 		`,
 		networkId,
 		int64(version),
 		chain,
 		hasDocument,
-	))
-	if tag.RowsAffected() == 1 {
+	)
+	advanced, first := false, false
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			advanced = true
+			server.Raise(result.Scan(&first))
+		}
+	})
+	if first {
+		// the network's first head says api holds its log, whichever way the log came (network_log_hosted.go)
+		holdNetworkLogInTx(ctx, tx, networkId, server.NowUtc())
+	}
+	if advanced {
 		return true, nil
 	}
 	// the head stands at or above version: only the same position with another
@@ -198,7 +210,7 @@ func getNetworkAclHeads(ctx context.Context, leaveOutGraces bool) (heads map[ser
 			SELECT network_acl_head.network_id, network_acl_head.version, network_acl_head.chain, network_acl_head.has_document
 			FROM network_acl_head
 			LEFT JOIN network_quota_state ON network_quota_state.network_id = network_acl_head.network_id
-			WHERE NOT (` + networkInDowngradeGraceSql + `)
+			WHERE NOT (` + networkInDowngradeGraceSql() + `)
 		`
 	}
 	heads = map[server.Id]*NetworkAclHead{}
@@ -222,9 +234,12 @@ func getNetworkAclHeads(ctx context.Context, leaveOutGraces bool) (heads map[ser
 
 // A network in a downgrade's grace as api's log reads it, on network_quota_state:
 // the grace pass has started its grace, grace_end_time set
-// (network_downgrade_grace_model.go). While Community's rules hold at api,
+// (network_downgrade_grace_model.go), and the person moved the log
+// home (network_log_hosted.go). While Community's rules hold at api,
 // GetNetworkAclHeads leaves such a network out and the tick tasks skip it.
-const networkInDowngradeGraceSql = `network_quota_state.grace_end_time IS NOT NULL`
+func networkInDowngradeGraceSql() string {
+	return `network_quota_state.grace_end_time IS NOT NULL AND ` + networkLogMovedSql(`network_quota_state.network_id`)
+}
 
 // The tick tasks skip the hosted copy through grace and until a renewal's hand-back completes.
 func NetworkAclLogFrozenInGrace(ctx context.Context, networkId server.Id) (frozen bool, returnErr error) {
@@ -239,7 +254,7 @@ func NetworkAclLogFrozenInGrace(ctx context.Context, networkId server.Id) (froze
 					SELECT EXISTS (
 						SELECT 1
 						FROM network_quota_state
-						WHERE network_quota_state.network_id = $1 AND `+networkInDowngradeGraceSql+`
+						WHERE network_quota_state.network_id = $1 AND `+networkInDowngradeGraceSql()+`
 					) OR EXISTS (
 						SELECT 1 FROM network_config_handback
 						WHERE network_id = $1 AND adopted_version IS NULL
@@ -254,26 +269,28 @@ func NetworkAclLogFrozenInGrace(ctx context.Context, networkId server.Id) (froze
 	return frozen, nil
 }
 
-// The gates' tier fact beside api's local_store marker (sidecar.AclGateApiSource.CommunityTier;
+// The gates' own fact beside api's local_store marker (sidecar.AclGateApiSource.CommunityTier;
 // storage-community-gates, D-ACL-26, §8.9), as a gate host that holds Postgres reads
-// it, connect's and dns's: whether NetworkTierOf (§20.5), its caches first, reads
-// the network's tier as Community. So a Community network's load ends as a local
-// store, and a marker for a network on another tier fails the load as before. A
-// read that fails answers an error, which fails the load too, the closed direction.
+// it, connect's and dns's: whether the network keeps its own storage
+// (NetworkKeepsOwnStorage, its caches first), as Community does and Pro without a
+// compute plan (§11.13.1). So such a network's load ends as a local store, and a
+// marker for a hosted network fails the load as before. A read that fails answers an
+// error, which fails the load too, the closed direction.
 func AclGateCommunityTier(ctx context.Context, networkId server.Id) (community bool, returnErr error) {
 	if r := server.HandleError(func() {
-		community = NetworkTierOf(ctx, networkId) == NetworkTierFree
+		community = NetworkKeepsOwnStorage(ctx, networkId)
 	}); r != nil {
-		return false, fmt.Errorf("the network's tier did not read: %v", r)
+		return false, fmt.Errorf("where the network's storage is did not read: %v", r)
 	}
 	return community, nil
 }
 
-// AclGateCommunityTier as a gate host with no Postgres reads the tier, sockets',
-// and smtpedge's beside its gate facts: quota's limits for the network, whose Tier
-// names it as api's internal limits route answers it (§20.5's QuotaLimits.Tier,
-// "free" for Community). No quota, a read that fails or limits that name no tier
-// answer an error, which fails the load.
+// AclGateCommunityTier as a gate host with no Postgres reads it, sockets', and
+// smtpedge's beside its gate facts: from quota's limits for the network, as api's
+// internal limits route answers them, by the rule the network's own devices read them
+// by (sidecar.QuotaLimitsKeepOwnStorage; §20.5). No quota, a read that fails, and
+// limits that name no tier or one this build does not know answer an error, which
+// fails the load.
 func AclGateCommunityTierOfQuota(ctx context.Context, quota sidecar.Quota, networkId server.Id) (community bool, returnErr error) {
 	if quota == nil {
 		return false, errors.New("no quota reads the network's tier")
@@ -285,7 +302,11 @@ func AclGateCommunityTierOfQuota(ctx context.Context, quota sidecar.Quota, netwo
 	if limits == nil || limits.Tier == "" {
 		return false, errors.New("the network's limits name no tier")
 	}
-	return limits.Tier == string(NetworkTierFree), nil
+	own, known := sidecar.QuotaLimitsKeepOwnStorage(limits)
+	if !known {
+		return false, fmt.Errorf("the network's limits name a tier this build does not know: %q", limits.Tier)
+	}
+	return own, nil
 }
 
 // A page of the networks with a head, every network with a config repo, in id
@@ -362,12 +383,21 @@ func lockNetworkAclHeadInTx(ctx context.Context, tx server.PgTx, networkId serve
 // Removes networkId's head in the network's deletion transaction, or in a
 // downgrade grace's end once the hosted log's repos are shredded or held
 // (storage-grace-delete; FinishDowngradeGraceDelete), the two ways the row goes.
-// Each copies the row into the network's live holds first.
+// Each copies the row into the network's live holds first. What is kept of a
+// hosted log's move (network_log_hosted) goes with it.
 func removeNetworkAclHeadInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`
 			DELETE FROM network_acl_head
+			WHERE network_id = $1
+		`,
+		networkId,
+	))
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			DELETE FROM network_log_hosted
 			WHERE network_id = $1
 		`,
 		networkId,

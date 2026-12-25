@@ -108,9 +108,10 @@ func TestReapedEphemeralSidecarsAreThoseWithNoLiveClient(t *testing.T) {
 func TestConfigLogTicksSkipANetworkInAGrace(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := tb.Context()
-		tb.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true}))
+		tb.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true}))
 		grace := func(networkId server.Id, in bool) {
 			tb.Helper()
+			testingLogMoved(tb, ctx, networkId)
 			server.Tx(ctx, func(tx server.PgTx) {
 				if in {
 					connect.AssertEqual(tb, StartNetworkDowngradeGraceInTx(ctx, tx, networkId, server.NowUtc().Add(90*24*time.Hour)), true)

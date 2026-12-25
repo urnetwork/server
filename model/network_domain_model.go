@@ -347,6 +347,15 @@ func domainOwnerInTx(ctx context.Context, tx server.PgTx, clientSession *session
 	if caller == nil || caller.ClientId != nil {
 		return false
 	}
+	return personalNetworkOwnerInTx(ctx, tx, clientSession) || teamCallerPermitsWithQuery(ctx, tx, clientSession, RolePermissionOwner)
+}
+
+// Whether the session's caller owns its network and the network is no team, whose Owners and Admins are its members.
+func personalNetworkOwnerInTx(ctx context.Context, tx server.PgTx, clientSession *session.ClientSession) bool {
+	caller := clientSession.ByJwt
+	if caller == nil || caller.ClientId != nil {
+		return false
+	}
 	var personalOwner bool
 	server.Raise(tx.QueryRow(ctx, `
 		SELECT EXISTS (
@@ -355,7 +364,7 @@ func domainOwnerInTx(ctx context.Context, tx server.PgTx, clientSession *session
 			  AND NOT EXISTS (SELECT 1 FROM network_team WHERE network_id = $1)
 		)
 	`, caller.NetworkId, caller.UserId).Scan(&personalOwner))
-	return personalOwner || teamCallerPermitsWithQuery(ctx, tx, clientSession, RolePermissionOwner)
+	return personalOwner
 }
 
 // The actions and target of a domain's admin events. The target carries no id.

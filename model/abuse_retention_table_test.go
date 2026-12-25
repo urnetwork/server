@@ -105,6 +105,10 @@ var retentionSweepHoldLines = []retentionSweepHoldLine{
 	{sweep: RetentionTableProxyClientOpenVpnProfile, how: retentionSweepOutside, detail: "The hosted proxy removes replaced OpenVPN profiles past expiry. The client's hosted mark lives in proxy_device_config."},
 	{sweep: RetentionTableProxyClientWgPeer, how: retentionSweepOutside, detail: "The hosted proxy removes replaced WireGuard peers past expiry. The client's hosted mark lives in proxy_device_config."},
 
+	// owner decision 1140: the Services form's requests, 12 months
+	{sweep: RetentionTableServicesLead, how: retentionSweepOutside, detail: "no §2.8 row: a public form's requests, which name no network, so no hold names them"},
+	{sweep: RetentionTableServicesInquiry, how: retentionSweepOutside, detail: "no §2.8 row: a public form's requests, which name no network, so no hold names them"},
+
 	{sweep: RetentionTableStClientKeyHistory, how: retentionSweepOutside, detail: "no §2.8 row: gone clients' signed key history"},
 	{sweep: RetentionTableStClientKeyHead, how: retentionSweepOutside, detail: "no §2.8 row: gone clients' signed key history"},
 	{sweep: RetentionTableStClientKeyGone, how: retentionSweepOutside, detail: "no §2.8 row: gone clients' signed key history"},

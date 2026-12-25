@@ -3,6 +3,7 @@ package model
 import (
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/urnetwork/glog"
@@ -292,12 +293,18 @@ func (self *ProSidecarAbuse) Limit(limitKey string) int64 {
 
 // The team: block (DESIGN.md 20.4, 20.9). Team's tier itself is TierFor(NetworkTierTeam).
 type ProTeamConfig struct {
-	// The subscription in USD a month: the base, which covers IncludedSeats billable seats,
-	// and each seat past them. Zero is no price, which no purchase path will sell.
-	PriceBaseUsd float64
-	PriceSeatUsd float64
-	// Billable seats in the base. Auditor and Billing admin never count.
+	// The subscription in USD a month and a year (owner decision 911): the first IncludedSeats
+	// seats together, and each further seat. Zero is no price, which no purchase path will sell.
+	PriceBaseUsd     float64
+	PriceBaseYearUsd float64
+	PriceSeatUsd     float64
+	PriceSeatYearUsd float64
+	// The seats of the base price. Auditor, Billing admin and agents take none.
 	IncludedSeats int64
+	// The keys whose Team cap is Pro's times the paid seats, `data` among them, the monthly
+	// transfer. Every other key keeps Sidecar's value, as every key does for a Team made before
+	// seats were sold (TeamSeatsFixed).
+	SeatQuotas []string
 	// Storage is metered above Sidecar's `storage` and refused above this.
 	StorageOverageMax ByteCount
 	// The team_credit balance that transfer overage draws, last.
@@ -322,23 +329,76 @@ func (self *ProTeamConfig) OverageStorageGibMonthUsd() (float64, bool) {
 	return self.overageStorageGibMonthUsd, 0 < self.overageStorageGibMonthUsd
 }
 
-// A tier's limits and features. Team is pro's concurrent_clients, data, data_period and
-// features with team's sidecar: (D-QUOTA-1), read live from Pro like PriceTiers, and it
-// carries no price of Pro's: Team sells at ProTeamConfig's. An unknown tier answers free's.
-// Tier(pro bool) stays for readers of the two older tiers.
+// The seat_quotas key of the monthly transfer, which is ProTier.Data and no sidecar limit.
+const teamSeatQuotaData = "data"
+
+// The seats of a Team made before seats were sold up front: its caps are Sidecar's own values and
+// Pro's data, whatever its members count.
+const TeamSeatsFixed = int64(-1)
+
+// Whether the key's Team cap grows with the paid seats.
+func (self *ProTeamConfig) SeatQuota(key string) bool {
+	return slices.Contains(self.SeatQuotas, key)
+}
+
+// Pro's value times the paid seats. `none` stays none, and a product past the largest limit reads
+// as that limit, never as a negative one.
+func pooledSeatLimit(proLimit int64, seatCount int64) int64 {
+	switch {
+	case proLimit == proSidecarLimitNone:
+		return proSidecarLimitNone
+	case proLimit <= 0 || seatCount <= 0:
+		return 0
+	case math.MaxInt64/seatCount < proLimit:
+		return math.MaxInt64
+	default:
+		return proLimit * seatCount
+	}
+}
+
+// A tier's limits and features. Team is pro's concurrent_clients, data_period and features
+// with team's sidecar: (D-QUOTA-1), its seat_quotas pooled over the seats of its first price
+// (TeamTierFor), read live from Pro like PriceTiers, and it carries no price of Pro's: Team sells
+// at ProTeamConfig's. An unknown tier answers free's. Tier(pro bool) stays for readers of the two
+// older tiers.
 func (self *ProConfig) TierFor(tier NetworkTier) *ProTier {
 	switch tier {
 	case NetworkTierPro:
 		return &self.Pro
 	case NetworkTierTeam:
-		teamTier := self.Pro
-		teamTier.Sidecar = self.Team.Sidecar
-		teamTier.PriceMonthlyUsd = 0
-		teamTier.PriceYearlyUsd = 0
-		return &teamTier
+		return self.TeamTierFor(self.Team.IncludedSeats)
 	default:
 		return &self.Free
 	}
+}
+
+// Team's limits and features with seatCount paid seats: each of seat_quotas is Pro's value times
+// the seats, the data grant among them. TeamSeatsFixed reads team's own values and Pro's data.
+func (self *ProConfig) TeamTierFor(seatCount int64) *ProTier {
+	teamTier := self.Pro
+	teamTier.Sidecar = self.Team.Sidecar
+	teamTier.PriceMonthlyUsd = 0
+	teamTier.PriceYearlyUsd = 0
+	if seatCount == TeamSeatsFixed {
+		return &teamTier
+	}
+	for _, key := range self.Team.SeatQuotas {
+		if key == teamSeatQuotaData {
+			teamTier.Data = pooledSeatLimit(self.Pro.Data, seatCount)
+			continue
+		}
+		teamTier.Sidecar.values.set(key, pooledSeatLimit(self.Pro.Sidecar.Limit(key), seatCount))
+	}
+	return &teamTier
+}
+
+// The tier's limits and features for a network: Team's with its paid seats, any other tier's as
+// TierFor reads it.
+func (self *ProConfig) tierForSeats(tier NetworkTier, seatCount int64) *ProTier {
+	if tier == NetworkTierTeam {
+		return self.TeamTierFor(seatCount)
+	}
+	return self.TierFor(tier)
 }
 
 // ----- raw yaml shapes -----
@@ -347,10 +407,13 @@ type proSidecarTierYaml struct {
 	Sidecar map[string]any `yaml:"sidecar"`
 }
 
-// {base, seat}, unlike proPriceYaml's {monthly, yearly}.
+// {seats, seats_year, seat, seat_year}, unlike proPriceYaml's {monthly, yearly}. A file with the
+// old {base, seat} has no price for the first seats, so nothing is sold from it.
 type proTeamPriceYaml struct {
-	Base any `yaml:"base"`
-	Seat any `yaml:"seat"`
+	Seats     any `yaml:"seats"`
+	SeatsYear any `yaml:"seats_year"`
+	Seat      any `yaml:"seat"`
+	SeatYear  any `yaml:"seat_year"`
 }
 
 type proTeamOverageYaml struct {
@@ -361,6 +424,7 @@ type proTeamOverageYaml struct {
 type proTeamYaml struct {
 	PriceUsd          proTeamPriceYaml   `yaml:"price_usd"`
 	IncludedSeats     any                `yaml:"included_seats"`
+	SeatQuotas        any                `yaml:"seat_quotas"`
 	StorageOverageMax any                `yaml:"storage_overage_max"`
 	CreditLine        any                `yaml:"credit_line"`
 	OverageUsd        proTeamOverageYaml `yaml:"overage_usd"`
@@ -498,6 +562,31 @@ func parseProTeamPriceUsd(name string, yamlValue any) float64 {
 	return usd
 }
 
+// team.seat_quotas: `data` and tier keys that count, rate or hold bytes. A name that is neither is
+// logged and dropped, so its Team cap keeps team's own value and is never sold by the seat.
+func parseProTeamSeatQuotas(yamlValue any) (keys []string) {
+	names, ok := yamlValue.([]any)
+	if !ok {
+		if yamlValue != nil {
+			glog.Errorf("[pro]pro.yml team.seat_quotas is unusable (%v). It reads empty.\n", yamlValue)
+		}
+		return nil
+	}
+	for _, name := range names {
+		key, ok := name.(string)
+		if ok && key != teamSeatQuotaData {
+			row, known := proSidecarLimitRowForKey(key)
+			ok = known && row.block == proSidecarBlockTier && row.kind != proSidecarKindBool && row.kind != proSidecarKindDuration
+		}
+		if !ok || slices.Contains(keys, key) {
+			glog.Errorf("[pro]pro.yml team.seat_quotas holds %v, which no seat adds to. Ignoring it.\n", name)
+			continue
+		}
+		keys = append(keys, key)
+	}
+	return keys
+}
+
 // Fills c's sidecar fields from pro.yml's content. Nothing here panics on what the file
 // holds: see this file's header.
 func parseProSidecarConfig(proYml []byte, c *ProConfig) {
@@ -527,9 +616,12 @@ func parseProSidecarConfig(proYml []byte, c *ProConfig) {
 	c.Free.Sidecar = parseTier("free.sidecar", y.Free.Sidecar)
 	c.Pro.Sidecar = parseTier("pro.sidecar", y.Pro.Sidecar)
 	c.Team = ProTeamConfig{
-		PriceBaseUsd:              parseProTeamPriceUsd("price_usd.base", y.Team.PriceUsd.Base),
+		PriceBaseUsd:              parseProTeamPriceUsd("price_usd.seats", y.Team.PriceUsd.Seats),
+		PriceBaseYearUsd:          parseProTeamPriceUsd("price_usd.seats_year", y.Team.PriceUsd.SeatsYear),
 		PriceSeatUsd:              parseProTeamPriceUsd("price_usd.seat", y.Team.PriceUsd.Seat),
+		PriceSeatYearUsd:          parseProTeamPriceUsd("price_usd.seat_year", y.Team.PriceUsd.SeatYear),
 		IncludedSeats:             parseProTeamAmount("included_seats", proSidecarKindCount, y.Team.IncludedSeats),
+		SeatQuotas:                parseProTeamSeatQuotas(y.Team.SeatQuotas),
 		StorageOverageMax:         parseProTeamAmount("storage_overage_max", proSidecarKindBytes, y.Team.StorageOverageMax),
 		CreditLine:                parseProTeamAmount("credit_line", proSidecarKindBytes, y.Team.CreditLine),
 		Sidecar:                   parseTier("team.sidecar", y.Team.Sidecar),

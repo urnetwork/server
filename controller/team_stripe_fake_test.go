@@ -28,6 +28,11 @@ import (
 )
 
 const (
+	testTeamPriceSeatsMonth = "price_synthetic_team_seats_month"
+	testTeamPriceSeatsYear  = "price_synthetic_team_seats_year"
+	testTeamPriceSeatMonth  = "price_synthetic_team_seat_month"
+	testTeamPriceSeatYear   = "price_synthetic_team_seat_year"
+	// a Team made before seats were bought up front
 	testTeamPriceBase     = "price_synthetic_team_base"
 	testTeamPriceSeats    = "price_synthetic_team_seats"
 	testTeamPriceTransfer = "price_synthetic_team_transfer"
@@ -50,6 +55,15 @@ type teamStripeTestEnv struct {
 	afterCheckoutList        func()
 	afterSubscriptionRead    func(string)
 	loseNextCheckoutResponse bool
+	// changes of a subscription's items, in order, and what each charged
+	updateForms   []url.Values
+	updateCharges []int64
+	updateKeys    map[string]int
+	// the next change's charge is refused, or its answer is lost after it was made
+	declineNextCharge      bool
+	loseNextUpdateResponse bool
+	// each customer's balance: credits are negative
+	balances map[string][]map[string]any
 
 	testServer *httptest.Server
 }
@@ -64,6 +78,8 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 		cancellations:       map[string]int{},
 		cancellationQueries: map[string][]url.Values{},
 		checkoutKeys:        map[string]int{},
+		updateKeys:          map[string]int{},
+		balances:            map[string][]map[string]any{},
 	}
 	writeJson := func(w http.ResponseWriter, status int, object any) {
 		w.Header().Set("Content-Type", "application/json")
@@ -235,6 +251,101 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 		sub["status"] = "canceled"
 		writeJson(w, http.StatusOK, sub)
 	})
+	mux.HandleFunc("POST /v1/checkout/sessions/{sessionId}/expire", func(w http.ResponseWriter, r *http.Request) {
+		env.stateLock.Lock()
+		defer env.stateLock.Unlock()
+		for _, s := range env.checkouts {
+			if s["id"] == r.PathValue("sessionId") {
+				if s["status"] != "open" {
+					writeJson(w, http.StatusBadRequest, map[string]any{"error": map[string]any{"type": "invalid_request_error", "message": "not open"}})
+					return
+				}
+				s["status"] = "expired"
+				writeJson(w, http.StatusOK, s)
+				return
+			}
+		}
+		notFound(w)
+	})
+	mux.HandleFunc("POST /v1/subscriptions/{subscriptionId}", func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		env.stateLock.Lock()
+		defer env.stateLock.Unlock()
+		sub := env.subscriptions[r.PathValue("subscriptionId")]
+		if sub == nil {
+			notFound(w)
+			return
+		}
+		key := r.Header.Get("Idempotency-Key")
+		if index, ok := env.updateKeys[key]; ok && key != "" {
+			if r.PostForm.Encode() != env.updateForms[index].Encode() {
+				writeJson(w, http.StatusBadRequest, map[string]any{"error": map[string]any{"type": "idempotency_error"}})
+				return
+			}
+			writeJson(w, http.StatusOK, sub)
+			return
+		}
+		items, charge := env.changedItemsWithLock(sub, "", r.PostForm)
+		if r.PostForm.Get("proration_behavior") != "always_invoice" {
+			charge = 0
+		}
+		if 0 < charge && env.declineNextCharge {
+			// error_if_incomplete: nothing changes
+			env.declineNextCharge = false
+			writeJson(w, http.StatusPaymentRequired, map[string]any{"error": map[string]any{"type": "card_error", "code": "card_declined", "message": "declined"}})
+			return
+		}
+		env.updateKeys[key] = len(env.updateForms)
+		env.updateForms = append(env.updateForms, r.PostForm)
+		env.updateCharges = append(env.updateCharges, charge)
+		sub["items"] = map[string]any{"object": "list", "data": items}
+		if cancel := r.PostForm.Get("cancel_at_period_end"); cancel != "" {
+			sub["cancel_at_period_end"] = cancel == "true"
+		}
+		if env.loseNextUpdateResponse {
+			env.loseNextUpdateResponse = false
+			writeJson(w, http.StatusServiceUnavailable, map[string]any{"error": map[string]any{"type": "api_error", "message": "synthetic lost response"}})
+			return
+		}
+		writeJson(w, http.StatusOK, sub)
+	})
+	mux.HandleFunc("POST /v1/invoices/create_preview", func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		env.stateLock.Lock()
+		defer env.stateLock.Unlock()
+		sub := env.subscriptions[r.PostForm.Get("subscription")]
+		if sub == nil {
+			notFound(w)
+			return
+		}
+		_, total := env.changedItemsWithLock(sub, "subscription_details", r.PostForm)
+		writeJson(w, http.StatusOK, map[string]any{"id": "upcoming_in_synthetic", "object": "invoice", "total": total, "currency": "usd"})
+	})
+	mux.HandleFunc("GET /v1/customers/{customerId}/balance_transactions", func(w http.ResponseWriter, r *http.Request) {
+		env.stateLock.Lock()
+		defer env.stateLock.Unlock()
+		data := []any{}
+		for _, entry := range env.balances[r.PathValue("customerId")] {
+			data = append(data, entry)
+		}
+		writeJson(w, http.StatusOK, map[string]any{"object": "list", "data": data, "has_more": false})
+	})
+	mux.HandleFunc("POST /v1/customers/{customerId}/balance_transactions", func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		env.stateLock.Lock()
+		defer env.stateLock.Unlock()
+		customerId := r.PathValue("customerId")
+		amount, _ := strconv.ParseInt(r.PostForm.Get("amount"), 10, 64)
+		entry := map[string]any{
+			"id":       fmt.Sprintf("cbtxn_synthetic_%d", len(env.balances[customerId])+1),
+			"object":   "customer_balance_transaction",
+			"amount":   amount,
+			"currency": r.PostForm.Get("currency"),
+			"metadata": map[string]any{stripeMetadataTeamProPurchase: r.PostForm.Get("metadata[" + stripeMetadataTeamProPurchase + "]")},
+		}
+		env.balances[customerId] = append(env.balances[customerId], entry)
+		writeJson(w, http.StatusOK, entry)
+	})
 	mux.HandleFunc("GET /v1/subscriptions/search", func(w http.ResponseWriter, r *http.Request) {
 		env.stateLock.Lock()
 		defer env.stateLock.Unlock()
@@ -278,6 +389,10 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 	}))
 	stripeTeamPrices = func() StripeTeamPrices {
 		return StripeTeamPrices{
+			SeatsMonth:      testTeamPriceSeatsMonth,
+			SeatsYear:       testTeamPriceSeatsYear,
+			SeatMonth:       testTeamPriceSeatMonth,
+			SeatYear:        testTeamPriceSeatYear,
 			Base:            testTeamPriceBase,
 			Seats:           testTeamPriceSeats,
 			TransferOverage: testTeamPriceTransfer,
@@ -304,6 +419,19 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 		env.testServer.Close()
 	})
 
+	for priceId, interval := range map[string]string{
+		testTeamPriceSeatsMonth: "month",
+		testTeamPriceSeatMonth:  "month",
+		testTeamPriceSeatsYear:  "year",
+		testTeamPriceSeatYear:   "year",
+	} {
+		env.setPrice(priceId, map[string]any{
+			"billing_scheme":      "per_unit",
+			"unit_amount":         testTeamPriceCents[priceId],
+			"unit_amount_decimal": strconv.FormatInt(testTeamPriceCents[priceId], 10),
+			"recurring":           map[string]any{"interval": interval, "interval_count": 1, "usage_type": "licensed"},
+		})
+	}
 	env.setPrice(testTeamPriceBase, map[string]any{
 		"billing_scheme":      "per_unit",
 		"unit_amount":         10000,
@@ -330,6 +458,110 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 		"recurring":           map[string]any{"interval": "month", "interval_count": 1, "usage_type": "metered", "meter": "mtr_synthetic_storage"},
 	})
 	return env
+}
+
+// The decided prices, in cents.
+var testTeamPriceCents = map[string]int64{
+	testTeamPriceSeatsMonth: 1000,
+	testTeamPriceSeatMonth:  1000,
+	testTeamPriceSeatsYear:  8000,
+	testTeamPriceSeatYear:   8000,
+}
+
+// A subscription's items after a form's change of them, and what Stripe would charge for it now,
+// prorated from the form's proration_date to the period's end, as Stripe prorates by the second.
+func (self *teamStripeTestEnv) changedItemsWithLock(sub map[string]any, prefix string, form url.Values) (items []any, charge int64) {
+	field := func(names ...string) string {
+		key := ""
+		for i, name := range append([]string{prefix}, names...) {
+			switch {
+			case name == "":
+			case key == "" && (i == 0 || prefix == ""):
+				key = name
+			default:
+				key += "[" + name + "]"
+			}
+		}
+		return form.Get(key)
+	}
+	for _, item := range sub["items"].(map[string]any)["data"].([]any) {
+		items = append(items, maps.Clone(item.(map[string]any)))
+	}
+	start, _ := sub["test_period_start"].(time.Time)
+	end, _ := sub["test_period_end"].(time.Time)
+	prorationDate, _ := strconv.ParseInt(field("proration_date"), 10, 64)
+	share := func(cents int64) int64 {
+		period := end.Unix() - start.Unix()
+		if period <= 0 {
+			return 0
+		}
+		return (cents*(end.Unix()-prorationDate) + period/2) / period
+	}
+	quantity, _ := strconv.ParseInt(field("items", "0", "quantity"), 10, 64)
+	if id := field("items", "0", "id"); id != "" {
+		kept := []any{}
+		for _, item := range items {
+			held := item.(map[string]any)
+			if held["id"] == id {
+				priceId := held["price"].(map[string]any)["id"].(string)
+				charge = share((quantity - held["quantity"].(int64)) * testTeamPriceCents[priceId])
+				if field("items", "0", "deleted") == "true" {
+					charge = 0
+					continue
+				}
+				held["quantity"] = quantity
+			}
+			kept = append(kept, held)
+		}
+		items = kept
+	} else if priceId := field("items", "0", "price"); priceId != "" {
+		charge = share(quantity * testTeamPriceCents[priceId])
+		items = append(items, map[string]any{"id": "si_" + priceId, "object": "subscription_item", "price": map[string]any{"id": priceId, "object": "price"}, "quantity": quantity})
+	}
+	return
+}
+
+// Sets what the subscription bills by the seat, and its running period.
+func (self *teamStripeTestEnv) setSubscriptionSeats(subscriptionId string, year bool, base bool, furtherSeats int64, start time.Time, end time.Time) {
+	seatsPriceId, seatPriceId := testTeamPriceSeatsMonth, testTeamPriceSeatMonth
+	if year {
+		seatsPriceId, seatPriceId = testTeamPriceSeatsYear, testTeamPriceSeatYear
+	}
+	items := []any{}
+	if base {
+		items = append(items, map[string]any{"id": "si_" + seatsPriceId, "object": "subscription_item", "price": map[string]any{"id": seatsPriceId, "object": "price"}, "quantity": int64(1)})
+	}
+	if 0 < furtherSeats {
+		items = append(items, map[string]any{"id": "si_" + seatPriceId, "object": "subscription_item", "price": map[string]any{"id": seatPriceId, "object": "price"}, "quantity": furtherSeats})
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	sub := self.subscriptions[subscriptionId]
+	sub["items"] = map[string]any{"object": "list", "data": items}
+	sub["test_period_start"], sub["test_period_end"] = start, end
+}
+
+// The changes of items made so far, what each charged, and the quantity of further seats now.
+func (self *teamStripeTestEnv) seatUpdates(subscriptionId string) (forms []url.Values, charges []int64, furtherSeats int64) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for _, item := range self.subscriptions[subscriptionId]["items"].(map[string]any)["data"].([]any) {
+		held := item.(map[string]any)
+		if priceId := held["price"].(map[string]any)["id"]; priceId == testTeamPriceSeatMonth || priceId == testTeamPriceSeatYear {
+			furtherSeats = held["quantity"].(int64)
+		}
+	}
+	return append([]url.Values{}, self.updateForms...), append([]int64{}, self.updateCharges...), furtherSeats
+}
+
+// The customer's credits, in cents.
+func (self *teamStripeTestEnv) customerCredits(customerId string) (credits []int64) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for _, entry := range self.balances[customerId] {
+		credits = append(credits, -entry["amount"].(int64))
+	}
+	return
 }
 
 // Sets a live USD price with the given fields.
@@ -483,6 +715,18 @@ func (self *teamStripeTestEnv) deliverInvoiceEvent(t testing.TB, clientSession *
 	result, err := StripeWebhook(stripeWebhookEvent(t, eventType, object), clientSession)
 	if err != nil || result == nil {
 		t.Fatalf("%s for %s: %+v %v", eventType, invoiceId, result, err)
+	}
+}
+
+// Delivers customer.subscription.updated of the subscription as the fake holds it.
+func (self *teamStripeTestEnv) deliverSubscriptionUpdated(t testing.TB, clientSession *session.ClientSession, subscriptionId string) {
+	t.Helper()
+	self.stateLock.Lock()
+	object := maps.Clone(self.subscriptions[subscriptionId])
+	self.stateLock.Unlock()
+	result, err := StripeWebhook(stripeWebhookEvent(t, "customer.subscription.updated", object), clientSession)
+	if err != nil || result == nil {
+		t.Fatalf("customer.subscription.updated for %s: %+v %v", subscriptionId, result, err)
 	}
 }
 

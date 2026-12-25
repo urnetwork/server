@@ -559,7 +559,6 @@ func createAuthKeyCheckedAt(
 	if _, err := rand.Read(secret); err != nil {
 		return nil, err
 	}
-	secretSha256 := sha256.Sum256(secret)
 	now = now.UTC().Truncate(time.Microsecond)
 	authKey := &NetworkAuthKey{
 		AuthKeyId:     server.NewId(),
@@ -608,46 +607,8 @@ func createAuthKeyCheckedAt(
 				return
 			}
 		}
-		server.RaisePgResult(tx.Exec(
-			clientSession.Ctx,
-			`
-				INSERT INTO network_auth_key (
-					auth_key_id,
-					network_id,
-					secret_sha256,
-					creator_user_id,
-					tag_ids,
-					create_time,
-					expire_time,
-					max_uses,
-					ephemeral,
-					pre_approved
-				)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-			`,
-			authKey.AuthKeyId,
-			authKey.NetworkId,
-			secretSha256[:],
-			authKey.CreatorUserId,
-			authKey.TagIds,
-			authKey.CreateTime,
-			authKey.ExpireTime,
-			authKey.MaxUses,
-			authKey.Ephemeral,
-			authKey.PreApproved,
-		))
-		oweSecurityAuthKeyNoticeInTx(
-			clientSession.Ctx,
-			tx,
-			authKey.NetworkId,
-			newSecurityAuthKeyChange(clientSession.Ctx, SecurityAuthKeyCreated, authKey, now),
-		)
-		addAdminEventInTxAt(
-			clientSession.Ctx,
-			tx,
-			NewSessionAdminEvent(clientSession, AdminEventActionAuthKeyCreate, AdminEventTargetAuthKey, &authKey.AuthKeyId),
-			now,
-		)
+		insertNetworkAuthKeyInTx(clientSession.Ctx, tx, authKey, secret,
+			NewSessionAdminEvent(clientSession, AdminEventActionAuthKeyCreate, AdminEventTargetAuthKey, &authKey.AuthKeyId))
 		if adminCommand != nil {
 			resultJson, err := json.Marshal(result)
 			server.Raise(err)
@@ -661,6 +622,43 @@ func createAuthKeyCheckedAt(
 		return replayed, nil
 	}
 	return result, nil
+}
+
+// Writes a new key, only the SHA-256 of its secret, with the network's security
+// notice and event, all at the key's create time. The caller has checked who may
+// have it.
+func insertNetworkAuthKeyInTx(ctx context.Context, tx server.PgTx, authKey *NetworkAuthKey, secret []byte, event *AdminEvent) {
+	secretSha256 := sha256.Sum256(secret)
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO network_auth_key (
+				auth_key_id,
+				network_id,
+				secret_sha256,
+				creator_user_id,
+				tag_ids,
+				create_time,
+				expire_time,
+				max_uses,
+				ephemeral,
+				pre_approved
+			)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		`,
+		authKey.AuthKeyId,
+		authKey.NetworkId,
+		secretSha256[:],
+		authKey.CreatorUserId,
+		authKey.TagIds,
+		authKey.CreateTime,
+		authKey.ExpireTime,
+		authKey.MaxUses,
+		authKey.Ephemeral,
+		authKey.PreApproved,
+	))
+	oweSecurityAuthKeyNoticeInTx(ctx, tx, authKey.NetworkId, newSecurityAuthKeyChange(ctx, SecurityAuthKeyCreated, authKey, authKey.CreateTime))
+	addAdminEventInTxAt(ctx, tx, event, authKey.CreateTime)
 }
 
 // An auth key as the listing shows it.

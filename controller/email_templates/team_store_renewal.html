@@ -1,0 +1,11 @@
+{{define "title"}}Your Team's payment didn't go through{{end}}
+{{define "preheader"}}If it isn't paid, the Team plan of {{.NetworkName}} ends on {{.EndDay}}.{{end}}
+{{define "eyebrow"}}Action needed{{end}}
+{{define "accent"}}#eff7bb{{end}}
+{{define "headline"}}Your Team's payment didn't go through{{end}}
+{{define "why"}}Sent to the owners and billing admins of {{.NetworkName}} when {{.Store}} can't renew the Team plan.{{end}}
+{{define "content"}}
+<p class="ur-text" style="margin:16px 0 0; font-family:Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; line-height:26px; color:#2b3036;">{{.Store}} couldn't collect the payment for the Team plan of {{.NetworkName}}. If it isn't paid, the plan ends on {{.EndDay}}.</p>
+<p class="ur-text" style="margin:16px 0 0; font-family:Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; line-height:26px; color:#2b3036;">The person who bought the plan can update their payment method in {{.Store}}'s settings. The store then tries again by itself.</p>
+<p class="ur-text" style="margin:16px 0 0; font-family:Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; line-height:26px; color:#2b3036;">When the plan ends, the Team goes to Community, with less data a month and Community's lower limits. What the Team stores on URnetwork's servers can still be read, and is then paid from its credits.</p>
+{{end}}

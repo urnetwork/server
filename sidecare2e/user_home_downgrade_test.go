@@ -5,6 +5,10 @@
 // exit and renewal use the isolated paid-window fixture and the real grant
 // writer. The NAS accepts sealed objects through a fixture for the pending
 // Community storage protocol. The storage deadlines and lapse mail remain open.
+//
+// Sam's hosted log and files stay with every function they had after the plan
+// ends (owner decision 1188). Hosted storage refuses new bytes only once Sam
+// moved the log home, which this test records in place of the move itself.
 
 package sidecare2e
 
@@ -105,6 +109,13 @@ func TestE2eUserHome8HostedProDowngrade(t *testing.T) {
 		postUserHomeDowngradeAppleEvent(ctx, t, world, notifications.Last("REFUND"))
 		requireUserHomeDowngradeTier(ctx, t, network.NetworkId, model.NetworkTierFree)
 		requireUserHomeDowngradeExit(ctx, t, network.NetworkId, model.NetworkTierPro)
+		applyUserHomeDowngradeQuota(ctx, t, world)
+		requireUserHomeDowngradeStays(ctx, t, world, network.NetworkId, phone)
+		const stayingPath, staying = "sam/after-the-plan.txt", "Sam's hosted notebook goes on after the plan."
+		later := requireUserHomeDowngradeWrite(ctx, t, laptopRepo, stayingPath, staying)
+		requireUserHomeDowngradeRead(ctx, t, phoneRepo, stayingPath, staying, later, laptopId)
+
+		defer moveUserHomeDowngradeLogHome(ctx, network.NetworkId)()
 		requireUserHomeDowngradeLimits(ctx, t, world, phone, model.NetworkTierFree)
 		applyUserHomeDowngradeQuota(ctx, t, world)
 		const blockedPath = "sam/uncommitted.txt"
@@ -140,7 +151,7 @@ func TestE2eUserHome8HostedProDowngrade(t *testing.T) {
 		defer reopened.close(t)
 		requireUserHomeStoreContent(t, material.laptopKey, object, requireUserHomeStoreGet(ctx, t, reader, object), content)
 		requireUserHomeDowngradeRead(ctx, t, phoneRepo, path, content, ack, laptopId)
-		t.Log("The signed refund ended Pro. Hosted EVS retained the acknowledged file and refused new bytes. An independent device opened the sealed copy after the NAS reopened its disk.")
+		t.Log("The signed refund ended Pro. Hosted EVS took new bytes until the log had moved home, then refused them and retained the acknowledged file. An independent device opened the sealed copy after the NAS reopened its disk.")
 	})
 }
 
@@ -339,6 +350,31 @@ func applyUserHomeDowngradeQuota(ctx context.Context, t testing.TB, world *World
 	if err := world.Restart(WorldBlockEvs); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// After the plan ended and before the move, no limit and no grace holds the
+// hosted store, and the device reads that its storage stays where it is.
+func requireUserHomeDowngradeStays(ctx context.Context, t testing.TB, world *World, networkId server.Id, device *sidecart3.T3Device) {
+	t.Helper()
+	status, body, err := world.T3().Api().Call(ctx, http.MethodGet, "/sidecar/limits", device.Bearer(), nil)
+	limits := &sidecar.QuotaLimits{}
+	if err != nil || status != http.StatusOK || json.Unmarshal(body, limits) != nil || limits.Tier != string(model.NetworkTierFree) ||
+		limits.StorageRule != sidecar.QuotaStorageRuleStays || limits.StorageHosted == nil || !*limits.StorageHosted || limits.Limits["storage"] != -1 {
+		t.Fatalf("read where the storage is after the plan: HTTP %d, %s, %v", status, body, err)
+	}
+	if refusal, err := worldStorageOverLimit(ctx, networkId); err != nil || refusal != nil {
+		t.Fatalf("a hosted log that stays is over its limit after the plan: %v, %v", refusal, err)
+	}
+}
+
+// Records that the person moved the hosted log home and turns the move on for
+// the test, returning a restore function.
+func moveUserHomeDowngradeLogHome(ctx context.Context, networkId server.Id) func() {
+	restore := model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})
+	server.Tx(ctx, func(tx server.PgTx) {
+		model.Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, server.NowUtc())
+	})
+	return restore
 }
 
 func userHomeDowngradeRepo(t testing.TB, device *sidecart3.T3Device, repoId sidecar.Id) *sidecar.EvsRepo {

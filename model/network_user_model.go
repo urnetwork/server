@@ -185,8 +185,9 @@ type AddAuthMethodResult struct {
 
 type AddAuthMethodError struct {
 	// `WalletAuthErrorCodeSignatureMismatch` for a wallet signature that does
-	// not verify for its address, "" for every other refusal. Added after
-	// `Message`; older clients ignore it.
+	// not verify for its address, `SignInErrorCodeExpired` for a sign-in token
+	// past its use, "" for every other refusal. Added after `Message`; older
+	// clients ignore it.
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message"`
 }
@@ -276,6 +277,14 @@ func AddAuth(
 
 		parsedAuthJwt, err := ParseAuthJwt(*authArgs.AuthJwt, AuthType(*authArgs.AuthJwtType))
 
+		if signInTokenExpired(err) {
+			return &AddAuthMethodResult{
+				Error: &AddAuthMethodError{
+					Code:    SignInErrorCodeExpired,
+					Message: appleSignInExpiredMessage,
+				},
+			}, nil
+		}
 		if err != nil {
 			return &AddAuthMethodResult{
 				Error: &AddAuthMethodError{

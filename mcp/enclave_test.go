@@ -182,7 +182,12 @@ func newEnclaveTestStack(t *testing.T, gates McpEnclaveGates, providers ...strin
 
 func (self *enclaveTestStack) start(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	httpServer := httptest.NewServer(router.NewRouter(ctx, RoutesWith(self.deps)))
+	// no Redis here: nobody disconnects an application in these tests
+	settings := DefaultMcpServerSettings()
+	settings.CheckApplicationStands = func(ctx context.Context, claims *oauth.AccessTokenClaims) error {
+		return nil
+	}
+	httpServer := httptest.NewServer(router.NewRouter(ctx, routesWith(settings, self.deps)))
 	t.Cleanup(func() {
 		httpServer.Close()
 		cancel()

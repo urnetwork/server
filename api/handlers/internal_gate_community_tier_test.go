@@ -3,8 +3,9 @@ package handlers
 // The gate hosts' tier fact beside api's local_store marker (owner decision of 2026-12-08; storage-community-gates,
 // D-ACL-26, §8.9), end to end over api's real internal routes with Community's rule on: sockets' source as its block
 // builds it (socketshost.HostDeps.SetGateApiSources), its tier read through the block's quota from api's limits route
-// (quotahost.NewBlockQuota, model.NetworkQuotaLimits), as smtpedge's is. connect's and dns's read the tier from
-// Postgres (model.AclGateCommunityTier); their own tests hold their sources to it.
+// (quotahost.NewBlockQuota, model.NetworkQuotaLimits), as smtpedge's is. connect's and dns's read it from
+// Postgres (model.AclGateCommunityTier); their own tests hold their sources to it. Pro without a compute plan keeps
+// its own storage as Community does (§11.13.1), so its load ends the same way.
 
 import (
 	"bytes"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
@@ -33,8 +35,9 @@ type internalGateCommunityTierLoad struct {
 }
 
 // A Community network's gate load ends as a local store, where api's marker failed every load before: api answers
-// the marker for it, and the tier the block's quota reads says Community. A Pro network, whose log api holds, loads
-// to its tip as before. With no quota to read the tier the marker fails the load, the closed direction.
+// the marker for it, and the limits the block's quota reads say it keeps its own storage. So does a new Pro network's,
+// whose devices hold its log. A compute plan's network, whose log api holds, loads to its tip as before. With no quota
+// to read the limits the marker fails the load, the closed direction.
 func TestGateHostReadsACommunityNetworkAsALocalStore(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := tb.Context()
@@ -55,7 +58,17 @@ func TestGateHostReadsACommunityNetworkAsALocalStore(t *testing.T) {
 			Paid:                  true,
 			Pro:                   true,
 		})
+		model.Testing_SetNetworkComputePlan(ctx, world.networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now.Add(-time.Hour))
 		communityId := sidecar.Id(server.NewId())
+		proId := sidecar.Id(server.NewId())
+		model.AddTransferBalance(ctx, &model.TransferBalance{
+			NetworkId:             server.Id(proId),
+			StartTime:             now.Add(-time.Hour),
+			EndTime:               now.Add(30 * 24 * time.Hour),
+			StartBalanceByteCount: model.Gib,
+			BalanceByteCount:      model.Gib,
+			Pro:                   true,
+		})
 		requireTier := func(networkId server.Id, tier model.NetworkTier) {
 			t.Helper()
 			if got := model.NetworkTierOfFresh(ctx, networkId); got != tier {
@@ -64,6 +77,7 @@ func TestGateHostReadsACommunityNetworkAsALocalStore(t *testing.T) {
 		}
 		requireTier(world.networkId, model.NetworkTierPro)
 		requireTier(server.Id(communityId), model.NetworkTierFree)
+		requireTier(server.Id(proId), model.NetworkTierPro)
 
 		// api's limits route on the sockets bearer, which the block's quota reads
 		bearer := world.bearers[server.InternalGateCallerSockets]
@@ -115,18 +129,24 @@ func TestGateHostReadsACommunityNetworkAsALocalStore(t *testing.T) {
 
 		cache := sidecar.NewAclGateCache(world.ctx, deps.Source, world.world.Clock(), gateSettings)
 		defer cache.Close()
-		if community := load(cache, communityId); community.err != nil || community.pin != nil {
-			t.Fatalf("the Community network's load: %v, %v", community.err, community.pin)
+		ownNetworks := map[string]sidecar.Id{"Community": communityId}
+		if server.SidecarMgC1Linked() {
+			ownNetworks["new Pro"] = proId
 		}
-		if snapshot, status := cache.State(communityId); status != sidecar.AclGateLocalStore || snapshot != nil {
-			t.Fatalf("the Community network's state: %v", status)
+		for name, networkId := range ownNetworks {
+			if own := load(cache, networkId); own.err != nil || own.pin != nil {
+				t.Fatalf("the %s network's load: %v, %v", name, own.err, own.pin)
+			}
+			if snapshot, status := cache.State(networkId); status != sidecar.AclGateLocalStore || snapshot != nil {
+				t.Fatalf("the %s network's state: %v", name, status)
+			}
 		}
-		pro := load(cache, sidecar.Id(world.networkId))
-		if pro.err != nil || pro.pin == nil || pro.pin.GetVersion() != world.tip.GetVersion() || !bytes.Equal(pro.pin.GetChain(), world.tip.GetChain()) {
-			t.Fatalf("the Pro network's load: %v, %v", pro.err, pro.pin)
+		hosted := load(cache, sidecar.Id(world.networkId))
+		if hosted.err != nil || hosted.pin == nil || hosted.pin.GetVersion() != world.tip.GetVersion() || !bytes.Equal(hosted.pin.GetChain(), world.tip.GetChain()) {
+			t.Fatalf("the compute plan's network's load: %v, %v", hosted.err, hosted.pin)
 		}
 		if snapshot, status := cache.State(sidecar.Id(world.networkId)); status != sidecar.AclGateLoaded || snapshot == nil || snapshot.Acl == nil {
-			t.Fatalf("the Pro network's state: %v", status)
+			t.Fatalf("the compute plan's network's state: %v", status)
 		}
 		cache.CloseAndWait()
 

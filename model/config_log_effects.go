@@ -40,7 +40,7 @@ package model
 //	            person, under its own member_id, keeps its keys
 //	            a member whose role the entry set (an AdminSet, a MemberAdmit,
 //	            or a completed proposal of either): network_member's role,
-//	            mirrored from the log (TEAM-M6-03)
+//	            mirrored from the log (TEAM-M6-03), and pending no longer (§7.6)
 //	            a new Delegation, or a change of the AdminSet's roles or
 //	            threshold: the network authority notice to Owners and Admins
 //	            (security_notice_authority.go, §7.8); a forwarding
@@ -55,6 +55,8 @@ package model
 //	          the tip, the member a SponsorSet named or its admitting member,
 //	          or NULL once that member is gone and autogroup:admin stands in
 //	          (§7.7, owner decision 83)
+//	joins     each run drops the joins of invited devices the tip admits
+//	          (network_invite_join_model.go), with no admin event
 //
 // Every effect is idempotent, and an entry's effects run once: its admin
 // event carries the entry's own id as its request id
@@ -75,10 +77,12 @@ package model
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/glog"
@@ -487,7 +491,8 @@ func removeConfigSidecarInTx(ctx context.Context, tx server.PgTx, networkId serv
 // Ends a member the log removed, in tx: every auth key and API key its
 // membership's user made in the network, owed in the name of entryEvent's
 // signer and request (endNetworkMemberAuthKeysInTx, QD-1211;
-// endNetworkMemberApiKeysInTx, QD-1214), §7.10's chain on the member at the
+// endNetworkMemberApiKeysInTx, QD-1214), every application it approved and
+// every charge it accepted for the network, §7.10's chain on the member at the
 // entry's time, and its network_member row where a team has one. Its devices
 // are the entry's revoked sidecars, ended beside it. A membership the server
 // denied before has no row left, its keys having ended with the denial, and a
@@ -523,6 +528,9 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 		if userId != nil {
 			endNetworkMemberAuthKeysInTx(ctx, tx, networkId, *userId, entryEvent, at)
 			endNetworkMemberApiKeysInTx(ctx, tx, networkId, *userId, entryEvent, at)
+			// by this clock and not the entry's, which its signer's device sets: a later approval outlives the end
+			endNetworkMemberApplicationsInTx(ctx, tx, networkId, *userId, server.NowUtc())
+			endNetworkMemberChargeGrantsInTx(ctx, tx, networkId, *userId, memberId)
 		}
 	}
 	if err := ApplyRemovalEffectsInTx(ctx, tx, &Removal{
@@ -551,8 +559,15 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 }
 
 // Mirrors the roles the log set into network_member (TEAM-M6-03): a member
-// whose row a team holds takes the log's role; a member the server holds no row
-// for, such as a personal network's owner, has nothing to mirror.
+// whose row a team holds takes the log's role, and one a sign-in through the
+// IdP made pending is pending no longer, since an admin's device let them in
+// (§7.6), unless they wait for a paid seat, which alone ends that wait (§20.9,
+// team_seat_model.go); a member the server holds no row for, such as a personal network's
+// owner, has nothing to mirror. A role that may approve no application ends
+// those the member approved while it might, as the end of the membership does:
+// an API key is held to the role at each request, an application's access
+// token only to its end. A role that may invite nobody ends the invites the
+// member made (network_invite_end.go). Nothing else writes a role.
 func mirrorConfigMemberRolesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberRoles map[server.Id]bridge.MemberRole) error {
 	if len(memberRoles) == 0 || !server.SidecarMg6Linked() {
 		return nil
@@ -571,18 +586,39 @@ func mirrorConfigMemberRolesInTx(ctx context.Context, tx server.PgTx, networkId 
 			// opens on it
 			continue
 		}
-		if _, err := tx.Exec(
+		var userId server.Id
+		err := tx.QueryRow(
 			ctx,
 			`
 				UPDATE network_member
-				SET role = $3
-				WHERE network_id = $1 AND member_id = $2 AND role <> $3
+				SET
+					role = $3,
+					invited_role = NULL,
+					pending = (seat_wait_time IS NOT NULL),
+					seat_wait_pending = false
+				WHERE
+					network_id = $1 AND
+					member_id = $2 AND
+					(role <> $3 OR invited_role IS NOT NULL OR seat_wait_pending OR pending AND seat_wait_time IS NULL)
+				RETURNING user_id
 			`,
 			networkId,
 			memberId,
 			string(role),
-		); err != nil {
+		).Scan(&userId)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
 			return err
+		}
+		if !role.Permits(RolePermissionKeys) {
+			endNetworkMemberApplicationsInTx(ctx, tx, networkId, userId, server.NowUtc())
+		}
+		if !role.Permits(RolePermissionMembers) {
+			if err := endInviterNetworkInvitesInTx(ctx, tx, networkId, memberId); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -815,6 +851,15 @@ func ApplyConfigLogEffects(ctx context.Context, sequencer *ConfigLogSequencer, n
 		}
 	}
 	sequencer.configLogEffectsApplied(networkId, read.through)
+	var joinsErr error
+	if r := server.HandleError(func() {
+		joinsErr = removeAdmittedNetworkInviteJoins(ctx, sequencer, networkId)
+	}); r != nil {
+		joinsErr = fmt.Errorf("%v", r)
+	}
+	if joinsErr != nil {
+		return nil, fmt.Errorf("invite joins: %w", joinsErr)
+	}
 	result.Through, result.More = read.through, read.more
 	return result, nil
 }

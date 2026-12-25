@@ -33,14 +33,24 @@ func configLogRefusal(err error) (int, string) {
 // A sequencer on T2's fake first cluster, installed for the test and removed after it.
 func installTestConfigLogSequencer(t testing.TB, clock sidecar.Clock) {
 	t.Helper()
+	settings := model.DefaultConfigLogSettings()
+	settings.Clock = clock
+	installTestConfigLogSequencerWith(t, settings, nil)
+}
+
+// installTestConfigLogSequencer with settings, advanceHead raising network_acl_head after each append.
+func installTestConfigLogSequencerWith(
+	t testing.TB,
+	settings *model.ConfigLogSettings,
+	advanceHead func(ctx context.Context, networkId server.Id, version uint64, chain []byte, hasDocument bool) (bool, error),
+) {
+	t.Helper()
 	blobs := sidecartest.NewFakeBlobs(sidecartest.NewFakeClock(sidecartest.DefaultClockStart()), sidecartest.NewFaultQueue(), nil, sidecartest.DefaultFakeBlobsSettings())
 	cluster, err := blobs.FirstCluster()
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings := model.DefaultConfigLogSettings()
-	settings.Clock = clock
-	model.SetConfigLogSequencer(model.NewConfigLogSequencer(cluster, settings, nil))
+	model.SetConfigLogSequencer(model.NewConfigLogSequencer(cluster, settings, advanceHead))
 	t.Cleanup(func() { model.SetConfigLogSequencer(nil) })
 }
 

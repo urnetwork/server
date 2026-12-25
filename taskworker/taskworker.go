@@ -163,6 +163,9 @@ func initTaskSchedule(ctx context.Context) {
 		// the durable idempotency records past their expiry
 		// (model/http_idempotency_record_retention.go)
 		work.ScheduleRemoveExpiredHttpIdempotencyRecords(clientSession, tx)
+		// the Services form's requests past their 12 months
+		// (model/services_retention_model.go)
+		work.ScheduleRemoveExpiredServicesRequests(clientSession, tx)
 		work.ScheduleSweepOrphanNetworkClientData(clientSession, tx)
 		// the location, latency and speed rows of closed connections, every
 		// 30 s (owner decision 65; model/network_client_connection_dependents_sweep.go)
@@ -265,6 +268,9 @@ func initTaskSchedule(ctx context.Context) {
 		// §7.6's SCIM changes deleted past their 7 days, a pass every hour; not
 		// scheduled without MG6
 		work.ScheduleRemoveExpiredNetworkScimChanges(clientSession, tx)
+		// the joins of invited devices nobody admitted in 30 days, a pass every
+		// hour; not scheduled without MG6
+		work.ScheduleRemoveExpiredNetworkInviteJoins(clientSession, tx)
 		// §7.11's admin events posted to each team's SIEM webhooks every 60 s,
 		// a failing one retried for 24 hours; not scheduled without MG1 and MG6
 		work.ScheduleNetworkAuditWebhookDelivery(clientSession, tx)
@@ -375,6 +381,9 @@ func initTaskSchedule(ctx context.Context) {
 		// §20.9's Team periods written at their 00:00:00 UTC anchors; not
 		// scheduled without MG6
 		controller.ScheduleRefreshTeamTransferBalances(clientSession, tx)
+		// §20.9's bought seats: the months no event opens, the seats that became
+		// free and the plans that ended; not scheduled without MG6
+		controller.ScheduleRefreshTeamSeats(clientSession, tx)
 		// §20.9's Meters: Team's meter rows sent to Stripe, and the daily audit
 		// of what was sent against Stripe's summaries; not scheduled without MG6
 		work.ScheduleReportStripeMeters(clientSession, tx)
@@ -715,6 +724,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.RemoveExpiredHttpIdempotencyRecordsPost,
 		),
 		task.NewTaskTargetWithPost(
+			work.RemoveExpiredServicesRequests,
+			work.RemoveExpiredServicesRequestsPost,
+		),
+		task.NewTaskTargetWithPost(
 			work.SweepOrphanNetworkClientData,
 			work.SweepOrphanNetworkClientDataPost,
 		),
@@ -943,6 +956,12 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			model.WriteSidecarRevTask,
 			model.WriteSidecarRevTaskPost,
 		),
+		// the mark that stops the access tokens of the applications an ended
+		// member approved, retried until Redis takes it
+		task.NewTaskTargetWithPost(
+			model.MarkOauthApplicationsEnd,
+			model.MarkOauthApplicationsEndPost,
+		),
 		task.NewTaskTargetWithPost(
 			work.SweepSidecarRev,
 			work.SweepSidecarRevPost,
@@ -977,6 +996,11 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.RemoveExpiredNetworkScimChanges,
 			work.RemoveExpiredNetworkScimChangesPost,
+		),
+		// §7.5's joins past their 30 days (model.RemoveExpiredNetworkInviteJoins)
+		task.NewTaskTargetWithPost(
+			work.RemoveExpiredNetworkInviteJoins,
+			work.RemoveExpiredNetworkInviteJoinsPost,
 		),
 		// §7.11's webhook delivery (model.DeliverNetworkAuditWebhooks)
 		task.NewTaskTargetWithPost(
@@ -1154,6 +1178,11 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			controller.RefreshTeamTransferBalances,
 			controller.RefreshTeamTransferBalancesPost,
+		),
+		// §20.9's bought seats (controller.RefreshTeamSeats)
+		task.NewTaskTargetWithPost(
+			controller.RefreshTeamSeats,
+			controller.RefreshTeamSeatsPost,
 		),
 		// §20.9's Meters (controller.ReportStripeMeters,
 		// controller.AuditStripeMeters)

@@ -1,11 +1,12 @@
 package computehost
 
 // The broker's Community callers at T3 (D-CACL-9; owner decision 816; storage-compute-broker), on the test stack's
-// Postgres and Redis: the block's local-store rule follows model's Community switch and the network's tier, and its
+// Postgres and Redis: the block's local-store rule follows model's Community switch and where the network's storage is,
+// its own on Community and on Pro without a compute plan (DESIGN-COMPUTE.md §8.10), and its
 // owner read names a personal network's admin_user_id and no one for a team or a network with no row; and the block's
 // own auth state, built by newBlockEngine over the gate cache, rev/ and the owners, serves a Community network's svc-
-// token as its client counting to the owner, refusing its budget raise approval_refused community, while a Pro
-// network beside it keeps its projection's rule and fails closed with none loaded.
+// token as its client counting to the owner, refusing its budget raise approval_refused community, while a compute
+// plan's network beside it keeps its projection's rule and fails closed with none loaded.
 
 import (
 	"context"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 
@@ -49,6 +51,11 @@ func communityTestPro(ctx context.Context, networkId server.Id) {
 	model.AddTransferBalance(ctx, communityTestProBalance(networkId))
 }
 
+// Puts networkId on a compute plan, with the Pro its period adds.
+func communityTestComputePlan(ctx context.Context, networkId server.Id, state sidecarmodel.ComputeTierState) {
+	model.Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, state, server.NowUtc().Add(-time.Hour))
+}
+
 func communityTestProBalance(networkId server.Id) *model.TransferBalance {
 	now := server.NowUtc()
 	return &model.TransferBalance{
@@ -61,7 +68,8 @@ func communityTestProBalance(networkId server.Id) *model.TransferBalance {
 	}
 }
 
-// Off, no network is local; on, a free network is and a Pro network is not. A personal network's owner is its
+// Off, no network is local; on, a free network is and a Pro network is, until it takes a compute plan, whose log is
+// api's in every state but ended. A personal network's owner is its
 // admin_user_id; a network with no row names none, and so does a team where this binary links its table.
 func TestComputeHostCommunityLocalStoreAndOwner(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
@@ -83,8 +91,16 @@ func TestComputeHostCommunityLocalStoreAndOwner(t *testing.T) {
 		if local, err := hostLocalStore(ctx, sidecar.Id(free)); !local || err != nil {
 			tb.Fatalf("a free network with the switch on: %v, %v", local, err)
 		}
-		if local, err := hostLocalStore(ctx, sidecar.Id(pro)); local || err != nil {
+		if local, err := hostLocalStore(ctx, sidecar.Id(pro)); local != server.SidecarMgC1Linked() || err != nil {
 			tb.Fatalf("a Pro network with the switch on: %v, %v", local, err)
+		}
+		if server.SidecarMgC1Linked() {
+			for state := sidecarmodel.ComputeTierStateActive; state.Valid(); state += 1 {
+				communityTestComputePlan(ctx, pro, state)
+				if local, err := hostLocalStore(ctx, sidecar.Id(pro)); local != (state == sidecarmodel.ComputeTierStateEnded) || err != nil {
+					tb.Fatalf("a compute plan %s: %v, %v", state, local, err)
+				}
+			}
 		}
 
 		if ownerId, err := hostNetworkOwner(ctx, sidecar.Id(free)); err != nil || ownerId != sidecar.Id(freeOwnerId) {
@@ -138,10 +154,14 @@ func TestComputeBlockServesCommunityCallers(t *testing.T) {
 		pro := server.NewId()
 		model.Testing_CreateNetwork(ctx, pro, "community-block-pro", server.NewId())
 		communityTestPro(ctx, pro)
+		hosted := server.NewId()
+		model.Testing_CreateNetwork(ctx, hosted, "community-block-hosted", server.NewId())
+		communityTestPro(ctx, hosted)
+		communityTestComputePlan(ctx, hosted, sidecarmodel.ComputeTierStateActive)
 		team := server.NewId()
 		model.Testing_CreateNetwork(ctx, team, "community-block-team", server.NewId())
 		unknown := server.NewId()
-		networks := []string{community.String(), pro.String(), team.String(), unknown.String()}
+		networks := []string{community.String(), pro.String(), hosted.String(), team.String(), unknown.String()}
 		tb.Cleanup(server.Testing_PushSidecarConfig("sidecar:\n  compute: {enabled: true, networks: [" + strings.Join(networks, ", ") + "], percent: 0}\n"))
 
 		gateLoads := make(chan sidecar.Id, 64)
@@ -229,6 +249,11 @@ func TestComputeBlockServesCommunityCallers(t *testing.T) {
 		server.Tx(ctx, func(tx server.PgTx) {
 			model.AddTransferBalanceInTx(ctx, tx, balance)
 		})
+		if server.SidecarMgC1Linked() {
+			// Pro alone changes nothing at the broker: the network keeps its own storage
+			requireAnswer("Pro bought beside a warm Community cache", community, http.StatusForbidden, "approval_refused", "community")
+			communityTestComputePlan(ctx, community, sidecarmodel.ComputeTierStateActive)
+		}
 		requireAnswer("paid before the gate reload", community, http.StatusServiceUnavailable, "unavailable", "")
 		awaitCommunityLoad(tb, gateLoads, sidecar.Id(community), "the failed hosted load")
 		requireAnswer("paid without a hosted Genesis", community, http.StatusServiceUnavailable, "unavailable", "")
@@ -239,6 +264,7 @@ func TestComputeBlockServesCommunityCallers(t *testing.T) {
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET end_time = $2 WHERE balance_id = $1`, balance.BalanceId, server.NowUtc().Add(-time.Minute)))
 		})
+		communityTestComputePlan(ctx, community, sidecarmodel.ComputeTierStateEnded)
 		if answer := hostCheckComputeTier(ctx, sidecar.Id(community), nil); answer != computeservice.ComputeAuthUnknown {
 			tb.Fatalf("the lapsed tier confirmed hosted authorization: %v", answer)
 		}
@@ -265,8 +291,11 @@ func TestComputeBlockServesCommunityCallers(t *testing.T) {
 		awaitCommunityLoad(tb, ownerLoads, sidecar.Id(unknown), "the owner's read")
 		requireAnswer("a network with no row", unknown, http.StatusForbidden, "scope", "")
 
-		requireAnswer("the Pro network before its load", pro, http.StatusServiceUnavailable, "unavailable", "")
-		awaitCommunityLoad(tb, gateLoads, sidecar.Id(pro), "the gate cache's load")
-		requireAnswer("the Pro network with no projection", pro, http.StatusServiceUnavailable, "unavailable", "")
+		if server.SidecarMgC1Linked() {
+			warmCommunity(pro)
+		}
+		requireAnswer("the hosted network before its load", hosted, http.StatusServiceUnavailable, "unavailable", "")
+		awaitCommunityLoad(tb, gateLoads, sidecar.Id(hosted), "the gate cache's load")
+		requireAnswer("the hosted network with no projection", hosted, http.StatusServiceUnavailable, "unavailable", "")
 	})
 }

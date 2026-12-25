@@ -36,6 +36,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/smtpedgeservice"
 
 	"github.com/urnetwork/server"
 )
@@ -93,6 +94,9 @@ type AbuseCustomerSettings struct {
 	// The most actions GET /abuse/status lists: the newest 100, oldest first among them, so a new action never
 	// hides behind old ones. Non-positive lists none.
 	StatusActionLimit int
+	// How long after a network's mail was turned on its internet mail starts, for the time GET /abuse/status gives:
+	// smtpedge's own delay (SmtpEdgeSettings.MailEnableDelay), 24 h.
+	MailEnableDelay time.Duration
 }
 
 // §21's numbers, with no appeal link until abuse.yml names one.
@@ -103,6 +107,7 @@ func DefaultAbuseCustomerSettings() *AbuseCustomerSettings {
 		CaseListLimit:            100,
 		CaseActionLimit:          64,
 		StatusActionLimit:        100,
+		MailEnableDelay:          smtpedgeservice.DefaultSmtpEdgeSettings().MailEnableDelay,
 	}
 }
 
@@ -548,8 +553,31 @@ func ListNetworkAbuseCases(ctx context.Context, networkId server.Id, settings *A
 	return casesResult
 }
 
-// GET /abuse/status's body for networkId at now (sidecar.AbuseStatus): its §21.7 standing, its network_verified
-// and its actions that stand, the newest StatusActionLimit oldest first, a barred case's left out, so a barred case
+// When time alone keeps a network of this standing from mailing the internet, the time that ends (§21.7, §14.7): the end
+// of its probation, or enableDelay after its mail was turned on, the later one. mailEnableTime is nil while mail is off.
+// False where it may already, and in any other standing, which no time ends for certain. Pure.
+func abuseInternetMailTime(standing *NetworkAbuseStanding, mailEnableTime *time.Time, enableDelay time.Duration, now time.Time) (time.Time, bool) {
+	start := time.Time{}
+	switch standing.Standing {
+	case AbuseStandingProbation:
+		if standing.ChangeTime == nil {
+			return time.Time{}, false
+		}
+		start = *standing.ChangeTime
+	case AbuseStandingStandard, AbuseStandingTrusted:
+	default:
+		return time.Time{}, false
+	}
+	if mailEnableTime != nil {
+		if enabled := mailEnableTime.Add(enableDelay); start.Before(enabled) {
+			start = enabled
+		}
+	}
+	return start, now.Before(start)
+}
+
+// GET /abuse/status's body for networkId at now (sidecar.AbuseStatus): its §21.7 standing, its network_verified, the
+// time its internet mail waits for and its actions that stand, the newest StatusActionLimit oldest first, a barred case's left out, so a barred case
 // shows the network its standing alone. found is false for a network that does not exist.
 func GetNetworkAbuseStatus(
 	ctx context.Context,
@@ -565,6 +593,13 @@ func GetNetworkAbuseStatus(
 		Standing: standing.Standing,
 		Verified: IsNetworkVerified(ctx, networkId),
 		Actions:  []*sidecar.AbuseStatusAction{},
+	}
+	var mailEnableTime *time.Time
+	if mailNetwork := GetMailNetwork(ctx, networkId); mailNetwork != nil {
+		mailEnableTime = &mailNetwork.CreateTime
+	}
+	if start, ok := abuseInternetMailTime(standing, mailEnableTime, settings.MailEnableDelay, now); ok {
+		status.InternetMailTimeMs = start.UnixMilli()
 	}
 	if !server.SidecarMg5Linked() || settings.StatusActionLimit <= 0 {
 		return status, true

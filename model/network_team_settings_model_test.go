@@ -218,13 +218,6 @@ func TestGetNetworkTeamSettingsReadsATeamWithAndWithoutItsProvider(t *testing.T)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		defer testingSetTeamProConfig()()
-		proConfig := Pro()
-		includedSeats := proConfig.Team.IncludedSeats
-		proConfig.Team.IncludedSeats = 3
-		defer func() {
-			proConfig.Team.IncludedSeats = includedSeats
-		}()
-
 		networkId := testTeamSettingsTeam(t, ctx)
 		owner, ownerSession := testTeamSettingsMember(t, ctx, networkId, NetworkMemberRoleOwner)
 		admin, adminSession := testTeamSettingsMember(t, ctx, networkId, NetworkMemberRoleAdmin)
@@ -335,8 +328,9 @@ func TestGetNetworkTeamSettingsReadsATeamWithAndWithoutItsProvider(t *testing.T)
 			waiting.TxtName != NetworkDomainChallengeName(waitingDomain) || waiting.TxtValue != "challenge-waiting-"+label {
 			t.Fatalf("the domain waiting to verify is %+v", waiting)
 		}
-		if *result.Seats != (NetworkTeamSeats{Paid: 3, Used: 2}) {
-			t.Fatalf("the seats are %+v, want 3 paid and 2 used", result.Seats)
+		// sold before seats were bought up front: the 5 of its price
+		if *result.Seats != (NetworkTeamSeats{Paid: 5, Used: 2}) {
+			t.Fatalf("the seats are %+v, want 5 paid and 2 used", result.Seats)
 		}
 		requireTeamSettingsWire(t, result, never...)
 
@@ -348,6 +342,27 @@ func TestGetNetworkTeamSettingsReadsATeamWithAndWithoutItsProvider(t *testing.T)
 		if string(ownerEncoded) != string(adminEncoded) {
 			t.Fatalf("the Owner read %s, the Admin %s", ownerEncoded, adminEncoded)
 		}
+
+		// seats bought up front, one of them removed with the next period, and somebody who waits
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET seat_wait_time = $3 WHERE network_id = $1 AND member_id = $2`, networkId, member.MemberId, now))
+			var subscriptionId string
+			server.Raise(tx.QueryRow(ctx, `SELECT subscription_id FROM team_subscription WHERE network_id = $1`, networkId).Scan(&subscriptionId))
+			server.Raise(PutTeamSeatInTx(ctx, tx, &TeamSeat{
+				Market: SubscriptionMarketStripe, SubscriptionRef: subscriptionId, NetworkId: networkId,
+				BaseSeatCount: 3, SeatCount: 4, NextSeatCount: 3, Renews: true,
+				StartTime: now.Add(-24 * time.Hour), PeriodStartTime: now.Add(-24 * time.Hour), PeriodEndTime: now.Add(24 * time.Hour),
+			}))
+		})
+		seated, err := GetNetworkTeamSettings(ownerSession)
+		requireTeamSettingsRead(t, seated, err, "with bought seats")
+		if *seated.Seats != (NetworkTeamSeats{Paid: 4, Used: 1, Waiting: 1}) {
+			t.Fatalf("the bought seats are %+v, want 4 paid, 1 used and 1 waiting", seated.Seats)
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET seat_wait_time = NULL WHERE network_id = $1`, networkId))
+			removeNetworkTeamSeatsInTx(ctx, tx, networkId)
+		})
 
 		// an ended subscription pays no seats, and the seats in use stay
 		server.Tx(ctx, func(tx server.PgTx) {

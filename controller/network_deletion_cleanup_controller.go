@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/server/task"
 )
 
@@ -67,7 +68,27 @@ func ScheduleRemoveDeletedNetworkDataInTx(
 // model (the lag.dev guest expiry): it queues the cleanup only.
 func ScheduleDeletedNetworkCleanup(ctx context.Context) model.ScheduleNetworkRemovalsInTx {
 	return func(tx server.PgTx, deletedNetwork *model.DeletedNetwork, userAuths map[string]bool) {
-		ScheduleRemoveDeletedNetworkDataInTx(ctx, tx, deletedNetwork, server.NowUtc())
+		now := server.NowUtc()
+		scheduleDeletedNetworkStorageInTx(ctx, tx, deletedNetwork, now)
+		ScheduleRemoveDeletedNetworkDataInTx(ctx, tx, deletedNetwork, now)
+	}
+}
+
+// Queues, in the deletion's transaction, the deletion of what the network
+// keeps on our servers' clusters: its repos (mail, chats, files), its log and
+// its devices' key objects. Both schedulers above and in
+// network_remove_providers.go call it before the deletion removes the rows
+// that lead to them (model/deleted_network_storage_model.go). Taskworker runs
+// it (sidecarrestore/deleted_network_storage.go). A network that keeps its
+// storage on its own devices queues nothing.
+func scheduleDeletedNetworkStorageInTx(ctx context.Context, tx server.PgTx, deletedNetwork *model.DeletedNetwork, now time.Time) {
+	if deletedNetwork.UserOnly {
+		return
+	}
+	requests, err := model.DeletedNetworkStorageRequestsInTx(ctx, tx, deletedNetwork.NetworkId, now, nil)
+	server.Raise(err)
+	for _, request := range requests {
+		server.Raise(sidecarhost.ScheduleInTx(ctx, tx, request))
 	}
 }
 

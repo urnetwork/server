@@ -908,10 +908,10 @@ func TestChargeGrantRoutesAnswerOnlyTheCallersOwn(t *testing.T) {
 	})
 }
 
-// A BR5 Off cutover's end (QD-1868): the endpoint's own network ends every visitor's grant there, each with its mark
-// set through the grant's expiry, and leaves the visitor's remembered sign-in and its accept_charge alone. Calling
-// again is safe and sets a lost mark again, keeping the revocation's time; another network ends nothing there; a
-// client token is refused, and so is a host or port no origin takes.
+// A BR5 Off cutover's end (QD-1868), once the endpoint asks nothing: its own network ends every visitor's grant there,
+// each with its mark set through the grant's expiry, and leaves the visitor's remembered sign-in and its accept_charge
+// alone. Calling again is safe and sets a lost mark again, keeping the revocation's time; another network ends nothing
+// there; a client token is refused, and so is a host or port no origin takes.
 func TestChargeGrantEndpointEndStopsEveryVisitorsGrant(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		if !server.SidecarMg5Linked() {
@@ -935,6 +935,7 @@ func TestChargeGrantEndpointEndStopsEveryVisitorsGrant(t *testing.T) {
 			t.Fatalf("another network's end: %+v, %v", ended, err)
 		}
 
+		site.setVisitorPays(protocol.AclVisitorPays_ACL_VISITOR_PAYS_OFF)
 		ended, err = EndEndpointCharges(args, siteSession)
 		if err != nil || len(ended.GrantIds) != 1 || ended.GrantIds[0] != grantId {
 			t.Fatalf("the end: %+v, %v", ended, err)

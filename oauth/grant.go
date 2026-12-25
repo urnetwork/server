@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 )
 
@@ -32,6 +33,7 @@ var (
 	errUnauthorizedGuestNetwork = fmt.Errorf("%w: upgrade the guest network before authorizing", ErrUnauthorizedUser)
 	errUnauthorizedNoNetwork    = fmt.Errorf("%w: no network", ErrUnauthorizedUser)
 	errUnauthorizedSignInAgain  = fmt.Errorf("%w: sign in again before authorizing", ErrUnauthorizedUser)
+	errUnauthorizedNotApprover  = fmt.Errorf("%w: only the network's Owners and Admins can connect an application", ErrUnauthorizedUser)
 )
 
 // The declared reasons, whose words reach the user.
@@ -39,6 +41,7 @@ var unauthorizedReasons = []error{
 	errUnauthorizedGuestNetwork,
 	errUnauthorizedNoNetwork,
 	errUnauthorizedSignInAgain,
+	errUnauthorizedNotApprover,
 }
 
 // What the authorization endpoint received from the client.
@@ -65,6 +68,11 @@ type AuthorizationRequest struct {
 	// (QD-1712), which the issuer takes only for an endpoint no grant answers,
 	// a local network's, and never reads where a grant answers
 	UrVisitorPays string
+	// an edge login's alone (edge_login.go's program shares row): the audience
+	// a program share host's front asks as ur_audience, members or accounts,
+	// which the issuer narrows to the network's setting and never reads for
+	// any other origin
+	UrAudience string
 	// an edge login's alone: the visitor's answer to accept_charge on the
 	// consent page, true to accept and false to decline; nil where the page
 	// states none, which keeps what the visitor's remembered sign-in consented
@@ -276,6 +284,11 @@ func authorizeRegisteredClient(ctx context.Context, request *AuthorizationReques
 			returnErr = errUnauthorizedSignInAgain
 			return
 		}
+		// asked at the route too (api/route_permission.go), where a member removed since would still pass
+		if !model.OauthApproverStandsInTx(ctx, tx, user.NetworkId, user.UserId) {
+			returnErr = errUnauthorizedNotApprover
+			return
+		}
 
 		// consent is recorded here rather than at the consent screen, so a
 		// screen that is shown but abandoned grants nothing
@@ -362,6 +375,12 @@ func ExchangeCode(ctx context.Context, args *ExchangeCodeArgs) (*TokenResponse, 
 			resource,
 			args.ClientAuthenticated,
 			func(code *AuthorizationCode) (*server.Id, error) {
+				// a removed member's codes go with its membership; this also
+				// holds an approver that lost its role since
+				if !model.OauthApproverStandsInTx(ctx, tx, code.NetworkId, code.UserId) {
+					response, issueErr = nil, fmt.Errorf("%w: the approver may no longer connect an application to the network", ErrInvalidGrant)
+					return nil, issueErr
+				}
 				var refreshFamilyId *server.Id
 				response, refreshFamilyId, issueErr = issueTokensInTx(ctx, tx, &issueTokensArgs{
 					ClientId:   code.ClientId,

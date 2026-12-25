@@ -9,6 +9,11 @@ package model
 //     v=spf1 -all, and _dmarc p=reject with strict alignment, never ruf or fo;
 //     * A and AAAA, kind edge, only with an edge grant, and @'s only while the
 //     apex is published (plan-DNS-edge-record-trigger). * is never a CNAME.
+//     So mail is refused at once wherever this set gives a name an address, and
+//     no sender falls back to that address (RFC 5321 §5.1): @ and mcp hold the
+//     null MX themselves, and every other name answers *'s, by a copy row where
+//     it holds rows of its own. A member's own A or AAAA is theirs, and keeps
+//     what they write beside it.
 //     _dmarc carries its rua once the zone has a report token and dns.yml a
 //     report host (below), and p=reject stands without it.
 //   - <net>.<root> with mail on (M7): @'s and *'s MX 10 mx.<net>.<root>, so
@@ -241,6 +246,11 @@ func DnsSystemRecords(state *DnsZoneState, ttl *dnsservice.DnsTtlSettings) ([]dn
 		sets = append(sets, dnsservice.DnsRecordSet{Owner: mcpHost, Type: dns.TypeHTTPS, Ttl: ttl.Edge, Kind: dnsservice.DnsRecordKindSystem,
 			Rdata: []string{state.McpEnclaveHttps}})
 		sets = append(sets, dnsSystemEdgeRows(mcpHost, ttl.Edge)...)
+		// its own addresses keep it from *'s MX, and a sender with no MX tries the address (RFC 5321 §5.1)
+		sets = append(sets,
+			dnsservice.DnsRecordSet{Owner: mcpHost, Type: dns.TypeMX, Ttl: ttl.Mx, Kind: dnsservice.DnsRecordKindSystem, Rdata: []string{dnsNullMx}},
+			dnsSystemTxt(mcpHost, dnsSpfNone, ttl.MailPolicy),
+		)
 	}
 	if state.EdgeWildcard {
 		sets = append(sets, dnsSystemEdgeRows(wildcard, ttl.Edge)...)
@@ -314,6 +324,8 @@ func dnsZoneSystemKeys(apex string) []dnsservice.DnsRecordKey {
 		{Owner: dnsMcpEnclaveLabel + "." + apex, Type: dns.TypeHTTPS},
 		{Owner: dnsMcpEnclaveLabel + "." + apex, Type: dns.TypeA},
 		{Owner: dnsMcpEnclaveLabel + "." + apex, Type: dns.TypeAAAA},
+		{Owner: dnsMcpEnclaveLabel + "." + apex, Type: dns.TypeMX},
+		{Owner: dnsMcpEnclaveLabel + "." + apex, Type: dns.TypeTXT},
 	}
 }
 

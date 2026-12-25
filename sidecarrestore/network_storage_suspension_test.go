@@ -36,6 +36,8 @@ func newStorageSuspensionWorld(t testing.TB, age time.Duration) (*testGraceWorld
 	}
 	network := world.network("suspended", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_DELETED)
 	stateTime := world.clock.Now().Add(-age)
+	// a person could bring a hosted store home before this one's credits ran out, so its days count from there
+	world.storage.Ledger.StorageMoveHomeTime = stateTime
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(ctx, `
 			UPDATE network_quota_state SET stored_byte_count = 8192
@@ -75,6 +77,74 @@ func TestStorageSuspensionTopUpBeforeDeadline(t *testing.T) {
 		connect.AssertEqual(t, network.states(), start)
 		connect.AssertEqual(t, len(world.shredRuns), 0)
 		connect.AssertEqual(t, network.head() != nil, true)
+	})
+}
+
+// While no person can bring a hosted store home, a suspension with its final warning sent keeps every repo however long
+// it lasts, read-only all the while: no run moves one, nothing is due or listed, and a finish that an earlier build
+// began completes nothing. Either switch alone holds it, this process's or the ledger's; with both on it goes.
+func TestStorageSuspensionStaysWhileItCannotMoveHome(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		world, network, stateTime := newStorageSuspensionWorld(t, 31*24*time.Hour)
+		ctx, id := world.ctx, network.networkId
+		start, head := network.states(), network.head()
+		old, err := model.StorageSuspensionDue(ctx, id, world.clock.Now(), world.storage.Ledger)
+		if err != nil || old == nil {
+			t.Fatalf("with both on the suspension is due: %v %v", old, err)
+		}
+		keeps := func(name string) {
+			t.Helper()
+			world.start()
+			world.runDue()
+			for day := 0; day <= 730; day += 73 {
+				now := world.clock.Now()
+				due, err := model.StorageSuspensionDue(ctx, id, now, world.storage.Ledger)
+				if err != nil || due != nil {
+					t.Fatalf("%s, day %d: due %v %v", name, day, due, err)
+				}
+				dues, after, err := model.ListStorageSuspensions(ctx, now, nil, 100, world.storage.Ledger)
+				if err != nil || len(dues) != 0 || after != nil {
+					t.Fatalf("%s, day %d: %d listed, %v", name, day, len(dues), err)
+				}
+				connect.AssertEqual(t, len(world.shredRuns), 0)
+				connect.AssertEqual(t, network.states(), start)
+				world.clock.Advance(73 * 24 * time.Hour)
+				world.runDue()
+			}
+			if err := model.FinishStorageSuspension(ctx, old, 0, world.clock.Now(), world.storage.Ledger); err != nil {
+				t.Fatal(err)
+			}
+			server.Db(ctx, func(conn server.PgConn) {
+				var count int64
+				var completed bool
+				server.Raise(conn.QueryRow(ctx, `
+					SELECT state.stored_byte_count, account.storage_deleted_time IS NOT NULL
+					FROM network_quota_state state JOIN compute_account account USING(network_id)
+					WHERE state.network_id=$1
+				`, id).Scan(&count, &completed))
+				connect.AssertEqual(t, count, int64(8192))
+				connect.AssertEqual(t, completed, false)
+			})
+			connect.AssertEqual(t, network.head(), head)
+			overLimit, err := model.GetQuotaOverLimit(ctx)
+			if err != nil || overLimit.StorageNetworkIdRefusals[connect.Id(id)] == nil {
+				t.Fatalf("%s: the kept store takes writes: %v", name, err)
+			}
+		}
+
+		restore := model.Testing_SetNetworkLogLocalSettings(model.DefaultNetworkLogLocalSettings())
+		keeps("the process's switch off")
+		restore()
+		world.storage.Ledger.StorageMoveHomeTime = time.Time{}
+		keeps("the ledger's time unset")
+
+		world.storage.Ledger.StorageMoveHomeTime = stateTime
+		world.nextLook()
+		connect.AssertEqual(t, len(network.repoIds), 2)
+		for _, repoId := range network.repoIds {
+			object, _ := world.repoObject(repoId)
+			connect.AssertEqual(t, object.GetState(), protocol.EvsRepoState_EVS_REPO_SHREDDING)
+		}
 	})
 }
 

@@ -16,14 +16,13 @@ package model
 //	domains  every domain the team added (network_domain_model.go), verified
 //	         or still waiting, each with the TXT record that proves it, as
 //	         POST /network/domain-add answers it to the Owner
-//	seats    paid: the seats the team's live subscription includes, pro.yml's
-//	         team.included_seats while a team_subscription row is live, 0
-//	         while none is; used: the seats the server bills as built,
-//	         CountTeamSeatsInTx's members active within 30 days, Auditor and
-//	         Billing admin aside. Owner decision 929's seats, bought up front
-//	         and kept until removed, are decided ahead of their code (§20.5);
-//	         until they land both numbers read the billing as built, and 929's
-//	         track changes this read with the billing (QD-1786)
+//	seats    paid: the seats bought up front, whoever bills them, 0 while no
+//	         plan is live; used: the members who hold one, Auditor and Billing
+//	         admin aside; waiting: those who joined while every paid seat was
+//	         taken (team_seat_model.go; owner decisions 929, 930, 934). A team
+//	         whose plan was sold before seats were bought up front reads the
+//	         seats of that plan's base price, and CountTeamSeatsInTx's members
+//	         active within 30 days, whom its meter counts
 //
 // The caller is the team's Owner or Admin, the roles RolePermissionMembers
 // holds, which the route's role gate asks too, signed in as a person
@@ -101,12 +100,13 @@ type NetworkTeamScimState struct {
 
 // The team's seats.
 type NetworkTeamSeats struct {
-	// the seats the team's live subscription includes, or its live x402 month's
-	// with every live x402 seat's (team_x402_model.go); 0 while neither is live
+	// the seats paid for, whoever bills them (team_seat_model.go); 0 while no plan is live
 	Paid int64 `json:"paid"`
-	// the seats the server bills now: members active within the seat
-	// window, Auditor and Billing admin aside
+	// the members who hold one, Auditor and Billing admin aside. In a team made before seats were
+	// sold, those active within the seat window, whom its meter counts
 	Used int64 `json:"used"`
+	// the members who joined while every paid seat was taken, and wait for one
+	Waiting int64 `json:"waiting,omitempty"`
 }
 
 type GetNetworkTeamSettingsResult struct {
@@ -124,7 +124,7 @@ type networkTeamSettingsReader struct {
 	settings *NetworkTeamSettingsReadSettings
 	now      func() time.Time
 	tierOf   func(ctx context.Context, networkId server.Id) NetworkTier
-	// the seats a live subscription includes
+	// the seats of a plan sold before seats were bought up front
 	includedSeats func() int64
 }
 
@@ -134,7 +134,7 @@ func newNetworkTeamSettingsReader() *networkTeamSettingsReader {
 		now:      server.NowUtc,
 		tierOf:   NetworkTierOf,
 		includedSeats: func() int64 {
-			return Pro().Team.IncludedSeats
+			return teamFixedIncludedSeats
 		},
 	}
 }
@@ -248,15 +248,14 @@ func (self *networkTeamSettingsReader) get(clientSession *session.ClientSession)
 			}
 		})
 
-		seats := &NetworkTeamSeats{
-			Used: CountTeamSeatsInTx(ctx, tx, networkId, now),
-		}
-		if GetLiveTeamSubscriptionWithQuery(ctx, tx, networkId) != nil {
+		seats := &NetworkTeamSeats{}
+		if teamSeats := TeamSeatsInTx(ctx, tx, networkId, now); teamSeats.Fixed {
+			// made before seats were sold: the seats of its base price, and the members who used
+			// it lately, whom its meter counts
+			seats.Used = CountTeamSeatsInTx(ctx, tx, networkId, now)
 			seats.Paid = includedSeats
-		} else if plan := getTeamPlanInTx(ctx, tx, networkId, now); plan.Live {
-			// a Team bought by x402: its month's seats and every live seat's
-			// month (team_x402_model.go)
-			seats.Paid = int64(plan.Seats)
+		} else {
+			seats.Paid, seats.Used, seats.Waiting = teamSeats.Paid, teamSeats.Used, teamSeats.Waiting
 		}
 
 		result = &GetNetworkTeamSettingsResult{

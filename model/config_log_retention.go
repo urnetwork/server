@@ -39,6 +39,17 @@ import (
 
 // Tunables of retention.
 type ConfigLogRetentionSettings struct {
+	// Whether a pass deletes at all. Off until every reader checks a log that
+	// starts at a base through the records of its config head: the chain from
+	// the Genesis to the first kept entry, and those records' statements
+	// replayed, so that the base's signer could sign there and its rows hold
+	// what the log gives. Before that a new device takes the first base it is
+	// served as it finds it, so a base signed by a removed device's key could
+	// show it members and roles the log never gave. Turn it on only when the
+	// check is in every released app, ur, the daemon and api.
+	// A log adopted again after a site loss (config_log_reseed.go) can start at
+	// a base with this off as well, and needs the same check.
+	Enabled bool
 	// How long the entries a newer base retires stay: 30 days (§7.9), so a
 	// device that started at the previous base still finds them.
 	KeepAfterNewerBase time.Duration
@@ -96,8 +107,12 @@ type ConfigLogRetentionNetworkResult struct {
 }
 
 // One network's pass at now: the entries below its retention point and the
-// rows no retained base names, at most DeleteMaxCount objects.
+// rows no retained base names, at most DeleteMaxCount objects. With settings
+// not enabled it retires nothing.
 func (self *ConfigLogSequencer) RetainNetwork(ctx context.Context, networkId server.Id, now time.Time, settings *ConfigLogRetentionSettings) (*ConfigLogRetentionNetworkResult, error) {
+	if !settings.Enabled {
+		return &ConfigLogRetentionNetworkResult{Point: 1}, nil
+	}
 	// the bases the store holds, read through the core, which verifies the log
 	// first: a pass deletes nothing of a log that does not verify
 	if _, err := self.CaughtUpState(ctx, networkId); err != nil {
@@ -270,8 +285,12 @@ func configLogRetentionNetworks(ctx context.Context, afterNetworkId *server.Id, 
 
 // One retention pass at now through this process's worker sequencer, after
 // afterNetworkId: each network's entries and rows past its retention point. A
-// process with no sequencer deletes nothing and answers its error.
+// process with no sequencer deletes nothing and answers its error. With settings
+// not enabled no network is looked at.
 func RetainConfigLogs(ctx context.Context, now time.Time, afterNetworkId *server.Id, settings *ConfigLogRetentionSettings) (*ConfigLogRetentionResult, error) {
+	if !settings.Enabled {
+		return &ConfigLogRetentionResult{}, nil
+	}
 	sequencer, err := CurrentWorkerConfigLogSequencer()
 	if err != nil {
 		return nil, err

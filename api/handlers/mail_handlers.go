@@ -16,7 +16,8 @@ import (
 
 // §15.15's mail routes on api (MAIL-M7-22; R-MAIL-11, D-MAIL-1; QD-478): POST
 // /mail/enable and GET /mail/status, Client class on §7.4's strict_exp
-// allowlist (api/route_authz.go). Both are dark, 503 with Retry-After before
+// allowlist (api/route_authz.go), and POST /mail/disable, Network class, since
+// turning mail off is a person's act (owner decision 1166). All are dark, 503 with Retry-After before
 // the body is read or the caller authenticated, while the binary does not link
 // MG2, MG5 and MG7 or the process serves no dns root, as a closed gate is.
 // POST /mail/enable also asks sidecar.yml's mxedge gate to admit the network
@@ -30,8 +31,9 @@ func mailRoutesOpen() bool {
 
 // POST /mail/enable's answer.
 type MailEnableResult struct {
-	// When mail was first turned on for the network, in Unix milliseconds:
-	// §14.7's 24 h send gate counts from it. Enabling again answers the same.
+	// When mail was turned on for the network, in Unix milliseconds: §14.7's
+	// 24 h send gate counts from it. Enabling again answers the same, until
+	// mail is turned off.
 	EnabledTime int64 `json:"enabled_time"`
 }
 
@@ -74,6 +76,41 @@ func MailEnable(w http.ResponseWriter, r *http.Request) {
 		return nil, err
 	}
 	router.WrapRequireClient(router.PrivateErrors(impl), w, r)
+}
+
+// POST /mail/disable's answer.
+type MailDisableResult struct {
+	// Whether this call turned mail off; false when it was off already.
+	Disabled bool `json:"disabled"`
+}
+
+// POST /mail/disable: an empty body. Turns mail off for the whole network (model.DisableMail; owner decision 1166): mail
+// to its addresses is refused from then on, and its addresses and stored mail stay for the next POST /mail/enable. A
+// person's act alone: the owner's of a personal network, an Owner's or an Admin's of a Team, by their own sign-in or
+// the one-command admin token they approved, never an API key's, a connected app's, a device's or an agent's.
+// Idempotent. The mxedge gate isn't asked: a network closed there can still turn its mail off.
+func MailDisable(w http.ResponseWriter, r *http.Request) {
+	if !mailRoutesOpen() {
+		server.WriteGateClosed(w, 0)
+		return
+	}
+	impl := func(clientSession *session.ClientSession) (*MailDisableResult, error) {
+		disabled, err := model.DisableMail(clientSession, model.DnsUserRoot())
+		switch {
+		case err == nil:
+			return &MailDisableResult{Disabled: disabled}, nil
+		case errors.Is(err, model.ErrMailDisableRefused):
+			return nil, router.PrivateCause(http.StatusForbidden, "Only the network's owner or an admin turns its mail off.", err)
+		case errors.Is(err, model.ErrAdminTokenUseNoResult):
+			return nil, router.PrivateCause(http.StatusConflict, "This command is still running.", err)
+		case errors.Is(err, dnsservice.ErrDnsRestoring), errors.Is(err, model.ErrMailUnlinked), errors.Is(err, model.ErrDnsUnlinked), model.IsDnsZoneWaiting(err):
+			return nil, router.PrivateCause(http.StatusServiceUnavailable, "Mail cannot be turned off right now.", err)
+		case errors.Is(err, model.ErrDnsZoneSuspended):
+			return nil, router.PrivateCause(http.StatusForbidden, "The network's zone is suspended.", err)
+		}
+		return nil, err
+	}
+	router.WrapRequireAuth(router.PrivateErrors(impl), w, r)
 }
 
 // GET /mail/status for the bearer's network (model.MailStatus). The current bound receiver gets its own direct MX

@@ -261,6 +261,20 @@ type stripeDunningSubscription struct {
 	// charge after the trial gets the trial's notice
 	// (stripeDunningTrialFirstCharge)
 	TrialEnd int64 `json:"trial_end"`
+	// the subscription ends with its period instead of renewing
+	CancelAtPeriodEnd bool `json:"cancel_at_period_end"`
+	// a Team's items: its seats (team_stripe_seats.go)
+	Items struct {
+		Data []*stripeDunningSubscriptionItem `json:"data"`
+	} `json:"items"`
+}
+
+type stripeDunningSubscriptionItem struct {
+	Id       string `json:"id"`
+	Quantity int64  `json:"quantity"`
+	Price    struct {
+		Id string `json:"id"`
+	} `json:"price"`
 }
 
 // Whether Stripe is retrying a failed renewal of the subscription: past_due

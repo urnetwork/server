@@ -30,6 +30,8 @@ import (
 	"context"
 	"fmt"
 	"slices"
+
+	"github.com/urnetwork/server/model"
 )
 
 // Names a part: an identifier, the same in every list that names the part.
@@ -43,6 +45,10 @@ const (
 	InstallPartAbuseNoticePager      ProcessInstallPartName = "abuse-notice-pager"
 	InstallPartAbuseStanding         ProcessInstallPartName = "abuse-standing"
 )
+
+// The rule for new networks' own storage, which api's route set, connect's exchange and taskworker's tasks all read
+// (OwnStorageRuleInstallPart).
+const InstallPartOwnStorageRule ProcessInstallPartName = "own-storage-rule"
 
 // One part of what a process's services run on (the file header).
 type ProcessInstallPart struct {
@@ -94,6 +100,15 @@ func InstallProcessParts(ctx context.Context, parts []ProcessInstallPart) func()
 			remove()
 		}
 	}
+}
+
+// The part that follows the rule for new networks' own storage in the process (model.FollowNetworkOwnStorageRule):
+// off until sidecar.yml's own_storage starts it, then on for good. compute's and dns's mains, whose services are no
+// list of parts, follow it themselves.
+func OwnStorageRuleInstallPart() ProcessInstallPart {
+	return ProcessInstallPart{Name: InstallPartOwnStorageRule, Install: func(ctx context.Context) func() {
+		return model.FollowNetworkOwnStorageRule(ctx, nil)
+	}}
 }
 
 // What §21 runs on in each process that runs its routes or its passes, api's and taskworker's, in their order:

@@ -111,11 +111,11 @@ type HostClusters interface {
 
 // The seams a test, or the change that lands a missing one, fills. Each nil takes the block's own.
 type HostDeps struct {
-	// No enclave routes are installed without the independent C3
-	// authorities and explicitly enabled provider in the engine.
+	// What the enclave routes are authorized and charged by, installed only where the engine's settings enable the
+	// provider. nil: RunHost gives the engine's own authority over the newest policy; NewHost alone gives none.
 	Enclaves *computeservice.ComputeEnclaveInstallation
-	// The newest verified policy, the deployment's provider transport and the selected
-	// account bindings. Without them the TEE routes cannot reserve or dispatch.
+	// The newest verified policy (nil: RunHost's own holder over the host's Redis), the deployment's provider transport
+	// and the selected account bindings. Without them the TEE routes cannot reserve or dispatch.
 	Policy             func() *sidecar.ComputePolicy
 	ProviderHttpClient *http.Client
 	HotkeySigner       computeservice.ComputeHotkeySigner
@@ -449,6 +449,23 @@ func newBlockEngine(ctx context.Context, settings *HostSettings, deps *HostDeps)
 		closers = append(closers, closeAuthState)
 		hostDeps.AuthState = authState
 	}
+	if hostDeps.Policy == nil {
+		// the newest signed policy, read off every request's path and held in memory (computeservice's policy_holder.go).
+		// Until one is held, what needs one stays closed.
+		environment, _ := server.Env()
+		policies, err := computeservice.NewComputePolicyHolder(&computeservice.ComputePolicyHolderArgs{
+			Redis: host.Redis, Clock: deps.Clock, Log: hostLogger{}, Environment: environment,
+		})
+		if err != nil {
+			return notReady(fmt.Errorf("the compute policy's holder: %w", err))
+		}
+		go policies.Run(hostCtx)
+		hostDeps.Policy = policies.Policy
+	}
+	if hostDeps.Enclaves == nil {
+		// the engine's own authority over that policy, which opens nothing before the provider's gate, credentials and pins
+		hostDeps.Enclaves = &computeservice.ComputeEnclaveInstallation{Policy: hostDeps.Policy}
+	}
 	computeHost, err := NewHost(hostCtx, host, &HostSettings{Compute: computeSettings, Run: settings.Run, Owners: settings.Owners}, &hostDeps)
 	if err != nil {
 		return notReady(err)
@@ -500,26 +517,26 @@ func newHostAuthState(ctx context.Context, host *sidecar.ServiceHost, computeSet
 }
 
 // Whether a network keeps its log in a local store as the broker judges it (D-CACL-9; owner decision 816): only while
-// model's Community switch is on (NetworkLogLocalSettings.CommunityLocal), and then for a network whose tier is free,
-// a downgrade's grace included, since the broker is a gate outside evs and gkm (question storage-plan-gates-in-grace).
-// A paid network is never local here: model.NetworkLogLocal's paid rule reads api's sequencer, which this block does
-// not run, and a paid network whose log api has not adopted has no entry 0 at proj/, so its load fails and its callers
-// are answered 503 until the adoption lands. Each load reads the billing tier at the source.
+// model's Community switch is on (NetworkLogLocalSettings.CommunityLocal), and then for a network that keeps its own
+// storage, Community's or Pro's without a compute plan (model.ReadNetworkKeepsOwnStorage; §11.13.1), a downgrade's
+// grace included, since the broker is a gate outside evs and gkm (question storage-plan-gates-in-grace).
+// A hosted network is never local here: model.NetworkLogLocal's rule for one reads api's sequencer, which this block
+// does not run, and a hosted network whose log api has not adopted has no entry 0 at proj/, so its load fails and its
+// callers are answered 503 until the adoption lands. Each load reads the plan at the source.
 func hostLocalStore(ctx context.Context, networkId sidecar.Id) (local bool, returnErr error) {
 	if !model.GetNetworkLogLocalSettings().CommunityLocal {
 		return false, nil
 	}
-	var tier model.NetworkTier
 	if r := server.HandleError(func() {
-		tier = model.ReadNetworkTier(ctx, server.Id(networkId), nil)
+		local = model.ReadNetworkKeepsOwnStorage(ctx, server.Id(networkId), nil)
 	}); r != nil {
-		return false, errors.New("the network's tier did not read")
+		return false, errors.New("where the network's storage is did not read")
 	}
-	return tier == model.NetworkTierFree, nil
+	return local, nil
 }
 
-// Checks the billing tier before the broker uses a cached local marker or hosted projection. For a local store,
-// the tier and the cached personal owner must both hold in the same database snapshot.
+// Checks where the network's storage is before the broker uses a cached local marker or hosted projection. For a local
+// store, that and the cached personal owner must both hold in the same database snapshot.
 func hostCheckComputeTier(ctx context.Context, networkId sidecar.Id, communityOwner *sidecar.Id) computeservice.ComputeAuthAnswer {
 	if communityOwner == nil {
 		local, err := hostLocalStore(ctx, networkId)

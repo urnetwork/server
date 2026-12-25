@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -270,6 +271,8 @@ func TestProxyWgConfigResentWithKeyMakesOneConfig(t *testing.T) {
 // in their order, a clock that stands still, and the network on UR Pro.
 func installIdempotencyTestUniqueExits(t testing.TB, ctx context.Context, networkId server.Id, addresses ...string) {
 	t.Helper()
+	// a best-available set asks for the caller's country, and the test config has no database of its own
+	server.UseIpDbFileForTest(t, filepath.Join("..", "local", "testdata", "config", "local", "mmdb", "geolite2.mmdb"))
 	now := server.NowUtc()
 	providerClientIds := []server.Id{}
 	for _, address := range addresses {

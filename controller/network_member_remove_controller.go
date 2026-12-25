@@ -16,12 +16,14 @@ package controller
 //	         its auth_key.revoke admin event and all of them in one auth key
 //	         notice, every API key it made there with its auth codes
 //	         (QD-1214), each with its api_key.delete admin event and all of
-//	         them in one API key notice, and the member's rev/ object; the
+//	         them in one API key notice, every application it approved for the
+//	         team at the consent page, every charge it let the team pay for at
+//	         a site it signed in to, and the member's rev/ object; the
 //	         removal's admin event, member.remove; the network authority
 //	         notice when the member was in the AdminSet
 //	answer   the member, whether its MemberRevoke needs k of n, how many
-//	         clients, auth keys and API keys the denial ended, and
-//	         signature_owed, always set: the server's denial is not the
+//	         clients, auth keys, API keys, applications and charges the denial
+//	         ended, and signature_owed, always set: the server's denial is not the
 //	         removal (owner decisions 5, 59). Until an admin device signs the
 //	         MemberRevoke, an authority statement for an AdminSet member, with
 //	         its presence countersignature where §7.9's presence row asks,
@@ -95,6 +97,13 @@ type RemoveNetworkMemberResult struct {
 	// deleted with their auth codes: they authenticate nothing more, and the
 	// network tokens they minted end with them (QD-1214)
 	DeletedApiKeyCount int64 `json:"deleted_api_key_count,omitempty"`
+	// the applications the member's user approved for the team, which the
+	// denial ended: they renew nothing more, and the access tokens they still
+	// hold are refused
+	EndedApplicationCount int64 `json:"ended_application_count,omitempty"`
+	// the sites that charged the team for the member's own traffic with its
+	// consent, which the denial ended
+	EndedChargeGrantCount int64 `json:"ended_charge_grant_count,omitempty"`
 	// a revoked key was pre-approved: a copy of its bundle keeps admitting
 	// devices until its Delegation ends (D-TEAM-31)
 	BundleStillAdmits bool `json:"bundle_still_admits,omitempty"`
@@ -204,6 +213,8 @@ func (self *networkMemberRemovals) remove(args *RemoveNetworkMemberArgs, clientS
 					DeactivatedClientCount: denied.DeactivatedClientCount,
 					RevokedAuthKeyCount:    int64(len(denied.RevokedAuthKeys)),
 					DeletedApiKeyCount:     int64(len(denied.DeletedApiKeys)),
+					EndedApplicationCount:  denied.EndedApplicationCount,
+					EndedChargeGrantCount:  denied.EndedChargeGrantCount,
 					SignatureOwed:          true,
 				}
 				if denied.BundleStillAdmits() {

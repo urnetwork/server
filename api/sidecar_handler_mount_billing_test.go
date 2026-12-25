@@ -19,6 +19,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/handler"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
@@ -118,6 +119,8 @@ func TestComputeApiCommunityCheckoutPayer(t *testing.T) {
 			server.Tx(ctx, func(tx server.PgTx) {
 				model.AddTransferBalanceInTx(ctx, tx, balance)
 			})
+			// Pro alone keeps its own storage and names its payer as Community does; a compute plan does not
+			model.Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now)
 		})
 		var aborted atomic.Bool
 		stop := server.SetPgCommitFaultForTest(tb, func(attempt context.Context, commit func() error, rollback func()) error {
@@ -130,7 +133,12 @@ func TestComputeApiCommunityCheckoutPayer(t *testing.T) {
 		paid := mount.networkCaller(retryCtx, login, true)
 		stop()
 		if !aborted.Load() || paid.Community || paid.CommunityOwnerSignedIn || paid.MemberId != nil || !paid.MayBuy() {
-			tb.Fatalf("paid network with a warm free-tier cache: %+v", paid)
+			tb.Fatalf("a compute plan's network with a warm free-tier cache: %+v", paid)
+		}
+		if server.SidecarMgC1Linked() {
+			// the plan ends and Pro runs on
+			model.Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateEnded, now)
+			personal()
 		}
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, "UPDATE transfer_balance SET end_time = $2 WHERE balance_id = $1", balance.BalanceId, now.Add(-time.Minute)))

@@ -197,6 +197,8 @@ var sidecarAllowlist = []string{
 	"GET /sidecar/identity/([^/]+)",
 	"GET /sidecar/identity",
 	"GET /sidecar/signing-key/([^/]+)",
+	// §7.5's proof of an invited person's first device
+	"POST /network/member-invite-join",
 	// §8.9's (ACL-M2-12)
 	"POST /acl/ack",
 	// §8.11's invites (ACL-M6-03)
@@ -241,6 +243,8 @@ var sidecarAllowlist = []string{
 	"POST /sidecar/push-token",
 	// §6.16's summons (PROTO-M8-02)
 	"POST /sidecar/wake",
+	// a member's own devices that wait to be let in (decision 1232)
+	"GET /sidecar/waiting",
 	// §6.8's Local stores: a store holder's hints (D-PROTO-24)
 	"POST /sidecar/hint",
 	// §18.8's unload beacon (TEAM-M1-10)
@@ -305,6 +309,7 @@ var sidecarRouteFamilies = []string{
 var sidecarRouteFamilyRefusals = []string{
 	"GET /sidecar/availability",
 	"POST /smtp/appeal",
+	"POST /mail/disable",
 	"POST /mail/direct-mx",
 	"DELETE /mail/direct-mx",
 	"POST /compute/paygo",

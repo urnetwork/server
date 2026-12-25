@@ -77,6 +77,10 @@ func (self *testLogWorld) placedRepoIn(blobs *sidecartest.FakeBlobs, state proto
 	case protocol.EvsRepoState_EVS_REPO_SHREDDING, protocol.EvsRepoState_EVS_REPO_SHREDDED:
 		object.DeletionId = sidecar.NewId().Bytes()
 		object.StateMs = stateTime.UnixMilli()
+	case protocol.EvsRepoState_EVS_REPO_MOVED:
+		object.MigrationId = sidecar.NewId().Bytes()
+		object.MovedTo = protocol.EvsStoreMode_EVS_STORE_ISLAND
+		object.StateMs = stateTime.UnixMilli()
 	}
 	repoBytes, err := sidecar.MarshalEvsRepoObject(object)
 	if err != nil {

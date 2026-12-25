@@ -29,6 +29,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/socketsservice"
@@ -53,8 +54,8 @@ func testDnsCommunityHead(ctx context.Context, networkId server.Id) {
 	})
 }
 
-// A Pro balance of the network, in its window now.
-func testDnsCommunityPro(ctx context.Context, networkId server.Id) {
+// A compute plan of the network, in its period now: Pro's balance beside it, and the network's storage hosted.
+func testDnsCommunityComputePlan(ctx context.Context, networkId server.Id) {
 	now := server.NowUtc()
 	AddTransferBalance(ctx, &TransferBalance{
 		NetworkId:             networkId,
@@ -64,6 +65,7 @@ func testDnsCommunityPro(ctx context.Context, networkId server.Id) {
 		BalanceByteCount:      1024,
 		Pro:                   true,
 	})
+	Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now.Add(-time.Hour))
 }
 
 // keys in owner then type order, a copy row's (QD-1190) left out.
@@ -219,9 +221,10 @@ func TestDnsCommunityEdgeRecordsAtTheZonesFirstWrite(t *testing.T) {
 	})
 }
 
-// Only Community's zones follow the verification: with Community's rules off, in a downgrade's grace (a free network
-// whose head row stands) and on a paid network with no log, before its upgrade's adoption, a verified network's zone
-// gets neither record at its first write, its refresh or a write, as on Pro and Team, where only grants set them.
+// Only Community's zones, and those of Pro without a compute plan, follow the verification: with Community's rules
+// off, in a downgrade's grace (a free network whose head row stands) and on a hosted network with no log, before its
+// upgrade's adoption, a verified network's zone gets neither record at its first write, its refresh or a write, as on
+// a compute plan and Team, where only grants set them.
 func TestDnsCommunityEdgeRecordsOnlyOnCommunity(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -230,12 +233,12 @@ func TestDnsCommunityEdgeRecordsOnlyOnCommunity(t *testing.T) {
 			name      string
 			community bool
 			head      bool
-			pro       bool
+			compute   bool
 		}{
 			{name: "Community's rules off", community: false},
 			{name: "a downgrade's grace", community: true, head: true},
-			{name: "a paid network before its adoption", community: true, pro: true},
-			{name: "a paid network with a log", community: true, head: true, pro: true},
+			{name: "a compute plan's network before its adoption", community: true, compute: true},
+			{name: "a compute plan's network with a log", community: true, head: true, compute: true},
 		} {
 			func() {
 				defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: c.community})()
@@ -243,8 +246,8 @@ func TestDnsCommunityEdgeRecordsOnlyOnCommunity(t *testing.T) {
 				if c.head {
 					testDnsCommunityHead(ctx, networkId)
 				}
-				if c.pro {
-					testDnsCommunityPro(ctx, networkId)
+				if c.compute {
+					testDnsCommunityComputePlan(ctx, networkId)
 				}
 				testAddPasswordAuth(t, ctx, adminUserId, UserAuthTypeEmail, true)
 				label, err := EnsureNetworkLabel(ctx, networkId, root)
@@ -271,7 +274,7 @@ func TestDnsCommunityEdgeRecordsOnlyOnCommunity(t *testing.T) {
 
 // The hourly pass walks Community's zones beside the networks with a log, in one id order across runs: it writes *
 // and @ where a verification came or went with no refresh, and where a grace ended, leaves a zone that follows, a
-// paid network with no log and a grace's grant-driven flags as the frozen projection gives them, makes no zone, and
+// hosted network with no log and a grace's grant-driven flags as the frozen projection gives them, makes no zone, and
 // asks the published-state source only for a network with a log; a second pass writes nothing; and with Community's
 // rules off it reads the networks with a log alone.
 func TestDnsCommunityEdgeRecordsHourlyReconcile(t *testing.T) {
@@ -302,9 +305,9 @@ func TestDnsCommunityEdgeRecordsHourlyReconcile(t *testing.T) {
 		}
 		testAddPasswordAuth(t, ctx, graceAdmin, UserAuthTypeEmail, true)
 		UpdateNetworkVerified(ctx, grace)
-		// paid with no log, verified
+		// a compute plan with no log, verified
 		paid, paidAdmin := testVerifiedNetwork(t, ctx, now)
-		testDnsCommunityPro(ctx, paid)
+		testDnsCommunityComputePlan(ctx, paid)
 		if _, err := EnsureNetworkLabel(ctx, paid, root); err != nil {
 			t.Fatal(err)
 		}
@@ -674,6 +677,10 @@ func TestDnsCommunityEdgeRecordsReadVerificationAndTierAtTheSameTime(t *testing.
 			NetRevenue:            UsdToNanoCents(5),
 			Pro:                   true,
 		})
+		// a Team's: the one hosted plan that a balance's window alone ends
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET tier = 'team' WHERE network_id = $1`, networkId))
+		})
 		check := func(at time.Time, wantVerified, wantCommunity bool) {
 			server.Db(ctx, func(conn server.PgConn) {
 				verified, community := dnsZoneVerificationWithQuery(ctx, conn, networkId, at)
@@ -796,7 +803,7 @@ func TestTlsPublishedNamesCommunityTakesLiveRegistrations(t *testing.T) {
 				testDnsCommunityHead(ctx, networkId)
 			}
 			if pro {
-				testDnsCommunityPro(ctx, networkId)
+				testDnsCommunityComputePlan(ctx, networkId)
 			}
 			label, err := EnsureNetworkLabel(ctx, networkId, root)
 			if err != nil {

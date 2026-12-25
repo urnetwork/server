@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
@@ -68,7 +69,7 @@ func requireSidecarConfigOpensNothing(t *testing.T, name string, config *Sidecar
 			t.Errorf("%s: format2 admits %s", name, networkId)
 		}
 	}
-	for _, switchName := range []string{SidecarSwitchPush, SidecarSwitchWake, SidecarSwitchBridge, SidecarSwitchEscrowDrawOrder, SidecarSwitchAclContractGate, SidecarSwitchCerts, SidecarSwitchDnsedge} {
+	for _, switchName := range []string{SidecarSwitchPush, SidecarSwitchWake, SidecarSwitchBridge, SidecarSwitchEscrowDrawOrder, SidecarSwitchAclContractGate, SidecarSwitchCerts, SidecarSwitchDnsedge, SidecarSwitchOwnStorage} {
 		if config.Switch(switchName) {
 			t.Errorf("%s: %s is on", name, switchName)
 		}
@@ -549,6 +550,30 @@ func TestSidecarConfigReadsTheDnsedgeSwitch(t *testing.T) {
 				if gate == SidecarSwitchDnsedge {
 					t.Errorf("%q: dnsedge is listed to a client", yaml)
 				}
+			}
+		}()
+	}
+}
+
+// own_storage is on only where the file says enabled: true, off where it says false, leaves the key out or cannot be
+// read, and never listed to a client.
+func TestSidecarConfigReadsTheOwnStorageSwitch(t *testing.T) {
+	networkId := NewId()
+	for yaml, want := range map[string]bool{
+		"sidecar:\n  own_storage: {enabled: true}\n":  true,
+		"sidecar:\n  own_storage: {enabled: false}\n": false,
+		"sidecar:\n  own_storage: {}\n":               false,
+		"sidecar:\n  dnsedge: {enabled: true}\n":      false,
+		"sidecar:\n  own_storage: {enabled: true\n":   false,
+	} {
+		func() {
+			defer Testing_PushSidecarConfig(yaml)()
+			config := CurrentSidecarConfig()
+			if config.OwnStorage() != want {
+				t.Errorf("%q: own_storage %t, want %t", yaml, config.OwnStorage(), want)
+			}
+			if slices.Contains(config.GatesFor(networkId), SidecarSwitchOwnStorage) {
+				t.Errorf("%q: own_storage is listed to a client", yaml)
 			}
 		}()
 	}

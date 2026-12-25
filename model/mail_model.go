@@ -27,7 +27,7 @@ var ErrMailUnlinked = errors.New("mail tables need MG7")
 type MailNetwork struct {
 	NetworkId server.Id
 	// When mail was turned on, which starts §14.7's 24 h send gate
-	// (SMTP-M9-10 reads it).
+	// (SMTP-M9-10 reads it). Turned off and on again, it counts anew.
 	CreateTime time.Time
 }
 
@@ -40,24 +40,20 @@ func EnableMailInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (m
 	if !server.SidecarMg7Linked() {
 		return nil, false, ErrMailUnlinked
 	}
-	now := server.NowUtc()
-	tag := server.RaisePgResult(tx.Exec(
+	mailNetwork = &MailNetwork{NetworkId: networkId}
+	// the update changes nothing and holds the row to the end of tx, so mail turned off at the same moment comes wholly
+	// before this or wholly after it; xmax is 0 for a row this statement inserted
+	server.Raise(tx.QueryRow(
 		ctx,
 		`
 		INSERT INTO mail_network (network_id, create_time)
 		VALUES ($1, $2)
-		ON CONFLICT (network_id) DO NOTHING
+		ON CONFLICT (network_id) DO UPDATE SET create_time = mail_network.create_time
+		RETURNING create_time, xmax = 0
 		`,
 		networkId,
-		now,
-	))
-	created = tag.RowsAffected() == 1
-	mailNetwork = &MailNetwork{NetworkId: networkId}
-	server.Raise(tx.QueryRow(
-		ctx,
-		`SELECT create_time FROM mail_network WHERE network_id = $1`,
-		networkId,
-	).Scan(&mailNetwork.CreateTime))
+		server.NowUtc(),
+	).Scan(&mailNetwork.CreateTime, &created))
 	return mailNetwork, created, nil
 }
 
@@ -79,6 +75,16 @@ func GetMailNetworkInTx(ctx context.Context, tx server.PgTx, networkId server.Id
 		return nil
 	}
 	return getMailNetworkInQuerier(ctx, tx, networkId)
+}
+
+// Whether mail is on for the network, its row held to the end of tx, so mail
+// turned off meanwhile waits and then sees what tx wrote.
+func lockMailNetworkInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (on bool) {
+	result, err := tx.Query(ctx, `SELECT true FROM mail_network WHERE network_id = $1 FOR SHARE`, networkId)
+	server.WithPgResult(result, err, func() {
+		on = result.Next()
+	})
+	return
 }
 
 func getMailNetworkInQuerier(ctx context.Context, querier server.PgQuerier, networkId server.Id) (mailNetwork *MailNetwork) {
