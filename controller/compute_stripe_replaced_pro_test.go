@@ -259,11 +259,17 @@ func TestComputeTierGivesBackProPaidBesideIt(t *testing.T) {
 		self.requirePlan("Pro paid beside the tier", tierId, sidecar.ComputeTierMini, sidecarmodel.ComputeTierStateActive, sidecar.ComputeTierMini)
 		self.requirePaid(tierId, "Pro paid beside the tier", testComputePayOnceCents(sidecar.ComputeTierMini))
 
-		if err := sidecarcontroller.ComputeMonthlyStateChanged(self.env, self.ctx, self.instance.deps.Ledger, tierId, sidecarmodel.ComputeTierStateEnding, 0); err != nil {
-			tb.Fatal(err)
-		}
+		self.endAtPeriodEnd(tierId)
 		after, afterEvent := payPro()
 		paid(afterEvent)
 		require("Pro paid beside a tier that is ending", after, "active", 1, 1)
+
+		// the tier is chosen again and renews, so that year of Pro would pay for what it includes
+		self.change(sidecar.ComputeTierMini, tierId)
+		require("a tier renewing again, before Stripe says so", after, "active", 1, 1)
+		self.deliver(false, "customer.subscription.updated")
+		require("Pro that was to follow a tier renewing again", after, "canceled", 2, 0)
+		self.requirePlan("a tier renewing again", tierId, sidecar.ComputeTierMini, sidecarmodel.ComputeTierStateActive, sidecar.ComputeTierMini)
+		self.requirePaid(tierId, "a tier renewing again", testComputePayOnceCents(sidecar.ComputeTierMini))
 	})
 }

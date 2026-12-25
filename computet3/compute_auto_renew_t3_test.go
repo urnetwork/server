@@ -469,6 +469,84 @@ func TestTierChangeOutlivesItsRequest(t *testing.T) {
 	})
 }
 
+// A plan set to end at its month's end is not on already: chosen again, itself or another, it renews, and shows so before
+// Stripe's own event comes. It stays ending where the card is declined or another member pays for it; and one that renews
+// is refused as on already, with nothing asked of Stripe (§48.6).
+func TestTierSetToEndRenewsOnceChosenAgain(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		renewing := newComputeT3Renewing(t3, computeT3Midday(time.Now().UTC()))
+		_, checkout := newComputeT3Checkout(t3)
+		computeT3SpendableSale.open(renewing.networkId)
+		subscriptionId := "sub_t3_ending_" + renewing.networkId.String()
+		if err := controller.ComputeMonthlySubscribed(renewing.env, t3.ctx, renewing.settings, &controller.ComputeMonthlySubscription{
+			NetworkId: renewing.networkId, PayerMemberId: renewing.payerId, Tier: sidecar.ComputeTierPro,
+			StripeCustomerId: "cus_t3_" + renewing.payerId.String(), StripeSubscriptionId: subscriptionId,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		start := renewing.clock.Now().Truncate(time.Second)
+		if answer, _, err := controller.ComputeMonthlyGrant(renewing.env, t3.ctx, renewing.settings, &controller.ComputeMonthlyGrantRequest{
+			NetworkId: renewing.networkId, PaymentIntentId: "pi_t3_ending", Tier: sidecar.ComputeTierPro, EnclavePrice: computeT3TierEnclavePrice{},
+			SubscriptionId: subscriptionId, PeriodStart: start, PeriodEnd: start.Add(30 * 24 * time.Hour),
+		}); err != nil || !answer.Credited {
+			t.Fatalf("the month's grant: %+v %v", answer, err)
+		}
+		asked := 0
+		choose := func(tier sidecar.ComputeTier, stripe *controller.ComputeStripeTierAnswer) *controller.ComputeCheckoutAnswer {
+			t.Helper()
+			computeT3Renew.onChange(renewing.networkId, func(ctx context.Context) *controller.ComputeStripeTierAnswer {
+				asked += 1
+				return stripe
+			})
+			answer, err := controller.ComputeCheckout(renewing.env, t3.ctx, renewing.settings, computeT3Secrets{}, checkout, &controller.ComputeCheckoutRequest{
+				NetworkId: renewing.networkId, MemberId: renewing.payerId, Tier: tier,
+			})
+			if err != nil {
+				t.Fatalf("%s chosen: %v", tier.Name(), err)
+			}
+			return answer
+		}
+		require := func(step string, on bool, state model.ComputeTierState, next sidecar.ComputeTier) {
+			t.Helper()
+			plan := renewing.state().Monthly
+			row, err := model.ComputeTierGet(renewing.env, t3.ctx, renewing.networkId)
+			if err != nil || row == nil || row.State != state || row.Tier != model.ComputeTierLevelPro || plan.On != on || plan.Tier != next {
+				t.Fatalf("%s: the plan %+v and its month %+v, %v, want on %t as %s, %s", step, plan, row, err, on, next.Name(), state)
+			}
+		}
+		cancel := func(next sidecar.ComputeTier) {
+			t.Helper()
+			if err := controller.ComputeMonthlyStateChanged(renewing.env, t3.ctx, renewing.settings, subscriptionId, model.ComputeTierStateEnding, 0); err != nil {
+				t.Fatal(err)
+			}
+			require("cancelled", false, model.ComputeTierStateEnding, next)
+		}
+		changed := &controller.ComputeStripeTierAnswer{Changed: true}
+
+		if answer := choose(sidecar.ComputeTierPro, changed); answer.Refusal != controller.ComputeCheckoutRefusalMonthlyOn || asked != 0 {
+			t.Fatalf("a plan that renews, chosen: %+v after %d asks of Stripe", answer, asked)
+		}
+		cancel(sidecar.ComputeTierPro)
+		if answer := choose(sidecar.ComputeTierPro, &controller.ComputeStripeTierAnswer{Held: true}); answer.Refusal != controller.ComputeCheckoutRefusalMonthlyOn || answer.Changed {
+			t.Fatalf("a plan another member pays for: %+v", answer)
+		}
+		if answer := choose(sidecar.ComputeTierUltra, &controller.ComputeStripeTierAnswer{Declined: true}); answer.Refusal != controller.ComputeCheckoutRefusalCardDeclined || answer.Changed {
+			t.Fatalf("a larger plan on a declined card: %+v", answer)
+		}
+		require("neither changed it", false, model.ComputeTierStateEnding, sidecar.ComputeTierPro)
+		if answer := choose(sidecar.ComputeTierPro, changed); !answer.Changed || answer.Refusal != "" || asked != 3 {
+			t.Fatalf("the same plan chosen again: %+v after %d asks of Stripe, want 3", answer, asked)
+		}
+		require("the same plan", true, model.ComputeTierStateActive, sidecar.ComputeTierPro)
+		cancel(sidecar.ComputeTierPro)
+		if answer := choose(sidecar.ComputeTierMini, changed); !answer.Changed || answer.Refusal != "" {
+			t.Fatalf("a smaller plan: %+v", answer)
+		}
+		require("a smaller plan", true, model.ComputeTierStateActive, sidecar.ComputeTierMini)
+	})
+}
+
 // An environment that keeps when its last transaction began.
 type computeT3TimedEnv struct {
 	operator.Env
