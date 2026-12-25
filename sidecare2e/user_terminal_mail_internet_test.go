@@ -7,10 +7,10 @@ package sidecare2e
 // answer out through smtpedge to that server, a sender blocked and an address removed. No real mail server, address or
 // DNS takes part.
 //
-// ur is built with testdata/terminalmail laid over its prover, so the proof itself is not covered: the prover is
-// sidecartest's FakeSmtpProver and the edge checks with FakeSmtpProofVerifier, since the real key sets come from a
-// production setup that has not run. A new receiver's key is trusted at once here, not after ten minutes, and the account
-// and its mail are aged in the test's own database, not by waiting 7 days and 24 hours.
+// The answer out is proven as a person's is (owner decision 1214): ur's own prover makes the proofs, on the network's only
+// device, and smtpedge checks each part with the program its image holds, in a process of its own. ur is built with
+// testdata/terminalmail added, for the test's DNS. A new receiver's key is trusted at once here, not after ten minutes,
+// and the account and its mail are aged in the test's own database, not by waiting 7 days and 24 hours.
 
 import (
 	"context"

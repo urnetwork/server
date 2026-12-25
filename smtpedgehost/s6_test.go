@@ -13,15 +13,14 @@ package smtpedgehost
 //   - the gate is the block's own (gate.go) over model.GetSmtpGateFacts: the network's label, mail_network's enable
 //     time and its zone's report token, which the issued Feedback-ID carries, for a root, a network and a zone made as
 //     the dns block makes them;
-//   - each of the member's devices sends with the root's own SmtpSender, its parts and SHTS encoded by the root's
-//     smtpProofChannel (sidecar.NewSmtpProofTestChannel), its TLS FakeSmtpProver's crypto/tls client.
+//   - each of the member's devices sends with the root's own SmtpSender, its parts and SHTS records of its own stream
+//     (sidecar.SmtpProofStream), its TLS FakeSmtpProver's crypto/tls client.
 //
 // What stands in, each where it is built:
 //
 //   - the stream: no sockets layer runs here (the ur/smtpedge listener needs platform clients on an exchange, whose T3
 //     is SOCK-M5-17's), so each stream reaches the engine through smtpedgeservice.SmtpEdgeTestListener on a ticket
-//     naming the member's network, the device's client and its sidecar, as sockets' Find fills one, and each part's
-//     and SHTS's call lands on the engine's handler as a client's dispatcher hands one over;
+//     naming the member's network, the device's client and its sidecar, as sockets' Find fills one;
 //   - mail_send: the block's gate reads no projection yet (plan-SOCK-gate-data's route), so the test answers it for the
 //     member's admitted devices;
 //   - Quota, sidecar.yml's service gates, §21.7's standing and the metrics: sidecartest's, as tlsedge's T3 has them;
@@ -31,7 +30,7 @@ package smtpedgehost
 // After each row the block closes, which writes its send log, and smtp_send holds one record for each preamble the
 // engine answered OK, which is each proof session it opened, with the domain and recipients that preamble declared.
 // The privacy row's capture reads, beside the sender's logs and the verifier's sessions, every byte of each stream
-// either way, every call, answer and outcome the engine took, the block's log lines and metrics, and every key of the
+// either way, the parts and SHTS among them, every outcome the engine took, the block's log lines and metrics, and every key of the
 // test's Redis and row of the sidecar tables (sidecart3.CaptureStoreRows). T6 repeats S6 and is external.
 
 import (
@@ -76,8 +75,6 @@ var (
 		netip.MustParsePrefix("198.51.100.0/24"),
 		netip.MustParsePrefix("203.0.113.0/24"),
 	}
-	// A call to a client the stream's ticket does not name as its listener.
-	errT3SendCallClient = errors.New("a call to a client the ticket does not name")
 )
 
 // Pro's smtp_* numbers (§20.4), which Quota.Limits answers for the world's network.
@@ -508,7 +505,7 @@ func (self *t3SendBlock) deviceDialer(sidecarId, clientId sidecar.Id) sidecar.Sm
 
 // One device's dialer onto the block's engine: each stream handed over as the ur/smtpedge listener hands one admitted on
 // a ticket naming the member's network, this device's client and its sidecar, which sockets fills at Find from the
-// caller's token (QD-989), and each of its calls landing on the engine's handler from that client.
+// caller's token (QD-989).
 type t3SendDialer struct {
 	block     *t3SendBlock
 	sidecarId sidecar.Id
@@ -517,7 +514,6 @@ type t3SendDialer struct {
 }
 
 var _ sidecar.SmtpEdgeDialer = (*t3SendDialer)(nil)
-var _ sidecar.SmtpProofTestCaller = (*t3SendDialer)(nil)
 
 // See sidecar.SmtpEdgeDialer.
 func (self *t3SendDialer) DialSmtpEdge(ctx context.Context) (sidecar.SmtpEdgeStream, error) {
@@ -554,20 +550,6 @@ func (self *t3SendDialer) DialSmtpEdge(ctx context.Context) (sidecar.SmtpEdgeStr
 		self.block.listener.Deliver(edgeEnd, ticket)
 	}()
 	return stream, nil
-}
-
-// See sidecar.SmtpProofTestCaller: a call to the ticket's listener lands on the engine's handler for its type from this
-// device's client, as the client's dispatcher hands one over; a call to any other client is refused.
-func (self *t3SendDialer) Call(ctx context.Context, clientId sidecar.Id, messageType protocol.MessageType, body []byte, options *sidecar.CallOptions) ([]byte, error) {
-	if clientId != self.block.edgeClientId {
-		return nil, errT3SendCallClient
-	}
-	self.block.addExchange("smtpedge call "+messageType.String(), body)
-	answer, err := self.block.listener.Call(ctx, self.clientId, messageType, body)
-	if err == nil {
-		self.block.addExchange("smtpedge answer "+messageType.String(), answer)
-	}
-	return answer, err
 }
 
 // The device's end of one stream, every byte either way kept for the privacy capture.
@@ -611,11 +593,6 @@ func (self *t3SendStream) kept() ([]byte, []byte) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return bytes.Clone(self.sent.Bytes()), bytes.Clone(self.received.Bytes())
-}
-
-// See sidecar.SmtpEdgeStream: the root's own channel, its calls to the ticket's listener through the dialer.
-func (self *t3SendStream) ProofChannel(sendId []byte) sidecar.SmtpProofChannel {
-	return sidecar.NewSmtpProofTestChannel(self.dialer, self.dialer.block.edgeClientId, sendId, self.dialer.block.world.Settings)
 }
 
 // See sidecar.SmtpEdgeStream: the self-report reaches the engine's AcceptOutcome from this device's client, as the

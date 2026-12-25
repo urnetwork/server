@@ -35,19 +35,24 @@ import (
 
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/server/smtpedgehost"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/smtpedgeservice"
 )
 
 const (
 	// The password of the account the test runs as, for the computer's unlock. It is made for one run.
 	userTerminalPasswordEnv = "UR_E2E_UNLOCK_PASSWORD"
-	userTerminalConfirm     = " [y/N] "
-	userTerminalUnlock      = "Password: "
+	// sidecar/smtpproof/cmd/smtpproofcheck, built: what smtpedge checks a proof with.
+	userTerminalProofCheckEnv = "UR_E2E_PROOF_CHECK"
+	userTerminalConfirm       = " [y/N] "
+	userTerminalUnlock        = "Password: "
 )
 
 type userTerminalSettings struct {
 	pro bool
-	// The account is as old as mail to the internet asks and has paid once, and ur is built with testdata/terminalmail.
+	// The account is as old as mail to the internet asks and has paid once, and ur is built with testdata/terminalmail
+	// added.
 	internet bool
 }
 
@@ -73,7 +78,7 @@ func TestE2eUserTerminalMailInsideTheNetworkOnPro(t *testing.T) {
 	testE2eUserTerminalMailInsideTheNetwork(t, &userTerminalSettings{pro: true})
 }
 
-// Makes an address, sends a message to it and reads, searches, answers and deletes it, with no prover on the computer.
+// Makes an address, sends a message to it and reads, searches, answers and deletes it, all inside the network.
 func testE2eUserTerminalMailInsideTheNetwork(t *testing.T, settings *userTerminalSettings) {
 	binary, password := requireUserTerminal(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -119,15 +124,15 @@ func testE2eUserTerminalMailInsideTheNetwork(t *testing.T, settings *userTermina
 			t.Fatalf("a deleted message is still listed: %q", listed)
 		}
 
-		// Nothing above went through the prover: this ur has no key set to prove with.
+		// The computer can send to the internet itself, with nothing fetched first (owner decision 1214).
 		status := &struct {
 			Enabled bool `json:"enabled"`
 			Sender  struct {
 				Running bool `json:"running"`
 			} `json:"sender"`
 		}{}
-		if err := json.Unmarshal([]byte(terminal.mail(t, ctx, "status", "--json")), status); err != nil || !status.Enabled || status.Sender.Running {
-			t.Fatalf("the network's mail should be on and no sender should run: %+v, %v", status, err)
+		if err := json.Unmarshal([]byte(terminal.mail(t, ctx, "status", "--json")), status); err != nil || !status.Enabled || !status.Sender.Running {
+			t.Fatalf("the network's mail should be on and its sender should run: %+v, %v", status, err)
 		}
 		// A new network can't mail the internet yet, and ur says from when it can.
 		if shown := terminal.mail(t, ctx, "status"); !strings.Contains(shown, "internet:   mail to addresses outside the network can go out ") {
@@ -187,6 +192,20 @@ func newUserTerminal(t testing.TB, ctx context.Context, binary string, password 
 	settings.T3.Sidecar.ServiceOriginFormat = "https://%s." + settings.T3.Domain
 	// the host table's user root stands right under example.
 	settings.Dnssec.ParentZones = []string{".", "example."}
+	if terminalSettings.internet {
+		check := os.Getenv(userTerminalProofCheckEnv)
+		if !filepath.IsAbs(check) {
+			t.Fatal(userTerminalProofCheckEnv + " must be the absolute path of a built smtpproofcheck")
+		}
+		settings.SmtpFixtureVerifier = func(ctx context.Context) sidecar.SmtpProofVerifier {
+			config := &smtpedgeservice.SmtpEdgeConfig{Settings: smtpedgeservice.DefaultSmtpEdgeSettings()}
+			verifier, err := smtpedgehost.NewProofVerifier(ctx, config, check)
+			if err != nil {
+				panic(err)
+			}
+			return verifier
+		}
+	}
 	world := NewWorld(t, settings)
 	t.Cleanup(world.Close)
 
