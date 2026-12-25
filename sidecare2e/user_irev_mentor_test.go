@@ -22,6 +22,7 @@ import (
 
 const (
 	irevMentor       = "local-mentor-off"
+	irevUngraded     = "The mentor review did not arrive."
 	irevSource       = "april.txt"
 	irevSourceText   = "April has two rows: 20 and 22."
 	irevResearch     = "Read april.txt and report the total for April."
@@ -55,7 +56,7 @@ func userReviewRubric(t testing.TB) string {
 // One run of the task: the worker reads the same file three times, asks its
 // mentor once, and delivers. Every scripted call must be taken and no other
 // made, so a second grader could not hide. Answers what the app showed.
-func runUserMentorReview(t testing.TB, ctx context.Context, stack *userBot7Stack, view *sdk.SidecarHarness, workspace, name string, reviewed bool) string {
+func runUserMentorReview(t testing.TB, ctx context.Context, stack *userBot7Stack, view *sdk.SidecarHarness, workspace, name string, reviewed bool, qualification *userReviewQualification) string {
 	t.Helper()
 	target := "none"
 	if reviewed {
@@ -100,6 +101,19 @@ func runUserMentorReview(t testing.TB, ctx context.Context, stack *userBot7Stack
 	read := func(index int) []*computetest.ScriptedToolCall {
 		return []*computetest.ScriptedToolCall{{Id: fmt.Sprintf("read-%d", index), Name: "read", Arguments: fmt.Sprintf(`{"path":%q}`, irevSource)}}
 	}
+	var shown strings.Builder
+	if reviewed {
+		// What the reviewer said of the first ask is lost. The mentor, which judges work that has no reviewer, is not asked
+		// in its place.
+		look := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevWorker, UserText: irevResearch}, ToolCalls: read(0)}
+		answer := userReviewSays(irevWorker, irevAnswer)
+		answer.Match.ToolCallId = "read-0"
+		qualification.losesVerdict(t, stack.model, userReviewSays(irevJudge, irevPass), 0, []*computetest.ScriptedTurn{look, answer}, func() *userReviewTurn {
+			turn, said := askUserReview(ctx, t, stack.app, view, id, irevResearch, nil)
+			shown.WriteString(said)
+			return turn
+		})
+	}
 	// the worker waits at the stuck point until its mentor's advice is on the
 	// way, as a slower model would
 	resume, advised := computetest.NewScriptedStall(0), computetest.NewScriptedStall(1)
@@ -120,6 +134,12 @@ func runUserMentorReview(t testing.TB, ctx context.Context, stack *userBot7Stack
 		turns = append(turns, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevJudge}, Text: []string{irevPass}})
 	} else {
 		turns = append(turns, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevMentor, UserText: irevRubricPrompt}, Text: []string{userReviewRubric(t)}})
+	}
+	// Or the mentor's grade of the finished work is lost. Nothing asks for another. The run stands on its own checks and
+	// says that the review did not arrive (K-92).
+	ungraded := !reviewed && qualification.falls()
+	if ungraded {
+		turns[len(turns)-1].Cut = &computetest.ScriptedCut{AfterDeltas: 1}
 	}
 	for _, turn := range turns {
 		turn.Usage = &sidecar.InferUsage{InputTokens: 80, OutputTokens: 20}
@@ -143,7 +163,6 @@ func runUserMentorReview(t testing.TB, ctx context.Context, stack *userBot7Stack
 	advised.Release()
 	resume.Release()
 
-	var shown strings.Builder
 	tools, cards := map[string]int{}, 0
 	for settled := false; !settled; {
 		select {
@@ -198,7 +217,7 @@ func runUserMentorReview(t testing.TB, ctx context.Context, stack *userBot7Stack
 	}
 	modelCounts, graders := map[string]int{}, 0
 	for index, call := range calls {
-		if call.Err != nil || call.Request == nil {
+		if call.Request == nil || (call.Err != nil) != (ungraded && index == len(calls)-1) {
 			t.Fatalf("%s's call %d to %s: %v", name, index+1, call.Name, call.Err)
 		}
 		modelCounts[call.Name]++
@@ -235,6 +254,12 @@ func runUserMentorReview(t testing.TB, ctx context.Context, stack *userBot7Stack
 	}
 	if text := strings.Join(advice, "\n"); !strings.Contains(text, "[Mentor "+irevMentor+"]\n"+irevStuckAdvice) || !strings.Contains(text, irevAskAdvice) {
 		t.Fatalf("%s delivered without its mentor's advice", name)
+	}
+	if missing := strings.Contains(shown.String(), irevUngraded); missing != ungraded {
+		t.Fatalf("%s says that its mentor's review did not arrive: %t, want %t", name, missing, ungraded)
+	}
+	if ungraded {
+		qualification.faults++
 	}
 	return shown.String()
 }

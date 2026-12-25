@@ -43,11 +43,12 @@ func TestE2eUserIrev12(t *testing.T) {
 		desk := newUserReviewTerminal(t, ctx, directory, "names", stack.app.Core())
 		checkUserReviewCommands(t, ctx, desk)
 		checkUserReviewPicker(t, ctx, desk)
-		qualification.checkpoint(t, stack.world)
+		// one of the four choices she makes next is saved and the answer to that is lost
+		saved := qualification.disturb(t, stack.world, userLostPush(1+qualification.pick(4), stack.vaultId))
 		checkUserReviewSettings(t, ctx, desk, "dana-both")
+		saved()
 		checkUserReviewManifest(t, ctx, stack.app)
-		qualification.checkpoint(t, stack.world)
-		checkUserReviewTools(t, ctx, stack, desk, "dana-both")
+		checkUserReviewTools(t, ctx, stack, desk, "dana-both", qualification)
 		finishUserReview(ctx, t, closing, "dana's laptop", desk.shown(), map[string]string{"a prompt": irevGoal})
 		qualification.finish(t)
 	}, closing.join)
@@ -73,11 +74,9 @@ func TestE2eUserIrev1(t *testing.T) {
 	qualification := qualifyUserReview(t, "IREV-1", 2)
 	closing := closeUserReview(t, "IREV-1", "every model runs on Dana's own devices, and each sheet holds $0.00")
 	withUserReviewRepository(t, userReviewRuntimeDirectory(t), func(t testing.TB, ctx context.Context, repository *userReviewRepository) {
-		qualification.checkpoint(t, repository.world)
-		repository.repair(t, ctx)
-		qualification.checkpoint(t, repository.world)
+		repository.repair(t, ctx, qualification)
 		repository.remembers(t, ctx)
-		repository.revises(t, ctx)
+		repository.revises(t, ctx, qualification)
 		repository.helped(t, ctx)
 		repository.finish(ctx, t, closing)
 		qualification.finish(t)
@@ -93,11 +92,13 @@ func TestE2eUserIrev3(t *testing.T) {
 	closing := closeUserReviewSends(t, "IREV-3")
 	withUserReviewMailbox(t, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		mail.host(ctx, t, func(desk *userReviewDesk) {
-			qualification.checkpoint(t, mail.world)
 			release := &userReviewRelease{name: "release-notes", count: 1, attempts: []userReviewAttempt{{version: 2, severity: "major"}, {version: 3}}}
+			sent := qualification.losesDelivery(t, mail, 1+2*len(release.attempts))
 			desk.ends(ctx, t, release, sidecar.ProgramScheduleCompleted)
-			qualification.checkpoint(t, mail.world)
-			mail.exhausted(t, ctx, "release-count")
+			sent()
+			const counted = "release-count"
+			mail.unheardAnswer(ctx, t, qualification, counted)
+			mail.exhausted(t, ctx, counted)
 			private := userReviewReleasePrivate(closing, release)
 			private["a prompt"] = []string{irevCountTask}
 			private["a reviewer's reason"] = append(private["a reviewer's reason"], irevRecount)
@@ -121,9 +122,9 @@ func TestE2eUserIrev8(t *testing.T) {
 	withUserReviewSetup(t, 1, setup, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		// a device fetches nothing before it has read its network's policy
 		setup.public.awaitPolicy(ctx, mail.app.Core())
-		qualification.checkpoint(t, mail.world)
+		mail.unheardPage(ctx, t, qualification)
 		mail.reasons(t, ctx, setup.public)
-		qualification.checkpoint(t, mail.world)
+		mail.unheardReplacement(ctx, t, qualification)
 		mail.malformed(t, ctx)
 		mail.finish(ctx, t, closing, map[string][]string{"a prompt": {irevCopyTask, irevGoal}, "a web page's text": {irevPrice},
 			"a page's instruction": {irevPlanted}, "an address in a page": {irevOutsider}})
@@ -150,10 +151,8 @@ func TestE2eUserIrev11(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		qualification.checkpoint(t, stack.world)
-		shown := runUserMentorReview(t, ctx, stack, view, workspace, "dana-judged", true)
-		qualification.checkpoint(t, stack.world)
-		shown += runUserMentorReview(t, ctx, stack, view, workspace, "dana-coached", false)
+		shown := runUserMentorReview(t, ctx, stack, view, workspace, "dana-judged", true, qualification)
+		shown += runUserMentorReview(t, ctx, stack, view, workspace, "dana-coached", false, qualification)
 		finishUserReview(ctx, t, closing, "dana's laptop", shown, map[string]string{
 			"a prompt": irevResearch, "a file's text": irevSourceText, "a mentor's advice": irevAskAdvice, "an answer": irevAnswer})
 		qualification.finish(t)
@@ -351,10 +350,11 @@ func TestE2eUserIrev5(t *testing.T) {
 	qualification := qualifyUserReview(t, "IREV-5", 2)
 	closing := closeUserReviewSends(t, "IREV-5")
 	withUserReviewMailbox(t, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
-		qualification.checkpoint(t, mail.world)
 		const sent, stopped = "release-overridden", "release-stopped"
+		delivered := qualification.losesDelivery(t, mail, 4)
 		mail.attended(t, ctx, sent, "Send anyway")
-		qualification.checkpoint(t, mail.world)
+		delivered()
+		mail.unheard(ctx, t, qualification, stopped)
 		mail.attended(t, ctx, stopped, "Stop")
 		mail.finish(ctx, t, closing, map[string][]string{"a prompt": {irevNoteTask}, "a subject": {sent, stopped},
 			"a message": {irevNoteFirst, irevNoteLast}, "a reviewer's reason": {irevRecount}})
@@ -647,15 +647,20 @@ func TestE2eUserIrev4Left(t *testing.T) {
 	closing := closeUserReviewSends(t, "IREV-4")
 	withUserReviewMailbox(t, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		mail.host(ctx, t, func(desk *userReviewDesk) {
-			qualification.checkpoint(t, mail.world)
 			unscheduled := userReviewHeldRelease("release-left")
+			// what holds the send for her is filed once however evs' answer to it fares
+			filed := desk.losesHold(t, qualification, unscheduled, 2)
 			left := desk.unscheduled(ctx, t, unscheduled)
-			qualification.checkpoint(t, mail.world)
+			filed()
 			release := userReviewHeldRelease("release-paused")
 			release.outcome = sidecar.HarnessParkedExpired
 			release.answer = func(parked *sidecar.HarnessParkedCall) { mail.calendar.expire(ctx, t, parked.Expires) }
+			// or her phone does not hear that evs took her yes to the schedule, which starts one run
+			phone := mail.app.Core().Identity()
+			agreed := qualification.disturb(t, mail.world, userLostPushOf(phone.ClientId, mail.vault, nil))
 			// her phone keeps the services' time, and they take no write dated ahead of it, so this end is the desktop's to show
 			desk.listed(ctx, t, release.name, desk.deliver(ctx, t, release), sidecar.ProgramSchedulePausedTimeout)
+			agreed()
 			left.dropped(ctx, t)
 			mail.finish(ctx, t, closing, userReviewReleasePrivate(closing, unscheduled, release))
 			qualification.finish(t)
@@ -733,6 +738,7 @@ func TestE2eUserIrev6Reviewed(t *testing.T) {
 		inspect(sidecar.PickerHardBug, locals["kimi"], false, false)
 		desk := newUserReviewTerminal(t, ctx, directory, "picks", core)
 		sheets := ""
+		const heardAgain = "auto-inventory"
 		reviewed := func(name string, task sidecar.PickerTask, choice, picked, note string) {
 			t.Helper()
 			raw, err := desk.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q,"mentor":%q,"task":%q}`, name, worker, mentor, task))
@@ -749,6 +755,15 @@ func TestE2eUserIrev6Reviewed(t *testing.T) {
 			reviewer := choice
 			if picked != "" {
 				reviewer = picked
+			}
+			if name == heardAgain {
+				// the reviewer her sheet named stands for the next ask, though what it said of this one is lost
+				qualification.losesVerdict(t, stack.model, userReviewSays(reviewer, irevPass), 0, []*computetest.ScriptedTurn{userReviewSays(worker, "total 42")}, func() *userReviewTurn {
+					if err := desk.view.Prompt(raw, irevGoal); err != nil {
+						t.Fatal(err)
+					}
+					return desk.turn(t, ctx, agent)
+				})
 			}
 			start := len(stack.model.Calls())
 			usage := &sidecar.InferUsage{InputTokens: 80, OutputTokens: 20}
@@ -772,10 +787,9 @@ func TestE2eUserIrev6Reviewed(t *testing.T) {
 				t.Fatalf("%s made %d calls, or took another reviewer than %s", name, len(calls), reviewer)
 			}
 		}
-		reviewed("auto-inventory", sidecar.PickerChat, "auto", locals["glm"], "")
+		reviewed(heardAgain, sidecar.PickerChat, "auto", locals["glm"], "")
 		reviewed("auto-repair", sidecar.PickerHardBug, "auto", locals["kimi"], "")
 		reviewed("named-inventory", sidecar.PickerChat, worker, "", "")
-		qualification.checkpoint(t, stack.world)
 		setups := len(stack.model.Calls())
 		program.Agents[0].Spec.Reviewer = &sidecar.HarnessReviewer{On: true, Model: worker}
 		inspect(sidecar.PickerChat, worker, true, true)
@@ -785,9 +799,12 @@ func TestE2eUserIrev6Reviewed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// evs' answer to the change is lost, and the setups after it stand on what it saved
+		kept := qualification.disturb(t, stack.world, userLostPush(1, stack.vaultId))
 		if err := stack.app.Models().SetSettings(string(edit)); err != nil {
 			t.Fatal(err)
 		}
+		kept()
 		saved, err := core.InferModelsSettings(ctx)
 		if err != nil || saved == nil || saved.Unreadable || len(saved.Allow) != 2 ||
 			!slices.Contains(saved.Allow, worker) || !slices.Contains(saved.Allow, mentor) {
@@ -807,7 +824,6 @@ func TestE2eUserIrev6Reviewed(t *testing.T) {
 			t.Fatal("a setup preview invoked inference")
 		}
 		desk.models(t, ctx, allow, []string{locals["kimi"], locals["gemma"], locals["glm"], locals["gpt"]})
-		qualification.checkpoint(t, stack.world)
 		const fallback = "fallback-inventory"
 		reviewed(fallback, sidecar.PickerChat, "auto", worker, irevSameFamily+". ")
 		reviewed("fallback-repair", sidecar.PickerHardBug, "auto", mentor, irevSameFamily+". ")
@@ -833,19 +849,23 @@ func TestE2eUserIrev7(t *testing.T) {
 // once Dana turned the default for unattended runs off.
 func TestE2eUserIrev10(t *testing.T) {
 	requireUserSdkFixture(t)
-	qualification := qualifyUserReview(t, "IREV-10", 1)
+	qualification := qualifyUserReview(t, "IREV-10", 2)
 	closing := closeUserReviewSends(t, "IREV-10")
 	withUserReviewMailbox(t, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		mail.host(ctx, t, func(desk *userReviewDesk) {
 			before := &userReviewRelease{name: "digest-before", count: 1, attempts: []userReviewAttempt{{version: 3}}}
 			desk.listed(ctx, t, before.name, desk.deliver(ctx, t, before), sidecar.ProgramScheduleCompleted)
+			desktop := mail.mailbox.Reader.Sidecar().Identity()
+			switched := qualification.disturb(t, mail.world, userLostPushOf(desktop.ClientId, mail.vault, nil))
 			desk.terminal.switches(t, ctx, irevDesktop, "Turn off independent review for unattended runs?", "none", "--default")
 			if err := desk.writer.Flush(ctx); err != nil {
 				t.Fatal(err)
 			}
+			switched()
 			after := &userReviewRelease{name: "digest-after", count: 1, attempts: []userReviewAttempt{{version: 4}}}
+			sent := qualification.losesDelivery(t, mail, 1+2*len(after.attempts))
 			desk.listed(ctx, t, after.name, desk.deliver(ctx, t, after), sidecar.ProgramScheduleCompleted)
-			qualification.checkpoint(t, mail.world)
+			sent()
 			mail.finish(ctx, t, closing, userReviewReleasePrivate(closing, before, after))
 			qualification.finish(t)
 		})
