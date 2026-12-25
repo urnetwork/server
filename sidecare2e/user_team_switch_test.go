@@ -21,6 +21,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -178,6 +179,7 @@ func (self *userTeam1Handset) requireSameDevice(ctx context.Context, t testing.T
 // a file, and coming back asks nobody.
 func TestE2eUserTeam1SwitchesBack(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := qualifyUserTeam(t, "TEAM-1", 1, "")
 	closing := newCaseClose(t, "TEAM-1", nil)
 	closing.leaveOut("the case enrolls one phone and writes one small file", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the case reads each admission in the networks' own logs", sidecartest.CaseCheckRecord)
@@ -205,6 +207,13 @@ func TestE2eUserTeam1SwitchesBack(t *testing.T) {
 		// Ben's own network, on a plan, with the phone its first device and a note there.
 		ben, err := world.NewPerson(ctx, "ben")
 		if err != nil {
+			t.Fatal(err)
+		}
+		// api enrolls Sidecars only in the networks it is told of (§7.4's preview), and this one the world did not make
+		if _, err := world.T3().AddNetworkOf(ctx, &sidecart3.T3NetworkOf{
+			Name: "ben-home", NetworkId: ben.PersonalNetworkId, OwnerUserId: ben.UserId,
+			OwnerMemberId: sidecar.Id(ben.UserId), Root: ben.PersonalRoot,
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if err := worldNameHostedStore(ctx, ben.PersonalNetworkId, true); err != nil {
@@ -259,7 +268,8 @@ func TestE2eUserTeam1SwitchesBack(t *testing.T) {
 			t.Fatalf("the team stands on Ben's phone: %v", err)
 		}
 
-		// Back in his own network it is the device it was, and his note is there.
+		// Back in his own network, whose store may have restarted meanwhile, it is the device it was, and his note is there.
+		qualification.checkpoint(t, world, WorldBlockEvs)
 		handset.open(ctx, t, ben.PersonalNetworkId)
 		handset.requireSameDevice(ctx, t, "Ben's own network", own, 1)
 		notes().awaitKey(ctx, t)
@@ -292,5 +302,6 @@ func TestE2eUserTeam1SwitchesBack(t *testing.T) {
 			return devices, nil
 		})
 		closing.finish(ctx, t)
+		qualification.finish(t)
 	})
 }
