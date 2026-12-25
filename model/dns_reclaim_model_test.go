@@ -206,8 +206,15 @@ func TestDnsLabelReclaimOfAnAliasUnderASuspension(t *testing.T) {
 		if answer, err := ReclaimDnsLabel(ctx, reclaim); err != nil || answer.Kind != DnsLabelKindAlias {
 			t.Fatalf("the reclaim: %+v %v", answer, err)
 		}
+		own := dnsservice.DnsRecordKey{Owner: label + "." + root, Type: dnsservice.DnsAliasType}
+		if _, served := testDnsSnapshotRows(t, ctx, root)[own]; served {
+			t.Error("a suspended zone serves the reclaimed alias's own row")
+		}
 		if err := Restore(ctx, networkId, ""); err != nil {
 			t.Fatal(err)
+		}
+		if _, served := testDnsSnapshotRows(t, ctx, root)[own]; !served {
+			t.Error("the Restore serves no row at the reclaimed alias, so its name answers as one that does not exist")
 		}
 		since, err := DnsLabelMapSince(ctx, root, before.Serial)
 		if err != nil {
