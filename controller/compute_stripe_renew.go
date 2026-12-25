@@ -1158,8 +1158,14 @@ func (self *ComputeServerStripe) monthlySubscribed(ctx context.Context, raw json
 	if err != nil {
 		return err
 	}
-	if ended, err := computeStripeTierEnded(ctx, client, subscriptionId); err != nil || ended {
+	ended, err := computeStripeTierEnded(ctx, client, subscriptionId)
+	if err != nil {
 		return err
+	}
+	if ended {
+		// a delivery before this one may have recorded the plan and got no further, the word of its end come and gone
+		// meanwhile: a repeat is the last to look at it
+		return self.tierEnded(ctx, subscriptionId, renewal.networkId.String())
 	}
 	err = sidecarcontroller.ComputeMonthlySubscribed(env, ctx, self.deps.Ledger, &sidecarcontroller.ComputeMonthlySubscription{
 		NetworkId: renewal.networkId, PayerMemberId: renewal.memberId, Tier: renewal.tier,
