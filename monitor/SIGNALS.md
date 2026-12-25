@@ -25562,8 +25562,9 @@ native `INFO keyspace` command and a valid Keyspace section. A successful empty
 section without `db0` is a genuine zero; error text, failed or timed-out commands,
 missing/duplicate sections or fields, unknown schema, and inconsistent or
 out-of-int64 counts are unavailable. Accept exactly one `db0` row with `keys`,
-`expires`, and `avg_ttl`, or an empty section; this cluster-only contract fails
-closed on a different database/schema. Carriage returns are removed only at
+`expires`, `avg_ttl`, and at most one `subexpiry` (Redis 7.4 and later), or an
+empty section; this cluster-only contract fails closed on a different
+database/schema. Carriage returns are removed only at
 line ends, and native errors never enter the aggregate projection or alerts.
 
 At the 15-minute cadence, absence of residue requires every configured port
