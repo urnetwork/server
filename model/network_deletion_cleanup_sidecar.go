@@ -97,6 +97,8 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "mail_network", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_direct_mx", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_dns_check", linked: server.SidecarMailDnsLinked, end: deletedNetworkSidecarGone},
+	// a check's history cascades with it, after a live hold has copied it
+	{table: "mail_dns_observation", linked: server.SidecarMailObservationLinked, end: deletedNetworkSidecarGone},
 	{table: "smtp_dmarc_source", linked: server.SidecarMailDnsLinked, end: deletedNetworkSidecarGone},
 	{table: "network_dns_zone", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
 	{table: "network_dns_record", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
@@ -248,6 +250,12 @@ func deletedNetworkSidecarHoldTables() []*holdDeletionTable {
 				"grace_until", "cache_seconds", "depart_time", "repair_kind", "repair_pass",
 			},
 			linked: server.SidecarMailDnsLinked,
+		},
+		{
+			table:     "mail_dns_observation",
+			keyColumn: "network_id",
+			columns:   []string{"network_id", "domain", "owner", "rrtype", "checked_at", "result"},
+			linked:    server.SidecarMailObservationLinked,
 		},
 		{
 			table:     "smtp_dmarc_source",
