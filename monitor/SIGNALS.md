@@ -23152,8 +23152,9 @@ establish:
   reconciliation never repairs their Pro window, so the alert says so: find
   the later write that ended or removed the window, and restore it only through
   an authorized repair with the owner's go.
-- `payment-renewal-orphan` (WARN): an in-window Apple, Google, Stripe, or
-  gamma supporter renewal belongs to a deleted network. The count is distinct
+- `payment-renewal-orphan` (WARN): an in-window Apple, Stripe, or gamma
+  supporter renewal belongs to a deleted network. Google Play's is a note in
+  the monitor's log, not a finding (below). The count is distinct
   deleted owners, not physical renewal rows; sequential windows for one owner
   remain one lifecycle boundary. It is deliberately excluded from
   paying-account and Pro-repair counts: recreating a deleted account from
@@ -23171,8 +23172,13 @@ establish:
   provider/local-close failure. Google deletion stops future Play payments
   before removal and rechecks the same store snapshot under the deletion lock;
   a failed cancellation or newly credited, unchecked renewal retains the
-  network. Successful cancellation preserves paid local history, so this WARN
-  alone cannot establish a Google billing failure. The Apple and Google store
+  network. Successful cancellation preserves paid local history, so every
+  account deleted inside a paid window or a trial would raise this WARN, and
+  it could not tell a charge from history: for Google it is the note
+  `deleted accounts with an in-window Google Play renewal` alone. A Play charge
+  for a deleted account is recorded as `credit_unfulfillable`
+  (`destination_deleted`) and raises `payment-credit-unfulfillable`. The Apple
+  and Google store
   workflows remain separate from Stripe cancellation. A gamma plan renews
   through our own biller, not a store. Before server commit `57f98311f`,
   account deletion neither refused nor cancelled it, the account's
@@ -23508,11 +23514,13 @@ deployment. Repair or deploy only where the required capability is absent.
 A successful Google cancellation stops future payments without cutting short
 the paid period or erasing local renewal history. This is the healthy control
 for the same orphan aggregate, so neither a new local orphan nor a nonzero
-count proves failed cancellation. Retain the WARN and establish each deleted
+count proves failed cancellation. The review kept the WARN, to establish each deleted
 owner's provider-side disposition through authorized tooling. Software closure
 requires attributable cancellation and snapshot safeguards plus no new
 unresolved provider disposition through two reconciliation/deletion windows;
-confirmed canceled history may remain until expiry. Renewal start ages cannot
+confirmed canceled history may remain until expiry. Since 2026-12-25 the Google
+count is a note instead of this WARN, because the WARN could not see a charge;
+an uncredited charge raises `payment-credit-unfulfillable`. Renewal start ages cannot
 date deletion, and natural expiry cannot prove causal closure. This probe has
 no provider status or cancellation receipt and covers only in-window local
 renewals: missing local metadata, future or expired windows, an unavailable
@@ -23603,9 +23611,9 @@ Implementation convention: SIGNALS.md §2.22 (`payment-failures`) maps to
 `signal_payment_failures.go` and `signal_payment_failures_test.go`. Synthetic
 tests cover every durable class, healthy zero rows, strict allowlists and
 numeric validation, privacy boundaries, severity, and Markdown rendering.
-Google orphan controls also retain the warning for canceled paid history,
-require the implemented deletion capabilities, reject healthy inference from
-unavailable/partial evidence, and keep other markets' guidance separate.
+Google orphan controls hold that deleted accounts' Play history raises
+nothing, that an uncredited Play charge and the other markets' orphans still
+do, and that unavailable, partial or malformed evidence stays an error.
 
 Grafana rules beside this entry (2026-12-20, P3): PaymentUnfulfillable and
 PaymentsUncredited (warp `payment-delivery.yml`); PaymentsUncredited has been
