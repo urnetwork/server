@@ -413,7 +413,8 @@ func TestE2eUserDue15(t *testing.T) {
 			}
 		}
 		desk.says(t, due26Laptop, due26RunView, "Build docs/design.md. I need it done in 1 day.")
-		desk.says(t, due26Phone, dueCardView, "Later", "Themes", "Sharing", "Billing")
+		// the phone's card is shown under the name the phone's own helpers give it
+		desk.closing.Screens().Says(thrClosePhone, dueCardView, "Later", "Themes", "Sharing", "Billing")
 	})
 }
 
