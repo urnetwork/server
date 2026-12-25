@@ -236,10 +236,14 @@ func (self *userBot1VariantJourney) checkpoint(ctx context.Context, t testing.TB
 		self.read(ctx, t, phone.app.Core(), content, nil)
 		self.read(ctx, t, self.desk.app.Core(), content, nil)
 		_, tip := exportUserBotFileTip(ctx, t, repo)
-		awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the laptop's git to be served main as the NAS holds it", func(ctx context.Context) (bool, error) {
-			shown, err := self.laptop.try(ctx, "ls-remote", "origin", "refs/heads/main")
-			return err == nil && strings.TrimSpace(shown) == tip+"\trefs/heads/main", nil
+		// the versions of a file are read from the NAS alone; without it the laptop's next push would only be queued
+		awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the laptop to reach the NAS again", func(ctx context.Context) (bool, error) {
+			_, err := self.world.Laptop.run(ctx, "evs", "log", self.repoId.String(), userBotFilePath)
+			return err == nil, nil
 		})
+		if shown := self.laptop.run(ctx, t, "ls-remote", "origin", "refs/heads/main"); strings.TrimSpace(shown) != tip+"\trefs/heads/main" {
+			t.Fatalf("git on the laptop is served main at %q with the NAS back, which holds %s", shown, tip)
+		}
 	} else {
 		id := phone.app.Core().Identity().SidecarId
 		if err := phone.app.CloseAndWait(ctx); err != nil {
