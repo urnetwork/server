@@ -160,17 +160,25 @@ func runUserTierRenewal(t *testing.T) {
 // The end of the paid period as Stripe holds it.
 func (self *userTierSheets) stripePeriodEndMs(subscriptionId string) int64 {
 	self.t.Helper()
+	_, endMs := self.stripePeriodMs(subscriptionId)
+	return endMs
+}
+
+// The start and end of the month Stripe holds for subscriptionId, in Unix milliseconds.
+func (self *userTierSheets) stripePeriodMs(subscriptionId string) (startMs int64, endMs int64) {
+	self.t.Helper()
 	items, _ := self.stripe.Subscription(subscriptionId)["items"].(map[string]any)
 	data, _ := items["data"].([]any)
 	if len(data) != 1 {
 		self.t.Fatalf("Stripe holds no subscription %s", subscriptionId)
 	}
 	item, _ := data[0].(map[string]any)
-	end, ok := item["current_period_end"].(int64)
-	if !ok || end <= 0 {
-		self.t.Fatalf("Stripe's subscription has the period end %v", item["current_period_end"])
+	start, _ := item["current_period_start"].(int64)
+	end, _ := item["current_period_end"].(int64)
+	if start <= 0 || end <= start {
+		self.t.Fatalf("Stripe's subscription has the period %v to %v", item["current_period_start"], item["current_period_end"])
 	}
-	return end * 1000
+	return start * 1000, end * 1000
 }
 
 // What a store build is given to sell: three monthly subscriptions, each a plan, and no product for credits, a year or
