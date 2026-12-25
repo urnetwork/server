@@ -1,8 +1,9 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// PAY-3's work past zero: with the balance spent and the account suspended, Dana's agent on the local model still reads
-// a file of the laptop, her mail and a web page, and her hourly program still runs. Their web searches and her terminal's
-// are refused by name with nothing paid, and the top-up serves the next ones.
+// PAY-3's work past zero: with the balance spent, the account suspended and so her hosted store read-only, Dana's agent on
+// the local model still reads a file of the laptop, her mail and a web page, and her hourly program still runs. Their web
+// searches and her terminal's are refused by name with nothing paid. The top-up serves the next ones and lets the store
+// take what the laptop held back.
 
 package sidecare2e
 
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
@@ -35,7 +38,11 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 	run := readUserPayRun(t, "PAY-3", 1)
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.Mail, settings.Timeout, settings.Close = "dana-past-zero", true, 8*time.Minute, "PAY-3"
-	settings.ConfigureWorld = func(world *WorldSettings) { world.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000 }
+	settings.ConfigureWorld = func(world *WorldSettings) {
+		world.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+		// what she stored counts within a second, not at some point of the case, so past zero her store is read-only
+		world.EvsUsageWindow = userTierStorageUsageWindow
+	}
 	clock := newParClock()
 	settings.ConfigureComputer = userPay3ScheduleClock(clock)
 	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
@@ -57,6 +64,37 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 			}
 		}
 
+		// A suspended account's hosted store is read-only until a top-up (DESIGN-COMPUTE §48.11), from evs's next read of
+		// who may add nothing.
+		awaitStore := func(readOnly bool) {
+			t.Helper()
+			storeCtx, cancel := context.WithTimeout(ctx, userToolTurnTimeout)
+			defer cancel()
+			if err := worldAwaitEvsUsage(storeCtx, world.evsUsage, func() bool {
+				refusal, _ := world.evsUsage.StorageRefusal(connect.Id(networkId))
+				return (refusal != nil) == readOnly
+			}); err != nil {
+				t.Fatalf("evs did not read that the store's being read-only is %t: %v", readOnly, err)
+			}
+		}
+
+		// While there is credit she gets the letter, starts the agent, and keeps the hourly program, which runs once: each
+		// is new in her store.
+		letterId := world.mail.deliver(ctx, t, &userToolLetter{From: "stores@ferry.example", Subject: "Your order", Body: userPay3Letter})
+		agent := desk.newAgent(ctx, "lantern-keeper", "read", sidecar.HarnessToolMailList, sidecar.HarnessToolMailRead,
+			sidecar.WebFetchToolName, sidecar.WebSearchToolName)
+		// Dana puts her notes in the agent's own folder.
+		folder := checkUserBotFileWorkspace(t, filepath.Join(filepath.Dir(desk.cli.home), "work"), true)
+		if err := os.WriteFile(filepath.Join(folder, userPay3NotesFile), []byte(userPay3Notes+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		hourly := scheduleUserPay3Hourly(ctx, t, world, clock, userTool2Host)
+		scheduled := hourly.runNext(ctx, userTool2Fetch(t, nil, "hourly-before", userTool2Origin+userTool2Guide).ToolCalls[0],
+			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "hourly-before"}, Text: []string{userPay3HourlyBefore}})
+		if guide := scheduled.call(t, "hourly-before"); guide.failed || !strings.Contains(guide.text, "guided walk") || scheduled.answer != userPay3HourlyBefore {
+			t.Fatalf("the hourly program read %q before zero and answered %q", guide.text, scheduled.answer)
+		}
+
 		// The day's work on both computers, each inside its own $20 a day, spends every credit. No enclave runs, so the
 		// account has no hour of grace.
 		day := world.settings.DefaultDeviceDayNanoUsd
@@ -68,15 +106,8 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 			world.restartBlock(worldBlockComputeLedger)
 			search.awaitCaller(ctx, computer)
 		})
-		letterId := world.mail.deliver(ctx, t, &userToolLetter{From: "stores@ferry.example", Subject: "Your order", Body: userPay3Letter})
+		awaitStore(true)
 
-		agent := desk.newAgent(ctx, "lantern-keeper", "read", sidecar.HarnessToolMailList, sidecar.HarnessToolMailRead,
-			sidecar.WebFetchToolName, sidecar.WebSearchToolName)
-		// Dana puts her notes in the agent's own folder.
-		folder := checkUserBotFileWorkspace(t, filepath.Join(filepath.Dir(desk.cli.home), "work"), true)
-		if err := os.WriteFile(filepath.Join(folder, userPay3NotesFile), []byte(userPay3Notes+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
 		ask := "Read " + userPay3NotesFile + ", my newest letter and " + userTool2Origin + userTool2Guide + ", then search for the lighting hour."
 		next := func(match *computetest.ScriptedMatch, id string, tool string, args map[string]any) *computetest.ScriptedTurn {
 			return userTool3Turn(match, userToolScriptedCall(t, id, tool, args))
@@ -107,9 +138,8 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 		userTool1RefusedTerminal(ctx, t, desk, userPay3RanOut)
 
 		// Her hourly program runs with nobody at it: its search is refused as the agent's was, and it reads the guide.
-		hourly := scheduleUserPay3Hourly(ctx, t, world, clock, userTool2Host)
 		searches := map[string]any{"objective": userTool1Objective, "queries": []string{userTool1Query}}
-		scheduled := hourly.runNext(ctx, userToolScriptedCall(t, "hourly-search", sidecar.WebSearchToolName, searches),
+		scheduled = hourly.runNext(ctx, userToolScriptedCall(t, "hourly-search", sidecar.WebSearchToolName, searches),
 			userTool2Fetch(t, &computetest.ScriptedMatch{AfterToolCallId: "hourly-search"}, "hourly-guide", userTool2Origin+userTool2Guide),
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "hourly-guide"}, Text: []string{userPay3HourlyAnswer}})
 		if refused := scheduled.call(t, "hourly-search"); !refused.failed || !strings.Contains(refused.text, userPay3RanOut) {
@@ -148,6 +178,11 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 		scheduled = hourly.runNext(ctx, userToolScriptedCall(t, "hourly-again", sidecar.WebSearchToolName, searches),
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "hourly-again"}, Text: []string{userTool1Answer}})
 		checkUserTool1Card(t, userTool1Card(t, scheduled.call(t, "hourly-again")))
+		// Nothing written past zero is lost: her store is writable again, and takes what the laptop held back.
+		awaitStore(false)
+		if err := desk.record.Flush(ctx); err != nil {
+			t.Fatalf("send what waited for the top-up: %v", err)
+		}
 		if settled := search.finalize(ctx, 0); settled.issued != 2 || settled.settled != 2 {
 			t.Fatalf("two searches after the top-up left the authorizations %+v", settled)
 		}
