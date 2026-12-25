@@ -28,15 +28,21 @@ import (
 //	         network and the migration bar offers the wizard for anything hosted. Pro's hosted store goes: a Pro
 //	         network's hosted limit is 0 (refused at once, while limits are enforced), Community's stays none, its
 //	         hosted bytes never over outside a grace (D-QUOTA-13)
+//	pro      a Pro network whose log is with us, because it was before networks kept their own or because the person
+//	         moved it here, has its hosted store as a compute plan does, and so has one whose Pro ended and one that moved
+//	         and never paid (networkLogOnCreditsSql; owner decisions 1329 and 1341). It is not turned hosted by that: a
+//	         new Pro network's log is with its own devices
 //	kept     a Community or Pro network that fell from a compute plan (its compute_tier row ended) or from a Team (a
 //	         Team balance that started and ended) and still holds hosted bytes keeps them hosted, charged and reserved
 //	         as a compute plan's are (Q-TIER-36): no grace starts and none it had stands, so DESIGN §20.7's 90-day and
 //	         30-day keeps never apply to it, and at suspension Q-TIER-22's path holds. Its devices read local, so the
 //	         bar offers the wizard, and its hosted limit is none, the balance bounding it
 //
-// on credits is hosted or kept: any compute_tier row, or a Team balance whose window has started. The hourly sample
-// reads the same rule in SQL (networkStorageOnCreditsSql). A binary that does not link the compute ledger keeps the
-// rules before entry 23 (networkPlanStorageLimitByteCount): Pro and Team hosted, Community local.
+// on credits is hosted, pro or kept: any compute_tier row, a Team balance whose window has started, or a log with us
+// that networkLogOnCreditsSql names. The credit pays only for what lies above what the plan includes
+// (network_storage_included.go). The hourly sample reads the same rule in SQL (networkStorageOnCreditsSql). A binary
+// that does not link the compute ledger keeps the rules before entry 23 (networkPlanStorageLimitByteCount): Pro and
+// Team hosted, Community local.
 //
 // QD-1933 gives a local Pro network's existing hosted content a lapse's grace to move it through the wizard.
 // Its first pass names the grace instead of a fall in the balances (network_downgrade_grace_pass.go).
@@ -54,6 +60,11 @@ type networkStorageHosting struct {
 	// the network's own devices hold its log since before its plan came with hosted storage, and nothing moved it to
 	// our servers yet (networkLogAtHomeSql); false while the rule that lets them hold it is off
 	logAtHome bool
+	// our servers hold the log of a network that had a plan with storage once, or that moved its log here
+	// (networkLogOnCreditsSql)
+	logOnCredits bool
+	// what the network stores with us without credit, the largest count for no end (network_storage_included.go)
+	includedByteCount int64
 }
 
 // The compute tier states in which a network's compute plan keeps the hosted store current: every state but ended.
@@ -143,15 +154,25 @@ func loadNetworkStorageHostingWithQuery(ctx context.Context, query server.PgCanQ
 				EXISTS (SELECT 1 FROM compute_tier WHERE network_id = $1),
 				%s,
 				%s,
+				%s,
+				%s,
 				%s
-		`, team, networkLogStaysSql(`$1`), networkOwnStorageLogAtHomeSql()),
+		`, team, networkLogStaysSql(`$1`), networkOwnStorageLogAtHomeSql(), networkLogOnCreditsSql(`$1`, `$3`), networkStorageIncludedSql(`$1`, `$3`, 0)),
 		networkId,
 		networkStorageHostedTierStates,
 		server.NowUtc(),
 	)
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
-			server.Raise(result.Scan(&hosting.computePlan, &hosting.computePlanEver, &hosting.teamEver, &hosting.logStays, &hosting.logAtHome))
+			server.Raise(result.Scan(
+				&hosting.computePlan,
+				&hosting.computePlanEver,
+				&hosting.teamEver,
+				&hosting.logStays,
+				&hosting.logAtHome,
+				&hosting.logOnCredits,
+				&hosting.includedByteCount,
+			))
 		}
 	})
 	return hosting
@@ -177,13 +198,14 @@ func networkStorageHostedOf(tier NetworkTier, hosting *networkStorageHosting) bo
 	return tier == NetworkTierTeam || hosting.computePlan
 }
 
-// Whether a network of tier with hosting has its hosted bytes charged on the compute balance and reserved: hosted, or
-// kept after a fall from a compute plan or a Team (Q-TIER-36). Never with nil hosting.
+// Whether a network of tier with hosting has its hosted bytes above what its plan includes charged on the compute balance
+// and reserved: hosted, kept after a fall from a compute plan or a Team (Q-TIER-36), or with a log here that Pro or the
+// person's move brought under the same rule. Never with nil hosting.
 func networkStorageOnCreditsOf(tier NetworkTier, hosting *networkStorageHosting) bool {
 	if hosting == nil {
 		return false
 	}
-	return networkStorageHostedOf(tier, hosting) || hosting.computePlanEver || hosting.teamEver
+	return networkStorageHostedOf(tier, hosting) || hosting.computePlanEver || hosting.teamEver || hosting.logOnCredits
 }
 
 // Where one network's storage lives (see the file header).
@@ -191,8 +213,8 @@ type NetworkStoragePlan struct {
 	Tier NetworkTier
 	// The hosted store is the network's current store: a compute plan's or a Team's.
 	Hosted bool
-	// Its hosted bytes are charged on the compute balance and reserved: Hosted, or kept after a fall from a compute
-	// plan or a Team.
+	// Its hosted bytes above what its plan includes are charged on the compute balance and reserved
+	// (networkStorageOnCreditsOf).
 	OnCredits bool
 	// Whether entry 23's rules hold in this binary; false keeps the rules before it, Pro and Team hosted.
 	PlanRules bool
