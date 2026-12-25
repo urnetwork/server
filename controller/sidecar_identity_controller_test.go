@@ -316,6 +316,8 @@ func TestTeamEnrollmentCarriesItsCurrentMembershipIntoBrowserApproval(t *testing
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newEnrollFixture(t, true)
 		creatorId := server.NewId()
+		// a Team's grant is Pro's data, which the tests' environment has none of
+		defer model.Testing_SetSkuPrices(5, 10*model.Tib, nil)()
 		model.Testing_CreateNetwork(f.ctx, server.NewId(), "browser-team-member", creatorId)
 		var member *model.NetworkMember
 		server.Tx(f.ctx, func(tx server.PgTx) {
@@ -585,6 +587,7 @@ func TestIdentityNamesADeviceToItsOwnNetworkAlone(t *testing.T) {
 func TestIdentityNameEndsWithTheMembership(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newMemberRemoveFixture(t, "identity-name")
+		self.pay(t)
 		device := func(role model.NetworkMemberRole) (*session.ByJwt, *sidecarBindTestKeys) {
 			member := self.members[role]
 			clientId := self.addClient(t, member, false)

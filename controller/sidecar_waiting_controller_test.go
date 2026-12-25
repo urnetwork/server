@@ -80,6 +80,7 @@ func sidecarWaitingNames(t testing.TB, what string, caller *session.ClientSessio
 func TestSidecarWaitingListsTheMembersOwnWaitingDevices(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		team := newMemberRemoveFixture(t, "waiting")
+		team.pay(t)
 		ctx, networkId := team.ctx, team.teamNetworkId
 		rows, stateErr := sidecarWaitingTestRows{}, error(nil)
 		previous := sidecarWakeRows
