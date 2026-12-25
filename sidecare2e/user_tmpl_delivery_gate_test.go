@@ -138,7 +138,6 @@ func TestE2eUserTmpl11(t *testing.T) {
 		world.amend(ctx, t, pull, "Say why in the change", map[string]string{"docs/encode.md": "One word a line.\n"})
 		world.requireGate(ctx, t, pull, passed("unit-tests"))
 		world.merge(ctx, t, pipeline, pull.Number, tmplChecksCleo)
-		qualification.checkpoint(t, world.World)
 
 		// a test that waits on a timer went in on a good day, and on Monday nobody mends it
 		added := world.propose(ctx, t, engine, "Fire on time", map[string]string{"src/timer.rs": timer})
@@ -148,11 +147,16 @@ func TestE2eUserTmpl11(t *testing.T) {
 			tree["src/timer.rs"] = tmpl11Timer("fires_on_time", " // fails run 4 of 5")
 		}})
 		weekly.work(pipeline, &tmplWeeklyJob{measure: tmpl11Evidence(false), fix: func(int, map[string]string) {}})
+		// build1 claims the first run and hears no answer: it starts each program once
+		claimed := qualification.disturb(t, world.World, tmplLostPush(world.room.Sidecar(), 1))
 		world.monday(ctx, t, 2)
+		claimed()
 		world.dateRunners(t)
 		shown := world.waiting(ctx, t, "Open pull request: "+proposal+" in "+engine)
-		qualification.checkpoint(t, world.World)
+		// evs has her yes, and her phone never heard so
+		answered := qualification.disturb(t, world.World, tmplLostPush(world.phone.core, 1))
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
+		answered()
 		world.delivers(engine, proposal)
 		run := world.result(ctx, t, installed[engine], 1)
 		if len(job.told) != 3 || run.Delivery != nil || run.Fixed != 0 {

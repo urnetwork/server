@@ -173,7 +173,7 @@ func (self *noticeLocalHost) Generate(handle int64, _ string, listener sdk.Sidec
 func TestE2eUserNotice3(t *testing.T) {
 	requireUserSdkFixture(t)
 	// The fault restarts the vault host: before the model is downloaded, before it runs, or after.
-	run := qualifyUserReview(t, "NOTICE-3", 3)
+	run := qualifyUserReview(t, "NOTICE-3", 1)
 	closing := newCaseClose(t, "NOTICE-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute+30*time.Second)
@@ -421,7 +421,7 @@ func TestE2eUserNotice3(t *testing.T) {
 		defer phoneDevice.close(t)
 		phone := phoneDevice.app
 		userFindAdmitPhone(ctx, t, network.Owner(), phone)
-		awaitWorldMemberVault(ctx, t, network.Owner().Follower(), network.Owner().MemberId)
+		vaultId := awaitWorldMemberVault(ctx, t, network.Owner().Follower(), network.Owner().MemberId)
 		capture, screens := world.T3().Net().Capture(), closing.Screens()
 		closing.Plant(capture, "local prompt", noticeLocalPrompt)
 		closing.Plant(capture, "local answer", noticeLocalAnswer)
@@ -469,12 +469,12 @@ func TestE2eUserNotice3(t *testing.T) {
 		before := campaign.report(apiRoutes, cohortFrom, cohortTo)
 		requireRelaunch("before the local run", before, 0)
 
-		run.checkpoint(t, world)
 		available := mirror.index.ChunkCount()
 		if pull := userModelPull(t, ctx, phone.Models(), mirror.attempt(available), available, false); pull.State != sidecar.InferPullDone {
 			t.Fatalf("Sam's phone did not download the model: %+v", pull)
 		}
-		run.checkpoint(t, world)
+		// the answer to a push of the chat's own record is lost, and the report learns nothing of the second try either
+		kept := run.disturb(t, world, userLostPush(1, vaultId))
 		chat := openUserModelPhoneChat(ctx, t, phone, "sam-local", userLocalModel)
 		shown := chat.view.AddListener(userModelHarnessListener(func(line string) {
 			event := &sidecar.HarnessEvent{}
@@ -496,7 +496,14 @@ func TestE2eUserNotice3(t *testing.T) {
 		if err := chat.view.Close(chat.agent); err != nil {
 			t.Fatal(err)
 		}
-		run.checkpoint(t, world)
+		record, err := phone.Core().Record()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := flushCaseRecord(ctx, record); err != nil {
+			t.Fatal(err)
+		}
+		kept()
 		// The count of downloads moved, and says nothing of whose they were.
 		if mirror.indexes.Load() == 0 || host.loads.Load() == 0 || host.calls.Load() != 2 || mirror.credentials.Load() != 0 || mirror.inferenceRequests.Load() != 0 {
 			t.Fatalf("local model use: %d index reads, %d loads, %d turns, %d credentials and %d requests to a remote model",

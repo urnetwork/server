@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/mail"
@@ -335,7 +336,8 @@ func (self *mailRestartProofSession) VerifyPart(ctx context.Context, part *sidec
 	}
 }
 
-// Opens the ordinary member Record on the device's verified EVS replica and prepares its own stream.
+// Opens the ordinary member Record on the device's verified EVS replica and prepares its own stream in each of its logs. A
+// device new to a Team waits there for the keys of the Team's logs, which the Team's devices wrap to it one after another.
 func bindUserMailApprovalRecord(ctx context.Context, t testing.TB, device *sidecart3.T3Device, vaultId sidecar.Id) *sidecar.SidecarRecord {
 	t.Helper()
 	if _, err := worldKeysAwaitGeneration(ctx, device, vaultId, 1, defaultWorldKeysSettings()); err != nil {
@@ -348,9 +350,13 @@ func bindUserMailApprovalRecord(ctx context.Context, t testing.TB, device *sidec
 	if err := record.BindMemberReplica(device.Follower().Client(), device.Sidecar().EvsClient()); err != nil {
 		t.Fatal(err)
 	}
-	if err := record.PrepareDirectWrites(ctx); err != nil {
-		t.Fatal(err)
-	}
+	awaitPassiveVaultT3(t, ctx, device.Name+"'s own streams in its logs", func(ctx context.Context) (bool, error) {
+		err := record.PrepareDirectWrites(ctx)
+		if errors.Is(err, sidecar.ErrGkmUnavailable) || errors.Is(err, sidecar.ErrGkmKeyMissing) {
+			return false, nil
+		}
+		return err == nil, err
+	})
 	return record
 }
 

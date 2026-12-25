@@ -307,7 +307,10 @@ func TestE2eUserDec5(t *testing.T) {
 		git.run("clone", "--quiet", byId, git.cloneDir)
 		git.mount(repoId, "Ana")
 		commit := git.commit(notesPath, notes, message)
+		// evs takes Ana's push and git hears nothing of it: the repo holds it once, by whichever address she reads it
+		pushed := qualification.disturb(t, world, userLostPush(1, repoId))
 		git.git("push", "origin", "HEAD:refs/heads/main")
+		pushed()
 		git.userDecCloneReads("by-id", byId, notesPath, notes)
 		label := userStoreDeviceLabel(ctx, t, laptop)
 		if label == networkId.String() {
@@ -316,7 +319,6 @@ func TestE2eUserDec5(t *testing.T) {
 		byLabel := agent.awaitUrl(ctx, t, repoId, "ur://"+label+"/id:"+repoId.String())
 		git.userDecCloneReads("by-label", byLabel, notesPath, notes)
 		git.userDecCloneReads("by-id-again", byId, notesPath, notes)
-		qualification.checkpoint(t, world)
 
 		// 2. A tag is in the network's inventory and no document gives it an owner. Before an Owner or Admin has
 		// reviewed the inventory, no head turns the direct admission on and no device admits by it.
@@ -433,14 +435,18 @@ func TestE2eUserDec5(t *testing.T) {
 			return errors.Is(err, sidecar.ErrImplicitTagReviewStale), err
 		})
 		saveTags(inventory)
-		userRecoveryWait(ctx, t, "the activation of the inventory the Owner reviewed", func() (bool, error) {
-			if ok, err := preview(); !ok {
-				return false, err
-			}
-			_, err := core.ActivateImplicitTagOwners(ctx, &sidecar.ImplicitTagActivationArgs{
-				NetworkId: networkId, ReviewSha256: review.ReviewSha256, Confirmed: true,
+		// the Owner's one decision is one save of the config, also where its answer is lost
+		qualification.savesOnce(ctx, t, world, laptop, func(bool) (activated error) {
+			userRecoveryWait(ctx, t, "the activation of the inventory the Owner reviewed", func() (bool, error) {
+				if ok, err := preview(); !ok {
+					return false, err
+				}
+				_, activated = core.ActivateImplicitTagOwners(ctx, &sidecar.ImplicitTagActivationArgs{
+					NetworkId: networkId, ReviewSha256: review.ReviewSha256, Confirmed: true,
+				})
+				return !errors.Is(activated, sidecar.ErrImplicitTagReviewStale), activated
 			})
-			return err == nil, err
+			return activated
 		})
 		if err := client.CatchUp(ctx); err != nil {
 			t.Fatal(err)
@@ -474,7 +480,6 @@ func TestE2eUserDec5(t *testing.T) {
 			t.Fatalf("end Ben's role: %v", err)
 		}
 		requireUserDecRefused(ctx, t, "a demoted Admin's direct admission", laptop, func() error { return admit(adminJoin.device, servers[2]) })
-		qualification.checkpoint(t, world)
 
 		// the server the Owner admitted has a standing of its own and no access to the repo by either address
 		if err := team.Follow(ctx, servers[:1]); err != nil {

@@ -202,14 +202,17 @@ func (self *home3Store) read(ctx context.Context, t testing.TB, native *userVari
 func (self *home3Store) awaitRead(ctx context.Context, t testing.TB, native *userVariantNative, path string, text string) *home3File {
 	t.Helper()
 	var file *home3File
-	var refusal *userStartSelectionMcpError
+	var refusal, answered *userStartSelectionMcpError
 	defer func() {
 		if t.Failed() {
-			t.Logf("the %s reads %s as %+v, %+v", native.Name, path, file, refusal)
+			t.Logf("the %s reads %s as %+v, %+v, and before the wait ended %+v\n%s", native.Name, path, file, refusal, answered, native.recentLogs())
 		}
 	}()
 	awaitPassiveVaultWithinT3(t, ctx, home3Redial, path+" on the "+native.Name, func(ctx context.Context) (bool, error) {
 		file, refusal = self.read(ctx, t, native, path)
+		if ctx.Err() == nil {
+			answered = refusal
+		}
 		return refusal == nil && file.Content == text, nil
 	})
 	return file

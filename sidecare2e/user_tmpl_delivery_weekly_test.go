@@ -152,7 +152,6 @@ func TestE2eUserTmpl12(t *testing.T) {
 		}
 		world.merge(ctx, t, repository, tmplDeliveryNumber(t, fixes), tmplChecksDana)
 		world.merge(ctx, t, repository, tmplDeliveryNumber(t, changes), tmplChecksDana)
-		qualification.checkpoint(t, world.World)
 
 		// Cleo's change has 3 mutants no test sees: one more test isn't enough, and the ignored one asks for none
 		window := "package api\n"
@@ -170,12 +169,18 @@ func TestE2eUserTmpl12(t *testing.T) {
 		job = weekly.work(repository, &tmplWeeklyJob{fix: func(attempt int, tree map[string]string) {
 			tree["api/window_test.go"] = windows([]int{1, 3, 3}[attempt-1])
 		}})
+		// evs refuses the reads that prove the run's approval at first: it goes on with the attempts it has
+		proved := qualification.disturb(t, world.World, tmplRefusedProof(world.room.Sidecar()))
 		world.monday(ctx, t, 2)
+		proved()
 		if len(job.told) != 2 || strings.Contains(job.told[0], tmpl12Place(4)) || !strings.Contains(job.told[1], "is below the recorded 16 of 17 (94%)") {
 			t.Fatalf("the second Monday's attempts were told %q", job.told)
 		}
-		qualification.checkpoint(t, world.World)
-		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Mutation testing, 3 fixes in "+repository), sdk.SidecarDecisionApprove)
+		shown := world.waiting(ctx, t, "Open pull request: Mutation testing, 3 fixes in "+repository)
+		// evs has her yes, and her phone never heard so
+		answered := qualification.disturb(t, world.World, tmplLostPush(world.phone.core, 1))
+		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
+		answered()
 		world.delivers(repository, "Mutation testing: 3 fixes")
 		run = world.result(ctx, t, installed, 2)
 		fixes = requireTmplDelivery(t, "the second Monday", run, sidecar.ProgramTemplateDeliveryReady, "")
@@ -214,7 +219,6 @@ func TestE2eUserTmpl13(t *testing.T) {
 		weekly.merged(ctx, t, api, "Fuzz the parser", map[string]string{
 			"api/parser.go":    "package api\n\nfunc Parse(body []byte) byte {\n\tif len(body) == 0 {\n\t\treturn 0\n\t}\n\treturn body[len(body)-1] // crashes FuzzParser 1 in 3, 4 hits\n}\n",
 			"api/fuzz_test.go": "package api\n\nimport \"testing\"\n" + target("FuzzParser") + target("FuzzQuiet")})
-		qualification.checkpoint(t, world.World)
 
 		old := "\n\ndef test_two():\n    assert decode(encode([\"a\", \"b\"])) == [\"a\", \"b\"]\n"
 		fixed := tmpl13Property("@example([\"a,b\"])\n", "words") + old
@@ -229,11 +233,17 @@ func TestE2eUserTmpl13(t *testing.T) {
 				tree[tmpl13File] = fixed
 			}
 		}})
+		// build1 claims the first of the two runs and hears no answer
+		claimed := qualification.disturb(t, world.World, tmplLostPush(world.room.Sidecar(), 1))
 		world.monday(ctx, t, 2)
+		claimed()
 		requireTmplTold(t, job, []string{"pipeline/encode.py: encode and decode (a round trip)"}, "invalid property or missing regression: tests.test_encode/test_round_trip: it discarded 50 of 100 inputs, and fewer than one in ten may be",
 			"invalid property or missing regression: tests.test_encode/test_round_trip: it keeps no input that failed")
-		qualification.checkpoint(t, world.World)
-		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Property tests and fuzzing, 1 fix in "+pipeline), sdk.SidecarDecisionApprove)
+		shown := world.waiting(ctx, t, "Open pull request: Property tests and fuzzing, 1 fix in "+pipeline)
+		// evs refuses her yes at first, and her phone keeps it
+		answered := qualification.disturb(t, world.World, tmplRefusedPush(world.phone.core, 1))
+		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
+		answered()
 		world.delivers(pipeline, "Property tests and fuzzing: 1 fix")
 		run := world.result(ctx, t, installed[pipeline], 1)
 		fix := requireTmplDelivery(t, "the encoder's Monday", run, sidecar.ProgramTemplateDeliveryReady, "")
@@ -257,9 +267,9 @@ func TestE2eUserTmpl13(t *testing.T) {
 		if row := world.thread(ctx, t, "problem", crash); row.WaitsOn != "person" {
 			t.Fatalf("the flaky crash waits as %+v", row)
 		}
-		shown := world.laptop.run(t, ctx, "program", "checks", installed[api].Program.String())
-		if !strings.Contains(shown, crash) || !strings.Contains(shown, quiet) || strings.Contains(strings.ToLower(shown), "no bugs") {
-			t.Fatalf("ur program checks shows:\n%s", shown)
+		printed := world.laptop.run(t, ctx, "program", "checks", installed[api].Program.String())
+		if !strings.Contains(printed, crash) || !strings.Contains(printed, quiet) || strings.Contains(strings.ToLower(printed), "no bugs") {
+			t.Fatalf("ur program checks shows:\n%s", printed)
 		}
 		if pulls := world.pulls(t, api, "ur/properties/"); len(pulls) != 0 {
 			t.Fatalf("a crash that comes and goes opened %+v", pulls)
@@ -315,7 +325,6 @@ func TestE2eUserTmpl14(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		qualification.checkpoint(t, world.World)
 
 		job := weekly.work(web, &tmplWeeklyJob{fix: func(attempt int, tree map[string]string) {
 			tree["src/flags.ts"] = "export const total = 1\n"
@@ -331,6 +340,8 @@ func TestE2eUserTmpl14(t *testing.T) {
 				delete(tree, "hook.go")
 			}
 		}})
+		// evs refuses what build1 writes next after its claims, what one of its runs asks of Dana
+		sent := qualification.disturb(t, world.World, tmplRefusedPush(world.room.Sidecar(), 3))
 		world.monday(ctx, t, 2)
 		// knip's word is not enough: the agent isn't given the other export, and may not delete it on its own
 		requireTmplTold(t, job, []string{"legacyCart", "the flag legacy-cart was removed on "}, "leave in place and ask the owner")
@@ -340,6 +351,7 @@ func TestE2eUserTmpl14(t *testing.T) {
 		}
 		// both wait on her phone before she answers either
 		sweep, legacyCalls := world.waiting(ctx, t, "Open pull request: Dead-code sweep, 1 fix in "+web), world.waiting(ctx, t, "Open pull request: Dead-code sweep, 2 fixes in "+api)
+		sent()
 		world.answer(ctx, t, sweep, sdk.SidecarDecisionApprove)
 		world.delivers(web, "Dead-code sweep: 1 fix")
 		run := world.result(ctx, t, installed[web], 1)
@@ -359,17 +371,21 @@ func TestE2eUserTmpl14(t *testing.T) {
 		asked, entered := world.thread(ctx, t, "question", remove), world.thread(ctx, t, "question", used)
 		world.merge(ctx, t, web, tmplDeliveryNumber(t, fix), tmplChecksDana)
 		world.merge(ctx, t, api, tmplDeliveryNumber(t, calls), tmplChecksDana)
-		qualification.checkpoint(t, world.World)
 
-		// her yes to the one is its outside signal, and her yes to the other keeps it
+		// her yes to the one is its outside signal, and her yes to the other keeps it. evs has the first, and her laptop never
+		// heard so
+		decided := qualification.disturb(t, world.World, tmplLostPush(world.laptop.core, 1))
 		world.decideFinding(ctx, t, asked, "Yes")
+		decided()
 		world.decideFinding(ctx, t, entered, "Yes")
 		job = weekly.work(web, &tmplWeeklyJob{fix: func(_ int, tree map[string]string) { delete(tree, "src/version.ts") }})
 		hooks = weekly.work(api, &tmplWeeklyJob{fix: func(_ int, tree map[string]string) { delete(tree, "hook.go") }})
 		world.monday(ctx, t, 4)
 		requireTmplTold(t, job, []string{"cartVersion", "its owner said so"})
-		qualification.checkpoint(t, world.World)
-		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Dead-code sweep, 1 fix in "+web), sdk.SidecarDecisionApprove)
+		sweep = world.waiting(ctx, t, "Open pull request: Dead-code sweep, 1 fix in "+web)
+		answered := qualification.disturb(t, world.World, tmplLostPush(world.phone.core, 1))
+		world.answer(ctx, t, sweep, sdk.SidecarDecisionApprove)
+		answered()
 		world.delivers(web, "Dead-code sweep: 1 fix")
 		fix = requireTmplDelivery(t, "the web's second Monday", world.result(ctx, t, installed[web], 2), sidecar.ProgramTemplateDeliveryReady, "")
 		if changed := world.delivered(ctx, t, web, fix); !maps.Equal(changed, map[string]string{"src/version.ts": ""}) {
@@ -406,21 +422,25 @@ func TestE2eUserTmpl14Engine(t *testing.T) {
 		if installed.Findings != 1 {
 			t.Fatalf("the first run found %d, want the helper alone", installed.Findings)
 		}
-		qualification.checkpoint(t, world.World)
 		job := weekly.work(repository, &tmplWeeklyJob{fix: func(attempt int, tree map[string]string) {
 			tree["src/lib.rs"] = rest
 			if attempt != 1 {
 				tree["src/lib.rs"] = proposed
 			}
 		}})
+		// evs refuses the reads that prove the run's approval at first
+		proved := qualification.disturb(t, world.World, tmplRefusedProof(world.room.Sidecar()))
 		world.monday(ctx, t, 1)
+		proved()
 		requireTmplTold(t, job, []string{"round_old", "it is marked deprecated and has no callers"},
 			"cargo-semver-checks: new finding this breaks callers of the public API; mark it deprecated instead of removing it: function_missing, function engine::old_total, previously in file src/lib.rs:7\nfix between one and twenty findings")
 		if strings.Contains(job.told[0], "old_total") {
 			t.Fatalf("the agent was given a function others can import:\n%s", job.told[0])
 		}
-		qualification.checkpoint(t, world.World)
-		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Dead-code sweep, 1 fix in "+repository), sdk.SidecarDecisionApprove)
+		shown := world.waiting(ctx, t, "Open pull request: Dead-code sweep, 1 fix in "+repository)
+		answered := qualification.disturb(t, world.World, tmplRefusedPush(world.phone.core, 1))
+		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
+		answered()
 		world.delivers(repository, "Dead-code sweep: 1 fix")
 		run := world.result(ctx, t, installed, 1)
 		delivery := requireTmplDelivery(t, "the engine's Monday", run, sidecar.ProgramTemplateDeliveryReady, "")

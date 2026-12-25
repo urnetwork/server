@@ -108,6 +108,37 @@ func TestNominateResident(t *testing.T) {
 	})
 }
 
+// Only an answer that the key is not there reads as absent: a record is present, and a read that got no answer says
+// nothing, where GetResidentForClient returns nil for it too.
+func TestResidentRecordAbsent(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		clientId := server.NewId()
+		if !ResidentRecordAbsent(ctx, clientId) {
+			t.Fatal("a client that has no record has one")
+		}
+		if !NominateResident(ctx, nil, &NetworkClientResident{ClientId: clientId, InstanceId: server.NewId(), ResidentId: server.NewId(), ResidentHost: "host"}, time.Minute) {
+			t.Fatal("not nominated")
+		}
+		if ResidentRecordAbsent(ctx, clientId) {
+			t.Fatal("a record that is there reads as absent")
+		}
+		// the look leaves the record as it was, whoever holds it: it renews nothing
+		expireTimeMillis := Testing_ResidentRecordExpireTimeMillis(ctx, clientId)
+		ResidentRecordAbsent(ctx, clientId)
+		if after := Testing_ResidentRecordExpireTimeMillis(ctx, clientId); after != expireTimeMillis {
+			t.Fatalf("a look moved the record's expiry from %d to %d", expireTimeMillis, after)
+		}
+		// a read that ended with its caller raises, as every read here does, and connect takes it for no answer
+		endedCtx, end := context.WithCancel(ctx)
+		end()
+		if server.HandleErrorWithReturn(func() bool { return ResidentRecordAbsent(endedCtx, server.NewId()) }) {
+			t.Fatal("a read without an answer reads as absent")
+		}
+	})
+}
+
 func TestResidentTtl(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		// nominate a resident

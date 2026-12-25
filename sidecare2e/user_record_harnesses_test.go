@@ -253,6 +253,14 @@ func (self *rec6Window) Call(tool string, args map[string]any) *rec6Reply {
 	return reply
 }
 
+// Call where ur may refuse, which the reply then says.
+func (self *rec6Window) Try(tool string, args map[string]any) *rec6Reply {
+	self.t.Helper()
+	reply := self.move(&rec6Move{Op: rec6OpCall, Tool: tool, Args: args, Allow: true, MayRefuse: true})
+	self.calls = append(self.calls, "ur/"+tool)
+	return reply
+}
+
 // The model runs a command in Claude Code's own shell.
 func (self *rec6Window) Shell(line string) {
 	self.t.Helper()

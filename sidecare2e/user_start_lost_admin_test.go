@@ -28,9 +28,17 @@ import (
 // The command an Admin runs to sign a removal another began.
 var userStart4ApproveLine = regexp.MustCompile(`ur approve ([0-9a-f]{64})`)
 
+// What the command that begins the removal says at once, whether or not its device has read the proposal's own entry by
+// then, which is what names those who may sign.
+var userStart4SignedLine = regexp.MustCompile(`has not taken effect: it waits for (another|one more) Owner's or Admin's signature.* It lapses on \d{4}-\d\d-\d\d \d\d:\d\d UTC\.`)
+
+// What the Admin who began the removal reads until another signs: whose signature may still count, and until when.
+var userStart4WaitsLine = regexp.MustCompile(`has not taken effect: it waits for one more Owner's or Admin's signature \([^,()]+, [^,()]+\): .* It lapses on \d{4}-\d\d-\d\d \d\d:\d\d UTC\.`)
+
 // Ana owns acme, and Ben and Cleo are its Admins, two of the three signing. Ben loses his phone and removes it on his
 // laptop: the phone is suspended at once and reads and writes nothing, but it is still a device of acme's. Ben's laptop
-// cannot sign twice. Cleo reads the proposal on her laptop and approves it, and the phone is removed. With chaos Cleo's
+// cannot sign twice, and says that the removal waits for Ana or Cleo and until when, and once it took effect says that
+// it did. Cleo reads the proposal on her laptop and approves it, and the phone is removed. With chaos Cleo's
 // signature gets no answer from api and is sent again, or evs takes the new plan and its answer is lost.
 func TestE2eUserStart4AdminsPhoneNeedsSigners(t *testing.T) {
 	run := newUserVariantRun(t, "START-4", userVariantHosted)
@@ -122,7 +130,7 @@ func TestE2eUserStart4AdminsPhoneNeedsSigners(t *testing.T) {
 		screen, err := benCli.converse(ctx, t, "Revoke it?", "devices", "revoke", lostId.String())
 		proposed := userStart4ApproveLine.FindStringSubmatch(screen)
 		if err != nil || proposed == nil || !strings.Contains(screen, "it takes 2 admins") ||
-			!strings.Contains(screen, fmt.Sprintf("authority_pending: device %s is suspended", lostId)) {
+			!strings.Contains(screen, fmt.Sprintf("authority_pending: device %s is suspended", lostId)) || !userStart4SignedLine.MatchString(screen) {
 			t.Fatalf("ur devices revoke on Ben's laptop: %v\n%s", err, screen)
 		}
 		closing.Screens().Showed("ben's laptop", "removal", screen)
@@ -151,6 +159,9 @@ func TestE2eUserStart4AdminsPhoneNeedsSigners(t *testing.T) {
 		if config.State().SidecarRow(lostId).GetRevokedAt() != 0 {
 			t.Fatal("one Admin's two signatures removed the phone")
 		}
+		if listed, err := benCli.command(ctx, "approve").Output(); err != nil || !userStart4WaitsLine.Match(listed) {
+			t.Fatalf("ur approve on Ben's laptop while the removal waits: %v\n%s", err, listed)
+		}
 
 		// Cleo reads what it is about and signs
 		cleoCli := newUserRevokeCli(ctx, t, binary, cleo.Sidecar())
@@ -178,6 +189,10 @@ func TestE2eUserStart4AdminsPhoneNeedsSigners(t *testing.T) {
 		if config.State().SidecarRow(lostId).GetRevokedAt() == 0 {
 			t.Fatal("two of three signatures did not remove the phone")
 		}
+		userRevokeWait(ctx, t, "Ben's laptop to say that the removal took effect", func() (bool, error) {
+			listed, err := benCli.command(ctx, "approve").Output()
+			return strings.Contains(string(listed), "took effect") && !userStart4WaitsLine.Match(listed), err
+		})
 
 		// what acme writes from now on is under a key the phone never holds
 		over = run.Disturb(t, world, 1, 2, userLostPush(1, repoId))

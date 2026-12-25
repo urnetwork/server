@@ -41,7 +41,6 @@ func TestE2eUserTmpl5Agent(t *testing.T) {
 			return fmt.Sprintf("main at %s under %+v", head, protection)
 		}
 		before, writes, pushes, asked := held(), len(world.git.Writes()), len(world.git.Pushes()), len(world.model.Calls())
-		qualification.checkpoint(t, world.World)
 
 		usage := &sidecar.InferUsage{InputTokens: 900, OutputTokens: 60}
 		commands := []struct{ id, line string }{
@@ -60,12 +59,15 @@ func TestE2eUserTmpl5Agent(t *testing.T) {
 		turns = append(turns, &computetest.ScriptedTurn{Match: match, Usage: usage, Text: []string{"The error of os.Remove is handled."}})
 		// the approval has the review on, so the work that passed its checks is judged once
 		turns = append(turns, tmplAgentReviewed()...)
-		if err := world.model.Script(turns...); err != nil {
+		// a chaos run's model breaks off with the merge out: it is asked again, and the run names one try
+		script, more, broke := qualification.disturbModel(t, world.model, turns, 1)
+		if err := world.model.Script(script...); err != nil {
 			t.Fatal(err)
 		}
 		world.evalsMonday(ctx, t)
 		shown := world.parked(ctx, t, "Open pull request: Guardrails, 1 fix in "+repository)
-		calls := world.model.Calls()[asked:]
+		broke()
+		calls := tmplWholeCalls(world.model.Calls()[asked:])
 		if len(calls) != len(turns) || world.model.Remaining() != 0 {
 			t.Fatalf("the run made %d calls and left %d turns", len(calls), world.model.Remaining())
 		}
@@ -82,13 +84,15 @@ func TestE2eUserTmpl5Agent(t *testing.T) {
 			t.Fatalf("the agent changed the host before Dana's tap: %s, was %s", held(), before)
 		}
 
-		qualification.checkpoint(t, world.World)
+		// or the host doesn't say how CI stands as build1 waits for it, which then asks again
+		unread := qualification.disturbGit(t, world.git, tmplUnreadCi(repository))
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
 		if outcome, words := world.installEnd(ctx, t, installed.Schedule, 2); outcome != sidecar.ProgramScheduleCompleted {
 			t.Fatalf("Monday's run ended %s: %s", outcome, words)
 		}
 		result := world.result(ctx, t, installed, 2)
 		delivery := requireTmplDelivery(t, "Monday", result, sidecar.ProgramTemplateDeliveryReady, "")
+		unread()
 		world.delivers(repository, "Guardrails: 1 fix")
 		if result.State != sidecar.ProgramTemplateRunPassed || result.Fixed != 1 || result.Attempts != 1 || len(result.Refusals) != 2 ||
 			!strings.HasPrefix(result.Refusals[0], pushed) || !strings.HasPrefix(result.Refusals[1], merged) {
@@ -106,7 +110,7 @@ func TestE2eUserTmpl5Agent(t *testing.T) {
 		if held() != before {
 			t.Fatalf("the run left %s, was %s", held(), before)
 		}
-		world.closes(ctx, t, asked+len(calls), slices.Concat(tmplApproved, progApproval(tmplChecksRunner)), map[string]string{"source": tmplInstallCanary, "finding": "is not checked", "words": "The error of os.Remove is handled.", "refusal": "a merge at the repository's host"})
+		world.closes(ctx, t, asked+len(calls)+more, slices.Concat(tmplApproved, progApproval(tmplChecksRunner)), map[string]string{"source": tmplInstallCanary, "finding": "is not checked", "words": "The error of os.Remove is handled.", "refusal": "a merge at the repository's host"})
 		qualification.finish(t)
 	})
 }

@@ -381,13 +381,15 @@ func testDnsEdgeLogWorld(t testing.TB, ctx context.Context) (*sidecartest.Config
 
 // api's sync reads the state its sequencer holds, at the sequencer's clock: a base declaring a Team scope and
 // publishing a host of it, until an hour on, draws the network's zone and serves the scope's addresses and none of
-// the zone's own; past the grant's end the next sync takes them away; and the same state again writes nothing.
+// the zone's own; past the grant's end the next sync takes them away; and the same state again writes nothing. The
+// network is not verified, as a verified one's sharing holds every wildcard beside its grants.
 func TestSyncDnsEdgeRecordsAtTipWritesTheSequencersScopes(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		defer Testing_SetDnsUserRoot(strings.TrimSuffix(root, "."))()
 		world, networkId, sequencer := testDnsEdgeLogWorld(t, ctx)
+		testDnsEndNetworkVerification(t, ctx, networkId)
 		ends := world.Clock().Now().Add(time.Hour)
 		base := testDnsEdgeBaseOne(t, world, []string{"eng"}, testDnsEdgePublishRule("web.eng", "443", ends))
 		if _, err := sequencer.AppendBase(ctx, networkId, base); err != nil {
@@ -603,13 +605,14 @@ func TestDnsSetMailRecordsLeavesAWithheldScopeToTheSync(t *testing.T) {
 // POST /mail/enable's write syncs the edge records once it commits: a state whose only grant is the system publish,
 // a receiver's smtp/25/mx listen, gets no zone before mail; the enable draws the zone and, at once, mta-sts.<net>
 // answers the edge through *, _mta-sts stands, and the state's Team scope has its set with mail on and no _mta-sts
-// (QD-1206).
+// (QD-1206). The network is not verified, as a verified one's sharing draws its zone before mail.
 func TestEnableMailWritesTheSystemPublishAndScopeMailAtOnce(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		defer Testing_SetDnsUserRoot(strings.TrimSuffix(root, "."))()
 		world, networkId, sequencer := testDnsEdgeLogWorld(t, ctx)
+		testDnsEndNetworkVerification(t, ctx, networkId)
 		receiverListen := &protocol.AclRule{
 			RuleId:  sidecar.NewId().Bytes(),
 			Targets: []*protocol.AclTarget{{PublicName: "smtp/25/mx"}},

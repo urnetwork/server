@@ -29879,6 +29879,13 @@ health. The owning controls compare every dynamically emitted column against
 the unshared query at prepublication, publication, faults, restoration and the
 current compiled head; they do not freeze a migration count or row width.
 
+The query is read in bounded parts (MIGRATION-CENSUS.txt). A census over one of
+those bounds has no verdict: `monitor/visibility` tells `cannot-observe` for target
+`pg/migration-coherence`, with `error_class=observation-bound-exceeded` and
+`migration_census_bound=<name>`. It is neither a passed check nor a database fault:
+it clears no incident, it is told once (and again by each new watcher), and it
+stands until a monitor with a qualified larger bound is deployed.
+
 Owning-parent completion: an already-ended `Run` enters no source. If a parent
 ends before successful artifact/catalog reduction returns, late valid rows
 cannot certify schema health: a healthy-only result returns the parent's
@@ -52649,7 +52656,8 @@ The metrics:
 - `urnetwork_compute_search_unattributed_nano_usd`,
   `urnetwork_compute_search_settled_nano_usd` and
   `urnetwork_compute_search_day_unbalanced`: the day's value, and 1 where the
-  day before does not balance.
+  day before does not balance. Every broker instance reads the day at 04:00 UTC
+  and each hour after, until the next day's turn.
 - `urnetwork_compute_signer_unsettled_nano_usd` and
   `urnetwork_compute_signer_max_unsettled_nano_usd`;
   `urnetwork_compute_search_float_days`;
@@ -52891,8 +52899,9 @@ Classes:
   given back at once. Each ends by itself: the claim and the ticket at their ttl,
   the hold through `compute_search_tickets`, the rate with its day.
 - `compute-search-report-pull` **WARN** (`search_report_pull`): the broker could
-  not pull or answer the signer's reports, and asks again every 10 seconds. A
-  hold left open by it pages as `compute-op-stale`.
+  not pull or answer the signer's reports, or read its totals of the day before,
+  and asks again every 10 seconds. A hold left open by it pages as
+  `compute-op-stale`.
 - `compute-search-outcomes-lost` **WARN** (`search_outcomes`,
   `search_outcomes_lost`, `search_outcomes_dropped`): outcome counts are missing
   from the failure rate. Nothing is charged by them. A dropped count is a

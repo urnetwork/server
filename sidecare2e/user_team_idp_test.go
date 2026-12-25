@@ -487,10 +487,25 @@ func (self *userTeamIdp) changeProvider(t testing.TB, ctx context.Context, team 
 	if bound == nil || bound.ReauthDeadline == nil {
 		t.Fatal("Riley's last sign-in at the closed provider has no end")
 	}
+	// before and after, Ana reads that Riley, by her address, has to sign in through the next one by the end she had
+	planned := remove(&model.RemoveNetworkIdpArgs{IdpId: closed.IdpId, Plan: true})
+	if planned.Removed || len(planned.Providers) != 2 || model.GetNetworkIdp(ctx, *closed.IdpId) == nil {
+		t.Fatalf("Ana's plan took the closed provider away: %+v", planned)
+	}
 	removed := remove(closed)
-	if !removed.Removed || removed.Error != nil || len(removed.Providers) != 1 || removed.Providers[0].IdpId != listed.Providers[1].IdpId ||
-		removed.UnlinkedMemberCount != 1 || removed.FreedMemberCount != 0 || removed.LapsedMemberCount != 0 {
+	if !removed.Removed || len(removed.Providers) != 1 || removed.Providers[0].IdpId != listed.Providers[1].IdpId {
 		t.Fatalf("Ana's removal of the closed provider: %+v %+v", removed, removed.Error)
+	}
+	for name, answer := range map[string]*model.RemoveNetworkIdpResult{"plan": planned, "removal": removed} {
+		if answer.Error != nil || answer.UnlinkedMemberCount != 1 || answer.FreedMemberCount != 0 || answer.LapsedMemberCount != 0 || len(answer.Members) != 1 ||
+			answer.Members[0].MemberId != server.Id(riley.MemberId) || answer.Members[0].Email == nil || *answer.Members[0].Email != riley.Email ||
+			answer.Members[0].Access != model.NetworkIdpRemoveAccessBounded || !answer.Members[0].ReauthDeadline.Equal(*bound.ReauthDeadline) {
+			t.Fatalf("the %s of the closed provider's removal: %+v %+v", name, answer, answer.Error)
+		}
+	}
+	// a second try, as after a lost answer, says that it is gone and where the rest is read
+	if again := remove(closed); again.Removed || again.Error == nil || !strings.Contains(again.Error.Message, "the team's log says") || len(again.Providers) != 1 {
+		t.Fatalf("Ana's second removal of the closed provider: %+v %+v", again, again.Error)
 	}
 	requireUserTeam2Account(t, ctx, self.world, riley.Root, riley.UserId)
 	if held := model.GetNetworkMember(ctx, server.Id(riley.MemberId)); held == nil || held.ReauthDeadline == nil || !held.ReauthDeadline.Equal(*bound.ReauthDeadline) {

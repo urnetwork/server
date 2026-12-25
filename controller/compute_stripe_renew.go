@@ -22,7 +22,8 @@ package controller
 //	                    its answer lost, is changed with no further call. What the running period was paid at stays
 //	                    in the metadata, so a change back up to it charges nothing and one past it the difference from
 //	                    there. A network with no tier recorded may have one on Stripe all the same, moved from Pro or
-//	                    bought at a Checkout whose events have not come: it is taken up (compute_stripe_tier_held.go)
+//	                    bought at a Checkout whose events have not come: it is taken up (compute_stripe_tier_held.go).
+//	                    A tier another member pays for is theirs to change
 //	CancelSubscription  the plan's subscription cancelled at once, so no invoice follows; one gone is no error
 //	DetachCard          a saved card detached from its customer; one detached already is no error
 //
@@ -34,23 +35,31 @@ package controller
 //	payment_intent.* else of a top-up      acknowledged: the job records a top-up's failures from its own answer
 //	checkout.session.completed of a tier   the subscription recorded, monthly on (ComputeMonthlySubscribed); then the
 //	                                       network's Pro subscriptions on Stripe cancelled at once with Stripe's
-//	                                       proration, so the tier replaces Pro and no one pays for Pro twice (§48.6)
-//	invoice.paid of a tier                 the tier's month's grant as a kind-2 lot, its market_ref the invoice's
-//	                                       PaymentIntent (ComputeMonthlyGrant), an upgrade's prorated invoice the new
-//	                                       tier's grant less the old tier's unused part (ComputeTierPlanChange), and
-//	                                       the invoice's period recorded in compute_tier; then the period's Pro through
-//	                                       Pro's cycle chain (ComputeTierGrantPro), and the end of the Pro the tier
-//	                                       replaced (endReplacedPro); a closed account's refunded and its tier cancelled
+//	                                       proration, so the tier replaces Pro and no one pays for Pro twice (§48.6).
+//	                                       One of a subscription that has ended, come late or again, changes nothing:
+//	                                       the plan bought since stays
+//	invoice.paid of a tier                 the grant of the tier whose month it paid, by its price, as a kind-2 lot, its
+//	                                       market_ref the invoice's PaymentIntent (ComputeMonthlyGrant), an upgrade's
+//	                                       prorated invoice the two tiers' difference for the rest of the month it
+//	                                       charged (ComputeTierRestOfMonth), and the invoice's period recorded in
+//	                                       compute_tier; then the period's Pro through Pro's cycle chain
+//	                                       (ComputeTierGrantPro), and the end of the Pro the tier replaced
+//	                                       (endReplacedPro); a closed account's refunded and its tier cancelled
 //	invoice.payment_failed of a plan       the billing contacts told and the tier in its retry
-//	                                       (ComputeMonthlyPaymentFailed); Stripe's billing retry follows
+//	                                       (ComputeMonthlyPaymentFailed), or as Stripe holds it now, since a late one
+//	                                       may be paid; Stripe's billing retry follows. A move its card did not pay,
+//	                                       which Stripe took back whole, changes nothing
 //	invoice.voided, .marked_uncollectible  acknowledged, so Pro's dunning never reads a compute invoice
 //	customer.subscription.updated of a tier
 //	                                       whether it renews and as which tier, as Stripe holds it now (tierUpdated): one
 //	                                       set to cancel at its period's end keeps its tier until then, and brings no next
 //	                                       grant; a change of tier whose own record was lost is recorded here. One
 //	                                       delivered before the tier is recorded finds nothing to say it on, so the
-//	                                       completion and the paid invoice, which record it, read the same at their end
+//	                                       completion and the paid invoice, which record it, read the same at their end.
+//	                                       A move cut between its two updates is put back (tierStepBack)
 //	customer.subscription.deleted          monthly off and the tier ended (ComputeMonthlyEnded)
+//	invoice.paid of Pro                    Pro's own handler's to credit; then, where the network's tier renews on
+//	                                       Stripe, Pro bought beside it is cancelled and refunded (proPaid)
 //
 // A plan's invoice names compute by its subscription's metadata, which Stripe snapshots onto it
 // (parent.subscription_details), never by amount; Pro's subscriptions carry none of compute's, so neither reaches the
@@ -91,16 +100,24 @@ const (
 	// upgrade's prorated invoice reads.
 	computeStripeMetadataTierFrom   = "compute_tier_from"
 	computeStripeMetadataTierChange = "compute_tier_change_ms"
-	// On a tier's subscription moved in place: the highest tier its running period was paid at and that period's end, in
-	// Unix seconds as Stripe writes it. Of a period that has ended it says nothing.
-	computeStripeMetadataTierPaid    = "compute_tier_paid"
-	computeStripeMetadataTierPaidEnd = "compute_tier_paid_end"
+	// On a tier's subscription moved in place: the highest tier its running period was paid at and that period's start
+	// and end, in Unix seconds as Stripe writes them. Of a period that has ended it says nothing. The server alone writes
+	// a subscription's metadata: with none, the period was paid at the price the subscription has.
+	computeStripeMetadataTierPaid      = "compute_tier_paid"
+	computeStripeMetadataTierPaidStart = "compute_tier_paid_start"
+	computeStripeMetadataTierPaidEnd   = "compute_tier_paid_end"
+	// On a tier's subscription between the two updates of a move past what its period was paid at: when the first was
+	// made, in Unix milliseconds. Its price is compute_tier_paid's then, and compute_tier still what it renews as.
+	computeStripeMetadataTierStep = "compute_tier_step"
 	// The tier renewal's word.
 	computeStripeRenewTier = "tier"
 	// Pro itself, distinct from the compute tier named pro.
 	computeStripeFromPro = "urnetwork_pro"
 	// The cancellation's comment on a Pro subscription a tier's Checkout replaced.
 	computeStripeProReplaced = "replaced by a compute tier"
+	// What cancels Pro paid for while a tier that includes it runs: the cancellation's comment, which a delivery made
+	// again knows the refund it owes by.
+	computeStripeProBeside = "paid beside a compute tier"
 	// Stripe's words: a subscription's monthly interval, a session's subscription mode, an invoice's reason for a
 	// subscription's change, and the proration an upgrade invoices at once and a downgrade leaves to its renewal.
 	computeStripeIntervalMonth        = "month"
@@ -243,23 +260,26 @@ func (self *ComputeServerStripe) TierCheckout(ctx context.Context, request *side
 	}
 	pro := (*stripe.Subscription)(nil)
 	if held == nil {
-		pro, err = self.proToMove(ctx, client, request)
+		pro, held, err = self.proToMove(ctx, client, request)
 		if err != nil {
 			return nil, err
 		}
 	}
-	if open != nil {
-		if held == nil && pro == nil && self.tierSessionAgain(open, request) {
-			return computeStripeTierSessionAnswer(open.session), nil
+	again := (*computeStripeTierPage)(nil)
+	for _, page := range open {
+		if again == nil && held == nil && pro == nil && self.tierSessionAgain(page, request) {
+			again = page
+			continue
 		}
 		// closed before anything is changed or opened in its place, so no page of another device takes a second payment
-		if _, err := client.V1CheckoutSessions.Expire(ctx, open.session.ID, nil); err != nil {
-			return nil, fmt.Errorf("compute stripe: close the tier's checkout session %s: %w", open.session.ID, err)
+		if _, err := client.V1CheckoutSessions.Expire(ctx, page.session.ID, nil); err != nil {
+			return nil, fmt.Errorf("compute stripe: close the tier's checkout session %s: %w", page.session.ID, err)
 		}
 	}
+	if again != nil {
+		return computeStripeTierSessionAnswer(again.session), nil
+	}
 	switch {
-	case held != nil && held.Metadata[computeStripeMetadataMember] != request.MemberId.String():
-		return &sidecarcontroller.ComputeStripeTierAnswer{Held: true}, nil
 	case held != nil:
 		return self.tierChange(ctx, client, config, request, held, product)
 	case pro != nil:
@@ -345,56 +365,64 @@ func computeStripeProSubscription(sub *stripe.Subscription, networkId server.Id)
 
 // Only the member paying for the network's one active Pro subscription can move it
 // to a compute tier. Older subscriptions without a payer take the Checkout path.
-// Re-read the candidate because the search index can lag a subscription update.
-func (self *ComputeServerStripe) proToMove(ctx context.Context, client *stripe.Client, request *sidecarcontroller.ComputeStripeTierRequest) (*stripe.Subscription, error) {
+// Re-read each candidate because the search index can lag a subscription update:
+// one moved to a tier meanwhile is the network's tier, the second answer.
+func (self *ComputeServerStripe) proToMove(ctx context.Context, client *stripe.Client, request *sidecarcontroller.ComputeStripeTierRequest) (*stripe.Subscription, *stripe.Subscription, error) {
 	if request.MemberId == (server.Id{}) || request.NetworkId == (server.Id{}) {
-		return nil, sidecarcontroller.ErrComputeCheckoutArgs
+		return nil, nil, sidecarcontroller.ErrComputeCheckoutArgs
 	}
 	params := &stripe.SubscriptionSearchParams{}
 	params.Query = fmt.Sprintf("metadata['%s']:'%s'", stripeMetadataNetworkId, request.NetworkId)
-	id := ""
-	for sub, err := range client.V1Subscriptions.Search(ctx, params).All(ctx) {
+	pros := []*stripe.Subscription{}
+	for found, err := range client.V1Subscriptions.Search(ctx, params).All(ctx) {
 		if err != nil {
-			return nil, fmt.Errorf("compute stripe: find Pro: %w", err)
+			return nil, nil, fmt.Errorf("compute stripe: find Pro: %w", err)
 		}
-		if !computeStripeProSubscription(sub, request.NetworkId) {
+		if !computeStripeProSubscription(found, request.NetworkId) {
 			continue
 		}
-		if id != "" || sub.Metadata[stripeMetadataProPayer] != request.MemberId.String() {
-			return nil, nil
+		sub, err := client.V1Subscriptions.Retrieve(ctx, found.ID, nil)
+		if err != nil {
+			return nil, nil, fmt.Errorf("compute stripe: read Pro: %w", err)
 		}
-		id = sub.ID
+		if computeStripeTierRuns(sub, request.NetworkId) {
+			return nil, sub, nil
+		}
+		if computeStripeProSubscription(sub, request.NetworkId) {
+			pros = append(pros, sub)
+		}
 	}
-	if id == "" {
-		return nil, nil
+	if len(pros) != 1 {
+		return nil, nil, nil
 	}
-	sub, err := client.V1Subscriptions.Retrieve(ctx, id, nil)
-	if err != nil {
-		return nil, fmt.Errorf("compute stripe: read Pro: %w", err)
-	}
-	if !computeStripeProSubscription(sub, request.NetworkId) || sub.Metadata[stripeMetadataProPayer] != request.MemberId.String() ||
+	sub := pros[0]
+	if sub.Metadata[stripeMetadataProPayer] != request.MemberId.String() ||
 		sub.Status != stripe.SubscriptionStatusActive || sub.CancelAtPeriodEnd || sub.CancelAt != 0 ||
 		sub.Customer == nil || sub.Customer.ID == "" || sub.Items == nil || sub.Items.HasMore || len(sub.Items.Data) != 1 ||
 		sub.Items.Data[0] == nil || sub.Items.Data[0].ID == "" || sub.Currency != stripe.CurrencyUSD {
-		return nil, nil
+		return nil, nil, nil
 	}
-	return sub, nil
+	return sub, nil, nil
 }
 
 // Moves the network's tier subscription on Stripe to request's tier in place (see the file header): its one item's
 // price to the new tier's, an upgrade invoiced at once with Stripe's proration, a downgrade from the next renewal, and a
-// change back up to what the running period was paid at from the next renewal too.
+// change back up to what the running period was paid at from the next renewal too. Only the member who pays for it
+// changes it.
 func (self *ComputeServerStripe) tierChange(ctx context.Context, client *stripe.Client, config *ComputeStripeConfig, request *sidecarcontroller.ComputeStripeTierRequest, subscription *stripe.Subscription, product *sidecar.ComputeStoreProduct) (*sidecarcontroller.ComputeStripeTierAnswer, error) {
 	if !computeStripeMarked(subscription.Metadata) || subscription.Metadata[computeStripeMetadataRenewal] != computeStripeRenewTier ||
-		subscription.Metadata[computeStripeMetadataNetwork] != request.NetworkId.String() || subscription.Metadata[computeStripeMetadataMember] != request.MemberId.String() ||
+		subscription.Metadata[computeStripeMetadataNetwork] != request.NetworkId.String() ||
 		subscription.Items == nil || len(subscription.Items.Data) != 1 || subscription.Items.Data[0] == nil || subscription.Items.Data[0].ID == "" {
 		return nil, fmt.Errorf("compute stripe: %s is no tier subscription of %s", subscription.ID, request.NetworkId)
+	}
+	if subscription.Metadata[computeStripeMetadataMember] != request.MemberId.String() {
+		return &sidecarcontroller.ComputeStripeTierAnswer{Held: true}, nil
 	}
 	from, ok := sidecar.ParseComputeTier(subscription.Metadata[computeStripeMetadataTier])
 	if !ok {
 		return nil, fmt.Errorf("compute stripe: %s names no tier", subscription.ID)
 	}
-	if from == product.Tier {
+	if from == product.Tier && subscription.Metadata[computeStripeMetadataTierStep] == "" {
 		// changed before, its answer or its record lost: the caller records it now
 		return &sidecarcontroller.ComputeStripeTierAnswer{Changed: true}, nil
 	}
@@ -429,6 +457,10 @@ type computeStripeTierUpdate struct {
 	to   *sidecar.ComputeStoreProduct
 	// Invoiced at once with Stripe's proration, or from the next renewal.
 	invoice bool
+	// The price alone, to be changed again: the metadata goes on naming the tier it renews as, with step for
+	// computeStripeMetadataTierStep, "" to clear it.
+	priceAlone bool
+	step       string
 	// What follows the change's id in the update's idempotency key.
 	key string
 }
@@ -437,7 +469,10 @@ type computeStripeTierUpdate struct {
 //
 // Stripe prorates from the price the subscription has, whatever was paid for its period. So an upgrade past paid, of a
 // subscription that has moved below it since, first takes paid's price back with no proration; a card declined then puts
-// the lower price back, and nothing has changed.
+// the lower price back, and nothing has changed. Between the two its metadata marks it and names the tier it renews as
+// still, so one cut there is put back by its own event (tierStepBack), and never renews at a price nobody asked for.
+// Changes are made in turn (ComputeTierLock), but Redis may lose the lock: the first update's answer says whether another
+// one landed meanwhile, which then stands and is not charged for again.
 //
 // The first compute month starts now when moving from Pro. Stripe credits the unused
 // Pro period and bills the full tier month, even for a yearly Pro subscription.
@@ -459,9 +494,8 @@ func (self *ComputeServerStripe) updateTier(ctx context.Context, client *stripe.
 	if err != nil {
 		return nil, err
 	}
-	send := func(update *computeStripeTierUpdate) error {
-		_, err := client.V1Subscriptions.Update(ctx, subscription.ID, self.tierUpdateParams(config, request, subscription, attempt, paid, update))
-		return err
+	send := func(update *computeStripeTierUpdate) (*stripe.Subscription, error) {
+		return client.V1Subscriptions.Update(ctx, subscription.ID, self.tierUpdateParams(config, request, subscription, attempt, paid, update))
 	}
 	// Stripe refused the change, so the next try is one of its own
 	end := func() {
@@ -478,20 +512,39 @@ func (self *ComputeServerStripe) updateTier(ctx context.Context, client *stripe.
 		if !ok {
 			return nil, fmt.Errorf("compute stripe: %s holds %s, a tier no longer sold", subscription.ID, from)
 		}
-		if err := send(&computeStripeTierUpdate{from: from, to: paid, key: "_paid"}); err != nil {
+		between, err := send(&computeStripeTierUpdate{to: paid, priceAlone: true, step: strconv.FormatInt(attempt.TimeMs, 10), key: "_paid"})
+		if err != nil {
 			if _, refused := teamSeatRefusal(err); refused {
 				end()
 			}
 			return nil, fmt.Errorf("compute stripe: the tier change of %s, to what its month was paid at: %w", subscription.ID, err)
 		}
+		if between.Metadata[computeStripeMetadataTier] != from ||
+			between.Metadata[computeStripeMetadataTierChange] != subscription.Metadata[computeStripeMetadataTierChange] {
+			// another change landed since subscription was read, its turn beside this one's as Redis lost the lock: it
+			// stands as it was paid, its price put back, and the second update here would charge its difference again
+			moved, _ := sidecar.ParseComputeTier(between.Metadata[computeStripeMetadataTier])
+			movedProduct, ok := self.tierProduct(moved)
+			if !ok {
+				return nil, fmt.Errorf("compute stripe: %s was moved meanwhile to a tier no longer sold", subscription.ID)
+			}
+			if _, err := send(&computeStripeTierUpdate{to: movedProduct, priceAlone: true, key: "_undo"}); err != nil {
+				return nil, fmt.Errorf("compute stripe: %s, moved meanwhile, back to %s: %w", subscription.ID, moved.Name(), err)
+			}
+			end()
+			if moved != product.Tier {
+				return nil, fmt.Errorf("compute stripe: %s was moved meanwhile to %s", subscription.ID, moved.Name())
+			}
+			return &sidecarcontroller.ComputeStripeTierAnswer{Changed: true}, nil
+		}
 		last.from = paid.Tier.String()
-		back = &computeStripeTierUpdate{from: last.from, to: lowerProduct, key: "_back"}
+		back = &computeStripeTierUpdate{to: lowerProduct, priceAlone: true, key: "_back"}
 	}
-	if err := send(last); err != nil {
+	if _, err := send(last); err != nil {
 		stripeErr, refused := teamSeatRefusal(err)
 		if refused {
 			if back != nil {
-				if backErr := send(back); backErr != nil {
+				if _, backErr := send(back); backErr != nil {
 					return nil, fmt.Errorf("compute stripe: the refused tier change of %s, back to what it renewed as: %w", subscription.ID, errors.Join(err, backErr))
 				}
 			}
@@ -507,32 +560,23 @@ func (self *ComputeServerStripe) updateTier(ctx context.Context, client *stripe.
 
 // What update asks of Stripe for subscription, in attempt's change of request's network (see updateTier).
 func (self *ComputeServerStripe) tierUpdateParams(config *ComputeStripeConfig, request *sidecarcontroller.ComputeStripeTierRequest, subscription *stripe.Subscription, attempt *sidecarmodel.ComputeTierAttempt, paid *sidecar.ComputeStoreProduct, update *computeStripeTierUpdate) *stripe.SubscriptionUpdateParams {
-	metadata := computeStripeTierMetadata(request)
-	metadata[computeStripeMetadataTier] = update.to.Tier.String()
-	metadata[computeStripeMetadataTierFrom] = update.from
-	metadata[computeStripeMetadataTierChange] = strconv.FormatInt(attempt.TimeMs, 10)
 	proration := computeStripeProrationNone
 	if update.invoice {
 		proration = computeStripeProrationAlways
 	}
 	item := subscription.Items.Data[0]
-	params := &stripe.SubscriptionUpdateParams{
-		Items: []*stripe.SubscriptionUpdateItemParams{{
-			ID: stripe.String(item.ID),
-			PriceData: &stripe.SubscriptionUpdateItemPriceDataParams{
-				Currency:    stripe.String(computeStripeCurrency),
-				Product:     stripe.String(config.ProductId),
-				UnitAmount:  stripe.Int64(update.to.PriceNanoUsd / computeStripeNanoUsdPerCent),
-				TaxBehavior: stripe.String(computeStripeTaxExclusive),
-				Recurring: &stripe.SubscriptionUpdateItemPriceDataRecurringParams{
-					Interval: stripe.String(computeStripeIntervalMonth),
-				},
-			},
-		}},
-		ProrationBehavior: stripe.String(proration),
-		PaymentBehavior:   stripe.String(computeStripePaymentBehaviorError),
-		Metadata:          metadata,
+	params := computeStripeTierPriceParams(config, item, update.to, proration)
+	params.SetIdempotencyKey("compute_tier_change_" + attempt.AttemptId.String() + update.key)
+	if update.priceAlone {
+		params.Metadata = map[string]string{computeStripeMetadataTierStep: update.step}
+		return params
 	}
+	metadata := computeStripeTierMetadata(request)
+	metadata[computeStripeMetadataTier] = update.to.Tier.String()
+	metadata[computeStripeMetadataTierFrom] = update.from
+	metadata[computeStripeMetadataTierChange] = strconv.FormatInt(attempt.TimeMs, 10)
+	metadata[computeStripeMetadataTierStep] = ""
+	params.Metadata = metadata
 	switch {
 	case paid == nil:
 		params.BillingCycleAnchorNow = stripe.Bool(true)
@@ -545,10 +589,96 @@ func (self *ComputeServerStripe) tierUpdateParams(config *ComputeStripeConfig, r
 			paid = update.to
 		}
 		metadata[computeStripeMetadataTierPaid] = paid.Tier.String()
+		metadata[computeStripeMetadataTierPaidStart] = strconv.FormatInt(item.CurrentPeriodStart, 10)
 		metadata[computeStripeMetadataTierPaidEnd] = strconv.FormatInt(item.CurrentPeriodEnd, 10)
 	}
-	params.SetIdempotencyKey("compute_tier_change_" + attempt.AttemptId.String() + update.key)
 	return params
+}
+
+// An update of a tier subscription's one item to product's price a month.
+func computeStripeTierPriceParams(config *ComputeStripeConfig, item *stripe.SubscriptionItem, product *sidecar.ComputeStoreProduct, proration string) *stripe.SubscriptionUpdateParams {
+	return &stripe.SubscriptionUpdateParams{
+		Items: []*stripe.SubscriptionUpdateItemParams{{
+			ID: stripe.String(item.ID),
+			PriceData: &stripe.SubscriptionUpdateItemPriceDataParams{
+				Currency:    stripe.String(computeStripeCurrency),
+				Product:     stripe.String(config.ProductId),
+				UnitAmount:  stripe.Int64(product.PriceNanoUsd / computeStripeNanoUsdPerCent),
+				TaxBehavior: stripe.String(computeStripeTaxExclusive),
+				Recurring: &stripe.SubscriptionUpdateItemPriceDataRecurringParams{
+					Interval: stripe.String(computeStripeIntervalMonth),
+				},
+			},
+		}},
+		ProrationBehavior: stripe.String(proration),
+		PaymentBehavior:   stripe.String(computeStripePaymentBehaviorError),
+	}
+}
+
+// Puts back the price of subscriptionId, networkId's tier, whose move past what its period was paid at was cut between
+// its two updates (updateTier): the price of the tier its metadata names, which it renews as. It waits for a change
+// under way; one that ended leaves no mark and nothing to do. While the second update may still run at Stripe, its
+// answer lost, this is an error, and Stripe delivers the event again.
+func (self *ComputeServerStripe) tierStepBack(ctx context.Context, client *stripe.Client, networkId server.Id, subscriptionId string) error {
+	env := self.deps.Env()
+	clock, err := env.Clock()
+	if err != nil {
+		return err
+	}
+	redis, err := env.Redis()
+	if err != nil {
+		return err
+	}
+	config, err := self.deps.Config()
+	if err != nil {
+		return err
+	}
+	lockCtx, cancel := context.WithTimeout(ctx, self.settings.RequestTimeout)
+	defer cancel()
+	unlock, err := sidecarmodel.ComputeTierLock(lockCtx, clock, redis, networkId, self.deps.Ledger.TierChangeLockTime, self.deps.Ledger.TierChangeLockPollTime)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// over before the lock lets another change in
+	ctx, stop := context.WithTimeout(ctx, self.deps.Ledger.TierChangeTimeout)
+	defer stop()
+	subscription, err := client.V1Subscriptions.Retrieve(ctx, subscriptionId, nil)
+	if err != nil {
+		return fmt.Errorf("compute stripe: the tier's subscription %s: %w", subscriptionId, err)
+	}
+	step := subscription.Metadata[computeStripeMetadataTierStep]
+	if step == "" || !computeStripeTierRuns(subscription, networkId) {
+		return nil
+	}
+	stepMs, err := strconv.ParseInt(step, 10, 64)
+	tier, ok := sidecar.ParseComputeTier(subscription.Metadata[computeStripeMetadataTier])
+	product, sold := self.tierProduct(tier)
+	if err != nil || !ok || !sold || subscription.Items == nil || len(subscription.Items.Data) != 1 || subscription.Items.Data[0] == nil {
+		return fmt.Errorf("compute stripe: %s is between two tiers and names none to put back", subscriptionId)
+	}
+	if clock.Now().Sub(time.UnixMilli(stepMs)) < self.deps.Ledger.TierChangeLockTime {
+		return fmt.Errorf("compute stripe: a move of %s to another tier may still be under way", subscriptionId)
+	}
+	// a repeat of the move must be one of its own: under the first one's key Stripe would answer its first update from
+	// the kept answer, and invoice the second from the price put back here
+	attempt, err := sidecarmodel.ComputeTierAttemptStanding(ctx, redis, networkId)
+	if err != nil {
+		return err
+	}
+	if attempt != nil && attempt.SubscriptionId == subscriptionId {
+		if err := sidecarmodel.ComputeTierAttemptEnd(ctx, redis, networkId, attempt); err != nil {
+			return err
+		}
+	}
+	params := computeStripeTierPriceParams(config, subscription.Items.Data[0], product, computeStripeProrationNone)
+	params.Metadata = map[string]string{computeStripeMetadataTierStep: ""}
+	params.SetIdempotencyKey("compute_tier_step_back_" + subscriptionId + "_" + step)
+	if _, err := client.V1Subscriptions.Update(ctx, subscriptionId, params); err != nil {
+		return fmt.Errorf("compute stripe: put %s back to %s: %w", subscriptionId, tier.Name(), err)
+	}
+	glog.Infof("[compute]stripe: a move of %s was cut short, and it renews as %s again\n", subscriptionId, tier.Name())
+	return nil
 }
 
 // Whether err is Stripe's answer that the object is gone or already in the state asked for.
@@ -652,6 +782,8 @@ type computeStripeRenewal struct {
 	tier      sidecar.ComputeTier
 	from      sidecar.ComputeTier
 	changed   time.Time
+	// The start of the month the change was made in, zero where the change wrote none.
+	periodStart time.Time
 }
 
 // The renewal metadata names, refused where it is not compute's whole format, names another renewal, or what the
@@ -689,6 +821,9 @@ func computeStripeRenewalOf(ledger *sidecarmodel.ComputeLedgerSettings, metadata
 				parsed.from = from
 				parsed.changed = time.UnixMilli(changeMs).UTC()
 			}
+		}
+		if start, err := strconv.ParseInt(metadata[computeStripeMetadataTierPaidStart], 10, 64); err == nil && 0 < start {
+			parsed.periodStart = time.Unix(start, 0).UTC()
 		}
 	}
 	return parsed, nil
@@ -757,7 +892,13 @@ func (self *ComputeServerStripe) renewWebhook(ctx context.Context, event *Stripe
 		case "invoice.paid":
 			return true, self.monthlyPaid(ctx, invoice, subscriptionId)
 		case "invoice.payment_failed":
-			return true, sidecarcontroller.ComputeMonthlyPaymentFailed(self.deps.Env(), ctx, self.deps.Ledger, subscriptionId, invoice.Id)
+			if invoice.BillingReason == computeStripeBillingReasonUpdate {
+				return true, nil
+			}
+			if err := sidecarcontroller.ComputeMonthlyPaymentFailed(self.deps.Env(), ctx, self.deps.Ledger, subscriptionId, invoice.Id); err != nil {
+				return true, err
+			}
+			return true, self.tierUpdated(ctx, subscriptionId)
 		}
 		return true, nil
 	case "customer.subscription.updated", "customer.subscription.deleted":
@@ -825,6 +966,16 @@ func (self *ComputeServerStripe) tierUpdated(ctx context.Context, subscriptionId
 		tier, _ := sidecar.ParseComputeTier(subscription.Metadata[computeStripeMetadataTier])
 		if state == 0 || (state == recorded && tier == recordedTier) {
 			return nil
+		}
+		if subscription.Metadata[computeStripeMetadataTierStep] != "" {
+			networkId, err := server.ParseId(subscription.Metadata[computeStripeMetadataNetwork])
+			if err != nil {
+				return fmt.Errorf("compute stripe: the network of %s: %w", subscriptionId, err)
+			}
+			if err := self.tierStepBack(ctx, client, networkId, subscriptionId); err != nil {
+				return err
+			}
+			continue
 		}
 		if err := sidecarcontroller.ComputeMonthlyStateChanged(self.deps.Env(), ctx, self.deps.Ledger, subscriptionId, state, tier); err != nil {
 			return err
@@ -899,6 +1050,19 @@ func (self *ComputeServerStripe) topUpSucceeded(ctx context.Context, intentId st
 	return err
 }
 
+// Whether subscriptionId has ended at Stripe for good. An event of it that comes late, or a second time, would put it in
+// the place of the plan bought since, and cancel that.
+func computeStripeTierEnded(ctx context.Context, client *stripe.Client, subscriptionId string) (bool, error) {
+	subscription, err := client.V1Subscriptions.Retrieve(ctx, subscriptionId, nil)
+	if computeStripeGone(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("compute stripe: the tier's subscription %s: %w", subscriptionId, err)
+	}
+	return stripeSubscriptionTerminal(string(subscription.Status)), nil
+}
+
 // checkout.session.completed of a tier (see the file header): the subscription recorded, then the network's Pro
 // subscriptions on Stripe replaced.
 func (self *ComputeServerStripe) monthlySubscribed(ctx context.Context, raw json.RawMessage) error {
@@ -920,6 +1084,13 @@ func (self *ComputeServerStripe) monthlySubscribed(ctx context.Context, raw json
 	if err != nil || subscriptionId == "" || customerId == "" {
 		sidecarcontroller.ComputeRaiseAlarm(env, ComputeAlarmPurchaseMismatch)
 		return nil
+	}
+	client, err := self.client()
+	if err != nil {
+		return err
+	}
+	if ended, err := computeStripeTierEnded(ctx, client, subscriptionId); err != nil || ended {
+		return err
 	}
 	err = sidecarcontroller.ComputeMonthlySubscribed(env, ctx, self.deps.Ledger, &sidecarcontroller.ComputeMonthlySubscription{
 		NetworkId: renewal.networkId, PayerMemberId: renewal.memberId, Tier: renewal.tier,
@@ -955,26 +1126,114 @@ func (self *ComputeServerStripe) replacePro(ctx context.Context, networkId serve
 		if !computeStripeProSubscription(subscription, networkId) {
 			continue
 		}
-		current, err := client.V1Subscriptions.Retrieve(ctx, subscription.ID, nil)
-		if computeStripeGone(err) {
-			continue
+		if err := self.replaceProSubscription(ctx, client, networkId, subscription.ID); err != nil {
+			return err
 		}
-		if err != nil {
-			return fmt.Errorf("compute stripe: verify replaced Pro: %w", err)
-		}
-		if !computeStripeProSubscription(current, networkId) {
-			continue
-		}
-		cancel := &stripe.SubscriptionCancelParams{
-			InvoiceNow: stripe.Bool(true), Prorate: stripe.Bool(true),
-			CancellationDetails: &stripe.SubscriptionCancelCancellationDetailsParams{Comment: stripe.String(computeStripeProReplaced)},
-		}
-		if _, err := client.V1Subscriptions.Cancel(ctx, subscription.ID, cancel); err != nil && !computeStripeGone(err) {
-			return fmt.Errorf("compute stripe: the replaced Pro subscription %s: %w", subscription.ID, err)
-		}
-		glog.Infof("[compute]stripe: %s's tier replaced its Pro subscription %s, prorated\n", networkId, subscription.ID)
 	}
 	return nil
+}
+
+// Cancels subscriptionId as replacePro does, where Stripe holds it now as a live Pro of networkId's.
+func (self *ComputeServerStripe) replaceProSubscription(ctx context.Context, client *stripe.Client, networkId server.Id, subscriptionId string) error {
+	current, err := client.V1Subscriptions.Retrieve(ctx, subscriptionId, nil)
+	if computeStripeGone(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("compute stripe: verify replaced Pro: %w", err)
+	}
+	if !computeStripeProSubscription(current, networkId) {
+		return nil
+	}
+	cancel := &stripe.SubscriptionCancelParams{
+		InvoiceNow: stripe.Bool(true), Prorate: stripe.Bool(true),
+		CancellationDetails: &stripe.SubscriptionCancelCancellationDetailsParams{Comment: stripe.String(computeStripeProReplaced)},
+	}
+	if _, err := client.V1Subscriptions.Cancel(ctx, subscriptionId, cancel); err != nil && !computeStripeGone(err) {
+		return fmt.Errorf("compute stripe: the replaced Pro subscription %s: %w", subscriptionId, err)
+	}
+	glog.Infof("[compute]stripe: %s's tier replaced its Pro subscription %s, prorated\n", networkId, subscriptionId)
+	return nil
+}
+
+// invoice.paid of a Pro subscription, once Pro's own handler has credited it, where the network's tier renews on Stripe
+// (§48.6). Pro bought since the tier's month began, on a page of Pro's Checkout left open, is a payment for what the tier
+// includes: it is cancelled and refunded whole, on its own customer, whose credit would pay for nothing, and the window its
+// invoice opened ends. Pro from before that the tier missed is replaced as replacePro does, and one replaced before whose
+// invoice is credited late has its window ended. A tier that is ending leaves the Pro bought to follow it, and one a
+// store sells is beside a Pro its person cancels.
+func (self *ComputeServerStripe) proPaid(ctx context.Context, event *StripeWebhookArgs) error {
+	if event == nil || event.Data == nil || !self.deps.Active() {
+		return nil
+	}
+	invoice := &computeStripeInvoiceObject{}
+	if err := json.Unmarshal(event.Data.Object, invoice); err != nil || invoice.Parent == nil || invoice.Parent.SubscriptionDetails == nil {
+		return nil
+	}
+	details := invoice.Parent.SubscriptionDetails
+	networkId, err := server.ParseId(details.Metadata[stripeMetadataNetworkId])
+	subscriptionId := stripeIdFromRaw(details.Subscription)
+	if err != nil || subscriptionId == "" || computeStripeMarked(details.Metadata) || stripeTeamMarked(details.Metadata) {
+		return nil
+	}
+	tier, err := sidecarmodel.ComputeTierGet(self.deps.Env(), ctx, networkId)
+	if err != nil {
+		return fmt.Errorf("compute stripe: the tier beside a paid Pro: %w", err)
+	}
+	if tier == nil || tier.Market != sidecarmodel.ComputeMarketStripe ||
+		(tier.State != sidecarmodel.ComputeTierStateActive && tier.State != sidecarmodel.ComputeTierStateRetry) {
+		return nil
+	}
+	client, err := self.client()
+	if err != nil {
+		return err
+	}
+	pro, err := client.V1Subscriptions.Retrieve(ctx, subscriptionId, nil)
+	if computeStripeGone(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("compute stripe: the Pro paid beside a tier %s: %w", subscriptionId, err)
+	}
+	// cancelled by a delivery before this one, which may not have come to the refund
+	refund := pro.CancellationDetails != nil && pro.CancellationDetails.Comment == computeStripeProBeside
+	switch {
+	case !computeStripeProSubscription(pro, networkId):
+	case time.Unix(pro.Created, 0).Before(tier.PeriodStart):
+		if err := self.replaceProSubscription(ctx, client, networkId, subscriptionId); err != nil {
+			return err
+		}
+	default:
+		cancel := &stripe.SubscriptionCancelParams{
+			InvoiceNow: stripe.Bool(false), Prorate: stripe.Bool(false),
+			CancellationDetails: &stripe.SubscriptionCancelCancellationDetailsParams{Comment: stripe.String(computeStripeProBeside)},
+		}
+		if _, err := client.V1Subscriptions.Cancel(ctx, subscriptionId, cancel); err != nil {
+			return fmt.Errorf("compute stripe: the Pro paid beside a tier %s: %w", subscriptionId, err)
+		}
+		refund = true
+	}
+	// a trial's first invoice, or one the customer's credit paid, has nothing to give back
+	if refund && invoice.AmountPaid != nil && 0 < *invoice.AmountPaid {
+		intentId, err := self.invoiceIntent(ctx, client, invoice.Id)
+		if err != nil {
+			return err
+		}
+		if intentId == "" {
+			return fmt.Errorf("compute stripe: the paid invoice %s lists no payment yet", invoice.Id)
+		}
+		params := &stripe.RefundCreateParams{
+			PaymentIntent: stripe.String(intentId),
+			Metadata:      map[string]string{ComputeStripeMetadataRefund: "pro"},
+		}
+		params.SetIdempotencyKey("compute_refund_pro_" + intentId)
+		var stripeErr *stripe.Error
+		if _, err := client.V1Refunds.Create(ctx, params); err != nil && !(errors.As(err, &stripeErr) && stripeErr.Code == stripe.ErrorCodeChargeAlreadyRefunded) {
+			return fmt.Errorf("compute stripe: the refund of the Pro paid beside a tier %s: %w", intentId, err)
+		}
+		glog.Infof("[compute]stripe: Pro %s, paid beside %s's tier, is refunded\n", subscriptionId, networkId)
+	}
+	return self.endReplacedPro(ctx, networkId, tier.MarketRef)
 }
 
 // Ends the Pro networkId's tier replaced on Stripe, once the tier's own Pro is open, so there is no gap (§48.6). Its
@@ -1023,7 +1282,8 @@ func (self *ComputeServerStripe) endReplacedPro(ctx context.Context, networkId s
 			if err != nil {
 				return fmt.Errorf("compute stripe: the replaced Pro subscription %s: %w", proId, err)
 			}
-			if pro.CancellationDetails == nil || pro.CancellationDetails.Comment != computeStripeProReplaced {
+			if pro.CancellationDetails == nil ||
+				(pro.CancellationDetails.Comment != computeStripeProReplaced && pro.CancellationDetails.Comment != computeStripeProBeside) {
 				continue
 			}
 		}
@@ -1080,8 +1340,17 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 		glog.Errorf("[compute]stripe invoice %s names no tier of ours\n", invoice.Id)
 		return nil
 	}
-	product, _ := self.tierProduct(renewal.tier)
 	update := invoice.BillingReason == computeStripeBillingReasonUpdate
+	if !update {
+		// a month's tier is the one whose price it paid: Stripe charges a renewal's invoice about an hour after the
+		// month begins and copies the subscription's metadata then, so a tier moved to meanwhile is not what it paid
+		for _, sold := range sidecar.ComputeStoreProducts(sidecarcontroller.ComputeTierProductSettings(self.deps.Ledger)) {
+			if sold.PriceNanoUsd == periodPrice*computeStripeNanoUsdPerCent && sold.Tier.String() != "" {
+				renewal.tier = sold.Tier
+			}
+		}
+	}
+	product, _ := self.tierProduct(renewal.tier)
 	fromPro := update && invoice.Parent.SubscriptionDetails.Metadata[computeStripeMetadataTierFrom] == computeStripeFromPro
 	upgrade := update && !fromPro
 	priceCents := product.PriceNanoUsd / computeStripeNanoUsdPerCent
@@ -1092,7 +1361,7 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 	}
 	amount := int64(0)
 	if upgrade {
-		// an upgrade's prorated invoice: the new tier's grant less the old tier's for the part of its month given back
+		// an upgrade's prorated invoice: the two tiers' difference for the rest of the month, as it charged
 		if renewal.from == 0 || renewal.changed.IsZero() {
 			sidecarcontroller.ComputeRaiseAlarm(env, ComputeAlarmPurchaseMismatch)
 			glog.Errorf("[compute]stripe invoice %s changes a tier from none named\n", invoice.Id)
@@ -1140,12 +1409,18 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 		if customer == "" || subscriptionId == "" {
 			return errors.New("compute stripe: Pro change has no customer or subscription")
 		}
-		err := sidecarcontroller.ComputeMonthlySubscribed(env, ctx, self.deps.Ledger, &sidecarcontroller.ComputeMonthlySubscription{
-			NetworkId: renewal.networkId, PayerMemberId: renewal.memberId, Tier: renewal.tier,
-			StripeCustomerId: customer, StripeSubscriptionId: subscriptionId,
-		})
+		ended, err := computeStripeTierEnded(ctx, client, subscriptionId)
 		if err != nil {
 			return err
+		}
+		if !ended {
+			err := sidecarcontroller.ComputeMonthlySubscribed(env, ctx, self.deps.Ledger, &sidecarcontroller.ComputeMonthlySubscription{
+				NetworkId: renewal.networkId, PayerMemberId: renewal.memberId, Tier: renewal.tier,
+				StripeCustomerId: customer, StripeSubscriptionId: subscriptionId,
+			})
+			if err != nil {
+				return err
+			}
 		}
 	}
 	_, _, err = sidecarcontroller.ComputeMonthlyGrant(env, ctx, self.deps.Ledger, &sidecarcontroller.ComputeMonthlyGrantRequest{
@@ -1185,8 +1460,8 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 	return self.tierUpdated(ctx, subscriptionId)
 }
 
-// What an upgrade's prorated invoice credits: the new tier's grant less the old tier's for the part of the month,
-// ending periodEnd, from the change on (ComputeTierPlanChange).
+// What an upgrade's prorated invoice credits: the two tiers' difference for the part of the month, ending periodEnd,
+// from the change on, which is the part of their prices' difference it charged (ComputeTierRestOfMonth).
 func (self *ComputeServerStripe) tierUpgradeGrant(env operator.Env, ctx context.Context, renewal *computeStripeRenewal, periodEnd time.Time) (int64, error) {
 	product, _ := self.tierProduct(renewal.tier)
 	fromProduct, ok := self.tierProduct(renewal.from)
@@ -1201,6 +1476,10 @@ func (self *ComputeServerStripe) tierUpgradeGrant(env operator.Env, ctx context.
 	if err != nil {
 		return 0, err
 	}
-	periodStart := periodEnd.AddDate(0, -1, 0)
-	return sidecarcontroller.ComputeTierPlanChange(grant.GrantNanoUsd, fromGrant.GrantNanoUsd, int64(periodEnd.Sub(periodStart)), int64(periodEnd.Sub(renewal.changed))), nil
+	periodStart := renewal.periodStart
+	if periodStart.IsZero() {
+		// a change that wrote none: a calendar month, which one ending on the 28th to 31st can miss by days
+		periodStart = periodEnd.AddDate(0, -1, 0)
+	}
+	return sidecarcontroller.ComputeTierRestOfMonth(grant.GrantNanoUsd, fromGrant.GrantNanoUsd, int64(periodEnd.Sub(periodStart)), int64(periodEnd.Sub(renewal.changed))), nil
 }

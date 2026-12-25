@@ -58,19 +58,29 @@ func TestE2eUserHome6OlderThanTheLaptopRead(t *testing.T) {
 		after := notes.clone.head(ctx, t)
 		awaitFeatFollowed(ctx, t, notes.journey, laptop, after)
 
-		// 2. The NAS keeps its storage for itself, and each device has its own.
+		// 2. The NAS keeps its storage for itself while his other devices are off, and the laptop has its own.
+		phoneIdentity := phone.app.Core().Identity()
+		expectHome4Away(t, closing, "phone", phoneIdentity.ClientId)
+		if err := phone.app.CloseAndWait(ctx); err != nil {
+			t.Fatalf("close the phone's app: %v", err)
+		}
 		askHome4StopHolding(ctx, t, nas)
+		expectHome4Away(t, closing, "laptop", laptop.Binding.ClientId)
+		laptop.Stop()
 		if words := moveFeatNative(ctx, t, nas); !strings.Contains(words, "done: ") {
 			t.Fatalf("the NAS keeping its storage ended with %q", words)
 		}
 		awaitHome4Own(ctx, t, nas)
+		laptop.Start(ctx, t)
 		awaitHome4Own(ctx, t, laptop)
-		awaitPassiveVaultWithinT3(t, ctx, home4Leaves, "the phone to go on with storage of its own", func(ctx context.Context) (bool, error) {
-			return homeStorageStatus(ctx, t, phone.app).Mode == string(sidecar.StorageModeIsland), nil
-		})
 
 		// 3. The laptop holds the network's storage from here, and reads the disk in.
-		takesHome4Store(ctx, t, laptop)
+		named := takesHome4Store(ctx, t, laptop)
+		defer func() {
+			if t.Failed() {
+				t.Logf("ur indexer add --store on the laptop said %q", named)
+			}
+		}()
 		usesHome4Store(ctx, t, laptop, laptop)
 		importing := laptop.Terminal(ctx, t, "storage", "import", disk)
 		importing.Await("[y/N] ")
@@ -144,7 +154,7 @@ func TestE2eUserHome6OlderThanTheLaptopRead(t *testing.T) {
 		(&home3Store{world: world, run: run, laptop: laptop, repoId: notes.journey.repoId}).serversHoldNothing(ctx, t)
 		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, disk)
 		privacy.Check(ctx, t)
-		closing.keepsItsOwnStore(world.Network, []sidecar.Id{nas.Binding.SidecarId, laptop.Binding.SidecarId, phone.app.Core().Identity().SidecarId})
+		closing.keepsItsOwnStore(world.Network, []sidecar.Id{nas.Binding.SidecarId, laptop.Binding.SidecarId, phoneIdentity.SidecarId})
 		closing.leaveOut("each device's log is on its own disk alone, and the case reads it through that device's `ur`",
 			sidecartest.CaseCheckOnce, sidecartest.CaseCheckRecord)
 		closing.leaveOut("a store at home files nothing with a service that counts", sidecartest.CaseCheckMoney)

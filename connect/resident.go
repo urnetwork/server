@@ -594,6 +594,23 @@ type ExchangeSettings struct {
 	edgeInventoryProcessHostForTest string
 
 	ExchangeResidentTtl time.Duration
+	// When a resident finds its record gone from Redis, or a message is
+	// refused for want of contract evidence, ResidentRecheckSampleCount
+	// residents' records are looked at. When one is gone, every resident of
+	// the process looks at its own record, spread over ResidentRecheckInterval
+	// for each of them and at most ResidentRecheckSpread, instead of at its
+	// own next refresh up to ExchangeResidentTtl/4 later
+	// (resident_registration_recheck.go). The spread stays well under the 45 s
+	// after which the clients' streams give a silent peer up. A nonpositive
+	// spread leaves each resident to its own refresh. The process has the
+	// sample read at most once every ResidentRecheckSampleInterval, and at
+	// most ResidentRecheckMaxReadCount of its looks wait for Redis at once,
+	// which leaves a slow Redis to the packets' own reads.
+	ResidentRecheckSpread         time.Duration
+	ResidentRecheckInterval       time.Duration
+	ResidentRecheckSampleCount    int
+	ResidentRecheckSampleInterval time.Duration
+	ResidentRecheckMaxReadCount   int
 	// How long a nomination abandoned after its writes may spend removing them:
 	// its resident record, and the client's concurrent client hold and sidecar
 	// entry its gates added. Past it, each lapses by its own ttl
@@ -812,6 +829,11 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		ExchangeKeepAliveInterval:          time.Second,
 		ExchangeKeepAliveCount:             4,
 		ExchangeResidentTtl:                300 * time.Second,
+		ResidentRecheckSpread:              20 * time.Second,
+		ResidentRecheckInterval:            5 * time.Millisecond,
+		ResidentRecheckSampleCount:         2,
+		ResidentRecheckSampleInterval:      time.Second,
+		ResidentRecheckMaxReadCount:        32,
 		AbandonedNominationCleanupTimeout:  time.Second,
 		// network peers re-enabled on the PEERS2 poll architecture (PEERS2.md) —
 		// the pubsub delivery that caused the 2026-07-15 outage is gone (no
@@ -988,6 +1010,8 @@ type Exchange struct {
 	// Nil in production; refresh tests replace a resident's registration
 	// refresh and observe when each one comes.
 	refreshResidentRegistrationForTest func(*Resident) bool
+	// Nil in production; recheck tests say whose record is gone.
+	residentRecordAbsentForTest func(clientId server.Id) bool
 	// Nil in production; local transport tests hold an attach after its
 	// generation check, a pump after it takes a batch's first message and
 	// after it gathers the batch, and a pump before it waits on a delivery
@@ -1038,6 +1062,9 @@ type Exchange struct {
 	// the ttl of this drain's excuse markers, set before the drain writes
 	// them (drainPacingFor); zero before a drain, which writes DrainExcuseTtl
 	drainExcuseTtl atomic.Int64
+
+	// the looks at every resident's record after the registry lost some
+	residentRecheck residentRecheck
 
 	stateLock sync.Mutex
 	// client id -> resident
@@ -1708,16 +1735,41 @@ func residentReplaced(ctx context.Context, clientId server.Id, residentId server
 // registration every ExchangeResidentTtl/4 after the last refresh ends, until
 // the resident ends or a refresh finds it replaced. The wait is on the
 // exchange's timer sweep, so a refresh may come one sweep tick late, against a
-// registration ttl four refreshes long (LBALTOPT2.md §8.1).
+// registration ttl four refreshes long (LBALTOPT2.md §8.1). Between two of them
+// the resident looks whether its record is there, when another found that the
+// registry lost records (resident_registration_recheck.go).
 func (self *Exchange) runResidentRegistrationRefresh(resident *Resident) {
 	defer resident.Cancel()
+	recheck := self.residentRecheck.next()
 	refreshTimer := self.timerSweep.NewTimer(self.settings.ExchangeResidentTtl / 4)
 	defer refreshTimer.Stop()
+	refreshTime := time.Now().Add(self.settings.ExchangeResidentTtl / 4)
+	// the timer is set for a look before refreshTime
+	looking := false
 	for {
 		select {
 		case <-resident.Done():
 			return
+		case <-recheck:
+			recheck = self.residentRecheck.next()
+			delay := self.residentRecheck.delay()
+			if !looking && time.Now().Add(delay).Before(refreshTime) {
+				looking = true
+				refreshTimer.Reset(delay)
+			}
+			continue
 		case <-refreshTimer.C:
+		}
+		if looking {
+			looking = false
+			refreshTimer.Reset(time.Until(refreshTime))
+			gone, due := self.lookAtResidentRecord(resident, refreshTimer.C)
+			if gone {
+				return
+			}
+			if !due {
+				continue
+			}
 		}
 
 		refresh := self.refreshResidentRegistration
@@ -1725,9 +1777,11 @@ func (self *Exchange) runResidentRegistrationRefresh(resident *Resident) {
 			refresh = self.refreshResidentRegistrationForTest
 		}
 		if !refresh(resident) {
+			self.recheckAfterResidentRefresh(resident)
 			return
 		}
 		refreshTimer.Reset(self.settings.ExchangeResidentTtl / 4)
+		refreshTime = time.Now().Add(self.settings.ExchangeResidentTtl / 4)
 	}
 }
 
@@ -5932,6 +5986,7 @@ func (self *Resident) processClientForward(path connect.TransferPath, transferFr
 					glog.Infof("[rf]abuse no active contract %s->%s\n", sourceId, destinationId)
 				}
 				abuseDroppedCounter.Inc()
+				self.exchange.recheckAfterRefusedForward()
 				return nil
 			}
 		}

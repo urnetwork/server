@@ -455,7 +455,7 @@ func newBlockEngine(ctx context.Context, settings *HostSettings, deps *HostDeps)
 	abuse := deps.Abuse
 	if abuse == nil {
 		// §21.7's standing, loaded from the block's Postgres off every admission's path, which reads it from memory
-		// (CARCH-M12-01); a network not loaded yet answers 503 while the gate loads it
+		// (CARCH-M12-01); an admission waits a moment for a network that is not loaded yet (ComputeAbuseSettings.StandingWait)
 		abuseGate := model.NewAbuseGate(hostCtx, nil, nil)
 		closers = append(closers, abuseGate.Close)
 		abuse = abuseGate

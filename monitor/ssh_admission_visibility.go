@@ -70,5 +70,9 @@ func observationFailureDetails(err error, errorClass string) string {
 	if errors.As(err, &admission) && admission.admissionAttempt >= 1 && admission.admissionAttempt <= 3 {
 		details += " local_admission_attempt=" + strconv.Itoa(admission.admissionAttempt)
 	}
+	var censusBound *migrationCensusBoundError
+	if errors.As(err, &censusBound) {
+		details += " migration_census_bound=" + censusBound.bound
+	}
 	return details + observationBoundaryDetails(err) + signupQualityObservationDetails(err)
 }

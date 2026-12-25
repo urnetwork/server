@@ -97,9 +97,8 @@ func TestE2eUserAttach16(t *testing.T) {
 		// 2.
 		attach16Launch(ctx, t, world, wire, room)
 		refused := attach16Mismatches(ctx, t, world, closing, wire)
-		run.checkpoint(t, world.World)
 		// 3.
-		attach16Egress(ctx, t, world, closing, admin, room)
+		attach16Egress(ctx, t, world, closing, admin, room, run)
 
 		world.finishClose(ctx, t, closing, append(refused, room)...)
 		run.finish(t)
@@ -479,6 +478,8 @@ type attach16Admin struct {
 	team          *WorldTeam
 	laptop, phone *sidecart3.T3Device
 	filer         *sidecar.BridgeFiler
+	// api's answer to the next rule is lost
+	unheard bool
 }
 
 // The Harbour's network: Owen, who owns it, and Dana, whose computer is the world's desk. Answers her computer's network
@@ -567,6 +568,14 @@ func (self *attach16Admin) rule(ctx context.Context, t testing.TB, subject sidec
 		}
 		_, err = self.filer.SetEgress(ctx, origin, request)
 	}
+	if self.unheard {
+		// he is told that the rule is signed and waits for api, never that it stands, and it is posted again
+		if !errors.Is(err, sidecar.ErrSidecarActPending) {
+			t.Fatalf("Owen's rule whose answer was lost: %v", err)
+		}
+		userPostAgain(ctx, t, self.laptop.Sidecar())
+		err = self.laptop.Follower().Client().CatchUp(ctx)
+	}
 	if err != nil {
 		t.Fatalf("Owen's rule %s for %s: %v", mode, subject, err)
 	}
@@ -588,7 +597,7 @@ type attach16Selected struct {
 
 // Dana, the network and the room's device each hold another rule for the room's egress. The device's comes first, then
 // the network's, and Dana's own decides once Owen removed both.
-func attach16Egress(ctx context.Context, t testing.TB, world *userEncWorld, closing *caseClose, admin *attach16Admin, room *userImportRoom) {
+func attach16Egress(ctx context.Context, t testing.TB, world *userEncWorld, closing *caseClose, admin *attach16Admin, room *userImportRoom, run *userReviewQualification) {
 	t.Helper()
 	desk, target := world.desk, room.at()
 	edge := world.openEdge(ctx, t, room)
@@ -613,7 +622,16 @@ func attach16Egress(ctx context.Context, t testing.TB, world *userEncWorld, clos
 		want *attach16Selected
 	}{
 		{name: "her own rule alone", act: func() {}, want: own},
-		{name: "the network's rule beside hers", act: func() { admin.rule(ctx, t, sidecar.EnclaveTagAtom(), none) }, want: network},
+		{name: "the network's rule beside hers", act: func() {
+			admin.unheard = run.falls()
+			lost := func() {}
+			if admin.unheard {
+				lost = run.put(t, world.World, userLostStatement(admin.laptop.Sidecar().Identity().ClientId))
+			}
+			admin.rule(ctx, t, sidecar.EnclaveTagAtom(), none)
+			lost()
+			admin.unheard = false
+		}, want: network},
 		{name: "the device's rule beside both", act: func() { admin.rule(ctx, t, target.SidecarId, exits, office) }, want: device},
 		{name: "the device's rule removed", act: func() { admin.rule(ctx, t, target.SidecarId, auto) }, want: network},
 		{name: "the network's rule removed too", act: func() { admin.rule(ctx, t, sidecar.EnclaveTagAtom(), auto) }, want: own},

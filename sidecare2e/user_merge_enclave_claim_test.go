@@ -82,11 +82,9 @@ func TestE2eUserMerge7(t *testing.T) {
 			return read.String(), err
 		})
 		closing.Screens().Says("Cleo's laptop", "her note", words)
-		self := &merge7Team{WorldTeam: team, desktop: desktop, laptop: devices[0], cleo: cleo}
+		self := &merge7Team{WorldTeam: team, world: world, qualification: qualification, desktop: desktop, laptop: devices[0], cleo: cleo}
 		self.claim(ctx, t)
-		qualification.checkpoint(t, world)
 		self.designate(ctx, t)
-		qualification.checkpoint(t, world)
 
 		names := map[sidecar.Id]string{}
 		for name, device := range map[string]*sidecart3.T3Device{"Dana's desktop": desktop, "Cleo's laptop": self.laptop, "Cleo's phone": self.phone, "Cleo's enclave": self.room, "the indexer": self.indexer} {
@@ -106,6 +104,9 @@ func TestE2eUserMerge7(t *testing.T) {
 // The Team, the devices that read its log each for itself, and the enclaves it admits.
 type merge7Team struct {
 	*WorldTeam
+	world *World
+	// the run's fault: Cleo's admission of her enclave, then Dana's designation of the indexer, each asked twice
+	qualification   *userReviewQualification
 	desktop, laptop *sidecart3.T3Device
 	cleo            *WorldTeamMember
 	// Cleo's enclave and the network's indexer, by the ids their sponsors drew
@@ -264,7 +265,14 @@ func (self *merge7Team) claim(ctx context.Context, t testing.TB) {
 		}
 	}
 	self.room = self.enroll(ctx, t, "cleo-room", self.cleo)
-	self.roomPin = self.admit(ctx, t, self.laptop, self.room, merge7Admission(self.room, self.cleo, self.roomId))
+	pin, err := self.qualification.filesOnce(ctx, t, self.T3Network, self.world, self.laptop, bridge.SignedType_SIGNED_SIDECAR_ADMIT, merge7Admission(self.room, self.cleo, self.roomId))
+	if err != nil {
+		t.Fatalf("Cleo admits her enclave: %v", err)
+	}
+	if err := self.Follow(ctx, []*sidecart3.T3Device{self.room}); err != nil {
+		t.Fatal(err)
+	}
+	self.roomPin = pin
 	rival := self.enroll(ctx, t, "dana-room", self.Owner)
 	claimant := self.room.Sidecar().Identity().SidecarId
 	self.refuse(ctx, t, "Dana's enclave under Cleo's id", self.desktop, merge7Admission(rival, self.Owner, self.roomId), tag, claimant)
@@ -344,12 +352,18 @@ func (self *merge7Team) designate(ctx context.Context, t testing.TB) {
 
 	merge7State(ctx, t, self.desktop)
 	before := time.Now()
+	// where api's answer is lost Dana is told that her decision stands and is posted again, and the log holds it once
+	lost, designated := self.qualification.falls(), func() {}
+	if lost {
+		designated = self.qualification.put(t, self.world, userLostConfigDelta())
+	}
 	if err := self.desktop.Sidecar().DesignateIndexerSidecar(ctx, &sidecar.IndexerDesignation{
 		EnclaveId: &self.indexerId, Scope: protocol.IndexerScope_INDEXER_SCOPE_NETWORK, ConfigKey: self.desktop.Follower().CurrentConfigKey,
 		Services: []protocol.IndexerService{protocol.IndexerService_INDEXER_SERVICE_MAIL, protocol.IndexerService_INDEXER_SERVICE_SEARCH},
-	}, sidecar.SidecarActConfirmed, nil); err != nil {
-		t.Fatalf("Dana designates the indexer: %v", err)
+	}, sidecar.SidecarActConfirmed, nil); lost != errors.Is(err, sidecar.ErrSidecarActPending) || !lost && err != nil {
+		t.Fatalf("Dana designates the indexer, its answer lost %t: %v", lost, err)
 	}
+	designated()
 	pin := merge7State(ctx, t, self.desktop).Pin()
 	designatedMs := self.requireDesignation(ctx, t, self.desktop, pin.GetVersion(), 0)
 	if designatedMs < before.Add(-time.Second).UnixMilli() || time.Now().Add(time.Second).UnixMilli() < designatedMs {

@@ -74,34 +74,36 @@ func TestE2eUserMerge17(t *testing.T) {
 		closing.Screens().Showed(irevDesktop, "ur listeners --device", listed)
 		closing.Screens().Says(irevDesktop, "ur listeners --device", merge17Site, merge17Notes)
 		tip := world.tip()
-		qualification.checkpoint(t, world.world)
 
 		merge17Filter(ctx, t, laptop, desktop)
+		// evs takes the laptop's changed list and its answer is lost: the laptop files it again, and the desktop reads one
+		filed := qualification.disturb(t, world.world, mergeLostPushOf(laptop.peer.t3))
 		output := laptop.run(t, ctx, "listeners", "hide", "device")
 		if output != "hidden     device\n" {
 			t.Errorf("ur listeners hide device: %s", output)
 		}
 		closing.Effects().Did(merge17Hide, "device")
 		merge17Await(ctx, t, desktop, "the hidden laptop", "hidden")
+		filed()
 		shown := laptop.run(t, ctx, "bridge", "devices")
 		if !strings.Contains(shown, "hidden     this device, whole\n") || strings.Contains(shown, "published ") {
 			t.Errorf("the hidden laptop's own discovery view:\n%s", shown)
 		}
 		closing.Screens().Showed(irevLaptop, "ur bridge devices", shown)
 		closing.Screens().Says(irevLaptop, "ur bridge devices", "hidden     this device, whole")
-		qualification.checkpoint(t, world.world)
 
-		merge17Unhide(ctx, t, laptop, desktop)
+		merge17Unhide(ctx, t, laptop, desktop, func() func() { return qualification.disturb(t, world.world, mergeLostPushOf(laptop.peer.t3)) })
 		closing.Effects().Undid(merge17Hide, "device")
+		filed = qualification.disturb(t, world.world, mergeLostPushOf(laptop.peer.t3))
 		if output := laptop.run(t, ctx, "listeners", "hide", fmt.Sprint(merge17NotesPort)); output != fmt.Sprintf("hidden     %d\n", merge17NotesPort) {
 			t.Errorf("ur listeners hide <port>: %s", output)
 		}
 		merge17Await(ctx, t, desktop, "one hidden port", "", merge17SitePort)
+		filed()
 		if view := merge17Discovery(ctx, t, laptop); view.HiddenDevice || !slices.Equal(view.Hides, []string{fmt.Sprintf("tcp/%d", merge17NotesPort)}) {
 			t.Errorf("one hidden port hid more: device %t, %v", view.HiddenDevice, view.Hides)
 		}
 		closing.Effects().Did(merge17Hide, fmt.Sprintf("tcp/%d", merge17NotesPort))
-		qualification.checkpoint(t, world.world)
 
 		if now := world.tip(); now != tip {
 			t.Errorf("reading, hiding and showing a list moved the network's log from %d to %d", tip, now)
@@ -450,7 +452,7 @@ func merge17Filter(ctx context.Context, t testing.TB, laptop, desktop *merge17Co
 }
 
 // Step 2. Neither a caller with no terminal nor a no at one shows the laptop again. Dana's yes does, in both views.
-func merge17Unhide(ctx context.Context, t testing.TB, laptop, desktop *merge17Computer) {
+func merge17Unhide(ctx context.Context, t testing.TB, laptop, desktop *merge17Computer, disturb func() (over func())) {
 	t.Helper()
 	const question = "Unhide device? Every device of the network sees it again"
 	unhide := []string{"listeners", "unhide", "device"}
@@ -464,8 +466,10 @@ func merge17Unhide(ctx context.Context, t testing.TB, laptop, desktop *merge17Co
 		t.Errorf("the laptop shows again before Dana's yes: %d names", len(view.Published))
 	}
 	merge17Await(ctx, t, desktop, "the laptop still hidden", "hidden")
+	filed := disturb()
 	if output := laptop.confirm(t, ctx, question, "y", unhide...); !strings.Contains(output, "unhidden   device") {
 		t.Errorf("ur listeners unhide device: %s", output)
 	}
 	merge17Await(ctx, t, desktop, "the laptop shown again", "", merge17SitePort, merge17NotesPort)
+	filed()
 }

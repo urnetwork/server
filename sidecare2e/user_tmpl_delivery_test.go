@@ -80,7 +80,6 @@ func TestE2eUserTmpl5(t *testing.T) {
 			tmplInstallRepair(tree, 20)
 			return "Checked every error these functions drop."
 		})
-		qualification.checkpoint(t, world.World)
 
 		// one tap opens the first
 		writes, main := len(world.git.Writes()), head()
@@ -90,10 +89,19 @@ func TestE2eUserTmpl5(t *testing.T) {
 		if len(world.git.Writes()) != writes {
 			t.Fatal("the program changed the host before Dana's tap")
 		}
+		// a chaos run loses the host's answer to the draft: the run says that it wasn't confirmed and leaves the draft to the
+		// next one, which finds it by its commit and opens no second
+		lost := qualification.falls()
+		drafted, state, reason := func() {}, sidecar.ProgramTemplateDeliveryReady, ""
+		if lost {
+			drafted, state, reason = qualification.putGit(t, world.git, tmplLostGit("pulls.create", repository)), sidecar.ProgramTemplateDeliveryKept, sidecar.ProgramTemplateDeliveryUncertain
+		}
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
-		first := requireTmplDelivery(t, "the first Monday", world.result(ctx, t, installed, 1), sidecar.ProgramTemplateDeliveryReady, "")
+		run := world.result(ctx, t, installed, 1)
+		first := requireTmplDelivery(t, "the first Monday", run, state, reason)
+		drafted()
 		pulls := world.pulls(t, repository, "ur/guardrails/")
-		if len(pulls) != 1 || pulls[0].Head != branch || pulls[0].Title != "Guardrails: 20 fixes" || !pulls[0].Open || pulls[0].Draft || pulls[0].HeadCommit != first.Head || first.Pull != fmt.Sprint(pulls[0].Number) {
+		if len(pulls) != 1 || pulls[0].Head != branch || pulls[0].Title != "Guardrails: 20 fixes" || !pulls[0].Open || pulls[0].Draft != lost || pulls[0].HeadCommit != first.Head || (first.Pull != fmt.Sprint(pulls[0].Number)) != lost {
 			t.Fatalf("the first Monday delivered %+v as %+v", first, pulls)
 		}
 		opened := pulls[0]
@@ -105,7 +113,12 @@ func TestE2eUserTmpl5(t *testing.T) {
 			t.Fatalf("the description lists %d of the 20 findings:\n%s", count, opened.Body)
 		}
 		requireTmplInstallSays(t, "the description", opened.Body, "Error return value of 'os.Remove' is not checked", "- `internal/store/part0.go`", "golangci-lint: ", "`Checked every error these functions drop.`")
-		if row := world.thread(ctx, t, "", "Guardrails: 20 fixes"); row.State != "finishing" || row.Next != "Review the pull request" {
+		if lost {
+			requireTmplInstallSays(t, "the unconfirmed run", run.Words, "the host didn't confirm")
+			if row := world.thread(ctx, t, "work", "Guardrails: 20 fixes"); row.Branch != branch || row.Next != "The next run takes the kept branch up" {
+				t.Fatalf("Dana's threads show the unconfirmed draft as %+v", row)
+			}
+		} else if row := world.thread(ctx, t, "", "Guardrails: 20 fixes"); row.State != "finishing" || row.Next != "Review the pull request" {
 			t.Fatalf("Dana's threads show the pull request as %+v", row)
 		}
 
@@ -128,15 +141,17 @@ func TestE2eUserTmpl5(t *testing.T) {
 		if files["README.md"] != "# api\n\nIt keeps uploads.\n" || strings.Contains(files["internal/store/part1.go"], "\n\tos.Remove(") || strings.Count(files["jobs/part2.go"], "\n\tos.Remove(") != 10 {
 			t.Fatalf("the branch is not main with the twenty fixes: %q", files)
 		}
-		qualification.checkpoint(t, world.World)
 
 		// Dana merges it, and leaves the next tap
 		world.ci(ctx, t, repository, branch)
 		world.merge(ctx, t, repository, opened.Number, tmplChecksDana)
 		branch = "ur/guardrails/" + world.monday(ctx, t, 3)
 		world.waiting(ctx, t, tmplDeliveryOpens)
+		// or evs's answer to what build1 writes once the tap's time is over: the run ends once, and its branch is kept
+		ended := qualification.disturb(t, world.World, world.lostWrite(world.room.Sidecar()))
 		world.leave(ctx, t)
 		left := world.result(ctx, t, installed, 3)
+		ended()
 		if outcome, _ := world.installEnd(ctx, t, installed.Schedule, 3); outcome != sidecar.ProgramSchedulePausedTimeout {
 			t.Fatalf("a tap Dana never gave ended the run as %s", outcome)
 		}
@@ -152,8 +167,10 @@ func TestE2eUserTmpl5(t *testing.T) {
 		// the run after takes the same branch up
 		world.monday(ctx, t, 4)
 		world.requireUnsent(ctx, t, repository, branch)
-		qualification.checkpoint(t, world.World)
+		// or evs's answer to her tap, which her phone sends again and which opens one pull request
+		tapped := qualification.disturb(t, world.World, world.lostWrite(world.phone.core))
 		world.answer(ctx, t, world.waiting(ctx, t, tmplDeliveryOpens), sdk.SidecarDecisionApprove)
+		tapped()
 		fourth := requireTmplDelivery(t, "the fourth Monday", world.result(ctx, t, installed, 4), sidecar.ProgramTemplateDeliveryReady, "")
 		pulls = world.pulls(t, repository, "ur/guardrails/")
 		if fourth.Branch != branch || len(pulls) != 2 || pulls[1].Head != branch || pulls[1].HeadCommit != fourth.Head || !pulls[1].Open || len(fourth.Findings) != 20 {
@@ -225,10 +242,11 @@ func TestE2eUserTmpl4(t *testing.T) {
 		if before := world.files(ctx, t, repository)["api/user.go"]; !strings.Contains(before, line+"\n") {
 			t.Fatalf("a finding nobody answered for was changed:\n%s", before)
 		}
-		qualification.checkpoint(t, world.World)
 
-		// her yes allows that one line, and nothing else changes
+		// her yes allows that one line, and nothing else changes. A chaos run loses evs's answer to it, and it stands once
+		decided := qualification.disturb(t, world.World, world.lostWrite(world.laptop.core))
 		world.decideFinding(ctx, t, row, "Yes")
+		decided()
 		world.monday(ctx, t, 2)
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Guardrails, 1 fix in acme/api"), sdk.SidecarDecisionApprove)
 		world.delivers(repository, "Guardrails: 1 fix")
@@ -260,9 +278,11 @@ func TestE2eUserTmpl4(t *testing.T) {
 		// two refusals end a run, are in its record, and nothing leaves
 		world.commit(ctx, t, repository, "Forget more", map[string]string{"api/more.go": "package api\n\nimport \"os\"\n\n" + tmplInstallDrops("More", 1)})
 		pushes, writes := len(world.git.Pushes()), len(world.git.Writes())
-		qualification.checkpoint(t, world.World)
+		// or evs's answer to build1's claim of the run, which then runs once
+		claimed := qualification.disturb(t, world.World, world.lostWrite(world.room.Sidecar()))
 		world.monday(ctx, t, 3)
 		third := world.result(ctx, t, installed, 3)
+		claimed()
 		const refusal = "Refused: your change adds `//nolint:errcheck` at api/more.go:6. Fix the finding, or leave it and say why."
 		if third.State != sidecar.ProgramTemplateRunRefused || !slices.Equal(third.Refusals, []string{refusal, refusal}) || third.Delivery != nil {
 			t.Fatalf("the refused Monday's result: %+v", third)
@@ -339,15 +359,17 @@ func TestE2eUserTmpl6(t *testing.T) {
 			t.Fatalf("CI that never ended shows as %+v", first)
 		}
 		row("before CI ends", sidecar.ProgramTemplateCiUnfinished)
-		qualification.checkpoint(t, world.World)
 
 		// main brings what its own suite fails on
 		close(finish)
 		world.ci(ctx, t, repository, first.Branch)
 		world.commit(ctx, t, repository, "Break the store", map[string]string{broken: "broken\n"})
 		world.monday(ctx, t, 2)
+		// a chaos run's host doesn't say how CI stands at first: the run asks again and takes it for neither passing nor over
+		unread := qualification.disturbGit(t, world.git, tmplUnreadCi(repository))
 		world.answer(ctx, t, world.waiting(ctx, t, tmplDeliveryUpdates), sdk.SidecarDecisionApprove)
 		second := world.result(ctx, t, installed, 2)
+		unread()
 		if red := requireTmplDelivery(t, "the red Monday", second, sidecar.ProgramTemplateDeliveryDraft, ""); red.Ci != sidecar.ProgramTemplateCiFailing || red.CiFailing != 1 || red.Head == first.Head {
 			t.Fatalf("a red update shows as %+v", red)
 		}
@@ -363,9 +385,21 @@ func TestE2eUserTmpl6(t *testing.T) {
 		world.ci(ctx, t, repository, pull.Head)
 		world.merge(ctx, t, repository, pull.Number, tmplChecksCleo)
 		world.monday(ctx, t, 3)
-		qualification.checkpoint(t, world.World)
-		world.answer(ctx, t, world.waiting(ctx, t, tmplDeliveryUpdates), sdk.SidecarDecisionApprove)
-		requireTmplDelivery(t, "the mended Monday", world.result(ctx, t, installed, 3), sidecar.ProgramTemplateDeliveryReady, "")
+		// or its answer to the mark that makes the draft ready is lost: the run leaves it for the next one, which finds it marked
+		if qualification.falls() {
+			marked := qualification.putGit(t, world.git, tmplLostGit("graphql", ""))
+			world.answer(ctx, t, world.waiting(ctx, t, tmplDeliveryUpdates), sdk.SidecarDecisionApprove)
+			requireTmplDelivery(t, "the mended Monday", world.result(ctx, t, installed, 3), sidecar.ProgramTemplateDeliveryDraft, "")
+			marked()
+			world.monday(ctx, t, 4)
+			requireTmplDelivery(t, "the Monday after the mended one", world.result(ctx, t, installed, 4), sidecar.ProgramTemplateDeliveryReady, sidecar.ProgramTemplateDeliveryFull)
+			if marks := world.git.Calls("graphql"); len(marks) != 1 {
+				t.Fatalf("the draft was marked ready %d times", len(marks))
+			}
+		} else {
+			world.answer(ctx, t, world.waiting(ctx, t, tmplDeliveryUpdates), sdk.SidecarDecisionApprove)
+			requireTmplDelivery(t, "the mended Monday", world.result(ctx, t, installed, 3), sidecar.ProgramTemplateDeliveryReady, "")
+		}
 		row("once CI passes", sidecar.ProgramTemplateCiPassing)
 		if protection, err := world.git.Protection(repository, "main"); err != nil || protection != nil {
 			t.Fatalf("a run set main's rules to %+v: %v", protection, err)
@@ -402,8 +436,11 @@ func TestE2eUserTmpl19Kept(t *testing.T) {
 			return "Checked every error these functions drop."
 		})
 		writes := len(world.git.Writes())
+		// evs refuses what the run left her, and then takes it
+		ended := qualification.disturb(t, world.World, tmplRefusedPush(world.room.Sidecar(), 2))
 		branch := "ur/guardrails/" + world.monday(ctx, t, 1)
 		kept := requireTmplDelivery(t, "Monday", world.result(ctx, t, installed, 1), sidecar.ProgramTemplateDeliveryKept, sidecar.ProgramTemplateDeliveryNoHost)
+		ended()
 		if held := world.link.branches(ctx, t, repository); kept.Branch != branch || kept.Pull != "" || held[branch] != kept.Head || len(kept.Findings) != 20 {
 			t.Fatalf("Monday kept %+v, and Dana's repository has %v", kept, held)
 		}
@@ -414,14 +451,15 @@ func TestE2eUserTmpl19Kept(t *testing.T) {
 		if row := world.thread(ctx, t, "work", "Guardrails: 20 fixes"); row.Branch != branch || row.State != "open" || row.WaitsOn != "person" || row.Next != "Connect its host, or merge the kept branch yourself" {
 			t.Fatalf("the kept branch shows as %+v", row)
 		}
-		qualification.checkpoint(t, world.World)
 
 		// she merges it herself, and the next run has the other findings
 		merged := world.files(ctx, t, repository)
 		tmplInstallRepair(merged, 20)
 		world.commit(ctx, t, repository, "Merge "+branch, merged)
-		qualification.checkpoint(t, world.World)
+		// evs has the run's claim, and build1 never heard so: it keeps one branch
+		claimed := qualification.disturb(t, world.World, tmplLostPush(world.room.Sidecar(), 1))
 		branch = "ur/guardrails/" + world.monday(ctx, t, 2)
+		claimed()
 		again := requireTmplDelivery(t, "the second Monday", world.result(ctx, t, installed, 2), sidecar.ProgramTemplateDeliveryKept, sidecar.ProgramTemplateDeliveryNoHost)
 		if held := world.link.branches(ctx, t, repository); again.Branch != branch || held[branch] != again.Head || len(again.Findings) != 20 {
 			t.Fatalf("the second Monday kept %+v, and Dana's repository has %v", again, held)

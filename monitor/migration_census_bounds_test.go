@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/urnetwork/server"
 )
 
@@ -73,6 +75,110 @@ func TestMigrationCensusIsNotSentWholeToASourceThatCannotSplitIt(t *testing.T) {
 	told := visibilityAlert(settings, newPublishedMigrationsSignal(), err)
 	if told.Class != "cannot-observe" || told.Severity != SeverityWarn {
 		t.Fatalf("a check that was not made is told as %s %s", told.Severity, told.Class)
+	}
+	requireMigrationCensusBoundTold(t, told, "undivided-statement")
+}
+
+func requireMigrationCensusBoundTold(t testing.TB, told Alert, bound string) {
+	t.Helper()
+	if want := "error_class=" + observationErrorClassBoundExceeded + " migration_census_bound=" + bound; !strings.HasPrefix(told.Observed, want) {
+		t.Fatalf("a census over its %s bound is told as %q, want %q", bound, told.Observed, want)
+	}
+	if !strings.Contains(told.Action, "until the monitor changes") {
+		t.Fatalf("a census over its %s bound sends its reader to %q", bound, told.Action)
+	}
+}
+
+// A census that outgrew a bound fails on every run until the monitor changes.
+// Its alert names the bound: told as an unreachable source, it would send its
+// reader to a database that is well, for as long as it stands.
+func TestMigrationCensusOverABoundNamesTheBound(t *testing.T) {
+	const query = "WITH version AS (SELECT (1) AS value) SELECT version.value, true, 'private' FROM version;"
+	onePerPart := DefaultMigrationCensusSettings()
+	onePerPart.MaximumColumnsPerStatement = 1
+	well, err := planMigrationCensus(query, onePerPart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	begin := len(well.beginQuery())
+	outgrown := map[string]func(*MigrationCensusSettings){
+		"input-bytes":     func(settings *MigrationCensusSettings) { settings.MaximumInputBytes = len(query) - 1 },
+		"nesting":         func(settings *MigrationCensusSettings) { settings.MaximumNesting = 1 },
+		"columns":         func(settings *MigrationCensusSettings) { settings.MaximumColumns = well.columns - 1 },
+		"batches":         func(settings *MigrationCensusSettings) { settings.MaximumBatches = len(well.batches) - 1 },
+		"statement-bytes": func(settings *MigrationCensusSettings) { settings.MaximumStatementBytes = begin - 1 },
+		"program-bytes":   func(settings *MigrationCensusSettings) { settings.MaximumProgramBytes = begin },
+		"response-bytes":  func(settings *MigrationCensusSettings) { settings.MaximumResponseBytes = 64 },
+		"frame-bytes":     func(settings *MigrationCensusSettings) { settings.MaximumFrameBytes = 64 },
+		"catalog-rows":    func(settings *MigrationCensusSettings) { settings.MaximumCatalogRows = 1 },
+	}
+	for bound, outgrow := range outgrown {
+		observation := &migrationCensusObservation{settings: well.settings}
+		outgrow(&observation.settings)
+		rows, err := runMigrationCensus(t.Context(), query, observation, func(plan *migrationCensusPlan, _ string) (string, error) {
+			// a database that is well: it answers every part, and two identities
+			frames := migrationCensusTestFrames(plan)
+			end := len(frames) - 1
+			second := strings.Replace(frames[end-1], `"ordinal":0`, `"ordinal":1`, 1)
+			frames[end-2] = strings.Replace(frames[end-2], `"count":1`, `"count":2`, 1)
+			return migrationCensusTestCsv(append(frames[:end:end], second, frames[end])), nil
+		})
+		if err == nil || rows != nil || observation.catalogComplete {
+			t.Fatalf("a census over its %s bound was published: %+v", bound, rows)
+		}
+		requireMigrationCensusBoundTold(t, visibilityAlert(syntheticSettings(nil), newPublishedMigrationsSignal(), err), bound)
+	}
+}
+
+// Whoever watches is told of a check that stays blind, and once: the drift it
+// had found keeps its page, since a check that was not made is no pass. Both
+// clear only when the census is read again.
+func TestMigrationCensusOverABoundForManyRunsIsNoPass(t *testing.T) {
+	const blindRuns = 30
+	head := server.RegisteredMigrationCount()
+	catalogRows := syntheticMigrationCatalogRows(head)
+	drifted := syntheticMigrationMissingArtifactRow(t, head, "transfer_escrow_balance_contract")
+	restored := syntheticMigrationArtifactRow(head)
+	var run atomic.Int32
+	source := &syntheticSource{postgresFn: func(query string) ([]Row, error) {
+		if strings.Contains(query, "FROM migration_catalog") {
+			return catalogRows, nil
+		}
+		switch at := run.Load(); {
+		case at == 0:
+			return []Row{drifted}, nil
+		case at <= blindRuns:
+			outgrown := DefaultMigrationCensusSettings()
+			outgrown.MaximumInputBytes = len(query) - 1
+			_, err := planMigrationCensus(query, outgrown)
+			return nil, err
+		default:
+			return []Row{restored}, nil
+		}
+	}}
+	drift := "pg/migration-coherence · migration-schema-drift"
+	blind := "monitor/visibility · cannot-observe · pg/migration-coherence"
+	for _, phase := range []struct {
+		runs    int
+		cleared int
+	}{
+		{runs: 1 + blindRuns, cleared: 0},
+		// the notifier clears after two complete runs
+		{runs: 1 + blindRuns + 2, cleared: 1},
+	} {
+		webhook, webhookUrl := newFakeSlackWebhook(t)
+		notifier := NewSlackAlertNotifier(newSlackTestHarness().settings(webhookUrl))
+		postSignalRunsThroughTheGate(t, newPublishedMigrationsSignal(), syntheticSettings(source), phase.runs, func(at int) { run.Store(int32(at)) }, notifier)
+		closeSlackNotifier(t, notifier)
+
+		texts := webhook.posted()
+		if countSlackPosts(texts, "[PAGE] raised", drift) != 1 || countSlackPosts(texts, "[WARN] raised", blind) != 1 ||
+			countSlackPosts(texts, "[WARN] raised", "error_class="+observationErrorClassBoundExceeded) != 1 {
+			t.Fatalf("after %d runs the drift or the blind check was not raised exactly once:\n%s", phase.runs, strings.Join(texts, "\n---\n"))
+		}
+		if countSlackPosts(texts, "[CLEARED]", drift) != phase.cleared || countSlackPosts(texts, "[CLEARED]", blind) != phase.cleared || len(texts) != 2+2*phase.cleared {
+			t.Fatalf("after %d runs want %d clears of each:\n%s", phase.runs, phase.cleared, strings.Join(texts, "\n---\n"))
+		}
 	}
 }
 
@@ -180,7 +286,10 @@ func TestMigrationCensusPartOutOfTimeIsToldAsNotChecked(t *testing.T) {
 			}
 			settings := syntheticSettings(&snMainnetMigrationTxSource{tx: tx})
 			alerts, err := newPublishedMigrationsSignal().Run(t.Context(), settings)
-			if err == nil || !strings.Contains(err.Error(), "statement timeout") {
+			// a timer that fires between two statements is told as a user's
+			// request, with the same code
+			var canceled *pgconn.PgError
+			if !errors.As(err, &canceled) || canceled.Code != "57014" {
 				t.Fatalf("a part out of time passed: alerts %+v, error %v", alerts, err)
 			}
 			if len(alerts) != 0 {

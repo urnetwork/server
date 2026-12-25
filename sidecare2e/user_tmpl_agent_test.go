@@ -84,16 +84,18 @@ func TestE2eUserTmpl8(t *testing.T) {
 		if installed.Findings != 1 {
 			t.Fatalf("the first run recorded %d findings", installed.Findings)
 		}
-		qualification.checkpoint(t, world.World)
 
 		before := len(world.model.Calls())
-		if err := world.model.Script(slices.Concat(tmplAgentAttempt(t, tmplAgentFirst, "note", `sed -i 's/^func Forget/\/\/ It drops no error.\nfunc Forget/' api/user.go`, "I said what it does."),
-			tmplAgentAttempt(t, tmplAgentAgain, "repair", "sed -i '"+tmplAgentRepair+"' api/user.go", "The error of os.Remove is handled."), tmplAgentReviewed())...); err != nil {
+		// a chaos run's model breaks off as the first attempt's last words are out: they are asked for again and end it once
+		script, more, broke := qualification.disturbModel(t, world.model, slices.Concat(tmplAgentAttempt(t, tmplAgentFirst, "note", `sed -i 's/^func Forget/\/\/ It drops no error.\nfunc Forget/' api/user.go`, "I said what it does."),
+			tmplAgentAttempt(t, tmplAgentAgain, "repair", "sed -i '"+tmplAgentRepair+"' api/user.go", "The error of os.Remove is handled."), tmplAgentReviewed()), 1)
+		if err := world.model.Script(script...); err != nil {
 			t.Fatal(err)
 		}
 		world.evalsMonday(ctx, t)
 		shown := world.parked(ctx, t, "Open pull request: Guardrails, 1 fix in "+tmplInstallApi)
-		calls := world.model.Calls()[before:]
+		broke()
+		calls := tmplWholeCalls(world.model.Calls()[before:])
 		if len(calls) != 5 || world.model.Remaining() != 0 {
 			t.Fatalf("the run made %d calls and left %d turns", len(calls), world.model.Remaining())
 		}
@@ -143,18 +145,20 @@ func TestE2eUserTmpl8(t *testing.T) {
 		if err != nil || !strings.Contains(files["api/user.go"], "\tif err := os.Remove(names[0]); err != nil {\n") || !strings.Contains(files["api/user.go"], "// It drops no error.") {
 			t.Fatalf("the pull request holds %q: %v", files["api/user.go"], err)
 		}
-		qualification.checkpoint(t, world.World)
 
 		// build1 has no uv, so nothing of the Python repository's tests can run there: the gate's first run, which runs
 		// them as every later run of a template does, says so. The enclave has no label, so it is named by its id
 		gate := world.preview(t, "ci-gate", pipeline)
 		reason := "Tests can't run: uv isn't installed in " + gate.Runner
 		pushes, asked := len(world.git.Pushes()), len(world.model.Calls())
+		// or the host doesn't hand out the files at first: the first run asks again, and still says what it lacks
+		unread := qualification.disturbGit(t, world.git, tmplUnreadFiles(pipeline))
 		world.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: "ci-gate", Repository: pipeline}, gate)
 		broken := world.asked[[2]string{pipeline, "ci-gate"}]
 		if outcome, words := world.installEnd(ctx, t, broken.Schedule, 1); outcome != sidecar.ProgramScheduleStopped || !strings.Contains(words, reason) {
 			t.Fatalf("a run without uv ended %s: %s", outcome, words)
 		}
+		unread()
 		if err := world.roomRecord.Flush(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -166,7 +170,7 @@ func TestE2eUserTmpl8(t *testing.T) {
 		}
 		closing.Effects().Refused(tmplDelivery, pipeline+": Install CI gate and fast test loop 1.0")
 		world.unshown("the source", "a finding", "the agent's words")
-		world.closes(ctx, t, before+len(calls), slices.Concat(tmplApproved, progApproval(tmplChecksRunner), tmplApproved),
+		world.closes(ctx, t, before+len(calls)+more, slices.Concat(tmplApproved, progApproval(tmplChecksRunner), tmplApproved),
 			map[string]string{"the source": tmplInstallCanary, "the repository": tmplInstallApi, "a finding": "is not checked", "the agent's words": "The error of os.Remove is handled."})
 		qualification.finish(t)
 	})

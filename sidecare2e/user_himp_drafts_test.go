@@ -543,17 +543,21 @@ func TestE2eUserHimp7Keeps(t *testing.T) {
 		}
 		before, pushes := world.files(ctx, t, himp7Repository), len(world.git.Pushes())
 		world.arms(t, himp7Written, count)
+		// evs took a push of the run's record and its answer is lost: the run stands in the vault once, with one report
+		ran := qualification.disturb(t, world.World, userLostPush(1, world.vault))
 		world.evalsMonday(ctx, t)
 		measured(2, 0, "too few tasks to tell")
+		ran()
 		// with drafts off a run measures the rule and proposes nothing
 		if pulls := world.pulls(t, himp7Repository, "ur/evals/"); len(pulls) != 0 || len(world.git.Pushes()) != pushes || !maps.Equal(world.files(ctx, t, himp7Repository), before) {
 			t.Errorf("a run without drafts left %+v and %d pushes", pulls, len(world.git.Pushes())-pushes)
 		}
-		qualification.checkpoint(t, world.World)
 
 		// on, for a rule she just edited, which is due again
 		dana := &himp7Dana{tmplChecksWorld: world.tmplChecksWorld, program: installed.Program}
+		approved := qualification.disturb(t, world.World, userLostPushBy(world.phone.core.Identity().ClientId, world.vault))
 		dana.choose(ctx, t, himp7DraftPick, "Drafts use "+himp7DraftPick+" (", "Two private sessions and comparisons add up to $8.99 per run.")
+		approved()
 		edited := strings.Replace(himp7Written, "Run `npm test`", "Always run `npm test`", 1)
 		world.commit(ctx, t, himp7Repository, "Say when the tests run", map[string]string{himp7File: edited})
 		world.arms(t, edited, count)
@@ -573,7 +577,6 @@ func TestE2eUserHimp7Keeps(t *testing.T) {
 			t.Errorf("a kept rule proposes %+v", pulls)
 		}
 
-		qualification.checkpoint(t, world.World)
 		closing.Effects().Refused(tmplDelivery, himp7Repository+": Eval suite: 1 change to a rule")
 		world.unshown("the source", "the rule", "a task")
 		// twice a rewording and three arms, and two drafting sessions

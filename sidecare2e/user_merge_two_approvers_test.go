@@ -27,29 +27,30 @@ const merge8PairNote = "Private fixture work notes."
 
 // MERGE-8, where the Team's rule asks for two people. Cleo may not read the Team's record, as a member's devices do not
 // unless someone lets them, so Dana's desktop activates what both approved, whichever of the two answers last, and
-// Cleo's laptop hears of it from the network's log.
+// Cleo's laptop hears of it from the network's log. A site that Dana refuses stays shut whatever Cleo answers: Dana's word
+// reaches Cleo's laptop sealed, and takes the card off her phone.
 func TestE2eUserMerge8TwoApprovers(t *testing.T) {
 	runMergeTls(t, "MERGE-8 two approvers", 2, nil, func(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
-		team, dana := world.team(ctx, t, "dana-pair", mergeTlsRequestsOf(t, "autogroup:member", 2, "cafe", "till"))
+		team, dana := world.team(ctx, t, "dana-pair", mergeTlsRequestsOf(t, "autogroup:member", 2, "cafe", "till", "kiosk"))
 		world.closing.Plant(world.T3().Net().Capture(), "the note in each private vault", merge8PairNote)
 		cleo, devices := joinMergeTeam(ctx, t, team, "cleo", 2, world.configure)
 		desk := newMerge8PairDesk(ctx, t, world, team, dana, cleo, devices)
-		world.checkpoint(t)
 
 		desk.publishBoth(ctx, t, "cafe", desk.member, desk.admin)
 		desk.publishBoth(ctx, t, "till", desk.admin, desk.member)
+		desk.refuses(ctx, t, "kiosk")
 		desk.expectPair()
-		world.checkpoint(t)
 	})
 }
 
 // MERGE-8, where an answer comes from elsewhere or is lost. The shop takes one person's word and an admin's: Dana gives
 // both in the Team's record, which Cleo's phone does not read, and the phone's card goes once the network's log holds
 // the grant. The till takes two people: Cleo's phone approves first and is lost, so her tablet asks her again, Dana's
-// approval beside the lost phone's opens nothing, and the tablet's does.
+// approval beside the lost phone's opens nothing, and the tablet's does. What the phone said no to before it was lost
+// stays refused, and nobody is asked for it again, though her laptop reads the no only once the phone is gone.
 func TestE2eUserMerge8ApproverGone(t *testing.T) {
 	runMergeTls(t, "MERGE-8 approver gone", 2, nil, func(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
-		team, dana := world.team(ctx, t, "dana-gone", merge8JoinedRequests(t, mergeTlsRequestsOf(t, "autogroup:member", 1, "shop"), mergeTlsRequestsOf(t, "autogroup:member", 2, "till")))
+		team, dana := world.team(ctx, t, "dana-gone", merge8JoinedRequests(t, mergeTlsRequestsOf(t, "autogroup:member", 1, "shop"), mergeTlsRequestsOf(t, "autogroup:member", 2, "till", "kiosk")))
 		world.closing.Plant(world.T3().Net().Capture(), "the note in each private vault", merge8PairNote)
 		cleo, devices := joinMergeTeam(ctx, t, team, "cleo", 3, world.configure)
 		desk := newMerge8PairDesk(ctx, t, world, team, dana, cleo, devices)
@@ -68,6 +69,12 @@ func TestE2eUserMerge8ApproverGone(t *testing.T) {
 		desk.shown(ctx, t, desk.tablet, id)
 		desk.answer(ctx, t, desk.member, id, "till")
 		desk.gone(ctx, t, desk.tablet, id)
+		kiosk, _ := desk.pairSettings(t, "kiosk")
+		refused := desk.ask(ctx, t, kiosk)
+		desk.denies(ctx, t, desk.member, refused)
+		if status, err := desk.laptop.gate.Inbox().Status(refused); err != nil || status.State != sidecar.ApprovalStatusPending {
+			t.Fatalf("Cleo's laptop read the phone's no before the phone was lost: %+v, %v", status, err)
+		}
 		if _, err := team.RevokeDevice(ctx, dana.device, desk.member.device, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST); err != nil {
 			t.Fatalf("take out Cleo's lost phone: %v", err)
 		}
@@ -82,6 +89,16 @@ func TestE2eUserMerge8ApproverGone(t *testing.T) {
 		}
 		desk.answer(ctx, t, desk.tablet, id, "till")
 		desk.opens(ctx, t, id, till, service)
+		for _, who := range []*merge8Approver{desk.tablet, desk.admin} {
+			desk.gone(ctx, t, who, refused)
+		}
+		if status, err := desk.laptop.gate.Inbox().Status(refused); err != nil || status.State != sidecar.ApprovalStatusDenied {
+			t.Fatalf("what the lost phone said no to: %+v, %v", status, err)
+		}
+		if result, err := desk.laptop.device.Sidecar().PublishTls(ctx, kiosk); result != nil || !errors.Is(err, sidecar.ErrApprovalDenied) {
+			t.Fatalf("Cleo asks again for what she said no to: %+v, %v", result, err)
+		}
+		desk.requireUnpublished(ctx, t, "after the lost phone's no", "kiosk")
 		desk.expectPair()
 		world.checkpoint(t)
 	})
@@ -189,6 +206,19 @@ func (self *merge8Desk) gone(ctx context.Context, t testing.TB, who *merge8Appro
 	})
 }
 
+// who says no to the request on the card their app shows.
+func (self *merge8Desk) denies(ctx context.Context, t testing.TB, who *merge8Approver, id sidecar.Id) {
+	t.Helper()
+	self.shown(ctx, t, who, id)
+	card := awaitUserRecordApprovalItem(ctx, t, who.approvals, id)
+	s12SdkResult(ctx, t, who.name+" says no", func(callback sdk.SidecarResultCallback) {
+		who.approvals.Decide(card.ApprovalId, sdk.SidecarDecisionDeny, callback)
+	})
+	if err := who.record.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Cleo publishes host once first and then last have approved it. One approval is not enough for either of them.
 func (self *merge8Desk) publishBoth(ctx context.Context, t testing.TB, host string, first, last *merge8Approver) {
 	t.Helper()
@@ -201,13 +231,69 @@ func (self *merge8Desk) publishBoth(ctx context.Context, t testing.TB, host stri
 		screens.Says(who.name, "the request for "+host, "host: "+host)
 	}
 	self.requireUnpublished(ctx, t, "before anyone answered", host)
+	answered := func() {}
+	if host == "cafe" {
+		// evs took the first yes, and the device that sent it hears nothing
+		answered = self.world.disturb(t, mergeLostPushOf(first.device))
+	}
 	self.answer(ctx, t, first, id, host)
+	answered()
 	if again := self.ask(ctx, t, settings); again != id {
 		t.Fatalf("%s: %s's approval filed another request, %s beside %s", host, first.name, again, id)
 	}
 	self.requireUnpublished(ctx, t, "on the word of "+first.name+" alone", host)
+	opened := func() {}
+	if host == "till" {
+		// what both let is in the network's log, and Dana's desktop, which put it there, hears nothing of it
+		opened = self.world.disturb(t, userLostConfigDelta())
+	}
 	self.answer(ctx, t, last, id, host)
 	self.opens(ctx, t, id, settings, service)
+	opened()
+}
+
+// Dana declines the request to publish host on the card her app shows. Cleo's laptop hears it from the network's log, since
+// it does not read the Team's record, and her phone, whose card was open, may answer no more.
+func (self *merge8Desk) refuses(ctx context.Context, t testing.TB, host string) {
+	t.Helper()
+	settings, _ := self.pairSettings(t, host)
+	id := self.ask(ctx, t, settings)
+	self.shown(ctx, t, self.member, id)
+	self.shown(ctx, t, self.admin, id)
+	card := awaitUserRecordApprovalItem(ctx, t, self.admin.approvals, id)
+	if !card.Decisions.Contains(sdk.SidecarDecisionDeny) || !strings.Contains(card.Text, "host: "+host+"\n") {
+		t.Fatalf("Dana may not decline the request her app shows for %s: %+v", host, card)
+	}
+	s12SdkResult(ctx, t, "Dana declines "+host, func(callback sdk.SidecarResultCallback) {
+		self.admin.approvals.Decide(card.ApprovalId, sdk.SidecarDecisionDeny, callback)
+	})
+	if err := self.admin.record.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	inbox := self.laptop.gate.Inbox()
+	self.await(ctx, t, "Cleo's laptop hears that Dana declined "+host, func(ctx context.Context) error {
+		if err := errors.Join(self.laptop.device.Follower().Client().CatchUp(ctx), inbox.Poll(ctx), self.record.Flush(ctx)); err != nil {
+			return err
+		}
+		status, err := inbox.Status(id)
+		if err == nil && status.State != sidecar.ApprovalStatusDenied {
+			err = fmt.Errorf("the request is %s", status.State)
+		}
+		return err
+	})
+	self.gone(ctx, t, self.member, id)
+	late := &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}
+	if err := self.member.approver.Decide(ctx, id, late, sidecar.SidecarActConfirmed, nil); err == nil {
+		t.Errorf("Cleo's phone approves %s after Dana declined it", host)
+	}
+	if err := inbox.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := inbox.Status(id); err != nil || status.State != sidecar.ApprovalStatusDenied {
+		t.Errorf("after Cleo's late answer the request is %+v, %v", status, err)
+	}
+	self.requireUnpublished(ctx, t, "after Dana declined it", host)
+	self.declined += 1
 }
 
 // Cleo's laptop hears that request id has every approval it takes, and publishes and serves what it asked for.
@@ -236,7 +322,8 @@ func (self *merge8Desk) opens(ctx context.Context, t testing.TB, id sidecar.Id, 
 	self.laptop.serve(ctx, t, settings, result, service)
 }
 
-// What the Team's signed log holds at the close: one grant for each host, both from Dana's desktop.
+// What the Team's signed log holds at the close: one grant for each host both approved and one sealed answer for each
+// that Dana declined, all from her desktop.
 func (self *merge8Desk) expectPair() {
 	names := map[sidecar.Id]string{}
 	for name, device := range map[string]*sidecart3.T3Device{self.admin.name: self.admin.device, self.member.name: self.member.device, "Cleo's laptop": self.laptop.device} {
@@ -264,6 +351,8 @@ func (self *merge8Desk) expectPair() {
 		{kind: "repo_create(vault)", signer: "Cleo's laptop", count: 1},
 		{kind: "grant_activate", signer: self.admin.name, count: 1}, {kind: "sidecar_revoke", signer: self.admin.name, count: tablets},
 		{kind: "grant_activate", signer: self.admin.name, count: 1},
+		// what Dana declined, sealed to Cleo's laptop
+		{kind: "approval_delivery", signer: self.admin.name, count: self.declined},
 	} {
 		for range entry.count {
 			record.Holds(entry.kind, "by "+entry.signer)

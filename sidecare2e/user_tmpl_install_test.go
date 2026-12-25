@@ -25,6 +25,8 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
+
+	"github.com/urnetwork/server/sidecart3"
 )
 
 // What the release's gallery says of each template.
@@ -441,8 +443,10 @@ func TestE2eUserTmpl2Install(t *testing.T) {
 		if waiting.programs != before.programs+1 || waiting.requests != before.requests+1 || waiting.calls != before.calls || waiting.writes != before.writes || len(world.host.ran(tmplInstallApi, "")) != 0 {
 			t.Fatalf("before Dana's yes there are %+v, from %+v", waiting, before)
 		}
+		// a chaos run loses evs's answer to Dana's yes, which her phone sends again and which installs once
+		answered := qualification.disturb(t, world.World, world.lostWrite(world.phone.core))
 		world.allow(ctx, t, card)
-		qualification.checkpoint(t, world.World)
+		answered()
 
 		base := world.files(ctx, t, tmplInstallApi)
 		installed := world.finish(ctx, t, request, preview)
@@ -488,7 +492,6 @@ func TestE2eUserTmpl2Install(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkTmplInstallRecord(ctx, t, world, installed, preview)
-		qualification.checkpoint(t, world.World)
 
 		// the same install at the terminal, once Dana presses return and once she says yes
 		const question = "File this template, its schedule and first run for approval?"
@@ -498,15 +501,24 @@ func TestE2eUserTmpl2Install(t *testing.T) {
 		if after := world.installCounts(ctx, t); after.programs != asked.programs || after.requests != asked.requests {
 			t.Fatalf("an unanswered question changed %+v to %+v", asked, after)
 		}
+		// or evs's answer to what the terminal files, which stands in her vault once
+		filed := qualification.disturb(t, world.World, world.lostWrite(world.laptop.core))
 		output := world.laptop.confirm(t, ctx, "Only its own pull requests under ur/guardrails/, never the default branch.", "y", command...)
 		_, id, _ := strings.Cut(output, "Waiting for approval ")
 		approvalId, err := sidecar.ParseId(strings.TrimSpace(id))
 		if err != nil {
 			t.Fatalf("ur program new filed nothing: %s", output)
 		}
-		qualification.checkpoint(t, world.World)
-		world.allow(ctx, t, world.card(ctx, t, approvalId, jobs, "Guardrails"))
+		card = world.card(ctx, t, approvalId, jobs, "Guardrails")
+		filed()
+		if after := world.installCounts(ctx, t); after.programs != asked.programs+1 || after.requests != asked.requests+1 {
+			t.Fatalf("one install at the terminal changed %+v to %+v", asked, after)
+		}
+		// or its answer to build1's claim of that install, which then runs once
+		claimed := qualification.disturb(t, world.World, world.lostWrite(world.room.Sidecar()))
+		world.allow(ctx, t, card)
 		requireTmplInstallSays(t, "ur program new", world.laptop.confirm(t, ctx, question, "y", command...), "First run waiting for review. Nothing pushed.")
+		claimed()
 
 		// a locked package at another version is no addition
 		request, _ = world.approve(ctx, t, "guardrails", edge)
@@ -639,9 +651,12 @@ func TestE2eUserTmpl4Refusals(t *testing.T) {
 			}
 			agents[name] = world.installAgent(repositories[i], "guardrails", runs...)
 		}
-		for week := range 2 {
-			qualification.checkpoint(t, world.World)
+		// a chaos run loses evs's answer to the first claim of a Monday's four runs, or has evs refuse the first claim of
+		// the next Monday's: each still runs once
+		for week, fault := range []sidecart3.T3ApiFault{world.lostWrite(world.room.Sidecar()), world.refusedWrite(world.room.Sidecar())} {
+			claimed := qualification.disturb(t, world.World, fault)
 			world.installMonday(ctx, t, repositories, (week+1)*len(names))
+			claimed()
 			for i, name := range names {
 				attempts := guarded[name].weeks[week]
 				told := agents[name].last(t, len(attempts))
@@ -700,9 +715,13 @@ func TestE2eUserTmpl5Limit(t *testing.T) {
 				tree["internal/store/notes.go"] = "package store\n" + strings.Repeat("\n// A line nobody asked for.\n", 200)
 			}, repair(20),
 		})
+		// a chaos run has evs refuse build1's claim of the first Monday's run, or loses its answer to the second's: each still runs
+		// once
+		faults := []sidecart3.T3ApiFault{world.refusedWrite(world.room.Sidecar()), world.lostWrite(world.room.Sidecar())}
 		for week, reason := range []string{"fix between one and twenty findings", "refused: more than 400 changed lines"} {
-			qualification.checkpoint(t, world.World)
+			claimed := qualification.disturb(t, world.World, faults[week])
 			world.installMonday(ctx, t, []string{tmplInstallApi}, week+1)
+			claimed()
 			review := world.installKept(ctx, t, fmt.Sprintf("run %d", week+1), guardrails.Schedule, week+1)
 			told := agent.last(t, 2)
 			if strings.Count(told[0], "is not checked") != 20 || strings.Count(told[0], "internal/store/") != 20 || told[1] != reason {

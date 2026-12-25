@@ -13,6 +13,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -473,9 +474,8 @@ func TestComputeCheckoutExpiresByTheLedgersClock(t *testing.T) {
 	})
 }
 
-// A payer at its new-account day's $100 is refused a $25 pack at capture: the intent is cancelled uncaptured, the card
-// it saved for threshold top-up is detached, and no lot is credited; another card's pack in the same network is
-// captured and credited.
+// A payer at its new-account day's $100 is refused a $25 pack at capture: the intent is cancelled uncaptured, and no lot
+// is credited; another card's pack in the same network is captured and credited.
 func TestComputeCardPastLimitsNeverCaptured(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		compute := newTestComputeStripeEnv(tb)
@@ -488,15 +488,15 @@ func TestComputeCardPastLimitsNeverCaptured(t *testing.T) {
 		}
 		networkId, memberId := compute.network()
 		session := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{
-			NetworkId: networkId, MemberId: memberId, Credits: 25, AutoRenew: model.ComputeAutoRenewModeThreshold,
+			NetworkId: networkId, MemberId: memberId, Credits: 25,
 		})
 		intentId := compute.fake.pay(session.SessionId, "fp_synthetic_spent")
 		compute.deliver(compute.fake.intentEvent("payment_intent.amount_capturable_updated", intentId))
 		if compute.fake.callCount("POST /v1/payment_intents/{intentId}/capture") != 0 {
 			tb.Fatal("a card past its payer's limits was captured")
 		}
-		if compute.fake.cancels("compute_cancel_"+intentId) != 1 || compute.fake.detachCount() != 1 {
-			tb.Fatal("the intent was not cancelled under its key with its card detached")
+		if compute.fake.cancels("compute_cancel_"+intentId) != 1 || compute.fake.detachCount() != 0 {
+			tb.Fatal("the intent was not cancelled under its key, or a card was detached that no purchase saves")
 		}
 		if compute.lot(intentId) != nil || compute.alarms(ComputeAlarmPurchaseRefused) != 1 {
 			tb.Fatal("a refused card was credited, or raised no alarm")
@@ -551,54 +551,45 @@ func TestComputeWebhookReplayedCreditsOnce(t *testing.T) {
 	})
 }
 
-// A card is saved for off-session use only where its payer turns threshold top-up on in that act, on the Stripe
-// customer of that network and that member, and only that card reaches auto-renew, whose threshold row then names it
-// with its payer and figures (BAL-M12-11's taker); another member of the network pays through a customer of their own.
-func TestComputeCardSavedOnlyWhenItsPayerTurnsOnAutoRenew(t *testing.T) {
+// A purchase saves no card: pay as you go has a setup of its own (QD-1948), so a checkout that asks for threshold top-up
+// is refused before Stripe is asked for a session, and a plain pack's session keeps its card to the one payment. Each
+// member of a network pays through a customer of their own, and auto-renew holds no card after their payments.
+func TestComputeCheckoutSavesNoCard(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		compute := newTestComputeStripeEnv(tb)
 		networkId, memberId := compute.network()
-		plain := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, Credits: 10})
-		if form := compute.fake.form(plain.SessionId); form.Has("payment_intent_data[setup_future_usage]") ||
-			form.Get("payment_intent_data[capture_method]") != "manual" || form.Get("automatic_tax[enabled]") != "true" ||
-			form.Get("payment_method_types[0]") != "card" || form.Get("mode") != "payment" || form.Has("client_reference_id") {
-			tb.Fatalf("a plain pack's session: %v", form)
-		}
-		renewing := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{
+		_, err := sidecarcontroller.ComputeCheckout(compute.env, compute.ctx, compute.ledger, testComputeSecrets{}, compute.instance, &sidecarcontroller.ComputeCheckoutRequest{
 			NetworkId: networkId, MemberId: memberId, Credits: 25, AutoRenew: model.ComputeAutoRenewModeThreshold,
 			BelowNanoUsd: 7 * model.ComputeCreditNanoUsd, TopUpPackCredits: 30,
 		})
-		form := compute.fake.form(renewing.SessionId)
-		if form.Get("payment_intent_data[setup_future_usage]") != "off_session" || form.Get("customer") != compute.fake.form(plain.SessionId).Get("customer") {
-			tb.Fatalf("a threshold pack's session: %v", form)
+		if !errors.Is(err, sidecarcontroller.ErrComputeCheckoutArgs) || compute.fake.customerCount() != 0 {
+			tb.Fatalf("a checkout with threshold top-up answered %v beside %d customers", err, compute.fake.customerCount())
+		}
+		plain := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, Credits: 10})
+		form := compute.fake.form(plain.SessionId)
+		if form.Has("payment_intent_data[setup_future_usage]") ||
+			form.Get("payment_intent_data[capture_method]") != "manual" || form.Get("automatic_tax[enabled]") != "true" ||
+			form.Get("payment_method_types[0]") != "card" || form.Get("mode") != "payment" || form.Has("client_reference_id") {
+			tb.Fatalf("a plain pack's session: %v", form)
 		}
 		other := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: server.NewId(), Credits: 10})
 		if compute.fake.form(other.SessionId).Get("customer") == form.Get("customer") || compute.fake.customerCount() != 2 {
 			tb.Fatal("two members of a network share a customer")
 		}
-		for _, checkoutSession := range []*sidecarcontroller.ComputeStripeCheckoutSession{plain, renewing, other} {
+		for _, checkoutSession := range []*sidecarcontroller.ComputeStripeCheckoutSession{plain, other} {
 			intentId := compute.fake.pay(checkoutSession.SessionId, "fp_synthetic_saved_"+checkoutSession.SessionId)
 			compute.deliver(compute.fake.intentEvent("payment_intent.amount_capturable_updated", intentId))
 			compute.deliver(compute.fake.intentEvent("payment_intent.succeeded", intentId))
+			if compute.lot(intentId) == nil {
+				tb.Fatalf("the payment %s was not credited", intentId)
+			}
 		}
 		state, err := sidecarcontroller.ComputeAutoRenew(compute.env, compute.ctx, compute.ledger, networkId)
 		if err != nil {
 			tb.Fatal(err)
 		}
-		threshold := state.Threshold
-		if !threshold.On || threshold.PayerMemberId == nil || *threshold.PayerMemberId != memberId ||
-			threshold.BelowNanoUsd != 7*model.ComputeCreditNanoUsd || threshold.PackCredits != 30 ||
-			threshold.MonthLimitNanoUsd != compute.ledger.ThresholdMonthLimitNanoUsd {
-			tb.Fatalf("the threshold auto-renew took: %+v", threshold)
-		}
-		customerId, cardId := "", ""
-		server.Db(compute.ctx, func(conn server.PgConn) {
-			server.Raise(conn.QueryRow(compute.ctx, `
-				SELECT stripe_customer_id, stripe_payment_method_id FROM compute_auto_renew WHERE network_id = $1 AND mode = $2
-			`, networkId, int16(model.ComputeAutoRenewModeThreshold)).Scan(&customerId, &cardId))
-		})
-		if customerId != form.Get("customer") || cardId == "" {
-			tb.Fatalf("the threshold row names the customer %q and the card %q", customerId, cardId)
+		if state.Threshold.On || state.Threshold.PayerMemberId != nil {
+			tb.Fatalf("a purchase turned threshold top-up on: %+v", state.Threshold)
 		}
 	})
 }
