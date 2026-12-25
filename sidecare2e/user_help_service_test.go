@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// HELP-1's support service by itself (INTEGRATION.md): the feedback service as its block runs it, over the world's own
+// stores, where the journey has a stand-in.
+
 package sidecare2e
 
 import (

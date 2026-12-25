@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// HOME-6 (INTEGRATION.md): a store exported to a disk that is too small at first, and what a changed or a stranger's
+// export comes to. TestE2eUserHome6Restore reads one in on a new laptop.
+
 package sidecare2e
 
 import (

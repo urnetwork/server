@@ -1,5 +1,9 @@
 //go:build sidecar_e2e && sidecar_pending && linux
 
+// The real ur, install.sh and uninstall.sh on the release kit's computers: every way people install and update them,
+// and the releases they have to refuse. What goes wrong with the downloads and at the terminal is in
+// release_kit_faults_test.go.
+
 package sidecare2e
 
 import (

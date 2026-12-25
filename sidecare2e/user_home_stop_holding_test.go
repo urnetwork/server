@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// HOME-4's end (INTEGRATION.md): a device stops holding the network's storage, or its person thinks better of it
+// halfway.
+
 package sidecare2e
 
 import (

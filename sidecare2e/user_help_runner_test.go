@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// HELP-1 (INTEGRATION.md) for a Team's CI runner, which has no person of its own: whose conversation its message is
+// in, and who reads it.
+
 package sidecare2e
 
 import (

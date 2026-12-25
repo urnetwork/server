@@ -1,5 +1,8 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack
 
+// Small helpers that cases of several journeys share: waiting for a condition, uploading a record whole, and the
+// versions and names that the shared close reads.
+
 package sidecare2e
 
 import (

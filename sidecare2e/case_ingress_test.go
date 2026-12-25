@@ -1,5 +1,8 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack
 
+// How a world's ingress sends a request on, so that a service behind it can answer before the whole request has
+// arrived, as it can behind the lb.
+
 package sidecare2e
 
 import (

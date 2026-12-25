@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// BOT-6 (INTEGRATION.md): a task from the person's phone runs in the Claude Code session open on her laptop, as that
+// session's own turn. user_bot_harness_every_test.go has the other harnesses.
+
 package sidecare2e
 
 import (

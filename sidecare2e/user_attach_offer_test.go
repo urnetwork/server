@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// ATTACH-5 (INTEGRATION.md): several open sessions under one label, on two devices and in two networks, and a task
+// that goes to the one the person chose.
+
 package sidecare2e
 
 import (

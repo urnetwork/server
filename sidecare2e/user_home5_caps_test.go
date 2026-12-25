@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// HOME-5 (INTEGRATION.md): a store at its cap, a phone's full cache and a full disk, and what the person is told of
+// each.
+
 package sidecare2e
 
 import (
