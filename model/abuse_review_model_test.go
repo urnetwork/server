@@ -361,6 +361,72 @@ func TestDecideAbuseAppealGrantClearsALiftedAction(t *testing.T) {
 	})
 }
 
+// An upheld action still counts on the ladder as upheld once its own end lifted it, until a granted appeal finds it wrong,
+// which then counts for nothing: also where the end came between the grant and the grant's own lift, and the grant is decided
+// again.
+func TestDecideAbuseAppealGrantTakesAnEndedActionOffTheLadder(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		settings := DefaultAbuseSettings()
+		now := server.NowUtc().Truncate(time.Millisecond)
+		for _, endedFirst := range []bool{true, false} {
+			networkId := testAbuseCustomerNetwork(t, ctx)
+			host := fmt.Sprintf("ended.%t.example", endedFirst)
+			args := testAbuseCaseArgs(networkId, host)
+			args.Category = AbuseCategoryCopyright
+			caseId, _ := testOpenAbuseCase(t, ctx, args, now.Add(-6*time.Hour))
+			reviewerId := server.NewId()
+			killId := server.NewId()
+			untilTime := now.Add(-2 * time.Hour)
+			if _, _, err := testRecordAbuseAction(t, ctx, &AbuseActionArgs{
+				ActionId: killId, CaseId: caseId, Kind: AbuseActionKindHostKill, Target: host,
+				UntilTime: &untilTime, ReviewerId: &reviewerId, ReviewReason: "the notice holds",
+			}, now.Add(-6*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			end := func() {
+				t.Helper()
+				if _, _, _, err := testRecordAbuseLift(t, ctx, &AbuseLiftArgs{
+					ActionId: server.NewId(), CaseId: caseId, LiftedActionId: killId, ReviewState: AbuseReviewStateLifted,
+				}, untilTime); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requireLadder := func(what string, want AbuseReviewState) {
+				t.Helper()
+				for _, action := range GetNetworkAbuseHistory(ctx, networkId) {
+					if action.Kind == AbuseActionKindHostKill && action.ReviewState != want {
+						t.Fatalf("ended first %t, %s: the ladder reads the kill as %s, want %s", endedFirst, what, action.ReviewState, want)
+					}
+				}
+			}
+			appeal, _, err := CreateAbuseAppeal(ctx, networkId, server.NewId(), &AbuseAppealArgs{CaseId: caseId, Reason: "the work is ours"}, now.Add(-5*time.Hour), DefaultAbuseCustomerSettings())
+			if err != nil {
+				t.Fatal(err)
+			}
+			grant := &AbuseAppealDecisionArgs{AppealId: appeal.AppealId, ReviewerId: server.NewId(), State: AbuseAppealStateGranted, Reason: "the work is the network's own"}
+			decideTime := now.Add(-3 * time.Hour)
+			if endedFirst {
+				end()
+				requireLadder("before the decision", AbuseReviewStateUpheld)
+				decideTime = now.Add(-time.Hour)
+			}
+			decision, err := DecideAbuseAppeal(ctx, grant, decideTime, settings)
+			if err != nil || !decision.Recorded || (len(decision.LiftActionIds) == 0) != endedFirst {
+				t.Fatalf("ended first %t: the grant: %+v, %v", endedFirst, decision, err)
+			}
+			if !endedFirst {
+				end()
+				requireLadder("before the grant is decided again", AbuseReviewStateUpheld)
+				if again, err := DecideAbuseAppeal(ctx, grant, now, settings); err != nil || again.Recorded || len(again.LiftActionIds) != 0 {
+					t.Fatalf("the grant again: %+v, %v", again, err)
+				}
+			}
+			requireLadder("after the grant", AbuseReviewStateLiftedWrong)
+		}
+	})
+}
+
 // A granted appeal lifts what the case withheld and leaves what a reviewer allowed: the name a screen_allow let the
 // network take is no action against it, and lifting it with the kill would refuse the name again.
 func TestDecideAbuseAppealGrantKeepsAReviewersAllow(t *testing.T) {
