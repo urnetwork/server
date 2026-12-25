@@ -1,7 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
-// NET-1's two ways into the private network that carry packets (INTEGRATION.md section 11): Dana's phone, whose VPN
-// component takes what the phone's programs send, and her laptop under `ur tun`.
+// NET-1's ways into the private network that carry packets (INTEGRATION.md section 11): Dana's phone, whose VPN
+// component takes what the phone's programs send, her laptop's desktop app, whose component does so beside `ur daemon`,
+// and her laptop under `ur tun`.
 
 package sidecare2e
 
@@ -73,6 +74,14 @@ type net1PhonePath struct {
 // Starts the VPN component and gives it to the phone's app, which sets its forwarding up from the verified network.
 func startNet1PhonePath(ctx context.Context, t testing.TB, world *userVariantWorld) *net1PhonePath {
 	t.Helper()
+	self := openNet1Path(ctx, t, world)
+	world.Phone.app.SetForwardingDevice(self.device)
+	return self
+}
+
+// Starts a VPN component signed in to Dana's network, which no app of hers has set up yet.
+func openNet1Path(ctx context.Context, t testing.TB, world *userVariantWorld) *net1PhonePath {
+	t.Helper()
 	settings := sdk.NewForwardingDeviceSettingsForTest(t, t.TempDir(), &net1PhoneKeys{values: map[string]string{}})
 	tunSettings := connect.DefaultTunSettings()
 	// the private network carries IPv4 alone
@@ -105,8 +114,20 @@ func startNet1PhonePath(ctx context.Context, t testing.TB, world *userVariantWor
 		self.device.Close()
 	})
 	userVariantCleanup(t, self.close)
-	world.Phone.app.SetForwardingDevice(self.device)
 	return self
+}
+
+// Waits until the component holds the network's rules.
+func (self *net1PhonePath) awaitEnforcing(ctx context.Context, t testing.TB, networkId sidecar.Id) {
+	t.Helper()
+	if err := s5Wait(ctx, func() error {
+		if status := self.status(networkId); status == nil || status.Posture != "enforcing_doc" && status.Posture != "enforcing_nodoc" {
+			return fmt.Errorf("the VPN component's network is %+v", status)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The component's state for the network, as the phone's settings show it.
@@ -121,19 +142,6 @@ func (self *net1PhonePath) status(networkId sidecar.Id) *sdk.BridgeNetworkStatus
 		}
 	}
 	return nil
-}
-
-// Waits until the component enforces the network's log, which where names.
-func (self *net1PhonePath) awaitEnforcing(ctx context.Context, t testing.TB, networkId sidecar.Id, where string) {
-	t.Helper()
-	if err := s5Wait(ctx, func() error {
-		if status := self.status(networkId); status == nil || status.Posture != "enforcing_doc" && status.Posture != "enforcing_nodoc" {
-			return fmt.Errorf("the VPN component's network is %+v", status)
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("the phone's VPN component on %s: %v", where, err)
-	}
 }
 
 // How a device of NET-1 opens a connection.
@@ -169,11 +177,10 @@ func askNet1Name(ctx context.Context, dial net1Dial, resolver netip.Addr, name s
 
 // The server's name answers its address and nothing of any other type. A name nobody has is not the zone's to answer
 // (BridgeZone.Answer): it goes on to the device's own resolver, which the world has none of, so no address comes back.
-func holdNet1Names(ctx context.Context, t testing.TB, dial net1Dial, name string, address netip.Addr) {
+func holdNet1Names(ctx context.Context, t testing.TB, dial net1Dial, zone string, address netip.Addr) {
 	t.Helper()
 	block, _ := address.Prefix(16)
-	_, zone, _ := strings.Cut(name, ".")
-	resolver := net1AddressAt(block, 53)
+	resolver, name := net1AddressAt(block, 53), "server."+zone
 	if err := s5Wait(ctx, func() error {
 		answer, err := askNet1Name(ctx, dial, resolver, name, dns.TypeA)
 		if err != nil {
@@ -288,8 +295,8 @@ func TestE2eUserNet1Phone(t *testing.T) {
 			fault = world.Ingress.AddFault(disturbed)
 		}
 		path := startNet1PhonePath(ctx, t, world)
-		path.awaitEnforcing(ctx, t, networkId, "the network's log")
-		holdNet1Names(ctx, t, path.tun.DialContext, server.Name+"."+net1Zone(ctx, t, world.Phone), address)
+		path.awaitEnforcing(ctx, t, networkId)
+		holdNet1Names(ctx, t, path.tun.DialContext, net1Zone(ctx, t, world.Phone), address)
 		page := "http://" + address.String()
 		if err := s5Wait(ctx, func() error {
 			openCtx, cancel := context.WithTimeout(ctx, defaultUserNetSettings().DialTimeout)
@@ -339,6 +346,58 @@ func TestE2eUserNet1Phone(t *testing.T) {
 		}
 		path.close()
 		closeNet1Pair(ctx, t, world, closing, []string{"delegation by phone", "sidecar_revoke by phone"}, server)
+	})
+	run.Complete()
+}
+
+// NET-1, the desktop app's leg where the store is at home (DESIGN.md 18.6's community row): no server of URnetwork's
+// serves the network's log there, so the VPN component of Dana's laptop follows it by the pages its app takes from the
+// laptop's own `ur daemon`. A name she gives once the component stands answers there too, long before the app looks again
+// by itself (5 minutes), since the daemon tells it that the log moved.
+func TestE2eUserNet1Desktop(t *testing.T) {
+	run := newUserVariantRun(t, "NET-1", userVariantStore)
+	closing := newCaseClose(t, "NET-1", nil)
+	settings := DefaultUserVariantSettings(run.Variant)
+	settings.Phone, settings.Laptop = true, true
+	settings.Configure = append(settings.Configure, closing.join, allowUserNetSaves)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		world := newUserVariantBase(t, settings)
+		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-1"))
+		defer cancel()
+		world.SignUp(ctx, t)
+		world.OpenDevices(ctx, t)
+		laptop, server := world.Laptop, world.AddNative(ctx, t, "server")
+		served := startNet1Server(ctx, t, world.World.T3().Net().Capture().CanaryText("net1 desktop page"))
+		address := exposeNet1(ctx, t, server, served)
+
+		// one call of the laptop's is refused, or its answer lost, while its daemon sets the component up
+		disturbed := run.DisturbDevice(t, world, 0, 1, userVariantFault{Device: laptop.Name, Method: http.MethodPost})
+		app := openHomeDesktop(ctx, t, laptop)
+		path := openNet1Path(ctx, t, world)
+		s12SdkResult(ctx, t, "pair the laptop's app with its daemon", func(callback sdk.SidecarResultCallback) { app.EnrollWithDevice(path.device, callback) })
+		path.awaitEnforcing(ctx, t, sidecar.Id(world.Network.NetworkId))
+		disturbed()
+
+		world.NameDevice(ctx, t, server.Binding.SidecarId, server.Name)
+		named := time.Now()
+		holdNet1Names(ctx, t, path.tun.DialContext, net1Zone(ctx, t, world.Phone), address)
+		if took := time.Since(named); 4*time.Minute < took {
+			t.Errorf("the new name answered after %s: the app looked by itself and was not told", took)
+		}
+		if err := s5Wait(ctx, func() error {
+			openCtx, cancel := context.WithTimeout(ctx, defaultUserNetSettings().DialTimeout)
+			defer cancel()
+			body, err := served.get(openCtx, path.tun.DialContext, "http://"+address.String()+"/")
+			if err == nil && string(body) != served.page {
+				err = fmt.Errorf("the page has %d bytes that are not the server's", len(body))
+			}
+			return err
+		}); err != nil {
+			t.Fatalf("the laptop's programs open the server's page: %v\n%s\n%s", err, server.recentLogs(), laptop.recentLogs())
+		}
+		showUserNet(closing, laptop.Name, "the server's page", served.page, served.page)
+		path.close()
+		closeNet1Pair(ctx, t, world, closing, []string{"delegation by " + laptop.Name}, server, laptop)
 	})
 	run.Complete()
 }
@@ -446,7 +505,7 @@ func TestE2eUserNet1Tun(t *testing.T) {
 		}
 		disturbed()
 		showUserNet(closing, laptop.Name, "the server's page", served.page, served.page)
-		holdNet1Names(ctx, t, dial, server.Name+"."+net1Zone(ctx, t, world.Phone), address)
+		holdNet1Names(ctx, t, dial, net1Zone(ctx, t, world.Phone), address)
 		word := world.World.T3().Net().Capture().CanaryText("net1 tun login")
 		if err := served.awaitLogin(ctx, net.JoinHostPort(address.String(), strconv.Itoa(net1LoginPort)), word); err != nil {
 			t.Fatalf("log in to the server: %v\n%s", err, laptop.recentLogs())

@@ -33,8 +33,10 @@ var alertClassKinds = map[string]alertClassKind{
 	"postgres-primary-down":       pageAlertClass,
 	"slo-burn-page":               pageAlertClass,
 	"write-budget-p0-past-refill": pageAlertClass,
-	// §19.8's M10 drop row (SIGNALS.md §30.8)
-	"evs-drop-refused": pageAlertClass,
+	// §19.8's M10 drop rows (SIGNALS.md §30.8)
+	"evs-drop-refused":       pageAlertClass,
+	"evs-drop-late-mark":     pageAlertClass,
+	"evs-drop-index-corrupt": pageAlertClass,
 	// §19.8's M5 dns rows (SIGNALS.md §34.1)
 	"dns-canary-signature": pageAlertClass,
 	"dns-ns-down":          pageAlertClass,

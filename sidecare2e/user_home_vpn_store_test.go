@@ -18,7 +18,7 @@ import (
 // network is no fork of either, so nothing of it reads as an alarm.
 func awaitHome3Vpn(ctx context.Context, t testing.TB, path *net1PhonePath, networkId sidecar.Id, where string) {
 	t.Helper()
-	path.awaitEnforcing(ctx, t, networkId, where)
+	path.awaitEnforcing(ctx, t, networkId)
 	if status := path.status(networkId); status.HeadAlarm != "" {
 		t.Errorf("the phone's VPN component on %s raised %+v", where, status)
 	}
@@ -78,7 +78,7 @@ func TestE2eUserHome3PhoneVpnMovesOver(t *testing.T) {
 		opens("once it joined")
 		awaitHome3Vpn(ctx, t, path, networkId, "the NAS's store")
 		laptop.AwaitConfig(ctx, t, world.NameDevice(ctx, t, laptop.Binding.SidecarId, "server"))
-		holdNet1Names(ctx, t, path.tun.DialContext, "server."+net1Zone(ctx, t, world.Phone), address)
+		holdNet1Names(ctx, t, path.tun.DialContext, net1Zone(ctx, t, world.Phone), address)
 		showUserNet(closing, userVariantPhone, "the laptop's page", served.page, served.page)
 
 		if run.Chaos {
