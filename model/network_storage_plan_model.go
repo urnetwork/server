@@ -40,8 +40,9 @@ import (
 //
 // on credits is hosted, pro or kept: any compute_tier row, a Team balance whose window has started, or a log with us
 // that networkLogOnCreditsSql names. The credit pays only for what lies above what the plan includes
-// (network_storage_included.go). The hourly sample reads the same rule in SQL (networkStorageOnCreditsSql). A binary that does not link the compute ledger keeps the
-// rules before entry 23 (networkPlanStorageLimitByteCount): Pro and Team hosted, Community local.
+// (network_storage_included.go). The hourly sample reads the same rule in SQL (networkStorageOnCreditsSql). A binary
+// that does not link the compute ledger keeps the rules before entry 23 (networkPlanStorageLimitByteCount): Pro and
+// Team hosted, Community local.
 //
 // QD-1933 gives a local Pro network's existing hosted content a lapse's grace to move it through the wizard.
 // Its first pass names the grace instead of a fall in the balances (network_downgrade_grace_pass.go).
