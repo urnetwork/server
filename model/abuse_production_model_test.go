@@ -1115,3 +1115,11 @@ func TestProduceLegalRequestSaysWhereADeletedAccountsRowsAre(t *testing.T) {
 		}
 	})
 }
+
+// Runs a statement of the test's own.
+func testAbuseExec(t testing.TB, ctx context.Context, sql string, args ...any) {
+	t.Helper()
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, sql, args...))
+	})
+}
