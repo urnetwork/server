@@ -1360,10 +1360,20 @@ func AuthVerify(
 	// counted toward the session cap and refused there (session1118 C). Any
 	// other caller starts a session, as before. Both credentials are
 	// allocated outside the retryable transaction.
+	// The code is a sign-in of its own, so the renewal is a full one also when
+	// the caller presents a limited sign-in (session/limited_sign_in.go). One
+	// that is limited by its first time, which a renewal keeps, starts a session
+	// instead.
 	presented := presentedNetworkCredential(clientSession, networkId, userId)
 	var renewal *session.ByJwt
 	if presented != nil {
 		renewal = presented.Renew()
+		renewal.Limited = false
+		if renewal.LimitedSignIn() {
+			presented, renewal = nil, nil
+		}
+	}
+	if presented != nil {
 		renewal.NetworkName = networkName
 		renewal.GuestMode = false
 		renewal.Pro = isPro
@@ -2264,6 +2274,12 @@ func AuthCodeCreate(
 		return
 	}
 
+	limited := clientSession.LimitedSignIn()
+	if limited && !server.SidecarMg0Linked() {
+		// the code could not say that its sign-in is limited
+		return nil, session.SignInAgainRequired()
+	}
+
 	authCodeId := server.NewId()
 	authCodeBytes := make([]byte, authCodeByteCount)
 	if _, err := rand.Read(authCodeBytes); err != nil {
@@ -2386,6 +2402,14 @@ func AuthCodeCreate(
 				`UPDATE auth_code SET api_key_id = $2 WHERE auth_code_id = $1`,
 				authCodeId,
 				apiKeyId,
+			))
+		}
+		// the code of a limited sign-in signs in with a limited one
+		if limited {
+			server.RaisePgResult(tx.Exec(
+				clientSession.Ctx,
+				`UPDATE auth_code SET limited = true WHERE auth_code_id = $1`,
+				authCodeId,
 			))
 		}
 

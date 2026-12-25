@@ -359,6 +359,18 @@ func refuseClientMarks(networkId server.Id, marks clientMarks, proxy bool) (mess
 	return "", ""
 }
 
+// Raises the refusal of a limited sign-in that asks for a sidecar's client, a new
+// one or one the network has: setting up a device asks for a recent sign-in
+// (session/limited_sign_in.go). The mint answers it as 403 sign_in_again
+// (recoverSessionRefusal), and its transaction rolls back. A sidecar's own
+// credential is never a limited sign-in, so its renewals and its children pass,
+// and so does an auth key's enrollment.
+func refuseLimitedSignInMarks(clientSession *session.ClientSession, marks clientMarks) {
+	if marks.strictExp && clientSession.LimitedSignIn() {
+		server.Raise(session.SignInAgainRequired())
+	}
+}
+
 // The client has no key a proof could be checked against.
 var ErrClientProofKeyNotBound = errors.New("Client has no bound key.")
 

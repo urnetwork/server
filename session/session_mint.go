@@ -359,12 +359,26 @@ func MintNetworkSession(ctx context.Context, credential *ByJwt, kind string) (si
 // A non-nil clientLimitUpgrade replaces the presented token's
 // client_limit_upgrade claim (ByJwt.ClientLimitUpgrade); nil keeps it.
 func RenewSessionCredential(clientSession *ClientSession, networkName string, pro bool, clientLimitUpgrade *bool) (signed string, err error) {
+	return renewSessionCredential(clientSession, networkName, pro, clientLimitUpgrade, false)
+}
+
+// RenewSessionCredential for a caller that asks for a limited sign-in
+// (limited_sign_in.go): the renewal carries the limited claim. The presented
+// credential stays as it is, in the same session.
+func RenewLimitedSessionCredential(clientSession *ClientSession, networkName string, pro bool) (signed string, err error) {
+	return renewSessionCredential(clientSession, networkName, pro, nil, true)
+}
+
+func renewSessionCredential(clientSession *ClientSession, networkName string, pro bool, clientLimitUpgrade *bool, limited bool) (signed string, err error) {
 	if clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity {
 		return "", sessionError("current_session_required")
 	}
 	credential := clientSession.ByJwt.Renew()
 	credential.NetworkName = networkName
 	credential.Pro = pro
+	if limited {
+		credential.Limited = true
+	}
 	if clientLimitUpgrade != nil {
 		credential.ClientLimitUpgrade = cloneClientLimitUpgrade(clientLimitUpgrade)
 	}

@@ -236,6 +236,12 @@ type ByJwt struct {
 	// The original Team sign-in completed its own IdP callback. Renewal preserves
 	// this signed claim even when session tracking is disabled.
 	TeamSso bool `json:"team_sso,omitempty"`
+	// a limited sign-in's credential (limited_sign_in.go): refused the acts that
+	// ask for a recent sign-in. Set at POST /auth/network-refresh when the caller
+	// asks for it; a sign-in code, a switch to another network, a renewal and
+	// every credential derived from it keep it. A sidecar's credential carries
+	// none.
+	Limited bool `json:"limited,omitempty"`
 	// whether UR Pro raises the network's concurrent client limit: true for a
 	// network on the free plan without an Embed allowance, false for a Pro
 	// network or an Embed allowance (model.ClientLimitUpgradeClaim). Set on
@@ -1528,6 +1534,7 @@ func (self *ByJwt) Client(deviceId server.Id, clientId server.Id) *ByJwt {
 		EgressWindow:       self.EgressWindow,
 		ApiKeyId:           self.ApiKeyId,
 		MemberId:           self.MemberId,
+		Limited:            self.Limited,
 		ClientLimitUpgrade: cloneClientLimitUpgrade(self.ClientLimitUpgrade),
 		DeviceId:           &deviceId,
 		ClientId:           &clientId,

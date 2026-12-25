@@ -4,7 +4,9 @@ package model
 
 // The recovery code notice (security_notice_recovery_code.go; owner decision 1377), on Postgres with MG0, MG1 and MG6
 // and T2's FakeBlobs for the Team's log: an Owner's recovery owes that Owner their notice once, whichever process
-// applies the entry; one that is over owes none; an older one that waits beside a newer says that it takes a signature;
+// applies the entry; one that is over owes none; an older one that waits beside a newer says that its code is enough, as
+// it is again once the newer is stopped; one in a Team whose rules ask for a second signature says that it takes one, and
+// not where an admin signed already;
 // a day's count of them goes out at once and the last one after it waits; and a personal network and a person with no
 // email address are owed none.
 
@@ -30,14 +32,18 @@ import (
 
 // A Team whose Owner has two sign-in addresses and a recovery code.
 type recoveryCodeTeam struct {
-	*rightsTeam
+	*creatorRoleTeam
 	person *keyNoticePerson
 	key    *sidecartest.AdmissionRecoveryKey
 }
 
 func newRecoveryCodeTeam(t testing.TB) *recoveryCodeTeam {
 	t.Helper()
-	team := newRightsTeam(t)
+	return newRecoveryCodeTeamOf(t, newRightsTeam(t).creatorRoleTeam)
+}
+
+func newRecoveryCodeTeamOf(t testing.TB, team *creatorRoleTeam) *recoveryCodeTeam {
+	t.Helper()
 	person := newKeyNoticeAccount(t, team.ctx, team.owner.UserId, newKeyNoticeEmail("owner"))
 	person.addGoogleSignIn(t, team.ctx, newKeyNoticeEmail("owner-google"))
 	seed := sha256.Sum256([]byte("synthetic recovery key"))
@@ -46,9 +52,9 @@ func newRecoveryCodeTeam(t testing.TB) *recoveryCodeTeam {
 		t.Fatal(err)
 	}
 	self := &recoveryCodeTeam{
-		rightsTeam: team,
-		person:     person,
-		key:        &sidecartest.AdmissionRecoveryKey{MemberId: sidecar.Id(team.owner.MemberId), Key: signingKey},
+		creatorRoleTeam: team,
+		person:          person,
+		key:             &sidecartest.AdmissionRecoveryKey{MemberId: sidecar.Id(team.owner.MemberId), Key: signingKey},
 	}
 	self.land(t, bridge.SignedType_SIGNED_RECOVERY_BIND, &protocol.RecoveryBind{
 		Header:           self.world.Header(),
@@ -103,7 +109,7 @@ func (self *recoveryCodeTeam) recover(t testing.TB) time.Time {
 		t.Fatalf("the tip state: %v", err)
 	}
 	rule := state.RecoveryRule(sidecartest.AdmissionStatementId(signed))
-	if rule.StopBy != sidecar.SidecarStopByOwner || !rule.Alone {
+	if rule.StopBy != sidecar.SidecarStopByOwner || rule.Alone != state.AuthFeatureOn(sidecar.AuthFeatureTeamRoles) {
 		t.Fatalf("the recovery's rule: %+v", rule)
 	}
 	return time.UnixMilli(rule.WindowTimeMs).Add(72 * time.Hour).UTC()
@@ -182,9 +188,9 @@ func TestAnOwnersUsedRecoveryCodeOwesTheirNoticeOnce(t *testing.T) {
 	})
 }
 
-// Of two that wait when the entries are applied, the older says that it takes a signature, as it does since the newer
-// one was signed.
-func TestAnOlderRecoverysNoticeSaysThatItTakesASignature(t *testing.T) {
+// Of two that wait when the entries are applied, the older too says when it gets in by its code alone. It takes a
+// signature only until the newer one is stopped, and an Owner who stops that one has to know of both.
+func TestAnOlderRecoverysNoticeDoesNotLeanOnTheNewer(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newRecoveryCodeTeam(t)
 		olderTime := self.recover(t)
@@ -196,13 +202,73 @@ func TestAnOlderRecoverysNoticeSaysThatItTakesASignature(t *testing.T) {
 			t.Fatalf("%d notices, want one of each recovery", len(notices))
 		}
 		slices.SortFunc(notices, func(a *recoveryCodeNotice, b *recoveryCodeNotice) int { return a.ActivateTime.Compare(b.ActivateTime) })
-		if !notices[0].ActivateTime.Equal(olderTime) || !notices[0].NeedsSignature {
+		if !notices[0].ActivateTime.Equal(olderTime) || notices[0].NeedsSignature {
 			t.Fatalf("the older one says %s", notices[0].templateJson)
 		}
 		if !notices[1].ActivateTime.Equal(newerTime) || notices[1].NeedsSignature {
 			t.Fatalf("the newer one says %s", notices[1].templateJson)
 		}
 	})
+}
+
+// In a Team from before the newer rules, with three Owners and Admins, the code is one of two signatures: the notice says
+// that it takes the other. With two of them the code is enough there.
+func TestARecoveryThatTakesASecondSignatureSaysSo(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newRecoveryCodeTeamOf(t, newCreatorRoleTeam(t))
+		needsSignature := func(count int) bool {
+			t.Helper()
+			self.recover(t)
+			self.applyFresh(t)
+			notices := recoveryCodeNotices(t, self.ctx, self.networkId, self.person.emails[0])
+			if len(notices) != count {
+				t.Fatalf("%d notices, want %d", len(notices), count)
+			}
+			return notices[count-1].NeedsSignature
+		}
+		connect.AssertEqual(t, needsSignature(1), false)
+
+		thirdId := sidecar.NewId()
+		self.land(t, bridge.SignedType_SIGNED_MEMBER_ADMIT, &protocol.MemberAdmit{
+			Header: self.world.Header(), MemberId: thirdId.Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_MEMBER,
+		})
+		self.land(t, bridge.SignedType_SIGNED_ADMIN_SET, &protocol.AdminSet{
+			Header: self.world.Header(),
+			Owners: [][]byte{self.key.MemberId.Bytes()},
+			Admins: [][]byte{sidecar.Id(self.creator.MemberId).Bytes(), thirdId.Bytes()},
+		})
+		self.world.Clock().Advance(time.Minute)
+		connect.AssertEqual(t, needsSignature(2), true)
+	})
+}
+
+// Where two signatures are needed, an Owner's code that signs beside an admin's device completes them: the notice doesn't
+// say that somebody still has to sign. One that the code began itself says so.
+func TestARecoveryThatAnAdminSignedNeedsNoSignature(t *testing.T) {
+	net := newTestConfigLogActivationNet(t)
+	owner, key := net.Owner(), net.ownerKey()
+	memberB := net.AdmitMember(owner, "admin b", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+	memberC := net.AdmitMember(owner, "admin c", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+	adminB := net.Device("admin b laptop", memberB)
+	net.AdmitDevice(owner, adminB, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED))
+	net.MustLand(net.Sign(owner, bridge.SignedType_SIGNED_ADMIN_SET, net.AdminSet([]sidecar.Id{owner.MemberId}, []sidecar.Id{memberB, memberC}, 0)))
+
+	signedId, _ := net.Propose(adminB, bridge.SignedType_SIGNED_SIDECAR_ADMIT, net.Admission(net.Device("owner tablet", owner.MemberId), nil, false, 0, 0))
+	net.MustLand(net.SignByRecovery(key, bridge.SignedType_SIGNED_AUTHORITY_COSIGN, net.Cosign(signedId)))
+	unsignedId := net.ProposeByRecovery(key, net.Device("owner phone", owner.MemberId))
+
+	read, err := net.sequencer.readConfigLogEffects(net.Context(), server.Id(net.NetworkId()), 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	needsSignature := map[string]bool{}
+	for _, effect := range read.effects {
+		if recovery := effect.ownerRecovery; recovery != nil {
+			connect.AssertEqual(t, recovery.memberId, server.Id(owner.MemberId))
+			needsSignature[string(recovery.proposalId)] = recovery.notice.NeedsSignature
+		}
+	}
+	connect.AssertEqual(t, needsSignature, map[string]bool{string(signedId): false, string(unsignedId): true})
 }
 
 // A log whose entries are first applied when the recovery's window is over, one moved here or brought back late, owes
@@ -233,7 +299,8 @@ func oweTestOwnerRecovery(ctx context.Context, networkId server.Id, recovery *co
 }
 
 // Nobody floods a mailbox with an Owner's code: a day's count goes out at once, and what starts after it is one notice,
-// the last one's, which waits until the day of the first has passed. Another Team's first goes out at once all the same,
+// which waits until the day of the first has passed. It has the earliest date of those it stands for, and asks for a
+// signature only where each of them needs one. Another Team's first goes out at once all the same,
 // and one recovery owes one notice however often it is owed.
 func TestRecoveryCodeNoticesAreCountedByTheDay(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -245,8 +312,15 @@ func TestRecoveryCodeNoticesAreCountedByTheDay(t *testing.T) {
 		start := server.NowUtc().Truncate(time.Second).Add(72 * time.Hour)
 		at := func(number int) time.Time { return start.Add(time.Duration(number) * time.Minute) }
 		for number := range dayCount + 3 {
+			activateTime := at(number)
+			if number == dayCount+2 {
+				// begun before their person became an Owner: started last, and the first of the waiting to go in
+				activateTime = at(-1)
+			}
+			recovery := testOwnerRecovery(memberId, number, activateTime)
+			recovery.notice.NeedsSignature = dayCount <= number && number != dayCount+1
 			for range 2 {
-				oweTestOwnerRecovery(ctx, team.networkId, testOwnerRecovery(memberId, number, at(number)))
+				oweTestOwnerRecovery(ctx, team.networkId, recovery)
 			}
 		}
 		notices := recoveryCodeNotices(t, ctx, team.networkId, owner.emails[0])
@@ -260,7 +334,7 @@ func TestRecoveryCodeNoticesAreCountedByTheDay(t *testing.T) {
 			}
 		}
 		waiting := notices[dayCount]
-		if waiting.deliverTime == nil || !waiting.deliverTime.Equal(notices[0].createTime.Add(24*time.Hour)) || !waiting.ActivateTime.Equal(at(dayCount+2)) {
+		if waiting.deliverTime == nil || !waiting.deliverTime.Equal(notices[0].createTime.Add(24*time.Hour)) || !waiting.ActivateTime.Equal(at(-1)) || waiting.NeedsSignature {
 			t.Fatalf("the notice that waits is due %v and says %s", waiting.deliverTime, waiting.templateJson)
 		}
 
