@@ -102,10 +102,11 @@ func TestE2eUserEnc3(t *testing.T) {
 			t.Helper()
 			return fmt.Sprintf("Cross with run %x ", phone.run(t, agentId).Id().Bytes())
 		}
+		// how often a command ran, without bash's own check of its syntax before it
 		ran := func(command string) int {
 			count := 0
 			for _, run := range room.system.started() {
-				if strings.Contains(run.command, command) {
+				if strings.Contains(run.command, command) && !strings.Contains(run.command, " -n -c ") {
 					count += 1
 				}
 			}
@@ -209,7 +210,7 @@ func TestE2eUserEnc3(t *testing.T) {
 		// So does one that works beside its run: her yes comes before it is a job (section 34.6), so it counts, and the
 		// agent hears what the command gave. The command waits for the test's bell, so the agent has ended its turn.
 		const beside, listening, heard = "Read my week, then listen for the bell there while I sew.", "I am listening.", "The bell rang."
-		const command, rang = "echo by-the-bell >post; until [ -e bell ]; do sleep 0.2; done; echo rang-at-noon", "rang-at-noon"
+		const command, rang = "echo by-the-bell >>post; until [ -e bell ]; do sleep 0.2; done; echo rang-at-noon", "rang-at-noon"
 		listener := phone.launch(ctx, t, "listener")
 		think(userToolPlanned(t,
 			parDeskCalls(&computetest.ScriptedMatch{UserText: beside}, parDeskCall(t, "sewing", sidecar.CalendarToolList, week)),
@@ -236,7 +237,10 @@ func TestE2eUserEnc3(t *testing.T) {
 			t.Fatal(err)
 		}
 		turn = phone.awaitLongTurn(ctx, t, listener, userEncAnswerTimeout)
-		if result := phone.promptOf("Job result\n"); !strings.Contains(result, rang) || !strings.Contains(result, `"exit_code":0`) || turn.answer != heard || ran(rang) != 1 {
+		if post, err := os.ReadFile(room.path(posts[0])); err != nil || string(post) != "by-the-bell\n" {
+			t.Errorf("the background command, which Dana agreed to once, left %q: %v", post, err)
+		}
+		if result := phone.promptOf("Job result\n"); !strings.Contains(result, rang) || !strings.Contains(result, `\"exit_code\":0`) || turn.answer != heard || ran(rang) != 1 {
 			t.Errorf("the agent heard of its background command %q, said %q, and the command ran %d times", result, turn.answer, ran(rang))
 		}
 
