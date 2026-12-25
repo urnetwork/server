@@ -17,6 +17,7 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -144,7 +145,7 @@ func (self *userOffComputer) RevokeLost(ctx context.Context, t testing.TB) {
 // its flags; she removes each device from her phone.
 func TestE2eUserInst18(t *testing.T) {
 	run := newUserVariantRun(t, "INST-18", "default")
-	newCaseClose(t, "INST-18", nil)
+	closing := newCaseClose(t, "INST-18", nil)
 	kit := newReleaseKit(t, 118)
 	// a release that has the extension's id, so ur itself writes the manifests of Chromium's browsers
 	release := kit.promote(t, userDocRelease(t, kit, releaseKitFirst, &computetest.FakeReleaseUrArgs{ChromeIds: []string{userDocExtension}}))
@@ -196,6 +197,10 @@ func TestE2eUserInst18(t *testing.T) {
 				}
 			}
 			test.lose(on, tb)
+			if err := closing.Surprises().Expect("Dana's phone was opening a session with "+on.Name+" as its ur was cut short", sidecartest.CaseSurpriseError,
+				`\[tls\]`+caseRedisId+` client c=false `+on.Binding.ClientId.String()+caseHandshakeUnanswered, 0, 2); err != nil {
+				tb.Fatal(err)
+			}
 			on.CutUninstall(ctx, tb, run, uint64(i), 3)
 
 			before := userOffTree(tb, on)
