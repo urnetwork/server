@@ -29,13 +29,18 @@ func GetNetworkTlsCertNames(ctx context.Context, networkId server.Id, root strin
 	root = dnsLabelRoot(root)
 	if r := server.HandleError(func() {
 		if allocate {
-			server.Tx(ctx, func(tx server.PgTx) {
-				label, returnErr = EnsureNetworkLabelInTx(ctx, tx, networkId, root)
-				if returnErr != nil {
-					return
-				}
-				aliases = getNetworkLiveAliasesInTx(ctx, tx, networkId, root)
-			}, server.TxReadCommitted)
+			// a draw whose zone write is refused rolls back: a label left behind with no zone would route nowhere, and
+			// the next draw would find it and write none
+			returnErr = dnsCatchRefusal(func() {
+				server.Tx(ctx, func(tx server.PgTx) {
+					var err error
+					label, err = EnsureNetworkLabelInTx(ctx, tx, networkId, root)
+					if err != nil {
+						panic(dnsWriteRefusal{err: err})
+					}
+					aliases = getNetworkLiveAliasesInTx(ctx, tx, networkId, root)
+				}, server.TxReadCommitted)
+			})
 			return
 		}
 		label, aliases = getNetworkLabelAndLiveAliases(ctx, networkId, root)
