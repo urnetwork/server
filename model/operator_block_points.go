@@ -123,9 +123,12 @@ const OperatorBlockPointsMaxTime = 12 * time.Hour
 // 300k sweeps and 6 s on Main (2026-10-20).
 var operatorBlockPointsSweepReadDuration = 30 * time.Minute
 
-// Ends one of the award's statements. An award that stops here starts its
-// reads again on its next run, so this is far above what a statement takes.
-const operatorBlockPointsSweepReadTimeout = 10 * time.Minute
+// Ends one of the award's statements that would otherwise run without end. An
+// award keeps nothing until it is whole, so one that stops here reads the block
+// again from its start, and the limit has to be far above the slowest statement
+// that still finishes: it is measured against an award's whole claim bound
+// (OperatorBlockPointsMaxTime), not against the seconds a statement takes.
+const operatorBlockPointsSweepReadTimeout = time.Hour
 
 // Client locations are read in batches of this many clients.
 const operatorBlockPointsLocationBatchSize = 10000
@@ -457,9 +460,9 @@ var operatorBlockPointsSweepSql = `
 `
 
 // Reads the sweeps with a sweep time in [start, end), per provider network, in
-// one read-only statement that ends after timeout. Like every read of an
-// award it is a statement of its own, outside any transaction, so a slow
-// client is never idle in a transaction while it drains a result (see
+// one read-only statement that ends after timeout, with an error then. Like
+// every read of an award it is a statement of its own, outside any transaction,
+// so a slow client is never idle in a transaction while it drains a result (see
 // readPaymentPlanReliabilityPartials).
 func readOperatorBlockSweeps(
 	ctx context.Context,
@@ -467,7 +470,8 @@ func readOperatorBlockSweeps(
 	end time.Time,
 	cutoff time.Time,
 	timeout time.Duration,
-) (rows []*operatorBlockSweepRow) {
+) (rows []*operatorBlockSweepRow, returnErr error) {
+	defer recoverOperatorBlockPointsError(&returnErr)
 	readCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	server.MaintenanceDb(readCtx, func(conn server.PgConn) {
@@ -487,7 +491,7 @@ func readOperatorBlockSweeps(
 		})
 		boundedReadDone("traffic")
 	})
-	return
+	return rows, nil
 }
 
 // Reads the window's traffic in bounded read-only statements
@@ -499,7 +503,11 @@ func readOperatorBlockTraffic(ctx context.Context, start time.Time, end time.Tim
 			return nil, err
 		}
 		chunkEnd := server.MinTime(chunkStart.Add(operatorBlockPointsSweepReadDuration), end)
-		for _, row := range readOperatorBlockSweeps(ctx, chunkStart, chunkEnd, cutoff, operatorBlockPointsSweepReadTimeout) {
+		rows, err := readOperatorBlockSweeps(ctx, chunkStart, chunkEnd, cutoff, operatorBlockPointsSweepReadTimeout)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
 			traffic.add(row)
 		}
 		if chunkEnd.Sub(start)%(24*time.Hour) == 0 || !chunkEnd.Before(end) {

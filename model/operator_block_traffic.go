@@ -74,8 +74,8 @@ type OperatorBlockTrafficRollupSettings struct {
 	// No statement starts after a run has used this long; the statement in
 	// flight runs on, to its end or its timeout. Non-positive starts none.
 	RunBudget time.Duration
-	// Ends a statement. The run then fails, and the next one starts where it
-	// did.
+	// Ends a statement. The run then keeps what it read before and fails, and
+	// the next one starts with that statement's stretch.
 	StatementTimeout time.Duration
 }
 
@@ -226,7 +226,9 @@ func writeOperatorBlockTraffic(
 // settings.MaxChunks statements within settings.RunBudget, and adds each
 // provider network's bytes to its block. A block's reads of one run commit in
 // one transaction with its cursor (writeOperatorBlockTraffic); reads a
-// concurrent run beat are dropped, and this run stops. It then deletes the
+// concurrent run beat are dropped, and this run stops. A statement that fails
+// or outlasts settings.StatementTimeout ends the run with its error, once the
+// reads before it are written. A run that got through then deletes the
 // rollup rows of one block whose award has committed or that the daily award
 // recorded expired (removeFinishedOperatorBlockTraffic). Without an earning
 // boundary there are no operator block awards, and it reads nothing. Returns
@@ -251,11 +253,15 @@ func AdvanceOperatorBlockTrafficRollup(
 	readable := func() bool {
 		return chunkCount < settings.MaxChunks && 0 < settings.ChunkDuration && server.NowUtc().Before(deadline)
 	}
-	for readable() {
+	var readErr error
+	for readErr == nil && readable() {
 		cursor, ok := nextOperatorBlockTraffic(ctx, cutoff, settled)
 		if !ok {
+			// no block has more settled sweep time to read
+			observeOperatorBlockTrafficReadThrough(settled)
 			break
 		}
+		observeOperatorBlockTrafficReadThrough(cursor.readThrough)
 		traffic := newOperatorBlockTraffic()
 		readThrough := cursor.readThrough
 		for readable() {
@@ -267,7 +273,12 @@ func AdvanceOperatorBlockTrafficRollup(
 				break
 			}
 			// as the award reads (readOperatorBlockTraffic)
-			for _, row := range readOperatorBlockSweeps(ctx, readThrough, chunkEnd, cutoff, settings.StatementTimeout) {
+			rows, err := readOperatorBlockSweeps(ctx, readThrough, chunkEnd, cutoff, settings.StatementTimeout)
+			if err != nil {
+				readErr = err
+				break
+			}
+			for _, row := range rows {
 				traffic.add(row)
 			}
 			readThrough = chunkEnd
@@ -281,10 +292,14 @@ func AdvanceOperatorBlockTrafficRollup(
 			break
 		}
 		glog.Infof("[obt]block %d read through %s: %d sweeps of %d networks added\n", cursor.block, readThrough.Format(time.RFC3339), traffic.sweepCount, len(traffic.payees))
+		observeOperatorBlockTrafficReadThrough(readThrough)
 		if readThrough.Before(cursor.windowEnd) {
-			// settled, or the run's bounds
+			// settled, the run's bounds or a failed read
 			break
 		}
+	}
+	if readErr != nil {
+		return chunkCount, readErr
 	}
 	removeFinishedOperatorBlockTraffic(ctx)
 	return chunkCount, nil

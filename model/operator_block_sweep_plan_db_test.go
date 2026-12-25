@@ -100,7 +100,12 @@ func TestOperatorBlockSweepsLookUpTheirContracts(t *testing.T) {
 		server.Testing_PartitionContractsFrom(ctx, oldDay)
 
 		conn := acquireContractLifecycleTestConnection(t, ctx)
-		defer conn.Release()
+		defer func() {
+			// the pool hands the connection to the next test
+			server.RaisePgResult(conn.Exec(ctx, `RESET random_page_cost`))
+			server.RaisePgResult(conn.Exec(ctx, `RESET effective_cache_size`))
+			conn.Release()
+		}()
 		// production's page cost, and a cache far smaller than the contract
 		// days, as production's is
 		server.RaisePgResult(conn.Exec(ctx, `SET random_page_cost = 1.1`))
