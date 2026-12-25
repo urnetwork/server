@@ -14,8 +14,9 @@ import (
 )
 
 type NetworkUser struct {
-	UserId          server.Id                   `json:"user_id"`
-	UserAuth        *string                     `json:"user_auth,omitempty"`
+	UserId   server.Id `json:"user_id"`
+	UserAuth *string   `json:"user_auth,omitempty"`
+	// the account proved UserAuth (networkUserAddressVerified); false without one
 	Verified        bool                        `json:"verified"`
 	AuthType        string                      `json:"auth_type"`
 	NetworkName     string                      `json:"network_name"`
@@ -30,6 +31,7 @@ type NetworkUser struct {
 type NetworkUserUserAuth struct {
 	UserAuth     string       `json:"user_auth,omitempty"`
 	AuthType     UserAuthType `json:"auth_type"`
+	Verified     bool         `json:"-"`
 	PasswordHash []byte       `json:"-"`
 	PasswordSalt []byte       `json:"-"`
 }
@@ -77,7 +79,6 @@ func GetNetworkUser(
 				network_user.user_id,
 				network_user.auth_type,
 				network_user.user_auth,
-				network_user.verified,
 				network_user.wallet_address,
 				network.network_name
 			FROM network_user
@@ -96,7 +97,6 @@ func GetNetworkUser(
 					&networkUser.UserId,
 					&networkUser.AuthType,
 					&networkUser.UserAuth,
-					&networkUser.Verified,
 					&networkUser.WalletAddress,
 					&networkUser.NetworkName,
 				))
@@ -127,6 +127,8 @@ func GetNetworkUser(
 	userAuths, err := getUserAuths(userId, ctx)
 	server.Raise(err)
 	networkUser.UserAuths = userAuths
+
+	networkUser.Verified = networkUserAddressVerified(networkUser.UserAuth, userAuths, ssoAuths)
 
 	/**
 	 * Get wallet auths for the user
@@ -165,6 +167,29 @@ func GetNetworkUser(
 	}
 
 	return networkUser
+}
+
+// Whether the account proved the address: a code verified its password sign-in
+// with the address, or an SSO provider verified the address for its sign-in.
+// Another verified sign-in of the account says nothing about this one.
+// network_user.verified is not read: a verification writes the sign-in's row
+// alone.
+func networkUserAddressVerified(userAuth *string, userAuths []NetworkUserUserAuth, ssoAuths []NetworkUserSsoAuth) bool {
+	normalUserAuth, _ := NormalUserAuthV1(userAuth)
+	if normalUserAuth == nil {
+		return false
+	}
+	for _, a := range userAuths {
+		if a.Verified && a.UserAuth == *normalUserAuth {
+			return true
+		}
+	}
+	for _, a := range ssoAuths {
+		if a.UserAuth != nil && *a.UserAuth == *normalUserAuth {
+			return true
+		}
+	}
+	return false
 }
 
 /**
@@ -563,6 +588,7 @@ func getUserAuths(
 			SELECT
 				user_auth,
 				auth_type,
+				verified,
 				password_hash,
 				password_salt
 			FROM network_user_auth_password
@@ -580,6 +606,7 @@ func getUserAuths(
 				server.Raise(result.Scan(
 					&userAuth.UserAuth,
 					&userAuth.AuthType,
+					&userAuth.Verified,
 					&userAuth.PasswordHash,
 					&userAuth.PasswordSalt,
 				))
