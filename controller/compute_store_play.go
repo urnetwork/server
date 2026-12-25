@@ -383,36 +383,45 @@ func (self *ComputePlayStore) periodGrant(ctx context.Context, product *sidecar.
 }
 
 // The start of the plan whose billing date end is: old's own, or, where old replaced another within a month and kept
-// that one's date, the start of the one it replaced, which Play is asked for. Only a month that ends on a short month's
-// last day needs it, since it may have begun on a later day than its end's; any other begins a month before its end.
-// start, the replacement's, where Play does not say when old began.
+// that one's date, the start of the one it replaced, which Play is asked for. Two cases need it: a month that ends on a
+// short month's last day, which may have begun on a later day than its end's, and an end within MonthDriftMax of old's
+// own billing date but not on it, since old may have replaced another in the same sitting. Any other month begins a month
+// before its end. start, the replacement's, where Play does not say when old began.
 func (self *ComputePlayStore) billedStart(ctx context.Context, old *computePlaySubscription, start time.Time, end time.Time) (time.Time, error) {
 	oldStart, err := time.Parse(time.RFC3339, old.StartTime)
 	if err != nil {
 		// only the replacement's own dates tell
 		return start, nil
 	}
-	if end = end.UTC(); 31 <= end.Day() || end.AddDate(0, 0, 1).Day() != 1 {
+	end = end.UTC()
+	_, billed := computePlayBilledMonth(oldStart, end, self.settings.MonthDriftMax)
+	if !billed && (31 <= end.Day() || end.AddDate(0, 0, 1).Day() != 1) {
 		return oldStart, nil
 	}
+	// the plan whose billing date is the nearest to end, the later of two as near
+	nearestStart, nearest, found := oldStart, time.Duration(0), false
 	plan, planStart := old, oldStart
 	for replacedCount := 0; ; replacedCount += 1 {
-		if _, billed := computePlayBilledMonth(planStart, end, self.settings.MonthDriftMax); billed {
-			return planStart, nil
+		_, apart := computePlayNearestMonth(planStart, end)
+		if found && nearest <= apart {
+			return nearestStart, nil
 		}
-		if plan.LinkedPurchaseToken == "" || self.settings.ReplacedPlanMaxCount <= replacedCount {
-			return oldStart, nil
+		if apart <= self.settings.MonthDriftMax {
+			nearestStart, nearest, found = planStart, apart, true
+		}
+		if found && nearest == 0 || plan.LinkedPurchaseToken == "" || self.settings.ReplacedPlanMaxCount <= replacedCount {
+			return nearestStart, nil
 		}
 		plan, err = self.subscription(ctx, plan.LinkedPurchaseToken)
 		if computePlayGone(err) {
-			return oldStart, nil
+			return nearestStart, nil
 		}
 		if err != nil {
 			return time.Time{}, err
 		}
 		planStart, err = time.Parse(time.RFC3339, plan.StartTime)
 		if err != nil {
-			return oldStart, nil
+			return nearestStart, nil
 		}
 	}
 }
