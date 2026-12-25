@@ -107,6 +107,7 @@ func (self *userTeePatience) send(attempt *http.Request) (*http.Response, time.D
 		return nil, 0, err
 	}
 	answer.Body = io.NopCloser(bytes.NewReader(body))
+	showUserTee(userTeeLaptop, userTeeCodexShown, string(body))
 	seconds, err := strconv.Atoi(answer.Header.Get("Retry-After"))
 	if err != nil || seconds < 1 || !bytes.Contains(body, []byte(strconv.Quote(string(sidecar.InferErrorCapacity)))) {
 		// any other refusal is the run's end
@@ -154,8 +155,14 @@ var errUserTeeRowFreed = errors.New("the seller account's row is free again")
 // TEE-2's Also on a cold broker: 16 of her Codex runs start together while the account's row is taken. Each is told to
 // come back, comes back, and is served once and paid once.
 func TestE2eUserTee2ColdBroker(t *testing.T) {
+	const errand, answer = "Willow canary: count the berths.", "Maple canary: three berths."
 	machines := userTeeMachines(4)
-	args := userTeeFastWorldArgs(machines, machines[0], userTeeRecorded, "Done.")
+	args := userTeeFastWorldArgs(machines, machines[0], userTeeRecorded)
+	// her app has none of these runs, so her Codex says what came of them
+	args.Close = func(closing *caseClose) {
+		leaveUserTeeChecks(closing, userTeeRecorded)
+		closing.Screens().Says(userTeeLaptop, userTeeCodexShown, answer, string(sidecar.InferErrorCapacity))
+	}
 	args.Deps = func(_ *userTeeWorld, deps *computeservice.ComputeEngineDeps) {
 		// the shipped half minute, twice, would be a good part of the case
 		deps.Tee.Account.CapacityRetryAfter = 5 * time.Second
@@ -166,7 +173,9 @@ func TestE2eUserTee2ColdBroker(t *testing.T) {
 		defer gateway.close()
 		patience := &userTeePatience{next: gateway.client.Transport}
 		gateway.client.Transport = patience
-		runs := &userTeeRuns{person: dana, gateway: gateway, atOnce: userTeeCodexCount}
+		plantUserTee("errand", errand)
+		plantUserTee("answer", answer)
+		runs := &userTeeRuns{person: dana, gateway: gateway, atOnce: userTeeCodexCount, errand: errand, answer: answer}
 		runs.reset()
 		together := func() {
 			free := world.holdAccountRow(ctx)

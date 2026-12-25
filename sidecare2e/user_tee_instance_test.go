@@ -36,6 +36,8 @@ import (
 const (
 	// The name the person's Codex has her grant under.
 	userTeeCodex = "dana-codex"
+	// What the shared close calls the terminal her Codex runs in.
+	userTeeCodexShown = "her Codex"
 	// How many of her Codex runs are at work at once at most, under the gateway's own limit.
 	userTeeCodexCount = 16
 )
@@ -751,7 +753,11 @@ type userTeeRuns struct {
 	person  *userTeePerson
 	gateway *userTeeGateway
 	// how many Codex runs are at work at once, at most userTeeCodexCount
-	atOnce   int
+	atOnce int
+	// what each Codex run is asked and answered where the close looks at her Codex, which then shows both; a plain errand
+	// where errand is empty
+	errand   string
+	answer   string
 	runCount int
 	// the seller's calls before the runs counted
 	base int
@@ -791,6 +797,10 @@ func (self *userTeeRuns) agents(ctx context.Context, count int) {
 func (self *userTeeRuns) codex(ctx context.Context, count int) {
 	t := self.person.world.t
 	t.Helper()
+	errand, answered := "Run one errand.", "Done."
+	if self.errand != "" {
+		errand, answered = self.errand, self.answer
+	}
 	for done := 0; done < count; {
 		// read before the device forgets the pairs of the runs used longest ago
 		batch := min(count-done, 500)
@@ -799,13 +809,18 @@ func (self *userTeeRuns) codex(ctx context.Context, count int) {
 		for range batch {
 			slots <- struct{}{}
 			self.runCount += 1
-			self.person.world.script("Done.")
+			self.person.world.script(answered)
 			token, exit := self.gateway.codex(ctx)
 			go func() {
 				defer func() { <-slots }()
 				defer exit()
-				if status, answer, err := self.gateway.call(ctx, token, "Run one errand.", ""); err != nil || status != http.StatusOK || !strings.Contains(answer, "Done.") {
+				status, answer, err := self.gateway.call(ctx, token, errand, "")
+				if err != nil || status != http.StatusOK || !strings.Contains(answer, answered) {
 					failures <- fmt.Errorf("the gateway's answer: %d %s, %v", status, answer, err)
+					return
+				}
+				if self.errand != "" {
+					showUserTee(userTeeLaptop, userTeeCodexShown, errand+"\n"+answer)
 				}
 			}()
 		}
