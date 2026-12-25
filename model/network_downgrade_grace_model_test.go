@@ -246,10 +246,15 @@ func TestNetworkQuotaLimitsGraceFields(t *testing.T) {
 			// a rerun keeps the first end
 			connect.AssertEqual(t, StartNetworkDowngradeGraceInTx(ctx, tx, networkId, end.Add(testGraceDay)), false)
 		})
+		asked := time.Now().Truncate(time.Millisecond)
 		limits := NetworkQuotaLimits(ctx, networkId)
 		connect.AssertEqual(t, limits.GraceKind, NetworkDowngradeGraceKindLapse)
 		connect.AssertEqual(t, limits.GraceEndTime.Equal(end), true)
 		connect.AssertEqual(t, limits.StoredByteCount, int64(777))
+		// the count says when it was read (QD-1240)
+		if counted := limits.StoredByteTime; counted == nil || counted.Before(asked) || counted.After(time.Now()) {
+			t.Fatalf("a count read after %s says it was at %v", asked, counted)
+		}
 
 		chosenEnd := end.Add(-60 * testGraceDay)
 		server.Tx(ctx, func(tx server.PgTx) {
@@ -275,10 +280,13 @@ func TestNetworkQuotaLimitsGraceFields(t *testing.T) {
 		warm.SnapshotTtl = time.Hour
 		restore := Testing_SetNetworkDowngradeGraceSettings(warm)
 		connect.AssertEqual(t, NetworkDowngradeGraceOf(ctx, networkId).Kind, NetworkDowngradeGraceKindChosen)
+		counted := NetworkQuotaLimits(ctx, networkId).StoredByteTime
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_quota_state SET grace_kind = 'lapse' WHERE network_id = $1`, networkId))
 		})
 		connect.AssertEqual(t, NetworkDowngradeGraceOf(ctx, networkId).Kind, NetworkDowngradeGraceKindChosen)
+		// and the count keeps the time of its one read
+		connect.AssertEqual(t, NetworkQuotaLimits(ctx, networkId).StoredByteTime.Equal(*counted), true)
 		restore()
 
 		server.Tx(ctx, func(tx server.PgTx) {

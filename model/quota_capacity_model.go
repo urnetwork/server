@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 
@@ -88,8 +89,11 @@ func NetworkQuotaLimits(ctx context.Context, networkId server.Id) *sidecar.Quota
 		return quotaLimits
 	}
 	// the hosted count, §11.12's wizard's room (QD-1581), where the network stores, and its grace,
-	// from the snapshot with no Postgres read on a warm path (R-QUOTA-5)
-	quotaLimits.StoredByteCount = networkHostedStoredByteCountOf(ctx, networkId)
+	// from the snapshot with no Postgres read on a warm path (R-QUOTA-5). The count's time is the snapshot's read
+	// (QD-1240): no row says when a network last stored something, and none should.
+	counted := networkDowngradeGraceSnapshotLocal.get(ctx, networkId)
+	storedByteTime := counted.loadTime.UTC().Truncate(time.Millisecond)
+	quotaLimits.StoredByteCount, quotaLimits.StoredByteTime = counted.storedByteCount, &storedByteTime
 	hosting := networkStorageHostingOf(ctx, networkId)
 	if storage, ok := networkQuotaLimitsStorage(tier, hosting); ok && !networkSidecarLimitHasRow(ctx, nil, networkId, quotaStorageLimitKey) {
 		quotaLimits.Limits[quotaStorageLimitKey] = storage
