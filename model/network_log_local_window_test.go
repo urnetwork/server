@@ -140,6 +140,50 @@ func TestNetworkLogLocalFromTheWindowThatOpensWithNoWrite(t *testing.T) {
 	})
 }
 
+// Through a Pro plan change's window api goes on with the log: the contract gate judges the network by its head, and
+// its reaps and activations land. Once the window ends or its Pro does, the log is frozen as in any grace.
+func TestAclHeadsAndTicksGoOnThroughAPlanChange(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingGraceSettings(t)
+		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true}))
+		networkId, _ := testingPlanChangeNetwork(t, ctx)
+		require := func(name string, live bool) {
+			t.Helper()
+			if listed := testingAclHeadListed(t, ctx, networkId); listed != live {
+				t.Errorf("%s: the gates' heads list the network %t", name, listed)
+			}
+			if frozen, err := NetworkAclLogFrozenInGrace(ctx, networkId); err != nil || frozen == live {
+				t.Errorf("%s: its ticks are frozen %t, %v", name, frozen, err)
+			}
+		}
+		setEnd := func(end time.Time) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE network_quota_state SET grace_end_time = $2 WHERE network_id = $1`, networkId, end))
+			})
+		}
+		require("in the window", true)
+		connect.AssertEqual(t, configLogHandbackAppendCheck(ctx, networkId), nil)
+
+		end := *testingGraceRow(t, ctx, networkId).endTime
+		setEnd(server.NowUtc().Add(-time.Minute))
+		require("past the window's end", false)
+		setEnd(end)
+		require("in the window again", true)
+
+		// its own store takes the log over
+		server.Tx(ctx, func(tx server.PgTx) {
+			recordConfigLogHandbackInTx(ctx, tx, networkId)
+		})
+		require("once its own store has the log", false)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_config_handback WHERE network_id = $1`, networkId))
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET end_time = $2 WHERE network_id = $1`, networkId, server.NowUtc().Add(-time.Minute)))
+		})
+		require("once its Pro lapsed", false)
+	})
+}
+
 // A network that takes a compute plan in its plan change's window keeps its log at api, whose entries never stopped:
 // nothing waits for a hand-back, whether the plan's own transaction or the pass ends the window. One whose own store
 // had the log stopped in that window still waits for it.
