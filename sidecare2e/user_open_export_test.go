@@ -36,7 +36,7 @@ const (
 // in it is set beforehand.
 type open10Picker struct {
 	stateLock sync.Mutex
-	// where the person sends the file, nil while she closes the sheet instead
+	// where the person sends the file, nil while she closes the sheet instead, which the apps' hosts answer with nothing
 	picked *sidecar.FileDestination
 	// the folder a copy is saved to, "" for a target that is another app
 	folder string
@@ -62,7 +62,7 @@ func (self *open10Picker) open(action, fileJson string) (string, error) {
 	}
 	self.files, self.actions = append(self.files, file), append(self.actions, action)
 	if self.picked == nil {
-		return "", errors.New("the person closed the sheet")
+		return "", nil
 	}
 	if self.folder != "" {
 		if err := os.WriteFile(filepath.Join(self.folder, file.Name), file.Content, 0o600); err != nil {
@@ -248,6 +248,72 @@ func open10Want(t testing.TB, when, path, text string) {
 	t.Helper()
 	if data, err := os.ReadFile(path); err != nil || string(data) != text {
 		t.Errorf("%s, %s holds %d bytes that are not the exported file's %d: %v", when, filepath.Base(path), len(data), len(text), err)
+	}
+}
+
+// Shares and exports the file at path, which no editor takes, from its card in the laptop's app and from her shell. The
+// file goes whole, no screen shows it, and the vault holds each copy she took and none for the sheet she closed.
+func (self *userParDesk) handOver(ctx context.Context, t testing.TB, screen *userOpenScreen, repoId sidecar.Id, path, content, agentId string) {
+	t.Helper()
+	const phoneApp, folderName = "Mail", "Studio"
+	name, sheet := filepath.Base(path), &open10Picker{}
+	screen.picker.sheet = sheet
+	defer func() { screen.picker.sheet = nil }()
+	card := screen.card(ctx, t, path, agentId)
+	take := func(what string, share bool) {
+		t.Helper()
+		if shown := screen.pressed(ctx, t, what, func() { screen.view.HandOver(card.Path, share) }); shown.Revision != nil || shown.Text != "" || shown.Cards == nil {
+			t.Errorf("%s left the card for %s", what, shown)
+		}
+	}
+	take("a Share whose sheet she closed", true)
+	sheet.pick("share", phoneApp, "")
+	take("the card's Share", true)
+	studio, shell := filepath.Join(t.TempDir(), folderName), filepath.Join(t.TempDir(), "shell")
+	if err := errors.Join(os.Mkdir(studio, 0o700), os.Mkdir(shell, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	sheet.pick("folder", folderName, studio)
+	take("the card's Export", false)
+	sheet.check(t, name, content, "share", "share", "export")
+	open10Want(t, "after the card's Export", filepath.Join(studio, name), content)
+
+	command := self.laptop.cli.command(ctx, self.laptop.cli.executable, "open", userOpenAddress(t, self.laptop.core, repoId, path))
+	command.Dir = shell
+	window := startUserPar12Console(t, command, "Dana's shell")
+	window.awaitText(ctx, t, "where the copy goes", name+"  "+userOpenNotHere, open10ExportsWarn, "Export to [")
+	window.press(t, userPar12Enter)
+	window.ended(ctx, t)
+	if painted := window.painted(); !strings.Contains(painted, "Exported to ") {
+		t.Errorf("ur open ended with %q", painted)
+	}
+	open10Want(t, "after ur open", filepath.Join(shell, name), content)
+
+	userBot4Flush(ctx, t, self.laptop.writer)
+	reader, targets, sum := self.reader.Reader(), []string{}, sha256.Sum256([]byte(content))
+	if err := reader.Sync(ctx, self.vaultId); err != nil {
+		t.Fatalf("read the vault on the other computer: %v", err)
+	}
+	entries, _ := reader.EntriesOfKinds(self.vaultId, 0, sidecar.RecordKindDisclosure)
+	for _, entry := range entries {
+		body := &protocol.DisclosureBody{}
+		if err := proto.Unmarshal(entry.Body, body); err != nil {
+			t.Fatal(err)
+		}
+		link := body.GetFile()
+		if link.GetPath() != path {
+			continue
+		}
+		if body.GetAct() != sidecar.RecordDisclosureActFile || link.GetKind() != open10Exported || link.GetWho() != 1 || len(link.GetAgentId()) != 0 ||
+			!bytes.Equal(link.GetRepoId(), repoId.Bytes()) || !bytes.Equal(link.GetSha256(), sum[:]) || bytes.Contains(entry.Body, []byte(content)) {
+			t.Errorf("a copy of %s is recorded as %v", path, body)
+		}
+		targets = append(targets, fmt.Sprintf("%d %s", body.GetDestination(), body.GetTarget()))
+	}
+	slices.Sort(targets)
+	want := []string{fmt.Sprintf("%d %s", open10ToSheet, phoneApp), fmt.Sprintf("%d %s", open10ToFolder, folderName), fmt.Sprintf("%d shell", open10ToFolder)}
+	if !slices.Equal(targets, want) {
+		t.Errorf("the vault holds the copies of %s to %q, want %q", path, targets, want)
 	}
 }
 

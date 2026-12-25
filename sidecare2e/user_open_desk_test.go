@@ -166,6 +166,7 @@ type userOpenScreen struct {
 	changed  *connect.Monitor
 	// The app's device where the desk's app runs over the daemon and brings none.
 	device *sdk.DeviceLocal
+	picker *userOpenPicker
 }
 
 // What the file screen shows.
@@ -210,19 +211,34 @@ type userOpenMember struct{}
 // See sdk.FileEditorGuard.
 func (userOpenMember) VerifyFileMember() bool { return true }
 
-// The platform's pickers. ur's editor hands a file to nothing else, so a case that shares none fails where one opens.
-type userOpenPicker struct{ t testing.TB }
+// The platform's pickers. ur's editor hands a file to nothing else, so a case fails where one opens before it gave the
+// person a sheet.
+type userOpenPicker struct {
+	t testing.TB
+	// Set between two presses on the screen, whose worker alone reads it.
+	sheet *open10Picker
+}
 
-func (self userOpenPicker) refuse(what string) (string, error) {
+func (self *userOpenPicker) refuse(what string) (string, error) {
 	self.t.Errorf("the app opened %s, which nobody asked for", what)
 	return "", errors.New("no picker here")
 }
 
 // See sdk.SidecarFileHost.
-func (self userOpenPicker) Share(string) (string, error) { return self.refuse("a share sheet") }
+func (self *userOpenPicker) Share(fileJson string) (string, error) {
+	if self.sheet != nil {
+		return self.sheet.Share(fileJson)
+	}
+	return self.refuse("a share sheet")
+}
 
 // See sdk.SidecarFileHost.
-func (self userOpenPicker) Export(string) (string, error) { return self.refuse("a file picker") }
+func (self *userOpenPicker) Export(fileJson string) (string, error) {
+	if self.sheet != nil {
+		return self.sheet.Export(fileJson)
+	}
+	return self.refuse("a file picker")
+}
 
 // The phone's file screen.
 func (self *userOpenPhone) screen(t testing.TB) *userOpenScreen {
@@ -245,8 +261,8 @@ func (self *userParDesk) screen(ctx context.Context, t testing.TB) *userOpenScre
 
 func newUserOpenScreen(t testing.TB, on string, settings *userParDeskSettings, device *sdk.DeviceLocal, app *sdk.Sidecar) *userOpenScreen {
 	t.Helper()
-	screen := &userOpenScreen{on: on, view: device.OpenFileEditorViewController(), settings: settings, changed: connect.NewMonitor()}
-	if !app.Files().AttachEditorWithHost(screen.view, userOpenMember{}, userOpenPicker{t: t}) {
+	screen := &userOpenScreen{on: on, view: device.OpenFileEditorViewController(), settings: settings, changed: connect.NewMonitor(), picker: &userOpenPicker{t: t}}
+	if !app.Files().AttachEditorWithHost(screen.view, userOpenMember{}, screen.picker) {
 		t.Fatal("the app could not attach its file screen")
 	}
 	screen.view.AddListener(screen)
