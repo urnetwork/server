@@ -50,7 +50,10 @@ func TestHasTemplateVariantIgnoresTheDefaultFallback(t *testing.T) {
 // to decide on app_open_48h, which is written only after a landing click: its
 // holdout gets no email, so the metric was zero there by construction (6 of
 // 1,313 control and 0 of 130 holdout networks in email_sequence's last
-// cohorts). offer_screen_2 had no base_rate.
+// cohorts). offer_screen_2 had no base_rate. Since the owner's decisions of
+// 2026-11-30 email_sequence_2 decides on pro_start_d1_14d, a draft has no rate
+// before it starts, and offer_never_connected_1, whose metric had no control
+// rate before its start, takes one from its first matured week.
 func TestOnboardingRegistryRestartsCanDecide(t *testing.T) {
 	data := configRepoFile(t, filepath.Join("main", "onboarding.yml"))
 	var y onboardingYaml
@@ -69,6 +72,9 @@ func TestOnboardingRegistryRestartsCanDecide(t *testing.T) {
 		if _, holdout := e.Variants[ExperimentVariantHoldout]; holdout && e.Surface == ExperimentSurfaceEmailSequence && e.PrimaryMetric == "app_open_48h" {
 			t.Errorf("%s decides on app_open_48h, which its mail-less holdout cannot reach", e.Id)
 		}
+		if e.Status == ExperimentStatusDraft || e.Id == "offer_never_connected_1" && e.BaseRate == 0 {
+			continue
+		}
 		if e.BaseRate <= 0 || 1 <= e.BaseRate {
 			t.Errorf("%s has no planned base_rate in (0, 1): %g", e.Id, e.BaseRate)
 		}
@@ -77,8 +83,8 @@ func TestOnboardingRegistryRestartsCanDecide(t *testing.T) {
 	if restart == nil {
 		t.Fatal("email_sequence_2 is not in the registry")
 	}
-	if restart.PrimaryMetric != "connect_7d" || restart.BaseRate != 0.72 {
-		t.Errorf("email_sequence_2 decides on %s at a base rate of %g, want connect_7d at 0.72", restart.PrimaryMetric, restart.BaseRate)
+	if restart.PrimaryMetric != "pro_start_d1_14d" || restart.BaseRate != 0.0012 {
+		t.Errorf("email_sequence_2 decides on %s at a base rate of %g, want pro_start_d1_14d at 0.0012", restart.PrimaryMetric, restart.BaseRate)
 	}
 	offer := byId["offer_screen_2"]
 	if offer == nil {
