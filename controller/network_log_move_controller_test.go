@@ -664,6 +664,100 @@ func TestNetworkStorageMoveOfARemovedDevice(t *testing.T) {
 	})
 }
 
+// A device whose storage has still to come may be lost before its person said yes there, so that it told of no move. The page
+// asks about it as about one that broke off, once it wasn't heard for a day or was removed. An Owner's device alone reads when
+// each device was last heard, and only while the log names a source.
+func TestNetworkStorageMoveOfADeviceLostBeforeItsYes(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		move := newLogMoveTest(t, ctx, "log-move-silent")
+		clientId := *move.clientSession.ByJwt.ClientId
+		ownerSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: move.networkId, UserId: move.userId, NetworkName: "log-move-silent"})
+		read := func(clientSession *session.ClientSession) *NetworkStorageMoveResult {
+			t.Helper()
+			result, err := NetworkStorageMoveGet(clientSession)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result
+		}
+		run := func(sql string, args ...any) {
+			t.Helper()
+			server.Tx(ctx, func(tx server.PgTx) { server.RaisePgResult(tx.Exec(ctx, sql, args...)) })
+		}
+		// the last connection of a device that signed in two days ago ended at that time, nil for one that is connected
+		ended := func(at *time.Time) {
+			t.Helper()
+			run(`UPDATE network_client SET auth_time = $2 WHERE client_id = $1`, clientId, server.NowUtc().Add(-48*time.Hour))
+			run(`DELETE FROM network_client_connection WHERE client_id = $1`, clientId)
+			run(`
+				INSERT INTO network_client_connection (client_id, connection_id, connected, connect_time, disconnect_time, connection_host, connection_service, connection_block)
+				VALUES ($1, $2, $3, $4, $5, 'host', 'connect', 'block')
+			`, clientId, server.NewId(), at == nil, server.NowUtc().Add(-47*time.Hour), at)
+		}
+		move.designate()
+		move.must(move.run(NetworkLogMoveStepReserve))
+		ended(nil)
+		if result := read(move.clientSession); len(result.Moves) != 0 || len(result.Devices) != 0 || result.Now != 0 {
+			t.Errorf("before the log is here: %+v", result)
+		}
+		move.must(move.run(""))
+
+		result := read(move.clientSession)
+		if len(result.Moves) != 0 || result.Now == 0 || len(result.Devices) != 1 || result.Devices[0].SidecarId != move.sidecarId || result.Devices[0].ClientId != clientId || result.Devices[0].HeardAt+time.Minute.Milliseconds() < result.Now {
+			t.Errorf("a connected device: %+v", result)
+		}
+		if result := read(ownerSession); len(result.Moves) != 0 || len(result.Devices) != 0 || result.Now != 0 {
+			t.Errorf("a sign-in that is no device: %+v", result)
+		}
+		lately, longAgo := server.NowUtc().Add(-23*time.Hour), server.NowUtc().Add(-25*time.Hour)
+		ended(&lately)
+		if result := read(ownerSession); len(result.Moves) != 0 {
+			t.Errorf("a device that was there yesterday: %+v", result.Moves[0])
+		}
+		ended(&longAgo)
+		requireLost := func(at string) {
+			t.Helper()
+			result := read(ownerSession)
+			if len(result.Moves) != 1 {
+				t.Fatalf("%s: %+v", at, result)
+			}
+			if lost := result.Moves[0]; !lost.Lost || lost.MigrationId != move.sidecarId || lost.SidecarId != move.sidecarId || lost.ClientId != clientId || lost.State == model.NetworkStorageMoveStateDone || lost.HeardAt <= 0 {
+				t.Errorf("%s: %+v", at, lost)
+			}
+		}
+		requireLost("a device not heard for more than a day")
+		ended(nil)
+		logMoveTestRemoveClient(ctx, clientId)
+		requireLost("a removed device")
+
+		// what it told of its move counts from then on
+		run(`UPDATE network_client SET active = true WHERE client_id = $1`, clientId)
+		if _, err := NetworkStorageMoveReport(&NetworkStorageMoveReportArgs{MigrationId: move.moveId, State: "moving", RepoCount: 5}, move.clientSession); err != nil {
+			t.Fatal(err)
+		}
+		if result := read(ownerSession); len(result.Moves) != 1 || result.Moves[0].Lost || result.Moves[0].MigrationId != move.moveId || result.Moves[0].SidecarId != move.sidecarId {
+			t.Errorf("a device that tells of its move: %+v", result)
+		}
+
+		// its turn is over
+		run(`DELETE FROM network_storage_move WHERE network_id = $1`, move.networkId)
+		logMoveTestRemoveClient(ctx, clientId)
+		sequencer, err := model.CurrentConfigLogSequencer()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sequencer.AppendStatement(ctx, move.networkId, move.world.SignAsOwner(bridge.SignedType_SIGNED_INDEXER_SET, &protocol.IndexerSet{
+			Header: move.world.Header(), SidecarId: move.sidecarId.Bytes(), Scope: protocol.IndexerScope_INDEXER_SCOPE_HOSTED, Retire: true,
+		})); err != nil {
+			t.Fatal(err)
+		}
+		if result := read(ownerSession); len(result.Moves) != 0 {
+			t.Errorf("after its turn: %+v", result.Moves[0])
+		}
+	})
+}
+
 // The person lost the device of a move that broke off before one object of the log lay here, and sets up a new one on a
 // plan that stores with us. Its first base waits for the deletion of the old move, also where nothing lies in the store:
 // what that deletion finds under the log's keys must never be the new log.

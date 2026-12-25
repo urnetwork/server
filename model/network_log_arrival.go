@@ -805,20 +805,94 @@ func GetNetworkLogDevices(ctx context.Context, networkId server.Id) (devices []*
 	return
 }
 
-// The devices that the network's log with us names as a source of its storage: a designation that stands. The act that
-// goes on without a lost device ends its own (owner decision 1292).
-func (self *ConfigLogSequencer) HostedStorageSources(ctx context.Context, networkId server.Id) (map[server.Id]bool, error) {
+// The devices that the network's log with us names as a source of its storage, in the order they move in: a designation
+// that stands. The act that goes on without a lost device ends its own (owner decision 1292). ownersDevice says whether
+// askerId is an Owner's device by that Owner's own consent.
+func (self *ConfigLogSequencer) HostedStorageSources(ctx context.Context, networkId server.Id, askerId server.Id) (sources []server.Id, ownersDevice bool, returnErr error) {
 	state, err := self.Core().State(ctx, sidecar.Id(networkId))
 	if err != nil {
-		return nil, configLogCoreReadError(err)
+		return nil, false, configLogCoreReadError(err)
 	}
-	sources := map[server.Id]bool{}
+	sources = []server.Id{}
 	if state != nil {
 		for _, source := range state.HostedStorageSources() {
-			sources[server.Id(source.SidecarId)] = true
+			sources = append(sources, server.Id(source.SidecarId))
 		}
+		ownersDevice = askerId != (server.Id{}) && state.OwnersOwnDevice(sidecar.Id(askerId), server.NowUtc())
 	}
-	return sources, nil
+	return
+}
+
+// A device of the network and when we last heard from it.
+type NetworkLogDeviceHeard struct {
+	SidecarId  server.Id
+	ClientId   server.Id
+	DeviceName string
+	DeviceSpec string
+	// Now where it is connected, else when its last connection ended or it last signed in.
+	HeardTime time.Time
+}
+
+// When we last heard from each of sidecarIds that is the network's, by its current client, a removed device's too.
+func GetNetworkLogDevicesHeard(ctx context.Context, networkId server.Id, sidecarIds []server.Id) (heard map[server.Id]*NetworkLogDeviceHeard, returnErr error) {
+	heard = map[server.Id]*NetworkLogDeviceHeard{}
+	if len(sidecarIds) == 0 {
+		return
+	}
+	now := server.NowUtc()
+	if r := server.HandleError(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			result, err := conn.Query(
+				ctx,
+				`
+					SELECT
+						sidecar_identity.sidecar_id, current.client_id,
+						COALESCE((SELECT device.device_name FROM device WHERE device.device_id = network_client.device_id), ''),
+						COALESCE((SELECT device.device_spec FROM device WHERE device.device_id = network_client.device_id), ''),
+						network_client.auth_time,
+						EXISTS (
+							SELECT 1 FROM network_client_connection
+							WHERE network_client_connection.client_id = current.client_id AND network_client_connection.connected
+						),
+						(
+							SELECT MAX(COALESCE(network_client_connection.disconnect_time, network_client_connection.connect_time))
+							FROM network_client_connection
+							WHERE network_client_connection.client_id = current.client_id
+						)
+					FROM sidecar_identity
+					INNER JOIN LATERAL (
+						SELECT sidecar_identity_binding.client_id
+						FROM sidecar_identity_binding
+						WHERE sidecar_identity_binding.sidecar_id = sidecar_identity.sidecar_id
+						ORDER BY sidecar_identity_binding.generation DESC
+						LIMIT 1
+					) current ON true
+					INNER JOIN network_client ON network_client.client_id = current.client_id
+					WHERE sidecar_identity.network_id = $1 AND sidecar_identity.sidecar_id = ANY($2::uuid[])
+				`,
+				networkId,
+				sidecarIds,
+			)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					device := &NetworkLogDeviceHeard{}
+					connected := false
+					var endTime *time.Time
+					server.Raise(result.Scan(&device.SidecarId, &device.ClientId, &device.DeviceName, &device.DeviceSpec, &device.HeardTime, &connected, &endTime))
+					switch {
+					case connected:
+						device.HeardTime = now
+					case endTime != nil && device.HeardTime.Before(*endTime):
+						device.HeardTime = *endTime
+					}
+					heard[device.SidecarId] = device
+				}
+			})
+		})
+	}); r != nil {
+		return nil, errors.New("when the network's devices were heard did not read")
+	}
+	return
 }
 
 // The current clients of the network's devices that do not stand fully admitted in state.
