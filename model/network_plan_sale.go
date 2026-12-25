@@ -73,7 +73,8 @@ func networkPlanSaleCheckWithQuery(ctx context.Context, query server.PgCanQuery,
 // log at home, by the rule of a network that pays nothing, and the team could not be bought any more, nor taken back. A
 // team whose log is here takes devices as ever, one that fell to Community included.
 //
-// It takes its turn with the network's conversion, which locks the network's row first.
+// It takes its turn with the network's conversion, which locks the network's row first. tx has to be read committed, as
+// a binding's is: the read after the lock must see a conversion that ended while it waited.
 func networkAwaitsTeamPaymentInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) (awaits bool) {
 	if !server.SidecarMg6Linked() || !server.SidecarMg2Linked() {
 		return false
