@@ -315,9 +315,11 @@ func TestE2eUserHimp7Report(t *testing.T) {
 		}
 		world.host.quote = dana.quote
 		himp7Policy(t, world.phone.core)
+		// evs took the install and its answer is lost: one program and one pull request come of it
+		filed := qualification.disturb(t, world.World, userLostPush(1, world.vault))
 		installed, _ := world.install(ctx, t, "evals", himp7Repository)
+		filed()
 		dana.program = installed.Program
-		qualification.checkpoint(t, world.World)
 
 		// Also. with drafts off, as they start, the suite runs its three arms and prices no drafting model
 		if setting := dana.setting(t); setting.DraftModel != "" || dana.quoted.Load() != 0 {
@@ -338,13 +340,14 @@ func TestE2eUserHimp7Report(t *testing.T) {
 			t.Errorf("drafts past the run's budget can be turned on: %s", raw)
 		}
 		dana.runNanoUsd.Store(himp7RunNanoUsd)
-		// 162 more runs at $0.01 and two sessions at $0.05
+		// 162 more runs at $0.01 and two sessions at $0.05. Her one yes stands though the answer to it is lost
+		approved := qualification.disturb(t, world.World, userLostPushBy(world.phone.core.Identity().ClientId, world.vault))
 		chosen := dana.choose(ctx, t, himp7Drafter, "Drafts use "+himp7Drafter+" (none). Two private sessions and comparisons add up to $1.72 per run.",
 			"This acknowledges disclosure inference:engy version 1 for these drafts alone.")
 		if chosen.Drafts.ExtraNanoUsd != 1_720_000_000 || chosen.RunNanoUsd < chosen.Drafts.ExtraNanoUsd {
 			t.Errorf("the drafts add %+v to a run of %d", chosen.Drafts, chosen.RunNanoUsd)
 		}
-		qualification.checkpoint(t, world.World)
+		approved()
 
 		// a no to the cost opens no run and asks no model
 		plan := func() *sidecar.ProgramEvalDraftPlan {

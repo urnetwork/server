@@ -17,6 +17,7 @@ import (
 
 	"github.com/miekg/dns"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/taskworker/work"
@@ -26,11 +27,24 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// The Owner's confirmed deletion, as the app posts it.
-func deleteUserTeam9ByApi(ctx context.Context, t testing.TB, world *World, team *WorldTeam) {
+// The Owner's confirmed deletion, as the app posts it, at the next point of the case. Where a chaos run loses api's answer
+// the Team is deleted all the same, and her role in it with it: asked again, api refuses her and deletes nothing more.
+func deleteUserTeam9ByApi(ctx context.Context, t testing.TB, world *World, team *WorldTeam, qualification *userTeamQualification) {
 	t.Helper()
 	stands := &merge6World{computeLedgerWorld: &computeLedgerWorld{World: world}}
-	status, result := stands.deleteTeam(ctx, t, &merge6Team{WorldTeam: team})
+	deleted := &merge6Team{WorldTeam: team}
+	if status, body, lost := qualification.loseAnswer(t, world, "/network/team-delete", func() (int, []byte, error) {
+		defer stands.answerNoSubscription(t, deleted)()
+		return world.T3().Api().Call(ctx, http.MethodPost, "/network/team-delete", team.Owner.Root, &model.DeleteNetworkTeamArgs{
+			NetworkId: team.NetworkId, NetworkName: team.networkName, MemberId: server.Id(team.Owner.MemberId),
+		})
+	}); lost {
+		if status != http.StatusForbidden || !model.IsNetworkDeleted(ctx, team.NetworkId) {
+			t.Fatalf("delete the Team again: HTTP %d %s, deleted %t", status, body, model.IsNetworkDeleted(ctx, team.NetworkId))
+		}
+		return
+	}
+	status, result := stands.deleteTeam(ctx, t, deleted)
 	if status != http.StatusOK || result == nil || result.Error != nil || !model.IsNetworkDeleted(ctx, team.NetworkId) {
 		t.Fatalf("delete the Team: HTTP %d, %+v", status, result)
 	}
@@ -93,10 +107,9 @@ func TestE2eUserTeam9EnclavesEnd(t *testing.T) {
 		ben.change(ctx, stopped, false)
 		ben.awaitState(ctx, stopped.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
 		other := bea.mustLaunch(ctx, bea.newSpec("bea-builds"))
-		qualification.checkpoint(t, world.World, userTeamApi)
 
 		networkId := ben.networkId()
-		deleteUserTeam9ByApi(ctx, t, world.World, team)
+		deleteUserTeam9ByApi(ctx, t, world.World, team, qualification)
 		for _, ended := range []struct {
 			name   string
 			target sidecar.EnclaveLifecycleTarget
@@ -164,7 +177,7 @@ func projectUserTeam9MailRoutes(ctx context.Context, t testing.TB, cursor *model
 // A sender on the internet reached a member of the Team. Once the Team is deleted its mail domain is gone from DNS, and
 // a sender that still holds the old answer is refused before it sends the message.
 func TestE2eUserTeam9MailEnds(t *testing.T) {
-	qualification := qualifyUserTeam(t, "TEAM-9", 1, "")
+	qualification := qualifyUserTeam(t, "TEAM-9", 2, "")
 	closing := newCaseClose(t, "TEAM-9", nil)
 	closing.leaveOut("the mail that reached the Team before is a few bytes, and TestE2eUserTeam9 reads what its credit comes to", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the refused message is on no device and in no store to count: the privacy check looks for its words", sidecartest.CaseCheckOnce)
@@ -198,14 +211,11 @@ func TestE2eUserTeam9MailEnds(t *testing.T) {
 			t.Fatal(err)
 		}
 		routes := projectUserTeam9MailRoutes(ctx, t, nil)
-		qualification.checkpoint(t, world, WorldBlockDnsedge)
-		// the edge that started again serves the Team's mail host, so its end below is the deletion's
-		if _, err := world.AwaitMailDns(ctx, domain, [][]byte{spkiSha256[:]}, nil); err != nil {
-			t.Fatal(err)
-		}
-
-		deleteUserTeam9ByApi(ctx, t, world, team)
+		deleteUserTeam9ByApi(ctx, t, world, team, qualification)
 		projectUserTeam9MailRoutes(ctx, t, routes)
+		// State: the deleted Team's mail host in the zone, which an edge that starts again reads from the store and must not
+		// serve once more
+		qualification.checkpoint(t, world, WorldBlockDnsedge)
 		if _, err := world.AwaitDnsAnswer(ctx, domain, dns.TypeMX, func(answer *dns.Msg) bool {
 			return !slices.ContainsFunc(answer.Answer, func(rr dns.RR) bool { return rr.Header().Rrtype == dns.TypeMX })
 		}, nil); err != nil {
@@ -258,7 +268,6 @@ func TestE2eUserTeam9SchedulesEnd(t *testing.T) {
 		}
 		sayUserReview("cleo's computer", "her mail", note.Read.Text, words)
 		world.outcome(ctx, t, first, sidecar.ProgramScheduleCompleted)
-		qualification.checkpoint(t, world.world, WorldBlockEvs)
 
 		next, _ := world.save(ctx, t, "studio-reminder", []string{"mail_send"}, "Send the studio's reminder to the approved list.")
 		schedule, due := world.scheduleOnce(ctx, t, next, "", scope)
@@ -269,7 +278,7 @@ func TestE2eUserTeam9SchedulesEnd(t *testing.T) {
 		reminderTurn := &computetest.ScriptedTurn{Text: []string{"A run of a deleted Team."}}
 		world.turns(t, reminderTurn)
 
-		deleteUserTeam9ByApi(ctx, t, world.world, setup.team)
+		deleteUserTeam9ByApi(ctx, t, world.world, setup.team, qualification)
 		if err := world.mailbox.Reader.AwaitState(ctx, sidecar.SidecarStateUnenrolled); err != nil {
 			t.Fatalf("the computer still holds its place in the deleted Team: %v", err)
 		}

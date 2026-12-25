@@ -250,10 +250,14 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 			}
 			return view
 		}
-		accept := func(version int64) *sidecar.ComputeTermsAcceptance {
+		// kept is the receipt the services hold for this version already, nil for none
+		accept := func(version int64, kept *sidecar.ComputeTermsAcceptance) *sidecar.ComputeTermsAcceptance {
 			t.Helper()
-			want := &sidecar.ComputeTermsAcceptance{
-				Clause: sidecar.ComputeTermsClauseWebSearch, Version: version, MemberId: device.MemberId, AcceptTime: world.clock.Now(),
+			want := kept
+			if want == nil {
+				want = &sidecar.ComputeTermsAcceptance{
+					Clause: sidecar.ComputeTermsClauseWebSearch, Version: version, MemberId: device.MemberId, AcceptTime: world.clock.Now(),
+				}
 			}
 			if err := appCompute.AcceptTerms(strconv.FormatInt(version, 10)); err != nil {
 				t.Fatalf("accept the shown web search clause %d through the SDK: %v", version, err)
@@ -288,8 +292,24 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 		shown = read(second, nil).WebSearchClause.Version
 		authorize("after the refused stale first acceptance", false)
 
-		qualification.checkpoint(t, world.World)
-		receipt := accept(shown)
+		// Under chaos the services keep the acceptance and she hears nothing. The one she gives next adds no receipt: the
+		// first stands, with its own time.
+		var kept *sidecar.ComputeTermsAcceptance
+		tries := func() error {
+			err := appCompute.AcceptTerms(strconv.FormatInt(shown, 10))
+			if err != nil {
+				closing.Screens().Showed(userToolLaptop, "a refused acceptance", err.Error())
+			}
+			return err
+		}
+		qualification.losesAcceptance(t, world.World, false, tries, func() {
+			kept = &sidecar.ComputeTermsAcceptance{
+				Clause: sidecar.ComputeTermsClauseWebSearch, Version: shown, MemberId: device.MemberId, AcceptTime: world.clock.Now(),
+			}
+			read(second, kept)
+			world.clock.Advance(time.Second)
+		})
+		receipt := accept(shown, kept)
 		read(second, receipt)
 		authorize("after acceptance of the shown revision", true)
 		third := publish(3, "Revised after the Owner has an acceptance receipt.")
@@ -299,9 +319,10 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 		// A stale submission does not create, upgrade or erase that receipt.
 		shown = read(third, receipt).WebSearchClause.Version
 		authorize("under the retained accepted revision", true)
-		qualification.checkpoint(t, world.World)
+		// or they turn the new one away, and the one before it still stands
+		qualification.losesAcceptance(t, world.World, true, tries, func() { read(third, receipt) })
 		world.clock.Advance(time.Second)
-		read(third, accept(shown))
+		read(third, accept(shown, nil))
 		authorize("after acceptance of the new revision", true)
 
 		balance, err := owner.Balance(ctx)

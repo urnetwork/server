@@ -17,7 +17,11 @@ at most 16 columns and 512 KiB INCLUDING the full catalog WITH prefix and frame
 wrapper per physical statement. Total input/program/response, frame count/size,
 SQL nesting and complete identity history have separate finite bounds. An
 oversized individual predicate or history refuses the observation, never skips a
-column or converts partial work into health. Settings default values live only in
+column or converts partial work into health. The refusal is a
+migrationCensusBoundError: its alert has error_class=observation-bound-exceeded and
+migration_census_bound=<name>, and says that every run fails the same way until the
+monitor changes. It stands as one WARN until then (MONITOR.md 3.6 tells a transition
+once), so whoever takes it must not read it as an unreachable database. Settings default values live only in
 their constructor. PostgreSQLSettings owns the unchanged 30-second statement
 budget for BOTH ordinary SQL and census SQL; existing command lifetime is not
 extended to compensate for batching.

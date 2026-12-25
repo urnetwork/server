@@ -29879,6 +29879,13 @@ health. The owning controls compare every dynamically emitted column against
 the unshared query at prepublication, publication, faults, restoration and the
 current compiled head; they do not freeze a migration count or row width.
 
+The query is read in bounded parts (MIGRATION-CENSUS.txt). A census over one of
+those bounds has no verdict: `monitor/visibility` tells `cannot-observe` for target
+`pg/migration-coherence`, with `error_class=observation-bound-exceeded` and
+`migration_census_bound=<name>`. It is neither a passed check nor a database fault:
+it clears no incident, it is told once (and again by each new watcher), and it
+stands until a monitor with a qualified larger bound is deployed.
+
 Owning-parent completion: an already-ended `Run` enters no source. If a parent
 ends before successful artifact/catalog reduction returns, late valid rows
 cannot certify schema health: a healthy-only result returns the parent's

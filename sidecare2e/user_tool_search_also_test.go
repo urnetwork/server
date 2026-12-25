@@ -19,6 +19,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -36,6 +37,8 @@ import (
 	"github.com/urnetwork/sidecar/searchsigner"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
+
+	"github.com/urnetwork/server/sidecart3"
 )
 
 // Base's providers name different hashes for one final block. Nothing more is
@@ -47,10 +50,12 @@ func TestE2eUserTool1ChainSourcesDisagree(t *testing.T) {
 	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
 		desk := world.desk
 		search.open(ctx, world)
-		search.parallel.Script(userTool1Results())
-		checkUserTool1Card(t, userTool1Terminal(ctx, t, desk))
+		// the payment that stands open while the sources disagree may be one whose search was never answered
+		says := []string{userTool1Excerpt, sidecar.WebSearchCodeCapacity}
+		if qualification.losesSearch(ctx, t, desk, search) {
+			says = append(says, sidecar.WebSearchCodeProviderError)
+		}
 
-		qualification.checkpoint(t, world.World)
 		pages := userToolSearchAlarms(t, searchsigner.SearchSignerAlarmBaseDisagree)
 		source := search.base.Source(computetest.FakeBaseAlchemy)
 		latest, _, _ := search.base.Heads()
@@ -67,13 +72,14 @@ func TestE2eUserTool1ChainSourcesDisagree(t *testing.T) {
 			t.Fatalf("a payment was signed or settled over disagreeing sources: %+v, %v", counts, err)
 		}
 
-		qualification.checkpoint(t, world.World)
 		source.Agree()
 		if settled := search.finalize(ctx, 0); settled.settled != 1 || settled.unattributed != 0 {
 			t.Fatalf("the payment did not settle once the sources agreed: %+v", settled)
 		}
 		search.parallel.Script(userTool1Results())
+		signed := qualification.losesAuthorization(t, search)
 		checkUserTool1Card(t, userTool1Terminal(ctx, t, desk))
+		signed()
 		if settled := search.finalize(ctx, 0); settled.issued != 2 || settled.settled != 2 {
 			t.Fatalf("signing did not go on by itself: %+v", settled)
 		}
@@ -85,7 +91,7 @@ func TestE2eUserTool1ChainSourcesDisagree(t *testing.T) {
 		world.closing.causesAlarm(searchsigner.SearchSignerAlarmBaseDisagree, "Base's two providers name different hashes for one final block")
 		world.closing.causes(sidecartest.CaseSurpriseError, "Base's two providers name different hashes for one final block",
 			"search_base_disagree: Base's sources disagree", 1, 1)
-		world.closing.terminalSays(userTool1Excerpt, sidecar.WebSearchCodeCapacity)
+		world.closing.terminalSays(says...)
 		qualification.finish(t)
 	})
 }
@@ -140,10 +146,23 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 		}
 		requestId, claimed := sidecar.NewId(), sidecar.NewId()
 		answer := &protocol.ComputeSearchAuthorizeResponse{}
-		userTool1Authorize(ctx, t, world, core, &protocol.ComputeSearchAuthorizeRequest{
+		ask := &protocol.ComputeSearchAuthorizeRequest{
 			CatalogVersion: 1, RequestId: requestId.Bytes(), AgentId: claimed.Bytes(), Attempt: 1, SealedPayee: sealed,
 			Amount: amount, Asset: search.line.Asset[:], Network: search.line.Network,
-		}, answer)
+		}
+		// a client that says it never heard the first answer gets the same payment, not one more
+		heard := qualification.losesAuthorization(t, search)
+		err = userTool1Authorize(ctx, t, world, core, ask, answer)
+		if lost := slices.ContainsFunc(search.wire.authorizations(), func(exchange *userToolSearchExchange) bool { return exchange.lost }); lost {
+			if err == nil {
+				t.Fatal("the changed client heard an answer that was lost")
+			}
+			err = userTool1Authorize(ctx, t, world, core, ask, answer)
+		}
+		if err != nil {
+			t.Fatalf("the broker did not answer the changed client: %v", err)
+		}
+		heard()
 		signed, err := sidecar.WebSearchOpenAuthorization(answerKey, answer.GetSealedAuthorization())
 		if err != nil {
 			t.Fatalf("open the changed client's authorization: %v", err)
@@ -165,13 +184,20 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 			t.Fatalf("the network that paid itself was charged %+v", charges)
 		}
 
-		qualification.checkpoint(t, world.World)
 		// The member's device finds no search in the record behind the charge. The
 		// charge is disputed once however often the device checks, and stands
 		// until a person decides.
 		check, err := desk.core.WebSearchChargeCheck()
 		if err != nil {
 			t.Fatal(err)
+		}
+		// A dispute whose answer is lost is raised again by the next check, and the ledger keeps the one it has.
+		if qualification.falls() {
+			raised := qualification.put(t, world.World, sidecart3.T3ApiFault{Service: worldBlockComputeLedger, Method: http.MethodPost, PathPrefix: "/v1/infer/dispute", Count: 1})
+			if result, err := check.Check(ctx); err != nil || result.ChargesRead != 1 || result.Failed != 1 || len(result.Disputed) != 0 {
+				t.Fatalf("a check whose dispute was not answered: %+v, %v", result, err)
+			}
+			raised()
 		}
 		for range 2 {
 			if result, err := check.Check(ctx); err != nil || result.ChargesRead != 1 || result.Failed != 0 || result.Unverified != 0 || result.Truncated {
@@ -201,7 +227,6 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 			t.Fatal("the gateway took a payment")
 		}
 
-		qualification.checkpoint(t, world.World)
 		// The next search is served and paid for as any other, and the first
 		// payment still waits for its review, alone.
 		search.parallel.Script(userTool1Results())
@@ -229,8 +254,9 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 	})
 }
 
-// One authorization asked for as core, by a client that builds its own request.
-func userTool1Authorize(ctx context.Context, t testing.TB, world *userToolWorld, core *sidecar.Sidecar, ask *protocol.ComputeSearchAuthorizeRequest, answer proto.Message) {
+// One authorization asked for as core, by a client that builds its own request. An error is an answer that did not come
+// whole.
+func userTool1Authorize(ctx context.Context, t testing.TB, world *userToolWorld, core *sidecar.Sidecar, ask *protocol.ComputeSearchAuthorizeRequest, answer proto.Message) error {
 	t.Helper()
 	body, err := proto.Marshal(ask)
 	if err != nil {
@@ -259,16 +285,17 @@ func userTool1Authorize(ctx context.Context, t testing.TB, world *userToolWorld,
 	request.Header.Set("DPoP", proof)
 	response, err := world.apiClient().Do(request)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	defer response.Body.Close()
 	read, err := io.ReadAll(io.LimitReader(response.Body, 64*1024))
-	if err != nil || response.StatusCode != http.StatusOK {
-		t.Fatalf("the broker answered the changed client with %d %s, %v", response.StatusCode, read, err)
+	if err != nil {
+		return err
 	}
-	if err := proto.Unmarshal(read, answer); err != nil {
-		t.Fatal(err)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("the broker answered the changed client with %d %s", response.StatusCode, read)
 	}
+	return proto.Unmarshal(read, answer)
 }
 
 // Dana's two computers search at once with three searches left in the day:
@@ -296,7 +323,14 @@ func TestE2eUserTool1DailyCapTogether(t *testing.T) {
 			}
 		}
 
-		qualification.checkpoint(t, world.World)
+		// Under chaos one of the three loses the broker's answer to its authorization, or the gateway's to its payment. The
+		// first asks again for the one it was given, and the second was paid for: neither leaves room for a fourth.
+		signed := qualification.losesAuthorization(t, search)
+		unanswered, says := 0, []string{sidecar.WebSearchCodeRateLimited}
+		if qualification.falls() {
+			search.parallel.Script(&computetest.FakeParallelStep{Outcome: computetest.FakeParallelLostAnswer})
+			unanswered, says = 1, append(says, sidecar.WebSearchCodeProviderError)
+		}
 		type outcome struct {
 			output string
 			err    error
@@ -313,7 +347,7 @@ func TestE2eUserTool1DailyCapTogether(t *testing.T) {
 			}
 		}
 		close(start)
-		answered := 0
+		answered, lost := 0, 0
 		for range each * len(desks) {
 			outcome := <-outcomes
 			// a terminal shows what was typed, too
@@ -321,13 +355,19 @@ func TestE2eUserTool1DailyCapTogether(t *testing.T) {
 			switch {
 			case outcome.err == nil:
 				answered += 1
+			case lost < unanswered && strings.Contains(outcome.output, sidecar.WebSearchCodeProviderError):
+				lost += 1
 			case !strings.Contains(outcome.output, sidecar.WebSearchCodeRateLimited):
 				t.Errorf("a search at the day's cap failed otherwise: %v\n%s", outcome.err, outcome.output)
 			}
 		}
-		qualification.checkpoint(t, world.World)
+		signed()
+		if lost != unanswered {
+			t.Fatalf("%d searches say that their answer was lost, want %d", lost, unanswered)
+		}
+		qualification.faults += lost
 		counts := search.finalize(ctx, 0)
-		if answered != dayMax || counts.issued != dayMax || counts.settled != dayMax || len(search.settledNonces()) != dayMax {
+		if answered != dayMax-lost || counts.issued != dayMax || counts.settled != dayMax || len(search.settledNonces()) != dayMax {
 			t.Fatalf("%d searches were answered under a cap of %d, with %+v", answered, dayMax, counts)
 		}
 		search.book(ctx, world.network.NetworkId, dayMax)
@@ -335,7 +375,7 @@ func TestE2eUserTool1DailyCapTogether(t *testing.T) {
 			t.Fatalf("%d payments made %d charges", dayMax, len(charges))
 		}
 		search.closes(ctx, world, map[string]string{"the query": userTool1Query})
-		world.closing.terminalSays(sidecar.WebSearchCodeRateLimited)
+		world.closing.terminalSays(says...)
 		qualification.finish(t)
 	})
 }

@@ -1157,12 +1157,12 @@ func (self *computeEnclaveWorld) addSponsor(ctx context.Context, name string) (l
 	network := self.addNetwork(ctx, name, 2, self.configureEnclaveDevice)
 	self.paidLot(ctx, sidecar.Id(network.NetworkId), 20*computeLedgerCredit)
 	self.brokerLock.Lock()
-	callers, standings := self.callers, self.standings
+	callers := self.callers
 	self.brokerLock.Unlock()
 	if callers != nil {
-		// a world attached to another compute world's broker waits for its callers itself
+		// a world attached to another compute world's broker waits for its callers itself; the network's standing is the
+		// broker's own to wait for (StandingWait), so a first launch meets one that is not loaded
 		self.awaitProjection(ctx, "broker", callers, network.Clients[len(network.Clients)-1])
-		self.awaitStanding(ctx, standings, sidecar.Id(network.NetworkId))
 	}
 	approval := newComputeBudgetApproval(ctx, self.computeLedgerWorld, network)
 	phoneGate, err := self.InstallApprovalGate(ctx, approval.approver)
@@ -1174,8 +1174,7 @@ func (self *computeEnclaveWorld) addSponsor(ctx context.Context, name string) (l
 	return laptop, phone
 }
 
-// Waits for the broker to hold a network's abuse standing. It answers a network it has not loaded yet with a 503 and
-// loads it, so the first launch would be left for the keeper to ask for again.
+// Waits for the broker to hold a network's abuse standing, for a case whose first act is not to be the one that loads it.
 func (self *computeEnclaveWorld) awaitStanding(ctx context.Context, standings *model.NetworkAbuseGate, networkId sidecar.Id) {
 	self.t.Helper()
 	interval := time.NewTicker(100 * time.Millisecond)
