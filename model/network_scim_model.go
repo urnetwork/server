@@ -57,12 +57,20 @@ type NetworkScimSettings struct {
 	// The most changes GET /network/scim-changes and GET /sidecar/scim-changes answer at a time: 1,000, a team's
 	// member list's page. A smaller limit the indexer asks is kept.
 	ChangeReadLimit int
+	// The most provisionings and group changes a network queues at a time, 20,000, and their most bytes as stored,
+	// 32 MiB: every SCIM read folds the queue, so past either the IdP is told to try again later. A member's removal is
+	// queued whatever the queue holds. Non-positive queues none.
+	ChangeMaxCount     int
+	ChangeMaxByteCount int64
 }
 
 func DefaultNetworkScimSettings() *NetworkScimSettings {
 	return &NetworkScimSettings{
 		ChangeRetention: 7 * 24 * time.Hour,
 		ChangeReadLimit: 1000,
+
+		ChangeMaxCount:     20 * 1000,
+		ChangeMaxByteCount: 32 * 1024 * 1024,
 	}
 }
 
@@ -258,6 +266,27 @@ func GetNetworkScimChangeInTx(ctx context.Context, tx server.PgTx, networkId ser
 		}
 	})
 	return
+}
+
+// Whether the network's queue, its changes created at or after minCreateTime, takes another provisioning or group
+// change under settings, in tx.
+func NetworkScimQueueHasRoomInTx(ctx context.Context, tx server.PgTx, networkId server.Id, minCreateTime time.Time, settings *NetworkScimSettings) bool {
+	if !server.SidecarMg6Linked() {
+		return false
+	}
+	var count, byteCount int64
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT COUNT(*), COALESCE(SUM(pg_column_size(detail)), 0)
+			FROM network_scim_change
+			WHERE network_id = $1 AND $2 <= create_time AND kind <> $3
+		`,
+		networkId,
+		minCreateTime.UTC(),
+		string(NetworkScimChangeKindMemberRevoke),
+	).Scan(&count, &byteCount))
+	return count < int64(settings.ChangeMaxCount) && byteCount < settings.ChangeMaxByteCount
 }
 
 // Removes a queued change in tx, false for none.
