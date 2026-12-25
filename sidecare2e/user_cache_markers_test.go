@@ -260,6 +260,12 @@ func TestE2eUserCache10LongerWrites(t *testing.T) {
 			turns[call.DeclaredModel] += 1
 			return turns[call.DeclaredModel]
 		}()
+		// time moves before the seller's cache looks a request up, so every turn is late, the last one too
+		for _, model := range models {
+			if model.id == call.DeclaredModel {
+				advance(model.lifetime() + 5*time.Minute)
+			}
+		}
 		if turn == userCache10PausedTurns {
 			answer.Deltas = []string{last}
 			return answer
@@ -267,11 +273,6 @@ func TestE2eUserCache10LongerWrites(t *testing.T) {
 		answer.ToolCalls = []*computetest.ScriptedToolCall{{
 			Id: fmt.Sprintf("read-%d", turn), Name: "read", Arguments: fmt.Sprintf(`{"path":%q}`, userCache10Part(turn)),
 		}}
-		for _, model := range models {
-			if model.id == call.DeclaredModel {
-				advance(model.lifetime() + 5*time.Minute)
-			}
-		}
 		return answer
 	}
 	runUserCacheFormsCase(t, newUserCacheFormsSeller(models, respond), time.Time{}, func(ctx context.Context, world *userCacheFormsWorld) {
