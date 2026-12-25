@@ -55,6 +55,36 @@ func nativeDuplicateAckHeader(packet []byte) (header nativeDuplicateAckTcpHeader
 	return header, true
 }
 
+// The window scale a SYN offers.
+func nativeSynWindowScale(packet []byte) (scale int, ok bool) {
+	tcp := packet[int(packet[0]&15)*4:]
+	for options := tcp[20 : int(tcp[12]>>4)*4]; 0 < len(options) && options[0] != 0; {
+		if options[0] == 1 {
+			options = options[1:]
+			continue
+		}
+		if len(options) < 2 || options[1] < 2 || len(options) < int(options[1]) {
+			return 0, false
+		}
+		if options[0] == 3 && options[1] == 3 {
+			return int(options[2]), true
+		}
+		options = options[options[1]:]
+	}
+	return 0, false
+}
+
+// The window the provider sees of a connection that has received nothing yet:
+// the client lets out at most its start window, in whole units of the scale.
+func nativeStartWindow(window uint16, windowScale int) uint16 {
+	startByteCount := int64(clientconnect.DefaultMultiClientSettings().DownloadStartWindowByteCount)
+	if startByteCount <= 0 {
+		return window
+	}
+	unit := int64(1) << windowScale
+	return uint16(min(int64(window), (startByteCount+unit-1)/unit))
+}
+
 // The tuple is taken from the measured flow's real SYN-ACK. Reversal matches
 // the actual application output and provider ingress without a port-only join.
 func (self nativeDuplicateAckTcpHeader) sameFlow(other nativeDuplicateAckTcpHeader, reverse bool) bool {
@@ -80,6 +110,8 @@ type nativeDuplicateAckRecoveryState struct {
 	flow                                 nativeDuplicateAckTcpHeader
 	flowSet                              bool
 	base                                 uint32
+	windowScale                          int
+	windowScaleSet                       bool
 	bridgePreface, providerPreface       nativeDuplicateAckScalars
 	bridgePrefaceSet, providerPrefaceSet bool
 	started, firstDrop, firstReplay      time.Time
@@ -103,6 +135,9 @@ func (self *nativeDuplicateAckRecoveryState) observeOutgoing(packet []byte, prov
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	if !provider && !self.flowSet && header.destinationPort == self.targetPort && header.flags&0x12 == 0x02 {
+		self.windowScale, self.windowScaleSet = nativeSynWindowScale(packet)
+	}
 	if !self.flowSet || !header.sameFlow(self.flow, true) {
 		return
 	}
@@ -118,8 +153,13 @@ func (self *nativeDuplicateAckRecoveryState) observeOutgoing(packet []byte, prov
 	if self.firstDrop.IsZero() || header.payloadByteCount != 0 || header.flags&0x17 != 0x10 || header.ack != self.base {
 		return
 	}
-	control := nativeDuplicateAckScalars{Sequence: header.sequence, Ack: header.ack, Window: header.window}
-	if control != self.bridgePreface {
+	// Each side repeats its own preface: the provider takes an acknowledgement
+	// for a repeat only when it has the window of the one before.
+	control, preface := nativeDuplicateAckScalars{Sequence: header.sequence, Ack: header.ack, Window: header.window}, self.bridgePreface
+	if provider {
+		preface = self.providerPreface
+	}
+	if control != preface {
 		if provider {
 			self.providerChanged++
 		} else {
@@ -184,9 +224,14 @@ func (self *nativeDuplicateAckRecoveryState) admitReturn(packet []byte) bool {
 func (self *nativeDuplicateAckRecoveryState) start() error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if self.invalid || !self.flowSet || !self.bridgePrefaceSet || !self.providerPrefaceSet ||
-		self.bridgePreface != self.providerPreface || self.bridgePreface.Ack != self.base || self.dataBeforeStart != 0 {
-		return fmt.Errorf("fresh flow did not join identical native/provider preface state before origin release")
+	// The provider has the app's sequence and acknowledgement, and the window
+	// the client lets out while a download starts.
+	provider := self.bridgePreface
+	provider.Window = nativeStartWindow(provider.Window, self.windowScale)
+	if self.invalid || !self.flowSet || !self.windowScaleSet || !self.bridgePrefaceSet || !self.providerPrefaceSet ||
+		self.providerPreface != provider || self.bridgePreface.Ack != self.base || self.dataBeforeStart != 0 {
+		return fmt.Errorf("fresh flow did not join native/provider preface state before origin release: bridge %+v, window scale %d, provider %+v, want %+v",
+			self.bridgePreface, self.windowScale, self.providerPreface, provider)
 	}
 	self.started = time.Now()
 	return nil
@@ -399,6 +444,8 @@ func testFullTunNativeDownloadDuplicateAckRecoveryMode(t *testing.T, loss bool, 
 			Native                         bool
 			TcpGro                         bool
 			Control                        nativeDuplicateAckScalars
+			ProviderControl                nativeDuplicateAckScalars
+			WindowScale                    int
 			ConfiguredReturnResendTimeout  time.Duration
 			FirstDropAfterOriginRelease    time.Duration
 			FirstReplayAfterOriginRelease  time.Duration
@@ -424,6 +471,8 @@ func testFullTunNativeDownloadDuplicateAckRecoveryMode(t *testing.T, loss bool, 
 			Native:                         native,
 			TcpGro:                         tcpGro,
 			Control:                        state.bridgePreface,
+			ProviderControl:                state.providerPreface,
+			WindowScale:                    state.windowScale,
 			ConfiguredReturnResendTimeout:  returnResendTimeout,
 			FirstDropAfterOriginRelease:    dropAfterStart,
 			FirstReplayAfterOriginRelease:  repairAfterStart,
