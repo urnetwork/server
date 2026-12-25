@@ -377,8 +377,9 @@ func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.Cli
 	}
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
-	// a network that keeps its own storage keeps its log there; api adopts a compute plan's or a Team's alone
-	if model.NetworkKeepsOwnStorageFresh(ctx, networkId) {
+	// a network whose plan keeps its own storage keeps its log there; api adopts a compute plan's or a Team's alone,
+	// which keeps its own until then
+	if model.NetworkPlanLeavesLogAtHomeFresh(ctx, networkId) {
 		return nil, model.NewConfigLogLocalStoreError("the log of a network that keeps its own storage stays with its local store")
 	}
 	sidecarId := configClientSidecar(clientSession)

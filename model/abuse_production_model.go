@@ -290,8 +290,8 @@ type abuseProductionReach struct {
 }
 
 // Read where the network's storage is and hosted custody in one snapshot. The read refreshes no cache and does not
-// reconcile the zone's mail policy. A hosted network keeps a compute plan's or Team's reading while its upgrade's
-// migration adopts the local log.
+// reconcile the zone's mail policy. A network that bought a compute plan while its own devices hold its log is read as
+// one that keeps its own storage until that log is adopted here; a Team is read as hosted.
 func readAbuseProductionReach(ctx context.Context, networkId server.Id, now time.Time) *abuseProductionReach {
 	if !GetNetworkLogLocalSettings().CommunityLocal {
 		return &abuseProductionReach{tierKnown: true, storeHeld: true}

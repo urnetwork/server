@@ -32,8 +32,8 @@ package api
 //     - the network's own credential: its signed login, which names no client, or an API key whose scopes reach
 //     billing (a legacy key, or one scoped all), as the network's, its member the credential's membership and its
 //     role that membership's, an Owner for a personal network's own;
-//     - on Community (D-CACL-9; owner decision 816), a network whose tier is free while model's Community switch is
-//     on, as the compute block's broker judges it, api holds no projection: a bound client JWT is the network's
+//     - on Community (D-CACL-9; owner decision 816), a network that keeps its own log while model's Community switch
+//     is on, whatever plan it pays, as the compute block's broker judges it, api holds no projection: a bound client JWT is the network's
 //     client with no member, role or consent. It reads the balance and its own overruns, and can send the provider
 //     choice authorized by the device's signed policy (§44.7). The owner's sign-in carries the Community mark, by which the frame lets it
 //     read the spend view when it is the personal owner's sign-in. The personal owner's id is also the member id
@@ -168,8 +168,8 @@ var computeApiBuyerIsGuest = controller.ComputeBuyerIsGuest
 
 // Whether networkId's callers are Community's as the compute routes and the compute block's broker judge it (D-CACL-9;
 // owner decision 816): only while model's Community switch is on (NetworkLogLocalSettings.CommunityLocal), and then for
-// a network that keeps its own storage, Community's or Pro's without a compute plan (§11.13.1), a downgrade's grace
-// included, so a compute plan and a Team keep their rules. Tests replace it.
+// a network that keeps its own storage: Community's, Pro's without a compute plan (§11.13.1), a downgrade's grace
+// included, and a compute plan's whose own devices still hold its log. A Team keeps its rules. Tests replace it.
 var computeApiNetworkCommunity = func(ctx context.Context, networkId server.Id) bool {
 	if !model.GetNetworkLogLocalSettings().CommunityLocal {
 		return false
@@ -324,8 +324,93 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 			self.writeRefusal(w, &computeApiMountRefusal{status: http.StatusBadRequest, code: handler.ComputeApiRefusalBadRequest})
 			return
 		}
-		self.writeAnswer(w, route.Serve(clientSession.Ctx, caller, r.URL.Query(), body))
+		if path == "/compute/checkout" && method == http.MethodPost && computeApiBuysPlan(body) {
+			if refusal := self.planSaleRefusal(clientSession.Ctx, caller.NetworkId); refusal != nil {
+				self.writeRefusal(w, refusal)
+				return
+			}
+		}
+		answer := route.Serve(clientSession.Ctx, caller, r.URL.Query(), body)
+		if path == "/compute/tiers" && answer != nil && answer.Status == http.StatusOK {
+			if refusal := self.planSaleRefusal(clientSession.Ctx, caller.NetworkId); refusal != nil {
+				if refusal.status != http.StatusConflict {
+					self.writeRefusal(w, refusal)
+					return
+				}
+				answer = computeApiPlansNotForSale(answer, refusal.code)
+			} else if stays, err := computeApiPlanStorageStays(clientSession.Ctx, caller.NetworkId); err != nil {
+				glog.Errorf("[compute-api][%s]%s\n", caller.NetworkId, err)
+				self.writeRefusal(w, &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnavailableRetryAfter})
+				return
+			} else if stays {
+				answer = computeApiSheetWith(answer, map[string]any{"storage_stays": true})
+			}
+		}
+		self.writeAnswer(w, answer)
 	}
+}
+
+// Whether a checkout's body asks for a compute plan, which brings hosted storage, and not for credits. A body that does
+// not read is the frame's to refuse.
+func computeApiBuysPlan(body []byte) bool {
+	request := struct {
+		Tier json.RawMessage `json:"tier"`
+	}{}
+	if json.Unmarshal(body, &request) != nil {
+		return false
+	}
+	tier := strings.TrimSpace(string(request.Tier))
+	return tier != "" && tier != "0" && tier != "null"
+}
+
+// Whether a compute plan may be sold to the network (model.NetworkPlanSaleCheck). Tests replace it.
+var computeApiPlanSaleCheck = func(ctx context.Context, networkId server.Id) error {
+	return model.NetworkPlanSaleCheck(ctx, networkId, model.NetworkPlanSaleCompute)
+}
+
+// The refusal of a compute plan's sale, nil where it may be sold: 409 own_storage for a network whose own devices hold
+// its log while our servers can't go by that, and 503 where that did not read, so nothing is sold unread.
+func (self *computeApiMount) planSaleRefusal(ctx context.Context, networkId server.Id) *computeApiMountRefusal {
+	err := computeApiPlanSaleCheck(ctx, networkId)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, model.ErrNetworkPlanSaleOwnStorage):
+		return &computeApiMountRefusal{status: http.StatusConflict, code: model.NetworkPlanSaleRefusalOwnStorage}
+	}
+	glog.Errorf("[compute-api][%s]%s\n", networkId, err)
+	return &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnavailableRetryAfter}
+}
+
+// Whether the network's files stay on its own devices when it buys a compute plan (model.NetworkPlanStorageStaysHome).
+// Tests replace it.
+var computeApiPlanStorageStays = model.NetworkPlanStorageStaysHome
+
+// The plans' sheet with its sales closed and why, as not_for_sale: an app starts no purchase from it, a store's
+// neither, where the money would be taken before our server is asked.
+func computeApiPlansNotForSale(answer *handler.ComputeApiAnswer, code string) *handler.ComputeApiAnswer {
+	return computeApiSheetWith(answer, map[string]any{"sales_open": false, "not_for_sale": code})
+}
+
+// The plans' sheet with fields the frame does not know, in place of its own of the same name.
+func computeApiSheetWith(answer *handler.ComputeApiAnswer, fields map[string]any) *handler.ComputeApiAnswer {
+	internal := &handler.ComputeApiAnswer{Status: http.StatusInternalServerError, Body: []byte(`{"code":"internal","retry_after_ms":0}`)}
+	sheet := map[string]json.RawMessage{}
+	if err := json.Unmarshal(answer.Body, &sheet); err != nil {
+		return internal
+	}
+	for name, value := range fields {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return internal
+		}
+		sheet[name] = encoded
+	}
+	body, err := json.Marshal(sheet)
+	if err != nil {
+		return internal
+	}
+	return &handler.ComputeApiAnswer{Status: answer.Status, Body: body}
 }
 
 // Sets what the plans sheet names the caller's network by, its billing tier and whether it is a Team, read afresh.

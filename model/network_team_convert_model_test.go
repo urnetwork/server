@@ -981,3 +981,28 @@ func TestTeamConvertedNetworkIsNoGuestNetwork(t *testing.T) {
 		}
 	})
 }
+
+// A network whose own devices hold its log becomes no team, since a team's log has to be here and none can move yet: the
+// owner is told, and nothing of the network changes.
+func TestTeamConversionRefusedWhileTheDevicesHoldTheLog(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		network := newTestConvertNetwork(t, ctx, "convert-at-home")
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_acl_head WHERE network_id = $1`, network.networkId))
+		})
+		result, err := testNetworkTeams(server.NowUtc).convert(&CreateNetworkTeamArgs{}, network.ownerSession(ctx))
+		requireTeamConvertRefused(t, result, err, CreateNetworkTeamRefusalOwnStorage)
+		if result != nil && result.Error != nil && result.Error.Message != NetworkPlanSaleOwnStorageMessage {
+			t.Errorf("the owner reads %q", result.Error.Message)
+		}
+		if GetNetworkTeam(ctx, network.networkId) != nil {
+			t.Error("the refused network is a team")
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			if adminUserId, ok := GetNetworkAdminUserIdInTx(tx, ctx, network.networkId); !ok || adminUserId != network.userId {
+				t.Errorf("its owner reads %v, %t", adminUserId, ok)
+			}
+		})
+	})
+}

@@ -584,9 +584,10 @@ func newHostAuthState(ctx context.Context, host *sidecar.ServiceHost, computeSet
 // model's Community switch is on (NetworkLogLocalSettings.CommunityLocal), and then for a network that keeps its own
 // storage, Community's or Pro's without a compute plan (model.ReadNetworkKeepsOwnStorage; §11.13.1), a downgrade's
 // grace included, since the broker is a gate outside evs and gkm (question storage-plan-gates-in-grace).
-// A hosted network is never local here: model.NetworkLogLocal's rule for one reads api's sequencer, which this block
-// does not run, and a hosted network whose log api has not adopted has no entry 0 at proj/, so its load fails and its
-// callers are answered 503 until the adoption lands. Each load reads the plan at the source.
+// A compute plan's network whose own devices still hold its log is local too, by what Postgres knows of it, so what
+// it pays for runs and counts to its owner until api adopts the log. A Team's is not: its callers are answered 503,
+// since no entry 0 stands at proj/, and none is sold to such a network (model.NetworkPlanSaleCheck). Each load reads
+// this at the source.
 func hostLocalStore(ctx context.Context, networkId sidecar.Id) (local bool, returnErr error) {
 	if !model.GetNetworkLogLocalSettings().CommunityLocal {
 		return false, nil

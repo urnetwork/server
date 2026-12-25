@@ -182,16 +182,22 @@ func TestAnInviteCommandAcceptsNothingElse(t *testing.T) {
 		connect.AssertEqual(t, testTeamCount(self.ctx, `SELECT COUNT(*) FROM network_member WHERE network_id = $1`, self.teamNetworkId), 1)
 		connect.AssertEqual(t, testTeamCount(self.ctx, `SELECT COUNT(*) FROM network_auth_key WHERE network_id = $1`, self.teamNetworkId), 0)
 
-		// a person who is a member through another invite, and an invite past its end
+		// a person who is a member through another invite, which ended this one; one made for them since; and that one
+		// past its end
 		if result, err := self.invites.accept(testInviteCommand(other), testInviteCommandSession(invitee, self.now)); err != nil || result.Error != nil {
 			t.Fatalf("the other invite: %v %+v", err, result)
 		}
 		result, err := self.invites.accept(testInviteCommand(created), testInviteCommandSession(invitee, self.now))
+		if err != nil || result.Error == nil || result.Error.Message != networkInviteInvalidMessage {
+			t.Errorf("an invite that the join ended: %v %+v", err, result)
+		}
+		since := self.invite(t, inviteeEmail, NetworkMemberRoleMember)
+		result, err = self.invites.accept(testInviteCommand(since), testInviteCommandSession(invitee, self.now))
 		if err != nil || result.Error == nil || result.Error.Message != networkInviteAlreadyMemberMessage {
 			t.Errorf("a member through another invite: %v %+v", err, result)
 		}
 		self.now = self.now.Add(8 * 24 * time.Hour)
-		result, err = self.invites.accept(testInviteCommand(created), testInviteCommandSession(invitee, self.now))
+		result, err = self.invites.accept(testInviteCommand(since), testInviteCommandSession(invitee, self.now))
 		if err != nil || result.Error == nil || result.Error.Message != networkInviteExpiredMessage {
 			t.Errorf("past its end: %v %+v", err, result)
 		}

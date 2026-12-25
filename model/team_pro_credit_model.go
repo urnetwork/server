@@ -64,7 +64,12 @@ const teamProCreditYearMin = 45 * 24 * time.Hour
 
 // The network's purchases of Pro that run at now and have something to give back, oldest first.
 func GetTeamProPurchases(ctx context.Context, networkId server.Id, now time.Time) (purchases []*TeamProPurchase) {
-	server.Db(ctx, func(conn server.PgConn) {
+	return GetTeamProPurchasesInConn(nil, ctx, networkId, now)
+}
+
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func GetTeamProPurchasesInConn(connOwner server.PgConn, ctx context.Context, networkId server.Id, now time.Time) (purchases []*TeamProPurchase) {
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
 		purchases = teamProPurchasesWithQuery(ctx, conn, networkId, now.UTC())
 	})
 	return
@@ -180,8 +185,9 @@ func teamProListPrice(config *ProConfig, tierName string, year bool) NanoCents {
 }
 
 // Ends the credited purchase's Pro at now and writes the credit down, together. false when that
-// Pro is over already. The tier is refreshed after the commit.
-func EndTeamProPurchase(ctx context.Context, networkId server.Id, purchase *TeamProPurchase, details map[string]any, now time.Time) (ended bool, returnErr error) {
+// Pro is over already. The tier is refreshed after the commit. connOwner is the caller's
+// PostgreSQL session; nil selects the outer acquisition boundary.
+func EndTeamProPurchaseInConn(connOwner server.PgConn, ctx context.Context, networkId server.Id, purchase *TeamProPurchase, details map[string]any, now time.Time) (ended bool, returnErr error) {
 	if purchase.TransactionId == "" && purchase.PurchaseToken == "" {
 		return false, errors.New("a Pro purchase that nothing names")
 	}
@@ -190,7 +196,7 @@ func EndTeamProPurchase(ctx context.Context, networkId server.Id, purchase *Team
 		evidence = purchase.PurchaseToken
 	}
 	if r := server.HandleError(func() {
-		server.Tx(ctx, func(tx server.PgTx) {
+		server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
 			transactionIds, purchaseToken := []string{purchase.TransactionId}, ""
 			if purchase.Market == SubscriptionMarketGoogle && purchase.PurchaseToken != "" {
 				transactionIds, purchaseToken = nil, purchase.PurchaseToken
@@ -209,7 +215,7 @@ func EndTeamProPurchase(ctx context.Context, networkId server.Id, purchase *Team
 		return false, errors.New("the Pro a team took over was not ended")
 	}
 	if ended {
-		UpdateProNetwork(ctx, networkId)
+		UpdateProNetworkInConn(connOwner, ctx, networkId)
 	}
 	return
 }

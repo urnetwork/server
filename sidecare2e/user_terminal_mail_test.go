@@ -163,7 +163,8 @@ func requireUserTerminal(t *testing.T) (binary string, password string) {
 }
 
 // A server at the real ur's own addresses, with no network yet, and the listener of its one TLS ingress.
-func newUserTerminalWorld(t testing.TB) (*World, *sidecar.SidecarSettings, net.Listener) {
+// With terminalSettings.internet its smtpedge checks mail proofs with the real check program.
+func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) (*World, *sidecar.SidecarSettings, net.Listener) {
 	t.Helper()
 	table, err := sidecar.SidecarHostListV1()
 	if err != nil {
@@ -219,7 +220,7 @@ func newUserTerminalWorld(t testing.TB) (*World, *sidecar.SidecarSettings, net.L
 // A signed-up account with no device, and the one computer that joins it and so founds its network.
 func newUserTerminal(t testing.TB, ctx context.Context, binary string, password string, terminalSettings *userTerminalSettings) *userTerminal {
 	t.Helper()
-	world, client, listener := newUserTerminalWorld(t)
+	world, client, listener := newUserTerminalWorld(t, terminalSettings)
 	// as the servers of a release have it: a network whose plan keeps its own storage holds its log on its own device
 	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(model.GetNetworkLogLocalSettings()))
 	if _, err := model.StartNetworkOwnStorageRule(ctx, server.NowUtc()); err != nil {

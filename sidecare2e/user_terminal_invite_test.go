@@ -49,7 +49,7 @@ func installUserTerminalTeam(t testing.TB, world *World) {
 // A Team whose Owner's one computer founded it with ur alone, and the Owner's credential for it.
 func newUserTerminalTeam(t testing.TB, ctx context.Context, binary string, password string) (owner *userTerminal, credential string) {
 	t.Helper()
-	world, client, listener := newUserTerminalWorld(t)
+	world, client, listener := newUserTerminalWorld(t, &userTerminalSettings{})
 	installUserTerminalTeam(t, world)
 	person, err := world.NewPerson(ctx, "dana")
 	if err != nil {
@@ -297,7 +297,7 @@ func TestE2eUserTerminalInviteEndsWithItsInviter(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 		defer cancel()
-		world, client, listener := newUserTerminalWorld(t)
+		world, client, listener := newUserTerminalWorld(t, &userTerminalSettings{})
 		t.Cleanup(installSite1DeviceGrant(t))
 		settings := DefaultWorldTeamSettings()
 		settings.OwnerDeviceCount, settings.Tags = 1, nil
