@@ -52405,10 +52405,15 @@ denial carries the SOA, and the serials must agree. An interface splits its
 sources across its connect blocks, so some listed block must confirm each
 exchange's serial and exact signed denial from its process-local cache, on the
 private management route or tunnel. After the canary, some listed block must
-also confirm the signed, fresh canary TXT received over each public socket. Only
-then does it print `connect serving <version> tcp+udp dns-canary clear`. A block
-not listed, one not ready, a previous monitor without this receipt, or any
-missing proof holds the step.
+also confirm the signed, fresh canary TXT received over each public socket. The
+network may never lead the monitor to the block that has just restarted, and
+connect reads ready before its zone has loaded, so each listed block at the
+requested version also has to say itself that it serves the zone, at the public
+serial or a newer one. Only then does it print `connect serving <version> tcp+udp
+dns-canary clear`. A block that serves an answer and isn't listed, one not ready,
+a previous monitor without this receipt, or any missing proof holds the step. A
+block that isn't listed and never answers the monitor isn't noticed, so list every
+connect block, the first one to restart above all.
 
 ### 31.1 Sidecar SLO budget burn
 
