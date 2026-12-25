@@ -87,6 +87,7 @@ type teamStoreRenewal struct {
 	paidEndTime *time.Time
 }
 
+// The payment's renewal rows, the earliest first, locked until tx ends.
 func teamStoreRenewalsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, market SubscriptionMarket, paymentId string) []*teamStoreRenewal {
 	renewals := []*teamStoreRenewal{}
 	rows, err := tx.Query(ctx, `
@@ -106,6 +107,7 @@ func teamStoreRenewalsInTx(ctx context.Context, tx server.PgTx, networkId server
 	return renewals
 }
 
+// Moves the end of the one row renewal was read from.
 func setTeamStoreRenewalEndInTx(ctx context.Context, tx server.PgTx, networkId server.Id, market SubscriptionMarket, paymentId string, renewal *teamStoreRenewal, endTime time.Time) {
 	server.RaisePgResult(tx.Exec(ctx, `
 		UPDATE subscription_renewal SET end_time = $7
@@ -260,6 +262,7 @@ func AddTeamStoreRefundInConn(connOwner server.PgConn, ctx context.Context, mark
 	return
 }
 
+// Whether the store gave the payment's money back (AddTeamStoreRefundInConn).
 func teamStoreRefundedInTx(ctx context.Context, tx server.PgTx, market SubscriptionMarket, paymentId string) (refunded bool) {
 	scanTeamSeatRow(ctx, tx, `
 		SELECT EXISTS (

@@ -40,8 +40,10 @@ func stripeTeamSeatsOnly(metadata map[string]string) bool {
 	return stripeTeamMarked(metadata) && metadata[stripeMetadataTeamSeatsOnly] == stripeTeamMark
 }
 
+// What a checkout answers while the payment of an earlier one is being confirmed.
 const teamSeatConfirmingMessage = "A payment for this team's seats is being confirmed. Read the seats again."
 
+// POST /network/team-seat-checkout's body.
 type CheckoutTeamSeatsArgs struct {
 	// The further seats to buy, 1 or more.
 	Seats int64 `json:"seats"`
@@ -50,7 +52,7 @@ type CheckoutTeamSeatsArgs struct {
 	RedirectOnCompletion string `json:"redirect_on_completion,omitempty"`
 }
 
-// CheckoutTeamSeats is POST /network/team-seat-checkout. Each refusal is a 200 with `error`, its code a
+// POST /network/team-seat-checkout. Each refusal is a 200 with `error`, its code a
 // TeamSeatErrorCode* or a PurchaseErrorCode*.
 func CheckoutTeamSeats(args *CheckoutTeamSeatsArgs, clientSession *session.ClientSession) (*TeamCheckoutResult, error) {
 	caller, err := teamSeatPayer(clientSession)

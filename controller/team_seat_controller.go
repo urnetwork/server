@@ -214,6 +214,7 @@ type GetNetworkTeamSeatsResult struct {
 	ApproverRoles []model.NetworkMemberRole `json:"approver_roles"`
 }
 
+// GET /network/team-seats. It reads Postgres alone, and asks Stripe nothing.
 func GetNetworkTeamSeats(clientSession *session.ClientSession) (*GetNetworkTeamSeatsResult, error) {
 	caller, err := teamSeatCaller(clientSession)
 	if err != nil {
