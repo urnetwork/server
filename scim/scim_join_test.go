@@ -140,6 +140,33 @@ func TestScimDeactivationEndsThePersonItProvisioned(t *testing.T) {
 	})
 }
 
+// A member_id is one join's alone, or a person who joins again would revive the tokens of the membership that ended: the
+// Owner's removal, unlike the IdP's, leaves an invitation sent before it, and the person it lets in again has a new id.
+func TestScimIdIsGivenToOneJoin(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newScimFixture(t, "scim-once")
+		person := self.newPerson(t, "scim-once-person")
+		scimUserId := self.provision(t, person)
+		inviteBearer := self.invite(t, person, 7)
+		spare := self.invite(t, person, 7)
+		member := self.accept(t, person, inviteBearer)
+		connect.AssertEqual(t, member.MemberId, scimUserId)
+
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			_, err := model.DenyNetworkMemberInTx(self.ctx, tx, &model.NetworkMemberDenial{
+				NetworkId: self.teamNetworkId,
+				MemberId:  member.MemberId,
+				Time:      self.clock(),
+				Event:     model.NewSessionAdminEvent(self.ownerSession, model.AdminEventActionMemberRemove, model.AdminEventTargetMember, &member.MemberId),
+			})
+			server.Raise(err)
+		})
+		if again := self.accept(t, person, spare); again.MemberId == scimUserId {
+			t.Fatal("a person who joins again has the id of the membership that the Owner ended")
+		}
+	})
+}
+
 // An invitation lives longer than the queue's 7 days: the join on the ninth day still has the id the IdP holds, whether
 // the Owner invited the person before the IdP provisioned them or after.
 func TestScimDeactivationEndsAPersonWhoJoinsAfterTheQueue(t *testing.T) {
