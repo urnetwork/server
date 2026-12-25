@@ -38,6 +38,8 @@ def keep(label, command, ready):
     while True:
         child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
                                  preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_UNBLOCK, signals))
+        with open(name(label, "pid"), "w") as file:
+            file.write(str(child.pid))
         if ready is not None:
             os.write(ready, b"1")
             os.close(ready)
@@ -46,7 +48,9 @@ def keep(label, command, ready):
             if signal.sigwaitinfo(signals).si_signo == signal.SIGTERM:
                 child.terminate()
                 child.wait()
+                os.unlink(name(label, "pid"))
                 os._exit(0)
+        os.unlink(name(label, "pid"))
         if signal.sigtimedwait({signal.SIGTERM}, 1):
             os._exit(0)
 
