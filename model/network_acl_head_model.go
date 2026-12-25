@@ -166,7 +166,8 @@ func getNetworkAclHeadIn(ctx context.Context, conn server.PgQuerier, networkId s
 // the network as Community's, one with no config repo, with api's local_store
 // marker on the internal route beside it. The grace is network_quota_state's
 // grace_end_time (network_downgrade_grace_model.go), read in the same query, so
-// a network shows here as in a grace only once the grace pass has started it;
+// a network shows here as in a grace only once the grace pass has started it,
+// and never for a running Pro plan change's window, whose log is still api's;
 // the contract gate judges it by membership alone from the tier's change on
 // (sidecar.AclGateLocalStore), whatever its head here says. A network that
 // pays again for a plan that hosts its store is here from its payment's commit:
@@ -208,7 +209,7 @@ func getNetworkAclHeads(ctx context.Context, leaveOutGraces bool) (heads map[ser
 				network_config_handback.network_id = network_acl_head.network_id AND
 				network_config_handback.adopted_version IS NULL
 			WHERE
-				NOT (` + networkInDowngradeGraceSql + `) AND
+				NOT ` + networkInDowngradeGraceSql(1) + ` AND
 				(network_config_handback.network_id IS NULL OR ` + networkStorageHostedSql("network_acl_head.network_id", 1) + `)
 		`
 		args = append(args, server.NowUtc())
@@ -233,13 +234,27 @@ func getNetworkAclHeads(ctx context.Context, leaveOutGraces bool) (heads map[ser
 	return
 }
 
-// A network in a downgrade's grace as api's log reads it, on network_quota_state:
-// the grace pass has started its grace, grace_end_time set
-// (network_downgrade_grace_model.go). While Community's rules hold at api,
-// GetNetworkAclHeads leaves such a network out and the tick tasks skip it.
-const networkInDowngradeGraceSql = `network_quota_state.grace_end_time IS NOT NULL`
+// A network in a downgrade's grace as api's log reads it, on network_quota_state,
+// now the statement's argument numbered nowArg: the grace pass has started its
+// grace, grace_end_time set (network_downgrade_grace_model.go). While
+// Community's rules hold at api, GetNetworkAclHeads leaves such a network out
+// and the tick tasks skip it. A Pro plan change's window (QD-1933) is none while
+// it runs and Pro is paid: api goes on with the log until the network's own
+// store has it stop (Release), so its gates are judged by the head and its
+// reaps and activations land. Once Pro ends or the window does, it is one.
+func networkInDowngradeGraceSql(nowArg int) string {
+	return fmt.Sprintf(`(network_quota_state.grace_end_time IS NOT NULL AND NOT (
+		network_quota_state.grace_kind IS NOT DISTINCT FROM '%s' AND
+		$%d < network_quota_state.grace_end_time AND
+		EXISTS (
+			SELECT 1
+			FROM transfer_balance pro
+			WHERE pro.network_id = network_quota_state.network_id AND pro.pro = true AND pro.start_time <= $%d AND $%d < pro.end_time
+		)
+	))`, NetworkDowngradeGraceKindChange, nowArg, nowArg, nowArg)
+}
 
-// The tick tasks skip the hosted copy through grace and until a renewal's hand-back completes.
+// The tick tasks skip the hosted copy through a fall's grace and until a renewal's hand-back completes.
 func NetworkAclLogFrozenInGrace(ctx context.Context, networkId server.Id) (frozen bool, returnErr error) {
 	if !configLogHandbackEnabled() {
 		return false, nil
@@ -252,13 +267,14 @@ func NetworkAclLogFrozenInGrace(ctx context.Context, networkId server.Id) (froze
 					SELECT EXISTS (
 						SELECT 1
 						FROM network_quota_state
-						WHERE network_quota_state.network_id = $1 AND `+networkInDowngradeGraceSql+`
+						WHERE network_quota_state.network_id = $1 AND `+networkInDowngradeGraceSql(2)+`
 					) OR EXISTS (
 						SELECT 1 FROM network_config_handback
 						WHERE network_id = $1 AND adopted_version IS NULL
 					)
 				`,
 				networkId,
+				server.NowUtc(),
 			).Scan(&frozen))
 		})
 	}); r != nil {

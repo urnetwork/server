@@ -88,7 +88,7 @@ func TestE2eUserTeam2MovesDeeAndCutsOffEd(t *testing.T) {
 		leaver.moveDee(ctx, t, dee, qualification)
 		ed := leaver.startEd(ctx, t)
 		leaver.deleteEd(ctx, t, dee, ed, qualification)
-		leaver.replaceBearer(ctx, t)
+		leaver.replaceBearer(ctx, t, dee, ed)
 		leaver.leaveProvider(ctx, t, dee, qualification)
 
 		closing.expect(&caseNetwork{
@@ -508,6 +508,10 @@ func (self *userTeam2Leaver) deleteEd(ctx context.Context, t testing.TB, dee *us
 		t.Error("the provider signed Ed in again after the directory deleted him")
 	}
 	asksAgain()
+	// and to the directory he is nobody from then on, while his removal still waits for Ana's signature (RFC 7644 §3.6)
+	if _, err := self.scim.User(ctx, ed.member.MemberId.String()); sidecartest.ScimStatusOf(err) != http.StatusNotFound {
+		t.Errorf("the directory reads Ed after it deleted him: %v", err)
+	}
 
 	signSettings := sidecar.DefaultConfigScimSignerSettings()
 	signSettings.PollInterval = 0
@@ -594,8 +598,9 @@ func (self *userTeam2Leaver) expectEdGone(t testing.TB, ed *userTeam2Ed) {
 	}
 }
 
-// Also: Ana makes a new bearer, and the old one is refused from that answer on.
-func (self *userTeam2Leaver) replaceBearer(ctx context.Context, t testing.TB) {
+// Also: Ana makes a new bearer, and the old one is refused from that answer on. The directory reads Dee under the new
+// one, and Ed no more.
+func (self *userTeam2Leaver) replaceBearer(ctx context.Context, t testing.TB, dee *userTeam1AppPerson, ed *userTeam2Ed) {
 	t.Helper()
 	if _, err := self.scim.Users(ctx); err != nil {
 		t.Fatalf("the directory reads its users: %v", err)
@@ -610,8 +615,11 @@ func (self *userTeam2Leaver) replaceBearer(ctx context.Context, t testing.TB) {
 	}
 	self.scim.SetBearer(issued.ScimBearer)
 	users, err := self.scim.Users(ctx)
-	if err != nil || slices.ContainsFunc(users, func(user *sidecartest.ScimUser) bool { return strings.HasPrefix(user.UserName, "ed") && user.IsActive }) {
-		t.Errorf("the directory under its new bearer: %d users, %v", len(users), err)
+	lists := func(member *WorldTeamMember) bool {
+		return slices.ContainsFunc(users, func(user *sidecartest.ScimUser) bool { return user.Id == member.MemberId.String() })
+	}
+	if err != nil || !lists(dee.member) || lists(ed.member) {
+		t.Errorf("the directory under its new bearer: %d users, Dee %t, Ed %t, %v", len(users), lists(dee.member), lists(ed.member), err)
 	}
 }
 

@@ -4,7 +4,7 @@ package api
 // allowlist, off the forwarding list, the proof routes and the lag.dev guest's. Through its gates with the handler
 // stubbed, as route_authz_sidecar_test.go serves routes: a sidecar's token, a legacy client's token, the network
 // credential and an API key reach the handler, an Embed network's client token too, and a forwarding client's token is
-// refused 403 before it, counted as forward_only_route. Pure: tokens are signed with the local vault key and the
+// refused 403 before it, counted as forward_only_route. Pure: tokens are signed with a key of the test's own and the
 // model's decisions are replaced.
 
 import (
@@ -19,6 +19,7 @@ import (
 )
 
 func TestSidecarLabelRouteTakesItsClass(t *testing.T) {
+	useRouteAccessTestKey(t)
 	const key = "GET /sidecar/label"
 	if access := routeAccessByRoute[key]; access != routeAccessClient {
 		t.Fatalf("%s is class %d, want Client", key, access)

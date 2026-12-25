@@ -26,9 +26,10 @@ package model
 // network_acl_head row and its log is a local store's, as the gates take it
 // (dnsZoneVerificationWithQuery, networkLogLocalOf): on Community, on Pro with
 // no compute plan, or until an upgrade's adoption, whose grants then move the
-// flags. On Pro it is so beside a head row too, once its own store took over
-// the log api holds. A downgrade's grace, whose head row stands, stays
-// grant-driven from the frozen projection.
+// flags. It is so beside a head row too, once the network's own store took over
+// the log api holds, on Pro or on Community after it, while no plan hosts the
+// store. A downgrade's grace whose log no store took, its head row standing,
+// stays grant-driven from the frozen projection.
 
 import (
 	"context"
@@ -677,15 +678,18 @@ func reconcileDnsZoneMailPolicyInTx(ctx context.Context, tx server.PgTx, network
 // Reads network_verified and whether it controls the zone's edge addresses.
 // Community eligibility requires no hosted head, and no active Pro balance or
 // a log that is the network's own devices' all the same (networkLogLocalOf's
-// rule, in SQL). Pro whose own store took over the log api holds is eligible
-// beside the head api keeps; a Community grace's head is not. Team balances
+// rule, in SQL). A network whose own store took over the log api holds is
+// eligible beside the head api keeps, on Pro and after its Pro lapses: that
+// head's projection is where the log was when it left, and no grant moves it.
+// So is a paid one whose fall's grace still stands, which is about to record
+// the same. A Community grace whose log no store took is not. Team balances
 // imply Pro. One statement and timestamp keep the decision on a single
 // snapshot when adoption and payment change concurrently.
 func dnsZoneVerificationWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (verified, community bool) {
 	if !GetNetworkLogLocalSettings().CommunityLocal || !server.SidecarMg2Linked() {
 		return isNetworkVerifiedWithQuery(ctx, query, networkId, now), false
 	}
-	localPaid, movedPaid := `false`, `false`
+	localPaid, moved := `false`, `false`
 	if networkStoragePlanRulesLinked() {
 		hosted := `EXISTS (SELECT 1 FROM compute_tier WHERE network_id = $1 AND state = ANY(` + networkStorageHostedTierStatesSql() + `))`
 		if server.SidecarMg6Linked() {
@@ -695,9 +699,7 @@ func dnsZoneVerificationWithQuery(ctx context.Context, query server.PgCanQuery, 
 			)`
 		}
 		localPaid = `NOT (` + hosted + `)`
-		movedPaid = `EXISTS (
-			SELECT 1 FROM network_config_handback WHERE network_id = $1 AND adopted_version IS NULL
-		) AND ` + localPaid
+		moved = `(` + networkConfigHandbackWaitsSql + ` OR paid.active AND ` + networkFallGraceSql + `) AND ` + localPaid
 		if server.SidecarMg1Linked() {
 			localPaid += ` OR ` + networkLocalEnrolledSql()
 		}
@@ -710,7 +712,7 @@ func dnsZoneVerificationWithQuery(ctx context.Context, query server.PgCanQuery, 
 				WHERE network.network_id = $1
 			), false),
 			CASE
-				WHEN EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1) THEN paid.active AND `+movedPaid+`
+				WHEN EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1) THEN `+moved+`
 				ELSE NOT paid.active OR `+localPaid+`
 			END
 		FROM (
