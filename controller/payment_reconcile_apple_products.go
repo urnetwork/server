@@ -277,8 +277,8 @@ func (self *paymentReconcileRun) appleHistoryComputeSettled(claims map[string]an
 	return reversed || self.appleHistoryPeriodEnded(claims) || self.appleHistoryComputeHasPro(transactionId, *networkId)
 }
 
-// Whether the Pro of a credited compute transaction's period was written, whatever ended it since, or its network is a
-// Team, which takes none.
+// Whether the Pro of a credited compute transaction's period was written, whatever ended it since, or its network takes
+// none: a Team, and one deleted since, whose delivered month would go on file as paid for nothing.
 func (self *paymentReconcileRun) appleHistoryComputeHasPro(transactionId string, networkId server.Id) (has bool) {
 	ctx := self.clientSession.Ctx
 	server.TxInConn(ctx, self.connOwner, func(tx server.PgTx) {
@@ -295,7 +295,7 @@ func (self *paymentReconcileRun) appleHistoryComputeHasPro(transactionId string,
 			}
 		})
 		if !has {
-			has = computeTierProTeamInTx(ctx, tx, networkId)
+			has = computeTierProTeamInTx(ctx, tx, networkId) || !model.NetworkExistsInTx(tx, ctx, networkId)
 		}
 	}, server.TxReadCommitted)
 	return
