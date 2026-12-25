@@ -1057,7 +1057,23 @@ type sourceRunner struct {
 	source SignalSource
 }
 
+// migrationCensusSource reads the migration census in its bounded parts, or
+// never sends it to a database. The method is unexported because the marker
+// that asks for parts is private to this package: a source from outside cannot
+// see it, and would send the whole census as one statement.
+type migrationCensusSource interface {
+	readsMigrationCensusInParts()
+}
+
 func (r *sourceRunner) pg(ctx context.Context, sql string) ([]pgRow, error) {
+	if observation := migrationCensusFromContext(ctx); observation != nil && observation.settings.MaximumStatementBytes < len(sql) {
+		// PostgreSQL takes over 11 GB to plan the whole census and answers no
+		// cancel, timeout or barrier until it is done (MIGRATION-CENSUS.txt).
+		if _, inParts := r.source.(migrationCensusSource); !inParts {
+			return nil, fmt.Errorf("migration census not checked: source %T would send its %d bytes as one statement, over the bound of %d",
+				r.source, len(sql), observation.settings.MaximumStatementBytes)
+		}
+	}
 	rows, err := r.source.PostgreSQL(ctx, sql)
 	if err != nil {
 		return nil, err

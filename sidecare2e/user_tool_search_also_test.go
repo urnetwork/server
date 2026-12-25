@@ -365,8 +365,7 @@ func TestE2eUserTool1PaymentMapsLostAtMidnight(t *testing.T) {
 		}
 		qualification.checkpoint(t, world.World)
 
-		// past midnight, and past the hour after which an unreported hold goes back
-		search.clock.Advance(day.Add(26 * time.Hour).Sub(search.clock.Now()))
+		search.clock.Advance(search.pastMidnight(t, day))
 		search.base.Mine(1)
 		if counts := search.finalize(ctx, 0); counts.issued != 2 || counts.settled != 2 || counts.unattributed != 1 {
 			t.Fatalf("two settlements around midnight count as %+v", counts)
@@ -448,6 +447,20 @@ func TestE2eUserTool1PaymentMapsLostAtMidnight(t *testing.T) {
 		closing.asksThePerson(t)
 		qualification.finish(t)
 	})
+}
+
+// How far the clock goes from a payment of day to past day's midnight and past the hour after which an unreported hold
+// goes back, whichever is later. The signer deletes an answered authorization a day after its window, when only its
+// day's totals still count it, so a fixed hour of the next day found no row in a case that began soon after midnight.
+func (self *userToolSearch) pastMidnight(t testing.TB, day time.Time) time.Duration {
+	t.Helper()
+	const past = time.Minute
+	now, windowAfter := self.clock.Now(), sidecar.DefaultWebSearchSettings().WindowAfter
+	ahead := max(day.Add(24*time.Hour).Sub(now), windowAfter+self.engineSettings.Search.TicketReportGrace) + past
+	if kept := searchsigner.DefaultSearchSignerSettings().NonceRetention + windowAfter - past; kept <= ahead {
+		t.Fatalf("the signer keeps an authorization for %s, and midnight is passed in %s", kept, ahead)
+	}
+	return ahead
 }
 
 // Drops every key of both services' maps of open payments, as their Redis

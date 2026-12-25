@@ -344,7 +344,7 @@ func runPar17Beside(t testing.TB, ctx context.Context, laptop *par17Laptop, stoc
 	}
 	next[0].Release()
 	evs := laptop.stack.world.Block(WorldBlockEvs)
-	runs := evs.RunCount()
+	runs, refusals := evs.RunCount(), evs.RefusalCount()
 	for index := 1; index <= 3; index++ {
 		parDeskAwait(t, ctx, fmt.Sprintf("the review of step %d", index+1), reviews[index].Reached())
 		parDeskAwait(t, ctx, fmt.Sprintf("the request after step %d", index+1), next[index].Reached())
@@ -416,6 +416,9 @@ func runPar17Beside(t testing.TB, ctx context.Context, laptop *par17Laptop, stoc
 		}
 		if evs.RunCount() != runs+1 {
 			t.Fatal("the store did not come back exactly once")
+		}
+		if evs.RefusalCount() == refusals {
+			t.Fatal("nobody asked the store for anything while it was down")
 		}
 	}
 	userBot4Flush(ctx, t, laptopRecord)

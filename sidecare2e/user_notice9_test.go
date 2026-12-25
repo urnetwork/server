@@ -18,7 +18,9 @@ import (
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -310,6 +312,44 @@ func requireNotice9Sealed(t testing.TB, phone *userSdkPhone, secrets map[string]
 	}
 }
 
+// The next point of the case, where a chaos run has the services turn count calls of the phone's apps away with a 503, or
+// every one for 0. The func it returns ends that, which must have met one by then.
+func (self *userReviewQualification) turnsPhoneAway(t testing.TB, world *userVariantWorld, count int) (over func()) {
+	t.Helper()
+	if !self.falls() {
+		return func() {}
+	}
+	run := world.Ingress.AddFault(userVariantFault{Device: userVariantPhone, Status: http.StatusServiceUnavailable, Count: count})
+	return func() {
+		t.Helper()
+		acted := run.Stop()
+		if acted == 0 {
+			t.Fatalf("%s: no call of the phone's was turned away", self.name)
+		}
+		self.faults++
+		t.Logf("%s: %d calls of the phone's were turned away at checkpoint %d", self.name, acted, self.at)
+	}
+}
+
+// What each read behind the offer of a new address is told on this phone, which the book sums up in one code.
+func notice9MailReads(ctx context.Context, core *sidecar.Sidecar) string {
+	mail, err := core.Mail()
+	if err != nil {
+		return fmt.Sprintf("the phone's mail: %v", err)
+	}
+	reading, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	place, placeErr := mail.Place(reading)
+	status, statusErr := mail.Status(reading)
+	burners, burnersErr := mail.Burners(reading)
+	aliases, aliasesErr := mail.Aliases(reading)
+	told := fmt.Sprintf("its place: %+v, %v; %d burners, %v; %d addresses, %v; its status: %v", place, placeErr, len(burners), burnersErr, len(aliases), aliasesErr, statusErr)
+	if status != nil {
+		told += fmt.Sprintf(", on %t, the receiver's problem %q", status.Enabled, status.Receiver.Problem)
+	}
+	return told
+}
+
 // NOTICE-9.
 func TestE2eUserNotice9(t *testing.T) {
 	qualification := qualifyUserReview(t, "NOTICE-9", 2)
@@ -367,6 +407,8 @@ func TestE2eUserNotice9(t *testing.T) {
 		}
 
 		// 1. The password, for the login's own site alone. The choice shows her login and none of its secrets.
+		// Under chaos every service turns the phone away for as long as the request lasts: what it fills is on the phone.
+		served := qualification.turnsPhoneAway(t, world, 0)
 		fill := open("the password request", notice9Window)
 		book := fill.book(ctx, t)
 		listed := askNotice9(t, "the shop's logins", book.FillLogins, map[string]any{"origin": notice9Origin, "max": 4})
@@ -385,11 +427,26 @@ func TestE2eUserNotice9(t *testing.T) {
 		if !filled.Ok || filled.Credential == nil || filled.Credential.Username != notice9User || filled.Credential.Password != password || filled.Credential.OneTimeCode != "" {
 			t.Fatalf("the request did not get the shop's password alone: %q", filled.Code)
 		}
+		served()
 		// the shop's own form, as the request filled it
 		screens.Showed("phone", "the shop's sign-in", filled.Credential.Username+"\n"+filled.Credential.Password)
 		screens.Says("phone", "the shop's sign-in", notice9User)
-		if ready := askNotice9(t, "a sign-up's addresses", book.FillCategories, map[string]any{"max": 4}); !ready.Ok || ready.Categories == nil || !ready.Categories.Ready {
-			t.Errorf("the phone that keeps the mail offers no new address: %q, %+v", ready.Code, ready.Categories)
+		offers := func() error {
+			ready := askNotice9(t, "a sign-up's addresses", book.FillCategories, map[string]any{"max": 4})
+			if !ready.Ok || ready.Categories == nil || !ready.Categories.Ready {
+				return fmt.Errorf("%q, %+v", ready.Code, ready.Categories)
+			}
+			return nil
+		}
+		err := offers()
+		if err != nil && 0 < qualification.faults {
+			// the phone was turned away until just now: it finds the services again by itself, within the same request
+			returned, cancel := context.WithTimeout(ctx, notice9Window/2)
+			err = s5Wait(returned, offers)
+			cancel()
+		}
+		if err != nil {
+			t.Errorf("the phone that keeps the mail offers no new address: %v\n%s", err, notice9MailReads(ctx, phone.app.Core()))
 		}
 		done(fill)
 
@@ -459,7 +516,6 @@ func TestE2eUserNotice9(t *testing.T) {
 		done(fill)
 		keys.locked.Store(false)
 		t.Log("Each request read its own login in its own window, and nothing after it. A cancel, a timeout and a locked phone read nothing.")
-		qualification.checkpoint(t, world.World)
 
 		// 2. Dana's spare phone keeps no mail, and the phone that does is closed: it says where the mail is and makes no
 		// address.
@@ -468,10 +524,13 @@ func TestE2eUserNotice9(t *testing.T) {
 		if err := spare.app.CloseAndWait(ctx); err != nil {
 			t.Fatalf("close the spare phone's app: %v", err)
 		}
+		// or the first call of the spare phone's app is turned away as it opens
+		opened := qualification.turnsPhoneAway(t, world, 1)
 		signUp := openNotice9Fill(ctx, t, "the spare phone's sign-up", spare, spare.keyStore, notice9Window)
 		// what it says of the mail is in the network's log, which an app just opened reads first
 		world.standApp(ctx, t, spare)
 		book = signUp.book(ctx, t)
+		opened()
 		choices := askNotice9(t, "the spare phone's addresses", book.FillCategories, map[string]any{"max": 4})
 		if !choices.Ok || choices.Categories == nil || choices.Categories.Ready || choices.Categories.Receiver != "" || len(choices.Categories.Addresses) != 0 {
 			t.Errorf("the spare phone's sign-up offers an address its network's mail cannot give: %q, %+v", choices.Code, choices.Categories)
@@ -495,7 +554,6 @@ func TestE2eUserNotice9(t *testing.T) {
 		}
 		signUp.close(ctx, t, saved.EntryId)
 		t.Log("The spare phone names the device its mail is on and that it is away, and makes no address.")
-		qualification.checkpoint(t, world.World)
 
 		// she opens her phone's app again: the one login, the one address, and nothing the spare phone asked for
 		phone.settings.InitiallyPaused = false

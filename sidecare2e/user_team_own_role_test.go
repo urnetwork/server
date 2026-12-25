@@ -43,7 +43,7 @@ const (
 // Cleo and Eli stand in the role's range and reach the one port its rule allows, Eli once Ana's phone put him in it.
 // Fay, in no role, stands outside the range and reaches nothing. When Ana takes the role away an open connection of
 // Cleo's ends, nobody reaches the port, and every device keeps the address it holds. Under chaos api's answer to one of
-// the two saves is lost, and its device must know the change for its own.
+// the two saves is lost: Ana is told so, and finds the change in force once.
 func TestE2eUserTeam3OwnRole(t *testing.T) {
 	requireUserSdkFixture(t)
 	run := newUserVariantRun(t, "TEAM-3", userVariantHosted)
@@ -98,9 +98,19 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 		// 1. Ana makes the role at her terminal, for Cleo, with the one port of build1 it reaches.
 		to := "sidecar:" + build1.Sidecar().Identity().SidecarId.String()
 		over := run.Disturb(t, world, 0, 2, userLostConfigBase())
-		words := role.change(ctx, t, "add", userTeam3RoleName, "--range=/24", "--person="+cleo.Email, fmt.Sprintf("--reach=%s#tcp:%d", to, userTeam3RolePort))
+		words, err := role.change(ctx, t, "add", userTeam3RoleName, "--range=/24", "--person="+cleo.Email, fmt.Sprintf("--reach=%s#tcp:%d", to, userTeam3RolePort))
 		over()
-		role.adopted(ctx, t, userTeam4SavedAt(t, words))
+		if lost := run.Picks(0, 2); lost != (err != nil) {
+			t.Fatalf("ur admin roles add with its answer lost %t: %v\n%s", lost, err, words)
+		} else if lost {
+			// she is told that no answer came, and her list shows the role all the same
+			role.adopted(ctx, t, role.standing(ctx, t))
+		} else {
+			role.adopted(ctx, t, userTeam4SavedAt(t, words))
+		}
+		if listed := laptop.Terminal(ctx, t, "admin", "roles").Finish(); strings.Count(listed, "group:"+userTeam3RoleName) != 1 {
+			t.Fatalf("ur admin roles lists the role as %q", listed)
+		}
 		shown := regexp.MustCompile(regexp.QuoteMeta(userTeam3RoleName) + ` (\S+), 0 of 254 addresses in use`).FindStringSubmatch(words)
 		if shown == nil {
 			t.Fatalf("ur admin roles add shows no range: %q", words)
@@ -116,7 +126,7 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 		// 2. Her phone's Team screen shows the same role, and puts Eli in it.
 		role.awaitOnPhone(ctx, t, phone, ranged, 1, 0)
 		over = run.Disturb(t, world, 1, 2, userLostConfigBase())
-		version := role.addOnPhone(ctx, t, phone, eli.Email)
+		version := role.addOnPhone(ctx, t, phone, eli.Email, run.Picks(1, 2))
 		over()
 		role.adopted(ctx, t, version)
 
@@ -142,7 +152,9 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 		defer open.Close()
 
 		// 5. The role goes: the open connection ends, the port is shut to both, and no device's address moves.
-		words = role.change(ctx, t, "rm", userTeam3RoleName)
+		if words, err = role.change(ctx, t, "rm", userTeam3RoleName); err != nil {
+			t.Fatalf("ur admin roles rm: %v\n%s", err, words)
+		}
 		role.adopted(ctx, t, userTeam4SavedAt(t, words))
 		if err := open.SetReadDeadline(time.Now().Add(35 * time.Second)); err != nil {
 			t.Fatal(err)
@@ -265,7 +277,7 @@ func (self *userTeam3Role) requireAddresses(ctx context.Context, t testing.TB) {
 // `ur admin roles` with a change on Ana's laptop, which she confirms. The team's rules name people by email, so ur first
 // asks to read the team's members, which she approves at the page it names once the page shows her terminal's code; a
 // change that leaves nobody named asks for none. The answer is the change as it showed it, and what it did.
-func (self *userTeam3Role) change(ctx context.Context, t testing.TB, arguments ...string) string {
+func (self *userTeam3Role) change(ctx context.Context, t testing.TB, arguments ...string) (string, error) {
 	t.Helper()
 	terminal := self.laptop.Terminal(ctx, t, append([]string{"admin", "roles"}, arguments...)...)
 	if arguments[0] != "rm" {
@@ -281,7 +293,18 @@ func (self *userTeam3Role) change(ctx context.Context, t testing.TB, arguments .
 	}
 	shown := terminal.Await("[y/N] ")
 	terminal.Answer("yes")
-	return shown + terminal.Finish()
+	did, err := terminal.End()
+	return shown + did, err
+}
+
+// Where the team's log stands, as Ana's laptop reads it: where a save whose answer was lost is in force.
+func (self *userTeam3Role) standing(ctx context.Context, t testing.TB) uint64 {
+	t.Helper()
+	client := self.ana.Follower().Client()
+	if err := client.CatchUp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return client.Pin().GetVersion()
 }
 
 // Every device takes the log at version, the one a save put its change in force from.
@@ -321,8 +344,8 @@ func (self *userTeam3Role) awaitOnPhone(ctx context.Context, t testing.TB, phone
 }
 
 // Ana puts email in the role on her phone's Team screen, which plans the change, shows it and saves it. The answer is
-// the version it is in force from.
-func (self *userTeam3Role) addOnPhone(ctx context.Context, t testing.TB, phone *userSdkPhone, email string) uint64 {
+// the version it is in force from; with the save's answer lost the phone says that none came.
+func (self *userTeam3Role) addOnPhone(ctx context.Context, t testing.TB, phone *userSdkPhone, email string, lost bool) uint64 {
 	t.Helper()
 	request := &sidecar.TeamRoleRequest{Name: userTeam3RoleName, AddPeople: []string{email}}
 	ask := func(call func(requestJson string) (string, error), reply any) (string, error) {
@@ -349,8 +372,11 @@ func (self *userTeam3Role) addOnPhone(ctx context.Context, t testing.TB, phone *
 		Ok    bool                        `json:"ok"`
 		Saved *sidecar.TeamRoleSaveAnswer `json:"saved"`
 	}{}
-	if words, err := ask(phone.app.Team().SaveOwnRole, saved); err != nil || !saved.Ok || saved.Saved == nil {
-		t.Fatalf("the phone's save: %s, %v", words, err)
+	if words, err := ask(phone.app.Team().SaveOwnRole, saved); err != nil || saved.Ok == lost || saved.Ok != (saved.Saved != nil) {
+		t.Fatalf("the phone's save with its answer lost %t: %s, %v", lost, words, err)
+	}
+	if lost {
+		return self.standing(ctx, t)
 	}
 	return saved.Saved.EntryVersion
 }
