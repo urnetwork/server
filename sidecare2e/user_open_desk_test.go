@@ -129,6 +129,7 @@ func openUserOpenPhone(ctx context.Context, t testing.TB, desk *userParDesk) *us
 	return self
 }
 
+// Closes the phone.
 func (self *userOpenPhone) close(t testing.TB) {
 	t.Helper()
 	self.phone.close(t)
@@ -213,6 +214,7 @@ func (userOpenMember) VerifyFileMember() bool { return true }
 // The platform's pickers. ur's editor hands a file to nothing else, so a case that shares none fails where one opens.
 type userOpenPicker struct{ t testing.TB }
 
+// No case here opens a picker.
 func (self userOpenPicker) refuse(what string) (string, error) {
 	self.t.Errorf("the app opened %s, which nobody asked for", what)
 	return "", errors.New("no picker here")
@@ -243,6 +245,7 @@ func (self *userParDesk) screen(ctx context.Context, t testing.TB) *userOpenScre
 	return screen
 }
 
+// The app's editor on one screen, attached to the app's files.
 func newUserOpenScreen(t testing.TB, on string, settings *userParDeskSettings, device *sdk.DeviceLocal, app *sdk.Sidecar) *userOpenScreen {
 	t.Helper()
 	screen := &userOpenScreen{on: on, view: device.OpenFileEditorViewController(), settings: settings, changed: connect.NewMonitor()}
@@ -257,6 +260,7 @@ func newUserOpenScreen(t testing.TB, on string, settings *userParDeskSettings, d
 // See sdk.FileEditorListener.
 func (self *userOpenScreen) OnFileEditorChanged() { self.changed.NotifyAll() }
 
+// Closes the editor, and the device where the screen has one of its own.
 func (self *userOpenScreen) close(t testing.TB) {
 	t.Helper()
 	self.view.Close()

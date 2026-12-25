@@ -85,6 +85,7 @@ func (self *userScope13Checkout) source(component string) string {
 	return filepath.Join(self.directory, filepath.FromSlash(supportregistry.Path), component+".yml")
 }
 
+// The text of a file in the checkout.
 func (self *userScope13Checkout) read(path string) string {
 	self.t.Helper()
 	text, err := os.ReadFile(path)
@@ -94,6 +95,7 @@ func (self *userScope13Checkout) read(path string) string {
 	return string(text)
 }
 
+// Writes a file of the checkout.
 func (self *userScope13Checkout) write(path string, text string) {
 	self.t.Helper()
 	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {

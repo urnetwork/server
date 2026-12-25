@@ -309,6 +309,7 @@ func (self *userMail5Team) receive(ctx context.Context, t testing.TB, receiver *
 	receiver.SpkiSha256 = digest[:]
 }
 
+// Keeps a device's name for the case's close.
 func (self *userMail5Team) named(sidecarId sidecar.Id, name string) {
 	self.deviceNames[sidecarId] = name
 }
@@ -448,6 +449,7 @@ func (self *userMail5Team) makeGroup(ctx context.Context, t testing.TB, name str
 	self.addMember(ctx, t, name, self.Ana)
 }
 
+// Adds a person to a group of the Team, at Ana's laptop.
 func (self *userMail5Team) addMember(ctx context.Context, t testing.TB, name string, person *userMail5Person) {
 	t.Helper()
 	memberId := person.Member.MemberId.String()

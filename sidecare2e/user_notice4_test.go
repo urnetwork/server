@@ -77,6 +77,7 @@ type noticeSite struct {
 	requests []noticeRequest
 }
 
+// Serves the site's build beside api's own routes.
 func openNoticeSite(t testing.TB, ctx context.Context) *noticeSite {
 	t.Helper()
 	bundle := requireTierSite(t)
@@ -111,12 +112,14 @@ func (self *noticeSite) ServeHTTP(response http.ResponseWriter, request *http.Re
 	self.tierSite.ServeHTTP(response, request)
 }
 
+// Has the answer to a request for path go lost.
 func (self *noticeSite) lose(path string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.losing = path
 }
 
+// Names the address the next requests come from.
 func (self *noticeSite) from(address string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -177,6 +180,7 @@ func (self *noticeSite) visit(link string) *noticeAnswerPage {
 	return page
 }
 
+// What the page shows now, kept for the case's close.
 func (self *noticeAnswerPage) read() *noticeAnswerView {
 	self.site.t.Helper()
 	view := &noticeAnswerView{}

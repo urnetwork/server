@@ -96,6 +96,7 @@ type tmplChecksReports struct {
 	noticed   chan struct{}
 }
 
+// Keeps a notice with the installs or with the runs, and wakes who waits for one.
 func (self *tmplChecksReports) add(notice sidecar.ProgramScheduleNotice) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -450,6 +451,7 @@ func (self *tmplChecksHost) installOn(ctx context.Context, t testing.TB, core *s
 	t.Cleanup(remove)
 }
 
+// The request as JSON text.
 func tmplChecksRequest(t testing.TB, request any) string {
 	t.Helper()
 	raw, err := json.Marshal(request)
@@ -641,6 +643,7 @@ func (self *tmplChecksWorld) finish(ctx context.Context, t testing.TB, request s
 	return result
 }
 
+// Merges a pull request on the host as login.
 func (self *tmplChecksWorld) merge(ctx context.Context, t testing.TB, repository string, number int, login string) {
 	t.Helper()
 	if _, err := self.git.MergePull(ctx, &computetest.FakeGitMergeArgs{Repository: repository, Number: number, Login: login}); err != nil {

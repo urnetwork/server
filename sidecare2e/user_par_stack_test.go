@@ -57,10 +57,12 @@ type userParTimer struct {
 	real *time.Timer
 }
 
+// A clock at the machine's time, with no timer.
 func newUserParClock() *userParClock {
 	return &userParClock{timers: map[*userParTimer]bool{}}
 }
 
+// The time it is held at, or the machine's moved by the offset. The caller holds the state lock.
 func (self *userParClock) nowWithLock() time.Time {
 	if !self.held.IsZero() {
 		return self.held
@@ -68,20 +70,24 @@ func (self *userParClock) nowWithLock() time.Time {
 	return time.Now().Add(self.offset)
 }
 
+// See sidecar.Clock.
 func (self *userParClock) Now() time.Time {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.nowWithLock()
 }
 
+// See sidecar.Clock.
 func (self *userParClock) After(timeout time.Duration) <-chan time.Time {
 	return self.AfterAt(self.Now().Add(timeout))
 }
 
+// See sidecar.Clock.
 func (self *userParClock) AfterFunc(timeout time.Duration, call func()) func() bool {
 	return self.AfterFuncAt(self.Now().Add(timeout), call)
 }
 
+// Fires once the clock reaches at.
 func (self *userParClock) AfterAt(at time.Time) <-chan time.Time {
 	fired := make(chan time.Time, 1)
 	self.AfterFuncAt(at, func() { fired <- self.Now() })
@@ -371,6 +377,7 @@ type userParWaits struct {
 	changed   chan struct{}
 }
 
+// A log of waits that has heard none yet.
 func newUserParWaits() *userParWaits {
 	return &userParWaits{changed: make(chan struct{})}
 }
@@ -388,6 +395,7 @@ func (self *userParWaits) take(event *sidecar.HarnessEvent) {
 	self.changed = make(chan struct{})
 }
 
+// Every wait so far.
 func (self *userParWaits) all() []*sidecar.HarnessWaitRecord {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

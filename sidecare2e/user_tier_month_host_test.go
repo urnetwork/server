@@ -80,10 +80,12 @@ type tierMonthHost struct {
 // An effect that only files its request. The launch runs the real one.
 type tierMonthFiling struct{}
 
+// Files nothing.
 func (self tierMonthFiling) Run(context.Context, []byte) ([]byte, error) {
 	return nil, sidecar.ErrSidecarEffectNotDone
 }
 
+// The enclave's incarnation as the store names it.
 func (self *tierMonthHost) ref(target sidecar.EnclaveLifecycleTarget) computeservice.EnclaveIncarnation {
 	return computeservice.EnclaveIncarnation{
 		NetworkId: self.sponsor.networkId, EnclaveId: target.EnclaveId, Incarnation: target.Incarnation,
@@ -201,6 +203,7 @@ func (self *tierMonthHost) card(t testing.TB, count int) string {
 	return self.cards[count-1]
 }
 
+// The role as the protocol has it.
 func tierMonthRole(role string) (protocol.EnclaveRole, error) {
 	switch role {
 	case "agents":
@@ -367,6 +370,7 @@ func (self *tierMonthHost) stop(ctx context.Context, target sidecar.EnclaveLifec
 	return err
 }
 
+// What is left of the enclave, for its removal.
 func (self *tierMonthHost) status(ctx context.Context, target sidecar.EnclaveLifecycleTarget) (sidecar.EnclaveRemovalStatus, error) {
 	row, err := self.rooms.store.Read(ctx, self.ref(target))
 	if err != nil {
@@ -436,6 +440,7 @@ func (self *tierMonthHost) AuthorizeEnclave(ctx context.Context, caller *compute
 	return ctx.Err()
 }
 
+// Offers the case's one shape at its price.
 func (self *tierMonthHost) EnclaveOffer(ctx context.Context, caller *computeservice.ComputeCaller, check computeservice.EnclaveBrokerCheck) (*computeservice.EnclaveBrokerOffer, error) {
 	kept := self.keeps(ctx, caller, check.Current)
 	return &computeservice.EnclaveBrokerOffer{
@@ -816,6 +821,7 @@ func (self *tierMonth) balance() *sidecar.ComputeBalance {
 	return tierDeskDecode[sidecar.ComputeBalance](t, "the app's balance", word, err)
 }
 
+// Holds what there is to spend, and answers the balance.
 func (self *tierMonth) requireAvailable(label string, want int64) *sidecar.ComputeBalance {
 	self.world.t.Helper()
 	balance := self.balance()
@@ -879,6 +885,7 @@ func (self *tierMonth) run(ctx context.Context, at time.Time) {
 	}
 }
 
+// Meters the enclaves, books it, and suspends who cannot pay.
 func (self *tierMonth) settle(ctx context.Context) {
 	self.world.t.Helper()
 	self.host.rooms.meter(ctx)

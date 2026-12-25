@@ -192,6 +192,7 @@ type userImportDrivenDrivers struct {
 	started   map[*userImportRoom]sidecar.ProgramImportDriven
 }
 
+// A driver of these for one room.
 func (self *userImportDrivenDrivers) of(room *userImportRoom) sidecar.ProgramImportDriver {
 	return &userImportDrivenDriver{drivers: self, room: room}
 }

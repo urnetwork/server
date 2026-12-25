@@ -269,6 +269,7 @@ func (self *prog3World) openMigration(ctx context.Context, t testing.TB) *prog3M
 	return migration
 }
 
+// Adds step i to the plan.
 func (self *prog3Migration) add(title string, i int) {
 	id := fmt.Sprintf("step-%02d", i+1)
 	self.plan.Steps = append(self.plan.Steps, dueCapacityStep{Id: id, Title: title, State: "todo", Estimate: 10, Makes: []string{}})
@@ -715,6 +716,7 @@ type prog3Statuses struct {
 	last      string
 }
 
+// Keeps the status, and when it came.
 func (self *prog3Statuses) OnStatus(statusJson string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

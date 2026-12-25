@@ -122,6 +122,7 @@ func (self *tierRail) close() {
 	}
 }
 
+// The document as YAML.
 func (self *tierRail) yaml(document any) []byte {
 	encoded, err := yaml.Marshal(document)
 	if err != nil {
@@ -199,6 +200,7 @@ func (self *tierRail) scan(ctx context.Context, asset string) error {
 	return nil
 }
 
+// Has the rail look for payments in each asset.
 func (self *tierRail) requireScan(ctx context.Context, assets ...string) {
 	self.t.Helper()
 	for _, asset := range assets {

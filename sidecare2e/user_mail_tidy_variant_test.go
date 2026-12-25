@@ -86,6 +86,7 @@ func (self *userMail6Leaving) ServeHTTP(writer http.ResponseWriter, request *htt
 	writer.WriteHeader(http.StatusOK)
 }
 
+// The requests so far.
 func (self *userMail6Leaving) taken() []*userMail6Request {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

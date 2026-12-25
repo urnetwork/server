@@ -405,6 +405,7 @@ func (self *maildns11Dials) open(ctx context.Context, network string, address st
 	return &maildns11Conn{Conn: conn, dials: self, port: port}, nil
 }
 
+// Adds a line to the trail of what each port did.
 func (self *maildns11Dials) note(port string, format string, args ...any) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -425,6 +426,7 @@ type maildns11Conn struct {
 	port  string
 }
 
+// Keeps the first bytes of what was read in the trail.
 func (self *maildns11Conn) Read(b []byte) (int, error) {
 	n, err := self.Conn.Read(b)
 	// a TLS record's type and an alert's own two bytes are its first
@@ -432,12 +434,14 @@ func (self *maildns11Conn) Read(b []byte) (int, error) {
 	return n, err
 }
 
+// How often port was dialed.
 func (self *maildns11Dials) count(port string) int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.counts[port]
 }
 
+// Counts from zero again.
 func (self *maildns11Dials) reset() {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -450,6 +454,7 @@ type maildns11Calls struct {
 	asked     int
 }
 
+// Counts the checks of mail records that api answered.
 func (self *maildns11Calls) hook(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
 	response, err := serve()
 	if request.URL.Path == "/mail/records/check" && err == nil && response.StatusCode == http.StatusOK {
@@ -460,6 +465,7 @@ func (self *maildns11Calls) hook(request *http.Request, serve func() (*http.Resp
 	return response, err
 }
 
+// The checks counted so far.
 func (self *maildns11Calls) count() int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -511,6 +517,7 @@ type maildns11Settings struct {
 	PassInterval time.Duration
 }
 
+// The values the case runs with.
 func defaultMaildns11Settings() *maildns11Settings {
 	return &maildns11Settings{CheckTimeout: 90 * time.Second, PassInterval: 2 * time.Second}
 }
@@ -524,6 +531,7 @@ type maildns11Checks struct {
 	times     []time.Time
 }
 
+// When the last check ran.
 func (self *maildns11Checks) last() time.Time {
 	return self.times[len(self.times)-1]
 }
@@ -584,6 +592,7 @@ type maildns11Reports struct {
 	begin    time.Time
 }
 
+// The reports about Sam's domain, sent to the address his network is given for them.
 func openMaildns11Reports(ctx context.Context, t testing.TB, fix *maildnsFix, sam *maildnsFixNetwork, selector string) *maildns11Reports {
 	t.Helper()
 	token, err := worldNetworkReportToken(ctx, sam.network.NetworkId, sam.zone.Root)
@@ -607,6 +616,7 @@ func (self *maildns11Reports) stranger(count int) *sidecartest.SmtpFixtureDmarcR
 	return sidecartest.DmarcRecordOf(self.domain, maildns11Stranger, "news", count, "fail")
 }
 
+// A DMARC report on Sam's domain with these records.
 func (self *maildns11Reports) build(ctx context.Context, reportId string, records ...*sidecartest.SmtpFixtureDmarcRecord) (*sidecartest.MailReport, error) {
 	return self.feed.Dmarc(ctx, &sidecartest.DmarcReportArgs{Recipient: self.recipient, ReportId: reportId, Begin: self.begin, Records: records})
 }
@@ -653,6 +663,7 @@ type maildns11Stored struct {
 	signed   int
 }
 
+// What is stored of the network's reports.
 func (self *maildns11Reports) stored(ctx context.Context, t testing.TB) maildns11Stored {
 	t.Helper()
 	read := func(what string) int {

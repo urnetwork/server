@@ -186,11 +186,13 @@ type userModelPhoneChat struct {
 	device *sidecar.Sidecar
 }
 
+// Opens a chat on the phone with model.
 func (self *userModelPhone) chat(ctx context.Context, t testing.TB, name string, model string) *userModelPhoneChat {
 	t.Helper()
 	return openUserModelPhoneChat(ctx, t, self.app, name, model)
 }
 
+// Opens a chat in an app, over a folder of the test's.
 func openUserModelPhoneChat(ctx context.Context, t testing.TB, app *sdk.Sidecar, name string, model string) *userModelPhoneChat {
 	t.Helper()
 	return openUserModelPhoneChatIn(ctx, t, app, t.TempDir(), name, model)
@@ -291,6 +293,7 @@ func (self *userModelPhoneChat) idle(ctx context.Context, t testing.TB) {
 	}
 }
 
+// Answers what the chat asks its person.
 func (self *userModelPhoneChat) respond(t testing.TB, event *userModelPhoneEvent, answer string) {
 	t.Helper()
 	if err := self.view.RespondUi(event.Id, answer); err != nil {

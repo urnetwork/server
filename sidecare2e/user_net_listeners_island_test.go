@@ -22,10 +22,12 @@ type net6Island struct {
 	askAt time.Time
 }
 
+// The app's id in its network.
 func (self *net6Island) sidecarId() sidecar.Id {
 	return self.app.Core().Identity().SidecarId
 }
 
+// The listeners view as the app shows it, with its own device in it.
 func (self *net6Island) list(t testing.TB) *sidecar.ListenersAppList {
 	t.Helper()
 	raw, err := self.app.Listeners().List(`{"include_own_view":true}`)
@@ -39,6 +41,7 @@ func (self *net6Island) list(t testing.TB) *sidecar.ListenersAppList {
 	return list
 }
 
+// The device's row in the list, nil without one.
 func net6IslandRow(list *sidecar.ListenersAppList, id sidecar.Id) *sidecar.ListenersAppDevice {
 	for _, device := range list.Devices {
 		if device.Sidecar == id.String() {

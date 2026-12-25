@@ -56,6 +56,7 @@ type userPar12Screen struct {
 	cursor int
 }
 
+// The rows a terminal shows after a frame, and the row its cursor is on.
 func parseUserPar12Screen(frame string) *userPar12Screen {
 	screen := &userPar12Screen{rows: map[int]string{}}
 	for _, cell := range userPar12Cell.FindAllStringSubmatch(userPar12Color.ReplaceAllString(frame, ""), -1) {
@@ -79,6 +80,7 @@ func (self *userPar12Screen) painted() bool {
 // The row being typed on.
 func (self *userPar12Screen) prompt() string { return self.rows[self.cursor] }
 
+// Whether a row shows text.
 func (self *userPar12Screen) holds(text string) bool {
 	for _, row := range self.rows {
 		if strings.Contains(row, text) {
@@ -96,6 +98,7 @@ func (self *userPar12Screen) focused() string {
 	return ""
 }
 
+// The screen as text, for a failure's words.
 func (self *userPar12Screen) String() string {
 	var text strings.Builder
 	for _, row := range slices.Sorted(maps.Keys(self.rows)) {
@@ -177,6 +180,7 @@ func (self *userPar12Console) paint(output string) {
 	self.changed = make(chan struct{})
 }
 
+// The last frame.
 func (self *userPar12Console) painted() string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -218,6 +222,7 @@ func (self *userPar12Console) awaitFrame(ctx context.Context, t testing.TB, what
 	}
 }
 
+// Types keys.
 func (self *userPar12Console) press(t testing.TB, keys string) {
 	t.Helper()
 	if _, err := self.terminal.WriteString(keys); err != nil {
@@ -318,10 +323,12 @@ type userPar12Events struct {
 	changed   chan struct{}
 }
 
+// A log of events that has heard none yet.
 func newUserPar12Events() *userPar12Events {
 	return &userPar12Events{changed: make(chan struct{})}
 }
 
+// Keeps an event, and wakes who waits for one.
 func (self *userPar12Events) take(event *sidecar.HarnessEvent) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
