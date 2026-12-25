@@ -80,9 +80,8 @@ const testRedisLeaseOwnerVersion = 2
 // The lease value setup writes. Every lease script compares it as an opaque
 // owner token; a waiting setup reads it to name the holder. A process on the
 // same boot, in the same PID namespace and of the same user can also tell from
-// the process table (test_process_identity_*.go) whether the holder still runs.
-// Any other holder, including one written as a bare token, keeps its lease
-// until it is released or expires.
+// /proc whether the holder still runs. Any other holder, including one written
+// as a bare token, keeps its lease until it is released or expires.
 type testRedisLeaseOwner struct {
 	Version      int    `json:"v"`
 	Token        string `json:"token"`
@@ -97,9 +96,8 @@ type testRedisLeaseOwner struct {
 	AcquiredAt   int64  `json:"at"`
 }
 
-// This process as a lease holder. Where the system names no boot or process
-// start the identity is incomplete, and no lease it holds is ever taken before
-// it expires.
+// This process as a lease holder. Without Linux /proc the identity is
+// incomplete, and no lease it holds is ever taken before it expires.
 var testRedisLeaseLocalIdentity = sync.OnceValue(func() testRedisLeaseOwner {
 	identity := testRedisLeaseOwner{
 		Version:    testRedisLeaseOwnerVersion,
@@ -108,7 +106,12 @@ var testRedisLeaseLocalIdentity = sync.OnceValue(func() testRedisLeaseOwner {
 		Uid:        os.Getuid(),
 	}
 	identity.Host, _ = os.Hostname()
-	identity.BootId, identity.PidNamespace = readTestProcessBoot()
+	if boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
+		identity.BootId = strings.TrimSpace(string(boot))
+	}
+	if namespace, err := os.Readlink("/proc/self/ns/pid"); err == nil {
+		identity.PidNamespace = namespace
+	}
 	if _, start, err := readTestProcessStat(identity.Pid); err == nil {
 		identity.StartTicks = start
 	}
@@ -135,8 +138,8 @@ func parseTestRedisLeaseOwner(value string) (testRedisLeaseOwner, bool) {
 }
 
 // Reports whether the holder's process has ended. Only a holder recorded on
-// this boot, in this PID namespace and by this user is checked: its process
-// table entry is then visible here, and a reused PID has a later start time.
+// this boot, in this PID namespace and by this user is checked: its /proc
+// entry is then visible here, and a reused PID has a later start time.
 func (self testRedisLeaseOwner) ended(local testRedisLeaseOwner) bool {
 	if self.BootId == "" || self.PidNamespace == "" || self.StartTicks == 0 ||
 		self.BootId != local.BootId || self.PidNamespace != local.PidNamespace || self.Uid != local.Uid {
@@ -150,6 +153,29 @@ func (self testRedisLeaseOwner) ended(local testRedisLeaseOwner) bool {
 		return false
 	}
 	return start != self.StartTicks || state == 'Z' || state == 'X'
+}
+
+// The state and start time (clock ticks after boot) of a process, from
+// /proc/<pid>/stat. The command name may hold spaces and parentheses, so the
+// fields are read after its last closing parenthesis.
+func readTestProcessStat(pid int) (byte, uint64, error) {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, 0, err
+	}
+	end := strings.LastIndexByte(string(stat), ')')
+	if end < 0 {
+		return 0, 0, errors.New("malformed process stat")
+	}
+	fields := strings.Fields(string(stat[end+1:]))
+	if len(fields) < 20 || len(fields[0]) != 1 {
+		return 0, 0, errors.New("malformed process stat")
+	}
+	start, err := strconv.ParseUint(fields[19], 10, 64)
+	if err != nil {
+		return 0, 0, err
+	}
+	return fields[0][0], start, nil
 }
 
 // Names every candidate's holder for a setup that could not lease one.
