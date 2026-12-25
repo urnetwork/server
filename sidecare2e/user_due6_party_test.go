@@ -250,7 +250,7 @@ func (self *due6PartyView) turns(t testing.TB) []*due6Turn {
 			due6Write(t, "menu", "menu.json", `{"menu":["soup"]}`),
 			due6Write(t, "music", "music.json", `{"music":["cello"]}`))},
 		{at: 10 * time.Minute, calls: due6Calls(plan.call(t, "three", "rooms=done", "menu=done", "music=done", "seating=doing"))},
-		// the fourth part is written and doesn't parse
+		// the fourth part doesn't parse: a weak harness writes it, and a strong one refuses it, so there is no such file
 		{at: 12*time.Minute + 5*time.Second, calls: due6Calls(due6Write(t, "seating", "seating.json", `{"tables":`))},
 		// the agent calls it done, which the count never takes
 		{at: 12*time.Minute + 30*time.Second, sees: []string{"waits ", "parallel "}, calls: due6Calls(plan.call(t, "claim", "seating=done", "lights=doing"))},
