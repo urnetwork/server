@@ -252,7 +252,10 @@ func newSyntheticFastNativeFixtureWithDeviceProcess(t testing.TB, target int64, 
 // The application's tun here, and the consumer in a process of its own.
 func (self *syntheticFastNativeFixture) startDeviceProcess(t testing.TB, processConfig *sdkDeviceProcessConfig, apiUrl string, byJwt string) error {
 	t.Helper()
-	appTun, err := clientconnect.CreateTun(self.ctx, self.applicationTunSettings(defaultTunResourceProfile()))
+	tunSettings := self.applicationTunSettings(defaultTunResourceProfile())
+	// the device's process gets its packets with the window lowered to Linux's
+	tunSettings.TcpReceiveBuffer = linuxReceiveWindowBuffer()
+	appTun, err := clientconnect.CreateTun(self.ctx, tunSettings)
 	if err != nil {
 		return err
 	}
