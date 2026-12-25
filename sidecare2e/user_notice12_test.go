@@ -333,7 +333,7 @@ func notice12StageOf(domains []*sdk.SidecarSendDomain) notice12Stage {
 // The id of the request a press waits for, as the app tells its screen.
 type notice12Approvals chan string
 
-// OnMailApproval hands the request's id on.
+// Hands the request's id on.
 func (self notice12Approvals) OnMailApproval(approvalId string) {
 	self <- approvalId
 }
@@ -352,7 +352,7 @@ func notice12HoldsAddress(app *sdk.Sidecar, address string) bool {
 // Answers a GetSendResult call.
 type notice12SendResult func(*sdk.SidecarSendResult, error)
 
-// Result hands the app's answer on.
+// Hands the app's answer on.
 func (self notice12SendResult) Result(result *sdk.SidecarSendResult, err error) {
 	self(result, err)
 }

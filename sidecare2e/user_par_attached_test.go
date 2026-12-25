@@ -35,7 +35,7 @@ const (
 	userPar12NoStart = "queued: this harness can't start another session"
 )
 
-// userPar12Session is one harness's session on the laptop, its own turn in
+// One harness's session on the laptop, its own turn in
 // progress until the case says it ended.
 type userPar12Session struct {
 	host  *sidecar.AttachedHarnessHost
@@ -194,7 +194,7 @@ func (self *userPar12Session) rest(ctx context.Context, t testing.TB) {
 	}
 }
 
-// userPar12Runs is Sam's view of his runs on one device.
+// Sam's view of his runs on one device.
 type userPar12Runs struct {
 	runs *sdk.SidecarHarnessRuns
 }
@@ -265,7 +265,7 @@ func (self *userPar12Runs) awaitQueued(ctx context.Context, t testing.TB, sessio
 	return card
 }
 
-// userPar12Command is `ur run` in a terminal of its own, following its run.
+// `ur run` in a terminal of its own, following its run.
 type userPar12Command struct {
 	terminal *os.File
 	exited   chan error
@@ -359,7 +359,7 @@ func (self *userPar12Command) wait(ctx context.Context, t testing.TB) {
 	}
 }
 
-// userPar12Desk is Sam's two devices with the harnesses' terms accepted: a phone
+// Sam's two devices with the harnesses' terms accepted: a phone
 // that sends runs, and the laptop the sessions are open on.
 type userPar12Desk struct {
 	world  *World

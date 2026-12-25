@@ -41,7 +41,7 @@ const (
 	open9WindowCount = 100
 )
 
-// open9Place is the enclave, the agent that works in it and the phone it was started from.
+// The enclave, the agent that works in it and the phone it was started from.
 type open9Place struct {
 	*userEncWorld
 	closing *caseClose

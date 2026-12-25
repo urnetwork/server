@@ -85,7 +85,7 @@ func runUserPar11Home(t *testing.T, closing *parWaitCase) {
 	})
 }
 
-// userPar11Relay carries the laptop's connections to the platform. Cut, it drops
+// Carries the laptop's connections to the platform. Cut, it drops
 // those it has and every new one; slowed, it holds each part of what comes back
 // for the delay, in order.
 type userPar11Relay struct {
@@ -170,7 +170,7 @@ func (self *userPar11Relay) carry(laptop net.Conn) {
 	sending.Wait()
 }
 
-// userPar11Part is one part of an answer and when it came.
+// One part of an answer and when it came.
 type userPar11Part struct {
 	data []byte
 	at   time.Time

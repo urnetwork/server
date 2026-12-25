@@ -35,7 +35,7 @@ const (
 // what the machine itself took meanwhile.
 const userParSlack = 45 * time.Second
 
-// userParRegister is the register as the tested build holds it: Appendix K's
+// The register as the tested build holds it: Appendix K's
 // rows and the sources whose waits they list.
 type userParRegister struct {
 	design     []byte
@@ -265,7 +265,7 @@ func userPar12Settings(settings *sidecar.SidecarSettings) {
 	settings.Harness = &harness
 }
 
-// userParRunLog is what a person reads of the runs as they go: each turn's meter
+// What a person reads of the runs as they go: each turn's meter
 // and each run's result.
 type userParRunLog struct {
 	stateLock sync.Mutex

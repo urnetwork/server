@@ -49,7 +49,7 @@ var (
 	userPar12Focus = regexp.MustCompile(`<([A-Za-z ]+?)(?: [0-9]+)?>`)
 )
 
-// userPar12Screen is one painted frame: its rows by number and the row the
+// One painted frame: its rows by number and the row the
 // cursor is on.
 type userPar12Screen struct {
 	rows   map[int]string
@@ -104,7 +104,7 @@ func (self *userPar12Screen) String() string {
 	return text.String() + "cursor on row " + strconv.Itoa(self.cursor)
 }
 
-// userPar12Console is one terminal window with a session of `ur harness` in it.
+// One terminal window with a session of `ur harness` in it.
 type userPar12Console struct {
 	agent    string
 	terminal *os.File
@@ -311,7 +311,7 @@ func (self *userPar12Console) leave(ctx context.Context, t testing.TB) {
 	}
 }
 
-// userPar12Events is what a Harness told its views, in order.
+// What a Harness told its views, in order.
 type userPar12Events struct {
 	stateLock sync.Mutex
 	events    []*sidecar.HarnessEvent
@@ -436,7 +436,7 @@ func (self *userParStack) awaitAsked(ctx context.Context, t testing.TB, agentId 
 	}
 }
 
-// userPar12Hold is a run held in one state.
+// A run held in one state.
 type userPar12Hold struct {
 	// waits until the state holds the run
 	held func()
@@ -446,7 +446,7 @@ type userPar12Hold struct {
 	sameTurn int
 }
 
-// userPar12State is one thing a run can be busy with or wait for while Sam goes on.
+// One thing a run can be busy with or wait for while Sam goes on.
 type userPar12State struct {
 	name string
 	// what Sam puts before the prompt
@@ -708,7 +708,7 @@ func (self *userParStack) checkSaid(ctx context.Context, t testing.TB, runId sid
 	}
 }
 
-// userPar12Typed is a person's message as a node holds it, without the ids that
+// A person's message as a node holds it, without the ids that
 // tell a copy from its original.
 func userPar12Typed(node *sidecar.SessionReadNode) (string, bool) {
 	entry := &sidecar.HarnessPiEntry{}
@@ -728,7 +728,7 @@ func userPar12Typed(node *sidecar.SessionReadNode) (string, bool) {
 	return string(typed), err == nil
 }
 
-// userPar12Parent is the node a node hangs from, no node's id at a root.
+// The node a node hangs from, no node's id at a root.
 func userPar12Parent(node *sidecar.SessionReadNode) sidecar.Id {
 	if node.Body == nil {
 		return sidecar.Id{}

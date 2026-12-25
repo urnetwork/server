@@ -34,7 +34,7 @@ const (
 	open6StoreWait = 100 * time.Second
 )
 
-// open6Notes is the general repo Dana's notes are in, and the address the network gives it.
+// The general repo Dana's notes are in, and the address the network gives it.
 type open6Notes struct {
 	place *open6Case
 	repo  *sidecar.EvsRepo
@@ -152,7 +152,7 @@ func (self *open6Notes) want(ctx context.Context, t testing.TB, when, path strin
 	}
 }
 
-// open6Files is the file editor of one of Dana's devices, by the calls its screen makes.
+// The file editor of one of Dana's devices, by the calls its screen makes.
 type open6Files struct {
 	device string
 	app    *sdk.Sidecar
@@ -309,7 +309,7 @@ func (self *open6Files) decide(t testing.TB, verb, id string) *sidecar.ThreadPre
 	return preview
 }
 
-// open6Held is a draft as the vault keeps it, sealed (DESIGN-COMPUTE.md §39.16).
+// A draft as the vault keeps it, sealed (DESIGN-COMPUTE.md §39.16).
 type open6Held struct {
 	Base    string `json:"base"`
 	Edited  string `json:"edited"`
@@ -337,7 +337,7 @@ func (self *userParStack) heldDraft(ctx context.Context, t testing.TB, draftId s
 	return string(edited), held
 }
 
-// open6View is what the apps draw of the editor (sdk FileEditorSnapshot).
+// What the apps draw of the editor (sdk FileEditorSnapshot).
 type open6View struct {
 	Cards     *sidecar.FileCardResult   `json:"cards"`
 	Revision  *sidecar.FileEditorResult `json:"revision"`
@@ -353,7 +353,7 @@ type open6View struct {
 	CanExport bool                      `json:"can_export"`
 }
 
-// open6Screen is the file editor on an app's screen: the controller both apps draw, driven by what a person taps and
+// The file editor on an app's screen: the controller both apps draw, driven by what a person taps and
 // types on it. The app asks it for a checkpoint every few seconds.
 type open6Screen struct {
 	device string
