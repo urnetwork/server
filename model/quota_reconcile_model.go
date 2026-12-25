@@ -96,9 +96,11 @@ func ReconcileSidecarCounters(ctx context.Context, now time.Time, after *server.
 		result.LastNetworkId = &lastNetworkId
 	}
 
-	// storage_over from the count and the limit now, read with no connection held
+	// storage_over from the count and the limit now, the limits read with no connection held. A usage batch may move a
+	// network's count after the page was read, and judges it then, so the write below judges the count as it stands and
+	// never puts back the page's older answer.
 	correctNetworkIds := []server.Id{}
-	correctOvers := []bool{}
+	correctLimitByteCounts := []int64{}
 	for _, row := range rows {
 		limitByteCount := NetworkStorageLimitByteCount(ctx, row.networkId)
 		over := networkStorageOver(row.storedByteCount, limitByteCount)
@@ -107,7 +109,7 @@ func ReconcileSidecarCounters(ctx context.Context, now time.Time, after *server.
 		}
 		if over != row.storageOver {
 			correctNetworkIds = append(correctNetworkIds, row.networkId)
-			correctOvers = append(correctOvers, over)
+			correctLimitByteCounts = append(correctLimitByteCounts, limitByteCount)
 		}
 	}
 	if 0 < len(correctNetworkIds) {
@@ -116,12 +118,21 @@ func ReconcileSidecarCounters(ctx context.Context, now time.Time, after *server.
 				ctx,
 				`
 					UPDATE network_quota_state
-					SET storage_over = correct.storage_over
-					FROM unnest($1::uuid[], $2::bool[]) AS correct(network_id, storage_over)
-					WHERE network_quota_state.network_id = correct.network_id
+					SET storage_over = (
+						correct.limit_byte_count <> $3::bigint AND
+						correct.limit_byte_count <= network_quota_state.stored_byte_count
+					)
+					FROM unnest($1::uuid[], $2::bigint[]) AS correct(network_id, limit_byte_count)
+					WHERE
+						network_quota_state.network_id = correct.network_id AND
+						network_quota_state.storage_over <> (
+							correct.limit_byte_count <> $3::bigint AND
+							correct.limit_byte_count <= network_quota_state.stored_byte_count
+						)
 				`,
 				correctNetworkIds,
-				correctOvers,
+				correctLimitByteCounts,
+				proSidecarLimitNone,
 			))
 			result.StorageOverCorrected = int(tag.RowsAffected())
 		})
