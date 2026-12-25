@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sdk"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -276,5 +277,36 @@ func TestAPlacePickedBeforeItsRowsWereMergedListsItsCarriers(t *testing.T) {
 		connect.AssertEqual(t, listed(dorking.LocationId), 1)
 		connect.AssertEqual(t, listed(legacyCityId), 1)
 		connect.AssertEqual(t, listed(server.NewId()), 0)
+	})
+}
+
+// An agent key that allows a region or a city still allows it when its rows are
+// merged, by the old id and by the kept one, and allows no other place.
+func TestAnAgentKeysPlaceIsStillAllowedAfterItsRowsWereMerged(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer pushTestPlaces(testPlacesYaml)()
+		dorking, legacyCityId := testMergingDorking(ctx)
+		legacyRegionId := insertTestLocation(ctx, LocationTypeRegion, "ENGLAND", "gb", dorking.CountryLocationId, nil, 0)
+		amsterdam := &Location{LocationType: LocationTypeCity, City: "Amsterdam", Region: "North Holland", Country: "The Netherlands", CountryCode: "nl"}
+		CreateLocation(ctx, amsterdam)
+		deduplication, err := DeduplicateLocations(ctx)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, deduplication.CityMergedRowCount, 1)
+		connect.AssertEqual(t, deduplication.RegionMergedRowCount, 1)
+
+		at := func(locationId server.Id) *sdk.ConnectLocation {
+			return &sdk.ConnectLocation{ConnectLocationId: &sdk.ConnectLocationId{LocationId: server.ToSdkId(locationId)}}
+		}
+		for _, allowedId := range []server.Id{legacyRegionId, legacyCityId, dorking.RegionLocationId, dorking.LocationId} {
+			policy := &AgentKeyPolicy{Locations: []string{allowedId.String()}}
+			connect.AssertEqual(t, agentKeyLocationAllowed(ctx, policy, at(dorking.LocationId)), true)
+			connect.AssertEqual(t, agentKeyLocationAllowed(ctx, policy, at(legacyCityId)), true)
+			connect.AssertEqual(t, agentKeyLocationAllowed(ctx, policy, at(amsterdam.LocationId)), false)
+			connect.AssertEqual(t, agentKeyLocationAllowed(ctx, policy, at(server.NewId())), false)
+		}
+		// an id that names no place allows none
+		unknown := &AgentKeyPolicy{Locations: []string{server.NewId().String()}}
+		connect.AssertEqual(t, agentKeyLocationAllowed(ctx, unknown, at(dorking.LocationId)), false)
 	})
 }
