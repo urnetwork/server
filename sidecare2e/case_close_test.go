@@ -56,6 +56,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
+// What a case's close takes for granted, and what it holds.
 type caseCloseSettings struct {
 	Close   *sidecartest.CaseCloseSettings
 	Privacy *sidecartest.CasePrivacySettings
@@ -112,6 +113,7 @@ func caseBound(caseId string) time.Duration {
 	return 5 * time.Minute
 }
 
+// The close of a case with nothing left out, at the bounds INTEGRATION.md gives the case.
 func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 	closeSettings := sidecartest.DefaultCaseCloseSettings()
 	closeSettings.Bound = caseBound(caseId)
@@ -513,6 +515,7 @@ func (self *caseClose) alarms(kind sidecar.SidecarEventKind) bool {
 	return strings.HasSuffix(string(kind), "alarm") || slices.Contains(self.settings.AlarmEventKinds, kind)
 }
 
+// The capture of the world that runs now. A case that opens several worlds has one for each.
 func (self *caseClose) currentCapture() *sidecartest.PrivacyCapture {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -984,6 +987,7 @@ func (self *caseClose) transferLedger(networks ...*sidecart3.T3Network) *sidecar
 // of them draws on a balance (model/team_usage_model.go).
 var caseTeamDayMeters = append([]string{model.TeamMeterCreditWindow, model.TeamMeterCreditRunning}, model.TeamStripeMeters...)
 
+// Each network's balance as it opened and as it is, and what every cause drew from it.
 func caseTransferLedger(ctx context.Context, networks []*sidecart3.T3Network) (*sidecartest.CaseLedgerState, error) {
 	if err := worldFlushServiceDebits(ctx); err != nil {
 		return nil, err
@@ -1389,6 +1393,7 @@ type caseRepoFile struct {
 	versions []*caseFileWrite
 }
 
+// One version a device wrote of a file.
 type caseFileWrite struct {
 	deviceName string
 	byteCount  int
@@ -1591,12 +1596,14 @@ type caseCloseRecorder struct {
 
 func (self *caseCloseRecorder) Helper() {}
 
+// Runs with the close's own cleanups and not with the test's.
 func (self *caseCloseRecorder) Cleanup(cleanup func()) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.cleanups = append(self.cleanups, cleanup)
 }
 
+// Whether anything was found so far.
 func (self *caseCloseRecorder) Failed() bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -1607,6 +1614,7 @@ func (self *caseCloseRecorder) Skipped() bool { return false }
 
 func (self *caseCloseRecorder) Logf(format string, args ...any) {}
 
+// Keeps what a check found, for the close to report.
 func (self *caseCloseRecorder) Errorf(format string, args ...any) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

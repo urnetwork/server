@@ -86,6 +86,8 @@ func userTeam4StockQualification(t *testing.T) *userTeam4Qualification {
 	return qualification
 }
 
+// Runs the socket scope of TEAM-4: a grant, the suspension that Ben proposes and Ana signs, and the grant after it is
+// lifted. qualification is nil where no scheduled row asked for the run.
 func userTeam4HostedSockets(t *testing.T, qualification *userTeam4Qualification) {
 	t.Helper()
 	requireLoopbackOnly(t, "the hosted authority fixture")
@@ -206,6 +208,9 @@ func userTeam4HostedSockets(t *testing.T, qualification *userTeam4Qualification)
 		fayFlow.converse(t, closing, userTeam4Fay, "Fay with one signature")
 		cleoFlow.converse(t, closing, userTeam4Cleo, "Cleo with one signature")
 
+		if !userTeam4ContractForwards(ctx, ana, fay) {
+			t.Fatal("Fay's open socket runs on no contract")
+		}
 		const adoptionBound = 5 * time.Second
 		start := time.Now()
 		revokeCtx, cancelRevoke := context.WithTimeout(ctx, adoptionBound)
@@ -228,6 +233,7 @@ func userTeam4HostedSockets(t *testing.T, qualification *userTeam4Qualification)
 		checkUserTeam4Socket(t, ana, fay, buildName, false)
 		checkUserTeam4Socket(t, ana, cleo, buildName, true)
 		denyUserTeam4Socket(ctx, t, fay, buildName)
+		awaitUserTeam4SuspensionAtApi(ctx, t, team, ana, fay, denial)
 
 		lift, liftId := proposeUserTeam4Authority(ctx, t, team, ben, bridge.SignedType_SIGNED_UNSUSPEND, &bridge.Unsuspend{
 			Subject: fayId.Bytes(), SuspendId: suspendId.Bytes(),
@@ -684,6 +690,32 @@ func checkUserTeam4HostedLog(ctx context.Context, t testing.TB, team *WorldTeam,
 			}
 		}
 	}
+}
+
+// Whether a contract between the two devices still forwards at the platform, whichever of them opened it.
+func userTeam4ContractForwards(ctx context.Context, a, b *sidecart3.T3Device) bool {
+	aId, bId := server.Id(a.Sidecar().Identity().ClientId), server.Id(b.Sidecar().Identity().ClientId)
+	return model.HasOpenContractHole(ctx, aId, bId) || model.HasOpenContractHole(ctx, bId, aId)
+}
+
+// Waits until api's worker carried the suspension out (§8.6's one switch): the network's admin events name the entry
+// that took effect and the device it suspended, and no contract the device opened before it forwards any more.
+func awaitUserTeam4SuspensionAtApi(ctx context.Context, t testing.TB, team *WorldTeam, peer, suspended *sidecart3.T3Device, pin *bridge.AuthPin) {
+	t.Helper()
+	suspendedId := server.Id(suspended.Sidecar().Identity().SidecarId)
+	userRecoveryWait(ctx, t, fmt.Sprintf("what entry %d ends at api", pin.GetVersion()), func() (bool, error) {
+		recorded := slices.ContainsFunc(model.GetNetworkAdminEvents(ctx, team.NetworkId, 0, 1000), func(event *model.NetworkAdminEvent) bool {
+			return event.Action == model.AdminEventActionConfigPrefix+"authority_cosign" && event.TargetKind == model.AdminEventTargetSidecar &&
+				event.TargetId != nil && *event.TargetId == suspendedId
+		})
+		if !recorded {
+			return false, errors.New("no admin event names the suspended device")
+		}
+		if userTeam4ContractForwards(ctx, peer, suspended) {
+			return false, errors.New("a contract of the suspended device still forwards")
+		}
+		return true, nil
+	})
 }
 
 // Checks the genuine dial refusal against a listener that is otherwise available. A service that has not read the

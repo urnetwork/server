@@ -135,6 +135,7 @@ type computeTeeConsumers struct {
 	client  *http.Client
 }
 
+// The gateway and the Harness of one device over one TEE model, with everything they record.
 func newComputeTeeConsumers(t testing.TB, ctx context.Context, world *computeLedgerWorld, owner *sidecart3.T3Device, record *sidecar.SidecarRecord, router sidecar.InferRouter, model string) *computeTeeConsumers {
 	t.Helper()
 	running := owner.Sidecar()
@@ -192,6 +193,7 @@ func newComputeTeeConsumers(t testing.TB, ctx context.Context, world *computeLed
 	return self
 }
 
+// Ends the clients before the servers they talk to.
 func (self *computeTeeConsumers) close() {
 	self.client.CloseIdleConnections()
 	self.fronts.Close()

@@ -179,7 +179,9 @@ func writeUserOpenFile(path, text string, mode fs.FileMode, rename bool) error {
 
 // What the editor shows of its file, and of the commands it has carried out.
 func userOpenHas(name, path string) string { return name + " has " + path }
-func userOpenDid(count int) string         { return "carried out " + strconv.Itoa(count) + " commands" }
+
+// What the editor says after that many commands.
+func userOpenDid(count int) string { return "carried out " + strconv.Itoa(count) + " commands" }
 
 // The text's lines with their endings, which together are the text byte for byte. A text that ends in a line break
 // has no empty line after it.
@@ -191,6 +193,7 @@ func userOpenLines(text string) []string {
 	return lines
 }
 
+// The line's own ending, empty for a last line without one.
 func userOpenEnding(line string) string {
 	if strings.HasSuffix(line, "\r\n") {
 		return "\r\n"
@@ -239,6 +242,7 @@ func newUserOpenEditors(t testing.TB, names ...string) *userOpenEditors {
 	return editors
 }
 
+// Where the editor of that name stands.
 func (self *userOpenEditors) path(name string) string { return filepath.Join(self.bin, name) }
 
 // env with the given editor variables in place of the person's own, and with a PATH that holds these editors alone.

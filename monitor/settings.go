@@ -1057,7 +1057,7 @@ type sourceRunner struct {
 	source SignalSource
 }
 
-// migrationCensusSource reads the migration census in its bounded parts, or
+// A source that reads the migration census in its bounded parts, or
 // never sends it to a database. The method is unexported because the marker
 // that asks for parts is private to this package: a source from outside cannot
 // see it, and would send the whole census as one statement.

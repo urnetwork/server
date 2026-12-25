@@ -23,16 +23,37 @@ func migrationCurrentSuffixTestContract(t testing.TB, version int) snMainnetMigr
 	return snMainnetMigrationContract{}
 }
 
+// The versions whose contracts are read from their own statements. Each is
+// held to its step alone (TestSidecarStepContractsHoldFromTheirStepOn), without
+// the census the others cost.
+func migrationSidecarStepVersionsForTest() map[int]bool {
+	written := map[int]bool{}
+	for _, contract := range sidecarWrittenMigrationContracts() {
+		written[contract.artifact.requiredVersion] = true
+	}
+	versions := map[int]bool{}
+	for _, step := range server.SidecarGroupSteps() {
+		if !written[step.Version] {
+			versions[step.Version] = true
+		}
+	}
+	return versions
+}
+
 // Every published head, and of the tail a pending build links the heads around
-// each contract the monitor pins there, and the last. Each head costs a whole
-// census, and nothing else in the tail is pinned.
+// each contract written by hand there, and the last. Each head costs a whole
+// census.
 func migrationCurrentSuffixHeadsForTest() []int {
 	registered, linked := server.RegisteredMigrationCount(), server.MigrationCount()
+	derived := migrationSidecarStepVersionsForTest()
 	heads := []int{linked}
 	for head := 793; head <= registered; head++ {
 		heads = append(heads, head)
 	}
 	for _, contract := range migrationCurrentSuffixContracts() {
+		if derived[contract.artifact.requiredVersion] {
+			continue
+		}
 		for _, version := range []int{contract.artifact.requiredVersion, contract.artifact.removedVersion} {
 			for head := version - 2; head <= version; head++ {
 				if registered < head {
@@ -49,6 +70,7 @@ func TestMigrationsCurrentSuffixExactSchemaPrefixes(t *testing.T) {
 	(&server.TestEnv{ApplyDbMigrations: false, RerunCount: 0}).Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		poolRoleSuperuser := migrationPoolRoleSuperuserForTest(t, ctx)
+		derived := migrationSidecarStepVersionsForTest()
 		for _, head := range migrationCurrentSuffixHeadsForTest() {
 			server.ApplyDbMigrationsUpTo(ctx, head)
 			row, drift := migrationPingDatabaseCheck(t, ctx)
@@ -63,6 +85,9 @@ func TestMigrationsCurrentSuffixExactSchemaPrefixes(t *testing.T) {
 				if artifact.removedVersion != 0 && artifact.removedVersion <= head {
 					// a later migration supersedes this contract and republishes
 					// what it keeps
+					continue
+				}
+				if derived[artifact.requiredVersion] {
 					continue
 				}
 				if present := migrationBool(row[artifact.rowColumn]); present != migrationCurrentSuffixExpectedPresenceForTest(artifact, head, poolRoleSuperuser) {

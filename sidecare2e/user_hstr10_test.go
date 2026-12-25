@@ -208,6 +208,7 @@ func userHstr10Checked(page *sidecar.ProgramPage, runId sidecar.Id) *sidecar.Age
 	return nil
 }
 
+// The program's page on Dana's phone.
 func (self *userHstr10Nights) page(t testing.TB) *sidecar.ProgramPage {
 	t.Helper()
 	return readUserBotAgentsJson[sidecar.ProgramPage](t, func() (string, error) { return self.phone.app.Programs().Show(self.programId.String()) })

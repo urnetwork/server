@@ -499,7 +499,9 @@ type userTeamDomainKeyFiles struct {
 
 func (self userTeamDomainKeyFiles) ReadKeyFile(ctx context.Context, repoId sidecar.Id, domain string) ([]byte, error) {
 	var key bytes.Buffer
-	if _, err := self.client.Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: sidecar.TlsCustomKeyFilePath(domain), Fresh: true}, &key); err != nil {
+	if _, err := self.client.Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: sidecar.TlsCustomKeyFilePath(domain), Fresh: true}, &key); errors.Is(err, sidecar.ErrEvsPathAbsent) {
+		return nil, sidecar.ErrTlsCustomKeyFileAbsent
+	} else if err != nil {
 		return nil, sidecar.ErrTlsCustomKeyUnavailable
 	}
 	return key.Bytes(), nil

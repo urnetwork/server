@@ -20,8 +20,9 @@ package model
 //	         identity revocations, member removals and rev/ objects again
 //	rev      RecreateRecentRevocations: rev/ objects for every client and sidecar
 //	         the restored rows record as removed less than rev/'s 20 minutes
-//	         ago, since a site loss took the objects and a service token issued
-//	         before them may still live (§7.8's life row)
+//	         ago, and for every one a Suspend named since then, by its entry's
+//	         admin event, since a site loss took the objects and a service
+//	         token issued before them may still live (§7.8's life row)
 //
 // None of these reads a request or writes a log entry.
 
@@ -161,9 +162,18 @@ func ReapplyRemovalEffects(ctx context.Context, sequencer *ConfigLogSequencer, n
 	}
 }
 
+// Whom a rev/ object is of.
+type sidecarRevocationSubject struct {
+	networkId server.Id
+	kind      sidecar.RevocationKind
+	subjectId server.Id
+}
+
 // The rev step (see the file header): owes the rev/ objects of every client
 // deactivated and every sidecar identity revoked since now less rev/'s
-// DeleteAfter, each at its own removal time. Answers how many it owed.
+// DeleteAfter, each at its own removal time, and of every subject a Suspend
+// named since then, at its event's time, a moment after the entry's: a token
+// issued after a Suspend that was lifted passes. Answers how many it owed.
 func RecreateRecentRevocations(ctx context.Context, now time.Time, settings *SidecarRevSettings) (int, error) {
 	if !server.SidecarMg1Linked() {
 		return 0, nil
@@ -220,6 +230,49 @@ func RecreateRecentRevocations(ctx context.Context, now time.Time, settings *Sid
 						SubjectId: sidecarId,
 						NotBefore: SidecarRevocationNotBefore(revokeTime, settings),
 						Reason:    sidecar.RevocationReasonRevoked,
+					})
+				}
+			})
+			// a config entry's event targets a sidecar or a client only where
+			// the entry revoked it, which the rows above say, or suspended it
+			// (applyConfigLogEntryEffectInTx)
+			result, err = tx.Query(
+				ctx,
+				`
+					SELECT network_id, target_kind, target_id, MAX(event_time)
+					FROM network_admin_event
+					WHERE $1 <= event_time AND starts_with(action, $2) AND target_kind IN ($3, $4) AND target_id IS NOT NULL
+					GROUP BY network_id, target_kind, target_id
+					ORDER BY network_id, target_id
+				`,
+				since,
+				AdminEventActionConfigPrefix,
+				AdminEventTargetSidecar,
+				AdminEventTargetClient,
+			)
+			removedSubjects := map[sidecarRevocationSubject]bool{}
+			for _, revocation := range revocations {
+				removedSubjects[sidecarRevocationSubject{revocation.NetworkId, revocation.Kind, revocation.SubjectId}] = true
+			}
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var networkId, subjectId server.Id
+					var targetKind string
+					var eventTime time.Time
+					server.Raise(result.Scan(&networkId, &targetKind, &subjectId, &eventTime))
+					kind := sidecar.RevocationKindSidecar
+					if targetKind == AdminEventTargetClient {
+						kind = sidecar.RevocationKindClient
+					}
+					if removedSubjects[sidecarRevocationSubject{networkId, kind, subjectId}] {
+						continue
+					}
+					revocations = append(revocations, &SidecarRevocation{
+						NetworkId: networkId,
+						Kind:      kind,
+						SubjectId: subjectId,
+						NotBefore: SidecarRevocationNotBefore(eventTime, settings),
+						Reason:    sidecar.RevocationReasonSuspended,
 					})
 				}
 			})

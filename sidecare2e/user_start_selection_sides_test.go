@@ -31,6 +31,7 @@ type userStart7Settings struct {
 	ShowTimeout time.Duration
 }
 
+// The values the case runs with.
 func defaultUserStart7Settings() *userStart7Settings {
 	return &userStart7Settings{ShowTimeout: 45 * time.Second}
 }
@@ -74,6 +75,7 @@ func (self *userStart7Side) file() string {
 	return self.folder() + "/" + self.path
 }
 
+// The repo's address for Git.
 func (self *userStart7Side) folder() string {
 	return (&sidecar.GitRemoteUrl{Network: self.label, RepoId: self.repo.RepoId()}).String()
 }
@@ -367,6 +369,7 @@ type userStart7Refusal struct {
 	*userStartSelectionMcpError
 }
 
+// See error.
 func (self *userStart7Refusal) Error() string {
 	return fmt.Sprintf("%s refuses with %d: %s", self.tool, self.Code, self.Message)
 }

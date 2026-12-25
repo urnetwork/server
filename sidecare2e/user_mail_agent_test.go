@@ -313,6 +313,7 @@ type userMail4Lid struct {
 	midSend chan struct{}
 }
 
+// A lid that nobody has closed yet.
 func newUserMail4Lid() *userMail4Lid {
 	return &userMail4Lid{midSend: make(chan struct{})}
 }

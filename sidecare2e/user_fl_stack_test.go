@@ -134,6 +134,7 @@ func (self *userFlQualification) complete() {
 	}
 }
 
+// Prints the qualification line of a case that passed whole, with the outages its chaos asked for.
 func (self *userFlQualification) report(t *testing.T) {
 	t.Helper()
 	if t.Failed() || t.Skipped() {
@@ -157,6 +158,7 @@ type userFlTeePath struct {
 	model *computetest.ScriptedModel
 }
 
+// The path with a scripted model of its own behind it.
 func newUserFlTeePath(t testing.TB) *userFlTeePath {
 	t.Helper()
 	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{})
@@ -543,6 +545,7 @@ type userFlTeam struct {
 	configure func(name string, settings *sidecar.SidecarSettings)
 }
 
+// A Team with Ana as its Owner, each member's devices on the world's private models.
 func newUserFlTeam(t testing.TB, ctx context.Context, world *teeComputeWorld, executable string) *userFlTeam {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
@@ -714,7 +717,7 @@ func (self *userFlMember) attachedOrigins(ctx context.Context, reader *sidecar.S
 // each task a session took, once, and none that was refused.
 func (self *userFlMember) closeRuns(closing *caseClose) {
 	closing.Effects().Read(userFlRunEffect, func(ctx context.Context) ([]string, error) {
-		if err := self.records[1].Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, self.records[1]); err != nil {
 			return nil, fmt.Errorf("upload the laptop's record: %w", err)
 		}
 		origins, err := self.attachedOrigins(ctx, self.records[0])
@@ -733,7 +736,7 @@ const userFlRunEffect = "task in a session"
 func (self *userFlMember) checkOrigins(t testing.TB, ctx context.Context, runs ...string) {
 	t.Helper()
 	phone := self.devices[0]
-	if err := self.records[1].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.records[1]); err != nil {
 		t.Fatalf("upload the laptop's record: %v", err)
 	}
 	origins, err := self.attachedOrigins(ctx, self.records[0])

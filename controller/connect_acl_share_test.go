@@ -191,3 +191,81 @@ func TestCreateContractAclShareNeedsTheGate(t *testing.T) {
 		}
 	})
 }
+
+// A share with a network whose policy is its own devices', of which api holds no head row (owner decision 816, D-ACL-26):
+// api's share row stands for that network's half, active and in the share's own direction, while the half of a network
+// whose policy api holds is still its rows'. A share that ended carries no contract.
+func TestCreateContractAclShareWithDevicesPolicyTakesTheShareRow(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		xHeld, yHeld   bool
+		dropHostedHalf bool
+		want           bool
+	}{
+		{name: "the sharing network's devices hold its policy", yHeld: true, want: true},
+		{name: "the invited network's devices hold its policy", xHeld: true, want: true},
+		{name: "both networks' devices hold their policy", want: true},
+		{name: "the invited network's rows grant nothing", yHeld: true, dropHostedHalf: true},
+		{name: "the sharing network's rows grant nothing", xHeld: true, dropHostedHalf: true},
+	} {
+		testingAclRun(t, func(t testing.TB, ctx context.Context) {
+			t.Cleanup(model.Testing_SetNetworkBridgeShareOutboundCheck(func(context.Context, server.Id) (bool, error) { return true, nil }))
+			states := sidecartest.NewFakeAclContractStates()
+			pair := newAclShareTestPair(t, ctx, states)
+			for _, side := range []struct {
+				net  *aclGateTestNet
+				held bool
+			}{{net: pair.x, held: c.xHeld}, {net: pair.y, held: c.yHeld}} {
+				if side.held {
+					if c.dropHostedHalf {
+						side.net.rows.Rules = nil
+					}
+					side.net.install()
+					continue
+				}
+				server.Tx(ctx, func(tx server.PgTx) {
+					server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_acl_head WHERE network_id = $1`, side.net.networkId))
+				})
+			}
+			testingAclContractGate(t, ctx, states)
+
+			share := func(sharing server.Id, invited server.Id, status model.NetworkBridgeShareAcceptStatus) server.Id {
+				t.Helper()
+				shareId := server.NewId()
+				server.Tx(ctx, func(tx server.PgTx) {
+					server.Raise(model.CreateNetworkBridgeShareInTx(ctx, tx, shareId, sharing, []byte("sealed targets"), 1))
+					server.Raise(model.AcceptNetworkBridgeShareInTx(ctx, tx, shareId, invited, []byte("sealed aliases"), 1, status))
+				})
+				return shareId
+			}
+			refused := func(when string) {
+				t.Helper()
+				if result := testingAclCreateContract(t, ctx, pair.a, pair.b, false); !testingAclContractRefused(result) {
+					t.Fatalf("%s, %s: %+v", c.name, when, result)
+				}
+			}
+			refused("with no share")
+			share(pair.y.networkId, pair.x.networkId, model.NetworkBridgeShareAcceptStatusActive)
+			refused("with a share the other way")
+			share(pair.x.networkId, pair.y.networkId, model.NetworkBridgeShareAcceptStatusRefusedNoSpace)
+			refused("with a refused share")
+
+			shareId := share(pair.x.networkId, pair.y.networkId, model.NetworkBridgeShareAcceptStatusActive)
+			if !c.want {
+				refused("with an active share")
+				return
+			}
+			forward := testingAclCreateContract(t, ctx, pair.a, pair.b, false)
+			if !testingAclContractCreated(forward) || forward.Contract.ProvideMode != protocol.ProvideMode_FriendsAndFamily {
+				t.Fatalf("%s: a→b: %+v", c.name, forward)
+			}
+			if payer := testingAclContractPayer(t, ctx, forward); payer != pair.y.networkId {
+				t.Errorf("%s: a→b escrowed from %s, want the dialer's %s", c.name, payer, pair.y.networkId)
+			}
+			if err := model.EndNetworkBridgeShare(ctx, shareId, pair.x.networkId); err != nil {
+				t.Fatal(err)
+			}
+			refused("once the share ended")
+		})
+	}
+}

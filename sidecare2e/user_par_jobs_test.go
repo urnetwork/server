@@ -86,8 +86,10 @@ func (self *userParBuilder) awaitJob(t testing.TB, from int, callId, what string
 	return jobs[slices.IndexFunc(jobs, done)]
 }
 
+// Whether the event starts a job.
 func userParJobStarted(job *userParJobEvent) bool { return job.Type == sidecar.HarnessEventJobStart }
 
+// Whether the event ends a job.
 func userParJobEnded(job *userParJobEvent) bool { return job.Type == sidecar.HarnessEventJobEnd }
 
 // A job as the model reads it.
@@ -98,6 +100,8 @@ type userParJobView struct {
 	SoFar  string `json:"so_far"`
 	Result string `json:"result"`
 	Error  bool   `json:"error"`
+	// the tool that gave the whole result before this message
+	GivenBy string `json:"given_by"`
 }
 
 // Reads a job's JSON out of what the model got.
@@ -175,6 +179,7 @@ func (self *userParBuilder) hear(t testing.TB, from int, script *userParScript, 
 	return after.request(t, 0)
 }
 
+// A call of a tool in the model's script.
 func userParJobCall(id, tool, arguments string) *computetest.ScriptedToolCall {
 	return &computetest.ScriptedToolCall{Id: id, Name: tool, Arguments: arguments}
 }
@@ -541,9 +546,16 @@ func (self *userParBuilder) testWaits(t testing.TB) {
 		t.Fatal("job_wait for both returned with one running")
 	}
 	gates[late].end(t, 0)
-	self.hear(t, from, script, 3, stall, early, late)
+	heard := self.hear(t, from, script, 3, stall, early, late)
 	events = self.feed.shown()
 	self.checkNoted(t, events, from, "while")
+	// job_wait gave each result whole, so each job's own message says only that it ended
+	for _, id := range []string{early, late} {
+		told := userParJobMessages(t, heard, id)
+		if len(told) != 1 || told[0].Status != "done" || told[0].Result != "" || told[0].SoFar != "" || told[0].GivenBy != sidecar.HarnessToolJobWait {
+			t.Fatalf("the agent heard of the end of %s after job_wait as %+v", id, told)
+		}
+	}
 	if all := readUserParJob[userParWaitView](t, userParCallOf(t, events, from, "all").text); len(all.Settled) != 2 || len(all.Working) != 0 {
 		t.Fatalf("job_wait for both returned %d settled and %d working", len(all.Settled), len(all.Working))
 	}

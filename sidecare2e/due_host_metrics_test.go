@@ -172,9 +172,11 @@ func (self *dueHost) Measure(ctx context.Context, sample *sidecar.HarnessHostSam
 	// Run the test's own reading first, so it may take its own locks.
 	followed := sidecar.HarnessHostSample{Load: -1, Available: -1}
 	if follow != nil {
-		self.stateLock.Lock()
-		followed = self.copyWithLock()
-		self.stateLock.Unlock()
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			followed = self.copyWithLock()
+		}()
 		follow(&followed)
 	}
 	self.stateLock.Lock()

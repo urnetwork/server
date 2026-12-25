@@ -96,6 +96,7 @@ type tmplChecksReports struct {
 	noticed   chan struct{}
 }
 
+// Keeps a notice with the installs or with the runs, and wakes who waits for one.
 func (self *tmplChecksReports) add(notice sidecar.ProgramScheduleNotice) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -110,13 +111,20 @@ func (self *tmplChecksReports) add(notice sidecar.ProgramScheduleNotice) {
 	}
 }
 
-// The reports as words, and whether one of them is a schedule refused before it came due.
+// The reports as words, each with what its run said and what it left out, and whether one of them is a schedule refused
+// before it came due. A run that completed without all of its work says so in its notes alone.
 func (self *tmplChecksReports) words() (string, bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	words, refused := []string{}, false
 	for _, notice := range slices.Concat(self.installs, self.notices) {
 		words = append(words, fmt.Sprintf("%s: %s due %s, next %s, %v%s", notice.ScheduleId, notice.Result.Outcome, notice.Result.Due.UTC(), notice.Result.Next.UTC(), notice.Err, tmplCauses(notice.Err)))
+		if result := notice.Result.Template; result != nil {
+			words = append(words, fmt.Sprintf("  it said %q", result.Words))
+			for _, note := range result.Notes {
+				words = append(words, fmt.Sprintf("  and noted %s: %q", note.Kind, note.Text))
+			}
+		}
 		refused = refused || notice.ScheduleId != (sidecar.Id{}) && notice.Result.Outcome == "" && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
 	}
 	return strings.Join(words, "\n"), refused
@@ -283,6 +291,9 @@ func (self *tmplChecksWorld) configure(_ string, settings *sidecar.SidecarSettin
 	settings.Harness.SetClockForTest(self.calendar)
 	settings.Program.SetScheduleClockForTest(self.calendar)
 	settings.Program.ScheduleReadRetryInterval = tmplFaultAgain
+	// a device answers an install with what its first run came to, and with "on its way" once it waited this long. The
+	// product's 20 seconds are too few for hundreds of reads on a busy machine; the checks' own provider waits as long
+	settings.Program.TemplateInstallWaitTimeout = tmplChecksRunWait
 	// a run's claim is renewed every half minute, which a week's jump leaves no time for
 	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = tmplChecksRunnerLife, tmplChecksRunnerLife
 	if self.parallel != 0 {
@@ -450,6 +461,7 @@ func (self *tmplChecksHost) installOn(ctx context.Context, t testing.TB, core *s
 	t.Cleanup(remove)
 }
 
+// The request as JSON text.
 func tmplChecksRequest(t testing.TB, request any) string {
 	t.Helper()
 	raw, err := json.Marshal(request)
@@ -641,6 +653,7 @@ func (self *tmplChecksWorld) finish(ctx context.Context, t testing.TB, request s
 	return result
 }
 
+// Merges a pull request on the host as login.
 func (self *tmplChecksWorld) merge(ctx context.Context, t testing.TB, repository string, number int, login string) {
 	t.Helper()
 	if _, err := self.git.MergePull(ctx, &computetest.FakeGitMergeArgs{Repository: repository, Number: number, Login: login}); err != nil {
@@ -798,7 +811,8 @@ func (self *tmplChecksWorld) runDue(ctx context.Context, t testing.TB, trigger s
 	})
 }
 
-// The schedule as Dana's app shows it, once its last run came to outcome.
+// The schedule as Dana's app shows it, once its last run came to outcome. That run may be a first run that has only begun,
+// so this waits as long as for any run.
 func (self *tmplChecksWorld) awaitOutcome(ctx context.Context, t testing.TB, program sidecar.Id, outcome string) {
 	t.Helper()
 	last := ""
@@ -808,7 +822,7 @@ func (self *tmplChecksWorld) awaitOutcome(ctx context.Context, t testing.TB, pro
 			t.Logf("the last run shows as %q, and %s reported:\n%s", last, tmplChecksRunner, words)
 		}
 	}()
-	awaitPassiveVaultT3(t, ctx, "the run to show as "+outcome, func(context.Context) (bool, error) {
+	awaitPassiveVaultWithinT3(t, ctx, cmp.Or(self.runWait, tmplChecksRunWait), "the run to show as "+outcome, func(context.Context) (bool, error) {
 		raw, err := self.laptop.app.Programs().Show(program.String())
 		if err != nil {
 			return false, err

@@ -50,6 +50,7 @@ type userParHold struct {
 	release  func()
 }
 
+// The store the desk writes to, which holds nothing back yet.
 func newUserParStore(desk *userParDesk) *userParStore {
 	return &userParStore{desk: desk}
 }

@@ -42,6 +42,7 @@ const (
 	tierMonthUnreservedCard = "with no month reserved"
 )
 
+// The arguments that create an enclave of the case's shape.
 func (self *tierMonth) create(name string, further ...string) []string {
 	return append([]string{"create", name, "--shape=" + tierMonthShape, "--provider=" + sidecar.EnclaveProviderCathedral}, further...)
 }
@@ -419,6 +420,7 @@ type tierMonthNeeds struct {
 	heard chan struct{}
 }
 
+// Counts each event that says an enclave needs credit, and wakes who waits for one.
 func (self *tierMonthNeeds) receive(kind string, outcome string) {
 	if kind != string(sidecar.SidecarEventComputeNeeded) || outcome != sidecar.ComputeActionEnclave {
 		return
@@ -430,6 +432,7 @@ func (self *tierMonthNeeds) receive(kind string, outcome string) {
 	}
 }
 
+// Waits for the next such event, and answers whether it came.
 func (self *tierMonthNeeds) await(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, tierDeskEventTimeMax)
 	defer cancel()

@@ -69,6 +69,7 @@ func userMailHeld(client *sidecar.MailClient) func(ctx context.Context) ([]strin
 	}
 }
 
+// The key a message is counted under once a domain took it.
 func userMailTakenKey(subject, domain string) string {
 	return subject + " to " + domain
 }

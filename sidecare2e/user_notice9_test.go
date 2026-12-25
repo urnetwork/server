@@ -126,6 +126,7 @@ func (self *notice9Answer) requireNothing(t testing.TB, when string) {
 	}
 }
 
+// The app's address book as it stands.
 func readNotice9Book(t testing.TB, app *sdk.Sidecar) *notice9Book {
 	t.Helper()
 	text, err := app.GetMail().Book().State()
@@ -142,6 +143,7 @@ type notice9Keys struct {
 	locked atomic.Bool
 }
 
+// Answers that it is locked while the phone is.
 func (self *notice9Keys) GetSecret(name string) *sdk.SidecarSecret {
 	if self.locked.Load() {
 		return &sdk.SidecarSecret{Status: sdk.SidecarSecretLocked}
@@ -149,6 +151,7 @@ func (self *notice9Keys) GetSecret(name string) *sdk.SidecarSecret {
 	return self.s12SdkKeyStore.GetSecret(name)
 }
 
+// Answers that it is locked while the phone is.
 func (self *notice9Keys) PutSecret(name, value string) int32 {
 	if self.locked.Load() {
 		return sdk.SidecarKeyStoreLocked
@@ -156,6 +159,7 @@ func (self *notice9Keys) PutSecret(name, value string) int32 {
 	return self.s12SdkKeyStore.PutSecret(name, value)
 }
 
+// Answers that it is locked while the phone is.
 func (self *notice9Keys) DeleteSecret(name string) int32 {
 	if self.locked.Load() {
 		return sdk.SidecarKeyStoreLocked
@@ -221,6 +225,7 @@ func (self *notice9Fill) close(ctx context.Context, t testing.TB, entryId string
 	}
 }
 
+// Waits until the window has closed.
 func (self *notice9Fill) awaitEnd(ctx context.Context, t testing.TB) {
 	t.Helper()
 	select {
@@ -230,6 +235,7 @@ func (self *notice9Fill) awaitEnd(ctx context.Context, t testing.TB) {
 	}
 }
 
+// Holds that nothing is filled in once the window has closed.
 func (self *notice9Fill) requireOver(t testing.TB, entryId string) {
 	t.Helper()
 	book := self.mail.Book()
@@ -244,6 +250,7 @@ func (self *notice9Fill) requireOver(t testing.TB, entryId string) {
 // base64url without padding, as WebAuthn writes bytes.
 func notice9Text(value []byte) string { return base64.RawURLEncoding.EncodeToString(value) }
 
+// The bytes of a value in base64url.
 func readNotice9Text(t testing.TB, what string, text string) []byte {
 	t.Helper()
 	value, err := base64.RawURLEncoding.Strict().DecodeString(text)

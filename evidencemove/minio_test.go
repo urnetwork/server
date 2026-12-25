@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,36 @@ import (
 // MinIO RELEASE.2026-11-16T00-11-40Z, pinned by digest. MinIO publishes no
 // community images since 2025; this build is Chainguard's from source.
 const testMinioImage = "cgr.dev/chainguard/minio@sha256:59953701f8f8d0de81aab456f0b0b6c0a1804119415559bf7ede79d944108879"
+
+// Names the MinIO image the local stack runs (sidecar/local/docker-compose.yml).
+// The tests run that one where it is set, and pull nothing for it, so a machine
+// that may not download has the image its stack already runs.
+const testMinioImageEnvName = "SIDECAR_LOCAL_MINIO_IMAGE"
+
+// The arguments of docker run that choose the image, by the environment.
+func testMinioImageArgs(getenv func(string) string) (runArgs []string, image string) {
+	if image := getenv(testMinioImageEnvName); image != "" {
+		return []string{"--pull=never"}, image
+	}
+	return nil, testMinioImage
+}
+
+// The pinned image runs unless the stack's is named, which is never pulled.
+func TestMinioImageArgs(t *testing.T) {
+	runArgs, image := testMinioImageArgs(func(string) string { return "" })
+	if len(runArgs) != 0 || image != testMinioImage {
+		t.Fatalf("with no image named: %q %q", runArgs, image)
+	}
+	runArgs, image = testMinioImageArgs(func(name string) string {
+		if name != testMinioImageEnvName {
+			t.Fatalf("asked for %q", name)
+		}
+		return "minio.example/stack@sha256:00"
+	})
+	if !slices.Equal(runArgs, []string{"--pull=never"}) || image != "minio.example/stack@sha256:00" {
+		t.Fatalf("with the stack's image named: %q %q", runArgs, image)
+	}
+}
 
 type testMinio struct {
 	authority string
@@ -55,13 +86,17 @@ func startTestMinio(t *testing.T) *testMinio {
 	name := "evidencemove-test-" + randomTestHex(t, 6)
 	access := "evidencemove" + randomTestHex(t, 4)
 	secret := randomTestHex(t, 20)
-	run := exec.Command(
-		docker, "run", "-d", "--rm", "--name", name, "-p", "127.0.0.1::9000",
-		"-e", "MINIO_ROOT_USER="+access, "-e", "MINIO_ROOT_PASSWORD="+secret,
-		testMinioImage, "server", "/tmp/data",
-	)
+	runArgs, image := testMinioImageArgs(os.Getenv)
+	run := exec.Command(docker, slices.Concat(
+		[]string{"run"}, runArgs,
+		[]string{
+			"-d", "--rm", "--name", name, "-p", "127.0.0.1::9000",
+			"-e", "MINIO_ROOT_USER=" + access, "-e", "MINIO_ROOT_PASSWORD=" + secret,
+			image, "server", "/tmp/data",
+		},
+	)...)
 	if output, err := run.CombinedOutput(); err != nil {
-		t.Fatalf("docker run %s: %v %s", testMinioImage, err, output)
+		t.Fatalf("docker run %s: %v %s", image, err, output)
 	}
 	t.Cleanup(func() {
 		_ = exec.Command(docker, "rm", "-f", name).Run()

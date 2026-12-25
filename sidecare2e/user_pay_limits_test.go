@@ -263,6 +263,7 @@ type userPay6AppStore struct {
 
 const userPay6ProductId = "supporter_monthly_26"
 
+// The store where the network's owner buys in the app.
 func openUserPay6AppStore(t testing.TB, world *World, network *WorldNetwork, name string) *userPay6AppStore {
 	t.Helper()
 	return &userPay6AppStore{

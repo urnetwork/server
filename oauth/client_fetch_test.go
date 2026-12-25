@@ -9,6 +9,7 @@ package oauth
 import (
 	"net/netip"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -41,6 +42,8 @@ func TestCimdFetchRefusesSpecialPurposeAddresses(t *testing.T) {
 		"2001:0:a00:1::1",
 		"100::1",
 		"fec0::1",
+		"64:ff9b::a00:1%eth0",
+		"fec0::1%1",
 		// refused before as well
 		"127.0.0.1",
 		"10.0.0.1",
@@ -60,7 +63,8 @@ func TestCimdFetchRefusesSpecialPurposeAddresses(t *testing.T) {
 
 		host := address
 		if addr.Is6() {
-			host = "[" + address + "]"
+			// a url escapes the zone's mark
+			host = "[" + strings.ReplaceAll(address, "%", "%25") + "]"
 		}
 		documentUrl, err := url.Parse("https://" + host + "/client.json")
 		if err != nil {

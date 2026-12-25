@@ -516,6 +516,7 @@ type userFl4Content struct {
 	codeMail string
 }
 
+// FL-4's file, message and code, each with a canary that nothing outside may show.
 func newUserFl4Content(capture *sidecartest.PrivacyCapture) *userFl4Content {
 	const code = "482913"
 	return &userFl4Content{
@@ -557,7 +558,9 @@ func runUserFl4(t testing.TB, ctx context.Context, executable string, qualificat
 	own.prompt(t, "Where is the rehearsal?")
 	refused := func() {
 		t.Helper()
-		for _, call := range []*userFlToolCall{document.read, message.read, document.search} {
+		// what a command prints is hers as much as a file's text, so the command is refused before it is looked for a place
+		command := &userFlToolCall{name: "enclave_exec", args: map[string]any{"command": "cat rehearsal.txt"}}
+		for _, call := range []*userFlToolCall{document.read, message.read, document.search, command} {
 			own.toolRefused(t, call, userFlTeeOnlyText, userFlGatewayRemedy, content.file, content.mail)
 		}
 	}
@@ -1130,6 +1133,7 @@ func TestE2eUserFl10(t *testing.T) {
 	run.Complete()
 }
 
+// Has a visitor of its kind read the built site's pages. Without node the test is skipped.
 func visitUserFlSite(t *testing.T, site string, variant string, address string) *userFlSiteVisit {
 	t.Helper()
 	node, err := exec.LookPath("node")
@@ -1156,6 +1160,7 @@ func visitUserFlSite(t *testing.T, site string, variant string, address string) 
 	return visit
 }
 
+// Holds the site's tables to what the policy allows in this state, for a crawler and for a person alike.
 func requireUserFlReaderTables(t *testing.T, state string, visit *userFlSiteVisit) {
 	t.Helper()
 	lifted := state == "lifted"
@@ -1258,6 +1263,7 @@ type userFlLabPages struct {
 	reads     map[string]int
 }
 
+// A web of the case's own pages, under the hosts' real names, reached over the stand-in's certificate.
 func newUserFlLabPages(t testing.TB, texts map[string]string) *userFlLabPages {
 	t.Helper()
 	self := &userFlLabPages{texts: texts, reads: map[string]int{}}
@@ -1290,6 +1296,7 @@ func newUserFlLabPages(t testing.TB, texts map[string]string) *userFlLabPages {
 	return self
 }
 
+// Reads a page the way a tool's fetch does.
 func (self *userFlLabPages) read(ctx context.Context, url string) (string, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {

@@ -337,6 +337,12 @@ var pageClasses = []pageClass{
 		action:         computeSuspendMissedAction,
 	},
 	{
+		class:          "compute-enclave-room-unknown",
+		row:            "a room at the enclave provider that belongs to no enclave",
+		firstMilestone: "M14",
+		action:         computeEnclaveRoomUnknownAction,
+	},
+	{
 		class:          "compute-notice-unowed",
 		row:            "a billing notice owed in a process that sends none",
 		firstMilestone: "M12",

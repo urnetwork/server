@@ -483,6 +483,7 @@ type bw8CountedConn struct {
 	count *atomic.Int64
 }
 
+// Counts what arrives.
 func (self *bw8CountedConn) Read(content []byte) (int, error) {
 	count, err := self.Conn.Read(content)
 	self.count.Add(int64(count))

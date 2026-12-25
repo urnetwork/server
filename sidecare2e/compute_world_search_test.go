@@ -470,6 +470,7 @@ func (self *computeSearchWorld) awaitStanding(ctx context.Context, phase string,
 	self.awaitSearch(ctx, phase, func() {}, check)
 }
 
+// Runs step until check holds or ctx ends, for searches that move on only as something is done.
 func (self *computeSearchWorld) awaitSearch(ctx context.Context, phase string, step func(), check func() (bool, error)) {
 	self.t.Helper()
 	interval := time.NewTicker(100 * time.Millisecond)
@@ -989,6 +990,11 @@ type searchFixtureBroker struct {
 }
 
 // See sidecar.WebSearchBroker.
+func (self *searchFixtureBroker) CheckAdmission(ctx context.Context) error {
+	return self.client.Get(ctx, "/v1/search/admission", nil, 0)
+}
+
+// See sidecar.WebSearchBroker.
 func (self *searchFixtureBroker) Authorize(ctx context.Context, request *protocol.ComputeSearchAuthorizeRequest) (*protocol.ComputeSearchAuthorizeResponse, error) {
 	answer := &protocol.ComputeSearchAuthorizeResponse{}
 	if err := self.client.Post(ctx, "/v1/search/authorize", request, answer, 0); err != nil {
@@ -1081,6 +1087,7 @@ type searchFixtureEgress struct {
 	parallel *computetest.FakeParallel
 }
 
+// One way out to the search provider, by the exit it takes.
 type searchFixtureSession struct {
 	parallel *computetest.FakeParallel
 	exit     string

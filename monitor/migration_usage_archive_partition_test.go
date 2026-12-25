@@ -43,7 +43,7 @@ func TestMigrationsUsageArchivePartitionContract(t *testing.T) {
 // version comes from the server's list (the cutover's) still lands in its own
 // column after a merge appends other migrations.
 func TestMigrationsCurrentSuffixContractsFollowTheMigrationList(t *testing.T) {
-	// what a pending build links after them can have gaps (migrationSuffixOrderError)
+	// what a pending build links after them has its own test (TestSidecarStepsEachOwnAContract)
 	contracts := migrationCurrentSuffixContracts()[:server.RegisteredMigrationCount()-migrationCurrentSuffixFirstVersion+1]
 	for i, contract := range contracts {
 		version := migrationCurrentSuffixFirstVersion + i

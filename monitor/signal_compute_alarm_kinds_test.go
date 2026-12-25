@@ -210,6 +210,7 @@ func TestComputeAlarmsReachTheirClass(t *testing.T) {
 		{family: computeFamilyLedger, class: "compute-broker-route-fault", kinds: []string{"refusal_code", "hijack_route", "stream_route", "stream_deadline"}},
 		{family: computeFamilyProviders, class: "compute-dispute-day", kinds: []string{"dispute_page"}, pages: true},
 		{family: computeFamilyProviders, class: "compute-provider-balance-unpaged", kinds: []string{"compute_provider_balance"}, pages: true},
+		{family: computeFamilyEnclaves, class: "compute-enclave-room-unknown", kinds: []string{"enclave_room_unknown"}, pages: true},
 		{family: computeFamilySearch, class: "compute-search-admissions-persistent", kinds: []string{"search_admissions_persistent"}, pages: true},
 		{family: computeFamilySearch, class: "compute-search-sanctions-unrecorded", kinds: []string{"search_sanctions_record_write", "search_out_of_band_unknown"}, pages: true},
 		{family: computeFamilySearch, class: "compute-search-report-conflict", kinds: []string{"search_report_conflict", "search_signer_report"}, pages: true},

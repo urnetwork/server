@@ -386,6 +386,7 @@ type parEngine struct {
 
 var _ sidecar.InferLocalEngine = (*parEngine)(nil)
 
+// An engine that serves models from a script, with room for scripts of their own by marker.
 func newParEngine(t testing.TB, models []*sidecar.InferManifestModel) *parEngine {
 	t.Helper()
 	device, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: models})
@@ -640,6 +641,7 @@ func (self *parEvents) of(agentId sidecar.Id, pass func(event *sidecar.HarnessEv
 	return self.ofWithLock(agentId, pass)
 }
 
+// The agent's events that pass. The caller holds the state lock.
 func (self *parEvents) ofWithLock(agentId sidecar.Id, pass func(event *sidecar.HarnessEvent) bool) []*sidecar.HarnessEvent {
 	found := []*sidecar.HarnessEvent{}
 	for _, event := range self.events {

@@ -77,6 +77,7 @@ type merge8OlderLog struct {
 	*sidecar.RecordApprovals
 }
 
+// Reads each request's bytes again as that release does, which knows no version from the sign-in fields on.
 func (self merge8OlderLog) Pending(ctx context.Context) ([]*sidecar.RecordPendingApproval, error) {
 	rows, err := self.RecordApprovals.Pending(ctx)
 	for _, row := range rows {
@@ -186,6 +187,7 @@ func (self *merge8Desk) shown(ctx context.Context, t testing.TB, who *merge8Appr
 	return shown
 }
 
+// Checks until it holds. Past the world's bound for its sites it fails with what the last check said.
 func (self *merge8Desk) await(ctx context.Context, t testing.TB, what string, check func(ctx context.Context) error) {
 	t.Helper()
 	settings := self.world.stack.settings.Tls
@@ -315,12 +317,15 @@ func (self *merge8Desk) publish(ctx context.Context, t testing.TB) (cafe, wiki *
 		requireUserDecidedOnce(ctx, t, self.record, self.recordId, id, map[bool]int{false: 1, true: 2}[row.admin])
 		if host == "till" && self.world.qualification.falls() {
 			// the publish the approval lets through is in the network's log, and the laptop, which hears nothing of it, asks
-			// Cleo to publish again: that sends the statements she signed once more, and uses no second approval
+			// Cleo to publish again: once the laptop has read the log, that finds the grant there and uses no second approval
 			published := self.world.qualification.put(t, self.world.World, userLostConfigDelta())
 			if result, err := self.laptop.publishTls(ctx, row.settings); !errors.Is(err, sidecar.ErrSidecarActPending) {
 				t.Fatalf("a publish that had no answer: %+v, %v", result, err)
 			}
 			published()
+			if err := self.laptop.device.Follower().Client().CatchUp(ctx); err != nil {
+				t.Fatalf("the laptop reads the network's log: %v", err)
+			}
 		}
 		result, err := self.laptop.publishTls(ctx, row.settings)
 		if err != nil || len(result.GrantId) == 0 {

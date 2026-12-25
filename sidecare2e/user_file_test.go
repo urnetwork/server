@@ -476,6 +476,7 @@ func openUserFile(t testing.TB, reach *userFileReach, path string) *sidecar.File
 	return open6Decode[sidecar.FileEditorResult](t, "the app's editor", raw)
 }
 
+// Leaves an editor as its person does by closing it.
 func leaveUserFile(t testing.TB, reach *userFileReach, editor *sidecar.FileEditorResult) {
 	t.Helper()
 	if err := reach.desk.app.Files().Leave(editor.SessionId); err != nil {

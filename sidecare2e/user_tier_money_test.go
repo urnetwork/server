@@ -174,6 +174,7 @@ type tierLaptop struct {
 	instance string
 }
 
+// The device's laptop. See openTierLaptop.
 func (self *tierMoneyWorld) openLaptop(ctx context.Context, device *sidecart3.T3Device) *tierLaptop {
 	self.t.Helper()
 	return openTierLaptop(ctx, self.t, device)

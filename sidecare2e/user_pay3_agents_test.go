@@ -269,6 +269,7 @@ func openUserPay3Editor(ctx context.Context, t testing.TB, settings *sidecar.Sid
 	}
 }
 
+// Closes the editor's gateway and its connections.
 func (self *userPay3Editor) close() {
 	self.client.CloseIdleConnections()
 	self.fronts.Close()
@@ -287,6 +288,7 @@ func (self *userPay3Editor) ask(ctx context.Context, model string, prompt string
 	return replies
 }
 
+// Waits for the next reply, which must be whole and hold answer.
 func requireUserPay3Answer(t testing.TB, ctx context.Context, replies <-chan gatewaySessionReply, answer string) {
 	t.Helper()
 	select {

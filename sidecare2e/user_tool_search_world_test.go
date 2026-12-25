@@ -75,6 +75,7 @@ const (
 	userToolSearchTerms      = "Searches made by this network are paid for by URnetwork.\nThis is a synthetic clause for a private test."
 	// $0.012: Parallel's $0.01 and the compute markup
 	userToolSearchPrice         = int64(12_000_000)
+	userToolSearchAdmissionPath = "/v1/search/admission"
 	userToolSearchAuthorizePath = "/v1/search/authorize"
 )
 
@@ -97,6 +98,7 @@ type userToolSearchSettings struct {
 	DayRemaining time.Duration
 }
 
+// The values the cases run with.
 func defaultUserToolSearchSettings() *userToolSearchSettings {
 	return &userToolSearchSettings{
 		JobInterval:   200 * time.Millisecond,
@@ -612,6 +614,7 @@ func (self *userToolSearch) book(ctx context.Context, networkId sidecar.Id, want
 	self.world.book(ctx, networkId, want)
 }
 
+// Brings the ledger's clock up to the case's.
 func (self *userToolSearch) bringLedger() {
 	if now := self.clock.Now(); self.world.clock.Now().Before(now) {
 		self.world.clock.AdvanceTo(now)
@@ -682,6 +685,7 @@ type userToolSearchDisks struct {
 	backends  map[string]sidecar.SidecarStoreBackend
 }
 
+// A store in memory, kept under name for the case to read.
 func (self *userToolSearchDisks) open(name string) (sidecar.SidecarStoreBackend, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -869,6 +873,7 @@ func (self *userToolSearchWire) lose(count int) {
 	self.losing = count
 }
 
+// What crossed the wire so far.
 func (self *userToolSearchWire) exchanges() []*userToolSearchExchange {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -887,7 +892,16 @@ func (self *userToolSearchExchange) authorize(t testing.TB) *protocol.ComputeSea
 
 // The exchanges of the authorization's path.
 func (self *userToolSearchWire) authorizations() []*userToolSearchExchange {
-	return slices.DeleteFunc(self.exchanges(), func(exchange *userToolSearchExchange) bool { return exchange.path != userToolSearchAuthorizePath })
+	return self.exchangesOf(userToolSearchAuthorizePath)
+}
+
+// The device's questions whether the broker takes its searches, asked before a query leaves.
+func (self *userToolSearchWire) admissions() []*userToolSearchExchange {
+	return self.exchangesOf(userToolSearchAdmissionPath)
+}
+
+func (self *userToolSearchWire) exchangesOf(path string) []*userToolSearchExchange {
+	return slices.DeleteFunc(self.exchanges(), func(exchange *userToolSearchExchange) bool { return exchange.path != path })
 }
 
 // Passes the broker's requests on to the block at address, and keeps each with its answer.
@@ -938,6 +952,7 @@ func (self *userToolSearchWire) handler(address string) http.Handler {
 	})
 }
 
+// A loopback listener on a free port.
 func userToolSearchListen(t testing.TB) net.Listener {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

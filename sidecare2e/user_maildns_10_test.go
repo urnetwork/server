@@ -334,6 +334,7 @@ type maildns10RestoreStore struct {
 	listed func()
 }
 
+// Tells the case once a list was made.
 func (self *maildns10RestoreStore) ListRestoreChanges(ctx context.Context, root string, incidentId sidecar.Id, keys []dnsservice.DnsRecordKey) (*dnsservice.DnsRestoreListing, error) {
 	listing, err := self.RestoreStore.ListRestoreChanges(ctx, root, incidentId, keys)
 	if err == nil && self.listed != nil {

@@ -82,6 +82,7 @@ func newCache15Build(t testing.TB, name string) *cache15Build {
 	return build
 }
 
+// Ends the build's output, which the run waits for.
 func (self *cache15Build) finish(t testing.TB) {
 	t.Helper()
 	if _, err := self.file.WriteString("The programme built.\n"); err != nil {
@@ -95,6 +96,7 @@ type cache15Message struct {
 	Content json.RawMessage `json:"content"`
 }
 
+// What a prompt cache reads of a request, in the order it is cached.
 type cache15Request struct {
 	System   json.RawMessage  `json:"system"`
 	Tools    json.RawMessage  `json:"tools"`
@@ -272,6 +274,7 @@ func (self *cache15Model) next(call *computetest.FakeInferenceCall) (*computetes
 	return nil, said
 }
 
+// Holds the model's next answer until the case releases it.
 func (self *cache15Model) stall() *computetest.ScriptedStall {
 	stall := computetest.NewScriptedStall(0)
 	self.slow <- stall
@@ -328,6 +331,7 @@ type cache15Case struct {
 	off bool
 }
 
+// CACHE-15 on the stock runner: each pause of Dana's agents, held to what the provider received and billed.
 func runUserCache15(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readCacheStackRun(t, "CACHE-15")
@@ -690,6 +694,7 @@ func cache15BuildPrompt(build *cache15Build, minutes int) string {
 	return fmt.Sprintf("Start the %d-minute build with head -n 1 %s and go on once it is done.", minutes, build.path)
 }
 
+// Closes the agent in the app.
 func (self *cache15Case) close(agent *cache15Agent) {
 	self.t.Helper()
 	if err := self.view.Close(agent.Id().String()); err != nil {

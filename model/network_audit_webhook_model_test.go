@@ -196,10 +196,15 @@ func TestAuditorReadsAdminEventsMemberRefused(t *testing.T) {
 		}
 		outside := newTestAudits()
 		outside.requireTeamTier = RequireTeamTier
-		result, err := outside.getEvents(&GetNetworkAdminEventsArgs{}, auditorSession)
+		result, err := outside.getEvents(&GetNetworkAdminEventsArgs{}, personalSession)
 		refusal := &QuotaRefusalError{}
 		if result != nil || !errors.As(err, &refusal) || !refusal.Refusal.Upgrade {
-			t.Fatalf("outside the tier answered %+v %v", result, err)
+			t.Fatalf("a personal network outside the tier answered %+v %v", result, err)
+		}
+		// a team whose plan lapsed still reads what happened in it
+		result, err = outside.getEvents(&GetNetworkAdminEventsArgs{}, auditorSession)
+		if err != nil || len(result.Events) == 0 {
+			t.Fatalf("a lapsed team's log answered %+v %v", result, err)
 		}
 	})
 }
@@ -273,6 +278,10 @@ func TestAuditWebhookUrlMustBePublicHttps(t *testing.T) {
 		"https://[::1]/hook",
 		"https://[fe80::1]/hook",
 		"https://[::ffff:10.0.0.1]/hook",
+		"https://[64:ff9b::a9fe:a9fe]/latest/meta-data",
+		"https://[64:ff9b::a9fe:a9fe%25eth0]/latest/meta-data",
+		"https://[2002:a00:1::1]/hook",
+		"https://198.18.0.1/hook",
 		"https://localhost/hook",
 		"https://LOCALHOST./hook",
 		"https://api.localhost/hook",
@@ -593,6 +602,56 @@ func TestAuditWebhookRetriesFor24Hours(t *testing.T) {
 	})
 }
 
+// A quiet team's events all age out after 400 days, and its next one is seq 1
+// again. Its webhook is sent that one and those after it, a failing run of the
+// old log's over, and another team's webhook keeps its place.
+func TestAuditWebhookDeliversAfterItsLogAgedOut(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		defer Testing_SetNetworkAuditWebhookRootKey(bytes.Repeat([]byte{5}, 32))()
+		audits := newTestAudits()
+		sender := &testWebhookSender{}
+		add := func() (server.Id, server.Id) {
+			networkId, ownerSession := newTestDomainTeam(t, ctx)
+			addTestAdminEvents(ctx, networkId, 6)
+			added, err := audits.setWebhook(&NetworkAuditWebhookArgs{Url: "https://siem.example/hook"}, ownerSession)
+			if err != nil || added.Error != nil {
+				t.Fatalf("add: %v %+v", err, added)
+			}
+			return networkId, *added.WebhookId
+		}
+		networkId, webhookId := add()
+		_, otherWebhookId := add()
+		connect.AssertEqual(t, audits.deliver(ctx, audits.clock, nil, sender).DeliveredCount, 2)
+		sender.taken()
+		other := GetNetworkAuditWebhook(ctx, otherWebhookId)
+
+		// the receiver is away for the old log's last event, and then the log ages out
+		sender.err = errors.New("synthetic receiver failure")
+		addTestAdminEvents(ctx, networkId, 1)
+		audits.deliver(ctx, audits.clock, nil, sender)
+		if webhook := GetNetworkAuditWebhook(ctx, webhookId); webhook.DeliveredSeq != 7 || webhook.FailTime == nil {
+			t.Fatalf("before the log aged out: %+v", webhook)
+		}
+		sender.err = nil
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_admin_event WHERE network_id = $1`, networkId))
+		})
+		addTestAdminEvents(ctx, networkId, 2)
+		connect.AssertEqual(t, audits.deliver(ctx, audits.clock, nil, sender).DeliveredCount, 1)
+		sends := sender.taken()
+		connect.AssertEqual(t, len(sends), 1)
+		delivery := decodeTestDelivery(t, sends[0].body)
+		if len(delivery.Events) != 2 || delivery.Events[0].Seq != 1 || delivery.Events[1].Seq != 2 {
+			t.Fatalf("the new log's events: %s", sends[0].body)
+		}
+		if webhook := GetNetworkAuditWebhook(ctx, webhookId); webhook.DeliveredSeq != 2 || webhook.FailTime != nil || webhook.NextTime != nil {
+			t.Fatalf("after the new log's delivery: %+v", webhook)
+		}
+		connect.AssertEqual(t, GetNetworkAuditWebhook(ctx, otherWebhookId), other)
+	})
+}
+
 // The webhook route is the Owner's; a private-address target, both an add and
 // a removal, a webhook past the limit, another network's webhook and an add
 // while vault holds no key are each refused with nothing stored; and with no
@@ -697,13 +756,23 @@ func TestAuditWebhookRefusals(t *testing.T) {
 		connect.AssertEqual(t, second.DeliveredCount, 1)
 		connect.AssertEqual(t, len(sender.taken()), 2)
 
-		// outside the team tier
+		// a team whose plan lapsed adds none, and still ends the ones its events go on to
 		outside := newTestAudits()
 		outside.requireTeamTier = RequireTeamTier
-		refused, err := outside.setWebhook(&NetworkAuditWebhookArgs{}, ownerSession)
+		refused, err := outside.setWebhook(&NetworkAuditWebhookArgs{Url: "https://siem.example/lapsed"}, ownerSession)
 		refusal := &QuotaRefusalError{}
 		if refused != nil || !errors.As(err, &refusal) || !refusal.Refusal.Upgrade {
 			t.Fatalf("outside the tier answered %+v %v", refused, err)
+		}
+		listed, err := outside.setWebhook(&NetworkAuditWebhookArgs{}, ownerSession)
+		if err != nil || len(listed.Webhooks) == 0 {
+			t.Fatalf("a lapsed team's webhooks: %+v %v", listed, err)
+		}
+		for _, webhook := range listed.Webhooks {
+			removed, err := outside.setWebhook(&NetworkAuditWebhookArgs{RemoveWebhookId: &webhook.WebhookId}, ownerSession)
+			if err != nil || !removed.Removed || GetNetworkAuditWebhook(ctx, webhook.WebhookId) != nil {
+				t.Fatalf("a lapsed team's webhook stays: %+v %v", removed, err)
+			}
 		}
 	})
 }

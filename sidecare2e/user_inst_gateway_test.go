@@ -128,6 +128,7 @@ func (self *inst7Gateway) program(binary string) string {
 	return filepath.Join(filepath.Dir(self.laptop.project), "bin", binary)
 }
 
+// The file grok leaves once it has run.
 func (self *inst7Gateway) grokRan() string {
 	return filepath.Join(filepath.Dir(self.laptop.project), "grok-ran")
 }
@@ -209,7 +210,7 @@ func (self *inst7Gateway) converse(t testing.TB, ctx context.Context, answers []
 // The runs of every session, as Dana's second device reads them.
 func (self *inst7Gateway) runs(t testing.TB, ctx context.Context) map[string]*sidecar.SessionRunView {
 	t.Helper()
-	if err := self.records[0].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.records[0]); err != nil {
 		t.Fatalf("upload the laptop's record: %v", err)
 	}
 	reader := self.records[1].Reader()
@@ -347,6 +348,7 @@ func (self *inst7Gateway) showCalls(t testing.TB, ctx context.Context, sessionId
 	}
 }
 
+// The question which model takes a harness's tier, and its answer.
 func inst7Tier(harness, tier, model string) userFlAnswer {
 	return userFlAnswer{question: fmt.Sprintf("the models key maps no model to %s's %s tier; these models may take it:", harness, tier),
 		until: fmt.Sprintf("the %s tier's model, by its number or name: ", tier), reply: model}

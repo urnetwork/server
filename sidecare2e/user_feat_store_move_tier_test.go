@@ -200,6 +200,7 @@ func featHostedRepoIds(ctx context.Context, t testing.TB, world *World) ([]sidec
 	return moved, others
 }
 
+// Adds a line to the notes and pushes it to the store that holds the repo now.
 func (self *featTierWorld) write(ctx context.Context, t testing.TB, line string) {
 	t.Helper()
 	self.text += line + "\n"

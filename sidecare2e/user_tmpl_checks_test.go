@@ -657,6 +657,8 @@ type tmplChecksGuarded struct {
 	suite  string
 }
 
+// A repository for each language, with a weakness from before, what Guardrails installs in it, and a change whose new
+// weaknesses it has to name.
 func tmplChecksGuardedRepositories() []*tmplChecksGuarded {
 	return []*tmplChecksGuarded{
 		{

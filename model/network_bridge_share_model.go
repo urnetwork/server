@@ -24,9 +24,10 @@ import (
 //
 // POST /acl/invite and POST /acl/accept-invite are ACL-M6-03's, and their
 // handlers call CreateNetworkBridgeShareInTx and AcceptNetworkBridgeShareInTx in
-// their own transactions. A share's revocation removes its row
-// (RemoveNetworkBridgeShare), and a network's deletion every row naming it on
-// either side. The table belongs to MG6 (server.SidecarMg6Linked): with it
+// their own transactions. A share's end removes its row: either network's act,
+// DELETE /network/bridge/share/<share_id> (EndNetworkBridgeShare), after which
+// nothing at api binds the two and neither takes the share up again. A
+// network's deletion removes every row naming it on either side. The table belongs to MG6 (server.SidecarMg6Linked): with it
 // unlinked, every function here refuses and touches nothing.
 //
 // An outbound share is X's: §21.7 gives a network on probation or restricted
@@ -441,6 +442,82 @@ func RemoveNetworkBridgeShareInTx(ctx context.Context, tx server.PgTx, shareId s
 	return tag.RowsAffected() == 1
 }
 
+// Ends a share networkId is a side of: its row goes, and with it the invite that
+// filed it, should uses of its code be left, since a claim binds a share of that
+// row's targets. Any network that is no side finds no such share. The invite's
+// row is locked first, as a claim locks the two.
+func EndNetworkBridgeShare(ctx context.Context, shareId server.Id, networkId server.Id) error {
+	if !server.SidecarMg6Linked() {
+		return ErrNetworkBridgeShareUnavailable
+	}
+	ended := false
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				DELETE FROM network_acl_share
+				WHERE
+					share_id = $1 AND
+					network_id = (
+						SELECT network_id
+						FROM network_bridge_share
+						WHERE
+							share_id = $1 AND
+							(network_id = $2 OR invited_network_id = $2)
+					)
+			`,
+			shareId,
+			networkId,
+		))
+		tag := server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				DELETE FROM network_bridge_share
+				WHERE
+					share_id = $1 AND
+					(network_id = $2 OR invited_network_id = $2)
+			`,
+			shareId,
+			networkId,
+		))
+		ended = tag.RowsAffected() == 1
+	})
+	if !ended {
+		return ErrNetworkBridgeShareNotFound
+	}
+	return nil
+}
+
+// Whether an active share of sharingNetworkId's binds invitedNetworkId: what the
+// contract gate asks of a dial from the invited network where api holds no
+// policy of one of the two (§8.10's Community paragraph). A refused accept, an
+// invite and a share the other way bind nothing.
+func NetworkBridgeShareBinds(ctx context.Context, sharingNetworkId server.Id, invitedNetworkId server.Id) bool {
+	if !server.SidecarMg6Linked() {
+		return false
+	}
+	binds := false
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(
+			ctx,
+			`
+				SELECT EXISTS (
+					SELECT 1
+					FROM network_bridge_share
+					WHERE
+						network_id = $1 AND
+						invited_network_id = $2 AND
+						accept_status = $3
+				)
+			`,
+			sharingNetworkId,
+			invitedNetworkId,
+			string(NetworkBridgeShareAcceptStatusActive),
+		).Scan(&binds))
+	})
+	return binds
+}
+
 // Removes every share naming networkId on either side, in the network's
 // deletion transaction.
 func removeNetworkBridgeSharesInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
@@ -576,4 +653,30 @@ func PutNetworkBridgeShareForSidecar(
 		return nil, networkBridgeShareHttpError(err)
 	}
 	return share.result(), nil
+}
+
+// DELETE /network/bridge/share/<share_id>'s answer: the share that ended.
+type EndNetworkBridgeShareResult struct {
+	ShareId server.Id `json:"share_id"`
+}
+
+// DELETE /network/bridge/share/<share_id> (§8.11, §17.16): ends a share for both
+// networks, from either. Client class, on the strict_exp allowlist. An end is a
+// person's act on a device of theirs, so a tagged sidecar, an agent's or a
+// job's, is refused.
+func EndNetworkBridgeShareForSidecar(shareId server.Id, clientSession *session.ClientSession) (*EndNetworkBridgeShareResult, error) {
+	if !server.SidecarMg6Linked() {
+		return nil, networkBridgeShareHttpError(ErrNetworkBridgeShareUnavailable)
+	}
+	if !networkBridgeShareCallerIsSidecar(clientSession) {
+		return nil, fmt.Errorf("%d %s", http.StatusForbidden, "Bridge shares are a sidecar's.")
+	}
+	view := GetSidecarIdentityByClient(clientSession.Ctx, clientSession.ByJwt.NetworkId, *clientSession.ByJwt.ClientId)
+	if view == nil || view.Tagged != nil && *view.Tagged {
+		return nil, fmt.Errorf("%d %s", http.StatusForbidden, "A bridge share is ended on a member's own device.")
+	}
+	if err := EndNetworkBridgeShare(clientSession.Ctx, shareId, clientSession.ByJwt.NetworkId); err != nil {
+		return nil, networkBridgeShareHttpError(err)
+	}
+	return &EndNetworkBridgeShareResult{ShareId: shareId}, nil
 }

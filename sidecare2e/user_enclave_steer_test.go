@@ -147,6 +147,7 @@ func (self *userEncPhone) jobShell(t testing.TB, callId string) *userEncShell {
 	return nil
 }
 
+// ENC-2 from the prompt in Dana's app to the report that comes back to her.
 func TestE2eUserEnc2(t *testing.T) {
 	qualification := readUserToolQualification(t, "ENC-2")
 	settings := newUserEncSettings("dana-enc2")

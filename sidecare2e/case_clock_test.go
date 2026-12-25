@@ -35,6 +35,7 @@ type caseWorldClock struct {
 	gracePasses []*caseGracePass
 }
 
+// One page of a downgrades' grace pass, and what it did.
 type caseGracePass struct {
 	at     time.Time
 	result model.DowngradeGracePassResult
@@ -97,6 +98,7 @@ func (self *caseWorldClock) runGraceWorker() {
 	}
 }
 
+// Runs the grace pass over every network as of now, and keeps each page of it that did something.
 func (self *caseWorldClock) passGrace(ctx context.Context, now time.Time) error {
 	args := &work.DowngradeGracePassArgs{}
 	for {

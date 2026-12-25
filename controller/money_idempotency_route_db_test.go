@@ -62,6 +62,8 @@ type moneyRouteFixture struct {
 
 func newMoneyRouteFixture(t testing.TB, ctx context.Context) *moneyRouteFixture {
 	t.Helper()
+	// a keyed request's record needs the server pepper (router/idempotency.go), and is answered 503 in a vault without it
+	t.Cleanup(server.Vault.PushSimpleResource("idempotency.yml", []byte("idempotency_pepper: synthetic-money-route-test-only\n")))
 	networkId := server.NewId()
 	userId := server.NewId()
 	networkName := fmt.Sprintf("money%s", strings.ReplaceAll(networkId.String(), "-", "")[:12])

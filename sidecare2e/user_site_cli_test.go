@@ -257,6 +257,7 @@ type site7Withdrawn struct {
 	Reason     string `json:"reason"`
 }
 
+// Reads the ledger, which may have no field that this type lacks.
 func readSite7Ledger(t *testing.T, data []byte) *site7Ledger {
 	t.Helper()
 	ledger := &site7Ledger{}

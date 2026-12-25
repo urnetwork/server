@@ -34,6 +34,8 @@ type testStoreTeam struct {
 	userId server.Id
 }
 
+// A network that is no Team until convert, the store products a Team's month and year are sold as, and a clock the case
+// moves.
 func newTestStoreTeam(t testing.TB, ctx context.Context) *testStoreTeam {
 	t.Helper()
 	env := newTeamStripeTestEnv(t)
@@ -78,6 +80,31 @@ func (self *testStoreTeam) apple(transactionId string, start time.Time) map[stri
 	return claims
 }
 
+// The same for a year from start.
+func (self *testStoreTeam) appleYear(transactionId string, start time.Time) map[string]any {
+	claims := self.apple(transactionId, start)
+	claims["productId"] = testTeamStoreYear
+	claims["expiresDate"] = float64(start.AddDate(1, 0, 0).UnixMilli())
+	claims["price"] = float64(80000)
+	return claims
+}
+
+// The ends of the months' data the Team was granted, in order, and how many of them have not ended.
+func (self *testStoreTeam) months(t testing.TB, ctx context.Context) (endTimes []time.Time, liveCount int) {
+	t.Helper()
+	for _, balance := range testTeamBalances(t, ctx, self.networkId) {
+		if balance.grantKind == string(model.GrantKindTeam) {
+			endTimes = append(endTimes, balance.endTime)
+			if self.now.Before(balance.endTime) {
+				liveCount += 1
+			}
+		}
+	}
+	slices.SortFunc(endTimes, time.Time.Compare)
+	return
+}
+
+// The app's own report of a transaction, on networkId's person, and the status it is answered.
 func (self *testStoreTeam) verifyApple(t testing.TB, ctx context.Context, claims map[string]any, networkId server.Id) string {
 	t.Helper()
 	result, err := VerifyAppleTransactionClaims(claims, []string{"supporter_monthly"}, session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: self.userId}))
@@ -87,6 +114,7 @@ func (self *testStoreTeam) verifyApple(t testing.TB, ctx context.Context, claims
 	return result.Status
 }
 
+// The App Store's notice of a transaction, signed now; whether it was taken.
 func (self *testStoreTeam) notifyApple(t testing.TB, ctx context.Context, kind string, subtype string, claims map[string]any) bool {
 	t.Helper()
 	notification := testAppleNotification(kind, subtype, claims)
@@ -98,11 +126,13 @@ func (self *testStoreTeam) notifyApple(t testing.TB, ctx context.Context, kind s
 	return processed
 }
 
+// The included and the further seats the Team pays for now.
 func (self *testStoreTeam) paid(ctx context.Context) []int64 {
 	seats := model.GetTeamSeats(ctx, self.networkId, self.now)
 	return []int64{seats.IncludedCount, seats.FurtherCount}
 }
 
+// The network's tier, read past every cache.
 func (self *testStoreTeam) tier(ctx context.Context) model.NetworkTier {
 	return model.NetworkTierOfFresh(ctx, self.networkId)
 }
@@ -345,37 +375,67 @@ func TestTeamStoreAppleYearRefundReversed(t *testing.T) {
 		self := newTestStoreTeam(t, ctx)
 		self.convert(t, ctx)
 		start := self.now.Add(-time.Hour)
-		claims := self.apple("team-year", start)
-		claims["productId"] = testTeamStoreYear
-		claims["expiresDate"] = float64(start.AddDate(1, 0, 0).UnixMilli())
-		claims["price"] = float64(80000)
-		months := func() (endTimes []time.Time, liveCount int) {
-			for _, balance := range testTeamBalances(t, ctx, self.networkId) {
-				if balance.grantKind == string(model.GrantKindTeam) {
-					endTimes = append(endTimes, balance.endTime)
-					if self.now.Before(balance.endTime) {
-						liveCount += 1
-					}
-				}
-			}
-			slices.SortFunc(endTimes, time.Time.Compare)
-			return
-		}
+		claims := self.appleYear("team-year", start)
 
 		connect.AssertEqual(t, self.verifyApple(t, ctx, claims, self.networkId), VerifyPurchaseStatusCredited)
-		endTimes, liveCount := months()
+		endTimes, liveCount := self.months(t, ctx)
 		connect.AssertEqual(t, []int{len(endTimes), liveCount}, []int{12, 12})
 
 		self.now = self.now.Add(time.Hour)
 		self.notifyApple(t, ctx, "REFUND", "", claims)
 		connect.AssertEqual(t, self.paid(ctx), []int64{0, 0})
-		_, liveCount = months()
+		_, liveCount = self.months(t, ctx)
 		connect.AssertEqual(t, liveCount, 0)
 
 		connect.AssertEqual(t, self.notifyApple(t, ctx, "REFUND_REVERSED", "", claims), true)
 		connect.AssertEqual(t, self.paid(ctx), []int64{5, 0})
-		restoredEndTimes, _ := months()
+		restoredEndTimes, _ := self.months(t, ctx)
 		connect.AssertEqual(t, restoredEndTimes, endTimes)
+	})
+}
+
+// A refund the App Store takes back after retention deleted the grants it ended gives the Team its months all the same:
+// each that is not over once, whole where its grant is gone, and to the end it had. The period came back without them,
+// so the Team had neither its data nor its tier.
+func TestTeamStoreAppleYearRefundReversedAfterItsGrantsAreDeleted(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestStoreTeam(t, ctx)
+		self.convert(t, ctx)
+		start := self.now.Add(-time.Hour)
+		claims := self.appleYear("team-year-late", start)
+		connect.AssertEqual(t, self.verifyApple(t, ctx, claims, self.networkId), VerifyPurchaseStatusCredited)
+		endTimes, liveCount := self.months(t, ctx)
+		connect.AssertEqual(t, []int{len(endTimes), liveCount}, []int{12, 12})
+
+		// all of them, then all but the last two
+		for _, keptCount := range []int{0, 2} {
+			self.now = self.now.Add(time.Hour)
+			self.notifyApple(t, ctx, "REFUND", "", claims)
+			_, liveCount = self.months(t, ctx)
+			connect.AssertEqual(t, liveCount, 0)
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `
+					DELETE FROM transfer_balance
+					WHERE network_id = $1 AND end_time <= $2 AND balance_id NOT IN (
+						SELECT balance_id FROM transfer_balance WHERE network_id = $1 ORDER BY start_time DESC LIMIT $3
+					)
+				`, self.networkId, self.now, keptCount))
+			})
+			keptEndTimes, _ := self.months(t, ctx)
+			connect.AssertEqual(t, len(keptEndTimes), keptCount)
+
+			self.now = self.now.Add(8 * 24 * time.Hour)
+			connect.AssertEqual(t, self.notifyApple(t, ctx, "REFUND_REVERSED", "", claims), true)
+			restoredEndTimes, _ := self.months(t, ctx)
+			connect.AssertEqual(t, restoredEndTimes, endTimes)
+			connect.AssertEqual(t, self.paid(ctx), []int64{5, 0})
+			connect.AssertEqual(t, self.tier(ctx), model.NetworkTierTeam)
+			// the notice sent again gives nothing twice
+			connect.AssertEqual(t, self.notifyApple(t, ctx, "REFUND_REVERSED", "", claims), false)
+			restoredEndTimes, _ = self.months(t, ctx)
+			connect.AssertEqual(t, restoredEndTimes, endTimes)
+		}
 	})
 }
 

@@ -78,6 +78,7 @@ type sitePageSettings struct {
 	ConsoleMaxCount int
 }
 
+// The values the page runs with.
 func DefaultSitePageSettings() *sitePageSettings {
 	return &sitePageSettings{Name: "browser", Address: "127.0.0.31:8081", ReplyTimeout: 90 * time.Second, StateTimeout: 90 * time.Second,
 		StateInterval: 250 * time.Millisecond, ConsoleMaxCount: 80}
@@ -162,6 +163,8 @@ type sitePageStorage struct {
 type sitePage struct {
 	settings *sitePageSettings
 	world    *userVariantWorld
+	// ur.io's Nginx, which serves the key origin
+	site *siteServer
 	// The origins of the services it may reach, staged in the key origin's loader.
 	Config struct {
 		Origins    []string          `json:"origins"`
@@ -253,9 +256,10 @@ func newSitePage(ctx context.Context, t testing.TB, world *userVariantWorld, set
 		keyOrigin = filepath.Join(work, "v1")
 		stageSitePage(ctx, t, inputs, settings.wasm(inputs), keyOrigin)
 	}
-	(&siteServer{Rules: inputs, Address: settings.Address, KeyOrigin: keyOrigin}).serve(t)
+	site := &siteServer{Rules: inputs, Address: settings.Address, KeyOrigin: keyOrigin}
+	site.serve(t)
 
-	self := &sitePage{settings: settings, world: world, work: work, done: make(chan struct{}), waiting: map[int]chan *sitePageLine{}, changed: make(chan struct{}),
+	self := &sitePage{settings: settings, world: world, site: site, work: work, done: make(chan struct{}), waiting: map[int]chan *sitePageLine{}, changed: make(chan struct{}),
 		credentials: map[string]bool{}, calls: map[[2]int]context.CancelFunc{}}
 	host := map[string]any{"page_origin": sitePageOrigin, "key_origin": sitePageKeyOrigin, "address": settings.Address, "work": work,
 		"client": filepath.Join(inputs, "sidecar.ur.io", "client", "sidecar-client.js"), "indexed_db": filepath.Join(inputs, "fake_indexeddb.mjs")}
@@ -338,6 +342,15 @@ func newSitePage(ctx context.Context, t testing.TB, world *userVariantWorld, set
 		t.Fatalf("the browser did not start: %v", ctx.Err())
 	}
 	return self
+}
+
+// Publishes a signed policy in ur.io's tree, from which the key origin serves it to the page's Worker. A device that finds
+// a policy asks for its signature next, so the signature goes first.
+func (self *sitePage) PublishPolicy(t testing.TB, signed *computetest.FakeSignedPolicy) {
+	t.Helper()
+	const place = "compute/policy/v1/"
+	self.site.publish(t, place+sidecar.ComputePolicySignatureFileName(signed.Version), signed.Signature)
+	self.site.publish(t, place+sidecar.ComputePolicyFileName(signed.Version), signed.Document)
 }
 
 // Whether the page's inputs hold the file at path, which an older build of them may not.
@@ -530,6 +543,7 @@ func (self *sitePage) ask(ctx context.Context, request map[string]any) (json.Raw
 	}
 }
 
+// Asks the page, which must answer.
 func (self *sitePage) mustAsk(ctx context.Context, t testing.TB, what string, request map[string]any) json.RawMessage {
 	t.Helper()
 	reply, err := self.ask(ctx, request)
@@ -586,6 +600,7 @@ func (self *sitePage) Call(ctx context.Context, t testing.TB, tab string, method
 	return self.reply(t, method, self.mustAsk(ctx, t, method, map[string]any{"tab": tab, "call": method, "args": arguments}))
 }
 
+// Reads the page's answer to what.
 func (self *sitePage) reply(t testing.TB, what string, raw json.RawMessage) *sitePageReply {
 	t.Helper()
 	reply := &sitePageReply{raw: raw}
@@ -785,6 +800,7 @@ func (self *sitePage) AwaitEvent(ctx context.Context, t testing.TB, what string,
 	}
 }
 
+// What the browser's storage holds.
 func (self *sitePage) Storage(ctx context.Context, t testing.TB) *sitePageStorage {
 	t.Helper()
 	storage := &sitePageStorage{}

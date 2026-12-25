@@ -17,11 +17,13 @@ func failUserFlStoreAbsent(t *testing.T, qualification *userFlQualification) {
 	t.Fatalf("%s on %s needs a Linux build with tags=sidecar_native_s5", qualification.name, qualification.variant)
 }
 
+// FL-4's store variant can't run in this build.
 func runUserFl4Store(t *testing.T, _ *caseClose, _ string, _ []*sidecar.ComputePolicyDisclosure, qualification *userFlQualification) {
 	t.Helper()
 	failUserFlStoreAbsent(t, qualification)
 }
 
+// FL-5's store variant can't run in this build.
 func runUserFl5Store(t *testing.T, _ *caseClose, _ string, _ []*sidecar.ComputePolicyDisclosure, qualification *userFlQualification) {
 	t.Helper()
 	failUserFlStoreAbsent(t, qualification)

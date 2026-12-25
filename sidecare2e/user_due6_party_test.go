@@ -25,12 +25,14 @@ type due6Plan struct {
 	Steps     []*due6Step     `json:"steps"`
 }
 
+// One thing the plan leaves for later, and why.
 type due6LaterItem struct {
 	Text string `json:"text"`
 	Kind string `json:"kind"`
 	Why  string `json:"why"`
 }
 
+// One step of a scripted plan, as the plan tool takes it.
 type due6Step struct {
 	Id       string   `json:"id"`
 	Title    string   `json:"title"`
@@ -45,6 +47,7 @@ type due6Step struct {
 	Agent *due6Launch `json:"agent,omitempty"`
 }
 
+// The child that does a step.
 type due6Launch struct {
 	Instructions string   `json:"instructions"`
 	Model        string   `json:"model"`
@@ -213,7 +216,8 @@ func due6PartyClocks() []string {
 		"10 of 30 min · first pass 0 of 5 · about 16 min for it",
 		"12 of 30 min · first pass 3 of 5 · about 9 min for it",
 		"12 of 30 min · first pass 3 of 5 · about 9 min for it",
-		"13 of 30 min · first pass 3 of 5 · about 5 min for it",
+		// the seating was called done and doesn't parse, so its minutes are still to come
+		"13 of 30 min · first pass 3 of 5 · about 9 min for it",
 		"14 of 30 min · first pass 4 of 5 · about 5 min for it",
 		"",
 		"15 of 30 min · later 0 of 5 · first pass ready at 14 min",

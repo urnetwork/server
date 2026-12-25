@@ -259,7 +259,7 @@ func TestE2eUserMaildns7(t *testing.T) {
 			t.Errorf("after the repairs the rota's pages %q are open", open)
 		}
 
-		// Also: the database refuses the repair of Sam's zone. The pass stays there and warns the rota at the second
+		// Also: the database refuses the repair of Sam's zone. The pass tries it again and warns the rota at the second
 		// refusal, and once two checks have met the fault his phone says that URnetwork is on it, with nothing for him.
 		dmarc := "_dmarc." + sam.domain
 		had = sam.fault(ctx, t, dmarc, dns.TypeTXT)
@@ -343,6 +343,7 @@ func maildns7TextOf(ctx context.Context, t testing.TB, networkId server.Id, owne
 	return maildnsFixText(values)
 }
 
+// The version that a network's zone stands at in the database.
 func maildns7Version(ctx context.Context, t testing.TB, root string, networkId server.Id) uint64 {
 	t.Helper()
 	version, err := model.GetDnsZoneVersion(ctx, root, networkId)

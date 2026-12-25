@@ -52345,11 +52345,14 @@ none with a network or repo label, in these partitions:
 
 Every partition is counted per process series: each process pushes its own (its
 `instance` label), which never resets, so its count in the window is its largest
-value there less its value at the window's start, or less zero for a series born
+value there less its last value before the window, or less zero for a series born
 inside it. `increase()` reads a series born at its total as flat, and these
 events are rare enough to be their series' first: a refused job, a late mark or
 a corrupt list would never page, and a turn-on pass short enough for one 15 s
-push to carry whole would read as never run.
+push to carry whole would read as never run. The last value before the window is
+looked for over a day (`CountedStartLookback`), so that an outage of Mimir or of
+the pushes across the window's start doesn't count, and page, all a process ever
+counted.
 
 A series no process has counted reads as zero, which is every series before
 format 2 runs. It runs under monitor.yml's `file_clusters` block, as §30.1 does.
@@ -52645,7 +52648,8 @@ absent reads unobservable too. A job's alarm, which `sidecar/work` cannot raise
 through the pager, reaches its page as `urnetwork_compute_alarms_total{kind}`,
 which the family counts over its alarm window (10 min) from zero for a series
 born inside it, as §30.8 does, since an alarm's series is born by its first
-alarm; a provider's disputes are counted so too. Every line below is a
+alarm; a provider's disputes are counted so too, and the calls their share is
+of. Every line below is a
 field of `ComputeMonitorSettings`, §14.7's figure its default. Each page's
 first action is the compute runbook's (xops' `COMPUTE-OPERATIONS.md`, the
 pages), on the two-person out-of-hours rota at any hour, the realized margin's
@@ -52945,11 +52949,20 @@ Classes:
 
 Probe: `compute-enclaves`
 
-Liveness: `urnetwork_compute_enclaves`. §14.7 names no enclave page, so the
-family reports only whether the orchestrator publishes its states.
+Liveness: `urnetwork_compute_enclaves`, which the orchestrator publishes by
+state.
 
 Classes:
 
+- `compute-enclave-room-unknown` **PAGE** (`enclave_room_unknown`): a room at
+  the enclave provider that no enclave owns has stood for 10 minutes (§10.5).
+  The broker's log names it. A create whose answer was lost made it, or
+  somebody with the account's key did. It is on URnetwork's account and guest,
+  and is billed to it. Compare its creation time with the failed rows of
+  `compute_enclave` that have no `provider_vm_id`, and with who used the key.
+  Delete it at the provider once nobody claims it, and rotate the key if
+  nobody can say who made it. The broker never deletes it. An enclave whose
+  create was lost starts again by itself after that.
 - `compute-enclaves-unobservable` (visibility).
 
 ## 34. Sidecar DNS — §12.6's monitor

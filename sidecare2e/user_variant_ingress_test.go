@@ -80,6 +80,7 @@ type userVariantFault struct {
 // The ids and numbers in a path, which make no other request of it.
 var userVariantPathId = regexp.MustCompile(`/([0-9a-fA-F-]{16,}|[^/]{40,}|[0-9]+)\b`)
 
+// Whether the fault is meant for a call like this one.
 func (self *userVariantFault) matches(call *userVariantCall) bool {
 	return (self.Device == "" || self.Device == call.Device) && (self.Service == "" || self.Service == call.Service) &&
 		(self.Method == "" || self.Method == call.Method) && strings.HasPrefix(call.Path, self.PathPrefix) &&
@@ -179,6 +180,8 @@ func (self *userVariantIngress) addBalancerHeaders(writer http.ResponseWriter, r
 	}
 }
 
+// The one front that every device of a variant world reaches the services through. It knows which device each call is
+// from, keeps the calls, takes a device off its network, and makes the faults that a case asks for.
 type userVariantIngress struct {
 	settings *userVariantIngressSettings
 	client   *sidecar.SidecarSettings
@@ -322,6 +325,7 @@ func (self *userVariantIngress) closeConns(chosen func(device string) bool) (clo
 	return len(closing)
 }
 
+// The device whose connection this is. One that no proxy told of is the phone's.
 func (self *userVariantIngress) deviceWithLock(address string) string {
 	if device, ok := self.devices[address]; ok {
 		return device
@@ -435,12 +439,14 @@ type userVariantUpload struct {
 	upstream io.Writer
 }
 
+// Passes the bytes on, and counts them.
 func (self *userVariantUpload) Write(data []byte) (int, error) {
 	n, err := self.upstream.Write(data)
 	self.ingress.sent(self.device, int64(n))
 	return n, err
 }
 
+// Counts what a device sent. Once that uses its cut up, the device is offline and its connections end.
 func (self *userVariantIngress) sent(device string, byteCount int64) {
 	self.stateLock.Lock()
 	self.sentByteCounts[device] += byteCount
@@ -521,6 +527,7 @@ func (self *userVariantIngress) Calls(device string, service string, pathPrefix 
 	return kept
 }
 
+// Keeps a call that is over. The oldest goes where there are more than the settings allow.
 func (self *userVariantIngress) keep(call *userVariantCall) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -542,6 +549,7 @@ type userVariantPlatformReply struct {
 	call *userVariantCall
 }
 
+// Notes the status, and passes it on.
 func (self *userVariantPlatformReply) WriteHeader(status int) {
 	self.call.Status = status
 	self.ResponseWriter.WriteHeader(status)
@@ -552,6 +560,8 @@ func (self *userVariantPlatformReply) Unwrap() http.ResponseWriter {
 	return self.ResponseWriter
 }
 
+// Answers one call: by its fault, by the platform, or by the service its host stands for. A connection dropped without
+// an answer is http.ErrAbortHandler, as net/http has it.
 func (self *userVariantIngress) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	host := request.Host
 	if name, _, err := net.SplitHostPort(host); err == nil {

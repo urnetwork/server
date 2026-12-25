@@ -22,11 +22,17 @@ import (
 // A pass freezes the upper bound on due work. All networks in that pass
 // contribute to the breaker before any repair is admitted.
 type MailDnsPass struct {
-	Before      time.Time       `json:"before"`
-	Repair      bool            `json:"repair"`
-	Allowed     map[string]bool `json:"allowed,omitempty"`
-	LastFailure *server.Id      `json:"last_failure,omitempty"`
-	Warned      bool            `json:"warned,omitempty"`
+	Before  time.Time       `json:"before"`
+	Repair  bool            `json:"repair"`
+	Allowed map[string]bool `json:"allowed,omitempty"`
+	// The networks whose part of the pass failed and has not gone through since. No other network waits for one.
+	Failures []*MailDnsFailure `json:"failures,omitempty"`
+}
+
+// How often in a row one network's part of a pass has failed.
+type MailDnsFailure struct {
+	NetworkId server.Id `json:"network_id"`
+	Count     int       `json:"count"`
 }
 
 // Collect the reader, timing policy and notifications used by one worker.
@@ -79,10 +85,12 @@ func HintMailRecords(ctx context.Context, networkId server.Id, now time.Time) er
 	})
 }
 
-// Backfill missing networks first, then select due checks or repairs from the current pass.
+// Backfill missing networks first, then select due checks or repairs from the current pass. A network the pass has
+// left is none of them. One that failed and is still tried comes first, as what was before it is done.
 func (self *MailDnsJob) candidates(ctx context.Context, root string, pass *MailDnsPass) ([]server.Id, bool) {
 	var ids []server.Id
 	backfill := false
+	left := pass.left(self.Settings)
 	server.Db(ctx, func(conn server.PgConn) {
 		read := func(sql string, args ...any) {
 			result, err := conn.Query(ctx, sql, args...)
@@ -96,8 +104,9 @@ func (self *MailDnsJob) candidates(ctx context.Context, root string, pass *MailD
 		}
 		read(`
 			SELECT network_id FROM network_dns_zone WHERE root = $1 AND mail_records_backfilled IS NULL
+				AND NOT network_id = ANY($3)
 			ORDER BY network_id LIMIT $2
-		`, root, self.Settings.BatchSize)
+		`, root, self.Settings.BatchSize, left)
 		if len(ids) > 0 {
 			backfill = true
 			return
@@ -105,21 +114,23 @@ func (self *MailDnsJob) candidates(ctx context.Context, root string, pass *MailD
 		if pass.Repair {
 			read(`
 				SELECT DISTINCT network_id FROM mail_dns_check
-				WHERE repair_pass = $1 AND repair_kind IS NOT NULL
+				WHERE repair_pass = $1 AND repair_kind IS NOT NULL AND NOT network_id = ANY($3)
 				ORDER BY network_id LIMIT $2
-			`, pass.Before, self.Settings.BatchSize)
+			`, pass.Before, self.Settings.BatchSize, left)
 		} else {
 			read(`
 				SELECT network_id FROM network_dns_zone WHERE root = $1 AND mail_records_due <= $2
+					AND NOT network_id = ANY($4)
 				ORDER BY mail_records_due, network_id LIMIT $3
-			`, root, pass.Before, self.Settings.BatchSize)
+			`, root, pass.Before, self.Settings.BatchSize, left)
 		}
 	})
 	return ids, backfill
 }
 
 // Count distinct affected networks by repair kind before allowing a batch of writes. A blocked kind pages with its
-// record and count, unless an operator released it.
+// record and count, unless an operator released it. A network the pass left without a check may need any of the repairs,
+// so each kind is held to its limit with those counted in.
 func (self *MailDnsJob) approvals(ctx context.Context, root string, pass *MailDnsPass) {
 	pass.Allowed = map[string]bool{}
 	blocked := map[string]int{}
@@ -135,7 +146,7 @@ func (self *MailDnsJob) approvals(ctx context.Context, root string, pass *MailDn
 				var kind string
 				var count int
 				server.Raise(result.Scan(&kind, &count))
-				pass.Allowed[kind] = !mailDnsRepairBlocked(self.Settings, count, networks)
+				pass.Allowed[kind] = !mailDnsRepairBlocked(self.Settings, count+len(pass.Failures), networks)
 				if !pass.Allowed[kind] {
 					blocked[kind] = count
 				}
@@ -155,7 +166,7 @@ func (self *MailDnsJob) approvals(ctx context.Context, root string, pass *MailDn
 // The scanner and repair writer use separate transactions. The latter
 // rebuilds the source set under the lock, so a concurrent disable wins. A
 // write the database fails is this network's failed repair, as a refused one
-// is, so the pass keeps its place and counts it.
+// is, so the pass counts it and tries it again.
 func (self *MailDnsJob) write(ctx context.Context, networkId server.Id, root string, pass *MailDnsPass, backfill bool, now time.Time) error {
 	var err error
 	server.HandleError(func() {
@@ -527,22 +538,88 @@ func judgeMailDmarc(check *mailDnsCheck, finding *MailDnsObservation) {
 	check.Want = current.String()
 }
 
-// Retries retain the same cutoff. Two consecutive repair failures for a
-// network warn once. Advancing to a different network begins a fresh count.
+// Counts a failure of the network's part and answers whether it is the second in a row, the one a repair warns at:
+// once, however often the same pass tries it again.
 func (self *MailDnsPass) failedRepair(networkId server.Id) bool {
-	if self.LastFailure == nil || *self.LastFailure != networkId {
-		self.LastFailure = &networkId
-		self.Warned = false
-		return false
+	return self.failed(networkId) == 2
+}
+
+// Counts a failure of the network's part: how many in a row it has now.
+func (self *MailDnsPass) failed(networkId server.Id) int {
+	for _, failure := range self.Failures {
+		if failure.NetworkId == networkId {
+			failure.Count++
+			return failure.Count
+		}
 	}
-	if self.Warned {
-		return false
+	self.Failures = append(self.Failures, &MailDnsFailure{NetworkId: networkId, Count: 1})
+	return 1
+}
+
+// Whether the pass counts a failure of the network's part.
+func (self *MailDnsPass) counts(networkId server.Id) bool {
+	return slices.ContainsFunc(self.Failures, func(failure *MailDnsFailure) bool { return failure.NetworkId == networkId })
+}
+
+// The network's part went through.
+func (self *MailDnsPass) passed(networkId server.Id) {
+	self.Failures = slices.DeleteFunc(self.Failures, func(failure *MailDnsFailure) bool { return failure.NetworkId == networkId })
+}
+
+// The networks that have failed as often as a pass tries one.
+func (self *MailDnsPass) left(settings *MailDnsSettings) []server.Id {
+	ids := []server.Id{}
+	for _, failure := range self.Failures {
+		if settings.NetworkTries <= failure.Count {
+			ids = append(ids, failure.NetworkId)
+		}
 	}
-	self.Warned = true
-	return true
+	return ids
+}
+
+// Ends the checks: only the networks the pass left without one still count, since every other is no longer due.
+func (self *MailDnsPass) endChecks(settings *MailDnsSettings) {
+	self.Failures = slices.DeleteFunc(self.Failures, func(failure *MailDnsFailure) bool { return failure.Count < settings.NetworkTries })
+}
+
+// One network's part of the pass. What the database raises in it is that network's failure, as in write.
+func (self *MailDnsJob) advance(ctx context.Context, networkId server.Id, root string, pass *MailDnsPass, backfill bool, now time.Time) error {
+	var err error
+	server.HandleError(func() {
+		if !pass.Repair {
+			if err = syncMailPolicies(ctx, networkId, root, now); err != nil {
+				return
+			}
+		}
+		if backfill || pass.Repair {
+			err = self.write(ctx, networkId, root, pass, backfill, now)
+		} else {
+			err = self.check(ctx, networkId, root, pass, now)
+		}
+	}, func(raised error) {
+		err = raised
+	})
+	return err
+}
+
+// Has the network the pass left checked again within the first retry's wait. A check that is still due waits as long, so
+// that the passes until then do not begin with it.
+func (self *MailDnsJob) leave(ctx context.Context, networkId server.Id, root string, pass *MailDnsPass, now time.Time) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, `
+			UPDATE network_dns_zone SET mail_records_due = CASE
+				WHEN mail_records_due <= $3 THEN $4::timestamp ELSE least(mail_records_due, $4::timestamp) END
+			WHERE network_id = $1 AND root = $2 AND mail_records_due IS NOT NULL
+		`, networkId, root, pass.Before, now.Add(self.Settings.FirstRetry)))
+	}, server.TxReadCommitted)
 }
 
 // Advance one bounded batch only when the schema and a DNS root are available.
+//
+// A network whose part fails holds back no other: the batch goes on, and the failure is answered at its end, for the
+// worker to wait before the next. The pass tries that network again NetworkTries times in all, then goes on without it,
+// and its next check asks for the same repair. Past FailedNetworks at once the fault is not one network's, and the pass
+// keeps its place until it ends, so that it never counts a fleet it has not checked.
 func (self *MailDnsJob) Run(ctx context.Context, root string, pass *MailDnsPass, now time.Time) (*MailDnsPass, error) {
 	if !server.SidecarMailDnsLinked() || root == "" {
 		return nil, nil
@@ -551,7 +628,11 @@ func (self *MailDnsJob) Run(ctx context.Context, root string, pass *MailDnsPass,
 	if pass == nil {
 		purgeMailPolicies(ctx, root, now, self.Settings.BatchSize)
 		if err := removeDepartedMailDomains(ctx, root, now, self.Settings.BatchSize); err != nil {
-			return nil, err
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			// one former domain's, which the next pass takes up again: the networks' own records do not wait for it
+			glog.Errorf("[maildns] the managed policy of a departed domain is not withdrawn: %v\n", err)
 		}
 		self.removeOldObservations(ctx, now)
 		pass = &MailDnsPass{Before: now.UTC().Truncate(time.Microsecond)}
@@ -561,34 +642,38 @@ func (self *MailDnsJob) Run(ctx context.Context, root string, pass *MailDnsPass,
 		if pass.Repair {
 			return nil, nil
 		}
+		pass.endChecks(self.Settings)
 		self.approvals(ctx, root, pass)
 		pass.Repair = true
 		return pass, nil
 	}
+	var returnErr error
 	for _, networkId := range ids {
 		if err := ctx.Err(); err != nil {
 			return pass, err
 		}
-		if !pass.Repair {
-			if err := syncMailPolicies(ctx, networkId, root, now); err != nil {
-				return pass, err
-			}
+		err := self.advance(ctx, networkId, root, pass, backfill, now)
+		if err == nil {
+			pass.passed(networkId)
+			continue
 		}
-		var err error
-		if backfill || pass.Repair {
-			err = self.write(ctx, networkId, root, pass, backfill, now)
-		} else {
-			err = self.check(ctx, networkId, root, pass, now)
-		}
-		if err != nil {
-			// a worker that is stopping has failed no repair
-			if (backfill || pass.Repair) && ctx.Err() == nil && pass.failedRepair(networkId) {
-				self.Alarm("network_repair_failed", false)
-			}
+		// a worker that is stopping has failed no repair
+		if ctx.Err() != nil {
 			return pass, err
 		}
-		pass.LastFailure = nil
-		pass.Warned = false
+		if !pass.counts(networkId) && self.Settings.FailedNetworks <= len(pass.Failures) {
+			return pass, err
+		}
+		if returnErr == nil {
+			returnErr = err
+		}
+		warn := pass.failedRepair(networkId)
+		if warn && (backfill || pass.Repair) {
+			self.Alarm("network_repair_failed", false)
+		}
+		if slices.Contains(pass.left(self.Settings), networkId) {
+			self.leave(ctx, networkId, root, pass, now)
+		}
 	}
-	return pass, nil
+	return pass, returnErr
 }

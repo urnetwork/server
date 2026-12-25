@@ -44,6 +44,7 @@ type userHome6Disk struct {
 	ballast string
 }
 
+// An empty disk of its own, whose size the volume under it bounds.
 func newUserHome6Disk(t testing.TB) *userHome6Disk {
 	t.Helper()
 	dir, err := os.MkdirTemp(userHome6Volume, "ur-usb-")

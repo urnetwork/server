@@ -201,6 +201,7 @@ func TestE2eUserTier21Migration(t *testing.T) {
 	})
 }
 
+// The name of the file at index.
 func userTierTransferStorePath(index int) string {
 	return fmt.Sprintf("notes-%d.bin", index)
 }

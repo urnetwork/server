@@ -203,6 +203,7 @@ type userOvrPanels struct {
 	forbidden []string
 }
 
+// The dashboard that operations reads for inference.
 func (self *userOvrPanels) dashboard(t testing.TB) *monitort3.T3Dashboard {
 	t.Helper()
 	dashboard, err := monitort3.NewT3Dashboard("inference.json", nil)

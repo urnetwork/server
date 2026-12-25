@@ -324,6 +324,7 @@ func openUserStart2Request(t testing.TB, world *userVariantWorld, sidecarId side
 	return nil
 }
 
+// Decides about the waiting device on the phone.
 func decideUserStart2(ctx context.Context, t testing.TB, world *userVariantWorld, item *sdk.SidecarApprovalItem, decision string) {
 	t.Helper()
 	userVariantResult(ctx, t, decision+" a waiting device", func(callback sdk.SidecarResultCallback) {

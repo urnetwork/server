@@ -49,6 +49,7 @@ type maildnsPrivateSettings struct {
 	Mail              *worldSmokeMailSettings
 }
 
+// The values the case runs with.
 func defaultMaildnsPrivateSettings() *maildnsPrivateSettings {
 	settings := &maildnsPrivateSettings{
 		maildnsManagedSettings: defaultMaildnsManagedSettings(),

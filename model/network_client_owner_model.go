@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -536,12 +537,19 @@ type NetworkEnrollRequestSettings struct {
 	// mint rather than failing its insert. Non-positive takes no device_spec,
 	// so every enrollment is refused.
 	DeviceSpecMaxLength int
+	// How long after its mint an enrollment asked again, by the same key and for
+	// the same client_public_key, is answered with the client it made, which has
+	// not bound yet: 10 min, past any device's own tries of one enrollment. It
+	// also allows for the minting host's clock, whose time the client's id
+	// holds. Non-positive answers none again.
+	RepeatWindow time.Duration
 }
 
 // The defaults, a fresh value each call.
 func DefaultNetworkEnrollRequestSettings() *NetworkEnrollRequestSettings {
 	return &NetworkEnrollRequestSettings{
 		DeviceSpecMaxLength: 256,
+		RepeatWindow:        10 * time.Minute,
 	}
 }
 
@@ -654,9 +662,89 @@ type networkClientEnrollment struct {
 	// mint runs on: a team's tagged client is minted on the team's owner of
 	// record, with no member_id (QD-1194). nil for every other enrollment
 	credential *session.ByJwt
+	// the least id a client may have that an earlier try of this enrollment
+	// minted (NetworkEnrollRequestSettings.RepeatWindow), nil for an enrollment
+	// that is answered no client again
+	repeatMinClientId *server.Id
+	// the client an earlier try minted, whose answer the caller never had: the
+	// one this enrollment reissues, spending nothing. nil for a new client
+	mintedClientId *server.Id
 	// set in the mint's transaction: the key it spent, or why it spent none
 	authKey *NetworkAuthKey
 	refusal error
+}
+
+// consume's answer where an earlier try of this enrollment committed while this
+// one waited for the key: nothing is spent or written, and mintedClientId is
+// that try's client. Never the caller's to see.
+var errEnrollmentMinted = errors.New("an earlier try of the enrollment minted its client")
+
+// The client an earlier try of an enrollment by authKeyId for clientPublicKey
+// minted, no id below minClientId, while it is active and no binding names it;
+// nil for none. The mint spends one of the key's uses, often its only one, and
+// a device that never heard the answer has nothing else to enroll with: without
+// this one dropped connection left a single-use key spent and its device out.
+// It widens nothing. Its caller holds the whole bearer, the token is worth
+// nothing without a proof by the private half of clientPublicKey, which the
+// first try named, and a client that has bound is answered to no one again.
+func getUnboundEnrolledClient(ctx context.Context, conn server.PgCanQuery, networkId server.Id, authKeyId server.Id, clientPublicKey []byte, minClientId server.Id) (clientId *server.Id) {
+	// the id bound keeps the read to the network's newest clients, on
+	// network_client_network_id_active_client_id
+	result, err := conn.Query(
+		ctx,
+		`
+			SELECT network_client.client_id
+			FROM network_client
+			INNER JOIN network_client_owner ON network_client_owner.client_id = network_client.client_id
+			WHERE
+				network_client.network_id = $1 AND
+				network_client.active = true AND
+				network_client.client_id >= $2 AND
+				network_client_owner.auth_key_id = $3 AND
+				network_client_owner.client_public_key = $4 AND
+				NOT EXISTS (
+					SELECT 1 FROM sidecar_identity_binding
+					WHERE sidecar_identity_binding.client_id = network_client.client_id
+				)
+			ORDER BY network_client.client_id DESC
+			LIMIT 1
+		`,
+		networkId,
+		minClientId,
+		authKeyId,
+		clientPublicKey,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			var found server.Id
+			server.Raise(result.Scan(&found))
+			clientId = &found
+		}
+	})
+	return
+}
+
+// Checks an enrollment asked again in its reissue's transaction, spending
+// nothing: the creator and the key must stand as for a mint, the key's last use
+// aside, which the first try took, and the client must still be the one that
+// try made and unbound. The key's row stays locked, as the mint locks it.
+func (self *networkClientEnrollment) stand(ctx context.Context, tx server.PgTx, creator *session.ByJwt) error {
+	if err := self.requireCreatorInTx(ctx, tx, creator); err != nil {
+		return err
+	}
+	authKey, err := lockAuthKeyInTx(ctx, tx, self.bearer)
+	if err != nil {
+		return err
+	}
+	if self.repeatMinClientId == nil || self.mintedClientId == nil {
+		return ErrAuthKeySpent
+	}
+	minted := getUnboundEnrolledClient(ctx, tx, creator.NetworkId, authKey.AuthKeyId, self.declaresKey, *self.repeatMinClientId)
+	if minted == nil || *minted != *self.mintedClientId {
+		return ErrAuthKeySpent
+	}
+	self.authKey = authKey
+	return nil
 }
 
 // Spends the key, first ordering a team mint with a removal or
@@ -671,25 +759,21 @@ type networkClientEnrollment struct {
 // this one mint: its client is tagged, and admitted only under a tag owner's,
 // an admin's or a Delegation's signature, which the log judges (§7.9's scoped
 // row). creator is the creator's sign-in, never the owner of record a tagged
-// client's token names.
+// client's token names. errEnrollmentMinted, spending nothing, where an earlier
+// try of this enrollment holds its client already: the key's lock orders the
+// two, so tries in flight together make one client.
 func (self *networkClientEnrollment) consume(ctx context.Context, tx server.PgTx, creator *session.ByJwt) (*NetworkAuthKey, error) {
-	if self.memberId != nil {
-		rows, err := tx.Query(ctx, `SELECT role FROM network_member
-			WHERE network_id = $1 AND user_id = $2 AND member_id = $3 AND NOT pending
-				AND (reauth_deadline IS NULL OR reauth_deadline > $4) FOR SHARE`,
-			creator.NetworkId, creator.UserId, *self.memberId, server.NowUtc())
-		live := false
-		var role NetworkMemberRole
-		server.WithPgResult(rows, err, func() {
-			if rows.Next() {
-				var roleText string
-				server.Raise(rows.Scan(&roleText))
-				live = true
-				role = NetworkMemberRole(roleText)
-			}
-		})
-		if !live || !networkEnrollCreatorRolePermits(self.needsKeysPermission, self.tagsOwned, role) {
-			return nil, ErrAuthKeyRefused
+	if err := self.requireCreatorInTx(ctx, tx, creator); err != nil {
+		return nil, err
+	}
+	if self.repeatMinClientId != nil {
+		standing, err := lockAuthKeyInTx(ctx, tx, self.bearer)
+		if err != nil {
+			return nil, err
+		}
+		if minted := getUnboundEnrolledClient(ctx, tx, creator.NetworkId, standing.AuthKeyId, self.declaresKey, *self.repeatMinClientId); minted != nil {
+			self.mintedClientId = minted
+			return nil, errEnrollmentMinted
 		}
 	}
 	authKey, err := ConsumeAuthKeyInTx(ctx, tx, self.bearer)
@@ -706,6 +790,33 @@ func (self *networkClientEnrollment) consume(ctx context.Context, tx server.PgTx
 		return nil, errors.New("an auth key changed its tags")
 	}
 	return authKey, nil
+}
+
+// consume's check of a team key's creator, in the mint's transaction: the exact
+// membership the creator's credential carries is live and its role still holds
+// the key, its row held until the mint commits. ErrAuthKeyRefused otherwise,
+// with nothing written. A personal network's key names no member.
+func (self *networkClientEnrollment) requireCreatorInTx(ctx context.Context, tx server.PgTx, creator *session.ByJwt) error {
+	if self.memberId != nil {
+		rows, err := tx.Query(ctx, `SELECT role FROM network_member
+			WHERE network_id = $1 AND user_id = $2 AND member_id = $3 AND NOT pending
+				AND (reauth_deadline IS NULL OR reauth_deadline > $4) FOR SHARE`,
+			creator.NetworkId, creator.UserId, *self.memberId, server.NowUtc())
+		live := false
+		var role NetworkMemberRole
+		server.WithPgResult(rows, err, func() {
+			if rows.Next() {
+				var roleText string
+				server.Raise(rows.Scan(&roleText))
+				live = true
+				role = NetworkMemberRole(roleText)
+			}
+		})
+		if !live || !networkEnrollCreatorRolePermits(self.needsKeysPermission, self.tagsOwned, role) {
+			return ErrAuthKeyRefused
+		}
+	}
+	return nil
 }
 
 // Whether a team's key creator whose role is role, as network_member mirrors
@@ -783,6 +894,7 @@ func (self *networkEnrollKey) needsKeysPermission() bool {
 	return self.tagged || self.preApproved
 }
 
+// The key authKeyId as it stands with its network, nil for one that is revoked or was never made.
 func readNetworkEnrollKey(ctx context.Context, authKeyId server.Id) *networkEnrollKey {
 	return readNetworkEnrollKeyWhere(ctx, "network_auth_key.auth_key_id = $1", authKeyId)
 }
@@ -802,6 +914,7 @@ func readNetworkEnrollKeyOfClient(ctx context.Context, networkId server.Id, clie
 	)`, networkId, clientId)
 }
 
+// The one key where picks, a condition of this file's own with args as its parameters, nil for none.
 func readNetworkEnrollKeyWhere(ctx context.Context, where string, args ...any) (key *networkEnrollKey) {
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
@@ -1001,13 +1114,32 @@ func enrollNetworkClientWithSettings(
 	if tagsOwned {
 		enrollment.ownedTagIds = key.tagIds
 	}
-	result, err := authNetworkClientWithParentState(&AuthNetworkClientArgs{
-		DeviceSpec:       enroll.DeviceSpec,
-		AdminRefused:     true,
-		StrictExp:        true,
-		DeclaresNoEgress: enroll.DeclaresNoEgress,
-		enrollment:       enrollment,
-	}, creatorSession, nil, false)
+	// one whose first try's answer was lost is answered that try's client, ahead
+	// of the mint, whose client limits the first one already counts against. An
+	// admission goes into the log before its mint, and is not asked again
+	if admission == nil && 0 < settings.RepeatWindow {
+		minClientId := mintMillisClientId(server.NowUtc().Add(-settings.RepeatWindow).UnixMilli())
+		enrollment.repeatMinClientId = &minClientId
+		server.Db(ctx, func(conn server.PgConn) {
+			enrollment.mintedClientId = getUnboundEnrolledClient(ctx, conn, key.networkId, authKeyId, enroll.ClientPublicKey, minClientId)
+		})
+	}
+	mint := func() (*AuthNetworkClientResult, error) {
+		return authNetworkClientWithParentState(&AuthNetworkClientArgs{
+			ClientId:         enrollment.mintedClientId,
+			DeviceSpec:       enroll.DeviceSpec,
+			AdminRefused:     true,
+			StrictExp:        true,
+			DeclaresNoEgress: enroll.DeclaresNoEgress,
+			enrollment:       enrollment,
+		}, creatorSession, nil, false)
+	}
+	reissued := enrollment.mintedClientId != nil
+	result, err := mint()
+	if err == nil && result == nil && !reissued && enrollment.mintedClientId != nil {
+		// the first try committed while this one waited for the key
+		result, err = mint()
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -399,6 +399,30 @@ func TestAuthVerifyRefreshesNetworkVerified(t *testing.T) {
 	})
 }
 
+// A person who proved their address leaves as the verification commits. The code is used all the same, so the network
+// is verified at once, and the answer is not a failure of the refresh.
+func TestNetworkVerifiedIsRefreshedThoughItsPersonLeft(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		networkId, userId := testVerifiedNetwork(t, ctx, server.NowUtc())
+		if UpdateNetworkVerified(ctx, networkId) {
+			t.Fatal("verified before the address")
+		}
+		addUnverifiedUserAuth(t, ctx, userId, userId.String()+"@verifies.example")
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_user_auth_password SET verified = true WHERE user_id = $1`, userId))
+		})
+		leavingCtx, leave := context.WithCancel(ctx)
+		leave()
+		if r := server.HandleError(func() { refreshCommittedNetworkVerified(leavingCtx, networkId) }); r != nil {
+			t.Fatalf("the refresh failed the answer: %v", r)
+		}
+		if _, _, cachedVerified, cachedOk := Testing_NetworkVerifiedCacheEntries(ctx, networkId); !cachedVerified || !cachedOk {
+			t.Fatalf("the network still reads as unverified, its cache %t, %t", cachedVerified, cachedOk)
+		}
+	})
+}
+
 // The gate's one statement for many networks, on both legs: each network's creation, no row while none is written
 // (and none can be, without MG5), and network_verified beside them; a network that does not exist has no entry. The
 // standing it derives is probation or standard by age alone.

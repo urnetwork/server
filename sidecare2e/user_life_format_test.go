@@ -90,6 +90,7 @@ type life6Note struct {
 	refusal string
 }
 
+// Whether evs took the note.
 func (self *life6Note) acknowledged() bool {
 	return self.refusal == ""
 }
@@ -382,6 +383,7 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 	})
 }
 
+// The ids as text.
 func life6Ids(ids *sdk.IdList) []string {
 	texts := []string{}
 	for index := range ids.Len() {

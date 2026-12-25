@@ -45,6 +45,7 @@ type merge12Site struct {
 	} `json:"charge"`
 }
 
+// The site of origin, nil when the app shows none.
 func (self *merge12Apps) site(origin string) *merge12Site {
 	index := slices.IndexFunc(self.Sites, func(site *merge12Site) bool { return site.Origin == origin })
 	if index < 0 {

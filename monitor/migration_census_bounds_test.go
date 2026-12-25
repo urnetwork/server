@@ -25,8 +25,8 @@ type migrationCensusBoundsSettings struct {
 	// What one part and the whole check may take: the product's own bounds.
 	part  time.Duration
 	whole time.Duration
-	// Steps added to the registered contracts. The pending groups held 391 steps
-	// without a contract on 2026-12-24.
+	// Steps the census holds past the registered ones: the sidecar groups',
+	// which only a pending build links, and in a release as many in their place.
 	unregisteredSteps int
 }
 
@@ -182,7 +182,7 @@ func TestMigrationCensusOverABoundForManyRunsIsNoPass(t *testing.T) {
 	}
 }
 
-// The registered contracts and 400 more of their size, on a schema with every
+// The registered contracts and at least 400 more, on a schema with every
 // step but the first pending and on one with none. Each part is planned alone,
 // as the product sends it, and the whole check keeps the command's time.
 func TestMigrationCensusStaysBoundedWithEveryStepPending(t *testing.T) {
@@ -194,11 +194,12 @@ func TestMigrationCensusStaysBoundedWithEveryStepPending(t *testing.T) {
 	}
 	contracts := migrationCurrentSuffixContracts()
 	added := []string{suffix}
-	for index := range bounds.unregisteredSteps {
+	unlinkedSteps := max(0, bounds.unregisteredSteps-(server.MigrationCount()-server.RegisteredMigrationCount()))
+	for index := range unlinkedSteps {
 		added = append(added, contracts[index%len(contracts)].query)
 	}
 	query = strings.Replace(query, suffix, strings.Join(added, ",\n"), 1)
-	columns += bounds.unregisteredSteps
+	columns += unlinkedSteps
 
 	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(t testing.TB) {
 		for _, version := range []int{1, server.RegisteredMigrationCount()} {

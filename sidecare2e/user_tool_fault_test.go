@@ -124,16 +124,19 @@ func (self *userReviewQualification) losesLink(t testing.TB, world *World, devic
 	return self.disturb(t, world, fault)
 }
 
-// The next point of the same, where evs' answer to the app's reading of one link is lost while it lists them. The app
-// says that it could not, and shows no list that leaves the link out.
+// The next point of the same, where evs' every answer to the app's reading of one link is lost while it lists them, for
+// a read whose first answer is lost asks again. The app says that it could not, and shows no list that leaves the link
+// out.
 func (self *userReviewQualification) losesLinks(t testing.TB, world *World, repoId sidecar.Id, list func() (string, error)) {
 	t.Helper()
 	if !self.falls() {
 		return
 	}
-	over := self.put(t, world, userLostRead(1, repoId))
+	lost := userLostRead(1, repoId)
+	lost.Count = 0
+	over := self.put(t, world, lost)
 	if got, err := list(); err == nil {
-		t.Fatalf("one link's answer was lost, and the app listed %s", got)
+		t.Fatalf("one link's answers were lost, and the app listed %s", got)
 	}
 	over()
 }
@@ -146,6 +149,7 @@ type userLostCalendarReply struct {
 	status int
 }
 
+// See http.RoundTripper.
 func (self *userLostCalendarReply) RoundTrip(request *http.Request) (*http.Response, error) {
 	response, err := self.next.RoundTrip(request)
 	if err != nil || self.status != 0 || request.Method != self.method {
@@ -185,6 +189,8 @@ func (self *userReviewQualification) seversRobots(ctx context.Context, t testing
 	self.severs(ctx, t, world, severed, sidecar.FetchCodeRobotsUnavailable, 0)
 }
 
+// Dana's fetch of the site ends with code and shows nothing of the page. The site has been asked for the page reached
+// times by then, and once more when the same fetch works.
 func (self *userReviewQualification) severs(ctx context.Context, t testing.TB, world *userToolWorld, severed *userToolSevered, code string, reached int) {
 	t.Helper()
 	const address = "https://" + userToolSeveredHost + "/hours"
@@ -222,6 +228,7 @@ type userToolSevered struct {
 	writes atomic.Int32
 }
 
+// Writes the body, the first time only four fifths of it before the connection is dropped.
 func (self *userToolSevered) write(writer io.Writer) error {
 	if self.writes.Add(1) != 1 {
 		_, err := io.WriteString(writer, self.body)

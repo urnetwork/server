@@ -84,6 +84,7 @@ func openUserPay6SeatStore(ctx context.Context, t testing.TB, networkId server.I
 	}
 }
 
+// Answers as Stripe's API does.
 func writeUserPay6Stripe(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -156,6 +157,7 @@ func userPay6SeatCents(count int64, part time.Duration, month time.Duration) int
 	return int64(math.Round(float64(count*userPay6MonthlyCents) * part.Seconds() / month.Seconds()))
 }
 
+// Answers Stripe's preview of a change of the seats.
 func (self *userPay6SeatStore) preview(w http.ResponseWriter, r *http.Request) {
 	r.ParseForm()
 	self.stateLock.Lock()
@@ -289,6 +291,7 @@ func callUserPay6Seats[R any](ctx context.Context, t testing.TB, world *World, r
 	return status, result
 }
 
+// The Team's seats as api answers them.
 func readUserPay6Seats(ctx context.Context, t testing.TB, world *World, root string) *controller.GetNetworkTeamSeatsResult {
 	t.Helper()
 	status, result := callUserPay6Seats[controller.GetNetworkTeamSeatsResult](ctx, t, world, root, http.MethodGet, "/network/team-seats", nil)
@@ -298,6 +301,7 @@ func readUserPay6Seats(ctx context.Context, t testing.TB, world *World, root str
 	return result
 }
 
+// What api asks for that many seats.
 func quoteUserPay6Seats(ctx context.Context, t testing.TB, world *World, root string, seats int64) *controller.QuoteTeamSeatsResult {
 	t.Helper()
 	status, quote := callUserPay6Seats[controller.QuoteTeamSeatsResult](ctx, t, world, root, http.MethodPost, "/network/team-seat-quote",
@@ -308,6 +312,7 @@ func quoteUserPay6Seats(ctx context.Context, t testing.TB, world *World, root st
 	return quote
 }
 
+// Approves an order of seats.
 func approveUserPay6Seats(ctx context.Context, t testing.TB, world *World, root string, orderId server.Id) *controller.ApproveTeamSeatsResult {
 	t.Helper()
 	status, approved := callUserPay6Seats[controller.ApproveTeamSeatsResult](ctx, t, world, root, http.MethodPost, "/network/team-seat-approve",

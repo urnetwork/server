@@ -245,6 +245,7 @@ type configLogHeldCluster struct {
 	hold      func()
 }
 
+// See sidecar.BlobCluster. hold runs once, before the first object under proj/ is written.
 func (self *configLogHeldCluster) PutIfNoneMatch(ctx context.Context, key string, body []byte, options *sidecar.BlobPutOptions) (string, error) {
 	self.stateLock.Lock()
 	hold := self.hold
@@ -338,9 +339,15 @@ func TestConfigLogReleaseLeavesNoEntryBehindItsStop(t *testing.T) {
 		var landedErr error
 		go func() {
 			defer close(landed)
-			landedPin, landedErr = appending.AppendTick(ctx, test.networkId, &bridge.ApiTick{})
+			server.HandleError(func() {
+				landedPin, landedErr = appending.AppendTick(ctx, test.networkId, &bridge.ApiTick{})
+			}, func(err error) { landedErr = err })
 		}()
-		<-admitted
+		select {
+		case <-admitted:
+		case <-landed:
+			t.Fatalf("the append ended before it wrote its entry: %v", landedErr)
+		}
 		test.settings.Barrier = func(ctx context.Context, step string, _ server.Id, _ uint64) error {
 			if step == "release.recorded" {
 				test.settings.Barrier = nil

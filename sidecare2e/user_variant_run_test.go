@@ -78,6 +78,7 @@ func (self *userVariantRun) Complete() {
 	self.completed = true
 }
 
+// Prints the line the schedule reads, once the run has passed.
 func (self *userVariantRun) report(t *testing.T) {
 	t.Helper()
 	if t.Failed() || t.Skipped() {
