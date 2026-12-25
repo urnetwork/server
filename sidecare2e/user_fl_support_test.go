@@ -388,6 +388,8 @@ func (self *userFlSupporter) installGate(t testing.TB, ctx context.Context) {
 	client := follower.Client()
 	approver, err := sidecar.NewSafetyAutoApprover(&sidecar.SafetyAutoApproverArgs{
 		AutoOk: self.classifier.autoOk, Signer: core,
+		// her settings let the classifier's yes stand
+		Stands:   func(context.Context, sidecar.Id, sidecar.Id, *protocol.CanonicalAction) error { return nil },
 		Verdicts: func() (sidecar.SafetyVerdictFiler, error) { return self.writer.Approvals(), nil },
 	})
 	if err != nil {
