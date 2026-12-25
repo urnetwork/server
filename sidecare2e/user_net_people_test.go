@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -655,6 +656,19 @@ func callUserNetMcp(ctx context.Context, t testing.TB, session *mcpclient.Client
 	filing := &userNetMcpFiling{}
 	readUserRecordMcp(ctx, t, session, tool, arguments, filing)
 	return filing
+}
+
+// Waits until the tool answers the same call with a refusal that says why.
+func awaitUserNetMcpRefusal(ctx context.Context, t testing.TB, session *mcpclient.ClientSession, tool string, arguments map[string]any, why string) {
+	t.Helper()
+	userRevokeWait(ctx, t, tool+" to be refused", func() (bool, error) {
+		reply, err := session.CallTool(ctx, &mcpclient.CallToolParams{Name: tool, Arguments: arguments})
+		if err != nil || reply == nil {
+			return false, err
+		}
+		said, err := json.Marshal(reply.Content)
+		return err == nil && reply.IsError && strings.Contains(string(said), why), fmt.Errorf("it answers %s: %v", said, err)
+	})
 }
 
 type userNetMcpName struct {
