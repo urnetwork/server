@@ -58,7 +58,7 @@ func migrationFutureSchemaCatalogRows() []Row {
 // Passing old predicates likewise cannot certify an unknown appended schema.
 func TestMigrationsForwardSchemaAuthorityBoundary(t *testing.T) {
 	head := server.MigrationCount()
-	known := server.RegisteredMigrationCount()
+	known := migrationCatalogAuthorityHead(migrationCurrentSuffixContracts())
 	if known < head {
 		// All compiled identities are known. Unreviewed pending versions
 		// withhold the live verdict even when every predicate passes.
