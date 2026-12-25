@@ -134,6 +134,7 @@ TestE2eUserInst15	host-table	store5
 TestE2eUserInst17	host-table	store5
 TestE2eUserTier19Local	host-table	store5
 TestE2eUserBot4Terminal	host-table	web1-browser
+TestE2eUserBot4DesktopApp	host-table	web1-browser
 TestE2eUserBot5Terminal	host-table	web1-browser
 TestE2eUserBot5Page	host-table	store5
 TestE2eUserBot5Page	model-ur	store5
