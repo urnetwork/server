@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -394,6 +395,29 @@ func TestPlayGoneNetworkRefunded(t *testing.T) {
 		}
 		if store.lot(sidecarmodel.ComputeMarketGooglePlay, "GPA.4444-4444-4444-44444") != nil {
 			tb.Fatal("a gone network was credited")
+		}
+	})
+}
+
+// A lookup that fails names no network and no reason to refuse: the purchase is asked for again, where taking the
+// payment id for a network's would find it gone and give the money back.
+func TestPlayFailedLookupIsTriedAgain(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		play := newTestComputePlayStore(newTestComputeStoreEnv(tb), newTestComputePlayFake(tb))
+		cancelled, cancel := context.WithCancel(context.Background())
+		cancel()
+		networkId, err := play.networkOf(cancelled, server.NewId().String(), "token_synthetic_failed", "", nil)
+		if networkId != nil || err == nil || errors.Is(err, errComputePlayNoNetwork) {
+			tb.Fatalf("a failed lookup: %v %v", networkId, err)
+		}
+
+		plain := server.NewId()
+		networkId, err = play.networkOf(context.Background(), plain.String(), "token_synthetic_plain", "", nil)
+		if err != nil || networkId == nil || *networkId != plain {
+			tb.Fatalf("a plain network id: %v %v", networkId, err)
+		}
+		if _, err = play.networkOf(context.Background(), "no id", "token_synthetic_no_id", "", nil); !errors.Is(err, errComputePlayNoNetwork) {
+			tb.Fatalf("an account id that is no id: %v", err)
 		}
 	})
 }
