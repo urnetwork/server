@@ -529,13 +529,16 @@ func (self *abuseEffects) lift(ctx context.Context, effect *AbuseEffect) error {
 		held.dnsHosts = append(held.dnsHosts, otherUnits.dnsHosts...)
 	}
 
-	// whether the network's queues are released on topic mail: a halt's lift, or the last standing suspension's
-	releaseMail := false
+	// whether the network's queues are released on topic mail: a halt's lift, or a suspension's, where no suspension
+	// stands
+	releaseMail := !held.suspended
+	// the actions whose units this lift set again, as they stood when it read them
+	setAgain := []*model.AbuseAction{}
 	if units.suspended {
-		releaseMail = !held.suspended
 		self.step(AbuseEffectStepState, "")
 		if held.suspended {
 			// the row names a suspension that stands
+			setAgain = append(setAgain, standingSuspension)
 			if err := self.deps.SetNetworkSuspended(ctx, networkId, standingSuspension.CaseId, now); err != nil {
 				return err
 			}
@@ -585,14 +588,17 @@ func (self *abuseEffects) lift(ctx context.Context, effect *AbuseEffect) error {
 				return err
 			}
 		}
-		releaseMail = true
 	}
-	if err := self.withholdAgain(ctx, networkId, units, readActionIds); err != nil {
+	withheldAgain, suspendedAgain, err := self.withholdAgain(ctx, networkId, units, readActionIds)
+	if err != nil {
+		return err
+	}
+	if err := self.returnLiftedMeanwhile(ctx, networkId, append(setAgain, withheldAgain...)); err != nil {
 		return err
 	}
 	// a revocation stands: nothing returns a revoked certificate
 	self.hint(ctx, networkId, effect.Barred)
-	if releaseMail {
+	if releaseMail && !suspendedAgain && (units.suspended || 0 < len(units.smtpHalts)) {
 		self.mailHint(ctx, networkId, protocol.SmtpStatusKind_SMTP_STATUS_CLEAR, 0, effect.Barred)
 	}
 	return nil
@@ -603,8 +609,14 @@ func (self *abuseEffects) lift(ctx context.Context, effect *AbuseEffect) error {
 // have set the unit before the lift returned it. Its row commits before its
 // effect, so an action this read does not find sets its units after the lift.
 // Whether its case is barred is not known here, so it prompts no one, and the
-// lift's own prompt follows.
-func (self *abuseEffects) withholdAgain(ctx context.Context, networkId server.Id, returned *abuseEffectUnits, readActionIds map[server.Id]bool) error {
+// lift's own prompt follows. Answers the actions it applied, and whether a
+// suspension is among them.
+func (self *abuseEffects) withholdAgain(
+	ctx context.Context,
+	networkId server.Id,
+	returned *abuseEffectUnits,
+	readActionIds map[server.Id]bool,
+) (withheld []*model.AbuseAction, suspended bool, returnErr error) {
 	for _, other := range self.deps.StandingActions(ctx, networkId, self.deps.Now()) {
 		if readActionIds[other.ActionId] || other.Kind == model.AbuseActionKindLift {
 			continue
@@ -614,12 +626,39 @@ func (self *abuseEffects) withholdAgain(ctx context.Context, networkId server.Id
 			if abuseEffectNeverApplied(err) {
 				continue
 			}
-			return err
+			return nil, false, err
 		}
 		if !returned.shares(otherUnits) {
 			continue
 		}
 		if err := self.ApplyAbuseEffect(ctx, &AbuseEffect{Action: other, Barred: true}); err != nil {
+			return nil, false, err
+		}
+		withheld = append(withheld, other)
+		suspended = suspended || otherUnits.suspended
+	}
+	return withheld, suspended, nil
+}
+
+// Returns what a lift set again for an action that was lifted meanwhile: that
+// one's own lift may have run before the units were set, and no other would
+// come. A lift's row commits before its effect, so one this read does not find
+// returns them itself. It prompts no one, as withholdAgain does not. The action
+// is as it stood, not as it was reviewed: network_abuse_state's row is derived
+// from the whole history once the suspension ends.
+func (self *abuseEffects) returnLiftedMeanwhile(ctx context.Context, networkId server.Id, setAgain []*model.AbuseAction) error {
+	if len(setAgain) == 0 {
+		return nil
+	}
+	standingIds := map[server.Id]bool{}
+	for _, action := range self.deps.StandingActions(ctx, networkId, self.deps.Now()) {
+		standingIds[action.ActionId] = true
+	}
+	for _, action := range setAgain {
+		if standingIds[action.ActionId] {
+			continue
+		}
+		if err := self.lift(ctx, &AbuseEffect{Action: action, Lifted: action, Barred: true}); err != nil {
 			return err
 		}
 	}
