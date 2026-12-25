@@ -606,6 +606,7 @@ func runWithManyNamesPageFixture(t *testing.T, processConfig *sdkDeviceProcessCo
 		case <-time.After(30 * time.Second):
 			t.Fatal("the tunnel's resolver answered nothing in 30 s")
 		}
+		defer fixture.exitChecks.log(t, fixture.deviceProcess.exitCheckLog(), time.Now())
 		run(t, fixture, clientTls)
 	})
 }

@@ -113,6 +113,7 @@ type syntheticFastNativeFixture struct {
 	afterJoin             *sdk.DeviceLocalMemoryUsage
 	providerAfterJoin     []*sdk.DeviceLocalMemoryUsage
 	ownedDoh              *syntheticFastOwnedDoh
+	exitChecks            *syntheticFastExitChecks
 }
 
 // The public complete Connect factory avoids retaining desktop or fixed32
@@ -190,6 +191,10 @@ func newSyntheticFastNativeFixtureWithDeviceProcess(t testing.TB, target int64, 
 	fixture.environment = newRouteEnvironmentWithNetworkPeers(ctx, t, profile, false)
 	fixture.environment.deviceAccessProfile, fixture.environment.providerAccessProfile = profile, providerProfile
 	fixture.ownedDoh, err = newSyntheticFastOwnedDoh(t)
+	if err != nil {
+		return fixture, err
+	}
+	fixture.exitChecks, err = newSyntheticFastExitChecks()
 	if err != nil {
 		return fixture, err
 	}
@@ -304,6 +309,14 @@ func (self *syntheticFastNativeFixture) buildProvider(ordinal int) error {
 	provider.id = clientconnect.Id(clientId)
 	byJwt := session.NewByJwt(networkId, userId, "synthetic-fast-provider", false, false).Client(deviceId, clientId).Testing_Sign()
 	provider.carrier, provider.strategy = self.environment.newClientNodeWithProfileAt(false, self.providerProfile, self.environment.providerEdgeName)
+	if ordinal == 0 {
+		err := self.exitChecks.prove(self.setupCtx, func(ctx context.Context, network, address string) (net.Conn, error) {
+			return self.dialProvider(ctx, ordinal, network, address)
+		})
+		if err != nil {
+			return err
+		}
+	}
 	provider.space = self.newSpace(provider.strategy, true)
 	settings := sdk.DefaultDeviceLocalSettings()
 	settings.MemoryTargetByteCount, settings.LowMemoryProfile = 128*1024*1024, false
@@ -631,6 +644,9 @@ func (self *syntheticFastNativeFixture) dialProvider(ctx context.Context, ordina
 		(network == "tcp" || network == "tcp4" || network == "tcp6") && self.ownedDoh.matches(ip, portNumber) {
 		return self.ownedDoh.dial(ctx, network, address)
 	}
+	if self.exitChecks.serves(network, address) {
+		return self.exitChecks.dial(ctx, ordinal, network, address)
+	}
 	self.stateLock.Lock()
 	originPort := 0
 	for index, ownedPort := range self.originPorts {
@@ -645,6 +661,7 @@ func (self *syntheticFastNativeFixture) dialProvider(ctx context.Context, ordina
 			(network == "tcp" || network == "tcp4" || network == "tcp6") && self.ownedDoh.matches(ip, portNumber) {
 			self.ownedDoh.observeMissingRoute()
 		}
+		self.exitChecks.noteUnrouted(network, address)
 		return self.providers[ordinal].carrier.DialContext(ctx, network, address)
 	}
 	if network != "tcp" && network != "tcp4" {
@@ -775,6 +792,7 @@ func (self *syntheticFastNativeFixture) close() error {
 		if self.ownedDoh != nil {
 			self.closeErr = errors.Join(self.closeErr, self.ownedDoh.close(joinCtx))
 		}
+		self.closeErr = errors.Join(self.closeErr, self.exitChecks.close())
 		self.cancelSetup()
 		if self.environment != nil {
 			self.closeErr = errors.Join(self.closeErr, self.environment.closeWithError())
