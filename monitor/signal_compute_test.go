@@ -271,8 +271,8 @@ func TestComputePageClassesHaveTheirRules(t *testing.T) {
 			}
 		}
 	}
-	if len(ruleClasses) != 53 {
-		t.Errorf("the families report %d classes, want 53: a new rule needs its row here, in SIGNALS.md §33 and in alert_classes.go", len(ruleClasses))
+	if len(ruleClasses) != 54 {
+		t.Errorf("the families report %d classes, want 54: a new rule needs its row here, in SIGNALS.md §33 and in alert_classes.go", len(ruleClasses))
 	}
 	slices.Sort(warnClasses)
 	if want := []string{
