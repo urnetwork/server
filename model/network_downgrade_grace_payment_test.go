@@ -302,6 +302,63 @@ func TestDowngradeGracePaymentClearsGraceAfterDeletionWasQueued(t *testing.T) {
 	})
 }
 
+// A Pro balance written ahead of its window opens with no write at all, and the next pass ends the fall's grace as a
+// payment's own transaction would: the log stays with the network's own store, which went on with it, so api never takes
+// its copy up again, also where nothing hosted is left to move.
+func TestDowngradeGraceEndsWhenAWindowOpensWithNoWrite(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingGraceSettings(t)
+		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true}))
+		t.Cleanup(Testing_SetNetworkLogHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) { return true, nil }))
+		for _, storedByteCount := range []int64{4096, 0} {
+			networkId, deps := testingGraceNetworkToRepay(t, ctx, testingGracePayments()[0])
+			connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, networkId, storedByteCount), nil)
+			now := server.NowUtc()
+			ahead := &TransferBalance{
+				NetworkId:             networkId,
+				StartTime:             now.Add(testGraceDay),
+				EndTime:               now.Add(30 * testGraceDay),
+				StartBalanceByteCount: Gib,
+				BalanceByteCount:      Gib,
+				NetRevenue:            UsdToNanoCents(5),
+				Pro:                   true,
+			}
+			server.Tx(ctx, func(tx server.PgTx) {
+				AddTransferBalanceInTx(ctx, tx, ahead)
+			})
+			row := testingGraceRow(t, ctx, networkId)
+			connect.AssertEqual(t, row.kind, NetworkDowngradeGraceKindLapse)
+			connect.AssertEqual(t, NetworkTierOfFresh(ctx, networkId), NetworkTierFree)
+
+			// the day passes
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET start_time = $2 WHERE balance_id = $1`,
+					ahead.BalanceId, now.Add(-time.Minute)))
+			})
+			connect.AssertEqual(t, NetworkTierOfFresh(ctx, networkId), NetworkTierPro)
+			step := testingGraceStep(ctx, server.NowUtc(), networkId, deps)
+			connect.AssertEqual(t, step.cleared, 1)
+			row = testingGraceRow(t, ctx, networkId)
+			if 0 < storedByteCount {
+				// what is still hosted gets the plan change's own window, none of the fall's warnings counting for it
+				if row.kind != NetworkDowngradeGraceKindChange || row.endTime == nil || row.warnedLeadDays != nil {
+					t.Fatalf("Pro with hosted bytes: %s", testingGraceRowText(row))
+				}
+			} else if row.kind != "" || row.endTime != nil || row.warnedLeadDays != nil {
+				t.Fatalf("Pro with nothing hosted keeps the fall's grace: %s", testingGraceRowText(row))
+			}
+			local, inGrace, err := NetworkLogLocal(ctx, networkId)
+			if err != nil || !local || !inGrace {
+				t.Fatalf("its log is its own store's %t, api's copy served %t, %v, with %d hosted bytes", local, inGrace, err, storedByteCount)
+			}
+			if err := ConfigLogAppendLocalCheck(ctx, networkId); err == nil {
+				t.Fatalf("api takes an entry after its stale copy, with %d hosted bytes", storedByteCount)
+			}
+		}
+	})
+}
+
 // A payment commits after the grace writer took its repeatable-read snapshot of a free network. The writer
 // must retry, including when a hosted network has never had a quota row.
 func TestDowngradeGracePaymentSerializesWithTheFirstGrace(t *testing.T) {
