@@ -182,6 +182,10 @@ func (userTierNoSigner) Day(context.Context, *protocol.SearchSignerDayRequest) (
 // The device's broker calls, over the transport its model calls take.
 type userTierSearchBroker struct{ device *userTierDevice }
 
+func (self *userTierSearchBroker) CheckAdmission(ctx context.Context) error {
+	return self.device.caller.Broker.Get(ctx, "/v1/search/admission", nil, 0)
+}
+
 func (self *userTierSearchBroker) Authorize(ctx context.Context, request *protocol.ComputeSearchAuthorizeRequest) (*protocol.ComputeSearchAuthorizeResponse, error) {
 	answer := &protocol.ComputeSearchAuthorizeResponse{}
 	if err := self.device.caller.Broker.Post(ctx, "/v1/search/authorize", request, answer, 64*1024); err != nil {

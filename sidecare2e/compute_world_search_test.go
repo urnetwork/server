@@ -989,6 +989,11 @@ type searchFixtureBroker struct {
 }
 
 // See sidecar.WebSearchBroker.
+func (self *searchFixtureBroker) CheckAdmission(ctx context.Context) error {
+	return self.client.Get(ctx, "/v1/search/admission", nil, 0)
+}
+
+// See sidecar.WebSearchBroker.
 func (self *searchFixtureBroker) Authorize(ctx context.Context, request *protocol.ComputeSearchAuthorizeRequest) (*protocol.ComputeSearchAuthorizeResponse, error) {
 	answer := &protocol.ComputeSearchAuthorizeResponse{}
 	if err := self.client.Post(ctx, "/v1/search/authorize", request, answer, 0); err != nil {
