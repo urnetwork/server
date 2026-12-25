@@ -1050,12 +1050,16 @@ func requireUserMail5AdminReserved(t testing.TB, person *userMail5Person) {
 	}
 }
 
-// The app's answer to an act that would take a shared inbox's keys along.
+// The app's answer to an act that would take a shared inbox's keys along, or to the plan of one, as far as the case
+// reads it: a removal's says whether the server was asked to deny, a change of roles' what the role goes from and to.
 type userMail5Held struct {
-	Ok     bool   `json:"ok"`
-	Denied bool   `json:"denied"`
-	Code   string `json:"code"`
-	Plan   struct {
+	Ok      bool   `json:"ok"`
+	Denied  bool   `json:"denied"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Plan    struct {
+		Role    string `json:"role"`
+		NewRole string `json:"new_role"`
 		Inboxes []struct {
 			RepoId sidecar.Id `json:"repo_id"`
 			Inbox  string     `json:"inbox"`
@@ -1117,25 +1121,6 @@ func (self *userMail5Team) holdForLastReader(ctx context.Context, t testing.TB, 
 	}
 }
 
-// The key server answers Cleo's phone nothing yet, so the phone holds no key of the admin inbox she reads as an Owner by
-// now. Its app would not make Ana a member: the inbox's keys would go with Ana's reading of it, and the app says so.
-func (self *userMail5Team) holdForAdminInbox(t testing.TB, cleo *userMail5Person, repoId sidecar.Id) {
-	t.Helper()
-	anaId := self.team.Owner.MemberId
-	answer, err := cleo.Phone.app.Team().ChangeRole(`{"member_id":"` + anaId.String() + `","role":"member"}`)
-	held := &userMail5Held{}
-	if err != nil || json.Unmarshal([]byte(answer), held) != nil || held.Ok || held.Code != "inbox_keys" {
-		t.Fatalf("Cleo's app answered the end of Ana's ownership, which takes the admin inbox's keys along, with %s: %v", answer, err)
-	}
-	if inboxes := held.Plan.Inboxes; len(inboxes) != 1 || inboxes[0].RepoId != repoId || inboxes[0].Inbox != "admin" ||
-		inboxes[0].Keys != sidecar.InboxKeysWaiting || !inboxes[0].Holds {
-		t.Errorf("Cleo's app does not say that the admin inbox %s waits for its keys: %s", repoId, answer)
-	}
-	if role := cleo.Phone.app.Core().ConfigFollower().Client().State().Member(anaId).GetRole(); role != bridge.MemberRole_MEMBER_ROLE_OWNER {
-		t.Errorf("a held role change left Ana %s", role)
-	}
-}
-
 // Ana, whose laptop made the group, hands the studio to Cleo and leaves it. The group's address was hers to keep, so it
 // takes no more mail, and what it held stays with the people who read it. The admin inbox was the studio's, so Cleo, who
 // owns it now, reads what came to it before her.
@@ -1149,21 +1134,14 @@ func (self *userMail5Team) loseCreator(ctx context.Context, t testing.TB, cleo *
 		}
 	}
 	self.holdForLastReader(ctx, t, cleo)
-	keyless, err := self.World.T3().Api().AddFault(sidecart3.T3ApiFault{Service: WorldBlockGkm, PathPrefix: "/gkm/", Status: http.StatusServiceUnavailable,
-		Match: userAskedBy(cleo.Phone.app.Core().Identity().ClientId)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer keyless.Stop()
+	keysAway := self.withholdKeys(t, cleo)
+	defer keysAway.Stop()
 	// Ana goes once Cleo reads the studio's admin mail: until then Ana's devices alone hold its keys, and nobody could
 	// give them to Cleo after
 	departUserMailGroupCreator(t, ctx, self.World, self.team, self.Ana.Computer, cleo.Member, cleo.Computer, cleo.Phone.Mail(ctx, t), self.Address, func() {
 		t.Helper()
 		self.follow(ctx, t, cleo)
-		self.holdForAdminInbox(t, cleo, letters[0].repoId)
-		if keyless.Stop() == 0 {
-			t.Error("Cleo's phone asked the key server for nothing")
-		}
+		self.holdForAdminKeys(ctx, t, cleo, keysAway, letters[0].repoId)
 		adminMail()
 	})
 	self.signed("Ana's computer", "admin_set")

@@ -1,0 +1,117 @@
+//go:build sidecar_pending
+
+package model
+
+// Which log a paid network's plan leaves it between two events (network_log_local.go, config_log_handback.go;
+// QD-1933): a paid window that opens with no write, before the grace pass's next run; a Pro plan change's window, through
+// which api goes on with the log; and a log its own store took over, once the network's Pro lapses. Under -tags
+// sidecar_pending, since network_quota_state and network_config_handback are MG2's.
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/connect"
+
+	"github.com/urnetwork/server"
+)
+
+// The version the network's log waits at for a hand-back, 0 with none waiting.
+func testingWaitingHandback(ctx context.Context, networkId server.Id) (version int64) {
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(
+			ctx,
+			`SELECT COALESCE(MAX(base_version), 0) FROM network_config_handback WHERE network_id = $1 AND adopted_version IS NULL`,
+			networkId,
+		).Scan(&version))
+	})
+	return
+}
+
+// Requires that api takes no entry of the network's log.
+func testingRequireNoAppend(t testing.TB, name string, err error) {
+	t.Helper()
+	var refused *ConfigLogError
+	if !errors.As(err, &refused) || refused.Code != ConfigLogCodeLocalStore {
+		t.Errorf("%s takes an entry after api's stale copy: %v", name, err)
+	}
+}
+
+// A Pro balance written ahead of its window opens with no write. Until the grace pass's next run every reader already
+// takes the log for the network's own store's, which went on with it through the fall, and api's first append records
+// the hand-back instead of taking an entry after its stale copy. A network still free keeps its grace.
+func TestNetworkLogLocalFromTheWindowThatOpensWithNoWrite(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingGraceSettings(t)
+		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true}))
+		t.Cleanup(Testing_SetNetworkLogHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) { return true, nil }))
+		firsts := []struct {
+			name  string
+			first func(networkId server.Id)
+		}{
+			{name: "the sequencer's own check first", first: func(networkId server.Id) {
+				testingRequireNoAppend(t, "the sequencer", configLogHandbackAppendCheck(ctx, networkId))
+			}},
+			{name: "a device's delta first", first: func(networkId server.Id) {
+				testingRequireNoAppend(t, "the delta's route", ConfigLogAppendLocalCheck(ctx, networkId))
+			}},
+			{name: "a read of where the log is first", first: func(networkId server.Id) {
+				if local, inGrace, err := NetworkLogLocal(ctx, networkId); err != nil || !local || !inGrace {
+					t.Errorf("its log is its own store's %t, api's copy served %t, %v", local, inGrace, err)
+				}
+			}},
+		}
+		for _, c := range firsts {
+			networkId, deps := testingGraceNetworkToRepay(t, ctx, testingGracePayments()[0])
+			now := server.NowUtc()
+			ahead := &TransferBalance{
+				NetworkId:             networkId,
+				StartTime:             now.Add(testGraceDay),
+				EndTime:               now.Add(30 * testGraceDay),
+				StartBalanceByteCount: Gib,
+				BalanceByteCount:      Gib,
+				NetRevenue:            UsdToNanoCents(5),
+				Pro:                   true,
+			}
+			server.Tx(ctx, func(tx server.PgTx) {
+				AddTransferBalanceInTx(ctx, tx, ahead)
+			})
+			// still free: the check ends no grace and records nothing
+			if err := configLogHandbackAppendCheck(ctx, networkId); err != nil {
+				t.Errorf("%s: a free network's log waits for a hand-back: %v", c.name, err)
+			}
+			connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).kind, NetworkDowngradeGraceKindLapse)
+			connect.AssertEqual(t, testingWaitingHandback(ctx, networkId), int64(0))
+
+			// the day passes, and no pass runs
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET start_time = $2 WHERE balance_id = $1`,
+					ahead.BalanceId, now.Add(-time.Minute)))
+			})
+			connect.AssertEqual(t, NetworkTierOfFresh(ctx, networkId), NetworkTierPro)
+			server.Db(ctx, func(conn server.PgConn) {
+				if !isNetworkLogLocalWithQuery(ctx, conn, networkId) {
+					t.Errorf("%s: its published names come from api's stale copy", c.name)
+				}
+			})
+			connect.AssertEqual(t, testingWaitingHandback(ctx, networkId), int64(0))
+
+			c.first(networkId)
+			connect.AssertEqual(t, testingWaitingHandback(ctx, networkId), int64(testGraceHeadVersion))
+			connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).endTime == nil, true)
+			testingRequireNoAppend(t, c.name+", then the sequencer", configLogHandbackAppendCheck(ctx, networkId))
+			testingRequireNoAppend(t, c.name+", then the delta's route", ConfigLogAppendLocalCheck(ctx, networkId))
+			if frozen, err := NetworkAclLogFrozenInGrace(ctx, networkId); err != nil || !frozen {
+				t.Errorf("%s: a tick goes after api's stale copy: %t, %v", c.name, frozen, err)
+			}
+
+			// the pass then finds the fall's grace ended, and the log stays where it is
+			testingGraceStep(ctx, server.NowUtc(), networkId, deps)
+			connect.AssertEqual(t, testingWaitingHandback(ctx, networkId), int64(testGraceHeadVersion))
+			testingRequireNoAppend(t, c.name+", after the pass", ConfigLogAppendLocalCheck(ctx, networkId))
+		}
+	})
+}
