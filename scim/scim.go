@@ -865,7 +865,7 @@ func scimPatchActive(request *scimPatchRequest, maxOperationCount int) (*bool, e
 		if op == "remove" {
 			continue
 		}
-		switch strings.ToLower(strings.TrimSpace(operation.Path)) {
+		switch strings.ToLower(scimPatchPath(operation.Path, schemaUser)) {
 		case "active":
 			value, ok := parseScimBool(operation.Value)
 			if !ok {
@@ -878,7 +878,7 @@ func scimPatchActive(request *scimPatchRequest, maxOperationCount int) (*bool, e
 				return nil, errors.New("a value with no path is not an object")
 			}
 			for name, raw := range fields {
-				if strings.EqualFold(name, "active") {
+				if strings.EqualFold(scimPatchPath(name, schemaUser), "active") {
 					value, ok := parseScimBool(raw)
 					if !ok {
 						return nil, errors.New("active is not a boolean")
@@ -1164,14 +1164,49 @@ func GroupsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// The path without the schema's URN, which RFC 7644 §3.10 lets an IdP write before an attribute's name.
+func scimPatchPath(path string, schema string) string {
+	path = strings.TrimSpace(path)
+	if prefix := schema + ":"; len(prefix) < len(path) && strings.EqualFold(path[:len(prefix)], prefix) {
+		return path[len(prefix):]
+	}
+	return path
+}
+
 // The members a group PATCH adds and removes, the displayName it sets, and the members it replaces, from its
-// operations; an error for a malformed one.
+// operations in their order, as RFC 7644 §3.5.2 applies them: the last one that names a member decides, so nobody whom
+// the IdP took out stays in for an earlier add, or for a replace. An error for a malformed one, and for one that names
+// an attribute this server does not keep, which must not look done.
 func (self *scimRequest) scimGroupPatch(request *scimPatchRequest, groupId server.Id) (*model.NetworkScimGroupDetail, error) {
 	if len(request.Operations) == 0 || self.service.settings.PatchMaxOperationCount < len(request.Operations) {
 		return nil, errors.New("a PATCH of 1 to the bound's operations")
 	}
 	detail := &model.NetworkScimGroupDetail{Op: model.NetworkScimGroupOpPatch, GroupId: groupId}
+	// the members a replace set, nil before one: from there on the operations change this list alone
 	var replaced []server.Id
+	without := func(memberIds []server.Id, removedIds []server.Id) []server.Id {
+		return slices.DeleteFunc(memberIds, func(memberId server.Id) bool { return slices.Contains(removedIds, memberId) })
+	}
+	add := func(memberIds []server.Id) {
+		if replaced != nil {
+			replaced = append(without(replaced, memberIds), memberIds...)
+			return
+		}
+		detail.RemoveMemberIds = without(detail.RemoveMemberIds, memberIds)
+		detail.AddMemberIds = append(without(detail.AddMemberIds, memberIds), memberIds...)
+	}
+	remove := func(memberIds []server.Id) {
+		if replaced != nil {
+			replaced = without(replaced, memberIds)
+			return
+		}
+		detail.AddMemberIds = without(detail.AddMemberIds, memberIds)
+		detail.RemoveMemberIds = append(without(detail.RemoveMemberIds, memberIds), memberIds...)
+	}
+	replace := func(memberIds []server.Id) {
+		replaced = memberIds
+		detail.AddMemberIds, detail.RemoveMemberIds = nil, nil
+	}
 	readMembers := func(raw json.RawMessage) ([]server.Id, error) {
 		members := []scimGroupMember{}
 		if err := json.Unmarshal(raw, &members); err != nil {
@@ -1179,9 +1214,21 @@ func (self *scimRequest) scimGroupPatch(request *scimPatchRequest, groupId serve
 		}
 		return self.groupMemberIds(members)
 	}
+	// an attribute written null has no value (RFC 7643 §2.5)
+	noValue := func(raw json.RawMessage) bool {
+		return len(raw) == 0 || string(raw) == "null"
+	}
+	readDisplayName := func(raw json.RawMessage) (*string, error) {
+		var displayName string
+		if err := json.Unmarshal(raw, &displayName); err != nil {
+			return nil, errors.New("displayName is not a name")
+		}
+		displayName = strings.TrimSpace(displayName)
+		return &displayName, nil
+	}
 	for _, operation := range request.Operations {
 		op := strings.ToLower(operation.Op)
-		path := strings.TrimSpace(operation.Path)
+		path := scimPatchPath(operation.Path, schemaGroup)
 		switch {
 		case (op == "add" || op == "replace") && strings.EqualFold(path, "members"):
 			memberIds, err := readMembers(operation.Value)
@@ -1189,50 +1236,76 @@ func (self *scimRequest) scimGroupPatch(request *scimPatchRequest, groupId serve
 				return nil, err
 			}
 			if op == "replace" {
-				replaced = memberIds
+				replace(memberIds)
 			} else {
-				detail.AddMemberIds = append(detail.AddMemberIds, memberIds...)
+				add(memberIds)
 			}
 		case op == "remove" && strings.EqualFold(path, "members"):
-			if len(operation.Value) == 0 {
-				replaced = []server.Id{}
+			if noValue(operation.Value) {
+				replace([]server.Id{})
 				continue
 			}
 			memberIds, err := readMembers(operation.Value)
 			if err != nil {
 				return nil, err
 			}
-			detail.RemoveMemberIds = append(detail.RemoveMemberIds, memberIds...)
+			remove(memberIds)
 		case op == "remove" && scimGroupMemberPathPattern.MatchString(path):
 			memberId, err := server.ParseId(scimGroupMemberPathPattern.FindStringSubmatch(path)[1])
 			if err != nil {
 				return nil, err
 			}
-			detail.RemoveMemberIds = append(detail.RemoveMemberIds, memberId)
-		case op == "replace" && strings.EqualFold(path, "displayName"):
-			var displayName string
-			if err := json.Unmarshal(operation.Value, &displayName); err != nil || strings.TrimSpace(displayName) == "" {
-				return nil, errors.New("displayName is not a name")
-			}
-			displayName = strings.TrimSpace(displayName)
-			detail.DisplayName = &displayName
-		case op == "replace" && path == "":
-			fields := &scimGroupInput{}
-			if err := json.Unmarshal(operation.Value, fields); err != nil {
+			remove([]server.Id{memberId})
+		case (op == "add" || op == "replace") && strings.EqualFold(path, "displayName"):
+			// an add to an attribute of one value replaces it (RFC 7644 §3.5.2.1)
+			displayName, err := readDisplayName(operation.Value)
+			if err != nil {
 				return nil, err
 			}
-			if displayName := strings.TrimSpace(fields.DisplayName); displayName != "" {
-				detail.DisplayName = &displayName
+			if *displayName == "" {
+				return nil, errors.New("displayName is not a name")
+			}
+			detail.DisplayName = displayName
+		case (op == "add" || op == "replace") && path == "":
+			// the value holds the attributes themselves, its members among them where it names any, each under its name
+			// or its name behind the schema's URN
+			fields := map[string]json.RawMessage{}
+			if err := json.Unmarshal(operation.Value, &fields); err != nil {
+				return nil, err
+			}
+			for name, raw := range fields {
+				if noValue(raw) {
+					continue
+				}
+				switch strings.ToLower(scimPatchPath(name, schemaGroup)) {
+				case "displayname":
+					displayName, err := readDisplayName(raw)
+					if err != nil {
+						return nil, err
+					}
+					if *displayName != "" {
+						detail.DisplayName = displayName
+					}
+				case "members":
+					memberIds, err := readMembers(raw)
+					if err != nil {
+						return nil, err
+					}
+					if op == "replace" {
+						replace(memberIds)
+					} else {
+						add(memberIds)
+					}
+				}
 			}
 		default:
 			return nil, errors.New("an operation this server does not answer")
 		}
 	}
 	if replaced != nil {
-		// a replace of the members makes the change a replace, with the adds after it
+		// a replace of the members makes the change a replace, with what came after it
 		detail.Op = model.NetworkScimGroupOpReplace
-		detail.MemberIds = append(replaced, detail.AddMemberIds...)
-		detail.AddMemberIds, detail.RemoveMemberIds = nil, nil
+		detail.MemberIds = replaced
 	}
 	return detail, nil
 }
