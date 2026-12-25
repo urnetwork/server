@@ -17,6 +17,7 @@ import (
 // the network's child client tokens, before its handler runs, and serves the network's credential, asking an
 // Owner's or Admin's role of a member.
 func TestSmtpRoutesTakeTheirClasses(t *testing.T) {
+	useRouteAccessTestKey(t)
 	want := map[string]routeAccess{
 		"POST /smtp/dkim-keys": routeAccessClient,
 		"GET /smtp/status":     routeAccessClient,

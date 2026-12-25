@@ -7,7 +7,8 @@ package model
 //	member_revoke  the IdP deactivated or deleted a member: the server denied it at once
 //	               (DenyNetworkMemberInTx), and its MemberRevoke waits for an admin device, or for the
 //	               indexer ServiceSettings.scim_signer names when the member is outside the AdminSet
-//	               (D-TEAM-25). member_id names it; detail holds its email for the console
+//	               (D-TEAM-25). member_id names it; detail holds its email for the console, and
+//	               whether the IdP deleted the person, whom it then reads no longer
 //	user_create    the IdP provisioned a person who is no member: the server adds no member from
 //	               unsigned SCIM data, so an admin device invites the email (§7.5's invitations).
 //	               detail holds userName, emails, externalId and displayName as the IdP sent them.
@@ -113,6 +114,8 @@ type NetworkScimMemberRevokeDetail struct {
 	Email *string `json:"email,omitempty"`
 	// the member's role when the server denied it: an AdminSet role's removal needs k of n
 	Role NetworkMemberRole `json:"role,omitempty"`
+	// the IdP deleted the person, and did not only switch them off: SCIM answers no request for them any more
+	Deleted bool `json:"deleted,omitempty"`
 }
 
 // A user_create change's detail, as the IdP sent it.
@@ -303,6 +306,28 @@ func RemoveNetworkScimChangeInTx(ctx context.Context, tx server.PgTx, networkId 
 		changeId,
 	))
 	return tag.RowsAffected() == 1
+}
+
+// Marks the queued removal of memberId as the IdP's deletion of the person, in tx. The change waits for its signature as
+// before.
+func SetNetworkScimMemberDeletedInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id) {
+	if !server.SidecarMg6Linked() {
+		return
+	}
+	deletedJson, err := json.Marshal(&NetworkScimMemberRevokeDetail{Deleted: true})
+	server.Raise(err)
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE network_scim_change
+			SET detail = COALESCE(detail, '{}'::jsonb) || $4::jsonb
+			WHERE network_id = $1 AND member_id = $2 AND kind = $3
+		`,
+		networkId,
+		memberId,
+		string(NetworkScimChangeKindMemberRevoke),
+		deletedJson,
+	))
 }
 
 // The queued user_create the team's IdP knows the person of email by, its id the change_id, nil for none, in tx: the
