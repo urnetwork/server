@@ -530,6 +530,24 @@ func TestDnsRecordsUnavailableWithoutStanding(t *testing.T) {
 	})
 }
 
+// The wait before a write has the gate itself read a network that nobody asked for, so the write judges by what it read. With
+// no store.
+func TestAwaitDnsStandingLoadsTheNetwork(t *testing.T) {
+	clock := newTestAbuseClock()
+	snapshot := testAbuseHardDenySnapshot(t, &testAbuseHardDenySource{}, clock)
+	load := newTestAbuseGateLoad()
+	networkId := server.NewId()
+	load.put(networkId, testAbuseFacts(clock.Now(), 30*testAbuseDay, nil, true))
+	gate, _ := testAbuseGate(t, snapshot, load, clock, nil)
+	t.Cleanup(SetDnsRecordsAbuseGate(gate))
+	awaitDnsStanding(t.Context(), networkId)
+	standing, standingLoaded := gate.Standing(connect.Id(networkId))
+	verified, verifiedLoaded := gate.Verified(connect.Id(networkId))
+	if !standingLoaded || standing != AbuseStandingStandard || !verifiedLoaded || !verified {
+		t.Fatalf("after the wait: standing %q loaded %t, verified %t loaded %t", standing, standingLoaded, verified, verifiedLoaded)
+	}
+}
+
 // A gate that has loaded no network until a request waits for one, as NetworkAbuseGate after its process started.
 type testDnsLoadingGate struct {
 	*sidecartest.FakeAbuseGate
