@@ -59,11 +59,8 @@ func migrationFutureSchemaCatalogRowsAfter(head int) []Row {
 }
 
 // The signal as a release links it, in either build: it requires the
-// registered migrations, each of which owns a contract. A pending build's own
-// signal also requires its unregistered tail, whose versions are not final and
-// which the monitor pins only where a linked group has a contract, so it can
-// neither certify that head nor call it drift
-// (TestMigrationsForwardSchemaAuthorityBoundary).
+// registered migrations. A pending build's own signal also requires its
+// unregistered tail, whose steps own contracts at versions that are not final.
 func newPublishedMigrationsSignal() Signal {
 	signal := NewMigrationsSignal().(*signalAdapter)
 	signal.probe = migrationsProbe{requiredHead: server.RegisteredMigrationCount()}
@@ -76,13 +73,10 @@ func TestMigrationsForwardSchemaAuthorityBoundary(t *testing.T) {
 	head := server.MigrationCount()
 	known := server.RegisteredMigrationCount()
 	if known < head {
-		// All compiled identities are known. Unreviewed pending versions
-		// withhold the live verdict even when every predicate passes.
-		alerts := migrationFutureSchemaAlerts(t, NewMigrationsSignal(), "linked head", syntheticMigrationArtifactRow(head), syntheticMigrationCatalogRows(head))
-		unknown := requireAlertClass(t, alerts, "cannot-observe")
-		want := fmt.Sprintf("db_version=%d code_required_version=%d catalog_known_version=%d unqualified_artifact_predicates=0", head, head, known)
-		if len(alerts) != 1 || unknown.Observed != want || !unknown.unobservable {
-			t.Fatal("the linked head must be unknown without numeric lag")
+		// Every step of the pending tail owns a contract, so the linked head
+		// has a verdict of its own.
+		if alerts := migrationFutureSchemaAlerts(t, NewMigrationsSignal(), "linked head", syntheticMigrationArtifactRow(head), syntheticMigrationCatalogRows(head)); len(alerts) != 0 {
+			t.Fatalf("the coherent linked head has %d alerts: %+v", len(alerts), alerts)
 		}
 	}
 	cases := []struct {

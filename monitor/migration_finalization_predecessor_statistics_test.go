@@ -19,7 +19,7 @@ func TestMigrationsUnresolvedStatisticsClosesOnlyItsCatalogGap(t *testing.T) {
 	if version != 926 || contract.query != transferContractUnresolvedStatisticsArtifactQuery || contract.artifact.rowColumn != version-589 || contract.artifact.removedVersion != 0 {
 		t.Fatal("published statistics contract lost its exact position", version, contract.artifact)
 	}
-	if head := migrationCatalogAuthorityHead(migrationCurrentSuffixContracts()); head != server.RegisteredMigrationCount() {
+	if head := migrationCatalogAuthorityHead(migrationCurrentSuffixContracts()); head != server.MigrationCount() {
 		t.Fatal("qualified predecessor and successor did not form a complete catalog", head)
 	}
 	without := make([]snMainnetMigrationContract, 0, len(migrationCurrentSuffixContracts())-1)

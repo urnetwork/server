@@ -25,8 +25,9 @@ func TestMigrationsCatalogAuthorityRequiresContiguousExplicitContracts(t *testin
 	if got := migrationCatalogAuthorityHead(nil); got != first-1 {
 		t.Fatalf("absent contracts certified head %d", got)
 	}
-	if got := migrationCatalogAuthorityHead(migrationCurrentSuffixContracts()); got != server.RegisteredMigrationCount() {
-		t.Fatalf("current source catalog head %d differs from published source", got)
+	// a pending build's groups own contracts too (sidecarGroupMigrationContracts)
+	if got := migrationCatalogAuthorityHead(migrationCurrentSuffixContracts()); got != server.MigrationCount() {
+		t.Fatalf("current source catalog head %d differs from the linked source's %d", got, server.MigrationCount())
 	}
 }
 
