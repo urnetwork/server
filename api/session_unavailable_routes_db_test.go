@@ -55,7 +55,8 @@ func requireSessionUnavailable(t testing.TB, fixture *routeAccessDbFixture, unav
 						'providers', (SELECT count(*) FROM network_user_auth_sso WHERE user_id = $2),
 						'active', (SELECT count(*) FROM network_client WHERE network_id = $1 AND active),
 						'resets', (SELECT count(*) FROM user_auth_reset WHERE user_id = $2 AND used),
-						'credentials', (SELECT credential_change_time FROM network_user WHERE user_id = $2)
+						'credentials', (SELECT credential_change_time FROM network_user WHERE user_id = $2),
+						'removal slots', (SELECT count(*) FROM bulk_client_removal_quota WHERE network_id = $1)
 					)
 				`,
 				fixture.networkId,
