@@ -386,10 +386,14 @@ func playOwedSettle(ctx context.Context, event *model.PaymentReconciliationEvent
 		outcome.action, outcome.reason = model.PaymentReconcileActionRefundMoot, paymentOwedReasonSettled
 		return nil
 	}
-	if _, err := computePlayStoreProcess().Rtdn(ctx, &PlayRtdnMessage{
+	handled, err := computePlayStoreProcess().Rtdn(ctx, &PlayRtdnMessage{
 		VoidedPurchaseNotification: &PlayVoidedPurchaseNotification{OrderId: event.Evidence},
-	}); err != nil {
+	})
+	if err != nil {
 		return err
+	}
+	if !handled {
+		return errors.New("the compute ledger takes no store refund now")
 	}
 	outcome.action = model.PaymentReconcileActionEnded
 	return nil
