@@ -56,6 +56,7 @@ func newComputeEnclaveBrokers(world *computeLedgerWorld, networks []*WorldNetwor
 	return self
 }
 
+// Each network's enclave is charged to its own sponsor.
 func (self *computeEnclaveBrokers) attribution(ctx context.Context, ref computeservice.EnclaveIncarnation, at time.Time) (computeledger.ComputeEnclaveChargeSource, error) {
 	sponsor := self.sponsors[ref.NetworkId]
 	if sponsor == nil {

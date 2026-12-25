@@ -38,6 +38,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
+// What a home's mail world is made of.
 type bwHomeSettings struct {
 	// hosted or store
 	Variant string
@@ -64,6 +65,7 @@ type bwHomeSettings struct {
 	Timeout time.Duration
 }
 
+// Dana's home with the mail blocks, a phone and the shipped mail settings.
 func defaultBwHomeSettings(variant string, domains ...string) *bwHomeSettings {
 	return &bwHomeSettings{
 		Variant: variant, Domains: domains, Blocks: userMailWorldBlocks(), Mail: DefaultWorldMailSettings(),
@@ -76,6 +78,7 @@ func bwOwnActs() []sidecar.SidecarActionKind {
 	return []sidecar.SidecarActionKind{sidecar.SidecarActionAliasCreate}
 }
 
+// A home that receives mail, on hosted or on a store of its own.
 type bwHome struct {
 	// The services, Dana's account and her front, and on hosted the device that signed the genesis.
 	*userVariantWorld
@@ -501,6 +504,7 @@ func (self *bwHome) await(ctx context.Context, t testing.TB, what string, check 
 	awaitBw(ctx, t, self.settings.Mail.Timeout, what, check)
 }
 
+// Waits until check holds, and fails with what was waited for.
 func awaitBw(ctx context.Context, t testing.TB, timeout time.Duration, what string, check func() error) {
 	t.Helper()
 	wait, cancel := context.WithTimeout(ctx, timeout)
@@ -985,6 +989,7 @@ func (self *bwCase) Chaos(t testing.TB) {
 	restartBwEdge(t, self.run, self.World)
 }
 
+// A chaos run's fault: the MX's edge starts again, and mail under way has to survive it.
 func restartBwEdge(t testing.TB, run *userVariantRun, world *World) {
 	t.Helper()
 	if !run.Chaos {

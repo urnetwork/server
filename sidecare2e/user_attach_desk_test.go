@@ -39,6 +39,7 @@ type userAttachDeskSettings struct {
 	Configure func(*sidecar.SidecarSettings)
 }
 
+// Dana's desk with its team and the clock that the relays' waits follow.
 type userAttachDesk struct {
 	*userBot6Desk
 	team  *userFlTeam

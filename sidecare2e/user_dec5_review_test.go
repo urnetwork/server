@@ -20,6 +20,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
+// Ana's review of the setting at her terminal, and Cleo's refusal.
 func TestE2eUserDec5Review(t *testing.T) {
 	run := newUserVariantRun(t, "DEC-5", "default")
 	closing := newCaseClose(t, "DEC-5", nil)

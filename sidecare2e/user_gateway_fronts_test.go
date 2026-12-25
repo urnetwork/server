@@ -34,6 +34,7 @@ type userGateMessage struct {
 	count bool
 }
 
+// The order that has Claude Code's process send this message with its own system text and markers.
 func (self *userGateMessage) order(t testing.TB) *userGateHarnessOrder {
 	t.Helper()
 	content := []any{map[string]any{"type": "text", "text": self.prompt}}

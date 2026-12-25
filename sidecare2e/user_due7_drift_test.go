@@ -214,6 +214,7 @@ type due7Process struct{ command *exec.Cmd }
 
 func (self *due7Process) Pid() int { return self.command.Process.Pid }
 
+// The exit code. A command that failed to run at all is an error.
 func (self *due7Process) Wait() (int, error) {
 	err := self.command.Wait()
 	var ended *exec.ExitError
@@ -223,6 +224,7 @@ func (self *due7Process) Wait() (int, error) {
 	return self.command.ProcessState.ExitCode(), nil
 }
 
+// Signals the command and all it started. One that has ended already is no error.
 func (self *due7Process) Signal(signal os.Signal) error {
 	number, ok := signal.(syscall.Signal)
 	if !ok {

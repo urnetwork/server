@@ -134,6 +134,7 @@ func (self *userFlQualification) complete() {
 	}
 }
 
+// Prints the qualification line of a case that passed whole, with the outages its chaos asked for.
 func (self *userFlQualification) report(t *testing.T) {
 	t.Helper()
 	if t.Failed() || t.Skipped() {
@@ -157,6 +158,7 @@ type userFlTeePath struct {
 	model *computetest.ScriptedModel
 }
 
+// The path with a scripted model of its own behind it.
 func newUserFlTeePath(t testing.TB) *userFlTeePath {
 	t.Helper()
 	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{})
@@ -543,6 +545,7 @@ type userFlTeam struct {
 	configure func(name string, settings *sidecar.SidecarSettings)
 }
 
+// A Team with Ana as its Owner, each member's devices on the world's private models.
 func newUserFlTeam(t testing.TB, ctx context.Context, world *teeComputeWorld, executable string) *userFlTeam {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()

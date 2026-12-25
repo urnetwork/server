@@ -315,6 +315,7 @@ func (self *userDay3Month) open(ctx context.Context, t testing.TB, device *bwApp
 	return string(file.Data), nil
 }
 
+// Waits until the device reads text at path, and gives the close the screen that shows it.
 func (self *userDay3Month) awaitOpen(ctx context.Context, t testing.TB, device *bwApp, path string, text string) {
 	t.Helper()
 	self.await(ctx, t, path+" on the "+device.Name, func() error {
@@ -444,6 +445,7 @@ func (self *userDay3Month) view(ctx context.Context, t testing.TB, device *bwApp
 	return view, nil
 }
 
+// What differs between two views, nil where they show the same.
 func (self *userDay3View) same(other *userDay3View) error {
 	switch {
 	case !slices.Equal(self.messages, other.messages):

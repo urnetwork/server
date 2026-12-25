@@ -58,6 +58,7 @@ func (self *userEnc5Notes) sign(kind string, device string) {
 	self.statements = append(self.statements, kind+" by "+device)
 }
 
+// Names a device, for the close to read the log by.
 func (self *userEnc5Notes) admit(id sidecar.Id, name string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -69,18 +70,21 @@ func userEnc5MachineKey(cloud string, stackId sidecar.Id) string {
 	return cloud + " " + stackId.String()
 }
 
+// Notes a machine that a cloud made.
 func (self *userEnc5Notes) make(cloud string, stackId sidecar.Id) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.machines = append(self.machines, userEnc5MachineKey(cloud, stackId))
 }
 
+// Notes that a machine was deleted again.
 func (self *userEnc5Notes) delete(cloud string, stackId sidecar.Id) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.deleted[userEnc5MachineKey(cloud, stackId)] = true
 }
 
+// Notes a machine that a cloud or Sam refused.
 func (self *userEnc5Notes) refuse(cloud string, stackId sidecar.Id) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

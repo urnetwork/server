@@ -63,6 +63,8 @@ type userBw13Inbox struct {
 	groupAddress    string
 }
 
+// An inbox of everything Dana gets: her bank, codes, receipts, a colleague, lists she reads, and some she doesn't
+// want.
 func newUserBw13Inbox(t testing.TB, bw *bwCase) *userBw13Inbox {
 	t.Helper()
 	domain := func(name string) *bwDomain { return bw.Domains.Get(t, name) }

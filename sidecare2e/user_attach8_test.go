@@ -314,6 +314,7 @@ type userAttach8Plan struct {
 
 var _ sidecar.GooglePlanLink = (*userAttach8Plan)(nil)
 
+// Notes a call to the managed plan, which the case makes no use of.
 func (self *userAttach8Plan) called(name string) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

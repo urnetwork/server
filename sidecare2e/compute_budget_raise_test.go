@@ -293,6 +293,7 @@ func (self *computeBudgetApproval) review(ctx context.Context, approvalId sideca
 	return stored, items[index]
 }
 
+// The second device opens the approval's private detail and shows the grant it is for.
 func (self *computeBudgetApproval) requireGrant(ctx context.Context, approvalId, grantId sidecar.Id) {
 	t := self.world.t
 	t.Helper()
@@ -309,6 +310,7 @@ func (self *computeBudgetApproval) decide(ctx context.Context, approvalId sideca
 	return self.answer(ctx, approvalId, summary, sidecar.SidecarDecisionApprove)
 }
 
+// The second device reads the private summary and answers it, and the answer reaches the asker.
 func (self *computeBudgetApproval) answer(ctx context.Context, approvalId sidecar.Id, summary, decision string) *sidecar.StoredCanonicalAction {
 	t := self.world.t
 	t.Helper()

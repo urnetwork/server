@@ -109,6 +109,7 @@ func (self *bwStoreRoot) OpenDirectory(name string) (sidecar.StorageDirectory, e
 	return self.StorageRoot.OpenDirectory(name)
 }
 
+// A file opened on the disk waits as the disk does.
 func (self *bwStoreRoot) file(file sidecar.StorageFile, err error) (sidecar.StorageFile, error) {
 	if err != nil {
 		return nil, err
