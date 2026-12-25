@@ -219,7 +219,6 @@ func (self *computeEnclaveWorld) addShippedSponsorWithKeys(ctx context.Context, 
 	})
 	self.paidLot(ctx, sidecar.Id(network.NetworkId), 20*computeLedgerCredit)
 	self.awaitProjection(ctx, "broker", self.callers, network.Clients[len(network.Clients)-1])
-	self.awaitStanding(ctx, self.standings, sidecar.Id(network.NetworkId))
 	approval := newComputeBudgetApproval(ctx, self.computeLedgerWorld, network)
 	if _, err := self.InstallApprovalGate(ctx, approval.approver); err != nil {
 		t.Fatal(err)
