@@ -696,6 +696,7 @@ type SnHeadError struct {
 // `BoundFromEpoch` is the first epoch of a binding on record that hasn't
 // started, while none counts yet. The network has registered already, and a
 // registration isn't refunded, so it is neither prompted nor eligible.
+// `BoundFromTime` is when that epoch starts, as snBoundFromTime estimates it.
 //
 // `BindFromEpochs` is the first epochs POST /sn/head/binding takes for a new
 // binding: the next epoch, and the one after each binding of the network.
@@ -711,6 +712,7 @@ type SnHeadResult struct {
 	ClaimPrompt         bool         `json:"claim_prompt"`
 	Bound               bool         `json:"bound"`
 	BoundFromEpoch      uint64       `json:"bound_from_epoch,omitempty"`
+	BoundFromTime       *time.Time   `json:"bound_from_time,omitempty"`
 	BindFromEpochs      []uint64     `json:"bind_from_epochs,omitempty"`
 	Hotkey              string       `json:"hotkey,omitempty"`
 	Uid                 uint64       `json:"uid"`
@@ -857,6 +859,21 @@ func (self snHeadBound) claimed() bool {
 	return self.bound || self.fromEpoch != 0
 }
 
+// snBoundFromTime is when the first epoch of a binding that hasn't started
+// begins, from the anchor the board's task shares, so an answer never waits for
+// the chain. Nil without such a binding, before the task first ran, and for an
+// epoch too far away to name.
+func snBoundFromTime(ctx context.Context, fromEpoch uint64) *time.Time {
+	if fromEpoch == 0 {
+		return nil
+	}
+	anchor := model.GetSnTopTempoAnchor(ctx)
+	if anchor == nil {
+		return nil
+	}
+	return anchor.EpochStartTime(fromEpoch)
+}
+
 // snHeadBoundState is the first claimed fleet, by UID as on the board, that a
 // client of the network is a member of at the epoch, from the census of fleet
 // bindings; without one, the first later epoch it is a member of one at. The
@@ -962,6 +979,7 @@ func SnHead(clientSession *session.ClientSession) (*SnHeadResult, error) {
 		result.Rank = result.RankEstimate
 	} else if bound.claimed() {
 		result.BoundFromEpoch = bound.fromEpoch
+		result.BoundFromTime = snBoundFromTime(ctx, bound.fromEpoch)
 		result.Eligible = false
 	}
 	return result, nil

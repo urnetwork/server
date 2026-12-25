@@ -228,7 +228,8 @@ type SnTopFleet struct {
 // SnTopRow is one network's row. It never carries the network id, and the
 // name only for a network that turned on points_leaderboard_public (Q12).
 // BoundFromEpoch is only in the caller's own row: the first epoch of a binding
-// on record that hasn't started, while none counts yet.
+// on record that hasn't started, while none counts yet. BoundFromTime is when
+// that epoch starts, as snBoundFromTime estimates it.
 type SnTopRow struct {
 	Position       int          `json:"position"`
 	Name           string       `json:"name"`
@@ -245,6 +246,7 @@ type SnTopRow struct {
 	VerifyEligible bool         `json:"verify_eligible"`
 	ClaimPrompt    bool         `json:"claim_prompt"`
 	BoundFromEpoch uint64       `json:"bound_from_epoch,omitempty"`
+	BoundFromTime  *time.Time   `json:"bound_from_time,omitempty"`
 	IsMe           bool         `json:"is_me"`
 	Fleets         []SnTopFleet `json:"fleets"`
 }
@@ -475,6 +477,7 @@ func snTopRowWithBinding(ctx context.Context, networkId server.Id, row *SnTopRow
 	if bound := snHeadBoundState(ctx, networkId, snCurrentEpoch(ctx)); bound.claimed() {
 		row.ClaimPrompt = false
 		row.BoundFromEpoch = bound.fromEpoch
+		row.BoundFromTime = snBoundFromTime(ctx, bound.fromEpoch)
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -90,6 +91,22 @@ func (self *SnTopTempoAnchor) BlockAt(t time.Time) uint64 {
 // TimeAt is when block b is produced, from the anchor.
 func (self *SnTopTempoAnchor) TimeAt(b uint64) time.Time {
 	return self.tempoTime().Add(time.Duration(int64(b)-int64(self.Block)) * SnTopBlockTime)
+}
+
+// EpochStartTime is when the settlement epoch starts, from the anchor, or nil
+// past the year 9999, where a JSON time ends. A fleet binding can name any
+// later epoch, and a time.Duration ends after 292 years, so this counts
+// seconds.
+func (self *SnTopTempoAnchor) EpochStartTime(epoch uint64) *time.Time {
+	if math.MaxUint32 < epoch {
+		return nil
+	}
+	blocks := int64(self.EpochStartBlock) - int64(self.Block) + (int64(epoch)-int64(self.Epoch))*int64(self.epochBlocks())
+	start := time.Unix(self.tempoTime().Unix()+blocks*int64(SnTopBlockTime/time.Second), 0).UTC()
+	if 9999 < start.Year() {
+		return nil
+	}
+	return &start
 }
 
 // TempoOfBlock is the tempo that contains block b.
