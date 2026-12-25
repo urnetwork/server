@@ -113,6 +113,20 @@ func userToolSearchAlarms(t testing.TB, kind string) float64 {
 	return total
 }
 
+// What a gauge with no labels reads in this process, -1 where nothing set it.
+func userToolSearchGauge(name string) (float64, error) {
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		return 0, err
+	}
+	for _, family := range families {
+		if family.GetName() == name && 0 < len(family.GetMetric()) {
+			return family.GetMetric()[0].GetGauge().GetValue(), nil
+		}
+	}
+	return -1, nil
+}
+
 // Someone's client asks for a payment to an address of their own and settles
 // it themselves, with no search. Their network pays for it, URnetwork reviews
 // it while the network's search goes on, and the member's own device finds no
@@ -342,8 +356,9 @@ func TestE2eUserTool1DailyCapTogether(t *testing.T) {
 
 // The broker and the signer lose their maps of open payments, and midnight
 // passes before Base settles them. Each settlement counts once, one the maps
-// still joined as the network's charge and the other as URnetwork's expense.
-// Three days on, no row of a single search is left.
+// still joined as the network's charge and the other as URnetwork's expense,
+// which the broker finds by itself when it balances the day. Three days on, no
+// row of a single search is left.
 func TestE2eUserTool1PaymentMapsLostAtMidnight(t *testing.T) {
 	qualification := qualifyUserReview(t, "TOOL-1 maps lost", 2)
 	settings := defaultUserToolWorldSettings()
@@ -390,6 +405,8 @@ func TestE2eUserTool1PaymentMapsLostAtMidnight(t *testing.T) {
 
 		reconcile, err := computeservice.NewComputeSearchReconcileDay(&computeservice.ComputeSearchReconcileArgs{
 			Env: world.env, Signer: search.signerClient(), Settings: search.engineSettings.Search, LedgerSettings: world.settings, Clock: search.clock,
+			// the case's own look, which the services' gauges and alarms tell nothing of
+			Metrics: sidecartest.NewFakeMetrics(nil),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -405,8 +422,23 @@ func TestE2eUserTool1PaymentMapsLostAtMidnight(t *testing.T) {
 		}
 
 		qualification.checkpoint(t, world.World)
+		// from 04:00 UTC the broker balances the day by itself, where the monitor hears of it
+		balanced := day.Add(24*time.Hour + search.engineSettings.Search.ReconcileAfterDay + time.Minute).Sub(search.clock.Now())
+		search.clock.Advance(balanced)
+		userRecoveryWait(ctx, t, "the broker to balance the day before", func() (bool, error) {
+			for name, want := range map[string]int64{
+				"urnetwork_compute_search_settled_nano_usd":      reconciled.SettledNanoUsd,
+				"urnetwork_compute_search_unattributed_nano_usd": reconciled.UnattributedNanoUsd,
+				"urnetwork_compute_search_day_unbalanced":        0,
+			} {
+				if value, err := userToolSearchGauge(name); err != nil || value != float64(want) {
+					return false, fmt.Errorf("%s reads %v, want %d: %w", name, value, want, err)
+				}
+			}
+			return true, nil
+		})
 		// the charge and its operation go, and the day's sum stays
-		search.clock.Advance(72*time.Hour - 5*time.Minute)
+		search.clock.Advance(72*time.Hour - 5*time.Minute - balanced)
 		search.bringLedger()
 		purge, err := computeservice.NewComputeSearchPurgeJob(jobs)
 		if err != nil {
@@ -448,6 +480,8 @@ func TestE2eUserTool1PaymentMapsLostAtMidnight(t *testing.T) {
 		// no row of a single search is left, so the day's sum stands for them
 		closing.computeSums(userTool1Credits*computeLedgerCredit).Moves(userToolSpendCause, world.network.Name, -userToolSearchPrice)
 		closing.causesAlarm(computeservice.ComputeAlarmSearchUnattributed, "a payment whose maps were lost joins no network")
+		closing.causes(sidecartest.CaseSurpriseError, "a payment whose maps were lost joins no network",
+			"a day's unattributed search value passed its line", 1, 1)
 		closing.terminalSays(userTool1Excerpt)
 		closing.asksThePerson(t)
 		qualification.finish(t)

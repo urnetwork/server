@@ -52649,7 +52649,8 @@ The metrics:
 - `urnetwork_compute_search_unattributed_nano_usd`,
   `urnetwork_compute_search_settled_nano_usd` and
   `urnetwork_compute_search_day_unbalanced`: the day's value, and 1 where the
-  day before does not balance.
+  day before does not balance. Every broker instance reads the day at 04:00 UTC
+  and each hour after, until the next day's turn.
 - `urnetwork_compute_signer_unsettled_nano_usd` and
   `urnetwork_compute_signer_max_unsettled_nano_usd`;
   `urnetwork_compute_search_float_days`;
@@ -52891,8 +52892,9 @@ Classes:
   given back at once. Each ends by itself: the claim and the ticket at their ttl,
   the hold through `compute_search_tickets`, the rate with its day.
 - `compute-search-report-pull` **WARN** (`search_report_pull`): the broker could
-  not pull or answer the signer's reports, and asks again every 10 seconds. A
-  hold left open by it pages as `compute-op-stale`.
+  not pull or answer the signer's reports, or read its totals of the day before,
+  and asks again every 10 seconds. A hold left open by it pages as
+  `compute-op-stale`.
 - `compute-search-outcomes-lost` **WARN** (`search_outcomes`,
   `search_outcomes_lost`, `search_outcomes_dropped`): outcome counts are missing
   from the failure rate. Nothing is charged by them. A dropped count is a
