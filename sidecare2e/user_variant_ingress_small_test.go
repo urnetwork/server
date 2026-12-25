@@ -1,5 +1,8 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// The variant worlds' front by itself, over synthetic origins: which device it says a call is from, and what its
+// faults and its cuts do.
+
 package sidecare2e
 
 import (
@@ -26,6 +29,7 @@ import (
 // A service that takes the whole request and answers with the origin and path it was asked for.
 type userVariantEcho struct{ served chan string }
 
+// See http.RoundTripper.
 func (self *userVariantEcho) RoundTrip(request *http.Request) (*http.Response, error) {
 	if request.Body != nil {
 		if _, err := io.Copy(io.Discard, request.Body); err != nil {
@@ -225,7 +229,7 @@ func TestUserVariantIngressTakesOneDeviceOffline(t *testing.T) {
 // A device cut while it sends loses its network within that transfer, and it alone, until it is let back.
 func TestUserVariantIngressCutsADeviceWhileItSends(t *testing.T) {
 	ingress, _, clients, api := newTestUserVariantIngress(t, DefaultUserVariantIngressSettings())
-	body := bytes.Repeat([]byte("transfer"), 1<<20)
+	body := bytes.Repeat([]byte("transfer"), 1024*1024)
 	cut := ingress.CutAfter("laptop", int64(len(body)/2))
 	if reply, err := clients["laptop"].Post(api+"/large", "application/octet-stream", bytes.NewReader(body)); err == nil {
 		reply.Body.Close()
@@ -259,7 +263,7 @@ func TestUserVariantIngressCutsADeviceWhileItSends(t *testing.T) {
 // A cut told what it waits for lets everything through that the device sends before, however much, and then counts.
 func TestUserVariantIngressCutsOnceTheTransferBegan(t *testing.T) {
 	ingress, _, clients, api := newTestUserVariantIngress(t, DefaultUserVariantIngressSettings())
-	body := bytes.Repeat([]byte("transfer"), 1<<20)
+	body := bytes.Repeat([]byte("transfer"), 1024*1024)
 	var begun atomic.Bool
 	cut := ingress.CutAfterBegun("laptop", int64(len(body)/2), begun.Load)
 	reply, err := clients["laptop"].Post(api+"/earlier", "application/octet-stream", bytes.NewReader(body))

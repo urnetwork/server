@@ -54,6 +54,7 @@ type rec5Settings struct {
 	RunnerLife time.Duration
 }
 
+// Long enough for a loaded machine.
 func defaultRec5Settings() *rec5Settings {
 	return &rec5Settings{CaseTimeout: 6 * time.Minute, ArriveTimeout: 90 * time.Second, RunnerLife: time.Hour}
 }
@@ -78,6 +79,8 @@ type rec5World struct {
 	Auditor   *rec5Auditor
 }
 
+// Runs a case at Ben's laptop, with Claude Code recorded on it and the team's record open, and ends it with the shared
+// close.
 func runRec5(t *testing.T, run func(ctx context.Context, t testing.TB, world *rec5World)) {
 	t.Helper()
 	binary := nativeInst1Ur(t)
@@ -336,6 +339,7 @@ func (self *rec5World) wrote(t testing.TB, name string, said string, record stri
 	return packet
 }
 
+// The Id that a line of the terminal names.
 func rec5Id(t testing.TB, text string) sidecar.Id {
 	t.Helper()
 	id, err := sidecar.ParseId(text)
@@ -500,6 +504,7 @@ func rec5Vaulted(t testing.TB, header *protocol.RecordHeader, vaultId sidecar.Id
 	return id
 }
 
+// See the file's comment.
 func TestE2eUserRec5(t *testing.T) {
 	runRec5(t, func(ctx context.Context, t testing.TB, world *rec5World) {
 		fix := world.FixLimit(ctx, t)

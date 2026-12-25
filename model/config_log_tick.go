@@ -301,16 +301,20 @@ func AppendConfigLogTickTaskPost(
 	return nil
 }
 
-// The open proposals a recovery window holds at the tip that the statement at
-// n signed: its proposal's signature or a cosign's, which is every entry that
-// moves a window (a recovery-key signature) or brings a counted signature,
-// each with the end of its window by the verifier's Recovery values. None
-// for an n that carried no such statement.
-func configLogActivationsMoved(state *sidecar.ConfigState, window time.Duration, n uint64) (proposalIds [][]byte, runAts []time.Time) {
+// The open proposals a recovery window holds at the tip that a statement at
+// one of the positions from first to last signed: its proposal's signature or
+// a cosign's, which is every entry that moves a window (a recovery-key
+// signature) or brings a counted signature, each with the end of its window by
+// the verifier's Recovery values. None where no position there carried such a
+// statement.
+func configLogActivationsMoved(state *sidecar.ConfigState, window time.Duration, first uint64, last uint64) (proposalIds [][]byte, runAts []time.Time) {
+	within := func(n uint64) bool {
+		return first <= n && n <= last
+	}
 	for _, row := range state.PendingProposals() {
-		moved := row.GetWindowEntry() == n
+		moved := within(row.GetWindowEntry())
 		for _, signer := range row.GetSigners() {
-			moved = moved || signer.GetAt() == n
+			moved = moved || within(signer.GetAt())
 		}
 		if moved {
 			proposalIds = append(proposalIds, bytes.Clone(row.GetProposalId()))
@@ -328,7 +332,7 @@ func (self *ConfigLogSequencer) scheduleActivations(ctx context.Context, network
 	if self.settings.Activation == nil || state == nil {
 		return
 	}
-	proposalIds, runAts := configLogActivationsMoved(state, self.recoveryWindow(), n)
+	proposalIds, runAts := configLogActivationsMoved(state, self.recoveryWindow(), n, n)
 	for i, proposalId := range proposalIds {
 		self.settings.Activation(ctx, networkId, proposalId, runAts[i])
 	}
@@ -452,7 +456,9 @@ type AppendConfigLogActivationResult struct {
 
 // The sequencer's Activation hook: schedules the proposal's activation task
 // at runAt, the end of its window. Best effort: a schedule that fails is
-// logged, and the proposal's next signature schedules it again.
+// logged, and the effects task the append owes schedules it again
+// (config_log_effects.go), as after a kill that left the entry landed and
+// nothing scheduled.
 func ScheduleConfigLogActivation(ctx context.Context, networkId server.Id, proposalId []byte, runAt time.Time) {
 	settings := DefaultConfigLogTickSettings()
 	if r := server.HandleError(func() {

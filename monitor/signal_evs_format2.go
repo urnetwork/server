@@ -11,6 +11,12 @@ package monitor
 //     so their passes stay out of the share;
 //   - drop jobs refused {verify} or {mismatch}, urnetwork_evs_drop_jobs{state="refused_verify"|"refused_mismatch"},
 //     over the last 7 days: storage integrity, paged as evs-drop-refused at any hour, the job deleting nothing;
+//   - a late mark of a candidate whose bound the round's horizon had passed, or whose object did not read to show its
+//     bound, urnetwork_evs_drop_late_marks_total{bound="passed"|"unread"} over the last 7 days: a broken fence, paged
+//     as evs-drop-late-mark at any hour. bound="open" is an honest adopter's, marked and kept, and raises nothing;
+//   - a drop job's list file met failing its trailer or layout, urnetwork_evs_drop_index_corrupt_total over the last
+//     day, by any of evs's reads or the job's mark: paged as evs-drop-index-corrupt at any hour, since every read of
+//     the repo's older versions answers 503 until the job's files are written again;
 //   - a drop job executing with no scan or delete progress for an hour: more drops moved into executing than out of
 //     it over the last 7 days, while urnetwork_evs_drop_scan_bytes_total and urnetwork_evs_drop_deletes_total rose
 //     by nothing in the last hour, warns as evs-drop-stalled. §19.8 exempts a job whose cluster is past 50% of
@@ -24,8 +30,7 @@ package monitor
 //     turn-on's DELETEs are counted over the same two weeks as observe's keeps, not only the last day, so the row
 //     stays quiet after a pass that ran: observe stops keeping once purge reads on, so its keeps leave the window no
 //     later than the pass's DELETEs do. Its result label is summed, since a rerun finds what an earlier one deleted
-//     absent. Both are counted per process series rather than by increase() (evsFormat2Query), so a pass short
-//     enough for one push to carry whole still counts;
+//     absent. A pass short enough for one push to carry whole still counts (evsFormat2Query);
 //   - evs-format2-unobservable reports a query Mimir did not answer, or a sidecar.yml whose read failed.
 //
 // The file is read as every service and `sidecarctl evs purge-turn-on` read it (server.CurrentSidecarConfig), and
@@ -38,7 +43,6 @@ import (
 	"context"
 	"fmt"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -58,6 +62,8 @@ const evsFormat2ProbeId = "evs/format2"
 const (
 	evsFormat2ClassSweepShare    = "evs-sweep-deleted-share"
 	evsFormat2ClassDropRefused   = "evs-drop-refused"
+	evsFormat2ClassDropLateMark  = "evs-drop-late-mark"
+	evsFormat2ClassDropCorrupt   = "evs-drop-index-corrupt"
 	evsFormat2ClassDropStalled   = "evs-drop-stalled"
 	evsFormat2ClassTurnOnMissing = "evs-purge-turn-on-missing"
 	evsFormat2ClassUnobservable  = "evs-format2-unobservable"
@@ -91,6 +97,8 @@ const (
 	evsFormat2CheckSweepDeleted = "sweep_deleted"
 	evsFormat2CheckSweepAll     = "sweep_all"
 	evsFormat2CheckDropRefused  = "drop_refused"
+	evsFormat2CheckDropLateMark = "drop_late_mark"
+	evsFormat2CheckDropCorrupt  = "drop_index_corrupt"
 	evsFormat2CheckDropEntered  = "drop_entered"
 	evsFormat2CheckDropLeft     = "drop_left"
 	evsFormat2CheckDropScanned  = "drop_scanned"
@@ -102,32 +110,25 @@ const (
 // The drop states a job leaves executing for (evsservice's DropState labels).
 const evsFormat2DropEndStates = "done|held|observed|cancelled|refused_locked|refused_mismatch|refused_verify"
 
-// The one query: each partition's increase over its window, summed across processes. The turn-on row's two
-// partitions are counted instead: each process pushes its own series (its instance label), which never resets, so
-// a series' count in the window is its largest value there less its value at the window's start, or less zero for a
-// series born inside it. increase() reads a series born at its total as flat, which a turn-on pass that one 15 s
-// push carried whole is, so a pass that ran would read as missing.
+// The one query: each partition's count over its window, summed across processes (sidecarStorageCounted). Every one of
+// these events is rare enough that a series is born by it: a refused job's page would never come from increase(), which
+// reads a series born at its total as flat.
 func evsFormat2Query(environment string, settings *SidecarStorageSettings) string {
-	increase := func(metric string, window time.Duration, check string, by string, matchers ...string) string {
-		expression := "sum" + by + "(increase(" + sidecarStorageSelector(environment, metric, matchers...) + sidecarStorageRange(window) + "))"
-		return sidecarStorageTag(expression, check)
-	}
-	counted := func(metric string, window time.Duration, check string, matchers ...string) string {
-		selector := sidecarStorageSelector(environment, metric, matchers...)
-		inWindow := "max_over_time(" + selector + sidecarStorageRange(window) + ")"
-		atStart := selector + " offset " + strings.Trim(sidecarStorageRange(window), "[]")
-		return sidecarStorageTag("sum("+inWindow+" - ("+atStart+" or "+inWindow+" * 0))", check)
+	counted := func(metric string, window time.Duration, check string, by string, matchers ...string) string {
+		return sidecarStorageTag(sidecarStorageCounted(environment, metric, window, by, matchers...), check)
 	}
 	return sidecarStorageJoin(
-		increase("urnetwork_evs_versionless_sweep_deletes_total", settings.SweepShareWindow, evsFormat2CheckSweepDeleted, "", `pass="evacuation"`, `result="deleted"`),
-		increase("urnetwork_evs_versionless_sweep_deletes_total", settings.SweepShareWindow, evsFormat2CheckSweepAll, "", `pass="evacuation"`),
-		increase("urnetwork_evs_drop_jobs", settings.DropJobLookback, evsFormat2CheckDropRefused, " by (state)", `state=~"refused_verify|refused_mismatch"`),
-		increase("urnetwork_evs_drop_jobs", settings.DropJobLookback, evsFormat2CheckDropEntered, "", `state="executing"`),
-		increase("urnetwork_evs_drop_jobs", settings.DropJobLookback, evsFormat2CheckDropLeft, "", `state=~"`+evsFormat2DropEndStates+`"`),
-		increase("urnetwork_evs_drop_scan_bytes_total", settings.DropProgressWindow, evsFormat2CheckDropScanned, ""),
-		increase("urnetwork_evs_drop_deletes_total", settings.DropProgressWindow, evsFormat2CheckDropDeleted, ""),
-		counted("urnetwork_evs_versionless_observed_total", settings.PurgeTurnOnLookback, evsFormat2CheckObserved),
-		counted("urnetwork_evs_versionless_sweep_deletes_total", settings.PurgeTurnOnLookback, evsFormat2CheckTurnOn, `pass="turn_on"`),
+		counted("urnetwork_evs_versionless_sweep_deletes_total", settings.SweepShareWindow, evsFormat2CheckSweepDeleted, "", `pass="evacuation"`, `result="deleted"`),
+		counted("urnetwork_evs_versionless_sweep_deletes_total", settings.SweepShareWindow, evsFormat2CheckSweepAll, "", `pass="evacuation"`),
+		counted("urnetwork_evs_drop_jobs", settings.DropJobLookback, evsFormat2CheckDropRefused, "state", `state=~"refused_verify|refused_mismatch"`),
+		counted("urnetwork_evs_drop_late_marks_total", settings.DropJobLookback, evsFormat2CheckDropLateMark, "bound", `bound=~"passed|unread"`),
+		counted("urnetwork_evs_drop_index_corrupt_total", settings.DropIndexCorruptLookback, evsFormat2CheckDropCorrupt, ""),
+		counted("urnetwork_evs_drop_jobs", settings.DropJobLookback, evsFormat2CheckDropEntered, "", `state="executing"`),
+		counted("urnetwork_evs_drop_jobs", settings.DropJobLookback, evsFormat2CheckDropLeft, "", `state=~"`+evsFormat2DropEndStates+`"`),
+		counted("urnetwork_evs_drop_scan_bytes_total", settings.DropProgressWindow, evsFormat2CheckDropScanned, ""),
+		counted("urnetwork_evs_drop_deletes_total", settings.DropProgressWindow, evsFormat2CheckDropDeleted, ""),
+		counted("urnetwork_evs_versionless_observed_total", settings.PurgeTurnOnLookback, evsFormat2CheckObserved, ""),
+		counted("urnetwork_evs_versionless_sweep_deletes_total", settings.PurgeTurnOnLookback, evsFormat2CheckTurnOn, "", `pass="turn_on"`),
 	)
 }
 
@@ -202,15 +203,19 @@ func (self *evsFormat2Probe) check(ctx context.Context, env *probeEnv) ([]findin
 func (self *evsFormat2Probe) evaluate(settings *SidecarStorageSettings, samples []*sidecarStorageSample, purge *evsFormat2PurgeReading) []finding {
 	values := map[string]float64{}
 	refused := map[string]float64{}
+	lateMarks := map[string]float64{}
 	for _, sample := range samples {
 		if !sidecarStorageCount(sample.value) {
 			continue
 		}
-		if sample.check == evsFormat2CheckDropRefused {
+		switch sample.check {
+		case evsFormat2CheckDropRefused:
 			refused[sample.label("state")] += sample.value
-			continue
+		case evsFormat2CheckDropLateMark:
+			lateMarks[sample.label("bound")] += sample.value
+		default:
+			values[sample.check] += sample.value
 		}
-		values[sample.check] += sample.value
 	}
 	findings := []finding{}
 
@@ -229,6 +234,22 @@ func (self *evsFormat2Probe) evaluate(settings *SidecarStorageSettings, samples 
 			"refused_verify="+strconv.FormatFloat(verify, 'g', -1, 64)+" refused_mismatch="+strconv.FormatFloat(mismatch, 'g', -1, 64)+" over "+settings.DropJobLookback.String()))
 	} else {
 		findings = append(findings, healthyFinding(evsFormat2ProbeId, tierPage, evsFormat2ClassDropRefused, "drop-jobs"))
+	}
+
+	if passed, unread := lateMarks["passed"], lateMarks["unread"]; 0 < passed || 0 < unread {
+		findings = append(findings, self.format2Finding(settings, evsFormat2ClassDropLateMark, "drop-jobs", "",
+			"a version came to name a drop job's candidate after the horizon had passed its bound: a broken fence, storage integrity; the candidate is marked and stays",
+			"passed="+strconv.FormatFloat(passed, 'g', -1, 64)+" unread="+strconv.FormatFloat(unread, 'g', -1, 64)+" over "+settings.DropJobLookback.String()))
+	} else {
+		findings = append(findings, healthyFinding(evsFormat2ProbeId, tierPage, evsFormat2ClassDropLateMark, "drop-jobs"))
+	}
+
+	if corrupt := values[evsFormat2CheckDropCorrupt]; 0 < corrupt {
+		findings = append(findings, self.format2Finding(settings, evsFormat2ClassDropCorrupt, "drop-lists", "",
+			"a drop job's list file fails its trailer or layout: evs answers 503 for the repo's older versions, and the repo's drop jobs stop, until the job's list files are written again",
+			"reads that met it="+strconv.FormatFloat(corrupt, 'g', -1, 64)+" over "+settings.DropIndexCorruptLookback.String()))
+	} else {
+		findings = append(findings, healthyFinding(evsFormat2ProbeId, tierPage, evsFormat2ClassDropCorrupt, "drop-lists"))
 	}
 
 	entered, left := values[evsFormat2CheckDropEntered], values[evsFormat2CheckDropLeft]
@@ -277,6 +298,14 @@ func (self *evsFormat2Probe) format2Finding(settings *SidecarStorageSettings, cl
 		finding.tier = tierPage
 		finding.sustain = 1
 		finding.action = "{verify}: a bug; set format2's drop to observe (§19.11) and keep the job's dropscan/ files and drops/<repo>/_. {mismatch}: compare its signed list with resolve's, then likewise if resolve erred."
+	case evsFormat2ClassDropLateMark:
+		finding.tier = tierPage
+		finding.sustain = 1
+		finding.action = "A bug: set format2's drop to observe (§19.11) and keep the job's dropscan/ files, drops/<repo>/_ and the ref's records. taskworker's log names the repo and job (page drop_late_mark). A push's fence, a clock or a host's stall let a version adopt what the job had judged closed."
+	case evsFormat2ClassDropCorrupt:
+		finding.tier = tierPage
+		finding.sustain = 1
+		finding.action = "Read the repo and job from evs's or taskworker's log (page drop_index_corrupt), then run `sidecarctl evs drop-reindex <repo_id> <job_id>`: it writes the job's list files again from its snap-0. Then look at the segment cluster that lost the bytes."
 	case evsFormat2ClassSweepShare:
 		finding.sustain = settings.WarnSustain
 		finding.action = "Read the purge's alarms and the committing processes' logs: a purge that misses its candidates leaves them to the sweep; content is never lost by it."

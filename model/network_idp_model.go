@@ -217,17 +217,10 @@ func ValidNetworkIdpIssuer(issuer string) error {
 	return nil
 }
 
-// Whether api may dial address for an IdP: a public unicast address, never a
-// loopback, private, link-local, shared, multicast or unspecified one.
+// Whether api may dial address for an IdP or an audit webhook
+// (PublicInternetAddress).
 func NetworkIdpPublicAddress(address netip.Addr) bool {
-	address = address.Unmap()
-	if !address.IsValid() || address.IsLoopback() || address.IsPrivate() || address.IsLinkLocalUnicast() ||
-		address.IsLinkLocalMulticast() || address.IsInterfaceLocalMulticast() || address.IsMulticast() || address.IsUnspecified() {
-		return false
-	}
-	// 100.64.0.0/10, carrier-grade NAT, which reaches inside networks too
-	sharedPrefix := netip.MustParsePrefix("100.64.0.0/10")
-	return !sharedPrefix.Contains(address)
+	return PublicInternetAddress(address)
 }
 
 // A dialer's Control that refuses every non-public address, so a name that
@@ -599,7 +592,7 @@ func ResolveNetworkSsoLoginInTx(
 		if email != nil {
 			// the id the same IdP was answered when it provisioned the person,
 			// so that its active=false finds them
-			scimUserId = takeNetworkScimUserIdInTx(ctx, tx, idp.NetworkId, strings.TrimSpace(*email), nil, now)
+			scimUserId = takeNetworkScimUserIdInTx(ctx, tx, idp.NetworkId, strings.TrimSpace(*email), now)
 		}
 		var err error
 		member, err = AddNetworkMemberInTx(ctx, tx, &AddNetworkMemberArgs{
