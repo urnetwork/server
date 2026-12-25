@@ -102,6 +102,15 @@ func (self *siteServer) serve(t testing.TB) {
 		}
 		config = strings.ReplaceAll(config, change[0], change[1])
 	}
+	// The key origin serves the compute policy out of ur.io's tree. Rules staged before it did have no such line.
+	config = strings.ReplaceAll(config, "alias /www/preview.ur.io/compute/policy/v1/$1;",
+		fmt.Sprintf("alias %q;", filepath.Join(root, "compute/policy/v1/$1")))
+	// a rule that still read the image's own tree would answer 404 for every file a case puts there
+	for _, tree := range []string{"/www/preview.ur.io", "/www/sidecar.ur.io"} {
+		if strings.Contains(config, tree) {
+			t.Fatalf("ur.io's Nginx rules read %s in a way this server does not move to the case's own files", tree)
+		}
+	}
 	name := filepath.Join(work, "nginx.conf")
 	write(name, []byte(config))
 	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
