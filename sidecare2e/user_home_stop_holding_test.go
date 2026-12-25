@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -258,6 +259,37 @@ func givesUpHome4StopHolding(ctx context.Context, t testing.TB, world *userVaria
 	}
 	stands(sidecar.SidecarMigrationPaused, "the storage's way back to the NAS to wait for her")
 	finishesHome4Move(ctx, t, nas, "the move of a removal given up")
+}
+
+// The hosted store keeps nothing of a network whose storage went home: each repo it has a place of stands as moved,
+// her notes, the config repo and the vaults her devices made among them, so evs frees every one, and the night's count, which
+// her credits would pay (§20.7), then finds no byte. A repo left behind by mistake is one that did not move, or its bytes.
+func freesHome4Hosted(ctx context.Context, t testing.TB, world *userVariantWorld, notesId sdk.Id) {
+	t.Helper()
+	moved, others := featHostedRepoIds(ctx, t, world.World)
+	if 0 < len(others) {
+		t.Fatalf("the hosted store still holds %v of a network that went home", others)
+	}
+	notes, err := sidecar.IdFromBytes(notesId.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, repoId := range []sidecar.Id{featConfigRepoId(ctx, t, world.Network.NetworkId), notes} {
+		if !slices.Contains(moved, repoId) {
+			t.Fatalf("the hosted store does not hold repo %s as moved home", repoId)
+		}
+	}
+	for _, repoId := range moved {
+		freeFeatMovedRepo(ctx, t, world.World, repoId)
+	}
+	nightly, err := newWorldNightlyCount(world.World)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nightly.close()
+	if left, err := nightly.storedByteCount(ctx, world.Network.NetworkId); err != nil || left != 0 {
+		t.Errorf("once evs freed what went home the hosted store still counts %d bytes: %v", left, err)
+	}
 }
 
 // What native held waiting for the store that left it: the commit it pushed is the head of a repo of that name in its own
@@ -609,7 +641,7 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		shown := review.Await("[y/N] ")
 		closing.Screens().Showed("nas", "ur storage migrate", shown)
 		said := []string{laptopName + " keeps its own storage again", "starts from the changes it holds waiting, git commits among them",
-			"Mail and record entries it could not send by then stay on it alone", "until both sides compare the numbers and pair again",
+			"in new repos of the same names, which it makes by itself", "Mail and record entries it could not send by then stay on it alone", "until both sides compare the numbers and pair again",
 			"Everything stored so far stays readable on " + keeperName}
 		if hosted {
 			said = append(said, "stays on "+keeperName+" and becomes that device's own: nothing moves")
@@ -763,14 +795,18 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		if !hosted {
 			closing.keepsItsOwnStore(world.Network, []sidecar.Id{nas.Binding.SidecarId, laptop.Binding.SidecarId, world.Phone.app.Core().Identity().SidecarId})
 		} else if plan := model.GetNetworkStoragePlan(ctx, world.Network.NetworkId); plan.Hosted || !plan.OnCredits {
-			// a compute plan leaves no grace: what api and the hosted store still hold of her network, its log and its
-			// config, stays there on its credits (§20.7; DESIGN-COMPUTE.md §48.11), so they are not held to nothing
+			// a compute plan leaves no grace: what api still holds of her network, its stopped log, stays there on its
+			// credits (§20.7; DESIGN-COMPUTE.md §48.11), so api is not held to nothing, as the hosted store is below
 			t.Errorf("after her plan the network's storage plan is %+v", plan)
 		}
 		closing.leaveOut("each device's log is on its own disk alone, and the case reads it through that device's `ur`",
 			sidecartest.CaseCheckOnce, sidecartest.CaseCheckRecord)
 		closing.leaveOut("the storage left api with the plan, and a store at home files nothing with a service that counts", sidecartest.CaseCheckMoney)
 		closing.finish(ctx, t)
+		if hosted {
+			// last, since it frees what the shared close reads
+			freesHome4Hosted(ctx, t, world, *journey.repoId)
+		}
 		run.Complete()
 	})
 }

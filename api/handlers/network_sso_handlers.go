@@ -16,6 +16,13 @@ func CreateNetworkIdp(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(model.CreateNetworkIdp, w, r)
 }
 
+// POST /network/idp-remove {idp_id?} (§7.6): takes an IdP away from the caller's
+// team, or without one lists the team's. Network class, the Owner's by the role
+// gate.
+func RemoveNetworkIdp(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(model.RemoveNetworkIdp, w, r)
+}
+
 // GET /auth/sso/callback?state=&code=[&error=] (§7.6, TEAM-M6-05): Public,
 // its credential the flow its state names, taken once.
 func NetworkSsoCallback(w http.ResponseWriter, r *http.Request) {

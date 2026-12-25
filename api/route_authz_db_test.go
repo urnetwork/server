@@ -380,6 +380,7 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		// the end of the team's rule that only its IdP signs in
 		"POST /network/sso-required":  {path: "/network/sso-required", body: map[string]any{"required": false}},
 		"POST /network/idp":           {path: "/network/idp", body: map[string]any{"issuer": "https://attacker.example", "client_id": "attacker", "client_auth": "client_secret", "client_secret": "attacker"}},
+		"POST /network/idp-remove":    {path: "/network/idp-remove", body: map[string]any{"idp_id": server.NewId()}},
 		"POST /network/domain-add":    {path: "/network/domain-add", body: map[string]any{"domain": "attacker.example"}},
 		"POST /network/domain-verify": {path: "/network/domain-verify", body: map[string]any{"domain": "attacker.example"}},
 		"POST /network/domain-remove": {path: "/network/domain-remove", body: map[string]any{"domain": "attacker.example"}},
