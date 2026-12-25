@@ -110,7 +110,11 @@ func TestE2eUserCache24(t *testing.T) {
 		if cost, err = agent.ModelSwitchCost(ctx, cheaper.name("off")); err != nil {
 			t.Fatal(err)
 		}
-		over := world.paysFrom(cost, costly, cheaper) * 11 / 10
+		pays := world.paysFrom(cost, costly, cheaper)
+		over := pays * 11 / 10
+		if shown := desk.switchCost(agent, cheaper.name("off")); shown.PaysFromTokens < pays*99/100 || pays*101/100 < shown.PaysFromTokens {
+			t.Fatalf("the app says the cheaper model pays from %d tokens of input still to come, the prices say %d", shown.PaysFromTokens, pays)
+		}
 		if _, changed, err := agent.ChangeModelForPrice(ctx, cheaper.name("off"), over); err != nil || !changed {
 			t.Fatalf("a saving over %d tokens, past the write, kept the model: %v", over, err)
 		}
@@ -125,7 +129,7 @@ func TestE2eUserCache24(t *testing.T) {
 		}
 		price := desk.switchCost(agent, costly.name("off"))
 		if price.From != cheaper.name("off") || price.To != costly.name("off") || price.ContextTokens < userCache24Context ||
-			price.WriteNanoUsd != uint64(price.ContextTokens)*uint64(costly.inputPrice)/1000 || price.WriteNanoUsd <= price.ReadNanoUsd {
+			price.WriteNanoUsd != uint64(price.ContextTokens)*uint64(costly.inputPrice)/1000 || price.WriteNanoUsd <= price.ReadNanoUsd || price.PaysFromTokens != 0 {
 			t.Fatalf("the app shows the switch back as %+v", price)
 		}
 		screen := desk.terminal(ctx, "dana-reader", []*cache21DeskTerminalStep{
