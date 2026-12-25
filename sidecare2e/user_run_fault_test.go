@@ -130,6 +130,11 @@ func userLostPush(nth int, repoIds ...sidecar.Id) sidecart3.T3ApiFault {
 	}}
 }
 
+// Loses the answer to one read of what repoId holds, the nth from now, so its reader must ask again.
+func userLostRead(nth int, repoId sidecar.Id) sidecart3.T3ApiFault {
+	return sidecart3.T3ApiFault{Service: WorldBlockEvs, Method: http.MethodPost, PathPrefix: "/evs/v1/repos/" + sidecar.EvsKeyId(repoId) + "/read", Nth: nth, Count: 1}
+}
+
 // Loses api's answer to one change of a network's signed config that it took, so the device must find its own change in
 // the log rather than make it twice.
 func userLostConfigDelta() sidecart3.T3ApiFault {
