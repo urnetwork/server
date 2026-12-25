@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -22,6 +23,7 @@ import (
 
 	operator "github.com/urnetwork/operator-core"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -255,7 +257,9 @@ func (self *computeLedgerWorld) bookCache20Calls(ctx context.Context, device *si
 // The seller lists both models' cached input at a tenth of their input. Its bill for the month prices one of them
 // there and the other at half. After the month closes, the hourly job reads the bill once against what the charges
 // served: the second model's cached price and blended input move to the bill at the next read of every surface, the
-// first keeps its price, both now marked with the month, and nobody asks the seller anything.
+// first keeps its price, both now marked with the month, and nobody asks the seller anything. Last, a process with no
+// stand-in for the bill reads the one the operator enters in compute_seller_bills.yml: a corrected bill for the month
+// prices the first model at half as well.
 func TestE2eUserCache20(t *testing.T) {
 	qualification := cacheQualificationFor(t, "CACHE-20")
 	closing := qualification.close(t, &cacheRunChecks{
@@ -315,7 +319,8 @@ func TestE2eUserCache20(t *testing.T) {
 		}
 		defer controller.Testing_UseComputeTierProviders(t, seller.ProviderId)()
 		// What a taskworker process does as it starts: its job is bound, and waits until the process has confirmed the policy.
-		start := func() func() {
+		// A nil check is the deployment's own, over compute_seller_bills.yml.
+		start := func(check *computeservice.ComputeCachedPriceCheckArgs) func() {
 			t.Helper()
 			run, err := controller.NewComputeProviderPricesRun(&controller.ComputeProviderPricesArgs{
 				Env: world.env, Clock: jobClock, Log: log.Logger("compute_provider_prices"),
@@ -324,13 +329,7 @@ func TestE2eUserCache20(t *testing.T) {
 						seller.ProviderId: func(*computeservice.ComputeProviderArgs) (computeservice.ComputeProvider, error) { return seller, nil },
 					})
 				},
-				CachedPriceCheck: &computeservice.ComputeCachedPriceCheckArgs{
-					Bills: map[computeservice.ComputeProviderId]computeservice.ComputeSellerBill{seller.ProviderId: bill},
-					Served: func(ctx context.Context, start time.Time, end time.Time) ([]*computemodel.ComputeServedCachedTokens, error) {
-						servedReads = append(servedReads, start)
-						return computemodel.ComputeServedCachedTokenSums(world.env, ctx, start, end)
-					},
-				},
+				CachedPriceCheck: check,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -345,7 +344,14 @@ func TestE2eUserCache20(t *testing.T) {
 				removeJob()
 			}
 		}
-		stop := start()
+		sellersBill := &computeservice.ComputeCachedPriceCheckArgs{
+			Bills: map[computeservice.ComputeProviderId]computeservice.ComputeSellerBill{seller.ProviderId: bill},
+			Served: func(ctx context.Context, start time.Time, end time.Time) ([]*computemodel.ComputeServedCachedTokens, error) {
+				servedReads = append(servedReads, start)
+				return computemodel.ComputeServedCachedTokenSums(world.env, ctx, start, end)
+			},
+		}
+		stop := start(sellersBill)
 		defer func() { stop() }()
 		runCount := int64(0)
 		hourly := func(phase string) {
@@ -417,6 +423,8 @@ func TestE2eUserCache20(t *testing.T) {
 
 		// The month closes and the seller sends its bill, in lines of its own.
 		wantReads := []time.Time{month.AddDate(0, -1, 0), month}
+		// the charges are summed only against a bill that read
+		wantServed := slices.Clone(wantReads)
 		for _, listed := range seller.models {
 			for _, tokens := range []int64{served[listed.id] / 3, served[listed.id] - served[listed.id]/3} {
 				if err := bill.Bill(month, listed.id, tokens, listed.billed); err != nil {
@@ -462,9 +470,9 @@ func TestE2eUserCache20(t *testing.T) {
 		// Later hours, a new taskworker process among them, change nothing and read no bill twice in one process.
 		if qualification.fault(2) == 1 {
 			stop()
-			stop = start()
+			stop = start(sellersBill)
 			requireCache20Row(t, "a new process", readCache20(ctx, t, world, desk), half, half.billed, month)
-			wantReads = append(wantReads, month)
+			wantReads, wantServed = append(wantReads, month), append(wantServed, month)
 			qualification.recovered()
 		}
 		for range 2 {
@@ -474,12 +482,29 @@ func TestE2eUserCache20(t *testing.T) {
 			requireCache20Row(t, "a later day", later, half, half.billed, month)
 			requireCache20Row(t, "a later day", later, tenth, tenth.listed, month)
 		}
-		if reads := bill.Reads(); !slices.Equal(reads, wantReads) || len(servedReads) != len(wantReads) || !slices.Equal(servedReads, wantReads) {
-			t.Fatalf("the bill was read for %v and the charges summed for %v, want %v", bill.Reads(), servedReads, wantReads)
+		if reads := bill.Reads(); !slices.Equal(reads, wantReads) || !slices.Equal(servedReads, wantServed) {
+			t.Fatalf("the bill was read for %v and the charges summed for %v, want %v and %v", bill.Reads(), servedReads, wantReads, wantServed)
 		}
 		if seller.asked.Load() != 0 || seller.listReads.Load() != runCount {
 			t.Fatalf("the seller answered %d questions and %d list reads over %d hourly runs", seller.asked.Load(), seller.listReads.Load(), runCount)
 		}
+
+		// The next process reads the bill where a deployment does. It waits while the operator has entered nothing, and
+		// takes the month's corrected bill, the first model's cached input at half its input, at the first run after.
+		stop()
+		stop = start(nil)
+		hourly("no bill entered")
+		requireCache20Row(t, "no bill entered", readCache20(ctx, t, world, desk), tenth, tenth.listed, month)
+		corrected := tenth.input / 2
+		amount := served[tenth.id] * corrected / 1_000_000
+		defer server.Config.PushSimpleResource(computeservice.ComputeSellerBillFileName, []byte(fmt.Sprintf(
+			"%s:\n  %s:\n    - {model: %s, cached_tokens: %d, cached_usd: %d.%09d}\n",
+			seller.ProviderId, month.Format("2006-01"), tenth.id, served[tenth.id], amount/1_000_000_000, amount%1_000_000_000)))()
+		jobClock.Advance(time.Hour)
+		hourly("the operator's bill")
+		entered := readCache20(ctx, t, world, desk)
+		requireCache20Row(t, "the operator's bill", entered, tenth, corrected, month)
+		requireCache20Row(t, "the operator's bill", entered, half, half.billed, month)
 
 		// The check moves a price for what follows. What each network already paid stands, and no log names either one.
 		for name, statement := range readStatements() {

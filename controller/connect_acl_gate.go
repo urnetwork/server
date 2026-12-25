@@ -11,7 +11,8 @@ package controller
 // from its heads snapshot and the cache's state alone, under DenyPostgresForTest and with no Redis call. Only a reply,
 // a non-companion that b's reach to a alone allows, reads Postgres again: CreateContract then waits for b's origin
 // contract to a with the companion path's bounded wait, and only with a head row and only when reach(a,b) failed
-// (plan-ACL-network-reply-contracts). A gate refusal answers ContractError_NoPermission and is never recorded as the
+// (plan-ACL-network-reply-contracts), and a dial toward another network's sidecar where the policy of either network is
+// its own devices', whose share api's row alone tells (owner decision 816; contractAclShareRowBinds). A gate refusal answers ContractError_NoPermission and is never recorded as the
 // route's rejection, since a grant can activate at any moment.
 //
 // Connect follows api's internal gate surface (sidecar.AclGateApiSource). Api follows its first metadata cluster
@@ -313,6 +314,16 @@ func contractAclReplyOrigin(
 	return false, err
 }
 
+// Whether api's share row binds the pair of a verdict that asks it (sidecar.AclContractVerdict.NeedsShareRow): the
+// source's network, invited, to the destination's, sharing. Read only for a pair AclShareBetween could settle as a
+// share's, a Public one toward a sidecar's own client, so no other contract pays the query.
+func contractAclShareRowBinds(ctx context.Context, details *model.ProvideRelationshipDetails) bool {
+	if details.Mode != model.ProvideModePublic || !details.DestinationStrictExp || details.SourceAcl == nil || details.DestinationAcl == nil {
+		return false
+	}
+	return model.NetworkBridgeShareBinds(ctx, details.DestinationAcl.NetworkId, details.SourceAcl.NetworkId)
+}
+
 // The bounded rejection cause a gate refusal counts under (contractRejectionCauses): acl_unavailable when the gate had
 // no heads snapshot or verified state to decide from, acl_no_permission when the rule refused. The reason itself goes
 // to the V(2) log and the gate's stats, so the counter's reviewed cells stay fixed.
@@ -350,6 +361,9 @@ func contractAclGate(
 				return verdict, nil, err
 			}
 			verdict = verdict.Origin(originStands)
+		}
+		if verdict.NeedsShareRow() {
+			verdict = verdict.ShareRow(contractAclShareRowBinds(ctx, details))
 		}
 		if verdict.Allowed() {
 			return verdict, nil, nil

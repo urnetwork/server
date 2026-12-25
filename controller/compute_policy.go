@@ -120,7 +120,8 @@ type ComputeProviderPricesArgs struct {
 	Env operator.Env
 	// Changes the registry's args before it is built: a test stands its sellers in. nil changes nothing.
 	Registry func(args *computeservice.ComputeProviderRegistryArgs) error
-	// D-CACHE-25's monthly check of each TEE seller's bill. nil checks none, since no seller's bill is read here yet.
+	// D-CACHE-25's monthly check of each TEE seller's bill. nil: the bills this environment's operator enters
+	// (compute_seller_bill.go).
 	CachedPriceCheck *computeservice.ComputeCachedPriceCheckArgs
 	// nil: real time.
 	Clock sidecar.Clock
@@ -148,6 +149,10 @@ func NewComputeProviderPricesRun(args *ComputeProviderPricesArgs) (work.ComputeP
 	log := args.Log
 	if log == nil {
 		log = computePolicyLogger{}
+	}
+	cachedPriceCheck := args.CachedPriceCheck
+	if cachedPriceCheck == nil {
+		cachedPriceCheck = computeSellerBillCheck(env)
 	}
 	registryArgs := &computeservice.ComputeProviderRegistryArgs{
 		Settings: computeTierProviderSettings(),
@@ -179,7 +184,7 @@ func NewComputeProviderPricesRun(args *ComputeProviderPricesArgs) (work.ComputeP
 		Metrics:          metrics,
 		Clock:            args.Clock,
 		Log:              log,
-		CachedPriceCheck: args.CachedPriceCheck,
+		CachedPriceCheck: cachedPriceCheck,
 	})
 	if err != nil {
 		return nil, err

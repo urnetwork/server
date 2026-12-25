@@ -503,6 +503,122 @@ func TestAppleRefundReversesTheLot(t *testing.T) {
 	})
 }
 
+// A refund can overtake the notice and the report of its purchase, whose claims were signed before it: Apple sends a
+// notice again for days, and a device keeps its report. Neither credits the month after its money went back, whether or
+// not anything was credited before; a refund that Apple takes back credits the one that never was.
+func TestAppleRefundBeforeItsPurchaseCreditsNothing(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		store := newTestComputeStoreEnv(tb)
+		apple, _ := newTestComputeAppleStore(store)
+		setProCycleTestData(tb, 10*model.Tib)
+		// Pro is written for a network that has its row
+		network := func(name string) server.Id {
+			networkId := store.network()
+			model.Testing_CreateNetwork(store.ctx, networkId, name, server.NewId())
+			return networkId
+		}
+		notify := func(kind string, claims map[string]any, want bool) {
+			tb.Helper()
+			if processed, err := apple.Notification(store.ctx, testAppleNotification(kind, "", claims)); err != nil || processed != want {
+				tb.Fatalf("%s: credited %t %v", kind, processed, err)
+			}
+		}
+		report := func(claims map[string]any, networkId server.Id, want string) {
+			tb.Helper()
+			if result, err := apple.VerifyTransaction(store.ctx, claims, networkId); err != nil || result.Status != want {
+				tb.Fatalf("a report: %+v %v, want %s", result, err, want)
+			}
+		}
+		renewals := func(networkId server.Id) int64 {
+			return store.count(`SELECT count(*) FROM subscription_renewal WHERE network_id = $1 AND $2 < end_time`, networkId, server.NowUtc())
+		}
+
+		networkId := network("synthetic-refund-never")
+		const never = "5000000000000101"
+		sold := (&testAppleTransaction{transactionId: never, productId: testComputePro, networkId: &networkId, purchase: server.NowUtc()}).claims()
+		notify("REFUND", testAppleRefunded(sold, server.NowUtc()), false)
+		notify("SUBSCRIBED", sold, false)
+		report(sold, networkId, VerifyPurchaseStatusInvalid)
+		if lot := store.lot(sidecarmodel.ComputeMarketAppStore, never); lot != nil || renewals(networkId) != 0 || store.tier(networkId) != nil {
+			tb.Fatalf("a month refunded before its notice came gives the lot %+v, %d of Pro and the tier %+v", lot, renewals(networkId), store.tier(networkId))
+		}
+		notify("REFUND_REVERSED", sold, true)
+		if lot := store.lot(sidecarmodel.ComputeMarketAppStore, never); lot == nil || lot.ReversedTime != nil || renewals(networkId) != 1 {
+			tb.Fatalf("a month whose refund was taken back gives the lot %+v and %d of Pro", lot, renewals(networkId))
+		}
+		report(sold, networkId, VerifyPurchaseStatusAlreadyCredited)
+
+		otherId := network("synthetic-refund-credited")
+		const credited = "5000000000000102"
+		had := (&testAppleTransaction{transactionId: credited, productId: testComputePro, networkId: &otherId, purchase: server.NowUtc()}).claims()
+		notify("SUBSCRIBED", had, true)
+		notify("REFUND", testAppleRefunded(had, server.NowUtc()), false)
+		for range 2 {
+			notify("SUBSCRIBED", had, false)
+			report(had, otherId, VerifyPurchaseStatusInvalid)
+			notify("REFUND_REVERSED", had, false)
+			if lot := store.lot(sidecarmodel.ComputeMarketAppStore, credited); lot == nil || lot.ReversedTime == nil || renewals(otherId) != 0 {
+				tb.Fatalf("a refunded month told again gives the lot %+v and %d of Pro", lot, renewals(otherId))
+			}
+			if tier := store.tier(otherId); tier == nil || tier.State != sidecarmodel.ComputeTierStateEnded {
+				tb.Fatalf("a refunded month told again leaves the tier %+v", tier)
+			}
+		}
+
+		// Apple took the refund back after the month was over: support hears of it
+		lateId := network("synthetic-refund-late")
+		const late = "5000000000000103"
+		over := (&testAppleTransaction{transactionId: late, productId: testComputePro, networkId: &lateId, purchase: server.NowUtc().AddDate(0, -2, 0)}).claims()
+		notify("REFUND", testAppleRefunded(over, server.NowUtc()), false)
+		notify("REFUND_REVERSED", over, false)
+		if lot := store.lot(sidecarmodel.ComputeMarketAppStore, late); lot != nil {
+			tb.Fatalf("a month that is over was credited: %+v", lot)
+		}
+		if onFile := store.count(`SELECT count(*) FROM payment_reconciliation_event WHERE evidence = $1 AND action = 'credit_unfulfillable'`, late); onFile != 1 {
+			tb.Fatalf("a month paid for and never had is on file %d times", onFile)
+		}
+	})
+}
+
+// A refund whose notice is handled while the purchase's own is being credited finds no lot to reverse, and the credit
+// finds the refund once its lot stands: nothing of the month is left, and no Pro was granted.
+func TestAppleRefundWhileItsPurchaseIsCreditedLeavesNothing(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		store := newTestComputeStoreEnv(tb)
+		setProCycleTestData(tb, 10*model.Tib)
+		networkId := store.network()
+		model.Testing_CreateNetwork(store.ctx, networkId, "synthetic-refund-meanwhile", server.NewId())
+		const transactionId = "5000000000000111"
+		sold := (&testAppleTransaction{transactionId: transactionId, productId: testComputePro, networkId: &networkId, purchase: server.NowUtc()}).claims()
+		var apple *ComputeAppleStore
+		refunded := false
+		exists := store.deps.NetworkExists
+		// asked between the credit's look at the refunds on file and its lot
+		store.deps.NetworkExists = func(ctx context.Context, networkId server.Id) (bool, error) {
+			if !refunded {
+				refunded = true
+				if _, err := apple.Notification(ctx, testAppleNotification("REFUND", "", testAppleRefunded(sold, server.NowUtc()))); err != nil {
+					return false, err
+				}
+			}
+			return exists(ctx, networkId)
+		}
+		apple, _ = newTestComputeAppleStore(store)
+		if processed, err := apple.Notification(store.ctx, testAppleNotification("SUBSCRIBED", "INITIAL_BUY", sold)); err != nil || processed || !refunded {
+			tb.Fatalf("a purchase refunded meanwhile: credited %t, refunded %t, %v", processed, refunded, err)
+		}
+		if lot := store.lot(sidecarmodel.ComputeMarketAppStore, transactionId); lot == nil || lot.ReversedTime == nil {
+			tb.Fatalf("a purchase refunded meanwhile keeps the lot %+v", lot)
+		}
+		if pro := store.count(`SELECT count(*) FROM subscription_renewal WHERE network_id = $1`, networkId); pro != 0 {
+			tb.Fatalf("a purchase refunded meanwhile gives Pro %d times", pro)
+		}
+		if tier := store.tier(networkId); tier != nil && tier.State != sidecarmodel.ComputeTierStateEnded {
+			tb.Fatalf("a purchase refunded meanwhile gives the tier %+v", tier)
+		}
+	})
+}
+
 // A purchase naming no network, such as an offer code redeemed in the store, binds as Pro's do: to the network whose
 // app reports it first, its notification waiting for that report, and another network's report of it wrong_network.
 func TestAppleNoAccountTokenBindsAsPro(t *testing.T) {

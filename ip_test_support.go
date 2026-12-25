@@ -3,6 +3,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"sync"
@@ -11,6 +12,24 @@ import (
 
 	mmdb "github.com/oschwald/maxminddb-golang/v2"
 )
+
+// The newest build of an address database (mmdb/geolite2.mmdb, mmdb/places.yml)
+// in the config checkout at configRoot, chosen by the rule the runtime chooses
+// it by: the date's numbers, then the build number behind the plus, of which
+// one day has several. A checkout without one skips the test. The config
+// repository keeps only recent builds, so a test that names one build skips
+// everywhere once that build is deleted.
+func RequireNewestIpResourceForTest(t testing.TB, configRoot string, relPath string) string {
+	t.Helper()
+	paths, err := ResolveResourcePaths(configRoot, "", relPath)
+	if errors.Is(err, ErrResourceNotFound) {
+		t.Skipf("the config checkout has no build of it: %s", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return paths[0]
+}
 
 // Makes GetIpInfo read the GeoLite2 City database at path for the rest of a
 // serial test, whatever the config home holds, and puts the process's reader
@@ -37,6 +56,54 @@ func UseIpDbFileForTest(t testing.TB, path string) {
 		ipDb = previous
 		ipDbDeployed = previousDeployed
 	})
+}
+
+// The ARIN pairs UseArinDatabaseForTest opened, by the path of the latest. A
+// pair maps over a gigabyte, so the tests of one process share one.
+var testArinDatabasePairs sync.Map
+
+// Makes the ARIN lookups read the database at path, with the old one and the
+// manifests beside it, for the rest of a serial test, whatever the config home
+// holds, and puts the process's pair back afterwards. The files are opened as
+// the runtime opens the deployed ones, and stay open for the life of the
+// process, so a lookup still in flight when the test ends reads mapped files.
+func UseArinDatabaseForTest(t testing.TB, path string) {
+	t.Helper()
+	opened, ok := testArinDatabasePairs.Load(path)
+	if !ok {
+		pair, err := openArinDatabasePair(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opened, _ = testArinDatabasePairs.LoadOrStore(path, pair)
+	}
+	pair := opened.(*arinDatabasePair)
+	previous := arinDbPair
+	previousServing := arinServingPair.Load()
+	arinDbPair = func() (*arinDatabasePair, error) {
+		return pair, nil
+	}
+	arinServingPair.Store(pair)
+	t.Cleanup(func() {
+		arinDbPair = previous
+		arinServingPair.Store(previousServing)
+	})
+}
+
+// Makes every address lookup answer as a deployed process does, for the rest
+// of a serial test: from the newest GeoLite2 City build and the newest ARIN
+// pair of the config checkout at configRoot, with no ip_overrides subnet in
+// front of them. For a test that asserts the geography of public addresses
+// where its own config home has only the repository's empty stand-in, or none.
+// A checkout without either database skips the test.
+func UseNewestIpDatabasesForTest(t testing.TB, configRoot string) {
+	t.Helper()
+	// both before either stands in, so a skipped test changed nothing
+	cityPath := RequireNewestIpResourceForTest(t, configRoot, GeoLite2CityResourcePath)
+	arinPath := RequireNewestIpResourceForTest(t, configRoot, arinDatabaseResource)
+	UseNoIpOverridesForTest(t)
+	UseIpDbFileForTest(t, cityPath)
+	UseArinDatabaseForTest(t, arinPath)
 }
 
 // Makes the process have no GeoLite2 City database for the rest of a serial
