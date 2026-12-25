@@ -316,6 +316,11 @@ func (self *networkInvites) create(args *CreateNetworkMemberInviteArgs, clientSe
 				created.SeatsFull, created.ApproverRoles = true, TeamSeatApproverRoles()
 			}
 		}
+		if scimUserId := networkScimUserCreateOfEmailInTx(ctx, tx, byJwt.NetworkId, email, now); scimUserId != nil && server.SidecarInviteScimUserLinked() {
+			// the id the team's IdP knows the person by, for a join past the
+			// queue's 7 days (network_scim_model.go)
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_invite SET scim_user_id = $2 WHERE invite_id = $1`, inviteId, *scimUserId))
+		}
 		event := NewSessionAdminEvent(clientSession, AdminEventActionMemberInviteCreate, AdminEventTargetMemberInvite, &inviteId)
 		AddAdminEventInTx(ctx, tx, event)
 		oweSecurityNetworkAuthorityNoticeInTx(ctx, tx, byJwt.NetworkId, &SecurityNetworkAuthorityChange{
@@ -455,7 +460,14 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 		email := invite.email
 		// a seat for the role the invite names, held to the commit
 		seated := teamSeatOpenInTx(ctx, tx, invite.networkId, invite.role, now)
+		var scimUserId *server.Id
+		if GetNetworkMemberOfUserInTx(ctx, tx, invite.networkId, byJwt.UserId) == nil {
+			scimUserId = takeNetworkScimUserIdInTx(ctx, tx, invite.networkId, email, networkInviteScimUserIdInTx(ctx, tx, inviteId), now)
+		}
 		member, err := AddNetworkMemberInTx(ctx, tx, &AddNetworkMemberArgs{
+			// the person's id at the team's IdP, so that its active=false finds
+			// them (§7.6); nil for a new one
+			MemberId:  scimUserId,
 			NetworkId: invite.networkId,
 			UserId:    byJwt.UserId,
 			Email:     &email,
@@ -516,6 +528,16 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 		return nil, answerErr
 	}
 	return answer, nil
+}
+
+// POST /network/member-invite at a clock and tier a test gives.
+func Testing_CreateNetworkMemberInvite(args *CreateNetworkMemberInviteArgs, clientSession *session.ClientSession, now func() time.Time, tierOf func(ctx context.Context, networkId server.Id) NetworkTier) (*CreateNetworkMemberInviteResult, error) {
+	return (&networkInvites{settings: DefaultNetworkInviteSettings(), now: now, tierOf: tierOf}).create(args, clientSession)
+}
+
+// POST /network/member-invite-accept at a clock and tier a test gives.
+func Testing_AcceptNetworkMemberInvite(args *AcceptNetworkMemberInviteArgs, clientSession *session.ClientSession, now func() time.Time, tierOf func(ctx context.Context, networkId server.Id) NetworkTier) (*AcceptNetworkMemberInviteResult, error) {
+	return (&networkInvites{settings: DefaultNetworkInviteSettings(), now: now, tierOf: tierOf}).accept(args, clientSession)
 }
 
 // Keeps the invite the person's membership of networkId was accepted by, or, for one who is in already, was shown last:
@@ -591,6 +613,15 @@ func SidecarInviteJoinAdmitted(ctx context.Context, networkId server.Id, clientI
 // The user who made the invite, nil for one made before the server kept it.
 func networkInviterInTx(ctx context.Context, tx server.PgTx, inviteId server.Id) (inviterUserId *server.Id) {
 	server.Raise(tx.QueryRow(ctx, `SELECT inviter_user_id FROM network_invite WHERE invite_id = $1`, inviteId).Scan(&inviterUserId))
+	return
+}
+
+// The id the team's IdP knows the invited person by, nil for a person it never provisioned.
+func networkInviteScimUserIdInTx(ctx context.Context, tx server.PgTx, inviteId server.Id) (scimUserId *server.Id) {
+	if !server.SidecarInviteScimUserLinked() {
+		return nil
+	}
+	server.Raise(tx.QueryRow(ctx, `SELECT scim_user_id FROM network_invite WHERE invite_id = $1`, inviteId).Scan(&scimUserId))
 	return
 }
 
