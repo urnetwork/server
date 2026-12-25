@@ -93,6 +93,7 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 			t.Fatalf("ur admin roles of a team that made none: %q", words)
 		}
 		role.claim(ctx, t, "build1")
+		role.version = role.standing(ctx, t)
 		role.requireReach(ctx, t, "cleo", userTeam3RolePort, false)
 
 		// 1. Ana makes the role at her terminal, for Cleo, with the one port of build1 it reaches.
@@ -104,9 +105,9 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 			t.Fatalf("ur admin roles add with its answer lost %t: %v\n%s", lost, err, words)
 		} else if lost {
 			// she is told that no answer came, and her list shows the role all the same
-			role.adopted(ctx, t, role.standing(ctx, t))
+			role.adopted(ctx, t, role.standing(ctx, t), laptop.Binding.SidecarId)
 		} else {
-			role.adopted(ctx, t, userTeam4SavedAt(t, words))
+			role.adopted(ctx, t, userTeam4SavedAt(t, words), laptop.Binding.SidecarId)
 		}
 		if listed := laptop.Terminal(ctx, t, "admin", "roles").Finish(); strings.Count(listed, "group:"+userTeam3RoleName) != 1 {
 			t.Fatalf("ur admin roles lists the role as %q", listed)
@@ -116,7 +117,9 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 			t.Fatalf("ur admin roles add shows no range: %q", words)
 		}
 		closing.Screens().Showed("ana's laptop", "ur admin roles add", words)
-		closing.Screens().Says("ana's laptop", "ur admin roles add", userTeam3RoleName, strings.ToLower(cleo.Email), fmt.Sprintf("tcp:%d", userTeam3RolePort))
+		// she signs for the member the server's directory says Cleo's email is, so the change names it before she confirms
+		closing.Screens().Says("ana's laptop", "ur admin roles add", userTeam3RoleName, strings.ToLower(cleo.Email), fmt.Sprintf("tcp:%d", userTeam3RolePort),
+			fmt.Sprintf("user %s is member %s (member)", strings.ToLower(cleo.Email), cleo.MemberId))
 		ranged := netip.MustParsePrefix(shown[1])
 		block := role.bridges.block
 		if ranged.Bits() != 24 || !block.Contains(ranged.Addr()) || ranged.Addr() == block.Addr() {
@@ -126,9 +129,9 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 		// 2. Her phone's Team screen shows the same role, and puts Eli in it.
 		role.awaitOnPhone(ctx, t, phone, ranged, 1, 0)
 		over = run.Disturb(t, world, 1, 2, userLostConfigBase())
-		version := role.addOnPhone(ctx, t, phone, eli.Email, run.Picks(1, 2))
+		version := role.addOnPhone(ctx, t, phone, eli, run.Picks(1, 2))
 		over()
-		role.adopted(ctx, t, version)
+		role.adopted(ctx, t, version, phone.app.Core().Identity().SidecarId)
 
 		// 3. A device's first address is in its first role's range, and one in no role's stays out of it.
 		for _, name := range []string{"cleo", "eli"} {
@@ -155,14 +158,8 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 		if words, err = role.change(ctx, t, "rm", userTeam3RoleName); err != nil {
 			t.Fatalf("ur admin roles rm: %v\n%s", err, words)
 		}
-		role.adopted(ctx, t, userTeam4SavedAt(t, words))
-		if err := open.SetReadDeadline(time.Now().Add(35 * time.Second)); err != nil {
-			t.Fatal(err)
-		}
-		var timeout net.Error
-		if _, err := reader.ReadByte(); err == nil || errors.As(err, &timeout) && timeout.Timeout() {
-			t.Errorf("Cleo's open connection outlives her role: %v", err)
-		}
+		role.adopted(ctx, t, userTeam4SavedAt(t, words), laptop.Binding.SidecarId)
+		role.requireEnded(t, "cleo", open, reader, userTeam3RolePort)
 		for _, name := range []string{"cleo", "eli"} {
 			role.requireReach(ctx, t, name, userTeam3RolePort, false)
 		}
@@ -187,6 +184,8 @@ type userTeam3Role struct {
 	wires     map[string]*itBridgeDevice
 	services  map[uint16]*itBridgeService
 	addresses map[*itBridgeDevice]netip.Addr
+	// the log's position at the last change of the role
+	version uint64
 }
 
 // The wires of devices on the team's private network, and a service on both of build1's ports.
@@ -307,8 +306,9 @@ func (self *userTeam3Role) standing(ctx context.Context, t testing.TB) uint64 {
 	return client.Pin().GetVersion()
 }
 
-// Every device takes the log at version, the one a save put its change in force from.
-func (self *userTeam3Role) adopted(ctx context.Context, t testing.TB, version uint64) {
+// Every device takes the log at version, the one a save put its change in force from, and the log names signer, the
+// device the change was made on, for a config head since the change before it.
+func (self *userTeam3Role) adopted(ctx context.Context, t testing.TB, version uint64, signer sidecar.Id) {
 	t.Helper()
 	if err := self.team.Sync(ctx, version); err != nil {
 		t.Fatal(err)
@@ -317,6 +317,13 @@ func (self *userTeam3Role) adopted(ctx context.Context, t testing.TB, version ui
 		self.bridges.FailProgress(t, "the devices take the role", err, nil)
 	}
 	self.laptop.AwaitConfig(ctx, t, version)
+	entries := sidecar.AclLog(self.ana.Follower().Client().State())
+	if !slices.ContainsFunc(entries, func(entry sidecar.AclLogEntry) bool {
+		return self.version < entry.N && entry.N <= version && entry.SignerSidecarId == signer
+	}) {
+		t.Fatalf("the log names no config head of %s past %d through %d: %+v", signer, self.version, version, entries)
+	}
+	self.version = version
 }
 
 // Ana's phone lists the role in the range her terminal showed, with its people and the addresses in use, once it has read
@@ -343,11 +350,12 @@ func (self *userTeam3Role) awaitOnPhone(ctx context.Context, t testing.TB, phone
 	})
 }
 
-// Ana puts email in the role on her phone's Team screen, which plans the change, shows it and saves it. The answer is
-// the version it is in force from; with the save's answer lost the phone says that none came.
-func (self *userTeam3Role) addOnPhone(ctx context.Context, t testing.TB, phone *userSdkPhone, email string, lost bool) uint64 {
+// Ana puts person in the role on her phone's Team screen, which plans the change, shows it with the one member it newly
+// names, and saves it. The answer is the version it is in force from; with the save's answer lost the phone says that
+// none came.
+func (self *userTeam3Role) addOnPhone(ctx context.Context, t testing.TB, phone *userSdkPhone, person *WorldTeamMember, lost bool) uint64 {
 	t.Helper()
-	request := &sidecar.TeamRoleRequest{Name: userTeam3RoleName, AddPeople: []string{email}}
+	request := &sidecar.TeamRoleRequest{Name: userTeam3RoleName, AddPeople: []string{person.Email}}
 	ask := func(call func(requestJson string) (string, error), reply any) (string, error) {
 		encoded, err := json.Marshal(request)
 		if err != nil {
@@ -364,7 +372,9 @@ func (self *userTeam3Role) addOnPhone(ctx context.Context, t testing.TB, phone *
 		Plan *sidecar.TeamRolePlanAnswer `json:"plan"`
 	}{}
 	if words, err := ask(phone.app.Team().PlanOwnRole, planned); err != nil || !planned.Ok || planned.Plan == nil ||
-		planned.Plan.Role == nil || len(planned.Plan.Role.People) != 2 || planned.Plan.PreviewOnly {
+		planned.Plan.Role == nil || len(planned.Plan.Role.People) != 2 || planned.Plan.PreviewOnly || planned.Plan.Rules == nil ||
+		len(planned.Plan.Rules.Resolutions) != 1 || planned.Plan.Rules.Resolutions[0].Text != strings.ToLower(person.Email) ||
+		planned.Plan.Rules.Resolutions[0].Id != person.MemberId.String() {
 		t.Fatalf("the phone's plan: %s, %v", words, err)
 	}
 	request.Digest = planned.Plan.Digest
@@ -400,6 +410,29 @@ func (self *userTeam3Role) dial(ctx context.Context, t testing.TB, name string, 
 	return conn, reader
 }
 
+// name's open connection to build1's port is at its end: what she sends next reaches nobody and is answered with a
+// reset, by her own device where that took the change first (DESIGN.md D-BRIDGE-7), and build1's reset, where it
+// was the first, has ended it already. An idle end hears of the change only so.
+func (self *userTeam3Role) requireEnded(t testing.TB, name string, conn net.Conn, reader *bufio.Reader, port uint16) {
+	t.Helper()
+	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	arrivals := len(self.services[port].Arrivals())
+	address := netip.AddrPortFrom(self.addresses[self.wires["build1"]], port)
+	_, err := conn.Write(itBridgeRequest(name, self.bridges.nonce(), address.String()))
+	if err == nil {
+		_, err = reader.ReadByte()
+	}
+	var timeout net.Error
+	if err == nil || errors.As(err, &timeout) && timeout.Timeout() {
+		t.Errorf("%s's open connection outlives the role: %v", name, err)
+	}
+	if len(self.services[port].Arrivals()) != arrivals {
+		t.Errorf("a line %s sent after the role went reached build1's port %d", name, port)
+	}
+}
+
 // name's device reaches build1's port, or has its connection refused at the first try.
 func (self *userTeam3Role) requireReach(ctx context.Context, t testing.TB, name string, port uint16, reaches bool) {
 	t.Helper()
@@ -411,9 +444,14 @@ func (self *userTeam3Role) requireReach(ctx context.Context, t testing.TB, name 
 	arrivals := len(self.services[port].Arrivals())
 	attempt, cancel := context.WithTimeout(ctx, self.bridges.settings.AttemptTimeout)
 	defer cancel()
-	if conn, err := self.wires[name].currentWire().DialTcp(attempt, netip.AddrPortFrom(self.addresses[self.wires["build1"]], port)); err == nil {
+	conn, err := self.wires[name].currentWire().DialTcp(attempt, netip.AddrPortFrom(self.addresses[self.wires["build1"]], port))
+	// the tunnel's stack words a refusal, which a dial that goes nowhere never gets
+	var refused *net.OpError
+	if err == nil {
 		conn.Close()
 		t.Errorf("%s reaches build1's port %d", name, port)
+	} else if !errors.As(err, &refused) || refused.Err == nil || refused.Err.Error() != "connection was refused" {
+		t.Errorf("%s's dial of build1's port %d ends with no refusal: %v", name, port, err)
 	}
 	if len(self.services[port].Arrivals()) != arrivals {
 		t.Errorf("a line of %s's reached build1's port %d", name, port)
