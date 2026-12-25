@@ -1258,6 +1258,7 @@ user stack hosted sidecare2e TestE2eUserTeam1InTheApp TestE2eUserTeam2MovesDeeAn
 user stack hosted sidecare2e TestE2eUserTeam3EveryWayInWaitsForBen tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam3OwnRole tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam1DesktopJoins tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserTeam1SignsInToTheOtherTeam tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam4NarrowsAContractor tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScope1
 user stack default sidecare2e TestE2eUserScope2 TestE2eUserScope2EveryModel
