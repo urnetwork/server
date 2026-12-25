@@ -108,6 +108,7 @@ func (self *mailDnsTwin) state(t testing.TB, ctx context.Context, owner string, 
 	return state
 }
 
+// FS-151 with its fault-free twin, for a network that serves no mail and for one that does.
 func TestMailDnsScheduleTwin(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		for _, mail := range []bool{false, true} {

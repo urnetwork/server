@@ -5,6 +5,7 @@
 // phone's find says the repo is being indexed and never answers a short list as if it were whole. Then the laptop's
 // daemon runs again, and by its own timer, with no hand on it, brings the names up; the phone finds the first file and
 // the last.
+
 package sidecare2e
 
 import (
@@ -31,6 +32,7 @@ func quickenUserFileIndexes(_ string, device *sidecar.SidecarSettings) {
 	device.Search.RemoteServe = true
 }
 
+// FILE-1 after a long time away: what this file's head tells.
 func TestE2eUserFile1IndexedAfterLongAway(t *testing.T) {
 	fixture := defaultUserFileSettings()
 	runUserFileReach(t, &userFileReachArgs{caseId: "FILE-1", name: "dana-returns",
