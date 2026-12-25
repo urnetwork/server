@@ -96,7 +96,7 @@ func CheckoutTeamSeats(args *CheckoutTeamSeatsArgs, clientSession *session.Clien
 		return teamCheckoutRefusal(PurchaseErrorCodeCheckoutUnavailable, "Checkout is not configured.")
 	}
 	failed := func(what string, err error) (*TeamCheckoutResult, error) {
-		glog.Errorf("[stripe][team]seat checkout of network %s: %s: %v\n", networkId, what, err)
+		glog.Errorf("[stripe][team]seat checkout of network %s: %s: %v\n", networkId, what, computeStripeError(err))
 		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, teamSeatStripeMessage)
 	}
 	// a purchase another person of the Team paid, whose invoice has not come yet
@@ -114,7 +114,7 @@ func CheckoutTeamSeats(args *CheckoutTeamSeatsArgs, clientSession *session.Clien
 	if err != nil {
 		return failed("could not read the customer", err)
 	}
-	checkouts := stripecheckout.Client{B: stripe.GetBackend(stripe.APIBackend), Key: key}
+	checkouts := stripecheckout.Client{B: teamSeatStripeBackend(), Key: key}
 	history := &stripe.CheckoutSessionListParams{Customer: stripe.String(customerId)}
 	history.Context = ctx
 	history.AddExpand("data.subscription")
