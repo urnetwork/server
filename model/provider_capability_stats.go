@@ -197,8 +197,8 @@ func foldProviderCapabilityKeyExchanges(keyExchanges map[string]int64) map[strin
 	return folded
 }
 
-// The probe's sweep population (providerCapabilityProbePageSql), each client
-// once however many reliability rows or keys it has. Evidence measured at or
+// The active top-level clients that hold a public provide key and are connected
+// and valid, each once however many reliability rows or keys it has. Evidence measured at or
 // before the staleness cutoff is stale, as the gate classifies it
 // (classifyProviderModernEvidence); measured_at holds naive utc.
 const providerCapabilityStatsSql = `

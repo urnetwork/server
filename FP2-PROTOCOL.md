@@ -2338,8 +2338,8 @@ panel 172 (PQ outcomes). Test: grafana/url_probe_fp2_evidence_dashboard_test.go.
 - D42, rolling now, is server a151cee8d. It contains step 1 only.
 - Step 2 (86553321d) ships in the next server release.
 
-**Follow-up after the retirement:** remove monitor §2.19g and the model's
-capability-probe page query.
+**Follow-up after the retirement:** the monitor's capability-probe signal and
+the model's capability-probe page query are removed.
 
 ### 13.3 Workstream C: connect
 

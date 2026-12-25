@@ -357,8 +357,6 @@ var alertClassKinds = map[string]alertClassKind{
 	"backup-archive-writer-active-during-recovery":        incidentAlertClass,
 	"backup-archive-writer-failed":                        incidentAlertClass,
 	"canary-dead":                                         incidentAlertClass,
-	"capability-probe-disabled-pass":                      incidentAlertClass,
-	"capability-probe-stalled":                            incidentAlertClass,
 	"client-buffers":                                      incidentAlertClass,
 	"clients-spike":                                       incidentAlertClass,
 	"close-duration-overrun":                              incidentAlertClass,

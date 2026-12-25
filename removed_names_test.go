@@ -43,6 +43,11 @@ var removedNames = []removedName{
 	// every subnet follows the latency split
 	{name: "runSubnetLatencyShadow"},
 	{name: "subnetLatencySplitEverySubnetFrom"},
+	// what was left of the capability probe after its task was retired: the
+	// monitor's signal, its page query and the settings nothing reads
+	{name: "NewCapabilityProbeSignal"},
+	{name: "GetProviderCapabilityProbePage"},
+	{name: "capability_probe.yml"},
 }
 
 // No Go source outside tests holds a removed name as a word of its own, in

@@ -70,11 +70,8 @@ var ProviderModernGateBuckets = []string{
 	RankModeSpeed,
 }
 
-// How long the latest observation decides a provider. The capability probe
-// measures a provider of Quality or Speed again once its evidence is three
-// days old by default (capability_probe.yml), and its settings refuse a
-// refresh that, delayed by one sweep interval, would not land inside this
-// window. The window only has to outlast measurements that observe nothing,
+// How long the latest observation decides a provider. The URL probe measures
+// a provider again far more often. The window only has to outlast measurements that observe nothing,
 // a probe outage or a provider that could not be reached, while a capability
 // changes only when the provider's app changes; a downgrade shows at the
 // provider's next measurement. Evidence exactly this old is stale, as a URL

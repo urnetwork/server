@@ -1031,9 +1031,6 @@ clarifications. Each is addressed here.
     - `ModernShareDropped` warns and `ModernShareCollapsed` pages on the
       online modern share, the eight-hour case;
     - `FreshEvidenceDropped` warns on the share with fresh evidence.
-
-    The monitor's page (SIGNALS.md §2.19g) watches the retired capability
-    probe.
 - **Network-only supply.** Since 2026-11-13 no declaration counts, so a
   network-only provider without fresh evidence drops out of modern-only and
   post-quantum answers. Its own network's requests without those fields still

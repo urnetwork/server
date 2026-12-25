@@ -124,7 +124,6 @@ func NewSignals() []Signal {
 		NewDerivedLocationsSignal(),
 		NewControlRoutePressureSignal(),
 		NewUrlProbeCoverageSignal(),
-		NewCapabilityProbeSignal(),
 		NewEgressDestinationPoolSignal(),
 		NewStaleContractsSignal(),
 		NewPaymentReconciliationSignal(),
