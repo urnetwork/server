@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// NET-7: Dana's laptop leaves for the internet through the exit server of Ana's Team, first as she chooses and then as
+// the Team requires.
+
 package sidecare2e
 
 import (
@@ -39,6 +42,8 @@ type net7Home struct {
 	rule   string
 }
 
+// Makes the Team, with a policy that sends its members' egress through Ana's server, and turns that server into an
+// exit. Returns once Dana's laptop lists the exit's rule.
 func newNet7Home(ctx context.Context, t testing.TB, world *userVariantWorld, closing *caseClose) *net7Home {
 	t.Helper()
 	acme := newUserNetTeam(ctx, t, world, closing, "acme")

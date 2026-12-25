@@ -77,6 +77,7 @@ type merge8OlderLog struct {
 	*sidecar.RecordApprovals
 }
 
+// Reads each request's bytes again as that release does, which knows no version from the sign-in fields on.
 func (self merge8OlderLog) Pending(ctx context.Context) ([]*sidecar.RecordPendingApproval, error) {
 	rows, err := self.RecordApprovals.Pending(ctx)
 	for _, row := range rows {
@@ -186,6 +187,7 @@ func (self *merge8Desk) shown(ctx context.Context, t testing.TB, who *merge8Appr
 	return shown
 }
 
+// Checks until it holds. Past the world's bound for its sites it fails with what the last check said.
 func (self *merge8Desk) await(ctx context.Context, t testing.TB, what string, check func(ctx context.Context) error) {
 	t.Helper()
 	settings := self.world.stack.settings.Tls

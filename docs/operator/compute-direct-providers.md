@@ -165,6 +165,29 @@ stay until then too.
   let the day's calls settle, and move the balance first, since it stands under the
   old key. Then change both files and deploy compute.
 
+## The TEE sellers' monthly bills
+
+taskworker compares each TEE model's cached price with what its seller billed. No seller
+sends a bill to a program, so enter it by hand: once the month's invoice, or the account's
+usage export, is final, write the cached input tokens and their amount for each model into
+`compute_seller_bills.yml` in the services' `config/<env>/`:
+
+```yaml
+chutes:
+  2026-12:
+    - model: zai-org/GLM-5.2-TEE   # the seller's own id
+      cached_tokens: 1200000000
+      cached_usd: 84.12
+```
+
+- A month that billed no cached token is `2026-12: []`. A seller or month that is not in
+  the file is still awaited: nothing is logged, and the prices stay as they are.
+- The month is read at the first hourly run once it closed 48 hours ago. taskworker's log
+  then says, for each model, that the bill confirms its price, or needs review.
+- One entry that is wrong refuses the whole file. The log names it each hour.
+- To correct a month that was read already, change the file and restart taskworker.
+- Only the newest closed month is read, so enter it before the next one closes.
+
 ## The web page: two release steps
 
 Both are closed by default and are opened for each environment by itself. Do the first
@@ -172,8 +195,9 @@ before the second.
 
 **`browser_origins` in `config/<env>/connect.yml`.** The platform admits a browser's
 WebSocket only from an origin listed here. Without it the page works, but hears no
-change as it happens and reads its config log once an hour, and a Community network's
-browser cannot reach a store another device holds.
+change as it happens: it asks for what changed every 15 seconds while a tab of it is
+looked at, and once an hour otherwise. A Community network's browser cannot reach a
+store another device holds.
 
 ```yaml
 browser_origins:

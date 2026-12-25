@@ -1,5 +1,7 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// REC-1 where Dana quits ur's daemon while her record still has entries to send.
+
 package sidecare2e
 
 import (
@@ -20,7 +22,8 @@ var userRecQuitMost = sidecar.DefaultRecordIndexSettings().FlushTimeout + 10*tim
 
 // REC-1 with a daemon that Dana quits while her record still has entries to send. With evs answering, her phone reads the
 // session with the laptop off. With no network, with an evs that takes each call and answers none, and with a full disk,
-// the daemon ends in time all the same, and what waited is on her phone once after its next start.
+// the daemon ends in time all the same, and what waited is on her phone once after its next start. That start comes while
+// the disk is still full, and the daemon goes on by itself once there is room.
 func TestE2eUserRec1Quits(t *testing.T) {
 	run := newUserVariantRun(t, "REC-1", userVariantHosted)
 	disk := newUserStoreSmallDisk(t)
@@ -58,6 +61,8 @@ func TestE2eUserRec1Quits(t *testing.T) {
 			before func() (mend func(), met func() bool)
 			// breaks what the daemon keeps in, once the session is over, and answers what mends it
 			after func() (mend func())
+			// the next daemon starts before it is mended
+			starts bool
 		}{
 			{
 				name: "tuesday", how: "no network",
@@ -78,9 +83,10 @@ func TestE2eUserRec1Quits(t *testing.T) {
 			{
 				name: "thursday", how: "a full disk",
 				after: func() func() {
-					desk.closing.Surprises().Expect("a full disk is an error of the laptop's own daemon", sidecartest.CaseSurpriseAlarm, "no space left on device", 0, 64)
+					desk.closing.Surprises().Expect("a full disk is an error of the laptop's own daemon", sidecartest.CaseSurpriseError, "no space left on device", 0, 64)
 					return disk.fill(t)
 				},
+				starts: true,
 			},
 		} {
 			// a daemon is up before its surroundings break, as `ur` starts one by itself
@@ -102,6 +108,15 @@ func TestE2eUserRec1Quits(t *testing.T) {
 				t.Fatalf("with %s: %v", waits.how, err)
 			}
 			desk.quit(t, waits.how)
+			started := []int{}
+			if waits.starts {
+				// a command starts the daemon, whatever it can answer with no room to write
+				output, err := laptop.run(ctx, "record", "log", "status")
+				if started = laptop.daemons(); len(started) != 1 {
+					t.Fatalf("with %s the laptop runs the daemons %v after ur record log status: %v\n%s", waits.how, started, err, output)
+				}
+				t.Logf("with %s ur record log status answered %q, %v", waits.how, output, err)
+			}
 			mend()
 			// and the first push of what waited is refused, or its answer lost
 			disturbed := run.DisturbDevice(t, desk.userVariantWorld, uint64(index), 3, userVariantPushOf(laptop.Name))
@@ -112,6 +127,9 @@ func TestE2eUserRec1Quits(t *testing.T) {
 				return userRecClosed(run)
 			})
 			desk.awaitPhoneRun(ctx, t, sessionId, userRecPhoneHolds([]string{asked}, nil))
+			if running := laptop.daemons(); waits.starts && !slices.Equal(running, started) {
+				t.Errorf("the daemons %v sent what waited, not %v, which started with %s", running, started, waits.how)
+			}
 			disturbed()
 		}
 

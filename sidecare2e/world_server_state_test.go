@@ -64,7 +64,7 @@ func worldVerifyNetwork(ctx context.Context, networkId server.Id, pro bool, byte
 
 // Puts a Community network on a compute plan, or takes the plan back: its row and the marker of its Pro, by which api
 // names the hosted store to the network's devices. It grants no data and no Pro cycle. Taken back, the network is on
-// Community and was never on credits.
+// Community and was never on credits, and the marker is a grant that ended years ago.
 func worldNameHostedStore(ctx context.Context, networkId server.Id, named bool) error {
 	return worldNameHostedStoreOver(ctx, networkId, named, model.NetworkTierFree)
 }
@@ -72,17 +72,11 @@ func worldNameHostedStore(ctx context.Context, networkId server.Id, named bool) 
 // See worldNameHostedStore: for a network that is on tier without the compute plan.
 func worldNameHostedStoreOver(ctx context.Context, networkId server.Id, named bool, tier model.NetworkTier) (returnErr error) {
 	reference := "fixture-join-" + networkId.String()
-	if !named {
-		// the plan's balance stays while the journal holds debits of it, which the taskworker applies within the minute
-		if err := worldFlushServiceDebits(ctx); err != nil {
-			return fmt.Errorf("apply the debits of the hosted store's balance: %w", err)
-		}
-	}
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			if !named {
 				server.RaisePgResult(tx.Exec(ctx, `DELETE FROM compute_tier WHERE network_id = $1 AND market_ref = $2`, networkId, reference))
-				server.RaisePgResult(tx.Exec(ctx, `DELETE FROM transfer_balance WHERE network_id = $1 AND purchase_token = $2`, networkId, reference))
+				worldEndPlanBalancesInTx(ctx, tx, networkId, reference)
 				return
 			}
 			tier = model.NetworkTierPro
@@ -97,7 +91,7 @@ func worldNameHostedStoreOver(ctx context.Context, networkId server.Id, named bo
 				NetworkId: networkId, StartTime: now, EndTime: end, StartBalanceByteCount: controller.SupporterPeriodTransferBalance,
 				BalanceByteCount: controller.SupporterPeriodTransferBalance, Pro: true, PurchaseToken: reference,
 			})
-		})
+		}, server.TxReadCommitted)
 		model.Testing_ExpireNetworkTierCache(ctx, networkId)
 		if plan := model.GetNetworkStoragePlan(ctx, networkId); !plan.PlanRules || plan.Tier != tier || plan.Hosted != named || plan.OnCredits != named {
 			returnErr = fmt.Errorf("network %s's storage plan is %+v, want %s and hosted %t", networkId, plan, tier, named)
@@ -106,6 +100,22 @@ func worldNameHostedStoreOver(ctx context.Context, networkId server.Id, named bo
 		returnErr = fmt.Errorf("naming the hosted store: %w", err)
 	})
 	return
+}
+
+// Makes each Pro balance that a fixture's plan gave networkId a free grant that ended ten years ago, as a Community
+// network has its past days' grants behind it: no Pro, no purchase, and in the window of no debit, contract or Pro
+// cycle. purchaseToken names the one plan's balances, and empty takes every plan's. The rows stay. The network's devices
+// go on asking evs for news and closing contracts while a case takes the plan away, each journals a debit of the
+// balance it found (§20.6), and a balance with one waiting is refused its deletion (db_service_debit_journal.go). A
+// flush before the deletion only makes that rarer. tx is read committed, so a flush that debits a balance meanwhile is
+// waited for.
+func worldEndPlanBalancesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, purchaseToken string) {
+	server.RaisePgResult(tx.Exec(ctx, `
+		UPDATE transfer_balance
+		SET start_time = start_time - interval '10 years', end_time = end_time - interval '10 years',
+			pro = false, grant_kind = NULL, purchase_token = NULL
+		WHERE network_id = $1 AND pro AND ($2::text = '' OR purchase_token = $2::text)
+	`, networkId, purchaseToken))
 }
 
 // Moves the isolated world's one Pro balance out of its window while

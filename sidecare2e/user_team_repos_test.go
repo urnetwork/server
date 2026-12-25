@@ -1,5 +1,7 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// TEAM-1: the directory and the team record, which the Team's devices file with nobody asked.
+
 package sidecare2e
 
 import (
@@ -68,20 +70,20 @@ func TestE2eUserTeam1FilesItsRepos(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// or its answer to the deletion, which the laptop then calls pending: filed as the act Ana confirmed, which the
-		// product keeps, and not by the world's poster, which keeps nothing. The log holds it once, and evs follows it once
+		// filed by the laptop's own act, as `ur evs delete` files it, and not by the world's poster, which keeps nothing it
+		// heard no answer to
+		record = record.FiledBy(ana.Sidecar().ConfirmedStatements(nil))
+		// or its answer to the deletion, which the laptop then calls pending. The log holds it once, and evs follows it once
 		// Ana asks again
 		if qualification.falls() {
 			lost := qualification.put(t, world, userLostStatement(ana.Sidecar().Identity().ClientId))
-			if err := record.FiledBy(ana.Sidecar().ConfirmedStatements(nil)).Delete(ctx, false); !errors.Is(err, sidecar.ErrSidecarActPending) {
+			if err := record.Delete(ctx, false); !errors.Is(err, sidecar.ErrSidecarActPending) {
 				t.Fatalf("Ana deletes the team record and no answer comes: %v", err)
 			}
 			lost()
 			userPostAgain(ctx, t, ana.Sidecar())
-			// the laptop reads its own deletion in the log, so it files no second one
-			if err := team.Sync(ctx, userTeamTip(ctx, t, ana)); err != nil {
-				t.Fatal(err)
-			}
+			// the laptop has read its deletion in the log by the time she asks, so it files no second one
+			userTeamTip(ctx, t, ana)
 		}
 		if err := record.Delete(ctx, false); err != nil {
 			t.Fatalf("Ana deletes the team record: %v", err)

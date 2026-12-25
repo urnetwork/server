@@ -30,6 +30,9 @@ type siteServer struct {
 	Files map[string][]byte
 	// The key origin's four files, or "" for a case with none.
 	KeyOrigin string
+
+	// where ur.io's tree stands once it is served
+	root string
 }
 
 // Starts it for the test's time. Only where things are changes: the port, the folders, the brotli module, and
@@ -55,6 +58,7 @@ func (self *siteServer) serve(t testing.TB) {
 		}
 	}
 	root, keyOrigin, hashes := filepath.Join(work, "www"), filepath.Join(work, "key-origin"), filepath.Join(self.Rules, "ur-io-csp-hashes.conf")
+	self.root = root
 	for from, to := range map[string]string{self.Pages: root, self.KeyOrigin: filepath.Join(keyOrigin, "v1")} {
 		if err := os.MkdirAll(to, 0o700); err != nil {
 			t.Fatal(err)
@@ -136,6 +140,21 @@ func (self *siteServer) serve(t testing.TB) {
 			t.Fatal("ur.io's Nginx did not answer")
 		case <-ready.C:
 		}
+	}
+}
+
+// Puts a file at its path in ur.io's tree while the site is served. A client finds none of it or all of it.
+func (self *siteServer) publish(t testing.TB, name string, data []byte) {
+	t.Helper()
+	place := filepath.Join(self.root, name)
+	if err := os.MkdirAll(filepath.Dir(place), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(place+".part", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(place+".part", place); err != nil {
+		t.Fatal(err)
 	}
 }
 

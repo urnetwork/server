@@ -26,6 +26,7 @@ const (
 	userPayRoomDebit   = userPayRoomSeconds * userPayRoomHourly / 3600
 )
 
+// See the file's comment.
 func runUserPayCampaign(ctx context.Context, run *userPayRun, world *computeLedgerStripeFixture, closing *caseClose) {
 	t := world.t
 	settings := DefaultWorldTeamSettings()

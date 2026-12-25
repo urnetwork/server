@@ -8,6 +8,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"net/url"
 	"slices"
 	"strings"
@@ -312,6 +313,38 @@ func TestMailDnsRepairWarnsOncePerNetwork(t *testing.T) {
 	first, other := server.NewId(), server.NewId()
 	if pass.failedRepair(first) || !pass.failedRepair(first) || pass.failedRepair(first) || pass.failedRepair(other) || !pass.failedRepair(other) {
 		t.Fatalf("repair warnings %+v", pass)
+	}
+}
+
+// A pass leaves a network that failed NetworkTries times in a row, carries its count in the job's args from one batch to
+// the next, and once the checks end counts only the networks it left without one.
+func TestMailDnsPassLeavesANetworkThatKeepsFailing(t *testing.T) {
+	settings := DefaultMailDnsSettings()
+	pass := &MailDnsPass{}
+	left, once, passed := server.NewId(), server.NewId(), server.NewId()
+	for try := range settings.NetworkTries {
+		if len(pass.left(settings)) != 0 {
+			t.Fatalf("left after %d tries: %+v", try, pass.Failures)
+		}
+		pass.failed(left)
+		data, err := json.Marshal(pass)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pass = &MailDnsPass{}
+		if err := json.Unmarshal(data, pass); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass.failed(once)
+	pass.failed(passed)
+	pass.passed(passed)
+	if !slices.Equal(pass.left(settings), []server.Id{left}) || !pass.counts(left) || !pass.counts(once) || pass.counts(passed) {
+		t.Fatalf("the pass counts %+v and leaves %v", pass.Failures, pass.left(settings))
+	}
+	pass.endChecks(settings)
+	if !pass.counts(left) || pass.counts(once) {
+		t.Fatalf("after the checks the pass counts %+v", pass.Failures)
 	}
 }
 

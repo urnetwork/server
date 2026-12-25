@@ -22,6 +22,10 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// How long the phone waits between two looks for a run's request. A look reads evs five times, and the run comes to its
+// request after many seconds of its own reads of the vault that the phone reads: looks without a pause held it up.
+const tmplParkedLook = 250 * time.Millisecond
+
 // The delivery world where each device ships a release that pins its tools at a host of the test's.
 type tmplHostedWorld struct {
 	*tmplDeliveryWorld
@@ -252,7 +256,7 @@ func (self *tmplHostedWorld) installPull(t testing.TB, repository string, instal
 func (self *tmplHostedWorld) pending(t testing.TB) []string {
 	t.Helper()
 	var texts []string
-	awaitPassiveVaultWithinT3(t, t.Context(), tmplChecksRunWait, "the phone to read what waits", func(step context.Context) (bool, error) {
+	awaitPassiveVaultEveryT3(t, t.Context(), tmplChecksRunWait, tmplParkedLook, "the phone to read what waits", func(step context.Context) (bool, error) {
 		if err := self.answers.Reader().Sync(step, self.vault); err != nil {
 			if churnLoadTransient(err) == "" {
 				return false, err
@@ -290,7 +294,7 @@ func (self *tmplHostedWorld) parked(ctx context.Context, t testing.TB, line stri
 			t.Logf("the phone could not read what waits %d times before %q", unread, line)
 		}
 	}()
-	awaitPassiveVaultWithinT3(t, ctx, cmp.Or(self.runWait, tmplChecksRunWait), "the first run to ask "+line, func(step context.Context) (bool, error) {
+	awaitPassiveVaultEveryT3(t, ctx, cmp.Or(self.runWait, tmplChecksRunWait), tmplParkedLook, "the first run to ask "+line, func(step context.Context) (bool, error) {
 		if err := self.roomRecord.Flush(step); err != nil && churnLoadTransient(err) == "" {
 			return false, err
 		}

@@ -481,16 +481,22 @@ type AbuseActionPassResult struct {
 	MailedCount  int
 	// owed actions the pass reached and could not finish
 	OwedCount int
+	// where the next pass begins: after the last action this one took where its
+	// time ended it, else the zero cursor, the oldest owed one
+	Next model.AbuseActionCursor
 }
 
 // One pass over actions whose effect or record is owed: those older than
-// ActionPassGrace, oldest first, by a cursor in batches of ActionPassBatchSize,
-// until none is left, ActionPassMaxTime has passed or ctx ends, both asked
-// before each action, so that slow effects leave the pass's other half its
-// time. An effect or mail that answers unavailable stops that step for the rest
-// of the pass, since each further try would fail the same way. A binary that does not link MG5
-// does nothing.
-func RetryOwedAbuseActions(ctx context.Context, now time.Time, settings *model.AbuseSettings) *AbuseActionPassResult {
+// ActionPassGrace, oldest first after the given cursor, in batches of
+// ActionPassBatchSize, until none is left, ActionPassMaxTime has passed or ctx
+// ends, both asked before each action, so that slow effects leave the pass's
+// other half its time. The next pass goes on where time ended this one
+// (Next): begun at the oldest again, a few slow actions that stay owed would
+// take every pass's time, and a kill behind them would never be tried again.
+// An effect or mail that answers unavailable stops that step for the rest of
+// the pass, since each further try would fail the same way. A binary that does
+// not link MG5 does nothing.
+func RetryOwedAbuseActions(ctx context.Context, now time.Time, after model.AbuseActionCursor, settings *model.AbuseSettings) *AbuseActionPassResult {
 	result := &AbuseActionPassResult{}
 	if !server.SidecarMg5Linked() {
 		return result
@@ -499,9 +505,14 @@ func RetryOwedAbuseActions(ctx context.Context, now time.Time, settings *model.A
 	createdBefore := now.Add(-settings.ActionPassGrace)
 	effectsUnavailable := false
 	mailerUnavailable := false
-	cursor := model.AbuseActionCursor{}
+	timeEnded := func() bool {
+		return ctx.Err() != nil || settings.ActionPassMaxTime <= time.Since(startTime)
+	}
+	cursor := after
+	taken := after
 	for {
-		if ctx.Err() != nil || settings.ActionPassMaxTime <= time.Since(startTime) {
+		if timeEnded() {
+			result.Next = taken
 			return result
 		}
 		actions, next := model.ListOwedAbuseActions(ctx, createdBefore, cursor, settings.ActionPassBatchSize)
@@ -510,9 +521,14 @@ func RetryOwedAbuseActions(ctx context.Context, now time.Time, settings *model.A
 		}
 		cursor = next
 		for _, action := range actions {
-			if ctx.Err() != nil || settings.ActionPassMaxTime <= time.Since(startTime) || (effectsUnavailable && mailerUnavailable) {
+			if effectsUnavailable && mailerUnavailable {
 				return result
 			}
+			if timeEnded() {
+				result.Next = taken
+				return result
+			}
+			taken = model.AbuseActionCursor{CreateTime: action.CreateTime, ActionId: action.ActionId}
 			abuseCase := model.GetAbuseCase(ctx, action.CaseId)
 			var lifted *model.AbuseAction
 			if action.Kind == model.AbuseActionKindLift {
