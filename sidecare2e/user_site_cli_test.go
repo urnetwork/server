@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// SITE-7: ur.io/cli in a real browser, and the install box whose command sets a computer up.
+
 package sidecare2e
 
 import (

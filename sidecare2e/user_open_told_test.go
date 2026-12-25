@@ -25,7 +25,7 @@ import (
 // How every line about a person's save begins.
 const open8Line = "[sidecar] The person saved "
 
-// open8Change is one save in the person's vault.
+// One save in the person's vault.
 type open8Change struct {
 	path *protocol.ChangedPath
 	blob *protocol.BlobBody
@@ -218,7 +218,7 @@ func open8Notice(path string, version uint64, counts, after string) *regexp.Rege
 // The line about a save of a file on a disk, which has no version, with the one line OPEN-7 types into it.
 var open7DiskNotice = regexp.MustCompile(`^` + regexp.QuoteMeta(open8Line+open6Path+" at ") + `\d\d:\d\d` + regexp.QuoteMeta(": +1 −0 lines. Don't undo it unless they ask.\n+Paint comes last.\n") + `$`)
 
-// open7History is what a file owes at the end of a case: each of its versions, with its text and who wrote it.
+// What a file owes at the end of a case: each of its versions, with its text and who wrote it.
 type open7History struct {
 	place *open6Case
 	notes *open6Notes

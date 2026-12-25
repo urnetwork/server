@@ -99,6 +99,7 @@ func (self *userTeeHeardRoute) heard(host string) bool {
 	return slices.Contains(self.hosts, host)
 }
 
+// One connection of that route, which adds each host it looks up to the route's.
 type userTeeHeardSession struct {
 	userTeeVendorRoute
 	route *userTeeHeardRoute

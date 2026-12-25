@@ -49,6 +49,7 @@ const (
 	userImportLaunchDisclosure = "enclave:" + sidecar.EnclaveProviderCathedral
 )
 
+// What a case sets of the world its imports run in.
 type userImportWorldSettings struct {
 	// The person's network name.
 	Name string
@@ -62,6 +63,8 @@ type userImportWorldSettings struct {
 	ConfigureWorld func(*WorldSettings)
 }
 
+// A person's network whose devices import packs: the git host, the file site and the registry they come from, and the
+// enclaves they build in.
 type userImportWorld struct {
 	*userToolWorld
 	settings *userImportWorldSettings

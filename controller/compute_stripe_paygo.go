@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -169,6 +170,11 @@ func computePaygoItem(sub *stripe.Subscription, priceId string) (string, error) 
 	return id, nil
 }
 
+// Whether sub has ended for good: Stripe never bills it again, and no update brings it back.
+func computePaygoSubscriptionEnded(sub *stripe.Subscription) bool {
+	return sub.Status == stripe.SubscriptionStatusCanceled || sub.Status == stripe.SubscriptionStatusIncompleteExpired
+}
+
 // Complete the same setup idempotently. A Team receives only a new item or
 // a threshold edit on that item. A personal network gets its own subscription.
 func (self *ComputeServerStripe) paygoSetup(ctx context.Context, session *stripe.CheckoutSession) error {
@@ -264,6 +270,18 @@ func (self *ComputeServerStripe) paygoSetup(ctx context.Context, session *stripe
 		return ErrComputeStripeConfig
 	}
 	threshold := billing.BillAtNanoUsd / block
+	var standing *stripe.Subscription
+	if subscriptionId != "" {
+		standing, err = client.V1Subscriptions.Retrieve(ctx, subscriptionId, nil)
+		if err != nil {
+			return err
+		}
+		if !team && computePaygoSubscriptionEnded(standing) {
+			// a subscription that ended never bills again: the setup its payer just finished opens a new one, and the
+			// ended one's last invoice still settles its own blocks
+			subscriptionId = ""
+		}
+	}
 	var sub *stripe.Subscription
 	key := "compute_meter_" + session.ID
 	if subscriptionId == "" {
@@ -276,10 +294,6 @@ func (self *ComputeServerStripe) paygoSetup(ctx context.Context, session *stripe
 		params.SetIdempotencyKey(key)
 		sub, err = client.V1Subscriptions.Create(ctx, params)
 	} else {
-		standing, err := client.V1Subscriptions.Retrieve(ctx, subscriptionId, nil)
-		if err != nil {
-			return err
-		}
 		if standing.Customer == nil || standing.Customer.ID != billing.CustomerId || standing.Status != stripe.SubscriptionStatusActive ||
 			team && (!stripeTeamMarked(standing.Metadata) || standing.Metadata[stripeMetadataNetworkId] != networkId.String()) ||
 			!team && (standing.Metadata[computeStripePaygo] != "1" || standing.Metadata[computeStripeMetadataNetwork] != networkId.String()) {
@@ -316,6 +330,33 @@ func (self *ComputeServerStripe) paygoSetup(ctx context.Context, session *stripe
 		return ErrComputeStripeConfig
 	}
 	return sidecarcontroller.ComputePaygoActivate(env, ctx, settings, billing, previous)
+}
+
+// Ends a deleted network's own metered subscription, whose saved card is then never charged for a new block. Stripe
+// invoices the blocks no invoice has yet at once, less what their refund left on the customer's balance.
+func (self *ComputeServerStripe) PaygoEnd(ctx context.Context, row *sidecarmodel.ComputePaygoBilling) error {
+	if row.Team {
+		return nil
+	}
+	client, err := self.client()
+	if err != nil {
+		return err
+	}
+	sub, err := client.V1Subscriptions.Retrieve(ctx, row.StripeSub, nil)
+	if computeStripeGone(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("compute stripe: the metered subscription %s: %w", row.StripeSub, err)
+	}
+	if computePaygoSubscriptionEnded(sub) {
+		return nil
+	}
+	params := &stripe.SubscriptionCancelParams{InvoiceNow: stripe.Bool(true)}
+	if _, err := client.V1Subscriptions.Cancel(ctx, row.StripeSub, params); err != nil && !computeStripeGone(err) {
+		return fmt.Errorf("compute stripe: the end of the metered subscription %s: %w", row.StripeSub, err)
+	}
+	return nil
 }
 
 // Make sure the subscription and payer still belong to the current network.

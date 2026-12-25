@@ -187,8 +187,8 @@ func userBot8GuidedText(request *sidecar.InferRequest, prompt string) error {
 		role sidecar.InferRole
 		text string
 	}{
-		{sidecar.InferRoleSystem, "who you are: your member's agent"}, {sidecar.InferRoleSystem, userBot8FullSkill},
-		{sidecar.InferRoleSystem, "Only your person"}, {sidecar.InferRoleUser, bot8Instructions}, {sidecar.InferRoleUser, prompt},
+		{role: sidecar.InferRoleSystem, text: "who you are: your member's agent"}, {role: sidecar.InferRoleSystem, text: userBot8FullSkill},
+		{role: sidecar.InferRoleSystem, text: "Only your person"}, {role: sidecar.InferRoleUser, text: bot8Instructions}, {role: sidecar.InferRoleUser, text: prompt},
 	} {
 		if !userBot8HasText(request, want.role, want.text) {
 			return fmt.Errorf("the request holds no %s text %q", want.role, want.text[:min(len(want.text), 80)])

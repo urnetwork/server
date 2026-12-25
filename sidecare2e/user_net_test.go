@@ -39,6 +39,7 @@ type net3World struct {
 	reader *sidecar.ConfigClient
 }
 
+// NET-3's devices and its approver: on hosted two people of a Team, elsewhere one person alone.
 func newNet3World(ctx context.Context, t testing.TB, world *userVariantWorld, closing *caseClose) *net3World {
 	t.Helper()
 	self := &net3World{world: world, settings: defaultUserNetSettings()}

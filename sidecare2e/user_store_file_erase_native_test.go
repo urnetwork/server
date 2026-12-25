@@ -43,6 +43,7 @@ type userStoreFileErasures struct {
 	UnknownCopies string `json:"unknown_copies"`
 }
 
+// See the file's comment.
 func TestE2eFileEraseAtATerminal(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultUserVariantSettings(userVariantHosted)

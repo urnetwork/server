@@ -1262,15 +1262,20 @@ func newUserFlLabPages(t testing.TB, texts map[string]string) *userFlLabPages {
 	t.Helper()
 	self := &userFlLabPages{texts: texts, reads: map[string]int{}}
 	self.server = httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		url := "https://" + request.Host + request.URL.Path
-		text, found := self.texts[url]
+		text, found := func() (string, bool) {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			url := "https://" + request.Host + request.URL.Path
+			text, found := self.texts[url]
+			if found {
+				self.reads[url]++
+			}
+			return text, found
+		}()
 		if !found {
 			http.NotFound(writer, request)
 			return
 		}
-		self.reads[url]++
 		writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprintf(writer, "<!doctype html><title>Help</title><main><p>%s</p></main>", html.EscapeString(text))
 	}))

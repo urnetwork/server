@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// TIER-11: what a plan sets aside for the mail enclave's month, and what it leaves to spend.
+
 package sidecare2e
 
 import (
@@ -120,6 +122,7 @@ func TestE2eUserTier11(t *testing.T) {
 	run.reportChild(t, childOutput, ranChild)
 }
 
+// See the file's comment.
 func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tierRun, stripeClock *sidecartest.FakeClock, closing *caseClose) {
 	t := world.t
 	t.Helper()

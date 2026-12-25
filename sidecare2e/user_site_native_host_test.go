@@ -66,6 +66,7 @@ type siteExtension struct {
 	heard [][]byte
 }
 
+// The daemon's answer to one request of the browser extension.
 type siteExtensionReply struct {
 	Id     json.RawMessage         `json:"id"`
 	Result json.RawMessage         `json:"result"`
@@ -146,6 +147,7 @@ func (self *siteExtension) askWith(method string, params any, fields map[string]
 	return reply
 }
 
+// The daemon's status as the extension reads it.
 type siteExtensionStatus struct {
 	State    string `json:"state"`
 	Networks []struct {
@@ -261,10 +263,12 @@ func makeSiteBurner(ctx context.Context, t testing.TB, desktop *sdk.Sidecar, pho
 	return burner
 }
 
+// Lets a func take the burner the app answers.
 type siteBurnerCallback func(burner *sdk.SidecarBurner, err error)
 
 func (self siteBurnerCallback) Result(burner *sdk.SidecarBurner, err error) { self(burner, err) }
 
+// Lets a func take the vault's entries the app answers.
 type siteVaultCallback func(entries *sdk.SidecarVaultEntries, err error)
 
 func (self siteVaultCallback) Result(entries *sdk.SidecarVaultEntries, err error) { self(entries, err) }
@@ -381,6 +385,7 @@ func TestE2eUserSite4(t *testing.T) {
 	run.Complete()
 }
 
+// See the file's comment.
 func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock string) {
 	settings := DefaultUserVariantSettings(userVariantHosted)
 	settings.Configure = append(settings.Configure, closing.join)
@@ -633,6 +638,7 @@ func takeSiteDeviceOut(ctx context.Context, t testing.TB, app *sdk.Sidecar, side
 	}
 }
 
+// Lets a func take the plan of a revocation the app answers.
 type siteRevokePlanCallback func(plan *sdk.SidecarRevokePlan, err error)
 
 func (self siteRevokePlanCallback) Result(plan *sdk.SidecarRevokePlan, err error) { self(plan, err) }

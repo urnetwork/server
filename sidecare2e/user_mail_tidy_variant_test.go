@@ -92,6 +92,7 @@ func (self *userMail6Leaving) taken() []*userMail6Request {
 	return slices.Clone(self.requests)
 }
 
+// See the file's comment.
 func runUserMail6(t *testing.T) {
 	t.Helper()
 	home := &userMail6Home{Leaving: &userMail6Leaving{}}

@@ -194,11 +194,16 @@ func (self *userCacheSeller) answersTake(clock *directFixtureClock, times ...tim
 
 // Moves the clock as far as the answer to one of the run's turns takes.
 func (self *userCacheSeller) takeAnswerTime() {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	if len(self.answerTimes) != 0 {
-		self.clock.Advance(self.answerTimes[0])
-		self.answerTimes = self.answerTimes[1:]
+	clock, times := func() (*directFixtureClock, []time.Duration) {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		next := self.answerTimes[:min(1, len(self.answerTimes))]
+		self.answerTimes = self.answerTimes[len(next):]
+		return self.clock, next
+	}()
+	// the timers it passes run what waits on them, so the seller's state is free by then
+	for _, took := range times {
+		clock.Advance(took)
 	}
 }
 

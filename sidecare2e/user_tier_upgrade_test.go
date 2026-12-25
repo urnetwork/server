@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// TIER-2: a spent plan offers the next one, sold where the first was bought.
+
 package sidecare2e
 
 import (

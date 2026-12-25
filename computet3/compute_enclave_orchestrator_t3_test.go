@@ -250,6 +250,31 @@ func computeT3EnclaveJournal(states ...protocol.EnclaveState) string {
 	return strings.Join(words, ",")
 }
 
+// Takes a created room through its provisioning to its sponsor's report that it is ready.
+func (self *computeT3Enclave) ready(request *computeservice.EnclaveLaunchRequest, created *computeservice.EnclaveRecord) *computeservice.EnclaveRecord {
+	t3, ref := self.t3, computeT3EnclaveRef(request)
+	t3.t.Helper()
+	for _, to := range []protocol.EnclaveState{
+		protocol.EnclaveState_ENCLAVE_STATE_ATTESTING, protocol.EnclaveState_ENCLAVE_STATE_PROVISIONED,
+		protocol.EnclaveState_ENCLAVE_STATE_JOINING,
+	} {
+		record, err := self.orchestrator.Transition(t3.ctx, ref, to)
+		if err != nil || record == nil || record.State != to {
+			t3.t.Fatalf("transition to %v: %+v, %v", to, record, err)
+		}
+	}
+	running, err := self.orchestrator.Ready(t3.ctx, &computeservice.ComputeCaller{
+		NetworkId: self.networkId, SidecarId: request.SidecarId, MemberId: self.memberId, Consented: true,
+	}, computeservice.EnclaveReadinessReport{
+		Ref: ref, Role: request.Role, BootstrapSha256: created.BootstrapSha256,
+		Health: sidecar.EnclaveReadiness{HarnessServing: true, CardsTakenOver: true}, HostKeyVerified: true,
+	})
+	if err != nil || running == nil || running.State != protocol.EnclaveState_ENCLAVE_STATE_RUNNING {
+		t3.t.Fatalf("readiness: %+v, %v", running, err)
+	}
+	return running
+}
+
 // The interval row the first hold keyed to the incarnation's requested time.
 func (self *computeT3Enclave) firstInterval(record *computeservice.EnclaveRecord) *model.ComputeOp {
 	self.t3.t.Helper()
@@ -306,25 +331,7 @@ func TestComputeEnclaveOrchestratorLifecycleOnT3(t *testing.T) {
 			t3.t.Fatalf("enclave rows after the replays: %d", rows)
 		}
 
-		var running *computeservice.EnclaveRecord
-		for _, to := range []protocol.EnclaveState{
-			protocol.EnclaveState_ENCLAVE_STATE_ATTESTING, protocol.EnclaveState_ENCLAVE_STATE_PROVISIONED,
-			protocol.EnclaveState_ENCLAVE_STATE_JOINING,
-		} {
-			running, err = fixture.orchestrator.Transition(t3.ctx, ref, to)
-			if err != nil || running == nil || running.State != to {
-				t3.t.Fatalf("transition to %v: %+v, %v", to, running, err)
-			}
-		}
-		running, err = fixture.orchestrator.Ready(t3.ctx, &computeservice.ComputeCaller{
-			NetworkId: fixture.networkId, SidecarId: request.SidecarId, MemberId: fixture.memberId, Consented: true,
-		}, computeservice.EnclaveReadinessReport{
-			Ref: ref, Role: request.Role, BootstrapSha256: created.BootstrapSha256,
-			Health: sidecar.EnclaveReadiness{HarnessServing: true, CardsTakenOver: true}, HostKeyVerified: true,
-		})
-		if err != nil || running == nil || running.State != protocol.EnclaveState_ENCLAVE_STATE_RUNNING {
-			t3.t.Fatalf("readiness: %+v, %v", running, err)
-		}
+		running := fixture.ready(request, created)
 		window, err := fixture.store.ReadRunWindow(t3.ctx, ref)
 		if err != nil || window.RunningFrom.IsZero() || !window.RunningUntil.IsZero() ||
 			window.PricePerHourNanoUsd != computeT3EnclavePricePerHourNanoUsd || !window.CreatedTime.Equal(created.CreatedTime) {
@@ -392,6 +399,48 @@ func TestComputeEnclaveOrchestratorLifecycleOnT3(t *testing.T) {
 		}
 		if events := t3.queryInt(`SELECT count(*) FROM compute_enclave_event WHERE enclave_id = $1`, ref.EnclaveId); events != 0 {
 			t3.t.Fatalf("swept journal rows: %d", events)
+		}
+	})
+}
+
+// A day's failed tries are the ones that never ran, which URnetwork pays for (DESIGN-COMPUTE §11.6, §11.13). A machine
+// lost while it ran leaves its owner's next start open; a room that failed before it ran counts, and past the limit the
+// next is refused before the provider is asked.
+func TestComputeEnclaveFailedTriesNeverRanOnT3(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		fixture := newComputeT3Enclave(t3, 60_000)
+		limits := *fixture.enclaveSettings.Enclave.Tiers.Community
+		limits.FailedTryMaxCountPerDay = 1
+		fixture.enclaveSettings.Enclave.Tiers.Community = &limits
+		fixture.orchestrator = fixture.newOrchestrator(sidecar.RealClock{})
+		request := fixture.launch()
+		created, err := fixture.orchestrator.Create(t3.ctx, request)
+		if err != nil {
+			t3.t.Fatalf("create: %+v, %v", created, err)
+		}
+		fixture.ready(request, created)
+		if err := fixture.provider.DeleteVm(t3.ctx, created.VmId); err != nil {
+			t3.t.Fatal(err)
+		}
+		lost, err := fixture.orchestrator.Reconcile(t3.ctx, computeT3EnclaveRef(request))
+		if err != nil || lost.State != protocol.EnclaveState_ENCLAVE_STATE_FAILED || lost.StateCause != computeservice.EnclaveCauseProviderLost {
+			t3.t.Fatalf("a machine lost while it ran: %+v, %v", lost, err)
+		}
+
+		request = fixture.launch()
+		if created, err = fixture.orchestrator.Create(t3.ctx, request); err != nil {
+			t3.t.Fatalf("a create after a machine was lost: %+v, %v", created, err)
+		}
+		failed, err := fixture.orchestrator.Transition(t3.ctx, computeT3EnclaveRef(request), protocol.EnclaveState_ENCLAVE_STATE_FAILED)
+		if err != nil || failed.State != protocol.EnclaveState_ENCLAVE_STATE_FAILED {
+			t3.t.Fatalf("a room that never ran: %+v, %v", failed, err)
+		}
+		creates, _ := fixture.provider.counts()
+		if past, err := fixture.orchestrator.Create(t3.ctx, fixture.launch()); !errors.Is(err, computeservice.ErrEnclaveLimit) {
+			t3.t.Fatalf("a create past the day's failed tries: %+v, %v", past, err)
+		}
+		if again, _ := fixture.provider.counts(); again != creates {
+			t3.t.Fatalf("a create past the day's failed tries asked for a room: %d, then %d", creates, again)
 		}
 	})
 }

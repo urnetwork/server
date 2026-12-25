@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// STORE-2: one folder kept in step on two machines by a stock ur and stock git.
+
 package sidecare2e
 
 import (
@@ -757,6 +759,7 @@ type userStore2Scratch struct {
 	written []*userStore2Stored
 }
 
+// One version of the scratch file as the store keeps it.
 type userStore2Stored struct {
 	version int64
 	body    []byte
@@ -817,6 +820,7 @@ func (self *userStore2Folder) startScratch(ctx context.Context, t testing.TB) *u
 func (self *userStore2Scratch) write(ctx context.Context, t testing.TB) {
 	t.Helper()
 	body := make([]byte, userStore2ScratchByteCount)
+	// seeded, so a run repeats byte for byte, and no compression shrinks it
 	if _, err := rand.NewChaCha8([32]byte{byte(self.journey.run.Seed), byte(len(self.written))}).Read(body); err != nil {
 		t.Fatal(err)
 	}
@@ -946,6 +950,7 @@ type userStoreSmallDisk struct {
 	dir string
 }
 
+// A folder on the container's own small memory volume, which the case can fill.
 func newUserStoreSmallDisk(t testing.TB) *userStoreSmallDisk {
 	t.Helper()
 	const volume = "/dev/shm"
@@ -1016,6 +1021,7 @@ func (self *userStoreSmallDisk) fill(t testing.TB) (free func()) {
 func (self *userStore2Folder) fillTheDisk(ctx context.Context, t testing.TB) {
 	t.Helper()
 	body := make([]byte, userStore2FullFileByteCount)
+	// seeded, so a run repeats byte for byte, and no compression shrinks it
 	if _, err := rand.NewChaCha8([32]byte{byte(self.run.Seed), 0xd1}).Read(body); err != nil {
 		t.Fatal(err)
 	}
@@ -1110,6 +1116,7 @@ func (self *userStore2Folder) revokeBetween(ctx context.Context, t testing.TB) {
 	}
 }
 
+// Hands the close both machines' files and commits, and the phone's reading of them.
 func (self *userStore2Folder) arrangeFolderClose(ctx context.Context, t testing.TB) {
 	t.Helper()
 	closing, world := self.closing, self.world

@@ -163,6 +163,7 @@ func (self *userStart4Withholder) projection(serve func() (*http.Response, error
 	return response, nil
 }
 
+// The answer without what the server withholds: the entries past the tip it still shows.
 func (self *userStart4Withholder) cut(answer map[string]json.RawMessage, tip *userStart4Tip) ([]byte, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -459,6 +460,7 @@ func requireUserStart4Alarm(t testing.TB, alarms <-chan *sdk.SidecarEvent, kind 
 	}
 }
 
+// Writes Dana's plan from her phone.
 func writeUserStart4Plan(ctx context.Context, t testing.TB, app *sdk.Sidecar, repoId *sdk.Id, text string) *sdk.SidecarResult {
 	t.Helper()
 	callback, answer := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)

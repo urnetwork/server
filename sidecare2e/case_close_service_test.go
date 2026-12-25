@@ -1,5 +1,8 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack
 
+// The shared close keeps what a device sends a service apart from what it sends the api, also where the world runs no
+// block of that service and the api answers for it.
+
 package sidecare2e
 
 import (

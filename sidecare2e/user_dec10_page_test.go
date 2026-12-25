@@ -324,11 +324,11 @@ func (self *userDec10Browser) requireRefused(ctx context.Context, t testing.TB) 
 		operation string
 		fields    map[string]any
 	}{
-		{"plan_device_code", map[string]any{"plan": sidecar.PlanIdChatGpt, "confirmed": true, "notice": sidecar.PlanGrokNotice}},
-		{"plan_browser", map[string]any{"plan": sidecar.PlanIdChatGpt, "confirmed": true}},
-		{"plan_redirect", map[string]any{"plan": sidecar.PlanIdChatGpt, "confirmed": true}},
-		{"plan_device_code", map[string]any{"plan": sidecar.PlanIdGrok, "confirmed": true}},
-		{"plan_device_code", map[string]any{"plan": sidecar.PlanIdGrok, "notice": sidecar.PlanGrokNotice}},
+		{operation: "plan_device_code", fields: map[string]any{"plan": sidecar.PlanIdChatGpt, "confirmed": true, "notice": sidecar.PlanGrokNotice}},
+		{operation: "plan_browser", fields: map[string]any{"plan": sidecar.PlanIdChatGpt, "confirmed": true}},
+		{operation: "plan_redirect", fields: map[string]any{"plan": sidecar.PlanIdChatGpt, "confirmed": true}},
+		{operation: "plan_device_code", fields: map[string]any{"plan": sidecar.PlanIdGrok, "confirmed": true}},
+		{operation: "plan_device_code", fields: map[string]any{"plan": sidecar.PlanIdGrok, "notice": sidecar.PlanGrokNotice}},
 	} {
 		reply := self.page.Request(ctx, t, userDec10PageTab, asked.operation, asked.fields)
 		answer := map[string]json.RawMessage{}

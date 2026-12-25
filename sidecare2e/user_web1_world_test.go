@@ -701,6 +701,7 @@ func (self *userWeb1Browser) shown() *x509.Certificate {
 	return self.leaf
 }
 
+// Opens a TLS connection as the browser does: by the network's names for a site, and as usual for the sign-in page.
 func (self *userWeb1Browser) dialTls(ctx context.Context, network, address string) (net.Conn, error) {
 	issuer := self.world.issuer
 	if address == issuer.Host || address == net.JoinHostPort(issuer.Hostname(), "443") && issuer.Port() == "" {
@@ -1049,6 +1050,7 @@ func newUserWeb1App(t testing.TB, name, canary string, seed uint64, fileByteCoun
 	t.Helper()
 	key := sha256.Sum256([]byte(fmt.Sprintf("%s %d", name, seed)))
 	file := make([]byte, fileByteCount)
+	// seeded, so each visitor can be held to the bytes the app made
 	rand.NewChaCha8(key).Read(file)
 	app := &userWeb1App{name: name, canary: canary, file: file,
 		page: []byte("<!doctype html><title>Dana's app</title><p>" + name + " " + canary + "</p>")}
@@ -1057,6 +1059,7 @@ func newUserWeb1App(t testing.TB, name, canary string, seed uint64, fileByteCoun
 	return app
 }
 
+// The app behind the site, which notes what of the front reached it.
 func (self *userWeb1App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	request := userWeb1AppRequest{path: r.URL.Path, note: r.Header.Get("X-Note"), authorization: r.Header.Get("Authorization")}
 	for _, cookie := range r.Cookies() {

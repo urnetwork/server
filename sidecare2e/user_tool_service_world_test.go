@@ -49,6 +49,7 @@ var userToolCalendarTools = []string{
 	sidecar.CalendarToolList, sidecar.CalendarToolAdd, sidecar.CalendarToolUpdate, sidecar.CalendarToolDelete,
 }
 
+// The companies a person connects accounts of: Google, Microsoft, a studio and an employer, each a stand-in.
 type userToolServices struct {
 	t      testing.TB
 	public *userPublicNet
@@ -82,6 +83,7 @@ func userToolServiceIssuers() []string {
 	}
 }
 
+// Starts the companies, each with its sign-in and its API.
 func startUserToolServices(t testing.TB, public *userPublicNet) *userToolServices {
 	t.Helper()
 	self := &userToolServices{t: t, public: public, employerClock: &directFixtureClock{}, providerClock: &directFixtureClock{}}
@@ -207,6 +209,7 @@ func (self *userToolServices) install(ctx context.Context, core *sidecar.Sidecar
 	}
 }
 
+// Google as the signed policy describes it, with a client for each platform.
 func (self *userToolServices) googleDefinition() *sidecar.ServiceDefinition {
 	self.t.Helper()
 	clients := map[computetest.FakeOauthPlatform]*computetest.FakeOauthClientArgs{}
@@ -271,6 +274,7 @@ func (self *userToolServices) googleDefinition() *sidecar.ServiceDefinition {
 	}
 }
 
+// Microsoft as the signed policy describes it.
 func (self *userToolServices) microsoftDefinition() *sidecar.ServiceDefinition {
 	self.t.Helper()
 	client, ok := self.microsoft.Client(computetest.FakeOauthPlatformAny)
@@ -581,6 +585,7 @@ func (self *userToolSignedIn) String() string {
 	return string(text)
 }
 
+// Passes on the address the app opens for a sign-in.
 type userToolConnectListener chan string
 
 // See sdk.SidecarConnectListener.
@@ -708,6 +713,7 @@ type userToolServiceApi struct {
 	calls     []*userToolServiceCall
 }
 
+// One note of the studio's.
 type userToolNote struct {
 	Id    string `json:"id"`
 	Title string `json:"title"`
@@ -746,6 +752,7 @@ func (self *userToolServiceApi) takenBy(method string) []*userToolServiceCall {
 	return slices.DeleteFunc(self.taken(), func(call *userToolServiceCall) bool { return call.Method != method })
 }
 
+// The studio's API: takes a call by its token, and answers from its notes.
 func (self *userToolServiceApi) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 64*1024))
 	if err != nil {

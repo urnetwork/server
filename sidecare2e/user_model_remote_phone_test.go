@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MODEL-3 on the phone: the provider's text, a stopped answer, a charge past the budget.
+
 package sidecare2e
 
 import (

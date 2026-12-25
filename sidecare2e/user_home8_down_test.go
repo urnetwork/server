@@ -312,7 +312,7 @@ func TestE2eUserHome8TeamOnCredits(t *testing.T) {
 		graces.SnapshotTtl = 0
 		defer model.Testing_SetNetworkDowngradeGraceSettings(graces)()
 		settings := defaultUserTierStorageSettings()
-		settings.FileByteCount = 2 << 20
+		settings.FileByteCount = 2 * 1024 * 1024
 		settings.Configure = func(worldSettings *WorldSettings) {
 			closing.join(worldSettings)
 			worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  downgrade_grace: {mode: on}")
@@ -462,7 +462,7 @@ func TestE2eUserHome8Suspended(t *testing.T) {
 		defer controller.SetMessageSender(sender)
 		settings := defaultUserTierStorageSettings()
 		settings.GrantNanoUsd, settings.PurchaseNanoUsd = 5*computemodel.ComputeCreditNanoUsd, 10*computemodel.ComputeCreditNanoUsd
-		settings.FileByteCount = 1 << 20
+		settings.FileByteCount = 1024 * 1024
 		settings.Configure = func(worldSettings *WorldSettings) {
 			closing.join(worldSettings)
 			worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  downgrade_grace: {mode: observe}")

@@ -56,7 +56,8 @@ func TestE2eUserRec2HostedRelayCrash(t *testing.T) {
 	testUserRecordApproval(t, true, stock)
 }
 
-// Dana approves the original draft on her phone and declines the changed draft.
+// Dana approves the original draft on her phone and declines the changed draft, whose answer cannot leave her phone at
+// once.
 func TestE2eUserRec2HostedMailApproval(t *testing.T) {
 	stock := readUserRecordApprovalStock(t)
 	if stock != nil {
@@ -434,7 +435,12 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 		if bytes.Equal(approved.Request.GetActionId(), denied.Request.GetActionId()) {
 			t.Fatal("the two drafts shared their canonical action id")
 		}
-		approveUserRecordAction(ctx, t, approvals, phoneRecord, writer, gate, deniedId, sdk.SidecarDecisionDeny, phoneId, denied)
+		if crashAfterEffect {
+			approveUserRecordAction(ctx, t, approvals, phoneRecord, writer, gate, deniedId, sdk.SidecarDecisionDeny, phoneId, denied)
+		} else {
+			declineUserRecordActionUnsent(ctx, t, world, vault, phone.app, session, writer, denied, revised)
+			checkUserRecordAnswer(ctx, t, writer, gate, deniedId, sdk.SidecarDecisionDeny, phoneId, denied)
+		}
 		userRecordApprovalStatus(ctx, t, session, denied, "denied", 0, revised)
 		_, err = session.CallTool(ctx, &mcpclient.CallToolParams{Name: "mail_send", Arguments: revised})
 		var refusal *jsonrpc.Error
@@ -993,6 +999,13 @@ func approveUserRecordAction(ctx context.Context, t testing.TB, approvals *sdk.S
 	if err := phoneRecord.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
+	checkUserRecordAnswer(ctx, t, writer, gate, id, verdict, phoneId, request)
+}
+
+// The decision evs holds is the one the phone signed for the displayed draft, and the requester keeps it.
+func checkUserRecordAnswer(ctx context.Context, t testing.TB, writer *sidecar.SidecarRecord, gate *sidecar.ApprovalGate, id sidecar.Id,
+	verdict string, phoneId sidecar.Id, request *sidecar.StoredApprovalRequest) {
+	t.Helper()
 	decision, err := writer.Approvals().Decision(ctx, id)
 	if err != nil || !decision.Binds(request) || !bytes.Equal(decision.Signed.GetSignerId(), phoneId.Bytes()) ||
 		protocol.ApprovalChannel(decision.Decision.GetChannel()) != protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE ||

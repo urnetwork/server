@@ -31,7 +31,7 @@ const (
 // A save of Dana's as her record holds it, by its file and its place among her saves of that file.
 const open6SaveEffect = "a save of Dana's in her record"
 
-// open6Case is one of the cases with its qualification and its close.
+// One of the cases with its qualification and its close.
 type open6Case struct {
 	*caseClose
 	qualification *userParQualification

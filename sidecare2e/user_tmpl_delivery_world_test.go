@@ -183,6 +183,7 @@ func (self *tmplDeliveryChecker) Fix(ctx context.Context, request sidecar.Progra
 	return self.tmplChecksChecker.Fix(ctx, request)
 }
 
+// One git object of the checkout, with its kind.
 func (self *tmplDeliveryChecker) TemplateObject(ctx context.Context, checkout sidecar.ProgramTemplateCheckout, oid string) (string, []byte, error) {
 	if self.closed || checkout != self.target {
 		return "", nil, sidecar.ErrProgramStandingNotCovered
@@ -204,6 +205,7 @@ func (self *tmplDeliveryChecker) TemplateObject(ctx context.Context, checkout si
 	return name, content, err
 }
 
+// Takes a delivery's objects and its branch into the repository, unless the branch moved.
 func (self *tmplDeliveryChecker) KeepTemplateBranch(ctx context.Context, checkout sidecar.ProgramTemplateCheckout, branch *sidecar.ProgramTemplateBranch) error {
 	if self.closed || checkout != self.target {
 		return sidecar.ErrProgramStandingNotCovered

@@ -852,6 +852,24 @@ func (self *userHumanDialog) awaitCount(ctx context.Context, t testing.TB, count
 	}
 }
 
+// The dialog once it asks again after a check that did not verify the person.
+func (self *userHumanDialog) awaitUnverified(ctx context.Context, t testing.TB) *sdk.SidecarHumanInputSnapshot {
+	t.Helper()
+	wait, cancel := context.WithTimeout(ctx, userHumanWait)
+	defer cancel()
+	for {
+		if shown := self.view.GetSnapshot(); shown.Unverified {
+			showUserHumanDialog(self.world.closing, shown)
+			return shown
+		}
+		select {
+		case <-self.changed:
+		case <-wait.Done():
+			t.Fatalf("the dialog did not ask again: %v", wait.Err())
+		}
+	}
+}
+
 // What the person ticks beside a field.
 type userHumanUse struct {
 	run  bool

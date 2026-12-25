@@ -58,6 +58,7 @@ func userWeb3Policy(t testing.TB) func(policy string) string {
 	}
 }
 
+// See the file's comment.
 func TestE2eUserWeb3Machines(t *testing.T) {
 	settings := defaultUserWeb1Settings()
 	settings.PhoneComponents = []string{sdk.SidecarComponentSockets, sdk.SidecarComponentTls}
@@ -274,6 +275,7 @@ type userWeb3Writer struct {
 	version uint64
 }
 
+// The writer of the blog, on a device of Dana's that holds the repo's key.
 func newUserWeb3Writer(ctx context.Context, t testing.TB, world *userWeb1World, server *userWeb3AppServer) *userWeb3Writer {
 	t.Helper()
 	evs, err := world.Owner.EvsClient()
@@ -429,6 +431,7 @@ func (self *userWeb3AppServer) listen(ctx context.Context, t testing.TB, world *
 	})
 }
 
+// Serves the article the app keeps, one it reads from evs where it keeps none, and its other pages.
 func (self *userWeb3AppServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := userWeb3Article
 	switch r.URL.Path {

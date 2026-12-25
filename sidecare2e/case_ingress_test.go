@@ -1,5 +1,8 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack
 
+// How a world's ingress sends a request on, so that a service behind it can answer before the whole request has
+// arrived, as it can behind the lb.
+
 package sidecare2e
 
 import (
@@ -27,7 +30,7 @@ func caseIngressRequest(w http.ResponseWriter, r *http.Request) (*http.Request, 
 		request.Body = struct {
 			io.Reader
 			io.Closer
-		}{io.LimitReader(r.Body, r.ContentLength), r.Body}
+		}{Reader: io.LimitReader(r.Body, r.ContentLength), Closer: r.Body}
 	}
 	return request, nil
 }

@@ -1,5 +1,8 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && !(linux && sidecar_native_s5)
 
+// The FIND cases' variants in a build that has neither the stock ur nor the native store: each fails and says what is
+// missing, so none passes without having run.
+
 package sidecare2e
 
 import "testing"

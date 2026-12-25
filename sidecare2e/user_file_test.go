@@ -344,11 +344,14 @@ func (self *userFile1Stream) open(store sidecar.SidecarStore, key string, path s
 
 // Files an event, "" for a gap the system reports, and tells the daemon where one listens.
 func (self *userFile1Stream) report(path string) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.events = append(self.events, path)
-	if self.listen != nil {
-		self.listen(path)
+	listen := func() func(string) {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.events = append(self.events, path)
+		return self.listen
+	}()
+	if listen != nil {
+		listen(path)
 	}
 }
 

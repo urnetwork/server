@@ -233,6 +233,7 @@ type safeForgerHeldKeys struct {
 	core *sidecar.Sidecar
 }
 
+// The newest key of the repo this device holds.
 func (self *safeForgerHeldKeys) CurrentRepoKey(ctx context.Context, repoId sidecar.Id) (*sidecar.EvsRepoKey, error) {
 	var newest *sidecar.EvsRepoKey
 	for generation := uint64(1); ; generation++ {

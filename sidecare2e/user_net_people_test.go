@@ -33,6 +33,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
+// How long the steps of a NET case may take.
 type userNetSettings struct {
 	// How long one step of a case may take: a device's start, a decision's way back, a rule's to every device.
 	StepTimeout time.Duration
@@ -129,6 +130,7 @@ func (self *userNetTeam) owner(ctx context.Context, t testing.TB, name string) *
 	return self.person(ctx, t, name, self.team.Owner)
 }
 
+// One of the Team's people on a phone of theirs, admitted, able to approve and with a record of their own.
 func (self *userNetTeam) person(ctx context.Context, t testing.TB, name string, member *WorldTeamMember) *userNetPerson {
 	t.Helper()
 	side := *self.world
@@ -302,6 +304,7 @@ func newUserNetService(t testing.TB, name string, row string) *userNetService {
 	return self
 }
 
+// Takes connections until the service closes, and answers each line of one with its own name and row.
 func (self *userNetService) accept() {
 	for {
 		conn, err := self.listener.Accept()
@@ -657,11 +660,13 @@ func callUserNetMcp(ctx context.Context, t testing.TB, session *mcpclient.Client
 	return filing
 }
 
+// One private name as an agent's tool lists it.
 type userNetMcpName struct {
 	Name    string `json:"name"`
 	Address string `json:"address"`
 }
 
+// One rule of the network as an agent's tool lists it.
 type userNetMcpRule struct {
 	RuleId   string   `json:"rule_id"`
 	Kind     string   `json:"kind"`
@@ -672,6 +677,7 @@ type userNetMcpRule struct {
 	Ports    []string `json:"ports"`
 }
 
+// One forward the laptop holds, as an agent's tool lists it.
 type userNetMcpHeldForward struct {
 	ForwardId  string `json:"forward_id"`
 	Target     string `json:"target"`
