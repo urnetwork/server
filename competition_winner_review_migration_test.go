@@ -4,8 +4,10 @@ package server
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +32,36 @@ func TestCompetitionWinnerReviewDatabaseGuards(t *testing.T) {
 	testCompetitionWinnerReviewDatabaseGuards(t, competitionWinnerReviewMigration(), winnerReviewSqlAssertions)
 }
 
+// The docker command this user may run: docker itself where its daemon answers
+// it, as on a developer's machine, and otherwise through sudo without a
+// password, as on the qualification hosts.
+func competitionTestDockerCommand(run func(name string, args ...string) error) []string {
+	if run("docker", "version", "--format", "{{.Server.Version}}") == nil {
+		return []string{"docker"}
+	}
+	return []string{"sudo", "-n", "docker"}
+}
+
+// A user the daemon answers needs no sudo, and any other takes it.
+func TestCompetitionTestDockerCommand(t *testing.T) {
+	asked := []string{}
+	answers := func(err error) func(name string, args ...string) error {
+		return func(name string, args ...string) error {
+			asked = append(asked, name)
+			return err
+		}
+	}
+	if command := competitionTestDockerCommand(answers(nil)); !slices.Equal(command, []string{"docker"}) {
+		t.Fatalf("where the daemon answers: %q", command)
+	}
+	if command := competitionTestDockerCommand(answers(errors.New("permission denied"))); !slices.Equal(command, []string{"sudo", "-n", "docker"}) {
+		t.Fatalf("where it does not: %q", command)
+	}
+	if !slices.Equal(asked, []string{"docker", "docker"}) {
+		t.Fatalf("asked by %q", asked)
+	}
+}
+
 // Each caller installs only into its own fresh, networkless fixture database.
 func testCompetitionWinnerReviewDatabaseGuards(t *testing.T, migration, assertions string) {
 	t.Helper()
@@ -39,8 +71,9 @@ func testCompetitionWinnerReviewDatabaseGuards(t *testing.T, migration, assertio
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	name := "competition-winner-guard-" + strings.ReplaceAll(NewId().String(), "-", "")
+	docker := competitionTestDockerCommand(func(name string, args ...string) error { return exec.CommandContext(ctx, name, args...).Run() })
 	run := func(input string, args ...string) ([]byte, error) {
-		command := exec.CommandContext(ctx, "sudo", append([]string{"-n", "docker"}, args...)...)
+		command := exec.CommandContext(ctx, docker[0], append(docker[1:], args...)...)
 		command.Stdin = strings.NewReader(input)
 		return command.CombinedOutput()
 	}
@@ -51,7 +84,7 @@ func testCompetitionWinnerReviewDatabaseGuards(t *testing.T, migration, assertio
 	t.Cleanup(func() {
 		cleanup, stop := context.WithTimeout(context.Background(), 15*time.Second)
 		defer stop()
-		_ = exec.CommandContext(cleanup, "sudo", "-n", "docker", "rm", "--force", "--volumes", name).Run()
+		_ = exec.CommandContext(cleanup, docker[0], append(docker[1:], "rm", "--force", "--volumes", name)...).Run()
 	})
 	for {
 		// The image's initialization server accepts Unix sockets before the
