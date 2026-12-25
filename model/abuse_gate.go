@@ -26,8 +26,9 @@ package model
 // it, entries nobody has read within MaxAge go first, then any.
 //
 // A request that is on no inline path may wait for its network instead of being refused for a moment that says nothing
-// of it: AwaitStanding, which the compute broker's admissions call (DESIGN-COMPUTE 17.2). Without it the first call a
-// person makes after a deploy, or after MaxAge without one, was refused.
+// of it: AwaitStanding, which the compute broker's admissions call (DESIGN-COMPUTE 17.2) and DNS's record writes and
+// alias claims (awaitDnsStanding). Without it the first call a person makes after a deploy, or after MaxAge without one,
+// was refused.
 //
 // Inline packet and frame paths read only this memory (I-12). A paid balance's window ends with no writer, so
 // network_verified's staleness is bounded by RefreshAfter and MaxAge, never by a writer's invalidation alone.

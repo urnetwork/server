@@ -14,7 +14,8 @@ package model
 //     already checked §8's admin on dns:<host> for every owner, and api's role gate §7.5's DNS permission;
 //  2. the network's per-network lock (dns_records:<network_id>), which every user writer takes first, and its label,
 //     allocated on first need;
-//  3. the standing (§21.7, ServiceHost.Abuse's shape): suspended refuses, not loaded answers unavailable;
+//  3. the standing (§21.7, ServiceHost.Abuse's shape): suspended refuses, not loaded answers unavailable, once the
+//     write has waited for it before its transaction (awaitDnsStanding);
 //  4. network_verified for an upsert creating a public name, an A, AAAA, CNAME, MX or SRV owner, else
 //     QuotaRefusal{limit_key: verification} (owner decision 96);
 //  5. probation, or restricted, which takes its limits: no A, AAAA or CNAME, and at most probation_dns_entries
@@ -98,6 +99,9 @@ type DnsRecordsSettings struct {
 	DkimCnameLookupMaxCount int
 	// How many of one read's lookups run at once: 8. Non-positive runs one at a time.
 	DkimCnameLookupConcurrency int
+	// How long a write or an alias's claim waits for the network's standing where the gate has yet to load it: 5 s, as a
+	// compute admission waits (ComputeAbuseSettings.StandingWait). Non-positive waits for none.
+	StandingWait time.Duration
 }
 
 func DefaultDnsRecordsSettings() *DnsRecordsSettings {
@@ -108,6 +112,7 @@ func DefaultDnsRecordsSettings() *DnsRecordsSettings {
 		DkimCnameLookupTimeout:     5 * time.Second,
 		DkimCnameLookupMaxCount:    64,
 		DkimCnameLookupConcurrency: 8,
+		StandingWait:               5 * time.Second,
 	}
 }
 
@@ -168,6 +173,27 @@ func SetDnsRecordsAbuseGate(abuse sidecar.AbuseGate) (restore func()) {
 		defer dnsRecordsDeps.stateLock.Unlock()
 		dnsRecordsDeps.abuse = previous
 	}
+}
+
+// An AbuseGate that can wait for a network it has not loaded (NetworkAbuseGate.AwaitStanding).
+type dnsStandingWaiter interface {
+	AwaitStanding(ctx context.Context, networkId connect.Id) (sidecar.AbuseStanding, bool)
+}
+
+// Waits until the installed gate has loaded the network's standing and network_verified, StandingWait at most. A gate
+// reads a network once somebody asks for it, so a network's first write after this process started, or after some
+// minutes with none, was refused as unavailable for a read that was on its way. Runs before the write's transaction,
+// which holds locks that other writers wait for and judges by what the gate then holds.
+func awaitDnsStanding(ctx context.Context, networkId server.Id) {
+	abuse, _ := currentDnsRecordsDeps()
+	wait := currentDnsRecordsSettings().StandingWait
+	waiter, ok := abuse.(dnsStandingWaiter)
+	if !ok || wait <= 0 {
+		return
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	waiter.AwaitStanding(waitCtx, connect.Id(networkId))
 }
 
 // Reads limits in place of QUOTA's model, nil restoring it. Answers what puts the previous one back.
@@ -442,6 +468,7 @@ func WriteDnsRecords(ctx context.Context, write *DnsRecordsWrite) ([]byte, error
 	if approval != nil && (write.Caller.SidecarId == nil || len(write.EffectKey) == 0) {
 		return nil, dnsRecordsInvalid("a decision needs a sidecar's token and an Idempotency-Key")
 	}
+	awaitDnsStanding(ctx, write.Caller.NetworkId)
 	now := write.Now
 	if now.IsZero() {
 		now = server.NowUtc()
