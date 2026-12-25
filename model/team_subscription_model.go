@@ -604,6 +604,8 @@ type Testing_TeamPrices struct {
 	StorageGibMonthUsd float64
 	// pro.yml's seat_quotas; nil sells no pooled cap, as every Team had it before
 	SeatQuotas []string
+	// pro's storage, which a seat adds with "storage" among SeatQuotas; 0 leaves the config's
+	StorageByteCount int64
 }
 
 // Stands in for pro.yml's team: prices, with pro's data and the credit line at 10 TiB, on the
@@ -613,7 +615,11 @@ func Testing_SetTeamPrices(prices Testing_TeamPrices) func() {
 	c := Pro()
 	prevData := c.Pro.Data
 	prevTeam := c.Team
+	prevProSidecar := c.Pro.Sidecar
 	c.Pro.Data = 10 * Tib
+	if 0 < prices.StorageByteCount {
+		c.Pro.Sidecar = c.Pro.Sidecar.withLimit(quotaStorageLimitKey, prices.StorageByteCount)
+	}
 	c.Team.PriceBaseUsd = prices.BaseUsd
 	c.Team.PriceBaseYearUsd = prices.BaseYearUsd
 	c.Team.PriceSeatUsd = prices.SeatUsd
@@ -625,6 +631,7 @@ func Testing_SetTeamPrices(prices Testing_TeamPrices) func() {
 	c.Team.overageStorageGibMonthUsd = prices.StorageGibMonthUsd
 	return func() {
 		c.Pro.Data = prevData
+		c.Pro.Sidecar = prevProSidecar
 		c.Team = prevTeam
 	}
 }

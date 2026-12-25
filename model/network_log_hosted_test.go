@@ -360,13 +360,23 @@ func TestRuleForNewNetworksLeavesEveryHeldLogWithApi(t *testing.T) {
 				}
 			})
 
-			// what its hosted store takes: Pro's own limit where nothing else sets one, never 0
-			want := int64(proSidecarLimitNone)
+			// what its hosted store takes: no limit where nothing else sets one, never 0, and what it holds without
+			// credit (network_storage_included.go; owner decision 1341)
+			want, included := int64(proSidecarLimitNone), proStorage
 			switch plan.name {
-			case "Pro", "Pro with compute credits":
-				want = proStorage
 			case "Pro with a hosted quota of its own":
-				want = 1 << 30
+				want, included = 1<<30, 1<<30
+			case "Community", "Community with compute credits":
+				// never paid, and its log was here before networks kept their own: it stays as it was
+				included = proSidecarLimitNone
+			case "Team":
+				// no seat was sold to it
+				included = Pro().TeamTierFor(TeamSeatsFixed).Sidecar.Limit(quotaStorageLimitKey)
+			case "Community after a Team":
+				included = networkStorageIncludedSettings.NoPlanByteCount
+			}
+			if limits.StorageIncluded != included {
+				t.Errorf("%s: its devices read %d included, want %d", plan.name, limits.StorageIncluded, included)
 			}
 			if limit := NetworkStorageLimitByteCount(ctx, networkId); limit != want {
 				t.Errorf("%s: its hosted store is held to %d, want %d", plan.name, limit, want)
