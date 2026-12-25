@@ -186,6 +186,66 @@ func TestTeamFromTheAppStore(t *testing.T) {
 	})
 }
 
+// What the App Store said last stands: the app's next report of a plan that was turned off doesn't turn
+// it on again, and a refund that Apple takes back gives the paid month its seats and its data again,
+// once.
+func TestTeamOfTheAppStoreKeepsWhatAppleSaidLast(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer testKeepTeamClocks()()
+		newTeamStripeTestEnv(t)
+		networkId, clientSession := newTeamStripeTestNetwork(t, ctx)
+		team := &testPaidSeats{networkId: networkId, clientSession: clientSession}
+		start := testTeamMonthStart()
+		now := start.Add(time.Minute)
+		defer testSetTeamStoreNow(now)()
+		claims := testTeamAppleClaims(networkId, "team.seats3.monthly", "apple_team_last_1", "apple_team_last_1", start, start.AddDate(0, 1, 0))
+		report := func() string {
+			t.Helper()
+			result, err := VerifyAppleTransactionClaims(claims, []string{"pro"}, clientSession)
+			connect.AssertEqual(t, err, nil)
+			return result.Status
+		}
+		notice := func(notificationType string, renewal map[string]any) (processed bool) {
+			t.Helper()
+			processed, err := ProcessAppleNotification(ctx, testTeamAppleNotification(notificationType, "", claims, renewal), []string{"pro"})
+			connect.AssertEqual(t, err, nil)
+			return processed
+		}
+		renews := func() bool {
+			t.Helper()
+			billing, err := GetNetworkTeamBilling(clientSession)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, len(billing.Subscriptions), 1)
+			return billing.Subscriptions[0].Renews
+		}
+		off := map[string]any{"autoRenewStatus": float64(0)}
+
+		connect.AssertEqual(t, report(), VerifyPurchaseStatusCredited)
+		connect.AssertEqual(t, renews(), true)
+		notice("DID_CHANGE_RENEWAL_STATUS", off)
+		connect.AssertEqual(t, renews(), false)
+		connect.AssertEqual(t, report(), VerifyPurchaseStatusAlreadyCredited)
+		connect.AssertEqual(t, renews(), false)
+
+		// nothing was refunded yet, so there is nothing to give back
+		connect.AssertEqual(t, notice("REFUND_REVERSED", off), false)
+		connect.AssertEqual(t, team.data(ctx, now), 30*model.Tib)
+		notice("REFUND", off)
+		connect.AssertEqual(t, team.seats(ctx, now).Paid, int64(0))
+		connect.AssertEqual(t, team.data(ctx, now), model.ByteCount(0))
+		// a report signed before the refund brings nothing back
+		connect.AssertEqual(t, report(), VerifyPurchaseStatusAlreadyCredited)
+		connect.AssertEqual(t, team.seats(ctx, now).Paid, int64(0))
+		connect.AssertEqual(t, notice("REFUND_REVERSED", off), true)
+		connect.AssertEqual(t, notice("REFUND_REVERSED", off), false)
+		connect.AssertEqual(t, team.seats(ctx, now).Paid, int64(3))
+		connect.AssertEqual(t, team.data(ctx, now), 30*model.Tib)
+		connect.AssertEqual(t, renews(), false)
+		connect.AssertEqual(t, len(testTeamRenewals(t, ctx, networkId, model.SubscriptionTypeTeam)), 1)
+	})
+}
+
 // The Team's mails to the address, by template.
 func testTeamMails(t testing.TB, ctx context.Context, address string) map[string]int {
 	t.Helper()

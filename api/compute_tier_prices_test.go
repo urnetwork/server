@@ -133,26 +133,27 @@ func TestComputeTiersPlansAtProYmlsPrices(t *testing.T) {
 	}
 
 	defer model.Testing_SetProPriceTiers(model.Testing_ProPriceTier("t1", 5, 40))()
-	restoreTeam := model.Testing_SetTeamPrices(model.Testing_TeamPrices{BaseUsd: 10, BaseYearUsd: 80, SeatUsd: 10, SeatYearUsd: 80, IncludedSeats: 3, TransferTibUsd: 3})
-	check(`{"plan":"network_pro","name":"Pro","month_nano_usd":5000000000,"year_nano_usd":40000000000}`,
-		`{"plan":"team","name":"Team","month_nano_usd":10000000000,"year_nano_usd":80000000000,"included_seats":3,"seat_month_nano_usd":10000000000,"seat_year_nano_usd":80000000000,"transfer_tib_nano_usd":3000000000}`)
+	restoreTeam := model.Testing_SetTeamPrices(model.Testing_TeamPrices{BaseUsd: 10, BaseYearUsd: 80, SeatUsd: 10, SeatYearUsd: 80, IncludedSeats: 3, TransferTibUsd: 3, SeatQuotas: []string{"data", "storage"}, StorageByteCount: 10_000_000_000})
+	check(`{"plan":"network_pro","name":"Pro","month_nano_usd":5000000000,"year_nano_usd":40000000000,"storage_byte_count":10000000000}`,
+		`{"plan":"team","name":"Team","month_nano_usd":10000000000,"year_nano_usd":80000000000,"included_seats":3,"seat_month_nano_usd":10000000000,"seat_year_nano_usd":80000000000,"transfer_tib_nano_usd":3000000000,"storage_byte_count":10000000000}`)
 	restoreTeam()
 
-	// a year with no price for a further seat is not sold, and the month stays
-	restoreTeam = model.Testing_SetTeamPrices(model.Testing_TeamPrices{BaseUsd: 10, BaseYearUsd: 80, SeatUsd: 10, IncludedSeats: 3})
-	check(`{"plan":"network_pro","name":"Pro","month_nano_usd":5000000000,"year_nano_usd":40000000000}`,
+	// a year with no price for a further seat is not sold, and the month stays. Storage that no seat
+	// adds to is none of the Team's
+	restoreTeam = model.Testing_SetTeamPrices(model.Testing_TeamPrices{BaseUsd: 10, BaseYearUsd: 80, SeatUsd: 10, IncludedSeats: 3, StorageByteCount: 10_000_000_000})
+	check(`{"plan":"network_pro","name":"Pro","month_nano_usd":5000000000,"year_nano_usd":40000000000,"storage_byte_count":10000000000}`,
 		`{"plan":"team","name":"Team","month_nano_usd":10000000000,"included_seats":3,"seat_month_nano_usd":10000000000}`)
 	restoreTeam()
 
 	// 4.1 dollars in floating point end just under 4100000000 nano-dollars: a truncation loses one
 	restorePro := model.Testing_SetProPriceTiers(model.Testing_ProPriceTier("t1", 4.1, 0))
-	defer model.Testing_SetTeamPrices(model.Testing_TeamPrices{BaseUsd: 12.1, SeatUsd: 2.01})()
-	check(`{"plan":"network_pro","name":"Pro","month_nano_usd":4100000000}`,
+	defer model.Testing_SetTeamPrices(model.Testing_TeamPrices{BaseUsd: 12.1, SeatUsd: 2.01, StorageByteCount: 20_000_000_000})()
+	check(`{"plan":"network_pro","name":"Pro","month_nano_usd":4100000000,"storage_byte_count":20000000000}`,
 		`{"plan":"team","name":"Team","month_nano_usd":12100000000,"seat_month_nano_usd":2010000000}`)
 	restorePro()
 
 	// no price for a further seat is a Team no checkout sells
-	defer model.Testing_SetTeamPrices(model.Testing_TeamPrices{BaseUsd: 10, IncludedSeats: 3})()
+	defer model.Testing_SetTeamPrices(model.Testing_TeamPrices{BaseUsd: 10, IncludedSeats: 3, SeatQuotas: []string{"storage"}, StorageByteCount: 10_000_000_000})()
 	defer model.Testing_SetProPriceTiers()()
 	defer model.Testing_SetSkuPrices(0, 0, nil)()
 	if row := plans()["team"]; row != `{"plan":"team","name":"Team"}` {

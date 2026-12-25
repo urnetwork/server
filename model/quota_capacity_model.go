@@ -71,7 +71,9 @@ func CheckCapacityInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 // network stores, unless a row sets it: none where the hosted store is current, a compute plan's or a
 // Team's, the balance bounding it, and 0, no hosted quota, on Community and Pro, whose stores are local
 // islands, so a device reads hosted from a nonzero `storage` on Pro (QuotaLimits.Tier says pro for a
-// compute plan too). While our servers still hold the log they had, it is the hosted store's own limit. StorageHosted beside it says so outright, from networkKeepsOwnStorageOf, the one rule api's
+// compute plan too). While our servers still hold the log they had, it is the hosted store's own limit.
+// StorageIncluded is what the hosted store holds without credit (network_storage_included.go), beside StoredByteCount,
+// and nothing where the network stores itself. StorageHosted beside it says so outright, from networkKeepsOwnStorageOf, the one rule api's
 // own answers follow, so a device need not work it out from the tier; a binary that does not link MG2 says neither.
 // StorageRule says by which rule where the plan and the store differ or the plan keeps no hosted storage: local_store,
 // also on a compute plan bought while the network's devices hold its log, until it is adopted here, or stays while our
@@ -101,6 +103,9 @@ func NetworkQuotaLimits(ctx context.Context, networkId server.Id) *sidecar.Quota
 	if !hosted && storageRow == nil && hosting != nil && hosting.logAtHome {
 		// a compute plan's network whose devices still hold its log has no hosted quota either
 		quotaLimits.Limits[quotaStorageLimitKey] = 0
+	}
+	if hosted && hosting != nil {
+		quotaLimits.StorageIncluded = networkStorageIncludedLimit(tier, hosting, quotaLimits.Limits[quotaStorageLimitKey])
 	}
 	switch {
 	case !hosted:

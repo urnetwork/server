@@ -22,6 +22,7 @@ import (
 // it.
 func (self *computeT3Renewing) hostedOnCredits(storedByteCount int64) {
 	self.t3.t.Helper()
+	self.t3.noStorageIncluded()
 	self.t3.mustExec(`
 		INSERT INTO network_quota_state (network_id, stored_byte_count, storage_over)
 		VALUES ($1, $2, false)

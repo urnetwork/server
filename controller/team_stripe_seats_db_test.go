@@ -389,6 +389,56 @@ func TestTeamSeatRemovedWithTheNextPeriod(t *testing.T) {
 	})
 }
 
+// Every further seat was removed, so Stripe holds no item of them, and then one more than those paid
+// for is added: the quote and the charge are that one seat's. A refused card leaves the next period
+// as it was, with the seats removed. Once the period has ended nothing comes back before the next one
+// is opened here.
+func TestTeamSeatAddedAfterEveryFurtherOneWasRemoved(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		team := newTestPaidSeats(t, ctx, env, "all_removed", false, 2)
+		now := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
+		defer testSetTeamSeatsNow(now)()
+
+		removed := team.change(t, team.quote(t, 3).Quote)
+		if removed.Error != nil {
+			t.Fatalf("the removal: %+v", removed.Error)
+		}
+		connect.AssertEqual(t, []int64{removed.Seats, removed.NextSeats}, []int64{5, 3})
+
+		quote := team.quote(t, 6).Quote
+		connect.AssertEqual(t, quote.AmountNow, int64(500))
+		env.stateLock.Lock()
+		env.declineNextCharge = true
+		env.stateLock.Unlock()
+		connect.AssertEqual(t, team.change(t, quote).Error.Code, TeamSeatsErrorCodePaymentFailed)
+		_, _, furtherSeats := env.seatUpdates(team.subscriptionId)
+		connect.AssertEqual(t, furtherSeats, int64(0))
+		again := team.quote(t, 6).Quote
+		connect.AssertEqual(t, []int64{again.FromSeats, again.FromNextSeats, again.AmountNow}, []int64{5, 3, 500})
+
+		restore := testSetTeamSeatsNow(team.end.Add(time.Minute))
+		connect.AssertEqual(t, team.quote(t, 5).Error.Code, TeamSeatsErrorCodeBusy)
+		connect.AssertEqual(t, team.quote(t, 6).Error.Code, TeamSeatsErrorCodeBusy)
+		restore()
+
+		added := team.change(t, again)
+		if added.Error != nil {
+			t.Fatalf("a seat past those paid for: %+v", added.Error)
+		}
+		connect.AssertEqual(t, []int64{added.Seats, added.NextSeats}, []int64{6, 6})
+		_, charges, furtherSeats := env.seatUpdates(team.subscriptionId)
+		total := int64(0)
+		for _, charge := range charges {
+			total += charge
+		}
+		connect.AssertEqual(t, total, int64(500))
+		connect.AssertEqual(t, furtherSeats, int64(3))
+	})
+}
+
 // A year's seats are granted month by month, each once, with no meter's credit line; a seat added
 // in the year is prorated over the year and joins each month after.
 func TestTeamYearIsGrantedByTheMonth(t *testing.T) {
@@ -487,6 +537,8 @@ func TestGetNetworkTeamBilling(t *testing.T) {
 		connect.AssertEqual(t, result.Offer.Web[1].TransferOverageUsdPerTib == nil, true)
 		connect.AssertEqual(t, []float64{result.Offer.Web[1].FirstSeatsUsd, result.Offer.Web[1].SeatUsd}, []float64{80, 80})
 		connect.AssertEqual(t, len(result.Offer.StoreProducts), 2)
+		// 10 GB with us for each of the four seats, used or not
+		connect.AssertEqual(t, []int64{result.SeatStorageByteCount, result.Seats.StorageByteCount}, []int64{10_000_000_000, 40_000_000_000})
 
 		// a personal network
 		personalId, personalUserId := server.NewId(), server.NewId()
@@ -495,6 +547,7 @@ func TestGetNetworkTeamBilling(t *testing.T) {
 		connect.AssertEqual(t, personal.Team, false)
 		connect.AssertEqual(t, personal.Seats == nil, true)
 		connect.AssertEqual(t, personal.Offer.FirstSeats, int64(3))
+		connect.AssertEqual(t, personal.SeatStorageByteCount, int64(10_000_000_000))
 
 		// no price ids: the web sells nothing, and with no price at all nothing does
 		previous := stripeTeamPrices

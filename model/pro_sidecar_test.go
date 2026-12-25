@@ -24,9 +24,9 @@ var proSidecarDesignTierLimits = []struct {
 	pro      int64
 	team     int64
 }{
-	// Community's hosted storage is 0, its stores local (§20.4; D-QUOTA-13; owner decision 816); Pro's and Team's as
-	// built, ahead of owner decision 911's numbers
-	{limitKey: "storage", free: 0, pro: 20 * Gib, team: 200 * Gib},
+	// Stored with us without credit: nothing on Community, whose stores are its own devices' (owner decision 816),
+	// 10 decimal GB on Pro (owner decision 1341), and team's value for a Team sold before the seats were
+	{limitKey: "storage", free: 0, pro: 10_000_000_000, team: 200 * Gib},
 	{limitKey: "sidecar_clients", free: 20, pro: 200, team: 2000},
 	{limitKey: "top_level_client_limit", free: 100, pro: 100, team: 100},
 	{limitKey: "dns_entries", free: 5, pro: 200, team: 2000},
@@ -210,7 +210,12 @@ func TestProSidecarTiersMatchDesign(t *testing.T) {
 	connect.AssertEqual(t, 10.0, c.Team.PriceSeatUsd)
 	connect.AssertEqual(t, 80.0, c.Team.PriceSeatYearUsd)
 	connect.AssertEqual(t, int64(3), c.Team.IncludedSeats)
-	connect.AssertEqual(t, []string{"data", "smtp_connections_per_day", "dns_entries", "tls_endpoints"}, c.Team.SeatQuotas)
+	connect.AssertEqual(t, []string{"data", "storage", "smtp_connections_per_day", "dns_entries", "tls_endpoints"}, c.Team.SeatQuotas)
+	// owner decision 1341: Pro's amount for each paid seat, together
+	connect.AssertEqual(t, int64(10_000_000_000), c.TeamSeatStorageByteCount())
+	connect.AssertEqual(t, int64(30_000_000_000), c.TeamTierFor(3).Sidecar.Limit("storage"))
+	connect.AssertEqual(t, int64(0), c.TeamTierFor(0).Sidecar.Limit("storage"))
+	connect.AssertEqual(t, 200*Gib, c.TeamTierFor(TeamSeatsFixed).Sidecar.Limit("storage"))
 	connect.AssertEqual(t, 2*Tib, c.Team.StorageOverageMax)
 	connect.AssertEqual(t, 10*Tib, c.Team.CreditLine)
 	transferTibUsd, transferPriced := c.Team.OverageTransferTibUsd()

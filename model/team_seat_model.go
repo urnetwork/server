@@ -217,63 +217,59 @@ func removeNetworkTeamSeatsInTx(ctx context.Context, tx server.PgTx, networkId s
 }
 
 // The paid seats that a Team's caps count at now, TeamSeatsFixed for a Team made before seats were
-// sold. Between a subscription's end and the end of its last grant the last count stands, so a Team
-// that still is one never reads as having no seat.
+// sold (paidTeamSeatCountSql).
 func paidTeamSeatCountWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) int64 {
 	if !server.SidecarMg6Linked() {
 		return TeamSeatsFixed
 	}
 	seatCount := TeamSeatsFixed
-	result, err := query.Query(
-		ctx,
-		`
-			SELECT
-				EXISTS (
-					-- Stripe bills it on the terms from before seats were sold
-					SELECT 1
-					FROM team_subscription
-					WHERE
-						network_id = $1 AND
-						end_time IS NULL AND
-						NOT EXISTS (
-							SELECT 1
-							FROM team_seat
-							WHERE team_seat.market = $3 AND team_seat.subscription_ref = team_subscription.subscription_id
-						)
-				),
-				(
-					SELECT SUM(seat_count)::bigint
-					FROM team_seat
-					WHERE network_id = $1 AND start_time <= $2 AND (end_time IS NULL OR $2 < end_time)
-				),
-				(
-					SELECT seat_count::bigint
-					FROM team_seat
-					WHERE network_id = $1 AND start_time <= $2
-					ORDER BY end_time DESC NULLS FIRST, start_time DESC
-					LIMIT 1
-				)
-		`,
-		networkId,
-		now.UTC(),
-		SubscriptionMarketStripe,
-	)
+	result, err := query.Query(ctx, `SELECT `+paidTeamSeatCountSql(`$1`, `$2`), networkId, now.UTC())
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
-			var fixed bool
-			var live, last *int64
-			server.Raise(result.Scan(&fixed, &live, &last))
-			if fixed {
-				return
-			}
-			if live != nil {
-				seatCount = *live
-			} else if last != nil {
-				seatCount = *last
-			}
+			server.Raise(result.Scan(&seatCount))
 		}
 	})
 	return seatCount
+}
+
+// The paid seats of the Team that the SQL expression networkId names at now, a statement's argument,
+// as the SQL of a bigint: TeamSeatsFixed for one made before seats were sold, which Stripe bills on
+// its old terms or which has no seat at all. Between a subscription's end and the end of its last
+// grant the last count stands, so a Team that still is one never reads as having no seat. Only in a
+// binary that links MG6.
+func paidTeamSeatCountSql(networkId string, now string) string {
+	return fmt.Sprintf(`(CASE
+		WHEN EXISTS (
+			SELECT 1
+			FROM team_subscription
+			WHERE
+				team_subscription.network_id = %[1]s AND
+				team_subscription.end_time IS NULL AND
+				NOT EXISTS (
+					SELECT 1
+					FROM team_seat
+					WHERE team_seat.market = '%[3]s' AND team_seat.subscription_ref = team_subscription.subscription_id
+				)
+		) THEN %[4]d
+		ELSE COALESCE(
+			(
+				SELECT SUM(team_seat.seat_count)::bigint
+				FROM team_seat
+				WHERE
+					team_seat.network_id = %[1]s AND
+					team_seat.start_time <= %[2]s AND
+					(team_seat.end_time IS NULL OR %[2]s < team_seat.end_time)
+			),
+			(
+				SELECT team_seat.seat_count::bigint
+				FROM team_seat
+				WHERE team_seat.network_id = %[1]s AND team_seat.start_time <= %[2]s
+				ORDER BY team_seat.end_time DESC NULLS FIRST, team_seat.start_time DESC
+				LIMIT 1
+			),
+			%[4]d
+		)
+	END)::bigint`, networkId, now, SubscriptionMarketStripe, TeamSeatsFixed)
 }
 
 // ----- who takes a seat -----
