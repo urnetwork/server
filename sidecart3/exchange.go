@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -130,6 +131,8 @@ type exchangePlatform struct {
 	platformUrl    string
 	clientStrategy *connect.ClientStrategy
 	userSession    *session.ClientSession
+	// the control and the key reads of its clients that server's code serves in process, which Close waits for
+	calls t3Calls
 
 	// the handler and the http server serving it, which RestartHandler replaces
 	stateLock  sync.Mutex
@@ -298,31 +301,40 @@ func (self *exchangePlatform) restartHandler(ctx context.Context) error {
 
 // Out-of-band control as api's control route answers it, in process: each pack goes to server's controller for the
 // client, on the platform's context and off the caller's goroutine. Once SendControl returns, the frames and the
-// callback are this control's (connect/CODESTYLE.md's out-of-band boundary).
+// callback are this control's (connect/CODESTYLE.md's out-of-band boundary): a client that closes ends its contracts with
+// controls it does not wait for, so the platform's calls count each one until its callback has run.
 type controllerOutOfBandControl struct {
 	ctx                     context.Context
 	clientId                server.Id
 	contractManagerSettings *connect.ContractManagerSettings
+	// the platform's, which refuses a control once it has closed
+	calls *t3Calls
 }
 
 func (self *controllerOutOfBandControl) SendControl(frames []*protocol.Frame, callback connect.OobResultFunction) {
+	end, refused := self.calls.begin(t3ControlCallName(self.clientId, frames))
 	go func() {
+		if refused == nil {
+			defer end()
+		}
 		defer func() {
 			for _, frame := range frames {
 				connect.MessagePoolReturn(frame.MessageBytes)
 			}
 		}()
 		var resultFrames []*protocol.Frame
-		var err error
+		err := refused
 		// a canceled platform raises out of the db layer at teardown, which HandleError takes: the callback then hears the
 		// raise as its error, as api's control route would answer one, since a client counts a control in flight until its
 		// callback runs and its close waits for every one (a raise that skipped it left a client that never closed)
-		server.HandleError(func() {
-			resultFrames, err = controller.ConnectControlFrames(self.ctx, self.clientId, frames, self.contractManagerSettings)
-		}, func(raised error) {
-			resultFrames = nil
-			err = raised
-		})
+		if refused == nil {
+			server.HandleError(func() {
+				resultFrames, err = controller.ConnectControlFrames(self.ctx, self.clientId, frames, self.contractManagerSettings)
+			}, func(raised error) {
+				resultFrames = nil
+				err = raised
+			})
+		}
 		defer func() {
 			for _, frame := range resultFrames {
 				connect.MessagePoolReturn(frame.MessageBytes)
@@ -334,6 +346,15 @@ func (self *controllerOutOfBandControl) SendControl(frames []*protocol.Frame, ca
 			})
 		}
 	}()
+}
+
+// What the platform's calls name a client's control: the client and what each frame asks.
+func t3ControlCallName(clientId server.Id, frames []*protocol.Frame) string {
+	asks := []string{}
+	for _, frame := range frames {
+		asks = append(asks, frame.MessageType.String())
+	}
+	return fmt.Sprintf("control of client %s [%s]", clientId, strings.Join(asks, " "))
 }
 
 // Opens a Required client in the platform's network: a client id and by-client jwt from model.AuthNetworkClient, the
@@ -479,6 +500,11 @@ func (self *exchangeClient) partition(ctx context.Context, partitioned bool) err
 // the peer's key, so a client that calls a peer before the peer has published its key verifies it once it has.
 func (self *exchangePlatform) peerClientPublicKeyFetcher(peerId connect.Id) func(ctx context.Context) ([]byte, error) {
 	return func(ctx context.Context) (publicKey []byte, err error) {
+		end, err := self.calls.begin(fmt.Sprintf("the key of client %s", peerId))
+		if err != nil {
+			return nil, err
+		}
+		defer end()
 		// the model raises a database failure
 		server.HandleError(func() {
 			publicKey, err = model.GetClientPublicKey(ctx, server.Id(peerId))
@@ -532,6 +558,7 @@ func (self *exchangePlatform) openClientAs(clientCtx context.Context, ctx contex
 			ctx:                     self.ctx,
 			clientId:                clientId,
 			contractManagerSettings: clientSettings.ContractManagerSettings,
+			calls:                   &self.calls,
 		},
 		&clientSettings,
 	)
@@ -597,11 +624,14 @@ func (self *exchangePlatform) openClientAs(clientCtx context.Context, ctx contex
 	return opened, nil
 }
 
-// Closes the http server, the handler and the exchange, and fails the test with any that does not go idle within
-// CloseTimeout. The Net has closed every client first.
+// Waits for what the clients still asked of server as they closed, closes the http server, the handler and the exchange,
+// and fails the test with any that does not go idle within CloseTimeout. The Net has closed every client first.
 func (self *exchangePlatform) Close() {
 	closeCtx, closeCancel := context.WithTimeout(context.Background(), self.settings.CloseTimeout)
 	defer closeCancel()
+	if err := self.calls.close(closeCtx); err != nil {
+		self.t.Errorf("the exchange's clients left server at work past %s: %v", self.settings.CloseTimeout, err)
+	}
 	handler, httpServer := func() (*connectserver.ConnectHandler, *server.TestHttpServer) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
