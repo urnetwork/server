@@ -700,6 +700,7 @@ func userPar11Device(request *http.Request) string {
 	return claims.SidecarId
 }
 
+// See http.Handler.
 func (self *userPar11Link) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if userPar11Device(r) != self.deviceId.String() {
 		self.store.ServeHTTP(w, r)

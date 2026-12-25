@@ -53,6 +53,7 @@ func (self *open10Picker) Export(fileJson string) (string, error) {
 	return self.open("export", fileJson)
 }
 
+// Takes the file the app exports, and does with it what the person picked.
 func (self *open10Picker) open(action, fileJson string) (string, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

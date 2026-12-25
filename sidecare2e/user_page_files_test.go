@@ -614,6 +614,7 @@ func (self *sitePageFiles) savesLarge(ctx context.Context, t testing.TB) {
 	self.texts[sitePageFilesBig] = edited
 }
 
+// See the file's comment.
 func TestE2eSitePageFiles(t *testing.T) {
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {

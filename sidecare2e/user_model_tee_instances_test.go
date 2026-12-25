@@ -302,6 +302,7 @@ func userModel4Settings(count int) *teeComputeWorldSettings {
 	return settings
 }
 
+// Runs MODEL-4 with Dana at her laptop, and closes it.
 func runUserModel4Case(t *testing.T, settings *teeComputeWorldSettings, run func(context.Context, *teeComputeWorld, *userModel4Person)) {
 	t.Helper()
 	requireUserSdkFixture(t)
@@ -544,6 +545,7 @@ type userModel4Qualification struct {
 	completed bool
 }
 
+// The run the schedule's environment names, nil for one no schedule started.
 func readUserModel4Qualification(t *testing.T) *userModel4Qualification {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")

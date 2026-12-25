@@ -353,6 +353,7 @@ func (self *userImportRoomWorld) roomRecord(t testing.TB, enclave string) map[st
 	return record
 }
 
+// Writes the record a laptop keeps of an import's enclave, as the case changed it.
 func (self *userImportRoomWorld) keepRoomRecord(t testing.TB, enclave string, record map[string]json.RawMessage) {
 	t.Helper()
 	raw, err := json.Marshal(record)
@@ -699,6 +700,7 @@ type userImportProductDriver struct {
 
 var _ sidecar.ProgramImportDriver = (*userImportProductDriver)(nil)
 
+// Keeps what the product asks of the import's harness, and starts the room on it.
 func (self *userImportProductDriver) StartImport(ctx context.Context, start *sidecar.ProgramImportDriverStart) (sidecar.ProgramImportDriven, error) {
 	if start.Home != "/home/agent" || start.Workspace != "/work" || start.User != "1000:1000" || start.Container == nil || start.Check == nil {
 		return nil, fmt.Errorf("the import's harness was given %+v", start)

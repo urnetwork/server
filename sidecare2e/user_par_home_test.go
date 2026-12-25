@@ -102,6 +102,7 @@ type userPar11Relay struct {
 	slowed    int
 }
 
+// Opens the laptop's link to front. Each connection is carried until the test ends.
 func newUserPar11Relay(t testing.TB, front string) *userPar11Relay {
 	t.Helper()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -144,6 +145,7 @@ func (self *userPar11Relay) admit(conns ...net.Conn) bool {
 	return true
 }
 
+// Carries one of the laptop's connections both ways until either end closes or the link is cut.
 func (self *userPar11Relay) carry(laptop net.Conn) {
 	defer laptop.Close()
 	front, err := net.Dial("tcp4", self.front)
@@ -201,6 +203,7 @@ func (self *userPar11Relay) answer(laptop, front net.Conn) {
 	}
 }
 
+// Holds a part of an answer back for the link's delay, or until the link changes.
 func (self *userPar11Relay) hold(part *userPar11Part) {
 	self.stateLock.Lock()
 	delay, restored := self.delay, self.restored
@@ -219,6 +222,7 @@ func (self *userPar11Relay) hold(part *userPar11Part) {
 	}
 }
 
+// Cuts, slows or restores the link, and answers how many connections it refused and parts it slowed until now.
 func (self *userPar11Relay) set(cut bool, delay time.Duration) (refused, slowed int) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

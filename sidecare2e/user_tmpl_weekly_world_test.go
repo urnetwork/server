@@ -143,6 +143,7 @@ func (self *tmplWeeklyWorld) jobOf(repository string) (*tmplWeeklyJob, error) {
 	return job, nil
 }
 
+// Has the job of the repository the tree is of answer the fix.
 func (self *tmplWeeklyWorld) fix(ctx context.Context, request sidecar.ProgramTemplateFixRequest, tree map[string]string) (map[string]string, error) {
 	repository := ""
 	for file, name := range tmplWeeklyFiles {

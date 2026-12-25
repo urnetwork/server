@@ -256,6 +256,7 @@ func (self *userPublicNet) close() {
 	}
 }
 
+// Opens one volunteer's exit, a provider with a network of its own.
 func (self *userPublicNet) startExit(ctx context.Context, world *World, name string) (opened *userPublicNetExit, returnErr error) {
 	networkId, userId := server.NewId(), server.NewId()
 	model.Testing_CreateNetwork(ctx, networkId, name+"-"+networkId.String(), userId)
@@ -339,6 +340,7 @@ func (self *userPublicNet) startExit(ctx context.Context, world *World, name str
 	}
 }
 
+// Closes the exit and waits until its connections are gone.
 func (self *userPublicNetExit) close(t testing.TB) {
 	closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -493,6 +495,7 @@ func (self *userPublicNet) startResolver() {
 	self.t.Cleanup(self.doh.Close)
 }
 
+// Answers a DoH question from the stand-in's own names.
 func (self *userPublicNet) serveResolver(w http.ResponseWriter, r *http.Request) {
 	wire, err := userPublicNetQuery(r)
 	if err != nil {
@@ -572,6 +575,7 @@ type userPublicNetAuthority struct {
 	key  *ecdsa.PrivateKey
 }
 
+// A new certificate authority, good for a day.
 func newUserPublicNetAuthority(name string) (*userPublicNetAuthority, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {

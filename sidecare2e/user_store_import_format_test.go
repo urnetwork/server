@@ -62,6 +62,7 @@ func TestE2eUserStore3FormatOff(t *testing.T) {
 		source.commit(ctx, t, notes, text+"\n", "Start the notes")
 		source.run(ctx, t, "branch", "plain")
 		body := make([]byte, 300_000)
+		// seeded, so a run repeats byte for byte, and no compression shrinks it
 		if _, err := rand.NewChaCha8([32]byte{33, byte(run.Seed)}).Read(body); err != nil {
 			t.Fatal(err)
 		}

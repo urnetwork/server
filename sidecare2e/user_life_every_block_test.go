@@ -56,6 +56,7 @@ type life6Work struct {
 	reasons    map[string]int
 }
 
+// Repeats the step until ctx ends, and keeps when one last succeeded and why the others failed.
 func (self *life6Work) run(ctx context.Context) {
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()

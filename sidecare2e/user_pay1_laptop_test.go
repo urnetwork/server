@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// Gives TestE2eUserPay1 its laptop, which only a build with these tags has.
 func init() {
 	newUserPay1Front = func(t *testing.T) *userPay1Front {
 		if os.Getenv(nativePublicTlsBinaryEnv) == "" {

@@ -29,6 +29,7 @@ type userInterruptedEngine struct {
 	reply func(call int32, request *sidecar.InferRequest, emit func(*sidecar.InferEvent)) error
 }
 
+// Streams the script's answer piece by piece, as the phone's bundled engine does.
 func (self *userInterruptedEngine) Generate(handle int64, requestJson string, listener sdk.SidecarLocalInferenceListener) error {
 	request := &sidecar.InferRequest{}
 	if err := json.Unmarshal([]byte(requestJson), request); err != nil || handle != 1 || len(request.Messages) == 0 {

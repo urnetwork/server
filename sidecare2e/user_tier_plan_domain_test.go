@@ -485,6 +485,7 @@ func (self *userTierPlanSite) outage(t testing.TB, run *userTierStorageQualifica
 	run.faults++
 }
 
+// See the file's comment.
 func runUserTier22Domain(t testing.TB, closing *caseClose, binary string, run *userTierStorageQualification) {
 	stack, space := newUserTierPlanStack(t, closing)
 	defer stack.World.Close()

@@ -322,6 +322,7 @@ type userTeeEnclaves struct {
 	net      *computetest.FakeEvidenceNet
 }
 
+// The agents' image and the evidence its enclaves give.
 func newUserTeeEnclaves(t testing.TB) *userTeeEnclaves {
 	t.Helper()
 	self := &userTeeEnclaves{image: &computetest.FakeEnclaveImage{Version: enclaveWorldImage, Payload: []byte("TEE-13's agents' image")}}

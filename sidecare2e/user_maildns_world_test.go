@@ -179,6 +179,7 @@ func (self *maildnsSet) store() bool {
 	return self.run.Variant == userVariantStore
 }
 
+// Opens the DNS hosts, the certificates and the checks the settings ask for.
 func (self *maildnsSet) open(t testing.TB) {
 	t.Helper()
 	hostsSettings := DefaultWorldDnsHostsSettings()
@@ -297,6 +298,7 @@ type maildnsSetAsker struct {
 	ask       func(ctx context.Context, name string, rrtype uint16) (*dns.Msg, error)
 }
 
+// One client for each address and transport of the network's name servers.
 func (self *maildnsSet) askers() []*maildnsSetAsker {
 	askers := []*maildnsSetAsker{}
 	dial := self.hosts.Internet().Network().Dialer("the case")

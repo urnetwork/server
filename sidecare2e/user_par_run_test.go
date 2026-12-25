@@ -614,6 +614,7 @@ type parEvents struct {
 	changed   chan struct{}
 }
 
+// Keeps every event the view is told.
 func watchParEvents(t testing.TB, view *sdk.SidecarHarness) *parEvents {
 	t.Helper()
 	events := &parEvents{changed: make(chan struct{})}

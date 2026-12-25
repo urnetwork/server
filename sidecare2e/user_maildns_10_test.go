@@ -422,6 +422,7 @@ type maildns10Calls struct {
 	taken []int
 }
 
+// Notes each call of the laptop's for its session, its binding and its keys, with how api answered it.
 func (self *maildns10Calls) hook(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
 	response, err := serve()
 	switch request.URL.Path {

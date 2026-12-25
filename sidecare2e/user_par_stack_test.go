@@ -88,6 +88,7 @@ func (self *userParClock) AfterAt(at time.Time) <-chan time.Time {
 	return fired
 }
 
+// Calls call once the clock reaches at, unless the func it answers stops it first.
 func (self *userParClock) AfterFuncAt(at time.Time, call func()) func() bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

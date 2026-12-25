@@ -39,6 +39,7 @@ func userMaildnsDelegated(domain string) []string {
 	}
 }
 
+// See the file's comment.
 func TestE2eUserMaildns12(t *testing.T) {
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "MAILDNS-12", defaultPebbleCaseCloseSettings("MAILDNS-12"))

@@ -60,6 +60,7 @@ type userTeam1AppPerson struct {
 // The mail catcher: what Ana's mail to each address held.
 type userTeam1Mail map[string]*WorldTeamInvite
 
+// See the file's comment.
 func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture, storeClock *directFixtureClock, closing *caseClose, qualification *userTeamQualification) {
 	t := world.t
 	t.Helper()

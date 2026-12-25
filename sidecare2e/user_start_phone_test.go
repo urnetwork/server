@@ -726,6 +726,7 @@ func (self userStart1Approvals) OnMailApproval(approvalId string) {
 	}
 }
 
+// Whether the app lists the address as the person's.
 func userStart1HoldsAddress(app *sdk.Sidecar, address string) bool {
 	mail := app.GetMail()
 	if mail == nil {

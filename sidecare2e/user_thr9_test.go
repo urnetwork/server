@@ -51,6 +51,7 @@ type thr9Review struct {
 	hour    *userParQuestion
 }
 
+// See the file's comment.
 func TestE2eUserThr9(t *testing.T) {
 	openThrSessionPath(t)
 	runThrCase(t, "THR-9", "sam", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {

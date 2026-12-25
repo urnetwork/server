@@ -219,6 +219,7 @@ func (self *life4Store) requireReadOnNas(ctx context.Context, t testing.TB, when
 	}
 }
 
+// What the NAS's daemon says of its one network.
 func (self *life4Store) nasStatus(ctx context.Context) (*life4DeviceStatus, error) {
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

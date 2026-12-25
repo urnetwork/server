@@ -138,6 +138,7 @@ type userMail5Answer struct {
 	} `json:"failed"`
 }
 
+// See the file's comment.
 func runUserMail5(t *testing.T) {
 	t.Helper()
 	bw := newBwCase(t, "MAIL-5")
@@ -523,6 +524,7 @@ func (self *userMail5Team) awaitReply(ctx context.Context, t testing.TB, address
 	awaitUserMail5Reply(ctx, t, self.World, self.Dns, self.settings, address, taken)
 }
 
+// Waits until the MX takes, or refuses, mail for address.
 func awaitUserMail5Reply(ctx context.Context, t testing.TB, world *World, dnsAnswer *WorldMailDns, settings *bwHomeSettings, address string, taken bool) {
 	t.Helper()
 	awaitBw(ctx, t, settings.Mail.Timeout, fmt.Sprintf("the MX's answer to RCPT %s, taken %t", address, taken), func() error {
@@ -578,6 +580,8 @@ func (self *userMail5Team) allRead(ctx context.Context, t testing.TB, repoId sid
 	return awaitUserMail5AllRead(ctx, t, self.closing, self.settings.Mail.Timeout, repoId, subject, from, body, people...)
 }
 
+// Waits until each person's phone shows the one message of subject, holds them all to the same sender and text, and
+// answers it.
 func awaitUserMail5AllRead(ctx context.Context, t testing.TB, closing *caseClose, timeout time.Duration, repoId sidecar.Id, subject string, from string, body string, people ...*userMail5Person) *sidecar.MailInboxMessage {
 	t.Helper()
 	// a colleague's is signed by their device, with no server's word for how it came
@@ -1115,6 +1119,7 @@ func (self *userMail5Team) loseCreator(ctx context.Context, t testing.TB, cleo *
 	adminMail()
 }
 
+// Hands the close the Team's network, what its mail drew and what its log holds.
 func (self *userMail5Team) finish(ctx context.Context, t testing.TB, cleo *userMail5Person) {
 	t.Helper()
 	self.Privacy.Check(ctx, t)

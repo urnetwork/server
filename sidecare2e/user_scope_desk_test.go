@@ -86,6 +86,7 @@ type userScopeAgent struct {
 	next, count int
 }
 
+// Starts an agent on model that may read mail and nothing else.
 func (self *userScopeDesk) newAgent(ctx context.Context, t testing.TB, name, model string, script func(t testing.TB, callId string, arguments string)) *userScopeAgent {
 	t.Helper()
 	agent, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: model, Tools: []string{sidecar.HarnessToolMailRead}})

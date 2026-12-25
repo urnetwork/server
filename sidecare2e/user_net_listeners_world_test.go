@@ -98,6 +98,7 @@ type net6Sockets struct {
 	portPorts map[uint16]uint16
 }
 
+// The machine's listeners that belong to the case, each at the port its person knows it by.
 func (self *net6Sockets) Dump(ctx context.Context) ([]*sidecar.ListenersSocket, error) {
 	sockets, err := self.ListenersDiscoverer.Dump(ctx)
 	if err != nil {
@@ -244,6 +245,7 @@ func newNet6Home(t testing.TB, ctx context.Context, world *World, closing *caseC
 	bridgeSettings := DefaultItBridgeSettings()
 	bridgeSettings.Seed = home.settings.Seed
 	exchange := world.T3().Settings().Exchange
+	// the bridge's random choices come from its seed, so a failed run can be made again
 	bridges := &ItBridgeWorld{
 		t: t, settings: bridgeSettings, world: world, network: team.WorldNetwork,
 		random: rand.New(rand.NewPCG(bridgeSettings.Seed, 0)), exchangeSettings: exchange,
@@ -582,6 +584,7 @@ func (self *net6Machine) open(t testing.TB, ctx context.Context, entry *sidecar.
 	return page
 }
 
+// Fetches url as a person's browser does from an address in the list.
 func (self *net6Machine) fetch(ctx context.Context, url string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -646,6 +649,7 @@ type net6Program struct {
 	stopOnce  sync.Once
 }
 
+// Starts a dev server on port, and waits until it listens. The test's end stops it.
 func startNet6Program(t testing.TB, ctx context.Context, name string, port uint16) *net6Program {
 	t.Helper()
 	self := &net6Program{name: name, port: port, changes: connect.NewMonitor(), read: make(chan struct{})}

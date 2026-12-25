@@ -389,6 +389,8 @@ func (self *sitePageSettings) keepCredentials(settings *userVariantSettings) fun
 	}
 }
 
+// Reads the browser's lines until its output ends: answers to who asked, and its console and its calls for a model
+// besides.
 func (self *sitePage) read(stdout io.Reader, ready chan<- *sitePageLine) {
 	lines := bufio.NewReader(stdout)
 	for {

@@ -805,6 +805,7 @@ type mergeTlsRequest struct {
 	visitor *sidecar.TlsVisitorToken
 }
 
+// The web service behind a published site, which notes each request it is asked.
 func startMergeTlsService(t testing.TB) *mergeTlsService {
 	t.Helper()
 	self := &mergeTlsService{clock: time.Now}

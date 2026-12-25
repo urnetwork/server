@@ -27,6 +27,7 @@ type tierReserveGit struct {
 	binDir string
 }
 
+// Skips the case without the paired ur and stock git.
 func requireTierReserveGit(t *testing.T) *tierReserveGit {
 	t.Helper()
 	urBinary := os.Getenv("UR_S5_NATIVE_BINARY")
@@ -56,6 +57,7 @@ type tierReserveLaptop struct {
 	url string
 }
 
+// Clones the repo on the person's device, with ur at a terminal there.
 func newTierReserveLaptop(ctx context.Context, t testing.TB, device *sidecart3.T3Device, git *tierReserveGit, repoId sidecar.Id) *tierReserveLaptop {
 	t.Helper()
 	laptop := &tierReserveLaptop{userStoreGitDevice: newUserStoreGitDevice(ctx, t, device, git.binary, git.binDir), ur: filepath.Join(git.binDir, "ur")}

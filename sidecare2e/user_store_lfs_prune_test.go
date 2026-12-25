@@ -180,6 +180,7 @@ func (self *userStore3Prune) file(t testing.TB, part string) *userStore3PruneFil
 		return file
 	}
 	body := make([]byte, userStore3PruneByteCount)
+	// seeded, so a run repeats byte for byte, and no compression shrinks it
 	if _, err := rand.NewChaCha8([32]byte{38, byte(self.run.Seed), byte(len(self.files))}).Read(body); err != nil {
 		t.Fatal(err)
 	}

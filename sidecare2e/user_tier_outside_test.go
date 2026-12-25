@@ -48,6 +48,7 @@ type userTierSearch struct {
 	section  *protocol.InferCatalogSection
 }
 
+// Stands up the search gateway and its chain, and lists the search in the policy.
 func (self *userTierSheets) startSearch(ctx context.Context) *userTierSearch {
 	t := self.t
 	t.Helper()
@@ -261,6 +262,7 @@ func userTierGroupLinked(group computeservice.ComputeMigrationGroup) bool {
 	return false
 }
 
+// Has the broker launch enclaves for the person: their Mac asks, and their iPhone hears of it.
 func (self *userTierSheets) openEnclaves(ctx context.Context, person *userTierPerson) *userTierEnclaves {
 	t := self.t
 	t.Helper()

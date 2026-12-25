@@ -99,6 +99,7 @@ type userStore4Laptops struct {
 	cancelled string
 }
 
+// Makes acme with its two people, enrolls their devices and shares the repo.
 func newUserStore4Laptops(ctx context.Context, t testing.TB, home *userVariantWorld, closing *caseClose) *userStore4Laptops {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
@@ -159,6 +160,7 @@ func newUserStore4Laptops(ctx context.Context, t testing.TB, home *userVariantWo
 	return self
 }
 
+// Writes the versions the case drops, once the repo takes format 2.
 func (self *userStore4Laptops) write(ctx context.Context, t testing.TB) {
 	t.Helper()
 	userRecoveryWait(ctx, t, "the repo's format 2 on Ana's device", func() (bool, error) {
@@ -491,6 +493,7 @@ func eraseUserStore4File(ctx context.Context, t testing.TB, closing *caseClose, 
 	away.AwaitStorage(ctx, t, mode)
 }
 
+// Hands the close the repo's files, each with the versions that are left.
 func (self *userStore4Laptops) arrangeClose(ctx context.Context, t testing.TB) {
 	t.Helper()
 	repo := self.phone.app.Core().EvsClient().Repo(self.repo.RepoId())

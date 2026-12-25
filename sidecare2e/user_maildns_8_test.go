@@ -303,6 +303,7 @@ type maildns8Acme struct {
 	domain string
 }
 
+// Makes Acme with its people, their mail and its domain, whose report record is still missing.
 func openMaildns8Acme(ctx context.Context, t testing.TB, fix *maildnsFix) *maildns8Acme {
 	t.Helper()
 	check := func(what string, err error) {

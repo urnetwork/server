@@ -46,6 +46,7 @@ type userParRegister struct {
 	code       *harnesswaits.Code
 }
 
+// Reads the register of waits from the tested build.
 func readUserParRegister(t testing.TB) *userParRegister {
 	t.Helper()
 	register := &userParRegister{sources: map[string][]byte{}, idRows: map[string]*harnesswaits.Row{}}

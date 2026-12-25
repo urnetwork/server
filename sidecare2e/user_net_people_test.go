@@ -130,6 +130,7 @@ func (self *userNetTeam) owner(ctx context.Context, t testing.TB, name string) *
 	return self.person(ctx, t, name, self.team.Owner)
 }
 
+// One of the Team's people on a phone of theirs, admitted, able to approve and with a record of their own.
 func (self *userNetTeam) person(ctx context.Context, t testing.TB, name string, member *WorldTeamMember) *userNetPerson {
 	t.Helper()
 	side := *self.world
@@ -303,6 +304,7 @@ func newUserNetService(t testing.TB, name string, row string) *userNetService {
 	return self
 }
 
+// Takes connections until the service closes, and answers each line of one with its own name and row.
 func (self *userNetService) accept() {
 	for {
 		conn, err := self.listener.Accept()

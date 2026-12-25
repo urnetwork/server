@@ -66,6 +66,7 @@ type safeDeskLedger struct {
 	verdicts  map[sidecar.Id]*protocol.AutoVerdictBody
 }
 
+// Every decision and automatic verdict of Dana's vault, as her phone verified them.
 func (self *safeDesk) ledger(ctx context.Context, t testing.TB) *safeDeskLedger {
 	t.Helper()
 	if err := self.laptopRecord.Flush(ctx); err != nil {

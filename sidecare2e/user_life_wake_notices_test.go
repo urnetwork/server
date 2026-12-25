@@ -48,6 +48,7 @@ type life7Phone struct {
 	before int
 }
 
+// The phone as platform's push service reaches it, under a token of its own.
 func openLife7Phone(ctx context.Context, t testing.TB, world *World, device *casePhone, name string, platform string) *life7Phone {
 	t.Helper()
 	host := world.T3().Host()

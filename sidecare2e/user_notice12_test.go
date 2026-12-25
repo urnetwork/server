@@ -554,6 +554,7 @@ func (self *notice12World) checkSentCopies(ctx context.Context, t testing.TB, wh
 	}
 }
 
+// See the file's comment.
 func TestE2eUserNotice12(t *testing.T) {
 	run := newUserVariantRun(t, "NOTICE-12", "default")
 	closing := newCaseClose(t, "NOTICE-12", nil)

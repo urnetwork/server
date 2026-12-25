@@ -108,6 +108,7 @@ type userVariantSettings struct {
 	CollectorTraced []string
 }
 
+// The world of a case on variant, with a phone and, but on an island, a laptop.
 func DefaultUserVariantSettings(variant string) *userVariantSettings {
 	return &userVariantSettings{
 		Variant:           variant,
@@ -454,6 +455,7 @@ func (self *userVariantWorld) hearAppsLog(t testing.TB) {
 	})
 }
 
+// Opens an app of Dana's on a new device, with the components the settings ask for.
 func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdkPhone {
 	t.Helper()
 	openApp := self.Settings.OpenApp
@@ -902,6 +904,7 @@ func (self *userVariantNative) Terminal(ctx context.Context, t testing.TB, argum
 	return terminal
 }
 
+// Keeps the terminal's output until its command ends.
 func (self *userVariantTerminal) read() {
 	defer close(self.done)
 	buffer := make([]byte, 4096)

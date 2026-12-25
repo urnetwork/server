@@ -271,6 +271,7 @@ func (self *userTeeSeller) models() []*computetest.FakeInferenceModel {
 	return []*computetest.FakeInferenceModel{self.model, self.mentor}
 }
 
+// One TEE seller: its evidence, its models and the clock of its machines.
 func newUserTeeSeller(t testing.TB, args *userTeeWorldArgs) *userTeeSeller {
 	t.Helper()
 	clock := newUserTeeClock()
@@ -736,6 +737,7 @@ func newUserTeeLedger(t testing.TB, domain string, mail bool, closing *caseClose
 	return attachComputeLedgerWorld(t, NewWorld(t, settings))
 }
 
+// The people's devices, the broker and the seller's machines, over one ledger.
 func newUserTeeWorld(ctx context.Context, t testing.TB, ledger *computeLedgerWorld, seller *userTeeSeller, ingress *userTeeIngress, args *userTeeWorldArgs) *userTeeWorld {
 	t.Helper()
 	direct := &directComputeExtension{}
@@ -1769,6 +1771,7 @@ type userTeeQualification struct {
 	completed bool
 }
 
+// The run the schedule's environment names, nil for one no schedule started.
 func readUserTeeQualification(t *testing.T, caseId string) *userTeeQualification {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
@@ -1797,6 +1800,7 @@ func (self *userTeeWorld) cutAt(ctx context.Context, checkpoint int, count int, 
 	}
 }
 
+// Holds that the run added the one fault its schedule asked for, and says that the case held.
 func (self *userTeeQualification) finish(t testing.TB, world *userTeeWorld) {
 	t.Helper()
 	if self == nil {

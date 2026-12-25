@@ -184,6 +184,7 @@ type userStoreObject struct {
 	metadata map[string]string
 }
 
+// The repo's objects as they stand in the store, by the places evs keeps them at.
 func keepUserStoreObjects(ctx context.Context, t testing.TB, world *World, repoId sidecar.Id) *userStoreObjects {
 	t.Helper()
 	blobs := world.T3().Host().Blobs
@@ -209,6 +210,7 @@ func keepUserStoreObjects(ctx context.Context, t testing.TB, world *World, repoI
 	return kept
 }
 
+// Every object under the repo's prefixes, with its body.
 func (self *userStoreObjects) read(ctx context.Context, t testing.TB) map[string]*userStoreObject {
 	t.Helper()
 	objects := map[string]*userStoreObject{}

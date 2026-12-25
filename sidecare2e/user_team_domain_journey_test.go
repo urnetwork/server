@@ -96,6 +96,7 @@ func (self *userTeam7Journey) newStack(t testing.TB, settings *dnsCertsSettings)
 	return self.ana.stack
 }
 
+// See the file's comment.
 func runUserTeamDomainLifecycle(t *testing.T, journey *userTeam7Journey) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const domain = userTeam7Domain

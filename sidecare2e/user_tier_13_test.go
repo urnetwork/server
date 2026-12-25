@@ -135,6 +135,7 @@ func TestE2eUserTier13(t *testing.T) {
 	run.reportChild(t, childOutput, ranChild)
 }
 
+// See the file's comment.
 func runTier13(ctx context.Context, stripe *computeLedgerStripeFixture, run *tierRun, closing *caseClose) {
 	t := stripe.t
 	t.Helper()

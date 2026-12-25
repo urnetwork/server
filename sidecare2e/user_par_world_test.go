@@ -177,6 +177,7 @@ func (self *parClock) After(timeout time.Duration) <-chan time.Time {
 	return fired
 }
 
+// Calls call after timeout on this clock, unless stop comes first.
 func (self *parClock) AfterFunc(timeout time.Duration, call func()) (stop func() bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -261,6 +262,7 @@ type parPhoneView struct {
 	laptop string
 }
 
+// Opens the laptop's Harness on the phone over the network's own SSH, and watches it.
 func openParPhoneView(ctx context.Context, t testing.TB, stack *parStack) *parPhoneView {
 	t.Helper()
 	desk, phone := stack.laptop.Sidecar(), stack.phone.app.Core()

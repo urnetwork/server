@@ -385,6 +385,7 @@ func TestE2eUserSite4(t *testing.T) {
 	run.Complete()
 }
 
+// See the file's comment.
 func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock string) {
 	settings := DefaultUserVariantSettings(userVariantHosted)
 	settings.Configure = append(settings.Configure, closing.join)

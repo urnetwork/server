@@ -378,6 +378,7 @@ type maildns11Dials struct {
 	trail []string
 }
 
+// Opens the connection of a check, and notes it where it goes to a mail host or a policy host.
 func (self *maildns11Dials) open(ctx context.Context, network string, address string) (net.Conn, error) {
 	conn, err := self.dial(ctx, network, address)
 	_, port, _ := net.SplitHostPort(address)

@@ -43,6 +43,7 @@ func (self *userOffComputer) AwaitState(ctx context.Context, t testing.TB, state
 	}
 }
 
+// The state and the reason the daemon gives of the computer's one network.
 func (self *userOffComputer) networkState(ctx context.Context) (string, string, error) {
 	var status struct {
 		Networks []struct {

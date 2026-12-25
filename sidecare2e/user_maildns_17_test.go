@@ -48,6 +48,7 @@ type maildns17Outage struct {
 	approved int
 }
 
+// Refuses the laptop's keys while the fault stands, and ends it at the repair a person approved.
 func (self *maildns17Outage) hook(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
 	if request.Method != http.MethodPost || request.URL.Path != "/smtp/dkim-keys" && request.URL.Path != "/mail/records/repair" {
 		return serve()
@@ -94,6 +95,7 @@ type maildns17Section struct {
 	states map[string]string
 }
 
+// What ur mail records printed, by domain.
 func maildns17Listing(output string) map[string]*maildns17Section {
 	sections := map[string]*maildns17Section{}
 	var section *maildns17Section
@@ -122,6 +124,7 @@ type maildns17Terminal struct {
 	wildcard string
 }
 
+// Sam's terminal on his laptop, whose daemon takes a change of a record from a person alone.
 func newMaildns17Terminal(ctx context.Context, t testing.TB, sam *maildnsFixNetwork, executable string) *maildns17Terminal {
 	t.Helper()
 	running := sam.laptop.Sidecar()

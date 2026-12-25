@@ -272,6 +272,8 @@ type tierBeam struct {
 	Pointer  string
 }
 
+// Holds the picture of a route to its five labelled devices, each with an address of its own, inside the ring and
+// clear of each other.
 func (self *tierPage) requireBeam(t testing.TB) {
 	t.Helper()
 	self.evaluate(`tierPage.select("route")`, nil)

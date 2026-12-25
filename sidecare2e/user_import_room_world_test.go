@@ -305,6 +305,7 @@ func logToolFailures(t testing.TB) {
 	})
 }
 
+// Gives a person's computer what every enclave of this world needs of it.
 func (self *userImportRoomWorld) configureComputer(_ string, device *sidecar.SidecarSettings) {
 	device.Enclave.ReadinessPollInterval = 200 * time.Millisecond
 	if self.settings.Shares {
@@ -523,6 +524,7 @@ func (self userImportRoomTransport) RoundTrip(request *http.Request) (*http.Resp
 	return self.other.RoundTrip(request)
 }
 
+// How the enclave world opens this world's rooms, with their daemon's settings and their way out.
 func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *enclaveWorldExtension {
 	var install func(*sidecar.Sidecar, sidecar.EnclaveProvisionSource, *sidecar.EnclaveLifecycle) (func(), error)
 	if self.settings.Product {
@@ -601,6 +603,7 @@ func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *encla
 	}
 }
 
+// Serves the packs' git host, which signs people in where the case hosts a repository there.
 func (self *userImportRoomWorld) newGitHost(t testing.TB) {
 	t.Helper()
 	args := &computetest.FakeGitHostArgs{Clock: sidecar.RealClock{}, Seed: userPublicNetSeed, Sites: []*computetest.FakeGitSite{
@@ -1001,6 +1004,7 @@ type userImportRoomSource struct {
 	world *userImportRoomWorld
 }
 
+// Has the person's phone decide what an enclave asks, and answers the decision as it was signed.
 func (self *userImportRoomSource) Decide(ctx context.Context, canonical []byte) (*bridge.Signed, error) {
 	stored, err := sidecar.ParseStoredCanonicalAction(canonical)
 	if err != nil {
@@ -1096,6 +1100,7 @@ func (self *userImportRoomWorld) ImportGuest(ctx context.Context, target sidecar
 	return room.guest(ctx)
 }
 
+// What the enclave's keeper sees of an import's room, with the way out its sponsor holds.
 func (self *userImportRoomWorld) ObserveImport(ctx context.Context, target sidecar.EnclaveLifecycleTarget, period string) (*sidecar.ProgramImportObservationForTest, error) {
 	room := self.roomAt(target)
 	if room == nil {
@@ -1123,6 +1128,7 @@ func (self *userImportRoomWorld) BindImportRuntime(ctx context.Context, binding 
 	return self.bindRemoteBilling(binding)
 }
 
+// Sets something on the room a binding names, and fails where none is.
 func (self *userImportRoomWorld) bind(ctx context.Context, binding sidecar.ProgramImportBindingForTest, set func(*userImportRoom)) error {
 	for _, room := range self.everyRoom() {
 		room.stateLock.Lock()

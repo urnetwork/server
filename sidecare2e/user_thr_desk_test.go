@@ -73,6 +73,8 @@ func runThrCase(t *testing.T, caseId string, login string, others []string, run 
 	runThrDeskWith(t, settings, login, others, run)
 }
 
+// Opens the desk on a clock that the case moves by days, with the other people's accounts at the git host, and runs a
+// test there.
 func runThrDeskWith(t *testing.T, settings *userToolWorldSettings, login string, others []string, run func(ctx context.Context, t testing.TB, desk *thrDesk)) {
 	t.Helper()
 	clock := newDueClock()
@@ -452,6 +454,7 @@ func thrTitleRow(t testing.TB, review *sidecar.ThreadReview, title string) (*sid
 	return thrRow(t, review, title, func(row *sidecar.ThreadReviewRow) bool { return row.Title == title })
 }
 
+// The one row of the review that is what the case looks for, and its group.
 func thrRow(t testing.TB, review *sidecar.ThreadReview, name string, is func(*sidecar.ThreadReviewRow) bool) (*sidecar.ThreadReviewRow, string) {
 	t.Helper()
 	var found *sidecar.ThreadReviewRow

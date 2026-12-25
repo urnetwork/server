@@ -48,6 +48,7 @@ type userDocAppReport struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// Takes the process over before the test flags parse, where a case starts this binary as the desktop app.
 func init() {
 	version := os.Getenv(userDocAppEnv)
 	if filepath.Base(os.Args[0]) != userDocApp || version == "" {

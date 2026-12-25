@@ -164,6 +164,7 @@ func runUserToolSearchWorld(t *testing.T, settings *userToolWorldSettings,
 	})
 }
 
+// Opens paid web search on the world's ledger: the chain, the provider, the signer and the policy.
 func startUserToolSearch(ctx context.Context, t testing.TB, world *computeLedgerWorld, public *userPublicNet, settings *userToolSearchSettings) *userToolSearch {
 	t.Helper()
 	self := &userToolSearch{t: t, settings: settings, world: world, public: public, clock: &directFixtureClock{}}
@@ -226,6 +227,7 @@ func (self *userToolSearch) startOutside() {
 	self.listed = computetest.NewFakeEvmKey(t.Name(), "a payee the published list names").Address()
 }
 
+// Signs a policy that lists the search at its price.
 func (self *userToolSearch) signPolicy() {
 	t := self.t
 	t.Helper()
@@ -538,6 +540,7 @@ type userToolSearchIssued struct {
 	unattributed int64
 }
 
+// How many authorizations the ledger holds, by what became of each.
 func (self *userToolSearch) issued(ctx context.Context) (*userToolSearchIssued, error) {
 	counts := &userToolSearchIssued{}
 	err := self.db.Db(ctx, func(conn operator.DbConn) error {
@@ -887,6 +890,7 @@ func (self *userToolSearchWire) authorizations() []*userToolSearchExchange {
 	return slices.DeleteFunc(self.exchanges(), func(exchange *userToolSearchExchange) bool { return exchange.path != userToolSearchAuthorizePath })
 }
 
+// Passes the broker's requests on to the block at address, and keeps each with its answer.
 func (self *userToolSearchWire) handler(address string) http.Handler {
 	upstream := &url.URL{Scheme: "http", Host: address}
 	proxy := &httputil.ReverseProxy{Rewrite: func(request *httputil.ProxyRequest) {
@@ -969,6 +973,7 @@ type userToolSearchPki struct {
 	brokerCertificate, brokerKey string
 }
 
+// The certificates the broker and the signer know each other by.
 func newUserToolSearchPki(t testing.TB) *userToolSearchPki {
 	t.Helper()
 	now := time.Now()

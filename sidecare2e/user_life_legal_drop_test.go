@@ -47,6 +47,7 @@ type life3Staff struct {
 	capture *sidecartest.PrivacyCapture
 }
 
+// Two of URnetwork's staff, one of the legal desk and one an engineer, and the route they act over.
 func newLife3Staff(ctx context.Context, t testing.TB, capture *sidecartest.PrivacyCapture) *life3Staff {
 	t.Helper()
 	self := &life3Staff{

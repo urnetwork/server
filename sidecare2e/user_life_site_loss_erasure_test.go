@@ -117,6 +117,7 @@ type life5ErasureRepo struct {
 	note *life5Write
 }
 
+// Writes the repo's files, and keeps what each write put in the store.
 func (self *life5ErasureRepo) fill(ctx context.Context, t testing.TB, site *life5Site, device *life5Device) {
 	t.Helper()
 	write := func(path string, seed byte, size int) *life5ErasureWrite {
@@ -228,6 +229,7 @@ func (self *life5ErasureRepo) collect(ctx context.Context, t testing.TB, retenti
 	}
 }
 
+// See the file's comment.
 func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 	run := newUserVariantRun(t, "LIFE-5", userVariantHosted)
 	closing := newCaseClose(t, "LIFE-5", nil)

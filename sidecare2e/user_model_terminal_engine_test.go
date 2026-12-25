@@ -45,6 +45,7 @@ type userModelEngineProbe struct {
 	Files   map[string]string `json:"files,omitempty"`
 }
 
+// Tries, from inside the confinement, what the engine must not be able to do.
 func (self *userModelEngineProbe) run(model string) {
 	said := func(err error) string {
 		switch {

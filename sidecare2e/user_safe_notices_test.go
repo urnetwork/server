@@ -97,6 +97,7 @@ func safeNoticeHasGrace(id string) bool {
 	return slices.Contains([]string{"inference", "search", "connect", "listeners", "support"}, family)
 }
 
+// Enrolls Dana's three devices, and opens each surface on them.
 func openSafeNoticeDesk(ctx context.Context, t testing.TB, world *directComputeWorld, executable string, services json.RawMessage) *safeNoticeDesk {
 	t.Helper()
 	network, _ := addSafetyDisclosureDevices(ctx, t, world, "dana-first-use", 3)

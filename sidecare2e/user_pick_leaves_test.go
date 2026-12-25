@@ -42,6 +42,7 @@ type userPick14Team struct {
 	callers []*directComputeCaller
 }
 
+// Makes Ana's Team with Dana in it, who has two devices and a vault, and turns the Team's record on.
 func newUserPick14Team(t testing.TB, ctx context.Context, world *userPickTeeWorld) *userPick14Team {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()

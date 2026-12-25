@@ -173,6 +173,7 @@ type tierReserveHour struct {
 	settled   int64
 }
 
+// The network's storage reserve and its credits, read in one transaction.
 func (self *tierReserveWorld) storageHour(ctx context.Context, networkId server.Id) tierReserveHour {
 	self.t.Helper()
 	db, err := self.env.Db()
@@ -480,6 +481,7 @@ func (self *tierReserveJobClock) Now() time.Time {
 	return self.RealClock.Now().Add(time.Duration(self.offset.Load()))
 }
 
+// Evs's jobs over what is stored, as taskworker runs them, on a clock of the case's own.
 func newTierReserveEvsJobs(ctx context.Context, t testing.TB, world *World) (_ *tierReserveEvsJobs, returnErr error) {
 	t.Helper()
 	clock := &tierReserveJobClock{}

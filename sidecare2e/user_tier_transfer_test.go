@@ -178,6 +178,7 @@ func (self *userTierTransferFront) forbidBytes(name string, value []byte) {
 	self.forbid[name] = bytes.Clone(value)
 }
 
+// Counts what a request and its answer carry each way, and drops an upload where the case says so.
 func (self *userTierTransferFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	networkId := userTierTransferNetwork(r)
 	segment := ""
@@ -327,6 +328,7 @@ type userTierTransferBody struct {
 	scan     userTierTransferScan
 }
 
+// Reads on, up to the byte the connection drops at.
 func (self *userTierTransferBody) Read(body []byte) (int, error) {
 	crossing := self.crossing
 	if 0 < crossing.cutAfter {
@@ -517,6 +519,7 @@ func newUserTierTeamFile(ctx context.Context, t testing.TB, world *userTierStora
 		t.Fatalf("create the team's repo: %v", err)
 	}
 	file := &userTierTeamFile{repoId: repo.RepoId(), path: "reports/quarter.bin", body: make([]byte, byteCount)}
+	// seeded, so a run repeats byte for byte, and no compression shrinks it
 	if _, err := rand.NewChaCha8([32]byte{21, 0xff}).Read(file.body); err != nil {
 		t.Fatal(err)
 	}

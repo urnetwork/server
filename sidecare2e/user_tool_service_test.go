@@ -162,6 +162,7 @@ func userTool4Refreshes(issuer *computetest.FakeOauthIssuer) []*computetest.Fake
 	})
 }
 
+// See the file's comment.
 func runUserTool4(t *testing.T, qualification *userToolQualification) {
 	settings := userTool4Settings("dana-services")
 	settings.Close = "TOOL-4"

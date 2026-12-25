@@ -485,6 +485,7 @@ type maildnsPrivateCanary struct {
 	deliveryCounts map[string]int
 }
 
+// The monitor's canary of DNS and mail authentication, with its socket in a folder only its operator may open.
 func newMaildnsPrivateCanary(t testing.TB, hosts *WorldDnsHosts) *maildnsPrivateCanary {
 	t.Helper()
 	// the socket's folder is the operator's alone, by the path the monitor resolves

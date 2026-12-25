@@ -87,6 +87,7 @@ type userMail8Team struct {
 	written map[*bwDelivery][]byte
 }
 
+// See the file's comment.
 func runUserMail8(t *testing.T) {
 	t.Helper()
 	requireUserSdkFixture(t)
@@ -151,6 +152,7 @@ func (self *userMail8Team) Chaos(t testing.TB) {
 	self.run.AddFaults(1)
 }
 
+// Waits until Ana's phone knows her address, and keeps its mailbox.
 func (self *userMail8Team) findMailbox(ctx context.Context, t testing.TB) {
 	t.Helper()
 	awaitBw(ctx, t, self.settings.Mail.Timeout, "Ana's address on her phone", func() error {
@@ -318,6 +320,7 @@ type userMail8TxtResolver struct {
 	dnssec *worldDnssec
 }
 
+// The TXT records a sender's resolver answers, checked by DNSSEC.
 func (self *userMail8TxtResolver) LookupTxt(ctx context.Context, name string) ([]string, error) {
 	response, ok := self.dnssec.Forward(ctx, dnsmessage.TypeTXT, name)
 	if !ok {
@@ -734,6 +737,7 @@ func (self *userMail8Team) certificate(ctx context.Context, t testing.TB, addres
 	return state.PeerCertificates[0]
 }
 
+// Holds that Ana's inbox has every letter once and nothing else, and closes the case.
 func (self *userMail8Team) finish(ctx context.Context, t testing.TB) {
 	t.Helper()
 	messages, err := self.Ana.inbox(t)

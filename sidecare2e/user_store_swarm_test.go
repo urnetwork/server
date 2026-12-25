@@ -260,6 +260,7 @@ func (self *userStore5Swarm) commit(ctx context.Context, t testing.TB, agent *us
 	body := fmt.Sprintf("Agent %02d's notes in round %d\n", agent.index+1, round)
 	if 0 < byteCount {
 		bytes := make([]byte, byteCount)
+		// seeded, so a run repeats byte for byte, and no compression shrinks it
 		if _, err := rand.NewChaCha8([32]byte{byte(self.run.Seed), byte(agent.index), byte(round)}).Read(bytes); err != nil {
 			t.Fatal(err)
 		}
@@ -875,6 +876,7 @@ func (self *userStore5Swarm) export(ctx context.Context, t testing.TB) *userStar
 	return mirror
 }
 
+// Hands the close every file and commit of the swarm, and what each device showed of them.
 func (self *userStore5Swarm) arrangeSwarmClose(ctx context.Context, t testing.TB, mirror *userStartReturnGit) {
 	t.Helper()
 	closing, world := self.closing, self.world

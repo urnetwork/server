@@ -353,6 +353,7 @@ func (self *userWeb1CtLog) setDown(down bool) {
 	self.down = down
 }
 
+// The log's pages, as a person's browser looks a certificate up there, or nothing while it is down.
 func (self *userWeb1CtLog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	self.stateLock.Lock()
 	logged, down := slices.Clone(self.logged), self.down

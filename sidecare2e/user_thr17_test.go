@@ -1032,6 +1032,7 @@ func (self *thr17Dana) history(ctx context.Context, t testing.TB) {
 	}
 }
 
+// See the file's comment.
 func TestE2eUserThr17(t *testing.T) {
 	requireUserSdkFixture(t)
 	// before the bench makes its first folder, so that the close looks once every folder is gone

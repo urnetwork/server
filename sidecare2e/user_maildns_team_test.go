@@ -92,6 +92,7 @@ type userMaildnsWorld struct {
 	closing *caseClose
 }
 
+// A world with the DNS hosts, the certificates and the senders a case of a Team's mail records asks for.
 func newUserMaildnsWorld(t testing.TB, closing *caseClose, settings *userMaildnsSettings) *userMaildnsWorld {
 	t.Helper()
 	certs := defaultDnsCertsSettings()
@@ -546,6 +547,7 @@ func (self *userMaildnsChange) names() []string {
 	return names
 }
 
+// Asks the app for a change of the mail domain, and answers what it said.
 func (self *userMaildnsApp) change(t testing.TB, request map[string]any) *userMaildnsChange {
 	t.Helper()
 	body, err := json.Marshal(request)
@@ -845,6 +847,7 @@ type userMaildnsReceiver struct {
 	publisher *dnsCertsPublisher
 }
 
+// Adds a device of the Team that receives its mail and serves its policy host.
 func (self *userMaildnsTeam) addReceiver(ctx context.Context, t testing.TB, name string) *userMaildnsReceiver {
 	t.Helper()
 	world, stack := self.world, self.world.stack
