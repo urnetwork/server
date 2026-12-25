@@ -682,6 +682,57 @@ func TestOrphanLogJobKeepsTheLogUnderAHoldAndDuringARestore(t *testing.T) {
 	})
 }
 
+// A restore that begins after the job's start, or rows that came back since, stop it before its next move, which nothing
+// undoes: no repo of the network goes shredding. After a restore begun it looks again an interval on, and with the rows
+// back it ends.
+func TestOrphanLogJobMovesNothingOnceARestoreBeginsMidRun(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestOrphanWorld(t, ctx)
+		incident := testIncident(t, IncidentKindPostgres)
+		testMarkRestoredDatabase(t, ctx, incident.IncidentId())
+		self.runOpsStep(incident)
+		job := self.job()
+		self.clock.AdvanceTo(job.RunAt)
+		before := self.repoEtags()
+
+		for _, c := range []struct {
+			// what the second read of sidecar.yml, the one before the first move, finds
+			paused       bool
+			rowsReturned bool
+		}{
+			{paused: true},
+			{rowsReturned: true},
+		} {
+			readCount := 0
+			deps := self.jobDeps()
+			deps.Paused = func() bool {
+				readCount += 1
+				if readCount == 1 {
+					return false
+				}
+				if c.rowsReturned {
+					model.Testing_CreateNetwork(ctx, self.orphan.networkId, "restore-midrun", self.orphan.ownerUserId)
+				}
+				return c.paused
+			}
+			offeredCount := len(self.host.Tasks.AllRequests())
+			connect.AssertEqual(t, RunOrphanLogJob(ctx, deps, job.Args), nil)
+			connect.AssertEqual(t, readCount, 2)
+			connect.AssertEqual(t, self.repoEtags(), before)
+			connect.AssertEqual(t, len(self.pending(evsservice.EvsShredTaskName)), 0)
+			offered := self.host.Tasks.AllRequests()[offeredCount:]
+			if c.paused {
+				connect.AssertEqual(t, len(offered), 1)
+				connect.AssertEqual(t, offered[0].Name, OrphanLogJobName)
+				connect.AssertEqual(t, offered[0].RunAt.Equal(job.RunAt.Add(DefaultOrphanLogSettings().RecheckInterval)), true)
+			} else {
+				connect.AssertEqual(t, len(offered), 0)
+			}
+		}
+	})
+}
+
 func TestOrphanLogsHoldALogNamingAKeyingRepo(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()

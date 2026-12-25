@@ -22,7 +22,8 @@ package sidecarrestore
 //	         and only then deletes the log's projrows/ and then its proj/ objects. A hold covering the network keeps
 //	         the log to its end, read at the bound before each DELETE, as it keeps the repos at their shreds' own
 //	         step; and nothing runs while sidecar.yml's reseed or restore_hold is on, when the network's rows may
-//	         only not have been loaded yet
+//	         only not have been loaded yet. Both are read at each run's start and again before each repo's move
+//	         and each page of deletes, so a restore begun mid-run stops the run at its next write
 //
 // The incident's time is the step's first run under it: the list keeps when the orphans' repos go shredding
 // (orphan-shred-at), so a rerun lists every row as the first did and queues the same job, which the queue coalesces.
@@ -89,6 +90,14 @@ var (
 	ErrOrphanLogJobArgs = errors.New("sidecar_restore_orphan_log args invalid")
 	// A repo the job found in a state the path cannot take: it moved nothing, and the log stays for the operator.
 	ErrOrphanRepoLeft = errors.New("an orphaned log names a repo the deleted-network path cannot take")
+)
+
+// Why a run stopped before a repo's move, which ends the run and is no failure of it.
+var (
+	// a restore or a re-seed began
+	errOrphanLogPaused = errors.New("a restore or a re-seed is under way")
+	// the network's rows came back
+	errOrphanLogRestored = errors.New("the network's rows came back")
 )
 
 // The tunables of the orphan path.
@@ -436,8 +445,27 @@ func RunOrphanLogJob(ctx context.Context, deps *OrphanLogDeps, args []byte) erro
 			Budget:     deps.Budget,
 			PriceTable: priceTable,
 			RetryCount: settings.RepoTransitionRetryCount,
+			// no move is undone, and one waits on the write budget's and the clusters' time
+			BeforeWrite: func(ctx context.Context, read *EvsRepoRead) error {
+				if deps.paused() {
+					return errOrphanLogPaused
+				}
+				restored, err := networkRestored()
+				if err != nil {
+					return err
+				}
+				if restored {
+					return errOrphanLogRestored
+				}
+				return nil
+			},
 		}, read, jobArgs.NetworkId, sidecar.Id(repoId), incidentId, now)
-		if err != nil {
+		switch {
+		case errors.Is(err, errOrphanLogPaused):
+			return again(now.Add(settings.RecheckInterval))
+		case errors.Is(err, errOrphanLogRestored):
+			return nil
+		case err != nil:
 			return err
 		}
 		switch {
