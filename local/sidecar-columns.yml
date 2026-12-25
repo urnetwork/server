@@ -179,6 +179,32 @@ tables:
     columns:
       own_storage_time: api-7
       rule_id: api-7
+  network_log_arrival:
+    group: MG2
+    columns:
+      chain: api-7
+      genesis_sha256: api-7
+      move_id: api-7
+      network_id: api-7
+      sidecar_id: api-7
+      state: api-7
+      state_time: api-7
+      version: api-7
+  network_storage_move:
+    group: MG2
+    columns:
+      byte_count: api-7
+      client_id: api-7
+      done_time: api-7
+      heard_time: api-7
+      move_id: api-7
+      moved_byte_count: api-7
+      moved_repo_count: api-7
+      network_id: api-7
+      repo_count: api-7
+      sidecar_id: api-7
+      state: api-7
+      waits_for: api-7
   network_acl_ack:
     group: MG2
     columns:

@@ -863,6 +863,8 @@ func securityNetworkAuthorityAction(action string) string {
 		return "A delegation that admits devices was added"
 	case model.SecurityNetworkAuthorityAdminSet:
 		return "The network's admins changed"
+	case model.SecurityNetworkAuthorityRoleRights:
+		return "Who may manage the network through one of its own roles changed"
 	case model.SecurityNetworkAuthorityIdp:
 		return "A sign-in provider was added"
 	case model.SecurityNetworkAuthorityDomain:

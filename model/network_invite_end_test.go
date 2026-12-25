@@ -207,8 +207,8 @@ func TestAnInviteIsHeldToTheLogsWordOnItsMaker(t *testing.T) {
 		landAlone(team.world.SignAsOwner(bridge.SignedType_SIGNED_ADMIN_SET, &protocol.AdminSet{
 			Header: team.world.Header(), Owners: [][]byte{sidecar.Id(team.owner.MemberId).Bytes()},
 		}))
-		if role, ok := MemberRole(self.ctx, team.networkId, team.creator.MemberId); !ok || role != NetworkMemberRoleAdmin {
-			t.Fatalf("the database's role is %q (%t) before the effects", role, ok)
+		if access, ok := MemberRole(self.ctx, team.networkId, team.creator.MemberId); !ok || access.Role != NetworkMemberRoleAdmin {
+			t.Fatalf("the database's role is %q (%t) before the effects", access.Role, ok)
 		}
 		self.requireNoWayIn(t, "a role lowered in the log alone", created, person, networkInviteInvalidMessage)
 		applyEffects()

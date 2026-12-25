@@ -196,7 +196,9 @@ func sidecarMg1TeamMigrations() []any {
 	return []any{
 		// §7.8's auth keys (§2.8 api-11): the bearer ur-authkey-<id>-<secret> is
 		// stored as the SHA-256 of its secret, never in the clear. tag_ids holds
-		// the opaque ids of §7.9's tags, never names. A row goes when its key is
+		// the opaque ids of §7.9's tags, never names. sealed_name is the name a
+		// person gave the key, sealed on their device, which the server can't
+		// read; empty for none. A row goes when its key is
 		// revoked, or once it expires (the hourly account expiry), so it lives at
 		// most the 90 days a key may.
 		newSqlMigration(`
@@ -212,6 +214,7 @@ func sidecarMg1TeamMigrations() []any {
 				use_count integer NOT NULL DEFAULT 0,
 				ephemeral bool NOT NULL DEFAULT false,
 				pre_approved bool NOT NULL DEFAULT false,
+				sealed_name bytea NOT NULL DEFAULT '',
 
 				PRIMARY KEY (auth_key_id)
 			)
@@ -374,6 +377,46 @@ func sidecarMg2Migrations() []any {
 					own_storage_time timestamp NULL
 				);
 				INSERT INTO network_log_rule (rule_id) VALUES (1)
+			`),
+			// Owner decision 1322: the move of a network's log from the device that holds it to our servers, one row a
+			// network (model/network_log_arrival.go): 1 reserved, 2 writing, 3 adopted, 4 ended. The row of a move
+			// that was given up before its reservation came names no device and no tip. It goes with the head.
+			newSqlMigration(`
+				CREATE TABLE network_log_arrival (
+					network_id uuid PRIMARY KEY,
+					move_id uuid NOT NULL,
+					state smallint NOT NULL CHECK (state BETWEEN 1 AND 4),
+					sidecar_id uuid NULL,
+					genesis_sha256 bytea NULL,
+					version bigint NULL,
+					chain bytea NULL,
+					state_time timestamp NOT NULL
+				)
+			`),
+			// How far the storage of each device has moved, as that device last told it: counts and sizes alone, never a
+			// repo's name or id (model/network_storage_move.go). It goes 30 days after the move is done, or with the
+			// network.
+			newSqlMigration(`
+				CREATE TABLE network_storage_move (
+					network_id uuid NOT NULL,
+					sidecar_id uuid NOT NULL,
+					client_id uuid NOT NULL,
+					move_id uuid NOT NULL,
+					state varchar(16) NOT NULL,
+					waits_for varchar(16) NOT NULL,
+					repo_count bigint NOT NULL,
+					moved_repo_count bigint NOT NULL,
+					byte_count bigint NOT NULL,
+					moved_byte_count bigint NOT NULL,
+					heard_time timestamp NOT NULL,
+					done_time timestamp NULL,
+
+					PRIMARY KEY (network_id, sidecar_id)
+				)
+			`),
+			newSqlMigration(`
+				CREATE INDEX network_storage_move_done_time ON network_storage_move (done_time)
+				WHERE done_time IS NOT NULL
 			`),
 			// the group's marker (SidecarMg2Linked); it changes nothing
 			newCodeMigration(sidecarMg2MigrationId, func(ctx context.Context) {}),
@@ -1663,7 +1706,9 @@ func sidecarMg6TeamMigrations() []any {
 		// rev/ objects, so a re-invite never revives an old token. One live
 		// membership per user and network; a removal deletes the row. pending
 		// is §7.6's JIT state, and reauth_deadline bounds access after an IdP
-		// disables the user where no SCIM runs
+		// disables the user where no SCIM runs. rights holds the management
+		// rights the team's own roles give the member, as sidecar.MemberRights'
+		// bits, mirrored from the config repo as the role is
 		newSqlMigration(`
 			CREATE TABLE network_member (
 				member_id uuid NOT NULL,
@@ -1671,6 +1716,7 @@ func sidecarMg6TeamMigrations() []any {
 				user_id uuid NOT NULL,
 				email varchar(256) NULL,
 				role varchar(32) NOT NULL,
+				rights integer NOT NULL DEFAULT 0,
 				pending bool NOT NULL DEFAULT false,
 				reauth_deadline timestamp NULL,
 

@@ -56,6 +56,10 @@ func testFeatureBaseHeader(t testing.TB, world *sidecartest.ConfigLogSuiteWorld,
 		t.Fatal(err)
 	}
 	rowsSha256 := sha256.Sum256(rows)
+	authFeatures, err := sidecar.ProjectionHeaderAuthFeatures(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return world.SignAsOwner(bridge.SignedType_SIGNED_PROJECTION_HEADER, &bridge.ProjectionHeader{
 		NetworkId:        baseOne.GetNetworkId(),
 		Version:          prev.GetVersion() + 1,
@@ -65,6 +69,7 @@ func testFeatureBaseHeader(t testing.TB, world *sidecartest.ConfigLogSuiteWorld,
 		ConfigHeadSha256: baseOne.GetConfigHeadSha256(),
 		RowsSha256:       rowsSha256[:],
 		RowsByteCount:    uint32(len(rows)),
+		AuthFeatures:     authFeatures,
 	})
 }
 
@@ -171,6 +176,46 @@ func TestConfigProjectionRefusesUnsupportedFeature(t *testing.T) {
 		enabled, err := NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: featureHeader, Rows: featureRows}, clientSession)
 		if err != nil || enabled.N != 3 {
 			t.Fatalf("every serving service implements agent_repos: %v %+v", err, enabled)
+		}
+	})
+}
+
+// A team's own roles hold rights only once every service that reads the log knows them: while one doesn't name
+// team_roles, the base that turns it on is refused and the log stays as it was, so no service takes such a role for
+// something else. Once all name it, the base lands. A bit nobody knows is refused also then.
+func TestConfigProjectionRefusesTeamRolesUntilEveryServiceKnowsThem(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		clientSession, _, world, baseOneHeader, baseOneRows, base := testFeatureNetwork(t, ctx, "config-log-team-roles")
+		networkId := clientSession.ByJwt.NetworkId
+		tip := &bridge.AuthPin{Version: base.N, Chain: base.Chain}
+		publish := func(rows []byte) (*NetworkConfigPinResult, error) {
+			header := testFeatureBaseHeader(t, world, baseOneHeader, tip, rows)
+			return NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: header, Rows: rows}, clientSession)
+		}
+		refused := func(name string, rows []byte) {
+			t.Helper()
+			_, err := publish(rows)
+			if status, code, refusalTip := testFeatureRefusal(err); status != http.StatusForbidden || code != configFeatureUnsupported || !proto.Equal(refusalTip, tip) {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		rows := testFeatureRows(t, baseOneRows, sidecar.AuthFeatureTeamRoles)
+		refused("no service names team_roles", rows)
+		serves := func(evs string) string {
+			return "sidecar:\n  auth_features: {api: [team_roles], evs: [" + evs + "]}\n  evs: {enabled: true, networks: [" + networkId.String() + "]}\n"
+		}
+		func() {
+			defer server.Testing_PushSidecarConfig(serves(""))()
+			refused("the storage service doesn't name team_roles", rows)
+		}()
+		defer server.Testing_PushSidecarConfig(serves("team_roles"))()
+		func() {
+			defer server.Testing_SetSidecarAuthFeaturesImplemented(0)()
+			refused("an older api", rows)
+		}()
+		if landed, err := publish(rows); err != nil || landed.N != base.N+1 {
+			t.Fatalf("every service knows team_roles: %v %+v", err, landed)
 		}
 	})
 }

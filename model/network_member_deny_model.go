@@ -464,14 +464,24 @@ func CountNetworkOwnersInTx(ctx context.Context, tx server.PgTx, networkId serve
 	return
 }
 
-// Owes the network authority notice for an AdminSet member the server denied:
-// who administers the network changed at the server, before the log's
-// MemberRevoke, which owes it again (config_log_effects.go), the two joining
-// one email inside the coalescing window. It never fails the removal.
-func OweNetworkMemberDeniedNoticeInTx(ctx context.Context, tx server.PgTx, networkId server.Id, at time.Time) {
+// Owes the network authority notice for a member the server denied who was in
+// the AdminSet or held a right by an own role, and nothing for any other: who
+// manages the network changed at the server, before the log's MemberRevoke,
+// which owes it again (config_log_effects.go), the two joining one email inside
+// the coalescing window. It never fails the removal.
+func OweNetworkMemberDeniedNoticeInTx(ctx context.Context, tx server.PgTx, networkId server.Id, access NetworkMemberAccess, at time.Time) {
+	action := ""
+	switch {
+	case access.Role.AdminSet():
+		action = SecurityNetworkAuthorityAdminSet
+	case access.HoldsRights():
+		action = SecurityNetworkAuthorityRoleRights
+	default:
+		return
+	}
 	oweSecurityNetworkAuthorityNoticeInTx(ctx, tx, networkId, &SecurityNetworkAuthorityChange{
 		ChangeTime: at,
-		Action:     SecurityNetworkAuthorityAdminSet,
+		Action:     action,
 		Via:        securityNoticeVia(ctx),
 	})
 }
