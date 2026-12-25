@@ -12,8 +12,9 @@
 //	          invite, its id the change's, and a member is never made here. The IdP keeps that id for good, so the
 //	          person's join takes it as its member_id, whenever it comes. active=false, by PATCH or PUT, or a
 //	          DELETE, denies the member at once (model.DenyNetworkMemberInTx: its row, its untagged clients, the
-//	          auth keys and API keys its user made in the team, its rev/ object; QD-1211, QD-1214) and queues its
-//	          MemberRevoke, which is
+//	          auth keys and API keys its user made in the team, its rev/ object; QD-1211, QD-1214), ends every
+//	          invitation the person could still accept, one sent twice or one that a first IdP sign-in waits
+//	          for, so that only an invitation made after that lets them in, and queues its MemberRevoke, which is
 //	          the removal only once an admin device, or for a member outside the AdminSet the indexer
 //	          ServiceSettings.scim_signer names, signs it (D-TEAM-25); until then members still encrypt to its
 //	          devices, which the console lists. The deactivated user reads active=false while its queued change
@@ -593,9 +594,9 @@ func (self *scimRequest) targetUser(target *scimUserTarget) *scimUser {
 	}
 }
 
-// Denies a member at once and queues its MemberRevoke, in tx (the package header), marked as the IdP's deletion where the
-// request is a DELETE. The denial records the deactivation's admin event, after the auth_key.revoke or api_key.delete
-// event of each key it ends, which name SCIM as their actor.
+// Denies a member at once, queues its MemberRevoke, marked as the IdP's deletion where the request is a DELETE, and ends
+// the invitations the person could still accept, in tx (the package header). The denial records the deactivation's admin
+// event, after the auth_key.revoke or api_key.delete event of each key it ends, which name SCIM as their actor.
 func (self *scimRequest) deactivateInTx(ctx context.Context, tx server.PgTx, member *model.NetworkMember) (*model.NetworkScimChange, error) {
 	now := self.service.now().UTC().Truncate(time.Microsecond)
 	memberId := member.MemberId
@@ -616,10 +617,18 @@ func (self *scimRequest) deactivateInTx(ctx context.Context, tx server.PgTx, mem
 	if err != nil {
 		return nil, err
 	}
+	self.withdrawInvitesInTx(ctx, tx, model.EndNetworkInvitesOfUserInTx(ctx, tx, self.networkId, denied.Member.UserId, denied.Member.Email))
 	if denied.Member.Role.AdminSet() {
 		model.OweNetworkMemberDeniedNoticeInTx(ctx, tx, self.networkId, now)
 	}
 	return change, nil
+}
+
+// Records the end of each of invites, in tx.
+func (self *scimRequest) withdrawInvitesInTx(ctx context.Context, tx server.PgTx, invites []*model.NetworkScimUserInvite) {
+	for _, invite := range invites {
+		model.AddAdminEventInTx(ctx, tx, self.adminEvent(model.AdminEventActionScimUserWithdraw, model.AdminEventTargetMemberInvite, &invite.InviteId))
+	}
 }
 
 // Denies the members who hold one of emails, a provisioning's addresses, in tx: the IdP names each by the provisioning's
@@ -648,10 +657,11 @@ func (self *scimRequest) withdrawInTx(ctx context.Context, tx server.PgTx, targe
 			model.AddAdminEventInTx(ctx, tx, self.adminEvent(model.AdminEventActionScimUserWithdraw, model.AdminEventTargetScimChange, &changeId))
 		}
 	}
-	for _, invite := range model.EndNetworkScimUserInvitesInTx(ctx, tx, self.networkId, target.id) {
+	invites := model.EndNetworkScimUserInvitesInTx(ctx, tx, self.networkId, target.id)
+	for _, invite := range invites {
 		emails = append(emails, invite.Email)
-		model.AddAdminEventInTx(ctx, tx, self.adminEvent(model.AdminEventActionScimUserWithdraw, model.AdminEventTargetMemberInvite, &invite.InviteId))
 	}
+	self.withdrawInvitesInTx(ctx, tx, invites)
 	self.deactivateEmailsInTx(ctx, tx, emails)
 }
 
@@ -1328,17 +1338,19 @@ func (self *scimRequest) scimGroupPatch(request *scimPatchRequest, groupId serve
 			detail.DisplayName = displayName
 		case (op == "add" || op == "replace") && path == "":
 			// the value holds the attributes themselves, its members among them where it names any, each under its name
-			// or its name behind the schema's URN
+			// or its name behind the schema's URN. Members written null are no members, as an empty list is: a replace
+			// takes everybody out, and an add adds nobody
 			fields := map[string]json.RawMessage{}
 			if err := json.Unmarshal(operation.Value, &fields); err != nil {
 				return nil, err
 			}
 			for name, raw := range fields {
-				if noValue(raw) {
-					continue
-				}
 				switch strings.ToLower(scimPatchPath(name, schemaGroup)) {
 				case "displayname":
+					if noValue(raw) {
+						// a group has a name always, so the one it has stays
+						continue
+					}
 					displayName, err := readDisplayName(raw)
 					if err != nil {
 						return nil, err
