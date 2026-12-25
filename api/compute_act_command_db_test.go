@@ -30,6 +30,8 @@ import (
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 )
 
+// The owner's admin token runs each compute act once on Community, and on Pro with the log on its own devices. A network
+// on a compute plan has devices that api can tell for its owner's, so it takes none this way.
 func TestComputeActsByTheOwnersAdminToken(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0

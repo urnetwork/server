@@ -259,3 +259,40 @@ func TestProLocalCacheKeepsNewestVersion(t *testing.T) {
 	setProNetworkLocal(networkId, proEntitlement{pro: false, version: 100})
 	connect.AssertEqual(t, get(), proEntitlement{pro: false, version: 100})
 }
+
+// The request a payment completes on ends once the payment has committed, as when the payer closes the page: its writer's
+// refresh still reaches both tiers. A fresh read ends with its caller.
+func TestProNetworkRefreshOutlivesItsCaller(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		paidId, batchId := server.NewId(), server.NewId()
+		now := server.NowUtc()
+		server.Tx(ctx, func(tx server.PgTx) {
+			for _, networkId := range []server.Id{paidId, batchId} {
+				server.Raise(AddProTransferBalanceInTx(tx, ctx, networkId, ByteCount(1024*1024), now, now.Add(24*time.Hour)))
+			}
+		})
+		testingPoisonProNetworkCache(ctx, paidId, false)
+		testingPoisonProNetworkCache(ctx, batchId, false)
+
+		endedCtx, end := context.WithCancel(ctx)
+		end()
+		if err := server.HandleError(func() { IsProNetworkFresh(endedCtx, paidId) }); err == nil {
+			t.Error("a fresh read answered a caller that had ended")
+		}
+		for name, refresh := range map[string]func(){
+			"one network": func() { connect.AssertEqual(t, UpdateProNetwork(endedCtx, paidId), true) },
+			"a batch":     func() { UpdateProNetworks(endedCtx, batchId) },
+		} {
+			if err := server.HandleError(refresh); err != nil {
+				t.Errorf("the refresh of %s ended with its caller: %v", name, err)
+			}
+		}
+		for _, networkId := range []server.Id{paidId, batchId} {
+			localPro, localOk, cachedPro, cachedOk := Testing_ProNetworkCacheEntries(ctx, networkId)
+			if !localOk || !localPro || !cachedOk || !cachedPro {
+				t.Errorf("cached after the refresh: here %t (%t), in redis %t (%t)", localPro, localOk, cachedPro, cachedOk)
+			}
+		}
+	})
+}

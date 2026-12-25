@@ -203,6 +203,9 @@ func lookupProNetwork(ctx context.Context, networkId server.Id, optional bool) (
 //
 // Note this can only replace this process's local tier. Other processes keep their own
 // entry until ProLocalCacheTtl expires, which is why that ttl is short.
+//
+// The change it follows has committed, so a caller that ends does not end the refresh
+// (proRefreshContext).
 func UpdateProNetwork(ctx context.Context, networkId server.Id) bool {
 	return UpdateProNetworkInConn(nil, ctx, networkId)
 }
@@ -211,14 +214,35 @@ func UpdateProNetwork(ctx context.Context, networkId server.Id) bool {
 // The one load also refreshes the network's tier (pro_tier_model.go), under its own key,
 // so NetworkTierOf sees an upgrade as soon as IsProNetwork does.
 func UpdateProNetworkInConn(connOwner server.PgConn, ctx context.Context, networkId server.Id) bool {
-	return updateNetworkEntitlementInConn(connOwner, ctx, networkId).tier != NetworkTierFree
+	refreshCtx, cancel := proRefreshContext(ctx)
+	defer cancel()
+	return updateNetworkEntitlementInConn(connOwner, refreshCtx, networkId).tier != NetworkTierFree
+}
+
+// The context a refresh after a commit runs on: the caller's while that lives, and
+// server.TxPostCommitTimeout more once it ends. A person who closes the page as their
+// payment completes ends the request it completed on, and without the rest of the
+// refresh both tiers would answer with the entitlement from before it until they lapse.
+func proRefreshContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	refreshCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		timer := time.AfterFunc(server.TxPostCommitTimeout, cancel)
+		context.AfterFunc(refreshCtx, func() { timer.Stop() })
+	})
+	return refreshCtx, func() {
+		stop()
+		cancel()
+	}
 }
 
 // UpdateProNetworks refreshes a batch of networks, used by the monthly Pro grant
-// which upgrades many networks at once.
+// which upgrades many networks at once. One allowance past the caller's end covers the
+// whole batch.
 func UpdateProNetworks(ctx context.Context, networkIds ...server.Id) {
+	refreshCtx, cancel := proRefreshContext(ctx)
+	defer cancel()
 	for _, networkId := range networkIds {
-		UpdateProNetwork(ctx, networkId)
+		updateNetworkEntitlementInConn(nil, refreshCtx, networkId)
 	}
 }
 
@@ -233,8 +257,10 @@ func UpdateProNetworks(ctx context.Context, networkIds ...server.Id) {
 // that stale `false` into a 30-day token freezes it for the token's whole lifetime — the
 // network silently loses Pro until the next refresh re-issues the token. A token is not
 // ephemeral, so it must read the source of truth.
+//
+// It is a read that its caller waits for, so it ends with the caller.
 func IsProNetworkFresh(ctx context.Context, networkId server.Id) bool {
-	return UpdateProNetwork(ctx, networkId)
+	return updateNetworkEntitlementInConn(nil, ctx, networkId).tier != NetworkTierFree
 }
 
 // Makes the cached entitlement current in both tiers. It reloads and stores the

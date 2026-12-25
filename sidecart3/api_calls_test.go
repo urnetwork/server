@@ -3,6 +3,7 @@ package sidecart3
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"runtime"
 	"strings"
@@ -13,8 +14,8 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// The api closes once the calls it was serving have ended, and ends a service's stream itself: a call that was halfway
-// through as its world closed went on in the stores, which the test had let go, and opened them again (REC-4).
+// The api closes once the calls it was serving have ended, and ends a service's stream itself, so that no call goes on in
+// the stores after its test let them go (REC-4).
 func TestT3ApiClosesWithTheCallsItServes(t *testing.T) {
 	net := sidecartest.NewNet(t.Context(), nil)
 	t.Cleanup(net.Close)
@@ -51,15 +52,23 @@ func TestT3ApiClosesWithTheCallsItServes(t *testing.T) {
 	stream := t3Api.ServiceOrigin("evs") + "/evs/v1/subscriptions"
 	statuses := make(chan int, 2)
 	for _, url := range []string{gate, stream} {
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer a-service-token")
 		go func() {
-			response, err := roundTripServiceOrigin(t, ctx, t3Api, http.MethodPost, url, "{}")
+			response, err := t3Api.Transport().RoundTrip(request)
+			if err == nil {
+				_, err = io.Copy(io.Discard, response.Body)
+				response.Body.Close()
+			}
 			if err != nil {
 				t.Errorf("POST %s: %v", url, err)
 				statuses <- 0
 				return
 			}
-			status, _ := readServiceAnswer(t, response)
-			statuses <- status
+			statuses <- response.StatusCode
 		}()
 	}
 	for range 2 {

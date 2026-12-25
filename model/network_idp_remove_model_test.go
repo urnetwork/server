@@ -148,7 +148,7 @@ func testIdpRemoveNoticeCount(t testing.TB, ctx context.Context, networkId serve
 // A team that changed its provider: once the old one is removed its domain leads to the next. The old one's identities
 // and the SCIM bearer go with it; every deadline stands, one that has passed too, and a sign-in through the next IdP
 // moves it. The answer counts who has to sign in there, and the removal is one admin event with the bearer's, and one
-// notice. Until the route was there the domain went on leading to the dead IdP, and no sign-in reached the next.
+// notice.
 func TestRemoveNetworkIdpLeadsTheDomainToTheNext(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()

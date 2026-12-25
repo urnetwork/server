@@ -21,6 +21,8 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
+// Why a network is about to lose its plan is its Owner's to know: the limits name a failed payment to the Owner's own
+// device, and to no tagged one.
 func TestSidecarLimitsNameAFailedPaymentToTheOwner(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()

@@ -593,6 +593,39 @@ func TestAuthNetworkClientUniqueExitIsProOnlyAndCreatesPinned(t *testing.T) {
 	})
 }
 
+// A create that reports its exit's place reads it on the transaction's own
+// connection. One that asked the pool for a second would wait, holding the
+// first, for others that wait the same way.
+func TestAuthNetworkClientUniqueExitTakesOneConnection(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		var providers []*testExitProvider
+		defer testUniqueExitEnv(t, func() []*testExitProvider { return providers })()
+		providers = testExitProviders(ctx, []string{"192.0.2.110"}, 2)
+		_, userSession := testUniqueExitProNetwork(ctx)
+
+		observation, uninstall := server.Testing_ObserveTxIo()
+		defer uninstall()
+		result := testAuthUniqueExitProxy(t, userSession, "")
+		uninstall()
+		connect.AssertEqual(t, result.Error == nil, true)
+		connect.AssertEqual(t, result.ProxyConfigResult.Exit != nil, true)
+		// the exit has a place to read
+		connect.AssertEqual(t, loadLiveProxyExitAssignment(ctx, *result.ClientId).LocationId != nil, true)
+
+		created := false
+		for _, statement := range observation.FirstStatements() {
+			created = created || strings.Contains(statement.TxSite, "authNetworkClient")
+		}
+		connect.AssertEqual(t, created, true)
+		for _, event := range observation.Events() {
+			if event.Kind == server.TxIoNestedDb && strings.Contains(event.TxSite, "authNetworkClient") {
+				t.Errorf("a second connection in the transaction of %s: %s", event.TxSite, event.Site)
+			}
+		}
+	})
+}
+
 // A location without supply refuses before the create is counted: the next
 // create in the same minute, at a rate of one a minute, still goes through.
 // A unique-exit proxy still counts against the active proxy cap.
