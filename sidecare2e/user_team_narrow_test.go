@@ -82,8 +82,6 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		defer cancel()
 		narrow.open(ctx, t)
 
-		qualification.checkpoint(t, narrow.world, WorldBlockEvs)
-
 		// Ben asks whether contractors reach build1's port 22, on his own terminal, over the rules in force.
 		allowed := narrow.ask(ctx, t, true, narrow.portCheck(userTeam4ShellPort))
 		narrow.closing.Screens().Showed("ben's laptop", "ur acl test", allowed)
@@ -131,17 +129,34 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 			t.Fatalf("Ben's declined save said %q", words)
 		}
 
-		// He previews again over Ana's rules and saves. Cleo's denied flows end; the others never notice.
+		// He previews again over Ana's rules and saves. Cleo's denied flows end; the others never notice. A chaos run loses
+		// api's answer to his save: his terminal says that it failed, never that the policy is saved, and Cleo is cut off all
+		// the same from the version that his ur acl log then shows.
 		ends := flows.watch()
 		narrowing := narrow.push(ctx, t, "ben-second.hujson", narrow.document(t, &userTeam4Rules{desktop: true}))
 		narrowing.Await("[y/N] ")
-		narrowing.Answer("yes")
-		words = narrowing.Finish()
-		landed := time.Now()
-		version := userTeam4SavedAt(t, words)
+		var landed time.Time
+		var version uint64
+		if qualification.falls() {
+			lost := qualification.put(t, narrow.world, userLostConfigBase())
+			narrowing.Answer("yes")
+			words, err := narrowing.End()
+			landed = time.Now()
+			lost()
+			if err == nil || strings.Contains(words, "the policy is saved") {
+				t.Fatalf("Ben saves and no answer comes: %v\n%s", err, words)
+			}
+			narrow.closing.Screens().Showed("ben's laptop", "ur acl push with no answer", words)
+			version = userTeamTip(ctx, t, narrow.ana)
+		} else {
+			narrowing.Answer("yes")
+			words = narrowing.Finish()
+			landed = time.Now()
+			version = userTeam4SavedAt(t, words)
+			narrow.closing.Screens().Showed("ben's laptop", "ur acl push", words)
+			narrow.closing.Screens().Says("ben's laptop", "ur acl push", "the policy is saved")
+		}
 		narrow.saved(t, version, "ben narrows the contractors")
-		narrow.closing.Screens().Showed("ben's laptop", "ur acl push", words)
-		narrow.closing.Screens().Says("ben's laptop", "ur acl push", "the policy is saved")
 		for _, end := range ends {
 			end.require(t, landed.Add(userTeam4ActsWithin))
 		}
@@ -155,8 +170,7 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		flows.requireNoReturn(ctx, t, landed.Add(userTeam4ActsWithin))
 		narrow.awaitShellPortRefused(ctx, t, landed.Add(userTeam4ActsWithin))
 		narrow.checkMatrix(ctx, t, false)
-		qualification.checkpoint(t, narrow.world, WorldBlockEvs)
-		narrow.checkLeftSignature(ctx, t)
+		narrow.checkLeftSignature(ctx, t, qualification)
 		narrow.checkAudit(ctx, t, anaPin.GetVersion(), version)
 		narrow.checkTeamViews(ctx, t)
 		narrow.closing.finish(ctx, t)
@@ -1235,7 +1249,7 @@ func (self *userTeam4Flows) requireNoReturn(ctx context.Context, t testing.TB, d
 
 // Fay signs the first half of suspending Ben's laptop and is then removed from the admins by Ana and Ben. Ana's
 // signature on what Fay left does not complete it: Fay's no longer counts. Nor can Fay's phone save rules.
-func (self *userTeam4Narrow) checkLeftSignature(ctx context.Context, t testing.TB) {
+func (self *userTeam4Narrow) checkLeftSignature(ctx context.Context, t testing.TB, qualification *userTeamQualification) {
 	t.Helper()
 	laptopId := self.benLaptop.Binding.SidecarId
 	suspendId := sidecar.NewId()
@@ -1257,11 +1271,18 @@ func (self *userTeam4Narrow) checkLeftSignature(ctx context.Context, t testing.T
 	})
 	approving := self.benLaptop.Terminal(ctx, t, "approve", proposalId)
 	words := approving.Await("[y/N] ")
+	// or api's answer to Ben's signature is lost: his terminal says so, and Fay is no admin all the same
+	done, lost := "proposal "+proposalId+": approved at entry ", func() {}
+	if qualification.falls() {
+		done = "signed: the network's answer was lost, so the same statement is sent again until it lands"
+		lost = qualification.put(t, self.world, userLostStatement(self.benLaptop.Binding.ClientId))
+	}
 	approving.Answer("yes")
 	words += approving.Finish()
+	lost()
 	if !strings.Contains(words, fmt.Sprintf("member %s from admin to member", self.fay.MemberId)) ||
 		!strings.Contains(words, "signed so far by "+self.team.Owner.MemberId.String()+": 1 of the 2 it takes") ||
-		!strings.Contains(words, "proposal "+proposalId+": approved at entry ") {
+		!strings.Contains(words, done) {
 		t.Fatalf("ur approve of Ana's proposal: %q", words)
 	}
 	self.closing.Screens().Showed("ben's laptop", "ur approve", words)

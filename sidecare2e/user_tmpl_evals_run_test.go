@@ -176,7 +176,6 @@ func TestE2eUserTmpl15(t *testing.T) {
 		world.mergeParts(ctx, t, 0, 36)
 		preview := world.preview(t, "evals", tmpl15Repository)
 		installed := world.installs(ctx, t, preview)
-		qualification.checkpoint(t, world.World)
 
 		// 15 more of 108 runs pass with the test command, in 9 of the 18 modules, and 3 fewer of those with its rewording
 		more := []int{2, 1, 2, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0}
@@ -201,9 +200,12 @@ func TestE2eUserTmpl15(t *testing.T) {
 		world.scriptRule(t, tmpl15Style, tmpl15StyleRule, tmpl15StyleReworded, []tmpl15Arm{{passes: alone, input: tmpl15InputTokens},
 			{rule: tmpl15StyleRule, passes: moved, input: tmpl15CostlyInputTokens}, {rule: tmpl15StyleReworded + "\n", passes: moved, input: tmpl15CostlyInputTokens}})
 
+		// evs refuses what build1 writes next after it claimed the run: the runs go on, and each of the 648 counts once
+		held := qualification.disturb(t, world.World, tmplRefusedPush(world.room.Sidecar(), 2))
 		began, pushes := time.Now(), len(world.git.Pushes())
 		world.evalsMonday(ctx, t)
 		shown := world.parked(ctx, t, "Open pull request: Eval suite: 1 change to a rule in "+tmpl15Repository)
+		held()
 		t.Logf("648 runs of agents took %s", time.Since(began).Round(time.Second))
 		if left := world.model.Remaining(); left != 0 {
 			t.Fatalf("%d of the scripted turns were never asked for", left)
@@ -211,8 +213,10 @@ func TestE2eUserTmpl15(t *testing.T) {
 		if len(world.git.Pushes()) != pushes {
 			t.Fatal("the program pushed before Dana's tap")
 		}
-		qualification.checkpoint(t, world.World)
+		// evs has her yes, and her phone never heard so
+		answered := qualification.disturb(t, world.World, tmplLostPush(world.phone.core, 1))
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
+		answered()
 		result := world.evalsResult(ctx, t, installed, 2)
 		const (
 			helps = "helps: +14 points, 95% interval +6 to +22, more than its rewording's spread of 3"
@@ -306,7 +310,6 @@ func TestE2eUserTmpl15Weeks(t *testing.T) {
 		open := tmpl15PartOf(9)
 		world.propose(ctx, t, tmpl15Repository, open.title(), map[string]string{open.file(): open.source(), open.testFile(): open.test()})
 		installed := world.installs(ctx, t, world.preview(t, "evals", tmpl15Repository))
-		qualification.checkpoint(t, world.World)
 
 		// one more of three runs passes in every other task, whatever the wording
 		alone, ruled := slices.Repeat([]int{1}, 8), slices.Repeat([]int{2, 1}, 4)
@@ -315,29 +318,36 @@ func TestE2eUserTmpl15Weeks(t *testing.T) {
 				{rule: reworded + "\n", passes: ruled, input: tmpl15InputTokens}})
 		}
 		script(tmpl15TestsRule, tmpl15TestsReworded)
+		// evs has what build1 writes next after it claimed the run, and build1 hears no answer: each of the 72 counts once
+		held := qualification.disturb(t, world.World, tmplLostPush(world.room.Sidecar(), 2))
 		world.evalsMonday(ctx, t)
 		first := world.evalsResult(ctx, t, installed, 2)
+		held()
 		if first.Words != "Eval suite: "+tmpl15Tests+" no detectable difference: too few tasks to tell" || len(first.Reports) != 1 || first.Changes != nil || world.model.Remaining() != 0 {
 			t.Fatalf("eight tasks came to %+v, with %d turns left", first, world.model.Remaining())
 		}
 
 		// nothing changed
 		calls := len(world.model.Calls())
+		// evs refuses what the quiet week came to, and then takes it
+		ended := qualification.disturb(t, world.World, tmplRefusedPush(world.room.Sidecar(), 2))
 		world.evalsMonday(ctx, t)
 		quiet := world.evalsResult(ctx, t, installed, 3)
+		ended()
 		if quiet.Words != "Eval suite: no rule, model or version changed since the last reports; nothing ran" || quiet.State != sidecar.ProgramTemplateRunQuiet || len(quiet.Reports) != 1 ||
 			quiet.Reports[0].Sha256 != first.Reports[0].Sha256 || len(world.model.Calls()) != calls {
 			t.Fatalf("a week with no change came to %+v, with %d calls of a model", quiet, len(world.model.Calls())-calls)
 		}
-		qualification.checkpoint(t, world.World)
 
 		// her edit is another rule, measured again with what the first weeks' runs say of the spread
 		edited := strings.Replace(tmpl15TestsRule, "before you finish a change", "before you end any change", 1)
 		world.commit(ctx, t, tmpl15Repository, "Say when the tests run", map[string]string{"AGENTS.md": "# acme/web\n\n" + edited + tmpl15StyleRule})
 		script(edited, tmpl15TestsReworded)
-		qualification.checkpoint(t, world.World)
+		// evs refuses the reads that prove the run's approval at first
+		proved := qualification.disturb(t, world.World, tmplRefusedProof(world.room.Sidecar()))
 		world.evalsMonday(ctx, t)
 		again := world.evalsResult(ctx, t, installed, 4)
+		proved()
 		if again.Words != "Eval suite: "+tmpl15Tests+" no detectable difference: it may help or hurt by up to 25 points" || len(again.Reports) != 1 || again.Changes != nil ||
 			again.Reports[0].RuleSha256 == first.Reports[0].RuleSha256 || again.Reports[0].Sha256 == first.Reports[0].Sha256 || world.model.Remaining() != 0 {
 			t.Fatalf("the edited rule came to %+v, with %d turns left", again, world.model.Remaining())
@@ -367,7 +377,6 @@ func TestE2eUserTmpl15Raise(t *testing.T) {
 		closing.currentCapture().HoldChunks()
 		world.mergeParts(ctx, t, 0, 8)
 		installed := world.installs(ctx, t, world.preview(t, "evals", tmpl15Repository))
-		qualification.checkpoint(t, world.World)
 
 		const plan = "Measure " + tmpl15Tests + ": 8 tasks, 3 arms and 3 runs of each, 72 runs in all, about $"
 		calls := len(world.model.Calls())
@@ -384,7 +393,10 @@ func TestE2eUserTmpl15Raise(t *testing.T) {
 				t.Fatal("an agent ran before Dana's answer")
 			}
 			world.paid.follow(ctx, world.room)
+			// evs has her answer, and her phone never heard so: build1 is told once
+			answered := qualification.disturb(t, world.World, tmplLostPush(world.phone.core, 1))
 			world.answer(ctx, t, shown, decision)
+			answered()
 		}
 		asked(sdk.SidecarDecisionDeny)
 		refused := world.evalsResult(ctx, t, installed, 2)
@@ -396,7 +408,6 @@ func TestE2eUserTmpl15Raise(t *testing.T) {
 		alone, ruled := slices.Repeat([]int{1}, 8), slices.Repeat([]int{2, 1}, 4)
 		world.scriptRule(t, tmpl15Tests, tmpl15TestsRule, tmpl15TestsReworded, []tmpl15Arm{{passes: alone, input: tmpl15InputTokens},
 			{rule: tmpl15TestsRule, passes: ruled, input: tmpl15InputTokens}, {rule: tmpl15TestsReworded + "\n", passes: ruled, input: tmpl15InputTokens}})
-		qualification.checkpoint(t, world.World)
 		asked(sdk.SidecarDecisionApprove)
 		result := world.evalsResult(ctx, t, installed, 3)
 		if result.Words != "Eval suite: "+tmpl15Tests+" no detectable difference: too few tasks to tell" || len(result.Reports) != 1 || result.Reports[0].Model != tmplPaidModelPick || world.model.Remaining() != 0 {

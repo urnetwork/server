@@ -138,7 +138,7 @@ func runUserToolSearchWorld(t *testing.T, settings *userToolWorldSettings,
 	run func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch)) {
 	t.Helper()
 	searchSettings := defaultUserToolSearchSettings()
-	awaitUserToolSearchDay(t, searchSettings.DayRemaining)
+	awaitUserUtcDay(t, searchSettings.DayRemaining)
 	var search *userToolSearch
 	settings.StartCompute = func(ctx context.Context, t testing.TB, world *computeLedgerWorld, public *userPublicNet) {
 		search = startUserToolSearch(ctx, t, world, public, searchSettings)
@@ -160,23 +160,6 @@ func runUserToolSearchWorld(t *testing.T, settings *userToolWorldSettings,
 		}
 		run(ctx, t, world, search)
 	})
-}
-
-// Waits out the last minutes of a UTC day, whose caps end under a case.
-func awaitUserToolSearchDay(t testing.TB, remaining time.Duration) {
-	t.Helper()
-	now := time.Now().UTC()
-	next := now.Truncate(24 * time.Hour).Add(24 * time.Hour)
-	if remaining <= next.Sub(now) {
-		return
-	}
-	timer := time.NewTimer(time.Until(next) + time.Second)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-	case <-t.Context().Done():
-		t.Fatalf("wait for the next UTC day: %v", t.Context().Err())
-	}
 }
 
 func startUserToolSearch(ctx context.Context, t testing.TB, world *computeLedgerWorld, public *userPublicNet, settings *userToolSearchSettings) *userToolSearch {

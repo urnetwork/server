@@ -342,13 +342,7 @@ func closeUserHome1Disk(ctx context.Context, t testing.TB, closing *caseClose, n
 // Enrolls a single real desktop client on an empty OS-backed profile using the private SDK ingress.
 func openUserHome1Desktop(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, ownerJwt, passphrase string) (*userSdkPhone, server.Id) {
 	t.Helper()
-	api := space.GetApi()
-	previous := api.GetByJwt()
-	api.SetByJwt(ownerJwt)
-	parent, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{
-		DeviceDescription: "Sam's laptop", DeviceSpec: "private HOME-1 desktop",
-	})
-	api.SetByJwt(previous)
+	parent, err := signUserSdkClientIn(ctx, space, ownerJwt, "Sam's laptop", "private HOME-1 desktop")
 	if err != nil || parent == nil || parent.Error != nil || parent.ClientId == nil || parent.ByClientJwt == "" {
 		t.Fatalf("register Sam's desktop client: %v", err)
 	}

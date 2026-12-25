@@ -41,11 +41,13 @@ func TestE2eUserTool3SdkCalendarLinks(t *testing.T) {
 		awaitPassiveVaultT3(t, ctx, "both devices' format-2 admission", func(context.Context) (bool, error) {
 			return owner.Sidecar().EvsClient().Format2Admitted() && reader.EvsClient().Format2Admitted(), nil
 		})
-		qualification.checkpoint(t, world)
 		store, err := owner.Sidecar().CalendarLinkStore()
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Under chaos api keeps the first link's repo and its answer is lost: the laptop finds its own change in the log, and
+		// one link is one repo.
+		created := qualification.disturb(t, world, userLostConfigDelta())
 		caldav, err := store.Save(ctx, &sidecar.CalendarLinkSaveArgs{
 			Confirmed: true, Label: "personal", Form: sidecar.CalendarLinkFormCaldav,
 			Url: "https://cal.invalid/dav/private-collection/", Account: "https://cal.invalid/dav/private-principal/",
@@ -55,6 +57,7 @@ func TestE2eUserTool3SdkCalendarLinks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("save the fixture CalDAV link in EVS: %v", err)
 		}
+		created()
 		feed, err := store.Save(ctx, &sidecar.CalendarLinkSaveArgs{
 			Confirmed: true, Label: "holidays", Form: sidecar.CalendarLinkFormIcs,
 			Secret:   []byte("webcal://feeds.invalid/private-feed/calendar.ics?key=private-feed-key"),
@@ -63,10 +66,11 @@ func TestE2eUserTool3SdkCalendarLinks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("save the fixture read-only feed in EVS: %v", err)
 		}
-		qualification.checkpoint(t, world)
 		if err := reader.ConfigFollower().Client().CatchUp(ctx); err != nil {
 			t.Fatal(err)
 		}
+		// or the phone's first reading of a link is lost, which leaves no link out of what it shows
+		shown := qualification.disturb(t, world, userLostRead(1, caldav.RepoId))
 		for _, saved := range []*sidecar.CalendarLinkEntry{caldav, feed} {
 			awaitPassiveVaultT3(t, ctx, "the calendar link's signed versionless EVS record", func(ctx context.Context) (bool, error) {
 				info, err := reader.EvsClient().Repo(saved.RepoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: "link.json", Fresh: true}, io.Discard)
@@ -89,6 +93,7 @@ func TestE2eUserTool3SdkCalendarLinks(t *testing.T) {
 		if err != nil || got != want {
 			t.Fatalf("the phone did not show exactly the two signed links' display fields, only %s: %v", got, err)
 		}
+		shown()
 		userCalendarAssertNoPassword(t, []byte(got))
 		t.Log("the enrolled phone listed both independently signed settings links, detected the read-only feed and default, and returned only display fields")
 
