@@ -856,7 +856,8 @@ func (self *userVariantWorld) recentCalls(device string) string {
 	calls := self.Ingress.Calls(device, "", "")
 	lines := []string{}
 	for _, call := range calls[max(0, len(calls)-40):] {
-		lines = append(lines, fmt.Sprintf("%s %s %s %d %s", call.Service, call.Method, call.Path, call.Status, call.Fault))
+		lines = append(lines, fmt.Sprintf("%s to %s %s %s %s %d %s", call.At.UTC().Format("15:04:05.000"), call.Over.UTC().Format("05.000"),
+			call.Service, call.Method, call.Path, call.Status, call.Fault))
 	}
 	return strings.Join(lines, "\n")
 }

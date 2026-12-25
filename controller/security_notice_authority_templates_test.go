@@ -94,6 +94,8 @@ func TestSecurityNetworkAuthorityNoticeSaysTheSignInRuleChanged(t *testing.T) {
 		model.SecurityNetworkAuthoritySsoDomainFailing: "The DNS record that verifies the network's domain is missing. Unless it is put back within days, " +
 			"the domain is dropped and the network no longer takes only its sign-in provider's sign-ins",
 		model.SecurityNetworkAuthorityOwnerReauth: "Owners of the network can sign in without its sign-in provider again",
+		model.SecurityNetworkAuthorityIdpRemoved: "A sign-in provider was removed. People who signed in through it now use the network's next provider, " +
+			"or their own account if there is none",
 	} {
 		notice := &SecurityNetworkAuthorityChangedTemplate{}
 		notice.Changes = []*model.SecurityNetworkAuthorityChange{

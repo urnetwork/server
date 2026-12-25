@@ -1,10 +1,12 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// The scheduled form of the team cases that name points where losing the vault host is worth having: the runner's seed
-// picks one of them.
+// The scheduled form of the team cases that name points where losing a service, the vault host or another, is worth
+// having: the runner's seed picks one of them.
 package sidecare2e
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"testing"
@@ -53,28 +55,40 @@ func qualifyUserTeam(t *testing.T, name string, count int, childEnv string) *use
 	return run
 }
 
-// The next point of the journey. Under chaos the point the seed picked restarts the vault host on its stores, and the
-// case goes on through it.
-func (self *userTeamQualification) checkpoint(t testing.TB, world *World) {
+// The service a checkpoint takes away where what follows turns on api itself, which is no block of the world: its process
+// ends and another starts on the same stores (T3World.RestartApi).
+const userTeamApi = "api"
+
+// The next point of the journey. Under chaos the point the seed picked restarts service, the one that what comes next
+// turns on, on its stores, and the case goes on through it.
+func (self *userTeamQualification) checkpoint(t testing.TB, world *World, service string) {
 	t.Helper()
 	index := self.reached
 	self.reached++
 	if !self.chaos || index != self.at {
 		return
 	}
-	block := world.Block(WorldBlockEvs)
-	if block == nil {
-		t.Fatalf("%s has no vault host to interrupt", self.name)
-	}
-	runs := block.RunCount()
-	if err := world.Restart(WorldBlockEvs); err != nil {
-		t.Fatalf("%s seed %s: restart the vault host at checkpoint %d: %v", self.name, self.seed, index, err)
-	}
-	if block.RunCount() != runs+1 {
-		t.Fatalf("%s seed %s: the vault host did not restart at checkpoint %d", self.name, self.seed, index)
+	if err := func() error {
+		if service == userTeamApi {
+			return world.T3().RestartApi()
+		}
+		block := world.Block(service)
+		if block == nil {
+			return errors.New("the world does not run it")
+		}
+		runs := block.RunCount()
+		if err := world.Restart(service); err != nil {
+			return err
+		}
+		if block.RunCount() != runs+1 {
+			return fmt.Errorf("it ran %d times before and %d after", runs, block.RunCount())
+		}
+		return nil
+	}(); err != nil {
+		t.Fatalf("%s seed %s: restart %s at checkpoint %d: %v", self.name, self.seed, service, index, err)
 	}
 	self.faults++
-	t.Logf("%s seed %s: the vault host restarted at checkpoint %d", self.name, self.seed, index)
+	t.Logf("%s seed %s: %s restarted at checkpoint %d", self.name, self.seed, service, index)
 }
 
 func (self *userTeamQualification) wantFaults() int {

@@ -534,8 +534,8 @@ func userParQualificationFor(t testing.TB, caseName string, variants []string, c
 	return qualification
 }
 
-// At its chosen checkpoint a chaos run stops the store on what it holds and starts
-// it again; the case then goes on as if nothing had happened.
+// At its chosen checkpoint a chaos run stops the store on what it holds, has a device
+// hear of it and starts it again; the case then goes on as if nothing had happened.
 func (self *userParQualification) at(t testing.TB, world *World, checkpoint string) {
 	t.Helper()
 	self.reached[checkpoint] = true
@@ -548,20 +548,7 @@ func (self *userParQualification) at(t testing.TB, world *World, checkpoint stri
 		t.Logf("%s lost its store and got it back at %s", self.caseName, checkpoint)
 		return
 	}
-	evs := world.Block(WorldBlockEvs)
-	runCount := evs.RunCount()
-	if err := world.Stop(WorldBlockEvs); err != nil {
-		t.Fatalf("stop the private EVS block: %v", err)
-	}
-	if _, available := evs.Status(); available || evs.RunCount() != runCount {
-		t.Fatal("the private EVS block still answers after its stop")
-	}
-	if err := world.Start(WorldBlockEvs); err != nil {
-		t.Fatalf("restart the private EVS block on its existing stores: %v", err)
-	}
-	if evs.RunCount() != runCount+1 {
-		t.Fatal("the private EVS block did not start exactly one new run")
-	}
+	userEvsOutage(t, world)
 	self.faults++
 	t.Logf("%s lost EVS and got it back at %s", self.caseName, checkpoint)
 }

@@ -149,6 +149,13 @@ func freeFeatMovedRepo(ctx context.Context, t testing.TB, world *World, repoId s
 // for them, as their vault.
 func featMovedRepoIds(ctx context.Context, t testing.TB, world *World) []sidecar.Id {
 	t.Helper()
+	moved, _ := featHostedRepoIds(ctx, t, world)
+	return moved
+}
+
+// Every repo the hosted store has a place of: those it holds as moved out, and the others.
+func featHostedRepoIds(ctx context.Context, t testing.TB, world *World) ([]sidecar.Id, []sidecar.Id) {
+	t.Helper()
 	worker, err := newEvsConcurrencyWorker(world)
 	if err != nil {
 		t.Fatal(err)
@@ -162,7 +169,7 @@ func featMovedRepoIds(ctx context.Context, t testing.TB, world *World) []sidecar
 	if err != nil || more {
 		t.Fatalf("the hosted store's repos: %d, more %t: %v", len(places), more, err)
 	}
-	repoIds := []sidecar.Id{}
+	moved, others := []sidecar.Id{}, []sidecar.Id{}
 	for _, info := range places {
 		idBytes, err := hex.DecodeString(strings.TrimPrefix(info.Key, sidecar.EvsPlaceKeyPrefix))
 		if err != nil {
@@ -185,10 +192,12 @@ func featMovedRepoIds(ctx context.Context, t testing.TB, world *World) []sidecar
 			t.Fatal(err)
 		}
 		if object.GetState() == protocol.EvsRepoState_EVS_REPO_MOVED {
-			repoIds = append(repoIds, repoId)
+			moved = append(moved, repoId)
+		} else {
+			others = append(others, repoId)
 		}
 	}
-	return repoIds
+	return moved, others
 }
 
 func (self *featTierWorld) write(ctx context.Context, t testing.TB, line string) {
@@ -331,7 +340,7 @@ func (self *featTierWorld) arrangeClose(ctx context.Context, t testing.TB, closi
 		"buy        closed: credits go on sale once something your network may use can spend them")
 	// while the store was hosted, evs took at least the session that no compression made smaller
 	closing.expect(&caseNetwork{
-		network: network, gone: "the wizard took her files home, and only the laptop's `ur` reads its store",
+		network: network, gone: "the wizard took her files home, and only the laptop's `ur` reads its store", home: true,
 		draws: map[string]int64{sidecar.QuotaMeterEvs: featTierSessionByteCount},
 	})
 	closing.leaveOut("the store and its log ended on the laptop's `ur` alone, which verified them, and HOME-7's moves home are read from a second device",

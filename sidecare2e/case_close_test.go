@@ -213,6 +213,8 @@ type caseClose struct {
 	closedReads []func(ctx context.Context)
 	// the networks that keep their store on a device of their own
 	communities []*sidecartest.SchemaGuardCommunityNetwork
+	// a network left the hosted store for one of its devices' own
+	storeCameHome bool
 	// takes each device's own store once the device has stopped
 	heldStores *sidecartest.CaseHeldStores
 	// what the stores' last scan read and could not
@@ -771,7 +773,7 @@ func (self *caseClose) turnOnWorld(t testing.TB) {
 		noneReason := func() string {
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
-			if 0 < len(self.communities) {
+			if 0 < len(self.communities) || self.storeCameHome {
 				return ""
 			}
 			return "every network of the case keeps the hosted store, which the world's own scan reads"
@@ -1361,8 +1363,8 @@ type caseNetwork struct {
 	// why nothing but a relay draws on its balance, in place of draws and files: a case on a Net, about its log alone, whose
 	// devices may ask each other for its head
 	idle string
-	// its devices went out through volunteers' exits, whose contracts draw on its balance as they settle and stand on no
-	// meter: each network's are one line, "exits <network>"
+	// its devices went out through volunteers' exits, or into another network by its share, whose contracts draw on its
+	// balance as they settle and stand on no meter: each network's are one line, "exits <network>"
 	carried bool
 	// why nothing counted its evs bytes where they passed: an evs that is a process of its own. Its draws are still held
 	// to its files and its balances
@@ -1376,6 +1378,8 @@ type caseNetwork struct {
 	unwritten string
 	// why nothing of it is left to read: the case saw its hosted log and files deleted, so the close holds it to draws alone
 	gone string
+	// its store ended on a device of its own, whose files the close looks through once that device has stopped
+	home bool
 }
 
 // One path a case wrote, by a device that still reads it at the close, with every version the case made, oldest first.
@@ -1411,6 +1415,13 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 	}
 	ledger := self.transferLedger(t3Networks...)
 	for _, each := range networks {
+		if each.home {
+			func() {
+				self.stateLock.Lock()
+				defer self.stateLock.Unlock()
+				self.storeCameHome = true
+			}()
+		}
 		// what the ledger names: a network pays once, however many stores its devices keep
 		account := each.network.Name
 		name := account

@@ -75,11 +75,11 @@ func TestE2eUserTeam5AppAndTerminal(t *testing.T) {
 
 		defer people.open(ctx, t, base)()
 		people.shareReport(ctx, t)
-		qualification.checkpoint(t, people.world)
+		qualification.checkpoint(t, people.world, WorldBlockEvs)
 		people.loseTablet(ctx, t)
 		people.listTeam(ctx, t, true)
 		people.removeCleo(ctx, t)
-		qualification.checkpoint(t, people.world)
+		qualification.checkpoint(t, people.world, WorldBlockEvs)
 		people.rewriteOutline(ctx, t)
 		people.listTeam(ctx, t, false)
 

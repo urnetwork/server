@@ -31,8 +31,9 @@ const (
 	userStore1CloneCount = 8
 	// the file whose push loses its network half way
 	userStore1CutFileByteCount = 6 << 20
-	// how many answers in a row the network cuts in their middle as the other device reads that file
-	userStore1CutAnswerCount = 2
+	// how many answers the network cuts in their middle as the other device reads that file: more than the tries of a read
+	// that keeps nothing of a cut answer (EvsSettings.ReadRetryCount)
+	userStore1CutAnswerCount = 5
 	// how long a push may take to reach the other device's app
 	userStore1HintLimit = 2 * time.Second
 	// how many pushes at least the hint is held to: the ones before the clones' and each clone's own

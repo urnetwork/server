@@ -499,6 +499,8 @@ func TestE2eUserOpen8Enclave(t *testing.T) {
 		if count := len(place.phone.model.Calls()); count != asked {
 			t.Errorf("her saves woke the enclave's agent: %d requests, then %d", asked, count)
 		}
+		// a chaos run has the store down and back between her saves and the request that must hear of them
+		qualification.interruptRead(ctx, t, place.World, place.phoneRecord.SessionReader(), place.vaultId, place.runId)
 		place.turn(ctx, t, nextAsk, agreed, parDeskCall(t, "report-next", "read", map[string]any{"path": open9Path}))
 		if notes := place.told(t, nextAsk); len(notes) != 1 || !note.MatchString(notes[0]) {
 			t.Errorf("the enclave's agent was told of her saves as %q", notes)
@@ -510,7 +512,6 @@ func TestE2eUserOpen8Enclave(t *testing.T) {
 
 		place.phone.check(t)
 		place.phone.view.Unmanage(place.phone.harness)
-		qualification.interruptRead(ctx, t, place.World, place.phoneRecord.SessionReader(), place.vaultId, place.runId)
 		place.requireHistory(ctx, t, place.runId, readDone)
 		place.private(t, map[string]string{"OPEN-8 note": "Three desks for the new studio.", "OPEN-8 save": "Four desks for the new studio.", "OPEN-8 path": open6Path})
 		qualification.hold()

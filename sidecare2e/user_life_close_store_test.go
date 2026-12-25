@@ -134,6 +134,8 @@ func runUserLife4Store(t *testing.T, run *userVariantRun) {
 		world.Ingress.SetOffline(nas.Name, false)
 		if run.Chaos {
 			nas.Start(ctx, t)
+			// it opens what is on its disk with no answer of api, which has none for a closed account (§5.4's Start)
+			nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 		}
 		status := &life4DeviceStatus{}
 		if err := s5Wait(ctx, func() error {

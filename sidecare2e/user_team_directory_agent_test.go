@@ -99,7 +99,7 @@ func TestE2eUserTeam6AgentAsks(t *testing.T) {
 		agents := &userTeam6Agents{closing: closing, world: world}
 		defer agents.open(ctx, t, space)()
 		agents.openWorker(ctx, t)
-		qualification.checkpoint(t, world)
+		qualification.checkpoint(t, world, WorldBlockEvs)
 
 		session, runs, runId, closeMcp := userCalendarMcp(ctx, t, agents.ben.device)
 		defer closeMcp()
@@ -109,7 +109,7 @@ func TestE2eUserTeam6AgentAsks(t *testing.T) {
 			t.Fatalf("reading stubs and filing requests tainted Ben's run: %+v, %v", run, err)
 		}
 		agents.askTainted(ctx, t, session, runs, runId)
-		qualification.checkpoint(t, world)
+		qualification.checkpoint(t, world, WorldBlockEvs)
 
 		agents.takeNameBack(ctx, t, session)
 		agents.forge(ctx, t)

@@ -211,6 +211,16 @@ func TestTeamMemberSignsInAtThePublishedOrigin(t *testing.T) {
 		server.Raise(err)
 
 		server.Tx(ctx, func(tx server.PgTx) {
+			// the team's IdP, which knows the person: a session counts as its only while it does
+			idpId := server.NewId()
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`INSERT INTO network_idp (idp_id, network_id, issuer, client_id, client_auth) VALUES ($1, $2, 'https://idp.example', 'synthetic-client', $3)`,
+				idpId,
+				team.networkId,
+				model.NetworkIdpClientAuthPrivateKeyJwt,
+			))
+			server.Raise(model.LinkIdpIdentityInTx(ctx, tx, idpId, "synthetic-subject", personal.userId))
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_team SET sso_required=true WHERE network_id=$1`, team.networkId))
 		})
 		post("/oauth/consent", personal.rootToken, request, http.StatusForbidden)

@@ -675,17 +675,26 @@ func TestDowngradeGraceSignalFollowsThePass(t *testing.T) {
 		check(end.Add(day - time.Second))
 		check(end.Add(day), downgradeGraceClassDeletionLate)
 		// the network pays: the payment's own transaction ends the grace (every writer of a Pro balance clears it at its
-		// commit, owner decision of 2026-12-08), so the network is out of every row at once and the pass then finds no
-		// grace to look at or clear
+		// commit, owner decision of 2026-12-08), so the network is out of every row at once
 		addProBalance(lapseId, server.NowUtc().Add(-time.Minute), end.Add(400*day))
 		if grace, err := model.GetNetworkDowngradeGrace(ctx, lapseId); err != nil || grace != nil {
 			t.Fatalf("the grace after the payment: %+v, %v", grace, err)
 		}
 		check(end.Add(day))
-		if result, err := model.RunDowngradeGracePass(ctx, end.Add(day), nil, passSettings, deps); err != nil || result.LookedCount != 0 || result.ClearedCount != 0 {
-			t.Fatalf("the pass after the payment: %+v, %v, want no grace looked at or cleared", result, err)
-		}
+		// the network is on Pro, whose store is its own, and still has hosted bytes: the pass opens the plan-change window,
+		// 90 days of its own with the kind known at its start (QD-1933), and clears no grace of the lapse
+		pass(end.Add(day), [6]int{1, 1, 0, 0, 0, 0})
 		check(end.Add(day))
+		check(end.Add(day + passSettings.KindReadMax))
+		// the hosted bytes gone, the pass ends the window and has nothing left to look at
+		if err := model.SetNetworkStoredByteCount(ctx, lapseId, 0); err != nil {
+			t.Fatal(err)
+		}
+		pass(end.Add(2*day), [6]int{0, 0, 0, 0, 0, 1})
+		if result, err := model.RunDowngradeGracePass(ctx, end.Add(3*day), nil, passSettings, deps); err != nil || result.LookedCount != 0 {
+			t.Fatalf("the pass after the store moved down: %+v, %v, want no network looked at", result, err)
+		}
+		check(end.Add(3 * day))
 
 		// a chosen downgrade: the market's reason within the day sets the kind and the fall plus 30 days at the start,
 		// so no kind is ever unknown, and the leads owed are 7 and 1 days

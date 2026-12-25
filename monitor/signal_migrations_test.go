@@ -703,7 +703,7 @@ func TestMigrationsSignalActivationHistoryExecutesExactSchemaGuard(t *testing.T)
 		{Name: "region_location_id", Kind: "uuid", Nullable: "YES"},
 		{Name: "country_location_id", Kind: "uuid", Nullable: "YES"},
 	}
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	ctx, cancel := snMainnetMigrationFixtureContext(t)
 	defer cancel()
 	server.Db(ctx, func(conn server.PgConn) {
@@ -794,7 +794,7 @@ func TestMigrationsSignalActivationHistoryExecutesExactSchemaGuard(t *testing.T)
 				row[93] = fmt.Sprint(admitted)
 				return []Row{row}, nil
 			}}
-			alerts, err := NewMigrationsSignal().Run(ctx, syntheticSettings(source))
+			alerts, err := newPublishedMigrationsSignal().Run(ctx, syntheticSettings(source))
 			if err != nil {
 				t.Fatalf("%s: %v", fault, err)
 			}
@@ -1359,9 +1359,10 @@ func TestMigrationsSignalPartialIndexContractsExecuteExactGuards(t *testing.T) {
 		}
 		for _, contract := range syntheticMigrationPartialIndexContracts() {
 			artifact := syntheticMigrationPartialIndexArtifact(t, contract.version)
-			head := server.MigrationCount()
+			head := server.RegisteredMigrationCount()
 			if artifact.removedVersion != 0 {
-				head = artifact.removedVersion - 1
+				// a step a pending build links may retire a published artifact
+				head = min(head, artifact.removedVersion-1)
 			}
 			healthy := syntheticMigrationPartialIndexObservation{table: contract.table, name: contract.name, definition: contract.definition(), predicate: &contract.predicate, valid: true, ready: true, present: true}
 			cases := []partialIndexCase{{name: "canonical", observed: healthy}}
@@ -1455,7 +1456,7 @@ func TestMigrationsSignalPartialIndexContractsExecuteExactGuards(t *testing.T) {
 					row[artifact.rowColumn] = fmt.Sprint(admitted)
 					return []Row{row}, nil
 				}}
-				alerts, err := NewMigrationsSignal().Run(ctx, syntheticSettings(source))
+				alerts, err := newPublishedMigrationsSignal().Run(ctx, syntheticSettings(source))
 				if err != nil {
 					t.Fatalf("%s/%s: actual guard query failed: %v", contract.name, test.name, err)
 				}
