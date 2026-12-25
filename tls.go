@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,6 +30,10 @@ import (
 
 // read tls host names from config
 // load keys for the host names
+//
+// What is kept is by certificate, not by server name: one config per
+// certificate, shared by every name it serves, and the names the vault has a
+// directory for, so a name without one is answered from memory.
 //
 // The TLS that services terminate themselves, without the lb_alt front: the
 // proxy service's https proxy and proxy api, and connect's own QUIC
@@ -64,14 +69,35 @@ type TransportTlsSettings struct {
 	MinVersion uint16
 }
 
+// The most bytes a dns name has as text, without its last dot (RFC 1035
+// 2.3.4). A longer server name is no host's.
+const maxServerNameByteCount = 253
+
+// The least time between two reads of the vault's tls names. A name without a
+// pair causes one, so a pair that arrives later serves without a restart.
+const tlsResourceNamesMinReadInterval = 1 * time.Minute
+
 type TransportTls struct {
 	allowedHosts map[string]bool
 
 	settings *TransportTlsSettings
 
+	// time.Now, or a test's clock
+	now func() time.Time
+
 	stateLock sync.Mutex
 
-	tlsConfigs map[string]*tls.Config
+	// by the vault's name of the pair: a server name, or star.<its base> for
+	// every name under it. nil for one of resourceNames without a complete pair
+	resourceTlsConfigs map[string]*tls.Config
+	// what the vault had a directory for under tls, with a complete pair or
+	// not, at any read up to resourceNamesReadTime. A name stays when its
+	// directory goes, so a certificate in use doesn't depend on a later read
+	resourceNames         map[string]bool
+	resourceNamesReadTime time.Time
+	// by server name, which a self-signed certificate holds. Only with
+	// EnableSelfSign, which no service sets
+	selfSignedTlsConfigs map[string]*tls.Config
 }
 
 func NewTransportTlsFromConfigWithDefaults() (*TransportTls, error) {
@@ -96,9 +122,12 @@ func NewTransportTlsFromConfig(settings *TransportTlsSettings) (*TransportTls, e
 
 func NewTransportTls(allowedHosts map[string]bool, settings *TransportTlsSettings) *TransportTls {
 	return &TransportTls{
-		allowedHosts: allowedHosts,
-		tlsConfigs:   map[string]*tls.Config{},
-		settings:     settings,
+		allowedHosts:         allowedHosts,
+		settings:             settings,
+		now:                  time.Now,
+		resourceTlsConfigs:   map[string]*tls.Config{},
+		resourceNames:        map[string]bool{},
+		selfSignedTlsConfigs: map[string]*tls.Config{},
 	}
 }
 
@@ -148,13 +177,10 @@ func (self *TransportTls) GetTlsConfig(hostName string) (*tls.Config, error) {
 	// stop)
 	glog.V(1).Infof("[tls]try\n")
 
-	if tlsConfig, ok := self.tlsConfigs[hostName]; ok {
-		// note a nil entry might have been entered for a previous key miss
-		if tlsConfig == nil {
-			glog.Errorf("[tls]did not find tls config for the server name\n")
-			return nil, fmt.Errorf("Missing key for server name.")
-		}
-		glog.V(1).Infof("[tls]found tls config\n")
+	if maxServerNameByteCount < len(hostName) {
+		return nil, fmt.Errorf("Server name not allowed.")
+	}
+	if tlsConfig, ok := self.selfSignedTlsConfigs[hostName]; ok {
 		return tlsConfig.Clone(), nil
 	}
 
@@ -182,23 +208,19 @@ func (self *TransportTls) GetTlsConfig(hostName string) (*tls.Config, error) {
 			MinVersion:   self.settings.MinVersion,
 		}
 
-		self.tlsConfigs[hostName] = tlsConfig
+		self.selfSignedTlsConfigs[hostName] = tlsConfig
 		return tlsConfig.Clone(), nil
 	}
 
 	if !self.allowedHosts[hostName] {
 		allowed := false
 		if baseName, ok := baseName(hostName); ok {
-			allowed = self.allowedHosts[fmt.Sprintf("*.%s", baseName)]
-			if !allowed {
-				parts := strings.Split(baseName, ".")
-				for !allowed && 0 < len(parts) {
-					// a lookup runs for each new server name a client sends,
-					// so the trace is V(2), as the resolver's is
-					glog.V(2).Infof("[tls]check wildcard suffix\n")
-					allowed = self.allowedHosts[fmt.Sprintf("**.%s", strings.Join(parts, "."))]
-					parts = parts[1:]
-				}
+			allowed = self.allowedHosts["*."+baseName]
+			for suffix := baseName; !allowed && ok; _, suffix, ok = strings.Cut(suffix, ".") {
+				// a lookup runs for each server name a client sends, so the
+				// trace is V(2), as the resolver's is
+				glog.V(2).Infof("[tls]check wildcard suffix\n")
+				allowed = self.allowedHosts["**."+suffix]
 			}
 		}
 		if !allowed {
@@ -210,24 +232,77 @@ func (self *TransportTls) GetTlsConfig(hostName string) (*tls.Config, error) {
 		}
 	}
 
-	certPath, keyPath, ok := tlsResourcePairPaths(hostName)
-	if !ok {
-		baseName, ok := baseName(hostName)
-		if ok {
-			certPath, keyPath, ok = tlsResourcePairPaths(fmt.Sprintf("star.%s", baseName))
-		}
-		if !ok {
-			if self.settings.EnableSelfSign {
-				return selfSigned()
-			} else {
-				glog.Errorf("[tls]did not find tls config for the server name\n")
-				// add a missing entry to avoid future lookups
-				self.tlsConfigs[hostName] = nil
-				return nil, fmt.Errorf("Missing lookup key for server name.")
-			}
+	tlsConfig, err := self.vaultTlsConfigWithLock(hostName)
+	if err != nil {
+		return nil, err
+	}
+	if tlsConfig == nil {
+		if self.settings.EnableSelfSign {
+			return selfSigned()
+		} else {
+			glog.Errorf("[tls]did not find tls config for the server name\n")
+			return nil, fmt.Errorf("Missing lookup key for server name.")
 		}
 	}
 
+	glog.V(1).Infof("[tls]found tls config\n")
+
+	return tlsConfig.Clone(), nil
+}
+
+// The shared config of an allowed name's pair in the vault, or nil when the
+// vault has none, with stateLock held.
+func (self *TransportTls) vaultTlsConfigWithLock(hostName string) (*tls.Config, error) {
+	tlsConfig, err := self.knownTlsConfigWithLock(hostName)
+	if err != nil || tlsConfig != nil {
+		return tlsConfig, err
+	}
+	now := self.now()
+	if now.Before(self.resourceNamesReadTime.Add(tlsResourceNamesMinReadInterval)) {
+		return nil, nil
+	}
+	maps.Copy(self.resourceNames, Vault.resourceDirectoryNames("tls"))
+	self.resourceNamesReadTime = now
+	// a pair that was incomplete is looked for again
+	maps.DeleteFunc(self.resourceTlsConfigs, func(_ string, tlsConfig *tls.Config) bool {
+		return tlsConfig == nil
+	})
+	return self.knownTlsConfigWithLock(hostName)
+}
+
+// The shared config of hostName's own pair, or else of its wildcard's, or nil
+// when resourceNames has neither, with stateLock held.
+func (self *TransportTls) knownTlsConfigWithLock(hostName string) (*tls.Config, error) {
+	resourceNames := []string{hostName}
+	if baseName, ok := baseName(hostName); ok {
+		resourceNames = append(resourceNames, "star."+baseName)
+	}
+	for _, resourceName := range resourceNames {
+		if !self.resourceNames[resourceName] {
+			continue
+		}
+		tlsConfig, ok := self.resourceTlsConfigs[resourceName]
+		if !ok {
+			var err error
+			tlsConfig, err = self.readTlsConfig(resourceName)
+			if err != nil {
+				return nil, err
+			}
+			self.resourceTlsConfigs[resourceName] = tlsConfig
+		}
+		if tlsConfig != nil {
+			return tlsConfig, nil
+		}
+	}
+	return nil, nil
+}
+
+// The config of a pair in the vault, or nil when the vault has no complete one.
+func (self *TransportTls) readTlsConfig(resourceName string) (*tls.Config, error) {
+	certPath, keyPath, ok := tlsResourcePairPaths(resourceName)
+	if !ok {
+		return nil, nil
+	}
 	certPemBytes, err := os.ReadFile(certPath)
 	if err != nil {
 		return nil, err
@@ -241,15 +316,10 @@ func (self *TransportTls) GetTlsConfig(hostName string) (*tls.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	tlsConfig := &tls.Config{
+	return &tls.Config{
 		Certificates: []tls.Certificate{cert},
 		MinVersion:   self.settings.MinVersion,
-	}
-	self.tlsConfigs[hostName] = tlsConfig
-
-	glog.V(1).Infof("[tls]found tls config\n")
-
-	return tlsConfig.Clone(), nil
+	}, nil
 }
 
 func selfSign(
