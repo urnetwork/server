@@ -21,7 +21,6 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/task"
 )
 
@@ -62,6 +61,13 @@ func (self *testSuspendEffects) land(t testing.TB, signed []byte) *bridge.AuthPi
 		t.Fatalf("the statement: %v", err)
 	}
 	return pin
+}
+
+func (self *testSuspendEffects) unsuspend(t testing.TB, subjectId server.Id, suspendId sidecar.Id) {
+	t.Helper()
+	self.land(t, self.world.SignAsOwner(bridge.SignedType_SIGNED_UNSUSPEND, &bridge.Unsuspend{
+		Header: self.world.Header(), Subject: subjectId.Bytes(), SuspendId: suspendId.Bytes(),
+	}))
 }
 
 func (self *testSuspendEffects) suspend(t testing.TB, subjectId server.Id) (suspendId sidecar.Id) {
@@ -121,7 +127,7 @@ func TestASuspendEndsItsSubjectsContractsAndTokens(t *testing.T) {
 			self.contract(t, self.counterparty, self.bystander)
 
 			startTime := server.NowUtc()
-			self.suspend(t, subjectId)
+			suspendId := self.suspend(t, subjectId)
 			suspendedAt := self.world.Clock().Now()
 			connect.AssertEqual(t, self.run(t), 1)
 
@@ -162,15 +168,25 @@ func TestASuspendEndsItsSubjectsContractsAndTokens(t *testing.T) {
 				t.Fatalf("the second close: %+v", second)
 			}
 			self.contract(t, clientId, self.counterparty)
-			owner := session.NewLocalClientSession(self.ctx, "", nil)
-			_, err := CloseConfigLogSubjectContractsTask(second, owner)
-			owner.Cancel()
-			connect.AssertEqual(t, err, nil)
+			if err := CloseConfigLogSubjectContracts(self.ctx, self.freshSequencer(), second.NetworkId, second.SubjectIds); err != nil {
+				t.Fatal(err)
+			}
 			if HasOpenContractHole(self.ctx, clientId, self.counterparty) {
 				t.Fatal("the contract a late gate allowed still forwards")
 			}
 			if !HasOpenContractHole(self.ctx, self.counterparty, self.bystander) {
 				t.Fatal("the second close stopped a bystander's contract")
+			}
+
+			// lifted before it ran, the second close leaves what the subject
+			// opened since
+			self.unsuspend(t, subjectId, suspendId)
+			self.contract(t, clientId, self.counterparty)
+			if err := CloseConfigLogSubjectContracts(self.ctx, self.freshSequencer(), second.NetworkId, second.SubjectIds); err != nil {
+				t.Fatal(err)
+			}
+			if !HasOpenContractHole(self.ctx, clientId, self.counterparty) {
+				t.Fatal("the second close ended a contract made after the Suspend was lifted")
 			}
 
 			connect.AssertEqual(t, self.run(t), 0)
@@ -193,9 +209,7 @@ func TestALiftedSuspendClosesNoContract(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newTestSuspendEffects(t)
 		suspendId := self.suspend(t, self.removal.sidecarId)
-		self.land(t, self.world.SignAsOwner(bridge.SignedType_SIGNED_UNSUSPEND, &bridge.Unsuspend{
-			Header: self.world.Header(), Subject: self.removal.sidecarId.Bytes(), SuspendId: suspendId.Bytes(),
-		}))
+		self.unsuspend(t, self.removal.sidecarId, suspendId)
 		self.contract(t, self.removal.clientId, self.counterparty)
 
 		connect.AssertEqual(t, self.run(t), 1)

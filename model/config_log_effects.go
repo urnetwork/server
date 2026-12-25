@@ -62,7 +62,8 @@ package model
 //	          schedules (CloseConfigLogSubjectContractsTask): a gate that read
 //	          the log's head just before the entry may allow one contract more
 //	          until its next read, and a run killed after its commit closed
-//	          nothing. A subject back in use at the tip keeps its contracts
+//	          nothing. A subject the tip has back in use keeps its contracts
+//	          either time
 //	sponsors  each run that met a SponsorSet or a member's removal, and a
 //	          process's first run for a network, sets every tagged client's
 //	          network_client_owner.sponsor_user_id to its sidecar's sponsor at
@@ -193,26 +194,14 @@ func (self *configLogEntryEffect) empty() bool {
 		!self.adminSetChanged && self.delegationCount == 0 && len(self.parkedSidecarIds) == 0 && len(self.suspendedSubjects) == 0
 }
 
-// Sets whose open contracts the entry ends, judged at tip, the newest state: a
-// subject suspended or parked here and in use again since then keeps the
+// Sets whose open contracts the entry ends: its subjects the tip still holds out
+// of use, so one suspended or parked here and in use again since then keeps the
 // contracts it made after that. A reap's sidecars are left out, their clients
 // having gone, with their contracts, before the tick that names them.
 func (self *configLogEntryEffect) endContractsAt(tip *sidecar.ConfigState) {
-	subjectIds := []server.Id{}
-	acl, err := tip.Acl()
-	suspended := func(subjectId server.Id) bool {
-		// rows that do not build, which no state holds, let nobody through
-		return err != nil || acl.Suspended(sidecar.Id(subjectId))
-	}
+	subjectIds := slices.Clone(self.parkedSidecarIds)
 	for _, subject := range self.suspendedSubjects {
-		if suspended(subject.subjectId) {
-			subjectIds = append(subjectIds, subject.subjectId)
-		}
-	}
-	for _, sidecarId := range self.parkedSidecarIds {
-		if tip.Parked(sidecar.Id(sidecarId)) || suspended(sidecarId) {
-			subjectIds = append(subjectIds, sidecarId)
-		}
+		subjectIds = append(subjectIds, subject.subjectId)
 	}
 	if self.reason != sidecar.RevocationReasonDeactivated {
 		subjectIds = append(subjectIds, self.revokedSidecarIds...)
@@ -220,7 +209,22 @@ func (self *configLogEntryEffect) endContractsAt(tip *sidecar.ConfigState) {
 	slices.SortFunc(subjectIds, func(a server.Id, b server.Id) int {
 		return a.Cmp(b)
 	})
-	self.contractSubjectIds = slices.Compact(subjectIds)
+	self.contractSubjectIds = configLogSubjectsOutOfUse(tip, slices.Compact(subjectIds))
+}
+
+// Those of subjectIds state holds out of use: suspended, parked or revoked.
+func configLogSubjectsOutOfUse(state *sidecar.ConfigState, subjectIds []server.Id) []server.Id {
+	outOfUse := []server.Id{}
+	acl, err := state.Acl()
+	for _, subjectId := range subjectIds {
+		id := sidecar.Id(subjectId)
+		row := state.SidecarRow(id)
+		// rows that build no acl, which no state holds, let nobody through
+		if err != nil || acl.Suspended(id) || row != nil && (row.GetRevokedAt() != 0 || row.GetParkedAt() != 0) {
+			outOfUse = append(outOfUse, subjectId)
+		}
+	}
+	return outOfUse
 }
 
 // The admin event's request id for an entry's effects: the first 16 bytes of
@@ -989,14 +993,33 @@ func scheduleConfigLogSubjectContractsInTx(ctx context.Context, tx server.PgTx, 
 	)
 }
 
-// The second close of an entry's subjects' open contracts, retried until every
-// one is closed.
+// The second close of an entry's subjects' open contracts, of those the tip
+// through sequencer still holds out of use.
+func CloseConfigLogSubjectContracts(ctx context.Context, sequencer *ConfigLogSequencer, networkId server.Id, subjectIds []server.Id) error {
+	state, err := sequencer.Core().State(ctx, sidecar.Id(networkId))
+	if err != nil {
+		return configLogCoreReadError(err)
+	}
+	if state == nil {
+		// no log, so nothing it holds out of use
+		return nil
+	}
+	return closeConfigLogSubjectContracts(ctx, networkId, configLogSubjectsOutOfUse(state, subjectIds))
+}
+
+// One second close through this process's worker sequencer
+// (CloseConfigLogSubjectContracts), retried until every contract is closed.
 func CloseConfigLogSubjectContractsTask(
 	closeContracts *CloseConfigLogSubjectContractsArgs,
 	clientSession *session.ClientSession,
 ) (*CloseConfigLogSubjectContractsResult, error) {
-	if err := closeConfigLogSubjectContracts(clientSession.Ctx, closeContracts.NetworkId, closeContracts.SubjectIds); err != nil {
-		return nil, task.WithRetryDelay(err, DefaultConfigLogEffectsSettings().ContractCloseRetryDelay)
+	settings := DefaultConfigLogEffectsSettings()
+	sequencer, err := CurrentWorkerConfigLogSequencer()
+	if err != nil {
+		return nil, task.WithRetryDelay(err, settings.RetryDelay)
+	}
+	if err := CloseConfigLogSubjectContracts(clientSession.Ctx, sequencer, closeContracts.NetworkId, closeContracts.SubjectIds); err != nil {
+		return nil, task.WithRetryDelay(err, settings.ContractCloseRetryDelay)
 	}
 	return &CloseConfigLogSubjectContractsResult{}, nil
 }
