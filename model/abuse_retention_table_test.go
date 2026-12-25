@@ -83,6 +83,7 @@ var retentionSweepHoldLines = []retentionSweepHoldLine{
 	{sweep: "finished_task", row: "api-14", how: retentionSweepOutside, detail: "a hold pass's task rows go 24 h after the pass runs, 7 d while its post retries (api-14, owner decision 206)"},
 
 	// tables no §2.8 row lists: holds reach §2.8's rows
+	{sweep: RetentionTableNetworkStorageMove, how: retentionSweepOutside, detail: "no §2.8 row: a finished move's last progress, counts alone"},
 	{sweep: RetentionTableNetworkUserActionAttempt, how: retentionSweepOutside, detail: "no §2.8 row: a legacy rate limit's attempts"},
 	{sweep: RetentionTableNetworkCreateAttempt, how: retentionSweepOutside, detail: "no §2.8 row: a legacy rate limit's attempts"},
 	{sweep: RetentionTableUserAuthReset, how: retentionSweepOutside, detail: "no §2.8 row: a legacy password reset's codes"},
