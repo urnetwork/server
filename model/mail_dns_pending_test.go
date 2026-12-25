@@ -97,8 +97,8 @@ func TestMailDnsJobRepairsOnlyItsRows(t *testing.T) {
 	})
 }
 
-// The database fails one network's repair. The pass stays there, warns once at the second failure in a row, asks no one
-// for anything until two checks an hour apart both found the record gone, and repairs it once the write goes through.
+// The database fails one network's repair. The pass tries it again, warns once at the second failure in a row, asks no
+// one for anything until two checks an hour apart both found the record gone, and repairs it once the write goes through.
 func TestMailDnsRepairWriteFails(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -163,6 +163,85 @@ func TestMailDnsRepairWriteFails(t *testing.T) {
 		}
 		if _, found := testDnsSnapshotRows(t, ctx, root)[dnsservice.DnsRecordKey{Owner: "*." + apex, Type: dns.TypeTXT}]; !found {
 			t.Fatal("the record was not written again")
+		}
+	})
+}
+
+// The database refuses the repair of the network a pass comes to first. The pass repairs every other, tries that one
+// NetworkTries times, warns once and ends without it, and its next check, within the first retry's wait, repairs it.
+func TestMailDnsPassGoesPastAFailingNetwork(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		root := testDnsRoot(t, ctx)
+		owners := map[server.Id]string{}
+		networkIds := []server.Id{}
+		for range 3 {
+			networkId, apex := testDnsNetwork(t, ctx, root)
+			owners[networkId] = "*." + apex
+			networkIds = append(networkIds, networkId)
+		}
+		slices.SortFunc(networkIds, func(a server.Id, b server.Id) int { return strings.Compare(a.String(), b.String()) })
+		refusedId := networkIds[0]
+		job := NewMailDnsJob(&fakeMailDnsHost{values: map[string]string{}})
+		// a batch of one holds the refused network alone, whatever else is due
+		job.Settings.BatchSize = 1
+		var alarms []string
+		job.Alarm = func(reason string, page bool) { alarms = append(alarms, fmt.Sprintf("%s %t", reason, page)) }
+		run := func(now time.Time) (failedCount int) {
+			t.Helper()
+			var pass *MailDnsPass
+			for range 40 {
+				next, err := job.Run(ctx, root, pass, now)
+				if err != nil {
+					failedCount++
+				}
+				if next == nil {
+					return failedCount
+				}
+				pass = next
+			}
+			t.Fatalf("the pass did not end: %+v", pass)
+			return failedCount
+		}
+		sql := func(statement string, args ...any) {
+			t.Helper()
+			server.Tx(ctx, func(tx server.PgTx) { server.RaisePgResult(tx.Exec(ctx, statement, args...)) })
+		}
+		written := func(networkId server.Id) bool {
+			_, found := testDnsSnapshotRows(t, ctx, root)[dnsservice.DnsRecordKey{Owner: owners[networkId], Type: dns.TypeTXT}]
+			return found
+		}
+		now := server.NowUtc().Truncate(time.Microsecond)
+		if failedCount := run(now); failedCount != 0 {
+			t.Fatalf("the first pass failed %d times", failedCount)
+		}
+		for _, networkId := range networkIds {
+			sql(`DELETE FROM network_dns_record WHERE network_id=$1 AND owner=$2 AND rrtype=$3`, networkId, owners[networkId], dns.TypeTXT)
+		}
+		sql(fmt.Sprintf(`CREATE FUNCTION test_refuse_dns_network() RETURNS trigger LANGUAGE plpgsql AS
+			$refuse$ BEGIN IF NEW.network_id = '%s' THEN RAISE EXCEPTION 'synthetic write failure'; END IF; RETURN NEW; END $refuse$`, refusedId))
+		sql(`CREATE TRIGGER test_refuse_dns_network BEFORE INSERT ON network_dns_record FOR EACH ROW EXECUTE FUNCTION test_refuse_dns_network()`)
+		now = now.Add(2 * time.Hour)
+		sql(`UPDATE network_dns_zone SET mail_records_due=$2 WHERE root=$1`, root, now)
+		if failedCount := run(now); failedCount != job.Settings.NetworkTries || !slices.Equal(alarms, []string{"network_repair_failed false"}) {
+			t.Fatalf("the pass failed %d times and raised %v", failedCount, alarms)
+		}
+		for _, networkId := range networkIds {
+			if written(networkId) != (networkId != refusedId) {
+				t.Fatalf("after the pass the record of %s, of whom %s is refused: %t", networkId, refusedId, written(networkId))
+			}
+		}
+		var due time.Time
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(ctx, `SELECT mail_records_due FROM network_dns_zone WHERE network_id=$1`, refusedId).Scan(&due))
+		})
+		if !now.Before(due) || now.Add(job.Settings.FirstRetry).Before(due) {
+			t.Fatalf("the refused network is due %v after the pass", due.Sub(now))
+		}
+		sql(`DROP TRIGGER test_refuse_dns_network ON network_dns_record`)
+		alarms = nil
+		if failedCount := run(now.Add(job.Settings.FirstRetry)); failedCount != 0 || len(alarms) != 0 || !written(refusedId) {
+			t.Fatalf("after the fault the pass failed %d times, raised %v and left the record written %t", failedCount, alarms, written(refusedId))
 		}
 	})
 }

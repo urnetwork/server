@@ -10,10 +10,15 @@ package model
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/connect"
+
+	"github.com/urnetwork/sidecar"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
 )
@@ -37,6 +42,22 @@ func testingRequireNoAppend(t testing.TB, name string, err error) {
 	if !errors.As(err, &refused) || refused.Code != ConfigLogCodeLocalStore {
 		t.Errorf("%s takes an entry after api's stale copy: %v", name, err)
 	}
+}
+
+// A Pro network with a hosted log and hosted bytes, its Pro in window for 20 days more, its plan change's window
+// started by the pass.
+func testingPlanChangeNetwork(t testing.TB, ctx context.Context) (server.Id, *testingGraceDeps) {
+	t.Helper()
+	networkId := testingSidecarLimitNetwork(t, ctx)
+	now := server.NowUtc()
+	testingAddProSubscriptionBalance(ctx, networkId, now.Add(-10*testGraceDay), now.Add(20*testGraceDay))
+	testingGraceHostedLog(t, ctx, networkId)
+	connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, networkId, 4096), nil)
+	deps := &testingGraceDeps{reason: DowngradeGraceEndReasonUnknown, mode: server.SidecarDowngradeGraceObserve}
+	step := testingGraceStep(ctx, now, networkId, deps)
+	connect.AssertEqual(t, step.started, 1)
+	connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).kind, NetworkDowngradeGraceKindChange)
+	return networkId, deps
 }
 
 // A Pro balance written ahead of its window opens with no write. Until the grace pass's next run every reader already
@@ -96,6 +117,9 @@ func TestNetworkLogLocalFromTheWindowThatOpensWithNoWrite(t *testing.T) {
 				if !isNetworkLogLocalWithQuery(ctx, conn, networkId) {
 					t.Errorf("%s: its published names come from api's stale copy", c.name)
 				}
+				if _, community := dnsZoneVerificationWithQuery(ctx, conn, networkId, server.NowUtc()); !community {
+					t.Errorf("%s: its zone follows api's stale copy", c.name)
+				}
 			})
 			connect.AssertEqual(t, testingWaitingHandback(ctx, networkId), int64(0))
 
@@ -113,5 +137,157 @@ func TestNetworkLogLocalFromTheWindowThatOpensWithNoWrite(t *testing.T) {
 			connect.AssertEqual(t, testingWaitingHandback(ctx, networkId), int64(testGraceHeadVersion))
 			testingRequireNoAppend(t, c.name+", after the pass", ConfigLogAppendLocalCheck(ctx, networkId))
 		}
+	})
+}
+
+// Through a Pro plan change's window api goes on with the log: the contract gate judges the network by its head, and
+// its reaps and activations land. Once the window ends or its Pro does, the log is frozen as in any grace.
+func TestAclHeadsAndTicksGoOnThroughAPlanChange(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingGraceSettings(t)
+		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true}))
+		networkId, _ := testingPlanChangeNetwork(t, ctx)
+		require := func(name string, live bool) {
+			t.Helper()
+			if listed := testingAclHeadListed(t, ctx, networkId); listed != live {
+				t.Errorf("%s: the gates' heads list the network %t", name, listed)
+			}
+			if frozen, err := NetworkAclLogFrozenInGrace(ctx, networkId); err != nil || frozen == live {
+				t.Errorf("%s: its ticks are frozen %t, %v", name, frozen, err)
+			}
+		}
+		setEnd := func(end time.Time) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE network_quota_state SET grace_end_time = $2 WHERE network_id = $1`, networkId, end))
+			})
+		}
+		require("in the window", true)
+		connect.AssertEqual(t, configLogHandbackAppendCheck(ctx, networkId), nil)
+
+		end := *testingGraceRow(t, ctx, networkId).endTime
+		setEnd(server.NowUtc().Add(-time.Minute))
+		require("past the window's end", false)
+		setEnd(end)
+		require("in the window again", true)
+
+		// its own store takes the log over
+		server.Tx(ctx, func(tx server.PgTx) {
+			recordConfigLogHandbackInTx(ctx, tx, networkId)
+		})
+		require("once its own store has the log", false)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_config_handback WHERE network_id = $1`, networkId))
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET end_time = $2 WHERE network_id = $1`, networkId, server.NowUtc().Add(-time.Minute)))
+		})
+		require("once its Pro lapsed", false)
+	})
+}
+
+// A network that takes a compute plan in its plan change's window keeps its log at api, whose entries never stopped:
+// nothing waits for a hand-back, whether the plan's own transaction or the pass ends the window. One whose own store
+// had the log stopped in that window still waits for it.
+func TestAComputePlanInAPlanChangeStopsNoLog(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingGraceSettings(t)
+		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true}))
+		t.Cleanup(Testing_SetNetworkLogHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) { return true, nil }))
+		for _, c := range []struct {
+			name    string
+			pass    bool
+			stopped bool
+		}{
+			{name: "the plan's transaction"},
+			{name: "the pass", pass: true},
+			{name: "the plan's transaction, the log stopped before", stopped: true},
+			{name: "the pass, the log stopped before", pass: true, stopped: true},
+		} {
+			networkId, deps := testingPlanChangeNetwork(t, ctx)
+			if c.stopped {
+				server.Tx(ctx, func(tx server.PgTx) {
+					recordConfigLogHandbackInTx(ctx, tx, networkId)
+				})
+			}
+			testingStoragePlanComputeTier(t, ctx, networkId, sidecarmodel.ComputeTierStateActive)
+			if c.pass {
+				testingGraceStep(ctx, server.NowUtc(), networkId, deps)
+			} else {
+				server.Tx(ctx, func(tx server.PgTx) {
+					endPaidNetworkDowngradeGraceInTx(ctx, tx, networkId)
+				})
+			}
+			row := testingGraceRow(t, ctx, networkId)
+			if row.kind != "" || row.endTime != nil {
+				t.Errorf("%s: the window stands: %s", c.name, testingGraceRowText(row))
+			}
+			if waits := testingWaitingHandback(ctx, networkId) != 0; waits != c.stopped {
+				t.Errorf("%s: api's log waits for a hand-back %t", c.name, waits)
+			}
+			err := ConfigLogAppendLocalCheck(ctx, networkId)
+			if c.stopped {
+				testingRequireNoAppend(t, c.name, err)
+			} else if err != nil {
+				t.Errorf("%s: api's log takes no entry: %v", c.name, err)
+			}
+			if frozen, err := NetworkAclLogFrozenInGrace(ctx, networkId); err != nil || frozen != c.stopped {
+				t.Errorf("%s: its ticks are frozen %t, %v", c.name, frozen, err)
+			}
+		}
+	})
+}
+
+// A network whose own store took its log over keeps its zone on its verification when its Pro lapses, beside the head
+// row of api's stopped copy: the hourly pass asks nobody what that copy published. A lapse whose log no store took goes
+// on by its grants, as does one a compute plan hosts.
+func TestDnsCommunityEdgeRecordsOutliveProOnceTheLogIsHome(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer testDnsCommunityOn()()
+		root := testDnsRoot(t, ctx)
+		defer Testing_SetDnsUserRoot(strings.TrimSuffix(root, "."))()
+		now := server.NowUtc()
+		// each published web and its apex while its log was api's, and is not verified
+		network := func(home bool, plan bool) server.Id {
+			networkId, _ := testVerifiedNetwork(t, ctx, now)
+			testDnsCommunityHead(ctx, networkId)
+			testNetworkLogLocalPro(ctx, networkId, now.Add(-2*time.Hour), now.Add(-time.Hour))
+			if plan {
+				testingStoragePlanComputeTier(t, ctx, networkId, sidecarmodel.ComputeTierStateActive)
+			}
+			if _, err := EnsureNetworkLabel(ctx, networkId, root); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := SyncDnsEdgeRecords(ctx, networkId, root, DnsEdgeGrants{Wildcard: true, Apex: true}); err != nil {
+				t.Fatal(err)
+			}
+			if home {
+				server.Tx(ctx, func(tx server.PgTx) {
+					recordConfigLogHandbackInTx(ctx, tx, networkId)
+				})
+			}
+			testDnsCommunityRequireFlags(t, ctx, root, networkId, true, true)
+			return networkId
+		}
+		home := network(true, false)
+		lapsed := network(false, false)
+		hosted := network(true, true)
+		connect.AssertEqual(t, NetworkTierOfFresh(ctx, home), NetworkTierFree)
+
+		asked := []server.Id{}
+		defer SetDnsEdgePublishedSource(func(ctx context.Context, networkId server.Id, sourceNow time.Time) (*DnsEdgePublished, error) {
+			asked = append(asked, networkId)
+			return &DnsEdgePublished{Names: []*sidecar.AclPublishedName{{Host: "web", Port: 443}, {Host: "@", Port: 443}}}, nil
+		})()
+		result, err := ReconcileDnsEdgeRecords(ctx, now, nil, DefaultDnsEdgeRecordsReconcileSettings())
+		if err != nil || result.NetworkCount != 3 || result.WriteCount != 1 || result.FailedCount != 0 {
+			t.Errorf("the pass did %+v, %v, want one write of three networks", result, err)
+		}
+		if slices.Contains(asked, home) || !slices.Contains(asked, lapsed) || !slices.Contains(asked, hosted) || len(asked) != 2 {
+			t.Errorf("the source was asked for %v, want all but %s", asked, home)
+		}
+		testDnsCommunityRequireFlags(t, ctx, root, home, false, false)
+		testDnsCommunityRequireFlags(t, ctx, root, lapsed, true, true)
+		testDnsCommunityRequireFlags(t, ctx, root, hosted, true, true)
 	})
 }

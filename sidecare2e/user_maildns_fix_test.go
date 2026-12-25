@@ -209,7 +209,7 @@ func (self *maildnsFix) due(ctx context.Context, t testing.TB, at time.Time, net
 	return at
 }
 
-// The check at at, over networkIds, in which the database refuses the repair of one of them: the pass stops there, and
+// The check at at, over networkIds, in which the database refuses the repair of one of them: its batch fails, and
 // its next attempt fails as well. It returns the alarms of the two attempts.
 func (self *maildnsFix) failRepair(ctx context.Context, t testing.TB, at time.Time, networkIds ...server.Id) []WorldDnsAlarm {
 	t.Helper()

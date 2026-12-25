@@ -437,6 +437,12 @@ func newTestTlsCustomSchedule(t testing.TB, ctx context.Context) *testTlsCustomS
 // An ordering desktop's orderer.
 func (self *testTlsCustomSchedule) orderer(t testing.TB, desktop *testTlsCustomDevice, admin bool) *sidecar.TlsCustomDomainOrderer {
 	t.Helper()
+	return self.keyOrderer(t, desktop, admin, nil)
+}
+
+// An ordering desktop's orderer whose passes change the account's key as repos say, nil for passes that do not.
+func (self *testTlsCustomSchedule) keyOrderer(t testing.TB, desktop *testTlsCustomDevice, admin bool, repos sidecar.TlsCustomKeyRepos) *sidecar.TlsCustomDomainOrderer {
+	t.Helper()
 	self.devices[desktop.sidecarId] = desktop
 	orderer, err := sidecar.NewTlsCustomDomainOrderer(&sidecar.TlsCustomDomainOrdererDeps{
 		Api:     &testTlsCustomApi{world: self.testTlsCustomWorld, caller: self.caller(desktop, admin)},
@@ -445,6 +451,7 @@ func (self *testTlsCustomSchedule) orderer(t testing.TB, desktop *testTlsCustomD
 		Keys:    self.keys,
 		Alpn:    testTlsCustomAlpn{},
 		Roots:   self.store.roots,
+		Repos:   repos,
 	}, self.settings)
 	if err != nil {
 		t.Fatal(err)
@@ -685,6 +692,55 @@ func (self testTlsCustomRepos) RolloverDue(repoId sidecar.Id, shrunkAt uint64) (
 
 func (self testTlsCustomRepos) RollTarget(ctx context.Context, repoId sidecar.Id) (sidecar.Id, uint64, error) {
 	return self.repoId, 2, nil
+}
+
+// The same with no change due.
+type testTlsCustomSettledRepos struct {
+	testTlsCustomRepos
+}
+
+func (self testTlsCustomSettledRepos) RolloverDue(repoId sidecar.Id, shrunkAt uint64) (bool, bool) {
+	return false, true
+}
+
+// 17.5's repair: a database restored to before a key change names a key the CA refuses and no file holds. The next pass
+// of an admin's desktop moves the row to the file's key and frees the account's lock, so another desktop orders at once.
+func TestTlsCustomScheduleRepairsARestoredRow(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		schedule := newTestTlsCustomSchedule(t, ctx)
+		schedule.ready(t)
+		repos := testTlsCustomSettledRepos{testTlsCustomRepos{repoId: schedule.account.KeyRepoId}}
+		admin := schedule.keyOrderer(t, newTestTlsCustomDevice(t), true, repos)
+		if err := admin.RollAccount(ctx, schedule.account, repos); err != nil {
+			t.Fatal(err)
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`UPDATE network_tls_account SET key_seq = $3, key_thumbprint = $4 WHERE network_id = $1 AND domain = $2`,
+				schedule.networkId,
+				schedule.domain,
+				int64(schedule.account.KeySeq),
+				schedule.account.KeyThumbprint,
+			))
+		})
+		certId := schedule.phone(t)
+		desktop := schedule.orderer(t, newTestTlsCustomDevice(t), false)
+		if _, err := desktop.RunOnce(ctx); err != nil || schedule.row(t, certId).state != sidecar.TlsCertStateCustomQueued {
+			t.Fatalf("an order under the restored row: %s, %v", schedule.row(t, certId).state, err)
+		}
+		if report, err := admin.RunOnce(ctx); err != nil || len(report.Rolled) != 1 {
+			t.Fatalf("the admin's pass: %+v, %v", report, err)
+		}
+		if _, err := desktop.RunOnce(ctx); err != nil || schedule.row(t, certId).state != sidecar.TlsCertStateCustomIssued {
+			t.Fatalf("an order after the repair: %s, %v", schedule.row(t, certId).state, err)
+		}
+		work, err := schedule.store.Work(ctx, schedule.caller(newTestTlsCustomDevice(t), false))
+		if err != nil || len(work.Accounts) != 1 || work.Accounts[0].KeySeq != schedule.account.KeySeq+1 {
+			t.Fatalf("the repaired row: %+v, %v", work, err)
+		}
+	})
 }
 
 var _ = sha256.Size

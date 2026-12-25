@@ -17,11 +17,13 @@
 //	          the removal only once an admin device, or for a member outside the AdminSet the indexer
 //	          ServiceSettings.scim_signer names, signs it (D-TEAM-25); until then members still encrypt to its
 //	          devices, which the console lists. The deactivated user reads active=false while its queued change
-//	          lasts. Of a person who has not joined, active=false or a DELETE withdraws the queued create, ends
-//	          the invitations that keep its id, and denies a member who came in under its address otherwise: a
-//	          first IdP sign-in made theirs before the IdP provisioned them. The invitations answer for the
-//	          person's id once the queue has forgotten the create; lists and their filters read members and the
-//	          queue alone
+//	          lasts; a deleted one is gone from the DELETE on, as RFC 7644 §3.6 has it: every later request for its
+//	          id answers 404 and no list holds it, so an IdP that asks again after a lost answer reads that it is
+//	          done, and one that takes the person back provisions them anew. Of a person who has not joined,
+//	          active=false or a DELETE withdraws the queued create, ends the invitations that keep its id, and
+//	          denies a member who came in under its address otherwise: a first IdP sign-in made theirs before the
+//	          IdP provisioned them. The invitations answer for the person's id once the queue has forgotten the
+//	          create; lists and their filters read members and the queue alone
 //	groups    groups live in the config repo (owner decision 46), so every group request queues a group change for
 //	          an admin device, and reads answer from the queue: a group the queue no longer holds is unknown here
 //	roles     never sync (§7.6): no attribute here sets one
@@ -88,7 +90,7 @@ type ScimSettings struct {
 	// The most members one group request names: 1,000.
 	GroupMaxMemberCount int
 	// When an IdP is asked to try again a change the full queue refused: 1 h, as changes leave the queue by a person's
-	// join or an admin's hand.
+	// join, by the IdP's own withdrawal of one or by their age.
 	QueueFullRetryAfter time.Duration
 	// The queue's tunables, its 7-day retention among them.
 	Queue *model.NetworkScimSettings
@@ -550,6 +552,16 @@ type scimUserTarget struct {
 	invites     []*model.NetworkScimUserInvite
 }
 
+// The queued removals of the people the IdP switched off, in tx, those it deleted left out: they are no users any more
+// (the package header), and their changes wait for a signature all the same.
+func (self *scimRequest) deactivatedInTx(ctx context.Context, tx server.PgTx) []*model.NetworkScimChange {
+	changes := model.GetNetworkScimChangesInTx(ctx, tx, self.networkId, self.minCreateTime(), model.NetworkScimChangeKindMemberRevoke)
+	return slices.DeleteFunc(changes, func(change *model.NetworkScimChange) bool {
+		detail := &model.NetworkScimMemberRevokeDetail{}
+		return json.Unmarshal(change.Detail, detail) == nil && detail.Deleted
+	})
+}
+
 func (self *scimRequest) userTargetInTx(ctx context.Context, tx server.PgTx, id server.Id) *scimUserTarget {
 	if member := model.GetNetworkMemberInTx(ctx, tx, id); member != nil && member.NetworkId == self.networkId {
 		return &scimUserTarget{id: id, member: member}
@@ -557,7 +569,7 @@ func (self *scimRequest) userTargetInTx(ctx context.Context, tx server.PgTx, id 
 	if change := model.GetNetworkScimChangeInTx(ctx, tx, self.networkId, id, self.minCreateTime()); change != nil && change.Kind == model.NetworkScimChangeKindUserCreate {
 		return &scimUserTarget{id: id, created: change}
 	}
-	for _, change := range model.GetNetworkScimChangesInTx(ctx, tx, self.networkId, self.minCreateTime(), model.NetworkScimChangeKindMemberRevoke) {
+	for _, change := range self.deactivatedInTx(ctx, tx) {
 		if change.MemberId != nil && *change.MemberId == id {
 			return &scimUserTarget{id: id, deactivated: change}
 		}
@@ -581,9 +593,9 @@ func (self *scimRequest) targetUser(target *scimUserTarget) *scimUser {
 	}
 }
 
-// Denies a member at once and queues its MemberRevoke, in tx (the package header). The denial records the
-// deactivation's admin event, after the auth_key.revoke or api_key.delete event of each key it ends, which name SCIM
-// as their actor.
+// Denies a member at once and queues its MemberRevoke, in tx (the package header), marked as the IdP's deletion where the
+// request is a DELETE. The denial records the deactivation's admin event, after the auth_key.revoke or api_key.delete
+// event of each key it ends, which name SCIM as their actor.
 func (self *scimRequest) deactivateInTx(ctx context.Context, tx server.PgTx, member *model.NetworkMember) (*model.NetworkScimChange, error) {
 	now := self.service.now().UTC().Truncate(time.Microsecond)
 	memberId := member.MemberId
@@ -597,8 +609,9 @@ func (self *scimRequest) deactivateInTx(ctx context.Context, tx server.PgTx, mem
 		return nil, err
 	}
 	change, err := model.AddNetworkScimChangeInTx(ctx, tx, self.networkId, &memberId, model.NetworkScimChangeKindMemberRevoke, &model.NetworkScimMemberRevokeDetail{
-		Email: denied.Member.Email,
-		Role:  denied.Member.Role,
+		Email:   denied.Member.Email,
+		Role:    denied.Member.Role,
+		Deleted: self.r.Method == http.MethodDelete,
 	}, now)
 	if err != nil {
 		return nil, err
@@ -718,8 +731,8 @@ func UsersHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// GET /Users: members, then deactivated members while their queued revoke lasts, then queued creates, a page at a
-// time, or those a filter names.
+// GET /Users: members, then deactivated members the IdP has not deleted while their queued revoke lasts, then queued
+// creates, a page at a time, or those a filter names.
 func (self *scimRequest) listUsers(w http.ResponseWriter) {
 	filter, err := parseScimFilter(self.r.URL.Query().Get("filter"))
 	if err != nil {
@@ -732,7 +745,7 @@ func (self *scimRequest) listUsers(w http.ResponseWriter) {
 	totalResults := 0
 	server.Tx(ctx, func(tx server.PgTx) {
 		users, totalResults = []*scimUser{}, 0
-		deactivated := model.GetNetworkScimChangesInTx(ctx, tx, self.networkId, self.minCreateTime(), model.NetworkScimChangeKindMemberRevoke)
+		deactivated := self.deactivatedInTx(ctx, tx)
 		created := model.GetNetworkScimChangesInTx(ctx, tx, self.networkId, self.minCreateTime(), model.NetworkScimChangeKindUserCreate)
 		if filter != nil {
 			matches := []*scimUser{}
@@ -982,7 +995,8 @@ func UserHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // Reads a User, or sets its active: false denies a member and queues its MemberRevoke, or withdraws the provisioning of a
-// person who has not joined, their invitations with it, denying whoever is a member under its address;
+// person who has not joined, their invitations with it, denying whoever is a member under its address; a DELETE does the
+// same and leaves the id to nobody, also of a person switched off before;
 // true changes nothing, and is refused for a membership that ended, which only a new invite makes again.
 func (self *scimRequest) actOnUser(w http.ResponseWriter, id server.Id, active *bool) {
 	ctx := self.clientSession.Ctx
@@ -1014,6 +1028,9 @@ func (self *scimRequest) actOnUser(w http.ResponseWriter, id server.Id, active *
 			user = self.targetUser(target)
 			user.Active = false
 		default:
+			if self.r.Method == http.MethodDelete {
+				model.SetNetworkScimMemberDeletedInTx(ctx, tx, self.networkId, id)
+			}
 			user = self.targetUser(target)
 		}
 	})
@@ -1120,7 +1137,10 @@ func (self *scimRequest) groupsInTx(ctx context.Context, tx server.PgTx) (map[se
 // Refuses a change past the queue's bound: an IdP tries a 429 again once Retry-After passed (RFC 6585 §4).
 func (self *scimRequest) writeQueueFull(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", strconv.Itoa(max(int(self.service.settings.QueueFullRetryAfter/time.Second), 1)))
-	writeScimError(w, http.StatusTooManyRequests, "", "Too many changes wait for an admin of the team. Invite the people and apply the groups that wait, then try again.")
+	// a group's change stays its days whether or not an admin applied it, as the queue's reads answer the groups
+	days := max(int(self.service.settings.Queue.ChangeRetention/(24*time.Hour)), 1)
+	writeScimError(w, http.StatusTooManyRequests, "", fmt.Sprintf("Too many changes wait for an admin of the team. "+
+		"A person's leaves as they join, and each one after %d days. Have the people who wait invited, then try again.", days))
 }
 
 // Queues a group change in tx, with its admin event; false where the queue has no room for it.

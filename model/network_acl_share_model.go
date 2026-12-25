@@ -33,9 +33,12 @@ import (
 //	          its invited network, the invite's own row for its first claim and
 //	          a new row holding the same target table for each later one; the
 //	          answer is the share, X's sealed targets with it. A claim Y repeats
-//	          answers the share it holds and takes no use. The invite's row goes
-//	          when its last use is taken, and is refused and goes once its
-//	          window closes.
+//	          answers the share it holds and takes no use, the last use's too:
+//	          an accept starts with a claim, so one that a kill or a lost answer
+//	          cut off, on a code for one network, is taken up only by a repeat.
+//	          So the invite's row stays at no use left, answering those that
+//	          hold a share of it and no one else, until its window closes, when
+//	          it is refused and goes.
 //	complete  the share's id with Y's alias table sealed under K and the accept
 //	          status §17.9's preflight reached: stored once, for the share Y
 //	          claimed; a retry of the same bytes answers as the first did, and
@@ -44,7 +47,9 @@ import (
 // Neither call grants anything. Each network activates the share by a
 // GrantActivate in its own log, which an admin approves (owner decision 74),
 // and the contract gate reads only those projections (AclShareBetween), never
-// these rows, which go long before a share ends.
+// these rows, which go long before a share ends. Where the policy of either
+// network is its own devices', which api holds none of, the gate reads the
+// share's own row for that half (NetworkBridgeShareBinds; owner decision 816).
 //
 // Every route refuses a bearer that is no sidecar of its network, and
 // acl_network_shares refuses a network whose plan does not include shares,
@@ -84,7 +89,8 @@ var (
 	// A code hash that is not 32 bytes, a use count or window out of range, a
 	// code already filed, or a network accepting its own invite.
 	ErrNetworkAclShareInvalid = errors.New("Invalid network share invite.")
-	// No such invite: never filed, its uses run out, or its window closed.
+	// No such invite: never filed, its uses run out for a network that holds no
+	// share of it, or its window closed.
 	ErrNetworkAclShareNotFound = errors.New("No such network share invite.")
 	// The network's plan does not include network shares (§20.4).
 	ErrNetworkAclShareNotIncluded = errors.New("This network's plan does not include network shares.")
@@ -366,7 +372,8 @@ func ClaimNetworkAclInvite(ctx context.Context, invitedNetworkId server.Id, code
 			return
 		}
 		if invite.UseCount < 1 {
-			removeNetworkAclInviteInTx(ctx, tx, codeHash)
+			// the row stays for the networks that hold a share of it to repeat
+			// their claims
 			returnErr = ErrNetworkAclShareNotFound
 			return
 		}
@@ -407,19 +414,15 @@ func ClaimNetworkAclInvite(ctx context.Context, invitedNetworkId server.Id, code
 				template.TargetTableVersion,
 			))
 		}
-		if invite.UseCount <= 1 {
-			removeNetworkAclInviteInTx(ctx, tx, codeHash)
-		} else {
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					UPDATE network_acl_share
-					SET use_count = use_count - 1
-					WHERE code_hash = $1
-				`,
-				codeHash,
-			))
-		}
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				UPDATE network_acl_share
+				SET use_count = use_count - 1
+				WHERE code_hash = $1
+			`,
+			codeHash,
+		))
 	})
 	if returnErr != nil {
 		return nil, returnErr
@@ -540,7 +543,8 @@ func removeNetworkAclSharesInTx(ctx context.Context, tx server.PgTx, networkId s
 // Public), and §8.10's gate found a share covering both subjects in both
 // networks' verified projections (sidecar.AclContractVerdict.Shared, acl_share.go):
 // the dialer's network granting it network:X, and X's granting network:Y the
-// destination. With no gate on there is no share, so the contract stays Public.
+// destination, or, for a network whose policy is its own devices', the active
+// row of its share (NetworkBridgeShareBinds). With no gate on there is no share, so the contract stays Public.
 func AclShareBetween(details *ProvideRelationshipDetails, verdict sidecar.AclContractVerdict) bool {
 	return details.Mode == ProvideModePublic && details.DestinationStrictExp && verdict.Shared()
 }

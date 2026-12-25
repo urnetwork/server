@@ -279,6 +279,9 @@ func (*par15SearchBroker) Price(context.Context, string, string) (*sidecar.WebSe
 // The price above never changes.
 func (*par15SearchBroker) RefreshCatalog(context.Context) error { return nil }
 
+// Takes the laptop's searches, whose payments it refuses.
+func (*par15SearchBroker) CheckAdmission(context.Context) error { return nil }
+
 // Counts and refuses a payment.
 func (self *par15SearchBroker) Authorize(context.Context, *protocol.ComputeSearchAuthorizeRequest) (*protocol.ComputeSearchAuthorizeResponse, error) {
 	self.payments.Add(1)

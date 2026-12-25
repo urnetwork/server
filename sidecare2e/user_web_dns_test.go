@@ -173,7 +173,7 @@ func userWebDnsSignedRecords(t *testing.T, qualification *userWeb6Qualification)
 			closing.Effects().Did(web6RecordEffect, web6RecordKey(record.Name, record.Type))
 		}
 
-		overflow := &sidecar.DnsRecordUpsert{Name: "overflow." + apex, Type: "TXT", Values: []string{"one too many"}}
+		overflow := &sidecar.DnsRecordUpsert{Name: "overflow." + apex, Type: "TXT", Values: []string{`"one too many"`}}
 		_, err = world.SetDnsRecord(ctx, owner, overflow, settings.Dns)
 		if !controlPlaneDnsRefusedFull(err, limit) || !errors.As(err, &apiErr) {
 			t.Fatalf("adding a fourth user RRset to the Pro limit of %d returned %v", limit, err)

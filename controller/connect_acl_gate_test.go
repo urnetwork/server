@@ -339,6 +339,36 @@ func TestCreateContractAclHeadRowMiss(t *testing.T) {
 	})
 }
 
+// A network with no head row, Community's, gives a hosted proxy no Network contract to a member's sidecar (I-10), and
+// leaves it the one to a client that is no sidecar's, as before sidecars.
+func TestCreateContractAclRefusesAHostedDeviceASidecarWithNoHeadRow(t *testing.T) {
+	testingAclRun(t, func(t testing.TB, ctx context.Context) {
+		states := sidecartest.NewFakeAclContractStates()
+		net := newAclGateTestNet(t, ctx, states, false)
+		hosted, plain := net.client(nil), net.client(nil)
+		device, app := net.sidecarClient(net.view.AddDevice(net.owner)), net.client(nil)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`INSERT INTO proxy_device_config (proxy_id, client_id, instance_id, config_json) VALUES ($1, $2, $3, '{}')`,
+				server.NewId(),
+				hosted,
+				server.NewId(),
+			))
+		})
+		testingAclContractGate(t, ctx, states)
+		if result := testingAclCreateContract(t, ctx, hosted, device, false); !testingAclContractRefused(result) {
+			t.Errorf("a hosted proxy to a sidecar: %+v", result)
+		}
+		if result := testingAclCreateContract(t, ctx, hosted, app, false); !testingAclContractCreated(result) {
+			t.Errorf("a hosted proxy to an app device: %+v", result)
+		}
+		if result := testingAclCreateContract(t, ctx, plain, device, false); !testingAclContractCreated(result) {
+			t.Errorf("a client to a sidecar: %+v", result)
+		}
+	})
+}
+
 // Two admitted sidecars with no grant get a control contract; a revoked, parked or suspended peer gets none.
 func TestCreateContractAclControl(t *testing.T) {
 	testingAclRun(t, func(t testing.TB, ctx context.Context) {

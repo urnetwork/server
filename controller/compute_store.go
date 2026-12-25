@@ -150,6 +150,8 @@ type ComputeStoreCreditAnswer struct {
 	Flagged bool
 	// The network is gone, or its account closed: nothing credited.
 	Gone bool
+	// The store gave its money back: nothing credited, or what was is reversed.
+	Refunded bool
 	// A plan change whose give-back covers the new plan: nothing to credit, and nothing owed.
 	Nothing bool
 }

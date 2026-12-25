@@ -22,8 +22,8 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// How often the phone looks for a run's request. The run comes to it after many seconds of its own reads of the vault that
-// the phone reads.
+// How long the phone waits between two looks for a run's request. A look reads evs five times, and the run comes to its
+// request after many seconds of its own reads of the vault that the phone reads: looks without a pause held it up.
 const tmplParkedLook = 250 * time.Millisecond
 
 // The delivery world where each device ships a release that pins its tools at a host of the test's.
@@ -256,7 +256,7 @@ func (self *tmplHostedWorld) installPull(t testing.TB, repository string, instal
 func (self *tmplHostedWorld) pending(t testing.TB) []string {
 	t.Helper()
 	var texts []string
-	awaitPassiveVaultWithinT3(t, t.Context(), tmplChecksRunWait, "the phone to read what waits", func(step context.Context) (bool, error) {
+	awaitPassiveVaultEveryT3(t, t.Context(), tmplChecksRunWait, tmplParkedLook, "the phone to read what waits", func(step context.Context) (bool, error) {
 		if err := self.answers.Reader().Sync(step, self.vault); err != nil {
 			if churnLoadTransient(err) == "" {
 				return false, err

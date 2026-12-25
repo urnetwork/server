@@ -551,8 +551,8 @@ func SetAbuseActionMailed(ctx context.Context, actionId server.Id, mailedTime ti
 // Where a pass over owed actions stands: the last row it took, in create time
 // then id order. The zero value starts at the oldest.
 type AbuseActionCursor struct {
-	CreateTime time.Time
-	ActionId   server.Id
+	CreateTime time.Time `json:"create_time"`
+	ActionId   server.Id `json:"action_id"`
 }
 
 // Up to limit actions whose effect or record is owed, created before

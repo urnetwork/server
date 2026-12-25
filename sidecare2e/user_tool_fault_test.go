@@ -124,16 +124,19 @@ func (self *userReviewQualification) losesLink(t testing.TB, world *World, devic
 	return self.disturb(t, world, fault)
 }
 
-// The next point of the same, where evs' answer to the app's reading of one link is lost while it lists them. The app
-// says that it could not, and shows no list that leaves the link out.
+// The next point of the same, where evs' every answer to the app's reading of one link is lost while it lists them, for
+// a read whose first answer is lost asks again. The app says that it could not, and shows no list that leaves the link
+// out.
 func (self *userReviewQualification) losesLinks(t testing.TB, world *World, repoId sidecar.Id, list func() (string, error)) {
 	t.Helper()
 	if !self.falls() {
 		return
 	}
-	over := self.put(t, world, userLostRead(1, repoId))
+	lost := userLostRead(1, repoId)
+	lost.Count = 0
+	over := self.put(t, world, lost)
 	if got, err := list(); err == nil {
-		t.Fatalf("one link's answer was lost, and the app listed %s", got)
+		t.Fatalf("one link's answers were lost, and the app listed %s", got)
 	}
 	over()
 }

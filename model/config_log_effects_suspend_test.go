@@ -226,6 +226,44 @@ func TestALiftedSuspendClosesNoContract(t *testing.T) {
 	})
 }
 
+// A site loss takes rev/ with it, and the restored rows hold the Suspend's event:
+// the restore owes the subject's object again, a sidecar's and a plain client's
+// alike, and none for a Suspend older than any token.
+func TestARestoreVoidsASuspendedSubjectsTokensAgain(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		for _, plainClient := range []bool{false, true} {
+			self := newTestSuspendEffects(t)
+			subjectId, kind := self.removal.sidecarId, sidecar.RevocationKindSidecar
+			if plainClient {
+				subjectId, kind = server.NewId(), sidecar.RevocationKindClient
+				Testing_CreateDevice(self.ctx, self.networkId, server.NewId(), subjectId, "", "")
+			}
+			self.suspend(t, subjectId)
+			appliedAt := server.NowUtc()
+			connect.AssertEqual(t, self.run(t), 1)
+
+			subject := &SidecarRevocation{NetworkId: self.networkId, Kind: kind, SubjectId: subjectId}
+			settings := DefaultSidecarRevSettings()
+			restored := installTestRevStore(t)
+			if _, err := RecreateRecentRevocations(self.ctx, server.NowUtc(), settings); err != nil {
+				t.Fatal(err)
+			}
+			record := restored.held(t, subject)
+			if record == nil || record.Reason != sidecar.RevocationReasonSuspended || record.NotBefore.Before(appliedAt) {
+				t.Fatalf("the suspended %s's rev/ object after a site loss: %+v", kind, record)
+			}
+
+			later := installTestRevStore(t)
+			if _, err := RecreateRecentRevocations(self.ctx, server.NowUtc().Add(settings.DeleteAfter+time.Minute), settings); err != nil {
+				t.Fatal(err)
+			}
+			if record := later.held(t, subject); record != nil {
+				t.Fatalf("a %s suspended before any live token owes an object: %+v", kind, record)
+			}
+		}
+	})
+}
+
 // A compromise revocation closes the open contracts of the device it names and
 // of the device that one admitted, which it parks: parked is no removal, so its
 // client stays active and its tokens stand, its rights gone with the log.

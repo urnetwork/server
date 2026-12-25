@@ -61,8 +61,7 @@ func (self *userCacheFormsModel) writeNanoUsd() (int64, int64) {
 	return prices[0], prices[1]
 }
 
-// The seller's own counts of a call, its writes by lifetime. Responses' usage gives one count for both, which stands for
-// the shorter one alone: the device buys no other there (checkUserCache10Run).
+// The seller's own counts of a call, its writes by lifetime.
 func (self *userCacheFormsModel) units(usage *computetest.FakeInferenceUsage) sidecar.ComputeUnits {
 	units := sidecar.ComputeUnits{InputTokens: int64(usage.InputTokens), OutputTokens: int64(usage.OutputTokens), CachedTokens: int64(usage.CachedInputTokens)}
 	if 0 < len(self.cache.Lifetimes) {
@@ -94,6 +93,12 @@ type userCacheFormsCharge struct {
 	catalogId     string
 	units         sidecar.ComputeUnits
 	amountNanoUsd int64
+}
+
+// Whether a head it is asked for again and again is kept longer: its cache sells a longer lifetime, and its API's usage
+// tells that lifetime's writes from the others, which only Messages' does (DESIGN-COMPUTE §50.9).
+func (self *userCacheFormsModel) keepsLonger() bool {
+	return 1 < len(self.cache.Lifetimes) && self.api == sidecar.InferApiMessages
 }
 
 // The shorter lifetime of its cache; five minutes where the catalog names none.

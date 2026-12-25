@@ -5,8 +5,9 @@ package controller
 // POST /sidecar/wake through the controller on the private stack (PROTO-M8-02; §6.16, D-TRUST-10): one of a
 // member's devices summons another, a forced content-free core hint to that device's current client; another
 // member's device, a revoked or parked one, the caller itself and a caller with no sidecar are refused; the same
-// device is summoned at most once an hour, 429 past it; and a device with no wake token is told and not woken, while
-// one holding a token gets a wake-queue entry due at once. Bindings are real, on MG1's tables, so this runs under
+// device is summoned at most once an hour, 429 with the time left past it; a device with no wake token is told and not
+// woken, while one holding a token gets a wake-queue entry due at once; and where a device of the network holds its log,
+// the clients' own members stand for the rows api does not hold. Bindings are real, on MG1's tables, so this runs under
 // sidecar_pending; the verified state's rows are the test's, through sidecarWakeRows.
 
 import (
@@ -154,8 +155,25 @@ func TestSidecarWakeOwnDeviceHourly(t *testing.T) {
 		if version := sidecarWakeCoreVersion(t, ctx, ownClientId); version == "" {
 			t.Fatal("no core hint reached the summoned client")
 		}
-		if _, err := SidecarWake(&SidecarWakeArgs{SidecarId: ownSidecarId}, caller); sidecarWakeStatus(err) != http.StatusTooManyRequests {
+		_, err := SidecarWake(&SidecarWakeArgs{SidecarId: ownSidecarId}, caller)
+		if sidecarWakeStatus(err) != http.StatusTooManyRequests {
 			t.Errorf("a second summons within the hour: %v", err)
+		}
+		// the refusal says how long is left, so whoever must reach the person asks again just as the hour ends
+		var limited *SidecarWakeLimitError
+		if !errors.As(err, &limited) {
+			t.Fatalf("a second summons within the hour names no wait: %v", err)
+		}
+		wait := time.Duration(limited.RetryAfterMs) * time.Millisecond
+		if wait < sidecarWakeSettings.Interval-120*time.Second || sidecarWakeSettings.Interval < wait {
+			t.Errorf("a summons just after another waits %s", wait)
+		}
+		if seconds := time.Duration(limited.RetryAfterSeconds()) * time.Second; seconds < wait || wait+time.Second <= seconds {
+			t.Errorf("Retry-After says %s for a wait of %s", seconds, wait)
+		}
+		body, ok := limited.HttpErrorResultBody().(map[string]any)
+		if !ok || body["code"] != "rate_limited" || body["retry_after_ms"] != limited.RetryAfterMs {
+			t.Errorf("the refusal's body is %v", body)
 		}
 
 		for name, sidecarId := range map[string]server.Id{"another member's": otherSidecarId, "revoked": revokedSidecarId, "parked": parkedSidecarId, "unknown": server.NewId()} {
@@ -219,6 +237,56 @@ func TestSidecarWakeOnlyATokenHolderIsWoken(t *testing.T) {
 		entries := sidecarWakeQueued(t, ctx, phoneClientId)
 		if len(entries) != 1 || entries[0].TopicClass != sidecar.PushTopicCore || entries[0].DueMs < before || time.Now().UnixMilli() < entries[0].DueMs {
 			t.Errorf("the token holder's wake: %+v", entries)
+		}
+	})
+}
+
+// On Community a device of the network holds its log and api no admission (§6.16), so a device's client says whose it is:
+// the member's other device is summoned, and another member's, a tagged, an ephemeral and a removed one are refused as
+// an unknown one is. Nothing is read of a verified state.
+func TestSidecarWakeWhereADeviceHoldsTheLog(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
+		previous := sidecarWakeRows
+		defer func() { sidecarWakeRows = previous }()
+		sidecarWakeRows = func(context.Context, server.Id, []sidecar.Id) (map[sidecar.Id]*bridge.SidecarRow, error) {
+			t.Error("a verified state was read for a network whose log a device holds")
+			return nil, errors.New("api holds no log of this network")
+		}
+		_, root := newAdminRefusedClaimNetwork(t, ctx, "wake-local-log", session.ByJwt{})
+		_, caller := newBoundAppSidecarForTest(t, ctx, root, "laptop")
+		ownKeys, own := newBoundAppSidecarForTest(t, ctx, root, "phone")
+		refused := map[string]server.Id{"unknown": server.NewId()}
+		for name, statement := range map[string]string{
+			"another member's": `UPDATE network_client_owner SET member_id = gen_random_uuid() WHERE client_id = $1`,
+			"tagged":           `UPDATE network_client_owner SET tagged = true WHERE client_id = $1`,
+			"ephemeral":        `UPDATE network_client_owner SET ephemeral = true WHERE client_id = $1`,
+			"removed":          `UPDATE network_client SET active = false WHERE client_id = $1`,
+		} {
+			keys, clientSession := newBoundAppSidecarForTest(t, ctx, root, name)
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, statement, *clientSession.ByJwt.ClientId))
+			})
+			refused[name] = keys.sidecarId
+		}
+
+		for name, sidecarId := range refused {
+			if _, err := SidecarWake(&SidecarWakeArgs{SidecarId: sidecarId}, caller); sidecarWakeStatus(err) != http.StatusForbidden {
+				t.Errorf("%s device: %v", name, err)
+			}
+		}
+		// later bindings prompted the phone too, each at an earlier version
+		before := uint64(server.NowUtc().UnixMicro())
+		if _, err := SidecarWake(&SidecarWakeArgs{SidecarId: ownKeys.sidecarId}, caller); err != nil {
+			t.Fatalf("an own device: %v", err)
+		}
+		if version, err := strconv.ParseUint(sidecarWakeCoreVersion(t, ctx, *own.ByJwt.ClientId), 10, 64); err != nil || version < before {
+			t.Errorf("no core hint reached the summoned client: version %d, %v", version, err)
+		}
+		if _, err := SidecarWake(&SidecarWakeArgs{SidecarId: ownKeys.sidecarId}, caller); sidecarWakeStatus(err) != http.StatusTooManyRequests {
+			t.Errorf("a second summons within the hour: %v", err)
 		}
 	})
 }

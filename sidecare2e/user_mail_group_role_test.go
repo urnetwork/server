@@ -37,23 +37,29 @@ func (self *userMail5Team) withholdKeys(t testing.TB, cleo *userMail5Person) *si
 	return away
 }
 
-// Cleo owns the studio beside Ana now, and the admin inbox's keys have not reached her phone. Its app holds the change
-// that would make Ana a member, signs nothing and names that inbox, since Ana's devices may be the only ones that can
-// hand its keys on (DESIGN.md §7.5). Once gkm answers the phone again nothing holds the same change.
+// Cleo owns the studio beside Ana now, and the keys of the admin inbox and of the studio's record, both of which she reads
+// as an Owner, have not reached her phone. Its app holds the change that would make Ana a member, signs nothing and names
+// the two and nothing else, since Ana's devices may be the only ones that can hand their keys on (DESIGN.md §7.5). Once
+// gkm answers the phone again nothing holds the same change.
 func (self *userMail5Team) holdForAdminKeys(ctx context.Context, t testing.TB, cleo *userMail5Person, away *sidecart3.T3ApiFaultRun, adminInboxId sidecar.Id) {
 	t.Helper()
 	team, anaId := cleo.Phone.app.Team(), self.team.Owner.MemberId
 	request := `{"member_id":"` + anaId.String() + `","role":"member"}`
 	answer, err := team.ChangeRole(request)
 	held := readUserMail5RoleAnswer(t, answer, err)
-	if held.Ok || held.Code != "inbox_keys" || held.Plan.Role != "owner" || held.Plan.NewRole != "member" || len(held.Plan.Inboxes) != 1 {
-		t.Fatalf("Cleo's app does not hold Ana's change to a member for the admin inbox: %s", answer)
+	waiting := map[sidecar.Id]string{adminInboxId: "admin", self.team.RecordId(): sidecar.InboxKindRecord}
+	if held.Ok || held.Code != "inbox_keys" || held.Plan.Role != "owner" || held.Plan.NewRole != "member" || len(held.Plan.Inboxes) != len(waiting) {
+		t.Fatalf("Cleo's app does not hold Ana's change to a member for the admin inbox %s and the record %s: %s", adminInboxId, self.team.RecordId(), answer)
 	}
-	if inbox := held.Plan.Inboxes[0]; inbox.RepoId != adminInboxId || inbox.Inbox != "admin" || inbox.Keys != sidecar.InboxKeysWaiting || !inbox.Holds {
-		t.Errorf("Ana's change to a member is held for %+v, not for the admin inbox %s, whose keys are on their way", inbox, adminInboxId)
+	for _, inbox := range held.Plan.Inboxes {
+		if kind, ok := waiting[inbox.RepoId]; !ok || inbox.Inbox != kind || inbox.Keys != sidecar.InboxKeysWaiting || !inbox.Holds {
+			t.Errorf("Ana's change to a member is held for %+v, not for the admin inbox %s and the record %s, whose keys are on their way",
+				inbox, adminInboxId, self.team.RecordId())
+		}
+		delete(waiting, inbox.RepoId)
 	}
 	self.closing.Screens().Showed(cleo.screen(), "role change held", held.Message)
-	self.closing.Screens().Says(cleo.screen(), "role change held", "the admin inbox", "its keys have not reached this device yet")
+	self.closing.Screens().Says(cleo.screen(), "role change held", "the admin inbox", "the Team's record", "its keys have not reached this device yet")
 	config := self.Ana.Computer.Follower().Client()
 	if err := config.CatchUp(ctx); err != nil {
 		t.Fatal(err)
@@ -68,7 +74,7 @@ func (self *userMail5Team) holdForAdminKeys(ctx context.Context, t testing.TB, c
 	if away.Stop() == 0 {
 		t.Fatal("Cleo's phone asked gkm for no key")
 	}
-	userRecoveryWait(ctx, t, "the admin inbox's keys to reach Cleo's phone", func() (bool, error) {
+	userRecoveryWait(ctx, t, "the keys of the admin inbox and of the record to reach Cleo's phone", func() (bool, error) {
 		answer, err := team.PlanChangeRole(request)
 		if err != nil {
 			return false, err
