@@ -134,6 +134,48 @@ func TestSessionRedisCapacityHorizonAndAtomicRevoke(t *testing.T) {
 		}
 	})
 }
+
+// A desktop app keeps no sign-in on disk: its device works by an earlier
+// sign-in's session and the account's pages by a new one. Signing out everything
+// else from there keeps both and ends the rest, and a retry finds the same.
+func TestSignOutOfTheOthersKeepsTheCallersDevice(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		now := server.NowUtc().Truncate(time.Second)
+		networkId := server.NewId()
+		signIns := []*ByJwt{}
+		for range 4 {
+			signIn := sessionFixtureCredential(networkId, now)
+			if _, err := RegisterNetworkSession(ctx, signIn, "password", nil, false, now); err != nil {
+				t.Fatal(err)
+			}
+			signIns = append(signIns, signIn)
+		}
+		current, device := signIns[0], signIns[1]
+		operationId := server.NewId()
+		result, err := enforceSessionRevoke(ctx, networkId, operationId, "others", device.SessionId, current.SessionId)
+		if err != nil || result.RevokedCount != 2 || result.SessionId != nil || result.KeptSessionId == nil || *result.KeptSessionId != *current.SessionId {
+			t.Fatal("the sign-out of the others", result, err)
+		}
+		replay, err := enforceSessionRevoke(ctx, networkId, operationId, "others", device.SessionId, current.SessionId)
+		if err != nil || replay.RevokedCount != 2 || replay.EventId != result.EventId {
+			t.Fatal("its retry", replay, err)
+		}
+		for i, signIn := range signIns {
+			err := CheckSession(ctx, networkId, *signIn.SessionId)
+			if kept := i < 2; kept && err != nil || !kept && !errors.Is(err, ErrSessionRevoked) {
+				t.Error("session", i, err)
+			}
+		}
+		// without a device's session, as from every other app, it is ended
+		if result, err = enforceSessionRevoke(ctx, networkId, server.NewId(), "others", nil, current.SessionId); err != nil || result.RevokedCount != 1 {
+			t.Fatal("without a device", result, err)
+		}
+		if err := CheckSession(ctx, networkId, *device.SessionId); !errors.Is(err, ErrSessionRevoked) {
+			t.Error("the device's session stands", err)
+		}
+	})
+}
 func TestSessionLastUseTupleThrottleAndRevocation(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
