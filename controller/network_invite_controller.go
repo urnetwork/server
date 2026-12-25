@@ -68,7 +68,8 @@ func (self *NetworkSwitchResult) GoString() string {
 // POST /auth/network-switch (see the file header).
 func NetworkSwitch(args *NetworkSwitchArgs, clientSession *session.ClientSession) (*NetworkSwitchResult, error) {
 	byJwt := clientSession.ByJwt
-	// The destination gets a new sign-in. A marked auth-code credential stays
+	// The destination gets a new sign-in, a limited one for a limited caller
+	// (session/limited_sign_in.go). A marked auth-code credential stays
 	// tied to its API key and has no authority to make that exchange.
 	if byJwt == nil || byJwt.ClientId != nil || byJwt.ApiKeyId != nil || clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkSwitchCredentialMessage)
@@ -79,7 +80,7 @@ func NetworkSwitch(args *NetworkSwitchArgs, clientSession *session.ClientSession
 	if args.NetworkId == byJwt.NetworkId {
 		return refuse(networkSwitchSameMessage)
 	}
-	signed, signIn, err := model.MintNetworkSignIn(clientSession.Ctx, byJwt.UserId, args.NetworkId, networkSwitchSessionKind, false)
+	signed, signIn, err := model.SwitchNetworkSignIn(clientSession, args.NetworkId, networkSwitchSessionKind)
 	if errors.Is(err, model.ErrNetworkSsoRequired) {
 		return refuse(model.ErrNetworkSsoRequired.Error())
 	}

@@ -849,7 +849,20 @@ func init() {
 	prometheus.MustRegister(networkRefreshCounter)
 }
 
+// What the renewal is asked for. A caller that sends no body asks for nothing.
+type NetworkRefreshTokenArgs struct {
+	// a limited sign-in for the presented one (session/limited_sign_in.go): the
+	// same session and the same first time, refused what asks for a recent
+	// sign-in. The presented one stays as it is. A limited one renews to a
+	// limited one, whatever this says.
+	Limited bool `json:"limited,omitempty"`
+}
+
 func NetworkRefreshToken(clientSession *session.ClientSession) (result *NetworkRefreshTokenResult, returnErr error) {
+	return NetworkRefreshTokenAs(&NetworkRefreshTokenArgs{}, clientSession)
+}
+
+func NetworkRefreshTokenAs(args *NetworkRefreshTokenArgs, clientSession *session.ClientSession) (result *NetworkRefreshTokenResult, returnErr error) {
 	// the network read and the renewal fail for a dependency as RefreshToken's
 	// do, and are answered the same way
 	defer recoverRefreshDependencyUnavailable("network refresh", &result, &returnErr)
@@ -902,7 +915,13 @@ func NetworkRefreshToken(clientSession *session.ClientSession) (result *NetworkR
 	// refreshed one too, whenever the reset commits
 	runRefreshMintHook(clientSession)
 	// a network token carries no client limit claim; its client tokens do
-	signed, err := session.RenewSessionCredential(clientSession, network.NetworkName, isPro, nil)
+	var signed string
+	var err error
+	if args != nil && args.Limited {
+		signed, err = session.RenewLimitedSessionCredential(clientSession, network.NetworkName, isPro)
+	} else {
+		signed, err = session.RenewSessionCredential(clientSession, network.NetworkName, isPro, nil)
+	}
 	if err != nil {
 		if session.RenewalRefused(err) {
 			// rotated or revoked after the router's state check: the 401

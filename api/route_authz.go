@@ -918,7 +918,8 @@ func strictExpProofHolds(r *http.Request, bearerToken string, byJwt *session.ByJ
 // applyRouteAccess puts the client token gate in front of every admin route and
 // every own client payout route, the strict_exp gate in front of every route off
 // a sidecar's allowlist and the proof gate in front of the routes where a sidecar
-// renews or mints, the lag.dev guest gate in front of every route but the guest's
+// renews or mints, the limited sign-in gate in front of the acts that ask for a
+// recent sign-in (route_limited.go), the lag.dev guest gate in front of every route but the guest's
 // own, and the intended network gate in front of every route that takes a
 // URnetwork credential: every class but public, whose routes do not act for the
 // bearer's network (AUTHZ1.md §10). The intended network gate runs first, so a
@@ -937,6 +938,14 @@ func applyRouteAccess(routes []*router.Route) []*router.Route {
 		if strictExpProofRoutes[routeKey] {
 			route = router.RequireStrictExpProof(route, func(r *http.Request, bearerToken string, byJwt *session.ByJwt) bool {
 				return !strictExpProofHolds(r, bearerToken, byJwt) && refuseP0Call(routeKey, p0RefusalProof, byJwt)
+			})
+		}
+		if limitedSignInRefused(routeKey, access) {
+			// nearest the handler of the gates that read a credential but the
+			// proof's, so nobody is asked to sign in again for what their role or
+			// their kind of credential is refused anyway
+			route = router.RefuseLimitedSignIns(route, func(ctx context.Context, byJwt *session.ByJwt) bool {
+				return refuseLimitedSignIn(routeKey, byJwt)
 			})
 		}
 		switch access {
