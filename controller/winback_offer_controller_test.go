@@ -650,6 +650,7 @@ func TestWinbackRedemptionFailureNeverFailsTheCredit(t *testing.T) {
 func TestPlayWebhookResubscribeBindsThroughExpiredAccountId(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 		env := newPlayWebhookTestEnv(t, map[string]*Sku{
 			"supporter_monthly": {FeeFraction: 0.3, PriceAmountUsd: 5.0, Supporter: true},
 		})

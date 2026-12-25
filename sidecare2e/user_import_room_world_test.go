@@ -877,8 +877,7 @@ func (self *userImportRoomWorld) expectUnanswered(t testing.TB, closing *caseClo
 	}
 }
 
-// The last step of a case with a close: the provider made rooms and no others, each once. The case itself reads its charges
-// and its signed entries.
+// The last step of a case with a close: the provider made rooms and no others, each once.
 func (self *userImportRoomWorld) finishClose(ctx context.Context, t testing.TB, closing *caseClose, rooms ...*userImportRoom) {
 	t.Helper()
 	made := func(rooms []*userImportRoom) []string {
@@ -896,7 +895,8 @@ func (self *userImportRoomWorld) finishClose(ctx context.Context, t testing.TB, 
 	closing.Effects().Read("enclave", func(context.Context) ([]string, error) { return made(self.everyRoom()), nil })
 	self.expectEnrollmentKeys(t)
 	if !closing.LeftOut(sidecartest.CaseCheckMoney) {
-		closing.leaveOut("the case moves none of the transfer ledger, and reads its compute charges where it makes any", sidecartest.CaseCheckMoney)
+		closing.leaveOut("the case moves none of the transfer ledger and states no price for its rooms' hours, one that still runs holding "+
+			"its interval: every compute account is held to its own lots and charges as the world closes", sidecartest.CaseCheckMoney)
 	}
 	closing.leaveOut("each launch reads the enclave's admission in the log against the broker's row", sidecartest.CaseCheckRecord)
 	closing.finish(ctx, t)

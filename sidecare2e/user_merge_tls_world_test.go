@@ -71,6 +71,8 @@ type mergeTlsWorld struct {
 	charge *oauth.SignerKey
 	mount  *mergeTlsMount
 	issued *mergeTlsIssuer
+	// the run's fault, which user_merge_fault_test.go puts on what the case's visitors and publishers ask
+	qualification *userReviewQualification
 	// passes the case's next checkpoint, where a run under chaos may lose the vault host
 	checkpoint func(t testing.TB)
 	// whether the case holds a signed log of its own to the close (keepsRecord)
@@ -140,7 +142,7 @@ func runMergeTls(t *testing.T, name string, checkpointCount int, configure func(
 		defer cancel()
 		// without it every network counts as new, which publishes one name alone
 		world.T3().OnClose(itBridgeInstallAbuseStanding(world.T3().Context()))
-		self := &mergeTlsWorld{World: world, closing: closing, space: space, mount: mount, issued: &mergeTlsIssuer{}, issuerRoots: x509.NewCertPool()}
+		self := &mergeTlsWorld{World: world, closing: closing, space: space, mount: mount, issued: &mergeTlsIssuer{}, issuerRoots: x509.NewCertPool(), qualification: qualification}
 		defer self.installIssuer(t)()
 		authority, err := os.ReadFile(os.Getenv(connect.ExtraRootCAFileEnv))
 		if err != nil || !self.issuerRoots.AppendCertsFromPEM(authority) {
@@ -1095,9 +1097,8 @@ func mergeTlsConsentRequest(login url.Values, accept *bool) *oauth.ConsentReques
 	}
 }
 
-// Posts body to the issuer as the consent page does for the signed-in person, and reads its answer into result: the
-// status, and the error a refusal names.
-func (self *mergeTlsBrowser) ask(ctx context.Context, t testing.TB, path string, body any, result any) (int, string) {
+// Posts body to the issuer as the consent page does for the signed-in person.
+func (self *mergeTlsBrowser) post(ctx context.Context, t testing.TB, path string, body any) *mergeTlsAnswer {
 	t.Helper()
 	encoded, err := json.Marshal(body)
 	if err != nil {
@@ -1111,6 +1112,14 @@ func (self *mergeTlsBrowser) ask(ctx context.Context, t testing.TB, path string,
 	if err != nil {
 		t.Fatalf("the issuer's %s: %v", path, err)
 	}
+	return answer
+}
+
+// Posts body as post does, and reads the issuer's answer into result: the
+// status, and the error a refusal names.
+func (self *mergeTlsBrowser) ask(ctx context.Context, t testing.TB, path string, body any, result any) (int, string) {
+	t.Helper()
+	answer := self.post(ctx, t, path, body)
 	if answer.StatusCode != http.StatusOK {
 		refusal := struct {
 			Error       string `json:"error"`

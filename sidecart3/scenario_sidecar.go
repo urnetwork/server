@@ -140,6 +140,8 @@ type T3Api struct {
 	settings *T3SidecarSettings
 	handler  http.Handler
 	capture  *sidecartest.PrivacyCapture
+	// what it and its services are serving, which its world waits for as it closes
+	calls t3ApiCalls
 
 	stateLock sync.Mutex
 	// each credential handed to the capture, so each is added once
@@ -362,7 +364,11 @@ func (self *t3ApiTransport) serve(request *http.Request) (*http.Response, error)
 		if bearer, ok := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer "); ok {
 			self.api.addSecret("a bearer sent to "+request.URL.Host, bearer)
 		}
-		return serveServiceRequest(handler, request, settings.RemoteAddr)
+		counted, err := self.api.serviceCall(handler, request)
+		if err != nil {
+			return nil, err
+		}
+		return serveServiceRequest(counted, request, settings.RemoteAddr)
 	}
 	if bearer, ok := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer "); ok {
 		self.api.addSecret("a bearer sent to api", bearer)
@@ -377,6 +383,12 @@ func (self *t3ApiTransport) serve(request *http.Request) (*http.Response, error)
 		}
 	}
 	serve := func() (*http.Response, error) {
+		// counted here rather than around the hook, which may hold a call that api never sees
+		end, err := self.api.calls.begin(request)
+		if err != nil {
+			return nil, err
+		}
+		defer end()
 		served := httptest.NewRequestWithContext(request.Context(), request.Method, request.URL.RequestURI(), bytes.NewReader(body))
 		served.Header = request.Header.Clone()
 		served.RemoteAddr = settings.RemoteAddr

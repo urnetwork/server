@@ -4,6 +4,7 @@ package sidecare2e
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -18,7 +19,7 @@ import (
 // record alone. She then deletes the record, which a Team may to decline it, and neither her laptop's next start nor Ben's
 // desk, an Admin's that finds the team without one, files another.
 func TestE2eUserTeam1FilesItsRepos(t *testing.T) {
-	qualification := qualifyUserTeam(t, "TEAM-1", 1, "")
+	qualification := qualifyUserTeam(t, "TEAM-1", 2, "")
 	closing := newCaseClose(t, "TEAM-1", nil)
 	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: the case makes the team's two repos and deletes one"
 	closing.leaveOut("the case moves no file", sidecartest.CaseCheckMoney)
@@ -46,7 +47,10 @@ func TestE2eUserTeam1FilesItsRepos(t *testing.T) {
 		ana := team.Owner.Devices()[0]
 		requireUserTeam1Repos(t, "a team whose laptop runs no evs yet", ana, 0, 0)
 
+		// api's answer to the directory the laptop files is lost: it finds the one it filed and files no other
+		filed := qualification.disturb(t, world, userLostStatement(ana.Sidecar().Identity().ClientId))
 		stopUserTeam1BetweenRepos(ctx, t, world, ana)
+		filed()
 		requireUserTeam1Repos(t, "after a stop between the two", ana, 1, 0)
 		first, err := worldTeamReposOf(ana.Follower().Client().State(), protocol.RepoKind_REPO_KIND_DIRECTORY)
 		if err != nil {
@@ -59,11 +63,20 @@ func TestE2eUserTeam1FilesItsRepos(t *testing.T) {
 		if team.DirectoryId() != first[0] {
 			t.Fatalf("the directory is %s, and %s before the stop", team.DirectoryId(), first[0])
 		}
-		qualification.checkpoint(t, world, WorldBlockEvs)
 
 		record, err := team.RecordRepo(ana)
 		if err != nil {
 			t.Fatal(err)
+		}
+		// or its answer to the deletion, which the laptop then calls pending. The log holds it once, and evs follows it once
+		// Ana asks again
+		if qualification.falls() {
+			lost := qualification.put(t, world, userLostStatement(ana.Sidecar().Identity().ClientId))
+			if err := record.Delete(ctx, false); !errors.Is(err, sidecar.ErrSidecarActPending) {
+				t.Fatalf("Ana deletes the team record and no answer comes: %v", err)
+			}
+			lost()
+			userPostAgain(ctx, t, ana.Sidecar())
 		}
 		if err := record.Delete(ctx, false); err != nil {
 			t.Fatalf("Ana deletes the team record: %v", err)
@@ -120,7 +133,7 @@ func TestE2eUserTeam1FilesItsRepos(t *testing.T) {
 // other file: the log takes the desk's of each, and the laptop, whose own the log refuses, goes on with those. A start of
 // both at once later files nothing more.
 func TestE2eUserTeam1TwoDevicesFileAtOnce(t *testing.T) {
-	qualification := qualifyUserTeam(t, "TEAM-1", 1, "")
+	qualification := qualifyUserTeam(t, "TEAM-1", 2, "")
 	closing := newCaseClose(t, "TEAM-1", nil)
 	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: the case makes the team's two repos and a third"
 	closing.leaveOut("the case moves no file", sidecartest.CaseCheckMoney)
@@ -147,11 +160,10 @@ func TestE2eUserTeam1TwoDevicesFileAtOnce(t *testing.T) {
 		}
 		laptop := team.Owner.Devices()[0]
 		requireUserTeam1Repos(t, "a team whose laptop runs no evs yet", laptop, 0, 0)
-		desk := fileUserTeam1ReposAtOnce(ctx, t, world, team, laptop)
+		desk := fileUserTeam1ReposAtOnce(ctx, t, world, team, laptop, qualification)
 		if err := team.awaitTeamRepos(ctx, laptop); err != nil {
 			t.Fatal(err)
 		}
-		qualification.checkpoint(t, world, WorldBlockEvs)
 
 		for _, device := range []*sidecart3.T3Device{laptop, desk} {
 			if err := device.Restart(ctx); err != nil {
@@ -311,8 +323,11 @@ func TestE2eUserTeam1DeskFinishesTheRecord(t *testing.T) {
 
 // Has the laptop about to file the directory while Ana admits a desk, which waits no minute for it, and answers the desk.
 // Both are about to file the directory, and then the team record, before either is filed: the desk's lands, and then the
-// laptop comes to a log that holds it.
-func fileUserTeam1ReposAtOnce(ctx context.Context, t testing.TB, world *World, team *WorldTeam, laptop *sidecart3.T3Device) *sidecart3.T3Device {
+// laptop comes to a log that holds it. A chaos run loses api's answer to one of the desk's two, which the desk then finds
+// in the log as its own and goes on with.
+func fileUserTeam1ReposAtOnce(ctx context.Context, t testing.TB, world *World, team *WorldTeam, laptop *sidecart3.T3Device,
+	qualification *userTeamQualification,
+) *sidecart3.T3Device {
 	t.Helper()
 	barriers := world.T3().Net().Barriers()
 	site := func(point string, device *sidecart3.T3Device) string {
@@ -362,13 +377,33 @@ func fileUserTeam1ReposAtOnce(ctx context.Context, t testing.TB, world *World, t
 	if err := desk.Restart(ctx); err != nil {
 		t.Fatalf("start the desk in its team: %v", err)
 	}
-	arm(site(directory+".before", desk), site(directory+".after", desk), site(record+".before", desk), site(record+".after", desk))
+	arm(site(directory+".before", desk), site(record+".before", desk))
+	kinds := map[string]protocol.RepoKind{directory: protocol.RepoKind_REPO_KIND_DIRECTORY, record: protocol.RepoKind_REPO_KIND_TEAM_RECORD}
 	if _, err := desk.EvsClient(); err != nil {
 		t.Fatal(err)
 	}
 	for _, point := range []string{directory, record} {
 		held(site(point+".before", desk))
 		held(site(point+".before", laptop))
+		if qualification.falls() {
+			lost := qualification.put(t, world, userLostStatement(desk.Sidecar().Identity().ClientId))
+			release(site(point+".before", desk))
+			userRecoveryWait(ctx, t, "the desk's "+point+" in the log", func() (bool, error) {
+				config := desk.Follower().Client()
+				if err := config.CatchUp(ctx); err != nil {
+					return false, err
+				}
+				ids, err := worldTeamReposOf(config.State(), kinds[point])
+				return len(ids) == 1, err
+			})
+			lost()
+			release(site(point+".before", laptop))
+			if point == directory {
+				held(site(record+".before", laptop))
+			}
+			continue
+		}
+		arm(site(point+".after", desk))
 		release(site(point+".before", desk))
 		held(site(point+".after", desk))
 		release(site(point+".before", laptop))

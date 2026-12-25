@@ -8,6 +8,12 @@ import (
 	"testing"
 )
 
+// A push of device's to evs, which carries what it recorded or stored. Its other calls there are mostly the looks for news
+// that no step waits for.
+func userVariantPushOf(device string) userVariantFault {
+	return userVariantFault{Device: device, Service: "evs", Method: http.MethodPost, PathSuffix: "/push"}
+}
+
 // DisturbFront on calls of one device of the world's, one call unless fault counts them. The front refuses it with a 503
 // or, where the seed says so, the service takes it and its answer is lost.
 func (self *userVariantRun) DisturbDevice(t testing.TB, world *userVariantWorld, point, count uint64, fault userVariantFault) (over func()) {

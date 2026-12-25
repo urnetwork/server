@@ -10,12 +10,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -58,7 +60,7 @@ type userTeam5People struct {
 // that a device keeps what it had already downloaded.
 func TestE2eUserTeam5AppAndTerminal(t *testing.T) {
 	requireUserSdkFixture(t)
-	qualification := qualifyUserTeam(t, "TEAM-5", 2, "")
+	qualification := qualifyUserTeam(t, "TEAM-5", 3, "")
 	closing := newCaseClose(t, "TEAM-5", nil)
 	closing.leaveOut("the case moves no metered file", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the case checks each signed statement as it lands", sidecartest.CaseCheckRecord)
@@ -75,11 +77,9 @@ func TestE2eUserTeam5AppAndTerminal(t *testing.T) {
 
 		defer people.open(ctx, t, base)()
 		people.shareReport(ctx, t)
-		qualification.checkpoint(t, people.world, WorldBlockEvs)
-		people.loseTablet(ctx, t)
+		people.loseTablet(ctx, t, qualification)
 		people.listTeam(ctx, t, true)
-		people.removeCleo(ctx, t)
-		qualification.checkpoint(t, people.world, WorldBlockEvs)
+		people.removeCleo(ctx, t, qualification)
 		people.rewriteOutline(ctx, t)
 		people.listTeam(ctx, t, false)
 
@@ -315,8 +315,9 @@ func (self *userTeam5People) refused(ctx context.Context, t testing.TB, who stri
 }
 
 // Cleo revokes the tablet she lost at her terminal, which says what that can't take back. The tablet reads no version
-// written since, and her phone does.
-func (self *userTeam5People) loseTablet(ctx context.Context, t testing.TB) {
+// written since, and her phone does. A chaos run loses api's answer to her signature: her terminal says so, and the
+// tablet is out all the same.
+func (self *userTeam5People) loseTablet(ctx context.Context, t testing.TB, qualification *userTeamQualification) {
 	t.Helper()
 	tabletFiles, err := self.cleoTablet.EvsClient()
 	if err != nil {
@@ -335,8 +336,17 @@ func (self *userTeam5People) loseTablet(ctx context.Context, t testing.TB) {
 	self.closing.Screens().Showed("cleo's laptop", "ur devices revoke", plan)
 	self.closing.Screens().Says("cleo's laptop", "ur devices revoke", tabletId.String(), "keeps what it had already downloaded")
 	revoking.Await("[y/N] ")
+	done, lost := "device "+tabletId.String()+" revoked at entry ", func() {}
+	if qualification.falls() {
+		done = "signed: the network's answer was lost, so the same statements are sent again until they land"
+		lost = qualification.put(t, self.world, userLostStatement(self.cleoTerminal.Binding.ClientId))
+	}
 	revoking.Answer("yes")
-	revoking.Finish()
+	words := revoking.Finish()
+	lost()
+	if !strings.Contains(words, done) {
+		t.Fatalf("ur devices revoke does not say %q: %q", done, words)
+	}
 	config := self.ana.Follower().Client()
 	awaitPassiveVaultT3(t, ctx, "the tablet's revocation", func(context.Context) (bool, error) {
 		row := config.State().SidecarRow(tabletId)
@@ -408,8 +418,10 @@ func (self *userTeam5People) listTeam(ctx context.Context, t testing.TB, cleoIn 
 }
 
 // Ana removes Cleo in the app, which first says what her devices keep and which agents stay. The key service is away,
-// so Ana's next write waits: it lands only under a generation none of Cleo's devices is given.
-func (self *userTeam5People) removeCleo(ctx context.Context, t testing.TB) {
+// so Ana's next write waits: it lands only under a generation none of Cleo's devices is given. A chaos run loses api's
+// answer to the removal, which her app doesn't call done and she asks for again, or to the signature that goes with it,
+// which her app calls pending. Cleo is out from that request on either way.
+func (self *userTeam5People) removeCleo(ctx context.Context, t testing.TB, qualification *userTeamQualification) {
 	t.Helper()
 	repoId := self.repo.RepoId()
 	before, err := self.ana.Gkm.CurrentRepoKey(ctx, repoId)
@@ -437,20 +449,57 @@ func (self *userTeam5People) removeCleo(ctx context.Context, t testing.TB) {
 	if err := self.world.Stop(WorldBlockGkm); err != nil {
 		t.Fatal(err)
 	}
-	answer, err = self.anaPhone.Team().RemoveMember(request)
-	removed := &struct {
+	type removal struct {
 		userDecTeamAnswer
-		Revocation struct {
+		Denied        bool `json:"denied"`
+		DeniedAlready bool `json:"denied_already"`
+		Revocation    *struct {
 			EntryVersion uint64 `json:"entry_version"`
+			Pending      bool   `json:"pending"`
 		} `json:"revocation"`
-	}{}
-	if err != nil || json.Unmarshal([]byte(answer), removed) != nil || !removed.Ok || removed.Revocation.EntryVersion == 0 {
-		t.Fatalf("Ana's app removes Cleo: %s, %v", answer, err)
+	}
+	remove := func() *removal {
+		t.Helper()
+		answer, err := self.anaPhone.Team().RemoveMember(request)
+		removed := &removal{}
+		if err != nil || json.Unmarshal([]byte(answer), removed) != nil {
+			t.Fatalf("Ana's app removes Cleo: %s, %v", answer, err)
+		}
+		t.Logf("Ana's app says of Cleo's removal: %s", answer)
+		return removed
+	}
+	askedTwice := qualification.falls()
+	if askedTwice {
+		lost := qualification.put(t, self.world, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/member-remove", Count: 1})
+		unanswered := remove()
+		lost()
+		if unanswered.Ok || unanswered.Denied || unanswered.DeniedAlready || unanswered.Revocation != nil || unanswered.Message == "" {
+			t.Fatalf("Ana's app says of a removal nobody answered: %+v", unanswered)
+		}
+		if model.GetNetworkMemberOfUser(ctx, self.team.NetworkId, self.cleo.UserId) != nil {
+			t.Error("the removal whose answer was lost left Cleo a member")
+		}
+	}
+	pending := qualification.falls()
+	lost := func() {}
+	if pending {
+		lost = qualification.put(t, self.world, userLostStatement(self.anaPhone.Core().Identity().ClientId))
+	}
+	removed := remove()
+	lost()
+	if !removed.Ok || removed.Denied == askedTwice || removed.DeniedAlready != askedTwice || removed.Revocation == nil ||
+		removed.Revocation.Pending != pending || pending != (removed.Revocation.EntryVersion == 0) {
+		t.Fatalf("Ana's app removes Cleo, asked twice %t and the signature's answer lost %t: %+v", askedTwice, pending, removed)
 	}
 	for _, device := range self.cleo.Devices() {
 		self.team.Retire(device)
 	}
-	if state, err := self.ana.Follower().Client().WaitFor(ctx, removed.Revocation.EntryVersion); err != nil || state.Member(self.cleo.MemberId) != nil {
+	entryVersion := removed.Revocation.EntryVersion
+	if pending {
+		userPostAgain(ctx, t, self.anaPhone.Core())
+		entryVersion = userTeamTip(ctx, t, self.ana)
+	}
+	if state, err := self.ana.Follower().Client().WaitFor(ctx, entryVersion); err != nil || state.Member(self.cleo.MemberId) != nil {
 		t.Fatalf("Ana's laptop still has Cleo in the team: %v", err)
 	}
 	newest := self.notes[len(self.notes)-1]
@@ -471,7 +520,7 @@ func (self *userTeam5People) removeCleo(ctx context.Context, t testing.TB) {
 	version := self.write(ctx, t, userTeam5NotesPath, content)
 	key, err := self.ana.Gkm.CurrentRepoKey(ctx, repoId)
 	if err != nil || key == nil || key.Generation() <= before.Generation() || key.Cause() != sidecar.GkmCauseRemove ||
-		key.Auth().GetVersion() < removed.Revocation.EntryVersion {
+		key.Auth().GetVersion() < entryVersion {
 		t.Fatalf("Ana's write is not under a generation that leaves Cleo out: %v", err)
 	}
 	laptopFiles, err := self.cleoLaptop.EvsClient()

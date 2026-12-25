@@ -247,17 +247,17 @@ func (self *inst1World) Secret(kind string) string {
 	return self.Canary(kind)
 }
 
-// Loses or refuses one of the laptop's calls to evs while it records, on a run with chaos. The function it answers
-// counts the fault once the runs arrived.
+// Loses the answer of one of the laptop's pushes to evs while it records, or refuses it, on a run with chaos. The function
+// it answers counts the fault once the runs arrived.
 func (self *inst1World) Disturb(t testing.TB) func() {
 	t.Helper()
 	return self.DisturbDevice(t, userVariantLaptop)
 }
 
-// Disturb for the calls of the device the front's log names so.
+// Disturb for the pushes of the device the front's log names so.
 func (self *inst1World) DisturbDevice(t testing.TB, device string) func() {
 	t.Helper()
-	return self.Run.DisturbDevice(t, self.userVariantWorld, 0, 1, userVariantFault{Device: device, Service: "evs"})
+	return self.Run.DisturbDevice(t, self.userVariantWorld, 0, 1, userVariantPushOf(device))
 }
 
 // The case's end: no stand-in ran, the vault holds the sessions the test ran as they arrived and no other run, and the
