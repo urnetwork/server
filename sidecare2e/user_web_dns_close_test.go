@@ -30,6 +30,11 @@ import (
 // The effect kind the close reads from the zone's journal: what an agent's tool changed.
 const web6AgentEffect = "agent's change"
 
+// The key of an agent's count-th change by tool, so that a change which landed twice reads as one more than Dana approved.
+func web6AgentChange(tool string, count int) string {
+	return fmt.Sprintf("%s %d", tool, count)
+}
+
 // Lets the DNS API check the bearers of the edge, of the certs worker and of the monitor, and api's certs routes the
 // service token a device's order carries.
 func web6ExpectCredentials(t testing.TB, world *World) {
@@ -252,22 +257,26 @@ func (self *web6Vault) read(entry *sidecar.RecordReadEntry, requests map[sidecar
 }
 
 // Each change of the RRset of recordType a person's zone holds at name, in the journal of root after serial, by the tool
-// that makes it.
+// that makes it and which of that tool's changes it is.
 func web6AgentChanges(ctx context.Context, root string, after uint64, name string, recordType uint16) ([]string, error) {
 	rows, err := dnsCertsJournal(ctx, root, after, defaultDnsCertsSettings().JournalPageCount)
 	if err != nil {
 		return nil, err
 	}
-	changes := []string{}
+	changes, toolCounts := []string{}, map[string]int{}
+	changed := func(tool string) {
+		toolCounts[tool] += 1
+		changes = append(changes, web6AgentChange(tool, toolCounts[tool]))
+	}
 	for _, row := range rows {
 		for _, set := range row.Upserts {
 			if set.Owner == name && set.Type == recordType && set.Kind == dnsservice.DnsRecordKindUser {
-				changes = append(changes, "dns_set")
+				changed("dns_set")
 			}
 		}
 		for _, key := range row.Deletes {
 			if key.Owner == name && key.Type == recordType {
-				changes = append(changes, "dns_delete")
+				changed("dns_delete")
 			}
 		}
 	}
