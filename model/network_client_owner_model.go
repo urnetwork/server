@@ -282,8 +282,8 @@ func insertClientOwnerInTx(ctx context.Context, tx server.PgTx, clientId server.
 const (
 	clientMarksUnavailableMessage = "This server cannot mark a client yet."
 	clientMarksImmutableMessage   = "A client's marks are assigned at creation and cannot be changed."
-	// §7.7: an ephemeral client is minted new and top-level, with its lease
-	clientEphemeralTopLevelMessage = "Only a new top-level client can be ephemeral."
+	// §7.7: an ephemeral client is minted new, with its lease (ephemeralMintAdmitted)
+	clientEphemeralNewMessage = "Only a new top-level client, or a sidecar's own child that provides no egress, can be ephemeral."
 	// QD-1421: an egress window is a sidecar's child with no no-egress claim,
 	// never a forwarding, ephemeral or proxy client
 	clientEgressWindowMessage = "An egress window is a child of a sidecar's own client, with no other mark."
@@ -1172,6 +1172,25 @@ func checkForwardOnlyMint(ctx context.Context, authClient *AuthNetworkClientArgs
 		return nil, "", err
 	}
 	return existing, "", nil
+}
+
+// Whether an ephemeral client may be minted as asked: new, and top-level or a
+// sidecar's child for one run of a Go app (DESIGN-COMPUTE.md 58.6). That child
+// is minted by the sidecar's own client token for itself, asks to be a
+// sidecar's client that provides no egress, and is nothing else. It lives and
+// ends as any ephemeral client, and with its parent. That the parent is no
+// forwarding client is checked in the mint's transaction, which reads its marks.
+func ephemeralMintAdmitted(authClient *AuthNetworkClientArgs, clientSession *session.ClientSession) bool {
+	if authClient.ClientId != nil {
+		return false
+	}
+	if authClient.SourceClientId == nil {
+		return true
+	}
+	caller := clientSession.ByJwt
+	return caller.ClientId != nil && *caller.ClientId == *authClient.SourceClientId && caller.StrictExp &&
+		authClient.AdminRefused && authClient.StrictExp && authClient.DeclaresNoEgress &&
+		!authClient.ForwardOnly && !authClient.ProvideIntent && authClient.ProxyConfig == nil
 }
 
 // The key a new client's owner row stores: a new forwarding client's, nil for

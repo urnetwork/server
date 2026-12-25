@@ -246,9 +246,10 @@ type AuthNetworkClientArgs struct {
 	// §18.6's mark an sdk sets on its device client once its forwarding role
 	// leaves legacy (owner decision 106): kept for life and inherited.
 	AclEnforcing bool `json:"acl_enforcing,omitempty"`
-	// A new top-level ephemeral client (§7.7): its lease is inserted with it and
-	// the reply returns its close capability once. Refused for a child and a
-	// re-auth.
+	// A new ephemeral client (§7.7): its lease is inserted with it and the reply
+	// returns its close capability once. Top-level, or the child that a sidecar's
+	// own client mints for one run of a Go app (ephemeralMintAdmitted). Refused
+	// for any other child and for a re-auth.
 	Ephemeral bool `json:"ephemeral,omitempty"`
 	// §7.4's forwarding client F of a sidecar (owner decision 197): minted by
 	// the sidecar's own client token with its proof, as that client's child,
@@ -530,12 +531,12 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		}
 		return
 	}
-	// an ephemeral client is a new top-level one, its lease and close capability
-	// minted with it (§7.7)
-	if authClient.Ephemeral && (authClient.ClientId != nil || authClient.SourceClientId != nil) {
+	// an ephemeral client is a new one, its lease and close capability minted
+	// with it (§7.7)
+	if authClient.Ephemeral && !ephemeralMintAdmitted(authClient, clientSession) {
 		authClientResult = &AuthNetworkClientResult{
 			Error: &AuthNetworkClientError{
-				Message: clientEphemeralTopLevelMessage,
+				Message: clientEphemeralNewMessage,
 			},
 		}
 		return
@@ -1027,6 +1028,14 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			if authClient.SourceClientId != nil {
 				parentMarks = readClientMarksInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, *authClient.SourceClientId)
 				marks = marks.union(parentMarks)
+				if authClient.Ephemeral && parentMarks.forwardOnly {
+					authClientResult = &AuthNetworkClientResult{
+						Error: &AuthNetworkClientError{
+							Message: clientEphemeralNewMessage,
+						},
+					}
+					return
+				}
 			}
 			if clientSession.ByJwt.StrictExp {
 				marks = marks.union(clientMarks{adminRefused: true, strictExp: true})
