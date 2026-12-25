@@ -402,8 +402,11 @@ func TestE2eUserTmpl19Kept(t *testing.T) {
 			return "Checked every error these functions drop."
 		})
 		writes := len(world.git.Writes())
+		// evs refuses what the run left her, and then takes it
+		ended := qualification.disturb(t, world.World, tmplRefusedPush(world.room.Sidecar(), 2))
 		branch := "ur/guardrails/" + world.monday(ctx, t, 1)
 		kept := requireTmplDelivery(t, "Monday", world.result(ctx, t, installed, 1), sidecar.ProgramTemplateDeliveryKept, sidecar.ProgramTemplateDeliveryNoHost)
+		ended()
 		if held := world.link.branches(ctx, t, repository); kept.Branch != branch || kept.Pull != "" || held[branch] != kept.Head || len(kept.Findings) != 20 {
 			t.Fatalf("Monday kept %+v, and Dana's repository has %v", kept, held)
 		}
@@ -414,14 +417,15 @@ func TestE2eUserTmpl19Kept(t *testing.T) {
 		if row := world.thread(ctx, t, "work", "Guardrails: 20 fixes"); row.Branch != branch || row.State != "open" || row.WaitsOn != "person" || row.Next != "Connect its host, or merge the kept branch yourself" {
 			t.Fatalf("the kept branch shows as %+v", row)
 		}
-		qualification.checkpoint(t, world.World)
 
 		// she merges it herself, and the next run has the other findings
 		merged := world.files(ctx, t, repository)
 		tmplInstallRepair(merged, 20)
 		world.commit(ctx, t, repository, "Merge "+branch, merged)
-		qualification.checkpoint(t, world.World)
+		// evs has the run's claim, and build1 never heard so: it keeps one branch
+		claimed := qualification.disturb(t, world.World, tmplLostPush(world.room.Sidecar(), 1))
 		branch = "ur/guardrails/" + world.monday(ctx, t, 2)
+		claimed()
 		again := requireTmplDelivery(t, "the second Monday", world.result(ctx, t, installed, 2), sidecar.ProgramTemplateDeliveryKept, sidecar.ProgramTemplateDeliveryNoHost)
 		if held := world.link.branches(ctx, t, repository); again.Branch != branch || held[branch] != again.Head || len(again.Findings) != 20 {
 			t.Fatalf("the second Monday kept %+v, and Dana's repository has %v", again, held)
