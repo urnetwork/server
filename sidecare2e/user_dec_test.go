@@ -160,6 +160,8 @@ func TestE2eUserDec6(t *testing.T) {
 
 		// 1. Dana starts a conversation at her desk. Her phone reads who holds it, and is refused by that name.
 		harness := userBot4Harness(t, core, desktopModel)
+		// the store has the desktop's hold and the desktop hears nothing of it: it is the holder, and no other device is
+		held := qualification.disturb(t, world, userLostPush(1, vaultId))
 		agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "dana-at-desk", Model: bot4DeskModel})
 		if err != nil {
 			t.Fatal(err)
@@ -167,6 +169,7 @@ func TestE2eUserDec6(t *testing.T) {
 		defer agent.Close()
 		userBot4Prompt(ctx, t, agent, bot4FirstPrompt)
 		userBot4Flush(ctx, t, record)
+		held()
 		runId := agent.Run().Id()
 		phoneModel := newUserBot4Model(t, true, userBot4Turn(bot4PhoneModel, bot4ContinuePrompt, bot4ContinueReply))
 		phoneHarness := userBot4Harness(t, phoneCore, phoneModel)
@@ -188,17 +191,19 @@ func TestE2eUserDec6(t *testing.T) {
 		view, calls := userBot4Rebuild(ctx, t, phoneRecord, vaultId, runId, desktopId, bot4DeskModel, 1)
 		userBot4AnswerNode(t, view, bot4FirstAnswer)
 		userBot4CallContains(t, calls[0], []string{bot4FirstPrompt}, nil)
-		qualification.checkpoint(t, world)
 
 		// 2. The desktop renews a second before its term ends, and is still the holder a second after it.
 		if err := desktopClock.AwaitDeadline(ctx, start.Add(renew)); err != nil {
 			t.Fatalf("the desktop set no renewal: %v", err)
 		}
+		// as the first hold: the store has the renewal, and the desktop must find that out before its term ends
+		landed := qualification.disturb(t, world, userLostPush(1, vaultId))
 		desktopClock.Advance(renew)
 		// the next renewal is set once the store has taken this one
 		if err := desktopClock.AwaitDeadline(ctx, start.Add(2*renew)); err != nil {
 			t.Fatalf("the desktop's renewal did not land: %v", err)
 		}
+		landed()
 		desktopClock.Advance(2 * time.Second)
 		phoneClock.Advance(term + time.Second)
 		train.requireHeld(ctx, t, "past the first deadline")
@@ -269,7 +274,6 @@ func TestE2eUserDec6(t *testing.T) {
 		if holders := train.holders(t); len(holders) != 0 {
 			t.Errorf("the phone's own release left the holder at %q", holders)
 		}
-		qualification.checkpoint(t, world)
 
 		capture := world.T3().Net().Capture()
 		for kind, text := range map[string]string{"desk prompt": bot4FirstPrompt, "desk answer": bot4FirstAnswer, "train prompt": bot4ContinuePrompt} {

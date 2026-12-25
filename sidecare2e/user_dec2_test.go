@@ -146,16 +146,19 @@ func TestE2eUserDec2(t *testing.T) {
 
 		// 1. The account's sign-out leaves the phone a device of the network, while she is out and once she is back.
 		root := session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
+		opened := func() {}
 		phone.signOutAndIn(ctx, t, root, func() {
 			if err := tablet.app.Core().ConfigFollower().Client().CatchUp(ctx); err != nil {
 				t.Fatalf("the tablet reads its network while the phone is signed out: %v", err)
 			}
 			dana.sees(ctx, t, "tablet", "devices while the phone is signed out", casePersonDevices(tablet.app), phoneLine(sdk.SidecarDeviceLive), tabletLine)
+			// api refuses the first thing the phone asks as the device it still is: it asks again, and is not enrolled anew
+			opened = qualification.disturb(t, world, sidecart3.T3ApiFault{Status: http.StatusServiceUnavailable, Count: 1, Match: userAskedBy(phone.app.Core().Identity().ClientId)})
 		})
+		opened()
 		phone.awaitKey(ctx, t)
 		phone.read(ctx, t)
 		dana.sees(ctx, t, "tablet", "devices after the sign-in", casePersonDevices(tablet.app), phoneLine(sdk.SidecarDeviceLive), tabletLine)
-		qualification.checkpoint(t, world)
 
 		// 2 and 3. The phone's own row. Its notes are on the hosted store, so nothing goes with it, and only her yes to
 		// what it shows signs it out.
@@ -169,11 +172,14 @@ func TestE2eUserDec2(t *testing.T) {
 			t.Errorf("a sign-out with no review answered %+v", result)
 		}
 		phone.read(ctx, t)
+		// the sign-out is in the network's log, and the phone hears nothing of it: it is out, and the log says so once
+		signedOut := qualification.disturb(t, world, userLostConfigDelta())
 		if result := userDecAnswer(ctx, t, "the phone's sign-out", func(callback sdk.SidecarResultCallback) {
 			phone.app.SignOutDevice(review.Review, callback)
 		}); !result.Ok {
 			t.Fatalf("the confirmed sign-out answered %+v", result)
 		}
+		signedOut()
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateUnenrolled, "")
 		if phone.app.GetSidecarId() != nil {
 			t.Error("the signed out phone still names its device")
@@ -186,7 +192,6 @@ func TestE2eUserDec2(t *testing.T) {
 		// signed out is not suspended: opening the app again finds no device of hers to bring back
 		phone.stop(ctx, t)
 		phone.open(ctx, t, sidecar.SidecarStateUnenrolled, "")
-		qualification.checkpoint(t, world)
 
 		closing.Plant(world.T3().Net().Capture(), "note", note)
 		closing.Screens().Reads("tablet", "note", func(ctx context.Context) (string, error) {

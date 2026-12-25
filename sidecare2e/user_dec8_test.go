@@ -16,6 +16,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -614,6 +615,14 @@ func TestE2eUserDec8(t *testing.T) {
 				t.Errorf("%s was told %q of an outward tool, not %s", install.label, printed, install.ask)
 			}
 			var pending, repeated userRecordHarnessWriteReply
+			asked := func() {}
+			if install == installs[0] {
+				if err := writer.Flush(ctx); err != nil {
+					t.Fatal(err)
+				}
+				// evs takes the request for Dana's yes and the laptop hears nothing of it: she is asked once
+				asked = qualification.disturb(t, world, userLostPush(1, vaultId))
+			}
 			readUserRecordMcp(ctx, t, session.mcp, "dns_set", change, &pending)
 			approvalId, err := sidecar.ParseId(pending.ApprovalId)
 			if err != nil || pending.Status != "approval_pending" {
@@ -623,6 +632,10 @@ func TestE2eUserDec8(t *testing.T) {
 			if readUserRecordMcp(ctx, t, session.mcp, "dns_set", change, &repeated); repeated != pending {
 				t.Errorf("%s's call asked again answered %+v after %+v", install.label, repeated, pending)
 			}
+			if err := writer.Flush(ctx); err != nil {
+				t.Fatal(err)
+			}
+			asked()
 			session.silent(ctx, t, install.after("mcp__ur__dns_set", change, map[string]any{"status": pending.Status}))
 			const unknown = "berths_publish"
 			if slices.Contains(mcp.McpOutwardToolNames(), unknown) {
@@ -680,7 +693,6 @@ func TestE2eUserDec8(t *testing.T) {
 			closing.Screens().Says("Dana's other device", install.label+"'s turn", dec8Prompt, dec8Asked, dec8Found)
 			closing.Screens().Showed("Dana's other device", install.label+"'s turn", strings.Join(append(slices.Clone(recorded.prompts), string(lookups[0].GetInput()), string(lookups[0].GetOutput())), "\n"))
 		}
-		qualification.checkpoint(t, world)
 
 		// 3. A field the reading does not name, a web tool, a tool it cannot name, and another's hook over ur's tools.
 		for index, install := range installs {
@@ -703,15 +715,22 @@ func TestE2eUserDec8(t *testing.T) {
 			edit := install.open(ctx, t, "own-tool")
 			path := filepath.Join(install.project, "berths.txt")
 			input := map[string]any{"file_path": path, "content": dec8Edited}
+			refused := func() {}
+			if index == 0 {
+				// evs refuses the record of the edit: the harness is told nothing and goes on, and the record comes after
+				refused = qualification.disturb(t, world, sidecart3.T3ApiFault{Service: WorldBlockEvs, Method: http.MethodPost, Status: http.StatusServiceUnavailable, Count: 1,
+					PathPrefix: "/evs/v1/repos/" + sidecar.EvsKeyId(vaultId) + "/push"})
+			}
 			edit.silent(ctx, t, install.before(install.ownTool, input))
 			if err := os.WriteFile(path, []byte(dec8Edited), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			edit.silent(ctx, t, install.after(install.ownTool, input, map[string]any{"ok": true}))
-			if index == 0 {
-				qualification.checkpoint(t, world)
-			}
 			edit.requireTaint(ctx, t, "a tool of its own", sidecar.RunTaintWebTool, "")
+			if err := writer.Flush(ctx); err != nil {
+				t.Fatal(err)
+			}
+			refused()
 			if content, err := os.ReadFile(path); err != nil || string(content) != dec8Edited {
 				t.Errorf("%s's own edit now reads %q: %v", install.label, content, err)
 			}

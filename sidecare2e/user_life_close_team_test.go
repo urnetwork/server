@@ -55,7 +55,7 @@ func TestE2eUserLife4TeamDeletion(t *testing.T) {
 		stateBefore := world.accountState(ctx, t, anaId)
 
 		// Ben stops the deletion Ana is about to confirm
-		if _, err := team.FileStatement(ctx, team.benDevice, bridge.SignedType_SIGNED_ADMIN_SET, &protocol.AdminSet{
+		if _, err := qualification.filesOnce(ctx, t, team.T3Network, world.World, team.benDevice, bridge.SignedType_SIGNED_ADMIN_SET, &protocol.AdminSet{
 			Owners: [][]byte{ben.MemberId.Bytes()}, Threshold: 1,
 		}); err != nil {
 			t.Fatalf("Ben could not sign Ana out of the Owners: %v", err)
@@ -81,7 +81,6 @@ func TestE2eUserLife4TeamDeletion(t *testing.T) {
 		}
 		userTeam9ReadCleanupTask(ctx, t, team.NetworkId, nil)
 		team.requireRunning(ctx, t, world, "after the stopped deletion")
-		qualification.checkpoint(t, world.World)
 
 		clients, active := userLife4ClientCounts(ctx, t, team.NetworkId)
 		if clients < 3 || active != clients {
@@ -89,9 +88,7 @@ func TestE2eUserLife4TeamDeletion(t *testing.T) {
 		}
 		ownerOfRecord := life4OwnerOfRecord(ctx, t, team.NetworkId)
 		team.expectUnansweredSessions(t, world)
-		if status, result := world.deleteTeamBy(ctx, t, team.merge6Team, ben, team.networkName); status != http.StatusOK || result.Error != nil || !model.IsNetworkDeleted(ctx, team.NetworkId) {
-			t.Fatalf("Ben could not delete the Team: %d %+v", status, result)
-		}
+		world.deleteTeamOnce(ctx, t, qualification, team.merge6Team, ben)
 		team.requireGone(ctx, t, world, versionBefore)
 		// Ana made the Team of her own network (owner decision 934), so that network is what ended, and she keeps her sign-in
 		if ana.PersonalNetworkId != team.NetworkId || ben.PersonalNetworkId == team.NetworkId {

@@ -110,7 +110,7 @@ func closeUserDay4EveryBlock(churn *churnLoadCase, closing *caseClose) {
 	for _, kind := range []string{bloggerCanaryArticleId, bloggerCanaryArticleText} {
 		closing.settings.Privacy.UnshownKindReasons[kind] = "a visitor of the blog reads it in a page, and each visit's checks hold the page to its article"
 	}
-	closing.leaveOut("each round's checks count every acknowledged file, message, name and page once, and every network's charges against what its devices drew",
+	closing.leaveOut("each round's checks count every acknowledged file, message, name and page once, and after the last every network's charges are held to what its devices drew",
 		sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney)
 	closing.leaveOut("each round's checks hold every live device's verified log to the joins, removals and rights the round made",
 		sidecartest.CaseCheckRecord)

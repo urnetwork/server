@@ -78,7 +78,7 @@ type userVariantFault struct {
 }
 
 // The ids and numbers in a path, which make no other request of it.
-var userVariantPathId = regexp.MustCompile(`/([0-9]+|[0-9a-fA-F-]{16,}|[^/]{40,})`)
+var userVariantPathId = regexp.MustCompile(`/([0-9a-fA-F-]{16,}|[^/]{40,}|[0-9]+)\b`)
 
 func (self *userVariantFault) matches(call *userVariantCall) bool {
 	return (self.Device == "" || self.Device == call.Device) && (self.Service == "" || self.Service == call.Service) &&

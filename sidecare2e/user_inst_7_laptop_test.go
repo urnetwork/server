@@ -99,11 +99,17 @@ func runInst7World(t *testing.T, name string, run func(ctx context.Context, t te
 	qualification.Complete()
 }
 
-// Disturbs the next call Dana's laptop makes to the vault host on a chaos run, while it joins her network or records a
-// session, up to the call of the func it returns.
+// Disturbs the next call Dana's laptop makes to the vault host on a chaos run, while it joins her network, up to the call
+// of the func it returns.
 func (self *inst7World) disturb(t testing.TB) (over func()) {
 	t.Helper()
 	return self.run.DisturbDevice(t, self.userVariantWorld, 0, 1, userVariantFault{Device: self.laptop.Name, Service: "evs"})
+}
+
+// disturb while the laptop records a session: the next push of what it recorded.
+func (self *inst7World) disturbRecord(t testing.TB) (over func()) {
+	t.Helper()
+	return self.run.DisturbDevice(t, self.userVariantWorld, 0, 1, userVariantPushOf(self.laptop.Name))
 }
 
 // Dana's own laptop, the one device of her network the case adds. Its harnesses hold what she told them.
