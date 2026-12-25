@@ -28,7 +28,7 @@ siblings:
     ref: 6c0b43c96301719f5de7ab5b954b9c27935788c7
   - repository: urnetwork/sdk
     path: sdk
-    ref: a0f4b942480c80f460823cf120501edfae16419f
+    ref: 81088f110c2de24dc50914db41cc7e6db3c92ede
   - repository: urnetwork/proxy
     path: proxy
     ref: ccf6eb5a50546d20b1bf54df744d2fca430990a6
