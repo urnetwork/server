@@ -162,6 +162,9 @@ func TestE2eUserMail1Phone(t *testing.T) {
 
 		// Sam marks it on the phone. The laptop and the agent on it agree.
 		harness := newUserRecordHarness(ctx, t, executable, t.TempDir(), git, laptop)
+		// ur holds each hook to its own bound and says when the daemon missed it, which fails the hook here; how fast this
+		// host starts ur is REC-1's to time
+		harness.startAllowance = userRecordHarnessStart
 		harness.install(ctx, t)
 		const sessionId = "sam-mail"
 		harness.writeTranscript(t, sessionId, "I will read your mail.")

@@ -119,6 +119,9 @@ func TestE2eUserMail4Agent(t *testing.T) {
 		}
 
 		harness := newUserRecordHarness(ctx, t, executable, t.TempDir(), git, laptop)
+		// ur holds each hook to its own bound and says when the daemon missed it, which fails the hook here; how fast this
+		// host starts ur is REC-1's to time
+		harness.startAllowance = userRecordHarnessStart
 		if err := harness.cli.daemon.RegisterMethod(userMail4RecipientsMethod(laptopMail)); err != nil {
 			t.Fatal(err)
 		}
