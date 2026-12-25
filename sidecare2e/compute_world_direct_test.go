@@ -327,8 +327,8 @@ func (self *directComputeWorld) addCallers(ctx context.Context, name string, cou
 // Lets a case begin with an empty ledger and fund the enrolled network later.
 func (self *directComputeWorld) addCallersWithFunding(ctx context.Context, name string, count int, initialNanoUsd int64) []*directComputeCaller {
 	self.t.Helper()
-	// The fixture hosts the config log and member vault. Establish that
-	// storage entitlement before enrollment, independently of compute funding.
+	// The fixture's member vault is paid by Pro, bought before enrollment and
+	// independently of compute funding. Our servers hold its log (T3Network.HoldLog).
 	account, err := self.T3().AddNetwork(ctx, name)
 	if err != nil {
 		self.t.Fatal(err)
