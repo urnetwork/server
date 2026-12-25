@@ -196,7 +196,9 @@ func sidecarMg1TeamMigrations() []any {
 	return []any{
 		// §7.8's auth keys (§2.8 api-11): the bearer ur-authkey-<id>-<secret> is
 		// stored as the SHA-256 of its secret, never in the clear. tag_ids holds
-		// the opaque ids of §7.9's tags, never names. A row goes when its key is
+		// the opaque ids of §7.9's tags, never names. sealed_name is the name a
+		// person gave the key, sealed on their device, which the server can't
+		// read; empty for none. A row goes when its key is
 		// revoked, or once it expires (the hourly account expiry), so it lives at
 		// most the 90 days a key may.
 		newSqlMigration(`
@@ -212,6 +214,7 @@ func sidecarMg1TeamMigrations() []any {
 				use_count integer NOT NULL DEFAULT 0,
 				ephemeral bool NOT NULL DEFAULT false,
 				pre_approved bool NOT NULL DEFAULT false,
+				sealed_name bytea NOT NULL DEFAULT '',
 
 				PRIMARY KEY (auth_key_id)
 			)
@@ -1648,7 +1651,9 @@ func sidecarMg6TeamMigrations() []any {
 		// rev/ objects, so a re-invite never revives an old token. One live
 		// membership per user and network; a removal deletes the row. pending
 		// is §7.6's JIT state, and reauth_deadline bounds access after an IdP
-		// disables the user where no SCIM runs
+		// disables the user where no SCIM runs. rights holds the management
+		// rights the team's own roles give the member, as sidecar.MemberRights'
+		// bits, mirrored from the config repo as the role is
 		newSqlMigration(`
 			CREATE TABLE network_member (
 				member_id uuid NOT NULL,
@@ -1656,6 +1661,7 @@ func sidecarMg6TeamMigrations() []any {
 				user_id uuid NOT NULL,
 				email varchar(256) NULL,
 				role varchar(32) NOT NULL,
+				rights integer NOT NULL DEFAULT 0,
 				pending bool NOT NULL DEFAULT false,
 				reauth_deadline timestamp NULL,
 

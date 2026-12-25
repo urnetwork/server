@@ -2,10 +2,12 @@ package model
 
 // §7.5's invitations (TEAM-M6-04; R-TEAM-3, D-TEAM-16, I-4; §2.8 api-3): a
 // team's Owner or Admin invites a person by email, and the person joins as a
-// member once signed in with that email.
+// member once signed in with that email. So does a member whose own role gives
+// the people right, as a Member alone, and only an Owner invites an Owner or a
+// Billing admin (NetworkMemberAccess.InvitesAs).
 //
 //	create   POST /network/member-invite {email, role, expire_days <= 30}, a
-//	         network credential of an Owner or Admin of a team on the team
+//	         network credential of such a member of a team on the team
 //	         tier, or a one-command admin token whose use the invite's
 //	         transaction spends: network_invite keeps the email, the role, the
 //	         expiry and only the SHA-256 of the invite's secret. The answer
@@ -39,8 +41,8 @@ package model
 //	         command run again gives one once they have a seat
 //	switch   POST /auth/network-switch {network_id} (network_invite_controller.go)
 //	end      an invite is accepted only while the member who made it may invite
-//	         people, and ends with their membership, with that role, and with the
-//	         person it is for (network_invite_end.go)
+//	         a person as its role, and ends with their membership, with that
+//	         right, and with the person it is for (network_invite_end.go)
 //
 // A refusal never repeats the bearer or the invite's email. A device's join is
 // MACed with the fragment's one-time secret, which only devices hold; api never
@@ -118,7 +120,9 @@ const networkInviteAdminScope = "all"
 
 // Refusals, fixed text that names neither the bearer nor the email.
 const (
-	networkInviteRefusedMessage       = "Only the team's Owners and Admins may invite members."
+	networkInviteRefusedMessage       = "Only the team's Owners and Admins, and those who may manage its people, may invite members."
+	networkInviteOwnersRoleMessage    = "Only the team's Owners may invite an Owner or a Billing admin."
+	networkInviteMemberOnlyMessage    = "You may invite people as a Member only."
 	networkInviteOtherNetworkMessage  = "You are signed in to another network than the one this invite is for."
 	networkInviteEmailMessage         = "The invite needs an email address."
 	networkInviteRoleMessage          = "The invite needs one of the seven member roles."
@@ -309,8 +313,16 @@ func (self *networkInvites) create(args *CreateNetworkMemberInviteArgs, clientSe
 	var refusedErr error
 	server.Tx(ctx, func(tx server.PgTx) {
 		answer, refusedErr = nil, nil
-		if !networkInviterInTx(ctx, tx, byJwt, self.now()) {
-			refusedErr = fmt.Errorf("%d %s", http.StatusForbidden, networkInviteRefusedMessage)
+		access, permitted := networkInviterInTx(ctx, tx, byJwt, self.now())
+		if !permitted || !access.InvitesAs(args.Role) {
+			message := networkInviteRefusedMessage
+			switch {
+			case permitted && access.Permits(RolePermissionMembers):
+				message = networkInviteOwnersRoleMessage
+			case permitted:
+				message = networkInviteMemberOnlyMessage
+			}
+			refusedErr = fmt.Errorf("%d %s", http.StatusForbidden, message)
 			return
 		}
 		if adminCommand != nil {
@@ -371,16 +383,17 @@ func (self *networkInvites) create(args *CreateNetworkMemberInviteArgs, clientSe
 	return answer, nil
 }
 
-// Whether the credential's member may invite people at now: who may create an
-// invite, and who may read the joins that name one
+// Whether the credential's member may invite people at now, as a Member at
+// least, with what they may do, which says as what else (InvitesAs): who may
+// create an invite, and who may read the joins that name one
 // (network_invite_join_model.go). The membership is held to the end of tx
 // (networkInviterStandingInTx).
-func networkInviterInTx(ctx context.Context, tx server.PgTx, byJwt *session.ByJwt, now time.Time) bool {
+func networkInviterInTx(ctx context.Context, tx server.PgTx, byJwt *session.ByJwt, now time.Time) (access NetworkMemberAccess, permitted bool) {
 	if byJwt.MemberId == nil {
-		return false
+		return NetworkMemberAccess{}, false
 	}
-	permitted, signInDue := networkInviterStandingInTx(ctx, tx, byJwt.NetworkId, *byJwt.MemberId, &byJwt.UserId, now)
-	return permitted && !signInDue
+	access, signInDue := networkInviterStandingInTx(ctx, tx, byJwt.NetworkId, *byJwt.MemberId, &byJwt.UserId, now)
+	return access, access.Permits(RolePermissionPeople) && !signInDue
 }
 
 type AcceptNetworkMemberInviteArgs struct {

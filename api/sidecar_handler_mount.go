@@ -150,13 +150,14 @@ var computeApiVerifiedState = func(networkId server.Id) (handler.ComputeApiVerif
 	return state, true
 }
 
-// A member's role in networkId as network_member mirrors it, false for none. Tests replace it.
-var computeApiMemberRole = func(ctx context.Context, networkId server.Id, memberId server.Id) (bridge.MemberRole, bool) {
-	role, ok := model.MemberRole(ctx, networkId, memberId)
+// A member's role and the rights the team's own roles give them in networkId, as network_member mirrors both, false for
+// none. Tests replace it.
+var computeApiMemberAccess = func(ctx context.Context, networkId server.Id, memberId server.Id) (bridge.MemberRole, sidecar.MemberRights, bool) {
+	access, ok := model.MemberRole(ctx, networkId, memberId)
 	if !ok {
-		return bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED, false
+		return bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED, 0, false
 	}
-	return role.BridgeRole(), true
+	return access.Role.BridgeRole(), access.Rights, true
 }
 
 // A network credential without a membership gets its tier, Team status and payer together. Tests replace it.
@@ -403,7 +404,7 @@ func (self *computeApiMount) callerOf(clientSession *session.ClientSession) (*ha
 	return caller, nil
 }
 
-// The network's own credential as a caller: its membership and that membership's role, an Owner for a personal
+// The network's own credential as a caller: its membership and that membership's role and rights, an Owner for a personal
 // network's own credential, which names none; a role that cannot be read leaves none, which every right refuses. On
 // Community it carries the mark, and a personal network's own names the network's owner as its member (D-CACL-9),
 // none where the owner does not read, which the routes that need a payer refuse.
@@ -424,8 +425,8 @@ func (self *computeApiMount) networkCaller(ctx context.Context, byJwt *session.B
 	caller.Community = computeApiNetworkCommunity(ctx, byJwt.NetworkId)
 	memberId := *byJwt.MemberId
 	caller.MemberId = &memberId
-	if role, ok := computeApiMemberRole(ctx, byJwt.NetworkId, memberId); ok {
-		caller.Role = role
+	if role, rights, ok := computeApiMemberAccess(ctx, byJwt.NetworkId, memberId); ok {
+		caller.Role, caller.Rights = role, rights
 	}
 	return caller
 }

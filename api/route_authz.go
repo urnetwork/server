@@ -380,6 +380,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /network/auth-keys":                        routeAccessNetwork, // lists auth keys (Network until TEAM-M6-03's roles)
 	"POST /network/auth-keys":                       routeAccessNetwork, // creates an auth key, which enrolls devices (escalation)
 	"POST /network/auth-key-revoke":                 routeAccessNetwork, // revokes an auth key
+	"POST /network/auth-key-name":                   routeAccessNetwork, // names an auth key, in bytes only the network's devices read
 	"POST /network/enroll":                          routeAccessPublic,  // an auth key in the body is its credential (§7.8)
 	"POST /network/team-create":                     routeAccessNetwork, // makes a team network, its caller the first Owner (§7.5)
 	"GET /network/members":                          routeAccessNetwork, // a team's members (§7.5), Owners and Admins by the role gate

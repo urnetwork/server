@@ -41,6 +41,7 @@ type testComputeApiState struct {
 	sidecars  map[sidecar.Id]*bridge.SidecarRow
 	members   map[sidecar.Id]*bridge.MemberRow
 	consented map[sidecar.Id]bool
+	rights    map[sidecar.Id]sidecar.MemberRights
 }
 
 func (self *testComputeApiState) SidecarRow(sidecarId sidecar.Id) *bridge.SidecarRow {
@@ -49,6 +50,11 @@ func (self *testComputeApiState) SidecarRow(sidecarId sidecar.Id) *bridge.Sideca
 
 func (self *testComputeApiState) Member(memberId sidecar.Id) *bridge.MemberRow {
 	return self.members[memberId]
+}
+
+// What the network's own roles give the member.
+func (self *testComputeApiState) GivenRights(memberId sidecar.Id) sidecar.MemberRights {
+	return self.rights[memberId]
 }
 
 func (self *testComputeApiState) Consented(sidecarId sidecar.Id) bool {
@@ -104,6 +110,7 @@ func TestComputeApiCallerResolvesTheSidecar(t *testing.T) {
 	sidecarId := server.NewId()
 	memberId := server.NewId()
 	adminMemberId := server.NewId()
+	billingMemberId := server.NewId()
 	state := &testComputeApiState{
 		sidecars: map[sidecar.Id]*bridge.SidecarRow{
 			sidecarId: {MemberId: memberId.Bytes()},
@@ -124,11 +131,14 @@ func TestComputeApiCallerResolvesTheSidecar(t *testing.T) {
 		}
 		return state, true
 	})
-	setComputeApiRead(t, &computeApiMemberRole, func(ctx context.Context, roleNetworkId server.Id, roleMemberId server.Id) (bridge.MemberRole, bool) {
+	setComputeApiRead(t, &computeApiMemberAccess, func(ctx context.Context, roleNetworkId server.Id, roleMemberId server.Id) (bridge.MemberRole, sidecar.MemberRights, bool) {
 		if roleNetworkId == networkId && roleMemberId == adminMemberId {
-			return bridge.MemberRole_MEMBER_ROLE_ADMIN, true
+			return bridge.MemberRole_MEMBER_ROLE_ADMIN, 0, true
 		}
-		return bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED, false
+		if roleNetworkId == networkId && roleMemberId == billingMemberId {
+			return bridge.MemberRole_MEMBER_ROLE_MEMBER, sidecar.MemberRightRead | sidecar.MemberRightBilling, true
+		}
+		return bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED, 0, false
 	})
 	setComputeApiRead(t, &computeApiNetworkBilling, func(ctx context.Context, billingNetworkId server.Id) model.ComputeNetworkBilling {
 		return model.ComputeNetworkBilling{Team: team}
@@ -175,6 +185,23 @@ func TestComputeApiCallerResolvesTheSidecar(t *testing.T) {
 	if caller, refusal := callerOf(network, nil); refusal != nil || caller.Role != bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED || caller.SeesNetwork() {
 		t.Fatalf("a team's credential naming no member: %+v, %+v", caller, refusal)
 	}
+	// a Member whose own role gives billing buys as a Billing admin does, by either credential
+	holder := session.NewByJwt(networkId, server.NewId(), "compute-api", false, false)
+	holder.MemberId = &billingMemberId
+	if caller, refusal := callerOf(holder, nil); refusal != nil || caller.Role != bridge.MemberRole_MEMBER_ROLE_MEMBER ||
+		caller.Rights != sidecar.MemberRightRead|sidecar.MemberRightBilling || !caller.MayBuy() || !caller.SeesNetwork() {
+		t.Fatalf("a Member with billing: %+v, %+v", caller, refusal)
+	}
+	state.members[memberId].Role = bridge.MemberRole_MEMBER_ROLE_MEMBER
+	if caller, refusal := callerOf(strict, nil); refusal != nil || caller.Rights != 0 || caller.MayBuy() {
+		t.Fatalf("the device of a Member without rights: %+v, %+v", caller, refusal)
+	}
+	state.rights = map[sidecar.Id]sidecar.MemberRights{memberId: sidecar.MemberRightRead | sidecar.MemberRightBilling}
+	if caller, refusal := callerOf(strict, nil); refusal != nil || caller.Rights != sidecar.MemberRightRead|sidecar.MemberRightBilling || !caller.MayBuy() {
+		t.Fatalf("the device of a Member with billing: %+v, %+v", caller, refusal)
+	}
+	state.members[memberId].Role, state.rights = bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN, nil
+
 	unknownMemberId := server.NewId()
 	unknown := session.NewByJwt(networkId, server.NewId(), "compute-api", false, false)
 	unknown.MemberId = &unknownMemberId

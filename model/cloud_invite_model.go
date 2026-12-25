@@ -102,18 +102,18 @@ func cloudInviteCallerInTx(ctx context.Context, tx server.PgTx, clientSession *s
 			return false
 		}
 		memberId = *caller.MemberId
-		var role string
+		var access NetworkMemberAccess
 		rows, err := tx.Query(ctx, `
-			SELECT role FROM network_member
+			SELECT role, rights FROM network_member
 			WHERE network_id = $1 AND member_id = $2 AND user_id = $3 AND NOT pending
 			FOR SHARE
 		`, caller.NetworkId, memberId, caller.UserId)
 		server.WithPgResult(rows, err, func() {
 			if rows.Next() {
-				server.Raise(rows.Scan(&role))
+				server.Raise(rows.Scan(&access.Role, &access.Rights))
 			}
 		})
-		if !RoleAndScopesPermit(NetworkMemberRole(role), clientSession.CredentialScopes(), RolePermissionOwnDevices) {
+		if !AccessAndScopesPermit(access, clientSession.CredentialScopes(), RolePermissionOwnDevices) {
 			return false
 		}
 	}

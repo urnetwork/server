@@ -84,10 +84,10 @@ func (self *AccountRemoval) resolveInTx(ctx context.Context, tx server.PgTx) boo
 			return false
 		}
 		var name string
-		var role NetworkMemberRole
+		var access NetworkMemberAccess
 		found := false
 		result, err := tx.Query(ctx, `
-			SELECT n.network_name, m.role
+			SELECT n.network_name, m.role, m.rights
 			FROM network_member m
 			JOIN network_team t ON t.network_id = m.network_id
 			JOIN network n ON n.network_id = t.network_id
@@ -99,16 +99,16 @@ func (self *AccountRemoval) resolveInTx(ctx context.Context, tx server.PgTx) boo
 		`, credential.NetworkId, *credential.MemberId, credential.UserId, AuthTypeTeamOwnerOfRecord, server.NowUtc())
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
-				server.Raise(result.Scan(&name, &role))
+				server.Raise(result.Scan(&name, &access.Role, &access.Rights))
 				found = true
 			}
 		})
-		if !found || !role.Permits(RolePermissionAccount) {
+		if !found || !access.Permits(RolePermissionAccount) {
 			return false
 		}
 		if self.team {
 			self.networkId, self.networkName = credential.NetworkId, name
-			return role.Permits(RolePermissionOwner)
+			return access.Permits(RolePermissionOwner)
 		}
 	} else if self.team {
 		return false
