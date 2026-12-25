@@ -41,14 +41,11 @@ func TestE2eUserPhoneMailsTheInternet(t *testing.T) {
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 18*time.Minute)
 		defer cancel()
-		network, err := world.AddNetwork(ctx, "dana-phone-mail", 1, nil)
+		network, err := world.AddProNetwork(ctx, "dana-phone-mail", 1, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := worldAgeNetwork(ctx, network.NetworkId, smoke.SenderNetworkAge); err != nil {
-			t.Fatal(err)
-		}
-		if err := world.VerifyNetwork(ctx, network, false, nil); err != nil {
 			t.Fatal(err)
 		}
 		computer := network.Owner()
