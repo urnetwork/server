@@ -279,6 +279,7 @@ func (self *tmplChecksWorld) configure(_ string, settings *sidecar.SidecarSettin
 	settings.Attest.FetchBaseUrls = nil
 	settings.Harness.SetClockForTest(self.calendar)
 	settings.Program.SetScheduleClockForTest(self.calendar)
+	settings.Program.ScheduleReadRetryInterval = tmplFaultAgain
 	// a run's claim is renewed every half minute, which a week's jump leaves no time for
 	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = tmplChecksRunnerLife, tmplChecksRunnerLife
 	if self.parallel != 0 {
