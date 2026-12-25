@@ -262,9 +262,16 @@ func awaitWorldMemberVault(ctx context.Context, t testing.TB, follower *sidecar.
 // The same wait for work whose own size needs longer.
 func awaitPassiveVaultWithinT3(t testing.TB, parent context.Context, limit time.Duration, what string, check func(context.Context) (bool, error)) {
 	t.Helper()
+	awaitPassiveVaultEveryT3(t, parent, limit, 20*time.Millisecond, what, check)
+}
+
+// The same wait where a look takes the machine from the work it waits for: every passes between two looks, however long
+// one takes.
+func awaitPassiveVaultEveryT3(t testing.TB, parent context.Context, limit, every time.Duration, what string, check func(context.Context) (bool, error)) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
-	tick := time.NewTicker(20 * time.Millisecond)
+	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for {
 		ok, err := check(ctx)
@@ -274,6 +281,7 @@ func awaitPassiveVaultWithinT3(t testing.TB, parent context.Context, limit time.
 		if ok {
 			return
 		}
+		tick.Reset(every)
 		select {
 		case <-tick.C:
 		case <-ctx.Done():
