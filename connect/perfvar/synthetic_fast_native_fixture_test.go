@@ -47,6 +47,11 @@ type syntheticFastNativeOriginConn struct {
 	closeErr  error
 }
 
+// The NAT half-closes the origin after the application's FIN (closeOriginWrite).
+func (self *syntheticFastNativeOriginConn) CloseWrite() error {
+	return closeOriginWrite(self.Conn)
+}
+
 // Close cannot remove a later socket that happens to reuse this tuple.
 func (self *syntheticFastNativeOriginConn) Close() error {
 	self.closeOnce.Do(func() {

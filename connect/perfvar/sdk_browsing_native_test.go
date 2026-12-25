@@ -209,6 +209,22 @@ func (self *sdkBrowsingOriginConn) Read(buffer []byte) (int, error) {
 	return count, err
 }
 
+// The NAT half-closes the origin after the application's FIN. Without this it
+// ends the flow with no FIN to the device, which goes on counting it.
+func (self *sdkBrowsingOriginConn) CloseWrite() error {
+	return closeOriginWrite(self.Conn)
+}
+
+// Closes only the sending side, as on the *net.TCPConn that a provider dials.
+// An embedded net.Conn hides that method from the NAT.
+func closeOriginWrite(connection net.Conn) error {
+	closeWriter, ok := connection.(interface{ CloseWrite() error })
+	if !ok {
+		return errors.ErrUnsupported
+	}
+	return closeWriter.CloseWrite()
+}
+
 // Pointer equality prevents a late close from removing another socket owner.
 func (self *sdkBrowsingOriginConn) Close() error {
 	self.closeOnce.Do(func() {
