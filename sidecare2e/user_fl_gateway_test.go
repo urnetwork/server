@@ -163,9 +163,10 @@ func deliverUserFlMail(t testing.TB, ctx context.Context, world *World, mailbox 
 
 // Checks what the member's other device reads of the laptop's sessions: one
 // run for each, with every tool call as the installed hooks saw it begin and,
-// where it answered, one entry of it in order, the daemon's own for the write
-// and the hooks' for the others (RECORD.md section 6.3); and one model call for
-// each answer the TEE model gave.
+// where it answered, one entry of it in order, the hooks' for a read; the
+// daemon's own entry of each write and each command, refused ones among them as
+// failed (RECORD.md section 6.3); and one model call for each answer the TEE
+// model gave.
 func (self *userFlMember) checkSessions(t testing.TB, ctx context.Context, writer, reader int, teeCalls int, sessions ...*userFlSession) {
 	t.Helper()
 	if err := self.records[writer].Flush(ctx); err != nil {
@@ -208,7 +209,7 @@ func (self *userFlMember) checkSessions(t testing.TB, ctx context.Context, write
 				t.Fatalf("the record holds a call of %q, which no session made", body.GetToolName())
 			}
 			if sidecar.RecordSource(header.GetSource()) == sidecar.RecordSourceObserved {
-				observed[runId] = append(observed[runId], name)
+				observed[runId] = append(observed[runId], userFlObserved(name, body.GetExitCode() != 0))
 			} else {
 				answered[runId] = append(answered[runId], name)
 			}
@@ -241,11 +242,10 @@ func (self *userFlMember) checkSessions(t testing.TB, ctx context.Context, write
 	}
 	for _, session := range sessions {
 		runId, recorded := runs[session.sessionId]
-		writes := slices.DeleteFunc(slices.Clone(session.answered), func(name string) bool { return name != "evs_write" })
-		reads := slices.DeleteFunc(slices.Clone(session.answered), func(name string) bool { return name == "evs_write" })
-		if !recorded || !slices.Equal(begun[runId], session.tools) || !slices.Equal(answered[runId], reads) || !slices.Equal(observed[runId], writes) {
-			t.Fatalf("session %s called %v and was answered %v; the record holds %v begun, %v from the hooks and %v from the daemon (run recorded: %t)",
-				session.sessionId, session.tools, session.answered, begun[runId], answered[runId], observed[runId], recorded)
+		reads := slices.DeleteFunc(slices.Clone(session.answered), func(name string) bool { return slices.Contains(userFlObservedTools, name) })
+		if !recorded || !slices.Equal(begun[runId], session.tools) || !slices.Equal(answered[runId], reads) || !slices.Equal(observed[runId], session.observed) {
+			t.Fatalf("session %s called %v and was answered %v; the record holds %v begun, %v from the hooks and %q from the daemon, want %q (run recorded: %t)",
+				session.sessionId, session.tools, session.answered, begun[runId], answered[runId], observed[runId], session.observed, recorded)
 		}
 	}
 	if modelCalls != teeCalls {

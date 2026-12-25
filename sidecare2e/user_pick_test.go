@@ -49,9 +49,13 @@ func TestE2eUserPick1(t *testing.T) {
 	runUserPick(t, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
 		clock := newParClock()
 		world.adjust = func(name string, settings *sidecar.SidecarSettings) {
-			// the first device is her phone, whose clock runs on past her desktop's last word
+			// the first device is her phone, where time runs on past her desktop's last word. The time moves for its agents
+			// alone: an offer's age goes by the sequencer's time, which a clock set ahead on one device does not move
 			if strings.HasSuffix(name, "-0") {
-				settings.Clock = clock
+				if settings.Skill == nil {
+					settings.Skill = sidecar.DefaultSkillSettings()
+				}
+				settings.Skill.SetClockForTest(clock)
 			}
 		}
 		world.forbid("what a model tells Dana", "Forty-two boxes.")
