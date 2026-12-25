@@ -316,9 +316,10 @@ func (self *networkInvites) create(args *CreateNetworkMemberInviteArgs, clientSe
 				created.SeatsFull, created.ApproverRoles = true, TeamSeatApproverRoles()
 			}
 		}
-		if scimUserId := networkScimUserCreateOfEmailInTx(ctx, tx, byJwt.NetworkId, email, now); scimUserId != nil && server.SidecarInviteScimUserLinked() {
+		if scimUserId := networkScimUserIdOfEmailInTx(ctx, tx, byJwt.NetworkId, email, now); scimUserId != nil && server.SidecarInviteScimUserLinked() {
 			// the id the team's IdP knows the person by, for a join past the
-			// queue's 7 days (network_scim_model.go)
+			// queue's 7 days, and so that its active=false ends this invitation
+			// with the others (network_scim_model.go)
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_invite SET scim_user_id = $2 WHERE invite_id = $1`, inviteId, *scimUserId))
 		}
 		event := NewSessionAdminEvent(clientSession, AdminEventActionMemberInviteCreate, AdminEventTargetMemberInvite, &inviteId)

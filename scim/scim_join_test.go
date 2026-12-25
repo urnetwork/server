@@ -216,8 +216,8 @@ func TestScimDeactivationEndsAPersonWhoSignedInThroughTheIdpAfterTheQueue(t *tes
 	})
 }
 
-// A person the Owner invites again once the queue has forgotten their provisioning joins by the new invitation, which
-// keeps no id of its own, under the id the first one kept.
+// A person the Owner invites again once the queue has forgotten their provisioning joins by the new invitation under the
+// id the first one kept.
 func TestScimDeactivationEndsAPersonInvitedAgainAfterTheQueue(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newScimFixture(t, "scim-again")
@@ -228,6 +228,38 @@ func TestScimDeactivationEndsAPersonInvitedAgainAfterTheQueue(t *testing.T) {
 		member := self.accept(t, person, self.invite(t, person, 7))
 		connect.AssertEqual(t, member.MemberId, scimUserId)
 		self.deactivate(t, person, scimUserId, member.MemberId, self.addClient(t, member))
+	})
+}
+
+// An invitation the Owner makes once the queue has forgotten the provisioning keeps the id that an older one to the address
+// keeps: the IdP ends both before the person joins, and once the older one has expired they still join under that id.
+func TestScimInvitationMadeAfterTheQueueKeepsTheId(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newScimFixture(t, "scim-kept")
+		ended := self.newPerson(t, "scim-kept-ended")
+		endedScimUserId := self.provision(t, ended)
+		older := self.invite(t, ended, 30)
+		late := self.newPerson(t, "scim-kept-late")
+		lateScimUserId := self.provision(t, late)
+		self.invite(t, late, 10)
+		self.forgetTheQueue()
+		newer := self.invite(t, ended, 30)
+		lateBearer := self.invite(t, late, 30)
+
+		status, answer, _ := self.setActive(t, endedScimUserId, false)
+		if status != http.StatusOK || answer["active"] != false {
+			t.Fatalf("the deactivation: %d %v", status, answer)
+		}
+		for what, inviteBearer := range map[string]string{"older": older, "newer": newer} {
+			if self.accepts(t, ended, inviteBearer) {
+				t.Fatalf("the %s invitation let in a person the IdP ended before they joined", what)
+			}
+		}
+
+		self.advance(2 * 24 * time.Hour)
+		member := self.accept(t, late, lateBearer)
+		connect.AssertEqual(t, member.MemberId, lateScimUserId)
+		self.deactivate(t, late, lateScimUserId, member.MemberId, self.addClient(t, member))
 	})
 }
 

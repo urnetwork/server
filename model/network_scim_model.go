@@ -365,6 +365,16 @@ func networkScimUserCreateOfEmailInTx(ctx context.Context, tx server.PgTx, netwo
 	return
 }
 
+// The id the team's IdP knows the person of email by, nil for a person it has not provisioned, in tx: the queue's, or once
+// that has forgotten the provisioning the one any unexpired invitation to the address keeps, which a new one keeps too: the
+// IdP ends the person's invitations by it, and the older one may expire first.
+func networkScimUserIdOfEmailInTx(ctx context.Context, tx server.PgTx, networkId server.Id, email string, now time.Time) *server.Id {
+	if scimUserId := networkScimUserCreateOfEmailInTx(ctx, tx, networkId, email, now); scimUserId != nil {
+		return scimUserId
+	}
+	return networkInviteScimUserIdOfEmailInTx(ctx, tx, networkId, email, now)
+}
+
 // The id the team's IdP was answered for the person whose join of networkId as email this transaction makes, taken once:
 // the join's member_id, nil for a person no IdP provisioned. An IdP keeps the id its POST /Users was answered and names
 // nobody by another (RFC 7643 §3.1), so a member under a new one would be out of the reach of its active=false (§7.6).
@@ -373,12 +383,11 @@ func networkScimUserCreateOfEmailInTx(ctx context.Context, tx server.PgTx, netwo
 // join accepts and also where it accepts none, a first IdP sign-in. A member_id is one join's alone: the id leaves the
 // queue and every invitation here, so a removed person who joins again has another.
 func takeNetworkScimUserIdInTx(ctx context.Context, tx server.PgTx, networkId server.Id, email string, now time.Time) *server.Id {
-	scimUserId := networkScimUserCreateOfEmailInTx(ctx, tx, networkId, email, now)
-	if scimUserId != nil {
-		RemoveNetworkScimChangeInTx(ctx, tx, networkId, *scimUserId)
-	} else if scimUserId = networkInviteScimUserIdOfEmailInTx(ctx, tx, networkId, email, now); scimUserId == nil {
+	scimUserId := networkScimUserIdOfEmailInTx(ctx, tx, networkId, email, now)
+	if scimUserId == nil {
 		return nil
 	}
+	RemoveNetworkScimChangeInTx(ctx, tx, networkId, *scimUserId)
 	if server.SidecarInviteScimUserLinked() {
 		server.RaisePgResult(tx.Exec(
 			ctx,
