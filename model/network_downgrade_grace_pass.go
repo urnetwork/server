@@ -210,7 +210,9 @@ const (
 
 // One run of the pass at now, from after in network order. Gauges count the networks this run looked at. A network
 // whose step fails is counted and left to the next run, so it never keeps the networks after it from their warnings;
-// a run whose ctx ended, or whose every step failed, as with no database, answers the error for the task's own retry.
+// a run whose ctx ended, or whose every step failed, as with no database, answers the error for the task's own retry. A
+// run that starts past the first page answers no failed step's error: its retry would start at the same after, and a
+// network that always fails, alone on the last page, would keep the pass from the first pages for ever.
 func RunDowngradeGracePass(
 	ctx context.Context,
 	now time.Time,
@@ -265,7 +267,7 @@ func RunDowngradeGracePass(
 	for _, reason := range []string{downgradeGraceOverdueWarnings, downgradeGraceOverdueMode, downgradeGraceOverdueQueue, downgradeGraceOverdueFailed} {
 		downgradeGraceOverdueGauge.WithLabelValues(reason).Set(float64(overdue[reason]))
 	}
-	if result.FailedCount < result.LookedCount {
+	if after != nil || result.FailedCount < result.LookedCount {
 		returnErr = nil
 	}
 	if pageSize <= len(networkIds) {
