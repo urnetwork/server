@@ -486,6 +486,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /approval/cancel":                         routeAccessClient,   // an approver's signed cancel of its own decision's uses (§16.6)
 	"GET /network/bridge/share/([^/]+)":             routeAccessClient,   // a sidecar of either network of the share (§17.16)
 	"PUT /network/bridge/share/([^/]+)":             routeAccessClient,   // a sidecar's own network's sealed table (§17.16)
+	"DELETE /network/bridge/share/([^/]+)":          routeAccessClient,   // a member's own device of either network ends the share (§8.11, §17.16)
 	"POST /network/config/delta":                    routeAccessClient,   // a signed statement, verified at the tip (§7.9)
 	"POST /network/config/projection":               routeAccessClient,   // a config writer's signed base (§7.9)
 	"GET /network/config/projection":                routeAccessClient,   // the network's log, which the caller verifies (§7.9)
@@ -734,6 +735,8 @@ var strictExpRoutes = map[string]bool{
 	// §17.16's share tables (BRIDGE-M6-02)
 	"GET /network/bridge/share/([^/]+)": true,
 	"PUT /network/bridge/share/([^/]+)": true,
+	// a share's end (§8.11)
+	"DELETE /network/bridge/share/([^/]+)": true,
 	// §7.9's authorization log (TEAM-M2-13); an unadmitted client reads it and
 	// posts a recovery-signed statement only (the controller)
 	"POST /network/config/delta":      true,

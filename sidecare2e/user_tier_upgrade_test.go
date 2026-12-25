@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
@@ -29,6 +30,9 @@ const (
 	userTierUpgradeRetry  = "an upgrade during the store's billing retry"
 	userTierUpgradeStripe = "Compute Pro to Compute Ultra on Stripe"
 	userTierUpgradeBack   = "Compute Pro again at the renewal"
+
+	// Stripe's event of a plan changed, cancelled or kept
+	userTierUpdatedEvent = "customer.subscription.updated"
 
 	// what the network's config calls the phone that bought its plan
 	userTierUpgradeIphone = "danas-iphone"
@@ -253,6 +257,37 @@ func runUserTierUpgrade(t *testing.T) {
 			t.Fatalf("undoing the move down billed the invoices %v", after)
 		}
 		requirePeriod(sidecar.ComputeTierUltra, endMs)
+		world.requireGrants(ctx, laptop, sidecar.ComputeMarketStripe, proGrant, movedUp)
+
+		// he cancels on Stripe's page, and every screen says the plan is ending; keeping it after all renews it again,
+		// says so before he answers, and charges and credits nothing
+		stripeSays := func(ends bool) {
+			t.Helper()
+			event := world.stripe.Events().Last(userTierUpdatedEvent)
+			for range 2 {
+				if status, err := world.stripe.Events().Deliver(ctx, event.Id); err != nil || status != http.StatusOK {
+					t.Fatalf("deliver Stripe's %s: HTTP %d, %v", userTierUpdatedEvent, status, err)
+				}
+			}
+			if set := world.stripe.Subscription(subscriptionId)["cancel_at_period_end"]; set != ends {
+				t.Fatalf("Stripe ends Sam's plan with its month: %v, want %t", set, ends)
+			}
+		}
+		if err := world.stripe.EndSubscriptionAtPeriodEnd(subscriptionId, true); err != nil {
+			t.Fatal(err)
+		}
+		stripeSays(true)
+		if period := readUserTiers(t, laptop.app).Period; period == nil || period.Tier != sidecar.ComputeTierUltra.String() || period.State != "ending" || period.EndMs != endMs {
+			t.Fatalf("Sam's laptop shows the cancelled plan as %+v", period)
+		}
+		shell.confirm(t, ctx, "Compute Ultra was cancelled and renews again on "+end.Format("Jan 2, 2006")+"; nothing is charged today.", "compute", "plan", "ultra")
+		requirePeriod(sidecar.ComputeTierUltra, endMs)
+		stripeSays(false)
+		requirePeriod(sidecar.ComputeTierUltra, endMs)
+		renewsAt(9_999)
+		if after := world.stripe.SubscriptionInvoices(subscriptionId); len(after) != 2 {
+			t.Fatalf("keeping the cancelled plan billed the invoices %v", after)
+		}
 		world.requireGrants(ctx, laptop, sidecar.ComputeMarketStripe, proGrant, movedUp)
 
 		// and down for good
