@@ -47,6 +47,13 @@ func (computeT3StorageSampler) StorageSample(ctx context.Context, after *operato
 	return samples, nil
 }
 
+// Has no plan include storage, so every byte is paid from the credit: what these tests count. What a plan includes is
+// compute_storage_included_t3_test.go's.
+func (self *computeT3) noStorageIncluded() {
+	self.t.Helper()
+	self.t.Cleanup(servermodel.Testing_SetNetworkStorageIncluded(0, 0))
+}
+
 // The network's hosted bytes as network_quota_state holds them, on no compute tier.
 func (self *computeT3Ledger) stored(storedByteCount int64) {
 	self.t3.t.Helper()
@@ -77,6 +84,7 @@ func (self *computeT3Ledger) hosted(storedByteCount int64, tierState model.Compu
 func TestComputeStorageChargesTheHostedStoreHourly(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
+		t3.noStorageIncluded()
 		dana := newComputeT3Ledger(t3)
 		dana.credit(model.ComputeLotKindPurchase, computeT3Usd(5), time.Now().Add(-72*time.Hour), nil)
 		dana.hosted(120_000_000_000, model.ComputeTierStateActive)
@@ -199,6 +207,7 @@ func TestComputeStorageChargesTheHostedStoreHourly(t *testing.T) {
 func TestComputeStorageCreditExpirySuspendsKeptCopies(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
+		t3.noStorageIncluded()
 		computeT3RenewRegister()
 		ledger := newComputeT3Ledger(t3)
 		networkId := connect.Id(ledger.networkId)

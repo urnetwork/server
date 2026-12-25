@@ -5,7 +5,8 @@
 // While no person's app can bring a hosted store home (NetworkLogLocalSettings.MoveHome;
 // network_log_hosted.go) no suspension is due, however old: the hosted copy is the only
 // one, so it stays, read-only (network_storage_charge_model.go; owner decision 1203).
-// Once it can, sidecar's ledger settings count the days (StorageMoveHomeTime).
+// Once it can, sidecar's ledger settings count the days (StorageMoveHomeTime). None is due either for a network that
+// stores no more than its plan includes (network_storage_included.go).
 package model
 
 import (
@@ -61,7 +62,8 @@ func storageSuspensionDueInTx(ctx context.Context, tx server.PgTx, networkId ser
 		WHERE account.network_id = $1 AND account.state = $2
 			AND account.state_time IS NOT NULL AND account.storage_warned_time IS NOT NULL
 			AND account.storage_warned_lead_days IS NOT NULL AND account.storage_deleted_time IS NULL
-			AND `+networkStorageOnCreditsSql(3)+lock, networkId, int16(sidecarmodel.ComputeAccountStateSuspended), now.UTC())
+			AND `+networkStorageOnCreditsSql(3)+`
+			AND `+networkStorageIncludedSql(`state.network_id`, `$3`, 0)+` < state.stored_byte_count`+lock, networkId, int16(sidecarmodel.ComputeAccountStateSuspended), now.UTC())
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
 			var days int32

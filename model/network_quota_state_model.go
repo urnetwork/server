@@ -39,9 +39,9 @@ import (
 // GetQuotaOverLimit is Quota.OverLimit's answer, which evs and sockets re-read every 5 s. Storage
 // refusals ship dark: while enforce_sidecar_limits is false the storage map holds no network over its
 // limit and no limit row is read. The spent map never goes dark, since an empty balance refuses as escrow
-// does (§20.5), and neither does a network whose hosted storage is on credits while its compute account
-// is suspended (DESIGN-SECOND-PASS.md §48.11, network_storage_charge_model.go), which the storage map
-// names whatever the switch says. A network over storage but holding balance is in the storage map only,
+// does (§20.5), and neither does a network that stores more than its plan includes and has no credit to
+// pay for it (DESIGN-SECOND-PASS.md §48.11, network_storage_included.go), which the storage map names
+// whatever the switch says. A network over storage but holding balance is in the storage map only,
 // so a Find does not answer it quota (SOCK reading 9).
 
 // Refused: this binary does not link MG2, so network_quota_state does not exist for it.
@@ -165,9 +165,9 @@ func networkPlanStorageLimitByteCount(tier NetworkTier, limits *ProSidecarLimits
 // (§20.7's limit row as entry 23 amends it; DESIGN-SECOND-PASS.md §48.11; network_storage_plan_model.go):
 // with nil hosting the plan's own limit (networkPlanStorageLimitByteCount); else a network whose hosted bytes
 // are on credits answers none, the balance's own bound in place of Team's pool and its 2 TiB refusal, and a
-// Pro network on none answers 0, its plan including no hosted storage, while Community keeps its none. A Pro network
-// whose log our servers held already keeps the plan's limit it had, until the person moved it home (owner decision 1188;
-// network_log_hosted.go). A network_sidecar_limit row for `storage` (hasRow) binds wherever a network may hold hosted
+// Pro network on none answers 0, its storage being on its own devices, while Community keeps its none. A Pro network
+// whose log our servers hold answers none too: past what Pro includes its credit pays (owner decision 1341;
+// network_storage_included.go), until the person moved it home (owner decision 1188; network_log_hosted.go). A network_sidecar_limit row for `storage` (hasRow) binds wherever a network may hold hosted
 // bytes, as it did.
 func networkStorageLimitByteCount(tier NetworkTier, limits *ProSidecarLimits, team *ProTeamConfig, hosting *networkStorageHosting, hasRow bool) int64 {
 	if hosting == nil {
@@ -179,10 +179,8 @@ func networkStorageLimitByteCount(tier NetworkTier, limits *ProSidecarLimits, te
 		return networkPlanStorageLimitByteCount(tier, limits, team)
 	case hasRow:
 		return limits.Limit(quotaStorageLimitKey)
-	case onCredits:
+	case onCredits || hosting.logStays:
 		return proSidecarLimitNone
-	case hosting.logStays:
-		return networkPlanStorageLimitByteCount(tier, limits, team)
 	default:
 		return 0
 	}
@@ -643,10 +641,9 @@ func GetQuotaOverLimit(ctx context.Context) (*sidecar.QuotaOverLimit, error) {
 			overLimit.SpentNetworkIdRefusals[connect.Id(row.networkId)] = networkSpentRefusal()
 		}
 	}
-	// a suspended compute account's hosted store is read-only whatever the switch says (§48.11)
-	addQuotaStorageSuspended(overLimit, getQuotaStorageSuspended(ctx))
-	// and so is one whose retention reserve the balance did not fund (§48.11's retention reserve)
-	addQuotaStorageSuspended(overLimit, getQuotaStorageReserveUnfunded(ctx))
+	// what lies above the plan's included storage is read-only whatever the switch says, while the compute account is
+	// suspended or its credit does not fund the retention reserve (§48.11; owner decision 1341)
+	addQuotaStorageUnpaid(overLimit, getQuotaStorageUnpaid(ctx))
 	for networkId, grace := range getQuotaOverLimitGraces(ctx) {
 		overLimit.GraceNetworks[connect.Id(networkId)] = grace
 	}
