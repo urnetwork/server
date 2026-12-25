@@ -34,6 +34,24 @@ var agentKeySpecOwnAnswerRoutes = map[string]bool{
 	"POST /sn/wallet/network-consent/history":   true,
 	"POST /sn/wallet/hotkey-consent/history":    true,
 	"POST /sn/wallet/hotkey-delegation/history": true,
+	// signs in the person whose address it is, whatever bearer came along
+	"POST /auth/sso-discover": true,
+	// a Team's SCIM bearer is a credential of its own kind, and any other is answered 401
+	"GET /scim/v2/([^/]+)/ServiceProviderConfig": true,
+	"GET /scim/v2/([^/]+)/ResourceTypes":         true,
+	"GET /scim/v2/([^/]+)/Schemas":               true,
+	"GET /scim/v2/([^/]+)/Users":                 true,
+	"POST /scim/v2/([^/]+)/Users":                true,
+	"GET /scim/v2/([^/]+)/Users/([^/]+)":         true,
+	"PUT /scim/v2/([^/]+)/Users/([^/]+)":         true,
+	"PATCH /scim/v2/([^/]+)/Users/([^/]+)":       true,
+	"DELETE /scim/v2/([^/]+)/Users/([^/]+)":      true,
+	"GET /scim/v2/([^/]+)/Groups":                true,
+	"POST /scim/v2/([^/]+)/Groups":               true,
+	"GET /scim/v2/([^/]+)/Groups/([^/]+)":        true,
+	"PUT /scim/v2/([^/]+)/Groups/([^/]+)":        true,
+	"PATCH /scim/v2/([^/]+)/Groups/([^/]+)":      true,
+	"DELETE /scim/v2/([^/]+)/Groups/([^/]+)":     true,
 }
 
 // agentKeySpecRefusals returns the routes, by "METHOD pattern", the spec says
@@ -49,7 +67,7 @@ func agentKeySpecRefusals(t *testing.T) map[string]bool {
 	}
 	// the client token refusals, one status, say they refuse an agent key too
 	refs := map[string]bool{agentKeyRefused: true}
-	for _, name := range []string{"ClientJwtRefused", "EmbedClientJwtRefused"} {
+	for _, name := range []string{"ClientJwtRefused", "EmbedClientJwtRefused", "SidecarProofRefused"} {
 		if description, _ := asMap(responses[name])["description"].(string); !strings.Contains(description, "`AgentKeyRefused`") {
 			t.Fatalf("%s does not say that an agent key is refused too", name)
 		}
@@ -70,7 +88,10 @@ func agentKeySpecRefusals(t *testing.T) map[string]bool {
 			continue
 		}
 		key := routeAccessKey(route)
-		ref, _ := asMap(asMap(operation["responses"])["403"])["$ref"].(string)
+		refused := asMap(asMap(operation["responses"])["403"])
+		ref, _ := refused["$ref"].(string)
+		// a route with refusals of its own says in their text that an agent key is refused too
+		description, _ := refused["description"].(string)
 		switch {
 		case agentKeyRoutes[key]:
 			if ref == agentKeyRefused {
@@ -78,7 +99,7 @@ func agentKeySpecRefusals(t *testing.T) map[string]bool {
 			}
 		case agentKeySpecOwnAnswerRoutes[key]:
 			ownAnswers[key] = true
-		case !refs[ref]:
+		case !refs[ref] && !strings.Contains(description, "`AgentKeyRefused`"):
 			t.Errorf("%s refuses an agent key, and the spec's 403 (%q) does not say so", key, ref)
 		default:
 			refusals[key] = true

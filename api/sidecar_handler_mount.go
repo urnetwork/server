@@ -290,6 +290,9 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 		if err := clientSession.Auth(r); err != nil {
 			if errors.Is(err, session.ErrAuthUnavailable) {
 				self.writeRefusal(w, &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnavailableRetryAfter})
+			} else if errors.Is(err, session.ErrAgentKeyRouteRefused) {
+				// it signed in, and never calls these routes: every route's answer to it, never 401
+				http.Error(w, session.AgentKeyRouteRefusedMessage, http.StatusForbidden)
 			} else {
 				self.writeRefusal(w, &computeApiMountRefusal{status: http.StatusUnauthorized, code: computeApiRefusalUnauthenticated})
 			}
