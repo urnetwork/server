@@ -110,7 +110,7 @@ func TestE2eReleaseKitChecksRootsCopyAgain(t *testing.T) {
 		changed := []string{}
 		var failed error
 		on.OnExec(1, func(exec *computer.Exec) bool {
-			return exec.Path == "/usr/bin/sudo" && slices.Contains(exec.Argv, "0644")
+			return exec.Path == "/usr/bin/sudo" && slices.Contains(exec.Argv, "-P")
 		}, func(exec *computer.Exec) computer.Action {
 			cached := exec.Argv[len(exec.Argv)-2]
 			data, err := on.ReadFile(cached)
