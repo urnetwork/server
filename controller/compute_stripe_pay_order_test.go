@@ -615,6 +615,31 @@ func TestComputeTierMoveUpCreditsWhatItCharges(t *testing.T) {
 	})
 }
 
+// The metadata of a change made before it named its month, or read in the month before, leaves the month's start to be
+// counted back from its end. A month that ends on March 31 began on February 28, not on a day of March, or a move within it
+// would be credited more than it charged.
+func TestComputeTierMoveUpCountsItsMonthBackByTheCalendar(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		self := newTestComputePayOnce(tb, "month-back")
+		const mini, ultra = sidecar.ComputeTierMini, sidecar.ComputeTierUltra
+		start, end := time.Date(2027, time.February, 28, 12, 0, 0, 0, time.UTC), time.Date(2027, time.March, 31, 12, 0, 0, 0, time.UTC)
+		changed := end.AddDate(0, 0, -20)
+		part := func(to int64, from int64) int64 {
+			return sidecarcontroller.ComputeTierRestOfMonth(to, from, int64(end.Sub(start)), int64(end.Sub(changed)))
+		}
+		want := part(testComputeTierGrantNanoUsd(ultra, testComputeCpu1HourNanoUsd), testComputeTierGrantNanoUsd(mini, testComputeCpu1HourNanoUsd))
+		for _, renewal := range []*computeStripeRenewal{
+			{tier: ultra, from: mini, changed: changed},
+			{tier: ultra, from: mini, changed: changed, periodStart: time.Date(2027, time.January, 31, 12, 0, 0, 0, time.UTC), periodEnd: start},
+		} {
+			credit, err := self.instance.tierUpgradeGrant(self.env, self.ctx, renewal, end, part(testComputePayOnceCents(ultra), testComputePayOnceCents(mini)))
+			if err != nil || credit != want {
+				tb.Fatalf("a move up 20 days before March 31, its month %s to %s, credits %d, %v, want %d", renewal.periodStart, renewal.periodEnd, credit, err, want)
+			}
+		}
+	})
+}
+
 // A card that does not pay a move leaves the plan as it is, with no word of a payment that failed; one that does not pay
 // the renewal puts it in Stripe's retry, and the failure's event, come again once the month is paid, takes nothing back.
 func TestComputeTierFailedPaymentIsTheRenewals(t *testing.T) {
