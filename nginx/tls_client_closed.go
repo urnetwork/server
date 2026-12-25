@@ -27,10 +27,10 @@ var ErrTlsClientClosed = errors.New(TlsClientClosedMessage)
 
 // Whether conn's peer has closed its sending side, or reset the connection,
 // and everything it sent before that is read: a non-blocking MSG_PEEK finds
-// the end of the stream or an error. It takes nothing from the socket. A peer
+// the end of the stream or the reset. It takes nothing from the socket. A peer
 // whose close has not arrived counts as there, and so does any connection with
-// bytes left to read or without a socket. conn may wrap its socket with
-// NetConn, as crypto/tls does.
+// bytes left to read, without a socket, or whose socket answers anything else.
+// conn may wrap its socket with NetConn, as crypto/tls does.
 func tlsClientClosed(conn net.Conn) bool {
 	for {
 		if syscallConn, ok := conn.(syscall.Conn); ok {
@@ -47,7 +47,8 @@ func tlsClientClosed(conn net.Conn) bool {
 				if peekErr == nil {
 					closed = n == 0
 				} else {
-					closed = peekErr != syscall.EAGAIN && peekErr != syscall.EWOULDBLOCK
+					// any other error says nothing about the client
+					closed = peekErr == syscall.ECONNRESET
 				}
 				// never wait for readiness: one non-blocking look decides
 				return true

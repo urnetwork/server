@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -269,5 +270,30 @@ func TestTheFrontSeesBehindTheSplitThatAClientHasClosed(t *testing.T) {
 	}
 	if signCount := signCount.Load(); signCount != 0 {
 		t.Errorf("the front signed %d handshakes for a client that closed", signCount)
+	}
+}
+
+// A connection whose descriptor is one end of a pipe.
+type tlsPipeDescriptorConn struct {
+	net.Conn
+	file *os.File
+}
+
+func (self *tlsPipeDescriptorConn) SyscallConn() (syscall.RawConn, error) {
+	return self.file.SyscallConn()
+}
+
+// A look that fails for another reason than a reset says nothing about the client, and
+// the handshake goes on. Any error used to count as a client that has closed.
+func TestALookThatFailsLeavesTheClientToTheHandshake(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	// a pipe is no socket, so the look at it fails
+	if tlsClientClosed(&tlsPipeDescriptorConn{file: reader}) {
+		t.Error("a look that failed counts as a client that has closed")
 	}
 }
