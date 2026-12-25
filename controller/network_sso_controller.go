@@ -402,10 +402,21 @@ func (self *httpNetworkOidcClient) AuthorizationUrl(ctx context.Context, idp *mo
 
 // The claims of an IdP's ID token api reads.
 type networkOidcIdTokenClaims struct {
-	Nonce         string `json:"nonce"`
-	Email         string `json:"email"`
-	EmailVerified bool   `json:"email_verified"`
+	Nonce         string                   `json:"nonce"`
+	Email         string                   `json:"email"`
+	EmailVerified networkOidcEmailVerified `json:"email_verified"`
 	gojwt.RegisteredClaims
+}
+
+// OpenID Connect's email_verified, true alone. Some IdPs write it as the text
+// "true", which a bool would refuse with the whole ID token, and so the
+// person's sign-in; anything else names an address the IdP did not verify.
+type networkOidcEmailVerified bool
+
+func (self *networkOidcEmailVerified) UnmarshalJSON(valueJson []byte) error {
+	value := string(valueJson)
+	*self = networkOidcEmailVerified(value == "true" || value == `"true"`)
+	return nil
 }
 
 func (self *httpNetworkOidcClient) Exchange(ctx context.Context, idp *model.NetworkIdp, flow *model.NetworkSsoFlow, code string) (*model.NetworkOidcIdentity, error) {
@@ -484,5 +495,5 @@ func VerifyNetworkOidcIdToken(idToken string, keySet *jose.JSONWebKeySet, idp *m
 	if claims.Subject == "" || model.DefaultNetworkIdpSettings().SubMaxLength < len(claims.Subject) {
 		return nil, errors.New("the ID token names no sub")
 	}
-	return &model.NetworkOidcIdentity{Sub: claims.Subject, Email: claims.Email, EmailVerified: claims.EmailVerified}, nil
+	return &model.NetworkOidcIdentity{Sub: claims.Subject, Email: claims.Email, EmailVerified: bool(claims.EmailVerified)}, nil
 }

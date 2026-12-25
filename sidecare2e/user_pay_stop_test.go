@@ -496,6 +496,7 @@ func (self *userPay7StockRun) cutBroker(world *computeLedgerStripeFixture, act f
 	self.checked.Faults++
 }
 
+// Marks the run as complete. A run by itself has nothing to mark.
 func (self *userPay7StockRun) finish() {
 	if self != nil {
 		self.completed = true

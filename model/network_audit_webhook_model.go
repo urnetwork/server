@@ -29,7 +29,9 @@ package model
 //	          no webhook is added and none is delivered: it fails closed
 //
 // A webhook starts at its network's newest event, so it is sent what happens
-// from its creation on, its own creation first. Events are never changed by
+// from its creation on, its own creation first. A network whose every event aged
+// out writes its next one as seq 1 again, and its webhooks start over with it
+// (restartNetworkAuditWebhooksInTx). Events are never changed by
 // delivery, and the log read is the same whether or not a webhook took them.
 // A new webhook owes Owners and Admins the network authority notice (§7.8).
 //
@@ -332,8 +334,10 @@ func init() {
 }
 
 // The checks both audit routes make before their own work: MG1 and MG6, a
-// network credential, an admin token's all scope, and the team tier.
-func (self *networkAudits) admit(clientSession *session.ClientSession, refusedMessage string) error {
+// network credential, an admin token's all scope, and a team, on the team tier
+// where the call sends its events to a new place. A lapsed team still reads its
+// log, and still ends a webhook its events go on to.
+func (self *networkAudits) admit(clientSession *session.ClientSession, refusedMessage string, gives bool) error {
 	if !server.SidecarMg1Linked() || !server.SidecarMg6Linked() {
 		return fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkTeamsUnavailableMessage)
 	}
@@ -344,7 +348,11 @@ func (self *networkAudits) admit(clientSession *session.ClientSession, refusedMe
 	if err := requireAdminCommandTeamScope(clientSession); err != nil {
 		return err
 	}
-	return self.requireTeamTier(clientSession.Ctx, byJwt.NetworkId)
+	tierErr := self.requireTeamTier(clientSession.Ctx, byJwt.NetworkId)
+	if gives {
+		return tierErr
+	}
+	return allowTeamOffTier(clientSession.Ctx, byJwt.NetworkId, tierErr)
 }
 
 // GET /network/admin-events?after=<seq>&limit=<n> (§7.11): the caller's
@@ -359,7 +367,7 @@ func GetNetworkAdminEventsForSession(args *GetNetworkAdminEventsArgs, clientSess
 }
 
 func (self *networkAudits) getEvents(args *GetNetworkAdminEventsArgs, clientSession *session.ClientSession) (*GetNetworkAdminEventsResult, error) {
-	if err := self.admit(clientSession, networkAdminEventsRefusedMessage); err != nil {
+	if err := self.admit(clientSession, networkAdminEventsRefusedMessage, false); err != nil {
 		return nil, err
 	}
 	ctx := clientSession.Ctx
@@ -556,13 +564,13 @@ func SetNetworkAuditWebhook(args *NetworkAuditWebhookArgs, clientSession *sessio
 }
 
 func (self *networkAudits) setWebhook(args *NetworkAuditWebhookArgs, clientSession *session.ClientSession) (*NetworkAuditWebhookResult, error) {
-	if err := self.admit(clientSession, networkAuditWebhooksRefusedMessage); err != nil {
+	add := args.Url != ""
+	if err := self.admit(clientSession, networkAuditWebhooksRefusedMessage, add); err != nil {
 		return nil, err
 	}
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
 	adminCommand := clientSession.AdminCommand
-	add := args.Url != ""
 	webhookId := server.NewId()
 	var signingKey []byte
 	argsMessage := ""
@@ -954,6 +962,26 @@ func (self *networkAudits) settleDelivered(ctx context.Context, webhookId server
 		settled = tag.RowsAffected() == 1
 	}, server.TxReadCommitted)
 	return
+}
+
+// Starts a network's webhooks over at the log's seq 1, whose first event the
+// caller writes in tx: every event before it aged out (§7.11's 400 days), so a
+// webhook that kept the old log's place would be sent nothing until the new log
+// grew past it. A receiver tells the new log from the old by that first event's
+// prev_sha256, 32 zero bytes. Does nothing in a binary that does not link MG6.
+func restartNetworkAuditWebhooksInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
+	if !server.SidecarMg6Linked() {
+		return
+	}
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE network_audit_webhook
+			SET delivered_seq = 0, next_time = NULL, fail_time = NULL
+			WHERE network_id = $1 AND 0 < delivered_seq
+		`,
+		networkId,
+	))
 }
 
 // Records a failed delivery at now. Within RetryWindow of the run's start the

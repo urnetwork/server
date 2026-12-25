@@ -29,6 +29,7 @@ type tierSheetPlan struct {
 	credits int64
 }
 
+// The plans as the app's sheet and the site show them.
 func tierSheetPlans() []*tierSheetPlan {
 	return []*tierSheetPlan{
 		{plan: "community", name: "Community", site: "Community"},
@@ -40,6 +41,7 @@ func tierSheetPlans() []*tierSheetPlan {
 	}
 }
 
+// The price as a person reads it.
 func (self *tierSheetPlan) price() string {
 	if self.cents%100 == 0 {
 		return fmt.Sprintf("$%d", self.cents/100)

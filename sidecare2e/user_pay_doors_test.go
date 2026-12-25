@@ -142,8 +142,10 @@ func newUserPayDoors(ctx context.Context, world *computeLedgerStripeFixture, bin
 	return self
 }
 
+// The device behind the doors.
 func (self *userPayDoors) deviceId() sidecar.Id { return self.binding.SidecarId }
 
+// Closes the doors, the last first.
 func (self *userPayDoors) close() {
 	for _, close := range slices.Backward(self.closes) {
 		close()

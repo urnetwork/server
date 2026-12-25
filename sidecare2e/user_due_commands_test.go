@@ -204,9 +204,11 @@ func runDueCommandWorld(t *testing.T, caseId, name string, count int, run func(c
 			place.id = guest.Identity().SidecarId
 			place.relay = &userTeeRelay{ctx: ctx, binding: place.room.binding, phoneId: desk.Identity().SidecarId, enclave: place.id}
 			place.host.following(func(sample *sidecar.HarnessHostSample) {
-				place.stateLock.Lock()
-				sample.Load = place.load
-				place.stateLock.Unlock()
+				func() {
+					place.stateLock.Lock()
+					defer place.stateLock.Unlock()
+					sample.Load = place.load
+				}()
 				for _, command := range place.room.system.running() {
 					if strings.Contains(command, "job ") {
 						sample.Load = 1
@@ -271,9 +273,11 @@ func (self *dueCommandWorld) refuseRead(ctx context.Context, qualification *dueC
 		return
 	}
 	other, refused := self.rooms[1], make(chan struct{})
-	other.stateLock.Lock()
-	other.refuse = refused
-	other.stateLock.Unlock()
+	func() {
+		other.stateLock.Lock()
+		defer other.stateLock.Unlock()
+		other.refuse = refused
+	}()
 	job := self.send(ctx, "refused", 600)
 	select {
 	case <-refused:

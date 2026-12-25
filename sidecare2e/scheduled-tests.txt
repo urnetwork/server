@@ -132,6 +132,7 @@ user stack store sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserNet1Desktop tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Tun tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Names
 user stack hosted sidecare2e TestE2eUserFind1 tags=sidecar_native_s5
@@ -260,6 +261,7 @@ user stack hosted sidecare2e TestE2eUserRec3HostedInterruptions
 user stack hosted sidecare2e TestE2eUserBot4
 user stack hosted sidecare2e TestE2eUserBot4Shared
 user stack hosted sidecare2e TestE2eUserBot4Terminal
+user stack hosted sidecare2e TestE2eUserBot4DesktopApp
 user stack hosted sidecare2e TestE2eUserBot4Storage
 user stack hosted sidecare2e TestE2eUserBot4OtherWriter
 user stack store sidecare2e TestE2eUserBot4 tags=sidecar_native_s5
@@ -414,6 +416,7 @@ user stack store sidecare2e TestE2eUserHome3OlderHead tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3StoreFull tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3TwoClaimants tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3IslandsMoveIn tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome3PhoneVpnMovesOver tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4RoomRunsOut tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4MailMerges tags=sidecar_native_s5
@@ -951,6 +954,7 @@ user stack default sidecare2e TestE2eUserTmpl6Notes
 user stack default sidecare2e TestE2eUserTmpl7Pins
 user stack default sidecare2e TestE2eUserTmpl8
 user stack default sidecare2e TestE2eUserTmpl8Attempts
+user stack default sidecare2e TestE2eUserTmpl8ToolFixes
 user stack default sidecare2e TestE2eUserTmpl9
 user stack default sidecare2e TestE2eUserTmpl9Marks
 user stack default sidecare2e TestE2eUserTmpl10Guardrails

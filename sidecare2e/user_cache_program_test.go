@@ -82,6 +82,8 @@ func cache14Respond(t testing.TB, repoId func() sidecar.Id) func(call *computete
 	}
 }
 
+// CACHE-14 on the stock runner: three days of Dana's digest, of which two share a head and the third writes its own
+// once.
 func runUserCache14(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readCacheStackRun(t, "CACHE-14")
@@ -299,6 +301,7 @@ func writeCache14File(t testing.TB, path string) {
 	}
 }
 
+// The part of a call that a later run may share: its tools and its system text.
 func readCache14Head(t testing.TB, call *computetest.FakeInferenceCall) *cache14Head {
 	t.Helper()
 	body := &cache11MessagesBody{}

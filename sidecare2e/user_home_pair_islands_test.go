@@ -39,6 +39,7 @@ type home2Islands struct {
 	phoneId  sidecar.Id
 }
 
+// The laptop and the phone, each on an island of its own.
 func newHome2Islands(t testing.TB, world *userVariantWorld) *home2Islands {
 	t.Helper()
 	laptopId, err := sdk.ParseId(world.Laptop.Binding.SidecarId.String())

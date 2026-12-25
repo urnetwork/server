@@ -51,6 +51,7 @@ type notice8Gate struct {
 	restore []func()
 }
 
+// Opens or shuts the switch for everyone, and names the networks that preview.
 func (self *notice8Gate) set(open bool, previewIds ...server.Id) {
 	settings := self.world.settings
 	lines := slices.Clone(settings.SidecarYamlLines)
@@ -80,6 +81,7 @@ type notice8Keys struct {
 	calls     int
 }
 
+// Counts the call, and keeps the value in memory.
 func (self *notice8Keys) PutSecret(name string, valueBase64 string) int32 {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -88,6 +90,7 @@ func (self *notice8Keys) PutSecret(name string, valueBase64 string) int32 {
 	return sdk.SidecarForwardKeyStoreOk
 }
 
+// Counts the call, and answers the value or that there is none.
 func (self *notice8Keys) GetSecret(name string) *sdk.SidecarForwardSecret {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -98,6 +101,7 @@ func (self *notice8Keys) GetSecret(name string) *sdk.SidecarForwardSecret {
 	return &sdk.SidecarForwardSecret{Status: sdk.SidecarForwardSecretAbsent}
 }
 
+// Counts the call. A name that is absent is no error.
 func (self *notice8Keys) DeleteSecret(name string) int32 {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -174,6 +178,7 @@ func (self *notice8Android) startDevice(ctx context.Context, t testing.TB, forwa
 	self.device = device
 }
 
+// Closes the device, if one runs.
 func (self *notice8Android) stopDevice(ctx context.Context, t testing.TB) {
 	t.Helper()
 	if self.device == nil {
@@ -194,6 +199,7 @@ func (self *notice8Android) closeApp(ctx context.Context, t testing.TB) {
 	self.app = nil
 }
 
+// Closes the app and its device.
 func (self *notice8Android) close(ctx context.Context, t testing.TB) {
 	t.Helper()
 	if self.app != nil {
@@ -219,6 +225,7 @@ func (self *notice8Android) availability(ctx context.Context, t testing.TB) *sdk
 	}
 }
 
+// Holds that the gate is shut for reason, with no component offered.
 func (self *notice8Android) requireClosed(ctx context.Context, t testing.TB, reason string) {
 	t.Helper()
 	if answer := self.availability(ctx, t); answer.Available || answer.Reason != reason || answer.Components.Len() != 0 {

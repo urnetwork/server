@@ -42,6 +42,7 @@ type testComputePayOnce struct {
 	delivered map[string]bool
 }
 
+// A network with no tier on a fake Stripe, whose clock is the ledger's.
 func newTestComputePayOnce(t testing.TB, name string) *testComputePayOnce {
 	instance, _, env := newTestComputeRenew(t)
 	envClock, err := env.Clock()
@@ -64,6 +65,7 @@ func newTestComputePayOnce(t testing.TB, name string) *testComputePayOnce {
 	return self
 }
 
+// A card of the fake Stripe that pays or fails by behavior.
 func testComputePayOnceCard(label string, behavior computetest.FakeStripeCardBehavior) *computetest.FakeStripeCard {
 	return &computetest.FakeStripeCard{Label: label, Behavior: behavior}
 }
@@ -125,6 +127,7 @@ func (self *testComputePayOnce) paid(subscriptionId string) []int64 {
 	return cents
 }
 
+// Fails the case where the subscription's payments so far are not want, in cents and in order.
 func (self *testComputePayOnce) requirePaid(subscriptionId string, step string, want ...int64) {
 	self.t.Helper()
 	if got := self.paid(subscriptionId); !slices.Equal(got, want) {
@@ -132,11 +135,13 @@ func (self *testComputePayOnce) requirePaid(subscriptionId string, step string, 
 	}
 }
 
+// A month of tier, in cents.
 func testComputePayOnceCents(tier sidecar.ComputeTier) int64 {
 	product, _ := sidecar.ComputeStoreProductOfTier(nil, tier)
 	return product.PriceNanoUsd / computeStripeNanoUsdPerCent
 }
 
+// The subscription's one item as the fake Stripe holds it.
 func (self *testComputePayOnce) item(subscriptionId string) map[string]any {
 	return self.rail.Subscription(subscriptionId)["items"].(map[string]any)["data"].([]any)[0].(map[string]any)
 }
@@ -198,6 +203,7 @@ func (self *testComputePayOnce) granted(subscriptionId string) []int64 {
 	return grants
 }
 
+// Fails the case where the network's row is not tier on subscriptionId.
 func (self *testComputePayOnce) requireTier(step string, subscriptionId string, tier sidecar.ComputeTier) {
 	self.t.Helper()
 	row, err := model.ComputeTierGet(self.env, self.ctx, self.networkId)

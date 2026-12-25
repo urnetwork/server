@@ -449,6 +449,7 @@ func (self *userStore1Journey) awaitRepo(ctx context.Context, t testing.TB, nati
 	})
 }
 
+// The machine's own Git in dir, with ur's helper on its path.
 func (self *userStore1Journey) gitIn(native *userVariantNative, dir string) *userStartReturnGit {
 	return &userStartReturnGit{binary: self.git, dir: dir,
 		env: append(append([]string(nil), native.env...), "PATH="+self.tools+string(os.PathListSeparator)+os.Getenv("PATH"))}
@@ -470,6 +471,7 @@ func (self *userStore1Journey) clone(ctx context.Context, t testing.TB, native *
 	return clone
 }
 
+// The commit the clone stands at.
 func (self *userStore1Clone) head(ctx context.Context, t testing.TB) string {
 	t.Helper()
 	return self.run(ctx, t, "rev-parse", "HEAD")

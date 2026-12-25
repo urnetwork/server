@@ -525,6 +525,7 @@ type userWeb3SdkListener struct {
 	listener *sdk.SidecarSocketListener
 }
 
+// See net.Listener.
 func (self *userWeb3SdkListener) Accept() (net.Conn, error) {
 	socket, err := self.listener.Accept(0)
 	if err != nil {
@@ -533,10 +534,12 @@ func (self *userWeb3SdkListener) Accept() (net.Conn, error) {
 	return &userWeb3SdkConn{socket: socket}, nil
 }
 
+// See net.Listener.
 func (self *userWeb3SdkListener) Close() error {
 	return self.listener.Close()
 }
 
+// See net.Listener.
 func (self *userWeb3SdkListener) Addr() net.Addr {
 	return userWeb3SdkAddr(self.listener.GetAddr())
 }
@@ -544,8 +547,10 @@ func (self *userWeb3SdkListener) Addr() net.Addr {
 // An address as the sdk words it.
 type userWeb3SdkAddr string
 
+// See net.Addr.
 func (self userWeb3SdkAddr) Network() string { return "ur" }
 
+// See net.Addr.
 func (self userWeb3SdkAddr) String() string { return string(self) }
 
 // One accepted socket of the sdk's as net/http reads and writes a connection.
@@ -553,6 +558,7 @@ type userWeb3SdkConn struct {
 	socket *sdk.Socket
 }
 
+// See net.Conn.
 func (self *userWeb3SdkConn) Read(b []byte) (int, error) {
 	if len(b) == 0 {
 		return 0, nil
@@ -567,12 +573,16 @@ func (self *userWeb3SdkConn) Read(b []byte) (int, error) {
 	return copy(b, read.Data), err
 }
 
+// See net.Conn.
 func (self *userWeb3SdkConn) Write(b []byte) (int, error) { return self.socket.Write(b) }
 
+// See net.Conn.
 func (self *userWeb3SdkConn) Close() error { return self.socket.Close() }
 
+// See net.Conn.
 func (self *userWeb3SdkConn) LocalAddr() net.Addr { return userWeb3SdkAddr(self.socket.GetLocalAddr()) }
 
+// See net.Conn.
 func (self *userWeb3SdkConn) RemoteAddr() net.Addr {
 	return userWeb3SdkAddr(self.socket.GetRemoteAddr())
 }
@@ -585,14 +595,17 @@ func userWeb3Millis(deadline time.Time) int64 {
 	return max(deadline.UnixMilli(), 1)
 }
 
+// See net.Conn.
 func (self *userWeb3SdkConn) SetDeadline(deadline time.Time) error {
 	return self.socket.SetDeadlineMillis(userWeb3Millis(deadline))
 }
 
+// See net.Conn.
 func (self *userWeb3SdkConn) SetReadDeadline(deadline time.Time) error {
 	return self.socket.SetReadDeadlineMillis(userWeb3Millis(deadline))
 }
 
+// See net.Conn.
 func (self *userWeb3SdkConn) SetWriteDeadline(deadline time.Time) error {
 	return self.socket.SetWriteDeadlineMillis(userWeb3Millis(deadline))
 }

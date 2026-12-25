@@ -942,6 +942,11 @@ func (self *TlsCustomStore) progressInTx(ctx context.Context, tx server.PgTx, ca
 		return nil, nil
 	}
 	certId := server.Id(args.CertId)
+	if args.Event == sidecar.TlsCustomEventRelease && certId == (server.Id{}) && account.heldBy(caller, args.ClaimSeq, nil) {
+		// a key change that ended short of its end (17.2.13), whose claim names no row
+		freeTlsCustomLockInTx(ctx, tx, account.networkId, account.domain)
+		return nil, nil
+	}
 	if !account.heldBy(caller, args.ClaimSeq, &certId) {
 		return nil, tlsCustomRefusal(http.StatusConflict, sidecar.TlsCustomRefusalClaim)
 	}

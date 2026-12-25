@@ -40,6 +40,7 @@ type parTerminal struct {
 	read int
 }
 
+// Runs ur at the laptop's terminal, and follows what it shows.
 func (self *parStack) openTerminal(ctx context.Context, t testing.TB, args ...string) *parTerminal {
 	t.Helper()
 	return self.followTerminal(t, self.terminal.command(ctx, self.terminal.executable, args...))

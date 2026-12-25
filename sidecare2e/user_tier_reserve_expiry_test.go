@@ -116,6 +116,7 @@ func (self *tierExpiryWorld) runExpiry(ctx context.Context) map[string]pay3Billi
 	return mail
 }
 
+// Sends the account mail that waits, and answers it.
 func (self *tierExpiryWorld) deliverMail() []pay3BillingMail {
 	self.t.Helper()
 	start := len(self.mailbox.messages)

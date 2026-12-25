@@ -370,6 +370,7 @@ func (self *userPickSeat) awaitSessions(t testing.TB, ctx context.Context, when 
 	})
 }
 
+// The rows' models, in their order.
 func userPickIds(rows []*sidecar.InferPickerRow) []string {
 	ids := []string{}
 	for _, row := range rows {

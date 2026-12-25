@@ -30,11 +30,14 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -558,6 +561,8 @@ type rec7Port struct {
 	args    map[string]any
 	local   int
 	ends    time.Time
+	// What Dana's phone decides, as the session's first answer names it.
+	approvalId string
 	// The grant, once Dana gave it.
 	grantId string
 }
@@ -582,9 +587,11 @@ func (self *rec7World) ask(ctx context.Context, t testing.TB, vm *rec7Vm, servic
 	t.Helper()
 	port := &rec7Port{service: service, local: userNetFreePort(t), ends: ends}
 	port.args = map[string]any{"target": self.Laptop.Binding.SidecarId.String(), "port": service.Port(), "local_port": port.local, "expires": ends.UTC().Format(time.RFC3339)}
-	if filing := self.forward(t, vm, port); filing.Status != "approval_pending" || filing.ApprovalId == "" || filing.GrantId != "" || filing.ForwardId != "" {
+	filing := self.forward(t, vm, port)
+	if filing.Status != "approval_pending" || filing.ApprovalId == "" || filing.GrantId != "" || filing.ForwardId != "" {
 		t.Fatalf("the session's port did not wait for Dana: %+v", filing)
 	}
+	port.approvalId = filing.ApprovalId
 	self.checkShut(ctx, t, port, "before Dana's yes")
 	return port
 }
@@ -654,6 +661,71 @@ func (self *rec7World) refuse(ctx context.Context, t testing.TB, vm *rec7Vm, por
 		case <-waitCtx.Done():
 			t.Fatalf("Dana's no did not reach %s: %+v\n%s", vm.Name, filing, self.recentCalls(vm.Name))
 		}
+	}
+}
+
+// The call that Dana's no refused ran nothing, so her record holds no tool_call of it (RECORD.md 4.4). It holds what was
+// asked and what she said, each once: the VM's request, in the session's run, and her phone's signed no. No use of it.
+func (self *rec7World) checkDeclined(ctx context.Context, t testing.TB, vm *rec7Vm, run *inst1Run, port *rec7Port) {
+	t.Helper()
+	approvalId, err := sidecar.ParseId(port.approvalId)
+	if err != nil {
+		t.Fatalf("the approval of port %d is %q: %v", port.service.Port(), port.approvalId, err)
+	}
+	record, err := self.Phone.app.Core().Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := record.Reader()
+	if err := reader.Sync(ctx, self.VaultId); err != nil {
+		t.Fatalf("read Dana's vault on the phone: %v", err)
+	}
+	phoneId := self.Phone.app.Core().Identity().SidecarId
+	asked, declined, used := 0, 0, 0
+	entries, _ := reader.EntriesOfKinds(self.VaultId, 0, sidecar.RecordKindApproval, sidecar.RecordKindApprovalDecision, sidecar.RecordKindApprovalUse)
+	for _, entry := range entries {
+		if entry.State != sidecar.RecordEntryLive || entry.BodyInvalid {
+			t.Fatalf("the phone does not open the %s %s of Dana's vault: %s", entry.Kind(), entry.EntryId, entry.State)
+		}
+		header := entry.Header.Header
+		switch entry.Kind() {
+		case sidecar.RecordKindApproval:
+			request, err := sidecar.ParseStoredApprovalRequest(entry.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if request.ApprovalId() != approvalId {
+				continue
+			}
+			asked += 1
+			if !bytes.Equal(header.GetWriterSidecarId(), vm.Binding.SidecarId.Bytes()) || !bytes.Equal(header.GetRunId(), run.RunId.Bytes()) {
+				t.Errorf("the request Dana declined is not of the run %s on %s: %+v", run.RunId, vm.Name, header)
+			}
+		case sidecar.RecordKindApprovalDecision:
+			answer, err := sidecar.ParseStoredApprovalDecision(entry.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(answer.Decision.GetApprovalId(), approvalId.Bytes()) {
+				continue
+			}
+			declined += 1
+			if protocol.ApprovalVerdict(answer.Decision.GetDecision()) != protocol.ApprovalVerdict_APPROVAL_VERDICT_DENY ||
+				!bytes.Equal(answer.Signed.GetSignerId(), phoneId.Bytes()) || !bytes.Equal(header.GetWriterSidecarId(), phoneId.Bytes()) {
+				t.Errorf("the record holds another answer than the no of Dana's phone: %+v", answer.Decision)
+			}
+		case sidecar.RecordKindApprovalUse:
+			use := &protocol.ApprovalUseBody{}
+			if err := proto.Unmarshal(entry.Body, use); err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Equal(use.GetApprovalId(), approvalId.Bytes()) {
+				used += 1
+			}
+		}
+	}
+	if asked != 1 || declined != 1 || used != 0 {
+		t.Errorf("of the port Dana declined her record holds %d requests, %d answers and %d uses, not one, one and none", asked, declined, used)
 	}
 }
 
@@ -797,6 +869,7 @@ func TestE2eUserRec7(t *testing.T) {
 		if len(left.Covered) != 0 || left.RunId == done.RunId {
 			t.Errorf("the open run reads as ended or as the first one: %+v", left)
 		}
+		world.checkDeclined(ctx, t, second, left, declined)
 		world.Ingress.SetOffline(second.Name, true)
 		second.kill(t)
 		world.reap(ctx, t, before, second)

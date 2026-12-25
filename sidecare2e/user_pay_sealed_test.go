@@ -26,6 +26,7 @@ const (
 	userPaySealedCharge = 100*1_000 + 20*2_000
 )
 
+// Has the TEE model give its answer to the next count calls.
 func scriptUserPaySealed(world *teeComputeWorld, count int) {
 	world.t.Helper()
 	for range count {

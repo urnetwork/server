@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/dnsservice"
 
 	"github.com/urnetwork/server"
 )
@@ -134,6 +135,90 @@ func TestDnsLabelReclaimRebindsTheName(t *testing.T) {
 		_, err = ReclaimDnsLabel(ctx, reclaim)
 		if apiError := testDnsApiError(t, err); apiError.Status != http.StatusConflict {
 			t.Fatalf("a second reclaim: %+v", apiError)
+		}
+	})
+}
+
+// A name a network took back as its alias, its label and zone standing already, comes to a reader of the label map
+// that took its cursor before, as a new alias does, and its zone holds the alias's row: without either no edge would
+// route the name again, whatever the answer said.
+func TestDnsLabelReclaimBringsAnAliasIntoTheLabelMap(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		root := testDnsRoot(t, ctx)
+		networkId, _ := testDnsNetwork(t, ctx, root)
+		incidentId := server.NewId()
+		label := "lost00005"
+		name := testDnsCtName(root, label)
+		key, leaf := testDnsReclaimLeaf(t, name)
+		if _, err := ReplayDnsCtNames(ctx, root, incidentId, []*DnsCtName{{Name: name, LeafSha256: sidecar.DnsReclaimLeafSha256(leaf)}}, server.NowUtc()); err != nil {
+			t.Fatal(err)
+		}
+		before, err := DnsLabelMapSnapshot(ctx, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reclaim := &DnsLabelReclaim{Root: root, NetworkId: networkId, Request: testDnsReclaimRequest(t, key, leaf, name, networkId, incidentId), ActorKind: AdminEventActorSystem}
+		answer, err := ReclaimDnsLabel(ctx, reclaim)
+		if err != nil || answer.Kind != DnsLabelKindAlias || answer.Name != name {
+			t.Fatalf("the reclaim: %+v %v", answer, err)
+		}
+		since, err := DnsLabelMapSince(ctx, root, before.Serial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		routed := false
+		for _, entry := range testDnsLabelMapEntries(since, networkId) {
+			routed = routed || entry.Label == label && entry.Kind == DnsLabelKindAlias && entry.State == DnsLabelStateLive
+		}
+		if !routed {
+			t.Errorf("a reader at %d never hears of the reclaimed alias: %+v at %d", before.Serial, since.Entries, since.Serial)
+		}
+		aliasKey := dnsservice.DnsRecordKey{Owner: label + "." + root, Type: dnsservice.DnsAliasType}
+		if _, held := testDnsSnapshotRows(t, ctx, root)[aliasKey]; !held {
+			t.Error("the zone holds no row of the reclaimed alias")
+		}
+	})
+}
+
+// An alias reclaimed while its zone is suspended is the network's again with nothing served, and the zone's Restore
+// brings it into the label map with the network's other names.
+func TestDnsLabelReclaimOfAnAliasUnderASuspension(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		root := testDnsRoot(t, ctx)
+		networkId, _ := testDnsNetwork(t, ctx, root)
+		incidentId := server.NewId()
+		label := "lost00006"
+		name := testDnsCtName(root, label)
+		key, leaf := testDnsReclaimLeaf(t, name)
+		if _, err := ReplayDnsCtNames(ctx, root, incidentId, []*DnsCtName{{Name: name, LeafSha256: sidecar.DnsReclaimLeafSha256(leaf)}}, server.NowUtc()); err != nil {
+			t.Fatal(err)
+		}
+		if err := SuspendZone(ctx, networkId, "case", nil); err != nil {
+			t.Fatal(err)
+		}
+		before, err := DnsLabelMapSnapshot(ctx, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reclaim := &DnsLabelReclaim{Root: root, NetworkId: networkId, Request: testDnsReclaimRequest(t, key, leaf, name, networkId, incidentId), ActorKind: AdminEventActorSystem}
+		if answer, err := ReclaimDnsLabel(ctx, reclaim); err != nil || answer.Kind != DnsLabelKindAlias {
+			t.Fatalf("the reclaim: %+v %v", answer, err)
+		}
+		if err := Restore(ctx, networkId, ""); err != nil {
+			t.Fatal(err)
+		}
+		since, err := DnsLabelMapSince(ctx, root, before.Serial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		routed := false
+		for _, entry := range testDnsLabelMapEntries(since, networkId) {
+			routed = routed || entry.Label == label && entry.State == DnsLabelStateLive && entry.SuspendReason == ""
+		}
+		if !routed {
+			t.Errorf("the Restore left the alias out of the map: %+v at %d", since.Entries, since.Serial)
 		}
 	})
 }

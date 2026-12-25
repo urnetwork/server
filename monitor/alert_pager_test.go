@@ -746,6 +746,28 @@ func TestPageClassesHoldSection19_8sM5Rows(t *testing.T) {
 	}
 }
 
+// §19.8's M10 rows, a drop job's storage integrity: a refusal and a late mark past its bounds are one row, a corrupt
+// list file its own, each paging one person first at any hour.
+func TestPageClassesHoldSection19_8sM10Rows(t *testing.T) {
+	integrityRow := "a drop job refused {verify} or {mismatch}, or a late mark of a candidate whose bounds the horizon had passed (storage integrity)"
+	integrityAction := "19.10's drop rows: on {verify} or a late mark, format2's drop to observe (19.11)"
+	for class, want := range map[string]pageClass{
+		"evs-drop-refused":   {class: "evs-drop-refused", row: integrityRow, firstMilestone: "M10", action: integrityAction},
+		"evs-drop-late-mark": {class: "evs-drop-late-mark", row: integrityRow, firstMilestone: "M10", action: integrityAction},
+		"evs-drop-index-corrupt": {
+			class:          "evs-drop-index-corrupt",
+			row:            "a drop job's list file failing its trailer or layout",
+			firstMilestone: "M10",
+			action:         "`sidecarctl evs drop-reindex <repo_id> <job_id>` rewrites the job's list files from its snap-0, kept for the repo's life",
+		},
+	} {
+		got, ok := pageClassOf(class)
+		if !ok || got != want {
+			t.Errorf("%s: row %+v", class, got)
+		}
+	}
+}
+
 // What the class table and the row table disagree on, and any row that could
 // not reach a person: a page class with no row, a class with two, a row whose
 // class is not a page class, and a row missing a column.

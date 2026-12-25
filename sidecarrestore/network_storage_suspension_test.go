@@ -36,6 +36,14 @@ func newStorageSuspensionWorld(t testing.TB, age time.Duration) (*testGraceWorld
 	}
 	network := world.network("suspended", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_DELETED)
 	stateTime := world.clock.Now().Add(-age)
+	network.suspend(stateTime)
+	return world, network, stateTime
+}
+
+// The network's account suspended at stateTime with a compute plan beside it, and warned a day before the 30 were over.
+func (self *testGraceNetwork) suspend(stateTime time.Time) {
+	self.world.t.Helper()
+	ctx, network := self.world.ctx, self
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(ctx, `
 			UPDATE network_quota_state SET stored_byte_count = 8192
@@ -52,7 +60,84 @@ func newStorageSuspensionWorld(t testing.TB, age time.Duration) (*testGraceWorld
 			VALUES ($1, 0, $2, 0, 1, $3, $3, 1, $4)
 		`, network.networkId, int16(sidecarmodel.ComputeAccountStateSuspended), stateTime, stateTime.Add(29*24*time.Hour)))
 	})
-	return world, network, stateTime
+}
+
+// The network's config repo placed on clusterId by a create that has written no repo/ there, and its id.
+func (self *testGraceNetwork) placeConfigAlone(clusterId string) sidecar.Id {
+	self.world.t.Helper()
+	ctx, world := self.world.ctx, self.world
+	due, err := model.StorageSuspensionDue(ctx, self.networkId, world.clock.Now(), world.storage.Ledger)
+	if err != nil || due == nil {
+		world.t.Fatalf("no due suspension %v %v", due, err)
+	}
+	_, configRepoId, err := model.StorageSuspensionRepos(ctx, world.deps().Sequencer, due)
+	if err != nil {
+		world.t.Fatal(err)
+	}
+	place, err := (&sidecar.EvsRepoPlace{ClusterId: clusterId, CreatorSidecarId: self.log.world.OwnerSidecarId()}).Marshal()
+	if err != nil {
+		world.t.Fatal(err)
+	}
+	if _, err := world.first.PutIfNoneMatch(ctx, sidecar.EvsPlaceKey(configRepoId), place, nil); err != nil {
+		world.t.Fatal(err)
+	}
+	return configRepoId
+}
+
+// The network's config repo put at the hosted store in state, as a move's under migrationId.
+func (self *testGraceNetwork) placeConfig(state protocol.EvsRepoState, migrationId sidecar.Id) {
+	self.world.t.Helper()
+	world := self.world
+	configRepoId := self.placeConfigAlone(world.first.ClusterId())
+	repo, err := sidecar.MarshalEvsRepoObject(movedRepoObject(&protocol.EvsRepoObject{
+		RepoId: configRepoId.Bytes(), NetworkId: self.networkId.Bytes(), Format: sidecar.EvsRepoFormat1, Kind: protocol.RepoKind_REPO_KIND_CONFIG,
+	}, state, migrationId))
+	if err != nil {
+		world.t.Fatal(err)
+	}
+	if _, err := world.first.PutIfNoneMatch(world.ctx, sidecar.EvsRepoObjectKey(configRepoId), repo, nil); err != nil {
+		world.t.Fatal(err)
+	}
+}
+
+// Every content repo of the network moved home under migrationId, its objects freed.
+func (self *testGraceNetwork) moveContentHome(migrationId sidecar.Id) {
+	self.world.t.Helper()
+	for _, repoId := range self.repoIds {
+		object, etag := self.world.repoObject(repoId)
+		repo, err := sidecar.MarshalEvsRepoObject(movedRepoObject(object, protocol.EvsRepoState_EVS_REPO_MOVED, migrationId))
+		if err != nil {
+			self.world.t.Fatal(err)
+		}
+		if _, err := self.world.first.PutIfMatch(self.world.ctx, sidecar.EvsRepoObjectKey(repoId), etag, repo, nil); err != nil {
+			self.world.t.Fatal(err)
+		}
+	}
+}
+
+// object in state, a move's under migrationId to a store of the person's own.
+func movedRepoObject(object *protocol.EvsRepoObject, state protocol.EvsRepoState, migrationId sidecar.Id) *protocol.EvsRepoObject {
+	object.State = state
+	object.MigrationId = migrationId.Bytes()
+	if state == protocol.EvsRepoState_EVS_REPO_MOVED {
+		object.MovedTo = protocol.EvsStoreMode_EVS_STORE_NETWORK
+	}
+	return object
+}
+
+// Whether the network's suspension has ended with its content gone, and the bytes it still counts.
+func (self *testGraceNetwork) suspensionEnded() (bool, int64) {
+	self.world.t.Helper()
+	var ended bool
+	var storedByteCount int64
+	server.Db(self.world.ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(self.world.ctx, `
+			SELECT account.storage_deleted_time IS NOT NULL, state.stored_byte_count
+			FROM compute_account account JOIN network_quota_state state USING(network_id)
+			WHERE account.network_id = $1
+		`, self.networkId).Scan(&ended, &storedByteCount))
+	})
+	return ended, storedByteCount
 }
 
 // A top-up the day before the deadline and a late stale task cannot move any content.
@@ -377,5 +462,87 @@ func TestStorageSuspensionPaymentBetweenMoves(t *testing.T) {
 		world.nextLook()
 		connect.AssertEqual(t, len(world.shredRuns), 1)
 		connect.AssertEqual(t, network.head() != nil, true)
+	})
+}
+
+// A network that moved its store home after the last warning has nothing left to delete: its suspension ends without an
+// error. One whose move still holds the config repo stays due until that is decided. Neither keeps a later network of
+// the cluster from its turn, whichever of them the chain meets first.
+func TestStorageSuspensionOfAStoreThatMovedHomeKeepsNoOtherWaiting(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		world, other, stateTime := newStorageSuspensionWorld(t, 31*24*time.Hour)
+		networks := []*testGraceNetwork{}
+		for _, state := range []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_MOVED, protocol.EvsRepoState_EVS_REPO_MOVING} {
+			network := world.network("moved", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
+			network.suspend(stateTime)
+			migrationId := sidecar.NewId()
+			network.placeConfig(state, migrationId)
+			network.moveContentHome(migrationId)
+			networks = append(networks, network)
+		}
+		home, moving := networks[0], networks[1]
+		world.start()
+		world.runDue()
+		world.clock.Advance(20 * time.Second)
+		world.runDue()
+		world.clock.Advance(10 * time.Minute)
+		world.runDue()
+		world.nextLook()
+		connect.AssertEqual(t, other.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDED, protocol.EvsRepoState_EVS_REPO_SHREDDED})
+		ended, _ := other.suspensionEnded()
+		connect.AssertEqual(t, ended, true)
+		ended, storedByteCount := home.suspensionEnded()
+		connect.AssertEqual(t, ended, true)
+		connect.AssertEqual(t, storedByteCount, int64(0))
+		ended, storedByteCount = moving.suspensionEnded()
+		connect.AssertEqual(t, ended, false)
+		connect.AssertEqual(t, storedByteCount, int64(8192))
+		for _, network := range networks {
+			connect.AssertEqual(t, network.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_MOVED})
+			connect.AssertEqual(t, network.head() != nil, true)
+		}
+		// the chain is over for now, and looks again as one with nothing held does
+		connect.AssertEqual(t, world.chain("").RunAt.Equal(world.clock.Now().Add(DefaultDowngradeGraceDeleteSettings().IdleInterval)), true)
+	})
+}
+
+// A config repo whose create never wrote it holds no bytes, so its network's suspension ends. One on a cluster that
+// does not answer leaves its own network due, and no later network waits for it.
+func TestStorageSuspensionOfAConfigRepoThatDoesNotReadKeepsNoOtherWaiting(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		world, first, stateTime := newStorageSuspensionWorld(t, 31*24*time.Hour)
+		movedHome := func(clusterId string) *testGraceNetwork {
+			network := world.network("config", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
+			network.suspend(stateTime)
+			network.placeConfigAlone(clusterId)
+			network.moveContentHome(sidecar.NewId())
+			return network
+		}
+		unwritten, unread := movedHome(world.first.ClusterId()), movedHome("synthetic-unknown-cluster")
+		later := world.network("later", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
+		later.suspend(stateTime)
+
+		world.start()
+		world.runDue()
+		// one network's shreds hold the cluster at a time
+		for range 2 {
+			world.clock.Advance(20 * time.Second)
+			world.runDue()
+			world.clock.Advance(10 * time.Minute)
+			world.runDue()
+			world.nextLook()
+		}
+		connect.AssertEqual(t, first.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDED, protocol.EvsRepoState_EVS_REPO_SHREDDED})
+		connect.AssertEqual(t, later.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDED})
+		for _, network := range []*testGraceNetwork{first, unwritten, later} {
+			ended, storedByteCount := network.suspensionEnded()
+			connect.AssertEqual(t, ended, true)
+			connect.AssertEqual(t, storedByteCount, int64(0))
+		}
+		ended, storedByteCount := unread.suspensionEnded()
+		connect.AssertEqual(t, ended, false)
+		connect.AssertEqual(t, storedByteCount, int64(8192))
+		connect.AssertEqual(t, unread.head() != nil, true)
+		connect.AssertEqual(t, world.chain("").RunAt.Equal(world.clock.Now().Add(DefaultDowngradeGraceDeleteSettings().IdleInterval)), true)
 	})
 }

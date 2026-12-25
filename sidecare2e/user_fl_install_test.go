@@ -46,6 +46,7 @@ type userFlTypedCommand struct {
 	ended   bool
 }
 
+// Runs ur at a terminal of its own, for a person to answer its questions.
 func openUserFlCommand(t testing.TB, ctx context.Context, cli *userGatewayCli, args ...string) *userFlTypedCommand {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, userFlCommandBound)
@@ -83,6 +84,7 @@ func (self *userFlTypedCommand) await(t testing.TB, prompt string) string {
 	}
 }
 
+// Types a line at the terminal.
 func (self *userFlTypedCommand) answer(t testing.TB, line string) {
 	t.Helper()
 	if _, err := self.file.WriteString(line + "\n"); err != nil {
@@ -157,6 +159,7 @@ type userFlHome struct {
 	preferences map[string]string
 }
 
+// A home where each harness has settings of Dana's own already, which an install must leave as they are.
 func newUserFlHarnessHome(t testing.TB, cli *userGatewayCli, binaries ...string) *userFlHome {
 	t.Helper()
 	self := &userFlHome{userGatewayCli: cli, marks: t.TempDir(), preferences: map[string]string{
@@ -201,6 +204,7 @@ func (self *userFlHome) files(t testing.TB) map[string]string {
 	return files
 }
 
+// Holds that no file of the home was written, added or removed.
 func (self *userFlHome) requireUnchanged(t testing.TB, before map[string]string, when string) {
 	t.Helper()
 	after := self.files(t)

@@ -271,6 +271,7 @@ func newComputeRestartRedis(ctx context.Context, world *computeLedgerStripeFixtu
 	return self
 }
 
+// Starts a Redis process with nothing in it at the address the harness gave.
 func (self *computeRestartRedis) start() {
 	self.t.Helper()
 	host, port, err := net.SplitHostPort(computeRedisRestartAuthority)
@@ -297,6 +298,7 @@ func (self *computeRestartRedis) start() {
 	self.process, self.ended = process, ended
 }
 
+// Asks the process to end, and kills it when it doesn't.
 func (self *computeRestartRedis) stop() {
 	if self.process == nil {
 		return
@@ -389,6 +391,7 @@ func (self *computeRestartRedis) Restart(ctx context.Context) {
 	}
 }
 
+// A client that tries each command once, so that a lost Redis shows at once.
 func computeRedisClient(authority string) *redis.Client {
 	return redis.NewClient(&redis.Options{
 		Addr: authority, MaxRetries: -1, DialerRetries: 1,

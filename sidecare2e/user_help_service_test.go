@@ -35,6 +35,7 @@ type help1Bucket struct {
 	objects   map[string][]byte
 }
 
+// Keeps a copy of data under its key.
 func (self *help1Bucket) Put(_ context.Context, key string, data []byte, _ string) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -42,6 +43,7 @@ func (self *help1Bucket) Put(_ context.Context, key string, data []byte, _ strin
 	return nil
 }
 
+// A key that isn't there is no error, as in the real bucket.
 func (self *help1Bucket) Delete(_ context.Context, key string) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -77,6 +79,7 @@ type help1Service struct {
 	running *feedback.FeedbackService
 }
 
+// Starts the service on the world's stores, with a desk's credential of its own and an empty bucket.
 func openHelp1Service(ctx context.Context, t testing.TB, world *World) *help1Service {
 	t.Helper()
 	if !server.SidecarFeedbackTriageLinked() {

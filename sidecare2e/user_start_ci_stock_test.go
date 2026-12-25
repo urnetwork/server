@@ -66,6 +66,7 @@ type userStart3Settings struct {
 	EndTimeout     time.Duration
 }
 
+// The values the case runs with.
 func defaultUserStart3Settings() *userStart3Settings {
 	return &userStart3Settings{StepTimeout: 9 * time.Minute, KeyLife: time.Hour, RefusalTimeout: time.Minute, EndTimeout: 10 * time.Second}
 }
@@ -439,6 +440,7 @@ func (self *userStart3World) providerTransport(t testing.TB, name string) *http.
 	return transport
 }
 
+// The ingress's own root, as the one to trust.
 func (self *userStart3World) roots(t testing.TB) *x509.CertPool {
 	t.Helper()
 	held, err := os.ReadFile(self.Ingress.RootPath)

@@ -39,6 +39,7 @@ type userCache7Request struct {
 	Tools    []json.RawMessage
 }
 
+// Reads a request that a machine opened. One with a single message is no run's.
 func readUserCache7Request(t testing.TB, body []byte) *userCache7Request {
 	t.Helper()
 	request := &userCache7Request{}

@@ -84,6 +84,7 @@ type userPublicNetSettings struct {
 	ReceiveWindowByteCount model.ByteCount
 }
 
+// The values the public net runs with.
 func defaultUserPublicNetSettings() *userPublicNetSettings {
 	return &userPublicNetSettings{
 		ExitCount:    3,

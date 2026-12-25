@@ -63,6 +63,7 @@ func thr8PageRowsOf(review *sidecar.ThreadReview) []string {
 	return rows
 }
 
+// See the file's comment.
 func TestE2eUserThr8Page(t *testing.T) {
 	run := newUserVariantRun(t, "THR-8", "default")
 	requireUserSdkFixture(t)

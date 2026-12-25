@@ -345,6 +345,7 @@ func TestE2eUserHuman5EnclaveExec(t *testing.T) {
 	})
 }
 
+// A value as a method's JSON.
 func userHumanRoomJson(t testing.TB, value any) string {
 	t.Helper()
 	text, err := json.Marshal(value)

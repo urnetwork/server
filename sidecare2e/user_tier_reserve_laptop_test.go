@@ -91,6 +91,7 @@ func (self *tierReserveLaptop) push(path string, body []byte) (string, error) {
 	return self.pushAgain()
 }
 
+// Pushes the clone's commit, and answers what Git printed.
 func (self *tierReserveLaptop) pushAgain() (string, error) {
 	output, err := self.command("-C", self.cloneDir, "push", "origin", "HEAD:refs/heads/main").CombinedOutput()
 	return string(output), err

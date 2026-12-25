@@ -53,6 +53,7 @@ type userTeepRota struct {
 	auditPassed bool
 }
 
+// A rota over the world, whose registry names one provider.
 func newUserTeepRota(world *userTeeWorld) *userTeepRota {
 	return &userTeepRota{world: world, registry: []string{"Synthetic Provider Q"}}
 }

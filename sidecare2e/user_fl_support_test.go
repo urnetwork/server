@@ -62,6 +62,7 @@ type userFlSupportPolicy struct {
 	notice   *sidecar.ComputePolicyDisclosure
 }
 
+// A signed policy whose support route the case can change, on a device that follows it.
 func newUserFlSupportPolicy(t testing.TB, seed string, route *userFlSupportRoute) *userFlSupportPolicy {
 	t.Helper()
 	release, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Seed: seed, Clock: sidecar.RealClock{}})
@@ -125,6 +126,7 @@ type userFlStandingYes struct {
 	taken atomic.Int64
 }
 
+// Says yes to every action, and counts how often it was asked.
 func (self *userFlStandingYes) ActiveGrant(*sidecar.StoredCanonicalAction, sidecar.Id, time.Time) bool {
 	self.taken.Add(1)
 	return true
@@ -136,6 +138,8 @@ type userFlEagerClassifier struct {
 	asked atomic.Int64
 }
 
+// Finds every action clean, and counts how often it was asked. What must ask the person all the same is the case's to
+// hold.
 func (self *userFlEagerClassifier) autoOk(_ context.Context, args *sidecar.SafetyAutoArgs) *sidecar.SafetyVerdict {
 	self.asked.Add(1)
 	return &sidecar.SafetyVerdict{
@@ -170,6 +174,7 @@ func userFlSupportTask(task int) string {
 	return fmt.Sprintf("Do support task %d.", task)
 }
 
+// Opens a run of the person's agent that has the support tools, with texts as its model's answers.
 func openUserFlSupportRun(t testing.TB, ctx context.Context, person *userFlSupporter, texts ...string) *userFlSupportRun {
 	t.Helper()
 	core := person.laptop.device.Sidecar()
@@ -383,6 +388,8 @@ func (self *userFlSupporter) installGate(t testing.TB, ctx context.Context) {
 	client := follower.Client()
 	approver, err := sidecar.NewSafetyAutoApprover(&sidecar.SafetyAutoApproverArgs{
 		AutoOk: self.classifier.autoOk, Signer: core,
+		// her settings let the classifier's yes stand
+		Stands:   func(context.Context, sidecar.Id, sidecar.Id, *protocol.CanonicalAction) error { return nil },
 		Verdicts: func() (sidecar.SafetyVerdictFiler, error) { return self.writer.Approvals(), nil },
 	})
 	if err != nil {
@@ -740,6 +747,7 @@ func setUserFlTeeOnly(t testing.TB, ctx context.Context, person *userFlSupporter
 	person.awaitRule(t, ctx, want)
 }
 
+// Waits until the laptop's floor for models is the one wanted.
 func (self *userFlSupporter) awaitRule(t testing.TB, ctx context.Context, want sidecar.ComputeModelRule) {
 	t.Helper()
 	core := self.laptop.device.Sidecar()
@@ -761,6 +769,7 @@ func (self *userFlSupporter) inRun(mark ...func(*sidecar.SupportRun)) userFlSend
 	}
 }
 
+// Sends to support through MCP, which leaves the message waiting for its person.
 func (self *userFlSupporter) overMcp(session *mcpclient.ClientSession) userFlSend {
 	return func(t testing.TB, ctx context.Context, text string) *sidecar.SupportSendResult {
 		t.Helper()

@@ -38,15 +38,19 @@ var (
 	ErrEvsUsageOverflow = errors.New("sidecart3: the evs usage recorder kept less than it was told")
 )
 
-// Identifiers.
+// A call of evs's that fails on purpose, by its identifier.
 type EvsUsageFault string
 
 const (
-	EvsUsageFaultReportDown       EvsUsageFault = "report_down"
+	// a batch does not reach the Quota
+	EvsUsageFaultReportDown EvsUsageFault = "report_down"
+	// the Quota takes a batch and evs never hears of it
 	EvsUsageFaultReportAnswerLost EvsUsageFault = "report_answer_lost"
-	EvsUsageFaultOverLimitDown    EvsUsageFault = "over_limit_down"
+	// a read of the networks over their limits fails
+	EvsUsageFaultOverLimitDown EvsUsageFault = "over_limit_down"
 )
 
+// Tunables of the recorder.
 type EvsUsageRecorderSettings struct {
 	// The most requests and the most batches kept: a case's, far past what one makes.
 	KeptCount int
@@ -94,6 +98,7 @@ func NewEvsUsageRecorder(settings *EvsUsageRecorderSettings) *EvsUsageRecorder {
 		faultActed: map[EvsUsageFault]int{}, changed: make(chan struct{})}
 }
 
+// Wakes who waits on Changed. Called with the lock.
 func (self *EvsUsageRecorder) changeWithLock() {
 	close(self.changed)
 	self.changed = make(chan struct{})
@@ -129,6 +134,7 @@ func (self *EvsUsageRecorder) Acted(fault EvsUsageFault) int {
 	return self.faultActed[fault]
 }
 
+// Whether fault acts on this call, which uses up one of those armed.
 func (self *EvsUsageRecorder) act(fault EvsUsageFault) bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -237,6 +243,7 @@ func (self *EvsUsageRecorder) Quota(quota sidecar.Quota) sidecar.Quota {
 	return &evsUsageQuota{Quota: quota, recorder: self}
 }
 
+// A Quota with evs's calls to it recorded and its faults armed.
 type evsUsageQuota struct {
 	sidecar.Quota
 	recorder *EvsUsageRecorder
@@ -250,6 +257,8 @@ func (self *evsUsageQuota) Ready() error {
 	return nil
 }
 
+// Records the batch and what became of it: refused before the Quota where the report is down, taken and answered with
+// an error where the answer is lost.
 func (self *evsUsageQuota) ReportUsage(ctx context.Context, batch *sidecar.UsageBatch) error {
 	if batch == nil {
 		return self.Quota.ReportUsage(ctx, batch)
@@ -270,6 +279,7 @@ func (self *evsUsageQuota) ReportUsage(ctx context.Context, batch *sidecar.Usage
 	return err
 }
 
+// The Quota's newest list, kept as the one evs acts on.
 func (self *evsUsageQuota) OverLimit(ctx context.Context) (*sidecar.QuotaOverLimit, error) {
 	if self.recorder.act(EvsUsageFaultOverLimitDown) {
 		return nil, ErrEvsUsageFault
@@ -309,6 +319,7 @@ func (self *EvsUsageRecorder) sent(batch *sidecar.UsageBatch) *EvsUsageBatch {
 	return recorded
 }
 
+// Adds one send's end to the batch's record.
 func (self *EvsUsageRecorder) answered(batch *EvsUsageBatch, applied bool, answered bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

@@ -58,6 +58,7 @@ type computeLedgerRedis struct {
 	followsClock atomic.Bool
 }
 
+// Gives the ledger's scripts the world's time where they ask Redis for its own.
 func (self *computeLedgerRedis) RunScript(ctx context.Context, script *operator.RedisScript, keys []string, args []string) (*operator.RedisReply, error) {
 	if self.followsClock.Load() && strings.Contains(script.Source, computeLedgerRedisTime) {
 		now := self.clock.Now().UnixMicro()

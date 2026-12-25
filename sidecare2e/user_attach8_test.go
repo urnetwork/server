@@ -88,7 +88,7 @@ func (self *userAttach8Outward) requireWaiting(ctx context.Context, t testing.TB
 		t.Errorf("%s the approval stands as %+v, want no evidence and no use", when, status)
 	}
 	record := self.desk.dana.records[1]
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatalf("upload the laptop's record: %v", err)
 	}
 	if err := record.Reader().Sync(ctx, self.desk.dana.vaultId); err != nil {
@@ -104,7 +104,7 @@ func (self *userAttach8Outward) requireWaiting(ctx context.Context, t testing.TB
 func (self *userAttach8Outward) decline(ctx context.Context, t testing.TB, claude *userFlSession) {
 	t.Helper()
 	dana, phone := self.desk.dana, self.desk.phone
-	if err := dana.records[1].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, dana.records[1]); err != nil {
 		t.Fatal(err)
 	}
 	item := awaitUserRecordApprovalItem(ctx, t, phone.app.GetApprovals(), self.id)
@@ -314,6 +314,7 @@ type userAttach8Plan struct {
 
 var _ sidecar.GooglePlanLink = (*userAttach8Plan)(nil)
 
+// Notes a call to the managed plan, which the case makes no use of.
 func (self *userAttach8Plan) called(name string) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

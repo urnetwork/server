@@ -47,6 +47,7 @@ func (self *thr8Listener) OnChange(reviewJson string) {
 	self.last = review
 }
 
+// The last review that was heard.
 func (self *thr8Listener) review() *sidecar.ThreadReview {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

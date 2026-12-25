@@ -83,10 +83,12 @@ type NetworkSsoRequiredArgs struct {
 	Required bool `json:"required"`
 }
 
+// Why the rule was not changed, in the words a person reads.
 type NetworkSsoRequiredError struct {
 	Message string `json:"message"`
 }
 
+// The answer of POST /network/sso-required.
 type NetworkSsoRequiredResult struct {
 	// the rule after the call
 	SsoRequired bool `json:"sso_required"`
@@ -105,6 +107,7 @@ func SetNetworkSsoRequired(args *NetworkSsoRequiredArgs, clientSession *session.
 	return newNetworkTeams().setSsoRequired(args, clientSession)
 }
 
+// SetNetworkSsoRequired on this env's clock and stores.
 func (self *networkTeams) setSsoRequired(args *NetworkSsoRequiredArgs, clientSession *session.ClientSession) (*NetworkSsoRequiredResult, error) {
 	if !server.SidecarMg6Linked() {
 		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkTeamsUnavailableMessage)
@@ -313,6 +316,7 @@ func freeNetworkOwnersOfReauthInTx(ctx context.Context, tx server.PgTx, networkI
 	clearNetworkMembersReauthInTx(ctx, tx, networkOwnersOfReauthWithQuery(ctx, tx, networkId, now, true).freed())
 }
 
+// Clears the members' reauth_deadline, so no IdP sign-in is asked of them any more.
 func clearNetworkMembersReauthInTx(ctx context.Context, tx server.PgTx, memberIds []server.Id) {
 	server.RaisePgResult(tx.Exec(
 		ctx,

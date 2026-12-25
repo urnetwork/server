@@ -196,13 +196,15 @@ func TestComputeEnclaveResumedByAnotherDevice(t *testing.T) {
 		// the laptop closes once the guest is admitted, before any key or setting leaves it
 		launchCtx, closeLaptop := context.WithCancel(ctx)
 		defer closeLaptop()
-		laptop.stateLock.Lock()
-		laptop.beforeBundle = func(ctx context.Context) error {
-			closeLaptop()
-			<-ctx.Done()
-			return ctx.Err()
-		}
-		laptop.stateLock.Unlock()
+		func() {
+			laptop.stateLock.Lock()
+			defer laptop.stateLock.Unlock()
+			laptop.beforeBundle = func(ctx context.Context) error {
+				closeLaptop()
+				<-ctx.Done()
+				return ctx.Err()
+			}
+		}()
 		spec := laptop.newSpec("handover-bench")
 		review, err := laptop.launch(launchCtx, spec)
 		if err == nil || review == nil {
