@@ -1096,8 +1096,9 @@ func (self *userMail5Team) holdForLastReader(ctx context.Context, t testing.TB, 
 	}
 }
 
-// The key server answers Cleo's phone nothing yet, so the phone holds no key of the admin inbox she reads as an Owner by
-// now. Its app would not make Ana a member: the inbox's keys would go with Ana's reading of it, and the app says so.
+// The key server answers Cleo's phone nothing yet, so the phone holds no key of the admin inbox and of the studio's record,
+// both of which she reads as an Owner by now. Its app would not make Ana a member: their keys would go with Ana's reading
+// of them, and the app says so of each.
 func (self *userMail5Team) holdForAdminInbox(t testing.TB, cleo *userMail5Person, repoId sidecar.Id) {
 	t.Helper()
 	anaId := self.team.Owner.MemberId
@@ -1106,9 +1107,14 @@ func (self *userMail5Team) holdForAdminInbox(t testing.TB, cleo *userMail5Person
 	if err != nil || json.Unmarshal([]byte(answer), held) != nil || held.Ok || held.Code != "inbox_keys" {
 		t.Fatalf("Cleo's app answered the end of Ana's ownership, which takes the admin inbox's keys along, with %s: %v", answer, err)
 	}
-	if inboxes := held.Plan.Inboxes; len(inboxes) != 1 || inboxes[0].RepoId != repoId || inboxes[0].Inbox != "admin" ||
-		inboxes[0].Keys != sidecar.InboxKeysWaiting || !inboxes[0].Holds {
-		t.Errorf("Cleo's app does not say that the admin inbox %s waits for its keys: %s", repoId, answer)
+	want := map[sidecar.Id]string{repoId: "admin", self.team.RecordId(): sidecar.InboxKindRecord}
+	if len(held.Plan.Inboxes) != len(want) {
+		t.Errorf("Cleo's app does not say that the admin inbox %s and the record %s wait for their keys, and nothing else: %s", repoId, self.team.RecordId(), answer)
+	}
+	for _, inbox := range held.Plan.Inboxes {
+		if want[inbox.RepoId] != inbox.Inbox || inbox.Keys != sidecar.InboxKeysWaiting || !inbox.Holds {
+			t.Errorf("Cleo's app does not say that the %s %s waits for its keys: %s", want[inbox.RepoId], inbox.RepoId, answer)
+		}
 	}
 	if role := cleo.Phone.app.Core().ConfigFollower().Client().State().Member(anaId).GetRole(); role != bridge.MemberRole_MEMBER_ROLE_OWNER {
 		t.Errorf("a held role change left Ana %s", role)
