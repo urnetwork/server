@@ -5,7 +5,8 @@ package model
 // MX of its own, <blabel>.<net>.<root> MX 0 ., which answers before the wildcard's MX does, and a sender bounces at once.
 //
 //   - A device signs the labels (sidecar.VerifyMailBurned) and §8 lets it write the network's burner records
-//     (MailBurnedGate). Whose label it is stands in a sealed mailcfg record, so nothing here can check it.
+//     (MailBurnedGate); of a network whose log is at home, any of its devices passes. Whose label it is stands in a
+//     sealed mailcfg record, so nothing here can check it.
 //   - The body holds labels of a burner's shape alone, ^[a-z]+-[0-9]{4}$, and the record is made here, so the route
 //     writes no other name, type or value.
 //   - The row's kind is system: free of dns_entries (§12.7), never a person's to change, and no admin event, so nothing
