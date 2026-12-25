@@ -152,9 +152,11 @@ func (self *cacheTeeScreen) OnEvent(line string) {
 	if closing := caseCloseRunning.Load(); closing != nil {
 		closing.Screens().Showed(cache21DeskLaptop, cache21DeskView, line)
 	}
-	self.stateLock.Lock()
-	self.events = append(self.events, event)
-	self.stateLock.Unlock()
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.events = append(self.events, event)
+	}()
 	if event.Type == sidecar.HarnessEventAgentSettled {
 		self.settled <- struct{}{}
 	}

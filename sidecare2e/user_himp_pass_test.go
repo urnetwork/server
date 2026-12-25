@@ -1093,9 +1093,11 @@ func newHimpWay(t testing.TB) *himpWay {
 			if err != nil {
 				return
 			}
-			way.stateLock.Lock()
-			way.met++
-			way.stateLock.Unlock()
+			func() {
+				way.stateLock.Lock()
+				defer way.stateLock.Unlock()
+				way.met++
+			}()
 			if routed, open := way.edge.passes(t); !routed && !open {
 				conn.Close()
 				continue

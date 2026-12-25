@@ -113,9 +113,11 @@ func (self *userDecExitSession) Resolve(ctx context.Context, host string) ([]net
 
 // See sidecar.FetchSession.
 func (self *userDecExitSession) DialPinned(ctx context.Context, host string, port uint16, addrs []netip.Addr) (net.Conn, error) {
-	self.exit.stateLock.Lock()
-	self.exit.dials = append(self.exit.dials, host)
-	self.exit.stateLock.Unlock()
+	func() {
+		self.exit.stateLock.Lock()
+		defer self.exit.stateLock.Unlock()
+		self.exit.dials = append(self.exit.dials, host)
+	}()
 	return (&net.Dialer{}).DialContext(ctx, "tcp", self.exit.list.Listener.Addr().String())
 }
 
@@ -284,9 +286,11 @@ type userDecReports struct {
 // Notes a request to a report route, and lets every one through.
 func (self *userDecReports) hook(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
 	if path := request.URL.Path; strings.HasPrefix(path, "/abuse/") || strings.Contains(path, "report") || strings.Contains(path, "spam") {
-		self.stateLock.Lock()
-		self.taken = append(self.taken, request.Method+" "+path)
-		self.stateLock.Unlock()
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.taken = append(self.taken, request.Method+" "+path)
+		}()
 	}
 	return serve()
 }
@@ -654,9 +658,11 @@ func (self *userDecReportBodies) hook(request *http.Request, serve func() (*http
 			}
 			taken.body, request.Body = body, io.NopCloser(bytes.NewReader(body))
 		}
-		self.stateLock.Lock()
-		self.taken = append(self.taken, taken)
-		self.stateLock.Unlock()
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.taken = append(self.taken, taken)
+		}()
 	}
 	return serve()
 }
