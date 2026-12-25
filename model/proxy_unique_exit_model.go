@@ -2748,7 +2748,10 @@ func planUniqueExitCreate(
 	}, nil
 }
 
-func proxyExitFromAssignment(ctx context.Context, assignment *proxyExitAssignment, replaceMode string, exitClass string) *ProxyExit {
+// The exit a create answers with, read inside the create's transaction and on
+// its connection: a second one, asked for while the first is held, waits for
+// other creates that wait the same way once they hold the whole pool.
+func proxyExitFromAssignmentInTx(ctx context.Context, tx server.PgTx, assignment *proxyExitAssignment, replaceMode string, exitClass string) *ProxyExit {
 	exitId := assignment.AssignmentId
 	exitSince := assignment.AssignedAt
 	// a new exit is pending: a strict one reports it (proxyExitApiState)
@@ -2763,7 +2766,7 @@ func proxyExitFromAssignment(ctx context.Context, assignment *proxyExitAssignmen
 		ExitClass:   exitClass,
 	}
 	if assignment.LocationId != nil {
-		if location, ok := GetLocations(ctx, []server.Id{*assignment.LocationId})[*assignment.LocationId]; ok && location != nil {
+		if location, ok := getLocationsWithQuery(ctx, tx, []server.Id{*assignment.LocationId})[*assignment.LocationId]; ok && location != nil {
 			exit.City = location.City
 			exit.Region = location.Region
 			if exit.CountryCode == "" {
