@@ -11,6 +11,8 @@ package controller
 //	           since; one whose period is over goes on file for support, as Pro's does
 //	a refund   of a payment that still gives something: what it gave ends; and a Team's is on file from then on, so no
 //	           report of an app that still holds the old claims credits it
+//	a refund   the App Store took back, of a Team's payment: what it gave comes back, as the webhook's REFUND_REVERSED
+//	           gives it back. A compute tier's reversal gives nothing back there either, and Pro's stays the webhook's
 //
 // A Team's period is written on the run's own session. The compute ledger takes connections of its own, which the run's
 // pinned session may not, so a compute transaction is only found here and settled once the run has released its lock
@@ -86,7 +88,45 @@ func (self *paymentReconcileRun) reconcileAppleHistoryProduct(claims map[string]
 		case refund:
 			self.appleHistoryTeamRefund(transactionId, current)
 		default:
-			self.appleHistoryTeamSale(transactionId, current)
+			self.appleHistoryTeamSale(transactionId, current, false)
+		}
+		return true
+	})
+}
+
+// Gives back a Team's payment whose refund the App Store took back, where that notice was lost: the refund on file kept
+// every later run and every report from crediting it, so the Team stayed without the months it pays for. false when the
+// budget ran out before the transaction's current state was read.
+func (self *paymentReconcileRun) reconcileAppleHistoryReversal(claims map[string]any, transactionId string, seenIds map[string]bool) bool {
+	if transactionId == "" || seenIds[transactionId] || !teamStoreProductOf(appleClaimProductId(claims)) {
+		return true
+	}
+	if ownership, _ := appleControllerStringClaim(claims, "inAppOwnershipType"); ownership == "FAMILY_SHARED" {
+		seenIds[transactionId] = true
+		return true
+	}
+	ctx := self.clientSession.Ctx
+	store := model.SubscriptionMarketApple
+	return self.isolatePurchase(store, nil, transactionId, func() bool {
+		// a payment with no refund on file is a sale as any other, and one that gives something has come back. Both are
+		// read before the current state, so a refund that comes after it is not the one given back
+		if self.appleHistoryPeriodEnded(claims) || !model.TeamStorePaymentRefundedInConn(self.connOwner, ctx, store, transactionId) ||
+			model.LiveTeamStorePaymentNetworkIdInConn(self.connOwner, ctx, store, transactionId, self.now) != nil {
+			seenIds[transactionId] = true
+			return true
+		}
+		current, read, spent := self.appleHistoryCurrentClaims(store, transactionId)
+		if !spent {
+			return false
+		}
+		seenIds[transactionId] = true
+		if !read {
+			return true
+		}
+		_, revoked := appleControllerInt64Claim(current, "revocationDate")
+		upgraded, _ := current["isUpgraded"].(bool)
+		if !revoked && !upgraded {
+			self.appleHistoryTeamSale(transactionId, current, true)
 		}
 		return true
 	})
@@ -123,8 +163,8 @@ func (self *paymentReconcileRun) appleHistoryTeamSettled(transactionId string, r
 		model.TeamStorePaymentRefundedInConn(self.connOwner, ctx, store, transactionId)
 }
 
-// Credits a Team's period whose notice was lost.
-func (self *paymentReconcileRun) appleHistoryTeamSale(transactionId string, claims map[string]any) {
+// Credits a Team's period whose notice was lost; reversed gives back one whose refund the App Store took back.
+func (self *paymentReconcileRun) appleHistoryTeamSale(transactionId string, claims map[string]any, reversed bool) {
 	ctx := self.clientSession.Ctx
 	store := model.SubscriptionMarketApple
 	details := appleHistoryProductDetails(claims, "team")
@@ -167,9 +207,15 @@ func (self *paymentReconcileRun) appleHistoryTeamSale(transactionId string, clai
 		self.record(store, self.creditAction(), &networkId, transactionId, details)
 		return
 	}
-	added, err := model.AddTeamStorePeriodInConn(self.connOwner, ctx, teamApplePeriod(transaction, networkId), self.now)
+	credit := model.AddTeamStorePeriodInConn
+	if reversed {
+		credit = model.RestoreTeamStorePaymentInConn
+		details["notification_type"] = appleHistoryRefundReversedType
+	}
+	added, err := credit(self.connOwner, ctx, teamApplePeriod(transaction, networkId), self.now)
 	switch {
 	case errors.Is(err, model.ErrTeamStoreRefunded):
+		// the refund's own reversal gives it back (reconcileAppleHistoryReversal)
 	case errors.Is(err, model.ErrPaymentNetworkNotFound):
 		details["reason"] = "destination_deleted"
 		self.recordCreditUnfulfillableOnce(store, &networkId, transactionId, details)

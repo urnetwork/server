@@ -340,13 +340,18 @@ func EndTeamStorePaymentInConn(connOwner server.PgConn, ctx context.Context, net
 // Gives back what EndTeamStorePayment ended, for a store that reversed its refund: the period and each month's grant
 // to the ends they had, with the data they had left. A payment never credited is credited here.
 func RestoreTeamStorePayment(ctx context.Context, period *TeamStorePeriod, now time.Time) (restored bool, returnErr error) {
-	if restored, returnErr = addTeamStorePeriodInConn(nil, ctx, period, true, now); restored || returnErr != nil {
+	return RestoreTeamStorePaymentInConn(nil, ctx, period, now)
+}
+
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func RestoreTeamStorePaymentInConn(connOwner server.PgConn, ctx context.Context, period *TeamStorePeriod, now time.Time) (restored bool, returnErr error) {
+	if restored, returnErr = addTeamStorePeriodInConn(connOwner, ctx, period, true, now); restored || returnErr != nil {
 		return
 	}
 	now = now.UTC()
 	grace, _ := grantGrace(GrantKindTeam)
 	endTime := period.PaidEndTime.UTC().Add(grace)
-	returnErr = changeTeamStoreInConn(nil, ctx, period.NetworkId, func(tx server.PgTx) error {
+	returnErr = changeTeamStoreInConn(connOwner, ctx, period.NetworkId, func(tx server.PgTx) error {
 		if !now.Before(endTime) {
 			return nil
 		}
@@ -384,7 +389,7 @@ func RestoreTeamStorePayment(ctx context.Context, period *TeamStorePeriod, now t
 		return false, returnErr
 	}
 	if restored {
-		UpdateProNetwork(ctx, period.NetworkId)
+		UpdateProNetworkInConn(connOwner, ctx, period.NetworkId)
 		glog.Infof("[quota][team]%s %s Team payment restored\n", period.NetworkId, period.Market)
 	}
 	return

@@ -135,6 +135,52 @@ func TestTeamStoreAppleLostNoticeWaitsForItsNetwork(t *testing.T) {
 	})
 }
 
+// A Team's refund the App Store took back, that notice lost too, gives the month back in the hourly run: one that was
+// credited and ended, and one that was refunded before anything credited it. A refund that stands gives nothing back.
+func TestTeamStoreAppleLostReversalGivesTheMonthBack(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestStoreTeam(t, ctx)
+		self.convert(t, ctx)
+		defer disableAllReconcileStores(t)()
+		env := newAppleHistoryTestEnv(t)
+		start := self.now.Add(-3 * time.Hour)
+		run := func(dryRun bool, credited int, seats int64) {
+			t.Helper()
+			result, err := RunPaymentReconciliationWithOptions(reconcileTestSession(t, ctx),
+				&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketApple}, DryRun: dryRun})
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, []int{result.Errors, result.Credited, result.Ended}, []int{0, credited, 0})
+			connect.AssertEqual(t, self.paid(ctx), []int64{seats, 0})
+		}
+		for i, transactionId := range []string{"team-reversed-credited", "team-reversed-never"} {
+			// two renewals of one window are one row
+			sold := self.apple(transactionId, start.Add(time.Duration(i)*time.Minute))
+			if i == 0 {
+				connect.AssertEqual(t, self.verifyApple(t, ctx, sold, self.networkId), VerifyPurchaseStatusCredited)
+			}
+			refunded := testAppleRefunded(sold, self.now)
+			self.notifyApple(t, ctx, "REFUND", "", refunded)
+			connect.AssertEqual(t, self.paid(ctx), []int64{0, 0})
+			env.add(t, "REFUND_REVERSED", start.Add(time.Hour), sold)
+			// the money went back again since: the reversal the list holds gives nothing back
+			env.setCurrent(transactionId, refunded)
+			run(false, 0, 0)
+			env.setCurrent(transactionId, sold)
+			run(true, 1, 0)
+			run(false, 1, 5)
+			reads := env.infoReadCount(transactionId)
+			run(false, 0, 5)
+			connect.AssertEqual(t, env.infoReadCount(transactionId), reads)
+
+			// the refund that comes next ends it for the next round
+			self.notifyApple(t, ctx, "REFUND", "", refunded)
+			env.setCurrent(transactionId, refunded)
+			run(false, 0, 0)
+		}
+	})
+}
+
 // A Team's month that was credited and is over is on nobody's list once its grants are deleted: the App Store's list goes
 // months back at the first run, and each such month was on file as paid for nothing.
 func TestTeamStoreAppleMonthHadAndOverIsNotOnFile(t *testing.T) {
