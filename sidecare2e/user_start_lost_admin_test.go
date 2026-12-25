@@ -28,6 +28,10 @@ import (
 // The command an Admin runs to sign a removal another began.
 var userStart4ApproveLine = regexp.MustCompile(`ur approve ([0-9a-f]{64})`)
 
+// What the command that begins the removal says at once, whether or not its device has read the proposal's own entry by
+// then, which is what names those who may sign.
+var userStart4SignedLine = regexp.MustCompile(`has not taken effect: it waits for (another|one more) Owner's or Admin's signature.* It lapses on \d{4}-\d\d-\d\d \d\d:\d\d UTC\.`)
+
 // What the Admin who began the removal reads until another signs: whose signature may still count, and until when.
 var userStart4WaitsLine = regexp.MustCompile(`has not taken effect: it waits for one more Owner's or Admin's signature \([^,()]+, [^,()]+\): .* It lapses on \d{4}-\d\d-\d\d \d\d:\d\d UTC\.`)
 
@@ -126,7 +130,7 @@ func TestE2eUserStart4AdminsPhoneNeedsSigners(t *testing.T) {
 		screen, err := benCli.converse(ctx, t, "Revoke it?", "devices", "revoke", lostId.String())
 		proposed := userStart4ApproveLine.FindStringSubmatch(screen)
 		if err != nil || proposed == nil || !strings.Contains(screen, "it takes 2 admins") ||
-			!strings.Contains(screen, fmt.Sprintf("authority_pending: device %s is suspended", lostId)) || !userStart4WaitsLine.MatchString(screen) {
+			!strings.Contains(screen, fmt.Sprintf("authority_pending: device %s is suspended", lostId)) || !userStart4SignedLine.MatchString(screen) {
 			t.Fatalf("ur devices revoke on Ben's laptop: %v\n%s", err, screen)
 		}
 		closing.Screens().Showed("ben's laptop", "removal", screen)
