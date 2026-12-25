@@ -151,9 +151,9 @@ func AccountProductUpdatesUnsubscribeForEmailInTx(tx server.PgTx, ctx context.Co
 				'unsubscribe',
 				$2::timestamp
 			FROM (
-				SELECT user_id FROM network_user_auth_sso WHERE user_auth IN ($1, lower($1))
+				SELECT user_id FROM network_user_auth_sso WHERE user_auth IN ($1::text, lower($1::text))
 				UNION
-				SELECT user_id FROM network_user_auth_password WHERE user_auth IN ($1, lower($1))
+				SELECT user_id FROM network_user_auth_password WHERE user_auth IN ($1::text, lower($1::text))
 			) t
 			INNER JOIN network ON network.admin_user_id = t.user_id
 			ON CONFLICT (network_id) DO UPDATE
