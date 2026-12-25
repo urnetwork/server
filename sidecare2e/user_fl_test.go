@@ -557,7 +557,9 @@ func runUserFl4(t testing.TB, ctx context.Context, executable string, qualificat
 	own.prompt(t, "Where is the rehearsal?")
 	refused := func() {
 		t.Helper()
-		for _, call := range []*userFlToolCall{document.read, message.read, document.search} {
+		// what a command prints is hers as much as a file's text, so the command is refused before it is looked for a place
+		command := &userFlToolCall{name: "enclave_exec", args: map[string]any{"command": "cat rehearsal.txt"}}
+		for _, call := range []*userFlToolCall{document.read, message.read, document.search, command} {
 			own.toolRefused(t, call, userFlTeeOnlyText, userFlGatewayRemedy, content.file, content.mail)
 		}
 	}
