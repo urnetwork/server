@@ -159,7 +159,8 @@ func TestE2eUserMail2StoreSetup(t *testing.T) {
 			run.AddFaults(1)
 		}
 
-		// Sam confirms, and the laptop is the network's store. The pairing stands beside it.
+		// Sam confirms, and the log names the laptop as the network's store. The phone's island is that store in place, held
+		// there until the laptop takes it over, and its pairing is retired (DESIGN.md 7.9, network and retire).
 		if result := choose(islands.laptopId); !result.Ok {
 			t.Fatalf("make the offered laptop the network's store: %+v", result)
 		}
@@ -167,8 +168,11 @@ func TestE2eUserMail2StoreSetup(t *testing.T) {
 			id, standing := stores()
 			return standing && id == laptopId, nil
 		})
-		if row := islands.row(ctx, t); row == nil || row.State != sidecar.IslandPairingPaired {
-			t.Errorf("the pairing after the setup is %+v", row)
+		islands.awaitRow(ctx, t, "the store's naming to retire the phone's pairing", func(row *sdk.SidecarPairing) bool {
+			return row != nil && row.State == sidecar.IslandPairingRetired
+		})
+		if status := homeStorageStatus(ctx, t, phone); status.Mode != string(sidecar.StorageModeNetwork) || !status.HolderThis || status.PairedCount != 0 {
+			t.Errorf("after the setup the phone's storage screen reads %+v", status)
 		}
 		if result := sidecarMailResult(ctx, t, phone.Storage().CanSetUpMailStore); result.Ok {
 			t.Error("the phone offers a store setup to a network that has its store")
