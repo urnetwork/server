@@ -223,6 +223,16 @@ func TestEdgeHostServesFromItsFeedWithNoPostgres(t *testing.T) {
 	if headers.Get(dnsservice.DnsRolloutProofHeader) != "" {
 		t.Fatal("private lookup signed an unserved question")
 	}
+	// the served serial needs no signature, and a root that isn't served has none
+	for root, want := range map[string]string{hostTestRoot: "1", "other.example.": ""} {
+		serialRequest := httptest.NewRequest(http.MethodGet, "/status", nil)
+		serialRequest.Header.Set(dnsservice.DnsRolloutProofHeader, RolloutSerialProbe+" "+root)
+		serialHeaders := http.Header{}
+		edgeHost.RolloutStatusHeaders(serialHeaders, serialRequest)
+		if got := serialHeaders.Get(dnsservice.DnsRolloutProofHeader); got != want {
+			t.Fatalf("the serial of %s reads %q, want %q", root, got, want)
+		}
+	}
 	query.SetQuestion(nonce.Owner(hostTestRoot), dns.TypeA)
 	query.SetEdns0(dns.DefaultMsgSize, true)
 	reply, _, err = client.ExchangeContext(ctx, query, conn.LocalAddr().String())
