@@ -58,7 +58,8 @@ func TestE2eUserHome6OlderThanTheLaptopRead(t *testing.T) {
 		after := notes.clone.head(ctx, t)
 		awaitFeatFollowed(ctx, t, notes.journey, laptop, after)
 
-		// 2. The NAS keeps its storage for itself while his other devices are off, and the laptop has its own.
+		// 2. The NAS keeps its storage for itself while his phone is off, and the laptop has its own. The laptop is on and
+		// learns of it on the streams it has open, or with faults is off as well and learns of it when it starts.
 		phoneIdentity := phone.app.Core().Identity()
 		expectHome4Away(t, closing, "phone", phoneIdentity.ClientId)
 		if err := phone.app.CloseAndWait(ctx); err != nil {
@@ -66,12 +67,16 @@ func TestE2eUserHome6OlderThanTheLaptopRead(t *testing.T) {
 		}
 		askHome4StopHolding(ctx, t, nas)
 		expectHome4Away(t, closing, "laptop", laptop.Binding.ClientId)
-		laptop.Stop()
+		if run.Chaos {
+			laptop.Stop()
+		}
 		if words := moveFeatNative(ctx, t, nas); !strings.Contains(words, "done: ") {
 			t.Fatalf("the NAS keeping its storage ended with %q", words)
 		}
 		awaitHome4Own(ctx, t, nas)
-		laptop.Start(ctx, t)
+		if run.Chaos {
+			laptop.Start(ctx, t)
+		}
 		awaitHome4Own(ctx, t, laptop)
 
 		// 3. The laptop holds the network's storage from here, and reads the disk in.
