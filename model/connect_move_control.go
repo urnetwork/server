@@ -60,8 +60,9 @@
 //   - `transportDelay` can turn the delay header off, never on past
 //     `EnableTransportDelay`.
 //   - `localTransport` chooses the blocks, never past `EnableLocalTransport`.
-//     `LocalTransportDefault` is the choice while the control sets none, not
-//     a ceiling: an operator turns in-process delivery on with the control.
+//     `LocalTransportDefault` is the choice while the control sets none, all
+//     in the connect service: an operator turns in-process delivery off with
+//     the control.
 //   - `localForward` chooses blocks the same way, never past
 //     `EnableLocalForward`, with `LocalForwardDefault` as its choice while the
 //     control sets none. The two switches never read each other's field.

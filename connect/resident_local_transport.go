@@ -49,7 +49,9 @@
 // The switch is the code ceiling EnableLocalTransport and the Redis move
 // control's `localTransport` (model/connect_move_control.go), which chooses
 // blocks and never widens past the ceiling. LocalTransportDefault applies while
-// the control sets none, and ships off. Each exchange reads the control every
+// the control sets none, and ships all, so an absent, empty or unreadable
+// control leaves delivery on and the field is the way to turn it off. Each
+// exchange reads the control every
 // LocalTransportControlRefreshInterval and keeps its last good read. When the
 // control turns this block off, new attaches take TCP and live links detach,
 // LocalTransportDisableDetachRate per second, each redialing its resident over
@@ -303,8 +305,9 @@ type ExchangeLocalTransportSettings struct {
 	EnableLocalTransport bool
 	// The blocks that deliver in process while the Redis control sets no
 	// `localTransport`, in the control's syntax: "off", "all", or blocks
-	// separated by commas or spaces. Not a ceiling: an operator widens it with
-	// the control, up to EnableLocalTransport. "off" ships the code dark.
+	// separated by commas or spaces. "all" by default: the control turns
+	// blocks off. Not a ceiling: a control that names blocks chooses them
+	// whatever this is.
 	LocalTransportDefault string
 	// The code ceiling for forwards, as EnableLocalTransport is for
 	// transports. False: every forward dials its destination's resident over
@@ -313,8 +316,8 @@ type ExchangeLocalTransportSettings struct {
 	// alt keep it off.
 	EnableLocalForward bool
 	// The blocks that deliver forwards in process while the control sets no
-	// `localForward`, in the control's syntax. Not a ceiling, as
-	// LocalTransportDefault. "off" ships the code dark.
+	// `localForward`, in the control's syntax. "all" by default, and not a
+	// ceiling, as LocalTransportDefault.
 	LocalForwardDefault string
 	// How often the exchange reads the control's `localTransport` and
 	// `localForward`, so a change reaches each process within about this long.
@@ -341,9 +344,9 @@ type ExchangeLocalTransportSettings struct {
 func DefaultExchangeLocalTransportSettings() *ExchangeLocalTransportSettings {
 	return &ExchangeLocalTransportSettings{
 		EnableLocalTransport:                 false,
-		LocalTransportDefault:                model.ConnectLocalTransportOff,
+		LocalTransportDefault:                model.ConnectLocalTransportAll,
 		EnableLocalForward:                   false,
-		LocalForwardDefault:                  model.ConnectLocalTransportOff,
+		LocalForwardDefault:                  model.ConnectLocalTransportAll,
 		LocalTransportControlRefreshInterval: 10 * time.Second,
 		LocalTransportControlReadTimeout:     5 * time.Second,
 		LocalTransportDisableDetachRate:      500,
