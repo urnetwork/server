@@ -52323,6 +52323,14 @@ none with a network or repo label, in these partitions:
   toward the share.
 - `drop_refused`, `drop_entered` and `drop_left`: drop jobs' moves between
   states over 7 days, `urnetwork_evs_drop_jobs{state}`.
+- `drop_late_mark`: candidates a version came to name after a round's mark,
+  over 7 days, `urnetwork_evs_drop_late_marks_total{bound}`, those whose bound
+  the round's horizon had passed (`passed`) or whose object did not read to show
+  it (`unread`). `open`, an honest adopter's inside its bound, stays out.
+- `drop_index_corrupt`: reads that met a drop job's list file failing its
+  trailer or layout, over the last day,
+  `urnetwork_evs_drop_index_corrupt_total`, by evs's reads of an older version
+  and by the jobs' mark.
 - `drop_scanned` and `drop_deleted`: the jobs' scan and delete progress over the
   last hour, `urnetwork_evs_drop_scan_bytes_total` and
   `urnetwork_evs_drop_deletes_total`.
@@ -52335,13 +52343,13 @@ none with a network or repo label, in these partitions:
   `urnetwork_evs_versionless_sweep_deletes_total{pass="turn_on"}`, either
   result, since a rerun finds what an earlier one deleted absent.
 
-The other partitions take `increase()` over their window. `observed` and
-`turn_on` are counted per process series instead: each process pushes its own
-(its `instance` label), which never resets, so its count in the window is its
-largest value there less its value at the window's start, or less zero for a
-series born inside it. `increase()` reads a series born at its total as flat,
-and a turn-on pass short enough for one 15 s push to carry whole is one, so it
-would read as never run.
+Every partition is counted per process series: each process pushes its own (its
+`instance` label), which never resets, so its count in the window is its largest
+value there less its value at the window's start, or less zero for a series born
+inside it. `increase()` reads a series born at its total as flat, and these
+events are rare enough to be their series' first: a refused job, a late mark or
+a corrupt list would never page, and a turn-on pass short enough for one 15 s
+push to carry whole would read as never run.
 
 A series no process has counted reads as zero, which is every series before
 format 2 runs. It runs under monitor.yml's `file_clusters` block, as §30.1 does.
@@ -52367,6 +52375,17 @@ Classes:
 
 - `evs-drop-refused` **PAGE**: a drop job ended refused {verify} or {mismatch},
   storage integrity, in the last 7 days; §19.10's drop rows.
+- `evs-drop-late-mark` **PAGE**: a version came to name a drop job's candidate
+  after the horizon had passed its bound, or one whose object did not read, in
+  the last 7 days: a broken fence, storage integrity (§19.8's drop_late_mark).
+  The candidate is marked and stays. taskworker's log names the repo and job;
+  set format2's drop to observe (§19.11).
+- `evs-drop-index-corrupt` **PAGE**: a drop job's list file fails its trailer or
+  layout (§19.8's drop_index_corrupt). evs answers 503 for the repo's older
+  versions and the repo's drop jobs stop. The log of the process that met it
+  names the repo and job: `sidecarctl evs drop-reindex <repo_id> <job_id>`
+  writes the job's list files again. It clears a day after the last read that
+  met it.
 - `evs-sweep-deleted-share` **WARN**, sustained 2 runs: evacuation's sweep
   `deleted` share of its DELETEs past 1% in a day.
 - `evs-drop-stalled` **WARN**, sustained 2 runs: more drops moved into executing
@@ -52612,7 +52631,9 @@ liveness series is not current reads its `compute-<family>-unobservable`
 visibility class, which holds its pages open, and a rule whose own series is
 absent reads unobservable too. A job's alarm, which `sidecar/work` cannot raise
 through the pager, reaches its page as `urnetwork_compute_alarms_total{kind}`,
-which the family reads over its alarm window (10 min). Every line below is a
+which the family counts over its alarm window (10 min) from zero for a series
+born inside it, as §30.8 does, since an alarm's series is born by its first
+alarm; a provider's disputes are counted so too. Every line below is a
 field of `ComputeMonitorSettings`, §14.7's figure its default. Each page's
 first action is the compute runbook's (xops' `COMPUTE-OPERATIONS.md`, the
 pages), on the two-person out-of-hours rota at any hour, the realized margin's

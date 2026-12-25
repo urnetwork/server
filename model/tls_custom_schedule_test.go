@@ -367,7 +367,7 @@ func (self *testTlsCustomKeys) ReadKeyFile(ctx context.Context, repoId sidecar.I
 	defer self.stateLock.Unlock()
 	data, ok := self.repos[repoId.String()+"/"+domain]
 	if !ok {
-		return nil, sidecar.ErrTlsCustomKeyUnavailable
+		return nil, sidecar.ErrTlsCustomKeyFileAbsent
 	}
 	return data, nil
 }

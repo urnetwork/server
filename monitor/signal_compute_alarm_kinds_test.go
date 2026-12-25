@@ -132,7 +132,13 @@ func TestEveryComputeAlarmKindHasItsRule(t *testing.T) {
 	for _, family := range computeTestFamilies() {
 		for _, rule := range family.rules {
 			for _, expression := range rule.expressions("synthetic", settings) {
+				// a count names its selector at the window's end and at its start: one reading of the kinds
+				read := map[string]bool{}
 				for _, match := range selector.FindAllStringSubmatch(expression, -1) {
+					if read[match[1]] {
+						continue
+					}
+					read[match[1]] = true
 					for _, kind := range strings.Split(match[1], "|") {
 						if other := rules[kind]; other != "" {
 							t.Errorf("%s reaches %s and %s", kind, other, rule.class)
