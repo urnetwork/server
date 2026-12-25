@@ -57,6 +57,7 @@ type userScope11Metrics struct {
 	pages     []float64
 }
 
+// The gauge that says whether a provider's balance pages, which also notes each decision about Chutes.
 type userScope11PageGauge struct {
 	sidecar.MetricsGauge
 	metrics *userScope11Metrics

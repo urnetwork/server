@@ -817,6 +817,45 @@ func TestTlsCustomKeyChangeOps(t *testing.T) {
 	})
 }
 
+// A key change that ends on an error releases its claim, after which another desktop orders at once instead of when the
+// lease ends. A release by another desktop, or under a claim before it, frees nothing.
+func TestTlsCustomKeyChangeReleasesItsClaim(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world := newTestTlsCustomWorld(t, ctx)
+		admin, other := newTestTlsCustomDevice(t), newTestTlsCustomDevice(t)
+		account := world.createAccount(t, admin)
+		certId := world.queue(t, newTestTlsCustomDevice(t))
+		claim, err := world.store.Claim(ctx, world.caller(admin, true), &sidecar.TlsCustomClaimArgs{Domain: world.domain, Purpose: sidecar.TlsCustomPurposeRollover, KeySeq: account.KeySeq})
+		if err != nil {
+			t.Fatal(err)
+		}
+		order := func() error {
+			_, err := world.store.Claim(ctx, world.caller(other, false), &sidecar.TlsCustomClaimArgs{Domain: world.domain, Purpose: sidecar.TlsCustomPurposeOrder, CertId: certId, KeySeq: account.KeySeq})
+			return err
+		}
+		release := func(desktop *testTlsCustomDevice, claimSeq uint64) error {
+			_, err := world.store.Progress(ctx, world.caller(desktop, true), &sidecar.TlsCustomProgressArgs{Domain: world.domain, ClaimSeq: claimSeq, Event: sidecar.TlsCustomEventRelease})
+			return err
+		}
+		if err := release(other, claim.ClaimSeq); testTlsCustomRefused(t, err).Refusal.Reason != sidecar.TlsCustomRefusalClaim {
+			t.Errorf("another desktop's release: %v", err)
+		}
+		if err := release(admin, claim.ClaimSeq+1); testTlsCustomRefused(t, err).Refusal.Reason != sidecar.TlsCustomRefusalClaim {
+			t.Errorf("a release under another claim: %v", err)
+		}
+		if err := order(); testTlsCustomRefused(t, err).Refusal.Reason != sidecar.TlsCustomRefusalLocked {
+			t.Errorf("an order under a held key change: %v", err)
+		}
+		if err := release(admin, claim.ClaimSeq); err != nil {
+			t.Fatalf("the holder's release: %v", err)
+		}
+		if err := order(); err != nil {
+			t.Errorf("an order after the release: %v", err)
+		}
+	})
+}
+
 // The listen facts' two lists (17.2.10): a sidecar's custom_issued rows of active hosts on their owner label, and the
 // hosts it holds an unlapsed order claim for.
 func TestTlsCustomListenFacts(t *testing.T) {

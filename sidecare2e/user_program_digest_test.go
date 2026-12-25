@@ -76,6 +76,7 @@ type prog2Settings struct {
 	StepTimeout time.Duration
 }
 
+// Long enough for a loaded machine.
 func defaultProg2Settings() *prog2Settings {
 	return &prog2Settings{StepTimeout: 2 * time.Minute}
 }

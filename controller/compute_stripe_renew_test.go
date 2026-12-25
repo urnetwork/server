@@ -266,7 +266,7 @@ func newTestComputeRenewFake(t testing.TB) *testComputeRenewFake {
 			if values.Get("payment_intent") == r.URL.Query().Get("payment_intent") {
 				data = append(data, map[string]any{
 					"id": fmt.Sprintf("re_synthetic_renew_%d", index+1), "object": "refund", "status": "succeeded",
-					"payment_intent": values.Get("payment_intent"), "metadata": metadataOf(values),
+					"payment_intent": values.Get("payment_intent"), "amount": json.Number(values.Get("amount")), "metadata": metadataOf(values),
 				})
 			}
 		}

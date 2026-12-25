@@ -291,6 +291,9 @@ func (self *tmplChecksWorld) configure(_ string, settings *sidecar.SidecarSettin
 	settings.Harness.SetClockForTest(self.calendar)
 	settings.Program.SetScheduleClockForTest(self.calendar)
 	settings.Program.ScheduleReadRetryInterval = tmplFaultAgain
+	// a device answers an install with what its first run came to, and with "on its way" once it waited this long. The
+	// product's 20 seconds are too few for hundreds of reads on a busy machine; the checks' own provider waits as long
+	settings.Program.TemplateInstallWaitTimeout = tmplChecksRunWait
 	// a run's claim is renewed every half minute, which a week's jump leaves no time for
 	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = tmplChecksRunnerLife, tmplChecksRunnerLife
 	if self.parallel != 0 {

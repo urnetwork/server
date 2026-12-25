@@ -188,7 +188,7 @@ func attach13Declarations(ctx context.Context, t testing.TB, world *userToolWorl
 	}
 	if qualification.falls() {
 		// refused at the lb while it asks, it has no client and no place, and asks again
-		refused := qualification.put(t, world.World, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/auth-client", Status: http.StatusServiceUnavailable, Count: 1})
+		refused := qualification.put(t, world.World, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/enroll", Status: http.StatusServiceUnavailable, Count: 1})
 		if err := network.enroll(ctx, t, home, false); err == nil {
 			t.Error("the client is told that it enrolled, and the lb refused it")
 		}
