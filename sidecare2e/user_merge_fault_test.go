@@ -59,8 +59,8 @@ func (self *mergeTlsBrowser) losesRedemption(ctx context.Context, t testing.TB, 
 }
 
 // The next point of the case, the visitor's yes on the issuer's page to paying at login's site. Where a chaos run loses
-// the issuer's answer to it, the page can only say that it failed, and the visitor says yes again. The issuer keeps one
-// consent of both, and the browser is back at the site.
+// the issuer's answer to it, the page can only say that it failed, and the visitor says yes again. A yes that no site
+// redeemed lets nobody charge the visitor, so the two leave one grant, and the browser is back at the site.
 func (self *mergeTlsBrowser) losesConsent(ctx context.Context, t testing.TB, visitor *mergeTlsVisitor, login url.Values, accept *bool) {
 	t.Helper()
 	qualification := self.world.qualification
@@ -74,13 +74,12 @@ func (self *mergeTlsBrowser) losesConsent(ctx context.Context, t testing.TB, vis
 	if answer.StatusCode != http.StatusBadGateway {
 		t.Fatalf("the issuer's lost answer reached the browser: %d, %s", answer.StatusCode, answer.body)
 	}
-	kept := visitor.grants(ctx)
-	if len(kept) != 1 {
-		t.Fatalf("one consent whose answer was lost left %d grants", len(kept))
+	if left := visitor.grants(ctx); len(left) != 0 {
+		t.Fatalf("a consent whose answer was lost, which no site redeemed, left the grants %v", left)
 	}
 	self.returned(t, self.approve(ctx, t, login, accept), "/")
-	if again := visitor.grants(ctx); !slices.Equal(again, kept) {
-		t.Fatalf("the consent given again keeps the grants %v, and the first left %v", again, kept)
+	if kept := visitor.grants(ctx); len(kept) != 1 {
+		t.Fatalf("one consent, given again after its answer was lost, keeps the grants %v", kept)
 	}
 }
 
@@ -174,8 +173,9 @@ func mergeLostPushBy(clientId sidecar.Id) sidecart3.T3ApiFault {
 }
 
 // The next point of the case, one save of the network's config by a person. Where a chaos run loses api's answer to it, the
-// person is told that it was not made and saves again, which finds their own save in force: the config moves once.
-func (self *userReviewQualification) savesOnce(ctx context.Context, t testing.TB, world *World, reader *sidecart3.T3Device, save func() error) {
+// person is told that it was not made and saves again, which finds their own save in force: the config moves once. again
+// says that save was asked again, and answers for a config that holds it already.
+func (self *userReviewQualification) savesOnce(ctx context.Context, t testing.TB, world *World, reader *sidecart3.T3Device, save func(again bool) error) {
 	t.Helper()
 	version := func() uint64 {
 		t.Helper()
@@ -184,10 +184,10 @@ func (self *userReviewQualification) savesOnce(ctx context.Context, t testing.TB
 		}
 		return reader.Follower().VerifiedState().Base().GetConfigVersion()
 	}
-	before := version()
+	before, again := version(), false
 	if self.falls() {
 		over := self.put(t, world, userLostConfigBase())
-		err := save()
+		err := save(again)
 		over()
 		if err == nil {
 			t.Fatal("a save that had no answer says that it was made")
@@ -195,8 +195,9 @@ func (self *userReviewQualification) savesOnce(ctx context.Context, t testing.TB
 		if after := version(); after != before+1 {
 			t.Fatalf("the save whose answer was lost took the config from version %d to %d: %v", before, after, err)
 		}
+		again = true
 	}
-	if err := save(); err != nil {
+	if err := save(again); err != nil {
 		t.Fatalf("save the network's config: %v", err)
 	}
 	if after := version(); after != before+1 {
