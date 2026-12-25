@@ -213,24 +213,32 @@ func (self *ComputePlayStore) refund(ctx context.Context, orderId string) error 
 	return nil
 }
 
+// An obfuscated account id that is no id: asking again changes nothing.
+var errComputePlayNoNetwork = errors.New("compute play: an obfuscated account id that names no network")
+
 // The network an obfuscated account id names, a subscription payment id or a plain network id; nil where it names
-// none; an error where it names one that is not an id.
+// none; errComputePlayNoNetwork where it names one that is not an id. Any other error is a lookup that failed, which
+// says nothing about the purchase and is tried again.
 func computePlayNamedNetworkId(ctx context.Context, obfuscatedAccountId string) (*server.Id, error) {
 	if obfuscatedAccountId == "" {
 		return nil, nil
 	}
 	named, err := server.ParseId(obfuscatedAccountId)
 	if err != nil {
-		return nil, errors.New("compute play: an obfuscated account id that names no network")
+		return nil, errComputePlayNoNetwork
 	}
 	var networkId server.Id
-	var lookupErr error
+	var noPaymentErr error
+	var returnErr error
 	server.HandleError(func() {
-		networkId, lookupErr = model.SubscriptionGetNetworkIdForPaymentIdInConn(nil, ctx, named)
+		networkId, noPaymentErr = model.SubscriptionGetNetworkIdForPaymentIdInConn(nil, ctx, named)
 	}, func(err error) {
-		lookupErr = err
+		returnErr = err
 	})
-	if lookupErr != nil {
+	if returnErr != nil {
+		return nil, returnErr
+	}
+	if noPaymentErr != nil {
 		// the obfuscated account id is a plain network id
 		networkId = named
 	}
@@ -407,8 +415,11 @@ func (self *ComputePlayStore) period(ctx context.Context, purchaseToken string, 
 		return &computePlayOutcome{status: VerifyPurchaseStatusPending}, nil
 	}
 	networkId, err := self.networkOf(ctx, computePlayAccountIdOf(sub), purchaseToken, sub.LinkedPurchaseToken, reporter)
-	if err != nil {
+	if errors.Is(err, errComputePlayNoNetwork) {
 		return &computePlayOutcome{status: VerifyPurchaseStatusInvalid}, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	if networkId == nil {
 		return nil, errors.New("compute play: a subscription no account id or binding names")
@@ -541,9 +552,12 @@ func (self *ComputePlayStore) statusOf(ctx context.Context, purchaseToken string
 		return nil
 	}
 	networkId, err := self.networkOf(ctx, computePlayAccountIdOf(sub), purchaseToken, sub.LinkedPurchaseToken, nil)
-	if err != nil {
+	if errors.Is(err, errComputePlayNoNetwork) {
 		glog.Infof("[compute]play subscription status: %s\n", err)
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 	if networkId == nil {
 		// no report has bound it: its first grant reports it

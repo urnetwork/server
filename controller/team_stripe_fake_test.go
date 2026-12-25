@@ -63,6 +63,8 @@ type teamStripeTestEnv struct {
 	// the next change's charge is refused, or its answer is lost after it was made
 	declineNextCharge      bool
 	loseNextUpdateResponse bool
+	// the next change whose key ends with this step is refused for another reason than the card
+	refuseUpdateStep string
 	// each customer's balance: credits are negative
 	balances map[string][]map[string]any
 
@@ -291,6 +293,11 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 				return
 			}
 			writeJson(w, http.StatusOK, sub)
+			return
+		}
+		if step := env.refuseUpdateStep; step != "" && strings.HasSuffix(key, "/"+step) {
+			env.refuseUpdateStep = ""
+			writeJson(w, http.StatusBadRequest, map[string]any{"error": map[string]any{"type": "invalid_request_error", "message": "refused"}})
 			return
 		}
 		items, charge := env.changedItemsWithLock(sub, "", r.PostForm)

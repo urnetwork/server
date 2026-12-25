@@ -439,6 +439,102 @@ func TestTeamSeatAddedAfterEveryFurtherOneWasRemoved(t *testing.T) {
 	})
 }
 
+// A change that Stripe refuses for another reason than the card is answered as one that didn't go
+// through, whether it adds or removes, and the next period stays as it was. A plan that ends with its
+// period has no next seats, and still sells its first ones only together.
+func TestTeamSeatChangeThatStripeDidNotMake(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		team := newTestPaidSeats(t, ctx, env, "not_made", false, 2)
+		now := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
+		defer testSetTeamSeatsNow(now)()
+		refuseStep := func(step string) {
+			env.stateLock.Lock()
+			defer env.stateLock.Unlock()
+			env.refuseUpdateStep = step
+		}
+		requireNext := func(nextSeats int64) {
+			t.Helper()
+			quote := team.quote(t, 5).Quote
+			connect.AssertEqual(t, []int64{quote.FromSeats, quote.FromNextSeats}, []int64{5, nextSeats})
+		}
+
+		refuseStep("set")
+		refused := team.change(t, team.quote(t, 4).Quote)
+		if refused.Error == nil {
+			t.Fatalf("a removal that Stripe refused was answered as made: %+v", refused)
+		}
+		connect.AssertEqual(t, refused.Error.Code, TeamSeatsErrorCodeChanged)
+		requireNext(5)
+
+		if removed := team.change(t, team.quote(t, 4).Quote); removed.Error != nil {
+			t.Fatalf("the removal: %+v", removed.Error)
+		}
+		refuseStep("add")
+		refused = team.change(t, team.quote(t, 6).Quote)
+		if refused.Error == nil {
+			t.Fatalf("a seat that Stripe refused was answered as added: %+v", refused)
+		}
+		connect.AssertEqual(t, refused.Error.Code, TeamSeatsErrorCodeChanged)
+		requireNext(4)
+
+		env.stateLock.Lock()
+		env.subscriptions[team.subscriptionId]["cancel_at_period_end"] = true
+		env.stateLock.Unlock()
+		env.deliverSubscriptionUpdated(t, team.clientSession, team.subscriptionId)
+		requireNext(0)
+		few := team.quote(t, 2)
+		if few.Error == nil {
+			t.Fatalf("fewer than the first seats in a plan that ends: %+v", few.Quote)
+		}
+		connect.AssertEqual(t, few.Error.Code, TeamCheckoutErrorCodeSeatsTooFew)
+		connect.AssertEqual(t, few.Error.MinSeats, int64(3))
+	})
+}
+
+// The first month of a year's renewal is opened before its invoice is paid, with that month's share
+// of the last year's revenue, and the invoice changes nothing in it.
+func TestTeamYearRenewalsFirstMonthHasItsRevenue(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		team := newTestPaidSeats(t, ctx, env, "year_renewed", true, 0)
+		revenueAt := func(startTime time.Time) (netRevenue model.NanoCents) {
+			t.Helper()
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(
+					ctx,
+					`SELECT subsidy_net_revenue_nano_cents FROM transfer_balance WHERE network_id = $1 AND grant_kind = $2 AND start_time = $3`,
+					team.networkId, string(model.GrantKindTeam), startTime.UTC(),
+				).Scan(&netRevenue))
+			})
+			return
+		}
+		first := revenueAt(team.start)
+		if first <= 0 {
+			t.Fatalf("the first year's first month has no revenue")
+		}
+
+		renewed := team.end.Add(5 * time.Minute)
+		defer testSetTeamSeatsNow(renewed)()
+		connect.AssertEqual(t, len(model.AdvanceTeamSeatPeriods(ctx, renewed)), 1)
+		// both are 30 days of a year of 365, rounded down
+		opened := revenueAt(team.end)
+		if opened < first-1 || first+1 < opened {
+			t.Fatalf("the renewal's first month has %d of the year's revenue, and the first year's had %d", opened, first)
+		}
+
+		yearAfter := team.end.AddDate(1, 0, 0)
+		env.setSubscriptionSeats(team.subscriptionId, true, true, 0, team.end, yearAfter)
+		setTestSeatsInvoice(env, "in_year_renewed_second", team.subscriptionId, "paid", "subscription_cycle", true, true, 0, team.end, yearAfter)
+		env.deliverInvoiceEvent(t, team.clientSession, "invoice.paid", "in_year_renewed_second")
+		connect.AssertEqual(t, revenueAt(team.end), opened)
+	})
+}
+
 // A year's seats are granted month by month, each once, with no meter's credit line; a seat added
 // in the year is prorated over the year and joins each month after.
 func TestTeamYearIsGrantedByTheMonth(t *testing.T) {
